@@ -152,15 +152,23 @@ public function Feed(
   Scratch: Mem.Address
 ): uint64;
 begin
-  const Used: uint64 := Mem.LoadU64(State, Layout.ConsoleInputCountOffset);
-  const Offset: uint64 := if Used < Layout.ConsoleInputCountOffset then
-    Used
-  else
-    cast 0 as uint64
+  var Used: uint64 := Mem.LoadU64(State, Layout.ConsoleInputCountOffset);
+  var Flushed: uint64 := cast 0 as uint64;
+  if Used >= Layout.ConsoleInputCountOffset then
+    Flushed := Take(State, Now, true, Scratch);
+    Used := Mem.LoadU64(State, Layout.ConsoleInputCountOffset);
+    if Used >= Layout.ConsoleInputCountOffset then
+      Used := cast 0 as uint64;
+    end if;
   end if;
-  Mem.StoreU8(State, Offset, ByteValue);
-  Mem.StoreU64(State, Layout.ConsoleInputCountOffset, Offset + cast 1 as uint64);
+
+  Mem.StoreU8(State, Used, ByteValue);
+  Mem.StoreU64(State, Layout.ConsoleInputCountOffset, Used + cast 1 as uint64);
   Mem.StoreU64(State, Layout.ConsoleInputExpiryOffset, Event.Deadline(Now, cast 50 as uint64));
+  if Flushed <> cast 0 as uint64 then
+    return Flushed;
+  end if;
+
   return Take(State, Now, false, Scratch);
 end function;
 

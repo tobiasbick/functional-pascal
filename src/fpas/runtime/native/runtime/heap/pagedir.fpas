@@ -40,7 +40,7 @@ procedure RawAlignedFree(Base: Mem.Address) external CRT name 'free';
 #endif
 // Allocator state layout (448 bytes):
 //   0..127: PartialHeads[16], 128..255: FullHeads[16], 256: LargeHead,
-//   264: DirBuckets, 272: DirCapacity, 280: DirCount, 288: DirUsed,
+//   264: DirBuckets, 272: DirCapacity, 280: DirCount, 288: (unused),
 //   296: CacheHead, 304: CacheCount, 320..447: OwnedHeads[16].
 // Page link layout: 0: PageNext, 8: PagePrev. Page size is 65536 bytes, 64 KiB aligned.
 
@@ -106,7 +106,6 @@ end function;
 function Rebuild(Allocator: Mem.Address; Next: uint64): boolean;
 begin
   const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
-  const Live: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
   const Bytes: uint64 := Next shl cast 3 as uint64;
   const Fresh: Mem.Address := Mem.Allocate(Bytes);
   if Fresh = Mem.NullAddress then
@@ -118,7 +117,7 @@ begin
   var Position: uint64 := cast 0 as uint64;
   while Position < Capacity do
     const Value: uint64 := Mem.LoadU64(Previous, Position shl cast 3 as uint64);
-    if Value > cast 1 as uint64 then
+    if Value <> cast 0 as uint64 then
       const Bucket: uint64 := FindEmpty(Fresh, Next, Value);
       Mem.StoreU64(Fresh, Bucket shl cast 3 as uint64, Value);
     end if;
@@ -129,7 +128,6 @@ begin
   Mem.Free(Previous);
   Mem.StoreAddress(Allocator, cast 264 as uint64, Fresh);
   Mem.StoreU64(Allocator, cast 272 as uint64, Next);
-  Mem.StoreU64(Allocator, cast 288 as uint64, Live);
   return true;
 end function;
 
@@ -137,18 +135,13 @@ end function;
 function Reserve(Allocator: Mem.Address): boolean;
 begin
   const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
-  const Live: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
-  var Next: uint64 := if Capacity = cast 0 as uint64 then
-    cast 64 as uint64
-  else
-    Capacity
-  end if;
-  if Live + cast 1 as uint64 >= (Next shr cast 2 as uint64) then
-    if Next > cast 1152921504606846975 as uint64 then
+  var Next: uint64 := cast 64 as uint64;
+  if Capacity <> cast 0 as uint64 then
+    if Capacity > cast 1152921504606846975 as uint64 then
       return false;
     end if;
 
-    Next := Next shl cast 1 as uint64;
+    Next := Capacity shl cast 1 as uint64;
   end if;
 
   return Rebuild(Allocator, Next);
@@ -159,8 +152,8 @@ end function;
 public function Add(Allocator: Mem.Address; Page: Mem.Address): boolean;
 begin
   var Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
-  const Used: uint64 := Mem.LoadU64(Allocator, cast 288 as uint64);
-  if (Capacity = cast 0 as uint64) or (Used + cast 1 as uint64 >= (Capacity shr
+  const Count: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
+  if (Capacity = cast 0 as uint64) or (Count + cast 1 as uint64 >= (Capacity shr
     cast 1 as uint64))
   then
     if not Reserve(Allocator) then
@@ -175,25 +168,13 @@ begin
   const Value: uint64 := Mem.AddressBits(Page);
   var Bucket: uint64 := HashPage(Value, Mask);
   var Current: uint64 := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
-  while Current > cast 1 as uint64 do
+  while Current <> cast 0 as uint64 do
     Bucket := (Bucket + cast 1 as uint64) and Mask;
     Current := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
   end while;
 
   Mem.StoreU64(Buckets, Bucket shl cast 3 as uint64, Value);
-  if Current = cast 0 as uint64 then
-    Mem.StoreU64(
-      Allocator,
-      cast 288 as uint64,
-      Mem.LoadU64(Allocator, cast 288 as uint64) + cast 1 as uint64
-    );
-  end if;
-
-  Mem.StoreU64(
-    Allocator,
-    cast 280 as uint64,
-    Mem.LoadU64(Allocator, cast 280 as uint64) + cast 1 as uint64
-  );
+  Mem.StoreU64(Allocator, cast 280 as uint64, Count + cast 1 as uint64);
   return true;
 end function;
 
@@ -217,11 +198,6 @@ begin
         Allocator,
         cast 280 as uint64,
         Mem.LoadU64(Allocator, cast 280 as uint64) - cast 1 as uint64
-      );
-      Mem.StoreU64(
-        Allocator,
-        cast 288 as uint64,
-        Mem.LoadU64(Allocator, cast 288 as uint64) - cast 1 as uint64
       );
       var Hole: uint64 := Bucket;
       var Next: uint64 := (Bucket + cast 1 as uint64) and Mask;
@@ -337,7 +313,6 @@ begin
   Mem.StoreAddress(Allocator, cast 264 as uint64, Mem.NullAddress);
   Mem.StoreU64(Allocator, cast 272 as uint64, cast 0 as uint64);
   Mem.StoreU64(Allocator, cast 280 as uint64, cast 0 as uint64);
-  Mem.StoreU64(Allocator, cast 288 as uint64, cast 0 as uint64);
 end procedure;
 
 end unit;

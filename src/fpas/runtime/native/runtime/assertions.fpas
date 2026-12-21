@@ -4,6 +4,7 @@ unit Native.Runtime.Assertions;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Assertions.Values as Values;
+uses Native.Runtime.Json as Json;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Output as Output;
 uses Native.Runtime.Text as Text;
@@ -40,33 +41,6 @@ begin
 
   return Mem.NullAddress;
 end function;
-
-// Append Count bytes at Source to Out as a JSON string.
-@Rt.Routine
-procedure Json(Out: Mem.Address; Source: Mem.Address; Count: uint64; Scratch: Mem.Address);
-begin
-  Text.AppendByte(Out, cast 34 as uint8);
-  var Index: uint64 := cast 0 as uint64;
-  while Index < Count do
-    const Step: uint64 := Values.Escape(Addressing.At(Source, Index), Count - Index, Scratch);
-    Text.AppendBytes(Out, Scratch, Step and cast 15 as uint64);
-    Index := Index + (Step shr cast 4 as uint64);
-  end while;
-
-  Text.AppendByte(Out, cast 34 as uint8);
-end procedure;
-
-@Rt.Routine
-procedure JsonText(Out: Mem.Address; Literal: Mem.Address; Scratch: Mem.Address);
-begin
-  Json(Out, Literal, Text.TextLength(Literal), Scratch);
-end procedure;
-
-@Rt.Routine
-procedure JsonBuffer(Out: Mem.Address; Source: Mem.Address; Scratch: Mem.Address);
-begin
-  Json(Out, Text.Data(Source), Text.Length(Source), Scratch);
-end procedure;
 
 // Append the call site and both values of an assertion. Framed output is one JSON record for the
 // test runner, started by ASCII RS and ended by LF.
@@ -121,19 +95,21 @@ begin
     const Scratch: Mem.Address := Values.Scratch(Context);
     const Literal: Mem.Address := Objects.Get(Heap, Message);
     Text.Append(Out, Mem.Text(#30'{"fpasAssertion":1,"message":'));
-    Json(Out, Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength), Scratch);
+    Json.Span(Out, Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength), Scratch);
     if Frame <> Mem.NullAddress then
       Text.Append(Out, Mem.Text(',"file":'));
-      JsonText(Out, Path, Scratch);
+      Json.Quote(Out, Path, Scratch);
       Text.Append(Out, Mem.Text(',"line":'));
       Text.AppendDecimal(Out, Line);
     end if;
 
     if Table <> Mem.NullAddress then
+      const ExpectedText: Mem.Address := Values.Buffer(Expected);
+      const ActualText: Mem.Address := Values.Buffer(Actual);
       Text.Append(Out, Mem.Text(',"expected":'));
-      JsonBuffer(Out, Values.Buffer(Expected), Scratch);
+      Json.Span(Out, Text.Data(ExpectedText), Text.Length(ExpectedText), Scratch);
       Text.Append(Out, Mem.Text(',"actual":'));
-      JsonBuffer(Out, Values.Buffer(Actual), Scratch);
+      Json.Span(Out, Text.Data(ActualText), Text.Length(ActualText), Scratch);
     end if;
 
     Text.Append(Out, Mem.Text('}'#10));

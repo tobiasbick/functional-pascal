@@ -47,21 +47,6 @@ begin
   Mem.StoreAddress(Table, Layout.ObjectRoutine, Mem.NullAddress);
 end procedure;
 
-// Unlink dead candidates in Heap before returning their storage to the allocator.
-@Rt.Routine
-public procedure Unlink(Heap: Mem.Address);
-begin
-  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapCandidates);
-  while Item <> Mem.NullAddress do
-    const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectAux);
-    if Mem.LoadU64(Item, Layout.ObjectStrong) = cast 0 as uint64 then
-      Remove(Item);
-    end if;
-
-    Item := Next;
-  end while;
-end procedure;
-
 // Subtract one trial count for every internal edge. The real counts stay intact.
 @Rt.Routine
 function Trial(Heap: Mem.Address): Mem.Address;

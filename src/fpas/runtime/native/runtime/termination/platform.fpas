@@ -43,6 +43,9 @@ function OpenThread(
 ): Mem.Address external Kernel32 name 'OpenThread';
 
 @Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
 function CancelIo(Thread: Mem.Address): int32 external Kernel32 name 'CancelSynchronousIo';
 
 @Rt.Routine
@@ -168,6 +171,19 @@ begin
   discard SetHandler(Mem.Callback(OnEvent), cast 1 as int32);
 end procedure;
 
+// Remove the console control handler and release the main-thread handle before host teardown.
+@Rt.Routine
+public procedure Uninstall();
+begin
+  discard SetHandler(Mem.Callback(OnEvent), cast 0 as int32);
+  const Cell: Mem.Address := MainThread();
+  const Thread: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Thread <> Mem.NullAddress then
+    Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);
+    discard CloseHandle(Thread);
+  end if;
+end procedure;
+
 // End the process with STATUS_CONTROL_C_EXIT after cleanup for a termination request.
 @Rt.Routine
 public procedure Conclude();
@@ -265,6 +281,12 @@ begin
   Catch(cast 1 as int32, Action);
   Catch(cast 2 as int32, Action);
   Catch(cast 15 as int32, Action);
+end procedure;
+
+// Linux signal handlers stay async-signal-safe and do not touch the host session gates.
+@Rt.Routine
+public procedure Uninstall();
+begin
 end procedure;
 
 // End the process with the first termination signal after cleanup.

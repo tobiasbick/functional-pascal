@@ -87,7 +87,7 @@ begin
 
   if Size <> cast 0 as uint64 then
     const Wide: Mem.Address := Paths.Copy(Part, Reply);
-    if Wide = Mem.NullAddress then
+    if Wide = Mem.NullAddress and not Faults.Failed(Reply) then
       Faults.Local(Reply, cast 2 as uint64);
     end if;
 

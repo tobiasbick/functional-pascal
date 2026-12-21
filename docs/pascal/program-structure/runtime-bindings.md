@@ -85,6 +85,8 @@ a release routine.
 | 19 | Query the active task's bound cancellation policy. |
 | 26 | Return the empty option value. |
 | 29 | Report a failure and unwind the active execution. |
+| 30 | Allocate unmanaged C memory with element count and element size. |
+| 31 | Release unmanaged C memory allocated through service 30. |
 
 Service 29 takes an optional prefix address and a message address as its
 first two operands. Both strings end in NUL. Zero means an empty prefix.

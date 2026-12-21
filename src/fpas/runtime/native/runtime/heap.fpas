@@ -169,12 +169,22 @@ begin
     return;
   end if;
 
-  Cycles.Unlink(Heap);
   Mem.StoreAddress(Heap, Layout.HeapDead, Mem.NullAddress);
   var Released: uint64 := Mem.LoadU64(Heap, Layout.HeapReleased);
   var CheckedWeak: boolean := false;
   while Item <> Mem.NullAddress do
     const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectPending);
+    // Unlink dead mailbox candidates directly instead of scanning every live mailbox.
+    if ((Mem.LoadU64(
+      Item,
+      Layout.ObjectKind
+    ) and cast $ffffffff as uint64) = Layout.KindReferenceArray)
+      and (Mem.LoadU8(Item, Layout.ObjectOwned) = cast 0 as uint8)
+      and (Mem.LoadAddress(Item, Layout.ObjectRoutine) <> Mem.NullAddress)
+    then
+      Cycles.Remove(Item);
+    end if;
+
     // Both cells and targets carry a flag. Clear all affected registrations
     // before recycling the first such address. Other deaths need no weak scan.
     if not CheckedWeak and (Mem.LoadU8(Item, Layout.ObjectWeak) <> cast 0 as uint8) then

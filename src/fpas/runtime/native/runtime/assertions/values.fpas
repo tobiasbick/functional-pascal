@@ -6,6 +6,7 @@ uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Aggregates as Aggregates;
 uses Native.Runtime.Comparison.Layout as Types;
 uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.Json as Json;
 uses Native.Runtime.Numbers.Display as NumberText;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Text as Text;
@@ -106,70 +107,6 @@ begin
 end procedure;
 
 @Rt.Routine
-function HexDigit(Digit: uint64): uint8;
-begin
-  return if Digit < cast 10 as uint64 then
-    cast (cast 48 as uint64 + Digit) as uint8
-  else
-    cast (cast 87 as uint64 + Digit) as uint8
-  end if;
-end function;
-
-// Escape the UTF-8 scalar at Source into Target. Return the consumed byte count times 16 plus the
-// escaped length. Control characters use \u00xx, and quotes and backslashes take a backslash.
-@Rt.Routine
-public function Escape(Source: Mem.Address; Remaining: uint64; Target: Mem.Address): uint64;
-begin
-  const Lead: uint64 := cast Mem.LoadU8(Source, cast 0 as uint64) as uint64;
-  const Next: uint64 := if Remaining >= cast 2 as uint64 then
-    cast Mem.LoadU8(Source, cast 1 as uint64) as uint64
-  else
-    cast 0 as uint64
-  end if;
-  const C1: boolean := (Lead = cast 194 as uint64) and (Remaining >= cast 2 as uint64) and (Next >=
-    cast 128 as uint64) and (Next < cast 160 as uint64);
-  if (Lead < cast 32 as uint64) or (Lead = cast 127 as uint64) or C1 then
-    const Code: uint64 := if C1 then
-      Next
-    else
-      Lead
-    end if;
-    Mem.StoreU8(Target, cast 0 as uint64, cast 92 as uint8);
-    Mem.StoreU8(Target, cast 1 as uint64, cast 117 as uint8);
-    Mem.StoreU8(Target, cast 2 as uint64, cast 48 as uint8);
-    Mem.StoreU8(Target, cast 3 as uint64, cast 48 as uint8);
-    Mem.StoreU8(Target, cast 4 as uint64, HexDigit(Code shr cast 4 as uint64));
-    Mem.StoreU8(Target, cast 5 as uint64, HexDigit(Code and cast 15 as uint64));
-    return (if C1 then
-      cast 2 as uint64
-    else
-      cast 1 as uint64
-    end if) * cast 16 as uint64 + cast 6 as uint64;
-  end if;
-
-  if (Lead = cast 34 as uint64) or (Lead = cast 92 as uint64) then
-    Mem.StoreU8(Target, cast 0 as uint64, cast 92 as uint8);
-    Mem.StoreU8(Target, cast 1 as uint64, cast Lead as uint8);
-    return cast 16 as uint64 + cast 2 as uint64;
-  end if;
-  var Count: uint64 := if Lead < cast 128 as uint64 then
-    cast 1 as uint64
-  elsif Lead < cast 224 as uint64 then
-    cast 2 as uint64
-  elsif Lead < cast 240 as uint64 then
-    cast 3 as uint64
-  else
-    cast 4 as uint64
-  end if;
-  if Count > Remaining then
-    Count := Remaining;
-  end if;
-
-  Mem.Copy(Target, Source, Count);
-  return Count * cast 16 as uint64 + Count;
-end function;
-
-@Rt.Routine
 procedure Quote(Context: Mem.Address; Preview: Mem.Address; Source: Mem.Address; Count: uint64);
 begin
   Put(Preview, Mem.Text('"'));
@@ -194,7 +131,11 @@ begin
       Index := Index + Width;
       continue;
     end if;
-    const Step: uint64 := Escape(Addressing.At(Source, Index), Count - Index, Scratch(Context));
+    const Step: uint64 := Json.Escape(
+      Addressing.At(Source, Index),
+      Count - Index,
+      Scratch(Context)
+    );
     Add(Preview, Scratch(Context), Step and cast 15 as uint64);
     Index := Index + (Step shr cast 4 as uint64);
   end while;

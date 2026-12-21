@@ -14,8 +14,8 @@ uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-// The table holds its gate, token counter, and first block pointer. The dispatcher
-// uses the trailing request, reply, and buffer cells during cleanup.
+// The table holds its gate (0), token counter (8), first block pointer (16),
+// and singleton flags for console (24) and signal (25) slots.
 // Each block holds its next pointer and slots. Each slot holds its token,
 // native address, release operation, busy directions, and standard stream number.
 
@@ -93,21 +93,15 @@ begin
 end function;
 
 @Rt.Routine
-function InUse(Arena: Mem.Address; Kind: uint64): boolean;
+function SingletonOffset(Kind: uint64): uint64;
 begin
-  var Block: Mem.Address := FirstBlock(Arena);
-  while Block <> Mem.NullAddress do
-    for Index: uint64 := 0 to SlotsPerBlock() - 1 do
-      const Slot: Mem.Address := At(Block, Index);
-      if Mem.LoadU64(Slot, 0) <> 0 and Mem.LoadU64(Slot, 16) = Kind then
-        return true;
-      end if;
-    end for;
-
-    Block := Mem.LoadAddress(Block, 0);
-  end while;
-
-  return false;
+  return if Kind = Layout.HostOpConsoleRelease then
+    cast 24 as uint64
+  elsif Kind = Layout.HostOpSignalRelease then
+    cast 25 as uint64
+  else
+    cast 0 as uint64
+  end if;
 end function;
 
 @Rt.Routine
@@ -115,8 +109,8 @@ function Reserve(Arena: Mem.Address; Kind: uint64; Reply: Mem.Address): Mem.Addr
 begin
   const LockGate: Mem.Address := Gate(Arena);
   Sync.Lock(LockGate);
-  const Unique: boolean := Kind = Layout.HostOpConsoleRelease or Kind = Layout.HostOpSignalRelease;
-  if Unique and InUse(Arena, Kind) then
+  const Singleton: uint64 := SingletonOffset(Kind);
+  if Singleton <> cast 0 as uint64 and Mem.LoadU8(Arena, Singleton) <> cast 0 as uint8 then
     Sync.Unlock(LockGate);
     Faults.Local(Reply, 11);
     return Mem.NullAddress;
@@ -138,6 +132,10 @@ begin
       Faults.Local(Reply, 2);
       return Mem.NullAddress;
     end if;
+  end if;
+
+  if Singleton <> cast 0 as uint64 then
+    Mem.StoreU8(Arena, Singleton, cast 1 as uint8);
   end if;
 
   Mem.StoreU64(Arena, cast 8 as uint64, Token);
@@ -175,6 +173,11 @@ begin
   end if;
 
   if Faults.Failed(Reply) then
+    const Singleton: uint64 := SingletonOffset(Mem.LoadU64(Slot, cast 16 as uint64));
+    if Singleton <> cast 0 as uint64 then
+      Mem.StoreU8(Arena, Singleton, cast 0 as uint8);
+    end if;
+
     Mem.Zero(Slot, cast 32 as uint64);
   else
     Mem.StoreU8(Slot, cast 24 as uint64, cast 0 as uint8);
@@ -296,6 +299,11 @@ begin
   const Stream: uint8 := Mem.LoadU8(Slot, cast 25 as uint64);
   Mem.StoreAddress(Request, Layout.HostReqResource, Resource);
   if Operation = Kind then
+    const Singleton: uint64 := SingletonOffset(Kind);
+    if Singleton <> cast 0 as uint64 then
+      Mem.StoreU8(Arena, Singleton, cast 0 as uint8);
+    end if;
+
     Mem.Zero(Slot, cast 32 as uint64);
   else
     Catalog.Borrow(Slot, Mask, AtOffset, true);
@@ -433,22 +441,21 @@ begin
 end procedure;
 
 @Rt.Routine
-function Cleanup(Arena: Mem.Address; Operation: uint64): Mem.Address;
+procedure InitCleanup(Scratch: Mem.Address; Operation: uint64);
 begin
-  const Scratch: Mem.Address := Addressing.At(Arena, cast 24 as uint64);
   Mem.Zero(
     Scratch,
     Layout.HostRequestSize + Layout.HostReplySize * cast 2 as uint64 + cast 8 as uint64
   );
   Mem.StoreU8(Scratch, cast 0 as uint64, cast Operation as uint8);
-  return Scratch;
-end function;
+end procedure;
 
 // Release a token from a worker result that the dispatcher will not deliver.
 @Rt.Routine
 public procedure DiscardToken(Arena: Mem.Address; Operation: uint64; Token: uint64);
 begin
-  const Request: Mem.Address := Cleanup(Arena, Operation);
+  const Request: Mem.Address := Mem.Stack(496);
+  InitCleanup(Request, Operation);
   const Reply: Mem.Address := Addressing.At(Request, Layout.HostRequestSize);
   const Buffer: Mem.Address := Addressing.At(Reply, Layout.HostReplySize * cast 2 as uint64);
   Mem.StoreU64(Request, Layout.HostReqHandle, Token);
@@ -460,8 +467,7 @@ end procedure;
 @Rt.Routine
 public function Open(): Mem.Address;
 begin
-  const Bytes: uint64 := cast 24 as uint64 + Layout.HostRequestSize +
-    Layout.HostReplySize * cast 2 as uint64 + cast 8 as uint64;
+  const Bytes: uint64 := cast 32 as uint64;
   const Arena: Mem.Address := Mem.Allocate(Bytes);
   if Arena = Mem.NullAddress then
     return Arena;
@@ -488,7 +494,8 @@ begin
       const Slot: Mem.Address := At(Block, Index);
       const Resource: Mem.Address := Mem.LoadAddress(Slot, cast 8 as uint64);
       if Resource <> Mem.NullAddress then
-        const Request: Mem.Address := Cleanup(Arena, Mem.LoadU64(Slot, cast 16 as uint64));
+        const Request: Mem.Address := Mem.Stack(496);
+        InitCleanup(Request, Mem.LoadU64(Slot, cast 16 as uint64));
         const Reply: Mem.Address := Addressing.At(Request, Layout.HostRequestSize);
         const Buffer: Mem.Address := Addressing.At(Reply, Layout.HostReplySize * cast 2 as uint64);
         Mem.StoreAddress(Request, Layout.HostReqResource, Resource);

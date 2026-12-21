@@ -91,13 +91,8 @@ end function;
 public function WriteError(Data: Mem.Address; Count: uint64): boolean;
 begin
   const Handle: Mem.Address := GetStdHandle(cast 4294967284 as uint32);
-  const Written: Mem.Address := Mem.Allocate(cast 8 as uint64);
-  if Written = Mem.NullAddress then
-    return false;
-  end if;
-  const Accepted: boolean := WriteBytes(Handle, Data, Count, Written) = Count;
-  Mem.Free(Written);
-  return Accepted;
+  const Written: Mem.Address := Mem.Stack(8);
+  return WriteBytes(Handle, Data, Count, Written) = Count;
 end function;
 
 @Rt.Routine
@@ -106,14 +101,15 @@ function ConsoleText(
   Data: Mem.Address;
   Count: uint64;
   Written: Mem.Address;
-  Wide: Mem.Address
+  Wide: Mem.Address;
+  WideCapacity: uint64
 ): boolean;
 begin
   var Offset: uint64 := cast 0 as uint64;
   while Offset < Count do
     const Rest: uint64 := Count - Offset;
-    var Chunk: uint64 := if Rest > cast 4096 as uint64 then
-      cast 4096 as uint64
+    var Chunk: uint64 := if Rest > WideCapacity then
+      WideCapacity
     else
       Rest
     end if;
@@ -131,7 +127,7 @@ begin
       Addressing.At(Data, Offset),
       cast Chunk as int32,
       Wide,
-      cast 4096 as int32
+      cast WideCapacity as int32
     );
     if Size <= cast 0 as int32 then
       return false;
@@ -186,12 +182,25 @@ begin
   if GetConsoleMode(Handle, Scratch) = cast 0 as int32 then
     return WriteBytes(Handle, Data, Count, Scratch) = Count;
   end if;
-  const Wide: Mem.Address := Mem.Allocate(cast 8192 as uint64);
+  const StackWide: boolean := Count <= cast 512 as uint64;
+  const Wide: Mem.Address := if StackWide then
+    Mem.Stack(1024)
+  else
+    Mem.Allocate(cast 8192 as uint64)
+  end if;
   if Wide = Mem.NullAddress then
     return false;
   end if;
-  const Accepted: boolean := ConsoleText(Handle, Data, Count, Scratch, Wide);
-  Mem.Free(Wide);
+  const WideCapacity: uint64 := if StackWide then
+    cast 512 as uint64
+  else
+    cast 4096 as uint64
+  end if;
+  const Accepted: boolean := ConsoleText(Handle, Data, Count, Scratch, Wide, WideCapacity);
+  if not StackWide then
+    Mem.Free(Wide);
+  end if;
+
   return Accepted;
 end function;
 
@@ -228,6 +237,16 @@ function Write(
 function Errno(): Mem.Address external LibC name '__errno_location';
 
 @Rt.Routine
+function ErrnoValue(): uint64;
+begin
+  const Cell: Mem.Address := Errno();
+  return cast Mem.LoadU8(Cell, cast 0 as uint64) as uint64
+    or (cast Mem.LoadU8(Cell, cast 1 as uint64) as uint64 shl cast 8 as uint64)
+    or (cast Mem.LoadU8(Cell, cast 2 as uint64) as uint64 shl cast 16 as uint64)
+    or (cast Mem.LoadU8(Cell, cast 3 as uint64) as uint64 shl cast 24 as uint64);
+end function;
+
+@Rt.Routine
 function WriteBytes(Descriptor: int32; Data: Mem.Address; Count: uint64): uint64;
 begin
   var Offset: uint64 := cast 0 as uint64;
@@ -235,7 +254,7 @@ begin
     const Done: int64 := Write(Descriptor, Addressing.At(Data, Offset), Count - Offset);
     if Done > cast 0 as int64 then
       Offset := Offset + cast Done as uint64;
-    elsif Done = cast 0 as int64 or Mem.LoadU8(Errno(), cast 0 as uint64) <> cast 4 as uint8 then
+    elsif Done = cast 0 as int64 or ErrnoValue() <> cast 4 as uint64 then
       return Offset;
     end if;
   end while;

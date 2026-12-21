@@ -168,18 +168,25 @@ begin
 end procedure;
 
 @Rt.Routine
-procedure Charge(Profile: Mem.Address; Active: Mem.Address; Time: uint64; Bytes: uint64);
+function ChargeRowAndReturn(
+  Profile: Mem.Address;
+  Active: Mem.Address;
+  Time: uint64;
+  Bytes: uint64
+): Mem.Address;
 begin
   const Delta: uint64 := Time - Mem.LoadU64(Profile, Layout.ProfileLast);
   Mem.StoreU64(Profile, Layout.ProfileLast, Time);
   if (Active = Mem.NullAddress) or ((Delta = cast 0 as uint64) and (Bytes = cast 0 as uint64)) then
-    return;
+    return Mem.NullAddress;
   end if;
 
   Add(Profile, Layout.ProfileActive, Delta);
   const Row: Mem.Address := RoutineFor(Profile, Active);
   ChargeRow(Row, Delta, Bytes);
+  var SafeRow: Mem.Address := Row;
   if Metrics.Sampling(Profile) <> cast 0 as uint64 then
+    SafeRow := Mem.NullAddress;
     Metrics.SetSamples(Profile, Metrics.Samples(Profile) + cast 1 as uint64);
     // Count recursive frames once per sample. No row pointers survive a table growth.
     var Frame: Mem.Address := Active;
@@ -199,6 +206,13 @@ begin
   end if;
 
   ChargeRow(LineFor(Profile, Active), Delta, Bytes);
+  return SafeRow;
+end function;
+
+@Rt.Routine
+procedure Charge(Profile: Mem.Address; Active: Mem.Address; Time: uint64; Bytes: uint64);
+begin
+  discard ChargeRowAndReturn(Profile, Active, Time, Bytes);
 end procedure;
 
 @Rt.Routine
@@ -317,8 +331,11 @@ begin
     return;
   end if;
 
-  Charge(Profile, Frame, Now(Profile), cast 0 as uint64);
-  const Routine: Mem.Address := RoutineFor(Profile, Frame);
+  var Routine: Mem.Address := ChargeRowAndReturn(Profile, Frame, Now(Profile), cast 0 as uint64);
+  if Routine = Mem.NullAddress then
+    Routine := RoutineFor(Profile, Frame);
+  end if;
+
   if Routine <> Mem.NullAddress then
     DecreaseDepth(Profile, Routine);
   end if;
@@ -406,8 +423,11 @@ begin
   const Delta: uint64 := Time - Started;
   Add(Profile, Layout.ProfileHostTime, Delta);
   const Frame: Mem.Address := ActiveFrame(Execution);
-  Charge(Profile, Frame, Time, cast 0 as uint64);
-  const Routine: Mem.Address := RoutineFor(Profile, Frame);
+  var Routine: Mem.Address := ChargeRowAndReturn(Profile, Frame, Time, cast 0 as uint64);
+  if Routine = Mem.NullAddress then
+    Routine := RoutineFor(Profile, Frame);
+  end if;
+
   if Routine <> Mem.NullAddress then
     Add(Routine, Layout.ProfileRowHostTime, Delta);
   end if;

@@ -350,10 +350,8 @@ begin
   if Count > cast 2305843009213693951 as uint64 then
     return false;
   end if;
-  const State: Mem.Address := Mem.Allocate(StateSize());
-  if State = Mem.NullAddress then
-    return false;
-  end if;
+  const State: Mem.Address := Mem.Stack(1184);
+  Mem.Zero(State, StateSize());
 
   discard Step(State, Mem.NullAddress, cast 0 as uint64, Mem.NullAddress);
   // The Windows provider accepts a 32-bit byte count.
@@ -367,15 +365,13 @@ begin
     end if;
     if not Update(State, Addressing.At(Fields, Offset), Chunk) then
       discard Step(State, Mem.NullAddress, cast 1 as uint64, Mem.NullAddress);
-      Mem.Free(State);
       return false;
     end if;
 
     Offset := Offset + Chunk;
   end while;
-  const Completed: boolean := Step(State, Mem.NullAddress, cast 0 as uint64, Out);
-  Mem.Free(State);
-  return Completed;
+
+  return Step(State, Mem.NullAddress, cast 0 as uint64, Out);
 end function;
 
 // Continue SHA-256 from a pointer-free snapshot. The reply holds the byte count,

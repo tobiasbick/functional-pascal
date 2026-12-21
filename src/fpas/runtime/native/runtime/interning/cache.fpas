@@ -32,16 +32,14 @@ begin
 
   Mem.Zero(Table, Bytes);
 
-  const Ascii: Mem.Address := Span(
-    Table,
-    cast 0 as uint64,
-    Addressing.At(Table, Header),
-    cast 1 as uint64
-  );
-  const Strings: Mem.Address := Span(Table, cast 1 as uint64, Ascii, Layout.InternAsciiCount);
-  const Enums: Mem.Address := Span(Table, cast 2 as uint64, Strings, Layout.InternStringCount);
-  const EmptyValues: Mem.Address := Span(Table, cast 3 as uint64, Enums, Layout.InternEnumCount);
-  discard Span(Table, cast 4 as uint64, EmptyValues, Layout.InternEmptyCount);
+  // Span order matches Native.Runtime.Interning:
+  // 0 = empty string, 1 = ASCII chars, 2 = hashed strings, 3 = enums, 4 = empty values, 5 = sentinel.
+  var Next: Mem.Address := Addressing.At(Table, Header);
+  Next := Span(Table, cast 0 as uint64, Next, cast 1 as uint64);
+  Next := Span(Table, cast 1 as uint64, Next, Layout.InternAsciiCount);
+  Next := Span(Table, cast 2 as uint64, Next, Layout.InternStringCount);
+  Next := Span(Table, cast 3 as uint64, Next, Layout.InternEnumCount);
+  discard Span(Table, cast 4 as uint64, Next, Layout.InternEmptyCount);
   return Table;
 end function;
 

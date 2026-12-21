@@ -211,6 +211,52 @@ begin
     Mem.Text('tcp.release_listener')
   elsif Operation = Layout.HostOpTcpReleaseStream then
     Mem.Text('tcp.release_stream')
+  elsif Operation = Layout.HostOpTcpShare then
+    Mem.Text('tcp.share')
+  elsif Operation = Layout.HostOpUdpShare then
+    Mem.Text('udp.share')
+  elsif Operation = Layout.HostOpTcpSharedRead then
+    Mem.Text('tcp.shared_read')
+  elsif Operation = Layout.HostOpTcpSharedWrite then
+    Mem.Text('tcp.shared_write')
+  elsif Operation = Layout.HostOpTcpSharedShutdown then
+    Mem.Text('tcp.shared_shutdown_write')
+  elsif Operation = Layout.HostOpUdpSharedSend then
+    Mem.Text('udp.shared_send')
+  elsif Operation = Layout.HostOpUdpSharedReceive then
+    Mem.Text('udp.shared_receive')
+  elsif Operation = Layout.HostOpTlsShare then
+    Mem.Text('tls.share')
+  elsif Operation = Layout.HostOpTlsSharedRead then
+    Mem.Text('tls.shared_read')
+  elsif Operation = Layout.HostOpTlsSharedWrite then
+    Mem.Text('tls.shared_write')
+  elsif Operation = Layout.HostOpPipeShare then
+    Mem.Text('pipe.share')
+  elsif Operation = Layout.HostOpPipeSharedRead then
+    Mem.Text('pipe.shared_read')
+  elsif Operation = Layout.HostOpPipeSharedWrite then
+    Mem.Text('pipe.shared_write')
+  elsif Operation = Layout.HostOpPipeSharedClose then
+    Mem.Text('pipe.shared_close_write')
+  elsif Operation = Layout.HostOpStreamShare then
+    Mem.Text('fs.stream_share')
+  elsif Operation = Layout.HostOpStreamSharedClose then
+    Mem.Text('fs.stream_shared_close')
+  elsif Operation = Layout.HostOpProcessShare then
+    Mem.Text('process.share')
+  elsif Operation = Layout.HostOpProcessSharedWrite then
+    Mem.Text('process.shared_write')
+  elsif Operation = Layout.HostOpProcessSharedClose then
+    Mem.Text('process.shared_close_stdin')
+  elsif Operation = Layout.HostOpConsoleShare then
+    Mem.Text('console.share')
+  elsif Operation = Layout.HostOpConsoleSharedSize then
+    Mem.Text('console.shared_size')
+  elsif Operation = Layout.HostOpTcpShareListener then
+    Mem.Text('tcp.share_listener')
+  elsif Operation = Layout.HostOpTcpSharedAccept then
+    Mem.Text('tcp.shared_accept')
   else
     Mem.Text('(unknown)')
   end if;

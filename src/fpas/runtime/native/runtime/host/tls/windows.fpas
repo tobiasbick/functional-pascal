@@ -198,14 +198,17 @@ public function Connect(
   Server: boolean
 ): Mem.Address;
 begin
-  // Handle pair, handshake state, stream sizes, server name, and stream buffers.
-  const State: Mem.Address := Mem.Allocate(cast 279144 as uint64);
+  // Handle pair, handshake state, stream sizes, server name, stream buffers,
+  // and reusable write packet pointer/capacity at 279144/279152.
+  const State: Mem.Address := Mem.Allocate(cast 279160 as uint64);
   if State = Mem.NullAddress then
     Faults.Local(Reply, Layout.TlsLimit);
     return State;
   end if;
 
   Mem.Zero(State, cast 104 as uint64);
+  Mem.StoreAddress(State, cast 279144 as uint64, Mem.NullAddress);
+  Mem.StoreU64(State, cast 279152 as uint64, cast 0 as uint64);
   if Server then
     Mem.StoreU8(ServerName(State), cast 0 as uint64, cast 0 as uint8);
   else
@@ -237,6 +240,7 @@ end function;
 public procedure Close(State: Mem.Address);
 begin
   Sspi.Close(State, Mem.LoadU64(State, cast 32 as uint64) <> cast 0 as uint64);
+  Mem.Free(Mem.LoadAddress(State, cast 279144 as uint64));
   Mem.Free(State);
 end procedure;
 
@@ -406,10 +410,19 @@ begin
   else
     Maximum
   end if;
-  const Packet: Mem.Address := Mem.Allocate(Header + Accepted + Trailer);
-  if Packet = Mem.NullAddress then
-    Faults.Local(Reply, Layout.TlsLimit);
-    return cast 0 as uint64;
+  const PacketBytes: uint64 := Header + Accepted + Trailer;
+  var Packet: Mem.Address := Mem.LoadAddress(State, cast 279144 as uint64);
+  if Mem.LoadU64(State, cast 279152 as uint64) < PacketBytes then
+    const Grown: Mem.Address := Mem.Allocate(PacketBytes);
+    if Grown = Mem.NullAddress then
+      Faults.Local(Reply, Layout.TlsLimit);
+      return cast 0 as uint64;
+    end if;
+
+    Mem.Free(Packet);
+    Packet := Grown;
+    Mem.StoreAddress(State, cast 279144 as uint64, Packet);
+    Mem.StoreU64(State, cast 279152 as uint64, PacketBytes);
   end if;
   const Payload: Mem.Address := Addressing.At(Packet, Header);
   Mem.Copy(Payload, Data, Accepted);
@@ -454,7 +467,6 @@ begin
     end while;
   end if;
 
-  Mem.Free(Packet);
   return Accepted;
 end function;
 

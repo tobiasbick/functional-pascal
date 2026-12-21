@@ -79,10 +79,10 @@ The display-free driver uses simulated time. The software window uses the curren
 
 Keep [OS tests](../pascal/std/ui/gui/testing.md#os-window-tests) separate.
 The [SDK test](../../tests/native/gui/window.fpas) checks failure reporting, a direct click and a second window with OS input.
-It checks resize, focus transfer and restoration, close cancellation and shutdown.
+It checks resize, close cancellation, shutdown, and focus changes before the click and after resize.
 The controller waits for a matching state with a deadline. An extra frame does not prove that the observation pipe woke the window.
 
-The SDK test passed with software rendering on both platforms.
+The previous SDK test passed with software rendering on both platforms.
 
 | Platform | Desktop | Scales |
 | --- | --- | --- |
@@ -91,9 +91,12 @@ The SDK test passed with software rendering on both platforms.
 
 At each Windows scale, the test reported `PASS window failure diagnostics` and `PASS subscriptions`.
 `RunWindow` returned exactly one click on frame 4.
-The second window accepted the Win32 click on `form/go`. Its reported width changed from 480 to 512 logical points.
-It lost and regained focus, cancelled the first close request and exited on the second.
-If the controller reports `Lost foreground window`, repeat the test with the mouse and keyboard idle.
+On Win32, each OS scenario runs on a [private desktop](../pascal/std/ui/gui/testing.md#windows).
+The child loses and restores keyboard focus on its window thread before the click on `form/go`.
+Its reported width changes from 480 to 512 logical points.
+The window loses and restores focus again, cancels the first close request and exits on the second.
+If the controller reports `Lost keyboard focus in the test window`, verify that the window retains focus.
+If Windows denies desktop access, the test reports a blocked run.
 
 ## Frame inspection implemented
 

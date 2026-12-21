@@ -68,7 +68,7 @@ begin
 end function;
 
 @Rt.Routine
-procedure Reset(Slot: Mem.Address);
+function Reset(Slot: Mem.Address): boolean;
 begin
   Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerInput));
   Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerSpans));
@@ -82,9 +82,11 @@ begin
   const Waiting: Mem.Address := AdmissionWait();
   if Mem.LoadU8(Waiting, cast 0 as uint64) <> cast 0 as uint8 then
     Mem.StoreU8(Waiting, cast 0 as uint64, cast 0 as uint8);
-    Wakeup.Notify();
+    return true;
   end if;
-end procedure;
+
+  return false;
+end function;
 
 @Rt.Routine
 function BeginJob(Pool: Mem.Address; Slot: Mem.Address; Request: Mem.Address): uint64;
@@ -111,8 +113,12 @@ begin
     Slot
   )
   then
-    Reset(Slot);
+    const Notify: boolean := Reset(Slot);
     Unlock(Pool);
+    if Notify then
+      Wakeup.Notify();
+    end if;
+
     return Limit;
   end if;
 
@@ -125,6 +131,7 @@ end function;
 @Rt.Routine
 procedure Collect(Pool: Mem.Address; Slot: Mem.Address; Reply: Mem.Address);
 begin
+  var Notify: boolean := false;
   Lock(Pool);
   const Phase: uint64 := Mem.LoadU64(Slot, Layout.HostWorkerPhase);
   if Phase = cast 0 as uint64 then
@@ -136,10 +143,13 @@ begin
     const Response: Mem.Address := Mem.LoadAddress(Slot, Layout.HostWorkerResponse);
     Mem.StoreAddress(Pool, Layout.HostPoolResponse, Response);
     Mem.StoreAddress(Slot, Layout.HostWorkerResponse, Mem.NullAddress);
-    Reset(Slot);
+    Notify := Reset(Slot);
   end if;
 
   Unlock(Pool);
+  if Notify then
+    Wakeup.Notify();
+  end if;
 end procedure;
 
 @Rt.Routine
@@ -172,8 +182,11 @@ begin
   end if;
 
   Lock(Pool);
-  Reset(Slot);
+  const Notify: boolean := Reset(Slot);
   Unlock(Pool);
+  if Notify then
+    Wakeup.Notify();
+  end if;
 end procedure;
 
 @Rt.Routine
@@ -254,11 +267,13 @@ begin
 
       // A detached lookup owns its snapshot until the native resolver returns.
       if Mem.LoadU64(Slot, Layout.HostWorkerCancelled) = cast 2 as uint64 then
-        Reset(Slot);
+        discard Reset(Slot);
       end if;
 
-      Wakeup.Notify();
       Sync.Notify(LockGate, cast 1 as uint64);
+      Unlock(Pool);
+      Wakeup.Notify();
+      Lock(Pool);
     end if;
   end while;
 
@@ -383,14 +398,18 @@ end procedure;
 @Rt.Routine
 public procedure AbandonLookup(Pool: Mem.Address; Slot: Mem.Address);
 begin
+  var Notify: boolean := false;
   Lock(Pool);
   if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 then
     Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 2 as uint64);
   else
-    Reset(Slot);
+    Notify := Reset(Slot);
   end if;
 
   Unlock(Pool);
+  if Notify then
+    Wakeup.Notify();
+  end if;
 end procedure;
 
 // Request cancellation of Slot. Return true after it has stopped and its result is discarded.

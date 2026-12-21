@@ -140,6 +140,72 @@ begin
   return Mem.NullAddress;
 end function;
 
+@Rt.Routine
+procedure LockShared(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLockShared';
+
+@Rt.Routine
+procedure UnlockShared(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockShared';
+
+@Rt.Routine
+procedure LockExclusive(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLockExclusive';
+
+@Rt.Routine
+procedure UnlockExclusive(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
+
+// Zero-initialized SRWLOCK at 0, ready flag at 8, cached ACL pointer at 16,
+// and immutable 40-byte SECURITY_DESCRIPTOR at 24.
+@Rt.Routine
+function CachedSecurity(): Mem.Address;
+begin
+  return Mem.StaticStorage(64);
+end function;
+
+@Rt.Routine
+function EnsureSecurity(Reply: Mem.Address; Scratch: Mem.Address): Mem.Address;
+begin
+  const Cell: Mem.Address := CachedSecurity();
+  LockShared(Cell);
+  const Ready: uint64 := Mem.LoadU64(Cell, cast 8 as uint64);
+  UnlockShared(Cell);
+  if Ready <> cast 0 as uint64 then
+    return Addressing.At(Cell, cast 24 as uint64);
+  end if;
+
+  LockExclusive(Cell);
+  if Mem.LoadU64(Cell, cast 8 as uint64) = cast 0 as uint64 then
+    const User: Mem.Address := TokenUser(Reply, Scratch);
+    if User <> Mem.NullAddress then
+      const Acl: Mem.Address := UserAcl(User, Reply);
+      Mem.Free(User);
+      if Acl <> Mem.NullAddress then
+        const Descriptor: Mem.Address := Addressing.At(Cell, cast 24 as uint64);
+        Mem.Zero(Descriptor, cast 40 as uint64);
+        if InitializeDescriptor(Descriptor, cast 1 as uint32) = cast 0 as int32 or SetDacl(
+          Descriptor,
+          cast 1 as int32,
+          Acl,
+          cast 0 as int32
+        ) = cast 0 as int32
+        then
+          Faults.Native(Reply, Faults.Last());
+          Mem.Free(Acl);
+        else
+          Mem.StoreAddress(Cell, cast 16 as uint64, Acl);
+          Mem.StoreU64(Cell, cast 8 as uint64, cast 1 as uint64);
+        end if;
+      end if;
+    end if;
+  end if;
+
+  const Initialized: boolean := Mem.LoadU64(Cell, cast 8 as uint64) <> cast 0 as uint64;
+  UnlockExclusive(Cell);
+  if not Initialized then
+    return Mem.NullAddress;
+  end if;
+
+  return Addressing.At(Cell, cast 24 as uint64);
+end function;
+
 // Open a local Windows message pipe whose DACL permits only the current user.
 @Rt.Routine
 public function Listen(
@@ -149,60 +215,44 @@ public function Listen(
   Reply: Mem.Address
 ): Mem.Address;
 begin
-  const Descriptor: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  const User: Mem.Address := TokenUser(Reply, Descriptor);
-  if User = Mem.NullAddress then
-    return User;
-  end if;
-  const Acl: Mem.Address := UserAcl(User, Reply);
-  Mem.Free(User);
-  if Acl = Mem.NullAddress then
-    return Acl;
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Descriptor: Mem.Address := EnsureSecurity(Reply, Scratch);
+  if Descriptor = Mem.NullAddress then
+    return Mem.NullAddress;
   end if;
 
   var Handle: Mem.Address := Mem.NullAddress;
-  Mem.Zero(Descriptor, cast 64 as uint64);
-  if InitializeDescriptor(Descriptor, cast 1 as uint32) = cast 0 as int32 or SetDacl(
-    Descriptor,
-    cast 1 as int32,
-    Acl,
-    cast 0 as int32
-  ) = cast 0 as int32
-  then
-    Faults.Native(Reply, Faults.Last());
+  const Security: Mem.Address := Addressing.At(Scratch, cast 40 as uint64);
+  Mem.Zero(Security, cast 24 as uint64);
+  Objects.WriteU32(Security, cast 0 as uint64, cast 24 as uint64);
+  Mem.StoreAddress(Security, cast 8 as uint64, Descriptor);
+  const Access: uint32 := if First then
+    cast $40080003 as uint32
   else
-    const Security: Mem.Address := Addressing.At(Descriptor, cast 40 as uint64);
-    Objects.WriteU32(Security, cast 0 as uint64, cast 24 as uint64);
-    Mem.StoreAddress(Security, cast 8 as uint64, Descriptor);
-    const Access: uint32 := if First then
-      cast $40080003 as uint32
-    else
-      cast $40000003 as uint32
-    end if;
-    const Instances: uint32 := if Reusable then
-      cast 255 as uint32
-    else
-      cast 1 as uint32
-    end if;
-    Handle := CreatePipe(
-      Name,
-      Access,
-      cast 14 as uint32,
-      Instances,
-      cast 4096 as uint32,
-      cast 4096 as uint32,
-      cast 0 as uint32,
-      Security
-    );
-    if Mem.AddressBits(Handle) = cast $ffffffffffffffff as uint64 then
-      Faults.Native(Reply, Faults.Last());
-      Handle := Mem.NullAddress;
-    elsif not Io.Attach(Handle, Reply) then
-      Handle := Mem.NullAddress;
-    end if;
+    cast $40000003 as uint32
+  end if;
+  const Instances: uint32 := if Reusable then
+    cast 255 as uint32
+  else
+    cast 1 as uint32
+  end if;
+  Handle := CreatePipe(
+    Name,
+    Access,
+    cast 14 as uint32,
+    Instances,
+    cast 4096 as uint32,
+    cast 4096 as uint32,
+    cast 0 as uint32,
+    Security
+  );
+  if Mem.AddressBits(Handle) = cast $ffffffffffffffff as uint64 then
+    Faults.Native(Reply, Faults.Last());
+    Handle := Mem.NullAddress;
+  elsif not Io.Attach(Handle, Reply) then
+    Handle := Mem.NullAddress;
   end if;
 
-  Mem.Free(Acl);
   return Handle;
 end function;
 

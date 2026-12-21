@@ -43,7 +43,7 @@ begin
   end if;
   if Worker or (Mem.AddressBits(Found) <> Value) then
     Found := Index.Lookup(Heap, Value);
-    if not Worker then
+    if not Worker and (Found <> Mem.NullAddress) then
       Mem.StoreAddress(Heap, Offset, Found);
     end if;
   end if;
@@ -239,17 +239,16 @@ begin
   const Format: uint64 := Tag(Source);
   const Width: uint64 := Stride(Format);
   var Raw: uint64 := 0;
+  const Offset: uint64 := Layout.ObjectFields + Field * Width;
   if Width <= 2 then
-    const Offset: uint64 := Layout.ObjectFields + Field * Width;
     Raw := cast Mem.LoadU8(Source, Offset) as uint64;
     if Width = 2 then
       Raw := Raw or (cast Mem.LoadU8(Source, Offset + 1) as uint64 shl 8);
     end if;
+  elsif Width = 4 then
+    Raw := ReadU32(Source, Offset);
   else
-    const Bits: Mem.Address := Mem.Stack(8);
-    Mem.StoreU64(Bits, 0, 0);
-    Mem.Copy(Bits, Addressing.At(Source, Layout.ObjectFields + Field * Width), Width);
-    Raw := Mem.LoadU64(Bits, 0);
+    Raw := Mem.LoadU64(Source, Offset);
   end if;
 
   if (Format >= Layout.TypeInt8) and (Format < Layout.TypeInt128) then

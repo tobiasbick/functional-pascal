@@ -203,7 +203,12 @@ begin
       0
     end if
   );
-  const Workspace: Mem.Address := Mem.Allocate(Stride * cast 3 as uint64 + cast 40 as uint64);
+  const LocalFits: boolean := Stride <= cast 136 as uint64;
+  const Workspace: Mem.Address := if LocalFits then
+    Mem.Stack(448)
+  else
+    Mem.Allocate(Stride * cast 3 as uint64 + cast 40 as uint64)
+  end if;
   if Workspace = Mem.NullAddress then
     Mem.Copy(Output, Mem.Text('<number unavailable>'), cast 21 as uint64);
     return cast 20 as uint64;
@@ -238,7 +243,10 @@ begin
     Exponent,
     Neg
   );
-  Mem.Free(Workspace);
+  if not LocalFits then
+    Mem.Free(Workspace);
+  end if;
+
   return Length;
 end function;
 

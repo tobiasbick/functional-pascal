@@ -21,6 +21,10 @@ library Crypto
   linux 'libcrypto.so.3';
 end library;
 
+library LibC
+  linux 'libc.so.6';
+end library;
+
 @Rt.Routine
 function MemoryMethod(): Mem.Address external Crypto name 'BIO_s_mem';
 
@@ -133,6 +137,56 @@ procedure ClearErrors() external Crypto name 'ERR_clear_error';
 function LibraryError(): uint64 external Crypto name 'ERR_peek_last_error';
 
 @Rt.Routine
+function LockMutex(Mutex: Mem.Address): int32 external LibC name 'pthread_mutex_lock';
+
+@Rt.Routine
+function UnlockMutex(Mutex: Mem.Address): int32 external LibC name 'pthread_mutex_unlock';
+
+// Zero-initialized pthread_mutex_t (40 bytes on x86-64 Linux) at 0 and cached SSL_CTX at 40.
+@Rt.Routine
+function ClientContextCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(48);
+end function;
+
+// Reuse one process-wide client SSL_CTX to avoid reloading the system CA bundle per connection.
+@Rt.Routine
+function SharedClientContext(Reply: Mem.Address): Mem.Address;
+begin
+  const Cell: Mem.Address := ClientContextCell();
+  discard LockMutex(Cell);
+  var Context: Mem.Address := Mem.LoadAddress(Cell, cast 40 as uint64);
+  if Context = Mem.NullAddress then
+    Context := NewContext(ClientMethod());
+    if Context = Mem.NullAddress then
+      discard UnlockMutex(Cell);
+      Faults.Local(Reply, Layout.TlsUnavailable);
+      return Mem.NullAddress;
+    end if;
+
+    VerifyPeer(Context, cast 1 as int32, Mem.NullAddress);
+    if ContextControl(
+      Context,
+      cast 123 as int32,
+      cast $303 as int64,
+      Mem.NullAddress
+    ) <> cast 1 as int64
+      or DefaultTrust(Context) <> cast 1 as int32
+    then
+      FreeContext(Context);
+      discard UnlockMutex(Cell);
+      Faults.Local(Reply, Layout.TlsUnavailable);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreAddress(Cell, cast 40 as uint64, Context);
+  end if;
+
+  discard UnlockMutex(Cell);
+  return Context;
+end function;
+
+@Rt.Routine
 function Build(
   File: Abi.Descriptor;
   Name: Mem.Address;
@@ -140,15 +194,16 @@ function Build(
   Server: boolean
 ): Mem.Address;
 begin
-  const Context: Mem.Address := NewContext(
-    if Server then
-      Inbound.Method()
-    else
-      ClientMethod()
-    end if
-  );
+  const Context: Mem.Address := if Server then
+    NewContext(Inbound.Method())
+  else
+    SharedClientContext(Reply)
+  end if;
   if Context = Mem.NullAddress then
-    Faults.Local(Reply, Layout.TlsUnavailable);
+    if Server then
+      Faults.Local(Reply, Layout.TlsUnavailable);
+    end if;
+
     return Context;
   end if;
 
@@ -158,24 +213,24 @@ begin
       Faults.Local(Reply, Layout.TlsCertificate);
       return Mem.NullAddress;
     end if;
-  else
-    VerifyPeer(Context, cast 1 as int32, Mem.NullAddress);
-  end if;
 
-  if ContextControl(
-    Context,
-    cast 123 as int32,
-    cast $303 as int64,
-    Mem.NullAddress
-  ) <> cast 1 as int64
-    or (not Server and DefaultTrust(Context) <> cast 1 as int32)
-  then
-    FreeContext(Context);
-    Faults.Local(Reply, Layout.TlsUnavailable);
-    return Mem.NullAddress;
+    if ContextControl(
+      Context,
+      cast 123 as int32,
+      cast $303 as int64,
+      Mem.NullAddress
+    ) <> cast 1 as int64
+    then
+      FreeContext(Context);
+      Faults.Local(Reply, Layout.TlsUnavailable);
+      return Mem.NullAddress;
+    end if;
   end if;
   const Channel: Mem.Address := NewChannel(Context);
-  FreeContext(Context);
+  if Server then
+    FreeContext(Context);
+  end if;
+
   if Channel = Mem.NullAddress then
     Faults.Local(Reply, Layout.TlsLimit);
     return Channel;

@@ -116,19 +116,17 @@ end function;
 public procedure WritePacked(Target: Mem.Address; Field: uint64; Tag: uint64; Value: uint64);
 begin
   const Width: uint64 := Objects.Stride(Tag);
+  const Offset: uint64 := Layout.ObjectFields + Field * Width;
   if Width <= 2 then
-    const Offset: uint64 := Layout.ObjectFields + Field * Width;
     Mem.StoreU8(Target, Offset, cast (Value and 255) as uint8);
     if Width = 2 then
       Mem.StoreU8(Target, Offset + 1, cast ((Value shr 8) and 255) as uint8);
     end if;
-
-    return;
+  elsif Width = 4 then
+    Objects.WriteU32(Target, Offset, Value);
+  else
+    Mem.StoreU64(Target, Offset, Value);
   end if;
-
-  const Bits: Mem.Address := Mem.Stack(8);
-  Mem.StoreU64(Bits, cast 0 as uint64, Value);
-  Mem.Copy(Addressing.At(Target, Layout.ObjectFields + Field * Width), Bits, Width);
 end procedure;
 
 // Replace a field of a record or variant, or an element of an array.

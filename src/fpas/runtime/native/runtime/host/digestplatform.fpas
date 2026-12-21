@@ -52,26 +52,77 @@ function FinishHash(
 @Rt.Routine
 function DestroyHash(Hash: Mem.Address): int32 external BCrypt name 'BCryptDestroyHash';
 
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+procedure LockShared(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLockShared';
+
+@Rt.Routine
+procedure UnlockShared(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockShared';
+
+@Rt.Routine
+procedure LockExclusive(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLockExclusive';
+
+@Rt.Routine
+procedure UnlockExclusive(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
+
 @Rt.Routine
 function CloseProvider(
   Provider: Mem.Address;
   Flags: uint32
 ): int32 external BCrypt name 'BCryptCloseAlgorithmProvider';
 
-// Open a Windows SHA-256 provider. Leave the marker clear if no provider is available.
+// Zero-initialized SRWLOCK at 0 and cached SHA-256 BCRYPT_ALG_HANDLE at 8.
+@Rt.Routine
+function SharedProviderCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(16);
+end function;
+
+// Reuse one process-wide SHA-256 algorithm handle; BCryptCreateHash is thread-safe on it.
+@Rt.Routine
+function SharedProvider(Scratch: Mem.Address): Mem.Address;
+begin
+  const Cell: Mem.Address := SharedProviderCell();
+  LockShared(Cell);
+  var Provider: Mem.Address := Mem.LoadAddress(Cell, cast 8 as uint64);
+  UnlockShared(Cell);
+  if Provider <> Mem.NullAddress then
+    return Provider;
+  end if;
+
+  LockExclusive(Cell);
+  Provider := Mem.LoadAddress(Cell, cast 8 as uint64);
+  if Provider = Mem.NullAddress then
+    // UTF-16LE "SHA256" with a terminator.
+    Mem.StoreU64(Scratch, cast 0 as uint64, cast $0032004100480053 as uint64);
+    Mem.StoreU64(Scratch, cast 8 as uint64, cast $0000000000360035 as uint64);
+    const Slot: Mem.Address := Addressing.At(Cell, cast 8 as uint64);
+    if OpenProvider(Slot, Scratch, Mem.NullAddress, cast 0 as uint32) < cast 0 as int32 then
+      Mem.StoreAddress(Cell, cast 8 as uint64, Mem.NullAddress);
+    end if;
+
+    Provider := Mem.LoadAddress(Cell, cast 8 as uint64);
+  end if;
+
+  UnlockExclusive(Cell);
+  return Provider;
+end function;
+
+// Open a Windows SHA-256 hash using the cached provider. Leave the marker clear if unavailable.
 @Rt.Routine
 public procedure Open(State: Mem.Address);
 begin
   Mem.StoreU64(State, cast 1160 as uint64, cast 0 as uint64);
   const Scratch: Mem.Address := Addressing.At(State, cast 136 as uint64);
-  // UTF-16LE "SHA256" with a terminator.
-  Mem.StoreU64(Scratch, cast 0 as uint64, cast $0032004100480053 as uint64);
-  Mem.StoreU64(Scratch, cast 8 as uint64, cast $0000000000360035 as uint64);
-  const ProviderSlot: Mem.Address := Addressing.At(State, cast 1168 as uint64);
-  if OpenProvider(ProviderSlot, Scratch, Mem.NullAddress, cast 0 as uint32) < cast 0 as int32 then
+  const Provider: Mem.Address := SharedProvider(Scratch);
+  if Provider = Mem.NullAddress then
     return;
   end if;
-  const Provider: Mem.Address := Mem.LoadAddress(State, cast 1168 as uint64);
+
+  Mem.StoreAddress(State, cast 1168 as uint64, Provider);
   const HashSlot: Mem.Address := Addressing.At(State, cast 1176 as uint64);
   if CreateHash(
     Provider,
@@ -83,19 +134,17 @@ begin
     cast 0 as uint32
   ) < cast 0 as int32
   then
-    discard CloseProvider(Provider, cast 0 as uint32);
     return;
   end if;
 
   Mem.StoreU64(State, cast 1160 as uint64, cast 1 as uint64);
 end procedure;
 
-// End the active Windows hash session.
+// End the active Windows hash session. The shared algorithm handle stays cached for reuse.
 @Rt.Routine
 public procedure Close(State: Mem.Address);
 begin
   discard DestroyHash(Mem.LoadAddress(State, cast 1176 as uint64));
-  discard CloseProvider(Mem.LoadAddress(State, cast 1168 as uint64), cast 0 as uint32);
 end procedure;
 
 // Hash Count bytes at Data with the active provider. The caller limits Count to one chunk.
@@ -122,6 +171,8 @@ begin
   ) >= cast 0 as int32;
 end function;
 #else
+uses Native.Runtime.Objects as Objects;
+
 library LibC
   linux 'libc.so.6';
 end library;
@@ -214,7 +265,11 @@ begin
     const Done: int64 := Send(Fd, Addressing.At(Data, Offset), Count - Offset, cast 32768 as int32);
     if Done > cast 0 as int64 then
       Offset := Offset + cast Done as uint64;
-    elsif Done = cast 0 as int64 or Mem.LoadU8(Errno(), cast 0 as uint64) <> cast 4 as uint8 then
+    elsif Done = cast 0 as int64 or Objects.ReadU32(
+      Errno(),
+      cast 0 as uint64
+    ) <> cast 4 as uint64
+    then
       return false;
     end if;
   end while;
@@ -228,7 +283,7 @@ public function Finish(State: Mem.Address; Out: Mem.Address): boolean;
 begin
   const Fd: int32 := cast Mem.LoadU64(State, cast 1168 as uint64) as int32;
   var Done: int64 := Receive(Fd, Out, cast 32 as uint64, cast 0 as int32);
-  while Done < cast 0 as int64 and Mem.LoadU8(Errno(), cast 0 as uint64) = cast 4 as uint8 do
+  while Done < cast 0 as int64 and Objects.ReadU32(Errno(), cast 0 as uint64) = cast 4 as uint64 do
     Done := Receive(Fd, Out, cast 32 as uint64, cast 0 as int32);
   end while;
 

@@ -265,15 +265,19 @@ begin
       const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
       var Slot: uint64 := 0;
       while Slot < Count do
-        if (Mem.LoadU8(Flags, Slot) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
-          Visits := Visits + cast 1 as uint64;
-          if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
-            Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
-            return true;
+        if (Slot + cast 8 as uint64 <= Count) and (Mem.LoadU64(Flags, Slot) = cast 0 as uint64) then
+          Slot := Slot + cast 8 as uint64;
+        else
+          if (Mem.LoadU8(Flags, Slot) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
+            Visits := Visits + cast 1 as uint64;
+            if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
+              Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
+              return true;
+            end if;
           end if;
-        end if;
 
-        Slot := Slot + cast 1 as uint64;
+          Slot := Slot + cast 1 as uint64;
+        end if;
       end while;
 
       Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);

@@ -38,7 +38,7 @@ end function;
 // Parse a positive decimal value with an optional KiB, MiB, GiB, or TiB suffix from setting Key.
 // Return zero when Key is unset or empty. Fail with Message for any other invalid value.
 @Rt.Routine
-function ReadNumber(Key: Mem.Address; Units: boolean; Message: Mem.Address): uint64;
+function ReadNumber(Key: Mem.Address; Message: Mem.Address): uint64;
 begin
   const Text: Mem.Address := Mem.Stack(32);
   const Length: uint64 := Environment.ReadAscii(Key, Text, cast 32 as uint64);
@@ -74,9 +74,6 @@ begin
     return Value;
   end if;
 
-  if not Units then
-    Fail(Message);
-  end if;
   var Shift: uint64 := cast 0 as uint64;
   if SuffixIs(Text, Index, Length, Mem.Text('KiB')) then
     Shift := cast 10 as uint64;
@@ -102,7 +99,7 @@ end function;
 public procedure Configure(Heap: Mem.Address);
 begin
   const Limit: uint64 := ReadNumber(
-    Mem.Text('FPAS_NATIVE_ARC_LIMIT'), true,
+    Mem.Text('FPAS_NATIVE_ARC_LIMIT'),
     Mem.Text(
       'FPAS_NATIVE_ARC_LIMIT must be a positive byte count with an optional KiB, MiB, GiB, or TiB suffix'
     )

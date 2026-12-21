@@ -232,6 +232,7 @@ begin
 
   Pins.Close();
   Policy.Finish(Heap);
+  Termination.Uninstall();
   Host.Close();
   if Mem.LoadU64(Storage, Layout.ProcessStats) <> cast 0 as uint64 then
     HeapReport(Heap);

@@ -369,8 +369,13 @@ end procedure;
 @Rt.Routine
 procedure fpn_debug_tick(Frame: Mem.Address);
 begin
+  const Cell: Mem.Address := SessionCell();
+  if Mem.LoadAddress(Cell, cast 0 as uint64) = Mem.NullAddress then
+    return;
+  end if;
+
   const Worker: Mem.Address := Threads.Pause();
-  const Session: Mem.Address := Mem.LoadAddress(SessionCell(), cast 0 as uint64);
+  const Session: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
   if Session = Mem.NullAddress then
     Threads.Resume(Worker);
     return;

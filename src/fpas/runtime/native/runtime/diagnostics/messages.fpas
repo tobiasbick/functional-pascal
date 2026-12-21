@@ -9,219 +9,62 @@ uses Runtime.Memory as Mem;
 @Rt.Routine
 public function ForCode(Code: uint64): Mem.Address;
 begin
-  if Code = cast 1 as uint64 then
-    return Mem.Text('Invalid or expired managed reference');
-  end if;
-
-  if Code = cast 2 as uint64 then
-    return Mem.Text('Could not allocate value comparison storage');
-  end if;
-
-  if Code = cast 3 as uint64 then
-    return Mem.Text('Expected a native fieldless enum');
-  end if;
-
-  if Code = cast 4 as uint64 then
-    return Mem.Text('Invalid native comparison predicate');
-  end if;
-
-  if Code = cast 5 as uint64 then
-    return Mem.Text('Expected a native aggregate');
-  end if;
-
-  if Code = cast 6 as uint64 then
-    return Mem.Text('Cannot copy a native owner');
-  end if;
-
-  if Code = cast 7 as uint64 then
-    return Mem.Text('Invalid native field replacement');
-  end if;
-
-  if Code = cast 8 as uint64 then
-    return Mem.Text('Native array index is out of range');
-  end if;
-
-  if Code = cast 9 as uint64 then
-    return Mem.Text('Expected a native array');
-  end if;
-
-  if Code = cast 10 as uint64 then
-    return Mem.Text('Native aggregate index is out of range');
-  end if;
-
-  if Code = cast 11 as uint64 then
-    return Mem.Text('Expected a native variant');
-  end if;
-
-  if Code = cast 12 as uint64 then
-    return Mem.Text('Native byte slice is out of range');
-  end if;
-
-  if Code = cast 13 as uint64 then
-    return Mem.Text('Native array slice is out of range');
-  end if;
-
-  if Code = cast 14 as uint64 then
-    return Mem.Text('Expected a native UTF-8 string');
-  end if;
-
-  if Code = cast 15 as uint64 then
-    return Mem.Text('Invalid native string concatenation');
-  end if;
-
-  if Code = cast 16 as uint64 then
-    return Mem.Text('Invalid native array concatenation');
-  end if;
-
-  if Code = cast 17 as uint64 then
-    return Mem.Text('Native string index is out of range');
-  end if;
-
-  if Code = cast 18 as uint64 then
-    return Mem.Text('Expected a native dictionary');
-  end if;
-
-  if Code = cast 19 as uint64 then
-    return Mem.Text('Native dictionary key does not exist');
-  end if;
-
-  if Code = cast 20 as uint64 then
-    return Mem.Text('Native dictionary index is out of range');
-  end if;
-
-  if Code = cast 21 as uint64 then
-    return Mem.Text('Native dictionary size is out of range');
-  end if;
-
-  if Code = cast 22 as uint64 then
-    return Mem.Text('Native dictionary index size is out of range');
-  end if;
-
-  if Code = cast 23 as uint64 then
-    return Mem.Text('Cannot copy an owned dictionary value');
-  end if;
-
-  if Code = cast 24 as uint64 then
-    return Mem.Text('Native array size overflow');
-  end if;
-
-  if Code = cast 25 as uint64 then
-    return Mem.Text('Native borrow path is too deep');
-  end if;
-
-  if Code = cast 26 as uint64 then
-    return Mem.Text('Expected an active native borrow');
-  end if;
-
-  if Code = cast 27 as uint64 then
-    return Mem.Text('FP5102: Native borrow conflict');
-  end if;
-
-  if Code = cast 28 as uint64 then
-    return Mem.Text('Native string size overflow');
-  end if;
-
-  if Code = cast 29 as uint64 then
-    return Mem.Text('FP5101: Invalid Unicode scalar');
-  end if;
-
-  if Code = cast 30 as uint64 then
-    return Mem.Text('Invalid native cleanup scope');
-  end if;
-
-  if Code = cast 31 as uint64 then
-    return Mem.Text('Expected a live native owner field');
-  end if;
-
-  if Code = cast 32 as uint64 then
-    return Mem.Text('Invalid native owned array append');
-  end if;
-
-  if Code = cast 33 as uint64 then
-    return Mem.Text('Native owner size overflow');
-  end if;
-
-  if Code = cast 34 as uint64 then
-    return Mem.Text('Invalid native closure environment');
-  end if;
-
-  if Code = cast 35 as uint64 then
-    return Mem.Text('Native object has too many fields');
-  end if;
-
-  if Code = cast 36 as uint64 then
-    return Mem.Text('Expected a live native host resource');
-  end if;
-
-  if Code = cast 37 as uint64 then
-    return Mem.Text('Unterminated native host name');
-  end if;
-
-  if Code = cast 38 as uint64 then
-    return Mem.Text('Expected a native number of the declared format');
-  end if;
-
-  if Code = cast 39 as uint64 then
-    return Mem.Text('FP5101: Integer division by zero');
-  end if;
-
-  if Code = cast 40 as uint64 then
-    return Mem.Text('FP5101: Division by zero');
-  end if;
-
-  if Code = cast 41 as uint64 then
-    return Mem.Text('Could not allocate numeric scratch storage');
-  end if;
-
-  if Code = cast 42 as uint64 then
-    return Mem.Text('FP5101: Integer overflow');
-  end if;
-
-  if Code = cast 43 as uint64 then
-    return Mem.Text('FP5101: Numeric result is out of range');
-  end if;
-
-  if Code = cast 44 as uint64 then
-    return Mem.Text('FP5101: Numeric value cannot be represented in the destination type');
-  end if;
-
-  if Code = cast 45 as uint64 then
-    return Mem.Text('FP5206: Expected a native UTF-8 string without NUL bytes');
-  end if;
-
-  if Code = cast 46 as uint64 then
-    return Mem.Text('FP5206: C function returned NULL for a non-null cpointer');
-  end if;
-
-  if Code = cast 47 as uint64 then
-    return Mem.Text('FP5206: C function returned a non-finite floating-point value');
-  end if;
-
-  if Code = cast 48 as uint64 then
-    return Mem.Text('FP5206: C supplied invalid UTF-8 text');
-  end if;
-
-  if Code = cast 49 as uint64 then
-    return Mem.Text('FP5206: C text block has no terminating NUL');
-  end if;
-
-  if Code = cast 50 as uint64 then
-    return Mem.Text('FP5206: C function returned NULL for a non-null string');
-  end if;
-
-  if Code = cast 51 as uint64 then
-    return Mem.Text('FP5206: C supplied invalid UTF-16 text');
-  end if;
-
-  if Code = cast 52 as uint64 then
-    return Mem.Text('FP5206: C context handle is expired or has a different type');
-  end if;
-
-  if Code = cast 53 as uint64 then
-    return Mem.Text('FP5206: Cannot register another C context handle');
-  end if;
-
-  return Mem.Text('Invalid managed runtime operation');
+  return case Code of
+    when 1: Mem.Text('Invalid or expired managed reference');
+    when 2: Mem.Text('Could not allocate value comparison storage');
+    when 3: Mem.Text('Expected a native fieldless enum');
+    when 4: Mem.Text('Invalid native comparison predicate');
+    when 5: Mem.Text('Expected a native aggregate');
+    when 6: Mem.Text('Cannot copy a native owner');
+    when 7: Mem.Text('Invalid native field replacement');
+    when 8: Mem.Text('Native array index is out of range');
+    when 9: Mem.Text('Expected a native array');
+    when 10: Mem.Text('Native aggregate index is out of range');
+    when 11: Mem.Text('Expected a native variant');
+    when 12: Mem.Text('Native byte slice is out of range');
+    when 13: Mem.Text('Native array slice is out of range');
+    when 14: Mem.Text('Expected a native UTF-8 string');
+    when 15: Mem.Text('Invalid native string concatenation');
+    when 16: Mem.Text('Invalid native array concatenation');
+    when 17: Mem.Text('Native string index is out of range');
+    when 18: Mem.Text('Expected a native dictionary');
+    when 19: Mem.Text('Native dictionary key does not exist');
+    when 20: Mem.Text('Native dictionary index is out of range');
+    when 21: Mem.Text('Native dictionary size is out of range');
+    when 22: Mem.Text('Native dictionary index size is out of range');
+    when 23: Mem.Text('Cannot copy an owned dictionary value');
+    when 24: Mem.Text('Native array size overflow');
+    when 25: Mem.Text('Native borrow path is too deep');
+    when 26: Mem.Text('Expected an active native borrow');
+    when 27: Mem.Text('FP5102: Native borrow conflict');
+    when 28: Mem.Text('Native string size overflow');
+    when 29: Mem.Text('FP5101: Invalid Unicode scalar');
+    when 30: Mem.Text('Invalid native cleanup scope');
+    when 31: Mem.Text('Expected a live native owner field');
+    when 32: Mem.Text('Invalid native owned array append');
+    when 33: Mem.Text('Native owner size overflow');
+    when 34: Mem.Text('Invalid native closure environment');
+    when 35: Mem.Text('Native object has too many fields');
+    when 36: Mem.Text('Expected a live native host resource');
+    when 37: Mem.Text('Unterminated native host name');
+    when 38: Mem.Text('Expected a native number of the declared format');
+    when 39: Mem.Text('FP5101: Integer division by zero');
+    when 40: Mem.Text('FP5101: Division by zero');
+    when 41: Mem.Text('Could not allocate numeric scratch storage');
+    when 42: Mem.Text('FP5101: Integer overflow');
+    when 43: Mem.Text('FP5101: Numeric result is out of range');
+    when 44: Mem.Text('FP5101: Numeric value cannot be represented in the destination type');
+    when 45: Mem.Text('FP5206: Expected a native UTF-8 string without NUL bytes');
+    when 46: Mem.Text('FP5206: C function returned NULL for a non-null cpointer');
+    when 47: Mem.Text('FP5206: C function returned a non-finite floating-point value');
+    when 48: Mem.Text('FP5206: C supplied invalid UTF-8 text');
+    when 49: Mem.Text('FP5206: C text block has no terminating NUL');
+    when 50: Mem.Text('FP5206: C function returned NULL for a non-null string');
+    when 51: Mem.Text('FP5206: C supplied invalid UTF-16 text');
+    when 52: Mem.Text('FP5206: C context handle is expired or has a different type');
+    when 53: Mem.Text('FP5206: Cannot register another C context handle');
+    else Mem.Text('Invalid managed runtime operation');
+  end case;
 end function;
 
 // Return the diagnostic prefix for an inconsistent ARC operation.

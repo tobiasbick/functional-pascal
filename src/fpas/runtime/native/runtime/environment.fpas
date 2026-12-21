@@ -88,12 +88,24 @@ end procedure;
 @Rt.Routine
 public function Read(Key: Mem.Address; Consume: boolean): Mem.Address;
 begin
-  if EnvironmentSize(Key, Mem.NullAddress, cast 0 as uint32) <= cast 1 as uint32 then
+  const Length: uint64 := Text.TextLength(Key);
+  const LocalKey: boolean := Length < cast 128 as uint64;
+  const Wide: Mem.Address := if LocalKey then
+    Mem.Stack(256)
+  else
+    WideName(Key)
+  end if;
+  if Wide = Mem.NullAddress then
     return Mem.NullAddress;
   end if;
-  const Wide: Mem.Address := WideName(Key);
-  if Wide = Mem.NullAddress then
-    return Wide;
+
+  if LocalKey then
+    Mem.Zero(Wide, (Length + cast 1 as uint64) * cast 2 as uint64);
+    var Index: uint64 := cast 0 as uint64;
+    while Index < Length do
+      Mem.StoreU8(Wide, Index * cast 2 as uint64, Mem.LoadU8(Key, Index));
+      Index := Index + cast 1 as uint64;
+    end while;
   end if;
 
   const Needed: uint32 := GetEnvironmentVariable(Wide, Mem.NullAddress, cast 0 as uint32);
@@ -111,7 +123,10 @@ begin
     end if;
   end if;
 
-  Mem.Free(Wide);
+  if not LocalKey then
+    Mem.Free(Wide);
+  end if;
+
   return Value;
 end function;
 #else

@@ -303,7 +303,7 @@ begin
   if Selected then
     const Mode: Workspace.Selection := if Call.CommandName <> 'test' then
       Workspace.Selection.AllProjects
-    elsif Call.IsSupplied('--no-build') then
+    elsif Call.GetValues('--no-build') = [Cli.Value.Flag(true)] then
       Workspace.Selection.TestManifests
     else
       Workspace.Selection.Tests
@@ -382,7 +382,8 @@ begin
           ExecutablePath,
           JsonMode,
           Options.IntegerOption(Call, '--timeout-ms'),
-          Options.TextOption(Call, '--stdin') = 'inherit'
+          Options.TextOption(Call, '--stdin') = 'inherit',
+          Call.GetValues('--release') = [Cli.Value.Flag(true)]
         );
         return;
       end if;
@@ -603,6 +604,7 @@ begin
         end if;
       else
         Run(Invocation, JsonMode);
+        Fingerprints.SaveStatCache(Fingerprints.StatCacheDirectory());
       end if;
     when Ok(Cli.Outcome.Help(const HelpText: string)):
       if Structured then

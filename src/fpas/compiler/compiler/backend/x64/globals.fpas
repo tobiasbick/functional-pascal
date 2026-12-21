@@ -109,7 +109,7 @@ begin
   if (Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64) and IsMutable then
     Encoding.CallImport(State, Imports.FpnInTask);
     Code.EmitBytes(State, [$84, $c0, $0f, $85]);
-    PcTable.JumpTrap(State, Code.Get(State, Code.GlobalConcurrent));
+    PcTable.JumpTrap(State, Code.TrapTarget(State, Code.GlobalConcurrent));
   end if;
 end procedure;
 

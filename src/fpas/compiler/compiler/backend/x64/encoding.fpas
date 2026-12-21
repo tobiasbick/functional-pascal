@@ -3,6 +3,7 @@
 unit Compiler.Backend.X64.Encoding;
 
 uses Compiler.Backend.Code as Code;
+uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
 // ELF machine ID EM_X86_64.
@@ -108,6 +109,25 @@ begin
 
   Code.Emit(State, cast $b8 as uint64 or (Register and cast 7 as uint64));
   Code.Emit64(State, Value);
+end procedure;
+
+// Load a 32-bit type descriptor ID into Register, recording a relocatable fixup when enabled.
+public procedure TypeId32(State: Mem.Address; Register: uint64; Id: uint64);
+begin
+  if (Id < Program.FirstDescriptor)
+    or (Code.Get(State, Code.RelocatableFlag) = cast 0 as uint64)
+  then
+    Immediate(State, Register, Id);
+    return;
+  end if;
+
+  if Register >= cast 8 as uint64 then
+    Code.Emit(State, cast $41 as uint64);
+  end if;
+
+  Code.Emit(State, cast $b8 as uint64 or (Register and cast 7 as uint64));
+  Code.RecordFixup(State, Code.Here(State), Code.TargetTypeId32, Id);
+  Code.Emit32(State, Id);
 end procedure;
 
 // Report whether Value is the sign extension of a 32-bit immediate operand.

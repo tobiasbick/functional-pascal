@@ -15,6 +15,8 @@ bin/fpas check source.fpas
 ```
 
 A program build produces a native executable. A source build requires an output path.
+By default, `build`, `run` and `test` use development mode and can reuse [unit objects](unit-objects.md).
+Pass `--release` to enable whole-program optimization. Use this mode to measure program performance.
 For a single program source, `--exe` makes the default executable output explicit.
 Use `--target TARGET` to require the target shown by `fpas env`.
 The SDK accepts only its own target, `linux-x86_64` or `windows-x86_64`.
@@ -26,7 +28,7 @@ Building a `units` project checks its sources and produces no executable.
 Use `--` before a path that starts with a hyphen.
 See [Projects and workspaces](projects.md).
 
-A repeated build reuses an executable when its source inputs, toolchain, and
+A repeated build reuses an executable when its build mode, source inputs, toolchain and
 output match the saved build. When inputs change, FPAS builds the affected
 target and replaces its executable only after native compilation succeeds.
 Workspace source checks complete before FPAS publishes any executable.
@@ -175,6 +177,8 @@ Select text or JSON Lines on stderr with `--progress`. See [progress modes and e
 
 Use [`fpas env`](../tools/environment.md) to check the selected SDK source roots, target and runtime archive.
 Use [the JSON report](../tools/environment.md#read-the-json-report) to identify which setting selected each directory.
+Use `fpas runtime build` to validate or build the [runtime archive](runtime-archive.md).
+The [standard-library build commands](unit-objects.md#prebuilt-standard-library-archive) generate the SDK index, checked units and native objects.
 
 See the [SDK root tests](../../../tests/fpas/compiler/conformance/cli/sdkroots.fpas).
 

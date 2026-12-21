@@ -1,0 +1,218 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#output)
+
+unit Compiler.Output.Cache.Objects;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+
+uses Compiler.Backend.X64.Object.Builder as ObjectBuilder;
+uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Output.StdArchive as StdArchive;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+type UnitStamp = record
+  public Prefix: string;
+  public Key: string;
+  public Path: string;
+end record;
+
+type Candidates = record
+  public StandardRoot: string := '';
+  public ArchiveKey: string := '';
+  public Standard: dict of string to array of uint8 := [:];
+  public Local: array of UnitStamp := [];
+end record;
+
+var Active: Candidates := Candidates();
+
+function EnvValue(Name: string): string;
+begin
+  case Process.Environment(Name) of
+    when Ok(const Value: string):
+      return Value;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function Directory(): string;
+begin
+  const Settings: Policy.Settings := Policy.Current();
+  if Settings.MaxMb = 0 then
+    return '';
+  end if;
+
+  const Style: Paths.Style := Paths.NativeStyle();
+  if Settings.DirOverride <> '' then
+    return Paths.Join(Settings.DirOverride, 'objects', Style);
+  end if;
+
+  const Shared: string := EnvValue('FPAS_SHARED_CACHE_DIR');
+  if Shared <> '' then
+    return Paths.Normalize(Shared, Style);
+  end if;
+
+#if target.os = 'windows'
+  const LocalAppData: string := EnvValue('LOCALAPPDATA');
+  if LocalAppData <> '' then
+    return Paths.Normalize(Paths.Join(LocalAppData, 'fpas/cache/objects', Style), Style);
+  end if;
+#else
+  const Xdg: string := EnvValue('XDG_CACHE_HOME');
+  if Xdg <> '' then
+    return Paths.Normalize(Paths.Join(Xdg, 'fpas/objects', Style), Style);
+  end if;
+
+  const Home: string := EnvValue('HOME');
+  if Home <> '' then
+    return Paths.Normalize(Paths.Join(Home, '.cache/fpas/objects', Style), Style);
+  end if;
+#endif
+  return '';
+end function;
+
+// Collect the checked unit fingerprints in World for the build with StandardRoot.
+// Reading sources again here can associate old code with a new file.
+public procedure PrepareDev(var World: Model.WorkspaceSemantics; StandardRoot: string);
+begin
+  Active := Candidates();
+  const ObjDir: string := Directory();
+  if Policy.Current().MaxMb = 0 then
+    return;
+  end if;
+
+  const Tool: array of uint8 := Cache.ToolDigest(Process.ExecutablePath());
+  if Tool.Length() = 0 then
+    return;
+  end if;
+
+  Active.StandardRoot := StandardRoot;
+  Active.ArchiveKey := StdArchive.Key(World.StandardDigest, Tool);
+  var Local: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
+  for Item: Model.UnitSemantics in World.Units do
+    const Prefix: string := Item.Source.Heading.Name;
+    if (Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile)
+      or (Item.ValidationStamp.Length() = 0)
+      or ((Prefix in World.Names) and (World.Names[Prefix].Length() > 1))
+    then
+      continue;
+    end if;
+
+    if Item.Standard then
+      Active.Standard[Prefix] := Item.ValidationStamp;
+    elsif ObjDir <> '' then
+      const Source: string := Identity.Key(Item.Source.Document.Path);
+      const Key: string := Fingerprints.Bytes(Tool + Item.ValidationStamp + Source.ToUtf8Bytes());
+      const Path: string := Paths.Join(ObjDir, Key + '.fpobj', Paths.NativeStyle());
+      ArrayList.Append(var Local, UnitStamp(Prefix := Prefix, Key := Key, Path := Path));
+    end if;
+  end for;
+
+  Active.Local := ArrayList.Finish(Local);
+end procedure;
+
+function LoadUnit(Stamp: UnitStamp): boolean;
+begin
+  case Fs.ReadBytes(Stamp.Path) of
+    when Ok(const Data: array of uint8):
+      case UnitObject.Decode(Data) of
+        when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
+          if Bundle.Routines.Length() > 0 then
+            ObjectLink.AddBundle(Bundle);
+          end if;
+
+          Gc.TouchOnHit(Stamp.Path);
+          return true;
+        when Ok(_), Error(_):
+          return false;
+      end case;
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+// Build and persist .fpobj bundles for any uncached unit stamps in a single pass,
+// and register them in ObjectLink so Generate reuses them without compiling twice.
+procedure SaveMissingUnits(
+  Units: array of UnitStamp;
+  Live: dict of string to boolean;
+  Prog: SsaProgram.Module
+);
+begin
+  var Missing: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
+  var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  for Stamp: UnitStamp in Units do
+    if (Stamp.Prefix in Live) and not LoadUnit(Stamp) then
+      ArrayList.Append(var Missing, Stamp);
+      ArrayList.Append(var Prefixes, Stamp.Prefix);
+      ArrayList.Append(var Keys, Stamp.Key);
+    end if;
+  end for;
+
+  const Todo: array of UnitStamp := ArrayList.Finish(Missing);
+  if Todo.Length() = 0 then
+    return;
+  end if;
+
+  case ObjectBuilder.BuildMany(Prog, ArrayList.Finish(Prefixes), ArrayList.Finish(Keys)) of
+    when Ok(const Built: array of UnitObject.Bundle):
+      for I: int64 := 0 to Todo.Length() - 1 do
+        const Bundle: UnitObject.Bundle := Built[I];
+        if Cache.EnsureDirectory(Todo[I].Path) then
+          if Cache.PublishCache(Todo[I].Path, UnitObject.Encode(Bundle)) is Ok(_) then
+            const Style: Paths.Style := Paths.NativeStyle();
+            Gc.MaybeSweep(Paths.Parent(Todo[I].Path, Style), Paths.Name(Todo[I].Path, Style));
+          end if;
+        end if;
+
+        if Bundle.Routines.Length() > 0 then
+          ObjectLink.AddBundle(Bundle);
+        end if;
+      end for;
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+// Load objects only for live source declarations in Prog. Emit missing local units together.
+public procedure SaveDev(Prog: SsaProgram.Module);
+begin
+  const Units: Candidates := Active;
+  Active := Candidates();
+  if Prog.Optimize or Prog.Debugging or ((Units.Standard.Length() = 0) and (Units.Local.Length() =
+    0))
+  then
+    return;
+  end if;
+
+  var Live: dict of string to boolean := [:];
+  var Needed: dict of string to array of uint8 := [:];
+  for Routine: SsaProgram.Routine in Prog.Routines do
+    const Prefix: string := Routine.ObjectUnit;
+    if Routine.Runtime or Routine.Omitted or (Prefix = '') or (Prefix in Live) then
+      continue;
+    end if;
+
+    Live[Prefix] := true;
+    if Prefix in Units.Standard then
+      Needed[Prefix] := Units.Standard[Prefix];
+    end if;
+  end for;
+
+  StdArchive.LoadForDev(Units.StandardRoot, Units.ArchiveKey, Needed);
+  SaveMissingUnits(Units.Local, Live, Prog);
+end procedure;
+
+end unit;
+

@@ -388,6 +388,10 @@ begin
   end for;
 
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if State.Units[UnitId].FlowValidated then
+      continue;
+    end if;
+
     Inputs.OnPulse();
     Collect(var State, UnitId, var Work);
   end for;
@@ -410,6 +414,10 @@ begin
   end if;
 
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if State.Units[UnitId].FlowValidated then
+      continue;
+    end if;
+
     Inputs.OnPulse();
     CheckUnit(var State, UnitId, var Work);
   end for;

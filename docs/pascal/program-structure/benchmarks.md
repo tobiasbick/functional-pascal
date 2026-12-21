@@ -18,8 +18,9 @@ bin/fpas build benchmarks/benchmarks.fpasproj .temp-data/benchmarks
 On Windows, build `.temp-data/benchmarks.exe` and start `.\.temp-data\benchmarks.exe`.
 
 The runner creates a temporary directory under `.temp-data/benchmark-runs/` and removes it on exit.
-Each build runs with `--cache-max-mb 0` against an isolated cache directory so build times
-measure uncached compilation. The runner removes `FPAS_PROFILE_OUTPUT` from timed child processes.
+The runner builds each workload with `--release --cache-max-mb 0` and an isolated cache directory.
+Build times measure uncached compilation with whole-program optimization.
+The runner removes `FPAS_PROFILE_OUTPUT` from timed child processes.
 A separate profiled run collects allocation and ARC counters.
 The runner reads the profile files after the last child exits.
 This keeps the memory used to parse earlier reports out of later launch measurements.

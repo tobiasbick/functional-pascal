@@ -8,6 +8,8 @@ if(NOT EXISTS "${RUNTIME_SOURCES}/runtime.fpas" OR IS_DIRECTORY "${RUNTIME_SOURC
     message(FATAL_ERROR "Cannot publish the runtime source entry: ${RUNTIME_SOURCES}/runtime.fpas")
 endif()
 
+# Use the archive beside the compiler at each stage. A runtime override would rebuild it.
+unset(ENV{FPAS_RUNTIME_ROOT})
 if(DISTRIBUTION)
     # Check both outputs before touching the installed SDK.
     function(require_identical artifact original rebuilt)
@@ -25,7 +27,6 @@ if(DISTRIBUTION)
     file(REMOVE_RECURSE "${stage}")
     configure_file("${COMPILER}" "${stage}/${compiler_name}" COPYONLY)
     file(COPY "${RUNTIME_SOURCES}/" DESTINATION "${stage}/runtime" FILES_MATCHING PATTERN "*.fpas")
-    unset(ENV{FPAS_RUNTIME_ROOT})
     set(driver "${stage}/${compiler_name}" --std-root "${STANDARD_SOURCES}" --progress off)
     set(rebuilt_runtime "${stage}/runtime/${archive_name}")
     set(rebuilt_compiler "${stage}/rebuilt-${compiler_name}")
@@ -35,7 +36,7 @@ if(DISTRIBUTION)
     require_identical(runtime "${RUNTIME_ARCHIVE}" "${rebuilt_runtime}")
 
     message(STATUS "Rebuilding the compiler with the new runtime")
-    execute_process(COMMAND ${driver} build --cache-max-mb 0 --cache-dir "${stage}/cache"
+    execute_process(COMMAND ${driver} build --release --cache-max-mb 0 --cache-dir "${stage}/cache"
         "${COMPILER_PROJECT}" "${rebuilt_compiler}" WORKING_DIRECTORY "${repository}"
         COMMAND_ERROR_IS_FATAL ANY)
 
@@ -157,8 +158,28 @@ foreach(dir IN ITEMS "${old_std}" "${prefix}/share/fpas" "${prefix}/share")
     endif()
 endforeach()
 
+message(STATUS "Building the standard library index with the published compiler")
+execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
+    runtime index "${bin}/std/std.index"
+    COMMAND_ERROR_IS_FATAL ANY)
+list(APPEND sdk_files "std/std.index")
+
+message(STATUS "Building the prebuilt standard library semantic bundle with the published compiler")
+execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
+    runtime std-units "${bin}/std/std.units"
+    COMMAND_ERROR_IS_FATAL ANY)
+list(APPEND sdk_files "std/std.units")
+
+get_filename_component(std_archive_stem "${RUNTIME_ARCHIVE}" NAME_WE)
+set(std_archive_name "${std_archive_stem}.fpstd")
+message(STATUS "Building the prebuilt standard library object archive with the published compiler")
+execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
+    --progress off runtime std-archive "${bin}/std/${std_archive_name}"
+    COMMAND_ERROR_IS_FATAL ANY)
+list(APPEND sdk_files "std/${std_archive_name}")
+
 message(STATUS "Building the SDK documentation generator with the published compiler")
-execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --runtime-root "${bin}/runtime"
+execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
     --progress off build --cache-dir "${DOC_DIR}/cache" "${DOC_PROJECT}" "${DOC_GENERATOR}"
     COMMAND_ERROR_IS_FATAL ANY)
 

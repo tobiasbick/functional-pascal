@@ -89,6 +89,7 @@ begin
     else
       []
     end if;
+    const Omitted: boolean := (Fn.Signature = 0) and not Fn.RuntimeDefault;
     ArrayList.Append(
       var Out,
       Program.Routine(
@@ -97,6 +98,12 @@ begin
         Captures := cast Fn.CaptureCount as uint64,
         Runtime := Fn.Runtime or (Fn.Entry <> 0),
         RuntimeDefault := Fn.RuntimeDefault,
+        Omitted := Omitted,
+        ObjectUnit := if Omitted then
+          ''
+        else
+          Fn.ObjectUnit
+        end if,
         Entry := cast Fn.Entry as uint64,
         Graph := Fn.Graph,
         Traces := ArrayList.Finish(Traces),

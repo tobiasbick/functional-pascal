@@ -3,6 +3,7 @@
 unit Compiler.Cli.Test.Assertions;
 
 uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Test.Native as Bytes;
 uses Std.Text.Json as Json;
@@ -13,6 +14,7 @@ uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 uses Compiler.Cli.Shared.Progress as Progress;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Text as SourceText;
 
 // The call site and display values reported by a failed native assertion.
@@ -32,12 +34,15 @@ public type Failure = record
 end record;
 
 var Sources: dict of string to array of uint8 := [:];
+var Digests: dict of string to array of uint8 := [:];
 var CompileBase: string := '';
 var SdkRoot: string := '';
 
-// Retain the verified FPAS sources in Files for this suite. Base resolves cached paths and StandardRoot resolves SDK paths.
+// Retain Files from this build or Verified digests from a saved suite.
+// Base resolves cached paths and StandardRoot resolves SDK paths.
 public procedure SetSources(
   Files: dict of string to array of uint8;
+  Verified: dict of string to array of uint8;
   Base: string;
   StandardRoot: string
 );
@@ -45,6 +50,7 @@ begin
   CompileBase := Base;
   SdkRoot := StandardRoot;
   Sources := [:];
+  Digests := Verified;
   for Path: string in Files do
     if Paths.Extension(Path, Paths.NativeStyle()) = '.fpas' then
       Sources[Path] := Files[Path];
@@ -52,9 +58,8 @@ begin
   end for;
 end procedure;
 
-function SourceLine(Path: string; Number: int64): option of string;
+function SourceKey(Path: string): string;
 begin
-  var Key: string := Path;
   const Prefix: string := '<sdk>/std/';
   if (Path.Length() > Prefix.Length()) and (Bytes.SliceBytes(
     Path.ToUtf8Bytes(),
@@ -63,17 +68,31 @@ begin
   ) = Prefix.ToUtf8Bytes())
   then
     const Data: array of uint8 := Path.ToUtf8Bytes();
-    Key := Paths.Join(
+    return Paths.Join(
       SdkRoot,
       SourceText.Decode(Data, Prefix.Length(), Data.Length()),
       Paths.NativeStyle()
     );
-  elsif not (Key in Sources) and (CompileBase <> '') then
-    Key := Paths.Join(CompileBase, Key, Paths.NativeStyle());
+  elsif (Path <> '') and (CompileBase <> '') then
+    return Paths.Join(CompileBase, Path, Paths.NativeStyle());
   end if;
 
+  return Path;
+end function;
+
+function SourceLine(Key: string; Number: int64): option of string;
+begin
   if not (Key in Sources) then
-    return None;
+    if not (Key in Digests) or (Paths.Extension(Key, Paths.NativeStyle()) <> '.fpas') then
+      return None;
+    end if;
+
+    case Fs.ReadBytes(Key) of
+      when Ok(const Data: array of uint8) if Fingerprints.ContentDigest(Data) = Digests[Key]:
+        Sources[Key] := Data;
+      when Ok(_), Error(_):
+        return None;
+    end case;
   end if;
 
   return SourceText.LineByNumber(Sources[Key], Number);
@@ -116,7 +135,7 @@ begin
   end if;
   const Message: string := try StringField(Doc, 'message');
   const Path: string := case StringField(Doc, 'file') of
-    when Some(const Text: string): Text;
+    when Some(const Text: string): SourceKey(Text);
     when None: '';
   end case;
   const Line: int64 := NumberField(Doc, 'line');

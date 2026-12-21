@@ -2,7 +2,9 @@
 
 The SDK ships one static runtime archive for its target. On Windows the file is
 `runtime/windows-x86_64.fpar`. On Linux it is `runtime/linux-x86_64.fpar`.
-A fresh application or test build reads the installed archive. It compiles the program and its units.
+FPAS checks the installed archive's fingerprint before it reuses an executable.
+When compilation needs the runtime, FPAS decodes the archive and links only reachable members.
+The SDK stores [standard-library unit objects](unit-objects.md) separately in `std/`.
 
 ## Build and rebuild
 
@@ -14,7 +16,7 @@ The [distribution build](distribution.md#verification) installs the byte-identic
 `fpas env --json` reports the selected file in `runtimeArchive`.
 With the default runtime root, FPAS uses the installed archive even when you override the standard-library root.
 Ordinary builds can use a read-only SDK.
-Run `fpas runtime build` to prepare a missing archive or report an existing one.
+Run `fpas runtime build` to prepare a missing archive or validate an existing one.
 After editing installed runtime sources, run `fpas runtime build --force` to rebuild the archive.
 Writing the installed archive requires write access to the runtime directory.
 

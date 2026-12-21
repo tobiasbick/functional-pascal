@@ -1,0 +1,161 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.SdkCache;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.SdkIndex as SdkIndex;
+uses Compiler.Workspace.StdUnits as StdUnits;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsAChangedUnitVisibilityFlagInTheSdkIndex();
+begin
+  const Root: string := Harness.Join(Harness.Repository(), 'bin/std');
+  var Data: array of uint8 := File.ReadBytes(Harness.Join(Root, SdkIndex.FileName)).Unwrap();
+  Assert.IsTrue(SdkIndex.Decode(Root, Data) is Some(_));
+
+  // The last flag before the checksum remains a valid Boolean after the bit flip.
+  const Position: int64 := Data.Length() - 5;
+  Data[Position] := Data[Position] xor cast 1 as uint8;
+  Assert.IsTrue(SdkIndex.Decode(Root, Data) is None);
+end procedure;
+
+@Test.Fact
+procedure RejectsACorruptStdUnitPayloadOnLookup();
+begin
+  const Digest: array of uint8 := Fingerprints.ContentDigest('source'.ToUtf8Bytes());
+  const Entry: StdUnits.UnitEntry := StdUnits.UnitEntry(
+    RelPath := 'demo.fpas', SourceDigest := Digest, Payload := 'checked'.ToUtf8Bytes()
+  );
+  var Data: array of uint8 := StdUnits.Encode(
+    UnitCache.PayloadVersion, 'test', Digest, Digest, [Entry]
+  );
+  const Original: StdUnits.BundleIndex := StdUnits.Open(Data).Unwrap();
+  Assert.Equal(Some(Entry.Payload), StdUnits.Lookup(Original, Entry.RelPath, Digest));
+
+  Data[Data.Length() - 1] := 0;
+  const Damaged: StdUnits.BundleIndex := StdUnits.Open(Data).Unwrap();
+  Assert.IsTrue(StdUnits.Lookup(Damaged, Entry.RelPath, Digest) = None);
+end procedure;
+
+@Test.Fact
+procedure ReusesPrebuiltStdUnitsAndFallsBackOnModifiedStdRoot();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'demo.fpas',
+    'program StdBundleDemo; uses Std.Console as Console; uses Std.Text.Strings as Strings;'#10
+    'begin if Strings.StartsWith(''ok'', ''o'') then Console.WriteLn(''ok'');'#10
+    'else Console.WriteLn(''patched''); end if; end; end program;'
+  );
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'fresh-cache', 'demo.fpas', 'demo.exe'], 0
+  );
+  Harness.Run(Home, 'demo.exe', [], 0, 'ok'#10, []);
+
+  // Only the program needs a local cache entry. The SDK supplies the standard units.
+  const DemoCache: string := Artifacts.LocationFor(
+    Harness.Join(Home, 'fresh-cache'),
+    Harness.Join(Home, 'demo.fpas'), UnitCache.Suffix
+  );
+  const ConsolePath: string := Harness.Join(Harness.Repository(), 'bin/std/console.fpas');
+  const ConsoleCache: string := Artifacts.LocationFor(
+    Harness.Join(Home, 'fresh-cache'),
+    ConsolePath, UnitCache.Suffix
+  );
+  Assert.IsTrue(Fs.Exists(DemoCache).Unwrap());
+  Assert.IsFalse(Fs.Exists(ConsoleCache).Unwrap());
+
+  // The SDK copy still contains the original index, semantic bundle and native archive.
+  const CustomStd: string := Harness.Join(Home, 'custom-std');
+  Assert.IsTrue(Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/std'), CustomStd).IsOk());
+  const CustomStrings: string := Harness.Join(CustomStd, 'text/strings.fpas');
+  const Original: string := File.ReadText(CustomStrings).Unwrap();
+  Harness.Write(
+    CustomStd,
+    'text/strings.fpas',
+    Strings.Replace(Original, 'return Scan.Matches(Text, Prefix, 0);', 'return false;')
+  );
+  discard Harness.Compiler(
+    Home,
+    ['--std-root', CustomStd, 'build', '--cache-dir', 'custom-cache', 'demo.fpas', 'demo2.exe'],
+    0
+  );
+  Harness.Run(Home, 'demo2.exe', [], 0, 'patched'#10, []);
+  const CustomStringsCache: string := Artifacts.LocationFor(
+    Harness.Join(Home, 'custom-cache'),
+    CustomStrings,
+    UnitCache.Suffix
+  );
+  Assert.IsTrue(Fs.Exists(CustomStringsCache).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsOverlappingSdkProjectsWithoutAnIndex();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Sdk: string := Harness.Join(Home, 'sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj","peer.fpasproj"]}');
+  const Spec: string := '{"version":1,"kind":"units","name":"std-a","standard":true,' +
+    '"namespaces":["Std.Demo"],"exports":["Std.Demo"]}';
+  Harness.Write(Sdk, 'core.fpasproj', Spec);
+  Harness.Write(Sdk, 'peer.fpasproj', Strings.Replace(Spec, 'std-a', 'std-b'));
+  Harness.Write(Sdk, 'demo.fpas', 'unit Std.Demo; end unit;');
+  Harness.Write(
+    Home,
+    'main.fpas',
+    'program Main; uses Std.Demo as Demo; begin null; end; end program;'
+  );
+
+  const Args: array of string := ['--std-root', Sdk, 'main.fpas'];
+  const Checked: Harness.Execution := Harness.Compiler(Home, ['check'] + Args, 1);
+  const Cached: Harness.Execution := Harness.Compiler(Home, ['check'] + Args, 1);
+  const Built: Harness.Execution := Harness.Compiler(Home, ['build'] + Args + ['main.exe'], 1);
+  Harness.ExpectText(Checked.Diagnostic, ['Namespace Std.Demo', 'overlaps']);
+  Assert.Equal(Checked.Diagnostic, Cached.Diagnostic);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure InvalidatesIndexedExportsAfterChangingTheManifest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Sdk: string := Harness.Join(Home, 'sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  const Spec: string := '{"version":1,"kind":"units","name":"std-a","standard":true,' +
+    '"namespaces":["Std"],"exports":["Std.Demo","Std.Other"]}';
+  Harness.Write(Sdk, 'core.fpasproj', Spec);
+  Harness.Write(Sdk, 'demo.fpas', 'unit Std.Demo; end unit;');
+  Harness.Write(Sdk, 'other.fpas', 'unit Std.Other; end unit;');
+  Harness.Write(
+    Home,
+    'main.fpas',
+    'program Main; uses Std.Demo as Demo; begin null; end; end program;'
+  );
+  discard Harness.Compiler(Home, ['--std-root', Sdk, 'runtime', 'index', 'sdk/std.index'], 0);
+
+  const Args: array of string := ['--std-root', Sdk, '--cache-dir', 'cache', 'main.fpas'];
+  discard Harness.Compiler(Home, ['build'] + Args + ['main.exe'], 0);
+  Harness.Write(Sdk, 'core.fpasproj', Strings.Replace(Spec, '"Std.Demo",', ''));
+  const Checked: Harness.Execution := Harness.Compiler(Home, ['check'] + Args, 1);
+  const Built: Harness.Execution := Harness.Compiler(Home, ['build'] + Args + ['main.exe'], 1);
+  Assert.ContainsText('Std.Demo', Checked.Diagnostic);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+end unit;
+

@@ -13,9 +13,9 @@ uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
 // Aux1 of an update whose source value ends at the update.
-public const Consumes: uint64 := 1;
+public const Consumes: uint64 := 4;
 // Aux1 of an update that copies a source with later uses.
-public const Copies: uint64 := 2;
+public const Copies: uint64 := 8;
 
 // Facts about one routine. Each address holds one byte or one bit row for each SSA value.
 type Context = record
@@ -172,7 +172,7 @@ begin
     const Slot: Ssa.Slot := Graph.Slots[cast Index as int64];
     if (Slot.Role = Op.RoleValue) and Follows(Prog, Slot.TypeId) then
       ArrayList.Append(
-        var Reversed, Ssa.Instruction(Kind := Op.Share, Aux0 := Index, Aux1 := Consumes)
+        var Reversed, Ssa.Instruction(Kind := Op.Share, Aux0 := Index, Aux1 := cast 1 as uint64)
       );
     end if;
 

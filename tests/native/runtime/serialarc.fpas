@@ -46,7 +46,11 @@ end procedure;
 procedure RebuildsUniqueValuesInPlace(Name: string; Stress: boolean; Minimum: int64);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Compile(Work.Directory, Repo('tests/native/arc/' + Name + '.fpas'), 'reuse.exe');
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Repo('tests/native/arc/' + Name + '.fpas'), 'reuse.exe'],
+    0
+  );
   var Environment: dict of string to string := [
     'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1'
   ];
@@ -72,7 +76,11 @@ end procedure;
 procedure UnwindsRecursiveTokens();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Compile(Work.Directory, Repo('tests/native/arc/recursive.fpas'), 'recursive.exe');
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Repo('tests/native/arc/recursive.fpas'), 'recursive.exe'],
+    0
+  );
   const Run: Harness.Execution := Harness.RunWithEnv(
     Work.Directory, 'recursive.exe', ['fail'], [
       'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_STRESS': '1'

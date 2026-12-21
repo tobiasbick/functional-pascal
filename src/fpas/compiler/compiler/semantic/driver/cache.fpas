@@ -7,6 +7,7 @@ uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Driver.Cache.Body as Body;
 uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Driver.Cache.Summary as Summary;
 uses Compiler.Semantic.Driver.Cache.Surface as Surface;
 uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
 uses Compiler.Semantic.Model as Model;
@@ -25,16 +26,19 @@ begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
   const InterfaceDigest: array of uint8 := Wire.ReadFrame(var Input);
   const Dependencies: array of uint8 := Wire.ReadFrame(var Input);
+  const SummaryBytes: array of uint8 := Wire.ReadFrame(var Input);
   const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
   const CheckedBytes: array of uint8 := Wire.ReadFrame(var Input);
   if Wire.Done(Input) and (InterfaceDigest.Length() = DigestLength)
     and (Dependencies.Length() = DigestLength)
+    and (SummaryBytes.Length() > 0)
     and (CheckedBytes.Length() > 0)
   then
     return Model.RecordData(
       SourceDigest := SourceDigest,
       InterfaceDigest := InterfaceDigest,
       Dependencies := Dependencies,
+      SummaryBytes := SummaryBytes,
       SyntaxBytes := SyntaxBytes,
       CheckedBytes := CheckedBytes
     );
@@ -43,8 +47,8 @@ begin
   return Model.RecordData(SourceDigest := SourceDigest);
 end function;
 
-// Encode checked unit Item from State into a cache payload using Saved syntax bytes when present,
-// Own interface digest, and Dependencies digest.
+// Encode checked unit Item from State with the Own interface digest and Dependencies digest.
+// Reuse Saved syntax and restored bodies. IncludeSyntax also stores newly parsed syntax.
 public function EncodePayload(
   State: Model.WorkspaceSemantics;
   Item: Model.UnitSemantics;
@@ -66,9 +70,46 @@ begin
   var Output: Wire.Writer := Wire.Writer();
   Wire.Frame(var Output, Own);
   Wire.Frame(var Output, Dependencies);
+  Wire.Frame(var Output, Summary.Encode(Item));
   Wire.Frame(var Output, SyntaxBytes);
-  Wire.Frame(var Output, Body.Encode(State, Item));
+  if (Item.Checks = 0) and (Saved.CheckedBytes.Length() > 0) then
+    Wire.Frame(var Output, Saved.CheckedBytes);
+  else
+    Wire.Frame(var Output, Body.Encode(State, Item));
+  end if;
+
   return Wire.Finish(Output);
+end function;
+
+// Fingerprint the source bytes and resolved imports of Item in declaration order.
+// Dependencies covers project flags and public interfaces. Private edits must also
+// invalidate flow facts and native code, even when imports were checked separately.
+public function ValidationStamp(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  SourceDigest: array of uint8;
+  Dependencies: array of uint8
+): array of uint8;
+requires Dependencies.Length() = DigestLength;
+ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
+begin
+  if SourceDigest.Length() <> DigestLength then
+    return [];
+  end if;
+
+  var Data: array of uint8 := SourceDigest + Dependencies;
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      const Stamp: array of uint8 := State.Units[Item.Imports[Use.Alias]].ValidationStamp;
+      if Stamp.Length() <> DigestLength then
+        return [];
+      end if;
+
+      Data := Data + Stamp;
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Data);
 end function;
 
 // Restore a cached syntax tree over Document and Heading.
@@ -110,6 +151,12 @@ begin
   return Body.Restore(Bytes, Registry, var State, var Item);
 end function;
 
+// Restore a unit's cached flow-validation summary and return facts from Bytes.
+public function RestoreSummary(Bytes: array of uint8; var Item: Model.UnitSemantics): boolean;
+begin
+  return Summary.Restore(Bytes, var Item);
+end function;
+
 // Compute the dependency fingerprint of Item from its project flags and imported interfaces.
 public function DependencyStamp(
   State: Model.WorkspaceSemantics;
@@ -118,7 +165,14 @@ public function DependencyStamp(
 ): array of uint8;
 begin
   var Output: Wire.Writer := Wire.Writer();
-  Wire.Text(var Output, Item.Project);
+  Wire.Text(
+    var Output,
+    if Item.Standard then
+      'std:' + Item.ProjectName
+    else
+      Item.Project
+    end if
+  );
   Wire.Text(var Output, Item.ProjectName);
   Wire.Flag(var Output, Item.InternalOnly);
   Wire.Flag(var Output, Item.Standard);
@@ -126,8 +180,15 @@ begin
     Wire.Text(var Output, Use.Alias);
     if Use.Alias in Item.Imports then
       const Target: int64 := Item.Imports[Use.Alias];
-      Wire.Text(var Output, State.Units[Target].Source.Document.Path);
-      Wire.Text(var Output, State.Units[Target].Project);
+      const Imported: Model.UnitSemantics := State.Units[Target];
+      if Imported.Standard then
+        Wire.Text(var Output, Imported.Source.Heading.Name);
+        Wire.Text(var Output, 'std:' + Imported.ProjectName);
+      else
+        Wire.Text(var Output, Imported.Source.Document.Path);
+        Wire.Text(var Output, Imported.Project);
+      end if;
+
       Wire.Frame(var Output, ArrayList.Get(InterfacesByUnit, Target));
     else
       Wire.Text(var Output, '');

@@ -30,10 +30,10 @@ end procedure;
 public function Trap(State: Mem.Address; Routine: uint64; Divisor: boolean): uint64;
 begin
   if Routines.Runtime(Code.Program(), Routine) then
-    return Code.Get(State, Code.RawFailure);
+    return Code.TrapTarget(State, Code.RawFailure);
   end if;
 
-  return Code.Get(
+  return Code.TrapTarget(
     State, if Divisor then
       Code.IntegerZeroDivisor
     else

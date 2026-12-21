@@ -9,14 +9,14 @@ uses Std.Process as Process;
 // Record the actual compiler invocation order without a full self-build.
 begin
   const Args: array of string := Process.Arguments();
-  if (Args.Length() <> 7) or (Args[0] <> '--cache-max-mb') or (Args[1] <> '0')
-    or (Args[4] <> 'build')
+  if (Args.Length() <> 8) or (Args[0] <> '--cache-max-mb') or (Args[1] <> '0')
+    or (Args[4] <> 'build') or (Args[5] <> '--release')
   then
     panic('expected an uncached build');
   end if;
 
   const Style: Paths.Style := Paths.NativeStyle();
-  const Side: string := Paths.Name(Paths.Parent(Args[6], Style), Style);
+  const Side: string := Paths.Name(Paths.Parent(Args[7], Style), Style);
   // Give the baseline a distinct allocation profile even when both sides use this program.
   if Side = 'baseline' then
     const Padding: array of int64 := array.CreateFilled(131072, cast 7 as int64);
@@ -32,7 +32,7 @@ begin
     'current'
   end if;
   discard File.AppendText(Process.ExecutablePath() + '.log', Side + #10).Unwrap();
-  discard File.WriteText(Args[6], Image).Unwrap();
+  discard File.WriteText(Args[7], Image).Unwrap();
 end;
 
 end program;

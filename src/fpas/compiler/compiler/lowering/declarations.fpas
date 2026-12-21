@@ -10,10 +10,12 @@ uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Declarations.CTypes as CTypes;
 uses Compiler.Lowering.Declarations.DataTypes as DataTypes;
 uses Compiler.Lowering.Declarations.Foreign as Ffi;
+uses Compiler.Lowering.Declarations.Modifiers as Modifiers;
 uses Compiler.Lowering.Declarations.Records as Records;
 uses Compiler.Lowering.Declarations.Routines as Routines;
 uses Compiler.Lowering.Declarations.Templates as Templates;
 uses Compiler.Lowering.Declarations.Variants as Variants;
+uses Compiler.Lowering.Deferred as Deferred;
 uses Compiler.Lowering.Expressions as Expr;
 uses Compiler.Lowering.Expressions.Calls as Calls;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
@@ -301,22 +303,11 @@ begin
   );
 end procedure;
 
-// Each field default is evaluated in the declaration's scope when called by a constructor.
-procedure RecordFieldDeclaration(
-  Tree: Syntax.Pool;
-  Item: Nodes.Node;
-  Name: string;
-  Slots: array of int64;
-  var SlotCursor: int64
-);
+// Emit the default initializer for record field Item into its reserved Slot.
+public procedure EmitFieldDefault(Tree: Syntax.Pool; Item: Nodes.Node; Name: string; Slot: int64);
 begin
   const TypeId: int64 := FirstNonAnnotation(Tree, Item);
-  if (TypeId < 0) or (TypeId = Item.LastChild) then
-    return;
-  end if;
   const FieldType: int64 := TypeSyntax.TypeOf(TypeId);
-  const Slot: int64 := Slots[SlotCursor];
-  SlotCursor := SlotCursor + 1;
   Val.ResetFrameState();
   ImageRoutines.CurrentResult := FieldType;
   Val.Expected := FieldType;
@@ -338,6 +329,30 @@ begin
     Slot, FieldKey.ToUtf8Bytes(),
     ImageTypes.SignatureType(FieldType, []), 0
   );
+end procedure;
+
+// Each field default is evaluated in the declaration's scope when called by a constructor.
+procedure RecordFieldDeclaration(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var SlotCursor: int64;
+  Defer: boolean
+);
+begin
+  const TypeId: int64 := FirstNonAnnotation(Tree, Item);
+  if (TypeId < 0) or (TypeId = Item.LastChild) then
+    return;
+  end if;
+  const Slot: int64 := Slots[SlotCursor];
+  SlotCursor := SlotCursor + 1;
+  if Defer then
+    Deferred.RegisterFieldDefault(NodeId, Name, Slot);
+  else
+    EmitFieldDefault(Tree, Item, Name, Slot);
+  end if;
 end procedure;
 
 // A program-level `var` or `const` with a required type. Its initializer becomes its own function.
@@ -373,6 +388,38 @@ begin
   end if;
 end procedure;
 
+procedure RecordMembers(
+  Tree: Syntax.Pool;
+  RecordNode: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var SlotCursor: int64;
+  Defer: boolean
+);
+begin
+  var Child: int64 := RecordNode.FirstChild;
+  while Child >= 0 do
+    const NodeId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
+    Child := Item.NextSibling;
+    if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method]) then
+      continue;
+    end if;
+
+    if Item.Tag = Nodes.Kind.Field then
+      RecordFieldDeclaration(Tree, NodeId, Item, Name, Slots, var SlotCursor, Defer);
+    elsif Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
+      const Slot: int64 := Slots[SlotCursor];
+      SlotCursor := SlotCursor + 1;
+      if Defer and not Modifiers.IsReleaseModifier(Item) then
+        Deferred.RegisterRoutine(NodeId, Name + '.', Slot, false);
+      else
+        Routines.EmitDeclaration(Tree, Item, Name + '.', Slot, false);
+      end if;
+    end if;
+  end while;
+end procedure;
+
 // Compile RecordNode's methods and field defaults into their reserved Slots in source order.
 public procedure RecordDeclaration(
   Tree: Syntax.Pool;
@@ -382,22 +429,7 @@ public procedure RecordDeclaration(
   var SlotCursor: int64
 );
 begin
-  var Child: int64 := RecordNode.FirstChild;
-  while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
-    Child := Item.NextSibling;
-    if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method]) then
-      continue;
-    end if;
-
-    if Item.Tag = Nodes.Kind.Field then
-      RecordFieldDeclaration(Tree, Item, Name, Slots, var SlotCursor);
-    elsif Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
-      const Slot: int64 := Slots[SlotCursor];
-      SlotCursor := SlotCursor + 1;
-      Routines.EmitDeclaration(Tree, Item, Name + '.', Slot, false);
-    end if;
-  end while;
+  RecordMembers(Tree, RecordNode, Name, Slots, var SlotCursor, false);
 end procedure;
 
 // Compile Source's declarations in syntax order.
@@ -406,6 +438,7 @@ begin
   const SourceFile: Syntax.SyntaxFile := Source.Source;
   DataTypes.Prepare(SourceFile);
   const Slots: array of int64 := Prepare(SourceFile);
+  ImageRoutines.SetObjectUnit(Slots, UnitSymbols.ActiveUnit(), Archive.Selected.Members.Length());
   const Tree: Syntax.Pool := SourceFile.Tree;
   var SlotCursor: int64 := 0;
   var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
@@ -428,9 +461,17 @@ begin
         end if;
 
         const SaveError: boolean := (Item.Tag = Nodes.Kind.CImport) and CTypes.HasSaveError(NodeId);
-        Routines.EmitDeclaration(Tree, Item, '', Slot, SaveError);
-        if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
-          AnnotateRoutine(Tree, Markers, Slot, Item.Name);
+        // Explicit runtime imports resolve every declaration against the archive, including C imports.
+        if Deferred.EagerAll or EntryBindings.FromRuntime
+          or (Markers.Present and (Item.Tag <> Nodes.Kind.CImport))
+          or Markers.EntryPresent
+        then
+          Routines.EmitDeclaration(Tree, Item, '', Slot, SaveError);
+          if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
+            AnnotateRoutine(Tree, Markers, Slot, Item.Name);
+          end if;
+        else
+          Deferred.RegisterRoutine(NodeId, '', Slot, SaveError);
         end if;
       end if;
     elsif Item.Modifier = 'external' then
@@ -441,7 +482,7 @@ begin
       GlobalDeclaration(Tree, Item, Item.Tag = Nodes.Kind.VarDecl, Slot);
     elsif Item.Tag = Nodes.Kind.RecordType then
       if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
-        RecordDeclaration(Tree, Item, Item.Name, Slots, var SlotCursor);
+        RecordMembers(Tree, Item, Item.Name, Slots, var SlotCursor, not Deferred.EagerAll);
       end if;
     end if;
   end while;

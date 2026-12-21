@@ -303,6 +303,10 @@ begin
   end for;
 
   for Item: Model.UnitSemantics in State.Units do
+    if Item.FlowValidated then
+      continue;
+    end if;
+
     for Page: array of Model.RefRecord in Item.References do
       for Use: Model.RefRecord in Page do
         const Caller: int64 := Use.EnclosingSymbol;
@@ -375,6 +379,18 @@ end procedure;
 // Report reachable fallthrough in routines that declare a result.
 public procedure Validate(var State: Model.WorkspaceSemantics);
 begin
+  var Pending: boolean := false;
+  for Item: Model.UnitSemantics in State.Units do
+    if not Item.FlowValidated then
+      Pending := true;
+      break;
+    end if;
+  end for;
+
+  if not Pending then
+    return;
+  end if;
+
   var Facts: ReturnFacts := ReturnFacts(TypeTable := State.TypeTable);
   var Routines: ArrayList.Buffer of int64 := ArrayList.Empty();
   for Id: int64 := 0 to State.SymbolCount - 1 do
@@ -385,12 +401,46 @@ begin
     const Body: int64 := BodyOf(State, Entry);
     ArrayList.Append(var Facts.Bodies, Body);
     ArrayList.Append(var Facts.MayReturn, false);
-    if Body >= 0 then
+    if (Body >= 0) and not State.Units[Entry.OwnerUnit].FlowValidated then
       ArrayList.Append(var Routines, Id);
     end if;
   end for;
 
+  for Item: Model.UnitSemantics in State.Units do
+    if not Item.FlowValidated then
+      continue;
+    end if;
+
+    for Slot: int64 in Item.ReturnFacts do
+      if (Slot >= 0) and (Slot < Item.Symbols.Length()) then
+        ArrayList.Set(var Facts.MayReturn, Item.Symbols[Slot], true);
+      end if;
+    end for;
+  end for;
+
+  if ArrayList.Length(Routines) = 0 then
+    return;
+  end if;
+
   DiscoverReturns(State, Routines, var Facts);
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[UnitId];
+    if Item.FlowValidated then
+      continue;
+    end if;
+
+    var SavedFacts: ArrayList.Buffer of int64 := ArrayList.Empty();
+    for Slot: int64 := 0 to Item.Symbols.Length() - 1 do
+      const SymId: int64 := Item.Symbols[Slot];
+      if (ArrayList.Get(Facts.Bodies, SymId) >= 0) and ArrayList.Get(Facts.MayReturn, SymId) then
+        ArrayList.Append(var SavedFacts, Slot);
+      end if;
+    end for;
+
+    Item.ReturnFacts := ArrayList.Finish(SavedFacts);
+    State.Units[UnitId] := Item;
+  end for;
+
   for Index: int64 := 0 to ArrayList.Length(Routines) - 1 do
     const Id: int64 := ArrayList.Get(Routines, Index);
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);

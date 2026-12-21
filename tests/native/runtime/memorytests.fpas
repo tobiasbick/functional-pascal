@@ -44,7 +44,9 @@ begin
     Harness.Repository(),
     'tests/native/runtime/exclusive_values.fpas'
   );
-  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'fixture.exe'], 0
+  );
   Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'ok'#10, []);
   Transfers.RunIn(Work.Directory, Source, '', 0, 'ok'#10, '', 350000);
   const Run: Harness.Execution := Harness.RunWithEnv(

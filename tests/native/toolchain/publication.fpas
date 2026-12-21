@@ -136,7 +136,7 @@ begin
   const Rebuilt: string := Harness.Join(Work.Directory, 'rebuilt.exe');
   const Build: Harness.Execution := Harness.CompilerWithTimeout(
     Root,
-    ['build', Source, Rebuilt],
+    ['build', '--release', Source, Rebuilt],
     0,
     480000
   );

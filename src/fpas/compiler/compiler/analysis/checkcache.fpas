@@ -3,7 +3,10 @@
 unit Compiler.Analysis.CheckCache;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
 
 uses Compiler.Semantic.Driver as Driver;
@@ -19,12 +22,29 @@ uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.Cache.Policy as Policy;
 uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.StdUnits as StdUnits;
 uses Compiler.Workspace.Store as Workspace;
 
 // Filename suffix and storage version for one checked source unit.
 public const Suffix: string := '.unit-1';
 
-const PayloadVersion: string := '12';
+// Payload format version for checked unit cache entries and prebuilt std.units bundles.
+public const PayloadVersion: string := '14';
+
+type PendingSave = record
+  public UnitId: int64;
+  public Cache: Session;
+  public Saved: Model.RecordData;
+  public Own: array of uint8;
+  public Dependencies: array of uint8;
+  public BodyProblemCount: int64;
+end record;
+
+var CachedStdRoot: string := '';
+var CachedStdDigest: array of uint8 := [];
+var CachedCompilerDigest: array of uint8 := [];
+var CachedStdLoaded: boolean := false;
+var CachedStdIndex: option of StdUnits.BundleIndex := None;
 
 // Persistent settings and tool identity for this analysis invocation.
 public type Session = record
@@ -43,6 +63,7 @@ begin
     return Session();
   end if;
 
+  Fingerprints.LoadStatCache(Directory);
   case Fingerprints.FileDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8):
       return Session(
@@ -59,10 +80,109 @@ begin
   return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + Suffix);
 end function;
 
-// Load the syntax and semantic payload for an unchanged source from its cache file.
-function Load(Cache: Session; Path: string; SourceDigest: array of uint8): Model.RecordData;
+function RelativeInside(Root: string; Path: string): option of string;
+begin
+  if Root = '' then
+    return None;
+  end if;
+
+  const Style: Paths.Style := Paths.NativeStyle();
+  case Paths.RelativeTo(Root, Path, Style) of
+    when Some(const Tail: string):
+      if (Tail = '..') or ((Tail.Length() >= 3) and (Tail[0] = '.') and (Tail[1] = '.')
+        and ((Tail[2] = '/') or (Tail[2] = '\')))
+      then
+        return None;
+      end if;
+
+      return Some(Paths.Normalize(Tail, Paths.Style.Posix));
+    when None:
+      return None;
+  end case;
+end function;
+
+function EnsureStdBundle(
+  StandardRoot: string;
+  StandardDigest: array of uint8
+): option of StdUnits.BundleIndex;
+begin
+  if (StandardRoot = '') or (StandardDigest.Length() <> 40) or (Policy.Current().MaxMb = 0) then
+    return None;
+  end if;
+
+  var CompilerDigest: array of uint8 := [];
+  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      CompilerDigest := Digest;
+    when Error(_):
+      return None;
+  end case;
+
+  if CachedStdLoaded and (CachedStdRoot = StandardRoot)
+    and (CachedStdDigest = StandardDigest)
+    and (CachedCompilerDigest = CompilerDigest)
+  then
+    return CachedStdIndex;
+  end if;
+
+  CachedStdRoot := StandardRoot;
+  CachedStdDigest := StandardDigest;
+  CachedCompilerDigest := CompilerDigest;
+  CachedStdLoaded := true;
+  CachedStdIndex := None;
+  const BundlePath: string := Paths.Join(StandardRoot, StdUnits.FileName, Paths.NativeStyle());
+  case Fs.ReadBytes(BundlePath) of
+    when Ok(const Data: array of uint8):
+      case StdUnits.Open(Data) of
+        when Some(const Opened: StdUnits.BundleIndex):
+          if (Opened.PayloadVersion = PayloadVersion)
+            and (Opened.TargetName = Target.HostTarget())
+            and (Opened.CompilerDigest = CompilerDigest)
+            and (Opened.SdkDigest = StandardDigest)
+          then
+            CachedStdIndex := Some(Opened);
+          end if;
+        when None:
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return CachedStdIndex;
+end function;
+
+// Load the syntax and semantic payload for an unchanged source from std.units or its cache file.
+function Load(
+  Cache: Session;
+  StandardRoot: string;
+  StdBundle: option of StdUnits.BundleIndex;
+  Path: string;
+  SourceDigest: array of uint8
+): Model.RecordData;
 begin
   const Miss: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
+  case StdBundle of
+    when Some(const Bundle: StdUnits.BundleIndex):
+      case RelativeInside(StandardRoot, Path) of
+        when Some(const RelPosix: string):
+          case StdUnits.Lookup(Bundle, RelPosix, SourceDigest) of
+            when Some(const Slice: array of uint8):
+              var Decoded: Model.RecordData := SemanticCache.DecodePayload(Slice, SourceDigest);
+              if Decoded.CheckedBytes.Length() > 0 then
+                Decoded.FromStdBundle := true;
+                return Decoded;
+              end if;
+            when None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
   if Cache.Directory = '' then
     return Miss;
   end if;
@@ -92,20 +212,19 @@ end function;
 function Source(
   var Snapshot: Workspace.Snapshot;
   Cache: Session;
+  StandardRoot: string;
+  StdBundle: option of StdUnits.BundleIndex;
   Path: string;
   var Saved: Model.RecordData
 ): option of Pool.SyntaxFile;
 begin
-  if Cache.Directory = '' then
-    return Workspace.Parse(var Snapshot, Path);
-  end if;
   var Sources: SourceFiles.Cache := Snapshot.Sources;
   case SourceFiles.Header(var Sources, Path, true) of
     when Some(const Found: SourceFiles.Entry):
       case Found.Document of
         when Some(const Document: Directives.Document):
           const Digest: array of uint8 := Fingerprints.ContentDigest(Found.Bytes);
-          Saved := Load(Cache, Path, Digest);
+          Saved := Load(Cache, StandardRoot, StdBundle, Path, Digest);
           if (Saved.SyntaxBytes.Length() > 0) and (Document.Failure = None) then
             const Heading: Pool.Header := Parser.ParseHeader(Document, true);
             if Heading.Problems.Length() = 0 then
@@ -181,10 +300,22 @@ end procedure;
 function CheckUnits(
   var Snapshot: Workspace.Snapshot;
   ProjectCache: Session;
-  RuntimeCache: Session
+  RuntimeCache: Session;
+  RequireStamps: boolean
 ): Model.WorkspaceSemantics;
 begin
-  if (ProjectCache.Directory = '') and (RuntimeCache.Directory = '') then
+  const StandardRoot: string := if Snapshot.StandardManifest <> '' then
+    Paths.Parent(Snapshot.StandardManifest, Paths.NativeStyle())
+  else
+    ''
+  end if;
+  const StdBundle: option of StdUnits.BundleIndex := EnsureStdBundle(
+    StandardRoot,
+    Snapshot.StandardDigest
+  );
+  if not RequireStamps and (ProjectCache.Directory = '') and (RuntimeCache.Directory = '')
+    and (StdBundle = None)
+  then
     return Driver.CheckWorkspace(var Snapshot);
   end if;
 
@@ -199,7 +330,11 @@ begin
     else
       ProjectCache
     end if;
-    return Source(var Input, Cache, Path, var Saved);
+    if not RequireStamps and (Cache.Directory = '') and (StdBundle = None) then
+      return Workspace.Parse(var Input, Path);
+    end if;
+
+    return Source(var Input, Cache, StandardRoot, StdBundle, Path, var Saved);
   end function;
 
   var State: Model.WorkspaceSemantics := Model.Empty();
@@ -226,6 +361,7 @@ begin
   else
     Maps.Empty(Maps.HashText)
   end if;
+  var PendingSaves: ArrayList.Buffer of PendingSave := ArrayList.Empty();
   var Position: int64 := 0;
   const Total: int64 := State.UnitOrder.Length();
   for Id: int64 in State.UnitOrder do
@@ -245,31 +381,78 @@ begin
       InterfacesByUnit
     );
     ArrayList.Set(var InterfacesByUnit, Id, Fingerprints.ContentDigest(Own + Dependencies));
+    Item.ValidationStamp := SemanticCache.ValidationStamp(
+      State,
+      Item,
+      Saved.SourceDigest,
+      Dependencies
+    );
     const Path: string := Item.Source.Document.Path;
     // Cached syntax omits parser diagnostics. Restoring a body also replaces the
     // diagnostics from source discovery and declaration registration.
-    const Cacheable: boolean := (Cache.Directory <> '') and (Item.Problems.Length() = 0);
-    if Cacheable and (Saved.Dependencies = Dependencies) and SemanticCache.RestoreBody(
+    const Cacheable: boolean := ((Cache.Directory <> '') or Saved.FromStdBundle)
+      and (Item.Problems.Length() = 0);
+    const Restored: boolean := Cacheable and (Saved.Dependencies = Dependencies)
+      and SemanticCache.RestoreBody(
       Saved.CheckedBytes,
       Registry,
       var State,
       var Item
-    )
-    then
+    );
+    if Restored then
+      discard SemanticCache.RestoreSummary(Saved.SummaryBytes, var Item);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       Inputs.OnActivity('phase.started', 'Check', Path, Position, Total);
       Driver.CheckSignatures(var State, var Item);
       Driver.CheckBody(var State, var Item);
-      if Cacheable and Item.Checked then
-        Save(Cache, State, Item, Saved, Own, Dependencies);
-      end if;
+    end if;
+
+    if Cacheable and (Cache.Directory <> '') and Item.Checked
+      and not (Restored and (Item.FlowValidated or Saved.FromStdBundle))
+    then
+      ArrayList.Append(
+        var PendingSaves,
+        PendingSave(
+          UnitId := Id,
+          Cache := Cache,
+          Saved := Saved,
+          Own := Own,
+          Dependencies := Dependencies,
+          BodyProblemCount := Item.Problems.Length()
+        )
+      );
     end if;
 
     State.Units[Id] := Item;
   end for;
 
-  Driver.Finish(var State);
+  Driver.FinishValidation(var State);
+  // Instance checks can stop early after an error in any unit. Only a successful
+  // pass certifies new summaries. Signature and body diagnostics stay cacheable.
+  const Validated: boolean := Driver.Problems(State, 1).Problems.Length() = 0;
+  const ToSave: array of PendingSave := ArrayList.Finish(PendingSaves);
+  for Entry: PendingSave in ToSave do
+    var Item: Model.UnitSemantics := State.Units[Entry.UnitId];
+    Item.FlowValidated := Validated and (Item.ValidationStamp.Length() > 0)
+      and (Item.RejectedImports.Length() = 0);
+    if not Item.FlowValidated and (Item.Checks = 0) then
+      continue;
+    end if;
+
+    State.Units[Entry.UnitId] := Item;
+
+    if Item.Problems.Length() > Entry.BodyProblemCount then
+      var BodyOnly: Model.UnitSemantics := Item;
+      BodyOnly.Problems := Arrays.Slice(Item.Problems, 0, Entry.BodyProblemCount);
+      BodyOnly.FlowValidated := false;
+      Save(Entry.Cache, State, BodyOnly, Entry.Saved, Entry.Own, Entry.Dependencies);
+    else
+      Save(Entry.Cache, State, Item, Entry.Saved, Entry.Own, Entry.Dependencies);
+    end if;
+  end for;
+
+  Driver.FinishEffects(var State);
   return State;
 end function;
 
@@ -287,7 +470,15 @@ end function;
 // Analyze Snapshot and reuse checked units from Cache when their source and imports match.
 public function Check(var Snapshot: Workspace.Snapshot; Cache: Session): Model.WorkspaceSemantics;
 begin
-  return CheckUnits(var Snapshot, Cache, Session());
+  return CheckUnits(var Snapshot, Cache, Session(), false);
+end function;
+
+// Check Snapshot for the native standard-library archive and compute validation stamps
+// even when the cache policy disables persistent reads and writes.
+public function CheckForArchive(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
+begin
+  const Cache: Session := OpenProject(Snapshot);
+  return CheckUnits(var Snapshot, Cache, Session(), true);
 end function;
 
 // Analyze Snapshot using its project or workspace cache.
@@ -314,7 +505,7 @@ begin
     Tool := Context;
     Qualifier := '.' + Fingerprints.Text(Digest[8..15]);
   end with;
-  return CheckUnits(var Snapshot, Session(), RuntimeCache);
+  return CheckUnits(var Snapshot, Session(), RuntimeCache, false);
 end function;
 
 end unit;

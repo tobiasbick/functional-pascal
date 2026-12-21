@@ -109,6 +109,7 @@ Projects, workspaces, units, caches, runtime entries, and compiled programs.
 | [Programs](../../../tests/fpas/compiler/conformance/build/programs.fpas) | Compiled language fixtures, including [array factories](../../../tests/fpas/compiler/array_factories.fpas), [syntax edge cases](../../../tests/fpas/compiler/syntax_edge_cases.fpas), and [domain types](../../../tests/fpas/compiler/types_extra.fpas) |
 | [Runtime routines](../../../tests/fpas/compiler/conformance/build/runtime/routines.fpas) | Raw memory, runtime routines, layout constants, and frame holds |
 | [Runtime entries](../../../tests/fpas/compiler/conformance/build/entries.fpas) | Runtime import bindings and rejected entry declarations |
+| [SDK cache](../../../tests/fpas/compiler/conformance/build/sdkcache.fpas) | Prebuilt unit checksums, changed sources and exports, and SDK discovery without an index |
 | [Unit cache](../../../tests/fpas/compiler/conformance/build/unitcache.fpas) | Reuse across check and build, body and interface edits, cached diagnostics, symbol relocation, call substitutions, captures, corruption recovery, and cache policy |
 | [Units](../../../tests/fpas/compiler/conformance/build/units.fpas) | Unit resolution, unit paths, visibility, and import cycles |
 

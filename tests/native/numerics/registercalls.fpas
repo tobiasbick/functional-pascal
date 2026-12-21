@@ -16,7 +16,9 @@ begin
   const Source: string := Harness.Join(
     Harness.Repository(), 'tests/native/numerics/ssa_register_calls.fpas'
   );
-  Harness.Compile(Work.Directory, Source, 'registers.exe');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'registers.exe'], 0
+  );
   Harness.Run(Work.Directory, 'registers.exe', ['deep'], 0, 'ok'#10, []);
   Harness.Run(Work.Directory, 'registers.exe', ['reverse'], 0, 'ok'#10, []);
 

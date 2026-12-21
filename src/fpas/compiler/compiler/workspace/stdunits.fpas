@@ -1,0 +1,170 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.StdUnits;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Wire.Stream as Stream;
+
+// Filename of the prebuilt standard-library semantic bundle stored inside a standard-library root.
+public const FileName: string := 'std.units';
+
+const Magic: array of uint8 := 'FPASSTDU2'.ToUtf8Bytes();
+const DigestLength: int64 := 40;
+const MaxBytes: int64 := 67108864;
+
+// One encoded unit payload stored in a prebuilt std.units bundle.
+public type UnitEntry = record
+  // Normalized POSIX path relative to the standard-library root.
+  public RelPath: string;
+  // Length-prefixed SHA-256 digest of the raw source file bytes.
+  public SourceDigest: array of uint8;
+  // Encoded semantic cache payload for the bundle's payload version.
+  public Payload: array of uint8;
+end record;
+
+type Location = record
+  public Offset: int64;
+  public Size: int64;
+  public SourceDigest: array of uint8;
+  public PayloadDigest: array of uint8;
+end record;
+
+// In-memory table of contents for a lazily sliced std.units bundle.
+public type BundleIndex = record
+  // Semantic cache payload version used to encode every entry.
+  public PayloadVersion: string := '';
+  // Host target identifier used when encoding the bundle.
+  public TargetName: string := '';
+  // Digest of the compiler executable that produced the bundle.
+  public CompilerDigest: array of uint8 := [];
+  // Content digest recorded in the matching std.index.
+  public SdkDigest: array of uint8 := [];
+  Entries: dict of string to Location := [:];
+  Base: int64 := 0;
+  Raw: array of uint8 := [];
+end record;
+
+// Encode Units with PayloadVersion for TargetName. CompilerDigest and SdkDigest identify
+// the compiler and standard library that produced the returned bundle.
+public function Encode(
+  PayloadVersion: string;
+  TargetName: string;
+  CompilerDigest: array of uint8;
+  SdkDigest: array of uint8;
+  Units: array of UnitEntry
+): array of uint8;
+requires (CompilerDigest.Length() = DigestLength) and (SdkDigest.Length() = DigestLength);
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Text(var Out, PayloadVersion);
+  Stream.Text(var Out, TargetName);
+  Stream.Frame(var Out, CompilerDigest);
+  Stream.Frame(var Out, SdkDigest);
+  Stream.Number(var Out, Units.Length());
+  for Item: UnitEntry in Units do
+    Stream.Text(var Out, Item.RelPath);
+    Stream.Frame(var Out, Item.SourceDigest);
+    Stream.Frame(var Out, Fingerprints.ContentDigest(Item.Payload));
+    Stream.Number(var Out, Item.Payload.Length());
+  end for;
+
+  for Item: UnitEntry in Units do
+    Stream.Append(var Out, Item.Payload);
+  end for;
+
+  return Stream.Finish(Out);
+end function;
+
+// Return the validated bundle index in Data, or None for a malformed header or table.
+public function Open(Data: array of uint8): option of BundleIndex;
+begin
+  if (Data.Length() < Magic.Length()) or (Data.Length() > MaxBytes) then
+    return None;
+  end if;
+
+  for I: int64 := 0 to Magic.Length() - 1 do
+    if Data[I] <> Magic[I] then
+      return None;
+    end if;
+  end for;
+
+  var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  const PayloadVersion: string := Stream.ReadText(var Inp);
+  const TargetName: string := Stream.ReadText(var Inp);
+  const CompilerDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const SdkDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const UnitCount: int64 := Stream.Count(var Inp);
+  if not Inp.Valid or (PayloadVersion = '') or (TargetName = '')
+    or (CompilerDigest.Length() <> DigestLength)
+    or (SdkDigest.Length() <> DigestLength)
+  then
+    return None;
+  end if;
+
+  var Entries: dict of string to Location := [:];
+  var Extent: int64 := 0;
+  for I: int64 := 0 to UnitCount - 1 do
+    const RelPath: string := Stream.ReadText(var Inp);
+    const SourceDigest: array of uint8 := Stream.ReadFrame(var Inp);
+    const PayloadDigest: array of uint8 := Stream.ReadFrame(var Inp);
+    const Size: int64 := Stream.ReadNumber(var Inp);
+    if not Inp.Valid or (RelPath = '') or (RelPath in Entries)
+      or (SourceDigest.Length() <> DigestLength) or (PayloadDigest.Length() <> DigestLength)
+      or (Size <= 0) or (Size > Data.Length() - Extent)
+    then
+      return None;
+    end if;
+
+    Entries[RelPath] := Location(
+      Offset := Extent, Size := Size,
+      SourceDigest := SourceDigest, PayloadDigest := PayloadDigest
+    );
+    Extent := Extent + Size;
+  end for;
+
+  if not Inp.Valid or (Extent <> Data.Length() - Inp.Offset) then
+    return None;
+  end if;
+
+  return Some(
+    BundleIndex(
+      PayloadVersion := PayloadVersion,
+      TargetName := TargetName,
+      CompilerDigest := CompilerDigest,
+      SdkDigest := SdkDigest,
+      Entries := Entries,
+      Base := Inp.Offset,
+      Raw := Data
+    )
+  );
+end function;
+
+// Return the payload for RelPosixPath in Index if SourceDigest and the payload checksum match.
+public function Lookup(
+  Index: BundleIndex;
+  RelPosixPath: string;
+  SourceDigest: array of uint8
+): option of array of uint8;
+begin
+  if not (RelPosixPath in Index.Entries) then
+    return None;
+  end if;
+
+  const Item: Location := Index.Entries[RelPosixPath];
+  if Item.SourceDigest <> SourceDigest then
+    return None;
+  end if;
+
+  const Payload: array of uint8 := Arrays.Slice(Index.Raw, Index.Base + Item.Offset, Item.Size);
+  if Fingerprints.ContentDigest(Payload) <> Item.PayloadDigest then
+    return None;
+  end if;
+
+  return Some(Payload);
+end function;
+
+end unit;
+

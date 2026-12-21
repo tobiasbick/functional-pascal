@@ -46,20 +46,29 @@ begin
   end if;
 end function;
 
+var EnsuredDirs: dict of string to boolean := [:];
+
 // Create the cache directory for Location. Return false if it is unavailable.
 public function EnsureDirectory(Location: string): boolean;
 begin
   const Parent: string := Paths.Parent(Location, Paths.NativeStyle());
+  if Parent in EnsuredDirs then
+    return true;
+  end if;
   var Status: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(Parent);
   if Status is Error(Fs.IoError.NotFound) then
     discard Directory.CreateAll(Parent);
     Status := Fs.Stat(Parent);
   end if;
-
-  return case Status of
+  const OkDir: boolean := case Status of
     when Ok(const Info: Fs.EntryInfo): Info.Kind = Fs.EntryKind.Directory;
     when Error(_): false;
   end case;
+  if OkDir then
+    EnsuredDirs[Parent] := true;
+  end if;
+
+  return OkDir;
 end function;
 
 // Return Key as an absolute path when it can be resolved.
@@ -131,6 +140,32 @@ begin
   return Ok(true);
 end function;
 
+// Publish Contents at Location atomically without syncing the disk.
+// Use for reconstructable cache entries verified by content checksums.
+public function PublishCache(
+  Location: string;
+  Contents: array of uint8
+): result of (boolean, Fs.IoError);
+begin
+  case Fs.Stat(Location) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      discard try File.ReplaceBytes(Location, Contents);
+    when Error(Fs.IoError.NotFound):
+      case File.CreateBytes(Location, Contents) of
+        when Ok(_):
+          null;
+        when Error(Fs.IoError.AlreadyExists):
+          discard try File.ReplaceBytes(Location, Contents);
+        when Error(const Failure: Fs.IoError):
+          return Error(Failure);
+      end case;
+    when Ok(_), Error(_):
+      return Error(Fs.IoError.Other);
+  end case;
+
+  return Ok(true);
+end function;
+
 function WriteRaw(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
 begin
   const Contents: array of uint8 := Entries.Encode(Saved);
@@ -138,7 +173,7 @@ begin
     return Error(Fs.IoError.Limit);
   end if;
 
-  return Publish(Location, Contents);
+  return PublishCache(Location, Contents);
 end function;
 
 // Publish Saved atomically at Location when persistent caching is enabled, then trigger throttled GC.

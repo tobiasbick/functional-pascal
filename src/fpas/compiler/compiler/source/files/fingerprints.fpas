@@ -5,11 +5,13 @@ unit Compiler.Source.Files.Fingerprints;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
 uses Std.Time as Time;
 
 uses Compiler.Source.Files.Listings as Listings;
+uses Compiler.Source.Wire.Stream as Stream;
 
 // Number of lowercase hexadecimal characters in an encoded content fingerprint.
 public const TextWidth: int64 := 80;
@@ -28,6 +30,229 @@ end record;
 
 var FileCache: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
 var StartUnix: int64 := -1;
+var StatCacheLoaded: string := '';
+var StatCacheDirty: boolean := false;
+
+const StatCacheName: string := '.stat-cache';
+const StatCacheMagic: array of uint8 := 'FPASSTAT1'.ToUtf8Bytes();
+const StatCacheMaxBytes: int64 := 4194304;
+const StatCacheMaxEntries: int64 := 4096;
+
+function EncodeU64(Value: uint64): array of uint8;
+begin
+  return [
+    cast (Value and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 32 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 40 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 48 as uint64) and cast 255 as uint64) as uint8,
+    cast ((Value shr cast 56 as uint64) and cast 255 as uint64) as uint8
+  ];
+end function;
+
+function DecodeU64(var Input: Stream.Reader): uint64;
+begin
+  const At: int64 := Input.Offset;
+  if not Input.Valid or (Input.Data.Length() - At < 8) then
+    Input.Valid := false;
+    return cast 0 as uint64;
+  end if;
+
+  Input.Offset := At + 8;
+  var Value: uint64 := cast 0 as uint64;
+  for Index: int64 := 0 to 7 do
+    Value := Value or (cast Input.Data[At + Index] as uint64 shl cast (Index * 8) as uint64);
+  end for;
+
+  return Value;
+end function;
+
+procedure WriteTime(var Output: Stream.Writer; Value: option of Fs.FileTime);
+begin
+  case Value of
+    when Some(const Stamp: Fs.FileTime):
+      Stream.Flag(var Output, true);
+      Stream.Wide(var Output, Stamp.Seconds);
+      Stream.Append(var Output, EncodeU64(cast Stamp.Nanoseconds as uint64));
+    when None:
+      Stream.Flag(var Output, false);
+  end case;
+end procedure;
+
+function ReadTime(var Input: Stream.Reader): option of Fs.FileTime;
+begin
+  if not Stream.ReadFlag(var Input) then
+    return None;
+  end if;
+  const Seconds: int64 := Stream.ReadWide(var Input);
+  const Nanos: uint64 := DecodeU64(var Input);
+  if not Input.Valid or (Nanos > cast 999999999 as uint64) then
+    Input.Valid := false;
+    return None;
+  end if;
+
+  return Some(Fs.FileTime(Seconds := Seconds, Nanoseconds := cast Nanos as uint32));
+end function;
+
+// Return the cache directory from which the persistent stat cache was loaded, if any.
+public function StatCacheDirectory(): string;
+begin
+  return StatCacheLoaded;
+end function;
+
+// Flush the previous directory and load stable file digests from Directory/.stat-cache.
+public procedure LoadStatCache(Directory: string);
+begin
+  if (Directory = '') or (StatCacheLoaded = Directory) then
+    return;
+  end if;
+
+  if StatCacheLoaded <> '' then
+    SaveStatCache(StatCacheLoaded);
+  end if;
+
+  FileCache := Maps.Empty(Maps.HashText);
+  StatCacheDirty := false;
+  StatCacheLoaded := Directory;
+  const Path: string := Paths.Join(Directory, StatCacheName, Paths.NativeStyle());
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile)
+      and (Info.Size <= cast StatCacheMaxBytes as uint64):
+      null;
+    when Ok(_), Error(_):
+      return;
+  end case;
+  var Data: array of uint8 := [];
+  case Fs.ReadBytes(Path) of
+    when Ok(const Loaded: array of uint8):
+      Data := Loaded;
+    when Error(_):
+      return;
+  end case;
+
+  if (Data.Length() < StatCacheMagic.Length())
+    or (Native.SliceBytes(Data, 0, StatCacheMagic.Length()) <> StatCacheMagic)
+  then
+    return;
+  end if;
+  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := StatCacheMagic.Length());
+  const Count: int64 := Stream.Count(var Input);
+  if not Input.Valid or (Count > StatCacheMaxEntries) then
+    return;
+  end if;
+  var Entries: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
+  for Index: int64 := 1 to Count do
+    const FilePath: string := Stream.ReadText(var Input);
+    const Size: uint64 := DecodeU64(var Input);
+    const HasId: boolean := Stream.ReadFlag(var Input);
+    var Id: option of Fs.FileIdentity := None;
+    if HasId then
+      const Volume: uint64 := DecodeU64(var Input);
+      const Low: uint64 := DecodeU64(var Input);
+      const High: uint64 := DecodeU64(var Input);
+      Id := Some(Fs.FileIdentity(Volume := Volume, Low := Low, High := High));
+    end if;
+    const ModifiedAt: option of Fs.FileTime := ReadTime(var Input);
+    const ChangedAt: option of Fs.FileTime := ReadTime(var Input);
+    const Digest: array of uint8 := Stream.ReadFrame(var Input);
+    if not Input.Valid or (FilePath = '') or (Digest.Length() <> 40)
+      or (RecordedSize(Digest) <> Size)
+    then
+      return;
+    end if;
+
+    if (Id = None) or (ModifiedAt = None) or (ChangedAt = None) then
+      continue;
+    end if;
+
+    Maps.Set(
+      var Entries,
+      FilePath,
+      CachedFile(
+        Size := Size,
+        Identity := Id,
+        ModifiedAt := ModifiedAt,
+        ChangedAt := ChangedAt,
+        Digest := Digest
+      )
+    );
+  end for;
+
+  if Stream.Done(Input) then
+    FileCache := Entries;
+  end if;
+end procedure;
+
+// Persist newly cached stable file digests to Directory/.stat-cache when modified.
+public procedure SaveStatCache(Directory: string);
+begin
+  if not StatCacheDirty or (Directory = '') or (Directory <> StatCacheLoaded) then
+    return;
+  end if;
+
+  const All: array of Maps.Entry of (string, CachedFile) := Maps.Entries(FileCache);
+  // Keep the newest entries. A file without a change time can only be reused
+  // in this process because a later edit can preserve its size and modification time.
+  var Count: int64 := 0;
+  var First: int64 := All.Length();
+  while (First > 0) and (Count < StatCacheMaxEntries) do
+    First := First - 1;
+    if All[First].Value.ChangedAt <> None then
+      Count := Count + 1;
+    end if;
+  end while;
+
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Append(var Output, StatCacheMagic);
+  Stream.Number(var Output, Count);
+  for Index: int64 := First to All.Length() - 1 do
+    const Row: Maps.Entry of (string, CachedFile) := All[Index];
+    const Item: CachedFile := Row.Value;
+    if Item.ChangedAt = None then
+      continue;
+    end if;
+
+    Stream.Text(var Output, Row.Key);
+    Stream.Append(var Output, EncodeU64(Item.Size));
+    case Item.Identity of
+      when Some(const Id: Fs.FileIdentity):
+        Stream.Flag(var Output, true);
+        Stream.Append(var Output, EncodeU64(Id.Volume));
+        Stream.Append(var Output, EncodeU64(Id.Low));
+        Stream.Append(var Output, EncodeU64(Id.High));
+      when None:
+        Stream.Flag(var Output, false);
+    end case;
+
+    WriteTime(var Output, Item.ModifiedAt);
+    WriteTime(var Output, Item.ChangedAt);
+    Stream.Frame(var Output, Item.Digest);
+  end for;
+
+  const Payload: array of uint8 := Stream.Finish(Output);
+  StatCacheDirty := false;
+  if Payload.Length() > StatCacheMaxBytes then
+    return;
+  end if;
+  const Path: string := Paths.Join(Directory, StatCacheName, Paths.NativeStyle());
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      discard Native.ReplaceBytes(Path, Payload);
+    when Error(Fs.IoError.NotFound):
+      case Native.CreateBytes(Path, Payload) of
+        when Ok(_):
+          null;
+        when Error(Fs.IoError.AlreadyExists):
+          discard Native.ReplaceBytes(Path, Payload);
+        when Error(_):
+          null;
+      end case;
+    when Ok(_), Error(_):
+      null;
+  end case;
+end procedure;
 
 function ProcessStartUnix(): int64;
 begin
@@ -116,13 +341,14 @@ begin
         Digest := Digest
       )
     );
+    StatCacheDirty := StatCacheDirty or (Info.ChangedAt <> None);
   end if;
 
   return Ok(Digest);
 end function;
 
 // Return the eight-byte length and SHA-256 of the regular file at Path, reusing a metadata-verified
-// digest from this invocation when the file's timestamps predate process start.
+// digest for stable files. Persistent reuse also requires a change time.
 public function FileDigest(Path: string): result of (array of uint8, Fs.IoError);
 begin
   case Fs.Stat(Path) of

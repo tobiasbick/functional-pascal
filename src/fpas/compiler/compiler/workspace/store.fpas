@@ -12,6 +12,7 @@ uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.Members as Membership;
 uses Compiler.Workspace.ProjectChecks as Checks;
 uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.UnitIndex as Units;
 
 // Decode manifest bytes without loading any additional sources.
@@ -51,6 +52,10 @@ public type Snapshot = record
   public StandardRoots: array of string := [];
   // SDK workspace manifest, when an SDK root was requested.
   public StandardManifest: string := '';
+  // Prebuilt canonical index loaded from std.index, when available.
+  public StandardIndexCache: option of Units.Index := None;
+  // Content digest recorded in std.index, when available.
+  public StandardDigest: array of uint8 := [];
   // Configured cache directory of the invoked manifest, or empty for a standalone source.
   public CacheDir: string := '';
   // Files, directive results, and parsed syntax that the invocation has accessed.
@@ -163,6 +168,21 @@ begin
   return Found;
 end function;
 
+function CurrentManifests(
+  Sdk: SdkIndex.LoadedSdk;
+  var Sources: Files.Cache;
+  Capture: boolean
+): boolean;
+begin
+  for Path: string in Sdk.Manifests do
+    if Files.Bytes(var Sources, Path, Capture) <> Some(Sdk.Manifests[Path]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 // Open the project graph from known root manifests and captured input bytes.
 // StandardRoot is empty when the caller only needs project sources. Mode selects the workspace roots
 // and whether to load references. A direct project is always retained for command validation.
@@ -185,28 +205,63 @@ begin
   var StandardRoots: array of string := [];
   var StandardProjects: array of Projects.ProjectSpec := [];
   var StandardManifest: string := '';
+  var StandardIndexCache: option of Units.Index := None;
+  var StandardDigest: array of uint8 := [];
   if (StandardRoot <> '') and FollowReferences and ((Mode = Selection.AllProjects)
     or (LocalRoots.Length() > 0))
   then
-    StandardManifest := Paths.Join(StandardRoot, 'std.workspace', Paths.NativeStyle());
     const Capture: boolean := Inputs.CapturesBuild();
-    case Files.Bytes(var Sources, StandardManifest, Capture) of
-      when Some(const CapturedStd: array of uint8):
-        const DecodeWorkspace: function(
-          Path: string;
-          Bytes: array of uint8
-        ): Projects.WorkspaceSpec := Readers.Workspace;
-        const Standard: Projects.WorkspaceSpec := DecodeWorkspace(StandardManifest, CapturedStd);
-        StandardRoots := Standard.Projects;
-        StandardProjects := Discover(var StandardRoots, Readers, var Sources, Capture, false, true);
+    const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Paths.NativeStyle());
+    var LoadedFromIndex: boolean := false;
+    case Files.Bytes(var Sources, IndexPath, Capture) of
+      when Some(const IndexBytes: array of uint8):
+        case SdkIndex.Decode(StandardRoot, IndexBytes) of
+          when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
+            Loaded,
+            var Sources,
+            Capture
+          ):
+            StandardManifest := IndexPath;
+            StandardRoots := Loaded.Roots;
+            StandardProjects := Loaded.Projects;
+            StandardIndexCache := Some(Loaded.Index);
+            StandardDigest := Loaded.Digest;
+            LoadedFromIndex := true;
+          when Some(_), None:
+            null;
+        end case;
       when None:
         null;
     end case;
+
+    if not LoadedFromIndex then
+      StandardManifest := Paths.Join(StandardRoot, 'std.workspace', Paths.NativeStyle());
+      case Files.Bytes(var Sources, StandardManifest, Capture) of
+        when Some(const CapturedStd: array of uint8):
+          const DecodeWorkspace: function(
+            Path: string;
+            Bytes: array of uint8
+          ): Projects.WorkspaceSpec := Readers.Workspace;
+          const Standard: Projects.WorkspaceSpec := DecodeWorkspace(StandardManifest, CapturedStd);
+          StandardRoots := Standard.Projects;
+          StandardProjects := Discover(
+            var StandardRoots,
+            Readers,
+            var Sources,
+            Capture,
+            false,
+            true
+          );
+        when None:
+          null;
+      end case;
+    end if;
   end if;
 
   return Snapshot(
     Roots := LocalRoots, Projects := Local, StandardRoots := StandardRoots,
-    StandardProjects := StandardProjects, StandardManifest := StandardManifest, Sources := Sources
+    StandardProjects := StandardProjects, StandardManifest := StandardManifest,
+    StandardIndexCache := StandardIndexCache, StandardDigest := StandardDigest, Sources := Sources
   );
 end function;
 
@@ -419,7 +474,22 @@ begin
     discard Files.Bytes(var Sources, State.StandardManifest, true);
   end if;
 
-  for Spec: Projects.ProjectSpec in State.Projects + State.StandardProjects do
+  var Specs: array of Projects.ProjectSpec := State.Projects;
+  if State.StandardIndexCache is Some(_) then
+    const Folder: string := Paths.Parent(State.StandardManifest, Paths.NativeStyle());
+    discard Files.Bytes(
+      var Sources,
+      Paths.Join(Folder, 'std.workspace', Paths.NativeStyle()),
+      true
+    );
+    for Spec: Projects.ProjectSpec in State.StandardProjects do
+      discard Files.Bytes(var Sources, Spec.Path, true);
+    end for;
+  else
+    Specs := Specs + State.StandardProjects;
+  end if;
+
+  for Spec: Projects.ProjectSpec in Specs do
     discard Files.Bytes(var Sources, Spec.Path, true);
     for Listing: string in Membership.ListingPaths(Spec) do
       discard Files.Bytes(var Sources, Listing, true);
@@ -448,6 +518,13 @@ end function;
 // Resolve SDK unit headings and validate their manifests within State.
 public function StandardIndex(var State: Snapshot): Units.Index;
 begin
+  case State.StandardIndexCache of
+    when Some(const Cached: Units.Index):
+      return Cached;
+    when None:
+      null;
+  end case;
+
   var Sources: Files.Cache := State.Sources;
   var Catalog: Units.Index := Units.Read(
     var Sources,

@@ -47,26 +47,35 @@ begin
   );
 end procedure;
 
-// Restore the verified project executable from Location. Report an input mismatch with recovery instructions.
+// Restore Project from Location for Exe and StandardRoot. Require Optimize when specified.
+// Capture sources for a Paged listing. Report errors for Context as JSON in JsonMode or as a
+// stale catalog page when Continuing.
 public function Load(
   Context: string;
   Project: string;
   Location: string;
   Exe: string;
   StandardRoot: string;
+  Optimize: option of boolean;
+  Paged: boolean;
   JsonMode: boolean;
   Continuing: boolean
 ): Cache.Artifacts;
 begin
   Progress.Activity('phase.started', 'Restore', Project, 0, 0);
-  case Cache.Load(Project, Exe, StandardRoot, Location) of
+  case Cache.Load(Project, Exe, StandardRoot, Location, Paged, Optimize) of
     when Ok(const Built: Cache.Artifacts):
       return Built;
     when Error(const Message: string):
+      const Release: string := if Optimize = Some(true) then
+        '--release '
+      else
+        ''
+      end if;
       const Issue: Diagnostics.Diagnostic := Diagnostics.Diagnostic(
         Code := Codes.SavedTests, Phase := 'test',
         Source := Diagnostics.Location(FilePath := Project), Message := Message,
-        Help := 'Build the suite with fpas test -- ' + QuotePath(
+        Help := 'Build the suite with fpas test ' + Release + '-- ' + QuotePath(
           Context
         ) + ', then retry with --no-build.'
       );

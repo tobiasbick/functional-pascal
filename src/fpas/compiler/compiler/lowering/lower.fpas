@@ -5,12 +5,12 @@ unit Compiler.Lowering.Lower;
 uses Compiler.Image.Assembler as Bc;
 uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as ImageRoutines;
-uses Compiler.Image.Routines.Archive as Archive;
 uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Declarations as Declarations;
 uses Compiler.Lowering.Declarations.Foreign as Ffi;
 uses Compiler.Lowering.Declarations.Routines as Routines;
 uses Compiler.Lowering.Declarations.Units as SourceUnits;
+uses Compiler.Lowering.Deferred as Deferred;
 uses Compiler.Lowering.Expressions as Expr;
 uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Callbacks as CCallbacks;
 uses Compiler.Lowering.Expressions.Values.State as Val;
@@ -58,14 +58,34 @@ begin
   Specs.CompileRecord := Declarations.RecordDeclaration;
   Specs.CompileRoutine := Routines.CompileSpecializedRoutine;
   Specs.Reset();
+  Deferred.CompileRoutine := Routines.EmitDeclaration;
+  Deferred.CompileFieldDefault := Declarations.EmitFieldDefault;
+  Deferred.Reset();
+  if not Deferred.EagerAll then
+    ImageRoutines.OnReference := Deferred.Enqueue;
+  end if;
+
   Origin.Use(Directives.Document(Path := '', Text := [], Tokens := []));
 end procedure;
 
 procedure FinishEmission();
 begin
   Inputs.OnActivity('phase.started', 'Finish', '', 0, 0);
-  Specs.CompileAll();
+  while true do
+    Specs.CompileAll();
+    if not Deferred.HasWork() then
+      break;
+    end if;
+
+    Deferred.Drain();
+  end while;
+
   Reflection.Finish();
+  while Deferred.HasWork() do
+    Deferred.Drain();
+    Specs.CompileAll();
+  end while;
+
   Context.Reset();
 end procedure;
 
@@ -103,18 +123,26 @@ begin
   const Signature: int64 := ImageTypes.SignatureType(ImageWire.VoidType, []);
   const Entry: int64 := ImageRoutines.ReserveFunction();
   ImageRoutines.FinishFunctionAt(Entry, ImageRoutines.MainName, Signature, 0);
+  Deferred.Enqueue(Entry);
   FinishEmission();
   return Entry;
 end function;
 
+// Toggle eager lowering of all non-generic declarations (used when building std-archive).
+public procedure SetEagerAll(Enabled: boolean);
+begin
+  Deferred.EagerAll := Enabled;
+end procedure;
+
 // Consume checked Target directly into an in-memory typed SSA program.
 // StandardRoot identifies SDK paths, Owner selects the build identity, and DebugInfo enables
-// named debug slots and hooks.
+// named debug slots and hooks. Optimize enables whole-program passes.
 public function Program(
   var Target: Driver.CheckedTarget;
   StandardRoot: string;
   Owner: string;
-  DebugInfo: boolean
+  DebugInfo: boolean;
+  Optimize: boolean
 ): SsaProgram.Module;
 requires Owner <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
@@ -123,7 +151,9 @@ begin
   BeginProgram(var Target);
   const Entry: int64 := LowerProgramEntry();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
-  const Built: SsaProgram.Module := Bc.NativeProgram(Entry, StandardRoot, OwnerId, true);
+  const Built: SsaProgram.Module := Bc.NativeProgram(
+    Entry, StandardRoot, OwnerId, true, Optimize, Generics.GenericOrigins
+  );
   ResetCompiler();
   Debug.Enabled := false;
   return Built;
@@ -131,12 +161,13 @@ end function;
 
 // Consume checked Target directly into an in-memory typed SSA test suite.
 // StandardRoot identifies SDK paths and Owner is the root project manifest path.
-// DebugInfo retains named slots and debugger hooks.
+// DebugInfo retains named slots and debugger hooks. Optimize enables whole-program passes.
 public function TestSuite(
   var Target: Driver.CheckedTarget;
   StandardRoot: string;
   Owner: string;
-  DebugInfo: boolean
+  DebugInfo: boolean;
+  Optimize: boolean
 ): SsaProgram.Module;
 requires Owner <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
@@ -152,16 +183,20 @@ begin
     when Sym.Symbol.Routine(const Slot: int64): Slot;
     when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _): -1;
   end case;
-  if (Entry < 0) or (Archive.FunctionSignature(Entry) <> ImageTypes.SignatureType(
-    ImageWire.VoidType, []
-  ))
-  then
+  if Entry < 0 then
+    Origin.Fail('Missing checked test runner entry');
+  end if;
+  const EntryInfo: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Entry);
+  if (EntryInfo.ResultType <> ImageWire.VoidType) or (EntryInfo.ParameterTypes.Length() <> 0) then
     Origin.Fail('Missing checked test runner entry');
   end if;
 
+  Deferred.Enqueue(Entry);
   FinishEmission();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
-  const Built: SsaProgram.Module := Bc.NativeProgram(Entry, StandardRoot, OwnerId, true);
+  const Built: SsaProgram.Module := Bc.NativeProgram(
+    Entry, StandardRoot, OwnerId, true, Optimize, Generics.GenericOrigins
+  );
   ResetCompiler();
   Debug.Enabled := false;
   return Built;

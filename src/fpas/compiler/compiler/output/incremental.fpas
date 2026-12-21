@@ -18,6 +18,7 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Cache.Policy as Policy;
 uses Compiler.Workspace.Store as Workspace;
@@ -38,6 +39,8 @@ public type Plan = record
   public Built: option of Cache.Entry := None;
   // Lowered typed SSA program for a newly compiled target, absent on a cache hit.
   public Compiled: option of SsaProgram.Module := None;
+  // Relocatable objects selected for this program, independent of later targets.
+  public Bundles: array of UnitObject.Bundle := [];
 end record;
 
 // Result of processing one executable target.
@@ -110,7 +113,7 @@ end function;
 // Prepare a build of Source at Path with the Exe toolchain. Owner is the project manifest or,
 // for a standalone program, its source path. Seed contains the inputs used to load Project.
 // CacheDir selects the record directory. An empty Source selects the annotated suite of a test project.
-// OnBuild receives the start of the target check.
+// Optimize enables whole-program optimization. OnBuild receives the start of the target check.
 public function Prepare(
   Exe: string;
   Owner: string;
@@ -119,6 +122,7 @@ public function Prepare(
   CacheDir: string;
   Project: option of Workspace.Snapshot;
   Seed: Inputs.Snapshot;
+  Optimize: boolean;
   OnBuild: Events.Observer
 ): Plan;
 begin
@@ -126,11 +130,16 @@ begin
   const Key: string := Json.Quote(Cache.Absolute(Owner)) + Json.Quote(
     Paths.Name(Path, Paths.NativeStyle())
   );
+  const ModeTag: string := if Optimize then
+    'release'
+  else
+    'dev'
+  end if;
   const Context: string := Json.Quote(
     Cache.Absolute('.')
   ) + Json.Quote(Source) + Json.Quote(
     Analysis.StandardLibraryRoot()
-  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId);
+  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId) + Json.Quote(ModeTag);
   const Location: string := Cache.LocationFor(CacheDir, Path, '.build');
   const Target: Plan := Plan(
     Path := Path,
@@ -140,6 +149,9 @@ begin
     Context := Context
   );
   if Seed.Consistent and Inputs.MatchesAll(Seed.Files) then
+    if Policy.Current().MaxMb > 0 then
+      Fingerprints.LoadStatCache(CacheDir);
+    end if;
     const Existing: OutputState := Inspect(Target, Exe);
     if Existing.Fresh then
       Inputs.OnReuse(Existing.Files);
@@ -152,9 +164,10 @@ begin
   const Program: SsaProgram.Module := case Project of
     when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
       Graph,
-      false
+      false,
+      Optimize
     );
-    when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project);
+    when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project, Optimize);
   end case;
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   if Tool.Length() = 0 then
@@ -175,6 +188,7 @@ begin
       )
     );
     Compiled := Some(Program);
+    Bundles := NativeOutput.TakeDevObjects();
   end with;
 end function;
 
@@ -236,6 +250,7 @@ begin
       case Target.Compiled of
         when Some(const Program: SsaProgram.Module):
           var ImageProgram: SsaProgram.Module := Program;
+          NativeOutput.RestoreDevObjects(Target.Bundles);
           NativeOutput.WriteExecutable(Staged, var ImageProgram);
         when None:
           Diagnostics.FailOutput(

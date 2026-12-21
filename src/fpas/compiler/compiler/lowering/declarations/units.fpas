@@ -4,6 +4,7 @@ unit Compiler.Lowering.Declarations.Units;
 
 uses Compiler.Image.Routines.Entries as Entries;
 uses Compiler.Lowering.Declarations as Declarations;
+uses Compiler.Lowering.Deferred as Deferred;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;
@@ -111,7 +112,7 @@ begin
   return Context.Workspace().UnitOrder;
 end function;
 
-// Emit dependencies first. Only templates need checked bodies during specialization.
+// Emit dependencies first. Retain checked bodies for templates and deferred declarations.
 public procedure Emit();
 begin
   const Total: int64 := UnitCount();
@@ -138,11 +139,12 @@ begin
       Source.ProjectOwners);
     const Types: int64 := Generics.GenericTypes.Length();
     const Routines: int64 := Generics.GenericRoutines.Length();
+    const DeferredBefore: int64 := Deferred.Count();
     Declarations.CompileDeclarations(Source);
     Entries.FromRuntime := false;
     UnitSymbols.LeaveUnit(Saved);
     if (Types = Generics.GenericTypes.Length()) and (Routines =
-      Generics.GenericRoutines.Length())
+      Generics.GenericRoutines.Length()) and (DeferredBefore = Deferred.Count())
     then
       Context.Retire(Remaining(Source));
     end if;

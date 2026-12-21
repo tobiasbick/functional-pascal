@@ -10,6 +10,7 @@ uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Ssa.Program as Program;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
@@ -98,12 +99,7 @@ public type GenericRoutine = record
 end record;
 
 // Template identity and arguments of an instantiated data type.
-public type GenericOrigin = record
-  // Scoped name of the generic declaration.
-  public Key: string;
-  // Concrete layout IDs in type-parameter order.
-  public Arguments: array of int64;
-end record;
+public type GenericOrigin = Program.GenericOrigin;
 
 // Active type parameter substitutions by name.
 public var TypeBindings: dict of string to int64 := [:];

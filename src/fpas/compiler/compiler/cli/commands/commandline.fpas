@@ -30,12 +30,16 @@ begin
     Name := '--project', Kind := Cli.OptionKind.Text, ValueName := 'NAME',
     Description := 'Select one workspace member by its exact manifest name.'
   );
+  const Release: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--release', Description := 'Enable whole-program optimizations.'
+  );
   const BuildCmd: Cli.Command := Cli.Command(
     Name := 'build', Description := 'Build a program, project or workspace.',
     Options := [
       DiagnosticLimit,
       ProjectSelector,
       Cli.OptionSpec(Name := '--exe', Description := 'Write a standalone executable.'),
+      Release,
       Cli.OptionSpec(
         Name := '--target', Kind := Cli.OptionKind.Text, ValueName := 'TARGET',
         Description := 'Select the native target triple supported by this SDK.'
@@ -79,7 +83,8 @@ begin
         Choices := ['inherit', 'null'],
         DefaultValue := Some('inherit'),
         Description := 'Inherit stdin or supply EOF.'
-      )
+      ),
+      Release
     ],
     Examples := ['fpas run hello.fpas', 'fpas run app.fpasproj -- input.txt --verbose']
   );
@@ -243,6 +248,7 @@ begin
         Name := '--no-build',
         Description := 'Reuse saved test builds if their inputs match. Run fpas test INPUT to refresh them.'
       ),
+      Release,
       Cli.OptionSpec(
         Name := '--fail-fast',
         Description := 'Stop starting tests after the first failure.'

@@ -33,6 +33,8 @@ const LockFile: string := '.gc.lock';
 const SweepIntervalSeconds: int64 := 300;
 const TouchIntervalSeconds: int64 := 3600;
 
+var SweptDirs: dict of string to boolean := [:];
+
 // Refresh the modification timestamp of Location on a cache hit when older than one hour.
 public procedure TouchOnHit(Location: string);
 begin
@@ -270,9 +272,11 @@ end function;
 public procedure MaybeSweep(DirPath: string; ProtectName: string);
 begin
   const Config: Policy.Settings := Policy.Current();
-  if (not Config.GcEnabled) or (Config.MaxMb = 0) then
+  if (not Config.GcEnabled) or (Config.MaxMb = 0) or (DirPath in SweptDirs) then
     return;
   end if;
+
+  SweptDirs[DirPath] := true;
   const Now: int64 := Policy.WallClockSeconds();
   const StampPath: string := Paths.Join(DirPath, Inventory.StampFile, Paths.NativeStyle());
   if Now > 0 then
@@ -354,6 +358,7 @@ begin
   if (not DryRun) and (KindFilter = 'all') then
     const Style: Paths.Style := Paths.NativeStyle();
     discard File.Delete(Paths.Join(DirPath, Inventory.StampFile, Style));
+    discard File.Delete(Paths.Join(DirPath, '.stat-cache', Style));
   end if;
 
   return Summary;

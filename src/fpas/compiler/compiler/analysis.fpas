@@ -134,7 +134,7 @@ public function CheckNativeTarget(
   Path: string;
   Project: option of Workspace.Snapshot
 ): Model.WorkspaceSemantics;
-requires Archive.Selected.Members.Length() > 0;
+requires (Archive.Selected.Members.Length() > 0) or (Archive.PendingPath <> '');
 begin
   return CheckTarget(Path, Project);
 end function;

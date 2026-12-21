@@ -338,7 +338,8 @@ begin
       Project,
       Seed,
       ProgramPath,
-      Sessions.Mode.Profile
+      Sessions.Mode.Profile,
+      true
     )
   end if;
   if (OutputPath <> '') and ProfileFiles.ReplacesInput(OutputPath, Prepared.Inputs) then

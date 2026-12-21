@@ -69,6 +69,20 @@ begin
     return Code.Get(State, Code.GlobalData) + Index;
   end if;
 
+  if Target = Code.TargetTrap then
+    const Field: uint64 := Code.TrapField(Index);
+    if Field = Code.Missing then
+      return Code.Missing;
+    end if;
+
+    const Offset: uint64 := Code.Get(State, Field);
+    return if Offset = cast 0 as uint64 then
+      Code.Missing
+    else
+      Base + Offset
+    end if;
+  end if;
+
   return Code.Missing;
 end function;
 
@@ -87,7 +101,13 @@ begin
     const Site: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64);
     const Index: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64 + cast 8 as uint64);
     const Target: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64 + cast 16 as uint64);
-    if (Target = Code.TargetFunctionOffset) or (Target = Code.TargetStringOffset) then
+    if Target = Code.TargetTypeId32 then
+      if not Bytes.Fits(Extent, Site, cast 4 as uint64) then
+        return false;
+      end if;
+
+      Bytes.Put32(Image, Site, Index);
+    elsif (Target = Code.TargetFunctionOffset) or (Target = Code.TargetStringOffset) then
       if not Bytes.Fits(Extent, Site, cast 8 as uint64) then
         return false;
       end if;

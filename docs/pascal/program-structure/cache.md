@@ -49,12 +49,21 @@ See [cache selection](projects.md#cache-directory) and the [cache command](../..
 `build` first checks whether it can reuse the complete executable. If the
 output or an input changed, it consults the same [unit cache](compiler-source.md#unit-cache)
 as [`check`](checking.md). Both commands must use the same cache directory.
+When the build mode changes, FPAS rebuilds the executable and replaces its saved record.
+Development builds can reuse [unit objects](unit-objects.md) from the cache or `std/<target>.fpstd`.
+Release builds (`--release`) optimize across reachable routines.
 
 After a routine body changes, FPAS checks the edited unit and can reuse
 the checked bodies of its callers. A changed public interface invalidates
-dependent units. Flow and effect checks still cover the whole program.
-FPAS generates the complete executable again, including the edited code.
+dependent units. A change to a transitive import invalidates saved return facts and
+generic validation results, even if the public interface stays the same.
+FPAS propagates effects across the current program.
+
+FPAS reads the standard-library project graph from `std/std.index` when the manifests match.
+It reads checked units from `std/std.units` when the target, compiler, SDK and source fingerprints match.
 Missing or corrupt entries trigger a fresh check.
+The `.stat-cache` file stores fingerprints for stable files.
+FPAS checks the file identity, size and timestamps before it reuses a fingerprint.
 
 If parsing, unit resolution or declaration registration reports an error, FPAS skips body reuse and cache writes for that unit.
 This keeps the diagnostics for the current imports and source text.
@@ -64,6 +73,21 @@ Run `fpas build --progress=jsonl app.fpasproj` to see which files report
 `check` or `reuse`. A `target.reused` event means FPAS reused the executable.
 Writing unit entries costs time on a cold build. For a one-off build,
 `fpas --cache-max-mb 0 build app.fpasproj` disables persistent caching.
+
+## Native unit object cache
+
+The compiler selects the first applicable directory.
+
+| Setting | Object directory |
+| --- | --- |
+| `--cache-dir DIR` or `FPAS_CACHE_DIR` | `DIR/objects` |
+| `FPAS_SHARED_CACHE_DIR` | The specified directory |
+| Windows | `%LOCALAPPDATA%/fpas/cache/objects` |
+| Linux | `$XDG_CACHE_HOME/fpas/objects`, or `$HOME/.cache/fpas/objects` if unset |
+
+Use the object directory itself with `cache show --cache-dir DIR --kind unit` or `cache clear --cache-dir DIR --kind unit`.
+Automatic garbage collection applies the size and age limits to each directory separately.
+FPAS checks whether a sweep is due at most once per directory in each process.
 
 ## Runtime unit cache
 

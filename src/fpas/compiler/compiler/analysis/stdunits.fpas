@@ -1,0 +1,166 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Analysis.StdUnits;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+
+uses Compiler.Analysis.CheckCache as CheckCache;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Driver.Cache as SemanticCache;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Target as Target;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.SdkIndex as SdkIndex;
+uses Compiler.Workspace.StdUnits as WorkspaceStdUnits;
+uses Compiler.Workspace.Store as Workspace;
+
+function ReadSdkDigest(StandardRoot: string): result of (array of uint8, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
+  case Fs.ReadBytes(IndexPath) of
+    when Ok(const Data: array of uint8):
+      case SdkIndex.Decode(StandardRoot, Data) of
+        when Some(const Loaded: SdkIndex.LoadedSdk):
+          return Ok(Loaded.Digest);
+        when None:
+          return Error('Cannot decode standard-library index ' + IndexPath);
+      end case;
+    when Error(_):
+      return Error('Cannot read standard-library index ' + IndexPath);
+  end case;
+end function;
+
+// Check every unit in StandardRoot/std.workspace and encode a prebuilt std.units bundle.
+public function Build(StandardRoot: string): result of (array of uint8, string);
+requires StandardRoot <> '';
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Root: string := Paths.Normalize(StandardRoot, Style);
+  const SdkDigest: array of uint8 := try ReadSdkDigest(Root);
+  var CompilerDigest: array of uint8 := [];
+  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      CompilerDigest := Digest;
+    when Error(_):
+      return Error('Cannot digest compiler executable for std.units build.');
+  end case;
+
+  const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+  const WorkspacePath: string := Paths.Join(Root, 'std.workspace', Style);
+  var Snapshot: Workspace.Snapshot := Workspace.Open(WorkspacePath, '', Readers);
+  var State: Model.WorkspaceSemantics := Model.Empty();
+  var Cyclic: boolean := false;
+  discard Driver.Prepare(
+    var State,
+    var Snapshot,
+    function(
+      var Input: Workspace.Snapshot;
+      Path: string;
+      Runtime: boolean;
+      var Saved: Model.RecordData
+    ): option of Pool.SyntaxFile begin
+      discard Runtime;
+      discard Saved;
+      return Workspace.Parse(var Input, Path);
+    end function,
+    var Cyclic
+  );
+  if Cyclic then
+    return Error('Standard library contains an import cycle.');
+  end if;
+
+  for Id: int64 in State.UnitOrder do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    Driver.CheckSignatures(var State, var Item);
+    Driver.CheckBody(var State, var Item);
+    State.Units[Id] := Item;
+  end for;
+
+  Driver.FinishValidation(var State);
+  const Report: Driver.Report := Driver.Problems(State, 1);
+  if Report.Problems.Length() > 0 then
+    return Error(Report.Problems[0].Message);
+  end if;
+
+  var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  const EmptyDigest: array of uint8 := [];
+  for I: int64 := 0 to State.Units.Length() - 1 do
+    ArrayList.Append(var InterfacesByUnit, EmptyDigest);
+  end for;
+
+  var Entries: ArrayList.Buffer of WorkspaceStdUnits.UnitEntry := ArrayList.Empty();
+  var Sources: SourceFiles.Cache := Snapshot.Sources;
+  for Id: int64 in State.UnitOrder do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    const Own: array of uint8 := SemanticCache.SurfaceDigest(Item.Source);
+    const Dependencies: array of uint8 := SemanticCache.DependencyStamp(
+      State,
+      Item,
+      InterfacesByUnit
+    );
+    ArrayList.Set(var InterfacesByUnit, Id, Fingerprints.ContentDigest(Own + Dependencies));
+
+    const UnitPath: string := Item.Source.Document.Path;
+    var RelPath: string := '';
+    case Paths.RelativeTo(Root, UnitPath, Style) of
+      when Some(const Tail: string):
+        RelPath := Paths.Normalize(Tail, Paths.Style.Posix);
+      when None:
+        return Error('Standard library unit lies outside ' + Root + ': ' + UnitPath);
+    end case;
+
+    var RawBytes: array of uint8 := [];
+    // Bind the payload to the exact bytes that passed validation.
+    case SourceFiles.Bytes(var Sources, UnitPath, false) of
+      when Some(const Loaded: array of uint8):
+        RawBytes := Loaded;
+      when None:
+        return Error('Cannot read standard library unit ' + UnitPath);
+    end case;
+
+    const SourceDigest: array of uint8 := Fingerprints.ContentDigest(RawBytes);
+    Item.ValidationStamp := SemanticCache.ValidationStamp(State, Item, SourceDigest, Dependencies);
+    Item.FlowValidated := true;
+    State.Units[Id] := Item;
+    const Saved: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
+    const Payload: array of uint8 := SemanticCache.EncodePayload(
+      State,
+      Item,
+      Saved,
+      Own,
+      Dependencies,
+      true
+    );
+    ArrayList.Append(
+      var Entries,
+      WorkspaceStdUnits.UnitEntry(
+        RelPath := RelPath,
+        SourceDigest := SourceDigest,
+        Payload := Payload
+      )
+    );
+  end for;
+
+  return Ok(
+    WorkspaceStdUnits.Encode(
+      CheckCache.PayloadVersion,
+      Target.HostTarget(),
+      CompilerDigest,
+      SdkDigest,
+      ArrayList.Finish(Entries)
+    )
+  );
+end function;
+
+end unit;
+

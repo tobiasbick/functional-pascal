@@ -28,6 +28,29 @@ begin
   RunIn(Work.Directory, Source, Argument, Status, Output, Diagnostic, PeakLimit);
 end procedure;
 
+// Compile `Source` with `--release` in a scratch directory and check it with `RunIn`.
+// `Argument` is the single program argument, or empty for none. `Status`, `Output`, and
+// `Diagnostic` are the expected exit status, standard output, and diagnostic prefix.
+// `PeakLimit` bounds the peak live heap, or zero for no bound.
+public procedure RunRelease(
+  Source: string;
+  Argument: string;
+  Status: int64;
+  Output: string;
+  Diagnostic: string;
+  PeakLimit: int64
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Source, Harness.Join(Work.Directory, 'fixture.exe')],
+    0
+  );
+  Assert.Equal('', Built.Diagnostic);
+  RunIn(Work.Directory, Source, Argument, Status, Output, Diagnostic, PeakLimit);
+end procedure;
+
 // Run `fixture.exe` in `Directory` with ARC stress and statistics. `Source` names the
 // compiled fixture. Check the exit `Status`, the standard `Output`, the `Diagnostic` prefix or the
 // ARC statistics, and a peak live heap below `PeakLimit` when it is positive.

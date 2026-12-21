@@ -169,7 +169,8 @@ function BuildAndRun(
   Exe: string;
   Project: option of Workspace.Snapshot;
   Seed: Inputs.Snapshot;
-  JsonMode: boolean
+  JsonMode: boolean;
+  Optimize: boolean
 ): result of (uint8, Fs.IoError);
 begin
   const Input: string := Words[0];
@@ -179,7 +180,7 @@ begin
   );
   Progress.BuildEvent(Events.Kind.TargetStarted, Input, 0, 0);
   const Prepared: Sessions.ProgramImage := Sessions.Prepare(
-    Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Run
+    Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Run, Optimize
   );
   Progress.BuildEvent(
     if Prepared.Reused then
@@ -214,7 +215,8 @@ public procedure Execute(
   Exe: string;
   JsonMode: boolean;
   Limit: int64;
-  Interactive: boolean
+  Interactive: boolean;
+  Optimize: boolean
 );
 begin
   if Limit < 0 then
@@ -249,7 +251,7 @@ begin
       return;
   end case;
 
-  case BuildAndRun(Words, Exe, Project, Seed, JsonMode) of
+  case BuildAndRun(Words, Exe, Project, Seed, JsonMode, Optimize) of
     when Ok(const Code: uint8):
       if JsonMode then
         Console.WriteLn(

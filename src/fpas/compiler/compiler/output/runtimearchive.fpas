@@ -89,6 +89,23 @@ end function;
 
 function Load(Path: string; Custom: boolean; Exe: string): result of (boolean, string);
 begin
+  if not Custom then
+    case Fs.Stat(Path) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+        case Fingerprints.FileDigest(Path) of
+          when Ok(const Digest: array of uint8):
+            Archive.Selected := Archive.Contents();
+            Archive.PendingPath := Path;
+            Analysis.ArchiveId := Fingerprints.Text(Digest);
+            return Ok(true);
+          when Error(_):
+            null;
+        end case;
+      when Ok(_), Error(_):
+        return Error('Missing runtime archive ' + Path + '. Run fpas runtime build --force.');
+    end case;
+  end if;
+
   case File.ReadBytes(Path) of
     when Ok(const Data: array of uint8):
       const Digest: array of uint8 := Fingerprints.ContentDigest(Data);
@@ -96,6 +113,7 @@ begin
         return Ok(false);
       end if;
 
+      Archive.PendingPath := '';
       return SelectArchive(Data, Digest);
     when Error(_):
       if Custom then

@@ -77,9 +77,19 @@ begin
     if Step.Aux0 >= cast Prog.Routines.Length() as uint64 then
       return 'routine index out of range';
     end if;
+
+    if Prog.Routines[cast Step.Aux0 as int64].Omitted then
+      return 'reference to unlowered routine ' + Format.UInt64(Step.Aux0, Format.Radix.Decimal);
+    end if;
   elsif Kind = Op.MakeOwnedObject then
-    if (Step.Aux0 = Op.MakeClosure) and (Step.Aux1 >= cast Prog.Routines.Length() as uint64) then
-      return 'closure routine index out of range';
+    if Step.Aux0 = Op.MakeClosure then
+      if Step.Aux1 >= cast Prog.Routines.Length() as uint64 then
+        return 'closure routine index out of range';
+      end if;
+
+      if Prog.Routines[cast Step.Aux1 as int64].Omitted then
+        return 'reference to unlowered routine ' + Format.UInt64(Step.Aux1, Format.Radix.Decimal);
+      end if;
     end if;
   elsif (Kind = Op.GlobalGet) or (Kind = Op.GlobalSet) or (Kind = Op.GlobalPlace) then
     if Step.Aux0 >= cast Prog.Globals.Length() as uint64 then
@@ -102,6 +112,10 @@ begin
     end if;
     const Pointer: uint64 := Graph.ValueTypes[Step.Destination];
     const Adapter: Program.Routine := Prog.Routines[cast Step.Aux0 as int64];
+    if Adapter.Omitted then
+      return 'reference to unlowered routine ' + Format.UInt64(Step.Aux0, Format.Radix.Decimal);
+    end if;
+
     if (Prog.Types[cast (Pointer - Program.FirstDescriptor) as int64].First <> Step.Aux1)
       or Adapter.Runtime or (Program.TypeKind(Prog, Adapter.Signature) <> Program.KindCallable)
     then
@@ -247,6 +261,10 @@ end function;
 function CheckRoutine(Prog: Program.Module; Index: int64): string;
 begin
   const Routine: Program.Routine := Prog.Routines[Index];
+  if Routine.Omitted then
+    return '';
+  end if;
+
   if Routine.Name >= cast Prog.Strings.Length() as uint64 then
     return 'invalid routine name';
   end if;
@@ -347,6 +365,10 @@ begin
     then
       return 'invalid global';
     end if;
+
+    if Prog.Routines[cast Item.Initializer as int64].Omitted then
+      return 'global initializer is unlowered';
+    end if;
   end for;
 
   return '';
@@ -358,6 +380,10 @@ public function Check(Prog: Program.Module): string;
 begin
   if Prog.Entry >= cast Prog.Routines.Length() as uint64 then
     return 'invalid entry routine';
+  end if;
+
+  if Prog.Routines[cast Prog.Entry as int64].Omitted then
+    return 'entry routine is unlowered';
   end if;
 
   const GlobalFailure: string := CheckGlobals(Prog);

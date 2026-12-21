@@ -156,7 +156,8 @@ fpas test --debug --filter 'Zero is neutral' tests/math-tests.fpasproj --command
 The filter must select exactly one case across the input. Use `--list` to
 find a case or theory row name. FPAS builds the selected test with debugger
 instrumentation and runs it in its project directory with its theory row
-arguments. `--debug` requires a build and runs the case within its effective
+arguments. Omit `--release` when you use `--debug`.
+`--debug` requires a build and runs the case within its effective
 time limit. It uses the same commands and JSON Lines events as
 [`fpas debug`](debugging.md).
 
@@ -193,6 +194,10 @@ failure or timeout. For annotated tests, `fpas test --list PROJECT` also
 prepares the cache. Listing standalone entries checks their sources. A paged
 listing also checks the runtime sources so the cursor can continue from a
 saved build. Run the standalone entries once to save their executables.
+
+By default, `test` reuses a saved build when its inputs and optimization mode match.
+If you specify `--no-build` alone, FPAS accepts either saved mode.
+Add `--release` to require an optimized build or `--release=false` to require a development build.
 
 `--no-build` compares content digests for the project files, loaded sources, and compiler.
 The sources include imported standard units and the SDK runtime. The runner

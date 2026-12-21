@@ -1,0 +1,50 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Summary;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Wire.Stream as Wire;
+
+// Encode the validation stamp and return facts for Item after successful validation.
+public function Encode(Item: Model.UnitSemantics): array of uint8;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  if Item.FlowValidated then
+    Wire.Frame(var Output, Item.ValidationStamp);
+    Wire.Numbers(var Output, Item.ReturnFacts);
+  else
+    Wire.Frame(var Output, []);
+  end if;
+
+  return Wire.Finish(Output);
+end function;
+
+// Restore a unit's flow-validation status and return-fact ordinals from Data.
+// Return false without changing Item for missing, stale or invalid summaries.
+public function Restore(Data: array of uint8; var Item: Model.UnitSemantics): boolean;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const Stamp: array of uint8 := Wire.ReadFrame(var Input);
+  if (Stamp.Length() = 0) or (Stamp <> Item.ValidationStamp) then
+    return false;
+  end if;
+
+  const Facts: array of int64 := Wire.ReadNumbers(var Input);
+  if not Wire.Done(Input) then
+    return false;
+  end if;
+
+  const Limit: int64 := Item.Symbols.Length();
+  for Slot: int64 in Facts do
+    if (Slot < 0) or (Slot >= Limit) then
+      return false;
+    end if;
+  end for;
+
+  Item.FlowValidated := true;
+  Item.ReturnFacts := Facts;
+  return true;
+end function;
+
+end unit;
+

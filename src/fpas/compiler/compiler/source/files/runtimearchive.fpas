@@ -3,6 +3,7 @@
 unit Compiler.Source.Files.RuntimeArchive;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 
 uses Compiler.Source.Files.PathIdentity as Identity;
@@ -41,8 +42,34 @@ end record;
 // Runtime archive used by the active native build.
 public var Selected: Contents := Contents();
 
+// Path of an unparsed default runtime archive deferred until lowering needs it.
+public var PendingPath: string := '';
+
 // Root used to identify an SDK unit explicitly imported by the application.
 public var SourceRoot: string := '';
+
+// Decode PendingPath into Selected on first use. No-op when Selected is already populated.
+public function EnsureLoaded(): result of (boolean, string);
+begin
+  if Selected.Members.Length() > 0 then
+    return Ok(true);
+  end if;
+
+  if PendingPath = '' then
+    return Error('No runtime archive is selected.');
+  end if;
+  var Data: array of uint8 := [];
+  case Fs.ReadBytes(PendingPath) of
+    when Ok(const Loaded: array of uint8):
+      Data := Loaded;
+    when Error(_):
+      return Error('Cannot read runtime archive ' + PendingPath);
+  end case;
+
+  Selected := try Decode(Data);
+  PendingPath := '';
+  return Ok(true);
+end function;
 
 // Return whether Name and Path identify the same unit that supplied the archived routines.
 public function SharedUnit(Name: string; Path: string): boolean;

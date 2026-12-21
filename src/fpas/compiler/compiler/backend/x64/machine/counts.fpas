@@ -31,6 +31,10 @@ end function;
 procedure Transfer(State: Mem.Address; Opcode: uint64; Field: uint64);
 begin
   Code.Emit(State, Opcode);
+  if Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64 then
+    Code.Relative(State, Code.TargetTrap, Code.TrapId(Field));
+    return;
+  end if;
   const Delta: int64 := cast Code.Get(State, Field) as int64 - cast Code.Here(State) as int64 - 4;
   Code.Emit32(State, Code.Bits(Delta) and cast $ffffffff as uint64);
 end procedure;

@@ -1,0 +1,448 @@
+// [Documentation](../../../../../docs/pascal/program-structure/unit-objects.md)
+
+unit Compiler.Ssa.UnitObject;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire as Wire;
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Ssa.Program as Program;
+
+// One symbolic relocation entry in a relocatable routine object.
+public type LinkEntry = record
+  // Byte offset inside RoutineObject.Code where the fixup applies.
+  public Site: int64;
+  // Code.Target* fixup kind.
+  public Kind: int64;
+  // Primary reference (string index, type index, import ID, trap ID, or code-local offset).
+  public Ref: int64;
+end record;
+
+// One relocatable routine's machine code and symbolic fixups.
+public type RoutineObject = record
+  // Scoped routine name matching Program.Strings[Routine.Name].
+  public Name: string;
+  // Canonical structural signature key verified before linking.
+  public SigKey: string;
+  // Byte offset of the routine entry point inside Code (after frame metadata and stack maps).
+  public EntryOffset: int64;
+  // Encoded metadata and x64 machine code bytes.
+  public Code: array of uint8;
+  // Symbolic fixups referencing Bundle tables, runtime ABI entries, or trap IDs.
+  public Links: array of LinkEntry;
+end record;
+
+// Target-specific collection of relocatable routine objects and their local tables.
+public type Bundle = record
+  // Cache key for a local unit or transitive source digest for a standard unit.
+  public Digest: string := '';
+  // UTF-8 strings referenced by TargetString links.
+  public Strings: array of array of uint8 := [];
+  // Routine names referenced by TargetFunction and TargetCallback links.
+  public Names: array of string := [];
+  // Canonical type keys referenced by TargetTypeSelector and TargetTypeId32 links.
+  public TypeKeys: array of string := [];
+  // Relocatable routines in deterministic order.
+  public Routines: array of RoutineObject := [];
+end record;
+
+// One encoded unit entry stored in an indexed .fpstd archive.
+public type ArchiveUnit = record
+  // Scoped unit prefix (e.g. 'Std.Console').
+  public Prefix: string;
+  // Encoded UnitObject.Bundle bytes for this unit.
+  public Data: array of uint8;
+end record;
+
+// In-memory table of contents for a lazily decoded .fpstd archive.
+public type ArchiveIndex = record
+  // Combined identity of the SDK and compiler that produced this archive.
+  public Digest: string := '';
+  // Byte offsets of each unit's encoded bundle within Raw.
+  public Offsets: dict of string to int64 := [:];
+  // Byte lengths of each unit's encoded bundle within Raw.
+  public Lengths: dict of string to int64 := [:];
+  // Complete archive bytes backing per-unit slice decoding.
+  public Raw: array of uint8 := [];
+end record;
+
+function Magic(): string;
+begin
+  return 'FPAS OBJ 3 ' + Target.HostTarget();
+end function;
+
+function ArchiveMagic(): string;
+begin
+  return 'FPAS STD 3 ' + Target.HostTarget();
+end function;
+
+function NumberText(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function TypeKeyInner(
+  Prog: Program.Module;
+  Id: uint64;
+  var Seen: dict of uint64 to boolean;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  if Id in Cache then
+    return Cache[Id];
+  end if;
+
+  if Id < Program.FirstDescriptor then
+    const Result: string := 'p' + NumberText(cast Id as int64);
+    Cache[Id] := Result;
+    return Result;
+  end if;
+
+  if Id - Program.FirstDescriptor >= cast Prog.Types.Length() as uint64 then
+    const Result: string := 'x' + NumberText(cast Id as int64);
+    Cache[Id] := Result;
+    return Result;
+  end if;
+
+  const Desc: Program.TypeDesc := Prog.Types[cast (Id - Program.FirstDescriptor) as int64];
+  const Named: boolean := Desc.Kind in [
+    Program.KindRecord, Program.KindEnum, Program.KindDistinct, Program.KindSubrange,
+    Program.KindOpaque, Program.KindHostResource
+  ];
+  if Named and (cast Id as int64 in Prog.GenericOrigins) then
+    // Display names embed build-local type IDs. Resolve each argument independently.
+    const Origin: Program.GenericOrigin := Prog.GenericOrigins[cast Id as int64];
+    var Key: string := 'g' + Origin.Key + '(';
+    for Arg: int64 in Origin.Arguments do
+      Key := Key + TypeKeyInner(Prog, cast Arg as uint64, var Seen, var Cache) + ',';
+    end for;
+
+    Key := Key + ')';
+    Cache[Id] := Key;
+    return Key;
+  end if;
+
+  if Named and (Desc.Name < cast Prog.Strings.Length() as uint64) then
+    const Raw: array of uint8 := Prog.Strings[cast Desc.Name as int64];
+    if Raw.Length() > 0 then
+      var NameText: string := '';
+      case Utf8.Decode(Raw) of
+        when Ok(const Decoded: string):
+          NameText := Decoded;
+        when Error(_):
+          NameText := '';
+      end case;
+
+      if NameText <> '' then
+        const Result: string := 'n' + NumberText(cast Desc.Kind as int64) + ':' + NameText;
+        Cache[Id] := Result;
+        return Result;
+      end if;
+    end if;
+  end if;
+
+  if Id in Seen then
+    return 'c' + NumberText(cast Id as int64);
+  end if;
+
+  Seen[Id] := true;
+  var Result: string := '';
+  if Desc.Kind = Program.KindArray then
+    Result := 'a(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindDictionary then
+    Result := 'd(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ',' + TypeKeyInner(
+      Prog, Desc.Second, var Seen, var Cache
+    ) + ')';
+  elsif Desc.Kind = Program.KindOption then
+    Result := 'o(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindResult then
+    Result := 'r(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ',' + TypeKeyInner(
+      Prog, Desc.Second, var Seen, var Cache
+    ) + ')';
+  elsif Desc.Kind = Program.KindCPointer then
+    Result := 'k(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindCallable then
+    var Key: string := 'f(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ':' +
+      NumberText(cast Desc.Second as int64) + ':';
+    for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
+      if I > 0 then
+        Key := Key + ',';
+      end if;
+
+      const Mode: int64 := if I < Desc.ParamModes.Length() then
+        cast Desc.ParamModes[I] as int64
+      else
+        0
+      end if;
+      Key := Key + NumberText(Mode) + ':' + TypeKeyInner(
+        Prog, Desc.FieldTypes[I], var Seen, var Cache
+      );
+    end for;
+
+    Result := Key + ')';
+  else
+    Result := 'u' + NumberText(cast Desc.Kind as int64) + ':' + NumberText(cast Id as int64);
+  end if;
+
+  Cache[Id] := Result;
+  return Result;
+end function;
+
+// Compute a canonical key for type Id in Prog using a caller-owned memoization Cache.
+public function TypeKeyCached(
+  Prog: Program.Module;
+  Id: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  if Id in Cache then
+    return Cache[Id];
+  end if;
+
+  var Seen: dict of uint64 to boolean := [:];
+  return TypeKeyInner(Prog, Id, var Seen, var Cache);
+end function;
+
+// Return the declaring unit, capture count and signature of Prog's routine Index using Cache.
+public function SignatureKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const Routine: Program.Routine := Prog.Routines[cast Index as int64];
+  return Routine.ObjectUnit + ':' + NumberText(
+    cast Routine.Captures as int64
+  ) + ':' + TypeKeyCached(
+    Prog, Routine.Signature, var Cache
+  );
+end function;
+
+// Encode Data into the versioned binary unit-object format.
+public function Encode(Data: Bundle): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Text(var Out, Magic());
+  Stream.Text(var Out, Data.Digest);
+  Stream.Number(var Out, Data.Strings.Length());
+  for Bytes: array of uint8 in Data.Strings do
+    Stream.Frame(var Out, Bytes);
+  end for;
+
+  Stream.Number(var Out, Data.Names.Length());
+  for Name: string in Data.Names do
+    Stream.Text(var Out, Name);
+  end for;
+
+  Stream.Number(var Out, Data.TypeKeys.Length());
+  for Key: string in Data.TypeKeys do
+    Stream.Text(var Out, Key);
+  end for;
+
+  Stream.Number(var Out, Data.Routines.Length());
+  for Item: RoutineObject in Data.Routines do
+    Stream.Text(var Out, Item.Name);
+    Stream.Text(var Out, Item.SigKey);
+    Stream.Number(var Out, Item.EntryOffset);
+    Stream.Frame(var Out, Item.Code);
+    Stream.Number(var Out, Item.Links.Length());
+    for Link: LinkEntry in Item.Links do
+      Stream.Number(var Out, Link.Site);
+      Stream.Number(var Out, Link.Kind);
+      Stream.Number(var Out, Link.Ref);
+    end for;
+  end for;
+
+  const Payload: array of uint8 := Stream.Finish(Out);
+  return Payload + Wire.U32(Wire.Checksum(Payload, 0, Payload.Length()));
+end function;
+
+function DecodeRange(Data: array of uint8; Start: int64; Length: int64): result of (Bundle, string);
+begin
+  if (Start < 0) or (Length < 4) or (Start > Data.Length() - Length) then
+    return Error('Unit object is truncated.');
+  end if;
+
+  const PayloadLimit: int64 := Start + Length - 4;
+  if Wire.Checksum(Data, Start, PayloadLimit) <> Wire.ReadWord(Data, PayloadLimit) then
+    return Error('Unit object checksum does not match.');
+  end if;
+
+  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Start);
+  if Stream.ReadText(var Input) <> Magic() then
+    return Error('Unit object target or version does not match.');
+  end if;
+
+  const Digest: string := Stream.ReadText(var Input);
+  const StringCount: int64 := Stream.Count(var Input);
+  var Strings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  for I: int64 := 0 to StringCount - 1 do
+    ArrayList.Append(var Strings, Stream.ReadFrame(var Input));
+  end for;
+
+  const NameCount: int64 := Stream.Count(var Input);
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  for I: int64 := 0 to NameCount - 1 do
+    ArrayList.Append(var Names, Stream.ReadText(var Input));
+  end for;
+
+  const TypeCount: int64 := Stream.Count(var Input);
+  var TypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+  for I: int64 := 0 to TypeCount - 1 do
+    ArrayList.Append(var TypeKeys, Stream.ReadText(var Input));
+  end for;
+
+  const RoutineCount: int64 := Stream.Count(var Input);
+  var Routines: ArrayList.Buffer of RoutineObject := ArrayList.Empty();
+  for I: int64 := 0 to RoutineCount - 1 do
+    const Name: string := Stream.ReadText(var Input);
+    const SigKey: string := Stream.ReadText(var Input);
+    const EntryOffset: int64 := Stream.ReadNumber(var Input);
+    const Code: array of uint8 := Stream.ReadFrame(var Input);
+    const LinkCount: int64 := Stream.Count(var Input);
+    if not Input.Valid or (Name = '') or (SigKey = '') or (EntryOffset < 0)
+      or (EntryOffset >= Code.Length()) or (LinkCount > (PayloadLimit - Input.Offset) div 3)
+    then
+      return Error('Unit object routine entry is invalid.');
+    end if;
+
+    var Links: ArrayList.Buffer of LinkEntry := ArrayList.Empty();
+    ArrayList.Reserve(var Links, LinkCount);
+    for J: int64 := 0 to LinkCount - 1 do
+      const Site: int64 := Stream.ReadNumber(var Input);
+      const Kind: int64 := Stream.ReadNumber(var Input);
+      const Ref: int64 := Stream.ReadNumber(var Input);
+      if not Input.Valid or (Site < 0) or (Site > Code.Length() - 4)
+        or (Kind < 0) or (Ref < 0)
+      then
+        return Error('Unit object relocation is invalid.');
+      end if;
+
+      ArrayList.Append(
+        var Links,
+        LinkEntry(Site := Site, Kind := Kind, Ref := Ref)
+      );
+    end for;
+
+    ArrayList.Append(
+      var Routines,
+      RoutineObject(
+        Name := Name,
+        SigKey := SigKey,
+        EntryOffset := EntryOffset,
+        Code := Code,
+        Links := ArrayList.Finish(Links)
+      )
+    );
+  end for;
+
+  if not Input.Valid or (Input.Offset <> PayloadLimit) then
+    return Error('Unit object payload is malformed.');
+  end if;
+
+  return Ok(
+    Bundle(
+      Digest := Digest,
+      Strings := ArrayList.Finish(Strings),
+      Names := ArrayList.Finish(Names),
+      TypeKeys := ArrayList.Finish(TypeKeys),
+      Routines := ArrayList.Finish(Routines)
+    )
+  );
+end function;
+
+// Decode a binary unit-object bundle and verify its target magic and structure.
+public function Decode(Data: array of uint8): result of (Bundle, string);
+begin
+  return DecodeRange(Data, 0, Data.Length());
+end function;
+
+// Encode multiple unit bundles into an indexed .fpstd archive so readers decode only needed units.
+public function EncodeArchive(Digest: string; Units: array of ArchiveUnit): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Text(var Out, ArchiveMagic());
+  Stream.Text(var Out, Digest);
+  Stream.Number(var Out, Units.Length());
+  var RelativeOffset: int64 := 0;
+  for Item: ArchiveUnit in Units do
+    Stream.Text(var Out, Item.Prefix);
+    Stream.Number(var Out, RelativeOffset);
+    Stream.Number(var Out, Item.Data.Length());
+    RelativeOffset := RelativeOffset + Item.Data.Length();
+  end for;
+
+  const Header: array of uint8 := Stream.Finish(Out);
+  Stream.Append(var Out, Wire.U32(Wire.Checksum(Header, 0, Header.Length())));
+  for Item: ArchiveUnit in Units do
+    Stream.Append(var Out, Item.Data);
+  end for;
+
+  return Stream.Finish(Out);
+end function;
+
+// Parse only the header and unit table of contents of an indexed .fpstd archive.
+public function OpenArchive(Data: array of uint8): result of (ArchiveIndex, string);
+begin
+  var Input: Stream.Reader := Stream.Reader(Data := Data);
+  if Stream.ReadText(var Input) <> ArchiveMagic() then
+    return Error('Standard library object archive target or version does not match.');
+  end if;
+
+  const Digest: string := Stream.ReadText(var Input);
+  const UnitCount: int64 := Stream.Count(var Input);
+  var Offsets: dict of string to int64 := [:];
+  var Lengths: dict of string to int64 := [:];
+  var Expected: int64 := 0;
+  for I: int64 := 0 to UnitCount - 1 do
+    const Prefix: string := Stream.ReadText(var Input);
+    const RelOffset: int64 := Stream.ReadNumber(var Input);
+    const Size: int64 := Stream.ReadNumber(var Input);
+    if not Input.Valid or (Prefix = '') or (Prefix in Offsets)
+      or (RelOffset <> Expected) or (Size < 4) or (Size > Data.Length() - Expected)
+    then
+      return Error('Standard library object archive index is malformed.');
+    end if;
+
+    Offsets[Prefix] := RelOffset;
+    Lengths[Prefix] := Size;
+    Expected := Expected + Size;
+  end for;
+
+  if not Input.Valid or (Data.Length() - Input.Offset - 4 <> Expected) then
+    return Error('Standard library object archive size does not match its index.');
+  end if;
+
+  if Wire.Checksum(Data, 0, Input.Offset) <> Wire.ReadWord(Data, Input.Offset) then
+    return Error('Standard library object archive index checksum does not match.');
+  end if;
+
+  const Base: int64 := Input.Offset + 4;
+  for Prefix: string in Offsets do
+    Offsets[Prefix] := Base + Offsets[Prefix];
+  end for;
+
+  return Ok(ArchiveIndex(Digest := Digest, Offsets := Offsets, Lengths := Lengths, Raw := Data));
+end function;
+
+// Lazily decode only the single unit Prefix from an opened .fpstd archive.
+public function ReadArchiveUnit(
+  Index: ArchiveIndex;
+  Prefix: string
+): result of (option of Bundle, string);
+begin
+  if not (Prefix in Index.Offsets) then
+    return Ok(None);
+  end if;
+
+  const Offset: int64 := Index.Offsets[Prefix];
+  const Size: int64 := Index.Lengths[Prefix];
+  const Decoded: Bundle := try DecodeRange(Index.Raw, Offset, Size);
+  return Ok(Some(Decoded));
+end function;
+
+end unit;
+

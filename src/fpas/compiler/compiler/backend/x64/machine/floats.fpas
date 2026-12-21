@@ -23,7 +23,7 @@ procedure JumpOn(State: Mem.Address; Condition: uint64; Handler: uint64);
 begin
   Code.Emit(State, cast $0f as uint64);
   Code.Emit(State, Condition);
-  PcTable.JumpTrap(State, Code.Get(State, Handler));
+  PcTable.JumpTrap(State, Code.TrapTarget(State, Handler));
 end procedure;
 
 procedure BeginFloatEnvironment(State: Mem.Address);

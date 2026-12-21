@@ -98,7 +98,7 @@ begin
   const ProjectPath: string := NativeJoin(Settings.Repository, ProjectRelative);
   const Args: array of string := [
     '--cache-max-mb', '0', '--cache-dir', CacheDir,
-    'build', ProjectPath, OutputPath
+    'build', '--release', ProjectPath, OutputPath
   ];
   const Env: dict of string to string := if ProfilePath = '' then
     [:]

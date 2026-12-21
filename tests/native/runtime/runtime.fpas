@@ -130,7 +130,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Source: string := Harness.Fixture('runtime/global-roots.fpas');
   const Build: Harness.Execution := Harness.Compiler(
-    Work.Directory, ['build', '--progress=jsonl', Source, 'fixture.exe'], 0
+    Work.Directory, ['build', '--release', '--progress=jsonl', Source, 'fixture.exe'], 0
   );
   for Removed: string in ['Seed', 'UnusedScalar', 'DeadRoutineOnly', 'UnusedNode'] do
     Assert.DoesNotContainText(Removed + '"', Build.Diagnostic);
@@ -154,7 +154,9 @@ begin
     Harness.Repository(),
     'tests/native/numerics/float64_pairs.fpas'
   );
-  Harness.Compile(Home, Source, 'fixture.exe');
+  discard Harness.Compiler(
+    Home, ['build', '--release', Source, 'fixture.exe'], 0
+  );
   Stress.RunIn(Home, Source, '', 0, '', '', 4096);
   const Trap: string := 'FP5101: Float64 result is out of range';
   Harness.Run(Home, 'fixture.exe', ['first'], 1, '', [Trap, 'float64_pairs.fpas:9)']);
@@ -340,7 +342,7 @@ begin
     Harness.Repository(), 'tests/native/runtime/root_lifetime.fpas'
   );
   // Only one 512 KiB array needs to survive at a time.
-  Stress.Run(Source, '', 0, '', '', 786432);
+  Stress.RunRelease(Source, '', 0, '', '', 786432);
 end procedure;
 
 @Test.Fact

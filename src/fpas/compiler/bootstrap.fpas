@@ -37,7 +37,8 @@ begin
 
     var Compiled: SsaProgram.Module := Native.CompileNativeProgram(
       Project.Projects[0].Entry,
-      Some(Project)
+      Some(Project),
+      true
     );
     Diagnostics.FinishCompilation();
     Native.WriteExecutable(Arguments[1], var Compiled);

@@ -103,8 +103,10 @@ public const ArcAtomicRetain: uint64 := 41;
 public const ArcDrop: uint64 := 42;
 // Offset of the worker-safe drop entry.
 public const ArcAtomicDrop: uint64 := 43;
+// Nonzero while emitting a relocatable unit object.
+public const RelocatableFlag: uint64 := 44;
 
-const FieldCount: uint64 := 44;
+const FieldCount: uint64 := 45;
 
 // Sentinel for an unbound stub.
 public const Missing: uint64 := $ffffffffffffffff;
@@ -137,6 +139,75 @@ public const TargetString: uint64 := 14;
 public const TargetStringOffset: uint64 := 15;
 // The current execution, active task, and entry hooks at the start of the runtime data.
 public const TargetExecutionCells: uint64 := 16;
+// 32-bit type descriptor ID immediate patched at link time.
+public const TargetTypeId32: uint64 := 17;
+// Relative reference to a shared trap or ARC helper stub by Trap* ID.
+public const TargetTrap: uint64 := 18;
+
+// Stable relocatable IDs for shared trap and ARC helper stubs.
+public const TrapOverflow: uint64 := 1;
+public const TrapIntegerZeroDivisor: uint64 := 2;
+public const TrapFloatOverflow: uint64 := 3;
+public const TrapFloatZeroDivisor: uint64 := 4;
+public const TrapFloatConversion: uint64 := 5;
+public const TrapGlobalConcurrent: uint64 := 6;
+public const TrapRawFailure: uint64 := 7;
+public const TrapArcRetire: uint64 := 8;
+public const TrapArcRetain: uint64 := 9;
+public const TrapArcAtomicRetain: uint64 := 10;
+public const TrapArcDrop: uint64 := 11;
+public const TrapArcAtomicDrop: uint64 := 12;
+
+// Map a code-state stub offset Field to its stable relocatable trap ID, or zero if unmapped.
+public function TrapId(Field: uint64): uint64;
+begin
+  return case Field of
+    when Overflow: TrapOverflow;
+    when IntegerZeroDivisor: TrapIntegerZeroDivisor;
+    when FloatOverflow: TrapFloatOverflow;
+    when FloatZeroDivisor: TrapFloatZeroDivisor;
+    when FloatConversion: TrapFloatConversion;
+    when GlobalConcurrent: TrapGlobalConcurrent;
+    when RawFailure: TrapRawFailure;
+    when ArcRetire: TrapArcRetire;
+    when ArcRetain: TrapArcRetain;
+    when ArcAtomicRetain: TrapArcAtomicRetain;
+    when ArcDrop: TrapArcDrop;
+    when ArcAtomicDrop: TrapArcAtomicDrop;
+    else cast 0 as uint64;
+  end case;
+end function;
+
+// Map a stable relocatable trap ID back to its code-state stub offset Field, or Missing.
+public function TrapField(Id: uint64): uint64;
+begin
+  return case Id of
+    when TrapOverflow: Overflow;
+    when TrapIntegerZeroDivisor: IntegerZeroDivisor;
+    when TrapFloatOverflow: FloatOverflow;
+    when TrapFloatZeroDivisor: FloatZeroDivisor;
+    when TrapFloatConversion: FloatConversion;
+    when TrapGlobalConcurrent: GlobalConcurrent;
+    when TrapRawFailure: RawFailure;
+    when TrapArcRetire: ArcRetire;
+    when TrapArcRetain: ArcRetain;
+    when TrapArcAtomicRetain: ArcAtomicRetain;
+    when TrapArcDrop: ArcDrop;
+    when TrapArcAtomicDrop: ArcAtomicDrop;
+    else Missing;
+  end case;
+end function;
+
+// Return the trap target for Field: a stable Trap* ID while emitting relocatable code,
+// or the concrete stub offset otherwise.
+public function TrapTarget(State: Mem.Address; Field: uint64): uint64;
+begin
+  if Get(State, RelocatableFlag) <> cast 0 as uint64 then
+    return TrapId(Field);
+  end if;
+
+  return Get(State, Field);
+end function;
 
 // Active in-memory typed SSA program bound during code generation.
 var ActiveProgram: SsaProgram.Module := SsaProgram.Module();

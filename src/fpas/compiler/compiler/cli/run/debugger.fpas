@@ -278,7 +278,7 @@ begin
   end for;
   const ProgramPath: string := Paths.Join(Directory, Target.ExecutableName('program'), Style);
   Progress.Activity('target.emitting', 'Code', ProgramPath, 0, 0);
-  discard Sessions.Prepare(Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Debug);
+  discard Sessions.Prepare(Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Debug, false);
   RunImage(ProgramPath, Arguments, Input, '', Settings, TimeoutMs);
 end procedure;
 

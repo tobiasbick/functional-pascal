@@ -7,6 +7,7 @@ uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Analysis.CheckCache as UnitCache;
 uses Compiler.Project.Manifest as Manifest;
@@ -449,6 +450,273 @@ begin
   discard File.ReplaceBytesDurable(Artifact, [cast 0 as uint8]).Unwrap();
   discard Harness.Compiler(Home, ['--cache-dir', 'units', 'build', Name, 'second.exe'], 0);
   Assert.Equal(Valid, File.ReadBytes(Artifact).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure SeparatesDevAndReleaseBuildCaches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'demo.fpas',
+    'program Demo; uses Std.Console as Console; '#10
+    'begin Console.WriteLn(''ok''); end; end program;'
+  );
+  const DevCold: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'cache', 'demo.fpas', 'dev.exe'], 0
+  );
+  Assert.ContainsText('"target.built"', DevCold.Diagnostic);
+  Harness.Run(Home, 'dev.exe', [], 0, 'ok'#10, []);
+
+  const RelCold: Harness.Execution := Harness.Compiler(
+    Home,
+    ['build', '--release', '--progress=jsonl', '--cache-dir', 'cache', 'demo.fpas', 'rel.exe'], 0
+  );
+  Assert.ContainsText('"target.built"', RelCold.Diagnostic);
+  Harness.Run(Home, 'rel.exe', [], 0, 'ok'#10, []);
+
+  const DevWarm: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'cache', 'demo.fpas', 'dev.exe'], 0
+  );
+  Assert.ContainsText('"target.reused"', DevWarm.Diagnostic);
+
+  const RelWarm: Harness.Execution := Harness.Compiler(
+    Home,
+    ['build', '--release', '--progress=jsonl', '--cache-dir', 'cache', 'demo.fpas', 'rel.exe'], 0
+  );
+  Assert.ContainsText('"target.reused"', RelWarm.Diagnostic);
+
+  const Switched: Harness.Execution := Harness.Compiler(
+    Home,
+    ['build', '--release', '--progress=jsonl', '--cache-dir', 'cache', 'demo.fpas', 'dev.exe'],
+    0
+  );
+  Assert.ContainsText('"target.built"', Switched.Diagnostic);
+  const Back: Harness.Execution := Harness.Compiler(
+    Home,
+    [
+      'build',
+      '--release=false',
+      '--progress=jsonl',
+      '--cache-dir',
+      'cache',
+      'demo.fpas',
+      'dev.exe'
+    ],
+    0
+  );
+  Assert.ContainsText('"target.built"', Back.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure ReusesDevUnitObjectsAndInvalidatesOnBodyEdit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  Harness.Write(
+    Home, 'main.fpas',
+    'program ObjDemo; uses Consumer as Api; uses Std.Console as Console; '#10
+    'begin Console.WriteLn($"v={Api.Read()}"); end; end program;'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas",' +
+    '"cacheDir":"app-cache","references":["units.fpasproj"]}'
+  );
+
+  // --cache-max-mb 0 disables persistent object caching.
+  discard Harness.Compiler(
+    Home, ['build', '--cache-max-mb', '0', 'app.fpasproj', 'no-cache.exe'], 0
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'app-cache/objects')).Unwrap());
+  Harness.Run(Home, 'no-cache.exe', [], 0, 'v=1'#10, []);
+
+  // Building in dev mode populates <cache-dir>/objects with .fpobj unit objects.
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'obj-cache', 'app.fpasproj', 'first.exe'], 0
+  );
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'obj-cache/objects')).Unwrap());
+  Harness.Run(Home, 'first.exe', [], 0, 'v=1'#10, []);
+
+  // Rebuilding in dev mode reuses cached relocatable routines.
+  const Warm: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'obj-cache', 'app.fpasproj', 'warm.exe'], 0
+  );
+  Assert.ContainsText('"native.routine.reused"', Warm.Diagnostic);
+  Harness.Run(Home, 'warm.exe', [], 0, 'v=1'#10, []);
+
+  // Editing a unit body invalidates its .fpobj and updates runtime output.
+  Harness.Write(
+    Home, 'lib.fpas', 'unit Lib; uses Std.Console as Console; '#10
+    'public function Value(): int64; begin return 42; end function; end unit;'
+  );
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'obj-cache', 'app.fpasproj', 'second.exe'], 0
+  );
+  Harness.Run(Home, 'second.exe', [], 0, 'v=42'#10, []);
+end procedure;
+
+@Test.Fact
+procedure RebuildsClosuresWhenDifferentUnitRoutinesBecomeReachable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  Harness.Write(
+    Home, 'lib.fpas',
+    'unit Lib;'#10
+    'public function Value(): int64; begin'#10
+    '  const F: function(): int64 := function(): int64 begin return 11; end function;'#10
+    '  return F(); end function;'#10
+    'public function Other(): int64; begin'#10
+    '  const F: function(): int64 := function(): int64 begin return 22; end function;'#10
+    '  return F(); end function; end unit;'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+
+  // Both anonymous routines have the same generated name and signature. Only one is live per build.
+  const Main: string := 'program Demo; uses Lib as Api; uses Std.Console as Console;'#10
+    'begin Console.WriteLn($"v={Api.Value()}"); end; end program;';
+  const Build: array of string := ['build', '--cache-dir', 'cache', 'app.fpasproj', 'demo.exe'];
+  Harness.Write(Home, 'main.fpas', Main);
+  discard Harness.Compiler(Home, Build, 0);
+  Harness.Run(Home, 'demo.exe', [], 0, 'v=11'#10, []);
+
+  Harness.Write(Home, 'main.fpas', Strings.Replace(Main, 'Api.Value', 'Api.Other'));
+  discard Harness.Compiler(Home, Build, 0);
+  Harness.Run(Home, 'demo.exe', [], 0, 'v=22'#10, []);
+end procedure;
+
+@Test.Fact
+procedure RevalidatesCallersAfterCheckingAnImportSeparately();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'lib.fpas',
+    'unit Lib; public procedure Stop(); begin panic(''stop''); end procedure; end unit;'
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Lib as Api;'#10
+    'function Value(): int64; begin Api.Stop(); end function;'#10
+    'begin discard Value(); end; end program;'
+  );
+  discard Harness.Compiler(Home, ['build', 'app.fpasproj', 'demo.exe'], 0);
+
+  Harness.Write(
+    Home, 'lib.fpas',
+    'unit Lib; public procedure Stop(); begin null; end procedure; end unit;'
+  );
+  discard Harness.Compiler(Home, ['check', 'lib.fpasproj'], 0);
+  const Checked: Harness.Execution := Harness.Compiler(Home, ['check', 'app.fpasproj'], 1);
+  const Built: Harness.Execution := Harness.Compiler(
+    Home,
+    ['build', 'app.fpasproj', 'demo.exe'],
+    1
+  );
+  Assert.ContainsText('FP3030', Checked.Diagnostic);
+  Assert.ContainsText('FP3030', Built.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RetriesSkippedInstanceChecksAfterFixingAnotherUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  Harness.Write(
+    Home, 'lib.fpas',
+    'unit Lib;'#10
+    'function Grow of T(Input: T): int64; begin return Grow([Input]); end function;'#10
+    'public procedure Bad(); begin discard Grow(1); end procedure; end unit;'
+  );
+  Harness.Write(Home, 'consumer.fpas', 'unit Consumer; const Invalid: int64 := true; end unit;');
+  discard Harness.Compiler(Home, ['check', 'scope.workspace'], 1);
+
+  Harness.Write(Home, 'consumer.fpas', 'unit Consumer; const Fixed: int64 := 1; end unit;');
+  const Warm: Harness.Execution := Harness.Compiler(Home, ['check', 'scope.workspace'], 1);
+  Assert.ContainsText('Generic routine instantiation depth limit exceeded', Warm.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure PreservesMissingReturnDiagnosticsWithFlowValidationCache();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'helper.fpas',
+    'unit Helper;'#10
+    'public procedure Stop(); begin panic(''stop''); end procedure;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'caller.fpas',
+    'unit Caller;'#10'uses Helper as H;'#10
+    'public function Value(): int64; begin H.Stop(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"flow","kind":"units","namespaces":["Helper","Caller"],"exports":["Helper","Caller"]}'
+  );
+
+  // Initially H.Stop never returns, so Caller.Value is valid.
+  discard Harness.Compiler(
+    Home, ['check', '--cache-dir', 'flow-cache', 'units.fpasproj'], 0
+  );
+
+  // Changing H.Stop's body to return invalidates flow validation for Caller without changing H's surface.
+  Harness.Write(
+    Home, 'helper.fpas',
+    'unit Helper;'#10
+    'public procedure Stop(); begin null; end procedure;'#10'end unit;'#10
+  );
+  const FirstFail: Harness.Execution := Harness.Compiler(
+    Home, ['check', '--cache-dir', 'flow-cache', 'units.fpasproj'], 1
+  );
+  Assert.ContainsText('Function may exit without returning a value', FirstFail.Diagnostic);
+
+  // Re-running reports the error again without duplicating it.
+  const SecondFail: Harness.Execution := Harness.Compiler(
+    Home, ['check', '--cache-dir', 'flow-cache', 'units.fpasproj'], 1
+  );
+  Assert.ContainsText('Function may exit without returning a value', SecondFail.Diagnostic);
+  Assert.Equal(FirstFail.Diagnostic, SecondFail.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure PreservesNestedBorrowSnapshotsInDevMode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'snap.fpas',
+    'program Snap;'#10
+    'uses Std.Console as Console;'#10
+    'type Inner = record public Text: string; end record;'#10
+    'type Outer = record public Box: Inner; end record;'#10
+    'procedure SetInner(var B: Inner; Value: string); begin B.Text := Value; end procedure;'#10
+    'procedure SetOuter(var O: Outer; Value: string); begin SetInner(var O.Box, Value); end procedure;'#10
+    'begin'#10
+    '  var A: Outer := Outer(Box := Inner(Text := ''init''));'#10
+    '  const S: Outer := A;'#10
+    '  SetOuter(var A, ''changed'');'#10
+    '  Console.WriteLn($"s={S.Box.Text} a={A.Box.Text}");'#10
+    'end; end program;'#10
+  );
+  discard Harness.Compiler(Home, ['build', '--cache-max-mb', '0', 'snap.fpas', 'snap.exe'], 0);
+  Harness.Run(Home, 'snap.exe', [], 0, 's=init a=changed'#10, []);
 end procedure;
 
 end unit;

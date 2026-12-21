@@ -201,6 +201,10 @@ public type Routine = record
   public Runtime: boolean := false;
   // True for routines belonging to the SDK runtime source project or archive.
   public RuntimeDefault: boolean := false;
+  // True for dead non-runtime slots skipped by demand-driven lowering.
+  public Omitted: boolean := false;
+  // Declaring unit for a stable source declaration. Empty for program and generated routines.
+  public ObjectUnit: string := '';
   // Runtime entry ID (1..EntryMax), or zero if unbound.
   public Entry: uint64 := 0;
   // Typed SSA graph of the routine body, or an empty graph for archived SDK routines.
@@ -211,6 +215,14 @@ public type Routine = record
   public Bindings: array of DebugBinding := [];
 end record;
 
+// Template and type arguments that identify a generic record or enum instance across builds.
+public type GenericOrigin = record
+  // Scoped name of the generic declaration.
+  public Key: string;
+  // Concrete type IDs in type-parameter order.
+  public Arguments: array of int64;
+end record;
+
 // Complete in-memory typed SSA program handed from frontend lowering to the native backend.
 public type Module = record
   // Routine index of the program entry point.
@@ -219,10 +231,14 @@ public type Module = record
   public Owner: uint64 := 0;
   // True when debugger hooks, named bindings, and unoptimized SSA emission are active.
   public Debugging: boolean := false;
+  // True when whole-program optimizations and register calling conventions are enabled.
+  public Optimize: boolean := true;
   // UTF-8 byte payloads of all interned program and runtime archive strings.
   public Strings: array of array of uint8 := [];
   // Non-primitive type descriptors indexed by TypeId - FirstDescriptor.
   public Types: array of TypeDesc := [];
+  // Generic instance origins by type ID for relocatable objects.
+  public GenericOrigins: dict of int64 to GenericOrigin := [:];
   // Decoded constant pool entries.
   public Constants: array of Constant := [];
   // Global variable descriptors.

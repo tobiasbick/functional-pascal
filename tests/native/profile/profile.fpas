@@ -102,7 +102,9 @@ procedure CheckNoAllocations(SourceName: string; Routines: array of string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Source: string := Harness.Join(Harness.Repository(), 'tests/native/numerics/' + SourceName);
-  Harness.Compile(Work.Directory, Source, 'objects.exe');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'objects.exe'], 0
+  );
   discard Harness.RunWithEnv(
     Work.Directory, 'objects.exe', [],
     ['FPAS_PROFILE_OUTPUT': 'objects.json', 'FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok'#10

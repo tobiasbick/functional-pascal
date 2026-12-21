@@ -6,6 +6,7 @@
   "exports": [
     "Compiler.Analysis",
     "Compiler.Analysis.CheckCache",
+    "Compiler.Analysis.StdUnits",
     "Compiler.Analysis.Lint.Architecture",
     "Compiler.Analysis.Lint.Layout",
     "Compiler.Analysis.Lint.Model",

@@ -15,7 +15,8 @@ separate fields even for large workspaces.
 During native code generation, `native.routine` reports an emitted routine.
 `native.routine.ssa.borrow` identifies a caller whose local exclusive borrow passed SSA verification.
 `native.routine.runtime` identifies a selected SDK runtime routine.
-`native.routine.reused` reports a routine linked from the selected runtime archive.
+`native.routine.reused` reports a routine linked from the runtime archive or a [unit object](unit-objects.md).
+The object can come from the SDK, a previous build or the current build.
 `native.global` reports each retained global binding in initialization order.
 `native.import` reports a symbol in the loader import table. These JSON Lines
 events give the symbol name in `name`. Reusing an executable skips code generation.

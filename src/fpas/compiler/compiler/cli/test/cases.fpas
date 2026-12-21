@@ -98,10 +98,15 @@ begin
   var Invocations: array of TestInvocation := [];
   if Built.Entries.Length() = 0 then
     for Entry: Report.CatalogCase in Catalog(ImagePath(Scratch, 0), Work) do
+      var Source: Diagnostics.Location := Entry.Source;
+      if (Built.SourceBase <> '') and (Source.FilePath <> '') then
+        Source.FilePath := Paths.Join(Built.SourceBase, Source.FilePath, Paths.NativeStyle());
+      end if;
+
       Invocations := Invocations + [
         TestInvocation(
           Name := Entry.Name, Comment := Entry.Comment, Symbol := Entry.Symbol,
-          Source := Entry.Source, ImageIndex := 0, Arguments := Entry.Arguments,
+          Source := Source, ImageIndex := 0, Arguments := Entry.Arguments,
           TimeLimitMs := Entry.TimeLimitMs
         )
       ];
@@ -199,7 +204,7 @@ begin
   var Program: SsaProgram.Module := if Invocation.Symbol = '' then
     NativeOutput.CompileDebugProgram(Invocation.Source.FilePath, Some(Graph))
   else
-    NativeOutput.CompileTestSuite(Graph, true)
+    NativeOutput.CompileTestSuite(Graph, true, false)
   end if;
   NativeOutput.WriteExecutable(Path, var Program);
   Debugger.RunImage(

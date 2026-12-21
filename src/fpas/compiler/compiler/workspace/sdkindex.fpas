@@ -1,0 +1,404 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.SdkIndex;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Wire as Wire;
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.Members as Members;
+uses Compiler.Workspace.ProjectChecks as Checks;
+uses Compiler.Workspace.ProjectModel as Model;
+uses Compiler.Workspace.UnitIndex as Units;
+
+// Filename of the prebuilt standard-library index stored inside a standard-library root.
+public const FileName: string := 'std.index';
+
+const Magic: array of uint8 := 'FPASSDKI3'.ToUtf8Bytes();
+const MaxBytes: int64 := 4194304;
+
+// Decoded standard-library manifest graph and pre-validated unit index.
+public type LoadedSdk = record
+  // Content digest covering std.workspace, project manifests, and all indexed std source files.
+  public Digest: array of uint8 := [];
+  // Original manifests keyed by their absolute paths in this SDK.
+  public Manifests: dict of string to array of uint8 := [:];
+  // Absolute paths of exported SDK root projects.
+  public Roots: array of string := [];
+  // All SDK projects with resolved absolute paths.
+  public Projects: array of Model.ProjectSpec := [];
+  // Pre-validated canonical unit index ready for direct import lookup.
+  public Index: Units.Index := Units.Index();
+end record;
+
+function RelativeKey(Root: string; Path: string): result of (string, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return case Paths.RelativeTo(Root, Path, Style) of
+    when Some(const Rel: string): Ok(Paths.Normalize(Rel, Paths.Style.Posix));
+    when None: Error('SDK path lies outside ' + Root + ': ' + Path);
+  end case;
+end function;
+
+function AbsoluteFrom(Root: string; Rel: string): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return Paths.Normalize(Paths.Join(Root, Rel, Style), Style);
+end function;
+
+function RelativeList(Root: string; Items: array of string): result of (array of string, string);
+begin
+  var Out: ArrayList.Buffer of string := ArrayList.Empty();
+  for Item: string in Items do
+    ArrayList.Append(var Out, try RelativeKey(Root, Item));
+  end for;
+
+  return Ok(ArrayList.Finish(Out));
+end function;
+
+function AbsoluteList(Root: string; Items: array of string): array of string;
+begin
+  var Out: ArrayList.Buffer of string := ArrayList.Empty();
+  for Item: string in Items do
+    ArrayList.Append(var Out, AbsoluteFrom(Root, Item));
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+procedure WriteTexts(var Out: Stream.Writer; Items: array of string);
+begin
+  Stream.Number(var Out, Items.Length());
+  for Item: string in Items do
+    Stream.Text(var Out, Item);
+  end for;
+end procedure;
+
+function ReadTexts(var Inp: Stream.Reader): array of string;
+begin
+  const Count: int64 := Stream.Count(var Inp);
+  if not Inp.Valid then
+    return [];
+  end if;
+  var Out: ArrayList.Buffer of string := ArrayList.Empty();
+  for I: int64 := 1 to Count do
+    ArrayList.Append(var Out, Stream.ReadText(var Inp));
+    if not Inp.Valid then
+      return [];
+    end if;
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
+begin
+  var Selected: array of string := [];
+  for Path: string in Declared do
+    const Canonical: string := Seen[Identity.Key(Path)];
+    if not (Canonical in Selected) then
+      Selected := Selected + [Canonical];
+    end if;
+  end for;
+
+  return Selected;
+end function;
+
+// Decode a prebuilt std.index payload relative to StandardRoot.
+public function Decode(StandardRoot: string; Data: array of uint8): option of LoadedSdk;
+begin
+  const Limit: int64 := Data.Length() - 4;
+  if (Limit < Magic.Length()) or (Data.Length() > MaxBytes) then
+    return None;
+  end if;
+
+  for I: int64 := 0 to Magic.Length() - 1 do
+    if Data[I] <> Magic[I] then
+      return None;
+    end if;
+  end for;
+
+  if Wire.Checksum(Data, 0, Limit) <> Wire.ReadWord(Data, Limit) then
+    return None;
+  end if;
+
+  var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  const Digest: array of uint8 := Stream.ReadFrame(var Inp);
+  if not Inp.Valid or (Digest.Length() <> 40) then
+    return None;
+  end if;
+  var Manifests: dict of string to array of uint8 := [:];
+  Manifests[AbsoluteFrom(StandardRoot, 'std.workspace')] := Stream.ReadFrame(var Inp);
+  const RelRoots: array of string := ReadTexts(var Inp);
+  const ProjectCount: int64 := Stream.Count(var Inp);
+  if not Inp.Valid or (ProjectCount = 0) or (RelRoots.Length() = 0) then
+    return None;
+  end if;
+  var Projects: ArrayList.Buffer of Model.ProjectSpec := ArrayList.Empty();
+  for P: int64 := 0 to ProjectCount - 1 do
+    const RelPath: string := Stream.ReadText(var Inp);
+    const Manifest: array of uint8 := Stream.ReadFrame(var Inp);
+    const RelDir: string := Stream.ReadText(var Inp);
+    const RelRoot: string := Stream.ReadText(var Inp);
+    const Name: string := Stream.ReadText(var Inp);
+    const Standard: boolean := Stream.ReadFlag(var Inp);
+    const Namespaces: array of string := ReadTexts(var Inp);
+    const Exports: array of string := ReadTexts(var Inp);
+    const References: array of string := ReadTexts(var Inp);
+    const FilesList: array of string := ReadTexts(var Inp);
+    const InternalList: array of string := ReadTexts(var Inp);
+    if not Inp.Valid or (RelPath = '') or (Name = '') then
+      return None;
+    end if;
+
+    const AbsPath: string := AbsoluteFrom(StandardRoot, RelPath);
+    if (AbsPath in Manifests) or (Manifest.Length() = 0) then
+      return None;
+    end if;
+
+    Manifests[AbsPath] := Manifest;
+    const AbsDir: string := if RelDir = '' then
+      Paths.Normalize(StandardRoot, Paths.NativeStyle())
+    else
+      AbsoluteFrom(StandardRoot, RelDir)
+    end if;
+    const AbsRoot: string := if RelRoot = '' then
+      Paths.Normalize(StandardRoot, Paths.NativeStyle())
+    else
+      AbsoluteFrom(StandardRoot, RelRoot)
+    end if;
+    ArrayList.Append(
+      var Projects,
+      Model.ProjectSpec(
+        Path := AbsPath,
+        Directory := AbsDir,
+        Name := Name,
+        Kind := Model.ProjectKind.Units,
+        Standard := Standard,
+        Root := AbsRoot,
+        Namespaces := Namespaces,
+        Exports := Exports,
+        Files := AbsoluteList(StandardRoot, FilesList),
+        InternalFiles := AbsoluteList(StandardRoot, InternalList),
+        References := AbsoluteList(StandardRoot, References)
+      )
+    );
+  end for;
+
+  var Catalog: Units.Index := Units.Index();
+  const UnitCount: int64 := Stream.Count(var Inp);
+  if not Inp.Valid then
+    return None;
+  end if;
+
+  for U: int64 := 0 to UnitCount - 1 do
+    const UnitName: string := Stream.ReadText(var Inp);
+    const ProjectId: int64 := Stream.Index(var Inp, ProjectCount);
+    const RelFile: string := Stream.ReadText(var Inp);
+    const InternalOnly: boolean := Stream.ReadFlag(var Inp);
+    if not Inp.Valid or (UnitName = '') or (RelFile = '') then
+      return None;
+    end if;
+
+    const Previous: array of Units.Candidate := case Maps.TryGet(Catalog.Units, UnitName) of
+      when Some(const Found: array of Units.Candidate): Found;
+      when None: [];
+    end case;
+    Maps.Set(
+      var Catalog.Units,
+      UnitName,
+      Previous + [
+        Units.Candidate(
+          Project := ProjectId,
+          Path := AbsoluteFrom(StandardRoot, RelFile),
+          InternalOnly := InternalOnly
+        )
+      ]
+    );
+  end for;
+
+  if not Inp.Valid or (Inp.Offset <> Limit) then
+    return None;
+  end if;
+
+  return Some(
+    LoadedSdk(
+      Digest := Digest,
+      Manifests := Manifests,
+      Roots := AbsoluteList(StandardRoot, RelRoots),
+      Projects := ArrayList.Finish(Projects),
+      Index := Catalog
+    )
+  );
+end function;
+
+function ComputeSdkDigest(
+  StandardRoot: string;
+  ManifestRel: string;
+  Projects: array of Model.ProjectSpec;
+  var Sources: Files.Cache;
+  DigestBytes: function(Data: array of uint8): array of uint8
+): result of (array of uint8, string);
+begin
+  var PathsMap: dict of string to string := [:];
+  PathsMap[ManifestRel] := AbsoluteFrom(StandardRoot, ManifestRel);
+  for Project: Model.ProjectSpec in Projects do
+    const ProjRel: string := try RelativeKey(StandardRoot, Project.Path);
+    PathsMap[ProjRel] := Project.Path;
+    for FilePath: string in Project.Files + Project.InternalFiles do
+      const FileRel: string := try RelativeKey(StandardRoot, FilePath);
+      PathsMap[FileRel] := FilePath;
+    end for;
+  end for;
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  for Key: string in PathsMap do
+    ArrayList.Append(var Keys, Key);
+  end for;
+
+  const Sorted: array of string := Arrays.Sort(ArrayList.Finish(Keys));
+  var Out: Stream.Writer := Stream.Writer();
+  for Key: string in Sorted do
+    Stream.Text(var Out, Key);
+    case Files.Bytes(var Sources, PathsMap[Key], false) of
+      when Some(const Raw: array of uint8):
+        Stream.Frame(var Out, DigestBytes(Raw));
+      when None:
+        return Error('Cannot read SDK file ' + PathsMap[Key]);
+    end case;
+  end for;
+
+  return Ok(DigestBytes(Stream.Finish(Out)));
+end function;
+
+// Validate StandardRoot and encode a portable, path-independent std.index payload.
+public function Build(
+  StandardRoot: string;
+  ReadProjectManifest: function(Path: string; Bytes: array of uint8): Model.ProjectSpec;
+  ReadWorkspaceManifest: function(Path: string; Bytes: array of uint8): Model.WorkspaceSpec;
+  DigestBytes: function(Data: array of uint8): array of uint8
+): result of (array of uint8, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Root: string := Paths.Normalize(StandardRoot, Style);
+  const ManifestPath: string := Paths.Join(Root, 'std.workspace', Style);
+  var Sources: Files.Cache := Files.Cache();
+  var RawWorkspace: array of uint8 := [];
+  case Files.Bytes(var Sources, ManifestPath, false) of
+    when Some(const Data: array of uint8):
+      RawWorkspace := Data;
+    when None:
+      return Error('Cannot read ' + ManifestPath);
+  end case;
+  const Spec: Model.WorkspaceSpec := ReadWorkspaceManifest(ManifestPath, RawWorkspace);
+  var Pending: array of string := Spec.Projects;
+  var Seen: dict of string to string := [:];
+  var Projects: array of Model.ProjectSpec := [];
+  var Slot: int64 := 0;
+  while Slot < Pending.Length() do
+    const Path: string := Pending[Slot];
+    Slot := Slot + 1;
+    const Key: string := Identity.Key(Path);
+    if Key in Seen then
+      continue;
+    end if;
+    var RawProject: array of uint8 := [];
+    case Files.Bytes(var Sources, Path, false) of
+      when Some(const Data: array of uint8):
+        RawProject := Data;
+      when None:
+        return Error('Cannot read ' + Path);
+    end case;
+    const Project: Model.ProjectSpec := ReadProjectManifest(Path, RawProject);
+    Seen[Key] := Project.Path;
+    Pending := Pending + Project.References;
+    var Contents: array of option of array of uint8 := [];
+    for Listing: string in Members.ListingPaths(Project) do
+      Contents := Contents + [Files.Bytes(var Sources, Listing, false)];
+    end for;
+
+    Projects := Projects + [Members.Resolve(Project, Contents)];
+  end while;
+  const Roots: array of string := CanonicalPaths(Spec.Projects, Seen);
+  for Index: int64 := 0 to Projects.Length() - 1 do
+    Projects[Index].References := CanonicalPaths(Projects[Index].References, Seen);
+  end for;
+  var Catalog: Units.Index := Units.Read(var Sources, Projects, false);
+  const Problems: array of Diagnostics.Diagnostic := Checks.Validate(
+    Roots,
+    Projects,
+    Catalog,
+    true
+  );
+  if Problems.Length() > 0 then
+    return Error(Problems[0].Message);
+  end if;
+  const Digest: array of uint8 := try ComputeSdkDigest(
+    Root,
+    'std.workspace',
+    Projects,
+    var Sources,
+    DigestBytes
+  );
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Frame(var Out, Digest);
+  Stream.Frame(var Out, RawWorkspace);
+  WriteTexts(var Out, try RelativeList(Root, Roots));
+  Stream.Number(var Out, Projects.Length());
+  for Project: Model.ProjectSpec in Projects do
+    const RelDir: string := if Identity.Key(Project.Directory) = Identity.Key(Root) then
+      ''
+    else
+      try RelativeKey(Root, Project.Directory)
+    end if;
+    const RelRoot: string := if Identity.Key(Project.Root) = Identity.Key(Root) then
+      ''
+    else
+      try RelativeKey(Root, Project.Root)
+    end if;
+    Stream.Text(var Out, try RelativeKey(Root, Project.Path));
+    Stream.Frame(var Out, Files.Bytes(var Sources, Project.Path, false).Unwrap());
+    Stream.Text(var Out, RelDir);
+    Stream.Text(var Out, RelRoot);
+    Stream.Text(var Out, Project.Name);
+    Stream.Flag(var Out, Project.Standard);
+    WriteTexts(var Out, Project.Namespaces);
+    WriteTexts(var Out, Project.Exports);
+    WriteTexts(var Out, try RelativeList(Root, Project.References));
+    WriteTexts(var Out, try RelativeList(Root, Project.Files));
+    WriteTexts(var Out, try RelativeList(Root, Project.InternalFiles));
+  end for;
+  var UnitNames: ArrayList.Buffer of string := ArrayList.Empty();
+  for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Catalog.Units) do
+    ArrayList.Append(var UnitNames, Row.Key);
+  end for;
+
+  const SortedNames: array of string := Arrays.Sort(ArrayList.Finish(UnitNames));
+  var EntryCount: int64 := 0;
+  for Name: string in SortedNames do
+    EntryCount := EntryCount + Maps.TryGet(Catalog.Units, Name).Unwrap().Length();
+  end for;
+
+  Stream.Number(var Out, EntryCount);
+  for Name: string in SortedNames do
+    for Candidate: Units.Candidate in Maps.TryGet(Catalog.Units, Name).Unwrap() do
+      Stream.Text(var Out, Name);
+      Stream.Number(var Out, Candidate.Project);
+      Stream.Text(var Out, try RelativeKey(Root, Candidate.Path));
+      Stream.Flag(var Out, Candidate.InternalOnly);
+    end for;
+  end for;
+
+  const Payload: array of uint8 := Stream.Finish(Out);
+  return Ok(Payload + Wire.U32(Wire.Checksum(Payload, 0, Payload.Length())));
+end function;
+
+end unit;
+

@@ -15,6 +15,7 @@ function PrepareProject(
   Exe: string;
   Graph: Workspace.Snapshot;
   Plan: Build.ProjectPlan;
+  Optimize: boolean;
   OnBuild: Events.Observer
 ): array of Incremental.Plan;
 begin
@@ -32,7 +33,7 @@ begin
     Artifacts := Artifacts + [
       Incremental.Prepare(
         Exe, Plan.Root.Path, Item.Entry, Item.Output, Graph.CacheDir,
-        Some(Graph), Seed, OnBuild
+        Some(Graph), Seed, Optimize, OnBuild
       )
     ];
   end for;
@@ -46,6 +47,7 @@ public function Process(
   Member: option of Workspace.Snapshot;
   Override: option of string;
   Exe: string;
+  Optimize: boolean;
   OnBuild: Events.Observer
 ): array of Incremental.TargetResult;
 begin
@@ -74,7 +76,7 @@ begin
     const Plan: Build.ProjectPlan := Planned.Projects[Index];
     OnBuild(Events.Kind.ProjectStarted, Plan.Root.Path, Index + 1, Total);
     const Project: Workspace.Snapshot := Workspace.SelectProject(Loaded, Plan.Root.Path);
-    Artifacts := Artifacts + PrepareProject(Exe, Project, Plan, OnBuild);
+    Artifacts := Artifacts + PrepareProject(Exe, Project, Plan, Optimize, OnBuild);
   end for;
 
   if not Inputs.MatchesAll(ManifestInputs.Files) then

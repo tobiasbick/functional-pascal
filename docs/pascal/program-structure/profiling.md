@@ -14,7 +14,7 @@ bin/fpas profile --json --top 20 app.fpasproj -- input.txt
 bin/fpas profile --output profile.json app.fpasproj -- input.txt
 ```
 
-`fpas profile` builds an executable or restores it from the `.profile` cache.
+`fpas profile` builds an optimized executable or restores it from the `.profile` cache.
 The profiler starts the executable with `FPAS_PROFILE_OUTPUT` set. The runtime unsets that variable
 at startup so child processes do not overwrite the parent report.
 
@@ -24,7 +24,7 @@ the other thread waits inside C. The report includes that wait in wall time.
 
 ## Profile the compiler
 
-Run `fpas profile-self [INPUT]` to measure the current compiler during an uncached native build.
+Run `fpas profile-self [INPUT]` to measure the current compiler during an uncached development build.
 From the repository root, omit INPUT to build `src/fpas/compiler/fpas.fpasproj`.
 The child compiler uses its installed SDK and a temporary output and cache directory.
 Use a separate `.json` file for the report.

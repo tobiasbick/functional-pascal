@@ -503,7 +503,7 @@ begin
     when Op.ValueText:
       const DisplayType: uint64 := Graph.RegisterTypes[Step.Inputs[0]];
       Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Encoding.Immediate(F.State, Encoding.Arg1, DisplayType);
+      Encoding.TypeId32(F.State, Encoding.Arg1, DisplayType);
       if DisplayType >= Program.FirstDescriptor then
         Layouts.Selector(F.State, Encoding.Arg2, DisplayType);
       else

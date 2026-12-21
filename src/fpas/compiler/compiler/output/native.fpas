@@ -6,6 +6,7 @@ uses Std.Io.Fs.Path as Paths;
 
 uses Compiler.Analysis as Analysis;
 uses Compiler.Backend.Executable as Executable;
+uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
@@ -13,22 +14,76 @@ uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
 uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Store as Workspace;
 
-function CheckProgram(Path: string; Project: option of Workspace.Snapshot): Driver.CheckedTarget;
+procedure NoOpPrepareDev(var World: Model.WorkspaceSemantics; StandardRoot: string);
 begin
-  var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget(Path, Project);
-  return Driver.CheckedTarget.Accept(var World);
+  discard World;
+  discard StandardRoot;
+end procedure;
+
+procedure NoOpSaveDev(Prog: SsaProgram.Module);
+begin
+  discard Prog;
+end procedure;
+
+// Callback invoked before lowering a dev build to load prebuilt relocatable object bundles.
+public var PrepareDevObjects: procedure(
+  var World: Model.WorkspaceSemantics;
+  StandardRoot: string
+) := NoOpPrepareDev;
+
+// Callback invoked after lowering a dev build to persist newly built unit objects.
+public var SaveDevObjects: procedure(Prog: SsaProgram.Module) := NoOpSaveDev;
+
+// Detach the current target's bundles for a later emission pass.
+public function TakeDevObjects(): array of UnitObject.Bundle;
+begin
+  return ObjectLink.TakeBundles();
 end function;
+
+// Select only the Bundles saved with the target about to be emitted.
+public procedure RestoreDevObjects(Bundles: array of UnitObject.Bundle);
+begin
+  ObjectLink.Reset();
+  for Bundle: UnitObject.Bundle in Bundles do
+    ObjectLink.AddBundle(Bundle);
+  end for;
+end procedure;
+
+// Validate the installed runtime before using its members or reporting successful reuse.
+public procedure RequireRuntime();
+begin
+  if Archive.PendingPath = '' then
+    return;
+  end if;
+
+  case Archive.EnsureLoaded() of
+    when Ok(_):
+      null;
+    when Error(const Message: string):
+      Diagnostics.FailOutput(Archive.PendingPath, Message, 'Run fpas runtime build --force.');
+  end case;
+end procedure;
 
 function CompileProgram(
   Path: string;
   Project: option of Workspace.Snapshot;
-  DebugInfo: boolean
+  DebugInfo: boolean;
+  Optimize: boolean
 ): SsaProgram.Module;
 begin
   discard Phases.Switch('semantics');
-  var Target: Driver.CheckedTarget := CheckProgram(Path, Project);
+  RequireRuntime();
+  var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget(Path, Project);
+  const StandardRoot: string := Analysis.StandardLibraryRoot();
+  ObjectLink.Reset();
+  if not Optimize and not DebugInfo then
+    PrepareDevObjects(var World, StandardRoot);
+  end if;
+
+  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
   const Owner: string := case Project of
     when Some(const Graph: Workspace.Snapshot): Graph.Roots[0];
     when None: Path;
@@ -36,24 +91,30 @@ begin
   discard Phases.Switch('lowering');
   const Module: SsaProgram.Module := Lower.Program(
     var Target,
-    Analysis.StandardLibraryRoot(),
+    StandardRoot,
     Owner,
-    DebugInfo
+    DebugInfo,
+    Optimize
   );
   discard Phases.Switch('');
+  if not Optimize and not DebugInfo then
+    SaveDevObjects(Module);
+  end if;
+
   return Module;
 end function;
 
 // Check and lower Path directly to an in-memory typed SSA program. Project supplies unit
-// resolution when present.
+// resolution when present. Optimize enables whole-program optimization passes.
 public function CompileNativeProgram(
   Path: string;
-  Project: option of Workspace.Snapshot
+  Project: option of Workspace.Snapshot;
+  Optimize: boolean
 ): SsaProgram.Module;
 requires Path <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
-  return CompileProgram(Path, Project, false);
+  return CompileProgram(Path, Project, false, Optimize);
 end function;
 
 // Check and lower Path directly to an in-memory typed SSA program with named debug slots and
@@ -65,18 +126,40 @@ public function CompileDebugProgram(
 requires Path <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
-  return CompileProgram(Path, Project, true);
+  return CompileProgram(Path, Project, true, false);
 end function;
 
 // Check and lower the annotated tests in Graph directly to an in-memory typed SSA program.
-// DebugInfo retains debugger instrumentation.
-public function CompileTestSuite(Graph: Workspace.Snapshot; DebugInfo: boolean): SsaProgram.Module;
+// DebugInfo retains debugger instrumentation. Optimize enables whole-program passes.
+public function CompileTestSuite(
+  Graph: Workspace.Snapshot;
+  DebugInfo: boolean;
+  Optimize: boolean
+): SsaProgram.Module;
 requires Graph.Roots.Length() > 0;
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
+  RequireRuntime();
   var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget('', Some(Graph));
+  const StandardRoot: string := Analysis.StandardLibraryRoot();
+  ObjectLink.Reset();
+  if not Optimize and not DebugInfo then
+    PrepareDevObjects(var World, StandardRoot);
+  end if;
+
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
-  return Lower.TestSuite(var Target, Analysis.StandardLibraryRoot(), Graph.Roots[0], DebugInfo);
+  const Module: SsaProgram.Module := Lower.TestSuite(
+    var Target,
+    StandardRoot,
+    Graph.Roots[0],
+    DebugInfo,
+    Optimize
+  );
+  if not Optimize and not DebugInfo then
+    SaveDevObjects(Module);
+  end if;
+
+  return Module;
 end function;
 
 // Compile the selected runtime source tree into a relocatable target archive.
@@ -106,7 +189,8 @@ begin
     var Target,
     Analysis.StandardLibraryRoot(),
     Analysis.RuntimeSource(),
-    false
+    false,
+    true
   );
   return Executable.BuildArchive(RuntimeProg, Units);
 end function;

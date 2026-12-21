@@ -3,7 +3,11 @@
   "name": "compiler-backend",
   "kind": "units",
   "namespaces": ["Compiler.Backend"],
-  "exports": ["Compiler.Backend.Executable"],
+  "exports": [
+    "Compiler.Backend.Executable",
+    "Compiler.Backend.X64.Object.Builder",
+    "Compiler.Backend.X64.Object.Link"
+  ],
   "references": [
     "compiler-ssa.fpasproj",
     "compiler-source.fpasproj"

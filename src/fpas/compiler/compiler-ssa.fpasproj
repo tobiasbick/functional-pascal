@@ -41,6 +41,7 @@
     "Compiler.Ssa.Pipeline",
     "Compiler.Ssa.Program",
     "Compiler.Ssa.Scratch",
+    "Compiler.Ssa.UnitObject",
     "Compiler.Ssa.Verify"
   ],
   "references": ["compiler-source.fpasproj"]

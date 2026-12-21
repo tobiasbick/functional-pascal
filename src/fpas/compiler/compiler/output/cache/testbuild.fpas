@@ -20,30 +20,41 @@ uses Compiler.Workspace.Cache.Policy as Policy;
 public type Artifacts = record
   // Compilation directory of a restored image, for its relative source locations.
   public SourceBase: string := '';
+  // Verified input digests by absolute path, for source lookup after a cache hit.
+  public Digests: dict of string to array of uint8 := [:];
   // Standalone test program paths in compilation order.
   public Entries: array of string := [];
   // Executables in entry order, or the single annotated suite executable.
   public Images: array of array of uint8 := [];
 end record;
 
-const Magic: array of uint8 := 'FPASTEST8'.ToUtf8Bytes();
+const Magic: array of uint8 := 'FPASTEST9'.ToUtf8Bytes();
 const MaximumBytes: int64 := 67108864;
 const InvalidCache: string := 'The saved test build is incomplete or invalid.';
 
-// Save a record at Location for Project, CompilerPath, and StandardRoot
-// with the captured Snapshot when the verified inputs and archive size permit it.
+// Save Built at Location for Project, CompilerPath, StandardRoot and optimization mode Optimize.
+// Combine the captured Snapshot with the compiler digest Tool from before compilation.
 public procedure Save(
   Project: string;
   CompilerPath: string;
   StandardRoot: string;
   Location: string;
   Snapshot: Inputs.Snapshot;
-  Built: Artifacts
+  Tool: array of uint8;
+  Built: Artifacts;
+  Optimize: boolean
 );
 begin
   if (Policy.Current().MaxMb = 0) or (not Snapshot.Consistent) or (Built.Images.Length() = 0)
-    or (not (CompilerPath in Snapshot.Files))
+    or (Tool.Length() = 0)
   then
+    return;
+  end if;
+
+  const Digests: dict of string to array of uint8 := Locations.BuildDigests(
+    Snapshot, CompilerPath, Tool
+  );
+  if Digests[CompilerPath].Length() = 0 then
     return;
   end if;
 
@@ -54,11 +65,12 @@ begin
   Stream.Text(var Out, CompilerPath);
   Stream.Text(var Out, StandardRoot);
   Stream.Text(var Out, Analysis.ArchiveId);
-  Stream.Number(var Out, Snapshot.Files.Length());
+  Stream.Flag(var Out, Optimize);
+  Stream.Number(var Out, Digests.Length());
   Stream.Number(var Out, Built.Entries.Length());
-  for Path: string in Snapshot.Files do
+  for Path: string in Digests do
     Stream.Text(var Out, Path);
-    Stream.Frame(var Out, Fingerprints.ContentDigest(Snapshot.Files[Path]));
+    Stream.Frame(var Out, Digests[Path]);
   end for;
 
   for Entry: string in Built.Entries do
@@ -99,7 +111,9 @@ function VerifyInputs(
   var Reader: Stream.Reader;
   Count: int64;
   Base: string;
-  Required: array of string
+  Project: string;
+  CompilerPath: string;
+  CollectBytes: boolean
 ): result of (dict of string to array of uint8, string);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
@@ -122,15 +136,19 @@ begin
     else
       Full
     end if;
-    case Listings.Live(LivePath) of
-      when Some(const Data: array of uint8) if Fingerprints.ContentDigest(Data) = Saved:
-        Inputs.Observe(LivePath, Data);
-      when Some(_), None:
-        return Error('The saved test build is out of date: ' + Path);
-    end case;
+    if CollectBytes and (Path <> CompilerPath) then
+      case Listings.Live(LivePath) of
+        when Some(const Data: array of uint8) if Fingerprints.ContentDigest(Data) = Saved:
+          Inputs.Observe(LivePath, Data);
+        when Some(_), None:
+          return Error('The saved test build is out of date: ' + Path);
+      end case;
+    elsif not Fingerprints.MatchesDigest(LivePath, Saved) then
+      return Error('The saved test build is out of date: ' + Path);
+    end if;
   end for;
 
-  for Path: string in Required do
+  for Path: string in [Project, CompilerPath] do
     if not (Locations.Absolute(Path) in Verified) then
       return Error(InvalidCache);
     end if;
@@ -139,13 +157,15 @@ begin
   return Ok(Verified);
 end function;
 
-// Restore the record at Location for Project when CompilerPath, StandardRoot, and all observed inputs still match;
-// otherwise return a diagnostic message.
+// Load the images at Location for Project, CompilerPath and StandardRoot or report a mismatch.
+// CollectBytes captures inputs for catalog paging. ExpectedOptimize optionally requires a build mode.
 public function Load(
   Project: string;
   CompilerPath: string;
   StandardRoot: string;
-  Location: string
+  Location: string;
+  CollectBytes: boolean;
+  ExpectedOptimize: option of boolean
 ): result of (Artifacts, string);
 begin
   if Policy.Current().MaxMb = 0 then
@@ -161,11 +181,19 @@ begin
   const SavedCompiler: string := Stream.ReadText(var Reader);
   const SavedRoot: string := Stream.ReadText(var Reader);
   const Runtime: string := Stream.ReadText(var Reader);
+  const SavedOptimize: boolean := Stream.ReadFlag(var Reader);
   const FileCount: int64 := Stream.Count(var Reader);
   const EntryCount: int64 := Stream.Count(var Reader);
   if not Reader.Valid then
     return Error(InvalidCache);
   end if;
+
+  case ExpectedOptimize of
+    when Some(const Wanted: boolean) if Wanted <> SavedOptimize:
+      return Error('The saved test build used a different optimization mode.');
+    when Some(_), None:
+      null;
+  end case;
 
   if SavedProject <> Locations.Absolute(Project) then
     return Error('The saved test build used a different project path.');
@@ -180,7 +208,9 @@ begin
     var Reader,
     FileCount,
     Base,
-    [Project, CompilerPath]
+    Project,
+    CompilerPath,
+    CollectBytes
   );
 
   const SameDirectory: boolean := Base = Locations.Absolute('.');
@@ -217,7 +247,9 @@ begin
 
   Gc.TouchOnHit(Location);
   Inputs.OnReuse(Verified);
-  return Ok(Artifacts(SourceBase := Base, Entries := Entries, Images := Images));
+  return Ok(
+    Artifacts(SourceBase := Base, Digests := Verified, Entries := Entries, Images := Images)
+  );
 end function;
 
 end unit;

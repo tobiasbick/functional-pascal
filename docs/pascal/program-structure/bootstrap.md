@@ -55,6 +55,7 @@ The C compiler, Stage 1, and native build objects stay in `.bootstrap/`.
 The published `bin/` contains `fpas` (`fpas.exe` on Windows), `std/`, `runtime/`, `docs/`,
 the CUI shared library (`cui.dll` or `libcui.so`), the [FPAS license](../../../LICENSE.md), and `LICENSE/` with the
 [third-party license notices](../../../third-party/README.md).
+The [prebuilt standard library](unit-objects.md#prebuilt-standard-library-archive) adds `std.index`, `std.units` and `<target>.fpstd` to `std/`.
 Keep these items together when you move or distribute the compiler.
 Use the [distribution scripts](distribution.md) to publish the Release SDK.
 The compiler emits native executables directly.

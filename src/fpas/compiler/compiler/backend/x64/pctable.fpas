@@ -129,7 +129,12 @@ public procedure JumpTrap(State: Mem.Address; Target: uint64);
 begin
   const Bits: uint64 := Code.Get(State, Code.PcTableState);
   if Bits = cast 0 as uint64 then
-    Code.Relative(State, Code.TargetData, Target);
+    if Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64 then
+      Code.Relative(State, Code.TargetTrap, Target);
+    else
+      Code.Relative(State, Code.TargetData, Target);
+    end if;
+
     return;
   end if;
 
@@ -212,7 +217,12 @@ begin
         StubOff := cast Here as int64;
         Record(Tbl, cast (Here - CodeStart) as int64, Line, Path);
         Code.Emit(State, cast $e8 as uint64);
-        Code.Relative(State, Code.TargetData, cast Target as uint64);
+        if Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64 then
+          Code.Relative(State, Code.TargetTrap, cast Target as uint64);
+        else
+          Code.Relative(State, Code.TargetData, cast Target as uint64);
+        end if;
+
         Scratch.Push(StubTargets, Target);
         Scratch.Push(StubLines, Line);
         Scratch.Push(StubPaths, Path);

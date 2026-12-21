@@ -11,6 +11,8 @@ that matches the task. The `examples` can refer to files outside the current dir
 ## Compiling and running FPAS
 
 For a single source file, pass an output path to `build`. Start the executable directly.
+Development builds can reuse checked standard units and native code from the SDK.
+Pass `--release` to `build`, `run`, or `test` for whole-program optimization.
 On Linux or WSL, use these commands.
 
 ```sh

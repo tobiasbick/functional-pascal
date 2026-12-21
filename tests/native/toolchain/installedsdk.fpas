@@ -188,6 +188,54 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RejectsCorruptInstalledArchiveBeforeReportingReuse();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Sdk: string := Harness.Join(Work.Directory, 'sdk');
+  discard Dir.CreateAll(Harness.Join(Sdk, 'runtime')).Unwrap();
+  const Compiler: string := Fixture.InstallCompiler(Sdk);
+  Harness.Write(Sdk, 'runtime/' + Process.Platform() + '-x86_64.fpar', 'bad');
+  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end; end program;');
+  const Options: array of string := [
+    '--json',
+    '--std-root',
+    Harness.Join(Harness.Repository(), 'bin/std')
+  ];
+
+  const Reuse: string := Fixture.Run(Compiler, Work.Directory, Options + ['runtime', 'build'], 1);
+  Assert.ContainsText('invalid runtime archive header', Reuse);
+  Assert.DoesNotContainText('"status":"reused"', Reuse);
+  const Build: string := Fixture.Run(
+    Compiler, Work.Directory, Options + ['build', 'app.fpas', 'app.exe'], 1
+  );
+  Assert.ContainsText('invalid runtime archive header', Build);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'app.exe')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure SdkGenerationPreservesSourceAndManifestInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program App; begin null; end; end program;';
+  Harness.Write(Work.Directory, 'app.fpas', Source);
+  Harness.Write(Work.Directory, 'std.workspace', '{}');
+  for Command: string in ['index', 'std-units', 'std-archive'] do
+    const Path: string := if Command = 'index' then
+      './std.workspace'
+    else
+      './app.fpas'
+    end if;
+    const Run: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['runtime', Command, '--json', Path], 1
+    );
+    Assert.ContainsText('would replace a source or toolchain input', Run.Output);
+  end for;
+
+  Assert.Equal(Source, File.ReadText(Harness.Join(Work.Directory, 'app.fpas')).Unwrap());
+  Assert.Equal('{}', File.ReadText(Harness.Join(Work.Directory, 'std.workspace')).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure RejectsSharedDeclarationThatDiffersFromInstalledArchive();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

@@ -39,6 +39,8 @@ fpas build main.fpas ./app
 ```
 
 On Windows, run `fpas build main.fpas app.exe`, then `.\app.exe`.
+Use the default development mode for edit and test cycles.
+Pass `--release` to `build`, `run` or `test` when you measure program performance.
 
 ```text stdout
 ok

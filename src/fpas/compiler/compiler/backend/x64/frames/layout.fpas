@@ -267,7 +267,8 @@ public function Prepare(
 ): Layout;
 begin
   var Target: RegAlloc.TargetDesc := X64Target(State, Graph);
-  const DirectMode: boolean := not Graph.Runtime and (Code.Get(
+  const Relocatable: boolean := Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64;
+  const DirectMode: boolean := not Relocatable and not Graph.Runtime and (Code.Get(
     State,
     Code.ArcRetire
   ) <> cast 0 as uint64);
@@ -348,7 +349,7 @@ begin
 
   const Mapped: boolean := not Graph.Runtime and not Graph.Debugging
     and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
-  const Inline: boolean := Mapped and InlineLink(State, Poll);
+  const Inline: boolean := not Relocatable and Mapped and InlineLink(State, Poll);
   // The fields of a frame object are roots in their own right. An optional
   // caller buffer can still produce a heap result and must keep its count.
   if Mapped and DirectMode and (Objects.Length() > 0) then
@@ -576,9 +577,9 @@ begin
     Mapped := Mapped,
     InlineReads := Target.InlineReads,
     Inline := Inline,
-    PureLeaf := Inline and IsPureLeaf(Graph, Poll),
-    ScalarRecursive := Inline and not Consumes and (ResultSlot < 0) and (Objects.Length() = 0)
-      and (Points.Maps.Length() = 0) and Recursive,
+    PureLeaf := not Relocatable and Inline and IsPureLeaf(Graph, Poll),
+    ScalarRecursive := not Relocatable and Inline and not Consumes and (ResultSlot < 0)
+      and (Objects.Length() = 0) and (Points.Maps.Length() = 0) and Recursive,
     Borrows := CreatesBorrows(Graph),
     Points := Points
   );

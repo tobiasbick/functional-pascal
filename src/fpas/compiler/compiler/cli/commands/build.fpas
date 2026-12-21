@@ -140,10 +140,20 @@ begin
     0
   ] is Cli.Value.Flag(true));
   const Paged: boolean := ListOnly and JsonMode;
-  const Debug: boolean := Call.IsSupplied('--debug');
-  const NoBuild: boolean := Call.IsSupplied('--no-build');
+  const Debug: boolean := Call.GetValues('--debug') = [Cli.Value.Flag(true)];
+  const NoBuild: boolean := Call.GetValues('--no-build') = [Cli.Value.Flag(true)];
+  const Optimize: option of boolean := if Call.IsSupplied('--release') then
+    Some(Call.GetValues('--release') = [Cli.Value.Flag(true)])
+  else
+    None
+  end if;
   var Session: option of DebugOptions.Session := None;
   if Debug then
+    if Optimize = Some(true) then
+      Options.UsageError(Call.CommandPath, '--debug cannot be combined with --release.', JsonMode);
+      return;
+    end if;
+
     if ListOnly or NoBuild then
       Options.UsageError(
         Call.CommandPath,
@@ -234,6 +244,7 @@ begin
       Verbose := Call.IsSupplied('--verbose'), JsonMode := JsonMode,
       Limit := Limit, Cursor := Options.CursorOption(Call),
       FailFast := Call.IsSupplied('--fail-fast'), RerunFailed := Call.IsSupplied('--rerun-failed'),
+      Optimize := Optimize,
       Debug := Session
     )
   );
@@ -295,10 +306,11 @@ begin
       return;
     end if;
   end if;
+  const Optimize: boolean := Call.GetValues('--release') = [Cli.Value.Flag(true)];
   var Results: array of Incremental.TargetResult := [];
   case Extension of
     when '.fpasproj', '.workspace':
-      Results := Projects.Process(SourcePath, Member, Override, Exe, Progress.BuildEvent);
+      Results := Projects.Process(SourcePath, Member, Override, Exe, Optimize, Progress.BuildEvent);
     else
       case Override of
         when Some(const OutputPath: string):
@@ -309,7 +321,7 @@ begin
           const CacheDir: string := Cache.DefaultDirectory(SourcePath);
           Progress.FileEvent('cache.selected', 'Cache', CacheDir);
           const Plan: Incremental.Plan := Incremental.Prepare(
-            Exe, SourcePath, SourcePath, OutputPath, CacheDir, None, Inputs.Snapshot(),
+            Exe, SourcePath, SourcePath, OutputPath, CacheDir, None, Inputs.Snapshot(), Optimize,
             Progress.BuildEvent
           );
           Results := Incremental.Publish(Exe, [Plan], Progress.BuildEvent);

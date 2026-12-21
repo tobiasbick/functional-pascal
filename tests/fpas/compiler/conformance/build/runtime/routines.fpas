@@ -76,7 +76,11 @@ end procedure;
 procedure CountsFrameHolds(Audit: boolean);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Compile(Work.Directory, Harness.Fixture('runtime/frame-holds.fpas'), 'program.elf');
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Harness.Fixture('runtime/frame-holds.fpas'), 'program.elf'],
+    0
+  );
   var Stress: dict of string to string := [
     'FPAS_NATIVE_ARC_STRESS': '1',
     'FPAS_NATIVE_ARC_STATS': '1'

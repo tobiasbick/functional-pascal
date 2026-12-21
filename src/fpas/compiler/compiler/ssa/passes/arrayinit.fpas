@@ -321,6 +321,24 @@ begin
     return Graph;
   end if;
 
+  var HasConcat: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Concat then
+        HasConcat := true;
+        break;
+      end if;
+    end for;
+
+    if HasConcat then
+      break;
+    end if;
+  end for;
+
+  if not HasConcat then
+    return Graph;
+  end if;
+
   const A: Analysis := BuildAnalysis(Graph);
   const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
   var Out: Ssa.Graph := Graph;

@@ -34,7 +34,9 @@ uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Locations;
+uses Compiler.Workspace.Cache.Policy as CachePolicy;
 uses Compiler.Workspace.ProjectModel as Model;
 uses Compiler.Workspace.Store as Store;
 
@@ -73,24 +75,37 @@ public type Options = record
   public FailFast: boolean;
   // Select cases from the saved failure history.
   public RerunFailed: boolean;
+  // Select release or development mode. Without a selection, --no-build accepts either.
+  public Optimize: option of boolean := None;
   // Debugger command source for a single selected case.
   public Debug: option of DebugOptions.Session := None;
 end record;
 
+type TestImage = record
+  public Program: SsaProgram.Module;
+  public Bundles: array of UnitObject.Bundle;
+end record;
+
 type CompiledTests = record
   public Entries: array of string := [];
-  public Programs: array of SsaProgram.Module := [];
+  public Programs: array of TestImage := [];
 end record;
 
 function CompileTests(Graph: Store.Snapshot; Settings: Options): CompiledTests;
 begin
   const Entries: array of string := Build.Entries(Graph.Projects[0]);
   if Entries[0] = '' then
-    const Suite: SsaProgram.Module := NativeOutput.CompileTestSuite(Graph, false);
-    return CompiledTests(Programs := [Suite]);
+    const Suite: SsaProgram.Module := NativeOutput.CompileTestSuite(
+      Graph,
+      false,
+      Settings.Optimize = Some(true)
+    );
+    return CompiledTests(
+      Programs := [TestImage(Program := Suite, Bundles := NativeOutput.TakeDevObjects())]
+    );
   end if;
 
-  var Programs: array of SsaProgram.Module := [];
+  var Programs: array of TestImage := [];
   for Entry: string in Entries do
     if Settings.ListOnly or (Settings.Debug <> None) then
       // A page must capture the same SDK inputs as a saved test build.
@@ -101,7 +116,13 @@ begin
       end if;
       Diagnostics.Reject(Analysis.Problems(World, 0).Problems);
     else
-      Programs := Programs + [NativeOutput.CompileNativeProgram(Entry, Some(Graph))];
+      const Program: SsaProgram.Module := NativeOutput.CompileNativeProgram(
+        Entry, Some(Graph), Settings.Optimize = Some(true)
+      );
+      // The next compilation resets the linker. Keep each entry's bundles with its program.
+      Programs := Programs + [
+        TestImage(Program := Program, Bundles := NativeOutput.TakeDevObjects())
+      ];
     end if;
   end for;
 
@@ -113,7 +134,8 @@ begin
   var Executables: array of array of uint8 := [];
   for Index: int64 := 0 to Compiled.Programs.Length() - 1 do
     const Path: string := TestCases.ImagePath(Scratch, Index);
-    NativeOutput.WriteExecutable(Path, var Compiled.Programs[Index]);
+    NativeOutput.RestoreDevObjects(Compiled.Programs[Index].Bundles);
+    NativeOutput.WriteExecutable(Path, var Compiled.Programs[Index].Program);
     Executables := Executables + [Fs.ReadBytes(Path).Unwrap()];
   end for;
 
@@ -126,16 +148,6 @@ begin
     const Path: string := TestCases.ImagePath(Scratch, Index);
     Sessions.RestoreExecutable(Path, Built.Images[Index]);
   end for;
-end procedure;
-
-procedure CaptureTool(Path: string);
-begin
-  case Fs.ReadBytes(Path) of
-    when Ok(const Data: array of uint8):
-      Inputs.Observe(Path, Data);
-    when Error(_):
-      null;
-  end case;
 end procedure;
 
 function SelectProject(
@@ -152,9 +164,12 @@ begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Work: string := Paths.Parent(Project, Style);
   const StandardRoot: string := Analysis.StandardLibraryRoot();
+  const Optimize: boolean := Settings.Optimize = Some(true);
   const Location: string := Locations.LocationFor(Loaded.CacheDir, Project, '.tests');
   var Built: Cache.Artifacts := Cache.Artifacts();
   var Compiled: CompiledTests := CompiledTests();
+  var Tool: array of uint8 := [];
+  var Reused: boolean := false;
   if Settings.NoBuild then
     Inputs.BeginCapture();
     Built := Restore.Load(
@@ -163,22 +178,43 @@ begin
       Location,
       Exe,
       StandardRoot,
+      Settings.Optimize,
+      Settings.Limit > 0,
       Settings.JsonMode,
       Continuing
     );
+    Reused := true;
   else
-    const Graph: Store.Snapshot := Store.SelectProject(Loaded, Project);
-    Inputs.BeginBuildCapture();
-    Store.ObserveManifests(Graph);
-    if not Settings.ListOnly or (Graph.Projects[0].Entries.Length() = 0) then
-      CaptureTool(Exe);
+    if not Settings.ListOnly and (Settings.Debug = None) then
+      case Cache.Load(Project, Exe, StandardRoot, Location, false, Some(Optimize)) of
+        when Ok(const Saved: Cache.Artifacts):
+          Built := Saved;
+          Reused := true;
+        when Error(_):
+          null;
+      end case;
     end if;
 
-    Compiled := CompileTests(Graph, Settings);
-    Built := Cache.Artifacts(Entries := Compiled.Entries);
-    Diagnostics.FinishCompilation();
+    if not Reused then
+      const Graph: Store.Snapshot := Store.SelectProject(Loaded, Project);
+      Inputs.BeginBuildCapture();
+      Store.ObserveManifests(Graph);
+      if (CachePolicy.Current().MaxMb > 0) and (Settings.Debug = None)
+        and (not Settings.ListOnly or (Graph.Projects[0].Entries.Length() = 0))
+      then
+        Tool := Locations.ToolDigest(Exe);
+      end if;
+
+      Compiled := CompileTests(Graph, Settings);
+      Built := Cache.Artifacts(Entries := Compiled.Entries);
+      Diagnostics.FinishCompilation();
+    end if;
   end if;
-  const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
+  const Snapshot: Inputs.Snapshot := if Reused and not Settings.NoBuild then
+    Inputs.Snapshot()
+  else
+    Inputs.EndCapture()
+  end if;
   if (Settings.Limit > 0) and not Snapshot.Consistent then
     return Selection(Consistent := false);
   end if;
@@ -191,7 +227,7 @@ begin
   using const Temporary: Native.Temporary := Temp.CreateDirectory(Parent, '.fpas-test-').Unwrap();
   const Scratch: string := Temp.Path(Temporary).Unwrap();
   if ((not Settings.ListOnly) and (Settings.Debug = None)) or (Built.Entries.Length() = 0) then
-    if Settings.NoBuild then
+    if Reused then
       RestoreTestExecutables(Built, Scratch);
     else
       Built := EmitTestExecutables(var Compiled, Scratch);
@@ -236,8 +272,8 @@ begin
     end if;
   end for;
 
-  if not Settings.NoBuild and (Settings.Debug = None) then
-    Cache.Save(Project, Exe, StandardRoot, Location, Snapshot, Built);
+  if not Reused and not Settings.NoBuild and (Settings.Debug = None) then
+    Cache.Save(Project, Exe, StandardRoot, Location, Snapshot, Tool, Built, Optimize);
   end if;
 
   if Settings.ListOnly or (Settings.Debug <> None) then
@@ -253,7 +289,7 @@ begin
     return Selection();
   end if;
 
-  Assertions.SetSources(Snapshot.Files, Built.SourceBase, StandardRoot);
+  Assertions.SetSources(Snapshot.Files, Built.Digests, Built.SourceBase, StandardRoot);
   return Selection(
     Results := TestCases.Run(
       Selected, Project, Exe, Work, Scratch,
@@ -330,6 +366,10 @@ begin
 
     Process.SetExitCode(2);
     return;
+  end if;
+
+  if CachePolicy.Current().MaxMb > 0 then
+    Fingerprints.LoadStatCache(Loaded.CacheDir);
   end if;
   const Owner: string := Locations.Absolute(Context);
   const HistoryPath: string := Locations.LocationFor(

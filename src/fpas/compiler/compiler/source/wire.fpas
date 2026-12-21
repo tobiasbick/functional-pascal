@@ -2,6 +2,19 @@
 
 unit Compiler.Source.Wire;
 
+// Return the 32-bit FNV-1a checksum of Data from Start up to, but excluding, Past.
+public function Checksum(Data: array of uint8; Start: int64; Past: int64): int64;
+requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
+ensures (Out: int64): (Out >= 0) and (Out < 4294967296);
+begin
+  var Value: int64 := 2166136261;
+  for Index: int64 := Start to Past - 1 do
+    Value := ((Value xor cast Data[Index] as int64) * 16777619) mod 4294967296;
+  end for;
+
+  return Value;
+end function;
+
 // Encode nonnegative Number as an unsigned little-endian 32-bit word.
 public function U32(Number: int64): array of uint8;
 requires Number >= 0;

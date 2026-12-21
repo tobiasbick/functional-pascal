@@ -260,6 +260,14 @@ public type UnitSemantics = record
   public Checks: int64 := 0;
   // True after body checking completes.
   public Checked: boolean := false;
+  // Content fingerprint of this unit, its project flags and all transitive imports.
+  // Empty when a source digest is unavailable.
+  public ValidationStamp: array of uint8 := [];
+  // True when generic instance checks, entry checks, and return-flow validation succeeded for this
+  // unit and all of its imports.
+  public FlowValidated: boolean := false;
+  // Local ordinals in Symbols for routines proven able to return or fall through.
+  public ReturnFacts: array of int64 := [];
 end record;
 
 // Complete source and semantic tables from one workspace analysis.
@@ -268,6 +276,8 @@ public type WorkspaceSemantics = record
   public TestRunners: array of int64 := [];
   // Project identity of the runtime sources in a native build.
   public RuntimeSource: string := '';
+  // SDK content fingerprint from the selected standard-library index, when available.
+  public StandardDigest: array of uint8 := [];
   // Units in discovery order and a canonical unit-name lookup.
   public Units: array of UnitSemantics := [];
   public Names: dict of string to array of int64 := [:];
@@ -482,9 +492,12 @@ public type RecordData = record
   public SourceDigest: array of uint8 := [];
   public InterfaceDigest: array of uint8 := [];
   public Dependencies: array of uint8 := [];
-  // Serialized syntax and checked semantic tables.
+  // Serialized validation summary, syntax tree, and checked semantic tables.
+  public SummaryBytes: array of uint8 := [];
   public SyntaxBytes: array of uint8 := [];
   public CheckedBytes: array of uint8 := [];
+  // True when loaded from the prebuilt SDK std.units bundle.
+  public FromStdBundle: boolean := false;
 end record;
 
 // Return the syntax node identified by Id in Source.

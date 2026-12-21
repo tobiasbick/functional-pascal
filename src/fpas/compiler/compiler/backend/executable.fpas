@@ -8,6 +8,7 @@ uses Compiler.Backend.Output as Output;
 uses Compiler.Backend.Verify.Entries as Entries;
 uses Compiler.Backend.X64.Archive.Builder as ArchiveBuilder;
 uses Compiler.Backend.X64.Generate as Generate;
+uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
 uses Compiler.Ssa.ModuleVerify as ModuleVerify;
@@ -91,7 +92,7 @@ begin
   end if;
 
   discard Phases.Switch('optimization');
-  const Folded: Program.Module := if Prog.Debugging then
+  const Folded: Program.Module := if Prog.Debugging or not Prog.Optimize then
     Prog
   else
     GlobalConstants.Optimize(Prog)
@@ -122,6 +123,7 @@ begin
   end if;
 
   Code.Release(State);
+  ObjectLink.Reset();
   return Failure;
 end function;
 

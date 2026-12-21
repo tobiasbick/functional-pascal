@@ -313,10 +313,12 @@ end procedure;
 procedure ArrayInitAndClosureSpecializationPreserveResultsGcAndTrapLines();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Compile(
-    Work.Directory,
-    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_closures.fpas'),
-    'closures.exe'
+  discard Harness.Compiler(
+    Work.Directory, [
+      'build', '--release',
+      Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_closures.fpas'),
+      'closures.exe'
+    ], 0
   );
   discard Harness.RunWithEnv(
     Work.Directory,

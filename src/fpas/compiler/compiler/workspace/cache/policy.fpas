@@ -39,7 +39,7 @@ public type ArtifactKind = enum
   Check;
   // Saved query index (.query-index-*).
   Index;
-  // Saved checked unit and syntax (.unit-1).
+  // Saved checked unit and syntax (.unit-1) or native code (.fpobj).
   UnitCheck;
   // Lock file alongside an artifact (*.lock).
   Lock;
@@ -317,8 +317,12 @@ begin
     return ArtifactKind.Other;
   end if;
 
-  if (Name = '.gc-stamp') or (Name = '.gc.lock') then
+  if (Name = '.gc-stamp') or (Name = '.gc.lock') or (Name = '.stat-cache') then
     return ArtifactKind.Control;
+  end if;
+
+  if (Name.Length() = 86) and Strings.EndsWith(Name, '.fpobj') and IsHexPrefix(Name, 80) then
+    return ArtifactKind.UnitCheck;
   end if;
 
   if IsHexPrefix(Name, 16) and (Name.Length() > 17) and (Name[16] = '.') then

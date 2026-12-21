@@ -18,6 +18,8 @@
     "Compiler.Workspace.Members",
     "Compiler.Workspace.ProjectChecks",
     "Compiler.Workspace.ProjectModel",
+    "Compiler.Workspace.SdkIndex",
+    "Compiler.Workspace.StdUnits",
     "Compiler.Workspace.Store",
     "Compiler.Workspace.UnitIndex"
   ],

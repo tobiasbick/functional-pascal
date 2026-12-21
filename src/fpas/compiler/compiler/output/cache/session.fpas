@@ -14,6 +14,7 @@ uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Cache.Policy as Policy;
 uses Compiler.Workspace.Store as Workspace;
 
 // Select the compiler and cache namespace for a temporary executable.
@@ -64,7 +65,8 @@ public function Prepare(
   Project: option of Workspace.Snapshot;
   Seed: Inputs.Snapshot;
   OutputPath: string;
-  Selection: Mode
+  Selection: Mode;
+  Optimize: boolean
 ): ProgramImage;
 begin
   const Source: string := case Project of
@@ -78,10 +80,15 @@ begin
       when None: Source;
     end case
   );
-  const Context: string := 'native-1' + Json.Quote(Cache.Absolute('.')) + Json.Quote(Source) +
+  const ModeTag: string := if Optimize then
+    'release'
+  else
+    'dev'
+  end if;
+  const Context: string := 'native-2' + Json.Quote(Cache.Absolute('.')) + Json.Quote(Source) +
     Json.Quote(
     Analysis.StandardLibraryRoot()
-  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId);
+  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId) + Json.Quote(ModeTag);
   const CacheDir: string := case Project of
     when Some(const Graph: Workspace.Snapshot): Graph.Projects[0].CacheDir;
     when None: Cache.DefaultDirectory(Input);
@@ -92,6 +99,10 @@ begin
     when Mode.Profile: '.profile';
   end case;
   const Location: string := Cache.LocationFor(CacheDir, Input, Suffix);
+  if Policy.Current().MaxMb > 0 then
+    Fingerprints.LoadStatCache(CacheDir);
+  end if;
+
   case Cache.Load(Location) of
     when Some(const Saved: Cache.Entry) if (Saved.Owner = Owner) and Seed.Consistent
       and Inputs.MatchesAll(
@@ -112,7 +123,7 @@ begin
   var Compiled: SsaProgram.Module := if Selection = Mode.Debug then
     Native.CompileDebugProgram(Source, Project)
   else
-    Native.CompileNativeProgram(Source, Project)
+    Native.CompileNativeProgram(Source, Project, Optimize)
   end if;
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   Diagnostics.FinishCompilation();

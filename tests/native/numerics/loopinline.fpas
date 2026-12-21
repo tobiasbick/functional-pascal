@@ -16,7 +16,9 @@ begin
   const Source: string := Harness.Join(
     Harness.Repository(), 'tests/native/numerics/ssa_loop_inline.fpas'
   );
-  Harness.Compile(Work.Directory, Source, 'loops.exe');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'loops.exe'], 0
+  );
   Harness.Run(Work.Directory, 'loops.exe', [], 0, 'ok'#10, []);
 
   // The global table needs eight reads. Both calls before the loop also remain.

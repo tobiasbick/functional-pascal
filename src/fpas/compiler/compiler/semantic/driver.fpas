@@ -202,6 +202,7 @@ public function Prepare(
 ): array of Model.RecordData;
 begin
   const Payloads: array of Model.RecordData := Sources.Load(var State, var Snapshot, ReadSource);
+  State.StandardDigest := Snapshot.StandardDigest;
   RegisterInterfaces(var State);
 
   var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
@@ -238,8 +239,8 @@ begin
   State.Units[Id] := Item;
 end procedure;
 
-// Check flow and effects after every required unit body is available.
-public procedure Finish(var State: Model.WorkspaceSemantics);
+// Run generic instance checks, entry checks, test runner checks, and return-flow validation.
+public procedure FinishValidation(var State: Model.WorkspaceSemantics);
 begin
   Inputs.OnActivity('phase.started', 'Flow', '', 0, 0);
   Instances.Check(var State);
@@ -249,7 +250,19 @@ begin
   end for;
 
   Flow.Validate(var State);
+end procedure;
+
+// Propagate transitive effects and check contract restrictions across all units.
+public procedure FinishEffects(var State: Model.WorkspaceSemantics);
+begin
   Effects.Finish(var State);
+end procedure;
+
+// Check flow and effects after every required unit body is available.
+public procedure Finish(var State: Model.WorkspaceSemantics);
+begin
+  FinishValidation(var State);
+  FinishEffects(var State);
 end procedure;
 
 // Check registered units without using cached bodies. Selected restricts body checks when supplied.

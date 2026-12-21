@@ -157,6 +157,97 @@ begin
 end procedure;
 
 @Test.Fact
+procedure SavedTestsHonorAnExplicitReleaseRequest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'main.fpas', Main('ok'));
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","entries":["main.fpas"]}'
+  );
+  const Run: array of string := ['test', '--json', 'suite.fpasproj'];
+  const Release: array of string := Run + ['--release'];
+  const Restore: array of string := Release + ['--no-build'];
+  discard Harness.Compiler(Work.Directory, Run, 0);
+  const Mismatch: Harness.Execution := Harness.Compiler(Work.Directory, Restore, 1);
+  Harness.ExpectText(
+    Mismatch.Output, ['"code":"FP1301"', 'different optimization mode', 'fpas test --release --']
+  );
+
+  discard Harness.Compiler(Work.Directory, Release, 0);
+  discard Harness.Compiler(Work.Directory, Restore, 0);
+  discard Harness.Compiler(Work.Directory, Run + ['--no-build'], 0);
+  discard Harness.Compiler(Work.Directory, Run + ['--no-build', '--release=false'], 1);
+  discard Harness.Compiler(Work.Directory, Run + ['--release=false'], 0);
+  discard Harness.Compiler(Work.Directory, Restore, 1);
+  const Bad: Harness.Execution := Harness.Compiler(Work.Directory, Release + ['--debug'], 2);
+  Assert.ContainsText('--debug cannot be combined with --release', Bad.Output);
+end procedure;
+
+@Test.Fact
+procedure RestoredSuiteResolvesLocationsFromItsBuildDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Harness.Join(Work.Directory, 'child');
+  discard Dir.Create(Folder).Unwrap();
+  Harness.Write(
+    Folder, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Cases"]}'
+  );
+  Harness.Write(
+    Folder, 'cases.fpas',
+    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
+    '@Test.Fact procedure Bad(); begin Assert.Equal(1, 2); end procedure; end unit;'
+  );
+  discard Harness.Compiler(Work.Directory, ['test', 'child/suite.fpasproj', '--json'], 1);
+  const FileField: string := '"file":' + Harness.JsonPath(Folder, 'cases.fpas');
+  for Flag: string in ['--no-build', '--no-build=false'] do
+    const Result: Harness.Execution := Harness.Compiler(
+      Folder, ['test', 'suite.fpasproj', '--json', Flag], 1
+    );
+    Harness.ExpectText(
+      Result.Output,
+      [FileField, '"assertion":', FileField, '"source":"@Test.Fact']
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure EachEntryKeepsItsOwnUnitObjectsUntilEmission();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'lib.fpas',
+    'unit Lib; public function Value(): int64; begin return 3; end function; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"kind":"units","name":"support","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpas',
+    'program First; uses Lib as Lib; begin if Lib.Value() <> 3 then panic(''first''); end if; end; end program;'
+  );
+  Harness.Write(Work.Directory, 'second.fpas', 'program Second; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","entries":["first.fpas","second.fpas"],' +
+    '"references":["lib.fpasproj"]}'
+  );
+
+  // Only the first entry imports Lib. Both commands delay emission until all entries compile.
+  for Command: string in ['build', 'test'] do
+    const Result: Harness.Execution := Harness.Compiler(
+      Work.Directory, [Command, '--progress=jsonl', '--cache-dir', 'cache', 'suite.fpasproj'], 0
+    );
+    Assert.ContainsText(
+      '"event":"native.routine.reused","command":"' + Command + '","name":"Lib.Value"',
+      Result.Diagnostic
+    );
+  end for;
+end procedure;
+
+@Test.Fact
 procedure DebugUsesCacheBesideInputOrInProjectDirectoryOverride();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

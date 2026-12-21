@@ -5,12 +5,14 @@
   "namespaces": ["Compiler.Output"],
   "exports": [
     "Compiler.Output.BuildEvents",
+    "Compiler.Output.Cache.Objects",
     "Compiler.Output.Cache.Session",
     "Compiler.Output.Cache.TestBuild",
     "Compiler.Output.Commands",
     "Compiler.Output.Incremental",
     "Compiler.Output.Native",
-    "Compiler.Output.RuntimeArchive"
+    "Compiler.Output.RuntimeArchive",
+    "Compiler.Output.StdArchive"
   ],
   "references": [
     "compiler-analysis.fpasproj",
@@ -19,6 +21,7 @@
     "compiler-lowering.fpasproj",
     "compiler-semantic.fpasproj",
     "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
     "compiler-workspace.fpasproj"
   ]
 }

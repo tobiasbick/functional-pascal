@@ -288,7 +288,7 @@ begin
         if Id <> Types.StringType then
           Code.Put(State, Code.AssertionLayouts, Code.Missing);
           Encoding.Address(State, Encoding.Arg2, Code.TargetTypeTable, cast 0 as uint64);
-          Encoding.Immediate(State, Encoding.Arg3, Id);
+          Encoding.TypeId32(State, Encoding.Arg3, Id);
         else
           Encoding.Zero(State, Encoding.Arg2);
           Encoding.Zero(State, Encoding.Arg3);

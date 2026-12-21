@@ -39,6 +39,11 @@ begin
     Prefix := 'alias:';
   end if;
 
+  if Owner.Standard then
+    return 'std:' + Owner.ProjectName + #0 + Owner.Source.Heading.Name + #0 + Prefix +
+      Entity.QualifiedName;
+  end if;
+
   return Owner.Project + #0 + Owner.Source.Document.Path + #0 + Prefix + Entity.QualifiedName;
 end function;
 

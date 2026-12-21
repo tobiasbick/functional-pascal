@@ -1,0 +1,286 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/unit-objects.md)
+
+unit Compiler.Backend.X64.Object.Link;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Trace as Trace;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.UnitObject as UnitObject;
+uses Runtime.Memory as Mem;
+
+type RoutineRef = record
+  public BundleIndex: int64;
+  public RoutineIndex: int64;
+end record;
+
+var Bundles: ArrayList.Buffer of UnitObject.Bundle := ArrayList.Empty();
+var ByName: dict of string to RoutineRef := [:];
+var ProgRoutines: dict of string to uint64 := [:];
+var ProgRoutineNames: array of string := [];
+var ProgTypes: dict of string to uint64 := [:];
+var ProgTypesReady: boolean := false;
+var TypeKeyCache: dict of uint64 to string := [:];
+var ExtraStrings: dict of string to uint64 := [:];
+
+// Reset all loaded relocatable bundles and link-time tables.
+public procedure Reset();
+begin
+  Bundles := ArrayList.Empty();
+  ByName := [:];
+  ProgRoutines := [:];
+  ProgRoutineNames := [];
+  ProgTypes := [:];
+  ProgTypesReady := false;
+  TypeKeyCache := [:];
+  ExtraStrings := [:];
+end procedure;
+
+// Detach all bundles for the pending build and clear the active linker state.
+public function TakeBundles(): array of UnitObject.Bundle;
+begin
+  const Result: array of UnitObject.Bundle := ArrayList.Finish(Bundles);
+  Reset();
+  return Result;
+end function;
+
+// Register a decoded relocatable bundle for lookup during dev code generation.
+public procedure AddBundle(Bundle: UnitObject.Bundle);
+begin
+  ArrayList.Append(var Bundles, Bundle);
+end procedure;
+
+// Index the active program's unique routine names before linking.
+// Canonical type keys are indexed lazily on the first type relocation lookup.
+public procedure IndexProgram(Prog: Program.Module);
+begin
+  ByName := [:];
+  ProgRoutines := [:];
+  ProgRoutineNames := [];
+  ProgTypes := [:];
+  ProgTypesReady := false;
+  TypeKeyCache := [:];
+  ExtraStrings := [:];
+  if ArrayList.Length(Bundles) = 0 then
+    return;
+  end if;
+
+  for B: int64 := 0 to ArrayList.Length(Bundles) - 1 do
+    const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, B);
+    for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+      const Name: string := Bundle.Routines[I].Name;
+      if Name in ByName then
+        ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
+      else
+        ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
+      end if;
+    end for;
+  end for;
+
+  ProgRoutineNames := array.CreateFilled(Prog.Routines.Length(), '');
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if (Prog.Routines[I].ObjectUnit = '') and not Prog.Routines[I].RuntimeDefault then
+      continue;
+    end if;
+
+    const NameIdx: uint64 := Routines.Name(Prog, cast I as uint64);
+    if NameIdx < cast Prog.Strings.Length() as uint64 then
+      case Utf8.Decode(Prog.Strings[cast NameIdx as int64]) of
+        when Ok(const Name: string):
+          ProgRoutineNames[I] := Name;
+          if Name in ProgRoutines then
+            ProgRoutines[Name] := Code.Missing;
+          else
+            ProgRoutines[Name] := cast I as uint64;
+          end if;
+        when Error(_):
+          null;
+      end case;
+    end if;
+  end for;
+end procedure;
+
+function ResolveRoutineName(Name: string): uint64;
+begin
+  if not (Name in ProgRoutines) then
+    return Code.Missing;
+  end if;
+
+  return ProgRoutines[Name];
+end function;
+
+function ResolveTypeKey(Prog: Program.Module; Key: string): uint64;
+begin
+  if not ProgTypesReady then
+    for I: int64 := 0 to Prog.Types.Length() - 1 do
+      const TypeId: uint64 := Program.FirstDescriptor + cast I as uint64;
+      const EntryKey: string := UnitObject.TypeKeyCached(Prog, TypeId, var TypeKeyCache);
+      if not (EntryKey in ProgTypes) then
+        ProgTypes[EntryKey] := TypeId;
+      end if;
+    end for;
+
+    ProgTypesReady := true;
+  end if;
+
+  if not (Key in ProgTypes) then
+    return Code.Missing;
+  end if;
+
+  return ProgTypes[Key];
+end function;
+
+function InternOutputString(State: Mem.Address; Bytes: array of uint8): uint64;
+begin
+  case Utf8.Decode(Bytes) of
+    when Ok(const Key: string):
+      if Key in ExtraStrings then
+        return ExtraStrings[Key];
+      end if;
+
+      const Offset: uint64 := Code.Here(State);
+      Code.EmitBytes(State, Bytes);
+      Code.Emit(State, cast 0 as uint64);
+      ExtraStrings[Key] := Offset;
+      return Offset;
+    when Error(_):
+      const Offset: uint64 := Code.Here(State);
+      Code.EmitBytes(State, Bytes);
+      Code.Emit(State, cast 0 as uint64);
+      return Offset;
+  end case;
+end function;
+
+// Return whether routine Index in Prog has a compatible prebuilt relocatable object whose
+// referenced symbols and types are all present in the active program.
+public function CanEmit(Prog: Program.Module; Index: uint64): boolean;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= ProgRoutineNames.Length()) then
+    return false;
+  end if;
+
+  const Name: string := ProgRoutineNames[I];
+  if (Name = '') or not (Name in ByName) or (ResolveRoutineName(Name) <> Index) then
+    return false;
+  end if;
+
+  const Entry: RoutineRef := ByName[Name];
+  if Entry.BundleIndex < 0 then
+    return false;
+  end if;
+
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
+  const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
+  if Obj.SigKey <> UnitObject.SignatureKeyCached(Prog, Index, var TypeKeyCache) then
+    return false;
+  end if;
+
+  for Link: UnitObject.LinkEntry in Obj.Links do
+    case cast Link.Kind as uint64 of
+      when Code.TargetData:
+        if Link.Ref >= Obj.Code.Length() then
+          return false;
+        end if;
+      when Code.TargetString:
+        if Link.Ref >= Bundle.Strings.Length() then
+          return false;
+        end if;
+      when Code.TargetTypeTable:
+        if Link.Ref <> 0 then
+          return false;
+        end if;
+      when Code.TargetFunction, Code.TargetCallback:
+        if (Link.Ref < 0) or (Link.Ref >= Bundle.Names.Length()) then
+          return false;
+        end if;
+
+        if ResolveRoutineName(Bundle.Names[Link.Ref]) = Code.Missing then
+          return false;
+        end if;
+      when Code.TargetTypeSelector, Code.TargetTypeId32:
+        if (Link.Ref < 0) or (Link.Ref >= Bundle.TypeKeys.Length()) then
+          return false;
+        end if;
+
+        if ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]) = Code.Missing then
+          return false;
+        end if;
+      when Code.TargetImport:
+        if (Link.Ref < 0) or (cast Link.Ref as uint64 >= Imports.Count) then
+          return false;
+        end if;
+      when Code.TargetTrap:
+        if Code.TrapField(cast Link.Ref as uint64) = Code.Missing then
+          return false;
+        end if;
+      else
+        return false;
+    end case;
+  end for;
+
+  return true;
+end function;
+
+// Copy the prebuilt relocatable object for Routine into State and record its resolved fixups.
+public function Emit(State: Mem.Address; Routine: uint64): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Name: string := ProgRoutineNames[cast Routine as int64];
+  const Entry: RoutineRef := ByName[Name];
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
+  const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
+  Buffer.Align(Code.Output(State), cast 8 as uint64);
+  const Start: uint64 := Code.Here(State);
+  Code.SetSlot(State, Code.FunctionOffsets, Routine, Start + cast Obj.EntryOffset as uint64);
+  Code.EmitBytes(State, Obj.Code);
+
+  for Link: UnitObject.LinkEntry in Obj.Links do
+    const Site: uint64 := Start + cast Link.Site as uint64;
+    case cast Link.Kind as uint64 of
+      when Code.TargetData:
+        Code.RecordFixup(State, Site, Code.TargetData, Start + cast Link.Ref as uint64);
+      when Code.TargetFunction, Code.TargetCallback:
+        const TargetSlot: uint64 := Stubs.SelectedRoutine(
+          State, ResolveRoutineName(Bundle.Names[Link.Ref])
+        );
+        Code.RecordFixup(State, Site, cast Link.Kind as uint64, TargetSlot);
+      when Code.TargetString:
+        const Offset: uint64 := InternOutputString(State, Bundle.Strings[Link.Ref]);
+        Code.RecordFixup(State, Site, Code.TargetData, Offset);
+      when Code.TargetImport:
+        Code.RecordFixup(State, Site, Code.TargetImport, cast Link.Ref as uint64);
+      when Code.TargetTrap:
+        Code.RecordFixup(State, Site, Code.TargetTrap, cast Link.Ref as uint64);
+      when Code.TargetTypeTable:
+        Code.Put(State, Code.AssertionLayouts, Code.Missing);
+        Code.RecordFixup(State, Site, Code.TargetTypeTable, cast 0 as uint64);
+      when Code.TargetTypeSelector:
+        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]);
+        Code.Put(State, Code.ComparisonDescriptors, Code.Missing);
+        Code.RecordFixup(
+          State,
+          Site,
+          Code.TargetTypeSelector,
+          (TypeId - Program.FirstDescriptor) * cast 8 as uint64
+        );
+      when Code.TargetTypeId32:
+        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]);
+        Code.RecordFixup(State, Site, Code.TargetTypeId32, TypeId);
+      else
+        return 'unsupported unit object fixup';
+    end case;
+  end for;
+
+  Trace.Routine(Prog, Routine, 'routine.reused');
+  return '';
+end function;
+
+end unit;
+

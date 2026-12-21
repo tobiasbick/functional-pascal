@@ -34,6 +34,7 @@
     "Std.Execution.Tasks",
     "Std.Execution.Threads",
     "Std.Execution.Timers",
+    "Std.Graphics",
     "Std.Graphics.Vulkan",
     "Std.Interop.C",
     "Std.Io.Fs",

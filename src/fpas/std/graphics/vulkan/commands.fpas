@@ -72,44 +72,102 @@ type QueueSubmit = cpointer of function(
   Fence: uint64
 ): int32;
 
-// Record a full-area clear to Color in Slot using the idle command buffer of Data.
-public function RecordClear(
-  Data: Driver.View;
-  Slot: cpointer of Driver.Image;
-  Color: Model.Color
-): result of (boolean, Model.VulkanError);
+// Reset the idle command pool of Data and start a one-time recording.
+public function BeginRecording(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
   const Reset: ResetPool := C.Assume(try Driver.Device(Data, 'vkResetCommandPool'));
   const Start: StartBuffer := C.Assume(try Driver.Device(Data, 'vkBeginCommandBuffer'));
-  const Draw: BeginPass := C.Assume(try Driver.Device(Data, 'vkCmdBeginRenderPass'));
-  const Finish: EndPass := C.Assume(try Driver.Device(Data, 'vkCmdEndRenderPass'));
-  const Complete: EndBuffer := C.Assume(try Driver.Device(Data, 'vkEndCommandBuffer'));
-  const Buffer: uint64 := C.Load(Data.Buffer);
   discard try Driver.Checked(
     Data,
     'vkResetCommandPool',
     Reset(C.Load(Data.Device), C.Load(Data.Pool), 0)
   );
 
+  var Recording: BufferInfo := BufferInfo(Tag := 42, Flags := 1);
+  return Driver.Checked(Data, 'vkBeginCommandBuffer', Start(C.Load(Data.Buffer), var Recording));
+end function;
+
+// Finish the primary command buffer of Data before submission.
+public function EndRecording(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  const Complete: EndBuffer := C.Assume(try Driver.Device(Data, 'vkEndCommandBuffer'));
+  return Driver.Checked(Data, 'vkEndCommandBuffer', Complete(C.Load(Data.Buffer)));
+end function;
+
+// Clear the full Width and Height of Framebuffer to Color and call Paint inside
+// RenderPass on Data. The caller owns the surrounding command recording.
+public function ColorPass(
+  Data: Driver.View;
+  RenderPass: uint64;
+  Framebuffer: uint64;
+  Width: uint32;
+  Height: uint32;
+  Color: Model.Color;
+  Paint: function(Target: Driver.View): result of (boolean, Model.VulkanError)
+): result of (boolean, Model.VulkanError);
+begin
+  const Draw: BeginPass := C.Assume(try Driver.Device(Data, 'vkCmdBeginRenderPass'));
+  const Finish: EndPass := C.Assume(try Driver.Device(Data, 'vkCmdEndRenderPass'));
+  const Buffer: uint64 := C.Load(Data.Buffer);
   using const Clear: C.Block of Channels := C.Allocate(1);
   Clear.Store(
     0,
     Channels(Red := Color.Red, Green := Color.Green, Blue := Color.Blue, Alpha := Color.Alpha)
   );
-  var Recording: BufferInfo := BufferInfo(Tag := 42, Flags := 1);
   var Pass: BeginInfo := BeginInfo(
     Tag := 43,
-    Pass := C.Load(Data.Pass),
-    Framebuffer := C.Load(Slot.Framebuffer),
-    Width := C.Load(Data.Width),
-    Height := C.Load(Data.Height),
+    Pass := RenderPass,
+    Framebuffer := Framebuffer,
+    Width := Width,
+    Height := Height,
     Count := 1,
     Clear := Some(Clear.Address())
   );
-  discard try Driver.Checked(Data, 'vkBeginCommandBuffer', Start(Buffer, var Recording));
   Draw(Buffer, var Pass, 0);
+  const Painted: result of (boolean, Model.VulkanError) := Paint(Data);
   Finish(Buffer);
-  return Driver.Checked(Data, 'vkEndCommandBuffer', Complete(Buffer));
+  return Painted;
+end function;
+
+// Record one clear of Slot to Color and call Paint inside the presentation pass of Data.
+public function RecordPass(
+  Data: Driver.View;
+  Slot: cpointer of Driver.Image;
+  Color: Model.Color;
+  Paint: function(Target: Driver.View): result of (boolean, Model.VulkanError)
+): result of (boolean, Model.VulkanError);
+begin
+  discard try BeginRecording(Data);
+  discard try ColorPass(
+    Data, C.Load(Data.Pass), C.Load(Slot.Framebuffer),
+    C.Load(Data.Width), C.Load(Data.Height), Color, Paint
+  );
+  return EndRecording(Data);
+end function;
+
+// Submit a recording without swapchain semaphores on Data and wait before recycling its storage.
+public function Transfer(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  const Send: QueueSubmit := C.Assume(try Driver.Device(Data, 'vkQueueSubmit'));
+  var Info: SubmitInfo := SubmitInfo(Tag := 4, Count := 1, Buffers := Some(Data.Buffer));
+  discard try Resources.Reset(Data, Data.Submitted);
+  discard try Driver.Checked(
+    Data, 'vkQueueSubmit', Send(C.Load(Data.Graphics), 1, var Info, C.Load(Data.Submitted))
+  );
+  C.Store(Data.InFlight, true);
+  const Complete: result of (boolean, Model.VulkanError) := Resources.Wait(
+    Data,
+    Data.Submitted,
+    $ffffffffffffffff
+  );
+  if Complete is Ok(true) then
+    C.Store(Data.InFlight, false);
+    return Ok(true);
+  end if;
+
+  discard try Resources.Idle(Data);
+  discard try Complete;
+  return Error(Model.VulkanError.InvalidReply('vkWaitForFences'));
 end function;
 
 // Submit the recorded buffer on Data, waiting at color attachment output and signaling Slot.

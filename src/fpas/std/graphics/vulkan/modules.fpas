@@ -1,0 +1,71 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Modules;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type ModuleInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Bytes: uint64;
+  Code: option of cpointer of uint32;
+end record;
+
+// Two shader handles held only through graphics pipeline creation.
+public type Pair = record
+  // Borrowed device that owns the modules.
+  public Data: Driver.View;
+  // First slot for the vertex module and second slot for the fragment module.
+  public Handles: cpointer of uint64;
+
+  release procedure Close(Self: Pair);
+  begin
+    Resources.Drop(Self.Data, 'ShaderModule', C.Offset(Self.Handles, 1));
+    Resources.Drop(Self.Data, 'ShaderModule', Self.Handles);
+  end procedure;
+end record;
+
+function Make(
+  Data: Driver.View;
+  Target: cpointer of uint64;
+  Code: S.Words;
+  Kind: S.Stage
+): result of (boolean, Model.VulkanError);
+begin
+  if not S.Valid(Code, Kind) then
+    return Error(Model.VulkanError.InvalidReply('fixed SPIR-V module'));
+  end if;
+
+  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
+  for I: int64 := 0 to Code.Length() - 1 do
+    Words.Store(I, Code[I]);
+  end for;
+  const Info: ModuleInfo := ModuleInfo(
+    Tag := 16,
+    Bytes := cast (Code.Length() * 4) as uint64,
+    Code := Some(Words.Address())
+  );
+  return Resources.Create(Data, 'ShaderModule', Info, Target);
+end function;
+
+// Build the two fixed shader modules of Target. Release a partial pair on scope exit.
+public function Open(Target: Pair): result of (boolean, Model.VulkanError);
+begin
+  discard try Make(Target.Data, Target.Handles, Shaders.Vertex(), S.Stage.Vertex);
+  return Make(Target.Data, C.Offset(Target.Handles, 1), Shaders.Fragment(), S.Stage.Fragment);
+end function;
+
+end unit;
+

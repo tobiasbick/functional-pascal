@@ -1,0 +1,89 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program ShaderChecks;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Spirv as S;
+
+procedure Reject(Code: S.Words; Kind: S.Stage; At: int64; Value: uint32);
+begin
+  var Changed: S.Words := Code;
+  Changed[At] := Value;
+  if S.Valid(Changed, Kind) then
+    panic($"Accepted a broken shader at word {At}");
+  end if;
+end procedure;
+
+function Find(Code: S.Words; Opcode: int64; Index: int64): int64;
+begin
+  var At: int64 := 5;
+  var Seen: int64 := 0;
+  while At < Code.Length() do
+    const Word: int64 := cast Code[At] as int64;
+    if (Word and 65535) = Opcode then
+      if Seen = Index then
+        return At;
+      end if;
+
+      Seen := Seen + 1;
+    end if;
+
+    At := At + (Word shr 16);
+  end while;
+
+  panic($"Missing instruction {Opcode}");
+end function;
+
+procedure Check(Code: S.Words; Kind: S.Stage);
+begin
+  if not S.Valid(Code, Kind) then
+    panic('Invalid generated module');
+  end if;
+
+  Reject(Code, Kind, 0, 0);
+  Reject(Code, Kind, 3, 0);
+  Reject(Code, Kind, 4, 1);
+  Reject(Code, Kind, 5, 17);
+  Reject(Code, Kind, 5, $ffff0011);
+  Reject(Code, Kind, 6, 0);
+  Reject(Code, Kind, Find(Code, S.MemoryModel, 0) + 1, 2);
+  const Entry: int64 := Find(Code, S.EntryPoint, 0);
+  Reject(Code, Kind, Entry + 2, 0);
+  Reject(Code, Kind, Entry + 3, $6e69616e);
+  Reject(Code, Kind, Entry + 5, 3);
+  Reject(Code, Kind, Find(Code, S.TypeInt, 0) + 1, 4);
+  Reject(Code, Kind, Find(Code, S.Decorate, 0) + 3, 1);
+  Reject(Code, Kind, Find(Code, S.Variable, 0) + 3, 3);
+  Reject(Code, Kind, Find(Code, S.Load, 0) + 3, Code[3]);
+  Reject(Code, Kind, Find(Code, S.Store, 0) + 1, 2);
+  Reject(Code, Kind, Code.Length() - 2, $00010038);
+  Reject(Code, Kind, Code.Length() - 1, $00020013);
+  if S.Valid(Code + [cast $00010038 as uint32], Kind) then
+    panic('Trailing instruction');
+  end if;
+end procedure;
+
+begin
+  const Vertex: S.Words := Shaders.Vertex();
+  const Pixel: S.Words := Shaders.Fragment();
+  Check(Vertex, S.Stage.Vertex);
+  Check(Pixel, S.Stage.Fragment);
+  if S.Valid(Vertex, S.Stage.Fragment) or S.Valid(Pixel, S.Stage.Vertex) then
+    panic('Wrong shader stage');
+  end if;
+
+  Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.ExecutionMode, 0) + 2, 8);
+  for I: int64 := 1 to 3 do
+    Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.Decorate, I) + 3, 1);
+  end for;
+
+  for I: int64 := 0 to 6 do
+    Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.MemberDecorate, I) + 4, 4);
+  end for;
+
+  Console.WriteLn('fixed shader checks passed');
+end;
+
+end program;
+

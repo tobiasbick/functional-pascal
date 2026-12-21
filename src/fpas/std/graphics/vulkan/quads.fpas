@@ -1,0 +1,200 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Quads;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Viewport = record
+  X: float32;
+  Y: float32;
+  Width: float32;
+  Height: float32;
+  Near: float32;
+  Far: float32;
+end record;
+
+@C.Layout
+type Scissor = record
+  X: int32;
+  Y: int32;
+  Width: uint32;
+  Height: uint32;
+end record;
+
+// Seven ivec2 values in the fragment module, at offsets 0, 8, 16, 24, 32, 40, 48.
+@C.Layout
+type Parameters = record
+  OriginX: int32;
+  OriginY: int32;
+  StepX: int32;
+  StepY: int32;
+  TranslateX: int32;
+  TranslateY: int32;
+  WorldWidth: int32;
+  WorldHeight: int32;
+  SourceX: int32;
+  SourceY: int32;
+  SourceWidth: int32;
+  SourceHeight: int32;
+  TextureWidth: int32;
+  TextureHeight: int32;
+end record;
+
+type BindPipeline = cpointer of procedure(Buffer: uint64; Point: uint32; Pipeline: uint64);
+
+type SetViewport = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var View: Viewport
+);
+
+type SetScissor = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var Clip: Scissor
+);
+
+type BindSets = cpointer of procedure(
+  Buffer: uint64;
+  Point: uint32;
+  Layout: uint64;
+  First: uint32;
+  Count: uint32;
+  Sets: cpointer of uint64;
+  OffsetCount: uint32;
+  Offsets: uint64
+);
+
+type Push = cpointer of procedure(
+  Buffer: uint64;
+  Layout: uint64;
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+  var Values: Parameters
+);
+
+type Draw = cpointer of procedure(
+  Buffer: uint64;
+  Vertices: uint32;
+  Instances: uint32;
+  First: uint32;
+  Base: uint32
+);
+
+// Convert a straight linear Clear color to the premultiplied value stored in the attachment.
+public function Background(Clear: Model.Color): Model.Color;
+requires Clear.IsValid();
+ensures (Color: Model.Color): Color.IsValid() and (Color.Alpha = Clear.Alpha);
+begin
+  return Model.Color(
+    Red := Clear.Red * Clear.Alpha, Green := Clear.Green * Clear.Alpha,
+    Blue := Clear.Blue * Clear.Alpha, Alpha := Clear.Alpha
+  );
+end function;
+
+// Validate every command in Frame for Context, even when it will be clipped.
+// Validation runs before any acquisition or submission.
+public function Validate(
+  Context: Canvas.Context;
+  Frame: Graphics.Frame
+): result of (boolean, Graphics.GraphicsError);
+begin
+  if not Frame.Clear.IsValid() or not Frame.Camera.IsValid() then
+    return Error(Graphics.GraphicsError.InvalidFrame);
+  end if;
+
+  if Frame.Quads.Length() > Context.Settings.MaxCommands then
+    return Error(Graphics.GraphicsError.BudgetExceeded('frame commands'));
+  end if;
+
+  for Item: Graphics.Quad in Frame.Quads do
+    const Slot: Canvas.Slot := try Textures.Lookup(Context, Item.Texture);
+    if not Graphics.Valid(Item, C.Load(Slot.Width), C.Load(Slot.Height)) then
+      return Error(Graphics.GraphicsError.InvalidFrame);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Emit the prevalidated Items for Context into the active render pass.
+// Use View for both visible bounds and the inverse shader transform.
+public function Paint(
+  Context: Canvas.Context;
+  View: Geometry.Viewport;
+  Items: array of Graphics.Quad
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Bind: BindPipeline := C.Assume(try Driver.Device(Data, 'vkCmdBindPipeline'));
+  const SetArea: SetViewport := C.Assume(try Driver.Device(Data, 'vkCmdSetViewport'));
+  const Limit: SetScissor := C.Assume(try Driver.Device(Data, 'vkCmdSetScissor'));
+  const Select: BindSets := C.Assume(try Driver.Device(Data, 'vkCmdBindDescriptorSets'));
+  const Write: Push := C.Assume(try Driver.Device(Data, 'vkCmdPushConstants'));
+  const Emit: Draw := C.Assume(try Driver.Device(Data, 'vkCmdDraw'));
+  const Buffer: uint64 := C.Load(Data.Buffer);
+  const Layout: uint64 := C.Load(Context.Data.Layout);
+  const Step: int32 := View.Scale * View.Camera.Zoom;
+  Bind(Buffer, 0, C.Load(Context.Data.Pipeline));
+  for Item: Graphics.Quad in Items do
+    const Visible: option of Geometry.Rect := Geometry.Project(View, Item.Destination, Item.Clip);
+    if Visible is None then
+      continue;
+    end if;
+    const Box: Geometry.Rect := Visible.Unwrap();
+    const Slot: Canvas.Slot := Textures.Lookup(Context, Item.Texture).Unwrap();
+    var Area: Viewport := Viewport(
+      X := cast Box.X as float32, Y := cast Box.Y as float32,
+      Width := cast Box.Width as float32, Height := cast Box.Height as float32, Far := 1.0
+    );
+    var Clip: Scissor := Scissor(
+      X := Box.X, Y := Box.Y,
+      Width := cast Box.Width as uint32, Height := cast Box.Height as uint32
+    );
+    // Intersecting rectangles keep each translation within the grid and destination limits.
+    var Values: Parameters := Parameters(
+      OriginX := View.OriginX(),
+      OriginY := View.OriginY(),
+      StepX := Step,
+      StepY := Step,
+      TranslateX := View.Camera.X - Item.Destination.X,
+      TranslateY := View.Camera.Y - Item.Destination.Y,
+      WorldWidth := Item.Destination.Width,
+      WorldHeight := Item.Destination.Height,
+      SourceX := Item.Source.X,
+      SourceY := Item.Source.Y,
+      SourceWidth := Item.Source.Width,
+      SourceHeight := Item.Source.Height,
+      TextureWidth := C.Load(
+        Slot.Width
+      ),
+      TextureHeight := C.Load(Slot.Height)
+    );
+    SetArea(Buffer, 0, 1, var Area);
+    Limit(Buffer, 0, 1, var Clip);
+    Select(Buffer, 0, Layout, 0, 1, Slot.Descriptor, 0, 0);
+    Write(Buffer, Layout, $10, 0, 56, var Values);
+    Emit(Buffer, 4, 1, 0, 0);
+    C.Store(Context.Data.Draws, C.Load(Context.Data.Draws) + 1);
+  end for;
+
+  return Ok(true);
+end function;
+
+end unit;
+

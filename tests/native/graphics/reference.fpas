@@ -1,0 +1,145 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Reference;
+
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+// One expected premultiplied result stored as sRGB bytes and linear alpha.
+public type Pixel = record
+  // Red channel in the destination.
+  public R: int64 := 0;
+  // Green channel in the destination.
+  public G: int64 := 0;
+  // Blue channel in the destination.
+  public B: int64 := 0;
+  // Linear opacity.
+  public A: int64 := 255;
+  // True if a transfer function or partial coverage can introduce rounding.
+  public Rounded: boolean := false;
+end record;
+
+// A reference draw keeps the source pixels beside the command.
+public type Layer = record
+  // Original RGBA8 rows.
+  public Image: G.Image;
+  // Test source, destination and clip.
+  public Command: G.Quad;
+end record;
+
+function Linear(Value: int64; Space: G.Encoding): float64;
+begin
+  const C: float64 := (cast Value as float64) / 255.0;
+  if Space = G.Encoding.Linear then
+    return C;
+  end if;
+
+  if C <= 0.04045 then
+    return C / 12.92;
+  end if;
+
+  return Math.Pow((C + 0.055) / 1.055, 2.4);
+end function;
+
+function Encode(Value: float64): int64;
+begin
+  const C: float64 := if Value <= 0.0031308 then
+    Value * 12.92
+  else
+    1.055 * Math.Pow(Value, 1.0 / 2.4) - 0.055
+  end if;
+  return cast Math.Round(255.0 * C) as int64;
+end function;
+
+// Compute the initial contents of an sRGB attachment from the straight linear Color.
+public function Background(Color: G.Color): Pixel;
+requires Color.IsValid();
+begin
+  const A: float64 := cast Color.Alpha as float64;
+  return Pixel(
+    R := Encode((cast Color.Red as float64) * A), G := Encode((cast Color.Green as float64) * A),
+    B := Encode((cast Color.Blue as float64) * A), A := cast Math.Round(255.0 * A) as int64,
+    Rounded := A <> 0.0
+  );
+end function;
+
+function Mix(Dest: int64; Source: uint8; Space: G.Encoding; Alpha: float64): int64;
+begin
+  return Encode(
+    Linear(cast Source as int64, Space) * Alpha + Linear(Dest, G.Encoding.Srgb) * (1.0 - Alpha)
+  );
+end function;
+
+// Evaluate a destination pixel center as a fraction of the full rectangle.
+function Sample(Position: int64; Size: int32; Source: int32; Span: int32): int64;
+begin
+  const U: float64 := ((cast Position as float64) + 0.5) / (cast Size as float64);
+  return (cast Source as int64) + (cast Math.Floor(U * (cast Span as float64)) as int64);
+end function;
+
+function Over(Dest: Pixel; Image: G.Image; X: int64; Y: int64): Pixel;
+begin
+  const I: int64 := Y * Image.RowBytes() + X * 4;
+  const Opacity: uint8 := Image.Pixels[I + 3];
+  if Opacity = 0 then
+    return Dest;
+  end if;
+  const Alpha: float64 := (cast Opacity as float64) / 255.0;
+  return Pixel(
+    R := Mix(Dest.R, Image.Pixels[I], Image.Space, Alpha),
+    G := Mix(Dest.G, Image.Pixels[I + 1], Image.Space, Alpha),
+    B := Mix(Dest.B, Image.Pixels[I + 2], Image.Space, Alpha),
+    A := cast Math.Round(
+      (cast Opacity as float64) + (cast Dest.A as float64) * (1.0 - Alpha)
+    ) as int64,
+    Rounded := (Opacity <> 255) or (Image.Space = G.Encoding.Linear)
+  );
+end function;
+
+// Rasterize Layers in order at drawable pixel X and Y over Initial.
+// Invert View directly to keep the reference independent of Project and Pick.
+public function At(
+  View: G.Viewport;
+  X: int32;
+  Y: int32;
+  Initial: Pixel;
+  Layers: array of Layer
+): Pixel;
+requires (View.Scale > 0) and View.Camera.IsValid();
+begin
+  if (X < View.Area.X) or (Y < View.Area.Y) or (X >= View.Area.X + View.Area.Width)
+    or (Y >= View.Area.Y + View.Area.Height)
+  then
+    return Initial;
+  end if;
+  const Column: int32 := View.Crop.X + (X - View.Area.X) div View.Scale;
+  const Row: int32 := View.Crop.Y + (Y - View.Area.Y) div View.Scale;
+  const WorldX: int64 := (cast View.Camera.X as int64) + (cast (Column div
+    View.Camera.Zoom) as int64);
+  const WorldY: int64 := (cast View.Camera.Y as int64) + (cast (Row div View.Camera.Zoom) as int64);
+  var Value: Pixel := Initial;
+  for Item: Layer in Layers do
+    const Quad: G.Quad := Item.Command;
+    if (Quad.Clip is Some(_)) and not Quad.Clip.Unwrap().Contains(Column, Row) then
+      continue;
+    end if;
+    const A: G.Rect := Quad.Destination;
+    const U: int64 := WorldX - (cast A.X as int64);
+    const V: int64 := WorldY - (cast A.Y as int64);
+    if (U < 0) or (V < 0) or (U >= cast A.Width as int64) or (V >= cast A.Height as int64) then
+      continue;
+    end if;
+    const S: G.Rect := Quad.Source;
+    Value := Over(
+      Value,
+      Item.Image,
+      Sample(U, A.Width, S.X, S.Width),
+      Sample(V, A.Height, S.Y, S.Height)
+    );
+  end for;
+
+  return Value;
+end function;
+
+end unit;
+

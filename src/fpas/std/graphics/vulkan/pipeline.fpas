@@ -1,0 +1,272 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Pipeline;
+
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Modules as Modules;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Stage = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Module: uint64;
+  Name: option of cpointer of C.Char;
+  Specialization: uint64;
+end record;
+
+@C.Layout
+type VertexInput = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  BindingCount: uint32;
+  Bindings: uint64;
+  AttributeCount: uint32;
+  Attributes: uint64;
+end record;
+
+@C.Layout
+type Assembly = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Topology: uint32;
+  Restart: uint32;
+end record;
+
+@C.Layout
+type ViewportState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  ViewportCount: uint32;
+  Viewports: uint64;
+  ScissorCount: uint32;
+  Scissors: uint64;
+end record;
+
+@C.Layout
+type Rasterization = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  DepthClamp: uint32;
+  Discard: uint32;
+  Polygon: uint32;
+  Cull: uint32;
+  FrontFace: uint32;
+  DepthBias: uint32;
+  ConstantBias: float32;
+  Clamp: float32;
+  Slope: float32;
+  LineWidth: float32;
+end record;
+
+@C.Layout
+type Samples = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Shading: uint32;
+  Minimum: float32;
+  Mask: uint64;
+  Coverage: uint32;
+  AlphaOne: uint32;
+end record;
+
+@C.Layout
+type Blend = record
+  Enable: uint32;
+  SourceColor: uint32;
+  DestinationColor: uint32;
+  ColorOp: uint32;
+  SourceAlpha: uint32;
+  DestinationAlpha: uint32;
+  AlphaOp: uint32;
+  WriteMask: uint32;
+end record;
+
+@C.Layout
+type BlendState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  LogicEnable: uint32;
+  Logic: uint32;
+  Count: uint32;
+  Attachments: option of cpointer of Blend;
+  Constants: array of float32 length 4;
+end record;
+
+@C.Layout
+type DynamicState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  States: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type PipelineInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Stages: option of cpointer of Stage;
+  Vertices: option of cpointer of VertexInput;
+  Input: option of cpointer of Assembly;
+  Tessellation: uint64;
+  Viewport: option of cpointer of ViewportState;
+  Raster: option of cpointer of Rasterization;
+  Multisample: option of cpointer of Samples;
+  DepthStencil: uint64;
+  Blending: option of cpointer of BlendState;
+  Dynamic: option of cpointer of DynamicState;
+  Layout: uint64;
+  Pass: uint64;
+  Subpass: uint32;
+  Parent: uint64;
+  Index: int32;
+end record;
+
+@C.Layout
+type Properties = record
+  Linear: uint32;
+  Optimal: uint32;
+  Buffer: uint32;
+end record;
+
+type Query = cpointer of procedure(Physical: uint64; Format: uint32; var Features: Properties);
+
+type Create = cpointer of function(
+  Device: uint64;
+  Cache: uint64;
+  Count: uint32;
+  var Info: PipelineInfo;
+  Allocator: uint64;
+  var Pipeline: uint64
+): int32;
+
+function Build(
+  Context: Canvas.Context;
+  Pass: uint64;
+  Format: uint32
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Inspect: Query := C.Assume(
+    try Driver.Instance(Context.Session, 'vkGetPhysicalDeviceFormatProperties')
+  );
+  var Features: Properties := Properties();
+  Inspect(C.Load(Data.Physical), Format, var Features);
+  if (Features.Optimal and $100) = 0 then
+    return Error(Model.VulkanError.Unsupported('color attachment blending'));
+  end if;
+  const Make: Create := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
+  discard try Driver.Device(Data, 'vkDestroyPipeline');
+  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
+  discard try Modules.Open(Pair);
+
+  using const Name: C.Block of C.Char := C.TextBlock('main');
+  using const Stages: C.Block of Stage := C.Allocate(2);
+  Stages.Store(
+    0,
+    Stage(Tag := 18, Kind := 1, Module := Handles.Load(0), Name := Some(Name.Address()))
+  );
+  Stages.Store(
+    1,
+    Stage(Tag := 18, Kind := $10, Module := Handles.Load(1), Name := Some(Name.Address()))
+  );
+  using const Vertices: C.Block of VertexInput := C.Allocate(1);
+  Vertices.Store(0, VertexInput(Tag := 19));
+  using const Input: C.Block of Assembly := C.Allocate(1);
+  Input.Store(0, Assembly(Tag := 20, Topology := 4));
+  using const Viewport: C.Block of ViewportState := C.Allocate(1);
+  Viewport.Store(0, ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
+  using const Raster: C.Block of Rasterization := C.Allocate(1);
+  Raster.Store(0, Rasterization(Tag := 23, LineWidth := 1.0));
+  using const Multisample: C.Block of Samples := C.Allocate(1);
+  Multisample.Store(0, Samples(Tag := 24, Count := 1));
+
+  // Straight RGB uses SRC_ALPHA, while source alpha itself has weight ONE.
+  // Both destination terms use ONE_MINUS_SRC_ALPHA in linear space.
+  using const Attachment: C.Block of Blend := C.Allocate(1);
+  Attachment.Store(
+    0, Blend(
+      Enable := 1, SourceColor := 6, DestinationColor := 7,
+      SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
+    )
+  );
+  using const Blending: C.Block of BlendState := C.Allocate(1);
+  Blending.Store(0, BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address())));
+  using const States: C.Block of uint32 := C.Allocate(2);
+  States.Store(0, 0);
+  States.Store(1, 1);
+  using const Dynamic: C.Block of DynamicState := C.Allocate(1);
+  Dynamic.Store(0, DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
+
+  var Info: PipelineInfo := PipelineInfo(
+    Tag := 28,
+    Count := 2,
+    Stages := Some(Stages.Address()),
+    Vertices := Some(Vertices.Address()),
+    Input := Some(Input.Address()),
+    Viewport := Some(
+      Viewport.Address()
+    ),
+    Raster := Some(Raster.Address()),
+    Multisample := Some(Multisample.Address()),
+    Blending := Some(Blending.Address()),
+    Dynamic := Some(Dynamic.Address()),
+    Layout := C.Load(Context.Data.Layout),
+    Pass := Pass,
+    Index := -1
+  );
+  var Handle: uint64 := 0;
+  discard try Driver.Checked(
+    Data,
+    'vkCreateGraphicsPipelines',
+    Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
+  );
+  C.Store(Context.Data.Pipeline, Handle);
+  C.Store(Context.Data.Format, Format);
+  return Ok(true);
+end function;
+
+// Prepare the pipeline in Context for Pass and its sRGB Format. Compatible passes
+// share the pipeline across extent changes. The previous submission must be complete.
+public function Prepare(
+  Context: Canvas.Context;
+  Pass: uint64;
+  Format: uint32
+): result of (boolean, Model.VulkanError);
+requires Pass <> 0;
+begin
+  if (Format <> 43) and (Format <> 50) then
+    return Error(Model.VulkanError.Unsupported('sRGB color attachment'));
+  end if;
+
+  if (C.Load(Context.Data.Pipeline) <> 0) and (C.Load(Context.Data.Format) = Format) then
+    return Ok(true);
+  end if;
+
+  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Pipeline);
+  return Build(Context, Pass, Format);
+end function;
+
+end unit;
+

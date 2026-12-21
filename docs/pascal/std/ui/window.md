@@ -3,6 +3,7 @@
 Open a native window and control the [event loop](window/events.md) on the main OS thread.
 Use the same calls on [Windows](window/windows.md) and [Linux](window/linux.md).
 A window works independently of [Vulkan presentation](../graphics/vulkan.md).
+Use [`Std.Graphics`](../graphics.md) to draw textures and select world pixels with the pointer.
 The first version supports one top-level window per application.
 
 ## Open a window

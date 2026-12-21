@@ -1,0 +1,79 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Canvas;
+
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Interop.C as C;
+
+// One texture slot. Its descriptor survives release and can be updated after retirement.
+@C.Layout
+public type Texture = record
+  // Nonzero identity of a live upload. Zero invalidates the slot immediately.
+  public Version: uint64;
+  // Sampled image and bound memory.
+  public Allocation: Memory.Allocation;
+  // Two-dimensional color view.
+  public View: uint64;
+  // Combined sampler binding allocated from the renderer pool.
+  public Descriptor: uint64;
+  // Width in texels.
+  public Width: int32;
+  // Height in texels.
+  public Height: int32;
+  // Bytes reserved for the live or retiring image.
+  public Bytes: int64;
+end record;
+
+// Address of a texture in the renderer table.
+public type Slot = cpointer of Texture;
+
+// Device-owned 2D resources independent of the swapchain extent.
+@C.Layout
+public type State = record
+  // Nearest filtering and edge clamping.
+  public Sampler: uint64;
+  // Binding zero of set zero.
+  public SetLayout: uint64;
+  // Owner of all combined sampler descriptors.
+  public Pool: uint64;
+  // Set layout and fragment push constants.
+  public Layout: uint64;
+  // Graphics pipeline compatible with Format.
+  public Pipeline: uint64;
+  // Color target format of the graphics pipeline.
+  public Format: uint32;
+  // Increasing texture version within this renderer.
+  public Serial: uint64;
+  // Current unpadded allocation budget in use.
+  public Bytes: int64;
+  // Upload bytes since the last frame submission.
+  public Uploaded: int64;
+  // Number of visible draws recorded in the current attempt.
+  public Draws: int64;
+  // True if this attempt recorded a frame, including a clear with no visible draws.
+  public Recorded: boolean;
+  // Bounded slots for resource ownership.
+  public Textures: array of Texture length 128;
+end record;
+
+// Address of the 2D resources for one presentation scope.
+public type View = cpointer of State;
+
+// References shared by the private renderer units.
+public type Context = record
+  // Borrowed presentation resources.
+  public Session: Driver.Context;
+  // Texture and pipeline owner.
+  public Data: View;
+  // Fixed limits and grid dimensions.
+  public Settings: Graphics.Options;
+  // Window identity for texture validation.
+  public WindowId: uint64;
+  // Presentation number on the owning window.
+  public Id: uint64;
+end record;
+
+end unit;
+

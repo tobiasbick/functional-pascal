@@ -1,0 +1,107 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/submission.md)
+
+unit Std.Graphics.Vulkan.Drawing;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Frames as Frames;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Pipeline as Pipeline;
+uses Std.Graphics.Vulkan.Quads as Quads;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+function Transform(Context: Canvas.Context; Eye: Geometry.Camera): option of Geometry.Viewport;
+begin
+  const Data: Driver.View := Context.Session.Data;
+  if (C.Load(Data.Width) > 32768) or (C.Load(Data.Height) > 32768) then
+    return None;
+  end if;
+
+  return Geometry.Fit(
+    Context.Settings.Size,
+    cast C.Load(Data.Width) as int32,
+    cast C.Load(Data.Height) as int32,
+    Eye
+  );
+end function;
+
+function Record(
+  Context: Canvas.Context;
+  Slot: cpointer of Driver.Image;
+  Frame: Graphics.Frame
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Fit: option of Geometry.Viewport := Transform(Context, Frame.Camera);
+  if Fit is None then
+    return Error(Model.VulkanError.Unsupported('2D drawable extent'));
+  end if;
+
+  if C.Load(Data.Space) <> 0 then
+    return Error(Model.VulkanError.Unsupported('sRGB presentation color space'));
+  end if;
+
+  Textures.Collect(Context, false);
+  discard try Pipeline.Prepare(Context, C.Load(Data.Pass), C.Load(Data.Format));
+  C.Store(Context.Data.Recorded, true);
+  return Commands.RecordPass(
+    Data, Slot, Quads.Background(Frame.Clear),
+    function(Target: Driver.View): result of (boolean, Model.VulkanError) begin
+      return Quads.Paint(Context, Fit.Unwrap(), Frame.Quads);
+    end function
+  );
+end function;
+
+// Validate Frame for Context and submit through the same acquisition, retirement
+// and presentation path as a Vulkan clear. Publish a transform only after presentation.
+public function Draw(
+  Context: Canvas.Context;
+  Frame: Graphics.Frame
+): result of (Graphics.Report, Graphics.GraphicsError);
+begin
+  discard try Quads.Validate(Context, Frame);
+  const Data: Driver.View := Context.Session.Data;
+  C.Store(Context.Data.Draws, cast 0 as int64);
+  C.Store(Context.Data.Recorded, false);
+  const Outcome: result of (Model.Frame, Model.VulkanError) := Frames.Render(
+    Context.Session, Frame.Revision,
+    function(
+      Target: Driver.View;
+      Image: cpointer of Driver.Image
+    ): result of (boolean, Model.VulkanError) begin
+      return Record(Context, Image, Frame);
+    end function
+  );
+  case Outcome of
+    when Error(const Problem: Model.VulkanError):
+      C.Store(Data.Stopped, true);
+      return Error(Graphics.GraphicsError.Backend(Problem));
+    when Ok(const Status: Model.Frame):
+      var Report: Graphics.Report := Graphics.Report(
+        Status := Status,
+        DrawCalls := C.Load(Context.Data.Draws)
+      );
+      if Status = Model.Frame.Presented then
+        Report.View := Transform(Context, Frame.Camera);
+      end if;
+
+      if C.Load(Context.Data.Recorded) then
+        Report.UploadedBytes := C.Load(Context.Data.Uploaded);
+        C.Store(Context.Data.Uploaded, cast 0 as int64);
+      end if;
+
+      return Ok(Report);
+  end case;
+end function;
+
+end unit;
+

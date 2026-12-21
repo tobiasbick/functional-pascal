@@ -1,8 +1,9 @@
 # Milestone 2. Portable 2D graphics
 
-Build `Std.Graphics` over the [Vulkan presenter](milestone-1/vulkan.md).
-Draw a small pixel art scene with a scrolling camera, overlapping transparent sprites and a pointer highlight.
-The example uses the [window loop](milestone-1/window.md) and can run without audio or a game session.
+[`Std.Graphics`](../../pascal/std/graphics.md) implements steps 2.1 and 2.2 over the [Vulkan presenter](milestone-1/vulkan.md).
+The [pixel art example](../../pascal/std/graphics/texture.md) scrolls a scene, zooms at the pointer and highlights tiles.
+It uses the [window loop](milestone-1/window.md) without audio or a game session.
+Step 2.3 remains open.
 
 ## Public contract
 
@@ -10,7 +11,7 @@ The example uses the [window loop](milestone-1/window.md) and can run without au
 | --- | --- |
 | `WithRenderer` | Borrow a window, select a render resolution and run an immediate body with a scoped renderer. |
 | `Upload` | Validate width, height, row stride, color space and RGBA bytes. Return a texture ID for this renderer. |
-| `Frame` | Describe a clear color, viewport, clip rectangles and ordered sprite draws with source and destination rectangles. |
+| `Frame` | Supply the window revision, clear color, camera and ordered quads with source, destination and optional clip rectangles. |
 | `Draw` | Consume the frame description. Return presentation status, actual viewport, draw count and uploaded bytes. |
 | `ReleaseTexture` | Invalidate the ID immediately. Reclaim device memory after the last referencing submission completes. |
 
@@ -49,6 +50,7 @@ Use a small FPAS reference rasterizer in the tests for clipping, sampling and bl
 
 ## 2.3. Ordered sprites and assets
 
+Keep the current one-draw-per-quad path as a reference for the batching checks.
 Store the source rectangle, pivot, destination, tint and flip flags as values.
 The caller supplies draw order. Batch adjacent compatible draws using one indexed quad buffer.
 Flush on texture, blend state, clip or capacity changes. Never reorder overlapping translucent sprites to improve a batch count.
@@ -69,3 +71,20 @@ PNG uses a different wrapper. Reject unsupported variants explicitly.
   Record submitted geometry, actual draw calls, CPU frame time, presentation waits and peak storage separately.
 - Force a tiny batch limit and verify the same pixels. Repeat upload, draw, release and resize with stale IDs.
 - Run the example through the installed SDK. Feed the verified drawing contract into [milestone 4](engine.md).
+
+## Verification
+
+Use the [2D checks](../../pascal/std/graphics/testing.md) and the [interactive controls](../../pascal/std/graphics/texture.md).
+The following results cover steps 2.1 and 2.2 in the working tree based on `42ab8598c`.
+
+| Target and check | Expected result | Observed result |
+| --- | --- | --- |
+| Windows x86-64 and Linux x86-64 in WSL, portable tests | Exact bounds, shared edges, correct pointer selection and rejected invalid input | All ten tests passed. |
+| Win32, Wayland and X11, offscreen Vulkan probe | Match the FPAS rasterizer at scales 1 to 4, including clipped and overlapping quads | All 31 comparisons passed on each backend. Linux used Mesa llvmpipe. |
+| Win32, Wayland and X11, `texture.fpas --fullscreen` lifetime probe | Draw after a borderless change and restore without uploading again. Reject stale and foreign IDs. | Both transition frames used one draw and zero upload bytes. All three probes passed. |
+| X11 on a virtual display, interactive example | Preserve a pinned tile after zoom and resize. Reject margin hits. Pick within a centered crop. | Tile (320, 160) stayed pinned at 1366 × 768. A margin click cleared it. At 317 × 501, (1, 71) selected the tile at (160, 0). |
+| Separate SDK copies on Windows and Linux, `fpas run texture.fpas -- --once` | Build and present with only the example source, compiler, standard library, runtime and system services. | Both runs presented one quad and reported 461824 bytes. The SDK copies contained no CUI library. |
+
+No Vulkan validation layer was available for these runs.
+Linux hardware drivers and the [remaining display checks](milestone-1/verification.md#current-evidence) need separate coverage.
+Batch limits, sprite throughput, image decoding and the engine integration belong to later steps.

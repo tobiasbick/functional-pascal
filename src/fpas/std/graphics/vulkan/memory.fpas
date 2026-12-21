@@ -1,0 +1,241 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Memory;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// One dedicated allocation and the buffer or image bound at offset zero.
+@C.Layout
+public type Allocation = record
+  // Buffer or image handle.
+  public Object: uint64;
+  // Memory handle held until the object is destroyed.
+  public Memory: uint64;
+  // True if host access needs no flush or invalidate.
+  public Coherent: boolean;
+end record;
+
+// Address of an owned allocation slot.
+public type Slot = cpointer of Allocation;
+
+@C.Layout
+type MemoryType = record
+  Flags: uint32;
+  Heap: uint32;
+end record;
+
+@C.Layout
+type HeapInfo = record
+  Size: uint64;
+  Flags: uint32;
+end record;
+
+@C.Layout
+type Properties = record
+  Count: uint32;
+  Types: array of MemoryType length 32;
+  HeapCount: uint32;
+  Heaps: array of HeapInfo length 16;
+end record;
+
+@C.Layout
+type Requirements = record
+  Size: uint64;
+  Alignment: uint64;
+  Mask: uint32;
+end record;
+
+@C.Layout
+type AllocateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Size: uint64;
+  Index: uint32;
+end record;
+
+@C.Layout
+type BufferInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Size: uint64;
+  Usage: uint32;
+  Sharing: uint32;
+  Count: uint32;
+  Families: uint64;
+end record;
+
+type Query = cpointer of procedure(Physical: uint64; Table: cpointer of Properties);
+
+type Measure = cpointer of procedure(Device: uint64; Object: uint64; var Output: Requirements);
+
+type Allocate = cpointer of function(
+  Device: uint64;
+  var Info: AllocateInfo;
+  Callbacks: uint64;
+  var Memory: uint64
+): int32;
+
+type Free = cpointer of procedure(Device: uint64; Memory: uint64; Callbacks: uint64);
+
+type Attach = cpointer of function(
+  Device: uint64;
+  Object: uint64;
+  Memory: uint64;
+  Offset: uint64
+): int32;
+
+// Select an index in Flags allowed by Mask. Require host visibility for Staging.
+// Prefer coherent upload memory or device-local memory for an image.
+public function Select(Flags: array of uint32; Mask: uint32; Staging: boolean): option of int64;
+ensures (Value: option of int64): (Value is None) or ((Value.Unwrap() >= 0) and (Value.Unwrap() <
+  Flags.Length()));
+begin
+  // The device does not enable transient, protected or AMD device-coherent memory.
+  const Excluded: uint32 := $10 or $20 or $40;
+  var Fallback: option of int64 := None;
+  const Preferred: uint32 := if Staging then
+    4
+  else
+    1
+  end if;
+  for I: int64 := 0 to Flags.Length() - 1 do
+    if I >= 32 then
+      break;
+    end if;
+    const Bit: uint32 := cast (1 shl I) as uint32;
+    if ((Mask and Bit) <> 0) and ((Flags[I] and Excluded) = 0)
+      and (not Staging or ((Flags[I] and 2) <> 0))
+    then
+      if (Flags[I] and Preferred) <> 0 then
+        return Some(I);
+      end if;
+
+      if Fallback is None then
+        Fallback := Some(I);
+      end if;
+    end if;
+  end for;
+
+  return Fallback;
+end function;
+
+// Allocate the exact device requirement for Target in Session. Staging selects a host buffer.
+// Offset zero satisfies any alignment. The caller drops Target on all exits.
+public function Bind(
+  Session: Driver.Context;
+  Target: Slot;
+  Staging: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  const Device: uint64 := C.Load(Data.Device);
+  const Kind: string := if Staging then
+    'Buffer'
+  else
+    'Image'
+  end if;
+  const Inspect: Measure := C.Assume(
+    try Driver.Device(Data, 'vkGet' + Kind + 'MemoryRequirements')
+  );
+  const Read: Query := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceMemoryProperties')
+  );
+  const Make: Allocate := C.Assume(try Driver.Device(Data, 'vkAllocateMemory'));
+  discard try Driver.Device(Data, 'vkFreeMemory');
+  const Name: string := 'vkBind' + Kind + 'Memory';
+  const BindObject: Attach := C.Assume(try Driver.Device(Data, Name));
+
+  var Need: Requirements := Requirements();
+  Inspect(Device, C.Load(Target.Object), var Need);
+  using const Table: C.Block of Properties := C.Allocate(1);
+  const Values: cpointer of Properties := Table.Address();
+  Read(C.Load(Data.Physical), Values);
+  const Count: uint32 := C.Load(Values.Count);
+  const HeapCount: uint32 := C.Load(Values.HeapCount);
+  if (Count = 0) or (Count > 32) or (HeapCount = 0) or (HeapCount > 16)
+    or (Need.Size = 0) or (Need.Alignment = 0)
+  then
+    return Error(Model.VulkanError.InvalidReply('memory requirements'));
+  end if;
+  var Flags: array of uint32 := [];
+  var Allowed: uint32 := 0;
+  for I: int64 := 0 to (cast Count as int64) - 1 do
+    const Item: cpointer of MemoryType := C.Element(Values.Types, I);
+    const Index: uint32 := C.Load(Item.Heap);
+    if Index >= HeapCount then
+      return Error(Model.VulkanError.InvalidReply('memory heap index'));
+    end if;
+    const Heap: cpointer of HeapInfo := C.Element(Values.Heaps, cast Index as int64);
+    // Tile memory requires a separate device feature. The complete allocation must fit.
+    if (Need.Size <= C.Load(Heap.Size)) and ((C.Load(Heap.Flags) and $8) = 0) then
+      Allowed := Allowed or cast (1 shl I) as uint32;
+    end if;
+
+    Flags := Flags + [C.Load(Item.Flags)];
+  end for;
+  const Found: option of int64 := Select(Flags, Need.Mask and Allowed, Staging);
+  if Found is None then
+    return Error(Model.VulkanError.Unsupported('memory type for ' + Kind));
+  end if;
+  const Index: int64 := Found.Unwrap();
+  var Info: AllocateInfo := AllocateInfo(
+    Tag := 5,
+    Size := Need.Size,
+    Index := cast Index as uint32
+  );
+  var Handle: uint64 := 0;
+  discard try Driver.Checked(Data, 'vkAllocateMemory', Make(Device, var Info, 0, var Handle));
+  if Handle = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkAllocateMemory'));
+  end if;
+
+  C.Store(Target.Memory, Handle);
+  C.Store(Target.Coherent, (Flags[Index] and 4) <> 0);
+  return Driver.Checked(Data, Name, BindObject(Device, C.Load(Target.Object), Handle, 0));
+end function;
+
+// Create a host-visible buffer of Bytes for Session. Readback selects a transfer destination.
+// The caller owns Target even on partial failure.
+public function Buffer(
+  Session: Driver.Context;
+  Target: Slot;
+  Bytes: int64;
+  Readback: boolean
+): result of (boolean, Model.VulkanError);
+requires Bytes > 0;
+begin
+  const Info: BufferInfo := BufferInfo(
+    Tag := 12, Size := cast Bytes as uint64,
+    Usage := if Readback then
+      2
+    else
+      1
+    end if
+  );
+  discard try Resources.Create(Session.Data, 'Buffer', Info, Target.Object);
+  return Bind(Session, Target, true);
+end function;
+
+// Destroy the object of Kind in Target before releasing its allocation on Data.
+public procedure Drop(Data: Driver.View; Kind: string; Target: Slot);
+requires (Kind = 'Buffer') or (Kind = 'Image');
+begin
+  Resources.Drop(Data, Kind, Target.Object);
+  if C.Load(Target.Memory) <> 0 then
+    const Release: Free := C.Assume(Driver.Device(Data, 'vkFreeMemory').Unwrap());
+    Release(C.Load(Data.Device), C.Load(Target.Memory), 0);
+    C.Store(Target.Memory, cast 0 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

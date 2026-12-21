@@ -1,0 +1,188 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program TextureResources;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Graphics.Model as Model;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Quads as Quads;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+type ReleaseObject = cpointer of procedure(Device: uint64; Handle: uint64; Allocator: uint64);
+
+var Released: array of uint64 := [];
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+procedure Drop(Device: uint64; Handle: uint64; Allocator: uint64);
+begin
+  Released := Released + [Handle];
+end procedure;
+
+function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+begin
+  if Name in ['vkDestroyImageView', 'vkDestroyImage', 'vkFreeMemory'] then
+    const Target: ReleaseObject := C.Callback(Drop);
+    return Some(C.Erase(Target));
+  end if;
+
+  return None;
+end function;
+
+procedure MemoryTypes();
+begin
+  const Flags: array of uint32 := [cast 2 as uint32, 1, 6, 0];
+  Require(Memory.Select(Flags, 15, true) = Some(2), 'Prefer host-coherent memory');
+  Require(Memory.Select(Flags, 3, true) = Some(0), 'Allow noncoherent host memory');
+  Require(Memory.Select(Flags, 10, true) is None, 'Require host-visible memory');
+  Require(Memory.Select(Flags, 15, false) = Some(1), 'Prefer device-local memory');
+  Require(Memory.Select(Flags, 8, false) = Some(3), 'Fallback image memory');
+  Require(Memory.Select(Flags, 0, false) is None, 'Empty memory type mask');
+  const Special: array of uint32 := [cast $11 as uint32, $21, $41, $46, 0];
+  Require(Memory.Select(Special, 31, false) = Some(4), 'Special device memory was selected');
+  Require(Memory.Select(Special, 31, true) is None, 'Unsupported device-coherent staging');
+  const All: array of uint32 := array.CreateFilled(32, cast 6 as uint32);
+  Require(Memory.Select(All, $80000000, true) = Some(31), 'Highest memory type bit');
+end procedure;
+
+procedure Commands(Context: Canvas.Context; Item: G.Quad);
+begin
+  const Good: G.Frame := G.Frame(Revision := 1, Quads := [Item]);
+  Require(Quads.Validate(Context, Good).IsOk(), 'Valid quad rejected');
+  var Broken: G.Frame := Good;
+  Broken.Clear.Alpha := 1.01;
+  Require(
+    Quads.Validate(Context, Broken) is Error(G.GraphicsError.InvalidFrame),
+    'Bad clear color accepted'
+  );
+  Broken := Good;
+  Broken.Camera.Zoom := 0;
+  Require(
+    Quads.Validate(Context, Broken) is Error(G.GraphicsError.InvalidFrame),
+    'Invalid zoom accepted'
+  );
+  Broken := Good;
+  Broken.Quads := [Item, Item];
+  Require(
+    Quads.Validate(Context, Broken) is Error(G.GraphicsError.BudgetExceeded('frame commands')),
+    'Ignored command limit'
+  );
+
+  var Bad: G.Quad := Item;
+  Bad.Source.Y := -1;
+  Require(not Model.Valid(Bad, 4, 4), 'Negative source origin');
+  Bad.Source := G.Rect(X := 2147483647, Width := 4, Height := 4);
+  Require(not Model.Valid(Bad, 4, 4), 'Source origin overflow');
+  Bad := Item;
+  Bad.Destination.Width := 16385;
+  Require(not Model.Valid(Bad, 4, 4), 'Oversized destination');
+  Bad := Item;
+  Bad.Clip := Some(G.Rect(Width := -1, Height := 1));
+  Require(not Model.Valid(Bad, 4, 4), 'Negative clip extent');
+  Require(
+    Textures.Lookup(Context, Model.Identify(1, 3, 0, 5)) is Error(G.GraphicsError.ForeignTexture),
+    'Foreign window'
+  );
+  Require(
+    Textures.Lookup(Context, Model.Identify(2, 4, 0, 5)) is Error(G.GraphicsError.ForeignTexture),
+    'Foreign session'
+  );
+  Require(
+    Textures.Lookup(Context, Model.Identify(2, 3, 1, 5)) is Error(G.GraphicsError.StaleTexture),
+    'Out-of-range slot'
+  );
+  Require(
+    Textures.Lookup(Context, Model.Identify(2, 3, 0, 4)) is Error(G.GraphicsError.StaleTexture),
+    'Previous generation'
+  );
+end procedure;
+
+procedure Lifetime(Context: Canvas.Context);
+begin
+  const Slot: Canvas.Slot := C.Element(Context.Data.Textures, 0);
+  C.Store(Slot.Version, cast 5 as uint64);
+  C.Store(Slot.Width, cast 4 as int32);
+  C.Store(Slot.Height, cast 4 as int32);
+  C.Store(Slot.View, cast 11 as uint64);
+  C.Store(Slot.Allocation.Object, cast 12 as uint64);
+  C.Store(Slot.Allocation.Memory, cast 13 as uint64);
+  C.Store(Slot.Descriptor, cast 14 as uint64);
+  C.Store(Slot.Bytes, cast 64 as int64);
+  C.Store(Context.Data.Bytes, cast 64 as int64);
+  const Key: G.Texture := Model.Identify(2, 3, 0, 5);
+  const Item: G.Quad := G.Quad(
+    Texture := Key, Source := G.Rect(Width := 4, Height := 4),
+    Destination := G.Rect(X := -2147483648, Width := 4, Height := 4)
+  );
+  Commands(Context, Item);
+
+  C.Store(Context.Session.Data.InFlight, true);
+  Require(Textures.Release(Context, Key).IsOk(), 'Release failed');
+  Require(
+    Textures.Release(Context, Key) is Error(G.GraphicsError.StaleTexture),
+    'Duplicate release'
+  );
+  Require(
+    Quads.Validate(
+      Context,
+      G.Frame(Revision := 0, Quads := [Item])
+    ) is Error(G.GraphicsError.StaleTexture),
+    'Offscreen stale draw'
+  );
+  Textures.Collect(Context, false);
+  Require(
+    (Released.Length() = 0) and (C.Load(Context.Data.Bytes) = 64),
+    'Released a pending allocation'
+  );
+  C.Store(Context.Session.Data.InFlight, false);
+  Textures.Collect(Context, false);
+  Textures.Collect(Context, true);
+  Require(Released = [cast 11 as uint64, 12, 13], 'Wrong order or duplicate destruction');
+  Require(
+    (C.Load(Slot.Descriptor) = 14) and (C.Load(Context.Data.Bytes) = 0),
+    'Slot reuse lost a descriptor or budget'
+  );
+end procedure;
+
+begin
+  MemoryTypes();
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  using const Renderer: C.Block of Canvas.State := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Session: Driver.Context := Driver.Context(
+    Root := Lookup,
+    Data := Block.Address(),
+    Window := Owner.Address()
+  );
+  C.Store(Session.Data.Resolve, Some(Lookup));
+  const Settings: G.Options := G.Options(MaxTextures := 1, MaxBytes := 64, MaxCommands := 1);
+  Lifetime(
+    Canvas.Context(
+      Session := Session,
+      Data := Renderer.Address(),
+      Settings := Settings,
+      WindowId := 2,
+      Id := 3
+    )
+  );
+  Console.WriteLn('texture resource checks passed');
+end;
+
+end program;
+

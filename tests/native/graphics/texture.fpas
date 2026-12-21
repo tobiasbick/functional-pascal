@@ -1,0 +1,259 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program TextureLifetime;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+
+type Outcome = result of (boolean, G.GraphicsError);
+
+var Saved: option of G.Texture := None;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+function Tile(Key: G.Texture): G.Quad;
+begin
+  return G.Quad(
+    Texture := Key, Source := G.Rect(Width := 1, Height := 2),
+    Destination := G.Rect(X := -32, Width := 96, Height := 64)
+  );
+end function;
+
+procedure Present(
+  Owner: Window.Handle;
+  View: G.Renderer;
+  Items: array of G.Quad;
+  Draws: int64;
+  Bytes: int64
+);
+begin
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  var Uploaded: int64 := 0;
+  while Time.MonotonicMilliseconds().Unwrap() < Until do
+    for I: int64 := 1 to 64 do
+      if Window.Poll(Owner).Unwrap() is None then
+        break;
+      end if;
+    end for;
+    const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+    const Frame: G.Frame := G.Frame(Revision := State.Revision, Quads := Items);
+    const Report: G.Report := G.Draw(View, Frame).Unwrap();
+    Uploaded := Uploaded + Report.UploadedBytes;
+    if Report.Status = G.Status.Presented then
+      const Expected: option of G.Viewport := G.Fit(
+        G.Grid(),
+        State.Width,
+        State.Height,
+        Frame.Camera
+      );
+      Require(Report.View = Expected, 'Displayed transform mismatch');
+      Require(Report.DrawCalls = Draws, 'Wrong visible command count');
+      Require(Uploaded = Bytes, 'Wrong uploaded payload');
+      Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
+      return;
+    end if;
+
+    Require(Report.View is None, 'Unpresented transform');
+    discard Window.Wait(Owner, Some(Time.MonotonicMilliseconds().Unwrap() + 8)).Unwrap();
+  end while;
+
+  panic('Presentation timed out');
+end procedure;
+
+procedure Change(Owner: Window.Handle; Request: Window.ModeRequest);
+begin
+  const Id: uint64 := Window.RequestMode(Owner, Request).Unwrap();
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  while Time.MonotonicMilliseconds().Unwrap() < Until do
+    if not Window.Wait(Owner, Some(Until)).Unwrap() then
+      break;
+    end if;
+    const Item: Window.Event := Window.Poll(Owner).Unwrap().Unwrap();
+    if Item.Kind = Window.Kind.Mode then
+      Require(
+        (Item.RequestId = Id) and (Item.Completion = Window.Completion.Confirmed),
+        'Mode change rejected'
+      );
+      return;
+    end if;
+  end while;
+
+  panic('Mode change timed out');
+end procedure;
+
+// A Wayland surface can first enter its output after the initial buffer becomes visible.
+function CurrentOutput(Owner: Window.Handle): Window.DisplayId;
+begin
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  while Time.MonotonicMilliseconds().Unwrap() < Until do
+    for Out: Window.Output in Window.Displays(Owner).Unwrap() do
+      if Out.Current and Out.CanFullscreen then
+        return Out.Id;
+      end if;
+    end for;
+
+    if not Window.Wait(Owner, Some(Until)).Unwrap() then
+      break;
+    end if;
+
+    discard Window.Poll(Owner).Unwrap();
+  end while;
+
+  panic('No current output supports borderless mode');
+end function;
+
+procedure Resize(Owner: Window.Handle; View: G.Renderer; Key: G.Texture);
+begin
+  const Id: Window.DisplayId := CurrentOutput(Owner);
+  const Start: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  Change(Owner, Window.ModeRequest.Borderless(Id));
+  Present(Owner, View, [Tile(Key)], 1, 0);
+  Change(Owner, Window.ModeRequest.Windowed);
+  Present(Owner, View, [Tile(Key)], 1, 0);
+  const Restored: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  Require(
+    (Start.Width = Restored.Width) and (Start.Height = Restored.Height),
+    'Client size changed'
+  );
+end procedure;
+
+function Upload(): G.Image;
+begin
+  const Rows: array of uint8 := [cast 255 as uint8, 24, 0, 255, 7, 8, 0, 128, 255, 128];
+  return G.Image(Width := 1, Height := 2, Stride := 6, Pixels := Rows);
+end function;
+
+function Reopen(Owner: Window.Handle; View: G.Renderer): Outcome;
+begin
+  const Key: G.Texture := try G.Upload(View, Upload());
+  Require(
+    G.ReleaseTexture(View, Saved.Unwrap()) is Error(G.GraphicsError.ForeignTexture),
+    'Foreign release succeeded'
+  );
+  Require(
+    G.Draw(
+      View,
+      G.Frame(Revision := 0, Quads := [Tile(Saved.Unwrap())])
+    ) is Error(G.GraphicsError.ForeignTexture),
+    'Foreign draw succeeded'
+  );
+  Present(Owner, View, [Tile(Key)], 1, 8);
+  return Ok(true);
+end function;
+
+function Exercise(Owner: Window.Handle; View: G.Renderer): Outcome;
+begin
+  var Bad: G.Image := Upload();
+  Bad.Stride := 3;
+  Require(G.Upload(View, Bad) is Error(G.GraphicsError.InvalidImage), 'Bad row stride');
+  const Key: G.Texture := try G.Upload(View, Upload());
+  Require(
+    G.Upload(View, Upload()) is Error(G.GraphicsError.BudgetExceeded('texture bytes')),
+    'Missing byte limit'
+  );
+  const Pixel: G.Image := G.Image(Width := 1, Height := 1, Pixels := [cast 1 as uint8, 2, 3, 4]);
+  Require(
+    G.Upload(View, Pixel) is Error(G.GraphicsError.BudgetExceeded('texture slots')),
+    'Missing slot limit'
+  );
+  const Item: G.Quad := Tile(Key);
+  const Revision: uint64 := Window.Inspect(Owner).Unwrap().Revision;
+  Require(
+    G.Draw(
+      View,
+      G.Frame(Revision := Revision, Quads := [Item, Item, Item])
+    ) is Error(G.GraphicsError.BudgetExceeded('frame commands')),
+    'Missing command limit'
+  );
+  var Outside: G.Quad := Item;
+  Outside.Source.X := 2147483647;
+  Require(
+    G.Draw(
+      View,
+      G.Frame(Revision := Revision, Quads := [Item, Outside])
+    ) is Error(G.GraphicsError.InvalidFrame),
+    'Out-of-range atlas access'
+  );
+  const Old: G.Report := try G.Draw(View, G.Frame(Revision := Revision + 1, Quads := [Item]));
+  Require(
+    (Old.Status <> G.Status.Presented) and (Old.View is None) and (Old.UploadedBytes = 0)
+    and (Old.DrawCalls = 0), 'Stale geometry consumed an upload'
+  );
+  var Hidden: G.Quad := Item;
+  Hidden.Clip := Some(G.Rect(Width := 0, Height := 1));
+  Present(Owner, View, [Item, Hidden], 1, 8);
+
+  if '--fullscreen' in Process.Arguments() then
+    Resize(Owner, View, Key);
+  end if;
+
+  discard try G.ReleaseTexture(View, Key);
+  Require(
+    G.ReleaseTexture(View, Key) is Error(G.GraphicsError.StaleTexture),
+    'Repeated release succeeded'
+  );
+  Require(
+    G.Draw(
+      View,
+      G.Frame(Revision := Revision, Quads := [Hidden])
+    ) is Error(G.GraphicsError.StaleTexture),
+    'Clipping hid a stale texture'
+  );
+  for Cycle: int64 := 1 to 3 do
+    const Next: G.Texture := try G.Upload(View, Upload());
+    Require(
+      G.Draw(
+        View,
+        G.Frame(Revision := Revision, Quads := [Item])
+      ) is Error(G.GraphicsError.StaleTexture),
+      'Reused slot accepted a stale ID'
+    );
+    Hidden.Texture := Next;
+    Present(Owner, View, [Hidden], 0, 8);
+    Present(Owner, View, [Tile(Next), Tile(Next)], 2, 0);
+    discard try G.ReleaseTexture(View, Next);
+  end for;
+
+  Saved := Some(try G.Upload(View, Upload()));
+  return Ok(true);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Desktop: Window.Backend := if '--x11' in Args then
+    Window.Backend.X11
+  elsif '--wayland' in Args then
+    Window.Backend.Wayland
+  else
+    Window.Backend.Automatic
+  end if;
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(
+      Title := 'FPAS texture lifecycle', Desktop := Desktop,
+      Width := 800, Height := 450
+    )
+  ).Unwrap();
+  Require(
+    G.WithRenderer(
+      Owner,
+      G.Options(MaxTextures := 0),
+      Exercise
+    ) is Error(G.GraphicsError.InvalidOptions),
+    'Invalid renderer options'
+  );
+  const Settings: G.Options := G.Options(MaxTextures := 1, MaxBytes := 12, MaxCommands := 2);
+  discard G.WithRenderer(Owner, Settings, Exercise).Unwrap();
+  discard G.WithRenderer(Owner, Settings, Reopen).Unwrap();
+  Console.WriteLn('texture lifecycle passed');
+end;
+
+end program;
+

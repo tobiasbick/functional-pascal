@@ -1,0 +1,132 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Images;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type ViewInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Image: uint64;
+  Kind: uint32;
+  Format: uint32;
+  Components: array of uint32 length 4;
+  Aspect: uint32;
+  BaseMip: uint32;
+  Levels: uint32;
+  BaseLayer: uint32;
+  Layers: uint32;
+end record;
+
+@C.Layout
+type ImageInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Format: uint32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+  Levels: uint32;
+  Layers: uint32;
+  Samples: uint32;
+  Tiling: uint32;
+  Usage: uint32;
+  Sharing: uint32;
+  Count: uint32;
+  Families: uint64;
+  Initial: uint32;
+end record;
+
+@C.Layout
+type Properties = record
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+  Levels: uint32;
+  Layers: uint32;
+  Samples: uint32;
+  MaxBytes: uint64;
+end record;
+
+type Query = cpointer of function(
+  Physical: uint64;
+  Format: uint32;
+  Kind: uint32;
+  Tiling: uint32;
+  Usage: uint32;
+  Flags: uint32;
+  var Output: Properties
+): int32;
+
+// Create a single-layer 2D image for Session with Format and Usage at Width by Height.
+// Bind device memory to Target. The caller drops Target on all exits.
+public function Open(
+  Session: Driver.Context;
+  Target: Memory.Slot;
+  Format: uint32;
+  Usage: uint32;
+  Width: uint32;
+  Height: uint32
+): result of (boolean, Model.VulkanError);
+requires (Width > 0) and (Height > 0) and (Usage <> 0);
+begin
+  const Data: Driver.View := Session.Data;
+  const Name: string := 'vkGetPhysicalDeviceImageFormatProperties';
+  const Limits: Query := C.Assume(try Driver.Instance(Session, Name));
+  var Bound: Properties := Properties();
+  const Status: int32 := Limits(C.Load(Data.Physical), Format, 1, 0, Usage, 0, var Bound);
+  if Status = -11 then
+    return Error(Model.VulkanError.Unsupported('2D image format'));
+  end if;
+
+  discard try Driver.Checked(Data, Name, Status);
+  if (Width > Bound.Width) or (Height > Bound.Height) or ((Bound.Samples and 1) = 0) then
+    return Error(Model.VulkanError.Unsupported('2D image extent or sample count'));
+  end if;
+  const Info: ImageInfo := ImageInfo(
+    Tag := 14,
+    Kind := 1,
+    Format := Format,
+    Width := Width,
+    Height := Height,
+    Depth := 1,
+    Levels := 1,
+    Layers := 1,
+    Samples := 1,
+    Usage := Usage
+  );
+  discard try Resources.Create(Data, 'Image', Info, Target.Object);
+  return Memory.Bind(Session, Target, false);
+end function;
+
+// Create an identity-swizzled color view of Image with Format on Data and write it into Target.
+public function View(
+  Data: Driver.View;
+  Image: uint64;
+  Format: uint32;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+begin
+  return Resources.Create(
+    Data, 'ImageView', ViewInfo(
+      Tag := 15, Image := Image, Kind := 1,
+      Format := Format, Aspect := 1, Levels := 1, Layers := 1
+    ), Target
+  );
+end function;
+
+end unit;
+

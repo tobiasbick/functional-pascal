@@ -20,6 +20,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
+| Draw a pixel art scene and select a tile | [Texture example](graphics/texture.md), [pixel coordinates](graphics/coordinates.md) |
 
 ## Find a unit
 
@@ -46,6 +47,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
+| [Std.Graphics](graphics.md) | Upload RGBA textures, draw rectangles and map pointer input to world pixels |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |
 | [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |

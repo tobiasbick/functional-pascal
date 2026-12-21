@@ -1,0 +1,194 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program AllocationChecks;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Requirements = record
+  Size: uint64;
+  Alignment: uint64;
+  Mask: uint32;
+end record;
+
+@C.Layout
+type AllocationInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Size: uint64;
+  Index: uint32;
+end record;
+
+type Inspect = cpointer of procedure(Device: uint64; Object: uint64; var Output: Requirements);
+
+type Read = cpointer of procedure(Physical: uint64; Table: cpointer of uint32);
+
+type Allocate = cpointer of function(
+  Device: uint64;
+  var Info: AllocationInfo;
+  Callbacks: uint64;
+  var Handle: uint64
+): int32;
+
+type Attach = cpointer of function(
+  Device: uint64;
+  Object: uint64;
+  Handle: uint64;
+  Offset: uint64
+): int32;
+
+type Destroy = cpointer of procedure(Device: uint64; Handle: uint64; Callbacks: uint64);
+
+var HeapIndex: uint32 := 2;
+var Mask: uint32 := 7;
+var Created: uint64 := 23;
+var Trace: array of uint64 := [];
+
+procedure Measure(Device: uint64; Object: uint64; var Output: Requirements);
+begin
+  Output := Requirements(Size := 768, Alignment := 256, Mask := Mask);
+end procedure;
+
+// Supply the VkPhysicalDeviceMemoryProperties layout as raw 32-bit words.
+// The first heap is too small. The second requires tile memory. Only the third fits.
+procedure Properties(Physical: uint64; Table: cpointer of uint32);
+begin
+  C.Store(Table, cast 3 as uint32);
+  for I: int64 := 0 to 2 do
+    C.Store(C.Offset(Table, 1 + I * 2), cast 1 as uint32);
+    C.Store(C.Offset(Table, 2 + I * 2), cast I as uint32);
+  end for;
+
+  C.Store(C.Offset(Table, 6), HeapIndex);
+  C.Store(C.Offset(Table, 65), cast 3 as uint32);
+  C.Store(C.Offset(Table, 66), cast 767 as uint32);
+  C.Store(C.Offset(Table, 70), cast 1024 as uint32);
+  C.Store(C.Offset(Table, 72), cast 8 as uint32);
+  C.Store(C.Offset(Table, 74), cast 768 as uint32);
+end procedure;
+
+function Make(
+  Device: uint64;
+  var Info: AllocationInfo;
+  Callbacks: uint64;
+  var Handle: uint64
+): int32;
+begin
+  if (Info.Tag <> 5) or (Info.Size <> 768) or (Info.Index <> 2) then
+    panic('Incompatible allocation');
+  end if;
+
+  Trace := Trace + [cast 1 as uint64];
+  Handle := Created;
+  return 0;
+end function;
+
+function Bind(Device: uint64; Object: uint64; Handle: uint64; Offset: uint64): int32;
+begin
+  if (Object <> 17) or (Handle <> 23) or (Offset <> 0) then
+    panic('Wrong dedicated binding');
+  end if;
+
+  Trace := Trace + [cast 2 as uint64];
+  return -2;
+end function;
+
+procedure Drop(Device: uint64; Handle: uint64; Callbacks: uint64);
+begin
+  Trace := Trace + [Handle];
+end procedure;
+
+function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+begin
+  case Name of
+    when 'vkGetImageMemoryRequirements':
+      const InspectImage: Inspect := C.Callback(Measure);
+      return Some(C.Erase(InspectImage));
+    when 'vkGetPhysicalDeviceMemoryProperties':
+      const Query: Read := C.Callback(Properties);
+      return Some(C.Erase(Query));
+    when 'vkAllocateMemory':
+      const Request: Allocate := C.Callback(Make);
+      return Some(C.Erase(Request));
+    when 'vkBindImageMemory':
+      const Connect: Attach := C.Callback(Bind);
+      return Some(C.Erase(Connect));
+    when 'vkDestroyImage', 'vkFreeMemory':
+      const Release: Destroy := C.Callback(Drop);
+      return Some(C.Erase(Release));
+    else
+      return None;
+  end case;
+end function;
+
+begin
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  using const Target: C.Block of Memory.Allocation := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Session: Driver.Context := Driver.Context(
+    Root := Lookup,
+    Data := Block.Address(),
+    Window := Owner.Address()
+  );
+  C.Store(Session.Data.Resolve, Some(Lookup));
+  const Slot: Memory.Slot := Target.Address();
+  C.Store(Slot.Object, cast 17 as uint64);
+  HeapIndex := 3;
+  if not (Memory.Bind(
+    Session,
+    Slot,
+    false
+  ) is Error(V.VulkanError.InvalidReply('memory heap index')))
+  then
+    panic('Invalid heap accepted');
+  end if;
+
+  HeapIndex := 2;
+  Mask := 3;
+  if not (Memory.Bind(Session, Slot, false) is Error(V.VulkanError.Unsupported(_))) then
+    panic('Tile or undersized heap selected');
+  end if;
+
+  Mask := 7;
+  Created := 0;
+  if not (Memory.Bind(
+    Session,
+    Slot,
+    false
+  ) is Error(V.VulkanError.InvalidReply('vkAllocateMemory')))
+  then
+    panic('Null memory handle accepted');
+  end if;
+
+  Created := 23;
+  if not (Memory.Bind(
+    Session,
+    Slot,
+    false
+  ) is Error(V.VulkanError.Native('vkBindImageMemory', -2)))
+  then
+    panic('Failed binding ignored');
+  end if;
+
+  Memory.Drop(Session.Data, 'Image', Slot);
+  Memory.Drop(Session.Data, 'Image', Slot);
+  if Trace <> [cast 1 as uint64, 1, 2, 17, 23] then
+    panic('Leaked or prematurely freed a partial image');
+  end if;
+
+  Console.WriteLn('texture allocation checks passed');
+end;
+
+end program;
+

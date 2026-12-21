@@ -46,6 +46,8 @@ public type State = record
   public Id: uint64;
   // One live presentation scope can borrow the native surface.
   public Presenting: boolean;
+  // Increasing presentation scope identity within this window.
+  public PresentationId: uint64;
   // Win32 module or Linux connection.
   public Instance: uint64;
   // Native owner thread identity.

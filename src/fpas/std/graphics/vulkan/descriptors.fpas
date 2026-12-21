@@ -1,0 +1,225 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Descriptors;
+
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type SamplerInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Mag: uint32;
+  Min: uint32;
+  Mipmap: uint32;
+  U: uint32;
+  V: uint32;
+  W: uint32;
+  Bias: float32;
+  Anisotropy: uint32;
+  MaxAnisotropy: float32;
+  Compare: uint32;
+  CompareOp: uint32;
+  MinLod: float32;
+  MaxLod: float32;
+  Border: uint32;
+  Unnormalized: uint32;
+end record;
+
+@C.Layout
+type Binding = record
+  Index: uint32;
+  Kind: uint32;
+  Count: uint32;
+  Stages: uint32;
+  Immutable: uint64;
+end record;
+
+@C.Layout
+type SetInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Bindings: option of cpointer of Binding;
+end record;
+
+@C.Layout
+type PushRange = record
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+end record;
+
+@C.Layout
+type LayoutInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Sets: option of cpointer of uint64;
+  RangeCount: uint32;
+  Ranges: option of cpointer of PushRange;
+end record;
+
+@C.Layout
+type PoolSize = record
+  Kind: uint32;
+  Count: uint32;
+end record;
+
+@C.Layout
+type PoolInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  MaxSets: uint32;
+  Count: uint32;
+  Sizes: option of cpointer of PoolSize;
+end record;
+
+@C.Layout
+type AllocateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Pool: uint64;
+  Count: uint32;
+  Layouts: option of cpointer of uint64;
+end record;
+
+@C.Layout
+type Sample = record
+  Sampler: uint64;
+  View: uint64;
+  Layout: uint32;
+end record;
+
+@C.Layout
+type Write = record
+  Tag: uint32;
+  Next: uint64;
+  Target: uint64;
+  Binding: uint32;
+  First: uint32;
+  Count: uint32;
+  Kind: uint32;
+  Images: option of cpointer of Sample;
+  Buffers: uint64;
+  Texels: uint64;
+end record;
+
+type Allocate = cpointer of function(
+  Device: uint64;
+  var Info: AllocateInfo;
+  Sets: cpointer of uint64
+): int32;
+
+type Update = cpointer of procedure(
+  Device: uint64;
+  WriteCount: uint32;
+  var Info: Write;
+  CopyCount: uint32;
+  Copies: uint64
+);
+
+// Allocate a sampler, one descriptor per allowed texture and the pipeline layout for Context.
+// The sampler uses normalized coordinates, nearest sampling and mip level zero.
+public function Open(Context: Canvas.Context): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const State: Canvas.View := Context.Data;
+  const Limit: int64 := Context.Settings.MaxTextures;
+  const Count: uint32 := cast Limit as uint32;
+  const Make: Allocate := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
+  discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
+  discard try Resources.Create(
+    Data,
+    'Sampler',
+    SamplerInfo(Tag := 31, U := 2, V := 2, W := 2),
+    State.Sampler
+  );
+  using const Bindings: C.Block of Binding := C.Allocate(1);
+  Bindings.Store(0, Binding(Kind := 1, Count := 1, Stages := $10));
+  discard try Resources.Create(
+    Data, 'DescriptorSetLayout',
+    SetInfo(Tag := 32, Count := 1, Bindings := Some(Bindings.Address())), State.SetLayout
+  );
+  using const Ranges: C.Block of PushRange := C.Allocate(1);
+  Ranges.Store(0, PushRange(Stages := $10, Size := 56));
+  discard try Resources.Create(
+    Data, 'PipelineLayout', LayoutInfo(
+      Tag := 30,
+      Count := 1, Sets := Some(State.SetLayout), RangeCount := 1, Ranges := Some(Ranges.Address())
+    ), State.Layout
+  );
+
+  using const Sizes: C.Block of PoolSize := C.Allocate(1);
+  Sizes.Store(0, PoolSize(Kind := 1, Count := Count));
+  discard try Resources.Create(
+    Data, 'DescriptorPool',
+    PoolInfo(Tag := 33, MaxSets := Count, Count := 1, Sizes := Some(Sizes.Address())), State.Pool
+  );
+  using const Layouts: C.Block of uint64 := C.Allocate(Limit);
+  using const Sets: C.Block of uint64 := C.Allocate(Limit);
+  for I: int64 := 0 to Limit - 1 do
+    Layouts.Store(I, C.Load(State.SetLayout));
+  end for;
+  var Info: AllocateInfo := AllocateInfo(
+    Tag := 34,
+    Pool := C.Load(State.Pool),
+    Count := Count,
+    Layouts := Some(Layouts.Address())
+  );
+  discard try Driver.Checked(
+    Data,
+    'vkAllocateDescriptorSets',
+    Make(C.Load(Data.Device), var Info, Sets.Address())
+  );
+  for I: int64 := 0 to Limit - 1 do
+    const Slot: Canvas.Slot := C.Element(State.Textures, I);
+    C.Store(Slot.Descriptor, Sets.Load(I));
+  end for;
+
+  return Ok(true);
+end function;
+
+// Bind the uploaded image in Slot to the sampler of Context after its final transition.
+public procedure Bind(Context: Canvas.Context; Slot: Canvas.Slot);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Set: Update := C.Assume(Driver.Device(Data, 'vkUpdateDescriptorSets').Unwrap());
+  using const Image: C.Block of Sample := C.Allocate(1);
+  Image.Store(
+    0,
+    Sample(Sampler := C.Load(Context.Data.Sampler), View := C.Load(Slot.View), Layout := 5)
+  );
+  var Info: Write := Write(
+    Tag := 35, Target := C.Load(Slot.Descriptor),
+    Count := 1, Kind := 1, Images := Some(Image.Address())
+  );
+  Set(C.Load(Data.Device), 1, var Info, 0, 0);
+end procedure;
+
+// Release the pipeline, descriptor sets and layouts of Context after the final submission.
+public procedure Close(Context: Canvas.Context);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const State: Canvas.View := Context.Data;
+  Resources.Drop(Data, 'Pipeline', State.Pipeline);
+  Resources.Drop(Data, 'DescriptorPool', State.Pool);
+  Resources.Drop(Data, 'PipelineLayout', State.Layout);
+  Resources.Drop(Data, 'DescriptorSetLayout', State.SetLayout);
+  Resources.Drop(Data, 'Sampler', State.Sampler);
+end procedure;
+
+end unit;
+

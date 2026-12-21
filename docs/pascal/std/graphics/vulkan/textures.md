@@ -1,0 +1,54 @@
+# Vulkan texture storage
+
+The [2D renderer](../../graphics.md) owns textures for the lifetime of one [presentation scope](setup.md).
+A texture ID contains the window ID, presentation number, slot and upload generation.
+Check the first two values before indexing the slot table. A live slot must have a matching nonzero generation.
+
+## Create an upload
+
+Validate the image and the renderer limits before device allocation.
+Wait for the previous graphics submission before reusing the command pool.
+Collect retired textures and check the remaining byte and slot budgets.
+The byte budget counts the unpadded RGBA rows.
+
+1. Query format and usage support for an optimal 2D image with one mip level, one layer and one sample.
+   Use `R8G8B8A8_SRGB` for sRGB input and `R8G8B8A8_UNORM` for linear input.
+2. Allocate the size from the device memory requirements. Bind the image at offset zero in its own allocation.
+   Check the heap index and size against the [allocation requirements](https://docs.vulkan.org/refpages/latest/refpages/source/vkAllocateMemory.html).
+   Exclude tile heaps and memory types that require lazy allocation, [protected images](https://docs.vulkan.org/refpages/latest/refpages/source/vkBindImageMemory.html)
+   or the AMD device-coherent feature. Prefer device-local memory. Create a color image view.
+3. Create a transfer source buffer in host-visible memory. Prefer coherent memory.
+   Map the full allocation and copy each RGBA row without padding.
+4. For noncoherent memory, flush the [mapped range](https://docs.vulkan.org/refpages/latest/refpages/source/VkMappedMemoryRange.html)
+   before unmapping. Use offset zero and `VK_WHOLE_SIZE` to include the final partial atom.
+   For a readback buffer, invalidate the same range before reading.
+5. On the graphics queue, change the layout from undefined to transfer destination.
+   Copy the buffer into the image. Change the layout to shader read-only.
+   The second barrier makes the transfer writes visible to fragment shader reads.
+6. Submit with a fence. Wait for completion before releasing the staging buffer and its memory.
+   Write the combined image and sampler descriptor. Publish the ID after success.
+
+Each upload completes synchronously. Load reusable textures before the frame loop.
+A failed upload releases the partial allocation. A lost device ends the renderer session.
+
+## Retire a texture
+
+`ReleaseTexture` sets the slot generation to zero. A second release and any subsequent draw with that ID fail.
+If the last submission is pending, retain the allocation and charge its bytes until the fence signals.
+A draw can collect retired slots after acquisition. A new upload can also wait and collect them.
+Destroy the view and image before freeing the memory. Reuse the slot's descriptor only after retirement.
+
+The descriptor pool, sampler and [pipeline layout](shaders.md) belong to the renderer.
+They survive a change of window size. A [swapchain replacement](swapchain.md) has its own image views and framebuffers.
+At scope exit, wait for the device unless it is lost. Release the pipeline, descriptor pool, layouts, sampler and texture table
+before closing the presentation scope.
+
+## Source
+
+- [Renderer storage and texture slots](../../../../../src/fpas/std/graphics/vulkan/canvas.fpas)
+- [Memory type selection and dedicated allocation](../../../../../src/fpas/std/graphics/vulkan/memory.fpas)
+- [Map, flush and invalidate](../../../../../src/fpas/std/graphics/vulkan/mapping.fpas)
+- [Image properties and views](../../../../../src/fpas/std/graphics/vulkan/images.fpas)
+- [Staging and layout transitions](../../../../../src/fpas/std/graphics/vulkan/transfers.fpas)
+- [Sampler, descriptors and pipeline layout](../../../../../src/fpas/std/graphics/vulkan/descriptors.fpas)
+- [Upload, validation and retirement](../../../../../src/fpas/std/graphics/vulkan/textures.fpas)

@@ -1,0 +1,64 @@
+// [Documentation](../../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Fpas.Std.Graphics.Images;
+
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure StrideAndLastRow();
+begin
+  const Pixels: array of uint8 := [cast 17 as uint8, 2, 3, 255, 99, 98, 1, 0, 3, 128];
+  var Source: G.Image := G.Image(Width := 1, Height := 2, Pixels := Pixels);
+  Assert.IsTrue(Source.IsValid());
+  Assert.IsTrue(Source.RowBytes() = 4);
+  Assert.IsTrue(Source.Space = G.Encoding.Srgb);
+  Source.Space := G.Encoding.Linear;
+  Source.Stride := 6;
+  Assert.IsTrue(Source.RowBytes() = 6);
+  Assert.IsTrue(Source.IsValid());
+  Source.Stride := 7;
+  Assert.IsFalse(Source.IsValid());
+  Source.Stride := 3;
+  Assert.IsFalse(Source.IsValid());
+  Source.Stride := -1;
+  Assert.IsFalse(Source.IsValid());
+end procedure;
+
+@Test.Fact
+procedure InvalidImageExtents();
+begin
+  const Pixel: array of uint8 := [cast 0 as uint8, 1, 2, 3];
+  Assert.IsFalse(G.Image(Width := 0, Height := 2, Pixels := Pixel).IsValid());
+  Assert.IsFalse(G.Image(Width := 1, Height := -1, Pixels := Pixel).IsValid());
+  Assert.IsFalse(G.Image(Width := 1, Height := 1, Pixels := []).IsValid());
+  Assert.IsFalse(
+    G.Image(Width := 1, Height := 16384, Stride := 2147483647, Pixels := Pixel).IsValid()
+  );
+  Assert.IsFalse(G.Image(Width := 2147483647, Height := 2147483647, Pixels := Pixel).IsValid());
+  const Row: array of uint8 := array.CreateFilled(16385 * 4, cast 255 as uint8);
+  Assert.IsTrue(G.Image(Width := 16384, Height := 1, Pixels := Row).IsValid());
+  Assert.IsFalse(G.Image(Width := 16385, Height := 1, Pixels := Row).IsValid());
+  Assert.IsFalse(G.Image(Width := 1, Height := 16385, Pixels := Row).IsValid());
+end procedure;
+
+@Test.Fact
+procedure RendererLimits();
+begin
+  Assert.IsTrue(G.Options().IsValid());
+  Assert.IsTrue(G.Options(MaxTextures := 1, MaxBytes := 4, MaxCommands := 1).IsValid());
+  Assert.IsTrue(
+    G.Options(MaxTextures := 128, MaxBytes := 268435456, MaxCommands := 16384).IsValid()
+  );
+  Assert.IsFalse(G.Options(MaxTextures := 0).IsValid());
+  Assert.IsFalse(G.Options(MaxTextures := 129).IsValid());
+  Assert.IsFalse(G.Options(MaxBytes := 3).IsValid());
+  Assert.IsFalse(G.Options(MaxBytes := 268435457).IsValid());
+  Assert.IsFalse(G.Options(MaxCommands := -1).IsValid());
+  Assert.IsFalse(G.Options(MaxCommands := 16385).IsValid());
+  Assert.IsFalse(G.Options(Size := G.Grid(Width := 16385)).IsValid());
+end procedure;
+
+end unit;
+

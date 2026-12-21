@@ -1,0 +1,97 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Mapping;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Range = record
+  Tag: uint32;
+  Next: uint64;
+  Memory: uint64;
+  Offset: uint64;
+  Size: uint64;
+end record;
+
+type Map = cpointer of function(
+  Device: uint64;
+  Handle: uint64;
+  Offset: uint64;
+  Size: uint64;
+  Flags: uint32;
+  var Address: option of cpointer of uint8
+): int32;
+
+type Unmap = cpointer of procedure(Device: uint64; Handle: uint64);
+
+type Cache = cpointer of function(Device: uint64; Count: uint32; var Area: Range): int32;
+
+function Synchronize(
+  Data: Driver.View;
+  Target: Memory.Slot;
+  Readback: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  if C.Load(Target.Coherent) then
+    return Ok(true);
+  end if;
+  const Name: string := if Readback then
+    'vkInvalidateMappedMemoryRanges'
+  else
+    'vkFlushMappedMemoryRanges'
+  end if;
+  const Sync: Cache := C.Assume(try Driver.Device(Data, Name));
+  // Offset zero and the full mapped allocation include even the last partial cache atom.
+  var Area: Range := Range(Tag := 6, Memory := C.Load(Target.Memory), Size := $ffffffffffffffff);
+  return Driver.Checked(Data, Name, Sync(C.Load(Data.Device), 1, var Area));
+end function;
+
+// Lend the complete mapping of Target on Data to Body. For Readback, invalidate
+// before access. Otherwise flush after writing. Unmap before returning any result.
+public function Access(
+  Data: Driver.View;
+  Target: Memory.Slot;
+  Readback: boolean;
+  Body: procedure(Address: cpointer of uint8)
+): result of (boolean, Model.VulkanError);
+begin
+  const Open: Map := C.Assume(try Driver.Device(Data, 'vkMapMemory'));
+  const Close: Unmap := C.Assume(try Driver.Device(Data, 'vkUnmapMemory'));
+  const Device: uint64 := C.Load(Data.Device);
+  const Handle: uint64 := C.Load(Target.Memory);
+  var Address: option of cpointer of uint8 := None;
+  discard try Driver.Checked(
+    Data,
+    'vkMapMemory',
+    Open(Device, Handle, 0, $ffffffffffffffff, 0, var Address)
+  );
+  var Answer: result of (boolean, Model.VulkanError) := Ok(true);
+  if Address is None then
+    Answer := Error(Model.VulkanError.InvalidReply('vkMapMemory'));
+  else
+    if Readback then
+      Answer := Synchronize(Data, Target, true);
+    end if;
+
+    if Answer.IsOk() then
+      Body(Address.Unwrap());
+      if not Readback then
+        Answer := Synchronize(Data, Target, false);
+      end if;
+    end if;
+  end if;
+
+  Close(Device, Handle);
+  return Answer;
+end function;
+
+end unit;
+

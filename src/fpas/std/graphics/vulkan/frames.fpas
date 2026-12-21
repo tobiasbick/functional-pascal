@@ -126,12 +126,15 @@ begin
   return Ok(Model.Frame.Presented);
 end function;
 
-// Present Color for the window Revision in Session. Keep an acquired image across a
+// Present the commands from RecordFrame for the window Revision in Session. Keep an acquired image across a
 // bounded fence timeout. Finish that image before applying a newer window revision.
-public function Clear(
+public function Render(
   Session: Driver.Context;
   Revision: uint64;
-  Color: Model.Color
+  RecordFrame: function(
+    Target: Driver.View;
+    Image: cpointer of Driver.Image
+  ): result of (boolean, Model.VulkanError)
 ): result of (Model.Frame, Model.VulkanError);
 begin
   const Data: Driver.View := Session.Data;
@@ -180,7 +183,7 @@ begin
     discard try Resources.Reset(Data, Slot.Retired);
   end if;
 
-  discard try Commands.RecordClear(Data, Slot, Color);
+  discard try RecordFrame(Data, Slot);
   discard try Commands.Submit(Data, Slot);
   const Result: Model.Frame := try Show(Data, Slot);
   if C.Load(Data.Revision) <> C.Load(Session.Window.Revision) then
@@ -188,6 +191,29 @@ begin
   end if;
 
   return Ok(Result);
+end function;
+
+// Present a clear to Color at the confirmed Revision of Session.
+public function Clear(
+  Session: Driver.Context;
+  Revision: uint64;
+  Color: Model.Color
+): result of (Model.Frame, Model.VulkanError);
+begin
+  return Render(
+    Session, Revision,
+    function(
+      Target: Driver.View;
+      Image: cpointer of Driver.Image
+    ): result of (boolean, Model.VulkanError) begin
+      return Commands.RecordPass(
+        Target, Image, Color,
+        function(Unused: Driver.View): result of (boolean, Model.VulkanError) begin
+          return Ok(true);
+        end function
+      );
+    end function
+  );
 end function;
 
 end unit;

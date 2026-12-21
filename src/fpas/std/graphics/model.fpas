@@ -1,0 +1,204 @@
+// [Documentation](../../../../docs/pascal/std/graphics.md)
+
+unit Std.Graphics.Model;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Vulkan.Model as Vulkan;
+uses Std.Ui.Window as Window;
+
+// Resource limits and initial presentation settings of one renderer.
+public type Options = record
+  // Logical drawing grid.
+  public Size: Geometry.Grid := Geometry.Grid();
+  // Select FIFO presentation. False requires immediate presentation.
+  public VSync: boolean := true;
+  // Maximum number of live texture IDs.
+  public MaxTextures: int64 := 64;
+  // Maximum total unpadded RGBA payload in bytes.
+  public MaxBytes: int64 := 67108864;
+  // Maximum number of submitted rectangles per frame, including clipped ones.
+  public MaxCommands: int64 := 4096;
+
+  // Return whether the grid and all resource limits in Self are supported.
+  public function IsValid(Self: Options): boolean;
+  begin
+    return Self.Size.IsValid() and (Self.MaxTextures >= 1) and (Self.MaxTextures <= 128)
+      and (Self.MaxBytes >= 4) and (Self.MaxBytes <= 268435456)
+      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 16384);
+  end function;
+end record;
+
+// Encoding of the red, green and blue bytes. Alpha is always linear.
+public type Encoding = enum
+  // Decode the sRGB transfer function before blending.
+  Srgb;
+  // Interpret each normalized channel as linear.
+  Linear;
+end enum;
+
+// Row-major RGBA8 pixels with straight alpha, starting at the top left.
+public type Image = record
+  // Number of pixels per row.
+  public Width: int32;
+  // Number of rows.
+  public Height: int32;
+  // Byte distance between rows. Zero selects tightly packed rows.
+  public Stride: int32 := 0;
+  // RGB transfer function.
+  public Space: Encoding := Encoding.Srgb;
+  // Source bytes including any row padding.
+  public Pixels: array of uint8;
+
+  // Return the distance between row starts in Self, in bytes.
+  public function RowBytes(Self: Image): int64;
+  begin
+    return if Self.Stride = 0 then
+      (cast Self.Width as int64) * 4
+    else
+      cast Self.Stride as int64
+    end if;
+  end function;
+
+  // Check Self before reading a pixel or computing a native allocation.
+  public function IsValid(Self: Image): boolean;
+  begin
+    if (Self.Width < 1) or (Self.Height < 1) or (Self.Width > 16384) or (Self.Height > 16384) then
+      return false;
+    end if;
+    const Row: int64 := (cast Self.Width as int64) * 4;
+    const Step: int64 := Self.RowBytes();
+    return (Step >= Row) and ((cast Self.Height as int64 - 1) * Step + Row <= Self.Pixels.Length());
+  end function;
+end record;
+
+// Opaque value scoped to a window, one renderer and one live upload.
+public type Texture = record
+  WindowId: uint64;
+  Session: uint64;
+  Slot: int64;
+  Version: uint64;
+end record;
+
+// One textured rectangle. The renderer keeps the caller's order.
+public type Quad = record
+  // Live upload to sample.
+  public Texture: Texture;
+  // Half-open texel rectangle within the upload.
+  public Source: Geometry.Rect;
+  // Rectangle in world pixels.
+  public Destination: Geometry.Rect;
+  // Optional clip in logical grid pixels, independent of the camera.
+  public Clip: option of Geometry.Rect := None;
+end record;
+
+// Description of a frame for one confirmed drawable revision.
+public type Frame = record
+  // Window geometry revision used by the application.
+  public Revision: uint64;
+  // World origin and integer magnification.
+  public Camera: Geometry.Camera := Geometry.Camera();
+  // Linear background color with straight alpha, including any margins.
+  public Clear: Vulkan.Color := Vulkan.Color();
+  // Draws in source-over order.
+  public Quads: array of Quad := [];
+end record;
+
+// Result of a presentation attempt.
+public type Report = record
+  // Whether the frame was accepted, needs another attempt or needs new geometry.
+  public Status: Vulkan.Frame;
+  // Transform of a presented frame. None preserves the last displayed transform.
+  public View: option of Geometry.Viewport := None;
+  // Number of submitted draw calls, after clipping.
+  public DrawCalls: int64 := 0;
+  // Texture payload submitted since the last frame submission, excluding padding.
+  public UploadedBytes: int64 := 0;
+end record;
+
+// Recoverable graphics input, budget, window and device failures.
+public type GraphicsError = error
+  // Grid or renderer limits are out of range.
+  InvalidOptions = 'Invalid graphics options';
+  // Invalid pixel dimensions, row stride or byte count.
+  InvalidImage = 'Invalid RGBA image';
+  // Invalid rectangle, clear color or camera.
+  InvalidFrame = 'Invalid frame geometry or color';
+  // The texture belongs to a different renderer.
+  ForeignTexture = 'Texture belongs to another renderer';
+  // The texture has been released or replaced.
+  StaleTexture = 'Texture is no longer live';
+  // Resource identifies the exhausted renderer limit.
+  BudgetExceeded(Resource: string) = 'Graphics budget exhausted';
+  // Preserve the window failure in Cause.
+  WindowFailed(Cause: Window.WindowError) = 'Window operation failed';
+  // Preserve the Vulkan failure in Cause.
+  Backend(Cause: Vulkan.VulkanError) = 'Graphics operation failed';
+end error;
+
+// Make a texture ID for WindowId and Session at Slot with allocation Version.
+public function Identify(WindowId: uint64; Session: uint64; Slot: int64; Version: uint64): Texture;
+requires (Session <> 0) and (Slot >= 0) and (Version <> 0);
+begin
+  return Texture(WindowId := WindowId, Session := Session, Slot := Slot, Version := Version);
+end function;
+
+// Check that Key belongs to WindowId and Session before indexing the Limit slots.
+public function Locate(
+  Key: Texture;
+  WindowId: uint64;
+  Session: uint64;
+  Limit: int64
+): result of (int64, GraphicsError);
+ensures (Value: result of (int64, GraphicsError)): not Value.IsOk() or ((Value.Unwrap() >= 0)
+  and (Value.Unwrap() < Limit));
+begin
+  if (Key.WindowId <> WindowId) or (Key.Session <> Session) then
+    return Error(GraphicsError.ForeignTexture);
+  end if;
+
+  if (Key.Slot < 0) or (Key.Slot >= Limit) then
+    return Error(GraphicsError.StaleTexture);
+  end if;
+
+  return Ok(Key.Slot);
+end function;
+
+// Return whether Key names the live allocation with this Version.
+public function Current(Key: Texture; Version: uint64): boolean;
+begin
+  return (Version <> 0) and (Key.Version = Version);
+end function;
+
+// Check the source of Item against Width and Height and bound the sampling arithmetic.
+public function Valid(Item: Quad; Width: int32; Height: int32): boolean;
+begin
+  const Src: Geometry.Rect := Item.Source;
+  const Dest: Geometry.Rect := Item.Destination;
+  if (Src.X < 0) or (Src.Y < 0) or (Src.Width <= 0) or (Src.Height <= 0)
+    or (Src.Width > Width) or (Src.Height > Height)
+    or (Src.X > Width - Src.Width) or (Src.Y > Height - Src.Height)
+    or (Dest.Width <= 0) or (Dest.Width > 16384) or (Dest.Height <= 0) or (Dest.Height > 16384)
+  then
+    return false;
+  end if;
+
+  return (Item.Clip is None) or ((Item.Clip.Unwrap().Width >= 0) and (Item.Clip.Unwrap().Height >=
+    0));
+end function;
+
+// Translate a checked backend Value of type T into a graphics result.
+public function Checked of T(
+  Value: result of (T, Vulkan.VulkanError)
+): result of (T, GraphicsError);
+begin
+  return case Value of
+    when Ok(const Answer: T): Ok(Answer);
+    when Error(Vulkan.VulkanError.WindowFailed(const Cause: Window.WindowError)): Error(
+      GraphicsError.WindowFailed(Cause)
+    );
+    when Error(const Failure: Vulkan.VulkanError): Error(GraphicsError.Backend(Failure));
+  end case;
+end function;
+
+end unit;
+

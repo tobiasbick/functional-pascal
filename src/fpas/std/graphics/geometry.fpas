@@ -1,0 +1,219 @@
+// [Documentation](../../../../docs/pascal/std/graphics/coordinates.md)
+
+unit Std.Graphics.Geometry;
+
+// Logical pixel dimensions before integer scaling.
+public type Grid = record
+  // Number of columns.
+  public Width: int32 := 640;
+  // Number of rows.
+  public Height: int32 := 360;
+
+  // Return whether Self fits the supported logical extent.
+  public function IsValid(Self: Grid): boolean;
+  begin
+    return (Self.Width > 0) and (Self.Width <= 16384) and (Self.Height > 0) and (Self.Height <=
+      16384);
+  end function;
+end record;
+
+// World pixel at the grid origin and the size of one world pixel in grid pixels.
+public type Camera = record
+  // Left edge in world pixels.
+  public X: int32 := 0;
+  // Top edge in world pixels.
+  public Y: int32 := 0;
+  // Positive integer magnification.
+  public Zoom: int32 := 1;
+
+  // Return whether Self has a supported zoom.
+  public function IsValid(Self: Camera): boolean;
+  begin
+    return (Self.Zoom >= 1) and (Self.Zoom <= 64);
+  end function;
+end record;
+
+// A world pixel. Widen the result at the positive camera limits.
+public type Point = record
+  // Horizontal position.
+  public X: int64;
+  // Vertical position.
+  public Y: int64;
+end record;
+
+// Rectangle with inclusive left and top edges and exclusive right and bottom edges.
+public type Rect = record
+  // Left edge.
+  public X: int32 := 0;
+  // Top edge.
+  public Y: int32 := 0;
+  // Horizontal span.
+  public Width: int32;
+  // Vertical span.
+  public Height: int32;
+
+  // Return whether Self contains the pixel at X and Y.
+  public function Contains(Self: Rect; X: int32; Y: int32): boolean;
+  begin
+    return (X >= Self.X) and (Y >= Self.Y)
+      and ((cast X as int64) - (cast Self.X as int64) < cast Self.Width as int64)
+      and ((cast Y as int64) - (cast Self.Y as int64) < cast Self.Height as int64);
+  end function;
+end record;
+
+// A single transform for rendering and input. Keep it with the displayed frame.
+public type Viewport = record
+  // World origin and zoom of this frame.
+  public Camera: Camera;
+  // Drawable pixels per grid pixel.
+  public Scale: int32;
+  // Part of the logical grid visible in Area.
+  public Crop: Rect;
+  // Drawable pixel rectangle excluding the margins.
+  public Area: Rect;
+
+  // Return whether the crop and visible area of Self form a safe integer transform.
+  public function IsValid(Self: Viewport): boolean;
+  begin
+    return Self.Camera.IsValid() and (Self.Scale >= 1) and (Self.Scale <= 32768)
+      and (Self.Crop.X >= 0) and (Self.Crop.Y >= 0)
+      and (Self.Crop.Width > 0) and (Self.Crop.Width <= 16384)
+      and (Self.Crop.Height > 0) and (Self.Crop.Height <= 16384)
+      and (Self.Crop.X <= 16384 - Self.Crop.Width) and (Self.Crop.Y <= 16384 - Self.Crop.Height)
+      and (Self.Area.X >= 0) and (Self.Area.Y >= 0)
+      and (Self.Area.Width = Self.Crop.Width * Self.Scale) and (Self.Area.Height =
+      Self.Crop.Height * Self.Scale)
+      and (Self.Area.X <= 32768 - Self.Area.Width) and (Self.Area.Y <= 32768 - Self.Area.Height);
+  end function;
+
+  // Return the drawable X coordinate of grid column zero in Self.
+  public function OriginX(Self: Viewport): int32;
+  requires Self.IsValid();
+  begin
+    return Self.Area.X - Self.Crop.X * Self.Scale;
+  end function;
+
+  // Return the drawable Y coordinate of grid row zero in Self.
+  public function OriginY(Self: Viewport): int32;
+  requires Self.IsValid();
+  begin
+    return Self.Area.Y - Self.Crop.Y * Self.Scale;
+  end function;
+
+  // Return the world pixel at drawable coordinates X and Y in Self, or None in a margin.
+  public function Pick(Self: Viewport; X: int32; Y: int32): option of Point;
+  begin
+    if not Self.Area.Contains(X, Y) or not Self.IsValid() then
+      return None;
+    end if;
+    const Step: int64 := (cast Self.Scale as int64) * (cast Self.Camera.Zoom as int64);
+    return Some(
+      Point(
+        X := (cast Self.Camera.X as int64) + ((cast X as int64) -
+          (cast Self.OriginX() as int64)) div
+          Step,
+        Y := (cast Self.Camera.Y as int64) + ((cast Y as int64) -
+          (cast Self.OriginY() as int64)) div
+          Step
+      )
+    );
+  end function;
+end record;
+
+function Min(A: int64; B: int64): int64;
+begin
+  return if A < B then
+    A
+  else
+    B
+  end if;
+end function;
+
+function Max(A: int64; B: int64): int64;
+begin
+  return if A > B then
+    A
+  else
+    B
+  end if;
+end function;
+
+// Center Size at integer scale in the drawable Width and Height for Eye.
+// Return None for zero or unsupported extents or an invalid camera.
+public function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
+ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+begin
+  if not Size.IsValid() or not Eye.IsValid() or (Width <= 0) or (Height <= 0)
+    or (Width > 32768) or (Height > 32768)
+  then
+    return None;
+  end if;
+  const Scale: int32 := cast Max(
+    1,
+    Min(cast (Width div Size.Width) as int64, cast (Height div Size.Height) as int64)
+  ) as int32;
+  const Columns: int32 := cast Min(
+    cast Size.Width as int64,
+    cast (Width div Scale) as int64
+  ) as int32;
+  const Rows: int32 := cast Min(
+    cast Size.Height as int64,
+    cast (Height div Scale) as int64
+  ) as int32;
+  const Area: Rect := Rect(
+    X := (Width - Columns * Scale) div 2,
+    Y := (Height - Rows * Scale) div 2, Width := Columns * Scale, Height := Rows * Scale
+  );
+  const Crop: Rect := Rect(
+    X := (Size.Width - Columns) div 2, Y := (Size.Height - Rows) div 2,
+    Width := Columns, Height := Rows
+  );
+  return Some(Viewport(Camera := Eye, Scale := Scale, Crop := Crop, Area := Area));
+end function;
+
+// Intersect World in world pixels with View and an optional grid-space Clip.
+// Compute edges before scaling to preserve shared tile edges, even off screen.
+public function Project(View: Viewport; World: Rect; Clip: option of Rect): option of Rect;
+begin
+  if (World.Width <= 0) or (World.Height <= 0) or not View.IsValid() then
+    return None;
+  end if;
+  const Zoom: int64 := cast View.Camera.Zoom as int64;
+  const X: int64 := ((cast World.X as int64) - (cast View.Camera.X as int64)) * Zoom;
+  const Y: int64 := ((cast World.Y as int64) - (cast View.Camera.Y as int64)) * Zoom;
+  const StartX: int64 := cast View.Crop.X as int64;
+  const StartY: int64 := cast View.Crop.Y as int64;
+  var Left: int64 := Max(X, StartX);
+  var Top: int64 := Max(Y, StartY);
+  var Right: int64 := Min(
+    X + (cast World.Width as int64) * Zoom,
+    StartX + cast View.Crop.Width as int64
+  );
+  var Bottom: int64 := Min(
+    Y + (cast World.Height as int64) * Zoom,
+    StartY + cast View.Crop.Height as int64
+  );
+  if Clip is Some(_) then
+    const Box: Rect := Clip.Unwrap();
+    Left := Max(Left, cast Box.X as int64);
+    Top := Max(Top, cast Box.Y as int64);
+    Right := Min(Right, (cast Box.X as int64) + (cast Box.Width as int64));
+    Bottom := Min(Bottom, (cast Box.Y as int64) + (cast Box.Height as int64));
+  end if;
+
+  if (Right <= Left) or (Bottom <= Top) then
+    return None;
+  end if;
+
+  return Some(
+    Rect(
+      X := View.Area.X + (cast (Left - StartX) as int32) * View.Scale,
+      Y := View.Area.Y + (cast (Top - StartY) as int32) * View.Scale,
+      Width := (cast (Right - Left) as int32) * View.Scale,
+      Height := (cast (Bottom - Top) as int32) * View.Scale
+    )
+  );
+end function;
+
+end unit;
+

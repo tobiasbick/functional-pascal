@@ -3,6 +3,7 @@
 unit Std.Graphics.Vulkan.RenderPass;
 
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Images as Images;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Interop.C as C;
@@ -70,22 +71,6 @@ type PassInfo = record
 end record;
 
 @C.Layout
-type ViewInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Image: uint64;
-  Kind: uint32;
-  Format: uint32;
-  Components: array of uint32 length 4;
-  Aspect: uint32;
-  BaseMip: uint32;
-  Levels: uint32;
-  BaseLayer: uint32;
-  Layers: uint32;
-end record;
-
-@C.Layout
 type FramebufferInfo = record
   Tag: uint32;
   Next: uint64;
@@ -98,15 +83,21 @@ type FramebufferInfo = record
   Layers: uint32;
 end record;
 
-// Build the single color attachment pass on Data. Its load operation clears the image.
+// Make a single attachment pass on Data for Format. Store the handle in Output.
+// FinalLayout selects presentation or further image operations.
 // The external dependency aligns the first layout transition with the acquire wait.
-public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
+public function ColorPass(
+  Data: Driver.View;
+  Format: uint32;
+  FinalLayout: uint32;
+  Output: cpointer of uint64
+): result of (boolean, Model.VulkanError);
 begin
   using const Target: C.Block of Attachment := C.Allocate(1);
   Target.Store(
     0, Attachment(
-      Format := C.Load(Data.Format), Samples := 1, Load := 1,
-      StencilLoad := 2, StencilStore := 1, Final := 1000001002
+      Format := Format, Samples := 1, Load := 1,
+      StencilLoad := 2, StencilStore := 1, Final := FinalLayout
     )
   );
   using const Color: C.Block of Reference := C.Allocate(1);
@@ -128,7 +119,32 @@ begin
       Tag := 38, Count := 1, Attachments := Some(Target.Address()),
       SubpassCount := 1, Subpasses := Some(Draw.Address()), DependencyCount := 1,
       Dependencies := Some(Wait.Address())
-    ), Data.Pass
+    ), Output
+  );
+end function;
+
+// Build the presentation pass of Data for the selected swapchain format.
+public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  return ColorPass(Data, C.Load(Data.Format), 1000001002, Data.Pass);
+end function;
+
+// Use View at Width by Height as the single color target of Pass on Data. Write the framebuffer to Output.
+public function Framebuffer(
+  Data: Driver.View;
+  Pass: uint64;
+  View: cpointer of uint64;
+  Width: uint32;
+  Height: uint32;
+  Output: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+requires (Pass <> 0) and (Width > 0) and (Height > 0);
+begin
+  return Resources.Create(
+    Data, 'Framebuffer', FramebufferInfo(
+      Tag := 37, Pass := Pass, Count := 1, Attachments := Some(View),
+      Width := Width, Height := Height, Layers := 1
+    ), Output
   );
 end function;
 
@@ -139,22 +155,14 @@ public function Attach(
   Slot: cpointer of Driver.Image
 ): result of (boolean, Model.VulkanError);
 begin
-  discard try Resources.Create(
-    Data, 'ImageView', ViewInfo(
-      Tag := 15, Image := Image, Kind := 1,
-      Format := C.Load(Data.Format), Aspect := 1, Levels := 1, Layers := 1
-    ), Slot.View
-  );
-  discard try Resources.Create(
-    Data, 'Framebuffer', FramebufferInfo(
-      Tag := 37,
-      Pass := C.Load(Data.Pass),
-      Count := 1,
-      Attachments := Some(Slot.View),
-      Width := C.Load(Data.Width),
-      Height := C.Load(Data.Height),
-      Layers := 1
-    ), Slot.Framebuffer
+  discard try Images.View(Data, Image, C.Load(Data.Format), Slot.View);
+  discard try Framebuffer(
+    Data,
+    C.Load(Data.Pass),
+    Slot.View,
+    C.Load(Data.Width),
+    C.Load(Data.Height),
+    Slot.Framebuffer
   );
   discard try Resources.Semaphore(Data, Slot.Finished);
   if C.Load(Data.Maintenance) <> 0 then

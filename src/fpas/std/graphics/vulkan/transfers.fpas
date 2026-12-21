@@ -1,0 +1,162 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Transfers;
+
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Barrier = record
+  Tag: uint32;
+  Next: uint64;
+  SourceAccess: uint32;
+  DestinationAccess: uint32;
+  Before: uint32;
+  After: uint32;
+  SourceFamily: uint32;
+  DestinationFamily: uint32;
+  Image: uint64;
+  Aspect: uint32;
+  BaseMip: uint32;
+  Levels: uint32;
+  BaseLayer: uint32;
+  Layers: uint32;
+end record;
+
+@C.Layout
+type Region = record
+  Offset: uint64;
+  RowLength: uint32;
+  Rows: uint32;
+  Aspect: uint32;
+  Level: uint32;
+  BaseLayer: uint32;
+  Layers: uint32;
+  X: int32;
+  Y: int32;
+  Z: int32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+end record;
+
+type PipelineBarrier = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint32;
+  Destination: uint32;
+  Flags: uint32;
+  MemoryCount: uint32;
+  MemoryBarriers: uint64;
+  BufferCount: uint32;
+  BufferBarriers: uint64;
+  ImageCount: uint32;
+  var ImageBarrier: Barrier
+);
+
+type CopyToImage = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint64;
+  Target: uint64;
+  Layout: uint32;
+  Count: uint32;
+  var Area: Region
+);
+
+type Staging = record
+  Device: Driver.View;
+  Target: Memory.Slot;
+
+  release procedure Close(Self: Staging);
+  begin
+    Memory.Drop(Self.Device, 'Buffer', Self.Target);
+  end procedure;
+end record;
+
+function Copy(
+  Data: Driver.View;
+  Buffer: uint64;
+  Image: uint64;
+  Width: uint32;
+  Height: uint32
+): result of (boolean, Model.VulkanError);
+begin
+  const Transition: PipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
+  const Transfer: CopyToImage := C.Assume(try Driver.Device(Data, 'vkCmdCopyBufferToImage'));
+  const CommandsId: uint64 := C.Load(Data.Buffer);
+  var Edge: Barrier := Barrier(
+    Tag := 45, DestinationAccess := $1000, After := 7,
+    SourceFamily := $ffffffff, DestinationFamily := $ffffffff, Image := Image,
+    Aspect := 1, Levels := 1, Layers := 1
+  );
+  var Area: Region := Region(
+    Aspect := 1,
+    Layers := 1,
+    Width := Width,
+    Height := Height,
+    Depth := 1
+  );
+
+  discard try Commands.BeginRecording(Data);
+  // Undefined to transfer destination, then transfer writes to fragment shader reads.
+  Transition(CommandsId, 1, $1000, 0, 0, 0, 0, 0, 1, var Edge);
+  Transfer(CommandsId, Buffer, Image, 7, 1, var Area);
+  Edge.SourceAccess := $1000;
+  Edge.DestinationAccess := $20;
+  Edge.Before := 7;
+  Edge.After := 5;
+  Transition(CommandsId, $1000, $80, 0, 0, 0, 0, 0, 1, var Edge);
+  discard try Commands.EndRecording(Data);
+  return Commands.Transfer(Data);
+end function;
+
+// Copy validated Source rows into the new optimal Image on the idle graphics queue of Session.
+// Keep the staging allocation until the submission completes.
+public function Upload(
+  Session: Driver.Context;
+  Image: uint64;
+  Source: Graphics.Image
+): result of (boolean, Model.VulkanError);
+requires Source.IsValid() and (Image <> 0);
+begin
+  if C.Load(Session.Data.InFlight) then
+    return Error(Model.VulkanError.InvalidReply('busy upload command pool'));
+  end if;
+  const Row: int64 := (cast Source.Width as int64) * 4;
+  const Stride: int64 := Source.RowBytes();
+  const Rows: int64 := cast Source.Height as int64;
+  using const Block: C.Block of Memory.Allocation := C.Allocate(1);
+  using const Stage: Staging := Staging(Device := Session.Data, Target := Block.Address());
+  discard try Memory.Buffer(Session, Stage.Target, Row * Rows, false);
+  discard try Mapping.Access(
+    Session.Data, Stage.Target, false,
+    procedure(Address: cpointer of uint8) begin
+      for Y: int64 := 0 to Rows - 1 do
+        const Offset: int64 := Y * Stride;
+        const Line: cpointer of uint8 := C.Offset(Address, Y * Row);
+        for X: int64 := 0 to Row - 1 do
+          C.Store(C.Offset(Line, X), Source.Pixels[Offset + X]);
+        end for;
+      end for;
+    end procedure
+  );
+  return Copy(
+    Session.Data,
+    C.Load(Stage.Target.Object),
+    Image,
+    cast Source.Width as uint32,
+    cast Source.Height as uint32
+  );
+end function;
+
+end unit;
+

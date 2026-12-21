@@ -1,0 +1,183 @@
+// [Documentation](../../../docs/pascal/std/graphics.md)
+
+unit Std.Graphics;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Model;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Descriptors as Descriptors;
+uses Std.Graphics.Vulkan.Drawing as Drawing;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Vulkan;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Scope as Scope;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+uses Std.Ui.Window as Window;
+uses Std.Ui.Window.Host as Host;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// Renderer grid, synchronization and resource limits.
+public type Options = Model.Options;
+
+// Straight-alpha pixels in an RGB transfer function.
+public type Image = Model.Image;
+
+// Either sRGB or linear RGB.
+public type Encoding = Model.Encoding;
+
+// Opaque texture ID valid until release or renderer shutdown.
+public type Texture = Model.Texture;
+
+// One ordered texture rectangle with optional clipping.
+public type Quad = Model.Quad;
+
+// Window revision, camera, clear color and ordered quads.
+public type Frame = Model.Frame;
+
+// Linear clear color with straight alpha.
+public type Color = Vulkan.Color;
+
+// Result of the present operation.
+public type Status = Vulkan.Frame;
+
+// Actual viewport and submission counts.
+public type Report = Model.Report;
+
+// Input, allocation or presentation failure.
+public type GraphicsError = Model.GraphicsError;
+
+// Logical drawing size in pixels. Defaults to 640 by 360.
+public type Grid = Geometry.Grid;
+
+// Integer world origin and zoom.
+public type Camera = Geometry.Camera;
+
+// World pixel selected by a pointer.
+public type Point = Geometry.Point;
+
+// Half-open rectangle in one coordinate system.
+public type Rect = Geometry.Rect;
+
+// Transform between world, logical grid and drawable pixels.
+public type Viewport = Geometry.Viewport;
+
+// Scoped 2D renderer borrowed by the application on the window thread.
+public type Renderer = record
+  Context: Canvas.Context;
+
+  release procedure Close(Self: Renderer);
+  begin
+    discard Resources.Idle(Self.Context.Session.Data);
+    Descriptors.Close(Self.Context);
+    Textures.Collect(Self.Context, true);
+  end procedure;
+end record;
+
+// Center Size on a drawable of Width by Height pixels with camera Eye.
+// Return None for a suspended drawable or invalid dimensions or zoom.
+public function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
+ensures (Value: option of Viewport): (Value is None) or Value.Unwrap().IsValid();
+begin
+  return Geometry.Fit(Size, Width, Height, Eye);
+end function;
+
+// Return the visible drawable bounds of World in View, subject to grid Clip.
+public function Project(View: Viewport; World: Rect; Clip: option of Rect): option of Rect;
+ensures (Value: option of Rect): (Value is None) or ((Value.Unwrap().Width > 0)
+  and (Value.Unwrap().Height > 0));
+begin
+  return Geometry.Project(View, World, Clip);
+end function;
+
+type Outcome = result of (boolean, GraphicsError);
+
+function Start(
+  Owner: Window.Handle;
+  Presenter: Scope.Presenter;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Renderer): Outcome
+): Outcome;
+begin
+  const Session: Driver.Context := Scope.Borrow(Presenter);
+  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  const Context: Canvas.Context := Canvas.Context(
+    Session := Session,
+    Data := Block.Address(),
+    Settings := Settings,
+    WindowId := C.Load(Session.Window.WindowId),
+    Id := C.Load(Session.Window.PresentationId)
+  );
+  using const View: Renderer := Renderer(Context := Context);
+  discard try Model.Checked(Descriptors.Open(Context));
+  return Body(Owner, View);
+end function;
+
+// Borrow Owner and run Body with a renderer configured by Settings.
+// Return the result of Body or a setup failure. Release all textures at scope exit.
+public function WithRenderer(
+  Owner: Window.Handle;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Renderer): result of (boolean, GraphicsError)
+): result of (boolean, GraphicsError);
+begin
+  if not Settings.IsValid() then
+    return Error(GraphicsError.InvalidOptions);
+  end if;
+
+  return try Model.Checked(
+    Scope.Run(
+      Owner, Vulkan.Options(VSync := Settings.VSync),
+      function(HostWindow: Window.Handle; Presenter: Scope.Presenter): Outcome begin
+        return Start(HostWindow, Presenter, Settings, Body);
+      end function
+    )
+  );
+end function;
+
+function Check(View: Renderer): Outcome;
+begin
+  const Session: Driver.Context := View.Context.Session;
+  case Host.Access(Session.Window) of
+    when Error(const Failure: Window.WindowError):
+      return Error(GraphicsError.WindowFailed(Failure));
+    when Ok(_):
+      if C.Load(Session.Data.Stopped) then
+        return Error(GraphicsError.Backend(Vulkan.VulkanError.Unsupported('renderer stopped')));
+      end if;
+
+      return Ok(true);
+  end case;
+end function;
+
+// Copy Source to the device of View. Return a texture ID for this renderer only.
+public function Upload(View: Renderer; Source: Image): result of (Texture, GraphicsError);
+ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.IsValid();
+begin
+  discard try Check(View);
+  return Textures.Upload(View.Context, Source);
+end function;
+
+// Invalidate Key in View. Return true on success and retire memory after the last submission.
+public function ReleaseTexture(View: Renderer; Key: Texture): result of (boolean, GraphicsError);
+ensures (Value: Outcome): not (Value is Ok(false));
+begin
+  discard try Check(View);
+  return Textures.Release(View.Context, Key);
+end function;
+
+// Draw Description on View and return the presentation result and submission statistics.
+public function Draw(View: Renderer; Description: Frame): result of (Report, GraphicsError);
+ensures (Value: result of (Report, GraphicsError)): not Value.IsOk()
+  or ((Value.Unwrap().Status = Status.Presented) = (Value.Unwrap().View is Some(_)));
+begin
+  discard try Check(View);
+  return Drawing.Draw(View.Context, Description);
+end function;
+
+end unit;
+

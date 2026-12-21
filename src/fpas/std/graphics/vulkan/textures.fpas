@@ -1,0 +1,167 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/textures.md)
+
+unit Std.Graphics.Vulkan.Textures;
+
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Descriptors as Descriptors;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Images as Images;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Transfers as Transfers;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+type ErrorKind = Graphics.GraphicsError;
+
+// Validate the renderer identity and slot generation of Key before returning its slot in Context.
+public function Lookup(
+  Context: Canvas.Context;
+  Key: Graphics.Texture
+): result of (Canvas.Slot, ErrorKind);
+begin
+  const Index: int64 := try Graphics.Locate(
+    Key,
+    Context.WindowId,
+    Context.Id,
+    Context.Settings.MaxTextures
+  );
+  const Slot: Canvas.Slot := C.Element(Context.Data.Textures, Index);
+  if not Graphics.Current(Key, C.Load(Slot.Version)) then
+    return Error(ErrorKind.StaleTexture);
+  end if;
+
+  return Ok(Slot);
+end function;
+
+procedure Drop(Context: Canvas.Context; Slot: Canvas.Slot);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  Resources.Drop(Data, 'ImageView', Slot.View);
+  Memory.Drop(Data, 'Image', Slot.Allocation);
+  C.Store(Context.Data.Bytes, C.Load(Context.Data.Bytes) - C.Load(Slot.Bytes));
+  C.Store(Slot.Bytes, cast 0 as int64);
+  C.Store(Slot.Version, cast 0 as uint64);
+end procedure;
+
+// Reclaim retired uploads of Context after a completed submission.
+// With All true, release live textures too, including partial uploads during shutdown.
+public procedure Collect(Context: Canvas.Context; All: boolean);
+begin
+  if not All and C.Load(Context.Session.Data.InFlight) then
+    return;
+  end if;
+
+  for I: int64 := 0 to Context.Settings.MaxTextures - 1 do
+    const Slot: Canvas.Slot := C.Element(Context.Data.Textures, I);
+    if All or ((C.Load(Slot.Version) = 0) and (C.Load(Slot.Bytes) <> 0)) then
+      Drop(Context, Slot);
+    end if;
+  end for;
+end procedure;
+
+// Invalidate Key in Context. Keep the allocation until the last possible GPU use ends.
+public function Release(
+  Context: Canvas.Context;
+  Key: Graphics.Texture
+): result of (boolean, ErrorKind);
+ensures (Answer: result of (boolean, ErrorKind)): not (Answer is Ok(false));
+begin
+  const Slot: Canvas.Slot := try Lookup(Context, Key);
+  C.Store(Slot.Version, cast 0 as uint64);
+  if not C.Load(Context.Session.Data.InFlight) then
+    Drop(Context, Slot);
+  end if;
+
+  return Ok(true);
+end function;
+
+function Fill(
+  Context: Canvas.Context;
+  Slot: Canvas.Slot;
+  Image: Graphics.Image
+): result of (boolean, Model.VulkanError);
+begin
+  const Session: Driver.Context := Context.Session;
+  const Format: uint32 := case Image.Space of
+    when Graphics.Encoding.Srgb: 43;
+    when Graphics.Encoding.Linear: 37;
+  end case;
+  discard try Images.Open(
+    Session,
+    Slot.Allocation,
+    Format,
+    6,
+    cast Image.Width as uint32,
+    cast Image.Height as uint32
+  );
+  const Handle: uint64 := C.Load(Slot.Allocation.Object);
+  discard try Images.View(Session.Data, Handle, Format, Slot.View);
+  discard try Transfers.Upload(Session, Handle, Image);
+  Descriptors.Bind(Context, Slot);
+  return Ok(true);
+end function;
+
+// Upload Image to an unused slot in Context. Complete the old submission before
+// reusing the command pool, a descriptor or retired device storage.
+public function Upload(
+  Context: Canvas.Context;
+  Image: Graphics.Image
+): result of (Graphics.Texture, ErrorKind);
+begin
+  if not Image.IsValid() then
+    return Error(ErrorKind.InvalidImage);
+  end if;
+  const Bytes: int64 := (cast Image.Width as int64) * (cast Image.Height as int64) * 4;
+  if Bytes > Context.Settings.MaxBytes then
+    return Error(ErrorKind.BudgetExceeded('texture bytes'));
+  end if;
+  const Data: Driver.View := Context.Session.Data;
+  if C.Load(Data.InFlight) then
+    if not (try Graphics.Checked(Resources.Wait(Data, Data.Submitted, $ffffffffffffffff))) then
+      return Error(ErrorKind.Backend(Model.VulkanError.InvalidReply('vkWaitForFences')));
+    end if;
+
+    C.Store(Data.InFlight, false);
+  end if;
+
+  Collect(Context, false);
+
+  const State: Canvas.View := Context.Data;
+  if C.Load(State.Bytes) > Context.Settings.MaxBytes - Bytes then
+    return Error(ErrorKind.BudgetExceeded('texture bytes'));
+  end if;
+
+  for I: int64 := 0 to Context.Settings.MaxTextures - 1 do
+    const Slot: Canvas.Slot := C.Element(State.Textures, I);
+    if C.Load(Slot.Version) = 0 then
+      case Fill(Context, Slot, Image) of
+        when Error(const Failure: Model.VulkanError):
+          Drop(Context, Slot);
+          return Error(ErrorKind.Backend(Failure));
+        when Ok(_):
+          null;
+      end case;
+
+      C.Store(State.Serial, C.Load(State.Serial) + 1);
+      C.Store(State.Bytes, C.Load(State.Bytes) + Bytes);
+      C.Store(State.Uploaded, C.Load(State.Uploaded) + Bytes);
+      C.Store(Slot.Bytes, Bytes);
+      C.Store(Slot.Width, Image.Width);
+      C.Store(Slot.Height, Image.Height);
+      C.Store(Slot.Version, C.Load(State.Serial));
+      return Ok(Graphics.Identify(Context.WindowId, Context.Id, I, C.Load(Slot.Version)));
+    end if;
+  end for;
+
+  return Error(ErrorKind.BudgetExceeded('texture slots'));
+end function;
+
+end unit;
+

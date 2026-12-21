@@ -1,0 +1,104 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Renderer;
+
+uses Std.Process as Process;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Window.Contracts as Fixtures;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure FixedShaderInterfaces();
+begin
+  Fixtures.RunProbe(
+    'graphics/shaders',
+    ['Std.Graphics.Vulkan.Shaders', 'Std.Graphics.Vulkan.Spirv'], 'fixed shader checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure InvalidCommandsAndDeferredDestruction();
+begin
+  Fixtures.RunProbe(
+    'graphics/resources',
+    [
+      'Std.Graphics.Model', 'Std.Graphics.Vulkan.Canvas', 'Std.Graphics.Vulkan.Driver',
+      'Std.Graphics.Vulkan.Memory', 'Std.Graphics.Vulkan.Quads', 'Std.Graphics.Vulkan.Textures',
+      'Std.Ui.Window.Storage'
+    ], 'texture resource checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure HeapSelectionAndPartialAllocation();
+begin
+  Fixtures.RunProbe(
+    'graphics/allocations',
+    ['Std.Graphics.Vulkan.Driver', 'Std.Graphics.Vulkan.Memory', 'Std.Ui.Window.Storage'],
+    'texture allocation checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure NoncoherentMapping();
+begin
+  Fixtures.RunProbe(
+    'graphics/mapping',
+    ['Std.Graphics.Vulkan.Driver', 'Std.Graphics.Vulkan.Mapping', 'Std.Graphics.Vulkan.Memory'],
+    'texture mapping checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure PortableTexturePrograms();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Example: string := Harness.Join(Harness.Repository(), 'examples/std/graphics/texture.fpas');
+  const Probe: string := Harness.Join(Harness.Repository(), 'tests/native/graphics/texture.fpas');
+  discard Harness.CompilerWithTimeout(Work.Directory, ['build', Example, 'texture.exe'], 0, 180000);
+  discard Harness.CompilerWithTimeout(Work.Directory, ['build', Probe, 'lifetime.exe'], 0, 180000);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure OffscreenPixels();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Fixtures.BuildProbe(
+    Work.Directory, 'graphics/pixels.fpasproj',
+    [
+      'Std.Graphics.Vulkan.Canvas',
+      'Std.Graphics.Vulkan.Commands',
+      'Std.Graphics.Vulkan.Descriptors',
+      'Std.Graphics.Vulkan.Driver',
+      'Std.Graphics.Vulkan.Images',
+      'Std.Graphics.Vulkan.Mapping',
+      'Std.Graphics.Vulkan.Memory',
+      'Std.Graphics.Vulkan.Pipeline',
+      'Std.Graphics.Vulkan.Quads',
+      'Std.Graphics.Vulkan.RenderPass',
+      'Std.Graphics.Vulkan.Resources',
+      'Std.Graphics.Vulkan.Scope',
+      'Std.Graphics.Vulkan.Textures'
+    ]
+  );
+  if Process.Environment('FPAS_TEST_VULKAN') is Ok('yes') then
+    Harness.Run(
+      Work.Directory,
+      'probe.exe',
+      [],
+      0,
+      '31 offscreen pixel comparisons passed' + #10,
+      []
+    );
+  end if;
+end procedure;
+
+end unit;
+

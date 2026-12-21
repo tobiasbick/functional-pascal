@@ -10,6 +10,7 @@ Each [swapchain image](swapchain.md) owns the semaphore that presentation waits 
 2. Wait for a previous graphics submission. Acquire an image and check its index.
 3. If this image has a pending presentation fence, wait for that fence before resetting it.
 4. Reset the command pool. Record the clear in a render pass over the entire image.
+   For [2D frames](../../graphics.md), record the visible [textured quads](shaders.md) in that pass.
 5. Reset the graphics fence immediately before submission.
    Wait on the acquire semaphore at the color attachment output stage.
    Signal the image's completion semaphore. Mark the submission active only if it succeeded.
@@ -19,6 +20,9 @@ Each [swapchain image](swapchain.md) owns the semaphore that presentation waits 
 Each acquisition or fence wait in this path has an eight-millisecond timeout.
 A timeout returns control to the caller. If the presenter already acquired an image, it retains the image for the next call.
 A caller can process input between attempts.
+The 2D renderer validates commands before acquisition.
+It returns a new [viewport](../coordinates.md) only after an accepted presentation with the current geometry.
+It counts the uploaded bytes once per submission, including a pass that only clears the target.
 
 ## Unexpected results
 
@@ -27,6 +31,8 @@ A caller can process input between attempts.
 - A suboptimal acquisition still supplies an image. Present it and check the surface on the next attempt.
 - On surface loss during `PresentClear`, the presenter tries to recreate the surface and select a device again.
   Another loss before successful presentation ends recovery.
+- A 2D draw failure stops the renderer when Vulkan reports an error. Return from the renderer scope.
+  Open a new scope and [upload the textures](textures.md) again if the window is usable.
 - On device loss, stop submitting and skip waits on the lost device.
   Return the error to the owner.
 
@@ -49,3 +55,4 @@ The window and system loader outlive the Vulkan objects.
 - [Resource creation, waits and release](../../../../../src/fpas/std/graphics/vulkan/resources.fpas)
 - [Command recording and graphics submission](../../../../../src/fpas/std/graphics/vulkan/commands.fpas)
 - [Acquisition and presentation](../../../../../src/fpas/std/graphics/vulkan/frames.fpas)
+- [2D recording, viewport and submission report](../../../../../src/fpas/std/graphics/vulkan/drawing.fpas)

@@ -9,11 +9,11 @@ uses Std.Graphics.Vulkan.Frames as Frames;
 uses Std.Graphics.Vulkan.Instance as Instance;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Scope as Scope;
 uses Std.Graphics.Vulkan.Swapchain as Swapchain;
 uses Std.Interop.C as C;
 uses Std.Ui.Window as Window;
 uses Std.Ui.Window.Host as Host;
-uses Std.Ui.Window.Storage as Storage;
 
 library System
   windows 'kernel32.dll';
@@ -36,79 +36,9 @@ public type Info = Model.Info;
 public type VulkanError = Model.VulkanError;
 
 // The window and the driver library outlive this scoped presentation owner.
-public type Presenter = record
-  Session: Driver.Context;
-
-  release procedure Close(Self: Presenter);
-  begin
-    Swapchain.Close(Self.Session.Data);
-    Resources.Close(Self.Session.Data);
-    Device.Close(Self.Session);
-    Instance.Close(Self.Session);
-    C.Store(Self.Session.Window.Presenting, false);
-  end procedure;
-end record;
+public type Presenter = Scope.Presenter;
 
 type Outcome = result of (boolean, VulkanError);
-
-function Setup(Context: Driver.Context; VSync: boolean): Outcome;
-begin
-  discard try Instance.OpenSurface(Context);
-  discard try Device.Open(Context, VSync);
-  discard try Resources.Open(Context.Data);
-  return Swapchain.Update(Context, VSync);
-end function;
-
-function Start(
-  Loader: C.Library;
-  Owner: Window.Handle;
-  Settings: Options;
-  Body: function(HostWindow: Window.Handle; View: Presenter): Outcome
-): Outcome;
-begin
-  const Borrowed: result of (Storage.View, Window.WindowError) := Host.Borrow(Owner);
-  case Borrowed of
-    when Error(const Problem: Window.WindowError):
-      return Error(VulkanError.WindowFailed(Problem));
-    when Ok(_):
-      null;
-  end case;
-
-  if C.Load(Borrowed.Unwrap().Presenting) then
-    return Error(VulkanError.PresenterInUse);
-  end if;
-  const Address: option of cpointer of C.Untyped := Loader.Find('vkGetInstanceProcAddr');
-  if Address is None then
-    return Error(VulkanError.MissingCommand('vkGetInstanceProcAddr'));
-  end if;
-  const Root: Driver.Resolver := C.Assume(Address.Unwrap());
-  using const Memory: C.Block of Driver.State := C.Allocate(1);
-  const Context: Driver.Context := Driver.Context(
-    Root := Root,
-    Data := Memory.Address(),
-    Window := Borrowed.Unwrap()
-  );
-  using const View: Presenter := Presenter(Session := Context);
-  C.Store(Context.Window.Presenting, true);
-
-  discard try Instance.Open(Context);
-  discard try Setup(Context, Settings.VSync);
-  return Body(Owner, View);
-end function;
-
-function Load(
-  Owner: Window.Handle;
-  Settings: Options;
-  Body: function(HostWindow: Window.Handle; View: Presenter): Outcome
-): result of (Outcome, C.LoadError);
-begin
-#if target.os = 'windows'
-  using const Loader: C.Library := try C.Open('vulkan-1.dll');
-#else
-  using const Loader: C.Library := try C.Open('libvulkan.so.1');
-#endif
-  return Ok(Start(Loader, Owner, Settings, Body));
-end function;
 
 // Borrow Owner on its thread, select a device using Settings, then run Body with the
 // window and presenter. Return the result of Body or the first setup failure.
@@ -118,15 +48,12 @@ public function WithPresentation(
   Body: function(HostWindow: Window.Handle; View: Presenter): result of (boolean, VulkanError)
 ): result of (boolean, VulkanError);
 begin
-  return case Load(Owner, Settings, Body) of
-    when Ok(const Answer: Outcome): Answer;
-    when Error(_): Error(VulkanError.MissingLoader);
-  end case;
+  return try Scope.Run(Owner, Settings, Body);
 end function;
 
 function CheckOwner(View: Presenter): Outcome;
 begin
-  return case Host.Access(View.Session.Window) of
+  return case Host.Access(Scope.Borrow(View).Window) of
     when Ok(_): Ok(true);
     when Error(const Problem: Window.WindowError): Error(VulkanError.WindowFailed(Problem));
   end case;
@@ -136,11 +63,11 @@ end function;
 public function Inspect(View: Presenter): result of (Info, VulkanError);
 begin
   discard try CheckOwner(View);
-  if C.Load(View.Session.Data.Physical) = 0 then
+  if C.Load(Scope.Borrow(View).Data.Physical) = 0 then
     return Error(VulkanError.NoDevice('presentation ended'));
   end if;
 
-  return Adapters.Inspect(View.Session);
+  return Adapters.Inspect(Scope.Borrow(View));
 end function;
 
 // Request FIFO when Enabled or immediate presentation otherwise. Return false if the
@@ -148,7 +75,7 @@ end function;
 public function RequestVSync(View: Presenter; Enabled: boolean): result of (boolean, VulkanError);
 begin
   discard try CheckOwner(View);
-  const Data: Driver.View := View.Session.Data;
+  const Data: Driver.View := Scope.Borrow(View).Data;
   if C.Load(Data.Stopped) then
     return Error(VulkanError.Unsupported('presentation ended'));
   end if;
@@ -157,7 +84,7 @@ begin
     return Ok(false);
   end if;
 
-  return Swapchain.Update(View.Session, Enabled);
+  return Swapchain.Update(Scope.Borrow(View), Enabled);
 end function;
 
 function Recover(Session: Driver.Context): result of (Frame, VulkanError);
@@ -173,7 +100,7 @@ begin
   Resources.Close(Data);
   Device.Close(Session);
   Instance.CloseSurface(Session);
-  discard try Setup(Session, Enabled);
+  discard try Scope.Setup(Session, Enabled);
   return Ok(Frame.Rebuild);
 end function;
 
@@ -186,7 +113,7 @@ public function PresentClear(
 ): result of (Frame, VulkanError);
 begin
   discard try CheckOwner(View);
-  const Data: Driver.View := View.Session.Data;
+  const Data: Driver.View := Scope.Borrow(View).Data;
   if not Value.IsValid() then
     return Error(VulkanError.InvalidColor);
   end if;
@@ -195,11 +122,11 @@ begin
     return Error(VulkanError.Unsupported('presentation ended'));
   end if;
 
-  case Frames.Clear(View.Session, Revision, Value) of
+  case Frames.Clear(Scope.Borrow(View), Revision, Value) of
     when Ok(const Status: Frame):
       return Ok(Status);
     when Error(VulkanError.SurfaceLost(_)):
-      const Recovery: result of (Frame, VulkanError) := Recover(View.Session);
+      const Recovery: result of (Frame, VulkanError) := Recover(Scope.Borrow(View));
       C.Store(Data.Stopped, not Recovery.IsOk());
       return Recovery;
     when Error(const Problem: VulkanError):

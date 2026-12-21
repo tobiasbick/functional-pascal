@@ -10,6 +10,7 @@ bin/fpas test --filter Tests.Native.Window tests/native/native-tests.fpasproj
 
 The native fixture checks that the installed SDK rejects an import of a private unit.
 It copies the standard library to a scratch directory and exposes test units only in the copy.
+The [2D drawing checks](../../graphics/testing.md) use the same fixture for single source files and a test project.
 The queue probe checks native layouts, event order, overflow and terminal mode events.
 
 ## Desktop probes

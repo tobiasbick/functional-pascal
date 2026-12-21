@@ -3,14 +3,16 @@
 Build a small Vulkan window first. Use the same FPAS program on Windows and Linux.
 Then use each new library in a runnable example before the game depends on it.
 The [native window](../../pascal/std/ui/window.md) and [Vulkan presenter](../../pascal/std/graphics/vulkan.md) have a runnable example.
-Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence). Milestones 2 to 5 are proposals.
+Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence).
+[`Std.Graphics`](../../pascal/std/graphics.md) implements steps 2.1 and 2.2.
+Step 2.3 and milestones 3 to 5 remain proposals.
 
 ## Start here
 
 1. Read the [library boundaries](architecture.md) and the [first milestone](milestone-1/README.md).
 2. Run the [window-only probes](../../pascal/std/ui/window/testing.md).
 3. Use the [same Vulkan example](../../pascal/std/graphics/vulkan/example.md) on Windows and Linux.
-4. Check the [acceptance matrix](milestone-1/verification.md) before extending the renderer.
+4. Run the [pixel art example](../../pascal/std/graphics/texture.md) and check the [2D drawing results](graphics.md#verification).
 
 ## Delivery order
 

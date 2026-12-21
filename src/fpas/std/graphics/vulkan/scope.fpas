@@ -1,0 +1,123 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Scope;
+
+uses Std.Graphics.Vulkan.Device as Device;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Instance as Instance;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Swapchain as Swapchain;
+uses Std.Interop.C as C;
+uses Std.Ui.Window as Window;
+uses Std.Ui.Window.Host as Host;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// The window and the driver library outlive this scoped presentation owner.
+public type Presenter = record
+  Session: Driver.Context;
+
+  release procedure Close(Self: Presenter);
+  begin
+    Swapchain.Close(Self.Session.Data);
+    Resources.Close(Self.Session.Data);
+    Device.Close(Self.Session);
+    Instance.Close(Self.Session);
+    C.Store(Self.Session.Window.Presenting, false);
+  end procedure;
+end record;
+
+// Return the device and window references of the scoped View.
+public function Borrow(View: Presenter): Driver.Context;
+begin
+  return View.Session;
+end function;
+
+type Options = Model.Options;
+
+type VulkanError = Model.VulkanError;
+
+type Outcome = result of (boolean, VulkanError);
+
+// Create surface, device and presentation resources in Context using the requested VSync policy.
+public function Setup(Context: Driver.Context; VSync: boolean): Outcome;
+begin
+  discard try Instance.OpenSurface(Context);
+  discard try Device.Open(Context, VSync);
+  discard try Resources.Open(Context.Data);
+  return Swapchain.Update(Context, VSync);
+end function;
+
+function Start of T(
+  Loader: C.Library;
+  Owner: Window.Handle;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Presenter): T
+): result of (T, VulkanError);
+begin
+  const Borrowed: result of (Storage.View, Window.WindowError) := Host.Borrow(Owner);
+  case Borrowed of
+    when Error(const Problem: Window.WindowError):
+      return Error(VulkanError.WindowFailed(Problem));
+    when Ok(_):
+      null;
+  end case;
+
+  if C.Load(Borrowed.Unwrap().Presenting) then
+    return Error(VulkanError.PresenterInUse);
+  end if;
+  const Address: option of cpointer of C.Untyped := Loader.Find('vkGetInstanceProcAddr');
+  if Address is None then
+    return Error(VulkanError.MissingCommand('vkGetInstanceProcAddr'));
+  end if;
+  const Root: Driver.Resolver := C.Assume(Address.Unwrap());
+  using const Memory: C.Block of Driver.State := C.Allocate(1);
+  const Context: Driver.Context := Driver.Context(
+    Root := Root,
+    Data := Memory.Address(),
+    Window := Borrowed.Unwrap()
+  );
+  using const View: Presenter := Presenter(Session := Context);
+  C.Store(Context.Window.Presenting, true);
+  C.Store(Context.Window.PresentationId, C.Load(Context.Window.PresentationId) + 1);
+
+  discard try Instance.Open(Context);
+  discard try Setup(Context, Settings.VSync);
+  return Ok(Body(Owner, View));
+end function;
+
+function Load of T(
+  Owner: Window.Handle;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Presenter): T
+): result of (result of (T, VulkanError), C.LoadError);
+begin
+#if target.os = 'windows'
+  using const Loader: C.Library := try C.Open('vulkan-1.dll');
+#else
+  using const Loader: C.Library := try C.Open('libvulkan.so.1');
+#endif
+  return Ok(Start(Loader, Owner, Settings, Body));
+end function;
+
+// Hold the loader and presenter for Owner with Settings through the call to Body.
+// Return the caller's value of type T or the first Vulkan setup failure.
+public function Run of T(
+  Owner: Window.Handle;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Presenter): T
+): result of (T, VulkanError);
+begin
+  return case Load(Owner, Settings, Body) of
+    when Ok(const Answer: result of (T, VulkanError)): Answer;
+    when Error(_): Error(VulkanError.MissingLoader);
+  end case;
+end function;
+
+end unit;
+

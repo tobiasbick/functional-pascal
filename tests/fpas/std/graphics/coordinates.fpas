@@ -1,0 +1,138 @@
+// [Documentation](../../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Fpas.Std.Graphics.Coordinates;
+
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure CornersAndMargins();
+begin
+  const View: G.Viewport := G.Fit(G.Grid(), 1366, 768, G.Camera()).Unwrap();
+  Assert.IsTrue(View.Scale = 2);
+  Assert.IsTrue(View.Area = G.Rect(X := 43, Y := 24, Width := 1280, Height := 720));
+  Assert.IsTrue(View.Pick(43, 24) = Some(G.Point(X := 0, Y := 0)));
+  Assert.IsTrue(View.Pick(1322, 24) = Some(G.Point(X := 639, Y := 0)));
+  Assert.IsTrue(View.Pick(43, 743) = Some(G.Point(X := 0, Y := 359)));
+  Assert.IsTrue(View.Pick(1322, 743) = Some(G.Point(X := 639, Y := 359)));
+  Assert.IsTrue(View.Pick(42, 24) is None);
+  Assert.IsTrue(View.Pick(43, 23) is None);
+  Assert.IsTrue(View.Pick(1323, 24) is None);
+  Assert.IsTrue(View.Pick(43, 744) is None);
+  const Odd: G.Viewport := G.Fit(G.Grid(), 1367, 769, G.Camera()).Unwrap();
+  Assert.IsTrue(Odd.Area = View.Area);
+  Assert.IsTrue(G.Fit(G.Grid(), 1920, 1080, G.Camera()).Unwrap().Scale = 3);
+end procedure;
+
+@Test.Fact
+procedure CropWithoutFractionalScale();
+begin
+  const View: G.Viewport := G.Fit(G.Grid(), 317, 501, G.Camera(X := -200, Y := -16)).Unwrap();
+  Assert.IsTrue(View.Scale = 1);
+  Assert.IsTrue(View.Crop = G.Rect(X := 161, Y := 0, Width := 317, Height := 360));
+  Assert.IsTrue(View.Area = G.Rect(X := 0, Y := 70, Width := 317, Height := 360));
+  Assert.IsTrue(View.Pick(0, 70) = Some(G.Point(X := -39, Y := -16)));
+  Assert.IsTrue(View.Pick(316, 429) = Some(G.Point(X := 277, Y := 343)));
+  Assert.IsTrue(View.Pick(0, 69) is None);
+  const Tiny: G.Viewport := G.Fit(G.Grid(), 1, 1, G.Camera(Zoom := 2)).Unwrap();
+  Assert.IsTrue(Tiny.Pick(0, 0) = Some(G.Point(X := 159, Y := 89)));
+end procedure;
+
+@Test.Fact
+procedure OldClickKeepsDisplayedTransform();
+begin
+  const Before: G.Viewport := G.Fit(
+    G.Grid(),
+    1280,
+    720,
+    G.Camera(X := -30, Y := 12, Zoom := 2)
+  ).Unwrap();
+  const After: G.Viewport := G.Fit(
+    G.Grid(),
+    640,
+    360,
+    G.Camera(X := -29, Y := 10, Zoom := 3)
+  ).Unwrap();
+  Assert.IsTrue(Before.Pick(121, 127) = Some(G.Point(X := 0, Y := 43)));
+  Assert.IsTrue(After.Pick(121, 127) = Some(G.Point(X := 11, Y := 52)));
+  const World: G.Rect := G.Rect(X := -32, Y := 8, Width := 10, Height := 16);
+  const Clip: G.Rect := G.Rect(X := 5, Y := -1, Width := 16, Height := 12);
+  Assert.IsTrue(
+    G.Project(Before, World, Some(Clip)) = Some(G.Rect(X := 10, Width := 22, Height := 22))
+  );
+  Assert.IsTrue(G.Project(Before, World, Some(G.Rect(X := 16, Width := 1, Height := 1))) is None);
+end procedure;
+
+@Test.Fact
+procedure TileEdgesMeetAtEveryScale();
+begin
+  for Scale: int32 := 1 to 4 do
+    for Zoom: int32 := 1 to 5 do
+      for Scroll: int32 := -17 to 17 do
+        const Eye: G.Camera := G.Camera(X := -1000000032 + Scroll, Y := -100, Zoom := Zoom);
+        const View: G.Viewport := G.Fit(G.Grid(), 640 * Scale + 1, 360 * Scale + 5, Eye).Unwrap();
+        const Left: G.Rect := G.Project(
+          View,
+          G.Rect(X := -1000000064, Y := -100, Width := 64, Height := 8),
+          None
+        ).Unwrap();
+        const Right: G.Rect := G.Project(
+          View,
+          G.Rect(X := -1000000000, Y := -100, Width := 64, Height := 8),
+          None
+        ).Unwrap();
+        Assert.IsTrue(Left.X + Left.Width = Right.X);
+        Assert.IsTrue(View.Pick(Right.X - 1, 2).Unwrap().X = -1000000001);
+        Assert.IsTrue(View.Pick(Right.X, 2).Unwrap().X = -1000000000);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SuspendedAndExtremeInputs();
+begin
+  Assert.IsTrue(G.Fit(G.Grid(), 0, 150, G.Camera()) is None);
+  Assert.IsTrue(G.Fit(G.Grid(), 640, 0, G.Camera()) is None);
+  Assert.IsTrue(G.Fit(G.Grid(Width := -1), 640, 360, G.Camera()) is None);
+  Assert.IsTrue(G.Fit(G.Grid(), 640, 360, G.Camera(Zoom := 0)) is None);
+  Assert.IsTrue(G.Fit(G.Grid(), 640, 360, G.Camera(Zoom := 65)) is None);
+  Assert.IsTrue(G.Fit(G.Grid(), 32769, 360, G.Camera()) is None);
+  const Largest: G.Viewport := G.Fit(
+    G.Grid(Width := 1, Height := 1),
+    32768,
+    32768,
+    G.Camera(Zoom := 64)
+  ).Unwrap();
+  Assert.IsTrue(Largest.Pick(32767, 32767) = Some(G.Point(X := 0, Y := 0)));
+  var Bad: G.Viewport := Largest;
+  Bad.Crop.X := 2147483647;
+  Assert.IsFalse(Bad.IsValid());
+  Assert.IsTrue(Bad.Pick(0, 0) is None);
+  Assert.IsTrue(G.Project(Bad, G.Rect(Width := 1, Height := 1), None) is None);
+  const View: G.Viewport := G.Fit(
+    G.Grid(),
+    640,
+    360,
+    G.Camera(X := 2147483647, Y := -2147483648, Zoom := 64)
+  ).Unwrap();
+  Assert.IsTrue(View.Pick(64, 0).Unwrap().X = 2147483648);
+  Assert.IsTrue(
+    G.Project(
+      View,
+      G.Rect(X := -2147483648, Y := -2147483648, Width := 16384, Height := 1),
+      None
+    ) is None
+  );
+  Assert.IsTrue(
+    G.Project(
+      View,
+      G.Rect(X := 2147483647, Y := -2147483648, Width := 1, Height := 1),
+      None
+    ) = Some(G.Rect(Width := 64, Height := 64))
+  );
+end procedure;
+
+end unit;
+

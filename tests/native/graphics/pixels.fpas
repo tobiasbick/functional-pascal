@@ -1,0 +1,406 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program TexturePixels;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Descriptors as Descriptors;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Images as Images;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Pipeline as Pipeline;
+uses Std.Graphics.Vulkan.Quads as Quads;
+uses Std.Graphics.Vulkan.RenderPass as RenderPass;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Scope as Scope;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+uses Std.Ui.Window as Window;
+
+uses Tests.Native.Graphics.Reference as Reference;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Targets = record
+  Image: Memory.Allocation;
+  Buffer: Memory.Allocation;
+  View: uint64;
+  Pass: uint64;
+  Framebuffer: uint64;
+end record;
+
+type Destination = cpointer of Targets;
+
+type Surface = record
+  Data: Driver.View;
+  Target: Destination;
+
+  release procedure Close(Self: Surface);
+  begin
+    Resources.Drop(Self.Data, 'Framebuffer', Self.Target.Framebuffer);
+    Resources.Drop(Self.Data, 'RenderPass', Self.Target.Pass);
+    Resources.Drop(Self.Data, 'ImageView', Self.Target.View);
+    Memory.Drop(Self.Data, 'Image', Self.Target.Image);
+    Memory.Drop(Self.Data, 'Buffer', Self.Target.Buffer);
+  end procedure;
+end record;
+
+@C.Layout
+type ImageBarrier = record
+  Tag: uint32;
+  Next: uint64;
+  Source: uint32;
+  Target: uint32;
+  Before: uint32;
+  After: uint32;
+  Family: uint32;
+  Other: uint32;
+  Image: uint64;
+  Aspect: uint32;
+  First: uint32;
+  Count: uint32;
+  Base: uint32;
+  Layers: uint32;
+end record;
+
+@C.Layout
+type MemoryBarrier = record
+  Tag: uint32;
+  Next: uint64;
+  Source: uint32;
+  Target: uint32;
+end record;
+
+@C.Layout
+type Region = record
+  Offset: uint64;
+  RowLength: uint32;
+  Rows: uint32;
+  Aspect: uint32;
+  Level: uint32;
+  Base: uint32;
+  Layers: uint32;
+  X: int32;
+  Y: int32;
+  Z: int32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+end record;
+
+type Barrier = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint32;
+  Target: uint32;
+  Flags: uint32;
+  Count: uint32;
+  Global: option of cpointer of MemoryBarrier;
+  Buffers: uint32;
+  BufferBarriers: uint64;
+  ImagesCount: uint32;
+  ImageBarriers: option of cpointer of ImageBarrier
+);
+
+type Copy = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint64;
+  Layout: uint32;
+  Target: uint64;
+  Count: uint32;
+  var Area: Region
+);
+
+procedure Readback(Data: Driver.View; Target: Destination; Width: uint32; Height: uint32);
+begin
+  const Sync: Barrier := C.Assume(Driver.Device(Data, 'vkCmdPipelineBarrier').Unwrap());
+  const Read: Copy := C.Assume(Driver.Device(Data, 'vkCmdCopyImageToBuffer').Unwrap());
+  const Buffer: uint64 := C.Load(Data.Buffer);
+  const Image: uint64 := C.Load(Target.Image.Object);
+  using const Edge: C.Block of ImageBarrier := C.Allocate(1);
+  Edge.Store(
+    0, ImageBarrier(
+      Tag := 45, Source := $100, Target := $800, Before := 2, After := 6,
+      Family := $ffffffff, Other := $ffffffff, Image := Image, Aspect := 1, Count := 1, Layers := 1
+    )
+  );
+  Sync(Buffer, $400, $1000, 0, 0, None, 0, 0, 1, Some(Edge.Address()));
+  var Area: Region := Region(
+    Aspect := 1,
+    Layers := 1,
+    Width := Width,
+    Height := Height,
+    Depth := 1
+  );
+  Read(Buffer, Image, 6, C.Load(Target.Buffer.Object), 1, var Area);
+
+  using const Host: C.Block of MemoryBarrier := C.Allocate(1);
+  Host.Store(0, MemoryBarrier(Tag := 46, Source := $1000, Target := $2000));
+  Sync(Buffer, $1000, $4000, 0, 1, Some(Host.Address()), 0, 0, 0, None);
+end procedure;
+
+function Near(Channel: uint8; Expected: int64; Limit: int64): boolean;
+begin
+  const Difference: int64 := (cast Channel as int64) - Expected;
+  return (Difference >= -Limit) and (Difference <= Limit);
+end function;
+
+procedure Compare(
+  Bytes: cpointer of uint8;
+  View: G.Viewport;
+  Width: int32;
+  Height: int32;
+  Clear: G.Color;
+  Layers: array of Reference.Layer
+);
+begin
+  const Background: Reference.Pixel := Reference.Background(Clear);
+  for Y: int32 := 0 to Height - 1 do
+    for X: int32 := 0 to Width - 1 do
+      const Expected: Reference.Pixel := Reference.At(View, X, Y, Background, Layers);
+      const Limit: int64 := if Expected.Rounded then
+        2
+      else
+        0
+      end if;
+      const Index: int64 := (cast (Y * Width + X) as int64) * 4;
+      const R: uint8 := C.Load(C.Offset(Bytes, Index));
+      const Green: uint8 := C.Load(C.Offset(Bytes, Index + 1));
+      const B: uint8 := C.Load(C.Offset(Bytes, Index + 2));
+      const A: uint8 := C.Load(C.Offset(Bytes, Index + 3));
+      if not Near(R, Expected.R, Limit) or not Near(Green, Expected.G, Limit)
+        or not Near(B, Expected.B, Limit) or not Near(A, Expected.A, Limit)
+      then
+        Console.WriteLn($"sample {X},{Y} of {Width}x{Height} got {R},{Green},{B},{A}");
+        panic($"expected {Expected.R},{Expected.G},{Expected.B},{Expected.A}");
+      end if;
+    end for;
+  end for;
+end procedure;
+
+procedure Check(
+  Context: Canvas.Context;
+  W: int32;
+  H: int32;
+  Eye: G.Camera;
+  Clear: G.Color;
+  Layers: array of Reference.Layer
+);
+begin
+  const Session: Driver.Context := Context.Session;
+  const Data: Driver.View := Session.Data;
+  const Width: uint32 := cast W as uint32;
+  const Height: uint32 := cast H as uint32;
+  const View: G.Viewport := G.Fit(Context.Settings.Size, W, H, Eye).Unwrap();
+  var Items: array of G.Quad := [];
+  for Item: Reference.Layer in Layers do
+    Items := Items + [Item.Command];
+  end for;
+  const Frame: G.Frame := G.Frame(Revision := 0, Camera := Eye, Clear := Clear, Quads := Items);
+  discard Quads.Validate(Context, Frame).Unwrap();
+
+  using const Slots: C.Block of Targets := C.Allocate(1);
+  const Target: Destination := Slots.Address();
+  using const Owned: Surface := Surface(Data := Data, Target := Target);
+  discard Images.Open(Session, Target.Image, 43, $11, Width, Height).Unwrap();
+  discard Images.View(Data, C.Load(Target.Image.Object), 43, Target.View).Unwrap();
+  discard Memory.Buffer(
+    Session,
+    Target.Buffer,
+    (cast W as int64) * (cast H as int64) * 4,
+    true
+  ).Unwrap();
+  discard RenderPass.ColorPass(Data, 43, 2, Target.Pass).Unwrap();
+  discard RenderPass.Framebuffer(
+    Data,
+    C.Load(Target.Pass),
+    Target.View,
+    Width,
+    Height,
+    Target.Framebuffer
+  ).Unwrap();
+  discard Pipeline.Prepare(Context, C.Load(Target.Pass), 43).Unwrap();
+
+  discard Commands.BeginRecording(Data).Unwrap();
+  discard Commands.ColorPass(
+    Data,
+    C.Load(Target.Pass),
+    C.Load(Target.Framebuffer),
+    Width,
+    Height,
+    Quads.Background(Frame.Clear),
+    function(Device: Driver.View): result of (boolean, V.VulkanError) begin
+      return Quads.Paint(Context, View, Frame.Quads);
+    end function
+  ).Unwrap();
+  Readback(Data, Target, Width, Height);
+  discard Commands.EndRecording(Data).Unwrap();
+  discard Commands.Transfer(Data).Unwrap();
+  discard Mapping.Access(
+    Data, Target.Buffer, true, procedure(Address: cpointer of uint8) begin
+      Compare(Address, View, W, H, Clear, Layers);
+    end procedure
+  ).Unwrap();
+end procedure;
+
+function Exercise(Owner: Window.Handle; Presenter: Scope.Presenter): boolean;
+begin
+  const Session: Driver.Context := Scope.Borrow(Presenter);
+  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  const Settings: G.Options := G.Options(Size := G.Grid(Width := 13, Height := 11));
+  const Context: Canvas.Context := Canvas.Context(
+    Session := Session,
+    Data := Block.Address(),
+    Settings := Settings,
+    WindowId := C.Load(Session.Window.WindowId),
+    Id := C.Load(Session.Window.PresentationId)
+  );
+  discard Descriptors.Open(Context).Unwrap();
+
+  // A magenta guard column at both edges and two padding bytes between rows.
+  const Pixels: array of uint8 := [
+    cast 255 as uint8,
+    0,
+    255,
+    255,
+    255,
+    0,
+    0,
+    255,
+    0,
+    255,
+    0,
+    255,
+    0,
+    0,
+    255,
+    255,
+    255,
+    0,
+    255,
+    255,
+    91,
+    92,
+    255,
+    0,
+    255,
+    255,
+    255,
+    255,
+    255,
+    128,
+    16,
+    32,
+    64,
+    255,
+    255,
+    16,
+    96,
+    0,
+    255,
+    0,
+    255,
+    255,
+    93,
+    94,
+    255,
+    0,
+    255,
+    255,
+    0,
+    128,
+    255,
+    96,
+    255,
+    220,
+    16,
+    128,
+    12,
+    24,
+    36,
+    255,
+    255,
+    0,
+    255,
+    255
+  ];
+  const Source: G.Image := G.Image(Width := 5, Height := 3, Stride := 22, Pixels := Pixels);
+  const Linear: G.Image := G.Image(
+    Width := 5,
+    Height := 3,
+    Stride := 22,
+    Pixels := Pixels,
+    Space := G.Encoding.Linear
+  );
+  const First: G.Texture := Textures.Upload(Context, Source).Unwrap();
+  const Second: G.Texture := Textures.Upload(Context, Linear).Unwrap();
+  const A: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 1, Width := 3, Height := 3),
+      Destination := G.Rect(X := -3, Y := -2, Width := 10, Height := 9)
+    )
+  );
+  const B: Reference.Layer := Reference.Layer(
+    Image := Linear, Command := G.Quad(
+      Texture := Second,
+      Source := G.Rect(X := 1, Y := 1, Width := 3, Height := 2),
+      Destination := G.Rect(X := 0, Y := -1, Width := 9, Height := 9),
+      Clip := Some(G.Rect(X := 4, Y := 2, Width := 6, Height := 7))
+    )
+  );
+  const Empty: G.Color := G.Color(Red := 1.0, Alpha := 0.0);
+  const Tint: G.Color := G.Color(Red := 1.0, Green := 0.25, Blue := 0.5, Alpha := 0.5);
+  const Left: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 1, Width := 1, Height := 3),
+      Destination := G.Rect(X := -1000000032, Y := -5, Width := 32, Height := 11)
+    )
+  );
+  const Right: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 2, Width := 1, Height := 3),
+      Destination := G.Rect(X := -1000000000, Y := -5, Width := 32, Height := 11)
+    )
+  );
+  for Scale: int32 := 1 to 4 do
+    const W: int32 := 13 * Scale + 3;
+    const H: int32 := 11 * Scale + 1;
+    const Eye: G.Camera := G.Camera(X := -4, Y := -2);
+    Check(Context, W, H, Eye, Empty, [A]);
+    Check(Context, W, H, Eye, Empty, [A, B]);
+    Check(Context, W, H, Eye, Empty, [B, A]);
+    Check(Context, W, H, G.Camera(X := -1, Y := 0, Zoom := 2), Tint, [A, B]);
+    for Scroll: int32 := -1 to 1 do
+      Check(Context, W, H, G.Camera(X := -1000000006 + Scroll, Y := -5), Tint, [Left, Right]);
+    end for;
+  end for;
+
+  Check(Context, 9, 7, G.Camera(X := -3, Y := -1, Zoom := 2), Empty, [B, A]);
+  Check(Context, 7, 19, G.Camera(X := 100, Y := 90, Zoom := 3), Empty, [A, B]);
+  Check(Context, 3, 5, G.Camera(), Tint, []);
+
+  Descriptors.Close(Context);
+  Textures.Collect(Context, true);
+  return true;
+end function;
+
+begin
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(Title := 'FPAS offscreen pixels', Width := 320, Height := 180)
+  ).Unwrap();
+  discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
+  Console.WriteLn('31 offscreen pixel comparisons passed');
+end;
+
+end program;
+

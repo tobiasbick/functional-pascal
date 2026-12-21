@@ -20,6 +20,8 @@ Read the images after creation. Allocate an image view, a framebuffer and a comp
 Add a presentation fence for each image when the device supports the feature.
 The render pass clears one color attachment and leaves it ready for presentation.
 A clear requires no shaders or graphics pipeline.
+The [2D pipeline](shaders.md) requires a blendable sRGB attachment with the sRGB nonlinear color space.
+It rejects a normalized linear fallback. It can reuse a compatible pipeline and the same [textures](textures.md) after a resize.
 
 ## Replacement
 

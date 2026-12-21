@@ -3,6 +3,7 @@
 Present a solid color in a [native window](../ui/window.md).
 The program supplies the event loop. The presenter owns the Vulkan instance, surface, device and swapchain.
 Start with the [runnable example](vulkan/example.md).
+For textured rectangles, use [`Std.Graphics`](../graphics.md) on the same kind of window.
 
 ## Open a presentation scope
 

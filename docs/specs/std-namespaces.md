@@ -65,6 +65,7 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
+| [`Std.Graphics`](../pascal/std/graphics.md) | Draw 2D textures and convert between world and drawable pixels |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
 | `Std.Interop.C` | Describe C types and access C memory |
 | `Std.Io.Fs` | Filesystem metadata and the shared `IoError` family |
@@ -174,6 +175,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Gzip.Crc32`, `Std.Compress.Gzip.Deflate`, `Std.Compress.Gzip.History`, `Std.Compress.Gzip.Huffman`, `Std.Compress.Gzip.Inflate` | `Std.Compress.Gzip` |
+| `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
@@ -268,6 +270,7 @@ Moving a directory does not rename an API.
   the CUI bindings private. `Std.Console` owns terminal primitives.
 - [`Std.Ui.Window`](../pascal/std/ui/window.md) owns native windows, display modes and input.
   [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
+  [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
 
 ## Reserved names
 
@@ -276,7 +279,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Graphics | `Std.Graphics` | [Portable drawing](../future/game/graphics.md) |
 | Audio | `Std.Audio` | [Playback and mixing](../future/game/audio/README.md) independent of desktop controls |
 | Games | `Std.Game` | [Simulation and game sessions](../future/game/engine.md) that can run without a window or sound device |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |

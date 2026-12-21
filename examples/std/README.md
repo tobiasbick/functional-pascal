@@ -54,6 +54,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 
 - [Vulkan window](graphics/vulkan/window.fpas). Use a native event loop to change color, presentation mode and fullscreen state.
   See the [controls and desktop options](../../docs/pascal/std/graphics/vulkan/example.md).
+- [Pixel art scene](graphics/texture.fpas). Upload two textures, move the camera and select tiles.
+  See the [drawing controls](../../docs/pascal/std/graphics/texture.md).
 
 ## Io
 

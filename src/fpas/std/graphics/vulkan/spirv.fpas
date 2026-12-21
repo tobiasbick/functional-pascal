@@ -1,0 +1,398 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Spirv;
+
+// Stage-specific interface of the two fixed SPIR-V 1.0 modules.
+public type Stage = enum
+  // Generate four strip vertices from VertexIndex.
+  Vertex;
+  // Select texels from a combined image sampler.
+  Fragment;
+end enum;
+
+// Native words, including the five-word SPIR-V header.
+public type Words = array of uint32;
+
+// Select the addressing and memory models.
+public const MemoryModel: int64 := 14;
+// Name the entry point and its input and output variables.
+public const EntryPoint: int64 := 15;
+// Set a stage-specific execution mode.
+public const ExecutionMode: int64 := 16;
+// Require a module capability.
+public const Capability: int64 := 17;
+// Declare the void type.
+public const TypeVoid: int64 := 19;
+// Declare an integer type.
+public const TypeInt: int64 := 21;
+// Declare a floating-point type.
+public const TypeFloat: int64 := 22;
+// Declare a homogeneous vector type.
+public const TypeVector: int64 := 23;
+// Describe the sampled image.
+public const TypeImage: int64 := 25;
+// Combine a sampler and its image type.
+public const TypeSampledImage: int64 := 27;
+// Declare the push constant block type.
+public const TypeStruct: int64 := 30;
+// Declare a typed pointer in a storage class.
+public const TypePointer: int64 := 32;
+// Declare a function signature.
+public const TypeFunction: int64 := 33;
+// Define a scalar constant.
+public const Constant: int64 := 43;
+// Define a constant vector from scalar constants.
+public const ConstantComposite: int64 := 44;
+// Begin the entry function.
+public const FunctionStart: int64 := 54;
+// End the entry function.
+public const FunctionEnd: int64 := 56;
+// Declare a variable.
+public const Variable: int64 := 59;
+// Read a value through a pointer.
+public const Load: int64 := 61;
+// Write a value through a pointer.
+public const Store: int64 := 62;
+// Assign an interface or layout decoration.
+public const Decorate: int64 := 71;
+// Assign a byte offset to one block member.
+public const MemberDecorate: int64 := 72;
+// Select vector components.
+public const VectorShuffle: int64 := 79;
+// Combine scalar values into a vector.
+public const CompositeConstruct: int64 := 80;
+// Extract one block member.
+public const CompositeExtract: int64 := 81;
+// Sample a texture at an explicit level of detail.
+public const ImageSampleExplicitLod: int64 := 88;
+// Truncate floating-point values to signed integers.
+public const ConvertFToS: int64 := 110;
+// Convert signed integers to floating-point values.
+public const ConvertSToF: int64 := 111;
+// Add integers.
+public const IAdd: int64 := 128;
+// Add floating-point values.
+public const FAdd: int64 := 129;
+// Subtract integers.
+public const ISub: int64 := 130;
+// Subtract floating-point values.
+public const FSub: int64 := 131;
+// Multiply integers.
+public const IMul: int64 := 132;
+// Divide signed integers.
+public const SDiv: int64 := 135;
+// Divide floating-point values.
+public const FDiv: int64 := 136;
+// Shift bits right and insert zero bits.
+public const ShiftRightLogical: int64 := 194;
+// Select bits with a mask.
+public const BitwiseAnd: int64 := 199;
+// Begin the single basic block.
+public const Label: int64 := 248;
+// Return from the entry function.
+public const ReturnVoid: int64 := 253;
+
+// Append Opcode and its Operands to Code, including the instruction word count.
+public procedure Emit(var Code: Words; Opcode: int64; Operands: array of int64);
+requires (Opcode > 0) and (Opcode <= 65535) and (Operands.Length() < 65535);
+begin
+  const Header: uint32 := cast (((Operands.Length() + 1) shl 16) or Opcode) as uint32;
+  Code := Code + [Header];
+  for Value: int64 in Operands do
+    Code := Code + [cast Value as uint32];
+  end for;
+end procedure;
+
+// d defines an ID, i references an ID, and l is a literal. This grammar is
+// deliberately limited to the exact instruction shapes of these two shaders.
+function Shape(Opcode: int64; Count: int64): string;
+begin
+  case Opcode of
+    when Capability:
+      return 'l';
+    when MemoryModel:
+      return 'll';
+    when EntryPoint:
+      return 'lillii';
+    when ExecutionMode:
+      return 'il';
+    when Decorate:
+      return if Count = 3 then
+        'il'
+      else
+        'ill'
+      end if;
+    when MemberDecorate:
+      return 'illl';
+    when TypeVoid, Label:
+      return 'd';
+    when TypeInt:
+      return 'dll';
+    when TypeFloat:
+      return 'dl';
+    when TypeVector:
+      return 'dil';
+    when TypeImage:
+      return 'dillllll';
+    when TypeFunction, TypeSampledImage:
+      return 'di';
+    when TypePointer:
+      return 'dli';
+    when TypeStruct:
+      return 'diiiiiii';
+    when Constant, Variable:
+      return 'idl';
+    when FunctionStart:
+      return 'idli';
+    when Load, ConvertSToF, ConvertFToS:
+      return 'idi';
+    when Store:
+      return 'ii';
+    when ConstantComposite, IAdd, FAdd, ISub, FSub, IMul, SDiv, FDiv, ShiftRightLogical, BitwiseAnd:
+      return 'idii';
+    when VectorShuffle:
+      return 'idiill';
+    when CompositeConstruct:
+      return 'idiiii';
+    when CompositeExtract:
+      return 'idil';
+    when ImageSampleExplicitLod:
+      return 'idiili';
+    when ReturnVoid, FunctionEnd:
+      return '';
+    else
+      return '?';
+  end case;
+end function;
+
+function Decoration(Target: Stage; Id: uint32; Kind: uint32; Value: uint32): int64;
+begin
+  if Target = Stage.Vertex then
+    if (Id = 2) and (Kind = 11) and (Value = 42) then
+      return 1;
+    end if;
+
+    if (Id = 3) and (Kind = 11) and (Value = 0) then
+      return 2;
+    end if;
+  else
+    if (Id = 2) and (Kind = 11) and (Value = 15) then
+      return 1;
+    end if;
+
+    if (Id = 3) and (Kind = 30) and (Value = 0) then
+      return 2;
+    end if;
+
+    if (Id = 18) and (Kind = 34) and (Value = 0) then
+      return 4;
+    end if;
+
+    if (Id = 18) and (Kind = 33) and (Value = 0) then
+      return 8;
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+function Binding(Pixel: boolean; Pointer: uint32; Id: uint32; Storage: uint32): int64;
+begin
+  const InputType: uint32 := if Pixel then
+    13
+  else
+    12
+  end if;
+  if (Id = 2) and (Pointer = InputType) and (Storage = 1) then
+    return 1;
+  end if;
+
+  if (Id = 3) and (Pointer = InputType + 1) and (Storage = 3) then
+    return 2;
+  end if;
+
+  if Pixel and (Id = 18) and (Pointer = 17) and (Storage = 0) then
+    return 4;
+  end if;
+
+  if Pixel and (Id = 21) and (Pointer = 20) and (Storage = 9) then
+    return 8;
+  end if;
+
+  return 0;
+end function;
+
+// Check Code for Target before module creation. Check instruction boundaries,
+// all result IDs, the entry point, stage interface, descriptors and push offsets.
+public function Valid(Code: Words; Target: Stage): boolean;
+begin
+  const Pixel: boolean := Target = Stage.Fragment;
+  const Bound: int64 := if Pixel then
+    53
+  else
+    26
+  end if;
+  if (Code.Length() < 5) or (Code.Length() > 1024) or (Code[
+    0
+  ] <> $07230203) or (Code[1] <> $00010000)
+    or (cast Code[3] as int64 <> Bound) or (Code[4] <> 0)
+  then
+    return false;
+  end if;
+
+  var Defined: int64 := 0;
+  var Decorations: int64 := 0;
+  var Variables: int64 := 0;
+  var Members: int64 := 0;
+  var Entry: boolean := false;
+  var UpperLeft: boolean := false;
+  var Block: boolean := false;
+  var Started: boolean := false;
+  var Labeled: boolean := false;
+  var Stored: boolean := false;
+  var Returned: boolean := false;
+  var Ended: boolean := false;
+  var At: int64 := 5;
+  while At < Code.Length() do
+    const First: int64 := cast Code[At] as int64;
+    const Count: int64 := First shr 16;
+    const Opcode: int64 := First and 65535;
+    const Spec: string := Shape(Opcode, Count);
+    if Ended or (Spec = '?') or (Spec.Length() + 1 <> Count) or (At + Count > Code.Length())
+      or ((At = 5) and (Opcode <> Capability)) or ((At = 7) and (Opcode <> MemoryModel))
+      or ((At = 10) and (Opcode <> EntryPoint)) or (Started and not Labeled and (Opcode <> Label))
+      or (Stored and not Returned and (Opcode <> ReturnVoid)) or (Returned and (Opcode <>
+      FunctionEnd))
+    then
+      return false;
+    end if;
+
+    for I: int64 := 1 to Count - 1 do
+      const Role: char := Spec[I - 1];
+      if Role <> 'l' then
+        const Id: int64 := cast Code[At + I] as int64;
+        if (Id = 0) or (Id >= Bound) then
+          return false;
+        end if;
+
+        if Role = 'd' then
+          const Bit: int64 := 1 shl Id;
+          if (Defined and Bit) <> 0 then
+            return false;
+          end if;
+
+          Defined := Defined or Bit;
+        end if;
+      end if;
+    end for;
+
+    case Opcode of
+      when Capability:
+        if (At <> 5) or (Code[At + 1] <> 1) then
+          return false;
+        end if;
+      when MemoryModel:
+        if (At <> 7) or (Code[At + 1] <> 0) or (Code[At + 2] <> 1) then
+          return false;
+        end if;
+      when EntryPoint:
+        const Model: uint32 := if Pixel then
+          4
+        else
+          0
+        end if;
+        if Entry or (Code[At + 1] <> Model) or (Code[At + 2] <> 1)
+          or (Code[At + 3] <> $6e69616d) or (Code[At + 4] <> 0)
+          or (Code[At + 5] <> 2) or (Code[At + 6] <> 3)
+        then
+          return false;
+        end if;
+
+        Entry := true;
+      when ExecutionMode:
+        if UpperLeft or not Pixel or (Code[At + 1] <> 1) or (Code[At + 2] <> 7) then
+          return false;
+        end if;
+
+        UpperLeft := true;
+      when Decorate:
+        if Count = 3 then
+          if Block or not Pixel or (Code[At + 1] <> 19) or (Code[At + 2] <> 2) then
+            return false;
+          end if;
+
+          Block := true;
+        else
+          const Mask: int64 := Decoration(Target, Code[At + 1], Code[At + 2], Code[At + 3]);
+          if (Mask = 0) or ((Decorations and Mask) <> 0) then
+            return false;
+          end if;
+
+          Decorations := Decorations or Mask;
+        end if;
+      when MemberDecorate:
+        const Index: int64 := cast Code[At + 2] as int64;
+        if not Pixel or (Code[At + 1] <> 19) or (Index <> Members) or (Code[At + 3] <> 35)
+          or (cast Code[At + 4] as int64 <> Index * 8)
+        then
+          return false;
+        end if;
+
+        Members := Members + 1;
+      when Variable:
+        const Flag: int64 := Binding(Pixel, Code[At + 1], Code[At + 2], Code[At + 3]);
+        if Started or (Flag = 0) then
+          return false;
+        end if;
+
+        Variables := Variables or Flag;
+      when FunctionStart:
+        if Started or (Code[At + 1] <> 4) or (Code[At + 2] <> 1)
+          or (Code[At + 3] <> 0) or (Code[At + 4] <> 5)
+        then
+          return false;
+        end if;
+
+        Started := true;
+      when Label:
+        if not Started or Labeled then
+          return false;
+        end if;
+
+        Labeled := true;
+      when Store:
+        if not Labeled or (Code[At + 1] <> 3) or ((cast Code[At + 2] as int64) <> Bound - 1) then
+          return false;
+        end if;
+
+        Stored := true;
+      when ReturnVoid:
+        if not Stored then
+          return false;
+        end if;
+
+        Returned := true;
+      when FunctionEnd:
+        if not Returned then
+          return false;
+        end if;
+
+        Ended := true;
+      else
+        null;
+    end case;
+
+    At := At + Count;
+  end while;
+
+  const Complete: boolean := if Pixel then
+    (Decorations = 15) and (Members = 7)
+  else
+    Decorations = 3
+  end if;
+  return Complete and Ended and Entry and (UpperLeft = Pixel) and (Block = Pixel)
+    and (Defined = (1 shl Bound) - 2) and (Variables = Decorations);
+end function;
+
+end unit;
+

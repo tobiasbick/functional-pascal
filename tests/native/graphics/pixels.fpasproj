@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "texture-pixels",
+  "kind": "program",
+  "root": "../../..",
+  "namespaces": ["Tests.Native.Graphics.Reference"],
+  "entry": "pixels.fpas"
+}

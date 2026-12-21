@@ -11,15 +11,14 @@ uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-// Build a private Probe against an isolated SDK with extra Units. Check that the
-// unmodified SDK rejects the private import, then verify the exact Output.
-public procedure RunProbe(Probe: string; Units: array of string; Output: string);
-requires (Probe <> '') and (Units.Length() > 0);
+// Check that the SDK rejects private imports in the native SourceFile.
+// Build probe.exe in Directory with extra Units in a scratch copy of the library.
+public procedure BuildProbe(Directory: string; SourceFile: string; Units: array of string);
+requires (Directory <> '') and (SourceFile <> '') and (Units.Length() > 0);
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Root: string := Harness.Join(Work.Directory, 'std');
-  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + Probe + '.fpas');
-  const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', Source], 1);
+  const Root: string := Harness.Join(Directory, 'std');
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + SourceFile);
+  const Denied: Harness.Execution := Harness.Compiler(Directory, ['check', Source], 1);
   Assert.ContainsText('FP3002', Denied.Diagnostic);
   Assert.ContainsText('internal to the FPAS standard library', Denied.Diagnostic);
 
@@ -35,9 +34,17 @@ begin
 
   discard File.WriteText(Path, Strings.Replace(Manifest, Start, Entries)).Unwrap();
   const Built: Harness.Execution := Harness.CompilerWithTimeout(
-    Work.Directory, ['build', '--std-root=std', Source, 'probe.exe'], 0, 180000
+    Directory, ['build', '--std-root=std', Source, 'probe.exe'], 0, 180000
   );
   Harness.ExpectText(Built.Diagnostic, []);
+end procedure;
+
+// Build a private Probe with extra Units and verify the exact Output.
+public procedure RunProbe(Probe: string; Units: array of string; Output: string);
+requires (Probe <> '') and (Units.Length() > 0);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  BuildProbe(Work.Directory, Probe + '.fpas', Units);
   Harness.Run(Work.Directory, 'probe.exe', [], 0, Output + #10, []);
 end procedure;
 

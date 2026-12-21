@@ -1,0 +1,446 @@
+// [Documentation](../../../docs/pascal/std/graphics/texture.md)
+
+program TextureWindow;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+// Generate the asymmetric checkerboard in memory. All coordinates in this
+// section are texture pixels. The three corner tiles mark the channel order.
+function Wave(X: int64; Period: int64): int64;
+begin
+  const T: int64 := X mod Period;
+  return if T < Period div 2 then
+    T
+  else
+    Period - T
+  end if;
+end function;
+
+function Sky(X: int64; Y: int64): int64;
+begin
+  const Bands: array of int64 := [
+    $161538, $252052, $362967, $4d347e, $6d428c,
+    $945194, $c36391, $eb7b86, $ff9a79, $ffbd84, $ffcf8c
+  ];
+  const Dither: int64 := if (X + Y) mod 2 = 0 then
+    1
+  else
+    0
+  end if;
+  const Band: int64 := (Y + Dither) div 13;
+  const Light: int64 := (X - 302) * (X - 302) + (Y - 101) * (Y - 101);
+  if Light < 37 * 37 then
+    if Y < 101 then
+      return $fff3ab;
+    end if;
+
+    if (Y mod 6) > (Y - 101) div 9 then
+      return $ffda87;
+    end if;
+  end if;
+
+  if (Y < 76) and ((X * 373 + Y * 601 + X * Y * 7) mod 389 = 1) then
+    return $fff8c9;
+  end if;
+
+  if (Y < 50) and ((X * 59 + Y * 67) mod 113 = 0) then
+    return $a291c8;
+  end if;
+
+  if (Y >= 67) and (Y < 109) and ((Y + 2) mod 17 < 2)
+    and (Wave(X + Y * 11, 93) < 17) and (Light > 1700)
+  then
+    return $ffb087;
+  end if;
+
+  return if Band >= Bands.Length() then
+    $ffcf8c
+  else
+    Bands[Band]
+  end if;
+end function;
+
+function Terrain(X: int64; Y: int64): int64;
+begin
+  if Y >= 154 then
+    const Column: int64 := X div 16;
+    const Row: int64 := (Y - 154) div 16;
+    if (Row = 0) and (Column = 5) then
+      return $ef465e;
+    end if;
+
+    if (Row = 0) and (Column = 6) then
+      return $60d9a8;
+    end if;
+
+    if (Row = 0) and (Column = 7) then
+      return $497be6;
+    end if;
+
+    if ((Column + Row) mod 2) = 0 then
+      return if Row = 0 then
+        $387988
+      else
+        $2c586f
+      end if;
+    end if;
+
+    return if Row = 0 then
+      $28576a
+    else
+      $1d3755
+    end if;
+  end if;
+
+  // Silhouettes of different heights mark the near edge of the board.
+  const Base: int64 := 149 + Wave(X, 42) div 5;
+  if Y >= Base then
+    return $142541;
+  end if;
+  const Tree: int64 := X div 13;
+  const Height: int64 := 11 + (Tree * 37 + Tree * Tree * 13) mod 17;
+  const D: int64 := Y - (151 - Height);
+  const Branch: int64 := Wave(X + 6, 13);
+  if (D >= 0) and ((Branch = 0) or (Branch <= (D mod 7 + D div 3) div 2)) then
+    return $142541;
+  end if;
+
+  const Near: int64 := 145 - Wave(X + 42, 124) div 3 - Wave(X, 34) div 4;
+  if Y >= Near then
+    return $283765;
+  end if;
+  const Mid: int64 := 141 - Wave(X + 27, 154) div 2 - Wave(X + 7, 37) div 3;
+  if Y >= Mid then
+    return if (X + 27) mod 154 >= 77 then
+      $644676
+    else
+      $48386b
+    end if;
+  end if;
+  const Far: int64 := 137 - Wave(X + 51, 196) div 2 - Wave(X + 13, 61) div 2;
+  if Y >= Far then
+    if Y < 92 + Wave(X, 19) then
+      return $ffc492;
+    end if;
+
+    return if (X + 51) mod 196 >= 98 then
+      $b96185
+    else
+      $935383
+    end if;
+  end if;
+
+  return Sky(X, Y);
+end function;
+
+function MakeImage(Marker: boolean): G.Image;
+begin
+  const W: int64 := if Marker then
+    16
+  else
+    480
+  end if;
+  const H: int64 := if Marker then
+    16
+  else
+    240
+  end if;
+  const Colors: array of int64 := array.Generate(
+    W * H, function(I: int64): int64 begin
+      const X: int64 := I mod W;
+      const Y: int64 := I div W;
+      if Marker then
+        return if (X > 0) and (Y > 0) and (X < W - 1) and (Y < H - 1) then
+          $fff5ab24
+        else
+          $fff5abff
+        end if;
+      end if;
+
+      return (Terrain(X, Y) shl 8) or 255;
+    end function
+  );
+  const Bytes: array of uint8 := array.Generate(
+    W * H * 4, function(I: int64): uint8 begin
+      const Shift: int64 := (3 - I mod 4) * 8;
+      return cast ((Colors[I div 4] shr Shift) and 255) as uint8;
+    end function
+  );
+  return G.Image(Width := cast W as int32, Height := cast H as int32, Pixels := Bytes);
+end function;
+
+type Model = record
+  Eye: G.Camera := G.Camera();
+  Hover: option of G.Point := None;
+  Selection: option of G.Point := None;
+  Running: boolean := true;
+end record;
+
+type Message = record
+  Item: Window.Event;
+  Displayed: option of G.Viewport;
+end record;
+
+type Session = Mvu.Session of (Model, Message, Message, boolean);
+
+type Transition = Mvu.Transition of (Model, Message, boolean);
+
+type Outcome = result of (boolean, G.GraphicsError);
+
+function Checked of T(Value: result of (T, Window.WindowError)): result of (T, G.GraphicsError);
+begin
+  return case Value of
+    when Ok(const Answer: T): Ok(Answer);
+    when Error(const Failure: Window.WindowError): Error(G.GraphicsError.WindowFailed(Failure));
+  end case;
+end function;
+
+function Clamp(N: int32; Low: int32; High: int32): int32;
+begin
+  return if N < Low then
+    Low
+  elsif N > High then
+    High
+  else
+    N
+  end if;
+end function;
+
+function Tile(Hit: option of G.Point): option of G.Point;
+begin
+  if Hit is None then
+    return None;
+  end if;
+  const P: G.Point := Hit.Unwrap();
+  return Some(G.Point(X := ((P.X + 160) div 32) * 32 - 160, Y := ((P.Y + 64) div 32) * 32 - 64));
+end function;
+
+function Update(State: Model; Input: Message): Transition;
+begin
+  const Item: Window.Event := Input.Item;
+  var Next: Model := State;
+  var Eye: G.Camera := State.Eye;
+  if Item.Kind = Window.Kind.Close then
+    Next.Running := false;
+  elsif (Item.Kind = Window.Kind.Key) and Item.Pressed then
+    case Item.Code of
+      when Window.Escape:
+        Next.Running := false;
+      when Window.Left:
+        Eye.X := Eye.X - 8;
+      when Window.Right:
+        Eye.X := Eye.X + 8;
+      when Window.Up:
+        Eye.Y := Eye.Y - 8;
+      when Window.Down:
+        Eye.Y := Eye.Y + 8;
+      when Window.Space:
+        return Transition(Model := Model());
+      else
+        null;
+    end case;
+
+    Next.Hover := None;
+  elsif (Item.Kind = Window.Kind.Focus) and not Item.Focused then
+    Next.Hover := None;
+  elsif (Input.Displayed is Some(_)) and (Item.Kind in [
+    Window.Kind.Button,
+    Window.Kind.Motion,
+    Window.Kind.Wheel
+  ])
+  then
+    const View: G.Viewport := Input.Displayed.Unwrap();
+    const Hit: option of G.Point := View.Pick(Item.X, Item.Y);
+    Next.Hover := Tile(Hit);
+    if (Item.Kind = Window.Kind.Button) and Item.Pressed then
+      if Item.Code = 1 then
+        Next.Selection := Next.Hover;
+      elsif Item.Code = 3 then
+        Next.Selection := None;
+      end if;
+    elsif (Item.Kind = Window.Kind.Wheel) and (Item.DeltaY <> 0) and (Hit is Some(_)) then
+      const Step: int32 := if Item.DeltaY > 0 then
+        1
+      else
+        -1
+      end if;
+      Eye.Zoom := Clamp(Eye.Zoom + Step, 1, 4);
+      const Span: int32 := View.Scale * Eye.Zoom;
+      Eye.X := (cast Hit.Unwrap().X as int32) - (Item.X - View.OriginX()) div Span;
+      Eye.Y := (cast Hit.Unwrap().Y as int32) - (Item.Y - View.OriginY()) div Span;
+    end if;
+  end if;
+
+  Eye.X := Clamp(Eye.X, -160, 800 - (640 + Eye.Zoom - 1) div Eye.Zoom);
+  Eye.Y := Clamp(Eye.Y, -52, 428 - (360 + Eye.Zoom - 1) div Eye.Zoom);
+  Next.Eye := Eye;
+  return Transition(Model := Next);
+end function;
+
+function Highlight(Key: G.Texture; P: G.Point): G.Quad;
+begin
+  return G.Quad(
+    Texture := Key, Source := G.Rect(Width := 16, Height := 16),
+    Destination := G.Rect(X := cast P.X as int32, Y := cast P.Y as int32, Width := 32, Height := 32)
+  );
+end function;
+
+function Picture(State: Model; Scene: G.Texture; Outline: G.Texture; Revision: uint64): G.Frame;
+begin
+  var Items: array of G.Quad := [
+    G.Quad(
+      Texture := Scene, Source := G.Rect(Width := 480, Height := 240),
+      Destination := G.Rect(X := -160, Y := -52, Width := 960, Height := 480)
+    )
+  ];
+  if State.Selection is Some(_) then
+    Items := Items + [Highlight(Outline, State.Selection.Unwrap())];
+  end if;
+
+  if (State.Hover is Some(_)) and (State.Hover <> State.Selection) then
+    Items := Items + [Highlight(Outline, State.Hover.Unwrap())];
+  end if;
+
+  return G.Frame(
+    Revision := Revision,
+    Camera := State.Eye,
+    Clear := G.Color(Red := 0.003, Green := 0.005, Blue := 0.012),
+    Quads := Items
+  );
+end function;
+
+function Pump(
+  Owner: Window.Handle;
+  Renderer: G.Renderer;
+  var State: Session;
+  Scene: G.Texture;
+  Outline: G.Texture
+): Outcome;
+begin
+  const Once: boolean := '--once' in Process.Arguments();
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  var Displayed: option of G.Viewport := None;
+  var Dirty: boolean := true;
+  while Mvu.Model(State).Running do
+    for I: int64 := 1 to 64 do
+      const Pending: option of Window.Event := try Checked(Window.Poll(Owner));
+      if Pending is None then
+        break;
+      end if;
+      const Item: Window.Event := Pending.Unwrap();
+      const Before: Model := Mvu.Model(State);
+      Mvu.Dispatch(var State, Message(Item := Item, Displayed := Displayed));
+      Dirty := Dirty or (Before <> Mvu.Model(State))
+        or (Item.Kind in [Window.Kind.Geometry, Window.Kind.Redraw, Window.Kind.Overflow]);
+      if not Mvu.Model(State).Running then
+        return Ok(true);
+      end if;
+    end for;
+    const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+    if Once and (Now >= Until) then
+      return Ok(false);
+    end if;
+    var Deadline: option of uint64 := if Once then
+      Some(Until)
+    else
+      None
+    end if;
+    const Current: Window.Snapshot := try Checked(Window.Inspect(Owner));
+    if Dirty and Current.Visible and not Current.Transitioning then
+      const Frame: G.Frame := Picture(Mvu.Model(State), Scene, Outline, Current.Revision);
+      const Result: G.Report := try G.Draw(Renderer, Frame);
+      if Result.Status = G.Status.Presented then
+        Displayed := Result.View;
+        Dirty := false;
+        const View: G.Viewport := Displayed.Unwrap();
+        var Title: string := $"FPAS · {Current.Width}×{Current.Height} · scale {View.Scale} · zoom {View.Camera.Zoom} · camera {View.Camera.X},{View.Camera.Y}";
+        const Selection: option of G.Point := Mvu.Model(State).Selection;
+        if Selection is Some(_) then
+          const P: G.Point := Selection.Unwrap();
+          Title := Title + $" · selected {P.X},{P.Y}";
+        end if;
+
+        discard try Checked(Window.SetTitle(Owner, Title));
+        if Once then
+          Console.WriteLn(
+            Title + $" · draws {Result.DrawCalls} · uploaded {Result.UploadedBytes} bytes"
+          );
+          return Ok(true);
+        end if;
+      else
+        Deadline := Some(Now + 8);
+      end if;
+    end if;
+
+    discard try Checked(Window.Wait(Owner, Deadline));
+  end while;
+
+  return Ok(true);
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+function Run(Owner: Window.Handle; Renderer: G.Renderer): Outcome;
+begin
+  const Scene: G.Texture := try G.Upload(Renderer, MakeImage(false));
+  const Outline: G.Texture := try G.Upload(Renderer, MakeImage(true));
+  var State: Session := Mvu.Start(Model(), Update, Notify, 64);
+  const Answer: Outcome := Pump(Owner, Renderer, var State, Scene, Outline);
+  Mvu.Close(var State);
+  discard try Answer;
+  discard try G.ReleaseTexture(Renderer, Outline);
+  discard try G.ReleaseTexture(Renderer, Scene);
+  return Answer;
+end function;
+
+function Start(): result of (boolean, Window.WindowError);
+begin
+  const Args: array of string := Process.Arguments();
+  const Desktop: Window.Backend := if '--x11' in Args then
+    Window.Backend.X11
+  elsif '--wayland' in Args then
+    Window.Backend.Wayland
+  else
+    Window.Backend.Automatic
+  end if;
+  using const Owner: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS pixels', Width := 1280, Height := 720, Desktop := Desktop)
+  );
+  Console.WriteLn(
+    'Arrows pan · wheel zooms · click pins a tile · right click unpins · Space resets · Escape closes'
+  );
+  case G.WithRenderer(Owner, G.Options(), Run) of
+    when Ok(const Answer: boolean):
+      if not Answer then
+        Console.WriteErrorLn('No frame within five seconds.');
+      end if;
+
+      return Ok(Answer);
+    when Error(const Problem: G.GraphicsError):
+      Console.WriteErrorLn(Problem);
+      return Ok(false);
+  end case;
+end function;
+
+begin
+  case Start() of
+    when Ok(const Answer: boolean):
+      if not Answer then
+        Process.SetExitCode(1);
+      end if;
+    when Error(const Problem: Window.WindowError):
+      Console.WriteErrorLn(Problem);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

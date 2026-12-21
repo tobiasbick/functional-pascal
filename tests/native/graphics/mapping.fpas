@@ -1,0 +1,153 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program TextureMapping;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Range = record
+  Tag: uint32;
+  Next: uint64;
+  Handle: uint64;
+  Offset: uint64;
+  Size: uint64;
+end record;
+
+type MapCall = cpointer of function(
+  Device: uint64;
+  Handle: uint64;
+  Offset: uint64;
+  Size: uint64;
+  Flags: uint32;
+  var Address: option of cpointer of uint8
+): int32;
+
+type CacheCall = cpointer of function(Device: uint64; Count: uint32; var Area: Range): int32;
+
+type UnmapCall = cpointer of procedure(Device: uint64; Handle: uint64);
+
+var Bytes: option of cpointer of uint8 := None;
+var Trace: string := '';
+var ResultCode: int32 := 0;
+
+function Map(
+  Device: uint64;
+  Handle: uint64;
+  Offset: uint64;
+  Size: uint64;
+  Flags: uint32;
+  var Address: option of cpointer of uint8
+): int32;
+begin
+  if (Device <> 1) or (Handle <> 2) or (Offset <> 0) or (Size <> $ffffffffffffffff) or (Flags <>
+    0)
+  then
+    panic('Incomplete mapping');
+  end if;
+
+  Trace := Trace + 'map ';
+  Address := Bytes;
+  return 0;
+end function;
+
+procedure Unmap(Device: uint64; Handle: uint64);
+begin
+  if (Device <> 1) or (Handle <> 2) then
+    panic('Unmapped a different allocation');
+  end if;
+
+  Trace := Trace + 'unmap';
+end procedure;
+
+function Cache(Device: uint64; Count: uint32; var Area: Range): int32;
+begin
+  if (Device <> 1) or (Count <> 1) or (Area.Tag <> 6) or (Area.Next <> 0)
+    or (Area.Handle <> 2) or (Area.Offset <> 0) or (Area.Size <> $ffffffffffffffff)
+  then
+    panic('Incomplete mapped range');
+  end if;
+
+  Trace := Trace + 'sync ';
+  return ResultCode;
+end function;
+
+function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+begin
+  case Name of
+    when 'vkMapMemory':
+      const Start: MapCall := C.Callback(Map);
+      return Some(C.Erase(Start));
+    when 'vkUnmapMemory':
+      const Finish: UnmapCall := C.Callback(Unmap);
+      return Some(C.Erase(Finish));
+    when 'vkFlushMappedMemoryRanges', 'vkInvalidateMappedMemoryRanges':
+      Trace := Trace + Name + ' ';
+      const Update: CacheCall := C.Callback(Cache);
+      return Some(C.Erase(Update));
+    else
+      return None;
+  end case;
+end function;
+
+procedure Use(Address: cpointer of uint8);
+begin
+  Trace := Trace + 'access ';
+  C.Store(Address, cast 42 as uint8);
+end procedure;
+
+procedure Expect(Data: Driver.View; Slot: Memory.Slot; Readback: boolean; Events: string);
+begin
+  Trace := '';
+  const Outcome: result of (boolean, V.VulkanError) := Mapping.Access(Data, Slot, Readback, Use);
+  if Trace <> Events then
+    panic('Mapping order ' + Trace);
+  end if;
+
+  if ResultCode = -4 then
+    if not (Outcome is Error(V.VulkanError.DeviceLost(_))) or not C.Load(Data.Stopped) then
+      panic('Cache failure did not stop the device');
+    end if;
+  elsif Bytes is None then
+    if not (Outcome is Error(V.VulkanError.InvalidReply('vkMapMemory'))) then
+      panic('Missing mapping address');
+    end if;
+  else
+    discard Outcome.Unwrap();
+  end if;
+end procedure;
+
+begin
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Storage: C.Block of Memory.Allocation := C.Allocate(1);
+  using const Buffer: C.Block of uint8 := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Data: Driver.View := Block.Address();
+  const Slot: Memory.Slot := Storage.Address();
+  C.Store(Data.Resolve, Some(Lookup));
+  C.Store(Data.Device, cast 1 as uint64);
+  C.Store(Slot.Memory, cast 2 as uint64);
+  Expect(Data, Slot, false, 'map unmap');
+  Bytes := Some(Buffer.Address());
+  C.Store(Slot.Coherent, true);
+  Expect(Data, Slot, false, 'map access unmap');
+  Expect(Data, Slot, true, 'map access unmap');
+  C.Store(Slot.Coherent, false);
+  Expect(Data, Slot, false, 'map access vkFlushMappedMemoryRanges sync unmap');
+  Expect(Data, Slot, true, 'map vkInvalidateMappedMemoryRanges sync access unmap');
+  ResultCode := -4;
+  Expect(Data, Slot, true, 'map vkInvalidateMappedMemoryRanges sync unmap');
+  Console.WriteLn('texture mapping checks passed');
+end;
+
+end program;
+

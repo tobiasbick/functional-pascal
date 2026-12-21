@@ -1,6 +1,6 @@
 # Vulkan setup
 
-[`WithPresentation`](../vulkan.md) opens the installed Vulkan loader for the duration of a call.
+[`WithPresentation`](../vulkan.md) and [`WithRenderer`](../../graphics.md) open the installed Vulkan loader for the duration of a call.
 Windows uses `vulkan-1.dll`. Linux uses `libvulkan.so.1`.
 A [window-only program](../../ui/window.md) does not load Vulkan.
 
@@ -44,9 +44,12 @@ Enable [presentation fences](submission.md) only after checking matching instanc
 | `Native` | Keep both the operation name and the signed Vulkan result. |
 
 A setup failure releases the objects already created. The window remains with the caller.
+The [2D renderer](textures.md) creates its own device resources within this same scope.
+Each new scope has a separate presentation number on the owning window.
 
 ## Source
 
+- [Shared loader and presentation scope](../../../../../src/fpas/std/graphics/vulkan/scope.fpas)
 - [Dispatch and session state](../../../../../src/fpas/std/graphics/vulkan/driver.fpas)
 - [Extension enumeration and feature requirements](../../../../../src/fpas/std/graphics/vulkan/extensions.fpas)
 - [Loader version, instance and native surfaces](../../../../../src/fpas/std/graphics/vulkan/instance.fpas)

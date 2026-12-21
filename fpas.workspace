@@ -20,6 +20,7 @@
     "src/fpas/compiler/compiler-testing.fpasproj",
     "src/fpas/compiler/fpas.fpasproj",
     "tests/fpas/compiler/unit/compiler-tests.fpasproj",
+    "tests/fpas/std/audio-tests.fpasproj",
     "tests/fpas/std/compress-tests.fpasproj",
     "tests/fpas/std/crypto-tests.fpasproj",
     "tests/fpas/std/graphics-tests.fpasproj",
@@ -51,6 +52,7 @@
     "benchmarks/workloads/lifetimes-units.fpasproj",
     "benchmarks/workloads/lifetimes.fpasproj",
     "benchmarks/workloads/lifetimes-serial.fpasproj",
+    "benchmarks/audio/mixer.fpasproj",
     "benchmarks/graphics/sprites.fpasproj",
     "benchmarks/benchmarks.fpasproj"
   ]

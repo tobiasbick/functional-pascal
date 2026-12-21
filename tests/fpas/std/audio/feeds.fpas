@@ -1,0 +1,174 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Feeds;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Constant(Rate: int64; Count: int64; Level: float32): A.Clip;
+begin
+  return A.Clip.FromPcm(A.Format(SampleRate := Rate), array.CreateFilled(Count, Level)).Unwrap();
+end function;
+
+@Test.Fact
+procedure StartsShortFeedsOnlyAfterFinishAndDrainsExactlyOnce();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Mix, A.Format(), A.Playback()).Unwrap();
+  const Chunk: A.Clip := Constant(48000, 2, 0.5);
+  var Foreign: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  Assert.IsTrue(Pipe.Push(var Foreign, Chunk) is Error(A.AudioError.StaleVoice));
+  Assert.IsTrue(Pipe.Finish(var Foreign) is Error(A.AudioError.StaleVoice));
+  discard Pipe.Push(var Mix, Chunk).Unwrap();
+  const Empty: A.Block := A.Render(var Mix, 12).Unwrap();
+  Assert.Equal(0, Empty.Starved);
+  Assert.Equal(array.CreateFilled(24, cast 0.0 as float32), Empty.Samples);
+  Assert.Equal(2, Mix.State(Pipe.Id()).Unwrap().Buffered);
+
+  discard Pipe.Finish(var Mix).Unwrap();
+  Assert.IsTrue(Pipe.Push(var Mix, Chunk) is Error(A.AudioError.Closed));
+  Assert.IsTrue(Pipe.Finish(var Mix) is Error(A.AudioError.Closed));
+  const Tail: A.Block := A.Render(var Mix, 3).Unwrap();
+  const Expected: array of float32 := [0.5, 0.5, 0.5, 0.5, 0.0, 0.0];
+  Assert.Equal(Expected, Tail.Samples);
+  Assert.Equal(0, Tail.Starved);
+  Assert.Equal(14, A.Poll(var Mix).Unwrap().OutputFrame);
+  Assert.IsTrue(A.Poll(var Mix) is None);
+  Assert.IsTrue(Pipe.Finish(var Mix) is Error(A.AudioError.StaleVoice));
+  Assert.IsTrue(Pipe.Push(var Mix, Chunk) is Error(A.AudioError.StaleVoice));
+end procedure;
+
+@Test.Fact
+procedure LimitsFeedsAndRejectsAnEntireOversizedPush();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Mix, A.Format(), A.Playback()).Unwrap();
+  const Other: A.Feed := A.Feed.Start(var Mix, A.Format(), A.Playback()).Unwrap();
+  Assert.IsTrue(A.Feed.Start(var Mix, A.Format(), A.Playback()) is Error(A.AudioError.StreamLimit));
+  discard Other.Finish(var Mix).Unwrap();
+  Assert.Equal(Other.Id(), A.Poll(var Mix).Unwrap().Id);
+  Assert.IsTrue(
+    A.Feed.Start(
+      var Mix,
+      A.Format(Channels := 0),
+      A.Playback()
+    ) is Error(A.AudioError.InvalidOptions)
+  );
+  Assert.IsTrue(
+    A.Control(var Mix, Pipe.Id(), A.Change.Repeat(None)) is Error(A.AudioError.InvalidState)
+  );
+  Assert.IsTrue(Pipe.Push(var Mix, Constant(8000, 5, 0.25)) is Error(A.AudioError.InvalidData));
+
+  discard Pipe.Push(var Mix, Constant(48000, 8191, 0.25)).Unwrap();
+  const Before: A.VoiceState := Mix.State(Pipe.Id()).Unwrap();
+  Assert.IsTrue(Pipe.Push(var Mix, Constant(48000, 2, 1.0)) is Error(A.AudioError.Full));
+  Assert.Equal(Before, Mix.State(Pipe.Id()).Unwrap());
+  discard Pipe.Push(var Mix, Constant(48000, 1, -1.0)).Unwrap();
+  Assert.Equal(8192, Mix.State(Pipe.Id()).Unwrap().Buffered);
+  discard A.Render(var Mix, 256).Unwrap();
+  discard Pipe.Push(var Mix, Constant(48000, 256, 0.0)).Unwrap();
+  discard Pipe.Finish(var Mix).Unwrap();
+  for I: int64 := 1 to 31 do
+    const Part: A.Block := A.Render(var Mix, 256).Unwrap();
+    Assert.Equal(cast 0.25 as float32, Part.Samples[509]);
+    Assert.Equal(
+      if I = 31 then
+        cast -1.0 as float32
+      else
+        cast 0.25 as float32
+      end if, Part.Samples[510]
+    );
+  end for;
+
+  Assert.Equal(
+    array.CreateFilled(512, cast 0.0 as float32),
+    A.Render(var Mix, 256).Unwrap().Samples
+  );
+  Assert.Equal(8448, A.Poll(var Mix).Unwrap().Position.Frame);
+end procedure;
+
+@Test.Fact
+procedure StarvationFreezesTheFractionUntilTheNextNeighborArrives();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options(BlockFrames := 4096)).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Mix, A.Format(SampleRate := 24000), A.Playback()).Unwrap();
+  discard Pipe.Push(var Mix, Constant(24000, 3072, 0.5)).Unwrap();
+  discard A.Render(var Mix, 4096).Unwrap();
+  const Starved: A.Block := A.Render(var Mix, 2050).Unwrap();
+  Assert.Equal(3, Starved.Starved);
+  Assert.Equal(cast 0.5 as float32, Starved.Samples[4093]);
+  Assert.Equal(cast 0.0 as float32, Starved.Samples[4094]);
+  const Held: A.Cursor := A.Cursor(Frame := 3071, Fraction := 0.5);
+  Assert.Equal(Held, Mix.State(Pipe.Id()).Unwrap().Position);
+  discard A.Play(var Mix, Constant(48000, 1, 1.0), A.Playback()).Unwrap();
+  const Overlap: A.Block := A.Render(var Mix, 1).Unwrap();
+  Assert.Equal(1, Overlap.Starved);
+  Assert.Equal(cast 1.0 as float32, Overlap.Samples[0]);
+  Assert.Equal(Held, Mix.State(Pipe.Id()).Unwrap().Position);
+
+  discard Pipe.Push(var Mix, Constant(24000, 1, 1.0)).Unwrap();
+  discard Pipe.Finish(var Mix).Unwrap();
+  const Expected: array of float32 := [0.75, 0.75, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0];
+  Assert.Equal(Expected, A.Render(var Mix, 4).Unwrap().Samples);
+  Assert.Equal(0, Mix.ActiveVoices());
+end procedure;
+
+@Test.Fact
+procedure StopsAStarvedFeedWithoutWaitingForTheProducer();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options(BlockFrames := 4096)).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Mix, A.Format(), A.Playback()).Unwrap();
+  discard Pipe.Push(var Mix, Constant(48000, 3072, 0.25)).Unwrap();
+  Assert.Equal(1024, A.Render(var Mix, 4096).Unwrap().Starved);
+  discard A.Control(var Mix, Pipe.Id(), A.Change.Stop(9)).Unwrap();
+  Assert.Equal(5, A.Render(var Mix, 5).Unwrap().Starved);
+  Assert.Equal(4, A.Render(var Mix, 256).Unwrap().Starved);
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(A.EndReason.Stopped, Done.Reason);
+  Assert.Equal(4105, Done.OutputFrame);
+  Assert.Equal(3072, Done.Position.Frame);
+end procedure;
+
+@Test.Fact
+procedure BufferedAndStreamedStereoMatchAcrossRefills();
+begin
+  const Layout: A.Format := A.Format(SampleRate := 44100, Channels := 2);
+  var Data: array of float32 := [];
+  for I: int64 := 0 to 9000 do
+    const Value: float32 := cast ((cast (I mod 16) as float64) / 16.0) as float32;
+    Data := Data + [Value, -Value];
+  end for;
+  const Settings: A.Playback := A.Playback(Rate := 1.125, Pan := 0.25, FadeIn := 77);
+  var Full: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  var Streamed: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  discard A.Play(var Full, A.Clip.FromPcm(Layout, Data).Unwrap(), Settings).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Streamed, Layout, Settings).Unwrap();
+  var First: int64 := 0;
+  while Full.ActiveVoices() <> 0 do
+    while (First < 9001) and (Streamed.State(Pipe.Id()).Unwrap().Buffered < 3072) do
+      const Count: int64 := if First + 1024 > 9001 then
+        9001 - First
+      else
+        1024
+      end if;
+      const Chunk: A.Clip := A.Clip.FromPcm(
+        Layout,
+        Data[First * 2..(First + Count) * 2 - 1]
+      ).Unwrap();
+      discard Pipe.Push(var Streamed, Chunk).Unwrap();
+      First := First + Count;
+      if First = 9001 then
+        discard Pipe.Finish(var Streamed).Unwrap();
+      end if;
+    end while;
+
+    Assert.Equal(A.Render(var Full, 233).Unwrap(), A.Render(var Streamed, 233).Unwrap());
+  end while;
+
+  Assert.Equal(0, Streamed.ActiveVoices());
+  Assert.Equal(A.Poll(var Full).Unwrap().OutputFrame, A.Poll(var Streamed).Unwrap().OutputFrame);
+end procedure;
+
+end unit;
+

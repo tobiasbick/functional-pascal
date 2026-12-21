@@ -24,6 +24,12 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Local chat](ai/openai.fpas). List models or stream one answer from a running OpenAI-compatible server.
   See [run the example](../../docs/pascal/std/ai/openai.md#run-the-example) for the arguments.
 
+## Audio
+
+- [Harbor Chimes](audio/chimes.fpas). Mix a generated WAV clip and tones into an eight-second stereo file.
+- [Stream Wave](audio/stream.fpas). Read a WAV file in blocks and report the output frame count and peak.
+  See [run both examples](../../docs/pascal/std/audio/examples.md) for the commands.
+
 ## Bytes
 
 - [Packet](bytes/packet.fpas). Prefix a payload with its length and finish a `Std.Bytes` buffer.

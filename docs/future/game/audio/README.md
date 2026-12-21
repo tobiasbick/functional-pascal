@@ -1,18 +1,24 @@
 # Milestone 3. Audio output and mixing
 
-Deliver `Std.Audio` independently of the [window](../milestone-1/window.md), renderer and [game engine](../engine.md).
-Use a console program to play a quiet tone, repeat a short sound over itself and stream a longer WAV file.
-Build the mixer, resampler, [decoders](formats.md) and OS adapters in FPAS.
+[`Std.Audio`](../../../pascal/std/audio.md) mixes PCM, tones and [WAV sources](formats.md) without a window or a device.
+[Harbor Chimes](../../../pascal/std/audio/examples.md) creates a stereo WAV and the second example streams it in blocks.
+Both programs use FPAS. See the [offline measurements](#offline-measurements).
+
+Step 3.2 will put the mixer behind a playback thread.
+Step 3.3 will add the OS adapters. Step 3.4 will verify playback independently of the [game host](../engine.md).
 
 ## Proposed contract
+
+The [offline operations](../../../pascal/std/audio/mixer.md) act synchronously on a writable mixer.
+The following contract describes the future session and device layer.
 
 | Operation | Input | Result and lifetime |
 | --- | --- | --- |
 | `Outputs` | Current host | Snapshot of available endpoints and known capabilities. Revalidate an ID when opening. |
 | `Open` | An existing thread scope, output preference and limits | A scoped session after the output worker confirms the actual format and buffer size |
-| `LoadClip` | File path and decoded size limit | Immutable PCM clip. Decode once before the game needs it. |
+| `Clip.Load` | File path and decoded size limit | Immutable PCM clip. Decode once before the game needs it. |
 | `Play` | Borrowed session, source and playback settings | A new voice ID on admission. Replaying a clip starts an independent cursor. |
-| `Push` and `Finish` | A live PCM feed voice and complete frames, or end of input | Accepted, full or closed. A full queue consumes no frames. |
+| `Feed.Push` and `Feed.Finish` | A live PCM feed voice and complete frames, or end of input | Accepted, full or closed. A full queue consumes no frames. |
 | `Control` | Voice ID and a change to play state, gain, pan, rate, loop or fade | Command admission or a stale ID, unavailable operation or queue error |
 | `SetBusGain` | Effects, music, speech or master gain | A ramp applied to the selected group |
 | `Poll` | Borrowed session | An optional start, completion, stop, failure or device event |
@@ -27,20 +33,53 @@ A session release stops admission and invalidates remaining IDs.
 
 ## 3.1. Mix offline
 
-1. Define a frame as one sample per channel at the same instant.
-   Use interleaved stereo `float32` at 48000 frames per second for the first mix format.
-   Reject nonfinite input. Convert mono, source rates and the actual device format at explicit boundaries.
-2. Start with a 256-frame block, 64 active voices, two streamed sources and 256 commands.
-   Treat these as proposed defaults. Process a smaller last block without writing past its end.
-3. Give each voice its own fractional source position, gain ramp and playback rate.
-   Preserve phase across blocks. Start with linear interpolation and measure aliasing before selecting a better filter.
-   A rate change alters speed and pitch together.
-4. Define loop points in decoded source frames with an exclusive end. Preserve the fractional remainder at wrap.
-   Use sample counts for fades. Pause freezes the source cursor. Stop releases the voice after its final ramp.
-5. Apply mono panning or stereo balance, then group and master gains.
-   Accumulate voices in stable order. Limit the final output to the supported range and count clipped samples.
-6. Use synthetic silence, impulses, opposite channels and two overlapping tones.
-   Render the same sequence in different block sizes. Compare frame counts, channel order, loop boundaries and final positions.
+The [offline mixer](../../../pascal/std/audio/mixer.md) uses 48000 stereo frames per second and interleaved `float32` output.
+The default block holds 256 frames. The mixer allows 64 voices, including two PCM feeds, and 256 commands per update.
+Each voice has a source cursor, linear gain ramp, playback rate, pan and optional clip loop.
+The [WAV decoder](../../../pascal/std/audio/wav.md) returns complete clips and supports bounded reads at source frame offsets.
+A feeder supplies PCM outside the render call. Move file reads to decoder workers in step 3.2.
+
+Use the [sample and lifetime checks](../../../pascal/std/audio/testing.md) before changing resampling or device conversion.
+
+## Offline measurements
+
+The following runs used the working tree based on `dc30cf898`.
+Windows x86-64 and Linux x86-64 in WSL used the same [release benchmark](../../../pascal/std/audio/benchmark.md).
+No audio device participated. Each row covers 301 timed blocks after 16 warm-up blocks.
+The block duration is 5.33 ms. The last column counts longer calls.
+
+| Host | Effects | PCM feeds | Median ms | 99th percentile ms | Maximum ms | Over duration |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows | 1 | 0 | 0.102 | 0.188 | 0.534 | 0 |
+| Windows | 32 | 2 | 1.618 | 2.303 | 2.385 | 0 |
+| Windows | 64 | 0 | 3.018 | 3.846 | 4.085 | 0 |
+| Linux | 1 | 0 | 0.111 | 0.257 | 0.656 | 0 |
+| Linux | 32 | 2 | 1.730 | 2.624 | 2.874 | 0 |
+| Linux | 64 | 0 | 3.169 | 3.966 | 6.473 | 1 |
+
+All three workloads preserved the active voice counts and reported zero clipped samples and missing frames.
+Both hosts gave the same sample checksums and measured amplitudes.
+At 44100 Hz input, the 12000 Hz tone retained amplitude 0.779. An image at 15900 Hz reached 0.109.
+At 96000 Hz input, the 30000 Hz tone folded to 18000 Hz at amplitude 1.000.
+Linear interpolation provides no anti-alias filter for that case.
+Use material prepared for 48000 Hz where possible. Compare a band-limited converter against these cases before changing the filter.
+
+### Memory during streaming
+
+The [stream example](../../../pascal/std/audio/examples.md#inspect-a-wav-file) read 16-bit stereo silence at 48000 Hz.
+Both hosts used a fresh release process for each file.
+Set `FPAS_NATIVE_ARC_LIMIT` to `8MiB` and `FPAS_NATIVE_ARC_STATS` to `1` on the executable.
+The table shows [managed heap statistics](../../../pascal/program-structure/native-heap.md#heap-settings).
+The counts were identical on both hosts.
+
+| Duration | Output frames | Peak bytes | Live bytes at exit |
+| --- | ---: | ---: | ---: |
+| 8 seconds | 384000 | 4273161 | 0 |
+| 120 seconds | 5760000 | 4273163 | 0 |
+
+Both files used the same feed capacity and 1024-frame reads. The WAV decoder keeps the data offset and format.
+It needs no seek index. The heap peak includes the mixer, temporary buffers and runtime values.
+It excludes native allocations and unused allocator capacity. A different file name can affect the count.
 
 ## 3.2. Own the playback thread
 

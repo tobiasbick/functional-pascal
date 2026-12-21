@@ -6,6 +6,7 @@
   "namespaces": ["Std"],
   "exports": [
     "Std.Ai.OpenAi",
+    "Std.Audio",
     "Std.Bytes",
     "Std.Collections.ArrayDeque",
     "Std.Collections.ArrayList",

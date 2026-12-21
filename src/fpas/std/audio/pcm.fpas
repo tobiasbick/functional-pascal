@@ -1,0 +1,78 @@
+// [Documentation](../../../../docs/pascal/std/audio.md)
+
+unit Std.Audio.Pcm;
+
+uses Std.Io.Fs as Fs;
+
+// Output frames per second in the offline mixer.
+public const MixRate: int64 := 48000;
+// Maximum decoded clip size accepted by the library, in bytes.
+public const MaxBytes: int64 := 268435456;
+
+// Failure of source decoding, admission or a synchronous mixer operation.
+public type AudioError = error
+  // The host could not open or read the requested file.
+  Io(Cause: Fs.IoError) = 'Audio input failed';
+  // The signature does not identify a supported container.
+  UnknownFormat = 'Unrecognized audio file';
+  // A known format uses an encoding or channel layout outside the decoder profile.
+  Unsupported = 'Unsupported audio format';
+  // A required field, payload or pad byte was cut short.
+  Truncated = 'Incomplete audio input';
+  // The container or its sample layout is inconsistent.
+  InvalidData = 'Invalid audio data';
+  // A sample has an infinite value or is not a number.
+  NonFinite = 'Expected a finite sample';
+  // A byte or chunk count exceeds its bound.
+  LimitExceeded = 'Audio input exceeds its limit';
+  // The requested source frame or block length is invalid.
+  InvalidRange = 'Invalid frame range';
+  // A mixer bound, fade, loop, gain, rate or pan is invalid.
+  InvalidOptions = 'Invalid audio settings';
+  // No session identity could be obtained.
+  SessionUnavailable = 'Could not initialize the mixer';
+  // No free voice slot remains.
+  VoiceLimit = 'All voices are occupied';
+  // The configured number of streaming voices is already in use.
+  StreamLimit = 'All stream slots are occupied';
+  // The caller must collect terminal reports before starting another voice.
+  ReportLimit = 'No space for another completion report';
+  // A voice belongs to another mixer or has already ended.
+  StaleVoice = 'Voice is no longer active';
+  // A command cannot apply to the selected source or play state.
+  InvalidState = 'Operation is not available in this state';
+  // The entire submitted block would not fit in the feed.
+  Full = 'PCM feed is full';
+  // No more frames can be submitted after end of input.
+  Closed = 'PCM feed is closed';
+end error;
+
+// Source format for interleaved floating-point samples.
+public type Format = record
+  // Number of complete source frames per second.
+  public SampleRate: int64 := 48000;
+  // One for mono or two for left then right.
+  public Channels: int64 := 1;
+
+  // Return whether Self is a supported source layout.
+  public function IsValid(Self: Format): boolean;
+  begin
+    return (Self.SampleRate >= 1) and (Self.SampleRate <= 384000)
+      and ((Self.Channels = 1) or (Self.Channels = 2));
+  end function;
+end record;
+
+// Limit on the decoded sample storage of one buffered clip.
+public type Limits = record
+  // Maximum bytes of interleaved float32 samples. Defaults to 16 MiB.
+  public MaxClipBytes: int64 := 16777216;
+
+  // Return whether Self permits a positive, bounded allocation.
+  public function IsValid(Self: Limits): boolean;
+  begin
+    return (Self.MaxClipBytes > 0) and (Self.MaxClipBytes <= MaxBytes);
+  end function;
+end record;
+
+end unit;
+

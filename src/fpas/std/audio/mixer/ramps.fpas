@@ -1,0 +1,64 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Ramps;
+
+uses Std.Audio.Model as Model;
+
+// Linear gain at the current output boundary.
+public type Ramp = record
+  // Gain after the preceding sample.
+  public Value: float64 := 1.0;
+  // Exact gain to use on the final sample.
+  public Target: float64 := 1.0;
+  // Per-frame increment until the final sample.
+  public Step: float64 := 0.0;
+  // Output frames left in the transition.
+  public Left: int64 := 0;
+end record;
+
+// Return a transition from Current to Target over Frames. Zero selects Target immediately.
+public function Start(Current: float64; Target: float64; Frames: int64): Ramp;
+requires Model.ValidRamp(Target, Frames);
+ensures (Value: Ramp): Value.Left = Frames;
+begin
+  if Frames = 0 then
+    return Ramp(Value := Target, Target := Target);
+  end if;
+
+  return Ramp(
+    Value := Current,
+    Target := Target,
+    Step := (Target - Current) / (cast Frames as float64),
+    Left := Frames
+  );
+end function;
+
+// Return Count frame gains and advance Gain by Count. Compute from the target to avoid accumulated rounding.
+public function Block(var Gain: Ramp; Count: int64): array of float64;
+requires (Count >= 1) and (Count <= 4096);
+ensures (Values: array of float64): Values.Length() = Count;
+begin
+  const Target: float64 := Gain.Target;
+  var Values: array of float64 := array.CreateFilled(Count, Target);
+  if Gain.Left > 0 then
+    const Step: float64 := Gain.Step;
+    const Length: int64 := if Gain.Left < Count then
+      Gain.Left
+    else
+      Count
+    end if;
+    var Left: int64 := Gain.Left;
+    for I: int64 := 0 to Length - 1 do
+      Left := Left - 1;
+      Values[I] := Target - Step * (cast Left as float64);
+    end for;
+
+    Gain.Value := Values[Length - 1];
+    Gain.Left := Left;
+  end if;
+
+  return Values;
+end function;
+
+end unit;
+

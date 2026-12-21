@@ -1,0 +1,192 @@
+// [Documentation](../../../docs/pascal/std/audio/examples.md)
+
+program HarborChimes;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Math as Math;
+uses Std.Process as Process;
+
+const Beat: int64 := 19200;
+const Rest: int64 := -99;
+const Melody: array of int64 := [
+  -7,
+  0,
+  2,
+  5,
+  4,
+  0,
+  Rest,
+  2,
+  -2,
+  2,
+  7,
+  5,
+  4,
+  2,
+  0,
+  -3,
+  -7,
+  Rest,
+  Rest,
+  Rest
+];
+const Bass: array of float64 := [146.8324, 123.4708, 97.9989, 110.0, 146.8324];
+
+function Little(Value: int64): array of uint8;
+begin
+  return [cast (Value and 255) as uint8, cast ((Value shr 8) and 255) as uint8];
+end function;
+
+function Word(Value: int64): array of uint8;
+begin
+  return Little(Value) + Little(Value shr 16);
+end function;
+
+// This example writes only small 16-bit PCM files.
+function Header(Rate: int64; Channels: int64; Frames: int64): array of uint8;
+requires (Rate > 0) and (Channels in [1, 2]) and (Frames > 0);
+ensures (Data: array of uint8): Data.Length() = 44;
+begin
+  const Stride: int64 := Channels * 2;
+  const Size: int64 := Frames * Stride;
+  return 'RIFF'.ToUtf8Bytes() + Word(36 + Size) + 'WAVEfmt '.ToUtf8Bytes() +
+    Word(16) + Little(1) + Little(Channels) + Word(Rate) + Word(Rate * Stride) + Little(Stride) +
+    Little(16) + 'data'.ToUtf8Bytes() + Word(Size);
+end function;
+
+// Strike one bell at A4. Decode the small mono WAV once for the entire phrase.
+function Bell(): result of (A.Clip, A.AudioError);
+ensures (Value: result of (A.Clip, A.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+  48000);
+begin
+  var Data: array of uint8 := array.CreateFilled(96000, cast 0 as uint8);
+  for I: int64 := 0 to 47999 do
+    const T: float64 := (cast I as float64) / 32000.0;
+    const Phase: float64 := Math.Tau * 440.0 * T;
+    const Body: float64 := 0.63 * Math.Sin(Phase) * Math.Exp(-4.5 * T);
+    const Ring: float64 := 0.23 * Math.Sin(2.003 * Phase) * Math.Exp(-6.0 * T) +
+      0.1 * Math.Sin(4.01 * Phase) * Math.Exp(-11.0 * T);
+    const Sample: int64 := cast Math.Round(
+      32767.0 * (1.0 - Math.Exp(-380.0 * T)) * (Body + Ring)
+    ) as int64;
+    Data[2 * I] := cast (Sample and 255) as uint8;
+    Data[2 * I + 1] := cast ((Sample shr 8) and 255) as uint8;
+  end for;
+
+  return A.Clip.Decode(Header(32000, 1, 48000) + Data, A.Limits());
+end function;
+
+function Strike(
+  var Mix: A.Mixer;
+  Clip: A.Clip;
+  Note: int64;
+  Pan: float64;
+  Level: float64
+): result of (boolean, A.AudioError);
+requires (Pan >= -1.0) and (Pan <= 1.0) and (Level > 0.0);
+ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  if Note <> Rest then
+    const Speed: float64 := Math.Pow(2.0, (cast Note as float64) / 12.0);
+    discard try A.Play(var Mix, Clip, A.Playback(Gain := Level, Pan := Pan, Rate := Speed));
+  end if;
+
+  return Ok(true);
+end function;
+
+function Compose(): result of (array of uint8, A.AudioError);
+ensures (Value: result of (array of uint8, A.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Length() = 44 + 4 * Beat * Melody.Length());
+begin
+  const Clip: A.Clip := try Bell();
+  var Mix: A.Mixer := try A.Mixer.Create(A.Options());
+  var Low: option of A.Voice := None;
+  var Data: array of uint8 := array.CreateFilled(4 * Beat * Melody.Length(), cast 0 as uint8);
+  var Next: int64 := 0;
+
+  for I: int64 := 0 to Melody.Length() - 1 do
+    if I mod 4 = 0 then
+      const Tone: A.Clip := try A.Clip.Tone(Bass[I div 4], 4 * Beat);
+      Low := Some(
+        try A.Play(var Mix, Tone, A.Playback(Group := A.Bus.Music, Gain := 0.13, FadeIn := 4000))
+      );
+    elsif I mod 4 = 2 then
+      discard try A.Control(var Mix, Low.Unwrap(), A.Change.Stop(2 * Beat));
+    end if;
+    const Pan: float64 := if I mod 2 = 0 then
+      -0.32
+    else
+      0.32
+    end if;
+    discard try Strike(var Mix, Clip, Melody[I], Pan, 0.48);
+    if I > 0 then
+      discard try Strike(var Mix, Clip, Melody[I - 1], Pan, 0.12);
+    end if;
+
+    if I = Melody.Length() - 3 then
+      discard try A.SetBusGain(var Mix, A.Bus.Master, 0.0, 3 * Beat);
+    end if;
+
+    const Until: int64 := (I + 1) * Beat;
+    while Mix.Frames() < Until do
+      const Left: int64 := Until - Mix.Frames();
+      const Block: A.Block := try A.Render(
+        var Mix, if Left < 256 then
+          Left
+        else
+          256
+        end if
+      );
+      if Block.Clipped <> 0 then
+        panic('The mix exceeded full scale');
+      end if;
+
+      for Value: float32 in Block.Samples do
+        const Sample: int64 := cast Math.Round(32767.0 * (cast Value as float64)) as int64;
+        Data[Next] := cast (Sample and 255) as uint8;
+        Data[Next + 1] := cast ((Sample shr 8) and 255) as uint8;
+        Next := Next + 2;
+      end for;
+    end while;
+
+    while A.Poll(var Mix) is Some(_) do
+      null;
+    end while;
+  end for;
+
+  return Ok(Header(A.MixRate, 2, Beat * Melody.Length()) + Data);
+end function;
+
+procedure Save(Path: string);
+requires Path.Length() > 0;
+begin
+  case Compose() of
+    when Error(const Failure: A.AudioError):
+      Console.WriteErrorLn(Failure);
+      Process.SetExitCode(1);
+    when Ok(const Bytes: array of uint8):
+      case File.CreateBytes(Path, Bytes) of
+        when Error(const Problem: Fs.IoError):
+          Console.WriteErrorLn(Fs.Describe('create', Path, Problem));
+          Process.SetExitCode(1);
+        when Ok(const Written: uint64):
+          Console.WriteLn($"Harbor Chimes · {Beat * Melody.Length()} frames · {Written} bytes");
+      end case;
+  end case;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) or (Args[0].Length() = 0) then
+    Console.WriteErrorLn('Pass a new output file name, for example chimes.wav');
+    Process.SetExitCode(2);
+  else
+    Save(Args[0]);
+  end if;
+end;
+
+end program;
+

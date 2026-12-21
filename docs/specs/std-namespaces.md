@@ -37,6 +37,7 @@ The public catalogue is the `exports` list in
 | Canonical unit | Responsibility |
 | --- | --- |
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
+| [`Std.Audio`](../pascal/std/audio.md) | Mix PCM voices offline and decode complete or streamed WAV files |
 | `Std.Bytes` | Grow a packed byte buffer |
 | `Std.Collections.ArrayDeque` | Add and remove values at either end of a queue |
 | `Std.Collections.ArrayList` | Grow and edit an indexed sequence |
@@ -173,6 +174,7 @@ Only that project can import units that are missing from its `exports` list.
 | Internal unit | Owner |
 | --- | --- |
 | `Std.Ai.OpenAi.Answers`, `Std.Ai.OpenAi.Choices`, `Std.Ai.OpenAi.Model`, `Std.Ai.OpenAi.Requests`, `Std.Ai.OpenAi.Responses`, `Std.Ai.OpenAi.Stream`, `Std.Ai.OpenAi.Transport` | `Std.Ai.OpenAi` |
+| `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
@@ -245,6 +247,8 @@ Moving a directory does not rename an API.
 
 ## Boundaries
 
+- [`Std.Audio`](../pascal/std/audio.md) owns PCM clips, mixing and audio file decoding.
+  Keep decoder and mixer units private. Audio must work without a window or a game.
 - `Std.Ai` groups model clients by protocol. [`Std.Ai.OpenAi`](../pascal/std/ai/openai.md) owns OpenAI-compatible requests, replies and stream events.
   It uses `Std.Net.Http` for transport and `Std.Text.Json` for data.
   Applications select endpoints and models, supply credentials and execute tools.
@@ -283,7 +287,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Audio | `Std.Audio` | [Playback and mixing](../future/game/audio/README.md) independent of desktop controls |
 | Games | `Std.Game` | [Simulation and game sessions](../future/game/engine.md) that can run without a window or sound device |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |

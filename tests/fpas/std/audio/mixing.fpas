@@ -1,0 +1,188 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Mixing;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Mono(Samples: array of float32): A.Clip;
+begin
+  return A.Clip.FromPcm(A.Format(), Samples).Unwrap();
+end function;
+
+procedure Check(var Mix: A.Mixer; Expected: array of float32);
+begin
+  const Out: A.Block := A.Render(var Mix, Expected.Length() div 2).Unwrap();
+  Assert.Equal(Expected, Out.Samples);
+  Assert.Equal(0, Out.Clipped);
+  Assert.Equal(0, Out.Starved);
+end procedure;
+
+@Test.Fact
+procedure SilenceShortBlocksAndInvalidSizes();
+begin
+  Assert.Equal(48000, A.MixRate);
+  Assert.IsTrue(A.Mixer.Create(A.Options(BlockFrames := 0)) is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(A.Mixer.Create(A.Options(MaxVoices := 257)) is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(A.Mixer.Create(A.Options(MaxReports := 0)) is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(A.Mixer.Create(A.Options(MaxStreams := -1)) is Error(A.AudioError.InvalidOptions));
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  for Count: int64 in [-1, 0, 257, 9223372036854775807] do
+    Assert.IsTrue(A.Render(var Mix, Count) is Error(A.AudioError.InvalidRange));
+  end for;
+
+  Assert.Equal(0, Mix.Frames());
+  Check(var Mix, array.CreateFilled(512, cast 0.0 as float32));
+  Check(var Mix, [0.0, 0.0]);
+  Assert.Equal(257, Mix.Frames());
+  Assert.IsTrue(A.Poll(var Mix) is None);
+end procedure;
+
+@Test.Fact
+procedure ValidatesRawFramesAndPreservesClipSnapshots();
+begin
+  Assert.IsTrue(A.Clip.FromPcm(A.Format(), []) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(A.Clip.FromPcm(A.Format(Channels := 2), [0.0]) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(A.Clip.FromPcm(A.Format(Channels := 0), [0.0]) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(
+    A.Clip.FromPcm(A.Format(SampleRate := 0), [0.0]) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(
+    A.Clip.FromPcm(A.Format(SampleRate := 384001), [0.0]) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(A.Clip.Tone(0.0, 10) is Error(A.AudioError.InvalidRange));
+  Assert.IsTrue(A.Clip.Tone(24000.0, 10) is Error(A.AudioError.InvalidRange));
+  Assert.IsTrue(A.Clip.Tone(100.0, 0) is Error(A.AudioError.InvalidRange));
+  Assert.IsTrue(A.Clip.Tone(100.0, 9223372036854775807) is Error(A.AudioError.LimitExceeded));
+
+  var Input: array of float32 := [0.25, -0.5];
+  const Sound: A.Clip := Mono(Input);
+  Input[0] := 0.75;
+  var Snapshot: array of float32 := Sound.Samples();
+  Snapshot[1] := 0.0;
+  Assert.Equal(cast 0.25 as float32, Sound.Samples()[0]);
+  Assert.Equal(cast -0.5 as float32, Sound.Samples()[1]);
+end procedure;
+
+@Test.Fact
+procedure OverlappingImpulseHasIndependentCursorsAndPan();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Sound: A.Clip := Mono([1.0, 0.0, -0.5]);
+  const Left: A.Voice := A.Play(var Mix, Sound, A.Playback(Pan := -1.0)).Unwrap();
+  Check(var Mix, [1.0, 0.0]);
+  const Right: A.Voice := A.Play(var Mix, Sound, A.Playback(Pan := 1.0)).Unwrap();
+  Assert.NotEqual(Left, Right);
+  Assert.Equal(1, Mix.State(Left).Unwrap().Position.Frame);
+  Assert.Equal(0, Mix.State(Right).Unwrap().Position.Frame);
+
+  Check(var Mix, [0.0, 1.0, -0.5, 0.0, 0.0, -0.5, 0.0, 0.0]);
+  const First: A.Completion := A.Poll(var Mix).Unwrap();
+  const Last: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(Left, First.Id);
+  Assert.Equal(Right, Last.Id);
+  Assert.Equal(3, First.OutputFrame);
+  Assert.Equal(4, Last.OutputFrame);
+  Assert.Equal(3, Last.Position.Frame);
+  Assert.Equal(A.EndReason.Completed, Last.Reason);
+  Assert.Equal(0, Mix.ActiveVoices());
+  Assert.IsTrue(A.Poll(var Mix) is None);
+end procedure;
+
+@Test.Fact
+procedure BalancesOppositeChannelsBeforeClippingTheFinalSum();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Sound: A.Clip := A.Clip.FromPcm(
+    A.Format(Channels := 2),
+    [1.0, -1.0, 0.5, -0.5, -1.0, 1.0]
+  ).Unwrap();
+  const First: A.Voice := A.Play(var Mix, Sound, A.Playback(Pan := 0.5)).Unwrap();
+  Check(var Mix, [0.5, -1.0]);
+  discard A.Control(var Mix, First, A.Change.Pan(-1.0)).Unwrap();
+  Check(var Mix, [0.5, 0.0]);
+  discard A.Control(var Mix, First, A.Change.Pan(0.0)).Unwrap();
+  discard A.Play(var Mix, Sound, A.Playback()).Unwrap();
+  Check(var Mix, [0.0, 0.0]);
+  discard A.Play(var Mix, Sound, A.Playback(Gain := 2.0)).Unwrap();
+
+  const Block: A.Block := A.Render(var Mix, 3).Unwrap();
+  const Expected: array of float32 := [1.0, -1.0, 0.0, 0.0, -1.0, 1.0];
+  Assert.Equal(Expected, Block.Samples);
+  Assert.Equal(4, Block.Clipped);
+  discard A.Play(var Mix, Mono([3.4e38]), A.Playback(Gain := 16.0)).Unwrap();
+  discard A.SetBusGain(var Mix, A.Bus.Master, 16.0, 0).Unwrap();
+  Assert.Equal(2, A.Render(var Mix, 1).Unwrap().Clipped);
+end procedure;
+
+@Test.Fact
+procedure PausesFreezeTheSourceAndVoiceRamp();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Id: A.Voice := A.Play(
+    var Mix,
+    Mono([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+    A.Playback(FadeIn := 4)
+  ).Unwrap();
+  Check(var Mix, [0.25, 0.25, 0.5, 0.5]);
+  discard A.Control(var Mix, Id, A.Change.Pause).Unwrap();
+  const Before: A.VoiceState := Mix.State(Id).Unwrap();
+  Assert.IsTrue(Before.Paused);
+  Check(var Mix, [0.0, 0.0, 0.0, 0.0]);
+  Assert.Equal(Before, Mix.State(Id).Unwrap());
+  discard A.Control(var Mix, Id, A.Change.Resume).Unwrap();
+  Check(var Mix, [0.75, 0.75, 1.0, 1.0]);
+  discard A.Control(var Mix, Id, A.Change.Gain(0.5, 2)).Unwrap();
+  Check(var Mix, [0.75, 0.75, 0.5, 0.5]);
+
+  discard A.Control(var Mix, Id, A.Change.Stop(2)).Unwrap();
+  Assert.IsTrue(Mix.State(Id).Unwrap().Stopping);
+  Assert.IsTrue(A.Control(var Mix, Id, A.Change.Pause) is Error(A.AudioError.InvalidState));
+  Check(var Mix, [0.25, 0.25]);
+  Assert.Equal(1, Mix.ActiveVoices());
+  Check(var Mix, [0.0, 0.0, 0.0, 0.0]);
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(A.EndReason.Stopped, Done.Reason);
+  Assert.Equal(8, Done.Position.Frame);
+  Assert.Equal(10, Done.OutputFrame);
+end procedure;
+
+@Test.Fact
+procedure AdvancesBusRampsOncePerFrameEvenWhenSilent();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  discard A.SetBusGain(var Mix, A.Bus.Effects, 0.0, 4).Unwrap();
+  discard A.SetBusGain(var Mix, A.Bus.Music, 0.5, 0).Unwrap();
+  discard A.SetBusGain(var Mix, A.Bus.Speech, 0.0, 0).Unwrap();
+  Check(var Mix, [0.0, 0.0]);
+  const Sound: A.Clip := Mono([0.5, 0.5, 0.5, 0.5]);
+  discard A.Play(var Mix, Sound, A.Playback()).Unwrap();
+  discard A.Play(var Mix, Sound, A.Playback()).Unwrap();
+  discard A.Play(var Mix, Sound, A.Playback(Group := A.Bus.Music)).Unwrap();
+  discard A.Play(var Mix, Sound, A.Playback(Group := A.Bus.Speech)).Unwrap();
+  Check(var Mix, [0.75, 0.75, 0.5, 0.5]);
+  discard A.SetBusGain(var Mix, A.Bus.Master, 0.0, 2).Unwrap();
+  Check(var Mix, [0.125, 0.125, 0.0, 0.0]);
+end procedure;
+
+@Test.Fact
+procedure OverlapsTwoTonesWithAnExactPhaseOffset();
+begin
+  const Tone: A.Clip := A.Clip.Tone(12000.0, 6).Unwrap();
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  discard A.Play(var Mix, Tone, A.Playback(Gain := 0.25)).Unwrap();
+  discard A.Render(var Mix, 1).Unwrap();
+  discard A.Play(var Mix, Tone, A.Playback(Gain := 0.5)).Unwrap();
+  const Block: A.Block := A.Render(var Mix, 6).Unwrap();
+  const Expected: array of float64 := [0.25, 0.5, -0.25, -0.5, 0.25, 0.5];
+  for I: int64 := 0 to 5 do
+    Assert.CloseTo(Expected[I], cast Block.Samples[2 * I] as float64, 1.0e-6);
+    Assert.Equal(Block.Samples[2 * I], Block.Samples[2 * I + 1]);
+  end for;
+
+  Assert.Equal(0, Mix.ActiveVoices());
+end procedure;
+
+end unit;
+

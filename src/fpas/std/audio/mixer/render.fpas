@@ -1,0 +1,208 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Render;
+
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Mixer.Ramps as Ramps;
+uses Std.Audio.Mixer.Voices as Voices;
+uses Std.Audio.Model as Model;
+
+// Stereo sum and missing feed frames before limiting.
+public type Accumulator = record
+  // Interleaved stereo sum in slot order.
+  public Sum: array of float64;
+  // Output frames lost to temporary feed shortages.
+  public Starved: int64;
+end record;
+
+function Levels(
+  Group: Model.Bus;
+  Effects: array of float64;
+  Music: array of float64;
+  Speech: array of float64
+): array of float64;
+begin
+  case Group of
+    when Model.Bus.Effects:
+      return Effects;
+    when Model.Bus.Music:
+      return Music;
+    when Model.Bus.Speech:
+      return Speech;
+    when Model.Bus.Master:
+      panic('Master is not a voice bus');
+  end case;
+end function;
+
+// Mix Tracks at Clock using the per-frame Effects, Music and Speech levels.
+// Keep one local stereo sum across slots. Return its samples and starvation count.
+public function Mix(
+  var Tracks: Pool.State;
+  Clock: int64;
+  Effects: array of float64;
+  Music: array of float64;
+  Speech: array of float64
+): Accumulator;
+requires (Clock >= 0) and (Effects.Length() = Music.Length()) and (Music.Length() = Speech.Length())
+  and (Effects.Length() >= 1) and (Effects.Length() <= Tracks.Settings.BlockFrames);
+ensures (Value: Accumulator): (Value.Sum.Length() = 2 * Effects.Length()) and (Value.Starved >= 0);
+begin
+  var Sum: array of float64 := array.CreateFilled(2 * Effects.Length(), 0.0);
+  var Starved: int64 := 0;
+  for Slot: int64 := 0 to Tracks.Slots.Length() - 1 do
+    var Live: Voices.Track := Tracks.Slots[Slot];
+    if (Live.Generation = 0) or Live.Paused or not Live.Ready then
+      continue;
+    end if;
+    const Group: array of float64 := Levels(Live.Group, Effects, Music, Speech);
+    const Channels: int64 := Live.Layout.Channels;
+    const Data: array of float32 := Live.Data;
+    const Base: int64 := Live.Base;
+    const Step: int64 := Live.Step;
+    const Closed: boolean := Live.Closed;
+    const Stopping: boolean := Live.Stopping;
+    const Looping: boolean := Live.Repeat is Some(_);
+    const First: int64 := if Looping then
+      Live.Repeat.Unwrap().First
+    else
+      0
+    end if;
+    const Past: int64 := if Looping then
+      Live.Repeat.Unwrap().Past
+    else
+      Live.Past
+    end if;
+    const Left: float64 := if Live.Pan > 0.0 then
+      1.0 - Live.Pan
+    else
+      1.0
+    end if;
+    const Right: float64 := if Live.Pan < 0.0 then
+      1.0 + Live.Pan
+    else
+      1.0
+    end if;
+    var Frame: int64 := Live.Frame;
+    var Part: int64 := Live.Part;
+    const Target: float64 := Live.Gain.Target;
+    const Delta: float64 := Live.Gain.Step;
+    var Fading: int64 := Live.Gain.Left;
+    var Gain: float64 := Live.Gain.Value;
+    var Missing: int64 := 0;
+    var EndAt: int64 := 0;
+
+    for I: int64 := 0 to Group.Length() - 1 do
+      // A feed must have both neighbors before advancing a fractional position.
+      if not Closed and ((Frame >= Past) or ((Frame = Past - 1) and (Part > 0))) then
+        Missing := Group.Length() - I;
+        if not Stopping then
+          break;
+        end if;
+
+        if Fading <= Missing then
+          Missing := Fading;
+          EndAt := I + Missing;
+        end if;
+
+        Fading := Fading - Missing;
+        Gain := Target - Delta * (cast Fading as float64);
+        break;
+      end if;
+
+      const At: int64 := (Frame - Base) * Channels;
+      var L: float64 := cast Data[At] as float64;
+      var R: float64 := if Channels = 1 then
+        L
+      else
+        cast Data[At + 1] as float64
+      end if;
+      if (Part <> 0) and ((Frame + 1 < Past) or Looping) then
+        const Next: int64 := if Frame + 1 = Past then
+          First * Channels
+        else
+          At + Channels
+        end if;
+        const T: float64 := (cast Part as float64) / (cast Voices.Units as float64);
+        L := L + ((cast Data[Next] as float64) - L) * T;
+        R := if Channels = 1 then
+          L
+        else
+          R + ((cast Data[Next + 1] as float64) - R) * T
+        end if;
+      end if;
+
+      if Fading > 0 then
+        Fading := Fading - 1;
+        Gain := Target - Delta * (cast Fading as float64);
+      end if;
+      const Level: float64 := Gain * Group[I];
+      Sum[2 * I] := Sum[2 * I] + L * Left * Level;
+      Sum[2 * I + 1] := Sum[2 * I + 1] + R * Right * Level;
+
+      Part := Part + Step;
+      if Part >= Voices.Units then
+        Frame := Frame + Part div Voices.Units;
+        Part := Part mod Voices.Units;
+      end if;
+
+      if Frame >= Past then
+        if Looping then
+          Frame := First + ((Frame - Past) mod (Past - First));
+        elsif Closed then
+          Frame := Past;
+          Part := 0;
+          EndAt := I + 1;
+          break;
+        end if;
+      end if;
+
+      if Stopping and (Fading = 0) then
+        EndAt := I + 1;
+        break;
+      end if;
+    end for;
+
+    Live.Frame := Frame;
+    Live.Part := Part;
+    if Live.Gain.Left <> Fading then
+      Live.Gain := Ramps.Ramp(Value := Gain, Target := Target, Step := Delta, Left := Fading);
+    end if;
+
+    Tracks.Slots[Slot] := Live;
+    Starved := Starved + Missing;
+    if EndAt > 0 then
+      Pool.Complete(var Tracks, Slot, Clock + EndAt);
+    end if;
+  end for;
+
+  return Accumulator(Sum := Sum, Starved := Starved);
+end function;
+
+// Apply Master to the stereo Sum. Count limited channel samples and report Starved voice frames.
+public function Output(Sum: array of float64; var Master: Ramps.Ramp; Starved: int64): Model.Block;
+requires (Sum.Length() >= 2) and (Sum.Length() <= 8192) and ((Sum.Length() mod 2) = 0)
+  and (Starved >= 0);
+ensures (Value: Model.Block): (Value.Samples.Length() = Sum.Length()) and (Value.Clipped <=
+  Sum.Length());
+begin
+  const Gains: array of float64 := Ramps.Block(var Master, Sum.Length() div 2);
+  var Data: array of float32 := array.CreateFilled(Sum.Length(), cast 0.0 as float32);
+  var Clipped: int64 := 0;
+  for I: int64 := 0 to Sum.Length() - 1 do
+    const Sample: float64 := Sum[I] * Gains[I div 2];
+    if Sample > 1.0 then
+      Data[I] := 1.0;
+      Clipped := Clipped + 1;
+    elsif Sample < -1.0 then
+      Data[I] := -1.0;
+      Clipped := Clipped + 1;
+    else
+      Data[I] := cast Sample as float32;
+    end if;
+  end for;
+
+  return Model.Block(Samples := Data, Clipped := Clipped, Starved := Starved);
+end function;
+
+end unit;
+

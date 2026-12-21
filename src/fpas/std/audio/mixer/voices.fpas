@@ -1,0 +1,236 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Voices;
+
+uses Std.Audio.Mixer.Ramps as Ramps;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Math as Math;
+
+// Playback rates have 24 fractional bits. The source clock retains the exact sample-rate ratio.
+const Precision: int64 := 16777216;
+
+// Denominator of the fractional source frame.
+public const Units: int64 := 48000 * Precision;
+// Maximum number of source frames retained by one feed.
+public const Capacity: int64 := 8192;
+// Number of queued source frames before the first read of an unfinished feed.
+public const Prefill: int64 := 3072;
+
+// One live cursor or a free slot when Generation is zero.
+public type Track = record
+  // Identity within the mixer.
+  public Generation: int64 := 0;
+  // Source sample rate and interleaving.
+  public Layout: Pcm.Format := Pcm.Format();
+  // Destination bus.
+  public Group: Model.Bus := Model.Bus.Effects;
+  // Original clip or the current feed window.
+  public Data: array of float32 := [];
+  // Absolute source frame represented by the first sample in Data.
+  public Base: int64 := 0;
+  // Absolute frame immediately after the supplied data.
+  public Past: int64 := 0;
+  // Integral source position.
+  public Frame: int64 := 0;
+  // Residual in Units per source frame.
+  public Part: int64 := 0;
+  // Source units to consume per output frame.
+  public Step: int64 := 0;
+  // Optional wrap in absolute source frames.
+  public Repeat: option of Model.Loop := None;
+  // Level of the voice before balance and bus gain.
+  public Gain: Ramps.Ramp := Ramps.Ramp();
+  // Left to right balance in [-1, 1].
+  public Pan: float64 := 0.0;
+  // True if the caller supplies subsequent blocks.
+  public Feeding: boolean := false;
+  // True when the feed has completed its initial prefill.
+  public Ready: boolean := true;
+  // True when the source has a fixed end.
+  public Closed: boolean := true;
+  // True when cursor and ramp advancement are suspended.
+  public Paused: boolean := false;
+  // True while fading to a requested stop.
+  public Stopping: boolean := false;
+
+  // Return the number of unconsumed frames in Self.
+  public function Buffered(Self: Track): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return if Self.Past > Self.Frame then
+      Self.Past - Self.Frame
+    else
+      0
+    end if;
+  end function;
+
+  // Return the source position of Self in frames.
+  public function Position(Self: Track): Model.Cursor;
+  ensures (At: Model.Cursor): (At.Fraction >= 0.0) and (At.Fraction < 1.0);
+  begin
+    return Model.Cursor(
+      Frame := Self.Frame,
+      Fraction := (cast Self.Part as float64) / (cast Units as float64)
+    );
+  end function;
+end record;
+
+function Increment(SampleRate: int64; Rate: float64): int64;
+begin
+  return SampleRate * (cast Math.Round(Rate * (cast Precision as float64)) as int64);
+end function;
+
+// Return a voice with Generation and Layout. Empty Data selects a PCM feed with Settings.
+public function Start(
+  Generation: int64;
+  Layout: Pcm.Format;
+  Data: array of float32;
+  Settings: Model.Playback
+): Track;
+requires (Generation > 0) and Layout.IsValid() and Settings.IsValid(
+  Data.Length() div Layout.Channels
+);
+ensures (Value: Track): Value.Generation = Generation;
+begin
+  const Count: int64 := Data.Length() div Layout.Channels;
+  return Track(
+    Generation := Generation, Layout := Layout, Group := Settings.Group,
+    Data := Data, Past := Count, Repeat := Settings.Repeat, Pan := Settings.Pan,
+    Step := Increment(Layout.SampleRate, Settings.Rate),
+    Gain := Ramps.Start(0.0, Settings.Gain, Settings.FadeIn),
+    Feeding := Count = 0, Ready := Count > 0, Closed := Count > 0
+  );
+end function;
+
+// Apply Command to Live. Return true when the voice must be released immediately.
+public function Control(
+  var Live: Track;
+  Command: Model.Change
+): result of (boolean, Pcm.AudioError);
+requires Live.Generation > 0;
+begin
+  if Live.Stopping then
+    return Error(Pcm.AudioError.InvalidState);
+  end if;
+
+  case Command of
+    when Model.Change.Pause:
+      Live.Paused := true;
+    when Model.Change.Resume:
+      Live.Paused := false;
+    when Model.Change.Stop(const Frames: int64):
+      if not Model.ValidRamp(0.0, Frames) then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      Live.Stopping := true;
+      if (Frames = 0) or Live.Paused or not Live.Ready then
+        return Ok(true);
+      end if;
+
+      Live.Gain := Ramps.Start(Live.Gain.Value, 0.0, Frames);
+    when Model.Change.Gain(const Target: float64, const Frames: int64):
+      if not Model.ValidRamp(Target, Frames) then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      Live.Gain := Ramps.Start(Live.Gain.Value, Target, Frames);
+    when Model.Change.Pan(const Value: float64):
+      if (Value < -1.0) or (Value > 1.0) then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      Live.Pan := Value;
+    when Model.Change.Rate(const Value: float64):
+      if not Model.ValidRate(Value) then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      Live.Step := Increment(Live.Layout.SampleRate, Value);
+    when Model.Change.Repeat(const Range: option of Model.Loop):
+      if Live.Feeding then
+        return Error(Pcm.AudioError.InvalidState);
+      end if;
+
+      if (Range is Some(_)) and (not Range.Unwrap().Fits(
+        Live.Past
+      ) or (Live.Frame >= Range.Unwrap().Past))
+      then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      Live.Repeat := Range;
+  end case;
+
+  return Ok(false);
+end function;
+
+function Writable(Live: Track): result of (boolean, Pcm.AudioError);
+begin
+  if not Live.Feeding or Live.Stopping then
+    return Error(Pcm.AudioError.InvalidState);
+  end if;
+
+  if Live.Closed then
+    return Error(Pcm.AudioError.Closed);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Append Data in Layout to Live or return an error without changing the feed.
+public function Push(
+  var Live: Track;
+  Layout: Pcm.Format;
+  Data: array of float32
+): result of (boolean, Pcm.AudioError);
+requires (Live.Generation > 0) and Layout.IsValid() and ((Data.Length() mod Layout.Channels) = 0);
+ensures (Result: result of (boolean, Pcm.AudioError)): not Result.IsOk() or (Live.Buffered() <=
+  Capacity);
+begin
+  discard try Writable(Live);
+  const Frames: int64 := Data.Length() div Layout.Channels;
+  if (Live.Layout <> Layout) or (Frames = 0) then
+    return Error(Pcm.AudioError.InvalidData);
+  end if;
+  const Keep: int64 := Live.Buffered();
+  if Frames > Capacity - Keep then
+    return Error(Pcm.AudioError.Full);
+  end if;
+
+  if Live.Past > 9223372036854775807 - Capacity - 128 then
+    return Error(Pcm.AudioError.LimitExceeded);
+  end if;
+
+  const Tail: int64 := Live.Data.Length() - Keep * Live.Layout.Channels;
+  Live.Data := if Keep = 0 then
+    Data
+  else
+    Live.Data[Tail..Live.Data.Length() - 1] + Data
+  end if;
+  Live.Base := Live.Past - Keep;
+  Live.Past := Live.Past + Frames;
+  Live.Ready := Live.Ready or (Live.Buffered() >= Prefill);
+  return Ok(true);
+end function;
+
+// Mark Live complete. Return true when no frames remain to drain.
+public function Finish(var Live: Track): result of (boolean, Pcm.AudioError);
+requires Live.Generation > 0;
+ensures (Result: result of (boolean, Pcm.AudioError)): not Result.IsOk() or Live.Closed;
+begin
+  discard try Writable(Live);
+  Live.Ready := true;
+  Live.Closed := true;
+  if Live.Frame >= Live.Past then
+    Live.Frame := Live.Past;
+    Live.Part := 0;
+    return Ok(true);
+  end if;
+
+  return Ok(false);
+end function;
+
+end unit;
+

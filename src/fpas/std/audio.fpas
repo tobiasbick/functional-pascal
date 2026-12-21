@@ -1,0 +1,291 @@
+// [Documentation](../../../docs/pascal/std/audio.md)
+
+unit Std.Audio;
+
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Mixer.Ramps as Ramps;
+uses Std.Audio.Mixer.Render as Mixing;
+uses Std.Audio.Mixer.Voices as Voices;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Sources as Sources;
+
+// Stereo frames per second in the offline mix.
+public const MixRate: int64 := Pcm.MixRate;
+
+// Failures from loading, decoding or mixing audio.
+public type AudioError = Pcm.AudioError;
+
+// Sample rate and number of interleaved channels.
+public type Format = Pcm.Format;
+
+// Immutable PCM frames at the original rate.
+public type Clip = Sources.Clip;
+
+// Storage limit for a complete decoded clip.
+public type Limits = Pcm.Limits;
+
+// Positional byte reader with a bounded request size.
+public type Reader = Sources.Reader;
+
+// Validated, seekable source of PCM blocks.
+public type Stream = Sources.Stream;
+
+// Per-mixer bounds on blocks, voices, feeds and completion reports.
+public type Options = Model.Options;
+
+// Effects, music, speech or master.
+public type Bus = Model.Bus;
+
+// Half-open interval of decoded source frames.
+public type Loop = Model.Loop;
+
+// Initial settings of one independent voice.
+public type Playback = Model.Playback;
+
+// One synchronous voice control operation.
+public type Change = Model.Change;
+
+// Opaque ID valid for the lifetime of one active voice.
+public type Voice = Pool.Voice;
+
+// An ordered change in a single mixer update.
+public type Command = enum
+  // Apply Action to the live voice Id.
+  Control(Id: Voice; Action: Change);
+  // Ramp Group to Target over Frames output frames.
+  BusGain(Group: Bus; Target: float64; Frames: int64);
+end enum;
+
+// Integral frame and fractional source offset.
+public type Cursor = Model.Cursor;
+
+// Current source position, gain and play state.
+public type VoiceState = Model.VoiceState;
+
+// Completion or explicit stop.
+public type EndReason = Model.EndReason;
+
+// Final position and output boundary for one voice.
+public type Completion = Pool.Completion;
+
+// Interleaved stereo samples and per-block counters.
+public type Block = Model.Block;
+
+// Offline mixer state. Pass a writable binding to operations that change it.
+public type Mixer = record
+  Tracks: Pool.State;
+  Effects: Ramps.Ramp := Ramps.Ramp();
+  Music: Ramps.Ramp := Ramps.Ramp();
+  Speech: Ramps.Ramp := Ramps.Ramp();
+  Master: Ramps.Ramp := Ramps.Ramp();
+  Clock: int64 := 0;
+
+  // Return the number of frames emitted by Self, including silence.
+  public function Frames(Self: Mixer): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Clock;
+  end function;
+
+  // Return the number of voices in Self, including paused and prefilling voices.
+  public function ActiveVoices(Self: Mixer): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Tracks.Active;
+  end function;
+
+  // Return an empty mixer with the requested Settings. No device or thread is opened.
+  public static function Create(Settings: Options): result of (Mixer, AudioError);
+  ensures (Value: result of (Mixer, AudioError)): not Value.IsOk()
+    or ((Value.Unwrap().Frames() = 0) and (Value.Unwrap().ActiveVoices() = 0));
+  begin
+    if not Settings.IsValid() then
+      return Error(AudioError.InvalidOptions);
+    end if;
+
+    return Ok(Mixer(Tracks := try Pool.Create(Settings)));
+  end function;
+
+  // Return the current state of Id in Self or a stale voice error.
+  public function State(Self: Mixer; Id: Voice): result of (VoiceState, AudioError);
+  ensures (Value: result of (VoiceState, AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Buffered >=
+    0);
+  begin
+    const Slot: int64 := try Pool.Lookup(Self.Tracks, Id);
+    const Live: Voices.Track := Self.Tracks.Slots[Slot];
+    return Ok(
+      VoiceState(
+        Position := Live.Position(), Paused := Live.Paused, Stopping := Live.Stopping,
+        Gain := Live.Gain.Value, Buffered := Live.Buffered()
+      )
+    );
+  end function;
+
+  // Apply Commands to Output in order at one frame boundary. Return true on success.
+  // Leave Output unchanged if any command fails or the batch exceeds MaxCommands.
+  public static function Apply(
+    var Output: Mixer;
+    Commands: array of Command
+  ): result of (boolean, AudioError);
+  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  begin
+    if Commands.Length() > Output.Tracks.Settings.MaxCommands then
+      return Error(AudioError.LimitExceeded);
+    end if;
+
+    var Draft: Mixer := Output;
+    for Item: Command in Commands do
+      case Item of
+        when Command.Control(const Id: Voice, const Action: Change):
+          discard try Control(var Draft, Id, Action);
+        when Command.BusGain(const Group: Bus, const Target: float64, const Frames: int64):
+          discard try SetBusGain(var Draft, Group, Target, Frames);
+      end case;
+    end for;
+
+    Output := Draft;
+    return Ok(true);
+  end function;
+end record;
+
+// Producer handle for a PCM feed in one mixer.
+public type Feed = record
+  Key: Voice;
+
+  // Start an empty feed in Output with Layout and Settings. Return the handle for supplying blocks.
+  public static function Start(
+    var Output: Mixer;
+    Layout: Format;
+    Settings: Playback
+  ): result of (Feed, AudioError);
+  ensures (Value: result of (Feed, AudioError)): not Value.IsOk() or (Output.ActiveVoices() > 0);
+  begin
+    const Id: Voice := try Pool.Admit(var Output.Tracks, Layout, [], Settings);
+    return Ok(Feed(Key := Id));
+  end function;
+
+  // Return the voice ID of Self for state queries, control and completion reports.
+  public function Id(Self: Feed): Voice;
+  begin
+    return Self.Key;
+  end function;
+
+  // Append Chunk to Self in Output. Return true on success or an error without consuming frames.
+  public function Push(Self: Feed; var Output: Mixer; Chunk: Clip): result of (boolean, AudioError);
+  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  begin
+    const Slot: int64 := try Pool.Lookup(Output.Tracks, Self.Key);
+    return Voices.Push(var Output.Tracks.Slots[Slot], Chunk.SourceFormat(), Chunk.Samples());
+  end function;
+
+  // End input to Self in Output. Return true when accepted. A short final feed starts without further prefill.
+  public function Finish(Self: Feed; var Output: Mixer): result of (boolean, AudioError);
+  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  begin
+    const Slot: int64 := try Pool.Lookup(Output.Tracks, Self.Key);
+    const Done: boolean := try Voices.Finish(var Output.Tracks.Slots[Slot]);
+    if Done then
+      const At: int64 := Output.Clock;
+      Pool.Complete(var Output.Tracks, Slot, At);
+    end if;
+
+    return Ok(true);
+  end function;
+end record;
+
+// Play Sound from frame zero in Output using Settings. Return a fresh voice ID.
+public function Play(
+  var Output: Mixer;
+  Sound: Clip;
+  Settings: Playback
+): result of (Voice, AudioError);
+ensures (Value: result of (Voice, AudioError)): not Value.IsOk() or (Output.ActiveVoices() > 0);
+begin
+  if Sound.Frames() = 0 then
+    return Error(AudioError.InvalidData);
+  end if;
+
+  return Pool.Admit(var Output.Tracks, Sound.SourceFormat(), Sound.Samples(), Settings);
+end function;
+
+// Apply Action to Id at the current boundary of Output. Return true when accepted.
+public function Control(
+  var Output: Mixer;
+  Id: Voice;
+  Action: Change
+): result of (boolean, AudioError);
+ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  const Slot: int64 := try Pool.Lookup(Output.Tracks, Id);
+  const Done: boolean := try Voices.Control(var Output.Tracks.Slots[Slot], Action);
+  if Done then
+    const At: int64 := Output.Clock;
+    Pool.Complete(var Output.Tracks, Slot, At);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Collect the oldest terminal report in Output or return None.
+public function Poll(var Output: Mixer): option of Completion;
+ensures (Value: option of Completion): (Value is Some(_)) or (Output.Tracks.Pending = 0);
+begin
+  return Pool.Poll(var Output.Tracks);
+end function;
+
+procedure UpdateGain(var Level: Ramps.Ramp; Target: float64; Frames: int64);
+begin
+  Level := Ramps.Start(Level.Value, Target, Frames);
+end procedure;
+
+// Move Group in Output to linear Gain over Frames output frames. Return true when accepted.
+public function SetBusGain(
+  var Output: Mixer;
+  Group: Bus;
+  Gain: float64;
+  Frames: int64
+): result of (boolean, AudioError);
+ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  if not Model.ValidRamp(Gain, Frames) then
+    return Error(AudioError.InvalidOptions);
+  end if;
+
+  case Group of
+    when Bus.Effects:
+      UpdateGain(var Output.Effects, Gain, Frames);
+    when Bus.Music:
+      UpdateGain(var Output.Music, Gain, Frames);
+    when Bus.Speech:
+      UpdateGain(var Output.Speech, Gain, Frames);
+    when Bus.Master:
+      UpdateGain(var Output.Master, Gain, Frames);
+  end case;
+
+  return Ok(true);
+end function;
+
+// Render Frames from Output in stable slot order. Return exactly Frames stereo pairs on success.
+public function Render(var Output: Mixer; Frames: int64): result of (Block, AudioError);
+ensures (Value: result of (Block, AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+  Frames);
+begin
+  if (Frames <= 0) or (Frames > Output.Tracks.Settings.BlockFrames) or (Frames >
+    9223372036854775807 - Output.Clock)
+  then
+    return Error(AudioError.InvalidRange);
+  end if;
+  const Effects: array of float64 := Ramps.Block(var Output.Effects, Frames);
+  const Music: array of float64 := Ramps.Block(var Output.Music, Frames);
+  const Speech: array of float64 := Ramps.Block(var Output.Speech, Frames);
+  const Clock: int64 := Output.Clock;
+  const Work: Mixing.Accumulator := Mixing.Mix(var Output.Tracks, Clock, Effects, Music, Speech);
+
+  Output.Clock := Clock + Frames;
+  return Ok(Mixing.Output(Work.Sum, var Output.Master, Work.Starved));
+end function;
+
+end unit;
+

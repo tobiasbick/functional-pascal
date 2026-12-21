@@ -1,0 +1,175 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Pool;
+
+uses Std.Audio.Mixer.Voices as Voices;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Crypto.Random as Random;
+
+// Opaque ID for a voice in one logical mixer.
+public type Voice = record
+  Owner: array of uint8;
+  Slot: int64;
+  Generation: int64;
+end record;
+
+// The unique terminal report for an admitted voice.
+public type Completion = record
+  // ID returned when the voice started.
+  public Id: Voice;
+  // Natural end or a requested stop.
+  public Reason: Model.EndReason;
+  // Final source position.
+  public Position: Model.Cursor;
+  // Absolute output boundary immediately after the final frame.
+  public OutputFrame: int64;
+end record;
+
+// Bounded voice slots and a separate queue for terminal reports.
+public type State = record
+  // Bounds chosen at construction.
+  public Settings: Model.Options;
+  // Stable rendering order, including free slots.
+  public Slots: array of Voices.Track;
+  // Number of occupied slots, including paused voices.
+  public Active: int64 := 0;
+  // Number of reports waiting for the caller.
+  public Pending: int64 := 0;
+  Owner: array of uint8;
+  LastId: int64 := 0;
+  Feeds: int64 := 0;
+  Reports: array of Completion;
+  Head: int64 := 0;
+end record;
+
+// Allocate slots and terminal reports for Settings. Assign an identity independent of the sample clock.
+public function Create(Settings: Model.Options): result of (State, Pcm.AudioError);
+requires Settings.IsValid();
+ensures (Value: result of (State, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Active = 0);
+begin
+  case Random.RandomBytes(16) of
+    when Error(_):
+      return Error(Pcm.AudioError.SessionUnavailable);
+    when Ok(const Owner: array of uint8):
+      const Empty: Completion := Completion(
+        Id := Voice(Owner := [], Slot := 0, Generation := 0), Reason := Model.EndReason.Completed,
+        Position := Model.Cursor(Frame := 0, Fraction := 0.0), OutputFrame := 0
+      );
+      return Ok(
+        State(
+          Settings := Settings, Owner := Owner,
+          Slots := array.CreateFilled(Settings.MaxVoices, Voices.Track()),
+          Reports := array.CreateFilled(Settings.MaxReports, Empty)
+        )
+      );
+  end case;
+end function;
+
+// Check Id against the owner, slot and current generation in Pool. Return its active slot.
+public function Lookup(Pool: State; Id: Voice): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
+  or ((Value.Unwrap() >= 0) and (Value.Unwrap() < Pool.Slots.Length()));
+begin
+  if (Id.Owner <> Pool.Owner) or (Id.Slot < 0) or (Id.Slot >= Pool.Slots.Length())
+    or (Id.Generation <= 0) or (Id.Generation <> Pool.Slots[Id.Slot].Generation)
+  then
+    return Error(Pcm.AudioError.StaleVoice);
+  end if;
+
+  return Ok(Id.Slot);
+end function;
+
+// Reserve a report and admit Data with Layout and Settings to Pool. Empty Data selects a feed.
+public function Admit(
+  var Pool: State;
+  Layout: Pcm.Format;
+  Data: array of float32;
+  Settings: Model.Playback
+): result of (Voice, Pcm.AudioError);
+ensures (Value: result of (Voice, Pcm.AudioError)): not Value.IsOk()
+  or (Pool.Active + Pool.Pending <= Pool.Reports.Length());
+begin
+  if not Layout.IsValid() or not Settings.IsValid(Data.Length() div Layout.Channels) then
+    return Error(Pcm.AudioError.InvalidOptions);
+  end if;
+
+  if Pool.Active >= Pool.Slots.Length() then
+    return Error(Pcm.AudioError.VoiceLimit);
+  end if;
+
+  if (Data.Length() = 0) and (Pool.Feeds >= Pool.Settings.MaxStreams) then
+    return Error(Pcm.AudioError.StreamLimit);
+  end if;
+
+  if Pool.Active + Pool.Pending >= Pool.Reports.Length() then
+    return Error(Pcm.AudioError.ReportLimit);
+  end if;
+
+  if Pool.LastId = 9223372036854775807 then
+    return Error(Pcm.AudioError.LimitExceeded);
+  end if;
+
+  var Slot: int64 := 0;
+  while Pool.Slots[Slot].Generation <> 0 do
+    Slot := Slot + 1;
+  end while;
+
+  Pool.LastId := Pool.LastId + 1;
+  Pool.Slots[Slot] := Voices.Start(Pool.LastId, Layout, Data, Settings);
+  Pool.Active := Pool.Active + 1;
+  if Data.Length() = 0 then
+    Pool.Feeds := Pool.Feeds + 1;
+  end if;
+
+  return Ok(Voice(Owner := Pool.Owner, Slot := Slot, Generation := Pool.LastId));
+end function;
+
+// End Slot in Pool at boundary At. Preserve temporal order across different block sizes.
+public procedure Complete(var Pool: State; Slot: int64; At: int64);
+requires (Slot >= 0) and (Slot < Pool.Slots.Length()) and (Pool.Slots[Slot].Generation > 0)
+  and (Pool.Pending < Pool.Reports.Length()) and (At >= 0);
+ensures Pool.Slots[Slot].Generation = 0;
+begin
+  const Live: Voices.Track := Pool.Slots[Slot];
+  const Id: Voice := Voice(Owner := Pool.Owner, Slot := Slot, Generation := Live.Generation);
+  const Item: Completion := Completion(
+    Id := Id, OutputFrame := At, Position := Live.Position(),
+    Reason := if Live.Stopping then
+      Model.EndReason.Stopped
+    else
+      Model.EndReason.Completed
+    end if
+  );
+  const Capacity: int64 := Pool.Reports.Length();
+  var Place: int64 := Pool.Head + Pool.Pending;
+  while (Place > Pool.Head) and (Pool.Reports[(Place - 1) mod Capacity].OutputFrame > At) do
+    Pool.Reports[Place mod Capacity] := Pool.Reports[(Place - 1) mod Capacity];
+    Place := Place - 1;
+  end while;
+
+  Pool.Reports[Place mod Capacity] := Item;
+  Pool.Pending := Pool.Pending + 1;
+  if Live.Feeding then
+    Pool.Feeds := Pool.Feeds - 1;
+  end if;
+
+  Pool.Slots[Slot] := Voices.Track();
+  Pool.Active := Pool.Active - 1;
+end procedure;
+
+// Collect the oldest terminal report in Pool, or return None.
+public function Poll(var Pool: State): option of Completion;
+ensures (Value: option of Completion): (Value is Some(_)) or (Pool.Pending = 0);
+begin
+  if Pool.Pending = 0 then
+    return None;
+  end if;
+  const Item: Completion := Pool.Reports[Pool.Head];
+  Pool.Head := (Pool.Head + 1) mod Pool.Reports.Length();
+  Pool.Pending := Pool.Pending - 1;
+  return Some(Item);
+end function;
+
+end unit;
+

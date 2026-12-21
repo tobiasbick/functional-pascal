@@ -1,0 +1,157 @@
+// [Documentation](../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Model;
+
+// A group of voices or the final output.
+public type Bus = enum
+  // Short sound effects.
+  Effects;
+  // Background or foreground music.
+  Music;
+  // Spoken audio.
+  Speech;
+  // Final gain applied to all three groups.
+  Master;
+end enum;
+
+// Storage limits of one offline mixer.
+public type Options = record
+  // Largest output block in frames.
+  public BlockFrames: int64 := 256;
+  // Number of simultaneous clip and feed voices.
+  public MaxVoices: int64 := 64;
+  // Maximum number of the voice slots available to PCM feeds.
+  public MaxStreams: int64 := 2;
+  // Maximum commands in one synchronous update.
+  public MaxCommands: int64 := 256;
+  // Storage shared by reserved and pending terminal reports.
+  public MaxReports: int64 := 256;
+
+  // Return whether every bound in Self is supported.
+  public function IsValid(Self: Options): boolean;
+  begin
+    return (Self.BlockFrames >= 1) and (Self.BlockFrames <= 4096)
+      and (Self.MaxVoices >= 1) and (Self.MaxVoices <= 256)
+      and (Self.MaxStreams >= 0) and (Self.MaxStreams <= 16)
+      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 4096)
+      and (Self.MaxReports >= 1) and (Self.MaxReports <= 4096);
+  end function;
+end record;
+
+// A half-open loop measured in source frames.
+public type Loop = record
+  // Source frame to revisit after reaching Past.
+  public First: int64;
+  // Exclusive end of the loop.
+  public Past: int64;
+
+  // Return whether Self selects a nonempty interval within Frames.
+  public function Fits(Self: Loop; Frames: int64): boolean;
+  begin
+    return (Self.First >= 0) and (Self.First < Self.Past) and (Self.Past <= Frames);
+  end function;
+end record;
+
+// Return whether Gain and the duration Frames describe a supported ramp.
+public function ValidRamp(Gain: float64; Frames: int64): boolean;
+begin
+  return (Gain >= 0.0) and (Gain <= 16.0) and (Frames >= 0) and (Frames <= 2147483647);
+end function;
+
+// Return whether Rate is a supported playback speed multiplier.
+public function ValidRate(Rate: float64): boolean;
+begin
+  return (Rate >= 0.0625) and (Rate <= 16.0);
+end function;
+
+// Settings copied into one independent voice at admission.
+public type Playback = record
+  // Destination group for the voice. Master is reserved for output.
+  public Group: Bus := Bus.Effects;
+  // Linear amplitude multiplier.
+  public Gain: float64 := 1.0;
+  // Mono pan or stereo balance from full left to full right.
+  public Pan: float64 := 0.0;
+  // Playback speed and pitch multiplier.
+  public Rate: float64 := 1.0;
+  // Number of output frames to reach Gain from silence.
+  public FadeIn: int64 := 0;
+  // Optional source loop. Feeds have no random access.
+  public Repeat: option of Loop := None;
+
+  // Validate Self for a clip of Frames frames or a feed with zero known frames.
+  public function IsValid(Self: Playback; Frames: int64): boolean;
+  begin
+    return (Self.Group <> Bus.Master) and ValidRamp(Self.Gain, Self.FadeIn)
+      and (Self.Pan >= -1.0) and (Self.Pan <= 1.0) and ValidRate(Self.Rate)
+      and ((Self.Repeat is None) or Self.Repeat.Unwrap().Fits(Frames));
+  end function;
+end record;
+
+// Synchronous change to one live voice.
+public type Change = enum
+  // Suspend the cursor and the voice ramp.
+  Pause;
+  // Continue from the suspended position.
+  Resume;
+  // Stop after Frames output frames. Zero stops immediately.
+  Stop(Frames: int64);
+  // Move to the linear Target gain in Frames output frames.
+  Gain(Target: float64; Frames: int64);
+  // Set Value between -1 for left and 1 for right.
+  Pan(Value: float64);
+  // Set speed and pitch to the multiplier Value.
+  Rate(Value: float64);
+  // Use Range for subsequent wraps or None to play through the clip.
+  Repeat(Range: option of Loop);
+end enum;
+
+// Location of the next sample in the source timeline.
+public type Cursor = record
+  // Zero-based source frame.
+  public Frame: int64;
+  // Fractional offset in [0, 1).
+  public Fraction: float64;
+end record;
+
+// Snapshot of an active voice at the next output boundary.
+public type VoiceState = record
+  // Source position after all previous renders.
+  public Position: Cursor;
+  // True while the source cursor is suspended.
+  public Paused: boolean;
+  // True while the final gain ramp runs.
+  public Stopping: boolean;
+  // Current linear gain before pan and group gain.
+  public Gain: float64;
+  // Remaining source frames including the current frame.
+  public Buffered: int64;
+end record;
+
+// Reason for releasing a voice slot.
+public type EndReason = enum
+  // The last source frame was consumed.
+  Completed;
+  // The caller stopped the voice.
+  Stopped;
+end enum;
+
+// Interleaved stereo output and counts for exactly one render.
+public type Block = record
+  // Bounded left and right float32 samples.
+  public Samples: array of float32;
+  // Number of individual channel samples limited to [-1, 1].
+  public Clipped: int64;
+  // Missing output frames summed over running feeds after prefill.
+  public Starved: int64;
+
+  // Return the number of stereo frames in Self.
+  public function Frames(Self: Block): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Samples.Length() div 2;
+  end function;
+end record;
+
+end unit;
+

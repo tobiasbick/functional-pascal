@@ -1,0 +1,174 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Resampling;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Sound(Rate: int64; Values: array of float32): A.Clip;
+begin
+  return A.Clip.FromPcm(A.Format(SampleRate := Rate), Values).Unwrap();
+end function;
+
+procedure CheckLeft(var Mix: A.Mixer; Expected: array of float32);
+begin
+  const Data: A.Block := A.Render(var Mix, Expected.Length()).Unwrap();
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.Equal(Expected[I], Data.Samples[2 * I]);
+    Assert.Equal(Expected[I], Data.Samples[2 * I + 1]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure InterpolatesAcrossTheExclusiveLoopBoundary();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Input: A.Clip := Sound(24000, [0.0, 0.5, 1.0, -1.0]);
+  const Id: A.Voice := A.Play(
+    var Mix,
+    Input,
+    A.Playback(Repeat := Some(A.Loop(First := 1, Past := 3)))
+  ).Unwrap();
+  CheckLeft(var Mix, [0.0, 0.25, 0.5, 0.75, 1.0]);
+  CheckLeft(var Mix, [0.75, 0.5, 0.75, 1.0, 0.75]);
+  Assert.Equal(A.Cursor(Frame := 1, Fraction := 0.0), Mix.State(Id).Unwrap().Position);
+
+  discard A.Control(var Mix, Id, A.Change.Repeat(None)).Unwrap();
+  CheckLeft(var Mix, [0.5, 0.75, 1.0, 0.0, -1.0, -1.0, 0.0]);
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(16, Done.OutputFrame);
+  Assert.Equal(A.Cursor(Frame := 4, Fraction := 0.0), Done.Position);
+end procedure;
+
+@Test.Fact
+procedure RetainsFractionAcrossRateChangesAndMultipleWraps();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Id: A.Voice := A.Play(
+    var Mix,
+    Sound(48000, [0.0, 0.5, 1.0, -1.0]),
+    A.Playback(Rate := 0.5)
+  ).Unwrap();
+  CheckLeft(var Mix, [0.0, 0.25, 0.5]);
+  discard A.Control(var Mix, Id, A.Change.Repeat(Some(A.Loop(First := 1, Past := 3)))).Unwrap();
+  discard A.Control(var Mix, Id, A.Change.Rate(5.25)).Unwrap();
+  CheckLeft(var Mix, [0.75]);
+  Assert.Equal(A.Cursor(Frame := 2, Fraction := 0.75), Mix.State(Id).Unwrap().Position);
+  CheckLeft(var Mix, [0.625]);
+  Assert.Equal(A.Cursor(Frame := 2, Fraction := 0.0), Mix.State(Id).Unwrap().Position);
+  discard A.Control(var Mix, Id, A.Change.Repeat(Some(A.Loop(First := 2, Past := 3)))).Unwrap();
+  CheckLeft(var Mix, [1.0, 1.0, 1.0]);
+  Assert.Equal(A.Cursor(Frame := 2, Fraction := 0.75), Mix.State(Id).Unwrap().Position);
+end procedure;
+
+@Test.Fact
+procedure ReachesExactSourceFrameAfterRationalConversion();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Id: A.Voice := A.Play(
+    var Mix,
+    Sound(44100, array.CreateFilled(44100, cast 0.25 as float32)),
+    A.Playback()
+  ).Unwrap();
+  for I: int64 := 1 to 299 do
+    discard A.Render(var Mix, 160).Unwrap();
+    Assert.Equal(A.Cursor(Frame := 147 * I, Fraction := 0.0), Mix.State(Id).Unwrap().Position);
+  end for;
+
+  discard A.Render(var Mix, 159).Unwrap();
+  Assert.Equal(1, Mix.ActiveVoices());
+  CheckLeft(var Mix, [0.25, 0.0]);
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(48000, Done.OutputFrame);
+  Assert.Equal(44100, Done.Position.Frame);
+end procedure;
+
+type Run = record
+  Data: array of float32;
+  Positions: array of A.Cursor;
+  Reports: array of int64;
+  Clipped: int64;
+end record;
+
+function Sequence(Size: int64): Run;
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options(BlockFrames := Size)).Unwrap();
+  const Lead: A.Voice := A.Play(
+    var Mix, Sound(44100, [0.0, 0.75, -1.0, 0.5, -0.25]),
+    A.Playback(Repeat := Some(A.Loop(First := 1, Past := 5)), Rate := 1.125, FadeIn := 77)
+  ).Unwrap();
+  const Back: A.Voice := A.Play(
+    var Mix, A.Clip.Tone(880.0, 1800).Unwrap(),
+    A.Playback(Group := A.Bus.Music, Gain := 0.4)
+  ).Unwrap();
+  discard A.Play(
+    var Mix,
+    A.Clip.Tone(440.0, 793).Unwrap(),
+    A.Playback(Gain := 0.8, Pan := -0.5)
+  ).Unwrap();
+  discard A.Play(
+    var Mix,
+    A.Clip.Tone(700.0, 109).Unwrap(),
+    A.Playback(Gain := 0.4, Pan := 0.5)
+  ).Unwrap();
+  discard A.SetBusGain(var Mix, A.Bus.Music, 0.0, 967).Unwrap();
+  var Data: array of float32 := [];
+  var Clipped: int64 := 0;
+  var Positions: array of A.Cursor := [];
+  for Target: int64 in [113, 389, 1182, 1901] do
+    while Mix.Frames() < Target do
+      const Left: int64 := Target - Mix.Frames();
+      const Slice: A.Block := A.Render(
+        var Mix, if Left < Size then
+          Left
+        else
+          Size
+        end if
+      ).Unwrap();
+      for Sample: float32 in Slice.Samples do
+        Data := Data + [Sample];
+      end for;
+
+      Clipped := Clipped + Slice.Clipped;
+    end while;
+
+    Positions := Positions + [Mix.State(Lead).Unwrap().Position];
+    if Target = 113 then
+      discard A.Control(var Mix, Back, A.Change.Pause).Unwrap();
+    elsif Target = 389 then
+      discard A.Control(var Mix, Back, A.Change.Resume).Unwrap();
+      discard A.Control(var Mix, Lead, A.Change.Rate(0.625)).Unwrap();
+    elsif Target = 1182 then
+      discard A.Control(var Mix, Back, A.Change.Stop(29)).Unwrap();
+    end if;
+  end for;
+
+  discard A.Control(var Mix, Lead, A.Change.Stop(0)).Unwrap();
+  var Reports: array of int64 := [];
+  while true do
+    const Item: option of A.Completion := A.Poll(var Mix);
+    if Item is None then
+      break;
+    end if;
+
+    Reports := Reports + [Item.Unwrap().OutputFrame];
+  end while;
+
+  return Run(Data := Data, Positions := Positions, Reports := Reports, Clipped := Clipped);
+end function;
+
+@Test.Fact
+procedure IsIndependentOfBlockSizeIncludingTerminalOrder();
+begin
+  const Reference: Run := Sequence(256);
+  Assert.Equal(3802, Reference.Data.Length());
+  Assert.IsTrue(Reference.Clipped > 0);
+  Assert.Equal([109, 793, 1211, 1901], Reference.Reports);
+  for Size: int64 in [1, 3, 7, 63, 255, 1024, 4096] do
+    Assert.Equal(Reference, Sequence(Size));
+  end for;
+end procedure;
+
+end unit;
+

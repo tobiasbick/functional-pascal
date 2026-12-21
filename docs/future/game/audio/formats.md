@@ -1,11 +1,14 @@
 # Audio sources and file formats
 
-Deliver buffered and streamed PCM for [milestone 3](README.md) first.
+The [offline mixer](README.md#31-mix-offline) accepts complete clips and streamed PCM from the [WAV decoder](../../../pascal/std/audio/wav.md).
 Use the same FPAS decoder contract for sound effects and background music.
 Keep each format in a private unit under `src/fpas/std/audio/`.
 Never call a platform codec, external player or third-party decoder.
 
 ## Input and buffering
+
+The decoder supports positional reads. The caller supplies PCM synchronously in step 3.1.
+The [playback thread](README.md#32-own-the-playback-thread) will add asynchronous reads, cancellation and stream generations.
 
 1. Probe a bounded prefix. Dispatch on the file signature and validated headers.
    Distinguish an unknown format, an unsupported feature, truncated data, invalid content, an exceeded limit and an I/O failure.
@@ -25,15 +28,10 @@ Never call a platform codec, external player or third-party decoder.
 
 ## First decoder. WAV
 
-- Parse [RIFF and WAVE](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) with little-endian lengths.
-  Bound each chunk to its containing region. Skip unknown chunks and account for the pad byte after odd lengths.
-- Start with one format chunk and one data chunk. Validate channel count, sample rate, block alignment and byte rate.
-  Reject inconsistent lengths and duplicate required chunks. Do not assume a 44-byte header.
-- Deliver mono and stereo signed 16-bit PCM first. Then add unsigned 8-bit, signed 24-bit and 32-bit PCM and finite 32-bit IEEE samples.
-  Check the raw bits with [float conversion](../../../pascal/std/interop-c.md#raw-floats). Reject NaN and infinity.
-- Compute seek positions in whole frames. Test the first frame, final frame, exact end, past end and integer overflow.
-- Compare a streamed clip with the buffered result for every input split in short fixtures.
-  Include channel reversal, negative extrema, empty input, an unknown chunk and a missing pad byte.
+[`Std.Audio`](../../../pascal/std/audio.md) accepts signed 16-bit, 24-bit and 32-bit PCM, unsigned 8-bit PCM and finite IEEE binary32.
+It reads mono and stereo in regular RIFF files, including [supported extensible headers](../../../pascal/std/audio/wav.md#accepted-profile).
+The [decoder tests](../../../pascal/std/audio/testing.md#check-bounded-reading) compare buffered and streamed samples.
+They cover split fields, file limits, invalid input and exact seeks. Keep these checks for the next decoder.
 
 ## Next decoder. MP3
 

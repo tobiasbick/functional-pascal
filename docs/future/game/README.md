@@ -5,7 +5,9 @@ Then use each new library in a runnable example before the game depends on it.
 The [native window](../../pascal/std/ui/window.md) and [Vulkan presenter](../../pascal/std/graphics/vulkan.md) have a runnable example.
 Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence).
 [`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
-implement steps 2.1 through 2.3. Milestones 3 to 5 remain proposals.
+implement steps 2.1 through 2.3.
+[`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
+Device playback and milestones 4 and 5 remain proposals.
 
 ## Start here
 
@@ -14,6 +16,8 @@ implement steps 2.1 through 2.3. Milestones 3 to 5 remain proposals.
 3. Use the [same Vulkan example](../../pascal/std/graphics/vulkan/example.md) on Windows and Linux.
 4. Run the [pixel art example](../../pascal/std/graphics/texture.md) and [Sunset Harbor](../../pascal/std/graphics/harbor.md).
    Check the [2D drawing results](graphics.md#verification) and [sprite measurements](graphics.md#sprite-measurements).
+5. Render [Harbor Chimes and stream the result](../../pascal/std/audio/examples.md).
+   Check the [offline mixer measurements](audio/README.md#offline-measurements).
 
 ## Delivery order
 

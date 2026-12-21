@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-audio-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-audio-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Audio"]
+}

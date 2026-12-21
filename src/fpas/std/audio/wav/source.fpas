@@ -1,0 +1,69 @@
+// [Documentation](../../../../../docs/pascal/std/audio/wav.md)
+
+unit Std.Audio.Wav.Source;
+
+uses Std.Audio.Pcm as Pcm;
+uses Std.Io.Fs as Fs;
+
+// Read up to MaxBytes at the absolute byte Offset. Empty data means end of input.
+public type Reader = function(
+  Offset: uint64;
+  MaxBytes: uint64
+): result of (array of uint8, Fs.IoError);
+
+// Return exactly Size bytes from ReadAt starting at At. Join short reads before parsing.
+public function Exact(
+  ReadAt: Reader;
+  At: int64;
+  Size: int64
+): result of (array of uint8, Pcm.AudioError);
+requires (At >= 0) and (At <= 4294967303) and (Size >= 1) and (Size <= 65536);
+ensures (Value: result of (array of uint8, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Length() = Size);
+begin
+  var Data: array of uint8 := [];
+  while Data.Length() < Size do
+    const Need: int64 := Size - Data.Length();
+    case ReadAt(cast (At + Data.Length()) as uint64, cast Need as uint64) of
+      when Error(const Cause: Fs.IoError):
+        return Error(Pcm.AudioError.Io(Cause));
+      when Ok(const Part: array of uint8):
+        if Part.Length() = 0 then
+          return Error(Pcm.AudioError.Truncated);
+        end if;
+
+        if Part.Length() > Need then
+          return Error(Pcm.AudioError.InvalidData);
+        end if;
+
+        if Part.Length() = Size then
+          return Ok(Part);
+        end if;
+
+        for Item: uint8 in Part do
+          Data := Data + [Item];
+        end for;
+    end case;
+  end while;
+
+  return Ok(Data);
+end function;
+
+// Return the unsigned little-endian 16-bit value in Data at At.
+public function U16(Data: array of uint8; At: int64): int64;
+requires (At >= 0) and (At <= Data.Length() - 2);
+ensures (Value: int64): (Value >= 0) and (Value <= 65535);
+begin
+  return (cast Data[At] as int64) or ((cast Data[At + 1] as int64) shl 8);
+end function;
+
+// Return the unsigned little-endian 32-bit value in Data at At.
+public function U32(Data: array of uint8; At: int64): int64;
+requires (At >= 0) and (At <= Data.Length() - 4);
+ensures (Value: int64): (Value >= 0) and (Value <= 4294967295);
+begin
+  return U16(Data, At) or (U16(Data, At + 2) shl 16);
+end function;
+
+end unit;
+

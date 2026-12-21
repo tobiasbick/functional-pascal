@@ -1,0 +1,235 @@
+// [Documentation](../../../../docs/pascal/std/audio/wav.md)
+
+unit Std.Audio.Sources;
+
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Wav.Header as Header;
+uses Std.Audio.Wav.Samples as Samples;
+uses Std.Audio.Wav.Source as Source;
+uses Std.Interop.C as C;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Math as Math;
+
+// Positional reads of an encoded source. Keep its storage alive throughout decoding.
+public type Reader = Source.Reader;
+
+// Immutable interleaved PCM. An empty clip marks the end of a read.
+public type Clip = record
+  Layout: Pcm.Format;
+  Data: array of float32;
+
+  // Return the source rate and channel count of Self.
+  public function SourceFormat(Self: Clip): Pcm.Format;
+  begin
+    return Self.Layout;
+  end function;
+
+  // Return the number of complete frames in Self.
+  public function Frames(Self: Clip): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Data.Length() div Self.Layout.Channels;
+  end function;
+
+  // Return a value snapshot of all samples in Self, in frame order.
+  public function Samples(Self: Clip): array of float32;
+  begin
+    return Self.Data;
+  end function;
+
+  // Validate the interleaved Data and return a clip in Layout.
+  public static function FromPcm(
+    Layout: Pcm.Format;
+    Data: array of float32
+  ): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() >
+    0);
+  begin
+    if not Layout.IsValid() or (Data.Length() = 0) or ((Data.Length() mod Layout.Channels) <>
+      0)
+    then
+      return Error(Pcm.AudioError.InvalidData);
+    end if;
+
+    if Data.Length() > Pcm.MaxBytes div 4 then
+      return Error(Pcm.AudioError.LimitExceeded);
+    end if;
+
+    for Sample: float32 in Data do
+      if ((cast C.FromFloat32(Sample) as uint32) and $7F800000) = $7F800000 then
+        return Error(Pcm.AudioError.NonFinite);
+      end if;
+    end for;
+
+    return Ok(Clip(Layout := Layout, Data := Data));
+  end function;
+
+  // Generate Frames mono samples of a unit sine at Hertz, starting at phase zero.
+  public static function Tone(Hertz: float64; Frames: int64): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+    Frames);
+  begin
+    if (Hertz <= 0.0) or (Hertz >= 24000.0) or (Frames < 1) then
+      return Error(Pcm.AudioError.InvalidRange);
+    end if;
+
+    if Frames > Pcm.Limits().MaxClipBytes div 4 then
+      return Error(Pcm.AudioError.LimitExceeded);
+    end if;
+
+    const Step: float64 := Math.Tau * Hertz / (cast Pcm.MixRate as float64);
+    var Data: array of float32 := array.CreateFilled(Frames, cast 0.0 as float32);
+    for I: int64 := 0 to Frames - 1 do
+      Data[I] := cast Math.Sin(Step * (cast I as float64)) as float32;
+    end for;
+
+    return Ok(Clip(Layout := Pcm.Format(), Data := Data));
+  end function;
+
+  // Return a complete clip from the encoded Data if its decoded storage fits Bounds.
+  public static function Decode(
+    Data: array of uint8;
+    Bounds: Pcm.Limits
+  ): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
+  begin
+    if not Bounds.IsValid() then
+      return Error(Pcm.AudioError.InvalidOptions);
+    end if;
+    const Input: Stream := try Stream.Open(
+      cast Data.Length() as uint64,
+      function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+        return Ok(Data[cast At as int64..cast (At + Count - 1) as int64]);
+      end function
+    );
+    return Input.Load(Bounds);
+  end function;
+
+  // Open Path for the duration of a complete decode within Bounds.
+  public static function Load(Path: string; Bounds: Pcm.Limits): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
+  begin
+    if not Bounds.IsValid() then
+      return Error(Pcm.AudioError.InvalidOptions);
+    end if;
+
+    case ReadFile(Path, Bounds) of
+      when Error(const Cause: Fs.IoError):
+        return Error(Pcm.AudioError.Io(Cause));
+      when Ok(const Decoded: result of (Clip, Pcm.AudioError)):
+        return Decoded;
+    end case;
+  end function;
+end record;
+
+// A validated, seekable source. No PCM blocks are retained between reads.
+public type Stream = record
+  Info: Header.Info;
+  ReadAt: Reader;
+
+  // Return the decoded rate and channel count of Self.
+  public function SourceFormat(Self: Stream): Pcm.Format;
+  begin
+    return Self.Info.Layout;
+  end function;
+
+  // Return the total number of decoded frames in Self.
+  public function Frames(Self: Stream): int64;
+  ensures (Count: int64): Count > 0;
+  begin
+    return Self.Info.Frames;
+  end function;
+
+  // Read at most Count frames from First in Self. Return an empty clip at the exact end.
+  public function Read(Self: Stream; First: int64; Count: int64): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Frames() <= Count);
+  begin
+    if (First < 0) or (First > Self.Info.Frames) or (Count < 1) or (Count > 8192) then
+      return Error(Pcm.AudioError.InvalidRange);
+    end if;
+    const Left: int64 := Self.Info.Frames - First;
+    const Data: array of float32 := try Samples.Read(
+      Self.Info, Self.ReadAt, First, if Count < Left then
+        Count
+      else
+        Left
+      end if
+    );
+    return Ok(Clip(Layout := Self.Info.Layout, Data := Data));
+  end function;
+
+  // Decode all frames of Self within Bounds. Charge the decoded bytes before allocating.
+  public function Load(Self: Stream; Bounds: Pcm.Limits): result of (Clip, Pcm.AudioError);
+  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
+  begin
+    if not Bounds.IsValid() then
+      return Error(Pcm.AudioError.InvalidOptions);
+    end if;
+
+    if Self.Info.Frames > Bounds.MaxClipBytes div (4 * Self.Info.Layout.Channels) then
+      return Error(Pcm.AudioError.LimitExceeded);
+    end if;
+
+    const Data: array of float32 := try Samples.Read(Self.Info, Self.ReadAt, 0, Self.Info.Frames);
+    return Ok(Clip(Layout := Self.Info.Layout, Data := Data));
+  end function;
+
+  // Inspect a stable source of Size bytes using the positional ReadAt operation.
+  public static function Open(
+    Size: uint64;
+    ReadAt: escaping Reader
+  ): result of (Stream, Pcm.AudioError);
+  ensures (Value: result of (Stream, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Frames() >
+    0);
+  begin
+    const Info: Header.Info := try Header.Parse(Size, ReadAt);
+    return Ok(Stream(Info := Info, ReadAt := ReadAt));
+  end function;
+
+  // Borrow Input for positional reads. The caller must keep the file open and unchanged.
+  public static function FromFile(Input: File.Reader): result of (Stream, Pcm.AudioError);
+  ensures (Value: result of (Stream, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Frames() >
+    0);
+  begin
+    case File.Size(Input) of
+      when Error(const Failure: Fs.IoError):
+        return Error(Pcm.AudioError.Io(Failure));
+      when Ok(const Size: uint64):
+        case File.Share(Input) of
+          when Error(const Cause: Fs.IoError):
+            return Error(Pcm.AudioError.Io(Cause));
+          when Ok(const Channel: File.FileChannel):
+            return Stream.Open(
+              Size,
+              function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+                return Channel.ReadAt(At, Count);
+              end function
+            );
+        end case;
+    end case;
+  end function;
+end record;
+
+function ReadFile(
+  Path: string;
+  Bounds: Pcm.Limits
+): result of (result of (Clip, Pcm.AudioError), Fs.IoError);
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  case Stream.FromFile(Input) of
+    when Ok(const SourceFile: Stream):
+      return Ok(SourceFile.Load(Bounds));
+    when Error(const Failure: Pcm.AudioError):
+      return Ok(Error(Failure));
+  end case;
+end function;
+
+end unit;
+

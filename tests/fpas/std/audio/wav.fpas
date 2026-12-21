@@ -1,0 +1,372 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Wav;
+
+uses Std.Audio as A;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Little(Value: int64): array of uint8;
+begin
+  return [cast (Value and 255) as uint8, cast ((Value shr 8) and 255) as uint8];
+end function;
+
+function Word(Value: int64): array of uint8;
+begin
+  return Little(Value) + Little(Value shr 16);
+end function;
+
+function Chunk(Name: string; Data: array of uint8): array of uint8;
+begin
+  const Padding: array of uint8 := if (Data.Length() mod 2) = 1 then
+    [0]
+  else
+    []
+  end if;
+  return Name.ToUtf8Bytes() + Word(Data.Length()) + Data + Padding;
+end function;
+
+function Container(Chunks: array of uint8): array of uint8;
+begin
+  return 'RIFF'.ToUtf8Bytes() + Word(Chunks.Length() + 4) + 'WAVE'.ToUtf8Bytes() + Chunks;
+end function;
+
+function Layout(Tag: int64; Channels: int64; Bits: int64): array of uint8;
+begin
+  const Align: int64 := Channels * (Bits div 8);
+  return Little(Tag) + Little(Channels) + Word(44100) + Word(
+    44100 * Align
+  ) + Little(Align) + Little(Bits);
+end function;
+
+function Wave(Fields: array of uint8; Body: array of uint8): array of uint8;
+begin
+  return Container(
+    Chunk('JUNK', [1, 2, 3]) + Chunk('fmt ', Fields) + Chunk('LIST', []) +
+    Chunk('data', Body) + Chunk('tail', [42])
+  );
+end function;
+
+function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+begin
+  return A.Clip.Decode(Data, A.Limits());
+end function;
+
+function Split(Data: array of uint8; Boundary: int64): A.Stream;
+begin
+  return A.Stream.Open(
+    cast Data.Length() as uint64,
+    function(Offset: uint64; Size: uint64): result of (array of uint8, Fs.IoError) begin
+      const First: int64 := cast Offset as int64;
+      var Past: int64 := First + cast Size as int64;
+      if Boundary = 0 then
+        Past := First + 1;
+      elsif (First < Boundary) and (Boundary < Past) then
+        Past := Boundary;
+      end if;
+
+      return Ok(Data[First..Past - 1]);
+    end function
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure DecodesIntegerExtremaAndStereoOrder();
+begin
+  const Eight: A.Clip := Decode(Wave(Layout(1, 1, 8), [0, 128, 255])).Unwrap();
+  const Mono: array of float32 := [-1.0, 0.0, 0.9921875];
+  Assert.Equal(Mono, Eight.Samples());
+  Assert.Equal(3, Eight.Frames());
+
+  const Stereo: A.Clip := Decode(
+    Wave(Layout(1, 2, 16), [0, 128, 255, 127, 0, 64, 0, 192])
+  ).Unwrap();
+  Assert.Equal(A.Format(SampleRate := 44100, Channels := 2), Stereo.SourceFormat());
+  Assert.Equal(2, Stereo.Frames());
+  const Expected: array of float32 := [-1.0, 0.999969482421875, 0.5, -0.5];
+  Assert.Equal(Expected, Stereo.Samples());
+
+  const Wide: A.Clip := Decode(
+    Wave(Layout(1, 1, 24), [0, 0, 128, 255, 255, 127, 255, 255, 255])
+  ).Unwrap();
+  Assert.CloseTo(-1.0, cast Wide.Samples()[0] as float64, 0.0);
+  Assert.CloseTo(8388607.0 / 8388608.0, cast Wide.Samples()[1] as float64, 0.0);
+  Assert.CloseTo(-1.0 / 8388608.0, cast Wide.Samples()[2] as float64, 0.0);
+  const Full: A.Clip := Decode(
+    Wave(Layout(1, 1, 32), Word($80000000) + Word($7FFFFFFF) + Word($FFFFFFFF))
+  ).Unwrap();
+  Assert.CloseTo(-1.0, cast Full.Samples()[0] as float64, 0.0);
+  Assert.CloseTo(1.0, cast Full.Samples()[1] as float64, 0.0);
+  Assert.CloseTo(-1.0 / 2147483648.0, cast Full.Samples()[2] as float64, 0.0);
+end procedure;
+
+@Test.Fact
+procedure PreservesFiniteFloatsAndRejectsNonFiniteBits();
+begin
+  const Fields: array of uint8 := Layout(3, 1, 32) + Little(0);
+  const Actual: A.Clip := Decode(
+    Wave(Fields, Word($3F000000) + Word($BF800000) + Word($40000000))
+  ).Unwrap();
+  const Expected: array of float32 := [0.5, -1.0, 2.0];
+  Assert.Equal(Expected, Actual.Samples());
+  for Bad: int64 in [$7F800000, $FF800000, $7FC01234, $7F800001] do
+    Assert.IsTrue(Decode(Wave(Fields, Word(0) + Word(Bad))) is Error(A.AudioError.NonFinite));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsALateNonFiniteSampleWithoutPublishingAPartialClip();
+begin
+  const Body: array of uint8 := array.CreateFilled(65536, cast 0 as uint8) +
+    Word($3F000000) + Word($7FC00001);
+  const Data: array of uint8 := Wave(Layout(3, 2, 32), Body);
+  const Stream: A.Stream := Split(Data, 65536);
+
+  Assert.Equal(8193, Stream.Frames());
+  Assert.Equal(8192, Stream.Read(0, 8192).Unwrap().Frames());
+  Assert.IsTrue(Stream.Read(8192, 1) is Error(A.AudioError.NonFinite));
+  Assert.IsTrue(Stream.Load(A.Limits()) is Error(A.AudioError.NonFinite));
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.NonFinite));
+  Assert.Equal(1, Stream.Read(8191, 1).Unwrap().Frames());
+end procedure;
+
+@Test.Fact
+procedure ValidatesExtensibleSubtypesAndChannelMasks();
+begin
+  const Tail: array of uint8 := [0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+  const Prefix: array of uint8 := Layout($FFFE, 2, 24) + Little(22);
+  const Stereo: array of uint8 := Little(24) + Word(3) + Word(1) + Tail;
+  const Body: array of uint8 := [0, 0, 64, 0, 0, 192];
+  const Expected: array of float32 := [0.5, -0.5];
+  Assert.Equal(Expected, Decode(Wave(Prefix + Stereo, Body)).Unwrap().Samples());
+  const Mono: array of uint8 := Layout(
+    $FFFE,
+    1,
+    32
+  ) + Little(22) + Little(32) + Word(4) + Word(3) + Tail;
+  Assert.Equal(Expected, Decode(Wave(Mono, Word($3F000000) + Word($BF000000))).Unwrap().Samples());
+  Assert.IsTrue(
+    Decode(Wave(Prefix + Little(20) + Stereo[2..21], Body)) is Error(A.AudioError.Unsupported)
+  );
+  Assert.IsTrue(
+    Decode(
+      Wave(Prefix + Little(24) + Word(5) + Word(1) + Tail, Body)
+    ) is Error(A.AudioError.Unsupported)
+  );
+  Assert.IsTrue(
+    Decode(
+      Wave(Prefix + Stereo[0..20] + [cast 0 as uint8], Body)
+    ) is Error(A.AudioError.Unsupported)
+  );
+end procedure;
+
+@Test.Fact
+procedure ReassemblesEveryByteSplitAndSeeksByFrame();
+begin
+  const Data: array of uint8 := Wave(
+    Layout(1, 2, 24),
+    [0, 0, 64, 0, 0, 192, 1, 0, 0, 0, 0, 128, 255, 255, 255, 0, 0, 0]
+  );
+  const Whole: A.Clip := Decode(Data).Unwrap();
+  for At: int64 := 0 to Data.Length() do
+    const Input: A.Stream := Split(Data, At);
+    Assert.Equal(3, Input.Frames());
+    Assert.Equal(Whole.SourceFormat(), Input.SourceFormat());
+    Assert.Equal(Whole.Samples(), Input.Load(A.Limits()).Unwrap().Samples());
+    const Last: A.Clip := Input.Read(2, 8192).Unwrap();
+    Assert.Equal(1, Last.Frames());
+    Assert.Equal(Whole.Samples(), Input.Read(0, 2).Unwrap().Samples() + Last.Samples());
+    Assert.Equal(0, Input.Read(3, 1).Unwrap().Frames());
+  end for;
+
+  const View: A.Stream := Split(Data, 1);
+  for At: int64 in [-1, 4, 9223372036854775807] do
+    Assert.IsTrue(View.Read(At, 1) is Error(A.AudioError.InvalidRange));
+  end for;
+
+  for Count: int64 in [0, -1, 8193, 9223372036854775807] do
+    Assert.IsTrue(View.Read(0, Count) is Error(A.AudioError.InvalidRange));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsBrokenRiffAndChunkExtents();
+begin
+  const FormatChunk: array of uint8 := Chunk('fmt ', Layout(1, 1, 8));
+  const Body: array of uint8 := Chunk('data', [42]);
+  const Good: array of uint8 := Container(FormatChunk + Body);
+  Assert.IsTrue(Decode([]) is Error(A.AudioError.Truncated));
+  Assert.IsTrue(Decode('Nope'.ToUtf8Bytes()) is Error(A.AudioError.UnknownFormat));
+  Assert.IsTrue(Decode('RIFX'.ToUtf8Bytes()) is Error(A.AudioError.Unsupported));
+  for EndAt: int64 := 0 to Good.Length() - 2 do
+    Assert.IsTrue(Decode(Good[0..EndAt]) is Error(A.AudioError.Truncated));
+  end for;
+
+  Assert.IsTrue(Decode(Container(FormatChunk + Body[0..8])) is Error(A.AudioError.Truncated));
+  Assert.IsTrue(
+    Decode(
+      Container(FormatChunk + 'data'.ToUtf8Bytes() + Word($FFFFFFFF))
+    ) is Error(A.AudioError.Truncated)
+  );
+  Assert.IsTrue(Decode(Good + Little(0)) is Error(A.AudioError.InvalidData));
+  for Broken: array of uint8 in [
+    Body, FormatChunk, Body + FormatChunk, FormatChunk + Body + Body,
+    FormatChunk + FormatChunk + Body, FormatChunk + Chunk('data', [])
+  ] do
+    Assert.IsTrue(Decode(Container(Broken)) is Error(A.AudioError.InvalidData));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure LimitsTheNumberOfEmptyChunks();
+begin
+  const Header: array of uint8 := Chunk('fmt ', Layout(1, 1, 8)) + Chunk('data', [128]);
+  const Empty: array of uint8 := array.CreateFilled(65534 * 8, cast 0 as uint8);
+  Assert.Equal(1, Decode(Container(Header + Empty)).Unwrap().Frames());
+  Assert.IsTrue(
+    Decode(Container(Header + Empty + Chunk('JUNK', []))) is Error(A.AudioError.LimitExceeded)
+  );
+end procedure;
+
+@Test.Fact
+procedure ValidatesFormatFieldsAndFrameBoundaries();
+begin
+  const Body: array of uint8 := [0, 1, 2, 3];
+  const Valid: array of uint8 := Layout(1, 2, 16);
+  for Index: int64 in [2, 4, 8, 12, 14] do
+    var Bad: array of uint8 := Valid;
+    Bad[Index] := 0;
+    Bad[Index + 1] := 0;
+    Assert.IsTrue(Decode(Wave(Bad, Body)) is Error(A.AudioError.InvalidData));
+  end for;
+
+  Assert.IsTrue(Decode(Wave(Valid[0..14], Body)) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode(Wave(Valid + Little(2), Body)) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode(Wave(Valid, [0, 1])) is Error(A.AudioError.InvalidData));
+  for Bad: array of uint8 in [
+    Layout(1, 3, 8),
+    Layout(1, 1, 20),
+    Layout(7, 1, 8),
+    Layout(3, 1, 16)
+  ] do
+    Assert.IsTrue(Decode(Wave(Bad, Body)) is Error(A.AudioError.Unsupported));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BoundsDecodedBytesBeforeReadingSamples();
+begin
+  const Data: array of uint8 := Wave(Layout(1, 1, 8), [128, 129, 130]);
+  Assert.IsTrue(
+    A.Clip.Decode(Data, A.Limits(MaxClipBytes := 0)) is Error(A.AudioError.InvalidOptions)
+  );
+  Assert.IsTrue(
+    A.Clip.Decode(Data, A.Limits(MaxClipBytes := 11)) is Error(A.AudioError.LimitExceeded)
+  );
+  Assert.Equal(3, A.Clip.Decode(Data, A.Limits(MaxClipBytes := 12)).Unwrap().Frames());
+  const Size: int64 := 4294967294 - 36;
+  const Header: array of uint8 := 'RIFF'.ToUtf8Bytes() + Word(Size + 36) + 'WAVE'.ToUtf8Bytes() +
+    Chunk('fmt ', Layout(1, 1, 8)) + 'data'.ToUtf8Bytes() + Word(Size);
+  const Large: A.Stream := A.Stream.Open(
+    cast (Size + 44) as uint64,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      if At < 44 then
+        return Ok(Header[cast At as int64..cast (At + Count - 1) as int64]);
+      end if;
+
+      if (cast At as int64) = Size + 43 then
+        return Ok([64]);
+      end if;
+
+      return Error(Fs.IoError.Busy);
+    end function
+  ).Unwrap();
+  Assert.IsTrue(Large.Load(A.Limits()) is Error(A.AudioError.LimitExceeded));
+  Assert.IsTrue(Large.Read(0, 1) is Error(A.AudioError.Io(Fs.IoError.Busy)));
+  Assert.Equal(cast -0.5 as float32, Large.Read(Size - 1, 1024).Unwrap().Samples()[0]);
+end procedure;
+
+@Test.Fact
+procedure StreamsFilesAcrossReadBoundariesWithoutChangingTheCursor();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'audio-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  var Bytes: array of uint8 := array.CreateFilled(65544, cast 0 as uint8);
+  Bytes[65531] := 128;
+  Bytes[65534] := 64;
+  Bytes[65537] := 192;
+  discard File.WriteBytes(Path, Wave(Layout(1, 2, 24), Bytes)).Unwrap();
+
+  const All: A.Clip := A.Clip.Load(Path, A.Limits()).Unwrap();
+  Assert.Equal(10924, All.Frames());
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  discard File.Seek(Input, 3).Unwrap();
+  const View: A.Stream := A.Stream.FromFile(Input).Unwrap();
+  Assert.Equal(
+    All.Samples(),
+    View.Read(0, 8192).Unwrap().Samples() + View.Read(8192, 8192).Unwrap().Samples()
+  );
+  const Tail: array of float32 := [0.0, -1.0, 0.5, -0.5, 0.0, 0.0];
+  Assert.Equal(Tail, View.Read(10921, 3).Unwrap().Samples());
+  Assert.Equal(cast 3 as uint64, File.Position(Input).Unwrap());
+  Assert.IsTrue(A.Clip.Load(Path + '.missing', A.Limits()) is Error(A.AudioError.Io(_)));
+end procedure;
+
+@Test.Fact
+procedure RejectsShortOrOversizedReadsAndEmptyPlayback();
+begin
+  const Short: result of (A.Stream, A.AudioError) := A.Stream.Open(
+    48,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      return Ok([]);
+    end function
+  );
+  Assert.IsTrue(Short is Error(A.AudioError.Truncated));
+  const Long: result of (A.Stream, A.AudioError) := A.Stream.Open(
+    48,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      return Ok(array.CreateFilled((cast Count as int64) + 1, cast 1 as uint8));
+    end function
+  );
+  Assert.IsTrue(Long is Error(A.AudioError.InvalidData));
+
+  const Stream: A.Stream := Split(Wave(Layout(1, 1, 16), Little(1)), 0);
+  const EndClip: A.Clip := Stream.Read(Stream.Frames(), 1).Unwrap();
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  Assert.IsTrue(A.Play(var Mix, EndClip, A.Playback()) is Error(A.AudioError.InvalidData));
+  Assert.Equal(0, Mix.ActiveVoices());
+end procedure;
+
+function Borrow(Path: string): A.Stream;
+begin
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  return A.Stream.FromFile(Input).Unwrap();
+end function;
+
+@Test.Fact
+procedure RejectsClosedFilesAndTruncatedSamplesAfterOpen();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'audio-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  const Data: array of uint8 := Container(
+    Chunk('fmt ', Layout(1, 2, 16)) + Chunk('data', [0, 0, 0, 128])
+  );
+  discard File.WriteBytes(Path, Data).Unwrap();
+  const Closed: A.Stream := Borrow(Path);
+  using const FileOwner: File.Writer := File.OpenWrite(
+    Path,
+    File.WriteMode.Update,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  Assert.IsTrue(Closed.Read(0, 1) is Error(A.AudioError.Io(_)));
+  const Opened: A.Stream := A.Stream.FromFile(FileOwner).Unwrap();
+  discard File.SetLength(FileOwner, cast (Data.Length() - 1) as uint64).Unwrap();
+  Assert.IsTrue(Opened.Read(0, 1) is Error(A.AudioError.Truncated));
+  Assert.IsTrue(Opened.Load(A.Limits()) is Error(A.AudioError.Truncated));
+end procedure;
+
+end unit;
+

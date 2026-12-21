@@ -2,9 +2,9 @@
 
 The [roadmap](README.md) separates the libraries from the game that uses them.
 The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../pascal/std/ui/window.md),
-[`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md), [`Std.Graphics`](../../pascal/std/graphics.md)
-and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md).
-The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the audio and game names.
+[`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md), [`Std.Graphics`](../../pascal/std/graphics.md),
+[`Std.Graphics.Png`](../../pascal/std/graphics/png.md) and [`Std.Audio`](../../pascal/std/audio.md).
+The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves `Std.Game`.
 
 ## Public units
 
@@ -14,7 +14,7 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | `Std.Graphics.Vulkan` · `graphics/vulkan.fpas` | A Vulkan program borrows a window and selects presentation options. | A scoped presenter owns the Vulkan objects. It reports the selected device, extent and present mode. |
 | `Std.Graphics` · `graphics.fpas` | A drawing program supplies textures, a camera and ordered sprites. | A renderer owns device storage. Each draw reports the status, displayed viewport and submission counts or an error. |
 | `Std.Graphics.Png` · `graphics/png.fpas` | A caller supplies PNG bytes and decoder limits. | The caller owns an RGBA image. No window or texture ID is necessary. |
-| `Std.Audio` · `audio.fpas` | A player supplies PCM samples, files or a tone and selects an output. | A session owns playback. Callers control individual voices with IDs. |
+| `Std.Audio` · `audio.fpas` | Supply clips, tones or PCM feeds from a WAV stream. | An offline mixer returns stereo blocks. A [future worker](audio/README.md#32-own-the-playback-thread) will own device playback. |
 | `Std.Game` · `game.fpas` | A game supplies initial state, input, a fixed update and a view. | A session advances simulation time and produces frame descriptions and effects. |
 
 Keep implementation units beside their public owner in a directory with the same base name.

@@ -1,0 +1,105 @@
+// [Documentation](../../../docs/pascal/std/audio/examples.md)
+
+program StreamWave;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+
+// Keep three 1024-frame blocks ready. At unit speed, a 256-frame render consumes at most 2048 source frames.
+function Refill(
+  Source: A.Stream;
+  var Mix: A.Mixer;
+  Pipe: A.Feed;
+  var Next: int64
+): result of (boolean, A.AudioError);
+requires (Next >= 0) and (Next <= Source.Frames());
+ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or (Next <= Source.Frames());
+begin
+  while Next < Source.Frames() do
+    const Current: A.VoiceState := try Mix.State(Pipe.Id());
+    if Current.Buffered >= 3072 then
+      break;
+    end if;
+    const Chunk: A.Clip := try Source.Read(Next, 1024);
+    discard try Pipe.Push(var Mix, Chunk);
+    Next := Next + Chunk.Frames();
+    if Next = Source.Frames() then
+      discard try Pipe.Finish(var Mix);
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Measure(Input: File.Reader): result of (int64, A.AudioError);
+ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() > 0);
+begin
+  const Source: A.Stream := try A.Stream.FromFile(Input);
+  const Layout: A.Format := Source.SourceFormat();
+  var Mix: A.Mixer := try A.Mixer.Create(A.Options());
+  const Pipe: A.Feed := try A.Feed.Start(var Mix, Layout, A.Playback(Group := A.Bus.Music));
+  var Next: int64 := 0;
+  var Clipped: int64 := 0;
+  var Peak: float32 := 0.0;
+
+  while Mix.ActiveVoices() <> 0 do
+    discard try Refill(Source, var Mix, Pipe, var Next);
+    const Block: A.Block := try A.Render(var Mix, 256);
+    if Block.Starved <> 0 then
+      panic('Missing input after synchronous refill');
+    end if;
+
+    Clipped := Clipped + Block.Clipped;
+    for Sample: float32 in Block.Samples do
+      if Sample > Peak then
+        Peak := Sample;
+      elsif -Sample > Peak then
+        Peak := -Sample;
+      end if;
+    end for;
+  end while;
+
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Console.WriteLn($"Input {Layout.SampleRate} Hz · {Layout.Channels} channels · {Next} frames");
+  Console.WriteLn(
+    $"Output {A.MixRate} Hz · {Done.OutputFrame} frames · peak {Peak} · clipped {Clipped}"
+  );
+  return Ok(Done.OutputFrame);
+end function;
+
+function Run(Path: string): result of (boolean, Fs.IoError);
+requires Path.Length() > 0;
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  case Measure(Input) of
+    when Error(const Problem: A.AudioError):
+      Console.WriteErrorLn(Problem);
+      return Ok(false);
+    when Ok(_):
+      return Ok(true);
+  end case;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) or (Args[0].Length() = 0) then
+    Console.WriteErrorLn('Pass a WAV file to measure');
+    Process.SetExitCode(2);
+  else
+    case Run(Args[0]) of
+      when Error(const Failure: Fs.IoError):
+        Console.WriteErrorLn(Fs.Describe('open', Args[0], Failure));
+        Process.SetExitCode(1);
+      when Ok(const Success: boolean):
+        if not Success then
+          Process.SetExitCode(1);
+        end if;
+    end case;
+  end if;
+end;
+
+end program;
+

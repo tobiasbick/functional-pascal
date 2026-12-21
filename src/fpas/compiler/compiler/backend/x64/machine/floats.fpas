@@ -2,7 +2,9 @@
 
 unit Compiler.Backend.X64.Machine.Floats;
 
+uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
@@ -241,6 +243,59 @@ begin
   Code.Emit32(State, Code.Bits(Source) and cast $ffffffff as uint64);
   EndFloatEnvironment(State);
   SseSlot(State, cast $f2 as uint64, cast $11 as uint64, Target);
+end procedure;
+
+// Convert the Float64 value Source to IEEE binary32 bits in RAX.
+// Fall back to FpnNumberConvert on overflow, NaN/Inf, or underflow to zero.
+public procedure Float64ToFloat32(
+  F: Frame.Layout;
+  Source: int64;
+  InputStorage: uint64;
+  Storage: uint64
+);
+begin
+  const State: Mem.Address := F.State;
+  Frame.LoadValue(F, Encoding.Rax, Source);
+  BeginFloatEnvironment(State);
+  // movq xmm0, rax; cvtsd2ss xmm0, xmm0
+  Code.EmitBytes(State, [$66, $48, $0f, $6e, $c0, $f2, $0f, $5a, $c0]);
+  EndFloatEnvironment(State);
+  // movd ecx, xmm0
+  Code.EmitBytes(State, [$66, $0f, $7e, $c1]);
+  // Overflow / Inf / NaN: exponent == 0xFF -> slow path.
+  Code.EmitBytes(
+    State,
+    [$89, $ca, $c1, $ea, 23, $81, $e2, $ff, 0, 0, 0, $81, $fa, $ff, 0, 0, 0, $0f, $84]
+  );
+  const OverflowJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  // Nonzero input that underflowed to zero -> slow path.
+  Code.EmitBytes(State, [$48, $89, $c2, $48, $d1, $e2, $0f, $84]);
+  const ZeroInputJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Code.EmitBytes(State, [$89, $ca, $d1, $e2, $0f, $84]);
+  const UnderflowJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  const OkSite: uint64 := Code.Here(State);
+  Encoding.Move(State, Encoding.Rax, Encoding.Rcx);
+  Code.Emit(State, cast $e9 as uint64);
+  const DoneJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  const SlowSite: uint64 := Code.Here(State);
+  Encoding.Immediate(State, Encoding.Arg0, InputStorage);
+  Encoding.Immediate(State, Encoding.Arg1, Storage);
+  Frame.LoadValue(F, Encoding.Arg2, Source);
+  Encoding.CallImport(State, Imports.FpnNumberConvert);
+
+  const DoneSite: uint64 := Code.Here(State);
+  if not Code.HasFailed(State) then
+    Buffer.Put32(Code.Output(State), OverflowJump, SlowSite - OverflowJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), ZeroInputJump, OkSite - ZeroInputJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), UnderflowJump, SlowSite - UnderflowJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), DoneJump, DoneSite - DoneJump - cast 4 as uint64);
+  end if;
 end procedure;
 
 procedure CompareBound(State: Mem.Address; Bits: uint64; Condition: uint64);

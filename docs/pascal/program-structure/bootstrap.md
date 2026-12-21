@@ -39,7 +39,7 @@ cmake -S . -B .bootstrap -DCMAKE_BUILD_TYPE=Release
 cmake --build .bootstrap --config Release
 ctest --test-dir .bootstrap -C Release --output-on-failure
 bin/fpas check fpas.workspace
-bin/fpas test --timeout-ms 600000 fpas.workspace
+bin/fpas test --timeout-ms 60000 fpas.workspace
 ```
 
 The [native bootstrap](native-compiler.md#native-bootstrap) starts from source.

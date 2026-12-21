@@ -18,6 +18,14 @@ if errorlevel 1 exit /b %errorlevel%
 if "%~1"=="quick" exit /b 0
 set "FPAS_TEST_BOOTSTRAP=%CD%\.bootstrap\verify\windows\runtime\Release\fpas-bootstrap.exe"
 set "FPAS_TEST_FOREIGN_FIXTURE=%CD%\.bootstrap\verify\windows\runtime\Release\fpas-native-fixture.dll"
-echo Running fpas test on fpas.workspace
-bin\fpas.exe test --jobs 4 --timeout-ms 600000 fpas.workspace
+set "jobs=4"
+if defined NUMBER_OF_PROCESSORS (
+    if %NUMBER_OF_PROCESSORS% GEQ 16 (
+        set "jobs=8"
+    ) else (
+        if %NUMBER_OF_PROCESSORS% GEQ 8 set "jobs=6"
+    )
+)
+echo Running fpas test on fpas.workspace with %jobs% jobs
+bin\fpas.exe test --jobs %jobs% --timeout-ms 60000 fpas.workspace
 exit /b %errorlevel%

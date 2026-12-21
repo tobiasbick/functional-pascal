@@ -137,7 +137,7 @@ begin
 
       Live.Gain := Ramps.Start(Live.Gain.Value, Target, Frames);
     when Model.Change.Pan(const Value: float64):
-      if (Value < -1.0) or (Value > 1.0) then
+      if not ((Value >= -1.0) and (Value <= 1.0)) then
         return Error(Pcm.AudioError.InvalidOptions);
       end if;
 

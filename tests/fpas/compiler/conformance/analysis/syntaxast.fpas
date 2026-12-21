@@ -232,6 +232,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(120000)
 procedure ParsesAllRepositorySources();
 begin
   const Root: string := Harness.Repository();

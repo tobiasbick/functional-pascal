@@ -293,7 +293,6 @@ begin
   Live.Prepare(Rows, Project, Count);
   const UseWorkers: boolean := (Count > 1) or ((Count = 1)
     and ((Progress.LiveColumns() > 0) or (Progress.Mode = 'summary')));
-  var Cutoffs: array of int64 := [];
   if UseWorkers then
     var Commands: array of array of string := [];
     var Timeouts: array of uint64 := [];
@@ -302,7 +301,7 @@ begin
       Timeouts := Timeouts + [CaseLimit(Invocation, TimeoutMs)];
     end for;
 
-    Cutoffs := Workers.RunAll(
+    Workers.RunAll(
       Exe,
       Work,
       Scratch,
@@ -332,14 +331,14 @@ begin
       );
       Live.Finish(Index, 0, Row);
     else
-      if Index div Count >= Cutoffs[Index mod Count] then
-        continue;
-      end if;
-
-      case Workers.LoadResult(Scratch, Index, Count) of
+      case Workers.LoadResult(Scratch, Index) of
         when Some(const Captured: Workers.Execution):
           Row := Workers.CompletedCase(Row, Captured);
         when None:
+          if FailFast and Workers.Stopped(Scratch) then
+            continue;
+          end if;
+
           Row := Row with
             Status := 'runner-error';
             Message := 'Missing or invalid result from test worker';

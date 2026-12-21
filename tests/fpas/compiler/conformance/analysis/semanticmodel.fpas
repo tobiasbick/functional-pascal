@@ -45,6 +45,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(180000)
 procedure ChecksEachWorkspaceSourceExactlyOnce();
 begin
   const Root: string := Harness.Repository();

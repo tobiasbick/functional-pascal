@@ -70,7 +70,7 @@ public type Clip = record
   ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
     Frames);
   begin
-    if (Hertz <= 0.0) or (Hertz >= 24000.0) or (Frames < 1) then
+    if not ((Hertz > 0.0) and (Hertz < 24000.0)) or (Frames < 1) then
       return Error(Pcm.AudioError.InvalidRange);
     end if;
 

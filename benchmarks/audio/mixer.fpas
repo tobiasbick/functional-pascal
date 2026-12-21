@@ -50,11 +50,13 @@ begin
   const Input: A.Clip := Mono(SampleRate, Hertz, SampleRate div 10 + 1);
   discard A.Play(var Mix, Input, A.Playback()).Unwrap();
 
-  var Samples: array of float32 := [];
+  var Samples: array of float32 := array.CreateFilled(9600, cast 0.0 as float32);
+  var Next: int64 := 0;
   while Mix.Frames() < 4800 do
     const Block: A.Block := A.Render(var Mix, 240).Unwrap();
     for Sample: float32 in Block.Samples do
-      Samples := Samples + [Sample];
+      Samples[Next] := Sample;
+      Next := Next + 1;
     end for;
   end while;
   const Amplitude: float64 := MeasureBin(Samples, Bin);
@@ -94,7 +96,7 @@ begin
     end for;
   end for;
 
-  var Times: array of uint64 := [];
+  var Times: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
   var Over: int64 := 0;
   var Checksum: float64 := 0.0;
   for I: int64 := 1 to Warmup + Trials do
@@ -113,7 +115,7 @@ begin
     end if;
 
     if I > Warmup then
-      Times := Times + [Elapsed];
+      Times[I - Warmup - 1] := Elapsed;
       if Elapsed > 5333333 then
         Over := Over + 1;
       end if;

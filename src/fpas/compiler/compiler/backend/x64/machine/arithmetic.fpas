@@ -262,10 +262,18 @@ begin
   elsif Step.Form = Machine.Form.MoveConvert then
     Frame.LoadValue(F, Encoding.Rax, SrcId);
   elsif Step.Form = Machine.Form.NumberConvert then
-    Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
-    Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
-    Frame.LoadValue(F, Encoding.Arg2, SrcId);
-    Encoding.CallImport(F.State, Imports.FpnNumberConvert);
+    if (Step.InputStorage = Types.TypeFloat32) and (Step.Storage = Types.TypeFloat64) then
+      Frame.LoadValue(F, Encoding.Rax, SrcId);
+      // movd xmm0, eax; cvtss2sd xmm0, xmm0; movq rax, xmm0
+      Code.EmitBytes(F.State, [$66, $0f, $6e, $c0, $f3, $0f, $5a, $c0, $66, $48, $0f, $7e, $c0]);
+    elsif (Step.InputStorage = Types.TypeFloat64) and (Step.Storage = Types.TypeFloat32) then
+      Floats.Float64ToFloat32(F, SrcId, Step.InputStorage, Step.Storage);
+    else
+      Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
+      Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
+      Frame.LoadValue(F, Encoding.Arg2, SrcId);
+      Encoding.CallImport(F.State, Imports.FpnNumberConvert);
+    end if;
   elsif Step.Form = Machine.Form.WordConvert then
     Frame.LoadValue(F, Encoding.Rax, SrcId);
     if Types.SignedInteger(Step.InputStorage) <> Types.SignedInteger(Step.Storage) then

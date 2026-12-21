@@ -28,7 +28,7 @@ begin
   end if;
 end procedure;
 
-procedure EmitNullCheck(State: Mem.Address; Reg: uint64);
+public procedure EmitNullCheck(State: Mem.Address; Reg: uint64);
 begin
   const Rm: uint64 := Reg and cast 7 as uint64;
   Code.Emit(State, cast $48 as uint64);
@@ -86,7 +86,7 @@ begin
   Code.Emit(State, Layout.ObjectFields);
 end procedure;
 
-procedure EmitBoundsCompare(State: Mem.Address; BaseReg: uint64; IndexReg: uint64);
+public procedure EmitBoundsCompare(State: Mem.Address; BaseReg: uint64; IndexReg: uint64);
 begin
   const Base: uint64 := BaseReg and cast 7 as uint64;
   const Index: uint64 := IndexReg and cast 7 as uint64;
@@ -103,7 +103,7 @@ begin
   end if;
 end procedure;
 
-procedure EmitIndexedStore(
+public procedure EmitIndexedStore(
   State: Mem.Address;
   BaseReg: uint64;
   IndexReg: uint64;

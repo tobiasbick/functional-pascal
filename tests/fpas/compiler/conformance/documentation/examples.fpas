@@ -417,7 +417,7 @@ begin
       const Batch: array of string := Arrays.Slice(
         Pages,
         Start,
-        Int.Min(48, Pages.Length() - Start)
+        Int.Min(12, Pages.Length() - Start)
       );
       const Label: string := if Batch.Length() = Pages.Length() then
         Section

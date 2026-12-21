@@ -4,6 +4,7 @@ unit Compiler.Cli.Test.WorkerFiles;
 
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Path as Paths;
 uses Std.Process.Child as Child;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
@@ -34,16 +35,22 @@ public type Request = record
   public FailFast: boolean;
 end record;
 
+// Return the shared queue file name.
+public function QueueName(): string;
+begin
+  return 'queue.json';
+end function;
+
 // Return the assignment file name for Worker.
 public function RequestName(Worker: int64): string;
 begin
   return 'worker-' + Diagnostics.FormatDecimal(Worker) + '.json';
 end function;
 
-// Return the result path for case Index in the assignment at RequestPath.
-public function ResultPath(RequestPath: string; Index: int64): string;
+// Return the result path for case Index in Scratch.
+public function ResultPath(Scratch: string; Index: int64): string;
 begin
-  return RequestPath + '-' + Diagnostics.FormatDecimal(Index);
+  return Paths.Join(Scratch, 'case-' + Diagnostics.FormatDecimal(Index), Paths.NativeStyle());
 end function;
 
 // Create Path with UTF-8 Content or report a worker data error.
@@ -57,13 +64,11 @@ begin
   end case;
 end procedure;
 
-// Write one worker's partition of Commands and Timeouts, starting at First and stepping by Jobs.
-public procedure WriteRequest(
+// Write the shared queue of Commands and Timeouts for all workers.
+public procedure WriteQueue(
   Path: string;
   Commands: array of array of string;
   Timeouts: array of uint64;
-  First: int64;
-  Jobs: int64;
   Verbose: boolean;
   FailFast: boolean
 );
@@ -90,8 +95,7 @@ begin
       ',0'
     end if
   );
-  var Index: int64 := First;
-  while Index < Commands.Length() do
+  for Index: int64 := 0 to Commands.Length() - 1 do
     // Each command starts with its time limit, followed by the image and its arguments.
     Builder.Append(var Text, ',[' + Diagnostics.FormatDecimal(cast Timeouts[Index] as int64));
     for Arg: string in Commands[Index] do
@@ -99,8 +103,7 @@ begin
     end for;
 
     Builder.Append(var Text, ']');
-    Index := Index + Jobs;
-  end while;
+  end for;
 
   Builder.Append(var Text, ']');
   Write(Path, Builder.Finish(Text));

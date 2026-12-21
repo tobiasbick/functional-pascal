@@ -22,9 +22,10 @@ ensures (Value: result of (array of uint8, Pcm.AudioError)): not Value.IsOk()
   or (Value.Unwrap().Length() = Size);
 begin
   var Data: array of uint8 := [];
-  while Data.Length() < Size do
-    const Need: int64 := Size - Data.Length();
-    case ReadAt(cast (At + Data.Length()) as uint64, cast Need as uint64) of
+  var Written: int64 := 0;
+  while Written < Size do
+    const Need: int64 := Size - Written;
+    case ReadAt(cast (At + Written) as uint64, cast Need as uint64) of
       when Error(const Cause: Fs.IoError):
         return Error(Pcm.AudioError.Io(Cause));
       when Ok(const Part: array of uint8):
@@ -36,12 +37,17 @@ begin
           return Error(Pcm.AudioError.InvalidData);
         end if;
 
-        if Part.Length() = Size then
+        if (Written = 0) and (Part.Length() = Size) then
           return Ok(Part);
         end if;
 
+        if Written = 0 then
+          Data := array.CreateFilled(Size, cast 0 as uint8);
+        end if;
+
         for Item: uint8 in Part do
-          Data := Data + [Item];
+          Data[Written] := Item;
+          Written := Written + 1;
         end for;
     end case;
   end while;

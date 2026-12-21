@@ -277,11 +277,15 @@ begin
   then
     return Error(AudioError.InvalidRange);
   end if;
-  const Effects: array of float64 := Ramps.Block(var Output.Effects, Frames);
-  const Music: array of float64 := Ramps.Block(var Output.Music, Frames);
-  const Speech: array of float64 := Ramps.Block(var Output.Speech, Frames);
   const Clock: int64 := Output.Clock;
-  const Work: Mixing.Accumulator := Mixing.Mix(var Output.Tracks, Clock, Effects, Music, Speech);
+  const Work: Mixing.Accumulator := Mixing.Mix(
+    var Output.Tracks,
+    Clock,
+    Frames,
+    var Output.Effects,
+    var Output.Music,
+    var Output.Speech
+  );
 
   Output.Clock := Clock + Frames;
   return Ok(Mixing.Output(Work.Sum, var Output.Master, Work.Starved));

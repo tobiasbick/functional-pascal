@@ -123,23 +123,105 @@ begin
   );
 end function;
 
-// Read a work assignment from RequestPath, run its tests, and publish their individual result
-// files.
+function ParseIndex(Text: string): option of int64;
+begin
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Text)) of
+    when Some(const Value: int64) if Value >= 0:
+      return Some(Value);
+    when Some(_), None:
+      return None;
+  end case;
+end function;
+
+function ReadIndex(Path: string): option of int64;
+begin
+  case Files.ReadText(Path) of
+    when Ok(const Text: string):
+      return ParseIndex(Text);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Return whether a fail-fast worker recorded a failure marker in Scratch.
+public function Stopped(Scratch: string): boolean;
+begin
+  return Fs.Exists(Paths.Join(Scratch, 'stop-tests', Paths.NativeStyle())) = Ok(true);
+end function;
+
+function ClaimNext(QueuePath: string; Total: int64): option of int64;
+begin
+  const LockPath: string := QueuePath + '.lock';
+  const CursorPath: string := QueuePath + '.cursor';
+  using const Held: Files.Lock := Files.LockWithin(LockPath, 60000).Unwrap();
+  discard Held;
+  var Current: int64 := 0;
+  case Files.ReadText(CursorPath) of
+    when Ok(const Text: string):
+      case ParseIndex(Text) of
+        when Some(const Value: int64):
+          Current := Value;
+        when None:
+          panic('Invalid test queue cursor');
+      end case;
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(_):
+      panic('Cannot read test queue cursor');
+  end case;
+
+  if Current >= Total then
+    return None;
+  end if;
+
+  using const Writer: Files.Writer := Files.OpenWrite(
+    CursorPath, Files.WriteMode.Truncate, Files.LinkPolicy.Reject
+  ).Unwrap();
+  discard Files.WriteAll(Writer, Diagnostics.FormatDecimal(Current + 1).ToUtf8Bytes()).Unwrap();
+  return Some(Current);
+end function;
+
+function ParseSlot(RequestPath: string): int64;
+begin
+  case ReadIndex(RequestPath) of
+    when Some(const Value: int64):
+      return Value;
+    when None:
+      panic('Invalid test worker slot');
+      return 0;
+  end case;
+end function;
+
+// Read the shared queue beside RequestPath, claim cases dynamically, and publish their individual
+// result files.
 public procedure ExecuteWorker(RequestPath: string);
 begin
-  const Document: Json.JsonDocument := Json.Parse(Fs.ReadBytes(RequestPath).Unwrap()).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Scratch: string := Paths.Parent(RequestPath, Style);
+  const QueuePath: string := Paths.Join(Scratch, Data.QueueName(), Style);
+  const Slot: int64 := ParseSlot(RequestPath);
+  const Document: Json.JsonDocument := Json.Parse(Fs.ReadBytes(QueuePath).Unwrap()).Unwrap();
   case Data.ReadRequest(Document) of
     when Some(const Work: Data.Request):
-      const Style: Paths.Style := Paths.NativeStyle();
-      const Stop: string := Paths.Join(Paths.Parent(RequestPath, Style), 'stop-tests', Style);
-      for Index: int64 := 0 to Work.Commands.Length() - 1 do
-        if Work.FailFast and (Fs.Exists(Stop) = Ok(true)) then
-          Data.Write(RequestPath + '.skip', Diagnostics.FormatDecimal(Index));
+      const Stop: string := Paths.Join(Scratch, 'stop-tests', Style);
+      while true do
+        if Work.FailFast and Stopped(Scratch) then
           return;
         end if;
-        const Path: string := Data.ResultPath(RequestPath, Index);
+        var Index: int64 := 0;
+        case ClaimNext(QueuePath, Work.Commands.Length()) of
+          when Some(const NextIndex: int64):
+            Index := NextIndex;
+          when None:
+            return;
+        end case;
+
+        if Work.FailFast and Stopped(Scratch) then
+          return;
+        end if;
+        const Path: string := Data.ResultPath(Scratch, Index);
         if Work.Trace then
-          Data.Write(Path + '.start', '');
+          Data.Write(Path + '.start', Diagnostics.FormatDecimal(Slot));
         end if;
         const Completed: Execution := RunCommand(
           Work.Commands[Index],
@@ -153,7 +235,7 @@ begin
 
         Data.WriteResult(Path + '.part', Completed);
         discard Files.Move(Path + '.part', Path).Unwrap();
-      end for;
+      end while;
     when None:
       panic('Invalid test worker request');
   end case;
@@ -161,9 +243,22 @@ end procedure;
 
 type Observer = record
   public Rows: array of Report.TestResult;
-  public NextCase: array of int64;
-  public Started: array of boolean;
+  public Active: array of int64;
+  public NextPending: int64;
+  public Finished: array of boolean;
 end record;
+
+procedure FinishIfReady(Scratch: string; Slot: int64; Index: int64; var State: Observer);
+begin
+  case LoadResult(Scratch, Index) of
+    when Some(const ResultRow: Execution):
+      Live.Finish(Index, Slot, CompletedCase(State.Rows[Index], ResultRow));
+      State.Finished[Index] := true;
+      State.Active[Slot] := -1;
+    when None:
+      null;
+  end case;
+end procedure;
 
 procedure Observe(Scratch: string; Jobs: int64; var State: Observer);
 begin
@@ -172,32 +267,35 @@ begin
   end if;
 
   for Slot: int64 := 0 to Jobs - 1 do
-    while State.NextCase[Slot] < State.Rows.Length() do
-      const Index: int64 := State.NextCase[Slot];
-      if not State.Started[Slot] then
-        const RequestPath: string := Paths.Join(
-          Scratch,
-          Data.RequestName(Slot),
-          Paths.NativeStyle()
-        );
-        if Fs.Exists(Data.ResultPath(RequestPath, Index div Jobs) + '.start') <> Ok(true) then
+    const Index: int64 := State.Active[Slot];
+    if Index >= 0 then
+      FinishIfReady(Scratch, Slot, Index, var State);
+    end if;
+  end for;
+
+  while State.NextPending < State.Rows.Length() do
+    const Index: int64 := State.NextPending;
+    const StartPath: string := Data.ResultPath(Scratch, Index) + '.start';
+    case ReadIndex(StartPath) of
+      when Some(const RawSlot: int64):
+        const Slot: int64 := if RawSlot < Jobs then
+          RawSlot
+        else
+          0
+        end if;
+        if State.Active[Slot] >= 0 then
+          // Wait until the previous case in this slot publishes its result.
           break;
         end if;
 
         Live.Start(Index, Slot);
-        State.Started[Slot] := true;
-      end if;
-
-      case LoadResult(Scratch, Index, Jobs) of
-        when Some(const ResultRow: Execution):
-          Live.Finish(Index, Slot, CompletedCase(State.Rows[Index], ResultRow));
-          State.NextCase[Slot] := Index + Jobs;
-          State.Started[Slot] := false;
-        when None:
-          break;
-      end case;
-    end while;
-  end for;
+        State.Active[Slot] := Index;
+        State.NextPending := Index + 1;
+        FinishIfReady(Scratch, Slot, Index, var State);
+      when None:
+        break;
+    end case;
+  end while;
 
   Live.Refresh(false);
 end procedure;
@@ -240,27 +338,9 @@ begin
   end while;
 end function;
 
-function FirstSkipped(Scratch: string; Slot: int64; Limit: int64): int64;
-begin
-  const Path: string := Paths.Join(Scratch, Data.RequestName(Slot) + '.skip', Paths.NativeStyle());
-  case Files.ReadText(Path) of
-    when Ok(const Content: string):
-      case Json.TryToInt64(Json.JsonValue.NumberValue(Content)) of
-        when Some(const Index: int64) if (Index >= 0) and (Index < Limit):
-          return Index;
-        when Some(_), None:
-          null;
-      end case;
-    when Error(_):
-      null;
-  end case;
-
-  return Limit;
-end function;
-
-// Run Commands using up to Jobs CLI workers. Return each worker's first skipped case or the suite size.
+// Run Commands using up to Jobs CLI workers pulling dynamically from a shared queue.
 // FailFast stops admission when an execution fails. Verbose includes runtime stack traces.
-public function RunAll(
+public procedure RunAll(
   Exe: string;
   Work: string;
   Scratch: string;
@@ -270,20 +350,22 @@ public function RunAll(
   Verbose: boolean;
   FailFast: boolean;
   Rows: array of Report.TestResult
-): array of int64;
+);
 begin
-  var State: Observer := Observer(Rows := Rows, NextCase := [], Started := []);
-  for Index: int64 := 0 to Jobs - 1 do
-    State.NextCase := State.NextCase + [Index];
-    State.Started := State.Started + [false];
-    Data.WriteRequest(
-      Paths.Join(Scratch, Data.RequestName(Index), Paths.NativeStyle()),
-      Commands,
-      Timeouts,
-      Index,
-      Jobs,
-      Verbose,
-      FailFast
+  const QueuePath: string := Paths.Join(Scratch, Data.QueueName(), Paths.NativeStyle());
+  Data.WriteQueue(QueuePath, Commands, Timeouts, Verbose, FailFast);
+  Data.Write(QueuePath + '.cursor', '0');
+
+  var State: Observer := Observer(
+    Rows := Rows,
+    Active := array.CreateFilled(Jobs, -1),
+    NextPending := 0,
+    Finished := array.CreateFilled(Rows.Length(), false)
+  );
+  for Slot: int64 := 0 to Jobs - 1 do
+    Data.Write(
+      Paths.Join(Scratch, Data.RequestName(Slot), Paths.NativeStyle()),
+      Diagnostics.FormatDecimal(Slot)
     );
   end for;
 
@@ -294,41 +376,46 @@ begin
       panic(Diagnostics.ReportFile(Work, 'Could not run test workers'));
   end case;
 
-  var Cutoffs: array of int64 := [];
-  for Slot: int64 := 0 to Jobs - 1 do
-    const Cutoff: int64 := if FailFast then
-      FirstSkipped(Scratch, Slot, Rows.Length())
-    else
-      Rows.Length()
-    end if;
-    Cutoffs := Cutoffs + [Cutoff];
-    if Progress.Mode <> 'off' then
-      var Missing: int64 := State.NextCase[Slot];
-      while (Missing < Rows.Length()) and (Missing div Jobs < Cutoff) do
+  if Progress.Mode <> 'off' then
+    Observe(Scratch, Jobs, var State);
+    for Slot: int64 := 0 to Jobs - 1 do
+      const Index: int64 := State.Active[Slot];
+      if (Index >= 0) and not State.Finished[Index] then
         Live.Finish(
-          Missing, Slot, Rows[Missing] with
+          Index, Slot, Rows[Index] with
             Status := 'runner-error';
             Message := 'Missing worker result';
           end with
         );
-        Missing := Missing + Jobs;
-      end while;
-    end if;
-  end for;
+        State.Finished[Index] := true;
+      end if;
+    end for;
 
-  return Cutoffs;
-end function;
+    const Halted: boolean := FailFast and Stopped(Scratch);
+    for Index: int64 := 0 to Rows.Length() - 1 do
+      if not State.Finished[Index] then
+        case LoadResult(Scratch, Index) of
+          when Some(const ResultRow: Execution):
+            Live.Finish(Index, 0, CompletedCase(Rows[Index], ResultRow));
+          when None:
+            if not Halted then
+              Live.Finish(
+                Index, 0, Rows[Index] with
+                  Status := 'runner-error';
+                  Message := 'Missing worker result';
+                end with
+              );
+            end if;
+        end case;
+      end if;
+    end for;
+  end if;
+end procedure;
 
-// Load the saved execution for test Index from Scratch using the Jobs partition, or return None
-// when the worker result is unavailable.
-public function LoadResult(Scratch: string; Index: int64; Jobs: int64): option of Execution;
+// Load the saved execution for test Index from Scratch, or return None when unavailable.
+public function LoadResult(Scratch: string; Index: int64): option of Execution;
 begin
-  const RequestPath: string := Paths.Join(
-    Scratch,
-    Data.RequestName(Index mod Jobs),
-    Paths.NativeStyle()
-  );
-  case Fs.ReadBytes(Data.ResultPath(RequestPath, Index div Jobs)) of
+  case Fs.ReadBytes(Data.ResultPath(Scratch, Index)) of
     when Ok(const Bytes: array of uint8):
       case Json.Parse(Bytes) of
         when Ok(const Document: Json.JsonDocument):

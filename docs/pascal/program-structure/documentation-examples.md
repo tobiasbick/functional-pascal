@@ -41,7 +41,7 @@ For example, `App.Math` becomes `app/math.fpas`. See the
 Use the [native formatter](formatting.md) for all Pascal fences. Leave one blank
 line before and after the closing `end program;` or `end unit;` in a complete
 source fence. The harness tests copies in scratch directories.
-The test runner sorts pages by name in each directory. It checks up to 48 pages per test case.
+The test runner sorts pages by name in each directory. It checks up to 12 pages per test case.
 For large directories, each case uses the path of its first page as its name.
 
 Mark programs for execution when they have deterministic output and need no

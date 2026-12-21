@@ -113,7 +113,8 @@ begin
     A.Playback(Gain := 0.4, Pan := 0.5)
   ).Unwrap();
   discard A.SetBusGain(var Mix, A.Bus.Music, 0.0, 967).Unwrap();
-  var Data: array of float32 := [];
+  var Data: array of float32 := array.CreateFilled(3802, cast 0.0 as float32);
+  var Next: int64 := 0;
   var Clipped: int64 := 0;
   var Positions: array of A.Cursor := [];
   for Target: int64 in [113, 389, 1182, 1901] do
@@ -127,7 +128,8 @@ begin
         end if
       ).Unwrap();
       for Sample: float32 in Slice.Samples do
-        Data := Data + [Sample];
+        Data[Next] := Sample;
+        Next := Next + 1;
       end for;
 
       Clipped := Clipped + Slice.Clipped;

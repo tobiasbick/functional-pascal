@@ -14,6 +14,15 @@ if [ "$1" = "full" ]; then
     if [ "${WSL_DISTRO_NAME+x}" = x ]; then platform=wsl; fi
     export FPAS_TEST_BOOTSTRAP="$PWD/.bootstrap/verify/$platform/runtime/Release/fpas-bootstrap"
     export FPAS_TEST_FOREIGN_FIXTURE="$PWD/.bootstrap/verify/$platform/runtime/Release/libfpas-native-fixture.so"
-    echo "Running fpas test on fpas.workspace"
-    exec bin/fpas test --jobs 4 --timeout-ms 600000 fpas.workspace
+    jobs=4
+    if command -v nproc >/dev/null 2>&1; then
+        cpus="$(nproc)"
+        if [ "$cpus" -ge 16 ]; then
+            jobs=8
+        elif [ "$cpus" -ge 8 ]; then
+            jobs=6
+        fi
+    fi
+    echo "Running fpas test on fpas.workspace with $jobs jobs"
+    exec bin/fpas test --jobs "$jobs" --timeout-ms 60000 fpas.workspace
 fi

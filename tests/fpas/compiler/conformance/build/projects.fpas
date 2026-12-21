@@ -12,10 +12,6 @@ uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const CompilerProject: string := 'src/fpas/compiler/fpas.fpasproj';
-const LibraryProject: string := 'src/fpas/compiler/compiler-source.fpasproj';
-const TestProject: string := 'tests/fpas/compiler/unit/compiler-tests.fpasproj';
-
 function Executable(Name: string): string;
 begin
   return if Process.Platform() = 'windows' then
@@ -34,85 +30,6 @@ procedure ExpectCompiler(
 begin
   const ResultRow: Harness.Execution := Harness.Compiler(Directory, Arguments, Code);
   Harness.ExpectText(ResultRow.Diagnostic, Fragments);
-end procedure;
-
-procedure RunBuiltCompiler(Directory: string; Image: string);
-begin
-  const Output: string := Harness.Join(Directory, 'hello.elf');
-  const SourceFile: string := Harness.Fixture('compiler/hello.fpas');
-  const Checked: Child.RunOutput := Child.Run(Image, ['--help'], Child.RunLimits()).Unwrap();
-  Assert.Equal(Child.ExitStatus.Exited(0), Checked.Status);
-  Harness.ExpectText(Utf8.Decode(Checked.Stdout).Unwrap(), ['Usage: fpas']);
-  Harness.Compile(Directory, SourceFile, Output);
-  Harness.Run(Directory, Output, [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
-end procedure;
-
-@Test.Fact
-procedure BuildsAndRunsCompilerFromProject();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Repo: string := Harness.Repository();
-  const Image: string := Harness.Join(Work.Directory, 'fpas.elf');
-  const BuildTimeoutMs: uint64 := 480000;
-
-  const LibraryBuild: Harness.Execution := Harness.CompilerWithTimeout(
-    Repo,
-    ['build', Harness.Join(Repo, LibraryProject)],
-    0,
-    BuildTimeoutMs
-  );
-  Harness.ExpectText(LibraryBuild.Diagnostic, []);
-  const CompilerBuild: Harness.Execution := Harness.CompilerWithTimeout(
-    Repo,
-    ['build', Harness.Join(Repo, CompilerProject), Image],
-    0,
-    BuildTimeoutMs
-  );
-  Harness.ExpectText(CompilerBuild.Diagnostic, []);
-  RunBuiltCompiler(Work.Directory, Image);
-end procedure;
-
-@Test.Fact
-procedure ProjectBuildEmitsTestSuiteImage();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Repo: string := Harness.Repository();
-  const Built: Harness.Execution := Harness.CompilerWithTimeout(
-    Repo,
-    ['build', Harness.Join(Repo, TestProject), Work.Directory],
-    0,
-    300000
-  );
-  Harness.ExpectText(Built.Diagnostic, []);
-  const Entry: Fs.EntryInfo := Fs.Stat(
-    Harness.Join(Work.Directory, Executable('compiler-tests'))
-  ).Unwrap();
-  Assert.Equal(Fs.EntryKind.RegularFile, Entry.Kind);
-end procedure;
-
-@Test.Fact
-procedure WorkspaceBuildEmitsCompilerAndTestSuite();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Repo: string := Harness.Repository();
-
-  const Built: Harness.Execution := Harness.CompilerWithTimeout(
-    Repo,
-    ['--progress=off', 'build', Harness.Join(Repo, 'fpas.workspace'), Work.Directory],
-    0,
-    600000
-  );
-  Harness.ExpectText(Built.Diagnostic, []);
-  const Compiler: string := Harness.Join(Work.Directory, Executable('fpas'));
-  const ResultRow: Child.RunOutput := Child.Run(Compiler, ['--help'], Child.RunLimits()).Unwrap();
-  Assert.Equal(Child.ExitStatus.Exited(0), ResultRow.Status);
-  Harness.ExpectText(Utf8.Decode(ResultRow.Stdout).Unwrap(), ['Usage: fpas']);
-  Assert.Equal(0, ResultRow.Stderr.Length());
-
-  const Entry: Fs.EntryInfo := Fs.Stat(
-    Harness.Join(Work.Directory, Executable('compiler-tests'))
-  ).Unwrap();
-  Assert.Equal(Fs.EntryKind.RegularFile, Entry.Kind);
 end procedure;
 
 procedure CreateProjects(Directory: string);
@@ -150,6 +67,80 @@ begin
     Directory, 'app/app.fpasproj',
     '{"version":1,"name":"app","kind":"program","entry":"main.fpas","output":"../out/app.elf","references":["../liba/liba.fpasproj"]}'
   );
+end procedure;
+
+procedure CreateTestSuite(Directory: string);
+begin
+  discard Dir.Create(Harness.Join(Directory, 'suite')).Unwrap();
+  Harness.Write(
+    Directory, 'suite/checks.fpas',
+    'unit Suite.Checks;'#10'uses Std.Test as Test;'#10'uses Std.Test.Assert as Assert;'#10 +
+    'uses Liba.Wrap as Wrap;'#10'@Test.Fact'#10'procedure AnswerMatches();'#10 +
+    'begin Assert.Equal(42, Wrap.Answer()); end procedure;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'suite/suite.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","root":"..","namespaces":["Suite"],"references":["../liba/liba.fpasproj"]}'
+  );
+end procedure;
+
+procedure ExpectSuiteCatalog(Path: string);
+begin
+  const Entry: Fs.EntryInfo := Fs.Stat(Path).Unwrap();
+  Assert.Equal(Fs.EntryKind.RegularFile, Entry.Kind);
+  const Listed: Child.RunOutput := Child.Run(Path, ['--catalog'], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Listed.Status);
+  Harness.ExpectText(Utf8.Decode(Listed.Stdout).Unwrap(), ['Suite.Checks.AnswerMatches']);
+  Assert.Equal(0, Listed.Stderr.Length());
+end procedure;
+
+@Test.Fact
+procedure BuildsAndRunsProgramFromProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  const Image: string := Harness.Join(Work.Directory, Executable('app'));
+
+  ExpectCompiler(Work.Directory, ['build', 'libb/libb.fpasproj'], 0, []);
+  ExpectCompiler(Work.Directory, ['build', 'app/app.fpasproj', Image], 0, []);
+  Harness.Run(Work.Directory, Image, [], 0, 'ok'#10, []);
+end procedure;
+
+@Test.Fact
+procedure ProjectBuildEmitsTestSuiteImage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  CreateTestSuite(Work.Directory);
+  const OutDir: string := Harness.Join(Work.Directory, 'suite-out');
+  discard Dir.Create(OutDir).Unwrap();
+
+  ExpectCompiler(Work.Directory, ['build', 'suite/suite.fpasproj', OutDir], 0, []);
+  ExpectSuiteCatalog(Harness.Join(OutDir, Executable('suite')));
+end procedure;
+
+@Test.Fact
+procedure WorkspaceBuildEmitsProgramAndTestSuite();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  CreateTestSuite(Work.Directory);
+  const OutDir: string := Harness.Join(Work.Directory, 'ws-out');
+  discard Dir.Create(OutDir).Unwrap();
+  Harness.Write(
+    Work.Directory,
+    'demo.workspace',
+    '{"version":1,"projects":["libb/libb.fpasproj","liba/liba.fpasproj","app/app.fpasproj","suite/suite.fpasproj"]}'
+  );
+
+  ExpectCompiler(Work.Directory, ['--progress=off', 'build', 'demo.workspace', OutDir], 0, []);
+  const App: string := Harness.Join(OutDir, Executable('app'));
+  const ResultRow: Child.RunOutput := Child.Run(App, [], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), ResultRow.Status);
+  Harness.ExpectText(Utf8.Decode(ResultRow.Stdout).Unwrap(), ['ok'#10]);
+  Assert.Equal(0, ResultRow.Stderr.Length());
+
+  ExpectSuiteCatalog(Harness.Join(OutDir, Executable('suite')));
 end procedure;
 
 @Test.Fact

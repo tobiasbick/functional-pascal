@@ -134,10 +134,11 @@ end procedure;
 procedure BufferedAndStreamedStereoMatchAcrossRefills();
 begin
   const Layout: A.Format := A.Format(SampleRate := 44100, Channels := 2);
-  var Data: array of float32 := [];
+  var Data: array of float32 := array.CreateFilled(18002, cast 0.0 as float32);
   for I: int64 := 0 to 9000 do
     const Value: float32 := cast ((cast (I mod 16) as float64) / 16.0) as float32;
-    Data := Data + [Value, -Value];
+    Data[2 * I] := Value;
+    Data[2 * I + 1] := -Value;
   end for;
   const Settings: A.Playback := A.Playback(Rate := 1.125, Pan := 0.25, FadeIn := 77);
   var Full: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();

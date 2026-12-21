@@ -15,6 +15,29 @@ public type Accumulator = record
   public Starved: int64;
 end record;
 
+function Curve(var Level: Ramps.Ramp; Frames: int64): array of float64;
+begin
+  if Level.Left = 0 then
+    return [];
+  end if;
+
+  return Ramps.Block(var Level, Frames);
+end function;
+
+function BusTarget(Group: Model.Bus; Effects: float64; Music: float64; Speech: float64): float64;
+begin
+  case Group of
+    when Model.Bus.Effects:
+      return Effects;
+    when Model.Bus.Music:
+      return Music;
+    when Model.Bus.Speech:
+      return Speech;
+    when Model.Bus.Master:
+      panic('Master is not a voice bus');
+  end case;
+end function;
+
 function Levels(
   Group: Model.Bus;
   Effects: array of float64;
@@ -34,31 +57,45 @@ begin
   end case;
 end function;
 
-// Mix Tracks at Clock using the per-frame Effects, Music and Speech levels.
-// Keep one local stereo sum across slots. Return its samples and starvation count.
+// Mix Tracks for Frames at Clock using Effects, Music and Speech ramps.
+// Advance all three ramps even when silent. Skip array allocation for steady buses.
 public function Mix(
   var Tracks: Pool.State;
   Clock: int64;
-  Effects: array of float64;
-  Music: array of float64;
-  Speech: array of float64
+  Frames: int64;
+  var Effects: Ramps.Ramp;
+  var Music: Ramps.Ramp;
+  var Speech: Ramps.Ramp
 ): Accumulator;
-requires (Clock >= 0) and (Effects.Length() = Music.Length()) and (Music.Length() = Speech.Length())
-  and (Effects.Length() >= 1) and (Effects.Length() <= Tracks.Settings.BlockFrames);
-ensures (Value: Accumulator): (Value.Sum.Length() = 2 * Effects.Length()) and (Value.Starved >= 0);
+requires (Clock >= 0) and (Frames >= 1) and (Frames <= Tracks.Settings.BlockFrames);
+ensures (Value: Accumulator): (Value.Sum.Length() = 2 * Frames) and (Value.Starved >= 0);
 begin
-  var Sum: array of float64 := array.CreateFilled(2 * Effects.Length(), 0.0);
+  const EffectsTarget: float64 := Effects.Target;
+  const MusicTarget: float64 := Music.Target;
+  const SpeechTarget: float64 := Speech.Target;
+  const EffectsCurve: array of float64 := Curve(var Effects, Frames);
+  const MusicCurve: array of float64 := Curve(var Music, Frames);
+  const SpeechCurve: array of float64 := Curve(var Speech, Frames);
+  const InvUnits: float64 := 1.0 / (cast Voices.Units as float64);
+  var Sum: array of float64 := array.CreateFilled(2 * Frames, 0.0);
   var Starved: int64 := 0;
   for Slot: int64 := 0 to Tracks.Slots.Length() - 1 do
     var Live: Voices.Track := Tracks.Slots[Slot];
     if (Live.Generation = 0) or Live.Paused or not Live.Ready then
       continue;
     end if;
-    const Group: array of float64 := Levels(Live.Group, Effects, Music, Speech);
+    const Group: array of float64 := Levels(Live.Group, EffectsCurve, MusicCurve, SpeechCurve);
+    const FixedBus: boolean := Group.Length() = 0;
+    const FlatBusGain: float64 := if FixedBus then
+      BusTarget(Live.Group, EffectsTarget, MusicTarget, SpeechTarget)
+    else
+      1.0
+    end if;
     const Channels: int64 := Live.Layout.Channels;
     const Data: array of float32 := Live.Data;
     const Base: int64 := Live.Base;
-    const Step: int64 := Live.Step;
+    const WholeStep: int64 := Live.Step div Voices.Units;
+    const FracStep: int64 := Live.Step mod Voices.Units;
     const Closed: boolean := Live.Closed;
     const Stopping: boolean := Live.Stopping;
     const Looping: boolean := Live.Repeat is Some(_);
@@ -72,6 +109,7 @@ begin
     else
       Live.Past
     end if;
+    const LoopLen: int64 := Past - First;
     const Left: float64 := if Live.Pan > 0.0 then
       1.0 - Live.Pan
     else
@@ -90,11 +128,12 @@ begin
     var Gain: float64 := Live.Gain.Value;
     var Missing: int64 := 0;
     var EndAt: int64 := 0;
+    var OutIdx: int64 := 0;
 
-    for I: int64 := 0 to Group.Length() - 1 do
+    for I: int64 := 0 to Frames - 1 do
       // A feed must have both neighbors before advancing a fractional position.
       if not Closed and ((Frame >= Past) or ((Frame = Past - 1) and (Part > 0))) then
-        Missing := Group.Length() - I;
+        Missing := Frames - I;
         if not Stopping then
           break;
         end if;
@@ -122,7 +161,7 @@ begin
         else
           At + Channels
         end if;
-        const T: float64 := (cast Part as float64) / (cast Voices.Units as float64);
+        const T: float64 := (cast Part as float64) * InvUnits;
         L := L + ((cast Data[Next] as float64) - L) * T;
         R := if Channels = 1 then
           L
@@ -135,19 +174,30 @@ begin
         Fading := Fading - 1;
         Gain := Target - Delta * (cast Fading as float64);
       end if;
-      const Level: float64 := Gain * Group[I];
-      Sum[2 * I] := Sum[2 * I] + L * Left * Level;
-      Sum[2 * I + 1] := Sum[2 * I + 1] + R * Right * Level;
+      const Level: float64 := Gain * (if FixedBus then
+        FlatBusGain
+      else
+        Group[I]
+      end if);
+      Sum[OutIdx] := Sum[OutIdx] + L * Left * Level;
+      Sum[OutIdx + 1] := Sum[OutIdx + 1] + R * Right * Level;
+      OutIdx := OutIdx + 2;
 
-      Part := Part + Step;
+      Frame := Frame + WholeStep;
+      Part := Part + FracStep;
       if Part >= Voices.Units then
-        Frame := Frame + Part div Voices.Units;
-        Part := Part mod Voices.Units;
+        Frame := Frame + 1;
+        Part := Part - Voices.Units;
       end if;
 
       if Frame >= Past then
         if Looping then
-          Frame := First + ((Frame - Past) mod (Past - First));
+          const Over: int64 := Frame - Past;
+          Frame := First + (if Over < LoopLen then
+            Over
+          else
+            Over mod LoopLen
+          end if);
         elsif Closed then
           Frame := Past;
           Part := 0;
@@ -185,19 +235,40 @@ requires (Sum.Length() >= 2) and (Sum.Length() <= 8192) and ((Sum.Length() mod 2
 ensures (Value: Model.Block): (Value.Samples.Length() = Sum.Length()) and (Value.Clipped <=
   Sum.Length());
 begin
-  const Gains: array of float64 := Ramps.Block(var Master, Sum.Length() div 2);
+  const Frames: int64 := Sum.Length() div 2;
+  const FlatMaster: float64 := Master.Target;
+  const Gains: array of float64 := Curve(var Master, Frames);
+  const FixedMaster: boolean := Gains.Length() = 0;
   var Data: array of float32 := array.CreateFilled(Sum.Length(), cast 0.0 as float32);
   var Clipped: int64 := 0;
-  for I: int64 := 0 to Sum.Length() - 1 do
-    const Sample: float64 := Sum[I] * Gains[I div 2];
-    if Sample > 1.0 then
-      Data[I] := 1.0;
+  for I: int64 := 0 to Frames - 1 do
+    const Gain: float64 := if FixedMaster then
+      FlatMaster
+    else
+      Gains[I]
+    end if;
+    const LeftIdx: int64 := 2 * I;
+    const LeftSample: float64 := Sum[LeftIdx] * Gain;
+    if LeftSample > 1.0 then
+      Data[LeftIdx] := 1.0;
       Clipped := Clipped + 1;
-    elsif Sample < -1.0 then
-      Data[I] := -1.0;
+    elsif LeftSample < -1.0 then
+      Data[LeftIdx] := -1.0;
       Clipped := Clipped + 1;
     else
-      Data[I] := cast Sample as float32;
+      Data[LeftIdx] := cast LeftSample as float32;
+    end if;
+
+    const RightIdx: int64 := LeftIdx + 1;
+    const RightSample: float64 := Sum[RightIdx] * Gain;
+    if RightSample > 1.0 then
+      Data[RightIdx] := 1.0;
+      Clipped := Clipped + 1;
+    elsif RightSample < -1.0 then
+      Data[RightIdx] := -1.0;
+      Clipped := Clipped + 1;
+    else
+      Data[RightIdx] := cast RightSample as float32;
     end if;
   end for;
 

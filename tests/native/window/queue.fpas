@@ -1,0 +1,180 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+program QueueProbe;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+#if target.os = 'windows'
+uses Std.Ui.Window.Windows.Layout as Layout;
+#else
+uses Std.Ui.Window.Wayland.Modes as Modes;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+#endif
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+procedure Abi();
+begin
+#if target.os = 'windows'
+  using const Mode: C.Block of Layout.Configuration := C.Allocate(1);
+  using const Monitor: C.Block of Layout.Monitor := C.Allocate(1);
+  using const Placement: C.Block of Layout.Placement := C.Allocate(1);
+  const Settings: cpointer of Layout.Configuration := Mode.Address();
+  const Bytes: cpointer of uint8 := C.Assume(C.Erase(Settings));
+  Require(
+    (Mode.ElementSize() = 220) and (Monitor.ElementSize() = 104) and (Placement.ElementSize() = 44),
+    'Windows ABI size'
+  );
+  Require(
+    (C.Erase(Settings.Width) = C.Erase(C.Offset(Bytes, 172)))
+    and (C.Erase(Settings.Frequency) = C.Erase(C.Offset(Bytes, 184))), 'DEVMODEW offsets'
+  );
+#else
+  using const Message: C.Block of Protocol.Message := C.Allocate(1);
+  using const Api: C.Block of Protocol.Interface := C.Allocate(1);
+  using const Argument: C.Block of Protocol.Argument := C.Allocate(1);
+  Require(
+    (Message.ElementSize() = 24) and (Api.ElementSize() = 40) and (Argument.ElementSize() = 8),
+    'Wayland ABI'
+  );
+#endif
+end procedure;
+
+procedure Order(Data: Storage.View);
+begin
+  C.Store(Data.WindowId, cast 42 as uint64);
+  Storage.Resize(Data, 640, 480, 96, true);
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := 1));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := 2));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Button, X := -2, Pressed := true));
+  Storage.Resize(Data, 1280, 960, 192, true);
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := 5));
+  const Geometry: Events.Event := Storage.Next(Data).Unwrap();
+  Require((Geometry.Kind = Events.Kind.Geometry) and (Geometry.WindowId = 42), 'wrong session');
+  Require(Storage.Next(Data).Unwrap().X = 2, 'motion not coalesced');
+  const Click: Events.Event := Storage.Next(Data).Unwrap();
+  Require((Click.X = -2) and (Click.Revision = 1) and Click.Pressed, 'click moved across resize');
+  Require(Storage.Next(Data).Unwrap().Revision = 2, 'missing resize');
+  Require(Storage.Next(Data).Unwrap().X = 5, 'motion crossed click');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Redraw, 'missing redraw');
+  Require(not Storage.Ready(Data), 'extra redraw');
+
+  Storage.Focus(Data, true);
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := 56, Pressed := true));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := 28, Pressed := true));
+  Storage.Focus(Data, false);
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := 28, Pressed := true));
+  discard Storage.Next(Data);
+  discard Storage.Next(Data);
+  Require(Storage.Next(Data).Unwrap().Alt, 'missing Alt modifier');
+  Require(not Storage.Next(Data).Unwrap().Focused, 'missing focus loss');
+  const Press: Events.Event := Storage.Next(Data).Unwrap();
+  Require(not Press.Alt and not Press.Repeated, 'held key survived focus loss');
+end procedure;
+
+procedure Overflow(Data: Storage.View);
+begin
+  for I: int32 := 1 to 257 do
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := I, Pressed := true));
+  end for;
+
+  Storage.RequestClose(Data);
+  C.Store(Data.Woken, true);
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Close, 'close lost on overflow');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Overflow, 'overflow unreported');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Wake, 'wake lost');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Redraw, 'missing overflow redraw');
+  Require(
+    not C.Load(C.Element(Data.Pending.Keys, 28)) and not Storage.Ready(Data),
+    'incomplete input reset'
+  );
+end procedure;
+
+#if target.os = 'linux'
+procedure Configure(Data: Storage.View);
+begin
+  const Target: Display.Mode := Display.Mode.Borderless;
+  discard Transitions.Start(Data.Screens, Target, 0).Unwrap();
+  Modes.Acknowledge(Data, Target);
+  Require(C.Load(Data.Screens.Pending), 'expired configure confirmed');
+  Transitions.Finish(Data.Screens, Display.Completion.TimedOut, 0, 0);
+  discard Storage.Next(Data);
+
+  discard Transitions.Start(Data.Screens, Target, $ffffffffffffffff).Unwrap();
+  C.Store(Data.Wayland.Target, cast 42 as uint32);
+  Modes.Acknowledge(Data, Target);
+  Require(C.Load(Data.Screens.Pending), 'configure for removed output confirmed');
+  C.Store(Data.Wayland.Target, cast 0 as uint32);
+  Storage.RequestClose(Data);
+  Modes.Acknowledge(Data, Target);
+  Require(C.Load(Data.Screens.Pending), 'configure after close confirmed');
+  Transitions.Finish(Data.Screens, Display.Completion.Cancelled, 0, 0);
+  Require(
+    Storage.Next(Data).Unwrap().Completion = Display.Completion.Cancelled,
+    'missing cancellation'
+  );
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Close, 'close lost during change');
+
+  discard Transitions.Start(Data.Screens, Target, $ffffffffffffffff).Unwrap();
+  Modes.Acknowledge(Data, Display.Mode.Windowed);
+  Require(C.Load(Data.Screens.Pending), 'unrelated configure confirmed');
+  Modes.Acknowledge(Data, Target);
+  Require(
+    Storage.Next(Data).Unwrap().Completion = Display.Completion.Confirmed,
+    'missing configuration'
+  );
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Redraw, 'missing mode redraw');
+end procedure;
+#endif
+procedure Changes(Data: Storage.View);
+begin
+  const Id: uint64 := Transitions.Start(Data.Screens, Display.Mode.Fullscreen, 1000).Unwrap();
+  Require(
+    Transitions.Start(Data.Screens, Display.Mode.Windowed, 0) is Error(Model.WindowError.Busy),
+    'overlapping request'
+  );
+  Transitions.Finish(Data.Screens, Display.Completion.TimedOut, -1, 0);
+  Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+  const Item: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Item.RequestId = Id) and (Item.Completion = Display.Completion.TimedOut),
+    'late confirmation'
+  );
+  Require(
+    (C.Load(Data.Screens.Mode) = Display.Mode.Windowed) and not Storage.Ready(Data),
+    'late mode change'
+  );
+  discard Transitions.Start(Data.Screens, Display.Mode.Borderless, 0).Unwrap();
+  Transitions.Finish(Data.Screens, Display.Completion.RestoreFailed, -2, -3);
+  const Failed: Events.Event := Storage.Next(Data).Unwrap();
+  Require((Failed.Status = -2) and (Failed.RestoreStatus = -3), 'rollback codes');
+end procedure;
+
+begin
+  using const Block: C.Block of Storage.State := C.Allocate(1);
+  Abi();
+  Order(Block.Address());
+  Overflow(Block.Address());
+  Changes(Block.Address());
+#if target.os = 'linux'
+  Configure(Block.Address());
+#endif
+  Console.WriteLn('window contracts passed');
+end;
+
+end program;
+

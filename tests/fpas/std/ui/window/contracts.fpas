@@ -1,0 +1,71 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window/testing.md)
+
+unit Tests.Fpas.Std.Ui.Window.Contracts;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as Window;
+
+@Test.Fact
+procedure InvalidOptionsNeedNoDisplay();
+begin
+  for Options: Window.Options in [
+    Window.Options(Title := 'embedded'#0'NUL'),
+    Window.Options(Width := 0),
+    Window.Options(Height := -1),
+    Window.Options(Width := 32769),
+    Window.Options(Height := 2147483647)
+  ] do
+    using const Reply: result of (Window.Handle, Window.WindowError) := Window.Open(Options);
+    Assert.IsTrue(Reply is Error(Window.WindowError.InvalidOptions));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ForcedBackendNeverFallsBackAcrossSystems();
+begin
+#if target.os = 'windows'
+  const Desktop: Window.Backend := Window.Backend.Wayland;
+#else
+  const Desktop: Window.Backend := Window.Backend.Win32;
+#endif
+  using const Reply: result of (Window.Handle, Window.WindowError) := Window.Open(
+    Window.Options(Desktop := Desktop)
+  );
+  Assert.IsTrue(Reply is Error(Window.WindowError.Unavailable));
+end procedure;
+
+@Test.Fact
+procedure PhysicalChoiceNeedsExactOutputGenerationAndRate();
+begin
+  const Key: Window.DisplayId := Window.DisplayId(Generation := 3, Index := 2);
+  const Mode: Window.Resolution := Window.Resolution(
+    Output := Key, Index := 1, Width := 1920, Height := 1080,
+    Numerator := 60000, Denominator := 1001
+  );
+  var Output: Window.Output := Window.Output(
+    Id := Key,
+    Name := 'Display',
+    Current := true,
+    Modes := [Mode]
+  );
+  Assert.IsFalse(Output.Supports(Mode));
+  Output.CanSwitch := true;
+  Assert.IsTrue(Output.Supports(Mode));
+  var Other: Window.Resolution := Mode;
+  Other.Denominator := 1;
+  Other.Numerator := 60;
+  Assert.IsFalse(Output.Supports(Other));
+  Other := Mode;
+  Other.Output.Generation := 2;
+  Assert.IsFalse(Output.Supports(Other));
+  Other := Mode;
+  Other.Output.Index := 1;
+  Assert.IsFalse(Output.Supports(Other));
+  Other := Mode;
+  Other.Index := 3;
+  Assert.IsFalse(Output.Supports(Other));
+end procedure;
+
+end unit;
+

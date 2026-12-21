@@ -1,0 +1,223 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/swapchain.md)
+
+unit Std.Graphics.Vulkan.Surface;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Policy as Policy;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Capabilities = record
+  Minimum: uint32;
+  Maximum: uint32;
+  Width: uint32;
+  Height: uint32;
+  MinWidth: uint32;
+  MinHeight: uint32;
+  MaxWidth: uint32;
+  MaxHeight: uint32;
+  Layers: uint32;
+  Transforms: uint32;
+  Transform: uint32;
+  Alpha: uint32;
+  Usage: uint32;
+end record;
+
+@C.Layout
+type Format = record
+  Value: uint32;
+  Space: uint32;
+end record;
+
+type QueryCaps = cpointer of function(
+  Physical: uint64;
+  Surface: uint64;
+  var Output: Capabilities
+): int32;
+
+type QueryFormats = cpointer of function(
+  Physical: uint64;
+  Surface: uint64;
+  var Count: uint32;
+  Output: option of cpointer of Format
+): int32;
+
+type QueryModes = cpointer of function(
+  Physical: uint64;
+  Surface: uint64;
+  var Count: uint32;
+  Output: option of cpointer of uint32
+): int32;
+
+// Supported swapchain parameters for one surface configuration.
+public type Selection = record
+  // Requested image count.
+  public Count: uint32;
+  // Advertised pixel format.
+  public Format: uint32;
+  // Color space paired with Format.
+  public Space: uint32;
+  // Actual pixel width, zero if suspended.
+  public Width: uint32;
+  // Actual pixel height, zero if suspended.
+  public Height: uint32;
+  // Current surface transform.
+  public Transform: uint32;
+  // Selected composite alpha flag.
+  public Alpha: uint32;
+  // Whether immediate presentation is supported.
+  public Immediate: boolean;
+end record;
+
+function ChooseFormat(
+  Session: Driver.Context;
+  Physical: uint64
+): result of (Format, Model.VulkanError);
+begin
+  const Name: string := 'vkGetPhysicalDeviceSurfaceFormatsKHR';
+  const Read: QueryFormats := C.Assume(try Driver.Instance(Session, Name));
+  const Surface: uint64 := C.Load(Session.Data.Surface);
+  for Attempt: int64 := 1 to 4 do
+    var Count: uint32 := 0;
+    discard try Driver.Checked(Session.Data, Name, Read(Physical, Surface, var Count, None));
+    if Count = 0 then
+      return Error(Model.VulkanError.Unsupported('no surface formats'));
+    end if;
+
+    if Count > 16384 then
+      break;
+    end if;
+
+    using const Values: C.Block of Format := C.Allocate(cast Count as int64);
+    const Status: int32 := Read(Physical, Surface, var Count, Some(Values.Address()));
+    if Status = 5 then
+      continue;
+    end if;
+
+    discard try Driver.Checked(Session.Data, Name, Status);
+    if (Count = 0) or (cast Count as int64 > Values.Count()) then
+      break;
+    end if;
+
+    const First: Format := Values.Load(0);
+    if (Count = 1) and (First.Value = 0) then
+      return Ok(Format(Value := 50, Space := First.Space));
+    end if;
+    var Candidate: option of Format := None;
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      const Pair: Format := Values.Load(I);
+      if ((Pair.Value = 50) or (Pair.Value = 43)) and (Pair.Space = 0) then
+        return Ok(Pair);
+      end if;
+
+      if ((Pair.Value = 44) or (Pair.Value = 37)) and (Candidate is None) then
+        Candidate := Some(Pair);
+      end if;
+    end for;
+
+    if Candidate is Some(_) then
+      return Ok(Candidate.Unwrap());
+    end if;
+
+    return Error(Model.VulkanError.Unsupported('no supported RGBA or BGRA format'));
+  end for;
+
+  return Error(Model.VulkanError.InvalidReply(Name));
+end function;
+
+function Immediate(
+  Session: Driver.Context;
+  Physical: uint64
+): result of (boolean, Model.VulkanError);
+begin
+  const Name: string := 'vkGetPhysicalDeviceSurfacePresentModesKHR';
+  const Read: QueryModes := C.Assume(try Driver.Instance(Session, Name));
+  const Surface: uint64 := C.Load(Session.Data.Surface);
+  for Attempt: int64 := 1 to 4 do
+    var Count: uint32 := 0;
+    discard try Driver.Checked(Session.Data, Name, Read(Physical, Surface, var Count, None));
+    if Count = 0 then
+      return Error(Model.VulkanError.Unsupported('no presentation modes'));
+    end if;
+
+    if Count > 16384 then
+      break;
+    end if;
+
+    using const Modes: C.Block of uint32 := C.Allocate(cast Count as int64);
+    const Status: int32 := Read(Physical, Surface, var Count, Some(Modes.Address()));
+    if Status = 5 then
+      continue;
+    end if;
+
+    discard try Driver.Checked(Session.Data, Name, Status);
+    if cast Count as int64 > Modes.Count() then
+      break;
+    end if;
+
+    var Tearing: boolean := false;
+    var Fifo: boolean := false;
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      Tearing := Tearing or (Modes.Load(I) = 0);
+      Fifo := Fifo or (Modes.Load(I) = 2);
+    end for;
+
+    if not Fifo then
+      return Error(Model.VulkanError.Unsupported('missing FIFO'));
+    end if;
+
+    return Ok(Tearing);
+  end for;
+
+  return Error(Model.VulkanError.InvalidReply(Name));
+end function;
+
+// Read the current formats, dimensions and modes on Physical for Session.
+// Fail if the surface does not support a color attachment.
+public function Select(
+  Session: Driver.Context;
+  Physical: uint64
+): result of (Selection, Model.VulkanError);
+begin
+  const Name: string := 'vkGetPhysicalDeviceSurfaceCapabilitiesKHR';
+  const Read: QueryCaps := C.Assume(try Driver.Instance(Session, Name));
+  var Caps: Capabilities := Capabilities();
+  discard try Driver.Checked(
+    Session.Data,
+    Name,
+    Read(Physical, C.Load(Session.Data.Surface), var Caps)
+  );
+  if (Caps.Usage and $10) = 0 then
+    return Error(Model.VulkanError.Unsupported('no color attachment usage'));
+  end if;
+  const Pair: Format := try ChooseFormat(Session, Physical);
+  const Tearing: boolean := try Immediate(Session, Physical);
+  return Ok(
+    Selection(
+      Count := try Policy.ImageCount(Caps.Minimum, Caps.Maximum),
+      Format := Pair.Value, Space := Pair.Space, Immediate := Tearing, Transform := Caps.Transform,
+      Width := Policy.Extent(
+        C.Load(Session.Window.Width),
+        Caps.Width,
+        Caps.MinWidth,
+        Caps.MaxWidth
+      ),
+      Height := Policy.Extent(
+        C.Load(Session.Window.Height),
+        Caps.Height,
+        Caps.MinHeight,
+        Caps.MaxHeight
+      ),
+      Alpha := try Policy.Composite(Caps.Alpha)
+    )
+  );
+end function;
+
+end unit;
+

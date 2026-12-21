@@ -1,6 +1,6 @@
 # Window and presentation acceptance
 
-Use these checks for [milestone 1](README.md). All results are pending.
+Use these checks for [milestone 1](README.md). See the [current evidence](#current-evidence) below.
 Keep portable tests, native failure tests and interactive display checks separate.
 
 ## Automated tests
@@ -65,3 +65,85 @@ For implementation changes, format the affected FPAS sources, check the workspac
 Run [quick and full verification](../../../pascal/program-structure/bootstrap.md#verify-a-change) with Windows tools on Windows and Linux tools on Linux.
 On WSL, build on the distribution's Linux filesystem. Run the window-only and Vulkan examples outside the checkout.
 Record each result as passed, failed or unavailable with the reason. Keep required checks open until they pass.
+
+## Current evidence
+
+These observations apply to the milestone 1 working tree based on `8f90f72ea`.
+Use the [window commands](../../../pascal/std/ui/window/testing.md) and
+[presentation commands](../../../pascal/std/graphics/vulkan/testing.md) to repeat the checks.
+Run [the example](../../../pascal/std/graphics/vulkan/example.md) with `--once` for a single frame.
+
+| Target | Verification | Workspace result |
+| --- | --- | --- |
+| Windows x86-64 | `verify.cmd quick` and `verify.cmd full` passed. | 51 projects checked. 2775 tests passed, 0 failed. |
+| Linux x86-64 on WSL | `sh ./verify quick` and `sh ./verify full` passed on the Linux filesystem. | 51 projects checked. 2820 tests passed, 0 failed. |
+
+On each target all seven bootstrap tests passed. Both compilers passed `fmt --check` for the changed FPAS sources.
+The workspace checks include the missing presentation capabilities and the
+[imported C data regression](../../../pascal/std/interop-c.md#test-libraries).
+
+### Desktop observations
+
+| Environment and probe | Observed result |
+| --- | --- |
+| Windows x86-64, Win32, integrated GPU | The lifetime, event and mode probes passed. At 144 DPI the initial 960 × 540 client used 1440 × 810 pixels. The visible center was blue, yellow and then blue after restoration. Ten resizes and a minimize and restore produced one additional swapchain generation. |
+| Win32, `present.fpas --fullscreen` | FIFO and immediate presentation worked with three images. The probe presented in borderless mode at 3840 × 2160 and returned to the resized 827 × 454 client. A separate mode probe restored the original 1440 × 810 client. |
+| Win32, example input | Messages to the test window exercised Space, primary click, V, Alt+Enter with repeat and Escape. The title, client coordinates and visible colors matched. Escape restored the window and then closed it. |
+| Win32, `measure.fpas` | During 60016 ms, one wait expired with zero event wakes, redraws or additional frames. |
+| Win32 private test desktop, `measure.fpas --cycles` | 100 cycles passed. Handle samples ranged from 230 to 231 after startup. USER and GDI counts stayed at 2 and 9. Private memory was 195264 KiB at cycle 50 and 195384 KiB at cycle 100. |
+| Linux x86-64, WSLg XWayland, XCB, software Vulkan | The lifetime and event probes passed. FIFO and immediate presentation worked with four images. The fullscreen probe presented at 3840 × 2160 and returned to 960 × 540. |
+| Linux x86-64, WSLg Wayland, software Vulkan | The lifetime and event probes passed. FIFO used five images. Immediate presentation and physical mode requests were unavailable. Borderless presentation at 3840 × 2160 returned to 960 × 540. |
+| WSLg Wayland, `measure.fpas` | During 60050 ms, one wait expired with zero event wakes, redraws or additional frames. |
+| Missing loader | Isolated SDK copies on Windows and Linux reported `MissingLoader`. A title change still worked. The example returned exit code 1. |
+| Missing desktop library | Separate SDK copies with one absent Linux client library each ran on the other desktop. Both forced requests for the absent library failed with exit code 1. |
+| Linux Xvfb, software Vulkan, `measure.fpas --colors` | XCB read the expected blue and yellow center pixels from the window on a 24-bit screen. |
+| Linux Xvfb, software Vulkan, `measure.fpas --x11` | During 60060 ms, one wait expired with zero event wakes, redraws or additional frames. |
+| Linux Xvfb, `measure.fpas --cycles` | 100 cycles passed. Five file descriptors remained at each sample. Resident memory was 96152 KiB at cycle 10, 98320 KiB at cycle 50 and 99112 KiB at cycle 100. |
+| Installed SDK outside the checkout | Window lifetime and Vulkan presentation passed on both targets. X11 and Wayland each cancelled a pending fullscreen request on close and delivered the close event. |
+
+An extended probe repeated the same cycle 300 times.
+On Win32 the process had 236 handles after cycles 1 and 300, with 237 at some intermediate samples.
+On Xvfb the first extended run lost the display connection after cycle 270.
+With `-noreset` on the virtual X server, all 300 cycles passed with five descriptors at each sample.
+These counts do not establish a bound on memory use.
+
+### Simulated Win32 settings
+
+A private Win32 desktop hosted real windows. In a separate SDK copy, FPAS functions replaced
+`ChangeDisplaySettingsExW` and the readback of a changed configuration.
+The test binary contained no binding for changing the desktop resolution.
+
+All eight cases passed. The probe checked normal restoration, rejection during the initial test,
+rejection during the switch, mismatched readback, focus loss, an external change,
+a failed restore followed by a successful retry and a disconnected output.
+It checked the native window placement and the order of the simulated settings calls.
+The physical Win32 switch still requires a dedicated display.
+
+### Virtual RandR changes
+
+Xvfb reports no physical dimensions. The standard adapter therefore offers no physical modes on this server.
+In an isolated SDK copy, the size check accepted only the zero-size virtual output named `screen`.
+Openbox managed the test window. The probe added a 1024 × 600 mode to a 1280 × 720 Xvfb screen.
+
+- The XCB adapter switched to the selected mode and confirmed the 1024 × 600 client.
+  Returning to a window restored the 960 × 540 client and the original output mode.
+- Cancellation during the request, focus loss and scope exit each restored the original mode.
+  An independent `xrandr` query checked the result after the process exited.
+- In a separate run, another X client changed the output to 800 × 600 during fullscreen.
+  The application returned to windowed mode and left the new setting in place on exit.
+- A copy of the Vulkan example received key events in its own queue.
+  Enter kept the selected mode until Escape. Without confirmation the countdown ran from 15 to 1.
+  The original window and output returned after 15013 ms.
+
+These observations cover the RandR protocol and the example's confirmation logic.
+Keep them separate from physical display evidence.
+
+### Open acceptance cases
+
+- Use a dedicated display for physical switches, confirmation timeout, focus loss and monitor disconnection.
+  Verify restoration on Win32 and native X11 with RandR.
+- Check multiple scales, monitor changes and real Alt+Tab input.
+  Verify the displayed colors on Linux hardware and the behavior of a native Linux GPU.
+- Repeat the lifecycle and idle measurements on physical Linux desktops. Count outstanding owners after each cycle.
+  Separate driver allocations from persistent application growth.
+- Check the installed validation layers where available. Exercise real surface and device loss separately from injected failures.

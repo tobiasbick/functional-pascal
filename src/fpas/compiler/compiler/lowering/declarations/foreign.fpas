@@ -168,7 +168,7 @@ begin
   Libraries[Key] := CImports.AddCLibrary(Key.ToUtf8Bytes(), Entries);
 end procedure;
 
-// Return the library index and symbol bytes of the external routine Declaration in Tree.
+// Return the library index and symbol bytes of the external Declaration in Tree.
 public function ExternalBinding(Tree: Syntax.Pool; Declaration: Nodes.Node): Binding;
 begin
   const Reference: int64 := Syntax.ChildOf(Tree, Declaration, Nodes.Kind.Name);
@@ -179,11 +179,21 @@ begin
   const Name: Nodes.Node := Syntax.Read(Tree, Reference);
   const Spelling: string := Name.Name;
   const Info: Model.Expression := Context.Expression(Reference);
-  const Key: string := if Info.SymbolId >= 0 then
-    CheckedLayout.Key(Context.Workspace(), Info.SymbolId)
+  // A retired unit keeps its checked top-level symbols but releases expression pages.
+  // Its private library belongs to the declaration's unit even when a caller uses the same name.
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Owner: Model.UnitSemantics := World.Units[Context.UnitId()];
+  const LibraryId: int64 := if Info.SymbolId >= 0 then
+    Info.SymbolId
+  elsif Spelling in Owner.TopLevel then
+    Owner.TopLevel[Spelling]
   else
-    UnitSymbols.ScopedName(Spelling)
+    -1
   end if;
+  if (LibraryId < 0) or (Model.SymbolAt(World, LibraryId).Kind <> Model.SymbolKind.LibraryName) then
+    Origin.FailAt(Name.StartByte, 'Missing checked C library binding for ' + Spelling);
+  end if;
+  const Key: string := CheckedLayout.Key(World, LibraryId);
   if not (Key in Libraries) then
     Origin.FailAt(Name.StartByte, 'Unknown C library ' + Spelling);
   end if;

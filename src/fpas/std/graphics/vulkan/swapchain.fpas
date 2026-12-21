@@ -1,0 +1,255 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/swapchain.md)
+
+unit Std.Graphics.Vulkan.Swapchain;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.RenderPass as RenderPass;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Surface as Surface;
+uses Std.Interop.C as C;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type ChainInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Surface: uint64;
+  Count: uint32;
+  Format: uint32;
+  Space: uint32;
+  Width: uint32;
+  Height: uint32;
+  Layers: uint32;
+  Usage: uint32;
+  Sharing: uint32;
+  FamilyCount: uint32;
+  Families: option of cpointer of uint32;
+  Transform: uint32;
+  Alpha: uint32;
+  Mode: uint32;
+  Clipped: uint32;
+  Old: uint64;
+end record;
+
+type ReadImages = cpointer of function(
+  Device: uint64;
+  Chain: uint64;
+  var Count: uint32;
+  Output: option of cpointer of uint64
+): int32;
+
+function Allocate(
+  Count: uint64;
+  Size: uint64
+): option of cpointer of Driver.Image external Memory name 'calloc';
+
+procedure Free(Address: cpointer of Driver.Image) external Memory name 'free';
+
+function Attach(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  const Name: string := 'vkGetSwapchainImagesKHR';
+  const Read: ReadImages := C.Assume(try Driver.Device(Data, Name));
+  const Device: uint64 := C.Load(Data.Device);
+  const Chain: uint64 := C.Load(Data.Chain);
+  for Attempt: int64 := 1 to 4 do
+    var Count: uint32 := 0;
+    discard try Driver.Checked(Data, Name, Read(Device, Chain, var Count, None));
+    if (Count = 0) or (Count > 16384) then
+      break;
+    end if;
+
+    using const Values: C.Block of uint64 := C.Allocate(cast Count as int64);
+    const Status: int32 := Read(Device, Chain, var Count, Some(Values.Address()));
+    if Status = 5 then
+      continue;
+    end if;
+
+    discard try Driver.Checked(Data, Name, Status);
+    if (Count = 0) or (cast Count as int64 > Values.Count()) then
+      break;
+    end if;
+
+    using const Layout: C.Block of Driver.Image := C.Allocate(1);
+    const Slots: option of cpointer of Driver.Image := Allocate(
+      cast Count as uint64,
+      cast Layout.ElementSize() as uint64
+    );
+    if Slots is None then
+      return Error(Model.VulkanError.Native('calloc', -1));
+    end if;
+
+    C.Store(Data.Images, Slots);
+    C.Store(Data.Count, Count);
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      discard try RenderPass.Attach(Data, Values.Load(I), C.Offset(Slots.Unwrap(), I));
+    end for;
+
+    return Ok(true);
+  end for;
+
+  return Error(Model.VulkanError.InvalidReply(Name));
+end function;
+
+// Wait for queued operations before retiring Data. Wait only on fences in use.
+// A driver without maintenance support uses device idle as a conservative fallback.
+public function Retire(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  if C.Load(Data.Chain) = 0 then
+    return Ok(true);
+  end if;
+
+  discard try Resources.Idle(Data);
+  const Images: option of cpointer of Driver.Image := C.Load(Data.Images);
+  if (C.Load(Data.Maintenance) <> 0) and (Images is Some(_)) then
+    for I: int64 := 0 to (cast C.Load(Data.Count) as int64) - 1 do
+      const Slot: cpointer of Driver.Image := C.Offset(Images.Unwrap(), I);
+      if C.Load(Slot.Pending) then
+        discard try Resources.Wait(Data, Slot.Retired, $ffffffffffffffff);
+        C.Store(Slot.Pending, false);
+      end if;
+    end for;
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure Detach(Data: Driver.View);
+begin
+  const Images: option of cpointer of Driver.Image := C.Load(Data.Images);
+  if Images is Some(_) then
+    for I: int64 := 0 to (cast C.Load(Data.Count) as int64) - 1 do
+      const Slot: cpointer of Driver.Image := C.Offset(Images.Unwrap(), I);
+      Resources.Drop(Data, 'Framebuffer', Slot.Framebuffer);
+      Resources.Drop(Data, 'ImageView', Slot.View);
+      Resources.Drop(Data, 'Fence', Slot.Retired);
+      Resources.Drop(Data, 'Semaphore', Slot.Finished);
+    end for;
+
+    Free(Images.Unwrap());
+    C.Store(Data.Images, None);
+    C.Store(Data.Count, cast 0 as uint32);
+  end if;
+
+  Resources.Drop(Data, 'RenderPass', Data.Pass);
+end procedure;
+
+// Retire all acquired swapchain objects in Data, including a partial build.
+public procedure Close(Data: Driver.View);
+begin
+  discard Retire(Data);
+  Detach(Data);
+  Resources.Drop(Data, 'SwapchainKHR', Data.Chain);
+  C.Store(Data.Acquired, false);
+end procedure;
+
+function Build(
+  Data: Driver.View;
+  Choice: Surface.Selection;
+  VSync: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  using const Families: C.Block of uint32 := C.Allocate(2);
+  Families.Store(0, C.Load(Data.GraphicsFamily));
+  Families.Store(1, C.Load(Data.PresentFamily));
+  var Info: ChainInfo := ChainInfo(
+    Tag := 1000001000,
+    Surface := C.Load(Data.Surface),
+    Count := Choice.Count,
+    Format := Choice.Format,
+    Space := Choice.Space,
+    Width := Choice.Width,
+    Height := Choice.Height,
+    Layers := 1,
+    Usage := $10,
+    Transform := Choice.Transform,
+    Alpha := Choice.Alpha,
+    Mode := if VSync then
+      2
+    else
+      0
+    end if,
+    Clipped := 1,
+    Old := C.Load(Data.Chain)
+  );
+  if Families.Load(0) <> Families.Load(1) then
+    Info.Sharing := 1;
+    Info.FamilyCount := 2;
+    Info.Families := Some(Families.Address());
+  end if;
+
+  // Passing oldSwapchain retires it even on failure. Never acquire from it again.
+  discard try Retire(Data);
+  C.Store(Data.Outdated, true);
+  Detach(Data);
+  using const Fresh: C.Block of uint64 := C.Allocate(1);
+  const Created: result of (boolean, Model.VulkanError) := Resources.Create(
+    Data,
+    'SwapchainKHR',
+    Info,
+    Fresh.Address()
+  );
+  Resources.Drop(Data, 'SwapchainKHR', Data.Chain);
+  discard try Created;
+  C.Store(Data.Chain, Fresh.Load(0));
+  C.Store(Data.Width, Choice.Width);
+  C.Store(Data.Height, Choice.Height);
+  C.Store(Data.Format, Choice.Format);
+  C.Store(Data.Space, Choice.Space);
+  discard try RenderPass.Open(Data);
+  discard try Attach(Data);
+  C.Store(Data.VSync, VSync);
+  C.Store(Data.Generation, C.Load(Data.Generation) + 1);
+  C.Store(Data.Outdated, false);
+  return Ok(true);
+end function;
+
+// Apply the current window extent and VSync to Session. Return false when suspended.
+// Avoid rebuilding an unchanged configuration after a suboptimal presentation.
+public function Update(
+  Session: Driver.Context;
+  VSync: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  const Revision: uint64 := C.Load(Session.Window.Revision);
+  if not C.Load(Session.Window.Visible) or C.Load(Session.Window.Screens.Pending) then
+    return Ok(false);
+  end if;
+  const Choice: Surface.Selection := try Surface.Select(Session, C.Load(Data.Physical));
+  C.Store(Data.Immediate, Choice.Immediate);
+  if not VSync and not Choice.Immediate then
+    return Error(Model.VulkanError.Unsupported('immediate presentation'));
+  end if;
+
+  if (Choice.Width = 0) or (Choice.Height = 0) then
+    return Ok(false);
+  end if;
+
+  if (C.Load(Data.Chain) = 0) or C.Load(Data.Outdated) or (C.Load(Data.Revision) <> Revision)
+    or (C.Load(
+    Data.VSync
+  ) <> VSync) or (C.Load(Data.Width) <> Choice.Width) or (C.Load(Data.Height) <> Choice.Height)
+    or (C.Load(Data.Format) <> Choice.Format) or (C.Load(Data.Space) <> Choice.Space)
+  then
+    case Build(Data, Choice, VSync) of
+      when Error(const Problem: Model.VulkanError):
+        Close(Data);
+        return Error(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  C.Store(Data.Revision, Revision);
+  C.Store(Data.CheckSurface, false);
+  return Ok(true);
+end function;
+
+end unit;
+

@@ -1,0 +1,75 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/linux.md)
+
+unit Std.Ui.Window.Linux.Pump;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Connection as Wayland;
+uses Std.Ui.Window.Wayland.Desktop as Desktop;
+uses Std.Ui.Window.X11.Input as Input;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// Initialize the wake descriptor for Data. Return an error on failure.
+public function Open(Data: Storage.View): option of Model.WindowError;
+begin
+  return Signals.Open(Data);
+end function;
+
+// Release the descriptor for Data after joining producers.
+public procedure Close(Data: Storage.View);
+begin
+  Signals.Close(Data);
+end procedure;
+
+// Notify the owner of Signal, returning true on success.
+public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+begin
+  return Signals.Wake(Signal);
+end function;
+
+// Set Title for Data through its selected protocol. Return true on success.
+public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return Desktop.SetTitle(Data, Title);
+  end if;
+
+  return Properties.SetTitle(Data, Title);
+end function;
+
+// Consume coalesced wake notifications and one bounded batch of native events for Data.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  const Failure: option of Model.WindowError := Signals.Drain(Data);
+  if Failure is Some(_) then
+    return Failure;
+  end if;
+
+  if C.Load(Data.Protocol) = 3 then
+    return Wayland.Poll(Data);
+  end if;
+
+  return Input.Poll(Data);
+end function;
+
+// Wait for events on Data for at most Timeout milliseconds. A negative timeout is infinite.
+public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return Wayland.Wait(Data, Timeout);
+  end if;
+
+  return Input.Wait(Data, Timeout, false);
+end function;
+
+#endif
+
+end unit;
+

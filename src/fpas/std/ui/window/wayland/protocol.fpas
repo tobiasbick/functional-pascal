@@ -1,0 +1,195 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Protocol;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+
+library Client
+  linux 'libwayland-client.so.0';
+end library;
+
+// An opaque interface pointer in a wl_message type array.
+@C.Layout
+public type Item = record
+  // Null for a scalar argument.
+  public Value: option of cpointer of C.Untyped;
+end record;
+
+// A wl_message description. Types contains one interface slot per argument.
+@C.Layout
+public type Message = record
+  // Protocol message name.
+  public Name: option of cpointer of C.Char;
+  // Wayland argument signature.
+  public Signature: option of cpointer of C.Char;
+  // Per-argument interface pointers, or null entries for scalar arguments.
+  public Types: option of cpointer of Item;
+end record;
+
+// Native wl_interface description for a proxy class.
+@C.Layout
+public type Interface = record
+  // NUL-terminated interface name.
+  public Name: option of cpointer of C.Char;
+  // Highest supported version.
+  public Version: int32;
+  // Number of request descriptions.
+  public Requests: int32;
+  // Request table in opcode order.
+  public Methods: option of cpointer of Message;
+  // Number of event descriptions.
+  public Count: int32;
+  // Event table in opcode order.
+  public Events: option of cpointer of Message;
+end record;
+
+// Borrowed protocol definition for proxy construction.
+public type Class = cpointer of Interface;
+
+// Stable xdg-shell v1 tables. The window owns these through the last proxy destruction.
+@C.Layout
+public type Descriptors = record
+  // xdg_wm_base, xdg_surface and xdg_toplevel.
+  public Classes: array of Interface length 3;
+  // Opcode tables for the three classes.
+  public Messages: array of Message length 27;
+  // Static name and signature bytes. Each message uses a 48-byte slot.
+  public Text: array of C.Char length 1536;
+  // Up to four typed arguments for each descriptor.
+  public Types: array of Item length 108;
+end record;
+
+// Wayland array value supplied during callback dispatch.
+@C.Layout
+public type Values = record
+  // Used bytes.
+  public Size: uint64;
+  // Allocated bytes.
+  public Capacity: uint64;
+  // Borrowed elements of a state or key array.
+  public Data: option of cpointer of uint32;
+end record;
+
+// A native wl_argument. Only the member given by the message signature is valid.
+@C.Layout
+public type Argument = union
+  // Proxy pointer or zero for a constructor slot.
+  public Object: uint64;
+  // Unsigned protocol field.
+  public Number: uint32;
+  // Signed, fixed-point or descriptor field.
+  public Signed: int32;
+  // NUL-terminated UTF-8 argument.
+  public Text: option of cpointer of C.Char;
+  // Array of values valid until the callback returns.
+  public ArrayValue: option of cpointer of Values;
+end union;
+
+// Core interfaces exported as data by the installed Wayland client.
+public const Registry: Class external Client name 'wl_registry_interface';
+// Callback interface for display synchronization.
+public const Callback: Class external Client name 'wl_callback_interface';
+// Compositor interface.
+public const Compositor: Class external Client name 'wl_compositor_interface';
+// Surface interface.
+public const Surface: Class external Client name 'wl_surface_interface';
+// Output interface.
+public const Output: Class external Client name 'wl_output_interface';
+// Input seat interface.
+public const Seat: Class external Client name 'wl_seat_interface';
+// Pointer interface.
+public const Pointer: Class external Client name 'wl_pointer_interface';
+// Keyboard interface.
+public const Keyboard: Class external Client name 'wl_keyboard_interface';
+
+function Text(Table: cpointer of Descriptors; Offset: int64; Value: string): cpointer of C.Char;
+begin
+  const Bytes: cpointer of C.Char := C.Element(Table.Text, Offset);
+  for I: int64 := 0 to Value.Length() - 1 do
+    C.Store(C.Offset(Bytes, I), C.ToChar(cast Value[I] as int64));
+  end for;
+
+  C.Store(C.Offset(Bytes, Value.Length()), C.ToChar(0));
+  return Bytes;
+end function;
+
+procedure Define(Table: cpointer of Descriptors; Index: int64; Name: string; Signature: string);
+begin
+  const Entry: cpointer of Message := C.Element(Table.Messages, Index);
+  C.Store(Entry.Name, Some(Text(Table, 48 * Index, Name)));
+  C.Store(Entry.Signature, Some(Text(Table, 48 * Index + 36, Signature)));
+  C.Store(Entry.Types, Some(C.Element(Table.Types, Index * 4)));
+end procedure;
+
+procedure Bind(
+  Table: cpointer of Descriptors;
+  Index: int64;
+  Name: string;
+  First: int64;
+  Requests: int32;
+  Count: int32
+);
+begin
+  const Target: Class := C.Element(Table.Classes, Index);
+  C.Store(
+    Target, Interface(
+      Name := Some(Text(Table, 1296 + Index * 48, Name)), Version := 1,
+      Requests := Requests, Methods := Some(C.Element(Table.Messages, First)), Count := Count,
+      Events := Some(C.Element(Table.Messages, First + cast Requests as int64))
+    )
+  );
+end procedure;
+
+procedure Specify(Table: cpointer of Descriptors; Index: int64; Slot: int64; Definition: Class);
+begin
+  const ArgumentType: cpointer of Item := C.Element(Table.Types, Index * 4 + Slot);
+  C.Store(ArgumentType.Value, Some(C.Erase(Definition)));
+end procedure;
+
+// Initialize Table for the three xdg-shell v1 interfaces used by one toplevel.
+// Keep unused request slots so every opcode stays at its protocol-defined index.
+public procedure Initialize(Table: cpointer of Descriptors);
+begin
+  Bind(Table, 0, 'xdg_wm_base', 0, 4, 1);
+  Define(Table, 0, 'destroy', '');
+  Define(Table, 1, 'create_positioner', 'n');
+  Define(Table, 2, 'get_xdg_surface', 'no');
+  Specify(Table, 2, 0, C.Element(Table.Classes, 1));
+  Specify(Table, 2, 1, Surface);
+  Define(Table, 3, 'pong', 'u');
+  Define(Table, 4, 'ping', 'u');
+
+  Bind(Table, 1, 'xdg_surface', 5, 5, 1);
+  Define(Table, 5, 'destroy', '');
+  Define(Table, 6, 'get_toplevel', 'n');
+  Specify(Table, 6, 0, C.Element(Table.Classes, 2));
+  Define(Table, 7, 'get_popup', 'n?oo');
+  Define(Table, 8, 'set_window_geometry', 'iiii');
+  Define(Table, 9, 'ack_configure', 'u');
+  Define(Table, 10, 'configure', 'u');
+
+  Bind(Table, 2, 'xdg_toplevel', 11, 14, 2);
+  Define(Table, 11, 'destroy', '');
+  Define(Table, 12, 'set_parent', '?o');
+  Define(Table, 13, 'set_title', 's');
+  Define(Table, 14, 'set_app_id', 's');
+  Define(Table, 15, 'show_window_menu', 'ouii');
+  Define(Table, 16, 'move', 'ou');
+  Define(Table, 17, 'resize', 'ouu');
+  Define(Table, 18, 'set_max_size', 'ii');
+  Define(Table, 19, 'set_min_size', 'ii');
+  Define(Table, 20, 'set_maximized', '');
+  Define(Table, 21, 'unset_maximized', '');
+  Define(Table, 22, 'set_fullscreen', '?o');
+  Specify(Table, 22, 0, Output);
+  Define(Table, 23, 'unset_fullscreen', '');
+  Define(Table, 24, 'set_minimized', '');
+  Define(Table, 25, 'configure', 'iia');
+  Define(Table, 26, 'close', '');
+end procedure;
+
+#endif
+
+end unit;
+

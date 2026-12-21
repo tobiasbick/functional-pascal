@@ -1,0 +1,456 @@
+// [Documentation](../../../docs/pascal/std/graphics/vulkan/testing.md)
+
+program DriverFaults;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Frames as Frames;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Policy as Policy;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Swapchain as Swapchain;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+type Pointer = cpointer of C.Untyped;
+
+type Words = cpointer of uint32;
+
+type Ids = cpointer of uint64;
+
+var FailAt: uint64 := 0;
+var Created: uint64 := 0;
+var Freed: array of uint64 := [];
+var AcquireStatus: int32 := 0;
+var SubmitStatus: int32 := 0;
+var PresentStatus: int32 := 0;
+var Resets: int64 := 0;
+var Submits: int64 := 0;
+var Waits: int64 := 0;
+var Calls: int64 := 0;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+function Make(Device: uint64; Info: Pointer; Allocator: uint64; var Id: uint64): int32;
+begin
+  if Created + 1 = FailAt then
+    Id := $dead;
+    return -1;
+  end if;
+
+  Created := Created + 1;
+  Id := Created;
+  return 0;
+end function;
+
+procedure Drop(Device: uint64; Id: uint64; Allocator: uint64);
+begin
+  Freed := Freed + [Id];
+end procedure;
+
+function Caps(Physical: uint64; Surface: uint64; Values: Words): int32;
+begin
+  C.Store(Values, cast 2 as uint32);
+  C.Store(C.Offset(Values, 2), cast 320 as uint32);
+  C.Store(C.Offset(Values, 3), cast 180 as uint32);
+  C.Store(C.Offset(Values, 6), cast 4096 as uint32);
+  C.Store(C.Offset(Values, 7), cast 4096 as uint32);
+  C.Store(C.Offset(Values, 10), cast 1 as uint32);
+  C.Store(C.Offset(Values, 11), cast 1 as uint32);
+  C.Store(C.Offset(Values, 12), cast 16 as uint32);
+  return 0;
+end function;
+
+function Formats(
+  Physical: uint64;
+  Surface: uint64;
+  var Count: uint32;
+  Values: option of Words
+): int32;
+begin
+  Count := 1;
+  if Values is Some(_) then
+    C.Store(Values.Unwrap(), cast 0 as uint32);
+    C.Store(C.Offset(Values.Unwrap(), 1), cast 0 as uint32);
+  end if;
+
+  return 0;
+end function;
+
+function Modes(
+  Physical: uint64;
+  Surface: uint64;
+  var Count: uint32;
+  Values: option of Words
+): int32;
+begin
+  Count := 1;
+  if Values is Some(_) then
+    C.Store(Values.Unwrap(), cast 2 as uint32);
+  end if;
+
+  return 0;
+end function;
+
+function Images(Device: uint64; Chain: uint64; var Count: uint32; Values: option of Ids): int32;
+begin
+  Count := 4;
+  if Values is Some(_) then
+    Calls := Calls + 1;
+    if Calls = 1 then
+      return 5;
+    end if;
+
+    for I: int64 := 0 to 3 do
+      C.Store(C.Offset(Values.Unwrap(), I), cast (100 + I) as uint64);
+    end for;
+  end if;
+
+  return 0;
+end function;
+
+function Idle(Device: uint64): int32;
+begin
+  return 0;
+end function;
+
+function Take(
+  Device: uint64;
+  Chain: uint64;
+  Timeout: uint64;
+  Available: uint64;
+  Fence: uint64;
+  var Index: uint32
+): int32;
+begin
+  Index := 2;
+  return AcquireStatus;
+end function;
+
+function Wait(Device: uint64; Count: uint32; Items: Ids; All: uint32; Timeout: uint64): int32;
+begin
+  Waits := Waits + 1;
+  return 0;
+end function;
+
+function Reset(Device: uint64; Count: uint32; Items: Ids): int32;
+begin
+  Resets := Resets + 1;
+  return 0;
+end function;
+
+function Pool(Device: uint64; Id: uint64; Flags: uint32): int32;
+begin
+  return 0;
+end function;
+
+function Start(Buffer: uint64; Info: Pointer): int32;
+begin
+  return 0;
+end function;
+
+procedure Draw(Buffer: uint64; Info: Pointer; Contents: uint32);
+begin
+  null;
+end procedure;
+
+procedure EndPass(Buffer: uint64);
+begin
+  null;
+end procedure;
+
+function Submit(Queue: uint64; Count: uint32; Info: Pointer; Fence: uint64): int32;
+begin
+  Submits := Submits + 1;
+  return SubmitStatus;
+end function;
+
+function Present(Queue: uint64; Info: Pointer): int32;
+begin
+  return PresentStatus;
+end function;
+
+function Resolve(Object: uint64; Name: string): option of Pointer;
+begin
+  if 'vkCreate' in Name then
+    const Address: cpointer of function(
+      Device: uint64;
+      Info: Pointer;
+      Allocator: uint64;
+      var Id: uint64
+    ): int32 := C.Callback(Make);
+    return Some(C.Erase(Address));
+  elsif 'vkDestroy' in Name then
+    const Address: cpointer of procedure(
+      Device: uint64;
+      Id: uint64;
+      Allocator: uint64
+    ) := C.Callback(Drop);
+    return Some(C.Erase(Address));
+  end if;
+
+  case Name of
+    when 'vkGetPhysicalDeviceSurfaceCapabilitiesKHR':
+      const Address: cpointer of function(
+        Physical: uint64;
+        Surface: uint64;
+        Values: Words
+      ): int32 := C.Callback(Caps);
+      return Some(C.Erase(Address));
+    when 'vkGetPhysicalDeviceSurfaceFormatsKHR', 'vkGetPhysicalDeviceSurfacePresentModesKHR':
+      const Address: cpointer of function(
+        Physical: uint64;
+        Surface: uint64;
+        var Count: uint32;
+        Values: option of Words
+      ): int32 := if Name = 'vkGetPhysicalDeviceSurfaceFormatsKHR' then
+        C.Callback(Formats)
+      else
+        C.Callback(Modes)
+      end if;
+      return Some(C.Erase(Address));
+    when 'vkGetSwapchainImagesKHR':
+      const Address: cpointer of function(
+        Device: uint64;
+        Chain: uint64;
+        var Count: uint32;
+        Values: option of Ids
+      ): int32 := C.Callback(Images);
+      return Some(C.Erase(Address));
+    when 'vkDeviceWaitIdle', 'vkEndCommandBuffer':
+      const Address: cpointer of function(Device: uint64): int32 := C.Callback(Idle);
+      return Some(C.Erase(Address));
+    when 'vkAcquireNextImageKHR':
+      const Address: cpointer of function(
+        Device: uint64;
+        Chain: uint64;
+        Timeout: uint64;
+        Available: uint64;
+        Fence: uint64;
+        var Index: uint32
+      ): int32 := C.Callback(Take);
+      return Some(C.Erase(Address));
+    when 'vkWaitForFences':
+      const Address: cpointer of function(
+        Device: uint64;
+        Count: uint32;
+        Items: Ids;
+        All: uint32;
+        Timeout: uint64
+      ): int32 := C.Callback(Wait);
+      return Some(C.Erase(Address));
+    when 'vkResetFences':
+      const Address: cpointer of function(
+        Device: uint64;
+        Count: uint32;
+        Items: Ids
+      ): int32 := C.Callback(Reset);
+      return Some(C.Erase(Address));
+    when 'vkResetCommandPool':
+      const Address: cpointer of function(
+        Device: uint64;
+        Id: uint64;
+        Flags: uint32
+      ): int32 := C.Callback(Pool);
+      return Some(C.Erase(Address));
+    when 'vkBeginCommandBuffer':
+      const Address: cpointer of function(
+        Buffer: uint64;
+        Info: Pointer
+      ): int32 := C.Callback(Start);
+      return Some(C.Erase(Address));
+    when 'vkCmdBeginRenderPass':
+      const Address: cpointer of procedure(
+        Buffer: uint64;
+        Info: Pointer;
+        Contents: uint32
+      ) := C.Callback(Draw);
+      return Some(C.Erase(Address));
+    when 'vkCmdEndRenderPass':
+      const Address: cpointer of procedure(Buffer: uint64) := C.Callback(EndPass);
+      return Some(C.Erase(Address));
+    when 'vkQueueSubmit':
+      const Address: cpointer of function(
+        Queue: uint64;
+        Count: uint32;
+        Info: Pointer;
+        Fence: uint64
+      ): int32 := C.Callback(Submit);
+      return Some(C.Erase(Address));
+    when 'vkQueuePresentKHR':
+      const Address: cpointer of function(
+        Queue: uint64;
+        Info: Pointer
+      ): int32 := C.Callback(Present);
+      return Some(C.Erase(Address));
+    else
+      return None;
+  end case;
+end function;
+
+procedure Selection();
+begin
+  const Graphics: Policy.Family := Policy.Family(Graphics := true, Present := false);
+  const Display: Policy.Family := Policy.Family(Graphics := false, Present := true);
+  const Both: Policy.Family := Policy.Family(Graphics := true, Present := true);
+  Require(Policy.SelectQueues([Graphics]) is None, 'accepted graphics without presentation');
+  const Split: Policy.Queues := Policy.SelectQueues([Display, Graphics]).Unwrap();
+  Require((Split.Graphics = 1) and (Split.Present = 0), 'split family choice');
+  const Combined: Policy.Queues := Policy.SelectQueues([Display, Graphics, Both]).Unwrap();
+  Require((Combined.Graphics = 2) and (Combined.Present = 2), 'combined family choice');
+  Require(Policy.Extent(100, 800, 1, 2000) = 800, 'fixed extent');
+  Require(Policy.Extent(1200, $ffffffff, 1, 1024) = 1024, 'clamp');
+  Require(Policy.Extent(0, 800, 1, 2000) = 0, 'zero extent');
+  Require(Policy.ImageCount(2, 0).Unwrap() = 3, 'unbounded maximum');
+  Require(Policy.ImageCount(2, 2).Unwrap() = 2, 'bounded maximum');
+  Require(not Policy.ImageCount(3, 2).IsOk(), 'invalid image count');
+end procedure;
+
+procedure CheckCleanup();
+begin
+  Require(cast Freed.Length() as uint64 = Created, 'wrong release count');
+  for Id: uint64 := 1 to Created do
+    Require(Id in Freed, 'missing object or duplicate release');
+  end for;
+
+  if Created > 0 then
+    Require(Freed[Freed.Length() - 1] = 1, 'swapchain destroyed before dependencies');
+  end if;
+end procedure;
+
+procedure Partial(Session: Driver.Context);
+begin
+  // Chain, pass and four sets of view, framebuffer, semaphore and present fence.
+  for Failure: uint64 := 1 to 18 do
+    FailAt := Failure;
+    Created := 0;
+    Freed := [];
+    Calls := 0;
+    Require(not Swapchain.Update(Session, true).IsOk(), 'ignored construction failure');
+    Swapchain.Close(Session.Data);
+    CheckCleanup();
+  end for;
+
+  Created := 0;
+  FailAt := 0;
+  Calls := 0;
+  Freed := [];
+  Require(Swapchain.Update(Session, true).Unwrap(), 'swapchain failed');
+  Require(
+    (C.Load(Session.Data.Count) = 4) and (C.Load(Session.Data.Format) = 50)
+    and (Calls = 2) and (Created = 18), 'actual image count, format or retry'
+  );
+  Require(
+    Swapchain.Update(Session, false) is Error(Model.VulkanError.Unsupported(_)),
+    'FIFO-only ignored'
+  );
+  Require(C.Load(Session.Data.VSync), 'failed VSync changed the active choice');
+end procedure;
+
+procedure Submission(Session: Driver.Context);
+begin
+  const Data: Driver.View := Session.Data;
+  const Color: Model.Color := Model.Color(Blue := 1.0);
+  const Revision: uint64 := C.Load(Session.Window.Revision);
+  C.Store(Session.Window.Screens.Pending, true);
+  Require(
+    Frames.Clear(Session, Revision, Color).Unwrap() = Model.Frame.Deferred,
+    'submitted a frame during a display transition'
+  );
+  Require(not Swapchain.Update(Session, false).Unwrap(), 'rebuilt while transitioning');
+  C.Store(Session.Window.Screens.Pending, false);
+  Require((Resets = 0) and (Submits = 0), 'transition changed frame ownership');
+  AcquireStatus := 2;
+  Require(
+    Frames.Clear(Session, Revision, Color).Unwrap() = Model.Frame.Deferred,
+    'acquire timeout'
+  );
+  AcquireStatus := -1000001004;
+  Require(
+    Frames.Clear(Session, Revision, Color).Unwrap() = Model.Frame.Rebuild,
+    'out of date acquisition'
+  );
+  Require((Resets = 0) and (Submits = 0), 'fence reset before acquisition');
+
+  FailAt := Created + 1;
+  Require(not Swapchain.Update(Session, true).IsOk(), 'old chain replacement failure');
+  Require(C.Load(Data.Chain) = 0, 'retired handle still accessible');
+  CheckCleanup();
+  FailAt := 0;
+  AcquireStatus := 1000001003;
+  Require(
+    Frames.Clear(Session, Revision, Color).Unwrap() = Model.Frame.Presented,
+    'suboptimal frame lost'
+  );
+  Require(
+    C.Load(Data.CheckSurface) and (Submits = 1) and (Resets = 1),
+    'suboptimal synchronization'
+  );
+
+  AcquireStatus := 0;
+  PresentStatus := -1000001004;
+  const Generation: uint64 := C.Load(Data.Generation);
+  Require(
+    Frames.Clear(Session, Revision, Color).Unwrap() = Model.Frame.Rebuild,
+    'out of date presentation'
+  );
+  Require((Submits = 2) and (C.Load(Data.Generation) = Generation), 'redundant rebuild');
+  const Slot: cpointer of Driver.Image := C.Offset(C.Load(Data.Images).Unwrap(), 2);
+  Require(C.Load(Slot.Pending), 'enqueued presentation wait untracked');
+
+  PresentStatus := 0;
+  AcquireStatus := -1000000000;
+  Require(
+    Frames.Clear(Session, Revision, Color) is Error(Model.VulkanError.SurfaceLost(_)),
+    'surface loss'
+  );
+  Require(Waits >= 3, 'missing submit or presentation wait');
+  AcquireStatus := 0;
+  SubmitStatus := -4;
+  Require(
+    Frames.Clear(Session, Revision, Color) is Error(Model.VulkanError.DeviceLost(_)),
+    'device loss'
+  );
+  Require(
+    not C.Load(Data.InFlight) and C.Load(Data.Lost) and C.Load(Data.Stopped),
+    'orphan submission fence'
+  );
+  const Previous: int64 := Waits;
+  Swapchain.Close(Data);
+  Require(Waits = Previous, 'wait after device loss');
+end procedure;
+
+begin
+  Selection();
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Session: Driver.Context := Driver.Context(
+    Root := Lookup,
+    Data := Block.Address(),
+    Window := Owner.Address()
+  );
+  C.Store(Session.Data.Resolve, Some(Lookup));
+  C.Store(Session.Data.Maintenance, cast 2 as uint32);
+  Storage.Resize(Session.Window, 320, 180, 96, true);
+  Require(
+    Driver.Instance(Session, 'vkMissing') is Error(Model.VulkanError.MissingCommand('vkMissing')),
+    'missing command'
+  );
+  Partial(Session);
+  Submission(Session);
+  Console.WriteLn('Vulkan contracts passed');
+end;
+
+end program;
+

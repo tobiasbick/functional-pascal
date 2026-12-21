@@ -1,0 +1,203 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Instance;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Extensions as Extensions;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Application = record
+  Tag: uint32;
+  Next: uint64;
+  Name: uint64;
+  Version: uint32;
+  Engine: uint64;
+  EngineVersion: uint32;
+  Api: uint32;
+end record;
+
+@C.Layout
+type CreateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  App: option of cpointer of Application;
+  LayerCount: uint32;
+  Layers: uint64;
+  ExtensionCount: uint32;
+  Extensions: option of cpointer of cpointer of C.Char;
+end record;
+
+// All three x64 layouts end in two native words. The XID occupies the low 32 bits.
+@C.Layout
+type SurfaceInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Connection: uint64;
+  Window: uint64;
+end record;
+
+type VersionQuery = cpointer of function(var Version: uint32): int32;
+
+type CreateInstance = cpointer of function(
+  var Info: CreateInfo;
+  Allocator: uint64;
+  var Instance: uint64
+): int32;
+
+type CreateSurface = cpointer of function(
+  Instance: uint64;
+  var Info: SurfaceInfo;
+  Allocator: uint64;
+  var Surface: uint64
+): int32;
+
+type DestroyInstance = cpointer of procedure(Instance: uint64; Allocator: uint64);
+
+type DestroySurface = cpointer of procedure(Instance: uint64; Surface: uint64; Allocator: uint64);
+
+function ApiVersion(Session: Driver.Context): result of (uint32, Model.VulkanError);
+begin
+  const Resolve: Driver.Resolver := Session.Root;
+  const Address: option of cpointer of C.Untyped := Resolve(0, 'vkEnumerateInstanceVersion');
+  if Address is None then
+    return Ok($400000);
+  end if;
+  const Read: VersionQuery := C.Assume(Address.Unwrap());
+  var Version: uint32 := 0;
+  discard try Driver.Checked(Session.Data, 'vkEnumerateInstanceVersion', Read(var Version));
+  return Ok(
+    if Version >= $401000 then
+      $401000
+    else
+      $400000
+    end if
+  );
+end function;
+
+// Create an instance in Session for the borrowed window's exact protocol.
+public function Open(Session: Driver.Context): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  const Version: uint32 := try ApiVersion(Session);
+  const Wsi: string := case C.Load(Session.Window.Protocol) of
+    when 1: 'VK_KHR_win32_surface';
+    when 2: 'VK_KHR_xcb_surface';
+    else 'VK_KHR_wayland_surface';
+  end case;
+  const Available: array of string := try Extensions.Read(Session, 0);
+  for Name: string in ['VK_KHR_surface', Wsi] do
+    if not (Name in Available) then
+      return Error(Model.VulkanError.MissingExtension(Name));
+    end if;
+  end for;
+
+  const Maintenance: uint32 := Extensions.SurfaceMaintenance(Available, Version);
+  using const Surface: C.Block of C.Char := C.TextBlock('VK_KHR_surface');
+  using const Platform: C.Block of C.Char := C.TextBlock(Wsi);
+  using const Caps: C.Block of C.Char := C.TextBlock('VK_KHR_get_surface_capabilities2');
+  using const Extra: C.Block of C.Char := C.TextBlock(
+    if Maintenance = 2 then
+      'VK_KHR_surface_maintenance1'
+    else
+      'VK_EXT_surface_maintenance1'
+    end if
+  );
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(4);
+  Names.Store(0, Surface.Address());
+  Names.Store(1, Platform.Address());
+  Names.Store(2, Caps.Address());
+  Names.Store(3, Extra.Address());
+
+  using const App: C.Block of Application := C.Allocate(1);
+  App.Store(0, Application(Api := Version));
+  var Info: CreateInfo := CreateInfo(
+    Tag := 1, App := Some(App.Address()),
+    ExtensionCount := if Maintenance = 0 then
+      2
+    else
+      4
+    end if, Extensions := Some(Names.Address())
+  );
+  const Create: CreateInstance := C.Assume(try Driver.Instance(Session, 'vkCreateInstance'));
+  var Id: uint64 := 0;
+  discard try Driver.Checked(Data, 'vkCreateInstance', Create(var Info, 0, var Id));
+  C.Store(Data.Instance, Id);
+  C.Store(Data.SurfaceMaintenance, Maintenance);
+  const Resolve: Driver.Resolver := C.Assume(try Driver.Instance(Session, 'vkGetDeviceProcAddr'));
+  C.Store(Data.Resolve, Some(Resolve));
+  discard try Driver.Instance(Session, 'vkDestroyInstance');
+  discard try Driver.Instance(Session, 'vkDestroySurfaceKHR');
+  return Ok(true);
+end function;
+
+// Create a replacement or initial surface for the live window in Session.
+public function OpenSurface(Session: Driver.Context): result of (boolean, Model.VulkanError);
+begin
+  const Protocol: int32 := C.Load(Session.Window.Protocol);
+  const Name: string := case Protocol of
+    when 1: 'vkCreateWin32SurfaceKHR';
+    when 2: 'vkCreateXcbSurfaceKHR';
+    else 'vkCreateWaylandSurfaceKHR';
+  end case;
+  const Tag: uint32 := case Protocol of
+    when 1: 1000009000;
+    when 2: 1000005000;
+    else 1000006000;
+  end case;
+  const Create: CreateSurface := C.Assume(try Driver.Instance(Session, Name));
+  var Info: SurfaceInfo := SurfaceInfo(
+    Tag := Tag,
+    Connection := C.Load(Session.Window.Instance),
+    Window := C.Load(Session.Window.Id)
+  );
+  var Id: uint64 := 0;
+  discard try Driver.Checked(
+    Session.Data,
+    Name,
+    Create(C.Load(Session.Data.Instance), var Info, 0, var Id)
+  );
+  C.Store(Session.Data.Surface, Id);
+  return Ok(true);
+end function;
+
+// Destroy the current surface in Session after its swapchain and queues retire.
+public procedure CloseSurface(Session: Driver.Context);
+begin
+  const Data: Driver.View := Session.Data;
+  if C.Load(Data.Surface) <> 0 then
+    const Drop: DestroySurface := C.Assume(
+      Driver.Instance(Session, 'vkDestroySurfaceKHR').Unwrap()
+    );
+    Drop(C.Load(Data.Instance), C.Load(Data.Surface), 0);
+    C.Store(Data.Surface, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Release the surface and instance in Session, including partial initialization.
+public procedure Close(Session: Driver.Context);
+begin
+  CloseSurface(Session);
+  if C.Load(Session.Data.Instance) <> 0 then
+    case Driver.Instance(Session, 'vkDestroyInstance') of
+      when Ok(const Pointer: cpointer of C.Untyped):
+        const Drop: DestroyInstance := C.Assume(Pointer);
+        Drop(C.Load(Session.Data.Instance), 0);
+      when Error(_):
+        null;
+    end case;
+
+    C.Store(Session.Data.Instance, cast 0 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

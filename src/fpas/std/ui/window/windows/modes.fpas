@@ -1,0 +1,351 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Modes;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.Windows.Layout as Layout;
+uses Std.Ui.Window.Windows.Messages as Messages;
+uses Std.Ui.Window.Windows.Monitors as Monitors;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+function Style(Id: uint64; Index: int32): int64 external User name 'GetWindowLongPtrW';
+
+procedure Clear(Code: uint32) external Kernel name 'SetLastError';
+
+@C.SaveError
+function SetStyle(
+  Id: uint64;
+  Index: int32;
+  Value: int64
+): int64 external User name 'SetWindowLongPtrW';
+
+@C.SaveError
+function GetPlacement(
+  Id: uint64;
+  Placement: cpointer of Layout.Placement
+): int32 external User name 'GetWindowPlacement';
+
+@C.SaveError
+function RestorePlacement(
+  Id: uint64;
+  Placement: cpointer of Layout.Placement
+): int32 external User name 'SetWindowPlacement';
+
+@C.SaveError
+function Position(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+function Bounds(Id: uint64; var Area: Layout.Rect): int32 external User name 'GetWindowRect';
+
+function Change(
+  Name: cpointer of C.WChar;
+  var Configuration: Layout.Configuration;
+  Reserved: uint64;
+  Flags: uint32;
+  Extra: uint64
+): int32 external User name 'ChangeDisplaySettingsExW';
+
+function SetFrame(Id: uint64; Value: int64): int64;
+begin
+  Clear(0);
+  if SetStyle(Id, -16, Value) = 0 then
+    return cast C.LastError() as int64;
+  end if;
+
+  return 0;
+end function;
+
+function Cover(Data: Storage.View; Area: Layout.Rect): int64;
+begin
+  const Id: uint64 := C.Load(Data.Id);
+  const StyleCode: int64 := SetFrame(
+    Id,
+    (C.Load(Data.Saved.Style) and not (cast $00cf0000 as int64)) or $80000000
+  );
+  if StyleCode <> 0 then
+    return StyleCode;
+  end if;
+
+  if Position(
+    Id,
+    0,
+    Area.Left,
+    Area.Top,
+    Area.Right - Area.Left,
+    Area.Bottom - Area.Top,
+    $30
+  ) = 0
+  then
+    return cast C.LastError() as int64;
+  end if;
+  var Actual: Layout.Rect := Layout.Rect();
+  if (Bounds(Id, var Actual) = 0) or (Actual <> Area) or ((Style(Id, -16) and $00cf0000) <> 0) then
+    return -1;
+  end if;
+
+  return 0;
+end function;
+
+function Owned(Data: Storage.View): boolean;
+begin
+  if not C.Load(Data.Saved.Switched) then
+    return false;
+  end if;
+  const Current: option of Layout.Configuration := Monitors.Read(Data.Saved.Monitor, $ffffffff);
+  return (Current is Some(_)) and Monitors.Same(Current.Unwrap(), C.Load(Data.Saved.Applied));
+end function;
+
+function RestorePhysical(Data: Storage.View): int64;
+begin
+  if not C.Load(Data.Saved.Switched) then
+    return 0;
+  end if;
+
+  // A later user change or a removed display revokes our ownership.
+  if not Owned(Data) then
+    C.Store(Data.Saved.Switched, false);
+    return 0;
+  end if;
+  var Previous: Layout.Configuration := C.Load(Data.Saved.Original);
+  const Status: int32 := Change(C.Element(Data.Saved.Monitor.Name, 0), var Previous, 0, 0, 0);
+  if Status <> 0 then
+    return cast Status as int64;
+  end if;
+  const Current: option of Layout.Configuration := Monitors.Read(Data.Saved.Monitor, $ffffffff);
+  if (Current is None) or not Monitors.Same(Current.Unwrap(), C.Load(Data.Saved.Original)) then
+    return -1;
+  end if;
+
+  C.Store(Data.Saved.Switched, false);
+  return 0;
+end function;
+
+// Restore the display configuration still owned by Data and its saved placement.
+// Return the first nonzero restoration status. Never change persistent desktop settings.
+public function Restore(Data: Storage.View): int64;
+begin
+  const Physical: int64 := RestorePhysical(Data);
+  const Id: uint64 := C.Load(Data.Id);
+  if C.Load(Data.Saved.Captured) and (Id <> 0) then
+    const Code: int64 := SetFrame(Id, C.Load(Data.Saved.Style));
+    if Code <> 0 then
+      return Code;
+    end if;
+
+    if RestorePlacement(Id, Data.Saved.Placement) = 0 then
+      return cast C.LastError() as int64;
+    end if;
+
+    if Position(Id, 0, 0, 0, 0, 0, $37) = 0 then
+      return cast C.LastError() as int64;
+    end if;
+
+    if (Style(Id, -16) and $00cf0000) <> (C.Load(Data.Saved.Style) and $00cf0000) then
+      return -1;
+    end if;
+
+    Messages.Refresh(Data, Id);
+    C.Store(Data.Saved.Captured, false);
+  end if;
+
+  if Physical = 0 then
+    C.Store(Data.Screens.Mode, Display.Mode.Windowed);
+    C.Store(Data.Screens.Revert, false);
+  end if;
+
+  return Physical;
+end function;
+
+function Switch(Data: Storage.View; Value: Layout.Configuration): int64;
+begin
+  const Monitor: cpointer of Layout.Monitor := Data.Saved.Monitor;
+  const Active: option of Layout.Configuration := Monitors.Read(Monitor, $ffffffff);
+  if Active is None then
+    return -1;
+  end if;
+
+  C.Store(Data.Saved.Original, Active.Unwrap());
+  var Selected: Layout.Configuration := Value;
+  const Name: cpointer of C.WChar := C.Element(Monitor.Name, 0);
+  const Tested: int32 := Change(Name, var Selected, 0, 2, 0);
+  if Tested <> 0 then
+    return cast Tested as int64;
+  end if;
+  const Changed: int32 := Change(Name, var Selected, 0, 4, 0);
+  if Changed <> 0 then
+    return cast Changed as int64;
+  end if;
+
+  C.Store(Data.Saved.Switched, true);
+  C.Store(Data.Saved.Applied, Selected);
+  const Actual: option of Layout.Configuration := Monitors.Read(Monitor, $ffffffff);
+  if Actual is None then
+    return -1;
+  end if;
+  const Applied: Layout.Configuration := Actual.Unwrap();
+  C.Store(Data.Saved.Applied, Applied);
+  if (Applied.Width <> Value.Width) or (Applied.Height <> Value.Height) or (Applied.Bits <>
+    Value.Bits)
+    or ((Value.Frequency > 1) and (Applied.Frequency <> Value.Frequency))
+  then
+    return -1;
+  end if;
+
+  return 0;
+end function;
+
+function Enter(
+  Data: Storage.View;
+  Target: cpointer of Layout.Monitor;
+  Value: option of Layout.Configuration
+): int64;
+begin
+  const Id: uint64 := C.Load(Data.Id);
+  C.Store(Data.Saved.Placement.Size, cast 44 as uint32);
+  if GetPlacement(Id, Data.Saved.Placement) = 0 then
+    return cast C.LastError() as int64;
+  end if;
+
+  C.Store(Data.Saved.Style, Style(Id, -16));
+  C.Store(Data.Saved.Captured, true);
+  C.Store(Data.Saved.Monitor, C.Load(Target));
+  if Value is Some(_) then
+    const Status: int64 := Switch(Data, Value.Unwrap());
+    if Status <> 0 then
+      return Status;
+    end if;
+
+    if not Monitors.Refresh(Data.Saved.Monitor, Target) then
+      return -1;
+    end if;
+  end if;
+
+  return Cover(Data, C.Load(Target.Area));
+end function;
+
+// Validate Request against the current window and return the accepted request ID.
+// Native calls are synchronous. Poll delivers the terminal event after readback.
+public function RequestMode(
+  Data: Storage.View;
+  Request: Display.Request
+): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
+    return Error(Model.WindowError.Busy);
+  end if;
+
+  using const Block: C.Block of Layout.Monitor := C.Allocate(1);
+  const Target: cpointer of Layout.Monitor := Block.Address();
+  var Mode: Display.Mode := Display.Mode.Windowed;
+  var Value: option of Layout.Configuration := None;
+  case Request of
+    when Display.Request.Windowed:
+      null;
+    when Display.Request.Borderless(const Key: Display.Id):
+      if not Monitors.Find(Data, Key, Target) then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+
+      Mode := Display.Mode.Borderless;
+    when Display.Request.Fullscreen(const Choice: Display.Resolution):
+      if not Monitors.Find(Data, Choice.Output, Target) or (Choice.Index >= 16384) then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+      const Available: array of Display.Output := try Monitors.Displays(Data);
+      if (cast Choice.Output.Index as int64 >= Available.Length())
+        or not Available[cast Choice.Output.Index as int64].Supports(Choice)
+      then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+
+      Value := Monitors.Read(Target, Choice.Index);
+      if (Value is None) or (Monitors.Choice(Choice.Output, Choice.Index, Value.Unwrap()) <> Choice)
+        or not C.Load(Data.Focused)
+      then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+
+      Mode := Display.Mode.Fullscreen;
+  end case;
+
+  if (Mode <> Display.Mode.Windowed) and (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
+    return Error(Model.WindowError.ModeRejected);
+  end if;
+
+  const Serial: uint64 := try Transitions.Start(Data.Screens, Mode, 0);
+  if Mode = Display.Mode.Windowed then
+    const Status: int64 := Restore(Data);
+    Transitions.Finish(
+      Data.Screens, if Status = 0 then
+        Display.Completion.Confirmed
+      else
+        Display.Completion.RestoreFailed
+      end if, 0, Status
+    );
+  else
+    const Status: int64 := Enter(Data, Target, Value);
+    if (Status = 0) and not C.Load(
+      Data.Closing
+    ) and ((Mode <> Display.Mode.Fullscreen) or C.Load(Data.Focused))
+    then
+      Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+    else
+      const Undo: int64 := Restore(Data);
+      const Result: Display.Completion := if Undo <> 0 then
+        Display.Completion.RestoreFailed
+      elsif Status = 0 then
+        Display.Completion.Cancelled
+      else
+        Display.Completion.Rejected
+      end if;
+      Transitions.Finish(Data.Screens, Result, Status, Undo);
+    end if;
+  end if;
+
+  Messages.Refresh(Data, C.Load(Data.Id));
+  Storage.Redraw(Data);
+  return Ok(Serial);
+end function;
+
+// Release a temporary mode after loss of focus or an external change for Data.
+// Run this on the owner outside native callbacks to avoid nested mode requests.
+public function Reconcile(Data: Storage.View): option of Model.WindowError;
+begin
+  if C.Load(
+    Data.Screens.Revert
+  ) or (C.Load(Data.Screens.Changed) and C.Load(Data.Saved.Switched) and not Owned(Data))
+  then
+    const Code: int64 := Restore(Data);
+    if Code <> 0 then
+      return Some(Model.WindowError.RestoreFailed(0, Code));
+    end if;
+
+    Storage.Redraw(Data);
+  end if;
+
+  return None;
+end function;
+
+#endif
+
+end unit;
+

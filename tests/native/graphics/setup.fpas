@@ -1,0 +1,218 @@
+// [Documentation](../../../docs/pascal/std/graphics/vulkan/testing.md)
+
+program VulkanSetup;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Adapters as Adapters;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Extensions as Extensions;
+uses Std.Graphics.Vulkan.Instance as Instance;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+type NameBuffer = option of cpointer of C.Char;
+
+type ListGlobal = cpointer of function(Layer: uint64; var Count: uint32; Items: NameBuffer): int32;
+
+type ListDevice = cpointer of function(
+  Physical: uint64;
+  Layer: uint64;
+  var Count: uint32;
+  Items: NameBuffer
+): int32;
+
+type ListAdapters = cpointer of function(
+  Id: uint64;
+  var Count: uint32;
+  Items: option of cpointer of uint64
+): int32;
+
+type ListQueues = cpointer of procedure(
+  Id: uint64;
+  var Count: uint32;
+  Items: option of cpointer of uint32
+);
+
+type Query = cpointer of function(
+  Id: uint64;
+  Family: uint32;
+  Surface: uint64;
+  var Support: uint32
+): int32;
+
+var GlobalName: string := '';
+var DeviceName: string := '';
+var DeviceCount: uint32 := 0;
+var Asked: boolean := false;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+function Names(Name: string; var Count: uint32; Items: NameBuffer): int32;
+begin
+  if Name = '' then
+    Count := 0;
+  elsif Items is None then
+    Count := 1;
+  else
+    Require((Count = 1) and (Name.Length() < 256), 'invalid extension capacity');
+    for I: int64 := 0 to Name.Length() - 1 do
+      C.Store(C.Offset(Items.Unwrap(), I), C.ToChar(cast Name[I] as int64));
+    end for;
+
+    C.Store(C.Offset(Items.Unwrap(), Name.Length()), C.ToChar(0));
+  end if;
+
+  return 0;
+end function;
+
+function Global(Layer: uint64; var Count: uint32; Items: NameBuffer): int32;
+begin
+  Require(Layer = 0, 'unexpected layer');
+  return Names(GlobalName, var Count, Items);
+end function;
+
+function Device(Physical: uint64; Layer: uint64; var Count: uint32; Items: NameBuffer): int32;
+begin
+  Require((Physical = 17) and (Layer = 0), 'wrong adapter');
+  return Names(DeviceName, var Count, Items);
+end function;
+
+function Enumerate(Id: uint64; var Count: uint32; Items: option of cpointer of uint64): int32;
+begin
+  if Items is None then
+    Count := DeviceCount;
+  else
+    Require((Id = 12) and (Count = 1), 'invalid adapter query');
+    C.Store(Items.Unwrap(), cast 17 as uint64);
+  end if;
+
+  return 0;
+end function;
+
+procedure Queues(Id: uint64; var Count: uint32; Items: option of cpointer of uint32);
+begin
+  if Items is None then
+    Count := 1;
+  else
+    Require((Id = 17) and (Count = 1), 'invalid queue query');
+    C.Store(Items.Unwrap(), cast 1 as uint32);
+    C.Store(C.Offset(Items.Unwrap(), 1), cast 1 as uint32);
+  end if;
+end procedure;
+
+function SupportFor(Id: uint64; Family: uint32; Surface: uint64; var Support: uint32): int32;
+begin
+  Require((Id = 17) and (Family = 0) and (Surface = 23), 'wrong surface');
+  Asked := true;
+  Support := 0;
+  return 0;
+end function;
+
+function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+begin
+  case Name of
+    when 'vkEnumerateInstanceExtensionProperties':
+      const Target: ListGlobal := C.Callback(Global);
+      return Some(C.Erase(Target));
+    when 'vkEnumeratePhysicalDevices':
+      const Target: ListAdapters := C.Callback(Enumerate);
+      return Some(C.Erase(Target));
+    when 'vkEnumerateDeviceExtensionProperties':
+      const Target: ListDevice := C.Callback(Device);
+      return Some(C.Erase(Target));
+    when 'vkGetPhysicalDeviceQueueFamilyProperties':
+      const Target: ListQueues := C.Callback(Queues);
+      return Some(C.Erase(Target));
+    when 'vkGetPhysicalDeviceSurfaceSupportKHR':
+      const Target: Query := C.Callback(SupportFor);
+      return Some(C.Erase(Target));
+    else
+      return None;
+  end case;
+end function;
+
+procedure ExpectRejection(Session: Driver.Context; Reason: string);
+begin
+  case Adapters.Select(Session, true) of
+    when Error(Model.VulkanError.NoDevice(const Actual: string)):
+      Require(Reason in Actual, 'missing device rejection reason');
+    when Error(_):
+      panic('unexpected device error');
+    when Ok(_):
+      panic('unsuitable device accepted');
+  end case;
+end procedure;
+
+begin
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Session: Driver.Context := Driver.Context(
+    Root := Lookup, Data := Block.Address(), Window := Owner.Address()
+  );
+  Require(
+    Instance.Open(Session) is Error(Model.VulkanError.MissingExtension('VK_KHR_surface')),
+    'missing base surface'
+  );
+  GlobalName := 'VK_KHR_surface';
+  const Required: array of string := [
+    'VK_KHR_win32_surface',
+    'VK_KHR_xcb_surface',
+    'VK_KHR_wayland_surface'
+  ];
+  for I: int64 := 0 to 2 do
+    C.Store(Session.Window.Protocol, cast (I + 1) as int32);
+    case Instance.Open(Session) of
+      when Error(Model.VulkanError.MissingExtension(const Name: string)):
+        Require(Name = Required[I], 'wrong window extension');
+      when Error(_):
+        panic('unexpected instance error');
+      when Ok(_):
+        panic('missing native surface extension accepted');
+    end case;
+  end for;
+
+  const Both: array of string := [
+    'VK_KHR_get_surface_capabilities2',
+    'VK_EXT_surface_maintenance1',
+    'VK_KHR_surface_maintenance1'
+  ];
+  Require(Extensions.SurfaceMaintenance(Both, $400000) = 0, 'maintenance requires Vulkan 1.1');
+  Require(Extensions.SurfaceMaintenance(Both, $401000) = 2, 'KHR preference');
+  Require(
+    Extensions.SurfaceMaintenance(['VK_EXT_surface_maintenance1'], $401000) = 0,
+    'missing capability query'
+  );
+  Require(
+    Extensions.SurfaceMaintenance(
+      ['VK_KHR_get_surface_capabilities2', 'VK_EXT_surface_maintenance1'],
+      $401000
+    ) = 1,
+    'EXT fallback'
+  );
+
+  C.Store(Session.Data.Instance, cast 12 as uint64);
+  C.Store(Session.Data.Surface, cast 23 as uint64);
+  ExpectRejection(Session, 'no physical devices');
+  DeviceCount := 1;
+  ExpectRejection(Session, 'missing VK_KHR_swapchain');
+  Require(not Asked, 'queried queues before checking device extensions');
+  DeviceName := 'VK_KHR_swapchain';
+  ExpectRejection(Session, 'presentation queue');
+  Require(Asked, 'missing device surface query');
+  Console.WriteLn('Vulkan setup checks passed');
+end;
+
+end program;
+

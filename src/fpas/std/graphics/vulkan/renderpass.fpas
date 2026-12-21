@@ -1,0 +1,168 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/swapchain.md)
+
+unit Std.Graphics.Vulkan.RenderPass;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Attachment = record
+  Flags: uint32;
+  Format: uint32;
+  Samples: uint32;
+  Load: uint32;
+  Store: uint32;
+  StencilLoad: uint32;
+  StencilStore: uint32;
+  Initial: uint32;
+  Final: uint32;
+end record;
+
+@C.Layout
+type Reference = record
+  Index: uint32;
+  Layout: uint32;
+end record;
+
+@C.Layout
+type Subpass = record
+  Flags: uint32;
+  BindPoint: uint32;
+  InputCount: uint32;
+  Inputs: uint64;
+  ColorCount: uint32;
+  Colors: option of cpointer of Reference;
+  Resolve: uint64;
+  Depth: uint64;
+  PreserveCount: uint32;
+  Preserve: uint64;
+end record;
+
+@C.Layout
+type Dependency = record
+  Source: uint32;
+  Destination: uint32;
+  SourceStage: uint32;
+  DestinationStage: uint32;
+  SourceAccess: uint32;
+  DestinationAccess: uint32;
+  Flags: uint32;
+end record;
+
+@C.Layout
+type PassInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Attachments: option of cpointer of Attachment;
+  SubpassCount: uint32;
+  Subpasses: option of cpointer of Subpass;
+  DependencyCount: uint32;
+  Dependencies: option of cpointer of Dependency;
+end record;
+
+@C.Layout
+type ViewInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Image: uint64;
+  Kind: uint32;
+  Format: uint32;
+  Components: array of uint32 length 4;
+  Aspect: uint32;
+  BaseMip: uint32;
+  Levels: uint32;
+  BaseLayer: uint32;
+  Layers: uint32;
+end record;
+
+@C.Layout
+type FramebufferInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Pass: uint64;
+  Count: uint32;
+  Attachments: option of cpointer of uint64;
+  Width: uint32;
+  Height: uint32;
+  Layers: uint32;
+end record;
+
+// Build the single color attachment pass on Data. Its load operation clears the image.
+// The external dependency aligns the first layout transition with the acquire wait.
+public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  using const Target: C.Block of Attachment := C.Allocate(1);
+  Target.Store(
+    0, Attachment(
+      Format := C.Load(Data.Format), Samples := 1, Load := 1,
+      StencilLoad := 2, StencilStore := 1, Final := 1000001002
+    )
+  );
+  using const Color: C.Block of Reference := C.Allocate(1);
+  Color.Store(0, Reference(Layout := 2));
+  using const Draw: C.Block of Subpass := C.Allocate(1);
+  Draw.Store(0, Subpass(ColorCount := 1, Colors := Some(Color.Address())));
+  using const Wait: C.Block of Dependency := C.Allocate(1);
+  Wait.Store(
+    0,
+    Dependency(
+      Source := $ffffffff,
+      SourceStage := $400,
+      DestinationStage := $400,
+      DestinationAccess := $100
+    )
+  );
+  return Resources.Create(
+    Data, 'RenderPass', PassInfo(
+      Tag := 38, Count := 1, Attachments := Some(Target.Address()),
+      SubpassCount := 1, Subpasses := Some(Draw.Address()), DependencyCount := 1,
+      Dependencies := Some(Wait.Address())
+    ), Data.Pass
+  );
+end function;
+
+// Build the view, framebuffer and synchronization in Slot for Image on Data.
+public function Attach(
+  Data: Driver.View;
+  Image: uint64;
+  Slot: cpointer of Driver.Image
+): result of (boolean, Model.VulkanError);
+begin
+  discard try Resources.Create(
+    Data, 'ImageView', ViewInfo(
+      Tag := 15, Image := Image, Kind := 1,
+      Format := C.Load(Data.Format), Aspect := 1, Levels := 1, Layers := 1
+    ), Slot.View
+  );
+  discard try Resources.Create(
+    Data, 'Framebuffer', FramebufferInfo(
+      Tag := 37,
+      Pass := C.Load(Data.Pass),
+      Count := 1,
+      Attachments := Some(Slot.View),
+      Width := C.Load(Data.Width),
+      Height := C.Load(Data.Height),
+      Layers := 1
+    ), Slot.Framebuffer
+  );
+  discard try Resources.Semaphore(Data, Slot.Finished);
+  if C.Load(Data.Maintenance) <> 0 then
+    discard try Resources.Fence(Data, Slot.Retired, false);
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

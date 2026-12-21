@@ -1,0 +1,167 @@
+// [Documentation](../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window;
+
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Host as Host;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+#if target.os = 'windows'
+uses Std.Ui.Window.Windows.Modes as Modes;
+uses Std.Ui.Window.Windows.Monitors as Monitors;
+#else
+uses Std.Ui.Window.Linux.Modes as Modes;
+#endif
+// Desktop protocol available for a top-level window.
+public type Backend = Model.Backend;
+
+// Initial client dimensions, caption and protocol.
+public type Options = Model.Options;
+
+// Native owner. Bind the successful result of Open with using const.
+public type Handle = Host.Handle;
+
+// Confirmed client geometry and focus.
+public type Snapshot = Model.Snapshot;
+
+// Notification family for an Event.
+public type Kind = Events.Kind;
+
+// Input or state change copied from the owning window.
+public type Event = Events.Event;
+
+// Physical key codes shared by the desktop adapters. Other keys keep their numeric code.
+public const Escape: int32 := 1;
+// Main Enter key.
+public const Enter: int32 := 28;
+// Physical V position on a US keyboard.
+public const KeyV: int32 := 47;
+// Space bar.
+public const Space: int32 := 57;
+// Numeric keypad Enter key.
+public const KeypadEnter: int32 := 96;
+// Cursor up.
+public const Up: int32 := 103;
+// Cursor left.
+public const Left: int32 := 105;
+// Cursor right.
+public const Right: int32 := 106;
+// Cursor down.
+public const Down: int32 := 108;
+
+// Wake signal borrowed until the owner closes. Never transfer the window itself.
+public type Token = Host.Token;
+
+// Last confirmed window style and display ownership.
+public type Mode = Display.Mode;
+
+// Confirmed, rejected or cancelled outcome of a mode change.
+public type Completion = Display.Completion;
+
+// Explicit request for a window style and an optional physical change.
+public type ModeRequest = Display.Request;
+
+// A display key valid only for the current desktop generation.
+public type DisplayId = Display.Id;
+
+// One connected output and its capabilities.
+public type Output = Display.Output;
+
+// A native display choice, including the owning output identity.
+public type Resolution = Display.Resolution;
+
+// Signed desktop bounds.
+public type Bounds = Display.Bounds;
+
+// Invalid options, missing desktop or native operation failure.
+public type WindowError = Model.WindowError;
+
+// Open a window on the calling thread from Settings or return a window error.
+public function Open(Settings: Options): result of (Handle, WindowError);
+begin
+  return Host.Open(Settings);
+end function;
+
+// Read the current drawable pixels, scale and focus of Owner on its creating thread.
+public function Inspect(Owner: Handle): result of (Snapshot, WindowError);
+ensures (Outcome: result of (Snapshot, WindowError)): not Outcome.IsOk() or (Outcome.Unwrap().Dpi >
+  0);
+begin
+  return Host.Inspect(Owner);
+end function;
+
+// Set the caption of Owner to Title without embedded NUL. Return true on success.
+public function SetTitle(Owner: Handle; Title: string): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetTitle(Owner, Title);
+end function;
+
+// Take the next event of Owner or return None if the queue is empty.
+public function Poll(Owner: Handle): result of (option of Event, WindowError);
+begin
+  return Host.Poll(Owner);
+end function;
+
+// Block on Owner until input or Deadline in absolute monotonic milliseconds.
+// Return true if Poll can read an event or false if Deadline expired.
+public function Wait(Owner: Handle; Deadline: option of uint64): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): (Deadline is Some(_)) or not (Outcome is
+  Ok(false));
+begin
+  return Host.Wait(Owner, Deadline);
+end function;
+
+// Return a token to wake Owner. Join all users of the token before releasing Owner.
+public function WakeToken(Owner: Handle): result of (Token, WindowError);
+begin
+  return Host.WakeToken(Owner);
+end function;
+
+// Signal Target from a producer after publishing work. Return true on success.
+public function Wake(Target: Token): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.Wake(Target);
+end function;
+
+// Schedule one redraw of Owner. Return true even if a redraw is already pending.
+public function RequestRedraw(Owner: Handle): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  const Data: Storage.View := try Host.Borrow(Owner);
+  Storage.Redraw(Data);
+  return Ok(true);
+end function;
+
+// Request an orderly close of Owner. Return true once the request is pending.
+public function RequestClose(Owner: Handle): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  const Data: Storage.View := try Host.Borrow(Owner);
+  Storage.RequestClose(Data);
+  return Ok(true);
+end function;
+
+// Enumerate outputs for Owner. Refresh the list after each topology event.
+public function Displays(Owner: Handle): result of (array of Output, WindowError);
+begin
+  const Data: Storage.View := try Host.Borrow(Owner);
+#if target.os = 'windows'
+  return Monitors.Displays(Data);
+#else
+  return Modes.Displays(Data);
+#endif
+end function;
+
+// Submit Request on Owner and return its ID. Poll delivers one final mode event per ID.
+public function RequestMode(Owner: Handle; Request: ModeRequest): result of (uint64, WindowError);
+ensures (Value: result of (uint64, WindowError)): not (Value is Ok(0));
+begin
+  const Data: Storage.View := try Host.Borrow(Owner);
+  return Modes.RequestMode(Data, Request);
+end function;
+
+end unit;
+

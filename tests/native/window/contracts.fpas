@@ -1,0 +1,81 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+unit Tests.Native.Window.Contracts;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Build a private Probe against an isolated SDK with extra Units. Check that the
+// unmodified SDK rejects the private import, then verify the exact Output.
+public procedure RunProbe(Probe: string; Units: array of string; Output: string);
+requires (Probe <> '') and (Units.Length() > 0);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'std');
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + Probe + '.fpas');
+  const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', Source], 1);
+  Assert.ContainsText('FP3002', Denied.Diagnostic);
+  Assert.ContainsText('internal to the FPAS standard library', Denied.Diagnostic);
+
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/std'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'core.fpasproj');
+  const Manifest: string := File.ReadText(Path).Unwrap();
+  const Start: string := '"exports": [';
+  Assert.ContainsText(Start, Manifest);
+  var Entries: string := Start;
+  for Name: string in Units do
+    Entries := Entries + '"' + Name + '",';
+  end for;
+
+  discard File.WriteText(Path, Strings.Replace(Manifest, Start, Entries)).Unwrap();
+  const Built: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory, ['build', '--std-root=std', Source, 'probe.exe'], 0, 180000
+  );
+  Harness.ExpectText(Built.Diagnostic, []);
+  Harness.Run(Work.Directory, 'probe.exe', [], 0, Output + #10, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure WindowQueueAndDisplayLifecycle();
+begin
+  var Names: array of string := [
+    'Std.Ui.Window.Display', 'Std.Ui.Window.Events', 'Std.Ui.Window.Model',
+    'Std.Ui.Window.Storage', 'Std.Ui.Window.Transitions'
+  ];
+  if Process.Platform() = 'windows' then
+    Names := Names + ['Std.Ui.Window.Windows.Layout'];
+  else
+    Names := Names + ['Std.Ui.Window.Wayland.Protocol', 'Std.Ui.Window.Wayland.Modes'];
+  end if;
+
+  RunProbe('window/queue', Names, 'window contracts passed');
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure WindowProgramsBuildWithoutVulkan();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['lifetime', 'events', 'modes'] do
+    const Source: string := Harness.Join(
+      Harness.Repository(),
+      'tests/native/window/' + Name + '.fpas'
+    );
+    discard Harness.CompilerWithTimeout(
+      Work.Directory,
+      ['build', Source, Name + '.exe'],
+      0,
+      180000
+    );
+  end for;
+end procedure;
+
+end unit;
+

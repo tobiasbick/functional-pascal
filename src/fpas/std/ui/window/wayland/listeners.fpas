@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Listeners;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Configure as Configure;
+uses Std.Ui.Window.Wayland.Input as Input;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+procedure Device(
+  Data: Storage.View;
+  Slot: cpointer of uint64;
+  Present: boolean;
+  Opcode: uint32;
+  Definition: Protocol.Class;
+  Tag: uint64;
+  Callback: Client.Dispatcher
+);
+begin
+  const Seat: uint64 := C.Load(Data.Wayland.Seat);
+  if Present and (C.Load(Slot) = 0) then
+    const Id: uint64 := Client.Request(
+      Seat,
+      Opcode,
+      Some(Definition),
+      Client.Version(Seat),
+      0,
+      [Protocol.Argument(Object := 0)]
+    );
+    C.Store(Slot, Id);
+    Client.Listen(Data, Id, Tag, Callback);
+  elsif not Present and (C.Load(Slot) <> 0) then
+    if Client.Version(C.Load(Slot)) >= 3 then
+      Client.Release(
+        Slot, if Tag = 9 then
+          1
+        else
+          0
+        end if
+      );
+    else
+      Client.Drop(Slot);
+    end if;
+
+    if Tag = 10 then
+      Storage.Focus(Data, false);
+    end if;
+  end if;
+end procedure;
+
+procedure SeatChanged(Data: Storage.View; Flags: uint32; Callback: Client.Dispatcher);
+begin
+  Device(Data, Data.Wayland.Pointer, (Flags and 1) <> 0, 0, Protocol.Pointer, 9, Callback);
+  Device(Data, Data.Wayland.Keyboard, (Flags and 2) <> 0, 1, Protocol.Keyboard, 10, Callback);
+end procedure;
+
+procedure Global(Data: Storage.View; Args: Client.Arguments; Callback: Client.Dispatcher);
+begin
+  const Name: uint32 := Client.At(Args, 0).Number;
+  const Kind: string := C.CopyText(Client.At(Args, 1).Text.Unwrap());
+  const Version: uint32 := Client.At(Args, 2).Number;
+  if (Kind = 'wl_compositor') and (C.Load(Data.Wayland.Compositor) = 0) then
+    const Api: uint32 := if Version > 4 then
+      4
+    else
+      Version
+    end if;
+    C.Store(Data.Wayland.Compositor, Client.Bind(Data, Name, Protocol.Compositor, Api));
+    C.Store(Data.Wayland.CompositorId, Name);
+  elsif (Kind = 'xdg_wm_base') and (C.Load(Data.Wayland.Base) = 0) then
+    const Base: uint64 := Client.Bind(Data, Name, C.Element(Data.Wayland.Shell.Classes, 0), 1);
+    C.Store(Data.Wayland.BaseId, Name);
+    C.Store(Data.Wayland.Base, Base);
+    Client.Listen(Data, Base, 3, Callback);
+  elsif (Kind = 'wl_seat') and (C.Load(Data.Wayland.Seat) = 0) then
+    const Seat: uint64 := Client.Bind(
+      Data, Name, Protocol.Seat, if Version > 4 then
+        4
+      else
+        Version
+      end if
+    );
+    C.Store(Data.Wayland.SeatId, Name);
+    C.Store(Data.Wayland.Seat, Seat);
+    Client.Listen(Data, Seat, 8, Callback);
+  elsif Kind = 'wl_output' then
+    for I: int64 := 0 to 31 do
+      const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+      if C.Load(Item.Proxy) = 0 then
+        const Proxy: uint64 := Client.Bind(
+          Data, Name, Protocol.Output, if Version > 2 then
+            2
+          else
+            Version
+          end if
+        );
+        C.Store(Item, Layout.Output(Name := Name, Proxy := Proxy, Scale := 1));
+        Client.Listen(Data, Proxy, 7, Callback);
+        Transitions.Invalidate(Data.Screens);
+        return;
+      end if;
+    end for;
+  end if;
+end procedure;
+
+procedure Removed(Data: Storage.View; Name: uint32; Callback: Client.Dispatcher);
+begin
+  if (Name = C.Load(Data.Wayland.CompositorId)) or (Name = C.Load(Data.Wayland.BaseId)) then
+    C.Store(Data.Wayland.Failed, true);
+  elsif Name = C.Load(Data.Wayland.SeatId) then
+    SeatChanged(Data, 0, Callback);
+    Client.Drop(Data.Wayland.Seat);
+    C.Store(Data.Wayland.SeatId, cast 0 as uint32);
+  else
+    for I: int64 := 0 to 31 do
+      const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+      if C.Load(Item.Name) = Name then
+        Client.Drop(Item.Proxy);
+        C.Store(Item, Layout.Output());
+        Transitions.Invalidate(Data.Screens);
+        Configure.Scale(Data);
+        return;
+      end if;
+    end for;
+  end if;
+end procedure;
+
+// Route one Opcode from Proxy by its registered Tag. Description and Args expire when
+// the call returns. Only callbacks on the owner thread enter this dispatcher.
+public function Dispatch(
+  Tag: uint64;
+  Proxy: uint64;
+  Opcode: uint32;
+  Description: cpointer of Protocol.Message;
+  Args: Client.Arguments
+): int32;
+begin
+  const Data: Storage.View := Client.Owner(Proxy);
+  const Callback: Client.Dispatcher := C.Callback(Dispatch);
+  case Tag of
+    when 1:
+      if Opcode = 0 then
+        Global(Data, Args, Callback);
+      elsif Opcode = 1 then
+        Removed(Data, Client.At(Args, 0).Number, Callback);
+      end if;
+    when 2:
+      Client.Drop(Data.Wayland.Sync);
+    when 3:
+      Client.Send(Proxy, 3, [Protocol.Argument(Number := Client.At(Args, 0).Number)]);
+    when 4:
+      if Opcode <= 1 then
+        Configure.Enter(Data, Client.At(Args, 0).Object, Opcode = 0);
+      end if;
+    when 5:
+      Configure.Apply(Data, Client.At(Args, 0).Number);
+    when 6:
+      if Opcode = 0 then
+        Configure.Suggest(Data, Args);
+      elsif Opcode = 1 then
+        Storage.RequestClose(Data);
+      end if;
+    when 7:
+      Configure.Output(Data, Proxy, Opcode, Args);
+    when 8:
+      if Opcode = 0 then
+        SeatChanged(Data, Client.At(Args, 0).Number, Callback);
+      end if;
+    when 9:
+      Input.Pointer(Data, Opcode, Args);
+    when 10:
+      Input.Keyboard(Data, Opcode, Args);
+    else
+      null;
+  end case;
+
+  return 0;
+end function;
+
+#endif
+
+end unit;
+

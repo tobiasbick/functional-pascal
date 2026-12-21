@@ -376,6 +376,8 @@ the [callbacks client](../../../tests/native/ffi/callbacks.fpas), the
 [runtime library client](../../../tests/native/ffi/runtime_libraries.fpas),
 [exported data client](../../../tests/native/ffi/library_features.fpas), and
 [pin tests](../../../tests/native/ffi/pins.fpas) on Windows and Linux.
+The [binding test](../../../tests/native/ffi/bindings.fpas) checks that imported external data uses
+the library of its declaring unit when a caller declares another library with the same name.
 They also check the compile-time diagnostics.
 
 ## Sources

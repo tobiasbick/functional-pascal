@@ -1,0 +1,260 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Monitors;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Layout as Layout;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Scaling
+  windows 'shcore.dll';
+end library;
+
+@C.Layout
+type Collection = record
+  Count: int64;
+  Items: array of uint64 length 64;
+end record;
+
+type Callback = cpointer of function(
+  Id: uint64;
+  DC: uint64;
+  Bounds: cpointer of Layout.Rect;
+  List: cpointer of Collection
+): int32;
+
+function Enumerate(
+  DC: uint64;
+  Clip: uint64;
+  Visit: Callback;
+  List: cpointer of Collection
+): int32 external User name 'EnumDisplayMonitors';
+
+function Info(
+  Id: uint64;
+  Value: cpointer of Layout.Monitor
+): int32 external User name 'GetMonitorInfoW';
+
+function MonitorForWindow(Id: uint64; Flags: uint32): uint64 external User name 'MonitorFromWindow';
+
+function Dpi(
+  Id: uint64;
+  Kind: int32;
+  var X: uint32;
+  var Y: uint32
+): int32 external Scaling name 'GetDpiForMonitor';
+
+function Settings(
+  Name: cpointer of C.WChar;
+  Index: uint32;
+  var Value: Layout.Configuration;
+  Flags: uint32
+): int32 external User name 'EnumDisplaySettingsExW';
+
+function Add(
+  Id: uint64;
+  DC: uint64;
+  Area: cpointer of Layout.Rect;
+  List: cpointer of Collection
+): int32;
+begin
+  const Count: int64 := C.Load(List.Count);
+  if Count >= 64 then
+    return 0;
+  end if;
+
+  C.Store(C.Element(List.Items, Count), Id);
+  C.Store(List.Count, Count + 1);
+  return 1;
+end function;
+
+function Collect(List: cpointer of Collection): boolean;
+begin
+  const Visit: Callback := C.Callback(Add);
+  return Enumerate(0, 0, Visit, List) <> 0;
+end function;
+
+// Read an enumerated Index from Monitor, or the active configuration at $ffffffff.
+public function Read(
+  Monitor: cpointer of Layout.Monitor;
+  Index: uint32
+): option of Layout.Configuration;
+begin
+  var Value: Layout.Configuration := Layout.Configuration(Size := 220);
+  if Settings(C.Element(Monitor.Name, 0), Index, var Value, 0) = 0 then
+    return None;
+  end if;
+
+  return Some(Value);
+end function;
+
+// Compare A and B including position and orientation to protect later desktop changes.
+public function Same(A: Layout.Configuration; B: Layout.Configuration): boolean;
+begin
+  return (A.X = B.X) and (A.Y = B.Y) and (A.Width = B.Width) and (A.Height = B.Height)
+    and (A.Bits = B.Bits) and (A.Frequency = B.Frequency) and (A.Flags = B.Flags)
+    and (A.Orientation = B.Orientation) and (A.FixedOutput = B.FixedOutput);
+end function;
+
+// Return the public dimensions and rate of Value for Output at enumeration Index.
+public function Choice(
+  Output: Display.Id;
+  Index: uint32;
+  Value: Layout.Configuration
+): Display.Resolution;
+ensures (Mode: Display.Resolution): Mode.Denominator > 0;
+begin
+  return Display.Resolution(
+    Output := Output, Index := Index, Width := Value.Width, Height := Value.Height,
+    Numerator := if Value.Frequency > 1 then
+      Value.Frequency
+    else
+      0
+    end if
+  );
+end function;
+
+function Bounds(Area: Layout.Rect): Display.Bounds;
+begin
+  return Display.Bounds(
+    X := Area.Left,
+    Y := Area.Top,
+    Width := Area.Right - Area.Left,
+    Height := Area.Bottom - Area.Top
+  );
+end function;
+
+function Describe(
+  Id: uint64;
+  Key: Display.Id;
+  Current: boolean
+): result of (Display.Output, Model.WindowError);
+begin
+  using const Block: C.Block of Layout.Monitor := C.Allocate(1);
+  const Monitor: cpointer of Layout.Monitor := Block.Address();
+  C.Store(Monitor.Size, cast Block.ElementSize() as uint32);
+  if Info(Id, Monitor) = 0 then
+    return Error(Model.WindowError.ModeRejected);
+  end if;
+  var X: uint32 := 96;
+  var Y: uint32 := 96;
+  if C.Available(Dpi) and (Dpi(Id, 0, var X, var Y) <> 0) then
+    X := 96;
+  end if;
+  var Result: Display.Output := Display.Output(
+    Id := Key,
+    Name := C.CopyWideText(C.Element(Monitor.Name, 0)),
+    Area := Some(Bounds(C.Load(Monitor.Area))),
+    Work := Some(Bounds(C.Load(Monitor.Work))),
+    Dpi := cast X as int32,
+    Current := Current,
+    CanFullscreen := true,
+    CanTarget := true,
+    CanPosition := true
+  );
+  const Active: option of Layout.Configuration := Read(Monitor, $ffffffff);
+  if Active is None then
+    return Ok(Result);
+  end if;
+
+  Result.Active := Some(Choice(Key, $ffffffff, Active.Unwrap()));
+  for I: uint32 := 0 to 16383 do
+    const Found: option of Layout.Configuration := Read(Monitor, I);
+    if Found is None then
+      break;
+    end if;
+    const Value: Layout.Configuration := Found.Unwrap();
+    if (Value.Bits = Active.Unwrap().Bits) and (Value.Orientation = Active.Unwrap().Orientation)
+      and (Value.Width > 0) and (Value.Height > 0)
+    then
+      Result.Modes := Result.Modes + [Choice(Key, I, Value)];
+    end if;
+  end for;
+
+  Result.CanSwitch := Result.Modes.Length() > 0;
+  return Ok(Result);
+end function;
+
+// Enumerate output identities, modes and capabilities for Data.
+public function Displays(
+  Data: Storage.View
+): result of (array of Display.Output, Model.WindowError);
+begin
+  using const Block: C.Block of Collection := C.Allocate(1);
+  const List: cpointer of Collection := Block.Address();
+  if not Collect(List) then
+    return Error(Model.WindowError.Native('EnumDisplayMonitors', 0));
+  end if;
+  const Current: uint64 := MonitorForWindow(C.Load(Data.Id), 2);
+  var Items: array of Display.Output := [];
+  for I: int64 := 0 to C.Load(List.Count) - 1 do
+    const Id: uint64 := C.Load(C.Element(List.Items, I));
+    const Key: Display.Id := Display.Id(
+      Generation := C.Load(Data.Screens.Generation),
+      Index := cast I as uint32
+    );
+    const Value: Display.Output := try Describe(Id, Key, Id = Current);
+    Items := Items + [Value];
+  end for;
+
+  return Ok(Items);
+end function;
+
+// Find the monitor for Key in the active generation of Data and fill Target.
+public function Find(
+  Data: Storage.View;
+  Key: Display.Id;
+  Target: cpointer of Layout.Monitor
+): boolean;
+begin
+  if Key.Generation <> C.Load(Data.Screens.Generation) then
+    return false;
+  end if;
+
+  using const Block: C.Block of Collection := C.Allocate(1);
+  const List: cpointer of Collection := Block.Address();
+  if not Collect(List) or (cast Key.Index as int64 >= C.Load(List.Count)) then
+    return false;
+  end if;
+
+  C.Store(Target.Size, cast 104 as uint32);
+  return Info(C.Load(C.Element(List.Items, cast Key.Index as int64)), Target) <> 0;
+end function;
+
+// Find a surviving output in Target with the same device name as Saved.
+public function Refresh(
+  Saved: cpointer of Layout.Monitor;
+  Target: cpointer of Layout.Monitor
+): boolean;
+begin
+  using const Block: C.Block of Collection := C.Allocate(1);
+  const List: cpointer of Collection := Block.Address();
+  if not Collect(List) then
+    return false;
+  end if;
+  const Name: string := C.CopyWideText(C.Element(Saved.Name, 0));
+  for I: int64 := 0 to C.Load(List.Count) - 1 do
+    C.Store(Target.Size, cast 104 as uint32);
+    if (Info(
+      C.Load(C.Element(List.Items, I)),
+      Target
+    ) <> 0) and (C.CopyWideText(C.Element(Target.Name, 0)) = Name)
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+#endif
+
+end unit;
+

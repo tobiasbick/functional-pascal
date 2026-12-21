@@ -1,0 +1,142 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/submission.md)
+
+unit Std.Graphics.Vulkan.Commands;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type BufferInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Inheritance: uint64;
+end record;
+
+@C.Layout
+type Channels = record
+  Red: float32;
+  Green: float32;
+  Blue: float32;
+  Alpha: float32;
+end record;
+
+@C.Layout
+type BeginInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Pass: uint64;
+  Framebuffer: uint64;
+  X: int32;
+  Y: int32;
+  Width: uint32;
+  Height: uint32;
+  Count: uint32;
+  Clear: option of cpointer of Channels;
+end record;
+
+@C.Layout
+type SubmitInfo = record
+  Tag: uint32;
+  Next: uint64;
+  WaitCount: uint32;
+  Wait: option of cpointer of uint64;
+  Stages: option of cpointer of uint32;
+  Count: uint32;
+  Buffers: option of cpointer of uint64;
+  SignalCount: uint32;
+  Signal: option of cpointer of uint64;
+end record;
+
+type ResetPool = cpointer of function(Device: uint64; Pool: uint64; Flags: uint32): int32;
+
+type StartBuffer = cpointer of function(Buffer: uint64; var Info: BufferInfo): int32;
+
+type BeginPass = cpointer of procedure(Buffer: uint64; var Info: BeginInfo; Contents: uint32);
+
+type EndPass = cpointer of procedure(Buffer: uint64);
+
+type EndBuffer = cpointer of function(Buffer: uint64): int32;
+
+type QueueSubmit = cpointer of function(
+  Queue: uint64;
+  Count: uint32;
+  var Info: SubmitInfo;
+  Fence: uint64
+): int32;
+
+// Record a full-area clear to Color in Slot using the idle command buffer of Data.
+public function RecordClear(
+  Data: Driver.View;
+  Slot: cpointer of Driver.Image;
+  Color: Model.Color
+): result of (boolean, Model.VulkanError);
+begin
+  const Reset: ResetPool := C.Assume(try Driver.Device(Data, 'vkResetCommandPool'));
+  const Start: StartBuffer := C.Assume(try Driver.Device(Data, 'vkBeginCommandBuffer'));
+  const Draw: BeginPass := C.Assume(try Driver.Device(Data, 'vkCmdBeginRenderPass'));
+  const Finish: EndPass := C.Assume(try Driver.Device(Data, 'vkCmdEndRenderPass'));
+  const Complete: EndBuffer := C.Assume(try Driver.Device(Data, 'vkEndCommandBuffer'));
+  const Buffer: uint64 := C.Load(Data.Buffer);
+  discard try Driver.Checked(
+    Data,
+    'vkResetCommandPool',
+    Reset(C.Load(Data.Device), C.Load(Data.Pool), 0)
+  );
+
+  using const Clear: C.Block of Channels := C.Allocate(1);
+  Clear.Store(
+    0,
+    Channels(Red := Color.Red, Green := Color.Green, Blue := Color.Blue, Alpha := Color.Alpha)
+  );
+  var Recording: BufferInfo := BufferInfo(Tag := 42, Flags := 1);
+  var Pass: BeginInfo := BeginInfo(
+    Tag := 43,
+    Pass := C.Load(Data.Pass),
+    Framebuffer := C.Load(Slot.Framebuffer),
+    Width := C.Load(Data.Width),
+    Height := C.Load(Data.Height),
+    Count := 1,
+    Clear := Some(Clear.Address())
+  );
+  discard try Driver.Checked(Data, 'vkBeginCommandBuffer', Start(Buffer, var Recording));
+  Draw(Buffer, var Pass, 0);
+  Finish(Buffer);
+  return Driver.Checked(Data, 'vkEndCommandBuffer', Complete(Buffer));
+end function;
+
+// Submit the recorded buffer on Data, waiting at color attachment output and signaling Slot.
+// A failed submission leaves InFlight clear so that no later wait uses an orphan fence.
+public function Submit(
+  Data: Driver.View;
+  Slot: cpointer of Driver.Image
+): result of (boolean, Model.VulkanError);
+begin
+  const Send: QueueSubmit := C.Assume(try Driver.Device(Data, 'vkQueueSubmit'));
+  using const Stages: C.Block of uint32 := C.Allocate(1);
+  Stages.Store(0, $400);
+  var Info: SubmitInfo := SubmitInfo(
+    Tag := 4, WaitCount := 1, Wait := Some(Data.Available),
+    Stages := Some(Stages.Address()), Count := 1, Buffers := Some(Data.Buffer),
+    SignalCount := 1, Signal := Some(Slot.Finished)
+  );
+
+  discard try Resources.Reset(Data, Data.Submitted);
+  discard try Driver.Checked(
+    Data,
+    'vkQueueSubmit',
+    Send(C.Load(Data.Graphics), 1, var Info, C.Load(Data.Submitted))
+  );
+  C.Store(Data.InFlight, true);
+  return Ok(true);
+end function;
+
+end unit;
+

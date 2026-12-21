@@ -1,0 +1,136 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Client;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library Client
+  linux 'libwayland-client.so.0';
+end library;
+
+// Borrowed wire arguments for one event.
+public type Arguments = cpointer of Protocol.Argument;
+
+// Wayland calls a dispatcher with our Tag, the Proxy, the Opcode, its description and Args.
+public type Dispatcher = cpointer of function(
+  Tag: uint64;
+  Proxy: uint64;
+  Opcode: uint32;
+  Description: cpointer of Protocol.Message;
+  Args: Arguments
+): int32;
+
+function Marshal(
+  Proxy: uint64;
+  Opcode: uint32;
+  Definition: option of Protocol.Class;
+  Version: uint32;
+  Flags: uint32;
+  Args: Arguments
+): uint64 external Client name 'wl_proxy_marshal_array_flags';
+
+function Add(
+  Proxy: uint64;
+  Callback: Dispatcher;
+  Tag: uint64;
+  Data: Storage.View
+): int32 external Client name 'wl_proxy_add_dispatcher';
+
+// Get the window associated with Proxy for the duration of a callback.
+public function Owner(Proxy: uint64): Storage.View external Client name 'wl_proxy_get_user_data';
+
+// Return the interface version negotiated for Proxy.
+public function Version(Proxy: uint64): uint32 external Client name 'wl_proxy_get_version';
+
+// Release a local proxy Id without sending a protocol destructor.
+public procedure Destroy(Id: uint64) external Client name 'wl_proxy_destroy';
+
+// Return whether the installed client supports array marshalling and dispatchers.
+public function Available(): boolean;
+begin
+  return C.Available(Marshal) and C.Available(Add);
+end function;
+
+// Read one protocol argument at Index from Args.
+public function At(Args: Arguments; Index: int64): Protocol.Argument;
+requires Index >= 0;
+begin
+  return C.Load(C.Offset(Args, Index));
+end function;
+
+// Marshal Values for Opcode on Proxy. Definition and Api select a new proxy.
+// The DestroyFlag value 1 destroys the sending proxy after marshalling.
+public function Request(
+  Proxy: uint64;
+  Opcode: uint32;
+  Definition: option of Protocol.Class;
+  Api: uint32;
+  DestroyFlag: uint32;
+  Values: array of Protocol.Argument
+): uint64;
+begin
+  using const Block: C.Block of Protocol.Argument := C.Allocate(Values.Length() + 1);
+  for I: int64 := 0 to Values.Length() - 1 do
+    Block.Store(I, Values[I]);
+  end for;
+
+  return Marshal(Proxy, Opcode, Definition, Api, DestroyFlag, Block.Address());
+end function;
+
+// Send Opcode and Values to an existing Proxy without creating an object.
+public procedure Send(Proxy: uint64; Opcode: uint32; Values: array of Protocol.Argument);
+begin
+  discard Request(Proxy, Opcode, None, Version(Proxy), 0, Values);
+end procedure;
+
+// Send the destructor Opcode for Proxy if it exists. Clear the stored handle.
+public procedure Release(Proxy: cpointer of uint64; Opcode: uint32);
+begin
+  const Id: uint64 := C.Load(Proxy);
+  if Id <> 0 then
+    discard Request(Id, Opcode, None, Version(Id), 1, []);
+    C.Store(Proxy, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Drop a local Proxy without a destructor request and clear its slot.
+public procedure Drop(Proxy: cpointer of uint64);
+begin
+  if C.Load(Proxy) <> 0 then
+    Destroy(C.Load(Proxy));
+    C.Store(Proxy, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Associate Proxy with Data, dispatch Tag and Callback. Record a registration failure.
+public procedure Listen(Data: Storage.View; Proxy: uint64; Tag: uint64; Callback: Dispatcher);
+begin
+  if (Proxy = 0) or (Add(Proxy, Callback, Tag, Data) <> 0) then
+    C.Store(Data.Wayland.Failed, true);
+  end if;
+end procedure;
+
+// Bind Name from Data's registry at the given Api version of Definition.
+public function Bind(
+  Data: Storage.View;
+  Name: uint32;
+  Definition: Protocol.Class;
+  Api: uint32
+): uint64;
+begin
+  return Request(
+    C.Load(Data.Wayland.Registry), 0, Some(Definition), Api, 0,
+    [
+      Protocol.Argument(Number := Name), Protocol.Argument(Text := C.Load(Definition.Name)),
+      Protocol.Argument(Number := Api), Protocol.Argument(Object := 0)
+    ]
+  );
+end function;
+
+#endif
+
+end unit;
+

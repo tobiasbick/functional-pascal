@@ -1,0 +1,503 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.RandR;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+library RandR
+  linux 'libxcb-randr.so.0';
+end library;
+
+type Cookie = Properties.Cookie;
+
+type Address = cpointer of C.Untyped;
+
+// Own the allocated XCB reply through all checked exits.
+type Reply = record
+  Data: option of Address;
+
+  release procedure Close(Self: Reply);
+  begin
+    if Self.Data is Some(_) then
+      Properties.Free(Self.Data.Unwrap());
+    end if;
+  end procedure;
+end record;
+
+@C.Layout
+type Extension = record
+  Header: uint64;
+  Present: uint8;
+  Opcode: uint8;
+  Base: uint8;
+  ErrorBase: uint8;
+end record;
+
+@C.Layout
+type Version = record
+  Header: uint64;
+  Major: uint32;
+  Minor: uint32;
+end record;
+
+@C.Layout
+type Resources = record
+  Header: uint32;
+  Length: uint32;
+  Stamp: uint32;
+  Configuration: uint32;
+  Controllers: uint16;
+  Outputs: uint16;
+  Modes: uint16;
+  Names: uint16;
+end record;
+
+@C.Layout
+type Monitor = record
+  Response: uint8;
+  Status: uint8;
+  Sequence: uint16;
+  Length: uint32;
+  Time: uint32;
+  Controller: uint32;
+  MillimetersX: uint32;
+  MillimetersY: uint32;
+  Connection: uint8;
+  Subpixel: uint8;
+  Controllers: uint16;
+  Modes: uint16;
+  Preferred: uint16;
+  Clones: uint16;
+  NameLength: uint16;
+end record;
+
+@C.Layout
+type Controller = record
+  Response: uint8;
+  Status: uint8;
+  Sequence: uint16;
+  Length: uint32;
+  Stamp: uint32;
+  X: int16;
+  Y: int16;
+  Width: uint16;
+  Height: uint16;
+  Mode: uint32;
+  Rotation: uint16;
+  Rotations: uint16;
+  Outputs: uint16;
+  Possible: uint16;
+end record;
+
+@C.Layout
+type Timing = record
+  Id: uint32;
+  Width: uint16;
+  Height: uint16;
+  Clock: uint32;
+  HStart: uint16;
+  HEnd: uint16;
+  HTotal: uint16;
+  Skew: uint16;
+  VStart: uint16;
+  VEnd: uint16;
+  VTotal: uint16;
+  NameLength: uint16;
+  Flags: uint32;
+end record;
+
+@C.Layout
+type Position = record
+  Header: uint64;
+  Child: uint32;
+  X: int16;
+  Y: int16;
+end record;
+
+function Query(
+  Connection: uint64;
+  Size: uint16;
+  Name: string
+): Cookie external Xcb name 'xcb_query_extension';
+
+function QueryReply(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external Xcb name 'xcb_query_extension_reply';
+
+function Translate(
+  Connection: uint64;
+  Source: uint32;
+  Root: uint32;
+  X: int16;
+  Y: int16
+): Cookie external Xcb name 'xcb_translate_coordinates';
+
+function Location(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external Xcb name 'xcb_translate_coordinates_reply';
+
+function Negotiate(
+  Connection: uint64;
+  Major: uint32;
+  Minor: uint32
+): Cookie external RandR name 'xcb_randr_query_version';
+
+function Negotiated(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external RandR name 'xcb_randr_query_version_reply';
+
+function Listen(
+  Connection: uint64;
+  Root: uint32;
+  Mask: uint16
+): Cookie external RandR name 'xcb_randr_select_input_checked';
+
+function Screen(
+  Connection: uint64;
+  Root: uint32
+): Cookie external RandR name 'xcb_randr_get_screen_resources_current';
+
+function ScreenReply(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external RandR name 'xcb_randr_get_screen_resources_current_reply';
+
+function Outputs(
+  Value: cpointer of Resources
+): cpointer of uint32 external RandR name 'xcb_randr_get_screen_resources_current_outputs';
+
+function Timings(
+  Value: cpointer of Resources
+): cpointer of Timing external RandR name 'xcb_randr_get_screen_resources_current_modes';
+
+function Output(
+  Connection: uint64;
+  Id: uint32;
+  Stamp: uint32
+): Cookie external RandR name 'xcb_randr_get_output_info';
+
+function OutputReply(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external RandR name 'xcb_randr_get_output_info_reply';
+
+function Modes(
+  Value: cpointer of Monitor
+): cpointer of uint32 external RandR name 'xcb_randr_get_output_info_modes';
+
+function NameBytes(
+  Value: cpointer of Monitor
+): cpointer of C.Char external RandR name 'xcb_randr_get_output_info_name';
+
+function Crtc(
+  Connection: uint64;
+  Id: uint32;
+  Stamp: uint32
+): Cookie external RandR name 'xcb_randr_get_crtc_info';
+
+function CrtcReply(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external RandR name 'xcb_randr_get_crtc_info_reply';
+
+function Attached(
+  Value: cpointer of Controller
+): cpointer of uint32 external RandR name 'xcb_randr_get_crtc_info_outputs';
+
+function Configure(
+  Connection: uint64;
+  Id: uint32;
+  Stamp: uint32;
+  Configuration: uint32;
+  X: int16;
+  Y: int16;
+  Mode: uint32;
+  Rotation: uint16;
+  Count: uint32;
+  var Target: uint32
+): Cookie external RandR name 'xcb_randr_set_crtc_config';
+
+function Configured(
+  Connection: uint64;
+  Request: Cookie;
+  Errors: uint64
+): option of Address external RandR name 'xcb_randr_set_crtc_config_reply';
+
+function Detect(Connection: uint64; Name: string): uint8;
+begin
+  using const Result: Reply := Reply(
+    Data := QueryReply(Connection, Query(Connection, cast Name.Length() as uint16, Name), 0)
+  );
+  if Result.Data is None then
+    return 0;
+  end if;
+  const Info: cpointer of Extension := C.Assume(Result.Data.Unwrap());
+  return if C.Load(Info.Present) = 0 then
+    0
+  else
+    C.Load(Info.Opcode)
+  end if;
+end function;
+
+// Enable output events for Data only when both the client and server support RandR 1.3.
+public procedure Discover(Data: Storage.View);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  if not C.Available(Negotiate) or not C.Available(Screen) or (Detect(Connection, 'RANDR') = 0) then
+    return;
+  end if;
+
+  using const QueryData: Reply := Reply(
+    Data := QueryReply(Connection, Query(Connection, 5, 'RANDR'), 0)
+  );
+  using const Found: Reply := Reply(Data := Negotiated(Connection, Negotiate(Connection, 1, 3), 0));
+  if (Found.Data is None) or (QueryData.Data is None) then
+    return;
+  end if;
+  const Api: cpointer of Version := C.Assume(Found.Data.Unwrap());
+  const ExtensionData: cpointer of Extension := C.Assume(QueryData.Data.Unwrap());
+  if (C.Load(Api.Major) <> 1) or (C.Load(Api.Minor) < 3)
+    or (Properties.Status(Connection, Listen(Connection, C.Load(Data.X.Root), 7)) <> 0)
+  then
+    return;
+  end if;
+
+  C.Store(Data.X.RandR, C.Load(ExtensionData.Base));
+  C.Store(Data.X.Virtual, Detect(Connection, 'XWAYLAND') <> 0);
+end procedure;
+
+function Resolution(Key: Display.Id; Value: Timing): Display.Resolution;
+begin
+  var Rate: uint64 := cast Value.Clock as uint64;
+  var Divisor: uint64 := (cast Value.HTotal as uint64) * (cast Value.VTotal as uint64);
+  if (Value.Flags and $10) <> 0 then
+    Rate := Rate * 2;
+  end if;
+
+  if (Value.Flags and $20) <> 0 then
+    Divisor := Divisor * 2;
+  end if;
+
+  if (Divisor = 0) or (Rate = 0) or (Rate > $ffffffff) or (Divisor > $ffffffff) then
+    Rate := 0;
+    Divisor := 1;
+  end if;
+  var A: uint64 := Rate;
+  var B: uint64 := Divisor;
+  while B <> 0 do
+    const Remainder: uint64 := A mod B;
+    A := B;
+    B := Remainder;
+  end while;
+
+  return Display.Resolution(
+    Output := Key,
+    Index := Value.Id,
+    Width := cast Value.Width as uint32,
+    Height := cast Value.Height as uint32,
+    Numerator := cast (Rate div A) as uint32,
+    Denominator := cast (Divisor div A) as uint32
+  );
+end function;
+
+// One active controller and the timestamps necessary for a conditional switch.
+public type OutputState = record
+  // Public display value.
+  public Item: Display.Output;
+  // Controller ID.
+  public Id: uint32;
+  // Server clock of the queried configuration.
+  public Stamp: uint32;
+  // Screen resource timestamp.
+  public Configuration: uint32;
+  // Physical rotation and reflections.
+  public Rotation: uint16;
+  // True if exactly this output uses the controller.
+  public Single: boolean;
+end record;
+
+function Describe(
+  Data: Storage.View;
+  List: cpointer of Resources;
+  Id: uint32;
+  X: int32;
+  Y: int32
+): option of OutputState;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Stamp: uint32 := C.Load(List.Configuration);
+  using const Details: Reply := Reply(
+    Data := OutputReply(Connection, Output(Connection, Id, Stamp), 0)
+  );
+  if Details.Data is None then
+    return None;
+  end if;
+  const Value: cpointer of Monitor := C.Assume(Details.Data.Unwrap());
+  if (C.Load(
+    Value.Status
+  ) <> 0) or (C.Load(Value.Connection) <> 0) or (C.Load(Value.Controller) = 0)
+  then
+    return None;
+  end if;
+  const Words: int64 := 1 + cast C.Load(
+    Value.Controllers
+  ) as int64 + cast C.Load(Value.Modes) as int64 + cast C.Load(Value.Clones) as int64;
+  if Words * 4 + cast C.Load(
+    Value.NameLength
+  ) as int64 > (cast C.Load(Value.Length) as int64) * 4
+  then
+    return None;
+  end if;
+
+  using const Found: Reply := Reply(
+    Data := CrtcReply(Connection, Crtc(Connection, C.Load(Value.Controller), Stamp), 0)
+  );
+  if Found.Data is None then
+    return None;
+  end if;
+  const Active: cpointer of Controller := C.Assume(Found.Data.Unwrap());
+  if (C.Load(
+    Active.Status
+  ) <> 0) or (C.Load(
+    Active.Mode
+  ) = 0) or (C.Load(Active.Length) < cast C.Load(Active.Outputs) as uint32)
+  then
+    return None;
+  end if;
+  const Key: Display.Id := Display.Id(Generation := C.Load(Data.Screens.Generation), Index := Id);
+  const Area: Display.Bounds := Display.Bounds(
+    X := cast C.Load(Active.X) as int32, Y := cast C.Load(Active.Y) as int32,
+    Width := cast C.Load(Active.Width) as int32, Height := cast C.Load(Active.Height) as int32
+  );
+  const Current: boolean := (C.Load(List.Outputs) = 1) or ((X >= Area.X) and (Y >= Area.Y)
+    and (X < Area.X + Area.Width) and (Y < Area.Y + Area.Height));
+  const Single: boolean := (C.Load(Active.Outputs) = 1) and (C.Load(Attached(Active)) = Id);
+  const CanSwitch: boolean := Single and (C.Load(Active.Rotation) = 1) and not C.Load(
+    Data.X.Virtual
+  )
+    and C.Load(
+    Data.X.Supported
+  ) and Current and (C.Load(Value.MillimetersX) > 0) and (C.Load(Value.MillimetersY) > 0);
+  var Item: Display.Output := Display.Output(
+    Id := Key,
+    Name := C.CopyTextBytes(NameBytes(Value), cast C.Load(Value.NameLength) as int64),
+    Area := Some(Area),
+    Current := Current,
+    CanFullscreen := C.Load(Data.X.Supported),
+    CanPosition := true
+  );
+  const Available: cpointer of Timing := Timings(List);
+  for I: int64 := 0 to (cast C.Load(List.Modes) as int64) - 1 do
+    const Size: Timing := C.Load(C.Offset(Available, I));
+    if Size.Id = C.Load(Active.Mode) then
+      Item.Active := Some(Resolution(Key, Size));
+    end if;
+
+    if CanSwitch and (Area.X >= 0) and (Area.Y >= 0)
+      and (Area.X + cast Size.Width as int32 <= cast C.Load(Data.X.Width) as int32)
+      and (Area.Y + cast Size.Height as int32 <= cast C.Load(Data.X.Height) as int32)
+    then
+      const Choices: cpointer of uint32 := Modes(Value);
+      for J: int64 := 0 to (cast C.Load(Value.Modes) as int64) - 1 do
+        if C.Load(C.Offset(Choices, J)) = Size.Id then
+          Item.Modes := Item.Modes + [Resolution(Key, Size)];
+          break;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  Item.CanSwitch := (Item.Modes.Length() > 0) and (Item.Active is Some(_));
+  return Some(
+    OutputState(
+      Item := Item, Id := C.Load(Value.Controller), Stamp := C.Load(List.Stamp),
+      Configuration := Stamp, Rotation := C.Load(Active.Rotation), Single := Single
+    )
+  );
+end function;
+
+// Enumerate the active outputs of Data. Return an empty list when RandR is unavailable.
+public function Read(Data: Storage.View): array of OutputState;
+begin
+  if C.Load(Data.X.RandR) = 0 then
+    return [];
+  end if;
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Root: uint32 := C.Load(Data.X.Root);
+  using const Result: Reply := Reply(Data := ScreenReply(Connection, Screen(Connection, Root), 0));
+  using const Point: Reply := Reply(
+    Data := Location(
+      Connection,
+      Translate(Connection, cast C.Load(Data.Id) as uint32, Root, 0, 0),
+      0
+    )
+  );
+  if (Result.Data is None) or (Point.Data is None) then
+    return [];
+  end if;
+  const List: cpointer of Resources := C.Assume(Result.Data.Unwrap());
+  const Origin: cpointer of Position := C.Assume(Point.Data.Unwrap());
+  const X: int32 := cast C.Load(Origin.X) as int32 + C.Load(Data.Width) div 2;
+  const Y: int32 := cast C.Load(Origin.Y) as int32 + C.Load(Data.Height) div 2;
+  const Words: int64 := cast C.Load(
+    List.Controllers
+  ) as int64 + cast C.Load(List.Outputs) as int64 + (cast C.Load(List.Modes) as int64) * 8;
+  if (Words > cast C.Load(List.Length) as int64) or (C.Load(List.Outputs) > 1024) then
+    return [];
+  end if;
+
+  var Items: array of OutputState := [];
+  const Ids: cpointer of uint32 := Outputs(List);
+  for I: int64 := 0 to (cast C.Load(List.Outputs) as int64) - 1 do
+    const Item: option of OutputState := Describe(Data, List, C.Load(C.Offset(Ids, I)), X, Y);
+    if Item is Some(_) then
+      Items := Items + [Item.Unwrap()];
+    end if;
+  end for;
+
+  return Items;
+end function;
+
+// Switch the single controller of State in Data to Mode, preserving position and rotation.
+// Return the X11 status without retrying a stale configuration.
+public function SetMode(Data: Storage.View; State: OutputState; Mode: uint32): int64;
+begin
+  if not State.Single or C.Load(Data.X.Virtual) or (State.Item.Area is None) then
+    return -1;
+  end if;
+  const Area: Display.Bounds := State.Item.Area.Unwrap();
+  const Connection: uint64 := C.Load(Data.Instance);
+  var Target: uint32 := State.Item.Id.Index;
+  const Request: Cookie := Configure(
+    Connection, State.Id, State.Stamp, State.Configuration,
+    cast Area.X as int16, cast Area.Y as int16, Mode, State.Rotation, 1, var Target
+  );
+  using const Answer: Reply := Reply(Data := Configured(Connection, Request, 0));
+  if Answer.Data is None then
+    return -1;
+  end if;
+  const Bytes: cpointer of uint8 := C.Assume(Answer.Data.Unwrap());
+  return cast C.Load(C.Offset(Bytes, 1)) as int64;
+end function;
+
+#endif
+
+end unit;
+

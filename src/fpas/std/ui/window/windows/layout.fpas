@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Layout;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+
+// Win32 RECT in desktop pixels.
+@C.Layout
+public type Rect = record
+  // Inclusive left edge.
+  public Left: int32;
+  // Inclusive top edge.
+  public Top: int32;
+  // Exclusive right edge.
+  public Right: int32;
+  // Exclusive bottom edge.
+  public Bottom: int32;
+end record;
+
+// Saved WINDOWPLACEMENT for a decorated top-level window.
+@C.Layout
+public type Placement = record
+  // Native structure size in bytes.
+  public Size: uint32;
+  // Restore flags.
+  public Flags: uint32;
+  // Previous show command.
+  public Show: uint32;
+  // Minimized position.
+  public Minimum: array of int32 length 2;
+  // Maximized position.
+  public Maximum: array of int32 length 2;
+  // Windowed bounds in workspace coordinates.
+  public Normal: Rect;
+end record;
+
+// MONITORINFOEXW returned by GetMonitorInfoW.
+@C.Layout
+public type Monitor = record
+  // Structure size.
+  public Size: uint32;
+  // Desktop bounds.
+  public Area: Rect;
+  // Work area.
+  public Work: Rect;
+  // Monitor flags.
+  public Flags: uint32;
+  // Stable name for EnumDisplaySettingsExW.
+  public Name: array of C.WChar length 32;
+end record;
+
+// Display fields of the 220-byte Win32 DEVMODEW.
+@C.Layout
+public type Configuration = record
+  // Device identifier.
+  public Device: array of C.WChar length 32;
+  // Specification and driver versions.
+  public Versions: array of uint16 length 2;
+  // Native byte count.
+  public Size: uint16;
+  // Number of additional driver bytes, always zero here.
+  public Extra: uint16;
+  // Mask of valid settings.
+  public Fields: uint32;
+  // Horizontal origin in desktop coordinates.
+  public X: int32;
+  // Vertical origin in desktop coordinates.
+  public Y: int32;
+  // Screen rotation.
+  public Orientation: uint32;
+  // Scaling policy.
+  public FixedOutput: uint32;
+  // Color, print, form and logical DPI fields.
+  public Other: array of uint16 length 38;
+  // Bits per display pixel.
+  public Bits: uint32;
+  // Pixel width.
+  public Width: uint32;
+  // Pixel height.
+  public Height: uint32;
+  // Scan mode flags.
+  public Flags: uint32;
+  // Refresh rate in whole Hz, zero or one means unknown.
+  public Frequency: uint32;
+  // Color management, reserved fields and panning dimensions.
+  public Tail: array of uint32 length 8;
+end record;
+
+// Placement and display configuration saved for reversible fullscreen changes.
+@C.Layout
+public type Saved = record
+  // Whether Placement and Style contain the original window state.
+  public Captured: boolean;
+  // Original window style bits.
+  public Style: int64;
+  // Window placement before fullscreen.
+  public Placement: Placement;
+  // Whether this session temporarily switched the monitor.
+  public Switched: boolean;
+  // Device name of the affected output.
+  public Monitor: Monitor;
+  // Mode to restore on this output.
+  public Original: Configuration;
+  // Mode read back immediately after applying the change.
+  public Applied: Configuration;
+end record;
+
+#endif
+
+end unit;
+

@@ -1,0 +1,34 @@
+// [Documentation](../../../../docs/pascal/std/graphics/vulkan/testing.md)
+
+unit Tests.Fpas.Std.Graphics.Vulkan;
+
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure DefaultsRequestFifoAndOpaqueBlack();
+begin
+  Assert.IsTrue(Vulkan.Options().VSync);
+  const Clear: Vulkan.Color := Vulkan.Color();
+  Assert.IsTrue(Clear.IsValid());
+  Assert.IsTrue(
+    (Clear.Red = 0.0) and (Clear.Green = 0.0) and (Clear.Blue = 0.0) and (Clear.Alpha = 1.0)
+  );
+end procedure;
+
+@Test.Fact
+procedure EveryChannelMustBeWithinTheClosedInterval();
+begin
+  Assert.IsTrue(Vulkan.Color(Blue := 1.0, Green := 0.5, Alpha := 0.0).IsValid());
+  Assert.IsTrue(Vulkan.Color(Red := 1.0, Green := 1.0, Blue := 1.0).IsValid());
+  for Bad: Vulkan.Color in [
+    Vulkan.Color(Red := -0.5), Vulkan.Color(Green := 1.001),
+    Vulkan.Color(Blue := -0.01), Vulkan.Color(Alpha := 2.0)
+  ] do
+    Assert.IsFalse(Bad.IsValid());
+  end for;
+end procedure;
+
+end unit;
+

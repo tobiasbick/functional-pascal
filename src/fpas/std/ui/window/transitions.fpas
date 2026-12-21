@@ -1,0 +1,103 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window/display.md)
+
+unit Std.Ui.Window.Transitions;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// One asynchronous transition and one protected result slot per window.
+@C.Layout
+public type State = record
+  // Confirmed window style.
+  public Mode: Display.Mode;
+  // Requested window style.
+  public Target: Display.Mode;
+  // Request ID, monotonically increasing within one session.
+  public Serial: uint64;
+  // Display generation.
+  public Generation: uint64;
+  // True if a topology notification is pending.
+  public Changed: boolean;
+  // The host awaits confirmation.
+  public Pending: boolean;
+  // Absolute timeout for asynchronous window managers.
+  public Deadline: uint64;
+  // One final response is waiting for Poll.
+  public Completed: boolean;
+  // Last terminal status.
+  public Completion: Display.Completion;
+  // Native operation status.
+  public Code: int64;
+  // Native restoration status.
+  public RestoreCode: int64;
+  // Restore an owned physical mode outside native dispatch.
+  public Revert: boolean;
+end record;
+
+// Mutable transition state on the window thread.
+public type View = cpointer of State;
+
+// Invalidate every ID of the old desktop generation in Data.
+public procedure Invalidate(Data: View);
+begin
+  C.Store(Data.Generation, C.Load(Data.Generation) + 1);
+  C.Store(Data.Changed, true);
+end procedure;
+
+// Accept Target in Data until Deadline, unless an earlier request still owns the slot.
+public function Start(
+  Data: View;
+  Target: Display.Mode;
+  Deadline: uint64
+): result of (uint64, Model.WindowError);
+ensures (Value: result of (uint64, Model.WindowError)): not (Value is Ok(0));
+begin
+  if C.Load(Data.Pending) or C.Load(Data.Completed) then
+    return Error(Model.WindowError.Busy);
+  end if;
+
+  C.Store(Data.Serial, C.Load(Data.Serial) + 1);
+  C.Store(Data.Pending, true);
+  C.Store(Data.Target, Target);
+  C.Store(Data.Deadline, Deadline);
+  return Ok(C.Load(Data.Serial));
+end function;
+
+// Finish the pending change in Data once with Result, original Code and RestoreCode.
+public procedure Finish(Data: View; Result: Display.Completion; Code: int64; RestoreCode: int64);
+begin
+  if not C.Load(Data.Pending) then
+    return;
+  end if;
+
+  if Result = Display.Completion.Confirmed then
+    C.Store(Data.Mode, C.Load(Data.Target));
+  end if;
+
+  C.Store(Data.Pending, false);
+  C.Store(Data.Completed, true);
+  C.Store(Data.Completion, Result);
+  C.Store(Data.Code, Code);
+  C.Store(Data.RestoreCode, RestoreCode);
+end procedure;
+
+// Deliver the protected terminal event for WindowId and Revision from Data.
+public function Take(Data: View; WindowId: uint64; Revision: uint64): Events.Event;
+begin
+  C.Store(Data.Completed, false);
+  return Events.Event(
+    WindowId := WindowId, Revision := Revision, Kind := Events.Kind.Mode,
+    RequestId := C.Load(Data.Serial), Completion := C.Load(Data.Completion),
+    Status := C.Load(Data.Code), RestoreStatus := C.Load(Data.RestoreCode)
+  );
+end function;
+
+end unit;
+

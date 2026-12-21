@@ -1,0 +1,177 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Device;
+
+uses Std.Graphics.Vulkan.Adapters as Adapters;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type QueueInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Family: uint32;
+  Count: uint32;
+  Priority: option of cpointer of float32;
+end record;
+
+@C.Layout
+type Feature = record
+  Tag: uint32;
+  Next: uint64;
+  Enabled: uint32;
+end record;
+
+@C.Layout
+type Features = record
+  Tag: uint32;
+  Next: option of cpointer of Feature;
+  Values: array of uint32 length 55;
+end record;
+
+@C.Layout
+type DeviceInfo = record
+  Tag: uint32;
+  Next: option of cpointer of Feature;
+  Flags: uint32;
+  QueueCount: uint32;
+  Queues: option of cpointer of QueueInfo;
+  LayerCount: uint32;
+  Layers: uint64;
+  ExtensionCount: uint32;
+  Extensions: option of cpointer of cpointer of C.Char;
+  Enabled: uint64;
+end record;
+
+type QueryFeatures = cpointer of procedure(Physical: uint64; var Output: Features);
+
+type CreateDevice = cpointer of function(
+  Physical: uint64;
+  var Info: DeviceInfo;
+  Allocator: uint64;
+  var Device: uint64
+): int32;
+
+type DestroyDevice = cpointer of procedure(Device: uint64; Allocator: uint64);
+
+type GetQueue = cpointer of procedure(
+  Device: uint64;
+  Family: uint32;
+  Index: uint32;
+  Output: cpointer of uint64
+);
+
+function Maintenance(
+  Session: Driver.Context;
+  Choice: Adapters.Choice;
+  Flag: cpointer of Feature
+): uint32;
+begin
+  if Choice.Maintenance = 0 then
+    return 0;
+  end if;
+
+  case Driver.Instance(Session, 'vkGetPhysicalDeviceFeatures2') of
+    when Ok(const Pointer: cpointer of C.Untyped):
+      const Read: QueryFeatures := C.Assume(Pointer);
+      C.Store(Flag, Feature(Tag := 1000275000));
+      var Output: Features := Features(Tag := 1000059000, Next := Some(Flag));
+      Read(Choice.Physical, var Output);
+      if C.Load(Flag.Enabled) <> 0 then
+        return Choice.Maintenance;
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  return 0;
+end function;
+
+// Create the device and both queues for Session. Require the selected VSync policy.
+public function Open(
+  Session: Driver.Context;
+  VSync: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  const Choice: Adapters.Choice := try Adapters.Select(Session, VSync);
+  const Shared: boolean := Choice.Queues.Graphics = Choice.Queues.Present;
+  using const Priority: C.Block of float32 := C.Allocate(1);
+  Priority.Store(0, 1.0);
+  using const Queues: C.Block of QueueInfo := C.Allocate(2);
+  Queues.Store(
+    0, QueueInfo(
+      Tag := 2, Family := Choice.Queues.Graphics, Count := 1,
+      Priority := Some(Priority.Address())
+    )
+  );
+  Queues.Store(
+    1, QueueInfo(
+      Tag := 2, Family := Choice.Queues.Present, Count := 1,
+      Priority := Some(Priority.Address())
+    )
+  );
+
+  using const Flag: C.Block of Feature := C.Allocate(1);
+  const Extra: uint32 := Maintenance(Session, Choice, Flag.Address());
+  using const Swapchain: C.Block of C.Char := C.TextBlock('VK_KHR_swapchain');
+  using const Extension: C.Block of C.Char := C.TextBlock(
+    if Extra = 2 then
+      'VK_KHR_swapchain_maintenance1'
+    else
+      'VK_EXT_swapchain_maintenance1'
+    end if
+  );
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(2);
+  Names.Store(0, Swapchain.Address());
+  Names.Store(1, Extension.Address());
+  var Info: DeviceInfo := DeviceInfo(
+    Tag := 3, QueueCount := if Shared then
+      1
+    else
+      2
+    end if,
+    Queues := Some(Queues.Address()), Extensions := Some(Names.Address()), ExtensionCount := 1
+  );
+  if Extra <> 0 then
+    Info.Next := Some(Flag.Address());
+    Info.ExtensionCount := 2;
+  end if;
+
+  const Create: CreateDevice := C.Assume(try Driver.Instance(Session, 'vkCreateDevice'));
+  discard try Driver.Instance(Session, 'vkDestroyDevice');
+  var Id: uint64 := 0;
+  discard try Driver.Checked(Data, 'vkCreateDevice', Create(Choice.Physical, var Info, 0, var Id));
+  C.Store(Data.Device, Id);
+  C.Store(Data.Physical, Choice.Physical);
+  C.Store(Data.GraphicsFamily, Choice.Queues.Graphics);
+  C.Store(Data.PresentFamily, Choice.Queues.Present);
+  C.Store(Data.Maintenance, Extra);
+  C.Store(Data.VSync, VSync);
+  const Fetch: GetQueue := C.Assume(try Driver.Device(Data, 'vkGetDeviceQueue'));
+  Fetch(Id, Choice.Queues.Graphics, 0, Data.Graphics);
+  Fetch(Id, Choice.Queues.Present, 0, Data.Present);
+  return Ok(true);
+end function;
+
+// Release the logical device in Session after all dependent objects.
+public procedure Close(Session: Driver.Context);
+begin
+  const Data: Driver.View := Session.Data;
+  if C.Load(Data.Device) <> 0 then
+    const Drop: DestroyDevice := C.Assume(Driver.Instance(Session, 'vkDestroyDevice').Unwrap());
+    Drop(C.Load(Data.Device), 0);
+    C.Store(Data.Device, cast 0 as uint64);
+    C.Store(Data.Physical, cast 0 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

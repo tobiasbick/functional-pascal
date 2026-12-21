@@ -1,0 +1,161 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Input;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Storage as Storage;
+
+library User
+  windows 'user32.dll';
+end library;
+
+@C.Layout
+type Point = record
+  X: int32;
+  Y: int32;
+end record;
+
+function ToClient(Id: uint64; var Position: Point): int32 external User name 'ScreenToClient';
+
+function Capture(Id: uint64): uint64 external User name 'SetCapture';
+
+function Captured(): uint64 external User name 'GetCapture';
+
+function ReleaseCapture(): int32 external User name 'ReleaseCapture';
+
+function Coordinate(Word: int64): int32;
+begin
+  const Value: int32 := cast (Word and $ffff) as int32;
+  return if Value < 32768 then
+    Value
+  else
+    Value - 65536
+  end if;
+end function;
+
+function Physical(Scan: int32): int32;
+begin
+  // The main section of scan set 1 shares its numbers with Linux input.
+  if (Scan >= 1) and (Scan <= 83) then
+    return Scan;
+  end if;
+
+  return case Scan of
+    when 86, 87, 88: Scan;
+    when $11c: 96;
+    when $11d: 97;
+    when $135: 98;
+    when $137: 99;
+    when $138: 100;
+    when $147: 102;
+    when $148: 103;
+    when $149: 104;
+    when $14b: 105;
+    when $14d: 106;
+    when $14f: 107;
+    when $150: 108;
+    when $151: 109;
+    when $152: 110;
+    when $153: 111;
+    when $15b: 125;
+    when $15c: 126;
+    when $15d: 127;
+    else 0;
+  end case;
+end function;
+
+// Queue the key Message for Data using the physical scan code and flags in Param.
+// Return true only for the application shortcut that replaces system handling.
+public function Keyboard(Data: Storage.View; Message: uint32; Param: int64): boolean;
+begin
+  const Scan: int32 := cast ((Param shr 16) and $1ff) as int32;
+  const Code: int32 := Physical(Scan);
+  const Alt: boolean := (Param and $20000000) <> 0;
+  const Down: boolean := (Message = $100) or (Message = $104);
+  Storage.Push(
+    Data, Events.Event(
+      Kind := Events.Kind.Key, Code := Code, NativeCode := Scan, Pressed := Down,
+      Alt := Alt, Repeated := Down and ((Param and $40000000) <> 0)
+    )
+  );
+  return Alt and ((Code = 28) or (Code = 96));
+end function;
+
+// Release a pointer grab only if it belongs to Id.
+public procedure ReleasePointer(Id: uint64);
+begin
+  if Captured() = Id then
+    discard ReleaseCapture();
+  end if;
+end procedure;
+
+// Queue client coordinates for Message on Id. Key carries buttons and wheel delta.
+// Param stores two signed 16-bit coordinates. Data receives the translated event.
+public procedure Pointer(
+  Data: Storage.View;
+  Id: uint64;
+  Message: uint32;
+  Key: uint64;
+  Param: int64
+);
+begin
+  var Position: Point := Point(X := Coordinate(Param), Y := Coordinate(Param shr 16));
+  if (Message = $20a) or (Message = $20e) then
+    if ToClient(Id, var Position) <> 0 then
+      const Delta: int32 := Coordinate(cast ((Key shr 16) and $ffff) as int64);
+      Storage.Push(
+        Data, Events.Event(
+          Kind := Events.Kind.Wheel, X := Position.X, Y := Position.Y,
+          DeltaX := if Message = $20e then
+            Delta
+          else
+            0
+          end if, DeltaY := if Message = $20a then
+            Delta
+          else
+            0
+          end if
+        )
+      );
+    end if;
+
+    return;
+  end if;
+
+  if Message = $200 then
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := Position.X, Y := Position.Y));
+    return;
+  end if;
+
+  const Down: boolean := (Message = $201) or (Message = $204) or (Message = $207) or (Message =
+    $20b);
+  const Button: int32 := case Message of
+    when $201, $202: 1;
+    when $207, $208: 2;
+    when $204, $205: 3;
+    else if ((Key shr 16) and 1) <> 0 then
+      4
+    else
+      5
+    end if;
+  end case;
+  if Down then
+    discard Capture(Id);
+  elsif (Key and $73) = 0 then
+    ReleasePointer(Id);
+  end if;
+
+  Storage.Push(
+    Data, Events.Event(
+      Kind := Events.Kind.Button, X := Position.X, Y := Position.Y,
+      Code := Button, NativeCode := cast Message as int32, Pressed := Down
+    )
+  );
+end procedure;
+
+#endif
+
+end unit;
+

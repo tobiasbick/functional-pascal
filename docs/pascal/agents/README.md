@@ -72,6 +72,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects.md) and [testing](../program-structure/testing.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
+| Drive a native event loop and present a frame | [`fpas doc Std.Ui.Window`](../std/ui/window.md) and [`fpas doc Std.Graphics.Vulkan`](../std/graphics/vulkan.md) |
 | Select a desktop renderer or draw a shader image | [Window renderers](../std/ui/gui/renderers.md) and [OpenGL](../std/ui/gui/opengl.md) |
 | Render while waiting for input | [Share terminal output with one task](../std/console.md#render-while-waiting-for-input) |
 | Build and test a terminal application | [First terminal application](../std/ui/tui/first-app.md) and [terminal tests](../program-structure/terminal-testing.md) |

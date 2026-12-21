@@ -1,0 +1,114 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window/display.md)
+
+unit Std.Ui.Window.Display;
+
+uses Std.Interop.C as C;
+
+// Confirmed window style and display ownership.
+@C.Enum
+public type Mode = enum
+  // Decorated window with a resizable client.
+  Windowed;
+  // Full output area at the current desktop resolution.
+  Borderless;
+  // Full output area with a temporary physical mode.
+  Fullscreen;
+end enum;
+
+// Terminal state of an accepted request.
+@C.Enum
+public type Completion = enum
+  // Native readback matches the request.
+  Confirmed;
+  // The desktop refused the operation.
+  Rejected;
+  // The desktop did not confirm the requested state in time.
+  TimedOut;
+  // Focus loss, close or disconnection interrupted the change.
+  Cancelled;
+  // A rollback did not restore the former configuration.
+  RestoreFailed;
+end enum;
+
+// Display identity valid for one topology generation within a window session.
+public type Id = record
+  // Generation that enumerated this output.
+  public Generation: uint64;
+  // Output index within that generation.
+  public Index: uint32;
+end record;
+
+// Native mode for exactly one output. A zero rate means unknown.
+public type Resolution = record
+  // Owning display and topology generation.
+  public Output: Id;
+  // Native selection index in Output.
+  public Index: uint32;
+  // Physical pixel width.
+  public Width: uint32;
+  // Physical pixel height.
+  public Height: uint32;
+  // Refresh rate numerator in Hz.
+  public Numerator: uint32;
+  // Refresh rate divisor. Always positive.
+  public Denominator: uint32 := 1;
+end record;
+
+// Signed desktop coordinates. Width and Height are positive when known.
+public type Bounds = record
+  // Left edge.
+  public X: int32;
+  // Top edge.
+  public Y: int32;
+  // Horizontal span.
+  public Width: int32;
+  // Vertical span.
+  public Height: int32;
+end record;
+
+// One connected output and its window system capabilities.
+public type Output = record
+  // Identity to pass to a mode request.
+  public Id: Id;
+  // Display name from the desktop.
+  public Name: string;
+  // Whether the window currently occupies this output.
+  public Current: boolean;
+  // Full desktop bounds if available.
+  public Area: option of Bounds := None;
+  // Desktop area available to decorated windows if known.
+  public Work: option of Bounds := None;
+  // Dots per logical inch at a baseline of 96.
+  public Dpi: int32 := 96;
+  // Current output configuration when known.
+  public Active: option of Resolution := None;
+  // Physical choices currently allowed for this output.
+  public Modes: array of Resolution := [];
+  // The window manager supports a fullscreen request.
+  public CanFullscreen: boolean := false;
+  // The host can select this output for fullscreen.
+  public CanTarget: boolean := false;
+  // The host can control window position.
+  public CanPosition: boolean := false;
+  // Temporary physical mode selection is available.
+  public CanSwitch: boolean := false;
+
+  // Return whether Choice is an exact mode of Self in this generation.
+  public function Supports(Self: Output; Choice: Resolution): boolean;
+  begin
+    return (Choice.Output = Self.Id) and Self.CanSwitch and (Choice in Self.Modes);
+  end function;
+end record;
+
+// Explicit transition. Only Fullscreen can change the physical resolution.
+public type Request = enum
+  // Restore the saved window placement and any owned display configuration.
+  Windowed;
+  // Request the current desktop mode on Target.
+  Borderless(Target: Id);
+  // Request the enumerated physical Choice.
+  Fullscreen(Choice: Resolution);
+end enum;
+
+end unit;
+

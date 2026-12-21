@@ -22,7 +22,9 @@ Use the [library boundaries](../architecture.md). Each step below builds on a vi
 
 ## Source and test locations
 
-These are proposed paths. Create each file with its implementation.
+See the [window API](../../../pascal/std/ui/window.md), [presenter API](../../../pascal/std/graphics/vulkan.md)
+and [runnable example](../../../pascal/std/graphics/vulkan/example.md).
+Use the [evidence table](verification.md#current-evidence) to distinguish completed checks from open cases.
 
 | Location | Responsibility |
 | --- | --- |

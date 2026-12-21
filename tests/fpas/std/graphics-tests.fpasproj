@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-graphics-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-graphics-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Graphics"]
+}

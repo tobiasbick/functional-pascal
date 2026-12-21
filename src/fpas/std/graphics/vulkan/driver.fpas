@@ -1,0 +1,180 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Driver;
+
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// Global, instance or device procedure lookup. Object is zero for global commands.
+public type Resolver = cpointer of function(
+  Object: uint64;
+  Name: string
+): option of cpointer of C.Untyped;
+
+// Resources for one swapchain image.
+@C.Layout
+public type Image = record
+  // Format-specific two-dimensional view.
+  public View: uint64;
+  // Full-size target for the clear pass.
+  public Framebuffer: uint64;
+  // Wait semaphore for this image's presentation.
+  public Finished: uint64;
+  // Optional presentation completion fence.
+  public Retired: uint64;
+  // Whether a presentation uses Retired.
+  public Pending: boolean;
+end record;
+
+// Zero means unacquired for each native handle. One scope owns this storage.
+@C.Layout
+public type State = record
+  // Vulkan instance.
+  public Instance: uint64;
+  // Instance support for the KHR or EXT maintenance path.
+  public SurfaceMaintenance: uint32;
+  // Current window surface.
+  public Surface: uint64;
+  // Selected physical device.
+  public Physical: uint64;
+  // Logical device.
+  public Device: uint64;
+  // Resolver for commands on Device.
+  public Resolve: option of Resolver;
+  // Family index for graphics.
+  public GraphicsFamily: uint32;
+  // Family index for presentation.
+  public PresentFamily: uint32;
+  // Graphics queue handle.
+  public Graphics: uint64;
+  // Presentation queue handle.
+  public Present: uint64;
+  // Command pool for a single frame in flight.
+  public Pool: uint64;
+  // Primary command buffer from Pool.
+  public Buffer: uint64;
+  // Acquire completion semaphore.
+  public Available: uint64;
+  // Submission completion fence.
+  public Submitted: uint64;
+  // Whether a successful submission owns the fence.
+  public InFlight: boolean;
+  // An acquired image awaits the end of its preceding presentation.
+  public Acquired: boolean;
+  // Image index valid only while Acquired is true.
+  public Index: uint32;
+  // Whether acquisition requested a surface recheck after submission.
+  public SuboptimalAcquire: boolean;
+  // Terminal failures disallow another submission in this scope.
+  public Stopped: boolean;
+  // Device loss prevents further waits and submissions.
+  public Lost: boolean;
+  // Current swapchain.
+  public Chain: uint64;
+  // Render pass for the active format.
+  public Pass: uint64;
+  // Per-image synchronization and framebuffers.
+  public Images: option of cpointer of Image;
+  // Number of image slots.
+  public Count: uint32;
+  // Selected surface format.
+  public Format: uint32;
+  // Selected color space.
+  public Space: uint32;
+  // Selected pixel width.
+  public Width: uint32;
+  // Selected pixel height.
+  public Height: uint32;
+  // Selected FIFO policy.
+  public VSync: boolean;
+  // Current surface supports immediate mode.
+  public Immediate: boolean;
+  // Enabled maintenance extension, zero when unavailable.
+  public Maintenance: uint32;
+  // Last applied window revision.
+  public Revision: uint64;
+  // Last completed swapchain generation.
+  public Generation: uint64;
+  // Number of successful queue presentations.
+  public Presented: uint64;
+  // Number of suboptimal queue presentations.
+  public Suboptimal: uint64;
+  // Recheck the surface after a suboptimal frame.
+  public CheckSurface: boolean;
+  // Do not acquire another image until a rebuild.
+  public Outdated: boolean;
+  // Limit surface replacement to one consecutive attempt.
+  public Recovering: boolean;
+end record;
+
+// Mutable native state owned by the outer call.
+public type View = cpointer of State;
+
+// References valid only within the presenter scope.
+public type Context = record
+  // Instance resolver from the live loader.
+  public Root: Resolver;
+  // Owned object table.
+  public Data: View;
+  // Window borrowed for this presentation scope.
+  public Window: Storage.View;
+end record;
+
+// Resolve Name on the current instance in Session, or globally before creation.
+public function Instance(
+  Session: Context;
+  Name: string
+): result of (cpointer of C.Untyped, Model.VulkanError);
+begin
+  const Lookup: Resolver := Session.Root;
+  const Found: option of cpointer of C.Untyped := Lookup(C.Load(Session.Data.Instance), Name);
+  if Found is None then
+    return Error(Model.VulkanError.MissingCommand(Name));
+  end if;
+
+  return Ok(Found.Unwrap());
+end function;
+
+// Resolve Name for the logical device of Data, before using that command.
+public function Device(
+  Data: View;
+  Name: string
+): result of (cpointer of C.Untyped, Model.VulkanError);
+begin
+  const Lookup: Resolver := C.Load(Data.Resolve).Unwrap();
+  const Found: option of cpointer of C.Untyped := Lookup(C.Load(Data.Device), Name);
+  if Found is None then
+    return Error(Model.VulkanError.MissingCommand(Name));
+  end if;
+
+  return Ok(Found.Unwrap());
+end function;
+
+// Check Code from Operation. Mark Data unusable on device loss.
+public function Checked(
+  Data: View;
+  Operation: string;
+  Code: int32
+): result of (boolean, Model.VulkanError);
+ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome.IsOk() = (Code = 0);
+begin
+  if Code = 0 then
+    return Ok(true);
+  end if;
+
+  if Code = -4 then
+    C.Store(Data.Lost, true);
+    C.Store(Data.Stopped, true);
+  end if;
+
+  return Error(Model.Failure(Operation, Code));
+end function;
+
+end unit;
+

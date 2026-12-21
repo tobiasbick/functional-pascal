@@ -1,0 +1,243 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Adapters;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Extensions as Extensions;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Policy as Policy;
+uses Std.Graphics.Vulkan.Surface as Surface;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type QueueInfo = record
+  Flags: uint32;
+  Count: uint32;
+  TimestampBits: uint32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+end record;
+
+// Reserve the remaining aligned limits and sparse properties without interpreting them.
+@C.Layout
+type Properties = record
+  Api: uint32;
+  DriverVersion: uint32;
+  Vendor: uint32;
+  Id: uint32;
+  Kind: uint32;
+  Name: array of C.Char length 256;
+  Uuid: array of uint8 length 16;
+  Tail: array of uint64 length 66;
+end record;
+
+type QueryDevices = cpointer of function(
+  Instance: uint64;
+  var Count: uint32;
+  Items: option of cpointer of uint64
+): int32;
+
+type QueryQueues = cpointer of procedure(
+  Physical: uint64;
+  var Count: uint32;
+  Items: option of cpointer of QueueInfo
+);
+
+type Supports = cpointer of function(
+  Physical: uint64;
+  Family: uint32;
+  Surface: uint64;
+  var Output: uint32
+): int32;
+
+type ReadProperties = cpointer of procedure(Physical: uint64; Output: cpointer of Properties);
+
+// Device and queue selection for this window surface.
+public type Choice = record
+  // Selected adapter handle.
+  public Physical: uint64;
+  // Graphics and presentation family indices.
+  public Queues: Policy.Queues;
+  // Matching device maintenance extension, subject to feature discovery.
+  public Maintenance: uint32;
+end record;
+
+// Return device identity and current presentation statistics for Session.
+public function Inspect(Session: Driver.Context): result of (Model.Info, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  const Read: ReadProperties := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
+  );
+  using const Block: C.Block of Properties := C.Allocate(1);
+  const Details: cpointer of Properties := Block.Address();
+  Read(C.Load(Data.Physical), Details);
+  return Ok(
+    Model.Info(
+      Desktop := Storage.Inspect(Session.Window).Desktop,
+      Name := C.CopyText(C.Element(Details.Name, 0)),
+      DeviceType := C.Load(Details.Kind),
+      ApiVersion := C.Load(Details.Api),
+      GraphicsQueue := C.Load(Data.GraphicsFamily),
+      PresentQueue := C.Load(Data.PresentFamily),
+      Format := C.Load(Data.Format),
+      Width := C.Load(Data.Width),
+      Height := C.Load(Data.Height),
+      ImageCount := C.Load(
+        Data.Count
+      ),
+      VSync := C.Load(Data.VSync),
+      ImmediateAvailable := C.Load(Data.Immediate),
+      PresentFences := C.Load(Data.Maintenance) <> 0,
+      Generation := C.Load(Data.Generation),
+      Presented := C.Load(Data.Presented),
+      Suboptimal := C.Load(Data.Suboptimal)
+    )
+  );
+end function;
+
+function Families(
+  Session: Driver.Context;
+  Physical: uint64
+): result of (option of Policy.Queues, Model.VulkanError);
+begin
+  const Query: QueryQueues := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceQueueFamilyProperties')
+  );
+  const Check: Supports := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceSurfaceSupportKHR')
+  );
+  var Count: uint32 := 0;
+  Query(Physical, var Count, None);
+  if (Count = 0) or (Count > 4096) then
+    return Ok(None);
+  end if;
+
+  using const Values: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  Query(Physical, var Count, Some(Values.Address()));
+  if cast Count as int64 > Values.Count() then
+    return Error(Model.VulkanError.InvalidReply('vkGetPhysicalDeviceQueueFamilyProperties'));
+  end if;
+  var Items: array of Policy.Family := [];
+  for I: int64 := 0 to (cast Count as int64) - 1 do
+    const Queue: QueueInfo := Values.Load(I);
+    var Support: uint32 := 0;
+    discard try Driver.Checked(
+      Session.Data, 'vkGetPhysicalDeviceSurfaceSupportKHR',
+      Check(Physical, cast I as uint32, C.Load(Session.Data.Surface), var Support)
+    );
+    Items := Items + [
+      Policy.Family(
+        Graphics := (Queue.Count > 0) and ((Queue.Flags and 1) <> 0),
+        Present := (Queue.Count > 0) and (Support <> 0)
+      )
+    ];
+  end for;
+
+  return Ok(Policy.SelectQueues(Items));
+end function;
+
+function Candidate(
+  Session: Driver.Context;
+  Physical: uint64;
+  VSync: boolean
+): result of (Choice, Model.VulkanError);
+begin
+  const Names: array of string := try Extensions.Read(Session, Physical);
+  if not ('VK_KHR_swapchain' in Names) then
+    return Error(Model.VulkanError.Unsupported('missing VK_KHR_swapchain'));
+  end if;
+  const Pair: option of Policy.Queues := try Families(Session, Physical);
+  if Pair is None then
+    return Error(Model.VulkanError.Unsupported('missing graphics or surface presentation queue'));
+  end if;
+  const Caps: Surface.Selection := try Surface.Select(Session, Physical);
+  if not VSync and not Caps.Immediate then
+    return Error(Model.VulkanError.Unsupported('immediate presentation'));
+  end if;
+  var Extension: uint32 := 0;
+  if (C.Load(
+    Session.Data.SurfaceMaintenance
+  ) = 2) and ('VK_KHR_swapchain_maintenance1' in Names)
+  then
+    Extension := 2;
+  elsif (C.Load(
+    Session.Data.SurfaceMaintenance
+  ) = 1) and ('VK_EXT_swapchain_maintenance1' in Names)
+  then
+    Extension := 1;
+  end if;
+
+  return Ok(Choice(Physical := Physical, Queues := Pair.Unwrap(), Maintenance := Extension));
+end function;
+
+// Select the first combined queue device or a split fallback for VSync in Session.
+// Collect explicit rejection reasons when no adapter supports this surface.
+public function Select(
+  Session: Driver.Context;
+  VSync: boolean
+): result of (Choice, Model.VulkanError);
+begin
+  const Name: string := 'vkEnumeratePhysicalDevices';
+  const Read: QueryDevices := C.Assume(try Driver.Instance(Session, Name));
+  const Instance: uint64 := C.Load(Session.Data.Instance);
+  for Attempt: int64 := 1 to 4 do
+    var Count: uint32 := 0;
+    discard try Driver.Checked(Session.Data, Name, Read(Instance, var Count, None));
+    if Count = 0 then
+      return Error(Model.VulkanError.NoDevice('no physical devices'));
+    end if;
+
+    if Count > 4096 then
+      break;
+    end if;
+
+    using const Values: C.Block of uint64 := C.Allocate(cast Count as int64);
+    const Status: int32 := Read(Instance, var Count, Some(Values.Address()));
+    if Status = 5 then
+      continue;
+    end if;
+
+    discard try Driver.Checked(Session.Data, Name, Status);
+    if cast Count as int64 > Values.Count() then
+      break;
+    end if;
+
+    var Reasons: string := '';
+    var Fallback: option of Choice := None;
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      case Candidate(Session, Values.Load(I), VSync) of
+        when Ok(const Item: Choice):
+          if Item.Queues.Graphics = Item.Queues.Present then
+            return Ok(Item);
+          end if;
+
+          if Fallback is None then
+            Fallback := Some(Item);
+          end if;
+        when Error(Model.VulkanError.Unsupported(const Why: string)):
+          Reasons := Reasons + $"Device {I} rejected ({Why}). ";
+        when Error(const Problem: Model.VulkanError):
+          return Error(Problem);
+      end case;
+    end for;
+
+    if Fallback is Some(_) then
+      return Ok(Fallback.Unwrap());
+    end if;
+
+    return Error(Model.VulkanError.NoDevice(Reasons));
+  end for;
+
+  return Error(Model.VulkanError.InvalidReply(Name));
+end function;
+
+end unit;
+

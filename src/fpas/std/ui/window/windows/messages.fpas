@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Messages;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.Windows.Input as Input;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.Layout
+type Rect = record
+  Left: int32;
+  Top: int32;
+  Right: int32;
+  Bottom: int32;
+end record;
+
+@C.Layout
+type Paint = record
+  Device: uint64;
+  Erase: int32;
+  Area: Rect;
+  Restore: int32;
+  Update: int32;
+  Reserved: array of uint8 length 32;
+end record;
+
+function BeginPaint(Id: uint64; var Report: Paint): uint64 external User name 'BeginPaint';
+
+function EndPaint(Id: uint64; var Report: Paint): int32 external User name 'EndPaint';
+
+// LPARAM carries a pointer for creation and DPI changes only.
+@C.Layout
+type Payload = union
+  Bits: int64;
+  CreateData: cpointer of Storage.View;
+  Position: cpointer of Rect;
+end union;
+
+function Context(
+  Id: uint64;
+  Index: int32
+): option of Storage.View external User name 'GetWindowLongPtrW';
+
+@C.SaveError
+function Attach(
+  Id: uint64;
+  Index: int32;
+  Data: option of Storage.View
+): int64 external User name 'SetWindowLongPtrW';
+
+procedure ClearError(Code: uint32) external Kernel name 'SetLastError';
+
+function DefaultProc(
+  Id: uint64;
+  Message: uint32;
+  Key: uint64;
+  Param: int64
+): int64 external User name 'DefWindowProcW';
+
+function Client(Id: uint64; var Area: Rect): int32 external User name 'GetClientRect';
+
+function Iconic(Id: uint64): int32 external User name 'IsIconic';
+
+function Visible(Id: uint64): int32 external User name 'IsWindowVisible';
+
+function WindowDpi(Id: uint64): uint32 external User name 'GetDpiForWindow';
+
+function Position(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+// Refresh Data from the full client rectangle of Id, including high DPI changes.
+public procedure Refresh(Data: Storage.View; Id: uint64);
+begin
+  var Area: Rect := Rect();
+  if Client(Id, var Area) = 0 then
+    return;
+  end if;
+  const Dpi: int32 := cast WindowDpi(Id) as int32;
+  const Active: boolean := (Visible(
+    Id
+  ) <> 0) and (Iconic(Id) = 0) and (Area.Right > 0) and (Area.Bottom > 0);
+  Storage.Resize(
+    Data, Area.Right, Area.Bottom, if Dpi > 0 then
+      Dpi
+    else
+      96
+    end if, Active
+  );
+end procedure;
+
+// Handle synchronous Win32 Message for Id with WPARAM Key and LPARAM Param.
+// Return the native reply or forward the message to the system window procedure.
+public function Dispatch(Id: uint64; Message: uint32; Key: uint64; Param: int64): int64;
+begin
+  if Message = $81 then
+    const Data: Storage.View := C.Load(Payload(Bits := Param).CreateData);
+    ClearError(0);
+    if (Attach(Id, -21, Some(Data)) = 0) and (C.LastError() <> 0) then
+      return 0;
+    end if;
+
+    C.Store(Data.Id, Id);
+    return DefaultProc(Id, Message, Key, Param);
+  end if;
+
+  const Current: option of Storage.View := Context(Id, -21);
+  if Current is None then
+    return DefaultProc(Id, Message, Key, Param);
+  end if;
+
+  const Data: Storage.View := Current.Unwrap();
+  case Message of
+    when $82:
+      discard Attach(Id, -21, None);
+      C.Store(Data.Id, cast 0 as uint64);
+    when $10:
+      C.Store(Data.Closing, true);
+      return 0;
+    when $f:
+      var Report: Paint := Paint();
+      if BeginPaint(Id, var Report) <> 0 then
+        discard EndPaint(Id, var Report);
+        C.Store(Data.Dirty, true);
+      end if;
+
+      return 0;
+    when 5, $18:
+      Refresh(Data, Id);
+    when 7, 8:
+      if Message = 8 then
+        Input.ReleasePointer(Id);
+      end if;
+
+      Storage.Focus(Data, Message = 7);
+    when $100, $101, $104, $105:
+      if Input.Keyboard(Data, Message, Param) then
+        return 0;
+      end if;
+    when $106:
+      if Key = 13 then
+        return 0;
+      end if;
+    when $200, $201, $202, $204, $205, $207, $208, $20a, $20b, $20c, $20e:
+      Input.Pointer(Data, Id, Message, Key, Param);
+      return if (Message = $20b) or (Message = $20c) then
+        1
+      else
+        0
+      end if;
+    when $7e:
+      Transitions.Invalidate(Data.Screens);
+    when $2e0:
+      const Bounds: Rect := C.Load(Payload(Bits := Param).Position);
+      discard Position(
+        Id,
+        0,
+        Bounds.Left,
+        Bounds.Top,
+        Bounds.Right - Bounds.Left,
+        Bounds.Bottom - Bounds.Top,
+        $14
+      );
+      Refresh(Data, Id);
+      return 0;
+    else
+      null;
+  end case;
+
+  return DefaultProc(Id, Message, Key, Param);
+end function;
+
+#endif
+
+end unit;
+

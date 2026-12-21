@@ -34,6 +34,7 @@
     "Std.Execution.Tasks",
     "Std.Execution.Threads",
     "Std.Execution.Timers",
+    "Std.Graphics.Vulkan",
     "Std.Interop.C",
     "Std.Io.Fs",
     "Std.Io.Fs.Directory",
@@ -125,6 +126,7 @@
     "Std.Ui.Tui.Frames",
     "Std.Ui.Tui.Headless",
     "Std.Ui.Tui.Host",
-    "Std.Ui.Tui.Views"
+    "Std.Ui.Tui.Views",
+    "Std.Ui.Window"
   ]
 }

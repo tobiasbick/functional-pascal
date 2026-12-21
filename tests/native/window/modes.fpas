@@ -1,0 +1,132 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+program WindowModes;
+
+uses Std.Console as Console;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+
+function Confirm(Owner: Window.Handle; Id: uint64): result of (boolean, Window.WindowError);
+begin
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  while Time.MonotonicMilliseconds().Unwrap() < Until do
+    if not (try Window.Wait(Owner, Some(Until))) then
+      break;
+    end if;
+    const Item: Window.Event := (try Window.Poll(Owner)).Unwrap();
+    if Item.Kind = Window.Kind.Mode then
+      if Item.RequestId <> Id then
+        panic('Unexpected request ID');
+      end if;
+
+      if Item.Completion <> Window.Completion.Confirmed then
+        Console.WriteLn($"mode rejected code={Item.Status} rollback={Item.RestoreStatus}");
+        return Ok(false);
+      end if;
+
+      return Ok(true);
+    end if;
+  end while;
+
+  panic('Mode request timed out');
+end function;
+
+function Exercise(Owner: Window.Handle): result of (boolean, Window.WindowError);
+begin
+  const State: Window.Snapshot := try Window.Inspect(Owner);
+  const Outputs: array of Window.Output := try Window.Displays(Owner);
+  Console.WriteLn(
+    $"outputs={Outputs.Length()} client={State.ClientWidth}x{State.ClientHeight} dpi={State.Dpi}"
+  );
+  for Item: Window.Output in Outputs do
+    if Item.Id.Generation <> State.Topology then
+      panic('Inconsistent topology generation');
+    end if;
+
+    Console.WriteLn(
+      $"current={Item.Current} modes={Item.Modes.Length()} canSwitch={Item.CanSwitch}"
+    );
+    if Item.Active is Some(_) then
+      const Active: Window.Resolution := Item.Active.Unwrap();
+      Console.WriteLn(
+        $"active={Active.Width}x{Active.Height} rate={Active.Numerator}/{Active.Denominator}"
+      );
+    end if;
+
+    for Mode: Window.Resolution in Item.Modes do
+      if (Mode.Output <> Item.Id) or (Mode.Width = 0) or (Mode.Height = 0) or (Mode.Denominator =
+        0)
+      then
+        panic('Invalid mode metadata');
+      end if;
+    end for;
+
+    if Item.Current and Item.CanFullscreen then
+      const Invalid: Window.Resolution := Window.Resolution(
+        Output := Item.Id, Index := $ffffffff, Width := 0, Height := 0, Numerator := 0
+      );
+      const Attempt: result of (uint64, Window.WindowError) := Window.RequestMode(
+        Owner, Window.ModeRequest.Fullscreen(Invalid)
+      );
+      if not ((Attempt is Error(Window.WindowError.ModeRejected))
+        or (Attempt is Error(Window.WindowError.ModeUnsupported)))
+      then
+        panic('Invalid physical mode accepted');
+      end if;
+      const Stale: Window.DisplayId := Window.DisplayId(
+        Generation := Item.Id.Generation + 1,
+        Index := Item.Id.Index
+      );
+      if not (Window.RequestMode(
+        Owner,
+        Window.ModeRequest.Borderless(Stale)
+      ) is Error(Window.WindowError.ModeRejected))
+      then
+        panic('Stale display identity accepted');
+      end if;
+      const Id: uint64 := try Window.RequestMode(Owner, Window.ModeRequest.Borderless(Item.Id));
+      if not (Window.RequestMode(
+        Owner,
+        Window.ModeRequest.Windowed
+      ) is Error(Window.WindowError.Busy))
+      then
+        panic('A second request replaced an undelivered result');
+      end if;
+
+      if not (try Confirm(Owner, Id)) then
+        return Ok(false);
+      end if;
+      const Full: Window.Snapshot := try Window.Inspect(Owner);
+      if Full.Mode <> Window.Mode.Borderless then
+        panic('Missing borderless confirmation');
+      end if;
+
+      Console.WriteLn($"borderless={Full.Width}x{Full.Height}");
+      if not (try Confirm(Owner, try Window.RequestMode(Owner, Window.ModeRequest.Windowed))) then
+        panic('Restore failed');
+      end if;
+      const Restored: Window.Snapshot := try Window.Inspect(Owner);
+      if (Restored.Mode <> Window.Mode.Windowed) or (Restored.Width <> State.Width)
+        or (Restored.Height <> State.Height)
+      then
+        panic('Window geometry did not return to the original client size');
+      end if;
+
+      Console.WriteLn($"restored={Restored.Width}x{Restored.Height}");
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+begin
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(Title := 'FPAS display probe')
+  ).Unwrap();
+  if not Exercise(Owner).Unwrap() then
+    panic('The desktop did not confirm the requested mode');
+  end if;
+end;
+
+end program;
+

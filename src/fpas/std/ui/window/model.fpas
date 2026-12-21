@@ -1,0 +1,93 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window.Model;
+
+uses Std.Ui.Window.Display as Display;
+
+// Desktop protocol selected when a window opens.
+public type Backend = enum
+  // Prefer a usable native desktop.
+  Automatic;
+  // Windows desktop.
+  Win32;
+  // XCB connection to an X11 server.
+  X11;
+  // Native Wayland connection.
+  Wayland;
+end enum;
+
+// Requested client geometry and desktop protocol.
+public type Options = record
+  // Initial title without embedded NUL.
+  public Title: string := 'FPAS';
+  // Client width in logical units.
+  public Width: int32 := 960;
+  // Client height in logical units.
+  public Height: int32 := 540;
+  // Require this protocol or let the host select one.
+  public Desktop: Backend := Backend.Automatic;
+end record;
+
+// Failures that a window owner can handle.
+public type WindowError = error
+  // Invalid title or size.
+  InvalidOptions = 'Invalid window options';
+  // No usable connection to the requested desktop.
+  Unavailable = 'The requested desktop is unavailable';
+  // The operation must run on the window thread.
+  WrongThread = 'Only the window owner can perform this operation';
+  // The desktop connection or window has closed.
+  Closed = 'The window is closed';
+  // The backend cannot perform this class of display change.
+  ModeUnsupported = 'The desktop cannot perform this display change';
+  // The requested output or exact mode is unavailable.
+  ModeRejected = 'The selected output or display mode is stale or unavailable';
+  // Another request still needs confirmation or delivery.
+  Busy = 'A display change is pending';
+  // The old display or window state could not be restored.
+  RestoreFailed(Original: int64; Restore: int64) = 'Display restoration failed';
+  // Operation failed with the platform status Code.
+  Native(Operation: string; Code: int64) = 'Native window operation failed';
+end error;
+
+// Confirmed window state, with drawable dimensions in pixels.
+public type Snapshot = record
+  // Session identity shared by events for this window.
+  public WindowId: uint64;
+  // Last confirmed window mode.
+  public Mode: Display.Mode;
+  // True while the window manager is confirming a mode request.
+  public Transitioning: boolean;
+  // Current generation of display identifiers.
+  public Topology: uint64;
+  // Active window protocol.
+  public Desktop: Backend;
+  // The Wayland failure that caused automatic selection to retry with X11.
+  public Fallback: option of WindowError := None;
+  // Logical client width, independent of the monitor scale.
+  public ClientWidth: int32;
+  // Logical client height, independent of the monitor scale.
+  public ClientHeight: int32;
+  // Current drawable width or zero while suspended.
+  public Width: int32;
+  // Current drawable height or zero while suspended.
+  public Height: int32;
+  // Monitor DPI relative to 96 logical units per inch.
+  public Dpi: int32;
+  // Whether keyboard input targets this window.
+  public Focused: boolean;
+  // Whether presentation is possible.
+  public Visible: boolean;
+  // Geometry generation used when presenting.
+  public Revision: uint64;
+end record;
+
+// Return whether Settings can be sent to a desktop without truncation.
+public function Valid(Settings: Options): boolean;
+begin
+  return not (#0 in Settings.Title) and (Settings.Width > 0) and (Settings.Width <= 32768)
+    and (Settings.Height > 0) and (Settings.Height <= 32768);
+end function;
+
+end unit;
+

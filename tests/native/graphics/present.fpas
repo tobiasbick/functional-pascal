@@ -1,0 +1,356 @@
+// [Documentation](../../../docs/pascal/std/graphics/vulkan/testing.md)
+
+program Present;
+
+uses Std.Console as Console;
+uses Std.Execution.Timers as Timers;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Graphics
+  windows 'gdi32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+function FindWindow(
+  ClassName: C.WString;
+  Title: C.WString
+): uint64 external User name 'FindWindowW';
+
+function ProcessId(): uint32 external Kernel name 'GetCurrentProcessId';
+
+function OwnerProcess(
+  Id: uint64;
+  var IdOfProcess: uint32
+): uint32 external User name 'GetWindowThreadProcessId';
+
+function GetDC(Id: uint64): uint64 external User name 'GetDC';
+
+function Show(Id: uint64; Command: int32): int32 external User name 'ShowWindow';
+
+function Position(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+@C.Layout
+type Point = record
+  X: int32;
+  Y: int32;
+end record;
+
+function ToScreen(Id: uint64; var Position: Point): int32 external User name 'ClientToScreen';
+
+function AtPoint(Position: Point): uint64 external User name 'WindowFromPoint';
+
+function ReleaseDC(Id: uint64; Context: uint64): int32 external User name 'ReleaseDC';
+
+function Pixel(Context: uint64; X: int32; Y: int32): uint32 external Graphics name 'GetPixel';
+
+function OwnWindow(): uint64;
+begin
+  const Id: uint64 := FindWindow(
+    cast 'Fpas.NativeWindow' as C.WString,
+    cast 'FPAS Vulkan probe' as C.WString
+  );
+  var Pid: uint32 := 0;
+  if (Id = 0) or (OwnerProcess(Id, var Pid) = 0) or (Pid <> ProcessId()) then
+    panic('The test window is missing');
+  end if;
+
+  return Id;
+end function;
+
+procedure VerifyPixel(Owner: Window.Handle; Blue: boolean);
+begin
+  const Id: uint64 := OwnWindow();
+  const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  const Expected: uint32 := if Blue then
+    $ff0000
+  else
+    $00ffff
+  end if;
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 2000;
+  while true do
+    while Window.Poll(Owner).Unwrap() is Some(_) do
+      null;
+    end while;
+    var Center: Point := Point(X := State.Width div 2, Y := State.Height div 2);
+    if (ToScreen(Id, var Center) = 0) or (AtPoint(Center) <> Id) then
+      panic('Test window center is covered');
+    end if;
+    const Context: uint64 := GetDC(0);
+    if Context = 0 then
+      panic('Missing client device context');
+    end if;
+    const Actual: uint32 := Pixel(Context, Center.X, Center.Y);
+    discard ReleaseDC(0, Context);
+    if Actual = Expected then
+      Console.WriteLn($"center COLORREF={Actual}");
+      return;
+    end if;
+
+    if Time.MonotonicMilliseconds().Unwrap() > Until then
+      panic($"Expected center COLORREF {Expected}, got {Actual}");
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
+  end while;
+end procedure;
+#endif
+function Draw(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter;
+  Color: Vulkan.Color
+): result of (boolean, Vulkan.VulkanError);
+begin
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 3000;
+  while true do
+    if Time.MonotonicMilliseconds().Unwrap() >= Until then
+      panic('Frame timeout');
+    end if;
+
+    while Window.Poll(Owner).Unwrap() is Some(_) do
+      null;
+    end while;
+    const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+    const Status: Vulkan.Frame := try Vulkan.PresentClear(View, State.Revision, Color);
+    if Status = Vulkan.Frame.Presented then
+      return Ok(true);
+    end if;
+
+    discard Window.Wait(Owner, Some(Time.MonotonicMilliseconds().Unwrap() + 8)).Unwrap();
+  end while;
+end function;
+
+#if target.os = 'windows'
+function Resize(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter
+): result of (boolean, Vulkan.VulkanError);
+begin
+  const Id: uint64 := OwnWindow();
+  const Original: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  const Before: Vulkan.Info := try Vulkan.Inspect(View);
+  for Width: int32 := 840 to 849 do
+    if Position(Id, 0, 0, 0, Width, 510, $16) = 0 then
+      panic('Resize failed');
+    end if;
+  end for;
+  const Blue: Vulkan.Color := Vulkan.Color(Blue := 1.0);
+  if (try Vulkan.PresentClear(View, Original.Revision, Blue)) <> Vulkan.Frame.Rebuild then
+    panic('Stale geometry accepted');
+  end if;
+
+  discard Show(Id, 6);
+  const Hidden: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  if Hidden.Visible or (Hidden.Width <> 0) or (Hidden.Height <> 0)
+    or ((try Vulkan.PresentClear(View, Hidden.Revision, Blue)) <> Vulkan.Frame.Deferred)
+  then
+    panic('Minimized window accepted a frame');
+  end if;
+  const Paused: Vulkan.Info := try Vulkan.Inspect(View);
+  if (Paused.Presented <> Before.Presented) or (Paused.Generation <> Before.Generation) then
+    panic('Unexpected work while suspended');
+  end if;
+
+  discard Show(Id, 9);
+  discard try Draw(Owner, View, Blue);
+  VerifyPixel(Owner, true);
+  const Final: Vulkan.Info := try Vulkan.Inspect(View);
+  const Actual: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  if (Final.Generation <> Before.Generation + 1) or (Final.Width <> cast Actual.Width as uint32)
+    or (Final.Height <> cast Actual.Height as uint32)
+  then
+    panic('Resize did not converge to the last confirmed extent');
+  end if;
+
+  Console.WriteLn($"restored={Final.Width}x{Final.Height} generations={Final.Generation}");
+  return Ok(true);
+end function;
+#endif
+procedure ExpectChange(Owner: Window.Handle; Request: Window.ModeRequest; Mode: Window.Mode);
+begin
+  const Id: uint64 := Window.RequestMode(Owner, Request).Unwrap();
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 4000;
+  while (Time.MonotonicMilliseconds().Unwrap() < Deadline)
+    and Window.Wait(Owner, Some(Deadline)).Unwrap() do
+    const Event: Window.Event := Window.Poll(Owner).Unwrap().Unwrap();
+    if Event.Kind = Window.Kind.Mode then
+      if (Event.RequestId <> Id) or (Event.Completion <> Window.Completion.Confirmed)
+        or (Window.Inspect(Owner).Unwrap().Mode <> Mode)
+      then
+        panic($"Unconfirmed display request {Id} ({Event.Status}, {Event.RestoreStatus})");
+      end if;
+
+      return;
+    end if;
+  end while;
+
+  panic('Display request timed out');
+end procedure;
+
+procedure CloseDuringChange(Owner: Window.Handle);
+begin
+  for Output: Window.Output in Window.Displays(Owner).Unwrap() do
+    if not Output.Current or not Output.CanFullscreen then
+      continue;
+    end if;
+    const Id: uint64 := Window.RequestMode(
+      Owner, Window.ModeRequest.Borderless(Output.Id)
+    ).Unwrap();
+    discard Window.RequestClose(Owner).Unwrap();
+    const Reply: Window.Event := Window.Poll(Owner).Unwrap().Unwrap();
+    if (Reply.Kind <> Window.Kind.Mode) or (Reply.RequestId <> Id)
+      or (Reply.Completion <> Window.Completion.Cancelled)
+      or (Window.Poll(Owner).Unwrap().Unwrap().Kind <> Window.Kind.Close)
+      or Window.Inspect(Owner).Unwrap().Transitioning
+    then
+      panic('Close did not cancel the pending mode request');
+    end if;
+
+    Console.WriteLn('Close cancelled a pending change');
+    return;
+  end for;
+
+  panic('No current output for the close check');
+end procedure;
+
+function CheckFullscreen(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter
+): result of (boolean, Vulkan.VulkanError);
+begin
+  const Original: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  const Outputs: array of Window.Output := Window.Displays(Owner).Unwrap();
+  for Output: Window.Output in Outputs do
+    if not Output.Current or not Output.CanFullscreen then
+      continue;
+    end if;
+
+    if Original.Desktop = Window.Backend.Wayland then
+      const Choice: Window.Resolution := Window.Resolution(
+        Output := Output.Id, Index := 0, Width := 0, Height := 0, Numerator := 0
+      );
+      if not (Window.RequestMode(Owner, Window.ModeRequest.Fullscreen(Choice)) is
+        Error(Window.WindowError.ModeUnsupported))
+      then
+        panic('Wayland must reject physical mode requests');
+      end if;
+
+      Console.WriteLn('Physical mode unavailable as expected');
+    end if;
+
+    ExpectChange(Owner, Window.ModeRequest.Borderless(Output.Id), Window.Mode.Borderless);
+    discard try Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
+    const Full: Vulkan.Info := try Vulkan.Inspect(View);
+    Console.WriteLn($"borderless={Full.Width}x{Full.Height}");
+    ExpectChange(Owner, Window.ModeRequest.Windowed, Window.Mode.Windowed);
+    discard try Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+    const Restored: Vulkan.Info := try Vulkan.Inspect(View);
+    Console.WriteLn($"windowed={Restored.Width}x{Restored.Height}");
+    if Original.Desktop in [Window.Backend.X11, Window.Backend.Wayland] then
+      CloseDuringChange(Owner);
+    end if;
+
+    return Ok(true);
+  end for;
+
+  panic('No current output for borderless fullscreen');
+end function;
+
+function Unexpected(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter
+): result of (boolean, Vulkan.VulkanError);
+begin
+  panic('Two presentation scopes own the same window');
+end function;
+
+function Exercise(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter
+): result of (boolean, Vulkan.VulkanError);
+begin
+  const Info: Vulkan.Info := try Vulkan.Inspect(View);
+  if not (Vulkan.WithPresentation(Owner, Vulkan.Options(), Unexpected) is
+    Error(Vulkan.VulkanError.PresenterInUse))
+  then
+    panic('Missing presenter ownership check');
+  end if;
+
+  Console.WriteLn(
+    $"{Info.Name} type={Info.DeviceType} queues={Info.GraphicsQueue}/{Info.PresentQueue} fences={Info.PresentFences}"
+  );
+  Console.WriteLn(
+    $"{Info.Width}x{Info.Height} images={Info.ImageCount} format={Info.Format} fifo={Info.VSync}"
+  );
+  for Color: Vulkan.Color in [Vulkan.Color(Blue := 1.0), Vulkan.Color(Red := 1.0, Green := 1.0)] do
+    discard try Draw(Owner, View, Color);
+#if target.os = 'windows'
+    VerifyPixel(Owner, Color.Blue = 1.0);
+#endif
+  end for;
+#if target.os = 'windows'
+  discard try Resize(Owner, View);
+#endif
+  if Info.ImmediateAvailable then
+    discard try Vulkan.RequestVSync(View, false);
+    if (try Vulkan.Inspect(View)).VSync then
+      panic('Immediate mode request had no effect');
+    end if;
+
+    discard try Draw(Owner, View, Vulkan.Color(Green := 1.0));
+    discard try Vulkan.RequestVSync(View, true);
+    Console.WriteLn('immediate and FIFO passed');
+  elsif not (Vulkan.RequestVSync(View, false) is Error(Vulkan.VulkanError.Unsupported(_))) then
+    panic('Expected immediate presentation rejection');
+  end if;
+
+  for I: int64 := 1 to 12 do
+    discard try Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+  end for;
+  const Current: Vulkan.Info := try Vulkan.Inspect(View);
+  if not Current.VSync or (Current.Presented + Current.Suboptimal < 14) then
+    panic('Missing FIFO frames');
+  end if;
+
+  Console.WriteLn($"presented={Current.Presented} suboptimal={Current.Suboptimal}");
+  if '--fullscreen' in Process.Arguments() then
+    discard try CheckFullscreen(Owner, View);
+  end if;
+
+  return Ok(true);
+end function;
+
+begin
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(Title := 'FPAS Vulkan probe')
+  ).Unwrap();
+  const Answer: result of (boolean, Vulkan.VulkanError) := Vulkan.WithPresentation(
+    Owner,
+    Vulkan.Options(),
+    Exercise
+  );
+  discard Answer.Unwrap();
+  Console.WriteLn('Vulkan presentation closed');
+end;
+
+end program;
+

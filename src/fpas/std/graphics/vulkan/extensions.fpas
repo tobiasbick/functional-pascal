@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/setup.md)
+
+unit Std.Graphics.Vulkan.Extensions;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Extension = record
+  Name: array of C.Char length 256;
+  Version: uint32;
+end record;
+
+type GlobalList = cpointer of function(
+  Layer: uint64;
+  var Count: uint32;
+  Items: option of cpointer of Extension
+): int32;
+
+type DeviceList = cpointer of function(
+  Physical: uint64;
+  Layer: uint64;
+  var Count: uint32;
+  Items: option of cpointer of Extension
+): int32;
+
+function Query(
+  Address: cpointer of C.Untyped;
+  Physical: uint64;
+  var Count: uint32;
+  Items: option of cpointer of Extension
+): int32;
+begin
+  if Physical = 0 then
+    const Global: GlobalList := C.Assume(Address);
+    return Global(0, var Count, Items);
+  end if;
+  const Device: DeviceList := C.Assume(Address);
+  return Device(Physical, 0, var Count, Items);
+end function;
+
+// Return the extension names for Physical in Session. Zero selects instance extensions.
+public function Read(
+  Session: Driver.Context;
+  Physical: uint64
+): result of (array of string, Model.VulkanError);
+begin
+  const Name: string := if Physical = 0 then
+    'vkEnumerateInstanceExtensionProperties'
+  else
+    'vkEnumerateDeviceExtensionProperties'
+  end if;
+  const Address: cpointer of C.Untyped := try Driver.Instance(Session, Name);
+  for Attempt: int64 := 1 to 4 do
+    var Count: uint32 := 0;
+    discard try Driver.Checked(Session.Data, Name, Query(Address, Physical, var Count, None));
+    if Count = 0 then
+      return Ok([]);
+    end if;
+
+    if Count > 16384 then
+      break;
+    end if;
+
+    using const Values: C.Block of Extension := C.Allocate(cast Count as int64);
+    const Status: int32 := Query(Address, Physical, var Count, Some(Values.Address()));
+    if Status = 5 then
+      continue;
+    end if;
+
+    discard try Driver.Checked(Session.Data, Name, Status);
+    if cast Count as int64 > Values.Count() then
+      break;
+    end if;
+
+    var Names: array of string := [];
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      const Entry: cpointer of Extension := C.Offset(Values.Address(), I);
+      Names := Names + [C.CopyText(C.Element(Entry.Name, 0))];
+    end for;
+
+    return Ok(Names);
+  end for;
+
+  return Error(Model.VulkanError.InvalidReply(Name));
+end function;
+
+// Select the available surface maintenance extension from Names for Version.
+// Return 2 for KHR, 1 for EXT, or 0 to use device idle during retirement.
+public function SurfaceMaintenance(Names: array of string; Version: uint32): uint32;
+ensures (Value: uint32): Value <= 2;
+begin
+  if (Version < $401000) or not ('VK_KHR_get_surface_capabilities2' in Names) then
+    return 0;
+  end if;
+
+  if 'VK_KHR_surface_maintenance1' in Names then
+    return 2;
+  end if;
+
+  return if 'VK_EXT_surface_maintenance1' in Names then
+    1
+  else
+    0
+  end if;
+end function;
+
+end unit;
+

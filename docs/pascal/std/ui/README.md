@@ -2,6 +2,8 @@
 
 Build a desktop window or a terminal application with a shared [Model–View–Update session](mvu.md).
 Start with the same two-state example on both hosts. Select a host to see its complete program.
+For an application that owns its event loop, use [`Std.Ui.Window`](window.md).
+The [Vulkan example](../graphics/vulkan/example.md) shows how to present a frame after an input event.
 
 | Task | Desktop | Terminal |
 | --- | --- | --- |

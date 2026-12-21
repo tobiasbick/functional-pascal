@@ -1,0 +1,117 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan.md)
+
+unit Std.Graphics.Vulkan.Model;
+
+uses Std.Ui.Window as Window;
+
+// Choices for a new Vulkan session.
+public type Options = record
+  // Use FIFO presentation. Set false to require immediate presentation.
+  public VSync: boolean := true;
+end record;
+
+// Nonnegative linear color components in the closed interval from zero to one.
+public type Color = record
+  // Red channel.
+  public Red: float32 := 0.0;
+  // Green channel.
+  public Green: float32 := 0.0;
+  // Blue channel.
+  public Blue: float32 := 0.0;
+  // Opacity.
+  public Alpha: float32 := 1.0;
+
+  // Return whether all components of Self lie in the closed interval from zero to one.
+  public function IsValid(Self: Color): boolean;
+  begin
+    return (Self.Red >= 0.0) and (Self.Red <= 1.0) and (Self.Green >= 0.0) and (Self.Green <= 1.0)
+      and (Self.Blue >= 0.0) and (Self.Blue <= 1.0) and (Self.Alpha >= 0.0) and (Self.Alpha <= 1.0);
+  end function;
+end record;
+
+// App-visible result of one attempt to show a frame.
+public type Frame = enum
+  // The driver accepted the presentation.
+  Presented;
+  // Wait for a drawable size or retry a bounded wait.
+  Deferred;
+  // Inspect the window and retry with the current geometry.
+  Rebuild;
+end enum;
+
+// Failure during setup, presentation or a policy change.
+public type VulkanError = error
+  // No installed system loader.
+  MissingLoader = 'The Vulkan loader is unavailable';
+  // The dispatch object did not return the named command.
+  MissingCommand(Name: string) = 'Missing Vulkan command';
+  // A required surface or device extension is absent.
+  MissingExtension(Name: string) = 'Missing Vulkan extension';
+  // The available devices have no usable route to the surface.
+  NoDevice(Reason: string) = 'No device can present to this surface';
+  // A bounded enumeration or a size check failed.
+  InvalidReply(Operation: string) = 'Invalid Vulkan result data';
+  // The window cannot provide a live surface.
+  WindowFailed(Cause: Window.WindowError) = 'Window operation failed';
+  // An existing presentation scope owns the surface.
+  PresenterInUse = 'The window already has a presenter';
+  // No compatible swapchain for this request.
+  Unsupported(Reason: string) = 'The surface does not support this request';
+  // A component is nonfinite or outside the color range.
+  InvalidColor = 'Color components must be in the range from zero to one';
+  // Native result VK_ERROR_SURFACE_LOST_KHR.
+  SurfaceLost(Operation: string) = 'Vulkan lost the window surface';
+  // Native result VK_ERROR_DEVICE_LOST.
+  DeviceLost(Operation: string) = 'Vulkan lost the logical device';
+  // Other native failure from Operation with its exact VkResult.
+  Native(Operation: string; Code: int32) = 'Vulkan operation failed';
+end error;
+
+// Confirmed selection and cumulative results for a presentation scope.
+public type Info = record
+  // Active surface protocol.
+  public Desktop: Window.Backend;
+  // Driver-provided adapter name.
+  public Name: string;
+  // Vulkan physical device type, including 4 for CPU devices.
+  public DeviceType: uint32;
+  // Vulkan API version supported by the selected physical device.
+  public ApiVersion: uint32;
+  // Queue family for drawing.
+  public GraphicsQueue: uint32;
+  // Queue family for this window surface.
+  public PresentQueue: uint32;
+  // Selected VkFormat, or zero before the first swapchain.
+  public Format: uint32;
+  // Swapchain image width in pixels.
+  public Width: uint32;
+  // Swapchain image height in pixels.
+  public Height: uint32;
+  // Number of images actually returned by the driver.
+  public ImageCount: uint32;
+  // True for FIFO and false for immediate presentation.
+  public VSync: boolean;
+  // True if the current surface offers immediate presentation.
+  public ImmediateAvailable: boolean;
+  // True if the device uses presentation fences for retirement.
+  public PresentFences: boolean;
+  // Number of completed swapchain builds.
+  public Generation: uint64;
+  // Presentations that returned success.
+  public Presented: uint64;
+  // Presentations that returned suboptimal.
+  public Suboptimal: uint64;
+end record;
+
+// Classify a failed Vulkan Operation and preserve its Code.
+public function Failure(Operation: string; Code: int32): VulkanError;
+begin
+  return case Code of
+    when -4: VulkanError.DeviceLost(Operation);
+    when -1000000000: VulkanError.SurfaceLost(Operation);
+    else VulkanError.Native(Operation, Code);
+  end case;
+end function;
+
+end unit;
+

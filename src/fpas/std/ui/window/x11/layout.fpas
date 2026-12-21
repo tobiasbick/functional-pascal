@@ -1,0 +1,74 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Layout;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+
+// Connection-specific X11 identifiers and request state.
+@C.Layout
+public type State = record
+  // Root window on the selected screen.
+  public Root: uint32;
+  // Screen width in pixels.
+  public Width: uint16;
+  // Screen height in pixels.
+  public Height: uint16;
+  // WM_PROTOCOLS.
+  public Protocols: uint32;
+  // WM_DELETE_WINDOW.
+  public Delete: uint32;
+  // UTF8_STRING.
+  public Utf8: uint32;
+  // _NET_WM_NAME.
+  public Title: uint32;
+  // _NET_WM_STATE.
+  public WindowState: uint32;
+  // _NET_WM_STATE_FULLSCREEN.
+  public Fullscreen: uint32;
+  // Window manager advertises a fullscreen protocol.
+  public Supported: boolean;
+  // The window has received MapNotify.
+  public Mapped: boolean;
+  // Native desktop confirmed fullscreen via its property.
+  public Full: boolean;
+  // Property needs a read after event dispatch.
+  public CheckMode: boolean;
+  // More events might already be buffered in XCB.
+  public Buffered: boolean;
+  // XCB connection is no longer usable.
+  public Disconnected: boolean;
+  // Event base of the active RandR extension, zero when unavailable.
+  public RandR: uint8;
+  // Virtual desktops cannot confirm a physical mode switch.
+  public Virtual: boolean;
+  // Target output for a pending fullscreen request.
+  public Target: uint32;
+  // Desired fullscreen width.
+  public TargetWidth: int32;
+  // Desired fullscreen height.
+  public TargetHeight: int32;
+  // Confirmed client width before entering fullscreen.
+  public SavedWidth: int32;
+  // Confirmed client height before entering fullscreen.
+  public SavedHeight: int32;
+  // Output with a temporary physical mode.
+  public Output: uint32;
+  // Display controller affected by the temporary change.
+  public Controller: uint32;
+  // Original controller mode.
+  public Original: uint32;
+  // Session-owned controller mode.
+  public Applied: uint32;
+  // Original horizontal output position.
+  public X: int16;
+  // Original vertical output position.
+  public Y: int16;
+  // Original rotation flags.
+  public Rotation: uint16;
+end record;
+
+#endif
+
+end unit;
+

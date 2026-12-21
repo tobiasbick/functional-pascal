@@ -1,0 +1,201 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/submission.md)
+
+unit Std.Graphics.Vulkan.Resources;
+
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+type Destroy = cpointer of procedure(Device: uint64; Object: uint64; Allocator: uint64);
+
+type WaitFences = cpointer of function(
+  Device: uint64;
+  Count: uint32;
+  Fences: cpointer of uint64;
+  All: uint32;
+  Timeout: uint64
+): int32;
+
+type ResetFences = cpointer of function(
+  Device: uint64;
+  Count: uint32;
+  Fences: cpointer of uint64
+): int32;
+
+type WaitDevice = cpointer of function(Device: uint64): int32;
+
+@C.Layout
+type SyncInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+end record;
+
+@C.Layout
+type PoolInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Family: uint32;
+end record;
+
+@C.Layout
+type AllocateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Pool: uint64;
+  Level: uint32;
+  Count: uint32;
+end record;
+
+type AllocateBuffer = cpointer of function(
+  Device: uint64;
+  var Info: AllocateInfo;
+  var Buffer: uint64
+): int32;
+
+// Create a device object of Kind in Data with a C layout Description of type T.
+// Store the handle in Target only after success and after checking its destructor.
+public function Create of T(
+  Data: Driver.View;
+  Kind: string;
+  Description: T;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+begin
+  const Name: string := 'vkCreate' + Kind;
+  discard try Driver.Device(Data, 'vkDestroy' + Kind);
+  const Make: cpointer of function(
+    Device: uint64;
+    var Info: T;
+    Allocator: uint64;
+    var Object: uint64
+  ): int32 := C.Assume(try Driver.Device(Data, Name));
+  var Info: T := Description;
+  var Object: uint64 := 0;
+  discard try Driver.Checked(Data, Name, Make(C.Load(Data.Device), var Info, 0, var Object));
+  C.Store(Target, Object);
+  return Ok(true);
+end function;
+
+// Destroy a live Target of Kind on Data. Empty slots are safe after a partial build.
+public procedure Drop(Data: Driver.View; Kind: string; Target: cpointer of uint64);
+begin
+  if C.Load(Target) <> 0 then
+    const Release: Destroy := C.Assume(Driver.Device(Data, 'vkDestroy' + Kind).Unwrap());
+    Release(C.Load(Data.Device), C.Load(Target), 0);
+    C.Store(Target, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Create a binary semaphore on Data and write its handle to Target.
+public function Semaphore(
+  Data: Driver.View;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+begin
+  return Create(Data, 'Semaphore', SyncInfo(Tag := 9), Target);
+end function;
+
+// Create a fence on Data in the Signaled state requested by the caller and store it in Target.
+public function Fence(
+  Data: Driver.View;
+  Target: cpointer of uint64;
+  Signaled: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  return Create(
+    Data, 'Fence', SyncInfo(
+      Tag := 8, Flags := if Signaled then
+        1
+      else
+        0
+      end if
+    ), Target
+  );
+end function;
+
+// Wait up to Timeout nanoseconds on Target for Data. Return false on timeout.
+public function Wait(
+  Data: Driver.View;
+  Target: cpointer of uint64;
+  Timeout: uint64
+): result of (boolean, Model.VulkanError);
+begin
+  const Block: WaitFences := C.Assume(try Driver.Device(Data, 'vkWaitForFences'));
+  const Status: int32 := Block(C.Load(Data.Device), 1, Target, 1, Timeout);
+  if Status = 2 then
+    return Ok(false);
+  end if;
+
+  return Driver.Checked(Data, 'vkWaitForFences', Status);
+end function;
+
+// Reset the completed fence Target immediately before its next operation on Data.
+public function Reset(
+  Data: Driver.View;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+begin
+  const Clear: ResetFences := C.Assume(try Driver.Device(Data, 'vkResetFences'));
+  return Driver.Checked(Data, 'vkResetFences', Clear(C.Load(Data.Device), 1, Target));
+end function;
+
+// Wait for queued device operations before teardown on Data. Never wait after device loss.
+public function Idle(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  if C.Load(Data.Lost) then
+    return Error(Model.VulkanError.DeviceLost('vkDeviceWaitIdle'));
+  end if;
+  const Block: WaitDevice := C.Assume(try Driver.Device(Data, 'vkDeviceWaitIdle'));
+  discard try Driver.Checked(Data, 'vkDeviceWaitIdle', Block(C.Load(Data.Device)));
+  C.Store(Data.InFlight, false);
+  return Ok(true);
+end function;
+
+// Allocate one primary command buffer, one acquire semaphore and an initial fence on Data.
+public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  for Name: string in [
+    'vkWaitForFences', 'vkResetFences', 'vkDeviceWaitIdle', 'vkAcquireNextImageKHR',
+    'vkQueueSubmit', 'vkQueuePresentKHR', 'vkResetCommandPool', 'vkBeginCommandBuffer',
+    'vkCmdBeginRenderPass', 'vkCmdEndRenderPass', 'vkEndCommandBuffer'
+  ] do
+    discard try Driver.Device(Data, Name);
+  end for;
+
+  discard try Create(
+    Data,
+    'CommandPool',
+    PoolInfo(Tag := 39, Family := C.Load(Data.GraphicsFamily)),
+    Data.Pool
+  );
+  const Allocate: AllocateBuffer := C.Assume(try Driver.Device(Data, 'vkAllocateCommandBuffers'));
+  var Info: AllocateInfo := AllocateInfo(Tag := 40, Pool := C.Load(Data.Pool), Count := 1);
+  var Buffer: uint64 := 0;
+  discard try Driver.Checked(
+    Data,
+    'vkAllocateCommandBuffers',
+    Allocate(C.Load(Data.Device), var Info, var Buffer)
+  );
+  C.Store(Data.Buffer, Buffer);
+  discard try Semaphore(Data, Data.Available);
+  return Fence(Data, Data.Submitted, true);
+end function;
+
+// Release the command pool, its buffer and frame synchronization for Data after retirement.
+public procedure Close(Data: Driver.View);
+begin
+  Drop(Data, 'Fence', Data.Submitted);
+  Drop(Data, 'Semaphore', Data.Available);
+  Drop(Data, 'CommandPool', Data.Pool);
+  C.Store(Data.Buffer, cast 0 as uint64);
+end procedure;
+
+end unit;
+

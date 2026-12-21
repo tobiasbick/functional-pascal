@@ -1,11 +1,13 @@
 # Library boundaries
 
-The [roadmap](README.md) reserves five public units. Each has a user outside the first game.
-The [namespace policy](../../specs/std-namespaces.md#reserved-names) separates these names from the [SDK exports](../../../src/fpas/std/core.fpasproj).
+The [roadmap](README.md) covers five units. Each has a user outside the first game.
+The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../pascal/std/ui/window.md)
+and [`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md).
+The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the other three names.
 
 ## Public units
 
-| Proposed unit and source under `src/fpas/std/` | Caller and inputs | Results and lifetime |
+| Unit and source under `src/fpas/std/` | Caller and inputs | Results and lifetime |
 | --- | --- | --- |
 | `Std.Ui.Window` · `ui/window.fpas` | A native program provides a title, client size and display preference. | A scoped window owns the connection, events and any temporary display change. |
 | `Std.Graphics.Vulkan` · `graphics/vulkan.fpas` | A Vulkan program borrows a window and selects presentation options. | A scoped presenter owns the Vulkan objects. It reports the selected device, extent and present mode. |

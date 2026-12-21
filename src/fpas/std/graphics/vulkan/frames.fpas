@@ -1,0 +1,194 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/submission.md)
+
+unit Std.Graphics.Vulkan.Frames;
+
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Swapchain as Swapchain;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type FenceInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Count: uint32;
+  Fences: option of cpointer of uint64;
+end record;
+
+@C.Layout
+type PresentInfo = record
+  Tag: uint32;
+  Next: option of cpointer of FenceInfo;
+  WaitCount: uint32;
+  Wait: option of cpointer of uint64;
+  Count: uint32;
+  Chains: option of cpointer of uint64;
+  Indices: option of cpointer of uint32;
+  Results: uint64;
+end record;
+
+type AcquireImage = cpointer of function(
+  Device: uint64;
+  Chain: uint64;
+  Timeout: uint64;
+  Semaphore: uint64;
+  Fence: uint64;
+  var Index: uint32
+): int32;
+
+type QueuePresent = cpointer of function(Queue: uint64; var Info: PresentInfo): int32;
+
+function Acquire(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  if C.Load(Data.InFlight) then
+    if not (try Resources.Wait(Data, Data.Submitted, 8000000)) then
+      return Ok(false);
+    end if;
+
+    C.Store(Data.InFlight, false);
+  end if;
+
+  const Take: AcquireImage := C.Assume(try Driver.Device(Data, 'vkAcquireNextImageKHR'));
+  var Index: uint32 := 0;
+  const Status: int32 := Take(
+    C.Load(Data.Device),
+    C.Load(Data.Chain),
+    8000000,
+    C.Load(Data.Available),
+    0,
+    var Index
+  );
+  case Status of
+    when 1, 2:
+      return Ok(false);
+    when -1000001004:
+      C.Store(Data.Outdated, true);
+      return Ok(false);
+    when 0, 1000001003:
+      if Index >= C.Load(Data.Count) then
+        return Error(Model.VulkanError.InvalidReply('vkAcquireNextImageKHR'));
+      end if;
+
+      C.Store(Data.Index, Index);
+      C.Store(Data.SuboptimalAcquire, Status = 1000001003);
+      C.Store(Data.Acquired, true);
+      return Ok(true);
+    else
+      return Driver.Checked(Data, 'vkAcquireNextImageKHR', Status);
+  end case;
+end function;
+
+function Show(
+  Data: Driver.View;
+  Slot: cpointer of Driver.Image
+): result of (Model.Frame, Model.VulkanError);
+begin
+  const Present: QueuePresent := C.Assume(try Driver.Device(Data, 'vkQueuePresentKHR'));
+  using const Fence: C.Block of FenceInfo := C.Allocate(1);
+  var Info: PresentInfo := PresentInfo(
+    Tag := 1000001001, WaitCount := 1, Wait := Some(Slot.Finished),
+    Count := 1, Chains := Some(Data.Chain), Indices := Some(Data.Index)
+  );
+  if C.Load(Data.Maintenance) <> 0 then
+    Fence.Store(0, FenceInfo(Tag := 1000275001, Count := 1, Fences := Some(Slot.Retired)));
+    Info.Next := Some(Fence.Address());
+  end if;
+  const Status: int32 := Present(C.Load(Data.Present), var Info);
+  C.Store(Data.Acquired, false);
+  // Presentation engine rejection still enqueues the semaphore wait.
+  if (C.Load(Data.Maintenance) <> 0) and ((Status = 0) or (Status = 1000001003)
+    or (Status = -1000001004) or (Status = -1000000000))
+  then
+    C.Store(Slot.Pending, true);
+  end if;
+
+  case Status of
+    when 0:
+      C.Store(Data.Presented, C.Load(Data.Presented) + 1);
+    when 1000001003:
+      C.Store(Data.Suboptimal, C.Load(Data.Suboptimal) + 1);
+    when -1000001004:
+      C.Store(Data.Outdated, true);
+      return Ok(Model.Frame.Rebuild);
+    else
+      discard try Driver.Checked(Data, 'vkQueuePresentKHR', Status);
+  end case;
+
+  C.Store(Data.CheckSurface, C.Load(Data.SuboptimalAcquire) or (Status = 1000001003));
+  C.Store(Data.Recovering, false);
+  return Ok(Model.Frame.Presented);
+end function;
+
+// Present Color for the window Revision in Session. Keep an acquired image across a
+// bounded fence timeout. Finish that image before applying a newer window revision.
+public function Clear(
+  Session: Driver.Context;
+  Revision: uint64;
+  Color: Model.Color
+): result of (Model.Frame, Model.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  if not C.Load(Session.Window.Visible) or C.Load(Session.Window.Screens.Pending) then
+    return Ok(Model.Frame.Deferred);
+  end if;
+
+  if not C.Load(Data.Acquired) then
+    if Revision <> C.Load(Session.Window.Revision) then
+      return Ok(Model.Frame.Rebuild);
+    end if;
+
+    if (C.Load(Data.Revision) <> Revision) or C.Load(Data.CheckSurface) or C.Load(Data.Outdated)
+      or (C.Load(Data.Chain) = 0)
+    then
+      if not (try Swapchain.Update(Session, C.Load(Data.VSync))) then
+        return Ok(Model.Frame.Deferred);
+      end if;
+
+      if Revision <> C.Load(Session.Window.Revision) then
+        return Ok(Model.Frame.Rebuild);
+      end if;
+    end if;
+
+    if not (try Acquire(Data)) then
+      return Ok(
+        if C.Load(Data.Outdated) then
+          Model.Frame.Rebuild
+        else
+          Model.Frame.Deferred
+        end if
+      );
+    end if;
+  end if;
+
+  const Slot: cpointer of Driver.Image := C.Offset(
+    C.Load(Data.Images).Unwrap(),
+    cast C.Load(Data.Index) as int64
+  );
+  if C.Load(Slot.Pending) then
+    if not (try Resources.Wait(Data, Slot.Retired, 8000000)) then
+      return Ok(Model.Frame.Deferred);
+    end if;
+
+    C.Store(Slot.Pending, false);
+    discard try Resources.Reset(Data, Slot.Retired);
+  end if;
+
+  discard try Commands.RecordClear(Data, Slot, Color);
+  discard try Commands.Submit(Data, Slot);
+  const Result: Model.Frame := try Show(Data, Slot);
+  if C.Load(Data.Revision) <> C.Load(Session.Window.Revision) then
+    return Ok(Model.Frame.Rebuild);
+  end if;
+
+  return Ok(Result);
+end function;
+
+end unit;
+

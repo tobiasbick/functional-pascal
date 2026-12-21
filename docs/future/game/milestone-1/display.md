@@ -28,7 +28,7 @@ Allow negative desktop coordinates. Invalidate old IDs when the topology changes
 | --- | --- | --- |
 | `Windowed` | Restore a decorated, resizable client and its saved placement. | A compositor can choose position and decoration. |
 | `Borderless(Display)` | Request fullscreen on that display at its current desktop mode. | The window manager confirms placement and state. |
-| `Fullscreen(Display, Mode)` | Temporarily switch the output to an enumerated mode and cover it. | Requires explicit permission from the display system and successful readback. |
+| `Fullscreen(Choice)` | Temporarily switch the output identified by the enumerated choice and cover it. | Requires permission from the display system and successful readback. |
 
 Expose separate capabilities for fullscreen, output targeting, positioning and physical mode changes.
 A mode change does not promise exclusive GPU ownership. VSync is a separate [presentation setting](vulkan.md#select-a-swapchain).

@@ -19,6 +19,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Choose a random generator | [Reproducible samples](math/random.md), [secure bytes](crypto/random.md) |
 | Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
+| Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
 
 ## Find a unit
 
@@ -45,6 +46,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
+| [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |
 | [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |
 | [Std.Io.Fs.File](io/fs/file.md) | Read, write, copy, move, and delete files |
@@ -137,6 +139,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ui.Gui.Selection](ui/gui/selection.md) | Configure checks, radio cards and sliders |
 | [Std.Ui.Gui.Social](ui/gui/social.md) | Display chats, comments and media |
 | [Std.Ui.Gui.Views](ui/gui/views.md) | Describe desktop views and embed child slices |
+| [Std.Ui.Window](ui/window.md) | Open a native window, process events and control fullscreen modes |
 
 See [Runtime support](../program-structure/runtime-support.md) for the host implementation.
 

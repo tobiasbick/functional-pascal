@@ -1,0 +1,104 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/swapchain.md)
+
+unit Std.Graphics.Vulkan.Policy;
+
+uses Std.Graphics.Vulkan.Model as Model;
+
+// Availability of the two operations on a nonempty queue family.
+public type Family = record
+  // Accepts graphics commands.
+  public Graphics: boolean;
+  // Accepts presentation to the active surface.
+  public Present: boolean;
+end record;
+
+// Family indices for a logical device.
+public type Queues = record
+  // Graphics family.
+  public Graphics: uint32;
+  // Presentation family.
+  public Present: uint32;
+end record;
+
+// Prefer one combined family in Families, then the first usable split pair.
+public function SelectQueues(Families: array of Family): option of Queues;
+begin
+  var Graphics: option of uint32 := None;
+  var Present: option of uint32 := None;
+  for I: int64 := 0 to Families.Length() - 1 do
+    const Index: uint32 := cast I as uint32;
+    if Families[I].Graphics and Families[I].Present then
+      return Some(Queues(Graphics := Index, Present := Index));
+    end if;
+
+    if Families[I].Graphics and (Graphics is None) then
+      Graphics := Some(Index);
+    end if;
+
+    if Families[I].Present and (Present is None) then
+      Present := Some(Index);
+    end if;
+  end for;
+
+  if (Graphics is None) or (Present is None) then
+    return None;
+  end if;
+
+  return Some(Queues(Graphics := Graphics.Unwrap(), Present := Present.Unwrap()));
+end function;
+
+// Choose a single dimension for Pixels. Current can be the unrestricted sentinel.
+// Lower and Upper are the surface limits. A suspended window has zero extent.
+public function Extent(Pixels: int32; Current: uint32; Lower: uint32; Upper: uint32): uint32;
+begin
+  if (Pixels <= 0) or (Upper = 0) or (Lower > Upper) then
+    return 0;
+  end if;
+
+  if Current <> $ffffffff then
+    return Current;
+  end if;
+  const Requested: uint32 := cast Pixels as uint32;
+  if Requested < Lower then
+    return Lower;
+  end if;
+
+  return if Requested > Upper then
+    Upper
+  else
+    Requested
+  end if;
+end function;
+
+// Request one more than Minimum unless a nonzero Maximum limits the count.
+public function ImageCount(Minimum: uint32; Maximum: uint32): result of (uint32, Model.VulkanError);
+ensures (Value: result of (uint32, Model.VulkanError)): not Value.IsOk() or (Value.Unwrap() >=
+  Minimum);
+begin
+  if (Minimum = 0) or (Minimum > 16384) or ((Maximum <> 0) and (Maximum < Minimum)) then
+    return Error(Model.VulkanError.InvalidReply('minImageCount'));
+  end if;
+
+  return Ok(
+    if (Maximum = Minimum) or (Minimum = 16384) then
+      Minimum
+    else
+      Minimum + 1
+    end if
+  );
+end function;
+
+// Select a supported composite alpha bit from Mask, preferring opaque.
+public function Composite(Mask: uint32): result of (uint32, Model.VulkanError);
+begin
+  for Bit: uint32 in [cast 1 as uint32, 2, 4, 8] do
+    if (Bit and Mask) <> 0 then
+      return Ok(Bit);
+    end if;
+  end for;
+
+  return Error(Model.VulkanError.Unsupported('composite alpha'));
+end function;
+
+end unit;
+

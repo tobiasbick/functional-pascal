@@ -1,0 +1,400 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Modes;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.X11.Properties as Properties;
+uses Std.Ui.Window.X11.RandR as RandR;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+@C.Layout
+type ClientMessage = record
+  Kind: uint8;
+  Format: uint8;
+  Sequence: uint16;
+  Id: uint32;
+  Atom: uint32;
+  Action: uint32;
+  First: uint32;
+  Second: uint32;
+  Source: uint32;
+  Last: uint32;
+end record;
+
+function SendEvent(
+  Connection: uint64;
+  Propagate: uint8;
+  Root: uint32;
+  Mask: uint32;
+  var Item: ClientMessage
+): Properties.Cookie external Xcb name 'xcb_send_event_checked';
+
+function Send(Data: Storage.View; Active: boolean): int64;
+begin
+  var Item: ClientMessage := ClientMessage(
+    Kind := 33, Format := 32, Id := cast C.Load(Data.Id) as uint32,
+    Atom := C.Load(Data.X.WindowState), Action := if Active then
+      1
+    else
+      0
+    end if, First := C.Load(Data.X.Fullscreen), Source := 1
+  );
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Status: int64 := Properties.Status(
+    Connection,
+    SendEvent(Connection, 0, C.Load(Data.X.Root), $180000, var Item)
+  );
+  C.Store(Data.X.CheckMode, true);
+  return Status;
+end function;
+
+// Return the active RandR outputs for Data or the root when output data is unavailable.
+public function Displays(
+  Data: Storage.View
+): result of (array of Display.Output, Model.WindowError);
+begin
+  var Items: array of Display.Output := [];
+  for State: RandR.OutputState in RandR.Read(Data) do
+    Items := Items + [State.Item];
+  end for;
+
+  if Items.Length() > 0 then
+    return Ok(Items);
+  end if;
+  const Key: Display.Id := Display.Id(Generation := C.Load(Data.Screens.Generation), Index := 0);
+  const Area: Display.Bounds := Display.Bounds(
+    X := 0, Y := 0, Width := cast C.Load(Data.X.Width) as int32,
+    Height := cast C.Load(Data.X.Height) as int32
+  );
+  return Ok(
+    [
+      Display.Output(
+        Id := Key, Name := 'X11 screen', Current := true, Area := Some(Area),
+        CanFullscreen := C.Load(Data.X.Supported), CanPosition := true
+      )
+    ]
+  );
+end function;
+
+function Matches(Data: Storage.View; State: RandR.OutputState; Mode: uint32): boolean;
+begin
+  if not State.Single or (State.Item.Area is None) or (State.Item.Active is None) then
+    return false;
+  end if;
+  const Area: Display.Bounds := State.Item.Area.Unwrap();
+  return (State.Item.Id.Index = C.Load(Data.X.Output)) and (State.Id = C.Load(Data.X.Controller))
+    and (Area.X = cast C.Load(Data.X.X) as int32) and (Area.Y = cast C.Load(Data.X.Y) as int32)
+    and (State.Rotation = C.Load(Data.X.Rotation)) and (State.Item.Active.Unwrap().Index = Mode);
+end function;
+
+function Owned(Data: Storage.View): option of RandR.OutputState;
+begin
+  if C.Load(Data.X.Applied) <> 0 then
+    for Item: RandR.OutputState in RandR.Read(Data) do
+      if Matches(Data, Item, C.Load(Data.X.Applied)) then
+        return Some(Item);
+      end if;
+    end for;
+  end if;
+
+  return None;
+end function;
+
+function RestorePhysical(Data: Storage.View): int64;
+begin
+  if C.Load(Data.X.Applied) = 0 then
+    return 0;
+  end if;
+  const State: option of RandR.OutputState := Owned(Data);
+  if State is None then
+    C.Store(Data.X.Applied, cast 0 as uint32);
+    return 0;
+  end if;
+  const Status: int64 := RandR.SetMode(Data, State.Unwrap(), C.Load(Data.X.Original));
+  if Status <> 0 then
+    return Status;
+  end if;
+
+  for Item: RandR.OutputState in RandR.Read(Data) do
+    if Matches(Data, Item, C.Load(Data.X.Original)) then
+      C.Store(Data.X.Applied, cast 0 as uint32);
+      return 0;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function Switch(Data: Storage.View; Choice: Display.Resolution): int64;
+begin
+  for Item: RandR.OutputState in RandR.Read(Data) do
+    if Item.Item.Supports(Choice) and Item.Single and (Item.Item.Active is Some(_)) then
+      const Area: Display.Bounds := Item.Item.Area.Unwrap();
+      C.Store(Data.X.Output, Choice.Output.Index);
+      C.Store(Data.X.Controller, Item.Id);
+      C.Store(Data.X.Original, Item.Item.Active.Unwrap().Index);
+      C.Store(Data.X.X, cast Area.X as int16);
+      C.Store(Data.X.Y, cast Area.Y as int16);
+      C.Store(Data.X.Rotation, Item.Rotation);
+      const Code: int64 := RandR.SetMode(Data, Item, Choice.Index);
+      if Code <> 0 then
+        Transitions.Invalidate(Data.Screens);
+        return Code;
+      end if;
+
+      C.Store(Data.X.Applied, Choice.Index);
+      return if Owned(Data) is Some(_) then
+        0
+      else
+        -1
+      end if;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Request a reversible EWMH transition for Data. Return the ID of an accepted Request.
+public function RequestMode(
+  Data: Storage.View;
+  Request: Display.Request
+): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
+    return Error(Model.WindowError.Busy);
+  end if;
+  var Target: Display.Mode := Display.Mode.Windowed;
+  case Request of
+    when Display.Request.Windowed:
+      C.Store(Data.X.Target, cast 0 as uint32);
+    when Display.Request.Borderless(const Key: Display.Id):
+      if Key.Generation <> C.Load(Data.Screens.Generation) then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+      var Found: boolean := false;
+      for Item: Display.Output in (try Displays(Data)) do
+        if (Item.Id = Key) and Item.Current and (Item.Area is Some(_)) then
+          C.Store(Data.X.Target, Key.Index);
+          C.Store(Data.X.TargetWidth, Item.Area.Unwrap().Width);
+          C.Store(Data.X.TargetHeight, Item.Area.Unwrap().Height);
+          Found := true;
+        end if;
+      end for;
+
+      if not Found then
+        return Error(Model.WindowError.ModeUnsupported);
+      end if;
+
+      Target := Display.Mode.Borderless;
+    when Display.Request.Fullscreen(const Choice: Display.Resolution):
+      if C.Load(Data.X.Virtual) or (C.Load(Data.X.RandR) = 0) then
+        return Error(Model.WindowError.ModeUnsupported);
+      end if;
+
+      if (Choice.Output.Generation <> C.Load(Data.Screens.Generation)) or not C.Load(Data.Focused)
+        or (Choice.Width = 0) or (Choice.Height = 0) or (Choice.Width > 65535) or (Choice.Height >
+        65535)
+      then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+      var Valid: boolean := false;
+      for Item: Display.Output in (try Displays(Data)) do
+        if Item.Supports(Choice) then
+          Valid := true;
+          break;
+        end if;
+      end for;
+
+      if not Valid then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+
+      C.Store(Data.X.Target, Choice.Output.Index);
+      C.Store(Data.X.TargetWidth, cast Choice.Width as int32);
+      C.Store(Data.X.TargetHeight, cast Choice.Height as int32);
+      Target := Display.Mode.Fullscreen;
+  end case;
+
+  if not C.Load(Data.X.Supported) then
+    return Error(Model.WindowError.ModeUnsupported);
+  end if;
+
+  if (Target <> Display.Mode.Windowed) and (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
+    return Error(Model.WindowError.ModeRejected);
+  end if;
+  const Serial: uint64 := try Transitions.Start(
+    Data.Screens,
+    Target,
+    Time.MonotonicMilliseconds().Unwrap() + 2000
+  );
+  if Target <> Display.Mode.Windowed then
+    C.Store(Data.X.SavedWidth, C.Load(Data.Width));
+    C.Store(Data.X.SavedHeight, C.Load(Data.Height));
+  elsif C.Load(Data.Screens.Mode) = Display.Mode.Windowed then
+    Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+    return Ok(Serial);
+  else
+    C.Store(Data.X.TargetWidth, C.Load(Data.X.SavedWidth));
+    C.Store(Data.X.TargetHeight, C.Load(Data.X.SavedHeight));
+  end if;
+
+  case Request of
+    when Display.Request.Fullscreen(const Choice: Display.Resolution):
+      const Status: int64 := Switch(Data, Choice);
+      if Status <> 0 then
+        const Undo: int64 := RestorePhysical(Data);
+        Transitions.Finish(
+          Data.Screens, if Undo = 0 then
+            Display.Completion.Rejected
+          else
+            Display.Completion.RestoreFailed
+          end if, Status, Undo
+        );
+        return Ok(Serial);
+      end if;
+    when Display.Request.Windowed:
+      const Status: int64 := RestorePhysical(Data);
+      if Status <> 0 then
+        Transitions.Finish(Data.Screens, Display.Completion.RestoreFailed, 0, Status);
+        return Ok(Serial);
+      end if;
+    when Display.Request.Borderless(_):
+      null;
+  end case;
+  const Status: int64 := Send(Data, Target <> Display.Mode.Windowed);
+  if Status <> 0 then
+    const Undo: int64 := RestorePhysical(Data);
+    Transitions.Finish(
+      Data.Screens, if Undo = 0 then
+        Display.Completion.Rejected
+      else
+        Display.Completion.RestoreFailed
+      end if, Status, Undo
+    );
+  end if;
+
+  return Ok(Serial);
+end function;
+
+// Return the X11 window in Data to windowed mode before disconnecting.
+public function Restore(Data: Storage.View): int64;
+begin
+  if (C.Load(Data.Protocol) = 2) and (C.Load(Data.Id) <> 0) and not C.Load(Data.X.Disconnected)
+    and (C.Load(Data.X.Full) or C.Load(Data.Screens.Pending) or (C.Load(Data.X.Applied) <> 0))
+  then
+    const Physical: int64 := RestorePhysical(Data);
+    const Status: int64 := Send(Data, false);
+    return if Physical <> 0 then
+      Physical
+    else
+      Status
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+// Check the selected RandR output again after the manager moves the window.
+function OnTarget(Data: Storage.View): boolean;
+begin
+  const Output: uint32 := C.Load(Data.X.Target);
+  if Output = 0 then
+    return true;
+  end if;
+
+  for State: RandR.OutputState in RandR.Read(Data) do
+    if (State.Item.Id.Index = Output) and State.Item.Current then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Combine property and configure notifications on Data. Check the original deadline.
+public function Reconcile(Data: Storage.View): option of Model.WindowError;
+begin
+  if C.Load(Data.Screens.Revert) or ((C.Load(Data.X.Applied) <> 0) and (not C.Load(Data.Focused)
+    or (C.Load(Data.Screens.Changed) and (Owned(Data) is None))))
+  then
+    const Status: int64 := RestorePhysical(Data);
+    const Leave: int64 := Send(Data, false);
+    C.Store(Data.Screens.Revert, false);
+    Transitions.Finish(Data.Screens, Display.Completion.Cancelled, Leave, Status);
+    if (Status <> 0) or (Leave <> 0) then
+      return Some(Model.WindowError.RestoreFailed(Leave, Status));
+    end if;
+  end if;
+
+  if C.Load(Data.X.CheckMode) then
+    C.Store(Data.X.CheckMode, false);
+    const Full: boolean := Properties.Has(
+      C.Load(Data.Instance), cast C.Load(Data.Id) as uint32,
+      C.Load(Data.X.WindowState), C.Load(Data.X.Fullscreen)
+    );
+    C.Store(Data.X.Full, Full);
+    if not C.Load(Data.Screens.Pending) then
+      // The window manager can leave fullscreen without a request from the client.
+      if not Full and (C.Load(Data.X.Applied) <> 0) then
+        const Status: int64 := RestorePhysical(Data);
+        if Status <> 0 then
+          return Some(Model.WindowError.RestoreFailed(0, Status));
+        end if;
+      end if;
+      const Current: Display.Mode := if not Full then
+        Display.Mode.Windowed
+      elsif C.Load(Data.X.Applied) <> 0 then
+        Display.Mode.Fullscreen
+      else
+        Display.Mode.Borderless
+      end if;
+      C.Store(Data.Screens.Mode, Current);
+    end if;
+  end if;
+
+  if C.Load(Data.Screens.Pending) then
+    const Entering: boolean := C.Load(Data.Screens.Target) <> Display.Mode.Windowed;
+    const Sized: boolean := (C.Load(Data.Width) = C.Load(
+      Data.X.TargetWidth
+    )) and (C.Load(Data.Height) = C.Load(Data.X.TargetHeight));
+    if C.Load(Data.Closing) or (Time.MonotonicMilliseconds().Unwrap() >= C.Load(
+      Data.Screens.Deadline
+    ))
+    then
+      const Physical: int64 := RestorePhysical(Data);
+      const Reverse: int64 := Send(Data, C.Load(Data.Screens.Mode) <> Display.Mode.Windowed);
+      const Undo: int64 := if Physical <> 0 then
+        Physical
+      else
+        Reverse
+      end if;
+      const Result: Display.Completion := if Undo <> 0 then
+        Display.Completion.RestoreFailed
+      elsif C.Load(Data.Closing) then
+        Display.Completion.Cancelled
+      else
+        Display.Completion.TimedOut
+      end if;
+      Transitions.Finish(Data.Screens, Result, 0, Undo);
+    elsif (C.Load(Data.X.Full) = Entering) and Sized and OnTarget(Data) then
+      Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+      Storage.Redraw(Data);
+    end if;
+  end if;
+
+  return None;
+end function;
+
+#endif
+
+end unit;
+

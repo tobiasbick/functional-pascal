@@ -1,0 +1,102 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Layout;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+// One live wl_output and the last configuration supplied by the compositor.
+@C.Layout
+public type Output = record
+  // Global registry name.
+  public Name: uint32;
+  // Bound output proxy.
+  public Proxy: uint64;
+  // Surface has entered the output.
+  public Entered: boolean;
+  // Integer scale in buffer pixels per logical unit.
+  public Scale: int32;
+  // Advertised pixel width.
+  public Width: int32;
+  // Advertised pixel height.
+  public Height: int32;
+  // Current refresh rate in millihertz.
+  public Rate: int32;
+  // Last announced logical horizontal offset.
+  public X: int32;
+  // Last announced logical vertical offset.
+  public Y: int32;
+end record;
+
+// Wayland state that must outlive all registered dispatchers.
+@C.Layout
+public type State = record
+  // Stable xdg-shell method and event descriptions.
+  public Shell: Protocol.Descriptors;
+  // Registry proxy.
+  public Registry: uint64;
+  // Outstanding display synchronization callback.
+  public Sync: uint64;
+  // Bound compositor.
+  public Compositor: uint64;
+  // Registry name of the compositor.
+  public CompositorId: uint32;
+  // Registered xdg_wm_base.
+  public Base: uint64;
+  // Registry name of the shell.
+  public BaseId: uint32;
+  // XDG surface role.
+  public Role: uint64;
+  // Toplevel role for the XDG surface.
+  public Top: uint64;
+  // Seat for the first keyboard and pointer.
+  public Seat: uint64;
+  // Registry name of the selected seat.
+  public SeatId: uint32;
+  // Keyboard proxy.
+  public Keyboard: uint64;
+  // Pointer proxy.
+  public Pointer: uint64;
+  // Live outputs from the registry.
+  public Outputs: array of Output length 32;
+  // Current pointer X in 24.8 fixed-point logical units.
+  public PointerX: int32;
+  // Current pointer Y in 24.8 fixed-point logical units.
+  public PointerY: int32;
+  // Repeat rate negotiated with wl_keyboard, zero disables repetition.
+  public Rate: int32;
+  // Delay before the first repeated press, in milliseconds.
+  public Delay: int32;
+  // Physical key eligible for another repeat.
+  public RepeatKey: int32;
+  // Buffer scale set on the surface.
+  public Scale: int32;
+  // Suggested width for the next surface configure.
+  public Width: int32;
+  // Suggested height for the next surface configure.
+  public Height: int32;
+  // Last confirmed logical width.
+  public LogicalWidth: int32;
+  // Last confirmed logical height.
+  public LogicalHeight: int32;
+  // Width retained for an unconstrained windowed configure.
+  public SavedWidth: int32;
+  // Height retained for an unconstrained windowed configure.
+  public SavedHeight: int32;
+  // Last toplevel configure requested fullscreen.
+  public Full: boolean;
+  // Last toplevel configure indicates activation.
+  public Active: boolean;
+  // First surface configure has been acknowledged.
+  public Configured: boolean;
+  // Registry output selected for a pending fullscreen request.
+  public Target: uint32;
+  // A required global, proxy or connection is unavailable.
+  public Failed: boolean;
+end record;
+
+#endif
+
+end unit;
+

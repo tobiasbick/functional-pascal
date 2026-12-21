@@ -1,0 +1,160 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window/events.md)
+
+unit Std.Ui.Window.Events;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// Meaning of a message delivered to the owner.
+@C.Enum
+public type Kind = enum
+  // The host can end its loop and release its resources.
+  Close;
+  // The host should draw the current view.
+  Redraw;
+  // Read the latest drawable size, visibility and scale.
+  Geometry;
+  // Focused gives the new keyboard focus state.
+  Focus;
+  // Code identifies the physical key. Pressed is false on release.
+  Key;
+  // X and Y give the new pointer position.
+  Motion;
+  // Code is 1 for primary, 2 for middle or 3 for secondary.
+  Button;
+  // DeltaX and DeltaY give signed scroll distances.
+  Wheel;
+  // A producer signaled the host.
+  Wake;
+  // Input storage filled. Discard held inputs and refresh the view.
+  Overflow;
+  // Refresh the list of outputs before selecting another mode.
+  Topology;
+  // Final result for RequestId.
+  Mode;
+end enum;
+
+// Window event at a specific geometry revision. Ignore fields unrelated to Kind.
+@C.Layout
+public type Event = record
+  // Session identity from the window snapshot.
+  public WindowId: uint64;
+  // Drawable generation when the event occurred.
+  public Revision: uint64;
+  // Type of notification.
+  public Kind: Kind;
+  // Accepted mode request number.
+  public RequestId: uint64;
+  // Terminal status of a mode event.
+  public Completion: Display.Completion;
+  // Status code from the original mode request.
+  public Status: int64;
+  // Restoration status on rollback failure.
+  public RestoreStatus: int64;
+  // Physical key in Linux input numbering, or pointer button number.
+  public Code: int32;
+  // Untranslated desktop code for input diagnostics.
+  public NativeCode: int32;
+  // True for a press, false for a release.
+  public Pressed: boolean;
+  // True for a repeated key press.
+  public Repeated: boolean;
+  // Whether either Alt key is held.
+  public Alt: boolean;
+  // Whether either Shift key is held.
+  public Shift: boolean;
+  // Whether either Control key is held.
+  public Control: boolean;
+  // True when keyboard focus enters the window.
+  public Focused: boolean;
+  // Horizontal client pixel position, relative to the left edge.
+  public X: int32;
+  // Vertical client pixel position, relative to the top edge.
+  public Y: int32;
+  // Horizontal scroll distance. A rightward notch is 120.
+  public DeltaX: int32;
+  // Vertical scroll distance. An upward notch is 120.
+  public DeltaY: int32;
+end record;
+
+// Fixed storage for callbacks on the owner thread.
+@C.Layout
+public type Queue = record
+  // First occupied index.
+  public Head: int64;
+  // Number of unread events.
+  public Count: int64;
+  // Whether an input edge was lost.
+  public Lost: boolean;
+  // Pressed keys for modifiers and repeated presses.
+  public Keys: array of boolean length 512;
+  // Event slots in arrival order, with wraparound.
+  public Items: array of Event length 256;
+end record;
+
+// Clear held keys in Pending after a focus change or input loss.
+public procedure Reset(Pending: cpointer of Queue);
+begin
+  for I: int64 := 0 to 511 do
+    C.Store(C.Element(Pending.Keys, I), false);
+  end for;
+end procedure;
+
+function Held(Pending: cpointer of Queue; Code: int64): boolean;
+begin
+  return C.Load(C.Element(Pending.Keys, Code));
+end function;
+
+// Append Value to Pending. Merge only adjacent movement within a revision.
+public procedure Push(Pending: cpointer of Queue; Value: Event);
+begin
+  if C.Load(Pending.Lost) then
+    return;
+  end if;
+  const Count: int64 := C.Load(Pending.Count);
+  const Tail: int64 := C.Load(Pending.Head) + Count;
+  if (Count > 0) and (Value.Kind in [Kind.Motion, Kind.Geometry]) then
+    const Previous: cpointer of Event := C.Element(Pending.Items, (Tail - 1) mod 256);
+    if (C.Load(Previous.Kind) = Value.Kind) and (C.Load(Previous.Revision) = Value.Revision) then
+      C.Store(Previous, Value);
+      return;
+    end if;
+  end if;
+
+  if Count = 256 then
+    C.Store(Pending.Lost, true);
+    C.Store(Pending.Count, 0);
+    Reset(Pending);
+    return;
+  end if;
+  var Item: Event := Value;
+  if (Item.Kind = Kind.Key) and (Item.Code > 0) and (Item.Code < 512) then
+    const Index: int64 := cast Item.Code as int64;
+    Item.Repeated := Item.Pressed and (Item.Repeated or Held(Pending, Index));
+    C.Store(C.Element(Pending.Keys, Index), Item.Pressed);
+  end if;
+
+  Item.Alt := Item.Alt or Held(Pending, 56) or Held(Pending, 100);
+  Item.Shift := Held(Pending, 42) or Held(Pending, 54);
+  Item.Control := Held(Pending, 29) or Held(Pending, 97);
+  C.Store(C.Element(Pending.Items, Tail mod 256), Item);
+  C.Store(Pending.Count, Count + 1);
+end procedure;
+
+// Take one ordinary event from nonempty Pending in arrival order.
+public function Pop(Pending: cpointer of Queue): Event;
+begin
+  const Head: int64 := C.Load(Pending.Head);
+  const Value: Event := C.Load(C.Element(Pending.Items, Head));
+  C.Store(Pending.Head, (Head + 1) mod 256);
+  C.Store(Pending.Count, C.Load(Pending.Count) - 1);
+  return Value;
+end function;
+
+end unit;
+

@@ -1,0 +1,115 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Connection;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Input as Input;
+
+library Client
+  linux 'libwayland-client.so.0';
+end library;
+
+function Descriptor(Display: uint64): int32 external Client name 'wl_display_get_fd';
+
+function Prepare(Display: uint64): int32 external Client name 'wl_display_prepare_read';
+
+procedure Cancel(Display: uint64) external Client name 'wl_display_cancel_read';
+
+function Read(Display: uint64): int32 external Client name 'wl_display_read_events';
+
+function Dispatch(Display: uint64): int32 external Client name 'wl_display_dispatch_pending';
+
+@C.SaveError
+function Flush(Display: uint64): int32 external Client name 'wl_display_flush';
+
+// Wait on Data for Timeout milliseconds. Pair each successful prepare with one read
+// or cancellation, including timeouts, worker signals, interruptions and failures.
+public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  if Prepare(Display) <> 0 then
+    return None;
+  end if;
+  const Blocked: boolean := Flush(Display) < 0;
+  if Blocked and (C.LastError() <> 11) then
+    Cancel(Display);
+    return Some(Model.WindowError.Closed);
+  end if;
+
+  case Signals.Wait(Data, Descriptor(Display), Blocked, Timeout) of
+    when Error(const Failure: Model.WindowError):
+      Cancel(Display);
+      return Some(Failure);
+    when Ok(const Status: Signals.Ready):
+      if Status.Readable then
+        if Read(Display) < 0 then
+          return Some(Model.WindowError.Closed);
+        end if;
+      else
+        Cancel(Display);
+      end if;
+  end case;
+
+  return None;
+end function;
+
+// Dispatch already buffered callbacks and any immediately readable input on Data.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  if (Dispatch(Display) < 0) or C.Load(Data.Wayland.Failed) then
+    return Some(Model.WindowError.Closed);
+  end if;
+  const Problem: option of Model.WindowError := Wait(Data, 0);
+  if Problem is Some(_) then
+    return Problem;
+  end if;
+
+  if (Dispatch(Display) < 0) or C.Load(Data.Wayland.Failed) then
+    return Some(Model.WindowError.Closed);
+  end if;
+
+  Input.RepeatKey(Data);
+  return None;
+end function;
+
+// Await the registry barrier or the first surface configure for Data, selected by
+// Registry. Use one absolute Deadline in monotonic milliseconds across interruptions.
+public function Await(
+  Data: Storage.View;
+  Registry: boolean;
+  Deadline: uint64
+): option of Model.WindowError;
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  while true do
+    if (Dispatch(Display) < 0) or C.Load(Data.Wayland.Failed) or C.Load(Data.Closing) then
+      return Some(Model.WindowError.Closed);
+    end if;
+
+    if (Registry and (C.Load(
+      Data.Wayland.Sync
+    ) = 0)) or (not Registry and C.Load(Data.Wayland.Configured))
+    then
+      return None;
+    end if;
+    const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+    if Now >= Deadline then
+      return Some(Model.WindowError.Native('Wayland configure timeout', 0));
+    end if;
+    const Problem: option of Model.WindowError := Wait(Data, cast (Deadline - Now) as int32);
+    if Problem is Some(_) then
+      return Problem;
+    end if;
+  end while;
+end function;
+
+#endif
+
+end unit;
+

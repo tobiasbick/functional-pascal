@@ -1,0 +1,38 @@
+# Verify window behavior
+
+Run these tests from the repository root with a [current SDK](../../../program-structure/bootstrap.md).
+The portable tests check public contracts. The native tests build the desktop programs and exercise queue and transition logic without opening a display.
+
+```sh
+bin/fpas test tests/fpas/std/ui/window-tests.fpasproj
+bin/fpas test --filter Tests.Native.Window tests/native/native-tests.fpasproj
+```
+
+The native fixture checks that the installed SDK rejects an import of a private unit.
+It copies the standard library to a scratch directory and exposes test units only in the copy.
+The queue probe checks native layouts, event order, overflow and terminal mode events.
+
+## Desktop probes
+
+Use an interactive desktop for these programs. Run each with `bin/fpas run` and the path in the table.
+None of them requires a Vulkan loader.
+
+| Program | Expected result |
+| --- | --- |
+| `tests/native/window/lifetime.fpas` | Open and release a small window three times. Check the initial geometry and active protocol. |
+| `tests/native/window/events.fpas` | Check redraw merging, a deadline, wake before and during a wait, a title change and close. On Win32 also send keyboard and pointer messages to the test window. |
+| `tests/native/window/modes.fpas` | List output capabilities. For a current fullscreen output, reject invalid and stale choices and a second pending request. Enter borderless mode and check the restored dimensions. |
+
+A compositor can wait for the first image before reporting a current output.
+Use the [presentation probe](../../graphics/vulkan/testing.md#desktop-probes) for a mapped Wayland window.
+Reserve physical mode changes for a dedicated interactive display.
+See the [acceptance matrix](../../../../future/game/milestone-1/verification.md) for the remaining hardware checks.
+
+## Source
+
+- [Open and release](../../../../../tests/native/window/lifetime.fpas)
+- [Worker and input checks](../../../../../tests/native/window/events.fpas)
+- [Display checks](../../../../../tests/native/window/modes.fpas)
+- [Portable contracts](../../../../../tests/fpas/std/ui/window/contracts.fpas)
+- [Event and transition probe](../../../../../tests/native/window/queue.fpas)
+- [Native fixture and desktop program builds](../../../../../tests/native/window/contracts.fpas)

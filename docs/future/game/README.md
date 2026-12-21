@@ -2,15 +2,15 @@
 
 Build a small Vulkan window first. Use the same FPAS program on Windows and Linux.
 Then use each new library in a runnable example before the game depends on it.
-All milestones are open. This plan defines proposed interfaces and acceptance tests.
+The [native window](../../pascal/std/ui/window.md) and [Vulkan presenter](../../pascal/std/graphics/vulkan.md) have a runnable example.
+Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence). Milestones 2 to 5 are proposals.
 
 ## Start here
 
 1. Read the [library boundaries](architecture.md) and the [first milestone](milestone-1/README.md).
-2. Start with **1.1**. Open and close one Win32 window from FPAS.
-3. Prove that the window procedure can receive messages during creation and destruction.
-4. Add the event loop before the first Vulkan call.
-5. Keep the same example as the Windows and Linux implementations grow.
+2. Run the [window-only probes](../../pascal/std/ui/window/testing.md).
+3. Use the [same Vulkan example](../../pascal/std/graphics/vulkan/example.md) on Windows and Linux.
+4. Check the [acceptance matrix](milestone-1/verification.md) before extending the renderer.
 
 ## Delivery order
 

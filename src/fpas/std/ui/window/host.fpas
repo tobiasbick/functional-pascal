@@ -1,0 +1,225 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window.Host;
+
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+#if target.os = 'windows'
+uses Std.Ui.Window.Windows.Desktop as Desktop;
+uses Std.Ui.Window.Windows.Modes as Modes;
+uses Std.Ui.Window.Windows.Pump as Pump;
+#else
+uses Std.Ui.Window.Linux.Desktop as Desktop;
+uses Std.Ui.Window.Linux.Modes as Modes;
+uses Std.Ui.Window.Linux.Pump as Pump;
+#endif
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+procedure Release(Data: Storage.View);
+begin
+  discard Modes.Restore(Data);
+  Desktop.Close(Data);
+  Pump.Close(Data);
+  Storage.Dispose(Data);
+end procedure;
+
+// Unique window owner. The native context outlives all system callbacks.
+public type Handle = record
+  Data: Storage.View;
+  Fallback: option of Model.WindowError;
+
+  release procedure Close(Self: Handle);
+  begin
+    Release(Self.Data);
+  end procedure;
+end record;
+
+// Open one window from Settings or return the first native error.
+public function Open(Settings: Model.Options): result of (Handle, Model.WindowError);
+begin
+  if not Model.Valid(Settings) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+  const Found: option of Storage.View := Storage.Allocate();
+  if Found is None then
+    return Error(Model.WindowError.Native('calloc', 0));
+  end if;
+
+  const Data: Storage.View := Found.Unwrap();
+  case Time.MonotonicNanoseconds() of
+    when Ok(const Stamp: uint64):
+      C.Store(Data.WindowId, Stamp);
+      C.Store(Data.Screens.Generation, Stamp);
+    when Error(_):
+      Storage.Dispose(Data);
+      return Error(Model.WindowError.Native('MonotonicNanoseconds', 0));
+  end case;
+  const SignalError: option of Model.WindowError := Pump.Open(Data);
+  if SignalError is Some(_) then
+    Release(Data);
+    return Error(SignalError.Unwrap());
+  end if;
+#if target.os = 'windows'
+  const Fallback: option of Model.WindowError := None;
+  const Failure: option of Model.WindowError := Desktop.Open(Data, Settings);
+#else
+  var Fallback: option of Model.WindowError := None;
+  const Failure: option of Model.WindowError := Desktop.Open(Data, Settings, var Fallback);
+#endif
+  if Failure is Some(_) then
+    Release(Data);
+    return Error(Failure.Unwrap());
+  end if;
+
+  return Ok(Handle(Data := Data, Fallback := Fallback));
+end function;
+
+// Check the owner thread and the lifetime of Data before accessing a borrowed window.
+public function Access(Data: Storage.View): result of (Storage.View, Model.WindowError);
+begin
+  if not Desktop.Owns(Data) then
+    return Error(Model.WindowError.WrongThread);
+  end if;
+
+  if C.Load(Data.Id) = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(Data);
+end function;
+
+// Lend Owner's state on its creating thread for a synchronous operation.
+public function Borrow(Owner: Handle): result of (Storage.View, Model.WindowError);
+begin
+  return Access(Owner.Data);
+end function;
+
+// Return the latest native state and the original selection result of Owner.
+public function Inspect(Owner: Handle): result of (Model.Snapshot, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  var Value: Model.Snapshot := Storage.Inspect(Data);
+  Value.Fallback := Owner.Fallback;
+  return Ok(Value);
+end function;
+
+// Value a producer can signal until its owner closes.
+public type Token = record
+  Signal: uint64;
+end record;
+
+// Lend Owner's wake signal to a worker that finishes before Owner closes.
+public function WakeToken(Owner: Handle): result of (Token, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  return Ok(Token(Signal := C.Load(Data.Signal)));
+end function;
+
+// Wake the host of Target after publishing work. Return true for a successful signal.
+public function Wake(Target: Token): result of (boolean, Model.WindowError);
+begin
+  return Pump.Wake(Target.Signal);
+end function;
+
+// Replace the caption of Owner with Title. Reject an embedded terminator.
+public function SetTitle(Owner: Handle; Title: string): result of (boolean, Model.WindowError);
+begin
+  if #0 in Title then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+  const Data: Storage.View := try Borrow(Owner);
+  return Pump.SetTitle(Data, Title);
+end function;
+
+// Dispatch native input for Data if the callback queue has room for a new batch.
+function Drain(Data: Storage.View): option of Model.WindowError;
+begin
+  if (C.Load(Data.Pending.Count) = 0) and not C.Load(Data.Closing) then
+    const Failure: option of Model.WindowError := Pump.Poll(Data);
+    if Failure is Some(_) then
+      return Failure;
+    end if;
+  end if;
+
+  return Modes.Reconcile(Data);
+end function;
+
+// Return the next event of Owner or None without blocking.
+public function Poll(Owner: Handle): result of (option of Events.Event, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  const Failure: option of Model.WindowError := Drain(Data);
+  if Failure is Some(_) then
+    return Error(Failure.Unwrap());
+  end if;
+
+  return Ok(Storage.Next(Data));
+end function;
+
+// Wait for an event on Owner. Deadline is an absolute monotonic time in milliseconds.
+// Return false only on expiry. Preserve the event until the owner calls Poll.
+public function Wait(
+  Owner: Handle;
+  Deadline: option of uint64
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  while true do
+    const Failure: option of Model.WindowError := Drain(Data);
+    if Failure is Some(_) then
+      return Error(Failure.Unwrap());
+    end if;
+
+    if Storage.Ready(Data) then
+      return Ok(true);
+    end if;
+
+    var Timeout: int32 := -1;
+    var Next: option of uint64 := Deadline;
+    const RepeatAt: uint64 := C.Load(Data.RepeatDeadline);
+    if (RepeatAt <> 0) and ((Next is None) or (RepeatAt < Next.Unwrap())) then
+      Next := Some(RepeatAt);
+    end if;
+
+    if C.Load(
+      Data.Screens.Pending
+    ) and ((Next is None) or (C.Load(Data.Screens.Deadline) < Next.Unwrap()))
+    then
+      Next := Some(C.Load(Data.Screens.Deadline));
+    end if;
+
+    if Next is Some(_) then
+      case Time.MonotonicMilliseconds() of
+        when Ok(const Stamp: uint64):
+          if Stamp >= Next.Unwrap() then
+            if (Deadline is Some(_)) and (Stamp >= Deadline.Unwrap()) then
+              return Ok(false);
+            end if;
+
+            continue;
+          end if;
+          const Left: uint64 := Next.Unwrap() - Stamp;
+          Timeout := if Left > 2147483647 then
+            2147483647
+          else
+            cast Left as int32
+          end if;
+        when Error(_):
+          return Error(Model.WindowError.Native('MonotonicMilliseconds', 0));
+      end case;
+    end if;
+    const Problem: option of Model.WindowError := Pump.Wait(Data, Timeout);
+    if Problem is Some(_) then
+      return Error(Problem.Unwrap());
+    end if;
+  end while;
+end function;
+
+end unit;
+

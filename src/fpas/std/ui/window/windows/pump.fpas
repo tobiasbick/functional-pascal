@@ -1,0 +1,169 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Pump;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.Layout
+type Message = record
+  Window: uint64;
+  Number: uint32;
+  Key: uint64;
+  Param: int64;
+  Stamp: uint32;
+  X: int32;
+  Y: int32;
+  Reserved: uint32;
+end record;
+
+@C.SaveError
+function CreateEvent(
+  Security: uint64;
+  Manual: int32;
+  Initial: int32;
+  Name: uint64
+): uint64 external Kernel name 'CreateEventW';
+
+function CloseHandle(Id: uint64): int32 external Kernel name 'CloseHandle';
+
+@C.SaveError
+function SetEvent(Id: uint64): int32 external Kernel name 'SetEvent';
+
+@C.SaveError
+function WaitOne(Id: uint64; Timeout: uint32): uint32 external Kernel name 'WaitForSingleObject';
+
+@C.SaveError
+function WaitInput(
+  Count: uint32;
+  Signals: cpointer of uint64;
+  Timeout: uint32;
+  Mask: uint32;
+  Flags: uint32
+): uint32 external User name 'MsgWaitForMultipleObjectsEx';
+
+function Peek(
+  var Item: Message;
+  Id: uint64;
+  First: uint32;
+  Last: uint32;
+  Flags: uint32
+): int32 external User name 'PeekMessageW';
+
+function Translate(var Item: Message): int32 external User name 'TranslateMessage';
+
+function Dispatch(var Item: Message): int64 external User name 'DispatchMessageW';
+
+@C.SaveError
+function Caption(Id: uint64; Title: C.WString): int32 external User name 'SetWindowTextW';
+
+// Make the auto-reset event in Data. Return the native error on failure.
+public function Open(Data: Storage.View): option of Model.WindowError;
+begin
+  const Id: uint64 := CreateEvent(0, 0, 0, 0);
+  if Id = 0 then
+    return Some(Model.WindowError.Native('CreateEventW', cast C.LastError() as int64));
+  end if;
+
+  C.Store(Data.Signal, Id);
+  return None;
+end function;
+
+// Release the wake handle in Data after the last producer exits.
+public procedure Close(Data: Storage.View);
+begin
+  if C.Load(Data.Signal) <> 0 then
+    discard CloseHandle(C.Load(Data.Signal));
+  end if;
+end procedure;
+
+// Set the Title of the window in Data. Return the system error on failure.
+public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+begin
+  if Caption(C.Load(Data.Id), cast Title as C.WString) = 0 then
+    return Error(Model.WindowError.Native('SetWindowTextW', cast C.LastError() as int64));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Set Signal from any producer thread. Report a failed signal.
+public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+begin
+  if SetEvent(Signal) = 0 then
+    return Error(Model.WindowError.Native('SetEvent', cast C.LastError() as int64));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Drain one bounded batch for Data without starving deadlines or submitted work.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  case WaitOne(C.Load(Data.Signal), 0) of
+    when 0:
+      C.Store(Data.Woken, true);
+    when $ffffffff:
+      return Some(Model.WindowError.Native('WaitForSingleObject', cast C.LastError() as int64));
+    else
+      null;
+  end case;
+
+  var Item: Message := Message();
+  for I: int64 := 1 to 64 do
+    if Peek(var Item, 0, 0, 0, 1) = 0 then
+      break;
+    end if;
+
+    if Item.Number = $12 then
+      C.Store(Data.Closing, true);
+      break;
+    end if;
+
+    discard Translate(var Item);
+    discard Dispatch(var Item);
+    if C.Load(Data.Closing) then
+      break;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Block for a message or the wake event of Data. A negative Timeout means no deadline.
+// Return a system error on failure. The owner checks the original deadline again.
+public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+begin
+  const Interval: uint32 := if Timeout < 0 then
+    $ffffffff
+  else
+    cast Timeout as uint32
+  end if;
+  case WaitInput(1, Data.Signal, Interval, $04ff, 4) of
+    when 0:
+      C.Store(Data.Woken, true);
+    when $ffffffff:
+      return Some(
+        Model.WindowError.Native('MsgWaitForMultipleObjectsEx', cast C.LastError() as int64)
+      );
+    else
+      null;
+  end case;
+
+  return None;
+end function;
+
+#endif
+
+end unit;
+

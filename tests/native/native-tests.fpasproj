@@ -10,6 +10,7 @@
     "Tests.Native.Benchmarks",
     "Tests.Native.Debugger",
     "Tests.Native.Ffi",
+    "Tests.Native.Graphics",
     "Tests.Native.Gui.Host",
     "Tests.Native.Io",
     "Tests.Native.Net",
@@ -18,6 +19,7 @@
     "Tests.Native.Profile",
     "Tests.Native.Runtime",
     "Tests.Native.Text",
-    "Tests.Native.Toolchain"
+    "Tests.Native.Toolchain",
+    "Tests.Native.Window"
   ]
 }

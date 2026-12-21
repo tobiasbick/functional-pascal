@@ -1,0 +1,501 @@
+// [Documentation](../../../../docs/pascal/std/graphics/vulkan/example.md)
+
+program VulkanWindow;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+type Model = record
+  Blue: boolean := true;
+  Position: string := '';
+end record;
+
+type Action = enum
+  Draw;
+  Exit;
+  Escape;
+  Toggle;
+  Sync;
+  ChooseDisplay(Step: int64);
+  ChooseMode(Step: int64);
+  Apply;
+  Refresh;
+  Completed(Outcome: Window.Completion; Code: int64; Restore: int64);
+end enum;
+
+type Session = Mvu.Session of (Model, Window.Event, Window.Event, Action);
+
+type Transition = Mvu.Transition of (Model, Window.Event, Action);
+
+type Command = Mvu.Command of (Window.Event, Action);
+
+type Inbox = Mailboxes.Mailbox of Action;
+
+type Outcome = result of (boolean, Vulkan.VulkanError);
+
+type Host = record
+  Running: boolean := true;
+  Dirty: boolean := true;
+  Title: boolean := true;
+  Outputs: array of Window.Output := [];
+  Monitor: int64 := 0;
+  Choice: int64 := 0;
+  Selected: boolean := false;
+  Confirm: option of uint64 := None;
+  Retry: option of uint64 := None;
+  Notice: string := '';
+end record;
+
+function Request(State: Model; Value: Action): Transition;
+begin
+  return Transition(Model := State, Commands := [Command.Host(Mvu.HostRequest.Custom(Value))]);
+end function;
+
+function Update(State: Model; Input: Window.Event): Transition;
+begin
+  case Input.Kind of
+    when Window.Kind.Close:
+      return Request(State, Action.Exit);
+    when Window.Kind.Geometry, Window.Kind.Redraw, Window.Kind.Overflow:
+      return Request(State, Action.Draw);
+    when Window.Kind.Focus, Window.Kind.Topology:
+      return Request(State, Action.Refresh);
+    when Window.Kind.Mode:
+      return Request(State, Action.Completed(Input.Completion, Input.Status, Input.RestoreStatus));
+    when Window.Kind.Button:
+      if Input.Pressed and (Input.Code = 1) then
+        return Request(
+          Model(Blue := not State.Blue, Position := $" · {Input.X},{Input.Y}"),
+          Action.Draw
+        );
+      end if;
+    when Window.Kind.Key:
+      if Input.Pressed and not Input.Repeated then
+        case Input.Code of
+          when Window.Space:
+            return Request(Model(Blue := not State.Blue), Action.Draw);
+          when Window.KeyV:
+            return Request(State, Action.Sync);
+          when Window.Escape:
+            return Request(State, Action.Escape);
+          when Window.Enter, Window.KeypadEnter:
+            return Request(
+              State, if Input.Alt then
+                Action.Toggle
+              else
+                Action.Apply
+              end if
+            );
+          when Window.Left:
+            return Request(State, Action.ChooseDisplay(-1));
+          when Window.Right:
+            return Request(State, Action.ChooseDisplay(1));
+          when Window.Up:
+            return Request(State, Action.ChooseMode(1));
+          when Window.Down:
+            return Request(State, Action.ChooseMode(-1));
+          else
+            null;
+        end case;
+      end if;
+    when Window.Kind.Wake, Window.Kind.Motion, Window.Kind.Wheel:
+      null;
+  end case;
+
+  return Transition(Model := State);
+end function;
+
+function Now(): uint64;
+begin
+  return Time.MonotonicMilliseconds().Unwrap();
+end function;
+
+function Protocol(Backend: Window.Backend): string;
+begin
+  return case Backend of
+    when Window.Backend.Win32: 'Win32';
+    when Window.Backend.X11: 'X11';
+    when Window.Backend.Wayland: 'Wayland';
+    when Window.Backend.Automatic: 'unavailable';
+  end case;
+end function;
+
+function Describe(Mode: Window.Mode): string;
+begin
+  return case Mode of
+    when Window.Mode.Windowed: 'windowed';
+    when Window.Mode.Borderless: 'borderless';
+    when Window.Mode.Fullscreen: 'fullscreen';
+  end case;
+end function;
+
+function Checked of T(Value: result of (T, Window.WindowError)): result of (T, Vulkan.VulkanError);
+begin
+  case Value of
+    when Ok(const Item: T):
+      return Ok(Item);
+    when Error(const Failure: Window.WindowError):
+      return Error(Vulkan.VulkanError.WindowFailed(Failure));
+  end case;
+end function;
+
+function Refresh(Owner: Window.Handle; var Data: Host): Outcome;
+begin
+  Data.Outputs := try Checked(Window.Displays(Owner));
+  Data.Selected := false;
+  Data.Monitor := 0;
+  Data.Choice := 0;
+  for I: int64 := 0 to Data.Outputs.Length() - 1 do
+    if Data.Outputs[I].Current then
+      Data.Monitor := I;
+      break;
+    end if;
+  end for;
+
+  if (try Checked(Window.Inspect(Owner))).Mode <> Window.Mode.Fullscreen then
+    Data.Confirm := None;
+  end if;
+
+  Data.Title := true;
+  return Ok(true);
+end function;
+
+procedure Select(var Data: Host; Horizontal: int64; Vertical: int64);
+begin
+  const Count: int64 := Data.Outputs.Length();
+  Data.Title := true;
+  Data.Selected := false;
+  if Count = 0 then
+    Data.Notice := 'No output';
+    return;
+  end if;
+
+  Data.Monitor := (Data.Monitor + Count + Horizontal) mod Count;
+  const Item: Window.Output := Data.Outputs[Data.Monitor];
+  if Horizontal <> 0 then
+    Data.Choice := 0;
+  end if;
+
+  if not Item.CanSwitch or (Item.Modes.Length() = 0) then
+    Data.Notice := Item.Name + ' · physical mode unavailable';
+    return;
+  end if;
+  const Size: int64 := Item.Modes.Length();
+  Data.Choice := (Data.Choice + Size + Vertical) mod Size;
+  const Choice: Window.Resolution := Item.Modes[Data.Choice];
+  const Rate: string := if Choice.Numerator = 0 then
+    'unknown refresh rate'
+  elsif Choice.Denominator = 1 then
+    $"{Choice.Numerator} Hz"
+  else
+    $"{Choice.Numerator}/{Choice.Denominator} Hz"
+  end if;
+  Data.Notice := $"{Item.Name} · {Choice.Width}×{Choice.Height} · {Rate} · Enter to test";
+  Data.Selected := true;
+end procedure;
+
+function Change(Owner: Window.Handle; var Data: Host; Value: Window.ModeRequest): Outcome;
+begin
+  Data.Title := true;
+  Data.Selected := false;
+  case Window.RequestMode(Owner, Value) of
+    when Ok(_):
+      Data.Notice := 'Waiting for display';
+    when Error(Window.WindowError.ModeUnsupported):
+      Data.Notice := 'Display change unavailable';
+    when Error(Window.WindowError.Busy):
+      Data.Notice := 'A display change is pending';
+    when Error(Window.WindowError.ModeRejected):
+      Data.Notice := 'Display selection rejected';
+      return Refresh(Owner, var Data);
+    when Error(const Problem: Window.WindowError):
+      return Error(Vulkan.VulkanError.WindowFailed(Problem));
+  end case;
+
+  return Ok(true);
+end function;
+
+function Apply(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter;
+  var Data: Host;
+  Value: Action
+): Outcome;
+begin
+  const Current: Window.Snapshot := try Checked(Window.Inspect(Owner));
+  Data.Title := true;
+  case Value of
+    when Action.Exit:
+      Data.Running := false;
+    when Action.Draw:
+      Data.Dirty := true;
+    when Action.Refresh:
+      return Refresh(Owner, var Data);
+    when Action.Escape, Action.Toggle:
+      if Current.Mode <> Window.Mode.Windowed then
+        discard try Change(Owner, var Data, Window.ModeRequest.Windowed);
+        Data.Confirm := None;
+      elsif Value = Action.Escape then
+        discard try Checked(Window.RequestClose(Owner));
+      else
+        discard try Refresh(Owner, var Data);
+        if Data.Outputs.Length() > 0 then
+          const Target: Window.DisplayId := Data.Outputs[Data.Monitor].Id;
+          return Change(Owner, var Data, Window.ModeRequest.Borderless(Target));
+        else
+          Data.Notice := 'No output';
+        end if;
+      end if;
+    when Action.Sync:
+      const Enabled: boolean := (try Vulkan.Inspect(View)).VSync;
+      case Vulkan.RequestVSync(View, not Enabled) of
+        when Ok(true):
+          Data.Dirty := true;
+          Data.Notice := '';
+        when Ok(false):
+          Data.Notice := 'Wait for a drawable frame';
+        when Error(Vulkan.VulkanError.Unsupported(const Why: string)):
+          Data.Notice := 'Unavailable · ' + Why;
+        when Error(const Problem: Vulkan.VulkanError):
+          return Error(Problem);
+      end case;
+    when Action.ChooseDisplay(const Step: int64):
+      Select(var Data, Step, 0);
+    when Action.ChooseMode(const Step: int64):
+      Select(var Data, 0, Step);
+    when Action.Apply:
+      if Data.Confirm is Some(_) then
+        Data.Confirm := None;
+        Data.Notice := 'Temporary mode confirmed · Escape restores';
+      elsif Data.Selected and (Current.Mode = Window.Mode.Windowed) then
+        const Choice: Window.Resolution := Data.Outputs[Data.Monitor].Modes[Data.Choice];
+        return Change(Owner, var Data, Window.ModeRequest.Fullscreen(Choice));
+      end if;
+    when Action.Completed(const Result: Window.Completion, const Code: int64, const Undo: int64):
+      discard try Refresh(Owner, var Data);
+      Data.Dirty := true;
+      if Result = Window.Completion.Confirmed then
+        Data.Notice := '';
+        if Current.Mode = Window.Mode.Fullscreen then
+          Data.Confirm := Some(Now() + 15000);
+        end if;
+      else
+        Data.Notice := $"Display change failed ({Code}), restoration ({Undo})";
+      end if;
+  end case;
+
+  return Ok(true);
+end function;
+
+function Earlier(Left: option of uint64; Right: uint64): option of uint64;
+begin
+  return if (Left is None) or (Right < Left.Unwrap()) then
+    Some(Right)
+  else
+    Left
+  end if;
+end function;
+
+function Caption(State: Model; Current: Window.Snapshot; Info: Vulkan.Info; Data: Host): string;
+begin
+  const Sync: string := if Info.VSync then
+    'FIFO'
+  else
+    'Immediate'
+  end if;
+  const Style: string := Describe(Current.Mode);
+  var Text: string := $"FPAS · {Protocol(Info.Desktop)} · {Current.Width}×{Current.Height} · {Style} · {Sync}" +
+    State.Position;
+  if Data.Confirm is Some(_) then
+    const Stamp: uint64 := Now();
+    const Remaining: uint64 := if Stamp < Data.Confirm.Unwrap() then
+      (Data.Confirm.Unwrap() - Stamp + 999) div 1000
+    else
+      0
+    end if;
+    Text := Text + $" · Enter to keep · Restore in {Remaining} s";
+  elsif Data.Notice <> '' then
+    Text := Text + ' · ' + Data.Notice;
+  end if;
+
+  return Text;
+end function;
+
+function Pump(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter;
+  var State: Session;
+  Actions: Inbox
+): Outcome;
+begin
+  var Data: Host := Host();
+  discard try Refresh(Owner, var Data);
+  const Once: boolean := '--once' in Process.Arguments();
+  const Until: uint64 := Now() + 5000;
+  const Initial: Vulkan.Info := try Vulkan.Inspect(View);
+  Console.WriteLn(
+    $"{Initial.Name} · queues {Initial.GraphicsQueue}/{Initial.PresentQueue} · presentation fences {Initial.PresentFences}"
+  );
+  Console.WriteLn(
+    'Space or click changes color · V switches VSync · Alt+Enter toggles fullscreen · Escape returns or closes'
+  );
+  Console.WriteLn(
+    'Left/right selects an output · Up/down selects a mode · Enter tests and confirms'
+  );
+
+  while Data.Running do
+    for I: int64 := 1 to 64 do
+      const Item: option of Window.Event := try Checked(Window.Poll(Owner));
+      if Item is None then
+        break;
+      end if;
+
+      Mvu.Dispatch(var State, Item.Unwrap());
+      case Mailboxes.Receive(Actions, 0) of
+        when Mailboxes.Delivery.Received(const Value: Action):
+          discard try Apply(Owner, View, var Data, Value);
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          null;
+      end case;
+
+      if not Data.Running then
+        break;
+      end if;
+    end for;
+
+    if not Data.Running then
+      break;
+    end if;
+
+    const Stamp: uint64 := Now();
+    var Deadline: option of uint64 := None;
+    if Once then
+      if Stamp >= Until then
+        Console.WriteErrorLn('No frame within five seconds.');
+        return Ok(false);
+      end if;
+
+      Deadline := Some(Until);
+    end if;
+
+    if Data.Confirm is Some(_) then
+      if Stamp >= Data.Confirm.Unwrap() then
+        discard try Change(Owner, var Data, Window.ModeRequest.Windowed);
+        Data.Confirm := None;
+      else
+        Deadline := Earlier(Earlier(Deadline, Data.Confirm.Unwrap()), Stamp + 1000);
+        Data.Title := true;
+      end if;
+    end if;
+    const Current: Window.Snapshot := try Checked(Window.Inspect(Owner));
+    if Data.Dirty and Current.Visible and not Current.Transitioning then
+      if (Data.Retry is None) or (Stamp >= Data.Retry.Unwrap()) then
+        const Color: Vulkan.Color := if Mvu.Model(State).Blue then
+          Vulkan.Color(Blue := 1.0)
+        else
+          Vulkan.Color(Red := 1.0, Green := 1.0)
+        end if;
+        const Status: Vulkan.Frame := try Vulkan.PresentClear(View, Current.Revision, Color);
+        Data.Dirty := Status <> Vulkan.Frame.Presented;
+        Data.Retry := if Data.Dirty then
+          Some(Now() + 8)
+        else
+          None
+        end if;
+        if Once and not Data.Dirty then
+          Data.Running := false;
+        end if;
+      end if;
+
+      if Data.Retry is Some(_) then
+        Deadline := Earlier(Deadline, Data.Retry.Unwrap());
+      end if;
+    end if;
+
+    if Data.Title then
+      const Info: Vulkan.Info := try Vulkan.Inspect(View);
+      const Text: string := Caption(Mvu.Model(State), Current, Info, Data);
+      discard try Checked(Window.SetTitle(Owner, Text));
+      Console.WriteLn(Text);
+      Data.Title := false;
+    end if;
+
+    if Data.Running then
+      discard try Checked(Window.Wait(Owner, Deadline));
+    end if;
+  end while;
+
+  return Ok(not Once or not Data.Dirty);
+end function;
+
+function Run(Owner: Window.Handle; View: Vulkan.Presenter): Outcome;
+begin
+  const Actions: Inbox := Mailboxes.Open(8);
+  var State: Session := Mvu.Start(
+    Model(), Update,
+    procedure(Current: Model; Notification: Mvu.HostRequest of Action) begin
+      case Notification of
+        when Mvu.HostRequest.Custom(const Value: Action):
+          if Mailboxes.Offer(Actions, Value) <> Mailboxes.Admission.Accepted then
+            panic('Host queue full');
+          end if;
+        when Mvu.HostRequest.Control(_):
+          null;
+      end case;
+    end procedure, 64
+  );
+  const Answer: Outcome := Pump(Owner, View, var State, Actions);
+  Mvu.Close(var State);
+  Mailboxes.Close(Actions);
+  return Answer;
+end function;
+
+function Start(): result of (boolean, Window.WindowError);
+begin
+  const Args: array of string := Process.Arguments();
+  const Desktop: Window.Backend := if '--x11' in Args then
+    Window.Backend.X11
+  elsif '--wayland' in Args then
+    Window.Backend.Wayland
+  else
+    Window.Backend.Automatic
+  end if;
+  using const Owner: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS Vulkan', Desktop := Desktop)
+  );
+  const State: Window.Snapshot := try Window.Inspect(Owner);
+  if State.Fallback is Some(_) then
+    Console.Write('Using X11 after Wayland failed · ');
+    Console.WriteLn(State.Fallback.Unwrap());
+  end if;
+
+  case Vulkan.WithPresentation(Owner, Vulkan.Options(), Run) of
+    when Ok(const Success: boolean):
+      return Ok(Success);
+    when Error(const Failure: Vulkan.VulkanError):
+      Console.WriteError('Vulkan presentation failed · ');
+      Console.WriteErrorLn(Failure);
+      return Ok(false);
+  end case;
+end function;
+
+begin
+  case Start() of
+    when Error(const Failure: Window.WindowError):
+      Console.WriteError('Cannot open the requested window · ');
+      Console.WriteErrorLn(Failure);
+      Process.SetExitCode(1);
+    when Ok(const Success: boolean):
+      if not Success then
+        Process.SetExitCode(1);
+      end if;
+  end case;
+end;
+
+end program;
+

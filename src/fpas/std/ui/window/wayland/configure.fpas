@@ -1,0 +1,174 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Configure;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Modes as Modes;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+procedure Resize(Data: Storage.View);
+begin
+  const Width: int32 := C.Load(Data.Wayland.LogicalWidth);
+  const Height: int32 := C.Load(Data.Wayland.LogicalHeight);
+  const Factor: int32 := C.Load(Data.Wayland.Scale);
+  if (Width <= 0) or (Height <= 0) or (Width > 2147483647 div Factor) or (Height > 2147483647 div
+    Factor)
+  then
+    C.Store(Data.Wayland.Failed, true);
+    return;
+  end if;
+
+  Storage.Resize(Data, Width * Factor, Height * Factor, Factor * 96, true);
+end procedure;
+
+// Choose the largest entered output scale for Data. Update the buffer scale once.
+public procedure Scale(Data: Storage.View);
+begin
+  if (C.Load(Data.Id) = 0) or (Client.Version(C.Load(Data.Id)) < 3) then
+    return;
+  end if;
+  var Factor: int32 := 1;
+  for I: int64 := 0 to 31 do
+    const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+    if C.Load(Item.Entered) and (C.Load(Item.Scale) > Factor) then
+      Factor := C.Load(Item.Scale);
+    end if;
+  end for;
+
+  if C.Load(Data.Wayland.Scale) <> Factor then
+    Client.Send(C.Load(Data.Id), 8, [Protocol.Argument(Signed := Factor)]);
+    C.Store(Data.Wayland.Scale, Factor);
+    if C.Load(Data.Wayland.Configured) then
+      Resize(Data);
+    end if;
+  end if;
+end procedure;
+
+// Process an output event Opcode with Args for Proxy belonging to Data.
+public procedure Output(Data: Storage.View; Proxy: uint64; Opcode: uint32; Args: Client.Arguments);
+begin
+  for I: int64 := 0 to 31 do
+    const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+    if C.Load(Item.Proxy) <> Proxy then
+      continue;
+    end if;
+
+    case Opcode of
+      when 0:
+        C.Store(Item.X, Client.At(Args, 0).Signed);
+        C.Store(Item.Y, Client.At(Args, 1).Signed);
+      when 1:
+        if (Client.At(Args, 0).Number and 1) <> 0 then
+          C.Store(Item.Width, Client.At(Args, 1).Signed);
+          C.Store(Item.Height, Client.At(Args, 2).Signed);
+          C.Store(Item.Rate, Client.At(Args, 3).Signed);
+        end if;
+      when 2:
+        Transitions.Invalidate(Data.Screens);
+        Scale(Data);
+      when 3:
+        const Factor: int32 := Client.At(Args, 0).Signed;
+        if (Factor > 0) and (Factor <= 64) then
+          C.Store(Item.Scale, Factor);
+        end if;
+      else
+        null;
+    end case;
+
+    return;
+  end for;
+end procedure;
+
+// Record whether Data entered or left the output Proxy according to Entered.
+public procedure Enter(Data: Storage.View; Proxy: uint64; Entered: boolean);
+begin
+  for I: int64 := 0 to 31 do
+    const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+    if C.Load(Item.Proxy) = Proxy then
+      C.Store(Item.Entered, Entered);
+      Scale(Data);
+      Transitions.Invalidate(Data.Screens);
+      return;
+    end if;
+  end for;
+end procedure;
+
+// Save one toplevel suggestion from Args. Apply it only on surface configure for Data.
+public procedure Suggest(Data: Storage.View; Args: Client.Arguments);
+begin
+  C.Store(Data.Wayland.Width, Client.At(Args, 0).Signed);
+  C.Store(Data.Wayland.Height, Client.At(Args, 1).Signed);
+  C.Store(Data.Wayland.Full, false);
+  C.Store(Data.Wayland.Active, false);
+  const States: option of cpointer of Protocol.Values := Client.At(Args, 2).ArrayValue;
+  if States is None then
+    return;
+  end if;
+  const Values: Protocol.Values := C.Load(States.Unwrap());
+  if (Values.Data is None) or (Values.Size > 4096) then
+    return;
+  end if;
+
+  for I: int64 := 0 to (cast Values.Size as int64) div 4 - 1 do
+    case C.Load(C.Offset(Values.Data.Unwrap(), I)) of
+      when 2:
+        C.Store(Data.Wayland.Full, true);
+      when 4:
+        C.Store(Data.Wayland.Active, true);
+      else
+        null;
+    end case;
+  end for;
+end procedure;
+
+// Acknowledge Serial on Data before exposing the new geometry to the presenter.
+public procedure Apply(Data: Storage.View; Serial: uint32);
+begin
+  Client.Send(C.Load(Data.Wayland.Role), 4, [Protocol.Argument(Number := Serial)]);
+  const Full: boolean := C.Load(Data.Wayland.Full);
+  const Width: int32 := C.Load(Data.Wayland.Width);
+  const Height: int32 := C.Load(Data.Wayland.Height);
+  if Width > 0 then
+    C.Store(Data.Wayland.LogicalWidth, Width);
+  elsif not Full then
+    C.Store(Data.Wayland.LogicalWidth, C.Load(Data.Wayland.SavedWidth));
+  end if;
+
+  if Height > 0 then
+    C.Store(Data.Wayland.LogicalHeight, Height);
+  elsif not Full then
+    C.Store(Data.Wayland.LogicalHeight, C.Load(Data.Wayland.SavedHeight));
+  end if;
+
+  if not Full then
+    C.Store(Data.Wayland.SavedWidth, C.Load(Data.Wayland.LogicalWidth));
+    C.Store(Data.Wayland.SavedHeight, C.Load(Data.Wayland.LogicalHeight));
+  end if;
+
+  C.Store(Data.Wayland.Configured, true);
+  Resize(Data);
+  if C.Load(Data.Wayland.Keyboard) = 0 then
+    Storage.Focus(Data, C.Load(Data.Wayland.Active));
+  end if;
+  const Actual: Display.Mode := if Full then
+    Display.Mode.Borderless
+  else
+    Display.Mode.Windowed
+  end if;
+  Modes.Acknowledge(Data, Actual);
+end procedure;
+
+#endif
+
+end unit;
+

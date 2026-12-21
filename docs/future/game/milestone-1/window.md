@@ -4,14 +4,14 @@
 Support one top-level window on the main OS thread first. Keep a window identity in each event.
 The program chooses when to wait, update and present.
 
-## Proposed operations
+## Window operations
 
-The names describe the contract for the first implementation. They are absent from the SDK.
+The [window handbook](../../../pascal/std/ui/window.md) describes the callable interface.
 
 | Operation | Inputs | Successful result |
 | --- | --- | --- |
-| `Open` | Title, initial client size, optional display and resize policy | A scoped `Window` on the calling thread |
-| `Inspect` | Borrowed window | A snapshot with backend, confirmed geometry, scale, mode, display, focus, visibility and capabilities |
+| `Open` | Title, initial client size and desktop preference | A scoped `Window.Handle` on the calling thread |
+| `Inspect` | Borrowed window | A snapshot with backend, confirmed geometry, scale, mode, topology, focus and visibility |
 | `SetTitle` | Borrowed window and title without embedded NUL | Submit a title change to the window system. |
 | `Poll` | Borrowed window | The next event or an empty option, without waiting |
 | `Wait` | Borrowed window and optional absolute monotonic deadline | Input, a wake request, close or deadline expiry. Leave events for `Poll`. |

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-window-tests",
+  "kind": "tests",
+  "outputDir": "../../../../build/std-window-tests",
+  "root": "../../../..",
+  "namespaces": ["Tests.Fpas.Std.Ui.Window"]
+}

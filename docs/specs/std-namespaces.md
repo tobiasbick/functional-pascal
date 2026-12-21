@@ -65,6 +65,7 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
+| [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
 | `Std.Interop.C` | Describe C types and access C memory |
 | `Std.Io.Fs` | Filesystem metadata and the shared `IoError` family |
 | `Std.Io.Fs.File` | Read, write, copy, move, and delete files |
@@ -119,6 +120,7 @@ The public catalogue is the `exports` list in
 | `Std.Time.Calendar` | Gregorian dates, civil times, calendar arithmetic, and ISO weeks |
 | `Std.Time.Zones` | UTC offsets, named and local time zone rules, and RFC 3339 timestamps |
 | `Std.Ui.Tui` | Terminal row drawing, styling and display-cell measurement |
+| [`Std.Ui.Window`](../pascal/std/ui/window.md) | Native windows, display modes and input for a caller-owned event loop |
 | [`Std.Ui.Tui.Editor`](../pascal/std/ui/tui/editor.md) | Text editing, cursor movement and selection in terminal fields |
 | `Std.Ui.Tui.Views` | Declarative terminal views and layout options |
 | `Std.Ui.Tui.Frames` | Cell rendering, frame presentation, and visible control routing |
@@ -172,6 +174,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Gzip.Crc32`, `Std.Compress.Gzip.Deflate`, `Std.Compress.Gzip.History`, `Std.Compress.Gzip.Huffman`, `Std.Compress.Gzip.Inflate` | `Std.Compress.Gzip` |
+| `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
 | `Std.Net.Http.Direct`, `Std.Net.Http.Duplex`, `Std.Net.Http.Exchange`, `Std.Net.Http.Proxy`, `Std.Net.Http.Retry` | `Std.Net.Http` |
@@ -221,6 +224,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Ui.Gui.Social.Native`, `Std.Ui.Gui.Social.Surface`, `Std.Ui.Gui.Social.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Mvu.Jobs`, `Std.Ui.Mvu.Types` | `Std.Ui.Mvu` |
 | `Std.Ui.Tui.Cells`, `Std.Ui.Tui.Layout` | `Std.Ui.Tui` |
+| `Std.Ui.Window.*` | `Std.Ui.Window` |
 | `Std.Time.Arithmetic`, `Std.Time.Iso` | `Std.Time` |
 | `Std.Time.Zones.Posix`, `Std.Time.Zones.Rules`, `Std.Time.Zones.Tzif`, `Std.Time.Zones.Windows` | `Std.Time.Zones` |
 | `Std.Text.Unicode.Data.*`, `Std.Text.Unicode.Graphemes`, `Std.Text.Unicode.Normalize`, `Std.Text.Unicode.Tables` | `Std.Text.Unicode` |
@@ -262,6 +266,8 @@ Moving a directory does not rename an API.
   sessions through the same interface.
 - [`Std.Ui.Gui`](../pascal/std/ui/gui/host.md) owns the desktop host and keeps
   the CUI bindings private. `Std.Console` owns terminal primitives.
+- [`Std.Ui.Window`](../pascal/std/ui/window.md) owns native windows, display modes and input.
+  [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
 
 ## Reserved names
 
@@ -270,8 +276,7 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Native windows | `Std.Ui.Window` | Windows, display modes and input for a caller-owned [event loop](../future/game/milestone-1/window.md) |
-| Graphics | `Std.Graphics`, `Std.Graphics.Vulkan` | [Portable drawing](../future/game/graphics.md) and [explicit Vulkan presentation](../future/game/milestone-1/vulkan.md) |
+| Graphics | `Std.Graphics` | [Portable drawing](../future/game/graphics.md) |
 | Audio | `Std.Audio` | [Playback and mixing](../future/game/audio/README.md) independent of desktop controls |
 | Games | `Std.Game` | [Simulation and game sessions](../future/game/engine.md) that can run without a window or sound device |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |

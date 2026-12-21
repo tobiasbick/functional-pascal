@@ -1,0 +1,164 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/linux.md)
+
+unit Std.Ui.Window.Linux.Signals;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Descriptor = record
+  Id: int32;
+  Events: int16;
+  Returned: int16;
+end record;
+
+// Readiness after poll. An interruption returns no ready flags.
+public type Ready = record
+  // The display connection can supply events.
+  public Readable: boolean := false;
+  // The Wayland outgoing queue can resume.
+  public Writable: boolean := false;
+end record;
+
+@C.SaveError
+function EventFd(Initial: uint32; Flags: int32): int32 external System name 'eventfd';
+
+@C.SaveError
+function Read(Id: int32; var Value: uint64; Count: uint64): int64 external System name 'read';
+
+@C.SaveError
+function Write(Id: int32; var Value: uint64; Count: uint64): int64 external System name 'write';
+
+@C.SaveError
+function Poll(
+  Items: cpointer of Descriptor;
+  Count: uint64;
+  Timeout: int32
+): int32 external System name 'poll';
+
+// Close an owned descriptor Id once, including zero.
+public function CloseFd(Id: int32): int32 external System name 'close';
+
+// Return the current native thread token for owner checks.
+public function Thread(): uint64 external System name 'pthread_self';
+
+// Make a nonblocking, close-on-exec wake descriptor for Data. Store fd + 1.
+public function Open(Data: Storage.View): option of Model.WindowError;
+begin
+  const Id: int32 := EventFd(0, $80800);
+  if Id < 0 then
+    return Some(Model.WindowError.Native('eventfd', cast C.LastError() as int64));
+  end if;
+
+  C.Store(Data.Signal, (cast Id as uint64) + 1);
+  C.Store(Data.Thread, Thread());
+  return None;
+end function;
+
+// Release the wake descriptor in Data after all producers have stopped.
+public procedure Close(Data: Storage.View);
+begin
+  if C.Load(Data.Signal) <> 0 then
+    discard CloseFd(cast (C.Load(Data.Signal) - 1) as int32);
+    C.Store(Data.Signal, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Signal the encoded eventfd Signal. Saturation already guarantees a pending wake.
+public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+begin
+  var One: uint64 := 1;
+  while true do
+    if Write(cast (Signal - 1) as int32, var One, 8) = 8 then
+      return Ok(true);
+    end if;
+    const Code: int32 := C.LastError();
+    if Code = 11 then
+      return Ok(true);
+    end if;
+
+    if Code <> 4 then
+      return Error(Model.WindowError.Native('write(eventfd)', cast Code as int64));
+    end if;
+  end while;
+end function;
+
+// Consume coalesced wake notifications on Data without blocking.
+public function Drain(Data: Storage.View): option of Model.WindowError;
+begin
+  var Count: uint64 := 0;
+  while true do
+    if Read(cast (C.Load(Data.Signal) - 1) as int32, var Count, 8) = 8 then
+      C.Store(Data.Woken, true);
+      return None;
+    end if;
+    const Code: int32 := C.LastError();
+    if Code = 11 then
+      return None;
+    end if;
+
+    if Code <> 4 then
+      return Some(Model.WindowError.Native('read(eventfd)', cast Code as int64));
+    end if;
+  end while;
+end function;
+
+// Wait on Connection and the wake signal in Data for Timeout milliseconds.
+// WatchWrite requests writable readiness too. The caller recomputes an interrupted timeout.
+public function Wait(
+  Data: Storage.View;
+  Connection: int32;
+  WatchWrite: boolean;
+  Timeout: int32
+): result of (Ready, Model.WindowError);
+begin
+  if Connection < 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  using const Items: C.Block of Descriptor := C.Allocate(2);
+  Items.Store(
+    0, Descriptor(
+      Id := Connection, Events := if WatchWrite then
+        5
+      else
+        1
+      end if
+    )
+  );
+  Items.Store(1, Descriptor(Id := cast (C.Load(Data.Signal) - 1) as int32, Events := 1));
+  const Count: int32 := Poll(Items.Address(), 2, Timeout);
+  if Count < 0 then
+    const Code: int32 := C.LastError();
+    if Code = 4 then
+      return Ok(Ready());
+    end if;
+
+    return Error(Model.WindowError.Native('poll', cast Code as int64));
+  end if;
+  const Display: int16 := Items.Load(0).Returned;
+  const Signal: int16 := Items.Load(1).Returned;
+  if ((Display or Signal) and $38) <> 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  if (Signal and 1) <> 0 then
+    const Failure: option of Model.WindowError := Drain(Data);
+    if Failure is Some(_) then
+      return Error(Failure.Unwrap());
+    end if;
+  end if;
+
+  return Ok(Ready(Readable := (Display and 1) <> 0, Writable := (Display and 4) <> 0));
+end function;
+
+#endif
+
+end unit;
+

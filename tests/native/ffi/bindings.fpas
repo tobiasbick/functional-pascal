@@ -1,0 +1,54 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+unit Tests.Native.Ffi.Bindings;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure ImportedConstantUsesTheDeclaringLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const LibraryName: string := 'fpas-ffi-features';
+  discard File.Copy(
+    Foreign.Library(LibraryName),
+    Harness.Join(Work.Directory, Foreign.LibraryFileName(LibraryName))
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"readbinding","entry":"main.fpas","namespaces":["Api"],"output":"app.exe"}'
+  );
+  // A data-only unit is retired before lowering the caller's body.
+  Harness.Write(
+    Work.Directory, 'api.fpas',
+    'unit Api; library Lib ''fpas-ffi-features''; '#10
+    'public const Counter: cpointer of int32 external Lib name ''ffi_features_counter''; '#10
+    'end unit;'
+  );
+  const Environment: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  for Name: string in ['Other', 'Lib'] do
+    Harness.Write(
+      Work.Directory, 'main.fpas',
+      'program Main; uses Std.Interop.C as C; uses Api as Source; '#10
+      'library ' + Name + ' ''absent-caller-library''; '#10
+      'begin if not C.Available(Source.Counter) or (C.Load(Source.Counter) <> 3) then '#10
+      'panic(''wrong external data binding''); end if; end; end program;'
+    );
+    discard Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 0);
+    discard Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 0);
+    discard Harness.Compiler(Work.Directory, ['build', 'app.fpasproj'], 0);
+    discard Harness.RunWithEnv(Work.Directory, 'app.exe', [], Environment, [], 0, '');
+  end for;
+end procedure;
+
+end unit;
+

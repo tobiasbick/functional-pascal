@@ -5,12 +5,13 @@ Present one color through Vulkan. No graphics pipeline, shader compiler or asset
 
 ## Public lifetime
 
-Propose `WithPresentation(Window, Options, Body)`. The call borrows the window and runs an immediate FPAS body on the window thread.
+Use [`WithPresentation(Owner, Settings, Body)`](../../../pascal/std/graphics/vulkan.md).
+The call borrows the window and runs an immediate FPAS body on the window thread.
 The body drives the event loop. It borrows the presenter for the duration of the call.
 The presenter owns the surface, device, swapchain and synchronization objects. It releases them before returning.
 Keep the window alive through surface destruction. No driver object can escape through the result.
 
-| Proposed operation | Contract |
+| Operation | Contract |
 | --- | --- |
 | `Inspect` | Return the selected device, API version, surface kind, format, pixel extent, present mode and enabled features. |
 | `PresentClear` | Accept a confirmed geometry revision and finite RGBA values in the range 0 to 1. Report presented, deferred, or rebuild required. |

@@ -1,0 +1,207 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Desktop;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Input as Input;
+uses Std.Ui.Window.X11.Properties as Properties;
+uses Std.Ui.Window.X11.RandR as RandR;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+@C.Layout
+type Screen = record
+  Root: uint32;
+  ColorMap: uint32;
+  White: uint32;
+  Black: uint32;
+  Masks: uint32;
+  Width: uint16;
+  Height: uint16;
+  MillimetersX: uint16;
+  MillimetersY: uint16;
+  MinMaps: uint16;
+  MaxMaps: uint16;
+  Visual: uint32;
+  Backing: uint8;
+  Under: uint8;
+  Depth: uint8;
+  DepthCount: uint8;
+end record;
+
+@C.Layout
+type Iterator = record
+  Item: option of cpointer of Screen;
+  Remaining: int32;
+  Offset: int32;
+end record;
+
+function Connect(Name: uint64; var Index: int32): uint64 external Xcb name 'xcb_connect';
+
+procedure Disconnect(Connection: uint64) external Xcb name 'xcb_disconnect';
+
+function ErrorCode(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
+
+function Setup(Connection: uint64): uint64 external Xcb name 'xcb_get_setup';
+
+function Screens(SetupData: uint64): Iterator external Xcb name 'xcb_setup_roots_iterator';
+
+procedure NextScreen(var Current: Iterator) external Xcb name 'xcb_screen_next';
+
+function AllocateId(Connection: uint64): uint32 external Xcb name 'xcb_generate_id';
+
+function Create(
+  Connection: uint64;
+  Depth: uint8;
+  Id: uint32;
+  Root: uint32;
+  X: int16;
+  Y: int16;
+  Width: uint16;
+  Height: uint16;
+  Border: uint16;
+  ClassId: uint16;
+  Visual: uint32;
+  Mask: uint32;
+  var Values: uint32
+): Properties.Cookie external Xcb name 'xcb_create_window_checked';
+
+function Map(
+  Connection: uint64;
+  Id: uint32
+): Properties.Cookie external Xcb name 'xcb_map_window_checked';
+
+function Destroy(
+  Connection: uint64;
+  Id: uint32
+): Properties.Cookie external Xcb name 'xcb_destroy_window_checked';
+
+function AwaitMap(Data: Storage.View): option of Model.WindowError;
+begin
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 3000;
+  while not C.Load(Data.X.Mapped) do
+    const Failure: option of Model.WindowError := Input.Poll(Data);
+    if Failure is Some(_) then
+      return Failure;
+    end if;
+
+    if C.Load(Data.X.Mapped) then
+      break;
+    end if;
+    const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+    if C.Load(Data.Closing) or (Now >= Deadline) then
+      return Some(Model.WindowError.Native('MapNotify', 0));
+    end if;
+
+    C.Store(Data.X.CheckMode, false);
+    const Problem: option of Model.WindowError := Input.Wait(
+      Data,
+      cast (Deadline - Now) as int32,
+      true
+    );
+    if Problem is Some(_) then
+      return Problem;
+    end if;
+  end while;
+
+  return None;
+end function;
+
+// Open an XCB connection for Settings and map the window in Data. The caller
+// releases any partial connection on failure.
+public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+begin
+  if not C.Available(Connect) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+  var Index: int32 := 0;
+  const Connection: uint64 := Connect(0, var Index);
+  C.Store(Data.Protocol, cast 2 as int32);
+  C.Store(Data.Instance, Connection);
+  if (Connection = 0) or (ErrorCode(Connection) <> 0) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+
+  var Current: Iterator := Screens(Setup(Connection));
+  while (Index > 0) and (Current.Remaining > 0) do
+    NextScreen(var Current);
+    Index := Index - 1;
+  end while;
+
+  if (Current.Remaining <= 0) or (Current.Item is None) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+  const Selected: Screen := C.Load(Current.Item.Unwrap());
+  C.Store(Data.X.Root, Selected.Root);
+  C.Store(Data.X.Width, Selected.Width);
+  C.Store(Data.X.Height, Selected.Height);
+  C.Store(Data.Width, Settings.Width);
+  C.Store(Data.Height, Settings.Height);
+  C.Store(Data.Dpi, cast 96 as int32);
+  const Id: uint32 := AllocateId(Connection);
+  var Mask: uint32 := $62804f;
+  const Created: int64 := Properties.Status(
+    Connection, Create(
+      Connection,
+      Selected.Depth,
+      Id,
+      Selected.Root,
+      0,
+      0,
+      cast Settings.Width as uint16,
+      cast Settings.Height as uint16,
+      0,
+      1,
+      Selected.Visual,
+      $800,
+      var Mask
+    )
+  );
+  if Created <> 0 then
+    return Some(Model.WindowError.Native('xcb_create_window', Created));
+  end if;
+
+  C.Store(Data.Id, cast Id as uint64);
+  case Properties.Open(Data, Settings.Title) of
+    when Error(const Problem: Model.WindowError):
+      return Some(Problem);
+    when Ok(_):
+      null;
+  end case;
+
+  RandR.Discover(Data);
+  const Mapped: int64 := Properties.Status(Connection, Map(Connection, Id));
+  if Mapped <> 0 then
+    return Some(Model.WindowError.Native('xcb_map_window', Mapped));
+  end if;
+
+  return AwaitMap(Data);
+end function;
+
+// Destroy the mapped window in Data and release its connection after surface cleanup.
+public procedure Close(Data: Storage.View);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  if Connection = 0 then
+    return;
+  end if;
+
+  if (C.Load(Data.Id) <> 0) and not C.Load(Data.X.Disconnected) then
+    discard Properties.Status(Connection, Destroy(Connection, cast C.Load(Data.Id) as uint32));
+  end if;
+
+  Disconnect(Connection);
+  C.Store(Data.Instance, cast 0 as uint64);
+  C.Store(Data.Id, cast 0 as uint64);
+end procedure;
+
+#endif
+
+end unit;
+

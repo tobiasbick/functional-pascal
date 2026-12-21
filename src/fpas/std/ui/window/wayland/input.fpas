@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Input;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+function Pixel(Value: int32; Scale: int32): int32;
+begin
+  return cast ((cast Value as int64 * cast Scale as int64) div 256) as int32;
+end function;
+
+// Decode one pointer Opcode on Data. Args uses the negotiated wl_pointer v4 layout.
+public procedure Pointer(Data: Storage.View; Opcode: uint32; Args: Client.Arguments);
+begin
+  const Scale: int32 := C.Load(Data.Wayland.Scale);
+  if (Opcode = 0) or (Opcode = 2) then
+    const Index: int64 := if Opcode = 0 then
+      2
+    else
+      1
+    end if;
+    C.Store(Data.Wayland.PointerX, Client.At(Args, Index).Signed);
+    C.Store(Data.Wayland.PointerY, Client.At(Args, Index + 1).Signed);
+  end if;
+  const X: int32 := Pixel(C.Load(Data.Wayland.PointerX), Scale);
+  const Y: int32 := Pixel(C.Load(Data.Wayland.PointerY), Scale);
+  case Opcode of
+    when 0, 2:
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := X, Y := Y));
+    when 3:
+      const Button: int32 := Client.At(Args, 2).Signed;
+      const Code: int32 := case Button of
+        when $110: 1;
+        when $112: 2;
+        when $111: 3;
+        when $113: 4;
+        when $114: 5;
+        else 0;
+      end case;
+      Storage.Push(
+        Data, Events.Event(
+          Kind := Events.Kind.Button, X := X, Y := Y, Code := Code,
+          NativeCode := Button, Pressed := Client.At(Args, 3).Number = 1
+        )
+      );
+    when 4:
+      const Vertical: boolean := Client.At(Args, 1).Number = 0;
+      const Delta: int32 := Pixel(Client.At(Args, 2).Signed, 12);
+      Storage.Push(
+        Data, Events.Event(
+          Kind := Events.Kind.Wheel, X := X, Y := Y,
+          DeltaX := if Vertical then
+            0
+          else
+            Delta
+          end if, DeltaY := if Vertical then
+            -Delta
+          else
+            0
+          end if
+        )
+      );
+    else
+      null;
+  end case;
+end procedure;
+
+procedure Key(Data: Storage.View; Code: int32; Down: boolean);
+begin
+  Storage.Push(
+    Data,
+    Events.Event(Kind := Events.Kind.Key, Code := Code, NativeCode := Code, Pressed := Down)
+  );
+  if Down and (C.Load(Data.Wayland.Rate) > 0) and (Code > 0) and (Code < 512)
+    and (Code <> 29) and (Code <> 42) and (Code <> 54) and (Code <> 56) and (Code <> 97)
+    and (Code <>
+    100)
+  then
+    C.Store(Data.Wayland.RepeatKey, Code);
+    C.Store(
+      Data.RepeatDeadline,
+      Time.MonotonicMilliseconds().Unwrap() + cast C.Load(Data.Wayland.Delay) as uint64
+    );
+  elsif Code = C.Load(Data.Wayland.RepeatKey) then
+    C.Store(Data.RepeatDeadline, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Process keyboard Opcode and Args for Data. Keyboard layout text is outside this API.
+// Close the keymap descriptor even when the client only uses physical key codes.
+public procedure Keyboard(Data: Storage.View; Opcode: uint32; Args: Client.Arguments);
+begin
+  case Opcode of
+    when 0:
+      discard Signals.CloseFd(Client.At(Args, 1).Signed);
+    when 1:
+      Storage.Focus(Data, true);
+      const Held: option of cpointer of Protocol.Values := Client.At(Args, 2).ArrayValue;
+      if Held is Some(_) then
+        const ArrayData: Protocol.Values := C.Load(Held.Unwrap());
+        if (ArrayData.Data is Some(_)) and (ArrayData.Size <= 2048) then
+          for I: int64 := 0 to (cast ArrayData.Size as int64) div 4 - 1 do
+            const Code: uint32 := C.Load(C.Offset(ArrayData.Data.Unwrap(), I));
+            if Code < 512 then
+              C.Store(C.Element(Data.Pending.Keys, cast Code as int64), true);
+            end if;
+          end for;
+        end if;
+      end if;
+    when 2:
+      Storage.Focus(Data, false);
+    when 3:
+      Key(Data, Client.At(Args, 2).Signed, Client.At(Args, 3).Number = 1);
+    when 5:
+      const Rate: int32 := Client.At(Args, 0).Signed;
+      const Delay: int32 := Client.At(Args, 1).Signed;
+      if (Rate >= 0) and (Rate <= 1000) and (Delay >= 0) then
+        C.Store(Data.Wayland.Rate, Rate);
+        C.Store(Data.Wayland.Delay, Delay);
+      end if;
+
+      C.Store(Data.RepeatDeadline, cast 0 as uint64);
+    else
+      null;
+  end case;
+end procedure;
+
+// Emit at most one repeat for Data and rearm only while its key is held.
+public procedure RepeatKey(Data: Storage.View);
+begin
+  const Deadline: uint64 := C.Load(Data.RepeatDeadline);
+  if Deadline = 0 then
+    return;
+  end if;
+  const Code: int32 := C.Load(Data.Wayland.RepeatKey);
+  const Rate: int32 := C.Load(Data.Wayland.Rate);
+  if (Rate <= 0) or not C.Load(Data.Focused) or not C.Load(
+    C.Element(Data.Pending.Keys, cast Code as int64)
+  )
+  then
+    C.Store(Data.RepeatDeadline, cast 0 as uint64);
+    return;
+  end if;
+  const Stamp: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  if Stamp >= Deadline then
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Key, Code := Code, NativeCode := Code,
+        Pressed := true, Repeated := true
+      )
+    );
+    C.Store(Data.RepeatDeadline, Stamp + 1000 div cast Rate as uint64);
+  end if;
+end procedure;
+
+#endif
+
+end unit;
+

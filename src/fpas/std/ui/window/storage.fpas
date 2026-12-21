@@ -1,0 +1,221 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window.Storage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Transitions as Transitions;
+#if target.os = 'windows'
+uses Std.Ui.Window.Windows.Layout as Layout;
+#else
+uses Std.Ui.Window.Wayland.Layout as Wayland;
+uses Std.Ui.Window.X11.Layout as X11;
+#endif
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+// Stable storage shared by the owner and synchronous native callbacks.
+@C.Layout
+public type State = record
+  // Identity of this session without a native handle.
+  public WindowId: uint64;
+  // Display request, result and generation counters.
+  public Screens: Transitions.State;
+#if target.os = 'windows'
+  // Saved Win32 placement and temporary output settings.
+  public Saved: Layout.Saved;
+#else
+  // X11 connection state when the selected Linux protocol is XCB.
+  public X: X11.State;
+  // Wayland proxies, output state and xdg-shell protocol tables.
+  public Wayland: Wayland.State;
+#endif
+  // Callback input queue for this owner only.
+  public Pending: Events.Queue;
+  // Native wait object or encoded event descriptor.
+  public Signal: uint64;
+  // Work is ready even if the ordinary event queue is full.
+  public Woken: boolean;
+  // Internal keyboard deadline. Zero disables client-side repeats.
+  public RepeatDeadline: uint64;
+  // Native window handle or X11 ID.
+  public Id: uint64;
+  // One live presentation scope can borrow the native surface.
+  public Presenting: boolean;
+  // Win32 module or Linux connection.
+  public Instance: uint64;
+  // Native owner thread identity.
+  public Thread: uint64;
+  // Protocol number, 1 for Win32, 2 for X11, 3 for Wayland.
+  public Protocol: int32;
+  // Last nonzero width in pixels.
+  public Width: int32;
+  // Last nonzero height in pixels.
+  public Height: int32;
+  // Scale expressed in dots per inch.
+  public Dpi: int32;
+  // Incremented for each effective geometry change.
+  public Revision: uint64;
+  // True while the surface is mapped and drawable.
+  public Visible: boolean;
+  // True while keyboard input targets this window.
+  public Focused: boolean;
+  // Request a new presentation.
+  public Dirty: boolean;
+  // Pending close independent of the input queue.
+  public Closing: boolean;
+  // Win32 class atom owned by the window.
+  public Atom: uint16;
+  // Thread DPI context to restore during release.
+  public PreviousDpi: int64;
+end record;
+
+// Non-owning reference valid through the final native callback.
+public type View = cpointer of State;
+
+function Zeroed(Count: uint64; Size: uint64): option of View external Memory name 'calloc';
+
+// Release a state allocation after native window destruction.
+public procedure Dispose(Data: View) external Memory name 'free';
+
+// Reserve stable zeroed storage for a window owner.
+public function Allocate(): option of View;
+begin
+  using const Block: C.Block of State := C.Allocate(1);
+  return Zeroed(1, cast Block.ElementSize() as uint64);
+end function;
+
+// Add Value with the current session and geometry of Data.
+public procedure Push(Data: View; Value: Events.Event);
+begin
+  var Item: Events.Event := Value;
+  Item.WindowId := C.Load(Data.WindowId);
+  Item.Revision := C.Load(Data.Revision);
+  Events.Push(Data.Pending, Item);
+end procedure;
+
+// Update focus in Data and invalidate held inputs on loss.
+public procedure Focus(Data: View; Active: boolean);
+begin
+  if C.Load(Data.Focused) <> Active then
+    C.Store(Data.Focused, Active);
+    if not Active then
+      Events.Reset(Data.Pending);
+      C.Store(Data.RepeatDeadline, cast 0 as uint64);
+      if C.Load(Data.Screens.Mode) = Display.Mode.Fullscreen then
+        C.Store(Data.Screens.Revert, true);
+      end if;
+    end if;
+
+    Push(Data, Events.Event(Kind := Events.Kind.Focus, Focused := Active));
+  end if;
+end procedure;
+
+// Update the drawable size and visibility together and invalidate stale frames.
+public procedure Resize(Data: View; Width: int32; Height: int32; Dpi: int32; Visible: boolean);
+begin
+  if (C.Load(Data.Width) <> Width) or (C.Load(Data.Height) <> Height)
+    or (C.Load(Data.Visible) <> Visible) or (C.Load(Data.Dpi) <> Dpi)
+  then
+    C.Store(Data.Width, Width);
+    C.Store(Data.Height, Height);
+    C.Store(Data.Dpi, Dpi);
+    C.Store(Data.Visible, Visible);
+    C.Store(Data.Revision, C.Load(Data.Revision) + cast 1 as uint64);
+    C.Store(Data.Dirty, true);
+    Push(Data, Events.Event(Kind := Events.Kind.Geometry));
+  end if;
+end procedure;
+
+// Set the coalesced redraw flag of Data.
+public procedure Redraw(Data: View);
+begin
+  C.Store(Data.Dirty, true);
+end procedure;
+
+// Keep a close pending for Data even if all input slots are full.
+public procedure RequestClose(Data: View);
+begin
+  C.Store(Data.Closing, true);
+end procedure;
+
+// Return whether Poll can take an event without a native wait on Data.
+public function Ready(Data: View): boolean;
+begin
+  return C.Load(Data.Closing) or C.Load(Data.Woken) or C.Load(Data.Pending.Lost)
+    or C.Load(Data.Screens.Completed) or C.Load(Data.Screens.Changed)
+    or (C.Load(Data.Pending.Count) > 0) or C.Load(Data.Dirty);
+end function;
+
+// Consume one event from Data. Keep close and wake independent of input capacity.
+public function Next(Data: View): option of Events.Event;
+begin
+  var Kind: Events.Kind := Events.Kind.Redraw;
+  if C.Load(Data.Screens.Completed) then
+    return Some(Transitions.Take(Data.Screens, C.Load(Data.WindowId), C.Load(Data.Revision)));
+  elsif C.Load(Data.Closing) then
+    C.Store(Data.Closing, false);
+    Kind := Events.Kind.Close;
+  elsif C.Load(Data.Pending.Lost) then
+    C.Store(Data.Pending.Lost, false);
+    C.Store(Data.Dirty, true);
+    Kind := Events.Kind.Overflow;
+  elsif C.Load(Data.Woken) then
+    C.Store(Data.Woken, false);
+    Kind := Events.Kind.Wake;
+  elsif C.Load(Data.Screens.Changed) then
+    C.Store(Data.Screens.Changed, false);
+    Kind := Events.Kind.Topology;
+  elsif C.Load(Data.Pending.Count) > 0 then
+    return Some(Events.Pop(Data.Pending));
+  elsif C.Load(Data.Dirty) then
+    C.Store(Data.Dirty, false);
+  else
+    return None;
+  end if;
+
+  return Some(
+    Events.Event(Kind := Kind, WindowId := C.Load(Data.WindowId), Revision := C.Load(Data.Revision))
+  );
+end function;
+
+// Copy the current geometry and focus from Data without borrowing native handles.
+public function Inspect(Data: View): Model.Snapshot;
+begin
+  const Active: boolean := C.Load(Data.Visible);
+  const Scale: int64 := cast C.Load(Data.Dpi) as int64;
+  const Desktop: Model.Backend := case C.Load(Data.Protocol) of
+    when 1: Model.Backend.Win32;
+    when 2: Model.Backend.X11;
+    else Model.Backend.Wayland;
+  end case;
+  return Model.Snapshot(
+    WindowId := C.Load(Data.WindowId),
+    Mode := C.Load(Data.Screens.Mode), Transitioning := C.Load(Data.Screens.Pending),
+    Topology := C.Load(Data.Screens.Generation),
+    Desktop := Desktop,
+    ClientWidth := cast ((cast C.Load(Data.Width) as int64 * 96 + Scale div 2) div Scale) as int32,
+    ClientHeight := cast ((cast C.Load(
+      Data.Height
+    ) as int64 * 96 + Scale div 2) div Scale) as int32,
+    Width := if Active then
+      C.Load(Data.Width)
+    else
+      0
+    end if,
+    Height := if Active then
+      C.Load(Data.Height)
+    else
+      0
+    end if,
+    Dpi := C.Load(Data.Dpi), Focused := C.Load(Data.Focused), Visible := Active,
+    Revision := C.Load(Data.Revision)
+  );
+end function;
+
+end unit;
+

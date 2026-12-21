@@ -1,0 +1,171 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Desktop;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Messages as Messages;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+type Callback = cpointer of function(Id: uint64; Message: uint32; Key: uint64; Param: int64): int64;
+
+@C.Layout
+type WindowClass = record
+  Size: uint32;
+  Style: uint32;
+  Dispatch: option of Callback;
+  ClassBytes: int32;
+  WindowBytes: int32;
+  Instance: uint64;
+  Icon: uint64;
+  Cursor: uint64;
+  Background: uint64;
+  Menu: uint64;
+  Name: option of cpointer of uint16;
+  SmallIcon: uint64;
+end record;
+
+@C.Layout
+type Bounds = record
+  Left: int32;
+  Top: int32;
+  Right: int32;
+  Bottom: int32;
+end record;
+
+function Thread(): uint32 external Kernel name 'GetCurrentThreadId';
+
+function Module(Name: uint64): uint64 external Kernel name 'GetModuleHandleW';
+
+function DpiContext(Value: int64): int64 external User name 'SetThreadDpiAwarenessContext';
+
+function SystemDpi(): uint32 external User name 'GetDpiForSystem';
+
+function Cursor(Instance: uint64; Id: uint64): uint64 external User name 'LoadCursorW';
+
+@C.SaveError
+function Register(Kind: cpointer of WindowClass): uint16 external User name 'RegisterClassExW';
+
+function Unregister(Atom: uint64; Instance: uint64): int32 external User name 'UnregisterClassW';
+
+@C.SaveError
+function Adjust(
+  var Area: Bounds;
+  Style: uint32;
+  Menu: int32;
+  Extra: uint32;
+  Dpi: uint32
+): int32 external User name 'AdjustWindowRectExForDpi';
+
+@C.SaveError
+function Create(
+  Extra: uint32;
+  Atom: uint64;
+  Title: C.WString;
+  Style: uint32;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Parent: uint64;
+  Menu: uint64;
+  Instance: uint64;
+  Data: Storage.View
+): uint64 external User name 'CreateWindowExW';
+
+function Show(Id: uint64; Command: int32): int32 external User name 'ShowWindow';
+
+function Destroy(Id: uint64): int32 external User name 'DestroyWindow';
+
+// Return whether the calling thread owns Data.
+public function Owns(Data: Storage.View): boolean;
+begin
+  return C.Load(Data.Thread) = cast Thread() as uint64;
+end function;
+
+// Destroy any acquired Win32 resources in Data before the owner frees the storage.
+public procedure Close(Data: Storage.View);
+begin
+  const Id: uint64 := C.Load(Data.Id);
+  if Id <> 0 then
+    discard Destroy(Id);
+  end if;
+
+  if C.Load(Data.Atom) <> 0 then
+    discard Unregister(cast C.Load(Data.Atom) as uint64, C.Load(Data.Instance));
+  end if;
+
+  if C.Load(Data.PreviousDpi) <> 0 then
+    discard DpiContext(C.Load(Data.PreviousDpi));
+  end if;
+end procedure;
+
+// Initialize Data for Settings. The owner calls Close even if a native step fails.
+public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+begin
+  if not (Settings.Desktop in [Model.Backend.Automatic, Model.Backend.Win32]) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+
+  const Instance: uint64 := Module(0);
+  C.Store(Data.Protocol, cast 1 as int32);
+  C.Store(Data.Thread, cast Thread() as uint64);
+  C.Store(Data.Instance, Instance);
+  C.Store(Data.PreviousDpi, DpiContext(-4));
+
+  const Label: string := 'Fpas.NativeWindow';
+  using const Name: C.Block of uint16 := C.Allocate(Label.Length() + 1);
+  for I: int64 := 0 to Label.Length() - 1 do
+    Name.Store(I, cast (cast Label[I] as int64) as uint16);
+  end for;
+
+  using const Kind: C.Block of WindowClass := C.Allocate(1);
+  const Proc: Callback := C.Callback(Messages.Dispatch);
+  Kind.Store(
+    0, WindowClass(
+      Size := cast Kind.ElementSize() as uint32, Dispatch := Some(Proc),
+      Instance := Instance, Cursor := Cursor(0, 32512), Name := Some(Name.Address())
+    )
+  );
+  const Atom: uint16 := Register(Kind.Address());
+  if Atom = 0 then
+    return Some(Model.WindowError.Native('RegisterClassExW', cast C.LastError() as int64));
+  end if;
+
+  C.Store(Data.Atom, Atom);
+
+  const Style: uint32 := $00cf0000;
+  const Dpi: uint32 := SystemDpi();
+  var Area: Bounds := Bounds(
+    Right := cast ((cast Settings.Width as int64 * cast Dpi as int64 + 48) div 96) as int32,
+    Bottom := cast ((cast Settings.Height as int64 * cast Dpi as int64 + 48) div 96) as int32
+  );
+  if Adjust(var Area, Style, 0, 0, Dpi) = 0 then
+    return Some(Model.WindowError.Native('AdjustWindowRectExForDpi', cast C.LastError() as int64));
+  end if;
+  const Id: uint64 := Create(
+    0, cast Atom as uint64, cast Settings.Title as C.WString, Style,
+    -2147483648, -2147483648, Area.Right - Area.Left, Area.Bottom - Area.Top, 0, 0, Instance, Data
+  );
+  if Id = 0 then
+    return Some(Model.WindowError.Native('CreateWindowExW', cast C.LastError() as int64));
+  end if;
+
+  discard Show(Id, 5);
+  Messages.Refresh(Data, Id);
+  return None;
+end function;
+
+#endif
+
+end unit;
+

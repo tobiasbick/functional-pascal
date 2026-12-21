@@ -182,7 +182,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 - [units.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/units.fpas) Installs resolved imports and emits units in dependency order.
 - [declarations.fpas](../../../src/fpas/compiler/compiler/lowering/declarations.fpas) Reserves image slots, registers layouts, and emits declaration bodies.
 - [expressions.fpas](../../../src/fpas/compiler/compiler/lowering/expressions.fpas) Emits operators and expression chains from the syntax tree.
-- [foreign.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/foreign.fpas) Emits C libraries and external bindings from declarations.
+- [foreign.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/foreign.fpas) Emits C libraries and external bindings. Resolves an imported data binding in its declaring unit.
 - [callbacks.fpas](../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/foreign/callbacks.fpas) Emits adapters that convert C arguments and results for named FPAS routines.
 - [modifiers.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/modifiers.fpas) Verifies visibility and method modifiers for image declarations.
 - [patterns.fpas](../../../src/fpas/compiler/compiler/lowering/patterns.fpas) Emits case arms in syntax order and lowers pattern tests.

@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Modes;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// List the compositor outputs for Data. Do not claim a current output before enter.
+// The compositor controls placement and the physical mode.
+public function Displays(
+  Data: Storage.View
+): result of (array of Display.Output, Model.WindowError);
+begin
+  var Items: array of Display.Output := [];
+  for I: int64 := 0 to 31 do
+    const Item: Layout.Output := C.Load(C.Element(Data.Wayland.Outputs, I));
+    if Item.Proxy = 0 then
+      continue;
+    end if;
+    const Key: Display.Id := Display.Id(
+      Generation := C.Load(Data.Screens.Generation),
+      Index := Item.Name
+    );
+    var Value: Display.Output := Display.Output(
+      Id := Key, Name := $"Wayland output {Item.Name}",
+      Current := Item.Entered, Dpi := Item.Scale * 96, CanFullscreen := true, CanTarget := true
+    );
+    if (Item.Width > 0) and (Item.Height > 0) then
+      Value.Active := Some(
+        Display.Resolution(
+          Output := Key, Index := 0, Width := cast Item.Width as uint32,
+          Height := cast Item.Height as uint32, Numerator := if Item.Rate > 0 then
+            cast Item.Rate as uint32
+          else
+            0
+          end if,
+          Denominator := 1000
+        )
+      );
+    end if;
+
+    Items := Items + [Value];
+  end for;
+
+  return Ok(Items);
+end function;
+
+function Find(Data: Storage.View; Name: uint32): uint64;
+begin
+  for I: int64 := 0 to 31 do
+    const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
+    if C.Load(Item.Name) = Name then
+      return C.Load(Item.Proxy);
+    end if;
+  end for;
+
+  return 0;
+end function;
+
+procedure Send(Data: Storage.View; Full: boolean; Output: uint64);
+begin
+  if Full then
+    Client.Send(C.Load(Data.Wayland.Top), 11, [Protocol.Argument(Object := Output)]);
+  else
+    Client.Send(C.Load(Data.Wayland.Top), 12, []);
+  end if;
+
+  Client.Send(C.Load(Data.Id), 6, []);
+end procedure;
+
+// Request compositor fullscreen or windowed mode for Data. Return an accepted ID.
+// A physical Request always fails without changing the compositor state.
+public function RequestMode(
+  Data: Storage.View;
+  Request: Display.Request
+): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
+    return Error(Model.WindowError.Busy);
+  end if;
+  var Target: Display.Mode := Display.Mode.Windowed;
+  var Output: uint64 := 0;
+  case Request of
+    when Display.Request.Windowed:
+      C.Store(Data.Wayland.Target, cast 0 as uint32);
+    when Display.Request.Borderless(const Key: Display.Id):
+      Output := Find(Data, Key.Index);
+      if (Output = 0) or (Key.Generation <> C.Load(Data.Screens.Generation))
+        or (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed)
+      then
+        return Error(Model.WindowError.ModeRejected);
+      end if;
+
+      C.Store(Data.Wayland.Target, Key.Index);
+      Target := Display.Mode.Borderless;
+    when Display.Request.Fullscreen(_):
+      return Error(Model.WindowError.ModeUnsupported);
+  end case;
+  const Serial: uint64 := try Transitions.Start(
+    Data.Screens,
+    Target,
+    Time.MonotonicMilliseconds().Unwrap() + 2000
+  );
+  if C.Load(Data.Screens.Mode) = Target then
+    Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+  else
+    Send(Data, Target = Display.Mode.Borderless, Output);
+  end if;
+
+  return Ok(Serial);
+end function;
+
+function Cancelled(Data: Storage.View): boolean;
+begin
+  const Target: uint32 := C.Load(Data.Wayland.Target);
+  return C.Load(Data.Closing) or ((Target <> 0) and (Find(Data, Target) = 0));
+end function;
+
+// Accept the acknowledged Actual mode for Data only while its target and deadline
+// remain valid. Reconcile handles cancellation outside the compositor callback.
+public procedure Acknowledge(Data: Storage.View; Actual: Display.Mode);
+begin
+  if not C.Load(Data.Screens.Pending) then
+    C.Store(Data.Screens.Mode, Actual);
+  elsif (C.Load(Data.Screens.Target) = Actual) and not Cancelled(Data)
+    and (Time.MonotonicMilliseconds().Unwrap() < C.Load(Data.Screens.Deadline))
+  then
+    Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
+    Storage.Redraw(Data);
+  end if;
+end procedure;
+
+// Cancel the pending transition for Data on close, output removal or expiry.
+// Only an acknowledged surface configure can confirm a new mode.
+public function Reconcile(Data: Storage.View): option of Model.WindowError;
+begin
+  if not C.Load(Data.Screens.Pending) then
+    return None;
+  end if;
+  const Cancel: boolean := Cancelled(Data);
+  if Cancel or (Time.MonotonicMilliseconds().Unwrap() >= C.Load(Data.Screens.Deadline)) then
+    Send(Data, C.Load(Data.Screens.Mode) = Display.Mode.Borderless, 0);
+    Transitions.Finish(
+      Data.Screens, if Cancel then
+        Display.Completion.Cancelled
+      else
+        Display.Completion.TimedOut
+      end if, 0, 0
+    );
+  end if;
+
+  return None;
+end function;
+
+#endif
+
+end unit;
+

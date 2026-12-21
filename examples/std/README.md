@@ -50,6 +50,11 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Sum mailbox](execution/mailboxes/sum.fpas). Start a worker with `Tasks` and send values
   through a bounded `Mailboxes` queue.
 
+## Graphics
+
+- [Vulkan window](graphics/vulkan/window.fpas). Use a native event loop to change color, presentation mode and fullscreen state.
+  See the [controls and desktop options](../../docs/pascal/std/graphics/vulkan/example.md).
+
 ## Io
 
 - [Scratch report](io/fs/temp/scratch.fpas). Create a scoped directory with `Fs.Temp`,

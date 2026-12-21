@@ -1,0 +1,419 @@
+// [Documentation](../../../docs/pascal/std/graphics/vulkan/testing.md)
+
+program PresentationMeasure;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+uses Std.Ui.Window.Host as Host;
+uses Std.Ui.Window.Storage as Storage;
+#if target.os = 'linux'
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+function Configure(
+  Connection: uint64;
+  Id: uint32;
+  Mask: uint16;
+  var Width: uint32
+): Properties.Cookie external Xcb name 'xcb_configure_window_checked';
+
+function Unmap(
+  Connection: uint64;
+  Id: uint32
+): Properties.Cookie external Xcb name 'xcb_unmap_window_checked';
+
+function Map(
+  Connection: uint64;
+  Id: uint32
+): Properties.Cookie external Xcb name 'xcb_map_window_checked';
+
+@C.Layout
+type Image = record
+  Response: uint8;
+  Depth: uint8;
+  Sequence: uint16;
+  Length: uint32;
+end record;
+
+function ReadImage(
+  Connection: uint64;
+  Format: uint8;
+  Id: uint32;
+  X: int16;
+  Y: int16;
+  Width: uint16;
+  Height: uint16;
+  Mask: uint32
+): Properties.Cookie external Xcb name 'xcb_get_image';
+
+function ImageReply(
+  Connection: uint64;
+  Cookie: Properties.Cookie;
+  Errors: uint64
+): option of cpointer of Image external Xcb name 'xcb_get_image_reply';
+
+function Pixels(
+  Header: cpointer of Image
+): cpointer of uint32 external Xcb name 'xcb_get_image_data';
+#else
+uses Std.Test.Gui.Desktop as PrivateDesktop;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.Layout
+type Memory = record
+  Size: uint32;
+  PageFaults: uint32;
+  Peak: uint64;
+  Resident: uint64;
+  Other: array of uint64 length 6;
+  Committed: uint64;
+end record;
+
+function Current(): uint64 external Kernel name 'GetCurrentProcess';
+
+function HandleCount(
+  Proc: uint64;
+  var Value: uint32
+): int32 external Kernel name 'GetProcessHandleCount';
+
+function Objects(Proc: uint64; Flags: uint32): uint32 external User name 'GetGuiResources';
+
+function Usage(
+  Proc: uint64;
+  Buffer: cpointer of Memory;
+  Size: uint32
+): int32 external Kernel name 'K32GetProcessMemoryInfo';
+
+function Position(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+function Show(Id: uint64; Command: int32): int32 external User name 'ShowWindow';
+#endif
+function Now(): uint64;
+begin
+  return Time.MonotonicMilliseconds().Unwrap();
+end function;
+
+procedure Drain(Owner: Window.Handle);
+begin
+  while true do
+    const Found: option of Window.Event := Window.Poll(Owner).Unwrap();
+    if Found is None then
+      return;
+    end if;
+
+    if Found.Unwrap().Kind = Window.Kind.Close then
+      panic('Measurement interrupted by close');
+    end if;
+  end while;
+end procedure;
+
+procedure Draw(Owner: Window.Handle; View: Vulkan.Presenter; Color: Vulkan.Color);
+begin
+  const Deadline: uint64 := Now() + 3000;
+  while Now() < Deadline do
+    Drain(Owner);
+    const Revision: uint64 := Window.Inspect(Owner).Unwrap().Revision;
+    if Vulkan.PresentClear(View, Revision, Color).Unwrap() = Vulkan.Frame.Presented then
+      return;
+    end if;
+
+    discard Window.Wait(Owner, Some(Now() + 8)).Unwrap();
+  end while;
+
+  panic('Frame timeout');
+end procedure;
+
+procedure Idle(Owner: Window.Handle; View: Vulkan.Presenter);
+begin
+  const Warm: uint64 := Now() + 500;
+  while Window.Wait(Owner, Some(Warm)).Unwrap() do
+    Drain(Owner);
+  end while;
+  const Initial: Vulkan.Info := Vulkan.Inspect(View).Unwrap();
+  const Start: uint64 := Now();
+  const Until: uint64 := Start + 60000;
+  var Wakes: int64 := 0;
+  var Notices: int64 := 0;
+  while Window.Wait(Owner, Some(Until)).Unwrap() do
+    Wakes := Wakes + 1;
+    var Paint: boolean := false;
+    while true do
+      const Found: option of Window.Event := Window.Poll(Owner).Unwrap();
+      if Found is None then
+        break;
+      end if;
+      const Kind: Window.Kind := Found.Unwrap().Kind;
+      if Kind = Window.Kind.Close then
+        panic('Idle check interrupted by close');
+      end if;
+
+      if (Kind = Window.Kind.Redraw) or (Kind = Window.Kind.Geometry) then
+        Paint := true;
+      end if;
+    end while;
+
+    if Paint and Window.Inspect(Owner).Unwrap().Visible then
+      Notices := Notices + 1;
+      Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+    end if;
+  end while;
+
+  const Actual: Vulkan.Info := Vulkan.Inspect(View).Unwrap();
+  const Frames: uint64 := Actual.Presented + Actual.Suboptimal - Initial.Presented -
+    Initial.Suboptimal;
+  Console.WriteLn(
+    $"idleMs={Now() - Start} waits={Wakes + 1} events={Wakes} redraws={Notices} frames={Frames}"
+  );
+  if (Now() < Until) or (Frames <> cast Notices as uint64) then
+    panic('Premature expiry or redundant presentation');
+  end if;
+end procedure;
+
+#if target.os = 'linux'
+// Use a dedicated 24-bit TrueColor X server. Read one pixel of this window only.
+procedure ExpectColor(Owner: Window.Handle; Expected: uint32);
+begin
+  const Data: Storage.View := Host.Borrow(Owner).Unwrap();
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Deadline: uint64 := Now() + 2000;
+  while Now() < Deadline do
+    Drain(Owner);
+    const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+    const Request: Properties.Cookie := ReadImage(
+      Connection, 2, Id, cast (State.Width div 2) as int16, cast (State.Height div 2) as int16,
+      1, 1, $ffffffff
+    );
+    const Reply: cpointer of Image := ImageReply(Connection, Request, 0).Unwrap();
+    if (C.Load(Reply.Depth) <> 24) or (C.Load(Reply.Length) <> 1) then
+      Properties.Free(C.Erase(Reply));
+      panic('Expected one 24-bit X11 pixel in four bytes');
+    end if;
+    const Actual: uint32 := C.Load(Pixels(Reply)) and $ffffff;
+    Properties.Free(C.Erase(Reply));
+    if Actual = Expected then
+      Console.WriteLn($"center RGB={Actual}");
+      return;
+    end if;
+
+    discard Window.Wait(Owner, Some(Now() + 16)).Unwrap();
+  end while;
+
+  panic('Unexpected X11 window color');
+end procedure;
+
+procedure AwaitSize(Owner: Window.Handle; Width: int32);
+begin
+  const Deadline: uint64 := Now() + 2000;
+  while Window.Wait(Owner, Some(Deadline)).Unwrap() do
+    Drain(Owner);
+    if Window.Inspect(Owner).Unwrap().Width = Width then
+      return;
+    end if;
+  end while;
+
+  panic('Geometry timeout');
+end procedure;
+
+procedure Resize(Owner: Window.Handle; View: Vulkan.Presenter);
+begin
+  const Data: Storage.View := Host.Borrow(Owner).Unwrap();
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  var Width: uint32 := 384;
+  if Properties.Status(Connection, Configure(Connection, Id, 4, var Width)) <> 0 then
+    panic('Could not resize');
+  end if;
+
+  AwaitSize(Owner, 384);
+  Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
+  if Properties.Status(Connection, Unmap(Connection, Id)) <> 0 then
+    panic('Could not unmap');
+  end if;
+
+  AwaitSize(Owner, 0);
+  const Hidden: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  if Vulkan.PresentClear(
+    View,
+    Hidden.Revision,
+    Vulkan.Color()
+  ).Unwrap() <> Vulkan.Frame.Deferred
+  then
+    panic('Unexpected submission while hidden');
+  end if;
+
+  if Properties.Status(Connection, Map(Connection, Id)) <> 0 then
+    panic('Could not map');
+  end if;
+
+  AwaitSize(Owner, 384);
+  Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+  if Vulkan.Inspect(View).Unwrap().Width <> 384 then
+    panic('Unexpected X11 width after remap');
+  end if;
+end procedure;
+
+procedure Report(Count: int64);
+begin
+  const Descriptors: int64 := Directory.List('/proc/self/fd').Unwrap().Length();
+  for Line: string in Strings.Split(File.ReadText('/proc/self/status').Unwrap(), #10) do
+    if Strings.StartsWith(Line, 'VmRSS:') then
+      Console.WriteLn($"cycles={Count} descriptors={Descriptors} {Line}");
+    end if;
+  end for;
+end procedure;
+#else
+procedure Resize(Owner: Window.Handle; View: Vulkan.Presenter);
+begin
+  const Data: Storage.View := Host.Borrow(Owner).Unwrap();
+  const Id: uint64 := C.Load(Data.Id);
+  if Position(Id, 0, 0, 0, C.Load(Data.Width) + 200, C.Load(Data.Height) + 150, $16) = 0 then
+    panic('Could not resize');
+  end if;
+
+  Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
+  discard Show(Id, 6);
+  const Hidden: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  if Hidden.Visible or (Vulkan.PresentClear(
+    View,
+    Hidden.Revision,
+    Vulkan.Color()
+  ).Unwrap() <> Vulkan.Frame.Deferred)
+  then
+    panic('Unexpected submission while minimized');
+  end if;
+
+  discard Show(Id, 9);
+  Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+end procedure;
+
+procedure Report(Count: int64);
+begin
+  const Id: uint64 := Current();
+  using const Block: C.Block of Memory := C.Allocate(1);
+  const Length: uint32 := cast Block.ElementSize() as uint32;
+  var Handles: uint32 := 0;
+  C.Store(Block.Address().Size, Length);
+  if (Length <> 80) or (HandleCount(Id, var Handles) = 0) or (Usage(
+    Id,
+    Block.Address(),
+    Length
+  ) = 0)
+  then
+    panic('Missing resource counters');
+  end if;
+
+  const UserCount: uint32 := Objects(Id, 1);
+  const Gdi: uint32 := Objects(Id, 0);
+  const Resident: uint64 := Block.Load(0).Resident div 1024;
+  const Committed: uint64 := Block.Load(0).Committed div 1024;
+  Console.WriteLn(
+    $"cycles={Count} handles={Handles} user={UserCount} gdi={Gdi} rssKiB={Resident} privateKiB={Committed}"
+  );
+end procedure;
+#endif
+function Exercise(
+  Owner: Window.Handle;
+  View: Vulkan.Presenter
+): result of (boolean, Vulkan.VulkanError);
+begin
+  Draw(Owner, View, Vulkan.Color(Blue := 1.0));
+#if target.os = 'linux'
+  if '--colors' in Process.Arguments() then
+    ExpectColor(Owner, $0000ff);
+    Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
+    ExpectColor(Owner, $ffff00);
+    return Ok(true);
+  end if;
+#endif
+  if '--cycles' in Process.Arguments() then
+    Resize(Owner, View);
+    const Actual: Vulkan.Info := try Vulkan.Inspect(View);
+    if (Actual.Generation <> 3) or (Actual.Presented + Actual.Suboptimal <> 3) then
+      panic('Unexpected resize or restoration counters');
+    end if;
+
+    return Ok(true);
+  end if;
+
+  Idle(Owner, View);
+  return Ok(true);
+end function;
+
+procedure Cycle(Desktop: Window.Backend);
+begin
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(
+      Title := 'FPAS idle and lifetime', Width := 320,
+      Height := 180, Desktop := Desktop
+    )
+  ).Unwrap();
+  discard Vulkan.WithPresentation(Owner, Vulkan.Options(), Exercise).Unwrap();
+end procedure;
+
+procedure RepeatCycles(Desktop: Window.Backend);
+begin
+  Report(0);
+  for I: int64 := 1 to 100 do
+    Cycle(Desktop);
+    if (I = 1) or (I mod 10 = 0) then
+      Report(I);
+    end if;
+  end for;
+
+  Console.WriteLn('100 cycles passed');
+end procedure;
+
+begin
+#if target.os = 'linux'
+  if '--colors' in Process.Arguments() then
+    Cycle(Window.Backend.X11);
+  elsif '--cycles' in Process.Arguments() then
+    RepeatCycles(Window.Backend.X11);
+  else
+    Cycle(
+      if '--x11' in Process.Arguments() then
+        Window.Backend.X11
+      else
+        Window.Backend.Wayland
+      end if
+    );
+  end if;
+#else
+  if '--cycles' in Process.Arguments() then
+    const Stamp: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    using const Screen: PrivateDesktop.Scope := PrivateDesktop.Enter($"FPAS-Verify-{Stamp}", true);
+    RepeatCycles(Window.Backend.Win32);
+  else
+    Cycle(Window.Backend.Win32);
+  end if;
+#endif
+end;
+
+end program;
+

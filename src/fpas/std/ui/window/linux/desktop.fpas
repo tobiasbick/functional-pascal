@@ -1,0 +1,71 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/linux.md)
+
+unit Std.Ui.Window.Linux.Desktop;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Desktop as Wayland;
+uses Std.Ui.Window.X11.Desktop as X11;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// Return whether Data belongs to the calling OS thread.
+public function Owns(Data: Storage.View): boolean;
+begin
+  return C.Load(Data.Thread) = Signals.Thread();
+end function;
+
+// Open the requested desktop from Settings. Store the connection in Data and
+// the reason for an automatic retry in Fallback. Return the final failure, if any.
+public function Open(
+  Data: Storage.View;
+  Settings: Model.Options;
+  var Fallback: option of Model.WindowError
+): option of Model.WindowError;
+begin
+  if Settings.Desktop in [Model.Backend.Automatic, Model.Backend.Wayland] then
+    const Failure: option of Model.WindowError := Wayland.Open(Data, Settings);
+    if (Failure is None) or (Settings.Desktop = Model.Backend.Wayland) or C.Load(Data.Closing) then
+      return Failure;
+    end if;
+
+    Wayland.Close(Data);
+    C.Store(Data.Protocol, cast 0 as int32);
+    Fallback := Failure;
+    Events.Reset(Data.Pending);
+    C.Store(Data.Pending.Count, cast 0 as int64);
+    C.Store(Data.Pending.Lost, false);
+    C.Store(Data.Focused, false);
+    C.Store(Data.Visible, false);
+    C.Store(Data.Dirty, false);
+    C.Store(Data.Screens.Changed, false);
+    C.Store(Data.RepeatDeadline, cast 0 as uint64);
+  end if;
+
+  if Settings.Desktop in [Model.Backend.Automatic, Model.Backend.X11] then
+    return X11.Open(Data, Settings);
+  end if;
+
+  return Some(Model.WindowError.Unavailable);
+end function;
+
+// Close the selected display in Data after its Vulkan surface has been released.
+public procedure Close(Data: Storage.View);
+begin
+  if C.Load(Data.Protocol) = 2 then
+    X11.Close(Data);
+  elsif C.Load(Data.Protocol) = 3 then
+    Wayland.Close(Data);
+  end if;
+end procedure;
+
+#endif
+
+end unit;
+

@@ -1,0 +1,170 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+program WindowEvents;
+
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+function FindWindow(
+  ClassName: C.WString;
+  Title: C.WString
+): uint64 external User name 'FindWindowW';
+
+function ProcessId(): uint32 external Kernel name 'GetCurrentProcessId';
+
+function OwnerProcess(
+  Id: uint64;
+  var Process: uint32
+): uint32 external User name 'GetWindowThreadProcessId';
+
+function Post(
+  Id: uint64;
+  Number: uint32;
+  Key: uint64;
+  Param: int64
+): int32 external User name 'PostMessageW';
+
+function FindOwned(Title: string): uint64;
+begin
+  const Id: uint64 := FindWindow(cast 'Fpas.NativeWindow' as C.WString, cast Title as C.WString);
+  var Pid: uint32 := 0;
+  if Id = 0 then
+    panic('The caption did not match');
+  end if;
+
+  if (OwnerProcess(Id, var Pid) = 0) or (Pid <> ProcessId()) then
+    panic('The window owner did not match');
+  end if;
+
+  return Id;
+end function;
+#endif
+function Now(): uint64;
+begin
+  return Time.MonotonicMilliseconds().Unwrap();
+end function;
+
+function Expect(Owner: Window.Handle; Kind: Window.Kind): Window.Event;
+ensures (Value: Window.Event): Value.Kind = Kind;
+begin
+  const Until: uint64 := Now() + 2000;
+  while Now() < Until do
+    if not Window.Wait(Owner, Some(Until)).Unwrap() then
+      break;
+    end if;
+    const Item: Window.Event := Window.Poll(Owner).Unwrap().Unwrap();
+    if Item.WindowId <> Window.Inspect(Owner).Unwrap().WindowId then
+      panic('Wrong session');
+    end if;
+
+    if Item.Kind = Kind then
+      return Item;
+    end if;
+  end while;
+
+  panic('Expected event did not arrive');
+end function;
+
+function Exercise(Within: Threads.Scope): result of (boolean, Window.WindowError);
+ensures (Value: result of (boolean, Window.WindowError)): not (Value is Ok(false));
+begin
+  using const Owner: Window.Handle := try Window.Open(Window.Options(Title := 'FPAS event probe'));
+  discard Expect(Owner, Window.Kind.Redraw);
+  discard try Window.RequestRedraw(Owner);
+  discard try Window.RequestRedraw(Owner);
+  discard Expect(Owner, Window.Kind.Redraw);
+  const Until: uint64 := Now() + 60;
+  while Window.Wait(Owner, Some(Until)).Unwrap() do
+    discard Window.Poll(Owner).Unwrap();
+  end while;
+
+  if Now() < Until then
+    panic('Wait returned before its deadline');
+  end if;
+
+  const Token: Window.Token := try Window.WakeToken(Owner);
+  discard try Window.Wake(Token);
+  discard try Window.Wake(Token);
+  discard Expect(Owner, Window.Kind.Wake);
+  const Worker: Threads.Handle of (boolean, Window.WindowError) := Threads.Start(
+    Within, function(): result of (boolean, Window.WindowError) begin
+      discard Timers.Sleep(Time.FromMilliseconds(70)).Unwrap();
+      return Window.Wake(Token);
+    end function, Threads.Options()
+  );
+  discard Expect(Owner, Window.Kind.Wake);
+  if not (Threads.Join(Worker) is Some(Ok(true))) then
+    panic('The worker could not signal the owner');
+  end if;
+
+  Console.WriteLn('deadline and worker wake passed');
+
+#if target.os = 'windows'
+  const Id: uint64 := FindOwned('FPAS event probe');
+  if (Post(Id, $100, 32, $390001) = 0) or (Post(Id, $100, 32, $40390001) = 0)
+    or (Post(Id, $101, 32, $c0390001) = 0) or (Post(Id, $201, 1, $0005fffc) = 0)
+    or (Post(Id, $202, 0, $0005fffc) = 0)
+  then
+    panic('Could not send input to the window');
+  end if;
+  const Key: Window.Event := Expect(Owner, Window.Kind.Key);
+  if (Key.Code <> 57) or not Key.Pressed or Key.Repeated or not Expect(
+    Owner,
+    Window.Kind.Key
+  ).Repeated
+    or Expect(Owner, Window.Kind.Key).Pressed
+  then
+    panic('Key order or repeat flag failed');
+  end if;
+  const Click: Window.Event := Expect(Owner, Window.Kind.Button);
+  if (Click.X <> -4) or (Click.Y <> 5) or not Click.Pressed or Expect(
+    Owner,
+    Window.Kind.Button
+  ).Pressed
+  then
+    panic('Client coordinates or button transition failed');
+  end if;
+
+  discard try Window.SetTitle(Owner, 'FPAS · 窓 · key and click');
+  if FindOwned('FPAS · 窓 · key and click') <> Id then
+    panic('Title change replaced the window');
+  end if;
+  const Closer: Threads.Handle of (boolean, Window.WindowError) := Threads.Start(
+    Within, function(): result of (boolean, Window.WindowError) begin
+      discard Timers.Sleep(Time.FromMilliseconds(70)).Unwrap();
+      return Ok(Post(Id, $10, 0, 0) <> 0);
+    end function, Threads.Options()
+  );
+  discard Expect(Owner, Window.Kind.Close);
+  if not (Threads.Join(Closer) is Some(Ok(true))) then
+    panic('Close message failed');
+  end if;
+#else
+  discard try Window.SetTitle(Owner, 'FPAS · 窓 · wake');
+  discard try Window.RequestClose(Owner);
+  discard Expect(Owner, Window.Kind.Close);
+#endif
+  return Ok(true);
+end function;
+
+begin
+  const Outcome: result of (boolean, Window.WindowError) := Threads.Run(Exercise, 1);
+  discard Outcome.Unwrap();
+  Console.WriteLn('input and close passed');
+end;
+
+end program;
+

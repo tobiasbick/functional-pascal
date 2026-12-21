@@ -1,0 +1,40 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+program WindowLifetime;
+
+uses Std.Console as Console;
+uses Std.Ui.Window as Window;
+
+function Cycle(): result of (boolean, Window.WindowError);
+ensures (Outcome: result of (boolean, Window.WindowError)): not (Outcome is Ok(false));
+begin
+  using const Owner: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS · 窓', Width := 320, Height := 180)
+  );
+  const State: Window.Snapshot := try Window.Inspect(Owner);
+  if (State.Width <= 0) or (State.Height <= 0) or (State.Revision = 0)
+    or (State.Desktop = Window.Backend.Automatic)
+  then
+    panic('Missing drawable geometry');
+  end if;
+
+  return Ok(true);
+end function;
+
+begin
+  for I: int64 := 1 to 3 do
+    case Cycle() of
+      when Ok(_):
+        Console.WriteLn('opened');
+      when Error(Window.WindowError.Native(const Operation: string, const Code: int64)):
+        panic($"{Operation} {Code}");
+      when Error(_):
+        panic('Window initialization failed');
+    end case;
+  end for;
+
+  Console.WriteLn('closed');
+end;
+
+end program;
+

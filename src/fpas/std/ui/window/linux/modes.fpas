@@ -1,0 +1,65 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/linux.md)
+
+unit Std.Ui.Window.Linux.Modes;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Modes as Wayland;
+uses Std.Ui.Window.X11.Modes as X11;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// Read the outputs of the selected connection in Data.
+public function Displays(
+  Data: Storage.View
+): result of (array of Display.Output, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return Wayland.Displays(Data);
+  end if;
+
+  return X11.Displays(Data);
+end function;
+
+// Submit Request on the active protocol for Data and return its ID.
+public function RequestMode(
+  Data: Storage.View;
+  Request: Display.Request
+): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return Wayland.RequestMode(Data, Request);
+  end if;
+
+  return X11.RequestMode(Data, Request);
+end function;
+
+// Restore an owned physical mode in Data before closing. Wayland owns its output modes.
+public function Restore(Data: Storage.View): int64;
+begin
+  if C.Load(Data.Protocol) = 2 then
+    return X11.Restore(Data);
+  end if;
+
+  return 0;
+end function;
+
+// Reconcile changes, timeouts and cancellations for Data outside native dispatch.
+public function Reconcile(Data: Storage.View): option of Model.WindowError;
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return Wayland.Reconcile(Data);
+  end if;
+
+  return X11.Reconcile(Data);
+end function;
+
+#endif
+
+end unit;
+

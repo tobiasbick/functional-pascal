@@ -1,0 +1,203 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Properties;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// XCB identifies one asynchronous request by its sequence number.
+@C.Layout
+public type Cookie = record
+  // Server request sequence.
+  public Sequence: uint32;
+end record;
+
+@C.Layout
+type AtomReply = record
+  Header: uint64;
+  Atom: uint32;
+end record;
+
+@C.Layout
+type PropertyReply = record
+  Response: uint8;
+  Format: uint8;
+  Sequence: uint16;
+  Length: uint32;
+  Kind: uint32;
+  Remaining: uint32;
+  Count: uint32;
+end record;
+
+function Check(
+  Connection: uint64;
+  Request: Cookie
+): option of cpointer of C.Untyped external Xcb name 'xcb_request_check';
+
+function Intern(
+  Connection: uint64;
+  Existing: uint8;
+  Length: uint16;
+  Name: string
+): Cookie external Xcb name 'xcb_intern_atom';
+
+function AtomValue(
+  Connection: uint64;
+  Request: Cookie;
+  ErrorOut: uint64
+): option of cpointer of AtomReply external Xcb name 'xcb_intern_atom_reply';
+
+function Change(
+  Connection: uint64;
+  Mode: uint8;
+  Id: uint32;
+  Key: uint32;
+  Kind: uint32;
+  Format: uint8;
+  Length: uint32;
+  Value: cpointer of C.Untyped
+): Cookie external Xcb name 'xcb_change_property_checked';
+
+function Get(
+  Connection: uint64;
+  Remove: uint8;
+  Id: uint32;
+  Key: uint32;
+  Kind: uint32;
+  Offset: uint32;
+  Count: uint32
+): Cookie external Xcb name 'xcb_get_property';
+
+function Read(
+  Connection: uint64;
+  Request: Cookie;
+  ErrorOut: uint64
+): option of cpointer of PropertyReply external Xcb name 'xcb_get_property_reply';
+
+function Words(
+  Reply: cpointer of PropertyReply
+): cpointer of uint32 external Xcb name 'xcb_get_property_value';
+
+// Release an XCB reply, event or error object at Address.
+public procedure Free(Address: cpointer of C.Untyped) external System name 'free';
+
+// Flush requests on Connection. A nonpositive result indicates a connection failure.
+public function Flush(Connection: uint64): int32 external Xcb name 'xcb_flush';
+
+// Return the X11 error code of Request on Connection or zero for success.
+public function Status(Connection: uint64; Request: Cookie): int64;
+begin
+  const Failure: option of cpointer of C.Untyped := Check(Connection, Request);
+  if Failure is None then
+    return 0;
+  end if;
+  const Bytes: cpointer of uint8 := C.Assume(Failure.Unwrap());
+  const Code: uint8 := C.Load(C.Offset(Bytes, 1));
+  Free(Failure.Unwrap());
+  return cast Code as int64;
+end function;
+
+function Atom(Connection: uint64; Name: string): uint32;
+begin
+  const Request: Cookie := Intern(Connection, 0, cast Name.Length() as uint16, Name);
+  const Found: option of cpointer of AtomReply := AtomValue(Connection, Request, 0);
+  if Found is None then
+    return 0;
+  end if;
+  const Reply: cpointer of AtomReply := Found.Unwrap();
+  const Value: uint32 := C.Load(Reply.Atom);
+  Free(C.Erase(Reply));
+  return Value;
+end function;
+
+// Return whether the atom list at Key of Id on Connection contains Value.
+public function Has(Connection: uint64; Id: uint32; Key: uint32; Value: uint32): boolean;
+begin
+  const Request: Cookie := Get(Connection, 0, Id, Key, 4, 0, 4096);
+  const Found: option of cpointer of PropertyReply := Read(Connection, Request, 0);
+  if Found is None then
+    return false;
+  end if;
+  const Reply: cpointer of PropertyReply := Found.Unwrap();
+  var Present: boolean := false;
+  if (C.Load(Reply.Format) = 32) and (C.Load(Reply.Kind) = 4) and (C.Load(Reply.Count) <= 4096)
+    and (C.Load(Reply.Count) <= C.Load(Reply.Length))
+  then
+    const Items: cpointer of uint32 := Words(Reply);
+    for I: int64 := 0 to (cast C.Load(Reply.Count) as int64) - 1 do
+      if C.Load(C.Offset(Items, I)) = Value then
+        Present := true;
+        break;
+      end if;
+    end for;
+  end if;
+
+  Free(C.Erase(Reply));
+  return Present;
+end function;
+
+// Update the legacy and EWMH title properties of Data from the UTF-8 bytes of Title.
+public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  using const Text: C.Block of C.Char := C.TextBlock(Title);
+  const Size: uint32 := cast (Text.Count() - 1) as uint32;
+  const Bytes: cpointer of C.Untyped := C.Erase(Text.Address());
+  const Legacy: int64 := Status(Connection, Change(Connection, 0, Id, 39, 31, 8, Size, Bytes));
+  if Legacy <> 0 then
+    return Error(Model.WindowError.Native('WM_NAME', Legacy));
+  end if;
+  const Code: int64 := Status(
+    Connection,
+    Change(Connection, 0, Id, C.Load(Data.X.Title), C.Load(Data.X.Utf8), 8, Size, Bytes)
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('_NET_WM_NAME', Code));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Register the close protocol and Title on Data before mapping. Discover EWMH support.
+public function Open(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  C.Store(Data.X.Protocols, Atom(Connection, 'WM_PROTOCOLS'));
+  C.Store(Data.X.Delete, Atom(Connection, 'WM_DELETE_WINDOW'));
+  C.Store(Data.X.Title, Atom(Connection, '_NET_WM_NAME'));
+  C.Store(Data.X.Utf8, Atom(Connection, 'UTF8_STRING'));
+  C.Store(Data.X.WindowState, Atom(Connection, '_NET_WM_STATE'));
+  C.Store(Data.X.Fullscreen, Atom(Connection, '_NET_WM_STATE_FULLSCREEN'));
+  const Support: uint32 := Atom(Connection, '_NET_SUPPORTED');
+  C.Store(
+    Data.X.Supported,
+    (Support <> 0) and Has(Connection, C.Load(Data.X.Root), Support, C.Load(Data.X.Fullscreen))
+  );
+  const Code: int64 := Status(
+    Connection, Change(
+      Connection, 0, cast C.Load(Data.Id) as uint32,
+      C.Load(Data.X.Protocols), 4, 32, 1, C.Erase(Data.X.Delete)
+    )
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('WM_PROTOCOLS', Code));
+  end if;
+
+  return SetTitle(Data, Title);
+end function;
+
+#endif
+
+end unit;
+

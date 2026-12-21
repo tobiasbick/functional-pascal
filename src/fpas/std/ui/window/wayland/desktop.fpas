@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Desktop;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Connection as Connection;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Listeners as Listeners;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library Native
+  linux 'libwayland-client.so.0';
+end library;
+
+function Connect(Name: uint64): uint64 external Native name 'wl_display_connect';
+
+procedure Disconnect(Display: uint64) external Native name 'wl_display_disconnect';
+
+function ErrorCode(Display: uint64): int32 external Native name 'wl_display_get_error';
+
+@C.SaveError
+function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
+
+// Change the xdg_toplevel Title of Data. A full socket is flushed by the next wait.
+public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+begin
+  using const Name: C.Block of C.Char := C.TextBlock(Title);
+  Client.Send(C.Load(Data.Wayland.Top), 2, [Protocol.Argument(Text := Some(Name.Address()))]);
+  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> 11) then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Bind the required globals for Settings, create the surface and toplevel in Data,
+// and wait for an acknowledged initial configure before allowing presentation.
+public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+begin
+  if not C.Available(Connect) or not Client.Available() then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+  const Display: uint64 := Connect(0);
+  if Display = 0 then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+
+  C.Store(Data.Protocol, cast 3 as int32);
+  C.Store(Data.Instance, Display);
+  const W: cpointer of Layout.State := Data.Wayland;
+  C.Store(W.LogicalWidth, Settings.Width);
+  C.Store(W.LogicalHeight, Settings.Height);
+  C.Store(W.SavedWidth, Settings.Width);
+  C.Store(W.SavedHeight, Settings.Height);
+  C.Store(W.Scale, cast 1 as int32);
+  Protocol.Initialize(W.Shell);
+
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 4000;
+  const Dispatch: Client.Dispatcher := C.Callback(Listeners.Dispatch);
+  const Registry: uint64 := Client.Request(
+    Display,
+    1,
+    Some(Protocol.Registry),
+    1,
+    0,
+    [Protocol.Argument(Object := 0)]
+  );
+  C.Store(W.Registry, Registry);
+  Client.Listen(Data, Registry, 1, Dispatch);
+  const Sync: uint64 := Client.Request(
+    Display,
+    0,
+    Some(Protocol.Callback),
+    1,
+    0,
+    [Protocol.Argument(Object := 0)]
+  );
+  C.Store(W.Sync, Sync);
+  Client.Listen(Data, Sync, 2, Dispatch);
+  const Problem: option of Model.WindowError := Connection.Await(Data, true, Deadline);
+  if Problem is Some(_) then
+    return Problem;
+  end if;
+
+  if (C.Load(W.Compositor) = 0) or (C.Load(W.Base) = 0) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+
+  const Compositor: uint64 := C.Load(W.Compositor);
+  const Surface: uint64 := Client.Request(
+    Compositor, 0, Some(Protocol.Surface), Client.Version(Compositor), 0,
+    [Protocol.Argument(Object := 0)]
+  );
+  C.Store(Data.Id, Surface);
+  Client.Listen(Data, Surface, 4, Dispatch);
+  if C.Load(W.Failed) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+  const Role: uint64 := Client.Request(
+    C.Load(W.Base), 2, Some(C.Element(W.Shell.Classes, 1)), 1, 0,
+    [Protocol.Argument(Object := 0), Protocol.Argument(Object := Surface)]
+  );
+  C.Store(W.Role, Role);
+  Client.Listen(Data, Role, 5, Dispatch);
+  if C.Load(W.Failed) then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+  const Top: uint64 := Client.Request(
+    Role,
+    1,
+    Some(C.Element(W.Shell.Classes, 2)),
+    1,
+    0,
+    [Protocol.Argument(Object := 0)]
+  );
+  C.Store(W.Top, Top);
+  Client.Listen(Data, Top, 6, Dispatch);
+  if C.Load(W.Failed) or not SetTitle(Data, Settings.Title).IsOk() then
+    return Some(Model.WindowError.Unavailable);
+  end if;
+
+  Client.Send(Surface, 6, []);
+  return Connection.Await(Data, false, Deadline);
+end function;
+
+// Drop each proxy in Data before releasing its display and dispatcher storage.
+public procedure Close(Data: Storage.View);
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  if Display = 0 then
+    return;
+  end if;
+  const W: cpointer of Layout.State := Data.Wayland;
+  if ErrorCode(Display) = 0 then
+    Client.Release(W.Top, 0);
+    Client.Release(W.Role, 0);
+    Client.Release(Data.Id, 0);
+    Client.Release(W.Base, 0);
+  else
+    Client.Drop(W.Top);
+    Client.Drop(W.Role);
+    Client.Drop(Data.Id);
+    Client.Drop(W.Base);
+  end if;
+
+  Client.Drop(W.Keyboard);
+  Client.Drop(W.Pointer);
+  Client.Drop(W.Seat);
+  for I: int64 := 0 to 31 do
+    const Item: cpointer of Layout.Output := C.Element(W.Outputs, I);
+    Client.Drop(Item.Proxy);
+  end for;
+
+  Client.Drop(W.Compositor);
+  Client.Drop(W.Sync);
+  Client.Drop(W.Registry);
+  discard Flush(Display);
+  Disconnect(Display);
+  C.Store(Data.Instance, cast 0 as uint64);
+end procedure;
+
+#endif
+
+end unit;
+

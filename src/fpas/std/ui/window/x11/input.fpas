@@ -1,0 +1,247 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Input;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+// Core X11 events have a 32-byte wire prefix. XCB has already converted byte order.
+@C.Layout
+type Packet = record
+  Kind: uint8;
+  Detail: uint8;
+  Sequence: uint16;
+  First: uint32;
+  Second: uint32;
+  Third: uint32;
+  RootX: int16;
+  RootY: int16;
+  X: int16;
+  Y: int16;
+  State: uint16;
+  Same: uint16;
+  Last: uint32;
+end record;
+
+function Receive(
+  Connection: uint64
+): option of cpointer of Packet external Xcb name 'xcb_poll_for_event';
+
+function ErrorCode(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
+
+function Descriptor(Connection: uint64): int32 external Xcb name 'xcb_get_file_descriptor';
+
+procedure Key(Data: Storage.View; Item: Packet; Pressed: boolean; Repeated: boolean);
+begin
+  const Native: int32 := cast Item.Detail as int32;
+  const Code: int32 := if Native >= 8 then
+    Native - 8
+  else
+    0
+  end if;
+  Storage.Push(
+    Data, Events.Event(
+      Kind := Events.Kind.Key, Code := Code, NativeCode := Native,
+      Pressed := Pressed, Repeated := Repeated, Alt := (Item.State and 8) <> 0
+    )
+  );
+end procedure;
+
+procedure Pointer(Data: Storage.View; Item: Packet; Kind: uint8);
+begin
+  const X: int32 := cast Item.X as int32;
+  const Y: int32 := cast Item.Y as int32;
+  const Code: int32 := cast Item.Detail as int32;
+  if Kind = 6 then
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := X, Y := Y));
+  elsif (Code >= 4) and (Code <= 7) then
+    if Kind = 4 then
+      const Horizontal: int32 := if Code = 6 then
+        -120
+      elsif Code = 7 then
+        120
+      else
+        0
+      end if;
+      const Vertical: int32 := if Code = 4 then
+        120
+      elsif Code = 5 then
+        -120
+      else
+        0
+      end if;
+      Storage.Push(
+        Data,
+        Events.Event(
+          Kind := Events.Kind.Wheel,
+          DeltaX := Horizontal,
+          DeltaY := Vertical,
+          X := X,
+          Y := Y
+        )
+      );
+    end if;
+  else
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Button, X := X, Y := Y,
+        Code := if Code >= 8 then
+          Code - 4
+        else
+          Code
+        end if, NativeCode := Code, Pressed := Kind = 4
+      )
+    );
+  end if;
+end procedure;
+
+function Dispatch(Data: Storage.View; Item: Packet; Kind: uint8): option of Model.WindowError;
+begin
+  const RandR: uint8 := C.Load(Data.X.RandR);
+  if (RandR <> 0) and ((Kind = RandR) or (Kind = RandR + 1)) then
+    Transitions.Invalidate(Data.Screens);
+    C.Store(Data.X.CheckMode, true);
+    return None;
+  end if;
+
+  case Kind of
+    when 0:
+      return Some(Model.WindowError.Native('X11 event', cast Item.Detail as int64));
+    when 2:
+      Key(Data, Item, true, false);
+    when 4, 5, 6:
+      Pointer(Data, Item, Kind);
+    when 9, 10:
+      Storage.Focus(Data, Kind = 9);
+    when 12:
+      Storage.Redraw(Data);
+    when 17:
+      C.Store(Data.X.Disconnected, true);
+      return Some(Model.WindowError.Closed);
+    when 18, 19:
+      C.Store(Data.X.Mapped, Kind = 19);
+      Storage.Resize(Data, C.Load(Data.Width), C.Load(Data.Height), 96, Kind = 19);
+    when 22:
+      // ConfigureNotify carries unsigned width and height at bytes 20 and 22.
+      const Width: int32 := (cast Item.X as int32) and $ffff;
+      const Height: int32 := (cast Item.Y as int32) and $ffff;
+      Storage.Resize(
+        Data,
+        Width,
+        Height,
+        96,
+        C.Load(Data.X.Mapped) and (Width > 0) and (Height > 0)
+      );
+      C.Store(Data.X.CheckMode, true);
+    when 28:
+      if Item.Second = C.Load(Data.X.WindowState) then
+        C.Store(Data.X.CheckMode, true);
+      end if;
+    when 33:
+      if (Item.Detail = 32) and (Item.First = cast C.Load(Data.Id) as uint32)
+        and (Item.Second = C.Load(Data.X.Protocols)) and (Item.Third = C.Load(Data.X.Delete))
+      then
+        Storage.RequestClose(Data);
+      end if;
+    else
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Dispatch a bounded batch of events from Data. Fold a same-time X11 release and
+// press pair into one repeat event. Free each native event before processing it.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  var Release: option of Packet := None;
+  C.Store(Data.X.Buffered, true);
+  for I: int64 := 1 to 64 do
+    const Found: option of cpointer of Packet := Receive(Connection);
+    if Found is None then
+      C.Store(Data.X.Buffered, false);
+      break;
+    end if;
+    const Item: Packet := C.Load(Found.Unwrap());
+    Properties.Free(C.Erase(Found.Unwrap()));
+    const Kind: uint8 := Item.Kind and $7f;
+    if Release is Some(_) then
+      const Last: Packet := Release.Unwrap();
+      Release := None;
+      if (Kind = 2) and (Last.First = Item.First) and (Last.Detail = Item.Detail) then
+        Key(Data, Item, true, true);
+        continue;
+      end if;
+
+      Key(Data, Last, false, false);
+    end if;
+
+    if Kind = 3 then
+      Release := Some(Item);
+      continue;
+    end if;
+    const Problem: option of Model.WindowError := Dispatch(Data, Item, Kind);
+    if Problem is Some(_) then
+      return Problem;
+    end if;
+
+    if C.Load(Data.Closing) then
+      break;
+    end if;
+  end for;
+
+  if Release is Some(_) then
+    Key(Data, Release.Unwrap(), false, false);
+  end if;
+
+  if ErrorCode(Connection) <> 0 then
+    C.Store(Data.X.Disconnected, true);
+    return Some(Model.WindowError.Closed);
+  end if;
+
+  return None;
+end function;
+
+// Flush Data and check buffered events before waiting up to Timeout milliseconds.
+// During initial Mapping, queued application events cannot be consumed until Open returns.
+public function Wait(
+  Data: Storage.View;
+  Timeout: int32;
+  Mapping: boolean
+): option of Model.WindowError;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  if Properties.Flush(Connection) <= 0 then
+    return Some(Model.WindowError.Closed);
+  end if;
+  const Problem: option of Model.WindowError := Poll(Data);
+  if (Problem is Some(_)) or C.Load(Data.X.Buffered) or C.Load(Data.Closing)
+    or (Mapping and C.Load(Data.X.Mapped))
+    or (not Mapping and (Storage.Ready(Data) or C.Load(Data.X.CheckMode)))
+  then
+    return Problem;
+  end if;
+
+  case Signals.Wait(Data, Descriptor(Connection), false, Timeout) of
+    when Ok(_):
+      return None;
+    when Error(const Failure: Model.WindowError):
+      return Some(Failure);
+  end case;
+end function;
+
+#endif
+
+end unit;
+

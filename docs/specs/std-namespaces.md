@@ -270,6 +270,10 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
+| Native windows | `Std.Ui.Window` | Windows, display modes and input for a caller-owned [event loop](../future/game/milestone-1/window.md) |
+| Graphics | `Std.Graphics`, `Std.Graphics.Vulkan` | [Portable drawing](../future/game/graphics.md) and [explicit Vulkan presentation](../future/game/milestone-1/vulkan.md) |
+| Audio | `Std.Audio` | [Playback and mixing](../future/game/audio/README.md) independent of desktop controls |
+| Games | `Std.Game` | [Simulation and game sessions](../future/game/engine.md) that can run without a window or sound device |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |
 | Platform access | `Std.Platform.Windows`, `Std.Platform.Unix` | Facilities that cannot keep a portable contract |

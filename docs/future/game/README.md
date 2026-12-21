@@ -1,0 +1,43 @@
+# Native game development in FPAS
+
+Build a small Vulkan window first. Use the same FPAS program on Windows and Linux.
+Then use each new library in a runnable example before the game depends on it.
+All milestones are open. This plan defines proposed interfaces and acceptance tests.
+
+## Start here
+
+1. Read the [library boundaries](architecture.md) and the [first milestone](milestone-1/README.md).
+2. Start with **1.1**. Open and close one Win32 window from FPAS.
+3. Prove that the window procedure can receive messages during creation and destruction.
+4. Add the event loop before the first Vulkan call.
+5. Keep the same example as the Windows and Linux implementations grow.
+
+## Delivery order
+
+| Milestone | First usable result | Required evidence |
+| --- | --- | --- |
+| [1. Window and Vulkan](milestone-1/README.md) | A resizable window presents a solid color. The user can change the display mode. | [Window and presentation checks](milestone-1/verification.md) on Win32, X11 and Wayland |
+| [2. 2D graphics](graphics.md) | A pixel art scene scrolls and zooms without seams. | Pixel comparisons, draw counts and resize tests |
+| [3. Audio](audio/README.md) | A console program mixes a tone, overlapping WAV clips and streamed music. | Offline sample checks and separate device runs |
+| [4. Game engine](engine.md) | A fixed simulation drives animated sprites and sound events. | The same input produces the same simulation result with and without a display. |
+| [5. First game](first-game.md) | An original isometric settlement can operate, expand, save and resume. | A complete production cycle across a region boundary and a repeatable long run |
+
+The order describes the demonstrations. Audio can run without graphics.
+The [compressed formats](audio/formats.md) can follow the WAV demonstration independently of the game.
+The first game must also run with audio disabled.
+
+## Scope
+
+- Write the libraries, bindings, examples, tests and measurement tools in FPAS.
+- Use the installed desktop interfaces, Vulkan loader and graphics driver described in the [platform table](architecture.md#system-interfaces).
+- Keep one public API per capability. Keep OS selection inside the SDK.
+- Use an FPAS event loop. Keep rendering and simulation independent of its wake frequency.
+- Keep CUI, SDL, GLFW, external media libraries and new C adapters out of these libraries.
+- Use the [native targets](../../pascal/program-structure/native-targets.md). Additional OS and CPU targets follow the [runtime plan](../runtime-gaps.md).
+
+## Record progress
+
+For each step, record the tested commit, platform, active backend, command, expected result and observed result.
+Record missing capabilities and failed cases separately. A build or a simulated event does not establish device support.
+Publish an API in the handbook only after its implementation and tests land.
+Keep this index linked from [proposals and open gaps](../README.md).

@@ -1,6 +1,6 @@
-// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+// [Documentation](../../../../docs/pascal/std/compress/deflate.md)
 
-unit Std.Compress.Gzip.Crc32;
+unit Std.Compress.Crc32;
 
 // Reflected IEEE CRC-32 polynomial. Share the byte table across all chunks.
 const Lookup: array of uint32 := array.Generate(
@@ -24,15 +24,29 @@ begin
   return (Current shr 8) xor Lookup[cast ((Current xor cast Byte as uint32) and 255) as int64];
 end function;
 
-// Update a running CRC-32 state with all bytes in Data.
-public function Update(Current: uint32; Data: array of uint8): uint32;
+// Update a running CRC-32 state with bytes in Data[Start..Past - 1].
+public function UpdateRange(
+  Current: uint32;
+  Data: array of uint8;
+  Start: int64;
+  Past: int64
+): uint32;
+requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
 begin
   var Value: uint32 := Current;
-  for Byte: uint8 in Data do
-    Value := (Value shr 8) xor Lookup[cast ((Value xor cast Byte as uint32) and 255) as int64];
+  for Index: int64 := Start to Past - 1 do
+    Value := (Value shr 8) xor Lookup[
+      cast ((Value xor cast Data[Index] as uint32) and 255) as int64
+    ];
   end for;
 
   return Value;
+end function;
+
+// Update a running CRC-32 state with all bytes in Data.
+public function Update(Current: uint32; Data: array of uint8): uint32;
+begin
+  return UpdateRange(Current, Data, 0, Data.Length());
 end function;
 
 end unit;

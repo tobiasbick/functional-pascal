@@ -56,6 +56,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
   See the [controls and desktop options](../../docs/pascal/std/graphics/vulkan/example.md).
 - [Pixel art scene](graphics/texture.fpas). Upload two textures, move the camera and select tiles.
   See the [drawing controls](../../docs/pascal/std/graphics/texture.md).
+- [Sunset Harbor](graphics/png/harbor.fpas). Decode a [PNG atlas](graphics/png/harbor.png) and draw ordered sprites.
+  See the [commands and controls](../../docs/pascal/std/graphics/harbor.md).
 
 ## Io
 

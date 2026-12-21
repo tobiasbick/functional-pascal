@@ -13,27 +13,25 @@ Copy the words into aligned `uint32` storage. Pass the byte count to
 [`vkCreateShaderModule`](https://docs.vulkan.org/refpages/latest/refpages/source/VkShaderModuleCreateInfo.html).
 Release both modules after pipeline creation. Release a partial pair on failure.
 
-## Draw one rectangle
+## Draw a sprite
 
-The vertex shader uses `VertexIndex` to produce the four clip-space corners of a triangle strip.
-It writes `Position`. The pipeline has no vertex attributes or vertex buffer.
-Set the viewport and scissor to the [projected rectangle](../coordinates.md).
-Skip an empty rectangle. Keep the original order of all other commands.
+The vertex shader uses `VertexIndex` to select a corner of the [instance rectangle](batches.md#buffer-layout).
+Multiply each corner coordinate (0 or 1) by the corresponding span and add the origin.
+Write `Position` with depth 0 and homogeneous coordinate 1.
+The vertex outputs and fragment inputs use matching [locations](https://docs.vulkan.org/spec/latest/chapters/interfaces.html)
+and the `Flat` decoration. They carry the destination data, signed source data and tint at locations 0, 1 and 2.
+No interpolation changes the values across the two triangles.
 
 The fragment shader reads `FragCoord` with an upper-left origin.
 It samples one combined image and sampler at set 0, binding 0. It writes color at location 0.
-The [pipeline layout](textures.md) reserves 56 bytes of fragment push constants.
+The [pipeline layout](textures.md) reserves 24 bytes of fragment push constants.
 Each member is a pair of signed 32-bit integers.
 
 | Byte offset | X and Y values |
 | --- | --- |
 | 0 | Drawable origin of grid pixel (0, 0) |
 | 8 | Drawable pixels per world pixel, equal to scale times zoom |
-| 16 | Camera origin minus destination origin |
-| 24 | Full destination size in world pixels |
-| 32 | Source origin in texels |
-| 40 | Source size in texels |
-| 48 | Full texture size in texels |
+| 16 | Full texture size in texels |
 
 Truncate the positive fragment center to a drawable pixel. Subtract the grid origin.
 Divide by the world pixel step and add the translation. This gives a local world pixel for each axis.
@@ -45,6 +43,8 @@ sample = ((2 * local + 1) * sourceSize) div (2 * destinationSize)
 texel  = sourceOrigin + sample
 ```
 
+On a flipped axis, start at the last source texel and negate the source size.
+Signed division truncates toward zero. It gives the negative of the original sample offset, including exact center ties.
 The local pixel is inside the original destination even after clipping.
 The size limits keep the integer numerator below 2³¹.
 The resulting texel stays within the selected atlas rectangle.
@@ -56,12 +56,17 @@ at mip level zero with clamp-to-edge addressing.
 Accept straight alpha in input textures and in the linear clear color.
 Multiply the clear RGB values by the clear alpha before the render pass.
 Decode sRGB texture samples to linear RGB. Keep alpha linear.
-The destination holds premultiplied RGB and accumulated alpha.
+Multiply all four sample channels by their tint components.
+Use the resulting straight RGB and alpha in the following source-over equations.
 
 ```text
 outRGB = sourceRGB * sourceAlpha + destinationRGB * (1 - sourceAlpha)
 outA   = sourceAlpha             + destinationA   * (1 - sourceAlpha)
 ```
+
+For additive sprites, replace the destination RGB weight with 1.
+Keep the same alpha equation. A bright additive result can exceed its alpha.
+The normalized attachment limits stored channels to the range from 0 to 1.
 
 Use a blendable sRGB attachment with the sRGB nonlinear presentation color space.
 The [framebuffer operations](https://docs.vulkan.org/spec/latest/chapters/framebuffer.html) decode the destination RGB before blending
@@ -74,4 +79,3 @@ See [pixel comparisons](../testing.md) for the rounding limits.
 - [Vertex and fragment instructions](../../../../../src/fpas/std/graphics/vulkan/shaders.fpas)
 - [Shader module creation and release](../../../../../src/fpas/std/graphics/vulkan/modules.fpas)
 - [Graphics pipeline and blend state](../../../../../src/fpas/std/graphics/vulkan/pipeline.fpas)
-- [Command validation, clipping and draws](../../../../../src/fpas/std/graphics/vulkan/quads.fpas)

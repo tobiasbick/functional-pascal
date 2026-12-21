@@ -10,6 +10,8 @@ bin/fpas test --filter Tests.Native.Graphics tests/native/native-tests.fpasproj
 
 The portable checks cover the corners, margins, cropped grids, zoom and a resize after a click.
 They also cover negative coordinates, extreme positions, row padding and limits on allocations and commands.
+The [PNG checks](png.md#source) exercise filters, RGB transparency, split chunks, zlib window limits,
+stored blocks, fixed and dynamic codes, truncation, checksums and unsupported inputs.
 The native tests build the programs and reject corrupted shader modules.
 They check heap limits, memory types, cleanup after a failed binding, texture ownership, invalid commands and delayed destruction.
 Simulated driver calls check flush and invalidate order, missing map addresses and cleanup after device loss.
@@ -40,13 +42,18 @@ try {
 The probe opens a native window for device selection.
 It renders to a separate sRGB image and copies the result to a host-visible buffer.
 It checks all four channels at every pixel against an independent FPAS rasterizer.
-A failure reports the sample coordinates and both RGBA values.
+A mismatch reports the scene, capacity, sample coordinates and both RGBA values.
+Run 63 scenes with the reference strip, a two-sprite capacity and the default capacity.
+The two indexed runs must reproduce the reference strip bytes exactly.
+The probe checks the expected number of visible instances and draws for each of the 189 comparisons.
 
-- Compare opaque sRGB texels exactly. Require an exact zero for a fully transparent background.
+- Compare untinted opaque sRGB texels exactly. Require an exact zero for a fully transparent background.
 - Allow a difference of two byte values per channel after blending or linear-to-sRGB conversion.
   The reference rounds to bytes after each layer.
 - Compare both orders of two overlapping textures, a transparent edge, a clipped source and a translucent clear.
   Magenta guard columns detect atlas bleed. Two padding bytes separate adjacent rows.
+- Check both flips, pivots, tint, additive color and source-over alpha.
+  Force separate draws by changing only the clip or blend mode. Split five compatible sprites into runs of two, two and one.
 - Test integer scales 1 to 4, zoom, odd margins and cropping.
   Scroll adjacent rectangles across a world coordinate of −1000000000.
 
@@ -68,10 +75,14 @@ A stale revision must preserve the upload count for the next submission.
 A clipped quad produces no draw. A stale ID still fails validation when clipped.
 The probe releases, uploads and draws again in the same slot. It reopens the renderer on the same window and rejects the old ID.
 
-`--fullscreen` also switches to borderless mode and back. It leaves the physical display resolution unchanged.
-Both frames must draw the same texture without another upload.
+`--fullscreen` switches to borderless mode and back after the first upload and after each of three slot reuses.
+It leaves the physical display resolution unchanged.
+Each transition must draw two visible sprites in one call without another upload.
 On Wayland, the probe waits for the mapped surface to enter its output.
 Check the final line for `texture lifecycle passed`.
+
+Run [Sunset Harbor](harbor.md) with an installed SDK and test both directions of the boat.
+Use the [sprite benchmark](benchmark.md) for larger command lists.
 
 ## Source
 
@@ -85,5 +96,6 @@ Check the final line for `texture lifecycle passed`.
 - [Coherent and noncoherent mapping checks](../../../../tests/native/graphics/mapping.fpas)
 - [Pixel probe project](../../../../tests/native/graphics/pixels.fpasproj)
 - [Offscreen target and readback](../../../../tests/native/graphics/pixels.fpas)
+- [Ordered scenes and expected counters](../../../../tests/native/graphics/scenes.fpas)
 - [Reference rasterizer](../../../../tests/native/graphics/reference.fpas)
 - [Public texture lifetime probe](../../../../tests/native/graphics/texture.fpas)

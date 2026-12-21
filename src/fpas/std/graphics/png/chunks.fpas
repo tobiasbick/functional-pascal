@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png.Chunks;
+
+uses Std.Compress.Crc32 as Crc32;
+uses Std.Graphics.Png.Model as M;
+
+const Signature: array of uint8 := [137, 80, 78, 71, 13, 10, 26, 10];
+const IHDR: uint32 := $49484452;
+const PLTE: uint32 := $504C5445;
+const TRNS: uint32 := $74524E53;
+const SRGB: uint32 := $73524742;
+const IDAT: uint32 := $49444154;
+const IEND: uint32 := $49454E44;
+
+function Read32(Data: array of uint8; At: int64): uint32;
+begin
+  return ((cast Data[At] as uint32) shl 24) or ((cast Data[At + 1] as uint32) shl 16)
+    or ((cast Data[At + 2] as uint32) shl 8) or cast Data[At + 3] as uint32;
+end function;
+
+function ValidName(Data: array of uint8; At: int64): boolean;
+begin
+  for I: int64 := At to At + 3 do
+    const Upper: uint8 := Data[I] and 223;
+    if (Upper < 65) or (Upper > 90) then
+      return false;
+    end if;
+  end for;
+
+  return (Data[At + 2] and 32) = 0;
+end function;
+
+function Header(Data: array of uint8; At: int64; MaxBytes: int64): result of (M.Source, M.PngError);
+begin
+  const W: int64 := cast Read32(Data, At) as int64;
+  const H: int64 := cast Read32(Data, At + 4) as int64;
+  const Kind: uint8 := Data[At + 9];
+  if (W = 0) or (H = 0) or (W > 2147483647) or (H > 2147483647) then
+    return Error(M.PngError.InvalidChunk);
+  end if;
+
+  if (W > 16384) or (H > 16384) or (4 * W * H > MaxBytes) then
+    return Error(M.PngError.LimitExceeded);
+  end if;
+
+  if (Data[At + 8] <> 8) or ((Kind <> 2) and (Kind <> 6)) or (Data[At + 10] <> 0)
+    or (Data[At + 11] <> 0) or (Data[At + 12] <> 0)
+  then
+    return Error(M.PngError.Unsupported);
+  end if;
+
+  return Ok(
+    M.Source(
+      Width := W, Height := H, Channels := if Kind = 2 then
+        3
+      else
+        4
+      end if
+    )
+  );
+end function;
+
+// Check Data against Limits. Return validated dimensions and one bounded zlib input.
+public function Parse(Data: array of uint8; Limits: M.Limits): result of (M.Source, M.PngError);
+requires Limits.IsValid();
+ensures (Result: result of (M.Source, M.PngError)): not Result.IsOk()
+  or (Result.Unwrap().Width * Result.Unwrap().Height * 4 <= Limits.MaxBytes);
+begin
+  if Data.Length() > Limits.MaxInputBytes then
+    return Error(M.PngError.LimitExceeded);
+  end if;
+
+  if (Data.Length() < 8) or (Data[0..7] <> Signature) then
+    return Error(M.PngError.InvalidSignature);
+  end if;
+
+  var Image: M.Source := M.Source();
+  var Compressed: array of uint8 := [];
+  var Palette: boolean := false;
+  var Intent: boolean := false;
+  var Started: boolean := false;
+  var Closed: boolean := false;
+  var Count: int64 := 0;
+  var Pos: int64 := 8;
+  while Data.Length() - Pos >= 12 do
+    Count := Count + 1;
+    if Count > 65536 then
+      return Error(M.PngError.LimitExceeded);
+    end if;
+    const Size: int64 := cast Read32(Data, Pos) as int64;
+    const Kind: uint32 := Read32(Data, Pos + 4);
+    const At: int64 := Pos + 8;
+    if (Size > Data.Length() - Pos - 12) or not ValidName(Data, Pos + 4) then
+      return Error(M.PngError.InvalidChunk);
+    end if;
+    const Past: int64 := At + Size;
+    const Crc: uint32 := Crc32.UpdateRange(cast $FFFFFFFF as uint32, Data, Pos + 4, Past);
+
+    if (Crc xor (cast $FFFFFFFF as uint32)) <> Read32(Data, Past) then
+      return Error(M.PngError.InvalidChecksum);
+    end if;
+
+    Pos := Past + 4;
+    if Count = 1 then
+      if (Kind <> IHDR) or (Size <> 13) then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Image := try Header(Data, At, Limits.MaxBytes);
+    elsif Kind = IHDR then
+      return Error(M.PngError.InvalidChunk);
+    elsif Kind = IDAT then
+      if Closed then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Started := true;
+      if Size >= 16 then
+        Compressed := Compressed + Data[At..Past - 1];
+      else
+        // Keep the append target local and unique for small or one-byte IDAT chunks.
+        for I: int64 := At to Past - 1 do
+          Compressed := Compressed + [Data[I]];
+        end for;
+      end if;
+    elsif Kind = IEND then
+      if (Size <> 0) or not Started or (Pos <> Data.Length()) then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Image.Data := Compressed;
+      return Ok(Image);
+    elsif Kind = PLTE then
+      if Started or Palette or (Image.Key >= 0) or (Size = 0) or (Size > 768) or ((Size mod 3) <>
+        0)
+      then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Palette := true;
+    elsif Kind = TRNS then
+      if Started or (Image.Key >= 0) or (Image.Channels <> 3) or (Size <> 6)
+        or (Data[At] <> 0) or (Data[At + 2] <> 0) or (Data[At + 4] <> 0)
+      then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Image.Key := (cast Data[At + 1] as int64) * 65536 + (cast Data[At + 3] as int64) * 256 +
+        cast Data[At + 5] as int64;
+    elsif Kind = SRGB then
+      if Started or Palette or Intent or (Size <> 1) or (Data[At] > 3) then
+        return Error(M.PngError.InvalidChunk);
+      end if;
+
+      Intent := true;
+    elsif ((Kind and $20000000) = 0) or (Kind = $6163544C) or (Kind = $6663544C) or (Kind =
+      $66644154)
+    then
+      // Unknown critical chunk or an animation chunk (acTL, fcTL, fdAT).
+      return Error(M.PngError.Unsupported);
+    else
+      Closed := Started;
+    end if;
+  end while;
+
+  return Error(M.PngError.InvalidChunk);
+end function;
+
+end unit;
+

@@ -10,7 +10,7 @@ Each [swapchain image](swapchain.md) owns the semaphore that presentation waits 
 2. Wait for a previous graphics submission. Acquire an image and check its index.
 3. If this image has a pending presentation fence, wait for that fence before resetting it.
 4. Reset the command pool. Record the clear in a render pass over the entire image.
-   For [2D frames](../../graphics.md), record the visible [textured quads](shaders.md) in that pass.
+   For [2D frames](../../graphics.md), record the visible [sprite batches](batches.md) in that pass.
 5. Reset the graphics fence immediately before submission.
    Wait on the acquire semaphore at the color attachment output stage.
    Signal the image's completion semaphore. Mark the submission active only if it succeeded.
@@ -23,6 +23,9 @@ A caller can process input between attempts.
 The 2D renderer validates commands before acquisition.
 It returns a new [viewport](../coordinates.md) only after an accepted presentation with the current geometry.
 It counts the uploaded bytes once per submission, including a pass that only clears the target.
+`WaitNanoseconds` includes the previous submission fence and image acquisition, the image retirement wait and the queue present call.
+It excludes swapchain replacement and time in the application event loop.
+A missing monotonic clock sample contributes zero. See the [benchmark](../benchmark.md).
 
 ## Unexpected results
 

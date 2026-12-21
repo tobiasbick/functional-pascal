@@ -4,6 +4,7 @@ unit Std.Graphics.Vulkan.Pipeline;
 
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Instances as Instances;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Modules as Modules;
 uses Std.Graphics.Vulkan.Resources as Resources;
@@ -26,14 +27,29 @@ type Stage = record
 end record;
 
 @C.Layout
+type Binding = record
+  Slot: uint32;
+  Stride: uint32;
+  Rate: uint32;
+end record;
+
+@C.Layout
+type Attribute = record
+  Location: uint32;
+  Slot: uint32;
+  Format: uint32;
+  Offset: uint32;
+end record;
+
+@C.Layout
 type VertexInput = record
   Tag: uint32;
   Next: uint64;
   Flags: uint32;
   BindingCount: uint32;
-  Bindings: uint64;
+  Bindings: option of cpointer of Binding;
   AttributeCount: uint32;
-  Attributes: uint64;
+  Attributes: option of cpointer of Attribute;
 end record;
 
 @C.Layout
@@ -175,6 +191,14 @@ begin
   if (Features.Optimal and $100) = 0 then
     return Error(Model.VulkanError.Unsupported('color attachment blending'));
   end if;
+
+  // R32G32B32A32_SINT and R32G32B32A32_SFLOAT must support vertex fetch.
+  for Code: uint32 in [cast 108 as uint32, 109] do
+    Inspect(C.Load(Data.Physical), Code, var Features);
+    if (Features.Buffer and $40) = 0 then
+      return Error(Model.VulkanError.Unsupported('sprite vertex format'));
+    end if;
+  end for;
   const Make: Create := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
   discard try Driver.Device(Data, 'vkDestroyPipeline');
   using const Handles: C.Block of uint64 := C.Allocate(2);
@@ -191,10 +215,39 @@ begin
     1,
     Stage(Tag := 18, Kind := $10, Module := Handles.Load(1), Name := Some(Name.Address()))
   );
+  using const Bindings: C.Block of Binding := C.Allocate(1);
+  Bindings.Store(0, Binding(Stride := cast Instances.Stride as uint32, Rate := 1));
+  using const Attributes: C.Block of Attribute := C.Allocate(4);
+  for I: int64 := 0 to 3 do
+    Attributes.Store(
+      I, Attribute(
+        Location := cast I as uint32, Offset := cast (16 * I) as uint32,
+        Format := if (I = 0) or (I = 3) then
+          109
+        else
+          108
+        end if
+      )
+    );
+  end for;
+
   using const Vertices: C.Block of VertexInput := C.Allocate(1);
-  Vertices.Store(0, VertexInput(Tag := 19));
+  Vertices.Store(
+    0, VertexInput(
+      Tag := 19, BindingCount := 1, Bindings := Some(Bindings.Address()),
+      AttributeCount := 4, Attributes := Some(Attributes.Address())
+    )
+  );
   using const Input: C.Block of Assembly := C.Allocate(1);
-  Input.Store(0, Assembly(Tag := 20, Topology := 4));
+  Input.Store(
+    0, Assembly(
+      Tag := 20, Topology := if Context.Settings.BatchSize = 1 then
+        4
+      else
+        3
+      end if
+    )
+  );
   using const Viewport: C.Block of ViewportState := C.Allocate(1);
   Viewport.Store(0, ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
   using const Raster: C.Block of Rasterization := C.Allocate(1);
@@ -203,14 +256,8 @@ begin
   Multisample.Store(0, Samples(Tag := 24, Count := 1));
 
   // Straight RGB uses SRC_ALPHA, while source alpha itself has weight ONE.
-  // Both destination terms use ONE_MINUS_SRC_ALPHA in linear space.
+  // The destination color factor changes from ONE_MINUS_SRC_ALPHA to ONE for additive sprites.
   using const Attachment: C.Block of Blend := C.Allocate(1);
-  Attachment.Store(
-    0, Blend(
-      Enable := 1, SourceColor := 6, DestinationColor := 7,
-      SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
-    )
-  );
   using const Blending: C.Block of BlendState := C.Allocate(1);
   Blending.Store(0, BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address())));
   using const States: C.Block of uint32 := C.Allocate(2);
@@ -236,19 +283,39 @@ begin
     Pass := Pass,
     Index := -1
   );
-  var Handle: uint64 := 0;
-  discard try Driver.Checked(
-    Data,
-    'vkCreateGraphicsPipelines',
-    Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
-  );
-  C.Store(Context.Data.Pipeline, Handle);
+  for I: int64 := 0 to 1 do
+    Attachment.Store(
+      0, Blend(
+        Enable := 1, SourceColor := 6, DestinationColor := if I = 0 then
+          7
+        else
+          1
+        end if,
+        SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
+      )
+    );
+    var Handle: uint64 := 0;
+    discard try Driver.Checked(
+      Data, 'vkCreateGraphicsPipelines',
+      Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
+    );
+    if Handle = 0 then
+      return Error(Model.VulkanError.InvalidReply('vkCreateGraphicsPipelines'));
+    end if;
+
+    if I = 0 then
+      C.Store(Context.Data.Pipeline, Handle);
+    else
+      C.Store(Context.Data.Additive, Handle);
+    end if;
+  end for;
+
   C.Store(Context.Data.Format, Format);
   return Ok(true);
 end function;
 
-// Prepare the pipeline in Context for Pass and its sRGB Format. Compatible passes
-// share the pipeline across extent changes. The previous submission must be complete.
+// Prepare both blend pipelines in Context for Pass and its sRGB Format. Compatible passes
+// share the pipelines across extent changes. The previous submission must be complete.
 public function Prepare(
   Context: Canvas.Context;
   Pass: uint64;
@@ -260,10 +327,14 @@ begin
     return Error(Model.VulkanError.Unsupported('sRGB color attachment'));
   end if;
 
-  if (C.Load(Context.Data.Pipeline) <> 0) and (C.Load(Context.Data.Format) = Format) then
+  if (C.Load(
+    Context.Data.Pipeline
+  ) <> 0) and (C.Load(Context.Data.Additive) <> 0) and (C.Load(Context.Data.Format) = Format)
+  then
     return Ok(true);
   end if;
 
+  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Additive);
   Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Pipeline);
   return Build(Context, Pass, Format);
 end function;

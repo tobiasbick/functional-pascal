@@ -51,6 +51,7 @@
     "benchmarks/workloads/lifetimes-units.fpasproj",
     "benchmarks/workloads/lifetimes.fpasproj",
     "benchmarks/workloads/lifetimes-serial.fpasproj",
+    "benchmarks/graphics/sprites.fpasproj",
     "benchmarks/benchmarks.fpasproj"
   ]
 }

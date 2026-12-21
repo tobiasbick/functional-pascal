@@ -136,7 +136,7 @@ begin
   const Rows: int64 := cast Source.Height as int64;
   using const Block: C.Block of Memory.Allocation := C.Allocate(1);
   using const Stage: Staging := Staging(Device := Session.Data, Target := Block.Address());
-  discard try Memory.Buffer(Session, Stage.Target, Row * Rows, false);
+  discard try Memory.Buffer(Session, Stage.Target, Row * Rows, Memory.Usage.Upload);
   discard try Mapping.Access(
     Session.Data, Stage.Target, false,
     procedure(Address: cpointer of uint8) begin

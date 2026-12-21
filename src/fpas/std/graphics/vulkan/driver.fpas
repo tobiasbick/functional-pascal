@@ -51,12 +51,21 @@ public type Procs = record
   public CmdSetScissor: option of cpointer of C.Untyped;
   public CmdBindDescriptorSets: option of cpointer of C.Untyped;
   public CmdPushConstants: option of cpointer of C.Untyped;
+  // Bind the per-instance data for the current frame.
+  public CmdBindVertexBuffers: option of cpointer of C.Untyped;
+  // Select the six shared quad indices.
+  public CmdBindIndexBuffer: option of cpointer of C.Untyped;
+  // Draw one reference strip.
   public CmdDraw: option of cpointer of C.Untyped;
+  // Draw an ordered run of adjacent sprites.
+  public CmdDrawIndexed: option of cpointer of C.Untyped;
 end record;
 
 // Zero means unacquired for each native handle. One scope owns this storage.
 @C.Layout
 public type State = record
+  // Time spent on acquisition, fence waits and presentation in this attempt.
+  public WaitNanoseconds: uint64;
   // Vulkan instance.
   public Instance: uint64;
   // Instance support for the KHR or EXT maintenance path.

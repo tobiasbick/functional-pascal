@@ -1,0 +1,64 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png.Model;
+
+// Independent limits for the encoded file and the decoded RGBA8 pixels.
+public type Limits = record
+  // Maximum file length in bytes, including all metadata.
+  public MaxInputBytes: int64 := 67108864;
+  // Maximum number of bytes in the returned image.
+  public MaxBytes: int64 := 67108864;
+
+  // Return whether both limits in Self are positive and at most 256 MiB.
+  public function IsValid(Self: Limits): boolean;
+  begin
+    return (Self.MaxInputBytes > 0) and (Self.MaxInputBytes <= 268435456)
+      and (Self.MaxBytes > 0) and (Self.MaxBytes <= 268435456);
+  end function;
+end record;
+
+// Failures before the decoder publishes any pixels.
+public type PngError = error
+  // At least one requested bound is invalid.
+  InvalidLimits = 'Invalid PNG limits';
+  // A file, dimension, chunk count or output size exceeds a bound.
+  LimitExceeded = 'PNG exceeds a decoder limit';
+  // The eight signature bytes are absent or incorrect.
+  InvalidSignature = 'Invalid PNG signature';
+  // A chunk has a malformed type, length, value or position.
+  InvalidChunk = 'Invalid PNG chunk';
+  // The stored CRC does not match the type and payload.
+  InvalidChecksum = 'PNG chunk checksum mismatch';
+  // The decoder cannot interpret the image format or a required feature.
+  Unsupported = 'Unsupported PNG format or chunk';
+  // The compressed stream is corrupt or has the wrong expanded size.
+  InvalidStream = 'Invalid PNG zlib stream';
+  // A scanline uses an unknown predictor.
+  InvalidFilter = 'Invalid PNG scanline filter';
+end error;
+
+// Parsed image metadata and the consecutive IDAT payloads.
+public type Source = record
+  // Number of pixels per row.
+  public Width: int64 := 0;
+  // Number of rows.
+  public Height: int64 := 0;
+  // Three RGB or four RGBA bytes per pixel.
+  public Channels: int64 := 0;
+  // Optional transparent RGB value. A negative value disables the color key.
+  public Key: int64 := -1;
+  // One zlib stream from all IDAT chunks.
+  public Data: array of uint8 := [];
+
+  // Return the number of uncompressed bytes in Self, including one filter byte per row.
+  public function FilteredBytes(Self: Source): int64;
+  requires (Self.Width >= 1) and (Self.Width <= 16384) and (Self.Height >= 1)
+    and (Self.Height <= 16384) and ((Self.Channels = 3) or (Self.Channels = 4));
+  ensures (Result: int64): Result > 0;
+  begin
+    return (1 + Self.Width * Self.Channels) * Self.Height;
+  end function;
+end record;
+
+end unit;
+

@@ -47,7 +47,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
-| [Std.Graphics](graphics.md) | Upload RGBA textures, draw rectangles and map pointer input to world pixels |
+| [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
+| [Std.Graphics.Png](graphics/png.md) | Decode RGB8 and RGBA8 PNG files into bounded RGBA images |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |
 | [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |

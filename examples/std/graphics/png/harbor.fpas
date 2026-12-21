@@ -1,0 +1,370 @@
+// [Documentation](../../../../docs/pascal/std/graphics/harbor.md)
+
+program Harbor;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+type Model = record
+  Boat: int32 := 62;
+  FacingLeft: boolean := false;
+  Lamp: boolean := true;
+  Running: boolean := true;
+end record;
+
+type Session = Mvu.Session of (Model, Window.Event, Window.Event, boolean);
+
+type Transition = Mvu.Transition of (Model, Window.Event, boolean);
+
+type Outcome = result of (boolean, G.GraphicsError);
+
+function Update(State: Model; Item: Window.Event): Transition;
+begin
+  var Next: Model := State;
+  if Item.Kind = Window.Kind.Close then
+    Next.Running := false;
+  elsif (Item.Kind = Window.Kind.Key) and Item.Pressed then
+    case Item.Code of
+      when Window.Escape:
+        Next.Running := false;
+      when Window.Left:
+        Next.FacingLeft := true;
+        if Next.Boat > 24 then
+          Next.Boat := Next.Boat - 2;
+        end if;
+      when Window.Right:
+        Next.FacingLeft := false;
+        if Next.Boat < 90 then
+          Next.Boat := Next.Boat + 2;
+        end if;
+      when Window.Space:
+        Next.Lamp := not State.Lamp;
+      else
+        null;
+    end case;
+  end if;
+
+  return Transition(Model := Next);
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+// Rectangles in the original 256 by 180 atlas. The last column holds the sky and sea.
+function Region(X: int32; Y: int32; W: int32; H: int32): G.Rect;
+begin
+  return G.Rect(X := X, Y := Y, Width := W, Height := H);
+end function;
+
+// Anchor each sprite at the center of its bottom edge.
+function Place(Key: G.Texture; Source: G.Rect; X: int32; Y: int32; W: int32; H: int32): G.Quad;
+begin
+  return G.Quad(
+    Texture := Key, Source := Source, Destination := Region(X, Y, W, H),
+    Pivot := G.Point(X := cast (W div 2) as int64, Y := cast H as int64)
+  );
+end function;
+
+function Sprite(Key: G.Texture; X: int32; Y: int32; Source: G.Rect): G.Quad;
+begin
+  return Place(Key, Source, X, Y, Source.Width, Source.Height);
+end function;
+
+procedure Horizon(Key: G.Texture; var Items: array of G.Quad);
+begin
+  const Cloud: G.Rect := Region(48, 0, 64, 16);
+  const Ridge: G.Rect := Region(48, 24, 64, 24);
+  Items := Items + [Place(Key, Region(255, 0, 1, 180), 160, 180, 320, 180)];
+  for I: int32 := 1 to 47 do
+    const X: int32 := (I * 71 + I * I * 97) mod 313;
+    const Y: int32 := ((I * I * 77 + I * 127) mod 971) mod 35 + 1;
+    var Star: G.Quad := Sprite(Key, X, Y, Region(68, 16, 1, 1));
+    Star.Tint.Alpha := 0.4;
+    Items := Items + [Star];
+  end for;
+
+  Items := Items + [
+    Sprite(Key, 70, 67, Region(0, 0, 48, 48)),
+    Place(Key, Cloud, 20, 42, 84, 15),
+    Place(Key, Cloud, 103, 53, 56, 9),
+    Place(Key, Cloud, 263, 38, 90, 14),
+    Place(Key, Cloud, 309, 54, 70, 10),
+    Place(Key, Ridge, 5, 68, 86, 22),
+    Place(Key, Ridge, 126, 67, 94, 19),
+    Place(Key, Ridge, 222, 68, 84, 18),
+    Place(Key, Ridge, 302, 70, 110, 30)
+  ];
+  for I: int32 := 0 to 4 do
+    const Size: int32 := 12 - I;
+    Items := Items + [Place(Key, Region(48, 16, 12, 6), 91 + 9 * I, 28 + (I * 7) mod 11, Size, 5)];
+  end for;
+end procedure;
+
+procedure Water(Key: G.Texture; State: Model; var Items: array of G.Quad);
+begin
+  const Sea: G.Rect := Region(0, 67, 320, 113);
+  const Wave: G.Rect := Region(68, 16, 16, 3);
+  for I: int32 := 1 to 295 do
+    const X: int32 := (I * 179 + I * I * 31) mod 323;
+    const Y: int32 := 68 + ((I * 71 + I * I * 3) mod 1493) mod 112;
+    var Foam: G.Quad := Place(Key, Wave, X, Y, 7 + I mod 16, 3);
+    Foam.Clip := Some(Sea);
+    Foam.FlipX := I mod 2 = 0;
+    Foam.Tint := G.Color(Red := 0.16, Green := 0.64, Blue := 0.95, Alpha := 0.18);
+    Items := Items + [Foam];
+  end for;
+
+  for I: int32 := 0 to 58 do
+    const X: int32 := 70 + (I * 43) mod 29 - 14;
+    const Y: int32 := 68 + I * 3 div 2;
+    var Light: G.Quad := Place(Key, Region(68, 16, 1, 1), X, Y, 4 + (I * 17) mod 18, 1);
+    Light.Clip := Some(Sea);
+    Light.Tint := G.Color(
+      Red := 1.0, Green := 0.51, Blue := 0.18,
+      Alpha := 0.9 - (cast I as float32) * 0.014
+    );
+    Items := Items + [Light];
+  end for;
+  const Hull: G.Rect := Region(98, 48, 40, 40);
+  var Reflection: G.Quad := Place(Key, Hull, State.Boat, 147, 40, 22);
+  Reflection.FlipY := true;
+  Reflection.FlipX := State.FacingLeft;
+  Reflection.Clip := Some(Sea);
+  Reflection.Tint := G.Color(Red := 0.55, Green := 0.66, Blue := 0.85, Alpha := 0.26);
+  var Boat: G.Quad := Sprite(Key, State.Boat, 126, Hull);
+  Boat.FlipX := State.FacingLeft;
+  Boat.Clip := Some(Sea);
+  Items := Items + [Reflection, Boat];
+end procedure;
+
+procedure Island(Key: G.Texture; Lamp: boolean; var Items: array of G.Quad);
+begin
+  const Tile: G.Rect := Region(112, 0, 32, 30);
+  const Pine: G.Rect := Region(144, 0, 20, 36);
+  const Flower: G.Rect := Region(164, 0, 12, 12);
+  const Rock: G.Rect := Region(176, 0, 16, 9);
+  const Foam: G.Rect := Region(84, 16, 27, 4);
+  // Walk the diagonals from back to front. No texture sort is necessary.
+  for Row: int32 := 0 to 10 do
+    for A: int32 := 0 to 5 do
+      const B: int32 := Row - A;
+      if (B < 0) or (B > 5) or (Row < 2) or (Row > 9) or ((B = 5) and (A = 0)) then
+        continue;
+      end if;
+      const X: int32 := 177 + (A - B) * 16;
+      const Y: int32 := 71 + Row * 8;
+      if (A = 5) or (B = 5) then
+        Items := Items + [Sprite(Key, X, Y + 23, Foam)];
+      end if;
+
+      Items := Items + [Sprite(Key, X, Y + 21, Tile)];
+    end for;
+  end for;
+
+  for I: int32 := 0 to 13 do
+    Items := Items + [Sprite(Key, 141 + I * 5, 120 + (I mod 3) + I, Region(176, 12, 8, 4))];
+  end for;
+
+  Items := Items + [
+    Place(Key, Pine, 140, 91, 16, 30), Sprite(Key, 151, 94, Pine),
+    Sprite(Key, 198, 93, Pine), Place(Key, Pine, 212, 98, 16, 28),
+    Sprite(Key, 177, 104, Region(0, 48, 48, 84)),
+    Sprite(Key, 222, 106, Pine), Place(Key, Pine, 240, 110, 15, 26),
+    Sprite(Key, 113, 109, Pine), Place(Key, Pine, 127, 110, 14, 26),
+    Sprite(Key, 145, 119, Region(48, 48, 50, 40)),
+    Sprite(Key, 194, 109, Flower), Sprite(Key, 221, 117, Flower),
+    Sprite(Key, 207, 123, Pine), Place(Key, Pine, 193, 122, 14, 24),
+    Sprite(Key, 116, 117, Flower), Sprite(Key, 160, 130, Flower),
+    Sprite(Key, 124, 120, Rock), Sprite(Key, 225, 121, Rock),
+    Sprite(Key, 142, 128, Rock), Sprite(Key, 176, 139, Flower),
+    Sprite(Key, 226, 158, Region(138, 48, 48, 30)),
+    Sprite(Key, 127, 147, Rock), Place(Key, Rock, 116, 143, 11, 6),
+    Sprite(Key, 123, 149, Foam), Sprite(Key, 267, 126, Rock),
+    Sprite(Key, 266, 128, Foam), Sprite(Key, 256, 150, Foam),
+    Sprite(Key, 174, 170, Foam), Sprite(Key, 95, 132, Foam)
+  ];
+  if Lamp then
+    var Glow: G.Quad := Sprite(Key, 177, 66, Region(192, 0, 56, 56));
+    Glow.Blend := G.Blend.Additive;
+    Glow.Tint.Alpha := 0.53;
+    var Spark: G.Quad := Sprite(Key, 177, 42, Region(60, 16, 7, 7));
+    Spark.Blend := G.Blend.Additive;
+    Items := Items + [Glow, Spark];
+  end if;
+end procedure;
+
+function Picture(State: Model; Key: G.Texture; Revision: uint64): G.Frame;
+begin
+  var Items: array of G.Quad := [];
+  Horizon(Key, var Items);
+  Water(Key, State, var Items);
+  Island(Key, State.Lamp, var Items);
+  return G.Frame(Revision := Revision, Quads := Items);
+end function;
+
+function Atlas(): option of G.Image;
+begin
+  var Path: string := 'harbor.png';
+  for Argument: string in Process.Arguments() do
+    if not (Argument in ['--once', '--x11', '--wayland']) then
+      Path := Argument;
+    end if;
+  end for;
+
+  case File.ReadBytes(Path) of
+    when Error(const Problem: Fs.IoError):
+      Console.WriteErrorLn(Problem);
+    when Ok(const Data: array of uint8):
+      case Png.Decode(Data, Png.Limits(MaxInputBytes := 1048576, MaxBytes := 256 * 180 * 4)) of
+        when Error(const Problem: Png.PngError):
+          Console.WriteErrorLn(Problem);
+        when Ok(const Image: G.Image):
+          if (Image.Width = 256) and (Image.Height = 180) then
+            return Some(Image);
+          end if;
+
+          Console.WriteErrorLn('Expected the 256 by 180 harbor atlas.');
+      end case;
+  end case;
+
+  return None;
+end function;
+
+function Checked of T(Value: result of (T, Window.WindowError)): result of (T, G.GraphicsError);
+begin
+  return case Value of
+    when Ok(const Answer: T): Ok(Answer);
+    when Error(const Failure: Window.WindowError): Error(G.GraphicsError.WindowFailed(Failure));
+  end case;
+end function;
+
+function Pump(
+  Owner: Window.Handle;
+  Renderer: G.Renderer;
+  var State: Session;
+  Key: G.Texture
+): Outcome;
+begin
+  const Once: boolean := '--once' in Process.Arguments();
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  var Dirty: boolean := true;
+  while Mvu.Model(State).Running do
+    for I: int64 := 1 to 64 do
+      const Pending: option of Window.Event := try Checked(Window.Poll(Owner));
+      if Pending is None then
+        break;
+      end if;
+      const Item: Window.Event := Pending.Unwrap();
+      const Before: Model := Mvu.Model(State);
+      Mvu.Dispatch(var State, Item);
+      Dirty := Dirty or (Before <> Mvu.Model(State))
+        or (Item.Kind in [Window.Kind.Geometry, Window.Kind.Redraw, Window.Kind.Overflow]);
+      if not Mvu.Model(State).Running then
+        return Ok(true);
+      end if;
+    end for;
+    const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+    if Once and (Now >= Until) then
+      return Ok(false);
+    end if;
+    var Deadline: option of uint64 := if Once then
+      Some(Until)
+    else
+      None
+    end if;
+    const Current: Window.Snapshot := try Checked(Window.Inspect(Owner));
+    if Dirty and Current.Visible and not Current.Transitioning then
+      const Frame: G.Frame := Picture(Mvu.Model(State), Key, Current.Revision);
+      const Result: G.Report := try G.Draw(Renderer, Frame);
+      if Result.Status = G.Status.Presented then
+        Dirty := false;
+        const Title: string := $"FPAS · Sunset Harbor · {Result.Sprites} sprites · {Result.DrawCalls} draws";
+        discard try Checked(Window.SetTitle(Owner, Title));
+        if Once then
+          Console.WriteLn(Title + $" · {Result.UploadedBytes} bytes");
+          return Ok(true);
+        end if;
+      else
+        Deadline := Some(Now + 8);
+      end if;
+    end if;
+
+    discard try Checked(Window.Wait(Owner, Deadline));
+  end while;
+
+  return Ok(true);
+end function;
+
+function Run(Owner: Window.Handle; Renderer: G.Renderer): Outcome;
+begin
+  const Source: option of G.Image := Atlas();
+  if Source is None then
+    return Error(G.GraphicsError.InvalidImage);
+  end if;
+  const Key: G.Texture := try G.Upload(Renderer, Source.Unwrap());
+  var State: Session := Mvu.Start(Model(), Update, Notify, 64);
+  const Answer: Outcome := Pump(Owner, Renderer, var State, Key);
+  Mvu.Close(var State);
+  discard try Answer;
+  discard try G.ReleaseTexture(Renderer, Key);
+  return Answer;
+end function;
+
+function Start(): result of (boolean, Window.WindowError);
+begin
+  const Args: array of string := Process.Arguments();
+  const Desktop: Window.Backend := if '--x11' in Args then
+    Window.Backend.X11
+  elsif '--wayland' in Args then
+    Window.Backend.Wayland
+  else
+    Window.Backend.Automatic
+  end if;
+  using const Owner: Window.Handle := try Window.Open(
+    Window.Options(
+      Title := 'FPAS · Sunset Harbor',
+      Width := 1280,
+      Height := 720,
+      Desktop := Desktop
+    )
+  );
+  Console.WriteLn(
+    'Left and right move the boat · Space toggles the beacon · Escape closes'
+  );
+  const Settings: G.Options := G.Options(Size := G.Grid(Width := 320, Height := 180));
+  case G.WithRenderer(Owner, Settings, Run) of
+    when Ok(const Answer: boolean):
+      if not Answer then
+        Console.WriteErrorLn('No frame within five seconds.');
+      end if;
+
+      return Ok(Answer);
+    when Error(const Problem: G.GraphicsError):
+      Console.WriteErrorLn(Problem);
+      return Ok(false);
+  end case;
+end function;
+
+begin
+  case Start() of
+    when Ok(const Answer: boolean):
+      if not Answer then
+        Process.SetExitCode(1);
+      end if;
+    when Error(const Problem: Window.WindowError):
+      Console.WriteErrorLn(Problem);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

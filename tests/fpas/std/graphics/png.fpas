@@ -1,0 +1,257 @@
+// [Documentation](../../../../docs/pascal/std/graphics/png.md)
+
+unit Tests.Fpas.Std.Graphics.Png;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const Signature: array of uint8 := [137, 80, 78, 71, 13, 10, 26, 10];
+const IHDR: array of uint8 := [73, 72, 68, 82];
+const IDAT: array of uint8 := [73, 68, 65, 84];
+const TRNS: array of uint8 := [116, 82, 78, 83];
+const PLTE: array of uint8 := [80, 76, 84, 69];
+const SRGB: array of uint8 := [115, 82, 71, 66];
+const Finish: array of uint8 := [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+
+function Word(Value: int64): array of uint8;
+begin
+  return [
+    cast ((Value shr 24) and 255) as uint8, cast ((Value shr 16) and 255) as uint8,
+    cast ((Value shr 8) and 255) as uint8, cast (Value and 255) as uint8
+  ];
+end function;
+
+// Build fixtures independently of the decoder's table-based CRC.
+function Chunk(Kind: array of uint8; Payload: array of uint8): array of uint8;
+begin
+  var Crc: int64 := $FFFFFFFF;
+  const Body: array of uint8 := Kind + Payload;
+  for Byte: uint8 in Body do
+    Crc := Crc xor cast Byte as int64;
+    for Bit: int64 := 1 to 8 do
+      Crc := (Crc shr 1) xor (if (Crc and 1) = 0 then
+        0
+      else
+        $EDB88320
+      end if);
+    end for;
+  end for;
+
+  return Word(Payload.Length()) + Body + Word(Crc xor $FFFFFFFF);
+end function;
+
+function Header(W: int64; H: int64; Kind: uint8): array of uint8;
+begin
+  const Mode: array of uint8 := [8, Kind, 0, 0, 0];
+  return Signature + Chunk(IHDR, Word(W) + Word(H) + Mode);
+end function;
+
+// Reuse only the payload from the FPAS fixed-code encoder.
+function Stream(Rows: array of uint8): array of uint8;
+begin
+  const Wire: array of uint8 := Gzip.Compress(Rows).Unwrap();
+  const Prefix: array of uint8 := [$78, $01];
+  var A: int64 := 1;
+  var B: int64 := 0;
+  for Byte: uint8 in Rows do
+    A := (A + cast Byte as int64) mod 65521;
+    B := (B + A) mod 65521;
+  end for;
+
+  return Prefix + Wire[10..Wire.Length() - 9] + Word(B * 65536 + A);
+end function;
+
+function Decode(Data: array of uint8): result of (G.Image, Png.PngError);
+begin
+  return Png.Decode(Data, Png.Limits());
+end function;
+
+function Single(Data: array of uint8): array of uint8;
+begin
+  return Header(1, 1, 2) + Chunk(IDAT, Data) + Finish;
+end function;
+
+@Test.Fact
+procedure RestoresEveryFilterAndSplitChunks();
+begin
+  const Rows: array of uint8 := [
+    0, 12, 20, 30, 55, 60, 70,
+    1, 5, 7, 9, 250, 250, 250,
+    2, 5, 13, 21, 5, 4, 3,
+    3, 5, 0, 252, 5, 6, 7,
+    4, 255, 1, 4, 1, 255, 0
+  ];
+  const Expected: array of uint8 := [
+    12, 20, 30, 255, 55, 60, 70, 255,
+    5, 7, 9, 255, 255, 1, 3, 255,
+    10, 20, 30, 255, 4, 5, 6, 255,
+    10, 10, 11, 0, 12, 13, 15, 255,
+    9, 11, 15, 255, 13, 12, 15, 255
+  ];
+  var File: array of uint8 := Header(2, 5, 2) + Chunk(SRGB, [0]) +
+    Chunk(PLTE, [1, 2, 3]) + Chunk(TRNS, [0, 10, 0, 10, 0, 11]) + Chunk(IDAT, []);
+  for Byte: uint8 in Stream(Rows) do
+    File := File + Chunk(IDAT, [Byte]);
+  end for;
+  const Image: G.Image := Decode(File + Chunk([114, 97, 78, 100], [5]) + Finish).Unwrap();
+  Assert.IsTrue((Image.Width = 2) and (Image.Height = 5) and (Image.RowBytes() = 8));
+  Assert.IsTrue((Image.Space = G.Encoding.Srgb) and (Image.Pixels = Expected));
+end procedure;
+
+@Test.Fact
+procedure PreservesStraightAlphaAndChecksExactBudgets();
+begin
+  const File: array of uint8 := Header(2, 1, 6) +
+    Chunk(IDAT, Stream([4, 250, 5, 50, 128, 16, 3, 200, 128])) + Finish;
+  const Expected: array of uint8 := [250, 5, 50, 128, 10, 8, 250, 0];
+  const Exact: Png.Limits := Png.Limits(MaxInputBytes := File.Length(), MaxBytes := 8);
+  Assert.IsTrue(Png.Decode(File, Exact).Unwrap().Pixels = Expected);
+  Assert.IsTrue(
+    Png.Decode(File, Png.Limits(MaxInputBytes := File.Length() - 1)) is
+    Error(Png.PngError.LimitExceeded)
+  );
+  Assert.IsTrue(Png.Decode(File, Png.Limits(MaxBytes := 7)) is Error(Png.PngError.LimitExceeded));
+  Assert.IsTrue(Png.Decode(File, Png.Limits(MaxBytes := 0)) is Error(Png.PngError.InvalidLimits));
+  Assert.IsTrue(
+    Png.Decode(File, Png.Limits(MaxInputBytes := 268435457)) is
+    Error(Png.PngError.InvalidLimits)
+  );
+  Assert.IsTrue(Decode(Header(16385, 1, 2)) is Error(Png.PngError.LimitExceeded));
+  Assert.IsTrue(Decode(Header(16384, 16384, 6)) is Error(Png.PngError.LimitExceeded));
+  Assert.IsTrue(Decode(Header(0, 1, 2)) is Error(Png.PngError.InvalidChunk));
+end procedure;
+
+@Test.Fact
+procedure ValidatesEnvelopeAndEveryChecksum();
+begin
+  const File: array of uint8 := Single([120, 1, 1, 4, 0, 251, 255, 0, 1, 2, 3, 0, 14, 0, 7]);
+  const Expected: array of uint8 := [1, 2, 3, 255];
+  Assert.IsTrue(Decode(File).Unwrap().Pixels = Expected);
+  for Cut: int64 := 0 to File.Length() - 1 do
+    Assert.IsTrue(not Decode(Arrays.Slice(File, 0, Cut)).IsOk());
+  end for;
+  var Bad: array of uint8 := File;
+  Bad[1] := 0;
+  Assert.IsTrue(Decode(Bad) is Error(Png.PngError.InvalidSignature));
+  Bad := File;
+  Bad[8] := 255;
+  Assert.IsTrue(Decode(Bad) is Error(Png.PngError.InvalidChunk));
+  for At: int64 in [32, File.Length() - 13, File.Length() - 1] do
+    Bad := File;
+    Bad[At] := Bad[At] xor 1;
+    Assert.IsTrue(Decode(Bad) is Error(Png.PngError.InvalidChecksum));
+  end for;
+
+  Assert.IsTrue(Decode(File + Finish) is Error(Png.PngError.InvalidChunk));
+end procedure;
+
+@Test.Fact
+procedure RejectsUnsupportedVariantsAndInvalidChunkOrder();
+begin
+  const Start: array of uint8 := Header(1, 1, 2);
+  const Data: array of uint8 := Chunk(IDAT, Stream([0, 1, 2, 3]));
+  const Key: array of uint8 := Chunk(TRNS, [0, 1, 0, 2, 0, 3]);
+  const Table: array of uint8 := Chunk(PLTE, [1, 2, 3]);
+  const Text: array of uint8 := Chunk([116, 69, 88, 116], [65, 0, 66]);
+  Assert.IsTrue(Decode(Signature + Data + Finish) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Start[8..32] + Data + Finish) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Finish) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(
+    Decode(Start + Data + Text + Chunk(IDAT, []) + Finish) is Error(Png.PngError.InvalidChunk)
+  );
+  Assert.IsTrue(Decode(Start + Data + Key + Finish) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Key + Key) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Key + Table) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Table + Table) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Header(1, 1, 6) + Key) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Chunk(SRGB, [4])) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Chunk([65, 66, 67, 68], [])) is Error(Png.PngError.Unsupported));
+  Assert.IsTrue(Decode(Start + Chunk([97, 99, 84, 76], [])) is Error(Png.PngError.Unsupported));
+  Assert.IsTrue(Decode(Start + Chunk([97, 99, 116, 76], [])) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Start + Chunk([0, 65, 66, 67], [])) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(Header(1, 1, 3)) is Error(Png.PngError.Unsupported));
+  Assert.IsTrue(Decode(Header(1, 1, 0)) is Error(Png.PngError.Unsupported));
+  const Size: array of uint8 := Word(1) + Word(1);
+  Assert.IsTrue(
+    Decode(Signature + Chunk(IHDR, Size + [16, 2, 0, 0, 0])) is Error(Png.PngError.Unsupported)
+  );
+  Assert.IsTrue(
+    Decode(Signature + Chunk(IHDR, Size + [8, 6, 0, 0, 1])) is Error(Png.PngError.Unsupported)
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsBadZlibStreamsAndUnknownFilters();
+begin
+  const Good: array of uint8 := Stream([0, 1, 2, 3]);
+  var Bad: array of uint8 := Good;
+  Bad[1] := 0;
+  Assert.IsTrue(Decode(Single(Bad)) is Error(Png.PngError.InvalidStream));
+  Bad[1] := 32;
+  Assert.IsTrue(Decode(Single(Bad)) is Error(Png.PngError.InvalidStream));
+  Bad := Good;
+  Bad[Bad.Length() - 1] := Bad[Bad.Length() - 1] xor 1;
+  Assert.IsTrue(Decode(Single(Bad)) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(Decode(Single(Good + Good)) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(Decode(Single(Good[0..Good.Length() - 2])) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(Decode(Single([])) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(Decode(Single(Stream([0, 1, 2]))) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(Decode(Single(Stream([0, 1, 2, 3, 4]))) is Error(Png.PngError.InvalidStream));
+  Assert.IsTrue(
+    Decode(Single(Stream(array.CreateFilled(65536, cast 0 as uint8)))) is
+    Error(Png.PngError.InvalidStream)
+  );
+  Assert.IsTrue(Decode(Single(Stream([5, 1, 2, 3]))) is Error(Png.PngError.InvalidFilter));
+end procedure;
+
+@Test.Fact
+procedure HonorsZlibWindowAndDynamicHuffmanCodes();
+begin
+  // Dynamic literal alphabet with one-bit codes for 0 and end-of-block.
+  const Dynamic: array of uint8 := [
+    120,
+    1,
+    5,
+    192,
+    1,
+    5,
+    0,
+    0,
+    0,
+    0,
+    160,
+    254,
+    175,
+    46,
+    8,
+    0,
+    4,
+    0,
+    1
+  ];
+  const Black: array of uint8 := [0, 0, 0, 255];
+  Assert.IsTrue(Decode(Single(Dynamic)).Unwrap().Pixels = Black);
+
+  // A stored block of 257 zeros followed by a fixed match at distance 257.
+  // Both headers pass FCHECK. Only the 512-byte window permits this distance.
+  const Prefix: array of uint8 := [0, 1, 1, 254, 254];
+  const Match: array of uint8 := [3, 6, 0, 0, 1, 4, 0, 1];
+  const Block: array of uint8 := Prefix + array.CreateFilled(257, cast 0 as uint8) + Match;
+  const Small: array of uint8 := [8, 29];
+  const Large: array of uint8 := [24, 25];
+  const Start: array of uint8 := Header(16, 4, 6);
+  Assert.IsTrue(
+    Decode(Start + Chunk(IDAT, Small + Block) + Finish) is Error(Png.PngError.InvalidStream)
+  );
+  Assert.IsTrue(
+    Decode(Start + Chunk(IDAT, Large + Block) + Finish).Unwrap().Pixels =
+    array.CreateFilled(256, cast 0 as uint8)
+  );
+end procedure;
+
+end unit;
+

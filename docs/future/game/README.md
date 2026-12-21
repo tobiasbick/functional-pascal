@@ -4,22 +4,23 @@ Build a small Vulkan window first. Use the same FPAS program on Windows and Linu
 Then use each new library in a runnable example before the game depends on it.
 The [native window](../../pascal/std/ui/window.md) and [Vulkan presenter](../../pascal/std/graphics/vulkan.md) have a runnable example.
 Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence).
-[`Std.Graphics`](../../pascal/std/graphics.md) implements steps 2.1 and 2.2.
-Step 2.3 and milestones 3 to 5 remain proposals.
+[`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
+implement steps 2.1 through 2.3. Milestones 3 to 5 remain proposals.
 
 ## Start here
 
 1. Read the [library boundaries](architecture.md) and the [first milestone](milestone-1/README.md).
 2. Run the [window-only probes](../../pascal/std/ui/window/testing.md).
 3. Use the [same Vulkan example](../../pascal/std/graphics/vulkan/example.md) on Windows and Linux.
-4. Run the [pixel art example](../../pascal/std/graphics/texture.md) and check the [2D drawing results](graphics.md#verification).
+4. Run the [pixel art example](../../pascal/std/graphics/texture.md) and [Sunset Harbor](../../pascal/std/graphics/harbor.md).
+   Check the [2D drawing results](graphics.md#verification) and [sprite measurements](graphics.md#sprite-measurements).
 
 ## Delivery order
 
 | Milestone | First usable result | Required evidence |
 | --- | --- | --- |
 | [1. Window and Vulkan](milestone-1/README.md) | A resizable window presents a solid color. The user can change the display mode. | [Window and presentation checks](milestone-1/verification.md) on Win32, X11 and Wayland |
-| [2. 2D graphics](graphics.md) | A pixel art scene scrolls and zooms without seams. | Pixel comparisons, draw counts and resize tests |
+| [2. 2D graphics](graphics.md) | A pixel art scene scrolls and zooms without seams. | PNG checks, pixel comparisons, draw counts, memory, frame times and resize tests |
 | [3. Audio](audio/README.md) | A console program mixes a tone, overlapping WAV clips and streamed music. | Offline sample checks and separate device runs |
 | [4. Game engine](engine.md) | A fixed simulation drives animated sprites and sound events. | The same input produces the same simulation result with and without a display. |
 | [5. First game](first-game.md) | An original isometric settlement can operate, expand, save and resume. | A complete production cycle across a region boundary and a repeatable long run |

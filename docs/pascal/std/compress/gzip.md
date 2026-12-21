@@ -80,8 +80,5 @@ trailer.
 ## Source
 
 - [Public gzip unit](../../../../src/fpas/std/compress/gzip.fpas)
-- [IEEE 802.3 CRC-32](../../../../src/fpas/std/compress/gzip/crc32.fpas)
-- [Canonical Huffman tables](../../../../src/fpas/std/compress/gzip/huffman.fpas)
-- [Sliding window across chunks](../../../../src/fpas/std/compress/gzip/history.fpas)
-- [Incremental DEFLATE decoder](../../../../src/fpas/std/compress/gzip/inflate.fpas)
+- [Shared CRC-32, history, Huffman tables and DEFLATE decoder](deflate.md)
 - [Incremental DEFLATE encoder](../../../../src/fpas/std/compress/gzip/deflate.fpas)

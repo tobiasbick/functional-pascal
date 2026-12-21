@@ -51,6 +51,21 @@ The [first game](first-game.md) owns its economy, terrain rules, path costs and 
 
 ## 4.3. Presentation
 
+Use the [verified sprite contract](graphics.md#23-ordered-sprites-and-assets) in the host.
+
+1. Keep stable asset names, frame indices and tick counters in the model.
+   Decode the [atlas](../../pascal/std/graphics/png.md) once and map its name to a live texture outside the simulation.
+2. Select the frame by tick. Set `Quad.Source` to its texel rectangle.
+   Express `Destination` at the ground contact and `Pivot` in destination pixels. Test `Quad.Bounds()` before culling.
+   A horizontal flip changes sampling without moving the ground contact.
+3. Emit [quads](../../pascal/std/graphics.md#draw-a-frame) in stable layer and ground order.
+   Place related art in the same atlas. Let the renderer combine adjacent commands.
+   Texture order must never override the order of overlapping sprites.
+4. Save `Report.View` only on `Presented`. A deferred attempt or resize must not advance animation.
+   Reuse uploads across a resize. Recreate them after a renderer change and discard the old IDs.
+5. Budget the command list before drawing. Use `Report.Sprites`, `Report.DrawCalls` and `Report.BufferBytes`
+   for diagnostics outside the simulation. Keep performance counters out of replay data.
+
 | Feature | First contract | Verification |
 | --- | --- | --- |
 | Camera | Keep a world position, integer zoom and viewport. Interpolate between committed positions for display. | The same world point maps back through the last displayed transform at every zoom. |

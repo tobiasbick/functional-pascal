@@ -4,6 +4,7 @@ unit Std.Graphics.Vulkan.Descriptors;
 
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Interop.C as C;
@@ -154,7 +155,7 @@ begin
     SetInfo(Tag := 32, Count := 1, Bindings := Some(Bindings.Address())), State.SetLayout
   );
   using const Ranges: C.Block of PushRange := C.Allocate(1);
-  Ranges.Store(0, PushRange(Stages := $10, Size := 56));
+  Ranges.Store(0, PushRange(Stages := $10, Size := 24));
   discard try Resources.Create(
     Data, 'PipelineLayout', LayoutInfo(
       Tag := 30,
@@ -209,11 +210,13 @@ begin
   Set(C.Load(Data.Device), 1, var Info, 0, 0);
 end procedure;
 
-// Release the pipeline, descriptor sets and layouts of Context after the final submission.
+// Release the geometry, pipelines, descriptor sets and layouts of Context after the final submission.
 public procedure Close(Context: Canvas.Context);
 begin
   const Data: Driver.View := Context.Session.Data;
   const State: Canvas.View := Context.Data;
+  Memory.Drop(Data, 'Buffer', State.Stream);
+  Resources.Drop(Data, 'Pipeline', State.Additive);
   Resources.Drop(Data, 'Pipeline', State.Pipeline);
   Resources.Drop(Data, 'DescriptorPool', State.Pool);
   Resources.Drop(Data, 'PipelineLayout', State.Layout);

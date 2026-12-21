@@ -1,0 +1,117 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png.Rows;
+
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Png.Model as M;
+
+function Distance(Value: int64): int64;
+begin
+  return if Value < 0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+function Paeth(Left: int64; Above: int64; Corner: int64): int64;
+begin
+  const A: int64 := Distance(Above - Corner);
+  const B: int64 := Distance(Left - Corner);
+  const C: int64 := Distance(Left + Above - 2 * Corner);
+  if (A <= B) and (A <= C) then
+    return Left;
+  end if;
+
+  return if B <= C then
+    Above
+  else
+    Corner
+  end if;
+end function;
+
+// Restore Plain for Source, using prior RGBA pixels as the filter history.
+// Return tightly packed straight-alpha bytes or the first invalid filter.
+public function Restore(
+  Source: M.Source;
+  Plain: array of uint8
+): result of (Graphics.Image, M.PngError);
+requires Plain.Length() = Source.FilteredBytes();
+ensures (Result: result of (Graphics.Image, M.PngError)): not Result.IsOk()
+  or Result.Unwrap().IsValid();
+begin
+  const Channels: int64 := Source.Channels;
+  const Row: int64 := Source.Width * 4;
+  const InputRow: int64 := 1 + Source.Width * Channels;
+  // Validate every scanline filter before allocating the output image buffer.
+  for Y: int64 := 0 to Source.Height - 1 do
+    if Plain[Y * InputRow] > 4 then
+      return Error(M.PngError.InvalidFilter);
+    end if;
+  end for;
+
+  var Pixels: array of uint8 := array.CreateFilled(Source.Height * Row, cast 0 as uint8);
+  var Pos: int64 := 0;
+  var Out: int64 := 0;
+  for Y: int64 := 0 to Source.Height - 1 do
+    const Filter: uint8 := Plain[Pos];
+    Pos := Pos + 1;
+    for X: int64 := 0 to Source.Width - 1 do
+      for Channel: int64 := 0 to Channels - 1 do
+        var Value: int64 := cast Plain[Pos] as int64;
+        if Filter <> 0 then
+          const Left: int64 := if X = 0 then
+            0
+          else
+            cast Pixels[Out - 4] as int64
+          end if;
+          const Above: int64 := if Y = 0 then
+            0
+          else
+            cast Pixels[Out - Row] as int64
+          end if;
+          if Filter = 1 then
+            Value := Value + Left;
+          elsif Filter = 2 then
+            Value := Value + Above;
+          elsif Filter = 3 then
+            Value := Value + (Left + Above) div 2;
+          else
+            const Corner: int64 := if (X = 0) or (Y = 0) then
+              0
+            else
+              cast Pixels[Out - Row - 4] as int64
+            end if;
+            Value := Value + Paeth(Left, Above, Corner);
+          end if;
+        end if;
+
+        Pixels[Out] := cast (Value and 255) as uint8;
+        Out := Out + 1;
+        Pos := Pos + 1;
+      end for;
+
+      if Channels = 3 then
+        const Transparent: boolean := (Source.Key >= 0)
+          and (Source.Key = (cast Pixels[Out - 3] as int64) * 65536 +
+          (cast Pixels[Out - 2] as int64) * 256 + cast Pixels[Out - 1] as int64);
+        Pixels[Out] := if Transparent then
+          0
+        else
+          255
+        end if;
+        Out := Out + 1;
+      end if;
+    end for;
+  end for;
+
+  return Ok(
+    Graphics.Image(
+      Width := cast Source.Width as int32, Height := cast Source.Height as int32,
+      Pixels := Pixels
+    )
+  );
+end function;
+
+end unit;
+

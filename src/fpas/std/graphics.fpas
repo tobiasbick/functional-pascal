@@ -33,7 +33,10 @@ public type Encoding = Model.Encoding;
 // Opaque texture ID valid until release or renderer shutdown.
 public type Texture = Model.Texture;
 
-// One ordered texture rectangle with optional clipping.
+// Source-over or additive color blending with source-over alpha.
+public type Blend = Model.Blend;
+
+// One ordered sprite with a pivot, tint, sampling direction and optional clipping.
 public type Quad = Model.Quad;
 
 // Window revision, camera, clear color and ordered quads.

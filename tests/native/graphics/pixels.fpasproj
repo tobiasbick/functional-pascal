@@ -3,6 +3,6 @@
   "name": "texture-pixels",
   "kind": "program",
   "root": "../../..",
-  "namespaces": ["Tests.Native.Graphics.Reference"],
+  "namespaces": ["Tests.Native.Graphics.Reference", "Tests.Native.Graphics.Scenes"],
   "entry": "pixels.fpas"
 }

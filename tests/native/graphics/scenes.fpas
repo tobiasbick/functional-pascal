@@ -1,0 +1,210 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Scenes;
+
+uses Std.Graphics as G;
+
+uses Tests.Native.Graphics.Reference as Reference;
+
+// One frame and its independently specified submission counts.
+public type Scene = record
+  // Target width in pixels.
+  public Width: int32;
+  // Target height in pixels.
+  public Height: int32;
+  // World view used for the frame.
+  public Eye: G.Camera;
+  // Straight linear background.
+  public Clear: G.Color;
+  // Textures and commands in drawing order.
+  public Layers: array of Reference.Layer;
+  // Number of visible sprites and reference strips.
+  public Visible: int64;
+  // Expected number of calls with capacity two.
+  public Tiny: int64;
+  // Expected number of calls with the default capacity.
+  public Batches: int64;
+end record;
+
+// Return the padded test atlas in the requested color Space.
+public function Atlas(Space: G.Encoding): G.Image;
+ensures (Image: G.Image): Image.IsValid();
+begin
+  // A magenta guard column at both edges and two padding bytes between rows.
+  const Pixels: array of uint8 := [
+    cast 255 as uint8,
+    0,
+    255,
+    255,
+    255,
+    0,
+    0,
+    255,
+    0,
+    255,
+    0,
+    255,
+    0,
+    0,
+    255,
+    255,
+    255,
+    0,
+    255,
+    255,
+    91,
+    92,
+    255,
+    0,
+    255,
+    255,
+    255,
+    255,
+    255,
+    128,
+    16,
+    32,
+    64,
+    255,
+    255,
+    16,
+    96,
+    0,
+    255,
+    0,
+    255,
+    255,
+    93,
+    94,
+    255,
+    0,
+    255,
+    255,
+    0,
+    128,
+    255,
+    96,
+    255,
+    220,
+    16,
+    128,
+    12,
+    24,
+    36,
+    255,
+    255,
+    0,
+    255,
+    255
+  ];
+  return G.Image(Width := 5, Height := 3, Stride := 22, Pixels := Pixels, Space := Space);
+end function;
+
+function Frame(
+  W: int32;
+  H: int32;
+  Eye: G.Camera;
+  Clear: G.Color;
+  Layers: array of Reference.Layer;
+  Visible: int64;
+  Tiny: int64;
+  Batches: int64
+): Scene;
+begin
+  return Scene(
+    Width := W, Height := H, Eye := Eye, Clear := Clear, Layers := Layers, Visible := Visible,
+    Tiny := Tiny, Batches := Batches
+  );
+end function;
+
+// Return ordered scenes for First (sRGB) and Second (linear) uploads of Atlas.
+public function List(First: G.Texture; Second: G.Texture): array of Scene;
+ensures (Cases: array of Scene): Cases.Length() = 63;
+begin
+  const Source: G.Image := Atlas(G.Encoding.Srgb);
+  const Linear: G.Image := Atlas(G.Encoding.Linear);
+  const A: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 1, Width := 3, Height := 3),
+      Destination := G.Rect(X := -3, Y := -2, Width := 10, Height := 9)
+    )
+  );
+  const B: Reference.Layer := Reference.Layer(
+    Image := Linear, Command := G.Quad(
+      Texture := Second,
+      Source := G.Rect(X := 1, Y := 1, Width := 3, Height := 2),
+      Destination := G.Rect(X := 0, Y := -1, Width := 9, Height := 9),
+      Clip := Some(G.Rect(X := 4, Y := 2, Width := 6, Height := 7))
+    )
+  );
+  const Empty: G.Color := G.Color(Red := 1.0, Alpha := 0.0);
+  const Tint: G.Color := G.Color(Red := 1.0, Green := 0.25, Blue := 0.5, Alpha := 0.5);
+  const Left: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 1, Width := 1, Height := 3),
+      Destination := G.Rect(X := -1000000032, Y := -5, Width := 32, Height := 11)
+    )
+  );
+  const Right: Reference.Layer := Reference.Layer(
+    Image := Source, Command := G.Quad(
+      Texture := First,
+      Source := G.Rect(X := 2, Width := 1, Height := 3),
+      Destination := G.Rect(X := -1000000000, Y := -5, Width := 32, Height := 11)
+    )
+  );
+
+  var X: Reference.Layer := A;
+  X.Command.FlipX := true;
+  X.Command.Destination := G.Rect(X := 2, Y := 3, Width := 8, Height := 6);
+  X.Command.Pivot := G.Point(X := 4, Y := 3);
+  X.Command.Tint := G.Color(Red := 0.5, Green := 1.0, Blue := 0.75, Alpha := 0.5);
+  var Y: Reference.Layer := X;
+  Y.Command.FlipX := false;
+  Y.Command.FlipY := true;
+  Y.Command.Tint := G.Color(Red := 1.0, Green := 0.5, Blue := 0.25, Alpha := 0.75);
+  var Both: Reference.Layer := X;
+  Both.Command.FlipY := true;
+  Both.Command.Destination.Width := 5;
+  var Added: Reference.Layer := Y;
+  Added.Command.Blend := G.Blend.Additive;
+  var Clipped: Reference.Layer := X;
+  Clipped.Command.Clip := Some(G.Rect(X := 3, Y := 1, Width := 5, Height := 5));
+  var Hidden: Reference.Layer := B;
+  Hidden.Command.Clip := Some(G.Rect(Width := 0, Height := 1));
+
+  var Cases: array of Scene := [];
+  for Scale: int32 := 1 to 4 do
+    const W: int32 := 13 * Scale + 3;
+    const H: int32 := 11 * Scale + 1;
+    const Eye: G.Camera := G.Camera(X := -4, Y := -2);
+    Cases := Cases + [
+      Frame(W, H, Eye, Empty, [A], 1, 1, 1),
+      Frame(W, H, Eye, Empty, [A, B], 2, 2, 2),
+      Frame(W, H, Eye, Empty, [B, A], 2, 2, 2),
+      Frame(W, H, G.Camera(X := -1, Y := 0, Zoom := 2), Tint, [A, B], 2, 2, 2),
+      Frame(W, H, Eye, Empty, [X, Y], 2, 1, 1),
+      Frame(W, H, Eye, Empty, [Y, X], 2, 1, 1),
+      Frame(W, H, Eye, Empty, [A, X, Y, Both, X], 5, 3, 1),
+      Frame(W, H, Eye, Empty, [X, Clipped, Clipped, Y], 4, 3, 3),
+      Frame(W, H, Eye, Empty, [A, Added, Added, Y], 4, 3, 3),
+      Frame(W, H, Eye, Tint, [X, B, Y], 3, 3, 3),
+      Frame(W, H, Eye, Empty, [Hidden, X, Hidden, Y], 2, 1, 1),
+      Frame(W, H, Eye, Empty, [Both], 1, 1, 1)
+    ];
+    for Scroll: int32 := -1 to 1 do
+      const Across: G.Camera := G.Camera(X := -1000000006 + Scroll, Y := -5);
+      Cases := Cases + [Frame(W, H, Across, Tint, [Left, Right], 2, 1, 1)];
+    end for;
+  end for;
+
+  return Cases + [
+    Frame(9, 7, G.Camera(X := -3, Y := -1, Zoom := 2), Empty, [B, A], 2, 2, 2),
+    Frame(7, 19, G.Camera(X := 100, Y := 90, Zoom := 3), Empty, [A, B], 0, 0, 0),
+    Frame(3, 5, G.Camera(), Tint, [], 0, 0, 0)
+  ];
+end function;
+
+end unit;
+

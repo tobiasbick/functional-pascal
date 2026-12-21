@@ -2,9 +2,9 @@
 
 unit Std.Compress.Gzip;
 
-uses Std.Compress.Gzip.Crc32 as Crc32;
+uses Std.Compress.Crc32 as Crc32;
+uses Std.Compress.Deflate.Inflate as Inflate;
 uses Std.Compress.Gzip.Deflate as Deflate;
-uses Std.Compress.Gzip.Inflate as Inflate;
 
 // Failure to encode or decode a gzip byte stream.
 public type GzipError = error
@@ -103,7 +103,7 @@ begin
   else
     State.MemberCrc := cast $FFFFFFFF as uint32;
     State.MemberSize := 0;
-    State.DeflateState := Inflate.Start();
+    State.DeflateState := Inflate.Start(32768);
     State.Phase := MemberPhase.Payload;
   end if;
 end procedure;

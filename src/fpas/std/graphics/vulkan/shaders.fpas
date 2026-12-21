@@ -21,14 +21,20 @@ const Output: int64 := 3;
 const BuiltIn: int64 := 11;
 const UniformConstant: int64 := 0;
 const PushConstant: int64 := 9;
+const Location: int64 := 30;
+const Flat: int64 := 14;
 
-function Header(Bound: uint32; ExecutionModel: int64): S.Words;
+function Header(Bound: uint32; ExecutionModel: int64; Channels: array of int64): S.Words;
 begin
   var Code: S.Words := [cast $07230203 as uint32, $00010000, 0, Bound, 0];
   S.Emit(var Code, S.Capability, [1]);
   S.Emit(var Code, S.MemoryModel, [0, 1]);
   // The two words after Main encode the NUL-terminated UTF-8 entry name.
-  S.Emit(var Code, S.EntryPoint, [ExecutionModel, Main, $6e69616d, 0, InputId, OutputId]);
+  S.Emit(
+    var Code,
+    S.EntryPoint,
+    [ExecutionModel, Main, $6e69616d, 0, InputId, OutputId] + Channels
+  );
   return Code;
 end function;
 
@@ -51,8 +57,8 @@ begin
   S.Emit(var Code, S.FunctionEnd, []);
 end procedure;
 
-// Return the vertex module for a triangle strip of four vertices. Dynamic
-// viewport and scissor state restrict the strip to the visible rectangle.
+// Return a module that expands the four indexed corners of an instance.
+// The integer sampling rectangles and the linear tint stay constant across both triangles.
 public function Vertex(): S.Words;
 begin
   const VertexIndex: int64 := 42;
@@ -66,20 +72,63 @@ begin
   const Row: int64 := 18;
   const X: int64 := 19;
   const Y: int64 := 20;
-  const DoubleX: int64 := 21;
-  const DoubleY: int64 := 22;
-  const Left: int64 := 23;
-  const Top: int64 := 24;
-  const Clip: int64 := 25;
-  var Code: S.Words := Header(26, 0);
+  const Int4: int64 := 21;
+  const FloatInput: int64 := 22;
+  const IntInput: int64 := 23;
+  const IntOutput: int64 := 24;
+  const BoxIn: int64 := 25;
+  const DestIn: int64 := 26;
+  const SourceIn: int64 := 27;
+  const TintIn: int64 := 28;
+  const DestOut: int64 := 29;
+  const SourceOut: int64 := 30;
+  const TintOut: int64 := 31;
+  const Box: int64 := 32;
+  const Dest: int64 := 33;
+  const Source: int64 := 34;
+  const Tint: int64 := 35;
+  const Left: int64 := 36;
+  const Top: int64 := 37;
+  const Width: int64 := 38;
+  const Height: int64 := 39;
+  const DX: int64 := 40;
+  const DY: int64 := 41;
+  const PX: int64 := 42;
+  const PY: int64 := 43;
+  const Clip: int64 := 44;
+  var Code: S.Words := Header(
+    45,
+    0,
+    [BoxIn, DestIn, SourceIn, TintIn, DestOut, SourceOut, TintOut]
+  );
   S.Emit(var Code, S.Decorate, [InputId, BuiltIn, VertexIndex]);
   S.Emit(var Code, S.Decorate, [OutputId, BuiltIn, Position]);
+  for I: int64 := 0 to 3 do
+    S.Emit(var Code, S.Decorate, [BoxIn + I, Location, I]);
+  end for;
+
+  for I: int64 := 0 to 2 do
+    S.Emit(var Code, S.Decorate, [DestOut + I, Location, I]);
+    S.Emit(var Code, S.Decorate, [DestOut + I, Flat]);
+  end for;
+
   Types(var Code);
   S.Emit(var Code, S.TypePointer, [IndexPointer, Input, Int]);
   S.Emit(var Code, S.TypePointer, [PositionPointer, Output, Float4]);
+  S.Emit(var Code, S.TypeVector, [Int4, Int, 4]);
+  S.Emit(var Code, S.TypePointer, [FloatInput, Input, Float4]);
+  S.Emit(var Code, S.TypePointer, [IntInput, Input, Int4]);
+  S.Emit(var Code, S.TypePointer, [IntOutput, Output, Int4]);
   S.Emit(var Code, S.Constant, [Int, UnitBit, 1]);
   S.Emit(var Code, S.Variable, [IndexPointer, InputId, Input]);
   S.Emit(var Code, S.Variable, [PositionPointer, OutputId, Output]);
+  S.Emit(var Code, S.Variable, [FloatInput, BoxIn, Input]);
+  S.Emit(var Code, S.Variable, [IntInput, DestIn, Input]);
+  S.Emit(var Code, S.Variable, [IntInput, SourceIn, Input]);
+  S.Emit(var Code, S.Variable, [FloatInput, TintIn, Input]);
+  S.Emit(var Code, S.Variable, [IntOutput, DestOut, Output]);
+  S.Emit(var Code, S.Variable, [IntOutput, SourceOut, Output]);
+  S.Emit(var Code, S.Variable, [PositionPointer, TintOut, Output]);
   S.Emit(var Code, S.FunctionStart, [Void, Main, 0, Signature]);
   S.Emit(var Code, S.Label, [Start]);
   S.Emit(var Code, S.Load, [Int, Index, InputId]);
@@ -87,11 +136,22 @@ begin
   S.Emit(var Code, S.ShiftRightLogical, [Int, Row, Index, UnitBit]);
   S.Emit(var Code, S.ConvertSToF, [Float, X, Column]);
   S.Emit(var Code, S.ConvertSToF, [Float, Y, Row]);
-  S.Emit(var Code, S.FAdd, [Float, DoubleX, X, X]);
-  S.Emit(var Code, S.FAdd, [Float, DoubleY, Y, Y]);
-  S.Emit(var Code, S.FSub, [Float, Left, DoubleX, One]);
-  S.Emit(var Code, S.FSub, [Float, Top, DoubleY, One]);
-  S.Emit(var Code, S.CompositeConstruct, [Float4, Clip, Left, Top, Zero, One]);
+  S.Emit(var Code, S.Load, [Float4, Box, BoxIn]);
+  S.Emit(var Code, S.Load, [Int4, Dest, DestIn]);
+  S.Emit(var Code, S.Load, [Int4, Source, SourceIn]);
+  S.Emit(var Code, S.Load, [Float4, Tint, TintIn]);
+  for I: int64 := 0 to 3 do
+    S.Emit(var Code, S.CompositeExtract, [Float, Left + I, Box, I]);
+  end for;
+
+  S.Emit(var Code, S.FMul, [Float, DX, Width, X]);
+  S.Emit(var Code, S.FMul, [Float, DY, Height, Y]);
+  S.Emit(var Code, S.FAdd, [Float, PX, Left, DX]);
+  S.Emit(var Code, S.FAdd, [Float, PY, Top, DY]);
+  S.Emit(var Code, S.CompositeConstruct, [Float4, Clip, PX, PY, Zero, One]);
+  S.Emit(var Code, S.Store, [DestOut, Dest]);
+  S.Emit(var Code, S.Store, [SourceOut, Source]);
+  S.Emit(var Code, S.Store, [TintOut, Tint]);
   Finish(var Code, Clip);
   return Code;
 end function;
@@ -102,7 +162,6 @@ public function Fragment(): S.Words;
 begin
   const OriginUpperLeft: int64 := 7;
   const FragCoord: int64 := 15;
-  const Location: int64 := 30;
   const Binding: int64 := 33;
   const DescriptorSet: int64 := 34;
   const Offset: int64 := 35;
@@ -128,47 +187,63 @@ begin
   const Values: int64 := 30;
   const Origin: int64 := 31;
   const Step: int64 := 32;
-  const Translation: int64 := 33;
-  const DestinationSize: int64 := 34;
-  const Source: int64 := 35;
-  const SourceSize: int64 := 36;
-  const TextureSize: int64 := 37;
-  const OffsetPixels: int64 := 38;
-  const CameraPixel: int64 := 39;
-  const Local: int64 := 40;
-  const Twice: int64 := 41;
-  const Center: int64 := 42;
-  const Numerator: int64 := 43;
-  const Denominator: int64 := 44;
-  const Sample: int64 := 45;
-  const Texel: int64 := 46;
-  const TexelFloat: int64 := 47;
-  const TexelCenter: int64 := 48;
-  const Extent: int64 := 49;
-  const UV: int64 := 50;
-  const Combined: int64 := 51;
-  const Color: int64 := 52;
+  const TextureSize: int64 := 33;
+  const Int4: int64 := 34;
+  const IntInput: int64 := 35;
+  const DestIn: int64 := 36;
+  const SourceIn: int64 := 37;
+  const TintIn: int64 := 38;
+  const DestRect: int64 := 39;
+  const SourceRect: int64 := 40;
+  const Tint: int64 := 41;
+  const Translation: int64 := 42;
+  const DestinationSize: int64 := 43;
+  const Source: int64 := 44;
+  const SourceSize: int64 := 45;
+  const OffsetPixels: int64 := 46;
+  const CameraPixel: int64 := 47;
+  const Local: int64 := 48;
+  const Twice: int64 := 49;
+  const Center: int64 := 50;
+  const Numerator: int64 := 51;
+  const Denominator: int64 := 52;
+  const Sample: int64 := 53;
+  const Texel: int64 := 54;
+  const TexelFloat: int64 := 55;
+  const TexelCenter: int64 := 56;
+  const Extent: int64 := 57;
+  const UV: int64 := 58;
+  const Combined: int64 := 59;
+  const Color: int64 := 60;
+  const Tinted: int64 := 61;
   const Lod: int64 := 2;
 
-  var Code: S.Words := Header(53, 4);
+  var Code: S.Words := Header(62, 4, [DestIn, SourceIn, TintIn]);
   S.Emit(var Code, S.ExecutionMode, [Main, OriginUpperLeft]);
   S.Emit(var Code, S.Decorate, [InputId, BuiltIn, FragCoord]);
   S.Emit(var Code, S.Decorate, [OutputId, Location, 0]);
   S.Emit(var Code, S.Decorate, [Texture, DescriptorSet, 0]);
   S.Emit(var Code, S.Decorate, [Texture, Binding, 0]);
   S.Emit(var Code, S.Decorate, [Layout, Block]);
-  for I: int64 := 0 to 6 do
+  for I: int64 := 0 to 2 do
+    S.Emit(var Code, S.Decorate, [DestIn + I, Location, I]);
+    S.Emit(var Code, S.Decorate, [DestIn + I, Flat]);
+  end for;
+
+  for I: int64 := 0 to 2 do
     S.Emit(var Code, S.MemberDecorate, [Layout, I, Offset, I * 8]);
   end for;
 
   Types(var Code);
   S.Emit(var Code, S.TypeVector, [Int2, Int, 2]);
+  S.Emit(var Code, S.TypeVector, [Int4, Int, 4]);
+  S.Emit(var Code, S.TypePointer, [IntInput, Input, Int4]);
   S.Emit(var Code, S.TypePointer, [InPointer, Input, Float4]);
   S.Emit(var Code, S.TypePointer, [OutPointer, Output, Float4]);
   S.Emit(var Code, S.TypeImage, [Image, Float, 1, 0, 0, 0, 1, 0]);
   S.Emit(var Code, S.TypeSampledImage, [Sampler, Image]);
   S.Emit(var Code, S.TypePointer, [SamplerPointer, UniformConstant, Sampler]);
-  S.Emit(var Code, S.TypeStruct, [Layout, Int2, Int2, Int2, Int2, Int2, Int2, Int2]);
+  S.Emit(var Code, S.TypeStruct, [Layout, Int2, Int2, Int2]);
   S.Emit(var Code, S.TypePointer, [LayoutPointer, PushConstant, Layout]);
   S.Emit(var Code, S.Constant, [Int, UnitInt, 1]);
   S.Emit(var Code, S.Constant, [Float, Half, $3f000000]);
@@ -178,6 +253,9 @@ begin
   S.Emit(var Code, S.Variable, [OutPointer, OutputId, Output]);
   S.Emit(var Code, S.Variable, [SamplerPointer, Texture, UniformConstant]);
   S.Emit(var Code, S.Variable, [LayoutPointer, Parameters, PushConstant]);
+  S.Emit(var Code, S.Variable, [IntInput, DestIn, Input]);
+  S.Emit(var Code, S.Variable, [IntInput, SourceIn, Input]);
+  S.Emit(var Code, S.Variable, [InPointer, TintIn, Input]);
 
   S.Emit(var Code, S.FunctionStart, [Void, Main, 0, Signature]);
   S.Emit(var Code, S.Label, [Start]);
@@ -185,16 +263,23 @@ begin
   S.Emit(var Code, S.VectorShuffle, [Float2, PositionXY, Position, Position, 0, 1]);
   S.Emit(var Code, S.ConvertFToS, [Int2, Pixel, PositionXY]);
   S.Emit(var Code, S.Load, [Layout, Values, Parameters]);
-  for Member: int64 := 0 to 6 do
+  for Member: int64 := 0 to 2 do
     S.Emit(var Code, S.CompositeExtract, [Int2, Origin + Member, Values, Member]);
   end for;
 
+  S.Emit(var Code, S.Load, [Int4, DestRect, DestIn]);
+  S.Emit(var Code, S.Load, [Int4, SourceRect, SourceIn]);
+  S.Emit(var Code, S.Load, [Float4, Tint, TintIn]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, Translation, DestRect, DestRect, 0, 1]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, DestinationSize, DestRect, DestRect, 2, 3]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, Source, SourceRect, SourceRect, 0, 1]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, SourceSize, SourceRect, SourceRect, 2, 3]);
   S.Emit(var Code, S.ISub, [Int2, OffsetPixels, Pixel, Origin]);
   S.Emit(var Code, S.SDiv, [Int2, CameraPixel, OffsetPixels, Step]);
   S.Emit(var Code, S.IAdd, [Int2, Local, CameraPixel, Translation]);
 
-  // floor((2 * local + 1) * sourceSize / (2 * destinationSize)) stays
-  // inside the source rectangle. Only the final texel center uses floats.
+  // Signed division truncates toward zero. Negating the source extent
+  // therefore mirrors the integer sample offset, including exact ties.
   S.Emit(var Code, S.IAdd, [Int2, Twice, Local, Local]);
   S.Emit(var Code, S.IAdd, [Int2, Center, Twice, Ones]);
   S.Emit(var Code, S.IMul, [Int2, Numerator, Center, SourceSize]);
@@ -207,7 +292,8 @@ begin
   S.Emit(var Code, S.FDiv, [Float2, UV, TexelCenter, Extent]);
   S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
   S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Color, Combined, UV, Lod, Zero]);
-  Finish(var Code, Color);
+  S.Emit(var Code, S.FMul, [Float4, Tinted, Color, Tint]);
+  Finish(var Code, Tinted);
   return Code;
 end function;
 

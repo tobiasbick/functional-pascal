@@ -1,6 +1,6 @@
-// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+// [Documentation](../../../../../docs/pascal/std/compress/deflate.md)
 
-unit Std.Compress.Gzip.History;
+unit Std.Compress.Deflate.History;
 
 // Up to 32 KiB of plaintext preceding the current DEFLATE chunk.
 public type Window = record

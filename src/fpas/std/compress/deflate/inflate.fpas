@@ -1,9 +1,9 @@
-// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+// [Documentation](../../../../../docs/pascal/std/compress/deflate.md)
 
-unit Std.Compress.Gzip.Inflate;
+unit Std.Compress.Deflate.Inflate;
 
-uses Std.Compress.Gzip.History as History;
-uses Std.Compress.Gzip.Huffman as Huffman;
+uses Std.Compress.Deflate.History as History;
+uses Std.Compress.Deflate.Huffman as Huffman;
 
 // Outcome of advancing the incremental DEFLATE decoder.
 public type StepError = enum
@@ -39,6 +39,7 @@ public type State = record
   BitBuf: uint64 := 0;
   BitCount: int64 := 0;
   Window: History.Window := History.Window();
+  MaxDistance: int64 := 32768;
   StoredLeft: int64 := 0;
   HLit: int64 := 0;
   HDist: int64 := 0;
@@ -54,10 +55,12 @@ public type State = record
   PendingCode: int64 := 0;
 end record;
 
-// Create a fresh DEFLATE decoder state for one gzip member.
-public function Start(): State;
+// Return a fresh decoder with matches limited to WindowBytes of prior output.
+public function Start(WindowBytes: int64): State;
+requires (WindowBytes >= 256) and (WindowBytes <= 32768);
+ensures (Result: State): Result.MaxDistance = WindowBytes;
 begin
-  return State();
+  return State(MaxDistance := WindowBytes);
 end function;
 
 // Return true once the final DEFLATE block has completed.
@@ -259,7 +262,7 @@ begin
           S.DynIndex := S.DynIndex + 1;
         end while;
 
-        case Huffman.Build(S.DynLengths, 19, true) of
+        case Huffman.Build(S.DynLengths, 19, false) of
           when Some(const Table: Huffman.Table):
             S.CodeLenTable := Table;
           when None:
@@ -396,7 +399,9 @@ begin
           0
         end if;
         S.MatchDist := Huffman.DistBase(S.PendingCode) + Add;
-        if (S.MatchDist <= 0) or (S.MatchDist > S.Window.Data.Length() + Output.Length()) then
+        if (S.MatchDist <= 0) or (S.MatchDist > S.MaxDistance) or (S.MatchDist >
+          S.Window.Data.Length() + Output.Length())
+        then
           return Error(StepError.InvalidStream);
         end if;
 

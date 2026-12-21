@@ -1,0 +1,104 @@
+// [Documentation](../../docs/pascal/std/graphics/benchmark.md)
+
+unit Benchmarks.Graphics.Metrics;
+
+uses Std.Interop.C as C;
+
+library Host
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+#if target.os = 'windows'
+function CurrentThread(): uint64 external Host name 'GetCurrentThread';
+
+function CurrentProcess(): uint64 external Host name 'GetCurrentProcess';
+
+function Times(
+  Thread: uint64;
+  var Created: uint64;
+  var Exited: uint64;
+  var Kernel: uint64;
+  var User: uint64
+): int32 external Host name 'GetThreadTimes';
+
+@C.Layout
+type Counters = record
+  Size: uint32;
+  Faults: uint32;
+  PeakWorkingSet: uint64;
+  WorkingSet: uint64;
+  PeakPaged: uint64;
+  Paged: uint64;
+  PeakNonPaged: uint64;
+  NonPaged: uint64;
+  Pagefile: uint64;
+  PeakPagefile: uint64;
+end record;
+
+function Memory(
+  Process: uint64;
+  var Output: Counters;
+  Size: uint32
+): int32 external Host name 'K32GetProcessMemoryInfo';
+#else
+@C.Layout
+type Usage = record
+  UserSeconds: int64;
+  UserMicros: int64;
+  KernelSeconds: int64;
+  KernelMicros: int64;
+  PeakKiB: int64;
+  Remaining: array of int64 length 13;
+end record;
+
+function Read(Who: int32; var Output: Usage): int32 external Host name 'getrusage';
+#endif
+// Return the calling thread's total user and kernel CPU time in nanoseconds.
+public function ThreadTime(): uint64;
+begin
+#if target.os = 'windows'
+  var Created: uint64 := 0;
+  var Exited: uint64 := 0;
+  var Kernel: uint64 := 0;
+  var User: uint64 := 0;
+  if Times(CurrentThread(), var Created, var Exited, var Kernel, var User) = 0 then
+    panic('GetThreadTimes failed');
+  end if;
+
+  return (Kernel + User) * 100;
+#else
+  var Data: Usage := Usage();
+  if Read(1, var Data) <> 0 then
+    panic('getrusage for thread failed');
+  end if;
+
+  return cast (((Data.UserSeconds + Data.KernelSeconds) * 1000000 +
+    Data.UserMicros + Data.KernelMicros) * 1000) as uint64;
+#endif
+end function;
+
+// Return the process high-water mark of resident memory in bytes.
+public function PeakBytes(): uint64;
+ensures (Bytes: uint64): Bytes > 0;
+begin
+#if target.os = 'windows'
+  // PROCESS_MEMORY_COUNTERS is 2 * uint32 + 8 * uint64 = 72 bytes on x86-64.
+  var Data: Counters := Counters(Size := 72);
+  if Memory(CurrentProcess(), var Data, 72) = 0 then
+    panic('K32GetProcessMemoryInfo failed');
+  end if;
+
+  return Data.PeakWorkingSet;
+#else
+  var Data: Usage := Usage();
+  if Read(0, var Data) <> 0 then
+    panic('getrusage for process failed');
+  end if;
+
+  return (cast Data.PeakKiB as uint64) * 1024;
+#endif
+end function;
+
+end unit;
+

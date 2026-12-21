@@ -55,6 +55,9 @@ begin
   Assert.IsFalse(G.Options(MaxTextures := 129).IsValid());
   Assert.IsFalse(G.Options(MaxBytes := 3).IsValid());
   Assert.IsFalse(G.Options(MaxBytes := 268435457).IsValid());
+  Assert.IsTrue(G.Options(BatchSize := 1).IsValid());
+  Assert.IsFalse(G.Options(BatchSize := 0).IsValid());
+  Assert.IsFalse(G.Options(BatchSize := 16385).IsValid());
   Assert.IsFalse(G.Options(MaxCommands := -1).IsValid());
   Assert.IsFalse(G.Options(MaxCommands := 16385).IsValid());
   Assert.IsFalse(G.Options(Size := G.Grid(Width := 16385)).IsValid());

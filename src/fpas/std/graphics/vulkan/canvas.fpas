@@ -42,6 +42,10 @@ public type State = record
   public Layout: uint64;
   // Graphics pipeline compatible with Format.
   public Pipeline: uint64;
+  // Matching pipeline with additive destination color.
+  public Additive: uint64;
+  // One reusable index and instance buffer for the single frame in flight.
+  public Stream: Memory.Allocation;
   // Color target format of the graphics pipeline.
   public Format: uint32;
   // Increasing texture version within this renderer.
@@ -52,8 +56,12 @@ public type State = record
   public Uploaded: int64;
   // Number of visible draws recorded in the current attempt.
   public Draws: int64;
+  // Number of visible sprite instances in the current attempt.
+  public Sprites: int64;
   // True if this attempt recorded a frame, including a clear with no visible draws.
   public Recorded: boolean;
+  // True once the shared index prefix in Stream has been written and flushed.
+  public StreamReady: boolean;
   // Bounded slots for resource ownership.
   public Textures: array of Texture length 128;
 end record;

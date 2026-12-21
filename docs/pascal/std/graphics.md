@@ -1,7 +1,8 @@
 # `Std.Graphics`
 
 Draw 2D textures in a [native window](ui/window.md). Use one FPAS API on Win32, X11 and Wayland.
-Start with the [pixel art example](graphics/texture.md). It generates all pixels in memory.
+Start with the [pixel art example](graphics/texture.md) for generated pixels.
+Use [Sunset Harbor](graphics/harbor.md) for ordered sprites from a [PNG atlas](graphics/png.md).
 
 Use [Fit, Project and Pick](graphics/coordinates.md) without a window or graphics driver.
 A renderer needs the [system Vulkan loader and a graphics driver](graphics/vulkan/setup.md).
@@ -28,12 +29,14 @@ Keep all renderer calls on the owner thread within `Run`.
 | `MaxTextures` | 64 | 1 to 128 live IDs |
 | `MaxBytes` | 67108864 | 4 to 268435456 bytes of RGBA payload |
 | `MaxCommands` | 4096 | 1 to 16384 quads per frame, including clipped quads |
+| `BatchSize` | 16384 | 1 to 16384 visible sprites per draw. Use 1 for the reference path. |
 
 `Options.IsValid()` checks the limits. The byte limit excludes row padding, staging memory and driver allocation overhead.
 Device limits can be lower.
 
 ## Supply pixels
 
+Supply bytes directly or call [`Png.Decode`](graphics/png.md#decode-an-image).
 Call `G.Upload(Renderer, Image)`. It returns a `G.Texture` or a graphics error.
 The rectangular `Image` starts at the top left. Each pixel has four `uint8` values in red, green, blue, alpha order.
 Supply straight alpha. Set `Space` to `Encoding.Srgb` (the default) or `Encoding.Linear`. Alpha is always linear.
@@ -56,11 +59,28 @@ Pass the confirmed `Revision` to `G.Frame`. Set `Camera` and supply `Quads` in d
 The optional `Clear` color covers the entire drawable, including margins. It defaults to opaque black.
 Supply straight linear `float32` components from 0 to 1.
 
-Each `Quad` takes a live `Texture`, a `Source` in texels and a `Destination` in world pixels.
-The positive source rectangle must fit the upload. Each destination span must be 1 through 16384 pixels.
-An optional `Clip` limits drawing in grid pixels. A zero span hides the quad. Negative clip spans are invalid.
-Drawing uses [nearest sampling and source-over blending](graphics/vulkan/shaders.md).
-All commands pass validation before the renderer acquires an image.
+Each `Quad` describes one sprite. Supply the following values.
+
+| Field | Meaning |
+| --- | --- |
+| `Texture` | A live upload in this renderer. An atlas uses one texture for many source rectangles. |
+| `Source` | Positive rectangle in texels, fully inside the upload. |
+| `Destination` | World position of the pivot and size in world pixels. Each span must be 1 through 16384. |
+| `Pivot` | Offset from the top left in destination pixels. Each component ranges from zero to the corresponding span, inclusive. The default is (0, 0). |
+| `Tint` | Straight linear RGBA multipliers from 0 to 1. The default is opaque white. |
+| `FlipX`, `FlipY` | Reverse sampling inside the source on the specified axis. Both default to false. |
+| `Clip` | Optional rectangle in grid pixels. A zero span hides the sprite. A negative span is invalid. |
+| `Blend` | `G.Blend.Over` by default. `G.Blend.Additive` adds the source contribution to the destination RGB. Both use source-over alpha. |
+
+For a 16 × 32 sprite anchored at its feet, set `Pivot` to `G.Point(X := 8, Y := 32)`.
+A destination position of (40, 50) places the top left at (32, 18).
+`Quad.Bounds()` returns the world rectangle or `None` for a bad pivot, nonpositive span or origin outside `int32`.
+Pass the rectangle to [`Project`](graphics/coordinates.md) for a visibility test. A pivot outside the view can still have visible pixels.
+
+The renderer checks every command before acquisition, including hidden sprites.
+It [groups adjacent visible sprites](graphics/vulkan/batches.md) with the same texture, blend mode and clip.
+Changing source, position, tint or orientation keeps a group intact.
+The renderer preserves order during [sampling and blending](graphics/vulkan/shaders.md).
 
 `G.Draw(Renderer, Frame)` returns a `Report` or a graphics error.
 
@@ -70,9 +90,18 @@ All commands pass validation before the renderer acquires an image.
 | `Deferred` | Keep the last view. Wait for a drawable size or retry a busy device with a short deadline. |
 | `Rebuild` | Keep the last view. Process events, inspect the window and try the current revision. |
 
-Only `Presented` supplies a view. `DrawCalls` counts one GPU draw per visible quad.
-`UploadedBytes` counts new RGBA payload since the previous frame submission.
-A skipped attempt reports zero. Even a frame that needs a rebuild after submission can consume uploads.
+Only `Presented` supplies a view. A submitted frame can consume uploads even when the status is `Rebuild`.
+
+| Report field | Measurement |
+| --- | --- |
+| `Sprites` | Visible instances in this submission |
+| `DrawCalls` | Actual GPU drawing commands after clipping and batching |
+| `UploadedBytes` | New RGBA payload since the previous submission. A skipped attempt reports zero. |
+| `GeometryBytes` | 64 bytes per visible instance. This excludes the fixed indices. |
+| `BufferBytes` | Current device allocation for the shared geometry buffer, including driver padding |
+| `WaitNanoseconds` | Elapsed time in acquisition, fence waits and queue presentation during this attempt. Includes time on deferred attempts. |
+
+See the [sprite benchmark](graphics/benchmark.md) for measurement boundaries.
 
 ## Handle failures
 

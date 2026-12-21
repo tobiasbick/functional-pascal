@@ -1,0 +1,149 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/batches.md)
+
+unit Std.Graphics.Vulkan.Instances;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+
+library System
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+// Six uint16 indices followed by padding to a 16-byte boundary.
+public const Prefix: int64 := 16;
+// Four attributes with four 32-bit components each.
+public const Stride: int64 := 64;
+
+@C.Layout
+type Instance = record
+  Left: float32;
+  Top: float32;
+  Width: float32;
+  Height: float32;
+  TranslateX: int32;
+  TranslateY: int32;
+  WorldWidth: int32;
+  WorldHeight: int32;
+  SourceX: int32;
+  SourceY: int32;
+  SourceWidth: int32;
+  SourceHeight: int32;
+  Red: float32;
+  Green: float32;
+  Blue: float32;
+  Alpha: float32;
+end record;
+
+// Borrow the instance array only while the host allocation is mapped.
+public type Stream = cpointer of Instance;
+
+// Allocate the buffer for Context on first use. Return true when the prefix needs initialization.
+public function Prepare(Context: Canvas.Context): result of (boolean, Model.VulkanError);
+requires Context.Settings.IsValid();
+begin
+  if C.Load(Context.Data.Stream.Object) <> 0 then
+    return Ok(not C.Load(Context.Data.StreamReady));
+  end if;
+
+  using const Layout: C.Block of Instance := C.Allocate(1);
+  if Layout.ElementSize() <> Stride then
+    return Error(Model.VulkanError.InvalidReply('sprite instance layout'));
+  end if;
+
+  const Bytes: int64 := Prefix + Context.Settings.MaxCommands * Stride;
+  const Created: result of (boolean, Model.VulkanError) := Memory.Buffer(
+    Context.Session, Context.Data.Stream, Bytes, Memory.Usage.Geometry
+  );
+  if Created is Error(_) then
+    Memory.Drop(Context.Session.Data, 'Buffer', Context.Data.Stream);
+    C.Store(Context.Data.StreamReady, false);
+  end if;
+
+  return Created;
+end function;
+
+// Initialize the shared triangle list at Address on the First mapping.
+// Return the start of the aligned instance region.
+public function Open(Address: cpointer of uint8; First: boolean): Stream;
+begin
+  if First then
+    const Indices: cpointer of uint16 := C.Assume(C.Erase(Address));
+    C.Store(C.Offset(Indices, 0), cast 0 as uint16);
+    C.Store(C.Offset(Indices, 1), cast 1 as uint16);
+    C.Store(C.Offset(Indices, 2), cast 2 as uint16);
+    C.Store(C.Offset(Indices, 3), cast 2 as uint16);
+    C.Store(C.Offset(Indices, 4), cast 1 as uint16);
+    C.Store(C.Offset(Indices, 5), cast 3 as uint16);
+  end if;
+
+  return C.Assume(C.Erase(C.Offset(Address, Prefix)));
+end function;
+
+// Write visible Item at Index below Limit in Target. Convert the clipped Box to
+// coordinates relative to Area. Sample the full World rectangle from Eye.
+public procedure Write(
+  Target: Stream;
+  Index: int64;
+  Limit: int64;
+  Item: Graphics.Quad;
+  Eye: Geometry.Camera;
+  World: Geometry.Rect;
+  Box: Geometry.Rect;
+  Area: Geometry.Rect
+);
+requires (Index >= 0) and (Index < Limit) and (Area.Width > 0) and (Area.Height > 0);
+begin
+  const Src: Geometry.Rect := Item.Source;
+  const W: float32 := cast Area.Width as float32;
+  const H: float32 := cast Area.Height as float32;
+  // Only intersecting rectangles reach this point. Their translations fit int32.
+  const Slot: Stream := C.Offset(Target, Index);
+  C.Store(Slot.Left, (cast (2 * (Box.X - Area.X) - Area.Width) as float32) / W);
+  C.Store(Slot.Top, (cast (2 * (Box.Y - Area.Y) - Area.Height) as float32) / H);
+  C.Store(Slot.Width, (cast (2 * Box.Width) as float32) / W);
+  C.Store(Slot.Height, (cast (2 * Box.Height) as float32) / H);
+  C.Store(Slot.TranslateX, Eye.X - World.X);
+  C.Store(Slot.TranslateY, Eye.Y - World.Y);
+  C.Store(Slot.WorldWidth, World.Width);
+  C.Store(Slot.WorldHeight, World.Height);
+  C.Store(
+    Slot.SourceX, if Item.FlipX then
+      Src.X + Src.Width - 1
+    else
+      Src.X
+    end if
+  );
+  C.Store(
+    Slot.SourceY, if Item.FlipY then
+      Src.Y + Src.Height - 1
+    else
+      Src.Y
+    end if
+  );
+  C.Store(
+    Slot.SourceWidth, if Item.FlipX then
+      -Src.Width
+    else
+      Src.Width
+    end if
+  );
+  C.Store(
+    Slot.SourceHeight, if Item.FlipY then
+      -Src.Height
+    else
+      Src.Height
+    end if
+  );
+  C.Store(Slot.Red, Item.Tint.Red);
+  C.Store(Slot.Green, Item.Tint.Green);
+  C.Store(Slot.Blue, Item.Tint.Blue);
+  C.Store(Slot.Alpha, Item.Tint.Alpha);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,67 @@
+// [Documentation](../../../../docs/pascal/std/compress/deflate.md)
+
+unit Std.Compress.Zlib;
+
+uses Std.Compress.Deflate.Inflate as Inflate;
+
+function Checksum(Plain: array of uint8; Input: array of uint8; At: int64): boolean;
+begin
+  var A: int64 := 1;
+  var B: int64 := 0;
+  var I: int64 := 0;
+  while I < Plain.Length() do
+    const Past: int64 := if Plain.Length() - I > 5552 then
+      I + 5552
+    else
+      Plain.Length()
+    end if;
+    while I < Past do
+      A := A + cast Plain[I] as int64;
+      B := B + A;
+      I := I + 1;
+    end while;
+
+    A := A mod 65521;
+    B := B mod 65521;
+  end while;
+
+  return (B = (cast Input[At] as int64) * 256 + cast Input[At + 1] as int64)
+    and (A = (cast Input[At + 2] as int64) * 256 + cast Input[At + 3] as int64);
+end function;
+
+// Decode one dictionary-free zlib stream in Input. Return exactly Size bytes or None.
+// Reject output beyond Size before the decoder appends the next literal or match.
+public function Decode(Input: array of uint8; Size: int64): option of array of uint8;
+requires Size >= 0;
+ensures (Result: option of array of uint8): (Result is None) or (Result.Unwrap().Length() = Size);
+begin
+  if Input.Length() < 8 then
+    return None;
+  end if;
+  const Method: int64 := cast Input[0] as int64;
+  const Flags: int64 := cast Input[1] as int64;
+  if ((Method and 15) <> 8) or (Method > 127) or ((Flags and 32) <> 0)
+    or (((Method * 256 + Flags) mod 31) <> 0)
+  then
+    return None;
+  end if;
+
+  var Decoder: Inflate.State := Inflate.Start(1 shl (8 + (Method shr 4)));
+  var Output: array of uint8 := [];
+  var Pos: int64 := 2;
+  case Inflate.Feed(var Decoder, Input, var Pos, var Output, cast Size as uint64) of
+    when Ok(const Complete: boolean):
+      if Complete and (Output.Length() = Size) and (Pos = Input.Length() - 4)
+        and Checksum(Output, Input, Pos)
+      then
+        return Some(Output);
+      end if;
+    when Error(_):
+      return None;
+  end case;
+
+  return None;
+end function;
+
+end unit;
+

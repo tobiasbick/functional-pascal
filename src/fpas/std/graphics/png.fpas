@@ -1,0 +1,36 @@
+// [Documentation](../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png;
+
+uses Std.Compress.Zlib as Zlib;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Png.Chunks as Chunks;
+uses Std.Graphics.Png.Model as Model;
+uses Std.Graphics.Png.Rows as Rows;
+
+// Bounds on input bytes and returned RGBA8 bytes.
+public type Limits = Model.Limits;
+
+// Input, format, checksum and resource errors.
+public type PngError = Model.PngError;
+
+// Decode a complete non-interlaced RGB8 or RGBA8 PNG in Data within Bounds.
+// Return tightly packed sRGB pixels with straight alpha, ready for upload.
+public function Decode(Data: array of uint8; Bounds: Limits): result of (Graphics.Image, PngError);
+ensures (Result: result of (Graphics.Image, PngError)): not Result.IsOk()
+  or (Result.Unwrap().IsValid() and (Result.Unwrap().Pixels.Length() <= Bounds.MaxBytes));
+begin
+  if not Bounds.IsValid() then
+    return Error(PngError.InvalidLimits);
+  end if;
+  const Source: Model.Source := try Chunks.Parse(Data, Bounds);
+  case Zlib.Decode(Source.Data, Source.FilteredBytes()) of
+    when Some(const Plain: array of uint8):
+      return Rows.Restore(Source, Plain);
+    when None:
+      return Error(PngError.InvalidStream);
+  end case;
+end function;
+
+end unit;
+

@@ -43,6 +43,10 @@ end function;
 
 function Encode(Value: float64): int64;
 begin
+  if Value >= 1.0 then
+    return 255;
+  end if;
+
   const C: float64 := if Value <= 0.0031308 then
     Value * 12.92
   else
@@ -63,36 +67,59 @@ begin
   );
 end function;
 
-function Mix(Dest: int64; Source: uint8; Space: G.Encoding; Alpha: float64): int64;
+function Mix(
+  Dest: int64;
+  Source: uint8;
+  Space: G.Encoding;
+  Tint: float32;
+  Alpha: float64;
+  BackgroundWeight: float64
+): int64;
 begin
   return Encode(
-    Linear(cast Source as int64, Space) * Alpha + Linear(Dest, G.Encoding.Srgb) * (1.0 - Alpha)
+    Linear(cast Source as int64, Space) * (cast Tint as float64) * Alpha + Linear(
+      Dest,
+      G.Encoding.Srgb
+    ) * BackgroundWeight
   );
 end function;
 
 // Evaluate a destination pixel center as a fraction of the full rectangle.
-function Sample(Position: int64; Size: int32; Source: int32; Span: int32): int64;
+function Sample(Position: int64; Size: int32; Source: int32; Span: int32; Flip: boolean): int64;
 begin
   const U: float64 := ((cast Position as float64) + 0.5) / (cast Size as float64);
-  return (cast Source as int64) + (cast Math.Floor(U * (cast Span as float64)) as int64);
+  const Index: int64 := cast Math.Floor(U * (cast Span as float64)) as int64;
+  return (cast Source as int64) + (if Flip then
+    (cast Span as int64) - 1 - Index
+  else
+    Index
+  end if);
 end function;
 
-function Over(Dest: Pixel; Image: G.Image; X: int64; Y: int64): Pixel;
+function Composite(Dest: Pixel; Image: G.Image; Quad: G.Quad; X: int64; Y: int64): Pixel;
 begin
   const I: int64 := Y * Image.RowBytes() + X * 4;
   const Opacity: uint8 := Image.Pixels[I + 3];
-  if Opacity = 0 then
+  if (Opacity = 0) or (Quad.Tint.Alpha = 0.0) then
     return Dest;
   end if;
-  const Alpha: float64 := (cast Opacity as float64) / 255.0;
+  const Tint: G.Color := Quad.Tint;
+  const Alpha: float64 := ((cast Opacity as float64) / 255.0) * (cast Tint.Alpha as float64);
+  const Weight: float64 := if Quad.Blend = G.Blend.Additive then
+    1.0
+  else
+    1.0 - Alpha
+  end if;
   return Pixel(
-    R := Mix(Dest.R, Image.Pixels[I], Image.Space, Alpha),
-    G := Mix(Dest.G, Image.Pixels[I + 1], Image.Space, Alpha),
-    B := Mix(Dest.B, Image.Pixels[I + 2], Image.Space, Alpha),
+    R := Mix(Dest.R, Image.Pixels[I], Image.Space, Tint.Red, Alpha, Weight),
+    G := Mix(Dest.G, Image.Pixels[I + 1], Image.Space, Tint.Green, Alpha, Weight),
+    B := Mix(Dest.B, Image.Pixels[I + 2], Image.Space, Tint.Blue, Alpha, Weight),
     A := cast Math.Round(
-      (cast Opacity as float64) + (cast Dest.A as float64) * (1.0 - Alpha)
+      255.0 * Alpha + (cast Dest.A as float64) * (1.0 - Alpha)
     ) as int64,
-    Rounded := (Opacity <> 255) or (Image.Space = G.Encoding.Linear)
+    Rounded := (Alpha <> 1.0) or (Image.Space = G.Encoding.Linear) or (Quad.Blend =
+      G.Blend.Additive)
+      or (Tint.Red <> 1.0) or (Tint.Green <> 1.0) or (Tint.Blue <> 1.0)
   );
 end function;
 
@@ -124,17 +151,17 @@ begin
       continue;
     end if;
     const A: G.Rect := Quad.Destination;
-    const U: int64 := WorldX - (cast A.X as int64);
-    const V: int64 := WorldY - (cast A.Y as int64);
+    const U: int64 := WorldX - (cast A.X as int64) + Quad.Pivot.X;
+    const V: int64 := WorldY - (cast A.Y as int64) + Quad.Pivot.Y;
     if (U < 0) or (V < 0) or (U >= cast A.Width as int64) or (V >= cast A.Height as int64) then
       continue;
     end if;
     const S: G.Rect := Quad.Source;
-    Value := Over(
+    Value := Composite(
       Value,
-      Item.Image,
-      Sample(U, A.Width, S.X, S.Width),
-      Sample(V, A.Height, S.Y, S.Height)
+      Item.Image, Quad,
+      Sample(U, A.Width, S.X, S.Width, Quad.FlipX),
+      Sample(V, A.Height, S.Y, S.Height, Quad.FlipY)
     );
   end for;
 

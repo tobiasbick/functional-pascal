@@ -19,6 +19,8 @@ public type Allocation = record
   public Object: uint64;
   // Memory handle held until the object is destroyed.
   public Memory: uint64;
+  // Bytes reserved by the dedicated allocation, including device padding.
+  public Size: uint64;
   // True if host access needs no flush or invalidate.
   public Coherent: boolean;
 end record;
@@ -199,30 +201,46 @@ begin
   end if;
 
   C.Store(Target.Memory, Handle);
+  C.Store(Target.Size, Need.Size);
   C.Store(Target.Coherent, (Flags[Index] and 4) <> 0);
   return Driver.Checked(Data, Name, BindObject(Device, C.Load(Target.Object), Handle, 0));
 end function;
 
-// Create a host-visible buffer of Bytes for Session. Readback selects a transfer destination.
+// Access requested for one host-visible buffer.
+public type Usage = enum
+  // Copy this buffer to a device image.
+  Upload;
+  // Copy a device image to this buffer.
+  Readback;
+  // Bind the index prefix and the sprite instance array together.
+  Geometry;
+end enum;
+
+// Create a host-visible buffer of Bytes for Session and Purpose.
 // The caller owns Target even on partial failure.
 public function Buffer(
   Session: Driver.Context;
   Target: Slot;
   Bytes: int64;
-  Readback: boolean
+  Purpose: Usage
 ): result of (boolean, Model.VulkanError);
 requires Bytes > 0;
 begin
   const Info: BufferInfo := BufferInfo(
     Tag := 12, Size := cast Bytes as uint64,
-    Usage := if Readback then
-      2
-    else
-      1
-    end if
+    Usage := case Purpose of
+      when Usage.Upload: 1;
+      when Usage.Readback: 2;
+      when Usage.Geometry: $C0;
+    end case
   );
   discard try Resources.Create(Session.Data, 'Buffer', Info, Target.Object);
-  return Bind(Session, Target, true);
+  discard try Bind(Session, Target, true);
+  if C.Load(Target.Size) < cast Bytes as uint64 then
+    return Error(Model.VulkanError.InvalidReply('buffer allocation size'));
+  end if;
+
+  return Ok(true);
 end function;
 
 // Destroy the object of Kind in Target before releasing its allocation on Data.
@@ -234,6 +252,7 @@ begin
     const Release: Free := C.Assume(Driver.Device(Data, 'vkFreeMemory').Unwrap());
     Release(C.Load(Data.Device), C.Load(Target.Memory), 0);
     C.Store(Target.Memory, cast 0 as uint64);
+    C.Store(Target.Size, cast 0 as uint64);
   end if;
 end procedure;
 

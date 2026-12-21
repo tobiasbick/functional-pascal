@@ -65,7 +65,8 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
-| [`Std.Graphics`](../pascal/std/graphics.md) | Draw 2D textures and convert between world and drawable pixels |
+| [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
+| [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
 | `Std.Interop.C` | Describe C types and access C memory |
 | `Std.Io.Fs` | Filesystem metadata and the shared `IoError` family |
@@ -174,7 +175,9 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Ai.OpenAi.Answers`, `Std.Ai.OpenAi.Choices`, `Std.Ai.OpenAi.Model`, `Std.Ai.OpenAi.Requests`, `Std.Ai.OpenAi.Responses`, `Std.Ai.OpenAi.Stream`, `Std.Ai.OpenAi.Transport` | `Std.Ai.OpenAi` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
-| `Std.Compress.Gzip.Crc32`, `Std.Compress.Gzip.Deflate`, `Std.Compress.Gzip.History`, `Std.Compress.Gzip.Huffman`, `Std.Compress.Gzip.Inflate` | `Std.Compress.Gzip` |
+| `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
+| `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
+| `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
@@ -271,6 +274,7 @@ Moving a directory does not rename an API.
 - [`Std.Ui.Window`](../pascal/std/ui/window.md) owns native windows, display modes and input.
   [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
   [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
+  [`Std.Graphics.Png`](../pascal/std/graphics/png.md) produces an image from bytes. The caller chooses when to upload it.
 
 ## Reserved names
 

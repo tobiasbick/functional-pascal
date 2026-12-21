@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/batches.md)
 
 unit Std.Graphics.Vulkan.Quads;
 
@@ -6,6 +6,8 @@ uses Std.Graphics.Geometry as Geometry;
 uses Std.Graphics.Model as Graphics;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Instances as Instances;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
@@ -33,21 +35,13 @@ type Scissor = record
   Height: uint32;
 end record;
 
-// Seven ivec2 values in the fragment module, at offsets 0, 8, 16, 24, 32, 40, 48.
+// Three ivec2 values at fragment push offsets 0, 8 and 16.
 @C.Layout
 type Parameters = record
   OriginX: int32;
   OriginY: int32;
   StepX: int32;
   StepY: int32;
-  TranslateX: int32;
-  TranslateY: int32;
-  WorldWidth: int32;
-  WorldHeight: int32;
-  SourceX: int32;
-  SourceY: int32;
-  SourceWidth: int32;
-  SourceHeight: int32;
   TextureWidth: int32;
   TextureHeight: int32;
 end record;
@@ -96,6 +90,152 @@ type Draw = cpointer of procedure(
   Base: uint32
 );
 
+type BindVertices = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  Handles: cpointer of uint64;
+  var Offset: uint64
+);
+
+type BindIndices = cpointer of procedure(
+  Buffer: uint64;
+  Handle: uint64;
+  Offset: uint64;
+  IndexType: uint32
+);
+
+type DrawIndexed = cpointer of procedure(
+  Buffer: uint64;
+  Indices: uint32;
+  Instances: uint32;
+  FirstIndex: uint32;
+  VertexOffset: int32;
+  FirstInstance: uint32
+);
+
+type Encoder = record
+  Buffer: uint64;
+  Layout: uint64;
+  Bind: BindPipeline;
+  SetArea: SetViewport;
+  Limit: SetScissor;
+  Select: BindSets;
+  Write: Push;
+  Strip: Draw;
+  Indexed: DrawIndexed;
+end record;
+
+procedure Region(Commands: Encoder; Box: Geometry.Rect);
+begin
+  var Area: Viewport := Viewport(
+    X := cast Box.X as float32, Y := cast Box.Y as float32,
+    Width := cast Box.Width as float32, Height := cast Box.Height as float32, Far := 1.0
+  );
+  var Clip: Scissor := Scissor(
+    X := Box.X, Y := Box.Y,
+    Width := cast Box.Width as uint32, Height := cast Box.Height as uint32
+  );
+  Commands.SetArea(Commands.Buffer, 0, 1, var Area);
+  Commands.Limit(Commands.Buffer, 0, 1, var Clip);
+end procedure;
+
+procedure SelectTexture(Commands: Encoder; Slot: Canvas.Slot; var Values: Parameters);
+begin
+  Values.TextureWidth := C.Load(Slot.Width);
+  Values.TextureHeight := C.Load(Slot.Height);
+  Commands.Select(Commands.Buffer, 0, Commands.Layout, 0, 1, Slot.Descriptor, 0, 0);
+  Commands.Write(Commands.Buffer, Commands.Layout, $10, 0, 24, var Values);
+end procedure;
+
+procedure Flush(Commands: Encoder; Reference: boolean; First: int64; Count: int64);
+begin
+  if Reference then
+    Commands.Strip(Commands.Buffer, 4, 1, 0, cast First as uint32);
+  else
+    Commands.Indexed(Commands.Buffer, 6, cast Count as uint32, 0, 0, cast First as uint32);
+  end if;
+end procedure;
+
+procedure Encode(
+  Context: Canvas.Context;
+  Commands: Encoder;
+  View: Geometry.Viewport;
+  Items: array of Graphics.Quad;
+  Output: Instances.Stream
+);
+begin
+  const Reference: boolean := Context.Settings.BatchSize = 1;
+  const Step: int32 := View.Scale * View.Camera.Zoom;
+  var Values: Parameters := Parameters(
+    OriginX := View.OriginX(), OriginY := View.OriginY(), StepX := Step, StepY := Step
+  );
+  var First: int64 := 0;
+  var Next: int64 := 0;
+  var Draws: int64 := 0;
+  var Previous: Graphics.Quad := Items[0];
+  if not Reference then
+    Region(Commands, View.Area);
+  end if;
+
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Item: Graphics.Quad := Items[I];
+    const Bounds: Geometry.Rect := Item.Bounds().Unwrap();
+    const Visible: option of Geometry.Rect := Geometry.Project(View, Bounds, Item.Clip);
+    if Visible is None then
+      continue;
+    end if;
+
+    const Box: Geometry.Rect := Visible.Unwrap();
+    const NewTexture: boolean := (Next = 0) or (Item.Texture <> Previous.Texture);
+    const NewBlend: boolean := (Next = 0) or (Item.Blend <> Previous.Blend);
+    if (Next > First) and (NewTexture or NewBlend or (Item.Clip <> Previous.Clip)
+      or (Next - First = Context.Settings.BatchSize))
+    then
+      Flush(Commands, Reference, First, Next - First);
+      Draws := Draws + 1;
+      First := Next;
+    end if;
+
+    if NewBlend then
+      const Pipeline: uint64 := if Item.Blend = Graphics.Blend.Over then
+        C.Load(Context.Data.Pipeline)
+      else
+        C.Load(Context.Data.Additive)
+      end if;
+      Commands.Bind(Commands.Buffer, 0, Pipeline);
+    end if;
+
+    if NewTexture then
+      SelectTexture(Commands, Textures.Lookup(Context, Item.Texture).Unwrap(), var Values);
+    end if;
+
+    // The reference strip uses the visible box as its own viewport and scissor.
+    if Reference then
+      Region(Commands, Box);
+    end if;
+
+    Instances.Write(
+      Output, Next, Context.Settings.MaxCommands, Item, View.Camera, Bounds, Box,
+      if Reference then
+        Box
+      else
+        View.Area
+      end if
+    );
+    Previous := Item;
+    Next := Next + 1;
+  end for;
+
+  if Next > First then
+    Flush(Commands, Reference, First, Next - First);
+    Draws := Draws + 1;
+  end if;
+
+  C.Store(Context.Data.Draws, Draws);
+  C.Store(Context.Data.Sprites, Next);
+end procedure;
+
 // Convert a straight linear Clear color to the premultiplied value stored in the attachment.
 public function Background(Clear: Model.Color): Model.Color;
 requires Clear.IsValid();
@@ -122,9 +262,24 @@ begin
     return Error(Graphics.GraphicsError.BudgetExceeded('frame commands'));
   end if;
 
-  for Item: Graphics.Quad in Frame.Quads do
-    const Slot: Canvas.Slot := try Textures.Lookup(Context, Item.Texture);
-    if not Graphics.Valid(Item, C.Load(Slot.Width), C.Load(Slot.Height)) then
+  if Frame.Quads.Length() = 0 then
+    return Ok(true);
+  end if;
+
+  // A texture cannot change while the owner validates this immutable list.
+  var Width: int32 := 0;
+  var Height: int32 := 0;
+  var LastTexture: Graphics.Texture := Frame.Quads[0].Texture;
+  for I: int64 := 0 to Frame.Quads.Length() - 1 do
+    const Item: Graphics.Quad := Frame.Quads[I];
+    if (I = 0) or (Item.Texture <> LastTexture) then
+      const Slot: Canvas.Slot := try Textures.Lookup(Context, Item.Texture);
+      Width := C.Load(Slot.Width);
+      Height := C.Load(Slot.Height);
+      LastTexture := Item.Texture;
+    end if;
+
+    if not Graphics.Valid(Item, Width, Height) then
       return Error(Graphics.GraphicsError.InvalidFrame);
     end if;
   end for;
@@ -139,7 +294,13 @@ public function Paint(
   View: Geometry.Viewport;
   Items: array of Graphics.Quad
 ): result of (boolean, Model.VulkanError);
+requires View.IsValid() and (Items.Length() <= Context.Settings.MaxCommands);
 begin
+  C.Store(Context.Data.Draws, cast 0 as int64);
+  C.Store(Context.Data.Sprites, cast 0 as int64);
+  if Items.Length() = 0 then
+    return Ok(true);
+  end if;
   const Data: Driver.View := Context.Session.Data;
   const Bind: BindPipeline := C.Assume(
     try Driver.Cached(Data, Data.Commands.CmdBindPipeline, 'vkCmdBindPipeline')
@@ -157,65 +318,44 @@ begin
     try Driver.Cached(Data, Data.Commands.CmdPushConstants, 'vkCmdPushConstants')
   );
   const Emit: Draw := C.Assume(try Driver.Cached(Data, Data.Commands.CmdDraw, 'vkCmdDraw'));
-  const Buffer: uint64 := C.Load(Data.Buffer);
-  const Layout: uint64 := C.Load(Context.Data.Layout);
-  const Step: int32 := View.Scale * View.Camera.Zoom;
-  const OriginX: int32 := View.OriginX();
-  const OriginY: int32 := View.OriginY();
-  var HasBox: boolean := false;
-  var LastBox: Geometry.Rect := Geometry.Rect(X := 0, Y := 0, Width := 0, Height := 0);
-  var LastDescriptor: uint64 := 0;
-  Bind(Buffer, 0, C.Load(Context.Data.Pipeline));
-  for Item: Graphics.Quad in Items do
-    const Visible: option of Geometry.Rect := Geometry.Project(View, Item.Destination, Item.Clip);
-    if Visible is None then
-      continue;
-    end if;
-    const Box: Geometry.Rect := Visible.Unwrap();
-    const Slot: Canvas.Slot := Textures.Lookup(Context, Item.Texture).Unwrap();
-    // Intersecting rectangles keep each translation within the grid and destination limits.
-    var Values: Parameters := Parameters(
-      OriginX := OriginX,
-      OriginY := OriginY,
-      StepX := Step,
-      StepY := Step,
-      TranslateX := View.Camera.X - Item.Destination.X,
-      TranslateY := View.Camera.Y - Item.Destination.Y,
-      WorldWidth := Item.Destination.Width,
-      WorldHeight := Item.Destination.Height,
-      SourceX := Item.Source.X,
-      SourceY := Item.Source.Y,
-      SourceWidth := Item.Source.Width,
-      SourceHeight := Item.Source.Height,
-      TextureWidth := C.Load(Slot.Width),
-      TextureHeight := C.Load(Slot.Height)
-    );
-    if not HasBox or (Box.X <> LastBox.X) or (Box.Y <> LastBox.Y)
-      or (Box.Width <> LastBox.Width) or (Box.Height <> LastBox.Height)
-    then
-      var Area: Viewport := Viewport(
-        X := cast Box.X as float32, Y := cast Box.Y as float32,
-        Width := cast Box.Width as float32, Height := cast Box.Height as float32, Far := 1.0
-      );
-      var Clip: Scissor := Scissor(
-        X := Box.X, Y := Box.Y,
-        Width := cast Box.Width as uint32, Height := cast Box.Height as uint32
-      );
-      SetArea(Buffer, 0, 1, var Area);
-      Limit(Buffer, 0, 1, var Clip);
-      HasBox := true;
-      LastBox := Box;
-    end if;
-    const Descriptor: uint64 := C.Load(Slot.Descriptor);
-    if Descriptor <> LastDescriptor then
-      Select(Buffer, 0, Layout, 0, 1, Slot.Descriptor, 0, 0);
-      LastDescriptor := Descriptor;
-    end if;
+  const Indexed: DrawIndexed := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdDrawIndexed, 'vkCmdDrawIndexed')
+  );
+  const Vertices: BindVertices := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindVertexBuffers, 'vkCmdBindVertexBuffers')
+  );
+  const Indices: BindIndices := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindIndexBuffer, 'vkCmdBindIndexBuffer')
+  );
+  const Commands: Encoder := Encoder(
+    Buffer := C.Load(Data.Buffer),
+    Layout := C.Load(Context.Data.Layout),
+    Bind := Bind,
+    SetArea := SetArea,
+    Limit := Limit,
+    Select := Select,
+    Write := Write,
+    Strip := Emit,
+    Indexed := Indexed
+  );
 
-    Write(Buffer, Layout, $10, 0, 56, var Values);
-    Emit(Buffer, 4, 1, 0, 0);
-    C.Store(Context.Data.Draws, C.Load(Context.Data.Draws) + 1);
-  end for;
+  const First: boolean := try Instances.Prepare(Context);
+  var Offset: uint64 := cast Instances.Prefix as uint64;
+  Vertices(Commands.Buffer, 0, 1, Context.Data.Stream.Object, var Offset);
+  if Context.Settings.BatchSize > 1 then
+    Indices(Commands.Buffer, C.Load(Context.Data.Stream.Object), 0, 0);
+  end if;
+
+  // The frame fence has signaled. Finish host writes and flush them before queue submission.
+  discard try Mapping.Access(
+    Data, Context.Data.Stream, false,
+    procedure(Address: cpointer of uint8) begin
+      Encode(Context, Commands, View, Items, Instances.Open(Address, First));
+    end procedure
+  );
+  if First then
+    C.Store(Context.Data.StreamReady, true);
+  end if;
 
   return Ok(true);
 end function;

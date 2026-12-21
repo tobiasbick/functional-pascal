@@ -1,0 +1,208 @@
+// [Documentation](../../docs/pascal/std/graphics/benchmark.md)
+
+program SpriteBenchmark;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+
+uses Benchmarks.Graphics.Metrics as Metrics;
+
+const Warmup: int64 := 8;
+const Samples: int64 := 61;
+
+type Options = record
+  Count: int64 := 0;
+  Alternate: boolean := false;
+  Reference: boolean := false;
+  Desktop: Window.Backend := Window.Backend.Automatic;
+end record;
+
+function Parse(): Options;
+ensures (Value: Options): Value.Count in [1, 1000, 10000];
+begin
+  var Settings: Options := Options();
+  for Arg: string in Process.Arguments() do
+    if Arg = '--alternating' then
+      Settings.Alternate := true;
+    elsif Arg = '--reference' then
+      Settings.Reference := true;
+    elsif Arg = '--wayland' then
+      Settings.Desktop := Window.Backend.Wayland;
+    elsif Arg = '--x11' then
+      Settings.Desktop := Window.Backend.X11;
+    elsif (Settings.Count = 0) and (Arg in ['1', '1000', '10000']) then
+      Settings.Count := if Arg = '1' then
+        1
+      elsif Arg = '1000' then
+        1000
+      else
+        10000
+      end if;
+    else
+      panic('Expected 1, 1000 or 10000 with optional --alternating, --reference and --x11 or --wayland');
+    end if;
+  end for;
+
+  if Settings.Count = 0 then
+    panic('Select a sprite count of 1, 1000 or 10000');
+  end if;
+
+  return Settings;
+end function;
+
+function Sprites(Settings: Options; First: G.Texture; Second: G.Texture): array of G.Quad;
+begin
+  return array.Generate(
+    Settings.Count, function(I: int64): G.Quad begin
+      const Key: G.Texture := if Settings.Alternate and (I mod 2 = 1) then
+        Second
+      else
+        First
+      end if;
+      return G.Quad(
+        Texture := Key,
+        Source := G.Rect(X := cast ((I div 2) mod 2) as int32, Width := 1, Height := 1),
+        Destination := G.Rect(
+          X := cast (4 * (I mod 100)) as int32, Y := cast (4 * (I div 100)) as int32,
+          Width := 4, Height := 4
+        )
+      );
+    end function
+  );
+end function;
+
+function Present(
+  Owner: Window.Handle;
+  Renderer: G.Renderer;
+  Items: array of G.Quad;
+  var Elapsed: uint64;
+  var Wait: uint64
+): result of (G.Report, G.GraphicsError);
+begin
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 10000;
+  while Time.MonotonicMilliseconds().Unwrap() < Deadline do
+    for I: int64 := 1 to 64 do
+      const Event: option of Window.Event := Window.Poll(Owner).Unwrap();
+      if Event is None then
+        break;
+      end if;
+
+      if Event.Unwrap().Kind = Window.Kind.Close then
+        panic('Benchmark closed');
+      end if;
+    end for;
+    const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+    const Frame: G.Frame := G.Frame(Revision := State.Revision, Quads := Items);
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Report: G.Report := try G.Draw(Renderer, Frame);
+    Elapsed := Elapsed + (Time.MonotonicNanoseconds().Unwrap() - Start);
+    Wait := Wait + Report.WaitNanoseconds;
+    if Report.Status = G.Status.Presented then
+      return Ok(Report);
+    end if;
+
+    if not State.Visible or State.Transitioning then
+      discard Window.Wait(Owner, Some(Deadline)).Unwrap();
+    end if;
+  end while;
+
+  panic('Presentation timed out');
+end function;
+
+function Run(Owner: Window.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError);
+begin
+  const Settings: Options := Parse();
+  const First: G.Texture := try G.Upload(
+    Renderer, G.Image(
+      Width := 2, Height := 1,
+      Pixels := [16, 110, 150, 255, 0, 184, 145, 255]
+    )
+  );
+  const Second: G.Texture := try G.Upload(
+    Renderer, G.Image(
+      Width := 2, Height := 1,
+      Pixels := [251, 150, 0, 255, 215, 72, 0, 255]
+    )
+  );
+  const Items: array of G.Quad := Sprites(Settings, First, Second);
+  const Draws: int64 := if Settings.Alternate or Settings.Reference then
+    Settings.Count
+  else
+    1
+  end if;
+  var Work: array of uint64 := [];
+  var Waits: array of uint64 := [];
+  var CpuStart: uint64 := 0;
+  var BufferBytes: uint64 := 0;
+  var Geometry: int64 := 0;
+  for I: int64 := 1 - Warmup to Samples do
+    if I = 1 then
+      CpuStart := Metrics.ThreadTime();
+    end if;
+    var Elapsed: uint64 := 0;
+    var Wait: uint64 := 0;
+    const Report: G.Report := try Present(Owner, Renderer, Items, var Elapsed, var Wait);
+    if (Report.DrawCalls <> Draws) or (Report.Sprites <> Settings.Count)
+      or (Report.GeometryBytes <> Settings.Count * 64) or (Wait > Elapsed)
+      or (Report.BufferBytes < cast (16 + Settings.Count * 64) as uint64)
+    then
+      panic('Unexpected submission counts or invalid measurement');
+    end if;
+
+    if I > 0 then
+      if Report.UploadedBytes <> 0 then
+        panic('Unexpected upload in the measurement interval');
+      end if;
+
+      Work := Work + [Elapsed - Wait];
+      Waits := Waits + [Wait];
+      Geometry := Report.GeometryBytes;
+      BufferBytes := Report.BufferBytes;
+    end if;
+  end for;
+  const Cpu: uint64 := (Metrics.ThreadTime() - CpuStart) div (cast Samples as uint64);
+  const Peak: uint64 := Metrics.PeakBytes();
+  const MedianWork: uint64 := Arrays.Sort(Work)[Samples div 2];
+  const MedianWait: uint64 := Arrays.Sort(Waits)[Samples div 2];
+  const Mode: string := if Settings.Alternate then
+    'alternating'
+  else
+    'single'
+  end if;
+  const Path: string := if Settings.Reference then
+    'strip'
+  else
+    'indexed'
+  end if;
+  Console.WriteLn(
+    $"{Path} {Mode} sprites={Settings.Count} draws={Draws} geometry={Geometry} buffer={BufferBytes} thread_ns={Cpu} work_ns={MedianWork} wait_ns={MedianWait} peak={Peak}"
+  );
+  discard try G.ReleaseTexture(Renderer, Second);
+  discard try G.ReleaseTexture(Renderer, First);
+  return Ok(true);
+end function;
+
+begin
+  const Settings: Options := Parse();
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(
+      Title := 'FPAS sprite benchmark', Desktop := Settings.Desktop, Width := 400, Height := 400
+    )
+  ).Unwrap();
+  const Limits: G.Options := G.Options(
+    Size := G.Grid(Width := 400, Height := 400),
+    MaxTextures := 2, MaxCommands := Settings.Count, BatchSize := if Settings.Reference then
+      1
+    else
+      16384
+    end if
+  );
+  discard G.WithRenderer(Owner, Limits, Run).Unwrap();
+end;
+
+end program;
+

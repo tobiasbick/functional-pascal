@@ -18,13 +18,16 @@ public type Options = record
   public MaxBytes: int64 := 67108864;
   // Maximum number of submitted rectangles per frame, including clipped ones.
   public MaxCommands: int64 := 4096;
+  // Maximum adjacent instances per draw. One selects the reference triangle strip.
+  public BatchSize: int64 := 16384;
 
   // Return whether the grid and all resource limits in Self are supported.
   public function IsValid(Self: Options): boolean;
   begin
     return Self.Size.IsValid() and (Self.MaxTextures >= 1) and (Self.MaxTextures <= 128)
       and (Self.MaxBytes >= 4) and (Self.MaxBytes <= 268435456)
-      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 16384);
+      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 16384)
+      and (Self.BatchSize >= 1) and (Self.BatchSize <= 16384);
   end function;
 end record;
 
@@ -79,16 +82,63 @@ public type Texture = record
   Version: uint64;
 end record;
 
-// One textured rectangle. The renderer keeps the caller's order.
+// Linear color operation. Both modes use source-over alpha.
+public type Blend = enum
+  // Composite the source over the destination.
+  Over;
+  // Add the source contribution to the destination color.
+  Additive;
+end enum;
+
+function CanPlace(Dest: Geometry.Rect; Pivot: Geometry.Point): boolean;
+begin
+  return (Dest.Width > 0) and (Dest.Height > 0)
+    and (Pivot.X >= 0) and (Pivot.X <= cast Dest.Width as int64)
+    and (Pivot.Y >= 0) and (Pivot.Y <= cast Dest.Height as int64)
+    and ((cast Dest.X as int64) - Pivot.X >= -2147483648)
+    and ((cast Dest.Y as int64) - Pivot.Y >= -2147483648);
+end function;
+
+// One textured sprite. The renderer keeps the caller's order.
 public type Quad = record
   // Live upload to sample.
   public Texture: Texture;
   // Half-open texel rectangle within the upload.
   public Source: Geometry.Rect;
-  // Rectangle in world pixels.
+  // World position of the pivot and size in world pixels.
   public Destination: Geometry.Rect;
+  // Offset of the pivot from the top left, in destination pixels.
+  public Pivot: Geometry.Point := Geometry.Point(X := 0, Y := 0);
+  // Linear multipliers for the source color and opacity.
+  public Tint: Vulkan.Color := Vulkan.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+  // Reverse horizontal sampling inside Source.
+  public FlipX: boolean := false;
+  // Reverse vertical sampling inside Source.
+  public FlipY: boolean := false;
+  // Blend operation for this sprite.
+  public Blend: Blend := Blend.Over;
   // Optional clip in logical grid pixels, independent of the camera.
   public Clip: option of Geometry.Rect := None;
+
+  // Return the world rectangle for Self or None for an invalid pivot or origin.
+  public function Bounds(Self: Quad): option of Geometry.Rect;
+  begin
+    const D: Geometry.Rect := Self.Destination;
+    if not CanPlace(D, Self.Pivot) then
+      return None;
+    end if;
+
+    if (Self.Pivot.X = 0) and (Self.Pivot.Y = 0) then
+      return Some(D);
+    end if;
+
+    return Some(
+      Geometry.Rect(
+        X := D.X - cast Self.Pivot.X as int32, Y := D.Y - cast Self.Pivot.Y as int32,
+        Width := D.Width, Height := D.Height
+      )
+    );
+  end function;
 end record;
 
 // Description of a frame for one confirmed drawable revision.
@@ -99,7 +149,7 @@ public type Frame = record
   public Camera: Geometry.Camera := Geometry.Camera();
   // Linear background color with straight alpha, including any margins.
   public Clear: Vulkan.Color := Vulkan.Color();
-  // Draws in source-over order.
+  // Sprites in caller order.
   public Quads: array of Quad := [];
 end record;
 
@@ -111,6 +161,14 @@ public type Report = record
   public View: option of Geometry.Viewport := None;
   // Number of submitted draw calls, after clipping.
   public DrawCalls: int64 := 0;
+  // Visible sprite instances sent to the device.
+  public Sprites: int64 := 0;
+  // Bytes written for the visible instances, excluding the fixed indices.
+  public GeometryBytes: int64 := 0;
+  // Device memory allocated for the combined index and instance buffer.
+  public BufferBytes: uint64 := 0;
+  // Elapsed nanoseconds in acquisition, fence waits and presentation.
+  public WaitNanoseconds: uint64 := 0;
   // Texture payload submitted since the last frame submission, excluding padding.
   public UploadedBytes: int64 := 0;
 end record;
@@ -177,7 +235,8 @@ begin
   if (Src.X < 0) or (Src.Y < 0) or (Src.Width <= 0) or (Src.Height <= 0)
     or (Src.Width > Width) or (Src.Height > Height)
     or (Src.X > Width - Src.Width) or (Src.Y > Height - Src.Height)
-    or (Dest.Width <= 0) or (Dest.Width > 16384) or (Dest.Height <= 0) or (Dest.Height > 16384)
+    or (Dest.Width > 16384) or (Dest.Height > 16384)
+    or not CanPlace(Dest, Item.Pivot) or not Item.Tint.IsValid()
   then
     return false;
   end if;

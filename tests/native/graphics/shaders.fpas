@@ -78,7 +78,17 @@ begin
     Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.Decorate, I) + 3, 1);
   end for;
 
-  for I: int64 := 0 to 6 do
+  Reject(Vertex, S.Stage.Vertex, Find(Vertex, S.EntryPoint, 0) + 7, 29);
+  Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.EntryPoint, 0) + 8, 36);
+  for I: int64 := 0 to 3 do
+    Reject(Vertex, S.Stage.Vertex, Find(Vertex, S.Decorate, 2 + I) + 3, 4);
+    Reject(Vertex, S.Stage.Vertex, Find(Vertex, S.Variable, 2 + I) + 1, 13);
+  end for;
+
+  for I: int64 := 0 to 2 do
+    Reject(Vertex, S.Stage.Vertex, Find(Vertex, S.Store, I) + 2, 1);
+    Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.Decorate, 5 + I * 2) + 3, 3);
+    Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.Decorate, 6 + I * 2) + 2, 13);
     Reject(Pixel, S.Stage.Fragment, Find(Pixel, S.MemberDecorate, I) + 4, 4);
   end for;
 

@@ -31,6 +31,7 @@ procedure Present(
   Owner: Window.Handle;
   View: G.Renderer;
   Items: array of G.Quad;
+  Sprites: int64;
   Draws: int64;
   Bytes: int64
 );
@@ -55,7 +56,12 @@ begin
         Frame.Camera
       );
       Require(Report.View = Expected, 'Displayed transform mismatch');
-      Require(Report.DrawCalls = Draws, 'Wrong visible command count');
+      Require(Report.DrawCalls = Draws, 'Wrong draw count');
+      Require(
+        (Report.Sprites = Sprites) and (Report.GeometryBytes = Sprites * 64),
+        'Wrong visible geometry'
+      );
+      Require(Report.BufferBytes >= 144, 'Missing two-sprite buffer');
       Require(Uploaded = Bytes, 'Wrong uploaded payload');
       Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
       return;
@@ -115,9 +121,9 @@ begin
   const Id: Window.DisplayId := CurrentOutput(Owner);
   const Start: Window.Snapshot := Window.Inspect(Owner).Unwrap();
   Change(Owner, Window.ModeRequest.Borderless(Id));
-  Present(Owner, View, [Tile(Key)], 1, 0);
+  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0);
   Change(Owner, Window.ModeRequest.Windowed);
-  Present(Owner, View, [Tile(Key)], 1, 0);
+  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0);
   const Restored: Window.Snapshot := Window.Inspect(Owner).Unwrap();
   Require(
     (Start.Width = Restored.Width) and (Start.Height = Restored.Height),
@@ -145,7 +151,7 @@ begin
     ) is Error(G.GraphicsError.ForeignTexture),
     'Foreign draw succeeded'
   );
-  Present(Owner, View, [Tile(Key)], 1, 8);
+  Present(Owner, View, [Tile(Key)], 1, 1, 8);
   return Ok(true);
 end function;
 
@@ -185,11 +191,12 @@ begin
   const Old: G.Report := try G.Draw(View, G.Frame(Revision := Revision + 1, Quads := [Item]));
   Require(
     (Old.Status <> G.Status.Presented) and (Old.View is None) and (Old.UploadedBytes = 0)
-    and (Old.DrawCalls = 0), 'Stale geometry consumed an upload'
+    and (Old.DrawCalls = 0) and (Old.Sprites = 0) and (Old.GeometryBytes = 0),
+    'Stale geometry consumed an upload'
   );
   var Hidden: G.Quad := Item;
   Hidden.Clip := Some(G.Rect(Width := 0, Height := 1));
-  Present(Owner, View, [Item, Hidden], 1, 8);
+  Present(Owner, View, [Item, Hidden], 1, 1, 8);
 
   if '--fullscreen' in Process.Arguments() then
     Resize(Owner, View, Key);
@@ -207,18 +214,24 @@ begin
     ) is Error(G.GraphicsError.StaleTexture),
     'Clipping hid a stale texture'
   );
+  var Previous: G.Texture := Key;
   for Cycle: int64 := 1 to 3 do
     const Next: G.Texture := try G.Upload(View, Upload());
     Require(
       G.Draw(
         View,
-        G.Frame(Revision := Revision, Quads := [Item])
+        G.Frame(Revision := Revision, Quads := [Tile(Next), Tile(Previous)])
       ) is Error(G.GraphicsError.StaleTexture),
       'Reused slot accepted a stale ID'
     );
     Hidden.Texture := Next;
-    Present(Owner, View, [Hidden], 0, 8);
-    Present(Owner, View, [Tile(Next), Tile(Next)], 2, 0);
+    Present(Owner, View, [Hidden], 0, 0, 8);
+    Present(Owner, View, [Tile(Next), Tile(Next)], 2, 1, 0);
+    if '--fullscreen' in Process.Arguments() then
+      Resize(Owner, View, Next);
+    end if;
+
+    Previous := Next;
     discard try G.ReleaseTexture(View, Next);
   end for;
 

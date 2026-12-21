@@ -94,6 +94,22 @@ begin
   Bad := Item;
   Bad.Clip := Some(G.Rect(Width := -1, Height := 1));
   Require(not Model.Valid(Bad, 4, 4), 'Negative clip extent');
+  Bad := Item;
+  Bad.Pivot.X := 1;
+  Require(not Model.Valid(Bad, 4, 4), 'World origin underflow');
+  Bad.Destination.X := 4;
+  Bad.Pivot := G.Point(X := 4, Y := 4);
+  Require(Bad.Bounds() = Some(G.Rect(Y := -4, Width := 4, Height := 4)), 'Bottom right pivot');
+  Bad.Pivot.Y := -1;
+  Require(not Model.Valid(Bad, 4, 4), 'Negative pivot');
+  Bad.Pivot.Y := 5;
+  Require(not Model.Valid(Bad, 4, 4), 'Pivot beyond the destination');
+  Bad := Item;
+  Bad.Tint.Red := -0.01;
+  Require(not Model.Valid(Bad, 4, 4), 'Negative tint');
+  Bad := Item;
+  Bad.Tint.Alpha := 1.01;
+  Require(not Model.Valid(Bad, 4, 4), 'Invalid sprite opacity');
   Require(
     Textures.Lookup(Context, Model.Identify(1, 3, 0, 5)) is Error(G.GraphicsError.ForeignTexture),
     'Foreign window'

@@ -2,9 +2,9 @@
 
 unit Std.Compress.Gzip.Deflate;
 
-uses Std.Compress.Gzip.Crc32 as Crc32;
-uses Std.Compress.Gzip.History as History;
-uses Std.Compress.Gzip.Huffman as Huffman;
+uses Std.Compress.Crc32 as Crc32;
+uses Std.Compress.Deflate.History as History;
+uses Std.Compress.Deflate.Huffman as Huffman;
 
 // Incremental gzip/DEFLATE encoder state with a bounded 32 KiB sliding window.
 public type State = record

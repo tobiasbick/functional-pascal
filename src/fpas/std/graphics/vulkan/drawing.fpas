@@ -8,6 +8,7 @@ uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Frames as Frames;
+uses Std.Graphics.Vulkan.Instances as Instances;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Pipeline as Pipeline;
 uses Std.Graphics.Vulkan.Quads as Quads;
@@ -71,6 +72,7 @@ begin
   discard try Quads.Validate(Context, Frame);
   const Data: Driver.View := Context.Session.Data;
   C.Store(Context.Data.Draws, cast 0 as int64);
+  C.Store(Context.Data.Sprites, cast 0 as int64);
   C.Store(Context.Data.Recorded, false);
   const Outcome: result of (Model.Frame, Model.VulkanError) := Frames.Render(
     Context.Session, Frame.Revision,
@@ -88,7 +90,11 @@ begin
     when Ok(const Status: Model.Frame):
       var Report: Graphics.Report := Graphics.Report(
         Status := Status,
-        DrawCalls := C.Load(Context.Data.Draws)
+        DrawCalls := C.Load(Context.Data.Draws),
+        Sprites := C.Load(Context.Data.Sprites),
+        GeometryBytes := C.Load(Context.Data.Sprites) * Instances.Stride,
+        BufferBytes := C.Load(Context.Data.Stream.Size),
+        WaitNanoseconds := C.Load(Data.WaitNanoseconds)
       );
       if Status = Model.Frame.Presented then
         Report.View := Transform(Context, Frame.Camera);

@@ -8,6 +8,7 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Swapchain as Swapchain;
 uses Std.Interop.C as C;
+uses Std.Time as Time;
 
 library System
   windows 'kernel32.dll';
@@ -44,6 +45,23 @@ type AcquireImage = cpointer of function(
 ): int32;
 
 type QueuePresent = cpointer of function(Queue: uint64; var Info: PresentInfo): int32;
+
+// Timing is diagnostic. An unavailable clock must not abort a frame.
+function Stamp(): uint64;
+begin
+  return case Time.MonotonicNanoseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): 0;
+  end case;
+end function;
+
+procedure Account(Data: Driver.View; Start: uint64);
+begin
+  const Stop: uint64 := Stamp();
+  if (Start > 0) and (Stop >= Start) then
+    C.Store(Data.WaitNanoseconds, C.Load(Data.WaitNanoseconds) + (Stop - Start));
+  end if;
+end procedure;
 
 function Acquire(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
@@ -104,7 +122,9 @@ begin
     Fence.Store(0, FenceInfo(Tag := 1000275001, Count := 1, Fences := Some(Slot.Retired)));
     Info.Next := Some(Fence.Address());
   end if;
+  const Start: uint64 := Stamp();
   const Status: int32 := Present(C.Load(Data.Present), var Info);
+  Account(Data, Start);
   C.Store(Data.Acquired, false);
   // Presentation engine rejection still enqueues the semaphore wait.
   if (C.Load(Data.Maintenance) <> 0) and ((Status = 0) or (Status = 1000001003)
@@ -142,6 +162,7 @@ public function Render(
 ): result of (Model.Frame, Model.VulkanError);
 begin
   const Data: Driver.View := Session.Data;
+  C.Store(Data.WaitNanoseconds, cast 0 as uint64);
   if not C.Load(Session.Window.Visible) or C.Load(Session.Window.Screens.Pending) then
     return Ok(Model.Frame.Deferred);
   end if;
@@ -163,7 +184,10 @@ begin
       end if;
     end if;
 
-    if not (try Acquire(Data)) then
+    const Start: uint64 := Stamp();
+    const Ready: boolean := try Acquire(Data);
+    Account(Data, Start);
+    if not Ready then
       return Ok(
         if C.Load(Data.Outdated) then
           Model.Frame.Rebuild
@@ -179,7 +203,10 @@ begin
     cast C.Load(Data.Index) as int64
   );
   if C.Load(Slot.Pending) then
-    if not (try Resources.Wait(Data, Slot.Retired, 8000000)) then
+    const Start: uint64 := Stamp();
+    const Retired: boolean := try Resources.Wait(Data, Slot.Retired, 8000000);
+    Account(Data, Start);
+    if not Retired then
       return Ok(Model.Frame.Deferred);
     end if;
 

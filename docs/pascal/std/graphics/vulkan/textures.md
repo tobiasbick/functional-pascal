@@ -38,9 +38,9 @@ If the last submission is pending, retain the allocation and charge its bytes un
 A draw can collect retired slots after acquisition. A new upload can also wait and collect them.
 Destroy the view and image before freeing the memory. Reuse the slot's descriptor only after retirement.
 
-The descriptor pool, sampler and [pipeline layout](shaders.md) belong to the renderer.
+The descriptor pool, sampler, [pipeline layout](shaders.md) and [geometry buffer](batches.md) belong to the renderer.
 They survive a change of window size. A [swapchain replacement](swapchain.md) has its own image views and framebuffers.
-At scope exit, wait for the device unless it is lost. Release the pipeline, descriptor pool, layouts, sampler and texture table
+At scope exit, wait for the device unless it is lost. Release the buffer, both pipelines, descriptor pool, layouts, sampler and texture table
 before closing the presentation scope.
 
 ## Source

@@ -1,6 +1,6 @@
-// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+// [Documentation](../../../../../docs/pascal/std/compress/deflate.md)
 
-unit Std.Compress.Gzip.Huffman;
+unit Std.Compress.Deflate.Huffman;
 
 // Canonical Huffman decoding table with up to 15-bit codes.
 public type Table = record

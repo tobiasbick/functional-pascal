@@ -32,6 +32,28 @@ public type Image = record
   public Pending: boolean;
 end record;
 
+// Cached device command pointers. Zero entries are resolved lazily on first use.
+@C.Layout
+public type Procs = record
+  public WaitForFences: option of cpointer of C.Untyped;
+  public ResetFences: option of cpointer of C.Untyped;
+  public DeviceWaitIdle: option of cpointer of C.Untyped;
+  public AcquireNextImageKHR: option of cpointer of C.Untyped;
+  public QueueSubmit: option of cpointer of C.Untyped;
+  public QueuePresentKHR: option of cpointer of C.Untyped;
+  public ResetCommandPool: option of cpointer of C.Untyped;
+  public BeginCommandBuffer: option of cpointer of C.Untyped;
+  public CmdBeginRenderPass: option of cpointer of C.Untyped;
+  public CmdEndRenderPass: option of cpointer of C.Untyped;
+  public EndCommandBuffer: option of cpointer of C.Untyped;
+  public CmdBindPipeline: option of cpointer of C.Untyped;
+  public CmdSetViewport: option of cpointer of C.Untyped;
+  public CmdSetScissor: option of cpointer of C.Untyped;
+  public CmdBindDescriptorSets: option of cpointer of C.Untyped;
+  public CmdPushConstants: option of cpointer of C.Untyped;
+  public CmdDraw: option of cpointer of C.Untyped;
+end record;
+
 // Zero means unacquired for each native handle. One scope owns this storage.
 @C.Layout
 public type State = record
@@ -111,6 +133,8 @@ public type State = record
   public Outdated: boolean;
   // Limit surface replacement to one consecutive attempt.
   public Recovering: boolean;
+  // Cached hot-path device commands.
+  public Commands: Procs;
 end record;
 
 // Mutable native state owned by the outer call.
@@ -154,6 +178,22 @@ begin
   end if;
 
   return Ok(Found.Unwrap());
+end function;
+
+// Return the cached device command in Slot, resolving and storing it on first use.
+public function Cached(
+  Data: View;
+  Slot: cpointer of option of cpointer of C.Untyped;
+  Name: string
+): result of (cpointer of C.Untyped, Model.VulkanError);
+begin
+  const Stored: option of cpointer of C.Untyped := C.Load(Slot);
+  if Stored is Some(_) then
+    return Ok(Stored.Unwrap());
+  end if;
+  const Resolved: cpointer of C.Untyped := try Device(Data, Name);
+  C.Store(Slot, Some(Resolved));
+  return Ok(Resolved);
 end function;
 
 // Check Code from Operation. Mark Data unusable on device loss.

@@ -2,6 +2,7 @@
 
 unit Std.Collections.LinkedHashSet;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Iterators as Iterators;
 uses Std.Collections.LinkedHashMap as LinkedHashMap;
 
@@ -73,6 +74,15 @@ end function;
 public function Values of T(Items: Set of T): array of T;
 where T: Equatable;
 begin
+  if Items.Keys.OrderEntries.Count = Items.Keys.Count then
+    return array.Generate(
+      Items.Keys.Count,
+      function(Index: int64): T begin
+        return ArrayList.Get(Items.Keys.OrderEntries, Index).Unwrap().Key;
+      end function
+    );
+  end if;
+
   var Output: array of T := [];
   for Row: option of LinkedHashMap.Entry of (T, boolean) in Items.Keys.OrderEntries do
     case Row of

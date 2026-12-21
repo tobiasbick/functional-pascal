@@ -75,8 +75,12 @@ type QueueSubmit = cpointer of function(
 // Reset the idle command pool of Data and start a one-time recording.
 public function BeginRecording(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
-  const Reset: ResetPool := C.Assume(try Driver.Device(Data, 'vkResetCommandPool'));
-  const Start: StartBuffer := C.Assume(try Driver.Device(Data, 'vkBeginCommandBuffer'));
+  const Reset: ResetPool := C.Assume(
+    try Driver.Cached(Data, Data.Commands.ResetCommandPool, 'vkResetCommandPool')
+  );
+  const Start: StartBuffer := C.Assume(
+    try Driver.Cached(Data, Data.Commands.BeginCommandBuffer, 'vkBeginCommandBuffer')
+  );
   discard try Driver.Checked(
     Data,
     'vkResetCommandPool',
@@ -90,7 +94,9 @@ end function;
 // Finish the primary command buffer of Data before submission.
 public function EndRecording(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
-  const Complete: EndBuffer := C.Assume(try Driver.Device(Data, 'vkEndCommandBuffer'));
+  const Complete: EndBuffer := C.Assume(
+    try Driver.Cached(Data, Data.Commands.EndCommandBuffer, 'vkEndCommandBuffer')
+  );
   return Driver.Checked(Data, 'vkEndCommandBuffer', Complete(C.Load(Data.Buffer)));
 end function;
 
@@ -106,8 +112,12 @@ public function ColorPass(
   Paint: function(Target: Driver.View): result of (boolean, Model.VulkanError)
 ): result of (boolean, Model.VulkanError);
 begin
-  const Draw: BeginPass := C.Assume(try Driver.Device(Data, 'vkCmdBeginRenderPass'));
-  const Finish: EndPass := C.Assume(try Driver.Device(Data, 'vkCmdEndRenderPass'));
+  const Draw: BeginPass := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBeginRenderPass, 'vkCmdBeginRenderPass')
+  );
+  const Finish: EndPass := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdEndRenderPass, 'vkCmdEndRenderPass')
+  );
   const Buffer: uint64 := C.Load(Data.Buffer);
   using const Clear: C.Block of Channels := C.Allocate(1);
   Clear.Store(
@@ -148,7 +158,9 @@ end function;
 // Submit a recording without swapchain semaphores on Data and wait before recycling its storage.
 public function Transfer(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
-  const Send: QueueSubmit := C.Assume(try Driver.Device(Data, 'vkQueueSubmit'));
+  const Send: QueueSubmit := C.Assume(
+    try Driver.Cached(Data, Data.Commands.QueueSubmit, 'vkQueueSubmit')
+  );
   var Info: SubmitInfo := SubmitInfo(Tag := 4, Count := 1, Buffers := Some(Data.Buffer));
   discard try Resources.Reset(Data, Data.Submitted);
   discard try Driver.Checked(
@@ -177,7 +189,9 @@ public function Submit(
   Slot: cpointer of Driver.Image
 ): result of (boolean, Model.VulkanError);
 begin
-  const Send: QueueSubmit := C.Assume(try Driver.Device(Data, 'vkQueueSubmit'));
+  const Send: QueueSubmit := C.Assume(
+    try Driver.Cached(Data, Data.Commands.QueueSubmit, 'vkQueueSubmit')
+  );
   using const Stages: C.Block of uint32 := C.Allocate(1);
   Stages.Store(0, $400);
   var Info: SubmitInfo := SubmitInfo(

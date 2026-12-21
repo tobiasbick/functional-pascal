@@ -54,7 +54,12 @@ ensures Heap.Count > 0;
 begin
   const Last: int64 := Heap.Count;
   if Last = Heap.Items.Length() then
-    Heap.Items := Heap.Items + [None];
+    const Grow: int64 := if Last < 16 then
+      16
+    else
+      Last
+    end if;
+    Heap.Items := Heap.Items + array.CreateFilled(Grow, None);
   end if;
   var At: int64 := Last;
   while At > 0 do

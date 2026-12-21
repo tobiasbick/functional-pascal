@@ -241,19 +241,18 @@ procedure Menu(Ui: R.Context; Key: N.Text; var Changes: array of D.Event);
 begin
   var Target: N.Target := N.Target();
   if N.Menu(Ui, Key, var Target) then
-    using const Style: C.Block of Nav.MenuItemOptions := C.Allocate(1);
-    Style.Store(0, Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Trash))));
+    var Style: Nav.MenuItemOptions := Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Trash)));
     if Target.Item >= 0 then
-      if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete idea'), Style.Address()) then
+      if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete idea'), var Style) then
         Changes := Changes + [D.Event.DeleteCard(Target.Item)];
       end if;
     elsif Target.Link >= 0 then
-      if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete line'), Style.Address()) then
+      if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete line'), var Style) then
         Changes := Changes + [D.Event.DeleteLine(Target.Link)];
       end if;
     else
-      Style.Store(0, Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Plus))));
-      if Nav.MenuItem(Ui, Bars.Text(Ui, 'New idea here'), Style.Address()) then
+      Style := Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Plus)));
+      if Nav.MenuItem(Ui, Bars.Text(Ui, 'New idea here'), var Style) then
         Changes := Changes + [D.Event.Create(-1, Target.X, Target.Y)];
       end if;
     end if;

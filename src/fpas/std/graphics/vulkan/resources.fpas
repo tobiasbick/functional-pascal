@@ -127,7 +127,9 @@ public function Wait(
   Timeout: uint64
 ): result of (boolean, Model.VulkanError);
 begin
-  const Block: WaitFences := C.Assume(try Driver.Device(Data, 'vkWaitForFences'));
+  const Block: WaitFences := C.Assume(
+    try Driver.Cached(Data, Data.Commands.WaitForFences, 'vkWaitForFences')
+  );
   const Status: int32 := Block(C.Load(Data.Device), 1, Target, 1, Timeout);
   if Status = 2 then
     return Ok(false);
@@ -142,7 +144,9 @@ public function Reset(
   Target: cpointer of uint64
 ): result of (boolean, Model.VulkanError);
 begin
-  const Clear: ResetFences := C.Assume(try Driver.Device(Data, 'vkResetFences'));
+  const Clear: ResetFences := C.Assume(
+    try Driver.Cached(Data, Data.Commands.ResetFences, 'vkResetFences')
+  );
   return Driver.Checked(Data, 'vkResetFences', Clear(C.Load(Data.Device), 1, Target));
 end function;
 
@@ -152,7 +156,9 @@ begin
   if C.Load(Data.Lost) then
     return Error(Model.VulkanError.DeviceLost('vkDeviceWaitIdle'));
   end if;
-  const Block: WaitDevice := C.Assume(try Driver.Device(Data, 'vkDeviceWaitIdle'));
+  const Block: WaitDevice := C.Assume(
+    try Driver.Cached(Data, Data.Commands.DeviceWaitIdle, 'vkDeviceWaitIdle')
+  );
   discard try Driver.Checked(Data, 'vkDeviceWaitIdle', Block(C.Load(Data.Device)));
   C.Store(Data.InFlight, false);
   return Ok(true);
@@ -161,13 +167,17 @@ end function;
 // Allocate one primary command buffer, one acquire semaphore and an initial fence on Data.
 public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
 begin
-  for Name: string in [
-    'vkWaitForFences', 'vkResetFences', 'vkDeviceWaitIdle', 'vkAcquireNextImageKHR',
-    'vkQueueSubmit', 'vkQueuePresentKHR', 'vkResetCommandPool', 'vkBeginCommandBuffer',
-    'vkCmdBeginRenderPass', 'vkCmdEndRenderPass', 'vkEndCommandBuffer'
-  ] do
-    discard try Driver.Device(Data, Name);
-  end for;
+  discard try Driver.Cached(Data, Data.Commands.WaitForFences, 'vkWaitForFences');
+  discard try Driver.Cached(Data, Data.Commands.ResetFences, 'vkResetFences');
+  discard try Driver.Cached(Data, Data.Commands.DeviceWaitIdle, 'vkDeviceWaitIdle');
+  discard try Driver.Cached(Data, Data.Commands.AcquireNextImageKHR, 'vkAcquireNextImageKHR');
+  discard try Driver.Cached(Data, Data.Commands.QueueSubmit, 'vkQueueSubmit');
+  discard try Driver.Cached(Data, Data.Commands.QueuePresentKHR, 'vkQueuePresentKHR');
+  discard try Driver.Cached(Data, Data.Commands.ResetCommandPool, 'vkResetCommandPool');
+  discard try Driver.Cached(Data, Data.Commands.BeginCommandBuffer, 'vkBeginCommandBuffer');
+  discard try Driver.Cached(Data, Data.Commands.CmdBeginRenderPass, 'vkCmdBeginRenderPass');
+  discard try Driver.Cached(Data, Data.Commands.CmdEndRenderPass, 'vkCmdEndRenderPass');
+  discard try Driver.Cached(Data, Data.Commands.EndCommandBuffer, 'vkEndCommandBuffer');
 
   discard try Create(
     Data,

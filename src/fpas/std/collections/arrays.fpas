@@ -122,13 +122,38 @@ public function FlatMap of (T, U)(
 ): array of U;
 ensures (Output: array of U): (Items.Length() <> 0) or (Output.Length() = 0);
 begin
-  var Output: array of U := [];
+  var Chunks: array of array of U := [];
+  var Total: int64 := 0;
   for Item: T in Items do
-    Output := Output + Transform(Item);
+    const Part: array of U := Transform(Item);
+    if Part.Length() > 0 then
+      Chunks := Chunks + [Part];
+      Total := Total + Part.Length();
+    end if;
+  end for;
+
+  if Total = 0 then
+    return [];
+  end if;
+
+  var Output: array of U := array.CreateFilled(Total, Chunks[0][0]);
+  var Pos: int64 := 0;
+  for Part: array of U in Chunks do
+    for Value: U in Part do
+      Output[Pos] := Value;
+      Pos := Pos + 1;
+    end for;
   end for;
 
   return Output;
 end function;
+
+// Remove the element at Index from Items while preserving order.
+public procedure RemoveAt of T(var Items: array of T; Index: int64);
+requires (Index >= 0) and (Index < Items.Length());
+begin
+  Items := Slice(Items, 0, Index) + Slice(Items, Index + 1, Items.Length() - Index - 1);
+end procedure;
 
 // Fold Items from left to right. Combine each T with the accumulated A, starting at Initial.
 public function Fold of (T, A)(

@@ -363,7 +363,7 @@ begin
 
     return Ok(
       if Code = 'E' then
-        Strings.Replace(Digits, 'e', 'E')
+        Strings.UpperAscii(Digits)
       else
         Digits
       end if
@@ -426,7 +426,7 @@ begin
   if Width <= Value.Length() then
     return Ok(Value);
   end if;
-  const Spaces: string := Strings.Replace(Real.Zeros(Width - Value.Length()), '0', ' ');
+  const Spaces: string := Real.RepeatAscii(32, Width - Value.Length());
   return Ok(
     if Left then
       Value + Spaces

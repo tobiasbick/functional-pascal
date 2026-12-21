@@ -357,15 +357,7 @@ begin
     when Ok(_):
       return Ok(Ok(true));
     when Error(const Failure: Tls.TlsError):
-      if Failure = Tls.TlsError.Certificate then
-        return Ok(Error(Model.HttpError.Certificate));
-      elsif Failure = Tls.TlsError.InvalidName then
-        return Ok(Error(Model.HttpError.InvalidUrl));
-      elsif Failure = Tls.TlsError.Timeout then
-        return Ok(Error(UpgradeWait.Failure));
-      end if;
-
-      return Ok(Error(Model.HttpError.Tls));
+      return Ok(Error(Transport.TlsConnectFailure(Failure, UpgradeWait)));
   end case;
 end function;
 
@@ -380,11 +372,7 @@ function DialAndServe(
   Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
 ): result of (boolean, Model.HttpError);
 begin
-  const DialTarget: Target.Destination := case Via of
-    when Proxy.Route.Direct: AtTarget;
-    when Proxy.Route.HttpProxy(const P: Target.Destination, _): P;
-    when Proxy.Route.HttpsTunnel(const P: Target.Destination, _): P;
-  end case;
+  const DialTarget: Target.Destination := Proxy.DialTarget(AtTarget, Via);
   var Clock: Transport.Deadline := Transport.Deadline(
     Started := FirstJob.StartedMs,
     Progress := try Transport.Now(),
@@ -417,12 +405,10 @@ begin
             when Ok(_):
               return Ok(true);
             when Error(const Failure: Tls.TlsError):
-              if Failure = Tls.TlsError.Certificate then
-                return Error(Model.HttpError.Certificate);
-              elsif Failure = Tls.TlsError.InvalidName then
-                return Error(Model.HttpError.InvalidUrl);
-              elsif Failure = Tls.TlsError.Timeout then
-                return Error(Wait.Failure);
+              if (Failure = Tls.TlsError.Certificate) or (Failure = Tls.TlsError.InvalidName)
+                or (Failure = Tls.TlsError.Timeout)
+              then
+                return Error(Transport.TlsConnectFailure(Failure, Wait));
               elsif Failure <> Tls.TlsError.Transport then
                 Last := Model.HttpError.Tls;
               end if;

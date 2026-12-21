@@ -61,6 +61,16 @@ begin
   return false;
 end function;
 
+// Return the TCP endpoint to dial for At along Via.
+public function DialTarget(At: Target.Destination; Via: Route): Target.Destination;
+begin
+  return case Via of
+    when Route.Direct: At;
+    when Route.HttpProxy(const Server: Target.Destination, _): Server;
+    when Route.HttpsTunnel(const Server: Target.Destination, _): Server;
+  end case;
+end function;
+
 // Compute the routing decision for At under Config. Validates proxy URL and authorization syntax.
 public function Resolve(
   At: Target.Destination;

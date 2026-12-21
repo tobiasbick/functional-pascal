@@ -224,17 +224,17 @@ public function Browse(
   Id: cpointer of C.Char;
   Path: cpointer of C.Char;
   Capacity: C.Size;
-  Options: cpointer of Browser
+  var Options: Browser
 ): Selection external Cui name 'cui_file_browser_ex';
 
 // Show Visible dialog Id in Ui with Options. Return true after writing Path within Capacity.
 public function Pick(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
-  Visible: cpointer of boolean;
+  var Visible: boolean;
   Path: cpointer of C.Char;
   Capacity: C.Size;
-  Options: cpointer of Picker
+  var Options: Picker
 ): boolean external Cui name 'cui_file_picker_ex';
 
 // Start Id in Ui with Width Columns, Count Rows and Options.
@@ -245,7 +245,7 @@ public procedure Start(
   Width: int32;
   Rows: cpointer of Node;
   Count: int32;
-  Options: cpointer of Table
+  var Options: Table
 ) external Cui name 'cui_tree_table_begin_ex';
 
 // Return the next visible row in Ui or minus one.
@@ -282,7 +282,7 @@ public function Move(
 public function Menu(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
-  Index: cpointer of int32
+  var Index: int32
 ): boolean external Cui name 'cui_tree_table_menu_begin';
 
 // Close the menu in Ui.
@@ -315,7 +315,7 @@ public function Terminal(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
   Data: cpointer of Buffer;
-  Options: cpointer of Console
+  var Options: Console
 ): Result external Cui name 'cui_terminal_ex';
 
 end unit;

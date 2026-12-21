@@ -203,7 +203,7 @@ begin
   Style.Store(0, N.PairOptions());
   const Edited: boolean := Pairs.Headers(
     Ui,
-    R.Text(Ui, ParamsId),
+    R.Text(Ui, '###' + ParamsId),
     P,
     Count.Address(),
     8,

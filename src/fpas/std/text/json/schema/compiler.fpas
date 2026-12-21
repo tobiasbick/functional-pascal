@@ -113,7 +113,7 @@ begin
     return Error(Model.SchemaError.LimitExceeded(Location, 'Schema nesting depth exceeded limit'));
   end if;
 
-  case Resolve.FindCompiledNode(State.Nodes, DocIndex, JsonIdx) of
+  case Resolve.LookupNode(State.NodeMap, DocIndex, JsonIdx) of
     when Some(const Existing: int64):
       return Ok(Existing);
     when None:
@@ -135,6 +135,7 @@ begin
           ResourceIndex := ParentResIndex
         )
       ];
+      State.NodeMap[Resolve.NodeKey(DocIndex, JsonIdx)] := NodeIdx;
       return Ok(NodeIdx);
     when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
       const Scope: CState.IdScope := try CState.ResolveObjectId(
@@ -152,6 +153,7 @@ begin
         ResourceIndex := CurrentRes
       );
       State.Nodes := State.Nodes + [Compiled];
+      State.NodeMap[Resolve.NodeKey(DocIndex, JsonIdx)] := NodeIdx;
 
       for I: int64 := 0 to Keys.Length() - 1 do
         const Key: string := Keys[I];
@@ -438,6 +440,7 @@ begin
       Options := Options,
       Documents := State.Documents,
       Nodes := State.Nodes,
+      NodeMap := State.NodeMap,
       Resources := State.Resources
     )
   );

@@ -135,11 +135,13 @@ begin
     return Error(Model.ApiError.InvalidResponse);
   end if;
 
-  var Values: array of float64 := [];
+  var Values: array of float64 := array.CreateFilled(Elements.Length(), 0.0);
+  var Position: int64 := 0;
   for At: int64 in Elements do
     case Json.TryToFloat64(Doc.GetNode(At).Value) of
       when Some(const Number: float64):
-        Values := Values + [Number];
+        Values[Position] := Number;
+        Position := Position + 1;
       when None:
         return Error(Model.ApiError.InvalidResponse);
     end case;

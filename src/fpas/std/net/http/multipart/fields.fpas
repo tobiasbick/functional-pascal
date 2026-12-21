@@ -140,7 +140,12 @@ begin
     const B: uint8 := Data[I];
     I := I + 1;
     if B = 34 then
-      return Ok(Utf8.Decode(Bytes.Finish(OutBytes)).Unwrap());
+      case Utf8.Decode(Bytes.Finish(OutBytes)) of
+        when Ok(const Text: string):
+          return Ok(Text);
+        when Error(_):
+          return Error(FormError.InvalidHeader(At));
+      end case;
     end if;
 
     if B = 92 then

@@ -39,20 +39,16 @@ begin
     return None;
   end if;
 
-  using const O: C.Block of N.Browser := C.Allocate(1);
-  O.Store(
-    0,
-    N.Browser(
-      Filter := Text.OptionalText(var F, Value.Filter),
-      Folders := Value.Folders,
-      Hidden := Value.Hidden,
-      NoPlaces := Value.NoPlaces
-    )
+  var O: N.Browser := N.Browser(
+    Filter := Text.OptionalText(var F, Value.Filter),
+    Folders := Value.Folders,
+    Hidden := Value.Hidden,
+    NoPlaces := Value.NoPlaces
   );
   if F.Failure is Some(_) then
     return None;
   end if;
-  const R: N.Selection := N.Browse(F.Ui, Key, Path.Unwrap().Address, C.ToSize(1024), O.Address());
+  const R: N.Selection := N.Browse(F.Ui, Key, Path.Unwrap().Address, C.ToSize(1024), var O);
   var Next: D.Browser := Value;
   Next.Path := C.CopyText(Path.Unwrap().Address);
   Next.Selected := Read(R.Selected);
@@ -70,29 +66,24 @@ function Pick of M(
   Value: D.Dialog
 ): option of D.Event;
 begin
-  using const O: C.Block of N.Picker := C.Allocate(1);
-  using const Visible: C.Block of boolean := C.Allocate(1);
-  using const Path: C.Block of C.Char := C.Allocate(1024);
-  Visible.Store(0, Value.Visible);
-  O.Store(
-    0,
-    N.Picker(
-      Title := Text.OptionalText(var F, Value.Title),
-      Save := Value.Save,
-      Folders := Value.Folders,
-      Start := Text.OptionalText(var F, Value.Start),
-      Name := Text.OptionalText(var F, Value.Name),
-      Filter := Text.OptionalText(var F, Value.Filter),
-      Label := Text.OptionalText(var F, Value.Label)
-    )
+  var O: N.Picker := N.Picker(
+    Title := Text.OptionalText(var F, Value.Title),
+    Save := Value.Save,
+    Folders := Value.Folders,
+    Start := Text.OptionalText(var F, Value.Start),
+    Name := Text.OptionalText(var F, Value.Name),
+    Filter := Text.OptionalText(var F, Value.Filter),
+    Label := Text.OptionalText(var F, Value.Label)
   );
+  var Visible: boolean := Value.Visible;
+  using const Path: C.Block of C.Char := C.Allocate(1024);
   if F.Failure is Some(_) then
     return None;
   end if;
 
-  if N.Pick(F.Ui, Key, Visible.Address(), Path.Address(), C.ToSize(1024), O.Address()) then
+  if N.Pick(F.Ui, Key, var Visible, Path.Address(), C.ToSize(1024), var O) then
     return Some(D.Event.Closed(C.CopyText(Path.Address())));
-  elsif Value.Visible and not Visible.Load(0) then
+  elsif Value.Visible and not Visible then
     return Some(D.Event.Closed(''));
   end if;
 
@@ -123,19 +114,17 @@ begin
   N.Init(Data, C.Assume(Storage.Unwrap()), C.ToSize(65536), C.Assume(Rows.Unwrap()), 1024);
   N.Append(Data, Output, -1);
   const Total: uint64 := C.Load(Data).Total;
-  using const O: C.Block of N.Console := C.Allocate(1);
-  O.Store(0, N.Console(Prompt := Text.OptionalText(var F, Prompt)));
+  var O: N.Console := N.Console(Prompt := Text.OptionalText(var F, Prompt));
   if F.Failure is Some(_) then
     return None;
   end if;
-  const R: N.Result := N.Terminal(F.Ui, Key, Data, O.Address());
+  const R: N.Result := N.Terminal(F.Ui, Key, Data, var O);
   if R.Command is Some(_) then
     return Some(D.Event.Submit(Read(R.Command)));
   elsif R.Interrupt then
     if not F.Live then
-      using const Toast: C.Block of Nav.ToastOptions := C.Allocate(1);
-      Toast.Store(0, Nav.ToastOptions());
-      discard Nav.Toast(F.Ui, W.Text(var F, 'Interrupted').Unwrap(), Toast.Address());
+      var Toast: Nav.ToastOptions := Nav.ToastOptions();
+      discard Nav.Toast(F.Ui, W.Text(var F, 'Interrupted').Unwrap(), var Toast);
     end if;
 
     return Some(D.Event.Interrupt);
@@ -196,14 +185,12 @@ end function;
 
 procedure Menu of M(var F: W.FrameState of M; Key: cpointer of C.Char; var Change: D.Change);
 begin
-  using const Row: C.Block of int32 := C.Allocate(1);
-  Row.Store(0, -1);
-  if not N.Menu(F.Ui, Key, Row.Address()) then
+  var Row: int32 := -1;
+  if not N.Menu(F.Ui, Key, var Row) then
     return;
   end if;
-  const Index: int64 := cast Row.Load(0) as int64;
+  const Index: int64 := cast Row as int64;
   if (Index >= 0) and (Index < Change.Value.Rows.Length()) then
-    using const O: C.Block of Nav.MenuItemOptions := C.Allocate(1);
     const Items: array of D.Command := Change.Value.Rows[Index].Menu;
     for J: int64 := 0 to Items.Length() - 1 do
       const Item: D.Command := Items[J];
@@ -211,16 +198,16 @@ begin
         Nav.MenuSeparator(F.Ui);
       end if;
 
-      O.Store(
-        0,
-        Nav.MenuItemOptions(Icon := Text.OptionalText(var F, Item.Icon), Disabled := Item.Disabled)
+      var O: Nav.MenuItemOptions := Nav.MenuItemOptions(
+        Icon := Text.OptionalText(var F, Item.Icon),
+        Disabled := Item.Disabled
       );
       const Caption: option of cpointer of C.Char := W.Text(var F, Item.Caption);
       if F.Failure is Some(_) then
         break;
       end if;
 
-      if Nav.MenuItem(F.Ui, Caption.Unwrap(), O.Address()) and not F.Live then
+      if Nav.MenuItem(F.Ui, Caption.Unwrap(), var O) and not F.Live then
         Change.Target := Index;
         Change.Action := J;
         const Clip: option of cpointer of C.Char := Text.OptionalText(var F, Item.Copy);
@@ -313,20 +300,16 @@ begin
 
   using const Cursor: C.Block of int32 := C.Allocate(1);
   Cursor.Store(0, cast Value.Cursor as int32);
-  using const O: C.Block of N.Table := C.Allocate(1);
-  O.Store(
-    0,
-    N.Table(
-      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 400.0),
-      Root := cast Value.Root as int32,
-      Cursor := Cursor.Address(),
-      Guides := Value.Guides,
-      Label := C.Callback(LabelOf),
-      Data := C.Erase(Names.Address()),
-      Draggable := Value.Draggable
-    )
+  var O: N.Table := N.Table(
+    Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 400.0),
+    Root := cast Value.Root as int32,
+    Cursor := Cursor.Address(),
+    Guides := Value.Guides,
+    Label := C.Callback(LabelOf),
+    Data := C.Erase(Names.Address()),
+    Draggable := Value.Draggable
   );
-  N.Start(F.Ui, Key, Columns.Address(), 3, Nodes.Address(), cast Count as int32, O.Address());
+  N.Start(F.Ui, Key, Columns.Address(), 3, Nodes.Address(), cast Count as int32, var O);
   while true do
     const J: int64 := cast N.Row(F.Ui) as int64;
     if J < 0 then

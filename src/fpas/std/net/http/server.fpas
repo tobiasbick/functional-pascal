@@ -2,6 +2,7 @@
 
 unit Std.Net.Http.Server;
 
+uses Std.Bytes as Bytes;
 uses Std.Collections.ArrayList as List;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Tasks as Tasks;
@@ -196,7 +197,7 @@ begin
   return Ok(Data);
 end function;
 
-// Consume up to 16384 original body bytes from Message. Empty means validated end of body.
+// Consume up to 65536 original body bytes from Message. Empty means validated end of body.
 public function Read(var Message: Request): result of (array of uint8, Model.HttpError);
 begin
   if Message.Failed then
@@ -223,18 +224,21 @@ begin
       Format.Radix.Decimal
     ) + #13#10;
   end if;
-  var Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Output: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Output, Text.Length() + 64);
+  Bytes.AppendBytes(var Output, Text.ToUtf8Bytes());
   for Field: Model.Header in Data.Headers do
     if not Fields.Token(Field.Name) or Fields.Reserved(Field.Name) then
       return Error(Model.HttpError.InvalidHeader);
     end if;
 
-    Bytes := Bytes + (Field.Name + ': ').ToUtf8Bytes() + (try Fields.EncodeValue(
-      Field.Value
-    )) + #13#10.ToUtf8Bytes();
+    Bytes.AppendBytes(var Output, (Field.Name + ': ').ToUtf8Bytes());
+    Bytes.AppendBytes(var Output, try Fields.EncodeValue(Field.Value));
+    Bytes.AppendBytes(var Output, [cast 13 as uint8, 10]);
   end for;
 
-  return Ok(Bytes + #13#10.ToUtf8Bytes());
+  Bytes.AppendBytes(var Output, [cast 13 as uint8, 10]);
+  return Ok(Bytes.Finish(Output));
 end function;
 
 function Exchange(

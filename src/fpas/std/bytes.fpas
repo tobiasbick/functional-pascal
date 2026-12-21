@@ -79,25 +79,44 @@ begin
   end if;
 
   const At: int64 := Data.Count;
+  const Added: int64 := Items.Length();
   if At = 0 then
     Data.Storage := Items;
-  elsif At = Data.Storage.Length() then
-    Data.Storage := Data.Storage + Items;
-  else
-    // Refill slots left by Pop before appending any remaining bytes as a block.
-    const Free: int64 := Data.Storage.Length() - At;
-    var I: int64 := 0;
-    while (I < Free) and (I < Items.Length()) do
+  elsif At + Added <= Data.Storage.Length() then
+    for I: int64 := 0 to Added - 1 do
       Data.Storage[At + I] := Items[I];
-      I := I + 1;
+    end for;
+  else
+    // Grow geometrically so repeated fixed-size chunk appends stay amortized O(1).
+    const Needed: int64 := At + Added;
+    const Current: int64 := Data.Storage.Length();
+    var Capacity: int64 := if Current < 64 then
+      64
+    else
+      Current
+    end if;
+    while Capacity < Needed do
+      if Capacity > MaxLength div 2 then
+        Capacity := MaxLength;
+        break;
+      end if;
+
+      Capacity := Capacity * 2;
     end while;
 
-    if I < Items.Length() then
-      Data.Storage := Data.Storage + Items[I..Items.Length() - 1];
-    end if;
+    var Grown: array of uint8 := array.CreateFilled(Capacity, cast 0 as uint8);
+    for I: int64 := 0 to At - 1 do
+      Grown[I] := Data.Storage[I];
+    end for;
+
+    for I: int64 := 0 to Added - 1 do
+      Grown[At + I] := Items[I];
+    end for;
+
+    Data.Storage := Grown;
   end if;
 
-  Data.Count := At + Items.Length();
+  Data.Count := At + Added;
 end procedure;
 
 // Remove and return the last byte in Data, or return None when empty.

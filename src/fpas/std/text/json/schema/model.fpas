@@ -254,6 +254,7 @@ public type CompiledSchema = record
   public Options: CompileOptions := CompileOptions();
   public Documents: array of Json.JsonDocument := [];
   public Nodes: array of CompiledNode := [];
+  public NodeMap: dict of int64 to int64 := [:];
   public Resources: array of ResourceEntry := [];
 end record;
 

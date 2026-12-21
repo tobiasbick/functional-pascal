@@ -11,6 +11,7 @@ public type BuildState = record
   public Options: Model.CompileOptions;
   public Documents: array of Json.JsonDocument := [];
   public Nodes: array of Model.CompiledNode := [];
+  public NodeMap: dict of int64 to int64 := [:];
   public Resources: array of Model.ResourceEntry := [];
 end record;
 

@@ -40,6 +40,10 @@ public procedure Container of TMsg(
 );
 begin
   const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
   using const Options: C.Block of Raw.BoxOptions := C.Allocate(1);
   Options.Store(0, Native.Box(Settings, Id));
   discard Raw.Box(Frame.Ui, Options.Address());
@@ -66,6 +70,10 @@ public procedure ScrollArea of TMsg(
 );
 begin
   const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
   using const Options: C.Block of Raw.ScrollOptions := C.Allocate(1);
   Options.Store(0, Native.Scroll(Settings, Id));
   if Frame.Observe and (Id is Some(_)) then
@@ -97,6 +105,10 @@ public procedure CardSurface of TMsg(
 );
 begin
   const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
   using const Options: C.Block of Raw.CardOptions := C.Allocate(1);
   Options.Store(0, Native.Card(Settings, Id));
   const Pressed: boolean := Raw.Card(Frame.Ui, Some(Options.Address()));
@@ -133,7 +145,7 @@ public procedure Split of TMsg(
   Second: array of Views.View of TMsg
 );
 begin
-  if (Ratio < 0.0) or (Ratio > 1.0) then
+  if not ((Ratio >= 0.0) and (Ratio <= 1.0)) then
     Frame.Failure := Some('The split ratio must be between zero and one.');
     return;
   end if;

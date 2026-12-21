@@ -42,7 +42,12 @@ begin
   if IsDigit(Set.Peek(Input)) then
     Index := 0;
     while IsDigit(Set.Peek(Input)) do
-      Index := Index * 10 + Set.Next(var Input) - 48;
+      const Digit: int64 := Set.Next(var Input) - 48;
+      if (Names.Length() = 0) or (Index > (Names.Length() - 1) div 10) then
+        return Error(Model.RegexError.Replacement(Start, 'Unknown capture number'));
+      end if;
+
+      Index := Index * 10 + Digit;
       if Index >= Names.Length() then
         return Error(Model.RegexError.Replacement(Start, 'Unknown capture number'));
       end if;

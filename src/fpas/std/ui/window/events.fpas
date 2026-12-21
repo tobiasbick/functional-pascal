@@ -140,8 +140,8 @@ begin
   end if;
 
   Item.Alt := Item.Alt or Held(Pending, 56) or Held(Pending, 100);
-  Item.Shift := Held(Pending, 42) or Held(Pending, 54);
-  Item.Control := Held(Pending, 29) or Held(Pending, 97);
+  Item.Shift := Item.Shift or Held(Pending, 42) or Held(Pending, 54);
+  Item.Control := Item.Control or Held(Pending, 29) or Held(Pending, 97);
   C.Store(C.Element(Pending.Items, Tail mod 256), Item);
   C.Store(Pending.Count, Count + 1);
 end procedure;

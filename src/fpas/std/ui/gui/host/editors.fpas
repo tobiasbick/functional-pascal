@@ -18,7 +18,8 @@ function Resize(
 
 procedure Free(Address: cpointer of C.Char) external Memory name 'free';
 
-function Copy(
+// Copy Size bytes from Text into Address and return Address.
+public function Copy(
   Address: cpointer of C.Char;
   Text: string;
   Size: C.Size

@@ -2,6 +2,8 @@
 
 unit Std.Net.Dns;
 
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.TreeSet as TreeSet;
 uses Std.Io.Fs as Fs;
 uses Std.Net.Dns.Native as Native;
 
@@ -25,14 +27,16 @@ ensures (Resolved: result of (array of string, DnsError)): not Resolved.IsOk()
 begin
   case Native.Resolve(Name, TimeoutMs) of
     when Ok(const Addresses: array of string):
-      var Unique: array of string := [];
+      var Seen: TreeSet.Set of string := TreeSet.Empty();
+      var Unique: List.Buffer of string := List.Empty();
       for Address: string in Addresses do
-        if not (Address in Unique) then
-          Unique := Unique + [Address];
+        if not TreeSet.Contains(Seen, Address) then
+          TreeSet.Add(var Seen, Address);
+          List.Append(var Unique, Address);
         end if;
       end for;
 
-      return Ok(Unique);
+      return Ok(List.Finish(Unique));
     when Error(const Cause: Fs.IoError):
       if Cause = Fs.IoError.Timeout then
         return Error(DnsError.Timeout);

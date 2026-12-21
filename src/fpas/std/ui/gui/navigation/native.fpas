@@ -442,14 +442,14 @@ public procedure MenuSeparator(Ui: Raw.Context) external Cui name 'cui_menu_sepa
 public function MenuItem(
   Ui: Raw.Context;
   Caption: cpointer of C.Char;
-  Options: cpointer of MenuItemOptions
+  var Options: MenuItemOptions
 ): boolean external Cui name 'cui_menu_item_ex';
 
 // Queue feedback and return its native handle.
 public function Toast(
   Ui: Raw.Context;
   Title: cpointer of C.Char;
-  Options: cpointer of ToastOptions
+  var Options: ToastOptions
 ): int32 external Cui name 'cui_toast_ex';
 
 // Start the right-aligned dialog action row.

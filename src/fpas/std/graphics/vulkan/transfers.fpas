@@ -142,10 +142,18 @@ begin
     procedure(Address: cpointer of uint8) begin
       for Y: int64 := 0 to Rows - 1 do
         const Offset: int64 := Y * Stride;
-        const Line: cpointer of uint8 := C.Offset(Address, Y * Row);
-        for X: int64 := 0 to Row - 1 do
-          C.Store(C.Offset(Line, X), Source.Pixels[Offset + X]);
-        end for;
+        const Line: cpointer of uint32 := C.Assume(C.Erase(C.Offset(Address, Y * Row)));
+        var X: int64 := 0;
+        var Dst: int64 := 0;
+        while X < Row do
+          const Word: uint32 := (cast Source.Pixels[Offset + X] as uint32)
+            or ((cast Source.Pixels[Offset + X + 1] as uint32) shl 8)
+            or ((cast Source.Pixels[Offset + X + 2] as uint32) shl 16)
+            or ((cast Source.Pixels[Offset + X + 3] as uint32) shl 24);
+          C.Store(C.Offset(Line, Dst), Word);
+          X := X + 4;
+          Dst := Dst + 1;
+        end while;
       end for;
     end procedure
   );

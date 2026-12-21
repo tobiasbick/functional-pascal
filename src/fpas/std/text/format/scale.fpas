@@ -143,6 +143,10 @@ begin
     );
   end if;
 
+  if not ((Value - Value) = 0.0) then
+    panic('Format requires a finite number');
+  end if;
+
   const Negative: boolean := Value < 0.0;
   var Magnitude: float128 := if Negative then
     -Value
@@ -241,6 +245,10 @@ public function Decimal(Value: decimal): Real.Number;
 begin
   if Value = 0.0 then
     return Zero(cast Value as float64);
+  end if;
+
+  if not ((Value - Value) = 0.0) then
+    panic('Format requires a finite number');
   end if;
 
   const Negative: boolean := Value < 0.0;

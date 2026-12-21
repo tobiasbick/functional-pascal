@@ -241,39 +241,57 @@ begin
     return Error(Model.Failure.Random);
   end if;
   const Mask: array of uint8 := Key.Unwrap();
-  var Header: array of uint8 := [
-    if Final then
-      Op or 128
-    else
-      Op
-    end if
-  ];
   const Size: int64 := Data.Length();
-  if Size < 126 then
-    Header := Header + [cast (128 + Size) as uint8];
+  const HeaderLen: int64 := if Size < 126 then
+    2
+  elsif Size < 65536 then
+    4
   else
-    const Width: int64 := if Size < 65536 then
-      2
-    else
-      8
-    end if;
-    Header := Header + [
-      if Width = 2 then
-        cast 254 as uint8
-      else
-        cast 255 as uint8
-      end if
-    ];
-    for I: int64 := 1 to Width do
-      Header := Header + [cast ((Size shr ((Width - I) * 8)) and 255) as uint8];
-    end for;
+    10
   end if;
-  var Payload: array of uint8 := Data;
-  for I: int64 := 0 to Size - 1 do
-    Payload[I] := Data[I] xor Mask[I mod 4];
-  end for;
+  const PayloadAt: int64 := HeaderLen + 4;
+  const First: uint8 := if Final then
+    Op or 128
+  else
+    Op
+  end if;
+  const LengthByte: uint8 := if Size < 126 then
+    cast (128 + Size) as uint8
+  elsif HeaderLen = 4 then
+    cast 254 as uint8
+  else
+    cast 255 as uint8
+  end if;
+  const Width: int64 := HeaderLen - 2;
+  const M0: uint8 := Mask[0];
+  const M1: uint8 := Mask[1];
+  const M2: uint8 := Mask[2];
+  const M3: uint8 := Mask[3];
+  const Frame: array of uint8 := array.Generate(
+    PayloadAt + Size,
+    function(I: int64): uint8 begin
+      if I = 0 then
+        return First;
+      elsif I = 1 then
+        return LengthByte;
+      elsif I < HeaderLen then
+        return cast ((Size shr ((Width - (I - 1)) * 8)) and 255) as uint8;
+      elsif I < PayloadAt then
+        return Mask[I - HeaderLen];
+      end if;
 
-  return Ok(Header + Mask + Payload);
+      const Pos: int64 := I - PayloadAt;
+      const KeyByte: uint8 := case Pos and 3 of
+        when 0: M0;
+        when 1: M1;
+        when 2: M2;
+        else M3;
+      end case;
+      return Data[Pos] xor KeyByte;
+    end function
+  );
+
+  return Ok(Frame);
 end function;
 
 end unit;

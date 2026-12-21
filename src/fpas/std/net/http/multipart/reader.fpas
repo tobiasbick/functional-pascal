@@ -142,8 +142,8 @@ begin
     Count := Room;
   end if;
 
-  if Count > 16384 then
-    Count := 16384;
+  if Count > 65536 then
+    Count := 65536;
   end if;
 
   const Past: int64 := First + Count;

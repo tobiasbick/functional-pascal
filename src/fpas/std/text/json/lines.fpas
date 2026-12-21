@@ -81,9 +81,11 @@ begin
 
   // A CR at the end of the last chunk counts as data unless this chunk starts with LF.
   if S.Cr and (Input[Cursor] <> 10) then
+    S.Cr := false;
     case FlushCr(var S) of
       when Error(const Problem: LineError):
         Cursor := Cursor + 1;
+        S.Offset := S.Offset + 1;
         return Error(Problem);
       when Ok(_):
         null;
@@ -104,6 +106,7 @@ begin
 
   if (Past < Input.Length()) and (Input[Past] <> 10) then
     Cursor := Past + 1;
+    S.Offset := S.Offset + (Cursor - First);
     return Error(LineError.TooLong(S.Number, S.Start + S.Limit));
   end if;
 

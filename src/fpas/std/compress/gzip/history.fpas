@@ -32,17 +32,35 @@ begin
   end if;
 
   var Pos: int64 := Previous.Pos;
-  for Byte: uint8 in Chunk do
-    if Previous.Data.Length() < 32768 then
-      Previous.Data := Previous.Data + [Byte];
-    else
-      Previous.Data[Pos] := Byte;
-    end if;
+  const Fill: int64 := if Previous.Data.Length() < 32768 then
+    32768 - Previous.Data.Length()
+  else
+    0
+  end if;
+  if Fill > 0 then
+    Previous.Data := Previous.Data + Chunk[0..Fill - 1];
+    Pos := (Pos + Fill) and 32767;
+  end if;
 
-    Pos := (Pos + 1) and 32767;
+  var ReadAt: int64 := Fill;
+  const Remaining: int64 := Chunk.Length() - ReadAt;
+  const First: int64 := if Remaining < 32768 - Pos then
+    Remaining
+  else
+    32768 - Pos
+  end if;
+  for I: int64 := 0 to First - 1 do
+    Previous.Data[Pos + I] := Chunk[ReadAt + I];
   end for;
 
-  Previous.Pos := Pos;
+  Pos := (Pos + First) and 32767;
+  ReadAt := ReadAt + First;
+  const Rest: int64 := Chunk.Length() - ReadAt;
+  for I: int64 := 0 to Rest - 1 do
+    Previous.Data[Pos + I] := Chunk[ReadAt + I];
+  end for;
+
+  Previous.Pos := (Pos + Rest) and 32767;
 end procedure;
 
 end unit;

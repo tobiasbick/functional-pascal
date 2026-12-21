@@ -52,6 +52,27 @@ begin
   return None;
 end function;
 
+// Combine (DocIndex, JsonNode) into one lookup key for NodeMap.
+public function NodeKey(DocIndex: int64; JsonNode: int64): int64;
+begin
+  return (DocIndex shl 32) or (JsonNode and $ffffffff);
+end function;
+
+// Look up a compiled node index matching (DocIndex, JsonNode) using NodeMap.
+public function LookupNode(
+  NodeMap: dict of int64 to int64;
+  DocIndex: int64;
+  JsonNode: int64
+): option of int64;
+begin
+  const Key: int64 := NodeKey(DocIndex, JsonNode);
+  if Key in NodeMap then
+    return Some(NodeMap[Key]);
+  end if;
+
+  return None;
+end function;
+
 // Find the compiled node index matching (DocIndex, JsonNode).
 public function FindCompiledNode(
   Nodes: array of Model.CompiledNode;
@@ -174,7 +195,7 @@ begin
         const Doc: Json.JsonDocument := Schema.Documents[Res.DocIndex];
         case ResolvePointer(Doc, Res.RootJsonNode, Decoded) of
           when Some(const TargetJson: int64):
-            case FindCompiledNode(Schema.Nodes, Res.DocIndex, TargetJson) of
+            case LookupNode(Schema.NodeMap, Res.DocIndex, TargetJson) of
               when Some(const TargetNode: int64):
                 return Ok(
                   RefTarget(

@@ -247,6 +247,20 @@ begin
   return Model.HttpError.Tls;
 end function;
 
+// Map a TLS handshake error during HTTP connect or tunnel upgrade.
+public function TlsConnectFailure(Cause: Tls.TlsError; Budget: Window): Model.HttpError;
+begin
+  if Cause = Tls.TlsError.Certificate then
+    return Model.HttpError.Certificate;
+  elsif Cause = Tls.TlsError.InvalidName then
+    return Model.HttpError.InvalidUrl;
+  elsif Cause = Tls.TlsError.Timeout then
+    return Budget.Failure;
+  end if;
+
+  return Model.HttpError.Tls;
+end function;
+
 function SecureRead(
   Link: Tls.TlsStream;
   Count: uint64;

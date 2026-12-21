@@ -6,20 +6,15 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Developer as D;
 uses Std.Ui.Gui.Developer.Native as N;
 uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
 
 library Cui 'cui';
 
-library Memory
-  windows 'ucrtbase.dll';
-  linux 'libc.so.6';
-end library;
-
 // Copy Size bytes including the terminator from Value into Address and return Address.
-public function Copy(
-  Address: N.Text;
-  Value: string;
-  Size: C.Size
-): N.Text external Memory name 'memcpy';
+public function Copy(Address: N.Text; Value: string; Size: C.Size): N.Text;
+begin
+  return Editors.Copy(Address, Value, Size);
+end function;
 
 // Reserve space for Count values of T through the end of Ui's frame.
 public function Space of T(Ui: Raw.Context; Count: int64): cpointer of T;

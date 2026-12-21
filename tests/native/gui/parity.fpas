@@ -255,9 +255,8 @@ begin
       Raw.EndCard(Ui);
       if ContextBegin(Ui, Raw.FrameText(Ui, 'ctx').Unwrap()) then
         Native.MenuSeparator(Ui);
-        using const Options: C.Block of Native.MenuItemOptions := C.Allocate(1);
-        Options.Store(0, Native.MenuItemOptions());
-        Changed := Native.MenuItem(Ui, Raw.FrameText(Ui, 'Cut').Unwrap(), Options.Address());
+        var Options: Native.MenuItemOptions := Native.MenuItemOptions();
+        Changed := Native.MenuItem(Ui, Raw.FrameText(Ui, 'Cut').Unwrap(), var Options);
         ContextEnd(Ui);
       end if;
 

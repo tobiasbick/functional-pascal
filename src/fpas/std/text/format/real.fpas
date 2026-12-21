@@ -15,11 +15,15 @@ public type Number = record
   public Negative: boolean;
 end record;
 
-// Return Count copies of the ASCII digit zero.
-public function Zeros(Count: int64): string;
+// Return Count copies of one ASCII Byte using doubling.
+public function RepeatAscii(Byte: uint8; Count: int64): string;
 begin
+  if Count <= 0 then
+    return '';
+  end if;
+
   var Pending: int64 := Count;
-  var Block: string := '0';
+  var Block: string := string.FromCodePoint(cast Byte as int64);
   var Text: string := '';
   while Pending > 0 do
     if Pending mod 2 = 1 then
@@ -33,6 +37,12 @@ begin
   end while;
 
   return Text;
+end function;
+
+// Return Count copies of the ASCII digit zero.
+public function Zeros(Count: int64): string;
+begin
+  return RepeatAscii(48, Count);
 end function;
 
 function Slice(Text: string; Start: int64; Count: int64): string;

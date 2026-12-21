@@ -198,8 +198,16 @@ begin
 
   case Kind of
     when 1:
+      if (Code < 1) or (Code > Keys.Length()) then
+        return None;
+      end if;
+
       return Some(Event.KeyPressed(Keys[Code - 1], Held));
     when 2:
+      if (Code < 0) or (Code > $10ffff) or ((Code >= $d800) and (Code <= $dfff)) then
+        return None;
+      end if;
+
       return Some(Event.TextEntered(InputText := string.FromCodePoint(Code), Held := Held));
     when 3, 4:
       const Pressed: Button := case Detail of

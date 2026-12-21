@@ -209,10 +209,10 @@ begin
   end case;
   var Pos: int64 := 0;
   while Pos < Plain.Length() do
-    const Step: int64 := if Plain.Length() - Pos < 16384 then
+    const Step: int64 := if Plain.Length() - Pos < 65536 then
       Plain.Length() - Pos
     else
-      16384
+      65536
     end if;
     discard try PublishPlain(
       Context,
@@ -297,13 +297,25 @@ public function EndChunk of T(
   var State: Wire.Input
 ): result of (boolean, Model.HttpError);
 begin
-  const Cr: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 1);
-  const Lf: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 1);
-  if (Cr.Length() = 0) or (Lf.Length() = 0) then
+  const First: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 2);
+  if First.Length() = 0 then
     return Error(Model.HttpError.Truncated);
   end if;
 
-  if (Cr[0] <> 13) or (Lf[0] <> 10) then
+  if First.Length() = 1 then
+    const Second: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 1);
+    if Second.Length() = 0 then
+      return Error(Model.HttpError.Truncated);
+    end if;
+
+    if (First[0] <> 13) or (Second[0] <> 10) then
+      return Error(Model.HttpError.Protocol);
+    end if;
+
+    return Ok(true);
+  end if;
+
+  if (First[0] <> 13) or (First[1] <> 10) then
     return Error(Model.HttpError.Protocol);
   end if;
 

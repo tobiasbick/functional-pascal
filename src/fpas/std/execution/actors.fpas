@@ -214,18 +214,22 @@ public type Ref of (Q, R, E) where E: Error = record
     );
     case Sent of
       when Mailboxes.Admission.Full:
+        Mailboxes.Close(Reply);
         return Answer.Busy;
       when Mailboxes.Admission.Closed:
+        Mailboxes.Close(Reply);
         return Answer.Closed;
       when Mailboxes.Admission.Accepted:
         Self.Schedule();
     end case;
 
-    return case Mailboxes.Receive(Reply, TimeoutMs) of
-      when Mailboxes.Delivery.Received(const Outcome: result of (R, E)): Answer.Replied(Outcome);
+    const Outcome: Answer of (R, E) := case Mailboxes.Receive(Reply, TimeoutMs) of
+      when Mailboxes.Delivery.Received(const Value: result of (R, E)): Answer.Replied(Value);
       when Mailboxes.Delivery.TimedOut: Answer.TimedOut;
       when Mailboxes.Delivery.Closed: Answer.Closed;
     end case;
+    Mailboxes.Close(Reply);
+    return Outcome;
   end function;
 
   // Construct a client reference from internal actor channels.

@@ -593,10 +593,16 @@ begin
   const Functions: uint64 := cast Prog.Routines.Length() as uint64;
   const TotalFunctions: uint64 := cast FinalGraphs.Length() as uint64;
   const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
-  if not FastDev and AllowProvenBounds(State) and not Prog.Debugging then
-    FinalGraphs := BorrowChecks.OptimizeModule(
-      Prog, FinalGraphs, Mod.OriginalRoutine, Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
-    );
+  if AllowProvenBounds(State) and not Prog.Debugging then
+    if not FastDev then
+      FinalGraphs := BorrowChecks.OptimizeModule(
+        Prog,
+        FinalGraphs,
+        Mod.OriginalRoutine,
+        Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
+      );
+    end if;
+
     FinalGraphs := Exclusive.OptimizeModule(Prog, FinalGraphs);
   end if;
   const Transfers: array of boolean := if not FastDev and not Prog.Debugging

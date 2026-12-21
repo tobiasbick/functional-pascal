@@ -3,18 +3,39 @@
 unit Std.Text.Json.Schema.Builder.Encode;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Text.Json as Json;
 uses Std.Text.Json.Writer as Writer;
+
+type ObjectMap = record
+  Name: string;
+  Entries: array of Writer.Field := [];
+end record;
 
 // An immutable JSON Schema builder value (either a boolean schema or an ordered object schema).
 public type Node = record
   public IsBool: boolean := false;
   public BoolValue: boolean := true;
   public Fields: array of Writer.Field := [];
+  Containers: array of ObjectMap := [];
 end record;
 
-// Replace an existing field with the same Name or append it in order.
-public function PutField(Base: Node; Name: string; Item: Writer.Value): Node;
+function DropContainer(Items: array of ObjectMap; Name: string): array of ObjectMap;
+begin
+  var Out: ArrayList.Buffer of ObjectMap := ArrayList.Empty();
+  for Entry: ObjectMap in Items do
+    if Entry.Name <> Name then
+      ArrayList.Append(var Out, Entry);
+    end if;
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function PutFieldKeepingContainers(
+  Base: Node;
+  Name: string;
+  Item: Writer.Value;
+  Containers: array of ObjectMap
+): Node;
 begin
   var Out: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
   var Replaced: boolean := false;
@@ -31,7 +52,18 @@ begin
     ArrayList.Append(var Out, Writer.Field(Name := Name, Item := Item));
   end if;
 
-  return Node(IsBool := false, BoolValue := true, Fields := ArrayList.Finish(Out));
+  return Node(
+    IsBool := false,
+    BoolValue := true,
+    Fields := ArrayList.Finish(Out),
+    Containers := Containers
+  );
+end function;
+
+// Replace an existing field with the same Name or append it in order.
+public function PutField(Base: Node; Name: string; Item: Writer.Value): Node;
+begin
+  return PutFieldKeepingContainers(Base, Name, Item, DropContainer(Base.Containers, Name));
 end function;
 
 public function StringArrayValue(Items: array of string): Writer.Value;
@@ -50,7 +82,30 @@ begin
     return Ok(Writer.Boolean(Item.BoolValue));
   end if;
 
-  return Writer.Object(Item.Fields);
+  if Item.Containers.Length() = 0 then
+    return Writer.Object(Item.Fields);
+  end if;
+
+  var Out: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+  for Entry: Writer.Field in Item.Fields do
+    var Found: boolean := false;
+    for Map: ObjectMap in Item.Containers do
+      if Map.Name = Entry.Name then
+        ArrayList.Append(
+          var Out,
+          Writer.Field(Name := Entry.Name, Item := try Writer.Object(Map.Entries))
+        );
+        Found := true;
+        break;
+      end if;
+    end for;
+
+    if not Found then
+      ArrayList.Append(var Out, Entry);
+    end if;
+  end for;
+
+  return Writer.Object(ArrayList.Finish(Out));
 end function;
 
 public function NodeArrayValue(Items: array of Node): Writer.Value;
@@ -70,35 +125,44 @@ public function AppendObjectEntry(
   EntryVal: Writer.Value
 ): Node;
 begin
-  var Existing: array of Writer.Field := [];
-  for F: Writer.Field in Base.Fields do
-    if F.Name = ContainerKey then
-      case Json.Parse(F.Item.Encoded.ToUtf8Bytes()) of
-        when Ok(const Doc: Json.JsonDocument):
-          case Doc.GetNode(Doc.Root).Value of
-            when Json.JsonValue.ObjectValue(const Keys: array of string, const Vals: array of int64):
-              for I: int64 := 0 to Keys.Length() - 1 do
-                if Keys[I] <> EntryName then
-                  const SubText: string := Json.SerializeAt(Doc, Vals[I]);
-                  Existing := Existing + [
-                    Writer.Field(
-                      Name := Keys[I],
-                      Item := Writer.Document(Json.Parse(SubText.ToUtf8Bytes()).Unwrap())
-                    )
-                  ];
-                end if;
-              end for;
-            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
-              null;
-          end case;
-        when Error(_):
-          null;
-      end case;
+  var NextContainers: ArrayList.Buffer of ObjectMap := ArrayList.Empty();
+  var Found: boolean := false;
+  for Map: ObjectMap in Base.Containers do
+    if Map.Name = ContainerKey then
+      var Entries: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+      for Entry: Writer.Field in Map.Entries do
+        if Entry.Name <> EntryName then
+          ArrayList.Append(var Entries, Entry);
+        end if;
+      end for;
+
+      ArrayList.Append(var Entries, Writer.Field(Name := EntryName, Item := EntryVal));
+      ArrayList.Append(
+        var NextContainers,
+        ObjectMap(Name := ContainerKey, Entries := ArrayList.Finish(Entries))
+      );
+      Found := true;
+    else
+      ArrayList.Append(var NextContainers, Map);
     end if;
   end for;
 
-  Existing := Existing + [Writer.Field(Name := EntryName, Item := EntryVal)];
-  return PutField(Base, ContainerKey, Writer.Object(Existing).Unwrap());
+  if not Found then
+    ArrayList.Append(
+      var NextContainers,
+      ObjectMap(
+        Name := ContainerKey,
+        Entries := [Writer.Field(Name := EntryName, Item := EntryVal)]
+      )
+    );
+  end if;
+
+  return PutFieldKeepingContainers(
+    Base,
+    ContainerKey,
+    Writer.Boolean(false),
+    ArrayList.Finish(NextContainers)
+  );
 end function;
 
 end unit;

@@ -17,16 +17,21 @@ begin
   Native.Fail(Message);
 end procedure;
 
+procedure FailWith of (E, A)(Message: string; Expected: E; Actual: A);
+begin
+  const Details: Failure of (E, A) := Failure(
+    Message := Message,
+    Expected := Expected,
+    Actual := Actual
+  );
+  Native.Fail(Details);
+end procedure;
+
 // Require the Boolean `Actual` to be true.
 public procedure IsTrue(Actual: boolean);
 begin
   if not Actual then
-    const Details: Failure of (boolean, boolean) := Failure(
-      Message := 'Expected true',
-      Expected := true,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected true', true, Actual);
   end if;
 end procedure;
 
@@ -34,12 +39,7 @@ end procedure;
 public procedure IsFalse(Actual: boolean);
 begin
   if Actual then
-    const Details: Failure of (boolean, boolean) := Failure(
-      Message := 'Expected false',
-      Expected := false,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected false', false, Actual);
   end if;
 end procedure;
 
@@ -48,12 +48,7 @@ public procedure Equal of T(Expected: T; Actual: T);
 where T: Equatable;
 begin
   if Actual <> Expected then
-    const Details: Failure of (T, T) := Failure(
-      Message := 'Values differ',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Values differ', Expected, Actual);
   end if;
 end procedure;
 
@@ -62,12 +57,7 @@ public procedure NotEqual of T(Unexpected: T; Actual: T);
 where T: Equatable;
 begin
   if Actual = Unexpected then
-    const Details: Failure of (T, T) := Failure(
-      Message := 'Values should differ',
-      Expected := Unexpected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Values should differ', Unexpected, Actual);
   end if;
 end procedure;
 
@@ -77,12 +67,7 @@ public procedure InRange of T(Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
   if (Low > High) or (Actual < Low) or (Actual > High) then
-    const Details: Failure of (array of T, T) := Failure(
-      Message := 'Value is outside the inclusive range',
-      Expected := [Low, High],
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Value is outside the inclusive range', [Low, High], Actual);
   end if;
 end procedure;
 
@@ -92,12 +77,7 @@ public procedure NotInRange of T(Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
   if (Low > High) or ((Actual >= Low) and (Actual <= High)) then
-    const Details: Failure of (array of T, T) := Failure(
-      Message := 'Value must be outside the inclusive range',
-      Expected := [Low, High],
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Value must be outside the inclusive range', [Low, High], Actual);
   end if;
 end procedure;
 
@@ -114,13 +94,8 @@ begin
     WideActual - WideExpected
   end if;
 
-  if (Tolerance < 0.0) or (Distance > cast Tolerance as float128) then
-    const Details: Failure of (float64, float64) := Failure(
-      Message := 'Values differ by more than the tolerance',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+  if not ((Tolerance >= 0.0) and (Distance <= cast Tolerance as float128)) then
+    FailWith('Values differ by more than the tolerance', Expected, Actual);
   end if;
 end procedure;
 
@@ -128,12 +103,7 @@ end procedure;
 public procedure Empty of T(Actual: array of T);
 begin
   if Actual.Length() <> 0 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected an empty array',
-      Expected := 0,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected an empty array', 0, Actual.Length());
   end if;
 end procedure;
 
@@ -141,12 +111,7 @@ end procedure;
 public procedure NotEmpty of T(Actual: array of T);
 begin
   if Actual.Length() = 0 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected at least one array element',
-      Expected := 1,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected at least one array element', 1, Actual.Length());
   end if;
 end procedure;
 
@@ -154,12 +119,7 @@ end procedure;
 public procedure Single of T(Actual: array of T);
 begin
   if Actual.Length() <> 1 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected a single array element',
-      Expected := 1,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected a single array element', 1, Actual.Length());
   end if;
 end procedure;
 
@@ -168,12 +128,7 @@ public procedure Contains of T(Expected: T; Actual: array of T);
 where T: Equatable;
 begin
   if not (Expected in Actual) then
-    const Details: Failure of (T, array of T) := Failure(
-      Message := 'Array does not contain the expected value',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Array does not contain the expected value', Expected, Actual);
   end if;
 end procedure;
 
@@ -182,12 +137,7 @@ public procedure DoesNotContain of T(Expected: T; Actual: array of T);
 where T: Equatable;
 begin
   if Expected in Actual then
-    const Details: Failure of (T, array of T) := Failure(
-      Message := 'Array contains an unexpected value',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Array contains an unexpected value', Expected, Actual);
   end if;
 end procedure;
 
@@ -196,12 +146,7 @@ public procedure ContainsKey of (K, V)(Expected: K; Actual: dict of K to V);
 where K: Equatable;
 begin
   if not (Expected in Actual) then
-    const Details: Failure of (K, dict of K to V) := Failure(
-      Message := 'Dictionary does not contain the expected key',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Dictionary does not contain the expected key', Expected, Actual);
   end if;
 end procedure;
 
@@ -209,12 +154,7 @@ end procedure;
 public procedure ContainsText(Expected: string; Actual: string);
 begin
   if not (Expected in Actual) then
-    const Details: Failure of (string, string) := Failure(
-      Message := 'Text does not contain the expected substring',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Text does not contain the expected substring', Expected, Actual);
   end if;
 end procedure;
 
@@ -222,12 +162,7 @@ end procedure;
 public procedure DoesNotContainText(Expected: string; Actual: string);
 begin
   if Expected in Actual then
-    const Details: Failure of (string, string) := Failure(
-      Message := 'Text contains an unexpected substring',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Text contains an unexpected substring', Expected, Actual);
   end if;
 end procedure;
 
@@ -235,12 +170,7 @@ end procedure;
 public procedure StartsWith(Expected: string; Actual: string);
 begin
   if not Strings.StartsWith(Actual, Expected) then
-    const Details: Failure of (string, string) := Failure(
-      Message := 'Text does not start with the expected prefix',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Text does not start with the expected prefix', Expected, Actual);
   end if;
 end procedure;
 
@@ -248,12 +178,7 @@ end procedure;
 public procedure EndsWith(Expected: string; Actual: string);
 begin
   if not Strings.EndsWith(Actual, Expected) then
-    const Details: Failure of (string, string) := Failure(
-      Message := 'Text does not end with the expected suffix',
-      Expected := Expected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Text does not end with the expected suffix', Expected, Actual);
   end if;
 end procedure;
 
@@ -261,12 +186,7 @@ end procedure;
 public procedure IsSome of T(Actual: option of T);
 begin
   if Actual is None then
-    const Details: Failure of (string, option of T) := Failure(
-      Message := 'Expected Some',
-      Expected := 'Some',
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected Some', 'Some', Actual);
   end if;
 end procedure;
 
@@ -274,12 +194,7 @@ end procedure;
 public procedure IsNone of T(Actual: option of T);
 begin
   if Actual is Some(_) then
-    const Details: Failure of (string, option of T) := Failure(
-      Message := 'Expected None',
-      Expected := 'None',
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected None', 'None', Actual);
   end if;
 end procedure;
 
@@ -288,12 +203,7 @@ public procedure IsOk of (T, E)(Actual: result of (T, E));
 where E: Error;
 begin
   if Actual is Error(_) then
-    const Details: Failure of (string, result of (T, E)) := Failure(
-      Message := 'Expected Ok',
-      Expected := 'Ok',
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected Ok', 'Ok', Actual);
   end if;
 end procedure;
 
@@ -302,12 +212,7 @@ public procedure IsError of (T, E)(Actual: result of (T, E));
 where E: Error;
 begin
   if Actual is Ok(_) then
-    const Details: Failure of (string, result of (T, E)) := Failure(
-      Message := 'Expected Error',
-      Expected := 'Error',
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected Error', 'Error', Actual);
   end if;
 end procedure;
 
@@ -317,11 +222,11 @@ public procedure All of T(Actual: array of T; Predicate: function(Item: T): bool
 begin
   for Item: T in Actual do
     if not Predicate(Item) then
-      const Details: Failure of (string, T) := Failure(
-        Message := 'Array contains an element that does not satisfy the predicate',
-        Expected := 'An element that satisfies the predicate', Actual := Item
+      FailWith(
+        'Array contains an element that does not satisfy the predicate',
+        'An element that satisfies the predicate',
+        Item
       );
-      Native.Fail(Details);
     end if;
   end for;
 end procedure;
@@ -331,12 +236,7 @@ public procedure GreaterThan of T(Actual: T; Bound: T);
 where T: Comparable;
 begin
   if Actual <= Bound then
-    const Details: Failure of (T, T) := Failure(
-      Message := 'Value must be greater than the bound',
-      Expected := Bound,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Value must be greater than the bound', Bound, Actual);
   end if;
 end procedure;
 
@@ -345,12 +245,7 @@ public procedure LessThan of T(Actual: T; Bound: T);
 where T: Comparable;
 begin
   if Actual >= Bound then
-    const Details: Failure of (T, T) := Failure(
-      Message := 'Value must be less than the bound',
-      Expected := Bound,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Value must be less than the bound', Bound, Actual);
   end if;
 end procedure;
 
@@ -358,12 +253,7 @@ end procedure;
 public procedure Count of T(Expected: int64; Actual: array of T);
 begin
   if Actual.Length() <> Expected then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Array length differs',
-      Expected := Expected,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Array length differs', Expected, Actual.Length());
   end if;
 end procedure;
 
@@ -372,12 +262,7 @@ public procedure DoesNotContainKey of (K, V)(Unexpected: K; Actual: dict of K to
 where K: Equatable;
 begin
   if Unexpected in Actual then
-    const Details: Failure of (K, dict of K to V) := Failure(
-      Message := 'Dictionary contains an unexpected key',
-      Expected := Unexpected,
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Dictionary contains an unexpected key', Unexpected, Actual);
   end if;
 end procedure;
 
@@ -385,12 +270,7 @@ end procedure;
 public procedure EmptyText(Actual: string);
 begin
   if Actual.Length() <> 0 then
-    const Details: Failure of (string, string) := Failure(
-      Message := 'Expected empty text',
-      Expected := '',
-      Actual := Actual
-    );
-    Native.Fail(Details);
+    FailWith('Expected empty text', '', Actual);
   end if;
 end procedure;
 
@@ -398,12 +278,7 @@ end procedure;
 public procedure NotEmptyText(Actual: string);
 begin
   if Actual.Length() = 0 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected nonempty text',
-      Expected := 1,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected nonempty text', 1, Actual.Length());
   end if;
 end procedure;
 
@@ -412,12 +287,7 @@ public procedure EmptyDictionary of (K, V)(Actual: dict of K to V);
 where K: Equatable;
 begin
   if Actual.Length() <> 0 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected an empty dictionary',
-      Expected := 0,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected an empty dictionary', 0, Actual.Length());
   end if;
 end procedure;
 
@@ -426,12 +296,7 @@ public procedure NotEmptyDictionary of (K, V)(Actual: dict of K to V);
 where K: Equatable;
 begin
   if Actual.Length() = 0 then
-    const Details: Failure of (int64, int64) := Failure(
-      Message := 'Expected a nonempty dictionary',
-      Expected := 1,
-      Actual := Actual.Length()
-    );
-    Native.Fail(Details);
+    FailWith('Expected a nonempty dictionary', 1, Actual.Length());
   end if;
 end procedure;
 
@@ -439,12 +304,11 @@ end procedure;
 public procedure Satisfies of T(Actual: T; Predicate: function(Value: T): boolean);
 begin
   if not Predicate(Actual) then
-    const Details: Failure of (string, T) := Failure(
-      Message := 'Value does not satisfy the predicate',
-      Expected := 'A value that satisfies the predicate',
-      Actual := Actual
+    FailWith(
+      'Value does not satisfy the predicate',
+      'A value that satisfies the predicate',
+      Actual
     );
-    Native.Fail(Details);
   end if;
 end procedure;
 
@@ -456,11 +320,12 @@ begin
       return;
     end if;
   end for;
-  const Details: Failure of (string, array of T) := Failure(
-    Message := 'No array element satisfies the predicate',
-    Expected := 'At least one matching element', Actual := Actual
+
+  FailWith(
+    'No array element satisfies the predicate',
+    'At least one matching element',
+    Actual
   );
-  Native.Fail(Details);
 end procedure;
 
 end unit;

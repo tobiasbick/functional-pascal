@@ -95,12 +95,6 @@ begin
   return Active(Work := Work, Worker := Worker);
 end function;
 
-procedure Remove of TMsg(var Host: Runner of TMsg; Index: int64);
-begin
-  Host.Workers := Arrays.Slice(Host.Workers, 0, Index) +
-    Arrays.Slice(Host.Workers, Index + 1, Host.Workers.Length() - Index - 1);
-end procedure;
-
 procedure Reap of (TModel, TMsg, TInput, THost)(
   var Host: Runner of TMsg;
   var State: Mvu.Session of (TModel, TMsg, TInput, THost)
@@ -116,7 +110,7 @@ begin
           Tasks.Cancel(Current.Worker);
           discard Tasks.Join(Current.Worker);
           discard Mvu.Complete(var State, Current.Work, None);
-          Remove(var Host, Index);
+          Arrays.RemoveAt(var Host.Workers, Index);
           break;
         end if;
       end for;
@@ -158,7 +152,7 @@ begin
           end if;
 
           discard Tasks.Join(Current.Worker);
-          Remove(var Host, Index);
+          Arrays.RemoveAt(var Host.Workers, Index);
           return true;
       end case;
     end if;

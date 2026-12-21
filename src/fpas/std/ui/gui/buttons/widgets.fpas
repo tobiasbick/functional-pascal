@@ -184,21 +184,18 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Native.ToastOptions := C.Allocate(1);
-  Options.Store(
-    0, Native.ToastOptions(
-      Description := Detail, Tone := if Feedback.Danger then
-        4
-      elsif Feedback.Success then
-        2
-      elsif Feedback.Info then
-        1
-      else
-        0
-      end if, Action := Action, ShowTimer := Feedback.ShowTimer
-    )
+  var Options: Native.ToastOptions := Native.ToastOptions(
+    Description := Detail, Tone := if Feedback.Danger then
+      4
+    elsif Feedback.Success then
+      2
+    elsif Feedback.Info then
+      1
+    else
+      0
+    end if, Action := Action, ShowTimer := Feedback.ShowTimer
   );
-  discard Native.Toast(Frame.Ui, Title.Unwrap(), Options.Address());
+  discard Native.Toast(Frame.Ui, Title.Unwrap(), var Options);
 end procedure;
 
 // Render Style under the local Id and post Message only for an active button.

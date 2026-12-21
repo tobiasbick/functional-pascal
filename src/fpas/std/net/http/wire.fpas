@@ -33,7 +33,7 @@ begin
     return Ok(false);
   end if;
 
-  State.Buffered := try Ops.Pull(Link, 16384, Budget);
+  State.Buffered := try Ops.Pull(Link, 65536, Budget);
   if State.Buffered.Length() > 0 then
     discard try Transport.Advance(var Horizon);
   else
@@ -134,10 +134,10 @@ begin
   while Offset < Data.Length() do
     const Budget: Transport.Window := try Transport.Remaining(Horizon);
     const Remaining: int64 := Data.Length() - Offset;
-    const Count: int64 := if Remaining < 16384 then
+    const Count: int64 := if Remaining < 65536 then
       Remaining
     else
-      16384
+      65536
     end if;
     const Part: array of uint8 := if Count = Data.Length() then
       Data

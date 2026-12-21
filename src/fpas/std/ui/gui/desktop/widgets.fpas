@@ -144,20 +144,16 @@ begin
               Nav.MenuSeparator(F.Ui);
             else
               const Label: option of N.Text := W.Text(var F, A.Label);
-              using const Opts: C.Block of Nav.MenuItemOptions := C.Allocate(1);
-              Opts.Store(
-                0,
-                Nav.MenuItemOptions(
-                  Icon := Text.OptionalText(var F, A.Icon),
-                  Shortcut := Text.OptionalText(var F, A.Shortcut),
-                  Checked := A.Toggle is Some(true),
-                  Disabled := A.Disabled
-                )
+              var Opts: Nav.MenuItemOptions := Nav.MenuItemOptions(
+                Icon := Text.OptionalText(var F, A.Icon),
+                Shortcut := Text.OptionalText(var F, A.Shortcut),
+                Checked := A.Toggle is Some(true),
+                Disabled := A.Disabled
               );
               if (Label is Some(_)) and Nav.MenuItem(
                 F.Ui,
                 Label.Unwrap(),
-                Opts.Address()
+                var Opts
               ) and not A.Disabled
               then
                 Send(var F, D.Event.Invoke(A.Key));

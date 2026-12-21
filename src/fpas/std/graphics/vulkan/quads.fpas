@@ -141,15 +141,30 @@ public function Paint(
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Context.Session.Data;
-  const Bind: BindPipeline := C.Assume(try Driver.Device(Data, 'vkCmdBindPipeline'));
-  const SetArea: SetViewport := C.Assume(try Driver.Device(Data, 'vkCmdSetViewport'));
-  const Limit: SetScissor := C.Assume(try Driver.Device(Data, 'vkCmdSetScissor'));
-  const Select: BindSets := C.Assume(try Driver.Device(Data, 'vkCmdBindDescriptorSets'));
-  const Write: Push := C.Assume(try Driver.Device(Data, 'vkCmdPushConstants'));
-  const Emit: Draw := C.Assume(try Driver.Device(Data, 'vkCmdDraw'));
+  const Bind: BindPipeline := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindPipeline, 'vkCmdBindPipeline')
+  );
+  const SetArea: SetViewport := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdSetViewport, 'vkCmdSetViewport')
+  );
+  const Limit: SetScissor := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdSetScissor, 'vkCmdSetScissor')
+  );
+  const Select: BindSets := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindDescriptorSets, 'vkCmdBindDescriptorSets')
+  );
+  const Write: Push := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdPushConstants, 'vkCmdPushConstants')
+  );
+  const Emit: Draw := C.Assume(try Driver.Cached(Data, Data.Commands.CmdDraw, 'vkCmdDraw'));
   const Buffer: uint64 := C.Load(Data.Buffer);
   const Layout: uint64 := C.Load(Context.Data.Layout);
   const Step: int32 := View.Scale * View.Camera.Zoom;
+  const OriginX: int32 := View.OriginX();
+  const OriginY: int32 := View.OriginY();
+  var HasBox: boolean := false;
+  var LastBox: Geometry.Rect := Geometry.Rect(X := 0, Y := 0, Width := 0, Height := 0);
+  var LastDescriptor: uint64 := 0;
   Bind(Buffer, 0, C.Load(Context.Data.Pipeline));
   for Item: Graphics.Quad in Items do
     const Visible: option of Geometry.Rect := Geometry.Project(View, Item.Destination, Item.Clip);
@@ -158,18 +173,10 @@ begin
     end if;
     const Box: Geometry.Rect := Visible.Unwrap();
     const Slot: Canvas.Slot := Textures.Lookup(Context, Item.Texture).Unwrap();
-    var Area: Viewport := Viewport(
-      X := cast Box.X as float32, Y := cast Box.Y as float32,
-      Width := cast Box.Width as float32, Height := cast Box.Height as float32, Far := 1.0
-    );
-    var Clip: Scissor := Scissor(
-      X := Box.X, Y := Box.Y,
-      Width := cast Box.Width as uint32, Height := cast Box.Height as uint32
-    );
     // Intersecting rectangles keep each translation within the grid and destination limits.
     var Values: Parameters := Parameters(
-      OriginX := View.OriginX(),
-      OriginY := View.OriginY(),
+      OriginX := OriginX,
+      OriginY := OriginY,
       StepX := Step,
       StepY := Step,
       TranslateX := View.Camera.X - Item.Destination.X,
@@ -180,14 +187,31 @@ begin
       SourceY := Item.Source.Y,
       SourceWidth := Item.Source.Width,
       SourceHeight := Item.Source.Height,
-      TextureWidth := C.Load(
-        Slot.Width
-      ),
+      TextureWidth := C.Load(Slot.Width),
       TextureHeight := C.Load(Slot.Height)
     );
-    SetArea(Buffer, 0, 1, var Area);
-    Limit(Buffer, 0, 1, var Clip);
-    Select(Buffer, 0, Layout, 0, 1, Slot.Descriptor, 0, 0);
+    if not HasBox or (Box.X <> LastBox.X) or (Box.Y <> LastBox.Y)
+      or (Box.Width <> LastBox.Width) or (Box.Height <> LastBox.Height)
+    then
+      var Area: Viewport := Viewport(
+        X := cast Box.X as float32, Y := cast Box.Y as float32,
+        Width := cast Box.Width as float32, Height := cast Box.Height as float32, Far := 1.0
+      );
+      var Clip: Scissor := Scissor(
+        X := Box.X, Y := Box.Y,
+        Width := cast Box.Width as uint32, Height := cast Box.Height as uint32
+      );
+      SetArea(Buffer, 0, 1, var Area);
+      Limit(Buffer, 0, 1, var Clip);
+      HasBox := true;
+      LastBox := Box;
+    end if;
+    const Descriptor: uint64 := C.Load(Slot.Descriptor);
+    if Descriptor <> LastDescriptor then
+      Select(Buffer, 0, Layout, 0, 1, Slot.Descriptor, 0, 0);
+      LastDescriptor := Descriptor;
+    end if;
+
     Write(Buffer, Layout, $10, 0, 56, var Values);
     Emit(Buffer, 4, 1, 0, 0);
     C.Store(Context.Data.Draws, C.Load(Context.Data.Draws) + 1);

@@ -55,7 +55,9 @@ begin
     C.Store(Data.InFlight, false);
   end if;
 
-  const Take: AcquireImage := C.Assume(try Driver.Device(Data, 'vkAcquireNextImageKHR'));
+  const Take: AcquireImage := C.Assume(
+    try Driver.Cached(Data, Data.Commands.AcquireNextImageKHR, 'vkAcquireNextImageKHR')
+  );
   var Index: uint32 := 0;
   const Status: int32 := Take(
     C.Load(Data.Device),
@@ -90,7 +92,9 @@ function Show(
   Slot: cpointer of Driver.Image
 ): result of (Model.Frame, Model.VulkanError);
 begin
-  const Present: QueuePresent := C.Assume(try Driver.Device(Data, 'vkQueuePresentKHR'));
+  const Present: QueuePresent := C.Assume(
+    try Driver.Cached(Data, Data.Commands.QueuePresentKHR, 'vkQueuePresentKHR')
+  );
   using const Fence: C.Block of FenceInfo := C.Allocate(1);
   var Info: PresentInfo := PresentInfo(
     Tag := 1000001001, WaitCount := 1, Wait := Some(Slot.Finished),

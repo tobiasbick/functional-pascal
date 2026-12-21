@@ -55,9 +55,8 @@ begin
   if not Frame.Live and (Index >= 0) and (Index < Count - 1) then
     Frame.Messages := Frame.Messages + [Change(Index)];
     if Feedback then
-      using const Options: C.Block of Native.ToastOptions := C.Allocate(1);
-      Options.Store(0, Native.ToastOptions());
-      discard Native.Toast(Frame.Ui, Labels.Load(Index), Options.Address());
+      var Options: Native.ToastOptions := Native.ToastOptions();
+      discard Native.Toast(Frame.Ui, Labels.Load(Index), var Options);
     end if;
   end if;
 end procedure;

@@ -2,7 +2,9 @@
 
 unit Std.Net.WebSocket.Upgrade;
 
+uses Std.Bytes as Bytes;
 uses Std.Collections.ArrayList as List;
+uses Std.Collections.TreeSet as TreeSet;
 uses Std.Net.Http.Headers as Headers;
 uses Std.Net.Http.Model as Http;
 uses Std.Net.Http.Proxy as Proxy;
@@ -38,33 +40,38 @@ public function Request(
 ): result of (array of uint8, Http.HttpError);
 begin
   var Path: string := At.PathAndQuery;
-  var Extra: array of uint8 := [];
+  var Extra: Bytes.Buffer := Bytes.Empty();
   case Via of
     when Proxy.Route.HttpProxy(_, const Auth: option of string):
       Path := At.Url;
       case Auth of
         when Some(const Value: string):
-          Extra := 'Proxy-Authorization: '.ToUtf8Bytes() + (try Headers.EncodeValue(Value)) + [
-            cast 13 as uint8,
-            10
-          ];
+          Bytes.AppendBytes(var Extra, 'Proxy-Authorization: '.ToUtf8Bytes());
+          Bytes.AppendBytes(var Extra, try Headers.EncodeValue(Value));
+          Bytes.AppendBytes(var Extra, [cast 13 as uint8, 10]);
         when None:
           null;
       end case;
     when Proxy.Route.Direct, Proxy.Route.HttpsTunnel(_, _):
       null;
   end case;
-  var Seen: array of string := [];
+  var SeenSet: TreeSet.Set of string := TreeSet.Empty();
+  var Seen: List.Buffer of string := List.Empty();
   for Name: string in Config.Protocols do
-    if not Headers.Token(Name) or (Name in Seen) then
+    if not Headers.Token(Name) or TreeSet.Contains(SeenSet, Name) then
       return Error(Http.HttpError.InvalidHeader);
     end if;
 
-    Seen := Seen + [Name];
+    TreeSet.Add(var SeenSet, Name);
+    List.Append(var Seen, Name);
   end for;
 
-  if Seen.Length() > 0 then
-    Extra := Extra + ('Sec-WebSocket-Protocol: ' + Strings.Join(Seen, ', ') + #13#10).ToUtf8Bytes();
+  const Protocols: array of string := List.Finish(Seen);
+  if Protocols.Length() > 0 then
+    Bytes.AppendBytes(
+      var Extra,
+      ('Sec-WebSocket-Protocol: ' + Strings.Join(Protocols, ', ') + #13#10).ToUtf8Bytes()
+    );
   end if;
 
   for Field: Http.Header in Config.Headers do
@@ -74,17 +81,21 @@ begin
       return Error(Http.HttpError.InvalidHeader);
     end if;
 
-    Extra := Extra + (Field.Name + ': ').ToUtf8Bytes() + (try Headers.EncodeValue(Field.Value)) + [
-      cast 13 as uint8,
-      10
-    ];
+    Bytes.AppendBytes(var Extra, (Field.Name + ': ').ToUtf8Bytes());
+    Bytes.AppendBytes(var Extra, try Headers.EncodeValue(Field.Value));
+    Bytes.AppendBytes(var Extra, [cast 13 as uint8, 10]);
   end for;
 
-  return Ok(
+  var Output: Bytes.Buffer := Bytes.Empty();
+  Bytes.AppendBytes(
+    var Output,
     ('GET ' + Path + ' HTTP/1.1'#13#10'Host: ' + At.Authority + #13#10
     'Upgrade: websocket'#13#10'Connection: Upgrade'#13#10'Sec-WebSocket-Version: 13'#13#10
-    'Sec-WebSocket-Key: ' + Key + #13#10).ToUtf8Bytes() + Extra + [cast 13 as uint8, 10]
+    'Sec-WebSocket-Key: ' + Key + #13#10).ToUtf8Bytes()
   );
+  Bytes.AppendBytes(var Output, Bytes.Finish(Extra));
+  Bytes.AppendBytes(var Output, [cast 13 as uint8, 10]);
+  return Ok(Bytes.Finish(Output));
 end function;
 
 function Verify(

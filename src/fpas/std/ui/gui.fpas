@@ -189,9 +189,12 @@ begin
   var Controls: array of Widgets.Submission := [];
   var Number: int64 := 0;
   var Tree: Views.View of TMsg := Describe(Mvu.Model(State));
+  var Selected: Events.Subscriptions of TMsg := Subscribe(Mvu.Model(State));
+  var SelectedDirty: boolean := false;
   while State.Open do
     if Advance(var Work, var State) then
       Tree := Describe(Mvu.Model(State));
+      SelectedDirty := true;
       Raw.Redraw(Ui);
     elsif Work.Pending is Some(_) then
       Raw.Redraw(Ui);
@@ -201,7 +204,11 @@ begin
       break;
     end if;
 
-    var Selected: Events.Subscriptions of TMsg := Subscribe(Mvu.Model(State));
+    if SelectedDirty then
+      Selected := Subscribe(Mvu.Model(State));
+      SelectedDirty := false;
+    end if;
+
     if Selected.WindowCommand is Some(_) then
       const Pending: Desktop.Command of TMsg := Selected.WindowCommand.Unwrap();
       const Reply: Desktop.Reply := WindowHost.Execute(Window, Pending.Operation);
@@ -213,6 +220,7 @@ begin
       Tree := Describe(Mvu.Model(State));
       Raw.Redraw(Ui);
       Selected := Subscribe(Mvu.Model(State));
+      SelectedDirty := false;
     end if;
 
     discard try PrepareWait(Window, Ui, var Active, Selected);
@@ -260,7 +268,9 @@ begin
       // Input can enable or remove the observer for the frame we are about to draw.
       const Current: TModel := Mvu.Model(State);
       Tree := Describe(Current);
-      Observer := Subscribe(Current).OnLayout;
+      Selected := Subscribe(Current);
+      SelectedDirty := false;
+      Observer := Selected.OnLayout;
     else
       Observer := Selected.OnLayout;
     end if;
@@ -284,6 +294,7 @@ begin
 
     if State.Open and (Pass.Messages.Length() > 0) then
       Tree := Describe(Mvu.Model(State));
+      SelectedDirty := true;
       Raw.Redraw(Ui);
     end if;
   end while;

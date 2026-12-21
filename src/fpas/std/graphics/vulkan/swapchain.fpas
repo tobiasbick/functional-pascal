@@ -104,16 +104,24 @@ begin
     return Ok(true);
   end if;
 
-  discard try Resources.Idle(Data);
   const Images: option of cpointer of Driver.Image := C.Load(Data.Images);
-  if (C.Load(Data.Maintenance) <> 0) and (Images is Some(_)) then
-    for I: int64 := 0 to (cast C.Load(Data.Count) as int64) - 1 do
-      const Slot: cpointer of Driver.Image := C.Offset(Images.Unwrap(), I);
-      if C.Load(Slot.Pending) then
-        discard try Resources.Wait(Data, Slot.Retired, $ffffffffffffffff);
-        C.Store(Slot.Pending, false);
-      end if;
-    end for;
+  if C.Load(Data.Maintenance) = 0 then
+    discard try Resources.Idle(Data);
+  else
+    if C.Load(Data.InFlight) then
+      discard try Resources.Wait(Data, Data.Submitted, $ffffffffffffffff);
+      C.Store(Data.InFlight, false);
+    end if;
+
+    if Images is Some(_) then
+      for I: int64 := 0 to (cast C.Load(Data.Count) as int64) - 1 do
+        const Slot: cpointer of Driver.Image := C.Offset(Images.Unwrap(), I);
+        if C.Load(Slot.Pending) then
+          discard try Resources.Wait(Data, Slot.Retired, $ffffffffffffffff);
+          C.Store(Slot.Pending, false);
+        end if;
+      end for;
+    end if;
   end if;
 
   return Ok(true);

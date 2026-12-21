@@ -131,7 +131,7 @@ begin
     when D.Item.Regex(const Pattern: string, const Subject: string, const Flags: int32):
       return Fits(Pattern, 128) and Fits(Subject, 1024) and Inside(Flags, 8);
     when D.Item.RequestBar(const Value: D.Http, const ParamsId: string):
-      if not Valid(ParamsId) or (ParamsId = '') or not Inside(
+      if not Valid(ParamsId) or (ParamsId = '') or ('/' in ParamsId) or not Inside(
         Value.Method,
         7
       ) or not Fits(Value.Url, 256) or not Finite(Value.Seconds) or not Finite(Value.Bytes)

@@ -205,15 +205,14 @@ begin
     when Ok(const Answer: Session.HopOutcome):
       return Ok(Answer);
     when Error(const Failure: Tls.TlsError):
-      if Failure = Tls.TlsError.Certificate then
-        return Ok(Session.HopOutcome.Failed(Model.HttpError.Certificate, false, false, false));
-      elsif Failure = Tls.TlsError.InvalidName then
-        return Ok(Session.HopOutcome.Failed(Model.HttpError.InvalidUrl, false, false, false));
-      elsif Failure = Tls.TlsError.Timeout then
-        return Ok(Session.HopOutcome.Failed(UpgradeWait.Failure, false, false, false));
-      end if;
-
-      return Ok(Session.HopOutcome.Failed(Model.HttpError.Tls, false, false, false));
+      return Ok(
+        Session.HopOutcome.Failed(
+          Transport.TlsConnectFailure(Failure, UpgradeWait),
+          false,
+          false,
+          false
+        )
+      );
   end case;
 end function;
 
@@ -225,11 +224,7 @@ public function ExecuteHop of (A, B)(
   Hooks: Model.Callbacks of (A, B)
 ): Session.HopOutcome;
 begin
-  const DialTarget: Target.Destination := case Spec.Via of
-    when Proxy.Route.Direct: Spec.At;
-    when Proxy.Route.HttpProxy(const P: Target.Destination, _): P;
-    when Proxy.Route.HttpsTunnel(const P: Target.Destination, _): P;
-  end case;
+  const DialTarget: Target.Destination := Proxy.DialTarget(Spec.At, Spec.Via);
   var Attempt: Plan := Spec;
   const LookupRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(Spec.Clock);
   if not LookupRes.IsOk() then
@@ -292,12 +287,15 @@ begin
             when Ok(const Answer: Session.HopOutcome):
               return Answer;
             when Error(const Failure: Tls.TlsError):
-              if Failure = Tls.TlsError.Certificate then
-                return Session.HopOutcome.Failed(Model.HttpError.Certificate, false, false, false);
-              elsif Failure = Tls.TlsError.InvalidName then
-                return Session.HopOutcome.Failed(Model.HttpError.InvalidUrl, false, false, false);
-              elsif Failure = Tls.TlsError.Timeout then
-                return Session.HopOutcome.Failed(Wait.Failure, false, false, false);
+              if (Failure = Tls.TlsError.Certificate) or (Failure = Tls.TlsError.InvalidName)
+                or (Failure = Tls.TlsError.Timeout)
+              then
+                return Session.HopOutcome.Failed(
+                  Transport.TlsConnectFailure(Failure, Wait),
+                  false,
+                  false,
+                  false
+                );
               elsif Failure <> Tls.TlsError.Transport then
                 Last := Model.HttpError.Tls;
               end if;

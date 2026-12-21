@@ -85,6 +85,64 @@ begin
   return [];
 end function;
 
+// Start and length of a sorted mapping entry in Values.
+public type Span = record
+  public First: int64 := 0;
+  public Count: int64 := 0;
+end record;
+
+// Look up the first mapped code point for Code, or return Fallback when absent.
+public function FirstMapping(
+  Index: array of uint32;
+  Values: array of uint32;
+  Code: int64;
+  Fallback: int64
+): int64;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Index.Length() div 3;
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    const At: int64 := Middle * 3;
+    const Key: int64 := (cast Index[At] as int64);
+    if Code < Key then
+      High := Middle;
+    elsif Code > Key then
+      Low := Middle + 1;
+    elsif Index[At + 2] > 0 then
+      return cast Values[cast Index[At + 1] as int64] as int64;
+    else
+      return Fallback;
+    end if;
+  end while;
+
+  return Fallback;
+end function;
+
+// Look up the slice of Values mapped by Code without allocating.
+public function MappingRange(Index: array of uint32; Code: int64): Span;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Index.Length() div 3;
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    const At: int64 := Middle * 3;
+    const Key: int64 := (cast Index[At] as int64);
+    if Code < Key then
+      High := Middle;
+    elsif Code > Key then
+      Low := Middle + 1;
+    else
+      return Span(
+        First := cast Index[At + 1] as int64,
+        Count := cast Index[At + 2] as int64
+      );
+    end if;
+  end while;
+
+  return Span();
+end function;
+
 // Look up a canonical composition for a pair. Return -1 when absent.
 public function Pair(Words: array of uint32; First: int64; Second: int64): int64;
 begin

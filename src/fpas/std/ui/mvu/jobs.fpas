@@ -40,7 +40,7 @@ end record;
 // Remove the tracked generation at Index.
 public procedure Remove of TMsg(var Runs: array of WorkRun of TMsg; Index: int64);
 begin
-  Runs := Arrays.Slice(Runs, 0, Index) + Arrays.Slice(Runs, Index + 1, Runs.Length() - Index - 1);
+  Arrays.RemoveAt(var Runs, Index);
 end procedure;
 
 // Find the tracked generation or return -1.

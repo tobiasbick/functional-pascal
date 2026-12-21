@@ -45,9 +45,10 @@ end function;
 // Parse and validate the response status Line.
 public function Status(Line: array of uint8): result of (StatusLine, Model.HttpError);
 begin
-  if (Line.Length() < 13) or (Line[0] <> 72) or (Line[1] <> 84) or (Line[2] <> 84)
+  if (Line.Length() < 12) or (Line[0] <> 72) or (Line[1] <> 84) or (Line[2] <> 84)
     or (Line[3] <> 80) or (Line[4] <> 47) or (Line[5] <> 49) or (Line[6] <> 46)
-    or ((Line[7] <> 48) and (Line[7] <> 49)) or (Line[8] <> 32) or (Line[12] <> 32)
+    or ((Line[7] <> 48) and (Line[7] <> 49)) or (Line[8] <> 32)
+    or ((Line.Length() >= 13) and (Line[12] <> 32))
   then
     return Error(Model.HttpError.Protocol);
   end if;
@@ -61,9 +62,12 @@ begin
   end if;
   const Code: uint16 := (cast First as uint16 - 48) * 100 + (cast Second as uint16 - 48) * 10 +
     cast Third as uint16 - 48;
-  return Ok(
-    StatusLine(Status := Code, Reason := try Headers.DecodeValue(Line, 13), Http11 := Line[7] = 49)
-  );
+  const Reason: string := if Line.Length() = 12 then
+    ''
+  else
+    try Headers.DecodeValue(Line, 13)
+  end if;
+  return Ok(StatusLine(Status := Code, Reason := Reason, Http11 := Line[7] = 49));
 end function;
 
 // Parse a decimal Content-Length field with optional outer whitespace.

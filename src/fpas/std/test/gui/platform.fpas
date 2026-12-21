@@ -204,10 +204,12 @@ begin
   var Major: int32 := 0;
   var Minor: int32 := 0;
   if Extension(D, var Event, var Failure, var Major, var Minor) = 0 then
+    discard Disconnect(D);
     panic('BLOCKED: XTest is unavailable');
   end if;
   const Id: uint64 := Find(D, Caption);
   if Id = 0 then
+    discard Disconnect(D);
     panic('The private display has no window with this run ID');
   end if;
 
@@ -215,6 +217,7 @@ begin
   var Mode: int32 := 0;
   discard Current(D, var Initial, var Mode);
   if (Initial > 1) and (Initial <> Root(D)) and (Initial <> Id) then
+    discard Disconnect(D);
     panic('Unexpected window on the private display');
   end if;
 
@@ -491,7 +494,7 @@ begin
   elsif Op = Action.Close then
     Queue(Device, $10, 0, 0);
   elsif Op = Action.Click then
-    const Point: int64 := cast Top as int64 * 65536 + cast Left as int64;
+    const Point: int64 := (cast Top as int64 * 65536) + (cast Left as int64 and $ffff);
     // Both button messages supply their own coordinates. A separate WM_MOUSEMOVE
     // arms leave tracking against the physical pointer outside this desktop.
     Queue(Device, $201, 1, Point);

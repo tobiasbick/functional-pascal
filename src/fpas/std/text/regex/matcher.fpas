@@ -124,18 +124,13 @@ begin
     return Allowed.Invert;
   end if;
 
-  const Fold: array of int64 := Tables.Mapping(Input.FoldIndex, Input.FoldValues, Code);
-  const Key: int64 := if Fold.Length() = 0 then
-    Code
-  else
-    Fold[0]
-  end if;
-  const Equivalents: array of int64 := Tables.Mapping(Input.EquivIndex, Input.EquivValues, Key);
+  const Key: int64 := Tables.FirstMapping(Input.FoldIndex, Input.FoldValues, Code, Code);
+  const Equivalents: Tables.Span := Tables.MappingRange(Input.EquivIndex, Key);
   for Term: Model.Term in Allowed.Terms do
     var Matches: boolean := Passes(Input, Term, Code);
     if not Matches then
-      for Other: int64 in Equivalents do
-        if Passes(Input, Term, Other) then
+      for I: int64 := Equivalents.First to Equivalents.First + Equivalents.Count - 1 do
+        if Passes(Input, Term, cast Input.EquivValues[I] as int64) then
           Matches := true;
           break;
         end if;

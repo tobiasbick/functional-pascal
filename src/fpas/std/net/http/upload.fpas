@@ -138,10 +138,10 @@ begin
     if Remaining = 0 then
       return Error(Model.HttpError.UploadLength);
     end if;
-    const Limit: uint64 := if Remaining < 16384 then
+    const Limit: uint64 := if Remaining < 65536 then
       Remaining
     else
-      16384
+      65536
     end if;
     const Data: array of uint8 := try Hooks.Produce(Context, Offset, Limit);
     const Count: uint64 := cast Data.Length() as uint64;
@@ -158,16 +158,31 @@ begin
     end if;
 
     if Chunked then
-      const Tag: string := Format.UInt64(Count, Format.Radix.Hexadecimal) + #13#10;
-      discard try Wire.WriteAll(Link, Ops, var Horizon, Tag.ToUtf8Bytes());
+      const Tag: array of uint8 := (Format.UInt64(
+        Count, Format.Radix.Hexadecimal
+      ) + #13#10).ToUtf8Bytes();
+      const TagLen: int64 := Tag.Length();
+      const DataLen: int64 := Data.Length();
+      const Packet: array of uint8 := array.Generate(
+        TagLen + DataLen + 2,
+        function(I: int64): uint8 begin
+          if I < TagLen then
+            return Tag[I];
+          elsif I < TagLen + DataLen then
+            return Data[I - TagLen];
+          elsif I = TagLen + DataLen then
+            return cast 13 as uint8;
+          end if;
+
+          return cast 10 as uint8;
+        end function
+      );
+      discard try Wire.WriteAll(Link, Ops, var Horizon, Packet);
+    else
+      discard try Wire.WriteAll(Link, Ops, var Horizon, Data);
     end if;
 
-    discard try Wire.WriteAll(Link, Ops, var Horizon, Data);
     Written := Written + Count;
-    if Chunked then
-      discard try Wire.WriteAll(Link, Ops, var Horizon, #13#10.ToUtf8Bytes());
-    end if;
-
     Offset := Offset + Count;
   end while;
 

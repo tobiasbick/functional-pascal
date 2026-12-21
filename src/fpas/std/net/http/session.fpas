@@ -62,6 +62,7 @@ type ChannelGuard = record
   UpBox: Mailboxes.Mailbox of array of uint8;
   DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
   AckBox: Mailboxes.Mailbox of boolean;
+  ReleasedBox: Mailboxes.Mailbox of boolean;
 
   release procedure Close(Self: ChannelGuard);
   begin
@@ -72,6 +73,7 @@ type ChannelGuard = record
     Mailboxes.Close(Self.UpBox);
     Mailboxes.Close(Self.DownBox);
     Mailboxes.Close(Self.AckBox);
+    Mailboxes.Close(Self.ReleasedBox);
   end procedure;
 end record;
 
@@ -236,7 +238,8 @@ begin
     UploadEvents := UploadEvents,
     UpBox := UpBox,
     DownBox := DownBox,
-    AckBox := AckBox
+    AckBox := AckBox,
+    ReleasedBox := ReleasedBox
   );
 
   const Task: Pool.Job := Pool.Job(
@@ -316,7 +319,6 @@ begin
           when Pool.DownloadEvent.Done:
             discard Mailboxes.Offer(AckBox, true);
             discard Mailboxes.Receive(ReleasedBox, 5000);
-            Mailboxes.Close(ReleasedBox);
             return HopOutcome.Completed(
               Model.Response(Head := Info, Body := Bytes.Finish(Buffer)), Delivered
             );

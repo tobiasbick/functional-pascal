@@ -199,9 +199,8 @@ begin
   if Next <> Value then
     Frame.Messages := Frame.Messages + [Change(Next)];
     if Complete and (Title is Some(_)) then
-      using const Options: C.Block of Nav.ToastOptions := C.Allocate(1);
-      Options.Store(0, Nav.ToastOptions(Tone := 2));
-      discard Nav.Toast(Frame.Ui, Title.Unwrap(), Options.Address());
+      var Options: Nav.ToastOptions := Nav.ToastOptions(Tone := 2);
+      discard Nav.Toast(Frame.Ui, Title.Unwrap(), var Options);
     end if;
   end if;
 end procedure;

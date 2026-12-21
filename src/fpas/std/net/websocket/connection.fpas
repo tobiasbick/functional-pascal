@@ -41,11 +41,7 @@ function Prepare(Url: string; Key: string; Config: Model.Options): result of (Pl
 begin
   const At: Target.Destination := try Upgrade.Destination(Url);
   const Via: Proxy.Route := try Proxy.Resolve(At, Config.Proxy);
-  const Dial: Target.Destination := case Via of
-    when Proxy.Route.Direct: At;
-    when Proxy.Route.HttpProxy(const Server: Target.Destination, _): Server;
-    when Proxy.Route.HttpsTunnel(const Server: Target.Destination, _): Server;
-  end case;
+  const Dial: Target.Destination := Proxy.DialTarget(At, Via);
   const Start: uint64 := try Transport.Now();
   const Clock: Transport.Deadline := Transport.Deadline(
     Started := Start, Progress := Start, During := Http.Stage.Resolve,

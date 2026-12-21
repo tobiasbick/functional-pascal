@@ -259,7 +259,7 @@ begin
           S.DynIndex := S.DynIndex + 1;
         end while;
 
-        case Huffman.Build(S.DynLengths, 19, false) of
+        case Huffman.Build(S.DynLengths, 19, true) of
           when Some(const Table: Huffman.Table):
             S.CodeLenTable := Table;
           when None:

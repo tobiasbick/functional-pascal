@@ -129,12 +129,12 @@ begin
   // Non-final Fixed Huffman block (BFINAL=0, BTYPE=01 -> 0b010 = 2).
   PutBits(var S, var Output, 2, 3);
 
+  if S.Prev.Length() = 0 then
+    S.Prev := array.CreateFilled(32768, cast 0 as uint16);
+  end if;
+
   if (Input.Length() >= 3) and (S.Head.Length() = 0) then
-    S.Head := array.Generate(
-      4096, function(I: int64): int64 begin
-        return -1;
-      end function
-    );
+    S.Head := array.CreateFilled(4096, -1);
   end if;
 
   const Base: int64 := S.StreamPos;
@@ -214,11 +214,7 @@ begin
         S.Head[Bucket] := Position;
       end if;
 
-      if Position < 32768 then
-        S.Prev := S.Prev + [Link];
-      else
-        S.Prev[Position and 32767] := Link;
-      end if;
+      S.Prev[Position and 32767] := Link;
 
       Index := Index + 1;
     end while;

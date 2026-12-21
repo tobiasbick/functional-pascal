@@ -27,7 +27,7 @@ end record;
 // Return the decimal digit at Offset, or -1 outside the bytes or digit range.
 public function Digit(Bytes: array of uint8; Offset: int64): int64;
 begin
-  if Offset = Bytes.Length() then
+  if (Offset < 0) or (Offset >= Bytes.Length()) then
     return -1;
   end if;
   const Code: int64 := cast Bytes[Offset] as int64;

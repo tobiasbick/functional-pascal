@@ -37,17 +37,13 @@ begin
         return false;
       end if;
 
-      using const Options: C.Block of Native.MenuItemOptions := C.Allocate(1);
-      Options.Store(
-        0,
-        Native.MenuItemOptions(
-          Icon := Glyph,
-          Shortcut := Hint,
-          Danger := Danger,
-          Disabled := Disabled
-        )
+      var Options: Native.MenuItemOptions := Native.MenuItemOptions(
+        Icon := Glyph,
+        Shortcut := Hint,
+        Danger := Danger,
+        Disabled := Disabled
       );
-      return Native.MenuItem(Frame.Ui, Name.Unwrap(), Options.Address()) and not Disabled;
+      return Native.MenuItem(Frame.Ui, Name.Unwrap(), var Options) and not Disabled;
   end case;
 
   return false;

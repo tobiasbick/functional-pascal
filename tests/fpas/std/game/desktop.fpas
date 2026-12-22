@@ -1,0 +1,268 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Desktop;
+
+uses Std.Audio as A;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Game as G;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Graphics as Graphics;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type AppSpec = Desktop.Application of (int64, string, string, Counter.Frame);
+
+type Command = Host.Command of string;
+
+function Route(Event: W.Event; Input: Desktop.Context of int64): array of Host.Command of string;
+begin
+  return [];
+end function;
+
+function Draw(
+  Picture: Counter.Frame;
+  Textures: array of Graphics.Texture;
+  Surface: W.Snapshot
+): Graphics.Frame;
+begin
+  return Graphics.Frame(Revision := Surface.Revision);
+end function;
+
+function Sound(Item: G.Effect of string): option of Desktop.Cue;
+begin
+  Assert.Equal(2, Item.Step);
+  Assert.Equal('live', Item.Value);
+  return Some(Desktop.Cue.Clip(A.Clip.Tone(440.0, 12).Unwrap(), A.Playback(Gain := 0.0)));
+end function;
+
+@Test.Fact
+procedure ReservesDedicatedOutputAndDecoderThreads();
+begin
+  const Silent: Desktop.Options := Desktop.Options(Workers := 3);
+  Assert.Equal(3, Silent.ThreadLimit());
+  const Native: Desktop.Options := Desktop.Options(
+    Workers := 3,
+    Audio := Some(A.Options(MaxStreams := 4))
+  );
+  Assert.Equal(8, Native.ThreadLimit());
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSettingsBeforeOpeningAWindow();
+begin
+  const App: AppSpec := Desktop.Application(
+    Initial := Counter.Open(G.Options()), Route := Route, Draw := Draw, Effect := Sound
+  );
+  for InvalidOptions: Desktop.Options in [
+    Desktop.Options(Workers := 0),
+    Desktop.Options(Workers := 257),
+    Desktop.Options(Audio := Some(A.Options(MaxStreams := -1))),
+    Desktop.Options(Graphics := Graphics.Options(MaxTextures := 0))
+  ] do
+    Assert.IsTrue(Desktop.Run(App, InvalidOptions) is Error(Desktop.DesktopError.InvalidOptions));
+  end for;
+  const Bad: Desktop.Options := Desktop.Options(Window := W.Options(Width := 0));
+  Assert.IsTrue(
+    Desktop.Run(App, Bad) is Error(Desktop.DesktopError.Window(W.WindowError.InvalidOptions))
+  );
+end procedure;
+
+function Selected(): option of W.Backend;
+begin
+  case Process.Environment('FPAS_TEST_GAME') of
+    when Ok('yes'):
+      return Some(W.Backend.Automatic);
+    when Ok('wayland'):
+      return Some(W.Backend.Wayland);
+    when Ok('x11'):
+      return Some(W.Backend.X11);
+    when Ok(_), Error(_):
+      return None;
+  end case;
+end function;
+
+function Settings(Backend: W.Backend): Desktop.Options;
+begin
+  return Desktop.Options(
+    Window := W.Options(Title := 'Game host test', Width := 320, Height := 180, Desktop := Backend),
+    Graphics := Graphics.Options(Size := Graphics.Grid(Width := 160, Height := 90)), Workers := 1
+  );
+end function;
+
+function Example(): AppSpec;
+begin
+  return Desktop.Application(
+    Initial := Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    Route := Route, Draw := Draw, Effect := Sound,
+    Start := [
+      Command.Input(G.Action(Target := 1, Sequence := 0, Value := 'past')),
+      Command.Input(G.Action(Target := 2, Sequence := 0, Value := 'live')),
+      Command.Replay, Command.Step
+    ], Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+        return (Model = 2) and (Counters.Frames > 0);
+      end function
+    )
+  );
+end function;
+
+function Block(Gate: Boxes.Mailbox of boolean): function(): string;
+begin
+  return function(): string begin
+    if Boxes.Receive(Gate, 15000) is Boxes.Delivery.Received(true) then
+      return 'past';
+    end if;
+
+    return 'cancelled';
+  end function;
+end function;
+
+function Invalid(
+  Picture: Counter.Frame;
+  Textures: array of Graphics.Texture;
+  Surface: W.Snapshot
+): Graphics.Frame;
+begin
+  return Graphics.Frame(Revision := Surface.Revision, Camera := Graphics.Camera(Zoom := 0));
+end function;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure AFrameErrorSettlesWorkAndTheNextRunCanWakeAnIdleWindow();
+begin
+  const Backend: option of W.Backend := Selected();
+  if Backend is None then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap());
+  const Gate: Boxes.Mailbox of boolean := Boxes.Open(1);
+  const Broken: AppSpec := Example() with
+    Start := [Command.Defer('worker', 0, Block(Gate)), Command.Step];
+    Draw := Invalid;
+  end with;
+  Assert.IsTrue(
+    Desktop.Run(
+      Broken,
+      Options
+    ) is Error(Desktop.DesktopError.Graphics(Graphics.GraphicsError.InvalidFrame))
+  );
+
+  const Live: AppSpec := Example() with
+    Start := [
+      Command.Defer('worker', 0, Block(Gate)),
+      Command.Input(G.Action(Target := 2, Sequence := 0, Value := 'live')),
+      Command.Replay,
+      Command.Step
+    ];
+    Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+        if (Model = 0) and (Counters.Frames > 0) then
+          discard Boxes.Offer(Gate, true);
+        end if;
+
+        return (Model = 2) and (Counters.Wakes > 0);
+      end function
+    );
+  end with;
+  const Final: Desktop.Report of int64 := Desktop.Run(Live, Options).Unwrap();
+  Boxes.Close(Gate);
+  Assert.Equal(2, Final.Step);
+  Assert.Equal(2, Final.Model);
+  Assert.IsTrue(Final.Counters.IdleWaits > 0);
+  Assert.IsTrue(Final.Counters.Wakes > 0);
+  Assert.IsTrue(Final.Counters.Displayed.Unwrap().View is Some(_));
+  Assert.Equal(1, Final.Counters.Historical);
+  Assert.Equal(1, Final.Counters.Effects);
+  Assert.Equal(1, Final.Counters.Audio.Muted);
+  Assert.Equal(0, Final.Counters.Audio.Failures);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure AudioStartupFailureKeepsTheSameCommittedModel();
+begin
+  const Backend: option of W.Backend := Selected();
+  if Backend is None then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    Audio := Some(A.Options(OutputId := 'unavailable-endpoint'));
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 10000);
+  end with;
+  const Final: Desktop.Report of int64 := Desktop.Run(Example(), Options).Unwrap();
+  Assert.Equal(2, Final.Model);
+  Assert.Equal(1, Final.Counters.Effects);
+  Assert.Equal(1, Final.Counters.Historical);
+  Assert.Equal(1, Final.Counters.Audio.Muted);
+  Assert.Equal(0, Final.Counters.Audio.Submitted);
+  Assert.Equal(1, Final.Counters.Audio.Failures);
+  Assert.IsTrue(Final.Counters.Audio.LastFailure is Some(A.AudioError.NoOutput));
+end procedure;
+
+function Cues(Item: G.Effect of string): option of Desktop.Cue;
+begin
+  if Item.Value = 'stream' then
+    return Some(Desktop.Cue.Stream('missing-game-audio-file.wav', A.Playback()));
+  end if;
+
+  if Item.Value = 'invalid' then
+    return Some(Desktop.Cue.Stream('', A.Playback()));
+  end if;
+
+  return Sound(Item);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure ARejectedCueAndAFailedStreamDoNotInterruptLivePlayback();
+begin
+  const Backend: option of W.Backend := Selected();
+  if (Backend is None) or not (Process.Environment('FPAS_TEST_AUDIO') is Ok('yes')) then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    Audio := Some(A.Options(MaxStreams := 1));
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 10000);
+  end with;
+  const Game: AppSpec := Example() with
+    Initial := Counter.Open(G.Options());
+    Start := [
+      Command.Defer(
+        'load', 0, function(): string begin
+          return 'past';
+        end function
+      ),
+      Command.Input(G.Action(Target := 2, Sequence := 0, Value := 'invalid')),
+      Command.Input(G.Action(Target := 2, Sequence := 1, Value := 'stream')),
+      Command.Input(G.Action(Target := 2, Sequence := 2, Value := 'live')),
+      Command.Replay, Command.Step
+    ];
+    Effect := Cues;
+    Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+        return (Model >= 3) and (Counters.Audio.Ended > 0) and (Counters.Audio.Failures >= 2);
+      end function
+    );
+  end with;
+
+  const Final: Desktop.Report of int64 := Desktop.Run(Game, Options).Unwrap();
+  Assert.Equal(Final.Step, Final.Model);
+  Assert.Equal(3, Final.Counters.Effects);
+  Assert.Equal(1, Final.Counters.Historical);
+  const Finished: Desktop.AudioStatistics := Final.Counters.Audio;
+  Assert.IsTrue(Finished.Output is Some(_));
+  Assert.Equal(2, Finished.Submitted);
+  Assert.Equal(1, Finished.Started);
+  Assert.Equal(1, Finished.Ended);
+  Assert.Equal(2, Finished.Failures);
+  Assert.IsTrue(Finished.LastFailure is Some(A.AudioError.Io(_)));
+end procedure;
+
+end unit;
+

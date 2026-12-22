@@ -1,0 +1,41 @@
+// [Documentation](../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Native.Game.Courier;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure RunsTheRoundTripAndSilentReplayWithOnlyTheInstalledSdk();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/game/courier');
+  discard Dir.Create(Harness.Join(Work.Directory, 'courier')).Unwrap();
+  for Name: string in [
+    'main.fpas',
+    'courier/art.fpas',
+    'courier/route.fpas',
+    'courier/trace.fpas'
+  ] do
+    discard File.Copy(Harness.Join(Source, Name), Harness.Join(Work.Directory, Name)).Unwrap();
+  end for;
+
+  discard Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['build', 'main.fpas', 'courier.exe'],
+    0,
+    120000
+  );
+  Harness.Run(
+    Work.Directory, 'courier.exe', ['--headless'], 0,
+    'Headless steps 256 turnaround 416 position 160 contacts 64' + #10 +
+    'Live 64 history 64 replay playback 0' + #10, []
+  );
+end procedure;
+
+end unit;
+

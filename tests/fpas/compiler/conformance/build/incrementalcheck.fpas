@@ -303,9 +303,15 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
   const Shared: string := Harness.Join(Folder, 'lib.fpas');
-  const Prefix: string := 'unit Lib; public function Value(): int64; begin return ';
+  const Header: string := '// [Documentation](README.md)'#10#10;
+  const Prefix: string := Header + 'unit Lib;'#10#10'// Return the shared value.'#10 +
+    'public function Value(): int64; begin return ';
   const Suffix: string := '; end function; end unit;';
   const Time: Fs.FileTime := Fs.FileTime(Seconds := 1700000000, Nanoseconds := 0);
+  Harness.Write(
+    Folder, 'README.md',
+    'The [first](first.fpas) and [second](second.fpas) programs use the [library](lib.fpas).'#10
+  );
   Harness.Write(Folder, 'lib.fpas', Prefix + '1' + Suffix);
   Harness.Write(
     Folder,
@@ -315,7 +321,7 @@ begin
   for Name: string in ['first', 'second'] do
     Harness.Write(
       Folder, Name + '.fpas',
-      'program Demo; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
+      Header + 'program Demo; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
     );
     Harness.Write(
       Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +

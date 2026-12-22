@@ -1,0 +1,362 @@
+// [Documentation](../../../../docs/pascal/std/game/desktop.md)
+
+unit Std.Game.Desktop;
+
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Game as Game;
+uses Std.Game.Desktop.Platform as Platform;
+uses Std.Game.Desktop.Sound as Sound;
+uses Std.Game.Host as Host;
+uses Std.Game.Host.Schedule as Schedule;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+// Window, renderer, optional audio and worker settings for a native run.
+public type Options = Platform.Options;
+
+// Playback of a clip or a file resolved by an application on the owner thread.
+public type Cue = Sound.Cue;
+
+// Observed playback and failures of the optional output.
+public type AudioStatistics = Sound.Statistics;
+
+// Recorded presentation, timing and audio counters.
+public type Statistics = Platform.Statistics;
+
+// Host, clock, window and graphics errors.
+public type DesktopError = Platform.DesktopError;
+
+// Input context for the latest committed TModel. Use the displayed viewport for picking.
+public type Context of TModel = record
+  // Most recently committed application state.
+  public Model: TModel;
+  // Number of completed steps.
+  public Step: int64;
+  // Monotonic event number within this window.
+  public Sequence: int64;
+  // Whether time is paused or suspended.
+  public Paused: boolean;
+  // Last successfully presented viewport.
+  public View: option of G.Viewport;
+end record;
+
+// Application adapters for the TModel simulation, TAction input, TEffect output and TFrame view.
+public type Application of (TModel, TAction, TEffect, TFrame) = record
+  // Initial simulation, optionally restored from a replay.
+  public Initial: Game.Session of (TModel, TAction, TEffect, TFrame);
+  // Images to upload once before the first frame. Their array order determines texture indices.
+  public Images: array of G.Image := [];
+  // Commands to dispatch after all selected services have started.
+  public Start: array of Host.Command of TAction := [];
+  // Translate Event using State. Return commands in owner order.
+  public Route: function(
+    Event: W.Event;
+    State: Context of TModel
+  ): array of Host.Command of TAction;
+  // Convert Picture to ordered sprites with the uploaded Textures and current Surface.
+  public Draw: function(
+    Picture: TFrame;
+    Textures: array of G.Texture;
+    Surface: W.Snapshot
+  ): G.Frame;
+  // Handle a live effect Item after commit and optionally return one sound cue.
+  public Effect: function(Item: Game.Effect of TEffect): option of Cue;
+  // Optionally finish after a pass with the given Model and Counters.
+  public Finished: option of function(Model: TModel; Counters: Statistics): boolean := None;
+end record;
+
+// Final TModel and device measurements copied out before releasing the desktop.
+public type Report of TModel = record
+  // Final application state without device resources.
+  public Model: TModel;
+  // Final committed step, including steps before this run.
+  public Step: int64;
+  // Statistics for this run only.
+  public Counters: Statistics;
+end record;
+
+function Events of (TModel, TAction, TEffect, TFrame)(
+  Owner: W.Handle;
+  var State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  var Stats: Statistics
+): result of (boolean, DesktopError);
+begin
+  // Keep the owner available for worker reports and due ticks during an input burst.
+  for Index: int64 := 1 to 64 do
+    const Pending: option of W.Event := try Platform.WindowResult(W.Poll(Owner));
+    if Pending is None then
+      break;
+    end if;
+    const Event: W.Event := Pending.Unwrap();
+    Stats.Events := Stats.Events + 1;
+    if Event.Kind = W.Kind.Close then
+      discard try Platform.HostResult(Host.Send(var State, Host.Command.Close));
+      return Ok(false);
+    end if;
+
+    if Event.Kind = W.Kind.Wake then
+      Stats.Wakes := Stats.Wakes + 1;
+    end if;
+
+    if (Event.Kind = W.Kind.Geometry) or (Event.Kind = W.Kind.Redraw) or (Event.Kind =
+      W.Kind.Overflow)
+    then
+      discard try Platform.HostResult(Host.Send(var State, Host.Command.Redraw));
+    end if;
+
+    const Current: Game.Session of (TModel, TAction, TEffect, TFrame) := State.Snapshot();
+    const View: option of G.Viewport := if Stats.Displayed is Some(_) then
+      Stats.Displayed.Unwrap().View
+    else
+      None
+    end if;
+    const Input: Context of TModel := Context(
+      Model := Current.Model(), Step := Current.StepNumber(),
+      Sequence := Stats.Events, Paused := Current.Paused(), View := View
+    );
+    for Item: Host.Command of TAction in App.Route(Event, Input) do
+      discard try Platform.HostResult(Host.Send(var State, Item));
+      if not State.IsOpen() then
+        return Ok(false);
+      end if;
+    end for;
+  end for;
+
+  return Ok(true);
+end function;
+
+function Loop of (TModel, TAction, TEffect, TFrame)(
+  Owner: W.Handle;
+  Renderer: G.Renderer;
+  Textures: array of G.Texture;
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  Settings: Options;
+  var State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  InitialAudio: AudioStatistics;
+  Service: procedure(var Counters: AudioStatistics; Request: option of Cue)
+): result of (Report of TModel, DesktopError);
+begin
+  const Initial: W.Snapshot := try Platform.WindowResult(W.Inspect(Owner));
+  var Stats: Statistics := Statistics(Desktop := Initial.Desktop, Audio := InitialAudio);
+  var Cursor: Host.Cursor := Host.Cursor();
+  var Retry: option of uint64 := None;
+  for Item: Host.Command of TAction in App.Start do
+    discard try Platform.HostResult(Host.Send(var State, Item));
+    if not State.IsOpen() then
+      break;
+    end if;
+  end for;
+
+  while State.IsOpen() do
+    const ContinueRun: boolean := try Events(Owner, var State, App, var Stats);
+    if not ContinueRun then
+      break;
+    end if;
+    const Surface: W.Snapshot := try Platform.WindowResult(W.Inspect(Owner));
+    const Hidden: boolean := not Surface.Visible or Surface.Transitioning or (Surface.Width = 0)
+      or (Surface.Height = 0);
+    discard try Platform.HostResult(Host.Send(var State, Host.Command.Suspend(Hidden)));
+    const Sample: uint64 := try Platform.Now();
+    if Hidden then
+      Retry := None;
+    elsif (Retry is Some(_)) and (Retry.Unwrap() <= Sample) then
+      discard try Platform.HostResult(Host.Send(var State, Host.Command.Redraw));
+    end if;
+    const Batch: Host.Pass of TEffect := try Platform.HostResult(Host.Pump(var State, Sample));
+    Stats.Steps := Stats.Steps + Batch.Steps;
+    if Batch.Overloaded then
+      Stats.Overloads := Stats.Overloads + 1;
+    end if;
+
+    if Batch.Debt > Stats.PeakDebt then
+      Stats.PeakDebt := Batch.Debt;
+    end if;
+
+    if Batch.Historical then
+      Stats.Historical := Stats.Historical + Batch.Effects.Length();
+    end if;
+
+    Service(var Stats.Audio, None);
+    for Item: Game.Effect of TEffect in Host.TakeLive(var Cursor, Batch) do
+      Stats.Effects := Stats.Effects + 1;
+      const Request: option of Cue := App.Effect(Item);
+      if Request is Some(_) then
+        Service(var Stats.Audio, Request);
+      end if;
+    end for;
+
+    if Batch.Draw then
+      const Picture: TFrame := Game.Describe(State.Snapshot());
+      const Frame: G.Frame := App.Draw(Picture, Textures, Surface);
+      case G.Draw(
+        Renderer, Frame with
+          Revision := Surface.Revision;
+        end with
+      ) of
+        when Error(const Problem: G.GraphicsError):
+          return Error(DesktopError.Graphics(Problem));
+        when Ok(const Result: G.Report):
+          if Result.Status = G.Status.Presented then
+            Retry := None;
+            Stats.Displayed := Some(Result);
+            Stats.Frames := Stats.Frames + 1;
+          else
+            Stats.Retries := Stats.Retries + 1;
+            // A transient surface change must not consume a later animation request.
+            Retry := Schedule.After(try Platform.Now(), Some(8000000));
+          end if;
+      end case;
+    end if;
+
+    if App.Finished is Some(_) then
+      const Done: function(Model: TModel; Counters: Statistics): boolean := App.Finished.Unwrap();
+      if Done(State.Snapshot().Model(), Stats) then
+        break;
+      end if;
+    end if;
+    const Next: option of uint64 := Schedule.Earlier(Batch.DeadlineNs, Retry);
+    const Deadline: option of uint64 := try Platform.Deadline(Next, Settings.DeadlineMs);
+    if Deadline is None then
+      Stats.IdleWaits := Stats.IdleWaits + 1;
+    end if;
+
+    discard try Platform.WindowResult(W.Wait(Owner, Deadline));
+  end while;
+
+  Service(var Stats.Audio, None);
+  return Ok(
+    Report(
+      Model := State.Snapshot().Model(),
+      Step := State.Snapshot().StepNumber(),
+      Counters := Stats
+    )
+  );
+end function;
+
+function Signal(Owner: W.Handle): result of (W.Token, G.GraphicsError);
+begin
+  case W.WakeToken(Owner) of
+    when Error(const Problem: W.WindowError):
+      return Error(G.GraphicsError.WindowFailed(Problem));
+    when Ok(const Token: W.Token):
+      return Ok(Token);
+  end case;
+end function;
+
+function Present of (TModel, TAction, TEffect, TFrame)(
+  Within: Threads.Scope;
+  Owner: W.Handle;
+  Renderer: G.Renderer;
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  Settings: Options;
+  Outbox: Boxes.Mailbox of result of (Report of TModel, DesktopError)
+): result of (boolean, G.GraphicsError);
+begin
+  var Images: array of G.Texture := [];
+  for Image: G.Image in App.Images do
+    const Key: G.Texture := try G.Upload(Renderer, Image);
+    Images := Images + [Key];
+  end for;
+  const Textures: array of G.Texture := Images;
+  const Token: W.Token := try Signal(Owner);
+
+  return Ok(
+    Sound.Run(
+      Within,
+      Settings.Audio,
+      function(
+        Initial: AudioStatistics;
+        Service: procedure(var Counters: AudioStatistics; Request: option of Cue)
+      ): boolean begin
+        var State: Host.Session of (TModel, TAction, TEffect, TFrame) := Host.Open(
+          Within,
+          App.Initial,
+          Settings.Workers,
+          Some(Platform.WakeFor(Token))
+        );
+        const Outcome: result of (Report of TModel, DesktopError) := Loop(
+          Owner,
+          Renderer,
+          Textures,
+          App,
+          Settings,
+          var State,
+          Initial,
+          Service
+        );
+        Host.Close(var State);
+        return Boxes.Offer(Outbox, Outcome) = Boxes.Admission.Accepted;
+      end function
+    )
+  );
+end function;
+
+function Render of (TModel, TAction, TEffect, TFrame)(
+  Within: Threads.Scope;
+  Owner: W.Handle;
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  Settings: Options
+): result of (Report of TModel, DesktopError);
+begin
+  // WithRenderer returns a boolean. Pass the typed loop result through a single owner slot.
+  const Outbox: Boxes.Mailbox of result of (Report of TModel, DesktopError) := Boxes.Open(1);
+  const Finished: result of (boolean, G.GraphicsError) := G.WithRenderer(
+    Owner,
+    Settings.Graphics,
+    function(Window: W.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError) begin
+      return Present(Within, Window, Renderer, App, Settings, Outbox);
+    end function
+  );
+  const Reply: Boxes.Delivery of result of (Report of TModel, DesktopError) := Boxes.Receive(
+    Outbox,
+    0
+  );
+  Boxes.Close(Outbox);
+  case Finished of
+    when Error(const Problem: G.GraphicsError):
+      return Error(DesktopError.Graphics(Problem));
+    when Ok(_):
+      case Reply of
+        when Boxes.Delivery.Received(const Answer: result of (Report of TModel, DesktopError)):
+          return Answer;
+        when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+          panic('Missing game loop result');
+      end case;
+  end case;
+end function;
+
+function WindowLoop of (TModel, TAction, TEffect, TFrame)(
+  Within: Threads.Scope;
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  Settings: Options
+): result of (result of (Report of TModel, DesktopError), W.WindowError);
+begin
+  using const Owner: W.Handle := try W.Open(Settings.Window);
+  return Ok(Render(Within, Owner, App, Settings));
+end function;
+
+// Run App with Settings on the calling thread. Return its final TModel and device measurements.
+// TAction is the input, TEffect the committed output and TFrame the description used for drawing.
+// Enter once from outside a task scope. The host opens one shared thread scope.
+public function Run of (TModel, TAction, TEffect, TFrame)(
+  App: Application of (TModel, TAction, TEffect, TFrame);
+  Settings: Options
+): result of (Report of TModel, DesktopError);
+ensures (Value: result of (Report of TModel, DesktopError)): not Value.IsOk()
+  or (Value.Unwrap().Step >= App.Initial.StepNumber());
+begin
+  if not Settings.IsValid() then
+    return Error(DesktopError.InvalidOptions);
+  end if;
+
+  return Threads.Run(
+    function(Within: Threads.Scope): result of (Report of TModel, DesktopError) begin
+      return try Platform.WindowResult(WindowLoop(Within, App, Settings));
+    end function, Settings.ThreadLimit()
+  );
+end function;
+
+end unit;
+

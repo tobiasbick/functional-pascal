@@ -1,0 +1,281 @@
+// [Documentation](../../../../docs/pascal/std/game/courier.md)
+
+program NightMail;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Execution.Timers as Timers;
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Courier.Art as Art;
+uses Courier.Route as Route;
+uses Courier.Trace as Trace;
+
+type Command = Host.Command of Route.Action;
+
+type App = Desktop.Application of (Route.Walker, Route.Action, Route.Contact, Route.Picture);
+
+function Bind(Code: int32; Pressed: boolean): option of Route.Action;
+begin
+  if (Code <> W.Left) and (Code <> W.Right) then
+    return None;
+  end if;
+
+  if not Pressed then
+    return Some(Route.Action.Release);
+  end if;
+
+  return if Code = W.Left then
+    Some(Route.Action.West)
+  else
+    Some(Route.Action.East)
+  end if;
+end function;
+
+function Input(Event: W.Event; State: Desktop.Context of Route.Walker): array of Command;
+begin
+  if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
+    return [
+      Command.Input(
+        Game.Action(
+          Target := State.Step + 1, Sequence := State.Sequence,
+          Value := Route.Action.Lost, Key := Game.KeyChange.FocusLost
+        )
+      )
+    ];
+  end if;
+
+  if (Event.Kind <> W.Kind.Key) or Event.Repeated then
+    return [];
+  end if;
+
+  if Event.Pressed then
+    case Event.Code of
+      when W.Escape:
+        return [Command.Close];
+      when W.Space:
+        return [Command.Pause(not State.Paused)];
+      when W.Enter, W.KeypadEnter:
+        return if State.Paused then
+          []
+        else
+          [Command.Step]
+        end if;
+      when 19:
+        return [Command.Redraw];
+      else
+        null;
+    end case;
+  end if;
+
+  const Mapped: option of Game.Action of Route.Action := Game.MapKey(
+    State.Step + 1, State.Sequence, Event.Code, Event.Pressed, Bind
+  );
+  return if Mapped is Some(_) then
+    [Command.Input(Mapped.Unwrap())]
+  else
+    []
+  end if;
+end function;
+
+function Footstep(Frequency: float64): A.Clip;
+begin
+  // A short impact and a quieter scrape on the stone path.
+  const Samples: array of float32 := array.Generate(
+    2880, function(I: int64): float32 begin
+      const T: float64 := (cast I as float64) / 2880.0;
+      const Decay: float64 := (1.0 - T) * (1.0 - T);
+      const Impact: float64 := Math.Sin(Math.Tau * T * 0.06 * (Frequency - T * 45.0));
+      const Grain: float64 := (cast ((I * 137 + I * I * 47) mod 211) as float64) / 105.0 - 1.0;
+      return cast (Decay * (Impact * 0.48 + Grain * Decay * 0.11)) as float32;
+    end function
+  );
+  return A.Clip.FromPcm(A.Format(), Samples).Unwrap();
+end function;
+
+function Sounds(
+  Left: A.Clip;
+  Right: A.Clip
+): function(Item: Game.Effect of Route.Contact): option of Desktop.Cue;
+begin
+  return function(Item: Game.Effect of Route.Contact): option of Desktop.Cue begin
+    const Clip: A.Clip := if Item.Value = Route.Contact.Left then
+      Left
+    else
+      Right
+    end if;
+    return Some(Desktop.Cue.Clip(Clip, A.Playback(Gain := 0.17)));
+  end function;
+end function;
+
+function Ready(): Route.Action;
+begin
+  // A bounded demonstration of a worker waking an idle turn.
+  discard Timers.Sleep(Time.FromMilliseconds(150)).Unwrap();
+  return Route.Action.East;
+end function;
+
+function Build(Turns: boolean; Once: boolean; Wake: boolean; Replay: boolean): App;
+begin
+  var Start: array of Command := [];
+  if Wake then
+    Start := [Command.Defer('route', 0, Ready), Command.Step];
+  elsif Replay then
+    Start := array.CreateFilled(16, Command.Replay);
+  end if;
+
+  var Finished: option of function(
+    Model: Route.Walker;
+    Counters: Desktop.Statistics
+  ): boolean := None;
+  if Once then
+    Finished := Some(
+      function(Model: Route.Walker; Counters: Desktop.Statistics): boolean begin
+        if Counters.Frames = 0 then
+          return false;
+        end if;
+
+        if Wake then
+          return Counters.Steps = 1;
+        end if;
+
+        if Replay then
+          return Counters.Steps = 16;
+        end if;
+
+        return Turns or (Counters.Steps >= 18);
+      end function
+    );
+  end if;
+
+  return Desktop.Application(
+    Initial := Route.Start(Turns),
+    Images := Art.Images(),
+    Start := Start,
+    Route := Input,
+    Draw := Art.Draw,
+    Effect := Sounds(Footstep(156.0), Footstep(132.0)),
+    Finished := Finished
+  );
+end function;
+
+function Protocol(Backend: W.Backend): string;
+begin
+  return case Backend of
+    when W.Backend.Win32: 'Win32';
+    when W.Backend.Wayland: 'Wayland';
+    when W.Backend.X11: 'X11';
+    when W.Backend.Automatic: 'auto';
+  end case;
+end function;
+
+function Client(Id: string): string;
+begin
+  if Strings.StartsWith(Id, 'pulse:') then
+    return 'PulseAudio';
+  elsif Strings.StartsWith(Id, 'pipewire:') then
+    return 'PipeWire';
+  end if;
+
+  return 'WASAPI';
+end function;
+
+procedure Print(Report: Desktop.Report of Route.Walker);
+begin
+  const Stats: Desktop.Statistics := Report.Counters;
+  const Audio: Desktop.AudioStatistics := Stats.Audio;
+  Console.WriteLn(
+    $"{Protocol(Stats.Desktop)} steps {Report.Step} position {Report.Model.X} contacts {Report.Model.Steps}"
+  );
+  Console.WriteLn(
+    $"Frames {Stats.Frames} retries {Stats.Retries} wakes {Stats.Wakes} live {Stats.Effects} history {Stats.Historical}"
+  );
+  Console.WriteLn(
+    $"Audio submitted {Audio.Submitted} started {Audio.Started} ended {Audio.Ended} muted {Audio.Muted} failures {Audio.Failures}"
+  );
+  if Audio.Output is Some(_) then
+    const Info: A.OutputInfo := Audio.Output.Unwrap();
+    Console.WriteLn($"Output {Client(Info.Endpoint.Id)} {Info.SampleRate} Hz");
+  end if;
+
+  if Audio.LastFailure is Some(_) then
+    Console.WriteErrorLn(Audio.LastFailure.Unwrap());
+  end if;
+end procedure;
+
+function Run(
+  Args: array of string
+): result of (Desktop.Report of Route.Walker, Desktop.DesktopError);
+ensures (Value: result of (Desktop.Report of Route.Walker, Desktop.DesktopError)): not Value.IsOk()
+  or (Value.Unwrap().Step >= 0);
+begin
+  const Wake: boolean := '--wake' in Args;
+  const Replay: boolean := '--replay' in Args;
+  const Turns: boolean := Wake or Replay or ('--turns' in Args);
+  const Once: boolean := Wake or Replay or ('--once' in Args);
+  const Backend: W.Backend := if '--x11' in Args then
+    W.Backend.X11
+  elsif '--wayland' in Args then
+    W.Backend.Wayland
+  else
+    W.Backend.Automatic
+  end if;
+  var Id: string := '';
+  for Index: int64 := 0 to Args.Length() - 2 do
+    if Args[Index] = '--output' then
+      Id := Args[Index + 1];
+    end if;
+  end for;
+  const Sound: option of A.Options := if '--mute' in Args then
+    None
+  else
+    Some(A.Options(OutputId := Id, MaxStreams := 0))
+  end if;
+  const Demo: App := Build(Turns, Once, Wake, Replay);
+  const Limit: option of uint64 := if Once then
+    Some(Time.MonotonicMilliseconds().Unwrap() + 10000)
+  else
+    None
+  end if;
+  return Desktop.Run(
+    Demo, Desktop.Options(
+      Window := W.Options(Title := 'Night Mail', Desktop := Backend),
+      Graphics := G.Options(Size := G.Grid(Width := 320, Height := 180)), Audio := Sound,
+      Workers := 1, DeadlineMs := Limit
+    )
+  );
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if '--headless' in Args then
+    if not (Trace.Run() is Ok(true)) then
+      Console.WriteErrorLn('The walk did not match its replay.');
+      Process.SetExitCode(1);
+    end if;
+
+    return;
+  end if;
+
+  Console.WriteLn(
+    'Night Mail | Left and Right turn | Space pauses | Enter steps | R redraws | Esc closes'
+  );
+  case Run(Args) of
+    when Ok(const Answer: Desktop.Report of Route.Walker):
+      Print(Answer);
+    when Error(const Problem: Desktop.DesktopError):
+      Console.WriteErrorLn(Problem);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

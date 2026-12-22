@@ -129,6 +129,16 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
   begin
     return Self.Timer.Paused;
   end function;
+
+  // Return the delay from the latest time sample on Self to the next tick.
+  // A paused or turn-based session has no tick deadline. Zero means a tick is overdue.
+  public function TickDelayNs(
+    Self: Session of (TModel, TAction, TEffect, TFrame)
+  ): option of uint64;
+  ensures (Delay: option of uint64): (Delay is None) or (Delay.Unwrap() <= 1000000000);
+  begin
+    return Self.Timer.TickDelayNs();
+  end function;
 end record;
 
 // Start at step zero with Initial of type TModel and validated Settings.

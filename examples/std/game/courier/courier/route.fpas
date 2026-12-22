@@ -1,0 +1,119 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.Route;
+
+uses Std.Game as Game;
+uses Std.Math as Math;
+
+// A command from a direction key, focus change or route preparation job.
+public type Action = enum
+  // Face the western marker.
+  West;
+  // Face the eastern marker.
+  East;
+  // Keep the current direction.
+  Release;
+  // Forget physical keys after a focus change.
+  Lost;
+end enum;
+
+// Ground contact of one boot.
+public type Contact = enum
+  // Left boot.
+  Left;
+  // Right boot.
+  Right;
+end enum;
+
+// Simulation coordinates and gait, independent of the window and audio session.
+public type Walker = record
+  // Horizontal ground contact in world pixels.
+  public X: int32 := 160;
+  // Signed movement per update.
+  public Speed: int32 := 2;
+  // Eighths of a stride.
+  public Phase: int64 := 0;
+  // Ground contacts since the first step.
+  public Steps: int64 := 0;
+end record;
+
+// Description of a courier in the world.
+public type Picture = record
+  // Horizontal position at this frame.
+  public X: int32;
+  // Whether to mirror the drawing.
+  public West: boolean;
+  // Whether the current foot has left the ground.
+  public Raised: boolean;
+end record;
+
+// Apply the orders in Tick to Current, move between the two markers and report ground contact.
+public function Update(
+  Current: Walker;
+  Tick: Game.Tick of Action
+): Game.Transition of (Walker, Contact);
+ensures (Next: Game.Transition of (Walker, Contact)): (Next.Model.X >= 160)
+  and (Next.Model.X <= 416) and (Next.Effects.Length() <= 1);
+begin
+  var Next: Walker := Current;
+  for Item: Game.Action of Action in Tick.Actions do
+    case Item.Value of
+      when Action.West:
+        Next.Speed := -2;
+      when Action.East:
+        Next.Speed := 2;
+      when Action.Release, Action.Lost:
+        null;
+    end case;
+  end for;
+
+  if Next.X <= 160 then
+    Next.Speed := 2;
+  elsif Next.X >= 416 then
+    Next.Speed := -2;
+  end if;
+
+  Next.X := Next.X + Next.Speed;
+  Next.Phase := (Next.Phase + 1) mod 8;
+  if Next.Phase mod 4 <> 0 then
+    return Game.Transition(Model := Next);
+  end if;
+
+  Next.Steps := Next.Steps + 1;
+  const Boot: Contact := if Next.Phase = 0 then
+    Contact.Left
+  else
+    Contact.Right
+  end if;
+  return Game.Transition(Model := Next, Effects := [Boot]);
+end function;
+
+// Interpolate between Previous and Current with Fraction as the weight of Current.
+public function View(Previous: Walker; Current: Walker; Fraction: float64): Picture;
+requires (Fraction >= 0.0) and (Fraction <= 1.0);
+ensures (Frame: Picture): (Frame.X >= 160) and (Frame.X <= 416);
+begin
+  const Delta: int32 := cast Math.Round(
+    Fraction * (cast (Current.X - Previous.X) as float64)
+  ) as int32;
+  return Picture(
+    X := Previous.X + Delta,
+    West := Current.Speed < 0,
+    Raised := Current.Phase mod 4 >= 2
+  );
+end function;
+
+// Start the walk at the western marker. Use explicit steps for Turns and 20 Hz otherwise.
+public function Start(Turns: boolean): Game.Session of (Walker, Action, Contact, Picture);
+ensures (State: Game.Session of (Walker, Action, Contact, Picture)): State.StepNumber() = 0;
+begin
+  const Mode: Game.Mode := if Turns then
+    Game.Mode.TurnBased
+  else
+    Game.Mode.RealTime(20, 5)
+  end if;
+  return Game.Start(Walker(), Update, View, Game.Options(Mode := Mode)).Unwrap();
+end function;
+
+end unit;
+

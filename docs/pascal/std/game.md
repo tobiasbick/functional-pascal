@@ -3,6 +3,9 @@
 Use `Std.Game` to run a fixed-rate simulation or process explicit turns.
 A session holds the model, input queue, held keys and simulation time.
 The same update runs with a window or in a headless replay.
+Use [`Std.Game.Host`](game/host.md) for deferred actions, deadlines and one-time effects.
+Use [`Std.Game.Desktop`](game/desktop.md) to run the session with a native window, sprites and optional sound.
+Try both in [Night Mail](game/courier.md).
 
 ## Start a session
 
@@ -77,6 +80,10 @@ Each timed pass can still process existing debt. A pass returns a `Game.Report` 
 The clock accumulates elapsed nanoseconds multiplied by the rate. Each billion units completes one tick.
 This preserves the remainder at rates such as 60 Hz. At 20 Hz, 125 ms completes two ticks and leaves 25 ms.
 The view gets a fraction of 0.5. If a whole tick remains due, the view gets 1 to prevent extrapolation.
+
+`State.TickDelayNs()` gives the delay from the latest sample to the next tick.
+It rounds up to whole nanoseconds. At 60 Hz the first delay is 16,666,667 ns.
+`Some(0)` means at least one tick is due. A paused or turn-based session returns `None`.
 
 Call `Game.SetPaused(var State, true)` before suspension. While `State.Paused()` is true, the session ignores elapsed time.
 It retains debt, the partial tick and queued input. Resume with `Game.SetPaused(var State, false)`.
@@ -157,7 +164,8 @@ After a manual step, `Describe` shows the current model until the next timed upd
 
 Each successful step returns the ordered effects after the model changes.
 An effect has the committed `Step`, a zero-based `Sequence` within that step and the application `Value`.
-Apply each live effect once in the host. Compare the returned values during replay and skip device calls.
+Use a [host cursor](game/host.md#consume-effects-once) to apply each live effect once.
+Compare the returned values during replay and skip device calls.
 
 ## Handle errors
 

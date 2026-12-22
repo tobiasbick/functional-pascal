@@ -15,7 +15,9 @@ Linux prefers PipeWire and uses PulseAudio as the fallback. [Step 3.7](audio/REA
 The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz client streams on WSLg and two isolated PipeWire servers.
 
 [`Std.Game`](../../pascal/std/game.md) provides fixed ticks, explicit turns and headless replay in [step 4.1](engine.md#41-tick-and-input).
-The next step is [4.2. Host and effects](engine.md#42-host-and-effects).
+[`Std.Game.Host`](../../pascal/std/game/host.md) and [`Std.Game.Desktop`](../../pascal/std/game/desktop.md)
+connect the session to background work, graphics and sound in [step 4.2](engine.md#42-host-and-effects).
+The next step is [4.3. Presentation](engine.md#43-presentation).
 The [remaining game units](architecture.md#planned-game-units) have reserved names.
 
 ## Start here
@@ -33,6 +35,8 @@ The [remaining game units](architecture.md#planned-game-units) have reserved nam
    See the [device results](../../pascal/std/audio/testing.md#device-results).
 8. Run the [playback benchmark](../../pascal/std/audio/benchmark.md#measure-playback) and compare the [results](audio/playback.md).
 9. Run the [headless replay](../../pascal/std/game.md#run-the-replay-example) and check the [session tests](../../pascal/std/game/testing.md).
+10. Run [Night Mail](../../pascal/std/game/courier.md) with a window and compare the walk with its headless replay.
+    Check the [host results](engine.md#host-verification).
 
 ## Delivery order
 
@@ -53,7 +57,7 @@ The first game must also run with audio disabled.
 | Steps | Result |
 | --- | --- |
 | [4.1. Tick and input](engine.md#41-tick-and-input) | [Replay fixed ticks and process explicit turns](../../pascal/std/game.md) with `Std.Game`. |
-| [4.2. Host and effects](engine.md#42-host-and-effects) | Connect committed effects to the window and audio services. |
+| [4.2. Host and effects](engine.md#42-host-and-effects) | [Run a native game window](../../pascal/std/game/desktop.md) and apply each live effect once. |
 | [4.3. Presentation](engine.md#43-presentation) | Follow an animated character with a camera. Scroll background layers at different speeds. |
 | [4.4. Tile maps](engine.md#44-tile-maps) | Support orthogonal and isometric views of square cells and both orientations of hexagonal cells. |
 | [4.5. Movement and collisions](engine.md#45-movement-and-collisions) and [4.6. Navigation](engine.md#46-navigation) | Resolve platform contacts. Find routes and reachable cells across regions. |

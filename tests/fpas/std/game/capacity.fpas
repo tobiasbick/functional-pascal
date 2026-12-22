@@ -1,0 +1,106 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Capacity;
+
+uses Std.Audio as A;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Game as G;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type Signal = Boxes.Mailbox of boolean;
+
+function Hold(Started: Signal; Release: Signal): function(): string;
+begin
+  return function(): string begin
+    discard Boxes.Offer(Started, true);
+    if Boxes.Receive(Release, 10000) is Boxes.Delivery.Received(true) then
+      return 'done';
+    end if;
+
+    return 'expired';
+  end function;
+end function;
+
+function Next(Audio: A.Session): option of A.Event;
+begin
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  while Time.MonotonicMilliseconds().Unwrap() < Deadline do
+    const Item: option of A.Event := Audio.Poll();
+    if Item is Some(_) then
+      return Item;
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end while;
+
+  return None;
+end function;
+
+function Limits(): Desktop.Options;
+begin
+  return Desktop.Options(Workers := 1, Audio := Some(A.Options(MaxStreams := 1)));
+end function;
+
+function Play(Within: Threads.Scope): result of (boolean, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'game-song-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  // Four mono 8-bit frames at 48000 Hz.
+  discard File.WriteBytes(
+    Path,
+    'RIFF'.ToUtf8Bytes() + [40, 0, 0, 0] + 'WAVEfmt '.ToUtf8Bytes() +
+    [16, 0, 0, 0, 1, 0, 1, 0, 128, 187, 0, 0, 128, 187, 0, 0, 1, 0, 8, 0] +
+    'data'.ToUtf8Bytes() + [4, 0, 0, 0, 192, 64, 192, 64]
+  ).Unwrap();
+  const Settings: Desktop.Options := Limits();
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Settings.Audio.Unwrap());
+  const Started: Signal := Boxes.Open(1);
+  const Release: Signal := Boxes.Open(1);
+  var State: Host.Session of (int64, string, string, Counter.Frame) := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    Settings.Workers,
+    None
+  );
+  discard Host.Send(var State, Host.Command.Defer('worker', 0, Hold(Started, Release))).Unwrap();
+  discard Host.Send(var State, Host.Command.Step).Unwrap();
+  Assert.IsTrue(Host.Pump(var State, 0).Unwrap().Waiting);
+  Assert.IsTrue(Boxes.Receive(Started, 5000) is Boxes.Delivery.Received(true));
+
+  const Song: A.Voice := Audio.PlayStream(Path, A.Playback()).Unwrap();
+  Assert.Equal(A.Event.Started(Song, 0), Next(Audio).Unwrap());
+  const Block: A.Block := Audio.Advance(4).Unwrap();
+  Assert.Equal(0, Block.Starved);
+  Assert.Equal(cast 0.5 as float32, Block.Samples[0]);
+  Assert.IsTrue(Next(Audio) is Some(A.Event.Ended(_)));
+  Assert.Equal(0, State.Snapshot().StepNumber());
+
+  Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Release, true));
+  Assert.IsTrue(Host.Wait(var State, 5000));
+  const Batch: Host.Pass of string := Host.Pump(var State, 1).Unwrap();
+  Assert.Equal('done', Batch.Effects[0].Value);
+  Host.Close(var State);
+  Boxes.Close(Release);
+  Boxes.Close(Started);
+  return Ok(true);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(20000)
+procedure AGameJobCannotOccupyTheDecoderOrOutputSlot();
+begin
+  Assert.IsTrue(Threads.Run(Play, Limits().ThreadLimit()).Unwrap());
+end procedure;
+
+end unit;
+

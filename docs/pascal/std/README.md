@@ -50,6 +50,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
 | [Std.Game](game.md) | Advance fixed ticks or explicit turns, queue actions and replay ordered effects |
+| [Std.Game.Desktop](game/desktop.md) | Run a native game window with 2D graphics and optional sound |
+| [Std.Game.Host](game/host.md) | Schedule steps, collect worker results and deliver live effects once |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Png](graphics/png.md) | Decode RGB8 and RGBA8 PNG files into bounded RGBA images |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |

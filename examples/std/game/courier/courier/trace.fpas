@@ -1,0 +1,77 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.Trace;
+
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Game as Game;
+uses Std.Game.Host as Host;
+
+uses Courier.Route as Route;
+
+type Session = Host.Session of (Route.Walker, Route.Action, Route.Contact, Route.Picture);
+
+type Batch = Host.Pass of Route.Contact;
+
+type Outcome = result of (boolean, Host.HostError);
+
+function Compare(var Live: Session; var Replay: Session): Outcome;
+begin
+  var Sound: Host.Cursor := Host.Cursor();
+  var Silent: Host.Cursor := Host.Cursor();
+  var Played: int64 := 0;
+  var History: int64 := 0;
+  var Turn: int32 := 0;
+  discard try Host.Pump(var Live, 0);
+  for Step: int64 := 1 to 256 do
+    // Sample one third of the way into the next tick to exercise fractional motion.
+    const At: uint64 := (cast Step as uint64) * 50000000 + 16666667;
+    const Tick: Batch := try Host.Pump(var Live, At);
+    discard try Host.Send(var Replay, Host.Command.Replay);
+    const Past: Batch := try Host.Pump(var Replay, 0);
+    const Current: Route.Walker := Live.Snapshot().Model();
+    const Frame: Route.Picture := Game.Describe(Live.Snapshot());
+    if (Tick.Steps <> 1) or (Current <> Replay.Snapshot().Model()) or (Tick.Effects <> Past.Effects)
+      or (Frame.X <> Current.X - Current.Speed div 2) or (Host.TakeLive(
+      var Silent,
+      Past
+    ).Length() <> 0)
+    then
+      return Ok(false);
+    end if;
+
+    Played := Played + Host.TakeLive(var Sound, Tick).Length();
+    History := History + Past.Effects.Length();
+    if Step = 128 then
+      Turn := Current.X;
+    end if;
+  end for;
+
+  const Home: Route.Walker := Live.Snapshot().Model();
+  Console.WriteLn(
+    $"Headless steps {Live.Snapshot().StepNumber()} turnaround {Turn} position {Home.X} contacts {Home.Steps}"
+  );
+  Console.WriteLn($"Live {Played} history {History} replay playback 0");
+  return Ok(
+    (Turn = 416) and (Home.X = 160) and (Home.Steps = 64) and (Played = 64) and (History = 64)
+  );
+end function;
+
+function Walk(Within: Threads.Scope): Outcome;
+begin
+  var Live: Session := Host.Open(Within, Route.Start(false), 1, None);
+  var Replay: Session := Host.Open(Within, Route.Start(true), 1, None);
+  const Answer: Outcome := Compare(var Live, var Replay);
+  Host.Close(var Replay);
+  Host.Close(var Live);
+  return Answer;
+end function;
+
+// Run a round trip without devices. Return true when every step and contact matches its replay.
+public function Run(): result of (boolean, Host.HostError);
+begin
+  return Threads.Run(Walk, 2);
+end function;
+
+end unit;
+

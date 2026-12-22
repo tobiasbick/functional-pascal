@@ -74,6 +74,8 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
 | Mix PCM, stream WAV or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
 | Advance a simulation or replay a turn | [`fpas doc Std.Game`](../std/game.md) and the [headless replay](../std/game.md#run-the-replay-example) |
+| Schedule game updates and worker results | [`fpas doc Std.Game.Host`](../std/game/host.md) and the [host tests](../std/game/testing.md) |
+| Run a game with sprites and sound | [`fpas doc Std.Game.Desktop.Run`](../std/game/desktop.md) and [Night Mail](../std/game/courier.md) |
 | Drive a native event loop and present a frame | [`fpas doc Std.Ui.Window`](../std/ui/window.md) and [`fpas doc Std.Graphics.Vulkan`](../std/graphics/vulkan.md) |
 | Draw sprites and map pointer input to world pixels | [`fpas doc Std.Graphics`](../std/graphics.md) and the [pixel art example](../std/graphics/texture.md) |
 | Decode a PNG atlas and draw ordered sprites | [`fpas doc Std.Graphics.Png`](../std/graphics/png.md) and the [harbor example](../std/graphics/harbor.md) |

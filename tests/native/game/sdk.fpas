@@ -12,7 +12,10 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure KeepsClockAndInputStoragePrivate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  for Name: string in ['Std.Game.Input', 'Std.Game.Timing'] do
+  for Name: string in [
+    'Std.Game.Input', 'Std.Game.Timing', 'Std.Game.Host.Schedule',
+    'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound'
+  ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
       'program Probe; uses ' + Name + ' as X; begin null; end; end program;'
@@ -70,6 +73,28 @@ begin
     0
   );
   Assert.ContainsText('Code: int32', Held.Output);
+  const Delay: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Game.Session.TickDelayNs'], 0
+  );
+  Assert.ContainsText('option of uint64', Delay.Output);
+end procedure;
+
+@Test.Fact
+procedure ExposesTheHostAndDesktopInTheSdkReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['Open', 'Send', 'Pump', 'TakeLive', 'Wait', 'Close'] do
+    const Help: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['doc', 'Std.Game.Host.' + Name], 0
+    );
+    Assert.ContainsText('uses Std.Game.Host as Host;', Help.Output);
+    Assert.ContainsText(Name + ' of', Help.Output);
+  end for;
+  const Entry: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Game.Desktop.Run'], 0
+  );
+  Assert.ContainsText('uses Std.Game.Desktop as Desktop;', Entry.Output);
+  Assert.ContainsText('function Run of', Entry.Output);
 end procedure;
 
 @Test.Fact

@@ -67,6 +67,8 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
 | [`Std.Game`](../pascal/std/game.md) | Run fixed ticks and explicit turns with ordered input, effects and headless replay |
+| [`Std.Game.Desktop`](../pascal/std/game/desktop.md) | Run the native game loop with a window, 2D drawing and optional playback |
+| [`Std.Game.Host`](../pascal/std/game/host.md) | Schedule game updates and deferred actions, and separate replay from live effects |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
@@ -182,6 +184,8 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
 | `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
 | `Std.Game.Input`, `Std.Game.Timing` | `Std.Game` |
+| `Std.Game.Desktop.Platform`, `Std.Game.Desktop.Sound` | `Std.Game.Desktop` |
+| `Std.Game.Host.Schedule` | `Std.Game.Host` |
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
@@ -283,6 +287,8 @@ Moving a directory does not rename an API.
   [`Std.Graphics.Png`](../pascal/std/graphics/png.md) produces an image from bytes. The caller chooses when to upload it.
 - [`Std.Game`](../pascal/std/game.md) owns simulation time, actions and effects.
   Keep simulation independent of windows, rendering and audio. The application owns the game rules and save format.
+  [`Std.Game.Host`](../pascal/std/game/host.md) uses the MVU runner and works without devices.
+  [`Std.Game.Desktop`](../pascal/std/game/desktop.md) owns the window loop, renderer and optional audio session.
   The [planned 2D units](../future/game/architecture.md#planned-game-units) include `Std.Game.Ui` for controls inside the game.
   Keep desktop controls in `Std.Ui.Gui`.
 

@@ -1,0 +1,287 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.Art;
+
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+uses Courier.Route as Route;
+
+function Ridge(X: int64; Width: int64): int64;
+begin
+  const Part: int64 := X mod Width;
+  return if Part * 2 < Width then
+    Part
+  else
+    Width - Part
+  end if;
+end function;
+
+function Sky(X: int64; Y: int64): int64;
+begin
+  const Moon: int64 := (X - 280) * (X - 280) + (Y - 45) * (Y - 45);
+  if Moon <= 289 then
+    return if Moon > 255 then
+      $ffd69c
+    else
+      $fff4ce
+    end if;
+  end if;
+
+  if (Y < 60) and ((X * 719 + Y * 113 + X * Y * 23) mod 433 = 3) then
+    return $feeab7;
+  end if;
+
+  if (Moon <= 690) and (Y < 65) then
+    return $ad6198;
+  end if;
+
+  if (Y > 40) and ((Y + 1) mod 17 < 2) and (Ridge(X + Y * 7, 139) < 26) then
+    return $fc998e;
+  end if;
+
+  const Bands: array of int64 := [
+    $191b4d, $262561, $343178, $4d3a82, $664589, $884e90,
+    $ac5992, $c9668a, $eb7b83, $fc9684, $ffae8b, $ffc791
+  ];
+  return Bands[(Y + (X + Y) mod 2) div 9];
+end function;
+
+function Hills(X: int64; Y: int64): int64;
+begin
+  const Hill: int64 := 111 - Ridge(X + 31, 161) div 4 - Ridge(X, 53) div 3;
+  const Tree: int64 := X div 11;
+  const Height: int64 := 7 + (Tree * 37 + Tree * Tree * 13) mod 15;
+  const Branch: int64 := Y - (Hill - Height);
+  if (Y >= Hill) or ((Branch >= 0) and (Ridge(X, 11) <= (Branch div 3 + Branch mod 5) div 2)) then
+    return $19204c;
+  end if;
+
+  if Y >= 96 - Ridge(X + 69, 133) div 3 - Ridge(X + 10, 52) div 2 then
+    return $423069;
+  end if;
+
+  if Y >= 88 - Ridge(X + 113, 207) div 3 - Ridge(X, 35) div 3 then
+    return $75437a;
+  end if;
+
+  return Sky(X, Y);
+end function;
+
+function Lake(X: int64; Y: int64): int64;
+begin
+  const Wave: int64 := (X div 5 + Y * 11 + X div 29 * 3) mod 9;
+  if (X > 235) and (X < 325) and (Ridge(X + 5 * Y, 37) < 8) and (Wave < 4) and (Y mod 3 = 0) then
+    return $ffd294;
+  end if;
+
+  if Wave = 1 then
+    return $945992;
+  end if;
+
+  return if Y < 118 then
+    $604683
+  else
+    $413a77
+  end if;
+end function;
+
+function Bridge(X: int64; Y: int64): int64;
+begin
+  if Y = 143 then
+    return $fbbe96;
+  end if;
+
+  if Y < 149 then
+    return if (X + 5) mod 24 = 0 then
+      $553963
+    else
+      $a86078
+    end if;
+  end if;
+
+  if (Y < 152) or (Y mod 9 = 0) or ((X + Y div 9 * 13) mod 26 = 0) then
+    return $171936;
+  end if;
+
+  return if Y < 163 then
+    $332852
+  else
+    $211c40
+  end if;
+end function;
+
+function Landscape(X: int64; Y: int64): int64;
+begin
+  if Y >= 143 then
+    return Bridge(X, Y);
+  end if;
+  const D: int64 := Ridge(X + 96, 128);
+  const Light: int64 := D * D + (Y - 101) * (Y - 101);
+  if (Y > 94) and (Y <= 107) and (D <= 4) then
+    return if (D = 4) or (Y < 97) or (Y = 107) then
+      $291e42
+    else
+      $fff5a8
+    end if;
+  end if;
+
+  if ((Y >= 94) and (D <= 1)) or ((Y >= 138) and (D < 5)) or ((Y = 95) and (D < 7)) then
+    return $151735;
+  end if;
+
+  if Light < 78 then
+    return $ffb665;
+  end if;
+
+  if (Light < 187) and ((X + Y) mod 2 = 0) then
+    return $d37262;
+  end if;
+
+  if (Y = 125) or (Y = 127) or ((Y > 125) and (X mod 16 < 2)) then
+    return $171835;
+  end if;
+
+  if Y >= 108 then
+    return Lake(X, Y);
+  end if;
+
+  return Hills(X, Y);
+end function;
+
+function Coat(X: int64; Y: int64): int64;
+begin
+  const Rows: array of string := [
+    '       kkkkkk       ',
+    '      kooooook      ',
+    '     koyyyyyyok     ',
+    '    koyyyyyyyyok    ',
+    '    koooooooooook   ',
+    '    kkkkkkkkkkkk    ',
+    '   kbkcccccccgk     ',
+    '   kbkccwwccwck     ',
+    '   kbkgcccccggk     ',
+    '    kkkkkkkkkk      ',
+    ' rrrokrrrrrrok      ',
+    'rrokkrrrrrrrkk      ',
+    'kkkbbyyyyyyyok      ',
+    '  kgbyyyyyyyoook    ',
+    '  kbbooyyyyookck    ',
+    '  kkkkooooookkk     ',
+    '     kbbbbbbk       ',
+    '     kkkkkkkk       '
+  ];
+  const Ink: int64 := cast Rows[Y].ToUtf8Bytes()[X] as int64;
+  case Ink of
+    when 107:
+      return $101633ff;
+    when 111:
+      return $db6736ff;
+    when 121:
+      return $ffca58ff;
+    when 98:
+      return $41507aff;
+    when 99:
+      return $4cddd3ff;
+    when 103:
+      return $207686ff;
+    when 119:
+      return $fffedcff;
+    when 114:
+      return $ed3455ff;
+    else
+      return 0;
+  end case;
+end function;
+
+function Boot(X: int64; Y: int64; Raised: boolean): int64;
+begin
+  const Step: int64 := if Raised then
+    2
+  else
+    0
+  end if;
+  const Back: boolean := (X >= 6 - Step) and (X < 9 - Step);
+  const Front: boolean := (X >= 10 + Step) and (X < 13 + Step);
+  if (Back and (Y < 21 - Step)) or (Front and (Y < 21)) then
+    return $2a385dff;
+  end if;
+
+  if ((X >= 6 - Step) and (X <= 9 - Step) and (Y = 21 - Step))
+    or ((X >= 10 + Step) and (X <= 13 + Step) and (Y = 21))
+  then
+    return $101633ff;
+  end if;
+
+  return 0;
+end function;
+
+function Image(Width: int64; Height: int64; Paint: function(X: int64; Y: int64): int64): G.Image;
+begin
+  const Colors: array of int64 := array.Generate(
+    Width * Height, function(I: int64): int64 begin
+      return Paint(I mod Width, I div Width);
+    end function
+  );
+  const Bytes: array of uint8 := array.Generate(
+    Width * Height * 4, function(I: int64): uint8 begin
+      return cast ((Colors[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
+    end function
+  );
+  return G.Image(Width := cast Width as int32, Height := cast Height as int32, Pixels := Bytes);
+end function;
+
+// Return the landscape and two walking poses as RGBA images for one upload.
+public function Images(): array of G.Image;
+ensures (Items: array of G.Image): Items.Length() = 2;
+begin
+  return [
+    Image(
+      576, 180, function(X: int64; Y: int64): int64 begin
+        return (Landscape(X, Y) shl 8) or 255;
+      end function
+    ),
+    Image(
+      40, 22, function(X: int64; Y: int64): int64 begin
+        return if Y < 18 then
+          Coat(X mod 20, Y)
+        else
+          Boot(X mod 20, Y, X >= 20)
+        end if;
+      end function
+    )
+  ];
+end function;
+
+// Follow Picture along the bridge. Use Textures in upload order on the current Surface.
+public function Draw(
+  Picture: Route.Picture;
+  Textures: array of G.Texture;
+  Surface: W.Snapshot
+): G.Frame;
+requires Textures.Length() = 2;
+ensures (Frame: G.Frame): Frame.Quads.Length() = 2;
+begin
+  const SkyRect: G.Rect := G.Rect(Width := 576, Height := 180);
+  const Phase: int32 := if Picture.Raised then
+    20
+  else
+    0
+  end if;
+  return G.Frame(
+    Revision := Surface.Revision,
+    Camera := G.Camera(X := Picture.X - 160),
+    Clear := G.Color(Red := 0.008, Green := 0.009, Blue := 0.034),
+    Quads := [
+      G.Quad(Texture := Textures[0], Source := SkyRect, Destination := SkyRect),
+      G.Quad(
+        Texture := Textures[1], Source := G.Rect(X := Phase, Width := 20, Height := 22),
+        Destination := G.Rect(X := Picture.X, Y := 143, Width := 20, Height := 22),
+        Pivot := G.Point(X := 10, Y := 22), FlipX := Picture.West
+      )
+    ]
+  );
+end function;
+
+end unit;
+

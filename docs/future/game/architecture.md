@@ -3,7 +3,8 @@
 The [roadmap](README.md) separates the libraries from the game that uses them.
 The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../pascal/std/ui/window.md),
 [`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md), [`Std.Graphics`](../../pascal/std/graphics.md),
-[`Std.Graphics.Png`](../../pascal/std/graphics/png.md), [`Std.Audio`](../../pascal/std/audio.md) and [`Std.Game`](../../pascal/std/game.md).
+[`Std.Graphics.Png`](../../pascal/std/graphics/png.md), [`Std.Audio`](../../pascal/std/audio.md), [`Std.Game`](../../pascal/std/game.md),
+[`Std.Game.Host`](../../pascal/std/game/host.md) and [`Std.Game.Desktop`](../../pascal/std/game/desktop.md).
 The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [planned game units](#planned-game-units) for milestone 4.
 
 ## Public units
@@ -16,6 +17,8 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | `Std.Graphics.Png` · `graphics/png.fpas` | A caller supplies PNG bytes and decoder limits. | The caller owns an RGBA image. No window or texture ID is necessary. |
 | `Std.Audio` · `audio.fpas` | Supply clips, tones, PCM blocks or a WAV file path. | The offline mixer accepts clips and PCM feeds. A [session](../../pascal/std/audio/session.md) plays clips and streams on a [native device](../../pascal/std/audio/device.md) or returns simulated blocks. |
 | `Std.Game` · `game.fpas` | Supply the model, update, view and timing policy. Queue actions by step and sequence number. | A session commits fixed ticks or explicit steps. The caller receives ordered effects and can replay the session without devices. |
+| `Std.Game.Host` · `game/host.fpas` | Attach a simulation to an existing thread scope. Send commands and monotonic readings. | The owner collects job results, committed effects and deadlines. Close the host before leaving the scope. |
+| `Std.Game.Desktop` · `game/desktop.fpas` | Supply a game session, input mapping, draw function and effect handler. | One native loop owns the window, graphics, optional audio and shared thread scope. It returns the final model and counters. |
 
 Keep implementation units beside their public owner in a directory with the same base name.
 Add a child to the public API only when another program needs to use it independently.
@@ -42,13 +45,19 @@ The host owns the window, renderer, textures and optional audio session.
 
 ## Dependencies
 
-Read each arrow as “uses”. The planned game host connects the simulation to the selected services.
-The application selects the units it needs.
+Read each arrow as “uses”. The [desktop loop](../../pascal/std/game/desktop.md) connects the simulation to the selected services.
+An application can also use the host or the simulation directly.
 
 ```text
 Application
-  |-- Std.Game --------> Std.Time
-  |-- Std.Ui.Mvu
+  |-- Std.Game.Desktop
+  |     |-- Std.Game.Host
+  |     |     |-- Std.Game --> Std.Time
+  |     |     |-- Std.Ui.Mvu
+  |     |     +-- Std.Ui.Mvu.Runner
+  |     |-- Std.Graphics --> Std.Graphics.Vulkan --> Std.Ui.Window
+  |     |-- Std.Audio
+  |     +-- Std.Ui.Window
   |-- Std.Game.Ui -----> Std.Ui.Mvu
   |-- Std.Game.Scene2D
   |-- Std.Game.Camera2D
@@ -56,10 +65,7 @@ Application
   |-- Std.Game.Tilemap
   |-- Std.Game.Physics2D
   |-- Std.Game.Navigation
-  |-- Std.Graphics --> Std.Graphics.Vulkan --> Std.Ui.Window
-  |-- Std.Graphics.Png
-  |-- Std.Audio
-  +-- Std.Ui.Window
+  +-- Std.Graphics.Png
 ```
 
 - A window can process events without Vulkan. A Vulkan program can present without the 2D renderer.

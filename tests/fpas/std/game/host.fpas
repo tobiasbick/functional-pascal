@@ -1,0 +1,316 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Host;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Game as G;
+uses Std.Game.Host as Host;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type Session = Host.Session of (int64, string, string, Counter.Frame);
+
+type Outcome = result of (boolean, Host.HostError);
+
+function Run(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(Within, Counter.Open(G.Options()), 1, None);
+  const First: Host.Pass of string := try Host.Pump(var State, 1000000000);
+  Assert.IsTrue(First.Draw);
+  Assert.Equal(1050000000, First.DeadlineNs.Unwrap());
+  const Item: G.Action of string := G.Action(Target := 1, Sequence := 0, Value := 'test');
+  discard try Host.Send(var State, Host.Command.Input(Item));
+  const Next: Host.Pass of string := try Host.Pump(var State, 1050000000);
+  Assert.Equal('test', Next.Effects[0].Value);
+  Assert.Equal(1, State.Snapshot().Model());
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure DrawsAndAdvancesOnTheOwner();
+begin
+  Assert.IsTrue(Threads.Run(Run, 1).Unwrap());
+end procedure;
+
+function Turns(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    1,
+    None
+  );
+  const First: Host.Pass of string := try Host.Pump(var State, 100);
+  Assert.IsTrue(First.Draw);
+  Assert.IsTrue(First.DeadlineNs is None);
+  Assert.IsTrue(State.Snapshot().TickDelayNs() is None);
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(G.Action(Target := 1, Sequence := 7, Value := 'move'))
+  );
+  const Idle: Host.Pass of string := try Host.Pump(var State, 120);
+  Assert.IsFalse(Idle.Draw);
+  Assert.IsTrue(Idle.DeadlineNs is None);
+  Assert.Equal(0, Idle.Steps);
+
+  discard try Host.Send(var State, Host.Command.FrameAt(180));
+  discard try Host.Send(var State, Host.Command.FrameAt(160));
+  discard try Host.Send(var State, Host.Command.FrameAt(200));
+  const Future: Host.Pass of string := try Host.Pump(var State, 159);
+  Assert.IsFalse(Future.Draw);
+  Assert.Equal(160, Future.DeadlineNs.Unwrap());
+  const Due: Host.Pass of string := try Host.Pump(var State, 160);
+  Assert.IsTrue(Due.Draw);
+  Assert.IsTrue(Due.DeadlineNs is None);
+  Assert.Equal(1, State.Snapshot().Pending());
+
+  discard try Host.Send(var State, Host.Command.Step);
+  const Live: Host.Pass of string := try Host.Pump(var State, 161);
+  Assert.Equal(1, Live.Steps);
+  Assert.IsTrue(Live.Draw);
+  Assert.IsTrue(Live.DeadlineNs is None);
+  Assert.Equal('move', Live.Effects[0].Value);
+  const Snapshot: Counter.Session := State.Snapshot();
+  const Picture: Counter.Frame := G.Describe(Snapshot);
+  for I: int64 := 1 to 5 do
+    discard try Host.Send(var State, Host.Command.Redraw);
+    discard try Host.Send(var State, Host.Command.Redraw);
+    const Paint: Host.Pass of string := try Host.Pump(var State, 10000000000);
+    Assert.IsTrue(Paint.Draw);
+    Assert.Equal(0, Paint.Effects.Length());
+    Assert.Equal(0, Paint.Steps);
+    Assert.Equal(Picture, G.Describe(State.Snapshot()));
+    const Again: Host.Pass of string := try Host.Pump(var State, 10000000000);
+    Assert.IsFalse(Again.Draw);
+    Assert.IsTrue(Again.DeadlineNs is None);
+  end for;
+
+  discard try Host.Send(var State, Host.Command.Step);
+  discard try Host.Pump(var State, 10000000001);
+  Assert.Equal(1, Snapshot.Model());
+  Assert.Equal(2, State.Snapshot().Model());
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure IdleTurnsOnlyWakeForRequestedFramesOrExplicitSteps();
+begin
+  Assert.IsTrue(Threads.Run(Turns, 1).Unwrap());
+end procedure;
+
+function Replaying(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    1,
+    None
+  );
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(G.Action(Target := 1, Sequence := 1, Value := 'past'))
+  );
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(G.Action(Target := 2, Sequence := 2, Value := 'right'))
+  );
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(G.Action(Target := 2, Sequence := 1, Value := 'left'))
+  );
+  discard try Host.Send(var State, Host.Command.Replay);
+  discard try Host.Send(var State, Host.Command.Step);
+  var Cursor: Host.Cursor := Host.Cursor();
+  const Old: Host.Pass of string := try Host.Pump(var State, 12);
+  Assert.IsTrue(Old.Historical);
+  Assert.Equal(1, State.Snapshot().Model());
+  Assert.Equal(12, Old.DeadlineNs.Unwrap());
+  Assert.Equal('past', Old.Effects[0].Value);
+  Assert.Equal(0, Host.TakeLive(var Cursor, Old).Length());
+  Assert.Equal(
+    0, Host.TakeLive(
+      var Cursor, Old with
+        Historical := false;
+      end with
+    ).Length()
+  );
+
+  const Next: Host.Pass of string := try Host.Pump(var State, 13);
+  Assert.IsFalse(Next.Historical);
+  Assert.IsTrue(Next.DeadlineNs is None);
+  Assert.Equal(2, State.Snapshot().Model());
+  const Prefix: Host.Pass of string := Host.Pass(Effects := [Next.Effects[0]]);
+  const One: array of G.Effect of string := Host.TakeLive(var Cursor, Prefix);
+  Assert.Equal(1, One.Length());
+  Assert.Equal(G.Effect(Step := 2, Sequence := 0, Value := 'left'), One[0]);
+  const More: array of G.Effect of string := Host.TakeLive(var Cursor, Next);
+  Assert.Equal(1, More.Length());
+  Assert.Equal(G.Effect(Step := 2, Sequence := 1, Value := 'right'), More[0]);
+  Assert.Equal(0, Host.TakeLive(var Cursor, Old).Length());
+  Assert.Equal(0, Host.TakeLive(var Cursor, Next).Length());
+  var Separate: Host.Cursor := Host.Cursor();
+  Assert.Equal(2, Host.TakeLive(var Separate, Next).Length());
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure HistoricalEffectsStaySilentAndEachDestinationConsumesLiveEffectsOnce();
+begin
+  Assert.IsTrue(Threads.Run(Replaying, 1).Unwrap());
+end procedure;
+
+function Pause(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(Within, Counter.Open(G.Options()), 1, None);
+  discard try Host.Pump(var State, 0);
+  discard try Host.Pump(var State, 20000000);
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(G.Action(Target := 1, Sequence := 0, Value := 'saved'))
+  );
+  discard try Host.Send(var State, Host.Command.Pause(true));
+  discard try Host.Send(var State, Host.Command.Suspend(true));
+  discard try Host.Send(var State, Host.Command.FrameAt(30000000));
+  const Hidden: Host.Pass of string := try Host.Pump(var State, 2000000000);
+  Assert.IsFalse(Hidden.Draw);
+  Assert.IsTrue(Hidden.DeadlineNs is None);
+  Assert.IsTrue(State.Snapshot().TickDelayNs() is None);
+  discard try Host.Send(var State, Host.Command.Suspend(false));
+  const Restored: Host.Pass of string := try Host.Pump(var State, 3000000000);
+  Assert.IsTrue(Restored.Draw);
+  Assert.IsTrue(Restored.DeadlineNs is None);
+  Assert.IsTrue(State.Snapshot().Paused());
+  Assert.Equal(1, State.Snapshot().Pending());
+
+  discard try Host.Send(var State, Host.Command.Pause(false));
+  const Resumed: Host.Pass of string := try Host.Pump(var State, 4000000000);
+  Assert.Equal(4030000000, Resumed.DeadlineNs.Unwrap());
+  Assert.Equal(0, Resumed.Steps);
+  discard try Host.Send(var State, Host.Command.Suspend(true));
+  discard try Host.Send(var State, Host.Command.Suspend(false));
+  const Visible: Host.Pass of string := try Host.Pump(var State, 6000000000);
+  Assert.Equal(6030000000, Visible.DeadlineNs.Unwrap());
+  const After: Host.Pass of string := try Host.Pump(var State, 6030000000);
+  Assert.Equal(1, After.Steps);
+  Assert.Equal('saved', After.Effects[0].Value);
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure RestoringAWindowPreservesPauseAndTimeCredit();
+begin
+  Assert.IsTrue(Threads.Run(Pause, 1).Unwrap());
+end procedure;
+
+function Clock(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.RealTime(60, 2))),
+    1,
+    None
+  );
+  const Started: Host.Pass of string := try Host.Pump(var State, 0);
+  Assert.Equal(16666667, Started.DeadlineNs.Unwrap());
+  discard try Host.Send(var State, Host.Command.FrameAt(16666666));
+  const Early: Host.Pass of string := try Host.Pump(var State, 1);
+  Assert.Equal(16666666, Early.DeadlineNs.Unwrap());
+  const Frame: Host.Pass of string := try Host.Pump(var State, 16666666);
+  Assert.IsTrue(Frame.Draw);
+  Assert.Equal(0, Frame.Steps);
+  Assert.Equal(1, State.Snapshot().TickDelayNs().Unwrap());
+  const Due: Host.Pass of string := try Host.Pump(var State, 16666667);
+  Assert.Equal(1, Due.Steps);
+  Assert.Equal(33333334, Due.DeadlineNs.Unwrap());
+  Assert.IsTrue(
+    Host.Pump(var State, 12) is Error(Host.HostError.Simulation(G.GameError.TimeReversed))
+  );
+  Assert.Equal(1, State.Snapshot().StepNumber());
+
+  for I: int64 := 2 to 6 do
+    discard try Host.Send(
+      var State,
+      Host.Command.Input(G.Action(Target := I, Sequence := 0, Value := 'tick'))
+    );
+  end for;
+  const Late: Host.Pass of string := try Host.Pump(var State, 100000000);
+  Assert.Equal(2, Late.Steps);
+  Assert.Equal(3, Late.Debt);
+  Assert.IsFalse(Late.Overloaded);
+  Assert.Equal(100000000, Late.DeadlineNs.Unwrap());
+  Assert.Equal(0, State.Snapshot().TickDelayNs().Unwrap());
+  Assert.Equal(2, Late.Effects[0].Step);
+  Assert.Equal(3, Late.Effects[1].Step);
+  const Behind: Host.Pass of string := try Host.Pump(var State, 100000000);
+  Assert.Equal(1, Behind.Debt);
+  Assert.IsTrue(Behind.Overloaded);
+  const Last: Host.Pass of string := try Host.Pump(var State, 100000000);
+  Assert.Equal(1, Last.Steps);
+  Assert.Equal(0, Last.Debt);
+  Assert.IsFalse(Last.Overloaded);
+  Assert.Equal(6, Last.Effects[0].Step);
+  Assert.Equal(116666667, Last.DeadlineNs.Unwrap());
+
+  discard try Host.Send(var State, Host.Command.Step);
+  const Manual: Host.Pass of string := try Host.Pump(var State, 200000000);
+  Assert.Equal(1, Manual.Steps);
+  Assert.Equal(200000000, Manual.DeadlineNs.Unwrap());
+  const Max: uint64 := 18446744073709551615;
+  const Reset: Host.Pass of string := try Host.Pump(var State, Max - 1);
+  Assert.Equal(0, Reset.Steps);
+  Assert.Equal(Max, Reset.DeadlineNs.Unwrap());
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure FractionalTicksRoundUpAndBacklogDoesNotSleep();
+begin
+  Assert.IsTrue(Threads.Run(Clock, 1).Unwrap());
+end procedure;
+
+function Admission(Within: Threads.Scope): Outcome;
+begin
+  var State: Session := Host.Open(Within, Counter.Open(G.Options(Capacity := 1)), 1, None);
+  const First: Host.Command of string := Host.Command.Input(
+    G.Action(Target := 1, Sequence := 1, Value := 'kept')
+  );
+  discard try Host.Send(var State, First);
+  Assert.IsTrue(
+    Host.Send(var State, First) is Error(Host.HostError.Rejected(G.Admission.Duplicate))
+  );
+  const More: Host.Command of string := Host.Command.Input(
+    G.Action(Target := 1, Sequence := 2, Value := 'other')
+  );
+  Assert.IsTrue(Host.Send(var State, More) is Error(Host.HostError.Rejected(G.Admission.Full)));
+  discard try Host.Send(var State, Host.Command.Step);
+  const Batch: Host.Pass of string := try Host.Pump(var State, 0);
+  Assert.Equal(1, Batch.Effects.Length());
+  Assert.Equal('kept', Batch.Effects[0].Value);
+  Assert.IsTrue(Host.Send(var State, More) is Error(Host.HostError.Rejected(G.Admission.Late)));
+
+  discard try Host.Send(var State, Host.Command.Close);
+  Assert.IsFalse(State.IsOpen());
+  Assert.IsTrue(Host.Send(var State, Host.Command.Step) is Error(Host.HostError.Closed));
+  Assert.IsTrue(Host.Pump(var State, 1) is Error(Host.HostError.Closed));
+  Assert.IsFalse(Host.Wait(var State, 0));
+  Host.Close(var State);
+  Host.Close(var State);
+  Assert.Equal(1, State.Snapshot().Model());
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure RejectionPreservesTheQueueAndCloseStopsAdmission();
+begin
+  Assert.IsTrue(Threads.Run(Admission, 1).Unwrap());
+end procedure;
+
+end unit;
+

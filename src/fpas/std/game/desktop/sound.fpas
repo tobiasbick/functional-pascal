@@ -1,0 +1,138 @@
+// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+
+unit Std.Game.Desktop.Sound;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+
+// A playback request resolved by the host after a committed simulation effect.
+public type Cue = enum
+  // Play the buffered Source with Settings.
+  Clip(Source: A.Clip; Settings: A.Playback);
+  // Open the WAV file at Path on a reserved decoder thread with Settings.
+  Stream(Path: string; Settings: A.Playback);
+end enum;
+
+// Counts and endpoint information kept outside the game model.
+public type Statistics = record
+  // The actual endpoint, or None when output is disabled or failed to start.
+  public Output: option of A.OutputInfo := None;
+  // Commands accepted by the audio session.
+  public Submitted: int64 := 0;
+  // Playback starts observed on the session.
+  public Started: int64 := 0;
+  // Voices that finished before shutdown.
+  public Ended: int64 := 0;
+  // Cues suppressed because no output was available.
+  public Muted: int64 := 0;
+  // Startup, submission and asynchronous failures.
+  public Failures: int64 := 0;
+  // Most recent audio failure, if any.
+  public LastFailure: option of A.AudioError := None;
+end record;
+
+// Run one owner loop with the initial audio counters and a borrowed playback procedure.
+// Pass None to Service to drain notifications without a new cue.
+public type Loop = function(
+  Initial: Statistics;
+  Service: procedure(var Stats: Statistics; Request: option of Cue)
+): boolean;
+
+procedure Failed(var Stats: Statistics; Reason: A.AudioError);
+begin
+  Stats.Failures := Stats.Failures + 1;
+  Stats.LastFailure := Some(Reason);
+end procedure;
+
+procedure Silent(var Stats: Statistics; Request: option of Cue);
+begin
+  if Request is Some(_) then
+    Stats.Muted := Stats.Muted + 1;
+  end if;
+end procedure;
+
+procedure Drain(Device: A.Session; var Stats: Statistics);
+begin
+  while true do
+    case Device.Poll() of
+      when None:
+        return;
+      when Some(const Event: A.Event):
+        case Event of
+          when A.Event.Started(_, _):
+            Stats.Started := Stats.Started + 1;
+          when A.Event.Ended(_):
+            Stats.Ended := Stats.Ended + 1;
+          when A.Event.Failed(_, const Problem: A.AudioError, _), A.Event.Rejected(_, _, const Problem: A.AudioError, _), A.Event.OutputFailed(const Problem: A.AudioError, _):
+            Failed(var Stats, Problem);
+        end case;
+    end case;
+  end while;
+end procedure;
+
+function Play(Device: A.Session; Request: Cue): result of (A.Voice, A.AudioError);
+begin
+  case Request of
+    when Cue.Clip(const Source: A.Clip, const Settings: A.Playback):
+      return Device.Play(Source, Settings);
+    when Cue.Stream(const Path: string, const Settings: A.Playback):
+      return Device.PlayStream(Path, Settings);
+  end case;
+end function;
+
+function Connect(
+  Within: Threads.Scope;
+  Settings: A.Options;
+  Body: Loop
+): result of (boolean, A.AudioError);
+begin
+  using const Device: A.Session := try A.Session.Open(Within, Settings);
+  const Finished: boolean := Body(
+    Statistics(Output := Device.OutputInfo()),
+    procedure(var Stats: Statistics; Request: option of Cue) begin
+      Drain(Device, var Stats);
+      if Request is Some(_) then
+        case Play(Device, Request.Unwrap()) of
+          when Ok(_):
+            Stats.Submitted := Stats.Submitted + 1;
+          when Error(const Problem: A.AudioError):
+            Failed(var Stats, Problem);
+        end case;
+      end if;
+    end procedure
+  );
+  return Ok(Finished);
+end function;
+
+// Reserve the output thread and all decoder slots in Settings before admitting game jobs.
+public function Slots(Settings: option of A.Options): int64;
+requires (Settings is None) or Settings.Unwrap().IsValid();
+ensures (Count: int64): (Count >= 0) and (Count <= 17);
+begin
+  return if Settings is Some(_) then
+    1 + Settings.Unwrap().MaxStreams
+  else
+    0
+  end if;
+end function;
+
+// Open the requested output in Within and return the result of Body.
+// A missing endpoint or disabled Settings selects silent processing for this run.
+public function Run(Within: Threads.Scope; Settings: option of A.Options; Body: Loop): boolean;
+requires (Settings is None) or Settings.Unwrap().IsValid();
+begin
+  var Stats: Statistics := Statistics();
+  if Settings is Some(_) then
+    case Connect(Within, Settings.Unwrap(), Body) of
+      when Ok(const Answer: boolean):
+        return Answer;
+      when Error(const Reason: A.AudioError):
+        Failed(var Stats, Reason);
+    end case;
+  end if;
+
+  return Body(Stats, Silent);
+end function;
+
+end unit;
+

@@ -4,8 +4,9 @@ Milestone 4 covers 2D games only. Target side-scrollers, turn-based strategy and
 [`Std.Game`](../../pascal/std/game.md) provides the deterministic session.
 The [remaining units](architecture.md#planned-game-units) have [reserved names](../../specs/std-namespaces.md#reserved-names).
 
-Connect the session to a small [MVU host](../../pascal/std/ui/mvu.md) in step 4.2.
-The first interactive example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
+[Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
+The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
+The next step is [4.3. Presentation](#43-presentation).
 Extend this example into the first of [three playable scenarios](#48-reference-scenarios).
 
 ## 4.1. Tick and input
@@ -40,25 +41,51 @@ Use the [test commands](../../pascal/std/game/testing.md) with the published SDK
 | Replay with simulated display updates at 30, 60 and 144 Hz | Match every manual step through a pause, focus loss and delayed updates. | All three runs ended at step 60 and position 30 with three taps and an empty queue. |
 | [Standalone example](../../pascal/std/game.md#run-the-replay-example), `fpas run replay.fpas` | Apply a short tap once and match the manual replay. | The player reached position 4. The view showed 2.5. Step 2 emitted one dash effect. |
 
-These checks use recorded input. The [host](#42-host-and-effects) will supply window events and apply live effects.
+These checks use recorded input. The [desktop host](#42-host-and-effects) supplies window events and applies live effects.
 
 ## 4.2. Host and effects
 
-1. Keep session operations on one owner thread. Start one [thread scope](../../pascal/std/execution/threads.md) if background work is needed.
-   Share the task scope with the [MVU runner](../../pascal/std/ui/mvu/runner.md).
-   Reserve audio and decoder capacity before admitting other work. Do not nest `Threads.Run`.
-2. Drive the [native window loop](milestone-1/window.md) directly. Do not start a second event loop with `Gui.Run`.
-   Wake for input, a requested frame, pending work or the next real-time tick. An idle turn has no tick deadline.
-3. Commit updates before applying effects. Give one-shot events a step and sequence number.
-   A redraw, resize or repeated view evaluation must not play another footstep.
-4. Map draw descriptions to [`Std.Graphics`](graphics.md). Map sound cues to [`Std.Audio`](audio/README.md).
-   Resource owners stay in the application host. Pass only IDs, positions and values through the model.
-5. For headless tests, collect effects as values. Suppress playback while replaying historical actions after a load.
-   Keep the same simulation result when a sound fails or a frame is skipped.
-6. Stop admission, settle deferred work, stop audio and release graphics before the window and outer thread scope.
-
-Keep the [session and device lifetimes](architecture.md#dependencies) separate.
+[`Std.Game.Host`](../../pascal/std/game/host.md) drives the session on one owner thread.
+[`Std.Game.Desktop`](../../pascal/std/game/desktop.md) owns the [native window loop](milestone-1/window.md),
+[`Std.Graphics`](graphics.md) and optional [`Std.Audio`](audio/README.md) output.
+The [simulation and device lifetimes](architecture.md#dependencies) are separate.
 The application owns the economy, turn rules, terrain costs, victory conditions and save format.
+
+| Operation | Behavior |
+| --- | --- |
+| Start | Share one [thread scope](../../pascal/std/execution/threads.md) with the [MVU runner](../../pascal/std/ui/mvu/runner.md). Reserve output and decoder slots before game jobs. |
+| Wait | Wake for input, a worker report, a requested frame or a real-time tick. An idle turn has no periodic deadline. |
+| Commit | Wait for required actions and order them by step and sequence. Deliver effects only after the update commits. |
+| Replay | Collect all effects as values. Advance the live cursor silently for historical steps. |
+| Present | Resolve textures and sound cues outside the model. A failed sound or deferred frame leaves the simulation unchanged. |
+| Close | Stop admission, settle jobs and release audio, graphics, the window and the thread scope in that order. |
+
+### Host verification
+
+The checks used the working tree based on `0b65c9d37` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+The audio rates below describe the Windows mix and the Linux client stream.
+Use the [test commands](../../pascal/std/game/testing.md#test-a-native-window) and the [Night Mail sources](../../pascal/std/game/courier.md#run-the-example).
+For the example, run `fpas run main.fpas --` followed by the arguments in the table.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| Game tests with desktop and audio checks enabled | Match the owner, worker, presentation and cleanup rules in development and release modes. | All 35 tests passed in both modes on Win32, Wayland and X11. |
+| `fpas test --filter Tests.Native.Game tests/native/native-tests.fpasproj` | Check the public reference and private imports. Build both examples in empty directories. | All five SDK tests passed on Windows and WSL. The four Night Mail sources also ran outside both checkouts. |
+| `--headless` | Compare every step and contact of a complete round trip. | Both targets reached 416 and returned to 160 after 256 steps. All 64 contacts matched. Replay released no cues. |
+| `--once` | Play one sound per contact. | All three backends reached position 196 at step 18. Four cues started and ended at 48000 Hz. |
+| `--wake --mute` | Wake a waiting turn with a worker report. | Win32 and Wayland each reported one wake and one step to position 162. |
+| `--replay` | Keep all historical contacts silent. | Win32 and X11 reached position 192 at step 16 with four historical contacts and zero submissions. Deferred Windows frames did not repeat effects. |
+| `--turns`, eight Enter presses, redraw and resize | Preserve position and contact count during redraws. | An isolated X11 window reached position 176. It presented 13 frames and played two cues to completion. With `--mute` it counted two muted cues. |
+| `--turns --mute`, pause and change direction | Hold the picture during pause and follow the courier on the return trip. | Four Enter presses and a redraw during pause left the X11 pixels unchanged. A separate 136-step run turned at 416 and reached 400 with 34 contacts. |
+
+### Failure checks
+
+- With `--once --output unavailable-endpoint`, Win32 and Wayland reported `NoOutput` and four muted cues.
+  With `--once --mute`, Win32 and X11 reported four muted cues without an error. Both cases reached position 196.
+- The [desktop checks](../../pascal/std/game/testing.md#test-a-native-window) forced a bad camera during a pending job.
+  The owner reported the frame error and then ran another window in the same process on all three backends.
+  A rejected cue and a missing WAV file left the valid clip free to finish once.
 
 ## 4.3. Presentation
 

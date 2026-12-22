@@ -53,6 +53,22 @@ public type Clock = record
     return cast (Self.Credit div Scale) as int64;
   end function;
 
+  // Return the nanoseconds until the next tick of Self, rounded up, or None without a timer.
+  public function TickDelayNs(Self: Clock): option of uint64;
+  ensures (Delay: option of uint64): (Delay is None) or (Delay.Unwrap() <= 1000000000);
+  begin
+    if Self.Paused or (Self.Rate = 0) then
+      return None;
+    end if;
+
+    if Self.Credit >= Scale then
+      return Some(0);
+    end if;
+
+    const Rate: int128 := cast Self.Rate as int128;
+    return Some(cast ((Scale - Self.Credit + Rate - 1) div Rate) as uint64);
+  end function;
+
   // Return the whole nanoseconds in the unfinished tick on Self.
   public function RemainderNs(Self: Clock): int64;
   ensures (Count: int64): (Count >= 0) and (Count < 1000000000);

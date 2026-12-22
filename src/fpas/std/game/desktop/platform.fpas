@@ -1,0 +1,167 @@
+// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+
+unit Std.Game.Desktop.Platform;
+
+uses Std.Audio as A;
+uses Std.Game.Desktop.Sound as Sound;
+uses Std.Game.Host as Host;
+uses Std.Game.Host.Schedule as Schedule;
+uses Std.Graphics as G;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+// Native services for one desktop run.
+public type Options = record
+  // Client dimensions, title and desktop selection.
+  public Window: W.Options := W.Options();
+  // Logical drawing grid, presentation mode and texture limits.
+  public Graphics: G.Options := G.Options();
+  // Request a native endpoint or leave output disabled.
+  public Audio: option of A.Options := None;
+  // Maximum simultaneous application jobs, excluding audio and decoder threads.
+  public Workers: int64 := 2;
+  // Optional absolute monotonic millisecond deadline for a bounded run.
+  public DeadlineMs: option of uint64 := None;
+
+  // Return whether Self can reserve its worker capacity and configure its devices.
+  public function IsValid(Self: Options): boolean;
+  begin
+    return (Self.Workers >= 1) and (Self.Workers <= 256) and Self.Graphics.IsValid()
+      and ((Self.Audio is None) or Self.Audio.Unwrap().IsValid());
+  end function;
+
+  // Return the total child thread limit for Self, including optional output and decoder slots.
+  public function ThreadLimit(Self: Options): int64;
+  requires Self.IsValid();
+  ensures (Count: int64): Count >= Self.Workers;
+  begin
+    return Self.Workers + Sound.Slots(Self.Audio);
+  end function;
+end record;
+
+// Owner-side measurements of one window loop.
+public type Statistics = record
+  // Window backend selected by the system.
+  public Desktop: W.Backend;
+  // Number of native events dispatched.
+  public Events: int64 := 0;
+  // Number of worker wake events observed. Several reports can share one wake.
+  public Wakes: int64 := 0;
+  // Number of passes that waited without a deadline.
+  public IdleWaits: int64 := 0;
+  // Number of simulation updates in this run.
+  public Steps: int64 := 0;
+  // Number of live effects delivered to the application.
+  public Effects: int64 := 0;
+  // Number of historical effects collected without device calls.
+  public Historical: int64 := 0;
+  // Number of frames accepted by the presenter.
+  public Frames: int64 := 0;
+  // Number of deferred frames or changes of drawable revision.
+  public Retries: int64 := 0;
+  // Last accepted frame, including the displayed transform.
+  public Displayed: option of G.Report := None;
+  // Highest whole tick backlog in this run.
+  public PeakDebt: int64 := 0;
+  // Number of passes with persistent overload.
+  public Overloads: int64 := 0;
+  // Endpoint selection, cue counts and audio failures.
+  public Audio: Sound.Statistics := Sound.Statistics();
+end record;
+
+// A desktop failure outside the optional audio path.
+public type DesktopError = error
+  // The worker limit or renderer or audio settings are invalid.
+  InvalidOptions = 'Invalid game host options';
+  // A window operation failed with Cause.
+  Window(Cause: W.WindowError) = 'Game window failed';
+  // A renderer operation failed with Cause.
+  Graphics(Cause: G.GraphicsError) = 'Game renderer failed';
+  // The simulation or a command failed with Cause.
+  Host(Cause: Host.HostError) = 'Game host failed';
+  // The system failed to supply a monotonic reading.
+  Clock = 'Game clock unavailable';
+  // A bounded run did not finish in time.
+  TimedOut = 'Game host reached its deadline';
+end error;
+
+// Return the value of Response or preserve its window error for the caller. T is the result type.
+public function WindowResult of T(
+  Response: result of (T, W.WindowError)
+): result of (T, DesktopError);
+begin
+  case Response of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(const Problem: W.WindowError):
+      return Error(DesktopError.Window(Problem));
+  end case;
+end function;
+
+// Return the value of Response or preserve its host error for the caller. T is the result type.
+public function HostResult of T(
+  Response: result of (T, Host.HostError)
+): result of (T, DesktopError);
+begin
+  case Response of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(const Problem: Host.HostError):
+      return Error(DesktopError.Host(Problem));
+  end case;
+end function;
+
+// Return the current monotonic time in nanoseconds for the simulation.
+public function Now(): result of (uint64, DesktopError);
+begin
+  case Time.MonotonicNanoseconds() of
+    when Ok(const Sample: uint64):
+      return Ok(Sample);
+    when Error(_):
+      return Error(DesktopError.Clock);
+  end case;
+end function;
+
+// Convert AtNs to the window clock after presentation and respect LimitMs.
+// An idle turn without a time limit requires no clock or periodic wake.
+public function Deadline(
+  AtNs: option of uint64;
+  LimitMs: option of uint64
+): result of (option of uint64, DesktopError);
+begin
+  if (AtNs is None) and (LimitMs is None) then
+    return Ok(None);
+  end if;
+  const Stamp: uint64 := try Now();
+  const Millis: result of (uint64, Time.IoError) := Time.MonotonicMilliseconds();
+  if not Millis.IsOk() then
+    return Error(DesktopError.Clock);
+  end if;
+  const Current: uint64 := Millis.Unwrap();
+  if (LimitMs is Some(_)) and (Current >= LimitMs.Unwrap()) then
+    return Error(DesktopError.TimedOut);
+  end if;
+
+  if AtNs is None then
+    return Ok(LimitMs);
+  end if;
+
+  if AtNs.Unwrap() <= Stamp then
+    return Ok(Some(Current));
+  end if;
+
+  const Left: uint64 := AtNs.Unwrap() - Stamp;
+  const Delay: uint64 := 1 + (Left - 1) div 1000000;
+  return Ok(Schedule.Earlier(Schedule.After(Current, Some(Delay)), LimitMs));
+end function;
+
+// Return a worker callback for Token. The owner joins workers before closing its window.
+public function WakeFor(Token: W.Token): procedure();
+begin
+  return procedure() begin
+    discard W.Wake(Token);
+  end procedure;
+end function;
+
+end unit;
+

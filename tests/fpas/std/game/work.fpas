@@ -1,0 +1,187 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Work;
+
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Game as G;
+uses Std.Game.Host as Host;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type Session = Host.Session of (int64, string, string, Counter.Frame);
+
+type Command = Host.Command of string;
+
+type Batch = Host.Pass of string;
+
+type Outcome = result of (boolean, Host.HostError);
+
+type Signal = Boxes.Mailbox of boolean;
+
+function Notify(Inbox: Signal): procedure();
+begin
+  return procedure() begin
+    discard Boxes.Offer(Inbox, true);
+  end procedure;
+end function;
+
+function Blocked(Gate: Signal; Value: string): function(): string;
+begin
+  return function(): string begin
+    if Boxes.Receive(Gate, 10000) is Boxes.Delivery.Received(true) then
+      return Value;
+    end if;
+
+    return 'expired';
+  end function;
+end function;
+
+function Fast(): string;
+begin
+  return 'fast';
+end function;
+
+function Ordered(Within: Threads.Scope): Outcome;
+begin
+  const Slow: Signal := Boxes.Open(1);
+  const Wakes: Signal := Boxes.Open(2);
+  var State: Session := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    2,
+    Some(Notify(Wakes))
+  );
+  discard try Host.Send(var State, Command.Defer('first', 10, Blocked(Slow, 'slow')));
+  discard try Host.Send(var State, Command.Defer('last', 30, Fast));
+  Assert.IsTrue(
+    Host.Send(var State, Command.Defer('third', 1, Fast)) is Error(Host.HostError.Busy)
+  );
+  discard try Host.Send(
+    var State,
+    Command.Input(G.Action(Target := 1, Sequence := 20, Value := 'local'))
+  );
+  discard try Host.Send(var State, Command.Step);
+  const Initial: Batch := try Host.Pump(var State, 100);
+  Assert.IsTrue(Initial.Waiting);
+  Assert.IsTrue(Initial.Draw);
+  Assert.IsTrue(Initial.DeadlineNs is None);
+  Assert.IsTrue(Boxes.Receive(Wakes, 5000) is Boxes.Delivery.Received(true));
+
+  const Partial: Batch := try Host.Pump(var State, 200);
+  Assert.Equal(0, Partial.Steps);
+  Assert.IsTrue(Partial.Waiting);
+  Assert.IsFalse(Partial.Draw);
+  Assert.Equal(2, State.Snapshot().Pending());
+  Assert.IsFalse(Host.Wait(var State, 0));
+  Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Slow, true));
+  Assert.IsTrue(Host.Wait(var State, 5000));
+  Assert.IsTrue(Host.Wait(var State, 0));
+  Assert.IsTrue(Boxes.Receive(Wakes, 5000) is Boxes.Delivery.Received(true));
+  Assert.Equal(0, State.Snapshot().Model());
+
+  const Complete: Batch := try Host.Pump(var State, 300);
+  Assert.IsFalse(Complete.Waiting);
+  Assert.IsTrue(Complete.DeadlineNs is None);
+  Assert.Equal(1, Complete.Steps);
+  Assert.Equal(3, Complete.Effects.Length());
+  Assert.Equal('slow', Complete.Effects[0].Value);
+  Assert.Equal('local', Complete.Effects[1].Value);
+  Assert.Equal('fast', Complete.Effects[2].Value);
+  Assert.Equal(0, State.Snapshot().Pending());
+  Host.Close(var State);
+  Boxes.Close(Slow);
+  Boxes.Close(Wakes);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure DeferredActionsUseSequenceOrderEvenWhenJobsFinishInReverse();
+begin
+  Assert.IsTrue(Threads.Run(Ordered, 2).Unwrap());
+end procedure;
+
+function Replaced(Within: Threads.Scope): Outcome;
+begin
+  const Old: Signal := Boxes.Open(1);
+  const New: Signal := Boxes.Open(1);
+  var State: Session := Host.Open(Within, Counter.Open(G.Options()), 1, None);
+  Assert.IsTrue(
+    Host.Send(var State, Command.Defer('', 0, Fast)) is Error(Host.HostError.InvalidWork)
+  );
+  Assert.IsTrue(
+    Host.Send(var State, Command.Defer('job', -1, Fast)) is Error(Host.HostError.InvalidWork)
+  );
+  Assert.IsTrue(Host.Send(var State, Command.Cancel('')) is Error(Host.HostError.InvalidWork));
+  discard try Host.Send(var State, Command.Defer('job', 0, Blocked(Old, 'old')));
+  discard try Host.Send(var State, Command.Step);
+  const Waiting: Batch := try Host.Pump(var State, 0);
+  Assert.IsTrue(Waiting.Waiting);
+  Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Old, true));
+  Assert.IsTrue(Host.Wait(var State, 5000));
+
+  discard try Host.Send(var State, Command.Defer('job', 0, Blocked(New, 'new')));
+  const Replacement: Batch := try Host.Pump(var State, 1000);
+  Assert.IsTrue(Replacement.Waiting);
+  Assert.Equal(0, State.Snapshot().Pending());
+  Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(New, true));
+  Assert.IsTrue(Host.Wait(var State, 5000));
+  const Done: Batch := try Host.Pump(var State, 2000);
+  Assert.Equal(1, Done.Effects.Length());
+  Assert.Equal('new', Done.Effects[0].Value);
+  Host.Close(var State);
+  Boxes.Close(Old);
+  Boxes.Close(New);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure ReplacingAJobAtCapacityInvalidatesEvenABufferedReply();
+begin
+  Assert.IsTrue(Threads.Run(Replaced, 1).Unwrap());
+end procedure;
+
+function Stopping(Within: Threads.Scope): Outcome;
+begin
+  const Gate: Signal := Boxes.Open(1);
+  var State: Session := Host.Open(
+    Within,
+    Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
+    1,
+    None
+  );
+  discard try Host.Send(var State, Command.Defer('job', 1, Blocked(Gate, 'cancelled')));
+  discard try Host.Send(var State, Command.Step);
+  const Pending: Batch := try Host.Pump(var State, 100);
+  Assert.IsTrue(Pending.Waiting);
+  discard try Host.Send(var State, Command.Cancel('job'));
+  const Live: Batch := try Host.Pump(var State, 200);
+  Assert.IsFalse(Live.Waiting);
+  Assert.Equal(1, Live.Steps);
+  Assert.Equal(0, Live.Effects.Length());
+
+  discard try Host.Send(var State, Command.Defer('job', 1, Blocked(Gate, 'stopped')));
+  discard try Host.Send(var State, Command.Step);
+  const Again: Batch := try Host.Pump(var State, 300);
+  Assert.IsTrue(Again.Waiting);
+  discard try Host.Send(var State, Command.Close);
+  Assert.IsFalse(State.IsOpen());
+  Host.Close(var State);
+  Assert.Equal(1, State.Snapshot().StepNumber());
+  Assert.Equal(0, State.Snapshot().Pending());
+  Assert.IsFalse(Host.Wait(var State, 0));
+  Boxes.Close(Gate);
+  return Ok(true);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(8000)
+procedure CancelAndCloseSettleBlockedWorkersWithoutALateCommit();
+begin
+  Assert.IsTrue(Threads.Run(Stopping, 1).Unwrap());
+end procedure;
+
+end unit;
+

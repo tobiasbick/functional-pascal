@@ -63,6 +63,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 
 - [Run and replay](game/replay.fpas). Compare a timed run with a manual replay of the same key events.
   See the [expected positions and effects](../../docs/pascal/std/game.md#run-the-replay-example).
+- [Night Mail](game/courier/main.fpas). Follow the courier between two markers and hear one sound per footfall.
+  See the [controls and replay commands](../../docs/pascal/std/game/courier.md).
 
 ## Graphics
 

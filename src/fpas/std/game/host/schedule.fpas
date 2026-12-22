@@ -1,0 +1,79 @@
+// [Documentation](../../../../../docs/pascal/std/game/host.md)
+
+unit Std.Game.Host.Schedule;
+
+// Request state for one display. A hidden display retains dirty content.
+public type Screen = record
+  // Whether an input or geometry change requested a new frame.
+  public Dirty: boolean := true;
+  // Whether the window currently lacks a drawable.
+  public Suspended: boolean := false;
+  // Earliest future request in monotonic nanoseconds.
+  public AtNs: option of uint64 := None;
+end record;
+
+// Return the first specified deadline among Left and Right.
+public function Earlier(Left: option of uint64; Right: option of uint64): option of uint64;
+ensures (Value: option of uint64): (Value = Left) or (Value = Right);
+begin
+  if (Left is None) or ((Right is Some(_)) and (Right.Unwrap() < Left.Unwrap())) then
+    return Right;
+  end if;
+
+  return Left;
+end function;
+
+// Convert Delay to an absolute deadline after Sample, saturating at the last reading.
+public function After(Sample: uint64; Delay: option of uint64): option of uint64;
+ensures (Value: option of uint64): (Value is None) or (Value.Unwrap() >= Sample);
+begin
+  if Delay is None then
+    return None;
+  end if;
+
+  const Max: uint64 := 18446744073709551615;
+  if Delay.Unwrap() > Max - Sample then
+    return Some(Max);
+  end if;
+
+  return Some(Sample + Delay.Unwrap());
+end function;
+
+// Request a frame for Target at AtNs without delaying an earlier frame.
+public procedure Request(var Target: Screen; AtNs: uint64);
+ensures Target.AtNs.Unwrap() <= AtNs;
+begin
+  Target.AtNs := Earlier(Target.AtNs, Some(AtNs));
+end procedure;
+
+// Consume a request due at Sample on Target. A changed model also needs a frame.
+public function TakeFrame(var Target: Screen; Sample: uint64; Changed: boolean): boolean;
+ensures (Draw: boolean): not Draw or not Target.Suspended;
+begin
+  Target.Dirty := Target.Dirty or Changed;
+  if Target.Suspended then
+    return false;
+  end if;
+
+  if (Target.AtNs is Some(_)) and (Target.AtNs.Unwrap() <= Sample) then
+    Target.Dirty := true;
+    Target.AtNs := None;
+  end if;
+  const Draw: boolean := Target.Dirty;
+  Target.Dirty := false;
+  return Draw;
+end function;
+
+// Merge the next Tick with the pending frame of Target. Suspension disables both.
+public function Deadline(Target: Screen; Tick: option of uint64): option of uint64;
+ensures (Value: option of uint64): not Target.Suspended or (Value is None);
+begin
+  return if Target.Suspended then
+    None
+  else
+    Earlier(Target.AtNs, Tick)
+  end if;
+end function;
+
+end unit;
+

@@ -9,11 +9,6 @@ uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // Six uint16 indices followed by padding to a 16-byte boundary.
 public const Prefix: int64 := 16;
 // Four attributes with four 32-bit components each.

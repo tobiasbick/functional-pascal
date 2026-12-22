@@ -4,8 +4,6 @@ program RuntimeLibraries;
 
 uses Std.Interop.C as C;
 
-library PluginContext 'fpas-ffi-plugin';
-
 type Init = cpointer of function(Version: int32): int32;
 
 procedure CallPlugin(Path: string);

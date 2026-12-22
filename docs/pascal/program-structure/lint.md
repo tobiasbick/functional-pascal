@@ -20,7 +20,7 @@ with the current thresholds. If compiler analysis fails, the report includes
 its diagnostics.
 
 Use `--syntax-only` to run `long-file`, `wide-directory`, `deep-nesting`,
-`unused-import`, and `namespace-cycle` on the source syntax trees.
+`unused-import`, `unused-library`, and `namespace-cycle` on the source syntax trees.
 This mode reads project manifests and parses the source. Syntax errors appear in the diagnostics.
 
 ## Rules
@@ -31,6 +31,7 @@ This mode reads project manifests and parses the source. Syntax errors appear in
 | `wide-directory` | Error | A directory exceeds the entry limit. FPAS counts checked sources and their immediate source subdirectories. |
 | `deep-nesting` | Warning | A statement or expression exceeds the control-flow depth limit. |
 | `unused-import` | Error | No source reference uses the alias as a qualifier. Comments and strings do not count. |
+| `unused-library` | Error | No `external` binding in the same file references the `library` declaration. |
 | `namespace-cycle` | Error | Sibling namespaces depend on each other through used unit aliases. |
 | `tangle` | Error | Checked declaration references form a cycle across units or exceed the local group limit. |
 | `shallow-module` | Error | A unit exposes a wide routine interface. |
@@ -108,7 +109,7 @@ Source [baseline](../../../src/fpas/compiler/compiler/cli/commands/lintbaseline.
 
 - [Model](../../../src/fpas/compiler/compiler/analysis/lint/model.fpas) Defines the input and findings.
 - [Sources](../../../src/fpas/compiler/compiler/analysis/lint/sources.fpas) Derives source ownership, headers, aliases, and nesting from syntax.
-- [Layout](../../../src/fpas/compiler/compiler/analysis/lint/layout.fpas) Checks line counts, directories, control flow and unused aliases.
+- [Layout](../../../src/fpas/compiler/compiler/analysis/lint/layout.fpas) Checks line counts, directories, control flow, unused aliases, and unused libraries.
 - [Graph](../../../src/fpas/compiler/compiler/analysis/lint/graph.fpas) Finds strongly connected components.
 - [Catalog](../../../src/fpas/compiler/compiler/analysis/lint/catalog.fpas) Collects declarations and interface facts by source file.
 - [Architecture](../../../src/fpas/compiler/compiler/analysis/lint/architecture.fpas) Checks dependency cycles, unit interfaces and export usage.

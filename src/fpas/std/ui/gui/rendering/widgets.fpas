@@ -10,8 +10,6 @@ uses Std.Ui.Gui.Selection as Selection;
 uses Std.Ui.Gui.Selection.Native as Native;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 // A control registered for a tour in this frame.
 public type Anchor = record
   // Scoped FPAS ID.

@@ -24,11 +24,6 @@ uses Std.Ui.Window as Window;
 uses Tests.Native.Graphics.Reference as Reference;
 uses Tests.Native.Graphics.Scenes as Scenes;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Targets = record
   Image: Memory.Allocation;

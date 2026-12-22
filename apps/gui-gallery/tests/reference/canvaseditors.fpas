@@ -16,8 +16,6 @@ uses Tests.Reference.Host.Editors as Edit;
 uses Tests.Reference.Inputs.Native as Input;
 uses Tests.Reference.Navigation.Native as Nav;
 
-library Cui 'cui';
-
 const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow, Value := 1.0);
 const Height: R.Extent := R.Extent(Kind := R.SizeKind.Fixed, Value := 360.0);
 

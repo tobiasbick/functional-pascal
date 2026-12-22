@@ -9,8 +9,6 @@ uses Std.Ui.Gui.Layout.Native as Layout;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
-library Cui 'cui';
-
 // Keep printf directives under library control. Each format consumes one double.
 function Pattern of TMsg(
   var Frame: Widgets.FrameState of TMsg;

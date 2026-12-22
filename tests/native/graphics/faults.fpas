@@ -12,11 +12,6 @@ uses Std.Graphics.Vulkan.Swapchain as Swapchain;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 type Pointer = cpointer of C.Untyped;
 
 type Words = cpointer of uint32;

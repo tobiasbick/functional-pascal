@@ -57,11 +57,10 @@ The message identifies the invalid field. The help gives a correction and the re
 | Diagnostic | Cause and correction |
 | --- | --- |
 | `FP3090` | An `external` binding names an undeclared or invalid library. Declare the `library` in the same program or unit and check its platform file names. |
-| `FP3093` | A raw C operation, `C.Callback`, `C.Element`, `Library.Find`, or C function pointer call lacks a `library` declaration. Declare a `library` in the same program or unit, even when no `external` binding uses it. |
-| `FP3092` (C field address) | Taking `Pointer.Field` on a pointer to a `@C.Layout` record requires a `library` declaration in the same program or unit. Bit-fields have no address. |
+| `FP3093` | A C operation has an invalid form or operand. Call `C.Callback`, `C.Element`, and `C.Available` directly and match each operand type. |
+| `FP3092` (C field address) | Taking `Pointer.Field` requires a field of a `@C.Layout` record pointer. Bit-fields have no address. |
+| `unused-library` (`fpas lint`) | No `external` binding in the same file references the `library` declaration. Remove it. Raw C operations do not need a `library`. |
 
-Keep an existing `library` declaration when a file uses any operation above.
-`fpas lint` reports unused `uses` aliases, not `library` declarations.
 See `fpas doc FP3090`, `fpas doc FP3092`, or `fpas doc FP3093`.
 
 ## Look up a missing member

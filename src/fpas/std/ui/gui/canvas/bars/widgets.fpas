@@ -14,8 +14,6 @@ uses Std.Ui.Gui.Layout as L;
 uses Std.Ui.Gui.Layout.Native as Layout;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 
-library Cui 'cui';
-
 // Hold Value in the frame and return its address.
 public function Text(Ui: R.Context; Value: string): N.Text;
 begin

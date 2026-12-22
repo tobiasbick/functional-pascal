@@ -11,8 +11,6 @@ uses Std.Ui.Gui.Pickers.Native as Native;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Selection as Selection;
 
-library Cui 'cui';
-
 function Finite(V: float32): boolean;
 begin
   return (V - V) = 0.0;

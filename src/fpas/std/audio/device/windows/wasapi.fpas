@@ -10,10 +10,6 @@ uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Interop.C as C;
 
-library Ole
-  windows 'ole32.dll';
-end library;
-
 // WAVEFORMATEX for the stereo float stream presented to the shared audio engine.
 @C.Layout
 @C.Packed(1)

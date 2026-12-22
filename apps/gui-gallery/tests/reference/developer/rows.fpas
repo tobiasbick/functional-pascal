@@ -8,8 +8,6 @@ uses Std.Ui.Gui.Developer as D;
 uses Tests.Reference.Developer.Native as N;
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
-
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';

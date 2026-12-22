@@ -12,10 +12,6 @@ uses Std.Ui.Window.Wayland.Input as Input;
 uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 procedure Device(
   Data: Storage.View;
   Slot: cpointer of uint64;

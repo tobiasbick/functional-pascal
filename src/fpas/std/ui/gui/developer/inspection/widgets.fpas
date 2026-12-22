@@ -13,8 +13,6 @@ uses Std.Ui.Gui.Developer.Rows as B;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 
-library Cui 'cui';
-
 // Render Tests under Key in Ui with Rows. Return any user action.
 public function Tests(Ui: Raw.Context; Key: N.Text; Rows: array of D.TestCase): option of D.Event;
 begin

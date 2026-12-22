@@ -197,16 +197,12 @@ begin
   if (Node.Name in ['Callback', 'Element', 'Available']) and (Alias in UnitData.Imports)
     and (State.Units[UnitData.Imports[Alias]].Source.Heading.Name = Interop.UnitName)
   then
-    if not Invoked or ((Node.Name <> 'Available') and not Interop.DeclaresLibrary(
-      State,
-      UnitData
-    ))
-    then
+    if not Invoked then
       Model.Problem(
         var UnitData,
         Model.NameRange(Node),
         Codes.NativeOperation,
-        'Call C.' + Node.Name + ' directly from a program or unit that declares a library'
+        'Call C.' + Node.Name + ' directly'
       );
     end if;
 
@@ -220,19 +216,6 @@ begin
     return Model.Expression();
   end if;
   const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-  if (Entry.QualifiedName = Interop.UnitName + '.' + Entry.Name) and Interop.RawOperation(
-    Entry.Name
-  )
-    and not Interop.DeclaresLibrary(State, UnitData)
-  then
-    Model.Problem(
-      var UnitData,
-      Where,
-      Codes.NativeOperation,
-      'Raw C operations need a program or unit that declares a library'
-    );
-  end if;
-
   Scopes.Reference(var UnitData, Scope.Owner, Id, Where, Invoked);
   return Model.Expression(
     SymbolId := Id, TypeId := Entry.TypeId,
@@ -383,14 +366,13 @@ begin
       end if;
 
       if FieldAddress and ((Entry.Kind <> Model.SymbolKind.RecordField)
-        or not Interop.Annotated(State, Owner.Id, 'Layout')
-        or not Interop.DeclaresLibrary(State, UnitData))
+        or not Interop.Annotated(State, Owner.Id, 'Layout'))
       then
         Model.Problem(
           var UnitData,
           Where,
           Codes.Representation,
-          'A C field address needs a C layout field in a unit that declares a library'
+          'A C field address needs a C layout field'
         );
         return Model.Expression();
       end if;
@@ -427,17 +409,6 @@ begin
           Where,
           Codes.NativeOperation,
           'Block.Text requires C.Block of C.Char'
-        );
-      end if;
-
-      if (Owner.QualifiedName = Interop.UnitName + '.Libraries.Library') and (Node.Name = 'Find')
-        and not Interop.DeclaresLibrary(State, UnitData)
-      then
-        Model.Problem(
-          var UnitData,
-          Where,
-          Codes.NativeOperation,
-          'Raw C operations need a program or unit that declares a library'
         );
       end if;
 

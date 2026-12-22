@@ -13,10 +13,6 @@ uses Std.Ui.Window.Wayland.Client as Client;
 uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 // List the compositor outputs for Data. Do not claim a current output before enter.
 // The compositor controls placement and the physical mode.
 public function Displays(

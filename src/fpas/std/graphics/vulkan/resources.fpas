@@ -6,11 +6,6 @@ uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 type Destroy = cpointer of procedure(Device: uint64; Object: uint64; Allocator: uint64);
 
 type WaitFences = cpointer of function(

@@ -16,8 +16,6 @@ uses Std.Ui.Gui.Layout.Native as Native;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 function Draw(Ui: Raw.Context; Key: N.Text; Content: D.Item): option of D.Event;
 begin
   using const Choice: C.Block of int32 := C.Allocate(1);

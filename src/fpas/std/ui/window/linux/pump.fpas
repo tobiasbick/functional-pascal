@@ -12,10 +12,6 @@ uses Std.Ui.Window.Wayland.Desktop as Desktop;
 uses Std.Ui.Window.X11.Input as Input;
 uses Std.Ui.Window.X11.Properties as Properties;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 // Initialize the wake descriptor for Data. Return an error on failure.
 public function Open(Data: Storage.View): option of Model.WindowError;
 begin

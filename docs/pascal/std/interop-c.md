@@ -159,8 +159,7 @@ retained pointers before the text blocks go out of scope. See the
 ## Raw operations
 
 The raw operations work on any address. They do no bounds, lifetime, or
-alignment checks. The compiler accepts them only in a program or unit that
-declares a `library`. Other code uses a binding unit or a block.
+alignment checks. They do not require a `library` declaration.
 
 | Routine | Behavior |
 | --- | --- |
@@ -176,9 +175,7 @@ declares a `library`. Other code uses a binding unit or a block.
 
 Each routine infers `T` from its arguments or from the expected result type.
 A field access such as `PacketAddress.Payload` on a pointer to a C-layout
-record returns the address of that field. It requires a `library` declaration
-in the same program or unit, even when no `external` binding uses it.
-A flexible array member is a
+record returns the address of that field. A flexible array member is a
 zero-length array at the end of the record. Use its address with `C.Element`
 and check the index against the number of elements allocated by the caller.
 A bit-field has no field address. `C.Load` and `C.Store` copy bit-fields as
@@ -187,8 +184,8 @@ with `FP5206` when written to C memory.
 
 ## Callbacks and context
 
-In a program or unit that declares a `library`, use `C.Callback(Routine)`
-with an expected [C function pointer type](../language/functions/c-imports.md#function-pointers).
+Use `C.Callback(Routine)` with an expected
+[C function pointer type](../language/functions/c-imports.md#function-pointers).
 Pass a named top-level routine or static record method of that signature.
 The address stays stable for the life of the executable.
 
@@ -333,9 +330,8 @@ path. It returns `InvalidPath` for an empty path or a path containing NUL and
 
 `Library.Find(Symbol: string): option of cpointer of C.Untyped` searches the
 open library for a case-sensitive export. Use `C.Assume` with the expected C
-function or data pointer type. Keep the library alive while using any address
-obtained from it. Both operations require a `library` declaration in the caller's
-program or unit, as do other raw C operations.
+function or data pointer type. Keep the library alive while using any address obtained from it. Neither
+operation requires a `library` declaration.
 
 See [optional symbols and exported data](../language/functions/c-imports.md#optional-symbols-and-exported-data)
 for lookups through a declared library.

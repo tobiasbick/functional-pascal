@@ -9,11 +9,6 @@ uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Range = record
   Tag: uint32;

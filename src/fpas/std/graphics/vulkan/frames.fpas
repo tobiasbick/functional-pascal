@@ -10,11 +10,6 @@ uses Std.Graphics.Vulkan.Swapchain as Swapchain;
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type FenceInfo = record
   Tag: uint32;

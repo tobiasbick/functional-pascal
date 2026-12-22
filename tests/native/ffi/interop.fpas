@@ -440,22 +440,6 @@ end procedure;
   'A C enum value must fit in int32'
 )
 @Test.InlineData(
-  'function F(P: cpointer of uint8): uint8; begin return C.Load(P); end function;',
-  'Raw C operations need a program or unit that declares a library'
-)
-@Test.InlineData(
-  'function F(P: cpointer of C.Char): string; begin return C.CopyText(P); end function;',
-  'Raw C operations need a program or unit that declares a library'
-)
-@Test.InlineData(
-  'function F(P: cpointer of C.Char): string; begin return C.CopyTextBytes(P, 4); end function;',
-  'Raw C operations need a program or unit that declares a library'
-)
-@Test.InlineData(
-  'function F(P: cpointer of C.WChar): string; begin return C.CopyWideText(P); end function;',
-  'Raw C operations need a program or unit that declares a library'
-)
-@Test.InlineData(
   'procedure P(); begin using const B: C.Block of uint8 := C.Allocate(1); discard B.Text(); end procedure;',
   'Block.Text requires C.Block of C.Char'
 )
@@ -473,6 +457,39 @@ begin
     'program Rejected;'#10'uses Std.Interop.C as C;'#10 + Declarations + #10 +
     'begin'#10'  null;'#10'end;'#10'end program;'#10,
     [Message]
+  );
+end procedure;
+
+@Test.Fact
+procedure RawCOperationsDoNotRequireALibraryDeclaration();
+begin
+  Harness.RunSource(
+    'program NoLibrary;'#10 +
+    'uses Std.Interop.C as C;'#10 +
+    '@C.Layout type Pair = record public Value: uint8; public Items: array of uint8 length 2; end record;'#10 +
+    'function Identity(Value: int32): int32; begin return Value; end function;'#10 +
+    'procedure CheckUnused(W: cpointer of C.WChar; Path: string);'#10 +
+    'begin'#10 +
+    '  discard C.CopyWideText(W);'#10 +
+    '  using const Handle: C.Library := C.Open(Path).Unwrap();'#10 +
+    '  discard Handle.Find(''sym'');'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  using const PairBlock: C.Block of Pair := C.Allocate(1);'#10 +
+    '  const PairPtr: cpointer of Pair := PairBlock.Address();'#10 +
+    '  const Raw: cpointer of C.Untyped := C.Erase(PairPtr.Value);'#10 +
+    '  const Back: cpointer of uint8 := C.Assume(Raw);'#10 +
+    '  C.Store(Back, cast 7 as uint8);'#10 +
+    '  if C.Load(PairPtr.Value) <> cast 7 as uint8 then panic(''wrong field''); end if;'#10 +
+    '  C.Store(C.Offset(C.Element(PairPtr.Items, 0), 1), cast 9 as uint8);'#10 +
+    '  if C.Load(C.Element(PairPtr.Items, 1)) <> cast 9 as uint8 then panic(''wrong element''); end if;'#10 +
+    '  using const TextBuf: C.Block of C.Char := C.TextBlock(''ok'');'#10 +
+    '  if (C.CopyText(TextBuf.Address()) <> ''ok'') or (C.CopyTextBytes(TextBuf.Address(), 2) <> ''ok'') then panic(''wrong text''); end if;'#10 +
+    '  const Fn: cpointer of function(Value: int32): int32 := C.Callback(Identity);'#10 +
+    '  if Fn(42) <> 42 then panic(''wrong callback''); end if;'#10 +
+    '  if false then CheckUnused(C.Assume(C.Erase(TextBuf.Address())), ''missing''); end if;'#10 +
+    'end; end program;'#10,
+    0, '', []
   );
 end procedure;
 

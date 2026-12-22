@@ -377,5 +377,40 @@ begin
   Assert.ContainsText('"status":"invalid_baseline"', Missing);
 end procedure;
 
+@Test.Fact
+procedure ReportsUnusedLibraryDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  Harness.Write(
+    Path, 'main.fpas',
+    'program Demo;'#10 +
+    'library Unused ''unused'';'#10 +
+    'library UsedFn ''used_fn'';'#10 +
+    'library UsedData ''used_data'';'#10 +
+    'procedure Call() external UsedFn name ''call'';'#10 +
+    'const Counter: cpointer of int32 external UsedData name ''counter'';'#10 +
+    'begin discard Counter; end; end program;'
+  );
+  Harness.Write(
+    Path,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const Report: string := Lint(Path, 'app.fpasproj', ['--syntax-only'], 1);
+  Harness.ExpectText(
+    Report,
+    [
+      '"status":"findings"',
+      '"totalCount":1',
+      '"rule":"unused-library"',
+      '"message":"The library declaration Unused is unused."'
+    ]
+  );
+  Assert.DoesNotContainText('UsedFn', Report);
+  Assert.DoesNotContainText('UsedData', Report);
+  Assert.Equal(Report, Lint(Path, 'app.fpasproj', [], 1));
+end procedure;
+
 end unit;
 

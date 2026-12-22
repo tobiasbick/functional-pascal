@@ -12,8 +12,6 @@ uses Std.Ui.Gui.Layout.Native as L;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 // Render the composer for Id in Scope. Use F and B for frame and editor storage.
 // Return changed text, selections and actions from Style.
 public function Draw of M(

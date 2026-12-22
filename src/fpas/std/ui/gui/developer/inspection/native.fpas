@@ -6,8 +6,6 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Developer.Native as N;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
-library Cui 'cui';
-
 // CUI TestCase data.
 @C.Layout
 public type TestCase = record

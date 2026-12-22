@@ -8,8 +8,6 @@ uses Std.Ui.Gui.Navigation.Native as Native;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 // Copy each label to frame storage and fill the native pointer array.
 function Fill of TMsg(
   var Frame: Widgets.FrameState of TMsg;

@@ -264,19 +264,18 @@ and any later use by C.
 
 `cpointer of T` accepts a [C-compatible type](../../std/interop-c.md#c-compatible-types)
 or an opaque type. For example, `cpointer of uint8` describes a C
-`uint8_t *`. A program or unit must declare a `library` to use the
-[raw operations](../../std/interop-c.md#raw-operations), `C.Element`,
-`C.Callback`, or C field addresses (`Pointer.Field`). This rule applies even
-when the file has no `external` binding. Pointer equality compares addresses
-of the same type.
+`uint8_t *`. Use the [raw operations](../../std/interop-c.md#raw-operations),
+`C.Element`, `C.Callback`, or C field addresses (`Pointer.Field`) without a
+`library` declaration. Declare a `library` only for `external` bindings.
+Pointer equality compares addresses of the same type.
 
 ### Function pointers
 
 Use `cpointer of function(...): T` or `cpointer of procedure(...)` for a C
 function address. The signature defines the C parameter and result types.
 Use the parameter names of the pointer's signature for named arguments.
-The call uses the conversions of a C import. The program or unit that
-calls the pointer must declare a `library`.
+The call uses the conversions of a C import. No `library` declaration is
+required to call a C function pointer.
 
 A generic declaration can use a type parameter in a C function pointer signature.
 The compiler checks each concrete parameter and result type against the C import rules.

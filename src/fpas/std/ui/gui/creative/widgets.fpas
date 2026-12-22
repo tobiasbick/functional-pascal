@@ -19,8 +19,6 @@ uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Inputs as Inputs;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 function ValidTool(T: D.Tool): boolean;
 begin
   return Editors.ValidText(T.Caption) and Editors.ValidText(T.Hint) and Editors.ValidText(T.Icon);

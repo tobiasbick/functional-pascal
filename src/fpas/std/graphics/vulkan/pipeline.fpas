@@ -10,11 +10,6 @@ uses Std.Graphics.Vulkan.Modules as Modules;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Stage = record
   Tag: uint32;

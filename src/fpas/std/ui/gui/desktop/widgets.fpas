@@ -19,8 +19,6 @@ uses Std.Ui.Gui.Rendering.Widgets as W;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 procedure Documents of M(
   var F: W.FrameState of M;
   Key: N.Text;

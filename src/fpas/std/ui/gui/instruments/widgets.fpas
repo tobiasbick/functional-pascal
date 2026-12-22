@@ -10,8 +10,6 @@ uses Std.Ui.Gui.Instruments as I;
 uses Std.Ui.Gui.Instruments.Native as N;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
 begin
   if Value = '' then

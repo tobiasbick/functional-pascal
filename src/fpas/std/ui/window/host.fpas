@@ -16,11 +16,6 @@ uses Std.Ui.Window.Linux.Desktop as Desktop;
 uses Std.Ui.Window.Linux.Modes as Modes;
 uses Std.Ui.Window.Linux.Pump as Pump;
 #endif
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 procedure Release(Data: Storage.View);
 begin
   discard Modes.Restore(Data);

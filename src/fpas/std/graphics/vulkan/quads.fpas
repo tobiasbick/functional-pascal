@@ -12,11 +12,6 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Viewport = record
   X: float32;

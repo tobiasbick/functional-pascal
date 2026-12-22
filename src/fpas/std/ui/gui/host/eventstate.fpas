@@ -8,8 +8,6 @@ uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
-library Cui 'cui';
-
 type Armed of TMsg = record
   Source: Events.Timer of TMsg;
   Started: uint64;

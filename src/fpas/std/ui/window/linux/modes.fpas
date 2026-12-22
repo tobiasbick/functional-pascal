@@ -10,10 +10,6 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Modes as Wayland;
 uses Std.Ui.Window.X11.Modes as X11;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 // Read the outputs of the selected connection in Data.
 public function Displays(
   Data: Storage.View

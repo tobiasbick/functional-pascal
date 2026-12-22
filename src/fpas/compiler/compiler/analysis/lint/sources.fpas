@@ -64,6 +64,19 @@ begin
   end for;
 end procedure;
 
+procedure NoteLibraryUse(var Summary: Lint.Source; Parsed: Pool.SyntaxFile; Node: Nodes.Node);
+begin
+  var ChildId: int64 := Node.FirstChild;
+  while ChildId >= 0 do
+    const Child: Nodes.Node := Pool.Read(Parsed.Tree, ChildId);
+    if Child.Tag = Nodes.Kind.Name then
+      Summary.UsedLibraries[Child.Name] := true;
+    end if;
+
+    ChildId := Child.NextSibling;
+  end while;
+end procedure;
+
 procedure Observe(
   var Summary: Lint.Source;
   var Controls: ArrayList.Buffer of Lint.ControlSite;
@@ -78,6 +91,12 @@ begin
     end if;
   elsif Node.Tag in [Nodes.Kind.NamedType, Nodes.Kind.Annotation, Nodes.Kind.NamePattern] then
     QualifiedUse(var Summary, Parsed, Node);
+  elsif Node.Tag = Nodes.Kind.CLibrary then
+    Summary.Libraries[Node.Name] := Site(Parsed, Node.NameStart, Node.NamePast);
+  elsif (Node.Tag = Nodes.Kind.CImport) or ((Node.Tag = Nodes.Kind.ConstDecl)
+    and (Node.Modifier = 'external'))
+  then
+    NoteLibraryUse(var Summary, Parsed, Node);
   end if;
 
   if Node.Depth > 0 then

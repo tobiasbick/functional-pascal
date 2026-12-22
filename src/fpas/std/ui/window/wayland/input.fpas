@@ -11,10 +11,6 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Client as Client;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 function Pixel(Value: int32; Scale: int32): int32;
 begin
   return cast ((cast Value as int64 * cast Scale as int64) div 256) as int32;

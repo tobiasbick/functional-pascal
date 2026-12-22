@@ -9,7 +9,11 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
 @Test.Theory
 @Test.InlineData('discard ''abc''.Length;', 'FP3019: Expected (')
 @Test.InlineData('discard array.GenerateParallel;', 'FP3071: Call array.GenerateParallel directly')
-@Test.InlineData('discard C.Callback(Fn);', 'FP3093: Call C.Callback directly')
+@Test.InlineData('discard C.Callback;', 'FP3093: Call C.Callback directly')
+@Test.InlineData(
+  'discard C.Callback(Fn);',
+  'FP3094: C.Callback needs an expected C function pointer type'
+)
 @Test.InlineData('discard 5 with A := 1; end with;', 'with needs a record')
 @Test.InlineData('discard Error(1);', 'Error needs an expected result type')
 @Test.InlineData('discard Gen;', 'A generic routine value needs an expected callable type')

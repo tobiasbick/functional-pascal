@@ -101,7 +101,7 @@ member with `Value with Member := Replacement; end with`. The bytes outside
 that member stay the same.
 
 Pass the union to C by value or through a pointer. Obtain a member address from a C
-pointer with `Address.Member` in a unit or program that declares a library.
+pointer with `Address.Member`.
 
 ## Move a point
 

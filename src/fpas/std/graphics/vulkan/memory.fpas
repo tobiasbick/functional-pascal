@@ -7,11 +7,6 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // One dedicated allocation and the buffer or image bound at offset zero.
 @C.Layout
 public type Allocation = record

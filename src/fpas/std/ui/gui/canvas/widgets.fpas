@@ -15,8 +15,6 @@ uses Std.Ui.Gui.Inputs.Native as Input;
 uses Std.Ui.Gui.Layout as L;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 
-library Cui 'cui';
-
 function Fixed(Size: float32): R.Extent;
 begin
   return R.Extent(Kind := R.SizeKind.Fixed, Value := Size);

@@ -123,6 +123,18 @@ begin
         );
       end if;
     end for;
+
+    for Library: string in Source.Libraries do
+      if not (Library in Source.UsedLibraries) then
+        ArrayList.Append(
+          var Findings, Lint.Finding(
+            Rule := 'unused-library', Key := Key + '::library::' + Library,
+            Project := Source.Project, Site := Source.Libraries[Library],
+            Message := 'The library declaration ' + Library + ' is unused.'
+          )
+        );
+      end if;
+    end for;
     var Ordinal: int64 := 0;
     for Control: Lint.ControlSite in Source.Controls do
       if Control.Depth - 1 <> Limits.Nesting then

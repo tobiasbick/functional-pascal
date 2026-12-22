@@ -7,11 +7,6 @@ uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Model as Model;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // One asynchronous transition and one protected result slot per window.
 @C.Layout
 public type State = record

@@ -15,11 +15,6 @@ uses Std.Interop.C as C;
 uses Std.Ui.Window as Window;
 uses Std.Ui.Window.Host as Host;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // Initial presentation policy.
 public type Options = Model.Options;
 

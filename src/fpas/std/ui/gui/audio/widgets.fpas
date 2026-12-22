@@ -13,8 +13,6 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 function Format(Style: A.Display): string;
 begin
   return case Style of

@@ -9,11 +9,6 @@ uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Requirements = record
   Size: uint64;

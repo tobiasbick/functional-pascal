@@ -13,11 +13,6 @@ uses Std.Ui.Window as Window;
 uses Std.Ui.Window.Host as Host;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // The window and the driver library outlive this scoped presentation owner.
 public type Presenter = record
   Session: Driver.Context;

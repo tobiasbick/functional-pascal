@@ -13,8 +13,6 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 function Valid(Data: A.Signal): boolean;
 begin
   const Count: int64 := Data.Levels.Length();

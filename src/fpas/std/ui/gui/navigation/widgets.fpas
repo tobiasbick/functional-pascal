@@ -10,8 +10,6 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Native as Native;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
-library Cui 'cui';
-
 // Encode nonempty Text for the current Frame. Empty strings select native defaults.
 public function OptionalText of TMsg(
   var Frame: Widgets.FrameState of TMsg;

@@ -379,9 +379,9 @@ begin
     );
     when Codes.NativeOperation: Describe(
       'Invalid C operation',
-      'The operation requires a library declaration or a specific C operand.',
-      'A unit performs a raw C operation without declaring a library.',
-      'Keep raw operations in the binding unit. Check each operand against its C type.'
+      'The C operation has an invalid form or operand.',
+      'A caller passes C.Callback as a value instead of calling it directly.',
+      'Call C.Callback, C.Element, and C.Available directly and check each operand against its C type.'
     );
     when Codes.Callback: Describe(
       'Invalid C callback',

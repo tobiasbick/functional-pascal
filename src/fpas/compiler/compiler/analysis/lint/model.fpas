@@ -76,6 +76,10 @@ public type Source = record
   public Aliases: dict of string to Query.Span := [:];
   // First qualifying use of each alias in source.
   public Used: dict of string to Query.Span := [:];
+  // Declaration site of each C library.
+  public Libraries: dict of string to Query.Span := [:];
+  // C library names referenced by external bindings.
+  public UsedLibraries: dict of string to boolean := [:];
   // Control constructs in source order.
   public Controls: array of ControlSite := [];
 end record;

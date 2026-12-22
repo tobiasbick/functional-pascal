@@ -15,11 +15,6 @@ uses Std.Graphics.Vulkan.Quads as Quads;
 uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 function Transform(Context: Canvas.Context; Eye: Geometry.Camera): option of Geometry.Viewport;
 begin
   const Data: Driver.View := Context.Session.Data;

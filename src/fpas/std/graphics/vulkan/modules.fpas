@@ -9,11 +9,6 @@ uses Std.Graphics.Vulkan.Shaders as Shaders;
 uses Std.Graphics.Vulkan.Spirv as S;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type ModuleInfo = record
   Tag: uint32;

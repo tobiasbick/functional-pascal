@@ -12,10 +12,6 @@ uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Modes as Modes;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
-library System
-  linux 'libc.so.6';
-end library;
-
 procedure Resize(Data: Storage.View);
 begin
   const Width: int32 := C.Load(Data.Wayland.LogicalWidth);

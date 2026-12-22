@@ -5,8 +5,6 @@ unit Std.Ui.Gui.Developer.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
-library Cui 'cui';
-
 // UTF-8 frame text.
 public type Text = cpointer of C.Char;
 

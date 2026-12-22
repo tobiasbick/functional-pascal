@@ -5,11 +5,6 @@ unit Std.Ui.Window.Events;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // Meaning of a message delivered to the owner.
 @C.Enum
 public type Kind = enum

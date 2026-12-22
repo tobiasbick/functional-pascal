@@ -12,7 +12,7 @@ const InvalidTarget: string := 'cpointer needs a C-compatible or opaque target t
 procedure CallsAnInferredCFunctionPointer();
 begin
   Harness.RunSource(
-    'program Fixture; uses Std.Interop.C as C; library Host ''host'';'#10
+    'program Fixture; uses Std.Interop.C as C;'#10
     'function Apply of T(Value: T; Operation: cpointer of function(Item: T): T): T;'#10
     'begin return Operation(Value); end function;'#10
     'function AddOne(Item: int64): int64; begin return Item + 1; end function;'#10

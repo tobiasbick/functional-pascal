@@ -21,8 +21,6 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 
-library Cui 'cui';
-
 // Select the window renderer. Only Automatic permits CUI to fall back.
 public type Renderer = Events.Renderer;
 

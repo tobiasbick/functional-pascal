@@ -13,11 +13,6 @@ uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 type ReleaseObject = cpointer of procedure(Device: uint64; Handle: uint64; Allocator: uint64);
 
 var Released: array of uint64 := [];

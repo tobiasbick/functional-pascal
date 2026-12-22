@@ -6,11 +6,6 @@ uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type Extension = record
   Name: array of C.Char length 256;

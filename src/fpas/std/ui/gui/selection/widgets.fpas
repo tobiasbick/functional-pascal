@@ -9,8 +9,6 @@ uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Selection as Selection;
 uses Std.Ui.Gui.Selection.Native as Native;
 
-library Cui 'cui';
-
 // Show a checkbox or switch with optional help text. Send Change on edits.
 public procedure CheckRow of TMsg(
   var Frame: Widgets.FrameState of TMsg;

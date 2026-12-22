@@ -17,8 +17,6 @@ uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as V;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 // Pass the field presentation to the same scoped editor as the simple text views.
 public procedure Field of TMsg(
   var Frame: Widgets.FrameState of TMsg;

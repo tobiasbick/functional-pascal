@@ -16,8 +16,6 @@ uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 function Valid of TMsg(var Frame: Widgets.FrameState of TMsg; Count: int64; Limit: int64): boolean;
 begin
   if (Count < 1) or (Count > Limit) then

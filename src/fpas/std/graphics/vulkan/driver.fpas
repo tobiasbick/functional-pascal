@@ -6,11 +6,6 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 // Global, instance or device procedure lookup. Object is zero for global commands.
 public type Resolver = cpointer of function(
   Object: uint64;

@@ -10,11 +10,6 @@ uses Std.Graphics.Vulkan.Surface as Surface;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 @C.Layout
 type QueueInfo = record
   Flags: uint32;

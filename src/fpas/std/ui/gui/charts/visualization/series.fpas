@@ -11,8 +11,6 @@ uses Std.Ui.Gui.Layout.Native as L;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as W;
 
-library Cui 'cui';
-
 // Check a chart coordinate X before passing it to CUI.
 public function Finite(X: float32): boolean;
 begin

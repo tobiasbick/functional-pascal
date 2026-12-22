@@ -6,8 +6,6 @@ uses Std.Interop.C as C;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
-
 // UTF-8 frame text.
 public type Text = cpointer of C.Char;
 

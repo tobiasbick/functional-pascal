@@ -37,12 +37,11 @@ routine to C. Keep non-owning callback context alive with `C.Pin` and
 retrieve it in the callback with `C.Recall`. See
 [callbacks and context](../std/interop-c.md#callbacks-and-context).
 
-A program or unit must declare a `library` to use `external` bindings, raw C
-operations, `C.Callback`, `C.Element`, C function pointer calls, or C field
-addresses (`Pointer.Field`). Keep the `library` declaration even when no
-`external` routine references it. `C.Available` and `C.Block` do not require
-a `library` declaration. `fpas lint` checks `uses` aliases only, not `library`
-declarations.
+Declare a `library` only when an `external` routine or data constant in the
+same program or unit references it. Raw C operations, `C.Callback`,
+`C.Element`, C function pointer calls, and C field addresses (`Pointer.Field`)
+do not require a `library` declaration. `fpas lint` reports unused `library`
+declarations as `unused-library`.
 
 ## `var` parameters (exclusive borrows)
 

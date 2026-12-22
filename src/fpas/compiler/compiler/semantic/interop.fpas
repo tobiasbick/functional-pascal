@@ -23,37 +23,6 @@ begin
     or ((Entry.Kind = Model.SymbolKind.Constant) and (Entry.Modifier = 'external'));
 end function;
 
-// Report whether Name is a raw C operation of `Std.Interop.C`.
-public function RawOperation(Name: string): boolean;
-begin
-  return Name in [
-    'Load',
-    'Store',
-    'Offset',
-    'Erase',
-    'Assume',
-    'CopyText',
-    'CopyTextBytes',
-    'CopyWideText',
-    'Open'
-  ];
-end function;
-
-// Report whether UnitData declares a `library`.
-public function DeclaresLibrary(
-  State: Model.WorkspaceSemantics;
-  UnitData: Model.UnitSemantics
-): boolean;
-begin
-  for Id: int64 in UnitData.Symbols do
-    if Model.SymbolAt(State, Id).Kind = Model.SymbolKind.LibraryName then
-      return true;
-    end if;
-  end for;
-
-  return false;
-end function;
-
 // Return whether SymbolId is the declaration `Std.Interop.C.Member`.
 function Declares(State: Model.WorkspaceSemantics; SymbolId: int64; Member: string): boolean;
 begin

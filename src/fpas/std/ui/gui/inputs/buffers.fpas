@@ -9,8 +9,6 @@ uses Std.Ui.Gui.Inputs as Inputs;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 const ChangedOrSubmitted: int32 := 3;
 
 // Reconcile the scoped editor with Value. Fixed-size controls must fit even during live redraws.

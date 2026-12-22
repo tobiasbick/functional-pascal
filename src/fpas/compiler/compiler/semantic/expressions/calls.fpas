@@ -229,14 +229,6 @@ begin
   const Called: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
   const CSignature: int64 := Interop.PointerSignature(State, Original.TypeId);
   Effects.Observe(State, var UnitData, Scope, Original, Node.FirstChild);
-  if (CSignature <> Types.Pending) and not Interop.DeclaresLibrary(State, UnitData) then
-    Model.Problem(
-      var UnitData,
-      Model.NameRange(Called),
-      Codes.NativeOperation,
-      'Calling a C function pointer needs a program or unit that declares a library'
-    );
-  end if;
   const Callee: Model.Expression := if (CSignature <> Types.Pending) and not Original.TypeValue then
     Model.Expression(TypeId := CSignature)
   else

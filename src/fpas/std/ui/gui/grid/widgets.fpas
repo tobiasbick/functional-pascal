@@ -15,8 +15,6 @@ uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
-
 // Show Style in Frame under Scope with search storage in Buffers. Report edits through Change.
 public procedure FilterBar of M(
   var Frame: Widgets.FrameState of M;

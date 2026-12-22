@@ -11,11 +11,6 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 type NameBuffer = option of cpointer of C.Char;
 
 type ListGlobal = cpointer of function(Layer: uint64; var Count: uint32; Items: NameBuffer): int32;

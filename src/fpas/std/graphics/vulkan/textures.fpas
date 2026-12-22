@@ -13,11 +13,6 @@ uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Transfers as Transfers;
 uses Std.Interop.C as C;
 
-library System
-  windows 'kernel32.dll';
-  linux 'libc.so.6';
-end library;
-
 type ErrorKind = Graphics.GraphicsError;
 
 // Validate the renderer identity and slot generation of Key before returning its slot in Context.

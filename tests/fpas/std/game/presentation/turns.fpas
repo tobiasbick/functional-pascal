@@ -1,0 +1,181 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Turns;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Game as Game;
+uses Std.Game.Host as Host;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+type UnitState = record
+  Cell: int64 := 3;
+  Points: int64 := 5;
+end record;
+
+type Owner = Host.Session of (UnitState, int64, string, float64);
+
+type Outcome = result of (boolean, Host.HostError);
+
+function Move(
+  Previous: UnitState;
+  Tick: Game.Tick of int64
+): Game.Transition of (UnitState, string);
+begin
+  Assert.Equal(1, Tick.Actions.Length());
+  const Distance: int64 := Tick.Actions[0].Value;
+  return Game.Transition(
+    Model := UnitState(Cell := Previous.Cell + Distance, Points := Previous.Points - Distance),
+    Effects := ['move']
+  );
+end function;
+
+function View(Previous: UnitState; Current: UnitState; Fraction: float64): float64;
+begin
+  return (cast Previous.Cell as float64) + (cast (Current.Cell - Previous.Cell) as float64) *
+    Fraction;
+end function;
+
+function Open(Within: Threads.Scope; Mode: Game.Mode): Owner;
+begin
+  const Initial: Game.Session of (UnitState, int64, string, float64) := Game.Start(
+    UnitState(), Move, View, Game.Options(Mode := Mode)
+  ).Unwrap();
+  return Host.Open(Within, Initial, 1, None);
+end function;
+
+function Run(Within: Threads.Scope; Skip: boolean): Outcome;
+begin
+  var State: Owner := Open(Within, Game.Mode.TurnBased);
+  var Cursor: Host.Cursor := Host.Cursor();
+  discard try Host.Send(
+    var State,
+    Host.Command.Input(Game.Action(Target := 1, Sequence := 0, Value := 4))
+  );
+  discard try Host.Send(var State, Host.Command.Animate(100, 25));
+  const Start: Host.Pass of string := try Host.Pump(var State, 1000);
+  Assert.Equal(1, Start.Steps);
+  Assert.Equal('move', Host.TakeLive(var Cursor, Start)[0].Value);
+  Assert.Equal(3.0, State.Describe());
+  Assert.Equal(7.0, Game.Describe(State.Snapshot()));
+  Assert.Equal(1025, Start.DeadlineNs.Unwrap());
+  Assert.IsTrue(State.Animating());
+  Assert.Equal(UnitState(Cell := 7, Points := 1), State.Snapshot().Model());
+
+  discard try Host.Send(var State, Host.Command.Redraw);
+  const Resize: Host.Pass of string := try Host.Pump(var State, 1019);
+  Assert.IsTrue(Resize.Draw);
+  Assert.Equal(1025, Resize.DeadlineNs.Unwrap());
+  Assert.Equal(3.0, State.Describe());
+  discard try Host.Send(var State, Host.Command.FrameAt(1070));
+  const Half: Host.Pass of string := try Host.Pump(var State, 1052);
+  Assert.IsTrue(Half.Draw);
+  Assert.Equal(0, Half.Steps);
+  Assert.Equal(1070, Half.DeadlineNs.Unwrap());
+  Assert.Equal(5.0, State.Describe());
+  Assert.IsTrue(
+    Host.Pump(var State, 1051) is Error(Host.HostError.Simulation(Game.GameError.TimeReversed))
+  );
+
+  discard try Host.Send(var State, Host.Command.Suspend(true));
+  const Hidden: Host.Pass of string := try Host.Pump(var State, 5000);
+  Assert.IsFalse(Hidden.Draw);
+  Assert.IsTrue(Hidden.DeadlineNs is None);
+  discard try Host.Send(var State, Host.Command.Pause(true));
+  discard try Host.Send(var State, Host.Command.Suspend(false));
+  const Paused: Host.Pass of string := try Host.Pump(var State, 6000);
+  Assert.IsTrue(Paused.Draw);
+  Assert.IsTrue(Paused.DeadlineNs is None);
+  Assert.Equal(5.0, State.Describe());
+  discard try Host.Send(var State, Host.Command.Pause(false));
+  const Resume: Host.Pass of string := try Host.Pump(var State, 7000);
+  Assert.Equal(7023, Resume.DeadlineNs.Unwrap());
+  if Skip then
+    discard try Host.Send(var State, Host.Command.Skip);
+  end if;
+  const Final: Host.Pass of string := try Host.Pump(
+    var State, if Skip then
+      7001
+    else
+      7048
+    end if
+  );
+  Assert.IsTrue(Final.Draw);
+  Assert.IsFalse(State.Animating());
+  Assert.IsTrue(Final.DeadlineNs is None);
+  Assert.Equal(0, Final.Steps);
+  Assert.Equal(0, Host.TakeLive(var Cursor, Final).Length());
+  Assert.Equal(7.0, State.Describe());
+  Assert.Equal(1, State.Snapshot().StepNumber());
+  Assert.Equal(UnitState(Cell := 7, Points := 1), State.Snapshot().Model());
+  const Idle: Host.Pass of string := try Host.Pump(var State, 8000);
+  Assert.IsFalse(Idle.Draw);
+  Assert.IsTrue(Idle.DeadlineNs is None);
+  Host.Close(var State);
+  return Ok(true);
+end function;
+
+function Both(Within: Threads.Scope): Outcome;
+begin
+  discard try Run(Within, false);
+  return Run(Within, true);
+end function;
+
+@Test.Fact
+procedure SkipAndArrivalSpendTheSameMovementPointsOnce();
+begin
+  Assert.IsTrue(Threads.Run(Both, 1).Unwrap());
+end procedure;
+
+function Queue(Within: Threads.Scope): Outcome;
+begin
+  var State: Owner := Open(Within, Game.Mode.TurnBased);
+  Assert.IsTrue(
+    Host.Send(var State, Host.Command.Animate(0, 1)) is Error(Host.HostError.InvalidAnimation)
+  );
+  Assert.IsTrue(
+    Host.Send(var State, Host.Command.Animate(1, 0)) is Error(Host.HostError.InvalidAnimation)
+  );
+  for I: int64 := 1 to 3 do
+    discard try Host.Send(
+      var State,
+      Host.Command.Input(Game.Action(Target := I, Sequence := I, Value := 1))
+    );
+    discard try Host.Send(var State, Host.Command.Animate(10, 4));
+  end for;
+
+  discard try Host.Send(var State, Host.Command.Skip);
+  const First: Host.Pass of string := try Host.Pump(var State, 0);
+  Assert.Equal(4.0, State.Describe());
+  Assert.Equal(0, First.DeadlineNs.Unwrap());
+  const Second: Host.Pass of string := try Host.Pump(var State, 1);
+  Assert.Equal(5, Second.DeadlineNs.Unwrap());
+  Assert.Equal(4.0, State.Describe());
+  const Almost: Host.Pass of string := try Host.Pump(var State, 10);
+  Assert.Equal(0, Almost.Steps);
+  Assert.Equal(11, Almost.DeadlineNs.Unwrap());
+  const Arrived: Host.Pass of string := try Host.Pump(var State, 11);
+  Assert.Equal(11, Arrived.DeadlineNs.Unwrap());
+  Assert.Equal(5.0, State.Describe());
+  const Third: Host.Pass of string := try Host.Pump(var State, 11);
+  Assert.Equal(1, Third.Steps);
+  Assert.Equal(3, State.Snapshot().StepNumber());
+  Host.Close(var State);
+
+  var Timed: Owner := Open(Within, Game.Mode.RealTime(20, 2));
+  discard try Host.Send(var Timed, Host.Command.Pause(true));
+  Assert.IsTrue(
+    Host.Send(var Timed, Host.Command.Animate(1, 1)) is Error(Host.HostError.InvalidAnimation)
+  );
+  Host.Close(var Timed);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure HoldsTheNextOrderUntilArrivalAndRejectsBadTiming();
+begin
+  Assert.IsTrue(Threads.Run(Queue, 1).Unwrap());
+end procedure;
+
+end unit;
+

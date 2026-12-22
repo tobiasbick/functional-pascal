@@ -1,0 +1,134 @@
+// [Documentation](../../../../docs/pascal/std/game/camera2d.md)
+
+unit Std.Game.Camera2D;
+
+uses Std.Graphics.Geometry as G;
+uses Std.Math as Math;
+
+// Horizontal and vertical camera motion applied to a world layer.
+public type Scroll = record
+  // Fraction of horizontal motion. One follows the playfield.
+  public X: float64 := 1.0;
+  // Fraction of vertical motion. Zero fixes the vertical origin.
+  public Y: float64 := 1.0;
+end record;
+
+function FloorDivide(Value: int64; Scale: int64): int64;
+requires Scale > 0;
+begin
+  if Value < 0 then
+    return -1 - ((-1 - Value) div Scale);
+  end if;
+
+  return Value div Scale;
+end function;
+
+// A rounded layer translation in grid pixels and an integer magnification.
+// The default transform maps grid pixels to themselves.
+public type Transform = record
+  // Grid offset to subtract after magnifying a world X coordinate.
+  public X: int64 := 0;
+  // Grid offset to subtract after magnifying a world Y coordinate.
+  public Y: int64 := 0;
+  // Grid pixels per world pixel.
+  public Zoom: int32 := 1;
+
+  // Return whether Self leaves room for widened signed world coordinates.
+  public function IsValid(Self: Transform): boolean;
+  begin
+    return (Self.Zoom >= 1) and (Self.Zoom <= 64)
+      and (Self.X >= -9007199254740991) and (Self.X <= 9007199254740991)
+      and (Self.Y >= -9007199254740991) and (Self.Y <= 9007199254740991);
+  end function;
+
+  // Return the grid position of world pixel X, Y under Self.
+  public function GridPoint(Self: Transform; X: int32; Y: int32): G.Point;
+  requires Self.IsValid();
+  begin
+    const Scale: int64 := cast Self.Zoom as int64;
+    return G.Point(
+      X := (cast X as int64) * Scale - Self.X,
+      Y := (cast Y as int64) * Scale - Self.Y
+    );
+  end function;
+
+  // Return the world pixel at drawable X, Y using Self and a neutral displayed View.
+  // Return None outside the visible grid or when either transform is invalid.
+  public function Pick(Self: Transform; View: G.Viewport; X: int32; Y: int32): option of G.Point;
+  begin
+    if not Self.IsValid() or (View.Camera <> G.Camera()) then
+      return None;
+    end if;
+    const Grid: option of G.Point := View.Pick(X, Y);
+    if Grid is None then
+      return None;
+    end if;
+
+    const Scale: int64 := cast Self.Zoom as int64;
+    return Some(
+      G.Point(
+        X := FloorDivide(Grid.Unwrap().X + Self.X, Scale),
+        Y := FloorDivide(Grid.Unwrap().Y + Self.Y, Scale)
+      )
+    );
+  end function;
+end record;
+
+// World coordinates of the top-left grid edge before rounding.
+public type Camera = record
+  // Horizontal origin in world pixels.
+  public X: float64 := 0.0;
+  // Vertical origin in world pixels.
+  public Y: float64 := 0.0;
+  // Integer magnification from 1 through 64.
+  public Zoom: int32 := 1;
+
+  // Derive a layer from Self and Factors. Round its translation once for all sprite edges.
+  // Return None for a bad zoom or a translation outside the exact integer range of float64.
+  public function Layer(Self: Camera; Factors: Scroll): option of Transform;
+  ensures (View: option of Transform): (View is None) or View.Unwrap().IsValid();
+  begin
+    if (Self.Zoom < 1) or (Self.Zoom > 64) then
+      return None;
+    end if;
+    const Scale: float64 := cast Self.Zoom as float64;
+    const X: float64 := Self.X * Factors.X * Scale;
+    const Y: float64 := Self.Y * Factors.Y * Scale;
+    if not ((Math.Abs(X) <= 9007199254740991.0) and (Math.Abs(Y) <= 9007199254740991.0)) then
+      return None;
+    end if;
+
+    return Some(
+      Transform(
+        X := cast Math.Round(X) as int64,
+        Y := cast Math.Round(Y) as int64,
+        Zoom := Self.Zoom
+      )
+    );
+  end function;
+end record;
+
+// Interpolate from Previous to Current by Fraction. Place the result at grid pixel Anchor
+// with magnification Zoom. Return a camera independent of earlier display frames.
+public function Follow(
+  Previous: G.Point;
+  Current: G.Point;
+  Fraction: float64;
+  Anchor: G.Point;
+  Zoom: int32
+): Camera;
+requires (Fraction >= 0.0) and (Fraction <= 1.0) and (Zoom >= 1) and (Zoom <= 64);
+ensures (Eye: Camera): Eye.Zoom = Zoom;
+begin
+  const X: float64 := cast Previous.X as float64;
+  const Y: float64 := cast Previous.Y as float64;
+  const Scale: float64 := cast Zoom as float64;
+  return Camera(
+    X := X + ((cast Current.X as float64) - X) * Fraction - (cast Anchor.X as float64) / Scale,
+    Y := Y + ((cast Current.Y as float64) - Y) * Fraction - (cast Anchor.Y as float64) / Scale,
+    Zoom := Zoom
+  );
+end function;
+
+end unit;
+

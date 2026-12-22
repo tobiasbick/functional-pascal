@@ -2,10 +2,11 @@
 
 unit Courier.Art;
 
+uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
-uses Std.Ui.Window as W;
 
-uses Courier.Route as Route;
+// The repeating strips share one landscape texture.
+public const Name: string := 'lake';
 
 function Ridge(X: int64; Width: int64): int64;
 begin
@@ -36,7 +37,7 @@ begin
     return $ad6198;
   end if;
 
-  if (Y > 40) and ((Y + 1) mod 17 < 2) and (Ridge(X + Y * 7, 139) < 26) then
+  if (Y > 40) and ((Y + 1) mod 17 < 2) and (Ridge(X + Y * 7, 128) < 26) then
     return $fc998e;
   end if;
 
@@ -49,23 +50,23 @@ end function;
 
 function Hills(X: int64; Y: int64): int64;
 begin
-  const Hill: int64 := 111 - Ridge(X + 31, 161) div 4 - Ridge(X, 53) div 3;
-  const Tree: int64 := X div 11;
+  const Hill: int64 := 111 - Ridge(X + 31, 192) div 4 - Ridge(X, 48) div 3;
+  const Tree: int64 := ((X + 6) mod 384) div 12;
   const Height: int64 := 7 + (Tree * 37 + Tree * Tree * 13) mod 15;
   const Branch: int64 := Y - (Hill - Height);
-  if (Y >= Hill) or ((Branch >= 0) and (Ridge(X, 11) <= (Branch div 3 + Branch mod 5) div 2)) then
-    return $19204c;
+  if (Y >= Hill) or ((Branch >= 0) and (Ridge(X, 12) <= (Branch div 3 + Branch mod 5) div 2)) then
+    return $262153;
   end if;
 
-  if Y >= 96 - Ridge(X + 69, 133) div 3 - Ridge(X + 10, 52) div 2 then
-    return $423069;
+  if Y >= 96 - Ridge(X + 69, 128) div 3 - Ridge(X + 10, 48) div 2 then
+    return $563877;
   end if;
 
-  if Y >= 88 - Ridge(X + 113, 207) div 3 - Ridge(X, 35) div 3 then
-    return $75437a;
+  if Y >= 88 - Ridge(X + 113, 192) div 3 - Ridge(X, 32) div 3 then
+    return $884d87;
   end if;
 
-  return Sky(X, Y);
+  return 0;
 end function;
 
 function Lake(X: int64; Y: int64): int64;
@@ -86,6 +87,55 @@ begin
   end if;
 end function;
 
+function Village(X: int64; Y: int64): int64;
+begin
+  const Center: int64 := Ridge(X + 176, 256);
+  if Center > 91 then
+    return 0;
+  end if;
+
+  if (Center < 5) and (Y < 108) and (Y > 66 + Center * 3) then
+    if Y < 81 then
+      return $1d193d;
+    end if;
+
+    if (Center < 2) and (Y >= 83) and (Y < 87) then
+      return $ffe1a1;
+    end if;
+
+    return $3f305b;
+  end if;
+
+  if Y >= 108 then
+    if (Y <= 117) and (Y mod 3 = 0) and (Center mod 8 <= 3) and (X mod 7 < 2) then
+      return $ffb886;
+    end if;
+
+    return 0;
+  end if;
+
+  const House: int64 := X div 16;
+  const Eaves: int64 := 105 - ((House * 13 + House * House * 5) mod 9);
+  const Attic: int64 := Eaves - Ridge(X, 16);
+  if Y < Attic then
+    return 0;
+  end if;
+
+  if (Y < Eaves) or (X mod 16 < 2) or (Y = 107) then
+    return $201b45;
+  end if;
+
+  if (X mod 5 < 2) and ((Y - Eaves) mod 5 < 2) and (Y > Eaves) and (X mod 7 < 5) then
+    return if X mod 3 = 0 then
+      $ff9866
+    else
+      $ffd38b
+    end if;
+  end if;
+
+  return $443160;
+end function;
+
 function Bridge(X: int64; Y: int64): int64;
 begin
   if Y = 143 then
@@ -93,14 +143,14 @@ begin
   end if;
 
   if Y < 149 then
-    return if (X + 5) mod 24 = 0 then
+    return if (X + 5) mod 16 = 0 then
       $553963
     else
       $a86078
     end if;
   end if;
 
-  if (Y < 152) or (Y mod 9 = 0) or ((X + Y div 9 * 13) mod 26 = 0) then
+  if (Y < 152) or (Y mod 9 = 0) or ((X + Y div 9 * 13) mod 32 = 0) then
     return $171936;
   end if;
 
@@ -111,12 +161,12 @@ begin
   end if;
 end function;
 
-function Landscape(X: int64; Y: int64): int64;
+function Path(X: int64; Y: int64): int64;
 begin
   if Y >= 143 then
     return Bridge(X, Y);
   end if;
-  const D: int64 := Ridge(X + 96, 128);
+  const D: int64 := Ridge(X + 64, 128);
   const Light: int64 := D * D + (Y - 101) * (Y - 101);
   if (Y > 94) and (Y <= 107) and (D <= 4) then
     return if (D = 4) or (Y < 97) or (Y = 107) then
@@ -142,82 +192,41 @@ begin
     return $171835;
   end if;
 
-  if Y >= 108 then
-    return Lake(X, Y);
-  end if;
-
-  return Hills(X, Y);
-end function;
-
-function Coat(X: int64; Y: int64): int64;
-begin
-  const Rows: array of string := [
-    '       kkkkkk       ',
-    '      kooooook      ',
-    '     koyyyyyyok     ',
-    '    koyyyyyyyyok    ',
-    '    koooooooooook   ',
-    '    kkkkkkkkkkkk    ',
-    '   kbkcccccccgk     ',
-    '   kbkccwwccwck     ',
-    '   kbkgcccccggk     ',
-    '    kkkkkkkkkk      ',
-    ' rrrokrrrrrrok      ',
-    'rrokkrrrrrrrkk      ',
-    'kkkbbyyyyyyyok      ',
-    '  kgbyyyyyyyoook    ',
-    '  kbbooyyyyookck    ',
-    '  kkkkooooookkk     ',
-    '     kbbbbbbk       ',
-    '     kkkkkkkk       '
-  ];
-  const Ink: int64 := cast Rows[Y].ToUtf8Bytes()[X] as int64;
-  case Ink of
-    when 107:
-      return $101633ff;
-    when 111:
-      return $db6736ff;
-    when 121:
-      return $ffca58ff;
-    when 98:
-      return $41507aff;
-    when 99:
-      return $4cddd3ff;
-    when 103:
-      return $207686ff;
-    when 119:
-      return $fffedcff;
-    when 114:
-      return $ed3455ff;
-    else
-      return 0;
-  end case;
-end function;
-
-function Boot(X: int64; Y: int64; Raised: boolean): int64;
-begin
-  const Step: int64 := if Raised then
-    2
-  else
-    0
-  end if;
-  const Back: boolean := (X >= 6 - Step) and (X < 9 - Step);
-  const Front: boolean := (X >= 10 + Step) and (X < 13 + Step);
-  if (Back and (Y < 21 - Step)) or (Front and (Y < 21)) then
-    return $2a385dff;
-  end if;
-
-  if ((X >= 6 - Step) and (X <= 9 - Step) and (Y = 21 - Step))
-    or ((X >= 10 + Step) and (X <= 13 + Step) and (Y = 21))
-  then
-    return $101633ff;
-  end if;
-
   return 0;
 end function;
 
-function Image(Width: int64; Height: int64; Paint: function(X: int64; Y: int64): int64): G.Image;
+function Paint(X: int64; Y: int64): int64;
 begin
+  var Color: int64 := 0;
+  if Y < 180 then
+    Color := if Y < 107 then
+      Sky(X, Y)
+    else
+      Lake(X, Y)
+    end if;
+  elsif Y < 244 then
+    Color := Hills(X, Y - 180 + 44);
+  elsif Y < 300 then
+    if X < 256 then
+      Color := Village(X, Y - 244 + 64);
+    end if;
+  elsif X < 128 then
+    Color := Path(X, Y - 300 + 88);
+  end if;
+
+  return if Color = 0 then
+    0
+  else
+    (Color shl 8) or 255
+  end if;
+end function;
+
+// Return a single named atlas of opaque and transparent landscape strips.
+public function Load(): S.Asset;
+ensures (Value: S.Asset): (Value.Name = Name) and Value.Image.IsValid();
+begin
+  const Width: int64 := 384;
+  const Height: int64 := 392;
   const Colors: array of int64 := array.Generate(
     Width * Height, function(I: int64): int64 begin
       return Paint(I mod Width, I div Width);
@@ -228,58 +237,9 @@ begin
       return cast ((Colors[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
     end function
   );
-  return G.Image(Width := cast Width as int32, Height := cast Height as int32, Pixels := Bytes);
-end function;
-
-// Return the landscape and two walking poses as RGBA images for one upload.
-public function Images(): array of G.Image;
-ensures (Items: array of G.Image): Items.Length() = 2;
-begin
-  return [
-    Image(
-      576, 180, function(X: int64; Y: int64): int64 begin
-        return (Landscape(X, Y) shl 8) or 255;
-      end function
-    ),
-    Image(
-      40, 22, function(X: int64; Y: int64): int64 begin
-        return if Y < 18 then
-          Coat(X mod 20, Y)
-        else
-          Boot(X mod 20, Y, X >= 20)
-        end if;
-      end function
-    )
-  ];
-end function;
-
-// Follow Picture along the bridge. Use Textures in upload order on the current Surface.
-public function Draw(
-  Picture: Route.Picture;
-  Textures: array of G.Texture;
-  Surface: W.Snapshot
-): G.Frame;
-requires Textures.Length() = 2;
-ensures (Frame: G.Frame): Frame.Quads.Length() = 2;
-begin
-  const SkyRect: G.Rect := G.Rect(Width := 576, Height := 180);
-  const Phase: int32 := if Picture.Raised then
-    20
-  else
-    0
-  end if;
-  return G.Frame(
-    Revision := Surface.Revision,
-    Camera := G.Camera(X := Picture.X - 160),
-    Clear := G.Color(Red := 0.008, Green := 0.009, Blue := 0.034),
-    Quads := [
-      G.Quad(Texture := Textures[0], Source := SkyRect, Destination := SkyRect),
-      G.Quad(
-        Texture := Textures[1], Source := G.Rect(X := Phase, Width := 20, Height := 22),
-        Destination := G.Rect(X := Picture.X, Y := 143, Width := 20, Height := 22),
-        Pivot := G.Point(X := 10, Y := 22), FlipX := Picture.West
-      )
-    ]
+  return S.Asset(
+    Name := Name,
+    Image := G.Image(Width := cast Width as int32, Height := cast Height as int32, Pixels := Bytes)
   );
 end function;
 

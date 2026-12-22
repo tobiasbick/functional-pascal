@@ -1,0 +1,134 @@
+// [Documentation](../../../../../docs/pascal/std/game/host.md)
+
+unit Std.Game.Host.Turns;
+
+uses Std.Collections.ArrayDeque as Queue;
+uses Std.Game as Game;
+uses Std.Game.Host.Schedule as Schedule;
+
+// A manual step and its optional display interval.
+public type Order = record
+  // Suppress live effects for a replay.
+  public Historical: boolean := false;
+  // Total display duration in nanoseconds. Zero selects an immediate step.
+  public Duration: uint64 := 0;
+  // Nanoseconds between two visible samples of a move.
+  public Interval: uint64 := 0;
+end record;
+
+// Display time for the transition between the last two committed models.
+public type Motion = record
+  // The committed order. A zero duration means that the view has arrived.
+  public Move: Order := Order();
+  // Last active reading. Clear this value during a pause.
+  public Last: option of uint64 := None;
+  Elapsed: uint64 := 0;
+
+  // Return the last scheduled fraction of Self, or one after arrival.
+  public function Fraction(Self: Motion): float64;
+  ensures (Weight: float64): (Weight >= 0.0) and (Weight <= 1.0);
+  begin
+    if Self.Move.Duration = 0 then
+      return 1.0;
+    end if;
+    const Tick: uint64 := Self.Elapsed - Self.Elapsed mod Self.Move.Interval;
+    return (cast Tick as float64) / (cast Self.Move.Duration as float64);
+  end function;
+end record;
+
+// Append a move of Duration nanoseconds at sample Interval to Pending for State.
+// Return false for a timed game or invalid timing. TModel, TAction, TEffect and TFrame describe the game.
+public function Enqueue of (TModel, TAction, TEffect, TFrame)(
+  State: Game.Session of (TModel, TAction, TEffect, TFrame);
+  var Pending: Queue.Queue of Order;
+  Duration: uint64;
+  Interval: uint64
+): boolean;
+ensures (Added: boolean): not Added or (Queue.Length(Pending) > 0);
+begin
+  if not State.TurnBased() or (Duration = 0) or (Interval = 0) then
+    return false;
+  end if;
+
+  Queue.PushBack(var Pending, Order(Duration := Duration, Interval := Interval));
+  return true;
+end function;
+
+// Finish Animation on Target or suppress the first move in Pending without discarding its step.
+public procedure Skip(
+  var Animation: Motion;
+  var Target: Schedule.Screen;
+  var Pending: Queue.Queue of Order
+);
+ensures Animation.Move.Duration = 0;
+begin
+  if Animation.Move.Duration > 0 then
+    Animation := Motion();
+    Target.Dirty := true;
+  elsif Queue.Length(Pending) > 0 then
+    const First: Order := Queue.PopFront(var Pending).Unwrap();
+    Queue.PushFront(var Pending, Order(Historical := First.Historical));
+  end if;
+end procedure;
+
+// Return the TFrame of State at the current display sample of Animation.
+// TModel, TAction and TEffect identify the model, action and effects.
+public function Describe of (TModel, TAction, TEffect, TFrame)(
+  State: Game.Session of (TModel, TAction, TEffect, TFrame);
+  Animation: Motion
+): TFrame;
+requires (Animation.Move.Duration = 0) or (Animation.Move.Interval > 0);
+begin
+  if Animation.Move.Duration > 0 then
+    return State.Interpolate(Animation.Fraction());
+  end if;
+
+  return Game.Describe(State);
+end function;
+
+// Sample Animation at Now. Mark Target dirty only at sample boundaries or at arrival.
+// Return the next display deadline or None when the order has finished.
+public function AdvanceMove(
+  var Animation: Motion;
+  var Target: Schedule.Screen;
+  Now: uint64
+): option of uint64;
+requires (Animation.Move.Duration > 0) and (Animation.Move.Interval > 0)
+  and ((Animation.Last is None) or (Animation.Last.Unwrap() <= Now));
+ensures (Next: option of uint64): (Next is None) or (Next.Unwrap() >= Now);
+begin
+  const Delta: uint64 := if Animation.Last is None then
+    0
+  else
+    Now - Animation.Last.Unwrap()
+  end if;
+  const Duration: uint64 := Animation.Move.Duration;
+  const Interval: uint64 := Animation.Move.Interval;
+  if (Delta >= Duration - Animation.Elapsed) or (Now = 18446744073709551615) then
+    Animation := Motion();
+    Target.Dirty := true;
+    return None;
+  end if;
+
+  const Previous: uint64 := Animation.Elapsed div Interval;
+  Animation.Elapsed := Animation.Elapsed + Delta;
+  Animation.Last := Some(Now);
+  if Animation.Elapsed div Interval <> Previous then
+    Target.Dirty := true;
+  end if;
+
+  const Remaining: uint64 := Duration - Animation.Elapsed;
+  const Delay: uint64 := Interval - Animation.Elapsed mod Interval;
+  return Schedule.After(
+    Now, Some(
+      if Delay < Remaining then
+        Delay
+      else
+        Remaining
+      end if
+    )
+  );
+end function;
+
+end unit;
+

@@ -6,6 +6,7 @@ uses Std.Audio as A;
 uses Std.Game.Desktop.Sound as Sound;
 uses Std.Game.Host as Host;
 uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
 uses Std.Time as Time;
 uses Std.Ui.Window as W;
@@ -18,6 +19,8 @@ public type Options = record
   public Graphics: G.Options := G.Options();
   // Request a native endpoint or leave output disabled.
   public Audio: option of A.Options := None;
+  // Optional spatial mixing and voice admission limits. None submits cues in effect order.
+  public SoundPolicy: option of S.SoundPolicy := None;
   // Maximum simultaneous application jobs, excluding audio and decoder threads.
   public Workers: int64 := 2;
   // Optional absolute monotonic millisecond deadline for a bounded run.
@@ -27,7 +30,14 @@ public type Options = record
   public function IsValid(Self: Options): boolean;
   begin
     return (Self.Workers >= 1) and (Self.Workers <= 256) and Self.Graphics.IsValid()
-      and ((Self.Audio is None) or Self.Audio.Unwrap().IsValid());
+      and ((Self.Audio is None) or Self.Audio.Unwrap().IsValid())
+      and ((Self.SoundPolicy is None) or Self.SoundPolicy.Unwrap().IsValid(
+      if Self.Audio is None then
+        256
+      else
+        Self.Audio.Unwrap().MaxVoices
+      end if
+    ));
   end function;
 
   // Return the total child thread limit for Self, including optional output and decoder slots.
@@ -61,6 +71,18 @@ public type Statistics = record
   public Retries: int64 := 0;
   // Last accepted frame, including the displayed transform.
   public Displayed: option of G.Report := None;
+  // Transforms and HUD targets for the last accepted frame.
+  public Display: option of S.Display := None;
+  // Number of named images uploaded to this renderer.
+  public Uploads: int64 := 0;
+  // Highest visible sprite count among accepted frames.
+  public PeakSprites: int64 := 0;
+  // Highest count of draws after adjacent instances were combined.
+  public PeakDrawCalls: int64 := 0;
+  // Largest graphics buffer allocation reported by the renderer.
+  public PeakBufferBytes: uint64 := 0;
+  // Whether the last accepted frame showed an unfinished turn.
+  public Animating: boolean := false;
   // Highest whole tick backlog in this run.
   public PeakDebt: int64 := 0;
   // Number of passes with persistent overload.
@@ -77,6 +99,8 @@ public type DesktopError = error
   Window(Cause: W.WindowError) = 'Game window failed';
   // A renderer operation failed with Cause.
   Graphics(Cause: G.GraphicsError) = 'Game renderer failed';
+  // The scene was invalid or exceeded the command limit for Cause.
+  Scene(Cause: S.SceneError) = 'Game scene failed';
   // The simulation or a command failed with Cause.
   Host(Cause: Host.HostError) = 'Game host failed';
   // The system failed to supply a monotonic reading.

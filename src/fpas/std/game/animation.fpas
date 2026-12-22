@@ -1,0 +1,123 @@
+// [Documentation](../../../../docs/pascal/std/game/animation.md)
+
+unit Std.Game.Animation;
+
+uses Std.Graphics.Geometry as G;
+
+// One rectangle of an atlas held for a positive number of simulation ticks.
+public type Frame = record
+  // Half-open texel rectangle on the named atlas.
+  public Source: G.Rect;
+  // Number of consecutive ticks that show this rectangle.
+  public Duration: int64 := 1;
+end record;
+
+// A sample of a sequence at an absolute elapsed tick.
+public type Pose = record
+  // Zero-based frame index within the sequence.
+  public Index: int64;
+  // Selected texture rectangle.
+  public Source: G.Rect;
+  // Zero-based tick inside the selected frame.
+  public Tick: int64;
+  // Whether a one-shot sequence has reached its end and holds the last frame.
+  public Finished: boolean;
+end record;
+
+// A malformed sprite sequence.
+public type AnimationError = error
+  // The sequence needs at least one frame.
+  Empty = 'Empty animation';
+  // Frame Index has an invalid source rectangle or duration.
+  InvalidFrame(Index: int64) = 'Invalid animation frame';
+  // The duration would exceed the last representable tick.
+  TooLong = 'Animation duration overflow';
+end error;
+
+// A validated, immutable timeline. Hold one copy per animation outside the model.
+public type Sequence = record
+  Frames: array of Frame;
+  Ends: array of int64;
+  Repeating: boolean;
+
+  // Return the duration of one pass through Self in ticks.
+  public function Duration(Self: Sequence): int64;
+  ensures (Count: int64): Count > 0;
+  begin
+    return Self.Ends[Self.Ends.Length() - 1];
+  end function;
+
+  // Return the pose of Self after Elapsed ticks. Repeated samples do not advance it.
+  public function Sample(Self: Sequence; Elapsed: int64): Pose;
+  requires Elapsed >= 0;
+  ensures (Value: Pose): (Value.Index >= 0) and (Value.Index < Self.Frames.Length());
+  begin
+    const Total: int64 := Self.Duration();
+    const Finished: boolean := not Self.Repeating and (Elapsed >= Total);
+    const Phase: int64 := if Finished then
+      Total - 1
+    else
+      Elapsed mod Total
+    end if;
+    var First: int64 := 0;
+    var Past: int64 := Self.Frames.Length();
+    while First < Past do
+      const Middle: int64 := First + (Past - First) div 2;
+      if Phase < Self.Ends[Middle] then
+        Past := Middle;
+      else
+        First := Middle + 1;
+      end if;
+    end while;
+    const Start: int64 := if First = 0 then
+      0
+    else
+      Self.Ends[First - 1]
+    end if;
+    return Pose(
+      Index := First,
+      Source := Self.Frames[First].Source,
+      Tick := Phase - Start,
+      Finished := Finished
+    );
+  end function;
+end record;
+
+// Validate Frames and index their end ticks. Return a repeating timeline when Repeating is true.
+// A one-shot timeline holds its last frame on completion.
+public function Create(
+  Frames: array of Frame;
+  Repeating: boolean
+): result of (Sequence, AnimationError);
+ensures (Answer: result of (Sequence, AnimationError)): not Answer.IsOk()
+  or (Answer.Unwrap().Duration() > 0);
+begin
+  if Frames.Length() = 0 then
+    return Error(AnimationError.Empty);
+  end if;
+
+  var Ends: array of int64 := array.CreateFilled(Frames.Length(), cast 0 as int64);
+  var Total: int64 := 0;
+  for I: int64 := 0 to Frames.Length() - 1 do
+    const Item: Frame := Frames[I];
+    const Rect: G.Rect := Item.Source;
+    if (Item.Duration <= 0) or (Rect.X < 0) or (Rect.Y < 0)
+      or (Rect.Width <= 0) or (Rect.Height <= 0)
+      or (Rect.X > 16384 - Rect.Width) or (Rect.Y > 16384 - Rect.Height)
+    then
+      return Error(AnimationError.InvalidFrame(I));
+    end if;
+
+    if Item.Duration > 9223372036854775807 - Total then
+      return Error(AnimationError.TooLong);
+    end if;
+
+    Total := Total + Item.Duration;
+    Ends[I] := Total;
+  end for;
+
+  return Ok(Sequence(Frames := Frames, Ends := Ends, Repeating := Repeating));
+end function;
+
+end unit;
+

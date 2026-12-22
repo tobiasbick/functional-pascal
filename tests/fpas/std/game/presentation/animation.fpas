@@ -1,0 +1,83 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Animation;
+
+uses Std.Game as Game;
+uses Std.Game.Animation as A;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+function Frames(): array of A.Frame;
+begin
+  return [
+    A.Frame(Source := G.Rect(Width := 8, Height := 12), Duration := 2),
+    A.Frame(Source := G.Rect(X := 8, Width := 8, Height := 12)),
+    A.Frame(Source := G.Rect(X := 16, Width := 8, Height := 12), Duration := 3)
+  ];
+end function;
+
+@Test.Fact
+procedure UsesHalfOpenIntervalsAndHoldsTheFinalPose();
+begin
+  const Cycle: A.Sequence := A.Create(Frames(), true).Unwrap();
+  const Once: A.Sequence := A.Create(Frames(), false).Unwrap();
+  Assert.Equal(6, Cycle.Duration());
+  Assert.Equal(0, Cycle.Sample(0).Index);
+  Assert.Equal(1, Cycle.Sample(1).Tick);
+  Assert.Equal(1, Cycle.Sample(2).Index);
+  Assert.Equal(0, Cycle.Sample(2).Tick);
+  Assert.Equal(Frames()[2].Source, Cycle.Sample(3).Source);
+  Assert.Equal(2, Cycle.Sample(5).Tick);
+  Assert.Equal(Cycle.Sample(0), Cycle.Sample(6));
+  Assert.Equal(Cycle.Sample(1), Cycle.Sample(9223372036854775807));
+  Assert.IsFalse(Once.Sample(5).Finished);
+  Assert.IsTrue(Once.Sample(6).Finished);
+  Assert.Equal(2, Once.Sample(6).Tick);
+  Assert.Equal(Once.Sample(6), Once.Sample(9223372036854775807));
+end procedure;
+
+@Test.Fact
+procedure SamplesTheSameTickAcrossZeroOneAndSeveralUpdates();
+begin
+  const Cycle: A.Sequence := A.Create(Frames(), true).Unwrap();
+  var Many: Counter.Session := Counter.Open(Game.Options());
+  var Single: Counter.Session := Counter.Open(Game.Options());
+  for I: int64 := 1 to 5 do
+    discard Game.AdvanceTime(var Single, Time.FromMilliseconds(50)).Unwrap();
+  end for;
+
+  Assert.Equal(5, Game.AdvanceTime(var Many, Time.FromMilliseconds(250)).Unwrap().Steps);
+  const Expected: A.Pose := Cycle.Sample(Single.StepNumber());
+  Assert.Equal(Expected, Cycle.Sample(Many.StepNumber()));
+  Assert.Equal(0, Game.AdvanceTime(var Many, Time.FromMilliseconds(10)).Unwrap().Steps);
+  Assert.Equal(Expected, Cycle.Sample(Many.StepNumber()));
+  Assert.Equal(2, Expected.Index);
+end procedure;
+
+@Test.Fact
+procedure RejectsEmptyNegativeOversizedAndOverflowingTimelines();
+begin
+  Assert.IsTrue(A.Create([], false) is Error(A.AnimationError.Empty));
+  const Last: A.Frame := A.Frame(
+    Source := G.Rect(Width := 1, Height := 1),
+    Duration := 9223372036854775807
+  );
+  Assert.Equal(9223372036854775807, A.Create([Last], true).Unwrap().Duration());
+  Assert.IsTrue(A.Create([Last, Last], false) is Error(A.AnimationError.TooLong));
+  for Bad: A.Frame in [
+    A.Frame(Source := G.Rect(Width := 0, Height := 4)),
+    A.Frame(Source := G.Rect(X := -1, Width := 2, Height := 4)),
+    A.Frame(Source := G.Rect(Y := 16384, Width := 1, Height := 1)),
+    A.Frame(Source := Last.Source, Duration := -1),
+    A.Frame(Source := Last.Source, Duration := 0)
+  ] do
+    Assert.IsTrue(A.Create([Frames()[0], Bad], true) is Error(A.AnimationError.InvalidFrame(1)));
+  end for;
+end procedure;
+
+end unit;
+

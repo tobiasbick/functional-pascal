@@ -17,13 +17,21 @@ public type Action = enum
   Lost;
 end enum;
 
-// Ground contact of one boot.
-public type Contact = enum
+// Foot that touches the path.
+public type Boot = enum
   // Left boot.
   Left;
   // Right boot.
   Right;
 end enum;
+
+// A committed footstep independent of the listener.
+public type Contact = record
+  // Boot that touches the ground.
+  public Foot: Boot;
+  // World position on the bridge.
+  public X: int32;
+end record;
 
 // Simulation coordinates and gait, independent of the window and audio session.
 public type Walker = record
@@ -43,8 +51,14 @@ public type Picture = record
   public X: int32;
   // Whether to mirror the drawing.
   public West: boolean;
-  // Whether the current foot has left the ground.
-  public Raised: boolean;
+  // Elapsed ticks inside this stride.
+  public Phase: int64;
+  // Camera target before the simulation step.
+  public Previous: int32;
+  // Camera target after the simulation step.
+  public Current: int32;
+  // Display weight of Current.
+  public Fraction: float64;
 end record;
 
 // Apply the orders in Tick to Current, move between the two markers and report ground contact.
@@ -80,12 +94,12 @@ begin
   end if;
 
   Next.Steps := Next.Steps + 1;
-  const Boot: Contact := if Next.Phase = 0 then
-    Contact.Left
+  const Foot: Boot := if Next.Phase = 0 then
+    Boot.Left
   else
-    Contact.Right
+    Boot.Right
   end if;
-  return Game.Transition(Model := Next, Effects := [Boot]);
+  return Game.Transition(Model := Next, Effects := [Contact(Foot := Foot, X := Next.X)]);
 end function;
 
 // Interpolate between Previous and Current with Fraction as the weight of Current.
@@ -99,7 +113,7 @@ begin
   return Picture(
     X := Previous.X + Delta,
     West := Current.Speed < 0,
-    Raised := Current.Phase mod 4 >= 2
+    Phase := Current.Phase, Previous := Previous.X, Current := Current.X, Fraction := Fraction
   );
 end function;
 

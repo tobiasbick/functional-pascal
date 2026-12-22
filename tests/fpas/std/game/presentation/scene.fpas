@@ -1,0 +1,232 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Scene;
+
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function View(): G.Viewport;
+begin
+  return G.Fit(G.Grid(Width := 200, Height := 120), 420, 270, G.Camera()).Unwrap();
+end function;
+
+function Tile(Id: int64; X: int32; Y: int32): S.Sprite;
+begin
+  return S.Sprite(
+    Id := Id, Asset := 'town', Source := G.Rect(Width := 8, Height := 8),
+    Destination := G.Rect(X := X, Y := Y, Width := 8, Height := 8)
+  );
+end function;
+
+function Build(Items: array of S.Sprite): S.Scene;
+begin
+  return S.Scene(Layers := [S.Layer(Id := 1, Items := Items)]);
+end function;
+
+@Test.Fact
+procedure CullsTheBoundsInsteadOfTheGroundContactAndKeepsThePivotWhenFlipped();
+begin
+  const Tall: S.Sprite := S.Sprite(
+    Id := 1, Asset := 'tower',
+    Source := G.Rect(X := 8, Width := 16, Height := 30),
+    Destination := G.Rect(X := 101, Y := 70, Width := 16, Height := 30),
+    Pivot := G.Point(X := 4, Y := 30)
+  );
+  const Mirror: S.Sprite := Tall with
+    Id := 2;
+    FlipX := true;
+  end with;
+  const Clipped: S.Sprite := Tall with
+    Id := 3;
+    Clip := Some(G.Rect(Width := 194, Height := 120));
+  end with;
+  const Scene: S.Scene := Build(
+    [
+      Mirror, Tile(9, -8, 0), Tile(10, 100, 19), Clipped, Tall,
+      Tile(11, -2147483648, 1), Tile(12, 2147483647, 1)
+    ]
+  ) with
+    Eye := C.Camera(Zoom := 2);
+  end with;
+  const Batch: S.Batch := S.Prepare(Scene, View(), 2).Unwrap();
+  Assert.Equal(2, Batch.Items.Length());
+  Assert.Equal(Tall.Source, Batch.Items[0].Source);
+  Assert.Equal(
+    G.Rect(X := 194, Y := 80, Width := 32, Height := 60),
+    Batch.Items[0].Bounds().Unwrap()
+  );
+  Assert.Equal(G.Point(X := 8, Y := 60), Batch.Items[0].Pivot);
+  Assert.IsTrue(Batch.Items[1].FlipX);
+  Assert.Equal(Batch.Items[0].Destination, Batch.Items[1].Destination);
+  Assert.Equal(Batch.Items[0].Bounds(), Batch.Items[1].Bounds());
+  Assert.IsTrue(S.Frame(Batch, [:], 9) is Error(S.SceneError.MissingAsset('tower')));
+end procedure;
+
+function Actor(Id: int64; Depth: int32): S.Sprite;
+begin
+  return Tile(Id, 15, Depth) with
+    Asset := 'people';
+  end with;
+end function;
+
+function Order(Left: int32; Right: int32): array of int64;
+begin
+  const Rear: S.Sprite := Tile(30, 13, 30) with
+    Ground := Some(17);
+  end with;
+  const Front: S.Sprite := Tile(40, 13, 30) with
+    Ground := Some(22);
+  end with;
+  const Scene: S.Scene := S.Scene(
+    Layers := [
+      S.Layer(Id := 7, Items := [Tile(50, 0, 0)]),
+      S.Layer(Id := 1, Items := [Actor(20, Right), Front, Actor(10, Left), Rear]),
+      S.Layer(Id := -1, Items := [Tile(60, 10, 80)])
+    ], Hud := [Tile(70, 0, 10), Tile(5, 0, 0)]
+  );
+  const Items: array of S.Sprite := S.Prepare(Scene, View(), 8).Unwrap().Items;
+  var Ids: array of int64 := [];
+  for Item: S.Sprite in Items do
+    Ids := Ids + [Item.Id];
+  end for;
+
+  return Ids;
+end function;
+
+@Test.Fact
+procedure CrossesSplitArtworkInGroundOrderWithoutGroupingByTexture();
+begin
+  Assert.Equal([60, 10, 30, 40, 20, 50, 70, 5], Order(16, 23));
+  Assert.Equal([60, 30, 10, 20, 40, 50, 70, 5], Order(19, 19));
+  Assert.Equal([60, 20, 30, 40, 10, 50, 70, 5], Order(23, 16));
+end procedure;
+
+@Test.Fact
+procedure AcceptsOnlyTheLastPresentedViewportLayersAndHud();
+begin
+  const Scene: S.Scene := S.Scene(
+    Eye := C.Camera(X := 100.0, Y := 20.0), Layers := [
+      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.25, Y := 0.5), Items := [Tile(1, 150, 40)]),
+      S.Layer(Id := 2, Items := [Tile(2, 150, 40)])
+    ], Hud := [Tile(3, 5, 5)], Regions := [
+      S.Region(Id := 3, Area := G.Rect(Width := 30, Height := 30)),
+      S.Region(Id := 4, Area := G.Rect(X := 5, Y := 5, Width := 8, Height := 8))
+    ]
+  );
+  const First: S.Batch := S.Prepare(Scene, View(), 3).Unwrap();
+  Assert.Equal(125, First.Items[0].Destination.X);
+  Assert.Equal(30, First.Items[0].Destination.Y);
+  Assert.Equal(50, First.Items[1].Destination.X);
+  Assert.Equal(20, First.Items[1].Destination.Y);
+  const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View()));
+  const Saved: S.Display := S.Presented(None, First.Mapping, Report).Unwrap();
+  Assert.Equal(G.Point(X := 150, Y := 40), Saved.Pick(110, 55).Unwrap());
+  Assert.Equal(G.Point(X := 75, Y := 30), Saved.PickLayer(0, 110, 55).Unwrap());
+  Assert.IsTrue(Saved.PickLayer(9, 110, 55) is None);
+  Assert.IsTrue(Saved.Hit(9, 10) is None);
+  Assert.Equal(4, Saved.Hit(20, 25).Unwrap());
+  Assert.Equal(3, Saved.Hit(36, 25).Unwrap());
+
+  const Next: S.Scene := Scene with
+    Eye := C.Camera(Zoom := 3);
+    Regions := [];
+  end with;
+  const Resized: G.Viewport := G.Fit(
+    G.Grid(Width := 200, Height := 120),
+    200,
+    120,
+    G.Camera()
+  ).Unwrap();
+  const Candidate: S.Batch := S.Prepare(Next, Resized, 3).Unwrap();
+  Assert.Equal(First.Items[2], Candidate.Items[0]);
+  for Status: G.Status in [G.Status.Rebuild, G.Status.Deferred] do
+    const Deferred: G.Report := G.Report(Status := Status, View := Some(Resized));
+    Assert.IsTrue(S.Presented(None, Candidate.Mapping, Deferred) is None);
+    Assert.Equal(Saved, S.Presented(Some(Saved), Candidate.Mapping, Deferred).Unwrap());
+  end for;
+  const Accepted: S.Display := S.Presented(
+    Some(Saved),
+    Candidate.Mapping,
+    G.Report(Status := G.Status.Presented, View := Some(Resized))
+  ).Unwrap();
+  Assert.IsTrue(Accepted.Hit(20, 25) is None);
+  Assert.Equal(G.Point(X := 36, Y := 18), Accepted.Pick(110, 55).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsBadScenesAndCountsVisibleCopiesBeforeAllocating();
+begin
+  const Item: S.Sprite := Tile(7, 0, 0);
+  const Layer: S.Layer := S.Layer(Id := 2);
+  Assert.IsTrue(
+    S.Prepare(S.Scene(Layers := [Layer, Layer]), View(), 4) is Error(S.SceneError.DuplicateLayer(2))
+  );
+  Assert.IsTrue(
+    S.Prepare(Build([Item, Item]), View(), 4) is Error(S.SceneError.DuplicateSprite(7))
+  );
+  Assert.IsTrue(
+    S.Prepare(S.Scene(Eye := C.Camera(Zoom := 0)), View(), 2) is Error(S.SceneError.InvalidCamera)
+  );
+  Assert.IsTrue(S.Prepare(Build([Item]), View(), 0) is Error(S.SceneError.InvalidView));
+  Assert.IsTrue(
+    S.Prepare(
+      S.Scene(Regions := [S.Region(Id := 3, Area := G.Rect(Width := 0, Height := 1))]),
+      View(),
+      1
+    ) is Error(S.SceneError.InvalidRegion(3))
+  );
+  for Bad: S.Sprite in [
+    Item with
+      Pivot := G.Point(X := 9, Y := 0);
+    end with,
+    Item with
+      Destination := G.Rect(Width := 1, Height := 16385);
+    end with,
+    Item with
+      Asset := '';
+    end with,
+    Item with
+      Tint := G.Color(Alpha := -1.0);
+    end with,
+    Item with
+      Clip := Some(G.Rect(Width := -1, Height := 2));
+    end with,
+    Item with
+      Source := G.Rect(Width := 0, Height := 1);
+    end with
+  ] do
+    Assert.IsTrue(S.Prepare(Build([Bad]), View(), 1) is Error(S.SceneError.InvalidSprite(7)));
+  end for;
+  const Dot: S.Sprite := Item with
+    Destination := G.Rect(Width := 1, Height := 1);
+    RepeatX := true;
+    RepeatY := true;
+  end with;
+  const Huge: G.Viewport := G.Fit(
+    G.Grid(Width := 16384, Height := 16384),
+    16384,
+    16384,
+    G.Camera()
+  ).Unwrap();
+  Assert.IsTrue(S.Prepare(Build([Dot]), Huge, 16384) is Error(S.SceneError.CommandLimit(16384)));
+  const Full: S.Sprite := Dot with
+    Clip := Some(G.Rect(Width := 128, Height := 128));
+  end with;
+  const Copies: array of S.Sprite := S.Prepare(Build([Full]), Huge, 16384).Unwrap().Items;
+  Assert.Equal(16384, Copies.Length());
+  Assert.Equal(G.Rect(X := 127, Y := 127, Width := 1, Height := 1), Copies[16383].Destination);
+  Assert.IsTrue(S.Prepare(Build([Full]), Huge, 16383) is Error(S.SceneError.CommandLimit(16383)));
+  const Small: S.Sprite := Dot with
+    Clip := Some(G.Rect(X := 12, Y := 16, Width := 3, Height := 2));
+  end with;
+  Assert.Equal(6, S.Prepare(Build([Small]), Huge, 6).Unwrap().Items.Length());
+  Assert.IsTrue(
+    S.Prepare(Build([Tile(8, 0, 0), Small]), Huge, 6) is Error(S.SceneError.CommandLimit(6))
+  );
+end procedure;
+
+end unit;
+

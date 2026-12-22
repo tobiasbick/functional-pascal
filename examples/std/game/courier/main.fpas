@@ -6,8 +6,10 @@ uses Std.Audio as A;
 uses Std.Console as Console;
 uses Std.Execution.Timers as Timers;
 uses Std.Game as Game;
+uses Std.Game.Animation as Animation;
 uses Std.Game.Desktop as Desktop;
 uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
 uses Std.Math as Math;
 uses Std.Process as Process;
@@ -16,8 +18,10 @@ uses Std.Time as Time;
 uses Std.Ui.Window as W;
 
 uses Courier.Art as Art;
+uses Courier.Atlas as Atlas;
 uses Courier.Route as Route;
 uses Courier.Trace as Trace;
+uses Courier.View as View;
 
 type Command = Host.Command of Route.Action;
 
@@ -40,6 +44,48 @@ begin
   end if;
 end function;
 
+function Step(State: Desktop.Context of Route.Walker): array of Command;
+begin
+  if State.Paused then
+    return [];
+  end if;
+
+  return if State.TurnBased then
+    [Command.Animate(240000000, 16000000)]
+  else
+    [Command.Step]
+  end if;
+end function;
+
+function Click(Event: W.Event; State: Desktop.Context of Route.Walker): array of Command;
+begin
+  if State.Paused or (State.Display is None) then
+    return [];
+  end if;
+  const Display: S.Display := State.Display.Unwrap();
+  if Display.Hit(Event.X, Event.Y) is Some(_) then
+    return Step(State);
+  end if;
+
+  const Point: option of G.Point := Display.Pick(Event.X, Event.Y);
+  if Point is None then
+    return [];
+  end if;
+  const Direction: Route.Action := if Point.Unwrap().X < (cast State.Model.X as int64) then
+    Route.Action.West
+  else
+    Route.Action.East
+  end if;
+  const Turn: Command := Command.Input(
+    Game.Action(Target := State.Step + 1, Sequence := State.Sequence, Value := Direction)
+  );
+  return if State.TurnBased then
+    [Turn] + Step(State)
+  else
+    [Turn]
+  end if;
+end function;
+
 function Input(Event: W.Event; State: Desktop.Context of Route.Walker): array of Command;
 begin
   if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
@@ -53,6 +99,10 @@ begin
     ];
   end if;
 
+  if (Event.Kind = W.Kind.Button) and Event.Pressed and (Event.Code = 1) then
+    return Click(Event, State);
+  end if;
+
   if (Event.Kind <> W.Kind.Key) or Event.Repeated then
     return [];
   end if;
@@ -64,11 +114,9 @@ begin
       when W.Space:
         return [Command.Pause(not State.Paused)];
       when W.Enter, W.KeypadEnter:
-        return if State.Paused then
-          []
-        else
-          [Command.Step]
-        end if;
+        return Step(State);
+      when 31:
+        return [Command.Skip];
       when 19:
         return [Command.Redraw];
       else
@@ -107,12 +155,17 @@ function Sounds(
 ): function(Item: Game.Effect of Route.Contact): option of Desktop.Cue;
 begin
   return function(Item: Game.Effect of Route.Contact): option of Desktop.Cue begin
-    const Clip: A.Clip := if Item.Value = Route.Contact.Left then
+    const Clip: A.Clip := if Item.Value.Foot = Route.Boot.Left then
       Left
     else
       Right
     end if;
-    return Some(Desktop.Cue.Clip(Clip, A.Playback(Gain := 0.17)));
+    const Location: G.Point := G.Point(X := cast Item.Value.X as int64, Y := 143);
+    const Foot: S.Sound := S.Sound(
+      Id := Item.Step, Family := 'steps', Position := Some(Location),
+      Settings := A.Playback(Gain := 0.17)
+    );
+    return Some(Desktop.Cue(Content := Desktop.Source.Clip(Clip), Sound := Foot));
   end function;
 end function;
 
@@ -123,13 +176,26 @@ begin
   return Route.Action.East;
 end function;
 
-function Build(Turns: boolean; Once: boolean; Wake: boolean; Replay: boolean): App;
+function Build(
+  Turns: boolean;
+  Once: boolean;
+  Wake: boolean;
+  Replay: boolean;
+  Animate: boolean;
+  Skip: boolean;
+  Zoom: int32
+): App;
 begin
   var Start: array of Command := [];
   if Wake then
     Start := [Command.Defer('route', 0, Ready), Command.Step];
   elsif Replay then
     Start := array.CreateFilled(16, Command.Replay);
+  elsif Animate then
+    Start := [Command.Animate(320000000, 16000000)];
+    if Skip then
+      Start := Start + [Command.Skip];
+    end if;
   end if;
 
   var Finished: option of function(
@@ -151,17 +217,24 @@ begin
           return Counters.Steps = 16;
         end if;
 
+        if Animate then
+          return (Counters.Steps = 1) and not Counters.Animating;
+        end if;
+
         return Turns or (Counters.Steps >= 18);
       end function
     );
   end if;
 
+  const Walk: Animation.Sequence := Atlas.Walk();
   return Desktop.Application(
     Initial := Route.Start(Turns),
-    Images := Art.Images(),
+    Assets := [Art.Load(), Atlas.Load()],
     Start := Start,
     Route := Input,
-    Draw := Art.Draw,
+    Draw := function(Picture: Route.Picture; Port: G.Viewport): S.Scene begin
+      return View.Draw(Picture, Walk, Zoom, Port);
+    end function,
     Effect := Sounds(Footstep(156.0), Footstep(132.0)),
     Finished := Finished
   );
@@ -201,6 +274,10 @@ begin
   Console.WriteLn(
     $"Audio submitted {Audio.Submitted} started {Audio.Started} ended {Audio.Ended} muted {Audio.Muted} failures {Audio.Failures}"
   );
+  Console.WriteLn(
+    $"Uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} buffer {Stats.PeakBufferBytes} bytes"
+  );
+  Console.WriteLn($"Sound adjustments {Audio.Adjustments} dropped {Audio.Dropped}");
   if Audio.Output is Some(_) then
     const Info: A.OutputInfo := Audio.Output.Unwrap();
     Console.WriteLn($"Output {Client(Info.Endpoint.Id)} {Info.SampleRate} Hz");
@@ -219,8 +296,15 @@ ensures (Value: result of (Desktop.Report of Route.Walker, Desktop.DesktopError)
 begin
   const Wake: boolean := '--wake' in Args;
   const Replay: boolean := '--replay' in Args;
-  const Turns: boolean := Wake or Replay or ('--turns' in Args);
-  const Once: boolean := Wake or Replay or ('--once' in Args);
+  const Skip: boolean := '--skip' in Args;
+  const Animate: boolean := Skip or ('--animate' in Args);
+  const Zoom: int32 := if '--zoom' in Args then
+    2
+  else
+    1
+  end if;
+  const Turns: boolean := Wake or Replay or Animate or ('--turns' in Args);
+  const Once: boolean := Wake or Replay or Animate or ('--once' in Args);
   const Backend: W.Backend := if '--x11' in Args then
     W.Backend.X11
   elsif '--wayland' in Args then
@@ -239,7 +323,7 @@ begin
   else
     Some(A.Options(OutputId := Id, MaxStreams := 0))
   end if;
-  const Demo: App := Build(Turns, Once, Wake, Replay);
+  const Demo: App := Build(Turns, Once, Wake, Replay, Animate, Skip, Zoom);
   const Limit: option of uint64 := if Once then
     Some(Time.MonotonicMilliseconds().Unwrap() + 10000)
   else
@@ -249,7 +333,7 @@ begin
     Demo, Desktop.Options(
       Window := W.Options(Title := 'Night Mail', Desktop := Backend),
       Graphics := G.Options(Size := G.Grid(Width := 320, Height := 180)), Audio := Sound,
-      Workers := 1, DeadlineMs := Limit
+      SoundPolicy := Some(S.SoundPolicy()), Workers := 1, DeadlineMs := Limit
     )
   );
 end function;
@@ -266,7 +350,7 @@ begin
   end if;
 
   Console.WriteLn(
-    'Night Mail | Left and Right turn | Space pauses | Enter steps | R redraws | Esc closes'
+    'Night Mail | Arrows or click turn | Space pauses | Enter steps | S skips | R redraws | Esc closes'
   );
   case Run(Args) of
     when Ok(const Answer: Desktop.Report of Route.Walker):

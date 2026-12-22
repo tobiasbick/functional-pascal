@@ -1,0 +1,102 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.Atlas;
+
+uses Std.Encoding.Base64 as Base64;
+uses Std.Game.Animation as A;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+
+// Four 20 by 24 poses share one PNG with the 80 by 16 mail panel and two ink samples.
+// Keep the bytes with the example so a copied executable needs no asset directory.
+const Encoded: string := 'iVBORw0KGgoAAAANSUhEUgAAAFAAAAAoCAYAAABpYH0BAAACS0lEQVR4AWIYBTQEAmLG/7FhTJUDAw' +
+  'a1+0AOuZ1uhhWT60hqenhQuw/muP+nIrBichxJTQ8PavcRchw5jqSmhwe7+/DGBDZMyGBqe3iwuw9n' +
+  'OYALY5qACmjh4UHrPpCkY0AVWJHP3cs4sUJZG1GOAwFSPEvIzMHuPqwO/P/vDhgj80E0MQ7EZh4lHh' +
+  '7s7kMxEKQJl2GDwcOD0X1gAFJIDMbUiQmo7WEQGJTue2sS+h+GYQUlshg2eUxTsANKPYxsL7XcB1ML' +
+  'YlPqPhQHwhTjchwIEzQQCLB5CJd5hDyMzTOUuA/ZXmq4D8WBoOQMwpS0h9AtptTDMEAt9yH7l5ruAx' +
+  'sMyuvEOBCGsRmM7DBqeBgGqOU+GKC2+1AMhDkAl+NAagnVTLT08GB0H0bSRtaIbggMY5qCALTw8GB2' +
+  'HwpANhwdE2sItT2MDAa7+zAMR8eYOvADkB5KPYwMBrX7lDV9/sMwpiwDg6VryX8YxpTFDqjpYUL2E3' +
+  'I/NkBN99EkAEEA3VxyzaFFAIIAurnkmkOzABQUNvyPjAdbAKK7D4QHVQCig8EWgOiAbHOwxQQp8sQC' +
+  'cs0ZdO4Dt3m+nqcotkbBKKAOyEic9n8UE8aYIQcEIAkBEcOvo5gwxhqIowFIPCYqAG+2BPz/UOKJF4' +
+  'PUkOOAoY6JDsD/H3eDAwpEI2OYGLYA1FTz+j8cMdkBiB6IyGxcAejmnDOsMMUBCAs49NQ4GoA0CsDh' +
+  'iMkKQGIwegCOBDzajKEQjwYghRhrAIIASGIUE8aYITcKRsFAAcAAiLPGxQybKgAAAAAASUVORK5CYI' +
+  'I=';
+
+// Stable name for the poses and mail panel.
+public const Name: string := 'courier';
+
+// Decode the embedded atlas once at startup and return its name and RGBA pixels.
+public function Load(): S.Asset;
+ensures (Value: S.Asset): (Value.Name = Name) and (Value.Image.Width = 80) and (Value.Image.Height =
+  40);
+begin
+  const Data: array of uint8 := Base64.Decode(
+    Encoded.ToUtf8Bytes(),
+    Base64.Alphabet.Standard,
+    Base64.Padding.Required
+  ).Unwrap();
+  const Image: G.Image := Png.Decode(
+    Data,
+    Png.Limits(MaxInputBytes := 4096, MaxBytes := 12800)
+  ).Unwrap();
+  return S.Asset(Name := Name, Image := Image);
+end function;
+
+// Return a repeating eight-tick walk with two alternating ground contacts.
+public function Walk(): A.Sequence;
+ensures (Value: A.Sequence): Value.Duration() = 8;
+begin
+  const Poses: array of A.Frame := array.Generate(
+    4, function(I: int64): A.Frame begin
+      return A.Frame(
+        Source := G.Rect(X := cast (20 * I) as int32, Width := 20, Height := 24),
+        Duration := 2
+      );
+    end function
+  );
+  return A.Create(Poses, true).Unwrap();
+end function;
+
+// Return the visible and clickable panel area relative to the upper left of Crop.
+public function Button(Crop: G.Rect): G.Rect;
+requires (Crop.X >= 0) and (Crop.X < 16384) and (Crop.Y >= 0) and (Crop.Y < 16384);
+ensures (Area: G.Rect): (Area.Width = 76) and (Area.Height = 12);
+begin
+  const X: int32 := if Crop.Width >= 92 then
+    8
+  else
+    0
+  end if;
+  const Y: int32 := if Crop.Height >= 28 then
+    8
+  else
+    0
+  end if;
+  return G.Rect(X := Crop.X + X, Y := Crop.Y + Y, Width := 76, Height := 12);
+end function;
+
+// Return the panel at Area and route marker for ground contact X on the bridge.
+public function Panel(X: int32; Area: G.Rect): array of S.Sprite;
+requires (X >= 160) and (X <= 416);
+ensures (Value: array of S.Sprite): Value.Length() = 3;
+begin
+  const Length: int32 := 1 + (X - 160) * 51 div 256;
+  return [
+    S.Sprite(
+      Id := 0, Asset := Name, Source := G.Rect(Y := 26, X := 2, Width := 76, Height := 12),
+      Destination := Area
+    ),
+    S.Sprite(
+      Id := 1, Asset := Name, Source := G.Rect(Y := 24, Width := 1, Height := 1),
+      Destination := G.Rect(X := Area.X + 19, Y := Area.Y + 5, Width := Length, Height := 2)
+    ),
+    S.Sprite(
+      Id := 2, Asset := Name, Source := G.Rect(X := 1, Y := 24, Width := 1, Height := 1),
+      Destination := G.Rect(X := Area.X + 17 + Length, Y := Area.Y + 4, Width := 3, Height := 4)
+    )
+  ];
+end function;
+
+end unit;
+

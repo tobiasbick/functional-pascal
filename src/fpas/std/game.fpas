@@ -130,6 +130,23 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
     return Self.Timer.Paused;
   end function;
 
+  // Return whether Self waits for explicit orders, including while paused.
+  public function TurnBased(Self: Session of (TModel, TAction, TEffect, TFrame)): boolean;
+  begin
+    return Self.Timer.Rate = 0;
+  end function;
+
+  // Return the view of Self between its two committed models at the supplied Fraction.
+  // A display can use its own timeline without changing the simulation clock.
+  public function Interpolate(
+    Self: Session of (TModel, TAction, TEffect, TFrame);
+    Fraction: float64
+  ): TFrame;
+  requires (Fraction >= 0.0) and (Fraction <= 1.0);
+  begin
+    return Self.View(Self.Previous, Self.Current, Fraction);
+  end function;
+
   // Return the delay from the latest time sample on Self to the next tick.
   // A paused or turn-based session has no tick deadline. Zero means a tick is overdue.
   public function TickDelayNs(
@@ -199,7 +216,7 @@ public function Describe of (TModel, TAction, TEffect, TFrame)(
 ): TFrame;
 requires State.StepNumber() >= 0;
 begin
-  return State.View(State.Previous, State.Current, State.Timer.Fraction());
+  return State.Interpolate(State.Timer.Fraction());
 end function;
 
 // Map a physical key Code and its Pressed state to a value of type T with Translate.

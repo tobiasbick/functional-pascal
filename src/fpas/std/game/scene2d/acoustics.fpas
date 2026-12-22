@@ -1,0 +1,229 @@
+// [Documentation](../../../../../docs/pascal/std/game/sound.md)
+
+unit Std.Game.Scene2D.Acoustics;
+
+uses Std.Audio as A;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Graphics.Geometry as G;
+uses Std.Math as Math;
+
+// A listener at the center of the visible playfield.
+public type Listener = record
+  // World X coordinate of the center.
+  public X: float64;
+  // World Y coordinate of the center.
+  public Y: float64;
+  // Horizontal world distance from the center to an edge.
+  public HalfWidth: float64;
+
+  // Return whether Self describes a finite position and a positive visible extent.
+  public function IsValid(Self: Listener): boolean;
+  begin
+    return (Math.Abs(Self.X) <= 1.0e20) and (Math.Abs(Self.Y) <= 1.0e20)
+      and (Self.HalfWidth > 0.0) and (Self.HalfWidth <= 1.0e20);
+  end function;
+end record;
+
+// Playback parameters and ranking data for one live or requested sound.
+public type Sound = record
+  // Stable application ID for breaking ties.
+  public Id: int64;
+  // Higher values take precedence.
+  public Priority: int64 := 0;
+  // Allow this effect to use the capacity reserved for critical sounds.
+  public Critical: boolean := false;
+  // Repeated sound name. An empty name disables the nearby limit.
+  public Family: string := '';
+  // Location in world pixels. None keeps the original gain and pan.
+  public Position: option of G.Point := None;
+  // Unmodified playback settings, including the destination bus.
+  public Settings: A.Playback := A.Playback();
+end record;
+
+function Spatial(Item: Sound): boolean;
+begin
+  return (Item.Settings.Group <> A.Bus.Music) and (Item.Position is Some(_));
+end function;
+
+function DistanceSquared(Point: G.Point; X: float64; Y: float64): float64;
+begin
+  const Dx: float64 := (cast Point.X as float64) - X;
+  const Dy: float64 := (cast Point.Y as float64) - Y;
+  return Dx * Dx + Dy * Dy;
+end function;
+
+type Candidate = record
+  Index: int64;
+  Priority: int64;
+  Distance: float64;
+  Id: int64;
+end record;
+
+function Before(Left: Candidate; Right: Candidate): boolean;
+begin
+  if Left.Priority <> Right.Priority then
+    return Left.Priority > Right.Priority;
+  end if;
+
+  if Left.Distance <> Right.Distance then
+    return Left.Distance < Right.Distance;
+  end if;
+
+  return Left.Id < Right.Id;
+end function;
+
+function Rank(Items: array of Sound; Ear: option of Listener): array of Candidate;
+begin
+  const Values: array of Candidate := array.Generate(
+    Items.Length(), function(I: int64): Candidate begin
+      const Item: Sound := Items[I];
+      var Distance: float64 := 0.0;
+      if Spatial(Item) and (Ear is Some(_)) then
+        Distance := DistanceSquared(Item.Position.Unwrap(), Ear.Unwrap().X, Ear.Unwrap().Y);
+      end if;
+
+      return Candidate(Index := I, Priority := Item.Priority, Distance := Distance, Id := Item.Id);
+    end function
+  );
+  return Arrays.SortBy(Values, Before);
+end function;
+
+function Crowded(Item: Sound; Playing: array of Sound; Radius: float64; Limit: int64): boolean;
+begin
+  if (Item.Family = '') or not Spatial(Item) then
+    return false;
+  end if;
+  const Center: G.Point := Item.Position.Unwrap();
+  var Count: int64 := 0;
+  for Other: Sound in Playing do
+    if (Other.Family = Item.Family) and (Other.Critical = Item.Critical) and Spatial(Other)
+      and (DistanceSquared(
+      Other.Position.Unwrap(),
+      cast Center.X as float64,
+      cast Center.Y as float64
+    ) <= Radius * Radius)
+    then
+      Count := Count + 1;
+      if Count >= Limit then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+type Reserve = record
+  Music: int64;
+  Critical: int64;
+end record;
+
+function Consume(Free: Reserve; Item: Sound): Reserve;
+begin
+  if Item.Settings.Group = A.Bus.Music then
+    if Free.Music > 0 then
+      return Free with
+        Music := Free.Music - 1;
+      end with;
+    end if;
+  elsif Item.Critical and (Free.Critical > 0) then
+    return Free with
+      Critical := Free.Critical - 1;
+    end with;
+  end if;
+
+  return Free;
+end function;
+
+// Optional spatial adjustments and admission limits for a scene.
+public type SoundPolicy = record
+  // Distance in world pixels at which a positional cue becomes silent.
+  public Radius: float64 := 512.0;
+  // Distance between two sources that count as close to each other.
+  public NearbyRadius: float64 := 32.0;
+  // Maximum nearby voices of one family and urgency, including active voices.
+  public NearbyLimit: int64 := 2;
+  // Slots reserved for the music bus.
+  public Music: int64 := 1;
+  // Additional slots for critical effects or speech.
+  public Critical: int64 := 1;
+
+  // Return whether the distances and voice limits of Self fit Capacity.
+  public function IsValid(Self: SoundPolicy; Capacity: int64): boolean;
+  begin
+    return (Capacity >= 1) and (Capacity <= 256)
+      and (Self.Radius > 0.0) and (Self.Radius <= 1.0e20)
+      and (Self.NearbyRadius >= 0.0) and (Self.NearbyRadius <= 1.0e20)
+      and (Self.NearbyLimit >= 1) and (Self.NearbyLimit <= 256)
+      and (Self.Music >= 0) and (Self.Music <= Capacity)
+      and (Self.Critical >= 0) and (Self.Critical <= Capacity - Self.Music);
+  end function;
+
+  // Return the settings of Item for Ear under Self. Preserve music and unpositioned cues.
+  // With no displayed frame, use the original settings until the listener becomes available.
+  public function Mix(Self: SoundPolicy; Ear: option of Listener; Item: Sound): A.Playback;
+  requires Self.IsValid(256) and ((Ear is None) or Ear.Unwrap().IsValid());
+  begin
+    if (Ear is None) or not Spatial(Item) then
+      return Item.Settings;
+    end if;
+    const Center: Listener := Ear.Unwrap();
+    const Point: G.Point := Item.Position.Unwrap();
+    const Distance: float64 := Math.Sqrt(DistanceSquared(Point, Center.X, Center.Y));
+    const Weight: float64 := if Distance >= Self.Radius then
+      0.0
+    else
+      1.0 - Distance / Self.Radius
+    end if;
+    const Offset: float64 := (cast Point.X as float64) - Center.X;
+
+    return Item.Settings with
+      Gain := Item.Settings.Gain * Weight;
+      Pan := Math.Clamp(Offset / Center.HalfWidth, -1.0, 1.0);
+    end with;
+  end function;
+
+  // Return the indices of Pending to play in rank order at Ear. Count Active against Capacity.
+  // Apply Self to this group without stopping any playing sounds.
+  public function Select(
+    Self: SoundPolicy;
+    Ear: option of Listener;
+    Capacity: int64;
+    Active: array of Sound;
+    Pending: array of Sound
+  ): array of int64;
+  requires Self.IsValid(Capacity) and ((Ear is None) or Ear.Unwrap().IsValid());
+  ensures (Indices: array of int64): (Indices.Length() <= Capacity) and (Indices.Length() <=
+    Pending.Length());
+  begin
+    if (Active.Length() >= Capacity) or (Pending.Length() = 0) then
+      return [];
+    end if;
+    var Free: Reserve := Reserve(Music := Self.Music, Critical := Self.Critical);
+    for Item: Sound in Active do
+      Free := Consume(Free, Item);
+    end for;
+
+    var Playing: array of Sound := Active;
+    var Indices: array of int64 := [];
+    for Entry: Candidate in Rank(Pending, Ear) do
+      const Item: Sound := Pending[Entry.Index];
+      const Next: Reserve := Consume(Free, Item);
+      if (Playing.Length() + 1 + Next.Music + Next.Critical <= Capacity)
+        and not Crowded(Item, Playing, Self.NearbyRadius, Self.NearbyLimit)
+      then
+        Free := Next;
+        Playing := Playing + [Item];
+        Indices := Indices + [Entry.Index];
+        if Playing.Length() = Capacity then
+          break;
+        end if;
+      end if;
+    end for;
+
+    return Indices;
+  end function;
+end record;
+
+end unit;
+

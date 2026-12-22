@@ -75,6 +75,7 @@ Each `Quad` describes one sprite. Supply the following values.
 For a 16 × 32 sprite anchored at its feet, set `Pivot` to `G.Point(X := 8, Y := 32)`.
 A destination position of (40, 50) places the top left at (32, 18).
 `Quad.Bounds()` returns the world rectangle or `None` for a bad pivot, nonpositive span or origin outside `int32`.
+The [game scene](game/scene2d.md#place-and-order-sprites) uses the same bounds before it culls sprites and expands repeating layers.
 Pass the rectangle to [`Project`](graphics/coordinates.md) for a visibility test. A pivot outside the view can still have visible pixels.
 
 The renderer checks every command before acquisition, including hidden sprites.

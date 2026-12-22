@@ -18,8 +18,10 @@ begin
   for Name: string in [
     'main.fpas',
     'courier/art.fpas',
+    'courier/atlas.fpas',
     'courier/route.fpas',
-    'courier/trace.fpas'
+    'courier/trace.fpas',
+    'courier/view.fpas'
   ] do
     discard File.Copy(Harness.Join(Source, Name), Harness.Join(Work.Directory, Name)).Unwrap();
   end for;

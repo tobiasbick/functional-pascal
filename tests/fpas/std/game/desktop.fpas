@@ -5,8 +5,10 @@ unit Tests.Fpas.Std.Game.Desktop;
 uses Std.Audio as A;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Game as G;
+uses Std.Game.Camera2D as Camera;
 uses Std.Game.Desktop as Desktop;
 uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
 uses Std.Graphics as Graphics;
 uses Std.Process as Process;
 uses Std.Test as Test;
@@ -25,20 +27,21 @@ begin
   return [];
 end function;
 
-function Draw(
-  Picture: Counter.Frame;
-  Textures: array of Graphics.Texture;
-  Surface: W.Snapshot
-): Graphics.Frame;
+function Draw(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene;
 begin
-  return Graphics.Frame(Revision := Surface.Revision);
+  return S.Scene();
 end function;
 
 function Sound(Item: G.Effect of string): option of Desktop.Cue;
 begin
   Assert.Equal(2, Item.Step);
   Assert.Equal('live', Item.Value);
-  return Some(Desktop.Cue.Clip(A.Clip.Tone(440.0, 12).Unwrap(), A.Playback(Gain := 0.0)));
+  return Some(
+    Desktop.Cue(
+      Content := Desktop.Source.Clip(A.Clip.Tone(440.0, 12).Unwrap()),
+      Sound := S.Sound(Id := Item.Step, Settings := A.Playback(Gain := 0.0))
+    )
+  );
 end function;
 
 @Test.Fact
@@ -63,6 +66,7 @@ begin
     Desktop.Options(Workers := 0),
     Desktop.Options(Workers := 257),
     Desktop.Options(Audio := Some(A.Options(MaxStreams := -1))),
+    Desktop.Options(Audio := Some(A.Options(MaxVoices := 1)), SoundPolicy := Some(S.SoundPolicy())),
     Desktop.Options(Graphics := Graphics.Options(MaxTextures := 0))
   ] do
     Assert.IsTrue(Desktop.Run(App, InvalidOptions) is Error(Desktop.DesktopError.InvalidOptions));
@@ -123,13 +127,9 @@ begin
   end function;
 end function;
 
-function Invalid(
-  Picture: Counter.Frame;
-  Textures: array of Graphics.Texture;
-  Surface: W.Snapshot
-): Graphics.Frame;
+function Invalid(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene;
 begin
-  return Graphics.Frame(Revision := Surface.Revision, Camera := Graphics.Camera(Zoom := 0));
+  return S.Scene(Eye := Camera.Camera(Zoom := 0));
 end function;
 
 @Test.Fact
@@ -150,7 +150,7 @@ begin
     Desktop.Run(
       Broken,
       Options
-    ) is Error(Desktop.DesktopError.Graphics(Graphics.GraphicsError.InvalidFrame))
+    ) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidCamera))
   );
 
   const Live: AppSpec := Example() with
@@ -208,11 +208,18 @@ end procedure;
 function Cues(Item: G.Effect of string): option of Desktop.Cue;
 begin
   if Item.Value = 'stream' then
-    return Some(Desktop.Cue.Stream('missing-game-audio-file.wav', A.Playback()));
+    return Some(
+      Desktop.Cue(
+        Content := Desktop.Source.Stream('missing-game-audio-file.wav'),
+        Sound := S.Sound(Id := Item.Sequence)
+      )
+    );
   end if;
 
   if Item.Value = 'invalid' then
-    return Some(Desktop.Cue.Stream('', A.Playback()));
+    return Some(
+      Desktop.Cue(Content := Desktop.Source.Stream(''), Sound := S.Sound(Id := Item.Sequence))
+    );
   end if;
 
   return Sound(Item);
@@ -262,6 +269,196 @@ begin
   Assert.Equal(1, Finished.Ended);
   Assert.Equal(2, Finished.Failures);
   Assert.IsTrue(Finished.LastFailure is Some(A.AudioError.Io(_)));
+end procedure;
+
+function Assets(): array of S.Asset;
+begin
+  const Red: Graphics.Image := Graphics.Image(
+    Width := 2, Height := 1,
+    Pixels := [255, 0, 0, 255, 255, 128, 128, 255]
+  );
+  const Blue: Graphics.Image := Graphics.Image(Width := 1, Height := 1, Pixels := [0, 0, 255, 255]);
+  return [S.Asset(Name := 'atlas', Image := Red), S.Asset(Name := 'blue', Image := Blue)];
+end function;
+
+@Test.Fact
+procedure RejectsDuplicateAndEmptyAssetNamesBeforeDeviceSetup();
+begin
+  const Item: S.Asset := Assets()[0];
+  const Duplicates: AppSpec := Example() with
+    Assets := [Item, Item];
+  end with;
+  const Options: Desktop.Options := Desktop.Options(Window := W.Options(Width := 0));
+  Assert.IsTrue(
+    Desktop.Run(
+      Duplicates,
+      Options
+    ) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidAsset('atlas')))
+  );
+  const Empty: AppSpec := Example() with
+    Assets := [
+      Item with
+        Name := '';
+      end with
+    ];
+  end with;
+  Assert.IsTrue(
+    Desktop.Run(Empty, Options) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidAsset('')))
+  );
+end procedure;
+
+function Overlap(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene;
+begin
+  const First: S.Sprite := S.Sprite(
+    Id := 1, Asset := 'atlas',
+    Source := Graphics.Rect(X := 1, Width := 1, Height := 1),
+    Destination := Graphics.Rect(X := 93, Y := 94, Width := 16, Height := 25),
+    Pivot := Graphics.Point(X := 8, Y := 25)
+  );
+  const Second: S.Sprite := First with
+    Id := 2;
+    FlipX := true;
+  end with;
+  const Third: S.Sprite := First with
+    Id := 3;
+    Asset := 'blue';
+    Source := Graphics.Rect(Width := 1, Height := 1);
+  end with;
+  const Fourth: S.Sprite := First with
+    Id := 4;
+  end with;
+  return S.Scene(
+    Eye := Camera.Camera(X := 40.0 * Picture.Fraction),
+    Layers := [S.Layer(Id := 0, Items := [Fourth, Second, Third, First])],
+    Regions := [S.Region(Id := 1, Area := Graphics.Rect(Width := 15, Height := 10))]
+  );
+end function;
+
+@Test.Fact
+@Test.TimeLimit(45000)
+procedure BatchesOnlyAdjacentSpritesAndRebindsNamesForEachRenderer();
+begin
+  const Backend: option of W.Backend := Selected();
+  if Backend is None then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
+  end with;
+  const App: AppSpec := Example() with
+    Assets := Assets();
+    Draw := Overlap;
+  end with;
+  for I: int64 := 1 to 2 do
+    const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
+    Assert.Equal(2, Stats.Uploads);
+    Assert.Equal(4, Stats.PeakSprites);
+    Assert.Equal(3, Stats.PeakDrawCalls);
+    Assert.IsTrue(Stats.PeakBufferBytes > 0);
+    Assert.Equal(Graphics.Camera(), Stats.Displayed.Unwrap().View.Unwrap().Camera);
+    Assert.Equal(1, Stats.Display.Unwrap().Hit(2, 2).Unwrap());
+  end for;
+  const Tiny: Desktop.Options := Options with
+    Graphics := Options.Graphics with
+      MaxCommands := 3;
+    end with;
+  end with;
+  Assert.IsTrue(
+    Desktop.Run(App, Tiny) is Error(Desktop.DesktopError.Scene(S.SceneError.CommandLimit(3)))
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure DrawsTheFullCommandBudgetAsOneRepeatedLayer();
+begin
+  const Backend: option of W.Backend := Selected();
+  if Backend is None then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    Graphics := Graphics.Options(
+      Size := Graphics.Grid(Width := 128, Height := 128),
+      MaxCommands := 16384
+    );
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
+  end with;
+  const App: AppSpec := Example() with
+    Assets := [Assets()[1]];
+    Draw := function(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene begin
+      const Pixel: Graphics.Rect := Graphics.Rect(Width := 1, Height := 1);
+      const Tile: S.Sprite := S.Sprite(
+        Id := 1, Asset := 'blue', Source := Pixel, Destination := Pixel,
+        RepeatX := true, RepeatY := true, FlipX := true
+      );
+      return S.Scene(
+        Eye := Camera.Camera(X := -13.6, Y := 3.2),
+        Layers := [S.Layer(Id := 1, Items := [Tile])]
+      );
+    end function;
+  end with;
+  const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
+  Assert.Equal(1, Stats.Uploads);
+  Assert.Equal(16384, Stats.PeakSprites);
+  Assert.Equal(1, Stats.PeakDrawCalls);
+  Assert.Equal(1048576, Stats.Displayed.Unwrap().GeometryBytes);
+  Assert.IsTrue(Stats.PeakBufferBytes >= 1048576);
+end procedure;
+
+function Positional(Item: G.Effect of string): option of Desktop.Cue;
+begin
+  const Request: S.Sound := S.Sound(
+    Id := Item.Sequence, Family := 'steps',
+    Position := Some(Graphics.Point(X := 90, Y := 45)), Settings := A.Playback(Gain := 0.001)
+  );
+  return Some(
+    Desktop.Cue(
+      Content := Desktop.Source.Clip(A.Clip.Tone(340.0, 48000).Unwrap()),
+      Sound := Request
+    )
+  );
+end function;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure ChangesTheLiveVoiceDuringOneTurnAndOnlyUploadsOnce();
+begin
+  const Backend: option of W.Backend := Selected();
+  if (Backend is None) or not (Process.Environment('FPAS_TEST_AUDIO') is Ok('yes')) then
+    return;
+  end if;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    Audio := Some(A.Options(MaxVoices := 3));
+    SoundPolicy := Some(S.SoundPolicy(NearbyLimit := 1));
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
+  end with;
+  const App: AppSpec := Example() with
+    Start := [
+      Command.Input(G.Action(Target := 1, Sequence := 0, Value := 'front')),
+      Command.Input(G.Action(Target := 1, Sequence := 1, Value := 'back')),
+      Command.Animate(400000000, 25000000)
+    ];
+    Assets := Assets();
+    Draw := Overlap;
+    Effect := Positional;
+    Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+        return (Model = 1) and (Counters.Frames > 0) and not Counters.Animating;
+      end function
+    );
+  end with;
+  const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
+  Assert.Equal(1, Stats.Steps);
+  Assert.Equal(2, Stats.Effects);
+  Assert.Equal(2, Stats.Uploads);
+  Assert.IsTrue(Stats.Frames >= 2);
+  Assert.Equal(0, Stats.Displayed.Unwrap().UploadedBytes);
+  Assert.Equal(40, Stats.Display.Unwrap().Mapping.Playfield.X);
+  Assert.Equal(1, Stats.Audio.Dropped);
+  Assert.Equal(1, Stats.Audio.Submitted);
+  Assert.Equal(1, Stats.Audio.Started);
+  Assert.IsTrue(Stats.Audio.Adjustments >= 2);
+  Assert.Equal(0, Stats.Audio.Failures);
 end procedure;
 
 end unit;

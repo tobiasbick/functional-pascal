@@ -1,0 +1,82 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Scrolling;
+
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Backdrop(X: float64; Y: float64; Zoom: int32): S.Scene;
+begin
+  const Blocks: S.Sprite := S.Sprite(
+    Id := 10, Asset := 'sky', Source := G.Rect(Width := 5, Height := 3),
+    Destination := G.Rect(X := -3, Y := 5, Width := 5, Height := 3),
+    Pivot := G.Point(X := 2, Y := 3), RepeatX := true, RepeatY := true
+  );
+  return S.Scene(
+    Eye := C.Camera(X := X, Y := Y, Zoom := Zoom),
+    Layers := [S.Layer(Id := 0, Scroll := C.Scroll(X := 0.25, Y := 0.75), Items := [Blocks])]
+  );
+end function;
+
+procedure Covers(View: G.Viewport; Batch: S.Batch);
+begin
+  const Crop: G.Rect := View.Crop;
+  var Hits: array of int32 := array.CreateFilled(
+    cast (Crop.Width * Crop.Height) as int64,
+    cast 0 as int32
+  );
+  for Tile: S.Sprite in Batch.Items do
+    const Box: G.Rect := Tile.Bounds().Unwrap();
+    Assert.IsTrue(G.Project(View, Box, Tile.Clip) is Some(_));
+    for Y: int32 := Crop.Y to Crop.Y + Crop.Height - 1 do
+      for X: int32 := Crop.X to Crop.X + Crop.Width - 1 do
+        if Box.Contains(X, Y) then
+          const I: int64 := cast ((Y - Crop.Y) * Crop.Width + X - Crop.X) as int64;
+          Hits[I] := Hits[I] + 1;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  for Count: int32 in Hits do
+    Assert.Equal(1, Count);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CoversEveryPixelExactlyOnceDuringReversalZoomAndResize();
+begin
+  const Grid: G.Grid := G.Grid(Width := 17, Height := 11);
+  for View: G.Viewport in [
+    G.Fit(Grid, 53, 38, G.Camera()).Unwrap(),
+    G.Fit(Grid, 13, 9, G.Camera()).Unwrap()
+  ] do
+    for Zoom: int32 in [1, 2, 3, 5, 64] do
+      const First: S.Batch := S.Prepare(Backdrop(0.0, 0.0, Zoom), View, 48).Unwrap();
+      for Position: float64 in [
+        0.0,
+        -0.5,
+        -4.25,
+        -19.0,
+        -100.0,
+        -19.0,
+        3.5,
+        17.0,
+        1000000000.0,
+        0.0
+      ] do
+        const Current: S.Batch := S.Prepare(Backdrop(Position, -Position, Zoom), View, 48).Unwrap();
+        Covers(View, Current);
+        if Position = 0.0 then
+          Assert.Equal(First, Current);
+        end if;
+      end for;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

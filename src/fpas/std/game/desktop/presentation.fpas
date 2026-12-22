@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+
+unit Std.Game.Desktop.Presentation;
+
+uses Std.Game.Desktop.Platform as Platform;
+uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+type Failure = Platform.DesktopError;
+
+// Check the names of Assets before opening a window. Return true for a unique set.
+public function Validate(Assets: array of S.Asset): result of (boolean, Failure);
+ensures (Value: result of (boolean, Failure)): not (Value is Ok(false));
+begin
+  var Names: dict of string to boolean := [:];
+  for Item: S.Asset in Assets do
+    if (Item.Name = '') or (Item.Name in Names) then
+      return Error(Failure.Scene(S.SceneError.InvalidAsset(Item.Name)));
+    end if;
+
+    Names[Item.Name] := true;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Upload Assets once to Renderer. Return the name table for this renderer scope.
+public function Upload(
+  Renderer: G.Renderer;
+  Assets: array of S.Asset
+): result of (S.Textures, G.GraphicsError);
+begin
+  var Live: S.Textures := [:];
+  for Item: S.Asset in Assets do
+    Live[Item.Name] := try G.Upload(Renderer, Item.Image);
+  end for;
+
+  return Ok(Live);
+end function;
+
+function Checked of T(Value: result of (T, S.SceneError)): result of (T, Failure);
+begin
+  case Value of
+    when Ok(const Answer: T):
+      return Ok(Answer);
+    when Error(const Problem: S.SceneError):
+      return Error(Failure.Scene(Problem));
+  end case;
+end function;
+
+procedure RecordReport(var Stats: Platform.Statistics; Report: G.Report; Animating: boolean);
+begin
+  Stats.Displayed := Some(Report);
+  Stats.Animating := Animating;
+  Stats.Frames := Stats.Frames + 1;
+  if Report.Sprites > Stats.PeakSprites then
+    Stats.PeakSprites := Report.Sprites;
+  end if;
+
+  if Report.DrawCalls > Stats.PeakDrawCalls then
+    Stats.PeakDrawCalls := Report.DrawCalls;
+  end if;
+
+  if Report.BufferBytes > Stats.PeakBufferBytes then
+    Stats.PeakBufferBytes := Report.BufferBytes;
+  end if;
+end procedure;
+
+// Use Describe to draw State for Surface with Renderer, Live uploads and the configured Settings.
+// Save the matching geometry in Stats on success. Return false for a retry.
+// TModel, TAction, TEffect and TFrame describe the application.
+public function Draw of (TModel, TAction, TEffect, TFrame)(
+  Renderer: G.Renderer;
+  Live: S.Textures;
+  Settings: G.Options;
+  Surface: W.Snapshot;
+  State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  Describe: function(Picture: TFrame; View: G.Viewport): S.Scene;
+  var Stats: Platform.Statistics
+): result of (boolean, Failure);
+requires Settings.IsValid();
+ensures (Value: result of (boolean, Failure)): not (Value is Ok(true)) or (Stats.Display is
+  Some(_));
+begin
+  const View: option of G.Viewport := G.Fit(
+    Settings.Size,
+    Surface.Width,
+    Surface.Height,
+    G.Camera()
+  );
+  if View is None then
+    return Error(Failure.Scene(S.SceneError.InvalidView));
+  end if;
+  const Picture: S.Scene := Describe(State.Describe(), View.Unwrap());
+  const Batch: S.Batch := try Checked(S.Prepare(Picture, View.Unwrap(), Settings.MaxCommands));
+  const Frame: G.Frame := try Checked(S.Frame(Batch, Live, Surface.Revision));
+  case G.Draw(Renderer, Frame) of
+    when Error(const Problem: G.GraphicsError):
+      return Error(Failure.Graphics(Problem));
+    when Ok(const Report: G.Report):
+      Stats.Display := S.Presented(Stats.Display, Batch.Mapping, Report);
+      if (Report.Status = G.Status.Presented) and (Report.View is Some(_)) then
+        RecordReport(var Stats, Report, State.Animating());
+        return Ok(true);
+      end if;
+
+      Stats.Retries := Stats.Retries + 1;
+      return Ok(false);
+  end case;
+end function;
+
+end unit;
+

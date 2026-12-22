@@ -28,6 +28,8 @@ A successful call returns `Ok(true)`. An accepted step runs on a subsequent pump
 | --- | --- |
 | `Input(Item)` | Queue a [game action](../game.md#queue-input) at its target step and sequence number. |
 | `Step` | Request one explicit update with live effects. |
+| `Animate(DurationNs, IntervalNs)` | Commit one turn and display the move at scheduled intervals. |
+| `Skip` | Finish the current move immediately. If the first order is still pending, omit its animation. |
 | `Replay` | Request one historical update with the same model and effect rules. |
 | `Pause(Active)` | Set the application pause. Keep pending commands, inputs and partial time. |
 | `Suspend(Active)` | Suspend or restore the drawable surface independently of the application pause. |
@@ -41,6 +43,24 @@ Send `Suspend(true)` when the window loses its drawable surface and `Suspend(fal
 Suspension prevents drawing and preserves the application pause. Restoration requests a frame.
 Both pause and suspension preserve the time credit and reset the clock baseline when the effective pause changes.
 
+## Animate a turn
+
+Use `Host.Command.Animate(240000000, 16000000)` for a 240 ms move with a display sample every 16 ms.
+Both values must be positive. The session must use `Game.Mode.TurnBased`.
+The first pump that can process the order commits one step and delivers its effects.
+The model already contains the destination and the remaining movement points.
+
+Call `State.Describe()` to read the interpolated view. Its initial weight is zero.
+Between deadlines, an extra redraw reuses the last scheduled fraction.
+If several deadlines pass, the host goes directly to the latest sample.
+At the end, the view shows the committed destination with weight one.
+The last interval can be shorter than the others.
+
+`State.Animating()` stays true during the move. Pause and suspension retain elapsed display time.
+The next step waits until the move ends. Send `Host.Command.Skip` to finish early.
+Neither sampling nor skipping runs another update or emits the effects again.
+After the final frame, an idle turn waits for an event.
+
 ## Read a pass
 
 Supply a [monotonic nanosecond reading](../time.md) to `Host.Pump`.
@@ -51,7 +71,7 @@ A successful call returns a `Host.Pass` with these fields.
 | --- | --- |
 | `Steps` | Number of committed updates. A pass handles at most one explicit step or the configured number of timed ticks. |
 | `Effects`, `Historical` | Ordered values from these commits and the replay flag for this batch. |
-| `Draw` | A frame is due. Call `Game.Describe(State.Snapshot())` to get its description. |
+| `Draw` | A frame is due. Call `State.Describe()` to include the current turn animation. |
 | `DeadlineNs` | Earliest absolute time to pump again. `None` lets the owner wait for an event. |
 | `Waiting` | At least one required action is outstanding. The owner can still process input and draw. |
 | `Debt`, `Overloaded` | Whole ticks left and the persistent overload flag from a timed update. |
@@ -146,7 +166,8 @@ end program;
 | `Closed` | Stop sending commands and finish cleanup. |
 | `Rejected(Reason)` | Inspect the [admission result](../game.md#queue-input). A worker result can also fail admission during a pump. |
 | `InvalidWork` | Supply a nonempty ID and a nonnegative sequence number. |
+| `InvalidAnimation` | Use a turn-based session and positive nanosecond values for the duration and interval. |
 | `Busy` | Wait for a slot, cancel a job or replace an existing ID. |
 | `Simulation(Cause)` | Check the [game error](../game.md#handle-errors) before continuing. |
 
-[Host source](../../../../src/fpas/std/game/host.fpas) · [Frame scheduling](../../../../src/fpas/std/game/host/schedule.fpas) · [Tests](testing.md) · [Night Mail](courier.md)
+[Host source](../../../../src/fpas/std/game/host.fpas) · [Frame scheduling](../../../../src/fpas/std/game/host/schedule.fpas) · [Turn timeline](../../../../src/fpas/std/game/host/turns.fpas) · [Tests](testing.md) · [Night Mail](courier.md)

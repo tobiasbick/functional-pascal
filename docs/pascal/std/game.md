@@ -5,7 +5,8 @@ A session holds the model, input queue, held keys and simulation time.
 The same update runs with a window or in a headless replay.
 Use [`Std.Game.Host`](game/host.md) for deferred actions, deadlines and one-time effects.
 Use [`Std.Game.Desktop`](game/desktop.md) to run the session with a native window, sprites and optional sound.
-Try both in [Night Mail](game/courier.md).
+Build a [scene](game/scene2d.md) with a [camera](game/camera2d.md) and [sprite animation](game/animation.md).
+Try the complete loop in [Night Mail](game/courier.md).
 
 ## Start a session
 
@@ -25,6 +26,9 @@ Pass values through the session. A copy retains its own model, queued actions, k
 
 Use `State.Model()`, `State.StepNumber()` and `State.Pending()` to inspect the last commit and queue length.
 Call `Game.Describe(State)` for a frame. A redraw consumes no actions and returns no effects.
+`State.TurnBased()` reports the clock mode even during a pause.
+`State.Interpolate(Fraction)` applies the view to the two committed models with a weight from zero through one.
+Use [the host timeline](game/host.md#animate-a-turn) to animate a committed move without advancing the simulation.
 
 ## Queue input
 

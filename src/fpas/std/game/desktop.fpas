@@ -2,18 +2,24 @@
 
 unit Std.Game.Desktop;
 
+uses Std.Collections.ArrayList as List;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
 uses Std.Game.Desktop.Platform as Platform;
+uses Std.Game.Desktop.Presentation as Presentation;
 uses Std.Game.Desktop.Sound as Sound;
 uses Std.Game.Host as Host;
 uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
 uses Std.Ui.Window as W;
 
 // Window, renderer, optional audio and worker settings for a native run.
 public type Options = Platform.Options;
+
+// A buffered clip or file path to open on a decoder thread.
+public type Source = Sound.Source;
 
 // Playback of a clip or a file resolved by an application on the owner thread.
 public type Cue = Sound.Cue;
@@ -37,16 +43,20 @@ public type Context of TModel = record
   public Sequence: int64;
   // Whether time is paused or suspended.
   public Paused: boolean;
-  // Last successfully presented viewport.
-  public View: option of G.Viewport;
+  // Geometry of the displayed scene, including the last accepted viewport.
+  public Display: option of S.Display;
+  // Whether a committed turn is still moving on screen.
+  public Animating: boolean;
+  // Whether the simulation waits for explicit steps.
+  public TurnBased: boolean;
 end record;
 
 // Application adapters for the TModel simulation, TAction input, TEffect output and TFrame view.
 public type Application of (TModel, TAction, TEffect, TFrame) = record
   // Initial simulation, optionally restored from a replay.
   public Initial: Game.Session of (TModel, TAction, TEffect, TFrame);
-  // Images to upload once before the first frame. Their array order determines texture indices.
-  public Images: array of G.Image := [];
+  // Named images to upload once when the renderer opens.
+  public Assets: array of S.Asset := [];
   // Commands to dispatch after all selected services have started.
   public Start: array of Host.Command of TAction := [];
   // Translate Event using State. Return commands in owner order.
@@ -54,12 +64,8 @@ public type Application of (TModel, TAction, TEffect, TFrame) = record
     Event: W.Event;
     State: Context of TModel
   ): array of Host.Command of TAction;
-  // Convert Picture to ordered sprites with the uploaded Textures and current Surface.
-  public Draw: function(
-    Picture: TFrame;
-    Textures: array of G.Texture;
-    Surface: W.Snapshot
-  ): G.Frame;
+  // Describe Picture for the neutral viewport View without depending on live texture IDs.
+  public Draw: function(Picture: TFrame; View: G.Viewport): S.Scene;
   // Handle a live effect Item after commit and optionally return one sound cue.
   public Effect: function(Item: Game.Effect of TEffect): option of Cue;
   // Optionally finish after a pass with the given Model and Counters.
@@ -107,14 +113,10 @@ begin
     end if;
 
     const Current: Game.Session of (TModel, TAction, TEffect, TFrame) := State.Snapshot();
-    const View: option of G.Viewport := if Stats.Displayed is Some(_) then
-      Stats.Displayed.Unwrap().View
-    else
-      None
-    end if;
     const Input: Context of TModel := Context(
       Model := Current.Model(), Step := Current.StepNumber(),
-      Sequence := Stats.Events, Paused := Current.Paused(), View := View
+      Sequence := Stats.Events, Paused := Current.Paused(), Display := Stats.Display,
+      Animating := Stats.Animating, TurnBased := Current.TurnBased()
     );
     for Item: Host.Command of TAction in App.Route(Event, Input) do
       discard try Platform.HostResult(Host.Send(var State, Item));
@@ -130,16 +132,22 @@ end function;
 function Loop of (TModel, TAction, TEffect, TFrame)(
   Owner: W.Handle;
   Renderer: G.Renderer;
-  Textures: array of G.Texture;
+  Textures: S.Textures;
   App: Application of (TModel, TAction, TEffect, TFrame);
   Settings: Options;
   var State: Host.Session of (TModel, TAction, TEffect, TFrame);
-  InitialAudio: AudioStatistics;
-  Service: procedure(var Counters: AudioStatistics; Request: option of Cue)
+  InitialAudio: Sound.State;
+  Service: Sound.Service
 ): result of (Report of TModel, DesktopError);
 begin
   const Initial: W.Snapshot := try Platform.WindowResult(W.Inspect(Owner));
-  var Stats: Statistics := Statistics(Desktop := Initial.Desktop, Audio := InitialAudio);
+  var Audio: Sound.State := InitialAudio;
+  var Stats: Statistics := Statistics(
+    Desktop := Initial.Desktop,
+    Audio := Audio.Counters,
+    Uploads := App.Assets.Length()
+  );
+  var Ear: option of S.Listener := None;
   var Cursor: Host.Cursor := Host.Cursor();
   var Retry: option of uint64 := None;
   for Item: Host.Command of TAction in App.Start do
@@ -178,38 +186,30 @@ begin
       Stats.Historical := Stats.Historical + Batch.Effects.Length();
     end if;
 
-    Service(var Stats.Audio, None);
+    var Requests: List.Buffer of Cue := List.Empty();
     for Item: Game.Effect of TEffect in Host.TakeLive(var Cursor, Batch) do
       Stats.Effects := Stats.Effects + 1;
       const Request: option of Cue := App.Effect(Item);
       if Request is Some(_) then
-        Service(var Stats.Audio, Request);
+        List.Append(var Requests, Request.Unwrap());
       end if;
     end for;
 
     if Batch.Draw then
-      const Picture: TFrame := Game.Describe(State.Snapshot());
-      const Frame: G.Frame := App.Draw(Picture, Textures, Surface);
-      case G.Draw(
-        Renderer, Frame with
-          Revision := Surface.Revision;
-        end with
-      ) of
-        when Error(const Problem: G.GraphicsError):
-          return Error(DesktopError.Graphics(Problem));
-        when Ok(const Result: G.Report):
-          if Result.Status = G.Status.Presented then
-            Retry := None;
-            Stats.Displayed := Some(Result);
-            Stats.Frames := Stats.Frames + 1;
-          else
-            Stats.Retries := Stats.Retries + 1;
-            // A transient surface change must not consume a later animation request.
-            Retry := Schedule.After(try Platform.Now(), Some(8000000));
-          end if;
-      end case;
+      const Shown: boolean := try Presentation.Draw(
+        Renderer, Textures, Settings.Graphics, Surface, State, App.Draw, var Stats
+      );
+      if Shown then
+        Retry := None;
+        Ear := Some(Stats.Display.Unwrap().Ear());
+      else
+        // A transient surface change must not consume a later animation request.
+        Retry := Schedule.After(try Platform.Now(), Some(8000000));
+      end if;
     end if;
 
+    Service(var Audio, Ear, List.Finish(Requests));
+    Stats.Audio := Audio.Counters;
     if App.Finished is Some(_) then
       const Done: function(Model: TModel; Counters: Statistics): boolean := App.Finished.Unwrap();
       if Done(State.Snapshot().Model(), Stats) then
@@ -225,7 +225,8 @@ begin
     discard try Platform.WindowResult(W.Wait(Owner, Deadline));
   end while;
 
-  Service(var Stats.Audio, None);
+  Service(var Audio, Ear, []);
+  Stats.Audio := Audio.Counters;
   return Ok(
     Report(
       Model := State.Snapshot().Model(),
@@ -254,22 +255,15 @@ function Present of (TModel, TAction, TEffect, TFrame)(
   Outbox: Boxes.Mailbox of result of (Report of TModel, DesktopError)
 ): result of (boolean, G.GraphicsError);
 begin
-  var Images: array of G.Texture := [];
-  for Image: G.Image in App.Images do
-    const Key: G.Texture := try G.Upload(Renderer, Image);
-    Images := Images + [Key];
-  end for;
-  const Textures: array of G.Texture := Images;
+  const Textures: S.Textures := try Presentation.Upload(Renderer, App.Assets);
   const Token: W.Token := try Signal(Owner);
 
   return Ok(
     Sound.Run(
       Within,
       Settings.Audio,
-      function(
-        Initial: AudioStatistics;
-        Service: procedure(var Counters: AudioStatistics; Request: option of Cue)
-      ): boolean begin
+      Settings.SoundPolicy,
+      function(Initial: Sound.State; Service: Sound.Service): boolean begin
         var State: Host.Session of (TModel, TAction, TEffect, TFrame) := Host.Open(
           Within,
           App.Initial,
@@ -351,6 +345,7 @@ begin
     return Error(DesktopError.InvalidOptions);
   end if;
 
+  discard try Presentation.Validate(App.Assets);
   return Threads.Run(
     function(Within: Threads.Scope): result of (Report of TModel, DesktopError) begin
       return try Platform.WindowResult(WindowLoop(Within, App, Settings));

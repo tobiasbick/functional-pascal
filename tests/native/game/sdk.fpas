@@ -9,12 +9,13 @@ uses Std.Test.Assert as Assert;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 @Test.Fact
-procedure KeepsClockAndInputStoragePrivate();
+procedure KeepsStorageAndPresentationHelpersPrivate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
-    'Std.Game.Input', 'Std.Game.Timing', 'Std.Game.Host.Schedule',
-    'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound'
+    'Std.Game.Input', 'Std.Game.Timing', 'Std.Game.Host.Schedule', 'Std.Game.Host.Turns',
+    'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound', 'Std.Game.Desktop.Presentation',
+    'Std.Game.Scene2D.Placement', 'Std.Game.Scene2D.Acoustics'
   ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
@@ -115,6 +116,34 @@ begin
   Assert.ContainsText('View position 2.5', Run.Output);
   Assert.ContainsText('Effect 2/0 dash', Run.Output);
   Assert.ContainsText('Replay matched', Run.Output);
+end procedure;
+
+@Test.Fact
+procedure ExposesThePresentationApiInTheSdkReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'Animation.Create',
+    'Animation.Sequence.Sample',
+    'Camera2D.Follow',
+    'Camera2D.Transform.Pick',
+    'Scene2D.Prepare',
+    'Scene2D.Frame',
+    'Scene2D.Presented',
+    'Scene2D.Display.Hit',
+    'Scene2D.SoundPolicy.Mix',
+    'Scene2D.SoundPolicy.Select',
+    'Host.Session.Describe',
+    'Session.Interpolate'
+  ] do
+    const Help: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['doc', 'Std.Game.' + Name],
+      0
+    );
+    Assert.ContainsText('Std.Game.' + Name, Help.Output);
+    Assert.ContainsText('Signature: function', Help.Output);
+  end for;
 end procedure;
 
 end unit;

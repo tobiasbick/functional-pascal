@@ -1,0 +1,148 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Sound;
+
+uses Std.Audio as A;
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Ear(): S.Listener;
+begin
+  return S.Listener(X := 0.0, Y := 0.0, HalfWidth := 50.0);
+end function;
+
+function Cue(Id: int64; X: int64; Priority: int64): S.Sound;
+begin
+  return S.Sound(
+    Id := Id, Priority := Priority, Family := 'steps',
+    Position := Some(G.Point(X := X, Y := 0))
+  );
+end function;
+
+@Test.Fact
+procedure UsesTheVisibleCropAndLeavesMusicAndNonpositionalVoicesAlone();
+begin
+  const View: G.Viewport := G.Fit(
+    G.Grid(Width := 400, Height := 200),
+    200,
+    160,
+    G.Camera()
+  ).Unwrap();
+  const Batch: S.Batch := S.Prepare(
+    S.Scene(Eye := C.Camera(X := -100.0, Y := -50.0, Zoom := 2)),
+    View,
+    4
+  ).Unwrap();
+  const Display: S.Display := S.Presented(
+    None,
+    Batch.Mapping,
+    G.Report(Status := G.Status.Presented, View := Some(View))
+  ).Unwrap();
+  Assert.Equal(Ear(), Display.Ear());
+  const Policy: S.SoundPolicy := S.SoundPolicy(Radius := 100.0);
+  const Settings: A.Playback := A.Playback(Gain := 0.75, Pan := 0.25, Rate := 0.5);
+  const Effect: S.Sound := S.Sound(
+    Id := 1,
+    Settings := Settings,
+    Position := Some(G.Point(X := -30, Y := 40))
+  );
+  const Mixed: A.Playback := Policy.Mix(Some(Ear()), Effect);
+  Assert.Equal(0.375, Mixed.Gain);
+  Assert.Equal(-0.6, Mixed.Pan);
+  Assert.Equal(0.5, Mixed.Rate);
+  Assert.Equal(1.0, Policy.Mix(Some(Ear()), Cue(1, 200, 0)).Pan);
+  Assert.Equal(0.0, Policy.Mix(Some(Ear()), Cue(1, 200, 0)).Gain);
+  Assert.Equal(Settings, Policy.Mix(None, Effect));
+  Assert.Equal(Settings, Policy.Mix(Some(Ear()), S.Sound(Id := 1, Settings := Settings)));
+  const Music: A.Playback := Settings with
+    Group := A.Bus.Music;
+  end with;
+  Assert.Equal(
+    Music, Policy.Mix(
+      Some(Ear()), Effect with
+        Settings := Music;
+      end with
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure RanksByPriorityDistanceThenStableIdAndReservesTwoVoiceClasses();
+begin
+  const Policy: S.SoundPolicy := S.SoundPolicy(NearbyLimit := 8);
+  const Music: S.Sound := S.Sound(Id := 11, Settings := A.Playback(Group := A.Bus.Music));
+  const Critical: S.Sound := S.Sound(Id := 12, Critical := true, Priority := -1);
+  const Items: array of S.Sound := [
+    Cue(8, 1, 2),
+    Cue(4, -1, 2),
+    Cue(6, 40, 10),
+    Cue(2, 2, 2),
+    Critical,
+    Music
+  ];
+  Assert.Equal([2, 1, 0, 3, 5, 4], Policy.Select(Some(Ear()), 6, [], Items));
+  Assert.Equal([2, 1, 5, 4], Policy.Select(Some(Ear()), 4, [], Items));
+  Assert.Equal([5, 4], Policy.Select(Some(Ear()), 2, [], Items));
+  Assert.Equal([2, 1], Policy.Select(Some(Ear()), 4, [Music, Critical], Items));
+  Assert.Equal([2, 5], Policy.Select(Some(Ear()), 3, [Critical], Items));
+  Assert.Equal(0, Policy.Select(Some(Ear()), 2, [Critical, Music], Items).Length());
+  Assert.IsFalse(Policy.IsValid(1));
+  Assert.IsFalse(S.SoundPolicy(Radius := 0.0).IsValid(32));
+  Assert.IsFalse(S.SoundPolicy(NearbyLimit := 0).IsValid(32));
+  Assert.IsFalse(S.SoundPolicy(Music := 9223372036854775807).IsValid(32));
+end procedure;
+
+@Test.Fact
+procedure CapsNearbyRepetitionsAcrossPendingAndPlayingVoices();
+begin
+  const Policy: S.SoundPolicy := S.SoundPolicy(
+    NearbyRadius := 10.0,
+    NearbyLimit := 1,
+    Music := 0,
+    Critical := 0
+  );
+  const Items: array of S.Sound := [
+    Cue(1, 3, 0), Cue(2, 9, 1), Cue(3, 19, 0), Cue(4, 20, 0),
+    Cue(5, 8, 0) with
+      Family := 'wind';
+    end with, Cue(6, 9, 0) with
+      Critical := true;
+    end with
+  ];
+  Assert.Equal([1, 4, 5, 3], Policy.Select(Some(Ear()), 8, [], Items));
+  Assert.Equal([4, 5, 2], Policy.Select(Some(Ear()), 8, [Cue(7, 0, 5)], Items));
+end procedure;
+
+@Test.Fact
+procedure PansAnOfflineVoiceWithoutReplayingItsFirstSample();
+begin
+  var Mixer: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Clip: A.Clip := A.Clip.FromPcm(A.Format(), [0.25, 0.5, 0.75]).Unwrap();
+  const Policy: S.SoundPolicy := S.SoundPolicy(Radius := 100.0);
+  const Item: S.Sound := Cue(1, -50, 0);
+  const First: A.Playback := Policy.Mix(Some(Ear()), Item);
+  const Id: A.Voice := A.Play(var Mixer, Clip, First).Unwrap();
+  const Left: A.Block := A.Render(var Mixer, 1).Unwrap();
+  Assert.IsTrue(Left.Samples[0] > Left.Samples[1]);
+  const Next: A.Playback := Policy.Mix(
+    Some(
+      Ear() with
+        X := -100.0;
+      end with
+    ), Item
+  );
+  discard A.Control(var Mixer, Id, A.Change.Pan(Next.Pan)).Unwrap();
+  const Right: A.Block := A.Render(var Mixer, 1).Unwrap();
+  Assert.IsTrue(Right.Samples[1] > Right.Samples[0]);
+  Assert.IsTrue(Right.Samples[1] > Left.Samples[0]);
+  Assert.Equal(1, Mixer.ActiveVoices());
+  Assert.Equal(2, Mixer.Frames());
+  discard A.Render(var Mixer, 1).Unwrap();
+  Assert.Equal(Id, A.Poll(var Mixer).Unwrap().Id);
+end procedure;
+
+end unit;
+

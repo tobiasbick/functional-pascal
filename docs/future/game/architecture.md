@@ -5,6 +5,8 @@ The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../p
 [`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md), [`Std.Graphics`](../../pascal/std/graphics.md),
 [`Std.Graphics.Png`](../../pascal/std/graphics/png.md), [`Std.Audio`](../../pascal/std/audio.md), [`Std.Game`](../../pascal/std/game.md),
 [`Std.Game.Host`](../../pascal/std/game/host.md) and [`Std.Game.Desktop`](../../pascal/std/game/desktop.md).
+The [2D scene](../../pascal/std/game/scene2d.md), [camera](../../pascal/std/game/camera2d.md)
+and [animation](../../pascal/std/game/animation.md) units also work without a window.
 The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [planned game units](#planned-game-units) for milestone 4.
 
 ## Public units
@@ -19,6 +21,9 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | `Std.Game` · `game.fpas` | Supply the model, update, view and timing policy. Queue actions by step and sequence number. | A session commits fixed ticks or explicit steps. The caller receives ordered effects and can replay the session without devices. |
 | `Std.Game.Host` · `game/host.fpas` | Attach a simulation to an existing thread scope. Send commands and monotonic readings. | The owner collects job results, committed effects and deadlines. Close the host before leaving the scope. |
 | `Std.Game.Desktop` · `game/desktop.fpas` | Supply a game session, input mapping, draw function and effect handler. | One native loop owns the window, graphics, optional audio and shared thread scope. It returns the final model and counters. |
+| `Std.Game.Scene2D` · `game/scene2d.fpas` | Supply named sprites, layers, a HUD and a viewport. | Prepare visible copies in drawing order. Keep the last displayed geometry for input and positional sound. |
+| `Std.Game.Camera2D` · `game/camera2d.fpas` | Supply a target, anchor, zoom and scroll factors. | Project and pick world pixels through one rounded transform per layer. |
+| `Std.Game.Animation` · `game/animation.fpas` | Supply atlas rectangles and positive tick durations. | Reuse a validated sequence and select a pose by elapsed tick. |
 
 Keep implementation units beside their public owner in a directory with the same base name.
 Add a child to the public API only when another program needs to use it independently.
@@ -31,9 +36,6 @@ These paths are planned under `src/fpas/std/`. Each unit must have an independen
 
 | Reserved unit | Planned path | Inputs and results |
 | --- | --- | --- |
-| `Std.Game.Scene2D` | `game/scene2d.fpas` | Combine scene objects and layers into a stable list of visible sprites. |
-| `Std.Game.Camera2D` | `game/camera2d.fpas` | Derive the camera position, zoom and layer offsets from a target and scroll factors. |
-| `Std.Game.Animation` | `game/animation.fpas` | Select a frame from a sequence and elapsed ticks. |
 | `Std.Game.Tilemap` | `game/tilemap.fpas` | Map cells to regions and layers. Project and pick cells on square and hexagonal grids. |
 | `Std.Game.Physics2D` | `game/physics2d.fpas` | Advance bodies by one fixed tick. Return positions, velocities and contacts. |
 | `Std.Game.Navigation` | `game/navigation.fpas` | Use neighbors, obstacles and costs to compute routes and movement ranges. |
@@ -55,6 +57,7 @@ Application
   |     |     |-- Std.Game --> Std.Time
   |     |     |-- Std.Ui.Mvu
   |     |     +-- Std.Ui.Mvu.Runner
+  |     |-- Std.Game.Scene2D --> Std.Game.Camera2D
   |     |-- Std.Graphics --> Std.Graphics.Vulkan --> Std.Ui.Window
   |     |-- Std.Audio
   |     +-- Std.Ui.Window
@@ -70,7 +73,8 @@ Application
 
 - A window can process events without Vulkan. A Vulkan program can present without the 2D renderer.
 - The 2D renderer translates drawing commands into Vulkan work. It keeps presentation details out of the drawing API.
-- The host decodes images and owns atlas IDs. The view selects source rectangles and preserves the simulation's drawing order.
+- The application decodes images once. The desktop host owns the live texture IDs.
+  The scene orders sprites by layer, ground and ID before binding each asset name.
 - Audio needs no display. It can start, stop and report failure independently.
 - Keep the simulation and its tests free of device imports. A separate host maps committed effects to library calls.
 - Use [MVU](../../pascal/std/ui/mvu.md) for interactive state. The host owns the event loop, device lifetimes and time sources.

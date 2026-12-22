@@ -24,9 +24,15 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Host](../../../../tests/fpas/std/game/host.fpas) | Idle turns, frame requests, pause, suspension, deadlines, tick debt, one-time effects and shutdown |
 | [Deferred work](../../../../tests/fpas/std/game/work.fpas) | Reverse completion order, owner wake, replacement, cancellation and closed admission |
 | [Capacity](../../../../tests/fpas/std/game/capacity.fpas) | A game job waits while a decoder and simulated output play a WAV file in the same scope |
-| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Worker limits and invalid options. Optional device checks cover failure, restart, wake and playback. |
+| [Animation](../../../../tests/fpas/std/game/presentation/animation.fpas) | Repeating and one-shot poses, catch-up, duration overflow and invalid rectangles |
+| [Camera](../../../../tests/fpas/std/game/presentation/camera.fpas) | Both edges of a world pixel at all 64 zoom levels, negative positions, resize and margins |
+| [Scene](../../../../tests/fpas/std/game/presentation/scene.fpas) | Tall sprites, mirror sampling, overlapping actors, split buildings, stable IDs, HUD input, deferred frames and command limits |
+| [Scrolling](../../../../tests/fpas/std/game/presentation/scrolling.fpas) | Exactly one copy per visible pixel during reversal, negative motion, zoom and cropping on both axes |
+| [Turn display](../../../../tests/fpas/std/game/presentation/turns.fpas) | Paused, skipped and completed moves, movement points, queued orders and the final idle wait |
+| [Sound](../../../../tests/fpas/std/game/presentation/sound.fpas) | Offline pan and gain, music, distance, stable ties, nearby limits and reserved capacity |
+| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
-| [Portable example](../../../../tests/native/game/courier.fpas) | Copy the four Night Mail sources to an empty directory, build with the installed SDK and compare the entire walk with its replay |
+| [Portable example](../../../../tests/native/game/courier.fpas) | Copy the six Night Mail sources to an empty directory, build with the installed SDK and compare the entire walk with its replay |
 
 ## Compare replays
 
@@ -49,7 +55,7 @@ Only the live cursor releases the effects.
 Set `FPAS_TEST_GAME=yes` to run the [desktop tests](../../../../tests/fpas/std/game/desktop.fpas) with the default window backend.
 On Linux, set it to `wayland` or `x11` to test that backend explicitly.
 These tests open temporary windows and require Vulkan.
-Add `FPAS_TEST_AUDIO=yes` to test a real output with a zero-gain clip.
+Add `FPAS_TEST_AUDIO=yes` to test a real output with a silent clip and a quiet moving cue.
 
 On Windows, run these commands in a new PowerShell session.
 
@@ -71,13 +77,19 @@ Repeat with `test --release` for the optimized build.
 
 | Case | Expected result |
 | --- | --- |
-| Invalid camera while a job waits | Report `Graphics(InvalidFrame)`, settle the job and allow another window in the same process. |
+| Invalid camera while a job waits | Report `Scene(InvalidCamera)`, settle the job and allow another window in the same process. |
 | Idle window | Wait without a deadline. Accept a worker wake and commit a historical step followed by a live step. |
 | Missing endpoint | Record `NoOutput`, mute the live cue and reach the same model at step 2. |
 | Invalid request and missing WAV file | Record both failures. The valid clip starts and ends once. |
+| Two renderers with the same assets | Upload both images on each renderer. Draw four overlapping sprites in three calls. Check the displayed HUD. |
+| Three-command limit | Reject the four visible sprites with `Scene(CommandLimit(3))`. |
+| Full command limit | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1048576 geometry bytes. |
+| Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
 
 Run [Night Mail](courier.md#choose-a-run) with `--once` to check the selected output and sample rate.
 Use `--turns --mute` for an input check. Press Enter eight times, resize the window, press R twice and close with Esc.
 Expect position 176 and two muted contacts. The number of frames can vary.
+Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
+Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Verification results](../../../future/game/engine.md#host-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Verification results](../../../future/game/engine.md#presentation-verification)

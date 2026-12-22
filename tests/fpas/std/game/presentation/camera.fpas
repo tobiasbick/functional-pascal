@@ -1,0 +1,60 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Camera;
+
+uses Std.Game.Camera2D as C;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure InvertsTheFirstAndLastPixelOfAWorldCellAtEveryZoom();
+begin
+  const World: G.Point := G.Point(X := -37, Y := 128);
+  const Anchor: G.Point := G.Point(X := 113, Y := 82);
+  const Size: G.Grid := G.Grid(Width := 320, Height := 180);
+  for View: G.Viewport in [
+    G.Fit(Size, 1101, 675, G.Camera()).Unwrap(),
+    G.Fit(Size, 280, 161, G.Camera()).Unwrap()
+  ] do
+    for Zoom: int32 := 1 to 64 do
+      const Eye: C.Camera := C.Follow(
+        G.Point(X := -40, Y := 130),
+        G.Point(X := -34, Y := 126),
+        0.5,
+        Anchor,
+        Zoom
+      );
+      const Transform: C.Transform := Eye.Layer(C.Scroll()).Unwrap();
+      Assert.Equal(Anchor, Transform.GridPoint(-37, 128));
+      const X: int32 := View.OriginX() + (cast Anchor.X as int32) * View.Scale;
+      const Y: int32 := View.OriginY() + (cast Anchor.Y as int32) * View.Scale;
+      const Last: int32 := Zoom * View.Scale - 1;
+      Assert.Equal(World, Transform.Pick(View, X, Y).Unwrap());
+      Assert.Equal(World, Transform.Pick(View, X + Last, Y + Last).Unwrap());
+      Assert.Equal(G.Point(X := -38, Y := 127), Transform.Pick(View, X - 1, Y - 1).Unwrap());
+      Assert.IsTrue(Transform.Pick(View, View.Area.X - 1, Y) is None);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RoundsOnceForBothAxesAndRejectsUnsupportedTransforms();
+begin
+  const Eye: C.Camera := C.Camera(X := -10.5, Y := 7.5, Zoom := 2);
+  const Back: C.Transform := Eye.Layer(C.Scroll(X := 0.5, Y := 0.5)).Unwrap();
+  Assert.Equal(C.Transform(X := -10, Y := 8, Zoom := 2), Back);
+  Assert.Equal(G.Point(X := 10, Y := -8), Back.GridPoint(0, 0));
+  Assert.Equal(G.Point(X := 12, Y := -6), Back.GridPoint(1, 1));
+  Assert.IsTrue(C.Camera(Zoom := 0).Layer(C.Scroll()) is None);
+  Assert.IsTrue(C.Camera(Zoom := 65).Layer(C.Scroll()) is None);
+  Assert.IsTrue(C.Camera(X := 9007199254740992.0).Layer(C.Scroll()) is None);
+  Assert.IsTrue(Eye.Layer(C.Scroll(Y := 1.0e30)) is None);
+  const View: G.Viewport := G.Fit(G.Grid(), 640, 360, G.Camera(X := 1)).Unwrap();
+  Assert.IsTrue(Back.Pick(View, 10, 10) is None);
+  Assert.IsFalse(C.Transform(Zoom := 0).IsValid());
+  Assert.IsFalse(C.Transform(Y := -9007199254740992).IsValid());
+end procedure;
+
+end unit;
+

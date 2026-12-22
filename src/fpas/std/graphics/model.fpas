@@ -99,6 +99,22 @@ begin
     and ((cast Dest.Y as int64) - Pivot.Y >= -2147483648);
 end function;
 
+// Return the rectangle at Dest after moving its origin by Pivot, or None for invalid geometry.
+// Scene culling and live quads use the same origin and overflow checks.
+public function SpriteBounds(Dest: Geometry.Rect; Pivot: Geometry.Point): option of Geometry.Rect;
+begin
+  if not CanPlace(Dest, Pivot) then
+    return None;
+  end if;
+
+  return Some(
+    Dest with
+      X := Dest.X - cast Pivot.X as int32;
+      Y := Dest.Y - cast Pivot.Y as int32;
+    end with
+  );
+end function;
+
 // One textured sprite. The renderer keeps the caller's order.
 public type Quad = record
   // Live upload to sample.
@@ -123,21 +139,7 @@ public type Quad = record
   // Return the world rectangle for Self or None for an invalid pivot or origin.
   public function Bounds(Self: Quad): option of Geometry.Rect;
   begin
-    const D: Geometry.Rect := Self.Destination;
-    if not CanPlace(D, Self.Pivot) then
-      return None;
-    end if;
-
-    if (Self.Pivot.X = 0) and (Self.Pivot.Y = 0) then
-      return Some(D);
-    end if;
-
-    return Some(
-      Geometry.Rect(
-        X := D.X - cast Self.Pivot.X as int32, Y := D.Y - cast Self.Pivot.Y as int32,
-        Width := D.Width, Height := D.Height
-      )
-    );
+    return SpriteBounds(Self.Destination, Self.Pivot);
   end function;
 end record;
 

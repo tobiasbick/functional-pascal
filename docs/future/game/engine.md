@@ -6,7 +6,7 @@ The [remaining units](architecture.md#planned-game-units) have [reserved names](
 
 [Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
 The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
-The next step is [4.3. Presentation](#43-presentation).
+The next step is [4.4. Tile maps](#44-tile-maps).
 Extend this example into the first of [three playable scenarios](#48-reference-scenarios).
 
 ## 4.1. Tick and input
@@ -89,54 +89,63 @@ For the example, run `fpas run main.fpas --` followed by the arguments in the ta
 
 ## 4.3. Presentation
 
-Use the [verified sprite contract](graphics.md#23-ordered-sprites-and-assets) in the host.
-`Std.Game.Scene2D` describes objects and layers. `Std.Game.Animation` selects sprite frames.
-`Std.Game.Camera2D` supplies the view of each layer.
-In a turn-based game, the host can animate a move between committed cells while the simulation waits for the next order.
-Skipping that animation must leave the unit at the same cell with the same movement budget.
+The [desktop host](../../pascal/std/game/desktop.md) uses the [sprite contract](graphics.md#23-ordered-sprites-and-assets).
+[`Std.Game.Scene2D`](../../pascal/std/game/scene2d.md) orders visible sprites and keeps the displayed geometry.
+[`Std.Game.Animation`](../../pascal/std/game/animation.md) selects atlas frames by tick.
+[`Std.Game.Camera2D`](../../pascal/std/game/camera2d.md) tracks a target and supplies a transform for each layer.
 
-1. Keep stable asset names, frame indices and tick counters in the model.
-   Decode the [atlas](../../pascal/std/graphics/png.md) once and map its name to a live texture outside the simulation.
-2. Select the frame by tick. Set `Quad.Source` to its texel rectangle.
-   Express `Destination` at the ground contact and `Pivot` in destination pixels. Test `Quad.Bounds()` before culling.
-   A horizontal flip changes sampling without moving the ground contact.
-3. Emit [quads](../../pascal/std/graphics.md#draw-a-frame) in stable layer and ground order.
-   Place related art in the same atlas. Let the renderer combine adjacent commands.
-   Texture order must never override the order of overlapping sprites.
-4. On `Presented`, save `Report.View` with the layer transforms and UI layout for that frame.
-   Keep the last displayed values on a deferred draw. A redraw or resize must not advance animation.
-   Reuse uploads across a resize. Recreate them after a renderer change and discard the old IDs.
-5. Budget the command list before drawing. Use `Report.Sprites`, `Report.DrawCalls` and `Report.BufferBytes`
-   for diagnostics outside the simulation. Keep performance counters out of replay data.
-
-| Feature | First contract | Verification |
-| --- | --- | --- |
-| Camera | Keep a world position, integer zoom and viewport. Interpolate between committed positions for display. | The same world point maps back through the last displayed transform at every zoom. |
-| Animation | Select an atlas frame by elapsed ticks and duration. Support repeating and one-shot sequences. | Zero, one and several simulation steps per frame produce the same animation phase at the same tick. |
-| Visibility | Test sprite bounds against the viewport, including overhanging artwork. | A tall object remains visible when its pivot is offscreen. |
-| Ordering | Preserve layer, ground contact and a stable ID for ties. Split overlapping tall artwork where one sort key is insufficient. | Two actors can pass in front of and behind a building without flicker. |
-| Sound | Attenuate cues by listener distance and derive stereo pan from relative screen position. Keep music independent of the camera. | Moving the camera changes audible balance without changing the model or replaying a cue. |
+| Feature | Behavior |
+| --- | --- |
+| Assets | Decode the [atlas](../../pascal/std/graphics/png.md) once. Refer to it by name. Reuse the uploads across resizes and rebuild the name table on each new renderer. |
+| Animation | Sample a repeating or one-shot sequence at an elapsed tick. Redraws do not advance the sequence. |
+| Ground contact | Set the destination at the contact and the pivot in destination pixels. Use the same bounds as `Quad.Bounds()` before culling. A flip changes only sampling. |
+| Order | Draw by layer, ground row and stable ID. Split tall artwork into parts when an actor can pass between them. Combine only adjacent compatible commands. |
+| Picking | Save the reported viewport, transforms and HUD regions together after presentation. Retain all three on a deferred frame or a surface change. |
+| Turns | [Animate a committed move](../../pascal/std/game/host.md#animate-a-turn) while the simulation waits. Skip to the same destination without spending more movement points. |
+| Budget | Reject excess visible copies before drawing. Keep sprite, draw call and buffer measurements outside the replay. |
 
 ### Parallax scrolling
 
-Give each layer a horizontal and vertical scroll factor. Derive its offset from the same camera position on every frame.
-At unit zoom, move the camera 100 pixels to the right.
-The playfield must move 100 pixels left. A background with a factor of 0.25 must move 25 pixels left.
-Keep the [heads-up display](#47-game-ui) fixed when the camera moves or zooms.
-
-Each [graphics frame](../../pascal/std/graphics.md#draw-a-frame) has one camera.
-For multiple layers, transform each layer's sprites into the same logical pixel grid before submission.
-Append the UI in grid coordinates. Submit one frame with the camera at the origin and zoom set to one.
-
-Use the same rounded edges for adjacent tiles. Wrap repeating backgrounds in both directions, including at negative positions.
-Check for seams during scrolling, reversal, zoom and resize. Returning to the starting position must restore every layer exactly.
-Use the playfield transform for picking. Resolve collisions in world coordinates, independently of camera motion.
+Each layer applies its own horizontal and vertical scroll factors to the same camera position.
+The [transform](../../pascal/std/game/camera2d.md#scroll-each-layer) rounds the translation once.
+The scene repeats copies on either axis and places adjacent edges at the same coordinate, including at negative positions.
+It submits a single frame with a neutral camera. The HUD uses the logical grid independently of world zoom.
+Use the displayed playfield for picking. Keep collision calculations in world coordinates.
 
 ### Sound cues
 
-For a crowded scene, rank short effects by explicit priority, distance and stable ID.
-Cap repeated nearby sounds. Reserve capacity for music and critical cues.
-Treat spatial mixing as an optional presentation policy. Keep the offline mixer usable on its own.
+The optional [sound policy](../../pascal/std/game/sound.md) ranks short effects by priority, distance and stable ID.
+It caps nearby repetitions and reserves capacity for music and critical cues.
+The listener follows the displayed camera. A position change adjusts existing voices without restarting them.
+Music keeps its original gain and pan. The [offline mixer](../../pascal/std/audio/mixer.md) needs no scene.
+
+### Presentation verification
+
+The checks used the working tree based on `178cf4232` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Use the [device test commands](../../pascal/std/game/testing.md#test-a-native-window).
+For [Night Mail](../../pascal/std/game/courier.md#run-the-example), run `fpas run main.fpas --` with the listed arguments.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| Game tests in development and release modes | Verify camera, drawing, turns, playback and cleanup with the native services enabled. | All 55 tests passed in both modes on Win32, Wayland and X11. |
+| Camera and repeat tests | Recover the selected pixel at zoom 1 through 64. Cover every visible pixel once during reversal and resize. | All zoom levels passed. Horizontal and vertical copies had no gaps or duplicate pixels. A camera move of 100 moved the playfield 100 and the distant layer 25. |
+| Ordering and uploads | Keep a tall object with an offscreen pivot. Combine only adjacent sprites. Reopen with the same names. | Each renderer uploaded two images. Four overlapping sprites used three draw calls on all backends. |
+| Full command limit | Repeat one pixel across a 128 by 128 grid in one draw. | All three backends drew 16384 sprites with one call and a 1048592-byte buffer. The next frame uploaded zero bytes. |
+| Animated move and sound | Commit once. Suppress one nearby repetition. Move the listener while the remaining voice plays. | Each backend started one voice and accepted gain and pan changes. Further frames uploaded zero bytes. |
+| `--headless` | Compare every pose, ground contact and picked point with the route. | Windows and WSL completed 256 steps. All 64 contacts matched and replay submitted no cues. |
+| `--once` | Show the parallax scene and play each contact once. | All three runs reached position 196 at step 18. Four cues started and ended. The Windows mix and Linux client streams reported 48000 Hz. |
+| `--once` counters | Share the two atlases across layers and the HUD. | All three runs reported two uploads, up to 11 sprites, two draw calls and 262160 buffer bytes. |
+| `--animate --zoom --mute` and `--skip --mute` | End at the same position with one committed update. | Both reached 162 on all three backends. The move took 19 to 21 frames in the release runs, depending on timing. The skip took one frame. |
+| `--turns --mute` with clicks, pause, redraw and resize | Hit the panel before the world. Keep the paused pixels and reuse uploads. | An isolated X11 window reached position 174 after nine steps. The paused images matched byte for byte. The panel remained clickable at 280 by 148 pixels with zoom two. |
+
+### Presentation failure checks
+
+- An empty or duplicate asset name failed before window setup. The scene tests rejected invalid sprites and missing names.
+- A three-command budget rejected four visible sprites. A one-pixel repeating background exceeded the limit before expansion.
+- A deferred or rebuilt frame retained the preceding viewport, transforms and hit targets.
+- With `--once --output unavailable-endpoint`, Win32 and Wayland counted four muted cues and one output failure.
+  Both still reached position 196.
 
 ## 4.4. Tile maps
 

@@ -1,0 +1,59 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.View;
+
+uses Std.Game.Animation as A;
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+uses Courier.Art as Art;
+uses Courier.Atlas as Atlas;
+uses Courier.Route as Route;
+
+function Strip(Id: int64; SourceY: int32; Top: int32; Width: int32; Height: int32): S.Sprite;
+begin
+  return S.Sprite(
+    Id := Id, Asset := Art.Name,
+    Source := G.Rect(Y := SourceY, Width := Width, Height := Height),
+    Destination := G.Rect(Y := Top, Width := Width, Height := Height), RepeatX := true
+  );
+end function;
+
+// Return a frame description for Picture, using Walk for its pose and Zoom for the world.
+// Anchor the route panel to the visible grid in Port.
+public function Draw(
+  Picture: Route.Picture;
+  Walk: A.Sequence;
+  Zoom: int32;
+  Port: G.Viewport
+): S.Scene;
+requires ((Zoom = 1) or (Zoom = 2)) and Port.IsValid();
+ensures (Value: S.Scene): (Value.Layers.Length() = 4) and (Value.Hud.Length() = 3);
+begin
+  const Eye: C.Camera := C.Follow(
+    G.Point(X := cast Picture.Previous as int64, Y := 143),
+    G.Point(X := cast Picture.Current as int64, Y := 143), Picture.Fraction,
+    G.Point(X := 160, Y := 143), Zoom
+  );
+  const Courier: S.Sprite := S.Sprite(
+    Id := 2, Asset := Atlas.Name, Source := Walk.Sample(Picture.Phase).Source,
+    Destination := G.Rect(X := Picture.X, Y := 143, Width := 20, Height := 24),
+    Pivot := G.Point(X := 10, Y := 24), FlipX := Picture.West
+  );
+
+  const Area: G.Rect := Atlas.Button(Port.Crop);
+  return S.Scene(
+    Eye := Eye, Clear := G.Color(Red := 0.008, Green := 0.009, Blue := 0.034),
+    Layers := [
+      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.25), Items := [Strip(0, 0, 0, 384, 180)]),
+      S.Layer(Id := 1, Scroll := C.Scroll(X := 0.5), Items := [Strip(0, 180, 44, 384, 64)]),
+      S.Layer(Id := 2, Scroll := C.Scroll(X := 0.75), Items := [Strip(0, 244, 64, 256, 56)]),
+      S.Layer(Id := 3, Items := [Strip(1, 300, 88, 128, 92), Courier])
+    ],
+    Hud := Atlas.Panel(Picture.X, Area), Regions := [S.Region(Id := 1, Area := Area)]
+  );
+end function;
+
+end unit;
+

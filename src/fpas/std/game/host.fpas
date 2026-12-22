@@ -6,6 +6,7 @@ uses Std.Collections.ArrayDeque as Queue;
 uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
 uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Host.Turns as Turns;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 
@@ -15,6 +16,10 @@ public type Command of T = enum
   Input(Item: Game.Action of T);
   // Request one explicit update with live effects.
   Step;
+  // Commit one turn, then interpolate its view for DurationNs at intervals of IntervalNs.
+  Animate(DurationNs: uint64; IntervalNs: uint64);
+  // Show the committed result of the active move without another update.
+  Skip;
   // Request one historical update. Collect its effects without playing them.
   Replay;
   // Set the application pause flag independently of window suspension.
@@ -41,6 +46,8 @@ public type HostError = error
   Rejected(Reason: Game.Admission) = 'Game action was rejected';
   // A job needs a name and a nonnegative sequence number.
   InvalidWork = 'Invalid deferred game action';
+  // An animated move needs a turn-based game, a duration and a sample interval.
+  InvalidAnimation = 'Invalid turn animation';
   // All reserved worker slots are occupied.
   Busy = 'Game worker limit reached';
   // The simulation could not advance.
@@ -116,7 +123,8 @@ end enum;
 
 type Model of (TModel, TAction, TEffect, TFrame) = record
   GameState: Game.Session of (TModel, TAction, TEffect, TFrame);
-  Pending: Queue.Queue of boolean := Queue.Empty();
+  Pending: Queue.Queue of Turns.Order := Queue.Empty();
+  Animation: Turns.Motion := Turns.Motion();
   Screen: Schedule.Screen := Schedule.Screen();
   Paused: boolean;
   Output: Pass of TEffect := Pass();
@@ -136,6 +144,18 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
   ): Game.Session of (TModel, TAction, TEffect, TFrame);
   begin
     return Self.State.Current.GameState;
+  end function;
+
+  // Return the frame at the last scheduled display sample of Self without advancing time.
+  public function Describe(Self: Session of (TModel, TAction, TEffect, TFrame)): TFrame;
+  begin
+    return Turns.Describe(Self.Snapshot(), Self.State.Current.Animation);
+  end function;
+
+  // Return whether Self is displaying the transition of an already committed turn.
+  public function Animating(Self: Session of (TModel, TAction, TEffect, TFrame)): boolean;
+  begin
+    return Self.State.Current.Animation.Move.Duration <> 0;
   end function;
 
   // Return whether Self still accepts commands.
@@ -169,12 +189,15 @@ procedure Advance of (TModel, TAction, TEffect, TFrame)(
 begin
   var Result: Pass of TEffect := Pass(Waiting := Waiting);
   var Tick: option of uint64 := None;
-  if not Waiting and not Next.GameState.Paused() then
+  if not Waiting and not Next.GameState.Paused() and (Next.Animation.Move.Duration = 0) then
     case Queue.PopFront(var Next.Pending) of
-      when Some(const Historical: boolean):
+      when Some(const Order: Turns.Order):
         case Game.Step(var Next.GameState) of
           when Ok(const Effects: array of Game.Effect of TEffect):
-            Result := Pass(Steps := 1, Effects := Effects, Historical := Historical);
+            Result := Pass(Steps := 1, Effects := Effects, Historical := Order.Historical);
+            if Order.Duration > 0 then
+              Next.Animation := Turns.Motion(Move := Order);
+            end if;
           when Error(const Problem: Game.GameError):
             Next.Failure := Some(HostError.Simulation(Problem));
             return;
@@ -204,10 +227,21 @@ begin
         Tick := Some(SampleNs);
       end if;
     end if;
+  end if;
 
-    if Queue.Length(Next.Pending) > 0 then
-      Tick := Some(SampleNs);
+  if (Next.Animation.Move.Duration > 0) and not Next.GameState.Paused() then
+    if (Next.Animation.Last is Some(_)) and (Next.Animation.Last.Unwrap() > SampleNs) then
+      Next.Failure := Some(HostError.Simulation(Game.GameError.TimeReversed));
+      return;
     end if;
+
+    Tick := Turns.AdvanceMove(var Next.Animation, var Next.Screen, SampleNs);
+  end if;
+
+  if not Waiting and not Next.GameState.Paused() and (Next.Animation.Move.Duration = 0)
+    and (Queue.Length(Next.Pending) > 0)
+  then
+    Tick := Some(SampleNs);
   end if;
 
   Result.Draw := Schedule.TakeFrame(var Next.Screen, SampleNs, Result.Steps > 0);
@@ -234,7 +268,13 @@ begin
             Next.Failure := Some(HostError.Rejected(Status));
           end if;
         when Command.Step, Command.Replay:
-          Queue.PushBack(var Next.Pending, Request is Command.Replay);
+          Queue.PushBack(var Next.Pending, Turns.Order(Historical := Request is Command.Replay));
+        when Command.Animate(const Duration: uint64, const Interval: uint64):
+          if not Turns.Enqueue(Next.GameState, var Next.Pending, Duration, Interval) then
+            Next.Failure := Some(HostError.InvalidAnimation);
+          end if;
+        when Command.Skip:
+          Turns.Skip(var Next.Animation, var Next.Screen, var Next.Pending);
         when Command.Pause(const Active: boolean), Command.Suspend(const Active: boolean):
           if Request is Command.Pause(_) then
             Next.Paused := Active;
@@ -244,6 +284,10 @@ begin
 
           Next.Screen.Dirty := true;
           const Hold: boolean := Next.Paused or Next.Screen.Suspended;
+          if Hold then
+            Next.Animation.Last := None;
+          end if;
+
           Game.SetPaused(var Next.GameState, Hold);
         when Command.Redraw:
           Next.Screen.Dirty := true;
@@ -349,7 +393,7 @@ begin
       if not CanStart(Mvu.Snapshot(State.State), State.Limit, Id) then
         return Error(HostError.Busy);
       end if;
-    when Command.Input(_), Command.Step, Command.Replay, Command.Pause(_), Command.Redraw, Command.FrameAt(_), Command.Cancel(_), Command.Close:
+    when Command.Input(_), Command.Step, Command.Animate(_, _), Command.Skip, Command.Replay, Command.Pause(_), Command.Redraw, Command.FrameAt(_), Command.Cancel(_), Command.Close:
       null;
   end case;
 

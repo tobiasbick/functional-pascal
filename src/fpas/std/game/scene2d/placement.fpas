@@ -1,0 +1,230 @@
+// [Documentation](../../../../../docs/pascal/std/game/scene2d.md)
+
+unit Std.Game.Scene2D.Placement;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Camera2D as Camera;
+uses Std.Graphics as G;
+uses Std.Graphics.Model as Model;
+
+// A problem in the scene description or its renderer bindings.
+public type SceneError = error
+  // The scene needs a valid viewport with a neutral camera and a supported limit.
+  InvalidView = 'Invalid scene viewport or command limit';
+  // The zoom or a layer translation is outside the supported range.
+  InvalidCamera = 'Invalid scene camera';
+  // The clear color is invalid.
+  InvalidClear = 'Invalid scene clear color';
+  // Two layers share Id.
+  DuplicateLayer(Id: int64) = 'Duplicate scene layer';
+  // Two sprites in the same layer share Id.
+  DuplicateSprite(Id: int64) = 'Duplicate sprite';
+  // The sprite with Id has invalid geometry, color or name.
+  InvalidSprite(Id: int64) = 'Invalid sprite';
+  // A HUD hit region with Id is empty or has a duplicate ID.
+  InvalidRegion(Id: int64) = 'Invalid HUD region';
+  // A texture upload has an empty or duplicate Name.
+  InvalidAsset(Name: string) = 'Invalid scene asset name';
+  // No upload exists for the visible sprite that refers to Name.
+  MissingAsset(Name: string) = 'Unknown scene asset';
+  // The visible instances exceed Limit.
+  CommandLimit(Limit: int64) = 'Scene command budget exceeded';
+end error;
+
+// A sprite description without a native handle.
+public type Sprite = record
+  // Stable tie breaker within this layer.
+  public Id: int64;
+  // Stable name of the image or atlas.
+  public Asset: string;
+  // Texel rectangle inside the asset.
+  public Source: G.Rect;
+  // World position of the ground contact and size in world pixels.
+  public Destination: G.Rect;
+  // Contact offset from the upper left in destination pixels.
+  public Pivot: G.Point := G.Point(X := 0, Y := 0);
+  // Optional ground row for a separate part of a larger object. Defaults to Destination.Y.
+  public Ground: option of int32 := None;
+  // Tile this sprite horizontally across the visible part of its layer.
+  public RepeatX: boolean := false;
+  // Tile this sprite vertically across the visible part of its layer.
+  public RepeatY: boolean := false;
+  // Mirror texel sampling without moving the contact.
+  public FlipX: boolean := false;
+  // Reverse vertical sampling.
+  public FlipY: boolean := false;
+  // Linear multipliers for color and opacity.
+  public Tint: G.Color := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+  // Source-over or additive blending.
+  public Blend: G.Blend := G.Blend.Over;
+  // Optional half-open clip in grid pixels.
+  public Clip: option of G.Rect := None;
+
+  // Return the unscaled bounds of Self, or None for an invalid pivot or origin.
+  public function Bounds(Self: Sprite): option of G.Rect;
+  begin
+    return Model.SpriteBounds(Self.Destination, Self.Pivot);
+  end function;
+end record;
+
+function Row(Item: Sprite): int32;
+begin
+  return if Item.Ground is Some(_) then
+    Item.Ground.Unwrap()
+  else
+    Item.Destination.Y
+  end if;
+end function;
+
+function Before(Left: Sprite; Right: Sprite): boolean;
+begin
+  const A: int32 := Row(Left);
+  const B: int32 := Row(Right);
+  return (A < B) or ((A = B) and (Left.Id < Right.Id));
+end function;
+
+// A contiguous row or column of visible copies in grid pixels.
+type Span = record
+  First: int64;
+  Count: int64;
+end record;
+
+function Copies(Start: int64; Size: int64; Tiled: boolean; Low: int64; Past: int64): Span;
+requires Size > 0;
+begin
+  if (Low >= Past) or (not Tiled and ((Start >= Past) or (Start + Size <= Low))) then
+    return Span(First := 0, Count := 0);
+  end if;
+
+  if not Tiled then
+    return Span(First := Start, Count := 1);
+  end if;
+
+  // The same half-open edge serves as the end of one copy and the start of the next.
+  const Offset: int64 := (((Low - Start) mod Size) + Size) mod Size;
+  const First: int64 := Low - Offset;
+  return Span(First := First, Count := 1 + (Past - 1 - First) div Size);
+end function;
+
+function Place(
+  var Output: array of Sprite;
+  Item: Sprite;
+  Eye: Camera.Transform;
+  Crop: G.Rect;
+  Limit: int64
+): result of (boolean, SceneError);
+begin
+  const Area: option of G.Rect := Item.Bounds();
+  const Source: G.Rect := Item.Source;
+  if (Area is None) or (Item.Asset = '') or not Item.Tint.IsValid()
+    or (Source.X < 0) or (Source.Y < 0) or (Source.Width < 1) or (Source.Height < 1)
+    or (Source.X > 16384 - Source.Width) or (Source.Y > 16384 - Source.Height)
+  then
+    return Error(SceneError.InvalidSprite(Item.Id));
+  end if;
+  const Box: G.Rect := Area.Unwrap();
+  const Scale: int64 := cast Eye.Zoom as int64;
+  const Width: int64 := (cast Box.Width as int64) * Scale;
+  const Height: int64 := (cast Box.Height as int64) * Scale;
+  if (Width > 16384) or (Height > 16384) then
+    return Error(SceneError.InvalidSprite(Item.Id));
+  end if;
+
+  var Left: int64 := cast Crop.X as int64;
+  var Top: int64 := cast Crop.Y as int64;
+  var Right: int64 := Left + (cast Crop.Width as int64);
+  var Bottom: int64 := Top + (cast Crop.Height as int64);
+  if Item.Clip is Some(_) then
+    const Clip: G.Rect := Item.Clip.Unwrap();
+    if (Clip.Width < 0) or (Clip.Height < 0) then
+      return Error(SceneError.InvalidSprite(Item.Id));
+    end if;
+    const X: int64 := cast Clip.X as int64;
+    const Y: int64 := cast Clip.Y as int64;
+    const EndX: int64 := X + (cast Clip.Width as int64);
+    const EndY: int64 := Y + (cast Clip.Height as int64);
+    if X > Left then
+      Left := X;
+    end if;
+
+    if Y > Top then
+      Top := Y;
+    end if;
+
+    if EndX < Right then
+      Right := EndX;
+    end if;
+
+    if EndY < Bottom then
+      Bottom := EndY;
+    end if;
+  end if;
+
+  const Origin: G.Point := Eye.GridPoint(Box.X, Box.Y);
+  const Columns: Span := Copies(Origin.X, Width, Item.RepeatX, Left, Right);
+  const Rows: Span := Copies(Origin.Y, Height, Item.RepeatY, Top, Bottom);
+  const Count: int64 := Rows.Count * Columns.Count;
+  if Count = 0 then
+    return Ok(false);
+  end if;
+
+  if Count > Limit - Output.Length() then
+    return Error(SceneError.CommandLimit(Limit));
+  end if;
+
+  const Pivot: G.Point := G.Point(X := Item.Pivot.X * Scale, Y := Item.Pivot.Y * Scale);
+  for J: int64 := 0 to Rows.Count - 1 do
+    for I: int64 := 0 to Columns.Count - 1 do
+      const Dest: G.Rect := G.Rect(
+        X := cast (Columns.First + I * Width + Pivot.X) as int32,
+        Y := cast (Rows.First + J * Height + Pivot.Y) as int32,
+        Width := cast Width as int32, Height := cast Height as int32
+      );
+      Output := Output + [
+        Item with
+          Destination := Dest;
+          Pivot := Pivot;
+          RepeatX := false;
+          RepeatY := false;
+        end with
+      ];
+    end for;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Append Items to Output in ground and ID order. Apply Eye and Crop before spending Limit.
+// Keep the original order for a HUD when Overlay is true. Return the number of copies added.
+public function Append(
+  var Output: array of Sprite;
+  Items: array of Sprite;
+  Eye: Camera.Transform;
+  Crop: G.Rect;
+  Limit: int64;
+  Overlay: boolean
+): result of (int64, SceneError);
+requires Eye.IsValid() and (Limit >= Output.Length()) and (Limit <= 16384);
+ensures (Value: result of (int64, SceneError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  const Start: int64 := Output.Length();
+  const Ordered: array of Sprite := if Overlay then
+    Items
+  else
+    Arrays.SortBy(Items, Before)
+  end if;
+  var Seen: dict of int64 to boolean := [:];
+  for Item: Sprite in Ordered do
+    if Item.Id in Seen then
+      return Error(SceneError.DuplicateSprite(Item.Id));
+    end if;
+
+    Seen[Item.Id] := true;
+    discard try Place(var Output, Item, Eye, Crop, Limit);
+  end for;
+
+  return Ok(Output.Length() - Start);
+end function;
+
+end unit;
+

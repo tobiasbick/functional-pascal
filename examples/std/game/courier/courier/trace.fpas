@@ -5,9 +5,14 @@ unit Courier.Trace;
 uses Std.Console as Console;
 uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
+uses Std.Game.Animation as A;
 uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
 
+uses Courier.Atlas as Atlas;
 uses Courier.Route as Route;
+uses Courier.View as View;
 
 type Session = Host.Session of (Route.Walker, Route.Action, Route.Contact, Route.Picture);
 
@@ -15,8 +20,34 @@ type Batch = Host.Pass of Route.Contact;
 
 type Outcome = result of (boolean, Host.HostError);
 
+function Matches(Frame: Route.Picture; Port: G.Viewport; Gait: A.Sequence; Sheet: S.Asset): boolean;
+begin
+  const Picture: S.Scene := View.Draw(Frame, Gait, 1, Port);
+  const Scene: S.Batch := S.Prepare(Picture, Port, 16).Unwrap();
+  const Courier: S.Sprite := Scene.Items[Scene.Items.Length() - 4];
+  const Source: G.Rect := Courier.Source;
+  const Display: S.Display := S.Display(View := Port, Mapping := Scene.Mapping);
+  return (Courier.Asset = Sheet.Name) and (Courier.FlipX = Frame.West)
+    and (Source.X = (cast (Frame.Phase div 2) as int32) * 20)
+    and (Source.X + Source.Width <= Sheet.Image.Width) and (Source.Height <= Sheet.Image.Height)
+    and (Courier.Destination.X = 160) and (Courier.Destination.Y = 143)
+    and (Display.Hit(9, 9) is Some(1))
+    and (Display.Pick(
+    Port.OriginX() + 160,
+    Port.OriginY() + 143
+  ).Unwrap().X = cast Frame.X as int64);
+end function;
+
 function Compare(var Live: Session; var Replay: Session): Outcome;
 begin
+  const Port: G.Viewport := G.Fit(
+    G.Grid(Width := 320, Height := 180),
+    300,
+    168,
+    G.Camera()
+  ).Unwrap();
+  const Gait: A.Sequence := Atlas.Walk();
+  const Sheet: S.Asset := Atlas.Load();
   var Sound: Host.Cursor := Host.Cursor();
   var Silent: Host.Cursor := Host.Cursor();
   var Played: int64 := 0;
@@ -32,6 +63,7 @@ begin
     const Current: Route.Walker := Live.Snapshot().Model();
     const Frame: Route.Picture := Game.Describe(Live.Snapshot());
     if (Tick.Steps <> 1) or (Current <> Replay.Snapshot().Model()) or (Tick.Effects <> Past.Effects)
+      or not Matches(Frame, Port, Gait, Sheet)
       or (Frame.X <> Current.X - Current.Speed div 2) or (Host.TakeLive(
       var Silent,
       Past
@@ -67,7 +99,8 @@ begin
   return Answer;
 end function;
 
-// Run a round trip without devices. Return true when every step and contact matches its replay.
+// Run a round trip without devices. Check each displayed pose, picked point, step and contact.
+// Return true when the views are consistent and the replay matches.
 public function Run(): result of (boolean, Host.HostError);
 begin
   return Threads.Run(Walk, 2);

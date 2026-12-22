@@ -1,0 +1,263 @@
+// [Documentation](../../../../docs/pascal/std/game/scene2d.md)
+
+unit Std.Game.Scene2D;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Camera2D as Camera;
+uses Std.Game.Scene2D.Acoustics as Acoustics;
+uses Std.Game.Scene2D.Placement as Placement;
+uses Std.Graphics as G;
+
+// One named sprite with its contact, ground order and drawing options.
+public type Sprite = Placement.Sprite;
+
+// A problem with the scene, view, assets or command budget.
+public type SceneError = Placement.SceneError;
+
+// Position and half-width of the visible playfield for spatial cues.
+public type Listener = Acoustics.Listener;
+
+// Parameters for one spatial or independent voice.
+public type Sound = Acoustics.Sound;
+
+// Optional distance, pan and ranking policy for scenes.
+public type SoundPolicy = Acoustics.SoundPolicy;
+
+// Decoded pixels shared by every use of a stable name.
+public type Asset = record
+  // Unique, nonempty application name for the image.
+  public Name: string;
+  // Decoded pixels to upload once per renderer.
+  public Image: G.Image;
+end record;
+
+// The image names and live uploads of one renderer.
+public type Textures = dict of string to G.Texture;
+
+// A world layer with independent scroll factors.
+public type Layer = record
+  // Draw smaller IDs first.
+  public Id: int64;
+  // Horizontal and vertical fractions of camera motion.
+  public Scroll: Camera.Scroll := Camera.Scroll();
+  // Sprites with distinct IDs within the layer.
+  public Items: array of Sprite := [];
+end record;
+
+// A hit target in the fixed HUD.
+public type Region = record
+  // Stable identity of the target.
+  public Id: int64;
+  // Half-open bounds in grid pixels.
+  public Area: G.Rect;
+end record;
+
+// A complete description without texture handles or renderer state.
+public type Scene = record
+  // Position of the world at the grid origin and integer zoom.
+  public Eye: Camera.Camera := Camera.Camera();
+  // Clear color for the drawable surface, including margins.
+  public Clear: G.Color := G.Color();
+  // World layers. Their IDs set the drawing order.
+  public Layers: array of Layer := [];
+  // Fixed sprites in drawing order, independent of world zoom.
+  public Hud: array of Sprite := [];
+  // Fixed hit targets in back-to-front order.
+  public Regions: array of Region := [];
+end record;
+
+// The geometry used for input and sound on one frame.
+public type Layout = record
+  // Transform of a layer that follows the camera at full speed.
+  public Playfield: Camera.Transform;
+  // Rounded transforms by layer ID.
+  public Layers: dict of int64 to Camera.Transform;
+  // HUD hit targets for this frame.
+  public Regions: array of Region;
+end record;
+
+// Visible instances in grid coordinates. These contain no texture IDs.
+public type Batch = record
+  // Transform and HUD snapshot that belongs to the sprites.
+  public Mapping: Layout;
+  // Background color for submission.
+  public Clear: G.Color;
+  // Visible copies in final drawing order.
+  public Items: array of Sprite;
+end record;
+
+// Last accepted viewport and its matching layout.
+public type Display = record
+  // Actual viewport reported by the renderer.
+  public View: G.Viewport;
+  // Geometry of the submitted scene.
+  public Mapping: Layout;
+
+  // Return a listener at the center of the visible crop of Self in world pixels.
+  public function Ear(Self: Display): Listener;
+  requires Self.View.IsValid() and Self.Mapping.Playfield.IsValid();
+  ensures (Value: Listener): Value.IsValid();
+  begin
+    const Crop: G.Rect := Self.View.Crop;
+    const Field: Camera.Transform := Self.Mapping.Playfield;
+    const Zoom: float64 := cast Field.Zoom as float64;
+    const Width: float64 := cast Crop.Width as float64;
+    const Height: float64 := cast Crop.Height as float64;
+    return Listener(
+      X := ((cast Field.X as float64) + (cast Crop.X as float64) + Width * 0.5) / Zoom,
+      Y := ((cast Field.Y as float64) + (cast Crop.Y as float64) + Height * 0.5) / Zoom,
+      HalfWidth := Width * 0.5 / Zoom
+    );
+  end function;
+
+  // Return the playfield pixel at drawable X, Y on Self or None in a margin.
+  public function Pick(Self: Display; X: int32; Y: int32): option of G.Point;
+  begin
+    return Self.Mapping.Playfield.Pick(Self.View, X, Y);
+  end function;
+
+  // Return the pixel of layer Id at drawable X, Y on Self or None outside the layer.
+  public function PickLayer(Self: Display; Id: int64; X: int32; Y: int32): option of G.Point;
+  begin
+    if not (Id in Self.Mapping.Layers) then
+      return None;
+    end if;
+
+    return Self.Mapping.Layers[Id].Pick(Self.View, X, Y);
+  end function;
+
+  // Return the frontmost HUD target at drawable X, Y on Self or None outside the targets.
+  public function Hit(Self: Display; X: int32; Y: int32): option of int64;
+  begin
+    const Pixel: option of G.Point := Self.View.Pick(X, Y);
+    if Pixel is None then
+      return None;
+    end if;
+    const P: G.Point := Pixel.Unwrap();
+    for I: int64 := Self.Mapping.Regions.Length() - 1 downto 0 do
+      const Target: Region := Self.Mapping.Regions[I];
+      if Target.Area.Contains(cast P.X as int32, cast P.Y as int32) then
+        return Some(Target.Id);
+      end if;
+    end for;
+
+    return None;
+  end function;
+end record;
+
+function Before(Left: Layer; Right: Layer): boolean;
+begin
+  return Left.Id < Right.Id;
+end function;
+
+// Check and project Picture through the neutral View. Return at most Limit visible sprites.
+// Reject an invalid description or an over-budget frame before submitting any work.
+public function Prepare(
+  Picture: Scene;
+  View: G.Viewport;
+  Limit: int64
+): result of (Batch, SceneError);
+ensures (Value: result of (Batch, SceneError)): not Value.IsOk()
+  or (Value.Unwrap().Items.Length() <=
+  Limit);
+begin
+  if not View.IsValid() or (View.Camera <> G.Camera()) or (Limit < 1) or (Limit > 16384) then
+    return Error(SceneError.InvalidView);
+  end if;
+
+  if not Picture.Clear.IsValid() then
+    return Error(SceneError.InvalidClear);
+  end if;
+  const Playfield: option of Camera.Transform := Picture.Eye.Layer(Camera.Scroll());
+  if Playfield is None then
+    return Error(SceneError.InvalidCamera);
+  end if;
+
+  var Seen: dict of int64 to boolean := [:];
+  for Target: Region in Picture.Regions do
+    if (Target.Id in Seen) or (Target.Area.Width <= 0) or (Target.Area.Height <= 0) then
+      return Error(SceneError.InvalidRegion(Target.Id));
+    end if;
+
+    Seen[Target.Id] := true;
+  end for;
+
+  var Layers: dict of int64 to Camera.Transform := [:];
+  var Output: array of Sprite := [];
+  for Plane: Layer in Arrays.SortBy(Picture.Layers, Before) do
+    if Plane.Id in Layers then
+      return Error(SceneError.DuplicateLayer(Plane.Id));
+    end if;
+    const Eye: option of Camera.Transform := Picture.Eye.Layer(Plane.Scroll);
+    if Eye is None then
+      return Error(SceneError.InvalidCamera);
+    end if;
+
+    Layers[Plane.Id] := Eye.Unwrap();
+    discard try Placement.Append(var Output, Plane.Items, Eye.Unwrap(), View.Crop, Limit, false);
+  end for;
+
+  discard try Placement.Append(var Output, Picture.Hud, Camera.Transform(), View.Crop, Limit, true);
+
+  const Mapping: Layout := Layout(
+    Playfield := Playfield.Unwrap(),
+    Layers := Layers,
+    Regions := Picture.Regions
+  );
+  return Ok(Batch(Mapping := Mapping, Clear := Picture.Clear, Items := Output));
+end function;
+
+// Resolve the named images in Prepared using Live. Return one neutral frame for Revision.
+// Keep adjacent instances in scene order even when their textures differ.
+public function Frame(
+  Prepared: Batch;
+  Live: Textures;
+  Revision: uint64
+): result of (G.Frame, SceneError);
+ensures (Value: result of (G.Frame, SceneError)): not Value.IsOk()
+  or (Value.Unwrap().Quads.Length() = Prepared.Items.Length());
+begin
+  for Item: Sprite in Prepared.Items do
+    if not (Item.Asset in Live) then
+      return Error(SceneError.MissingAsset(Item.Asset));
+    end if;
+  end for;
+
+  // Allocate the exact number of quads once all names have passed validation.
+  const Quads: array of G.Quad := array.Generate(
+    Prepared.Items.Length(), function(I: int64): G.Quad begin
+      const Item: Sprite := Prepared.Items[I];
+      return G.Quad(
+        Texture := Live[Item.Asset],
+        Source := Item.Source,
+        Destination := Item.Destination,
+        Pivot := Item.Pivot,
+        Tint := Item.Tint,
+        FlipX := Item.FlipX,
+        FlipY := Item.FlipY,
+        Blend := Item.Blend,
+        Clip := Item.Clip
+      );
+    end function
+  );
+  return Ok(G.Frame(Revision := Revision, Clear := Prepared.Clear, Quads := Quads));
+end function;
+
+// Pair Mapping with the actual viewport in Report only after presentation.
+// Return Previous unchanged when the renderer needs a retry.
+public function Presented(
+  Previous: option of Display;
+  Mapping: Layout;
+  Report: G.Report
+): option of Display;
+ensures (Value: option of Display): (Report.Status = G.Status.Presented) or (Value = Previous);
+begin
+  if (Report.Status = G.Status.Presented) and (Report.View is Some(_)) then
+    return Some(Display(View := Report.View.Unwrap(), Mapping := Mapping));
+  end if;
+
+  return Previous;
+end function;
+
+end unit;
+

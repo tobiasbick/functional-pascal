@@ -97,7 +97,7 @@ end procedure;
 // Restore a sequence of required symbol references.
 public function ReadSequence(var Input: Wire.Reader; Plan: Ids.Bound): array of int64;
 begin
-  var Items: array of int64 := [];
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
   const Count: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to Count do
     const Id: int64 := Ids.ReadSymbol(var Input, Plan);
@@ -109,10 +109,10 @@ begin
       return [];
     end if;
 
-    Items := Items + [Id];
+    ArrayList.Append(var Items, Id);
   end for;
 
-  return Items;
+  return ArrayList.Finish(Items);
 end function;
 
 // Encode one declaration, its members, and its checked type.
@@ -234,11 +234,12 @@ begin
   end for;
   const Parameters: array of int64 := ReadSequence(var Input, Plan);
   const TypeParameters: array of int64 := ReadSequence(var Input, Plan);
-  var Conformances: array of int64 := [];
+  var ConformanceList: ArrayList.Buffer of int64 := ArrayList.Empty();
   const ConformanceCount: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to ConformanceCount do
-    Conformances := Conformances + [Ids.ReadLayout(var Input, Plan)];
+    ArrayList.Append(var ConformanceList, Ids.ReadLayout(var Input, Plan));
   end for;
+  const Conformances: array of int64 := ArrayList.Finish(ConformanceList);
   const Captured: array of Model.CapturedBinding := ReadCaptures(var Input, Plan);
   const Modifier: string := Wire.ReadText(var Input);
   const HasBacking: boolean := Wire.ReadFlag(var Input);

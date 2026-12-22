@@ -2,6 +2,8 @@
 
 unit Compiler.Image.HostImports;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.TypeTable as Table;
 uses Compiler.Image.Types as ImageTypes;
@@ -21,7 +23,8 @@ end record;
 
 // Saved host imports registered after the three built-ins.
 type Snapshot = record
-  public ExtraImports: array of Entry := [];
+  public ExtraImports: ArrayList.Buffer of Entry := ArrayList.Empty();
+  public Index: dict of string to int64 := [:];
 end record;
 
 var State: Snapshot := Snapshot();
@@ -45,11 +48,9 @@ public const FsWriteName: array of uint8 := FsWrite.ToUtf8Bytes();
 // Find an additional host import by Name, returning its slot or -1.
 public function FindHostImport(Name: string): int64;
 begin
-  for I: int64 := 0 to State.ExtraImports.Length() - 1 do
-    if State.ExtraImports[I].Name = Name then
-      return I + BuiltinCount;
-    end if;
-  end for;
+  if Name in State.Index then
+    return State.Index[Name];
+  end if;
 
   return -1;
 end function;
@@ -57,13 +58,13 @@ end function;
 // Return the slot that will be allocated to the next additional host import.
 public function NextHostImport(): int64;
 begin
-  return State.ExtraImports.Length() + BuiltinCount;
+  return ArrayList.Length(State.ExtraImports) + BuiltinCount;
 end function;
 
 // Return the callable type index of additional host import Index.
 public function HostSignature(Index: int64): int64;
 begin
-  return State.ExtraImports[Index - BuiltinCount].Signature;
+  return ArrayList.Get(State.ExtraImports, Index - BuiltinCount).Signature;
 end function;
 
 // Reuse or add host import Name with callable Signature and its ReadOnly effect classification.
@@ -75,13 +76,16 @@ begin
     return Existing;
   end if;
   const Identifier: int64 := ImageConstants.AddString(Name.ToUtf8Bytes());
-  State.ExtraImports := State.ExtraImports + [
+  const Slot: int64 := ArrayList.Length(State.ExtraImports) + BuiltinCount;
+  ArrayList.Append(
+    var State.ExtraImports,
     Entry(
       Name := Name, NameIndex := Identifier,
       Signature := Signature, ReadOnly := ReadOnly
     )
-  ];
-  return State.ExtraImports.Length() + BuiltinCount - 1;
+  );
+  State.Index[Name] := Slot;
+  return Slot;
 end function;
 
 // Return the owned host resource Name. Register Release as its unique cleanup import on first use.
@@ -169,8 +173,12 @@ begin
     return ConsoleWrite;
   elsif Index = ImageWire.WriteImport then
     return FsWrite;
-  elsif (Index >= BuiltinCount) and not State.ExtraImports[Index - BuiltinCount].ReadOnly then
-    return State.ExtraImports[Index - BuiltinCount].Name;
+  elsif (Index >= BuiltinCount) and not ArrayList.Get(
+    State.ExtraImports,
+    Index - BuiltinCount
+  ).ReadOnly
+  then
+    return ArrayList.Get(State.ExtraImports, Index - BuiltinCount).Name;
   end if;
 
   return '';
@@ -199,7 +207,7 @@ begin
       ReadOnly := false
     )
   ] +
-    State.ExtraImports;
+    ArrayList.Finish(State.ExtraImports);
 end function;
 
 // Clear the additional host imports.

@@ -20,7 +20,7 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Syntax.Pool as Syntax;
 
-var Wrappers: dict of int64 to int64 := [:];
+var Wrappers: dict of int64 to dict of int64 to int64 := [:];
 
 // Clear the callback wrappers for a new image.
 public procedure Reset();
@@ -53,10 +53,15 @@ begin
   return -1;
 end function;
 
-function Wrapper(TargetId: int64; Sig: ImageTypes.CallableSignature; Position: int64): int64;
+function Wrapper(
+  TargetId: int64;
+  Signature: int64;
+  Sig: ImageTypes.CallableSignature;
+  Position: int64
+): int64;
 begin
-  if TargetId in Wrappers then
-    return Wrappers[TargetId];
+  if (TargetId in Wrappers) and (Signature in Wrappers[TargetId]) then
+    return Wrappers[TargetId][Signature];
   end if;
 
   const Saved: Routines.FunctionBuffer := Routines.SuspendFunction();
@@ -127,7 +132,13 @@ begin
   );
   Routines.FinishFunctionAt(Routine, '$C.Callback'.ToUtf8Bytes(), WrapperSignature, 0);
   Routines.ResumeFunction(Saved);
-  Wrappers[TargetId] := Routine;
+  var BySig: dict of int64 to int64 := if TargetId in Wrappers then
+    Wrappers[TargetId]
+  else
+    [:]
+  end if;
+  BySig[Signature] := Routine;
+  Wrappers[TargetId] := BySig;
   return Routine;
 end function;
 
@@ -145,7 +156,7 @@ begin
   if TargetId < 0 then
     Origin.FailAt(Position, 'C.Callback requires a concrete routine');
   end if;
-  const Adapter: int64 := Wrapper(TargetId, Sig, Position);
+  const Adapter: int64 := Wrapper(TargetId, Signature, Sig, Position);
   const Address: int64 := Routines.AddRegister(Expected);
   discard Routines.Emit(Wire.OpCCallback, Address, Adapter, Signature, 0);
   Val.SetResult(Address, Expected);

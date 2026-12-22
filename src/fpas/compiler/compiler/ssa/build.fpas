@@ -5,6 +5,7 @@ unit Compiler.Ssa.Build;
 uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.ControlFlow as ControlFlow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Scratch as Scratch;
@@ -203,7 +204,8 @@ procedure Propagate(
   Outgoing: SparseRows;
   Defined: Mem.Address;
   Merge: Mem.Address;
-  Preds: array of array of int64
+  PredHeads: Mem.Address;
+  PredLinks: Mem.Address
 );
 begin
   const BCount: int64 := Source.Blocks.Length();
@@ -230,7 +232,9 @@ begin
               if Scratch.BitTest(Merge, LiveBase, R) then
                 Id := Scratch.GetIdx(Incoming.Vals, InCursor);
               else
-                for Pred: int64 in Preds[B] do
+                var Link: int64 := Scratch.GetIdx(PredHeads, B);
+                while Link >= 0 do
+                  const Pred: int64 := Link div 2;
                   const Argument: int64 := GetRow(Outgoing, Pred, R);
                   if Argument >= 0 then
                     if (Id >= 0) and (Id <> Argument) then
@@ -246,7 +250,9 @@ begin
 
                     Id := Argument;
                   end if;
-                end for;
+
+                  Link := Scratch.GetIdx(PredLinks, Link);
+                end while;
               end if;
 
               Scratch.SetIdx(Incoming.Vals, InCursor, Id);
@@ -337,8 +343,9 @@ begin
   const Defined: Mem.Address := Scratch.NewU64(BCount * Words);
   const Merge: Mem.Address := Scratch.NewU64(BCount * Words);
   const Current: Mem.Address := Scratch.NewIdx(RegCount);
-  const EmptyInts: array of int64 := [];
-  var Preds: array of array of int64 := array.CreateFilled(BCount, EmptyInts);
+  const PredHeads: Mem.Address := Scratch.NewIdx(BCount);
+  const PredLinks: Mem.Address := Scratch.NewIdx(BCount * 2);
+  ControlFlow.IndexPredecessors(Source.Blocks, PredHeads, PredLinks);
 
   Liveness.Solve(Source, Live, Mem.NullAddress, Words);
 
@@ -379,10 +386,6 @@ begin
         Scratch.BitSet(Defined, B * Words, R);
       end if;
     end for;
-
-    for Edge: Ssa.Edge in Body.Edges do
-      Preds[Edge.Target] := Preds[Edge.Target] + [B];
-    end for;
   end for;
 
   const Incoming: SparseRows := BuildRows(Live, Mem.NullAddress, BCount, Words, RegCount);
@@ -405,7 +408,21 @@ begin
     end for;
   end for;
 
-  Propagate(Source, Pool, Live, Words, RegCount, Incoming, Outgoing, Defined, Merge, Preds);
+  Propagate(
+    Source,
+    Pool,
+    Live,
+    Words,
+    RegCount,
+    Incoming,
+    Outgoing,
+    Defined,
+    Merge,
+    PredHeads,
+    PredLinks
+  );
+  Scratch.Free(PredLinks);
+  Scratch.Free(PredHeads);
   Scratch.Free(Defined);
   FreeRows(Outgoing);
   Scratch.Free(Live);

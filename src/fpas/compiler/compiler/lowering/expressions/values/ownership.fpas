@@ -54,11 +54,14 @@ end function;
 procedure Push(Action: Cleanup);
 begin
   if CleanupDepth = Pending.Length() then
-    Pending := Pending + [Action];
-  else
-    Pending[CleanupDepth] := Action;
+    if Pending.Length() = 0 then
+      Pending := array.CreateFilled(8, Action);
+    else
+      Pending := Pending + array.CreateFilled(Pending.Length(), Action);
+    end if;
   end if;
 
+  Pending[CleanupDepth] := Action;
   CleanupDepth := CleanupDepth + 1;
 end procedure;
 
@@ -98,6 +101,20 @@ begin
       when Cleanup.Borrow(const Register: int64):
         discard ImageRoutines.Emit(ImageWire.OpEndBorrow, Register, 0, 0, 0);
       when Cleanup.Scoped, Cleanup.Temporary(_):
+        null;
+    end case;
+  end for;
+end procedure;
+
+// Drop pending temporary owners after Mark (except Keep) without popping scoped owners.
+// Direct returns rely on the runtime to unwind scoped owners after borrows end.
+public procedure DropTemporariesTo(Mark: int64; Keep: int64);
+begin
+  for I: int64 := CleanupDepth - 1 downto Mark do
+    case Pending[I] of
+      when Cleanup.Temporary(const Register: int64) if Register <> Keep:
+        discard ImageRoutines.Emit(ImageWire.OpDropOwner, Register, 0, 0, 0);
+      when Cleanup.Scoped, Cleanup.Borrow(_), Cleanup.Temporary(_):
         null;
     end case;
   end for;

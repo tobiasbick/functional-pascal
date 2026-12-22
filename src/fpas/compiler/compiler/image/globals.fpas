@@ -2,6 +2,8 @@
 
 unit Compiler.Image.Globals;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Metadata.Encoding as ImageWire;
 
@@ -19,7 +21,7 @@ end record;
 
 // Saved globals and their analysis metadata.
 type Snapshot = record
-  public Entries: array of Entry := [];
+  public Entries: ArrayList.Buffer of Entry := ArrayList.Empty();
   public CallableOrigins: dict of int64 to int64 := [:];
 end record;
 
@@ -35,10 +37,11 @@ public function Reserve(
 ): int64;
 begin
   const Index: int64 := ImageConstants.AddString(Name);
-  const Slot: int64 := State.Entries.Length();
-  State.Entries := State.Entries + [
+  const Slot: int64 := ArrayList.Length(State.Entries);
+  ArrayList.Append(
+    var State.Entries,
     Entry(NameIndex := Index, Bound := Bound, Initializer := Initializer, Mutable := Mutable)
-  ];
+  );
 
   return Slot;
 end function;
@@ -54,7 +57,7 @@ end procedure;
 // Return the known origin for immutable global Slot or the unknown-callable sentinel.
 public function GlobalCallableOrigin(Slot: int64): int64;
 begin
-  const Initializer: int64 := State.Entries[Slot].Initializer;
+  const Initializer: int64 := ArrayList.Get(State.Entries, Slot).Initializer;
   if Initializer in State.CallableOrigins then
     return State.CallableOrigins[Initializer];
   end if;
@@ -65,7 +68,7 @@ end function;
 // Return the global image entries in slot order.
 public function Entries(): array of Entry;
 begin
-  return State.Entries;
+  return ArrayList.Finish(State.Entries);
 end function;
 
 // Clear the global table and metadata.

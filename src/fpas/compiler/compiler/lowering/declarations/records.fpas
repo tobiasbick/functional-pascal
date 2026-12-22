@@ -78,13 +78,15 @@ function ReserveMembers(
   Tree: Syntax.Pool;
   RecordNode: Nodes.Node;
   Name: string;
-  Described: int64
+  Described: int64;
+  FieldTypes: array of int64
 ): array of int64;
 begin
   var Methods: dict of string to TypeSymbols.RecordMethod := [:];
   var Defaults: array of int64 := [];
   var Slots: array of int64 := [];
   var HasRelease: boolean := false;
+  var FieldIndex: int64 := 0;
 
   var Child: int64 := RecordNode.FirstChild;
   while Child >= 0 do
@@ -184,7 +186,8 @@ begin
       const Member: string := Item.Name;
       Annotations.Attach(Marks, Described, Arguments.OnField, Member, Exported);
       const TypeId: int64 := FieldTypeNode(Tree, Item);
-      const FieldType: int64 := TypeSyntax.TypeOf(TypeId);
+      const FieldType: int64 := FieldTypes[FieldIndex];
+      FieldIndex := FieldIndex + 1;
       if TypeId <> Item.LastChild then
         const Index: int64 := ImageRoutines.ReserveFunction();
         Defaults := Defaults + [Index];
@@ -256,7 +259,7 @@ begin
       UnitName := UnitSymbols.ActiveUnit(), PublicFields := PublicFields
     )
   );
-  return ReserveMembers(Tree, RecordNode, Name, Described);
+  return ReserveMembers(Tree, RecordNode, Name, Described, FieldTypes);
 end function;
 
 end unit;

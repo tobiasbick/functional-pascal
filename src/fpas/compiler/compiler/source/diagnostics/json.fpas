@@ -60,79 +60,102 @@ function EncodeDiagnostic(
   PathFor: function(Path: string): string
 ): string;
 begin
-  var Fields: string := '"severity":"error","code":' + JsonString(
-    Issue.Code
-  ) + ',"phase":' + JsonString(Issue.Phase) +
-    ',"message":' + JsonString(Issue.Message) + SourceFields(Issue.Source, PathFor);
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '{"severity":"error","code":');
+  Builder.Append(var Out, JsonString(Issue.Code));
+  Builder.Append(var Out, ',"phase":');
+  Builder.Append(var Out, JsonString(Issue.Phase));
+  Builder.Append(var Out, ',"message":');
+  Builder.Append(var Out, JsonString(Issue.Message));
+  Builder.Append(var Out, SourceFields(Issue.Source, PathFor));
   if Issue.StartByte >= 0 then
-    Fields := Fields + ByteFields(Issue) + ',"endLine":' + SourceDiagnostics.FormatDecimal(
-      Issue.EndSource.Line
-    ) +
-      ',"endColumn":' + SourceDiagnostics.FormatDecimal(Issue.EndSource.Column);
+    Builder.Append(var Out, ByteFields(Issue));
+    Builder.Append(var Out, ',"endLine":');
+    Builder.Append(var Out, SourceDiagnostics.FormatDecimal(Issue.EndSource.Line));
+    Builder.Append(var Out, ',"endColumn":');
+    Builder.Append(var Out, SourceDiagnostics.FormatDecimal(Issue.EndSource.Column));
   end if;
 
   if Issue.Help <> '' then
-    Fields := Fields + ',"help":' + JsonString(Issue.Help);
+    Builder.Append(var Out, ',"help":');
+    Builder.Append(var Out, JsonString(Issue.Help));
   end if;
 
   case Issue.Expected of
     when Some(const Shape: SourceDiagnostics.Expectation):
-      Fields := Fields + ',"expectation":{"kind":' + JsonString(
-        Shape.Kind
-      ) + ',"expected":' + JsonArray(Shape.Expected) +
-        ',"found":' + JsonString(Shape.Found) + '}';
+      Builder.Append(var Out, ',"expectation":{"kind":');
+      Builder.Append(var Out, JsonString(Shape.Kind));
+      Builder.Append(var Out, ',"expected":');
+      Builder.Append(var Out, JsonArray(Shape.Expected));
+      Builder.Append(var Out, ',"found":');
+      Builder.Append(var Out, JsonString(Shape.Found));
+      Builder.Append(var Out, '}');
     when None:
       null;
   end case;
 
   case Issue.Argument of
     when Some(const Arg: SourceDiagnostics.ArgumentInfo):
-      Fields := Fields + ',"argument":{"index":' + SourceDiagnostics.FormatDecimal(Arg.Index) +
-        ',"parameter":' + JsonString(Arg.Parameter) + ',"mode":' + JsonString(Arg.Mode) + '}';
+      Builder.Append(var Out, ',"argument":{"index":');
+      Builder.Append(var Out, SourceDiagnostics.FormatDecimal(Arg.Index));
+      Builder.Append(var Out, ',"parameter":');
+      Builder.Append(var Out, JsonString(Arg.Parameter));
+      Builder.Append(var Out, ',"mode":');
+      Builder.Append(var Out, JsonString(Arg.Mode));
+      Builder.Append(var Out, '}');
     when None:
       null;
   end case;
 
   case Issue.Call of
     when Some(const Info: SourceDiagnostics.CallInfo):
-      Fields := Fields + ',"call":{"signature":' + JsonString(Info.Signature) +
-        ',"provided":' + JsonArray(Info.Provided) + ',"missing":' + JsonArray(Info.Missing) + '}';
+      Builder.Append(var Out, ',"call":{"signature":');
+      Builder.Append(var Out, JsonString(Info.Signature));
+      Builder.Append(var Out, ',"provided":');
+      Builder.Append(var Out, JsonArray(Info.Provided));
+      Builder.Append(var Out, ',"missing":');
+      Builder.Append(var Out, JsonArray(Info.Missing));
+      Builder.Append(var Out, '}');
     when None:
       null;
   end case;
 
   if Issue.Related.Length() > 0 then
-    Fields := Fields + ',"related":[';
+    Builder.Append(var Out, ',"related":[');
     for Index: int64 := 0 to Issue.Related.Length() - 1 do
       if Index > 0 then
-        Fields := Fields + ',';
+        Builder.Append(var Out, ',');
       end if;
       const Note: SourceDiagnostics.RelatedLocation := Issue.Related[Index];
-      Fields := Fields + '{"message":' + JsonString(Note.Message) + SourceFields(
-        Note.Source,
-        PathFor
-      ) + '}';
+      Builder.Append(var Out, '{"message":');
+      Builder.Append(var Out, JsonString(Note.Message));
+      Builder.Append(var Out, SourceFields(Note.Source, PathFor));
+      Builder.Append(var Out, '}');
     end for;
 
-    Fields := Fields + ']';
+    Builder.Append(var Out, ']');
   end if;
 
   case Issue.Fix of
     when Some(const Edit: SourceDiagnostics.LocalFix) if Issue.StartByte >= 0:
-      Fields := Fields + ',"fixes":[{"title":' + JsonString(Edit.Title) +
-        ',"applicability":"machine-applicable","edits":[{"file":' + JsonString(
-        PathFor(Issue.Source.FilePath)
-      ) +
-        ByteFields(Issue) + ',"expectedText":' + JsonString(
-        Edit.ExpectedText
-      ) + ',"newText":' + JsonString(Edit.NewText) + '}]}]';
+      Builder.Append(var Out, ',"fixes":[{"title":');
+      Builder.Append(var Out, JsonString(Edit.Title));
+      Builder.Append(var Out, ',"applicability":"machine-applicable","edits":[{"file":');
+      Builder.Append(var Out, JsonString(PathFor(Issue.Source.FilePath)));
+      Builder.Append(var Out, ByteFields(Issue));
+      Builder.Append(var Out, ',"expectedText":');
+      Builder.Append(var Out, JsonString(Edit.ExpectedText));
+      Builder.Append(var Out, ',"newText":');
+      Builder.Append(var Out, JsonString(Edit.NewText));
+      Builder.Append(var Out, '}]}]');
     when Some(_), None:
       null;
   end case;
 
   case Issue.Expected of
     when Some(const Shape: SourceDiagnostics.Expectation) if Shape.Kind = 'identifier':
-      Fields := Fields + ',"suggestions":' + JsonArray(Shape.Expected);
+      Builder.Append(var Out, ',"suggestions":');
+      Builder.Append(var Out, JsonArray(Shape.Expected));
     when Some(_), None:
       null;
   end case;
@@ -140,21 +163,22 @@ begin
   if Issue.Excerpt.Length() > 0 then
     case Utf8.Decode(Issue.Excerpt) of
       when Ok(const Line: string):
-        Fields := Fields + ',"excerpt":' + JsonString(
-          Line
-        ) + ',"excerptStartByte":' + SourceDiagnostics.FormatDecimal(
-          Issue.ExcerptStart
-        );
+        Builder.Append(var Out, ',"excerpt":');
+        Builder.Append(var Out, JsonString(Line));
+        Builder.Append(var Out, ',"excerptStartByte":');
+        Builder.Append(var Out, SourceDiagnostics.FormatDecimal(Issue.ExcerptStart));
       when Error(_):
         null;
     end case;
   end if;
 
   if (Issue.StartByte >= 0) and (Issue.Code <> '') then
-    Fields := Fields + ',"docs":' + JsonString('fpas doc ' + Issue.Code);
+    Builder.Append(var Out, ',"docs":');
+    Builder.Append(var Out, JsonString('fpas doc ' + Issue.Code));
   end if;
 
-  return '{' + Fields + '}';
+  Builder.Append(var Out, '}');
+  return Builder.Finish(Out);
 end function;
 
 function OriginalPath(Path: string): string;
@@ -174,16 +198,18 @@ public function JsonDiagnostics(
   PathFor: function(Path: string): string
 ): string;
 begin
-  var Text: string := '[';
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, '[');
   for Index: int64 := 0 to Problems.Length() - 1 do
     if Index > 0 then
-      Text := Text + ',';
+      Builder.Append(var Text, ',');
     end if;
 
-    Text := Text + EncodeDiagnostic(Problems[Index], PathFor);
+    Builder.Append(var Text, EncodeDiagnostic(Problems[Index], PathFor));
   end for;
 
-  return Text + ']';
+  Builder.Append(var Text, ']');
+  return Builder.Finish(Text);
 end function;
 
 end unit;

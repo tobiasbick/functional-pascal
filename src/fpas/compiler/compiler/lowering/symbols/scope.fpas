@@ -32,7 +32,7 @@ public type ScopeSnapshot = record
   // Ordered name list used to close scopes.
   public SavedDeclared: ArrayList.Buffer of string;
   // Active local keys in the suspended frame.
-  public SavedLocals: array of string;
+  public SavedLocals: ArrayList.Buffer of string;
   // Binding keys that need lazy resolution.
   public SavedDeferredNames: dict of string to boolean;
 end record;
@@ -47,7 +47,7 @@ var LocalSymbols: dict of string to Symbol := [:];
 public var Declared: ArrayList.Buffer of string := ArrayList.Empty();
 
 // Non-global local binding keys declared in the active routine frame.
-var ActiveLocals: array of string := [];
+var ActiveLocals: ArrayList.Buffer of string := ArrayList.Empty();
 
 // Scoped keys that are materialized when the compiler first resolves them.
 public var DeferredNames: dict of string to boolean := [:];
@@ -100,7 +100,7 @@ begin
   case Entry of
     when Symbol.Binding(_, _, false, _), Symbol.Borrow(_, _), Symbol.Owner(_, _), Symbol.ResourceBorrow(_, _):
       if not (Key in LocalSymbols) then
-        ActiveLocals := ActiveLocals + [Key];
+        ArrayList.Append(var ActiveLocals, Key);
       end if;
 
       LocalSymbols[Key] := Entry;
@@ -134,7 +134,7 @@ end function;
 // Return the local binding keys declared in the current routine frame.
 public function ActiveLocalKeys(): array of string;
 begin
-  return ActiveLocals;
+  return ArrayList.Finish(ActiveLocals);
 end function;
 
 // Return the symbol for already qualified Key.
@@ -160,7 +160,7 @@ begin
   );
   LocalSymbols := [:];
   DeferredNames := [:];
-  ActiveLocals := [];
+  ActiveLocals := ArrayList.Empty();
   return Saved;
 end function;
 
@@ -180,7 +180,7 @@ begin
   Symbols := Maps.Empty(Maps.HashText);
   LocalSymbols := [:];
   Declared := ArrayList.Empty();
-  ActiveLocals := [];
+  ActiveLocals := ArrayList.Empty();
   DeferredNames := [:];
 end procedure;
 

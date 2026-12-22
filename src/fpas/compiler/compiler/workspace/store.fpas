@@ -2,6 +2,7 @@
 
 unit Compiler.Workspace.Store;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Strings as Strings;
 
@@ -65,15 +66,17 @@ end record;
 
 function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
 begin
-  var Selected: array of string := [];
+  var Selected: ArrayList.Buffer of string := ArrayList.Empty();
+  var Added: dict of string to boolean := [:];
   for Path: string in Declared do
     const Canonical: string := Seen[Identity.Key(Path)];
-    if not (Canonical in Selected) then
-      Selected := Selected + [Canonical];
+    if not (Canonical in Added) then
+      Added[Canonical] := true;
+      ArrayList.Append(var Selected, Canonical);
     end if;
   end for;
 
-  return Selected;
+  return ArrayList.Finish(Selected);
 end function;
 
 function ReadProject(
@@ -101,12 +104,12 @@ function Expand(
   Capture: boolean
 ): Projects.ProjectSpec;
 begin
-  var Contents: array of option of array of uint8 := [];
+  var Contents: ArrayList.Buffer of option of array of uint8 := ArrayList.Empty();
   for Path: string in Membership.ListingPaths(Project) do
-    Contents := Contents + [Files.Bytes(var Sources, Path, Capture)];
+    ArrayList.Append(var Contents, Files.Bytes(var Sources, Path, Capture));
   end for;
 
-  return Membership.Resolve(Project, Contents);
+  return Membership.Resolve(Project, ArrayList.Finish(Contents));
 end function;
 
 function Discover(

@@ -135,6 +135,17 @@ end function;
 
 // Run one verified transfer backwards. A retained input already has its surviving hold.
 // Restore moved and ended names before the operation. An unused result has no incoming hold.
+procedure BeforeOneTransfer(Cur: Mem.Address; Name: int64; Site: Arc.Site);
+begin
+  for Id: int64 in Site.Ends do
+    Scratch.BitSet(Cur, 0, Id);
+  end for;
+
+  if Site.Inputs[0] = Arc.Use.Move then
+    Scratch.BitSet(Cur, 0, Name);
+  end if;
+end procedure;
+
 procedure BeforeTransfer(Cur: Mem.Address; Names: array of int64; D: int64; Site: Arc.Site);
 begin
   for Id: int64 in Site.Ends do
@@ -214,7 +225,7 @@ begin
 
     const Block: Arc.Block := Plan.Blocks[B];
     if Body.Operand >= 0 then
-      BeforeTransfer(Cur, [Body.Operand], -1, Block.ExitSite);
+      BeforeOneTransfer(Cur, Body.Operand, Block.ExitSite);
     end if;
 
     if TerminatorCalls(Body, Poll) then

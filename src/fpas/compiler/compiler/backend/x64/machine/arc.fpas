@@ -247,15 +247,20 @@ begin
   Code.Emit32(F.State, cast 0 as uint64);
 end procedure;
 
+procedure EndOne(F: Frame.Layout; Id: int64);
+begin
+  if Direct(F, Id) then
+    Frame.LoadValue(F, Encoding.Rax, Id);
+    Counts.Drop(F);
+    Clear(F, Id);
+  end if;
+end procedure;
+
 // End the live direct names in Ids. Empty physical slots are safe during a later unwind.
 public procedure Ends(F: Frame.Layout; Ids: array of int64);
 begin
   for Id: int64 in Ids do
-    if Direct(F, Id) then
-      Frame.LoadValue(F, Encoding.Rax, Id);
-      Counts.Drop(F);
-      Clear(F, Id);
-    end if;
+    EndOne(F, Id);
   end for;
 end procedure;
 
@@ -352,7 +357,7 @@ begin
     Clear(F, Action);
     for Id: int64 in Site.Ends do
       if Id <> Action then
-        Ends(F, [Id]);
+        EndOne(F, Id);
       end if;
     end for;
   else

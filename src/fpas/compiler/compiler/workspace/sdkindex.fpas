@@ -100,15 +100,17 @@ end function;
 
 function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
 begin
-  var Selected: array of string := [];
+  var Selected: ArrayList.Buffer of string := ArrayList.Empty();
+  var Added: dict of string to boolean := [:];
   for Path: string in Declared do
     const Canonical: string := Seen[Identity.Key(Path)];
-    if not (Canonical in Selected) then
-      Selected := Selected + [Canonical];
+    if not (Canonical in Added) then
+      Added[Canonical] := true;
+      ArrayList.Append(var Selected, Canonical);
     end if;
   end for;
 
-  return Selected;
+  return ArrayList.Finish(Selected);
 end function;
 
 // Decode a prebuilt std.index payload relative to StandardRoot.
@@ -352,13 +354,14 @@ begin
   Stream.Frame(var Out, RawWorkspace);
   WriteTexts(var Out, try RelativeList(Root, Roots));
   Stream.Number(var Out, Projects.Length());
+  const RootKey: string := Identity.Key(Root);
   for Project: Model.ProjectSpec in Projects do
-    const RelDir: string := if Identity.Key(Project.Directory) = Identity.Key(Root) then
+    const RelDir: string := if Identity.Key(Project.Directory) = RootKey then
       ''
     else
       try RelativeKey(Root, Project.Directory)
     end if;
-    const RelRoot: string := if Identity.Key(Project.Root) = Identity.Key(Root) then
+    const RelRoot: string := if Identity.Key(Project.Root) = RootKey then
       ''
     else
       try RelativeKey(Root, Project.Root)

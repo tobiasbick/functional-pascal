@@ -121,8 +121,9 @@ begin
     return;
   end if;
 
-  // A direct return unwinds all owners in the runtime after the borrows end.
+  // A direct return unwinds scoped owners in the runtime after borrows end and temporaries drop.
   Ownership.EndBorrowsTo(0);
+  Ownership.DropTemporariesTo(0, Register);
   discard ImageRoutines.Emit(ImageWire.OpReturn, Register, 0, 0, 0);
 end procedure;
 

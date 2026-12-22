@@ -144,6 +144,26 @@ begin
   end if;
 end function;
 
+procedure FollowPending(
+  F: Frame.Layout;
+  Edge: Machine.Edge;
+  Pending: array of Machine.Move;
+  B: int64;
+  Index: int64;
+  FallthroughTarget: int64;
+  var Jumps: array of Jump
+);
+begin
+  const Transfer: Ownership.Site := EdgeSite(F, B, Index);
+  Arc.BeforeEdge(F, Edge, Transfer);
+  Assign(F, Pending);
+  Arc.AfterEdge(F, Edge, Transfer);
+  if Edge.Target <> FallthroughTarget then
+    Code.Emit(F.State, cast $e9 as uint64);
+    JumpTo(F, Edge.Target, var Jumps);
+  end if;
+end procedure;
+
 // Perform the moves of Edge at Index in block B and jump unless its target is FallthroughTarget.
 // Append an unresolved displacement to Jumps.
 public procedure Follow(
@@ -155,14 +175,7 @@ public procedure Follow(
   var Jumps: array of Jump
 );
 begin
-  const Transfer: Ownership.Site := EdgeSite(F, B, Index);
-  Arc.BeforeEdge(F, Edge, Transfer);
-  Assign(F, PendingMoves(F, Edge));
-  Arc.AfterEdge(F, Edge, Transfer);
-  if Edge.Target <> FallthroughTarget then
-    Code.Emit(F.State, cast $e9 as uint64);
-    JumpTo(F, Edge.Target, var Jumps);
-  end if;
+  FollowPending(F, Edge, PendingMoves(F, Edge), B, Index, FallthroughTarget, var Jumps);
 end procedure;
 
 // Store the distance from the displacement at Site to the code offset Destination.
@@ -209,26 +222,28 @@ begin
   const Opposite: uint64 := Taken xor cast 1 as uint64;
   const TrueEdge: Machine.Edge := Body.Edges[0];
   const FalseEdge: Machine.Edge := Body.Edges[1];
-  const TrueDirect: boolean := (PendingMoves(F, TrueEdge).Length() = 0)
+  const TruePending: array of Machine.Move := PendingMoves(F, TrueEdge);
+  const FalsePending: array of Machine.Move := PendingMoves(F, FalseEdge);
+  const TrueDirect: boolean := (TruePending.Length() = 0)
     and not Arc.HasWork(F, TrueEdge, EdgeSite(F, B, 0));
-  const FalseDirect: boolean := (PendingMoves(F, FalseEdge).Length() = 0)
+  const FalseDirect: boolean := (FalsePending.Length() = 0)
     and not Arc.HasWork(F, FalseEdge, EdgeSite(F, B, 1));
   Code.Emit(F.State, cast $0f as uint64);
   if TrueDirect and (not FalseDirect or (FalseEdge.Target = NextBlock)) then
     Code.Emit(F.State, Taken);
     JumpTo(F, TrueEdge.Target, var Jumps);
-    Follow(F, FalseEdge, B, 1, NextBlock, var Jumps);
+    FollowPending(F, FalseEdge, FalsePending, B, 1, NextBlock, var Jumps);
   elsif FalseDirect then
     Code.Emit(F.State, Opposite);
     JumpTo(F, FalseEdge.Target, var Jumps);
-    Follow(F, TrueEdge, B, 0, NextBlock, var Jumps);
+    FollowPending(F, TrueEdge, TruePending, B, 0, NextBlock, var Jumps);
   else
     Code.Emit(F.State, Opposite);
     const Site: uint64 := Code.Here(F.State);
     Code.Emit32(F.State, cast 0 as uint64);
-    Follow(F, TrueEdge, B, 0, -1, var Jumps);
+    FollowPending(F, TrueEdge, TruePending, B, 0, -1, var Jumps);
     Patch(F.State, Site, Code.Here(F.State));
-    Follow(F, FalseEdge, B, 1, NextBlock, var Jumps);
+    FollowPending(F, FalseEdge, FalsePending, B, 1, NextBlock, var Jumps);
   end if;
 end procedure;
 

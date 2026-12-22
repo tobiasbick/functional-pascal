@@ -2,6 +2,7 @@
 
 unit Compiler.Workspace.Cache.Inventory;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.Native as Native;
@@ -153,6 +154,7 @@ begin
     Present[Name] := true;
   end for;
 
+  var EntriesBuf: ArrayList.Buffer of EntryRecord := ArrayList.Empty();
   for Name: string in Names do
     const Full: string := Paths.Join(DirPath, Name, Style);
     case Fs.Stat(Full) of
@@ -188,7 +190,7 @@ begin
             ModifiedSeconds := Modified, ModifiedAt := Info.ModifiedAt, Identity := Info.Identity,
             AgeSeconds := Age, Orphan := IsOrphan
           );
-          Report.Entries := Report.Entries + [Row];
+          ArrayList.Append(var EntriesBuf, Row);
           Report.TotalBytes := Report.TotalBytes + Size;
           if IsPrimary(Kind) then
             Report.EntryCount := Report.EntryCount + 1;
@@ -203,6 +205,7 @@ begin
     end case;
   end for;
 
+  Report.Entries := ArrayList.Finish(EntriesBuf);
   return Report;
 end function;
 

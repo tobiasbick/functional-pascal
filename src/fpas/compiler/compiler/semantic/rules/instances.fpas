@@ -2,6 +2,7 @@
 
 unit Compiler.Semantic.Rules.Instances;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Flow.Ownership as Ownership;
@@ -100,18 +101,22 @@ end function;
 
 function Reaches(Links: Maps.Table of (int64, array of int64); Start: int64; Goal: int64): boolean;
 begin
-  var Reached: array of int64 := [Start];
+  var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
+  ArrayList.Append(var Queue, Start);
+  var Seen: dict of int64 to boolean := [Start: true];
   var Position: int64 := 0;
-  while Position < Reached.Length() do
-    if Reached[Position] = Goal then
+  while Position < ArrayList.Length(Queue) do
+    const Current: int64 := ArrayList.Get(Queue, Position);
+    if Current = Goal then
       return true;
     end if;
 
-    case Maps.TryGet(Links, Reached[Position]) of
+    case Maps.TryGet(Links, Current) of
       when Some(const Next: array of int64):
         for Target: int64 in Next do
-          if not (Target in Reached) then
-            Reached := Reached + [Target];
+          if not (Target in Seen) then
+            Seen[Target] := true;
+            ArrayList.Append(var Queue, Target);
           end if;
         end for;
       when None:

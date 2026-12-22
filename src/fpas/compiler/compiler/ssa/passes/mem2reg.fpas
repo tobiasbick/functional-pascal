@@ -2,6 +2,8 @@
 
 unit Compiler.Ssa.Passes.Mem2Reg;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 
@@ -80,8 +82,14 @@ begin
   var WriteBlock: array of int64 := array.CreateFilled(SlotCount, -1);
   var MultiBlock: array of boolean := array.CreateFilled(SlotCount, false);
   var LoadBeforeDef: array of boolean := array.CreateFilled(SlotCount, false);
+  var SeenDef: array of boolean := array.CreateFilled(SlotCount, false);
+  var Touched: ArrayList.Buffer of int64 := ArrayList.Empty();
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
-    var SeenDef: array of boolean := array.CreateFilled(SlotCount, false);
+    for K: int64 := 0 to ArrayList.Length(Touched) - 1 do
+      SeenDef[ArrayList.Get(Touched, K)] := false;
+    end for;
+
+    Touched := ArrayList.Empty();
     for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
       if Step.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear] then
         const S: int64 := cast Step.Aux0 as int64;
@@ -95,7 +103,10 @@ begin
           if (Step.Kind = Op.SlotLoad) and not SeenDef[S] then
             LoadBeforeDef[S] := true;
           elsif (Step.Kind = Op.SlotStore) or (Step.Kind = Op.SlotClear) then
-            SeenDef[S] := true;
+            if not SeenDef[S] then
+              SeenDef[S] := true;
+              ArrayList.Append(var Touched, S);
+            end if;
           end if;
         end if;
       end if;
@@ -110,15 +121,25 @@ begin
     end if;
   end for;
 
+  var Current: array of int64 := array.CreateFilled(SlotCount, -1);
+  var ResetSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
   for B: int64 := 0 to Output.Blocks.Length() - 1 do
     const Body: Ssa.Block := Output.Blocks[B];
-    var Current: array of int64 := array.CreateFilled(SlotCount, -1);
-    var NewOps: array of Ssa.Instruction := [];
+    for K: int64 := 0 to ArrayList.Length(ResetSlots) - 1 do
+      Current[ArrayList.Get(ResetSlots, K)] := -1;
+    end for;
+
+    ResetSlots := ArrayList.Empty();
+    var NewOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
     var BlockChanged: boolean := false;
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Kind = Op.SlotStore) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] then
+          if Current[S] = -1 then
+            ArrayList.Append(var ResetSlots, S);
+          end if;
+
           Current[S] := Step.Inputs[0];
           BlockChanged := true;
           continue;
@@ -129,10 +150,14 @@ begin
           BlockChanged := true;
         end if;
 
-        NewOps := NewOps + [Clean];
+        ArrayList.Append(var NewOps, Clean);
       elsif (Step.Kind = Op.SlotClear) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] then
+          if Current[S] = -1 then
+            ArrayList.Append(var ResetSlots, S);
+          end if;
+
           Current[S] := -2;
           BlockChanged := true;
           continue;
@@ -143,22 +168,24 @@ begin
           BlockChanged := true;
         end if;
 
-        NewOps := NewOps + [Clean];
+        ArrayList.Append(var NewOps, Clean);
       elsif (Step.Kind = Op.SlotLoad) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] >= 0) then
-          NewOps := NewOps + [
+          ArrayList.Append(
+            var NewOps,
             Ssa.Instruction(
               Kind := Op.CopyValue,
               Destination := Step.Destination,
               Inputs := [Current[S]],
               Pc := Step.Pc
             )
-          ];
+          );
           BlockChanged := true;
           continue;
         elsif not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] = -2) then
-          NewOps := NewOps + [
+          ArrayList.Append(
+            var NewOps,
             Ssa.Instruction(
               Kind := Op.ConstBits,
               Destination := Step.Destination,
@@ -166,7 +193,7 @@ begin
               HasBits := true,
               Pc := Step.Pc
             )
-          ];
+          );
           BlockChanged := true;
           continue;
         end if;
@@ -176,14 +203,14 @@ begin
           BlockChanged := true;
         end if;
 
-        NewOps := NewOps + [Clean];
+        ArrayList.Append(var NewOps, Clean);
       else
-        NewOps := NewOps + [Step];
+        ArrayList.Append(var NewOps, Step);
       end if;
     end for;
 
     if BlockChanged then
-      Output.Blocks[B].Operations := NewOps;
+      Output.Blocks[B].Operations := ArrayList.Finish(NewOps);
       Changed := true;
     end if;
   end for;

@@ -130,12 +130,17 @@ begin
       Target.OwnerUnit
     ].Checked
   );
-  const Past: int64 := if Limit < Ordered.Length() - Offset then
-    Offset + Limit
+  const StartAt: int64 := if Offset < 0 then
+    0
+  else
+    Offset
+  end if;
+  const Past: int64 := if Limit < Ordered.Length() - StartAt then
+    StartAt + Limit
   else
     Ordered.Length()
   end if;
-  for Index: int64 := Offset to Past - 1 do
+  for Index: int64 := StartAt to Past - 1 do
     Answer.Sites := Answer.Sites + [Ordered[Index]];
   end for;
 

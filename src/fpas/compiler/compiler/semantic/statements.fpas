@@ -403,7 +403,7 @@ begin
         );
       end if;
 
-      SawEnsures := Item.Tag = Nodes.Kind.Postcondition;
+      SawEnsures := SawEnsures or (Item.Tag = Nodes.Kind.Postcondition);
       CheckContract(var State, var UnitData, Frame, Child, Item);
     elsif Item.Tag = Nodes.Kind.Block then
       Block(var State, var UnitData, Frame, Child);

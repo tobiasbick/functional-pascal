@@ -360,6 +360,9 @@ begin
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Subject);
   const Form: Types.Kind := Values.ScalarKind(State, Subject);
   const IsBool: boolean := Form = Types.Kind.BoolValue;
+  if not IsBool and not Shape.HasBounds then
+    return false;
+  end if;
   const Low: int64 := if IsBool then
     0
   else

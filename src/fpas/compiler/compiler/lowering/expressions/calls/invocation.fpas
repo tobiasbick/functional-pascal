@@ -34,6 +34,14 @@ begin
         Cap.ValueType:
         Registers := Registers + [Register];
         Layouts := Layouts + [Layout];
+      when Some(Sym.Symbol.Owner(const Register: int64, const Layout: int64)) if Layout =
+        Cap.ValueType:
+        Registers := Registers + [Register];
+        Layouts := Layouts + [Layout];
+      when Some(Sym.Symbol.ResourceBorrow(const Register: int64, const Layout: int64)) if Layout =
+        Cap.ValueType:
+        Registers := Registers + [Register];
+        Layouts := Layouts + [Layout];
       when Some(_), None:
         Origin.Fail('Nested routine capture is unavailable: ' + Cap.Name);
     end case;

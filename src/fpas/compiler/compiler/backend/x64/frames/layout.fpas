@@ -342,23 +342,30 @@ begin
     end if;
   end for;
 
+  const Mapped: boolean := not Graph.Runtime and not Graph.Debugging
+    and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
+  // The fields of a frame object are roots in their own right. An optional
+  // caller buffer can still produce a heap result and must keep its count.
+  // Move non-root frame objects off shared FrameDirect spill slots so they
+  // cannot collide with heap-owned values in the same pool.
+  if Mapped and DirectMode and (Objects.Length() > 0) then
+    for V: int64 := 0 to ValCount - 1 do
+      if Target.Direct[V] and not FrameObjects.NeedsRoot(Objects, HeapResults, V) then
+        Target.Direct[V] := false;
+        if (Alloc.ValueReg[V] < 0) and (Alloc.ValueSpill[V] >= 0) then
+          Scratch.SetIdx(ValueFrameBuf, V, Next);
+          Next := Next + 1;
+        end if;
+      end if;
+    end for;
+  end if;
+
   const SlotFrame: array of int64 := Scratch.IdxToArray(SlotFrameBuf, SlotCount);
   const ValueFrame: array of int64 := Scratch.IdxToArray(ValueFrameBuf, ValCount);
   Scratch.Free(SlotFrameBuf);
   Scratch.Free(ValueFrameBuf);
 
-  const Mapped: boolean := not Graph.Runtime and not Graph.Debugging
-    and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
   const Inline: boolean := not Relocatable and Mapped and InlineLink(State, Poll);
-  // The fields of a frame object are roots in their own right. An optional
-  // caller buffer can still produce a heap result and must keep its count.
-  if Mapped and DirectMode and (Objects.Length() > 0) then
-    for V: int64 := 0 to ValCount - 1 do
-      if not FrameObjects.NeedsRoot(Objects, HeapResults, V) then
-        Target.Direct[V] := false;
-      end if;
-    end for;
-  end if;
   const Consumes: boolean := (Transfers.Length() > 0) and Transfers[cast Routine as int64];
   const Actions: array of int64 := Reuse.Pair(
     Code.Program(),

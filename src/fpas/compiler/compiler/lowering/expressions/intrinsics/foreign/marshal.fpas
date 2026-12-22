@@ -35,14 +35,17 @@ end function;
 // register. Panics if the system cannot reserve the memory.
 public function AllocateTemp(Described: int64; Position: int64): int64;
 begin
-  const Size: int64 := SizeOf(Described, Position);
-  const Bytes: int64 := Compound.IntegerRegister((Size + 7) div 8 * 8, Wire.UInt64Type);
-  const NativeAlign: int64 := AlignOf(Described, Position);
+  const Measured: CLayout.Measure := CLayout.Of(Described);
+  if Measured.Size <= 0 then
+    Origin.FailAt(Position, 'The type has no C layout');
+  end if;
+
+  const Bytes: int64 := Compound.IntegerRegister((Measured.Size + 7) div 8 * 8, Wire.UInt64Type);
   const Align: int64 := Compound.IntegerRegister(
-    if NativeAlign < 16 then
+    if Measured.Align < 16 then
       16
     else
-      NativeAlign
+      Measured.Align
     end if, Wire.UInt64Type
   );
   const Block: int64 := Routines.AddRegister(Wire.AddressType);

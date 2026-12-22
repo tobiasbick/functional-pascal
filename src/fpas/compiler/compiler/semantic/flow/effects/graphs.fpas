@@ -310,9 +310,19 @@ begin
   end if;
   var Dependencies: EdgeMap := Maps.Empty(Maps.HashInt64);
   const Groups: array of array of int64 := UnitData.ParallelGroups;
+  var Members: dict of int64 to boolean := [:];
+  for Group: array of int64 in Groups do
+    for Id: int64 in Group do
+      Members[Id] := true;
+    end for;
+  end for;
+
   for Page: array of Model.RefRecord in UnitData.References do
     for Use: Model.RefRecord in Page do
       const Id: int64 := Use.EnclosingSymbol;
+      if not (Id in Members) then
+        continue;
+      end if;
       const Before: array of int64 := case Maps.TryGet(Dependencies, Id) of
         when Some(const Found: array of int64): Found;
         when None: [];

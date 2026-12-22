@@ -503,16 +503,13 @@ begin
         const Next: array of boolean := Parameters(Graph, Flags);
         Scratch.Free(Flags);
         if Next <> ResultRows[Index] then
-          ArrayList.Set(var Rows, Index, Next);
+          ResultRows[Index] := Next;
           Changed := true;
         end if;
       end if;
     end for;
 
     First := false;
-    if Changed then
-      ResultRows := ArrayList.Finish(Rows);
-    end if;
   end while;
 
   return ResultRows;

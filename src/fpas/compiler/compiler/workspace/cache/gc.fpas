@@ -2,6 +2,7 @@
 
 unit Compiler.Workspace.Cache.Gc;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
@@ -173,7 +174,7 @@ begin
   const Budget: int64 := Config.BudgetBytes;
   const LowWater: int64 := Config.LowWaterBytes;
 
-  var Survivors: array of Inventory.EntryRecord := [];
+  var SurvivorsBuf: ArrayList.Buffer of Inventory.EntryRecord := ArrayList.Empty();
   var LiveBytes: int64 := 0;
 
   for Item: Inventory.EntryRecord in Report.Entries do
@@ -199,17 +200,18 @@ begin
           RecordRemoval(var Summary, Item);
         else
           Summary.SkippedCount := Summary.SkippedCount + 1;
-          Survivors := Survivors + [Item];
+          ArrayList.Append(var SurvivorsBuf, Item);
           LiveBytes := LiveBytes + Item.Bytes;
         end if;
       else
-        Survivors := Survivors + [Item];
+        ArrayList.Append(var SurvivorsBuf, Item);
         LiveBytes := LiveBytes + Item.Bytes;
       end if;
     end if;
   end for;
 
-  var Kept: array of Inventory.EntryRecord := [];
+  const Survivors: array of Inventory.EntryRecord := ArrayList.Finish(SurvivorsBuf);
+  var RemainingEntries: int64 := Survivors.Length();
   if (Budget > 0) and (LiveBytes > Budget) then
     const Ordered: array of Inventory.EntryRecord := Arrays.SortBy(Survivors, OldestFirst);
     for Item: Inventory.EntryRecord in Ordered do
@@ -218,19 +220,15 @@ begin
         if TryRemoveEntry(Item, DryRun) then
           RecordRemoval(var Summary, Item);
           LiveBytes := LiveBytes - Item.Bytes;
+          RemainingEntries := RemainingEntries - 1;
         else
           Summary.SkippedCount := Summary.SkippedCount + 1;
-          Kept := Kept + [Item];
         end if;
-      else
-        Kept := Kept + [Item];
       end if;
     end for;
-  else
-    Kept := Survivors;
   end if;
 
-  Summary.RemainingEntries := Kept.Length();
+  Summary.RemainingEntries := RemainingEntries;
   Summary.RemainingBytes := LiveBytes;
   return Summary;
 end function;

@@ -23,11 +23,19 @@ end function;
 // boundary.
 public function BoundedPast(Source: array of uint8; Start: int64; Past: int64; Limit: int64): int64;
 begin
+  if (Limit <= 0) or (Start >= Past) then
+    return Start;
+  end if;
+
   if Past - Start <= Limit then
     return Past;
   end if;
   var Edge: int64 := Start + Limit;
-  while (Source[Edge] >= 128) and (Source[Edge] < 192) do
+  if Edge >= Source.Length() then
+    return Source.Length();
+  end if;
+
+  while (Edge > Start) and (Source[Edge] >= 128) and (Source[Edge] < 192) do
     Edge := Edge - 1;
   end while;
 

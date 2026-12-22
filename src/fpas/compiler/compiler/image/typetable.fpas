@@ -228,6 +228,20 @@ begin
   end case;
 end function;
 
+procedure PushPending(
+  var Pending: ArrayList.Buffer of uint64;
+  Seen: dict of int64 to boolean;
+  Ids: array of uint64
+);
+begin
+  for Value: uint64 in Ids do
+    const Target: int64 := cast Value as int64;
+    if (Target >= Wire.FirstDescriptor) and not (Target in Seen) then
+      ArrayList.Append(var Pending, Value);
+    end if;
+  end for;
+end procedure;
+
 // Report whether Id contains a callable if Callable is set, or an owned resource otherwise.
 public function Property(Id: int64; Callable: boolean): boolean;
 begin
@@ -246,11 +260,12 @@ begin
 
   // A shared or recursive member needs only one visit per search. A later search can see
   // new fields after a forward declaration has been completed.
-  var Pending: array of uint64 := [cast Id as uint64];
+  var Pending: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Append(var Pending, cast Id as uint64);
   var Seen: dict of int64 to boolean := [:];
   var Next: int64 := 0;
-  while Next < Pending.Length() do
-    const Current: int64 := cast Pending[Next] as int64;
+  while Next < ArrayList.Length(Pending) do
+    const Current: int64 := cast ArrayList.Get(Pending, Next) as int64;
     Next := Next + 1;
     if (Current < Wire.FirstDescriptor) or (Current in Seen) then
       continue;
@@ -267,13 +282,13 @@ begin
 
     Seen[Current] := true;
     if Item.Kind = Wire.KindRecord then
-      Pending := Pending + Item.Desc.FieldTypes;
+      PushPending(var Pending, Seen, Item.Desc.FieldTypes);
     elsif Item.Kind = Wire.KindEnum then
       for Variant: Program.VariantDesc in Item.Desc.Variants do
-        Pending := Pending + Variant.FieldTypes;
+        PushPending(var Pending, Seen, Variant.FieldTypes);
       end for;
     else
-      Pending := Pending + [Item.Desc.First, Item.Desc.Second];
+      PushPending(var Pending, Seen, [Item.Desc.First, Item.Desc.Second]);
     end if;
   end while;
 

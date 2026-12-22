@@ -166,7 +166,7 @@ procedure CheckEnum(
   Node: Nodes.Node
 );
 begin
-  var Seen: array of int64 := [];
+  var Seen: dict of int64 to boolean := [:];
   var Id: int64 := Node.FirstChild;
   while Id >= 0 do
     const VariantId: int64 := Id;
@@ -204,7 +204,7 @@ begin
           Report(var UnitData, Item, 'Duplicate enum backing value');
         end if;
 
-        Seen := Seen + [Ordinal];
+        Seen[Ordinal] := true;
       when None:
         Report(var UnitData, Item, 'Enum backing value out of range');
         return;

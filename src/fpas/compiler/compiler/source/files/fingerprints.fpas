@@ -418,9 +418,13 @@ function SelectedDigests(
   Skip: array of string
 ): dict of string to array of uint8;
 begin
+  var Skipped: dict of string to boolean := [:];
+  for Path: string in Skip do
+    Skipped[Path] := true;
+  end for;
   var Digests: dict of string to array of uint8 := [:];
   for Path: string in Files do
-    if not (Path in Skip) then
+    if not (Path in Skipped) then
       Digests[Path] := ContentDigest(Files[Path]);
     end if;
   end for;

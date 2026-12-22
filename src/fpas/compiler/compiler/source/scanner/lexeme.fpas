@@ -2,6 +2,7 @@
 
 unit Compiler.Source.Scanner.Lexeme;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
@@ -333,6 +334,46 @@ begin
   );
 end function;
 
+function JoinTextChunks(Chunks: array of array of uint8; First: int64; Past: int64): array of uint8;
+begin
+  const Span: int64 := Past - First;
+  if Span <= 0 then
+    return [];
+  end if;
+
+  if Span = 1 then
+    return Chunks[First];
+  end if;
+
+  const Mid: int64 := First + Span div 2;
+  return JoinTextChunks(Chunks, First, Mid) + JoinTextChunks(Chunks, Mid, Past);
+end function;
+
+procedure PushTextChunk(
+  var First: array of uint8;
+  var Chunks: ArrayList.Buffer of array of uint8;
+  var Multi: boolean;
+  Piece: array of uint8
+);
+begin
+  if Piece.Length() = 0 then
+    return;
+  end if;
+
+  if not Multi then
+    if First.Length() = 0 then
+      First := Piece;
+      return;
+    end if;
+
+    ArrayList.Append(var Chunks, First);
+    First := [];
+    Multi := true;
+  end if;
+
+  ArrayList.Append(var Chunks, Piece);
+end procedure;
+
 // Read one token from adjacent quoted strings and decimal character codes in Source at Start.
 // Path names the source in diagnostics. Decode controls whether to construct the UTF-8 bytes.
 public function ScanText(
@@ -344,7 +385,9 @@ public function ScanText(
 begin
   const Size: int64 := Source.Length();
   var At: int64 := Start;
-  var Bytes: array of uint8 := [];
+  var First: array of uint8 := [];
+  var Chunks: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var Multi: boolean := false;
   var Elements: int64 := 0;
 
   while true do
@@ -374,17 +417,17 @@ begin
         end if;
 
         if Decode and (At > RunStart) then
-          const Piece: array of uint8 := Arrays.Slice(Source, RunStart, At - RunStart);
-          Bytes := if Bytes.Length() = 0 then
-            Piece
-          else
-            Bytes + Piece
-          end if;
+          PushTextChunk(
+            var First,
+            var Chunks,
+            var Multi,
+            Arrays.Slice(Source, RunStart, At - RunStart)
+          );
         end if;
 
         if (At + 1 < Size) and (Source[At + 1] = 39) then
           if Decode then
-            Bytes := Bytes + [cast 39 as uint8];
+            PushTextChunk(var First, var Chunks, var Multi, [cast 39 as uint8]);
           end if;
 
           At := At + 2;
@@ -445,17 +488,23 @@ begin
       end if;
 
       if Decode then
-        const Encoded: array of uint8 := string.FromCodePoint(Scalar).ToUtf8Bytes();
-        Bytes := if Bytes.Length() = 0 then
-          Encoded
-        else
-          Bytes + Encoded
-        end if;
+        PushTextChunk(
+          var First,
+          var Chunks,
+          var Multi,
+          string.FromCodePoint(Scalar).ToUtf8Bytes()
+        );
       end if;
     end if;
 
     const Following: int64 := SkipBlanks(Source, At);
     if (Following >= Size) or ((Source[Following] <> 39) and (Source[Following] <> 35)) then
+      var Bytes: array of uint8 := First;
+      if Multi then
+        const All: array of array of uint8 := ArrayList.Finish(Chunks);
+        Bytes := JoinTextChunks(All, 0, All.Length());
+      end if;
+
       return TextScan(
         Bytes := Bytes, SingleQuoted := (Elements = 1) and (Source[Start] = 39),
         Past := At

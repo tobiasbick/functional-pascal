@@ -215,6 +215,7 @@ begin
   const ParamModes: array of int64 := Sig.ParamModes;
   const Base: int64 := Compound.AllocateWindow(Parameters, ParamModes);
   const Mark: int64 := Ownership.CleanupCount();
+  var Filled: array of boolean := array.CreateFilled(Parameters.Length(), false);
   var Count: int64 := 0;
   for ArgId: int64 in ArgNodes do
     const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
@@ -232,6 +233,10 @@ begin
       Origin.FailAt(Position, 'Too many arguments');
     end if;
 
+    if Filled[Slot] then
+      Origin.FailAt(Position, 'Duplicate argument');
+    end if;
+
     PassArgument(
       CompileExpression,
       Tree,
@@ -241,6 +246,7 @@ begin
       ParamModes[Slot]
     );
 
+    Filled[Slot] := true;
     Count := Count + 1;
   end for;
 

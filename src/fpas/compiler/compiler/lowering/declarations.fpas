@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Declarations;
 
+uses Std.Collections.Arrays as Arrays;
+
 uses Compiler.Image.Globals as Globals;
 uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Entries as EntryBindings;
@@ -284,10 +286,11 @@ begin
       ImageTypes.SignatureType(ImageWire.VoidType, []),
       0
     );
-    var Bytes: array of uint8 := [];
-    for At: int64 := Row.Start to Row.Past - 1 do
-      Bytes := Bytes + [SourceBytes[At]];
-    end for;
+    const Bytes: array of uint8 := if Row.Past > Row.Start then
+      Arrays.Slice(SourceBytes, Row.Start, Row.Past - Row.Start)
+    else
+      []
+    end if;
 
     Entries[I] := Row with
       Wrapper := Wrapper;

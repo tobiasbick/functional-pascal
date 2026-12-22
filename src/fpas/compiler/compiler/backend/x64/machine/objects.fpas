@@ -24,6 +24,11 @@ procedure PatchRel8(State: Mem.Address; Site: uint64; Target: uint64);
 begin
   if not Code.HasFailed(State) then
     const Dist: int64 := cast Target as int64 - cast Site as int64 - 1;
+    if (Dist < -128) or (Dist > 127) then
+      Code.Put(State, Code.Failed, cast 1 as uint64);
+      return;
+    end if;
+
     Mem.StoreU8(Buffer.Data(Code.Output(State)), Site, cast Dist as uint8);
   end if;
 end procedure;

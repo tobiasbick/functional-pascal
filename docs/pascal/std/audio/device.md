@@ -27,9 +27,15 @@ The values describe the device at startup.
 | `SampleRate` | Frames per second in the Windows shared mix or the Linux hardware stream |
 | `Channels` | Channel count of that mix or stream |
 | `BufferFrames` | Capacity of the client buffer in 48000 Hz stereo frames |
+| `PeriodFrames` | Default Windows engine period or negotiated Linux period in 48000 Hz frames |
 
 The mixer always produces stereo at `A.MixRate`. The device buffer can hold several mixer blocks.
 `Options.BlockFrames` limits each mixer request. The buffer capacity alone cannot tell you the delay to the speakers.
+
+Use [`Measure()`](session.md#measure-a-session) to count underruns during playback.
+On Windows the worker counts an empty client queue when it refills a running stream.
+On Linux it counts recoveries after the device runs out of samples.
+The normal drain at the end of playback does not count. A zero count cannot rule out a fault beyond the client buffer.
 
 ## Play and finish
 
@@ -75,7 +81,8 @@ Automatic selection uses the Windows multimedia playback endpoint.
 The output thread opens a [shared WASAPI stream](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize) for 32-bit floating-point stereo samples.
 Windows converts the rate and channel layout for the endpoint mix.
 The thread waits on a [buffer event](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-seteventhandle) and a control event.
-It uses the current padding to determine how many frames fit.
+It converts the [default engine period](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getdeviceperiod) to the nearest client frame.
+It reads the [current padding](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getcurrentpadding) to determine how many frames fit.
 
 ## Linux
 
@@ -84,6 +91,10 @@ It lists playback nodes such as `/dev/snd/pcmC0D0p` in name order.
 Automatic selection tries each node until one accepts interleaved signed 16-bit little-endian stereo at 48000 Hz.
 `Default` marks the first candidate. The selected endpoint can differ from the desktop default.
 A desktop audio server can already own the device. A system with only a server connection can return `NoOutput`.
+
+The mixer limits each sample to the range from −1 to 1.
+For the [16-bit conversion](../../../../src/fpas/std/audio/pcm.fpas), the driver scales by 32768 and rounds halfway values away from zero.
+It maps the positive limit to 32767 and the negative limit to −32768.
 
 The output thread waits on the PCM descriptor and a control descriptor.
 It retains unwritten frames after a short write and prepares the device again after an underrun.

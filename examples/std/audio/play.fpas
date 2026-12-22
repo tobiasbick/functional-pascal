@@ -30,7 +30,7 @@ begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
   Console.WriteLn(
-    $"Output {Info.SampleRate} Hz · {Info.Channels} channels · buffer {Info.BufferFrames} frames"
+    $"Output {Info.SampleRate} Hz · {Info.Channels} channels · period {Info.PeriodFrames} frames · buffer {Info.BufferFrames} frames"
   );
   if (Source = '--tone') or (Source = '--probe') then
     const Sound: A.Clip := try A.Clip.Tone(440.0, 14400);

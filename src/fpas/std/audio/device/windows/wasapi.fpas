@@ -31,6 +31,8 @@ end record;
 public type Port = record
   // Endpoint mix and client buffer capacity.
   public Info: Model.OutputInfo;
+  // Empty queues observed when refilling a running stream.
+  public Underruns: int64 := 0;
   Client: Com.Address;
   Writer: Com.Address;
   OwnsCom: boolean;
@@ -59,6 +61,18 @@ function Connect(
 ): result of (Port, Pcm.AudioError);
 begin
   const Mix: Wave := try MixFormat(Client);
+  const GetPeriod: cpointer of function(
+    This: Com.Address;
+    var DefaultPeriod: int64;
+    Minimum: uint64
+  ): int32 := C.Assume(Com.Method(Client, 9));
+  var Period: int64 := 0;
+  discard try Com.Check(GetPeriod(Client, var Period, 0));
+  // REFERENCE_TIME counts 100 ns units. Convert to the client frame clock.
+  if (Period < 105) or (Period > 10000000) then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+  const PeriodFrames: int64 := (Period * Pcm.MixRate + 5000000) div 10000000;
   const Init: cpointer of function(
     This: Com.Address;
     Mode: int32;
@@ -99,7 +113,8 @@ begin
   discard try Com.Check(Service(Client, var Id, var Writer));
   const Info: Model.OutputInfo := Model.OutputInfo(
     Endpoint := Endpoint, SampleRate := cast Mix.Rate as int64,
-    Channels := cast Mix.Channels as int64, BufferFrames := cast Frames as int64
+    Channels := cast Mix.Channels as int64, BufferFrames := cast Frames as int64,
+    PeriodFrames := PeriodFrames
   );
   return Ok(Port(Info := Info, Client := Client, Writer := Writer.Unwrap(), OwnsCom := Owned));
 end function;
@@ -131,8 +146,7 @@ begin
   end case;
 end function;
 
-// Return the number of frames that fit in Sink at the current device position.
-public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+function Space(Sink: Port): result of (int64, Pcm.AudioError);
 ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
   or ((Value.Unwrap() >= 0) and (Value.Unwrap() <= Sink.Info.BufferFrames));
 begin
@@ -147,6 +161,19 @@ begin
   end if;
 
   return Ok(Sink.Info.BufferFrames - (cast Used as int64));
+end function;
+
+// Return the writable frames in Sink. Count an empty running queue only during refill.
+public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
+  or ((Value.Unwrap() >= 0) and (Value.Unwrap() <= Sink.Info.BufferFrames));
+begin
+  const Free: int64 := try Space(Sink);
+  if Sink.Running and (Free = Sink.Info.BufferFrames) then
+    Sink.Underruns := Sink.Underruns + 1;
+  end if;
+
+  return Ok(Free);
 end function;
 
 // Write Count complete stereo frames from Block at First to Sink. Return the number accepted.
@@ -206,8 +233,8 @@ begin
   if not Sink.Running then
     return Ok(true);
   end if;
-  const Space: int64 := try Available(var Sink);
-  if Space < Sink.Info.BufferFrames then
+  const Free: int64 := try Space(Sink);
+  if Free < Sink.Info.BufferFrames then
     return Ok(false);
   end if;
 

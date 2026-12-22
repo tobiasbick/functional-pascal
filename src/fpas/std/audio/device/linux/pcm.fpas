@@ -9,7 +9,6 @@ uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Sound;
 uses Std.Interop.C as C;
-uses Std.Math as Math;
 
 library System
   linux 'libc.so.6';
@@ -36,6 +35,8 @@ function CloseFd(Id: int32): int32 external System name 'close';
 public type Port = record
   // Selected PCM node and accepted hardware buffer.
   public Info: Model.OutputInfo;
+  // Playback underruns detected while refilling the device.
+  public Underruns: int64 := 0;
   Id: int32;
   Running: boolean := false;
   Filled: boolean := false;
@@ -55,12 +56,17 @@ end function;
 
 function Connect(Id: int32; Device: Model.Output): result of (Port, Sound.AudioError);
 begin
-  const Count: int64 := try Params.Configure(Id);
+  var Period: int64 := 0;
+  const Count: int64 := try Params.Configure(Id, var Period);
   discard try Command(Id, PrepareCommand);
   return Ok(
     Port(
       Id := Id, Info := Model.OutputInfo(
-        Endpoint := Device, SampleRate := Sound.MixRate, Channels := 2, BufferFrames := Count
+        Endpoint := Device,
+        SampleRate := Sound.MixRate,
+        Channels := 2,
+        BufferFrames := Count,
+        PeriodFrames := Period
       )
     )
   );
@@ -128,6 +134,7 @@ begin
   end if;
 
   Sink.Recoveries := Sink.Recoveries + 1;
+  Sink.Underruns := Sink.Underruns + 1;
   return Prepare(var Sink);
 end function;
 
@@ -161,15 +168,6 @@ begin
   end case;
 end function;
 
-function Sample(Value: float32): int16;
-begin
-  if Value >= 0.999969482421875 then
-    return 32767;
-  end if;
-
-  return cast Math.RoundAwayFromZero((cast Value as float64) * 32768.0) as int16;
-end function;
-
 // Convert Count stereo frames at First in Block for Sink. Return only complete frames written.
 // A zero count leaves the same packet pending for the next notification.
 public function Write(
@@ -184,12 +182,13 @@ ensures (Value: result of (int64, Sound.AudioError)): not Value.IsOk()
   or ((Value.Unwrap() >= 0) and (Value.Unwrap() <= Count));
 begin
   using const Data: C.Block of int16 := C.Allocate(2 * Count);
+  const Base: cpointer of int16 := Data.Address();
   for I: int64 := 0 to 2 * Count - 1 do
-    Data.Store(I, Sample(Block.Samples[First * 2 + I]));
+    C.Store(C.Offset(Base, I), Sound.Signed16(Block.Samples[First * 2 + I]));
   end for;
 
   for Attempt: int64 := 1 to 4 do
-    const Bytes: int64 := Send(Sink.Id, Data.Address(), cast (4 * Count) as uint64);
+    const Bytes: int64 := Send(Sink.Id, Base, cast (4 * Count) as uint64);
     if Bytes >= 0 then
       if (Bytes > 4 * Count) or ((Bytes mod 4) <> 0) then
         return Error(Sound.AudioError.DeviceLost);

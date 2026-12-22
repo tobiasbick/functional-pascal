@@ -56,6 +56,7 @@ The program uses `Unwrap` for a short example. See the [two-voice example](examp
 The output thread owns the mixer. It processes commands in the order that the caller submits them.
 An idle worker waits for a command, a decoder reply, a device request or closure.
 It can start and stop voices without a device request.
+It handles up to 64 messages before it checks the device again. Decoder replies count toward this limit.
 
 | Call on the session | Successful result |
 | --- | --- |
@@ -64,6 +65,7 @@ It can start and stop voices without a device request.
 | `Control(Id, Action)` | `true` when the queue accepts the [`Change`](mixer.md#control-a-voice) |
 | `SetBusGain(Group, Gain, Frames)` | `true` when the queue accepts the gain ramp |
 | `Poll()` | The oldest unread `Event` in `Some`, or `None` when the queue is empty |
+| `Measure()` | [Measurements](#measure-a-session) since the previous call on either kind of session |
 | `OutputInfo()` | The [endpoint properties](device.md#select-an-output) or `None` for simulated output |
 | `WaitIdle(TimeoutMs)` | `true` when [native playback has drained](device.md#play-and-finish), or `false` after the timeout |
 | `Advance(Frames)` | A simulated [`Block`](../audio.md#drive-the-mixer) with exactly `Frames` stereo pairs at 48000 Hz |
@@ -78,6 +80,31 @@ On a simulated device, `Advance` waits for all earlier commands and the requeste
 Request 1 through `BlockFrames` frames. A request outside this range returns `InvalidRange` and leaves the clock unchanged.
 The worker publishes events for this block before it returns the block.
 An explicit request with no playing voices produces silence and advances the clock.
+
+## Measure a session
+
+Call `discard try Audio.Measure()` after warmup. This call enables timing until the session closes and returns empty counters.
+Call `const Stats: A.Measurements := try Audio.Measure()` to read the interval and start the next one.
+Both calls wait for earlier commands. They leave the event queue and the playback clock unchanged.
+If admission returns `Full`, the current interval continues.
+
+| Field | What the worker counts |
+| --- | --- |
+| `Frames` | Stereo frames rendered, including silence |
+| `Blocks` | Calls to the mixer, including short blocks |
+| `FullBlocks` | Calls that rendered exactly `Options.BlockFrames` frames |
+| `MixNs` | Elapsed nanoseconds inside the mixer for the first 512 full blocks in order |
+| `Late` | Calls that took longer than the duration of their own output, including short blocks |
+| `Starved` | Missing output frames summed over running streams |
+| `Underruns` | [Empty device queues or playback underruns](device.md#select-an-output). Simulated output always reports zero. |
+| `Commands` | Play, stream, control and bus gain commands that the worker processed |
+| `CommandNs` | Total elapsed nanoseconds that the worker spent processing these commands |
+
+`FullBlocks` continues to increase after the time array fills.
+For complete timing data, read often enough that `Stats.FullBlocks = Stats.MixNs.Length()`.
+Short blocks can account for all calls on a device with a small period.
+Timing excludes file reads, waits for the device and sample transfer.
+Use the [playback benchmark](benchmark.md#measure-playback) to measure the time that the caller spends in `Advance` separately.
 
 ## Stream a WAV file
 
@@ -148,18 +175,19 @@ Closing stops admission and wakes the worker even when the command queue is full
 A native device discards any samples still in its buffer.
 The worker processes accepted commands. It ends the remaining voices at the current output boundary, including paused voices and unfinished fades.
 `Close` joins the output thread and all decoders. Each decoder closes its file on exit. Calling `Close` again has no effect.
-After closure, `Poll` can drain the remaining events. Commands, `WaitIdle` and `Advance` return `Closed`.
+After closure, `Poll` can drain the remaining events. Commands, `Measure`, `WaitIdle` and `Advance` return `Closed`.
 
 Invalid limits return `InvalidOptions` before startup. A failure to create a mixer identity returns `SessionUnavailable`.
 If the worker misses the two-second startup wait, the session cancels the start, joins the worker and returns `StartupTimeout`.
 A decoder that misses its two-second opening deadline reports `Failed` with `StartupTimeout`. Check the thread limit if another child occupies the last slot.
-If a simulated block reply takes more than ten seconds, the session shuts down and returns `OutputTimeout`.
+If a measurement or simulated block reply takes more than ten seconds, the session shuts down and returns `OutputTimeout`.
 These waits detect missing replies. They do not determine the sample rate.
 
 ## Source
 
 - [Session lifetime, voice admission and public operations](../../../../src/fpas/std/audio/session/lifetime.fpas)
 - [Commands, events and queue capacity](../../../../src/fpas/std/audio/session/protocol.fpas)
+- [Playback counters and timing samples](../../../../src/fpas/std/audio/session/metrics.fpas)
 - [Native playback and simulated requests](../../../../src/fpas/std/audio/session/output.fpas)
 - [Mixer commands and decoder replies](../../../../src/fpas/std/audio/session/worker.fpas)
 - [File ownership and block reads](../../../../src/fpas/std/audio/session/decoder.fpas)

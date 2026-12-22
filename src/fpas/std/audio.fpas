@@ -8,6 +8,7 @@ uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Lifetime as Sessions;
+uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Sources as Sources;
 
@@ -40,6 +41,9 @@ public type OutputInfo = Model.OutputInfo;
 
 // A mixer thread and its file decoders. Acquire the owner with `using const`.
 public type Session = Sessions.Session;
+
+// Output activity between calls to Session.Measure.
+public type Measurements = Metrics.Measurements;
 
 // A start, completion, voice or device failure, or command rejection from a session.
 public type Event = Protocol.Event;

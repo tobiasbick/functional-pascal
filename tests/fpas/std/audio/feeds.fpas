@@ -139,7 +139,7 @@ begin
   const Layout: A.Format := A.Format(SampleRate := 44100, Channels := 2);
   var Data: array of float32 := array.CreateFilled(18002, cast 0.0 as float32);
   for I: int64 := 0 to 9000 do
-    const Value: float32 := cast ((cast (I mod 16) as float64) / 16.0) as float32;
+    const Value: float32 := cast ((cast (I mod 257) as float64) / 257.0) as float32;
     Data[2 * I] := Value;
     Data[2 * I + 1] := -Value;
   end for;
@@ -172,6 +172,45 @@ begin
 
   Assert.Equal(0, Streamed.ActiveVoices());
   Assert.Equal(A.Poll(var Full).Unwrap().OutputFrame, A.Poll(var Streamed).Unwrap().OutputFrame);
+end procedure;
+
+@Test.Fact
+procedure WrapsUnalignedStereoBlocksAndInterpolatesAcrossTheRing();
+begin
+  const Layout: A.Format := A.Format(SampleRate := 24000, Channels := 2);
+  const Data: array of float32 := array.Generate(
+    2 * 11265, function(I: int64): float32 begin
+      return cast ((cast ((I mod 257) - 128) as float64) / 128.0) as float32;
+    end function
+  );
+  const Limits: A.Options := A.Options(BlockFrames := 4096);
+  var Reference: A.Mixer := A.Mixer.Create(Limits).Unwrap();
+  var Mix: A.Mixer := A.Mixer.Create(Limits).Unwrap();
+  discard A.Play(var Reference, A.Clip.FromPcm(Layout, Data).Unwrap(), A.Playback()).Unwrap();
+  const Pipe: A.Feed := A.Feed.Start(var Mix, Layout, A.Playback()).Unwrap();
+  var Start: int64 := 0;
+  for Count: int64 in [8192, 1, 1024, 2048] do
+    const Past: int64 := Start + Count;
+    const Clip: A.Clip := A.Clip.FromPcm(Layout, Data[Start * 2..Past * 2 - 1]).Unwrap();
+    discard Pipe.Push(var Mix, Clip).Unwrap();
+    if Start = 0 then
+      // Retain a suffix of the first page when the next write wraps.
+      Assert.Equal(A.Render(var Reference, 3).Unwrap(), A.Render(var Mix, 3).Unwrap());
+    elsif Start = 8192 then
+      Assert.Equal(A.Render(var Reference, 2048).Unwrap(), A.Render(var Mix, 2048).Unwrap());
+    elsif Start = 8193 then
+      Assert.Equal(A.Render(var Reference, 4096).Unwrap(), A.Render(var Mix, 4096).Unwrap());
+    end if;
+
+    Start := Past;
+  end for;
+
+  discard Pipe.Finish(var Mix).Unwrap();
+  while Reference.ActiveVoices() <> 0 do
+    Assert.Equal(A.Render(var Reference, 333).Unwrap(), A.Render(var Mix, 333).Unwrap());
+  end while;
+
+  Assert.Equal(11265, A.Poll(var Mix).Unwrap().Position.Frame);
 end procedure;
 
 end unit;

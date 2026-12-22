@@ -9,6 +9,7 @@ Use [`Session.Open`](audio/device.md) for native playback on Windows and Linux.
 Use [`Session.OpenSimulated`](audio/session.md) to request blocks on a separate thread without an audio device.
 Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-a-wav-file) for WAV files.
 Each file has its own decoder thread.
+Call [`Session.Measure`](audio/session.md#measure-a-session) to check mixing times, stream starvation and device underruns.
 Try the [silent probe](audio/examples.md#play-on-a-device) or create and play [Harbor Chimes](audio/examples.md).
 
 ## Mix two voices
@@ -92,4 +93,4 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 ## Source
 
 - [Public API and offline mixer](../../../src/fpas/std/audio.fpas)
-- [PCM format, limits and errors](../../../src/fpas/std/audio/pcm.fpas)
+- [PCM format, signed samples, limits and errors](../../../src/fpas/std/audio/pcm.fpas)

@@ -133,8 +133,7 @@ begin
   Stream.Version := Stream.Version + 1;
   Live.Frame := Cursor.Frame;
   Live.Part := Cursor.Part;
-  Live.Data := [];
-  Live.Base := Cursor.Frame;
+  Live.Origin := Cursor.Frame;
   Live.Past := Cursor.Frame;
   Live.Ready := false;
   Live.Closed := false;

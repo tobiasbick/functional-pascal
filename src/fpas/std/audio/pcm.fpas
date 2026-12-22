@@ -90,5 +90,28 @@ public type Limits = record
   end function;
 end record;
 
+// Convert one limited mixer sample to signed 16-bit PCM. Round ties away from zero.
+public function Signed16(Value: float32): int16;
+requires (Value >= -1.0) and (Value <= 1.0);
+ensures (Sample: int16): ((Value >= 0.0) and (Sample >= 0)) or ((Value <= 0.0) and (Sample <= 0));
+begin
+  const Scaled: float64 := (cast Value as float64) * 32768.0;
+  if Scaled >= 32767.0 then
+    return 32767;
+  end if;
+
+  // Avoid a foreign call per sample. Around 1.5 * 2^52 the float64 spacing is one.
+  // Adding and removing the bias rounds to even. Correct only ties rounded toward zero.
+  const Bias: float64 := 6755399441055744.0;
+  const Rounded: float64 := (Scaled + Bias) - Bias;
+  if (Scaled > 0.0) and (Scaled - Rounded = 0.5) then
+    return cast (Rounded + 1.0) as int16;
+  elsif (Scaled < 0.0) and (Scaled - Rounded = -0.5) then
+    return cast (Rounded - 1.0) as int16;
+  end if;
+
+  return cast Rounded as int16;
+end function;
+
 end unit;
 

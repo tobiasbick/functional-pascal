@@ -1,0 +1,156 @@
+// [Documentation](../../../docs/pascal/std/audio/testing.md)
+
+program PlaybackFaults;
+
+uses Std.Audio as A;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Metrics as Metrics;
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Test.Assert as Assert;
+
+// Check the exact midpoint and a value on each side for every pair of signed samples.
+procedure Conversion();
+begin
+  Assert.Equal(cast -32768 as int16, Pcm.Signed16(-1.0));
+  Assert.Equal(cast 32767 as int16, Pcm.Signed16(1.0));
+  for Low: int64 := -32768 to 32766 do
+    const Mid: float64 := (cast Low as float64) + 0.5;
+    const Step: float64 := 1.0 / 512.0;
+    const Tie: int64 := if Low < 0 then
+      Low
+    else
+      Low + 1
+    end if;
+    Assert.Equal(cast Low as int16, Pcm.Signed16(cast ((Mid - Step) / 32768.0) as float32));
+    Assert.Equal(cast Tie as int16, Pcm.Signed16(cast (Mid / 32768.0) as float32));
+    Assert.Equal(cast (Low + 1) as int16, Pcm.Signed16(cast ((Mid + Step) / 32768.0) as float32));
+  end for;
+end procedure;
+
+// Use exact durations to check the deadline without depending on the test host's speed.
+procedure Deadlines();
+begin
+  var Counters: A.Measurements := A.Measurements();
+  discard Metrics.Take(var Counters);
+  const Small: A.Block := A.Block(
+    Samples := array.CreateFilled(6, cast 0 as float32),
+    Clipped := 0,
+    Starved := 2
+  );
+  const Full: A.Block := A.Block(
+    Samples := array.CreateFilled(12, cast 0 as float32),
+    Clipped := 0,
+    Starved := 0
+  );
+  Metrics.RecordBlock(var Counters, Small, 62500, 6);
+  Metrics.RecordBlock(var Counters, Small, 62501, 6);
+  Metrics.RecordBlock(var Counters, Full, 125000, 6);
+  const Values: A.Measurements := Metrics.Take(var Counters);
+  Assert.Equal(1, Values.Late);
+  Assert.Equal(4, Values.Starved);
+  Assert.Equal(12, Values.Frames);
+  Assert.Equal([cast 125000 as uint64], Values.MixNs);
+end procedure;
+
+function ShortWrites(Within: Threads.Scope; Clip: A.Clip): result of (boolean, A.AudioError);
+requires Clip.Frames() = 8;
+begin
+  const Settings: A.Options := A.Options(OutputId := 'short', BlockFrames := 8);
+  const Level: A.Playback := A.Playback(Gain := 0.75, Pan := 0.25);
+  var Mix: A.Mixer := try A.Mixer.Create(Settings);
+  discard try A.Play(var Mix, Clip, Level);
+  const Reference: A.Block := try A.Render(var Mix, 8);
+  Console.WriteLn(Reference.Samples);
+
+  using const Audio: A.Session := try A.Session.Open(Within, Settings);
+  discard try Audio.Measure();
+  const Id: A.Voice := try Audio.Play(Clip, Level);
+  Assert.IsTrue(try Audio.WaitIdle(2000));
+  const Stats: A.Measurements := try Audio.Measure();
+  Assert.Equal(1, Stats.Blocks);
+  Assert.Equal(1, Stats.Underruns);
+  Assert.Equal(8, Stats.Frames);
+  Audio.Close();
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(
+    A.Event.Ended(
+      Done with
+        Id := Id;
+      end with
+    ), Audio.Poll().Unwrap()
+  );
+  return Ok(Audio.Poll() is None);
+end function;
+
+function Fail(
+  Within: Threads.Scope;
+  Clip: A.Clip;
+  Mode: string;
+  Cause: A.AudioError
+): result of (boolean, A.AudioError);
+requires Clip.Frames() = 8;
+begin
+  const Settings: A.Options := A.Options(
+    OutputId := Mode,
+    BlockFrames := 8,
+    MaxVoices := 1,
+    MaxReports := 1
+  );
+  using const Audio: A.Session := try A.Session.Open(Within, Settings);
+  const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 8)));
+  const Id: A.Voice := try Audio.Play(Clip, Loop);
+  // Failure can close the inbox just before the owner submits the wait.
+  const Wait: result of (boolean, A.AudioError) := Audio.WaitIdle(2000);
+  Assert.IsTrue((Wait is Error(A.AudioError.DeviceLost)) or (Wait = Error(Cause)));
+  Assert.IsTrue(Audio.Control(Id, A.Change.Pause) is Error(A.AudioError.DeviceLost));
+  Assert.IsTrue(Audio.Measure() is Error(A.AudioError.DeviceLost));
+  Audio.Close();
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  Assert.Equal(A.Event.OutputFailed(Cause, 8), Audio.Poll().Unwrap());
+  Assert.Equal(A.Event.Failed(Id, Cause, 8), Audio.Poll().Unwrap());
+  return Ok(Audio.Poll() is None);
+end function;
+
+function Cancel(Within: Threads.Scope; Clip: A.Clip): result of (boolean, A.AudioError);
+requires Clip.Frames() = 8;
+begin
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := 'cancel'));
+  const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 8)));
+  const Id: A.Voice := try Audio.Play(Clip, Loop);
+  Assert.IsFalse(try Audio.WaitIdle(25));
+  discard try Audio.Control(Id, A.Change.Stop(128));
+  Audio.Close();
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  const Done: A.Completion := A.Completion(
+    Id := Id,
+    Reason := A.EndReason.Stopped,
+    OutputFrame := 8,
+    Position := A.Cursor(Frame := 0, Fraction := 0.0)
+  );
+  Assert.Equal(A.Event.Ended(Done), Audio.Poll().Unwrap());
+  return Ok(Audio.Poll() is None);
+end function;
+
+function Probe(Within: Threads.Scope): result of (boolean, A.AudioError);
+begin
+  const Clip: A.Clip := try A.Clip.FromPcm(
+    A.Format(Channels := 2), [
+      1.0, -0.5, 0.25, 0.0, -1.0, 0.125, -0.25, 0.75, 0.5, 0.25, 0.625, -0.125, 0.0, 0.5, -0.5, 1.0
+    ]
+  );
+  Assert.IsTrue(try Fail(Within, Clip, 'loss', A.AudioError.DeviceLost));
+  Assert.IsTrue(try Fail(Within, Clip, 'timeout', A.AudioError.OutputTimeout));
+  Assert.IsTrue(try Cancel(Within, Clip));
+  return ShortWrites(Within, Clip);
+end function;
+
+begin
+  Conversion();
+  Deadlines();
+  Assert.IsTrue(Threads.Run(Probe, 1).Unwrap());
+end;
+
+end program;
+

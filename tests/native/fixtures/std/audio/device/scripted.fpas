@@ -1,0 +1,134 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/testing.md)
+
+unit Std.Audio.Device.Scripted;
+
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Console as Console;
+
+// Test endpoint in a disposable copy of the SDK. No OS audio device is opened.
+public type Port = record
+  // Identity and capacity visible to the owner.
+  public Info: Model.OutputInfo;
+  // Simulated underruns since the last refill.
+  public Underruns: int64 := 0;
+  Calls: int64 := 0;
+  Written: array of float32 := [];
+end record;
+
+// Select the script in Settings and accept the native wake resources in Events.
+public function Open(
+  Settings: Model.Options;
+  Events: Signals.Pair
+): result of (Port, Pcm.AudioError);
+requires Settings.IsValid() and (Events.Control <> 0);
+ensures (Value: result of (Port, Pcm.AudioError)): Value.IsOk();
+begin
+  const Endpoint: Model.Output := Model.Output(
+    Id := Settings.OutputId,
+    Name := 'Test',
+    Default := false
+  );
+  return Ok(
+    Port(
+      Info := Model.OutputInfo(
+        Endpoint := Endpoint,
+        SampleRate := Pcm.MixRate,
+        Channels := 2,
+        BufferFrames := 8,
+        PeriodFrames := 2
+      )
+    )
+  );
+end function;
+
+// Return a smaller window after a blocked write. Disconnect Sink on the loss path.
+public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() <= 8);
+begin
+  if Sink.Calls > 0 then
+    case Sink.Info.Endpoint.Id of
+      when 'loss':
+        return Error(Pcm.AudioError.DeviceLost);
+      when 'cancel':
+        return Ok(0);
+      else
+        null;
+    end case;
+  end if;
+
+  return Ok(
+    if Sink.Calls = 2 then
+      2
+    else
+      8
+    end if
+  );
+end function;
+
+// Append up to Count frames from Block at First to Sink. Return the actual count.
+public function Write(
+  var Sink: Port;
+  Block: Model.Block;
+  First: int64;
+  Count: int64
+): result of (int64, Pcm.AudioError);
+requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count);
+ensures (Value: result of (int64, Pcm.AudioError)): Value.IsOk() and (Value.Unwrap() <= Count);
+begin
+  Sink.Calls := Sink.Calls + 1;
+  if Sink.Calls = 2 then
+    Sink.Underruns := Sink.Underruns + 1;
+    return Ok(0);
+  end if;
+  const Sent: int64 := if (Sink.Calls = 1) and (Count > 3) then
+    3
+  else
+    Count
+  end if;
+  Sink.Written := Sink.Written + Block.Samples[First * 2..(First + Sent) * 2 - 1];
+  return Ok(Sent);
+end function;
+
+// Return whether Sink received a packet.
+public function Start(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  return Ok(Sink.Calls > 0);
+end function;
+
+// Return true after all pending data in Sink has been accepted.
+public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  if (Sink.Calls <> 0) and (Sink.Info.Endpoint.Id = 'short') and (Sink.Calls <> 4) then
+    panic('Premature drain');
+  end if;
+
+  return Ok(true);
+end function;
+
+// Wait for control on a stalled Sink for Milliseconds. Otherwise return scripted readiness.
+public function Wait(
+  Sink: Port;
+  Events: Signals.Pair;
+  Milliseconds: uint64
+): result of (boolean, Pcm.AudioError);
+requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
+begin
+  if Sink.Info.Endpoint.Id = 'cancel' then
+    return Signals.Wait(Events, -1, Milliseconds);
+  end if;
+
+  return Ok(Sink.Info.Endpoint.Id <> 'timeout');
+end function;
+
+// Print the samples accepted by Sink for comparison with the offline reference.
+public procedure Close(Sink: Port);
+begin
+  if Sink.Info.Endpoint.Id = 'short' then
+    Console.WriteLn(Sink.Written);
+  end if;
+end procedure;
+
+end unit;
+

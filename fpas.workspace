@@ -53,6 +53,7 @@
     "benchmarks/workloads/lifetimes.fpasproj",
     "benchmarks/workloads/lifetimes-serial.fpasproj",
     "benchmarks/audio/mixer.fpasproj",
+    "benchmarks/audio/playback.fpasproj",
     "benchmarks/graphics/sprites.fpasproj",
     "benchmarks/benchmarks.fpasproj"
   ]

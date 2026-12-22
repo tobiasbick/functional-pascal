@@ -16,9 +16,10 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | [Mixing](../../../../tests/fpas/std/audio/mixing.fpas) | Silence, final block length, immutable clips, off-center impulses, opposite channels, tone overlap, gain ramps and clipping |
 | [Resampling](../../../../tests/fpas/std/audio/resampling.fpas) | Linear interpolation, exact rate conversion, repeated wraps, fractional positions and independence from block size |
 | [Voice limits](../../../../tests/fpas/std/audio/voices.fpas) | Slot reuse, stale IDs, clip seeks, command rollback, 64 voices, report capacity and stable order |
-| [PCM feeds](../../../../tests/fpas/std/audio/feeds.fpas) | Initial prefill, full and closed feeds, missing interpolation neighbors, stopping during starvation and streamed stereo equivalence |
+| [PCM feeds](../../../../tests/fpas/std/audio/feeds.fpas) | Initial prefill, full and closed feeds, missing interpolation neighbors, stopping during starvation and stereo interpolation across page boundaries after unaligned writes |
 | [WAV decoding](../../../../tests/fpas/std/audio/wav.fpas) | Sample extrema, every byte split, chunk bounds, invalid floats, seeks, file closure and truncation |
 | [Simulated output](../../../../tests/fpas/std/audio/session.fpas) | Exact offline agreement, command order, slot reuse, simultaneous completions and 256 voices |
+| [Measurements](../../../../tests/fpas/std/audio/measurements.fpas) | Interval boundaries, short blocks, command counts, unchanged events and the 512-sample limit |
 | [File streaming](../../../../tests/fpas/std/audio/streaming.fpas) | Concurrent effects and streams, loop wraps, seeks, late reads, cancellation, limits and file errors |
 | [Queue limits](../../../../tests/fpas/std/audio/queues.fpas) | Repeated reuse, stale controls, full queues, reservation rollback and terminal events after closure |
 | [Session lifetime](../../../../tests/fpas/std/audio/lifetime.fpas) | Idle wake, startup timeout, automatic release, session isolation and shutdown with paused, fading and queued voices |
@@ -66,6 +67,21 @@ Place a nonfinite sample just beyond the 8192-frame buffer of a paused stream.
 Keep a second decoder queued at the thread limit until its opening deadline.
 Close the first stream with the full buffer. Check that the first decoder never reads the invalid sample.
 
+## Force output faults
+
+The [native test](../../../../tests/native/audio/faults.fpas) copies the published standard library to a temporary directory.
+It substitutes a [scripted endpoint](../../../../tests/native/fixtures/std/audio/device/scripted.fpas) for the OS driver in that copy.
+The [test program](../../../../tests/native/audio/faultprobe.fpas) runs the normal output worker and uses the OS control signal.
+It needs no audio hardware.
+It also checks the signed 16-bit conversion at both limits.
+For each of the 65535 intervals between adjacent values it tests the midpoint and a value on each side.
+
+- Accept 3, 0, 2 and 3 frames from one eight-frame block. Compare all 16 samples and the completion with the offline mixer.
+- Report one underrun on the blocked write. Require one mixer call and one underrun in the interval.
+- Remove the endpoint or time out the device wait. Expect one `OutputFailed` and one `Failed` at the same mixer boundary.
+  Reject subsequent commands and measurements.
+- Stop a looping voice during a partial write and close immediately. Require one `Stopped` report.
+
 ## Check native output
 
 Use the [silent probe](examples.md#play-on-a-device) to check one [device](device.md).
@@ -79,7 +95,10 @@ bin/fpas test --filter Tests.Fpas.Std.Audio.Device tests/fpas/std/audio-tests.fp
 ```
 
 Check pause, resume, a short wait that expires, normal completion and cancellation during a loop.
-Open the same ID again after closure. Reserve only one child and start a file stream.
+Reopen the same ID eight times. During each idle interval, expect zero mixer calls, no old events and rejection of the old voice ID.
+Start a muted loop, request a fade and close during playback. Collect one terminal event per loop.
+
+Reserve only one child and start a file stream.
 The decoder must miss its opening deadline. Expect `WaitIdle` to finish and `Poll` to report `StartupTimeout`.
 
 ### Device results
@@ -108,5 +127,6 @@ These checks do not measure analog output, audible quality or end-to-end delay.
 
 ## Measure separately
 
-Use the [release benchmark](benchmark.md) for block timing and aliasing.
+Use the [release benchmarks](benchmark.md) for block timing, aliasing and sustained playback.
+See the [playback results](../../../future/game/audio/playback.md) for the measured devices and the loopback test.
 Offline tests do not establish device latency, driver support or sustained real-time playback.

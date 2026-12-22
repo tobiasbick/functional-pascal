@@ -6,6 +6,7 @@ uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Sources as Sources;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Threads as Threads;
@@ -48,6 +49,9 @@ public type Decoder = Threads.Handle of (int64, Pcm.AudioError);
 // One reply to the owner waiting for the native playback queue to drain.
 public type IdleReply = Boxes.Mailbox of result of (boolean, Pcm.AudioError);
 
+// One reply to the owner requesting an interval of playback statistics.
+public type MeasurementReply = Boxes.Mailbox of Metrics.Measurements;
+
 // Information returned by the worker after successful initialization.
 public type Startup = record
   // The worker's reservation keys for the owner.
@@ -68,6 +72,8 @@ public type Request = enum
   BusGain(Group: Model.Bus; Target: float64; Frames: int64);
   // Notify Reply when all playing voices and queued samples have drained.
   WaitIdle(Reply: IdleReply);
+  // Start measuring the next interval and send the previous counters to Reply.
+  Measure(Reply: MeasurementReply);
   // The simulated device requests Frames stereo pairs.
   Pull(Frames: int64);
 end enum;

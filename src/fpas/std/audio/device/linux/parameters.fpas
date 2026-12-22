@@ -195,11 +195,12 @@ begin
   C.Store(Params.Requested, cast $000fff07 as uint32);
 end procedure;
 
-// Negotiate interleaved stereo on Id. Return the accepted buffer capacity in frames.
-public function Configure(Id: int32): result of (int64, Pcm.AudioError);
+// Negotiate stereo on Id. Set PeriodFrames and return the buffer capacity in frames.
+public function Configure(Id: int32; var PeriodFrames: int64): result of (int64, Pcm.AudioError);
 requires Id >= 0;
 ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
-  or ((Value.Unwrap() >= 512) and (Value.Unwrap() <= 8192));
+  or ((Value.Unwrap() >= 512) and (Value.Unwrap() <= 8192) and (PeriodFrames > 0)
+  and (PeriodFrames <= Value.Unwrap()));
 begin
   using const Protocol: C.Block of uint32 := C.Allocate(1);
   discard try Apply(Id, Version, C.Erase(Protocol.Address()));
@@ -231,6 +232,7 @@ begin
   C.Store(Sw.Start, (cast Buffer as uint64) + 1);
   C.Store(Sw.Stop, cast Buffer as uint64);
   discard try Apply(Id, ApplySoftware, C.Erase(Sw));
+  PeriodFrames := cast Period as int64;
   return Ok(cast Buffer as int64);
 end function;
 

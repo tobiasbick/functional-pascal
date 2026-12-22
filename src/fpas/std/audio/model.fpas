@@ -34,6 +34,8 @@ public type OutputInfo = record
   public Channels: int64;
   // Capacity of the client buffer in 48000 Hz stereo frames.
   public BufferFrames: int64;
+  // Default WASAPI engine period or negotiated Linux period in 48000 Hz frames.
+  public PeriodFrames: int64;
 end record;
 
 // Playback endpoint and storage limits for one mixer or session.

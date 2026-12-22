@@ -78,6 +78,9 @@ Each operation completes synchronously on the caller's thread.
 5. After the last block, call `Pipe.Finish(var Mix)` once. Render until the [terminal report](#collect-completions).
 
 A feed retains up to 8192 source frames. This is 65536 sample bytes for stereo.
+The mixer stores these frames in eight pages of 1024 frames each.
+A complete aligned page can use the decoder's sample array directly.
+A partial write preserves unread samples in the same page. Interpolation also works across the last page and the first.
 The caller's clip and temporary copies during an append need additional space.
 `Push` requires an exact format match. If the complete block cannot fit, `Full` leaves the feed unchanged.
 A feed waits silently for initial prefill. `Finish` closes input and makes any remaining frames ready to drain.

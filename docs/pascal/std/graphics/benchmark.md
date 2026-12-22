@@ -56,4 +56,4 @@ Report the geometry allocation separately. The process peak cannot identify all 
 ## Source
 
 - [Sprite lists, presentation and samples](../../../../benchmarks/graphics/sprites.fpas)
-- [CPU and resident memory measurements](../../../../benchmarks/graphics/metrics.fpas)
+- [CPU and resident memory measurements](../../../../benchmarks/metrics.fpas)

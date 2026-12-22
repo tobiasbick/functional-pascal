@@ -1,0 +1,65 @@
+// [Documentation](../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Native.Audio.Faults;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure HandlesShortWritesLossAndCancellationOnTheRealOutputLoop();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'std');
+  const Tests: string := Harness.Join(Harness.Repository(), 'tests/native');
+  discard Directory.CopyTree(Harness.Join(Harness.Repository(), 'bin/std'), Root).Unwrap();
+
+  // Expose conversion and timing helpers only in this test copy.
+  const Project: string := Harness.Join(Root, 'core.fpasproj');
+  const Manifest: string := File.ReadText(Project).Unwrap();
+  discard File.WriteText(
+    Project,
+    Strings.Replace(
+      Manifest,
+      '"exports": [',
+      '"exports": ["Std.Audio.Pcm","Std.Audio.Session.Metrics",'
+    )
+  ).Unwrap();
+
+  // Replace only the endpoint. Keep the normal worker and wake resources.
+  const Script: string := File.ReadText(
+    Harness.Join(Tests, 'fixtures/std/audio/device/scripted.fpas')
+  ).Unwrap();
+  const Windows: boolean := Process.Platform() = 'windows';
+  const FileName: string := if Windows then
+    'windows/wasapi.fpas'
+  else
+    'linux/pcm.fpas'
+  end if;
+  const UnitName: string := if Windows then
+    'Windows.Wasapi'
+  else
+    'Linux.Pcm'
+  end if;
+  discard File.WriteText(
+    Harness.Join(Root, 'audio/device/' + FileName),
+    Strings.Replace(Script, 'Std.Audio.Device.Scripted', 'Std.Audio.Device.' + UnitName)
+  ).Unwrap();
+  const Probe: string := Harness.Join(Tests, 'audio/faultprobe.fpas');
+  const Run: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory, ['run', '--std-root=std', Probe], 0, 120000
+  );
+  const Lines: array of string := Strings.Split(Strings.Trim(Run.Output), #10);
+  Assert.Equal(2, Lines.Length());
+  Assert.IsTrue(Lines[0].Length() > 0);
+  Assert.Equal(Strings.Trim(Lines[0]), Strings.Trim(Lines[1]));
+end procedure;
+
+end unit;
+

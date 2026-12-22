@@ -5,5 +5,5 @@
   "entry": "sprites.fpas",
   "output": "../../build/benchmarks/bench-sprites",
   "root": "../..",
-  "namespaces": ["Benchmarks.Graphics.Metrics"]
+  "namespaces": ["Benchmarks.Metrics"]
 }

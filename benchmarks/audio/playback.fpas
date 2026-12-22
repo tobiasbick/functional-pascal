@@ -1,0 +1,295 @@
+// [Documentation](../../docs/pascal/std/audio/benchmark.md)
+
+program PlaybackBenchmark;
+
+uses Std.Audio as A;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Benchmarks.Metrics as Metrics;
+
+const Trials: int64 := 301;
+const Frames: int64 := 256;
+
+procedure Report(Name: string; Values: array of uint64);
+requires Values.Length() > 0;
+begin
+  const Times: array of uint64 := Arrays.Sort(Values);
+  const Count: int64 := Times.Length();
+  const Median: uint64 := Times[(Count - 1) div 2];
+  const High: uint64 := Times[(Count * 99 + 99) div 100 - 1];
+  Console.WriteLn($"{Name} n={Count} median_ns={Median} p99_ns={High} max_ns={Times[Count - 1]}");
+end procedure;
+
+// Read the loop boundary once. Close this handle before the decoder threads start.
+function MusicLoop(Path: string): result of (result of (A.Loop, A.AudioError), Fs.IoError);
+requires Path <> '';
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  case A.Stream.FromFile(Input) of
+    when Error(const Problem: A.AudioError):
+      return Ok(Error(Problem));
+    when Ok(const Source: A.Stream):
+      if Source.Frames() = 0 then
+        return Ok(Error(A.AudioError.InvalidRange));
+      end if;
+
+      return Ok(Ok(A.Loop(First := 0, Past := Source.Frames())));
+  end case;
+end function;
+
+function Started(Audio: A.Session): result of (boolean, A.AudioError);
+begin
+  case Audio.Poll() of
+    when None:
+      return Ok(false);
+    when Some(A.Event.Started(_, _)):
+      return Ok(true);
+    when Some(A.Event.Failed(_, const Problem: A.AudioError, _)), Some(A.Event.OutputFailed(const Problem: A.AudioError, _)), Some(A.Event.Rejected(_, _, const Problem: A.AudioError, _)):
+      return Error(Problem);
+    when Some(A.Event.Ended(_)):
+      return Error(A.AudioError.InvalidState);
+  end case;
+end function;
+
+function Start(Audio: A.Session; Path: string): result of (boolean, A.AudioError);
+requires Path <> '';
+ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  // Silence the device before admitting any voice. The mixer still computes every sample.
+  discard try Audio.SetBusGain(A.Bus.Master, 0.0, 0);
+  case MusicLoop(Path) of
+    when Error(const Cause: Fs.IoError):
+      return Error(A.AudioError.Io(Cause));
+    when Ok(const Loop: result of (A.Loop, A.AudioError)):
+      const Music: A.Playback := A.Playback(
+        Group := A.Bus.Music,
+        Gain := 0.05,
+        Repeat := Some(try Loop)
+      );
+      for Track: int64 := 1 to 2 do
+        discard try Audio.PlayStream(Path, Music);
+      end for;
+  end case;
+
+  const Tone: A.Clip := try A.Clip.Tone(700.0, 4410);
+  const Clip: A.Clip := try A.Clip.FromPcm(A.Format(SampleRate := 44100), Tone.Samples());
+  const Range: A.Loop := A.Loop(First := 0, Past := Clip.Frames());
+  for I: int64 := 1 to 32 do
+    const Rate: float64 := 0.75 + (cast (I mod 16) as float64) / 32.0;
+    discard try Audio.Play(
+      Clip,
+      A.Playback(Gain := 0.0125, Rate := Rate, Repeat := Some(Range))
+    );
+  end for;
+
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
+  var Ready: int64 := 0;
+  while Ready < 34 do
+    if try Started(Audio) then
+      Ready := Ready + 1;
+    elsif Time.MonotonicMilliseconds().Unwrap() >= Deadline then
+      return Error(A.AudioError.StartupTimeout);
+    else
+      discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+function ChangeGain(Audio: A.Session; Step: int64): result of (boolean, A.AudioError);
+begin
+  const Target: float64 := if Step mod 2 = 0 then
+    1.0
+  else
+    0.8
+  end if;
+  return Audio.SetBusGain(A.Bus.Effects, Target, 0);
+end function;
+
+procedure Resources(StartNs: uint64; Cpu: uint64);
+begin
+  const Wall: uint64 := Time.MonotonicNanoseconds().Unwrap() - StartNs;
+  const Used: uint64 := Metrics.ProcessTime() - Cpu;
+  const Peak: uint64 := Metrics.PeakBytes();
+  Console.WriteLn($"wall_ns={Wall} cpu_ns={Used} peak_resident_bytes={Peak}");
+end procedure;
+
+function Simulate(Within: Threads.Scope; Path: string): result of (boolean, A.AudioError);
+requires Path <> '';
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(
+    Within,
+    A.Options(BlockFrames := Frames)
+  );
+  discard try Start(Audio, Path);
+  for I: int64 := 1 to 16 do
+    discard try Audio.Advance(Frames);
+  end for;
+
+  var Waits: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+  discard try Audio.Measure();
+  const Cpu: uint64 := Metrics.ProcessTime();
+  const StartNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Trials - 1 do
+    discard try ChangeGain(Audio, I);
+    const Before: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    discard try Audio.Advance(Frames);
+    Waits[I] := Time.MonotonicNanoseconds().Unwrap() - Before;
+  end for;
+  const Stats: A.Measurements := try Audio.Measure();
+  Resources(StartNs, Cpu);
+  if try Started(Audio) then
+    return Error(A.AudioError.InvalidState);
+  end if;
+
+  Audio.Close();
+
+  if (Stats.MixNs.Length() <> Trials) or (Stats.Commands <> Trials) or (Stats.Frames <> Trials *
+    Frames)
+  then
+    panic('Incomplete simulated interval');
+  end if;
+
+  Report('mix', Stats.MixNs);
+  Report('advance', Waits);
+  Console.WriteLn(
+    $"frames={Stats.Frames} late={Stats.Late} starved={Stats.Starved} commands={Stats.Commands} command_ns={Stats.CommandNs}"
+  );
+  return Ok(Stats.Starved = 0);
+end function;
+
+function Native(
+  Within: Threads.Scope;
+  Path: string;
+  Seconds: int64
+): result of (boolean, A.AudioError);
+requires (Path <> '') and (Seconds in [10, 600]);
+begin
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := Frames));
+  const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Console.WriteLn(
+    $"rate={Info.SampleRate} channels={Info.Channels} period={Info.PeriodFrames} buffer={Info.BufferFrames} block={Frames}"
+  );
+  var Times: array of uint64 := array.CreateFilled(Seconds * 220 + 512, cast 0 as uint64);
+  var Count: int64 := 0;
+  var Mixed: int64 := 0;
+  var Blocks: int64 := 0;
+  var Late: int64 := 0;
+  var Starved: int64 := 0;
+  var Underruns: int64 := 0;
+  var Commands: int64 := 0;
+  var CommandNs: uint64 := 0;
+  discard try Start(Audio, Path);
+  discard Timers.Sleep(Time.FromMilliseconds(5000)).Unwrap();
+  if try Started(Audio) then
+    return Error(A.AudioError.InvalidState);
+  end if;
+
+  discard try Audio.Measure();
+
+  const Cpu: uint64 := Metrics.ProcessTime();
+  const StartNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Tick: int64 := 1 to Seconds * 10 do
+    const Due: uint64 := StartNs + (cast Tick as uint64) * 100000000;
+    const Now: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    if Now < Due then
+      discard Timers.Sleep(
+        Time.FromMilliseconds(cast ((Due - Now + 999999) div 1000000) as int64)
+      ).Unwrap();
+    end if;
+
+    discard try ChangeGain(Audio, Tick);
+    if Tick mod 10 <> 0 then
+      continue;
+    end if;
+
+    const Stats: A.Measurements := try Audio.Measure();
+    if try Started(Audio) then
+      return Error(A.AudioError.InvalidState);
+    end if;
+
+    if (Stats.FullBlocks <> Stats.MixNs.Length()) or (Count + Stats.FullBlocks >
+      Times.Length())
+    then
+      panic('Incomplete block timing sample');
+    end if;
+
+    for Value: uint64 in Stats.MixNs do
+      Times[Count] := Value;
+      Count := Count + 1;
+    end for;
+
+    Blocks := Blocks + Stats.Blocks;
+    Mixed := Mixed + Stats.Frames;
+    Late := Late + Stats.Late;
+    Starved := Starved + Stats.Starved;
+    Underruns := Underruns + Stats.Underruns;
+    Commands := Commands + Stats.Commands;
+    CommandNs := CommandNs + Stats.CommandNs;
+    if Tick mod 600 = 0 then
+      Console.WriteLn(
+        $"seconds={Tick div 10} frames={Mixed} late={Late} starved={Starved} underruns={Underruns}"
+      );
+    end if;
+  end for;
+
+  Resources(StartNs, Cpu);
+  Audio.Close();
+
+  Console.WriteLn(
+    $"frames={Mixed} blocks={Blocks} late={Late} starved={Starved} underruns={Underruns} commands={Commands} command_ns={CommandNs}"
+  );
+  if Count > 0 then
+    Report('mix', Arrays.Slice(Times, 0, Count));
+  end if;
+
+  return Ok(
+    (Mixed >= Seconds * 47520) and (Commands = Seconds * 10) and (Starved = 0) and (Underruns = 0)
+  );
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() < 1) or (Args.Length() > 2) or (Args[0] = '')
+    or ((Args.Length() = 2) and not (Args[1] in ['--device', '--steady']))
+  then
+    Console.WriteErrorLn('Usage: playback FILE.wav [--device | --steady]');
+    Process.SetExitCode(2);
+  else
+    const Result: result of (boolean, A.AudioError) := Threads.Run(
+      function(Within: Threads.Scope): result of (boolean, A.AudioError) begin
+        if Args.Length() = 1 then
+          return Simulate(Within, Args[0]);
+        end if;
+
+        return Native(
+          Within, Args[0], if Args[1] = '--steady' then
+            600
+          else
+            10
+          end if
+        );
+      end function, 3
+    );
+    case Result of
+      when Ok(const Passed: boolean):
+        if not Passed then
+          Process.SetExitCode(1);
+        end if;
+      when Error(const Problem: A.AudioError):
+        Console.WriteErrorLn(Problem);
+        Process.SetExitCode(1);
+    end case;
+  end if;
+end;
+
+end program;
+

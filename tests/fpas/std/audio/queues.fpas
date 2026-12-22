@@ -42,6 +42,7 @@ begin
   const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 2, MaxCommands := 1);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
   const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [0.25]);
+  discard try Audio.Measure();
   const Old: A.Voice := try Audio.Play(Sound, A.Playback());
   discard try Audio.Advance(1);
   const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 1)));
@@ -53,6 +54,7 @@ begin
   Assert.Equal(array.CreateFilled(4, cast 0.25 as float32), Block.Samples);
   Assert.IsTrue(Audio.Control(NewId, A.Change.Pause) is Error(A.AudioError.Full));
   Assert.IsTrue(Audio.SetBusGain(A.Bus.Effects, 0.0, 0) is Error(A.AudioError.Full));
+  Assert.IsTrue(Audio.Measure() is Error(A.AudioError.Full));
   Assert.Equal(A.Event.Started(Old, 0), Audio.Poll().Unwrap());
   Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
   Assert.Equal(A.Event.Started(NewId, 1), Audio.Poll().Unwrap());
@@ -60,6 +62,10 @@ begin
     A.Event.Rejected(Old, A.Change.Stop(0), A.AudioError.StaleVoice, 2),
     Audio.Poll().Unwrap()
   );
+  // A refused measurement does not clear the interval or count rejected submissions.
+  const Totals: A.Measurements := try Audio.Measure();
+  Assert.Equal(4, Totals.Frames);
+  Assert.Equal(3, Totals.Commands);
   discard try Audio.Control(NewId, A.Change.Stop(0));
   const Silence: A.Block := try Audio.Advance(1);
   Assert.Equal(array.CreateFilled(2, cast 0.0 as float32), Silence.Samples);

@@ -4,9 +4,11 @@ unit Tests.Fpas.Std.Audio.Device;
 
 uses Std.Audio as A;
 uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
 uses Std.Process as Process;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
 
 function TryOpen(Within: Threads.Scope; Id: string): result of (boolean, A.AudioError);
 begin
@@ -42,6 +44,7 @@ begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options());
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
   Assert.IsTrue((Info.SampleRate > 0) and (Info.Channels > 0) and (Info.BufferFrames > 0));
+  Assert.IsTrue(Info.PeriodFrames > 0);
   Assert.IsTrue(Audio.Advance(1) is Error(A.AudioError.InvalidState));
   Assert.IsTrue(try Audio.WaitIdle(2000));
 
@@ -70,14 +73,26 @@ begin
   end case;
 
   Audio.Close();
-  using const Selected: A.Session := try A.Session.Open(
-    Within,
-    A.Options(OutputId := Info.Endpoint.Id)
-  );
-  Assert.Equal(Info.Endpoint.Id, Selected.OutputInfo().Unwrap().Endpoint.Id);
-  discard try Selected.Play(Sound, Settings);
-  Assert.IsFalse(try Selected.WaitIdle(50));
-  Selected.Close();
+  for Round: int64 := 1 to 8 do
+    using const Selected: A.Session := try A.Session.Open(
+      Within, A.Options(OutputId := Info.Endpoint.Id)
+    );
+    Assert.Equal(Info.Endpoint.Id, Selected.OutputInfo().Unwrap().Endpoint.Id);
+    discard try Selected.Measure();
+    discard Timers.Sleep(Time.FromMilliseconds(50)).Unwrap();
+    Assert.Equal(A.Measurements(), try Selected.Measure());
+    Assert.IsTrue(Selected.Poll() is None);
+    Assert.IsTrue(Selected.Control(Id, A.Change.Resume) is Error(A.AudioError.StaleVoice));
+
+    const Loop: A.Voice := try Selected.Play(Sound, Settings);
+    Assert.IsFalse(try Selected.WaitIdle(50));
+    discard try Selected.Control(Loop, A.Change.Stop(128));
+    Selected.Close();
+    Assert.Equal(A.Event.Started(Loop, 0), Selected.Poll().Unwrap());
+    Assert.IsTrue(Selected.Poll().Unwrap() is A.Event.Ended(_));
+    Assert.IsTrue(Selected.Poll() is None);
+  end for;
+
   return Ok(Info.Endpoint.Id);
 end function;
 

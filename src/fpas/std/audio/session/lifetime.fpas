@@ -11,6 +11,7 @@ uses Std.Audio.Device.Linux.Endpoints as Endpoints;
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Session.Output as Output;
 uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Sources as Sources;
@@ -256,6 +257,25 @@ begin
   end case;
 end function;
 
+// Send one request and close its private reply queue on every exit.
+function Ask of T(
+  Link: Protocol.Channels;
+  Item: Protocol.Request;
+  Reply: Boxes.Mailbox of T;
+  TimeoutMs: uint64
+): result of (Boxes.Delivery of T, Pcm.AudioError);
+begin
+  case Protocol.Submit(Link, Item) of
+    when Error(const Problem: Pcm.AudioError):
+      Boxes.Close(Reply);
+      return Error(Problem);
+    when Ok(_):
+      const Received: Boxes.Delivery of T := Boxes.Receive(Reply, TimeoutMs);
+      Boxes.Close(Reply);
+      return Ok(Received);
+  end case;
+end function;
+
 // A single owner submits asynchronous commands and collects events.
 // Keep the session inside the thread scope that admitted the output thread.
 public type Session = record
@@ -467,6 +487,29 @@ public type Session = record
     return Protocol.Poll(Self.Link);
   end function;
 
+  // Start measuring Self and return the interval since the preceding call.
+  // The first call returns empty counters. Wait for the worker to process earlier commands.
+  public function Measure(Self: Session): result of (Metrics.Measurements, Pcm.AudioError);
+  ensures (Value: result of (Metrics.Measurements, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Frames >= 0);
+  begin
+    if Self.Link.Closed() then
+      return Error(Pcm.AudioError.Closed);
+    end if;
+
+    const Reply: Protocol.MeasurementReply := Boxes.Open(1);
+    const Received: Boxes.Delivery of Metrics.Measurements := try Ask(
+      Self.Link, Protocol.Request.Measure(Reply), Reply, OutputMs
+    );
+    case Received of
+      when Boxes.Delivery.Received(const Value: Metrics.Measurements):
+        return Ok(Value);
+      when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+        Self.Close();
+        return Error(Pcm.AudioError.OutputTimeout);
+    end case;
+  end function;
+
   // Wait up to TimeoutMs milliseconds for the native output of Self to drain.
   // Return false on timeout. Paused voices can remain. Mixing continues after a timeout.
   public function WaitIdle(Self: Session; TimeoutMs: uint64): result of (boolean, Pcm.AudioError);
@@ -481,18 +524,9 @@ public type Session = record
       return Error(Pcm.AudioError.InvalidState);
     end if;
     const Reply: Protocol.IdleReply := Boxes.Open(1);
-    case Protocol.Submit(Self.Link, Protocol.Request.WaitIdle(Reply)) of
-      when Error(const Problem: Pcm.AudioError):
-        Boxes.Close(Reply);
-        return Error(Problem);
-      when Ok(_):
-        null;
-    end case;
-    const Received: Boxes.Delivery of result of (boolean, Pcm.AudioError) := Boxes.Receive(
-      Reply,
-      TimeoutMs
+    const Received: Boxes.Delivery of result of (boolean, Pcm.AudioError) := try Ask(
+      Self.Link, Protocol.Request.WaitIdle(Reply), Reply, TimeoutMs
     );
-    Boxes.Close(Reply);
     case Received of
       when Boxes.Delivery.Received(const Value: result of (boolean, Pcm.AudioError)):
         return Value;

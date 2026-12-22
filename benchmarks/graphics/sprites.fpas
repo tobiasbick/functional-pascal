@@ -9,7 +9,7 @@ uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Window as Window;
 
-uses Benchmarks.Graphics.Metrics as Metrics;
+uses Benchmarks.Metrics as Metrics;
 
 const Warmup: int64 := 8;
 const Samples: int64 := 61;

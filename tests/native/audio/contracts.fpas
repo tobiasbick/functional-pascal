@@ -20,6 +20,7 @@ begin
     'Std.Audio.Pcm',
     'Std.Audio.Session.Decoder',
     'Std.Audio.Session.Lifetime',
+    'Std.Audio.Session.Metrics',
     'Std.Audio.Session.Output',
     'Std.Audio.Session.Protocol',
     'Std.Audio.Session.Streams',
@@ -90,7 +91,7 @@ begin
   );
   Assert.ContainsText('function PlayStream(', Stream.Output);
   Assert.ContainsText('Path: string', Stream.Output);
-  for Name: string in ['Outputs', 'Open', 'OutputInfo', 'WaitIdle'] do
+  for Name: string in ['Outputs', 'Open', 'OutputInfo', 'WaitIdle', 'Measure'] do
     const Member: Harness.Execution := Harness.Compiler(
       Work.Directory, ['doc', 'Std.Audio.Session.' + Name], 0
     );

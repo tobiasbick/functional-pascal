@@ -7,7 +7,8 @@ Both programs use FPAS. See the [offline measurements](#offline-measurements).
 
 Step 3.2 provides simulated output, queued controls and WAV streaming.
 [Step 3.3](#33-write-to-a-device) provides [native playback](../../../pascal/std/audio/device.md) with the same commands and events.
-[Step 3.4](#34-verify-playback) will verify playback and measure output costs independently of the [game host](../engine.md).
+[Step 3.4](#34-verify-playback) measures playback independently of the [game host](../engine.md).
+See the [load and loopback results](playback.md).
 
 ## Audio operations
 
@@ -19,7 +20,8 @@ Use [`Session.Open`](../../../pascal/std/audio/device.md#select-an-output) for a
 | --- | --- | --- |
 | `Session.Outputs` | Current host | Snapshot of playback endpoint IDs, names and default flags |
 | `Session.Open` | An existing thread scope, output preference and limits | A scoped session after the output worker confirms the actual format and buffer size |
-| `OutputInfo` | Borrowed session | Selected endpoint, rate, channel count and client buffer capacity, or `None` for simulated output |
+| `OutputInfo` | Borrowed session | Selected endpoint, rate, channel count, period and buffer capacity, or `None` for simulated output |
+| `Measure` | Borrowed session | [Timing and counters](../../../pascal/std/audio/session.md#measure-a-session) since the previous call. The first call starts measurement. |
 | `WaitIdle` | Timeout in milliseconds | A native drain result. A timeout lets the caller retry. |
 | `Clip.Load` | File path and decoded size limit | Immutable PCM clip. Decode once before the game needs it. |
 | `Play` | Immutable clip and playback settings | A new voice ID with an independent cursor |
@@ -159,9 +161,14 @@ The [device checks](../../../pascal/std/audio/testing.md#device-results) cover W
 This path bypasses [desktop routing](https://docs.pipewire.org/page_overview.html). It cannot promise shared mixing with other programs or the desktop default output.
 Do not start a helper, install a plugin, take over a busy device or load an extra audio library.
 [WSLg](https://github.com/microsoft/wslg#pulse-audio-plugin) can expose server audio without a kernel PCM endpoint.
-Report `NoOutput` in that case. Verify physical Linux hardware in step 3.4.
+Report `NoOutput` in that case. A [physical Linux run](playback.md#open-checks) remains open.
 
 ## 3.4. Verify playback
+
+The [playback benchmark](../../../pascal/std/audio/benchmark.md#measure-playback) exercises the real session worker in both modes.
+The ten-minute Windows run met the underrun requirement.
+See the [verification record](playback.md) for the test conditions, Linux coverage and open hardware checks.
+Use these criteria when you repeat the run.
 
 - Use the same offline mixer for reference output and device writes.
   Force short writes, starvation, device removal, queue exhaustion and simultaneous stop and close.

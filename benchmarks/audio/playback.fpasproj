@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "bench-audio-playback",
+  "kind": "program",
+  "entry": "playback.fpas",
+  "output": "../../build/benchmarks/bench-audio-playback",
+  "root": "../..",
+  "namespaces": ["Benchmarks.Metrics"]
+}

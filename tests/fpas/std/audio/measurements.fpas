@@ -1,0 +1,56 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Measurements;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Intervals(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(BlockFrames := 8));
+  discard try Audio.Advance(8);
+  Assert.Equal(A.Measurements(), try Audio.Measure());
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0, 0.5]);
+  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  discard try Audio.Control(Id, A.Change.Pan(1.0));
+  discard try Audio.SetBusGain(A.Bus.Effects, 0.5, 0);
+  const Small: A.Block := try Audio.Advance(2);
+  const Expected: array of float32 := [0.0, 0.5, 0.0, 0.25];
+  Assert.Equal(Expected, Small.Samples);
+  discard try Audio.Advance(8);
+  const First: A.Measurements := try Audio.Measure();
+  Assert.Equal(10, First.Frames);
+  Assert.Equal(2, First.Blocks);
+  Assert.Equal(1, First.FullBlocks);
+  Assert.Equal(1, First.MixNs.Length());
+  Assert.Equal(3, First.Commands);
+  Assert.IsTrue((First.Late >= 0) and (First.Late <= 2));
+  Assert.Equal(0, First.Starved);
+  Assert.Equal(0, First.Underruns);
+  Assert.Equal(A.Event.Started(Id, 8), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
+  Assert.Equal(A.Measurements(), try Audio.Measure());
+
+  for I: int64 := 1 to 515 do
+    discard try Audio.Advance(8);
+  end for;
+  const Last: A.Measurements := try Audio.Measure();
+  Assert.Equal(515, Last.FullBlocks);
+  Assert.Equal(512, Last.MixNs.Length());
+  Assert.Equal(0, Last.Commands);
+  Assert.Equal(1, First.MixNs.Length());
+  Audio.Close();
+  Assert.IsTrue(Audio.Measure() is Error(A.AudioError.Closed));
+  return Ok(Last.Frames);
+end function;
+
+@Test.Fact
+procedure StartsOnDemandAndBoundsTimingStorageWithoutLosingCounts();
+begin
+  Assert.Equal(4120, Threads.Run(Intervals, 1).Unwrap());
+end procedure;
+
+end unit;
+

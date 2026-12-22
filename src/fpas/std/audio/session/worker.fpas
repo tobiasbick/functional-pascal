@@ -9,6 +9,7 @@ uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Decoder as Decoder;
+uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Session.Streams as Streams;
 uses Std.Audio.Sources as Sources;
@@ -23,6 +24,8 @@ public type Device = record
   public Link: Protocol.Channels;
   // Reservation keys returned at startup.
   public Keys: Pool.Reservations;
+  // Active measurement interval. An empty time buffer disables clock reads.
+  public Counters: Metrics.Measurements := Metrics.Measurements();
   Mix: Engine.State;
   Files: array of option of Streams.Active;
   Waiting: option of Protocol.IdleReply := None;
@@ -170,7 +173,19 @@ public function Render(var Output: Device; Frames: int64): result of (Model.Bloc
 ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
   or (Value.Unwrap().Frames() = Frames);
 begin
+  const Measuring: boolean := Output.Counters.MixNs.Length() > 0;
+  const Before: uint64 := if Measuring then
+    Time.MonotonicNanoseconds().Unwrap()
+  else
+    0
+  end if;
   const Reply: result of (Model.Block, Pcm.AudioError) := Engine.Render(var Output.Mix, Frames);
+  if Measuring and Reply.IsOk() then
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Before;
+    const Limit: int64 := Output.Link.Settings.BlockFrames;
+    Metrics.RecordBlock(var Output.Counters, Reply.Unwrap(), Elapsed, Limit);
+  end if;
+
   Collect(var Output, None);
   for Slot: int64 := 0 to Output.Files.Length() - 1 do
     if Output.Files[Slot] is Some(_) then
@@ -207,6 +222,10 @@ begin
     when Protocol.Request.Pull(const Frames: int64):
       const Reply: result of (Model.Block, Pcm.AudioError) := Render(var Output, Frames);
       Protocol.Publish(Link.Output, Reply);
+    when Protocol.Request.Measure(const Reply: Protocol.MeasurementReply):
+      const Done: Metrics.Measurements := Metrics.Take(var Output.Counters);
+      Protocol.Free(Link.Pending);
+      discard Boxes.Offer(Reply, Done);
     when Protocol.Request.WaitIdle(const Reply: Protocol.IdleReply):
       Output.Waiting := Some(Reply);
       Protocol.Free(Link.Pending);
@@ -243,7 +262,20 @@ begin
   for I: int64 := 1 to 64 do
     case Boxes.Receive(Output.Link.Inbox, Delay) of
       when Boxes.Delivery.Received(const Item: Protocol.Request):
+        const Measure: boolean := (Output.Counters.MixNs.Length() > 0)
+          and ((Item is Protocol.Request.Play(_, _, _)) or (Item is Protocol.Request.Control(_, _))
+          or (Item is Protocol.Request.BusGain(_, _, _)));
+        const Before: uint64 := if Measure then
+          Time.MonotonicNanoseconds().Unwrap()
+        else
+          0
+        end if;
         Dispatch(var Output, Item);
+        if Measure then
+          Output.Counters.Commands := Output.Counters.Commands + 1;
+          Output.Counters.CommandNs := Output.Counters.CommandNs +
+            (Time.MonotonicNanoseconds().Unwrap() - Before);
+        end if;
       when Boxes.Delivery.Closed:
         return false;
       when Boxes.Delivery.TimedOut:

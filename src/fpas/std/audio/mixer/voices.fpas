@@ -14,6 +14,8 @@ const Precision: int64 := 16777216;
 public const Units: int64 := 48000 * Precision;
 // Maximum number of source frames retained by one feed.
 public const Capacity: int64 := 8192;
+// Number of source frames in a decoder block or one page of a feed.
+public const PageFrames: int64 := 1024;
 // Number of queued source frames before the first read of an unfinished feed.
 public const Prefill: int64 := 3072;
 
@@ -25,10 +27,10 @@ public type Track = record
   public Layout: Pcm.Format := Pcm.Format();
   // Destination bus.
   public Group: Model.Bus := Model.Bus.Effects;
-  // Original clip or the current feed window.
-  public Data: array of float32 := [];
-  // Absolute source frame represented by the first sample in Data.
-  public Base: int64 := 0;
+  // A clip has one page. Feeds reuse a ring of PageFrames-sized pages.
+  public Pages: array of array of float32 := [];
+  // Source frame at the start of the first page after opening or seeking.
+  public Origin: int64 := 0;
   // Absolute frame immediately after the supplied data.
   public Past: int64 := 0;
   // Integral source position.
@@ -96,7 +98,7 @@ begin
   const Count: int64 := Data.Length() div Layout.Channels;
   return Track(
     Generation := Generation, Layout := Layout, Group := Settings.Group,
-    Data := Data, Past := Count, Repeat := Settings.Repeat, Pan := Settings.Pan,
+    Pages := [Data], Past := Count, Repeat := Settings.Repeat, Pan := Settings.Pan,
     Step := Increment(Layout.SampleRate, Settings.Rate),
     Gain := Ramps.Start(0.0, Settings.Gain, Settings.FadeIn),
     Feeding := Count = 0, Ready := Count > 0, Closed := Count > 0
@@ -193,6 +195,41 @@ begin
   return Ok(true);
 end function;
 
+// Keep whole decoder blocks by reference. A partial write can share its page with unread frames.
+procedure Append(var Live: Track; Data: array of float32; Frames: int64);
+begin
+  const Channels: int64 := Live.Layout.Channels;
+  if Live.Pages.Length() = 1 then
+    const Empty: array of float32 := [];
+    Live.Pages := array.CreateFilled(Capacity div PageFrames, Empty);
+    Live.Origin := Live.Past;
+  end if;
+  var Source: int64 := 0;
+  while Source < Frames do
+    const Index: int64 := (Live.Past + Source - Live.Origin) mod Capacity;
+    const Page: int64 := Index div PageFrames;
+    const Offset: int64 := Index mod PageFrames;
+    if (Source = 0) and (Offset = 0) and (Frames = PageFrames) then
+      Live.Pages[Page] := Data;
+      return;
+    end if;
+    const Count: int64 := if Frames - Source < PageFrames - Offset then
+      Frames - Source
+    else
+      PageFrames - Offset
+    end if;
+    if Live.Pages[Page].Length() = 0 then
+      Live.Pages[Page] := array.CreateFilled(PageFrames * Channels, cast 0 as float32);
+    end if;
+
+    for I: int64 := 0 to Count * Channels - 1 do
+      Live.Pages[Page][Offset * Channels + I] := Data[Source * Channels + I];
+    end for;
+
+    Source := Source + Count;
+  end while;
+end procedure;
+
 // Append Data in Layout to Live or return an error without changing the feed.
 public function Push(
   var Live: Track;
@@ -217,13 +254,7 @@ begin
     return Error(Pcm.AudioError.LimitExceeded);
   end if;
 
-  const Tail: int64 := Live.Data.Length() - Keep * Live.Layout.Channels;
-  Live.Data := if Keep = 0 then
-    Data
-  else
-    Live.Data[Tail..Live.Data.Length() - 1] + Data
-  end if;
-  Live.Base := Live.Past - Keep;
+  Append(var Live, Data, Frames);
   Live.Past := Live.Past + Frames;
   Live.Ready := Live.Ready or (Live.Buffered() >= Prefill);
   return Ok(true);

@@ -1,0 +1,72 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Metrics;
+
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Collections.Arrays as Arrays;
+
+// Activity on the output thread between two calls to Session.Measure.
+public type Measurements = record
+  // Number of stereo frames rendered, including silence.
+  public Frames: int64 := 0;
+  // Number of mixer calls, including short blocks.
+  public Blocks: int64 := 0;
+  // Number of calls that produced BlockFrames frames.
+  public FullBlocks: int64 := 0;
+  // Mixing time in nanoseconds for the first 512 full blocks in order.
+  public MixNs: array of uint64 := [];
+  // Number of mixer calls that exceeded the duration of their own block.
+  public Late: int64 := 0;
+  // Missing output frames across the running file streams.
+  public Starved: int64 := 0;
+  // Empty WASAPI queues at refill or ALSA playback underruns.
+  public Underruns: int64 := 0;
+  // Number of play, control and bus gain commands processed.
+  public Commands: int64 := 0;
+  // Total time in nanoseconds to process those commands on the output thread.
+  public CommandNs: uint64 := 0;
+end record;
+
+// Return the last interval in Current. Start fresh with bounded storage for the next one.
+public function Take(var Current: Measurements): Measurements;
+ensures (Value: Measurements): (Value.MixNs.Length() <= 512) and (Value.MixNs.Length() <=
+  Value.FullBlocks);
+begin
+  var Done: Measurements := Current;
+  if Done.FullBlocks < Done.MixNs.Length() then
+    Done.MixNs := Arrays.Slice(Done.MixNs, 0, Done.FullBlocks);
+  end if;
+
+  Current := Measurements(MixNs := array.CreateFilled(512, cast 0 as uint64));
+  return Done;
+end function;
+
+// Account for Block in Current using its Elapsed mixing time in nanoseconds and the block Limit.
+public procedure RecordBlock(
+  var Current: Measurements;
+  Block: Model.Block;
+  Elapsed: uint64;
+  Limit: int64
+);
+requires (Block.Frames() > 0) and (Block.Frames() <= Limit);
+begin
+  const Count: int64 := Block.Frames();
+  Current.Blocks := Current.Blocks + 1;
+  Current.Frames := Current.Frames + Count;
+  Current.Starved := Current.Starved + Block.Starved;
+  if Elapsed > (cast (Count * 1000000000 div Pcm.MixRate) as uint64) then
+    Current.Late := Current.Late + 1;
+  end if;
+
+  if Count = Limit then
+    if Current.FullBlocks < Current.MixNs.Length() then
+      Current.MixNs[Current.FullBlocks] := Elapsed;
+    end if;
+
+    Current.FullBlocks := Current.FullBlocks + 1;
+  end if;
+end procedure;
+
+end unit;
+

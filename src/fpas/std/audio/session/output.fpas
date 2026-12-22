@@ -105,6 +105,14 @@ begin
 
     if (Pending.Left() > 0) or Output.Playing(true) then
       discard try Fill(var Output, var Sink, var Pending);
+      if Sink.Underruns > 0 then
+        if Output.Counters.MixNs.Length() > 0 then
+          Output.Counters.Underruns := Output.Counters.Underruns + Sink.Underruns;
+        end if;
+
+        Sink.Underruns := 0;
+      end if;
+
       Idle := false;
     end if;
 

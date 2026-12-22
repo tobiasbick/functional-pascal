@@ -92,8 +92,15 @@ begin
       1.0
     end if;
     const Channels: int64 := Live.Layout.Channels;
-    const Data: array of float32 := Live.Data;
-    const Base: int64 := Live.Base;
+    const Pages: array of array of float32 := Live.Pages;
+    var Data: array of float32 := Pages[0];
+    var Base: int64 := 0;
+    var Boundary: int64 := if Live.Feeding then
+      0
+    else
+      Live.Past
+    end if;
+    var Page: int64 := 0;
     const WholeStep: int64 := Live.Step div Voices.Units;
     const FracStep: int64 := Live.Step mod Voices.Units;
     const Closed: boolean := Live.Closed;
@@ -148,6 +155,13 @@ begin
         break;
       end if;
 
+      if Frame >= Boundary then
+        const Offset: int64 := Frame - Live.Origin;
+        Page := (Offset mod Voices.Capacity) div Voices.PageFrames;
+        Data := Pages[Page];
+        Base := Frame - Offset mod Voices.PageFrames;
+        Boundary := Base + Voices.PageFrames;
+      end if;
       const At: int64 := (Frame - Base) * Channels;
       var L: float64 := cast Data[At] as float64;
       var R: float64 := if Channels = 1 then
@@ -156,17 +170,20 @@ begin
         cast Data[At + 1] as float64
       end if;
       if (Part <> 0) and ((Frame + 1 < Past) or Looping) then
-        const Next: int64 := if Frame + 1 = Past then
-          First * Channels
-        else
-          At + Channels
+        var Neighbor: array of float32 := Data;
+        var Next: int64 := At + Channels;
+        if Frame + 1 = Past then
+          Next := First * Channels;
+        elsif Frame + 1 = Boundary then
+          Neighbor := Pages[(Page + 1) mod Pages.Length()];
+          Next := 0;
         end if;
         const T: float64 := (cast Part as float64) * InvUnits;
-        L := L + ((cast Data[Next] as float64) - L) * T;
+        L := L + ((cast Neighbor[Next] as float64) - L) * T;
         R := if Channels = 1 then
           L
         else
-          R + ((cast Data[Next + 1] as float64) - R) * T
+          R + ((cast Neighbor[Next + 1] as float64) - R) * T
         end if;
       end if;
 
@@ -192,12 +209,7 @@ begin
 
       if Frame >= Past then
         if Looping then
-          const Over: int64 := Frame - Past;
-          Frame := First + (if Over < LoopLen then
-            Over
-          else
-            Over mod LoopLen
-          end if);
+          Frame := First + (Frame - Past) mod LoopLen;
         elsif Closed then
           Frame := Past;
           Part := 0;

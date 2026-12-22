@@ -1,4 +1,6 @@
-# Measure the offline mixer
+# Measure audio performance
+
+## Run the offline mixer
 
 Build the [mixer benchmark](../../../../benchmarks/audio/mixer.fpas) from its
 [project](../../../../benchmarks/audio/mixer.fpasproj) with optimizations enabled.
@@ -40,3 +42,58 @@ Compare `median_ns`, `p99_ns` and `max_ns` in nanoseconds.
 This count measures offline work. Device underruns require a separate playback test.
 
 See the [recorded measurements](../../../future/game/audio/README.md#offline-measurements).
+
+## Measure playback
+
+Generate the [stereo WAV](examples.md#create-a-stereo-file) and build the [playback benchmark](../../../../benchmarks/audio/playback.fpas)
+from its [project](../../../../benchmarks/audio/playback.fpasproj). Use the same input on each host.
+
+```sh
+bin/fpas run examples/std/audio/chimes.fpas -- .temp-data/chimes.wav
+bin/fpas build --release benchmarks/audio/playback.fpasproj .temp-data/playback
+.temp-data/playback .temp-data/chimes.wav
+```
+
+The benchmark loops 32 mono effects at 16 playback speeds and opens the file twice on separate decoder threads.
+It waits for all 34 voices to start. It sets the master gain to zero before playback and leaves the system volume unchanged.
+
+The default run uses a [simulated session](session.md). It requests 16 warm-up blocks, then 301 blocks of 256 frames.
+Before each request it queues a gain change on the effects bus.
+`advance` measures the time from the call to `Advance` until the block reaches the caller.
+`mix` measures the time inside the mixer on the output thread. Both use a monotonic clock.
+
+### Run on the default device
+
+Run one of these commands only when a [playback endpoint](device.md) is available.
+
+```sh
+.temp-data/playback .temp-data/chimes.wav --device
+.temp-data/playback .temp-data/chimes.wav --steady
+```
+
+Both commands allow five seconds for warmup. `--device` measures ten seconds. `--steady` measures ten minutes.
+The caller changes the effects gain ten times per second and reads [`Measure()`](session.md#measure-a-session) once a second.
+The device sets the pace. Compare `period` and `buffer` with the mixer limit `block` in frames.
+
+| Output | How to read it |
+| --- | --- |
+| `mix` | Median, 99th percentile and maximum duration of full blocks in nanoseconds. The row appears only if a full block ran. |
+| `late` | Mixer calls that exceeded the duration of their own block. A full block lasts about 5.33 ms. |
+| `starved` | Missing stream frames. An input delay can affect one voice while device playback continues. |
+| `underruns` | Empty running Windows queues or Linux underrun recoveries |
+| `command_ns` | Total worker time for `commands` gain changes, excluding time in the queue |
+| `wall_ns` and `cpu_ns` | Elapsed time and total process CPU time during the measured interval |
+| `peak_resident_bytes` | Highest resident size of the process through the end of the interval, including startup |
+
+### Check allocation separately
+
+Collect allocation and [heap](../../program-structure/native-heap.md) data in a separate run.
+Use `--sample` for the longer device run. The profile includes startup and shutdown.
+Keep the unprofiled run for timing comparisons.
+
+```sh
+bin/fpas profile --output .temp-data/audio.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav
+bin/fpas profile --sample --output .temp-data/device.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav --device
+```
+
+Compare the [playback results](../../../future/game/audio/playback.md) on the same host and device.

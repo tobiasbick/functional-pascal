@@ -4,6 +4,7 @@ unit Std.Audio.Session.Decoder;
 
 uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Protocol as Protocol;
@@ -14,7 +15,7 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 
 // Number of source frames in a full read.
-public const BlockSize: int64 := 1024;
+public const BlockSize: int64 := Voices.PageFrames;
 
 // One outstanding read per stream. Version changes after a seek or a loop change.
 public type Read = record

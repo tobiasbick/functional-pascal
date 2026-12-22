@@ -9,7 +9,8 @@ implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
 Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background WAV decoding.
 [Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) through WASAPI and the Linux kernel PCM interface.
-[Step 3.4](audio/README.md#34-verify-playback) covers sustained hardware checks and performance measurements.
+[Step 3.4](audio/README.md#34-verify-playback) provides [playback measurements](audio/playback.md) and [fault tests](../../pascal/std/audio/testing.md#force-output-faults).
+The ten-minute load passed on Windows. The Linux device tests used virtual hardware.
 
 ## Start here
 
@@ -24,6 +25,7 @@ Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with que
    Then [stream music with effects](../../pascal/std/audio/examples.md#stream-music-with-effects) and check all three completion events.
 7. [List the playback endpoints](../../pascal/std/audio/examples.md#play-on-a-device) and run the silent probe.
    See the [device results](../../pascal/std/audio/testing.md#device-results).
+8. Run the [playback benchmark](../../pascal/std/audio/benchmark.md#measure-playback) and compare the [results](audio/playback.md).
 
 ## Delivery order
 

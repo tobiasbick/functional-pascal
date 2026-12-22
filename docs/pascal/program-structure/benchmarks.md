@@ -83,6 +83,10 @@ On Linux, it reads `getrusage(RUSAGE_CHILDREN)` before and after each command.
 The counters can report zero for short commands. The number of decimal places indicates the output format only.
 On a multicore system, CPU time can exceed elapsed time.
 
+The [graphics](../std/graphics/benchmark.md) and [audio](../std/audio/benchmark.md#measure-playback) benchmarks use the same [OS counters](../../../benchmarks/metrics.fpas).
+`ThreadTime` measures the calling thread. `ProcessTime` includes the other threads in the process.
+Both return nanoseconds. `PeakBytes` returns the peak resident size of the process in bytes.
+
 ## Comparing compilers
 
 Set `--baseline` to the reference executable and `--compiler` to the candidate executable.

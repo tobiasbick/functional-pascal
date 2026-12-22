@@ -1,6 +1,6 @@
-// [Documentation](../../docs/pascal/std/graphics/benchmark.md)
+// [Documentation](../docs/pascal/program-structure/benchmarks.md#cpu-time-and-affinity)
 
-unit Benchmarks.Graphics.Metrics;
+unit Benchmarks.Metrics;
 
 uses Std.Interop.C as C;
 
@@ -14,7 +14,15 @@ function CurrentThread(): uint64 external Host name 'GetCurrentThread';
 
 function CurrentProcess(): uint64 external Host name 'GetCurrentProcess';
 
-function Times(
+function ProcessTimes(
+  Handle: uint64;
+  var Created: uint64;
+  var Exited: uint64;
+  var Kernel: uint64;
+  var User: uint64
+): int32 external Host name 'GetProcessTimes';
+
+function ThreadTimes(
   Thread: uint64;
   var Created: uint64;
   var Exited: uint64;
@@ -54,28 +62,49 @@ end record;
 
 function Read(Who: int32; var Output: Usage): int32 external Host name 'getrusage';
 #endif
-// Return the calling thread's total user and kernel CPU time in nanoseconds.
-public function ThreadTime(): uint64;
+function CpuTime(WholeProcess: boolean): uint64;
 begin
 #if target.os = 'windows'
   var Created: uint64 := 0;
   var Exited: uint64 := 0;
   var Kernel: uint64 := 0;
   var User: uint64 := 0;
-  if Times(CurrentThread(), var Created, var Exited, var Kernel, var User) = 0 then
-    panic('GetThreadTimes failed');
+  const Status: int32 := if WholeProcess then
+    ProcessTimes(CurrentProcess(), var Created, var Exited, var Kernel, var User)
+  else
+    ThreadTimes(CurrentThread(), var Created, var Exited, var Kernel, var User)
+  end if;
+  if Status = 0 then
+    panic('Cannot read CPU time');
   end if;
 
   return (Kernel + User) * 100;
 #else
   var Data: Usage := Usage();
-  if Read(1, var Data) <> 0 then
-    panic('getrusage for thread failed');
+  const Who: int32 := if WholeProcess then
+    0
+  else
+    1
+  end if;
+  if Read(Who, var Data) <> 0 then
+    panic('getrusage failed');
   end if;
 
   return cast (((Data.UserSeconds + Data.KernelSeconds) * 1000000 +
     Data.UserMicros + Data.KernelMicros) * 1000) as uint64;
 #endif
+end function;
+
+// Return user and kernel CPU time for the calling thread in nanoseconds.
+public function ThreadTime(): uint64;
+begin
+  return CpuTime(false);
+end function;
+
+// Return user and kernel CPU time for all threads in this process in nanoseconds.
+public function ProcessTime(): uint64;
+begin
+  return CpuTime(true);
 end function;
 
 // Return the process high-water mark of resident memory in bytes.

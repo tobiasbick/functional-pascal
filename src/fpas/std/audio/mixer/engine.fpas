@@ -1,0 +1,104 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Engine;
+
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Mixer.Ramps as Ramps;
+uses Std.Audio.Mixer.Render as Mixing;
+uses Std.Audio.Mixer.Voices as Voices;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+
+// Mutable mixing state owned by the caller or by a single audio thread.
+public type State = record
+  // Voice slots and pending completions.
+  public Tracks: Pool.State;
+  // Effects bus gain.
+  public Effects: Ramps.Ramp := Ramps.Ramp();
+  // Music bus gain.
+  public Music: Ramps.Ramp := Ramps.Ramp();
+  // Speech bus gain.
+  public Speech: Ramps.Ramp := Ramps.Ramp();
+  // Final stereo gain.
+  public Master: Ramps.Ramp := Ramps.Ramp();
+  // Exclusive output frame boundary.
+  public Clock: int64 := 0;
+end record;
+
+// Apply Action to Id at the current boundary of Output. Return true when accepted.
+public function Control(
+  var Output: State;
+  Id: Pool.Voice;
+  Action: Model.Change
+): result of (boolean, Pcm.AudioError);
+ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  const Slot: int64 := try Pool.Lookup(Output.Tracks, Id);
+  const Done: boolean := try Voices.Control(var Output.Tracks.Slots[Slot], Action);
+  if Done then
+    const At: int64 := Output.Clock;
+    Pool.Complete(var Output.Tracks, Slot, At);
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure UpdateGain(var Level: Ramps.Ramp; Target: float64; Frames: int64);
+begin
+  Level := Ramps.Start(Level.Value, Target, Frames);
+end procedure;
+
+// Move Group in Output to linear Gain over Frames output frames. Return true when accepted.
+public function SetBusGain(
+  var Output: State;
+  Group: Model.Bus;
+  Gain: float64;
+  Frames: int64
+): result of (boolean, Pcm.AudioError);
+ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+begin
+  if not Model.ValidRamp(Gain, Frames) then
+    return Error(Pcm.AudioError.InvalidOptions);
+  end if;
+
+  case Group of
+    when Model.Bus.Effects:
+      UpdateGain(var Output.Effects, Gain, Frames);
+    when Model.Bus.Music:
+      UpdateGain(var Output.Music, Gain, Frames);
+    when Model.Bus.Speech:
+      UpdateGain(var Output.Speech, Gain, Frames);
+    when Model.Bus.Master:
+      UpdateGain(var Output.Master, Gain, Frames);
+  end case;
+
+  return Ok(true);
+end function;
+
+// Render Frames from Output in stable slot order. Return exactly Frames stereo pairs on success.
+public function Render(var Output: State; Frames: int64): result of (Model.Block, Pcm.AudioError);
+ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Frames() =
+  Frames);
+begin
+  if (Frames <= 0) or (Frames > Output.Tracks.Settings.BlockFrames) or (Frames >
+    9223372036854775807 - Output.Clock)
+  then
+    return Error(Pcm.AudioError.InvalidRange);
+  end if;
+  const Clock: int64 := Output.Clock;
+  const Work: Mixing.Accumulator := Mixing.Mix(
+    var Output.Tracks,
+    Clock,
+    Frames,
+    var Output.Effects,
+    var Output.Music,
+    var Output.Speech
+  );
+
+  Output.Clock := Clock + Frames;
+  return Ok(Mixing.Output(Work.Sum, var Output.Master, Work.Starved));
+end function;
+
+end unit;
+

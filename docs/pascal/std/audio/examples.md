@@ -1,9 +1,9 @@
-# Render and inspect Harbor Chimes
+# Audio examples
 
 Use these console programs with the installed FPAS SDK.
-Both work without speakers, a window or an audio service.
-Copy [chimes.fpas](../../../../examples/std/audio/chimes.fpas) and
-[stream.fpas](../../../../examples/std/audio/stream.fpas) into an empty directory.
+They work without speakers, a window or an audio service.
+Copy [chimes.fpas](../../../../examples/std/audio/chimes.fpas),
+[stream.fpas](../../../../examples/std/audio/stream.fpas) and [session.fpas](../../../../examples/std/audio/session.fpas) into an empty directory.
 Put `fpas` on the search path.
 
 ## Create a stereo file
@@ -37,6 +37,25 @@ For `chimes.wav` expect 384000 input and output frames, a peak near 0.53 and zer
 Use any [supported WAV file](wav.md#accepted-profile) as input.
 The source and output frame counts differ when the source has a different sample rate.
 
+## Simulate stereo output
+
+```sh
+fpas run session.fpas
+```
+
+The [session](session.md) starts two voices on the same 384-frame tone.
+It pans one voice to each side. The right voice pauses for the first 128 output frames.
+The program requests blocks of 128, 256 and 128 frames. It closes the session and prints the queued events.
+
+```text
+Started at frame 0
+Started at frame 0
+Left ended at frame 384
+Right ended at frame 512
+Simulated stereo output · 512 frames · clipped 0
+2 voices ended
+```
+
 ## Run from the checkout
 
 Use a fresh output name under `.temp-data/`. On Windows use `bin/fpas.exe`.
@@ -44,4 +63,5 @@ Use a fresh output name under `.temp-data/`. On Windows use `bin/fpas.exe`.
 ```sh
 bin/fpas run examples/std/audio/chimes.fpas -- .temp-data/chimes.wav
 bin/fpas run examples/std/audio/stream.fpas -- .temp-data/chimes.wav
+bin/fpas run examples/std/audio/session.fpas
 ```

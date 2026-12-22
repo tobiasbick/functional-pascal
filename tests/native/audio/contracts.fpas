@@ -2,20 +2,22 @@
 
 unit Tests.Native.Audio.Contracts;
 
-uses Std.Audio as A;
-uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 @Test.Fact
-procedure MixerAndDecoderUnitsStayPrivate();
+procedure MixerDecoderAndSessionUnitsStayPrivate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
+    'Std.Audio.Mixer.Engine',
     'Std.Audio.Mixer.Render',
     'Std.Audio.Pcm',
+    'Std.Audio.Session.Lifetime',
+    'Std.Audio.Session.Protocol',
+    'Std.Audio.Session.Worker',
     'Std.Audio.Sources',
     'Std.Audio.Wav.Header'
   ] do
@@ -50,47 +52,33 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(180000)
-procedure MixAndStreamWithoutAnAudioDevice();
+procedure SessionRequiresAnOwner();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Examples: string := Harness.Join(Harness.Repository(), 'examples/std/audio');
-  for Name: string in ['chimes.fpas', 'stream.fpas'] do
-    discard File.Copy(Harness.Join(Examples, Name), Harness.Join(Work.Directory, Name)).Unwrap();
-  end for;
-
-  const Made: Harness.Execution := Harness.CompilerWithTimeout(
-    Work.Directory, ['run', 'chimes.fpas', '--', 'bells.wav'], 0, 60000
+  Harness.Write(
+    Work.Directory,
+    'probe.fpas',
+    'program Probe; uses Std.Audio as A; uses Std.Execution.Threads as Threads; ' +
+    'function Start(Within: Threads.Scope): result of (int64, A.AudioError); begin ' +
+    'const Bad: A.Session := try A.Session.OpenSimulated(Within, A.Options()); ' +
+    'Bad.Close(); return Ok(0); end function; ' +
+    'begin discard Threads.Run(Start, 1); end; end program;'
   );
-  Assert.ContainsText('384000 frames', Made.Output);
-  const Sound: A.Clip := A.Clip.Load(
-    Harness.Join(Work.Directory, 'bells.wav'),
-    A.Limits()
-  ).Unwrap();
-  Assert.Equal(A.Format(SampleRate := 48000, Channels := 2), Sound.SourceFormat());
-  Assert.Equal(384000, Sound.Frames());
-  const Samples: array of float32 := Sound.Samples();
-  var Peak: float32 := 0.0;
-  var Stereo: boolean := false;
-  for I: int64 := 0 to Sound.Frames() - 1 do
-    const L: float32 := Samples[2 * I];
-    const R: float32 := Samples[2 * I + 1];
-    Stereo := Stereo or (L <> R);
-    if L > Peak then
-      Peak := L;
-    end if;
-  end for;
 
-  Assert.IsTrue(Stereo);
-  Assert.IsTrue((Peak > 0.3) and (Peak <= 1.0));
-  Assert.Equal(cast 0.0 as float32, Samples[Samples.Length() - 1]);
+  const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
+  Assert.ContainsText('FP3066', Denied.Diagnostic);
+  Assert.ContainsText('using const', Denied.Diagnostic);
+end procedure;
 
-  const Read: Harness.Execution := Harness.CompilerWithTimeout(
-    Work.Directory, ['run', 'stream.fpas', '--', 'bells.wav'], 0, 60000
+@Test.Fact
+procedure SessionMethodsAreVisibleInThePublicReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Help: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Audio.Session.OpenSimulated'], 0
   );
-  Assert.ContainsText('Output 48000 Hz', Read.Output);
-  Assert.ContainsText('384000 frames', Read.Output);
-  Assert.ContainsText('clipped 0', Read.Output);
+  Assert.ContainsText('uses Std.Audio as Audio', Help.Output);
+  Assert.ContainsText('static function OpenSimulated(', Help.Output);
 end procedure;
 
 end unit;

@@ -28,7 +28,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 
 - [Harbor Chimes](audio/chimes.fpas). Mix a generated WAV clip and tones into an eight-second stereo file.
 - [Stream Wave](audio/stream.fpas). Read a WAV file in blocks and report the output frame count and peak.
-  See [run both examples](../../docs/pascal/std/audio/examples.md) for the commands.
+- [Simulated Output](audio/session.fpas). Control two voices on a dedicated output thread and collect their events.
+  See [run the audio examples](../../docs/pascal/std/audio/examples.md) for the commands.
 
 ## Bytes
 

@@ -14,7 +14,7 @@ public type Bus = enum
   Master;
 end enum;
 
-// Storage limits of one offline mixer.
+// Storage limits for one mixer or session.
 public type Options = record
   // Largest output block in frames.
   public BlockFrames: int64 := 256;
@@ -22,7 +22,7 @@ public type Options = record
   public MaxVoices: int64 := 64;
   // Maximum number of the voice slots available to PCM feeds.
   public MaxStreams: int64 := 2;
-  // Maximum commands in one synchronous update.
+  // Limit on a mixer update or on outstanding session commands, including unread rejections.
   public MaxCommands: int64 := 256;
   // Storage shared by reserved and pending terminal reports.
   public MaxReports: int64 := 256;
@@ -88,7 +88,7 @@ public type Playback = record
   end function;
 end record;
 
-// Synchronous change to one live voice.
+// Change to one live voice at an output frame boundary.
 public type Change = enum
   // Suspend the cursor and the voice ramp.
   Pause;

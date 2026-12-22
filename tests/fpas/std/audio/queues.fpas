@@ -1,0 +1,125 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Queues;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Cycle(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 1, MaxCommands := 1);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
+  for Frame: int64 := 0 to 99 do
+    const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+    Assert.IsTrue(Audio.Play(Sound, A.Playback()) is Error(A.AudioError.VoiceLimit));
+    const Block: A.Block := try Audio.Advance(1);
+    Assert.Equal(cast 1.0 as float32, Block.Samples[1]);
+    Assert.IsTrue(Audio.Play(Sound, A.Playback()) is Error(A.AudioError.ReportLimit));
+    Assert.Equal(A.Event.Started(Id, Frame), Audio.Poll().Unwrap());
+    Assert.IsTrue(Audio.Play(Sound, A.Playback()) is Error(A.AudioError.ReportLimit));
+    const Report: A.Completion := A.Completion(
+      Id := Id, Reason := A.EndReason.Completed, OutputFrame := Frame + 1,
+      Position := A.Cursor(Frame := 1, Fraction := 0.0)
+    );
+    Assert.Equal(A.Event.Ended(Report), Audio.Poll().Unwrap());
+    Assert.IsTrue(Audio.Poll() is None);
+  end for;
+
+  return Ok(100);
+end function;
+
+@Test.Fact
+procedure ReservesTheReportUntilTheEndEventIsRead();
+begin
+  Assert.Equal(100, Threads.Run(Cycle, 1).Unwrap());
+end procedure;
+
+function Reuse(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 2, MaxCommands := 1);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [0.25]);
+  const Old: A.Voice := try Audio.Play(Sound, A.Playback());
+  discard try Audio.Advance(1);
+  const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 1)));
+  const NewId: A.Voice := try Audio.Play(Sound, Loop);
+  Assert.NotEqual(Old, NewId);
+  discard try Audio.Advance(1);
+  discard try Audio.Control(Old, A.Change.Stop(0));
+  const Block: A.Block := try Audio.Advance(2);
+  Assert.Equal(array.CreateFilled(4, cast 0.25 as float32), Block.Samples);
+  Assert.IsTrue(Audio.Control(NewId, A.Change.Pause) is Error(A.AudioError.Full));
+  Assert.IsTrue(Audio.SetBusGain(A.Bus.Effects, 0.0, 0) is Error(A.AudioError.Full));
+  Assert.Equal(A.Event.Started(Old, 0), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
+  Assert.Equal(A.Event.Started(NewId, 1), Audio.Poll().Unwrap());
+  Assert.Equal(
+    A.Event.Rejected(Old, A.Change.Stop(0), A.AudioError.StaleVoice, 2),
+    Audio.Poll().Unwrap()
+  );
+  discard try Audio.Control(NewId, A.Change.Stop(0));
+  const Silence: A.Block := try Audio.Advance(1);
+  Assert.Equal(array.CreateFilled(2, cast 0.0 as float32), Silence.Samples);
+  const Stopped: A.Completion := A.Completion(
+    Id := NewId, Reason := A.EndReason.Stopped, OutputFrame := 4,
+    Position := A.Cursor(Frame := 0, Fraction := 0.0)
+  );
+  Assert.Equal(A.Event.Ended(Stopped), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Stopped.OutputFrame);
+end function;
+
+@Test.Fact
+procedure StaleControlsCannotStopTheReplacementVoice();
+begin
+  Assert.Equal(4, Threads.Run(Reuse, 1).Unwrap());
+end procedure;
+
+function Exhaust(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 1, MaxCommands := 1);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [0.5]);
+  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  discard try Audio.Advance(1);
+  discard try Audio.Control(Id, A.Change.Pause);
+  discard try Audio.Advance(1);
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
+  Assert.IsTrue(Audio.Play(Sound, A.Playback()) is Error(A.AudioError.Full));
+  Assert.Equal(
+    A.Event.Rejected(Id, A.Change.Pause, A.AudioError.StaleVoice, 1), Audio.Poll().Unwrap()
+  );
+
+  const Voice: A.Voice := try Audio.Play(Sound, A.Playback(Rate := 0.25));
+  discard try Audio.Advance(1);
+  discard try Audio.Control(Voice, A.Change.Pan(2.0));
+  const Block: A.Block := try Audio.Advance(1);
+  Assert.Equal(array.CreateFilled(2, cast 0.5 as float32), Block.Samples);
+  Assert.IsTrue(Audio.Control(Voice, A.Change.Stop(0)) is Error(A.AudioError.Full));
+  Audio.Close();
+  Assert.Equal(A.Event.Started(Voice, 2), Audio.Poll().Unwrap());
+  Assert.Equal(
+    A.Event.Rejected(Voice, A.Change.Pan(2.0), A.AudioError.InvalidOptions, 3),
+    Audio.Poll().Unwrap()
+  );
+  const Stopped: A.Completion := A.Completion(
+    Id := Voice, Reason := A.EndReason.Stopped, OutputFrame := 4,
+    Position := A.Cursor(Frame := 0, Fraction := 0.5)
+  );
+  Assert.Equal(A.Event.Ended(Stopped), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Stopped.OutputFrame);
+end function;
+
+@Test.Fact
+procedure RollsBackFullAdmissionAndClosesWithAllReportsReserved();
+begin
+  Assert.Equal(4, Threads.Run(Exhaust, 1).Unwrap());
+end procedure;
+
+end unit;
+

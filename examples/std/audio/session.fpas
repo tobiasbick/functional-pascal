@@ -1,0 +1,73 @@
+// [Documentation](../../../docs/pascal/std/audio/examples.md)
+
+program SimulatedOutput;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Process as Process;
+
+function Report(Audio: A.Session; Left: A.Voice): result of (int64, A.AudioError);
+ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  var Count: int64 := 0;
+  while true do
+    const Next: option of A.Event := Audio.Poll();
+    if Next is None then
+      break;
+    end if;
+
+    case Next.Unwrap() of
+      when A.Event.Started(_, const At: int64):
+        Console.WriteLn($"Started at frame {At}");
+      when A.Event.Ended(const Done: A.Completion):
+        const Side: string := if Done.Id = Left then
+          'Left'
+        else
+          'Right'
+        end if;
+        Console.WriteLn($"{Side} ended at frame {Done.OutputFrame}");
+        Count := Count + 1;
+      when A.Event.Rejected(_, _, const Problem: A.AudioError, _):
+        return Error(Problem);
+    end case;
+  end while;
+
+  return Ok(Count);
+end function;
+
+function Play(Within: Threads.Scope): result of (int64, A.AudioError);
+ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  const Sound: A.Clip := try A.Clip.Tone(440.0, 384);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Left: A.Voice := try Audio.Play(Sound, A.Playback(Pan := -1.0));
+  const Right: A.Voice := try Audio.Play(Sound, A.Playback(Pan := 1.0));
+  discard try Audio.Control(Right, A.Change.Pause);
+  discard try Audio.SetBusGain(A.Bus.Master, 0.5, 64);
+
+  const First: A.Block := try Audio.Advance(128);
+  discard try Audio.Control(Right, A.Change.Resume);
+  const Both: A.Block := try Audio.Advance(256);
+  const Last: A.Block := try Audio.Advance(128);
+  Audio.Close();
+
+  const Ended: int64 := try Report(Audio, Left);
+  const Frames: int64 := First.Frames() + Both.Frames() + Last.Frames();
+  const Clipped: int64 := First.Clipped + Both.Clipped + Last.Clipped;
+  Console.WriteLn($"Simulated stereo output · {Frames} frames · clipped {Clipped}");
+  return Ok(Ended);
+end function;
+
+begin
+  case Threads.Run(Play, 1) of
+    when Ok(const Count: int64):
+      Console.WriteLn($"{Count} voices ended");
+    when Error(const Problem: A.AudioError):
+      Console.WriteErrorLn(Problem);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

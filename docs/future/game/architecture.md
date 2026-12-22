@@ -14,7 +14,7 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves `S
 | `Std.Graphics.Vulkan` · `graphics/vulkan.fpas` | A Vulkan program borrows a window and selects presentation options. | A scoped presenter owns the Vulkan objects. It reports the selected device, extent and present mode. |
 | `Std.Graphics` · `graphics.fpas` | A drawing program supplies textures, a camera and ordered sprites. | A renderer owns device storage. Each draw reports the status, displayed viewport and submission counts or an error. |
 | `Std.Graphics.Png` · `graphics/png.fpas` | A caller supplies PNG bytes and decoder limits. | The caller owns an RGBA image. No window or texture ID is necessary. |
-| `Std.Audio` · `audio.fpas` | Supply clips, tones or PCM feeds from a WAV stream. | An offline mixer returns stereo blocks. A [future worker](audio/README.md#32-own-the-playback-thread) will own device playback. |
+| `Std.Audio` · `audio.fpas` | Supply clips, tones or PCM feeds from a WAV stream. | An offline mixer accepts clips and PCM feeds. A [session](../../pascal/std/audio/session.md) plays clips on a simulated output thread. |
 | `Std.Game` · `game.fpas` | A game supplies initial state, input, a fixed update and a view. | A session advances simulation time and produces frame descriptions and effects. |
 
 Keep implementation units beside their public owner in a directory with the same base name.

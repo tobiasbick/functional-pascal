@@ -1,0 +1,144 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Lifetime;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+function ShortSession(Within: Threads.Scope; Settings: A.Options): result of (int64, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Settings);
+  const Sound: A.Clip := try A.Clip.Tone(100.0, 1000);
+  discard try Audio.Play(Sound, A.Playback());
+  discard try Audio.Advance(0);
+  return Ok(0);
+end function;
+
+function Reopen(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  Assert.IsTrue(
+    ShortSession(Within, A.Options(MaxCommands := 0)) is Error(A.AudioError.InvalidOptions)
+  );
+  for Round: int64 := 1 to 12 do
+    Assert.IsTrue(ShortSession(Within, A.Options()) is Error(A.AudioError.InvalidRange));
+  end for;
+
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  Assert.IsTrue(ShortSession(Within, A.Options()) is Error(A.AudioError.StartupTimeout));
+  const Block: A.Block := try Audio.Advance(17);
+  Assert.Equal(array.CreateFilled(34, cast 0.0 as float32), Block.Samples);
+  Audio.Close();
+  Assert.IsTrue(ShortSession(Within, A.Options()) is Error(A.AudioError.InvalidRange));
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+@Test.TimeLimit(15000)
+procedure ReleasesOnEarlyReturnAndCancelsAQueuedStart();
+begin
+  Assert.Equal(17, Threads.Run(Reopen, 1).Unwrap());
+end procedure;
+
+function WaitForEvent(Audio: A.Session): A.Event;
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 2000 do
+    case Audio.Poll() of
+      when Some(const Item: A.Event):
+        return Item;
+      when None:
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end case;
+  end while;
+
+  panic('The output thread did not respond');
+end function;
+
+function Wake(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
+  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  Assert.Equal(A.Event.Started(Id, 0), WaitForEvent(Audio));
+  discard try Audio.Control(Id, A.Change.Stop(0));
+  const Done: A.Completion := A.Completion(
+    Id := Id, Reason := A.EndReason.Stopped, OutputFrame := 0,
+    Position := A.Cursor(Frame := 0, Fraction := 0.0)
+  );
+  Assert.Equal(A.Event.Ended(Done), WaitForEvent(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+
+  const Next: A.Voice := try Audio.Play(Sound, A.Playback());
+  Assert.Equal(A.Event.Started(Next, 0), WaitForEvent(Audio));
+  const Block: A.Block := try Audio.Advance(1);
+  Assert.Equal(array.CreateFilled(2, cast 1.0 as float32), Block.Samples);
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+procedure WakesOnCommandsWithoutAdvancingTheClock();
+begin
+  Assert.Equal(1, Threads.Run(Wake, 1).Unwrap());
+end procedure;
+
+function CloseBoth(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(BlockFrames := 2);
+  using const First: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  using const Other: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0, 0.5, 0.25, 0.0]);
+  Assert.IsTrue(First.Advance(3) is Error(A.AudioError.InvalidRange));
+  Assert.IsTrue(First.SetBusGain(A.Bus.Master, 1.0, -1) is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(First.Play(Sound, A.Playback(Pan := 1.5)) is Error(A.AudioError.InvalidOptions));
+  const Paused: A.Voice := try First.Play(Sound, A.Playback());
+  const Fading: A.Voice := try First.Play(Sound, A.Playback());
+  Assert.IsTrue(Other.Control(Paused, A.Change.Stop(0)) is Error(A.AudioError.StaleVoice));
+  discard try First.Control(Paused, A.Change.Pause);
+  discard try First.Control(Fading, A.Change.Stop(8));
+  discard try First.Advance(2);
+  const Waiting: A.Voice := try First.Play(Sound, A.Playback());
+  discard try First.Control(Waiting, A.Change.Pause);
+
+  First.Close();
+  First.Close();
+  Assert.IsTrue(First.Advance(1) is Error(A.AudioError.Closed));
+  Assert.IsTrue(First.Play(Sound, A.Playback()) is Error(A.AudioError.Closed));
+  Assert.IsTrue(First.SetBusGain(A.Bus.Master, 1.0, 0) is Error(A.AudioError.Closed));
+  Assert.IsTrue(First.Control(Paused, A.Change.Resume) is Error(A.AudioError.Closed));
+  Assert.Equal(A.Event.Started(Paused, 0), First.Poll().Unwrap());
+  Assert.Equal(A.Event.Started(Fading, 0), First.Poll().Unwrap());
+  Assert.Equal(A.Event.Started(Waiting, 2), First.Poll().Unwrap());
+  for Id: A.Voice in [Paused, Fading, Waiting] do
+    const Position: int64 := if Id = Fading then
+      2
+    else
+      0
+    end if;
+    const Report: A.Completion := A.Completion(
+      Id := Id, Reason := A.EndReason.Stopped, OutputFrame := 2,
+      Position := A.Cursor(Frame := Position, Fraction := 0.0)
+    );
+    Assert.Equal(A.Event.Ended(Report), First.Poll().Unwrap());
+  end for;
+
+  Assert.IsTrue(First.Poll() is None);
+  Assert.IsTrue(Other.Poll() is None);
+  const Live: A.Voice := try Other.Play(Sound, A.Playback());
+  const Block: A.Block := try Other.Advance(1);
+  Assert.Equal(A.Event.Started(Live, 0), Other.Poll().Unwrap());
+  Assert.Equal(array.CreateFilled(2, cast 1.0 as float32), Block.Samples);
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+procedure IsolatesSessionsAndSettlesQueuedPausedAndFadingVoicesOnClose();
+begin
+  Assert.Equal(1, Threads.Run(CloseBoth, 2).Unwrap());
+end procedure;
+
+end unit;
+

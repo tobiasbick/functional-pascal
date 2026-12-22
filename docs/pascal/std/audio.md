@@ -4,7 +4,9 @@ Mix tones, PCM samples and [WAV files](audio/wav.md) into stereo blocks.
 One output frame contains a left sample followed by a right sample. Both are `float32`.
 The output rate `MixRate` is 48000 frames per second.
 
-`Render` advances the mixer by the requested number of frames. It does not open a device or wait for time to pass.
+Use `Render` to advance an [offline mixer](audio/mixer.md) on the calling thread.
+Use [`Session.OpenSimulated`](audio/session.md) to send clips and controls to a dedicated output thread.
+Both paths produce the same stereo format without opening a physical device.
 Use [Harbor Chimes](audio/examples.md) to create a file you can listen to.
 
 ## Mix two voices
@@ -79,11 +81,12 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 ## Further reading
 
 - [Settings, controls and mixing rules](audio/mixer.md)
+- [Session commands, events and simulated output](audio/session.md)
 - [Decoder limits and errors](audio/wav.md)
 - [Tests and example checks](audio/testing.md)
 - [Block timing and resampling measurements](audio/benchmark.md)
 
 ## Source
 
-- [Public API and render loop](../../../src/fpas/std/audio.fpas)
+- [Public API and offline mixer](../../../src/fpas/std/audio.fpas)
 - [PCM format, limits and errors](../../../src/fpas/std/audio/pcm.fpas)

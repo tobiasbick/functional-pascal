@@ -2,16 +2,17 @@
 
 Create one [`Std.Audio`](../audio.md) mixer for each independent mix.
 Pass the same writable mixer to each call. A copy is a snapshot of the same logical session, including its voice IDs.
-Use `Mixer.Create` again for an independent identity. The session identifier has no effect on the samples.
+Use `Mixer.Create` again for an independent identity. The mixer identifier has no effect on the samples.
+A [simulated output session](session.md) runs the same mixing code on its own thread.
 
 ## Set capacities
 
 | `Options` field | Default | Range | Purpose |
 | --- | ---: | ---: | --- |
-| `BlockFrames` | 256 | 1 to 4096 | Maximum frames in one `Render` call |
+| `BlockFrames` | 256 | 1 to 4096 | Maximum frames in one `Render` or `Advance` call |
 | `MaxVoices` | 64 | 1 to 256 | Total slots, including feeds |
 | `MaxStreams` | 2 | 0 to 16 | Additional limit on the number of feed voices |
-| `MaxCommands` | 256 | 1 to 4096 | Maximum commands in one `Mixer.Apply` call |
+| `MaxCommands` | 256 | 1 to 4096 | Commands in one `Mixer.Apply` call or outstanding [session commands](session.md#handle-full-queues) |
 | `MaxReports` | 256 | 1 to 4096 | Active reservations and uncollected reports combined |
 
 `Options.IsValid()` checks all limits. `Render` accepts 1 through `BlockFrames` frames.
@@ -116,6 +117,7 @@ Linear interpolation does not remove frequencies above the output Nyquist limit.
 ## Source
 
 - [Settings and public value types](../../../../src/fpas/std/audio/model.fpas)
+- [Shared controls, bus levels and block rendering](../../../../src/fpas/std/audio/mixer/engine.fpas)
 - [Voice slots, IDs and completion reports](../../../../src/fpas/std/audio/mixer/pool.fpas)
 - [Controls and feed storage](../../../../src/fpas/std/audio/mixer/voices.fpas)
 - [Gain ramps](../../../../src/fpas/std/audio/mixer/ramps.fpas)

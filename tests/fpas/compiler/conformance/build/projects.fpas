@@ -99,7 +99,7 @@ procedure BuildsAndRunsProgramFromProject();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   CreateProjects(Work.Directory);
-  const Image: string := Harness.Join(Work.Directory, Executable('app'));
+  const Image: string := Harness.Join(Work.Directory, Executable('out/app'));
 
   ExpectCompiler(Work.Directory, ['build', 'libb/libb.fpasproj'], 0, []);
   ExpectCompiler(Work.Directory, ['build', 'app/app.fpasproj', Image], 0, []);

@@ -2,15 +2,18 @@
 
 [`Std.Audio`](../../../pascal/std/audio.md) mixes PCM, tones and [WAV sources](formats.md) without a window or a device.
 [Harbor Chimes](../../../pascal/std/audio/examples.md) creates a stereo WAV and the second example streams it in blocks.
-Both programs use FPAS. See the [offline measurements](#offline-measurements).
+The [session example](../../../pascal/std/audio/examples.md#simulate-stereo-output) starts two voices on a simulated output thread.
+All three programs use FPAS. See the [offline measurements](#offline-measurements).
 
-Step 3.2 will put the mixer behind a playback thread.
+Steps 3.2.1 and 3.2.2 provide the output thread and queues.
+Steps 3.2.3 and 3.2.4 cover decoder workers and output costs.
 Step 3.3 will add the OS adapters. Step 3.4 will verify playback independently of the [game host](../engine.md).
 
 ## Proposed contract
 
 The [offline operations](../../../pascal/std/audio/mixer.md) act synchronously on a writable mixer.
-The following contract describes the future session and device layer.
+The [session](../../../pascal/std/audio/session.md) accepts clips and queues controls for simulated output.
+Extend it with device selection, device events and asynchronous feeds.
 
 | Operation | Input | Result and lifetime |
 | --- | --- | --- |
@@ -37,7 +40,7 @@ The [offline mixer](../../../pascal/std/audio/mixer.md) uses 48000 stereo frames
 The default block holds 256 frames. The mixer allows 64 voices, including two PCM feeds, and 256 commands per update.
 Each voice has a source cursor, linear gain ramp, playback rate, pan and optional clip loop.
 The [WAV decoder](../../../pascal/std/audio/wav.md) returns complete clips and supports bounded reads at source frame offsets.
-A feeder supplies PCM outside the render call. Move file reads to decoder workers in step 3.2.
+A feeder supplies PCM outside the render call. Move file reads to decoder workers in step 3.2.3.
 
 Use the [sample and lifetime checks](../../../pascal/std/audio/testing.md) before changing resampling or device conversion.
 
@@ -83,24 +86,46 @@ It excludes native allocations and unused allocator capacity. A different file n
 
 ## 3.2. Own the playback thread
 
-- The application enters [`Threads.Run`](../../../pascal/std/execution/threads.md) once.
-  Reserve one child for output and one per active decoder. Keep capacity for other work.
-  Start the output worker before accepting play requests. Bound startup and unwind rejected or pending starts.
-- Acquire and release the device on that worker. The session owns stop and wake signals and joins the workers.
-  A worker borrows only a notification token valid through its join.
-  Do not call FPAS on a driver-created thread. Respect the [callback restriction](../../../pascal/std/interop-c.md#callbacks-and-context).
-- Use bounded [mailboxes](../../../pascal/std/execution/mailboxes.md) for value commands and reports.
-  Use `Offer` for admission and zero-time receives while rendering. Bound command processing per block.
-  Never time playback from mailbox timeouts.
-- Preallocate mix and conversion storage. Decode files away from the output thread.
-  The output path must not wait for disk, UI, decoder capacity or an application callback.
-  Measure allocation and [heap pauses](../../../pascal/program-structure/native-heap.md) under load before claiming a latency bound.
-- When all voices finish or pause and the last queued sample drains, stop device activity and wait for a command or shutdown.
-  Keep the output clock running during temporary starvation of a playing source.
-  Signal shutdown independently of a full command queue. Wake native waits before cancellation.
-  Close queues, stop producers, join workers and release their remaining storage in ownership order.
+### 3.2.1. Open a session and own the output thread
+
+Run [`Threads.Run`](../../../pascal/std/execution/threads.md) once in the application.
+[`Session.OpenSimulated`](../../../pascal/std/audio/session.md#start-a-session) reserves one child for output.
+The worker creates the mixer before it confirms startup. A failed or pending start releases its resources.
+The simulated device requests exact frame counts through `Advance`. Each request returns a stereo block.
+Only these requests advance the output clock. The worker waits for commands or closure between requests.
+
+`Close` stops admission, wakes the worker and joins it. The worker settles accepted work before it exits.
+Closing an active session ends paused voices and unfinished fades at the current output boundary.
+The [lifetime tests](../../../pascal/std/audio/testing.md#check-the-output-thread) check startup, failure, automatic release and reopening.
+
+### 3.2.2. Queue commands and events
+
+The caller uses `Play`, `Control` and `SetBusGain`. It collects `Started`, `Ended` and `Rejected` with `Poll`.
+Bounded [mailboxes](../../../pascal/std/execution/mailboxes.md) keep commands in order.
+Each admitted clip has a voice ID and space for its terminal report.
+[Queue limits](../../../pascal/std/audio/session.md#handle-full-queues) keep a device request and shutdown available under pressure.
+The worker uses the same mixer as `Render`. The [sample checks](../../../pascal/std/audio/testing.md) include a complete stereo WAV replay.
+
+### 3.2.3. Add decoder workers
+
+Reserve one child per active decoder. Keep capacity for other work.
+Open and read each streamed file on its decoder thread. Follow the [buffering and generation rules](formats.md#input-and-buffering).
+Use bounded PCM queues. Preserve the running output clock during temporary starvation.
+Test cancellation while a queue is full. Join the producers and close their files on every exit.
+
+### 3.2.4. Measure the output path
+
+Measure command processing, allocation and [heap pauses](../../../pascal/program-structure/native-heap.md) under load.
+Separate simulated request time from mixing time. Reuse mix and conversion storage where measurements justify it.
+Bound command processing per device block.
+Keep waits for disk, UI, decoder capacity and application callbacks off the output path.
 
 ## 3.3. Write to a device
+
+Acquire and release the device on the output thread.
+Use a device notification to pace playback. Follow the [callback restriction](../../../pascal/std/interop-c.md#callbacks-and-context).
+Stop device activity when the final sample drains and all voices have finished or paused.
+Wake a native wait before cancellation. Keep notification resources alive until the worker has joined.
 
 Return distinct errors for absence, permission denial, busy device, unsupported format and device loss.
 On loss, stop the affected voices with a reason. Let the host reopen explicitly or continue silently.

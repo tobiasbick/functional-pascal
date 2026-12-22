@@ -4,12 +4,12 @@ unit Std.Audio.Pcm;
 
 uses Std.Io.Fs as Fs;
 
-// Output frames per second in the offline mixer.
+// Output frames per second in a mixer or session.
 public const MixRate: int64 := 48000;
 // Maximum decoded clip size accepted by the library, in bytes.
 public const MaxBytes: int64 := 268435456;
 
-// Failure of source decoding, admission or a synchronous mixer operation.
+// Failure of decoding, admission, mixing or session output.
 public type AudioError = error
   // The host could not open or read the requested file.
   Io(Cause: Fs.IoError) = 'Audio input failed';
@@ -31,6 +31,10 @@ public type AudioError = error
   InvalidOptions = 'Invalid audio settings';
   // No session identity could be obtained.
   SessionUnavailable = 'Could not initialize the mixer';
+  // The output thread could not become ready in the allowed startup time.
+  StartupTimeout = 'Audio thread did not start in time';
+  // The simulated device did not return a block in the allowed time.
+  OutputTimeout = 'Audio output did not respond in time';
   // No free voice slot remains.
   VoiceLimit = 'All voices are occupied';
   // The configured number of streaming voices is already in use.
@@ -41,10 +45,10 @@ public type AudioError = error
   StaleVoice = 'Voice is no longer active';
   // A command cannot apply to the selected source or play state.
   InvalidState = 'Operation is not available in this state';
-  // The entire submitted block would not fit in the feed.
-  Full = 'PCM feed is full';
-  // No more frames can be submitted after end of input.
-  Closed = 'PCM feed is closed';
+  // A feed or command queue cannot accept the entire request.
+  Full = 'Audio queue is full';
+  // The caller has ended a feed or closed a session.
+  Closed = 'Audio input or session is closed';
 end error;
 
 // Source format for interleaved floating-point samples.

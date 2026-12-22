@@ -1,0 +1,181 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Lifetime;
+
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Session.Worker as Worker;
+uses Std.Audio.Sources as Sources;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+
+// These bounds detect a failed start or a missing reply. They do not pace playback.
+const StartupMs: uint64 := 2000;
+const OutputMs: uint64 := 10000;
+
+type Handle = Threads.Handle of (int64, Pcm.AudioError);
+
+procedure Shutdown(Link: Protocol.Channels; Thread: Handle; Cancel: boolean);
+begin
+  // Closing a full inbox always wakes its reader. No stop command needs to fit.
+  Boxes.Close(Link.Stop);
+  Boxes.Close(Link.Inbox);
+  if Cancel then
+    Threads.Cancel(Thread);
+  end if;
+
+  discard Threads.Join(Thread);
+  Boxes.Close(Link.Ready);
+  Boxes.Close(Link.Output);
+  Boxes.Close(Link.Slots);
+  Boxes.Close(Link.Released);
+  Boxes.Close(Link.Events);
+  Boxes.Close(Link.Pending);
+  Boxes.Close(Link.Reports);
+end procedure;
+
+function Launch(Within: Threads.Scope; Link: Protocol.Channels): Handle;
+begin
+  return Threads.Start(
+    Within,
+    function(): result of (int64, Pcm.AudioError) begin
+      return Worker.Run(Link);
+    end function,
+    Threads.Options(Name := 'audio-output')
+  );
+end function;
+
+// A single owner submits asynchronous commands and collects events.
+// Keep the session inside the thread scope that admitted the output thread.
+public type Session = record
+  Link: Protocol.Channels;
+  Thread: Handle;
+  Keys: Pool.Reservations;
+
+  // Open a manually clocked stereo output in Within with mixer Settings.
+  // Return the session after the output thread has confirmed startup.
+  public static function OpenSimulated(
+    Within: Threads.Scope;
+    Settings: Model.Options
+  ): result of (Session, Pcm.AudioError);
+  ensures (Value: result of (Session, Pcm.AudioError)): not Value.IsOk() or Settings.IsValid();
+  begin
+    if not Settings.IsValid() then
+      return Error(Pcm.AudioError.InvalidOptions);
+    end if;
+    const Link: Protocol.Channels := Protocol.Channels.Create(Settings);
+    const Thread: Handle := Launch(Within, Link);
+    case Boxes.Receive(Link.Ready, StartupMs) of
+      when Boxes.Delivery.Received(const Reply: result of (Pool.Reservations, Pcm.AudioError)):
+        case Reply of
+          when Ok(const Keys: Pool.Reservations):
+            Protocol.Publish(Link.Slots, Protocol.SlotPool.Create(Settings.MaxVoices));
+            return Ok(Session(Link := Link, Thread := Thread, Keys := Keys));
+          when Error(const Problem: Pcm.AudioError):
+            Shutdown(Link, Thread, false);
+            return Error(Problem);
+        end case;
+      when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+        Shutdown(Link, Thread, true);
+        return Error(Pcm.AudioError.StartupTimeout);
+    end case;
+  end function;
+
+  // Queue Sound with Settings on Self. Return the reserved voice ID without waiting for playback.
+  public function Play(
+    Self: Session;
+    Sound: Sources.Clip;
+    Settings: Model.Playback
+  ): result of (Pool.Voice, Pcm.AudioError);
+  ensures (Value: result of (Pool.Voice, Pcm.AudioError)): not Value.IsOk()
+    or Self.Keys.Owns(Value.Unwrap());
+  begin
+    return Protocol.Play(Self.Link, Self.Keys, Sound, Settings);
+  end function;
+
+  // Queue Action for Id on Self. Return true on admission. Poll for a later rejection.
+  public function Control(
+    Self: Session;
+    Id: Pool.Voice;
+    Action: Model.Change
+  ): result of (boolean, Pcm.AudioError);
+  ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+  begin
+    if Self.Link.Closed() then
+      return Error(Pcm.AudioError.Closed);
+    end if;
+
+    if not Self.Keys.Owns(Id) then
+      return Error(Pcm.AudioError.StaleVoice);
+    end if;
+
+    return Protocol.Submit(Self.Link, Protocol.Request.Control(Id, Action));
+  end function;
+
+  // Queue a ramp on Self for Group to Gain over Frames. Return true on admission.
+  public function SetBusGain(
+    Self: Session;
+    Group: Model.Bus;
+    Gain: float64;
+    Frames: int64
+  ): result of (boolean, Pcm.AudioError);
+  ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+  begin
+    if Self.Link.Closed() then
+      return Error(Pcm.AudioError.Closed);
+    end if;
+
+    if not Model.ValidRamp(Gain, Frames) then
+      return Error(Pcm.AudioError.InvalidOptions);
+    end if;
+
+    return Protocol.Submit(Self.Link, Protocol.Request.BusGain(Group, Gain, Frames));
+  end function;
+
+  // Return the oldest unread event on Self or None without waiting. Events survive Close.
+  public function Poll(Self: Session): option of Protocol.Event;
+  begin
+    return Protocol.Poll(Self.Link);
+  end function;
+
+  // Request Frames from the simulated output on Self. Wait for this block and all earlier commands.
+  public function Advance(Self: Session; Frames: int64): result of (Model.Block, Pcm.AudioError);
+  ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+    or (Value.Unwrap().Frames() = Frames);
+  begin
+    if Self.Link.Closed() then
+      return Error(Pcm.AudioError.Closed);
+    end if;
+
+    if (Frames <= 0) or (Frames > Self.Link.Settings.BlockFrames) then
+      return Error(Pcm.AudioError.InvalidRange);
+    end if;
+
+    Protocol.Publish(Self.Link.Inbox, Protocol.Request.Pull(Frames));
+    case Boxes.Receive(Self.Link.Output, OutputMs) of
+      when Boxes.Delivery.Received(const Reply: result of (Model.Block, Pcm.AudioError)):
+        return Reply;
+      when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+        Shutdown(Self.Link, Self.Thread, true);
+        return Error(Pcm.AudioError.OutputTimeout);
+    end case;
+  end function;
+
+  // Stop admission on Self, settle accepted work, stop all voices and join the output thread.
+  public procedure Close(Self: Session);
+  begin
+    if not Self.Link.Closed() then
+      Shutdown(Self.Link, Self.Thread, false);
+    end if;
+  end procedure;
+
+  release procedure Release(Self: Session);
+  begin
+    Self.Close();
+  end procedure;
+end record;
+
+end unit;
+

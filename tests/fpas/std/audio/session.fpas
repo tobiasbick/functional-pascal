@@ -1,0 +1,198 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Session;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Ended(Audio: A.Session): A.Completion;
+begin
+  case Audio.Poll().Unwrap() of
+    when A.Event.Ended(const Report: A.Completion):
+      return Report;
+    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _):
+      panic('Expected a terminal event');
+  end case;
+end function;
+
+function Compare(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(BlockFrames := 8);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  var Mix: A.Mixer := try A.Mixer.Create(Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(
+    A.Format(SampleRate := 24000), [1.0, 0.5, 0.0, -0.5, -1.0, 0.5]
+  );
+  const Settings: A.Playback := A.Playback(
+    Group := A.Bus.Music, FadeIn := 3, Repeat := Some(A.Loop(First := 1, Past := 5))
+  );
+  Assert.IsTrue(Audio.Poll() is None);
+  const Id: A.Voice := try Audio.Play(Sound, Settings);
+  const Offline: A.Voice := try A.Play(var Mix, Sound, Settings);
+  discard try Audio.SetBusGain(A.Bus.Music, 0.5, 4);
+  discard try A.SetBusGain(var Mix, A.Bus.Music, 0.5, 4);
+  discard try Audio.SetBusGain(A.Bus.Master, 1.5, 6);
+  discard try A.SetBusGain(var Mix, A.Bus.Master, 1.5, 6);
+
+  for Action: A.Change in [
+    A.Change.Pan(-1.0), A.Change.Pause, A.Change.Resume, A.Change.Gain(0.75, 4),
+    A.Change.Rate(1.5), A.Change.Repeat(Some(A.Loop(First := 0, Past := 6))),
+    A.Change.Stop(4)
+  ] do
+    discard try Audio.Control(Id, Action);
+    discard try A.Control(var Mix, Offline, Action);
+    Assert.Equal(A.Render(var Mix, 5).Unwrap(), Audio.Advance(5).Unwrap());
+  end for;
+
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  const Report: A.Completion := Ended(Audio);
+  const Reference: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(Id, Report.Id);
+  Assert.Equal(A.EndReason.Stopped, Report.Reason);
+  Assert.Equal(Reference.Position, Report.Position);
+  Assert.Equal(Reference.OutputFrame, Report.OutputFrame);
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Report.OutputFrame);
+end function;
+
+@Test.Fact
+procedure AppliesCommandsAtTheSameBoundariesAsTheOfflineMixer();
+begin
+  Assert.Equal(34, Threads.Run(Compare, 1).Unwrap());
+end procedure;
+
+function Overlap(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(MaxVoices := 3));
+  const Short: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
+  const Long: A.Clip := try A.Clip.FromPcm(A.Format(), [0.5, 0.5]);
+  const First: A.Voice := try Audio.Play(Short, A.Playback());
+  const Second: A.Voice := try Audio.Play(Long, A.Playback());
+  const Block: A.Block := try Audio.Advance(1);
+  Assert.Equal(2, Block.Clipped);
+  Assert.Equal(A.Event.Started(First, 0), Audio.Poll().Unwrap());
+  Assert.Equal(A.Event.Started(Second, 0), Audio.Poll().Unwrap());
+  Assert.Equal(First, Ended(Audio).Id);
+
+  const Third: A.Voice := try Audio.Play(Short, A.Playback(Pan := 1.0));
+  const Next: A.Block := try Audio.Advance(1);
+  const Expected: array of float32 := [0.5, 1.0];
+  Assert.Equal(Expected, Next.Samples);
+  Assert.Equal(1, Next.Clipped);
+  Assert.Equal(A.Event.Started(Third, 1), Audio.Poll().Unwrap());
+  Assert.Equal(Third, Ended(Audio).Id);
+  const Done: A.Completion := Ended(Audio);
+  Assert.Equal(Second, Done.Id);
+  Assert.Equal(A.EndReason.Completed, Done.Reason);
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Done.OutputFrame);
+end function;
+
+@Test.Fact
+procedure ReusesTheLowestSlotForTiesAtTheSameFrame();
+begin
+  Assert.Equal(2, Threads.Run(Overlap, 1).Unwrap());
+end procedure;
+
+function ManyVoices(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(
+    BlockFrames := 4096, MaxVoices := 256, MaxCommands := 4096, MaxReports := 4096
+  );
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0, -0.5]);
+  const Settings: A.Playback := A.Playback(Gain := 0.00390625);
+  var Ids: array of A.Voice := [];
+  for I: int64 := 1 to 256 do
+    Ids := Ids + [try Audio.Play(Sound, Settings)];
+  end for;
+
+  Assert.IsTrue(Audio.Play(Sound, Settings) is Error(A.AudioError.VoiceLimit));
+  const Block: A.Block := try Audio.Advance(4096);
+  Assert.Equal(0, Block.Clipped);
+  Assert.Equal(0, Block.Starved);
+  var Expected: array of float32 := array.CreateFilled(8192, cast 0.0 as float32);
+  Expected[0] := 1.0;
+  Expected[1] := 1.0;
+  Expected[2] := -0.5;
+  Expected[3] := -0.5;
+  Assert.Equal(Expected, Block.Samples);
+  for Id: A.Voice in Ids do
+    Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  end for;
+
+  for Id: A.Voice in Ids do
+    const Report: A.Completion := Ended(Audio);
+    Assert.Equal(Id, Report.Id);
+    Assert.Equal(2, Report.OutputFrame);
+  end for;
+
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+procedure AcceptsTheMaximumVoiceCountAndReturnsACompleteBlock();
+begin
+  Assert.Equal(4096, Threads.Run(ManyVoices, 1).Unwrap());
+end procedure;
+
+function CrossWordReuse(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limits: A.Options := A.Options(
+    BlockFrames := 8, MaxVoices := 256, MaxCommands := 512, MaxReports := 512
+  );
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const One: A.Clip := try A.Clip.FromPcm(A.Format(), [0.0]);
+  const Two: A.Clip := try A.Clip.FromPcm(A.Format(), [0.0, 0.0]);
+  const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 1)));
+  for Slot: int64 := 0 to 255 do
+    if (Slot = 128) or (Slot = 255) then
+      discard try Audio.Play(One, A.Playback());
+    elsif Slot = 63 then
+      discard try Audio.Play(Two, A.Playback());
+    else
+      discard try Audio.Play(One, Loop);
+    end if;
+  end for;
+
+  // Release slots 128 and 255 before slot 63 so the FIFO order differs from slot order.
+  discard try Audio.Advance(1);
+  discard try Audio.Advance(1);
+  const FirstNew: A.Voice := try Audio.Play(One, A.Playback());
+  const SecondNew: A.Voice := try Audio.Play(One, A.Playback());
+  const ThirdNew: A.Voice := try Audio.Play(One, A.Playback());
+  Assert.IsTrue(Audio.Play(One, A.Playback()) is Error(A.AudioError.VoiceLimit));
+  discard try Audio.Advance(1);
+
+  var EndedIds: array of A.Voice := [];
+  while true do
+    case Audio.Poll() of
+      when Some(A.Event.Ended(const Report: A.Completion)):
+        if Report.OutputFrame = 3 then
+          EndedIds := EndedIds + [Report.Id];
+        end if;
+      when Some(A.Event.Started(_, _)), Some(A.Event.Rejected(_, _, _, _)):
+        continue;
+      when None:
+        break;
+    end case;
+  end while;
+
+  Assert.Equal(3, EndedIds.Length());
+  Assert.Equal(FirstNew, EndedIds[0]);
+  Assert.Equal(SecondNew, EndedIds[1]);
+  Assert.Equal(ThirdNew, EndedIds[2]);
+  return Ok(EndedIds.Length());
+end function;
+
+@Test.Fact
+procedure ReusesTheLowestSlotAcrossWordBoundaries();
+begin
+  Assert.Equal(3, Threads.Run(CrossWordReuse, 1).Unwrap());
+end procedure;
+
+end unit;
+

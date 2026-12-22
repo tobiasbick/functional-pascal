@@ -1,0 +1,109 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Worker;
+
+uses Std.Audio.Mixer.Engine as Engine;
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Sources as Sources;
+uses Std.Execution.Mailboxes as Boxes;
+
+// No wall-clock ticks. A message or a closed inbox wakes the simulated device.
+const WaitForInput: uint64 := $ffffffffffffffff;
+
+// Return the slot before making its completion visible to the caller.
+procedure Collect(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+begin
+  while true do
+    const Next: option of Pool.Completion := Pool.Poll(var Mix.Tracks);
+    if Next is None then
+      break;
+    end if;
+    const Report: Pool.Completion := Next.Unwrap();
+    Protocol.Publish(Link.Released, Keys.Index(Report.Id));
+    Protocol.Publish(Link.Events, Protocol.Event.Ended(Report));
+  end while;
+end procedure;
+
+procedure Dispatch(
+  Link: Protocol.Channels;
+  Keys: Pool.Reservations;
+  var Mix: Engine.State;
+  Item: Protocol.Request
+);
+begin
+  case Item of
+    when Protocol.Request.Play(const Id: Pool.Voice, const Sound: Sources.Clip, const Settings: Model.Playback):
+      Keys.Start(var Mix.Tracks, Id, Sound.SourceFormat(), Sound.Samples(), Settings);
+      Protocol.Free(Link.Pending);
+      Protocol.Publish(Link.Events, Protocol.Event.Started(Id, Mix.Clock));
+    when Protocol.Request.Control(const Id: Pool.Voice, const Action: Model.Change):
+      case Engine.Control(var Mix, Id, Action) of
+        when Ok(_):
+          Protocol.Free(Link.Pending);
+          Collect(Link, Keys, var Mix);
+        when Error(const Problem: Pcm.AudioError):
+          Protocol.Publish(Link.Events, Protocol.Event.Rejected(Id, Action, Problem, Mix.Clock));
+      end case;
+    when Protocol.Request.BusGain(const Group: Model.Bus, const Target: float64, const Frames: int64):
+      discard Engine.SetBusGain(var Mix, Group, Target, Frames).Unwrap();
+      Protocol.Free(Link.Pending);
+    when Protocol.Request.Pull(const Frames: int64):
+      const Reply: result of (Model.Block, Pcm.AudioError) := Engine.Render(var Mix, Frames);
+      Collect(Link, Keys, var Mix);
+      Protocol.Publish(Link.Output, Reply);
+  end case;
+end procedure;
+
+// Finish even paused voices and unfinished stop ramps without advancing the clock.
+procedure StopVoices(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+begin
+  for Slot: int64 := 0 to Mix.Tracks.Slots.Length() - 1 do
+    if Mix.Tracks.Slots[Slot].Generation > 0 then
+      Mix.Tracks.Slots[Slot].Stopping := true;
+      const At: int64 := Mix.Clock;
+      Pool.Complete(var Mix.Tracks, Slot, At);
+    end if;
+  end for;
+
+  Collect(Link, Keys, var Mix);
+end procedure;
+
+procedure Serve(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+begin
+  while true do
+    case Boxes.Receive(Link.Inbox, WaitForInput) of
+      when Boxes.Delivery.Received(const Item: Protocol.Request):
+        Dispatch(Link, Keys, var Mix, Item);
+      when Boxes.Delivery.Closed:
+        break;
+      when Boxes.Delivery.TimedOut:
+        continue;
+    end case;
+  end while;
+
+  StopVoices(Link, Keys, var Mix);
+end procedure;
+
+// Own the simulated device and mixer until Link closes. Return the final output frame count.
+public function Run(Link: Protocol.Channels): result of (int64, Pcm.AudioError);
+requires Link.Settings.IsValid();
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  case Pool.Create(Link.Settings) of
+    when Error(const Failure: Pcm.AudioError):
+      Protocol.Publish(Link.Ready, Error(Failure));
+      return Error(Failure);
+    when Ok(const Tracks: Pool.State):
+      var Mix: Engine.State := Engine.State(Tracks := Tracks);
+      const Keys: Pool.Reservations := Pool.Reservations.ForPool(Tracks);
+      Protocol.Publish(Link.Ready, Ok(Keys));
+      Serve(Link, Keys, var Mix);
+      return Ok(Mix.Clock);
+  end case;
+end function;
+
+end unit;
+

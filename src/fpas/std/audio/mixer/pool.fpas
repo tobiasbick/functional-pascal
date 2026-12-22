@@ -80,6 +80,74 @@ begin
   return Ok(Id.Slot);
 end function;
 
+procedure Occupy(
+  var Pool: State;
+  Id: Voice;
+  Layout: Pcm.Format;
+  Data: array of float32;
+  Settings: Model.Playback
+);
+begin
+  Pool.Slots[Id.Slot] := Voices.Start(Id.Generation, Layout, Data, Settings);
+  Pool.Active := Pool.Active + 1;
+  if Data.Length() = 0 then
+    Pool.Feeds := Pool.Feeds + 1;
+  end if;
+end procedure;
+
+// Voice IDs for a threaded mixer. Each free slot has one outstanding reservation.
+public type Reservations = record
+  Owner: array of uint8;
+  Count: int64;
+
+  // Return the ID domain of Pool without sharing its mutable tracks.
+  public static function ForPool(Pool: State): Reservations;
+  ensures (Keys: Reservations): Keys.Count = Pool.Slots.Length();
+  begin
+    return Reservations(Owner := Pool.Owner, Count := Pool.Slots.Length());
+  end function;
+
+  // Return whether Id belongs to Self. The mixer checks the current generation on use.
+  public function Owns(Self: Reservations; Id: Voice): boolean;
+  begin
+    return (Id.Owner = Self.Owner) and (Id.Slot >= 0) and (Id.Slot < Self.Count)
+      and (Id.Generation > 0);
+  end function;
+
+  // Return the stable mixer slot of Id from Self.
+  public function Index(Self: Reservations; Id: Voice): int64;
+  requires Self.Owns(Id);
+  ensures (Slot: int64): (Slot >= 0) and (Slot < Self.Count);
+  begin
+    return Id.Slot;
+  end function;
+
+  // Construct an ID for Slot and Generation in Self.
+  public function Make(Self: Reservations; Slot: int64; Generation: int64): Voice;
+  requires (Slot >= 0) and (Slot < Self.Count) and (Generation > 0);
+  ensures (Id: Voice): Self.Owns(Id);
+  begin
+    return Voice(Owner := Self.Owner, Slot := Slot, Generation := Generation);
+  end function;
+
+  // Start the reserved Id in Pool with validated clip Data, Layout and Settings.
+  public procedure Start(
+    Self: Reservations;
+    var Pool: State;
+    Id: Voice;
+    Layout: Pcm.Format;
+    Data: array of float32;
+    Settings: Model.Playback
+  );
+  requires Self.Owns(Id) and (Pool.Owner = Self.Owner) and (Pool.Slots[Id.Slot].Generation = 0)
+    and (Pool.Active + Pool.Pending < Pool.Reports.Length()) and (Data.Length() > 0)
+    and Layout.IsValid() and Settings.IsValid(Data.Length() div Layout.Channels);
+  ensures Pool.Slots[Id.Slot].Generation = Id.Generation;
+  begin
+    Occupy(var Pool, Id, Layout, Data, Settings);
+  end procedure;
+end record;
+
 // Reserve a report and admit Data with Layout and Settings to Pool. Empty Data selects a feed.
 public function Admit(
   var Pool: State;
@@ -116,13 +184,9 @@ begin
   end while;
 
   Pool.LastId := Pool.LastId + 1;
-  Pool.Slots[Slot] := Voices.Start(Pool.LastId, Layout, Data, Settings);
-  Pool.Active := Pool.Active + 1;
-  if Data.Length() = 0 then
-    Pool.Feeds := Pool.Feeds + 1;
-  end if;
-
-  return Ok(Voice(Owner := Pool.Owner, Slot := Slot, Generation := Pool.LastId));
+  const Id: Voice := Voice(Owner := Pool.Owner, Slot := Slot, Generation := Pool.LastId);
+  Occupy(var Pool, Id, Layout, Data, Settings);
+  return Ok(Id);
 end function;
 
 // End Slot in Pool at boundary At. Preserve temporal order across different block sizes.

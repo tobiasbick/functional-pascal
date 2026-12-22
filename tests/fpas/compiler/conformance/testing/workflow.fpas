@@ -4,10 +4,12 @@ unit Tests.Fpas.Compiler.Conformance.Testing.Workflow;
 
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directories;
+uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
 uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
@@ -129,6 +131,68 @@ begin
   Assert.DoesNotContainText('"name":"other"', Rerun.Output);
 end procedure;
 
+// A pipe read can split a UTF-8 character or a progress record.
+function ReportedFailure(Log: array of uint8): boolean;
+begin
+  case Utf8.Decode(Log) of
+    when Ok(const Text: string):
+      for Line: string in Strings.Split(Text, #10) do
+        if ('"event":"test.finished"' in Line) and ('"test":"fail"' in Line)
+          and ('"status":"failed"' in Line)
+        then
+          return true;
+        end if;
+      end for;
+    when Error(_):
+      return false;
+  end case;
+
+  return false;
+end function;
+
+// Keep both workers occupied until the runner has observed the failure.
+function RunFailFast(Directory: string): Harness.Execution;
+begin
+  using const Running: Child.Handle := Child.StartWithOptions(
+    Harness.CompilerPath(),
+    [
+      'test', '--json', '--progress=jsonl', '--jobs', '2', '--timeout-ms', '15000',
+      '--fail-fast', 'suite.fpasproj'
+    ],
+    Child.StartOptions(WorkingDirectory := Directory)
+  ).Unwrap();
+  var Out: array of uint8 := [];
+  var Log: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  var Closed: boolean := false;
+  var Released: boolean := false;
+  while (Status is None) or not Closed do
+    case Child.WaitNext(Running, 30000).Unwrap() of
+      when Some(Child.Event.Stdout(const Part: array of uint8)):
+        Out := Out + Part;
+      when Some(Child.Event.Stderr(const Part: array of uint8)):
+        Log := Log + Part;
+        if not Released and ReportedFailure(Log) then
+          Harness.Write(Directory, 'release', '');
+          Released := true;
+        end if;
+      when Some(Child.Event.Exited(const Code: Child.ExitStatus)):
+        Status := Some(Code);
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        Assert.Fail('Timed out waiting for fail-fast progress');
+    end case;
+  end while;
+
+  Assert.IsTrue(Released);
+  Assert.Equal(Some(Child.ExitStatus.Exited(1)), Status);
+  return Harness.Execution(
+    Output := Utf8.Decode(Out).Unwrap(),
+    Diagnostic := Utf8.Decode(Log).Unwrap()
+  );
+end function;
+
 @Test.Fact
 procedure ParallelFailFastReportsStartedCasesAndLeavesQueuedCasesUnrun();
 begin
@@ -140,8 +204,11 @@ begin
   );
   Harness.Write(
     Work.Directory, 'peer.fpas',
-    'program Peer; uses Std.Io.Fs.File as Files; uses Std.Console as Console; '#10 +
-    'begin discard Files.Create(''started'').Unwrap(); Console.WriteLn(''peer finished''); end; end program;'
+    'program Peer; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as Files; uses Std.Console as Console; '#10 +
+    'uses Std.Execution.Timers as Timers; uses Std.Time as Time; '#10 +
+    'begin discard Files.Create(''started'').Unwrap(); '#10 +
+    'while not Fs.Exists(''release'').Unwrap() do discard Timers.Sleep(Time.FromMilliseconds(5)).Unwrap(); end while; '#10 +
+    'Console.WriteLn(''peer finished''); end; end program;'
   );
   Harness.Write(
     Work.Directory, 'late.fpas',
@@ -151,10 +218,7 @@ begin
     Work.Directory, 'suite.fpasproj',
     '{"version":1,"kind":"tests","name":"suite","entries":["fail.fpas","peer.fpas","late.fpas"]}'
   );
-  const Stopped: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['test', '--json', '--progress=jsonl', '--jobs', '2', '--fail-fast', 'suite.fpasproj'], 1
-  );
+  const Stopped: Harness.Execution := RunFailFast(Work.Directory);
   ExpectReport(
     Stopped,
     ['"name":"fail"', '"name":"peer"', 'peer finished', '"passed":1,"failed":1']

@@ -2,18 +2,19 @@
 
 unit Std.Audio;
 
+uses Std.Audio.Mixer.Engine as Engine;
 uses Std.Audio.Mixer.Pool as Pool;
-uses Std.Audio.Mixer.Ramps as Ramps;
-uses Std.Audio.Mixer.Render as Mixing;
 uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Lifetime as Sessions;
+uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Sources as Sources;
 
-// Stereo frames per second in the offline mix.
+// Stereo frames per second for mixers and sessions.
 public const MixRate: int64 := Pcm.MixRate;
 
-// Failures from loading, decoding or mixing audio.
+// Failures from loading, decoding, mixing or sending audio to the output thread.
 public type AudioError = Pcm.AudioError;
 
 // Sample rate and number of interleaved channels.
@@ -31,7 +32,13 @@ public type Reader = Sources.Reader;
 // Validated, seekable source of PCM blocks.
 public type Stream = Sources.Stream;
 
-// Per-mixer bounds on blocks, voices, feeds and completion reports.
+// An audio output thread and its queues. Acquire the owner with `using const`.
+public type Session = Sessions.Session;
+
+// Start, terminal or command rejection report from a session.
+public type Event = Protocol.Event;
+
+// Bounds on blocks, voices, feeds, commands and completion reports.
 public type Options = Model.Options;
 
 // Effects, music, speech or master.
@@ -43,7 +50,7 @@ public type Loop = Model.Loop;
 // Initial settings of one independent voice.
 public type Playback = Model.Playback;
 
-// One synchronous voice control operation.
+// One voice control operation for a mixer or a session.
 public type Change = Model.Change;
 
 // Opaque ID valid for the lifetime of one active voice.
@@ -74,25 +81,20 @@ public type Block = Model.Block;
 
 // Offline mixer state. Pass a writable binding to operations that change it.
 public type Mixer = record
-  Tracks: Pool.State;
-  Effects: Ramps.Ramp := Ramps.Ramp();
-  Music: Ramps.Ramp := Ramps.Ramp();
-  Speech: Ramps.Ramp := Ramps.Ramp();
-  Master: Ramps.Ramp := Ramps.Ramp();
-  Clock: int64 := 0;
+  Data: Engine.State;
 
   // Return the number of frames emitted by Self, including silence.
   public function Frames(Self: Mixer): int64;
   ensures (Count: int64): Count >= 0;
   begin
-    return Self.Clock;
+    return Self.Data.Clock;
   end function;
 
   // Return the number of voices in Self, including paused and prefilling voices.
   public function ActiveVoices(Self: Mixer): int64;
   ensures (Count: int64): Count >= 0;
   begin
-    return Self.Tracks.Active;
+    return Self.Data.Tracks.Active;
   end function;
 
   // Return an empty mixer with the requested Settings. No device or thread is opened.
@@ -104,7 +106,7 @@ public type Mixer = record
       return Error(AudioError.InvalidOptions);
     end if;
 
-    return Ok(Mixer(Tracks := try Pool.Create(Settings)));
+    return Ok(Mixer(Data := Engine.State(Tracks := try Pool.Create(Settings))));
   end function;
 
   // Return the current state of Id in Self or a stale voice error.
@@ -113,8 +115,8 @@ public type Mixer = record
     or (Value.Unwrap().Buffered >=
     0);
   begin
-    const Slot: int64 := try Pool.Lookup(Self.Tracks, Id);
-    const Live: Voices.Track := Self.Tracks.Slots[Slot];
+    const Slot: int64 := try Pool.Lookup(Self.Data.Tracks, Id);
+    const Live: Voices.Track := Self.Data.Tracks.Slots[Slot];
     return Ok(
       VoiceState(
         Position := Live.Position(), Paused := Live.Paused, Stopping := Live.Stopping,
@@ -131,7 +133,7 @@ public type Mixer = record
   ): result of (boolean, AudioError);
   ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
   begin
-    if Commands.Length() > Output.Tracks.Settings.MaxCommands then
+    if Commands.Length() > Output.Data.Tracks.Settings.MaxCommands then
       return Error(AudioError.LimitExceeded);
     end if;
 
@@ -162,7 +164,7 @@ public type Feed = record
   ): result of (Feed, AudioError);
   ensures (Value: result of (Feed, AudioError)): not Value.IsOk() or (Output.ActiveVoices() > 0);
   begin
-    const Id: Voice := try Pool.Admit(var Output.Tracks, Layout, [], Settings);
+    const Id: Voice := try Pool.Admit(var Output.Data.Tracks, Layout, [], Settings);
     return Ok(Feed(Key := Id));
   end function;
 
@@ -176,19 +178,19 @@ public type Feed = record
   public function Push(Self: Feed; var Output: Mixer; Chunk: Clip): result of (boolean, AudioError);
   ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
   begin
-    const Slot: int64 := try Pool.Lookup(Output.Tracks, Self.Key);
-    return Voices.Push(var Output.Tracks.Slots[Slot], Chunk.SourceFormat(), Chunk.Samples());
+    const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
+    return Voices.Push(var Output.Data.Tracks.Slots[Slot], Chunk.SourceFormat(), Chunk.Samples());
   end function;
 
   // End input to Self in Output. Return true when accepted. A short final feed starts without further prefill.
   public function Finish(Self: Feed; var Output: Mixer): result of (boolean, AudioError);
   ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
   begin
-    const Slot: int64 := try Pool.Lookup(Output.Tracks, Self.Key);
-    const Done: boolean := try Voices.Finish(var Output.Tracks.Slots[Slot]);
+    const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
+    const Done: boolean := try Voices.Finish(var Output.Data.Tracks.Slots[Slot]);
     if Done then
-      const At: int64 := Output.Clock;
-      Pool.Complete(var Output.Tracks, Slot, At);
+      const At: int64 := Output.Data.Clock;
+      Pool.Complete(var Output.Data.Tracks, Slot, At);
     end if;
 
     return Ok(true);
@@ -207,7 +209,7 @@ begin
     return Error(AudioError.InvalidData);
   end if;
 
-  return Pool.Admit(var Output.Tracks, Sound.SourceFormat(), Sound.Samples(), Settings);
+  return Pool.Admit(var Output.Data.Tracks, Sound.SourceFormat(), Sound.Samples(), Settings);
 end function;
 
 // Apply Action to Id at the current boundary of Output. Return true when accepted.
@@ -218,27 +220,15 @@ public function Control(
 ): result of (boolean, AudioError);
 ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
 begin
-  const Slot: int64 := try Pool.Lookup(Output.Tracks, Id);
-  const Done: boolean := try Voices.Control(var Output.Tracks.Slots[Slot], Action);
-  if Done then
-    const At: int64 := Output.Clock;
-    Pool.Complete(var Output.Tracks, Slot, At);
-  end if;
-
-  return Ok(true);
+  return Engine.Control(var Output.Data, Id, Action);
 end function;
 
 // Collect the oldest terminal report in Output or return None.
 public function Poll(var Output: Mixer): option of Completion;
-ensures (Value: option of Completion): (Value is Some(_)) or (Output.Tracks.Pending = 0);
+ensures (Value: option of Completion): (Value is Some(_)) or (Output.Data.Tracks.Pending = 0);
 begin
-  return Pool.Poll(var Output.Tracks);
+  return Pool.Poll(var Output.Data.Tracks);
 end function;
-
-procedure UpdateGain(var Level: Ramps.Ramp; Target: float64; Frames: int64);
-begin
-  Level := Ramps.Start(Level.Value, Target, Frames);
-end procedure;
 
 // Move Group in Output to linear Gain over Frames output frames. Return true when accepted.
 public function SetBusGain(
@@ -249,22 +239,7 @@ public function SetBusGain(
 ): result of (boolean, AudioError);
 ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
 begin
-  if not Model.ValidRamp(Gain, Frames) then
-    return Error(AudioError.InvalidOptions);
-  end if;
-
-  case Group of
-    when Bus.Effects:
-      UpdateGain(var Output.Effects, Gain, Frames);
-    when Bus.Music:
-      UpdateGain(var Output.Music, Gain, Frames);
-    when Bus.Speech:
-      UpdateGain(var Output.Speech, Gain, Frames);
-    when Bus.Master:
-      UpdateGain(var Output.Master, Gain, Frames);
-  end case;
-
-  return Ok(true);
+  return Engine.SetBusGain(var Output.Data, Group, Gain, Frames);
 end function;
 
 // Render Frames from Output in stable slot order. Return exactly Frames stereo pairs on success.
@@ -272,23 +247,7 @@ public function Render(var Output: Mixer; Frames: int64): result of (Block, Audi
 ensures (Value: result of (Block, AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
   Frames);
 begin
-  if (Frames <= 0) or (Frames > Output.Tracks.Settings.BlockFrames) or (Frames >
-    9223372036854775807 - Output.Clock)
-  then
-    return Error(AudioError.InvalidRange);
-  end if;
-  const Clock: int64 := Output.Clock;
-  const Work: Mixing.Accumulator := Mixing.Mix(
-    var Output.Tracks,
-    Clock,
-    Frames,
-    var Output.Effects,
-    var Output.Music,
-    var Output.Speech
-  );
-
-  Output.Clock := Clock + Frames;
-  return Ok(Mixing.Output(Work.Sum, var Output.Master, Work.Starved));
+  return Engine.Render(var Output.Data, Frames);
 end function;
 
 end unit;

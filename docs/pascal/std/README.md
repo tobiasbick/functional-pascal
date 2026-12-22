@@ -34,7 +34,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | Unit | Purpose |
 | --- | --- |
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
-| [Std.Audio](audio.md) | Mix tones, PCM and WAV clips into stereo output blocks |
+| [Std.Audio](audio.md) | Mix clips offline or control a [simulated output thread](audio/session.md) |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |

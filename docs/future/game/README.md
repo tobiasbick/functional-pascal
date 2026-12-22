@@ -7,7 +7,8 @@ Milestone 1 still has [open hardware checks](milestone-1/verification.md#current
 [`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
 implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
-Device playback and milestones 4 and 5 remain proposals.
+The [simulated output](../../pascal/std/audio/session.md) implements the thread and queues in steps 3.2.1 and 3.2.2.
+Decoder workers, physical playback and milestones 4 and 5 remain proposals.
 
 ## Start here
 
@@ -18,6 +19,7 @@ Device playback and milestones 4 and 5 remain proposals.
    Check the [2D drawing results](graphics.md#verification) and [sprite measurements](graphics.md#sprite-measurements).
 5. Render [Harbor Chimes and stream the result](../../pascal/std/audio/examples.md).
    Check the [offline mixer measurements](audio/README.md#offline-measurements).
+6. Run the [two-voice session](../../pascal/std/audio/examples.md#simulate-stereo-output) and check the completion frames.
 
 ## Delivery order
 
@@ -25,7 +27,7 @@ Device playback and milestones 4 and 5 remain proposals.
 | --- | --- | --- |
 | [1. Window and Vulkan](milestone-1/README.md) | A resizable window presents a solid color. The user can change the display mode. | [Window and presentation checks](milestone-1/verification.md) on Win32, X11 and Wayland |
 | [2. 2D graphics](graphics.md) | A pixel art scene scrolls and zooms without seams. | PNG checks, pixel comparisons, draw counts, memory, frame times and resize tests |
-| [3. Audio](audio/README.md) | A console program mixes a tone, overlapping WAV clips and streamed music. | Offline sample checks and separate device runs |
+| [3. Audio](audio/README.md) | A console program mixes a tone, overlapping WAV clips and streamed music. | Offline samples, simulated output and separate device runs |
 | [4. Game engine](engine.md) | A fixed simulation drives animated sprites and sound events. | The same input produces the same simulation result with and without a display. |
 | [5. First game](first-game.md) | An original isometric settlement can operate, expand, save and resume. | A complete production cycle across a region boundary and a repeatable long run |
 

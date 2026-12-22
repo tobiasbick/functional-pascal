@@ -1,0 +1,101 @@
+// [Documentation](../../../docs/pascal/std/audio/examples.md)
+
+program MusicAndEffects;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+// Let the decoder prefill before requesting the first simulated device block.
+function WaitForMusic(Audio: A.Session): result of (boolean, A.AudioError);
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    case Audio.Poll() of
+      when Some(A.Event.Started(_, _)):
+        return Ok(true);
+      when Some(A.Event.OutputFailed(const Reason: A.AudioError, _)), Some(A.Event.Failed(_, const Reason: A.AudioError, _)):
+        return Error(Reason);
+      when Some(A.Event.Ended(_)), Some(A.Event.Rejected(_, _, _, _)):
+        return Error(A.AudioError.InvalidState);
+      when None:
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end case;
+  end while;
+
+  return Error(A.AudioError.StartupTimeout);
+end function;
+
+function Play(Within: Threads.Scope; Path: string): result of (int64, A.AudioError);
+requires Path.Length() > 0;
+ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() = 3);
+begin
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Music: A.Voice := try Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music, Gain := 0.6));
+  const Bell: A.Clip := try A.Clip.Tone(660.0, 4800);
+  discard try WaitForMusic(Audio);
+  discard try Audio.Play(Bell, A.Playback(Pan := -1.0, Gain := 0.2));
+  discard try Audio.Play(Bell, A.Playback(Pan := 1.0, Gain := 0.2, Rate := 1.5));
+
+  var Ended: int64 := 0;
+  var Missing: int64 := 0;
+  while Ended < 3 do
+    const Chunk: A.Block := try Audio.Advance(256);
+    Missing := Missing + Chunk.Starved;
+    while true do
+      const Event: option of A.Event := Audio.Poll();
+      if Event is None then
+        break;
+      end if;
+
+      case Event.Unwrap() of
+        when A.Event.Started(_, _):
+          null;
+        when A.Event.Ended(const Done: A.Completion):
+          if Done.Id = Music then
+            Console.WriteLn($"Music · {Done.Position.Frame} source frames");
+          else
+            Console.WriteLn($"Effect ended at frame {Done.OutputFrame}");
+          end if;
+
+          Ended := Ended + 1;
+        when A.Event.OutputFailed(const Problem: A.AudioError, _), A.Event.Failed(_, const Problem: A.AudioError, _), A.Event.Rejected(_, _, const Problem: A.AudioError, _):
+          return Error(Problem);
+      end case;
+    end while;
+
+    if Chunk.Starved > 0 then
+      discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end if;
+  end while;
+
+  Console.WriteLn($"Simulated stereo output · {Missing} starved frames");
+  return Ok(Ended);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) or (Args[0].Length() = 0) then
+    Console.WriteErrorLn('Pass a WAV file for the music track');
+    Process.SetExitCode(2);
+  else
+    case Threads.Run(
+      function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+        return Play(Within, Args[0]);
+      end function,
+      2
+    ) of
+      when Ok(const Count: int64):
+        Console.WriteLn($"{Count} voices ended");
+      when Error(const Problem: A.AudioError):
+        Console.WriteErrorLn(Problem);
+        Process.SetExitCode(1);
+    end case;
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,312 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Streaming;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+function Word(Value: int64): array of uint8;
+begin
+  return array.Generate(
+    4, function(I: int64): uint8 begin
+      return cast ((Value shr (I * 8)) and 255) as uint8;
+    end function
+  );
+end function;
+
+// Mono 8-bit PCM or 32-bit IEEE samples, with an even payload size.
+procedure WriteWave(Path: string; Rate: int64; Bytes: array of uint8; Floating: boolean);
+begin
+  const Width: int64 := if Floating then
+    4
+  else
+    1
+  end if;
+  const Tag: uint8 := if Floating then
+    3
+  else
+    1
+  end if;
+  const Fields: array of uint8 := [Tag, 0, 1, 0];
+  const Format: array of uint8 := [cast Width as uint8, 0, cast (Width * 8) as uint8, 0];
+  discard File.WriteBytes(
+    Path,
+    'RIFF'.ToUtf8Bytes() + Word(Bytes.Length() + 36) + 'WAVEfmt '.ToUtf8Bytes() +
+    Word(16) + Fields + Word(Rate) + Word(Width * Rate) + Format +
+    'data'.ToUtf8Bytes() + Word(Bytes.Length()) + Bytes
+  ).Unwrap();
+end procedure;
+
+function Next(Audio: A.Session): A.Event;
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    case Audio.Poll() of
+      when Some(const Item: A.Event):
+        return Item;
+      when None:
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end case;
+  end while;
+
+  panic('No decoder event');
+end function;
+
+function Ended(Id: A.Voice; Reason: A.EndReason; At: int64; Frame: int64): A.Event;
+begin
+  return A.Event.Ended(
+    A.Completion(
+      Id := Id,
+      Reason := Reason,
+      OutputFrame := At,
+      Position := A.Cursor(Frame := Frame, Fraction := 0.0)
+    )
+  );
+end function;
+
+function ShortMusic(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'music-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  WriteWave(Path, 24000, [192, 64, 192, 64], false);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Song: A.Voice := try Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music));
+  discard try Audio.Control(Song, A.Change.Pause);
+  discard try Audio.Control(Song, A.Change.Rate(2.0));
+  discard try Audio.SetBusGain(A.Bus.Music, 0.5, 0);
+  Assert.Equal(A.Event.Started(Song, 0), Next(Audio));
+  const Paused: A.Block := try Audio.Advance(3);
+  Assert.Equal(array.CreateFilled(6, cast 0 as float32), Paused.Samples);
+
+  const Hit: A.Clip := try A.Clip.FromPcm(A.Format(), [0.25, 0.5]);
+  const Effect: A.Voice := try Audio.Play(Hit, A.Playback(Pan := 1.0));
+  discard try Audio.Control(Song, A.Change.Resume);
+  const Block: A.Block := try Audio.Advance(5);
+  const Expected: array of float32 := [0.25, 0.5, -0.25, 0.25, 0.25, 0.25, -0.25, -0.25, 0.0, 0.0];
+  Assert.Equal(Expected, Block.Samples);
+  Assert.Equal(0, Block.Starved);
+  Assert.Equal(A.Event.Started(Effect, 3), Next(Audio));
+  Assert.Equal(Ended(Effect, A.EndReason.Completed, 5, 2), Next(Audio));
+  Assert.Equal(Ended(Song, A.EndReason.Completed, 7, 4), Next(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(4);
+end function;
+
+@Test.Fact
+procedure MixesShortMusicAndEffectsWithSeparateControls();
+begin
+  Assert.Equal(4, Threads.Run(ShortMusic, 2).Unwrap());
+end procedure;
+
+// The test file has no silent samples. A seek may insert silence during prefill.
+function AfterSeek(Audio: A.Session; Expected: float32): int64;
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Count: int64 := 0;
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    const Chunk: A.Block := Audio.Advance(1).Unwrap();
+    Count := Count + 1;
+    Assert.Equal(0, Chunk.Starved);
+    if Chunk.Samples[0] <> 0.0 then
+      Assert.Equal(Expected, Chunk.Samples[0]);
+      return Count;
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end while;
+
+  panic('Seek did not resume');
+end function;
+
+function Seek(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'seek-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  WriteWave(Path, 48000, [64, 96, 160, 192, 224, 240], false);
+  using const Audio: A.Session := try A.Session.OpenSimulated(
+    Within,
+    A.Options(BlockFrames := 2048)
+  );
+  const Loop: A.Loop := A.Loop(First := 1, Past := 4);
+  const Song: A.Voice := try Audio.PlayStream(Path, A.Playback(Repeat := Some(Loop)));
+  Assert.Equal(A.Event.Started(Song, 0), Next(Audio));
+  const First: A.Block := try Audio.Advance(2048);
+  Assert.Equal(0, First.Starved);
+  const Cycle: array of float32 := [-0.25, 0.25, 0.5];
+  Assert.Equal(cast -0.5 as float32, First.Samples[0]);
+  for I: int64 := 1 to 2047 do
+    Assert.Equal(Cycle[(I - 1) mod 3], First.Samples[2 * I]);
+  end for;
+
+  discard try Audio.Control(Song, A.Change.Seek(4));
+  Assert.Equal(
+    A.Event.Rejected(Song, A.Change.Seek(4), A.AudioError.InvalidRange, 2048),
+    Next(Audio)
+  );
+  discard try Audio.Control(Song, A.Change.Seek(1));
+  discard try Audio.Control(Song, A.Change.Seek(3));
+  var Clock: int64 := 2048 + AfterSeek(Audio, 0.5);
+  const Wrapped: A.Block := try Audio.Advance(1);
+  Assert.Equal(cast -0.25 as float32, Wrapped.Samples[0]);
+  discard try Audio.Control(Song, A.Change.Repeat(None));
+  Clock := Clock + 1 + AfterSeek(Audio, 0.25);
+  const Tail: A.Block := try Audio.Advance(4);
+  const Expected: array of float32 := [0.5, 0.5, 0.75, 0.75, 0.875, 0.875, 0.0, 0.0];
+  Assert.Equal(Expected, Tail.Samples);
+  Assert.Equal(Ended(Song, A.EndReason.Completed, Clock + 3, 6), Next(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(6);
+end function;
+
+@Test.Fact
+procedure WrapsInsideBlocksAndDiscardsOldReadsAfterSeek();
+begin
+  Assert.Equal(6, Threads.Run(Seek, 2).Unwrap());
+end procedure;
+
+function Pair(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'pair-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  WriteWave(Path, 48000, [192, 64], false);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(MaxVoices := 2));
+  const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 1)));
+  const Left: A.Voice := try Audio.PlayStream(
+    Path, Loop with
+      Pan := -1.0;
+    end with
+  );
+  Assert.Equal(A.Event.Started(Left, 0), Next(Audio));
+  const Right: A.Voice := try Audio.PlayStream(
+    Path, Loop with
+      Pan := 1.0;
+      Gain := 0.5;
+    end with
+  );
+  Assert.Equal(A.Event.Started(Right, 0), Next(Audio));
+  Assert.IsTrue(Audio.PlayStream(Path, Loop) is Error(A.AudioError.StreamLimit));
+
+  discard try Audio.Control(Left, A.Change.Stop(2));
+  const Block: A.Block := try Audio.Advance(3);
+  const Expected: array of float32 := [0.25, 0.25, 0.0, 0.25, 0.0, 0.25];
+  Assert.Equal(Expected, Block.Samples);
+  Assert.Equal(Ended(Left, A.EndReason.Stopped, 2, 0), Next(Audio));
+
+  const NewId: A.Voice := try Audio.PlayStream(Path, A.Playback());
+  Assert.Equal(A.Event.Started(NewId, 3), Next(Audio));
+  discard try Audio.Control(Left, A.Change.Seek(0));
+  Assert.Equal(A.Event.Rejected(Left, A.Change.Seek(0), A.AudioError.StaleVoice, 3), Next(Audio));
+  discard try Audio.Control(NewId, A.Change.Seek(2));
+  Assert.Equal(Ended(NewId, A.EndReason.Completed, 3, 2), Next(Audio));
+  Audio.Close();
+  Assert.Equal(Ended(Right, A.EndReason.Stopped, 3, 0), Next(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+  Assert.IsTrue(Audio.PlayStream(Path, Loop) is Error(A.AudioError.Closed));
+  return Ok(2);
+end function;
+
+@Test.Fact
+procedure FadesOneStreamAndReusesItsSlotWithoutAffectingAnother();
+begin
+  Assert.Equal(2, Threads.Run(Pair, 3).Unwrap());
+end procedure;
+
+function Failures(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'errors-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  const Limits: A.Options := A.Options(MaxVoices := 1, MaxStreams := 1, MaxReports := 1);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
+  const Settings: A.Playback := A.Playback();
+  Assert.IsTrue(Audio.PlayStream('', Settings) is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(
+    Audio.PlayStream(Path, A.Playback(Rate := 0.0)) is Error(A.AudioError.InvalidOptions)
+  );
+  const Missing: A.Voice := try Audio.PlayStream(Path + '.missing', Settings);
+  case Next(Audio) of
+    when A.Event.Failed(const Id: A.Voice, const Reason: A.AudioError, const Frame: int64):
+      Assert.Equal(Missing, Id);
+      Assert.IsTrue(Reason is A.AudioError.Io(_));
+      Assert.Equal(0, Frame);
+    when A.Event.Started(_, _), A.Event.Ended(_), A.Event.Rejected(_, _, _, _), A.Event.OutputFailed(_, _):
+      panic('Missing file did not fail');
+  end case;
+
+  const Empty: A.Voice := try Audio.PlayStream(Path, Settings);
+  Assert.Equal(A.Event.Failed(Empty, A.AudioError.Truncated, 0), Next(Audio));
+  WriteWave(Path, 48000, [0, 64], false);
+  const Bad: A.Voice := try Audio.PlayStream(
+    Path,
+    A.Playback(Repeat := Some(A.Loop(First := 0, Past := 3)))
+  );
+  Assert.Equal(A.Event.Failed(Bad, A.AudioError.InvalidOptions, 0), Next(Audio));
+
+  const Good: array of uint8 := array.CreateFilled(3072 * 4, cast 0 as uint8);
+  WriteWave(Path, 48000, Good + Word($7FC00000), true);
+  const Corrupt: A.Voice := try Audio.PlayStream(Path, Settings);
+  Assert.Equal(A.Event.Started(Corrupt, 0), Next(Audio));
+  Assert.Equal(A.Event.Failed(Corrupt, A.AudioError.NonFinite, 0), Next(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+
+  const Hit: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
+  const Effect: A.Voice := try Audio.Play(Hit, Settings);
+  Assert.IsTrue(Audio.PlayStream(Path, Settings) is Error(A.AudioError.VoiceLimit));
+  discard try Audio.Advance(1);
+  Assert.IsTrue(Audio.PlayStream(Path, Settings) is Error(A.AudioError.ReportLimit));
+  Assert.Equal(A.Event.Started(Effect, 0), Next(Audio));
+  Assert.Equal(Ended(Effect, A.EndReason.Completed, 1, 1), Next(Audio));
+  WriteWave(Path, 48000, [0, 64], false);
+  const Last: A.Voice := try Audio.PlayStream(Path, Settings);
+  Assert.Equal(A.Event.Started(Last, 1), Next(Audio));
+  Audio.Close();
+  Assert.Equal(Ended(Last, A.EndReason.Stopped, 1, 0), Next(Audio));
+
+  using const Disabled: A.Session := try A.Session.OpenSimulated(
+    Within,
+    A.Options(MaxStreams := 0)
+  );
+  Assert.IsTrue(Disabled.PlayStream(Path, Settings) is Error(A.AudioError.StreamLimit));
+  return Ok(4);
+end function;
+
+@Test.Fact
+procedure ReportsOpenAndReadErrorsOnceAndReleasesEveryReservation();
+begin
+  Assert.Equal(4, Threads.Run(Failures, 2).Unwrap());
+end procedure;
+
+function Saturated(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'full-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  // Frame 8192 would fail if the decoder read beyond the full feed.
+  const Good: array of uint8 := array.CreateFilled(8192 * 4, cast 0 as uint8);
+  WriteWave(Path, 48000, Good + Word($7FC00000), true);
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const First: A.Voice := try Audio.PlayStream(Path, A.Playback());
+  discard try Audio.Control(First, A.Change.Pause);
+  Assert.Equal(A.Event.Started(First, 0), Next(Audio));
+  const Second: A.Voice := try Audio.PlayStream(Path, A.Playback());
+  Assert.Equal(A.Event.Failed(Second, A.AudioError.StartupTimeout, 0), Next(Audio));
+  discard try Audio.Advance(1);
+  Audio.Close();
+  Assert.Equal(Ended(First, A.EndReason.Stopped, 1, 0), Next(Audio));
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(1);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(15000)
+procedure CancelsAQueuedDecoderAndClosesAPausedFullFeed();
+begin
+  Assert.Equal(1, Threads.Run(Saturated, 2).Unwrap());
+end procedure;
+
+end unit;
+

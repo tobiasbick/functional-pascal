@@ -1,0 +1,252 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.Parameters;
+
+#if target.os = 'linux'
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// x86-64 Linux sound/asound.h. The request size includes all reserved fields.
+const Version: uint64 := $80044100;
+const Refine: uint64 := $c2604110;
+const ApplyHardware: uint64 := $c2604111;
+const ApplySoftware: uint64 := $c0884113;
+const ReadStatus: uint64 := $80984120;
+
+// Offsets in the ALSA interval array, relative to SNDRV_PCM_HW_PARAM_FIRST_INTERVAL.
+const FrameBits: int64 := 1;
+const ChannelCount: int64 := 2;
+const SampleRate: int64 := 3;
+const PeriodSize: int64 := 5;
+const PeriodCount: int64 := 7;
+const BufferSize: int64 := 9;
+
+@C.Layout
+type Interval = record
+  Low: uint32;
+  High: uint32;
+  Flags: uint32;
+end record;
+
+@C.Layout
+type Hardware = record
+  Flags: uint32;
+  Masks: array of uint32 length 64;
+  Ranges: array of Interval length 21;
+  Requested: uint32;
+  Changed: uint32;
+  Info: uint32;
+  Bits: uint32;
+  Numerator: uint32;
+  Denominator: uint32;
+  Fifo: uint64;
+  Reserved: array of uint8 length 64;
+end record;
+
+@C.Layout
+type Software = record
+  Timestamp: int32;
+  PeriodStep: uint32;
+  SleepMin: uint32;
+  Available: uint64;
+  Alignment: uint64;
+  Start: uint64;
+  Stop: uint64;
+  SilenceThreshold: uint64;
+  SilenceSize: uint64;
+  Boundary: uint64;
+  Protocol: uint32;
+  TimestampType: uint32;
+  Reserved: array of uint8 length 56;
+end record;
+
+@C.Layout
+type NativeStatus = record
+  State: int32;
+  Padding: uint32;
+  Timing: array of uint64 length 7;
+  Available: uint64;
+  Rest: array of uint8 length 80;
+end record;
+
+// PCM status fields used to pace writes and complete a nonblocking drain.
+public type Status = record
+  // The SNDRV_PCM_STATE value.
+  public State: int32;
+  // Number of writable frames.
+  public Available: uint64;
+end record;
+
+@C.SaveError
+function Ioctl(
+  Id: int32;
+  Operation: uint64;
+  Data: option of cpointer of C.Untyped
+): int32 external System name 'ioctl';
+
+function At(Base: cpointer of C.Untyped; Field: cpointer of C.Untyped; Offset: int64): boolean;
+begin
+  const Bytes: cpointer of uint8 := C.Assume(Base);
+  return C.Erase(C.Offset(Bytes, Offset)) = Field;
+end function;
+
+// Verify the relevant ioctl sizes and field offsets before opening any PCM node.
+public function ValidLayout(): boolean;
+begin
+  using const H: C.Block of Hardware := C.Allocate(1);
+  using const S: C.Block of Software := C.Allocate(1);
+  using const T: C.Block of NativeStatus := C.Allocate(1);
+  const Hw: cpointer of Hardware := H.Address();
+  const Sw: cpointer of Software := S.Address();
+  const State: cpointer of NativeStatus := T.Address();
+  return (H.ElementSize() = 608) and (S.ElementSize() = 136) and (T.ElementSize() = 152)
+    and At(C.Erase(Hw), C.Erase(Hw.Masks), 4)
+    and At(C.Erase(Hw), C.Erase(Hw.Ranges), 260)
+    and At(C.Erase(Hw), C.Erase(Hw.Requested), 512)
+    and At(C.Erase(Hw), C.Erase(Hw.Fifo), 536)
+    and At(C.Erase(Sw), C.Erase(Sw.PeriodStep), 4)
+    and At(C.Erase(Sw), C.Erase(Sw.Available), 16)
+    and At(C.Erase(Sw), C.Erase(Sw.Start), 32)
+    and At(C.Erase(Sw), C.Erase(Sw.Stop), 40)
+    and At(C.Erase(Sw), C.Erase(Sw.Boundary), 64)
+    and At(C.Erase(State), C.Erase(State.Available), 64);
+end function;
+
+// Translate errno Code from a PCM operation. Opening distinguishes an absent device from a lost one.
+public function Failure(Code: int32; Opening: boolean): Pcm.AudioError;
+begin
+  case Code of
+    when 2, 6, 19, 20:
+      return if Opening then
+        Pcm.AudioError.NoOutput
+      else
+        Pcm.AudioError.DeviceLost
+      end if;
+    when 1, 13:
+      return Pcm.AudioError.AccessDenied;
+    when 16:
+      return Pcm.AudioError.DeviceBusy;
+    when 22, 25, 95:
+      return Pcm.AudioError.UnsupportedFormat;
+    when 5, 32, 77, 86:
+      return Pcm.AudioError.DeviceLost;
+    else
+      return Pcm.AudioError.DeviceError(cast Code as int64);
+  end case;
+end function;
+
+// Issue Operation on Id with optional Data. Return zero or the last errno after bounded retries.
+public function Request(Id: int32; Operation: uint64; Data: option of cpointer of C.Untyped): int32;
+requires Id >= 0;
+ensures (Code: int32): Code >= 0;
+begin
+  for Attempt: int64 := 1 to 4 do
+    if Ioctl(Id, Operation, Data) >= 0 then
+      return 0;
+    end if;
+    const Code: int32 := C.LastError();
+    if Code <> 4 then
+      return Code;
+    end if;
+  end for;
+
+  return 4;
+end function;
+
+function Apply(
+  Id: int32;
+  Operation: uint64;
+  Data: cpointer of C.Untyped
+): result of (boolean, Pcm.AudioError);
+begin
+  const Code: int32 := Request(Id, Operation, Some(Data));
+  if Code <> 0 then
+    return Error(Failure(Code, true));
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure Limit(Params: cpointer of Hardware; Index: int64; Low: uint32; High: uint32);
+begin
+  // Flag 4 selects integer values.
+  C.Store(C.Element(Params.Ranges, Index), Interval(Low := Low, High := High, Flags := 4));
+end procedure;
+
+procedure SelectFormat(Params: cpointer of Hardware);
+begin
+  // Non-mapped interleaved writes, signed 16-bit little-endian PCM and standard subformat.
+  C.Store(C.Element(Params.Masks, 0), cast 8 as uint32);
+  C.Store(C.Element(Params.Masks, 8), cast 4 as uint32);
+  C.Store(C.Element(Params.Masks, 16), cast 1 as uint32);
+  for I: int64 := 0 to 11 do
+    C.Store(C.Element(Params.Ranges, I), Interval(Low := 0, High := $ffffffff, Flags := 0));
+  end for;
+
+  Limit(Params, ChannelCount, 2, 2);
+  Limit(Params, SampleRate, 48000, 48000);
+  Limit(Params, PeriodSize, 128, 2048);
+  Limit(Params, PeriodCount, 2, 8);
+  Limit(Params, BufferSize, 512, 8192);
+  C.Store(Params.Requested, cast $000fff07 as uint32);
+end procedure;
+
+// Negotiate interleaved stereo on Id. Return the accepted buffer capacity in frames.
+public function Configure(Id: int32): result of (int64, Pcm.AudioError);
+requires Id >= 0;
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
+  or ((Value.Unwrap() >= 512) and (Value.Unwrap() <= 8192));
+begin
+  using const Protocol: C.Block of uint32 := C.Allocate(1);
+  discard try Apply(Id, Version, C.Erase(Protocol.Address()));
+  if (Protocol.Load(0) shr 16) <> 2 then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+
+  using const Data: C.Block of Hardware := C.Allocate(1);
+  const Hw: cpointer of Hardware := Data.Address();
+  SelectFormat(Hw);
+  discard try Apply(Id, Refine, C.Erase(Hw));
+  discard try Apply(Id, ApplyHardware, C.Erase(Hw));
+  const Chosen: Hardware := Data.Load(0);
+  const Period: uint32 := Chosen.Ranges[PeriodSize].Low;
+  const Buffer: uint32 := Chosen.Ranges[BufferSize].Low;
+  if (Chosen.Ranges[ChannelCount].Low <> 2) or (Chosen.Ranges[SampleRate].Low <> 48000)
+    or (Chosen.Ranges[FrameBits].Low <> 32)
+    or (Buffer < 512) or (Buffer > 8192) or (Period < 1) or (Period > Buffer)
+  then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+
+  using const Policy: C.Block of Software := C.Allocate(1);
+  const Sw: cpointer of Software := Policy.Address();
+  C.Store(Sw.PeriodStep, cast 1 as uint32);
+  C.Store(Sw.Available, cast Period as uint64);
+  C.Store(Sw.Alignment, cast 1 as uint64);
+  // Start explicitly after the initial fill, including a short final packet.
+  C.Store(Sw.Start, (cast Buffer as uint64) + 1);
+  C.Store(Sw.Stop, cast Buffer as uint64);
+  discard try Apply(Id, ApplySoftware, C.Erase(Sw));
+  return Ok(cast Buffer as int64);
+end function;
+
+// Read the current PCM state and number of writable frames from Id.
+public function Inspect(Id: int32): result of (Status, Pcm.AudioError);
+requires Id >= 0;
+begin
+  using const Data: C.Block of NativeStatus := C.Allocate(1);
+  const Code: int32 := Request(Id, ReadStatus, Some(C.Erase(Data.Address())));
+  if Code <> 0 then
+    return Error(Failure(Code, false));
+  end if;
+  const Current: NativeStatus := Data.Load(0);
+  return Ok(Status(State := Current.State, Available := Current.Available));
+end function;
+#endif
+
+end unit;
+

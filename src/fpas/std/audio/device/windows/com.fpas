@@ -1,0 +1,108 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Windows.Com;
+
+#if target.os = 'windows'
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library Ole
+  windows 'ole32.dll';
+end library;
+
+// A borrowed COM interface pointer.
+public type Address = cpointer of C.Untyped;
+
+// Windows GUID in native field order.
+@C.Layout
+public type Guid = record
+  // First group.
+  public A: uint32;
+  // Second group.
+  public B: uint16;
+  // Third group.
+  public D: uint16;
+  // Last two groups in display order.
+  public Tail: array of uint8 length 8;
+end record;
+
+function InitializeCom(Reserved: uint64; Flags: uint32): int32 external Ole name 'CoInitializeEx';
+
+procedure UninitializeCom() external Ole name 'CoUninitialize';
+
+// Free memory at Value that a COM method returned to the caller.
+public procedure Free(Value: Address) external Ole name 'CoTaskMemFree';
+
+// Convert an HRESULT Code to a portable audio error or return true on success.
+public function Check(Code: int32): result of (boolean, Pcm.AudioError);
+ensures (Value: result of (boolean, Pcm.AudioError)): Value.IsOk() = (Code >= 0);
+begin
+  if Code >= 0 then
+    return Ok(true);
+  end if;
+  const Number: int64 := (cast Code as int64) and $ffffffff;
+  case Number of
+    when $80070490, $80070002, $80070422, $800706ba, $88890010:
+      return Error(Pcm.AudioError.NoOutput);
+    when $80070005:
+      return Error(Pcm.AudioError.AccessDenied);
+    when $8889000a, $88890012:
+      return Error(Pcm.AudioError.DeviceBusy);
+    when $88890008:
+      return Error(Pcm.AudioError.UnsupportedFormat);
+    when $88890004, $88890026:
+      return Error(Pcm.AudioError.DeviceLost);
+    else
+      return Error(Pcm.AudioError.DeviceError(Number));
+  end case;
+end function;
+
+// Initialize COM on this thread. Return whether the caller owes a matching release.
+// A caller that already uses an STA can enumerate endpoints in that apartment.
+public function Initialize(): result of (boolean, Pcm.AudioError);
+begin
+  const Status: int32 := InitializeCom(0, 0);
+  if ((cast Status as int64) and $ffffffff) = $80010106 then
+    return Ok(false);
+  end if;
+
+  return Check(Status);
+end function;
+
+// Balance a successful initialization on this thread when Owned is true.
+public procedure Uninitialize(Owned: boolean);
+begin
+  if Owned then
+    UninitializeCom();
+  end if;
+end procedure;
+
+// Return the method pointer at Index in the vtable of Interface.
+public function Method(Interface: Address; Index: int64): Address;
+requires (Index >= 0) and (Index <= 14);
+begin
+  const Table: cpointer of cpointer of Address := C.Assume(Interface);
+  return C.Load(C.Offset(C.Load(Table), Index));
+end function;
+
+// Release one reference to Interface.
+public procedure Drop(Interface: Address);
+begin
+  const Release: cpointer of function(This: Address): uint32 := C.Assume(Method(Interface, 2));
+  discard Release(Interface);
+end procedure;
+
+// Own one interface reference during enumeration or activation.
+public type Reference = record
+  // Interface that remains valid until scope exit.
+  public Value: Address;
+
+  release procedure Release(Self: Reference);
+  begin
+    Drop(Self.Value);
+  end procedure;
+end record;
+#endif
+
+end unit;
+

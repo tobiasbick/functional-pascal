@@ -1,0 +1,254 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Windows.Endpoints;
+
+#if target.os = 'windows'
+uses Std.Audio.Device.Windows.Com as Com;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library Ole
+  windows 'ole32.dll';
+end library;
+
+@C.Layout
+type Key = record
+  Group: Com.Guid;
+  Id: uint32;
+end record;
+
+@C.Layout
+type Property = record
+  Kind: uint16 := 0;
+  Reserved: array of uint16 length 3 := [0, 0, 0];
+  Text: option of cpointer of C.WChar := None;
+  Tail: uint64 := 0;
+end record;
+
+function Create(
+  var ClassId: Com.Guid;
+  Outer: uint64;
+  Context: uint32;
+  var InterfaceId: Com.Guid;
+  var Result: option of Com.Address
+): int32 external Ole name 'CoCreateInstance';
+
+function Clear(var Value: Property): int32 external Ole name 'PropVariantClear';
+
+function Enumerator(): result of (Com.Reference, Pcm.AudioError);
+begin
+  var ClassId: Com.Guid := Com.Guid(
+    A := $bcde0395, B := $e52f, D := $467c, Tail := [$8e, $3d, $c4, $57, $92, $91, $69, $2e]
+  );
+  var Id: Com.Guid := Com.Guid(
+    A := $a95664d2, B := $9614, D := $4f35, Tail := [$a7, $46, $de, $8d, $b6, $36, $17, $e6]
+  );
+  var Found: option of Com.Address := None;
+  discard try Com.Check(Create(var ClassId, 0, 1, var Id, var Found));
+  return Ok(Com.Reference(Value := Found.Unwrap()));
+end function;
+
+function IdOf(Device: Com.Address): result of (string, Pcm.AudioError);
+begin
+  const GetId: cpointer of function(
+    This: Com.Address;
+    var Text: option of cpointer of C.WChar
+  ): int32 := C.Assume(Com.Method(Device, 5));
+  var Text: option of cpointer of C.WChar := None;
+  discard try Com.Check(GetId(Device, var Text));
+  const Id: string := C.CopyWideText(Text.Unwrap());
+  Com.Free(C.Erase(Text.Unwrap()));
+  return Ok(Id);
+end function;
+
+// A missing display name must not prevent use of the endpoint.
+function Name(Device: Com.Address; Id: string): string;
+begin
+  const Open: cpointer of function(
+    This: Com.Address;
+    Mode: uint32;
+    var Store: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Device, 4));
+  var Store: option of Com.Address := None;
+  if Open(Device, 0, var Store) < 0 then
+    return Id;
+  end if;
+
+  using const Properties: Com.Reference := Com.Reference(Value := Store.Unwrap());
+  const Read: cpointer of function(
+    This: Com.Address;
+    var Field: Key;
+    var Value: Property
+  ): int32 := C.Assume(Com.Method(Properties.Value, 5));
+  var Field: Key := Key(
+    Group := Com.Guid(
+      A := $a45c254e,
+      B := $df1c,
+      D := $4efd,
+      Tail := [$80, $20, $67, $d1, $46, $a8, $50, $e0]
+    ),
+    Id := 14
+  );
+  var Value: Property := Property();
+  var Label: string := Id;
+  if (Read(
+    Properties.Value,
+    var Field,
+    var Value
+  ) >= 0) and (Value.Kind = 31) and (Value.Text is Some(_))
+  then
+    Label := C.CopyWideText(Value.Text.Unwrap());
+  end if;
+
+  discard Clear(var Value);
+  return Label;
+end function;
+
+function Preferred(Devices: Com.Address): result of (Com.Reference, Pcm.AudioError);
+begin
+  // eRender, eMultimedia
+  const Get: cpointer of function(
+    This: Com.Address;
+    Flow: int32;
+    Role: int32;
+    var Device: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Devices, 4));
+  var Found: option of Com.Address := None;
+  discard try Com.Check(Get(Devices, 0, 1, var Found));
+  return Ok(Com.Reference(Value := Found.Unwrap()));
+end function;
+
+function DefaultId(Devices: Com.Address): result of (string, Pcm.AudioError);
+begin
+  using const Device: Com.Reference := try Preferred(Devices);
+  return IdOf(Device.Value);
+end function;
+
+function Active(Devices: Com.Address): result of (Com.Reference, Pcm.AudioError);
+begin
+  const GetList: cpointer of function(
+    This: Com.Address;
+    Flow: int32;
+    Flags: uint32;
+    var List: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Devices, 3));
+  var Found: option of Com.Address := None;
+  discard try Com.Check(GetList(Devices, 0, 1, var Found));
+  return Ok(Com.Reference(Value := Found.Unwrap()));
+end function;
+
+function Item(List: Com.Address; Index: uint32): result of (Com.Reference, Pcm.AudioError);
+begin
+  const Get: cpointer of function(
+    This: Com.Address;
+    Index: uint32;
+    var Device: option of Com.Address
+  ): int32 := C.Assume(Com.Method(List, 4));
+  var Found: option of Com.Address := None;
+  discard try Com.Check(Get(List, Index, var Found));
+  return Ok(Com.Reference(Value := Found.Unwrap()));
+end function;
+
+function Enumerate(): result of (array of Model.Output, Pcm.AudioError);
+begin
+  using const Devices: Com.Reference := try Enumerator();
+  using const All: Com.Reference := try Active(Devices.Value);
+  const Count: cpointer of function(
+    This: Com.Address;
+    var Size: uint32
+  ): int32 := C.Assume(Com.Method(All.Value, 3));
+  var Size: uint32 := 0;
+  discard try Com.Check(Count(All.Value, var Size));
+  var Default: string := '';
+  case DefaultId(Devices.Value) of
+    when Ok(const Id: string):
+      Default := Id;
+    when Error(const Problem: Pcm.AudioError):
+      if Problem <> Pcm.AudioError.NoOutput then
+        return Error(Problem);
+      end if;
+  end case;
+
+  var Result: array of Model.Output := [];
+  for I: int64 := 0 to (cast Size as int64) - 1 do
+    using const Device: Com.Reference := try Item(All.Value, cast I as uint32);
+    const Id: string := try IdOf(Device.Value);
+    Result := Result + [
+      Model.Output(Id := Id, Name := Name(Device.Value, Id), Default := Id = Default)
+    ];
+  end for;
+
+  return Ok(Result);
+end function;
+
+// Return the active playback endpoints and their multimedia default.
+public function Outputs(): result of (array of Model.Output, Pcm.AudioError);
+begin
+  const Owned: boolean := try Com.Initialize();
+  const Found: result of (array of Model.Output, Pcm.AudioError) := Enumerate();
+  Com.Uninitialize(Owned);
+  return Found;
+end function;
+
+function Resolve(
+  Devices: Com.Address;
+  Id: string;
+  var Endpoint: Model.Output
+): result of (Com.Reference, Pcm.AudioError);
+begin
+  if Id = '' then
+    return Preferred(Devices);
+  end if;
+  const Get: cpointer of function(
+    This: Com.Address;
+    Id: C.WString;
+    var Device: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Devices, 5));
+  // GetDevice also recognizes capture devices. Accept only current render IDs.
+  const Renderers: array of Model.Output := try Enumerate();
+  for Candidate: Model.Output in Renderers do
+    if Candidate.Id = Id then
+      var Found: option of Com.Address := None;
+      discard try Com.Check(Get(Devices, cast Id as C.WString, var Found));
+      Endpoint := Candidate;
+      return Ok(Com.Reference(Value := Found.Unwrap()));
+    end if;
+  end for;
+
+  return Error(Pcm.AudioError.NoOutput);
+end function;
+
+// Activate a render client for Id or the default output. Store its description in Endpoint.
+// Return the interface reference for the caller to release on this thread.
+public function Activate(
+  Id: string;
+  var Endpoint: Model.Output
+): result of (Com.Address, Pcm.AudioError);
+requires not (#0 in Id);
+begin
+  using const Devices: Com.Reference := try Enumerator();
+  using const Device: Com.Reference := try Resolve(Devices.Value, Id, var Endpoint);
+  if Id = '' then
+    const Selected: string := try IdOf(Device.Value);
+    Endpoint := Model.Output(Id := Selected, Name := Name(Device.Value, Selected), Default := true);
+  end if;
+
+  const Open: cpointer of function(
+    This: Com.Address;
+    var Api: Com.Guid;
+    Context: uint32;
+    Params: uint64;
+    var Client: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Device.Value, 3));
+  var Api: Com.Guid := Com.Guid(
+    A := $1cb9ad4c, B := $dbfa, D := $4c32, Tail := [$b1, $78, $c2, $f5, $68, $a7, $03, $b2]
+  );
+  var Client: option of Com.Address := None;
+  discard try Com.Check(Open(Device.Value, var Api, 23, 0, var Client));
+  return Ok(Client.Unwrap());
+end function;
+#endif
+
+end unit;
+

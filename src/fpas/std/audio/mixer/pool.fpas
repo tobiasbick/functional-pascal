@@ -130,7 +130,7 @@ public type Reservations = record
     return Voice(Owner := Self.Owner, Slot := Slot, Generation := Generation);
   end function;
 
-  // Start the reserved Id in Pool with validated clip Data, Layout and Settings.
+  // Start Id in Pool with Layout and Settings. Empty Data reserves a stream feed.
   public procedure Start(
     Self: Reservations;
     var Pool: State;
@@ -140,7 +140,8 @@ public type Reservations = record
     Settings: Model.Playback
   );
   requires Self.Owns(Id) and (Pool.Owner = Self.Owner) and (Pool.Slots[Id.Slot].Generation = 0)
-    and (Pool.Active + Pool.Pending < Pool.Reports.Length()) and (Data.Length() > 0)
+    and (Pool.Active + Pool.Pending < Pool.Reports.Length())
+    and ((Data.Length() > 0) or (Pool.Feeds < Pool.Settings.MaxStreams))
     and Layout.IsValid() and Settings.IsValid(Data.Length() div Layout.Channels);
   ensures Pool.Slots[Id.Slot].Generation = Id.Generation;
   begin

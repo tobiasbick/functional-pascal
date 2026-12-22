@@ -12,7 +12,7 @@ begin
   case Audio.Poll().Unwrap() of
     when A.Event.Ended(const Report: A.Completion):
       return Report;
-    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _):
+    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _), A.Event.Failed(_, _, _), A.Event.OutputFailed(_, _):
       panic('Expected a terminal event');
   end case;
 end function;
@@ -174,7 +174,7 @@ begin
         if Report.OutputFrame = 3 then
           EndedIds := EndedIds + [Report.Id];
         end if;
-      when Some(A.Event.Started(_, _)), Some(A.Event.Rejected(_, _, _, _)):
+      when Some(A.Event.Started(_, _)), Some(A.Event.Rejected(_, _, _, _)), Some(A.Event.Failed(_, _, _)), Some(A.Event.OutputFailed(_, _)):
         continue;
       when None:
         break;

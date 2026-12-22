@@ -1,0 +1,112 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Device;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function TryOpen(Within: Threads.Scope; Id: string): result of (boolean, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
+  return Ok(Audio.OutputInfo() is Some(_));
+end function;
+
+function Missing(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  Assert.IsTrue(TryOpen(Within, 'bad'#0'id') is Error(A.AudioError.InvalidOptions));
+  for Round: int64 := 1 to 3 do
+    Assert.IsTrue(TryOpen(Within, 'fpas-missing') is Error(A.AudioError.NoOutput));
+  end for;
+
+  // A failed native open must give the only child slot back to the scope.
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  Assert.IsTrue(Audio.OutputInfo() is None);
+  Assert.IsTrue(Audio.WaitIdle(1) is Error(A.AudioError.InvalidState));
+  const Block: A.Block := try Audio.Advance(7);
+  Audio.Close();
+  Assert.IsTrue(Audio.WaitIdle(1) is Error(A.AudioError.Closed));
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+procedure RejectsUnknownIdsAndKeepsTheSimulatedClockIndependent();
+begin
+  Assert.Equal(7, Threads.Run(Missing, 1).Unwrap());
+end procedure;
+
+function Playback(Within: Threads.Scope): result of (string, A.AudioError);
+begin
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options());
+  const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Assert.IsTrue((Info.SampleRate > 0) and (Info.Channels > 0) and (Info.BufferFrames > 0));
+  Assert.IsTrue(Audio.Advance(1) is Error(A.AudioError.InvalidState));
+  Assert.IsTrue(try Audio.WaitIdle(2000));
+
+  const Sound: A.Clip := try A.Clip.Tone(440.0, 4800);
+  const Settings: A.Playback := A.Playback(
+    Gain := 0.0,
+    Repeat := Some(A.Loop(First := 0, Past := 4800))
+  );
+  const Id: A.Voice := try Audio.Play(Sound, Settings);
+  Assert.IsFalse(try Audio.WaitIdle(50));
+  discard try Audio.Control(Id, A.Change.Pause);
+  Assert.IsTrue(try Audio.WaitIdle(3000));
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll() is None);
+
+  discard try Audio.Control(Id, A.Change.Resume);
+  discard try Audio.Control(Id, A.Change.Repeat(None));
+  Assert.IsTrue(try Audio.WaitIdle(3000));
+  case Audio.Poll().Unwrap() of
+    when A.Event.Ended(const Done: A.Completion):
+      Assert.Equal(Id, Done.Id);
+      Assert.Equal(A.EndReason.Completed, Done.Reason);
+      Assert.Equal(4800, Done.Position.Frame);
+    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _), A.Event.Failed(_, _, _), A.Event.OutputFailed(_, _):
+      panic('Expected playback to finish');
+  end case;
+
+  Audio.Close();
+  using const Selected: A.Session := try A.Session.Open(
+    Within,
+    A.Options(OutputId := Info.Endpoint.Id)
+  );
+  Assert.Equal(Info.Endpoint.Id, Selected.OutputInfo().Unwrap().Endpoint.Id);
+  discard try Selected.Play(Sound, Settings);
+  Assert.IsFalse(try Selected.WaitIdle(50));
+  Selected.Close();
+  return Ok(Info.Endpoint.Id);
+end function;
+
+function Queued(Within: Threads.Scope): result of (boolean, A.AudioError);
+begin
+  // The only child runs the output. The decoder cannot start before its deadline.
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options());
+  const Id: A.Voice := try Audio.PlayStream('waiting.wav', A.Playback(Gain := 0.0));
+  Assert.IsTrue(try Audio.WaitIdle(5000));
+  Assert.Equal(A.Event.Failed(Id, A.AudioError.StartupTimeout, 0), Audio.Poll().Unwrap());
+  return Ok(Audio.Poll() is None);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure DrainsAndReopensTheSelectedOutputWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+    const Endpoints: array of A.Endpoint := A.Session.Outputs().Unwrap();
+    const Id: string := Threads.Run(Playback, 1).Unwrap();
+    var Found: boolean := false;
+    for Device: A.Endpoint in Endpoints do
+      Found := Found or ((Device.Id = Id) and (Device.Name <> ''));
+    end for;
+
+    Assert.IsTrue(Found);
+    Assert.IsTrue(Threads.Run(Queued, 1).Unwrap());
+  end if;
+end procedure;
+
+end unit;
+

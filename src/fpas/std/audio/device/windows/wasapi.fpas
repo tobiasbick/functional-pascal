@@ -1,0 +1,246 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Windows.Wasapi;
+
+#if target.os = 'windows'
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Device.Windows.Com as Com;
+uses Std.Audio.Device.Windows.Endpoints as Endpoints;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library Ole
+  windows 'ole32.dll';
+end library;
+
+// WAVEFORMATEX for the stereo float stream presented to the shared audio engine.
+@C.Layout
+@C.Packed(1)
+type Wave = record
+  Tag: uint16 := 3;
+  Channels: uint16 := 2;
+  Rate: uint32 := 48000;
+  BytesPerSecond: uint32 := 384000;
+  Alignment: uint16 := 8;
+  Bits: uint16 := 32;
+  Extra: uint16 := 0;
+end record;
+
+// An active WASAPI client. Only the output thread uses these references.
+public type Port = record
+  // Endpoint mix and client buffer capacity.
+  public Info: Model.OutputInfo;
+  Client: Com.Address;
+  Writer: Com.Address;
+  OwnsCom: boolean;
+  Running: boolean := false;
+  Filled: boolean := false;
+end record;
+
+function MixFormat(Client: Com.Address): result of (Wave, Pcm.AudioError);
+begin
+  const Get: cpointer of function(
+    This: Com.Address;
+    var Format: option of cpointer of Wave
+  ): int32 := C.Assume(Com.Method(Client, 8));
+  var Format: option of cpointer of Wave := None;
+  discard try Com.Check(Get(Client, var Format));
+  const Mix: Wave := C.Load(Format.Unwrap());
+  Com.Free(C.Erase(Format.Unwrap()));
+  return Ok(Mix);
+end function;
+
+function Connect(
+  Client: Com.Address;
+  Endpoint: Model.Output;
+  Events: Signals.Pair;
+  Owned: boolean
+): result of (Port, Pcm.AudioError);
+begin
+  const Mix: Wave := try MixFormat(Client);
+  const Init: cpointer of function(
+    This: Com.Address;
+    Mode: int32;
+    Flags: uint32;
+    Duration: int64;
+    Period: int64;
+    var Format: Wave;
+    Session: uint64
+  ): int32 := C.Assume(Com.Method(Client, 3));
+  const SetEvent: cpointer of function(
+    This: Com.Address;
+    Handle: uint64
+  ): int32 := C.Assume(Com.Method(Client, 13));
+  const Size: cpointer of function(
+    This: Com.Address;
+    var Frames: uint32
+  ): int32 := C.Assume(Com.Method(Client, 4));
+  const Service: cpointer of function(
+    This: Com.Address;
+    var Api: Com.Guid;
+    var Result: option of Com.Address
+  ): int32 := C.Assume(Com.Method(Client, 14));
+
+  // EVENTCALLBACK, AUTOCONVERTPCM and SRC_DEFAULT_QUALITY. The OS selects the period.
+  var Format: Wave := Wave();
+  discard try Com.Check(Init(Client, 0, $88040000, 0, 0, var Format, 0));
+  discard try Com.Check(SetEvent(Client, Events.Buffer));
+  var Frames: uint32 := 0;
+  discard try Com.Check(Size(Client, var Frames));
+  if (Frames = 0) or (Mix.Rate = 0) or (Mix.Channels = 0) then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+
+  var Id: Com.Guid := Com.Guid(
+    A := $f294acfc, B := $3146, D := $4483, Tail := [$a7, $bf, $ad, $dc, $a7, $c2, $60, $e2]
+  );
+  var Writer: option of Com.Address := None;
+  discard try Com.Check(Service(Client, var Id, var Writer));
+  const Info: Model.OutputInfo := Model.OutputInfo(
+    Endpoint := Endpoint, SampleRate := cast Mix.Rate as int64,
+    Channels := cast Mix.Channels as int64, BufferFrames := cast Frames as int64
+  );
+  return Ok(Port(Info := Info, Client := Client, Writer := Writer.Unwrap(), OwnsCom := Owned));
+end function;
+
+// Open the endpoint selected by Settings with the buffer notification in Events.
+// Return the client for the current thread or release all references on failure.
+public function Open(
+  Settings: Model.Options;
+  Events: Signals.Pair
+): result of (Port, Pcm.AudioError);
+requires Settings.IsValid() and (Events.Buffer <> 0);
+ensures (Value: result of (Port, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Info.BufferFrames > 0);
+begin
+  const Owned: boolean := try Com.Initialize();
+  var Endpoint: Model.Output := Model.Output(Id := '', Name := '', Default := false);
+  case Endpoints.Activate(Settings.OutputId, var Endpoint) of
+    when Error(const Problem: Pcm.AudioError):
+      Com.Uninitialize(Owned);
+      return Error(Problem);
+    when Ok(const Client: Com.Address):
+      const Ready: result of (Port, Pcm.AudioError) := Connect(Client, Endpoint, Events, Owned);
+      if not Ready.IsOk() then
+        Com.Drop(Client);
+        Com.Uninitialize(Owned);
+      end if;
+
+      return Ready;
+  end case;
+end function;
+
+// Return the number of frames that fit in Sink at the current device position.
+public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk()
+  or ((Value.Unwrap() >= 0) and (Value.Unwrap() <= Sink.Info.BufferFrames));
+begin
+  const Padding: cpointer of function(
+    This: Com.Address;
+    var Frames: uint32
+  ): int32 := C.Assume(Com.Method(Sink.Client, 6));
+  var Used: uint32 := 0;
+  discard try Com.Check(Padding(Sink.Client, var Used));
+  if (cast Used as int64) > Sink.Info.BufferFrames then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  return Ok(Sink.Info.BufferFrames - (cast Used as int64));
+end function;
+
+// Write Count complete stereo frames from Block at First to Sink. Return the number accepted.
+public function Write(
+  var Sink: Port;
+  Block: Model.Block;
+  First: int64;
+  Count: int64
+): result of (int64, Pcm.AudioError);
+requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count)
+  and (Count <= Sink.Info.BufferFrames);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() = Count);
+begin
+  const Acquire: cpointer of function(
+    This: Com.Address;
+    Frames: uint32;
+    var Data: option of cpointer of float32
+  ): int32 := C.Assume(Com.Method(Sink.Writer, 3));
+  const Submit: cpointer of function(
+    This: Com.Address;
+    Frames: uint32;
+    Flags: uint32
+  ): int32 := C.Assume(Com.Method(Sink.Writer, 4));
+  const Frames: uint32 := cast Count as uint32;
+  var Data: option of cpointer of float32 := None;
+  discard try Com.Check(Acquire(Sink.Writer, Frames, var Data));
+  const Destination: cpointer of float32 := Data.Unwrap();
+  for I: int64 := 0 to 2 * Count - 1 do
+    C.Store(C.Offset(Destination, I), Block.Samples[First * 2 + I]);
+  end for;
+
+  discard try Com.Check(Submit(Sink.Writer, Frames, 0));
+  Sink.Filled := true;
+  return Ok(Count);
+end function;
+
+function Command(Client: Com.Address; Index: int64): result of (boolean, Pcm.AudioError);
+begin
+  const Call: cpointer of function(This: Com.Address): int32 := C.Assume(Com.Method(Client, Index));
+  return Com.Check(Call(Client));
+end function;
+
+// Start Sink after the first packet. Return true while the device clock runs.
+public function Start(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  if Sink.Filled and not Sink.Running then
+    discard try Command(Sink.Client, 10);
+    Sink.Running := true;
+  end if;
+
+  return Ok(Sink.Running);
+end function;
+
+// Stop Sink after the last packet drains. Return false while samples remain queued.
+public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  if not Sink.Running then
+    return Ok(true);
+  end if;
+  const Space: int64 := try Available(var Sink);
+  if Space < Sink.Info.BufferFrames then
+    return Ok(false);
+  end if;
+
+  discard try Command(Sink.Client, 11);
+  Sink.Running := false;
+  discard try Command(Sink.Client, 12);
+  Sink.Filled := false;
+  return Ok(true);
+end function;
+
+// Wait for Sink or Events for up to Milliseconds. Return false on timeout.
+public function Wait(
+  Sink: Port;
+  Events: Signals.Pair;
+  Milliseconds: uint64
+): result of (boolean, Pcm.AudioError);
+requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
+begin
+  return Signals.Wait(Events, -1, Milliseconds);
+end function;
+
+// Cancel playback on Sink and release all references on the opening thread.
+public procedure Close(Sink: Port);
+begin
+  if Sink.Running then
+    discard Command(Sink.Client, 11);
+  end if;
+
+  Com.Drop(Sink.Writer);
+  Com.Drop(Sink.Client);
+  Com.Uninitialize(Sink.OwnsCom);
+end procedure;
+#endif
+
+end unit;
+

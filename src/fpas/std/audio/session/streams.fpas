@@ -1,0 +1,150 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Streams;
+
+uses Std.Audio.Mixer.Voices as Voices;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Decoder as Decoder;
+uses Std.Audio.Session.Protocol as Protocol;
+
+// The output thread owns the stream state and the corresponding PCM feed.
+public type Active = record
+  // Worker that owns the file.
+  public Reader: Decoder.Reader;
+  // Deadline in monotonic milliseconds for the opening reply.
+  public Deadline: uint64;
+  // Loop in file frames. The feed itself advances continuously across wraps.
+  public Repeat: option of Model.Loop;
+  // Number of file frames. Zero until the decoder reports the header.
+  public Length: int64 := 0;
+  // Generation that identifies the current file position.
+  public Version: int64 := 1;
+  // True while a requested block is in flight.
+  public Busy: boolean := false;
+  // True after the first prefill.
+  public Started: boolean := false;
+
+  // Map Frame in the continuous feed to a source position in Self.
+  public function SourceFrame(Self: Active; Frame: int64): int64;
+  requires Frame >= 0;
+  ensures (Value: int64): (Value >= 0) and (Value <= Frame);
+  begin
+    if Self.Repeat is None then
+      return Frame;
+    end if;
+    const Range: Model.Loop := Self.Repeat.Unwrap();
+    if Frame < Range.Past then
+      return Frame;
+    end if;
+
+    return Range.First + (Frame - Range.Past) mod (Range.Past - Range.First);
+  end function;
+end record;
+
+// Request one more block for Stream if Live has room for it.
+public procedure Refill(var Stream: Active; Live: Voices.Track);
+requires Live.Feeding;
+begin
+  if (Stream.Length = 0) or Stream.Busy or Live.Closed
+    or (Live.Buffered() > Voices.Capacity - Decoder.BlockSize)
+  then
+    return;
+  end if;
+
+  Protocol.Publish(
+    Stream.Reader.Orders, Decoder.Read(
+      First := Stream.SourceFrame(Live.Past), Repeat := Stream.Repeat, Version := Stream.Version
+    )
+  );
+  Stream.Busy := true;
+end procedure;
+
+// Accept Reply for Stream into Live. Return true at a fully drained end.
+public function Accept(
+  var Stream: Active;
+  var Live: Voices.Track;
+  Reply: Protocol.Packet
+): result of (boolean, Pcm.AudioError);
+requires Live.Feeding;
+begin
+  case Reply of
+    when Protocol.Packet.Failed(const Failure: Pcm.AudioError):
+      return Error(Failure);
+    when Protocol.Packet.Opened(const Layout: Pcm.Format, const Frames: int64):
+      if (Stream.Repeat is Some(_)) and not Stream.Repeat.Unwrap().Fits(Frames) then
+        return Error(Pcm.AudioError.InvalidOptions);
+      end if;
+
+      if Live.Frame > Frames then
+        return Error(Pcm.AudioError.InvalidRange);
+      end if;
+
+      Stream.Length := Frames;
+      Live.Step := (Live.Step div Live.Layout.SampleRate) * Layout.SampleRate;
+      Live.Layout := Layout;
+    when Protocol.Packet.Read(const Version: int64, const Data: result of (array of float32, Pcm.AudioError)):
+      Stream.Busy := false;
+      if Version = Stream.Version then
+        const Samples: array of float32 := try Data;
+        const Layout: Pcm.Format := Live.Layout;
+        discard try Voices.Push(var Live, Layout, Samples);
+      end if;
+  end case;
+
+  if (Stream.Repeat is None) and (Live.Past = Stream.Length) then
+    return Voices.Finish(var Live);
+  end if;
+
+  Refill(var Stream, Live);
+  return Ok(false);
+end function;
+
+// Apply Action to Stream and Live. Return true for a stop or seek to the end.
+public function Control(
+  var Stream: Active;
+  var Live: Voices.Track;
+  Action: Model.Change
+): result of (boolean, Pcm.AudioError);
+requires Live.Feeding;
+begin
+  if not ((Action is Model.Change.Seek(_)) or (Action is Model.Change.Repeat(_))) then
+    return Voices.Control(var Live, Action);
+  end if;
+
+  // Check positions against the file, using the same rules as a clip.
+  // The opening reply checks a provisional position against the actual length.
+  var Cursor: Voices.Track := Live with
+    Feeding := false;
+    Frame := Stream.SourceFrame(Live.Frame);
+    Past := if Stream.Length = 0 then
+      9223372036854775807
+    else
+      Stream.Length
+    end if;
+    Repeat := Stream.Repeat;
+  end with;
+  const Done: boolean := try Voices.Control(var Cursor, Action);
+  if Stream.Version = 9223372036854775807 then
+    return Error(Pcm.AudioError.LimitExceeded);
+  end if;
+
+  Stream.Repeat := Cursor.Repeat;
+  Stream.Version := Stream.Version + 1;
+  Live.Frame := Cursor.Frame;
+  Live.Part := Cursor.Part;
+  Live.Data := [];
+  Live.Base := Cursor.Frame;
+  Live.Past := Cursor.Frame;
+  Live.Ready := false;
+  Live.Closed := false;
+  if Done and (Stream.Length > 0) then
+    return Ok(true);
+  end if;
+
+  Refill(var Stream, Live);
+  return Ok(false);
+end function;
+
+end unit;
+

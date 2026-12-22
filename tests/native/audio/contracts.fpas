@@ -12,11 +12,17 @@ procedure MixerDecoderAndSessionUnitsStayPrivate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
+    'Std.Audio.Device.Signals',
+    'Std.Audio.Device.Linux.Pcm',
+    'Std.Audio.Device.Windows.Wasapi',
     'Std.Audio.Mixer.Engine',
     'Std.Audio.Mixer.Render',
     'Std.Audio.Pcm',
+    'Std.Audio.Session.Decoder',
     'Std.Audio.Session.Lifetime',
+    'Std.Audio.Session.Output',
     'Std.Audio.Session.Protocol',
+    'Std.Audio.Session.Streams',
     'Std.Audio.Session.Worker',
     'Std.Audio.Sources',
     'Std.Audio.Wav.Header'
@@ -79,6 +85,17 @@ begin
   );
   Assert.ContainsText('uses Std.Audio as Audio', Help.Output);
   Assert.ContainsText('static function OpenSimulated(', Help.Output);
+  const Stream: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Audio.Session.PlayStream'], 0
+  );
+  Assert.ContainsText('function PlayStream(', Stream.Output);
+  Assert.ContainsText('Path: string', Stream.Output);
+  for Name: string in ['Outputs', 'Open', 'OutputInfo', 'WaitIdle'] do
+    const Member: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['doc', 'Std.Audio.Session.' + Name], 0
+    );
+    Assert.ContainsText('function ' + Name + '(', Member.Output);
+  end for;
 end procedure;
 
 end unit;

@@ -148,6 +148,20 @@ begin
       end if;
 
       Live.Step := Increment(Live.Layout.SampleRate, Value);
+    when Model.Change.Seek(const Frame: int64):
+      if Live.Feeding then
+        return Error(Pcm.AudioError.InvalidState);
+      end if;
+
+      if (Frame < 0) or (Frame > Live.Past)
+        or ((Live.Repeat is Some(_)) and (Frame >= Live.Repeat.Unwrap().Past))
+      then
+        return Error(Pcm.AudioError.InvalidRange);
+      end if;
+
+      Live.Frame := Frame;
+      Live.Part := 0;
+      return Ok(Frame = Live.Past);
     when Model.Change.Repeat(const Range: option of Model.Loop):
       if Live.Feeding then
         return Error(Pcm.AudioError.InvalidState);
@@ -168,7 +182,7 @@ end function;
 
 function Writable(Live: Track): result of (boolean, Pcm.AudioError);
 begin
-  if not Live.Feeding or Live.Stopping then
+  if not Live.Feeding then
     return Error(Pcm.AudioError.InvalidState);
   end if;
 

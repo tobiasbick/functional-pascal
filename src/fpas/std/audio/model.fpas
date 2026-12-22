@@ -14,13 +14,37 @@ public type Bus = enum
   Master;
 end enum;
 
-// Storage limits for one mixer or session.
+// A snapshot of one playback endpoint.
+public type Output = record
+  // ID to pass to Options.OutputId on this host.
+  public Id: string;
+  // Display name from the OS or the PCM node name.
+  public Name: string;
+  // True for the default playback candidate.
+  public Default: boolean;
+end record;
+
+// Negotiated properties of the current output.
+public type OutputInfo = record
+  // The selected playback endpoint.
+  public Endpoint: Output;
+  // Sample rate of the OS mix or hardware in frames per second.
+  public SampleRate: int64;
+  // Number of channels in that mix or hardware stream.
+  public Channels: int64;
+  // Capacity of the client buffer in 48000 Hz stereo frames.
+  public BufferFrames: int64;
+end record;
+
+// Playback endpoint and storage limits for one mixer or session.
 public type Options = record
+  // ID from Outputs, or an empty string for automatic selection in Session.Open.
+  public OutputId: string := '';
   // Largest output block in frames.
   public BlockFrames: int64 := 256;
   // Number of simultaneous clip and feed voices.
   public MaxVoices: int64 := 64;
-  // Maximum number of the voice slots available to PCM feeds.
+  // Maximum number of voice slots available to PCM feeds or file streams.
   public MaxStreams: int64 := 2;
   // Limit on a mixer update or on outstanding session commands, including unread rejections.
   public MaxCommands: int64 := 256;
@@ -30,7 +54,7 @@ public type Options = record
   // Return whether every bound in Self is supported.
   public function IsValid(Self: Options): boolean;
   begin
-    return (Self.BlockFrames >= 1) and (Self.BlockFrames <= 4096)
+    return not (#0 in Self.OutputId) and (Self.BlockFrames >= 1) and (Self.BlockFrames <= 4096)
       and (Self.MaxVoices >= 1) and (Self.MaxVoices <= 256)
       and (Self.MaxStreams >= 0) and (Self.MaxStreams <= 16)
       and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 4096)
@@ -76,7 +100,7 @@ public type Playback = record
   public Rate: float64 := 1.0;
   // Number of output frames to reach Gain from silence.
   public FadeIn: int64 := 0;
-  // Optional source loop. Feeds have no random access.
+  // Optional loop for clips and seekable file streams.
   public Repeat: option of Loop := None;
 
   // Validate Self for a clip of Frames frames or a feed with zero known frames.
@@ -102,7 +126,9 @@ public type Change = enum
   Pan(Value: float64);
   // Set speed and pitch to the multiplier Value.
   Rate(Value: float64);
-  // Use Range for subsequent wraps or None to play through the clip.
+  // Move to the absolute source Frame of a clip or file stream.
+  Seek(Frame: int64);
+  // Use Range for subsequent wraps or None to play to the source end.
   Repeat(Range: option of Loop);
 end enum;
 

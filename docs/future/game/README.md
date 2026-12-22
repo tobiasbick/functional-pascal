@@ -7,8 +7,9 @@ Milestone 1 still has [open hardware checks](milestone-1/verification.md#current
 [`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
 implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
-The [simulated output](../../pascal/std/audio/session.md) implements the thread and queues in steps 3.2.1 and 3.2.2.
-Decoder workers, physical playback and milestones 4 and 5 remain proposals.
+Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background WAV decoding.
+[Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) through WASAPI and the Linux kernel PCM interface.
+[Step 3.4](audio/README.md#34-verify-playback) covers sustained hardware checks and performance measurements.
 
 ## Start here
 
@@ -19,7 +20,10 @@ Decoder workers, physical playback and milestones 4 and 5 remain proposals.
    Check the [2D drawing results](graphics.md#verification) and [sprite measurements](graphics.md#sprite-measurements).
 5. Render [Harbor Chimes and stream the result](../../pascal/std/audio/examples.md).
    Check the [offline mixer measurements](audio/README.md#offline-measurements).
-6. Run the [two-voice session](../../pascal/std/audio/examples.md#simulate-stereo-output) and check the completion frames.
+6. Run the [two-voice session](../../pascal/std/audio/examples.md#simulate-stereo-output).
+   Then [stream music with effects](../../pascal/std/audio/examples.md#stream-music-with-effects) and check all three completion events.
+7. [List the playback endpoints](../../pascal/std/audio/examples.md#play-on-a-device) and run the silent probe.
+   See the [device results](../../pascal/std/audio/testing.md#device-results).
 
 ## Delivery order
 

@@ -2,107 +2,317 @@
 
 unit Std.Audio.Session.Worker;
 
+uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Engine as Engine;
 uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Decoder as Decoder;
 uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Session.Streams as Streams;
 uses Std.Audio.Sources as Sources;
 uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Time as Time;
 
-// No wall-clock ticks. A message or a closed inbox wakes the simulated device.
-const WaitForInput: uint64 := $ffffffffffffffff;
+// Mutable state shared by the simulated and native loops on the output thread.
+public type Device = record
+  Within: Threads.Scope;
+  // Channels for the owner and decoders.
+  public Link: Protocol.Channels;
+  // Reservation keys returned at startup.
+  public Keys: Pool.Reservations;
+  Mix: Engine.State;
+  Files: array of option of Streams.Active;
+  Waiting: option of Protocol.IdleReply := None;
 
-// Return the slot before making its completion visible to the caller.
-procedure Collect(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+  // Return the current mixer boundary of Self.
+  public function Clock(Self: Device): int64;
+  ensures (Frame: int64): Frame >= 0;
+  begin
+    return Self.Mix.Clock;
+  end function;
+
+  // Return whether Self has any unpaused voices. Include prefill when ReadyOnly is false.
+  public function Playing(Self: Device; ReadyOnly: boolean): boolean;
+  begin
+    for Slot: int64 := 0 to Self.Mix.Tracks.Slots.Length() - 1 do
+      const Live: Voices.Track := Self.Mix.Tracks.Slots[Slot];
+      if (Live.Generation <> 0) and not Live.Paused and (Live.Ready or not ReadyOnly) then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end function;
+end record;
+
+// Return each slot before making its completion visible to the caller.
+procedure Collect(var Output: Device; Failure: option of Pcm.AudioError);
 begin
   while true do
-    const Next: option of Pool.Completion := Pool.Poll(var Mix.Tracks);
+    const Next: option of Pool.Completion := Pool.Poll(var Output.Mix.Tracks);
     if Next is None then
       break;
     end if;
-    const Report: Pool.Completion := Next.Unwrap();
-    Protocol.Publish(Link.Released, Keys.Index(Report.Id));
-    Protocol.Publish(Link.Events, Protocol.Event.Ended(Report));
+    var Report: Pool.Completion := Next.Unwrap();
+    const Slot: int64 := Output.Keys.Index(Report.Id);
+    if Output.Files[Slot] is Some(_) then
+      const Stream: Streams.Active := Output.Files[Slot].Unwrap();
+      Report.Position.Frame := Stream.SourceFrame(Report.Position.Frame);
+      Stream.Reader.Retire(Output.Link);
+      Output.Files[Slot] := None;
+    end if;
+
+    Protocol.Publish(Output.Link.Released, Slot);
+    if Failure is Some(_) then
+      Protocol.Publish(
+        Output.Link.Events, Protocol.Event.Failed(
+          Report.Id, Failure.Unwrap(), Report.OutputFrame
+        )
+      );
+    else
+      Protocol.Publish(Output.Link.Events, Protocol.Event.Ended(Report));
+    end if;
   end while;
 end procedure;
 
-procedure Dispatch(
-  Link: Protocol.Channels;
-  Keys: Pool.Reservations;
-  var Mix: Engine.State;
-  Item: Protocol.Request
+procedure Finish(var Output: Device; Slot: int64; Failure: option of Pcm.AudioError);
+begin
+  const At: int64 := Output.Mix.Clock;
+  Pool.Complete(var Output.Mix.Tracks, Slot, At);
+  Collect(var Output, Failure);
+end procedure;
+
+procedure Start(
+  var Output: Device;
+  Id: Pool.Voice;
+  Input: Protocol.Source;
+  Settings: Model.Playback
 );
 begin
-  case Item of
-    when Protocol.Request.Play(const Id: Pool.Voice, const Sound: Sources.Clip, const Settings: Model.Playback):
-      Keys.Start(var Mix.Tracks, Id, Sound.SourceFormat(), Sound.Samples(), Settings);
-      Protocol.Free(Link.Pending);
-      Protocol.Publish(Link.Events, Protocol.Event.Started(Id, Mix.Clock));
-    when Protocol.Request.Control(const Id: Pool.Voice, const Action: Model.Change):
-      case Engine.Control(var Mix, Id, Action) of
-        when Ok(_):
-          Protocol.Free(Link.Pending);
-          Collect(Link, Keys, var Mix);
-        when Error(const Problem: Pcm.AudioError):
-          Protocol.Publish(Link.Events, Protocol.Event.Rejected(Id, Action, Problem, Mix.Clock));
-      end case;
-    when Protocol.Request.BusGain(const Group: Model.Bus, const Target: float64, const Frames: int64):
-      discard Engine.SetBusGain(var Mix, Group, Target, Frames).Unwrap();
-      Protocol.Free(Link.Pending);
-    when Protocol.Request.Pull(const Frames: int64):
-      const Reply: result of (Model.Block, Pcm.AudioError) := Engine.Render(var Mix, Frames);
-      Collect(Link, Keys, var Mix);
-      Protocol.Publish(Link.Output, Reply);
+  const Keys: Pool.Reservations := Output.Keys;
+  case Input of
+    when Protocol.Source.Buffered(const Sound: Sources.Clip):
+      Keys.Start(var Output.Mix.Tracks, Id, Sound.SourceFormat(), Sound.Samples(), Settings);
+      Protocol.Free(Output.Link.Pending);
+      Protocol.Publish(Output.Link.Events, Protocol.Event.Started(Id, Output.Mix.Clock));
+    when Protocol.Source.File(const Path: string):
+      Keys.Start(
+        var Output.Mix.Tracks, Id, Pcm.Format(), [], Settings with
+          Repeat := None;
+        end with
+      );
+      Output.Files[Keys.Index(Id)] := Some(
+        Streams.Active(
+          Reader := Decoder.Reader.Start(Output.Within, Path, Id, Output.Link),
+          Deadline := Time.MonotonicMilliseconds().Unwrap() + 2000, Repeat := Settings.Repeat
+        )
+      );
+      Protocol.Free(Output.Link.Pending);
   end case;
 end procedure;
 
-// Finish even paused voices and unfinished stop ramps without advancing the clock.
-procedure StopVoices(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+procedure Decoded(var Output: Device; Id: Pool.Voice; Reply: Protocol.Packet);
 begin
-  for Slot: int64 := 0 to Mix.Tracks.Slots.Length() - 1 do
-    if Mix.Tracks.Slots[Slot].Generation > 0 then
-      Mix.Tracks.Slots[Slot].Stopping := true;
-      const At: int64 := Mix.Clock;
-      Pool.Complete(var Mix.Tracks, Slot, At);
+  // A cancelled reader can still have a message in flight after its slot is reused.
+  const Found: result of (int64, Pcm.AudioError) := Pool.Lookup(Output.Mix.Tracks, Id);
+  if not Found.IsOk() then
+    return;
+  end if;
+
+  const Slot: int64 := Found.Unwrap();
+  var Stream: Streams.Active := Output.Files[Slot].Unwrap();
+  case Streams.Accept(var Stream, var Output.Mix.Tracks.Slots[Slot], Reply) of
+    when Error(const Problem: Pcm.AudioError):
+      Finish(var Output, Slot, Some(Problem));
+    when Ok(const Done: boolean):
+      if Done then
+        Finish(var Output, Slot, None);
+        return;
+      end if;
+
+      if not Stream.Started and Output.Mix.Tracks.Slots[Slot].Ready then
+        Stream.Started := true;
+        Protocol.Publish(Output.Link.Events, Protocol.Event.Started(Id, Output.Mix.Clock));
+      end if;
+
+      Output.Files[Slot] := Some(Stream);
+  end case;
+end procedure;
+
+function Control(
+  var Output: Device;
+  Id: Pool.Voice;
+  Action: Model.Change
+): result of (boolean, Pcm.AudioError);
+begin
+  const Slot: int64 := try Pool.Lookup(Output.Mix.Tracks, Id);
+  if Output.Files[Slot] is None then
+    discard try Engine.Control(var Output.Mix, Id, Action);
+    Collect(var Output, None);
+    return Ok(true);
+  end if;
+
+  var Stream: Streams.Active := Output.Files[Slot].Unwrap();
+  const Done: boolean := try Streams.Control(var Stream, var Output.Mix.Tracks.Slots[Slot], Action);
+  Output.Files[Slot] := Some(Stream);
+  if Done then
+    Finish(var Output, Slot, None);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Mix Frames for Output, collect completions and request more PCM. Return the stereo block.
+public function Render(var Output: Device; Frames: int64): result of (Model.Block, Pcm.AudioError);
+ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Frames() = Frames);
+begin
+  const Reply: result of (Model.Block, Pcm.AudioError) := Engine.Render(var Output.Mix, Frames);
+  Collect(var Output, None);
+  for Slot: int64 := 0 to Output.Files.Length() - 1 do
+    if Output.Files[Slot] is Some(_) then
+      var Stream: Streams.Active := Output.Files[Slot].Unwrap();
+      Streams.Refill(var Stream, Output.Mix.Tracks.Slots[Slot]);
+      Output.Files[Slot] := Some(Stream);
     end if;
   end for;
 
-  Collect(Link, Keys, var Mix);
+  return Reply;
+end function;
+
+procedure Dispatch(var Output: Device; Item: Protocol.Request);
+begin
+  const Link: Protocol.Channels := Output.Link;
+  case Item of
+    when Protocol.Request.Play(const Id: Pool.Voice, const Input: Protocol.Source, const Settings: Model.Playback):
+      Start(var Output, Id, Input, Settings);
+    when Protocol.Request.Decoded(const Id: Pool.Voice, const Reply: Protocol.Packet):
+      Decoded(var Output, Id, Reply);
+    when Protocol.Request.Control(const Id: Pool.Voice, const Action: Model.Change):
+      case Control(var Output, Id, Action) of
+        when Ok(_):
+          Protocol.Free(Link.Pending);
+        when Error(const Problem: Pcm.AudioError):
+          Protocol.Publish(
+            Link.Events,
+            Protocol.Event.Rejected(Id, Action, Problem, Output.Mix.Clock)
+          );
+      end case;
+    when Protocol.Request.BusGain(const Group: Model.Bus, const Target: float64, const Frames: int64):
+      discard Engine.SetBusGain(var Output.Mix, Group, Target, Frames).Unwrap();
+      Protocol.Free(Link.Pending);
+    when Protocol.Request.Pull(const Frames: int64):
+      const Reply: result of (Model.Block, Pcm.AudioError) := Render(var Output, Frames);
+      Protocol.Publish(Link.Output, Reply);
+    when Protocol.Request.WaitIdle(const Reply: Protocol.IdleReply):
+      Output.Waiting := Some(Reply);
+      Protocol.Free(Link.Pending);
+  end case;
 end procedure;
 
-procedure Serve(Link: Protocol.Channels; Keys: Pool.Reservations; var Mix: Engine.State);
+// Return the time in milliseconds until the next opening deadline in Output.
+// Release any readers whose startup deadline has expired.
+public function NextWait(var Output: Device): uint64;
 begin
-  while true do
-    case Boxes.Receive(Link.Inbox, WaitForInput) of
+  var Delay: uint64 := $ffffffffffffffff;
+  for Slot: int64 := 0 to Output.Files.Length() - 1 do
+    if Output.Files[Slot] is Some(_) then
+      const Stream: Streams.Active := Output.Files[Slot].Unwrap();
+      if Stream.Length = 0 then
+        const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+        if Now >= Stream.Deadline then
+          Finish(var Output, Slot, Some(Pcm.AudioError.StartupTimeout));
+        elsif Stream.Deadline - Now < Delay then
+          Delay := Stream.Deadline - Now;
+        end if;
+      end if;
+    end if;
+  end for;
+
+  return Delay;
+end function;
+
+// Read commands for Output. Wait up to TimeoutMs for the first one.
+// Return false after closing the inbox and settling all admitted work.
+public function Receive(var Output: Device; TimeoutMs: uint64): boolean;
+begin
+  var Delay: uint64 := TimeoutMs;
+  for I: int64 := 1 to 64 do
+    case Boxes.Receive(Output.Link.Inbox, Delay) of
       when Boxes.Delivery.Received(const Item: Protocol.Request):
-        Dispatch(Link, Keys, var Mix, Item);
+        Dispatch(var Output, Item);
       when Boxes.Delivery.Closed:
-        break;
+        return false;
       when Boxes.Delivery.TimedOut:
-        continue;
+        return true;
     end case;
+
+    Delay := 0;
+  end for;
+
+  // A bounded batch must not leave the worker asleep with queued work.
+  Signals.Wake(Output.Link.Signals);
+  return true;
+end function;
+
+// Acknowledge a drained device or a terminal failure in Output. The owner might have timed out.
+public procedure Notify(var Output: Device; Value: result of (boolean, Pcm.AudioError));
+begin
+  if Output.Waiting is Some(_) then
+    discard Boxes.Offer(Output.Waiting.Unwrap(), Value);
+    Output.Waiting := None;
+  end if;
+end procedure;
+
+// Finish all active voices in Output with the optional device Failure.
+// Deliver one terminal event for every accepted command even when the device failed.
+public procedure Stop(var Output: Device; Failure: option of Pcm.AudioError);
+begin
+  if Failure is Some(_) then
+    Boxes.Close(Output.Link.Inbox);
+    Protocol.Publish(
+      Output.Link.Events,
+      Protocol.Event.OutputFailed(Failure.Unwrap(), Output.Mix.Clock)
+    );
+  end if;
+
+  while Receive(var Output, 0) do
+    null;
   end while;
 
-  StopVoices(Link, Keys, var Mix);
+  for Slot: int64 := 0 to Output.Mix.Tracks.Slots.Length() - 1 do
+    if Output.Mix.Tracks.Slots[Slot].Generation > 0 then
+      Output.Mix.Tracks.Slots[Slot].Stopping := true;
+      Finish(var Output, Slot, Failure);
+    end if;
+  end for;
+
+  if Failure is Some(_) then
+    Notify(var Output, Error(Failure.Unwrap()));
+  end if;
 end procedure;
 
-// Own the simulated device and mixer until Link closes. Return the final output frame count.
-public function Run(Link: Protocol.Channels): result of (int64, Pcm.AudioError);
+// Return a mixer for Link with all decoder threads in Within.
+public function Create(
+  Within: Threads.Scope;
+  Link: Protocol.Channels
+): result of (Device, Pcm.AudioError);
 requires Link.Settings.IsValid();
-ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+ensures (Value: result of (Device, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Clock() =
+  0);
 begin
-  case Pool.Create(Link.Settings) of
-    when Error(const Failure: Pcm.AudioError):
-      Protocol.Publish(Link.Ready, Error(Failure));
-      return Error(Failure);
-    when Ok(const Tracks: Pool.State):
-      var Mix: Engine.State := Engine.State(Tracks := Tracks);
-      const Keys: Pool.Reservations := Pool.Reservations.ForPool(Tracks);
-      Protocol.Publish(Link.Ready, Ok(Keys));
-      Serve(Link, Keys, var Mix);
-      return Ok(Mix.Clock);
-  end case;
+  const Tracks: Pool.State := try Pool.Create(Link.Settings);
+  const Empty: option of Streams.Active := None;
+  return Ok(
+    Device(
+      Within := Within, Link := Link, Keys := Pool.Reservations.ForPool(Tracks),
+      Mix := Engine.State(Tracks := Tracks),
+      Files := array.CreateFilled(Link.Settings.MaxVoices, Empty)
+    )
+  );
 end function;
 
 end unit;

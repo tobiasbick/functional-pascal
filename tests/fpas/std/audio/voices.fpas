@@ -12,6 +12,31 @@ begin
 end function;
 
 @Test.Fact
+procedure SeeksClipsBySourceFrameAndClearsTheFraction();
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Sound: A.Clip := A.Clip.FromPcm(A.Format(), [1.0, 0.25, -0.5]).Unwrap();
+  const Settings: A.Playback := A.Playback(
+    Rate := 0.5,
+    Repeat := Some(A.Loop(First := 1, Past := 2))
+  );
+  const Id: A.Voice := A.Play(var Mix, Sound, Settings).Unwrap();
+  discard A.Render(var Mix, 1).Unwrap();
+  const Before: A.VoiceState := Mix.State(Id).Unwrap();
+  Assert.IsTrue(A.Control(var Mix, Id, A.Change.Seek(-1)) is Error(A.AudioError.InvalidRange));
+  Assert.IsTrue(A.Control(var Mix, Id, A.Change.Seek(2)) is Error(A.AudioError.InvalidRange));
+  Assert.Equal(Before, Mix.State(Id).Unwrap());
+  discard A.Control(var Mix, Id, A.Change.Repeat(None)).Unwrap();
+  discard A.Control(var Mix, Id, A.Change.Seek(1)).Unwrap();
+  Assert.Equal(cast 0.25 as float32, A.Render(var Mix, 1).Unwrap().Samples[0]);
+  discard A.Control(var Mix, Id, A.Change.Seek(3)).Unwrap();
+  const Done: A.Completion := A.Poll(var Mix).Unwrap();
+  Assert.Equal(A.EndReason.Completed, Done.Reason);
+  Assert.Equal(A.Cursor(Frame := 3, Fraction := 0.0), Done.Position);
+  Assert.Equal(2, Done.OutputFrame);
+end procedure;
+
+@Test.Fact
 procedure ReservesEveryTerminalReportAndRejectsStaleIds();
 begin
   var Mix: A.Mixer := A.Mixer.Create(A.Options(MaxVoices := 1, MaxReports := 2)).Unwrap();

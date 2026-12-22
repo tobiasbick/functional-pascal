@@ -7,9 +7,10 @@ Never call a platform codec, external player or third-party decoder.
 
 ## Input and buffering
 
-The decoder supports positional reads. The caller supplies PCM synchronously in step 3.1.
-The [output thread](../../../pascal/std/audio/session.md) accepts decoded clips.
-Step 3.2.3 will add asynchronous reads, cancellation and stream generations on [separate decoder threads](README.md#32-own-the-playback-thread).
+The offline mixer takes PCM blocks from the caller.
+In a session, [`PlayStream`](../../../pascal/std/audio/session.md#stream-a-wav-file) opens a WAV file on a decoder thread.
+The output thread requests one block at a time and discards replies from an earlier seek or voice.
+Apply the same rules to each new decoder.
 
 1. Probe a bounded prefix. Dispatch on the file signature and validated headers.
    Distinguish an unknown format, an unsupported feature, truncated data, invalid content, an exceeded limit and an I/O failure.

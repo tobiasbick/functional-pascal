@@ -2,11 +2,13 @@
 
 unit Std.Audio.Session.Protocol;
 
+uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Sources as Sources;
 uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
 
 // Reports from the output thread in processing order.
 public type Event = enum
@@ -14,189 +16,110 @@ public type Event = enum
   Started(Id: Pool.Voice; OutputFrame: int64);
   // Report contains the final position, boundary and reason for releasing the voice.
   Ended(Report: Pool.Completion);
+  // Playback of Id failed with Reason at OutputFrame. This replaces its Ended event.
+  Failed(Id: Pool.Voice; Reason: Pcm.AudioError; OutputFrame: int64);
+  // The output stopped at OutputFrame for Reason. Close this session before reopening.
+  OutputFailed(Reason: Pcm.AudioError; OutputFrame: int64);
   // The mixer refused Action on Id at OutputFrame for Reason.
   Rejected(Id: Pool.Voice; Action: Model.Change; Reason: Pcm.AudioError; OutputFrame: int64);
 end enum;
 
+// A clip or a path to open on a decoder thread.
+public type Source = enum
+  // Play the immutable Sound directly.
+  Buffered(Sound: Sources.Clip);
+  // Open Path on the decoder thread.
+  File(Path: string);
+end enum;
+
+// A decoder publishes one reply for the open and one per requested block.
+public type Packet = enum
+  // The stream contains Frames at the source Layout.
+  Opened(Layout: Pcm.Format; Frames: int64);
+  // Data contains the next complete samples for Version, or a read error.
+  Read(Version: int64; Data: result of (array of float32, Pcm.AudioError));
+  // The file or decoder failed to open with Reason.
+  Failed(Reason: Pcm.AudioError);
+end enum;
+
+// A decoder thread belongs to the enclosing session scope.
+public type Decoder = Threads.Handle of (int64, Pcm.AudioError);
+
+// One reply to the owner waiting for the native playback queue to drain.
+public type IdleReply = Boxes.Mailbox of result of (boolean, Pcm.AudioError);
+
+// Information returned by the worker after successful initialization.
+public type Startup = record
+  // The worker's reservation keys for the owner.
+  public Keys: Pool.Reservations;
+  // Actual endpoint properties, absent on a simulated device.
+  public Info: option of Model.OutputInfo;
+end record;
+
 // Work for the output thread. A device request follows earlier commands in the same FIFO.
 public type Request = enum
-  // Start Sound under the reserved Id with Settings.
-  Play(Id: Pool.Voice; Sound: Sources.Clip; Settings: Model.Playback);
+  // Start Input under the reserved Id with Settings.
+  Play(Id: Pool.Voice; Input: Source; Settings: Model.Playback);
+  // Handle the next decoder Reply for Id.
+  Decoded(Id: Pool.Voice; Reply: Packet);
   // Apply Action to Id.
   Control(Id: Pool.Voice; Action: Model.Change);
   // Move Group to Target over Frames output frames.
   BusGain(Group: Model.Bus; Target: float64; Frames: int64);
+  // Notify Reply when all playing voices and queued samples have drained.
+  WaitIdle(Reply: IdleReply);
   // The simulated device requests Frames stereo pairs.
   Pull(Frames: int64);
 end enum;
 
-const MaxVoiceId: int64 := 9223372036854775807;
-
-function WordMask(Count: int64; Base: int64): uint64;
-begin
-  if Count <= Base then
-    return 0;
-  end if;
-  const Remaining: int64 := Count - Base;
-  if Remaining >= 64 then
-    return $ffffffffffffffff;
-  end if;
-
-  return ((cast 1 as uint64) shl (cast Remaining as uint64)) - 1;
-end function;
-
-function FirstBit(Bits: uint64): int64;
-begin
-  var Value: uint64 := Bits;
-  var Index: int64 := 0;
-  if (Value and $ffffffff) = 0 then
-    Value := Value shr 32;
-    Index := Index + 32;
-  end if;
-
-  if (Value and $ffff) = 0 then
-    Value := Value shr 16;
-    Index := Index + 16;
-  end if;
-
-  if (Value and $ff) = 0 then
-    Value := Value shr 8;
-    Index := Index + 8;
-  end if;
-
-  if (Value and $f) = 0 then
-    Value := Value shr 4;
-    Index := Index + 4;
-  end if;
-
-  if (Value and $3) = 0 then
-    Value := Value shr 2;
-    Index := Index + 2;
-  end if;
-
-  if (Value and $1) = 0 then
-    Index := Index + 1;
-  end if;
-
-  return Index;
-end function;
-
-// Producer-owned bitset of free slots (0..255) and monotonic voice generation counter.
-public type SlotPool = record
-  W0: uint64 := 0;
-  W1: uint64 := 0;
-  W2: uint64 := 0;
-  W3: uint64 := 0;
-  LastId: int64 := 0;
-
-  // Return a pool with slots 0 through Count - 1 marked free.
-  public static function Create(Count: int64): SlotPool;
-  requires (Count >= 1) and (Count <= 256);
-  begin
-    return SlotPool(
-      W0 := WordMask(Count, 0),
-      W1 := WordMask(Count, 64),
-      W2 := WordMask(Count, 128),
-      W3 := WordMask(Count, 192)
-    );
-  end function;
-
-  // Return the lowest free slot index, or -1 when all slots are occupied.
-  public function FirstFree(Self: SlotPool): int64;
-  ensures (Slot: int64): (Slot >= -1) and (Slot < 256);
-  begin
-    if Self.W0 <> 0 then
-      return FirstBit(Self.W0);
-    end if;
-
-    if Self.W1 <> 0 then
-      return 64 + FirstBit(Self.W1);
-    end if;
-
-    if Self.W2 <> 0 then
-      return 128 + FirstBit(Self.W2);
-    end if;
-
-    if Self.W3 <> 0 then
-      return 192 + FirstBit(Self.W3);
-    end if;
-
-    return -1;
-  end function;
-end record;
-
-function WithSlotBit(State: SlotPool; Slot: int64; SetBit: boolean): SlotPool;
-begin
-  const Bit: uint64 := (cast 1 as uint64) shl (cast (Slot mod 64) as uint64);
-  var Next: SlotPool := State;
-  case Slot div 64 of
-    when 0:
-      Next.W0 := if SetBit then
-        Next.W0 or Bit
-      else
-        Next.W0 xor Bit
-      end if;
-    when 1:
-      Next.W1 := if SetBit then
-        Next.W1 or Bit
-      else
-        Next.W1 xor Bit
-      end if;
-    when 2:
-      Next.W2 := if SetBit then
-        Next.W2 or Bit
-      else
-        Next.W2 xor Bit
-      end if;
-    else
-      Next.W3 := if SetBit then
-        Next.W3 or Bit
-      else
-        Next.W3 xor Bit
-      end if;
-  end case;
-
-  return Next;
-end function;
-
-// Shared queues contain only values. The session has one producer and one output thread.
+// Session queues shared by the owner, the output thread and active decoders.
 public type Channels = record
   // Mixer and queue bounds fixed at startup.
   public Settings: Model.Options;
+  // Native wait resources. The owner releases these after all threads exit.
+  public Signals: Signals.Pair;
   // The worker publishes its voice identity after opening the output.
-  public Ready: Boxes.Mailbox of result of (Pool.Reservations, Pcm.AudioError);
-  // Commands and one reserved position for a device request.
+  public Ready: Boxes.Mailbox of result of (Startup, Pcm.AudioError);
+  // One reservation for each open or retiring file.
+  public Streams: Boxes.Mailbox of boolean;
+  // The owner joins retired decoder threads before reusing their reservations.
+  public Retired: Boxes.Mailbox of Decoder;
+  // Commands, one device request and one outstanding reply per decoder.
   public Inbox: Boxes.Mailbox of Request;
   // One response to the only outstanding device request.
   public Output: Boxes.Mailbox of result of (Model.Block, Pcm.AudioError);
-  // Producer-owned free-slot bitset and monotonic voice ID counter.
-  public Slots: Boxes.Mailbox of SlotPool;
-  // Freed slot indices returned by the worker before their Ended events.
+  // Freed slot indices returned by the worker before their terminal events.
   public Released: Boxes.Mailbox of int64;
   // One entry per accepted play until its terminal report is collected.
   public Reports: Boxes.Mailbox of boolean;
   // One entry per pending command or unread rejection.
   public Pending: Boxes.Mailbox of boolean;
-  // Up to two events per play and one rejection per command.
+  // Two events per play, one rejection per command and one output failure.
   public Events: Boxes.Mailbox of Event;
   // Closing this empty mailbox stops admission independently of queue capacity.
   public Stop: Boxes.Mailbox of boolean;
 
-  // Return empty channels sized for Settings. Reserve room for all possible reports.
-  public static function Create(Settings: Model.Options): Channels;
+  // Return empty channels sized for Settings and attach the native wake resources in Notices.
+  public static function Create(Settings: Model.Options; Notices: Signals.Pair): Channels;
   requires Settings.IsValid();
   ensures (Value: Channels): Value.Settings = Settings;
   begin
+    const StreamSlots: int64 := if Settings.MaxStreams = 0 then
+      1
+    else
+      Settings.MaxStreams
+    end if;
     return Channels(
-      Settings := Settings,
+      Settings := Settings, Signals := Notices,
       Ready := Boxes.Open(1),
-      Inbox := Boxes.Open(Settings.MaxCommands + 1),
+      Streams := Boxes.Open(StreamSlots),
+      Retired := Boxes.Open(StreamSlots),
+      Inbox := Boxes.Open(Settings.MaxCommands + 1 + Settings.MaxStreams),
       Output := Boxes.Open(1),
-      Slots := Boxes.Open(1),
       Released := Boxes.Open(Settings.MaxVoices),
       Reports := Boxes.Open(Settings.MaxReports),
       Pending := Boxes.Open(Settings.MaxCommands),
-      Events := Boxes.Open(2 * Settings.MaxReports + Settings.MaxCommands),
+      Events := Boxes.Open(2 * Settings.MaxReports + Settings.MaxCommands + 1),
       Stop := Boxes.Open(1)
     );
   end function;
@@ -230,94 +153,22 @@ ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.
 begin
   case Boxes.Offer(Link.Pending, true) of
     when Boxes.Admission.Accepted:
-      Publish(Link.Inbox, Item);
+      // A device failure can close the inbox between reservation and submission.
+      case Boxes.Offer(Link.Inbox, Item) of
+        when Boxes.Admission.Accepted:
+          Signals.Wake(Link.Signals);
+        when Boxes.Admission.Full:
+          panic('Missing reserved command position');
+        when Boxes.Admission.Closed:
+          Free(Link.Pending);
+          return Error(Pcm.AudioError.DeviceLost);
+      end case;
+
       return Ok(true);
     when Boxes.Admission.Full:
       return Error(Pcm.AudioError.Full);
     when Boxes.Admission.Closed:
       return Error(Pcm.AudioError.Closed);
-  end case;
-end function;
-
-procedure DrainReleased(Link: Channels; var FreeSlots: SlotPool);
-begin
-  while true do
-    case Boxes.Receive(Link.Released, 0) of
-      when Boxes.Delivery.Received(const Slot: int64):
-        FreeSlots := WithSlotBit(FreeSlots, Slot, true);
-      when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
-        break;
-    end case;
-  end while;
-end procedure;
-
-// Reserve a voice and terminal report for Sound on Link. Return its ID or roll back both.
-public function Play(
-  Link: Channels;
-  Keys: Pool.Reservations;
-  Sound: Sources.Clip;
-  Settings: Model.Playback
-): result of (Pool.Voice, Pcm.AudioError);
-ensures (Value: result of (Pool.Voice, Pcm.AudioError)): not Value.IsOk()
-  or ((Sound.Frames() > 0) and Keys.Owns(Value.Unwrap()));
-begin
-  if Link.Closed() then
-    return Error(Pcm.AudioError.Closed);
-  end if;
-
-  if Sound.Frames() = 0 then
-    return Error(Pcm.AudioError.InvalidData);
-  end if;
-
-  if not Settings.IsValid(Sound.Frames()) then
-    return Error(Pcm.AudioError.InvalidOptions);
-  end if;
-
-  var FreeSlots: SlotPool := SlotPool();
-  case Boxes.Receive(Link.Slots, 0) of
-    when Boxes.Delivery.Received(const Current: SlotPool):
-      FreeSlots := Current;
-    when Boxes.Delivery.Closed:
-      return Error(Pcm.AudioError.Closed);
-    when Boxes.Delivery.TimedOut:
-      panic('Missing audio slot state');
-  end case;
-
-  DrainReleased(Link, var FreeSlots);
-  const Slot: int64 := FreeSlots.FirstFree();
-  if Slot < 0 then
-    Publish(Link.Slots, FreeSlots);
-    return Error(Pcm.AudioError.VoiceLimit);
-  end if;
-
-  if FreeSlots.LastId = MaxVoiceId then
-    Publish(Link.Slots, FreeSlots);
-    return Error(Pcm.AudioError.LimitExceeded);
-  end if;
-
-  case Boxes.Offer(Link.Reports, true) of
-    when Boxes.Admission.Accepted:
-      null;
-    when Boxes.Admission.Full:
-      Publish(Link.Slots, FreeSlots);
-      return Error(Pcm.AudioError.ReportLimit);
-    when Boxes.Admission.Closed:
-      Publish(Link.Slots, FreeSlots);
-      return Error(Pcm.AudioError.Closed);
-  end case;
-
-  const NextGen: int64 := FreeSlots.LastId + 1;
-  const Id: Pool.Voice := Keys.Make(Slot, NextGen);
-  case Submit(Link, Request.Play(Id, Sound, Settings)) of
-    when Ok(_):
-      var Claimed: SlotPool := WithSlotBit(FreeSlots, Slot, false);
-      Claimed.LastId := NextGen;
-      Publish(Link.Slots, Claimed);
-      return Ok(Id);
-    when Error(const Problem: Pcm.AudioError):
-      Free(Link.Reports);
-      Publish(Link.Slots, FreeSlots);
-      return Error(Problem);
   end case;
 end function;
 
@@ -327,11 +178,11 @@ begin
   case Boxes.Receive(Link.Events, 0) of
     when Boxes.Delivery.Received(const Item: Event):
       case Item of
-        when Event.Ended(_):
+        when Event.Ended(_), Event.Failed(_, _, _):
           Free(Link.Reports);
         when Event.Rejected(_, _, _, _):
           Free(Link.Pending);
-        when Event.Started(_, _):
+        when Event.Started(_, _), Event.OutputFailed(_, _):
           null;
       end case;
 

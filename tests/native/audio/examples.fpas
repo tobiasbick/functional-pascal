@@ -4,18 +4,50 @@ unit Tests.Native.Audio.Examples;
 
 uses Std.Audio as A;
 uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
 uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-function Replay(Within: Threads.Scope; Sound: A.Clip): result of (int64, A.AudioError);
+function StartVoice(
+  Audio: A.Session;
+  Sound: A.Clip;
+  Path: option of string
+): result of (A.Voice, A.AudioError);
+begin
+  const Id: A.Voice := try (if Path is Some(_) then
+    Audio.PlayStream(Path.Unwrap(), A.Playback())
+  else
+    Audio.Play(Sound, A.Playback())
+  end if);
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    case Audio.Poll() of
+      when Some(const Item: A.Event):
+        Assert.Equal(A.Event.Started(Id, 0), Item);
+        return Ok(Id);
+      when None:
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end case;
+  end while;
+
+  return Error(A.AudioError.StartupTimeout);
+end function;
+
+function Replay(
+  Within: Threads.Scope;
+  Sound: A.Clip;
+  Path: option of string
+): result of (int64, A.AudioError);
 begin
   const Samples: array of float32 := Sound.Samples();
   const Limits: A.Options := A.Options(BlockFrames := 512);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
-  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  const Id: A.Voice := try StartVoice(Audio, Sound, Path);
+  var Missing: int64 := 0;
   var Start: int64 := 0;
   var Blocks: int64 := 0;
   while Start < Sound.Frames() do
@@ -28,21 +60,32 @@ begin
     end if;
     const Chunk: A.Block := try Audio.Advance(Frames);
     Assert.Equal(0, Chunk.Clipped);
-    Assert.Equal(0, Chunk.Starved);
     Assert.Equal(Frames, Chunk.Frames());
-    for I: int64 := 0 to 2 * Frames - 1 do
+    if (Path is None) or (Start + Frames <= 3072) then
+      Assert.Equal(0, Chunk.Starved);
+    end if;
+    const Available: int64 := Frames - Chunk.Starved;
+    for I: int64 := 0 to 2 * Available - 1 do
       if Samples[2 * Start + I] <> Chunk.Samples[I] then
         panic($"Unexpected sample at {2 * Start + I}");
       end if;
     end for;
 
-    Start := Start + Frames;
+    for I: int64 := 2 * Available to 2 * Frames - 1 do
+      Assert.Equal(cast 0 as float32, Chunk.Samples[I]);
+    end for;
+
+    Missing := Missing + Chunk.Starved;
+    if Chunk.Starved > 0 then
+      discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end if;
+
+    Start := Start + Available;
     Blocks := Blocks + 1;
   end while;
 
-  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
   const Expected: A.Completion := A.Completion(
-    Id := Id, Reason := A.EndReason.Completed, OutputFrame := Start,
+    Id := Id, Reason := A.EndReason.Completed, OutputFrame := Start + Missing,
     Position := A.Cursor(Frame := Start, Fraction := 0.0)
   );
   Assert.Equal(A.Event.Ended(Expected), Audio.Poll().Unwrap());
@@ -56,7 +99,7 @@ procedure MixAndStreamWithoutAnAudioDevice();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Examples: string := Harness.Join(Harness.Repository(), 'examples/std/audio');
-  for Name: string in ['chimes.fpas', 'stream.fpas'] do
+  for Name: string in ['chimes.fpas', 'stream.fpas', 'music.fpas'] do
     discard File.Copy(Harness.Join(Examples, Name), Harness.Join(Work.Directory, Name)).Unwrap();
   end for;
 
@@ -88,11 +131,19 @@ begin
 
   const Frames: int64 := Threads.Run(
     function(Within: Threads.Scope): result of (int64, A.AudioError) begin
-      return Replay(Within, Sound);
+      return Replay(Within, Sound, None);
     end function,
     1
   ).Unwrap();
   Assert.Equal(384000, Frames);
+  const Path: string := Harness.Join(Work.Directory, 'bells.wav');
+  const Streamed: int64 := Threads.Run(
+    function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+      return Replay(Within, Sound, Some(Path));
+    end function,
+    2
+  ).Unwrap();
+  Assert.Equal(Frames, Streamed);
 
   const Read: Harness.Execution := Harness.CompilerWithTimeout(
     Work.Directory, ['run', 'stream.fpas', '--', 'bells.wav'], 0, 60000
@@ -100,6 +151,13 @@ begin
   Assert.ContainsText('Output 48000 Hz', Read.Output);
   Assert.ContainsText('384000 frames', Read.Output);
   Assert.ContainsText('clipped 0', Read.Output);
+  const Music: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory, ['run', 'music.fpas', '--', 'bells.wav'], 0, 60000
+  );
+  Assert.ContainsText('Effect ended at frame 3200', Music.Output);
+  Assert.ContainsText('Effect ended at frame 4800', Music.Output);
+  Assert.ContainsText('384000 source frames', Music.Output);
+  Assert.ContainsText('3 voices ended', Music.Output);
 end procedure;
 
 @Test.Fact
@@ -117,6 +175,19 @@ begin
   Assert.ContainsText('Right ended at frame 512', Simulated.Output);
   Assert.ContainsText('512 frames · clipped 0', Simulated.Output);
   Assert.ContainsText('2 voices ended', Simulated.Output);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(90000)
+procedure RejectsAMissingEndpointWithoutStartingPlayback();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/audio/play.fpas');
+  discard File.Copy(Source, Harness.Join(Work.Directory, 'play.fpas')).Unwrap();
+  const Missing: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory, ['run', 'play.fpas', '--', '--probe', 'fpas-missing'], 1, 60000
+  );
+  Assert.ContainsText('NoOutput', Missing.Diagnostic);
 end procedure;
 
 end unit;

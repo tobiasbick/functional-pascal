@@ -28,7 +28,7 @@ begin
         end if;
         Console.WriteLn($"{Side} ended at frame {Done.OutputFrame}");
         Count := Count + 1;
-      when A.Event.Rejected(_, _, const Problem: A.AudioError, _):
+      when A.Event.OutputFailed(const Problem: A.AudioError, _), A.Event.Failed(_, const Problem: A.AudioError, _), A.Event.Rejected(_, _, const Problem: A.AudioError, _):
         return Error(Problem);
     end case;
   end while;

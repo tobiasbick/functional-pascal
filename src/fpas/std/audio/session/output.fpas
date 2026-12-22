@@ -1,0 +1,183 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Output;
+
+#if target.os = 'windows'
+uses Std.Audio.Device.Windows.Wasapi as Driver;
+#else
+uses Std.Audio.Device.Linux.Pcm as Driver;
+#endif
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Session.Worker as Worker;
+uses Std.Execution.Threads as Threads;
+
+// Keep the unwritten suffix across device notifications and control commands.
+type Packet = record
+  Data: Model.Block := Model.Block(Samples := [], Clipped := 0, Starved := 0);
+  First: int64 := 0;
+
+  function Left(Self: Packet): int64;
+  begin
+    return Self.Data.Frames() - Self.First;
+  end function;
+end record;
+
+function Fill(
+  var Output: Worker.Device;
+  var Sink: Driver.Port;
+  var Pending: Packet
+): result of (boolean, Pcm.AudioError);
+begin
+  var Space: int64 := try Driver.Available(var Sink);
+  const Limit: int64 := Output.Link.Settings.BlockFrames;
+  while Space > 0 do
+    if Pending.Left() = 0 then
+      if not Output.Playing(true) then
+        break;
+      end if;
+      const Count: int64 := if Space < Limit then
+        Space
+      else
+        Limit
+      end if;
+      Pending.Data := try Worker.Render(var Output, Count);
+      Pending.First := 0;
+    end if;
+
+    const Need: int64 := if Space < Pending.Left() then
+      Space
+    else
+      Pending.Left()
+    end if;
+    const Sent: int64 := try Driver.Write(var Sink, Pending.Data, Pending.First, Need);
+    Pending.First := Pending.First + Sent;
+    Space := Space - Sent;
+    if Sent < Need then
+      break;
+    end if;
+  end while;
+
+  return Driver.Start(var Sink);
+end function;
+
+// A running device wakes for space, control or the next opening deadline.
+function Wait(
+  Sink: Driver.Port;
+  Link: Protocol.Channels;
+  Deadline: uint64
+): result of (boolean, Pcm.AudioError);
+begin
+  const Guard: uint64 := 2000;
+  const Delay: uint64 := if Deadline < Guard then
+    Deadline
+  else
+    Guard
+  end if;
+  const Woke: boolean := try Driver.Wait(Sink, Link.Signals, Delay);
+  if not Woke and (Deadline > Guard) then
+    return Error(Pcm.AudioError.OutputTimeout);
+  end if;
+
+  return Ok(true);
+end function;
+
+function Play(var Output: Worker.Device; var Sink: Driver.Port): result of (int64, Pcm.AudioError);
+begin
+  var Pending: Packet := Packet();
+  var Idle: boolean := true;
+  while true do
+    // Expiring a queued decoder can finish the last voice without another wakeup.
+    const Deadline: uint64 := Worker.NextWait(var Output);
+    if Idle and not Output.Playing(false) then
+      Worker.Notify(var Output, Ok(true));
+    end if;
+
+    const Delay: uint64 := if Idle then
+      Deadline
+    else
+      0
+    end if;
+    if not Worker.Receive(var Output, Delay) or Output.Link.Closed() then
+      break;
+    end if;
+
+    if (Pending.Left() > 0) or Output.Playing(true) then
+      discard try Fill(var Output, var Sink, var Pending);
+      Idle := false;
+    end if;
+
+    if (Pending.Left() = 0) and not Output.Playing(true) then
+      Idle := try Driver.Drain(var Sink);
+    end if;
+
+    if not Idle then
+      const Opening: uint64 := Worker.NextWait(var Output);
+      discard try Wait(Sink, Output.Link, Opening);
+    end if;
+  end while;
+
+  return Ok(Output.Clock());
+end function;
+
+function Serve(var Output: Worker.Device): result of (int64, Pcm.AudioError);
+begin
+  const Link: Protocol.Channels := Output.Link;
+  if Link.Signals.Control = 0 then
+    Protocol.Publish(Link.Ready, Ok(Protocol.Startup(Keys := Output.Keys, Info := None)));
+    while true do
+      const Deadline: uint64 := Worker.NextWait(var Output);
+      if not Worker.Receive(var Output, Deadline) then
+        break;
+      end if;
+    end while;
+
+    Worker.Stop(var Output, None);
+    return Ok(Output.Clock());
+  end if;
+
+  case Driver.Open(Link.Settings, Link.Signals) of
+    when Error(const Problem: Pcm.AudioError):
+      Protocol.Publish(Link.Ready, Error(Problem));
+      return Error(Problem);
+    when Ok(const Stream: Driver.Port):
+      var Sink: Driver.Port := Stream;
+      Protocol.Publish(
+        Link.Ready,
+        Ok(Protocol.Startup(Keys := Output.Keys, Info := Some(Sink.Info)))
+      );
+      const Result: result of (int64, Pcm.AudioError) := Play(var Output, var Sink);
+      Driver.Close(Sink);
+      case Result of
+        when Ok(_):
+          Worker.Stop(var Output, None);
+        when Error(const Reason: Pcm.AudioError):
+          Worker.Stop(var Output, Some(Reason));
+      end case;
+
+      return Result;
+  end case;
+end function;
+
+// Own the output on this thread in Within until Link closes or the device fails.
+// Return the last mixed frame boundary or the error that stopped playback.
+public function Run(
+  Within: Threads.Scope;
+  Link: Protocol.Channels
+): result of (int64, Pcm.AudioError);
+requires Link.Settings.IsValid();
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  case Worker.Create(Within, Link) of
+    when Error(const Problem: Pcm.AudioError):
+      Protocol.Publish(Link.Ready, Error(Problem));
+      return Error(Problem);
+    when Ok(const State: Worker.Device):
+      var Output: Worker.Device := State;
+      return Serve(var Output);
+  end case;
+end function;
+
+end unit;
+

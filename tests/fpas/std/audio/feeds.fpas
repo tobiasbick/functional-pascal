@@ -58,6 +58,9 @@ begin
   Assert.IsTrue(
     A.Control(var Mix, Pipe.Id(), A.Change.Repeat(None)) is Error(A.AudioError.InvalidState)
   );
+  Assert.IsTrue(
+    A.Control(var Mix, Pipe.Id(), A.Change.Seek(0)) is Error(A.AudioError.InvalidState)
+  );
   Assert.IsTrue(Pipe.Push(var Mix, Constant(8000, 5, 0.25)) is Error(A.AudioError.InvalidData));
 
   discard Pipe.Push(var Mix, Constant(48000, 8191, 0.25)).Unwrap();

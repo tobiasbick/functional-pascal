@@ -11,7 +11,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Task | Start here |
 | --- | --- |
 | Select a collection or traverse a snapshot | [Collections](collections/README.md), [iterators](collections/iterators.md) |
-| Mix sound effects or stream a WAV file | [Offline mixer](audio.md), [WAV decoder](audio/wav.md) |
+| Mix sound effects or stream a WAV file | [Device playback](audio/device.md), [WAV decoder](audio/wav.md), [file streaming](audio/session.md#stream-a-wav-file) |
 | Read a file and parse its contents | [File](io/fs/file.md), [JSON](text/json.md), [numeric parsing](text/parse.md) |
 | Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
 | Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
@@ -34,7 +34,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | Unit | Purpose |
 | --- | --- |
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
-| [Std.Audio](audio.md) | Mix clips offline or control a [simulated output thread](audio/session.md) |
+| [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |

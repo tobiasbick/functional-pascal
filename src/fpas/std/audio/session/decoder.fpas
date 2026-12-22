@@ -1,0 +1,157 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Decoder;
+
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Mixer.Pool as Pool;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Sources as Sources;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+
+// Number of source frames in a full read.
+public const BlockSize: int64 := 1024;
+
+// One outstanding read per stream. Version changes after a seek or a loop change.
+public type Read = record
+  // Source position after mapping loop wraps.
+  public First: int64;
+  // Half-open source loop, if any.
+  public Repeat: option of Model.Loop;
+  // Generation of the current read position.
+  public Version: int64;
+end record;
+
+// Fill one read. Short loops need at most two file reads per block.
+function Samples(Stream: Sources.Stream; Order: Read): result of (array of float32, Pcm.AudioError);
+begin
+  if Order.Repeat is None then
+    const Chunk: Sources.Clip := try Stream.Read(Order.First, BlockSize);
+    return Ok(Chunk.Samples());
+  end if;
+  const Range: Model.Loop := Order.Repeat.Unwrap();
+  const Left: int64 := Range.Past - Order.First;
+  if Left >= BlockSize then
+    const Full: Sources.Clip := try Stream.Read(Order.First, BlockSize);
+    return Ok(Full.Samples());
+  end if;
+
+  const Head: Sources.Clip := try Stream.Read(Order.First, Left);
+  const Need: int64 := BlockSize - Left;
+  const Span: int64 := Range.Past - Range.First;
+  const Tail: Sources.Clip := try Stream.Read(
+    Range.First, if Span < Need then
+      Span
+    else
+      Need
+    end if
+  );
+  const Cycle: array of float32 := Tail.Samples();
+  const Count: int64 := Need * Stream.SourceFormat().Channels;
+  return Ok(
+    Head.Samples() + array.Generate(
+      Count, function(I: int64): float32 begin
+        return Cycle[I mod Cycle.Length()];
+      end function
+    )
+  );
+end function;
+
+function Send(Link: Protocol.Channels; Id: Pool.Voice; Reply: Protocol.Packet): boolean;
+begin
+  // A retired decoder can leave one stale reply in the inbox until the worker drains it.
+  // Send waits cleanly for space and still unwinds on cancellation or inbox closure.
+  case Boxes.Send(Link.Inbox, Protocol.Request.Decoded(Id, Reply)) of
+    when Boxes.Admission.Accepted:
+      Signals.Wake(Link.Signals);
+      return true;
+    when Boxes.Admission.Closed, Boxes.Admission.Full:
+      return false;
+  end case;
+end function;
+
+function Decode(
+  Path: string;
+  Id: Pool.Voice;
+  Link: Protocol.Channels;
+  Orders: Boxes.Mailbox of Read
+): result of (int64, Fs.IoError);
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  case Sources.Stream.FromFile(Input) of
+    when Error(const Problem: Pcm.AudioError):
+      discard Send(Link, Id, Protocol.Packet.Failed(Problem));
+    when Ok(const Stream: Sources.Stream):
+      if not Send(Link, Id, Protocol.Packet.Opened(Stream.SourceFormat(), Stream.Frames())) then
+        return Ok(0);
+      end if;
+
+      while true do
+        case Boxes.Receive(Orders, $ffffffffffffffff) of
+          when Boxes.Delivery.Received(const Order: Read):
+            const Reply: Protocol.Packet := Protocol.Packet.Read(
+              Order.Version,
+              Samples(Stream, Order)
+            );
+            if not Send(Link, Id, Reply) then
+              break;
+            end if;
+          when Boxes.Delivery.Closed:
+            break;
+          when Boxes.Delivery.TimedOut:
+            continue;
+        end case;
+      end while;
+  end case;
+
+  return Ok(0);
+end function;
+
+// A single decoder thread and its request queue.
+public type Reader = record
+  // Handle of the child that owns the input file.
+  public Thread: Protocol.Decoder;
+  // The mixer requests another read only when a whole block fits.
+  public Orders: Boxes.Mailbox of Read;
+
+  // Return a reader that opens Path for Id in Within and sends packets to Link.
+  public static function Start(
+    Within: Threads.Scope;
+    Path: string;
+    Id: Pool.Voice;
+    Link: Protocol.Channels
+  ): Reader;
+  begin
+    const Orders: Boxes.Mailbox of Read := Boxes.Open(1);
+    const Thread: Protocol.Decoder := Threads.Start(
+      Within,
+      function(): result of (int64, Pcm.AudioError) begin
+        case Decode(Path, Id, Link, Orders) of
+          when Error(const Failure: Fs.IoError):
+            discard Send(Link, Id, Protocol.Packet.Failed(Pcm.AudioError.Io(Failure)));
+          when Ok(_):
+            null;
+        end case;
+
+        return Ok(0);
+      end function,
+      Threads.Options(Name := 'audio-decoder')
+    );
+    return Reader(Thread := Thread, Orders := Orders);
+  end function;
+
+  // Stop Self. Let the owner join through Link outside the output thread.
+  public procedure Retire(Self: Reader; Link: Protocol.Channels);
+  begin
+    Boxes.Close(Self.Orders);
+    Threads.Cancel(Self.Thread);
+    Protocol.Publish(Link.Retired, Self.Thread);
+  end procedure;
+end record;
+
+end unit;
+

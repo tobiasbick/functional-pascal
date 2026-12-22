@@ -1,0 +1,104 @@
+// [Documentation](../../../docs/pascal/std/audio/examples.md)
+
+program PlayAudio;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Process as Process;
+
+function ListOutputs(): result of (int64, A.AudioError);
+begin
+  const Devices: array of A.Endpoint := try A.Session.Outputs();
+  for Device: A.Endpoint in Devices do
+    const Mark: string := if Device.Default then
+      '*'
+    else
+      ' '
+    end if;
+    Console.WriteLn($"{Mark} {Device.Name}");
+    Console.WriteLn($"  {Device.Id}");
+  end for;
+
+  return Ok(Devices.Length());
+end function;
+
+function Play(Within: Threads.Scope; Source: string; Id: string): result of (int64, A.AudioError);
+requires Source.Length() > 0;
+ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() > 0);
+begin
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
+  const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Console.WriteLn(
+    $"Output {Info.SampleRate} Hz · {Info.Channels} channels · buffer {Info.BufferFrames} frames"
+  );
+  if (Source = '--tone') or (Source = '--probe') then
+    const Sound: A.Clip := try A.Clip.Tone(440.0, 14400);
+    const Gain: float64 := if Source = '--probe' then
+      0.0
+    else
+      0.08
+    end if;
+    discard try Audio.Play(Sound, A.Playback(Gain := Gain, FadeIn := 240));
+  else
+    discard try Audio.PlayStream(Source, A.Playback(Group := A.Bus.Music, Gain := 0.5));
+  end if;
+
+  // The device drives the mixer. Keep the session open until the last packet drains.
+  while not (try Audio.WaitIdle(1000)) do
+    null;
+  end while;
+
+  while true do
+    const Next: option of A.Event := Audio.Poll();
+    if Next is None then
+      return Error(A.AudioError.InvalidState);
+    end if;
+
+    case Next.Unwrap() of
+      when A.Event.Started(_, _):
+        null;
+      when A.Event.Ended(const Report: A.Completion):
+        return Ok(Report.Position.Frame);
+      when A.Event.Failed(_, const Problem: A.AudioError, _), A.Event.OutputFailed(const Problem: A.AudioError, _), A.Event.Rejected(_, _, const Problem: A.AudioError, _):
+        return Error(Problem);
+    end case;
+  end while;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() = 0) or (Args[0] = '--list') then
+    case ListOutputs() of
+      when Ok(const Count: int64):
+        Console.WriteLn($"{Count} playback endpoints");
+        Console.WriteLn('Pass --probe, --tone or a WAV path followed by an optional output ID.');
+      when Error(const Problem: A.AudioError):
+        Console.WriteErrorLn(Problem);
+        Process.SetExitCode(1);
+    end case;
+  elsif (Args.Length() > 2) or (Args[0] = '') then
+    Console.WriteErrorLn('Pass --probe, --tone or a WAV path followed by an optional output ID.');
+    Process.SetExitCode(2);
+  else
+    const Id: string := if Args.Length() = 2 then
+      Args[1]
+    else
+      ''
+    end if;
+    case Threads.Run(
+      function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+        return Play(Within, Args[0], Id);
+      end function, 2
+    ) of
+      when Ok(const Frames: int64):
+        Console.WriteLn($"Drained {Frames} source frames");
+      when Error(const Problem: A.AudioError):
+        Console.WriteErrorLn(Problem);
+        Process.SetExitCode(1);
+    end case;
+  end if;
+end;
+
+end program;
+

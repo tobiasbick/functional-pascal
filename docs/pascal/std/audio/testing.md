@@ -1,7 +1,7 @@
-# Verify audio without a device
+# Verify audio
 
 Run these checks from the repository root with a [published SDK](../../program-structure/bootstrap.md).
-Use `bin/fpas.exe` on Windows. The tests need no audio endpoint.
+Use `bin/fpas.exe` on Windows. The default checks need no audio endpoint.
 
 ```sh
 bin/fpas test tests/fpas/std/audio-tests.fpasproj
@@ -15,14 +15,16 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | --- | --- |
 | [Mixing](../../../../tests/fpas/std/audio/mixing.fpas) | Silence, final block length, immutable clips, off-center impulses, opposite channels, tone overlap, gain ramps and clipping |
 | [Resampling](../../../../tests/fpas/std/audio/resampling.fpas) | Linear interpolation, exact rate conversion, repeated wraps, fractional positions and independence from block size |
-| [Voice limits](../../../../tests/fpas/std/audio/voices.fpas) | Slot reuse, foreign and stale IDs, command rollback, 64 active voices, report capacity and stable order |
+| [Voice limits](../../../../tests/fpas/std/audio/voices.fpas) | Slot reuse, stale IDs, clip seeks, command rollback, 64 voices, report capacity and stable order |
 | [PCM feeds](../../../../tests/fpas/std/audio/feeds.fpas) | Initial prefill, full and closed feeds, missing interpolation neighbors, stopping during starvation and streamed stereo equivalence |
 | [WAV decoding](../../../../tests/fpas/std/audio/wav.fpas) | Sample extrema, every byte split, chunk bounds, invalid floats, seeks, file closure and truncation |
 | [Simulated output](../../../../tests/fpas/std/audio/session.fpas) | Exact offline agreement, command order, slot reuse, simultaneous completions and 256 voices |
+| [File streaming](../../../../tests/fpas/std/audio/streaming.fpas) | Concurrent effects and streams, loop wraps, seeks, late reads, cancellation, limits and file errors |
 | [Queue limits](../../../../tests/fpas/std/audio/queues.fpas) | Repeated reuse, stale controls, full queues, reservation rollback and terminal events after closure |
 | [Session lifetime](../../../../tests/fpas/std/audio/lifetime.fpas) | Idle wake, startup timeout, automatic release, session isolation and shutdown with paused, fading and queued voices |
+| [Device sessions](../../../../tests/fpas/std/audio/device.fpas) | Invalid IDs, failed startup, clock selection and optional native playback |
 | [SDK contracts](../../../../tests/native/audio/contracts.fpas) | Private unit rejection, separation of clip voices and feeds, required session ownership and SDK help |
-| [SDK examples](../../../../tests/native/audio/examples.fpas) | Copy the three example programs, generate a file, check its PCM through a session and read it as a stream |
+| [SDK examples](../../../../tests/native/audio/examples.fpas) | Run five examples in a separate directory. Compare stereo PCM and check that a missing endpoint fails. |
 
 The block comparison renders the same 1901 output frames with capacities 1, 3, 7, 63, 255, 256, 1024 and 4096.
 Require exact equality of the samples, clipped counts, positions and completion boundaries.
@@ -43,13 +45,66 @@ Check both sides of the 65536-chunk limit, including empty chunks.
 
 Use a [simulated device](session.md) to compare blocks without wall-clock timing.
 Send each command before the corresponding `Advance` call. Compare samples, counts, positions and terminal boundaries with the offline mixer.
-The SDK test decodes [Harbor Chimes](examples.md#create-a-stereo-file) and submits the clip to a session.
-It cycles through requests of 1 to 512 frames. It compares all 768000 returned channel samples with the source.
+The SDK test plays [Harbor Chimes](examples.md#create-a-stereo-file) as a clip and as a file stream.
+It cycles through requests of 1 to 512 frames. Both runs must reproduce all 768000 source samples in order.
+Check any missing output frames for silence and include them in the final output clock.
 
 To check pressure, use one command slot and leave a rejection unread.
 Require `Full` for an additional command. Request a block and close with all event positions reserved.
 Collect the remaining events after closure. Each admitted voice must have one terminal report.
 With a thread limit of one, open a second session. Expect `StartupTimeout` and verify that the first session still works.
+
+## Check file streams
+
+Start [music and effects](examples.md#stream-music-with-effects) on separate buses.
+Check a short file at a different sample rate. Pause and resume the music and compare both output channels.
+Seek twice across a short loop. Check the first new sample, then remove the loop and drain the file.
+Start two file streams, fade one and reuse its slot. Send a command to the old ID and check the rejection.
+
+Fail a read after prefill and check that `Failed` releases the report reservation.
+Place a nonfinite sample just beyond the 8192-frame buffer of a paused stream.
+Keep a second decoder queued at the thread limit until its opening deadline.
+Close the first stream with the full buffer. Check that the first decoder never reads the invalid sample.
+
+## Check native output
+
+Use the [silent probe](examples.md#play-on-a-device) to check one [device](device.md).
+The probe leaves the system volume unchanged. A missing endpoint gives `NoOutput`.
+
+For the optional test, set `FPAS_TEST_AUDIO` to `yes` in the process that runs the audio tests.
+The test needs an available playback endpoint. It sets the voice gain to zero.
+
+```sh
+bin/fpas test --filter Tests.Fpas.Std.Audio.Device tests/fpas/std/audio-tests.fpasproj
+```
+
+Check pause, resume, a short wait that expires, normal completion and cancellation during a loop.
+Open the same ID again after closure. Reserve only one child and start a file stream.
+The decoder must miss its opening deadline. Expect `WaitIdle` to finish and `Poll` to report `StartupTimeout`.
+
+### Device results
+
+| System | Check | Result |
+| --- | --- | --- |
+| Windows x86-64 | Open four active WASAPI endpoints by ID and send silence. | All four drained. The shared mixes used 48000 Hz with two or eight channels. The default client buffer held 1056 frames. |
+| Windows x86-64 | Stream the 384000-frame WAV at double speed with an overlapping effect at zero gain. | Both voices completed. Pause, resume, stop and reopening also passed. |
+| Linux x86-64 in WSL | List nodes and open the default endpoint without a playback node. | The list was empty. Opening returned `NoOutput`. |
+| Linux x86-64 guest | Run the ALSA dummy driver and emulated Intel HD Audio separately with host audio disabled. | Both accepted 48000 Hz stereo and 1024-frame buffers. Both completed the WAV and an effect, reopened by ID and cancelled a loop. |
+
+### Compare the Linux output samples
+
+The emulated Intel HD Audio device sent stereo PCM to a WAV file at 48000 Hz.
+The guest needed its virtual playback switch enabled. The host speakers stayed disconnected.
+With the default emulation timer, some recorded sample sequences were incomplete.
+One run exceeded the test timeout during a parallel build and test load.
+
+With `use-timer=off` on the virtual codec and a 2000 microsecond audio timer, the recording matched both reference signals.
+
+- A 512-frame stereo pattern preserved channel order and both signed 16-bit limits.
+- A 4800-frame tone at 210 Hz matched the offline mixer within half a 16-bit sample step.
+
+The guest runs exercised underrun recovery. They give no timing guarantee for physical hardware.
+These checks do not measure analog output, audible quality or end-to-end delay.
 
 ## Measure separately
 

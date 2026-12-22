@@ -1,9 +1,10 @@
 # Audio examples
 
 Use these console programs with the installed FPAS SDK.
-They work without speakers, a window or an audio service.
+Only `play.fpas` needs a playback endpoint to send samples to a device.
 Copy [chimes.fpas](../../../../examples/std/audio/chimes.fpas),
-[stream.fpas](../../../../examples/std/audio/stream.fpas) and [session.fpas](../../../../examples/std/audio/session.fpas) into an empty directory.
+[stream.fpas](../../../../examples/std/audio/stream.fpas), [session.fpas](../../../../examples/std/audio/session.fpas),
+[music.fpas](../../../../examples/std/audio/music.fpas) and [play.fpas](../../../../examples/std/audio/play.fpas) into an empty directory.
 Put `fpas` on the search path.
 
 ## Create a stereo file
@@ -13,7 +14,7 @@ fpas run chimes.fpas -- chimes.wav
 ```
 
 Choose a new file name. The program refuses to overwrite an existing file.
-It reports 384000 stereo frames and 1536044 bytes. Open the file in an audio player to hear the result.
+It reports 384000 stereo frames and 1536044 bytes. Use [play.fpas](#play-on-a-device) to hear the result.
 
 The program synthesizes one bell at 32000 Hz and stores it in a small mono WAV in memory.
 [Decode](wav.md) it once. Start the same clip at different rates and positions in the stereo field.
@@ -56,6 +57,45 @@ Simulated stereo output · 512 frames · clipped 0
 2 voices ended
 ```
 
+## Stream music with effects
+
+Use the file from [Create a stereo file](#create-a-stereo-file).
+
+```sh
+fpas run music.fpas -- chimes.wav
+```
+
+The [session](session.md#stream-a-wav-file) reads the WAV file in the background.
+It waits for `Started` before the first block and plays the same short tone at two rates, one per side.
+The effects end at output frames 3200 and 4800. The music uses all 384000 source frames.
+The program reports three completed voices and the number of missing frames.
+This count can vary because the simulation can request blocks faster than the decoder can read.
+
+## Play on a device
+
+Run these commands to list the [playback endpoints](device.md#select-an-output) and send silence to the default device.
+
+```sh
+fpas run play.fpas -- --list
+fpas run play.fpas -- --probe
+```
+
+An asterisk marks the default candidate. The next line gives the ID.
+The probe reports the endpoint rate, channel count and buffer size.
+On success it prints `Drained 14400 source frames`. If no endpoint is available, expect `NoOutput`.
+
+The following commands produce sound. Set a comfortable playback level first.
+
+```sh
+fpas run play.fpas -- --tone
+fpas run play.fpas -- chimes.wav
+```
+
+The first command plays a 440 Hz tone for 0.3 seconds.
+The second command streams the file from [Create a stereo file](#create-a-stereo-file).
+It prints `Drained 384000 source frames` when playback finishes.
+For a specific device, append the quoted ID after `--probe`, `--tone` or the file name.
+
 ## Run from the checkout
 
 Use a fresh output name under `.temp-data/`. On Windows use `bin/fpas.exe`.
@@ -64,4 +104,7 @@ Use a fresh output name under `.temp-data/`. On Windows use `bin/fpas.exe`.
 bin/fpas run examples/std/audio/chimes.fpas -- .temp-data/chimes.wav
 bin/fpas run examples/std/audio/stream.fpas -- .temp-data/chimes.wav
 bin/fpas run examples/std/audio/session.fpas
+bin/fpas run examples/std/audio/music.fpas -- .temp-data/chimes.wav
+bin/fpas run examples/std/audio/play.fpas -- --list
+bin/fpas run examples/std/audio/play.fpas -- --probe
 ```

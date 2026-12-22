@@ -3,7 +3,7 @@
 Create one [`Std.Audio`](../audio.md) mixer for each independent mix.
 Pass the same writable mixer to each call. A copy is a snapshot of the same logical session, including its voice IDs.
 Use `Mixer.Create` again for an independent identity. The mixer identifier has no effect on the samples.
-A [simulated output session](session.md) runs the same mixing code on its own thread.
+A [session](session.md) runs the same mixer on its own thread for native or simulated output.
 
 ## Set capacities
 
@@ -11,11 +11,14 @@ A [simulated output session](session.md) runs the same mixing code on its own th
 | --- | ---: | ---: | --- |
 | `BlockFrames` | 256 | 1 to 4096 | Maximum frames in one `Render` or `Advance` call |
 | `MaxVoices` | 64 | 1 to 256 | Total slots, including feeds |
-| `MaxStreams` | 2 | 0 to 16 | Additional limit on the number of feed voices |
+| `MaxStreams` | 2 | 0 to 16 | Limit for PCM feeds in a mixer or [file streams](session.md#stream-a-wav-file) in a session |
 | `MaxCommands` | 256 | 1 to 4096 | Commands in one `Mixer.Apply` call or outstanding [session commands](session.md#handle-full-queues) |
 | `MaxReports` | 256 | 1 to 4096 | Active reservations and uncollected reports combined |
 
-`Options.IsValid()` checks all limits. `Render` accepts 1 through `BlockFrames` frames.
+`Options.OutputId` selects a [native endpoint](device.md#select-an-output). An empty string requests automatic selection.
+Offline and simulated mixers do not open the endpoint.
+`Options.IsValid()` checks the limits and rejects a zero character in the ID.
+`Render` accepts 1 through `BlockFrames` frames.
 A 256-frame block spans about 5.33 ms at 48 kHz. Offline execution has no device deadline.
 
 ## Control a voice
@@ -43,10 +46,13 @@ Use `Control(var Mix, Id, Action)` to apply a `Change` before the next render.
 | `Gain(Target, Frames)` | Ramp from the current gain to the new target. |
 | `Pan(Value)` | Change mono pan or stereo balance immediately. |
 | `Rate(Value)` | Change speed and pitch together. Keep the fractional position. |
-| `Repeat(Range)` | Select a new clip loop or use `None` to continue to the clip end. |
+| `Seek(Frame)` | Move to a source frame and clear the fractional position. Seeking to the exact end completes the voice. |
+| `Repeat(Range)` | Select a new loop or use `None` to continue to the source end. |
 | `Stop(Frames)` | Fade to silence and release the voice. A paused voice or a feed awaiting prefill stops immediately. |
 
 A loop requires `0 <= First < Past <= Clip.Frames()`. Its exclusive end must be ahead of the current cursor.
+A seek requires a frame from zero through the source length. For a loop it must stay below `Past`.
+Clips and session file streams support seeks and loops. A caller-supplied feed returns `InvalidState` for either change.
 While a stop ramp runs, `Stopping` is true and the mixer rejects more changes to that voice.
 A voice that runs out of source frames during a stop ramp ends at that boundary.
 

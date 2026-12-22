@@ -5,9 +5,11 @@ One output frame contains a left sample followed by a right sample. Both are `fl
 The output rate `MixRate` is 48000 frames per second.
 
 Use `Render` to advance an [offline mixer](audio/mixer.md) on the calling thread.
-Use [`Session.OpenSimulated`](audio/session.md) to send clips and controls to a dedicated output thread.
-Both paths produce the same stereo format without opening a physical device.
-Use [Harbor Chimes](audio/examples.md) to create a file you can listen to.
+Use [`Session.Open`](audio/device.md) for native playback on Windows and Linux.
+Use [`Session.OpenSimulated`](audio/session.md) to request blocks on a separate thread without an audio device.
+Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-a-wav-file) for WAV files.
+Each file has its own decoder thread.
+Try the [silent probe](audio/examples.md#play-on-a-device) or create and play [Harbor Chimes](audio/examples.md).
 
 ## Mix two voices
 
@@ -82,6 +84,7 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 
 - [Settings, controls and mixing rules](audio/mixer.md)
 - [Session commands, events and simulated output](audio/session.md)
+- [Device selection and native playback](audio/device.md)
 - [Decoder limits and errors](audio/wav.md)
 - [Tests and example checks](audio/testing.md)
 - [Block timing and resampling measurements](audio/benchmark.md)

@@ -32,13 +32,19 @@ public type Reader = Sources.Reader;
 // Validated, seekable source of PCM blocks.
 public type Stream = Sources.Stream;
 
-// An audio output thread and its queues. Acquire the owner with `using const`.
+// Playback endpoint ID, display name and default flag.
+public type Endpoint = Model.Output;
+
+// Endpoint, operating rate, channels and client buffer size for an open device.
+public type OutputInfo = Model.OutputInfo;
+
+// A mixer thread and its file decoders. Acquire the owner with `using const`.
 public type Session = Sessions.Session;
 
-// Start, terminal or command rejection report from a session.
+// A start, completion, voice or device failure, or command rejection from a session.
 public type Event = Protocol.Event;
 
-// Bounds on blocks, voices, feeds, commands and completion reports.
+// Output selection and limits for blocks, voices, feeds, commands and completion reports.
 public type Options = Model.Options;
 
 // Effects, music, speech or master.
@@ -174,11 +180,21 @@ public type Feed = record
     return Self.Key;
   end function;
 
+  function WritableSlot(Self: Feed; Output: Mixer): result of (int64, AudioError);
+  begin
+    const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
+    if Output.Data.Tracks.Slots[Slot].Stopping then
+      return Error(AudioError.InvalidState);
+    end if;
+
+    return Ok(Slot);
+  end function;
+
   // Append Chunk to Self in Output. Return true on success or an error without consuming frames.
   public function Push(Self: Feed; var Output: Mixer; Chunk: Clip): result of (boolean, AudioError);
   ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
   begin
-    const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
+    const Slot: int64 := try Self.WritableSlot(Output);
     return Voices.Push(var Output.Data.Tracks.Slots[Slot], Chunk.SourceFormat(), Chunk.Samples());
   end function;
 
@@ -186,7 +202,7 @@ public type Feed = record
   public function Finish(Self: Feed; var Output: Mixer): result of (boolean, AudioError);
   ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
   begin
-    const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
+    const Slot: int64 := try Self.WritableSlot(Output);
     const Done: boolean := try Voices.Finish(var Output.Data.Tracks.Slots[Slot]);
     if Done then
       const At: int64 := Output.Data.Clock;

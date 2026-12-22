@@ -27,13 +27,25 @@ public type AudioError = error
   LimitExceeded = 'Audio input exceeds its limit';
   // The requested source frame or block length is invalid.
   InvalidRange = 'Invalid frame range';
-  // A mixer bound, fade, loop, gain, rate or pan is invalid.
+  // An output ID, mixer bound, fade, loop, gain, rate or pan is invalid.
   InvalidOptions = 'Invalid audio settings';
   // No session identity could be obtained.
   SessionUnavailable = 'Could not initialize the mixer';
-  // The output thread could not become ready in the allowed startup time.
+  // No playback endpoint matches the selected output.
+  NoOutput = 'No audio output is available';
+  // The OS denied access to the selected playback endpoint.
+  AccessDenied = 'Audio output access denied';
+  // Another client has exclusive access to the endpoint.
+  DeviceBusy = 'Audio output is busy';
+  // The selected device cannot accept the required PCM stream.
+  UnsupportedFormat = 'Unsupported audio output format';
+  // A connected output was disconnected or invalidated.
+  DeviceLost = 'Audio output was lost';
+  // A device operation failed with its native error code.
+  DeviceError(Code: int64) = 'Audio output operation failed';
+  // The output thread or a decoder did not become ready before the startup deadline.
   StartupTimeout = 'Audio thread did not start in time';
-  // The simulated device did not return a block in the allowed time.
+  // The output thread did not receive a device notification or return a simulated block in time.
   OutputTimeout = 'Audio output did not respond in time';
   // No free voice slot remains.
   VoiceLimit = 'All voices are occupied';

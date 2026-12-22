@@ -1,0 +1,192 @@
+// [Documentation](../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Signals;
+
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+// Wake resources shared until the session owner has joined every producer.
+public type Pair = record
+  // Auto-reset event or eventfd plus one. Zero selects the simulated device.
+  public Control: uint64 := 0;
+  // WASAPI buffer event. Linux waits on the PCM descriptor directly.
+  public Buffer: uint64 := 0;
+end record;
+
+#if target.os = 'windows'
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.SaveError
+function CreateEvent(
+  Security: uint64;
+  Manual: int32;
+  Initial: int32;
+  Name: uint64
+): uint64 external Kernel name 'CreateEventW';
+
+function SetEvent(Handle: uint64): int32 external Kernel name 'SetEvent';
+
+function CloseHandle(Handle: uint64): int32 external Kernel name 'CloseHandle';
+
+@C.SaveError
+function WaitMany(
+  Count: uint32;
+  Handles: cpointer of uint64;
+  All: int32;
+  Milliseconds: uint32
+): uint32 external Kernel name 'WaitForMultipleObjects';
+
+#else
+library System
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type Descriptor = record
+  Id: int32;
+  Events: int16;
+  Returned: int16;
+end record;
+
+@C.SaveError
+function EventFd(Initial: uint32; Flags: int32): int32 external System name 'eventfd';
+
+@C.SaveError
+function Read(Id: int32; var Value: uint64; Count: uint64): int64 external System name 'read';
+
+@C.SaveError
+function Write(Id: int32; var Value: uint64; Count: uint64): int64 external System name 'write';
+
+@C.SaveError
+function Poll(
+  Items: cpointer of Descriptor;
+  Count: uint64;
+  Timeout: int32
+): int32 external System name 'poll';
+
+function CloseFd(Id: int32): int32 external System name 'close';
+#endif
+function Failure(): Pcm.AudioError;
+begin
+  return Pcm.AudioError.DeviceError(cast C.LastError() as int64);
+end function;
+
+// Return the native wait resources for one output session.
+public function Open(): result of (Pair, Pcm.AudioError);
+ensures (Value: result of (Pair, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Control <>
+  0);
+begin
+#if target.os = 'windows'
+  const Control: uint64 := CreateEvent(0, 0, 0, 0);
+  if Control = 0 then
+    return Error(Failure());
+  end if;
+  const Buffer: uint64 := CreateEvent(0, 0, 0, 0);
+  if Buffer = 0 then
+    const Problem: Pcm.AudioError := Failure();
+    discard CloseHandle(Control);
+    return Error(Problem);
+  end if;
+
+  return Ok(Pair(Control := Control, Buffer := Buffer));
+#else
+  const Id: int32 := EventFd(0, $80800);
+  if Id < 0 then
+    return Error(Failure());
+  end if;
+
+  return Ok(Pair(Control := (cast Id as uint64) + 1));
+#endif
+end function;
+
+// Free Events once the output and decoder threads have exited.
+public procedure Close(Events: Pair);
+begin
+  if Events.Control = 0 then
+    return;
+  end if;
+#if target.os = 'windows'
+  discard CloseHandle(Events.Buffer);
+  discard CloseHandle(Events.Control);
+#else
+  discard CloseFd(cast (Events.Control - 1) as int32);
+#endif
+end procedure;
+
+// Notify the worker after queuing work or closing its inbox. Wakeups can coalesce.
+public procedure Wake(Events: Pair);
+begin
+  if Events.Control = 0 then
+    return;
+  end if;
+#if target.os = 'windows'
+  discard SetEvent(Events.Control);
+#else
+  var One: uint64 := 1;
+  while Write(cast (Events.Control - 1) as int32, var One, 8) < 0 do
+    if C.LastError() <> 4 then
+      break;
+    end if;
+  end while;
+#endif
+end procedure;
+
+// Wait for control, buffer space or a decoder deadline while playback is active.
+// Events holds both Windows handles. PcmId is the Linux playback descriptor.
+// Return false on timeout after Milliseconds.
+public function Wait(
+  Events: Pair;
+  PcmId: int32;
+  Milliseconds: uint64
+): result of (boolean, Pcm.AudioError);
+requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
+begin
+#if target.os = 'windows'
+  using const Handles: C.Block of uint64 := C.Allocate(2);
+  Handles.Store(0, Events.Control);
+  Handles.Store(1, Events.Buffer);
+  const Code: uint32 := WaitMany(2, Handles.Address(), 0, cast Milliseconds as uint32);
+  case Code of
+    when 0, 1:
+      return Ok(true);
+    when 258:
+      return Ok(false);
+    else
+      return Error(Failure());
+  end case;
+#else
+  const Id: int32 := cast (Events.Control - 1) as int32;
+  using const Items: C.Block of Descriptor := C.Allocate(2);
+  Items.Store(0, Descriptor(Id := Id, Events := 1, Returned := 0));
+  Items.Store(1, Descriptor(Id := PcmId, Events := 4, Returned := 0));
+  const Count: int32 := Poll(Items.Address(), 2, cast Milliseconds as int32);
+  if Count < 0 then
+    if C.LastError() = 4 then
+      return Ok(true);
+    end if;
+
+    return Error(Failure());
+  end if;
+
+  if (Items.Load(0).Returned and 1) <> 0 then
+    var Counter: uint64 := 0;
+    while Read(Id, var Counter, 8) < 0 do
+      if C.LastError() <> 4 then
+        break;
+      end if;
+    end while;
+  end if;
+
+  // POLLERR on the PCM descriptor also reports an underrun. Let the writer recover.
+  if ((Items.Load(0).Returned and $38) <> 0) or ((Items.Load(1).Returned and $30) <> 0) then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  return Ok(Count > 0);
+#endif
+end function;
+
+end unit;
+

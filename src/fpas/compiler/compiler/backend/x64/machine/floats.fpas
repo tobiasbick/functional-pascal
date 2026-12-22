@@ -200,20 +200,48 @@ begin
   end if;
 
   const Right: int64 := Step.Inputs[1];
-  Operand(F, cast $f2 as uint64, cast $10 as uint64, Left);
   var Operation: uint64 := cast 0 as uint64;
   if Opcode = Op.Compare then
     if Condition > cast 5 as uint64 then
       return false;
     end if;
-    const Conditions: array of uint8 := [$94, $95, $92, $96, $97, $93];
-    BeginFloatEnvironment(State);
-    Operand(F, cast $66 as uint64, cast $2e as uint64, Right);
-    EndFloatEnvironment(State);
-    Code.EmitBytes(State, [$0f, Conditions[cast Condition as int64], $c0, $0f, $b6, $c0]);
+
+    // ucomisd sets ZF=1, PF=1, CF=1 for unordered (NaN) operands.
+    // For < and <=, swap operands and use seta/setae so NaN yields false.
+    // For = and <>, gate the result with jnp so NaN yields false/true.
+    if (Condition = cast 2 as uint64) or (Condition = cast 3 as uint64) then
+      Operand(F, cast $f2 as uint64, cast $10 as uint64, Right);
+      BeginFloatEnvironment(State);
+      Operand(F, cast $66 as uint64, cast $2e as uint64, Left);
+      EndFloatEnvironment(State);
+      const Swapped: uint8 := if Condition = cast 2 as uint64 then
+        $97
+      else
+        $93
+      end if;
+      Code.EmitBytes(State, [$0f, Swapped, $c0, $0f, $b6, $c0]);
+    else
+      Operand(F, cast $f2 as uint64, cast $10 as uint64, Left);
+      const Conditions: array of uint8 := [$94, $95, $92, $96, $97, $93];
+      BeginFloatEnvironment(State);
+      Operand(F, cast $66 as uint64, cast $2e as uint64, Right);
+      EndFloatEnvironment(State);
+      Code.EmitBytes(State, [$0f, Conditions[cast Condition as int64], $c0, $0f, $b6, $c0]);
+      if Condition = cast 0 as uint64 then
+        // jnp +2; xor eax, eax
+        Code.EmitBytes(State, [$7b, $02, $31, $c0]);
+      elsif Condition = cast 1 as uint64 then
+        // jnp +5; mov eax, 1
+        Code.EmitBytes(State, [$7b, $05, $b8, $01, $00, $00, $00]);
+      end if;
+    end if;
+
     Frame.SaveValue(F, Target);
     return true;
-  elsif Opcode = Op.Add then
+  end if;
+
+  Operand(F, cast $f2 as uint64, cast $10 as uint64, Left);
+  if Opcode = Op.Add then
     Operation := cast $58 as uint64;
   elsif Opcode = Op.Sub then
     Operation := cast $5c as uint64;

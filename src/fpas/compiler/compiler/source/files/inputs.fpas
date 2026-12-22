@@ -21,7 +21,6 @@ end record;
 var Capturing: boolean := false;
 var CapturingBuild: boolean := false;
 var Observed: Snapshot := Snapshot();
-var Overlay: option of dict of string to array of uint8 := None;
 
 // Reset the observed files and enable capture of later input reads.
 public procedure BeginCapture();
@@ -154,16 +153,7 @@ end procedure;
 
 function Open(Path: string): option of array of uint8;
 begin
-  case Overlay of
-    when Some(const Files: dict of string to array of uint8):
-      if Path in Files then
-        return Some(Files[Path]);
-      end if;
-
-      return None;
-    when None:
-      return Listings.Live(Path);
-  end case;
+  return Listings.Live(Path);
 end function;
 
 // Read Path from the configured input source and capture its bytes if enabled. Return None when

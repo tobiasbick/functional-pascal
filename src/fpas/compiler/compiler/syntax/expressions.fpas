@@ -58,7 +58,9 @@ begin
   end if;
 
   Cursor.SetModifier(var Input, Id, Word);
-  Cursor.Advance(var Input);
+  if (Word = ':=') or (Word = '=') then
+    Cursor.Advance(var Input);
+  end if;
   const Child: int64 := ArgumentValue(var Input, Body, AllowVar);
   Links.Attach(Input.Edges, Id, Child);
   while Input.Word = ':=' do

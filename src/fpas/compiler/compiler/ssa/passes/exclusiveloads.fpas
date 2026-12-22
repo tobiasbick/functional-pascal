@@ -193,8 +193,7 @@ begin
   const Result: int64 := Body.Operations[At].Destination;
   var Next: int64 := At + 1;
   while (Next < Body.Operations.Length()) and (Body.Operations[Next].Kind in [
-    Op.ConstBits, Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow, Op.GetField, Op.GetIndex,
-    Op.ProvenElementRead
+    Op.ConstBits, Op.SlotLoad, Op.GlobalGet, Op.ProvenElementRead
   ]) do
     Next := Next + 1;
   end while;

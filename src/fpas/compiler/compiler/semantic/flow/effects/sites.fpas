@@ -255,7 +255,9 @@ begin
   end if;
   var Child: int64 := Node.FirstChild;
   while Child >= 0 do
-    if (Node.Tag = Nodes.Kind.ForStmt) and (Child <> Node.LastChild) then
+    if (Node.Tag = Nodes.Kind.ForStmt) and (Node.Modifier = 'in') and (Child <> Node.LastChild)
+      and not Nodes.IsType(Model.NodeAt(UnitData, Child).Tag)
+    then
       const Collection: int64 := Model.ExpressionAt(UnitData, Child).TypeId;
       if Types.Read(State.TypeTable, Collection).Tag in [
         Types.Kind.TypeParameter,

@@ -17,6 +17,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Text as Text;
 uses Compiler.Source.Units.Builtins as BuiltinUnits;
 uses Compiler.Syntax.Nodes as Nodes;
 
@@ -76,13 +77,7 @@ end function;
 
 function Spelling(UnitData: Model.UnitSemantics; Range: Nodes.Span): string;
 begin
-  const Bytes: array of uint8 := UnitData.Source.Document.Text;
-  var Text: string := '';
-  for At: int64 := Range.StartByte to Range.EndByte - 1 do
-    Text := Text + string.FromCodePoint(cast Bytes[At] as int64);
-  end for;
-
-  return Text;
+  return Text.Decode(UnitData.Source.Document.Text, Range.StartByte, Range.EndByte);
 end function;
 
 procedure UnknownMember(
@@ -358,6 +353,16 @@ begin
       const Id: int64 := Owner.Members[Node.Name];
       const Entry: Model.Symbol := Model.SymbolAt(State, Id);
       const Where: Nodes.Span := Model.NameRange(Node);
+      if Entry.Kind = Model.SymbolKind.TypeParam then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.UnknownMember,
+          'Type parameter ' + Node.Name + ' is not a value member'
+        );
+        return Model.Expression();
+      end if;
+
       if Entry.Kind = Model.SymbolKind.Method then
         const IsStatic: boolean := Entry.Modifier in ['static function', 'static procedure'];
         if Entry.Modifier = 'release procedure' then

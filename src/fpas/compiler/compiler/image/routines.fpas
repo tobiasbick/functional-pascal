@@ -291,7 +291,7 @@ begin
         SourceOrigin.Fail('A runtime routine cannot call an ordinary routine');
       end if;
     elsif not EntryBindings.OpAllowed(
-      Op, if A < ArrayList.Length(Values.ValueMeta) then
+      Op, if (A >= 0) and (A < ArrayList.Length(Values.ValueMeta)) then
         Values.TypeOf(A)
       else
         0

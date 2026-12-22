@@ -8,8 +8,15 @@ uses Std.Collections.LinkedHashMap as Maps;
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.TypeTable as Table;
 uses Compiler.Metadata.Encoding as ImageWire;
-uses Compiler.Source.Wire as Blocks;
 uses Compiler.Ssa.Program as Program;
+
+procedure WriteU32(var Buf: array of uint8; At: int64; Value: int64);
+begin
+  Buf[At] := cast (Value and 255) as uint8;
+  Buf[At + 1] := cast ((Value shr 8) and 255) as uint8;
+  Buf[At + 2] := cast ((Value shr 16) and 255) as uint8;
+  Buf[At + 3] := cast ((Value shr 24) and 255) as uint8;
+end procedure;
 
 function HashBytes(Key: array of uint8): uint64;
 begin
@@ -118,9 +125,16 @@ end procedure;
 // Intern a structural descriptor by Kind, First, and Second. Zero means no second component.
 public function InternType(Kind: int64; First: int64; Second: int64): int64;
 begin
-  var Key: array of uint8 := Blocks.U32(Kind) + Blocks.U32(First);
+  const Size: int64 := if Second <> 0 then
+    12
+  else
+    8
+  end if;
+  var Key: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  WriteU32(var Key, 0, Kind);
+  WriteU32(var Key, 4, First);
   if Second <> 0 then
-    Key := Key + Blocks.U32(Second);
+    WriteU32(var Key, 8, Second);
   end if;
 
   case Maps.TryGet(TypeIndex, Key) of
@@ -213,16 +227,16 @@ begin
     Name := cast NameIndex as uint64,
     First := cast Base as uint64
   );
-  return Table.Add(
-    Table.Entry(
-      Desc := Desc,
-      Kind := ImageWire.KindDistinct,
-      First := Base,
-      Second := 0,
-      Owns := false,
-      HasCallable := false
-    )
+  var Item: Table.Entry := Table.Entry(
+    Desc := Desc,
+    Kind := ImageWire.KindDistinct,
+    First := Base,
+    Second := 0,
+    Owns := false,
+    HasCallable := false
   );
+  Table.IncludeMember(var Item, Base);
+  return Table.Add(Item);
 end function;
 
 // Append an opaque C type named Key and return its nominal layout ID.
@@ -313,13 +327,16 @@ public function CallSignature(
   VariadicPrefix: int64
 ): int64;
 begin
-  var Key: array of uint8 := Blocks.U32(
-    ImageWire.KindCallable
-  ) + Blocks.U32(Returned) + Blocks.U32(
-    Parameters.Length()
-  ) + Blocks.U32(VariadicPrefix);
-  for I: int64 := 0 to Parameters.Length() - 1 do
-    Key := Key + Blocks.U32(Parameters[I]) + Blocks.U32(Modes[I]);
+  const Count: int64 := Parameters.Length();
+  var Key: array of uint8 := array.CreateFilled(16 + Count * 8, cast 0 as uint8);
+  WriteU32(var Key, 0, ImageWire.KindCallable);
+  WriteU32(var Key, 4, Returned);
+  WriteU32(var Key, 8, Count);
+  WriteU32(var Key, 12, VariadicPrefix);
+  for I: int64 := 0 to Count - 1 do
+    const At: int64 := 16 + I * 8;
+    WriteU32(var Key, At, Parameters[I]);
+    WriteU32(var Key, At + 4, Modes[I]);
   end for;
 
   case Maps.TryGet(TypeIndex, Key) of

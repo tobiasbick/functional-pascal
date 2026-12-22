@@ -219,6 +219,11 @@ public function ScanNumber(
 begin
   const Size: int64 := Source.Length();
   if (Start >= Size) or (DigitValue(cast Source[Start] as int64, Base) < 0) then
+    const Message: string := if Base = 16 then
+      'Expected hexadecimal digits after $'
+    else
+      'Expected decimal digits'
+    end if;
     return NumberScan(
       Past := Start,
       Failure := Issue(
@@ -226,7 +231,7 @@ begin
         Path,
         TokenAt,
         Start,
-        'Expected hexadecimal digits after $',
+        Message,
         Codes.InvalidLiteral
       )
     );

@@ -311,12 +311,10 @@ begin
     return;
   end if;
   const Limited: boolean := Problems.Length() > Limit;
-  var Visible: array of Diagnostic := Problems;
-  if Limited then
-    Visible := [];
-    for Index: int64 := 0 to Limit - 1 do
-      Visible := Visible + [Problems[Index]];
-    end for;
+  const Visible: array of Diagnostic := if Limited then
+    Arrays.Slice(Problems, 0, Limit)
+  else
+    Problems
   end if;
 
   OnError(Visible, Limited);

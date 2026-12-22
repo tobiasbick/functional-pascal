@@ -6,13 +6,10 @@ uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Syntax.Nodes as Nodes;
 
-// Number of nodes in each page.
-public const PageSize: int64 := 16;
-
-// A file's nodes in fixed-size pages. A node ID stays valid for the life of the tree.
+// A file's nodes stored in a flat array. A node ID stays valid for the life of the tree.
 public type Pool = record
-  // Completed node pages.
-  public Pages: array of array of Nodes.Node := [];
+  // All syntax nodes indexed by ID.
+  public Nodes: array of Nodes.Node := [];
   // Number of allocated node IDs.
   public Count: int64 := 0;
 end record;
@@ -54,7 +51,7 @@ end record;
 // Return the node with ID Id, which must be in the pool.
 public function Read(Tree: Pool; Id: int64): Nodes.Node;
 begin
-  return Tree.Pages[Id shr 4][Id and 15];
+  return Tree.Nodes[Id];
 end function;
 
 // Return the first child of Item of the requested Kind, or -1 when absent.

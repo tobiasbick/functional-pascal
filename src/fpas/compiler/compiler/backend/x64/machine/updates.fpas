@@ -239,8 +239,8 @@ begin
   end if;
 
   if (Step.Aux1 = Exclusive.Copies) and (Import <> Imports.FpnArrayAppendOne) then
-    // mov byte [rax + Flag], 1
-    Code.EmitBytes(F.State, [$c6, $40, cast Layout.ObjectExclusive as uint8, 1]);
+    // or byte [rax + Flag], 1 (preserve the Counted flag in bit 1)
+    Code.EmitBytes(F.State, [$80, $48, cast Layout.ObjectExclusive as uint8, 1]);
   end if;
 
   Frame.SaveValue(F, Step.Destination);

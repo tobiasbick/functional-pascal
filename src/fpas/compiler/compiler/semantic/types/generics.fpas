@@ -73,7 +73,15 @@ begin
     return;
   end if;
   const Shape: Types.TypeInfo := Types.Read(Store, Actual);
-  if (Pattern.Tag <> Shape.Tag) or (Pattern.Parts.Length() <> Shape.Parts.Length()) then
+  if (Pattern.Tag <> Shape.Tag) or (Pattern.Parts.Length() <> Shape.Parts.Length())
+    or ((Pattern.Tag in [
+    Types.Kind.Instance,
+    Types.Kind.RecordValue,
+    Types.Kind.EnumValue,
+    Types.Kind.ErrorValue
+  ]) and (Pattern.Declaration <> Shape.Declaration))
+    or ((Pattern.Tag = Types.Kind.ArrayValue) and (Pattern.Name <> Shape.Name))
+  then
     return;
   end if;
 

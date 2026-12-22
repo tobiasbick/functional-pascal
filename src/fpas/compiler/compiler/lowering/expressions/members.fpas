@@ -96,9 +96,18 @@ begin
   return SliceRange(First := First, Past := Past);
 end function;
 
-procedure EmitIndexRead(Value: int64; Element: int64; Index: int64);
+procedure EmitIndexRead(
+  Value: int64;
+  Element: int64;
+  ValueBorrowed: boolean;
+  Index: int64;
+  Position: int64
+);
 begin
   if ImageTypes.TypeOwns(Element) then
+    if not ValueBorrowed then
+      Origin.FailAt(Position, 'Cannot copy an owned element from a resource');
+    end if;
     const Borrowed: int64 := ImageRoutines.AddRegisterRole(Element, ImageWire.RoleBorrow);
     discard ImageRoutines.Emit(ImageWire.OpGetIndex, Borrowed, Value, Index, 0);
     Val.LoadResource(Borrowed, Element);
@@ -299,7 +308,7 @@ begin
           IndexType,
           'Index has a different type'
         );
-        EmitIndexRead(Value, Element, Val.ResultRegister);
+        EmitIndexRead(Value, Element, ValueBorrowed, Val.ResultRegister, Item.StartByte);
         Ownership.DropTemporaryIfOwned(Value, Described, ValueBorrowed);
       end if;
     else

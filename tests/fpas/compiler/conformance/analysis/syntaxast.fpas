@@ -173,12 +173,7 @@ procedure FrozenLinksSurviveGrowthAndAnotherParse();
 begin
   const File: Pool.SyntaxFile := ManyNodes();
   Assert.IsTrue(File.Tree.Count > 512);
-  var Stored: int64 := 0;
-  for Page: array of Nodes.Node in File.Tree.Pages do
-    Stored := Stored + Page.Length();
-  end for;
-
-  Assert.Equal(File.Tree.Count, Stored);
+  Assert.Equal(File.Tree.Count, File.Tree.Nodes.Length());
   const Other: Pool.SyntaxFile := ManyNodes();
   CheckTree(File);
   Assert.Equal(File.Tree, Other.Tree);

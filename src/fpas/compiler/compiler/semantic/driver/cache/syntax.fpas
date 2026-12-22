@@ -16,52 +16,50 @@ begin
   Wire.Number(var Output, Source.Tree.Count);
   Wire.Number(var Output, Source.Root);
   Wire.Number(var Output, Source.ProgramBody);
-  for Page: array of Nodes.Node in Source.Tree.Pages do
-    for Item: Nodes.Node in Page do
-      // Most nodes have no declaration, control-flow or child metadata.
-      var Flags: int64 := 0;
-      Flags[0] := Item.Name <> '';
-      Flags[1] := (Item.NameStart <> -1) or (Item.NamePast <> -1);
-      Flags[2] := Item.SignaturePast <> -1;
-      Flags[3] := Item.Depth <> 0;
-      Flags[4] := (Item.FirstChild <> -1) or (Item.LastChild <> -1);
-      Flags[5] := Item.NextSibling <> -1;
-      Flags[6] := Item.Modifier <> '';
-      Flags[7] := Item.Exported;
-      Wire.Number(var Output, Nodes.KindCode(Item.Tag));
-      Wire.Number(var Output, Flags);
-      Wire.Number(var Output, Item.StartByte);
-      Wire.Number(var Output, Item.EndByte - Item.StartByte);
-      if Flags[0] then
-        Wire.Text(var Output, Item.Name);
-      end if;
+  for Item: Nodes.Node in Source.Tree.Nodes do
+    // Most nodes have no declaration, control-flow or child metadata.
+    var Flags: int64 := 0;
+    Flags[0] := Item.Name <> '';
+    Flags[1] := (Item.NameStart <> -1) or (Item.NamePast <> -1);
+    Flags[2] := Item.SignaturePast <> -1;
+    Flags[3] := Item.Depth <> 0;
+    Flags[4] := (Item.FirstChild <> -1) or (Item.LastChild <> -1);
+    Flags[5] := Item.NextSibling <> -1;
+    Flags[6] := Item.Modifier <> '';
+    Flags[7] := Item.Exported;
+    Wire.Number(var Output, Nodes.KindCode(Item.Tag));
+    Wire.Number(var Output, Flags);
+    Wire.Number(var Output, Item.StartByte);
+    Wire.Number(var Output, Item.EndByte - Item.StartByte);
+    if Flags[0] then
+      Wire.Text(var Output, Item.Name);
+    end if;
 
-      if Flags[1] then
-        Wire.Number(var Output, Item.NameStart);
-        Wire.Number(var Output, Item.NamePast);
-      end if;
+    if Flags[1] then
+      Wire.Number(var Output, Item.NameStart);
+      Wire.Number(var Output, Item.NamePast);
+    end if;
 
-      if Flags[2] then
-        Wire.Number(var Output, Item.SignaturePast);
-      end if;
+    if Flags[2] then
+      Wire.Number(var Output, Item.SignaturePast);
+    end if;
 
-      if Flags[3] then
-        Wire.Number(var Output, Item.Depth);
-      end if;
+    if Flags[3] then
+      Wire.Number(var Output, Item.Depth);
+    end if;
 
-      if Flags[4] then
-        Wire.Number(var Output, Item.FirstChild);
-        Wire.Number(var Output, Item.LastChild);
-      end if;
+    if Flags[4] then
+      Wire.Number(var Output, Item.FirstChild);
+      Wire.Number(var Output, Item.LastChild);
+    end if;
 
-      if Flags[5] then
-        Wire.Number(var Output, Item.NextSibling);
-      end if;
+    if Flags[5] then
+      Wire.Number(var Output, Item.NextSibling);
+    end if;
 
-      if Flags[6] then
-        Wire.Text(var Output, Item.Modifier);
-      end if;
-    end for;
+    if Flags[6] then
+      Wire.Text(var Output, Item.Modifier);
+    end if;
   end for;
 
   return Wire.Finish(Output);
@@ -142,8 +140,8 @@ begin
   then
     return None;
   end if;
-  var Pages: ArrayList.Buffer of array of Nodes.Node := ArrayList.Empty();
-  var Page: ArrayList.Buffer of Nodes.Node := ArrayList.Empty();
+  var Items: ArrayList.Buffer of Nodes.Node := ArrayList.Empty();
+  ArrayList.Reserve(var Items, Count);
   const TextSize: int64 := Document.Text.Length();
   for Id: int64 := 0 to Count - 1 do
     const Item: Nodes.Node := DecodeNode(var Input, Count, TextSize);
@@ -151,26 +149,18 @@ begin
       return None;
     end if;
 
-    ArrayList.Append(var Page, Item);
-    if ArrayList.Length(Page) = Pool.PageSize then
-      ArrayList.Append(var Pages, ArrayList.Finish(Page));
-      Page := ArrayList.Empty();
-    end if;
+    ArrayList.Append(var Items, Item);
   end for;
 
   if not Wire.Done(Input) then
     return None;
   end if;
 
-  if ArrayList.Length(Page) > 0 then
-    ArrayList.Append(var Pages, ArrayList.Finish(Page));
-  end if;
-
   return Some(
     Pool.SyntaxFile(
       Document := Document,
       Heading := Heading,
-      Tree := Pool.Pool(Pages := ArrayList.Finish(Pages), Count := Count),
+      Tree := Pool.Pool(Nodes := ArrayList.Finish(Items), Count := Count),
       Root := Root,
       ProgramBody := Main
     )

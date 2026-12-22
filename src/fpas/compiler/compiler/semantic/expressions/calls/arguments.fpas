@@ -328,7 +328,8 @@ begin
   else
     Model.NameRange(Model.NodeAt(UnitData, CallSite.FirstChild))
   end if;
-  if Bound.Failure >= 0 then
+  const ReportedConstraint: boolean := Bound.Failure >= 0;
+  if ReportedConstraint then
     const Formal: Model.Symbol := Model.SymbolAt(State, Bound.Failure);
     Model.Problem(
       var UnitData,
@@ -346,6 +347,18 @@ begin
   end if;
 
   Generics.Infer(State, Returned, OutputType, var Bound);
+  if not ReportedConstraint and (OutputType <> Types.Pending) then
+    Constraints.Complete(var State, Target.SymbolId, var Bound);
+    if Bound.Failure >= 0 then
+      const Formal: Model.Symbol := Model.SymbolAt(State, Bound.Failure);
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.ConstraintFailure,
+        'Type argument does not satisfy the constraint on ' + Formal.Name
+      );
+    end if;
+  end if;
   var Layout: int64 := if VariantResult then
     OutputType
   else

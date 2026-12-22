@@ -312,10 +312,11 @@ begin
   const Id: int64 := State.SymbolCount;
   var Stored: Symbol := Entity;
   Stored.Id := Id;
-  if (Id and 255) = 0 then
-    State.SymbolPages := State.SymbolPages + [[Stored]];
+  const Slot: int64 := Id and 255;
+  if Slot = 0 then
+    State.SymbolPages := State.SymbolPages + [array.CreateFilled(256, Stored)];
   else
-    State.SymbolPages[Id shr 8] := State.SymbolPages[Id shr 8] + [Stored];
+    State.SymbolPages[Id shr 8][Slot] := Stored;
   end if;
 
   State.SymbolCount := Id + 1;

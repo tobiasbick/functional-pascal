@@ -352,7 +352,7 @@ begin
   );
 end function;
 
-// Materialize immutable Pool pages once from the native node table and string buffers.
+// Materialize an immutable flat Pool once from the native node table and string buffers.
 public function Freeze(
   Header: Mem.Address;
   Tokens: array of uint8;
@@ -367,23 +367,12 @@ begin
   const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
   const Names: array of string := ArrayList.Finish(NameBuffer);
   const Modifiers: array of string := ArrayList.Finish(ModifierBuffer);
-  const Pages: array of array of Nodes.Node := array.Generate(
-    (Count + Pool.PageSize - 1) shr 4,
-    function(Page: int64): array of Nodes.Node begin
-      const Base: int64 := Page shl 4;
-      const Size: int64 := if Count - Base < Pool.PageSize then
-        Count - Base
-      else
-        Pool.PageSize
-      end if;
-      return array.Generate(
-        Size, function(Slot: int64): Nodes.Node begin
-          return BuildNode(Rows, Tokens, Base + Slot, Names, Modifiers);
-        end function
-      );
+  const Items: array of Nodes.Node := array.Generate(
+    Count, function(Slot: int64): Nodes.Node begin
+      return BuildNode(Rows, Tokens, Slot, Names, Modifiers);
     end function
   );
-  return Pool.Pool(Pages := Pages, Count := Count);
+  return Pool.Pool(Nodes := Items, Count := Count);
 end function;
 
 end unit;

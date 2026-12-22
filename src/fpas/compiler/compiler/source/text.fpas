@@ -150,7 +150,7 @@ begin
     Builder.Append(var Body, #10);
     Remaining := Remaining - (Past - First + 1);
     Start := Past + 1;
-    if (Source[Past] = 13) and (Source[Start] = 10) then
+    if (Start < Source.Length()) and (Source[Past] = 13) and (Source[Start] = 10) then
       Start := Start + 1;
     end if;
   end while;

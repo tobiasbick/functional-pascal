@@ -4,6 +4,7 @@ unit Compiler.Analysis.Query.Symbols;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Analysis.Query.Locations as Locations;
 uses Compiler.Semantic.Model as Model;
@@ -76,8 +77,14 @@ begin
   if (Header.Kind = Nodes.FileKind.ProgramFile) and (Entity.Kind <>
     Model.SymbolKind.SourceUnit)
   then
-    const Bytes: array of uint8 := Entity.QualifiedName.ToUtf8Bytes();
-    return Text.Decode(Bytes, Header.Name.Length() + 1, Bytes.Length());
+    const Prefix: string := Header.Name + '.';
+    if Strings.StartsWith(Entity.QualifiedName, Prefix) then
+      const Bytes: array of uint8 := Entity.QualifiedName.ToUtf8Bytes();
+      const Offset: int64 := Prefix.ToUtf8Bytes().Length();
+      if Offset <= Bytes.Length() then
+        return Text.Decode(Bytes, Offset, Bytes.Length());
+      end if;
+    end if;
   end if;
 
   return Entity.QualifiedName;
@@ -226,13 +233,18 @@ begin
     end for;
   end for;
   const Ordered: array of Query.Span := Arrays.SortBy(ArrayList.Finish(Rows), Locations.Before);
-  const EndAt: int64 := if (Limit < 0) or (Limit > Ordered.Length() - Offset) then
+  const StartAt: int64 := if Offset < 0 then
+    0
+  else
+    Offset
+  end if;
+  const EndAt: int64 := if (Limit < 0) or (Limit > Ordered.Length() - StartAt) then
     Ordered.Length()
   else
-    Offset + Limit
+    StartAt + Limit
   end if;
   var ResultRows: ArrayList.Buffer of Query.Span := ArrayList.Empty();
-  for Index: int64 := Offset to EndAt - 1 do
+  for Index: int64 := StartAt to EndAt - 1 do
     ArrayList.Append(var ResultRows, Ordered[Index]);
   end for;
 

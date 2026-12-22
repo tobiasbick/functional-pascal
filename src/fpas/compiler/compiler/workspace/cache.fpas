@@ -255,12 +255,8 @@ begin
       return false;
     end if;
   end for;
-  var Hash: int64 := 2166136261;
-  for Index: int64 := 0 to Footer + 15 do
-    Hash := ((Hash xor cast Data[Index] as int64) * 16777619) and 4294967295;
-  end for;
 
-  return Hash = Wire.ReadWord(Data, Footer + 16);
+  return Wire.Checksum(Data, 0, Footer + 16) = Wire.ReadWord(Data, Footer + 16);
 end function;
 
 end unit;

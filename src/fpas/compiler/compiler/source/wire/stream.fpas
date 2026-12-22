@@ -10,9 +10,13 @@ uses Std.Text.Utf8 as Utf8;
 uses Compiler.Source.Wire as RawWire;
 
 // Byte buffer for one cache payload.
+// Small writes accumulate in Pending; full chunks flush to Chunks so writes avoid O(n^2) copies
+// without relying on element-wise array mutation.
 public type Writer = record
-  // Buffered payload in write order.
-  Data: array of uint8 := [];
+  // Small trailing bytes waiting to flush.
+  Pending: array of uint8 := [];
+  // Completed byte chunks in write order.
+  Chunks: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   // Repeated UTF-8 strings are encoded as references within one payload.
   TextSlots: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
 end record;
@@ -29,31 +33,78 @@ public type Reader = record
   public Strings: ArrayList.Buffer of string := ArrayList.Empty();
 end record;
 
+const FlushThreshold: int64 := 4096;
+
+procedure Flush(var Output: Writer);
+begin
+  if Output.Pending.Length() > 0 then
+    const Ready: array of uint8 := Output.Pending;
+    Output.Pending := [];
+    ArrayList.Append(var Output.Chunks, Ready);
+  end if;
+end procedure;
+
+function JoinChunks(Chunks: array of array of uint8; First: int64; Past: int64): array of uint8;
+begin
+  const Span: int64 := Past - First;
+  if Span <= 0 then
+    return [];
+  end if;
+
+  if Span = 1 then
+    return Chunks[First];
+  end if;
+
+  const Mid: int64 := First + Span div 2;
+  return JoinChunks(Chunks, First, Mid) + JoinChunks(Chunks, Mid, Past);
+end function;
+
 // Append the raw bytes in Data to Output without a length prefix.
 public procedure Append(var Output: Writer; Data: array of uint8);
 begin
-  Output.Data := Output.Data + Data;
+  const Size: int64 := Data.Length();
+  if Size = 0 then
+    return;
+  end if;
+
+  if Size >= FlushThreshold then
+    Flush(var Output);
+    ArrayList.Append(var Output.Chunks, Data);
+    return;
+  end if;
+
+  Output.Pending := Output.Pending + Data;
+  if Output.Pending.Length() >= FlushThreshold then
+    Flush(var Output);
+  end if;
 end procedure;
 
 // Return a snapshot of Output in write order.
 public function Finish(Output: Writer): array of uint8;
 begin
-  return Output.Data;
+  var All: ArrayList.Buffer of array of uint8 := Output.Chunks;
+  if Output.Pending.Length() > 0 then
+    ArrayList.Append(var All, Output.Pending);
+  end if;
+
+  const Chunks: array of array of uint8 := ArrayList.Finish(All);
+  return JoinChunks(Chunks, 0, Chunks.Length());
 end function;
 
 // Append a signed 32-bit Value to Output using one, three or five bytes.
 public procedure Number(var Output: Writer; Value: int64);
 begin
   if (Value >= -1) and (Value <= 252) then
-    Output.Data := Output.Data + [cast (Value + 1) as uint8];
+    Append(var Output, [cast (Value + 1) as uint8]);
   elsif (Value >= -32768) and (Value <= 32767) then
     const Encoded: int64 := Value + 32768;
-    Output.Data := Output.Data + [
-      cast 254 as uint8, cast (Encoded mod 256) as uint8, cast (Encoded div 256) as uint8
-    ];
+    Append(
+      var Output,
+      [cast 254 as uint8, cast (Encoded and 255) as uint8, cast ((Encoded shr 8) and 255) as uint8]
+    );
   else
     const Field: array of uint8 := [cast 255 as uint8] + RawWire.U32(Value + 2147483648);
-    Output.Data := Output.Data + Field;
+    Append(var Output, Field);
   end if;
 end procedure;
 
@@ -66,12 +117,16 @@ end procedure;
 // Append one byte to Output for the Boolean Value.
 public procedure Flag(var Output: Writer; Value: boolean);
 begin
-  const Byte: uint8 := if Value then
-    1
-  else
-    0
-  end if;
-  Output.Data := Output.Data + [Byte];
+  Append(
+    var Output,
+    [
+      if Value then
+        cast 1 as uint8
+      else
+        cast 0 as uint8
+      end if
+    ]
+  );
 end procedure;
 
 // Append the length and bytes of Data to Output.

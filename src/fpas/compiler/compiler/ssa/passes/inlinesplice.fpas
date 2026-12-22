@@ -55,7 +55,10 @@ begin
 
   for I: int64 := BorrowOpIdx + 1 to CallIdx - 1 do
     const Mid: Ssa.Instruction := Ops[I];
-    if (Mid.Kind in [Op.Borrow, Op.Call, Op.CallValue])
+    if (Mid.Kind in [
+      Op.Borrow, Op.Call, Op.CallValue, Op.HostCall, Op.CallC, Op.CallCPointer,
+      Op.RunBatch, Op.GenerateParallel, Op.TaskCall
+    ])
       or ((Mid.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear, Op.LocalPlace])
       and (cast Mid.Aux0 as int64 = SlotIdx))
     then

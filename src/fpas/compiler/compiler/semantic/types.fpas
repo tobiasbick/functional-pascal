@@ -113,6 +113,20 @@ begin
   end case;
 end function;
 
+function BoundCode(Bound: Constraint): string;
+begin
+  return case Bound of
+    when Constraint.Unconstrained: '0';
+    when Constraint.EqualValue: '1';
+    when Constraint.OrderedValue: '2';
+    when Constraint.NumberValue: '3';
+    when Constraint.PrintValue: '4';
+    when Constraint.ErrorFamily: '5';
+    when Constraint.Declared: '6';
+    when Constraint.IntegralValue: '7';
+  end case;
+end function;
+
 function Key(Shape: TypeInfo): string;
 begin
   const Prefix: string := Code(Shape.Tag) + ':' + Shape.Name + ':' +
@@ -121,15 +135,22 @@ begin
   else
     ''
   end if);
-  if (Shape.Parts.Length() = 0) and (Shape.Borrows.Length() = 0) and not Shape.HasBounds then
+  const PlainMeta: boolean := (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
+    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds
+    and (Shape.Bound = Constraint.Unconstrained);
+  if (Shape.Parts.Length() = 0) and PlainMeta then
     return Prefix;
   end if;
 
-  if (Shape.Parts.Length() = 1) and (Shape.Borrows.Length() = 0) and not Shape.HasBounds then
+  if (Shape.Parts.Length() = 1) and PlainMeta then
     return Prefix + ':' + Diagnostics.FormatDecimal(Shape.Parts[0]);
   end if;
   var Text: Builder.Buffer := Builder.Empty();
   Builder.Append(var Text, Prefix);
+  if Shape.Bound <> Constraint.Unconstrained then
+    Builder.Append(var Text, ':b' + BoundCode(Shape.Bound));
+  end if;
+
   for Part: int64 in Shape.Parts do
     Builder.Append(var Text, ':' + Diagnostics.FormatDecimal(Part));
   end for;
@@ -149,11 +170,16 @@ begin
   end for;
 
   for Name: string in Shape.ParameterNames do
-    Builder.Append(var Text, ':' + Name);
+    Builder.Append(var Text, ':n' + Diagnostics.FormatDecimal(Name.Length()) + ':' + Name);
   end for;
 
   if Shape.HasBounds then
-    Builder.Append(var Text, ':bounds');
+    Builder.Append(
+      var Text,
+      ':r' + Diagnostics.FormatDecimal(Shape.Lowest) + '..' + Diagnostics.FormatDecimal(
+        Shape.Highest
+      )
+    );
   end if;
 
   return Builder.Finish(Text);
@@ -245,7 +271,8 @@ public function CombineBounds(Left: Constraint; Right: Constraint): Constraint;
 begin
   for Bound: Constraint in [
     Constraint.ErrorFamily, Constraint.IntegralValue, Constraint.NumberValue,
-    Constraint.OrderedValue, Constraint.EqualValue, Constraint.PrintValue
+    Constraint.OrderedValue, Constraint.EqualValue, Constraint.PrintValue,
+    Constraint.Declared
   ] do
     if (Left = Bound) or (Right = Bound) then
       return Bound;

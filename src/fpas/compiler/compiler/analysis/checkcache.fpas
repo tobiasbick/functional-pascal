@@ -411,12 +411,18 @@ begin
     if Cacheable and (Cache.Directory <> '') and Item.Checked
       and not (Restored and (Item.FlowValidated or Saved.FromStdBundle))
     then
+      var Retained: Model.RecordData := Saved;
+      Retained.SummaryBytes := [];
+      if Item.Checks > 0 then
+        Retained.CheckedBytes := [];
+      end if;
+
       ArrayList.Append(
         var PendingSaves,
         PendingSave(
           UnitId := Id,
           Cache := Cache,
-          Saved := Saved,
+          Saved := Retained,
           Own := Own,
           Dependencies := Dependencies,
           BodyProblemCount := Item.Problems.Length()

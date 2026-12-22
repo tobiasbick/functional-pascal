@@ -24,16 +24,6 @@ public const TokenInteger: int64 := 4;
 // Fractional literal token kind.
 public const TokenFraction: int64 := 5;
 
-// Source bytes, file path, and byte position captured for a later diagnostic.
-public type SourcePoint = record
-  // Path of the captured source file.
-  public Path: string;
-  // Captured source bytes.
-  public Text: array of uint8;
-  // Byte offset of the captured location.
-  public Position: int64;
-end record;
-
 // The lexer: the source and the current token.
 // UTF-8 input bytes currently loaded by the scanner.
 public var Source: array of uint8 := [];

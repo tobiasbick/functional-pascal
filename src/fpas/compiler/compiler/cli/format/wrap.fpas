@@ -113,49 +113,47 @@ function Collect(Input: Source.Source; Tree: Pool.Pool): Candidates;
 begin
   var Lists: array of ListShape := [];
   var Operators: array of Operator := [];
-  for Page: array of Nodes.Node in Tree.Pages do
-    for Item: Nodes.Node in Page do
-      if Source.InInterpolation(Input, Item.StartByte, Item.EndByte) then
-        continue;
-      end if;
-      var Group: option of ListShape := None;
-      if Item.Tag in [
-        Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CImport, Nodes.Kind.Closure,
-        Nodes.Kind.CallableType, Nodes.Kind.Variant
-      ]
-      then
-        Group := FormalList(Input, Tree, Item);
-      elsif Item.Tag in [
-        Nodes.Kind.Call, Nodes.Kind.Index, Nodes.Kind.Slice,
-        Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Annotation
-      ]
-      then
-        Group := ExpressionList(Input, Tree, Item);
-      end if;
+  for Item: Nodes.Node in Tree.Nodes do
+    if Source.InInterpolation(Input, Item.StartByte, Item.EndByte) then
+      continue;
+    end if;
+    var Group: option of ListShape := None;
+    if Item.Tag in [
+      Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CImport, Nodes.Kind.Closure,
+      Nodes.Kind.CallableType, Nodes.Kind.Variant
+    ]
+    then
+      Group := FormalList(Input, Tree, Item);
+    elsif Item.Tag in [
+      Nodes.Kind.Call, Nodes.Kind.Index, Nodes.Kind.Slice,
+      Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Annotation
+    ]
+    then
+      Group := ExpressionList(Input, Tree, Item);
+    end if;
 
-      case Group of
-        when Some(const Row: ListShape):
-          Lists := Lists + [Row];
-        when None:
-          null;
-      end case;
+    case Group of
+      when Some(const Row: ListShape):
+        Lists := Lists + [Row];
+      when None:
+        null;
+    end case;
 
-      if Item.Tag in [Nodes.Kind.Binary, Nodes.Kind.IsExpr] then
-        const Index: int64 := IndexAt(Input, Item.NameStart);
-        const RightAt: int64 := IndexAt(Input, Pool.Read(Tree, Item.LastChild).StartByte);
-        const WrapAt: int64 := if Item.Name in ['and', 'or', 'xor'] then
-          Index
-        else
-          RightAt
-        end if;
-        Operators := Operators + [
-          Operator(
-            Index := Index, RightAt := RightAt, Anchor := IndexAt(Input, Item.StartByte),
-            WrapAt := WrapAt
-          )
-        ];
+    if Item.Tag in [Nodes.Kind.Binary, Nodes.Kind.IsExpr] then
+      const Index: int64 := IndexAt(Input, Item.NameStart);
+      const RightAt: int64 := IndexAt(Input, Pool.Read(Tree, Item.LastChild).StartByte);
+      const WrapAt: int64 := if Item.Name in ['and', 'or', 'xor'] then
+        Index
+      else
+        RightAt
       end if;
-    end for;
+      Operators := Operators + [
+        Operator(
+          Index := Index, RightAt := RightAt, Anchor := IndexAt(Input, Item.StartByte),
+          WrapAt := WrapAt
+        )
+      ];
+    end if;
   end for;
 
   return Candidates(Lists := Lists, Operators := Operators);

@@ -106,7 +106,7 @@ begin
   end if;
 
   const Trace: boolean := not Graph.Runtime and not UsePcTable and HasTraces;
-  var Labels: array of uint64 := [];
+  var Labels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Machine.Block := Graph.Blocks[B];
     const NextBlock: int64 := if B + 1 < Graph.Blocks.Length() then
@@ -114,7 +114,7 @@ begin
     else
       -1
     end if;
-    Labels := Labels + [Code.Here(State)];
+    Labels[B] := Code.Here(State);
     if F.Direct.Length() > 0 then
       Arc.Ends(F, F.Ownership.Blocks[B].Unused);
     end if;

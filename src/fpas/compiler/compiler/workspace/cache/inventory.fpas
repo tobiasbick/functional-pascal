@@ -6,6 +6,7 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Workspace.Cache.Policy as Policy;
 
@@ -123,12 +124,8 @@ begin
   if LockName.Length() <= 5 then
     return '';
   end if;
-  var Out: string := '';
-  for Index: int64 := 0 to LockName.Length() - 6 do
-    Out := Out + cast LockName[Index] as string;
-  end for;
 
-  return Out;
+  return Strings.Slice(LockName, 0, LockName.Length() - 5);
 end function;
 
 // Inspect all FPAS-managed entries in Directory relative to Now (Unix epoch seconds).

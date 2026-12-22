@@ -158,13 +158,8 @@ begin
     );
   end if;
 
-  const SignWidth: int64 := if Clean[0] = '-' then
-    1
-  else
-    0
-  end if;
-  const Canonical: boolean := (Clean[0] <> '+')
-    and ((Clean.Length() <= SignWidth + 1) or (Clean[SignWidth] <> '0'));
+  const Canonical: boolean := (Clean[0] <> '+') and (Clean[0] <> '-')
+    and ((Clean.Length() <= 1) or (Clean[0] <> '0'));
   case ScalarParse.Int64(Clean, NumberFormat.Radix.Decimal) of
     when Ok(const Number: int64) if Canonical and (Number >= 0) and (Number <= Limit):
       return Ok(Number);

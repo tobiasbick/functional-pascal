@@ -94,6 +94,30 @@ begin
   return 16;
 end function;
 
+function NormalizeDigits(Lit: NumLiteral.LiteralSpec): option of string;
+begin
+  var Digits: string := Lit.Digits;
+  var Exp: int64 := Lit.Exponent;
+  if not Lit.IsHex and (Digits <> '0') then
+    var Last: int64 := Digits.Length();
+    while (Last > 1) and (Digits[Last - 1] = '0') do
+      Last := Last - 1;
+      Exp := Exp + 1;
+    end while;
+
+    Digits := Strings.Slice(Digits, 0, Last);
+    if (Exp < 0) or (Exp > 40) then
+      return None;
+    end if;
+
+    for I: int64 := 1 to Exp do
+      Digits := Digits + '0';
+    end for;
+  end if;
+
+  return Some(Digits);
+end function;
+
 // Encode Lit in the signed or unsigned integer layout Target. AllowFraction admits an exact
 // integral value written in fractional syntax. Return None when the spelling or value cannot
 // fit.
@@ -112,28 +136,13 @@ begin
     return None;
   end if;
 
-  var Digits: string := Lit.Digits;
-  var Exp: int64 := Lit.Exponent;
-  if not Lit.IsHex and (Digits <> '0') then
-    var Last: int64 := Digits.Length();
-    while (Last > 1) and (Digits[Last - 1] = '0') do
-      Last := Last - 1;
-      Exp := Exp + 1;
-    end while;
-
-    Digits := Strings.Slice(Digits, 0, Last);
-    if Exp < 0 then
+  var Digits: string := '';
+  case NormalizeDigits(Lit) of
+    when Some(const Value: string):
+      Digits := Value;
+    when None:
       return None;
-    end if;
-
-    if Exp > 40 then
-      return None;
-    end if;
-
-    for I: int64 := 1 to Exp do
-      Digits := Digits + '0';
-    end for;
-  end if;
+  end case;
 
   var Base: int64 := 10;
   if Lit.IsHex then
@@ -164,12 +173,21 @@ begin
   if Lit.IsFraction then
     return None;
   end if;
+
+  var Digits: string := '';
+  case NormalizeDigits(Lit) of
+    when Some(const Value: string):
+      Digits := Value;
+    when None:
+      return None;
+  end case;
+
   var Base: int64 := 10;
   if Lit.IsHex then
     Base := 16;
   end if;
 
-  case Words128.ParseLimbs4(Lit.Digits, Base) of
+  case Words128.ParseLimbs4(Digits, Base) of
     when None:
       return None;
     when Some(const Mag: array of int64):

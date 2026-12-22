@@ -9,6 +9,7 @@ uses Std.Io.Fs.Path as Paths;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Source.RuntimeContracts as Contracts;
 uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
 
 // One independently linkable routine and its raw ABI signature.
@@ -83,16 +84,6 @@ begin
   return 'FPAS ARC archive 1 ' + Target.HostTarget();
 end function;
 
-function Checksum(Data: array of uint8; Start: int64): int64;
-begin
-  var Value: int64 := 2166136261;
-  for Index: int64 := Start to Data.Length() - 1 do
-    Value := ((Value xor cast Data[Index] as int64) * 16777619) mod 4294967296;
-  end for;
-
-  return Value;
-end function;
-
 // Encode LibraryData for this toolchain ABI and target, with a content digest.
 public function Encode(LibraryData: Contents): array of uint8;
 begin
@@ -121,7 +112,7 @@ begin
   end for;
   const Payload: array of uint8 := Stream.Finish(Out);
   var File: Stream.Writer := Stream.Writer();
-  Stream.Wide(var File, Checksum(Payload, 0));
+  Stream.Wide(var File, RawWire.Checksum(Payload, 0, Payload.Length()));
   Stream.Append(var File, Payload);
   return Stream.Finish(File);
 end function;
@@ -135,7 +126,7 @@ begin
     return Error('invalid runtime archive header');
   end if;
 
-  if Checksum(Data, Inp.Offset) <> Digest then
+  if RawWire.Checksum(Data, Inp.Offset, Data.Length()) <> Digest then
     return Error('invalid runtime archive digest');
   end if;
 

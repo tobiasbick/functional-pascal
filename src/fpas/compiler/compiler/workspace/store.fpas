@@ -3,6 +3,7 @@
 unit Compiler.Workspace.Store;
 
 uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
@@ -314,7 +315,7 @@ function OpenContext(
 ): result of (Snapshot, string);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  const Extension: string := Paths.Extension(Context, Style);
+  const Extension: string := Strings.LowerAscii(Paths.Extension(Context, Style));
   if (Name <> '') and (Extension <> '.workspace') then
     return Error('A project name requires a .workspace input.');
   end if;

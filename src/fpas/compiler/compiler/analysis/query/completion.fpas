@@ -42,14 +42,17 @@ end record;
 procedure Add(var Results: Answer; Name: string; Kind: string; Signature: string);
 begin
   if Results.Prefix <> '' then
-    const NameText: array of uint8 := Name.ToUtf8Bytes();
-    if NameText.Length() < Results.Prefix.Length() then
+    const PrefixBytes: array of uint8 := Results.Prefix.ToUtf8Bytes();
+    const NameBytes: array of uint8 := Name.ToUtf8Bytes();
+    if NameBytes.Length() < PrefixBytes.Length() then
       return;
     end if;
-    const Began: string := Text.Decode(NameText, 0, Results.Prefix.Length());
-    if Symbols.NameKey(Began) <> Symbols.NameKey(Results.Prefix) then
-      return;
-    end if;
+
+    for Index: int64 := 0 to PrefixBytes.Length() - 1 do
+      if NameBytes[Index] <> PrefixBytes[Index] then
+        return;
+      end if;
+    end for;
   end if;
 
   Results.TotalCount := Results.TotalCount + 1;

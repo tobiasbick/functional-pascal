@@ -210,16 +210,17 @@ begin
   return Machine.Edge(Target := Body.Target, Moves := ArrayList.Finish(Moves));
 end function;
 
+const AssertionPrefix: array of uint8 := 'Std.Test.Assert.'.ToUtf8Bytes();
+
 // The runtime reports the first frame outside Std.Test.Assert as the assertion site.
 function AssertionTarget(Name: array of uint8): boolean;
 begin
-  const Prefix: array of uint8 := 'Std.Test.Assert.'.ToUtf8Bytes();
-  if Name.Length() < Prefix.Length() then
+  if Name.Length() < AssertionPrefix.Length() then
     return false;
   end if;
 
-  for Index: int64 := 0 to Prefix.Length() - 1 do
-    if Name[Index] <> Prefix[Index] then
+  for Index: int64 := 0 to AssertionPrefix.Length() - 1 do
+    if Name[Index] <> AssertionPrefix[Index] then
       return false;
     end if;
   end for;

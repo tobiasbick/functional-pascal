@@ -9,7 +9,7 @@ ensures (Out: int64): (Out >= 0) and (Out < 4294967296);
 begin
   var Value: int64 := 2166136261;
   for Index: int64 := Start to Past - 1 do
-    Value := ((Value xor cast Data[Index] as int64) * 16777619) mod 4294967296;
+    Value := ((Value xor cast Data[Index] as int64) * 16777619) and 4294967295;
   end for;
 
   return Value;
@@ -62,9 +62,14 @@ end function;
 public function Words(Numbers: array of int64): array of uint8;
 ensures (Out: array of uint8): Out.Length() = Numbers.Length() * 4;
 begin
-  var Output: array of uint8 := [];
-  for Value: int64 in Numbers do
-    Output := Output + U32(Value);
+  var Output: array of uint8 := array.CreateFilled(Numbers.Length() * 4, cast 0 as uint8);
+  for Index: int64 := 0 to Numbers.Length() - 1 do
+    const Value: int64 := Numbers[Index];
+    const At: int64 := Index * 4;
+    Output[At] := cast (Value and 255) as uint8;
+    Output[At + 1] := cast ((Value shr 8) and 255) as uint8;
+    Output[At + 2] := cast ((Value shr 16) and 255) as uint8;
+    Output[At + 3] := cast ((Value shr 24) and 255) as uint8;
   end for;
 
   return Output;

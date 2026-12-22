@@ -68,12 +68,6 @@ procedure LockExclusive(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLoc
 @Rt.Routine
 procedure UnlockExclusive(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
 
-@Rt.Routine
-function CloseProvider(
-  Provider: Mem.Address;
-  Flags: uint32
-): int32 external BCrypt name 'BCryptCloseAlgorithmProvider';
-
 // Zero-initialized SRWLOCK at 0 and cached SHA-256 BCRYPT_ALG_HANDLE at 8.
 @Rt.Routine
 function SharedProviderCell(): Mem.Address;

@@ -227,9 +227,13 @@ end function;
 @Rt.Routine
 public function Start(Child: Mem.Address; Scratch: Mem.Address; Target: int32): uint64;
 begin
-  const Max: int64 := MaxFiles(cast 4 as int32); // _SC_OPEN_MAX.
-  if Max <= cast 2 as int64 or Max > cast 2147483647 as int64 then
+  var Max: int64 := MaxFiles(cast 4 as int32); // _SC_OPEN_MAX.
+  if Max <= cast 2 as int64 then
     return cast 22 as uint64;
+  end if;
+
+  if Max > cast 2147483647 as int64 then
+    Max := cast 2147483647 as int64;
   end if;
   const Ends: Mem.Address := Addressing.At(Scratch, cast 256 as uint64);
   var Code: uint64 := Pipe(Ends, cast 1 as uint64);

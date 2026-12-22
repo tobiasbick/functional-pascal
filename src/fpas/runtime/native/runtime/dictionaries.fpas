@@ -330,7 +330,10 @@ begin
   else
     Prefix(Source, Length * cast 2 as uint64 + cast 4 as uint64)
   end if;
-  Objects.Changing(Target);
+  if (Objects.Tag(Target) and cast 3 as uint64) <> cast 0 as uint64 then
+    Objects.Changing(Target);
+  end if;
+
   Mem.StoreU64(Objects.Fields(Target), Length * Layout.WordSize, Key);
   Mem.StoreU64(Objects.Fields(Target), (Length + cast 1 as uint64) * Layout.WordSize, Value);
   Mem.StoreU64(Target, Layout.ObjectLength, Length + cast 2 as uint64);

@@ -61,7 +61,17 @@ begin
     Objects.ShareChildren(Value);
   end if;
 
-  Counts.Retain(Value);
+  if (Threads.Current() <> Mem.NullAddress)
+    and (not Fresh or (Mem.LoadU64(Value, Layout.ObjectLength) = cast 0 as uint64)
+    or (Mem.LoadU8(Value, Layout.ObjectState) <> cast 2 as uint8))
+  then
+    const Worker: Mem.Address := Threads.Pause();
+    Counts.Retain(Value);
+    Threads.Resume(Worker);
+  else
+    Counts.Retain(Value);
+  end if;
+
   return Mem.AddressBits(Value);
 end function;
 

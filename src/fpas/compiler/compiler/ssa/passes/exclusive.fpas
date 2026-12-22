@@ -65,12 +65,18 @@ end function;
 // Mark each value that can hold an exclusive reference. Block parameters join their arguments.
 procedure FindExclusive(C: Context; ReadOnlySelf: array of boolean);
 begin
-  for P: int64 := 0 to C.Graph.Blocks[0].Parameters.Length() - 1 do
-    const Id: int64 := C.Graph.Blocks[0].Parameters[P];
-    if Scratch.GetBool(C.Tracked, Id)
-      and ((P >= ReadOnlySelf.Length()) or not ReadOnlySelf[P])
-    then
-      Scratch.SetBool(C.May, Id, true);
+  const EntryParams: array of int64 := C.Graph.Blocks[0].Parameters;
+  var EntryParam: int64 := 0;
+  for I: int64 := 0 to C.Graph.EntrySlots.Length() - 1 do
+    if C.Graph.EntrySlots[I] < 0 then
+      const Id: int64 := EntryParams[EntryParam];
+      EntryParam := EntryParam + 1;
+      const Formal: int64 := I - C.Graph.CaptureCount;
+      const IsReadOnly: boolean := (Formal >= 0) and (Formal < ReadOnlySelf.Length())
+        and ReadOnlySelf[Formal];
+      if Scratch.GetBool(C.Tracked, Id) and not IsReadOnly then
+        Scratch.SetBool(C.May, Id, true);
+      end if;
     end if;
   end for;
 
@@ -408,22 +414,37 @@ begin
   return true;
 end function;
 
-// Return for each routine which value parameters are only read and never mutated or escaped.
+// Return for each routine which formal value parameters (indexed by ABI parameter position)
+// are only read and never mutated or escaped.
 function FindReadOnly(Graphs: array of Ssa.Graph): ArrayList.Buffer of array of boolean;
 begin
   var Flags: ArrayList.Buffer of array of boolean := ArrayList.Empty();
+  var ParamIdsByGraph: ArrayList.Buffer of array of int64 := ArrayList.Empty();
   for Graph: Ssa.Graph in Graphs do
-    if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+    if (Graph.Blocks.Length() = 0) or Graph.Runtime or (Graph.ParameterCount = 0) then
       ArrayList.Append(var Flags, []);
+      ArrayList.Append(var ParamIdsByGraph, []);
     else
-      const Params: array of int64 := Graph.Blocks[0].Parameters;
-      const Row: array of boolean := array.Generate(
-        Params.Length(), function(P: int64): boolean begin
-          return (Graph.ValueRoles[Params[P]] = Op.RoleValue)
-            and ((P >= Graph.EntrySlots.Length()) or (Graph.EntrySlots[P] < 0));
-        end function
-      );
+      const EntryParams: array of int64 := Graph.Blocks[0].Parameters;
+      var Row: array of boolean := array.CreateFilled(Graph.ParameterCount, false);
+      var ParamIds: array of int64 := array.CreateFilled(Graph.ParameterCount, -1);
+      var EntryParam: int64 := 0;
+      for I: int64 := 0 to Graph.EntrySlots.Length() - 1 do
+        if Graph.EntrySlots[I] < 0 then
+          const Id: int64 := EntryParams[EntryParam];
+          EntryParam := EntryParam + 1;
+          const Formal: int64 := I - Graph.CaptureCount;
+          if (Formal >= 0) and (Formal < Graph.ParameterCount)
+            and (Graph.ValueRoles[Id] = Op.RoleValue)
+          then
+            Row[Formal] := true;
+            ParamIds[Formal] := Id;
+          end if;
+        end if;
+      end for;
+
       ArrayList.Append(var Flags, Row);
+      ArrayList.Append(var ParamIdsByGraph, ParamIds);
     end if;
   end for;
 
@@ -432,19 +453,24 @@ begin
     Changed := false;
     for G: int64 := 0 to Graphs.Length() - 1 do
       const Graph: Ssa.Graph := Graphs[G];
-      if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+      if (Graph.Blocks.Length() = 0) or Graph.Runtime or (Graph.ParameterCount = 0) then
         continue;
       end if;
 
-      const Params: array of int64 := Graph.Blocks[0].Parameters;
+      const ParamIds: array of int64 := ArrayList.Get(ParamIdsByGraph, G);
       var Row: array of boolean := ArrayList.Get(Flags, G);
-      for P: int64 := 0 to Params.Length() - 1 do
-        if Row[P] and not ParamIsReadOnly(Flags, Graph, Params[P]) then
+      var RowChanged: boolean := false;
+      for P: int64 := 0 to ParamIds.Length() - 1 do
+        if Row[P] and (ParamIds[P] >= 0) and not ParamIsReadOnly(Flags, Graph, ParamIds[P]) then
           Row[P] := false;
-          ArrayList.Set(var Flags, G, Row);
-          Changed := true;
+          RowChanged := true;
         end if;
       end for;
+
+      if RowChanged then
+        ArrayList.Set(var Flags, G, Row);
+        Changed := true;
+      end if;
     end for;
   end while;
 

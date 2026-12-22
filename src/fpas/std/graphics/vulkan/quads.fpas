@@ -189,7 +189,7 @@ begin
     const Box: Geometry.Rect := Visible.Unwrap();
     const NewTexture: boolean := (Next = 0) or (Item.Texture <> Previous.Texture);
     const NewBlend: boolean := (Next = 0) or (Item.Blend <> Previous.Blend);
-    if (Next > First) and (NewTexture or NewBlend or (Item.Clip <> Previous.Clip)
+    if (Next > First) and (NewTexture or NewBlend
       or (Next - First = Context.Settings.BatchSize))
     then
       Flush(Commands, Reference, First, Next - First);

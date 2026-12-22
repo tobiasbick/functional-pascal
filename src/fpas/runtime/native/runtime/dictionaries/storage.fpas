@@ -244,6 +244,10 @@ begin
   const At: uint64 := Layout.ObjectFields + Index * Layout.WordSize;
   Mem.StoreU64(ResultObject, At, Slot);
   Mem.StoreU64(ResultObject, At + Layout.WordSize, Value);
+  if (Objects.Tag(Source) and cast 2 as uint64) <> cast 0 as uint64 then
+    Objects.ShareChildren(ResultObject);
+  end if;
+
   return ResultObject;
 end function;
 

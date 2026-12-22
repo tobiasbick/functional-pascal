@@ -183,13 +183,17 @@ begin
   end if;
 
   for Link: UnitObject.LinkEntry in Obj.Links do
+    if (Link.Site < 0) or (Link.Site + 4 > Obj.Code.Length()) then
+      return false;
+    end if;
+
     case cast Link.Kind as uint64 of
       when Code.TargetData:
-        if Link.Ref >= Obj.Code.Length() then
+        if (Link.Ref < 0) or (Link.Ref >= Obj.Code.Length()) then
           return false;
         end if;
       when Code.TargetString:
-        if Link.Ref >= Bundle.Strings.Length() then
+        if (Link.Ref < 0) or (Link.Ref >= Bundle.Strings.Length()) then
           return false;
         end if;
       when Code.TargetTypeTable:

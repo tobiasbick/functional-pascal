@@ -141,8 +141,7 @@ enum {
 /* Word indices in the payload of an active borrow. */
 enum { FPN_BORROW_ROOT = 0, FPN_BORROW_AUTHORITY = 1, FPN_BORROW_PREVIOUS = 2,
        FPN_BORROW_OWNER_FRAME = 3, FPN_BORROW_SLOTS = 4 };
-enum { FPN_BORROW_ACTIVE_TAG = 1,
-       FPN_BORROW_REFERENCES = (1 << FPN_BORROW_AUTHORITY) | (1 << FPN_BORROW_PREVIOUS) };
+enum { FPN_BORROW_ACTIVE_TAG = 1 };
 
 #define FPN_CHECK(condition) _Static_assert(condition, #condition)
 

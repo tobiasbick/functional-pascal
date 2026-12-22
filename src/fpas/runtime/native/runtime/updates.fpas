@@ -24,24 +24,31 @@ begin
     const Shape: uint64 := Mem.LoadU64(Source, Layout.ObjectKind);
     const Kind: uint64 := Shape and cast $ffffffff as uint64;
     const Tag: uint64 := Shape shr 32;
-    if ArrayValue and (Kind = Layout.KindArray) and (Tag <> 0) then
-      if Objects.Exclusive(Source) then
-        Aggregates.WritePacked(Source, Field, Tag, Value);
+    const ValidKind: boolean := if ArrayValue then
+      Aggregates.IsArray(Kind)
+    else
+      (Kind = Layout.KindRecord) or (Kind = Layout.KindVariant)
+    end if;
+    if ValidKind and not Objects.Owned(Source) then
+      if ArrayValue and (Kind = Layout.KindArray) and (Tag <> 0) then
+        if Objects.Exclusive(Source) then
+          Aggregates.WritePacked(Source, Field, Tag, Value);
+          return Mem.AddressBits(Source);
+        end if;
+
+        if Objects.Scalar(Source, Field) = Value then
+          return Mem.AddressBits(Source);
+        end if;
+      elsif Objects.Exclusive(Source) then
+        if Objects.ReadField(Source, Field) <> Value then
+          Objects.WriteField(Source, Field, Value);
+        end if;
+
+        return Mem.AddressBits(Source);
+      elsif Objects.ReadField(Source, Field) = Value then
+        // The unchanged child address lets each enclosing update skip its copy as well.
         return Mem.AddressBits(Source);
       end if;
-
-      if not Objects.Owned(Source) and (Objects.Scalar(Source, Field) = Value) then
-        return Mem.AddressBits(Source);
-      end if;
-    elsif Objects.Exclusive(Source) then
-      if Objects.ReadField(Source, Field) <> Value then
-        Objects.WriteField(Source, Field, Value);
-      end if;
-
-      return Mem.AddressBits(Source);
-    elsif not Objects.Owned(Source) and (Objects.ReadField(Source, Field) = Value) then
-      // The unchanged child address lets each enclosing update skip its copy as well.
-      return Mem.AddressBits(Source);
     end if;
   end if;
 

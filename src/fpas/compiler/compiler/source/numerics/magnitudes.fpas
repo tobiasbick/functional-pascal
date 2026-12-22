@@ -153,6 +153,7 @@ end function;
 
 // Return Limbs shifted left by Bits, adding zero limbs at the low end for whole-word shifts.
 public function BigShiftLeft(Limbs: array of int64; Bits: int64): array of int64;
+requires Bits >= 0;
 begin
   if (Limbs.Length() = 0) or (Bits = 0) then
     return Limbs;

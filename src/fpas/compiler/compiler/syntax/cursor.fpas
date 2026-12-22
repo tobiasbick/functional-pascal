@@ -348,6 +348,7 @@ begin
       and ((NameToken.Tag = Tokens.Kind.Identifier) or (NameToken.Tag = Tokens.Kind.Symbol))
       and (NameToken.Past > NameToken.At)
       and (Spelling.Length() = NameToken.Past - NameToken.At)
+      and (Spelling = NameToken.Word)
     then
       NameIdx := Links.SourceNameCode;
     else

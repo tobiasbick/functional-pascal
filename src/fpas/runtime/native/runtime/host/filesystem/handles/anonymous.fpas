@@ -244,7 +244,7 @@ begin
     end while;
 
     Mem.Zero(Flags, cast 8 as uint64);
-    if not Reading and PipeMode(
+    if not Reading and not Faults.Failed(Reply) and PipeMode(
       File,
       Flags,
       Mem.NullAddress,

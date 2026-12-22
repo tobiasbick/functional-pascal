@@ -268,7 +268,10 @@ begin
     end if;
     const Budget: uint64 := Time.TimeLeft(Started, Timeout, Reply);
     if Budget = cast 0 as uint64 then
-      Faults.Local(Reply, cast 3 as uint64);
+      if not Faults.Failed(Reply) then
+        Faults.Local(Reply, cast 3 as uint64);
+      end if;
+
       return false;
     end if;
 

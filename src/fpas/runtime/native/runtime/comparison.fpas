@@ -180,7 +180,7 @@ function Ordered(Heap: Mem.Address; Left: uint64; Right: uint64): uint64;
 begin
   const A: Mem.Address := Objects.Get(Heap, Left);
   const B: Mem.Address := Objects.Get(Heap, Right);
-  if Objects.Kind(A) = Layout.KindString then
+  if (Objects.Kind(A) = Layout.KindString) and (Objects.Kind(B) = Layout.KindString) then
     return StringOrder(A, B);
   end if;
 

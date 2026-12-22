@@ -151,7 +151,7 @@ begin
   end if;
 
   if (Bytes[Pos] = 90) or (Bytes[Pos] = 122) then
-    return Pos + 1 = Bytes.Length();
+    return (Pos + 1 = Bytes.Length()) and ((Second < 60) or ((Hour = 23) and (Minute = 59)));
   end if;
 
   if ((Bytes[Pos] = 43) or (Bytes[Pos] = 45)) and (Pos + 6 = Bytes.Length())
@@ -172,7 +172,22 @@ begin
         return false;
     end case;
 
-    return (OffH <= 23) and (OffM <= 59);
+    if (OffH > 23) or (OffM > 59) then
+      return false;
+    end if;
+
+    if Second = 60 then
+      const LocalMinutes: int64 := Hour * 60 + Minute;
+      const OffsetMinutes: int64 := OffH * 60 + OffM;
+      const UtcMinutes: int64 := if Bytes[Pos] = 43 then
+        (LocalMinutes - OffsetMinutes + 1440) mod 1440
+      else
+        (LocalMinutes + OffsetMinutes) mod 1440
+      end if;
+      return UtcMinutes = 23 * 60 + 59;
+    end if;
+
+    return true;
   end if;
 
   return false;
@@ -274,6 +289,69 @@ begin
   return true;
 end function;
 
+function IsEmailAtomByte(B: uint8): boolean;
+begin
+  const Code: int64 := cast B as int64;
+  return ((Code >= 48) and (Code <= 57)) or ((Code >= 65) and (Code <= 90))
+    or ((Code >= 97) and (Code <= 122))
+    or (Code in [33, 35, 36, 37, 38, 39, 42, 43, 45, 47, 61, 63, 94, 95, 96, 123, 124, 125, 126]);
+end function;
+
+function ValidEmailLocal(Local: string): boolean;
+begin
+  const Bytes: array of uint8 := Local.ToUtf8Bytes();
+  const Count: int64 := Bytes.Length();
+  if (Count = 0) or (Count > 64) then
+    return false;
+  end if;
+
+  if (Count >= 2) and (Bytes[0] = 34) and (Bytes[Count - 1] = 34) then
+    var I: int64 := 1;
+    while I < Count - 1 do
+      const B: int64 := cast Bytes[I] as int64;
+      if B = 92 then
+        if I + 1 >= Count - 1 then
+          return false;
+        end if;
+
+        const Escaped: int64 := cast Bytes[I + 1] as int64;
+        if (Escaped < 32) or (Escaped = 127) then
+          return false;
+        end if;
+
+        I := I + 2;
+      elsif (B < 32) or (B = 34) or (B = 127) then
+        return false;
+      else
+        I := I + 1;
+      end if;
+    end while;
+
+    return true;
+  end if;
+
+  if (Bytes[0] = 46) or (Bytes[Count - 1] = 46) then
+    return false;
+  end if;
+
+  var PreviousDot: boolean := false;
+  for B: uint8 in Bytes do
+    if B = 46 then
+      if PreviousDot then
+        return false;
+      end if;
+
+      PreviousDot := true;
+    elsif IsEmailAtomByte(B) then
+      PreviousDot := false;
+    else
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 function CheckEmail(Value: string): boolean;
 begin
   case Strings.SplitOnce(Value, '@') of
@@ -288,7 +366,7 @@ begin
         return false;
       end if;
 
-      return CheckHostname(Parts.After);
+      return ValidEmailLocal(Parts.Before) and CheckHostname(Parts.After);
   end case;
 end function;
 
@@ -343,7 +421,7 @@ begin
       FormatResult.Invalid
     end if;
   elsif FormatName = 'ipv6' then
-    return if UriSyntax.IpLiteral(Value) then
+    return if UriSyntax.Ipv6(Value) then
       FormatResult.Valid
     else
       FormatResult.Invalid

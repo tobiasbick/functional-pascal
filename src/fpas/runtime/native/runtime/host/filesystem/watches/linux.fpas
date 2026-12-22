@@ -213,7 +213,7 @@ begin
   end if;
 
   discard Paths.Trim(Name, Mem.LoadU64(Path, Layout.HostSpanLength));
-  const State: Mem.Address := Mem.Allocate(cast 56 as uint64);
+  const State: Mem.Address := Mem.Allocate(cast 4152 as uint64);
   if State = Mem.NullAddress then
     Mem.Free(Name);
     Faults.Local(Reply, cast 2 as uint64);
@@ -388,11 +388,7 @@ begin
     Faults.Local(Reply, cast 4 as uint64);
     return;
   end if;
-  const Data: Mem.Address := Mem.Allocate(cast 4096 as uint64);
-  if Data = Mem.NullAddress then
-    Faults.Local(Reply, cast 2 as uint64);
-    return;
-  end if;
+  const Data: Mem.Address := Addressing.At(State, cast 56 as uint64);
   const Count: int64 := Read(File, Data, cast 4096 as uint64);
   if Count > 0 then
     Decode(State, Data, cast Count as uint64, Names, Reply);
@@ -404,8 +400,6 @@ begin
       Faults.Native(Reply, Code);
     end if;
   end if;
-
-  Mem.Free(Data);
 end procedure;
 
 // Release the owned watch state and its queue. Report a close failure in Reply.

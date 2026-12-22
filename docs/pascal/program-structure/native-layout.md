@@ -257,7 +257,6 @@ with its authority and previous links. Only the two links are managed references
 | `BorrowOwnerFrame` | 3 | Word index of the owner frame address |
 | `BorrowSlots` | 4 | Word index of the first resolved selector |
 | `BorrowActiveTag` | 1 | Object tag for an active borrow |
-| `BorrowReferences` | 6 | Reference mask for the authority and previous borrow slots |
 
 ## Heap and task state
 

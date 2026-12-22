@@ -47,11 +47,13 @@ begin
     Os.Step(State, cast Slice as uint32, Names, Reply);
     if Faults.Failed(
       Reply
-    ) or Text.Length(Names) <> cast 0 as uint64 or Timeout = cast 0 as uint64 or not Clock.Clock(
-      Time,
-      false
-    )
+    ) or Text.Length(Names) <> cast 0 as uint64 or Timeout = cast 0 as uint64
     then
+      return;
+    end if;
+
+    if not Clock.Clock(Time, false) then
+      Faults.Local(Reply, cast 4 as uint64);
       return;
     end if;
     const Elapsed: uint64 := Mem.LoadU64(Time, cast 0 as uint64) - Started;

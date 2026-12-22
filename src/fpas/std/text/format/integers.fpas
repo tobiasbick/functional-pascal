@@ -2,30 +2,43 @@
 
 unit Std.Text.Format.Integers;
 
-function Digit(Value: uint64): string;
+uses Std.Text.Utf8 as Utf8;
+
+function DigitByte(Value: uint64): uint8;
 begin
   if Value < 10 then
-    return string.FromCodePoint(48 + cast Value as int64);
+    return cast (48 + cast Value as int64) as uint8;
   end if;
 
-  return string.FromCodePoint(97 + cast (Value - 10) as int64);
+  return cast (87 + cast Value as int64) as uint8;
 end function;
 
 // Return the base-two, base-eight, base-ten, or base-sixteen digits of Value.
 public function Unsigned64(Value: uint64; Base: uint64): string;
 begin
   if Value < Base then
-    return Digit(Value);
+    return string.FromCodePoint(cast DigitByte(Value) as int64);
   end if;
 
+  const Width: int64 := if Base = 10 then
+    20
+  elsif Base = 16 then
+    16
+  elsif Base = 8 then
+    22
+  else
+    64
+  end if;
+  var Buffer: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  var At: int64 := Width;
   var Rest: uint64 := Value;
-  var Text: string := '';
   repeat
-    Text := Digit(Rest mod Base) + Text;
+    At := At - 1;
+    Buffer[At] := DigitByte(Rest mod Base);
     Rest := Rest div Base;
   until Rest = 0;
 
-  return Text;
+  return Utf8.DecodeSlice(Buffer, At, Width - At).Unwrap();
 end function;
 
 // Return the digits of Value in Base with a minus for a negative value.
@@ -46,14 +59,25 @@ begin
   end if;
 
   const WideBase: uint128 := cast Base as uint128;
+  const Width: int64 := if Base = 10 then
+    39
+  elsif Base = 16 then
+    32
+  elsif Base = 8 then
+    43
+  else
+    128
+  end if;
+  var Buffer: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  var At: int64 := Width;
   var Rest: uint128 := Value;
-  var Text: string := '';
   repeat
-    Text := Digit(cast (Rest mod WideBase) as uint64) + Text;
+    At := At - 1;
+    Buffer[At] := DigitByte(cast (Rest mod WideBase) as uint64);
     Rest := Rest div WideBase;
   until Rest = 0;
 
-  return Text;
+  return Utf8.DecodeSlice(Buffer, At, Width - At).Unwrap();
 end function;
 
 // Return the digits of Value in Base with a minus for a negative value.

@@ -2,6 +2,8 @@
 
 unit Compiler.Backend.X64.Frames.Layout;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.X64.Encoding as Encoding;
@@ -296,8 +298,8 @@ begin
   const ValCount: int64 := Graph.ValueTypes.Length();
   const SlotFrameBuf: Mem.Address := Scratch.NewIdx(SlotCount);
   const ValueFrameBuf: Mem.Address := Scratch.NewIdx(ValCount);
-  var EntryLoadValue: array of int64 := [];
-  var EntryLoadFrame: array of int64 := [];
+  var EntryLoadValueBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var EntryLoadFrameBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Next: int64 := EntryCount;
   var EntryParam: int64 := 0;
   for I: int64 := 0 to EntryCount - 1 do
@@ -308,13 +310,16 @@ begin
       const ParamId: int64 := Graph.Blocks[0].Parameters[EntryParam];
       Scratch.SetIdx(ValueFrameBuf, ParamId, I);
       if Alloc.ValueReg[ParamId] >= 0 then
-        EntryLoadValue := EntryLoadValue + [ParamId];
-        EntryLoadFrame := EntryLoadFrame + [I];
+        ArrayList.Append(var EntryLoadValueBuf, ParamId);
+        ArrayList.Append(var EntryLoadFrameBuf, I);
       end if;
 
       EntryParam := EntryParam + 1;
     end if;
   end for;
+
+  const EntryLoadValue: array of int64 := ArrayList.Finish(EntryLoadValueBuf);
+  const EntryLoadFrame: array of int64 := ArrayList.Finish(EntryLoadFrameBuf);
 
   for S: int64 := 0 to SlotCount - 1 do
     if Scratch.GetIdx(SlotFrameBuf, S) < 0 then

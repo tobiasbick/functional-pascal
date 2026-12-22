@@ -111,6 +111,17 @@ end function;
 @Rt.Routine
 public function EnumObject(Spans: Mem.Address; Tag: uint64; Ordinal: uint64): uint64;
 begin
+  if Spans = Mem.NullAddress then
+    const Fresh: Mem.Address := Objects.Allocate(
+      Layout.KindVariant,
+      cast 1 as uint64,
+      Layout.WordSize
+    );
+    Objects.SetTag(Fresh, Tag);
+    Objects.WriteField(Fresh, cast 0 as uint64, Ordinal);
+    return Mem.AddressBits(Fresh);
+  end if;
+
   const Slots: Mem.Address := SpanSlots(Spans, cast 3 as uint64);
   const Offset: uint64 := (PairHash(
     Tag,
@@ -142,6 +153,12 @@ end function;
 @Rt.Routine
 public function Empty(Spans: Mem.Address; Kind: uint64; Tag: uint64): uint64;
 begin
+  if Spans = Mem.NullAddress then
+    const Fresh: Mem.Address := Objects.Allocate(Kind, cast 0 as uint64, cast 0 as uint64);
+    Objects.SetTag(Fresh, Tag);
+    return Mem.AddressBits(Fresh);
+  end if;
+
   const Slots: Mem.Address := SpanSlots(Spans, cast 4 as uint64);
   const Offset: uint64 := (PairHash(
     Kind,

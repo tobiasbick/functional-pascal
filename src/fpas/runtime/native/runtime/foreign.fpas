@@ -268,6 +268,10 @@ end function;
 @Rt.Routine
 function fpn_c_block_text(Source: Mem.Address; Capacity: uint64): uint64;
 begin
+  if Source = Mem.NullAddress then
+    Objects.Fail(cast 50 as uint64);
+  end if;
+
   var Count: uint64 := cast 0 as uint64;
   while (Count < Capacity) and (Mem.LoadU8(Source, Count) <> cast 0 as uint8) do
     Count := Count + cast 1 as uint64;

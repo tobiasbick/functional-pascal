@@ -152,7 +152,7 @@ end function;
 public function AtSecond(Value: Table; At: int64): ZoneType;
 requires Value.Types.Length() > 0;
 begin
-  if (Value.Changes.Length() = 0) or (At > Value.Changes[Value.Changes.Length() - 1].At) then
+  if (Value.Changes.Length() = 0) or (At >= Value.Changes[Value.Changes.Length() - 1].At) then
     case Value.Tail of
       when Some(const Spec: Recurrence):
         return RecurringType(Spec, At);

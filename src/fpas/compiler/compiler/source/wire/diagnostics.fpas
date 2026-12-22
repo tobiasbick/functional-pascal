@@ -151,14 +151,20 @@ begin
     );
   end if;
   const RelatedCount: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to RelatedCount do
-    Issue.Related := Issue.Related + [
-      Diagnostics.RelatedLocation(
+  if RelatedCount > 0 then
+    var Related: array of Diagnostics.RelatedLocation := array.CreateFilled(
+      RelatedCount,
+      Diagnostics.RelatedLocation(Message := '', Source := Diagnostics.Location())
+    );
+    for Slot: int64 := 0 to RelatedCount - 1 do
+      Related[Slot] := Diagnostics.RelatedLocation(
         Message := Wire.ReadText(var Input),
         Source := ReadLocation(var Input)
-      )
-    ];
-  end for;
+      );
+    end for;
+
+    Issue.Related := Related;
+  end if;
 
   return Issue;
 end function;
@@ -176,22 +182,28 @@ end procedure;
 // Restore diagnostics including ranges, suggestions and structured detail.
 public function Read(var Input: Wire.Reader): array of Diagnostics.Diagnostic;
 begin
-  var Issues: array of Diagnostics.Diagnostic := [];
   if Wire.ReadText(var Input) <> 'diagnostics-2' then
     Input.Valid := false;
     return [];
   end if;
   const Count: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to Count do
+  if Count = 0 then
+    return [];
+  end if;
+  var Loaded: array of Diagnostics.Diagnostic := array.CreateFilled(
+    Count,
+    Diagnostics.Diagnostic(Message := '')
+  );
+  for Slot: int64 := 0 to Count - 1 do
     const Issue: Diagnostics.Diagnostic := ReadOne(var Input);
     if not Input.Valid then
       return [];
     end if;
 
-    Issues := Issues + [Issue];
+    Loaded[Slot] := Issue;
   end for;
 
-  return Issues;
+  return Loaded;
 end function;
 
 end unit;

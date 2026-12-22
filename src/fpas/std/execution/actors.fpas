@@ -151,6 +151,10 @@ where E: Error;
 begin
   case Mailboxes.Receive(Ctx.StateSlot, 0) of
     when Mailboxes.Delivery.Received(const InitialState: S):
+      if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+        return;
+      end if;
+
       case Ctx.Placement of
         when Placement.Shared:
           const Task: Tasks.Handle of (boolean, TurnError) := Tasks.Start(
@@ -165,6 +169,10 @@ begin
           );
           discard Mailboxes.Receive(Ctx.ActiveTask, 0);
           discard Mailboxes.Offer(Ctx.ActiveTask, Task);
+          if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+            Tasks.Cancel(Task);
+            discard Mailboxes.Offer(Ctx.CancelledTask, Task);
+          end if;
         when Placement.Bound(const Target: Dispatchers.Dispatcher):
           if not Dispatchers.Enqueue(
             Target,
@@ -295,6 +303,7 @@ public type Actor of (S, Q, R, E) where E: Error = record
           when None:
             case Mailboxes.Receive(Self.Ctx.CancelledTask, 0) of
               when Mailboxes.Delivery.Received(const Task: Tasks.Handle of (boolean, TurnError)):
+                discard Mailboxes.Offer(Self.Ctx.CancelledTask, Task);
                 discard Tasks.Join(Task);
               when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
                 null;

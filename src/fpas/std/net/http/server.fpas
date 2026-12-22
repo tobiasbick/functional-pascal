@@ -297,8 +297,12 @@ begin
     when Some(const Name: string):
       discard Secure(Client, Name, Group);
     when None:
-      const Link: Transport.Channel := Transport.Channel.PlainTcp(try Net.ShareTcp(Client));
-      discard Exchange(Link, Group.Policy, Group.Handle);
+      case Net.ShareTcp(Client) of
+        when Ok(const Shared: Net.TcpChannel):
+          discard Exchange(Transport.Channel.PlainTcp(Shared), Group.Policy, Group.Handle);
+        when Error(_):
+          null;
+      end case;
   end case;
 
   return Ok(true);
@@ -318,12 +322,15 @@ begin
 
     case Accept(Group) of
       when Error(const Failure: Net.SocketError):
-        if Failure <> Net.SocketError.Timeout then
-          discard Boxes.Send(Group.Done, Some(Failure));
-          return Error(Failure);
-        end if;
-
-        discard Boxes.Send(Group.Gate, true);
+        case Failure of
+          when Net.SocketError.Timeout, Net.SocketError.ConnectionRefused, Net.SocketError.Unreachable:
+            if Boxes.Send(Group.Gate, true) = Boxes.Admission.Closed then
+              break;
+            end if;
+          when Net.SocketError.InvalidAddress, Net.SocketError.AddressInUse, Net.SocketError.ConnectionClosed, Net.SocketError.AccessDenied, Net.SocketError.Limit, Net.SocketError.Busy, Net.SocketError.Other:
+            discard Boxes.Send(Group.Done, Some(Failure));
+            return Error(Failure);
+        end case;
       when Ok(const Again: boolean):
         if not Again then
           break;

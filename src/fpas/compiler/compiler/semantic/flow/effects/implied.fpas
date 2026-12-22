@@ -266,17 +266,6 @@ begin
   );
 end function;
 
-procedure AddTarget(var Found: Findings; Signature: int64; Callee: int64);
-begin
-  const Known: array of int64 := case Maps.TryGet(Found.Targets, Signature) of
-    when Some(const Earlier: array of int64): Earlier;
-    when None: [];
-  end case;
-  if not (Callee in Known) then
-    Maps.Set(var Found.Targets, Signature, Known + [Callee]);
-  end if;
-end procedure;
-
 // Record the calls that Site implies in the instance Active.
 procedure Expand(
   var State: Model.WorkspaceSemantics;
@@ -297,7 +286,7 @@ begin
       const Signature: int64 := Generics.Substitute(var State, TypeId, Active.Bound);
       const Callee: int64 := Instantiate(State, var Work, Active, SymbolId, Bound);
       if (Callee >= 0) and IsConcrete(State, Signature) then
-        AddTarget(var Work.Found, Signature, Callee);
+        Graphs.AddEdge(var Work.Found.Targets, Signature, Callee);
       end if;
     when Sites.Action.Method(const Receiver: int64, const Name: string):
       const Actual: int64 := Generics.Substitute(var State, Receiver, Active.Bound);

@@ -377,7 +377,10 @@ begin
     end if;
 
     const Header: Ssa.Block := Out.Blocks[H];
-    if (Out.Blocks[Pre].Terminator <> Op.TermJump) or (Header.Terminator <> Op.TermBranch) then
+    if (Out.Blocks[Pre].Terminator <> Op.TermJump)
+      or (Out.Blocks[Latch].Terminator <> Op.TermJump)
+      or (Header.Terminator <> Op.TermBranch)
+    then
       continue;
     end if;
     const CondId: int64 := Origin(Out, A, Header.Operand);

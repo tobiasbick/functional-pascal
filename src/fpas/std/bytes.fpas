@@ -61,7 +61,13 @@ ensures Data.Count <= MaxLength;
 begin
   const At: int64 := Data.Count;
   if At = Data.Storage.Length() then
-    Data.Storage := Data.Storage + [Item];
+    if (At = 0) and (Data.Reserved > 0) and (Data.Reserved <= 1048576) then
+      var Initial: array of uint8 := array.CreateFilled(Data.Reserved, cast 0 as uint8);
+      Initial[0] := Item;
+      Data.Storage := Initial;
+    else
+      Data.Storage := Data.Storage + [Item];
+    end if;
   else
     Data.Storage[At] := Item;
   end if;

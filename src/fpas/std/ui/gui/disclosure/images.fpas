@@ -64,13 +64,17 @@ begin
   const Path: string := Composition.ScopeId(Scope, Id);
   var Result: uint64 := 0;
   var Previous: uint64 := 0;
+  var CachedWidth: int32 := 0;
+  var CachedHeight: int32 := 0;
   case Map.TryGet(Buffers.Images, Path) of
     when Some(const Cached: Editors.Texture):
       if Frame.Live or (Cached.Revision = Revision) then
         return Cached.Handle;
       end if;
 
-      if (Width <> Cached.Width) or (Height <> Cached.Height) then
+      CachedWidth := Cached.Width;
+      CachedHeight := Cached.Height;
+      if (Width <> 0) and ((Width <> Cached.Width) or (Height <> Cached.Height)) then
         Previous := Cached.Handle;
       else
         Result := Cached.Handle;
@@ -88,6 +92,11 @@ begin
   then
     Frame.Failure := Some('Invalid image dimensions.');
     return 0;
+  end if;
+
+  if (Result <> 0) and ((P.Width <> CachedWidth) or (P.Height <> CachedHeight)) then
+    Previous := Result;
+    Result := 0;
   end if;
 
   using const Bytes: C.Block of uint8 := C.Allocate(P.Data.Length());

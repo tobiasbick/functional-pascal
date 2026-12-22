@@ -326,8 +326,8 @@ begin
             return HopOutcome.Failed(
               Cause,
               Written or WorkerWritten,
-              Delivered or HeadReceived,
-              WasReused
+              Delivered,
+              WasReused and not HeadReceived
             );
         end case;
       when Mailboxes.Delivery.TimedOut:

@@ -12,8 +12,8 @@ uses Std.Net.Http.Transport as Transport;
 uses Std.Net.Http.Wire as Wire;
 uses Std.Net.Sockets as Net;
 uses Std.Text.Format as Format;
-uses Std.Text.Parse as Parse;
 uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 // Routing decision for one HTTP or HTTPS hop.
 public type Route = enum
@@ -38,13 +38,18 @@ begin
 
   const Host: string := Strings.LowerAscii(At.Host);
   const PortText: string := Format.UInt64(cast At.Port as uint64, Format.Radix.Decimal);
-  if Pattern = Host + ':' + PortText then
+  const Authority: string := Strings.LowerAscii(ConnectAuthority(At));
+  if (Pattern = Host + ':' + PortText) or (Pattern = Authority) then
     return true;
   end if;
 
   if Strings.StartsWith(Pattern, '.') then
     const Suffix: string := Strings.Slice(Pattern, 1, Pattern.Length() - 1);
     return (Host = Suffix) or Strings.EndsWith(Host, Pattern);
+  end if;
+
+  if At.Literal and (Pattern = '[' + Host + ']') then
+    return true;
   end if;
 
   return Host = Pattern;
@@ -187,14 +192,19 @@ begin
     when Some(const Value: string):
       case Hash.Sha256(Value.ToUtf8Bytes()) of
         when Ok(const Digest: array of uint8):
-          var Hex: string := '';
-          for Byte: uint8 in Digest do
-            Hex := Hex + Format.UInt64(cast Byte as uint64, Format.Radix.Hexadecimal) + '.';
+          const Digits: string := '0123456789abcdef';
+          var Out: array of uint8 := array.CreateFilled(Digest.Length() * 2, cast 0 as uint8);
+          for I: int64 := 0 to Digest.Length() - 1 do
+            const B: int64 := cast Digest[I] as int64;
+            Out[I * 2] := cast (cast Digits[B shr 4] as int64) as uint8;
+            Out[I * 2 + 1] := cast (cast Digits[B and 15] as int64) as uint8;
           end for;
 
-          return Hex;
+          return Utf8.Decode(Out).Unwrap();
         when Error(_):
-          return 'set';
+          // Fail closed: isolate unhashable auth tags by their raw credential text length and value.
+          return 'raw:' + Format.UInt64(cast Value.Length() as uint64, Format.Radix.Decimal) + ':' +
+            Value;
       end case;
   end case;
 end function;

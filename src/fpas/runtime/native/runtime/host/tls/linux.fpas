@@ -436,6 +436,8 @@ begin
       Mem.StoreU8(Stream, cast 20 as uint64, cast 1 as uint8);
       Execution.Advance();
       if not Wire.WaitFree(Stream, cast 20 as uint64, Started, Timeout, Reply) then
+        Mem.StoreU8(Stream, cast 19 as uint64, cast 0 as uint8);
+        Execution.Advance();
         return false;
       end if;
     end if;
@@ -446,8 +448,14 @@ begin
     Execution.Advance();
   end if;
 
-  if not Ready and Objects.ReadU32(Reply, cast 4 as uint64) <> Layout.TlsTimeout then
-    Faults.Local(Reply, Layout.TlsTransport);
+  if not Ready then
+    const Kind: uint64 := case Objects.ReadU32(Reply, cast 4 as uint64) of
+      when 2: Layout.TlsLimit;
+      when 3: Layout.TlsTimeout;
+      when 7: Layout.TlsClosed;
+      else Layout.TlsTransport;
+    end case;
+    Faults.Local(Reply, Kind);
   end if;
 
   return Ready;

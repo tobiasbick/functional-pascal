@@ -115,35 +115,25 @@ function UsedAfter(
   Value: int64;
   Start: int64;
   LiveOut: Mem.Address;
-  Row: int64
+  Row: int64;
+  LastUse: Mem.Address
 ): boolean;
 begin
   if (Body.Operand = Value) or Scratch.BitTest(LiveOut, Row, Value) then
     return true;
   end if;
 
-  for I: int64 := Start to Body.Operations.Length() - 1 do
-    if Value in Body.Operations[I].Inputs then
-      return true;
-    end if;
-  end for;
-
-  return false;
-end function;
-
-function FindOp(Body: Ssa.Block; Value: int64): int64;
-begin
-  for I: int64 := 0 to Body.Operations.Length() - 1 do
-    if Body.Operations[I].Destination = Value then
-      return I;
-    end if;
-  end for;
-
-  return -1;
+  return Scratch.GetIdx(LastUse, Value) >= Start;
 end function;
 
 // Report whether Left and Right name the same storage or component path within Body.
-function SameBase(Body: Ssa.Block; Left: int64; Right: int64; Depth: int64): boolean;
+function SameBase(
+  Body: Ssa.Block;
+  DefOp: Mem.Address;
+  Left: int64;
+  Right: int64;
+  Depth: int64
+): boolean;
 begin
   if Left = Right then
     return true;
@@ -153,8 +143,8 @@ begin
     return false;
   end if;
 
-  const PosL: int64 := FindOp(Body, Left);
-  const PosR: int64 := FindOp(Body, Right);
+  const PosL: int64 := Scratch.GetIdx(DefOp, Left);
+  const PosR: int64 := Scratch.GetIdx(DefOp, Right);
   if (PosL < 0) or (PosR < 0) then
     return false;
   end if;
@@ -171,10 +161,36 @@ begin
     when Op.LoadBorrow:
       return OpL.Inputs[0] = OpR.Inputs[0];
     when Op.GetField:
-      return (OpL.Aux0 = OpR.Aux0) and SameBase(Body, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
+      return (OpL.Aux0 = OpR.Aux0)
+        and SameBase(Body, DefOp, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
     when Op.GetIndex, Op.ProvenElementRead:
       return (OpL.Inputs[1] = OpR.Inputs[1])
-        and SameBase(Body, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
+        and SameBase(Body, DefOp, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
+    else
+      return false;
+  end case;
+end function;
+
+// Report whether Step can alias Load before the updated result is stored back.
+function SkippedLoadAliases(
+  Body: Ssa.Block;
+  DefOp: Mem.Address;
+  ParentOf: Mem.Address;
+  Load: Ssa.Instruction;
+  Step: Ssa.Instruction
+): boolean;
+begin
+  case Step.Kind of
+    when Op.SlotLoad:
+      return ((Load.Kind = Op.SlotLoad) and (Step.Aux0 = Load.Aux0))
+        or (Load.Kind = Op.LoadBorrow);
+    when Op.GlobalGet:
+      return ((Load.Kind = Op.GlobalGet) and (Step.Aux0 = Load.Aux0))
+        or (Load.Kind = Op.LoadBorrow);
+    when Op.ProvenElementRead:
+      return (Step.Inputs[0] = Load.Destination)
+        or SameBase(Body, DefOp, Step.Inputs[0], Load.Destination, 4)
+        or IsDescendant(ParentOf, Step.Inputs[0], Load.Destination);
     else
       return false;
   end case;
@@ -184,6 +200,9 @@ end function;
 // operation in between that can trap or observe the storage.
 function StoresBack(
   Body: Ssa.Block;
+  DefOp: Mem.Address;
+  LastUse: Mem.Address;
+  ParentOf: Mem.Address;
   Load: Ssa.Instruction;
   At: int64;
   LiveOut: Mem.Address;
@@ -191,10 +210,16 @@ function StoresBack(
 ): boolean;
 begin
   const Result: int64 := Body.Operations[At].Destination;
+  const IsRootLoad: boolean := Load.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow];
   var Next: int64 := At + 1;
   while (Next < Body.Operations.Length()) and (Body.Operations[Next].Kind in [
     Op.ConstBits, Op.SlotLoad, Op.GlobalGet, Op.ProvenElementRead
   ]) do
+    const Step: Ssa.Instruction := Body.Operations[Next];
+    if IsRootLoad and SkippedLoadAliases(Body, DefOp, ParentOf, Load, Step) then
+      return false;
+    end if;
+
     Next := Next + 1;
   end while;
 
@@ -212,25 +237,41 @@ begin
     when Op.LoadBorrow: (Store.Kind = Op.StoreBorrow) and (Store.Inputs[0] = Load.Inputs[0])
       and (Store.Inputs[1] = Result);
     when Op.GetField: (Store.Kind = Op.ReplaceField)
-      and SameBase(Body, Load.Inputs[0], Store.Inputs[0], 4)
+      and SameBase(Body, DefOp, Load.Inputs[0], Store.Inputs[0], 4)
       and (Store.Aux0 = Load.Aux0) and (Store.Inputs[1] = Result);
     when Op.GetIndex, Op.ProvenElementRead: (Store.Kind = Op.ReplaceIndex)
-      and SameBase(Body, Load.Inputs[0], Store.Inputs[0], 4)
+      and SameBase(Body, DefOp, Load.Inputs[0], Store.Inputs[0], 4)
       and (Store.Inputs[1] = Load.Inputs[1]) and (Store.Inputs[2] = Result);
     else false;
   end case;
   if not Matches then
     return false;
   end if;
-  const ParentFree: boolean := (Load.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow])
-    or not UsedAfter(Body, Store.Inputs[0], Next + 1, LiveOut, Row);
-  return ParentFree and not UsedAfter(Body, Result, Next + 1, LiveOut, Row);
+
+  if not IsRootLoad then
+    // A nested update may reload a parent solely to rebuild Store.Inputs[0], but any skipped
+    // load that survives past Store would observe the in-place mutation.
+    for K: int64 := At + 1 to Next - 1 do
+      const Step: Ssa.Instruction := Body.Operations[K];
+      if (Step.Kind in [Op.SlotLoad, Op.GlobalGet, Op.ProvenElementRead])
+        and (Step.Destination >= 0)
+        and UsedAfter(Body, Step.Destination, Next + 1, LiveOut, Row, LastUse)
+      then
+        return false;
+      end if;
+    end for;
+  end if;
+  const ParentFree: boolean := IsRootLoad
+    or not UsedAfter(Body, Store.Inputs[0], Next + 1, LiveOut, Row, LastUse);
+  return ParentFree and not UsedAfter(Body, Result, Next + 1, LiveOut, Row, LastUse);
 end function;
 
 // Return the state of the value that operation At of Body loads.
 function Judge(
   ReadOnly: ArrayList.Buffer of array of boolean;
   Body: Ssa.Block;
+  DefOp: Mem.Address;
+  LastUse: Mem.Address;
   At: int64;
   States: Mem.Address;
   ParentOf: Mem.Address;
@@ -246,23 +287,26 @@ begin
 
   var Last: int64 := At;
   var Uses: int64 := 0;
-  for I: int64 := At + 1 to Body.Operations.Length() - 1 do
-    const Step: Ssa.Instruction := Body.Operations[I];
-    for Index: int64 := 0 to Step.Inputs.Length() - 1 do
-      if Step.Inputs[Index] = Value then
-        if not ReadsCall(ReadOnly, Step, Index) or (I - At > Window) then
-          return Shared;
-        end if;
+  const LastIdx: int64 := Scratch.GetIdx(LastUse, Value);
+  if LastIdx > At then
+    for I: int64 := At + 1 to LastIdx do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+        if Step.Inputs[Index] = Value then
+          if not ReadsCall(ReadOnly, Step, Index) or (I - At > Window) then
+            return Shared;
+          end if;
 
-        Uses := if Last = I then
-          Uses + 1
-        else
-          1
+          Uses := if Last = I then
+            Uses + 1
+          else
+            1
+          end if;
+          Last := I;
         end if;
-        Last := I;
-      end if;
+      end for;
     end for;
-  end for;
+  end if;
 
   for I: int64 := At + 1 to Last - 1 do
     if Disturbs(States, ParentOf, Load, Body.Operations[I]) then
@@ -282,7 +326,7 @@ begin
     Op.DictRemove
   ])
     and (Final.Inputs[0] = Value) and (Uses = 1)
-    and StoresBack(Body, Load, Last, LiveOut, Row)
+    and StoresBack(Body, DefOp, LastUse, ParentOf, Load, Last, LiveOut, Row)
   then
     Taken
   else
@@ -302,7 +346,10 @@ public procedure Classify(
   States: Mem.Address
 );
 begin
-  const ParentOf: Mem.Address := Scratch.NewU64(Graph.ValueTypes.Length());
+  const N: int64 := Graph.ValueTypes.Length();
+  const ParentOf: Mem.Address := Scratch.NewU64(N);
+  const DefOp: Mem.Address := Scratch.NewIdx(N);
+  const LastUse: Mem.Address := Scratch.NewIdx(N);
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Destination >= 0) and Scratch.GetBool(Tracked, Step.Destination) then
@@ -321,17 +368,41 @@ begin
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
     for At: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[At];
+      if Step.Destination >= 0 then
+        Scratch.SetIdx(DefOp, Step.Destination, At);
+      end if;
+
+      for Id: int64 in Step.Inputs do
+        Scratch.SetIdx(LastUse, Id, At);
+      end for;
+    end for;
+
+    for At: int64 := 0 to Body.Operations.Length() - 1 do
       const Id: int64 := Body.Operations[At].Destination;
       if (Id >= 0) and (StateOf(States, Id) <> Direct) then
         Mem.StoreU8(
           States,
           cast Id as uint64,
-          Judge(ReadOnly, Body, At, States, ParentOf, LiveOut, B * Words)
+          Judge(ReadOnly, Body, DefOp, LastUse, At, States, ParentOf, LiveOut, B * Words)
         );
       end if;
     end for;
+
+    for At: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[At];
+      if Step.Destination >= 0 then
+        Scratch.SetIdx(DefOp, Step.Destination, -1);
+      end if;
+
+      for Id: int64 in Step.Inputs do
+        Scratch.SetIdx(LastUse, Id, -1);
+      end for;
+    end for;
   end for;
 
+  Scratch.Free(LastUse);
+  Scratch.Free(DefOp);
   Scratch.Free(ParentOf);
 end procedure;
 

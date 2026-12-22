@@ -156,7 +156,7 @@ begin
   end if;
 
   Mem.Zero(Scratch, cast 144 as uint64);
-  Objects.WriteU32(Scratch, cast 16 as uint64, cast $2000 as uint64); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+  Objects.WriteU32(Scratch, cast 16 as uint64, cast $2800 as uint64); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK.
   if SetJob(Handle, cast 9 as int32, Scratch, cast 144 as uint32) <> cast 0 as int32 then
     return Handle;
   end if;
@@ -259,13 +259,13 @@ begin
   else
     cast $80404 as uint32
   end if;
-  const Created: boolean := Initialized and ConfigureStartup(
+  const Prepared: boolean := Initialized and ConfigureStartup(
     Scratch,
     Attributes,
     Inherited,
     ConsoleHandle
-  )
-    and CreateProcess(
+  );
+  var Created: boolean := Prepared and CreateProcess(
     Mem.NullAddress,
     Command,
     Mem.NullAddress,
@@ -277,6 +277,22 @@ begin
     Scratch,
     Info
   ) <> cast 0 as int32;
+  if Prepared and not Created and Detached and (Faults.Last() = cast 5 as uint64) then
+    // Retry without CREATE_BREAKAWAY_FROM_JOB when the caller's job forbids breakaway.
+    Created := CreateProcess(
+      Mem.NullAddress,
+      Command,
+      Mem.NullAddress,
+      Mem.NullAddress,
+      Inherit,
+      Flags and cast $feffffff as uint32,
+      Env,
+      WorkDir,
+      Scratch,
+      Info
+    ) <> cast 0 as int32;
+  end if;
+
   if not Created then
     LaunchError(Reply, Faults.Last());
   end if;

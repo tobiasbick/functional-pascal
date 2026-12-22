@@ -60,13 +60,17 @@ function Collect(List: Snapshot): result of (array of Model.Output, Pcm.AudioErr
 begin
   var DefaultId: string := '';
   var Found: array of Model.Output := [];
-  for Index: int64 := 0 to 512 do
+  while true do
     case Boxes.Receive(List, 0) of
       when Boxes.Delivery.Received(const Item: Notice):
         case Item of
           when Notice.Selected(const Id: string):
             DefaultId := Id;
           when Notice.Device(const Device: Model.Output):
+            if Found.Length() >= 512 then
+              return Error(Pcm.AudioError.LimitExceeded);
+            end if;
+
             Found := Found + [Device];
           when Notice.Failed:
             return Error(Pcm.AudioError.DeviceLost);
@@ -78,7 +82,7 @@ begin
 
         return Ok(Found);
     end case;
-  end for;
+  end while;
 
   return Error(Pcm.AudioError.LimitExceeded);
 end function;
@@ -90,7 +94,7 @@ public function Read(
 ensures (Value: result of (array of Model.Output, Pcm.AudioError)): not Value.IsOk()
   or (Value.Unwrap().Length() <= 512);
 begin
-  const List: Snapshot := Boxes.Open(513);
+  const List: Snapshot := Boxes.Open(514);
   using const Pin: C.Pinned of Snapshot := C.Pin(List);
   const Done: result of (boolean, Pcm.AudioError) := Query(Pin.Handle());
   Boxes.Close(List);

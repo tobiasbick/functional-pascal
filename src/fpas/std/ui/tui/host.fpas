@@ -41,13 +41,30 @@ end function;
 function Receive of (TModel, TMsg, THost)(
   Device: Console.Terminal;
   var State: Headless.Session of (TModel, TMsg, THost);
+  var PendingEvent: option of Console.Event;
   WaitMs: uint64
 ): result of (boolean, RunError);
 begin
+  case PendingEvent of
+    when Some(const Held: Console.Event):
+      if Headless.Send(var State, Held) = Mvu.Admission.Full then
+        return Ok(false);
+      end if;
+
+      PendingEvent := None;
+      return Ok(true);
+    when None:
+      null;
+  end case;
+
   const Pending: option of Console.Event := try TerminalResult(Console.ReadEvent(Device, WaitMs));
   case Pending of
     when Some(const Input: Console.Event):
-      discard Headless.Send(var State, Input);
+      if Headless.Send(var State, Input) = Mvu.Admission.Full then
+        PendingEvent := Some(Input);
+        return Ok(false);
+      end if;
+
       return Ok(true);
     when None:
       return Ok(false);
@@ -61,6 +78,7 @@ function Drive of (TModel, TMsg, THost)(
 ): result of (boolean, RunError);
 begin
   var Front: Frames.Buffer := Frames.Buffer();
+  var PendingEvent: option of Console.Event := None;
   discard try TerminalResult(Frames.Present(Device, var Front, State.Display.Picture));
 
   while true do
@@ -75,7 +93,7 @@ begin
         null;
     end case;
 
-    if try Receive(Device, var State, 0) then
+    if try Receive(Device, var State, var PendingEvent, 0) then
       continue;
     end if;
 
@@ -83,7 +101,7 @@ begin
       if Runner.HasWork(Work) then
         discard Runner.Wait(var Work, 25);
       else
-        discard try Receive(Device, var State, 1000);
+        discard try Receive(Device, var State, var PendingEvent, 1000);
       end if;
     end if;
   end while;

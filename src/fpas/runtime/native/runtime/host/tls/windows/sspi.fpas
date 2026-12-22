@@ -213,19 +213,7 @@ begin
     return;
   end if;
 
-  const Gap: uint64 := Total - Extra;
-  var Offset: uint64 := cast 0 as uint64;
-  while Offset < Extra do
-    const Remaining: uint64 := Extra - Offset;
-    // Keep each copy disjoint so the source remains valid during compaction.
-    const Count: uint64 := if Remaining < Gap then
-      Remaining
-    else
-      Gap
-    end if;
-    Mem.Copy(Addressing.At(Bytes, Offset), Addressing.At(Bytes, Gap + Offset), Count);
-    Offset := Offset + Count;
-  end while;
+  Mem.Copy(Bytes, Addressing.At(Bytes, Total - Extra), Extra);
 end procedure;
 
 // Report a native Schannel failure and preserve the original status.

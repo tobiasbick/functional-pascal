@@ -13,6 +13,7 @@ uses Std.Process.Native as Clock;
 uses Std.Test.Native as Bytes;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Analysis as Analysis;
@@ -44,32 +45,71 @@ begin
   EventsUi.Publish('{"event":"output","stream":' + Json.Quote(Stream) + Payload + '}');
 end procedure;
 
+function ReadTail(Path: string; Offset: int64): result of (array of uint8, Fs.IoError);
+begin
+  using const Input: Files.Reader := try Files.OpenRead(Path);
+  const Total: uint64 := try Files.Size(Input);
+  if Total <= cast Offset as uint64 then
+    return Ok([]);
+  end if;
+
+  discard try Files.Seek(Input, cast Offset as uint64);
+  var Chunks: array of array of uint8 := [];
+  var Size: int64 := 0;
+  while true do
+    const Chunk: array of uint8 := try Files.ReadChunk(Input, cast 65536 as uint64);
+    if Chunk.Length() = 0 then
+      break;
+    end if;
+
+    Chunks := Chunks + [Chunk];
+    Size := Size + Chunk.Length();
+  end while;
+
+  if Chunks.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  if Chunks.Length() = 1 then
+    return Ok(Chunks[0]);
+  end if;
+
+  var Pending: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  var At: int64 := 0;
+  for Chunk: array of uint8 in Chunks do
+    for I: int64 := 0 to Chunk.Length() - 1 do
+      Pending[At + I] := Chunk[I];
+    end for;
+
+    At := At + Chunk.Length();
+  end for;
+
+  return Ok(Pending);
+end function;
+
 procedure ReadEvents(Path: string; var Published: int64; var Failed: boolean);
 begin
-  case Fs.Stat(Path) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Size <= cast Published as uint64:
-      return;
-    when Ok(_):
-      null;
+  var Pending: array of uint8 := [];
+  case ReadTail(Path, Published) of
+    when Ok(const Data: array of uint8):
+      Pending := Data;
     when Error(_):
       return;
   end case;
 
-  case Fs.ReadBytes(Path) of
-    when Ok(const Data: array of uint8):
-      for Index: int64 := Published to Data.Length() - 1 do
-        if Data[Index] = 10 then
-          const Text: string := Utf8.Decode(
-            Bytes.SliceBytes(Data, Published, Index - Published)
-          ).Unwrap();
-          EventsUi.Publish(Text);
-          Failed := Failed or ('{"event":"error",' in Text);
-          Published := Index + 1;
-        end if;
-      end for;
-    when Error(_):
-      null;
-  end case;
+  var Start: int64 := 0;
+  for Index: int64 := 0 to Pending.Length() - 1 do
+    if Pending[Index] = 10 then
+      const Text: string := Utf8.Decode(
+        Bytes.SliceBytes(Pending, Start, Index - Start)
+      ).Unwrap();
+      EventsUi.Publish(Text);
+      Failed := Failed or Strings.StartsWith(Text, '{"event":"error",');
+      Start := Index + 1;
+    end if;
+  end for;
+
+  Published := Published + Start;
 end procedure;
 
 procedure WriteExit(Status: Child.ExitStatus; Failed: boolean);

@@ -289,6 +289,11 @@ end procedure;
 public procedure Erase(var Screen: Model; Mode: int64; Whole: boolean);
 ensures Screen.LastCell = -1;
 begin
+  if not (Mode in [0, 1, 2]) then
+    Screen.LastCell := -1;
+    return;
+  end if;
+
   const RowFirst: int64 := Screen.Active.Row * Screen.Columns;
   const Here: int64 := RowFirst + Bound(Screen.Active.Column, Screen.Columns);
   const First: int64 := if Mode = 0 then

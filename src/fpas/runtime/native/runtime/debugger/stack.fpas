@@ -6,6 +6,7 @@ uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Debugger.Commands as Commands;
 uses Native.Runtime.Debugger.Events as Events;
 uses Native.Runtime.FrameLocation as Trace;
+uses Native.Runtime.Frames.Objects as FrameObjects;
 uses Native.Runtime.Index as HeapIndex;
 uses Native.Runtime.Json as Json;
 uses Native.Runtime.Numbers.Display as NumberText;
@@ -141,9 +142,19 @@ begin
 end procedure;
 
 @Rt.Routine
-procedure ManagedValue(Out: Mem.Address; Heap: Mem.Address; Value: uint64; Scratch: Mem.Address);
+procedure ManagedValue(
+  Out: Mem.Address;
+  Heap: Mem.Address;
+  Frame: Mem.Address;
+  Value: uint64;
+  Scratch: Mem.Address
+);
 begin
-  const ObjectAddress: Mem.Address := HeapIndex.Lookup(Heap, Value);
+  var ObjectAddress: Mem.Address := HeapIndex.Lookup(Heap, Value);
+  if ObjectAddress = Mem.NullAddress then
+    ObjectAddress := FrameObjects.Find(Frame, Value);
+  end if;
+
   if ObjectAddress = Mem.NullAddress then
     Text.Append(Out, Mem.Text('"kind":"unavailable","value":null'));
     return;
@@ -181,6 +192,7 @@ end procedure;
 procedure BindingValue(
   Out: Mem.Address;
   Heap: Mem.Address;
+  Frame: Mem.Address;
   TypeId: uint64;
   Value: uint64;
   Scratch: Mem.Address
@@ -208,16 +220,86 @@ begin
     end if;
 
     Text.AppendByte(Out, cast 34 as uint8);
-  elsif TypeId = Layout.TypeFloat64 then
+  elsif (TypeId = Layout.TypeFloat16) or (TypeId = Layout.TypeFloat32)
+    or (TypeId = Layout.TypeFloat64)
+  then
     Mem.StoreU64(Scratch, cast 0 as uint64, Value);
     Mem.StoreU64(Scratch, cast 8 as uint64, cast 0 as uint64);
     const Digits: Mem.Address := Addressing.At(Scratch, cast 16 as uint64);
     const Count: uint64 := NumberText.Write(TypeId, Scratch, Digits);
-    Text.Append(Out, Mem.Text('"kind":"float64","value":"'));
+    Text.Append(
+      Out, if TypeId = Layout.TypeFloat16 then
+        Mem.Text('"kind":"float16","value":"')
+      elsif TypeId = Layout.TypeFloat32 then
+        Mem.Text('"kind":"float32","value":"')
+      else
+        Mem.Text('"kind":"float64","value":"')
+      end if
+    );
     Text.AppendBytes(Out, Digits, Count);
     Text.AppendByte(Out, cast 34 as uint8);
+  elsif TypeId = Layout.TypeChar then
+    var Count: uint64 := cast 0 as uint64;
+    if Value < cast 128 as uint64 then
+      Mem.StoreU8(Scratch, cast 0 as uint64, cast Value as uint8);
+      Count := cast 1 as uint64;
+    elsif Value < cast 2048 as uint64 then
+      Mem.StoreU8(
+        Scratch,
+        cast 0 as uint64,
+        cast (cast 192 as uint64 or (Value shr cast 6 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 1 as uint64,
+        cast (cast 128 as uint64 or (Value and cast 63 as uint64)) as uint8
+      );
+      Count := cast 2 as uint64;
+    elsif Value < cast 65536 as uint64 then
+      Mem.StoreU8(
+        Scratch,
+        cast 0 as uint64,
+        cast (cast 224 as uint64 or (Value shr cast 12 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 1 as uint64,
+        cast (cast 128 as uint64 or ((Value shr cast 6 as uint64) and cast 63 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 2 as uint64,
+        cast (cast 128 as uint64 or (Value and cast 63 as uint64)) as uint8
+      );
+      Count := cast 3 as uint64;
+    else
+      Mem.StoreU8(
+        Scratch,
+        cast 0 as uint64,
+        cast (cast 240 as uint64 or (Value shr cast 18 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 1 as uint64,
+        cast (cast 128 as uint64 or ((Value shr cast 12 as uint64) and cast 63 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 2 as uint64,
+        cast (cast 128 as uint64 or ((Value shr cast 6 as uint64) and cast 63 as uint64)) as uint8
+      );
+      Mem.StoreU8(
+        Scratch,
+        cast 3 as uint64,
+        cast (cast 128 as uint64 or (Value and cast 63 as uint64)) as uint8
+      );
+      Count := cast 4 as uint64;
+    end if;
+
+    Text.Append(Out, Mem.Text('"kind":"char","value":'));
+    Json.Span(Out, Scratch, Count, Addressing.At(Scratch, cast 16 as uint64));
   else
-    ManagedValue(Out, Heap, Value, Scratch);
+    ManagedValue(Out, Heap, Frame, Value, Scratch);
   end if;
 end procedure;
 
@@ -334,6 +416,7 @@ begin
       BindingValue(
         Out,
         Heap,
+        Frame,
         Objects.ReadU32(Binding, Layout.DebugBindingType),
         ValueBits(Frame, Binding),
         Scratch

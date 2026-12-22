@@ -135,20 +135,20 @@ end function;
 
 function OffsetAtColumn(Text: string; Column: int64): int64;
 begin
-  const Prefix: string := Tui.Clip(Text, Column);
-  if Strings.StartsWith(Text, Prefix) then
-    return Prefix.Length();
+  if Column <= 0 then
+    return 0;
   end if;
 
-  // Clip omits invisible clusters. Count their scalars when mapping back to the draft.
   var At: int64 := 0;
-  var VisibleCount: int64 := 0;
-  while (At < Text.Length()) and (VisibleCount < Prefix.Length()) do
+  var Used: int64 := 0;
+  while At < Text.Length() do
     const Past: int64 := Graphemes.Next(Text, At);
-    if Tui.Width(Strings.Slice(Text, At, Past - At)) > 0 then
-      VisibleCount := VisibleCount + Past - At;
+    const Width: int64 := Tui.Width(Strings.Slice(Text, At, Past - At));
+    if Used + Width > Column then
+      break;
     end if;
 
+    Used := Used + Width;
     At := Past;
   end while;
 

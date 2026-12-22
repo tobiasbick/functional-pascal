@@ -2,7 +2,7 @@
 
 unit Compiler.Semantic.Driver.Cache.Surface;
 
-uses Std.Test.Native as Bytes;
+uses Std.Collections.Arrays as Arrays;
 
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
@@ -30,7 +30,7 @@ begin
   Wire.Flag(var Output, Item.Exported);
   if (Item.Tag = Nodes.Kind.Literal) or (Item.Tag = Nodes.Kind.LiteralPattern) then
     const Data: array of uint8 := Source.Document.Tokens;
-    Wire.Frame(var Output, Bytes.SliceBytes(Data, Item.StartByte, Item.EndByte - Item.StartByte));
+    Wire.Frame(var Output, Arrays.Slice(Data, Item.StartByte, Item.EndByte - Item.StartByte));
   end if;
 
   if (Item.Name <> '') and Mentions(Item.Tag) then

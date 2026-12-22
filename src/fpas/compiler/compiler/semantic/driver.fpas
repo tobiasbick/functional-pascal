@@ -370,23 +370,25 @@ end record;
 // Collect up to Limit diagnostics across all sources and manifest problems.
 public function Problems(World: Model.WorkspaceSemantics; Limit: int64): Report;
 begin
-  var Items: array of Diagnostics.Diagnostic := World.Problems;
+  var ItemsBuf: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
+  ArrayList.InsertAll(var ItemsBuf, 0, World.Problems);
   for Source: Model.UnitSemantics in World.Units do
-    Items := Items + Source.Problems;
-    if (Limit > 0) and (Items.Length() > Limit) then
+    if Source.Problems.Length() > 0 then
+      const Offset: int64 := ArrayList.Length(ItemsBuf);
+      ArrayList.InsertAll(var ItemsBuf, Offset, Source.Problems);
+    end if;
+
+    if (Limit > 0) and (ArrayList.Length(ItemsBuf) > Limit) then
       break;
     end if;
   end for;
 
+  const Items: array of Diagnostics.Diagnostic := ArrayList.Finish(ItemsBuf);
   if (Limit <= 0) or (Items.Length() <= Limit) then
     return Report(Problems := Items);
   end if;
-  var First: array of Diagnostics.Diagnostic := [];
-  for Index: int64 := 0 to Limit - 1 do
-    First := First + [Items[Index]];
-  end for;
 
-  return Report(Problems := First, Limited := true);
+  return Report(Problems := Items[0..Limit - 1], Limited := true);
 end function;
 
 end unit;

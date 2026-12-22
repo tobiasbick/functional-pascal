@@ -31,7 +31,6 @@ begin
     when 19: Mem.Text('Native dictionary key does not exist');
     when 20: Mem.Text('Native dictionary index is out of range');
     when 21: Mem.Text('Native dictionary size is out of range');
-    when 22: Mem.Text('Native dictionary index size is out of range');
     when 23: Mem.Text('Cannot copy an owned dictionary value');
     when 24: Mem.Text('Native array size overflow');
     when 25: Mem.Text('Native borrow path is too deep');

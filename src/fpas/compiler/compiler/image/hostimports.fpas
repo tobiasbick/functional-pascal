@@ -166,24 +166,6 @@ begin
   return HostImportWithSignature(Name, ImageTypes.SignatureType(Returned, Parameters), ReadOnly);
 end function;
 
-// Return the name of effectful host import Index, or an empty string for a read-only import.
-public function HostWriteEffect(Index: int64): string;
-begin
-  if Index = ImageWire.ConsoleImport then
-    return ConsoleWrite;
-  elsif Index = ImageWire.WriteImport then
-    return FsWrite;
-  elsif (Index >= BuiltinCount) and not ArrayList.Get(
-    State.ExtraImports,
-    Index - BuiltinCount
-  ).ReadOnly
-  then
-    return ArrayList.Get(State.ExtraImports, Index - BuiltinCount).Name;
-  end if;
-
-  return '';
-end function;
-
 // Return the built-in and registered imports in slot order.
 public function Entries(): array of Entry;
 begin

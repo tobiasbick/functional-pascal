@@ -23,6 +23,8 @@ public type State = record
   public Master: Ramps.Ramp := Ramps.Ramp();
   // Exclusive output frame boundary.
   public Clock: int64 := 0;
+  // Reusable stereo mix accumulator across render calls.
+  Scratch: array of float64 := [];
 end record;
 
 // Apply Action to Id at the current boundary of Output. Return true when accepted.
@@ -87,8 +89,9 @@ begin
     return Error(Pcm.AudioError.InvalidRange);
   end if;
   const Clock: int64 := Output.Clock;
-  const Work: Mixing.Accumulator := Mixing.Mix(
+  const Starved: int64 := Mixing.Mix(
     var Output.Tracks,
+    var Output.Scratch,
     Clock,
     Frames,
     var Output.Effects,
@@ -97,7 +100,7 @@ begin
   );
 
   Output.Clock := Clock + Frames;
-  return Ok(Mixing.Output(Work.Sum, var Output.Master, Work.Starved));
+  return Ok(Mixing.Output(Output.Scratch, Frames, var Output.Master, Starved));
 end function;
 
 end unit;

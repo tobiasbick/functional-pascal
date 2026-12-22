@@ -2,6 +2,9 @@
 
 unit Compiler.Backend.X64.Bindings;
 
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Utf8 as Utf8;
+
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Routines as Routines;
@@ -45,7 +48,11 @@ begin
   return true;
 end function;
 
-function ExportName(Prog: Program.Module; Routine: uint64; Entries: array of Imports.Entry): uint64;
+function ExportName(
+  Prog: Program.Module;
+  Routine: uint64;
+  Index: Maps.Table of (string, uint64)
+): uint64;
 begin
   const Text: array of uint8 := Prog.Strings[cast Routines.Name(Prog, Routine) as int64];
   const Length: int64 := Text.Length();
@@ -61,21 +68,17 @@ begin
     return Code.Missing;
   end if;
 
-  for Index: int64 := 0 to Entries.Length() - 1 do
-    const Expected: array of uint8 := Entries[Index].Name.ToUtf8Bytes();
-    if Expected.Length() = Length - Start then
-      var Count: int64 := 0;
-      while (Count < Expected.Length()) and (Text[Start + Count] = Expected[Count]) do
-        Count := Count + 1;
-      end while;
-
-      if Count = Expected.Length() then
-        return cast Index as uint64;
-      end if;
-    end if;
-  end for;
-
-  return Code.Missing;
+  case Utf8.DecodeSlice(Text, Start, Length - Start) of
+    when Ok(const Name: string):
+      case Maps.TryGet(Index, Name) of
+        when Some(const Found: uint64):
+          return Found;
+        when None:
+          return Code.Missing;
+      end case;
+    when Error(_):
+      return Code.Missing;
+  end case;
 end function;
 
 // Bind the runtime entries in State. Return a diagnostic for an incompatible ABI.
@@ -83,6 +86,12 @@ public function SelectRuntime(State: Mem.Address): string;
 begin
   const Prog: Program.Module := Code.Program();
   const Entries: array of Imports.Entry := Imports.Catalog();
+  var EntryMap: Maps.Table of (string, uint64) := Maps.Empty(Maps.HashText);
+  for EntryIndex: int64 := 0 to Entries.Length() - 1 do
+    // Preserve the first matching catalog entry (e.g. fpn_raw_allocate before its default alias).
+    discard Maps.PutIfAbsent(var EntryMap, Entries[EntryIndex].Name, cast EntryIndex as uint64);
+  end for;
+
   for Index: int64 := 0 to Prog.Routines.Length() - 1 do
     const Routine: uint64 := cast Index as uint64;
     const Default: boolean := Routines.RuntimeDefault(Prog, Routine);
@@ -96,7 +105,7 @@ begin
         Code.SetSlot(State, Code.EntryRoutines, Binding, Routine);
       end if;
     elsif Default then
-      const Export: uint64 := ExportName(Prog, Routine, Entries);
+      const Export: uint64 := ExportName(Prog, Routine, EntryMap);
       if Export <> Code.Missing then
         if Code.Slot(State, Code.ImportRoutines, Export) <> Code.Missing then
           return 'duplicate runtime ABI entry ' + Entries[cast Export as int64].Name;

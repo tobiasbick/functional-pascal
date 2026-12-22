@@ -216,9 +216,21 @@ begin
   case Doc.GetNode(NodeIndex).Value of
     when Json.JsonValue.ArrayValue(const Items: array of int64):
       var Out: ArrayList.Buffer of string := ArrayList.Empty();
+      var Seen: dict of string to boolean := [:];
       for ItemIdx: int64 in Items do
         case Doc.GetNode(ItemIdx).Value of
           when Json.JsonValue.StringValue(const Text: string):
+            if Text in Seen then
+              return Error(
+                Model.SchemaError.InvalidSchema(
+                  Location,
+                  Keyword,
+                  Keyword + ' elements must be unique'
+                )
+              );
+            end if;
+
+            Seen[Text] := true;
             ArrayList.Append(var Out, Text);
           when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
             return Error(

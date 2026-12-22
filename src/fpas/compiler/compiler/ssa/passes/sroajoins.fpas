@@ -2,6 +2,8 @@
 
 unit Compiler.Ssa.Passes.SroaJoins;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Scratch as Scratch;
@@ -26,10 +28,23 @@ begin
     and (Graph.ValueTraced[Left] = Graph.ValueTraced[Right]);
 end function;
 
+// A single scalar parameter can serve all reads of the same field or tag.
+function FindReadBuf(Reads: ArrayList.Buffer of Ssa.Instruction; Step: Ssa.Instruction): int64;
+begin
+  for I: int64 := 0 to ArrayList.Length(Reads) - 1 do
+    const Existing: Ssa.Instruction := ArrayList.Get(Reads, I);
+    if (Existing.Kind = Step.Kind) and (Existing.Aux0 = Step.Aux0) then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
 // Reject the entire merge if any use needs the object itself.
 function ReadsOf(Graph: Ssa.Graph; Id: int64): array of Ssa.Instruction;
 begin
-  var Reads: array of Ssa.Instruction := [];
+  var ReadsBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
   for Body: Ssa.Block in Graph.Blocks do
     if Body.Operand = Id then
       return [];
@@ -52,16 +67,21 @@ begin
         return [];
       end if;
 
-      const Index: int64 := FindRead(Reads, Step);
+      const Index: int64 := FindReadBuf(ReadsBuf, Step);
       if Index < 0 then
-        Reads := Reads + [Step];
-      elsif not SameValueType(Graph, Reads[Index].Destination, Step.Destination) then
+        ArrayList.Append(var ReadsBuf, Step);
+      elsif not SameValueType(
+        Graph,
+        ArrayList.Get(ReadsBuf, Index).Destination,
+        Step.Destination
+      )
+      then
         return [];
       end if;
     end for;
   end for;
 
-  return Reads;
+  return ArrayList.Finish(ReadsBuf);
 end function;
 
 // Resolve a field to its original SSA input. The definition tables only
@@ -205,12 +225,26 @@ begin
   return true;
 end function;
 
-function AddValue(var Output: Ssa.Graph; LikeId: int64): int64;
+function BufferFrom of T(Items: array of T): ArrayList.Buffer of T;
 begin
-  const Id: int64 := Output.ValueTypes.Length();
-  Output.ValueTypes := Output.ValueTypes + [Output.ValueTypes[LikeId]];
-  Output.ValueRoles := Output.ValueRoles + [Op.RoleValue];
-  Output.ValueTraced := Output.ValueTraced + [Output.ValueTraced[LikeId]];
+  var Out: ArrayList.Buffer of T := ArrayList.Empty();
+  ArrayList.InsertAll(var Out, 0, Items);
+  return Out;
+end function;
+
+function AddValue(
+  var ValueTypes: ArrayList.Buffer of uint64;
+  var ValueRoles: ArrayList.Buffer of uint64;
+  var ValueTraced: ArrayList.Buffer of boolean;
+  LikeId: int64
+): int64;
+begin
+  const Id: int64 := ArrayList.Length(ValueTypes);
+  const Kind: uint64 := ArrayList.Get(ValueTypes, LikeId);
+  const Traced: boolean := ArrayList.Get(ValueTraced, LikeId);
+  ArrayList.Append(var ValueTypes, Kind);
+  ArrayList.Append(var ValueRoles, Op.RoleValue);
+  ArrayList.Append(var ValueTraced, Traced);
   return Id;
 end function;
 
@@ -223,17 +257,23 @@ procedure Split(
   Target: int64;
   Position: int64;
   Reads: array of Ssa.Instruction;
-  var Output: Ssa.Graph
+  var Output: Ssa.Graph;
+  var ValueTypes: ArrayList.Buffer of uint64;
+  var ValueRoles: ArrayList.Buffer of uint64;
+  var ValueTraced: ArrayList.Buffer of boolean
 );
 begin
   const Param: int64 := Graph.Blocks[Target].Parameters[Position];
-  const First: int64 := Output.ValueTypes.Length();
-  var Params: array of int64 := Output.Blocks[Target].Parameters;
+  const First: int64 := ArrayList.Length(ValueTypes);
+  var ParamsBuf: ArrayList.Buffer of int64 := BufferFrom(Output.Blocks[Target].Parameters);
   for Read: Ssa.Instruction in Reads do
-    Params := Params + [AddValue(var Output, Read.Destination)];
+    ArrayList.Append(
+      var ParamsBuf,
+      AddValue(var ValueTypes, var ValueRoles, var ValueTraced, Read.Destination)
+    );
   end for;
 
-  Output.Blocks[Target].Parameters := Params;
+  Output.Blocks[Target].Parameters := ArrayList.Finish(ParamsBuf);
 
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
@@ -247,37 +287,50 @@ begin
       end if;
     end for;
 
+    var OpsBuf: ArrayList.Buffer of Ssa.Instruction := BufferFrom(Output.Blocks[B].Operations);
+    var OpsChanged: boolean := false;
     for E: int64 := 0 to Body.Edges.Length() - 1 do
       if Body.Edges[E].Target <> Target then
         continue;
       end if;
       const Id: int64 := Body.Edges[E].Arguments[Position];
-      var Args: array of int64 := Output.Blocks[B].Edges[E].Arguments;
+      var ArgsBuf: ArrayList.Buffer of int64 := BufferFrom(Output.Blocks[B].Edges[E].Arguments);
       const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Id)].Operations[
         Scratch.GetIdx(DefIndex, Id)
       ];
       for Read: Ssa.Instruction in Reads do
         if (Read.Kind = Op.GetTag) or (Def.Inputs.Length() = 0) then
-          const Literal: int64 := AddValue(var Output, Read.Destination);
+          const Literal: int64 := AddValue(
+            var ValueTypes,
+            var ValueRoles,
+            var ValueTraced,
+            Read.Destination
+          );
           const Bits: uint64 := if Read.Kind = Op.GetTag then
             Def.Aux0
           else
             cast 0 as uint64
           end if;
-          Output.Blocks[B].Operations := Output.Blocks[B].Operations + [
+          ArrayList.Append(
+            var OpsBuf,
             Ssa.Instruction(
               Kind := Op.ConstBits, Destination := Literal, Bits := Bits,
               HasBits := true, Pc := Read.Pc
             )
-          ];
-          Args := Args + [Literal];
+          );
+          OpsChanged := true;
+          ArrayList.Append(var ArgsBuf, Literal);
         else
-          Args := Args + [FieldInput(Graph, DefBlock, DefIndex, Id, Read.Aux0)];
+          ArrayList.Append(var ArgsBuf, FieldInput(Graph, DefBlock, DefIndex, Id, Read.Aux0));
         end if;
       end for;
 
-      Output.Blocks[B].Edges[E].Arguments := Args;
+      Output.Blocks[B].Edges[E].Arguments := ArrayList.Finish(ArgsBuf);
     end for;
+
+    if OpsChanged then
+      Output.Blocks[B].Operations := ArrayList.Finish(OpsBuf);
+    end if;
   end for;
 end procedure;
 
@@ -311,18 +364,38 @@ begin
   end for;
 
   var Output: Ssa.Graph := Graph;
+  var ValueTypes: ArrayList.Buffer of uint64 := BufferFrom(Graph.ValueTypes);
+  var ValueRoles: ArrayList.Buffer of uint64 := BufferFrom(Graph.ValueRoles);
+  var ValueTraced: ArrayList.Buffer of boolean := BufferFrom(Graph.ValueTraced);
   for B: int64 := 1 to Graph.Blocks.Length() - 1 do
     const Params: array of int64 := Graph.Blocks[B].Parameters;
     for P: int64 := 0 to Params.Length() - 1 do
       if Scratch.GetIdx(Known, Params[P]) = 1 then
         const Reads: array of Ssa.Instruction := ReadsOf(Graph, Params[P]);
         if (Reads.Length() > 0) and CanProject(Graph, DefBlock, DefIndex, B, P, Reads) then
-          Split(Graph, DefBlock, DefIndex, B, P, Reads, var Output);
+          Split(
+            Graph,
+            DefBlock,
+            DefIndex,
+            B,
+            P,
+            Reads,
+            var Output,
+            var ValueTypes,
+            var ValueRoles,
+            var ValueTraced
+          );
           Changed := true;
         end if;
       end if;
     end for;
   end for;
+
+  if Changed then
+    Output.ValueTypes := ArrayList.Finish(ValueTypes);
+    Output.ValueRoles := ArrayList.Finish(ValueRoles);
+    Output.ValueTraced := ArrayList.Finish(ValueTraced);
+  end if;
 
   Scratch.Free(Known);
   return Output;

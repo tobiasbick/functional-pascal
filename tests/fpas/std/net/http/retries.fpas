@@ -99,6 +99,15 @@ begin
   Assert.Equal(cast 3 as uint64, Http.RetryDelayMs(1, Odd, None, 0, 0.5));
   Assert.Equal(cast 2 as uint64, Http.RetryDelayMs(1, Odd, None, 0, -0.5));
   Assert.Equal(cast 5 as uint64, Http.RetryDelayMs(1, Odd, None, 0, 1.5));
+  const WidePolicy: Http.RetryPolicy := Http.RetryPolicy(
+    MaxAttempts := 4,
+    BaseDelayMs := 200,
+    MaxDelayMs := 10000
+  );
+  Assert.Equal(
+    cast 100 as uint64,
+    Http.RetryDelayMs(1, WidePolicy, Some('Sunday, 06-Nov-1994 08:49:37 GMT'), 784111770, 0.0)
+  );
 end procedure;
 
 @Test.Fact

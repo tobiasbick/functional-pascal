@@ -6,6 +6,7 @@ uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
 uses Native.Runtime.Host.Filesystem.Paths as Paths;
 uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Waiting as Waiting;
 uses Native.Runtime.Host.Workers.Cancellation as Workers;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -43,15 +44,6 @@ function UnlockRange(
 
 @Rt.Routine
 function Attributes(Name: Mem.Address): uint32 external Kernel32 name 'GetFileAttributesW';
-
-@Rt.Routine
-procedure SleepMs(Delay: uint32) external Kernel32 name 'Sleep';
-
-@Rt.Routine
-procedure Pause(Scratch: Mem.Address; Delay: uint64);
-begin
-  SleepMs(cast Delay as uint32);
-end procedure;
 
 @Rt.Routine
 function Attempt(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
@@ -135,20 +127,6 @@ end library;
 function Lock(File: int32; Operation: int32): int32 external LibC name 'flock';
 
 @Rt.Routine
-function SleepTime(
-  Duration: Mem.Address;
-  Remaining: Mem.Address
-): int32 external LibC name 'nanosleep';
-
-@Rt.Routine
-procedure Pause(Scratch: Mem.Address; Delay: uint64);
-begin
-  Mem.StoreU64(Scratch, cast 0 as uint64, cast 0 as uint64);
-  Mem.StoreU64(Scratch, cast 8 as uint64, Delay * cast 1000000 as uint64);
-  discard SleepTime(Scratch, Mem.NullAddress);
-end procedure;
-
-@Rt.Routine
 function Attempt(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
 begin
   // O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY, octal 0600.
@@ -224,7 +202,7 @@ begin
     end if;
 
     if not Clock.Clock(Scratch, false) then
-      Faults.Local(Reply, cast 3 as uint64);
+      Faults.Local(Reply, cast 4 as uint64);
       return Mem.NullAddress;
     end if;
     const Now: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
@@ -233,12 +211,13 @@ begin
       return Mem.NullAddress;
     end if;
     const Remaining: uint64 := Timeout - (Now - Started);
-    Pause(
-      Scratch, if Remaining < cast 10 as uint64 then
+    Waiting.Pause(
+      if Remaining < cast 10 as uint64 then
         Remaining
       else
         cast 10 as uint64
-      end if
+      end if,
+      Reply
     );
   end while;
 

@@ -11,6 +11,20 @@ uses Std.Text.Format as Format;
 uses Std.Text.Strings as Strings;
 uses Std.Ui.Tui as Tui;
 
+function RepeatText(Glyph: string; Count: int64): string;
+begin
+  if Count <= 0 then
+    return '';
+  end if;
+
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 1 to Count do
+    Builder.Append(var Out, Glyph);
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
 // Placement of children on the axis across a row or column.
 public type Alignment = enum
   // Place children at the first cell.
@@ -126,7 +140,7 @@ public function ScrollPanel of M(
 begin
   const Inside: int64 := Int.Max(2, Width) - 2;
   const Title: string := Tui.Clip(Label, Inside);
-  const Line: string := Strings.Join(array.CreateFilled(Inside, '─'), '');
+  const Line: string := RepeatText('─', Inside);
   const Top: View of M := View.Text(
     '╭' + Title + Tui.Clip(Line, Inside - Tui.Width(Title)) + '╮', Ink
   );
@@ -135,7 +149,15 @@ begin
     return View.Column([Top, Bottom], Flow());
   end if;
 
-  const Side: View of M := View.Text(Strings.Join(array.CreateFilled(Height, '│'), #10), Ink);
+  var SideBuf: Builder.Buffer := Builder.Empty();
+  for Row: int64 := 1 to Height do
+    if Row > 1 then
+      Builder.Append(var SideBuf, #10);
+    end if;
+
+    Builder.Append(var SideBuf, '│');
+  end for;
+  const Side: View of M := View.Text(Builder.Finish(SideBuf), Ink);
   const Rail: string := Scrollbar(Count, Visible, Offset, Height);
   const Center: View of M := View.Box(
     Body,
@@ -161,7 +183,7 @@ begin
   else
     Tui.Clip(Value, Size)
   end if;
-  return Label + Strings.Join(array.CreateFilled(Size - Tui.Width(Label), ' '), '');
+  return Label + RepeatText(' ', Size - Tui.Width(Label));
 end function;
 
 // Keep a list cursor within the available rows. Empty lists use zero.
@@ -243,8 +265,7 @@ begin
     return Tui.Clip(Label, Int.Max(0, Width));
   end if;
 
-  return Strings.Join(array.CreateFilled(Full, '━'), '') +
-    Strings.Join(array.CreateFilled(Cells - Full, '─'), '') + '  ' + Label;
+  return RepeatText('━', Full) + RepeatText('─', Cells - Full) + '  ' + Label;
 end function;
 
 // Map a normalized sample to one of eight heights.
@@ -329,19 +350,22 @@ end function;
 // A horizontal bar with at most Width cells.
 public function HorizontalBar(Amount: float32; Peak: float32; Width: int64): string;
 begin
-  if (Peak <= 0.0) or (Amount <= 0.0) or (Width <= 0) then
+  if not ((Peak > 0.0) and (Amount > 0.0)) or (Width <= 0) then
     return '';
   end if;
-  var Full: int64 := 0;
-  for J: int64 := 1 to Width do
-    if (cast J as float64) * (cast Peak as float64) <= (cast Amount as float64) *
-      (cast Width as float64)
-    then
-      Full := J;
-    end if;
-  end for;
+  const WideAmount: float64 := cast Amount as float64;
+  const WidePeak: float64 := cast Peak as float64;
+  if not ((WideAmount = WideAmount) and (WidePeak = WidePeak) and (WidePeak - WidePeak = 0.0)) then
+    return '';
+  end if;
 
-  return Strings.Join(array.CreateFilled(Full, '━'), '');
+  const Ratio: float64 := if WideAmount >= WidePeak then
+    1.0
+  else
+    WideAmount / WidePeak
+  end if;
+  const Full: int64 := Int.Clamp(cast (Ratio * cast Width as float64) as int64, 0, Width);
+  return RepeatText('━', Full);
 end function;
 
 // Return a heatmap cell for a nonnegative sample.

@@ -193,24 +193,45 @@ begin
     const StubLines: Mem.Address := Scratch.NewList(TrapCount);
     const StubPaths: Mem.Address := Scratch.NewList(TrapCount);
     const StubOffsets: Mem.Address := Scratch.NewList(TrapCount);
+    var Capacity: int64 := 16;
+    while Capacity < TrapCount * 2 do
+      Capacity := Capacity * 2;
+    end while;
+
+    const Mask: int64 := Capacity - 1;
+    const Buckets: Mem.Address := Scratch.NewIdx(Capacity);
     for I: int64 := 0 to TrapCount - 1 do
       const Site: uint64 := cast Scratch.GetIdx(SitesBase, I) as uint64;
       const Target: int64 := Scratch.GetIdx(TargetsBase, I);
       const Line: int64 := Scratch.GetIdx(LinesBase, I);
       const Path: int64 := Scratch.GetIdx(PathsBase, I);
-      const StubCount: int64 := Scratch.ListCount(StubTargets);
       const STBase: Mem.Address := Scratch.ListBase(StubTargets);
       const SLBase: Mem.Address := Scratch.ListBase(StubLines);
       const SPBase: Mem.Address := Scratch.ListBase(StubPaths);
+      const UT: uint64 := cast Target as uint64;
+      const UL: uint64 := cast Line as uint64;
+      const UP: uint64 := cast Path as uint64;
+      const Mix: uint64 := UT xor (UT shl cast 13 as uint64)
+        xor (UL shl cast 7 as uint64) xor (UL shl cast 23 as uint64)
+        xor (UP shl cast 31 as uint64) xor (UP shl cast 3 as uint64);
+      var Slot: int64 := cast ((Mix xor (Mix shr cast 32 as uint64))
+        and cast Mask as uint64) as int64;
       var StubOff: int64 := -1;
-      for K: int64 := 0 to StubCount - 1 do
-        if (Scratch.GetIdx(STBase, K) = Target) and (Scratch.GetIdx(SLBase, K) = Line)
-          and (Scratch.GetIdx(SPBase, K) = Path)
-        then
-          StubOff := Scratch.GetIdx(Scratch.ListBase(StubOffsets), K);
+      while true do
+        const Entry: int64 := Scratch.GetIdx(Buckets, Slot);
+        if Entry < 0 then
           break;
         end if;
-      end for;
+
+        if (Scratch.GetIdx(STBase, Entry) = Target) and (Scratch.GetIdx(SLBase, Entry) = Line)
+          and (Scratch.GetIdx(SPBase, Entry) = Path)
+        then
+          StubOff := Scratch.GetIdx(Scratch.ListBase(StubOffsets), Entry);
+          break;
+        end if;
+
+        Slot := (Slot + 1) and Mask;
+      end while;
 
       if StubOff < 0 then
         const Here: uint64 := Code.Here(State);
@@ -223,10 +244,12 @@ begin
           Code.Relative(State, Code.TargetData, cast Target as uint64);
         end if;
 
+        const NewEntry: int64 := Scratch.ListCount(StubTargets);
         Scratch.Push(StubTargets, Target);
         Scratch.Push(StubLines, Line);
         Scratch.Push(StubPaths, Path);
         Scratch.Push(StubOffsets, StubOff);
+        Scratch.SetIdx(Buckets, Slot, NewEntry);
       end if;
 
       if not Code.HasFailed(State) then
@@ -238,6 +261,7 @@ begin
       end if;
     end for;
 
+    Scratch.Free(Buckets);
     Scratch.FreeList(StubTargets);
     Scratch.FreeList(StubLines);
     Scratch.FreeList(StubPaths);

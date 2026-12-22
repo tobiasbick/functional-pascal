@@ -318,7 +318,8 @@ begin
   else
     ''
   end if;
-  var Visible: string := Prefix;
+  var VisibleBuf: Builder.Buffer := Builder.Empty();
+  Builder.Append(var VisibleBuf, Prefix);
   var Marker: int64 := Prefix.Length();
   var Width: int64 := 0;
   for Index: int64 := 0 to Issue.Excerpt.Length() - 1 do
@@ -331,30 +332,34 @@ begin
     end if;
 
     if Color and (Offset = Issue.StartByte) and (Issue.EndByte > Issue.StartByte) then
-      Visible := Visible + #27'[' + Style + 'm';
+      Builder.Append(var VisibleBuf, #27'[' + Style + 'm');
     end if;
 
-    Visible := Visible + Rendered;
+    Builder.Append(var VisibleBuf, Rendered);
     if Color and (Offset + 1 = Issue.EndByte) then
-      Visible := Visible + #27'[0m';
+      Builder.Append(var VisibleBuf, #27'[0m');
     end if;
-  end for;
-
-  var Margin: string := '';
-  for Index: int64 := 1 to Line.Length() do
-    Margin := Margin + ' ';
-  end for;
-  var Pad: string := '';
-  for Index: int64 := 1 to Marker do
-    Pad := Pad + ' ';
-  end for;
-  var Underline: string := '^';
-  for Index: int64 := 2 to Width do
-    Underline := Underline + '~';
   end for;
 
   if Color then
-    Visible := Visible + #27'[0m';
+    Builder.Append(var VisibleBuf, #27'[0m');
+  end if;
+
+  const Visible: string := Builder.Finish(VisibleBuf);
+  const Margin: string := if Line.Length() > 0 then
+    Strings.Join(array.CreateFilled(Line.Length(), ' '), '')
+  else
+    ''
+  end if;
+  const Pad: string := if Marker > 0 then
+    Strings.Join(array.CreateFilled(Marker, ' '), '')
+  else
+    ''
+  end if;
+  const Underline: string := if Width > 1 then
+    '^' + Strings.Join(array.CreateFilled(Width - 1, '~'), '')
+  else
+    '^'
   end if;
 
   return #10'  ' + Paint(Color, '90', Line + ' | ') + Visible +

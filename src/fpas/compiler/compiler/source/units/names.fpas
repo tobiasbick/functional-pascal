@@ -4,8 +4,6 @@ unit Compiler.Source.Units.Names;
 
 uses Std.Text.Strings as Strings;
 
-uses Compiler.Source.Scanner as Scan;
-
 // Report whether Name belongs to the reserved standard-library namespace.
 public function IsStandardUnit(Name: string): boolean;
 begin
@@ -51,18 +49,6 @@ public function MatchesPath(Name: string; Path: string; Standard: boolean): bool
 begin
   const Normal: string := '/' + Strings.Replace(Path, '\', '/');
   return Strings.EndsWith(Normal, '/' + UnitPath(Name, Standard));
-end function;
-
-// Consume a dot-separated source name and return its spelling.
-public function QualifiedName(): string;
-begin
-  var Name: string := Scan.TakeName();
-  while Scan.IsSymbol('.') do
-    Scan.NextToken();
-    Name := Name + '.' + Scan.TakeName();
-  end while;
-
-  return Name;
 end function;
 
 end unit;

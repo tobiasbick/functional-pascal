@@ -98,9 +98,9 @@ begin
   end case;
   var Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
   const Declaration: int64 := Symbol(var Plan, State, Shape.Declaration);
-  var Parts: array of int64 := [];
-  for Child: int64 in Shape.Parts do
-    Parts := Parts + [Layout(var Plan, State, Child)];
+  var Parts: array of int64 := array.CreateFilled(Shape.Parts.Length(), 0);
+  for I: int64 := 0 to Shape.Parts.Length() - 1 do
+    Parts[I] := Layout(var Plan, State, Shape.Parts[I]);
   end for;
 
   Shape.Declaration := Declaration;

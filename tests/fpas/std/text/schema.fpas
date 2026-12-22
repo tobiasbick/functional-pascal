@@ -336,5 +336,40 @@ begin
   Assert.Equal(2, TruncRep.Issues.Length());
 end procedure;
 
+@Test.Fact
+procedure ValidatesFormatEdgeCasesAndUniqueRequiredKeys();
+begin
+  var Opts: Schema.CompileOptions := Schema.DefaultOptions();
+  Opts.FormatAssertion := true;
+
+  const Ipv6Schema: Schema.CompiledSchema := Schema.CompileBytes(
+    '{"type":"string","format":"ipv6"}'.ToUtf8Bytes(),
+    Opts
+  ).Unwrap();
+  Assert.IsTrue(CheckValid(Ipv6Schema, '"::1"'));
+  Assert.IsFalse(CheckValid(Ipv6Schema, '"v1.foo"'));
+
+  const EmailSchema: Schema.CompiledSchema := Schema.CompileBytes(
+    '{"type":"string","format":"email"}'.ToUtf8Bytes(),
+    Opts
+  ).Unwrap();
+  Assert.IsTrue(CheckValid(EmailSchema, '"user@example.com"'));
+  Assert.IsFalse(CheckValid(EmailSchema, '"a b@example.com"'));
+  Assert.IsFalse(CheckValid(EmailSchema, '"..@example.com"'));
+
+  const TimeSchema: Schema.CompiledSchema := Schema.CompileBytes(
+    '{"type":"string","format":"time"}'.ToUtf8Bytes(),
+    Opts
+  ).Unwrap();
+  Assert.IsTrue(CheckValid(TimeSchema, '"23:59:60Z"'));
+  Assert.IsFalse(CheckValid(TimeSchema, '"12:34:60Z"'));
+
+  const DupRequired: result of (Schema.CompiledSchema, Schema.SchemaError) := Schema.CompileBytes(
+    '{"type":"object","required":["a","a"]}'.ToUtf8Bytes(),
+    Schema.DefaultOptions()
+  );
+  Assert.IsTrue(DupRequired is Error(_));
+end procedure;
+
 end unit;
 

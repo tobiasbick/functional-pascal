@@ -7,14 +7,6 @@ uses Std.Audio.Mixer.Ramps as Ramps;
 uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 
-// Stereo sum and missing feed frames before limiting.
-public type Accumulator = record
-  // Interleaved stereo sum in slot order.
-  public Sum: array of float64;
-  // Output frames lost to temporary feed shortages.
-  public Starved: int64;
-end record;
-
 function Curve(var Level: Ramps.Ramp; Frames: int64): array of float64;
 begin
   if Level.Left = 0 then
@@ -57,18 +49,19 @@ begin
   end case;
 end function;
 
-// Mix Tracks for Frames at Clock using Effects, Music and Speech ramps.
-// Advance all three ramps even when silent. Skip array allocation for steady buses.
+// Mix Tracks for Frames at Clock into Sum using Effects, Music and Speech ramps.
+// Advance all three ramps even when silent. Reuse Sum when large enough and return starved frames.
 public function Mix(
   var Tracks: Pool.State;
+  var Sum: array of float64;
   Clock: int64;
   Frames: int64;
   var Effects: Ramps.Ramp;
   var Music: Ramps.Ramp;
   var Speech: Ramps.Ramp
-): Accumulator;
+): int64;
 requires (Clock >= 0) and (Frames >= 1) and (Frames <= Tracks.Settings.BlockFrames);
-ensures (Value: Accumulator): (Value.Sum.Length() = 2 * Frames) and (Value.Starved >= 0);
+ensures (Starved: int64): (Starved >= 0) and (Sum.Length() >= 2 * Frames);
 begin
   const EffectsTarget: float64 := Effects.Target;
   const MusicTarget: float64 := Music.Target;
@@ -77,7 +70,14 @@ begin
   const MusicCurve: array of float64 := Curve(var Music, Frames);
   const SpeechCurve: array of float64 := Curve(var Speech, Frames);
   const InvUnits: float64 := 1.0 / (cast Voices.Units as float64);
-  var Sum: array of float64 := array.CreateFilled(2 * Frames, 0.0);
+  const Need: int64 := 2 * Frames;
+  if Sum.Length() < Need then
+    Sum := array.CreateFilled(Need, 0.0);
+  else
+    for ZeroIdx: int64 := 0 to Need - 1 do
+      Sum[ZeroIdx] := 0.0;
+    end for;
+  end if;
   var Starved: int64 := 0;
   for Slot: int64 := 0 to Tracks.Slots.Length() - 1 do
     var Live: Voices.Track := Tracks.Slots[Slot];
@@ -237,21 +237,25 @@ begin
     end if;
   end for;
 
-  return Accumulator(Sum := Sum, Starved := Starved);
+  return Starved;
 end function;
 
-// Apply Master to the stereo Sum. Count limited channel samples and report Starved voice frames.
-public function Output(Sum: array of float64; var Master: Ramps.Ramp; Starved: int64): Model.Block;
-requires (Sum.Length() >= 2) and (Sum.Length() <= 8192) and ((Sum.Length() mod 2) = 0)
-  and (Starved >= 0);
-ensures (Value: Model.Block): (Value.Samples.Length() = Sum.Length()) and (Value.Clipped <=
-  Sum.Length());
+// Apply Master to the first 2 * Frames samples of Sum. Count limited channel samples and report
+// Starved voice frames.
+public function Output(
+  Sum: array of float64;
+  Frames: int64;
+  var Master: Ramps.Ramp;
+  Starved: int64
+): Model.Block;
+requires (Frames >= 1) and (Frames <= 4096) and (Sum.Length() >= 2 * Frames) and (Starved >= 0);
+ensures (Value: Model.Block): (Value.Samples.Length() = 2 * Frames)
+  and (Value.Clipped <= 2 * Frames);
 begin
-  const Frames: int64 := Sum.Length() div 2;
   const FlatMaster: float64 := Master.Target;
   const Gains: array of float64 := Curve(var Master, Frames);
   const FixedMaster: boolean := Gains.Length() = 0;
-  var Data: array of float32 := array.CreateFilled(Sum.Length(), cast 0.0 as float32);
+  var Data: array of float32 := array.CreateFilled(2 * Frames, cast 0.0 as float32);
   var Clipped: int64 := 0;
   for I: int64 := 0 to Frames - 1 do
     const Gain: float64 := if FixedMaster then

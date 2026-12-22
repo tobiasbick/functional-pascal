@@ -269,7 +269,11 @@ begin
     Started + TimeoutMs
   end if;
   while true do
-    const Ticket: uint64 := Wakeup.Snapshot();
+    const Ticket: uint64 := if ExecutionState.Active() = Mem.NullAddress then
+      Wakeup.Snapshot()
+    else
+      cast 0 as uint64
+    end if;
     const Count: uint64 := Word(Box, cast 1 as uint64);
     if Count <> cast 0 as uint64 then
       const Value: uint64 := Dequeue(Box, Count, Capacity);

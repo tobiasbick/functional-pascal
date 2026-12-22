@@ -79,6 +79,7 @@ begin
   const Deadline: uint64 := Wait.Deadline(Started, Timeout);
   var Cancelling: boolean := false;
   var TimedOut: boolean := false;
+  var Closing: boolean := false;
   while true do
     discard Events.Drive(cast 0 as uint64);
     if Events.Completed(Pending) then
@@ -87,12 +88,10 @@ begin
     var Delay: uint64 := cast $fffffffe as uint64;
     if not Cancelling then
       Delay := Wait.TimeLeft(Started, Timeout, Reply);
-      const Interrupted: boolean := Wait.Interrupted() or Mem.LoadU8(
-        Pipe,
-        cast 48 as uint64
-      ) <> cast 0 as uint8;
+      Closing := Mem.LoadU8(Pipe, cast 48 as uint64) <> cast 0 as uint8;
+      const Interrupted: boolean := Wait.Interrupted() or Closing;
       if Interrupted or Delay = cast 0 as uint64 then
-        TimedOut := not Interrupted;
+        TimedOut := not Interrupted and not Faults.Failed(Reply);
         // Even when cancellation loses the race, the packet still owns the buffer.
         discard CancelIoEx(File, Pending);
         Cancelling := true;
@@ -113,7 +112,9 @@ begin
   const Code: uint64 := Events.CompletionCode(Pending);
   if Code = cast 995 as uint64 and Cancelling then // ERROR_OPERATION_ABORTED.
     Faults.Local(
-      Reply, if TimedOut then
+      Reply, if Closing then
+        cast 7 as uint64
+      elsif TimedOut then
         cast 3 as uint64
       else
         cast 4 as uint64

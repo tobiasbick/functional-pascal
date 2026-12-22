@@ -175,12 +175,6 @@ begin
   return (Id >= TypeInt8) and (Id <= TypeInt64);
 end function;
 
-// Report whether Id is an unsigned machine integer type (uint8..uint64).
-public function IsUnsignedInt(Id: uint64): boolean;
-begin
-  return (Id >= TypeUInt8) and (Id <= TypeUInt64);
-end function;
-
 const MachineIntMask: uint64 := $07BC;
 const UnboxedScalarMask: uint64 := $C47BE;
 

@@ -530,13 +530,18 @@ begin
   end case;
 
   var Sources: Files.Cache := State.Sources;
+  const Capture: boolean := Inputs.CapturesBuild();
   var Catalog: Units.Index := Units.Read(
     var Sources,
     State.StandardProjects,
-    Inputs.CapturesBuild()
+    Capture
   );
   State.Sources := Sources;
   Catalog.Problems := Checks.Validate(State.StandardRoots, State.StandardProjects, Catalog, true);
+  if not Capture then
+    State.StandardIndexCache := Some(Catalog);
+  end if;
+
   return Catalog;
 end function;
 

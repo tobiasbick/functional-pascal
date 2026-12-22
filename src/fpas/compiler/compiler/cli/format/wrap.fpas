@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Format.Wrap;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Cli.Format.Structure as Structure;
@@ -39,13 +40,13 @@ end function;
 function FormalList(Input: Source.Source; Tree: Pool.Pool; Item: Nodes.Node): option of ListShape;
 begin
   var Child: int64 := Item.FirstChild;
-  var Items: array of int64 := [];
+  var ItemsBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Closing: int64 := -1;
   var Clause: int64 := -1;
   while Child >= 0 do
     const Param: Nodes.Node := Pool.Read(Tree, Child);
     if Param.Tag in [Nodes.Kind.Parameter, Nodes.Kind.Variadic] then
-      Items := Items + [IndexAt(Input, Param.StartByte)];
+      ArrayList.Append(var ItemsBuf, IndexAt(Input, Param.StartByte));
       Closing := IndexAt(Input, Param.EndByte);
     elsif (Param.Tag = Nodes.Kind.Conformance) and (Clause < 0) then
       Clause := IndexAt(Input, Param.StartByte);
@@ -54,6 +55,7 @@ begin
     Child := Param.NextSibling;
   end while;
 
+  const Items: array of int64 := ArrayList.Finish(ItemsBuf);
   if Items.Length() = 0 then
     return None;
   end if;
@@ -89,10 +91,10 @@ begin
 
     Opening := IndexAt(Input, Item.SignaturePast);
   end if;
-  var Items: array of int64 := [];
+  var ItemsBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
   while Child >= 0 do
     const ValueNode: Nodes.Node := Pool.Read(Tree, Child);
-    Items := Items + [IndexAt(Input, ValueNode.StartByte)];
+    ArrayList.Append(var ItemsBuf, IndexAt(Input, ValueNode.StartByte));
     if Item.Tag = Nodes.Kind.Slice then
       break;
     end if;
@@ -100,6 +102,7 @@ begin
     Child := ValueNode.NextSibling;
   end while;
 
+  const Items: array of int64 := ArrayList.Finish(ItemsBuf);
   if Items.Length() = 0 then
     return None;
   end if;
@@ -111,8 +114,8 @@ end function;
 
 function Collect(Input: Source.Source; Tree: Pool.Pool): Candidates;
 begin
-  var Lists: array of ListShape := [];
-  var Operators: array of Operator := [];
+  var ListsBuf: ArrayList.Buffer of ListShape := ArrayList.Empty();
+  var OperatorsBuf: ArrayList.Buffer of Operator := ArrayList.Empty();
   for Item: Nodes.Node in Tree.Nodes do
     if Source.InInterpolation(Input, Item.StartByte, Item.EndByte) then
       continue;
@@ -134,7 +137,7 @@ begin
 
     case Group of
       when Some(const Row: ListShape):
-        Lists := Lists + [Row];
+        ArrayList.Append(var ListsBuf, Row);
       when None:
         null;
     end case;
@@ -147,16 +150,20 @@ begin
       else
         RightAt
       end if;
-      Operators := Operators + [
+      ArrayList.Append(
+        var OperatorsBuf,
         Operator(
           Index := Index, RightAt := RightAt, Anchor := IndexAt(Input, Item.StartByte),
           WrapAt := WrapAt
         )
-      ];
+      );
     end if;
   end for;
 
-  return Candidates(Lists := Lists, Operators := Operators);
+  return Candidates(
+    Lists := ArrayList.Finish(ListsBuf),
+    Operators := ArrayList.Finish(OperatorsBuf)
+  );
 end function;
 
 procedure BreakOperator(var Positions: Structure.Marks; Item: Operator);
@@ -260,18 +267,79 @@ begin
   return Rendered.Locations[Group.CloseAt].Line = Row;
 end function;
 
+procedure IndexRowCandidates(
+  LineCount: int64;
+  Shapes: Candidates;
+  Expanded: Maps.Table of (int64, boolean);
+  Rendered: Writer.Output;
+  var ListBuckets: Maps.Table of (int64, array of int64);
+  var OpBuckets: Maps.Table of (int64, array of int64)
+);
+begin
+  var ListsByRow: Maps.Table of (int64, ArrayList.Buffer of int64) := Maps.Empty(Maps.HashInt64);
+  for Index: int64 := 0 to Shapes.Lists.Length() - 1 do
+    const Group: ListShape := Shapes.Lists[Index];
+    if Maps.Contains(Expanded, Group.OpenAt) then
+      for ItemIdx: int64 := 1 to Group.Items.Length() - 1 do
+        const Row: int64 := Rendered.Locations[Group.Items[ItemIdx]].Line;
+        if (Row >= 0) and (Row < LineCount) and (Rendered.Widths[Row] > TargetWidth) then
+          var Slot: ArrayList.Buffer of int64 := case Maps.TryGet(ListsByRow, Row) of
+            when Some(const Existing: ArrayList.Buffer of int64): Existing;
+            when None: ArrayList.Empty();
+          end case;
+          ArrayList.Append(var Slot, Index);
+          Maps.Set(var ListsByRow, Row, Slot);
+        end if;
+      end for;
+    else
+      const Row: int64 := Rendered.Locations[Group.OpenAt].Line;
+      if (Row >= 0) and (Row < LineCount) and (Rendered.Widths[Row] > TargetWidth) then
+        var Slot: ArrayList.Buffer of int64 := case Maps.TryGet(ListsByRow, Row) of
+          when Some(const Existing: ArrayList.Buffer of int64): Existing;
+          when None: ArrayList.Empty();
+        end case;
+        ArrayList.Append(var Slot, Index);
+        Maps.Set(var ListsByRow, Row, Slot);
+      end if;
+    end if;
+  end for;
+
+  for Entry: Maps.Entry of (int64, ArrayList.Buffer of int64) in ListsByRow do
+    Maps.Set(var ListBuckets, Entry.Key, ArrayList.Finish(Entry.Value));
+  end for;
+
+  var OpsByRow: Maps.Table of (int64, ArrayList.Buffer of int64) := Maps.Empty(Maps.HashInt64);
+  for Index: int64 := 0 to Shapes.Operators.Length() - 1 do
+    const Row: int64 := Rendered.Locations[Shapes.Operators[Index].Index].Line;
+    if (Row >= 0) and (Row < LineCount) and (Rendered.Widths[Row] > TargetWidth) then
+      var Slot: ArrayList.Buffer of int64 := case Maps.TryGet(OpsByRow, Row) of
+        when Some(const Existing: ArrayList.Buffer of int64): Existing;
+        when None: ArrayList.Empty();
+      end case;
+      ArrayList.Append(var Slot, Index);
+      Maps.Set(var OpsByRow, Row, Slot);
+    end if;
+  end for;
+
+  for Entry: Maps.Entry of (int64, ArrayList.Buffer of int64) in OpsByRow do
+    Maps.Set(var OpBuckets, Entry.Key, ArrayList.Finish(Entry.Value));
+  end for;
+end procedure;
+
 function ExpandRow(
   var Layout: Structure.Shape;
   var Expanded: Maps.Table of (int64, boolean);
   Input: Source.Source;
   Shapes: Candidates;
   Rendered: Writer.Output;
+  ListIndices: array of int64;
+  OpIndices: array of int64;
   Row: int64
 ): boolean;
 begin
   var Best: int64 := -1;
   var Span: int64 := -1;
-  for Index: int64 := 0 to Shapes.Lists.Length() - 1 do
+  for Index: int64 in ListIndices do
     const Group: ListShape := Shapes.Lists[Index];
     if (Group.CloseAt - Group.OpenAt > Span) and CanWrapGroup(
       Group,
@@ -293,7 +361,7 @@ begin
 
   var Pick: int64 := -1;
   var Column: int64 := -1;
-  for Index: int64 := 0 to Shapes.Operators.Length() - 1 do
+  for Index: int64 in OpIndices do
     const Item: Operator := Shapes.Operators[Index];
     const Place: Writer.Position := Rendered.Locations[Item.Index];
     if (Place.Line <> Row) or (Place.Column <= Place.Indent)
@@ -381,17 +449,42 @@ begin
     if Propagate(var Planned, var Expanded, Input, Shapes, Rendered) then
       continue;
     end if;
+    var AnyWide: boolean := false;
+    for Width: int64 in Rendered.Widths do
+      if Width > TargetWidth then
+        AnyWide := true;
+        break;
+      end if;
+    end for;
+
+    if not AnyWide then
+      return Rendered.Content;
+    end if;
+
+    var ListBuckets: Maps.Table of (int64, array of int64) := Maps.Empty(Maps.HashInt64);
+    var OpBuckets: Maps.Table of (int64, array of int64) := Maps.Empty(Maps.HashInt64);
+    IndexRowCandidates(
+      Rendered.Widths.Length(),
+      Shapes,
+      Expanded,
+      Rendered,
+      var ListBuckets,
+      var OpBuckets
+    );
     var Changed: boolean := false;
     for Row: int64 := 0 to Rendered.Widths.Length() - 1 do
-      if (Rendered.Widths[Row] > TargetWidth) and ExpandRow(
-        var Planned,
-        var Expanded,
-        Input,
-        Shapes,
-        Rendered,
-        Row
-      )
-      then
+      if Rendered.Widths[Row] <= TargetWidth then
+        continue;
+      end if;
+      const RowLists: array of int64 := case Maps.TryGet(ListBuckets, Row) of
+        when Some(const Found: array of int64): Found;
+        when None: [];
+      end case;
+      const RowOps: array of int64 := case Maps.TryGet(OpBuckets, Row) of
+        when Some(const Found: array of int64): Found;
+        when None: [];
+      end case;
+      if ExpandRow(var Planned, var Expanded, Input, Shapes, Rendered, RowLists, RowOps, Row) then
         Changed := true;
       end if;
     end for;

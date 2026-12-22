@@ -190,12 +190,14 @@ end procedure;
 @Rt.Routine
 procedure Departure(Gate: Mem.Address; Lock: Mem.Address);
 begin
-  Mem.StoreU64(
-    Gate,
-    Layout.CpuGateRunning,
-    Mem.LoadU64(Gate, Layout.CpuGateRunning) - cast 1 as uint64
-  );
-  Sync.Notify(Lock, cast 0 as uint64);
+  const Remaining: uint64 := Mem.LoadU64(Gate, Layout.CpuGateRunning) - cast 1 as uint64;
+  Mem.StoreU64(Gate, Layout.CpuGateRunning, Remaining);
+  if (Remaining = cast 0 as uint64)
+    and ((Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+    or (Mem.LoadU64(Gate, Layout.CpuGateSerial) <> cast 0 as uint64))
+  then
+    Sync.Notify(Lock, cast 0 as uint64);
+  end if;
 end procedure;
 
 // Install Worker in thread-local storage for the lifetime of its thread.

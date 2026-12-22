@@ -19,7 +19,20 @@ uses Compiler.Syntax.Pool as Syntax;
 public type FlagSet = Maps.Table of (int64, boolean);
 
 // Map from a symbol ID to its adjacent symbol IDs.
-public type EdgeMap = Maps.Table of (int64, array of int64);
+public type EdgeMap = Maps.Table of (int64, dict of int64 to boolean);
+
+// Record a directed edge from FromId to ToId in Edges without duplicates.
+public procedure AddEdge(var Edges: EdgeMap; FromId: int64; ToId: int64);
+begin
+  var Next: dict of int64 to boolean := case Maps.TryGet(Edges, FromId) of
+    when Some(const Found: dict of int64 to boolean): Found;
+    when None: [:];
+  end case;
+  if not (ToId in Next) then
+    Next[ToId] := true;
+    Maps.Set(var Edges, FromId, Next);
+  end if;
+end procedure;
 
 // Map from a symbol ID to its parallel restriction label.
 public type LabelMap = Maps.Table of (int64, string);
@@ -135,7 +148,7 @@ begin
     const Id: int64 := ArrayList.Get(Pending, Slot);
     Slot := Slot + 1;
     case Maps.TryGet(Callers, Id) of
-      when Some(const Targets: array of int64):
+      when Some(const Targets: dict of int64 to boolean):
         for Caller: int64 in Targets do
           if Maps.Contains(ResultRows, Caller) then
             continue;
@@ -182,7 +195,7 @@ begin
   Maps.Set(var Marks, Id, 1);
   ArrayList.Append(var Path, Id);
   case Maps.TryGet(Edges, Id) of
-    when Some(const Targets: array of int64):
+    when Some(const Targets: dict of int64 to boolean):
       for Target: int64 in Targets do
         const Cycle: array of int64 := FindCycle(Target, Edges, var Marks, var Path);
         if Cycle.Length() > 0 then
@@ -207,16 +220,16 @@ begin
   var Edges: EdgeMap := Maps.Empty(Maps.HashInt64);
   for Id: int64 in Group do
     case Maps.TryGet(Dependencies, Id) of
-      when Some(const Targets: array of int64):
-        var Filtered: ArrayList.Buffer of int64 := ArrayList.Empty();
+      when Some(const Targets: dict of int64 to boolean):
+        var Filtered: dict of int64 to boolean := [:];
         for Target: int64 in Targets do
           if Maps.Contains(Members, Target) then
-            ArrayList.Append(var Filtered, Target);
+            Filtered[Target] := true;
           end if;
         end for;
 
-        if ArrayList.Length(Filtered) > 0 then
-          Maps.Set(var Edges, Id, ArrayList.Finish(Filtered));
+        if Filtered.Length() > 0 then
+          Maps.Set(var Edges, Id, Filtered);
         end if;
       when None:
         null;
@@ -280,7 +293,7 @@ begin
     end case;
 
     case Maps.TryGet(Dependencies, Id) of
-      when Some(const Targets: array of int64):
+      when Some(const Targets: dict of int64 to boolean):
         for Next: int64 in Targets do
           if not Maps.Contains(Seen, Next) then
             ArrayList.Append(var Pending, Next);
@@ -323,13 +336,8 @@ begin
       if not (Id in Members) then
         continue;
       end if;
-      const Before: array of int64 := case Maps.TryGet(Dependencies, Id) of
-        when Some(const Found: array of int64): Found;
-        when None: [];
-      end case;
-      if not (Use.TargetSymbol in Before) then
-        Maps.Set(var Dependencies, Id, Before + [Use.TargetSymbol]);
-      end if;
+
+      AddEdge(var Dependencies, Id, Use.TargetSymbol);
     end for;
   end for;
   const Document: Directives.Document := UnitData.Source.Document;

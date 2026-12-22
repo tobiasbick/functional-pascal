@@ -191,6 +191,12 @@ begin
       discard Map.Remove(var Buffers.Text, Item.Key);
     end if;
   end for;
+
+  if Frame = 0 then
+    Buffers.Photos := Map.Empty(Map.HashText);
+    Buffers.Starts := Map.Empty(Map.HashText);
+    Buffers.Images := Map.Empty(Map.HashText);
+  end if;
 end procedure;
 
 end unit;

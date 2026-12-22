@@ -226,7 +226,9 @@ begin
     return None;
   end if;
   const Width: int64 := High.Unwrap() - Low.Unwrap() + 1;
-  if Width >= Constants.TypeWidth(Table, Model.ExpressionAt(UnitData, Node.FirstChild).TypeId) then
+  if (Width <= 0)
+    or (Width >= Constants.TypeWidth(Table, Model.ExpressionAt(UnitData, Node.FirstChild).TypeId))
+  then
     return None;
   end if;
   const Number: Constants.IntegerValue := Value.Unwrap();

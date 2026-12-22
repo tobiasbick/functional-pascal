@@ -2,6 +2,8 @@
 
 unit Compiler.Semantic.Expressions.Patterns.Coverage;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Semantic.Expressions.Patterns.Heads as Heads;
 uses Compiler.Semantic.Expressions.Patterns.Spans as Spans;
 uses Compiler.Semantic.Expressions.Patterns.Values as Values;
@@ -47,35 +49,36 @@ begin
   end if;
 
   if Shape.Declaration < 0 then
-    var Variants: array of Constructor := [];
+    var Variants: ArrayList.Buffer of Constructor := ArrayList.Empty();
     for Name: string in BuiltinValues.HostVariants(State, Id) do
-      Variants := Variants + [Constructor(Tag := Name)];
+      ArrayList.Append(var Variants, Constructor(Tag := Name));
     end for;
 
-    return Variants;
+    return ArrayList.Finish(Variants);
   end if;
   const Head: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
   const Bound: Generics.Arguments := Generics.Receiver(State, Id);
-  var Cases: array of Constructor := [];
+  var Cases: ArrayList.Buffer of Constructor := ArrayList.Empty();
   for Name: string in Head.Members do
     const Entry: Model.Symbol := Model.SymbolAt(State, Head.Members[Name]);
     if Entry.Kind <> Model.SymbolKind.EnumVariant then
       continue;
     end if;
-    var Fields: array of int64 := [];
-    var Labels: array of string := [];
-    for ParamId: int64 in Entry.Parameters do
-      const Param: Model.Symbol := Model.SymbolAt(State, ParamId);
-      Fields := Fields + [Generics.Substitute(var State, Param.TypeId, Bound)];
-      Labels := Labels + [Param.Name];
+    var Fields: array of int64 := array.CreateFilled(Entry.Parameters.Length(), 0);
+    var Labels: array of string := array.CreateFilled(Entry.Parameters.Length(), '');
+    for I: int64 := 0 to Entry.Parameters.Length() - 1 do
+      const Param: Model.Symbol := Model.SymbolAt(State, Entry.Parameters[I]);
+      Fields[I] := Generics.Substitute(var State, Param.TypeId, Bound);
+      Labels[I] := Param.Name;
     end for;
 
-    Cases := Cases + [
+    ArrayList.Append(
+      var Cases,
       Constructor(Tag := Name, Backing := Entry.EnumBacking, Fields := Fields, Labels := Labels)
-    ];
+    );
   end for;
 
-  return Cases;
+  return ArrayList.Finish(Cases);
 end function;
 
 function Wildcard(UnitData: Model.UnitSemantics; Pattern: Column): boolean;
@@ -220,15 +223,15 @@ function Specialize(
   Cases: array of Constructor
 ): array of array of Column;
 begin
-  var Filtered: array of array of Column := [];
+  var Filtered: ArrayList.Buffer of array of Column := ArrayList.Empty();
   for Row: array of Column in Rows do
     const First: Column := Row[0];
     if Matches(State, UnitData, First, Form, Cases) then
-      Filtered := Filtered + [Projections(UnitData, First, Form) + Tail(Row)];
+      ArrayList.Append(var Filtered, Projections(UnitData, First, Form) + Tail(Row));
     end if;
   end for;
 
-  return Filtered;
+  return ArrayList.Finish(Filtered);
 end function;
 
 function Defaults(
@@ -236,14 +239,14 @@ function Defaults(
   Rows: array of array of Column
 ): array of array of Column;
 begin
-  var Filtered: array of array of Column := [];
+  var Filtered: ArrayList.Buffer of array of Column := ArrayList.Empty();
   for Row: array of Column in Rows do
     if Wildcard(UnitData, Row[0]) then
-      Filtered := Filtered + [Tail(Row)];
+      ArrayList.Append(var Filtered, Tail(Row));
     end if;
   end for;
 
-  return Filtered;
+  return ArrayList.Finish(Filtered);
 end function;
 
 function SameLiteral(
@@ -342,9 +345,9 @@ public function Includes(
   QueryId: int64
 ): boolean;
 begin
-  var Rows: array of array of Column := [];
-  for LabelId: int64 in Labels do
-    Rows := Rows + [[Column(Id := LabelId, TypeId := Subject)]];
+  var Rows: array of array of Column := array.CreateFilled(Labels.Length(), []);
+  for I: int64 := 0 to Labels.Length() - 1 do
+    Rows[I] := [Column(Id := Labels[I], TypeId := Subject)];
   end for;
 
   return Covered(var State, UnitData, [Column(Id := QueryId, TypeId := Subject)], Rows);

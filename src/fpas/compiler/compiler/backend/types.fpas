@@ -115,21 +115,6 @@ begin
     or (Found = KindCallable) or (Found = KindHostResource);
 end function;
 
-// Return the number of tags of a sum layout, or zero for another type.
-public function VariantCount(Prog: Program.Module; Id: uint64): uint64;
-begin
-  const Found: uint64 := Kind(Prog, Id);
-  if Found = KindEnum then
-    return cast Desc(Prog, Id).Variants.Length() as uint64;
-  end if;
-
-  if (Found = KindOption) or (Found = KindResult) then
-    return cast 2 as uint64;
-  end if;
-
-  return cast 0 as uint64;
-end function;
-
 // Return the fixed field count of an aggregate layout or its variant Tag.
 public function FieldCount(Prog: Program.Module; Id: uint64; Tag: uint64): uint64;
 begin

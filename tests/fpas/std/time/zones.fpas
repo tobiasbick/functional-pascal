@@ -327,6 +327,19 @@ begin
       Zone.OffsetDateTime(Moment := Parsed.Moment, Offset := Some(Odd))
     ) is Error(Zone.ZoneError.OffsetHasSeconds)
   );
+  Assert.IsTrue(
+    Zone.FormatRfc3339(
+      Zone.OffsetDateTime(Moment := Parsed.Moment, Offset := Some(Zone.UtcOffset(Seconds := 86400)))
+    ) is Error(Zone.ZoneError.InvalidOffset)
+  );
+  Assert.IsTrue(
+    Zone.FormatRfc3339(
+      Zone.OffsetDateTime(
+        Moment := Parsed.Moment,
+        Offset := Some(Zone.UtcOffset(Seconds := -86400))
+      )
+    ) is Error(Zone.ZoneError.InvalidOffset)
+  );
 end procedure;
 
 @Test.Fact

@@ -346,6 +346,9 @@ begin
     when 'const', 'var', 'using':
       if Marker = 'using' then
         Cursor.Advance(var Input);
+        if not Cursor.At(Input, 'const') then
+          Cursor.Expect(var Input, 'const');
+        end if;
       end if;
 
       Binding(var Input, Body, Id);

@@ -34,8 +34,9 @@ begin
   end if;
 
   Seen[Id] := true;
-  // Empty collections and None do not need a value of their element type.
-  var Inhabited: boolean := Shape.Tag <> Types.Kind.ResultValue;
+  // Empty dynamic/flexible arrays and None do not need a value of their element type.
+  var Inhabited: boolean := (Shape.Tag <> Types.Kind.ResultValue)
+    and (Types.FixedLength(Shape) = 0);
   for Part: int64 in Shape.Parts do
     if not Visit(var World, Part, NextDepth, var Seen, var Proven) then
       return false;

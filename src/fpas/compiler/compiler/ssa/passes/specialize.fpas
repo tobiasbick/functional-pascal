@@ -328,6 +328,8 @@ begin
             ArrayList.Append(var OutGraphs, Cloned);
             ArrayList.Append(var OutHas, true);
             ArrayList.Append(var OrigVec, cast CalleeId as uint64);
+            const CalleeCalls: int64 := ArrayList.Get(OutCounts, CalleeId);
+            ArrayList.Append(var OutCounts, CalleeCalls);
             for P: int64 := 0 to Targets.Length() - 1 do
               if (Targets[P] >= 0) and (Targets[P] < FnCount) then
                 const Bumped: int64 := ArrayList.Get(OutCounts, Targets[P]) + 2;

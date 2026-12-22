@@ -193,17 +193,20 @@ end function;
 
 function LayoutUnit(): BuiltinUnit;
 begin
-  var Members: array of BuiltinRoutine := [];
-  for Item: Layout.Constant in Layout.Constants() do
-    Members := Members + [
-      BuiltinRoutine(
-        Name := Item.Name,
-        Signature := 'const ' + Item.Name + ': uint64 = ' + Diagnostics.FormatDecimal(
-          Item.Value
-        ) + ';',
-        Documentation := 'Published value in the native frame and object layout.'#10
-      )
-    ];
+  const Items: array of Layout.Constant := Layout.Constants();
+  var Members: array of BuiltinRoutine := array.CreateFilled(
+    Items.Length(),
+    BuiltinRoutine(Name := '', Signature := '', Documentation := '')
+  );
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Item: Layout.Constant := Items[I];
+    Members[I] := BuiltinRoutine(
+      Name := Item.Name,
+      Signature := 'const ' + Item.Name + ': uint64 = ' + Diagnostics.FormatDecimal(
+        Item.Value
+      ) + ';',
+      Documentation := 'Published value in the native frame and object layout.'#10
+    );
   end for;
 
   return BuiltinUnit(Name := 'Runtime.Layout', Key := 'Runtime.Layout', Routines := Members);
@@ -219,16 +222,18 @@ end function;
 // Returns an empty array for any other unit.
 public function RoutineNames(Key: string): array of string;
 begin
-  var Names: array of string := [];
   for Item: BuiltinUnit in PublicUnits() do
     if Item.Key = Key then
-      for Member: BuiltinRoutine in Item.Routines do
-        Names := Names + [Member.Name];
+      var Names: array of string := array.CreateFilled(Item.Routines.Length(), '');
+      for I: int64 := 0 to Item.Routines.Length() - 1 do
+        Names[I] := Item.Routines[I].Name;
       end for;
+
+      return Names;
     end if;
   end for;
 
-  return Names;
+  return [];
 end function;
 
 // Return parameter labels for a compiler intrinsic in declaration order.

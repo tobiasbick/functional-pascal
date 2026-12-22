@@ -216,15 +216,35 @@ public function StripZeros(
 ): int64;
 begin
   var Exponent: int64 := Scale;
-  while Exponent < MaxScale do
-    Big.Copy(Scratch, Value);
-    if Big.DivideSmall(Scratch, cast 10 as uint64) <> cast 0 as uint64 then
-      return Exponent;
+  var Current: Mem.Address := Value;
+  var Alternate: Mem.Address := Scratch;
+  while Exponent + 9 <= MaxScale do
+    Big.Copy(Alternate, Current);
+    if Big.DivideSmall(Alternate, cast 1000000000 as uint64) <> cast 0 as uint64 then
+      break;
     end if;
 
-    Big.Copy(Value, Scratch);
+    const Swap: Mem.Address := Current;
+    Current := Alternate;
+    Alternate := Swap;
+    Exponent := Exponent + 9;
+  end while;
+
+  while Exponent < MaxScale do
+    Big.Copy(Alternate, Current);
+    if Big.DivideSmall(Alternate, cast 10 as uint64) <> cast 0 as uint64 then
+      break;
+    end if;
+
+    const Swap: Mem.Address := Current;
+    Current := Alternate;
+    Alternate := Swap;
     Exponent := Exponent + 1;
   end while;
+
+  if Current <> Value then
+    Big.Copy(Value, Current);
+  end if;
 
   return Exponent;
 end function;

@@ -57,7 +57,7 @@ end function;
 function Safe(Value: string): boolean;
 begin
   for B: uint8 in Value.ToUtf8Bytes() do
-    if (B < 32) or (B = 127) then
+    if ((B < 32) and (B <> 9)) or (B = 127) then
       return false;
     end if;
   end for;

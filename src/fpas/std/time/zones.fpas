@@ -242,7 +242,8 @@ begin
   if Value = '' then
     return Ok(Utc());
   end if;
-  const Name: string := if Value[0] = ':' then
+  const ExplicitFile: boolean := Value[0] = ':';
+  const Name: string := if ExplicitFile then
     Strings.Slice(Value, 1, Value.Length() - 1)
   else
     Value
@@ -253,6 +254,10 @@ begin
 
   if Path.IsAbsolute(Name, Path.NativeStyle()) then
     return ReadZone('Local', Name);
+  end if;
+
+  if ExplicitFile then
+    return Open(Name);
   end if;
 
   case Posix.Parse(Name) of
@@ -485,6 +490,10 @@ begin
       const Civil: Calendar.LocalDateTime := try ToCivil(Value.Moment, UtcOffset(Seconds := 0));
       return Ok(Calendar.FormatLocal(Civil) + '-00:00');
     when Some(const Offset: UtcOffset):
+      if (Offset.Seconds <= -86400) or (Offset.Seconds >= 86400) then
+        return Error(ZoneError.InvalidOffset);
+      end if;
+
       if Offset.Seconds mod 60 <> 0 then
         return Error(ZoneError.OffsetHasSeconds);
       end if;

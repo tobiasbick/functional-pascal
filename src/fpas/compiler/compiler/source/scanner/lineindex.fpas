@@ -6,8 +6,14 @@ uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
 
-var Indexed: dict of string to array of int64 := [:];
+type CachedSource = record
+  public Text: array of uint8;
+  public Starts: array of int64;
+end record;
+
+var Indexed: dict of string to CachedSource := [:];
 var ActivePath: string := '';
+var ActiveText: array of uint8 := [];
 var Starts: array of int64 := [];
 var ActiveLine: int64 := 0;
 var FirstByte: int64 := 0;
@@ -18,14 +24,15 @@ public procedure Reset();
 begin
   Indexed := [:];
   ActivePath := '';
+  ActiveText := [];
   Starts := [];
   ActiveLine := 0;
 end procedure;
 
 procedure SelectSource(Path: string; Text: array of uint8);
 begin
-  if Path in Indexed then
-    Starts := Indexed[Path];
+  if (Path in Indexed) and (Indexed[Path].Text = Text) then
+    Starts := Indexed[Path].Starts;
   else
     var Lines: ArrayList.Buffer of int64 := ArrayList.Empty();
     ArrayList.Append(var Lines, 0);
@@ -39,11 +46,12 @@ begin
       PreviousCr := Byte = 13;
     end for;
     const Built: array of int64 := ArrayList.Finish(Lines);
-    Indexed[Path] := Built;
+    Indexed[Path] := CachedSource(Text := Text, Starts := Built);
     Starts := Built;
   end if;
 
   ActivePath := Path;
+  ActiveText := Text;
   ActiveLine := 0;
 end procedure;
 
@@ -54,7 +62,7 @@ begin
     return 0;
   end if;
 
-  if Path <> ActivePath then
+  if (Path <> ActivePath) or (Text <> ActiveText) then
     SelectSource(Path, Text);
   end if;
 

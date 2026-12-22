@@ -151,8 +151,8 @@ begin
     Objects.Fail(cast 32 as uint64);
   end if;
   const Count: uint64 := Length + cast 1 as uint64;
-  const MaxCount: uint64 := (cast 18446744073709551615 as uint64 - Layout.OwnerSize) div
-    Layout.WordSize;
+  const MaxCount: uint64 := (cast 18446744073709551615 as uint64 - Layout.ObjectHeader -
+    Layout.OwnerSize) div Layout.WordSize;
   if Count > MaxCount then
     Objects.Fail(cast 33 as uint64);
   end if;

@@ -292,15 +292,7 @@ begin
           return Ok(Out);
         end if;
       when Error(const Cause: Model.HttpError):
-        const Ambiguous: boolean := Result.Written and not Limits.Retry.AllowNonIdempotent
-          and not (Initial.Method in ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']);
-        if (Attempt < MaxTries)
-          and Retry.ShouldRetryError(
-          Cause,
-          Ambiguous or (Result.Written and not Replayable),
-          Result.Delivered
-        )
-        then
+        if (Attempt < MaxTries) and Retry.ShouldRetryError(Cause, false, Result.Delivered) then
           const DelayMs: uint64 := Retry.ComputeDelayMs(
             Attempt, Limits.Retry, None, Retry.WallSeconds(), Retry.NextJitter()
           );

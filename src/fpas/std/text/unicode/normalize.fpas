@@ -44,18 +44,19 @@ begin
   return [Lead, Vowel, 4519 + Tail];
 end function;
 
-function Expand(DataSet: Normalizer; Code: int64; Prefix: array of Scalar): array of Scalar;
+procedure Expand(DataSet: Normalizer; Code: int64; var Output: array of Scalar);
 begin
   if Code < 128 then
-    return Prefix + [Scalar(Point := Code, Rank := 0)];
+    Output := Output + [Scalar(Point := Code, Rank := 0)];
+    return;
   end if;
-  var Output: array of Scalar := Prefix;
+
   if (Code >= 44032) and (Code < 55204) then
     for Part: int64 in Hangul(Code) do
       Output := Output + [Scalar(Point := Part, Rank := 0)];
     end for;
 
-    return Output;
+    return;
   end if;
 
   var Parts: array of int64 := Tables.Mapping(DataSet.Compatible, DataSet.CompatibleValues, Code);
@@ -64,15 +65,14 @@ begin
   end if;
 
   if Parts.Length() = 0 then
-    return Output + [Scalar(Point := Code, Rank := Tables.Range(DataSet.Classes, Code))];
+    Output := Output + [Scalar(Point := Code, Rank := Tables.Range(DataSet.Classes, Code))];
+    return;
   end if;
 
   for Part: int64 in Parts do
-    Output := Expand(DataSet, Part, Output);
+    Expand(DataSet, Part, var Output);
   end for;
-
-  return Output;
-end function;
+end procedure;
 
 function CanonicalOrder(Expanded: array of Scalar): array of Scalar;
 begin
@@ -192,7 +192,7 @@ begin
   end if;
   var Expanded: array of Scalar := [];
   for Point: int64 in Points do
-    Expanded := Expand(Lookup, Point, Expanded);
+    Expand(Lookup, Point, var Expanded);
   end for;
   const Ordered: array of Scalar := CanonicalOrder(Expanded);
   if Lookup.ComposeResult then

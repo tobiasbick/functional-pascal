@@ -2,6 +2,8 @@
 
 unit Compiler.Semantic.Expressions.Patterns.Spans;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Semantic.Expressions.Patterns.Values as Values;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
@@ -67,13 +69,18 @@ end function;
 public function Covered(Needed: Span; Prior: array of Span; Form: Types.Kind): boolean;
 begin
   if Form <> Types.Kind.TextValue then
-    var Ranges: array of Constants.Interval := [];
+    var Ranges: ArrayList.Buffer of Constants.Interval := ArrayList.Empty();
+    ArrayList.Reserve(var Ranges, Prior.Length());
     for Row: Span in Prior do
-      Ranges := Ranges + [Constants.Interval(Low := Row.Low.Number, High := Row.High.Number)];
+      ArrayList.Append(
+        var Ranges,
+        Constants.Interval(Low := Row.Low.Number, High := Row.High.Number)
+      );
     end for;
 
     return Constants.Covered(
-      Constants.Interval(Low := Needed.Low.Number, High := Needed.High.Number), Ranges
+      Constants.Interval(Low := Needed.Low.Number, High := Needed.High.Number),
+      ArrayList.Finish(Ranges)
     );
   end if;
   // Strings have no successor. Only a range that contains the reached string extends the match.

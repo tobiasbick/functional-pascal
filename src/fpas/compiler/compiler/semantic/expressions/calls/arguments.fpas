@@ -300,7 +300,6 @@ begin
       Target.ReceiverType
     end if
   );
-  const Table: Types.Table := State.TypeTable;
   for Pass: int64 := 0 to 2 do
     for Position: int64 := 0 to Args.Length() - 1 do
       const Item: Binding.Argument := Args[Position];

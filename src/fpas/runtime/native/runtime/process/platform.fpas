@@ -124,16 +124,15 @@ end function;
 @Rt.Routine
 public procedure OpenArguments(State: Mem.Address; Count: uint64; Values: Mem.Address);
 begin
-  const Wide: Mem.Address := SplitArguments(
-    CommandLine(),
-    Addressing.At(State, Layout.ProcessArgumentCount)
-  );
+  const ArgCount: Mem.Address := Mem.Stack(8);
+  Mem.Zero(ArgCount, cast 8 as uint64);
+  const Wide: Mem.Address := SplitArguments(CommandLine(), ArgCount);
   if Wide = Mem.NullAddress then
     Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
     Fail(Mem.Text('Could not read native process arguments'));
     return;
   end if;
-  const Size: uint64 := Mem.LoadU64(State, Layout.ProcessArgumentCount);
+  const Size: uint64 := Mem.LoadU64(ArgCount, cast 0 as uint64) and cast $ffffffff as uint64;
   Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
   if Size <= cast 1 as uint64 then
     discard ReleaseArguments(Wide);

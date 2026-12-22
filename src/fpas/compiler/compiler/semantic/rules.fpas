@@ -193,6 +193,14 @@ begin
     Add(Codes.Compile, var Found, Values.CheckResult(State, UnitData, Id));
   end if;
 
+  if (Use <> Rules.Role.Callee) and (Info.TypeId >= 0) then
+    Add(
+      Codes.ResourceCopy,
+      var Found,
+      Ownership.CheckCallableValue(State, Scope, Node, Info)
+    );
+  end if;
+
   if (Use <> Rules.Role.Target)
     and (Node.Tag in [Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Name])
     and Rules.Owns(State, Scope, Info.TypeId)
@@ -206,7 +214,8 @@ begin
 
   if Node.Tag in [
     Nodes.Kind.Call, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.IfExpr,
-    Nodes.Kind.CaseExpr, Nodes.Kind.Update, Nodes.Kind.Unary, Nodes.Kind.Binary
+    Nodes.Kind.CaseExpr, Nodes.Kind.Update, Nodes.Kind.Unary, Nodes.Kind.Binary,
+    Nodes.Kind.Slice
   ]
   then
     Add(Codes.ResourceCopy, var Found, Ownership.CheckExpression(State, UnitData, Scope, Id, Node));
@@ -254,7 +263,47 @@ function Walk(
 ): int64;
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
-  if Nodes.IsType(Node.Tag) or (Node.Tag in [Nodes.Kind.Annotation, Nodes.Kind.Invalid]) then
+  if Nodes.IsType(Node.Tag) then
+    if (Outer.Bound.Length() > 0) and (Node.Tag <> Nodes.Kind.Invalid) then
+      if Node.Tag = Nodes.Kind.CallableType then
+        var ParamChild: int64 := Node.FirstChild;
+        while ParamChild >= 0 do
+          const ParamNode: Nodes.Node := Model.NodeAt(UnitData, ParamChild);
+          if (ParamNode.Tag = Nodes.Kind.Parameter) and (ParamNode.Modifier = 'var')
+            and (ParamNode.FirstChild >= 0)
+            and Rules.Owns(State, Outer, Model.ExpressionAt(UnitData, ParamNode.FirstChild).TypeId)
+          then
+            Add(
+              Codes.ResourceVar,
+              var Found,
+              Rules.AtName(ParamNode, 'A resource cannot be passed as a var parameter')
+            );
+          end if;
+
+          ParamChild := ParamNode.NextSibling;
+        end while;
+      else
+        var TypeChild: int64 := Node.FirstChild;
+        while TypeChild >= 0 do
+          TypeChild := Walk(
+            State,
+            UnitData,
+            Outer,
+            TypeChild,
+            Use,
+            false,
+            false,
+            false,
+            var Found
+          );
+        end while;
+      end if;
+    end if;
+
+    return Node.NextSibling;
+  end if;
+
+  if Node.Tag in [Nodes.Kind.Annotation, Nodes.Kind.Invalid] then
     return Node.NextSibling;
   end if;
   const Before: int64 := Found.Length();

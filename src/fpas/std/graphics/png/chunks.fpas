@@ -2,6 +2,7 @@
 
 unit Std.Graphics.Png.Chunks;
 
+uses Std.Bytes as Bytes;
 uses Std.Compress.Crc32 as Crc32;
 uses Std.Graphics.Png.Model as M;
 
@@ -76,7 +77,7 @@ begin
   end if;
 
   var Image: M.Source := M.Source();
-  var Compressed: array of uint8 := [];
+  var Compressed: Bytes.Buffer := Bytes.Empty();
   var Palette: boolean := false;
   var Intent: boolean := false;
   var Started: boolean := false;
@@ -116,20 +117,15 @@ begin
       end if;
 
       Started := true;
-      if Size >= 16 then
-        Compressed := Compressed + Data[At..Past - 1];
-      else
-        // Keep the append target local and unique for small or one-byte IDAT chunks.
-        for I: int64 := At to Past - 1 do
-          Compressed := Compressed + [Data[I]];
-        end for;
+      if Size > 0 then
+        Bytes.AppendBytes(var Compressed, Data[At..Past - 1]);
       end if;
     elsif Kind = IEND then
       if (Size <> 0) or not Started or (Pos <> Data.Length()) then
         return Error(M.PngError.InvalidChunk);
       end if;
 
-      Image.Data := Compressed;
+      Image.Data := Bytes.Finish(Compressed);
       return Ok(Image);
     elsif Kind = PLTE then
       if Started or Palette or (Image.Key >= 0) or (Size = 0) or (Size > 768) or ((Size mod 3) <>

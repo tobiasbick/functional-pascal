@@ -72,11 +72,17 @@ function WriteFile(
   Overlapped: Mem.Address
 ): int32 external Kernel32 name 'WriteFile';
 
-// Return the cell that holds a handle to the main thread with THREAD_TERMINATE access.
+@Rt.Routine
+procedure LockExclusive(Lock: Mem.Address) external Kernel32 name 'AcquireSRWLockExclusive';
+
+@Rt.Routine
+procedure UnlockExclusive(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
+
+// Return the cell that holds the main-thread handle (0), SRWLOCK (8), shutdown flag (16), and active handler count (24).
 @Rt.Routine
 function MainThread(): Mem.Address;
 begin
-  return Mem.StaticStorage(8);
+  return Mem.StaticStorage(32);
 end function;
 
 // Leave the alternate screen and restore the console modes that the open terminal session changed.
@@ -118,11 +124,12 @@ begin
   end if;
 end procedure;
 
-// Cancel blocking I/O on the main thread for up to 500 ms or until the root execution starts cleanup.
+// Cancel blocking I/O on the main thread for up to 500 ms or until shutdown or root cleanup starts.
 @Rt.Routine
 procedure Interrupt();
 begin
-  const Thread: Mem.Address := Mem.LoadAddress(MainThread(), cast 0 as uint64);
+  const Cell: Mem.Address := MainThread();
+  const Thread: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
   if Thread = Mem.NullAddress then
     return;
   end if;
@@ -130,6 +137,7 @@ begin
 
   var Attempt: uint64 := cast 0 as uint64;
   while (Attempt < cast 25 as uint64)
+    and (Mem.LoadU64(Cell, cast 16 as uint64) = cast 0 as uint64)
     and (Mem.LoadU8(Root, Layout.ExecutionCancelled) = cast 0 as uint8)
     and (Mem.LoadU8(Root, Layout.ExecutionFailed) = cast 0 as uint8) do
     discard CancelIo(Thread);
@@ -142,6 +150,16 @@ end procedure;
 @Rt.Routine
 function OnEvent(Kind: uint32): int32;
 begin
+  const Cell: Mem.Address := MainThread();
+  const Lock: Mem.Address := Addressing.At(Cell, cast 8 as uint64);
+  LockExclusive(Lock);
+  if Mem.LoadU64(Cell, cast 16 as uint64) <> cast 0 as uint64 then
+    UnlockExclusive(Lock);
+    return cast 1 as int32;
+  end if;
+
+  Mem.StoreU64(Cell, cast 24 as uint64, Mem.LoadU64(Cell, cast 24 as uint64) + cast 1 as uint64);
+  UnlockExclusive(Lock);
   if Termination.Record(cast Kind as uint64) then
     Wakeup.Notify();
     Events.Signal();
@@ -151,13 +169,31 @@ begin
 
     // The system ends the process when a close, logoff, or shutdown handler returns.
     if Kind >= cast 2 as uint32 then
-      Sleep(cast $ffffffff as uint32);
+      LockExclusive(Lock);
+      Mem.StoreU64(
+        Cell,
+        cast 24 as uint64,
+        Mem.LoadU64(Cell, cast 24 as uint64) - cast 1 as uint64
+      );
+      const Stopping: boolean := Mem.LoadU64(Cell, cast 16 as uint64) <> cast 0 as uint64;
+      UnlockExclusive(Lock);
+      if not Stopping then
+        Sleep(cast $ffffffff as uint32);
+      end if;
+
+      return cast 1 as int32;
     end if;
 
+    LockExclusive(Lock);
+    Mem.StoreU64(Cell, cast 24 as uint64, Mem.LoadU64(Cell, cast 24 as uint64) - cast 1 as uint64);
+    UnlockExclusive(Lock);
     return cast 1 as int32;
   end if;
 
   RestoreTerminal();
+  LockExclusive(Lock);
+  Mem.StoreU64(Cell, cast 24 as uint64, Mem.LoadU64(Cell, cast 24 as uint64) - cast 1 as uint64);
+  UnlockExclusive(Lock);
   discard Terminate(CurrentProcess(), cast 3221225786 as uint32); // STATUS_CONTROL_C_EXIT.
   return cast 1 as int32;
 end function;
@@ -166,17 +202,37 @@ end function;
 @Rt.Routine
 public procedure Install();
 begin
+  const Cell: Mem.Address := MainThread();
+  const Lock: Mem.Address := Addressing.At(Cell, cast 8 as uint64);
   const Thread: Mem.Address := OpenThread(cast 1 as uint32, cast 0 as int32, CurrentThreadId());
-  Mem.StoreAddress(MainThread(), cast 0 as uint64, Thread);
+  LockExclusive(Lock);
+  Mem.StoreU64(Cell, cast 16 as uint64, cast 0 as uint64);
+  Mem.StoreAddress(Cell, cast 0 as uint64, Thread);
+  UnlockExclusive(Lock);
   discard SetHandler(Mem.Callback(OnEvent), cast 1 as int32);
 end procedure;
 
-// Remove the console control handler and release the main-thread handle before host teardown.
+// Remove the console control handler, wait for active handlers to finish, and release the main-thread handle before host teardown.
 @Rt.Routine
 public procedure Uninstall();
 begin
-  discard SetHandler(Mem.Callback(OnEvent), cast 0 as int32);
   const Cell: Mem.Address := MainThread();
+  const Lock: Mem.Address := Addressing.At(Cell, cast 8 as uint64);
+  LockExclusive(Lock);
+  Mem.StoreU64(Cell, cast 16 as uint64, cast 1 as uint64);
+  UnlockExclusive(Lock);
+  discard SetHandler(Mem.Callback(OnEvent), cast 0 as int32);
+  while true do
+    LockExclusive(Lock);
+    const Active: uint64 := Mem.LoadU64(Cell, cast 24 as uint64);
+    UnlockExclusive(Lock);
+    if Active = cast 0 as uint64 then
+      break;
+    end if;
+
+    Sleep(cast 1 as uint32);
+  end while;
+
   const Thread: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
   if Thread <> Mem.NullAddress then
     Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);

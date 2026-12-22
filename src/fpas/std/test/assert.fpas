@@ -66,7 +66,7 @@ end procedure;
 public procedure InRange of T(Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
-  if (Low > High) or (Actual < Low) or (Actual > High) then
+  if not ((Low <= High) and (Actual >= Low) and (Actual <= High)) then
     FailWith('Value is outside the inclusive range', [Low, High], Actual);
   end if;
 end procedure;
@@ -76,7 +76,7 @@ end procedure;
 public procedure NotInRange of T(Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
-  if (Low > High) or ((Actual >= Low) and (Actual <= High)) then
+  if not ((Low <= High) and ((Actual < Low) or (Actual > High))) then
     FailWith('Value must be outside the inclusive range', [Low, High], Actual);
   end if;
 end procedure;
@@ -235,7 +235,7 @@ end procedure;
 public procedure GreaterThan of T(Actual: T; Bound: T);
 where T: Comparable;
 begin
-  if Actual <= Bound then
+  if not (Actual > Bound) then
     FailWith('Value must be greater than the bound', Bound, Actual);
   end if;
 end procedure;
@@ -244,7 +244,7 @@ end procedure;
 public procedure LessThan of T(Actual: T; Bound: T);
 where T: Comparable;
 begin
-  if Actual >= Bound then
+  if not (Actual < Bound) then
     FailWith('Value must be less than the bound', Bound, Actual);
   end if;
 end procedure;

@@ -17,6 +17,7 @@ uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Process as Process;
 uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Threads as Threads;
 uses Native.Runtime.Updates as Updates;
 uses Native.Runtime.Utf8 as Utf8;
 uses Native.Runtime.Values as Values;
@@ -491,6 +492,7 @@ begin
   const ArraySlots: boolean := (ObjectKind = Layout.KindReferenceArray) and (Fields =
     Mem.NullAddress);
   if ArraySlots or ((Shape and cast $200000000 as uint64) <> cast 0 as uint64) then
+    const Tag: uint64 := Shape and cast $ffffffff as uint64;
     if Count = cast 0 as uint64 then
       const Empty: uint64 := fpn_make(
         Kind,
@@ -498,17 +500,28 @@ begin
         Fields,
         References,
         Code,
-        cast 0 as uint64,
+        Tag,
         cast 0 as uint64
       );
-      Counts.Retain(Mem.AddressFromBits(Empty));
+      if Threads.Current() <> Mem.NullAddress then
+        const Worker: Mem.Address := Threads.Pause();
+        Counts.Retain(Mem.AddressFromBits(Empty));
+        Threads.Resume(Worker);
+      else
+        Counts.Retain(Mem.AddressFromBits(Empty));
+      end if;
+
+      if Token <> cast 0 as uint64 then
+        Reuse.DiscardToken(State.Heap(), Mem.AddressFromBits(Token));
+      end if;
+
       return Empty;
     end if;
 
     if Count > cast 2305843009213693951 as uint64 then
       Objects.Fail(cast 35 as uint64);
     end if;
-    const Tag: uint64 := Shape and cast $ffffffff as uint64;
+
     if (Token <> cast 0 as uint64) and (ObjectKind = Layout.KindVariant)
       and Reuse.Refill(State.Heap(), Mem.AddressFromBits(Token), Count, Fields, References, Tag)
     then
@@ -518,7 +531,12 @@ begin
     const Target: Mem.Address := Objects.Allocate(ObjectKind, Count, Count * Layout.WordSize);
     Objects.SetTag(Target, Tag);
     Values.Initialize(Target, Fields, References, Code);
-    Reuse.Adopt(State.Heap(), Target);
+    if Threads.Current() = Mem.NullAddress then
+      Reuse.Adopt(State.Heap(), Target);
+    else
+      discard Reuse.Publish(Execution.Heap(), Target, true);
+    end if;
+
     // Keep the old token in the frame until allocation can no longer fail.
     if Token <> cast 0 as uint64 then
       Reuse.DiscardToken(State.Heap(), Mem.AddressFromBits(Token));

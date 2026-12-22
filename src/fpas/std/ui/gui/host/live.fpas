@@ -2,6 +2,7 @@
 
 unit Std.Ui.Gui.Host.Live;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Host.Cui as Raw;
@@ -42,16 +43,19 @@ begin
   const Size: Nav.Vector := Nav.Viewport(Ui);
   const Owner: uint32 := Focus(Ui);
   const Mode: Events.Renderer := Renderers.Active(Window);
-  var Controls: array of Events.LaidOut := [];
+  var ControlsBuf: ArrayList.Buffer of Events.LaidOut := ArrayList.Empty();
+  ArrayList.Reserve(var ControlsBuf, Items.Length());
   for Item: Widgets.Submission in Items do
     const Area: Nav.Rect := Rect(Ui, Item.NativeId);
-    Controls := Controls + [
+    ArrayList.Append(
+      var ControlsBuf,
       Events.LaidOut(
         Name := Item.Name, X := Area.X, Y := Area.Y, Width := Area.Width, Height := Area.Height,
         Enabled := Item.Enabled, Focused := (Owner <> 0) and (Owner = Item.NativeId)
       )
-    ];
+    );
   end for;
+  const Controls: array of Events.LaidOut := ArrayList.Finish(ControlsBuf);
 
   return Events.Completed(
     Number := Number, Size := Events.Viewport(Width := Size.X, Height := Size.Y),

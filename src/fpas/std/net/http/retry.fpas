@@ -147,6 +147,10 @@ begin
     Day := try ParseDecimalInt(Dmy[0]);
     Month := try ParseMonth(Dmy[1]);
     const ShortYear: int64 := try ParseDecimalInt(Dmy[2]);
+    if (ShortYear < 0) or (ShortYear > 99) then
+      return None;
+    end if;
+
     Year := if ShortYear < 70 then
       2000 + ShortYear
     else
@@ -207,8 +211,8 @@ begin
         return Some(0);
       end if;
 
-      const Diff: int64 := TargetSec - NowUnixSeconds;
-      if Diff > 18446744073709551 then
+      const Diff: int128 := cast TargetSec as int128 - cast NowUnixSeconds as int128;
+      if Diff > cast 18446744073709551 as int128 then
         return Some(cast 18446744073709551000 as uint64);
       end if;
 
@@ -266,7 +270,7 @@ begin
   end if;
 
   const Half: uint64 := Cap div 2;
-  if JitterUnit <= 0.0 then
+  if not (JitterUnit > 0.0) then
     return Half;
   elsif JitterUnit >= 1.0 then
     return Cap;
@@ -312,6 +316,21 @@ begin
   return None;
 end function;
 
+procedure SleepBounded(DelayMs: uint64);
+begin
+  const MaxChunk: uint64 := cast 9223372036854775807 as uint64;
+  var Left: uint64 := DelayMs;
+  while Left > 0 do
+    const Step: uint64 := if Left > MaxChunk then
+      MaxChunk
+    else
+      Left
+    end if;
+    discard Timers.Sleep(Time.FromMilliseconds(cast Step as int64));
+    Left := Left - Step;
+  end while;
+end procedure;
+
 // Sleep for DelayMs while enforcing the exchange's total deadline and task cancellation.
 public function WaitBeforeRetry(
   DelayMs: uint64;
@@ -333,7 +352,7 @@ begin
 
       const Remaining: uint64 := Total - Elapsed;
       if Remaining <= DelayMs then
-        discard Timers.Sleep(Time.FromMilliseconds(cast Remaining as int64));
+        SleepBounded(Remaining);
         return Error(Model.HttpError.Timeout(Clock.During, Model.Budget.Total));
       end if;
 
@@ -342,7 +361,7 @@ begin
       null;
   end case;
 
-  discard Timers.Sleep(Time.FromMilliseconds(cast TotalLeft as int64));
+  SleepBounded(TotalLeft);
   discard try Transport.Remaining(Clock);
   return Ok(true);
 end function;

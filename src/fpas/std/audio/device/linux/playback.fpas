@@ -68,7 +68,7 @@ begin
     when Stream.Desktop(const Server: Pulse.Port):
       var Client: Pulse.Port := Server;
       const Count: result of (int64, Pcm.AudioError) := Pulse.Available(var Client);
-      Sink.Underruns := Client.Underruns;
+      Sink.Underruns := Sink.Underruns + Client.Underruns;
       Client.Underruns := 0;
       Sink.Active := Stream.Desktop(Client);
       return Count;
@@ -112,7 +112,7 @@ begin
     when Stream.Graph(const Link: Native.Port):
       var Graph: Native.Port := Link;
       const Running: result of (boolean, Pcm.AudioError) := Native.Start(var Graph);
-      Sink.Underruns := Graph.Underruns;
+      Sink.Underruns := Sink.Underruns + Graph.Underruns;
       Graph.Underruns := 0;
       Sink.Active := Stream.Graph(Graph);
       return Running;

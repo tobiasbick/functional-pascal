@@ -170,6 +170,12 @@ begin
     Drop(C.Load(Data.Device), 0);
     C.Store(Data.Device, cast 0 as uint64);
     C.Store(Data.Physical, cast 0 as uint64);
+    C.Store(Data.Commands, Driver.Procs());
+    C.Store(Data.InFlight, false);
+    C.Store(Data.Acquired, false);
+    C.Store(Data.SuboptimalAcquire, false);
+    C.Store(Data.Outdated, false);
+    C.Store(Data.CheckSurface, false);
   end if;
 end procedure;
 

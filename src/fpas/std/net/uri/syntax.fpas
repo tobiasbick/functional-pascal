@@ -178,13 +178,9 @@ begin
   return true;
 end function;
 
-// Validate IPv6 or IPvFuture inside the URI host brackets.
-public function IpLiteral(Text: string): boolean;
+// Validate an RFC 4291 IPv6 address literal without enclosing brackets.
+public function Ipv6(Text: string): boolean;
 begin
-  if Strings.StartsWith(Text, 'v') or Strings.StartsWith(Text, 'V') then
-    return IpvFuture(Text);
-  end if;
-
   case Strings.SplitOnce(Text, '::') of
     when Some(const Parts: Strings.SplitResult):
       const Left: int64 := Groups(Parts.Before, false);
@@ -193,6 +189,16 @@ begin
     when None:
       return Groups(Text, true) = 8;
   end case;
+end function;
+
+// Validate IPv6 or IPvFuture inside the URI host brackets.
+public function IpLiteral(Text: string): boolean;
+begin
+  if Strings.StartsWith(Text, 'v') or Strings.StartsWith(Text, 'V') then
+    return IpvFuture(Text);
+  end if;
+
+  return Ipv6(Text);
 end function;
 
 end unit;

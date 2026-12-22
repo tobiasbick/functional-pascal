@@ -24,17 +24,6 @@ begin
   end if;
 end procedure;
 
-procedure AddEdge(var Edges: Graphs.EdgeMap; FromId: int64; ToId: int64);
-begin
-  const Previous: array of int64 := case Maps.TryGet(Edges, FromId) of
-    when Some(const Found: array of int64): Found;
-    when None: [];
-  end case;
-  if not (ToId in Previous) then
-    Maps.Set(var Edges, FromId, Previous + [ToId]);
-  end if;
-end procedure;
-
 // Type IDs preserve argument labels, even on nested callables. Hash only the outer
 // component shapes and let Types.Same compare the complete signature.
 function SignatureHash(Store: Types.Table; Id: int64): uint64;
@@ -63,15 +52,15 @@ begin
       return Types.Same(Store, Left, Right);
     end function
   );
-  for Group: Maps.Entry of (int64, array of int64) in Maps.Entries(Instances) do
+  for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Instances) do
     for TargetId: int64 in Group.Value do
-      AddEdge(var Targets, Group.Key, TargetId);
+      Graphs.AddEdge(var Targets, Group.Key, TargetId);
     end for;
   end for;
 
   for Item: Model.UnitSemantics in State.Units do
     for Id: int64 in Item.Closures do
-      AddEdge(var Targets, Model.SymbolAt(State, Id).TypeId, Id);
+      Graphs.AddEdge(var Targets, Model.SymbolAt(State, Id).TypeId, Id);
     end for;
 
     for Page: array of Model.RefRecord in Item.References do
@@ -81,7 +70,7 @@ begin
         end if;
         const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
         if Effects.IsRoutine(Target) then
-          AddEdge(var Targets, Target.TypeId, Target.Id);
+          Graphs.AddEdge(var Targets, Target.TypeId, Target.Id);
         end if;
       end for;
     end for;
@@ -230,8 +219,8 @@ begin
       for Binding: int64 in Group do
         const Owner: int64 := Model.SymbolAt(State, Binding).EnclosingSymbol;
         if Owner >= 0 then
-          AddEdge(var Dependencies, Owner, Binding);
-          AddEdge(var Callers, Binding, Owner);
+          Graphs.AddEdge(var Dependencies, Owner, Binding);
+          Graphs.AddEdge(var Callers, Binding, Owner);
         end if;
       end for;
     end for;
@@ -244,7 +233,7 @@ begin
         const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
         const DirectCall: boolean := Use.IsCall and Effects.IsRoutine(Target);
         if DirectCall or Initialization.IsGlobal(Target) then
-          AddEdge(var Dependencies, Use.EnclosingSymbol, Target.Id);
+          Graphs.AddEdge(var Dependencies, Use.EnclosingSymbol, Target.Id);
         end if;
 
         if Target.Kind = Model.SymbolKind.GlobalVar then
@@ -252,7 +241,7 @@ begin
         end if;
 
         if DirectCall then
-          AddEdge(var Callers, Target.Id, Use.EnclosingSymbol);
+          Graphs.AddEdge(var Callers, Target.Id, Use.EnclosingSymbol);
         end if;
       end for;
     end for;
@@ -269,8 +258,8 @@ begin
       if Use.CpuOnly then
         const Actual: int64 := Graphs.ItemTarget(State, Item.UnitId, Use.CalleeNode);
         if Actual >= 0 then
-          AddEdge(var Callers, Actual, Use.Owner);
-          AddEdge(var Dependencies, Use.Owner, Actual);
+          Graphs.AddEdge(var Callers, Actual, Use.Owner);
+          Graphs.AddEdge(var Dependencies, Use.Owner, Actual);
           continue;
         end if;
       end if;
@@ -280,10 +269,10 @@ begin
       end if;
 
       case Maps.TryGet(Targets, Use.Signature) of
-        when Some(const Matches: array of int64):
+        when Some(const Matches: dict of int64 to boolean):
           for TargetId: int64 in Matches do
-            AddEdge(var Callers, TargetId, Use.Owner);
-            AddEdge(var Dependencies, Use.Owner, TargetId);
+            Graphs.AddEdge(var Callers, TargetId, Use.Owner);
+            Graphs.AddEdge(var Dependencies, Use.Owner, TargetId);
           end for;
         when None:
           // Each instance of a generic routine reports its own missing target.
@@ -297,17 +286,17 @@ begin
 
   for Slot: int64 := 0 to ArrayList.Length(Implied.Links) - 1 do
     const Found: Calls.Link := ArrayList.Get(Implied.Links, Slot);
-    AddEdge(var Callers, Found.Callee, Found.Caller);
-    AddEdge(var Dependencies, Found.Caller, Found.Callee);
+    Graphs.AddEdge(var Callers, Found.Callee, Found.Caller);
+    Graphs.AddEdge(var Dependencies, Found.Caller, Found.Callee);
   end for;
 
   for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
     const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
     case Maps.TryGet(Targets, Use.Signature) of
-      when Some(const Matches: array of int64):
+      when Some(const Matches: dict of int64 to boolean):
         for TargetId: int64 in Matches do
-          AddEdge(var Callers, TargetId, Use.Caller);
-          AddEdge(var Dependencies, Use.Caller, TargetId);
+          Graphs.AddEdge(var Callers, TargetId, Use.Caller);
+          Graphs.AddEdge(var Dependencies, Use.Caller, TargetId);
         end for;
       when None:
         AddFlag(var MissingTarget, Use.Caller);
@@ -346,7 +335,7 @@ begin
     end if;
 
     case Maps.TryGet(Targets, Use.Signature) of
-      when Some(const Matches: array of int64):
+      when Some(const Matches: dict of int64 to boolean):
         for TargetId: int64 in Matches do
           if Maps.Contains(Host, TargetId) then
             RejectContract(var State, Use.UnitId, Use.ContractAt);
@@ -403,7 +392,7 @@ begin
       end if;
 
       case Maps.TryGet(Targets, Use.Signature) of
-        when Some(const Matches: array of int64):
+        when Some(const Matches: dict of int64 to boolean):
           for TargetId: int64 in Matches do
             if Maps.Contains(Host, TargetId) then
               CheckContract(var Item, Use.ContractAt);

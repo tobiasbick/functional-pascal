@@ -184,7 +184,22 @@ begin
     const ValueTag: uint64 := Tag(ObjectAddress);
     const RefKeys: boolean := (ValueTag and cast 1 as uint64) <> cast 0 as uint64;
     const RefValues: boolean := (ValueTag and cast 2 as uint64) <> cast 0 as uint64;
-    if RefKeys or RefValues then
+    const SnapshotFlag: uint64 := cast Mem.LoadU8(ObjectAddress, Layout.ObjectNativeCode) as uint64;
+    const SnapshotWords: uint64 := if (SnapshotFlag and cast 1 as uint64) = cast 0 as uint64 then
+      cast 0 as uint64
+    else
+      SnapshotFlag
+    end if;
+    if SnapshotWords <> cast 0 as uint64 then
+      ClearExclusive(ReadField(ObjectAddress, cast 0 as uint64));
+      if RefValues then
+        var Position: uint64 := cast 2 as uint64;
+        while Position < SnapshotWords do
+          ClearExclusive(ReadField(ObjectAddress, Position));
+          Position := Position + cast 2 as uint64;
+        end while;
+      end if;
+    elsif RefKeys or RefValues then
       var Position: uint64 := cast 0 as uint64;
       while Position < Length do
         if RefKeys then

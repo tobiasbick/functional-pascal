@@ -81,6 +81,10 @@ begin
   var Size: uint64 := cast 0 as uint64;
   if cast Mem.LoadU8(Call, cast 0 as uint64) as uint64 = Layout.HostOpDigestStep then
     const Previous: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Values, cast 8 as uint64));
+    if Objects.Kind(Previous) <> Layout.KindArray then
+      Objects.Fail(cast 9 as uint64);
+    end if;
+
     Size := Digest.ContinueDigest(
       Objects.Fields(ArrayValue),
       Count,

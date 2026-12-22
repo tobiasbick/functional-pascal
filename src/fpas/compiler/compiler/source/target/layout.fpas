@@ -145,9 +145,7 @@ begin
     Constant(Name := 'ProfileRowInclusive', Value := 72),
     Constant(Name := 'ProfileRowHostTime', Value := 80),
     Constant(Name := 'ProfileRowCallers', Value := 88),
-    Constant(Name := 'ProfileRowCallerCount', Value := 4),
-    Constant(Name := 'ProfileRowCallerSize', Value := 16),
-    Constant(Name := 'ProfileRowRoutineSize', Value := 152),
+    Constant(Name := 'ProfileRowRoutineSize', Value := 104),
     Constant(Name := 'FailureSize', Value := 1968),
     Constant(Name := 'FailureCode', Value := 8),
     Constant(Name := 'FailureAssertionLayouts', Value := 16),
@@ -248,7 +246,6 @@ begin
     Constant(Name := 'BorrowOwnerFrame', Value := 3),
     Constant(Name := 'BorrowSlots', Value := 4),
     Constant(Name := 'BorrowActiveTag', Value := 1),
-    Constant(Name := 'BorrowReferences', Value := 6),
 
     // C callback context roots.
     Constant(Name := 'CPinNext', Value := 0),
@@ -383,9 +380,18 @@ end function;
 // Return the published native layout constants in publication order.
 public function Constants(): array of Constant;
 begin
-  var Items: array of Constant := CoreConstants();
-  for Item: Host.Entry in Host.Constants() do
-    Items := Items + [Constant(Name := Item.Name, Value := Item.Value)];
+  const Core: array of Constant := CoreConstants();
+  const Extra: array of Host.Entry := Host.Constants();
+  var Items: array of Constant := array.CreateFilled(
+    Core.Length() + Extra.Length(),
+    Constant(Name := '', Value := 0)
+  );
+  for I: int64 := 0 to Core.Length() - 1 do
+    Items[I] := Core[I];
+  end for;
+
+  for I: int64 := 0 to Extra.Length() - 1 do
+    Items[Core.Length() + I] := Constant(Name := Extra[I].Name, Value := Extra[I].Value);
   end for;
 
   return Items;
@@ -410,9 +416,10 @@ end function;
 // Return the documented spellings in publication order.
 public function Names(): array of string;
 begin
-  var ResultNames: array of string := [];
-  for Item: Constant in Constants() do
-    ResultNames := ResultNames + [Item.Name];
+  const Items: array of Constant := Constants();
+  var ResultNames: array of string := array.CreateFilled(Items.Length(), '');
+  for I: int64 := 0 to Items.Length() - 1 do
+    ResultNames[I] := Items[I].Name;
   end for;
 
   return ResultNames;

@@ -345,8 +345,10 @@ begin
       const DryRun: boolean := Call.IsSupplied('--dry-run');
       const WithIndex: boolean := Call.IsSupplied('--index');
       if WithIndex then
-        const Extension: string := PathOps.Extension(Paths[0], PathOps.NativeStyle());
-        if not (Extension in ['.fpasproj', '.workspace']) or Fix then
+        if (Paths.Length() = 0)
+          or not (PathOps.Extension(Paths[0], PathOps.NativeStyle()) in ['.fpasproj', '.workspace'])
+          or Fix
+        then
           Options.UsageError(
             Call.CommandPath,
             '--index requires a .fpasproj or .workspace check without --fix.',

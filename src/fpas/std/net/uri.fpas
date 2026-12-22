@@ -291,19 +291,21 @@ end function;
 public function EncodeComponent(Value: string): string;
 begin
   const Hex: array of uint8 := '0123456789ABCDEF'.ToUtf8Bytes();
-  var Buffer: Builder.Buffer := Builder.Empty();
-  for Byte: uint8 in Value.ToUtf8Bytes() do
+  const Input: array of uint8 := Value.ToUtf8Bytes();
+  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Input.Length());
+  for Byte: uint8 in Input do
     const Bits: int64 := cast Byte as int64;
     if Syntax.Unreserved(Byte) then
-      Builder.Append(var Buffer, string.FromCodePoint(Bits));
+      ArrayList.Append(var Output, Byte);
     else
-      const High: string := string.FromCodePoint(cast Hex[Bits div 16] as int64);
-      const Low: string := string.FromCodePoint(cast Hex[Bits mod 16] as int64);
-      Builder.Append(var Buffer, '%' + High + Low);
+      ArrayList.Append(var Output, cast 37 as uint8);
+      ArrayList.Append(var Output, Hex[Bits shr 4]);
+      ArrayList.Append(var Output, Hex[Bits and 15]);
     end if;
   end for;
 
-  return Builder.Finish(Buffer);
+  return Utf8.Decode(ArrayList.Finish(Output)).Unwrap();
 end function;
 
 // Decode percent escapes once and return UTF-8 text. Keep a literal plus sign.

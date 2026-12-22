@@ -147,7 +147,11 @@ begin
   end if;
 
   while true do
-    const Ticket: uint64 := Wakeup.Snapshot();
+    const Ticket: uint64 := if Execution.Active() = Mem.NullAddress then
+      Wakeup.Snapshot()
+    else
+      cast 0 as uint64
+    end if;
     if Wait.Interrupted() then
       Workers.AbandonLookup(WorkersPool, Slot);
       return false;
@@ -160,7 +164,11 @@ begin
     ) = cast 0 as uint64
     then
       Workers.AbandonLookup(WorkersPool, Slot);
-      Faults.Local(Reply, cast 3 as uint64);
+      const StateTag: uint64 := cast Mem.LoadU8(Reply, cast 0 as uint64) as uint64;
+      if (StateTag = Layout.HostStatusOk) or (StateTag = Layout.HostStatusPending) then
+        Faults.Local(Reply, cast 3 as uint64);
+      end if;
+
       return true;
     end if;
 

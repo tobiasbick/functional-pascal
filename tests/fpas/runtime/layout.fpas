@@ -95,7 +95,6 @@ begin
   Require('BorrowOwnerFrame', Layout.BorrowOwnerFrame, cast 3 as uint64);
   Require('BorrowSlots', Layout.BorrowSlots, cast 4 as uint64);
   Require('BorrowActiveTag', Layout.BorrowActiveTag, cast 1 as uint64);
-  Require('BorrowReferences', Layout.BorrowReferences, cast 6 as uint64);
   Require('HeapThreshold', Layout.HeapThreshold, cast 80 as uint64);
   Require('HeapCommits', Layout.HeapCommits, cast 88 as uint64);
   Require('HeapRootVisits', Layout.HeapRootVisits, cast 96 as uint64);

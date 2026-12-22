@@ -72,6 +72,7 @@ end function;
 
 // Create a JSON number from a finite float128 using round-trip formatting.
 public function Real(Number: float128): Value;
+requires (Number = Number) and (Number - Number = 0.0);
 begin
   return Scalar(Format.Float128(Number, Format.RealStyle.RoundTrip));
 end function;

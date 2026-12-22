@@ -85,7 +85,7 @@ end function;
 
 // Park only until the next retry, even when no other task can wake the dispatcher.
 @Rt.Routine
-public procedure Reschedule(Delay: uint64; Reply: Mem.Address);
+procedure Reschedule(Delay: uint64; Reply: Mem.Address);
 begin
   if Execution.Active() <> Mem.NullAddress then
     const Now: uint64 := Start(Delay, Reply);
@@ -139,7 +139,10 @@ begin
     end if;
     const Delay: uint64 := TimeLeft(Started, Timeout, Reply);
     if Delay = cast 0 as uint64 then
-      Faults.Local(Reply, cast 3 as uint64);
+      if not Faults.Failed(Reply) then
+        Faults.Local(Reply, cast 3 as uint64);
+      end if;
+
       break;
     end if;
 
@@ -177,7 +180,12 @@ end function;
 public function TimeLeft(Started: uint64; Timeout: uint64; Reply: Mem.Address): uint64;
 begin
   const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if Timeout = cast 0 as uint64 or not Clock.Clock(Time, false) then
+  if Timeout = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  if not Clock.Clock(Time, false) then
+    Faults.Local(Reply, cast 4 as uint64);
     return cast 0 as uint64;
   end if;
   const Elapsed: uint64 := Mem.LoadU64(Time, cast 0 as uint64) - Started;
@@ -217,11 +225,20 @@ end function;
 public procedure Pause(Delay: uint64; Reply: Mem.Address);
 begin
 #if target.os = 'windows'
-  Sleep(cast Delay as uint32);
+  var Remaining: uint64 := Delay;
+  while Remaining > cast 0 as uint64 do
+    const Chunk: uint64 := if Remaining > cast $7fffffff as uint64 then
+      cast $7fffffff as uint64
+    else
+      Remaining
+    end if;
+    Sleep(cast Chunk as uint32);
+    Remaining := Remaining - Chunk;
+  end while;
 #else
   const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  Mem.StoreU64(Time, cast 0 as uint64, cast 0 as uint64);
-  Mem.StoreU64(Time, cast 8 as uint64, Delay * cast 1000000 as uint64);
+  Mem.StoreU64(Time, cast 0 as uint64, Delay div cast 1000 as uint64);
+  Mem.StoreU64(Time, cast 8 as uint64, (Delay mod cast 1000 as uint64) * cast 1000000 as uint64);
   discard Sleep(Time, Mem.NullAddress);
 #endif
 end procedure;

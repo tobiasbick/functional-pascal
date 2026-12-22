@@ -139,6 +139,21 @@ begin
     return CheckFactory(State, UnitData, Scope, Id, Node, Callee.BuiltinName);
   end if;
 
+  if (Callee.SymbolId >= 0) and (Called.NextSibling >= 0)
+    and (Model.NodeAt(UnitData, Called.NextSibling).NextSibling < 0)
+    and (Model.SymbolAt(State, Callee.SymbolId).QualifiedName = 'Std.Interop.C.Pin')
+  then
+    const ArgNode: Nodes.Node := Model.NodeAt(UnitData, Called.NextSibling);
+    const ArgId: int64 := if ArgNode.Tag = Nodes.Kind.NamedArg then
+      ArgNode.FirstChild
+    else
+      Called.NextSibling
+    end if;
+    if Rules.OwnsValue(State, UnitData, Scope, ArgId) then
+      return Rules.AtName(Called, 'C.Pin needs a non-owning value');
+    end if;
+  end if;
+
   if (Callee.BuiltinUnit = 'value') and (Callee.BuiltinName = 'Unwrap')
     and Rules.OwnsValue(State, UnitData, Scope, Id)
     and Retained(State, UnitData, Scope, Called.FirstChild)
@@ -151,6 +166,34 @@ begin
   else
     None
   end if;
+end function;
+
+// Check a callable-value reference to Some, Ok, Error, or array.CreateFilled under Scope.Bound.
+public function CheckCallableValue(
+  State: Model.WorkspaceSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  Info: Model.Expression
+): option of Rules.Finding;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Info.TypeId);
+  if Shape.Tag <> Types.Kind.Callable then
+    return None;
+  end if;
+
+  if (Info.BuiltinUnit = '') and (Info.BuiltinName in ['Some', 'Ok', 'Error'])
+    and (Shape.Parts.Length() > 0) and Rules.Owns(State, Scope, Shape.Parts[0])
+  then
+    return Rules.AtName(Node, 'Cannot use a resource payload constructor as a callable value');
+  end if;
+
+  if (Info.BuiltinUnit = 'array') and (Info.BuiltinName = 'CreateFilled')
+    and (Shape.Parts.Length() = 3) and Rules.Owns(State, Scope, Shape.Parts[1])
+  then
+    return Rules.AtName(Node, 'array.CreateFilled cannot copy a resource element type');
+  end if;
+
+  return None;
 end function;
 
 // Check the resource read Node with resolved Info and role Use in UnitData. Return any
@@ -231,6 +274,14 @@ begin
     and Retained(State, UnitData, Scope, Node.FirstChild)
   then
     return Rules.AtNode(UnitData, Node.FirstChild, MoveMessage);
+  elsif (Node.Tag = Nodes.Kind.Slice)
+    and (Types.Read(
+    State.TypeTable,
+    Model.ExpressionAt(UnitData, Node.FirstChild).TypeId
+  ).Tag = Types.Kind.ArrayValue)
+    and Rules.OwnsValue(State, UnitData, Scope, Id)
+  then
+    return Rules.AtToken(UnitData, Node.EndByte, 'Cannot slice an array of owned elements');
   elsif (Node.Tag = Nodes.Kind.Binary) and (Node.Name = '+')
     and Rules.OwnsValue(State, UnitData, Scope, Id)
   then

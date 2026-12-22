@@ -25,7 +25,7 @@ function Premature(
 begin
   var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
   case Maps.TryGet(Dependencies, Initializer.Id) of
-    when Some(const First: array of int64):
+    when Some(const First: dict of int64 to boolean):
       for Id: int64 in First do
         ArrayList.Append(var Pending, Id);
       end for;
@@ -53,7 +53,7 @@ begin
       end if;
     else
       case Maps.TryGet(Dependencies, Id) of
-        when Some(const Next: array of int64):
+        when Some(const Next: dict of int64 to boolean):
           for Target: int64 in Next do
             if not Maps.Contains(Seen, Target) then
               ArrayList.Append(var Pending, Target);

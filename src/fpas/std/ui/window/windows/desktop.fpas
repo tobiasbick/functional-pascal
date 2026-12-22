@@ -122,7 +122,20 @@ begin
   C.Store(Data.Instance, Instance);
   C.Store(Data.PreviousDpi, DpiContext(-4));
 
-  const Label: string := 'Fpas.NativeWindow';
+  var WindowBits: uint64 := C.Load(Data.WindowId);
+  var Suffix: string := '';
+  for Digit: int64 := 0 to 15 do
+    const Nibble: int64 := cast (WindowBits and 15) as int64;
+    const Code: int64 := if Nibble < 10 then
+      48 + Nibble
+    else
+      87 + Nibble
+    end if;
+    Suffix := string.FromCodePoint(Code) + Suffix;
+    WindowBits := WindowBits shr 4;
+  end for;
+
+  const Label: string := 'Fpas.NativeWindow.' + Suffix;
   using const Name: C.Block of uint16 := C.Allocate(Label.Length() + 1);
   for I: int64 := 0 to Label.Length() - 1 do
     Name.Store(I, cast (cast Label[I] as int64) as uint16);

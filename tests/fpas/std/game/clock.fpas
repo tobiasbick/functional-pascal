@@ -1,0 +1,137 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Clock;
+
+uses Std.Game as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+@Test.Fact
+procedure ResetsTheBaselineOnResumeAndRetainsPendingInput();
+begin
+  var State: Counter.Session := Counter.Open(G.Options());
+  Assert.Equal(0, G.AdvanceClock(var State, 1000000000).Unwrap().Steps);
+  Assert.Equal(1, G.AdvanceClock(var State, 1075000000).Unwrap().Steps);
+  G.SetPaused(var State, true);
+  Assert.IsTrue(State.Paused());
+  Assert.Equal(
+    G.Admission.Accepted,
+    G.QueueAction(var State, G.Action(Target := 2, Sequence := 0, Value := 'resume'))
+  );
+  Assert.IsTrue(G.Step(var State) is Error(G.GameError.Paused));
+  Assert.IsTrue(
+    G.AdvanceTime(var State, Time.FromMilliseconds(-1)) is Error(G.GameError.TimeReversed)
+  );
+  const Paused: G.Report of string := G.AdvanceClock(var State, 20000000000).Unwrap();
+  Assert.Equal(0, Paused.Steps);
+  Assert.Equal(25000000, Paused.RemainderNs);
+  Assert.Equal(1.0, G.Describe(State).Fraction);
+  Assert.Equal(0, G.AdvanceTime(var State, Time.FromSeconds(60)).Unwrap().Steps);
+  Assert.Equal(1, State.Pending());
+  Assert.Equal(1, State.Model());
+
+  G.SetPaused(var State, false);
+  Assert.IsFalse(State.Paused());
+  Assert.Equal(0, G.AdvanceClock(var State, 90000000000).Unwrap().Steps);
+  G.SetPaused(var State, false);
+  const Resumed: G.Report of string := G.AdvanceClock(var State, 90025000000).Unwrap();
+  Assert.Equal(1, Resumed.Steps);
+  Assert.Equal(0, Resumed.RemainderNs);
+  Assert.Equal(1, Resumed.Effects.Length());
+  Assert.Equal('resume', Resumed.Effects[0].Value);
+  Assert.Equal(0, State.Pending());
+  Assert.Equal(2, State.Model());
+end procedure;
+
+@Test.Fact
+procedure BackwardReadingsAndNegativeIntervalsLeaveTheBaselineIntact();
+begin
+  var State: Counter.Session := Counter.Open(G.Options());
+  discard G.AdvanceClock(var State, 1000000000).Unwrap();
+  Assert.Equal(0, G.AdvanceClock(var State, 1049000000).Unwrap().Steps);
+  Assert.IsTrue(G.AdvanceClock(var State, 1000000000) is Error(G.GameError.TimeReversed));
+  Assert.IsTrue(
+    G.AdvanceTime(var State, Time.FromMilliseconds(-1)) is Error(G.GameError.TimeReversed)
+  );
+  Assert.IsTrue(
+    G.AdvanceTime(
+      var State,
+      Time.FromSeconds(9223372036854775807)
+    ) is Error(G.GameError.StepOverflow)
+  );
+  Assert.Equal(0, State.StepNumber());
+  Assert.Equal(1, G.AdvanceClock(var State, 1050000000).Unwrap().Steps);
+  Assert.Equal(0, G.AdvanceClock(var State, 1050000000).Unwrap().Steps);
+  Assert.Equal(1, State.StepNumber());
+end procedure;
+
+@Test.Fact
+procedure SwitchingToIntervalsOrManualStepsDoesNotCountTimeTwice();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(20, 1)));
+  discard G.AdvanceClock(var State, 1000000000).Unwrap();
+  Assert.Equal(0, G.AdvanceTime(var State, Time.FromMilliseconds(25)).Unwrap().Steps);
+  Assert.Equal(0, G.AdvanceClock(var State, 2000000000).Unwrap().Steps);
+  Assert.Equal(2, G.AdvanceClock(var State, 2150000000).Unwrap().Debt);
+
+  G.SetPaused(var State, true);
+  Assert.Equal(2, G.AdvanceTime(var State, Time.FromSeconds(1)).Unwrap().Debt);
+  Assert.Equal(1, State.StepNumber());
+  G.SetPaused(var State, false);
+  discard G.Step(var State).Unwrap();
+  Assert.Equal(1.0, G.Describe(State).Fraction);
+  Assert.Equal(2, State.StepNumber());
+  const After: G.Report of string := G.AdvanceClock(var State, 4000000000).Unwrap();
+  Assert.Equal(1, After.Steps);
+  Assert.Equal(0, After.Debt);
+  Assert.Equal(25000000, After.RemainderNs);
+  Assert.Equal(3, State.StepNumber());
+  discard G.Step(var State).Unwrap();
+  Assert.Equal(0, G.AdvanceClock(var State, 6000000000).Unwrap().Steps);
+  Assert.Equal(1, G.AdvanceClock(var State, 6025000000).Unwrap().Steps);
+  Assert.Equal(5, State.StepNumber());
+end procedure;
+
+@Test.Fact
+procedure AcceptsNativeAndUnsignedMonotonicSamples();
+begin
+  var State: Counter.Session := Counter.Open(G.Options());
+  const Now: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  Assert.Equal(0, G.AdvanceClock(var State, Now).Unwrap().Steps);
+  Assert.IsTrue(G.AdvanceClock(var State, Time.MonotonicNanoseconds().Unwrap()).IsOk());
+
+  var High: Counter.Session := Counter.Open(G.Options());
+  const Start: uint64 := (cast 1 as uint64) shl 63;
+  Assert.Equal(0, G.AdvanceClock(var High, Start - 1).Unwrap().Steps);
+  Assert.Equal(1, G.AdvanceClock(var High, Start + 49999999).Unwrap().Steps);
+  Assert.IsTrue(G.AdvanceClock(var High, 0) is Error(G.GameError.TimeReversed));
+end procedure;
+
+@Test.Fact
+procedure PauseAndManualStepsBreakASequenceOfOverloadedPasses();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(20, 1)));
+  const Zero: Time.Duration := Time.FromMilliseconds(0);
+  Assert.Equal(9, G.AdvanceTime(var State, Time.FromMilliseconds(500)).Unwrap().Debt);
+  Assert.IsTrue(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
+
+  G.SetPaused(var State, true);
+  Assert.IsFalse(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
+  G.SetPaused(var State, false);
+  const Resume: G.Report of string := G.AdvanceClock(var State, 1000000000).Unwrap();
+  Assert.Equal(7, Resume.Debt);
+  Assert.IsFalse(Resume.Overloaded);
+  Assert.IsTrue(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
+
+  discard G.Step(var State).Unwrap();
+  const After: G.Report of string := G.AdvanceTime(var State, Zero).Unwrap();
+  Assert.Equal(4, After.Debt);
+  Assert.IsFalse(After.Overloaded);
+  Assert.IsTrue(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
+end procedure;
+
+end unit;
+

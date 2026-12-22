@@ -23,6 +23,7 @@
     "tests/fpas/std/audio-tests.fpasproj",
     "tests/fpas/std/compress-tests.fpasproj",
     "tests/fpas/std/crypto-tests.fpasproj",
+    "tests/fpas/std/game-tests.fpasproj",
     "tests/fpas/std/graphics-tests.fpasproj",
     "tests/fpas/std/math-tests.fpasproj",
     "tests/fpas/std/net-tests.fpasproj",

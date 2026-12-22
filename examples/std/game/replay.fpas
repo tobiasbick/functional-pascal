@@ -1,0 +1,107 @@
+// [Documentation](../../../docs/pascal/std/game.md)
+
+program RunAndReplay;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Time as Time;
+
+const Right: int32 := 32;
+const Space: int32 := 57;
+
+type Command = enum
+  Move;
+  Dash;
+  Release;
+end enum;
+
+type Session = Game.Session of (int64, Command, string, float64);
+
+function Bind(Code: int32; Pressed: boolean): option of Command;
+begin
+  if (Code <> Right) and (Code <> Space) then
+    return None;
+  end if;
+
+  if not Pressed then
+    return Some(Command.Release);
+  end if;
+
+  return if Code = Right then
+    Some(Command.Move)
+  else
+    Some(Command.Dash)
+  end if;
+end function;
+
+function Update(Position: int64; Tick: Game.Tick of Command): Game.Transition of (int64, string);
+begin
+  var Next: int64 := Position;
+  var Cues: array of string := [];
+  if Tick.Keys.Held(Right) then
+    Next := Next + 1;
+  end if;
+
+  for Item: Game.Action of Command in Tick.Actions do
+    if Item.Value = Command.Dash then
+      Next := Next + 2;
+      Cues := Cues + ['dash'];
+    end if;
+  end for;
+
+  return Game.Transition(Model := Next, Effects := Cues);
+end function;
+
+function View(Previous: int64; Current: int64; Fraction: float64): float64;
+requires (Fraction >= 0.0) and (Fraction <= 1.0);
+begin
+  return (cast Previous as float64) + Fraction * (cast (Current - Previous) as float64);
+end function;
+
+function Recorded(): Session;
+ensures (State: Session): (State.StepNumber() = 0) and (State.Pending() = 3);
+begin
+  var State: Session := Game.Start(0, Update, View, Game.Options()).Unwrap();
+  // Hold D and tap the space bar between the first two ticks.
+  for Item: Game.Action of Command in [
+    Game.MapKey(1, 0, Right, true, Bind).Unwrap(),
+    Game.MapKey(2, 0, Space, true, Bind).Unwrap(),
+    Game.MapKey(2, 1, Space, false, Bind).Unwrap()
+  ] do
+    if Game.QueueAction(var State, Item) <> Game.Admission.Accepted then
+      panic('Invalid recording');
+    end if;
+  end for;
+
+  return State;
+end function;
+
+begin
+  var Live: Session := Recorded();
+  var Replay: Session := Live;
+  const Pass: Game.Report of string := Game.AdvanceTime(
+    var Live,
+    Time.FromMilliseconds(125)
+  ).Unwrap();
+  Console.WriteLn(
+    $"Step {Live.StepNumber()}, position {Live.Model()}, remaining {Pass.RemainderNs div 1000000} ms"
+  );
+  Console.WriteLn($"View position {Game.Describe(Live)}");
+  for Cue: Game.Effect of string in Pass.Effects do
+    Console.WriteLn($"Effect {Cue.Step}/{Cue.Sequence} {Cue.Value}");
+  end for;
+
+  var History: array of Game.Effect of string := [];
+  for I: int64 := 1 to Live.StepNumber() do
+    History := History + Game.Step(var Replay).Unwrap();
+  end for;
+
+  if (Replay.Model() <> Live.Model()) or (History <> Pass.Effects) then
+    panic('Replay differs from the timed run');
+  end if;
+
+  Console.WriteLn('Replay matched');
+end;
+
+end program;
+

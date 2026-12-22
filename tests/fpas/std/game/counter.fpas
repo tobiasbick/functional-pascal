@@ -1,0 +1,50 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Counter;
+
+uses Std.Game as G;
+uses Std.Test.Assert as Assert;
+
+// The two most recent simulation states and the weight used by the view.
+public type Frame = record
+  // Value before the last step.
+  public Previous: int64;
+  // Value after the last step.
+  public Current: int64;
+  // Weight of Current.
+  public Fraction: float64;
+end record;
+
+// A counter with text commands and one text effect per command.
+public type Session = G.Session of (int64, string, string, Frame);
+
+// Advance Model by one and echo the actions from Batch in order.
+public function Update(Model: int64; Batch: G.Tick of string): G.Transition of (int64, string);
+ensures (Next: G.Transition of (int64, string)): Next.Effects.Length() = Batch.Actions.Length();
+begin
+  Assert.Equal(Model + 1, Batch.Number);
+  var Values: array of string := [];
+  for Item: G.Action of string in Batch.Actions do
+    Assert.Equal(Batch.Number, Item.Target);
+    Values := Values + [Item.Value];
+  end for;
+
+  return G.Transition(Model := Model + 1, Effects := Values);
+end function;
+
+// Return both Previous and Current with their interpolation Fraction.
+public function View(Previous: int64; Current: int64; Fraction: float64): Frame;
+requires (Fraction >= 0.0) and (Fraction <= 1.0);
+begin
+  return Frame(Previous := Previous, Current := Current, Fraction := Fraction);
+end function;
+
+// Start the counter at zero with valid Settings.
+public function Open(Settings: G.Options): Session;
+ensures (State: Session): State.Model() = 0;
+begin
+  return G.Start(0, Update, View, Settings).Unwrap();
+end function;
+
+end unit;
+

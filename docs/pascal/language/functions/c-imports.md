@@ -264,9 +264,11 @@ and any later use by C.
 
 `cpointer of T` accepts a [C-compatible type](../../std/interop-c.md#c-compatible-types)
 or an opaque type. For example, `cpointer of uint8` describes a C
-`uint8_t *`. Use the [raw operations](../../std/interop-c.md#raw-operations)
-in a C binding program or unit to read, write, or offset a typed pointer.
-Pointer equality compares addresses of the same type.
+`uint8_t *`. A program or unit must declare a `library` to use the
+[raw operations](../../std/interop-c.md#raw-operations), `C.Element`,
+`C.Callback`, or C field addresses (`Pointer.Field`). This rule applies even
+when the file has no `external` binding. Pointer equality compares addresses
+of the same type.
 
 ### Function pointers
 

@@ -59,6 +59,11 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Sum mailbox](execution/mailboxes/sum.fpas). Start a worker with `Tasks` and send values
   through a bounded `Mailboxes` queue.
 
+## Game
+
+- [Run and replay](game/replay.fpas). Compare a timed run with a manual replay of the same key events.
+  See the [expected positions and effects](../../docs/pascal/std/game.md#run-the-replay-example).
+
 ## Graphics
 
 - [Vulkan window](graphics/vulkan/window.fpas). Use a native event loop to change color, presentation mode and fullscreen state.

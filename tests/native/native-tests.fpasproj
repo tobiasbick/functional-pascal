@@ -11,6 +11,7 @@
     "Tests.Native.Benchmarks",
     "Tests.Native.Debugger",
     "Tests.Native.Ffi",
+    "Tests.Native.Game",
     "Tests.Native.Graphics",
     "Tests.Native.Gui.Host",
     "Tests.Native.Io",

@@ -1,0 +1,96 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Turns;
+
+uses Std.Game as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Order = enum
+  Move;
+  Build;
+  EndTurn;
+end enum;
+
+type Board = record
+  Player: int64 := 1;
+  Position: int64 := 0;
+  Houses: int64 := 0;
+end record;
+
+type Session = G.Session of (Board, Order, string, int64);
+
+function Update(Model: Board; Batch: G.Tick of Order): G.Transition of (Board, string);
+begin
+  var Next: Board := Model;
+  var Log: array of string := [];
+  for Item: G.Action of Order in Batch.Actions do
+    case Item.Value of
+      when Order.Move:
+        Next.Position := Next.Position + 1;
+        Log := Log + ['move'];
+      when Order.Build:
+        Next.Houses := Next.Houses + 1;
+        Log := Log + ['build'];
+      when Order.EndTurn:
+        Next.Player := 3 - Next.Player;
+        Log := Log + ['turn'];
+    end case;
+  end for;
+
+  return G.Transition(Model := Next, Effects := Log);
+end function;
+
+function View(Previous: Board; Current: Board; Fraction: float64): int64;
+requires Fraction = 1.0;
+begin
+  return Current.Position;
+end function;
+
+@Test.Fact
+procedure OnlyAnEndTurnOrderTransfersControl();
+begin
+  const Settings: G.Options := G.Options(Mode := G.Mode.TurnBased);
+  var State: Session := G.Start(Board(), Update, View, Settings).Unwrap();
+  Assert.Equal(
+    G.Admission.Accepted,
+    G.QueueAction(var State, G.Action(Target := 1, Sequence := 0, Value := Order.Move))
+  );
+  Assert.Equal(
+    G.Admission.Accepted,
+    G.QueueAction(var State, G.Action(Target := 2, Sequence := 0, Value := Order.Build))
+  );
+  Assert.Equal(
+    G.Admission.Accepted,
+    G.QueueAction(var State, G.Action(Target := 3, Sequence := 0, Value := Order.EndTurn))
+  );
+  Assert.Equal('move', G.Step(var State).Unwrap()[0].Value);
+  const Moved: Board := Board(Position := 1);
+  Assert.Equal(Moved, State.Model());
+
+  // A camera offset, inspection and a menu belong to the host.
+  for Offset: int64 := 0 to 20 do
+    const Position: int64 := G.Describe(State) - Offset;
+    Assert.Equal(1 - Offset, Position);
+    Assert.Equal(1, State.Model().Player);
+    Assert.Equal(Moved, State.Model());
+  end for;
+
+  Assert.IsTrue(G.AdvanceTime(var State, Time.FromSeconds(3600)) is Error(G.GameError.WrongMode));
+  Assert.IsTrue(G.AdvanceClock(var State, 1000000000) is Error(G.GameError.WrongMode));
+  Assert.Equal(1, State.StepNumber());
+  Assert.Equal(2, State.Pending());
+  Assert.Equal(Moved, State.Model());
+
+  Assert.Equal('build', G.Step(var State).Unwrap()[0].Value);
+  Assert.Equal(Board(Position := 1, Houses := 1), State.Model());
+  Assert.Equal('turn', G.Step(var State).Unwrap()[0].Value);
+  Assert.Equal(Board(Player := 2, Position := 1, Houses := 1), State.Model());
+  Assert.Equal(0, G.Step(var State).Unwrap().Length());
+  Assert.Equal(2, State.Model().Player);
+  Assert.Equal(4, State.StepNumber());
+end procedure;
+
+end unit;
+

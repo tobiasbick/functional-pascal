@@ -1,0 +1,162 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Replay;
+
+uses Std.Game as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Runner = record
+  Position: int64 := 0;
+  Taps: int64 := 0;
+  Inputs: int64 := 0;
+end record;
+
+type Command = enum
+  Move;
+  Tap;
+  Release;
+  Lost;
+end enum;
+
+type Output = enum
+  Cue(At: int64);
+  Checkpoint(Value: Runner);
+end enum;
+
+type Session = G.Session of (Runner, Command, Output, float64);
+
+function Update(Model: Runner; Batch: G.Tick of Command): G.Transition of (Runner, Output);
+begin
+  var Next: Runner := Model;
+  var Results: array of Output := [];
+  for Item: G.Action of Command in Batch.Actions do
+    Next.Inputs := Next.Inputs + 1;
+    if Item.Value = Command.Tap then
+      Next.Taps := Next.Taps + 1;
+      Results := Results + [Output.Cue(Next.Position)];
+    end if;
+  end for;
+
+  if Batch.Keys.Held(32) then
+    Next.Position := Next.Position + 1;
+  end if;
+
+  // Record the committed value even when one timed pass runs several updates.
+  return G.Transition(Model := Next, Effects := Results + [Output.Checkpoint(Next)]);
+end function;
+
+function View(Previous: Runner; Current: Runner; Fraction: float64): float64;
+begin
+  return (cast Previous.Position as float64) + Fraction * (cast (Current.Position -
+    Previous.Position) as float64);
+end function;
+
+function Trace(): Session;
+begin
+  var State: Session := G.Start(Runner(), Update, View, G.Options()).Unwrap();
+  for Item: G.Action of Command in [
+    G.Action(Target := 1, Sequence := 0, Value := Command.Move, Key := G.KeyChange.Press(32)),
+    G.Action(Target := 2, Sequence := 1, Value := Command.Release, Key := G.KeyChange.Release(57)),
+    G.Action(Target := 2, Sequence := 0, Value := Command.Tap, Key := G.KeyChange.Press(57)),
+    G.Action(Target := 10, Sequence := 2, Value := Command.Lost, Key := G.KeyChange.FocusLost),
+    G.Action(Target := 21, Sequence := 0, Value := Command.Move, Key := G.KeyChange.Press(32)),
+    G.Action(Target := 33, Sequence := 0, Value := Command.Tap, Key := G.KeyChange.Press(57)),
+    G.Action(Target := 34, Sequence := 0, Value := Command.Release, Key := G.KeyChange.Release(57)),
+    G.Action(Target := 42, Sequence := 0, Value := Command.Release, Key := G.KeyChange.Release(32)),
+    G.Action(Target := 60, Sequence := 0, Value := Command.Tap, Key := G.KeyChange.Press(57))
+  ] do
+    Assert.Equal(G.Admission.Accepted, G.QueueAction(var State, Item));
+  end for;
+
+  return State;
+end function;
+
+procedure ComparePass(var Manual: Session; Timed: Session; Pass: G.Report of Output);
+begin
+  var Offset: int64 := 0;
+  for I: int64 := 1 to Pass.Steps do
+    const Expected: array of G.Effect of Output := G.Step(var Manual).Unwrap();
+    Assert.Equal(Output.Checkpoint(Manual.Model()), Expected[Expected.Length() - 1].Value);
+    for Item: G.Effect of Output in Expected do
+      Assert.Equal(Item, Pass.Effects[Offset]);
+      Offset := Offset + 1;
+    end for;
+  end for;
+
+  Assert.Equal(Offset, Pass.Effects.Length());
+  Assert.Equal(Manual.StepNumber(), Timed.StepNumber());
+  Assert.Equal(Manual.Model(), Timed.Model());
+  Assert.Equal(Manual.Pending(), Timed.Pending());
+  Assert.Equal(Manual.Held(32), Timed.Held(32));
+  Assert.Equal(Manual.Held(57), Timed.Held(57));
+  Assert.Equal(G.Describe(Timed), G.Describe(Timed));
+end procedure;
+
+procedure Play(Rate: int64);
+begin
+  var Manual: Session := Trace();
+  var Timed: Session := Trace();
+  var Offset: uint64 := 0;
+  var SawDebt: boolean := false;
+  var SawOverload: boolean := false;
+  discard G.AdvanceClock(var Timed, 0).Unwrap();
+  for Frame: int64 := 1 to 3 * Rate do
+    // Skip all display updates between 1.5 and 2.25 seconds.
+    if (Frame > Rate * 3 div 2) and (Frame < Rate * 9 div 4) then
+      continue;
+    end if;
+    const Sample: uint64 := Offset + (cast (Frame * 1000000000 div Rate) as uint64);
+    const Pass: G.Report of Output := G.AdvanceClock(var Timed, Sample).Unwrap();
+    ComparePass(var Manual, Timed, Pass);
+    SawDebt := SawDebt or (Pass.Debt > 0);
+    SawOverload := SawOverload or Pass.Overloaded;
+    if Frame = Rate then
+      Assert.Equal(20, Timed.StepNumber());
+      Assert.Equal(9, Timed.Model().Position);
+      G.SetPaused(var Timed, true);
+      Offset := 12000000000;
+      const Idle: G.Report of Output := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
+      Assert.Equal(0, Idle.Steps);
+      ComparePass(var Manual, Timed, Idle);
+      G.SetPaused(var Timed, false);
+      const Resume: G.Report of Output := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
+      Assert.Equal(0, Resume.Steps);
+      ComparePass(var Manual, Timed, Resume);
+    end if;
+  end for;
+
+  Assert.IsTrue(SawDebt);
+  Assert.IsTrue(SawOverload);
+  Assert.Equal(60, Timed.StepNumber());
+  Assert.Equal(0, Timed.Pending());
+  Assert.Equal(Runner(Position := 30, Taps := 3, Inputs := 9), Timed.Model());
+end procedure;
+
+@Test.Fact
+procedure ReplaysEveryModelAndEffectAtThreeDisplayRates();
+begin
+  for Rate: int64 in [30, 60, 144] do
+    Play(Rate);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ExactStepsNeedNoClockOrPresentation();
+begin
+  var State: Session := Trace();
+  var Effects: int64 := 0;
+  for I: int64 := 1 to 1000 do
+    const Results: array of G.Effect of Output := G.Step(var State).Unwrap();
+    Assert.Equal(I, State.StepNumber());
+    Assert.Equal(I, Results[0].Step);
+    Effects := Effects + Results.Length();
+  end for;
+
+  Assert.Equal(1003, Effects);
+  Assert.Equal(Runner(Position := 30, Taps := 3, Inputs := 9), State.Model());
+end procedure;
+
+end unit;
+

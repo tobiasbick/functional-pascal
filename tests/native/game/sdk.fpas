@@ -1,0 +1,96 @@
+// [Documentation](../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Native.Game.Sdk;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure KeepsClockAndInputStoragePrivate();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['Std.Game.Input', 'Std.Game.Timing'] do
+    Harness.Write(
+      Work.Directory, 'probe.fpas',
+      'program Probe; uses ' + Name + ' as X; begin null; end; end program;'
+    );
+    const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
+    Assert.ContainsText('FP3002', Denied.Diagnostic);
+    Assert.ContainsText('internal to the FPAS standard library', Denied.Diagnostic);
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'probe.fpas',
+    'program Probe; uses Std.Game as Game; ' +
+    'function Number(State: Game.Session of (int64, int64, int64, int64)): int64; ' +
+    'begin return State.Number; end function; begin null; end; end program;'
+  );
+  const Hidden: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
+  Assert.ContainsText('FP3014', Hidden.Diagnostic);
+  Assert.ContainsText('Private field Number', Hidden.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure ExposesTheGameOperationsAndModeInTheSdkReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'Start',
+    'QueueAction',
+    'MapKey',
+    'Step',
+    'AdvanceTime',
+    'AdvanceClock',
+    'Describe'
+  ] do
+    const Help: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['doc', 'Std.Game.' + Name],
+      0
+    );
+    Assert.ContainsText('uses Std.Game as Game;', Help.Output);
+    Assert.ContainsText('function ' + Name + ' of', Help.Output);
+  end for;
+
+  const Pause: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Game.SetPaused'],
+    0
+  );
+  Assert.ContainsText('procedure SetPaused of', Pause.Output);
+  const Mode: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', 'Std.Game.Mode'], 0);
+  Assert.ContainsText('RealTime(Hertz: int64; CatchUpLimit: int64)', Mode.Output);
+  Assert.ContainsText('TurnBased', Mode.Output);
+  const Held: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Game.Session.Held'],
+    0
+  );
+  Assert.ContainsText('Code: int32', Held.Output);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(90000)
+procedure RunsTheReplayExampleWithTheInstalledSdk();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/game/replay.fpas');
+  discard File.Copy(Source, Harness.Join(Work.Directory, 'replay.fpas')).Unwrap();
+  const Run: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['run', 'replay.fpas'],
+    0,
+    60000
+  );
+
+  Assert.ContainsText('Step 2, position 4, remaining 25 ms', Run.Output);
+  Assert.ContainsText('View position 2.5', Run.Output);
+  Assert.ContainsText('Effect 2/0 dash', Run.Output);
+  Assert.ContainsText('Replay matched', Run.Output);
+end procedure;
+
+end unit;
+

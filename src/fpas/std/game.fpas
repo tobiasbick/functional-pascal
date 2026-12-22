@@ -1,0 +1,325 @@
+// [Documentation](../../../docs/pascal/std/game.md)
+
+unit Std.Game;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Input as Input;
+uses Std.Game.Timing as Timing;
+uses Std.Time as Time;
+
+// Fixed-rate simulation or explicit turn steps.
+public type Mode = Timing.Mode;
+
+// Invalid settings, clock misuse or exhausted step numbers.
+public type GameError = Timing.GameError;
+
+// Result of one attempt to queue an action.
+public type Admission = Input.Admission;
+
+// Physical press, release or focus loss attached to an action.
+public type KeyChange = Input.KeyChange;
+
+// A snapshot of held physical keys.
+public type Keys = Input.Keys;
+
+// Scheduling policy and total pending action capacity for one session.
+public type Options = record
+  // Real-time sessions default to 20 Hz and at most five ticks per pass.
+  public Mode: Mode := Timing.Mode.RealTime(20, 5);
+  // Number of pending actions across all future steps.
+  public Capacity: int64 := 256;
+end record;
+
+// An application value of type T with its stable position in a replay.
+public type Action of T = record
+  // One-based simulation step at which to deliver the value.
+  public Target: int64;
+  // Nonnegative order within Target, unique only within that step.
+  public Sequence: int64;
+  // Application action produced by the input mapping.
+  public Value: T;
+  // Optional change to physical key state at the same position.
+  public Key: KeyChange := Input.KeyChange.Unchanged;
+end record;
+
+// All input of type T for a single deterministic update.
+public type Tick of T = record
+  // One-based step number.
+  public Number: int64;
+  // Due actions in ascending sequence order, including short taps.
+  public Actions: array of Action of T;
+  // Held keys after applying all changes in Actions.
+  public Keys: Keys;
+end record;
+
+// An update returns a model of type TModel and ordered values of type TEffect.
+public type Transition of (TModel, TEffect) = record
+  // State to commit before publishing the effects.
+  public Model: TModel;
+  // Application requests to deliver once in array order.
+  public Effects: array of TEffect := [];
+end record;
+
+// An effect of type T with its identity in a simulation run.
+public type Effect of T = record
+  // Step that committed the update.
+  public Step: int64;
+  // Zero-based index among the effects of Step.
+  public Sequence: int64;
+  // Application request for the host.
+  public Value: T;
+end record;
+
+// Work done by one timed pass and the remaining time. T is the effect type.
+public type Report of T = record
+  // Number of updates committed in this pass.
+  public Steps: int64;
+  // Ordered effects of all committed steps.
+  public Effects: array of Effect of T;
+  // Whole ticks still due after the catch-up limit.
+  public Debt: int64;
+  // Whole nanoseconds in the unfinished tick. The clock retains subnanosecond precision.
+  public RemainderNs: int64;
+  // Weight of the latest model for the view. One disables interpolation.
+  public Fraction: float64;
+  // True if two consecutive timed passes both left whole ticks due.
+  public Overloaded: boolean;
+end record;
+
+// A value snapshot of one game. TModel is the application state, TAction the input,
+// TEffect the output request and TFrame the description produced by the view.
+public type Session of (TModel, TAction, TEffect, TFrame) = record
+  Current: TModel;
+  Previous: TModel;
+  Number: int64 := 0;
+  Queue: Input.Queue of Action of TAction;
+  Keyboard: Keys := Input.Keys();
+  Timer: Timing.Clock;
+  Update: function(Model: TModel; InputTick: Tick of TAction): Transition of (TModel, TEffect);
+  View: function(Previous: TModel; Current: TModel; Fraction: float64): TFrame;
+
+  // Return the latest committed model of Self, or the initial model before step one.
+  public function Model(Self: Session of (TModel, TAction, TEffect, TFrame)): TModel;
+  begin
+    return Self.Current;
+  end function;
+
+  // Return the number of simulation steps committed by Self.
+  public function StepNumber(Self: Session of (TModel, TAction, TEffect, TFrame)): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Number;
+  end function;
+
+  // Return the number of actions waiting for future steps on Self.
+  public function Pending(Self: Session of (TModel, TAction, TEffect, TFrame)): int64;
+  ensures (Count: int64): (Count >= 0) and (Count <= Self.Queue.Capacity);
+  begin
+    return Self.Queue.Count();
+  end function;
+
+  // Return whether Self held the physical key Code at the last committed step.
+  public function Held(Self: Session of (TModel, TAction, TEffect, TFrame); Code: int32): boolean;
+  begin
+    return Self.Keyboard.Held(Code);
+  end function;
+
+  // Return whether simulation time is paused on Self.
+  public function Paused(Self: Session of (TModel, TAction, TEffect, TFrame)): boolean;
+  begin
+    return Self.Timer.Paused;
+  end function;
+end record;
+
+// Start at step zero with Initial of type TModel and validated Settings.
+// Update consumes TAction values and produces TEffect values. View returns a TFrame.
+// Both callbacks must compute values without performing I/O or changing external state.
+public function Start of (TModel, TAction, TEffect, TFrame)(
+  Initial: TModel;
+  Update: escaping function(
+    Model: TModel;
+    InputTick: Tick of TAction
+  ): Transition of (TModel, TEffect);
+  View: escaping function(Previous: TModel; Current: TModel; Fraction: float64): TFrame;
+  Settings: Options
+): result of (Session of (TModel, TAction, TEffect, TFrame), GameError);
+ensures (Value: result of (Session of (TModel, TAction, TEffect, TFrame), GameError)): not Value.IsOk()
+  or ((Value.Unwrap().StepNumber() = 0) and (Value.Unwrap().Pending() = 0));
+begin
+  if (Settings.Capacity < 1) or (Settings.Capacity > List.MaxLength) then
+    return Error(GameError.InvalidOptions);
+  end if;
+  const Timer: Timing.Clock := try Timing.Open(Settings.Mode);
+
+  return Ok(
+    Session(
+      Current := Initial, Previous := Initial, Queue := Input.Queue(Capacity := Settings.Capacity),
+      Timer := Timer, Update := Update, View := View
+    )
+  );
+end function;
+
+// Queue Item of type TAction once in State. Rejection preserves the queue and model.
+// TModel, TEffect and TFrame identify the session's state, requests and view.
+public function QueueAction of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  Item: Action of TAction
+): Admission;
+ensures (Status: Admission): (Status <> Admission.Accepted) or (State.Pending() > 0);
+begin
+  const Completed: int64 := State.Number;
+  return Input.Offer(var State.Queue, Completed, Item.Target, Item.Sequence, Item);
+end function;
+
+// Suspend or resume State. Reset the clock baseline on each transition.
+// TModel, TAction, TEffect and TFrame identify the model, action, effect and frame types.
+public procedure SetPaused of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  Paused: boolean
+);
+ensures State.Paused() = Paused;
+begin
+  Timing.SetPaused(var State.Timer, Paused);
+end procedure;
+
+// Produce a TFrame from the committed TModel snapshots of State.
+// Repeated calls consume no TAction values and emit no TEffect values.
+public function Describe of (TModel, TAction, TEffect, TFrame)(
+  State: Session of (TModel, TAction, TEffect, TFrame)
+): TFrame;
+requires State.StepNumber() >= 0;
+begin
+  return State.View(State.Previous, State.Current, State.Timer.Fraction());
+end function;
+
+// Map a physical key Code and its Pressed state to a value of type T with Translate.
+// Return an action for Target and Sequence, or None if the application ignores the key.
+public function MapKey of T(
+  Target: int64;
+  Sequence: int64;
+  Code: int32;
+  Pressed: boolean;
+  Translate: function(Code: int32; Pressed: boolean): option of T
+): option of Action of T;
+ensures (Item: option of Action of T): (Item is None)
+  or ((Item.Unwrap().Target = Target) and (Item.Unwrap().Sequence = Sequence));
+begin
+  const Value: option of T := Translate(Code, Pressed);
+  if Value is None then
+    return None;
+  end if;
+
+  const Change: KeyChange := if Pressed then
+    KeyChange.Press(Code)
+  else
+    KeyChange.Release(Code)
+  end if;
+  return Some(
+    Action(Target := Target, Sequence := Sequence, Value := Value.Unwrap(), Key := Change)
+  );
+end function;
+
+// Both clocks and explicit steps commit through this path.
+procedure Commit of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  var Effects: List.Buffer of Effect of TEffect
+);
+begin
+  const Next: int64 := State.Number + 1;
+  const Due: array of Action of TAction := Input.Take(var State.Queue, Next);
+  for Item: Action of TAction in Due do
+    Input.Apply(var State.Keyboard, Item.Key);
+  end for;
+
+  const Batch: Tick of TAction := Tick(Number := Next, Actions := Due, Keys := State.Keyboard);
+  const Change: Transition of (TModel, TEffect) := State.Update(State.Current, Batch);
+  State.Previous := State.Current;
+  State.Current := Change.Model;
+  State.Number := Next;
+
+  for I: int64 := 0 to Change.Effects.Length() - 1 do
+    List.Append(var Effects, Effect(Step := Next, Sequence := I, Value := Change.Effects[I]));
+  end for;
+end procedure;
+
+// Commit one update of State without reading a clock. Return its TEffect values in order.
+// Each update processes the due TAction values and produces a TModel for the TFrame view.
+public function Step of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame)
+): result of (array of Effect of TEffect, GameError);
+ensures (Value: result of (array of Effect of TEffect, GameError)): not Value.IsOk()
+  or (State.StepNumber() > 0);
+begin
+  if State.Timer.Paused then
+    return Error(GameError.Paused);
+  end if;
+
+  if State.Number = Timing.LastStep then
+    return Error(GameError.StepOverflow);
+  end if;
+
+  Timing.Manual(var State.Timer);
+  var Effects: List.Buffer of Effect of TEffect := List.Empty();
+  Commit(var State, var Effects);
+  return Ok(List.Finish(Effects));
+end function;
+
+function Advance of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  Elapsed: Time.Duration;
+  Sample: option of uint64
+): result of (Report of TEffect, GameError);
+begin
+  const Completed: int64 := State.Number;
+  const Count: int64 := try Timing.Schedule(var State.Timer, Completed, Elapsed, Sample);
+  var Effects: List.Buffer of Effect of TEffect := List.Empty();
+  for I: int64 := 1 to Count do
+    Commit(var State, var Effects);
+  end for;
+
+  return Ok(
+    Report(
+      Steps := Count, Effects := List.Finish(Effects), Debt := State.Timer.Debt(),
+      RemainderNs := State.Timer.RemainderNs(), Fraction := State.Timer.Fraction(),
+      Overloaded := State.Timer.Overloaded()
+    )
+  );
+end function;
+
+// Add the monotonic interval Elapsed to State. Return the committed TEffect values and time left.
+// The updates consume TAction values and supply TModel snapshots to the TFrame view.
+public function AdvanceTime of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  Elapsed: Time.Duration
+): result of (Report of TEffect, GameError);
+ensures (Value: result of (Report of TEffect, GameError)): not Value.IsOk()
+  or ((Value.Unwrap().Steps >= 0) and (Value.Unwrap().Steps <= State.Timer.Limit));
+begin
+  return Advance(var State, Elapsed, None);
+end function;
+
+// Supply a monotonic reading SampleNs to State. The first reading sets the baseline.
+// Return the committed TEffect values and time left. Each update consumes TAction values
+// and supplies TModel snapshots to the TFrame view.
+public function AdvanceClock of (TModel, TAction, TEffect, TFrame)(
+  var State: Session of (TModel, TAction, TEffect, TFrame);
+  SampleNs: uint64
+): result of (Report of TEffect, GameError);
+ensures (Value: result of (Report of TEffect, GameError)): not Value.IsOk()
+  or ((Value.Unwrap().Steps >= 0) and (Value.Unwrap().Steps <= State.Timer.Limit));
+begin
+  var Elapsed: Time.Duration := Time.FromMilliseconds(0);
+  if State.Timer.Baseline is Some(_) then
+    const Previous: uint64 := State.Timer.Baseline.Unwrap();
+    if SampleNs < Previous then
+      return Error(GameError.TimeReversed);
+    end if;
+
+    Elapsed := Time.Duration(Total := cast (SampleNs - Previous) as int128);
+  end if;
+
+  return Advance(var State, Elapsed, Some(SampleNs));
+end function;
+
+end unit;
+

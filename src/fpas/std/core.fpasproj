@@ -35,6 +35,7 @@
     "Std.Execution.Tasks",
     "Std.Execution.Threads",
     "Std.Execution.Timers",
+    "Std.Game",
     "Std.Graphics",
     "Std.Graphics.Png",
     "Std.Graphics.Vulkan",

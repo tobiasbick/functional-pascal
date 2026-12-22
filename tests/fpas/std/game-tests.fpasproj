@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-game-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-game-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Game"]
+}

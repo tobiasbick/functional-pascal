@@ -1,0 +1,183 @@
+// [Documentation](../../../../docs/pascal/std/game.md)
+
+unit Std.Game.Timing;
+
+uses Std.Time as Time;
+
+// How a session admits steps.
+public type Mode = enum
+  // Schedule Hertz ticks per second and run at most CatchUpLimit ticks per pass.
+  RealTime(Hertz: int64; CatchUpLimit: int64);
+  // Only an explicit step can commit the next order or turn.
+  TurnBased;
+end enum;
+
+// Recoverable errors when starting or advancing a session.
+public type GameError = error
+  // The rate, catch-up limit or action capacity is outside its supported range.
+  InvalidOptions = 'Invalid game session options';
+  // A turn-based session cannot consume elapsed time.
+  WrongMode = 'Turn-based games require an explicit step';
+  // Resume before requesting a manual step.
+  Paused = 'Game session is paused';
+  // An elapsed interval was negative or a clock sample moved backwards.
+  TimeReversed = 'Game time cannot go backwards';
+  // The requested interval would schedule a step above the signed 64-bit limit.
+  StepOverflow = 'Game step number exceeds its range';
+end error;
+
+// Last representable step number.
+public const LastStep: int64 := 9223372036854775807;
+
+const Scale: int128 := 1000000000;
+
+// Each unit of Credit represents one billionth of a tick.
+// Store whole overdue ticks and the fractional remainder in the same integer.
+public type Clock = record
+  // Ticks per second. Zero selects explicit turns.
+  public Rate: int64;
+  // Maximum ticks per timed pass.
+  public Limit: int64;
+  // Last nanosecond sample in the current run of clock readings.
+  public Baseline: option of uint64 := None;
+  // True while the simulation ignores elapsed time.
+  public Paused: boolean := false;
+  Credit: int128 := 0;
+  LatePasses: int32 := 0;
+  Immediate: boolean := false;
+
+  // Return the number of whole ticks still due on Self.
+  public function Debt(Self: Clock): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return cast (Self.Credit div Scale) as int64;
+  end function;
+
+  // Return the whole nanoseconds in the unfinished tick on Self.
+  public function RemainderNs(Self: Clock): int64;
+  ensures (Count: int64): (Count >= 0) and (Count < 1000000000);
+  begin
+    if Self.Rate = 0 then
+      return 0;
+    end if;
+
+    return cast ((Self.Credit mod Scale) div (cast Self.Rate as int128)) as int64;
+  end function;
+
+  // Return the weight of the latest model for the view of Self.
+  public function Fraction(Self: Clock): float64;
+  ensures (Weight: float64): (Weight >= 0.0) and (Weight <= 1.0);
+  begin
+    if Self.Immediate or (Self.Rate = 0) or (Self.Credit >= Scale) then
+      return 1.0;
+    end if;
+
+    return (cast (cast Self.Credit as int64) as float64) / 1000000000.0;
+  end function;
+
+  // Return whether two consecutive timed passes on Self left whole ticks due.
+  public function Overloaded(Self: Clock): boolean;
+  begin
+    return Self.LatePasses = 2;
+  end function;
+end record;
+
+// Validate Settings and create an idle clock at step zero.
+public function Open(Settings: Mode): result of (Clock, GameError);
+ensures (Value: result of (Clock, GameError)): not Value.IsOk() or (Value.Unwrap().Rate >= 0);
+begin
+  case Settings of
+    when Mode.TurnBased:
+      return Ok(Clock(Rate := 0, Limit := 0));
+    when Mode.RealTime(const Hertz: int64, const Limit: int64):
+      if (Hertz < 1) or (Hertz > 1000000000) or (Limit < 1) then
+        return Error(GameError.InvalidOptions);
+      end if;
+
+      return Ok(Clock(Rate := Hertz, Limit := Limit));
+  end case;
+end function;
+
+// Set the pause state of Timer. Preserve debt and reset the baseline only on a change.
+public procedure SetPaused(var Timer: Clock; Paused: boolean);
+ensures Timer.Paused = Paused;
+begin
+  if Timer.Paused <> Paused then
+    Timer.Paused := Paused;
+    Timer.Immediate := true;
+    Timer.Baseline := None;
+    Timer.LatePasses := 0;
+  end if;
+end procedure;
+
+// Reserve one explicit step on Timer, consuming a whole overdue tick when available.
+public procedure Manual(var Timer: Clock);
+requires not Timer.Paused;
+ensures Timer.Baseline is None;
+begin
+  if Timer.Credit >= Scale then
+    Timer.Credit := Timer.Credit - Scale;
+  end if;
+
+  Timer.Baseline := None;
+  Timer.LatePasses := 0;
+  Timer.Immediate := true;
+end procedure;
+
+// Add Elapsed to Timer after Completed steps. Save Sample for the next clock reading.
+// Return the bounded step count. A failed operation leaves Timer unchanged.
+public function Schedule(
+  var Timer: Clock;
+  Completed: int64;
+  Elapsed: Time.Duration;
+  Sample: option of uint64
+): result of (int64, GameError);
+requires (Completed >= 0) and (Timer.Rate >= 0);
+ensures (Count: result of (int64, GameError)): not Count.IsOk()
+  or ((Count.Unwrap() >= 0) and (Count.Unwrap() <= Timer.Limit));
+begin
+  if Timer.Rate = 0 then
+    return Error(GameError.WrongMode);
+  end if;
+
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(GameError.TimeReversed);
+  end if;
+
+  if Timer.Paused then
+    return Ok(0);
+  end if;
+
+  // Check before multiplying even when the caller constructed Duration directly.
+  const Available: int128 := (cast (LastStep - Completed) as int128) * Scale + Scale - 1 -
+    Timer.Credit;
+  const Rate: int128 := cast Timer.Rate as int128;
+  if Nanos > Available div Rate then
+    return Error(GameError.StepOverflow);
+  end if;
+
+  Timer.Baseline := Sample;
+  Timer.Credit := Timer.Credit + Nanos * Rate;
+  const Due: int64 := Timer.Debt();
+  const Count: int64 := if Due > Timer.Limit then
+    Timer.Limit
+  else
+    Due
+  end if;
+  Timer.Credit := Timer.Credit - (cast Count as int128) * Scale;
+  if Timer.Credit < Scale then
+    Timer.LatePasses := 0;
+  elsif Timer.LatePasses < 2 then
+    Timer.LatePasses := Timer.LatePasses + 1;
+  end if;
+
+  if Count > 0 then
+    Timer.Immediate := false;
+  end if;
+
+  return Ok(Count);
+end function;
+
+end unit;
+

@@ -176,7 +176,9 @@ declares a `library`. Other code uses a binding unit or a block.
 
 Each routine infers `T` from its arguments or from the expected result type.
 A field access such as `PacketAddress.Payload` on a pointer to a C-layout
-record returns the address of that field. A flexible array member is a
+record returns the address of that field. It requires a `library` declaration
+in the same program or unit, even when no `external` binding uses it.
+A flexible array member is a
 zero-length array at the end of the record. Use its address with `C.Element`
 and check the index against the number of elements allocated by the caller.
 A bit-field has no field address. `C.Load` and `C.Store` copy bit-fields as

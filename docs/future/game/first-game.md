@@ -1,7 +1,10 @@
 # Milestone 5. An isometric settlement
 
-Use the [engine](engine.md) in a portable application with original pixel art, its own rules and an open-ended world.
+Expand the [real-time settlement scenario](engine.md#48-reference-scenarios) into a portable game with original pixel art and an open-ended world.
 Start with a short playable scenario. The scenario below tests the engine. The final game design remains open.
+
+Use the [planned game units](architecture.md#planned-game-units) for the map, camera, routes and controls.
+Keep lamp production, reservations, visibility, region generation and the save format in the game.
 
 ## First playable cycle
 
@@ -18,16 +21,19 @@ Light reveals a new path. The player chooses which path to maintain with a limit
 | 5.5 | Extend the path into a second region. Turn a beacon off and on. | Visibility and route access change on the correct tick. Existing workers can return safely. |
 | 5.6 | Save during a delivery, quit and resume. | The same later actions give the same cargo, charge, route, visibility and inventory. |
 
+Use the [game UI](engine.md#47-game-ui) for the building menu, stock display and carrier orders.
+Keep the controls fixed while the camera moves. A click on a control must never place a building underneath it.
 Keep the end state playable. Let the player recover a lamp or reroute a carrier after a beacon goes dark.
 Prove this cycle on a finite map before adding world generation.
 
 ## Isometric view
 
-- Start with a flat grid. For 64 × 32 diamonds, project cell centers to `x = (column - row) × 32` and `y = (column + row) × 16`.
+- Use the [isometric projection](engine.md#44-tile-maps) of a square grid. Keep buildings, roads and routes in cell coordinates.
+  For 64 × 32 diamonds, project cell centers to `x = (column - row) × 32` and `y = (column + row) × 16`.
   Apply the camera transform after projection. Use the same origin for drawing and hit testing.
 - Undo viewport, zoom and camera transforms before picking.
   For coordinates relative to the map origin, recover `column = x/64 + y/32` and `row = y/32 - x/64`.
-  Check the candidate diamond and define a consistent winner on a shared edge.
+  Use the tile map's edge rule for selection, placement previews and committed footprints.
 - Draw ground first. Sort upright objects by ground contact, then by a stable ID.
   Split roofs or other occluding pieces into layers. Clip by sprite bounds.
 - Convert map events to cues once. Use softer distant sounds, short delivery effects and a separate music level.
@@ -35,13 +41,13 @@ Prove this cycle on a finite map before adding world generation.
 
 ## Grow the world
 
-1. Partition the map into 32 × 32 cells per region. Use signed coordinates and floor division.
+1. Configure `Std.Game.Tilemap` for 32 × 32 cells per region. Use signed coordinates and floor division.
    Column −1 belongs to region −1 at local column 31. Test all four quadrants.
 2. Derive a repeatable [random state](../../pascal/std/math/random.md) from world seed, generator version and region coordinates.
    Give terrain and resources separate sequences. Sample shared boundaries in world coordinates.
 3. Generate regions in different orders and compare cells and borders.
    Keep generated terrain separate from player changes. Attach a revision to edited paths and invalidated routes.
-4. Start with deterministic A* on the small map. Use stable neighbor and tie order.
+4. Supply terrain and road costs to [`Std.Game.Navigation`](engine.md#46-navigation). Start with deterministic A* on the small map.
    Add a graph of region exits only after measuring route searches. Invalidate affected exits when a path changes.
 5. Give detailed simulation to active work, including offscreen deliveries.
    Freeze only regions with no pending work. For later coarse simulation, compare each resumed state with a full tick run.
@@ -53,7 +59,7 @@ Prove this cycle on a finite map before adding world generation.
 
 Store a format version, generator version, seed, tick, random states, stable IDs and changed regions.
 Include inventories, reserved stock, carried goods, open jobs, route progress and scheduled events.
-Save at a committed tick boundary. Never persist native handles, textures, active voices or partial rendering work.
+Save at a [committed tick boundary](engine.md#save-and-resume). Never persist native handles, textures, active voices or partial rendering work.
 
 Use the [file operations](../../pascal/std/io/fs/file.md) for a complete write and replacement.
 Validate sizes, versions, references and conservation rules before publishing a snapshot or replacing the live model.

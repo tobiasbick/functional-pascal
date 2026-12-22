@@ -1,0 +1,133 @@
+// [Documentation](../../../../docs/pascal/std/game.md)
+
+unit Std.Game.Input;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.TreeMap as Map;
+uses Std.Collections.TreeSet as Set;
+
+// Result of admitting one action to a session.
+public type Admission = enum
+  // The queue now owns a copy of the action.
+  Accepted;
+  // The target step has already committed.
+  Late;
+  // Sequence numbers must be nonnegative.
+  InvalidSequence;
+  // The queue already contains this step and sequence number.
+  Duplicate;
+  // The queue has no free slot.
+  Full;
+end enum;
+
+// Physical state change attached to an application action.
+public type KeyChange = enum
+  // The action leaves the keyboard unchanged.
+  Unchanged;
+  // Hold the physical key identified by Code.
+  Press(Code: int32);
+  // Release the physical key identified by Code.
+  Release(Code: int32);
+  // Clear all held keys at this point in the ordered input.
+  FocusLost;
+end enum;
+
+// A value snapshot of the keys held after the ordered changes in one step.
+public type Keys = record
+  Down: Set.Set of int32 := Set.Empty();
+
+  // Return whether the physical key Code is down in Self.
+  public function Held(Self: Keys; Code: int32): boolean;
+  begin
+    return Set.Contains(Self.Down, Code);
+  end function;
+end record;
+
+// Apply Change to State without merging the actions seen by the update.
+public procedure Apply(var State: Keys; Change: KeyChange);
+ensures (Change <> KeyChange.FocusLost) or (Set.Length(State.Down) = 0);
+begin
+  case Change of
+    when KeyChange.Press(const Code: int32):
+      Set.Add(var State.Down, Code);
+    when KeyChange.Release(const Code: int32):
+      discard Set.Remove(var State.Down, Code);
+    when KeyChange.FocusLost:
+      State.Down := Set.Empty();
+    when KeyChange.Unchanged:
+      null;
+  end case;
+end procedure;
+
+// A bounded sequence of values of type T in step and sequence order.
+public type Queue of T = record
+  // Maximum number of pending values.
+  public Capacity: int64;
+  Items: Map.Table of (int128, T) := Map.Empty();
+
+  // Return the number of pending values of type T in Self.
+  public function Count(Self: Queue of T): int64;
+  ensures (Size: int64): (Size >= 0) and (Size <= Self.Capacity);
+  begin
+    return Map.Length(Self.Items);
+  end function;
+end record;
+
+// A nonnegative int64 in each half preserves lexicographic order without narrowing.
+function Order(Target: int64; Sequence: int64): int128;
+begin
+  return ((cast Target as int128) shl 64) or (cast Sequence as int128);
+end function;
+
+// Insert Value of type T into Pending after Completed. Reject invalid or occupied slots.
+public function Offer of T(
+  var Pending: Queue of T;
+  Completed: int64;
+  Target: int64;
+  Sequence: int64;
+  Value: T
+): Admission;
+requires (Pending.Capacity > 0) and (Completed >= 0);
+ensures Pending.Count() <= Pending.Capacity;
+begin
+  if Target <= Completed then
+    return Admission.Late;
+  end if;
+
+  if Sequence < 0 then
+    return Admission.InvalidSequence;
+  end if;
+  const Key: int128 := Order(Target, Sequence);
+  if Map.Contains(Pending.Items, Key) then
+    return Admission.Duplicate;
+  end if;
+
+  if Pending.Count() >= Pending.Capacity then
+    return Admission.Full;
+  end if;
+
+  Map.Set(var Pending.Items, Key, Value);
+  return Admission.Accepted;
+end function;
+
+// Remove the values of type T due on Number from Pending in ascending sequence order.
+public function Take of T(var Pending: Queue of T; Number: int64): array of T;
+requires Number > 0;
+ensures (Due: array of T): Due.Length() <= Pending.Capacity;
+begin
+  var Due: List.Buffer of T := List.Empty();
+  while Pending.Count() > 0 do
+    const First: Map.Entry of (int128, T) := Map.FirstEntry(Pending.Items).Unwrap();
+    if (First.Key shr 64) <> (cast Number as int128) then
+      break;
+    end if;
+
+    List.Append(var Due, First.Value);
+    discard Map.Remove(var Pending.Items, First.Key);
+  end while;
+
+  return List.Finish(Due);
+end function;
+
+end unit;
+

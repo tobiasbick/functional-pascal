@@ -3,8 +3,8 @@
 The [roadmap](README.md) separates the libraries from the game that uses them.
 The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../pascal/std/ui/window.md),
 [`Std.Graphics.Vulkan`](../../pascal/std/graphics/vulkan.md), [`Std.Graphics`](../../pascal/std/graphics.md),
-[`Std.Graphics.Png`](../../pascal/std/graphics/png.md) and [`Std.Audio`](../../pascal/std/audio.md).
-The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves `Std.Game`.
+[`Std.Graphics.Png`](../../pascal/std/graphics/png.md), [`Std.Audio`](../../pascal/std/audio.md) and [`Std.Game`](../../pascal/std/game.md).
+The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [planned game units](#planned-game-units) for milestone 4.
 
 ## Public units
 
@@ -15,19 +15,47 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves `S
 | `Std.Graphics` · `graphics.fpas` | A drawing program supplies textures, a camera and ordered sprites. | A renderer owns device storage. Each draw reports the status, displayed viewport and submission counts or an error. |
 | `Std.Graphics.Png` · `graphics/png.fpas` | A caller supplies PNG bytes and decoder limits. | The caller owns an RGBA image. No window or texture ID is necessary. |
 | `Std.Audio` · `audio.fpas` | Supply clips, tones, PCM blocks or a WAV file path. | The offline mixer accepts clips and PCM feeds. A [session](../../pascal/std/audio/session.md) plays clips and streams on a [native device](../../pascal/std/audio/device.md) or returns simulated blocks. |
-| `Std.Game` · `game.fpas` | A game supplies initial state, input, a fixed update and a view. | A session advances simulation time and produces frame descriptions and effects. |
+| `Std.Game` · `game.fpas` | Supply the model, update, view and timing policy. Queue actions by step and sequence number. | A session commits fixed ticks or explicit steps. The caller receives ordered effects and can replay the session without devices. |
 
 Keep implementation units beside their public owner in a directory with the same base name.
 Add a child to the public API only when another program needs to use it independently.
 Do not expose OS handles, C pointers, driver structures or platform conditions in application code.
 
+## Planned game units
+
+The [2D engine](engine.md) separates deterministic game rules from presentation.
+These paths are planned under `src/fpas/std/`. Each unit must have an independent use in a [reference scenario](engine.md#48-reference-scenarios) before publication.
+
+| Reserved unit | Planned path | Inputs and results |
+| --- | --- | --- |
+| `Std.Game.Scene2D` | `game/scene2d.fpas` | Combine scene objects and layers into a stable list of visible sprites. |
+| `Std.Game.Camera2D` | `game/camera2d.fpas` | Derive the camera position, zoom and layer offsets from a target and scroll factors. |
+| `Std.Game.Animation` | `game/animation.fpas` | Select a frame from a sequence and elapsed ticks. |
+| `Std.Game.Tilemap` | `game/tilemap.fpas` | Map cells to regions and layers. Project and pick cells on square and hexagonal grids. |
+| `Std.Game.Physics2D` | `game/physics2d.fpas` | Advance bodies by one fixed tick. Return positions, velocities and contacts. |
+| `Std.Game.Navigation` | `game/navigation.fpas` | Use neighbors, obstacles and costs to compute routes and movement ranges. |
+| `Std.Game.Ui` | `game/ui.fpas` | Map an MVU view and input to screen controls, drawing descriptions and application actions. |
+
+Keep the model, action queue and game state independent of device resources.
+The game supplies its turn rules, economy, terrain costs, world generation and save format.
+The host owns the window, renderer, textures and optional audio session.
+
 ## Dependencies
 
-Read each arrow as “uses”. The game host connects the simulation to the selected services.
+Read each arrow as “uses”. The planned game host connects the simulation to the selected services.
+The application selects the units it needs.
 
 ```text
 Application
-  |-- Std.Game ------> Std.Ui.Mvu
+  |-- Std.Game --------> Std.Time
+  |-- Std.Ui.Mvu
+  |-- Std.Game.Ui -----> Std.Ui.Mvu
+  |-- Std.Game.Scene2D
+  |-- Std.Game.Camera2D
+  |-- Std.Game.Animation
+  |-- Std.Game.Tilemap
+  |-- Std.Game.Physics2D
+  |-- Std.Game.Navigation
   |-- Std.Graphics --> Std.Graphics.Vulkan --> Std.Ui.Window
   |-- Std.Graphics.Png
   |-- Std.Audio
@@ -40,6 +68,9 @@ Application
 - Audio needs no display. It can start, stop and report failure independently.
 - Keep the simulation and its tests free of device imports. A separate host maps committed effects to library calls.
 - Use [MVU](../../pascal/std/ui/mvu.md) for interactive state. The host owns the event loop, device lifetimes and time sources.
+- Use [grid neighbors](engine.md#44-tile-maps) for navigation. Projection, camera motion and parallax affect only the view.
+- Draw the [game UI](engine.md#47-game-ui) with the same renderer as the scene. Route input through the UI before the playfield.
+  Keep the game host independent of CUI and `Gui.Run`.
 - [Desktop renderers](../../pascal/std/ui/gui/renderers.md) remain part of the CUI host.
   [Audio widgets](../../pascal/std/ui/gui/voice.md) can display measurements supplied by an application.
 

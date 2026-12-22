@@ -36,6 +36,7 @@ For files in the repository, follow the [standard library example instructions](
 | Send an HTTP request | [Buffered request](../std/net/http.md#buffered-requests) with a local server on port 8080 |
 | List local models or stream an answer | [Local chat](../std/ai/openai.md#run-the-example) with an OpenAI-compatible server |
 | Sum values from a worker | [Mailbox](../../../examples/std/execution/mailboxes/sum.fpas) |
+| Replay game input without a window | [Fixed ticks](../std/game.md#run-the-replay-example) and [explicit turns](../std/game.md#process-turns-and-replay) |
 | Call an operating system function | [Process ID](../language/basics/target-directives.md) or [byte count](../language/functions/c-imports.md#count-bytes-with-a-system-library) |
 | Import your own C function | [C library and FPAS caller](../language/functions/c-imports.md) with a C compiler |
 | Build a desktop interface | [Desktop slices](../../../examples/std/ui/gui/slices.fpas) with the [desktop host run instructions](../std/ui/gui/host.md#run-the-example) |

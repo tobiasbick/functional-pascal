@@ -52,6 +52,18 @@ The message identifies the invalid field. The help gives a correction and the re
 | `ReadCount();` for a function | `discard ReadCount();` | Consume the result, even if the caller does not need it. |
 | `var Response: Response := ...` | Give the binding a distinct name such as `Reply`. | A binding cannot hide a visible declaration. |
 
+## C interop errors
+
+| Diagnostic | Cause and correction |
+| --- | --- |
+| `FP3090` | An `external` binding names an undeclared or invalid library. Declare the `library` in the same program or unit and check its platform file names. |
+| `FP3093` | A raw C operation, `C.Callback`, `C.Element`, `Library.Find`, or C function pointer call lacks a `library` declaration. Declare a `library` in the same program or unit, even when no `external` binding uses it. |
+| `FP3092` (C field address) | Taking `Pointer.Field` on a pointer to a `@C.Layout` record requires a `library` declaration in the same program or unit. Bit-fields have no address. |
+
+Keep an existing `library` declaration when a file uses any operation above.
+`fpas lint` reports unused `uses` aliases, not `library` declarations.
+See `fpas doc FP3090`, `fpas doc FP3092`, or `fpas doc FP3093`.
+
 ## Look up a missing member
 
 Search the relevant namespace before choosing a spelling. Read the signature, including parameter types and passing modes.

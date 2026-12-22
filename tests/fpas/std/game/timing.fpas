@@ -1,0 +1,169 @@
+// [Documentation](../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Timing;
+
+uses Std.Game as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+@Test.Fact
+procedure StartsAtZeroAndCarriesTheRemainder();
+begin
+  var State: Counter.Session := Counter.Open(G.Options());
+  Assert.Equal(0, State.StepNumber());
+  Assert.Equal(0, State.Pending());
+  Assert.IsFalse(State.Paused());
+
+  const Pass: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(125)).Unwrap();
+  Assert.Equal(2, Pass.Steps);
+  Assert.Equal(2, State.Model());
+  Assert.Equal(2, State.StepNumber());
+  Assert.Equal(0, Pass.Effects.Length());
+  Assert.Equal(0, Pass.Debt);
+  Assert.Equal(25000000, Pass.RemainderNs);
+  Assert.Equal(0.5, Pass.Fraction);
+  Assert.IsFalse(Pass.Overloaded);
+  Assert.Equal(Counter.Frame(Previous := 1, Current := 2, Fraction := 0.5), G.Describe(State));
+  Assert.Equal(1, G.AdvanceTime(var State, Time.FromMilliseconds(25)).Unwrap().Steps);
+  Assert.Equal(3, State.Model());
+end procedure;
+
+@Test.Fact
+procedure ValidatesOptionsBeforeStarting();
+begin
+  for Settings: G.Options in [
+    G.Options(Mode := G.Mode.RealTime(0, 5)),
+    G.Options(Mode := G.Mode.RealTime(-1, 5)),
+    G.Options(Mode := G.Mode.RealTime(1000000001, 1)),
+    G.Options(Mode := G.Mode.RealTime(20, 0)),
+    G.Options(Mode := G.Mode.RealTime(20, -1)),
+    G.Options(Capacity := 0),
+    G.Options(Mode := G.Mode.TurnBased, Capacity := -1),
+    G.Options(Capacity := 1073741825)
+  ] do
+    Assert.IsTrue(
+      G.Start(0, Counter.Update, Counter.View, Settings) is Error(G.GameError.InvalidOptions)
+    );
+  end for;
+
+  var State: Counter.Session := Counter.Open(
+    G.Options(Mode := G.Mode.RealTime(1000000000, 1), Capacity := 1)
+  );
+  Assert.Equal(1, G.AdvanceTime(var State, Time.Duration(Total := 1)).Unwrap().Steps);
+end procedure;
+
+@Test.Fact
+procedure LimitsEachPassWithoutDroppingDebtOrExtrapolating();
+begin
+  var State: Counter.Session := Counter.Open(G.Options());
+  const First: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(625)).Unwrap();
+  Assert.Equal(5, First.Steps);
+  Assert.Equal(7, First.Debt);
+  Assert.Equal(25000000, First.RemainderNs);
+  Assert.Equal(1.0, First.Fraction);
+  Assert.IsFalse(First.Overloaded);
+  Assert.Equal(Counter.Frame(Previous := 4, Current := 5, Fraction := 1.0), G.Describe(State));
+
+  const Second: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
+  Assert.Equal(5, Second.Steps);
+  Assert.Equal(2, Second.Debt);
+  Assert.IsTrue(Second.Overloaded);
+  Assert.Equal(1.0, Second.Fraction);
+  const Last: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
+  Assert.Equal(2, Last.Steps);
+  Assert.Equal(0, Last.Debt);
+  Assert.Equal(25000000, Last.RemainderNs);
+  Assert.Equal(0.5, Last.Fraction);
+  Assert.IsFalse(Last.Overloaded);
+  Assert.Equal(12, State.Model());
+end procedure;
+
+@Test.Fact
+procedure PreservesSubnanosecondTickFractionsAtSixtyHertz();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(60, 60)));
+  const Early: G.Report of string := G.AdvanceTime(
+    var State,
+    Time.Duration(Total := 16666666)
+  ).Unwrap();
+  Assert.Equal(0, Early.Steps);
+  Assert.Equal(16666666, Early.RemainderNs);
+  Assert.IsTrue(Early.Fraction < 1.0);
+  const First: G.Report of string := G.AdvanceTime(var State, Time.Duration(Total := 1)).Unwrap();
+  Assert.Equal(1, First.Steps);
+  Assert.Equal(0, First.RemainderNs);
+  Assert.IsTrue(First.Fraction > 0.0);
+
+  const Rest: G.Report of string := G.AdvanceTime(
+    var State,
+    Time.Duration(Total := 983333333)
+  ).Unwrap();
+  Assert.Equal(59, Rest.Steps);
+  Assert.Equal(60, State.Model());
+  Assert.Equal(0, Rest.RemainderNs);
+  Assert.Equal(0.0, Rest.Fraction);
+end procedure;
+
+@Test.Fact
+procedure RejectsIntervalsThatWouldOverflowTheLastStep();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(1, 1)));
+  const Huge: Time.Duration := Time.Duration(Total := (cast 1 as int128) shl 126);
+  Assert.IsTrue(G.AdvanceTime(var State, Huge) is Error(G.GameError.StepOverflow));
+  Assert.Equal(0, State.StepNumber());
+  const Limit: G.Report of string := G.AdvanceTime(
+    var State,
+    Time.FromSeconds(9223372036854775807)
+  ).Unwrap();
+  Assert.Equal(1, Limit.Steps);
+  Assert.Equal(9223372036854775806, Limit.Debt);
+  Assert.IsTrue(G.AdvanceTime(var State, Time.FromSeconds(1)) is Error(G.GameError.StepOverflow));
+  Assert.Equal(1, State.StepNumber());
+
+  const Last: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(999)).Unwrap();
+  Assert.Equal(9223372036854775805, Last.Debt);
+  Assert.Equal(999000000, Last.RemainderNs);
+  Assert.IsTrue(
+    G.AdvanceTime(var State, Time.FromMilliseconds(1)) is Error(G.GameError.StepOverflow)
+  );
+end procedure;
+
+@Test.Fact
+procedure IrregularPassesMatchTheTotalElapsedTime();
+begin
+  for Rate: int64 in [7, 59, 144] do
+    var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(Rate, 3)));
+    var Elapsed: int64 := 0;
+    for I: int64 := 1 to 500 do
+      // Vary the frame length and insert a long gap every 41 frames.
+      const Interval: int64 := if I mod 41 = 0 then
+        500000000
+      else
+        (I * 1000003) mod 17000000
+      end if;
+      Elapsed := Elapsed + Interval;
+      const Pass: G.Report of string := G.AdvanceTime(
+        var State,
+        Time.Duration(Total := cast Interval as int128)
+      ).Unwrap();
+      const Due: int64 := Elapsed * Rate div 1000000000;
+      const Partial: int64 := Elapsed * Rate mod 1000000000;
+      Assert.IsTrue(Pass.Steps <= 3);
+      Assert.Equal(Due, State.StepNumber() + Pass.Debt);
+      Assert.Equal(Partial div Rate, Pass.RemainderNs);
+      Assert.Equal(State.Model(), State.StepNumber());
+      if Pass.Debt > 0 then
+        Assert.Equal(3, Pass.Steps);
+        Assert.Equal(1.0, Pass.Fraction);
+      else
+        Assert.Equal((cast Partial as float64) / 1000000000.0, Pass.Fraction);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

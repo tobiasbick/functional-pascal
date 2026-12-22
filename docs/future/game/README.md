@@ -14,6 +14,10 @@ Steps [3.5](audio/README.md#35-add-pulseaudio) and [3.6](audio/README.md#36-add-
 Linux prefers PipeWire and uses PulseAudio as the fallback. [Step 3.7](audio/README.md#37-remove-direct-alsa-access) removes direct ALSA access.
 The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz client streams on WSLg and two isolated PipeWire servers.
 
+[`Std.Game`](../../pascal/std/game.md) provides fixed ticks, explicit turns and headless replay in [step 4.1](engine.md#41-tick-and-input).
+The next step is [4.2. Host and effects](engine.md#42-host-and-effects).
+The [remaining game units](architecture.md#planned-game-units) have reserved names.
+
 ## Start here
 
 1. Read the [library boundaries](architecture.md) and the [first milestone](milestone-1/README.md).
@@ -28,6 +32,7 @@ The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz cli
 7. [List the playback endpoints](../../pascal/std/audio/examples.md#play-on-a-device) and run the silent probe.
    See the [device results](../../pascal/std/audio/testing.md#device-results).
 8. Run the [playback benchmark](../../pascal/std/audio/benchmark.md#measure-playback) and compare the [results](audio/playback.md).
+9. Run the [headless replay](../../pascal/std/game.md#run-the-replay-example) and check the [session tests](../../pascal/std/game/testing.md).
 
 ## Delivery order
 
@@ -36,12 +41,24 @@ The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz cli
 | [1. Window and Vulkan](milestone-1/README.md) | A resizable window presents a solid color. The user can change the display mode. | [Window and presentation checks](milestone-1/verification.md) on Win32, X11 and Wayland |
 | [2. 2D graphics](graphics.md) | A pixel art scene scrolls and zooms without seams. | PNG checks, pixel comparisons, draw counts, memory, frame times and resize tests |
 | [3. Audio](audio/README.md) | A console program mixes a tone, overlapping WAV clips and streamed music. | Offline samples, simulated output and separate device runs |
-| [4. Game engine](engine.md) | A fixed simulation drives animated sprites and sound events. | The same input produces the same simulation result with and without a display. |
+| [4. 2D game engine](engine.md) | Real-time and turn-based games share animation, maps, sound and an in-game UI. | [Three scenarios](engine.md#48-reference-scenarios) reproduce the same state and ordered effects with and without a display. |
 | [5. First game](first-game.md) | An original isometric settlement can operate, expand, save and resume. | A complete production cycle across a region boundary and a repeatable long run |
 
 The order describes the demonstrations. Audio can run without graphics.
 The [compressed formats](audio/formats.md) can follow the WAV demonstration independently of the game.
 The first game must also run with audio disabled.
+
+## Milestone 4 delivery order
+
+| Steps | Result |
+| --- | --- |
+| [4.1. Tick and input](engine.md#41-tick-and-input) | [Replay fixed ticks and process explicit turns](../../pascal/std/game.md) with `Std.Game`. |
+| [4.2. Host and effects](engine.md#42-host-and-effects) | Connect committed effects to the window and audio services. |
+| [4.3. Presentation](engine.md#43-presentation) | Follow an animated character with a camera. Scroll background layers at different speeds. |
+| [4.4. Tile maps](engine.md#44-tile-maps) | Support orthogonal and isometric views of square cells and both orientations of hexagonal cells. |
+| [4.5. Movement and collisions](engine.md#45-movement-and-collisions) and [4.6. Navigation](engine.md#46-navigation) | Resolve platform contacts. Find routes and reachable cells across regions. |
+| [4.7. Game UI](engine.md#47-game-ui) | Draw controls with the scene and route input to the UI before the map. |
+| [4.8. Reference scenarios](engine.md#48-reference-scenarios) | Verify a side-scroller, a turn-based hex strategy game and a real-time settlement simulation. |
 
 ## Scope
 

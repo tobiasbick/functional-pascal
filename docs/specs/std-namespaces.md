@@ -66,6 +66,7 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
+| [`Std.Game`](../pascal/std/game.md) | Run fixed ticks and explicit turns with ordered input, effects and headless replay |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
@@ -180,6 +181,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
 | `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
+| `Std.Game.Input`, `Std.Game.Timing` | `Std.Game` |
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
@@ -270,7 +272,7 @@ Moving a directory does not rename an API.
   cryptographic digests. `Std.Crypto.Hmac` uses SHA-256 for keyed authentication. `Std.Crypto.Random` owns secure randomness.
   `Std.Math.Random` owns reproducible random sequences.
 - C imports are a language feature. They do not reserve `Std.Ffi`.
-- [`Std.Ui.Mvu`](../pascal/std/ui/mvu.md) owns the session. A host owns input,
+- [`Std.Ui.Mvu`](../pascal/std/ui/mvu.md) owns the MVU session. A host owns input,
   views, and presentation. Headless programs and web frameworks can drive
   sessions through the same interface.
 - [`Std.Ui.Gui`](../pascal/std/ui/gui/host.md) owns the desktop host and keeps
@@ -279,6 +281,10 @@ Moving a directory does not rename an API.
   [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
   [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
   [`Std.Graphics.Png`](../pascal/std/graphics/png.md) produces an image from bytes. The caller chooses when to upload it.
+- [`Std.Game`](../pascal/std/game.md) owns simulation time, actions and effects.
+  Keep simulation independent of windows, rendering and audio. The application owns the game rules and save format.
+  The [planned 2D units](../future/game/architecture.md#planned-game-units) include `Std.Game.Ui` for controls inside the game.
+  Keep desktop controls in `Std.Ui.Gui`.
 
 ## Reserved names
 
@@ -287,7 +293,13 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Games | `Std.Game` | [Simulation and game sessions](../future/game/engine.md) that can run without a window or sound device |
+| 2D scenes | `Std.Game.Scene2D` | [Scene objects, layers, visibility and stable drawing order](../future/game/engine.md#43-presentation) |
+| 2D cameras | `Std.Game.Camera2D` | [Camera tracking, zoom and parallax scrolling](../future/game/engine.md#43-presentation) |
+| Sprite animation | `Std.Game.Animation` | [Frame sequences, duration and playback by tick](../future/game/engine.md#43-presentation) |
+| Tile maps | `Std.Game.Tilemap` | [Orthogonal, isometric and hexagonal maps](../future/game/engine.md#44-tile-maps), cell selection, footprints and regions |
+| 2D physics | `Std.Game.Physics2D` | [Movement, gravity, collision detection and contact resolution](../future/game/engine.md#45-movement-and-collisions) |
+| Game navigation | `Std.Game.Navigation` | [Reachable cells and deterministic pathfinding](../future/game/engine.md#46-navigation) |
+| Game interfaces | `Std.Game.Ui` | [MVU controls, layout and input routing inside a game](../future/game/engine.md#47-game-ui) |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |
 | Platform access | `Std.Platform.Windows`, `Std.Platform.Unix` | Facilities that cannot keep a portable contract |

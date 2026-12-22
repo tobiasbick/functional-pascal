@@ -1,0 +1,28 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchFib;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Compute the Nth Fibonacci number with naive recursion.
+function Fib(N: uint64): uint64;
+begin
+  if N <= 1 then
+    return N;
+  end if;
+
+  return Fib(N - 1) + Fib(N - 2);
+end function;
+
+begin
+  const N: uint64 := if '--quick' in Process.Arguments() then
+    30
+  else
+    47
+  end if;
+  Console.WriteLn($"checksum={Fib(N)}");
+end;
+
+end program;
+

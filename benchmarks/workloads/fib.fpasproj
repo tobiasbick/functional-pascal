@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-fib",
+  "kind": "program",
+  "entry": "fib.fpas",
+  "output": "../../build/benchmarks/bench-fib"
+}

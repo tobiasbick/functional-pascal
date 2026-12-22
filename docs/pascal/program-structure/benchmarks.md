@@ -157,6 +157,11 @@ The pipe test includes writer startup in elapsed time. Only the reader process r
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.
 Windows must allow the writer to connect to the local named pipe.
 
+The standalone [fib.fpasproj](../../../benchmarks/workloads/fib.fpasproj) and
+[fib.fpas](../../../benchmarks/workloads/fib.fpas) workload mirrors `drujensen/fib`
+with naive recursive `uint64` arithmetic (`2971215073` for `47`, `832040` for `30`
+with `--quick`). It is excluded from the default runner groups.
+
 The text report shows cumulative managed allocation size under `Alloc` and cumulative native allocation size under `Native`.
 `Heap peak` shows peak live managed bytes. `RSS peak` shows peak resident process memory.
 These measures overlap. Do not add them together.

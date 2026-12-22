@@ -5,7 +5,6 @@ unit Tests.Fpas.Std.Game.Replay;
 uses Std.Game as G;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
-uses Std.Time as Time;
 
 type Runner = record
   Position: int64 := 0;

@@ -15,8 +15,10 @@ uses Std.Text.Json as Json;
 
 uses Compiler.Analysis as Core;
 uses Compiler.Analysis.Lint.Architecture as Architecture;
+uses Compiler.Analysis.Lint.Hygiene as Hygiene;
 uses Compiler.Analysis.Lint.Layout as Layout;
 uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Analysis.Lint.Semantic as Semantic;
 uses Compiler.Analysis.Lint.Sources as Sources;
 uses Compiler.Cli.Commands.LintBaseline as Baseline;
 uses Compiler.Cli.Shared.Analysis as Analysis;
@@ -352,12 +354,15 @@ begin
   const SourceList: dict of string to Lint.Source := Parsed.Sources;
   Progress.Activity('phase.started', 'Layout', Context, 0, 0);
   var Found: array of Lint.Finding := Layout.Find(Root, SourceList, Limits);
+  Progress.Activity('phase.started', 'Hygiene', Context, 0, 0);
+  Found := Found + Hygiene.Find(Root, var State, SourceList);
   Progress.Activity('phase.started', 'Cycles', Context, 0, 0);
   Found := Found + Architecture.NamespaceCycles(SourceList);
   case Checked of
     when Some(const World: Model.WorkspaceSemantics):
       Progress.Activity('phase.started', 'Graph', Context, 0, 0);
       Found := Found + Architecture.Find(Root, World, SourceList, Limits);
+      Found := Found + Semantic.Find(Root, World, SourceList);
     when None:
       null;
   end case;

@@ -1,0 +1,292 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Hygiene;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Store as Workspace;
+
+function SpanAt(Parsed: Pool.SyntaxFile; At: int64; Past: int64): Query.Span;
+begin
+  return Query.Span(
+    FilePath := Parsed.Document.Path,
+    Bytes := Parsed.Document.Text,
+    StartByte := At,
+    EndByte := Past
+  );
+end function;
+
+function IsSpace(Byte: uint8): boolean;
+begin
+  return (Byte = 32) or (Byte = 9) or (Byte = 13) or (Byte = 10);
+end function;
+
+function HasDocLink(Bytes: array of uint8): boolean;
+begin
+  var Index: int64 := 0;
+  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
+    Index := 3;
+  end if;
+
+  // Skip an optional shebang line.
+  if (Index + 1 < Bytes.Length()) and (Bytes[Index] = 35) and (Bytes[Index + 1] = 33) then
+    while (Index < Bytes.Length()) and (Bytes[Index] <> 10) do
+      Index := Index + 1;
+    end while;
+  end if;
+
+  while (Index < Bytes.Length()) and IsSpace(Bytes[Index]) do
+    Index := Index + 1;
+  end while;
+
+  var Comment: string := '';
+  while (Index + 1 < Bytes.Length()) and (Bytes[Index] = 47) and (Bytes[Index + 1] = 47) do
+    const Start: int64 := Index;
+    while (Index < Bytes.Length()) and (Bytes[Index] <> 10) do
+      Index := Index + 1;
+    end while;
+
+    Comment := Comment + Text.Decode(Bytes, Start, Index);
+    while (Index < Bytes.Length()) and IsSpace(Bytes[Index]) do
+      Index := Index + 1;
+    end while;
+  end while;
+
+  return '[Documentation](' in Comment;
+end function;
+
+function HasPrecedingComment(Bytes: array of uint8; StartByte: int64): boolean;
+begin
+  var Cursor: int64 := StartByte;
+  while (Cursor > 0) and (Bytes[Cursor - 1] <> 10) do
+    Cursor := Cursor - 1;
+  end while;
+
+  while Cursor > 0 do
+    var LineEnd: int64 := Cursor - 1;
+    if (LineEnd > 0) and (Bytes[LineEnd - 1] = 13) then
+      LineEnd := LineEnd - 1;
+    end if;
+
+    var LineStart: int64 := LineEnd;
+    while (LineStart > 0) and (Bytes[LineStart - 1] <> 10) do
+      LineStart := LineStart - 1;
+    end while;
+
+    var First: int64 := LineStart;
+    while (First < LineEnd) and ((Bytes[First] = 32) or (Bytes[First] = 9)) do
+      First := First + 1;
+    end while;
+
+    if (First + 1 < LineEnd) and (Bytes[First] = 47) and (Bytes[First + 1] = 47) then
+      return true;
+    end if;
+
+    // Keep scanning above annotation lines on the same declaration.
+    if (First < LineEnd) and (Bytes[First] = 64) then
+      Cursor := LineStart;
+    else
+      return false;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+function IsPublicDeclaration(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [
+    Nodes.Kind.TypeAlias,
+    Nodes.Kind.DistinctType,
+    Nodes.Kind.SubrangeType,
+    Nodes.Kind.OpaqueType,
+    Nodes.Kind.RecordType,
+    Nodes.Kind.EnumType,
+    Nodes.Kind.ErrorType,
+    Nodes.Kind.AnnotationType,
+    Nodes.Kind.Routine,
+    Nodes.Kind.CImport,
+    Nodes.Kind.ConstDecl,
+    Nodes.Kind.VarDecl
+  ];
+end function;
+
+function IsStatement(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [
+    Nodes.Kind.ConstStmt,
+    Nodes.Kind.VarStmt,
+    Nodes.Kind.UsingStmt,
+    Nodes.Kind.Assign,
+    Nodes.Kind.Access,
+    Nodes.Kind.ReturnStmt,
+    Nodes.Kind.DiscardStmt,
+    Nodes.Kind.PanicStmt,
+    Nodes.Kind.NullStmt,
+    Nodes.Kind.BreakStmt,
+    Nodes.Kind.ContinueStmt,
+    Nodes.Kind.ParallelStmt,
+    Nodes.Kind.IfStmt,
+    Nodes.Kind.CaseStmt,
+    Nodes.Kind.ForStmt,
+    Nodes.Kind.WhileStmt,
+    Nodes.Kind.RepeatStmt
+  ];
+end function;
+
+function IsTrueLiteral(Parsed: Pool.SyntaxFile; Node: Nodes.Node): boolean;
+begin
+  if Node.Tag <> Nodes.Kind.Literal then
+    return false;
+  end if;
+
+  return Text.Decode(Parsed.Document.Text, Node.StartByte, Node.EndByte) = 'true';
+end function;
+
+procedure InspectFile(
+  var Findings: ArrayList.Buffer of Lint.Finding;
+  Key: string;
+  Source: Lint.Source;
+  Parsed: Pool.SyntaxFile
+);
+begin
+  if not HasDocLink(Parsed.Document.Text) then
+    ArrayList.Append(
+      var Findings, Lint.Finding(
+        Rule := 'missing-doc-link',
+        Warning := true,
+        Key := Key,
+        Project := Source.Project,
+        Site := Source.Header,
+        Message := 'The first comment must link to documentation with [Documentation](...).'
+      )
+    );
+  end if;
+
+  var Contracts: int64 := 0;
+  var Dead: int64 := 0;
+  for Id: int64 := 0 to Parsed.Tree.Count - 1 do
+    const Node: Nodes.Node := Pool.Read(Parsed.Tree, Id);
+    if Node.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition] then
+      if (Node.LastChild >= 0) and IsTrueLiteral(
+        Parsed,
+        Pool.Read(Parsed.Tree, Node.LastChild)
+      )
+      then
+        Contracts := Contracts + 1;
+        const Keyword: string := if Node.Tag = Nodes.Kind.Precondition then
+          'requires true;'
+        else
+          'ensures true;'
+        end if;
+        ArrayList.Append(
+          var Findings, Lint.Finding(
+            Rule := 'trivial-contract',
+            Key := Key + '::contract::' + Diagnostics.FormatDecimal(Contracts),
+            Project := Source.Project,
+            Site := SpanAt(Parsed, Node.StartByte, Node.EndByte),
+            Message := 'Remove trivial contract ' + Keyword
+          )
+        );
+      end if;
+    elsif Node.Tag = Nodes.Kind.Block then
+      var Terminated: boolean := false;
+      var ChildId: int64 := Node.FirstChild;
+      while ChildId >= 0 do
+        const Child: Nodes.Node := Pool.Read(Parsed.Tree, ChildId);
+        if IsStatement(Child.Tag) then
+          if Terminated then
+            Dead := Dead + 1;
+            ArrayList.Append(
+              var Findings, Lint.Finding(
+                Rule := 'unreachable-code',
+                Warning := true,
+                Key := Key + '::dead::' + Diagnostics.FormatDecimal(Dead),
+                Project := Source.Project,
+                Site := SpanAt(Parsed, Child.StartByte, Child.EndByte),
+                Message := 'This statement is unreachable after a terminating statement.'
+              )
+            );
+            break;
+          elsif Child.Tag in [
+            Nodes.Kind.ReturnStmt,
+            Nodes.Kind.PanicStmt,
+            Nodes.Kind.BreakStmt,
+            Nodes.Kind.ContinueStmt
+          ]
+          then
+            Terminated := true;
+          end if;
+        end if;
+
+        ChildId := Child.NextSibling;
+      end while;
+    end if;
+  end for;
+
+  if (Source.UnitName <> '') and (Parsed.Root >= 0) then
+    var DeclId: int64 := Pool.Read(Parsed.Tree, Parsed.Root).FirstChild;
+    while DeclId >= 0 do
+      const Decl: Nodes.Node := Pool.Read(Parsed.Tree, DeclId);
+      if Decl.Exported and IsPublicDeclaration(Decl.Tag) and not HasPrecedingComment(
+        Parsed.Document.Text,
+        Decl.StartByte
+      )
+      then
+        const NameStart: int64 := if Decl.NameStart >= 0 then
+          Decl.NameStart
+        else
+          Decl.StartByte
+        end if;
+        const NamePast: int64 := if Decl.NamePast > NameStart then
+          Decl.NamePast
+        else
+          Decl.EndByte
+        end if;
+        ArrayList.Append(
+          var Findings, Lint.Finding(
+            Rule := 'missing-doc-comment',
+            Warning := true,
+            Key := Key + '::doc::' + Decl.Name,
+            Project := Source.Project,
+            Site := SpanAt(Parsed, NameStart, NamePast),
+            Message := 'Public declaration ' + Decl.Name + ' has no preceding doc comment.'
+          )
+        );
+      end if;
+
+      DeclId := Decl.NextSibling;
+    end while;
+  end if;
+end procedure;
+
+// Check documentation links, doc comments, trivial contracts, and unreachable code.
+public function Find(
+  ContextRoot: string;
+  var State: Workspace.Snapshot;
+  Sources: dict of string to Lint.Source
+): array of Lint.Finding;
+begin
+  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  for Path: string in Sources do
+    Inputs.OnPulse();
+    case Workspace.Parse(var State, Path) of
+      when Some(const Parsed: Pool.SyntaxFile):
+        InspectFile(var Findings, Lint.Relative(ContextRoot, Path), Sources[Path], Parsed);
+      when None:
+        null;
+    end case;
+  end for;
+
+  return ArrayList.Finish(Findings);
+end function;
+
+end unit;
+

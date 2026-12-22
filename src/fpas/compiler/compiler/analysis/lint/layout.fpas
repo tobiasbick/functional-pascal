@@ -23,21 +23,37 @@ type Directory = record
   public Entries: Maps.Table of (string, DirectoryItem);
 end record;
 
-function PhysicalLines(Bytes: array of uint8): int64;
+function CodeLines(Bytes: array of uint8): int64;
 begin
   var Count: int64 := 0;
-  var Previous: uint8 := cast 0 as uint8;
-  for Byte: uint8 in Bytes do
-    if (Byte = 13) or ((Byte = 10) and (Previous <> 13)) then
+  var Index: int64 := 0;
+  while Index < Bytes.Length() do
+    var EndOfLine: int64 := Index;
+    while (EndOfLine < Bytes.Length()) and (Bytes[EndOfLine] <> 10) and (Bytes[EndOfLine] <> 13) do
+      EndOfLine := EndOfLine + 1;
+    end while;
+
+    var First: int64 := Index;
+    while (First < EndOfLine) and ((Bytes[First] = 32) or (Bytes[First] = 9)) do
+      First := First + 1;
+    end while;
+
+    const IsBlank: boolean := First = EndOfLine;
+    const IsComment: boolean := (First + 1 < EndOfLine) and (Bytes[First] = 47)
+      and (Bytes[First + 1] = 47);
+    if not IsBlank and not IsComment then
       Count := Count + 1;
     end if;
 
-    Previous := Byte;
-  end for;
+    Index := EndOfLine;
+    if (Index < Bytes.Length()) and (Bytes[Index] = 13) then
+      Index := Index + 1;
+    end if;
 
-  if (Bytes.Length() > 0) and (Previous <> 10) and (Previous <> 13) then
-    Count := Count + 1;
-  end if;
+    if (Index < Bytes.Length()) and (Bytes[Index] = 10) then
+      Index := Index + 1;
+    end if;
+  end while;
 
   return Count;
 end function;
@@ -101,13 +117,13 @@ begin
     const Key: string := Lint.Relative(ContextRoot, Path);
     NoteDirectories(var Directories, Root, RootKey, Source);
     if not Source.TestOnly then
-      const Count: int64 := PhysicalLines(Source.Header.Bytes);
+      const Count: int64 := CodeLines(Source.Header.Bytes);
       if Count > Limits.Lines then
         ArrayList.Append(
           var Findings, Lint.Finding(
             Rule := 'long-file', Key := Key, Project := Source.Project,
             Site := Source.Header, Message := 'Source has ' + Diagnostics.FormatDecimal(Count) +
-              ' physical lines. The limit is ' + Diagnostics.FormatDecimal(Limits.Lines) + '.'
+              ' code lines. The limit is ' + Diagnostics.FormatDecimal(Limits.Lines) + '.'
           )
         );
       end if;
@@ -182,7 +198,7 @@ begin
       const Relative: string := Lint.Relative(Root, Folder.Path);
       ArrayList.Append(
         var Findings, Lint.Finding(
-          Rule := 'wide-directory', Key := Relative,
+          Rule := 'wide-directory', Warning := true, Key := Relative,
           Project := Sources[Primary.FilePath].Project, Site := Primary, Related := Notes,
           Message := 'Directory ' + Relative + ' contains ' + Diagnostics.FormatDecimal(Count) +
             ' source entries. The limit is ' + Diagnostics.FormatDecimal(

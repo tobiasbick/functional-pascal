@@ -5,7 +5,6 @@ unit Compiler.Workspace.SdkIndex;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 
 uses Compiler.Source.Diagnostics as Diagnostics;

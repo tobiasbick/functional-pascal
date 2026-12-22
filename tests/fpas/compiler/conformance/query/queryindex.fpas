@@ -54,7 +54,10 @@ procedure SharesUnitCacheAcrossCheckIndexAndLint();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
-  Harness.Write(Folder, 'main.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(
+    Folder, 'main.fpas', '// [Documentation](README.md)'#10
+    'program Demo; begin null; end; end program;'
+  );
   Harness.Write(
     Folder, 'app.fpasproj',
     '{"version":1,"name":"app","kind":"program","entry":"main.fpas","cacheDir":"local-cache"}'

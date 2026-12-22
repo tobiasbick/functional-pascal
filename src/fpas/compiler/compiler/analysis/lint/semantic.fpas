@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Semantic;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Query as Query;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+function IsAnnotated(Source: Pool.SyntaxFile; NodeId: int64): boolean;
+begin
+  if NodeId < 0 then
+    return false;
+  end if;
+  const ChildId: int64 := Pool.Read(Source.Tree, NodeId).FirstChild;
+  if ChildId < 0 then
+    return false;
+  end if;
+
+  return Pool.Read(Source.Tree, ChildId).Tag = Nodes.Kind.Annotation;
+end function;
+
+function IsClosure(Source: Pool.SyntaxFile; NodeId: int64): boolean;
+begin
+  if NodeId < 0 then
+    return false;
+  end if;
+
+  return Pool.Read(Source.Tree, NodeId).Tag = Nodes.Kind.Closure;
+end function;
+
+function CollectUsedSymbols(World: Model.WorkspaceSemantics): Maps.Table of (int64, boolean);
+begin
+  var Used: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  for UnitData: Model.UnitSemantics in World.Units do
+    for Page: array of Model.RefRecord in UnitData.References do
+      for Ref: Model.RefRecord in Page do
+        if (Ref.TargetSymbol >= 0) and not Maps.Contains(Used, Ref.TargetSymbol) then
+          Maps.Set(var Used, Ref.TargetSymbol, true);
+        end if;
+      end for;
+    end for;
+
+    for Ref: Model.RefRecord in UnitData.ReferenceTail do
+      if (Ref.TargetSymbol >= 0) and not Maps.Contains(Used, Ref.TargetSymbol) then
+        Maps.Set(var Used, Ref.TargetSymbol, true);
+      end if;
+    end for;
+  end for;
+
+  return Used;
+end function;
+
+// Check unused private top-level declarations in analyzed sources.
+public function Find(
+  ContextRoot: string;
+  World: Model.WorkspaceSemantics;
+  Sources: dict of string to Lint.Source
+): array of Lint.Finding;
+begin
+  var Ids: dict of string to string := [:];
+  for Path: string in Sources do
+    Ids[Identity.Key(Path)] := Path;
+  end for;
+  const Used: Maps.Table of (int64, boolean) := CollectUsedSymbols(World);
+  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  for UnitData: Model.UnitSemantics in World.Units do
+    const PathKey: string := Identity.Key(UnitData.Source.Document.Path);
+    if not (PathKey in Ids) then
+      continue;
+    end if;
+    const Path: string := Ids[PathKey];
+    const Source: Lint.Source := Sources[Path];
+    const Key: string := Lint.Relative(ContextRoot, Path);
+    for SymbolId: int64 in UnitData.Symbols do
+      const Entry: Model.Symbol := Model.SymbolAt(World, SymbolId);
+      if (Entry.EnclosingSymbol <> UnitData.HeaderSymbol)
+        or (Entry.Access <> Model.Visibility.PrivateName)
+        or not (Entry.Kind in [
+        Model.SymbolKind.Constant,
+        Model.SymbolKind.GlobalVar,
+        Model.SymbolKind.Routine,
+        Model.SymbolKind.CImport,
+        Model.SymbolKind.TypeName
+      ])
+      then
+        continue;
+      end if;
+
+      if IsClosure(UnitData.Source, Entry.NodeId) or IsAnnotated(UnitData.Source, Entry.NodeId)
+        or Maps.Contains(Used, SymbolId)
+      then
+        continue;
+      end if;
+
+      ArrayList.Append(
+        var Findings, Lint.Finding(
+          Rule := 'unused-private',
+          Warning := true,
+          Key := Key + '::private::' + Entry.Name,
+          Project := Source.Project,
+          Site := Query.Span(
+            FilePath := UnitData.Source.Document.Path,
+            Bytes := UnitData.Source.Document.Text,
+            StartByte := Entry.NameSpan.StartByte,
+            EndByte := Entry.NameSpan.EndByte
+          ),
+          Message := 'The private declaration ' + Entry.Name + ' is unused.'
+        )
+      );
+    end for;
+  end for;
+
+  return ArrayList.Finish(Findings);
+end function;
+
+end unit;
+

@@ -6,7 +6,6 @@ uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Temp as Temp;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
-uses Std.Text.Json as Json;
 uses Std.Text.Json.Lines as Lines;
 
 @Test.Fact

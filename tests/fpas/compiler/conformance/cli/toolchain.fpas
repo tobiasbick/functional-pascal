@@ -26,7 +26,6 @@ begin
   end case;
 
   panic('Missing JSON field ' + Name);
-  return -1;
 end function;
 
 function TextField(Document: Json.JsonDocument; Index: int64; Name: string): string;
@@ -36,7 +35,6 @@ begin
       return Text;
     when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
       panic('Expected a string for ' + Name);
-      return '';
   end case;
 end function;
 
@@ -47,7 +45,6 @@ begin
       return Number;
     when None:
       panic('Expected an integer for ' + Name);
-      return 0;
   end case;
 end function;
 
@@ -58,8 +55,6 @@ begin
       return Values;
     when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
       panic('Expected a JSON array for ' + Name);
-      const Empty: array of int64 := [];
-      return Empty;
   end case;
 end function;
 

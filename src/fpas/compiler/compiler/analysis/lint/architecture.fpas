@@ -194,7 +194,7 @@ begin
   for Path: string in Sources do
     Inputs.OnPulse();
     const Source: Lint.Source := Sources[Path];
-    if Source.UnitName = '' then
+    if Source.TestOnly or (Source.UnitName = '') then
       continue;
     end if;
 
@@ -323,10 +323,18 @@ begin
         if (FromId <> ToId) and not FromFile.Source.TestOnly and not ToFile.Source.TestOnly
           and (Export.Access = Model.Visibility.PublicName)
         then
-          ObserveConsumer(
-            var Edges.Consumers, Pair(ConsumerId := FromId, UnitId := ToId), Export.QualifiedName,
-            Export.Export = Model.ExportKind.ConstantExport, Use
-          );
+          const TargetSym: Model.Symbol := Model.SymbolAt(World, Ref.TargetSymbol);
+          if TargetSym.Kind in [
+            Model.SymbolKind.Routine,
+            Model.SymbolKind.Method,
+            Model.SymbolKind.CImport
+          ]
+          then
+            ObserveConsumer(
+              var Edges.Consumers, Pair(ConsumerId := FromId, UnitId := ToId),
+              TargetSym.QualifiedName, false, Use
+            );
+          end if;
         end if;
       end for;
     end for;
@@ -343,7 +351,7 @@ begin
     const File: Catalogs.SourceData := ArrayList.Get(Data.Files, Id);
     const Surface: Catalogs.Surface := File.Interface;
     const Count: int64 := ArrayList.Length(Surface.PublicRoutines);
-    if (Count <= Limits.HeldInMind) or (Count < Surface.Count - Count) then
+    if (Count <= Limits.HeldInMind) then
       continue;
     end if;
 
@@ -355,6 +363,7 @@ begin
       ArrayList.Append(
         var Findings, Lint.Finding(
           Rule := 'shallow-module',
+          Warning := true,
           Key := 'declaration:' + Source.UnitName,
           Site := Source.Header,
           Project := Source.Project,
@@ -388,16 +397,18 @@ begin
   UnitSurfaces(Data, Limits, var Findings);
   for Names: array of string in Graph.Cycles(Edges.Tangles) do
     const Owner: option of int64 := Maps.TryGet(Edges.Owners, Names[0]);
-    var Wide: boolean := Names.Length() > Limits.HeldInMind;
+    var CrossUnit: boolean := false;
     for Name: string in Names do
       if Maps.TryGet(Edges.Owners, Name) <> Owner then
-        Wide := true;
+        CrossUnit := true;
         break;
       end if;
     end for;
 
-    if Wide then
-      ArrayList.Append(var Findings, CycleFinding('tangle', Names, Edges.Tangles, Sources));
+    if CrossUnit or (Names.Length() > Limits.HeldInMind) then
+      var Finding: Lint.Finding := CycleFinding('tangle', Names, Edges.Tangles, Sources);
+      Finding.Warning := not CrossUnit;
+      ArrayList.Append(var Findings, Finding);
     end if;
   end for;
 

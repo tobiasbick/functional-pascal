@@ -3,7 +3,6 @@
 unit Compiler.Cli.Test.Runner;
 
 uses Std.Collections.Arrays as Arrays;
-uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;

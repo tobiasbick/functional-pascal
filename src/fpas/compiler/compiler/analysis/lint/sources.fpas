@@ -5,6 +5,7 @@ unit Compiler.Analysis.Lint.Sources;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
+uses Compiler.Analysis.Lint.Inactive as Inactive;
 uses Compiler.Analysis.Lint.Model as Lint;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -77,12 +78,7 @@ begin
   end while;
 end procedure;
 
-procedure Observe(
-  var Summary: Lint.Source;
-  var Controls: ArrayList.Buffer of Lint.ControlSite;
-  Parsed: Pool.SyntaxFile;
-  Node: Nodes.Node
-);
+procedure Observe(var Summary: Lint.Source; Parsed: Pool.SyntaxFile; Node: Nodes.Node);
 begin
   if Node.Tag = Nodes.Kind.Member then
     const Base: Nodes.Node := Pool.Read(Parsed.Tree, Node.FirstChild);
@@ -98,20 +94,50 @@ begin
   then
     NoteLibraryUse(var Summary, Parsed, Node);
   end if;
+end procedure;
 
-  if Node.Depth > 0 then
+procedure WalkNesting(
+  var Controls: ArrayList.Buffer of Lint.ControlSite;
+  Parsed: Pool.SyntaxFile;
+  NodeId: int64;
+  Depth: int64
+);
+begin
+  if NodeId < 0 then
+    return;
+  end if;
+  const Node: Nodes.Node := Pool.Read(Parsed.Tree, NodeId);
+  var NextDepth: int64 := Depth;
+  if Node.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.Closure] then
+    NextDepth := 0;
+  elsif Node.Tag in [
+    Nodes.Kind.IfStmt,
+    Nodes.Kind.ForStmt,
+    Nodes.Kind.WhileStmt,
+    Nodes.Kind.RepeatStmt
+  ]
+  then
+    NextDepth := Depth + 1;
     const Width: int64 := if Node.Tag = Nodes.Kind.ForStmt then
       3
-    else
+    elsif Node.NamePast > Node.StartByte then
       Node.NamePast - Node.StartByte
+    else
+      2
     end if;
     ArrayList.Append(
       var Controls, Lint.ControlSite(
         Site := Site(Parsed, Node.StartByte, Node.StartByte + Width),
-        Depth := Node.Depth
+        Depth := NextDepth
       )
     );
   end if;
+
+  var ChildId: int64 := Node.FirstChild;
+  while ChildId >= 0 do
+    WalkNesting(var Controls, Parsed, ChildId, NextDepth);
+    ChildId := Pool.Read(Parsed.Tree, ChildId).NextSibling;
+  end while;
 end procedure;
 
 function Describe(Parsed: Pool.SyntaxFile; Project: Projects.ProjectSpec): Lint.Source;
@@ -138,11 +164,14 @@ begin
       Imported.AliasSpan.EndByte
     );
   end for;
-  var Controls: ArrayList.Buffer of Lint.ControlSite := ArrayList.Empty();
+
   for Id: int64 := 0 to Parsed.Tree.Count - 1 do
-    Observe(var Summary, var Controls, Parsed, Pool.Read(Parsed.Tree, Id));
+    Observe(var Summary, Parsed, Pool.Read(Parsed.Tree, Id));
   end for;
 
+  Inactive.Scan(var Summary, Parsed);
+  var Controls: ArrayList.Buffer of Lint.ControlSite := ArrayList.Empty();
+  WalkNesting(var Controls, Parsed, Parsed.Root, 0);
   Summary.Controls := ArrayList.Finish(Controls);
   return Summary;
 end function;

@@ -1,0 +1,151 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Inactive;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Pool as Pool;
+
+function IsIdentStart(Byte: uint8): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122)) or (Byte = 95);
+end function;
+
+function IsIdentPart(Byte: uint8): boolean;
+begin
+  return IsIdentStart(Byte) or ((Byte >= 48) and (Byte <= 57));
+end function;
+
+function IsSpace(Byte: uint8): boolean;
+begin
+  return (Byte = 32) or (Byte = 9) or (Byte = 13);
+end function;
+
+function SpanAt(Parsed: Pool.SyntaxFile; At: int64; Past: int64): Query.Span;
+begin
+  return Query.Span(
+    FilePath := Parsed.Document.Path,
+    Bytes := Parsed.Document.Text,
+    StartByte := At,
+    EndByte := Past
+  );
+end function;
+
+procedure MarkRange(var Summary: Lint.Source; Parsed: Pool.SyntaxFile; First: int64; Past: int64);
+begin
+  const TextBytes: array of uint8 := Parsed.Document.Text;
+  var Index: int64 := First;
+  var LineStart: boolean := true;
+  var PreviousWord: string := '';
+  var ExternalLib: string := '';
+  var InUses: boolean := false;
+  while Index < Past do
+    const Byte: uint8 := TextBytes[Index];
+    if Byte = 10 then
+      LineStart := true;
+      Index := Index + 1;
+    elsif IsSpace(Byte) then
+      Index := Index + 1;
+    elsif LineStart and (Byte = 35) then
+      // Skip preprocessor directive lines such as #if, #else, and #endif.
+      while (Index < Past) and (TextBytes[Index] <> 10) do
+        Index := Index + 1;
+      end while;
+    elsif (Byte = 47) and (Index + 1 < Past) and (TextBytes[Index + 1] = 47) then
+      // Skip line comments.
+      while (Index < Past) and (TextBytes[Index] <> 10) do
+        Index := Index + 1;
+      end while;
+    elsif Byte = 39 then
+      LineStart := false;
+      // Skip single-quoted string literals with doubled-quote escapes.
+      Index := Index + 1;
+      while Index < Past do
+        if TextBytes[Index] = 39 then
+          Index := Index + 1;
+          if (Index < Past) and (TextBytes[Index] = 39) then
+            Index := Index + 1;
+          else
+            break;
+          end if;
+        else
+          Index := Index + 1;
+        end if;
+      end while;
+
+      PreviousWord := '';
+      ExternalLib := '';
+    elsif Byte = 59 then
+      LineStart := false;
+      InUses := false;
+      PreviousWord := '';
+      ExternalLib := '';
+      Index := Index + 1;
+    elsif IsIdentStart(Byte) then
+      LineStart := false;
+      const Start: int64 := Index;
+      Index := Index + 1;
+      while (Index < Past) and IsIdentPart(TextBytes[Index]) do
+        Index := Index + 1;
+      end while;
+      const Word: string := Text.Decode(TextBytes, Start, Index);
+      if Word = 'uses' then
+        InUses := true;
+      elsif not InUses then
+        if (PreviousWord = 'external') and (Word in Summary.Libraries) then
+          ExternalLib := Word;
+        elsif (Word = 'name') and (ExternalLib <> '') then
+          Summary.UsedLibraries[ExternalLib] := true;
+          ExternalLib := '';
+        else
+          ExternalLib := '';
+        end if;
+
+        if (Index < Past) and (TextBytes[Index] = 46) and (Word in Summary.Aliases)
+          and not (Word in Summary.Used)
+        then
+          Summary.Used[Word] := SpanAt(Parsed, Start, Index);
+        end if;
+      end if;
+
+      PreviousWord := Word;
+    else
+      LineStart := false;
+      PreviousWord := '';
+      ExternalLib := '';
+      Index := Index + 1;
+    end if;
+  end while;
+end procedure;
+
+// Mark uses aliases and C libraries referenced inside inactive directive branches.
+public procedure Scan(var Summary: Lint.Source; Parsed: Pool.SyntaxFile);
+begin
+  var MissingAlias: boolean := false;
+  for Alias: string in Summary.Aliases do
+    if not (Alias in Summary.Used) then
+      MissingAlias := true;
+      break;
+    end if;
+  end for;
+  var MissingLibrary: boolean := false;
+  for Library: string in Summary.Libraries do
+    if not (Library in Summary.UsedLibraries) then
+      MissingLibrary := true;
+      break;
+    end if;
+  end for;
+
+  if (not MissingAlias and not MissingLibrary) or (Parsed.Document.Hidden.Length() = 0) then
+    return;
+  end if;
+
+  for Range: Directives.HiddenRange in Parsed.Document.Hidden do
+    MarkRange(var Summary, Parsed, Range.First, Range.Past);
+  end for;
+end procedure;
+
+end unit;
+

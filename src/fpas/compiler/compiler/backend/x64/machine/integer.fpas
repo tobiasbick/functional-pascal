@@ -5,7 +5,6 @@ unit Compiler.Backend.X64.Machine.Integer;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Routines as Routines;
 uses Compiler.Backend.Types as Types;
-uses Compiler.Backend.X64.PcTable as PcTable;
 uses Runtime.Memory as Mem;
 
 // Sign- or zero-extend RAX from the width of the integer type Id.

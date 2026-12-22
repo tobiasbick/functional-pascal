@@ -188,7 +188,6 @@ begin
       return Value;
     when None:
       panic('Invalid test worker slot');
-      return 0;
   end case;
 end function;
 

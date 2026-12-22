@@ -81,7 +81,9 @@ fpas run play.fpas -- --probe
 ```
 
 An asterisk marks the default candidate. The next line gives the ID.
-The probe reports the endpoint rate, channel count, period and buffer size.
+The probe reports the selected ID, sample rate, channel count, period and buffer size.
+On Linux, `pipewire:` identifies a native stream. The `pulse:` prefix identifies a PulseAudio connection, including `pipewire-pulse`.
+The server can use a different rate for its output.
 On success it prints `Drained 14400 source frames`. If no endpoint is available, expect `NoOutput`.
 
 The following commands produce sound. Set a comfortable playback level first.

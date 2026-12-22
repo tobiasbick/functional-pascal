@@ -6,6 +6,7 @@ The output rate `MixRate` is 48000 frames per second.
 
 Use `Render` to advance an [offline mixer](audio/mixer.md) on the calling thread.
 Use [`Session.Open`](audio/device.md) for native playback on Windows and Linux.
+Windows uses WASAPI. [Linux](audio/device.md#linux) prefers native PipeWire and falls back to PulseAudio, including WSLg.
 Use [`Session.OpenSimulated`](audio/session.md) to request blocks on a separate thread without an audio device.
 Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-a-wav-file) for WAV files.
 Each file has its own decoder thread.
@@ -93,4 +94,4 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 ## Source
 
 - [Public API and offline mixer](../../../src/fpas/std/audio.fpas)
-- [PCM format, signed samples, limits and errors](../../../src/fpas/std/audio/pcm.fpas)
+- [PCM format, limits and errors](../../../src/fpas/std/audio/pcm.fpas)

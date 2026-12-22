@@ -20,7 +20,7 @@ begin
   const Tests: string := Harness.Join(Harness.Repository(), 'tests/native');
   discard Directory.CopyTree(Harness.Join(Harness.Repository(), 'bin/std'), Root).Unwrap();
 
-  // Expose conversion and timing helpers only in this test copy.
+  // Expose the timing helpers only in this test copy.
   const Project: string := Harness.Join(Root, 'core.fpasproj');
   const Manifest: string := File.ReadText(Project).Unwrap();
   discard File.WriteText(
@@ -28,7 +28,7 @@ begin
     Strings.Replace(
       Manifest,
       '"exports": [',
-      '"exports": ["Std.Audio.Pcm","Std.Audio.Session.Metrics",'
+      '"exports": ["Std.Audio.Session.Metrics",'
     )
   ).Unwrap();
 
@@ -40,12 +40,12 @@ begin
   const FileName: string := if Windows then
     'windows/wasapi.fpas'
   else
-    'linux/pcm.fpas'
+    'linux/playback.fpas'
   end if;
   const UnitName: string := if Windows then
     'Windows.Wasapi'
   else
-    'Linux.Pcm'
+    'Linux.Playback'
   end if;
   discard File.WriteText(
     Harness.Join(Root, 'audio/device/' + FileName),

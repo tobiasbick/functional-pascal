@@ -116,7 +116,7 @@ public function Wait(
 requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
 begin
   if Sink.Info.Endpoint.Id = 'cancel' then
-    return Signals.Wait(Events, -1, Milliseconds);
+    return Signals.Wait(Events, Milliseconds);
   end if;
 
   return Ok(Sink.Info.Endpoint.Id <> 'timeout');

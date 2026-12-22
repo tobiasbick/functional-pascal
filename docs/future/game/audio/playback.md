@@ -81,9 +81,62 @@ The [feed](../../../pascal/std/audio/mixer.md#supply-a-feed) now accepts aligned
 A partial write preserves the rest of the page. Both workloads requested about 61% fewer managed bytes.
 The peak heap changed much less. The mixer still returns an independent sample array for each output block.
 
-## Linux loopback
+## Linux server playback
 
-WSL exposed no playback node. A diskless Linux guest used the kernel [ALSA loopback driver](https://github.com/torvalds/linux/blob/master/sound/drivers/aloop.c).
+The [steady benchmark](../../../pascal/std/audio/benchmark.md#run-on-the-default-device) ran on x86-64 Ubuntu 26.04 in WSL 2.
+Each run used a five-second warmup, a ten-minute measurement and 6000 gain changes.
+The mixer produced 48000 Hz stereo with a limit of 256 frames per block. The master gain stayed at zero.
+Each run had to process at least 28512000 frames, or 99% of the expected count, with zero unexpected underruns.
+
+| Client | Server | Endpoint | Period in frames | Buffer in frames | Sink rate in Hz |
+| --- | --- | --- | ---: | ---: | ---: |
+| [PulseAudio](README.md#35-add-pulseaudio) | WSLg PulseAudio 17 | `pulse:RDPSink` | 512 | 3072 | 44100 |
+| PulseAudio | `pipewire-pulse` | `pulse:fpastest` | 512 | 3072 | 48000 |
+| [Native PipeWire](README.md#36-add-native-pipewire) | PipeWire 1.6.2 | `pipewire:fpastest` | 1024 | 12288 | 48000 |
+
+On WSLg, the native PipeWire service was unavailable. The session selected PulseAudio automatically.
+`pactl` showed a 48000 Hz stereo `float32` input and a 44100 Hz signed 16-bit RDP sink. The server converted the rate.
+
+Two isolated PipeWire instances used WirePlumber and a virtual stereo sink each.
+One exposed the PulseAudio protocol with the native socket unavailable to the test client.
+The other ran without `pipewire-pulse`. Both accepted 48000 Hz stereo `float32` streams.
+`pw-top` showed a native graph period of 1024 frames. The native buffer size is the capacity of one mapping.
+The PulseAudio values describe the minimum request and target buffer length.
+
+Each client passed the first run before [step 3.7](README.md#37-remove-direct-alsa-access).
+The second runs used the final SDK sources. All three ran in parallel with builds and other audio tests.
+Use these results to check sustained playback. The background workload varied between runs.
+
+| Server | Run | Frames | Late calls | Starved frames | Underruns | CPU seconds | Peak resident bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| WSLg | 1 | 28804096 | 11 | 0 | 0 | 348.052 | 16392192 |
+| WSLg | 2 | 28802560 | 75 | 0 | 0 | 360.341 | 16666624 |
+| `pipewire-pulse` | 1 | 28801024 | 1 | 0 | 0 | 343.735 | 16060416 |
+| `pipewire-pulse` | 2 | 28798976 | 44 | 0 | 0 | 352.948 | 16883712 |
+| Native PipeWire | 1 | 28800000 | 0 | 0 | 0 | 335.165 | 17051648 |
+| Native PipeWire | 2 | 28800000 | 0 | 0 | 0 | 338.605 | 17461248 |
+
+| Server | Run | Full blocks | Median ms | p99 ms | Maximum ms | Command time ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WSLg | 1 | 112516 | 0.947 | 2.960 | 6.659 | 2551.098 |
+| WSLg | 2 | 112510 | 0.967 | 3.896 | 7.202 | 2817.803 |
+| `pipewire-pulse` | 1 | 112504 | 0.943 | 2.643 | 5.433 | 2564.849 |
+| `pipewire-pulse` | 2 | 112496 | 0.964 | 3.730 | 7.521 | 2735.899 |
+| Native PipeWire | 1 | 112500 | 0.962 | 2.123 | 5.088 | 2392.738 |
+| Native PipeWire | 2 | 112500 | 0.953 | 2.094 | 4.885 | 2494.661 |
+
+A late mixer call can finish while the server still has frames to play.
+PulseAudio reports stream underflows. The PipeWire client estimates a gap when the queue is empty and the graph clock has advanced past the submitted frames.
+In separate fault checks, suspending the playback process for 400 ms produced an underrun on each client.
+
+The [virtual sink recordings](../../../pascal/std/audio/testing.md#compare-a-virtual-sink) matched all 28800 reference samples on each client.
+Both recordings ended in silence. These tests establish the client rate and sample order.
+The physical device rate, speaker latency and drift between independent clocks remain unmeasured.
+
+## Linux guest loopback reference
+
+These guest measurements used direct PCM output. They do not measure either server client.
+A diskless Linux guest used the kernel [ALSA loopback driver](https://github.com/torvalds/linux/blob/master/sound/drivers/aloop.c).
 The guest had no host audio input or output. The playback and capture endpoints each used signed 16-bit stereo at 48000 Hz.
 Both reported a 128-frame period and a 1024-frame buffer.
 
@@ -108,14 +161,7 @@ These times use the guest clock. Both endpoints share that clock. This test cann
 With the emulator following host time, one run recovered from nine underruns. The last pulse arrived 2608 frames late.
 Two diagnostic runs with a 256-frame period and a 2048-frame buffer had no underruns.
 They used a different conversion loop and the first pulse took 55 to 58 ms.
-The driver keeps the existing negotiation range. The emulation results alone do not justify adding latency on hardware.
-
-In a separate Linux test, converting 256 stereo frames took about 116 microseconds per block.
-The same input took 198 to 202 microseconds with a system rounding call and a checked store per sample.
-Both tests ran with a session open, used 1000 blocks per run and produced the same checksum.
-The [conversion test](../../../pascal/std/audio/testing.md#force-output-faults) checks both limits and every rounding boundary.
-
-The [separate HD Audio recording](../../../pascal/std/audio/testing.md#compare-the-linux-output-samples) reproduced the 512-frame stereo pattern and all 4800 frames of the reference tone.
+A separate HD Audio recording reproduced a 512-frame stereo pattern and all 4800 frames of a reference tone.
 
 ## Shutdown and failure
 
@@ -131,10 +177,21 @@ Each new session had an empty event queue and mixed zero frames during the initi
 After warmup and after the last cycle, the process had 13 threads and 186 handles.
 The same counts held after another 1.2 seconds. The runtime audit reported zero live managed bytes on exit.
 
-## Linux VM load test
+On each [Linux service](#linux-server-playback), a separate process warmed up with five sessions and repeated 100 cycles.
+Each cycle listed endpoints, opened the default, played a muted loop and closed the session twice.
+Both snapshots of `/proc/self/fd` and `/proc/self/task` showed seven descriptors and four threads.
+The runtime reported zero live managed bytes at exit on all three paths.
+
+Another check kept one muted loop active while 25 sessions opened the same endpoint, drained a short clip and closed.
+Each new session rejected the first session's voice ID. The first session kept playing with zero reported underruns.
+Stopping an isolated server during playback gave `DeviceLost` on each client.
+Removing the selected PipeWire sink also gave `DeviceLost`. A new session used the remaining sink.
+An unresponsive PulseAudio server gave `StartupTimeout`. Opening succeeded after the server resumed.
+
+## Linux guest load reference
 
 The VirtualBox HD Audio device offered up to 44100 Hz on both playback nodes.
-The SDK requested 48000 Hz and returned `UnsupportedFormat` before warmup.
+A direct PCM request for 48000 Hz returned `UnsupportedFormat` before warmup.
 
 For a separate diagnostic run, a temporary SDK copy used 44100 Hz for the mixer and PCM output.
 The benchmark used the same 99% frame threshold at that rate.
@@ -146,8 +203,3 @@ ALSA selected a 128-frame period and a 1024-frame buffer. The mixer rendered up 
 
 Across 58011 full blocks, the median mix time was 1.241 ms, the 99th percentile was 7.019 ms and the maximum was 19.683 ms.
 The run failed both the frame count and underrun checks.
-
-## Open checks
-
-Run the ten-minute silent test with the unmodified SDK on a 48000 Hz ALSA playback node in a Linux VM.
-Record the negotiated ALSA period, buffer size and underrun count.

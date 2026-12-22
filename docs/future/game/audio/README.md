@@ -8,6 +8,7 @@ Both programs use FPAS. See the [offline measurements](#offline-measurements).
 Step 3.2 provides simulated output, queued controls and WAV streaming.
 [Step 3.3](#33-write-to-a-device) provides [native playback](../../../pascal/std/audio/device.md) with the same commands and events.
 [Step 3.4](#34-verify-playback) measures playback independently of the [game host](../engine.md).
+Steps 3.5 through 3.7 provide Linux playback through the desktop audio server.
 See the [load and loopback results](playback.md).
 
 ## Audio operations
@@ -135,7 +136,7 @@ A terminal device failure produces `OutputFailed` and a `Failed` event for each 
 The host can reopen the output or continue silently. The window and simulation remain independent.
 
 Use the [playback example](../../../pascal/std/audio/examples.md#play-on-a-device) to select a device or play a WAV file.
-The [device checks](../../../pascal/std/audio/testing.md#device-results) cover Windows endpoints, Linux in WSL and two drivers in a Linux guest.
+The [device checks](../../../pascal/std/audio/testing.md#device-results) cover Windows endpoints, WSLg and two isolated Linux audio servers.
 
 ### Windows
 
@@ -150,23 +151,13 @@ The [device checks](../../../pascal/std/audio/testing.md#device-results) cover W
 
 ### Linux
 
-1. Use the [ALSA kernel PCM ABI](https://github.com/torvalds/linux/blob/master/include/uapi/sound/asound.h) through glibc.
-   Verify ioctl sizes and field offsets for the supported x86-64 ABI before the first transfer.
-2. Open an accessible playback node in nonblocking mode. Refine and apply hardware parameters, including interleaved access.
-   Use 48000 Hz signed 16-bit stereo PCM. Set the wake threshold and start policy. Prepare the endpoint before writing.
-3. Poll for writable frames and a control wake. Retain the unwritten suffix on partial writes.
-   Retry interruption, wait on would-block and prepare again after an underrun. Bound recovery attempts.
-4. Drain on normal completion. Drop queued data on cancellation. Close the device and wake descriptors once.
-
-This path bypasses [desktop routing](https://docs.pipewire.org/page_overview.html). It cannot promise shared mixing with other programs or the desktop default output.
-Do not start a helper, install a plugin, take over a busy device or load an extra audio library.
-[WSLg](https://github.com/microsoft/wslg#pulse-audio-plugin) can expose server audio without a kernel PCM endpoint.
-Report `NoOutput` in that case. Use a Linux VM with a PCM playback device for the [load test](playback.md#open-checks).
+The [Linux clients](../../../pascal/std/audio/device.md#linux) send 48000 Hz stereo `float32` samples.
+The server can convert the stream to the sink format. The [WSLg sink](playback.md#linux-server-playback) ran at 44100 Hz.
 
 ## 3.4. Verify playback
 
 The [playback benchmark](../../../pascal/std/audio/benchmark.md#measure-playback) exercises the real session worker in both modes.
-The ten-minute Windows run met the underrun requirement.
+The ten-minute Windows and [Linux runs](playback.md#linux-server-playback) met the underrun requirement.
 See the [verification record](playback.md) for the test conditions and results.
 Use these criteria when you repeat the run.
 
@@ -186,3 +177,27 @@ Use these criteria when you repeat the run.
 
 Capture, network transport and codec negotiation remain in the [real-time media plan](../../api-clients/README.md).
 Follow the [shared verification checklist](../../api-clients/verification.md) for resource and interoperability evidence.
+
+## 3.5. Add PulseAudio
+
+The installed `libpulse.so.0` connects to [WSLg](https://github.com/microsoft/wslg#pulse-audio-plugin), PulseAudio or [pipewire-pulse](https://docs.pipewire.org/page_module_protocol_pulse.html).
+The [PulseAudio main loop](https://www.freedesktop.org/software/pulseaudio/doxygen/mainloop.html) dispatches control requests, stream events and underflow notices on the output thread.
+The client selects the server default or a specific `pulse:` sink. A one-frame clip can start and drain.
+
+## 3.6. Add native PipeWire
+
+The installed `libpipewire-0.3.so.0` opens a [native PipeWire stream](https://docs.pipewire.org/page_streams.html).
+The registry provides the `pipewire:` sinks. The session manager identifies the default sink.
+The output thread fills mapped buffers on the main loop. It leaves [`PW_STREAM_FLAG_RT_PROCESS`](https://docs.pipewire.org/group__pw__stream.html) unset.
+Both clients follow the [callback rules](../../../pascal/std/interop-c.md#callbacks-and-context).
+
+Automatic selection tries PipeWire first. It tries PulseAudio if the native client, service or default sink is unavailable.
+An explicit ID stays on its service. An access error reaches the caller. Device loss ends playback until the application reopens the session.
+The [Linux checks](playback.md#linux-server-playback) cover both clients and automatic fallback.
+
+## 3.7. Remove direct ALSA access
+
+The SDK uses only the two server clients for Linux device playback. The desktop server can still use ALSA to drive the hardware.
+The SDK ships neither client library and starts no server. When neither service offers a playback endpoint, opening returns `NoOutput`.
+The [device tests](../../../pascal/std/audio/testing.md#check-native-output) verify simulated playback without either service.
+The [fault tests](../../../pascal/std/audio/testing.md#force-output-faults) exercise the shared output worker independently of the server.

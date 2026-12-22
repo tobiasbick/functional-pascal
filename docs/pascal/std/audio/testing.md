@@ -24,6 +24,7 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | [Queue limits](../../../../tests/fpas/std/audio/queues.fpas) | Repeated reuse, stale controls, full queues, reservation rollback and terminal events after closure |
 | [Session lifetime](../../../../tests/fpas/std/audio/lifetime.fpas) | Idle wake, startup timeout, automatic release, session isolation and shutdown with paused, fading and queued voices |
 | [Device sessions](../../../../tests/fpas/std/audio/device.fpas) | Invalid IDs, failed startup, clock selection and optional native playback |
+| [Loopback recording](../../../../tests/fpas/std/audio/loopback.fpas) | Compare a float recording of the playback example with the offline reference |
 | [SDK contracts](../../../../tests/native/audio/contracts.fpas) | Private unit rejection, separation of clip voices and feeds, required session ownership and SDK help |
 | [SDK examples](../../../../tests/native/audio/examples.fpas) | Run five examples in a separate directory. Compare stereo PCM and check that a missing endpoint fails. |
 
@@ -73,8 +74,7 @@ The [native test](../../../../tests/native/audio/faults.fpas) copies the publish
 It substitutes a [scripted endpoint](../../../../tests/native/fixtures/std/audio/device/scripted.fpas) for the OS driver in that copy.
 The [test program](../../../../tests/native/audio/faultprobe.fpas) runs the normal output worker and uses the OS control signal.
 It needs no audio hardware.
-It also checks the signed 16-bit conversion at both limits.
-For each of the 65535 intervals between adjacent values it tests the midpoint and a value on each side.
+It checks the mixer deadline with fixed durations for full and short blocks.
 
 - Accept 3, 0, 2 and 3 frames from one eight-frame block. Compare all 16 samples and the completion with the offline mixer.
 - Report one underrun on the blocked write. Require one mixer call and one underrun in the interval.
@@ -89,11 +89,17 @@ The probe leaves the system volume unchanged. A missing endpoint gives `NoOutput
 
 For the optional test, set `FPAS_TEST_AUDIO` to `yes` in the process that runs the audio tests.
 The test needs an available playback endpoint. It sets the voice gain to zero.
+On Linux, set `FPAS_TEST_AUDIO_CLIENT` to `pulse` or `pipewire` to require a specific client.
+Check that an invalid ID for either client returns `NoOutput` even with a working default.
+
+To check a Linux host without an audio server, set `FPAS_TEST_AUDIO` to `none`.
+Expect an empty list and `NoOutput` for native playback. Verify that simulated output still advances.
 
 ```sh
 bin/fpas test --filter Tests.Fpas.Std.Audio.Device tests/fpas/std/audio-tests.fpasproj
 ```
 
+Play three single-frame clips in sequence. Drain each clip and check the next start position and the underrun count.
 Check pause, resume, a short wait that expires, normal completion and cancellation during a loop.
 Reopen the same ID eight times. During each idle interval, expect zero mixer calls, no old events and rejection of the old voice ID.
 Start a muted loop, request a fade and close during playback. Collect one terminal event per loop.
@@ -101,29 +107,47 @@ Start a muted loop, request a fade and close during playback. Collect one termin
 Reserve only one child and start a file stream.
 The decoder must miss its opening deadline. Expect `WaitIdle` to finish and `Poll` to report `StartupTimeout`.
 
+### Check the stream rate on WSLg
+
+Use the WSLg session with its existing PulseAudio connection. Run the [muted playback benchmark](benchmark.md#run-on-the-default-device) with `--device`.
+While it runs, use a second terminal in the same distribution. If `pactl` is available, run these commands.
+
+```sh
+pactl list sink-inputs
+pactl list short sinks
+```
+
+Find the input with `application.name = "FPAS"`. Check for `float32le 2ch 48000Hz` and note the sink number.
+Match that number in the second list. Record the sink rate separately. The server can resample the stream.
+
+For native PipeWire, check the `pipewire:` endpoint in the benchmark output.
+Use `pw-top` to read the stream format, graph rate and error count while playback runs.
+A `pulse:` endpoint on a PipeWire server exercises the PulseAudio client.
+
 ### Device results
 
 | System | Check | Result |
 | --- | --- | --- |
 | Windows x86-64 | Open four active WASAPI endpoints by ID and send silence. | All four drained. The shared mixes used 48000 Hz with two or eight channels. The default client buffer held 1056 frames. |
 | Windows x86-64 | Stream the 384000-frame WAV at double speed with an overlapping effect at zero gain. | Both voices completed. Pause, resume, stop and reopening also passed. |
-| Linux x86-64 in WSL | List nodes and open the default endpoint without a playback node. | The list was empty. Opening returned `NoOutput`. |
-| Linux x86-64 guest | Run the ALSA dummy driver and emulated Intel HD Audio separately with host audio disabled. | Both accepted 48000 Hz stereo and 1024-frame buffers. Both completed the WAV and an effect, reopened by ID and cancelled a loop. |
+| Linux x86-64 in WSLg | Select the default PulseAudio sink. Send silence and check the server format. | The client sent 48000 Hz stereo float samples. The RDP sink ran at 44100 Hz. |
+| Linux x86-64 in WSL | Open a virtual stereo sink through native PipeWire and through `pipewire-pulse`. | Both clients drained and restarted three one-frame clips. Both reopened the selected ID and cancelled a loop. |
+| Linux x86-64 in WSL | Offer both services, then remove the only native sink before opening a new session. | Automatic selection changed from PipeWire to PulseAudio. The explicit PipeWire ID returned `NoOutput`. |
+| Linux x86-64 in WSL | Stop each isolated server during playback. | Both clients reported `DeviceLost`. Removing the selected PipeWire sink also reported `DeviceLost`. A new session opened the remaining sink. |
+| Linux x86-64 in WSL | Make both services unavailable. | The list was empty. Opening returned `NoOutput`. Simulated output still advanced. |
 
-### Compare the Linux output samples
+### Compare a virtual sink
 
-The emulated Intel HD Audio device sent stereo PCM to a WAV file at 48000 Hz.
-The guest needed its virtual playback switch enabled. The host speakers stayed disconnected.
-With the default emulation timer, some recorded sample sequences were incomplete.
-One run exceeded the test timeout during a parallel build and test load.
+Use an isolated virtual sink at 48000 Hz with no other streams. Keep the sink volume at unity.
+Record only its monitor in a stereo `float32` WAV file. Include silence before and after the tone.
+Run the [playback example](examples.md#play-on-a-device) with `--tone` and the explicit virtual sink ID.
+Use a separate recording for each client.
 
-With `use-timer=off` on the virtual codec and a 2000 microsecond audio timer, the recording matched both reference signals.
-
-- A 512-frame stereo pattern preserved channel order and both signed 16-bit limits.
-- A 4800-frame tone at 210 Hz matched the offline mixer within half a 16-bit sample step.
-
-The guest runs exercised underrun recovery. They give no timing guarantee for physical hardware.
-These checks do not measure analog output, audible quality or end-to-end delay.
+Set `FPAS_TEST_AUDIO_LOOPBACK` to the absolute path of the recording.
+Run `bin/fpas test --filter Tests.Fpas.Std.Audio.Loopback tests/fpas/std/audio-tests.fpasproj`.
+The test aligns the first signal on a frame boundary. It compares all 28800 samples and checks the trailing silence.
+This comparison requires a lossless path without volume changes or rate conversion.
+It does not measure speaker output or end-to-end latency.
 
 ## Measure separately
 

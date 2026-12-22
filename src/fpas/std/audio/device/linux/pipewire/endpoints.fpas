@@ -1,0 +1,417 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Endpoints;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Linux.Catalog as Catalog;
+uses Std.Audio.Device.Linux.PipeWire.Connection as Connection;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+
+library PipeWire
+  linux 'libpipewire-0.3.so.0';
+end library;
+
+type Address = cpointer of C.Untyped;
+
+type OnDone = cpointer of procedure(Data: Address; Id: uint32; Sequence: int32);
+
+type OnError = cpointer of procedure(
+  Data: Address;
+  Id: uint32;
+  Sequence: int32;
+  Code: int32;
+  Message: uint64
+);
+
+type OnGlobal = cpointer of procedure(
+  Data: Address;
+  Id: uint32;
+  Permissions: uint32;
+  Kind: string;
+  Version: uint32;
+  Props: uint64
+);
+
+type OnRemove = cpointer of procedure(Data: Address; Id: uint32);
+
+type OnValue = cpointer of function(
+  Data: Address;
+  Subject: uint32;
+  Key: option of string;
+  Kind: uint64;
+  Value: option of string
+): int32;
+
+// Version zero event tables. Unused slots and the three spa_hook records start zeroed.
+@C.Layout
+type CoreEvents = record
+  Version: uint64;
+  Info: uint64;
+  Done: OnDone;
+  Ping: uint64;
+  Failed: OnError;
+  Unused: array of uint64 length 5;
+end record;
+
+@C.Layout
+type RegistryEvents = record
+  Version: uint64;
+  Added: OnGlobal;
+  Removed: option of OnRemove;
+end record;
+
+@C.Layout
+type MetadataEvents = record
+  Version: uint64;
+  Changed: OnValue;
+end record;
+
+type Hook = array of uint64 length 6;
+
+@C.Layout
+type Listener = record
+  Data: Catalog.User;
+  Finished: int32;
+  ErrorCode: int32;
+  MetadataId: uint32;
+  Core: CoreEvents;
+  Registry: RegistryEvents;
+  Metadata: MetadataEvents;
+  CoreHook: Hook;
+  RegistryHook: Hook;
+  MetadataHook: Hook;
+end record;
+
+type State = cpointer of Listener;
+
+function Listen(
+  Core: uint64;
+  Slot: cpointer of Hook;
+  Table: cpointer of CoreEvents;
+  Data: State
+): int32 external PipeWire name 'pw_core_add_listener';
+
+function Registry(
+  Core: uint64;
+  Version: uint32;
+  Bytes: uint64
+): uint64 external PipeWire name 'pw_core_get_registry';
+
+function Subscribe(
+  RegistryId: uint64;
+  Slot: cpointer of Hook;
+  Table: cpointer of RegistryEvents;
+  Data: Address
+): int32 external PipeWire name 'pw_registry_add_listener';
+
+function Bind(
+  RegistryId: uint64;
+  Id: uint32;
+  Kind: string;
+  Version: uint32;
+  Bytes: uint64
+): uint64 external PipeWire name 'pw_registry_bind';
+
+procedure Observe(
+  Proxy: uint64;
+  Slot: cpointer of Hook;
+  Table: cpointer of MetadataEvents;
+  Data: State
+) external PipeWire name 'pw_proxy_add_object_listener';
+
+procedure Destroy(Proxy: uint64) external PipeWire name 'pw_proxy_destroy';
+
+function Sync(
+  Core: uint64;
+  Id: uint32;
+  Sequence: int32
+): int32 external PipeWire name 'pw_core_sync';
+
+function Properties(Dict: uint64): uint64 external PipeWire name 'pw_properties_new_dict';
+
+function Parse(Text: string): uint64 external PipeWire name 'pw_properties_new_string';
+
+function Get(
+  Props: uint64;
+  Key: string
+): option of string external PipeWire name 'pw_properties_get';
+
+procedure Free(Props: uint64) external PipeWire name 'pw_properties_free';
+
+// The registry proxy owns this listener until the stream closes.
+@C.Layout
+type Watch = record
+  Table: RegistryEvents;
+  Slot: Hook;
+  Stream: uint64;
+  Node: uint32;
+  Lost: int32;
+end record;
+
+function Details(Stream: uint64): uint64 external PipeWire name 'pw_stream_get_properties';
+
+function StorageOf(
+  Proxy: uint64
+): cpointer of Watch external PipeWire name 'pw_proxy_get_user_data';
+
+procedure Identify(
+  Data: Address;
+  Id: uint32;
+  Permissions: uint32;
+  Kind: string;
+  Version: uint32;
+  Props: uint64
+);
+begin
+  if (Props = 0) or (Kind <> 'PipeWire:Interface:Node') then
+    return;
+  end if;
+  const Current: cpointer of Watch := C.Assume(Data);
+  const Values: uint64 := Properties(Props);
+  if Values <> 0 then
+    const Name: option of string := Get(Values, 'node.name');
+    if (Name is Some(_)) and (Name = Get(Details(C.Load(Current.Stream)), 'target.object'))
+      and (Get(Values, 'media.class') is Some('Audio/Sink'))
+    then
+      C.Store(Current.Node, Id);
+    end if;
+
+    Free(Values);
+  end if;
+end procedure;
+
+procedure Removed(Data: Address; Id: uint32);
+begin
+  const Current: cpointer of Watch := C.Assume(Data);
+  if (Id <> 0) and (C.Load(Current.Node) = Id) then
+    C.Store(Current.Lost, 1);
+  end if;
+end procedure;
+
+// Observe removal of the target of Stream on Core. Return its registry proxy or zero.
+public function Monitor(Core: uint64; Stream: uint64): uint64;
+requires (Core <> 0) and (Stream <> 0);
+begin
+  using const Layout: C.Block of Watch := C.Allocate(1);
+  const List: uint64 := Registry(Core, 3, cast Layout.ElementSize() as uint64);
+  if List = 0 then
+    return 0;
+  end if;
+  const Current: cpointer of Watch := StorageOf(List);
+  const AddedHook: OnGlobal := C.Callback(Identify);
+  const RemovedHook: OnRemove := C.Callback(Removed);
+  C.Store(Current.Table.Added, AddedHook);
+  C.Store(Current.Table.Removed, Some(RemovedHook));
+  C.Store(Current.Stream, Stream);
+  C.Store(Current.Node, 0);
+  C.Store(Current.Lost, 0);
+  if Subscribe(List, Current.Slot, Current.Table, C.Erase(Current)) < 0 then
+    Destroy(List);
+    return 0;
+  end if;
+
+  return List;
+end function;
+
+// Return whether the node observed by List disappeared.
+public function Lost(List: uint64): boolean;
+requires List <> 0;
+begin
+  const Current: cpointer of Watch := StorageOf(List);
+  return C.Load(Current.Lost) <> 0;
+end function;
+
+// Detach List before releasing its stream.
+public procedure Stop(List: uint64);
+requires List <> 0;
+begin
+  Destroy(List);
+end procedure;
+
+procedure Finished(Data: Address; Id: uint32; Sequence: int32);
+begin
+  const Current: State := C.Assume(Data);
+  if Id = 0 then
+    C.Store(Current.Finished, Sequence);
+  end if;
+end procedure;
+
+procedure Failed(Data: Address; Id: uint32; Sequence: int32; Code: int32; Message: uint64);
+begin
+  const Current: State := C.Assume(Data);
+  C.Store(Current.ErrorCode, Code);
+end procedure;
+
+procedure Added(
+  Data: Address;
+  Id: uint32;
+  Permissions: uint32;
+  Kind: string;
+  Version: uint32;
+  Props: uint64
+);
+begin
+  if (Props = 0) or not (Kind in ['PipeWire:Interface:Node', 'PipeWire:Interface:Metadata']) then
+    return;
+  end if;
+  const Current: State := C.Assume(Data);
+  const Values: uint64 := Properties(Props);
+  if Values = 0 then
+    Catalog.Fail(C.Load(Current.Data));
+    return;
+  end if;
+
+  if Kind = 'PipeWire:Interface:Metadata' then
+    if (Version >= 3) and (Get(Values, 'metadata.name') is Some('default')) then
+      C.Store(Current.MetadataId, Id);
+    end if;
+  elsif Get(Values, 'media.class') is Some('Audio/Sink') then
+    const Name: option of string := Get(Values, 'node.name');
+    const Title: option of string := Get(Values, 'node.description');
+    if Name is Some(_) then
+      Catalog.Add(
+        C.Load(Current.Data), 'pipewire:' + Name.Unwrap(), if Title is Some(_) then
+          Title.Unwrap()
+        else
+          Name.Unwrap()
+        end if
+      );
+    end if;
+  end if;
+
+  Free(Values);
+end procedure;
+
+function Changed(
+  Data: Address;
+  Subject: uint32;
+  Key: option of string;
+  Kind: uint64;
+  Value: option of string
+): int32;
+begin
+  if (Subject = 0) and (Key is Some('default.audio.sink')) and (Value is Some(_)) then
+    const Props: uint64 := Parse(Value.Unwrap());
+    if Props <> 0 then
+      const Name: option of string := Get(Props, 'name');
+      if Name is Some(_) then
+        const Current: State := C.Assume(Data);
+        Catalog.Select(C.Load(Current.Data), 'pipewire:' + Name.Unwrap());
+      end if;
+
+      Free(Props);
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+function RoundTrip(Server: Connection.Client; Current: State): result of (boolean, Pcm.AudioError);
+begin
+  const Sequence: int32 := Sync(Server.Core, 0, C.Load(Current.Finished));
+  if Sequence < 0 then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  while C.Load(Current.Finished) <> Sequence do
+    case C.Load(Current.ErrorCode) of
+      when 0:
+        discard try Connection.Advance(Server);
+      when -13, -1:
+        return Error(Pcm.AudioError.AccessDenied);
+      else
+        return Error(Pcm.AudioError.DeviceLost);
+    end case;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Snapshot(
+  Server: Connection.Client;
+  List: uint64;
+  Current: State
+): result of (boolean, Pcm.AudioError);
+begin
+  const AddedHook: OnGlobal := C.Callback(Added);
+  C.Store(Current.Registry.Added, AddedHook);
+  if Subscribe(List, Current.RegistryHook, Current.Registry, C.Erase(Current)) < 0 then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  discard try RoundTrip(Server, Current);
+
+  const Id: uint32 := C.Load(Current.MetadataId);
+  if Id <> 0 then
+    const Metadata: uint64 := Bind(List, Id, 'PipeWire:Interface:Metadata', 3, 0);
+    if Metadata = 0 then
+      return Error(Pcm.AudioError.DeviceLost);
+    end if;
+    const ChangedHook: OnValue := C.Callback(Changed);
+    C.Store(Current.Metadata.Changed, ChangedHook);
+    Observe(Metadata, Current.MetadataHook, Current.Metadata, Current);
+    const Ready: result of (boolean, Pcm.AudioError) := RoundTrip(Server, Current);
+    Destroy(Metadata);
+    return Ready;
+  end if;
+
+  return Ok(true);
+end function;
+
+function Query(Data: Catalog.User): result of (boolean, Pcm.AudioError);
+begin
+  using const Storage: C.Block of Listener := C.Allocate(1);
+  const Current: State := Storage.Address();
+  C.Store(Current.Data, Data);
+  const Done: OnDone := C.Callback(Finished);
+  const ErrorHook: OnError := C.Callback(Failed);
+  C.Store(Current.Core.Done, Done);
+  C.Store(Current.Core.Failed, ErrorHook);
+
+  const Server: Connection.Client := try Connection.Open(
+    Time.MonotonicMilliseconds().Unwrap() + 900,
+    0
+  );
+  if Listen(Server.Core, Current.CoreHook, Current.Core, Current) < 0 then
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+  const List: uint64 := Registry(Server.Core, 3, 0);
+  if List = 0 then
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+  const Ready: result of (boolean, Pcm.AudioError) := Snapshot(Server, List, Current);
+  Destroy(List);
+  Connection.Close(Server);
+  return Ready;
+end function;
+
+// Return native playback nodes and the session manager's preferred sink.
+public function Outputs(): result of (array of Model.Output, Pcm.AudioError);
+begin
+  // Some client libraries implement these methods only as inline C functions.
+  if not C.Available(Subscribe) or not C.Available(Listen) or not C.Available(Bind)
+    or not C.Available(Registry) or not C.Available(Sync)
+  then
+    return Ok([]);
+  end if;
+
+  case Catalog.Read(Query) of
+    when Error(const Problem: Pcm.AudioError):
+      if Problem = Pcm.AudioError.NoOutput then
+        return Ok([]);
+      end if;
+
+      return Error(Problem);
+    when Ok(const Found: array of Model.Output):
+      return Ok(Found);
+  end case;
+end function;
+#endif
+
+end unit;
+

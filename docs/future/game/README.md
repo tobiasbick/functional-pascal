@@ -8,9 +8,11 @@ The [Linux VM checks](milestone-1/verification.md#linux-vm) cover window events,
 implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
 Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background WAV decoding.
-[Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) through WASAPI and the Linux kernel PCM interface.
+[Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) on Windows and Linux.
 [Step 3.4](audio/README.md#34-verify-playback) provides [playback measurements](audio/playback.md) and [fault tests](../../pascal/std/audio/testing.md#force-output-faults).
-The ten-minute load passed on Windows. [Repeat it in a Linux VM](audio/playback.md#open-checks).
+Steps [3.5](audio/README.md#35-add-pulseaudio) and [3.6](audio/README.md#36-add-native-pipewire) provide PulseAudio and native PipeWire.
+Linux prefers PipeWire and uses PulseAudio as the fallback. [Step 3.7](audio/README.md#37-remove-direct-alsa-access) removes direct ALSA access.
+The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz client streams on WSLg and two isolated PipeWire servers.
 
 ## Start here
 
@@ -47,7 +49,8 @@ The first game must also run with audio disabled.
 - Use the installed desktop interfaces, Vulkan loader and graphics driver described in the [platform table](architecture.md#system-interfaces).
 - Keep one public API per capability. Keep OS selection inside the SDK.
 - Use an FPAS event loop. Keep rendering and simulation independent of its wake frequency.
-- Keep CUI, SDL, GLFW, external media libraries and new C adapters out of these libraries.
+- Use installed desktop audio clients only for device access. Keep mixing and decoding in FPAS.
+- Keep CUI, SDL, GLFW, other external media libraries and new C adapters out of these libraries.
 - Use the [native targets](../../pascal/program-structure/native-targets.md). Additional OS and CPU targets follow the [runtime plan](../runtime-gaps.md).
 
 ## Record progress

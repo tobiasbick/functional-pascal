@@ -37,7 +37,7 @@ The public catalogue is the `exports` list in
 | Canonical unit | Responsibility |
 | --- | --- |
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
-| [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV files and control simulated output |
+| [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV files and control native or simulated output |
 | `Std.Bytes` | Grow a packed byte buffer |
 | `Std.Collections.ArrayDeque` | Add and remove values at either end of a queue |
 | `Std.Collections.ArrayList` | Grow and edit an indexed sequence |
@@ -174,7 +174,7 @@ Only that project can import units that are missing from its `exports` list.
 | Internal unit | Owner |
 | --- | --- |
 | `Std.Ai.OpenAi.Answers`, `Std.Ai.OpenAi.Choices`, `Std.Ai.OpenAi.Model`, `Std.Ai.OpenAi.Requests`, `Std.Ai.OpenAi.Responses`, `Std.Ai.OpenAi.Stream`, `Std.Ai.OpenAi.Transport` | `Std.Ai.OpenAi` |
-| `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
+| `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |

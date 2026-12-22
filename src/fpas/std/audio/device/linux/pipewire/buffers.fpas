@@ -1,0 +1,215 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Buffers;
+
+#if target.os = 'linux'
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library PipeWire
+  linux 'libpipewire-0.3.so.0';
+end library;
+
+@C.Layout
+type Chunk = record
+  Offset: uint32;
+  Bytes: uint32;
+  Stride: int32;
+  Flags: int32;
+end record;
+
+@C.Layout
+type Plane = record
+  Kind: uint32;
+  Flags: uint32;
+  Id: int64;
+  Offset: uint32;
+  Capacity: uint32;
+  Data: option of cpointer of float32;
+  Bounds: option of cpointer of Chunk;
+end record;
+
+@C.Layout
+type Buffer = record
+  MetadataCount: uint32;
+  PlaneCount: uint32;
+  Metadata: uint64;
+  Planes: option of cpointer of Plane;
+end record;
+
+@C.Layout
+type Entry = record
+  Storage: cpointer of Buffer;
+  User: uint64;
+  Size: uint64;
+  Requested: uint64;
+end record;
+
+// Fields through pw_time.avail_buffers. The stream counts queued frames in pw_buffer.size.
+@C.Layout
+type Timing = record
+  Now: int64;
+  Numerator: uint32;
+  Denominator: uint32;
+  Ticks: uint64;
+  Delay: int64;
+  Queued: uint64;
+  Buffered: uint64;
+  Pending: uint32;
+  Free: uint32;
+end record;
+
+type Address = cpointer of Entry;
+
+function Take(Stream: uint64): option of Address external PipeWire name 'pw_stream_dequeue_buffer';
+
+function ReturnEntry(
+  Stream: uint64;
+  Item: Address
+): int32 external PipeWire name 'pw_stream_return_buffer';
+
+function Submit(
+  Stream: uint64;
+  Item: Address
+): int32 external PipeWire name 'pw_stream_queue_buffer';
+
+function Measure(
+  Stream: uint64;
+  Data: cpointer of Timing;
+  Size: uint64
+): int32 external PipeWire name 'pw_stream_get_time_n';
+
+// A mapped buffer borrowed from the stream until the next queue or return.
+public type Packet = record
+  // Maximum stereo frames in the mapping.
+  public Capacity: int64;
+  // Requested stereo frames, limited by Capacity.
+  public Frames: int64;
+  // Frames the mixer has written so far.
+  public Used: int64 := 0;
+  Item: Address;
+  Samples: cpointer of float32;
+  Bounds: cpointer of Chunk;
+end record;
+
+function Map(Item: Address): result of (Packet, Pcm.AudioError);
+begin
+  const Data: cpointer of Buffer := C.Load(Item.Storage);
+  const Planes: option of cpointer of Plane := C.Load(Data.Planes);
+  if (C.Load(Data.PlaneCount) <> 1) or (Planes is None) then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+  const Area: Plane := C.Load(Planes.Unwrap());
+  const Capacity: int64 := (cast Area.Capacity as int64) div 8;
+  if (Capacity = 0) or (Area.Data is None) or (Area.Bounds is None) then
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+  const Requested: uint64 := C.Load(Item.Requested);
+  var Frames: int64 := Capacity;
+  if (Requested <> 0) and (Requested < (cast Capacity as uint64)) then
+    Frames := cast Requested as int64;
+  elsif (Requested = 0) and (Capacity > 1024) then
+    Frames := 1024;
+  end if;
+
+  return Ok(
+    Packet(
+      Item := Item,
+      Capacity := Capacity,
+      Frames := Frames,
+      Samples := Area.Data.Unwrap(),
+      Bounds := Area.Bounds.Unwrap()
+    )
+  );
+end function;
+
+// Dequeue one writable packet from Stream. Return None if the server still owns every packet.
+public function Acquire(Stream: uint64): result of (option of Packet, Pcm.AudioError);
+requires Stream <> 0;
+begin
+  case Take(Stream) of
+    when None:
+      return Ok(None);
+    when Some(const Item: Address):
+      case Map(Item) of
+        when Ok(const Current: Packet):
+          return Ok(Some(Current));
+        when Error(const Problem: Pcm.AudioError):
+          discard ReturnEntry(Stream, Item);
+          return Error(Problem);
+      end case;
+  end case;
+end function;
+
+// Copy Count frames of Block starting at First into Target.
+public procedure Append(var Target: Packet; Block: Model.Block; First: int64; Count: int64);
+requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count)
+  and (Target.Used >= 0) and (Target.Used <= Target.Frames - Count) and (Target.Frames <=
+  Target.Capacity);
+begin
+  const Base: cpointer of float32 := C.Offset(Target.Samples, 2 * Target.Used);
+  for I: int64 := 0 to 2 * Count - 1 do
+    C.Store(C.Offset(Base, I), Block.Samples[2 * First + I]);
+  end for;
+
+  Target.Used := Target.Used + Count;
+end procedure;
+
+// Give Current back to Stream. Queue the populated prefix or return the unused mapping.
+public function Release(Stream: uint64; Current: Packet): boolean;
+requires (Stream <> 0) and (Current.Used >= 0) and (Current.Used <= Current.Capacity);
+begin
+  if Current.Used = 0 then
+    return ReturnEntry(Stream, Current.Item) >= 0;
+  end if;
+
+  C.Store(
+    Current.Bounds,
+    Chunk(Offset := 0, Bytes := cast (8 * Current.Used) as uint32, Stride := 8, Flags := 0)
+  );
+  C.Store(Current.Item.Size, cast Current.Used as uint64);
+  return Submit(Stream, Current.Item) >= 0;
+end function;
+
+// Track the frames available at the last refill in the graph clock domain.
+public type History = record
+  Ticks: uint64 := 0;
+  Ahead: uint64 := 0;
+end record;
+
+// Check whether Stream consumed its queue before the next Count frames arrived.
+public function Starved(
+  Stream: uint64;
+  Count: int64;
+  var Previous: History
+): result of (boolean, Pcm.AudioError);
+requires (Stream <> 0) and (Count >= 0);
+begin
+  using const Data: C.Block of Timing := C.Allocate(1);
+  if Measure(Stream, Data.Address(), cast Data.ElementSize() as uint64) < 0 then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+  const Now: Timing := Data.Load(0);
+  if (Now.Denominator = 0) or (Now.Numerator = 0) or (Now.Ticks = 0) then
+    return Ok(false);
+  end if;
+  var Missed: boolean := false;
+  // queued_buffers includes buffers in transit. Only queued counts unconsumed frames.
+  if (Previous.Ticks > 0) and (Now.Ticks > Previous.Ticks) and (Now.Queued = 0) then
+    const Elapsed: float64 := (cast (Now.Ticks - Previous.Ticks) as float64) *
+      (cast Now.Numerator as float64) * (cast Pcm.MixRate as float64) /
+      (cast Now.Denominator as float64);
+    Missed := Elapsed > (cast Previous.Ahead as float64) + 1.0;
+  end if;
+
+  Previous := History(
+    Ticks := Now.Ticks,
+    Ahead := Now.Queued + Now.Buffered + (cast Count as uint64)
+  );
+  return Ok(Missed);
+end function;
+#endif
+
+end unit;
+

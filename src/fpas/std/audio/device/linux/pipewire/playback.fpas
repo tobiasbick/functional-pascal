@@ -1,0 +1,208 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Playback;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Linux.PipeWire.Buffers as Buffers;
+uses Std.Audio.Device.Linux.PipeWire.Connection as Connection;
+uses Std.Audio.Device.Linux.PipeWire.Endpoints as Endpoints;
+uses Std.Audio.Device.Linux.PipeWire.Stream as Stream;
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Text.Strings as Strings;
+
+// A single native stream. The worker borrows a packet only between Available and Start.
+public type Port = record
+  // Selected node and initial buffer layout.
+  public Info: Model.OutputInfo;
+  // Empty queues that missed a graph cycle.
+  public Underruns: int64 := 0;
+  Client: Stream.Link;
+  Current: option of Buffers.Packet := None;
+  Clock: Buffers.History := Buffers.History();
+  Active: boolean := false;
+  Draining: boolean := false;
+end record;
+
+function Negotiate(Client: Stream.Link; Device: Model.Output): result of (Port, Pcm.AudioError);
+begin
+  while true do
+    case Stream.Status(Client) of
+      when -1:
+        return Error(Pcm.AudioError.UnsupportedFormat);
+      when 0:
+        return Error(Pcm.AudioError.DeviceLost);
+      when 3:
+        const Next: option of Buffers.Packet := try Buffers.Acquire(Client.Id);
+        if Next is Some(_) then
+          const First: Buffers.Packet := Next.Unwrap();
+          if not Buffers.Release(Client.Id, First) or not Stream.Active(Client, false) then
+            return Error(Pcm.AudioError.DeviceLost);
+          end if;
+
+          return Ok(
+            Port(
+              Client := Client, Info := Model.OutputInfo(
+                Endpoint := Device,
+                SampleRate := Pcm.MixRate,
+                Channels := 2,
+                BufferFrames := First.Capacity,
+                PeriodFrames := First.Frames
+              )
+            )
+          );
+        end if;
+      else
+        null;
+    end case;
+
+    discard try Connection.Advance(Client.Server);
+  end while;
+
+  return Error(Pcm.AudioError.StartupTimeout);
+end function;
+
+// Open the sink in Settings before Deadline. Events carries the control wake descriptor.
+public function Open(
+  Settings: Model.Options;
+  Events: Signals.Pair;
+  Deadline: uint64
+): result of (Port, Pcm.AudioError);
+requires Settings.IsValid() and (Events.Control <> 0);
+ensures (Value: result of (Port, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Info.BufferFrames > 0);
+begin
+  const Items: array of Model.Output := try Endpoints.Outputs();
+  for Device: Model.Output in Items do
+    if (Settings.OutputId = Device.Id) or ((Settings.OutputId = '') and Device.Default) then
+      const Name: string := Strings.Slice(Device.Id, 9, Device.Id.Length() - 9);
+      const Client: Stream.Link := try Stream.Open(Name, Deadline, Events.Control);
+      const Ready: result of (Port, Pcm.AudioError) := Negotiate(Client, Device);
+      if not Ready.IsOk() then
+        Stream.Close(Client);
+      end if;
+
+      return Ready;
+    end if;
+  end for;
+
+  return Error(Pcm.AudioError.NoOutput);
+end function;
+
+// Return true after all packets on Sink have drained and the stream is inactive.
+public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  if not Sink.Active then
+    return Ok(true);
+  end if;
+
+  if not Sink.Draining then
+    if not Stream.Drain(Sink.Client) then
+      return Error(Pcm.AudioError.DeviceLost);
+    end if;
+
+    Sink.Draining := true;
+  end if;
+
+  if not Stream.Complete(Sink.Client) then
+    return Ok(false);
+  end if;
+
+  if not Stream.Active(Sink.Client, false) then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  Sink.Active := false;
+  Sink.Draining := false;
+  Sink.Clock := Buffers.History();
+  return Ok(true);
+end function;
+
+// Activate Sink on demand and return the frame count of the next mapped packet.
+public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  if Sink.Draining and not (try Drain(var Sink)) then
+    return Ok(0);
+  end if;
+
+  if not Sink.Active then
+    if not Stream.Active(Sink.Client, true) then
+      return Error(Pcm.AudioError.DeviceLost);
+    end if;
+
+    Sink.Active := true;
+  end if;
+
+  if Stream.Status(Sink.Client) <> 3 then
+    return Ok(0);
+  end if;
+
+  Sink.Current := try Buffers.Acquire(Sink.Client.Id);
+  if Sink.Current is None then
+    return Ok(0);
+  end if;
+
+  return Ok(Sink.Current.Unwrap().Frames);
+end function;
+
+// Append Count frames at First in Block to the open packet on Sink. Return the accepted count.
+public function Write(
+  var Sink: Port;
+  Block: Model.Block;
+  First: int64;
+  Count: int64
+): result of (int64, Pcm.AudioError);
+requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() = Count);
+begin
+  var Packet: Buffers.Packet := Sink.Current.Unwrap();
+  Buffers.Append(var Packet, Block, First, Count);
+  Sink.Current := Some(Packet);
+  return Ok(Count);
+end function;
+
+// Submit the populated packet on Sink. Return true while the stream runs.
+public function Start(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  if Sink.Current is Some(_) then
+    const Packet: Buffers.Packet := Sink.Current.Unwrap();
+    if try Buffers.Starved(Sink.Client.Id, Packet.Used, var Sink.Clock) then
+      Sink.Underruns := Sink.Underruns + 1;
+    end if;
+
+    Sink.Current := None;
+    if not Buffers.Release(Sink.Client.Id, Packet) then
+      return Error(Pcm.AudioError.DeviceLost);
+    end if;
+  end if;
+
+  return Ok(Sink.Active);
+end function;
+
+// Wait on Sink for control or a graph event. Return false on timeout after Milliseconds.
+public function Wait(
+  Sink: Port;
+  Events: Signals.Pair;
+  Milliseconds: uint64
+): result of (boolean, Pcm.AudioError);
+requires (Events.Control <> 0) and (Milliseconds <= 2000);
+begin
+  const Ready: boolean := try Connection.Step(Sink.Client.Server, Milliseconds);
+  if Stream.Status(Sink.Client) <= 0 then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  return Ok(Ready);
+end function;
+
+// Cancel the stream and release any packet still borrowed by Sink.
+public procedure Close(Sink: Port);
+begin
+  Stream.Close(Sink.Client);
+end procedure;
+#endif
+
+end unit;
+

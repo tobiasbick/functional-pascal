@@ -13,7 +13,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
     'Std.Audio.Device.Signals',
-    'Std.Audio.Device.Linux.Pcm',
+    'Std.Audio.Device.Linux.Playback',
+    'Std.Audio.Device.Linux.PipeWire.Playback',
+    'Std.Audio.Device.Linux.Pulse.Playback',
     'Std.Audio.Device.Windows.Wasapi',
     'Std.Audio.Mixer.Engine',
     'Std.Audio.Mixer.Render',

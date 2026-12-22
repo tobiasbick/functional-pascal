@@ -9,7 +9,7 @@ uses Std.Interop.C as C;
 public type Pair = record
   // Auto-reset event or eventfd plus one. Zero selects the simulated device.
   public Control: uint64 := 0;
-  // WASAPI buffer event. Linux waits on the PCM descriptor directly.
+  // WASAPI buffer event. Linux uses the audio server's event loop.
   public Buffer: uint64 := 0;
 end record;
 
@@ -61,7 +61,7 @@ function Write(Id: int32; var Value: uint64; Count: uint64): int64 external Syst
 
 @C.SaveError
 function Poll(
-  Items: cpointer of Descriptor;
+  var Item: Descriptor;
   Count: uint64;
   Timeout: int32
 ): int32 external System name 'poll';
@@ -133,14 +133,22 @@ begin
 #endif
 end procedure;
 
-// Wait for control, buffer space or a decoder deadline while playback is active.
-// Events holds both Windows handles. PcmId is the Linux playback descriptor.
+#if target.os = 'linux'
+// Consume the queued notifications on the nonblocking eventfd Id.
+public procedure Consume(Id: int32);
+requires Id >= 0;
+begin
+  var Counter: uint64 := 0;
+  while Read(Id, var Counter, 8) < 0 do
+    if C.LastError() <> 4 then
+      break;
+    end if;
+  end while;
+end procedure;
+#endif
+// Wait for a control signal in Events or a WASAPI buffer notification.
 // Return false on timeout after Milliseconds.
-public function Wait(
-  Events: Pair;
-  PcmId: int32;
-  Milliseconds: uint64
-): result of (boolean, Pcm.AudioError);
+public function Wait(Events: Pair; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
 requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
 begin
 #if target.os = 'windows'
@@ -158,10 +166,8 @@ begin
   end case;
 #else
   const Id: int32 := cast (Events.Control - 1) as int32;
-  using const Items: C.Block of Descriptor := C.Allocate(2);
-  Items.Store(0, Descriptor(Id := Id, Events := 1, Returned := 0));
-  Items.Store(1, Descriptor(Id := PcmId, Events := 4, Returned := 0));
-  const Count: int32 := Poll(Items.Address(), 2, cast Milliseconds as int32);
+  var Item: Descriptor := Descriptor(Id := Id, Events := 1, Returned := 0);
+  const Count: int32 := Poll(var Item, 1, cast Milliseconds as int32);
   if Count < 0 then
     if C.LastError() = 4 then
       return Ok(true);
@@ -170,18 +176,12 @@ begin
     return Error(Failure());
   end if;
 
-  if (Items.Load(0).Returned and 1) <> 0 then
-    var Counter: uint64 := 0;
-    while Read(Id, var Counter, 8) < 0 do
-      if C.LastError() <> 4 then
-        break;
-      end if;
-    end while;
+  if (Item.Returned and $38) <> 0 then
+    return Error(Pcm.AudioError.DeviceLost);
   end if;
 
-  // POLLERR on the PCM descriptor also reports an underrun. Let the writer recover.
-  if ((Items.Load(0).Returned and $38) <> 0) or ((Items.Load(1).Returned and $30) <> 0) then
-    return Error(Pcm.AudioError.DeviceLost);
+  if (Item.Returned and 1) <> 0 then
+    Consume(Id);
   end if;
 
   return Ok(Count > 0);

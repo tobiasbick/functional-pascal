@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.Playback;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Linux.PipeWire.Playback as Native;
+uses Std.Audio.Device.Linux.Pulse.Playback as Pulse;
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+
+type Stream = enum
+  Graph(Link: Native.Port);
+  Desktop(Server: Pulse.Port);
+end enum;
+
+// The selected client stays fixed until the output thread closes the session.
+public type Port = record
+  // Selected endpoint and negotiated buffer limits.
+  public Info: Model.OutputInfo;
+  // Underruns since the output worker last collected its counters.
+  public Underruns: int64 := 0;
+  Active: Stream;
+end record;
+
+// Open the endpoint in Settings and watch Events for commands.
+public function Open(
+  Settings: Model.Options;
+  Events: Signals.Pair
+): result of (Port, Pcm.AudioError);
+requires Settings.IsValid() and (Events.Control <> 0);
+ensures (Value: result of (Port, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Info.BufferFrames > 0);
+begin
+  // Both attempts share the startup budget of the session worker.
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 1800;
+  if (Settings.OutputId = '') or Strings.StartsWith(Settings.OutputId, 'pipewire:') then
+    case Native.Open(Settings, Events, Deadline) of
+      when Ok(const Link: Native.Port):
+        return Ok(Port(Info := Link.Info, Active := Stream.Graph(Link)));
+      when Error(const Problem: Pcm.AudioError):
+        if (Settings.OutputId <> '') or (Problem <> Pcm.AudioError.NoOutput) then
+          return Error(Problem);
+        end if;
+    end case;
+  end if;
+
+  if (Settings.OutputId <> '') and not Strings.StartsWith(Settings.OutputId, 'pulse:') then
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+
+  const Client: Pulse.Port := try Pulse.Open(Settings, Events, Deadline);
+  return Ok(Port(Info := Client.Info, Active := Stream.Desktop(Client)));
+end function;
+
+// Return writable frames on Sink and collect its underflow notifications.
+public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      var Graph: Native.Port := Link;
+      const Frames: result of (int64, Pcm.AudioError) := Native.Available(var Graph);
+      Sink.Active := Stream.Graph(Graph);
+      return Frames;
+    when Stream.Desktop(const Server: Pulse.Port):
+      var Client: Pulse.Port := Server;
+      const Count: result of (int64, Pcm.AudioError) := Pulse.Available(var Client);
+      Sink.Underruns := Client.Underruns;
+      Client.Underruns := 0;
+      Sink.Active := Stream.Desktop(Client);
+      return Count;
+  end case;
+end function;
+
+// Send Count frames from First in Block to Sink. Return the accepted count.
+public function Write(
+  var Sink: Port;
+  Block: Model.Block;
+  First: int64;
+  Count: int64
+): result of (int64, Pcm.AudioError);
+requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count);
+ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or ((Value.Unwrap() >= 0)
+  and (Value.Unwrap() <= Count));
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      var Graph: Native.Port := Link;
+      const Copied: result of (int64, Pcm.AudioError) := Native.Write(
+        var Graph,
+        Block,
+        First,
+        Count
+      );
+      Sink.Active := Stream.Graph(Graph);
+      return Copied;
+    when Stream.Desktop(const Server: Pulse.Port):
+      var Client: Pulse.Port := Server;
+      const Written: int64 := try Pulse.Write(var Client, Block, First, Count);
+      Sink.Active := Stream.Desktop(Client);
+      return Ok(Written);
+  end case;
+end function;
+
+// Start the filled Sink and return whether playback runs.
+public function Start(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      var Graph: Native.Port := Link;
+      const Running: result of (boolean, Pcm.AudioError) := Native.Start(var Graph);
+      Sink.Underruns := Graph.Underruns;
+      Graph.Underruns := 0;
+      Sink.Active := Stream.Graph(Graph);
+      return Running;
+    when Stream.Desktop(const Server: Pulse.Port):
+      return Pulse.Start(Server);
+  end case;
+end function;
+
+// Return true when Sink has finished playing all submitted frames.
+public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      var Graph: Native.Port := Link;
+      const Drained: result of (boolean, Pcm.AudioError) := Native.Drain(var Graph);
+      Sink.Active := Stream.Graph(Graph);
+      return Drained;
+    when Stream.Desktop(const Server: Pulse.Port):
+      var Client: Pulse.Port := Server;
+      const Ended: result of (boolean, Pcm.AudioError) := Pulse.Drain(var Client);
+      Sink.Active := Stream.Desktop(Client);
+      return Ended;
+  end case;
+end function;
+
+// Wait for Sink or Events for up to Milliseconds. Return false on timeout.
+public function Wait(
+  Sink: Port;
+  Events: Signals.Pair;
+  Milliseconds: uint64
+): result of (boolean, Pcm.AudioError);
+requires (Events.Control <> 0) and (Milliseconds <= 2000);
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      return Native.Wait(Link, Events, Milliseconds);
+    when Stream.Desktop(const Server: Pulse.Port):
+      return Pulse.Wait(Server, Milliseconds);
+  end case;
+end function;
+
+// Cancel playback and release Sink on the owning thread.
+public procedure Close(Sink: Port);
+begin
+  case Sink.Active of
+    when Stream.Graph(const Link: Native.Port):
+      Native.Close(Link);
+    when Stream.Desktop(const Server: Pulse.Port):
+      Pulse.Close(Server);
+  end case;
+end procedure;
+#endif
+
+end unit;
+

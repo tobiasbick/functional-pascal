@@ -1,0 +1,222 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Stream;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Linux.PipeWire.Connection as Connection;
+uses Std.Audio.Device.Linux.PipeWire.Endpoints as Endpoints;
+uses Std.Audio.Device.Linux.PipeWire.Format as Format;
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+
+library PipeWire
+  linux 'libpipewire-0.3.so.0';
+end library;
+
+type Pointer = cpointer of int32;
+
+type Notify = cpointer of procedure(Data: Pointer);
+
+type OnControl = cpointer of procedure(Data: uint64; Id: int32; Mask: uint32);
+
+@C.Layout
+type Events = record
+  Version: uint64;
+  Reserved: array of uint64 length 7;
+  Process: Notify;
+  Drained: Notify;
+  Unused: array of uint64 length 2;
+end record;
+
+type Hook = array of uint64 length 6;
+
+@C.Layout
+type Storage = record
+  Table: Events;
+  Listener: Hook;
+  Finished: int32;
+end record;
+
+function UserData(
+  Context: uint64
+): cpointer of Storage external PipeWire name 'pw_context_get_user_data';
+
+function AddIo(
+  Loop: uint64;
+  Id: int32;
+  Mask: uint32;
+  Own: boolean;
+  Callback: OnControl;
+  User: uint64
+): uint64 external PipeWire name 'pw_loop_add_io';
+
+procedure RemoveIo(Loop: uint64; Source: uint64) external PipeWire name 'pw_loop_destroy_source';
+
+function Properties(First: string; ...): uint64 external PipeWire name 'pw_properties_new';
+
+function Create(
+  Core: uint64;
+  Name: string;
+  Props: uint64
+): uint64 external PipeWire name 'pw_stream_new';
+
+procedure Listen(
+  Id: uint64;
+  Slot: cpointer of Hook;
+  Table: cpointer of Events;
+  Data: Pointer
+) external PipeWire name 'pw_stream_add_listener';
+
+function State(Id: uint64; Problem: uint64): int32 external PipeWire name 'pw_stream_get_state';
+
+function Activate(Id: uint64; Active: boolean): int32 external PipeWire name 'pw_stream_set_active';
+
+function Flush(Id: uint64; Drain: boolean): int32 external PipeWire name 'pw_stream_flush';
+
+procedure Destroy(Id: uint64) external PipeWire name 'pw_stream_destroy';
+
+// Native stream and control watch owned by the output thread.
+public type Link = record
+  // Main loop and core connection.
+  public Server: Connection.Client;
+  // Stream that lends mapped audio buffers.
+  public Id: uint64;
+  Control: uint64;
+  Registry: uint64;
+  Finished: Pointer;
+end record;
+
+procedure Wake(Data: uint64; Id: int32; Mask: uint32);
+begin
+  Signals.Consume(Id);
+end procedure;
+
+procedure Ready(Data: Pointer);
+begin
+  // Dispatch wakes the FPAS worker. It dequeues the packet after the callback returns.
+  null;
+end procedure;
+
+procedure Drained(Data: Pointer);
+begin
+  C.Store(Data, 1);
+end procedure;
+
+// Destroy the stream before the loop and the callback storage in Client.
+public procedure Close(Client: Link);
+requires Client.Id <> 0;
+begin
+  Endpoints.Stop(Client.Registry);
+  Destroy(Client.Id);
+  RemoveIo(Client.Server.Loop, Client.Control);
+  Connection.Close(Client.Server);
+end procedure;
+
+// Return the native state for Client. A negative state indicates a stream failure.
+public function Status(Client: Link): int32;
+requires Client.Id <> 0;
+begin
+  if Endpoints.Lost(Client.Registry) then
+    return 0;
+  end if;
+
+  return State(Client.Id, 0);
+end function;
+
+// Open the named Node before Deadline. Watch Control for cancellation and worker requests.
+public function Open(
+  Node: string;
+  Deadline: uint64;
+  Control: uint64
+): result of (Link, Pcm.AudioError);
+requires (Node <> '') and (Control <> 0);
+ensures (Value: result of (Link, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Id <> 0);
+begin
+  if not C.Available(AddIo) or not C.Available(RemoveIo) then
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+
+  using const Layout: C.Block of Storage := C.Allocate(1);
+  const Server: Connection.Client := try Connection.Open(
+    Deadline,
+    cast Layout.ElementSize() as uint64
+  );
+  const OnWake: OnControl := C.Callback(Wake);
+  const Watch: uint64 := AddIo(Server.Loop, cast (Control - 1) as int32, 1, false, OnWake, 0);
+  if Watch = 0 then
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.SessionUnavailable);
+  end if;
+
+  const Props: uint64 := Properties(
+    'media.type', 'Audio', 'media.category', 'Playback',
+    'media.role', 'Game', 'target.object', Node, 'node.latency', '1024/48000', cast 0 as uint64
+  );
+  if Props = 0 then
+    RemoveIo(Server.Loop, Watch);
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.SessionUnavailable);
+  end if;
+  // pw_stream_new consumes the properties on both success and failure.
+  const Id: uint64 := Create(Server.Core, 'FPAS', Props);
+  if Id = 0 then
+    RemoveIo(Server.Loop, Watch);
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.SessionUnavailable);
+  end if;
+
+  const Data: cpointer of Storage := UserData(Server.Context);
+  const OnReady: Notify := C.Callback(Ready);
+  const OnDrained: Notify := C.Callback(Drained);
+  C.Store(Data.Table.Process, OnReady);
+  C.Store(Data.Table.Drained, OnDrained);
+  C.Store(Data.Finished, 0);
+  Listen(Id, Data.Listener, Data.Table, Data.Finished);
+  const List: uint64 := Endpoints.Monitor(Server.Core, Id);
+  if List = 0 then
+    Destroy(Id);
+    RemoveIo(Server.Loop, Watch);
+    Connection.Close(Server);
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+  const Client: Link := Link(
+    Server := Server,
+    Id := Id,
+    Control := Watch,
+    Registry := List,
+    Finished := Data.Finished
+  );
+  if Format.Attach(Id) < 0 then
+    Close(Client);
+    return Error(Pcm.AudioError.UnsupportedFormat);
+  end if;
+
+  return Ok(Client);
+end function;
+
+// Set the activity of Client to Enabled. Return whether the server accepted the change.
+public function Active(Client: Link; Enabled: boolean): boolean;
+requires Client.Id <> 0;
+begin
+  return Activate(Client.Id, Enabled) >= 0;
+end function;
+
+// Ask Client to finish its packets and notify the main loop. Return true on admission.
+public function Drain(Client: Link): boolean;
+requires Client.Id <> 0;
+begin
+  C.Store(Client.Finished, 0);
+  return Flush(Client.Id, true) >= 0;
+end function;
+
+// Return whether Client has received its drain acknowledgement.
+public function Complete(Client: Link): boolean;
+requires Client.Id <> 0;
+begin
+  return C.Load(Client.Finished) <> 0;
+end function;
+#endif
+
+end unit;
+

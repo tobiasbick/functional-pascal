@@ -20,7 +20,7 @@ public type Measurements = record
   public Late: int64 := 0;
   // Missing output frames across the running file streams.
   public Starved: int64 := 0;
-  // Empty WASAPI queues at refill or ALSA playback underruns.
+  // Empty WASAPI queues, PulseAudio underflows or estimated PipeWire gaps.
   public Underruns: int64 := 0;
   // Number of play, control and bus gain commands processed.
   public Commands: int64 := 0;

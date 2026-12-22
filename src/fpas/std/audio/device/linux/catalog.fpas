@@ -1,0 +1,107 @@
+// [Documentation](../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.Catalog;
+
+#if target.os = 'linux'
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Interop.C as C;
+
+// A callback reports one endpoint, the desktop default ID or a failed query.
+type Notice = enum
+  Device(Item: Model.Output);
+  Selected(Id: string);
+  Failed;
+end enum;
+
+// Opaque callback data. It stays valid only until the query releases its listeners.
+public type User = cpointer of C.Untyped;
+
+type Snapshot = Boxes.Mailbox of Notice;
+
+procedure Publish(Data: User; Event: Notice);
+begin
+  const List: Snapshot := C.Recall(Data);
+  discard Boxes.Offer(List, Event);
+end procedure;
+
+// Copy Id and Title from the current callback into the snapshot at Data.
+public procedure Add(Data: User; Id: string; Title: string);
+requires Id <> '';
+begin
+  Publish(
+    Data, Notice.Device(
+      Model.Output(
+        Id := Id, Name := if Title <> '' then
+          Title
+        else
+          Id
+        end if, Default := false
+      )
+    )
+  );
+end procedure;
+
+// Record the default playback Id at Data. It can arrive before or after the nodes.
+public procedure Select(Data: User; Id: string);
+requires Id <> '';
+begin
+  Publish(Data, Notice.Selected(Id));
+end procedure;
+
+// Report a failed callback in the snapshot at Data.
+public procedure Fail(Data: User);
+begin
+  Publish(Data, Notice.Failed);
+end procedure;
+
+function Collect(List: Snapshot): result of (array of Model.Output, Pcm.AudioError);
+begin
+  var DefaultId: string := '';
+  var Found: array of Model.Output := [];
+  for Index: int64 := 0 to 512 do
+    case Boxes.Receive(List, 0) of
+      when Boxes.Delivery.Received(const Item: Notice):
+        case Item of
+          when Notice.Selected(const Id: string):
+            DefaultId := Id;
+          when Notice.Device(const Device: Model.Output):
+            Found := Found + [Device];
+          when Notice.Failed:
+            return Error(Pcm.AudioError.DeviceLost);
+        end case;
+      when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
+        for I: int64 := 0 to Found.Length() - 1 do
+          Found[I].Default := Found[I].Id = DefaultId;
+        end for;
+
+        return Ok(Found);
+    end case;
+  end for;
+
+  return Error(Pcm.AudioError.LimitExceeded);
+end function;
+
+// Run Query synchronously and return its endpoints. Reserve one extra slot to detect overflow.
+public function Read(
+  Query: function(Data: User): result of (boolean, Pcm.AudioError)
+): result of (array of Model.Output, Pcm.AudioError);
+ensures (Value: result of (array of Model.Output, Pcm.AudioError)): not Value.IsOk()
+  or (Value.Unwrap().Length() <= 512);
+begin
+  const List: Snapshot := Boxes.Open(513);
+  using const Pin: C.Pinned of Snapshot := C.Pin(List);
+  const Done: result of (boolean, Pcm.AudioError) := Query(Pin.Handle());
+  Boxes.Close(List);
+  case Done of
+    when Error(const Problem: Pcm.AudioError):
+      return Error(Problem);
+    when Ok(_):
+      return Collect(List);
+  end case;
+end function;
+#endif
+
+end unit;
+

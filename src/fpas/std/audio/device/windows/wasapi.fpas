@@ -253,7 +253,7 @@ public function Wait(
 ): result of (boolean, Pcm.AudioError);
 requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
 begin
-  return Signals.Wait(Events, -1, Milliseconds);
+  return Signals.Wait(Events, Milliseconds);
 end function;
 
 // Cancel playback on Sink and release all references on the opening thread.

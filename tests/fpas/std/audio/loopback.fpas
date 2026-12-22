@@ -1,0 +1,73 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Loopback;
+
+uses Std.Audio as A;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Reproduce the playback example with a different block size from the device worker.
+function Reference(): array of float32;
+ensures (Samples: array of float32): Samples.Length() = 28800;
+begin
+  const Tone: A.Clip := A.Clip.Tone(440.0, 14400).Unwrap();
+  var Mix: A.Mixer := A.Mixer.Create(A.Options(BlockFrames := 3600)).Unwrap();
+  discard A.Play(var Mix, Tone, A.Playback(Gain := 0.08, FadeIn := 240)).Unwrap();
+
+  var Samples: array of float32 := [];
+  for Index: int64 := 1 to 4 do
+    Samples := Samples + A.Render(var Mix, 3600).Unwrap().Samples;
+  end for;
+
+  return Samples;
+end function;
+
+function First(Samples: array of float32): int64;
+begin
+  for Index: int64 := 0 to Samples.Length() - 1 do
+    if Samples[Index] <> 0.0 then
+      return Index;
+    end if;
+  end for;
+
+  panic('The loopback recording contains no signal');
+end function;
+
+procedure Compare(Path: string);
+begin
+  const Recording: A.Clip := A.Clip.Load(Path, A.Limits()).Unwrap();
+  Assert.Equal(A.Format(SampleRate := 48000, Channels := 2), Recording.SourceFormat());
+  const Expected: array of float32 := Reference();
+  const Samples: array of float32 := Recording.Samples();
+  const Start: int64 := First(Samples) - First(Expected);
+  Assert.IsTrue(
+    (Start >= 0) and (Start mod 2 = 0) and (Start + Expected.Length() < Samples.Length())
+  );
+
+  for I: int64 := 0 to Expected.Length() - 1 do
+    if Samples[Start + I] <> Expected[I] then
+      panic($"Unexpected loopback sample {I}");
+    end if;
+  end for;
+
+  for I: int64 := Start + Expected.Length() to Samples.Length() - 1 do
+    if Samples[I] <> 0.0 then
+      panic($"Unexpected sound after the drain at sample {I}");
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MatchesTheRecordedFloatStreamWhenEnabled();
+begin
+  case Process.Environment('FPAS_TEST_AUDIO_LOOPBACK') of
+    when Ok(const Path: string):
+      Compare(Path);
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+end unit;
+

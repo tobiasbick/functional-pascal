@@ -18,7 +18,7 @@ end enum;
 public type Output = record
   // ID to pass to Options.OutputId on this host.
   public Id: string;
-  // Display name from the OS or the PCM node name.
+  // Display name from the operating system or audio server.
   public Name: string;
   // True for the default playback candidate.
   public Default: boolean;
@@ -28,13 +28,13 @@ end record;
 public type OutputInfo = record
   // The selected playback endpoint.
   public Endpoint: Output;
-  // Sample rate of the OS mix or hardware in frames per second.
+  // Sample rate of the Windows mix or Linux client stream in frames per second.
   public SampleRate: int64;
-  // Number of channels in that mix or hardware stream.
+  // Number of channels in that mix or client stream.
   public Channels: int64;
   // Capacity of the client buffer in 48000 Hz stereo frames.
   public BufferFrames: int64;
-  // Default WASAPI engine period or negotiated Linux period in 48000 Hz frames.
+  // WASAPI period or Linux refill size in 48000 Hz frames.
   public PeriodFrames: int64;
 end record;
 

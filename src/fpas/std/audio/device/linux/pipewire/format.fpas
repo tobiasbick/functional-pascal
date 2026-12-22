@@ -1,0 +1,76 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Format;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+
+library PipeWire
+  linux 'libpipewire-0.3.so.0';
+end library;
+
+// Each SPA property contains a key, flags, a typed value and padding to eight bytes.
+@C.Layout
+type Scalar = record
+  Key: uint32;
+  Flags: uint32 := 0;
+  Bytes: uint32 := 4;
+  Kind: uint32 := 3;
+  Value: uint32;
+  Pad: uint32 := 0;
+end record;
+
+@C.Layout
+type Positions = record
+  Key: uint32 := $10005;
+  Flags: uint32 := 0;
+  Bytes: uint32 := 16;
+  Kind: uint32 := 13;
+  ElementBytes: uint32 := 4;
+  ElementType: uint32 := 3;
+  Left: uint32 := 3;
+  Right: uint32 := 4;
+end record;
+
+// SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat. Offer exactly one raw audio layout.
+@C.Layout
+type Description = record
+  Bytes: uint32 := 160;
+  Kind: uint32 := 15;
+  ObjectType: uint32 := $40003;
+  Param: uint32 := 3;
+  Media: Scalar := Scalar(Key := 1, Value := 1);
+  Subtype: Scalar := Scalar(Key := 2, Value := 1);
+  Sample: Scalar := Scalar(Key := $10001, Value := $11b);
+  Rate: Scalar := Scalar(Key := $10003, Kind := 4, Value := 48000);
+  Channels: Scalar := Scalar(Key := $10004, Kind := 4, Value := 2);
+  Order: Positions := Positions();
+end record;
+
+function Connect(
+  Stream: uint64;
+  Direction: int32;
+  Target: uint32;
+  Flags: uint32;
+  var Param: cpointer of Description;
+  Count: uint32
+): int32 external PipeWire name 'pw_stream_connect';
+
+// Connect Stream for interleaved float32 playback. Return the native result code.
+public function Attach(Stream: uint64): int32;
+requires Stream <> 0;
+begin
+  using const Data: C.Block of Description := C.Allocate(1);
+  if Data.ElementSize() <> 168 then
+    return -22;
+  end if;
+
+  Data.Store(0, Description());
+  var Param: cpointer of Description := Data.Address();
+  // AUTOCONNECT | MAP_BUFFERS | DONT_RECONNECT. Keep process callbacks on the main loop.
+  return Connect(Stream, 1, $ffffffff, $85, var Param, 1);
+end function;
+#endif
+
+end unit;
+

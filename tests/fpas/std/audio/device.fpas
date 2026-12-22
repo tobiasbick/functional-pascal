@@ -8,6 +8,9 @@ uses Std.Execution.Timers as Timers;
 uses Std.Process as Process;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+#if target.os = 'linux'
+uses Std.Text.Strings as Strings;
+#endif
 uses Std.Time as Time;
 
 function TryOpen(Within: Threads.Scope; Id: string): result of (boolean, A.AudioError);
@@ -37,6 +40,70 @@ end function;
 procedure RejectsUnknownIdsAndKeepsTheSimulatedClockIndependent();
 begin
   Assert.Equal(7, Threads.Run(Missing, 1).Unwrap());
+end procedure;
+
+#if target.os = 'linux'
+function NoServer(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  for Id: string in ['', 'pipewire:missing', 'pulse:missing'] do
+    Assert.IsTrue(TryOpen(Within, Id) is Error(A.AudioError.NoOutput));
+  end for;
+
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Block: A.Block := try Audio.Advance(16);
+  return Ok(Block.Frames());
+end function;
+
+@Test.Fact
+procedure SimulatesWithoutAnAudioServerWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('none') then
+    Assert.Equal(0, A.Session.Outputs().Unwrap().Length());
+    Assert.Equal(16, Threads.Run(NoServer, 1).Unwrap());
+  end if;
+end procedure;
+#endif
+function Burst(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+#if target.os = 'linux'
+  // Neither explicit ID can fall back to another client or the default device.
+  Assert.IsTrue(TryOpen(Within, 'pipewire:fpas-missing-sink') is Error(A.AudioError.NoOutput));
+  Assert.IsTrue(TryOpen(Within, 'pulse:fpas-missing-sink') is Error(A.AudioError.NoOutput));
+#endif
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := 1));
+#if target.os = 'linux'
+  const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Assert.Equal(48000, Info.SampleRate);
+  Assert.Equal(2, Info.Channels);
+  Assert.IsTrue(Info.Endpoint.Default);
+  case Process.Environment('FPAS_TEST_AUDIO_CLIENT') of
+    when Ok(const Client: string):
+      Assert.IsTrue(Strings.StartsWith(Info.Endpoint.Id, Client + ':'));
+    when Error(_):
+      null;
+  end case;
+#endif
+  // A single frame must drain even when it cannot fill the device buffer.
+  const Tone: A.Clip := try A.Clip.Tone(440.0, 1);
+  discard try Audio.Measure();
+  for Index: int64 := 0 to 2 do
+    const Id: A.Voice := try Audio.Play(Tone, A.Playback(Gain := 0.0));
+    Assert.IsTrue(try Audio.WaitIdle(3000));
+    Assert.Equal(A.Event.Started(Id, Index), Audio.Poll().Unwrap());
+    Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
+  end for;
+
+  const Stats: A.Measurements := try Audio.Measure();
+  Assert.Equal(0, Stats.Underruns);
+  return Ok(Stats.Frames);
+end function;
+
+@Test.Fact
+procedure RestartsAfterOneFrameDrainsWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+    Assert.Equal(3, Threads.Run(Burst, 1).Unwrap());
+  end if;
 end procedure;
 
 function Playback(Within: Threads.Scope): result of (string, A.AudioError);

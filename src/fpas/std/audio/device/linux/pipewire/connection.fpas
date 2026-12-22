@@ -1,0 +1,175 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.PipeWire.Connection;
+
+#if target.os = 'linux'
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+
+library PipeWire
+  linux 'libpipewire-0.3.so.0';
+end library;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// A main loop, local context and remote core owned by one FPAS thread.
+public type Client = record
+  // Local event loop for all FPAS callbacks.
+  public Loop: uint64;
+  // Context that owns the callback storage.
+  public Context: uint64;
+  // Connection to the desktop server.
+  public Core: uint64;
+  // Last permitted startup time in monotonic milliseconds.
+  public Deadline: uint64;
+end record;
+
+function Environment(Name: string): option of string external System name 'getenv';
+
+@C.SaveError
+function Access(Path: string; Mode: int32): int32 external System name 'access';
+
+procedure Init(Argc: uint64; Argv: uint64) external PipeWire name 'pw_init';
+
+procedure Deinit() external PipeWire name 'pw_deinit';
+
+function NewLoop(Props: uint64): uint64 external PipeWire name 'pw_loop_new';
+
+procedure Enter(Loop: uint64) external PipeWire name 'pw_loop_enter';
+
+procedure Leave(Loop: uint64) external PipeWire name 'pw_loop_leave';
+
+procedure DestroyLoop(Loop: uint64) external PipeWire name 'pw_loop_destroy';
+
+function Iterate(Loop: uint64; Timeout: int32): int32 external PipeWire name 'pw_loop_iterate';
+
+function NewContext(
+  Loop: uint64;
+  Props: uint64;
+  Bytes: uint64
+): uint64 external PipeWire name 'pw_context_new';
+
+procedure DestroyContext(Context: uint64) external PipeWire name 'pw_context_destroy';
+
+@C.SaveError
+function Connect(
+  Context: uint64;
+  Props: uint64;
+  Size: uint64
+): uint64 external PipeWire name 'pw_context_connect';
+
+function Disconnect(Core: uint64): int32 external PipeWire name 'pw_core_disconnect';
+
+// Skip an absent local service before loading desktop configuration on a serverless host.
+// Let the client resolve explicit remote names and report permission failures.
+function Present(): boolean;
+begin
+  if Environment('PIPEWIRE_REMOTE') is Some(_) then
+    return true;
+  end if;
+  var Root: option of string := Environment('PIPEWIRE_RUNTIME_DIR');
+  if Root is None then
+    Root := Environment('XDG_RUNTIME_DIR');
+  end if;
+
+  if Root is None then
+    return false;
+  end if;
+
+  return (Access(Root.Unwrap() + '/pipewire-0', 0) = 0) or (C.LastError() <> 2);
+end function;
+
+// Release the remote connection, context, loop and initialization reference in Server.
+public procedure Close(Server: Client);
+requires Server.Loop <> 0;
+begin
+  if Server.Core <> 0 then
+    discard Disconnect(Server.Core);
+  end if;
+
+  if Server.Context <> 0 then
+    DestroyContext(Server.Context);
+  end if;
+
+  Leave(Server.Loop);
+  DestroyLoop(Server.Loop);
+  Deinit();
+end procedure;
+
+// Connect before Deadline and reserve Bytes of callback storage on the context.
+public function Open(Deadline: uint64; Bytes: uint64): result of (Client, Pcm.AudioError);
+ensures (Value: result of (Client, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Core <> 0);
+begin
+  if not Present() or not C.Available(
+    Iterate
+  ) or not C.Available(Enter) or not C.Available(Leave)
+  then
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+
+  Init(0, 0);
+  const Loop: uint64 := NewLoop(0);
+  if Loop = 0 then
+    Deinit();
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+
+  Enter(Loop);
+  var Server: Client := Client(
+    Loop := Loop,
+    Context := NewContext(Loop, 0, Bytes),
+    Core := 0,
+    Deadline := Deadline
+  );
+  if Server.Context = 0 then
+    Close(Server);
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+
+  Server.Core := Connect(Server.Context, 0, 0);
+  if Server.Core = 0 then
+    const Code: int32 := C.LastError();
+    Close(Server);
+    case Code of
+      when 1, 13:
+        return Error(Pcm.AudioError.AccessDenied);
+      when 2, 111, 112:
+        return Error(Pcm.AudioError.NoOutput);
+      else
+        return Error(Pcm.AudioError.DeviceError(cast Code as int64));
+    end case;
+  end if;
+
+  return Ok(Server);
+end function;
+
+// Dispatch pending events from Server or wait up to Milliseconds. Return false on timeout.
+public function Step(Server: Client; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
+requires (Server.Loop <> 0) and (Milliseconds <= 2000);
+begin
+  const Events: int32 := Iterate(Server.Loop, cast Milliseconds as int32);
+  if (Events < 0) and (Events <> -4) then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+
+  return Ok(Events <> 0);
+end function;
+
+// Dispatch events on Server until the next wake or the shared startup deadline.
+public function Advance(Server: Client): result of (boolean, Pcm.AudioError);
+requires Server.Loop <> 0;
+begin
+  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  if Now >= Server.Deadline then
+    return Error(Pcm.AudioError.StartupTimeout);
+  end if;
+
+  return Step(Server, Server.Deadline - Now);
+end function;
+#endif
+
+end unit;
+

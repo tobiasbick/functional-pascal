@@ -3,30 +3,10 @@
 program PlaybackFaults;
 
 uses Std.Audio as A;
-uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Console as Console;
 uses Std.Execution.Threads as Threads;
 uses Std.Test.Assert as Assert;
-
-// Check the exact midpoint and a value on each side for every pair of signed samples.
-procedure Conversion();
-begin
-  Assert.Equal(cast -32768 as int16, Pcm.Signed16(-1.0));
-  Assert.Equal(cast 32767 as int16, Pcm.Signed16(1.0));
-  for Low: int64 := -32768 to 32766 do
-    const Mid: float64 := (cast Low as float64) + 0.5;
-    const Step: float64 := 1.0 / 512.0;
-    const Tie: int64 := if Low < 0 then
-      Low
-    else
-      Low + 1
-    end if;
-    Assert.Equal(cast Low as int16, Pcm.Signed16(cast ((Mid - Step) / 32768.0) as float32));
-    Assert.Equal(cast Tie as int16, Pcm.Signed16(cast (Mid / 32768.0) as float32));
-    Assert.Equal(cast (Low + 1) as int16, Pcm.Signed16(cast ((Mid + Step) / 32768.0) as float32));
-  end for;
-end procedure;
 
 // Use exact durations to check the deadline without depending on the test host's speed.
 procedure Deadlines();
@@ -147,7 +127,6 @@ begin
 end function;
 
 begin
-  Conversion();
   Deadlines();
   Assert.IsTrue(Threads.Run(Probe, 1).Unwrap());
 end;

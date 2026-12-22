@@ -6,7 +6,7 @@ uses Std.Audio.Device.Signals as Signals;
 #if target.os = 'windows'
 uses Std.Audio.Device.Windows.Endpoints as Endpoints;
 #else
-uses Std.Audio.Device.Linux.Endpoints as Endpoints;
+uses Std.Audio.Device.Linux.Discovery as Endpoints;
 #endif
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Model as Model;

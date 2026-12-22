@@ -1,0 +1,160 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.Pulse.Endpoints;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Linux.Catalog as Catalog;
+uses Std.Audio.Device.Linux.Pulse.Connection as Connection;
+uses Std.Audio.Model as Model;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+
+library Pulse
+  linux 'libpulse.so.0';
+end library;
+
+// Prefixes of pa_server_info and pa_sink_info. Borrowed strings expire on return.
+@C.Layout
+type ServerInfo = record
+  Names: array of uint64 length 4;
+  Format: array of uint32 length 3;
+  DefaultSink: option of cpointer of C.Char;
+end record;
+
+@C.Layout
+type SinkInfo = record
+  Name: cpointer of C.Char;
+  Index: uint32;
+  Description: option of cpointer of C.Char;
+end record;
+
+type Address = cpointer of C.Untyped;
+
+type OnServer = cpointer of procedure(
+  Context: uint64;
+  Info: option of cpointer of ServerInfo;
+  User: Address
+);
+
+type OnSink = cpointer of procedure(
+  Context: uint64;
+  Info: option of cpointer of SinkInfo;
+  Last: int32;
+  User: Address
+);
+
+function ServerQuery(
+  Context: uint64;
+  Callback: OnServer;
+  User: Address
+): uint64 external Pulse name 'pa_context_get_server_info';
+
+function SinkQuery(
+  Context: uint64;
+  Callback: OnSink;
+  User: Address
+): uint64 external Pulse name 'pa_context_get_sink_info_list';
+
+function State(Op: uint64): int32 external Pulse name 'pa_operation_get_state';
+
+procedure Cancel(Op: uint64) external Pulse name 'pa_operation_cancel';
+
+procedure ReleaseOp(Op: uint64) external Pulse name 'pa_operation_unref';
+
+procedure DefaultName(Context: uint64; Info: option of cpointer of ServerInfo; User: Address);
+begin
+  if Info is None then
+    Catalog.Fail(User);
+    return;
+  end if;
+  const Current: cpointer of ServerInfo := Info.Unwrap();
+  const Name: option of cpointer of C.Char := C.Load(Current.DefaultSink);
+  if Name is Some(_) then
+    Catalog.Select(User, 'pulse:' + C.CopyText(Name.Unwrap()));
+  end if;
+end procedure;
+
+procedure Collect(
+  Context: uint64;
+  Info: option of cpointer of SinkInfo;
+  Last: int32;
+  User: Address
+);
+begin
+  if Last < 0 then
+    Catalog.Fail(User);
+  elsif (Last = 0) and (Info is Some(_)) then
+    const Current: cpointer of SinkInfo := Info.Unwrap();
+    const Name: string := C.CopyText(C.Load(Current.Name));
+    const Title: option of cpointer of C.Char := C.Load(Current.Description);
+    Catalog.Add(
+      User, 'pulse:' + Name, if Title is Some(_) then
+        C.CopyText(Title.Unwrap())
+      else
+        Name
+      end if
+    );
+  end if;
+end procedure;
+
+function Finish(Server: Connection.Client; Op: uint64): result of (boolean, Pcm.AudioError);
+begin
+  if Op = 0 then
+    return Error(Connection.Problem(Server));
+  end if;
+
+  while State(Op) = 0 do
+    case Connection.Advance(Server) of
+      when Error(const Problem: Pcm.AudioError):
+        Cancel(Op);
+        ReleaseOp(Op);
+        return Error(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end while;
+  const Done: boolean := State(Op) = 1;
+  ReleaseOp(Op);
+  if not Done then
+    return Error(Connection.Problem(Server));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return the playback sinks and the default marker from Server in one snapshot.
+public function Read(Server: Connection.Client): result of (array of Model.Output, Pcm.AudioError);
+requires Server.Context <> 0;
+  function Query(Data: Catalog.User): result of (boolean, Pcm.AudioError);
+  begin
+    const Header: OnServer := C.Callback(DefaultName);
+    const Sink: OnSink := C.Callback(Collect);
+    discard try Finish(Server, ServerQuery(Server.Context, Header, Data));
+    return Finish(Server, SinkQuery(Server.Context, Sink, Data));
+  end function;
+
+begin
+  return Catalog.Read(Query);
+end function;
+
+// Return the server snapshot or an empty list if no server is available.
+public function Outputs(): result of (array of Model.Output, Pcm.AudioError);
+begin
+  case Connection.Open(0, Time.MonotonicMilliseconds().Unwrap() + 1800) of
+    when Error(const Problem: Pcm.AudioError):
+      if Problem = Pcm.AudioError.NoOutput then
+        return Ok([]);
+      end if;
+
+      return Error(Problem);
+    when Ok(const Server: Connection.Client):
+      const Found: result of (array of Model.Output, Pcm.AudioError) := Read(Server);
+      Connection.Close(Server);
+      return Found;
+  end case;
+end function;
+#endif
+
+end unit;
+

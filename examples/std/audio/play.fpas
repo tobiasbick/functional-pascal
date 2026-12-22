@@ -29,6 +29,7 @@ ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unw
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Console.WriteLn($"Endpoint {Info.Endpoint.Id}");
   Console.WriteLn(
     $"Output {Info.SampleRate} Hz · {Info.Channels} channels · period {Info.PeriodFrames} frames · buffer {Info.BufferFrames} frames"
   );

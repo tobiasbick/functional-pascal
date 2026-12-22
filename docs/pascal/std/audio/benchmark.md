@@ -73,14 +73,15 @@ Run one of these commands only when a [playback endpoint](device.md) is availabl
 
 Both commands allow five seconds for warmup. `--device` measures ten seconds. `--steady` measures ten minutes.
 The caller changes the effects gain ten times per second and reads [`Measure()`](session.md#measure-a-session) once a second.
-The device sets the pace. Compare `period` and `buffer` with the mixer limit `block` in frames.
+The device sets the pace. Record `endpoint` with each run to identify the selected client and device.
+Compare `period` and `buffer` with the mixer limit `block` in frames.
 
 | Output | How to read it |
 | --- | --- |
 | `mix` | Median, 99th percentile and maximum duration of full blocks in nanoseconds. The row appears only if a full block ran. |
 | `late` | Mixer calls that exceeded the duration of their own block. A full block lasts about 5.33 ms. |
 | `starved` | Missing stream frames. An input delay can affect one voice while device playback continues. |
-| `underruns` | Empty running Windows queues or Linux underrun recoveries |
+| `underruns` | Empty Windows queues, PulseAudio underflows or estimated PipeWire underruns. See [device counters](device.md#select-an-output). |
 | `command_ns` | Total worker time for `commands` gain changes, excluding time in the queue |
 | `wall_ns` and `cpu_ns` | Elapsed time and total process CPU time during the measured interval |
 | `peak_resident_bytes` | Highest resident size of the process through the end of the interval, including startup |

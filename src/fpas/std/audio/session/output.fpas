@@ -5,7 +5,7 @@ unit Std.Audio.Session.Output;
 #if target.os = 'windows'
 uses Std.Audio.Device.Windows.Wasapi as Driver;
 #else
-uses Std.Audio.Device.Linux.Pcm as Driver;
+uses Std.Audio.Device.Linux.Playback as Driver;
 #endif
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;

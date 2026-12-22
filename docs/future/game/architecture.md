@@ -56,7 +56,11 @@ Do not copy OS libraries or drivers into the SDK.
 | Linux x86-64 with Wayland | System glibc and the Wayland client library. Describe the required protocols in FPAS. | Report missing globals. Expose compositor limits in the window capabilities. |
 | Vulkan | Installed [loader](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md), driver and [surface extensions](https://docs.vulkan.org/guide/latest/wsi.html) | Return a graphics error. Leave the window usable. |
 | Windows audio | System COM and WASAPI | Report device and format failures to the audio caller. |
-| Linux audio | ALSA kernel PCM interface through glibc | Report a busy, inaccessible or absent endpoint. |
+| Linux audio | [Native PipeWire or PulseAudio](../../pascal/std/audio/device.md#linux) through the installed client library | Return `NoOutput` when neither service offers a playback endpoint. |
+
+Automatic selection prefers [native PipeWire](audio/README.md#36-add-native-pipewire) and falls back to [PulseAudio](audio/README.md#35-add-pulseaudio).
+Both clients stay private to `Std.Audio`. The game uses the same session API on Windows and Linux.
+Offline mixing and simulated output need no audio server.
 
 “FPAS only” applies to our code. A desktop session, its client libraries and a Vulkan driver are host prerequisites for the corresponding features.
 Use the [target directives](../../pascal/language/basics/target-directives.md) in private adapter units.

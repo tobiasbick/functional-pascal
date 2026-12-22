@@ -175,6 +175,7 @@ requires (Path <> '') and (Seconds in [10, 600]);
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := Frames));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
+  Console.WriteLn($"endpoint={Info.Endpoint.Id}");
   Console.WriteLn(
     $"rate={Info.SampleRate} channels={Info.Channels} period={Info.PeriodFrames} buffer={Info.BufferFrames} block={Frames}"
   );

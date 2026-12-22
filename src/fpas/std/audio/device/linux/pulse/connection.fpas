@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../../docs/pascal/std/audio/device.md)
+
+unit Std.Audio.Device.Linux.Pulse.Connection;
+
+#if target.os = 'linux'
+uses Std.Audio.Device.Signals as Signals;
+uses Std.Audio.Pcm as Pcm;
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+
+library Pulse
+  linux 'libpulse.so.0';
+end library;
+
+// One non-threaded PulseAudio loop and its single context.
+public type Client = record
+  // Main loop owned by the caller.
+  public Loop: uint64;
+  // Connected server context.
+  public Context: uint64;
+  // Shared startup deadline in monotonic milliseconds.
+  public Deadline: uint64;
+end record;
+
+type Notify = cpointer of procedure(
+  Api: uint64;
+  Event: uint64;
+  Id: int32;
+  Flags: int32;
+  User: uint64
+);
+
+type Watch = cpointer of function(
+  Api: cpointer of C.Untyped;
+  Id: int32;
+  Flags: int32;
+  Handler: Notify;
+  User: uint64
+): uint64;
+
+// Only the prefix of pa_mainloop_api is needed.
+@C.Layout
+type InterfacePrefix = record
+  User: uint64;
+  Add: Watch;
+end record;
+
+function NewLoop(): uint64 external Pulse name 'pa_mainloop_new';
+
+procedure FreeLoop(Loop: uint64) external Pulse name 'pa_mainloop_free';
+
+function ApiFor(
+  Loop: uint64
+): cpointer of InterfacePrefix external Pulse name 'pa_mainloop_get_api';
+
+function Prepare(Loop: uint64; Usec: int32): int32 external Pulse name 'pa_mainloop_prepare';
+
+function Poll(Loop: uint64): int32 external Pulse name 'pa_mainloop_poll';
+
+function Dispatch(Loop: uint64): int32 external Pulse name 'pa_mainloop_dispatch';
+
+function NewContext(
+  Api: cpointer of InterfacePrefix;
+  Name: string
+): uint64 external Pulse name 'pa_context_new';
+
+function Start(
+  Context: uint64;
+  Server: uint64;
+  Flags: uint32;
+  Spawn: uint64
+): int32 external Pulse name 'pa_context_connect';
+
+function State(Context: uint64): int32 external Pulse name 'pa_context_get_state';
+
+function Failure(Context: uint64): int32 external Pulse name 'pa_context_errno';
+
+procedure Disconnect(Context: uint64) external Pulse name 'pa_context_disconnect';
+
+procedure ReleaseContext(Context: uint64) external Pulse name 'pa_context_unref';
+
+procedure Wake(Api: uint64; Event: uint64; Id: int32; Flags: int32; User: uint64);
+begin
+  Signals.Consume(Id);
+end procedure;
+
+// Translate the last failure on Server while opening a device.
+public function Problem(Server: Client): Pcm.AudioError;
+requires Server.Context <> 0;
+begin
+  const Code: int32 := Failure(Server.Context);
+  case Code of
+    when 1, 9:
+      return Pcm.AudioError.AccessDenied;
+    when 5, 6, 13:
+      return Pcm.AudioError.NoOutput;
+    when 8:
+      return Pcm.AudioError.OutputTimeout;
+    when 11, 12:
+      return Pcm.AudioError.DeviceLost;
+    when 19:
+      return Pcm.AudioError.UnsupportedFormat;
+    when 26:
+      return Pcm.AudioError.DeviceBusy;
+    else
+      return Pcm.AudioError.DeviceError(cast Code as int64);
+  end case;
+end function;
+
+// Dispatch one iteration on Server. Return false when the wait reaches Milliseconds.
+public function Step(Server: Client; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
+requires (Server.Loop <> 0) and (Milliseconds <= 2000);
+begin
+  const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + Milliseconds;
+  if (Prepare(Server.Loop, cast (Milliseconds * 1000) as int32) < 0) or (Poll(Server.Loop) < 0) then
+    return Error(Pcm.AudioError.DeviceLost);
+  end if;
+  const Count: int32 := Dispatch(Server.Loop);
+  if (Count < 0) or (State(Server.Context) >= 5) then
+    return Error(Problem(Server));
+  end if;
+
+  return Ok((Count > 0) or (Time.MonotonicMilliseconds().Unwrap() < Until));
+end function;
+
+// Wait for the next event before the startup deadline on Server.
+public function Advance(Server: Client): result of (boolean, Pcm.AudioError);
+requires Server.Loop <> 0;
+begin
+  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  if Now >= Server.Deadline then
+    return Error(Pcm.AudioError.StartupTimeout);
+  end if;
+
+  return Step(Server, Server.Deadline - Now);
+end function;
+
+// Release Server after its streams and operations.
+public procedure Close(Server: Client);
+requires (Server.Context <> 0) and (Server.Loop <> 0);
+begin
+  Disconnect(Server.Context);
+  ReleaseContext(Server.Context);
+  FreeLoop(Server.Loop);
+end procedure;
+
+function Connect(Server: Client): result of (Client, Pcm.AudioError);
+begin
+  // PA_CONTEXT_NOAUTOSPAWN keeps discovery free of server startup.
+  if Start(Server.Context, 0, 1, 0) < 0 then
+    return Error(Problem(Server));
+  end if;
+
+  while State(Server.Context) <> 4 do
+    discard try Advance(Server);
+  end while;
+
+  return Ok(Server);
+end function;
+
+// Connect before Deadline. Control is the eventfd plus one or zero for discovery.
+public function Open(Control: uint64; Deadline: uint64): result of (Client, Pcm.AudioError);
+ensures (Value: result of (Client, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Context <>
+  0);
+begin
+  if not C.Available(NewLoop) then
+    return Error(Pcm.AudioError.NoOutput);
+  end if;
+  const Loop: uint64 := NewLoop();
+  if Loop = 0 then
+    return Error(Pcm.AudioError.SessionUnavailable);
+  end if;
+  const Api: cpointer of InterfacePrefix := ApiFor(Loop);
+  if Control <> 0 then
+    const Hook: Notify := C.Callback(Wake);
+    const Add: Watch := C.Load(Api.Add);
+    if Add(C.Erase(Api), cast (Control - 1) as int32, 1, Hook, 0) = 0 then
+      FreeLoop(Loop);
+      return Error(Pcm.AudioError.SessionUnavailable);
+    end if;
+  end if;
+
+  const Context: uint64 := NewContext(Api, 'FPAS');
+  if Context = 0 then
+    FreeLoop(Loop);
+    return Error(Pcm.AudioError.SessionUnavailable);
+  end if;
+  const Server: Client := Client(Loop := Loop, Context := Context, Deadline := Deadline);
+  const Ready: result of (Client, Pcm.AudioError) := Connect(Server);
+  if not Ready.IsOk() then
+    Close(Server);
+  end if;
+
+  return Ready;
+end function;
+#endif
+
+end unit;
+

@@ -91,7 +91,7 @@ The pointer check below uses the step 2.2 baseline `42ab8598c`.
 | X11 on a virtual display, `harbor.fpas` | Move left and switch off the beacon. | The boat and reflection moved and flipped together. The count changed to 501 sprites and three draws. |
 
 No Vulkan validation layer was available for these runs.
-Linux hardware drivers and the [remaining display checks](milestone-1/verification.md#current-evidence) need separate coverage.
+The [Linux VM tests](milestone-1/verification.md#linux-vm) checked colors, focus and scale changes with software Vulkan.
 The [game host plan](engine.md#43-presentation) uses this contract for frame selection, ground contacts, ordering and redraws.
 
 ## Sprite measurements

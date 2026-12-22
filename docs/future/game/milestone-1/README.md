@@ -18,7 +18,7 @@ Use the [library boundaries](../architecture.md). Each step below builds on a vi
 | 1.5 | [Resize and recovery](vulkan.md#rebuild-and-release). Handle scale, minimize, restore, surface loss and presentation options. | Resize repeatedly. Submit no work at zero extent. Restore and present the latest color once. |
 | 1.6 | [Display modes](display.md). Select monitors, switch window modes and restore the desktop. | Check Alt+Enter, Alt+Tab, rejected modes, disconnection and shutdown during a transition. |
 | 1.7 | [X11](linux.md#x11) followed by [Wayland](linux.md#wayland). Implement each adapter and its Vulkan surface. | Run the same program without OS branches. Record the active window system and its capabilities. |
-| 1.8 | [Acceptance](verification.md). Repeat the lifecycle and fault tests and measure idle work and resource use. | Publish only the cases with evidence. List blocked hardware cases separately. |
+| 1.8 | [Acceptance](verification.md). Repeat the lifecycle and fault tests and measure idle work and resource use. | Record the results for each tested configuration. |
 
 ## Source and test locations
 

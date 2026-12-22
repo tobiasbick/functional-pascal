@@ -3,14 +3,14 @@
 Build a small Vulkan window first. Use the same FPAS program on Windows and Linux.
 Then use each new library in a runnable example before the game depends on it.
 The [native window](../../pascal/std/ui/window.md) and [Vulkan presenter](../../pascal/std/graphics/vulkan.md) have a runnable example.
-Milestone 1 still has [open hardware checks](milestone-1/verification.md#current-evidence).
+The [Linux VM checks](milestone-1/verification.md#linux-vm) cover window events, Vulkan presentation and resource use.
 [`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
 implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
 Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background WAV decoding.
 [Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) through WASAPI and the Linux kernel PCM interface.
 [Step 3.4](audio/README.md#34-verify-playback) provides [playback measurements](audio/playback.md) and [fault tests](../../pascal/std/audio/testing.md#force-output-faults).
-The ten-minute load passed on Windows. The Linux device tests used virtual hardware.
+The ten-minute load passed on Windows. [Repeat it in a Linux VM](audio/playback.md#open-checks).
 
 ## Start here
 

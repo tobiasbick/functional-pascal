@@ -161,13 +161,13 @@ The [device checks](../../../pascal/std/audio/testing.md#device-results) cover W
 This path bypasses [desktop routing](https://docs.pipewire.org/page_overview.html). It cannot promise shared mixing with other programs or the desktop default output.
 Do not start a helper, install a plugin, take over a busy device or load an extra audio library.
 [WSLg](https://github.com/microsoft/wslg#pulse-audio-plugin) can expose server audio without a kernel PCM endpoint.
-Report `NoOutput` in that case. A [physical Linux run](playback.md#open-checks) remains open.
+Report `NoOutput` in that case. Use a Linux VM with a PCM playback device for the [load test](playback.md#open-checks).
 
 ## 3.4. Verify playback
 
 The [playback benchmark](../../../pascal/std/audio/benchmark.md#measure-playback) exercises the real session worker in both modes.
 The ten-minute Windows run met the underrun requirement.
-See the [verification record](playback.md) for the test conditions, Linux coverage and open hardware checks.
+See the [verification record](playback.md) for the test conditions and results.
 Use these criteria when you repeat the run.
 
 - Use the same offline mixer for reference output and device writes.

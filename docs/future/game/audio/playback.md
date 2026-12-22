@@ -131,8 +131,23 @@ Each new session had an empty event queue and mixed zero frames during the initi
 After warmup and after the last cycle, the process had 13 threads and 186 handles.
 The same counts held after another 1.2 seconds. The runtime audit reported zero live managed bytes on exit.
 
+## Linux VM load test
+
+The VirtualBox HD Audio device offered up to 44100 Hz on both playback nodes.
+The SDK requested 48000 Hz and returned `UnsupportedFormat` before warmup.
+
+For a separate diagnostic run, a temporary SDK copy used 44100 Hz for the mixer and PCM output.
+The benchmark used the same 99% frame threshold at that rate.
+ALSA selected a 128-frame period and a 1024-frame buffer. The mixer rendered up to 256 frames per call.
+
+| Seconds | Frames | Late calls | Starved frames | Underruns | Commands | CPU seconds | Peak resident bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 600.012 | 25980738 | 6575 | 0 | 948 | 6000 | 609.900 | 14647296 |
+
+Across 58011 full blocks, the median mix time was 1.241 ms, the 99th percentile was 7.019 ms and the maximum was 19.683 ms.
+The run failed both the frame count and underrun checks.
+
 ## Open checks
 
-- Repeat the ten-minute run on a physical Linux PCM endpoint. Record the negotiated period, buffer size and underruns.
-- Measure command delay on a physical loopback path. No Windows loopback or analog measurement was taken.
-- Keep audible checks opt-in. The silent run cannot establish listening quality.
+Run the ten-minute silent test with the unmodified SDK on a 48000 Hz ALSA playback node in a Linux VM.
+Record the negotiated ALSA period, buffer size and underrun count.

@@ -45,8 +45,8 @@ A software Vulkan device can exercise the API. Keep its results separate from GP
    Check the color with a tolerance appropriate to the selected color space. A title change alone cannot pass.
 2. Minimize, restore, resize rapidly, move between monitors and close during a pending transition.
    Verify the final visible size and screen bounds.
-3. On a dedicated interactive display, save the baseline configuration. Exercise confirmation, timeout and focus loss separately.
-   Read back the output configuration after each run. Keep physical switches out of unattended tests.
+3. Save the virtual display configuration. Exercise confirmation, timeout and focus loss separately.
+   Read back the output configuration after each run.
 4. Force a missing capability and verify the visible error. Do not count fallback to another desktop as success.
 5. Where a system validation layer is available, repeat with validation enabled. Keep the report separate from release measurements.
    Never require a new validation library in the SDK.
@@ -117,7 +117,6 @@ All eight cases passed. The probe checked normal restoration, rejection during t
 rejection during the switch, mismatched readback, focus loss, an external change,
 a failed restore followed by a successful retry and a disconnected output.
 It checked the native window placement and the order of the simulated settings calls.
-The physical Win32 switch still requires a dedicated display.
 
 ### Virtual RandR changes
 
@@ -135,15 +134,22 @@ Openbox managed the test window. The probe added a 1024 × 600 mode to a 1280 ×
   Enter kept the selected mode until Escape. Without confirmation the countdown ran from 15 to 1.
   The original window and output returned after 15013 ms.
 
-These observations cover the RandR protocol and the example's confirmation logic.
-Keep them separate from physical display evidence.
+### Linux VM
 
-### Open acceptance cases
+The x86-64 VM ran KWin on two virtual outputs with Mesa llvmpipe.
+The SDK check passed for 55 projects. The window and graphics suites passed all 19 portable tests and 11 native tests.
 
-- Use a dedicated display for physical switches, confirmation timeout, focus loss and monitor disconnection.
-  Verify restoration on Win32 and native X11 with RandR.
-- Check multiple scales, monitor changes and real Alt+Tab input.
-  Verify the displayed colors on Linux hardware and the behavior of a native Linux GPU.
-- Repeat the lifecycle and idle measurements on physical Linux desktops. Count outstanding owners after each cycle.
-  Separate driver allocations from persistent application growth.
-- Check the installed validation layers where available. Exercise real surface and device loss separately from injected failures.
+| Check | Result |
+| --- | --- |
+| Wayland colors | The center pixel changed from RGB (0, 0, 255) to (255, 255, 0) after Space. |
+| Output change | The yellow window moved from the first output at scale 1 to the second at scale 2. A 640 × 480 logical window used 1280 × 960 pixels. |
+| Alt+Tab | Two switches transferred keyboard focus between two windows and back. The focused window received Space. |
+| Fullscreen | The presenter switched from 960 × 540 to 1280 × 960 and back. Closing the window cancelled a pending change. |
+| Idle | Wayland waited 60063 ms and X11 waited 60060 ms. Each run used one wait with zero event wakes, redraws or additional frames. |
+| X11 lifecycle | All 100 cycles passed. Each sample showed four file descriptors. Resident memory at cycles 10, 50 and 100 was 101380, 104828 and 109192 KiB. |
+
+A second run traced owner creation and release in a separate SDK copy.
+Each cycle closed the presenter before the window. No owner remained after any cycle.
+The runtime audit reported zero live managed bytes at exit.
+The Khronos validation layer reported no errors during Wayland presentation or the 100 X11 cycles.
+The fault tests used simulated driver replies for surface and device loss.

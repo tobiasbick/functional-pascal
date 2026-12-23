@@ -1,0 +1,169 @@
+// [Documentation](../../../../../../docs/pascal/std/game/travel.md)
+
+unit Isles.Art.Signs;
+
+uses Isles.Art.Captions as Text;
+uses Isles.Art.Ink as Ink;
+uses Isles.Travel as Travel;
+
+procedure Fence(var Page: Ink.Sheet);
+begin
+  for X: int32 in [16, 29] do
+    Ink.Box(var Page, X, 156, 4, 17, $422f3d);
+    Ink.Box(var Page, X + 1, 157, 2, 14, $d78355);
+    Ink.Box(var Page, X + 1, 157, 2, 2, $ffdf99);
+  end for;
+
+  Ink.Box(var Page, 12, 159, 24, 9, $542e39);
+  Ink.Box(var Page, 13, 160, 22, 6, $d94946);
+  for I: int32 := 0 to 4 do
+    for X: int32 in [13, 21, 29] do
+      Ink.Box(var Page, X + (4 - I) div 2, 160 + I, 4, 1, $ffebbb);
+    end for;
+  end for;
+end procedure;
+
+procedure Traveler(var Page: Ink.Sheet);
+begin
+  // A red hood, a teal cloak and a small hand lantern.
+  for X: int32 := 224 to 244 do
+    Ink.Pixel(var Page, X, 311, $1e3544, 120);
+    Ink.Pixel(var Page, X, 312, $1e3544, 90);
+  end for;
+
+  Ink.Box(var Page, 229, 307, 10, 5, $302a3b);
+  Ink.Box(var Page, 233, 310, 2, 2, $567466);
+  Ink.Box(var Page, 227, 302, 13, 7, $182e42);
+  Ink.Box(var Page, 226, 305, 15, 4, $182e42);
+  Ink.Box(var Page, 228, 303, 11, 5, $147076);
+  Ink.Box(var Page, 230, 303, 5, 5, $2fb4a6);
+  Ink.Box(var Page, 234, 303, 2, 5, $ffe296);
+  Ink.Box(var Page, 226, 300, 6, 3, $b73750);
+  Ink.Box(var Page, 225, 300, 5, 1, $ff8446);
+  Ink.Box(var Page, 227, 291, 13, 12, $382638);
+  Ink.Box(var Page, 229, 289, 9, 15, $382638);
+  Ink.Box(var Page, 228, 292, 11, 9, $c23d44);
+  Ink.Box(var Page, 230, 290, 7, 11, $ff7048);
+  Ink.Box(var Page, 231, 291, 5, 1, $ffb657);
+  Ink.Box(var Page, 230, 295, 10, 7, $382638);
+  Ink.Box(var Page, 232, 296, 7, 5, $ffcb83);
+  Ink.Box(var Page, 233, 297, 1, 2, $342e40);
+  Ink.Box(var Page, 237, 297, 1, 2, $342e40);
+  Ink.Box(var Page, 229, 302, 9, 2, $ff7947);
+  Ink.Box(var Page, 239, 303, 4, 3, $513a37);
+  Ink.Box(var Page, 241, 300, 2, 8, $412f39);
+  Ink.Box(var Page, 240, 304, 5, 6, $402937);
+  Ink.Box(var Page, 241, 305, 3, 4, $ffb329);
+  Ink.Box(var Page, 242, 306, 1, 2, $fffdb7);
+end procedure;
+
+procedure Symbols(var Page: Ink.Sheet);
+begin
+  Ink.Box(var Page, 256, 288, 3, 19, $563138);
+  Ink.Box(var Page, 257, 289, 1, 17, $ffdf91);
+  for I: int32 := 0 to 10 do
+    Ink.Box(var Page, 259 + I, 289 + I div 3, 1, 10 - 2 * (I div 3), $782d41);
+    Ink.Box(var Page, 259 + I, 290 + I div 3, 1, 7 - 2 * (I div 3), $ff5c42);
+  end for;
+
+  Ink.Box(var Page, 260, 292, 4, 3, $ffed89);
+  for I: int32 := 0 to 8 do
+    Ink.Box(var Page, 274 + I, 289 + I, 5, 5, $67243b);
+    Ink.Box(var Page, 282 - I, 289 + I, 5, 5, $67243b);
+  end for;
+
+  for I: int32 := 0 to 8 do
+    Ink.Box(var Page, 275 + I, 290 + I, 3, 3, $ff7960);
+    Ink.Box(var Page, 283 - I, 290 + I, 3, 3, $ff7960);
+  end for;
+
+  Ink.Box(var Page, 300, 288, 5, 5, $77412e);
+  Ink.Box(var Page, 301, 289, 3, 3, $fff495);
+end procedure;
+
+procedure Badge(var Page: Ink.Sheet; Amount: int32; Active: boolean);
+begin
+  const X: int32 := 18 * (Amount - 1);
+  const Y: int32 := if Active then
+    301
+  else
+    288
+  end if;
+  const Rim: int64 := if Active then
+    $7b4134
+  else
+    $116271
+  end if;
+  const Fill: int64 := if Active then
+    $ffe270
+  else
+    $163e55
+  end if;
+  const Light: int64 := if Active then
+    $fff6bf
+  else
+    $6ef4d4
+  end if;
+  const Color: int64 := if Active then
+    $51293a
+  else
+    $ceffeb
+  end if;
+  const Gap: int32 := if Amount < 10 then
+    2
+  else
+    0
+  end if;
+  Ink.Box(var Page, X + Gap + 2, Y, 13 - Gap * 2, 13, Rim);
+  Ink.Box(var Page, X + Gap, Y + 2, 17 - Gap * 2, 9, Rim);
+  Ink.Box(var Page, X + Gap + 1, Y + 2, 15 - Gap * 2, 9, Fill);
+  Ink.Box(var Page, X + Gap + 2, Y + 1, 13 - Gap * 2, 10, Fill);
+  Ink.Box(var Page, X + Gap + 2, Y + 1, 13 - Gap * 2, 1, Light);
+  Text.Label(
+    var Page, X + (if Amount < 10 then
+      6
+    else
+      3
+    end if), Y + 3, $"{Amount}", Color
+  );
+end procedure;
+
+procedure Panels(var Page: Ink.Sheet);
+begin
+  Text.Panel(var Page, 0, 264, 279, false);
+  Text.Label(var Page, 9, 270, 'LMB', $ffca69);
+  Text.Label(var Page, 33, 270, 'MOVE', $eaf4da);
+  Text.Label(var Page, 73, 270, 'RMB', $ffca69);
+  Text.Label(var Page, 97, 270, 'FENCE', $eaf4da);
+  Text.Label(var Page, 145, 270, 'R', $ffca69);
+  Text.Label(var Page, 157, 270, 'REST', $eaf4da);
+  Text.Label(var Page, 201, 270, 'Z', $ffca69);
+  Text.Label(var Page, 213, 270, 'ZOOM', $eaf4da);
+  Text.Panel(var Page, 0, 315, 83, false);
+  Text.Label(var Page, 9, 321, 'POINTS', $95f2d2);
+  Text.Panel(var Page, 86, 315, 80, false);
+  Text.Label(var Page, 98, 321, 'COST', $ffca69);
+  Text.Panel(var Page, 170, 315, 80, false);
+  Text.Label(var Page, 189, 321, 'TOO FAR', $ff9674);
+  for I: int32 := 0 to 9 do
+    Text.Label(var Page, 264 + I * 6, 321, $"{I}", $fff5bc);
+  end for;
+end procedure;
+
+// Paint the traveler, barriers, route signs and cost labels on Page.
+public procedure Paint(var Page: Ink.Sheet);
+requires (Page.Length() = Ink.Count) and (Travel.Allowance <= 12);
+begin
+  Fence(var Page);
+  Traveler(var Page);
+  Symbols(var Page);
+  for I: int32 := 1 to cast Travel.Allowance as int32 do
+    Badge(var Page, I, false);
+    Badge(var Page, I, true);
+  end for;
+
+  Panels(var Page);
+end procedure;
+
+end unit;
+

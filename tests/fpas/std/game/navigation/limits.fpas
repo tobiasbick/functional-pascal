@@ -1,0 +1,163 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Limits;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+@Test.Fact
+procedure InvalidInputsAndBlockedOriginsDoNotProduceRoutesOrRanges();
+begin
+  const A: T.Cell := T.Cell();
+  const B: T.Cell := F.At(1, 0);
+  const Outside: T.Cell := F.At(2, 0);
+  var Board: T.Board := F.Map(T.Topology.Square, A, B);
+  const P: N.Rules := F.Rules();
+  const Invalid: N.Rules := F.Rules() with
+    MaxCells := 0;
+  end with;
+  const TooLarge: N.Rules := P with
+    MaxCells := 1073741825;
+  end with;
+  Assert.IsTrue(
+    N.Reachable(Board, A, 3, TooLarge) is Error(N.NavigationError.InvalidLimit(1073741825))
+  );
+  Assert.IsTrue(N.Reachable(Board, A, -1, P) is Error(N.NavigationError.InvalidBudget(-1)));
+  Assert.IsTrue(N.FindPath(Board, A, B, Invalid) is Error(N.NavigationError.InvalidLimit(0)));
+  Assert.IsTrue(N.StepCost(Board, A, B, Invalid) is Error(N.NavigationError.InvalidLimit(0)));
+  Assert.IsTrue(N.Reachable(Board, A, 0, Invalid) is Error(N.NavigationError.InvalidLimit(0)));
+  Assert.IsTrue(
+    N.FindPath(Board, Outside, B, P) is Error(N.NavigationError.Tile(T.TileError.Outside(_)))
+  );
+  Assert.IsTrue(
+    N.FindPath(Board, A, Outside, P) is Error(N.NavigationError.Tile(T.TileError.Outside(_)))
+  );
+  Assert.IsTrue(
+    N.StepCost(Board, A, Outside, P) is Error(N.NavigationError.Tile(T.TileError.Outside(_)))
+  );
+
+  F.SetCost(var Board, A, 0);
+  Assert.IsTrue(N.StepCost(Board, B, A, P).Unwrap() is None);
+  Assert.IsTrue(N.StepCost(Board, A, B, P) is Error(N.NavigationError.BlockedStart(_)));
+  Assert.IsTrue(N.FindPath(Board, A, A, P) is Error(N.NavigationError.BlockedStart(_)));
+  Assert.IsTrue(N.Reachable(Board, A, 0, P) is Error(N.NavigationError.BlockedStart(_)));
+end procedure;
+
+@Test.Fact
+procedure NonpositivePricesAreErrorsEvenWhenAnEdgeWouldAppearFree();
+begin
+  const A: T.Cell := T.Cell();
+  const B: T.Cell := F.At(1, 0);
+  const Board: T.Board := F.Map(T.Topology.Square, A, B);
+  for Amount: int32 in [0, -7, -2147483648] do
+    const P: N.Rules := F.Rules() with
+      Cost := function(Origin: N.Location; Destination: N.Location): option of int32 begin
+        Assert.Equal(A, Origin.Position);
+        Assert.Equal(B, Destination.Position);
+        return Some(Amount);
+      end function;
+    end with;
+    Assert.IsTrue(N.StepCost(Board, A, B, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
+    Assert.IsTrue(N.FindPath(Board, A, B, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
+    Assert.IsTrue(N.Reachable(Board, A, 1, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure IncompleteReadsAreErrorsInsteadOfPartialOrNegativeAnswers();
+begin
+  const A: T.Cell := F.At(-1, 0);
+  const B: T.Cell := F.At(2, 0);
+  var Board: T.Board := F.Map(T.Topology.Hexagonal, A, B);
+  const Small: N.Rules := F.Rules() with
+    MaxCells := 2;
+  end with;
+  Assert.IsTrue(N.FindPath(Board, A, B, Small) is Error(N.NavigationError.CellLimit(2)));
+  Assert.IsTrue(N.Reachable(Board, A, 3, Small) is Error(N.NavigationError.CellLimit(2)));
+  Assert.Equal(2, N.Reachable(Board, A, 1, Small).Unwrap().Entries().Length());
+
+  discard T.Unload(var Board, T.Cell()).Unwrap();
+  Assert.IsTrue(
+    N.FindPath(Board, A, B, F.Rules()) is Error(N.NavigationError.Tile(T.TileError.Missing(_)))
+  );
+  Assert.IsTrue(
+    N.Reachable(Board, A, 3, F.Rules()) is Error(N.NavigationError.Tile(T.TileError.Missing(_)))
+  );
+  Assert.IsTrue(
+    N.StepCost(
+      Board,
+      A,
+      T.Cell(),
+      F.Rules()
+    ) is Error(N.NavigationError.Tile(T.TileError.Missing(_)))
+  );
+  Assert.Equal(1, N.Reachable(Board, A, 0, F.Rules()).Unwrap().Entries().Length());
+end procedure;
+
+@Test.Fact
+procedure WideTotalsRemainExactAtCoordinateLimits();
+begin
+  for Base: int32 in [-2147483648, 2147483645] do
+    const A: T.Cell := F.At(Base, Base);
+    const B: T.Cell := F.At(Base + 1, Base);
+    const C: T.Cell := F.At(Base + 2, Base);
+    var Board: T.Board := F.Map(T.Topology.Hexagonal, A, C);
+    F.SetCost(var Board, B, 2147483647);
+    F.SetCost(var Board, C, 2147483647);
+    const Path: N.Route := N.FindPath(Board, A, C, F.Rules()).Unwrap();
+    Assert.Equal(Some(4294967294), Path.Cost());
+    Assert.IsFalse(N.Reachable(Board, A, 4294967293, F.Rules()).Unwrap().Contains(C));
+    Assert.Equal(Path.Cost(), N.Reachable(Board, A, 4294967294, F.Rules()).Unwrap().Cost(C));
+    F.Walk(Board, F.Rules(), Path);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AStarFollowsTheGoalOnASparseFullWidthGrid();
+begin
+  const Grid: T.Grid := T.Grid(
+    First := F.At(-2147483648, -2147483648),
+    Last := F.At(2147483647, 2147483647)
+  );
+  var Board: T.Board := T.Board.Open(T.Settings(Grid := Grid, Capacity := 1)).Unwrap();
+  discard T.Load(var Board, T.Cell(), F.Plain).Unwrap();
+  const P: N.Rules := F.Rules() with
+    MaxCells := 63;
+  end with;
+  const Path: N.Route := N.FindPath(Board, F.At(5, 5), F.At(25, 5), P).Unwrap();
+  Assert.Equal(Some(20), Path.Cost());
+  Assert.Equal(1, Path.Regions().Length());
+  F.Walk(Board, P, Path);
+  Assert.IsTrue(N.Reachable(Board, F.At(5, 5), 20, P) is Error(N.NavigationError.CellLimit(63)));
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure FullDefaultRangeFitsExactlyAndSpansAllResidentRegions();
+begin
+  const Goal: T.Cell := F.At(255, 255);
+  const Grid: T.Grid := T.Grid(First := T.Cell(), Last := Goal, Kind := T.Topology.Hexagonal);
+  var Board: T.Board := T.Board.Open(T.Settings(Grid := Grid)).Unwrap();
+  for Y: int32 := 0 to 7 do
+    for X: int32 := 0 to 7 do
+      discard T.Load(var Board, F.At(X, Y), F.Plain).Unwrap();
+    end for;
+  end for;
+
+  const Area: N.Area := N.Reachable(Board, T.Cell(), 510, F.Rules()).Unwrap();
+  Assert.Equal(65536, Area.Entries().Length());
+  Assert.Equal(64, Area.Regions().Length());
+  Assert.Equal(Some(510), Area.Cost(Goal));
+  Assert.Equal(Goal, Area.Entries()[65535].Position);
+  Assert.IsTrue(Area.IsCurrent(Board, F.Rules()));
+  const Path: N.Route := N.FindPath(Board, T.Cell(), Goal, F.Rules()).Unwrap();
+  Assert.Equal(Area.Cost(Goal), Path.Cost());
+  Assert.Equal(511, Path.Steps().Length());
+end procedure;
+
+end unit;
+

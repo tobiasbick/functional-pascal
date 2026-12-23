@@ -1,0 +1,135 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Paths;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+@Test.Fact
+procedure EqualPricesKeepGridOrderAcrossRegionsAndInsertionOrders();
+begin
+  const Start: T.Cell := F.At(-1, -1);
+  const Goal: T.Cell := F.At(1, 1);
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    const Grid: T.Grid := T.Grid(First := Start, Last := Goal, Kind := Kind);
+    const Board: T.Board := F.Load(Grid, false);
+    const Other: T.Board := F.Load(Grid, true);
+    const Path: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+    Assert.Equal(N.Status.Found, Path.Status());
+    Assert.Equal(Start, Path.Start());
+    Assert.Equal(Goal, Path.Goal());
+    Assert.Equal(Some(4), Path.Cost());
+    Assert.Equal(5, Path.Steps().Length());
+    Assert.Equal(F.At(0, -1), Path.Steps()[1].Position);
+    Assert.Equal(F.At(1, -1), Path.Steps()[2].Position);
+    Assert.Equal(F.At(1, 0), Path.Steps()[3].Position);
+    F.Walk(Board, F.Rules(), Path);
+    Assert.Equal(Path.Steps(), N.FindPath(Other, Start, Goal, F.Rules()).Unwrap().Steps());
+    Assert.IsTrue(Path.IsCurrent(Other, F.Rules()));
+
+    const Area: N.Area := N.Reachable(Board, Start, 4, F.Rules()).Unwrap();
+    Assert.Equal(9, Area.Entries().Length());
+    Assert.Equal(Path.Cost(), Area.Cost(Goal));
+    Assert.Equal(F.At(0, -1), Area.Entries()[1].Position);
+    Assert.Equal(F.At(-1, 0), Area.Entries()[2].Position);
+    Assert.Equal(Area.Entries(), N.Reachable(Other, Start, 4, F.Rules()).Unwrap().Entries());
+    Assert.Equal(4, Area.Regions().Length());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ZeroStepsAndZeroBudgetReadOnlyTheStartingCell();
+begin
+  const Board: T.Board := F.Map(T.Topology.Hexagonal, F.At(-2, -2), F.At(2, 2));
+  const P: N.Rules := F.Rules() with
+    MaxCells := 1;
+  end with;
+  const Start: T.Cell := T.Cell();
+  const Path: N.Route := N.FindPath(Board, Start, Start, P).Unwrap();
+  const Area: N.Area := N.Reachable(Board, Start, 0, P).Unwrap();
+
+  Assert.Equal(Some(0), Path.Cost());
+  Assert.Equal(1, Path.Steps().Length());
+  Assert.Equal(Path.Steps(), Area.Entries());
+  Assert.Equal(Start, Area.Start());
+  Assert.Equal(0, Area.Budget());
+  Assert.IsTrue(Area.Contains(Start));
+  Assert.IsFalse(Area.Contains(F.At(-1, 0)));
+  Assert.IsTrue(Area.Cost(F.At(99, 99)) is None);
+  Assert.IsTrue(N.StepCost(Board, Start, Start, P).Unwrap() is None);
+  Assert.IsTrue(N.StepCost(Board, Start, F.At(2, 1), P).Unwrap() is None);
+  F.Walk(Board, P, Path);
+end procedure;
+
+@Test.Fact
+procedure OccupantsAndWallsGiveDifferentCompleteAnswers();
+begin
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    const Start: T.Cell := F.At(-2, 0);
+    const Goal: T.Cell := F.At(2, 0);
+    var Board: T.Board := F.Map(Kind, Start, Goal);
+    discard T.Place(var Board, T.Footprint.At(Goal, [T.Cell()]).Unwrap(), 7).Unwrap();
+    const Blocked: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+    Assert.Equal(N.Status.Blocked, Blocked.Status());
+    Assert.IsTrue(Blocked.Cost() is None);
+    Assert.Equal(0, Blocked.Steps().Length());
+    Assert.Equal(2, Blocked.Regions().Length());
+    Assert.IsTrue(Blocked.IsCurrent(Board, F.Rules()));
+    discard T.Remove(var Board, Goal).Unwrap();
+    Assert.IsFalse(Blocked.IsCurrent(Board, F.Rules()));
+
+    F.SetCost(var Board, T.Cell(), 0);
+    const NoPath: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+    Assert.Equal(N.Status.Unreachable, NoPath.Status());
+    Assert.Equal(0, NoPath.Steps().Length());
+    Assert.IsTrue(NoPath.Cost() is None);
+    Assert.IsFalse(N.Reachable(Board, Start, 10, F.Rules()).Unwrap().Contains(Goal));
+    F.SetCost(var Board, T.Cell(), 1);
+    Assert.IsFalse(NoPath.IsCurrent(Board, F.Rules()));
+    Assert.Equal(Some(4), N.FindPath(Board, Start, Goal, F.Rules()).Unwrap().Cost());
+  end for;
+end procedure;
+
+function Toll(Origin: N.Location; Destination: N.Location): option of int32;
+begin
+  if Destination.Position.X < Origin.Position.X then
+    return None;
+  end if;
+
+  if (Origin.Position = T.Cell()) and (Destination.Position = F.At(1, 0)) then
+    return Some(9);
+  end if;
+
+  return Some(1);
+end function;
+
+@Test.Fact
+procedure CheaperLaterLabelsReplaceExpensiveEdgesAndSkipObsoleteQueueEntries();
+begin
+  const Start: T.Cell := T.Cell();
+  const Goal: T.Cell := F.At(2, 0);
+  const Board: T.Board := F.Map(T.Topology.Square, Start, F.At(2, 1));
+  const Policy: N.Rules := F.Rules() with
+    Cost := Toll;
+  end with;
+  const Path: N.Route := N.FindPath(Board, Start, Goal, Policy).Unwrap();
+  const Area: N.Area := N.Reachable(Board, Start, 20, Policy).Unwrap();
+
+  Assert.Equal(Some(cast 9 as int32), N.StepCost(Board, Start, F.At(1, 0), Policy).Unwrap());
+  Assert.IsTrue(N.StepCost(Board, F.At(1, 0), Start, Policy).Unwrap() is None);
+  Assert.Equal(Some(4), Path.Cost());
+  Assert.Equal(F.At(0, 1), Path.Steps()[1].Position);
+  Assert.Equal(6, Area.Entries().Length());
+  Assert.Equal(Some(3), Area.Cost(F.At(1, 0)));
+  Assert.Equal(Path.Cost(), Area.Cost(Goal));
+  Assert.Equal(N.Status.Unreachable, N.FindPath(Board, Goal, Start, Policy).Unwrap().Status());
+  Assert.IsFalse(N.Reachable(Board, Start, 3, Policy).Unwrap().Contains(Goal));
+  F.Walk(Board, Policy, Path);
+end procedure;
+
+end unit;
+

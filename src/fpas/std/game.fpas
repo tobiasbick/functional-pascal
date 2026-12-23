@@ -3,8 +3,8 @@
 unit Std.Game;
 
 uses Std.Collections.ArrayList as List;
-uses Std.Game.Input as Input;
-uses Std.Game.Timing as Timing;
+uses Std.Game.Loop.Input as Input;
+uses Std.Game.Loop.Timing as Timing;
 uses Std.Time as Time;
 
 // Fixed-rate simulation or explicit turn steps.

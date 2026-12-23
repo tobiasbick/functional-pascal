@@ -67,6 +67,7 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
   See the [controls and replay commands](../../docs/pascal/std/game/courier.md).
   Use `--jump` to [deliver three letters](../../docs/pascal/std/game/jump.md) across the walkways and freight stacks.
 - [Lantern Isles](game/isles/main.fpas). Place a workshop on a square or hexagonal island and change the projection.
+  Add `--travel` to [move a traveler](../../docs/pascal/std/game/travel.md) and check the cost of each destination.
   See the [controls and headless checks](../../docs/pascal/std/game/isles.md).
 
 ## Graphics

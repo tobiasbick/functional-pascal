@@ -123,7 +123,7 @@ end procedure;
 
 // Paint upright sprites and the trail marker in the second band of Page.
 public procedure Paint(var Page: Ink.Sheet);
-requires Page.Length() = 384 * 288;
+requires Page.Length() = Ink.Count;
 begin
   Shadow(var Page, 73, 170, 12);
   Pine(var Page, 77, 168, 7);

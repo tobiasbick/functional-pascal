@@ -53,6 +53,8 @@ begin
       return [17, 17, 10, 4, 4, 4, 4];
     when 'Z':
       return [31, 1, 2, 4, 8, 16, 31];
+    when '0':
+      return [14, 17, 19, 21, 25, 17, 14];
     when '1':
       return [4, 12, 4, 4, 4, 4, 14];
     when '2':
@@ -61,12 +63,25 @@ begin
       return [30, 1, 1, 14, 1, 1, 30];
     when '4':
       return [2, 6, 10, 18, 31, 2, 2];
+    when '5':
+      return [31, 16, 16, 30, 1, 1, 30];
+    when '6':
+      return [14, 16, 16, 30, 17, 17, 14];
+    when '7':
+      return [31, 1, 2, 4, 8, 8, 8];
+    when '8':
+      return [14, 17, 17, 14, 17, 17, 14];
+    when '9':
+      return [14, 17, 17, 15, 1, 1, 14];
     else
       return [0, 0, 0, 0, 0, 0, 0];
   end case;
 end function;
 
-procedure Label(var Page: Ink.Sheet; X: int32; Y: int32; Text: string; RGB: int64);
+// Draw Text in RGB on Page from X, Y, with six pixels per character.
+public procedure Label(var Page: Ink.Sheet; X: int32; Y: int32; Text: string; RGB: int64);
+requires (X >= 0) and (Y >= 0) and (Y <= Ink.Height - 7) and ((cast X as int64) + Text.Length() *
+  6 <= 384);
 begin
   var Pen: int32 := X;
   for Letter: char in Text do
@@ -83,7 +98,9 @@ begin
   end for;
 end procedure;
 
-procedure Panel(var Page: Ink.Sheet; X: int32; Y: int32; W: int32; Active: boolean);
+// Paint a panel of width W on Page at X, Y. Use gold when Active is set.
+public procedure Panel(var Page: Ink.Sheet; X: int32; Y: int32; W: int32; Active: boolean);
+requires (X >= 0) and (Y >= 0) and (W >= 5) and (X <= 384 - W) and (Y <= Ink.Height - 21);
 begin
   Ink.Box(var Page, X + 2, Y + 2, W - 4, 19, $143046);
   Ink.Box(var Page, X, Y + 2, W, 15, $143046);
@@ -122,7 +139,7 @@ end procedure;
 
 // Paint the island banner, projection tabs and placement hints on Page.
 public procedure Paint(var Page: Ink.Sheet);
-requires Page.Length() = 384 * 288;
+requires Page.Length() = Ink.Count;
 begin
   Panel(var Page, 0, 192, 109, false);
   Ink.Box(var Page, 8, 201, 11, 1, $ffb654);

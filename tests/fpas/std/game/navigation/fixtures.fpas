@@ -1,0 +1,110 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Fixtures;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test.Assert as Assert;
+
+// Return the logical cell with coordinates X and Y.
+public function At(X: int32; Y: int32): T.Cell;
+ensures (Value: T.Cell): (Value.X = X) and (Value.Y = Y);
+begin
+  return T.Cell(X := X, Y := Y);
+end function;
+
+// Return the base terrain cost for Position in an open region.
+public function Plain(Position: T.Cell): int64;
+ensures (Value: int64): Value = 1;
+begin
+  return 1;
+end function;
+
+// Load all two-cell regions of a small Grid, in reverse order when Reverse is set.
+public function Load(Grid: T.Grid; Reverse: boolean): T.Board;
+requires Grid.IsValid();
+ensures (Value: T.Board): Value.Config().Grid = Grid;
+begin
+  const Layout: T.Settings := T.Settings(Grid := Grid, Side := 2);
+  const First: T.Cell := Layout.Locate(Grid.First).Key;
+  const Last: T.Cell := Layout.Locate(Grid.Last).Key;
+  var Board: T.Board := T.Board.Open(Layout).Unwrap();
+  for Y: int32 := First.Y to Last.Y do
+    for X: int32 := First.X to Last.X do
+      const Key: T.Cell := if Reverse then
+        At(Last.X - (X - First.X), Last.Y - (Y - First.Y))
+      else
+        At(X, Y)
+      end if;
+      discard T.Load(var Board, Key, Plain).Unwrap();
+    end for;
+  end for;
+
+  return Board;
+end function;
+
+// Return an open board of topology Kind from First through Last.
+public function Map(Kind: T.Topology; First: T.Cell; Last: T.Cell): T.Board;
+requires (First.X <= Last.X) and (First.Y <= Last.Y);
+ensures (Value: T.Board): Value.Config().Grid.Kind = Kind;
+begin
+  return Load(T.Grid(First := First, Last := Last, Kind := Kind), false);
+end function;
+
+// Return whether Place has positive terrain and no building.
+function Passable(Place: N.Location): boolean;
+begin
+  return (Place.Tile.Terrain > 0) and (Place.Tile.Object is None);
+end function;
+
+// Return the entry cost from Origin to Destination, with a discount on roads.
+function Price(Origin: N.Location; Destination: N.Location): option of int32;
+requires Origin.Position <> Destination.Position;
+begin
+  return if Destination.Tile.Overlay is Some(_) then
+    Some(1)
+  else
+    Some(cast Destination.Tile.Terrain as int32)
+  end if;
+end function;
+
+// Return the terrain and road policy with default corner clearance.
+public function Rules(): N.Rules;
+ensures (Value: N.Rules): Value.Diagonals = N.Diagonal.BothOpen;
+begin
+  return N.Rules(Passable := Passable, Cost := Price);
+end function;
+
+// Set the movement cost of Position on Board to Amount. Zero blocks the cell.
+public procedure SetCost(var Board: T.Board; Position: T.Cell; Amount: int64);
+requires Board.Config().Grid.Contains(Position);
+ensures Board.Read(Position).Unwrap().Terrain = Amount;
+begin
+  discard T.SetLayer(var Board, Position, T.Layer.Terrain(Amount)).Unwrap();
+end procedure;
+
+// Check each step and cumulative cost of Route against actual movement on Board under Policy.
+public procedure Walk(Board: T.Board; Policy: N.Rules; Route: N.Route);
+requires Route.Status() = N.Status.Found;
+begin
+  const Steps: array of N.Visit := Route.Steps();
+  Assert.Equal(Route.Start(), Steps[0].Position);
+  Assert.Equal(Route.Goal(), Steps[Steps.Length() - 1].Position);
+  Assert.Equal(0, Steps[0].Cost);
+  var Paid: int64 := 0;
+  for I: int64 := 1 to Steps.Length() - 1 do
+    const Fee: int32 := N.StepCost(
+      Board,
+      Steps[I - 1].Position,
+      Steps[I].Position,
+      Policy
+    ).Unwrap().Unwrap();
+    Paid := Paid + (cast Fee as int64);
+    Assert.Equal(Paid, Steps[I].Cost);
+  end for;
+
+  Assert.Equal(Some(Paid), Route.Cost());
+end procedure;
+
+end unit;
+

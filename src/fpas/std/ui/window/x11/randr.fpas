@@ -256,10 +256,11 @@ begin
   end if;
 end function;
 
-// Enable output events for Data only when both the client and server support RandR 1.3.
+// Detect XWayland for Data even without RandR. Enable output events when both sides support RandR 1.3.
 public procedure Discover(Data: Storage.View);
 begin
   const Connection: uint64 := C.Load(Data.Instance);
+  C.Store(Data.X.Virtual, Detect(Connection, 'XWAYLAND') <> 0);
   if not C.Available(Negotiate) or not C.Available(Screen) or (Detect(Connection, 'RANDR') = 0) then
     return;
   end if;
@@ -280,7 +281,6 @@ begin
   end if;
 
   C.Store(Data.X.RandR, C.Load(ExtensionData.Base));
-  C.Store(Data.X.Virtual, Detect(Connection, 'XWAYLAND') <> 0);
 end procedure;
 
 function Resolution(Key: Display.Id; Value: Timing): Display.Resolution;

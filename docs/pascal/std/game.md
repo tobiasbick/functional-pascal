@@ -10,6 +10,7 @@ Try the complete loop in [Night Mail](game/courier.md).
 Use [`Std.Game.Physics2D`](game/physics2d.md) to move a body and resolve contacts on the [delivery route](game/jump.md).
 Use [`Std.Game.Tilemap`](game/tilemap.md) to store terrain and objects on square or hexagonal cells.
 [Lantern Isles](game/isles.md) switches projections and places a workshop across four regions.
+Use [`Std.Game.Navigation`](game/navigation.md) to find routes, show reachable cells and [move a traveler](game/travel.md).
 
 ## Start a session
 
@@ -206,4 +207,4 @@ The example holds the movement key and taps the space bar.
 The second tick moves the player from position 1 to 4. The view interpolates halfway between these positions.
 The example compares the model and all effects with two manual steps.
 
-[Session API](../../../src/fpas/std/game.fpas) · [Input queue](../../../src/fpas/std/game/input.fpas) · [Clock](../../../src/fpas/std/game/timing.fpas) · [Tests](game/testing.md) · [Standard library](README.md)
+[Session API](../../../src/fpas/std/game.fpas) · [Input queue](../../../src/fpas/std/game/loop/input.fpas) · [Clock](../../../src/fpas/std/game/loop/timing.fpas) · [Tests](game/testing.md) · [Standard library](README.md)

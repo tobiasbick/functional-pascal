@@ -1,0 +1,91 @@
+// [Documentation](../../../../../../docs/pascal/std/game/travel.md)
+
+unit Isles.Travel.Markers;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+
+uses Isles.Art.Ink as Ink;
+uses Isles.Travel as Travel;
+
+function Box(X: int32; Y: int32; W: int32; H: int32): G.Rect;
+begin
+  return G.Rect(X := X, Y := Y, Width := W, Height := H);
+end function;
+
+procedure Place(
+  var Items: array of S.Sprite;
+  Point: G.Point;
+  Source: G.Rect;
+  Lift: int32;
+  Level: int32
+);
+begin
+  const X: int32 := cast Point.X as int32;
+  const Y: int32 := (cast Point.Y as int32) - Lift;
+  Items := Items + [
+    S.Sprite(
+      Id := Items.Length(), Asset := Ink.Name, Source := Source, Ground := Some(Level),
+      Destination := Box(X, Y, Source.Width, Source.Height),
+      Pivot := G.Point(
+        X := cast (Source.Width div 2) as int64,
+        Y := cast (Source.Height div 2) as int64
+      )
+    )
+  ];
+end procedure;
+
+procedure Dashes(var Items: array of S.Sprite; A: G.Point; B: G.Point);
+begin
+  for I: int64 := 1 to 5 do
+    const Center: G.Point := G.Point(
+      X := A.X + (B.X - A.X) * I div 6,
+      Y := A.Y + (B.Y - A.Y) * I div 6
+    );
+    Place(var Items, Center, Box(300, 288, 5, 5), 0, 0);
+  end for;
+end procedure;
+
+// Return the range badges, selected path and traveler of Trip under projection Map.
+public function Draw(Map: T.Projection; Trip: Travel.Journey): array of S.Sprite;
+requires Map.IsValid() and (Trip.Area.Budget() <= Travel.Allowance);
+ensures (Items: array of S.Sprite): Items.Length() >= Trip.Area.Entries().Length();
+begin
+  var Items: array of S.Sprite := [];
+  const Goal: T.Cell := Trip.Path.Goal();
+  const Start: T.Cell := Trip.Area.Start();
+  var Marked: dict of T.Cell to boolean := [:];
+  if Trip.Area.Contains(Goal) then
+    const Steps: array of N.Visit := Trip.Path.Steps();
+    for I: int64 := 1 to Steps.Length() - 1 do
+      Marked[Steps[I].Position] := true;
+      Dashes(var Items, Map.Project(Steps[I - 1].Position), Map.Project(Steps[I].Position));
+    end for;
+
+    if Goal <> Start then
+      Place(var Items, Map.Project(Goal), Box(255, 288, 16, 19), 15, 2);
+    end if;
+  else
+    Place(var Items, Map.Project(Goal), Box(273, 288, 15, 15), 0, 2);
+  end if;
+
+  for Item: N.Visit in Trip.Area.Entries() do
+    if Item.Position <> Start then
+      const Row: int32 := if Item.Position in Marked then
+        301
+      else
+        288
+      end if;
+      const Column: int32 := 18 * ((cast Item.Cost as int32) - 1);
+      Place(var Items, Map.Project(Item.Position), Box(Column, Row, 17, 13), 0, 1);
+    end if;
+  end for;
+
+  Place(var Items, Map.Project(Start), Box(222, 288, 25, 26), 10, 3);
+  return Items;
+end function;
+
+end unit;
+

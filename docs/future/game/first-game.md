@@ -4,7 +4,7 @@ Expand the [real-time settlement scenario](engine.md#48-reference-scenarios) int
 Start with a short playable scenario. The scenario below tests the engine. The final game design remains open.
 
 Use [tile maps](../../pascal/std/game/tilemap.md) and the [2D camera](../../pascal/std/game/camera2d.md).
-Use the [planned game units](architecture.md#planned-game-units) for routes and controls.
+Use [navigation](../../pascal/std/game/navigation.md) for routes and the [planned UI unit](architecture.md#planned-game-units) for controls.
 Keep lamp production, reservations, visibility, region generation and the save format in the game.
 
 ## First playable cycle
@@ -48,7 +48,8 @@ Prove this cycle on a finite map before adding world generation.
    Give terrain and resources separate sequences. Sample shared boundaries in world coordinates.
 3. Generate regions in different orders and compare cells and borders.
    Keep generated terrain separate from player changes. Attach a revision to edited paths and invalidated routes.
-4. Supply terrain and road costs to [`Std.Game.Navigation`](engine.md#46-navigation). Start with deterministic A* on the small map.
+4. Supply terrain and road costs to [`Std.Game.Navigation`](../../pascal/std/game/navigation.md). Start with `FindPath` on the small map.
+   Check `Route.IsCurrent` before assigning a delivery. Change the rule revision when travel permissions change.
    Add a graph of region exits only after measuring route searches. Invalidate affected exits when a path changes.
 5. Give detailed simulation to active work, including offscreen deliveries.
    Freeze only regions with no pending work. For later coarse simulation, compare each resumed state with a full tick run.

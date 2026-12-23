@@ -1,0 +1,191 @@
+// [Documentation](../../../../../docs/pascal/std/game/navigation.md)
+
+unit Std.Game.Navigation.Search;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.PriorityQueue as Heap;
+uses Std.Game.Navigation.Access as Access;
+uses Std.Game.Navigation.Model as M;
+uses Std.Game.Tilemap as T;
+
+type Candidate = record
+  Position: T.Cell;
+  Cost: int64;
+  Remaining: int64;
+  Order: int64;
+end record;
+
+type Prices = dict of int64 to int64;
+
+type Parents = dict of int64 to T.Cell;
+
+// A finished path or an entire movement range.
+public type Report = record
+  // Whether the search found the requested destination.
+  public Status: M.Status;
+  // Path order for a route or settlement order for a range.
+  public Visits: array of M.Visit;
+  // Minimum costs indexed by cell ID for a range. A route keeps only the chosen steps.
+  public Costs: dict of int64 to int64 := [:];
+  // All reads that contributed to this answer.
+  public Sources: Access.Dependencies;
+end record;
+
+// At equal total estimates prefer the cell nearer the goal, then the earlier insertion.
+// The largest legal simple path costs less than 2^62. Grid distance adds less than 2^33.
+function Before(Left: Candidate; Right: Candidate): boolean;
+begin
+  const A: int64 := Left.Cost + Left.Remaining;
+  const B: int64 := Right.Cost + Right.Remaining;
+  if A <> B then
+    return A < B;
+  end if;
+
+  if Left.Remaining <> Right.Remaining then
+    return Left.Remaining < Right.Remaining;
+  end if;
+
+  return Left.Order < Right.Order;
+end function;
+
+function Estimate(Grid: T.Grid; Position: T.Cell; Goal: option of T.Cell): int64;
+begin
+  // The topology ignores obstacles. Every legal edge costs at least one.
+  return if Goal is Some(_) then
+    Grid.Distance(Position, Goal.Unwrap())
+  else
+    0
+  end if;
+end function;
+
+function Path(Reached: Prices; Parent: Parents; Goal: T.Cell): array of M.Visit;
+begin
+  var Reverse: List.Buffer of M.Visit := List.Empty();
+  var Position: T.Cell := Goal;
+  while true do
+    const Cost: int64 := Reached[Position.Id()];
+    List.Append(var Reverse, M.Visit(Position := Position, Cost := Cost));
+    if Cost = 0 then
+      break;
+    end if;
+
+    Position := Parent[Position.Id()];
+  end while;
+
+  const Values: array of M.Visit := List.Finish(Reverse);
+  return array.Generate(
+    Values.Length(), function(I: int64): M.Visit begin
+      return Values[Values.Length() - 1 - I];
+    end function
+  );
+end function;
+
+// Search from Start on Board under Rules. With Goal, run A* until the destination is final.
+// With no Goal, return all cells at or below Budget in order of minimum cost.
+public function Explore(
+  Board: T.Board;
+  Start: T.Cell;
+  Goal: option of T.Cell;
+  Budget: int64;
+  Rules: M.Rules
+): result of (Report, M.NavigationError);
+requires Budget >= 0;
+begin
+  const Grid: T.Grid := Board.Config().Grid;
+  var Reader: Access.Reader := try Access.Open(Board, Rules);
+  const Open: boolean := try Access.CanStand(var Reader, Start);
+  if not Open then
+    return Error(M.NavigationError.BlockedStart(Start));
+  end if;
+
+  if Goal is Some(_) then
+    const Passable: boolean := try Access.CanStand(var Reader, Goal.Unwrap());
+    if not Passable then
+      return Ok(
+        Report(Status := M.Status.Blocked, Visits := [], Sources := Reader.DependenciesOf())
+      );
+    end if;
+  end if;
+
+  // A range needs only the price table. Save predecessors for a route.
+  var Reached: Prices := [:];
+  var Parent: Parents := [:];
+  Reached[Start.Id()] := 0;
+  var Queue: Heap.Queue of Candidate := Heap.Empty(Before);
+  var Order: int64 := 0;
+  Heap.Push(
+    var Queue, Candidate(
+      Position := Start, Cost := 0,
+      Remaining := Estimate(Grid, Start, Goal), Order := Order
+    )
+  );
+  var Area: List.Buffer of M.Visit := List.Empty();
+  while Heap.Length(Queue) > 0 do
+    const Current: Candidate := Heap.Pop(var Queue).Unwrap();
+    const Here: T.Cell := Current.Position;
+    if Reached[Here.Id()] <> Current.Cost then
+      // An improved label superseded this heap entry.
+      continue;
+    end if;
+
+    if Goal is None then
+      List.Append(var Area, M.Visit(Position := Here, Cost := Current.Cost));
+    elsif Here = Goal.Unwrap() then
+      return Ok(
+        Report(
+          Status := M.Status.Found, Visits := Path(Reached, Parent, Here),
+          Sources := Reader.DependenciesOf()
+        )
+      );
+    end if;
+
+    if Current.Cost >= Budget then
+      continue;
+    end if;
+
+    for Next: T.Cell in Grid.Neighbors(Here) do
+      const Id: int64 := Next.Id();
+      const Known: boolean := Id in Reached;
+      if Known and (Reached[Id] <= Current.Cost + 1) then
+        continue;
+      end if;
+      const Price: option of int32 := try Access.Edge(var Reader, Here, Next);
+      if Price is None then
+        continue;
+      end if;
+      const Cost: int64 := Current.Cost + (cast Price.Unwrap() as int64);
+      if (Cost > Budget) or (Known and (Reached[Id] <= Cost)) then
+        continue;
+      end if;
+
+      Reached[Id] := Cost;
+      if Goal is Some(_) then
+        Parent[Id] := Here;
+      end if;
+
+      Order := Order + 1;
+      Heap.Push(
+        var Queue, Candidate(
+          Position := Next, Cost := Cost,
+          Remaining := Estimate(Grid, Next, Goal), Order := Order
+        )
+      );
+    end for;
+  end while;
+
+  if Goal is Some(_) then
+    return Ok(
+      Report(Status := M.Status.Unreachable, Visits := [], Sources := Reader.DependenciesOf())
+    );
+  end if;
+
+  return Ok(
+    Report(
+      Status := M.Status.Found, Visits := List.Finish(Area), Costs := Reached,
+      Sources := Reader.DependenciesOf()
+    )
+  );
+end function;
+
+end unit;
+

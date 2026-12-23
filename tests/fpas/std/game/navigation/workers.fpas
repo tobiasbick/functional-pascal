@@ -1,0 +1,51 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Workers;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+function Race(Within: Threads.Scope): result of (boolean, N.NavigationError);
+begin
+  const Start: T.Cell := F.At(-2, 0);
+  const Goal: T.Cell := F.At(3, 0);
+  const Snapshot: T.Board := F.Map(T.Topology.Hexagonal, Start, Goal);
+  const P: N.Rules := F.Rules();
+  const PathJob: Threads.Handle of (N.Route, N.NavigationError) := Threads.Start(
+    Within, function(): result of (N.Route, N.NavigationError) begin
+      return N.FindPath(Snapshot, Start, Goal, P);
+    end function, Threads.Options()
+  );
+  const AreaJob: Threads.Handle of (N.Area, N.NavigationError) := Threads.Start(
+    Within, function(): result of (N.Area, N.NavigationError) begin
+      return N.Reachable(Snapshot, Start, 5, P);
+    end function, Threads.Options()
+  );
+
+  var Live: T.Board := Snapshot;
+  F.SetCost(var Live, T.Cell(), 0);
+  const Route: N.Route := try Threads.Join(PathJob).Unwrap();
+  const Area: N.Area := try Threads.Join(AreaJob).Unwrap();
+  Assert.Equal(Some(5), Route.Cost());
+  Assert.Equal(Route.Cost(), Area.Cost(Goal));
+  Assert.IsTrue(Route.IsCurrent(Snapshot, P));
+  Assert.IsTrue(Area.IsCurrent(Snapshot, P));
+  Assert.IsFalse(Route.IsCurrent(Live, P));
+  Assert.IsFalse(Area.IsCurrent(Live, P));
+  const Replacement: N.Route := try N.FindPath(Live, Start, Goal, P);
+  return Ok(Replacement.IsCurrent(Live, P) and (Replacement.Status() = N.Status.Unreachable));
+end function;
+
+@Test.Fact
+procedure ResultsFromTwoWorkerThreadsCannotReplaceAChangedRouteOrRange();
+begin
+  Assert.IsTrue(Threads.Run(Race, 2).Unwrap());
+end procedure;
+
+end unit;
+

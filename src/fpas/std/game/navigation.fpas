@@ -1,0 +1,213 @@
+// [Documentation](../../../../docs/pascal/std/game/navigation.md)
+
+unit Std.Game.Navigation;
+
+uses Std.Game.Navigation.Access as Access;
+uses Std.Game.Navigation.Model as Model;
+uses Std.Game.Navigation.Search as Search;
+uses Std.Game.Tilemap as T;
+
+// A logical position and its tile.
+public type Location = Model.Location;
+
+// Side clearance for an eight-neighbor square grid.
+public type Diagonal = Model.Diagonal;
+
+// Per-traveler movement rules and a limit on tile reads.
+public type Rules = Model.Rules;
+
+// A cell with its cumulative minimum movement cost.
+public type Visit = Model.Visit;
+
+// Found path, blocked destination or disconnected endpoints.
+public type Status = Model.Status;
+
+// The key and revision of a region consulted by a search.
+public type Dependency = Model.Dependency;
+
+// Invalid input, incomplete board or exhausted cell limit.
+public type NavigationError = Model.NavigationError;
+
+// The result of a path query, including the dependencies of a negative answer.
+public type Route = record
+  Data: Search.Report;
+  First: T.Cell;
+  Last: T.Cell;
+
+  // Return the requested start of Self.
+  public function Start(Self: Route): T.Cell;
+  begin
+    return Self.First;
+  end function;
+
+  // Return the requested destination of Self, even if it is blocked.
+  public function Goal(Self: Route): T.Cell;
+  begin
+    return Self.Last;
+  end function;
+
+  // Return the outcome of Self.
+  public function Status(Self: Route): Status;
+  begin
+    return Self.Data.Status;
+  end function;
+
+  // Return the steps of Self from the start at cost zero through the goal, or an empty array.
+  public function Steps(Self: Route): array of Visit;
+  ensures (Items: array of Visit): (Items.Length() > 0) = (Self.Status() = Status.Found);
+  begin
+    return Self.Data.Visits;
+  end function;
+
+  // Return the total cost of Self, or None if no route exists.
+  public function Cost(Self: Route): option of int64;
+  ensures (Value: option of int64): (Value is Some(_)) = (Self.Status() = Status.Found);
+  begin
+    const Steps: array of Visit := Self.Data.Visits;
+    return if Steps.Length() > 0 then
+      Some(Steps[Steps.Length() - 1].Cost)
+    else
+      None
+    end if;
+  end function;
+
+  // Return all region dependencies of Self in row and column order.
+  public function Regions(Self: Route): array of Dependency;
+  ensures (Items: array of Dependency): Items.Length() > 0;
+  begin
+    return Self.Data.Sources.Regions();
+  end function;
+
+  // Return whether Self is still valid for Board and Policy, including after a worker finishes.
+  public function IsCurrent(Self: Route; Board: T.Board; Policy: Rules): boolean;
+  begin
+    return Self.Data.Sources.IsCurrent(Board, Policy);
+  end function;
+end record;
+
+// All reachable cells for one origin and budget.
+public type Area = record
+  Data: Search.Report;
+  Limit: int64;
+
+  // Return the starting cell of Self.
+  public function Start(Self: Area): T.Cell;
+  begin
+    return Self.Data.Visits[0].Position;
+  end function;
+
+  // Return the movement budget of Self.
+  public function Budget(Self: Area): int64;
+  ensures (Value: int64): Value >= 0;
+  begin
+    return Self.Limit;
+  end function;
+
+  // Return the cells of Self in increasing cost order, preserving discovery order for ties.
+  public function Entries(Self: Area): array of Visit;
+  ensures (Items: array of Visit): (Items.Length() > 0) and (Items.Length() =
+    Self.Data.Costs.Length());
+  begin
+    return Self.Data.Visits;
+  end function;
+
+  // Return whether Self includes Position.
+  public function Contains(Self: Area; Position: T.Cell): boolean;
+  begin
+    return Position.Id() in Self.Data.Costs;
+  end function;
+
+  // Return the minimum cost to Position in Self, or None outside the range.
+  public function Cost(Self: Area; Position: T.Cell): option of int64;
+  ensures (Value: option of int64): (Value is None) or ((Value.Unwrap() >= 0) and (Value.Unwrap() <=
+    Self.Limit));
+  begin
+    return if Position.Id() in Self.Data.Costs then
+      Some(Self.Data.Costs[Position.Id()])
+    else
+      None
+    end if;
+  end function;
+
+  // Return all region dependencies of Self in row and column order.
+  public function Regions(Self: Area): array of Dependency;
+  ensures (Items: array of Dependency): Items.Length() > 0;
+  begin
+    return Self.Data.Sources.Regions();
+  end function;
+
+  // Return whether the range in Self still applies to Board and Policy.
+  public function IsCurrent(Self: Area; Board: T.Board; Policy: Rules): boolean;
+  begin
+    return Self.Data.Sources.IsCurrent(Board, Policy);
+  end function;
+end record;
+
+// Return the cost of moving from Origin to Destination on Board under Policy.
+// Return None for a non-neighbor or a forbidden move and an error for invalid inputs.
+public function StepCost(
+  Board: T.Board;
+  Origin: T.Cell;
+  Destination: T.Cell;
+  Policy: Rules
+): result of (option of int32, NavigationError);
+ensures (Value: result of (option of int32, NavigationError)): not Value.IsOk()
+  or (Value.Unwrap() is None) or (Value.Unwrap().Unwrap() > 0);
+begin
+  var Reader: Access.Reader := try Access.Open(Board, Policy);
+  const Open: boolean := try Access.CanStand(var Reader, Origin);
+  if not Open then
+    return Error(NavigationError.BlockedStart(Origin));
+  end if;
+  const Grid: T.Grid := Board.Config().Grid;
+  if not Grid.Contains(Destination) then
+    return Error(NavigationError.Tile(T.TileError.Outside(Destination)));
+  end if;
+
+  if Grid.Distance(Origin, Destination) <> 1 then
+    return Ok(None);
+  end if;
+
+  return Access.Edge(var Reader, Origin, Destination);
+end function;
+
+// Return the minimum-cost route from Start to Goal on Board under Policy.
+// A blocked or unreachable goal gives a completed route with no steps.
+public function FindPath(
+  Board: T.Board;
+  Start: T.Cell;
+  Goal: T.Cell;
+  Policy: Rules
+): result of (Route, NavigationError);
+ensures (Value: result of (Route, NavigationError)): not Value.IsOk()
+  or ((Value.Unwrap().Start() = Start) and (Value.Unwrap().Goal() = Goal));
+begin
+  const Data: Search.Report := try Search.Explore(
+    Board,
+    Start,
+    Some(Goal),
+    9223372036854775807,
+    Policy
+  );
+  return Ok(Route(Data := Data, First := Start, Last := Goal));
+end function;
+
+// Return all cells that can be reached from Start on Board under Policy for at most Budget.
+public function Reachable(
+  Board: T.Board;
+  Start: T.Cell;
+  Budget: int64;
+  Policy: Rules
+): result of (Area, NavigationError);
+ensures (Value: result of (Area, NavigationError)): not Value.IsOk()
+  or ((Value.Unwrap().Start() = Start) and (Value.Unwrap().Budget() = Budget));
+begin
+  if Budget < 0 then
+    return Error(NavigationError.InvalidBudget(Budget));
+  end if;
+  const Data: Search.Report := try Search.Explore(Board, Start, None, Budget, Policy);
+  return Ok(Area(Data := Data, Limit := Budget));
+end function;
+
+end unit;
+

@@ -2,11 +2,13 @@
 
 Build a workshop on a small island. Switch between orthogonal and isometric tiles on the square map.
 Use a second island to try pointy and flat hexagons. Each island keeps its own buildings when you change the view.
+Use [travel mode](travel.md) to plan a route on either island and spend movement points.
 
 ## Run the example
 
 Copy [main.fpas](../../../../examples/std/game/isles/main.fpas) into an empty directory.
-Keep the following files in the indicated subdirectories.
+Copy the entire [isles subdirectory](../../../../examples/std/game/isles/isles), including the [travel files](travel.md#sources).
+Both modes use the same executable.
 
 | File | Purpose |
 | --- | --- |
@@ -14,6 +16,7 @@ Keep the following files in the indicated subdirectories.
 | [isles/controls.fpas](../../../../examples/std/game/isles/isles/controls.fpas) | Route input to the top panel or the displayed island. |
 | [isles/view.fpas](../../../../examples/std/game/isles/isles/view.fpas) | Draw the layers, preview and controls with the same atlas. |
 | [isles/checks.fpas](../../../../examples/std/game/isles/isles/checks.fpas) | Check cell selection and workshop edits with or without a window. |
+| [isles/probe.fpas](../../../../examples/std/game/isles/isles/probe.fpas) | Prepare the displayed frame and send test clicks and keys to the game. |
 | [isles/art/ink.fpas](../../../../examples/std/game/isles/isles/art/ink.fpas) | Set pixels and draw shapes in the atlas. |
 | [isles/art/ground.fpas](../../../../examples/std/game/isles/isles/art/ground.fpas) | Draw terrain and outlines for each tile shape. |
 | [isles/art/objects.fpas](../../../../examples/std/game/isles/isles/art/objects.fpas) | Draw the trees, cottages, beacons and workshop. |
@@ -24,6 +27,7 @@ Run these commands with an [installed SDK](../../program-structure/bootstrap.md)
 ```sh
 fpas run main.fpas
 fpas run main.fpas -- --flat --zoom --built
+fpas run main.fpas -- --travel --pointy
 fpas run main.fpas -- --headless
 ```
 

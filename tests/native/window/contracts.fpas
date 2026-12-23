@@ -59,7 +59,11 @@ begin
   if Process.Platform() = 'windows' then
     Names := Names + ['Std.Ui.Window.Windows.Layout'];
   else
-    Names := Names + ['Std.Ui.Window.Wayland.Protocol', 'Std.Ui.Window.Wayland.Modes'];
+    Names := Names + [
+      'Std.Ui.Window.Wayland.Protocol',
+      'Std.Ui.Window.Wayland.Modes',
+      'Std.Ui.Window.X11.Desktop'
+    ];
   end if;
 
   RunProbe('window/queue', Names, 'window contracts passed');

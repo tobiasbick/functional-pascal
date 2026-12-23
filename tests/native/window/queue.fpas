@@ -14,6 +14,7 @@ uses Std.Ui.Window.Windows.Layout as Layout;
 #else
 uses Std.Ui.Window.Wayland.Modes as Modes;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
+uses Std.Ui.Window.X11.Desktop as X11;
 #endif
 procedure Require(Value: boolean; Reason: string);
 begin
@@ -166,6 +167,12 @@ begin
   Overflow(Block.Address());
   Changes(Block.Address());
 #if target.os = 'linux'
+  Require(X11.MapWait(false, 0) = 3000, 'X11 map budget');
+  Require(X11.MapWait(false, 2999) = 1, 'last X11 millisecond');
+  Require(X11.MapWait(false, 3000) = 0, 'X11 map deadline');
+  Require(X11.MapWait(true, 4282) = 3718, 'delayed XWayland map');
+  Require(X11.MapWait(true, 8000) = 0, 'XWayland map deadline');
+  Require(X11.MapWait(true, 9000) = 0, 'late XWayland wake');
   Configure(Block.Address());
 #endif
   Console.WriteLn('window contracts passed');

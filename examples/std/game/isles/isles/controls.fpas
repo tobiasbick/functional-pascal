@@ -9,6 +9,7 @@ uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as T;
 uses Std.Ui.Window as W;
 
+uses Isles.Travel as Travel;
 uses Isles.World as World;
 
 type Command = Host.Command of World.Action;
@@ -40,6 +41,28 @@ begin
   return Send(State, World.Action.Select(Styles[Index]));
 end function;
 
+function TravelAt(
+  Event: W.Event;
+  State: Context;
+  Kind: T.Topology;
+  Position: T.Cell
+): array of Command;
+begin
+  if Event.Kind = W.Kind.Motion then
+    if (Kind = State.Model.Board().Config().Grid.Kind) and (Position <>
+      State.Model.Trip().Unwrap().Path.Goal())
+    then
+      return Send(State, World.Action.TravelOn(Kind, Travel.Order.Aim(Position)));
+    end if;
+  elsif Event.Code = 1 then
+    return Send(State, World.Action.TravelOn(Kind, Travel.Order.Move(Position)));
+  elsif Event.Code = 3 then
+    return Send(State, World.Action.TravelOn(Kind, Travel.Order.Toggle(Position)));
+  end if;
+
+  return [];
+end function;
+
 function Pointer(Event: W.Event; State: Context): array of Command;
 begin
   if State.Display is None then
@@ -56,6 +79,14 @@ begin
   end if;
 
   const Position: option of T.Cell := Display.PickCell(Event.X, Event.Y);
+  if State.Model.Trip() is Some(_) then
+    if (Position is None) or (Display.Mapping.Map is None) then
+      return [];
+    end if;
+
+    return TravelAt(Event, State, Display.Mapping.Map.Unwrap().Grid.Kind, Position.Unwrap());
+  end if;
+
   if Event.Kind = W.Kind.Motion then
     if Position <> State.Model.Cursor then
       return Send(State, World.Action.Hover(Position));
@@ -83,6 +114,16 @@ begin
   case Event.Code of
     when W.Escape:
       return [Command.Close];
+    when W.Enter, W.KeypadEnter, 19:
+      if State.Model.Trip() is None then
+        return [];
+      end if;
+      const Order: Travel.Order := if Event.Code = 19 then
+        Travel.Order.Rest
+      else
+        Travel.Order.Move(State.Model.Trip().Unwrap().Path.Goal())
+      end if;
+      return Send(State, World.Action.TravelOn(State.Model.Board().Config().Grid.Kind, Order));
     when 2, 3, 4, 5:
       return Switch(State, cast (Event.Code - 2) as int64);
     when W.Space:

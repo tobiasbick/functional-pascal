@@ -11,6 +11,9 @@ uses Isles.Art.Captions as Captions;
 uses Isles.Art.Ground as Ground;
 uses Isles.Art.Ink as Ink;
 uses Isles.Art.Objects as Objects;
+uses Isles.Art.Signs as Signs;
+uses Isles.Travel as Travel;
+uses Isles.Travel.Markers as Markers;
 uses Isles.World as World;
 
 // Return the combined map, building and HUD atlas for one renderer.
@@ -21,6 +24,7 @@ begin
   Ground.Paint(var Page);
   Objects.Paint(var Page);
   Captions.Paint(var Page);
+  Signs.Paint(var Page);
   return Ink.Asset(Page);
 end function;
 
@@ -70,10 +74,15 @@ begin
     Y := Y + Center.Y;
   end for;
 
+  const Index: int64 := if Item.Kind = Travel.Fence then
+    0
+  else
+    Item.Kind
+  end if;
   return Upright(
     Item.Id(),
     G.Point(X := X div Cells.Length(), Y := Y div Cells.Length() + 2),
-    Item.Kind
+    Index
   );
 end function;
 
@@ -118,7 +127,48 @@ begin
   Art.Targets := Art.Targets + [S.Region(Id := Id, Area := Area)];
 end procedure;
 
-procedure Controls(var Art: Artwork; Style: T.Shape; Crop: G.Rect);
+procedure Amount(var Art: Artwork; Id: int64; X: int32; Y: int32; Value: int64);
+requires (Value >= 0) and (Value <= Travel.Allowance);
+begin
+  for I: int32 := 0 to 1 do
+    const Digit: int32 := cast (if I = 0 then
+      Value div 10
+    else
+      Value mod 10
+    end if) as int32;
+    Art.Hud := Art.Hud + [
+      S.Sprite(
+        Id := Id + (cast I as int64), Asset := Ink.Name, Source := Box(264 + 6 * Digit, 321, 5, 7),
+        Destination := Box(X + 6 * I, Y + 6, 5, 7)
+      )
+    ];
+  end for;
+end procedure;
+
+procedure TravelPanel(var Art: Artwork; Trip: Travel.Journey; Crop: G.Rect);
+begin
+  if (Crop.Width < 184) or (Crop.Height < 80) then
+    return;
+  end if;
+  const Right: int32 := Crop.X + Crop.Width - 7;
+  const Y: int32 := Crop.Y + Crop.Height - 27;
+  if Crop.Width >= 470 then
+    Panel(var Art, 11, Box(0, 264, 279, 21), Crop.X + 7, Y);
+  end if;
+
+  Panel(var Art, 13, Box(0, 315, 83, 21), Right - 169, Y);
+  Amount(var Art, 20, Right - 113, Y, Trip.Area.Budget());
+  if Trip.Path.Cost() is None then
+    Panel(var Art, 12, Box(300, 264, 80, 21), Right - 80, Y);
+  elsif not Trip.Area.Contains(Trip.Path.Goal()) then
+    Panel(var Art, 12, Box(170, 315, 80, 21), Right - 80, Y);
+  else
+    Panel(var Art, 12, Box(86, 315, 80, 21), Right - 80, Y);
+    Amount(var Art, 22, Right - 31, Y, Trip.Path.Cost().Unwrap());
+  end if;
+end procedure;
+
+procedure Controls(var Art: Artwork; Style: T.Shape; Crop: G.Rect; Trip: option of Travel.Journey);
 begin
   const Left: int32 := Crop.X + 7;
   const Right: int32 := Crop.X + Crop.Width - 7;
@@ -138,7 +188,9 @@ begin
     end for;
   end if;
 
-  if (Crop.Width >= 380) and (Crop.Height >= 80) then
+  if Trip is Some(_) then
+    TravelPanel(var Art, Trip.Unwrap(), Crop);
+  elsif (Crop.Width >= 380) and (Crop.Height >= 80) then
     Panel(var Art, 11, Box(0, 240, 279, 21), Left, Crop.Y + Crop.Height - 27);
   end if;
 end procedure;
@@ -192,8 +244,10 @@ begin
     end for;
   end for;
 
-  Controls(var Art, State.Style, Port.Crop);
-  if State.Cursor is Some(_) then
+  Controls(var Art, State.Style, Port.Crop, State.Trip());
+  if State.Trip() is Some(_) then
+    Art.Markers := Markers.Draw(Map, State.Trip().Unwrap());
+  elsif State.Cursor is Some(_) then
     Preview(var Art, Board, Map, State.Cursor.Unwrap(), Port.Crop);
   end if;
 

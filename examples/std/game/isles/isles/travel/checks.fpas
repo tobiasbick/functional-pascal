@@ -1,0 +1,245 @@
+// [Documentation](../../../../../../docs/pascal/std/game/travel.md)
+
+unit Isles.Travel.Checks;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Navigation as N;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+uses Isles.Probe as Probe;
+uses Isles.Travel as Travel;
+uses Isles.View as View;
+uses Isles.World as World;
+
+type Session = Game.Session of (World.Model, World.Action, int64, World.Model);
+
+type Prices = dict of T.Cell to int64;
+
+function OnPath(Trip: Travel.Journey; Position: T.Cell): boolean;
+begin
+  for Step: N.Visit in Trip.Path.Steps() do
+    if Step.Position = Position then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Decode the visible cost from each badge's atlas coordinates, then test the actual move.
+function Badges(State: World.Model): option of Prices;
+begin
+  const Scene: S.Scene := View.Draw(State, Probe.Port());
+  const Map: T.Projection := Scene.Map.Unwrap();
+  const Trip: Travel.Journey := State.Trip().Unwrap();
+  var Shown: Prices := [:];
+  Shown[Trip.Area.Start()] := 0;
+  for Item: S.Sprite in Scene.Layers[4].Items do
+    if (Item.Source.Width <> 17) or (Item.Source.Height <> 13) then
+      continue;
+    end if;
+    const Center: G.Point := G.Point(
+      X := cast Item.Destination.X as int64,
+      Y := cast Item.Destination.Y as int64
+    );
+    const Hit: option of T.Cell := Map.Pick(Center);
+    if Hit is None then
+      return None;
+    end if;
+    const Position: T.Cell := Hit.Unwrap();
+    const Amount: int64 := 1 + (cast Item.Source.X as int64) div 18;
+    const Gold: boolean := Item.Source.Y = 301;
+    if (Position in Shown) or (Map.Project(Position) <> Center) or (Gold <> OnPath(Trip, Position))
+      or (Trip.Area.Cost(Position) <> Some(Amount))
+    then
+      return None;
+    end if;
+
+    Shown[Position] := Amount;
+  end for;
+
+  return Some(Shown);
+end function;
+
+function AllMoves(State: World.Model): boolean;
+begin
+  const Values: option of Prices := Badges(State);
+  const Trip: Travel.Journey := State.Trip().Unwrap();
+  if (Values is None) or (Values.Unwrap().Length() <> Trip.Area.Entries().Length()) then
+    return false;
+  end if;
+  const Shown: Prices := Values.Unwrap();
+  var Board: T.Board := State.Board();
+  const Grid: T.Grid := Board.Config().Grid;
+  for Y: int32 := Grid.First.Y to Grid.Last.Y do
+    for X: int32 := Grid.First.X to Grid.Last.X do
+      const Goal: T.Cell := T.Cell(X := X, Y := Y);
+      const Next: Travel.Journey := Travel.Apply(var Board, Trip, Travel.Order.Move(Goal));
+      if Goal in Shown then
+        if (Next.Area.Start() <> Goal) or (Next.Paid <> Shown[Goal])
+          or (Next.Area.Budget() <> Travel.Allowance - Shown[Goal])
+        then
+          return false;
+        end if;
+      elsif (Next.Paid <> 0) or (Next.Area.Start() <> Trip.Area.Start())
+        or (Next.Area.Budget() <> Travel.Allowance)
+      then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return Board = State.Board();
+end function;
+
+function Button(var State: Session; Position: T.Cell; Code: int32): boolean;
+begin
+  const Frame: S.Display := Probe.Display(State.Model());
+  const Point: G.Point := Probe.Center(Frame, Position);
+  const Sequence: int64 := State.StepNumber();
+  if not Probe.Click(var State, Frame, Point, Code, Sequence) then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+  return true;
+end function;
+
+function Key(var State: Session; Code: int32): boolean;
+begin
+  const Sequence: int64 := State.StepNumber();
+  if not Probe.Key(var State, Code, Sequence) then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+  return true;
+end function;
+
+function Camera(Initial: World.Model): boolean;
+begin
+  var State: Session := World.Session(Initial);
+  const Trip: Travel.Journey := Initial.Trip().Unwrap();
+  if not Key(var State, W.Right) or not Key(var State, 44) or not Key(var State, W.Space) then
+    return false;
+  end if;
+  const Panned: World.Model := State.Model();
+  if (Panned.Center <> T.Cell(X := 1)) or (Panned.Zoom <> 2) or (Panned.Style = Initial.Style)
+    or (Panned.Trip().Unwrap() <> Trip) or not Button(var State, Trip.Path.Goal(), 1)
+  then
+    return false;
+  end if;
+  const Arrived: Travel.Journey := State.Model().Trip().Unwrap();
+  if (Arrived.Area.Start() <> Trip.Path.Goal()) or (Arrived.Paid <> 9) or (Arrived.Area.Budget() <>
+    3)
+    or not Key(var State, 19)
+  then
+    return false;
+  end if;
+  const Rested: Travel.Journey := State.Model().Trip().Unwrap();
+  return (Rested.Area.Start() = Trip.Path.Goal()) and (Rested.Area.Budget() = Travel.Allowance)
+    and (Rested.Paid = Arrived.Paid);
+end function;
+
+function Fences(Initial: World.Model): boolean;
+begin
+  var State: Session := World.Session(Initial);
+  const Trip: Travel.Journey := Initial.Trip().Unwrap();
+  const Gate: T.Cell := Trip.Path.Steps()[2].Position;
+  const P: N.Rules := Travel.Policy();
+  if not Button(var State, Gate, 3) then
+    return false;
+  end if;
+  const Detour: Travel.Journey := State.Model().Trip().Unwrap();
+  const Board: T.Board := State.Model().Board();
+  if Trip.Area.IsCurrent(Board, P) or Trip.Path.IsCurrent(Board, P) or Detour.Area.Contains(Gate)
+    or not Detour.Path.IsCurrent(Board, P) or (Detour.Path.Steps() = Trip.Path.Steps())
+    or (Detour.Path.Goal() <> Trip.Path.Goal())
+  then
+    return false;
+  end if;
+
+  if not Button(
+    var State,
+    Gate,
+    3
+  ) or (State.Model().Trip().Unwrap().Path.Steps() <> Trip.Path.Steps())
+    or not Button(var State, Trip.Path.Goal(), 3)
+  then
+    return false;
+  end if;
+
+  // A late plan made before the fence went up must never authorize the move.
+  var Live: T.Board := State.Model().Board();
+  const Checked: Travel.Journey := Travel.Apply(
+    var Live,
+    Trip,
+    Travel.Order.Move(Trip.Path.Goal())
+  );
+  return (Checked.Path.Status() = N.Status.Blocked) and Checked.Area.IsCurrent(Live, P)
+    and (Checked.Paid = 0) and (Checked.Area.Start() = Trip.Area.Start())
+    and Key(var State, W.Enter) and (State.Model().Trip().Unwrap().Paid = 0);
+end function;
+
+function Queued(Initial: World.Model): boolean;
+begin
+  var State: Session := World.Session(Initial);
+  const Frame: S.Display := Probe.Display(Initial);
+  const Goal: T.Cell := Initial.Trip().Unwrap().Path.Goal();
+  if not Probe.Click(var State, Frame, G.Point(X := 728, Y := 30), 1, 0)
+    or not Probe.Click(var State, Frame, Probe.Center(Frame, Goal), 1, 1)
+  then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+  const Result: World.Model := State.Model();
+  return (Result.Style = T.Shape.Pointy) and (Result.SquareTrip.Unwrap().Paid = 9)
+    and (Result.AxialTrip = Initial.AxialTrip);
+end function;
+
+// Return whether the visible prices and all travel actions agree in each view.
+public function Run(): boolean;
+begin
+  const Initial: World.Model := World.Start(T.Shape.Isometric, 1).WithTravel();
+  if not Queued(Initial) then
+    Console.WriteErrorLn('A click after a pending tab change moved the wrong traveler.');
+    return false;
+  end if;
+  var Cells: int64 := 0;
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    const State: World.Model := World.Apply(Initial, World.Action.Select(Style));
+    const Trip: Travel.Journey := State.Trip().Unwrap();
+    if (Trip.Path.Cost() <> Some(9)) or not AllMoves(State) then
+      Console.WriteErrorLn('A movement price or a marker did not agree with the board.');
+      return false;
+    end if;
+
+    if not Camera(State) then
+      Console.WriteErrorLn('The route changed with the camera or the turn cost was wrong.');
+      return false;
+    end if;
+
+    if not Fences(State) then
+      Console.WriteErrorLn('A fence did not invalidate a route or range.');
+      return false;
+    end if;
+
+    Cells := Cells + Trip.Area.Entries().Length();
+  end for;
+
+  Console.WriteLn($"Views 4 destinations 484 reachable {Cells}");
+  const Path: N.Route := Initial.Trip().Unwrap().Path;
+  Console.WriteLn(
+    $"Steps {Path.Steps().Length() - 1} paid {Path.Cost().Unwrap()} remaining {Travel.Allowance - Path.Cost().Unwrap()}"
+  );
+  Console.WriteLn('Pan zoom projection fences and stale plans checked');
+  return true;
+end function;
+
+end unit;
+

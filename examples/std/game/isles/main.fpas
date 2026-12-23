@@ -13,6 +13,8 @@ uses Std.Ui.Window as W;
 
 uses Isles.Checks as Checks;
 uses Isles.Controls as Controls;
+uses Isles.Travel as Travel;
+uses Isles.Travel.Checks as TravelChecks;
 uses Isles.View as View;
 uses Isles.World as World;
 
@@ -47,13 +49,18 @@ begin
     1
   end if;
   const State: World.Model := World.Start(Style, Zoom);
-  return if '--built' in Args then
+  const Initial: World.Model := if '--built' in Args then
     World.Apply(
       State,
       World.Action.Edit(State.Board().Config().Grid.Kind, T.Cell(X := -1, Y := -1), false)
     )
   else
     State
+  end if;
+  return if '--travel' in Args then
+    Initial.WithTravel()
+  else
+    Initial
   end if;
 end function;
 
@@ -112,6 +119,14 @@ begin
   Console.WriteLn(
     $"{Backend} {Style} zoom {State.Zoom} built {State.Built} removed {State.Removed}"
   );
+  if State.Trip() is Some(_) then
+    const Trip: Travel.Journey := State.Trip().Unwrap();
+    const Here: T.Cell := Trip.Area.Start();
+    Console.WriteLn(
+      $"Traveler {Here.X},{Here.Y} paid {Trip.Paid} remaining {Trip.Area.Budget()} cells {Trip.Area.Entries().Length()}"
+    );
+  end if;
+
   Console.WriteLn(
     $"Frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls}"
   );
@@ -120,7 +135,11 @@ end procedure;
 begin
   const Args: array of string := Process.Arguments();
   if '--headless' in Args then
-    if not Checks.Run() then
+    if '--travel' in Args then
+      if not TravelChecks.Run() then
+        Process.SetExitCode(1);
+      end if;
+    elsif not Checks.Run() then
       Console.WriteErrorLn('The island views or workshop cells did not agree.');
       Process.SetExitCode(1);
     end if;
@@ -128,9 +147,15 @@ begin
     return;
   end if;
 
-  Console.WriteLn(
-    'Lantern Isles | 1-4 view | Space switch | arrows pan | Z zoom | click build | right click remove | Esc close'
-  );
+  Console.WriteLn('Lantern Isles | 1-4 view | Space switch | arrows pan | Z zoom | Esc close');
+  if '--travel' in Args then
+    Console.WriteLn(
+      'Point to plan | click or Enter to move | right click to toggle a fence | R to rest'
+    );
+  else
+    Console.WriteLn('Click to build | right click to remove');
+  end if;
+
   case Run(Args) of
     when Ok(const Report: Outcome):
       Print(Report);

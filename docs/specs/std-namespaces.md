@@ -71,6 +71,7 @@ The public catalogue is the `exports` list in
 | [`Std.Game.Camera2D`](../pascal/std/game/camera2d.md) | Track targets, zoom, scroll layers and invert displayed coordinates |
 | [`Std.Game.Desktop`](../pascal/std/game/desktop.md) | Run the native game loop with a window, 2D drawing and optional playback |
 | [`Std.Game.Host`](../pascal/std/game/host.md) | Schedule game updates and deferred actions, and separate replay from live effects |
+| [`Std.Game.Navigation`](../pascal/std/game/navigation.md) | Compute routes and movement ranges from passability, directed movement costs and corner rules |
 | [`Std.Game.Physics2D`](../pascal/std/game/physics2d.md) | Advance rectangular bodies by one fixed tick and resolve contacts with platforms and tiles |
 | [`Std.Game.Scene2D`](../pascal/std/game/scene2d.md) | Order and cull sprites, repeat layers, retain displayed geometry and apply optional [sound limits](../pascal/std/game/sound.md) |
 | [`Std.Game.Tilemap`](../pascal/std/game/tilemap.md) | Project square and axial hexagonal cells, select cells, place objects and manage bounded regions |
@@ -188,9 +189,10 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
 | `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
-| `Std.Game.Input`, `Std.Game.Timing` | `Std.Game` |
+| `Std.Game.Loop.Input`, `Std.Game.Loop.Timing` | `Std.Game` |
 | `Std.Game.Desktop.Platform`, `Std.Game.Desktop.Presentation`, `Std.Game.Desktop.Sound` | `Std.Game.Desktop` |
 | `Std.Game.Host.Schedule`, `Std.Game.Host.Turns` | `Std.Game.Host` |
+| `Std.Game.Navigation.Access`, `Std.Game.Navigation.Model`, `Std.Game.Navigation.Search` | `Std.Game.Navigation` |
 | `Std.Game.Physics2D.Field`, `Std.Game.Physics2D.Model`, `Std.Game.Physics2D.Solver`, `Std.Game.Physics2D.Sweep` | `Std.Game.Physics2D` |
 | `Std.Game.Scene2D.Acoustics`, `Std.Game.Scene2D.Placement` | `Std.Game.Scene2D` |
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
@@ -299,7 +301,8 @@ Moving a directory does not rename an API.
   [`Std.Game.Scene2D`](../pascal/std/game/scene2d.md) prepares visible sprites without a graphics device.
   Use [`Std.Game.Camera2D`](../pascal/std/game/camera2d.md) and [`Std.Game.Animation`](../pascal/std/game/animation.md) independently of the host.
   Use [`Std.Game.Physics2D`](../pascal/std/game/physics2d.md) for movement against platforms and rectangular [tiles](../pascal/std/game/tilemap.md).
-  The [planned 2D units](../future/game/architecture.md#planned-game-units) include `Std.Game.Ui` for controls inside the game.
+  Use [`Std.Game.Navigation`](../pascal/std/game/navigation.md) for routes and budgets on a logical tile grid.
+  The [planned `Std.Game.Ui` unit](../future/game/architecture.md#planned-game-units) covers controls inside the game.
   Keep desktop controls in `Std.Ui.Gui`.
 
 ## Reserved names
@@ -309,7 +312,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Game navigation | `Std.Game.Navigation` | [Reachable cells and deterministic pathfinding](../future/game/engine.md#46-navigation) |
 | Game interfaces | `Std.Game.Ui` | [MVU controls, layout and input routing inside a game](../future/game/engine.md#47-game-ui) |
 | Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |

@@ -41,10 +41,17 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Collision tiles](../../../../tests/fpas/std/game/physics2d/tiles.fpas) | Tile and region boundaries, layer rules, snapshots, missing data and cell budget |
 | [Independent samples](../../../../tests/fpas/std/game/physics2d/reference.fpas) | Compare entry times, displacements, velocities and contacts in 4459 cases |
 | [Jump replay](../../../../tests/fpas/std/game/physics2d/replay.fpas) | Compare all 60 ticks of each timed jump with manual steps |
+| [Navigation fixtures](../../../../tests/fpas/std/game/navigation/fixtures.fpas) | Generate small boards, set terrain costs and check every edge against actual travel |
+| [Paths](../../../../tests/fpas/std/game/navigation/paths.fpas) | Resolve ties, cross regions, check one-way edges and distinguish obstacles from disconnected goals |
+| [Corner rules](../../../../tests/fpas/std/game/navigation/diagonals.fpas) | Check four corner policies, side cell reads and axial edges |
+| [Search limits](../../../../tests/fpas/std/game/navigation/limits.fpas) | Check errors, signed extremes, large totals, sparse maps and the full default read budget |
+| [Route dependencies](../../../../tests/fpas/std/game/navigation/regions.fpas) | Invalidate changes to inspected regions, including shortcuts and divergent snapshots with the same revision |
+| [Navigation workers](../../../../tests/fpas/std/game/navigation/workers.fpas) | Run two queries on separate threads. Reject both results after a map edit. |
+| [Reference costs](../../../../tests/fpas/std/game/navigation/reference.fpas) | Compare A* and the movement range with repeated edge relaxation for 750 destinations |
 | [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
 | [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |
-| [Portable maps](../../../../tests/native/game/isles.fpas) | Build the nine Lantern Isles files outside the checkout. Check 484 centers and a workshop without a window. Optionally display each view. |
+| [Portable maps](../../../../tests/native/game/isles.fpas) | Build Lantern Isles outside the checkout. Check 484 centers, a workshop and 484 movement decisions. Optionally display each view in both modes. |
 
 ## Compare replays
 
@@ -75,6 +82,24 @@ bin/fpas run examples/std/game/courier/main.fpas -- --jump --headless
 3. Replay the same jump at 30, 60 and 144 frames per second. Expect a landing at (63, 92) on tick 21.
 4. Compare the [four delivery landings](jump.md#check-the-automatic-delivery) with manual steps.
    Change the sprite pivot, sky speed and zoom and check the projected boot position at each frame.
+
+## Check navigation
+
+```sh
+bin/fpas test --filter Tests.Fpas.Std.Game.Navigation tests/fpas/std/game-tests.fpasproj
+bin/fpas run examples/std/game/isles/main.fpas -- --travel --headless
+```
+
+1. Compare [routes and ranges](navigation.md) with repeated edge relaxation on five 5 × 5 maps.
+   For each map, use four neighbors, six axial neighbors and eight neighbors with each of the four diagonal policies.
+   Check every destination. Verify the cost of each route step separately.
+2. Load two copies of a board in opposite orders. Check equal-cost routes and the order of the range entries.
+3. Give two workers the same snapshot. Block a cell before accepting their results.
+   Both results must fail `IsCurrent` on the changed board and pass on the original snapshot.
+4. Load 64 regions on a 256 × 256 axial grid. From (0, 0), spend up to 510 points at one point per step.
+   The range must include all 65536 cells. A* must reach (255, 255) in 510 steps.
+5. Check the [four travel views](travel.md#check-the-result). Compare the price on each marker with the points paid for the move.
+   A pan, a zoom and a change of projection must preserve the route.
 
 ## Test a native window
 
@@ -118,6 +143,7 @@ Repeat with `test --release` for the optimized build.
 | Full command limit | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1048576 geometry bytes. |
 | Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
 | [Lantern Isles](isles.md#check-the-result) with `--once --built --zoom` | Select the camera target in each of the four views. Expect one workshop, one atlas upload and one draw call. |
+| [Travel mode](travel.md) with `--once --travel --zoom` | Check the initial traveler at (−2, −2) with twelve points. Expect one atlas upload and one draw call in each view. |
 | [Night Mail delivery](jump.md) with `--jump --once --zoom --mute` | Deliver all three letters. Expect position (531, 95), four landings, six muted contacts and three uploads. |
 
 Run [Night Mail](courier.md#choose-a-run) with `--once` to check the selected output and sample rate.
@@ -126,4 +152,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification)

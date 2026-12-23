@@ -1,0 +1,158 @@
+// [Documentation](../../../../../docs/pascal/std/game/travel.md)
+
+unit Isles.Travel;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+
+// A removable fence. Permanent buildings and trees have different kinds.
+public const Fence: int64 := 5;
+// Movement points available after a rest.
+public const Allowance: int64 := 12;
+
+// A traveler, the costs to all cells in range and the selected route on one island.
+public type Journey = record
+  // The starting cell and the unspent movement points belong to the range.
+  public Area: N.Area;
+  // The selected destination can be blocked or out of range.
+  public Path: N.Route;
+  // Total movement points paid across all turns.
+  public Paid: int64 := 0;
+end record;
+
+// Actions on the logical grid, independent of the current camera.
+public type Order = enum
+  // Show the cheapest path to Position.
+  Aim(Position: T.Cell);
+  // Try to reach Position with the unspent points.
+  Move(Position: T.Cell);
+  // Add or remove a fence at Position.
+  Toggle(Position: T.Cell);
+  // Restore the movement allowance without moving.
+  Rest;
+end enum;
+
+function Passable(Place: N.Location): boolean;
+begin
+  return (Place.Tile.Terrain <> 0) and (Place.Tile.Object is None);
+end function;
+
+function Cost(Origin: N.Location; Destination: N.Location): option of int32;
+begin
+  if Destination.Tile.Overlay is Some(_) then
+    return Some(1);
+  end if;
+
+  return if Destination.Tile.Terrain = 3 then
+    Some(3)
+  else
+    Some(2)
+  end if;
+end function;
+
+// Return the travel rules for the two islands.
+public function Policy(): N.Rules;
+ensures (Value: N.Rules): Value.MaxCells = 121;
+begin
+  return N.Rules(Passable := Passable, Cost := Cost, MaxCells := 121);
+end function;
+
+function Plan(Board: T.Board; Start: T.Cell; Goal: T.Cell; Budget: int64; Paid: int64): Journey;
+begin
+  return Journey(
+    Area := N.Reachable(Board, Start, Budget, Policy()).Unwrap(),
+    Path := N.FindPath(Board, Start, Goal, Policy()).Unwrap(),
+    Paid := Paid
+  );
+end function;
+
+// Return the first journey on Board, from the northern trail to the eastern meadow.
+public function Open(Board: T.Board): Journey;
+requires Board.Config().Grid.Contains(T.Cell(X := -2, Y := -2));
+ensures (Value: Journey): (Value.Paid = 0) and (Value.Area.Budget() = Allowance);
+begin
+  return Plan(Board, T.Cell(X := -2, Y := -2), T.Cell(X := 2, Y := 1), Allowance, 0);
+end function;
+
+procedure Toggle(var Board: T.Board; Position: T.Cell; Start: T.Cell);
+begin
+  if Position = Start then
+    return;
+  end if;
+  const Tile: T.Tile := Board.Read(Position).Unwrap();
+  if (Tile.Object is Some(_)) and (Tile.Object.Unwrap().Kind = Fence) then
+    discard T.Remove(var Board, Position).Unwrap();
+  elsif Passable(N.Location(Position := Position, Tile := Tile)) then
+    discard T.Place(var Board, T.Footprint.At(Position, [T.Cell()]).Unwrap(), Fence).Unwrap();
+  end if;
+end procedure;
+
+// Test both snapshots before displaying or executing a plan, including a late worker result.
+function Refresh(Board: T.Board; Trip: Journey; Goal: T.Cell): Journey;
+begin
+  const P: N.Rules := Policy();
+  var Next: Journey := Trip;
+  if not Trip.Area.IsCurrent(Board, P) then
+    Next.Area := N.Reachable(Board, Trip.Area.Start(), Trip.Area.Budget(), P).Unwrap();
+  end if;
+
+  if (Trip.Path.Goal() <> Goal) or (Trip.Path.Start() <> Trip.Area.Start())
+    or not Trip.Path.IsCurrent(Board, P)
+  then
+    Next.Path := N.FindPath(Board, Trip.Area.Start(), Goal, P).Unwrap();
+  end if;
+
+  return Next;
+end function;
+
+function Walk(Board: T.Board; Trip: Journey): Journey;
+begin
+  const Goal: T.Cell := Trip.Path.Goal();
+  const Highlight: option of int64 := Trip.Area.Cost(Goal);
+  if (Highlight is None) or (Trip.Path.Cost() <> Highlight) or (Goal = Trip.Area.Start()) then
+    return Trip;
+  end if;
+
+  const Steps: array of N.Visit := Trip.Path.Steps();
+  var Paid: int64 := 0;
+  for I: int64 := 1 to Steps.Length() - 1 do
+    const Fee: option of int32 := N.StepCost(
+      Board,
+      Steps[I - 1].Position,
+      Steps[I].Position,
+      Policy()
+    ).Unwrap();
+    if Fee is None then
+      return Trip;
+    end if;
+
+    Paid := Paid + (cast Fee.Unwrap() as int64);
+    if Paid <> Steps[I].Cost then
+      return Trip;
+    end if;
+  end for;
+
+  return Plan(Board, Goal, Goal, Trip.Area.Budget() - Paid, Trip.Paid + Paid);
+end function;
+
+// Apply Input to Trip on Board. Only Toggle changes the board. Return a current plan.
+public function Apply(var Board: T.Board; Trip: Journey; Input: Order): Journey;
+requires Board.Config().Grid.Contains(Trip.Area.Start());
+ensures (Value: Journey): (Value.Area.Start() = Value.Path.Start()) and (Value.Area.Budget() <=
+  Allowance);
+begin
+  case Input of
+    when Order.Aim(const Position: T.Cell):
+      return Refresh(Board, Trip, Position);
+    when Order.Move(const Position: T.Cell):
+      return Walk(Board, Refresh(Board, Trip, Position));
+    when Order.Toggle(const Position: T.Cell):
+      Toggle(var Board, Position, Trip.Area.Start());
+      return Refresh(Board, Trip, Trip.Path.Goal());
+    when Order.Rest:
+      return Plan(Board, Trip.Area.Start(), Trip.Path.Goal(), Allowance, Trip.Paid);
+  end case;
+end function;
+
+end unit;
+

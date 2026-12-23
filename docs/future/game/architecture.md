@@ -7,7 +7,7 @@ The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../p
 [`Std.Game.Host`](../../pascal/std/game/host.md) and [`Std.Game.Desktop`](../../pascal/std/game/desktop.md).
 The [2D scene](../../pascal/std/game/scene2d.md), [camera](../../pascal/std/game/camera2d.md)
 and [animation](../../pascal/std/game/animation.md) units also work without a window.
-The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [planned game units](#planned-game-units) for milestone 4.
+The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [game UI unit](#planned-game-units) for milestone 4.
 
 ## Public units
 
@@ -26,6 +26,7 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | `Std.Game.Animation` · `game/animation.fpas` | Supply atlas rectangles and positive tick durations. | Reuse a validated sequence and select a pose by elapsed tick. |
 | [`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) · `game/tilemap.fpas` | Supply a logical grid, a projection and a region budget. | Project and select cells. Read terrain, edit overlays and place or remove whole buildings. |
 | [`Std.Game.Physics2D`](../../pascal/std/game/physics2d.md) · `game/physics2d.fpas` | Supply body bounds, velocity, gravity, platforms and an optional tile layer. | Advance one fixed tick. Return the body, times of impact and final contacts. |
+| [`Std.Game.Navigation`](../../pascal/std/game/navigation.md) · `game/navigation.fpas` | Supply a board snapshot, movement rules, a start and a goal or budget. | Return minimum-cost steps or reachable cells. Validate inspected regions before accepting the result. |
 
 Keep implementation units beside their public owner in a directory with the same base name.
 Add a child to the public API only when another program needs to use it independently.
@@ -34,11 +35,10 @@ Do not expose OS handles, C pointers, driver structures or platform conditions i
 ## Planned game units
 
 The [2D engine](engine.md) separates deterministic game rules from presentation.
-These paths are planned under `src/fpas/std/`. Each unit must have an independent use in a [reference scenario](engine.md#48-reference-scenarios) before publication.
+The planned path is relative to `src/fpas/std/`. The unit must have an independent use in a [reference scenario](engine.md#48-reference-scenarios) before publication.
 
 | Reserved unit | Planned path | Inputs and results |
 | --- | --- | --- |
-| `Std.Game.Navigation` | `game/navigation.fpas` | Use neighbors, obstacles and costs to compute routes and movement ranges. |
 | `Std.Game.Ui` | `game/ui.fpas` | Map an MVU view and input to screen controls, drawing descriptions and application actions. |
 
 Keep the model, action queue and game state independent of device resources.
@@ -67,7 +67,7 @@ Application
   |-- Std.Game.Animation
   |-- Std.Game.Tilemap
   |-- Std.Game.Physics2D --> Std.Game.Tilemap
-  |-- Std.Game.Navigation
+  |-- Std.Game.Navigation --> Std.Game.Tilemap
   +-- Std.Graphics.Png
 ```
 

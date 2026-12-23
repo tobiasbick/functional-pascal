@@ -82,9 +82,26 @@ function Destroy(
   Id: uint32
 ): Properties.Cookie external Xcb name 'xcb_destroy_window_checked';
 
+// Return the remaining mapping wait after ElapsedMs, or zero at the deadline.
+// Virtual marks XWayland, where the compositor can delay a map across consecutive launches.
+public function MapWait(Virtual: boolean; ElapsedMs: uint64): int32;
+ensures (Value: int32): (Value >= 0) and (Value <= 8000);
+begin
+  const Limit: uint64 := if Virtual then
+    8000
+  else
+    3000
+  end if;
+  return if ElapsedMs >= Limit then
+    0
+  else
+    cast (Limit - ElapsedMs) as int32
+  end if;
+end function;
+
 function AwaitMap(Data: Storage.View): option of Model.WindowError;
 begin
-  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 3000;
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
   while not C.Load(Data.X.Mapped) do
     const Failure: option of Model.WindowError := Input.Poll(Data);
     if Failure is Some(_) then
@@ -94,17 +111,16 @@ begin
     if C.Load(Data.X.Mapped) then
       break;
     end if;
-    const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
-    if C.Load(Data.Closing) or (Now >= Deadline) then
+    const Remaining: int32 := MapWait(
+      C.Load(Data.X.Virtual),
+      Time.MonotonicMilliseconds().Unwrap() - Start
+    );
+    if C.Load(Data.Closing) or (Remaining = 0) then
       return Some(Model.WindowError.Native('MapNotify', 0));
     end if;
 
     C.Store(Data.X.CheckMode, false);
-    const Problem: option of Model.WindowError := Input.Wait(
-      Data,
-      cast (Deadline - Now) as int32,
-      true
-    );
+    const Problem: option of Model.WindowError := Input.Wait(Data, Remaining, true);
     if Problem is Some(_) then
       return Problem;
     end if;

@@ -1,0 +1,84 @@
+// [Documentation](../../../../../docs/pascal/std/game/navigation.md)
+
+unit Std.Game.Navigation.Model;
+
+uses Std.Game.Tilemap as T;
+
+// A logical position and the tile read at that position.
+public type Location = record
+  // Absolute column and row, or axial coordinates.
+  public Position: T.Cell;
+  // Terrain, occupant and overlay from the board snapshot.
+  public Tile: T.Tile;
+end record;
+
+// Side clearances for a diagonal edge of an eight-neighbor square grid.
+public type Diagonal = enum
+  // Reject all diagonal moves.
+  Never;
+  // Require both adjacent orthogonal cells to be passable.
+  BothOpen;
+  // Require at least one adjacent orthogonal cell to be passable.
+  EitherOpen;
+  // Ignore the two side cells.
+  Always;
+end enum;
+
+// Movement rules for one class of traveler.
+public type Rules = record
+  // Return whether the traveler can occupy Place, including the origin.
+  public Passable: function(Place: Location): boolean;
+  // Return a positive cost to move from Origin to Destination or None to forbid this direction.
+  public Cost: function(Origin: Location; Destination: Location): option of int32;
+  // Side clearance for diagonal moves. Axial edges never use this rule.
+  public Diagonals: Diagonal := Diagonal.BothOpen;
+  // Application version of the two callbacks and all data they use outside the board.
+  public Revision: int64 := 0;
+  // Limit distinct tile reads to 1 through 1073741824 per query, including obstacles and side cells.
+  public MaxCells: int32 := 65536;
+end record;
+
+// A position and its minimum total movement cost from the start.
+public type Visit = record
+  // Logical position, independent of projection.
+  public Position: T.Cell;
+  // Cost including the edge into Position, or zero at the start.
+  public Cost: int64;
+end record;
+
+// A completed search can also prove that no path exists.
+public type Status = enum
+  // The route includes both endpoints.
+  Found;
+  // The destination cannot be occupied.
+  Blocked;
+  // No legal path connects the passable endpoints.
+  Unreachable;
+end enum;
+
+// One region on which a completed query depends.
+public type Dependency = record
+  // Signed region key.
+  public Key: T.Cell;
+  // Edit count at the time of the query.
+  public Revision: int64;
+end record;
+
+// A query that could not produce a complete answer.
+public type NavigationError = error
+  // The supplied Budget is negative.
+  InvalidBudget(Budget: int64) = 'Negative movement budget';
+  // Limit must permit the starting cell and fit the result buffer.
+  InvalidLimit(Limit: int32) = 'Invalid navigation cell limit';
+  // A read failed with Cause, including an outside cell or a missing region.
+  Tile(Cause: T.TileError) = 'Cannot read navigation cell';
+  // The traveler cannot stand at Position.
+  BlockedStart(Position: T.Cell) = 'Blocked starting cell';
+  // The cost from Origin to Destination must be positive.
+  InvalidCost(Origin: T.Cell; Destination: T.Cell; Value: int32) = 'Nonpositive movement cost';
+  // The query needs more than Limit distinct cells.
+  CellLimit(Limit: int32) = 'Navigation cell limit exceeded';
+end error;
+
+end unit;
+

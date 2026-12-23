@@ -1,0 +1,107 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Diagonals;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+function Policy(Mode: N.Diagonal): N.Rules;
+begin
+  return F.Rules() with
+    Diagonals := Mode;
+  end with;
+end function;
+
+procedure Check(Board: T.Board; Mode: N.Diagonal; Direct: boolean; Total: option of int64);
+begin
+  const Start: T.Cell := F.At(-1, -1);
+  const Goal: T.Cell := T.Cell();
+  const P: N.Rules := Policy(Mode);
+  const Path: N.Route := N.FindPath(Board, Start, Goal, P).Unwrap();
+  const Area: N.Area := N.Reachable(Board, Start, 1, P).Unwrap();
+
+  Assert.Equal(Direct, N.StepCost(Board, Start, Goal, P).Unwrap() is Some(_));
+  Assert.Equal(Direct, N.StepCost(Board, Goal, Start, P).Unwrap() is Some(_));
+  Assert.Equal(Direct, Area.Contains(Goal));
+  Assert.Equal(Total, Path.Cost());
+  if Total is Some(_) then
+    F.Walk(Board, P, Path);
+  else
+    Assert.Equal(N.Status.Unreachable, Path.Status());
+  end if;
+end procedure;
+
+@Test.Fact
+procedure CornerRulesDecideOneOrTwoBlockedSidesAtARegionJunction();
+begin
+  var Board: T.Board := F.Map(T.Topology.Diagonal, F.At(-1, -1), T.Cell());
+  Check(Board, N.Diagonal.Never, false, Some(2));
+  Check(Board, N.Diagonal.BothOpen, true, Some(1));
+  Check(Board, N.Diagonal.EitherOpen, true, Some(1));
+  Check(Board, N.Diagonal.Always, true, Some(1));
+
+  for Side: T.Cell in [F.At(0, -1), F.At(-1, 0)] do
+    F.SetCost(var Board, Side, 0);
+    Check(Board, N.Diagonal.BothOpen, false, Some(2));
+    Check(Board, N.Diagonal.EitherOpen, true, Some(1));
+    Check(Board, N.Diagonal.Always, true, Some(1));
+    F.SetCost(var Board, Side, 1);
+  end for;
+
+  F.SetCost(var Board, F.At(0, -1), 0);
+  F.SetCost(var Board, F.At(-1, 0), 0);
+  Check(Board, N.Diagonal.Never, false, None);
+  Check(Board, N.Diagonal.BothOpen, false, None);
+  Check(Board, N.Diagonal.EitherOpen, false, None);
+  Check(Board, N.Diagonal.Always, true, Some(1));
+end procedure;
+
+@Test.Fact
+procedure AHexSideIsAnEdgeEvenWhenBothCoordinatesChange();
+begin
+  const Start: T.Cell := F.At(-1, 0);
+  const Goal: T.Cell := F.At(0, -1);
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    var Board: T.Board := F.Map(Kind, F.At(-1, -1), T.Cell());
+    F.SetCost(var Board, F.At(-1, -1), 0);
+    F.SetCost(var Board, T.Cell(), 0);
+    const Hex: boolean := Kind = T.Topology.Hexagonal;
+    for Mode: N.Diagonal in [N.Diagonal.Never, N.Diagonal.BothOpen, N.Diagonal.Always] do
+      Assert.Equal(Hex, N.StepCost(Board, Start, Goal, Policy(Mode)).Unwrap() is Some(_));
+      Assert.Equal(Hex, N.Reachable(Board, Goal, 1, Policy(Mode)).Unwrap().Contains(Start));
+      Assert.Equal(Hex, N.FindPath(Board, Goal, Start, Policy(Mode)).Unwrap().Cost() is Some(_));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure OnlyTheSideReadsNeededByTheRuleBecomeDependencies();
+begin
+  const Start: T.Cell := F.At(-1, -1);
+  const Goal: T.Cell := T.Cell();
+  var Board: T.Board := F.Map(T.Topology.Diagonal, Start, Goal);
+  const Path: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+  Assert.Equal(4, Path.Regions().Length());
+  discard T.Unload(var Board, F.At(-1, 0)).Unwrap();
+  Assert.IsFalse(Path.IsCurrent(Board, F.Rules()));
+  Assert.IsTrue(
+    N.StepCost(
+      Board,
+      Start,
+      Goal,
+      F.Rules()
+    ) is Error(N.NavigationError.Tile(T.TileError.Missing(_)))
+  );
+  Assert.IsTrue(N.StepCost(Board, Start, Goal, Policy(N.Diagonal.EitherOpen)).Unwrap() is Some(_));
+
+  discard T.Unload(var Board, F.At(0, -1)).Unwrap();
+  Assert.IsTrue(N.StepCost(Board, Start, Goal, Policy(N.Diagonal.Always)).Unwrap() is Some(_));
+  Assert.IsTrue(N.StepCost(Board, Start, Goal, Policy(N.Diagonal.Never)).Unwrap() is None);
+end procedure;
+
+end unit;
+

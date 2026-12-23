@@ -8,26 +8,31 @@ uses Std.Graphics as G;
 // One RGBA atlas for terrain, buildings, water and captions.
 public const Name: string := 'isles';
 
-// Colors of one 384 by 288 drawing surface, in row order.
+// Height of the atlas, including the movement markers.
+public const Height: int32 := 336;
+// Total colors on the drawing surface.
+public const Count: int64 := 384 * (cast Height as int64);
+
+// Colors of one drawing surface, in row order.
 public type Sheet = array of int64;
 
 // Return a transparent sheet for the example.
 public function Blank(): Sheet;
-ensures (Values: Sheet): Values.Length() = 384 * 288;
+ensures (Values: Sheet): Values.Length() = Count;
 begin
-  return array.CreateFilled(384 * 288, cast 0 as int64);
+  return array.CreateFilled(Count, cast 0 as int64);
 end function;
 
 // Paint a translucent RGB pixel at X, Y on Page with opacity Alpha.
 public procedure Pixel(var Page: Sheet; X: int32; Y: int32; RGB: int64; Alpha: int64);
-requires (X >= 0) and (X < 384) and (Y >= 0) and (Y < 288) and (Alpha >= 0) and (Alpha <= 255);
+requires (X >= 0) and (X < 384) and (Y >= 0) and (Y < Height) and (Alpha >= 0) and (Alpha <= 255);
 begin
   Page[cast (Y * 384 + X) as int64] := (RGB shl 8) or Alpha;
 end procedure;
 
 // Fill W by H pixels of Page from X, Y with the opaque RGB color.
 public procedure Box(var Page: Sheet; X: int32; Y: int32; W: int32; H: int32; RGB: int64);
-requires (X >= 0) and (Y >= 0) and (W > 0) and (H > 0) and (X <= 384 - W) and (Y <= 288 - H);
+requires (X >= 0) and (Y >= 0) and (W > 0) and (H > 0) and (X <= 384 - W) and (Y <= Height - H);
 begin
   for Row: int32 := Y to Y + H - 1 do
     for Column: int32 := X to X + W - 1 do
@@ -38,7 +43,7 @@ end procedure;
 
 // Return the named image of Page for upload by the host.
 public function Asset(Page: Sheet): S.Asset;
-requires Page.Length() = 384 * 288;
+requires Page.Length() = Count;
 ensures (Art: S.Asset): Art.Image.IsValid();
 begin
   const Pixels: array of uint8 := array.Generate(
@@ -46,7 +51,7 @@ begin
       return cast ((Page[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
     end function
   );
-  return S.Asset(Name := Name, Image := G.Image(Width := 384, Height := 288, Pixels := Pixels));
+  return S.Asset(Name := Name, Image := G.Image(Width := 384, Height := Height, Pixels := Pixels));
 end function;
 
 end unit;

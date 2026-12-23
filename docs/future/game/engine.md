@@ -2,13 +2,14 @@
 
 Milestone 4 covers 2D games only. Target side-scrollers, turn-based strategy and real-time settlement simulations.
 [`Std.Game`](../../pascal/std/game.md) provides the deterministic session.
-The [remaining units](architecture.md#planned-game-units) have [reserved names](../../specs/std-namespaces.md#reserved-names).
+The [game UI unit](architecture.md#planned-game-units) has a [reserved name](../../specs/std-namespaces.md#reserved-names).
 
 [Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
 The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
 [Lantern Isles](../../pascal/std/game/isles.md) uses the same host to edit two maps in four views.
 The [Night Mail delivery](../../pascal/std/game/jump.md) uses the [collision world](#45-movement-and-collisions).
-The next step is [4.6. Navigation](#46-navigation). The [three playable scenarios](#48-reference-scenarios) combine these capabilities.
+[Travel mode](../../pascal/std/game/travel.md) uses [navigation](#46-navigation) to plan and price a route.
+The next step is [4.7. Game UI](#47-game-ui). The [three playable scenarios](#48-reference-scenarios) combine these capabilities.
 
 ## 4.1. Tick and input
 
@@ -244,13 +245,46 @@ Run [Night Mail](../../pascal/std/game/jump.md#check-the-automatic-delivery) wit
 
 ## 4.6. Navigation
 
-Use `Std.Game.Navigation` for reachable cells within a movement budget and deterministic A* paths.
-Take neighbors from the logical grid. The game supplies passable cells, movement costs and rules for diagonal moves.
-Use stable neighbor and tie order. The estimated remaining cost must never exceed the cheapest legal route.
+[`Std.Game.Navigation`](../../pascal/std/game/navigation.md) computes reachable cells with Dijkstra's algorithm and minimum-cost routes with A*.
+The game sets passability, directed movement costs, a corner rule and a limit on tile reads.
+Each legal edge costs at least one point. The distance on the open grid never overestimates the remaining cost.
+The search uses logical neighbors and a [stable tie order](../../pascal/std/game/navigation.md#search-order-and-limits).
+Both results track the regions read by the query. A changed obstacle can invalidate a route even when the obstacle lies outside its steps.
 
-Check equal-cost alternatives, blocked destinations and routes across region boundaries on both grids.
-When a path changes, invalidate affected routes. Reject stale worker results by region revision.
-Compare the highlighted movement range with actual travel costs. Panning the camera must preserve the route.
+The [Lantern Isles traveler](../../pascal/std/game/travel.md) uses one board per topology.
+Panning, zooming and changing the projection preserve the selected route. A fence changes the board and triggers a new search.
+
+### Navigation verification
+
+The checks used the working tree based on `bea89f329` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL 2.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the WSL software driver.
+Use the [navigation test commands](../../pascal/std/game/testing.md#check-navigation).
+Run [Lantern Isles](../../pascal/std/game/travel.md#run-the-example) with `fpas run main.fpas --` and the listed arguments.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| `verify.cmd full` and `sh ./verify full` | Rebuild the SDK, check the workspace and run the complete test suite. | All 56 projects and seven CTests passed on each platform. The workspace passed 3004 tests on Windows and 3050 on WSL. |
+| Navigation tests | Check ties, obstacles, missing regions, directed costs and all corner rules. | All 18 tests passed on both systems. Route and range costs matched repeated edge relaxation for all 750 destinations. |
+| [`fpas run detour.fpas`](../../pascal/std/game/navigation.md#try-a-detour) | Change the price of a cell outside the route. Detect the stale route and find a cheaper one. | Both systems reported five cells in range. The cost fell from four to two. |
+| Large search | Reach the opposite corner of a 256 × 256 axial map within 510 steps. | The range included all 65536 cells across 64 regions. The A* route cost 510. |
+| Worker snapshots | Change a region after sending two queries. Reject the old route and range. | Both checks rejected the old results. A separate test rejected different contents with the same revision. |
+| `--travel --headless` | Compare all 484 movement decisions with the displayed markers. Keep the route through camera changes. | All decisions agreed, including 158 reachable destinations. The seven-step route cost nine points and left three. |
+| [Game and device tests](../../pascal/std/game/testing.md#test-a-native-window) | Run with a window and audio in development and release modes. | All 112 tests passed in both modes on Win32, Wayland and X11. |
+| `fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj` | Build the examples outside the checkout. Check the SDK reference and private units. | All ten tests passed in both modes with `FPAS_TEST_GAME` set to `yes` on Windows and to `wayland` and `x11` on WSLg. |
+| `--travel --once --zoom` | Present the initial route in all four views on each backend. | Each view started at (−2, −2) with twelve points. Each frame used one atlas upload and one draw call. |
+| `--travel` on Win32 | Pan, zoom, switch views, move, restore the budget and resize. | The move on the square island cost nine points. The traveler on the hexagonal island took six steps for nine points. Each frame used one draw call. |
+| `--travel --x11` on a separate Xvfb display | Block one road. Block the goal. Reopen the road and goal, move and try to return. | The detour cost eleven points instead of nine. The blocked goal cost nothing. The direct trip left three points. The return trip exceeded that budget. |
+
+### Navigation failure checks
+
+- A blocked start, a negative budget, an invalid read limit and a nonpositive edge cost each produced a distinct error.
+  A missing region or an exhausted read limit stopped the search without a partial result.
+- The first release run of the X11 SDK tests on WSLg reached the `MapNotify` timeout.
+  Repeat `--x11 --once --zoom` in all four views with `--built` and then with `--travel`. Run the sequence three times.
+  Four of 24 starts exceeded the original three seconds. One measured reply arrived after 4282 ms.
+- The [X11 backend](../../pascal/std/ui/window/x11.md) now allows eight seconds on XWayland and three seconds on other X11 servers.
+  All 24 starts succeeded with these limits.
 
 ## 4.7. Game UI
 

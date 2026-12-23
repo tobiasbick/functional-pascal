@@ -12,6 +12,7 @@ The native fixture checks that the installed SDK rejects an import of a private 
 It copies the standard library to a scratch directory and exposes test units only in the copy.
 The [2D drawing checks](../../graphics/testing.md) use the same fixture for single source files and a test project.
 The queue probe checks native layouts, event order, overflow and terminal mode events.
+On Linux, it checks the [X11 mapping deadlines](x11.md) and a delayed XWayland notification after 4282 ms.
 
 ## Desktop probes
 

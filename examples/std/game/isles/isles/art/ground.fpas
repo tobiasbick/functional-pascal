@@ -196,7 +196,7 @@ end procedure;
 
 // Paint the sea and all four terrain rows of Page.
 public procedure Paint(var Page: Ink.Sheet);
-requires Page.Length() = 384 * 288;
+requires Page.Length() = Ink.Count;
 begin
   Water(var Page);
   for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do

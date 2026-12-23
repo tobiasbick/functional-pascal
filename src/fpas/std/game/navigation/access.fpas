@@ -1,0 +1,200 @@
+// [Documentation](../../../../../docs/pascal/std/game/navigation.md)
+
+unit Std.Game.Navigation.Access;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Navigation.Model as M;
+uses Std.Game.Tilemap as T;
+
+// Keep a tile read in a small page. An edit then copies at most one page of samples.
+function PageOf(Position: T.Cell): T.Cell;
+begin
+  return T.Cell(X := Position.X shr 4, Y := Position.Y shr 4);
+end function;
+
+type Sample = record
+  Place: M.Location;
+  Open: boolean;
+end record;
+
+function Before(Left: T.Cell; Right: T.Cell): boolean;
+begin
+  return Left.Id() < Right.Id();
+end function;
+
+// Only regions read by the query participate in invalidation.
+public type Dependencies = record
+  Grid: T.Grid;
+  Side: int32;
+  Diagonals: M.Diagonal;
+  Revision: int64;
+  Blocks: dict of T.Cell to T.Region := [:];
+
+  // Return the region keys and revisions in Self in row and column order.
+  public function Regions(Self: Dependencies): array of M.Dependency;
+  ensures (Items: array of M.Dependency): Items.Length() = Self.Blocks.Length();
+  begin
+    const Keys: array of T.Cell := Arrays.SortBy(Dict.Keys(Self.Blocks), Before);
+    return array.Generate(
+      Keys.Length(), function(I: int64): M.Dependency begin
+        const Key: T.Cell := Keys[I];
+        return M.Dependency(Key := Key, Revision := Self.Blocks[Key].Revision());
+      end function
+    );
+  end function;
+
+  // Return whether Self still describes Board under Rules. Equal edit counts alone cannot
+  // distinguish separate branches of a saved board or a region generated again after eviction.
+  public function IsCurrent(Self: Dependencies; Board: T.Board; Rules: M.Rules): boolean;
+  begin
+    const Layout: T.Settings := Board.Config();
+    if (Self.Grid <> Layout.Grid) or (Self.Side <> Layout.Side)
+      or (Self.Diagonals <> Rules.Diagonals) or (Self.Revision <> Rules.Revision)
+    then
+      return false;
+    end if;
+
+    for Key: T.Cell in Dict.Keys(Self.Blocks) do
+      const Current: option of T.Region := Board.Snapshot(Key);
+      if (Current is None) or (Current.Unwrap().Revision() <> Self.Blocks[Key].Revision())
+        or (Current.Unwrap() <> Self.Blocks[Key])
+      then
+        return false;
+      end if;
+    end for;
+
+    return true;
+  end function;
+end record;
+
+// Cached reads and movement rules for a single query.
+public type Reader = record
+  Board: T.Board;
+  Rules: M.Rules;
+  Cells: dict of T.Cell to dict of T.Cell to Sample := [:];
+  Count: int32 := 0;
+  Sources: Dependencies;
+
+  // Return the regions and settings that Self has used so far.
+  public function DependenciesOf(Self: Reader): Dependencies;
+  begin
+    return Self.Sources;
+  end function;
+end record;
+
+// Return a reader for Board and Rules, or an error for an invalid read limit.
+public function Open(Board: T.Board; Rules: M.Rules): result of (Reader, M.NavigationError);
+begin
+  if (Rules.MaxCells <= 0) or ((cast Rules.MaxCells as int64) > List.MaxLength) then
+    return Error(M.NavigationError.InvalidLimit(Rules.MaxCells));
+  end if;
+  const Layout: T.Settings := Board.Config();
+  const Sources: Dependencies := Dependencies(
+    Grid := Layout.Grid,
+    Side := Layout.Side,
+    Diagonals := Rules.Diagonals,
+    Revision := Rules.Revision
+  );
+  return Ok(Reader(Board := Board, Rules := Rules, Sources := Sources));
+end function;
+
+// Return whether Position can be occupied. Cache every observation in State, including obstacles.
+public function CanStand(
+  var State: Reader;
+  Position: T.Cell
+): result of (boolean, M.NavigationError);
+begin
+  if not State.Sources.Grid.Contains(Position) then
+    return Error(M.NavigationError.Tile(T.TileError.Outside(Position)));
+  end if;
+
+  const Page: T.Cell := PageOf(Position);
+  if (Page in State.Cells) and (Position in State.Cells[Page]) then
+    return Ok(State.Cells[Page][Position].Open);
+  end if;
+
+  if State.Count >= State.Rules.MaxCells then
+    return Error(M.NavigationError.CellLimit(State.Rules.MaxCells));
+  end if;
+
+  const Key: T.Cell := State.Board.Config().Locate(Position).Key;
+  if not (Key in State.Sources.Blocks) then
+    const Block: option of T.Region := State.Board.Snapshot(Key);
+    if Block is None then
+      return Error(M.NavigationError.Tile(T.TileError.Missing(Key)));
+    end if;
+
+    State.Sources.Blocks[Key] := Block.Unwrap();
+  end if;
+
+  const Tile: T.Tile := State.Sources.Blocks[Key].Read(Position).Unwrap();
+  const Place: M.Location := M.Location(Position := Position, Tile := Tile);
+  const Allowed: boolean := State.Rules.Passable(Place);
+  if not (Page in State.Cells) then
+    State.Cells[Page] := [:];
+  end if;
+
+  State.Count := State.Count + 1;
+  State.Cells[Page][Position] := Sample(Place := Place, Open := Allowed);
+  return Ok(Allowed);
+end function;
+
+function SidesOpen(
+  var State: Reader;
+  Origin: T.Cell;
+  Destination: T.Cell
+): result of (boolean, M.NavigationError);
+begin
+  const Horizontal: boolean := try CanStand(var State, T.Cell(X := Destination.X, Y := Origin.Y));
+  if State.Rules.Diagonals = M.Diagonal.EitherOpen then
+    if Horizontal then
+      return Ok(true);
+    end if;
+  elsif not Horizontal then
+    return Ok(false);
+  end if;
+
+  return CanStand(var State, T.Cell(X := Origin.X, Y := Destination.Y));
+end function;
+
+// Return the cost of the edge from the known open Origin to its neighbor Destination in State.
+// A blocked face or a forbidden direction gives None.
+public function Edge(
+  var State: Reader;
+  Origin: T.Cell;
+  Destination: T.Cell
+): result of (option of int32, M.NavigationError);
+requires State.Sources.Grid.Distance(Origin, Destination) = 1;
+begin
+  const Corner: boolean := (State.Sources.Grid.Kind = T.Topology.Diagonal)
+    and (Origin.X <> Destination.X) and (Origin.Y <> Destination.Y);
+  if Corner and (State.Rules.Diagonals = M.Diagonal.Never) then
+    return Ok(None);
+  end if;
+  const Allowed: boolean := try CanStand(var State, Destination);
+  if not Allowed then
+    return Ok(None);
+  end if;
+
+  if Corner and (State.Rules.Diagonals <> M.Diagonal.Always) then
+    const Clear: boolean := try SidesOpen(var State, Origin, Destination);
+    if not Clear then
+      return Ok(None);
+    end if;
+  end if;
+
+  const Fee: option of int32 := State.Rules.Cost(
+    State.Cells[PageOf(Origin)][Origin].Place,
+    State.Cells[PageOf(Destination)][Destination].Place
+  );
+  if (Fee is Some(_)) and (Fee.Unwrap() <= 0) then
+    return Error(M.NavigationError.InvalidCost(Origin, Destination, Fee.Unwrap()));
+  end if;
+
+  return Ok(Fee);
+end function;
+
+end unit;
+

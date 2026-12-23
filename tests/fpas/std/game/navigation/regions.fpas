@@ -1,0 +1,120 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Regions;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+@Test.Fact
+procedure OnlyInspectedRegionsAndTheMovementRevisionAffectAResult();
+begin
+  const Start: T.Cell := F.At(-1, -1);
+  const Goal: T.Cell := T.Cell();
+  var Board: T.Board := F.Map(T.Topology.Diagonal, Start, F.At(5, 5));
+  const P: N.Rules := F.Rules();
+  const Path: N.Route := N.FindPath(Board, Start, Goal, P).Unwrap();
+  const Area: N.Area := N.Reachable(Board, Start, 1, P).Unwrap();
+  const Keys: array of T.Cell := [Start, F.At(0, -1), F.At(-1, 0), Goal];
+  Assert.Equal(4, Path.Regions().Length());
+  Assert.Equal(Path.Regions(), Area.Regions());
+  for I: int64 := 0 to Keys.Length() - 1 do
+    Assert.Equal(Keys[I], Path.Regions()[I].Key);
+    Assert.Equal(0, Path.Regions()[I].Revision);
+  end for;
+
+  F.SetCost(var Board, F.At(5, 5), 0);
+  Assert.IsFalse(T.SetLayer(var Board, Goal, T.Layer.Terrain(1)).Unwrap());
+  Assert.IsTrue(T.SetLayer(var Board, F.At(-2, -1), T.Layer.Terrain(1)) is Error(_));
+  Assert.IsTrue(Path.IsCurrent(Board, P));
+  Assert.IsTrue(Area.IsCurrent(Board, P));
+  const Changed: N.Rules := F.Rules() with
+    Revision := 9;
+  end with;
+  Assert.IsFalse(Path.IsCurrent(Board, Changed));
+  Assert.IsFalse(Area.IsCurrent(Board, Changed));
+  const Corners: N.Rules := F.Rules() with
+    Diagonals := N.Diagonal.Never;
+  end with;
+  Assert.IsFalse(Path.IsCurrent(Board, Corners));
+  Assert.IsFalse(Area.IsCurrent(Board, Corners));
+  Assert.IsFalse(Path.IsCurrent(F.Map(T.Topology.Square, Start, F.At(5, 5)), P));
+
+  F.SetCost(var Board, F.At(-1, 0), 0);
+  Assert.IsFalse(Path.IsCurrent(Board, P));
+  Assert.IsFalse(Area.IsCurrent(Board, P));
+  Assert.Equal(Some(2), N.FindPath(Board, Start, Goal, P).Unwrap().Cost());
+  F.SetCost(var Board, F.At(-1, 0), 1);
+  Assert.IsFalse(Path.IsCurrent(Board, P));
+  Assert.Equal(2, N.FindPath(Board, Start, Goal, P).Unwrap().Regions()[2].Revision);
+end procedure;
+
+@Test.Fact
+procedure OpeningAnOffRouteShortcutInvalidatesAFormerOptimumOnBothGrids();
+begin
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    const Start: T.Cell := F.At(-2, -1);
+    const Goal: T.Cell := F.At(2, -1);
+    const Gap: T.Cell := F.At(0, -1);
+    var Board: T.Board := F.Map(Kind, Start, F.At(2, 0));
+    F.SetCost(var Board, Gap, 15);
+    const Old: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+    const Area: N.Area := N.Reachable(Board, Start, 4, F.Rules()).Unwrap();
+    Assert.IsTrue(Old.Cost().Unwrap() > 4);
+    Assert.IsFalse(Area.Contains(Goal));
+    for Step: N.Visit in Old.Steps() do
+      Assert.IsFalse(Step.Position = Gap);
+    end for;
+
+    discard T.SetLayer(var Board, Gap, T.Layer.Overlay(Some(1))).Unwrap();
+    Assert.IsFalse(Old.IsCurrent(Board, F.Rules()));
+    Assert.IsFalse(Area.IsCurrent(Board, F.Rules()));
+    const Next: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+    Assert.Equal(Some(4), Next.Cost());
+    Assert.Equal(Gap, Next.Steps()[2].Position);
+    F.Walk(Board, F.Rules(), Next);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RestoreAndDivergentBoardsCannotAliasARevision();
+begin
+  const Start: T.Cell := T.Cell();
+  const Goal: T.Cell := F.At(2, 0);
+  const Gate: T.Cell := F.At(1, 0);
+  var Board: T.Board := F.Map(T.Topology.Square, Start, Goal);
+  const Original: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+  const Saved: T.Region := T.Unload(var Board, Start).Unwrap();
+  Assert.IsFalse(Original.IsCurrent(Board, F.Rules()));
+  discard T.Load(
+    var Board, Start, function(Position: T.Cell): int64 begin
+      return if Position = Gate then
+        0
+      else
+        1
+      end if;
+    end function
+  ).Unwrap();
+  Assert.Equal(Saved.Revision(), Board.Snapshot(Start).Unwrap().Revision());
+  Assert.IsFalse(Original.IsCurrent(Board, F.Rules()));
+  discard T.Unload(var Board, Start).Unwrap();
+  discard T.Restore(var Board, Saved).Unwrap();
+  Assert.IsTrue(Original.IsCurrent(Board, F.Rules()));
+
+  var Fork: T.Board := Board;
+  F.SetCost(var Board, Gate, 2);
+  F.SetCost(var Fork, Gate, 3);
+  const Left: N.Route := N.FindPath(Board, Start, Goal, F.Rules()).Unwrap();
+  const Right: N.Route := N.FindPath(Fork, Start, Goal, F.Rules()).Unwrap();
+  Assert.Equal(Left.Regions(), Right.Regions());
+  Assert.IsFalse(Left.IsCurrent(Fork, F.Rules()));
+  Assert.IsFalse(Right.IsCurrent(Board, F.Rules()));
+  Assert.Equal(Some(3), Left.Cost());
+  Assert.Equal(Some(4), Right.Cost());
+end procedure;
+
+end unit;
+

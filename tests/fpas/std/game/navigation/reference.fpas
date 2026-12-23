@@ -1,0 +1,175 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Navigation.Reference;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
+
+// The reference relaxes every edge repeatedly. It has no frontier, heuristic or navigation calls.
+type Distances = dict of T.Cell to int64;
+
+function Price(Origin: N.Location; Destination: N.Location): option of int32;
+begin
+  if (Destination.Position.Y < Origin.Position.Y) and (Origin.Tile.Terrain = 3) then
+    return None;
+  end if;
+  const Uphill: int32 := if Destination.Position.X > Origin.Position.X then
+    1
+  else
+    0
+  end if;
+  return Some((cast Destination.Tile.Terrain as int32) + Uphill);
+end function;
+
+function Fee(Board: T.Board; A: T.Cell; B: T.Cell; Mode: N.Diagonal): option of int64;
+begin
+  const Value: int64 := Board.Read(B).Unwrap().Terrain;
+  if (Value = 0) or ((B.Y < A.Y) and (Board.Read(A).Unwrap().Terrain = 3)) then
+    return None;
+  end if;
+
+  if (Board.Config().Grid.Kind = T.Topology.Diagonal) and (A.X <> B.X) and (A.Y <> B.Y) then
+    const X: boolean := Board.Read(F.At(B.X, A.Y)).Unwrap().Terrain <> 0;
+    const Y: boolean := Board.Read(F.At(A.X, B.Y)).Unwrap().Terrain <> 0;
+    if (Mode = N.Diagonal.Never) or ((Mode = N.Diagonal.EitherOpen) and not (X or Y))
+      or ((Mode = N.Diagonal.BothOpen) and not (X and Y))
+    then
+      return None;
+    end if;
+  end if;
+
+  return if B.X > A.X then
+    Some(Value + 1)
+  else
+    Some(Value)
+  end if;
+end function;
+
+function Relax(Board: T.Board; A: T.Cell; Mode: N.Diagonal; var Costs: Distances): boolean;
+begin
+  if not (A in Costs) then
+    return false;
+  end if;
+  var Changed: boolean := false;
+  for B: T.Cell in Board.Config().Grid.Neighbors(A) do
+    const Amount: option of int64 := Fee(Board, A, B, Mode);
+    if Amount is Some(_) then
+      const Total: int64 := Costs[A] + Amount.Unwrap();
+      if not (B in Costs) or (Total < Costs[B]) then
+        Costs[B] := Total;
+        Changed := true;
+      end if;
+    end if;
+  end for;
+
+  return Changed;
+end function;
+
+function Exact(Board: T.Board; Start: T.Cell; Mode: N.Diagonal): Distances;
+begin
+  const Grid: T.Grid := Board.Config().Grid;
+  var Costs: Distances := [:];
+  Costs[Start] := 0;
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Y: int32 := Grid.First.Y to Grid.Last.Y do
+      for X: int32 := Grid.First.X to Grid.Last.X do
+        if Relax(Board, F.At(X, Y), Mode, var Costs) then
+          Changed := true;
+        end if;
+      end for;
+    end for;
+  end while;
+
+  return Costs;
+end function;
+
+function Generate(Kind: T.Topology; Seed: int32; Start: T.Cell): T.Board;
+begin
+  var Board: T.Board := F.Map(Kind, F.At(-2, -2), F.At(2, 2));
+  var State: int64 := cast Seed as int64;
+  for Y: int32 := -2 to 2 do
+    for X: int32 := -2 to 2 do
+      State := (State * 48271) mod 2147483647;
+      if F.At(X, Y) <> Start then
+        F.SetCost(var Board, F.At(X, Y), State mod 5);
+      end if;
+    end for;
+  end for;
+
+  return Board;
+end function;
+
+procedure Compare(Kind: T.Topology; Mode: N.Diagonal; Seed: int32);
+begin
+  const Start: T.Cell := F.At(-2, 1);
+  const Board: T.Board := Generate(Kind, Seed, Start);
+  const P: N.Rules := F.Rules() with
+    Cost := Price;
+    Diagonals := Mode;
+  end with;
+  const Costs: Distances := Exact(Board, Start, Mode);
+  const Budget: int64 := 6 + (cast Seed as int64);
+  const Area: N.Area := N.Reachable(Board, Start, Budget, P).Unwrap();
+  var Count: int64 := 0;
+  for Y: int32 := -2 to 2 do
+    for X: int32 := -2 to 2 do
+      const Goal: T.Cell := F.At(X, Y);
+      const Path: N.Route := N.FindPath(Board, Start, Goal, P).Unwrap();
+      const Inside: boolean := (Goal in Costs) and (Costs[Goal] <= Budget);
+      Assert.Equal(Inside, Area.Contains(Goal));
+      if Inside then
+        Count := Count + 1;
+        Assert.Equal(Path.Cost(), Area.Cost(Goal));
+      else
+        Assert.IsTrue(Area.Cost(Goal) is None);
+      end if;
+
+      if Goal in Costs then
+        Assert.Equal(Some(Costs[Goal]), Path.Cost());
+        Assert.IsTrue(Board.Config().Grid.Distance(Start, Goal) <= Costs[Goal]);
+        F.Walk(Board, P, Path);
+        for Step: N.Visit in Path.Steps() do
+          Assert.Equal(Costs[Step.Position], Step.Cost);
+        end for;
+      elsif Board.Read(Goal).Unwrap().Terrain = 0 then
+        Assert.Equal(N.Status.Blocked, Path.Status());
+      else
+        Assert.Equal(N.Status.Unreachable, Path.Status());
+      end if;
+    end for;
+  end for;
+
+  Assert.Equal(Count, Area.Entries().Length());
+  var Previous: int64 := -1;
+  for Item: N.Visit in Area.Entries() do
+    Assert.IsTrue(Item.Cost >= Previous);
+    Assert.Equal(Costs[Item.Position], Item.Cost);
+    Previous := Item.Cost;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure PathsAndRangesMatchRepeatedRelaxationForEveryGoalOnWeightedBoards();
+begin
+  for Seed: int32 := 1 to 5 do
+    Compare(T.Topology.Square, N.Diagonal.BothOpen, Seed);
+    Compare(T.Topology.Hexagonal, N.Diagonal.Never, Seed);
+    for Mode: N.Diagonal in [
+      N.Diagonal.Never,
+      N.Diagonal.BothOpen,
+      N.Diagonal.EitherOpen,
+      N.Diagonal.Always
+    ] do
+      Compare(T.Topology.Diagonal, Mode, Seed);
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

@@ -5,6 +5,8 @@ unit Isles.World;
 uses Std.Game as Game;
 uses Std.Game.Tilemap as T;
 
+uses Isles.Travel as Travel;
+
 // Water cells cannot support a workshop.
 public const Water: int64 := 0;
 // Pine grove on a single tile.
@@ -45,6 +47,20 @@ public type Model = record
   public Built: int64 := 0;
   // Workshop removals in this session.
   public Removed: int64 := 0;
+  // Independent journeys on the square and axial maps in travel mode.
+  public SquareTrip: option of Travel.Journey := None;
+  // Axial traveler, shared by the two hex views.
+  public AxialTrip: option of Travel.Journey := None;
+
+  // Return the active journey of Self, or None in workshop mode.
+  public function Trip(Self: Model): option of Travel.Journey;
+  begin
+    return if Hex(Self.Style) then
+      Self.AxialTrip
+    else
+      Self.SquareTrip
+    end if;
+  end function;
 
   // Return the board shown by Self.
   public function Board(Self: Model): T.Board;
@@ -54,6 +70,17 @@ public type Model = record
     else
       Self.Square
     end if;
+  end function;
+
+  // Return Self with a fresh traveler on each island.
+  public function WithTravel(Self: Model): Model;
+  ensures (Next: Model): Next.Trip() is Some(_);
+  begin
+    return Self with
+      SquareTrip := Some(Travel.Open(Self.Square));
+      AxialTrip := Some(Travel.Open(Self.Axial));
+      Cursor := None;
+    end with;
   end function;
 end record;
 
@@ -69,6 +96,8 @@ public type Action = enum
   Hover(Position: option of T.Cell);
   // Build at Position on the displayed grid Kind or remove a workshop when Erase is true.
   Edit(Kind: T.Topology; Position: T.Cell; Erase: boolean);
+  // Apply Order to the island shown by the displayed grid Kind.
+  TravelOn(Kind: T.Topology; Order: Travel.Order);
 end enum;
 
 function Symbol(Position: T.Cell): char;
@@ -226,7 +255,15 @@ begin
     when Action.Hover(const Position: option of T.Cell):
       Next.Cursor := Position;
     when Action.Edit(const Kind: T.Topology, const Position: T.Cell, const Erase: boolean):
-      Edit(var Next, Kind, Position, Erase);
+      if State.Trip() is None then
+        Edit(var Next, Kind, Position, Erase);
+      end if;
+    when Action.TravelOn(const Kind: T.Topology, const Order: Travel.Order):
+      if (Kind = T.Topology.Hexagonal) and (State.AxialTrip is Some(_)) then
+        Next.AxialTrip := Some(Travel.Apply(var Next.Axial, State.AxialTrip.Unwrap(), Order));
+      elsif (Kind = T.Topology.Square) and (State.SquareTrip is Some(_)) then
+        Next.SquareTrip := Some(Travel.Apply(var Next.Square, State.SquareTrip.Unwrap(), Order));
+      end if;
   end case;
 
   return Next;

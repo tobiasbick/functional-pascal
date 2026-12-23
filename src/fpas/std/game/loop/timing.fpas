@@ -1,6 +1,6 @@
-// [Documentation](../../../../docs/pascal/std/game.md)
+// [Documentation](../../../../../docs/pascal/std/game.md)
 
-unit Std.Game.Timing;
+unit Std.Game.Loop.Timing;
 
 uses Std.Time as Time;
 

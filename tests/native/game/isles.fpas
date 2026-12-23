@@ -20,16 +20,35 @@ begin
       when 'isometric': [];
       else ['--' + Style];
     end case;
-    const Args: array of string := Backend + Flags + ['--once', '--built', '--zoom'];
-    const Capture: Child.RunOutput := Child.RunWithOptions(
-      Harness.Join(Directory, 'isles.exe'), Args,
-      Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 30000)
-    ).Unwrap();
-    Assert.Equal(Child.ExitStatus.Exited(0), Capture.Status);
-    const Output: string := Utf8.Decode(Capture.Stdout).Unwrap();
-    Assert.ContainsText(Style + ' zoom 2 built 1 removed 0', Output);
-    Assert.ContainsText('uploads 1', Output);
-    Assert.ContainsText('draws 1', Output);
+    for Mode: string in ['--built', '--travel'] do
+      const Args: array of string := Backend + Flags + ['--once', Mode, '--zoom'];
+      const Capture: Child.RunOutput := Child.RunWithOptions(
+        Harness.Join(Directory, 'isles.exe'), Args,
+        Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 30000)
+      ).Unwrap();
+      const Output: string := Utf8.Decode(Capture.Stdout).Unwrap();
+      if Capture.Status <> Child.ExitStatus.Exited(0) then
+        const Reason: string := case Capture.Status of
+          when Child.ExitStatus.Exited(const Code: int64): $"exit {Code}";
+          when Child.ExitStatus.Signaled(const Number: uint64): $"signal {Number}";
+        end case;
+        Assert.Fail(
+          $"Lantern Isles {Style} {Mode} {Reason}" + #10 + Output + Utf8.Decode(
+            Capture.Stderr
+          ).Unwrap()
+        );
+      end if;
+
+      if Mode = '--travel' then
+        Assert.ContainsText(Style + ' zoom 2 built 0 removed 0', Output);
+        Assert.ContainsText('Traveler -2,-2 paid 0 remaining 12 cells ', Output);
+      else
+        Assert.ContainsText(Style + ' zoom 2 built 1 removed 0', Output);
+      end if;
+
+      Assert.ContainsText('uploads 1', Output);
+      Assert.ContainsText('draws 1', Output);
+    end for;
   end for;
 end procedure;
 
@@ -41,12 +60,18 @@ begin
   const Source: string := Harness.Join(Harness.Repository(), 'examples/std/game/isles');
   discard Dir.Create(Harness.Join(Work.Directory, 'isles')).Unwrap();
   discard Dir.Create(Harness.Join(Work.Directory, 'isles/art')).Unwrap();
+  discard Dir.Create(Harness.Join(Work.Directory, 'isles/travel')).Unwrap();
   for Name: string in [
     'main.fpas',
     'isles/view.fpas',
     'isles/world.fpas',
     'isles/controls.fpas',
     'isles/checks.fpas',
+    'isles/probe.fpas',
+    'isles/travel.fpas',
+    'isles/travel/checks.fpas',
+    'isles/travel/markers.fpas',
+    'isles/art/signs.fpas',
     'isles/art/ink.fpas',
     'isles/art/ground.fpas',
     'isles/art/objects.fpas',
@@ -64,6 +89,12 @@ begin
   discard Harness.RunWithEnv(
     Work.Directory, 'isles.exe', ['--headless'], [:], ['DISPLAY', 'WAYLAND_DISPLAY'], 0,
     'Views 4 centers 484 regions 4' + #10 + 'Workshops built 1 removed 1' + #10
+  );
+  discard Harness.RunWithEnv(
+    Work.Directory, 'isles.exe', ['--travel', '--headless'], [:], ['DISPLAY', 'WAYLAND_DISPLAY'], 0,
+    'Views 4 destinations 484 reachable 158' + #10 +
+    'Steps 7 paid 9 remaining 3' + #10 +
+    'Pan zoom projection fences and stale plans checked' + #10
   );
   case Process.Environment('FPAS_TEST_GAME') of
     when Ok('yes'):

@@ -4,13 +4,13 @@ unit Compiler.Cli.Shared.OutputPaths;
 
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Test.Native as Bytes;
 uses Std.Text.Strings as S;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Analysis as Analysis;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.Json as DiagnosticJson;
+uses Compiler.Source.Files.PathIdentity as Identity;
 
 // The virtual source path for input received on the standard input stream.
 public const Stdin: string := '<stdin>';
@@ -23,22 +23,18 @@ begin
   end if;
   const Style: Paths.Style := Paths.NativeStyle();
   if Paths.IsAbsolute(Path, Style) then
-    return if Style = Paths.Style.Windows then
-      Paths.Normalize(Path, Style)
-    else
-      Path
-    end if;
+    return Identity.Absolute(Path);
   end if;
 
   const Prefix: string := '<sdk>/std/';
-  const Data: array of uint8 := Path.ToUtf8Bytes();
-  if (Data.Length() > Prefix.Length())
-    and (Bytes.SliceBytes(Data, 0, Prefix.Length()) = Prefix.ToUtf8Bytes())
-  then
+  if S.StartsWith(Path, Prefix) and (Path.Length() > Prefix.Length()) then
     const Root: string := Analysis.StandardLibraryRoot();
     if Root <> '' then
-      const Tail: string := Utf8.Decode(
-        Bytes.SliceBytes(Data, Prefix.Length(), Data.Length() - Prefix.Length())
+      const Data: array of uint8 := Path.ToUtf8Bytes();
+      const Tail: string := Utf8.DecodeSlice(
+        Data,
+        Prefix.Length(),
+        Data.Length() - Prefix.Length()
       ).Unwrap();
       return Paths.Join(Root, Tail, Style);
     end if;
@@ -46,10 +42,7 @@ begin
     return Path;
   end if;
 
-  return case Paths.Absolute(Path) of
-    when Ok(const Full: string): Paths.Normalize(Full, Style);
-    when Error(_): Path;
-  end case;
+  return Identity.Absolute(Path);
 end function;
 
 // Render Place as an absolute source position for human output.

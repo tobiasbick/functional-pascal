@@ -73,7 +73,7 @@ begin
   return Scratch.IdxToArray(Slots, Count);
 end function;
 
-function Remap(Step: Ssa.Instruction; Map: Mem.Address): Ssa.Instruction;
+function Remap(Step: Ssa.Instruction; Map: Mem.Address; var Changed: boolean): Ssa.Instruction;
 begin
   const OldDest: int64 := Step.Destination;
   const NewDest: int64 := if OldDest >= 0 then
@@ -94,14 +94,16 @@ begin
     return Step;
   end if;
 
+  Changed := true;
   var Output: Ssa.Instruction := Step;
   Output.Destination := NewDest;
   if InputsChanged then
-    Output.Inputs := array.Generate(
-      Step.Inputs.Length(), function(I: int64): int64 begin
-        return Scratch.GetIdx(Map, Step.Inputs[I]);
-      end function
-    );
+    var NextInputs: array of int64 := array.CreateFilled(Step.Inputs.Length(), 0);
+    for I: int64 := 0 to Step.Inputs.Length() - 1 do
+      NextInputs[I] := Scratch.GetIdx(Map, Step.Inputs[I]);
+    end for;
+
+    Output.Inputs := NextInputs;
   end if;
 
   return Output;
@@ -121,8 +123,9 @@ begin
   end if;
 
   // Store only indices in the region. The input graph keeps each instruction rooted.
+  const OpCount: int64 := Body.Operations.Length();
   var Count: int64 := 0;
-  for I: int64 := 0 to Body.Operations.Length() - 1 do
+  for I: int64 := 0 to OpCount - 1 do
     const Id: int64 := Body.Operations[I].Destination;
     if (Id < 0) or (Scratch.GetIdx(Map, Id) >= 0) then
       Scratch.SetIdx(Positions, Count, I);
@@ -130,12 +133,35 @@ begin
     end if;
   end for;
 
-  if Body.Operations.Length() > 0 then
-    Output.Operations := array.Generate(
-      Count, function(I: int64): Ssa.Instruction begin
-        return Remap(Body.Operations[Scratch.GetIdx(Positions, I)], Map);
-      end function
-    );
+  if Count > 0 then
+    var OpsChanged: boolean := Count <> OpCount;
+    var NextOps: array of Ssa.Instruction := if OpsChanged then
+      array.CreateFilled(Count, Ssa.Instruction())
+    else
+      []
+    end if;
+    for I: int64 := 0 to Count - 1 do
+      const Original: Ssa.Instruction := Body.Operations[Scratch.GetIdx(Positions, I)];
+      var StepChanged: boolean := false;
+      const Mapped: Ssa.Instruction := Remap(Original, Map, var StepChanged);
+      if StepChanged and not OpsChanged then
+        OpsChanged := true;
+        NextOps := array.CreateFilled(Count, Ssa.Instruction());
+        for J: int64 := 0 to I - 1 do
+          NextOps[J] := Body.Operations[J];
+        end for;
+      end if;
+
+      if OpsChanged then
+        NextOps[I] := Mapped;
+      end if;
+    end for;
+
+    if OpsChanged then
+      Output.Operations := NextOps;
+    end if;
+  elsif OpCount > 0 then
+    Output.Operations := [];
   end if;
 
   if Body.Operand >= 0 then
@@ -199,6 +225,9 @@ requires Graph.Blocks.Length() > 0;
 ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
 begin
   const N: int64 := Graph.ValueTypes.Length();
+  if N = 0 then
+    return Graph;
+  end if;
   const Space: int64 := Capacity(Graph.Blocks);
   const FlagWords: int64 := (N + 7) div 8;
   using const Storage: Scratch.Region := Scratch.Reserve(2 * N + Space + FlagWords);
@@ -274,31 +303,27 @@ begin
   end for;
 
   var Output: Ssa.Graph := Graph;
-  Output.ValueTypes := array.Generate(
-    KeptCount,
-    function(I: int64): uint64 begin
-      return Graph.ValueTypes[Scratch.GetIdx(KeepIds, I)];
-    end function
-  );
-  Output.ValueRoles := array.Generate(
-    KeptCount,
-    function(I: int64): uint64 begin
-      return Graph.ValueRoles[Scratch.GetIdx(KeepIds, I)];
-    end function
-  );
-  Output.ValueTraced := array.Generate(
-    KeptCount,
-    function(I: int64): boolean begin
-      return Graph.ValueTraced[Scratch.GetIdx(KeepIds, I)];
-    end function
-  );
+  var NextTypes: array of uint64 := array.CreateFilled(KeptCount, cast 0 as uint64);
+  var NextRoles: array of uint64 := array.CreateFilled(KeptCount, cast 0 as uint64);
+  var NextTraced: array of boolean := array.CreateFilled(KeptCount, false);
+  for I: int64 := 0 to KeptCount - 1 do
+    const Old: int64 := Scratch.GetIdx(KeepIds, I);
+    NextTypes[I] := Graph.ValueTypes[Old];
+    NextRoles[I] := Graph.ValueRoles[Old];
+    NextTraced[I] := Graph.ValueTraced[Old];
+  end for;
+
+  Output.ValueTypes := NextTypes;
+  Output.ValueRoles := NextRoles;
+  Output.ValueTraced := NextTraced;
   // Parameters are distinct SSA definitions, so each slot list fits in Work.
-  Output.Blocks := array.Generate(
-    Graph.Blocks.Length(),
-    function(B: int64): Ssa.Block begin
-      return Rewrite(Graph.Blocks[B], Graph.Blocks, Map, Work, Pairs);
-    end function
-  );
+  const BlockCount: int64 := Graph.Blocks.Length();
+  var NextBlocks: array of Ssa.Block := array.CreateFilled(BlockCount, Ssa.Block());
+  for B: int64 := 0 to BlockCount - 1 do
+    NextBlocks[B] := Rewrite(Graph.Blocks[B], Graph.Blocks, Map, Work, Pairs);
+  end for;
+
+  Output.Blocks := NextBlocks;
   return Output;
 end function;
 

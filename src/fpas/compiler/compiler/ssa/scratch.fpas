@@ -84,11 +84,16 @@ end procedure;
 public function IdxToArray(Base: Mem.Address; Count: int64): array of int64;
 requires Count >= 0;
 begin
-  return array.Generate(
-    Count, function(I: int64): int64 begin
-      return GetIdx(Base, I);
-    end function
-  );
+  if Count = 0 then
+    return [];
+  end if;
+
+  var Out: array of int64 := array.CreateFilled(Count, 0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := GetIdx(Base, I);
+  end for;
+
+  return Out;
 end function;
 
 // Allocate Count uint64 words initialized to 0.
@@ -118,11 +123,16 @@ public function U64SliceToArray(
 ): array of uint64;
 requires (WordOffset >= 0) and (Count >= 0);
 begin
-  return array.Generate(
-    Count, function(I: int64): uint64 begin
-      return GetU64(Base, WordOffset + I);
-    end function
-  );
+  if Count = 0 then
+    return [];
+  end if;
+
+  var Out: array of uint64 := array.CreateFilled(Count, cast 0 as uint64);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := GetU64(Base, WordOffset + I);
+  end for;
+
+  return Out;
 end function;
 
 // Allocate Count boolean bytes initialized to false.
@@ -156,11 +166,16 @@ end procedure;
 public function BoolToArray(Base: Mem.Address; Count: int64): array of boolean;
 requires Count >= 0;
 begin
-  return array.Generate(
-    Count, function(I: int64): boolean begin
-      return GetBool(Base, I);
-    end function
-  );
+  if Count = 0 then
+    return [];
+  end if;
+
+  var Out: array of boolean := array.CreateFilled(Count, false);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := GetBool(Base, I);
+  end for;
+
+  return Out;
 end function;
 
 // Set Bit in the bitset starting at word offset RowOffset in Base.

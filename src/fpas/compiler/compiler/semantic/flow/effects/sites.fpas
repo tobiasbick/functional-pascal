@@ -253,9 +253,11 @@ begin
       );
     end if;
   end if;
+  const IsForIn: boolean := (Node.Tag = Nodes.Kind.ForStmt) and (Node.Modifier = 'in');
+  const IsCall: boolean := Node.Tag = Nodes.Kind.Call;
   var Child: int64 := Node.FirstChild;
   while Child >= 0 do
-    if (Node.Tag = Nodes.Kind.ForStmt) and (Node.Modifier = 'in') and (Child <> Node.LastChild)
+    if IsForIn and (Child <> Node.LastChild)
       and not Nodes.IsType(Model.NodeAt(UnitData, Child).Tag)
     then
       const Collection: int64 := Model.ExpressionAt(UnitData, Child).TypeId;
@@ -267,7 +269,7 @@ begin
         Add(var Found, At, UnitData.UnitId, Action.Iterate(Collection));
       end if;
     end if;
-    const IsCallee: boolean := (Node.Tag = Nodes.Kind.Call) and (Child = Node.FirstChild);
+    const IsCallee: boolean := IsCall and (Child = Node.FirstChild);
     Child := Walk(State, UnitData, Parallel, At, Child, IsCallee, var Found);
   end while;
 

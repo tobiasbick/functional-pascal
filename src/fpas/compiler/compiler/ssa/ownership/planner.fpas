@@ -2,8 +2,6 @@
 
 unit Compiler.Ssa.Ownership.Planner;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -33,12 +31,21 @@ begin
     end if;
   end for;
 
+  var Ends: array of int64 := [];
   for Id: int64 in Names do
     if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
-      Site.Ends := Site.Ends + [Id];
+      Ends := Ends + [Id];
       Scratch.BitSet(Live, 0, Id);
     end if;
   end for;
+
+  if Ends.Length() > 0 then
+    Site.Ends := if Site.Ends.Length() = 0 then
+      Ends
+    else
+      Site.Ends + Ends
+    end if;
+  end if;
 end procedure;
 
 function Instruction(
@@ -123,13 +130,13 @@ begin
   Inputs(Values, Edge.Arguments, Live, var Site);
 
   // Values needed only on another arm die here.
-  var Ends: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Ends: array of int64 := [];
   for W: int64 := 0 to Words - 1 do
     var Bits: uint64 := Scratch.GetU64(LiveOut, Base + W) and not Scratch.GetU64(Live, W);
     var Id: int64 := W * 64;
     while Bits <> cast 0 as uint64 do
       if ((Bits and cast 1 as uint64) <> cast 0 as uint64) and (Values[Id] <> Arc.Class.Raw) then
-        ArrayList.Append(var Ends, Id);
+        Ends := Ends + [Id];
       end if;
 
       Bits := Bits shr cast 1 as uint64;
@@ -137,7 +144,14 @@ begin
     end while;
   end for;
 
-  Site.Ends := Site.Ends + ArrayList.Finish(Ends);
+  if Ends.Length() > 0 then
+    Site.Ends := if Site.Ends.Length() = 0 then
+      Ends
+    else
+      Site.Ends + Ends
+    end if;
+  end if;
+
   return Site;
 end function;
 
@@ -154,17 +168,22 @@ begin
   const Live: Mem.Address := Scratch.NewU64(Words);
   Liveness.Solve(Graph, LiveIn, LiveOut, Words);
 
-  var Output: ArrayList.Buffer of Arc.Block := ArrayList.Empty();
-  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+  const BlockCount: int64 := Graph.Blocks.Length();
+  var Output: array of Arc.Block := array.CreateFilled(BlockCount, Arc.Block());
+  for B: int64 := 0 to BlockCount - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
     var Transfers: Arc.Block := Arc.Block(
       Operations := array.CreateFilled(Body.Operations.Length(), Arc.Site())
     );
-    for Edge: Ssa.Edge in Body.Edges do
-      Transfers.Edges := Transfers.Edges + [
-        Outgoing(Values, Edge, Live, LiveIn, LiveOut, B * Words, Words)
-      ];
-    end for;
+    const EdgeCount: int64 := Body.Edges.Length();
+    if EdgeCount > 0 then
+      var NextEdges: array of Arc.Site := array.CreateFilled(EdgeCount, Arc.Site());
+      for E: int64 := 0 to EdgeCount - 1 do
+        NextEdges[E] := Outgoing(Values, Body.Edges[E], Live, LiveIn, LiveOut, B * Words, Words);
+      end for;
+
+      Transfers.Edges := NextEdges;
+    end if;
 
     Scratch.BitCopy(Live, 0, LiveOut, B * Words, Words);
     Transfers.ExitSite := Terminator(Values, Body, Live);
@@ -172,19 +191,24 @@ begin
       Transfers.Operations[I] := Instruction(Prog, Graph, Values, Body.Operations[I], Live);
     end for;
 
+    var Unused: array of int64 := [];
     for Id: int64 in Body.Parameters do
       if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
-        Transfers.Unused := Transfers.Unused + [Id];
+        Unused := Unused + [Id];
       end if;
     end for;
 
-    ArrayList.Append(var Output, Transfers);
+    if Unused.Length() > 0 then
+      Transfers.Unused := Unused;
+    end if;
+
+    Output[B] := Transfers;
   end for;
 
   Scratch.Free(Live);
   Scratch.Free(LiveOut);
   Scratch.Free(LiveIn);
-  return ArrayList.Finish(Output);
+  return Output;
 end function;
 
 // Build the reference transfers that the backend lowers for the final Graph of Prog.
@@ -195,23 +219,27 @@ begin
     return Arc.Plan();
   end if;
 
-  var Values: ArrayList.Buffer of Arc.Class := ArrayList.Empty();
-  for I: int64 := 0 to Graph.ValueTypes.Length() - 1 do
-    ArrayList.Append(var Values, Rules.Classify(Prog, Graph.ValueTypes[I], Graph.ValueRoles[I]));
-  end for;
-  var Slots: ArrayList.Buffer of Arc.Class := ArrayList.Empty();
-  for Slot: Ssa.Slot in Graph.Slots do
-    ArrayList.Append(var Slots, Rules.Classify(Prog, Slot.TypeId, Slot.Role));
-  end for;
-  var Entry: ArrayList.Buffer of Arc.Use := ArrayList.Empty();
-  for I: int64 := 0 to Graph.EntryTypes.Length() - 1 do
-    ArrayList.Append(var Entry, Rules.EntryUse(Prog, Graph, I));
+  const ValueCount: int64 := Graph.ValueTypes.Length();
+  var Classes: array of Arc.Class := array.CreateFilled(ValueCount, Arc.Class.Raw);
+  for I: int64 := 0 to ValueCount - 1 do
+    Classes[I] := Rules.Classify(Prog, Graph.ValueTypes[I], Graph.ValueRoles[I]);
   end for;
 
-  const Classes: array of Arc.Class := ArrayList.Finish(Values);
+  const SlotCount: int64 := Graph.Slots.Length();
+  var Slots: array of Arc.Class := array.CreateFilled(SlotCount, Arc.Class.Raw);
+  for I: int64 := 0 to SlotCount - 1 do
+    Slots[I] := Rules.Classify(Prog, Graph.Slots[I].TypeId, Graph.Slots[I].Role);
+  end for;
+
+  const EntryCount: int64 := Graph.EntryTypes.Length();
+  var Entry: array of Arc.Use := array.CreateFilled(EntryCount, Arc.Use.Read);
+  for I: int64 := 0 to EntryCount - 1 do
+    Entry[I] := Rules.EntryUse(Prog, Graph, I);
+  end for;
+
   return Arc.Plan(
-    Values := Classes, Slots := ArrayList.Finish(Slots),
-    Entry := ArrayList.Finish(Entry), Blocks := Blocks(Prog, Graph, Classes)
+    Values := Classes, Slots := Slots,
+    Entry := Entry, Blocks := Blocks(Prog, Graph, Classes)
   );
 end function;
 

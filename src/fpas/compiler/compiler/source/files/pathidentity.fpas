@@ -15,11 +15,11 @@ begin
   if Path = '<stdin>' then
     return Path;
   end if;
-  const Style: Paths.Style := Paths.NativeStyle();
-  const Cacheable: boolean := Paths.IsAbsolute(Path, Style);
-  if Cacheable and (Path in AbsoluteCache) then
+
+  if Path in AbsoluteCache then
     return AbsoluteCache[Path];
   end if;
+  const Style: Paths.Style := Paths.NativeStyle();
   const Resolved: string := case Paths.Absolute(Path) of
     when Ok(const Full: string): if Style = Paths.Style.Windows then
         Paths.Normalize(Full, Paths.Style.Windows)
@@ -28,10 +28,7 @@ begin
       end if;
     when Error(_): Path;
   end case;
-  if Cacheable then
-    AbsoluteCache[Path] := Resolved;
-  end if;
-
+  AbsoluteCache[Path] := Resolved;
   return Resolved;
 end function;
 

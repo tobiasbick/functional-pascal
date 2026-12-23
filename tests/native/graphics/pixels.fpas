@@ -188,7 +188,7 @@ begin
     end for;
   end for;
 
-  if Capacity = 1 then
+  if (Capacity = 1) and (Number = Baseline.Length()) then
     Baseline := Baseline + [Actual];
   elsif Actual <> Baseline[Number] then
     panic($"scene {Number} capacity={Capacity} differs from the reference strip");
@@ -292,9 +292,12 @@ begin
 
   const First: G.Texture := Textures.Upload(Context, Scenes.Atlas(G.Encoding.Srgb)).Unwrap();
   const Second: G.Texture := Textures.Upload(Context, Scenes.Atlas(G.Encoding.Linear)).Unwrap();
-  const Cases: array of Scenes.Scene := Scenes.List(First, Second);
-  for I: int64 := 0 to Cases.Length() - 1 do
-    Check(Context, I, Cases[I]);
+  const Decoded: G.Texture := Textures.Upload(Context, Scenes.DecodedAtlas()).Unwrap();
+  for Atlas: G.Texture in [First, Decoded] do
+    const Cases: array of Scenes.Scene := Scenes.List(Atlas, Second);
+    for I: int64 := 0 to Cases.Length() - 1 do
+      Check(Context, I, Cases[I]);
+    end for;
   end for;
 
   Descriptors.Close(Context);
@@ -314,7 +317,7 @@ begin
     Window.Options(Title := 'FPAS offscreen pixels', Width := 320, Height := 180)
   ).Unwrap();
   discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
-  Console.WriteLn('189 offscreen pixel comparisons passed');
+  Console.WriteLn('378 offscreen pixel comparisons passed');
 end;
 
 end program;

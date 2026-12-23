@@ -17,6 +17,7 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | [Resampling](../../../../tests/fpas/std/audio/resampling.fpas) | Linear interpolation, exact rate conversion, repeated wraps, fractional positions and independence from block size |
 | [Voice limits](../../../../tests/fpas/std/audio/voices.fpas) | Slot reuse, stale IDs, clip seeks, command rollback, 64 voices, report capacity and stable order |
 | [PCM feeds](../../../../tests/fpas/std/audio/feeds.fpas) | Initial prefill, full and closed feeds, missing interpolation neighbors, stopping during starvation and stereo interpolation across page boundaries after unaligned writes |
+| [MP3 decoding](mp3.md#tests) | Independent PCM references, compressed frame boundaries, byte splits, seeks, trimming, loops and decoder errors |
 | [WAV decoding](../../../../tests/fpas/std/audio/wav.fpas) | Sample extrema, every byte split, chunk bounds, invalid floats, seeks, file closure and truncation |
 | [Simulated output](../../../../tests/fpas/std/audio/session.fpas) | Exact offline agreement, command order, slot reuse, simultaneous completions and 256 voices |
 | [Measurements](../../../../tests/fpas/std/audio/measurements.fpas) | Interval boundaries, short blocks, command counts, unchanged events and the 512-sample limit |
@@ -42,6 +43,10 @@ Fail a complete load on its budget before requesting any samples.
 Repeat a file read across a 65536-byte boundary and check that the original file position stays unchanged.
 Place a nonfinite float in the next block. Check that the complete load fails and earlier frames still decode.
 Check both sides of the 65536-chunk limit, including empty chunks.
+
+For [MP3](mp3.md#tests), read a 48 kHz mono file one byte at a time.
+Compare reads on both sides of the compressed frame and sparse index boundaries with a complete decode.
+Check the 24 kHz stereo reference separately. Both channels have distinct sample values.
 
 ## Check the output thread
 
@@ -89,6 +94,7 @@ The probe leaves the system volume unchanged. A missing endpoint gives `NoOutput
 
 For the optional test, set `FPAS_TEST_AUDIO` to `yes` in the process that runs the audio tests.
 The test needs an available playback endpoint. It sets the voice gain to zero.
+The [MP3 output check](../../../../tests/fpas/std/audio/mp3/device.fpas) must drain all 3456 source frames without starvation.
 On Linux, set `FPAS_TEST_AUDIO_CLIENT` to `pulse` or `pipewire` to require a specific client.
 Check that an invalid ID for either client returns `NoOutput` even with a working default.
 

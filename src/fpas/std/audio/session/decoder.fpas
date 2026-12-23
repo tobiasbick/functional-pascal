@@ -6,6 +6,7 @@ uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
+uses Std.Audio.Mp3.Reader as Music;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Sources as Sources;
@@ -28,23 +29,28 @@ public type Read = record
 end record;
 
 // Fill one read. Short loops need at most two file reads per block.
-function Samples(Stream: Sources.Stream; Order: Read): result of (array of float32, Pcm.AudioError);
+function Samples(
+  Stream: Sources.Stream;
+  var Cursor: Music.Cursor;
+  Order: Read
+): result of (array of float32, Pcm.AudioError);
 begin
   if Order.Repeat is None then
-    const Chunk: Sources.Clip := try Stream.Read(Order.First, BlockSize);
+    const Chunk: Sources.Clip := try Sources.ReadBlock(Stream, var Cursor, Order.First, BlockSize);
     return Ok(Chunk.Samples());
   end if;
   const Range: Model.Loop := Order.Repeat.Unwrap();
   const Left: int64 := Range.Past - Order.First;
   if Left >= BlockSize then
-    const Full: Sources.Clip := try Stream.Read(Order.First, BlockSize);
+    const Full: Sources.Clip := try Sources.ReadBlock(Stream, var Cursor, Order.First, BlockSize);
     return Ok(Full.Samples());
   end if;
 
-  const Head: Sources.Clip := try Stream.Read(Order.First, Left);
+  const Head: Sources.Clip := try Sources.ReadBlock(Stream, var Cursor, Order.First, Left);
   const Need: int64 := BlockSize - Left;
   const Span: int64 := Range.Past - Range.First;
-  const Tail: Sources.Clip := try Stream.Read(
+  const Tail: Sources.Clip := try Sources.ReadBlock(
+    Stream, var Cursor,
     Range.First, if Span < Need then
       Span
     else
@@ -91,12 +97,13 @@ begin
         return Ok(0);
       end if;
 
+      var Cursor: Music.Cursor := Music.Cursor();
       while true do
         case Boxes.Receive(Orders, $ffffffffffffffff) of
           when Boxes.Delivery.Received(const Order: Read):
             const Reply: Protocol.Packet := Protocol.Packet.Read(
               Order.Version,
-              Samples(Stream, Order)
+              Samples(Stream, var Cursor, Order)
             );
             if not Send(Link, Id, Reply) then
               break;

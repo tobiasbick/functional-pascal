@@ -1,0 +1,45 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Bits;
+
+// Most-significant-bit first view of one bounded bit field or granule.
+public type Cursor = record
+  // Source bytes including any bytes borrowed from earlier frames.
+  public Data: array of uint8;
+  // Next bit to consume.
+  public At: int64;
+  // Exclusive end bit. An exhausted read leaves At above Past.
+  public Past: int64;
+end record;
+
+// Consume Width bits from Input. Return zero and mark overflow on an incomplete field.
+public function Take(var Input: Cursor; Width: int64): int64;
+requires (Width >= 0) and (Width <= 16);
+ensures (N: int64): (N >= 0) and (N < (1 shl Width));
+begin
+  if Width = 0 then
+    return 0;
+  end if;
+  const Pos: int64 := Input.At;
+  Input.At := Pos + Width;
+  if Input.At > Input.Past then
+    return 0;
+  end if;
+  const I: int64 := Pos shr 3;
+  const EndBit: int64 := (Pos and 7) + Width;
+  var Value: int64 := cast Input.Data[I] as int64;
+  var Size: int64 := 8;
+  if EndBit > 8 then
+    Value := Value * 256 + cast Input.Data[I + 1] as int64;
+    Size := 16;
+    if EndBit > 16 then
+      Value := Value * 256 + cast Input.Data[I + 2] as int64;
+      Size := 24;
+    end if;
+  end if;
+
+  return (Value shr (Size - EndBit)) and ((1 shl Width) - 1);
+end function;
+
+end unit;
+

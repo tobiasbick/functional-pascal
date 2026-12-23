@@ -39,7 +39,7 @@ The normal drain at the end of playback does not count. A zero count cannot rule
 
 ## Play and finish
 
-Call `Play` for a clip or `PlayStream` for a [WAV file](session.md#stream-a-wav-file).
+Call `Play` for a clip or `PlayStream` for a [WAV or MP3 file](session.md#stream-an-audio-file).
 The output thread fills each buffer that the client requests.
 It waits for space, a command, a decoder reply or a startup deadline.
 When all voices finish or pause, it drains the last packet and waits for commands.

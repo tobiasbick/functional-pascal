@@ -1,0 +1,100 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Tests.Fpas.Std.Audio.Mp3.Validation;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Mp3.Signal as Signal;
+
+function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+begin
+  return A.Clip.Decode(Data, A.Limits());
+end function;
+
+@Test.Fact
+procedure DistinguishesHeaderFailuresAndMetadataLimits();
+begin
+  Assert.IsTrue(Decode([255, 251, 0, 0]) is Error(A.AudioError.Unsupported));
+  Assert.IsTrue(Decode([255, 253, 144, 0]) is Error(A.AudioError.Unsupported));
+  Assert.IsTrue(Decode([255, 227, 144, 0]) is Error(A.AudioError.Unsupported));
+  Assert.IsTrue(Decode([255, 251, 252, 0]) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode([255, 251, 148, 192]) is Error(A.AudioError.Truncated));
+  Assert.IsTrue(Decode([73, 68, 51, 4, 0, 0, 0, 0, 0, 128]) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode([73, 68, 51, 4, 0, 0, 8, 0, 0, 0]) is Error(A.AudioError.LimitExceeded));
+  Assert.IsTrue(Decode([73, 68, 51, 3, 0, 0, 0, 0, 0, 1]) is Error(A.AudioError.Truncated));
+  const Data: array of uint8 := Signal.Tone();
+  for Cut: int64 := 0 to 3 do
+    Assert.IsTrue(Decode(Data[0..571 + Cut]) is Error(A.AudioError.Truncated));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChecksCrcBudgetsAndReservedTables();
+begin
+  const Protected: array of uint8 := [255, 250, 148, 192, 1, 92];
+  var Frame: array of uint8 := Protected + array.CreateFilled(378, cast 0 as uint8);
+  Assert.Equal(1152, Decode(Frame).Unwrap().Frames());
+  Frame[6] := 1;
+  Assert.IsTrue(Decode(Frame) is Error(A.AudioError.InvalidData));
+
+  Frame[1] := 251;
+  Frame[4] := 0;
+  Frame[5] := 0;
+  Frame[6] := 255;
+  Frame[7] := 240;
+  Assert.IsTrue(Decode(Frame) is Error(A.AudioError.InvalidData));
+  Frame[6] := 0;
+  Frame[7] := 0;
+  Frame[10] := 16;
+  Assert.IsTrue(Decode(Frame) is Error(A.AudioError.InvalidData));
+  Frame[10] := 2;
+  Assert.IsTrue(Decode(Frame) is Error(A.AudioError.InvalidData));
+  Frame[10] := 0;
+  Frame[11] := 128;
+  Frame[8] := 2;
+  Assert.IsTrue(Decode(Frame) is Error(A.AudioError.InvalidData));
+end procedure;
+
+@Test.Fact
+procedure AcceptsChangingBitratesAndStereoModesAtFixedLayout();
+begin
+  const Head: array of uint8 := [255, 251, 148, 0];
+  const AFrame: array of uint8 := Head + array.CreateFilled(380, cast 0 as uint8);
+  var BFrame: array of uint8 := AFrame[0..192];
+  BFrame[2] := 86;
+  BFrame[3] := 112;
+  const C: A.Clip := Decode(AFrame + BFrame).Unwrap();
+  Assert.Equal(2304, C.Frames());
+  Assert.Equal(array.CreateFilled(4608, cast 0 as float32), C.Samples());
+  BFrame[3] := 192;
+  Assert.IsTrue(Decode(AFrame + BFrame) is Error(A.AudioError.Unsupported));
+end procedure;
+
+@Test.Fact
+procedure SkipsOnlyCompleteTagsAtFrameBoundaries();
+begin
+  const Header: array of uint8 := [73, 68, 51, 4, 0, 16, 0, 0, 0, 0];
+  const Footer: array of uint8 := [51, 68, 73, 4, 0, 16, 0, 0, 0, 0];
+  const Data: array of uint8 := Signal.Tone();
+  Assert.Equal(3456, Decode(Header + Footer + Data).Unwrap().Frames());
+  Assert.IsTrue(Decode(Header + Data) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode(Header + Footer[0..8]) is Error(A.AudioError.Truncated));
+  const Many: array of uint8 := array.Generate(
+    180, function(I: int64): uint8 begin
+      return (Header + Footer)[I mod 20];
+    end function
+  );
+  Assert.IsTrue(Decode(Many + Data) is Error(A.AudioError.LimitExceeded));
+
+  const Prefix: array of uint8 := [255, 251, 148, 192];
+  var Frame: array of uint8 := Prefix + array.CreateFilled(380, cast 0 as uint8);
+  Frame[256] := 84;
+  Frame[257] := 65;
+  Frame[258] := 71;
+  Assert.Equal(1152, Decode(Frame).Unwrap().Frames());
+end procedure;
+
+end unit;
+

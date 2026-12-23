@@ -1,0 +1,141 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Synthesis;
+
+uses Std.Audio.Mp3.Hybrid as Hybrid;
+uses Std.Math as Math;
+
+// ISO/IEC 11172-3 table B.3 in units of 1/65536 through the symmetry point.
+const Half: array of int64 := [
+  0, -1, -1, -1, -1, -1, -1, -2, -2, -2,
+  -2, -3, -3, -4, -4, -5, -5, -6, -7, -7,
+  -8, -9, -10, -11, -13, -14, -16, -17, -19, -21,
+  -24, -26, -29, -31, -35, -38, -41, -45, -49, -53,
+  -58, -63, -68, -73, -79, -85, -91, -97, -104, -111,
+  -117, -125, -132, -139, -147, -154, -161, -169, -176, -183,
+  -190, -196, -202, -208, 213, 218, 222, 225, 227, 228,
+  228, 227, 224, 221, 215, 208, 200, 189, 177, 163,
+  146, 127, 106, 83, 57, 29, -2, -36, -72, -111,
+  -153, -197, -244, -294, -347, -401, -459, -519, -581, -645,
+  -711, -779, -848, -919, -991, -1064, -1137, -1210, -1283, -1356,
+  -1428, -1498, -1567, -1634, -1698, -1759, -1817, -1870, -1919, -1962,
+  -2001, -2032, -2057, -2075, -2085, -2087, -2080, -2063, 2037, 2000,
+  1952, 1893, 1822, 1739, 1644, 1535, 1414, 1280, 1131, 970,
+  794, 605, 402, 185, -45, -288, -545, -814, -1095, -1388,
+  -1692, -2006, -2330, -2663, -3004, -3351, -3705, -4063, -4425, -4788,
+  -5153, -5517, -5879, -6237, -6589, -6935, -7271, -7597, -7910, -8209,
+  -8491, -8755, -8998, -9219, -9416, -9585, -9727, -9838, -9916, -9959,
+  -9966, -9935, -9863, -9750, -9592, -9389, -9139, -8840, -8492, -8092,
+  -7640, -7134, 6574, 5959, 5288, 4561, 3776, 2935, 2037, 1082,
+  70, -998, -2122, -3300, -4533, -5818, -7154, -8540, -9975, -11455,
+  -12980, -14548, -16155, -17799, -19478, -21189, -22929, -24694, -26482, -28289,
+  -30112, -31947, -33791, -35640, -37489, -39336, -41176, -43006, -44821, -46617,
+  -48390, -50137, -51853, -53534, -55178, -56778, -58333, -59838, -61289, -62684,
+  -64019, -65290, -66494, -67629, -68692, -69679, -70590, -71420, -72169, -72835,
+  -73415, -73908, -74313, -74630, -74856, -74992, 75038
+];
+
+// Tables shared by the two channels of one stream.
+public type Kernel = record
+  // IMDCT windows.
+  public Windows: Hybrid.Kernel;
+  // Cosines for the paired subband samples.
+  public Cosine: array of float64;
+  // Polyphase coefficients in output sample order.
+  public Filter: array of float64;
+end record;
+
+// History of one independent synthesis channel.
+public type History = record
+  // Second half of each preceding subband transform.
+  public Overlap: array of float64 := array.CreateFilled(576, 0.0);
+  // Circular array of sixteen vectors.
+  public Memory: array of float64 := array.CreateFilled(1024, 0.0);
+  // Start of the most recent vector.
+  public Base: int64 := 0;
+end record;
+
+// Return the inverse transform and synthesis tables for a stream.
+public function Prepare(): Kernel;
+ensures (K: Kernel): (K.Cosine.Length() = 512) and (K.Filter.Length() = 512);
+begin
+  var Cosine: array of float64 := array.CreateFilled(512, 0.0);
+  var Filter: array of float64 := array.CreateFilled(512, 0.0);
+  for I: int64 := 0 to 511 do
+    const J: int64 := I div 16;
+    const K: int64 := I mod 16;
+    Cosine[I] := Math.Cos(Math.Pi * (cast (J * (2 * K + 1)) as float64) / 64.0);
+    const At: int64 := K * 32 + J;
+    const V: int64 := if At <= 256 then
+      Half[At]
+    elsif (At mod 64) = 0 then
+      Half[512 - At]
+    else
+      -Half[512 - At]
+    end if;
+    Filter[I] := (cast V as float64) / 65536.0;
+  end for;
+
+  return Kernel(Windows := Hybrid.Prepare(), Cosine := Cosine, Filter := Filter);
+end function;
+
+// Synthesize 18 slots of Lines with Tables into interleaved Output from At with Stride.
+// Retain the last sixteen vectors in State for the next granule.
+public procedure Apply(
+  Tables: Kernel;
+  var State: History;
+  Lines: array of float64;
+  var Output: array of float32;
+  At: int64;
+  Stride: int64
+);
+requires (Lines.Length() = 576) and (At >= 0) and (Stride in [
+  1,
+  2
+]) and (At + 575 * Stride < Output.Length());
+begin
+  var Pair: array of float64 := array.CreateFilled(32, 0.0);
+  var Dct: array of float64 := array.CreateFilled(32, 0.0);
+  for Slot: int64 := 0 to 17 do
+    for I: int64 := 0 to 15 do
+      const A: float64 := Lines[I * 18 + Slot];
+      const B: float64 := Lines[(31 - I) * 18 + Slot];
+      Pair[I] := A + B;
+      Pair[I + 16] := A - B;
+    end for;
+
+    for I: int64 := 0 to 31 do
+      var Value: float64 := 0.0;
+      const Start: int64 := (I and 1) * 16;
+      for J: int64 := 0 to 15 do
+        Value := Value + Pair[Start + J] * Tables.Cosine[I * 16 + J];
+      end for;
+
+      Dct[I] := Value;
+    end for;
+    const Base: int64 := (State.Base + 960) and 1023;
+    State.Base := Base;
+    for I: int64 := 0 to 15 do
+      State.Memory[Base + I] := Dct[16 + I];
+      State.Memory[Base + 48 + I] := -Dct[I];
+    end for;
+
+    State.Memory[Base + 16] := 0.0;
+    for I: int64 := 1 to 31 do
+      State.Memory[Base + 48 - I] := -Dct[I];
+    end for;
+
+    for I: int64 := 0 to 31 do
+      var Sample: float64 := 0.0;
+      for J: int64 := 0 to 15 do
+        const Offset: int64 := (Base + I + J * 64 + (J and 1) * 32) and 1023;
+        Sample := Sample + Tables.Filter[I * 16 + J] * State.Memory[Offset];
+      end for;
+
+      Output[At + (Slot * 32 + I) * Stride] := cast Sample as float32;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

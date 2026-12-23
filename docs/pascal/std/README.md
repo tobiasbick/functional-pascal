@@ -11,7 +11,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Task | Start here |
 | --- | --- |
 | Select a collection or traverse a snapshot | [Collections](collections/README.md), [iterators](collections/iterators.md) |
-| Mix sound effects or stream a WAV file | [Device playback](audio/device.md), [WAV decoder](audio/wav.md), [file streaming](audio/session.md#stream-a-wav-file) |
+| Mix sound effects or stream a WAV or MP3 file | [Device playback](audio/device.md), [WAV decoder](audio/wav.md), [MP3 decoder](audio/mp3.md), [file streaming](audio/session.md#stream-an-audio-file) |
 | Read a file and parse its contents | [File](io/fs/file.md), [JSON](text/json.md), [numeric parsing](text/parse.md) |
 | Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
 | Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
@@ -64,7 +64,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Tilemap](game/tilemap.md) | Project square and hexagonal grids, store cell layers and manage [resident regions](game/regions.md) |
 | [Std.Game.Ui](game/ui.md) | Draw game controls and route input through the displayed layout before the world |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
-| [Std.Graphics.Png](graphics/png.md) | Decode RGB8 and RGBA8 PNG files into bounded RGBA images |
+| [Std.Graphics.Png](graphics/png.md) | Decode sequential and Adam7 static PNG files into bounded RGBA8 images |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |
 | [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |

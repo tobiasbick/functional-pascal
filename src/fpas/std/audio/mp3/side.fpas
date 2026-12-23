@@ -1,0 +1,186 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Side;
+
+uses Std.Audio.Mp3.Bits as B;
+uses Std.Audio.Mp3.Frames as F;
+uses Std.Audio.Pcm as P;
+
+// Coding parameters for a channel in one 576-sample granule.
+public type Channel = record
+  // Combined scale factor and entropy bit budget.
+  public Length: int64;
+  // Number of big-value pairs.
+  public Pairs: int64;
+  // Global gain in quarter steps.
+  public Gain: int64;
+  // Scale factor coding selector.
+  public Compress: int64;
+  // Window type from 0 to 3.
+  public Block: int64 := 0;
+  // Two long subbands before the short blocks.
+  public Mixed: boolean := false;
+  // Huffman book per region.
+  public Books: array of int64 := [0, 0, 0];
+  // Short-window gain offsets.
+  public Gains: array of int64 := [0, 0, 0];
+  // First region length in scale factor bands.
+  public Region: int64 := 0;
+  // First band of the third region.
+  public Last: int64 := 40;
+  // Whether high frequencies use the preemphasis table.
+  public Pre: boolean := false;
+  // Exponent multiplier for scale factors.
+  public Scale: int64 := 2;
+  // Four-value codebook selector.
+  public Quads: int64 := 0;
+  // Groups copied from the preceding long granule.
+  public Copy: int64 := 0;
+end record;
+
+// Side information in decoding order.
+public type Info = record
+  // Required bytes from the reservoir.
+  public Back: int64;
+  // One entry per granule and channel.
+  public Parts: array of Channel;
+end record;
+
+function Read(
+  var Input: B.Cursor;
+  High: boolean;
+  CopyMask: int64
+): result of (Channel, P.AudioError);
+begin
+  const Length: int64 := B.Take(var Input, 12);
+  const Pairs: int64 := B.Take(var Input, 9);
+  const Gain: int64 := B.Take(var Input, 8);
+  const Code: int64 := B.Take(
+    var Input, if High then
+      4
+    else
+      9
+    end if
+  );
+  var Part: Channel := Channel(
+    Length := Length,
+    Pairs := Pairs,
+    Gain := Gain,
+    Compress := Code,
+    Copy := CopyMask
+  );
+  if Pairs > 288 then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Switch: boolean := B.Take(var Input, 1) <> 0;
+  if Switch then
+    Part.Block := B.Take(var Input, 2);
+    Part.Mixed := B.Take(var Input, 1) <> 0;
+    if Part.Block = 0 then
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end if;
+  const N: int64 := if Switch then
+    2
+  else
+    3
+  end if;
+  for I: int64 := 0 to N - 1 do
+    const Book: int64 := B.Take(var Input, 5);
+    if (Book = 4) or (Book = 14) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    Part.Books[I] := Book;
+  end for;
+
+  if Switch then
+    for I: int64 := 0 to 2 do
+      Part.Gains[I] := B.Take(var Input, 3);
+    end for;
+
+    Part.Region := if Part.Block <> 2 then
+      8
+    elsif not Part.Mixed then
+      9
+    elsif High then
+      8
+    else
+      6
+    end if;
+    if Part.Block = 2 then
+      Part.Copy := 0;
+    end if;
+  else
+    Part.Region := 1 + B.Take(var Input, 4);
+    Part.Last := Part.Region + 1 + B.Take(var Input, 3);
+    if Part.Last > 22 then
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end if;
+
+  Part.Pre := if High then
+    B.Take(var Input, 1) <> 0
+  else
+    Code >= 500
+  end if;
+  Part.Scale := 2 shl B.Take(var Input, 1);
+  Part.Quads := B.Take(var Input, 1);
+  return Ok(Part);
+end function;
+
+// Parse the side information of Data with header H. Reject impossible region and payload sizes.
+public function Parse(Data: array of uint8; H: F.Header): result of (Info, P.AudioError);
+requires Data.Length() = H.Bytes;
+ensures (R: result of (Info, P.AudioError)): not R.IsOk() or (R.Unwrap().Parts.Length() =
+  H.Granules * H.Layout.Channels);
+begin
+  if not F.Verified(Data, H) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  var Input: B.Cursor := B.Cursor(Data := Data, At := 8 * H.Side, Past := 8 * H.Payload);
+  const High: boolean := H.Granules = 2;
+  const Back: int64 := B.Take(
+    var Input, if High then
+      9
+    else
+      8
+    end if
+  );
+  const N: int64 := H.Layout.Channels;
+  discard B.Take(
+    var Input, if High then
+      7 - 2 * N
+    else
+      N
+    end if
+  );
+  var Mask: array of int64 := [0, 0];
+  if High then
+    for C: int64 := 0 to N - 1 do
+      Mask[C] := B.Take(var Input, 4);
+    end for;
+  end if;
+  var Parts: array of Channel := [];
+  var Total: int64 := 0;
+  for I: int64 := 0 to H.Granules * N - 1 do
+    const Part: Channel := try Read(
+      var Input, High, if I < N then
+        0
+      else
+        Mask[I - N]
+      end if
+    );
+    Parts := Parts + [Part];
+    Total := Total + Part.Length;
+  end for;
+
+  if (Input.At <> Input.Past) or (Total > 8 * (Back + H.Bytes - H.Payload)) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  return Ok(Info(Back := Back, Parts := Parts));
+end function;
+
+end unit;
+

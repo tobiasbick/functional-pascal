@@ -79,7 +79,7 @@ end function;
 begin
   const Args: array of string := Process.Arguments();
   if (Args.Length() <> 1) or (Args[0].Length() = 0) then
-    Console.WriteErrorLn('Pass a WAV file for the music track');
+    Console.WriteErrorLn('Pass a WAV or MP3 file for the music track');
     Process.SetExitCode(2);
   else
     case Threads.Run(

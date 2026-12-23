@@ -1,11 +1,13 @@
-// [Documentation](../../../../docs/pascal/std/audio/wav.md)
+// [Documentation](../../../../docs/pascal/std/audio.md)
 
 unit Std.Audio.Sources;
 
+uses Std.Audio.Encoded as Source;
+uses Std.Audio.Mp3.Index as Mp3;
+uses Std.Audio.Mp3.Reader as Music;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Wav.Header as Header;
 uses Std.Audio.Wav.Samples as Samples;
-uses Std.Audio.Wav.Source as Source;
 uses Std.Interop.C as C;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
@@ -127,20 +129,23 @@ end record;
 
 // A validated, seekable source. No PCM blocks are retained between reads.
 public type Stream = record
-  Info: Header.Info;
+  Layout: Pcm.Format;
+  Length: int64;
+  Wave: option of Header.Info := None;
+  Song: option of Mp3.Track := None;
   ReadAt: Reader;
 
   // Return the decoded rate and channel count of Self.
   public function SourceFormat(Self: Stream): Pcm.Format;
   begin
-    return Self.Info.Layout;
+    return Self.Layout;
   end function;
 
   // Return the total number of decoded frames in Self.
   public function Frames(Self: Stream): int64;
   ensures (Count: int64): Count > 0;
   begin
-    return Self.Info.Frames;
+    return Self.Length;
   end function;
 
   // Read at most Count frames from First in Self. Return an empty clip at the exact end.
@@ -148,18 +153,11 @@ public type Stream = record
   ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
     or (Value.Unwrap().Frames() <= Count);
   begin
-    if (First < 0) or (First > Self.Info.Frames) or (Count < 1) or (Count > 8192) then
+    if (First < 0) or (First > Self.Length) or (Count < 1) or (Count > 8192) then
       return Error(Pcm.AudioError.InvalidRange);
     end if;
-    const Left: int64 := Self.Info.Frames - First;
-    const Data: array of float32 := try Samples.Read(
-      Self.Info, Self.ReadAt, First, if Count < Left then
-        Count
-      else
-        Left
-      end if
-    );
-    return Ok(Clip(Layout := Self.Info.Layout, Data := Data));
+    var Cursor: Music.Cursor := Music.Cursor();
+    return ReadBlock(Self, var Cursor, First, Count);
   end function;
 
   // Decode all frames of Self within Bounds. Charge the decoded bytes before allocating.
@@ -171,12 +169,12 @@ public type Stream = record
       return Error(Pcm.AudioError.InvalidOptions);
     end if;
 
-    if Self.Info.Frames > Bounds.MaxClipBytes div (4 * Self.Info.Layout.Channels) then
+    if Self.Length > Bounds.MaxClipBytes div (4 * Self.Layout.Channels) then
       return Error(Pcm.AudioError.LimitExceeded);
     end if;
 
-    const Data: array of float32 := try Samples.Read(Self.Info, Self.ReadAt, 0, Self.Info.Frames);
-    return Ok(Clip(Layout := Self.Info.Layout, Data := Data));
+    var Cursor: Music.Cursor := Music.Cursor();
+    return ReadBlock(Self, var Cursor, 0, Self.Length);
   end function;
 
   // Inspect a stable source of Size bytes using the positional ReadAt operation.
@@ -188,8 +186,24 @@ public type Stream = record
     or (Value.Unwrap().Frames() >
     0);
   begin
-    const Info: Header.Info := try Header.Parse(Size, ReadAt);
-    return Ok(Stream(Info := Info, ReadAt := ReadAt));
+    case Header.Parse(Size, ReadAt) of
+      when Ok(const Info: Header.Info):
+        return Ok(
+          Stream(Layout := Info.Layout, Length := Info.Frames, Wave := Some(Info), ReadAt := ReadAt)
+        );
+      when Error(Pcm.AudioError.UnknownFormat):
+        const Track: Mp3.Track := try Mp3.Open(Size, ReadAt);
+        return Ok(
+          Stream(
+            Layout := Track.Layout,
+            Length := Track.Length,
+            Song := Some(Track),
+            ReadAt := ReadAt
+          )
+        );
+      when Error(const Failure: Pcm.AudioError):
+        return Error(Failure);
+    end case;
   end function;
 
   // Borrow Input for positional reads. The caller must keep the file open and unchanged.
@@ -216,6 +230,31 @@ public type Stream = record
     end case;
   end function;
 end record;
+
+// Read up to Count frames from First in Input. Reuse Cursor only for this source.
+public function ReadBlock(
+  Input: Stream;
+  var Cursor: Music.Cursor;
+  First: int64;
+  Count: int64
+): result of (Clip, Pcm.AudioError);
+requires (First >= 0) and (First <= Input.Length) and (Count > 0) and (Count <= Pcm.MaxBytes div
+  (4 * Input.Layout.Channels));
+ensures (R: result of (Clip, Pcm.AudioError)): not R.IsOk() or (R.Unwrap().Frames() <= Count);
+begin
+  const Left: int64 := Input.Length - First;
+  const N: int64 := if Count < Left then
+    Count
+  else
+    Left
+  end if;
+  const Data: array of float32 := if Input.Song is Some(_) then
+    try Music.Read(var Cursor, Input.Song.Unwrap(), Input.ReadAt, First, N)
+  else
+    try Samples.Read(Input.Wave.Unwrap(), Input.ReadAt, First, N)
+  end if;
+  return Ok(Clip(Layout := Input.Layout, Data := Data));
+end function;
 
 function ReadFile(
   Path: string;

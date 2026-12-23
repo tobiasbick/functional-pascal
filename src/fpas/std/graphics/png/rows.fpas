@@ -30,8 +30,129 @@ begin
   end if;
 end function;
 
-// Restore Plain for Source, using prior RGBA pixels as the filter history.
-// Return tightly packed straight-alpha bytes or the first invalid filter.
+// Keep two packed rows. The prior row of another pass is never visible.
+procedure Unfilter(
+  Plain: array of uint8;
+  At: int64;
+  var Rows: array of uint8;
+  Base: int64;
+  Prior: int64;
+  Size: int64;
+  Step: int64
+);
+begin
+  const Filter: uint8 := Plain[At];
+  for I: int64 := 0 to Size - 1 do
+    var Value: int64 := cast Plain[At + 1 + I] as int64;
+    if Filter <> 0 then
+      const Left: int64 := if I < Step then
+        0
+      else
+        cast Rows[Base + I - Step] as int64
+      end if;
+      const Above: int64 := if Prior < 0 then
+        0
+      else
+        cast Rows[Prior + I] as int64
+      end if;
+      if Filter = 1 then
+        Value := Value + Left;
+      elsif Filter = 2 then
+        Value := Value + Above;
+      elsif Filter = 3 then
+        Value := Value + (Left + Above) div 2;
+      else
+        const Corner: int64 := if (Prior < 0) or (I < Step) then
+          0
+        else
+          cast Rows[Prior + I - Step] as int64
+        end if;
+        Value := Value + Paeth(Left, Above, Corner);
+      end if;
+    end if;
+
+    Rows[Base + I] := cast (Value and 255) as uint8;
+  end for;
+end procedure;
+
+function Expand(
+  Source: M.Source;
+  Scan: M.Pass;
+  Y: int64;
+  Rows: array of uint8;
+  Base: int64;
+  var Pixels: array of uint8
+): boolean;
+begin
+  const Depth: int64 := Source.Depth;
+  const Mask: int64 := (1 shl Depth) - 1;
+  const Gray: boolean := (Source.Kind = 0) or (Source.Kind = 4);
+  var Out: int64 := (Y * Source.Width + Scan.X) * 4;
+  var Pos: int64 := Base;
+  for X: int64 := 0 to Scan.Width - 1 do
+    var Key: int64 := 0;
+    Pixels[Out + 3] := 255;
+    for C: int64 := 0 to Source.Channels - 1 do
+      var Value: int64 := 0;
+      if Depth < 8 then
+        const Bit: int64 := X * Depth;
+        const Shift: int64 := 8 - Depth - (Bit mod 8);
+        Value := ((cast Rows[Base + Bit div 8] as int64) shr Shift) and Mask;
+      elsif Depth = 8 then
+        Value := cast Rows[Pos] as int64;
+        Pos := Pos + 1;
+      else
+        Value := (cast Rows[Pos] as int64) * 256 + cast Rows[Pos + 1] as int64;
+        Pos := Pos + 2;
+      end if;
+
+      if Source.Kind = 3 then
+        const Index: int64 := 3 * Value;
+        if Index >= Source.Palette.Length() then
+          return false;
+        end if;
+
+        Pixels[Out] := Source.Palette[Index];
+        Pixels[Out + 1] := Source.Palette[Index + 1];
+        Pixels[Out + 2] := Source.Palette[Index + 2];
+        if Value < Source.Alpha.Length() then
+          Pixels[Out + 3] := Source.Alpha[Value];
+        end if;
+      else
+        if Source.Key >= 0 then
+          Key := Key * 65536 + Value;
+        end if;
+        const Byte: uint8 := if Depth = 8 then
+          cast Value as uint8
+        else
+          cast ((Value * 255 + Mask div 2) div Mask) as uint8
+        end if;
+        if Gray then
+          if C = 0 then
+            Pixels[Out] := Byte;
+            Pixels[Out + 1] := Byte;
+            Pixels[Out + 2] := Byte;
+          else
+            Pixels[Out + 3] := Byte;
+          end if;
+        else
+          Pixels[Out + C] := Byte;
+        end if;
+      end if;
+    end for;
+
+    if Key = Source.Key then
+      Pixels[Out + 3] := 0;
+    end if;
+
+    Out := Out + 4 * Scan.Dx;
+  end for;
+
+  return true;
+end function;
+
+// Restore the packed rows of Plain for Source and scatter each pass into straight-alpha RGBA8.
+// Return an error for an invalid filter or a reference outside the palette.
 public function Restore(
   Source: M.Source;
   Plain: array of uint8
@@ -40,74 +161,49 @@ requires Plain.Length() = Source.FilteredBytes();
 ensures (Result: result of (Graphics.Image, M.PngError)): not Result.IsOk()
   or Result.Unwrap().IsValid();
 begin
-  const Channels: int64 := Source.Channels;
-  const Row: int64 := Source.Width * 4;
-  const InputRow: int64 := 1 + Source.Width * Channels;
-  // Validate every scanline filter before allocating the output image buffer.
-  for Y: int64 := 0 to Source.Height - 1 do
-    if Plain[Y * InputRow] > 4 then
-      return Error(M.PngError.InvalidFilter);
+  const Scans: array of M.Pass := Source.Passes();
+  const Step: int64 := (Source.Depth * Source.Channels + 7) div 8;
+  var Pos: int64 := 0;
+  var Size: int64 := 0;
+  for Scan: M.Pass in Scans do
+    if Size < Scan.RowBytes then
+      Size := Scan.RowBytes;
     end if;
+
+    for Y: int64 := 0 to Scan.Height - 1 do
+      if Plain[Pos] > 4 then
+        return Error(M.PngError.InvalidFilter);
+      end if;
+
+      Pos := Pos + 1 + Scan.RowBytes;
+    end for;
   end for;
 
-  var Pixels: array of uint8 := array.CreateFilled(Source.Height * Row, cast 0 as uint8);
-  var Pos: int64 := 0;
-  var Out: int64 := 0;
-  for Y: int64 := 0 to Source.Height - 1 do
-    const Filter: uint8 := Plain[Pos];
-    Pos := Pos + 1;
-    for X: int64 := 0 to Source.Width - 1 do
-      for Channel: int64 := 0 to Channels - 1 do
-        var Value: int64 := cast Plain[Pos] as int64;
-        if Filter <> 0 then
-          const Left: int64 := if X = 0 then
-            0
-          else
-            cast Pixels[Out - 4] as int64
-          end if;
-          const Above: int64 := if Y = 0 then
-            0
-          else
-            cast Pixels[Out - Row] as int64
-          end if;
-          if Filter = 1 then
-            Value := Value + Left;
-          elsif Filter = 2 then
-            Value := Value + Above;
-          elsif Filter = 3 then
-            Value := Value + (Left + Above) div 2;
-          else
-            const Corner: int64 := if (X = 0) or (Y = 0) then
-              0
-            else
-              cast Pixels[Out - Row - 4] as int64
-            end if;
-            Value := Value + Paeth(Left, Above, Corner);
-          end if;
-        end if;
-
-        Pixels[Out] := cast (Value and 255) as uint8;
-        Out := Out + 1;
-        Pos := Pos + 1;
-      end for;
-
-      if Channels = 3 then
-        const Transparent: boolean := (Source.Key >= 0)
-          and (Source.Key = (cast Pixels[Out - 3] as int64) * 65536 +
-          (cast Pixels[Out - 2] as int64) * 256 + cast Pixels[Out - 1] as int64);
-        Pixels[Out] := if Transparent then
-          0
-        else
-          255
-        end if;
-        Out := Out + 1;
+  var Pixels: array of uint8 := array.CreateFilled(
+    Source.Width * Source.Height * 4,
+    cast 0 as uint8
+  );
+  var Rows: array of uint8 := array.CreateFilled(2 * Size, cast 0 as uint8);
+  Pos := 0;
+  for Scan: M.Pass in Scans do
+    var Prior: int64 := -1;
+    var Base: int64 := 0;
+    for Y: int64 := 0 to Scan.Height - 1 do
+      Unfilter(Plain, Pos, var Rows, Base, Prior, Scan.RowBytes, Step);
+      if not Expand(Source, Scan, Scan.Y + Y * Scan.Dy, Rows, Base, var Pixels) then
+        return Error(M.PngError.InvalidPaletteIndex);
       end if;
+
+      Prior := Base;
+      Base := Size - Base;
+      Pos := Pos + 1 + Scan.RowBytes;
     end for;
   end for;
 
   return Ok(
     Graphics.Image(
-      Width := cast Source.Width as int32, Height := cast Source.Height as int32,
+      Width := cast Source.Width as int32,
+      Height := cast Source.Height as int32,
       Pixels := Pixels
     )
   );

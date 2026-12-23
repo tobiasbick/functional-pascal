@@ -1,0 +1,128 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Tests.Fpas.Std.Graphics.Png.Samples;
+
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.Png.Files as F;
+
+function Decode(Start: array of uint8; Rows: array of uint8): result of (G.Image, Png.PngError);
+begin
+  return Png.Decode(Start + F.Chunk(F.IDAT, F.Stream(Rows)) + F.Finish, Png.Limits());
+end function;
+
+procedure Check(Start: array of uint8; Rows: array of uint8; Expected: array of uint8);
+begin
+  Assert.IsTrue(Decode(Start, Rows).Unwrap().Pixels = Expected);
+end procedure;
+
+@Test.Fact
+procedure ComparesKeysBeforeRoundingAndMasksUnusedBits();
+begin
+  const Key: array of uint8 := F.Chunk(F.TRNS, [0, 129]);
+  Check(
+    F.Header(4, 1, 0, 16, 0) + Key,
+    [0, 0, 128, 0, 129, 0, 130, 255, 255],
+    [0, 0, 0, 255, 1, 1, 1, 0, 1, 1, 1, 255, 255, 255, 255, 255]
+  );
+  Check(
+    F.Header(2, 1, 2, 16, 0) + F.Chunk(F.TRNS, [255, 255, 128, 0, 0, 1]),
+    [0, 255, 255, 128, 0, 0, 1, 255, 255, 128, 0, 0, 2],
+    [255, 128, 0, 0, 255, 128, 0, 255]
+  );
+  Check(
+    F.Header(4, 1, 0, 2, 0) + F.Chunk(F.TRNS, [255, 254]), [0, 27],
+    [0, 0, 0, 255, 85, 85, 85, 255, 170, 170, 170, 0, 255, 255, 255, 255]
+  );
+  Check(F.Header(1, 1, 2, 8, 1) + F.Chunk(F.TRNS, [1, 7, 2, 8, 3, 9]), [0, 7, 8, 9], [7, 8, 9, 0]);
+  Check(
+    F.Header(2, 1, 4, 16, 0),
+    [0, 1, 0, 0, 128, 255, 254, 0, 129],
+    [1, 1, 1, 0, 255, 255, 255, 1]
+  );
+  Check(F.Header(1, 1, 6, 16, 1), [0, 0, 129, 255, 0, 127, 255, 128, 0], [1, 254, 127, 128]);
+end procedure;
+
+@Test.Fact
+procedure FiltersPackedBytesAndAllEightBytesOfWidePixels();
+begin
+  // Sub sees the previous packed byte, including the last sample of the first byte.
+  Check(
+    F.Header(9, 1, 0, 1, 0), [1, 128, 127],
+    [
+      255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+      0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255
+    ]
+  );
+  // The first row uses Sub, the second Average, the third Paeth.
+  Check(
+    F.Header(2, 3, 6, 16, 0),
+    [
+      1, 10, 10, 20, 20, 30, 30, 40, 40, 4, 4, 4, 4, 4, 4, 4, 4,
+      3, 5, 5, 10, 10, 15, 15, 20, 20, 2, 2, 2, 2, 2, 2, 2, 2,
+      4, 1, 1, 1, 1, 1, 1, 1, 1, 255, 255, 255, 255, 255, 255, 255, 255
+    ],
+    [10, 20, 30, 40, 14, 24, 34, 44, 10, 20, 30, 40, 14, 24, 34, 44, 11, 21, 31, 41, 13, 23, 33, 43]
+  );
+end procedure;
+
+@Test.Fact
+procedure ReadsTheLastIndexAndDefaultsToOpaque();
+begin
+  var Palette: array of uint8 := array.CreateFilled(768, cast 0 as uint8);
+  Palette[767] := 109;
+  const Start: array of uint8 := F.Header(3, 1, 3, 8, 0) + F.Chunk(F.PLTE, Palette);
+  Check(
+    Start + F.Chunk(F.TRNS, [0, 127]),
+    [0, 0, 1, 255],
+    [0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 109, 255]
+  );
+  Check(Start, [0, 0, 1, 255], [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 109, 255]);
+end procedure;
+
+@Test.Fact
+procedure RejectsMisplacedTablesBadLengthsAndMissingEntries();
+begin
+  const Start: array of uint8 := F.Header(1, 1, 3, 1, 1);
+  const Table: array of uint8 := F.Chunk(F.PLTE, [1, 2, 3]);
+  const Alpha: array of uint8 := F.Chunk(F.TRNS, [42]);
+  const Bad: Png.PngError := Png.PngError.InvalidChunk;
+  Assert.IsTrue(Decode(Start + Table, [0, 128]) is Error(Png.PngError.InvalidPaletteIndex));
+  Assert.IsTrue(Decode(Start, [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(Start + Alpha + Table, [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(Start + Table + Alpha + Alpha, [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(Start + Table + F.Chunk(F.TRNS, [0, 0]), [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(Start + F.Chunk(F.PLTE, [1, 2, 3, 4, 5, 6, 7, 8, 9]), [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(Start + F.Chunk(F.PLTE, [0, 1]), [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 0, 8, 0) + Table, [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 4, 8, 0) + Table, [0, 0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 4, 8, 0) + F.Chunk(F.TRNS, [0, 0]), [0, 0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 0, 8, 0) + Alpha, [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 2, 4, 0), [0, 0]) = Error(Bad));
+  Assert.IsTrue(Decode(F.Header(1, 1, 0, 3, 0), [0, 0]) = Error(Bad));
+end procedure;
+
+@Test.Fact
+procedure ChecksExactLengthsAndFiltersAtAdam7Boundaries();
+begin
+  // A 2 by 2 image has rows in passes 1, 6 and 7 only.
+  const Start: array of uint8 := F.Header(2, 2, 0, 8, 1);
+  const Rows: array of uint8 := [0, 1, 2, 2, 4, 3, 1];
+  Check(Start, Rows, [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255]);
+  for I: int64 := 0 to Rows.Length() - 2 do
+    Assert.IsTrue(Decode(Start, Rows[0..I]) is Error(Png.PngError.InvalidStream));
+  end for;
+
+  Assert.IsTrue(Decode(Start, Rows + [cast 0 as uint8]) is Error(Png.PngError.InvalidStream));
+  for At: int64 in [0, 2, 4] do
+    var Bad: array of uint8 := Rows;
+    Bad[At] := 5;
+    Assert.IsTrue(Decode(Start, Bad) is Error(Png.PngError.InvalidFilter));
+  end for;
+end procedure;
+
+end unit;
+

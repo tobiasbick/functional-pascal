@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Tests.Fpas.Std.Audio.Mp3.Device;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Mp3.Signal as Signal;
+
+function Drain(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'mp3-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteBytes(Path, Signal.Tone()).Unwrap();
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options());
+  const Id: A.Voice := try Audio.PlayStream(Path, A.Playback(Gain := 0.0));
+  Assert.IsTrue(try Audio.WaitIdle(5000));
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  const Stats: A.Measurements := try Audio.Measure();
+  Assert.Equal(0, Stats.Starved);
+  case Audio.Poll().Unwrap() of
+    when A.Event.Ended(const Done: A.Completion):
+      Assert.Equal(Id, Done.Id);
+      Assert.Equal(A.EndReason.Completed, Done.Reason);
+      return Ok(Done.Position.Frame);
+    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _), A.Event.Failed(_, _, _), A.Event.OutputFailed(_, _):
+      panic('Expected the MP3 stream to drain');
+  end case;
+end function;
+
+@Test.Fact
+@Test.TimeLimit(15000)
+procedure DrainsAllSourceFramesOnTheSelectedDeviceWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+    Assert.Equal(3456, Threads.Run(Drain, 2).Unwrap());
+  end if;
+end procedure;
+
+end unit;
+

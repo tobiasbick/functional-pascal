@@ -56,12 +56,14 @@ The two flip flags reverse sampling inside the selected atlas region. The tint m
 The application owns the atlas layout and animation. It supplies draw order.
 
 The [renderer](../../pascal/std/graphics/vulkan/batches.md) combines adjacent visible sprites in one indexed draw.
-It splits a run at a different texture, blend mode, clip or the configured capacity.
+It splits a run at a different texture, blend mode or the configured capacity. Each instance has its own clipped bounds.
 It never sorts overlapping sprites. A batch size of one selects the individual strip path.
 
-The separate [PNG decoder](../../pascal/std/graphics/png.md) accepts non-interlaced RGB8 and RGBA8.
+The separate [PNG decoder](../../pascal/std/graphics/png.md) accepts every static PNG color type and depth with or without Adam7.
 It checks chunk order, lengths, checksums and row filters. Its bounded zlib wrapper shares the
 [private DEFLATE decoder](../../pascal/std/compress/deflate.md) with gzip. Unsupported formats fail explicitly.
+The [image format plan](image-formats.md) records the PNG checks and schedules JPEG and WebP in the
+[shared delivery order](README.md#image-and-audio-formats).
 
 ## Acceptance
 
@@ -76,6 +78,7 @@ It checks chunk order, lengths, checksums and row filters. Its bounded zlib wrap
 ## Verification
 
 Use the [2D checks](../../pascal/std/graphics/testing.md) and the [interactive controls](../../pascal/std/graphics/texture.md).
+See [PNG verification](image-formats.md#png-verification) for the static decoder and the current atlas draw counts.
 The checks for step 2.3 used the working tree based on `4ecb32c20`.
 Windows x86-64 used the native Win32 Vulkan driver. Linux x86-64 used WSL and Mesa llvmpipe.
 The pointer check below uses the step 2.2 baseline `42ab8598c`.

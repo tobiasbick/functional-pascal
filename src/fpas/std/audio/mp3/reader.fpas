@@ -1,0 +1,159 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Reader;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Mp3.Decode as Decode;
+uses Std.Audio.Mp3.Frames as F;
+uses Std.Audio.Mp3.Index as Index;
+uses Std.Audio.Mp3.Side as Side;
+uses Std.Audio.Mp3.Synthesis as Synth;
+uses Std.Audio.Pcm as P;
+
+// Private to one sequence of reads. Retain at most one decoded frame.
+public type Cursor = record
+  // Compressed frame number of the retained samples.
+  public Number: int64 := -1;
+  // Absolute file position of the next header.
+  public Offset: int64 := 0;
+  // Last unconsumed main bytes.
+  public Reservoir: array of uint8 := [];
+  // Encoded file lookahead.
+  public Cache: F.Buffer := F.Buffer();
+  // Last complete interleaved frame.
+  public Samples: array of float32 := [];
+  // Previous transform output.
+  public History: Decode.State := Decode.State();
+  // Lazily prepared tables.
+  public Kernel: option of Synth.Kernel := None;
+end record;
+
+procedure Locate(var Current: Cursor; Track: Index.Track; Target: int64);
+begin
+  // Two granules restore both the 18-slot overlap and the 16-vector filter bank.
+  const Warm: int64 := 1152 div Track.Step;
+  const First: int64 := if Target > Warm then
+    Target - Warm
+  else
+    0
+  end if;
+  var I: int64 := First div Index.Stride;
+  const Need: int64 := Track.Marks[I].Main - 511;
+  while (I > 0) and (Track.Marks[I].Main > Need) do
+    I := I - 1;
+  end while;
+
+  Current.Number := I * Index.Stride - 1;
+  Current.Offset := Track.Marks[I].Offset;
+  Current.Reservoir := [];
+  Current.Samples := [];
+  Current.History := Decode.State();
+end procedure;
+
+function Advance(
+  var Current: Cursor;
+  Track: Index.Track;
+  ReadAt: IO.Reader;
+  DecodeFrame: boolean
+): result of (boolean, P.AudioError);
+begin
+  const At: int64 := Current.Offset;
+  const H: F.Header := try F.Parse(try F.Fetch(var Current.Cache, ReadAt, Track.Past, At, 4), 0);
+  if H.Layout <> Track.Layout then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const File: array of uint8 := try F.Fetch(var Current.Cache, ReadAt, Track.Past, At, H.Bytes);
+  const Tail: array of uint8 := File[H.Payload..H.Bytes - 1];
+  var Main: array of uint8 := Current.Reservoir + Tail;
+  if DecodeFrame then
+    const Info: Side.Info := try Side.Parse(File, H);
+    if Info.Back > Current.Reservoir.Length() then
+      return Error(P.AudioError.InvalidData);
+    end if;
+    const Start: int64 := Current.Reservoir.Length() - Info.Back;
+    const Body: array of uint8 := Main[Start..Main.Length() - 1];
+    Current.Samples := try Decode.Frame(
+      H,
+      Info,
+      Body,
+      Current.Kernel.Unwrap(),
+      var Current.History
+    );
+    var Used: int64 := 0;
+    for Part: Side.Channel in Info.Parts do
+      Used := Used + Part.Length;
+    end for;
+    const Whole: int64 := (Used + 7) div 8;
+    if Whole = Body.Length() then
+      Main := [];
+    else
+      Main := Body[Whole..Body.Length() - 1];
+    end if;
+  end if;
+  const Limit: int64 := if H.Granules = 2 then
+    511
+  else
+    255
+  end if;
+  Current.Reservoir := if Main.Length() > Limit then
+    Main[Main.Length() - Limit..Main.Length() - 1]
+  else
+    Main
+  end if;
+  Current.Number := Current.Number + 1;
+  Current.Offset := At + H.Bytes;
+  return Ok(true);
+end function;
+
+// Return Count audible frames at First from Track through ReadAt. Keep Current for sequential access.
+public function Read(
+  var Current: Cursor;
+  Track: Index.Track;
+  ReadAt: IO.Reader;
+  First: int64;
+  Count: int64
+): result of (array of float32, P.AudioError);
+requires (First >= 0) and (Count >= 0) and (First <= Track.Length - Count) and (Count <=
+  P.MaxBytes div (4 * Track.Layout.Channels));
+ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+  Count * Track.Layout.Channels);
+begin
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  if Current.Kernel is None then
+    Current.Kernel := Some(Synth.Prepare());
+  end if;
+  const Channels: int64 := Track.Layout.Channels;
+  var Output: array of float32 := array.CreateFilled(Count * Channels, cast 0.0 as float32);
+  var Done: int64 := 0;
+  while Done < Count do
+    const Pos: int64 := First + Track.Skip + Done;
+    const Number: int64 := Pos div Track.Step;
+    if (Current.Number < 0) or (Current.Number > Number) or (Current.Number + 1 < Number) then
+      Locate(var Current, Track, Number);
+    end if;
+
+    while Current.Number < Number do
+      const Needed: boolean := Current.Number + 1 >= Number - 1152 div Track.Step;
+      discard try Advance(var Current, Track, ReadAt, Needed);
+    end while;
+    const Offset: int64 := Pos mod Track.Step;
+    const N: int64 := if Count - Done < Track.Step - Offset then
+      Count - Done
+    else
+      Track.Step - Offset
+    end if;
+    for I: int64 := 0 to N * Channels - 1 do
+      Output[Done * Channels + I] := Current.Samples[Offset * Channels + I];
+    end for;
+
+    Done := Done + N;
+  end while;
+
+  return Ok(Output);
+end function;
+
+end unit;
+

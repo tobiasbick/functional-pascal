@@ -37,13 +37,13 @@ The [MVU](../ui/mvu.md) model stores the boat position, direction and light stat
 The host owns the texture. It waits for events when the frame is current.
 
 The picture uses a 320 × 180 grid. Each sprite has an anchor at the center of the bottom edge.
-The [renderer](../graphics.md#draw-a-frame) keeps four consecutive groups when the whole grid is visible.
+The [renderer](../graphics.md#draw-a-frame) preserves this order. The first three steps share a draw because each sprite carries its own clip.
 
 1. Draw the sky, distant islands and birds.
 2. Clip the water details to the sea. Flip the boat vertically for its reflection and reduce the opacity.
 3. Remove the clip. Draw the isometric tiles in diagonal order and place the foreground objects.
 4. Change to additive blending for the light and spark.
 
-At the initial position, the full grid shows 503 visible sprites in four draws.
+At the initial position, the full grid shows 503 visible sprites in two draws.
 Switching off the light removes two sprites and one draw.
 A smaller drawable can [crop the grid](coordinates.md) and reduce the counts.

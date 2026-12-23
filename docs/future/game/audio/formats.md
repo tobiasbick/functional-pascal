@@ -1,14 +1,16 @@
 # Audio sources and file formats
 
-The [offline mixer](README.md#31-mix-offline) accepts complete clips and streamed PCM from the [WAV decoder](../../../pascal/std/audio/wav.md).
+The [offline mixer](README.md#31-mix-offline) accepts complete clips and streamed PCM from the [WAV](../../../pascal/std/audio/wav.md) and [MP3](../../../pascal/std/audio/mp3.md) decoders.
 Use the same FPAS decoder contract for sound effects and background music.
-Keep each format in a private unit under `src/fpas/std/audio/`.
+Keep each format in private units under `src/fpas/std/audio/`.
 Never call a platform codec, external player or third-party decoder.
+The remaining audio formats occupy steps 4 and 5 in the
+[image and audio format plan](../README.md#image-and-audio-formats).
 
 ## Input and buffering
 
 The offline mixer takes PCM blocks from the caller.
-In a session, [`PlayStream`](../../../pascal/std/audio/session.md#stream-a-wav-file) opens a WAV file on a decoder thread.
+In a session, [`PlayStream`](../../../pascal/std/audio/session.md#stream-an-audio-file) opens a WAV or MP3 file on a decoder thread.
 The output thread requests one block at a time and discards replies from an earlier seek or voice.
 Apply the same rules to each new decoder.
 
@@ -35,10 +37,11 @@ It reads mono and stereo in regular RIFF files, including [supported extensible 
 The [decoder tests](../../../pascal/std/audio/testing.md#check-bounded-reading) compare buffered and streamed samples.
 They cover split fields, file limits, invalid input and exact seeks. Keep these checks for the next decoder.
 
-## Next decoder. MP3
+## MP3
 
-Complete this work independently of the first playable game.
-Start with [MPEG-1 Layer III](https://www.iso.org/standard/22412.html), then cover the lower rates in [MPEG-2 Layer III](https://www.iso.org/standard/26797.html).
+Step 2 covers the [MP3 profile](../../../pascal/std/audio/mp3.md). See the [verification record](mp3.md).
+The next image format is [JPEG](../image-formats.md#3-jpeg).
+The decoder supports [MPEG-1 Layer III](https://www.iso.org/standard/22412.html) and the lower rates in [MPEG-2 Layer III](https://www.iso.org/standard/26797.html).
 Track other layers, free-format streams and unofficial rate extensions as unsupported until each has tests.
 
 | Step | FPAS work | Evidence |
@@ -56,6 +59,10 @@ Do not promise a sample-exact loop when source trimming information is unavailab
 
 ## Later formats
 
+Start step 4 with FLAC after [JPEG](../image-formats.md#3-jpeg).
+For step 5, build one Ogg container reader. Use it for Vorbis first and then for Opus.
+Verify both codecs before starting [WebP](../image-formats.md#6-webp).
+
 | Format | Separate delivery | Acceptance |
 | --- | --- | --- |
 | [FLAC](https://www.rfc-editor.org/rfc/rfc9639.html) | Metadata, frame verification, fixed and linear prediction, residuals and channel reconstruction | Bit-exact decoded integers before conversion, corrupt frames and seek equivalence |
@@ -63,6 +70,11 @@ Do not promise a sample-exact loop when source trimming information is unavailab
 | [Vorbis](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) | Headers, codebooks, floors, residue, channel coupling and overlap | Independent PCM comparisons including short and long windows |
 | [Opus](https://www.rfc-editor.org/rfc/rfc6716.html) | Follow the [decoder updates](https://www.rfc-editor.org/rfc/rfc8251.html) and [Ogg mapping](https://www.rfc-editor.org/rfc/rfc7845.html). Cover SILK, CELT and hybrid decoding. | Conformance vectors, pre-skip, output gain, seeking and end trimming |
 
+## Shared checks
+
 Keep one acceptance record per format. Generate small malformed fixtures in FPAS.
+Compare complete clips with streamed output, including seeks, loop boundaries and the last partial block.
+Test cancellation and invalid input without interrupting other voices.
+Verify native playback at 48000 Hz on Windows and WSL. Record the source rate and device rate separately.
 Check memory at two stream durations with the same limits. Include the seek index and all retained metadata.
 Keep any external test corpus separate from the SDK and runtime. Record a missing independent reference as an open check.

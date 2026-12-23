@@ -1,0 +1,211 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Hybrid;
+
+uses Std.Audio.Mp3.Bands as Bands;
+uses Std.Audio.Mp3.Side as S;
+uses Std.Math as Math;
+
+// Precomputed inverse cosine matrices and the four switched windows.
+public type Kernel = record
+  // Three 36 by 18 long transforms with normal, start and stop windows.
+  public Wide: array of float64;
+  // One 12 by 6 short transform.
+  public Short: array of float64;
+end record;
+
+function Window(Block: int64; I: int64): float64;
+begin
+  if (Block = 1) and (I >= 18) then
+    if I < 24 then
+      return 1.0;
+    end if;
+
+    if I >= 30 then
+      return 0.0;
+    end if;
+
+    return Math.Sin(Math.Pi * (cast (2 * I - 35) as float64) / 24.0);
+  end if;
+
+  if (Block = 3) and (I < 18) then
+    if I < 6 then
+      return 0.0;
+    end if;
+
+    if I >= 12 then
+      return 1.0;
+    end if;
+
+    return Math.Sin(Math.Pi * (cast (2 * I - 11) as float64) / 24.0);
+  end if;
+
+  return Math.Sin(
+    Math.Pi * (cast (2 * I + 1) as float64) / (if Block = 2 then
+      24.0
+    else
+      72.0
+    end if)
+  );
+end function;
+
+// Return the inverse MDCT coefficients for one decoder.
+public function Prepare(): Kernel;
+ensures (K: Kernel): (K.Wide.Length() = 1944) and (K.Short.Length() = 72);
+begin
+  var Long: array of float64 := array.CreateFilled(1944, 0.0);
+  var Short: array of float64 := array.CreateFilled(72, 0.0);
+  for Block: int64 := 0 to 3 do
+    const N: int64 := if Block = 2 then
+      6
+    else
+      18
+    end if;
+    for I: int64 := 0 to 2 * N - 1 do
+      const Scale: float64 := Window(Block, I);
+      for J: int64 := 0 to N - 1 do
+        const Angle: float64 := Math.Pi * (cast ((2 * I + 1 + N) * (2 * J + 1)) as float64) /
+          (cast (4 * N) as float64);
+        const Weight: float64 := Scale * Math.Cos(Angle);
+        if N = 6 then
+          Short[I * 6 + J] := Weight;
+        else
+          Long[
+            (if Block = 3 then
+              2
+            else
+              Block
+            end if) * 648 + I * 18 + J
+          ] := Weight;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return Kernel(Wide := Long, Short := Short);
+end function;
+
+procedure Order(Layout: Bands.Layout; var Values: array of float64);
+begin
+  const Original: array of float64 := Values;
+  var Start: int64 := if Layout.Long = 0 then
+    0
+  else
+    36
+  end if;
+  var Band: int64 := Layout.Long;
+  while Band < Layout.Sizes.Length() do
+    const Width: int64 := Layout.Sizes[Band];
+    for I: int64 := 0 to Width - 1 do
+      for J: int64 := 0 to 2 do
+        Values[Start + 3 * I + J] := Original[Start + J * Width + I];
+      end for;
+    end for;
+
+    Start := Start + 3 * Width;
+    Band := Band + 3;
+  end while;
+end procedure;
+
+procedure Alias(Count: int64; var Values: array of float64);
+begin
+  const Ci: array of float64 := [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
+  for I: int64 := 0 to 7 do
+    const C: float64 := Ci[I];
+    const Scale: float64 := 1.0 / Math.Sqrt(1.0 + C * C);
+    for Band: int64 := 1 to Count - 1 do
+      const Lo: int64 := Band * 18 - 1 - I;
+      const Hi: int64 := Band * 18 + I;
+      const A: float64 := Values[Lo];
+      const B: float64 := Values[Hi];
+      Values[Lo] := (A - B * C) * Scale;
+      Values[Hi] := (B + A * C) * Scale;
+    end for;
+  end for;
+end procedure;
+
+// Reorder Lines for Layout, reduce aliasing and synthesize the windows in Part with K.
+// Replace Lines with time slots and retain the next half-window in Overlap.
+public procedure Apply(
+  K: Kernel;
+  Part: S.Channel;
+  Layout: Bands.Layout;
+  var Lines: array of float64;
+  var Overlap: array of float64
+);
+requires (Lines.Length() = 576) and (Overlap.Length() = 576);
+begin
+  const Wide: int64 := if Part.Block <> 2 then
+    32
+  elsif Part.Mixed then
+    2
+  else
+    0
+  end if;
+  if Wide < 32 then
+    Order(Layout, var Lines);
+  end if;
+
+  if Wide > 0 then
+    Alias(Wide, var Lines);
+  end if;
+  var Temp: array of float64 := array.CreateFilled(36, 0.0);
+  for Band: int64 := 0 to 31 do
+    const Base: int64 := Band * 18;
+    var Used: int64 := 18;
+    while (Used > 0) and (Lines[Base + Used - 1] = 0.0) do
+      Used := Used - 1;
+    end while;
+
+    if (Band < Wide) and (Used > 0) then
+      const Table: int64 := if Part.Mixed and (Band < 2) then
+        0
+      elsif Part.Block = 3 then
+        1296
+      elsif Part.Block = 1 then
+        648
+      else
+        0
+      end if;
+      for I: int64 := 0 to 35 do
+        var Sum: float64 := 0.0;
+        const Row: int64 := Table + I * 18;
+        for J: int64 := 0 to Used - 1 do
+          Sum := Sum + Lines[Base + J] * K.Wide[Row + J];
+        end for;
+
+        Temp[I] := Sum;
+      end for;
+    else
+      for I: int64 := 0 to 35 do
+        Temp[I] := 0.0;
+      end for;
+
+      if Used > 0 then
+        for W: int64 := 0 to 2 do
+          for I: int64 := 0 to 11 do
+            var Sum: float64 := 0.0;
+            for J: int64 := 0 to 5 do
+              Sum := Sum + Lines[Base + J * 3 + W] * K.Short[I * 6 + J];
+            end for;
+            const Dest: int64 := 6 + W * 6 + I;
+            Temp[Dest] := Temp[Dest] + Sum;
+          end for;
+        end for;
+      end if;
+    end if;
+
+    for I: int64 := 0 to 17 do
+      const Value: float64 := Temp[I] + Overlap[Base + I];
+      Lines[Base + I] := if (Band and I and 1) <> 0 then
+        -Value
+      else
+        Value
+      end if;
+      Overlap[Base + I] := Temp[18 + I];
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

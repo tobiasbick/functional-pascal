@@ -1,0 +1,82 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Tests.Fpas.Std.Graphics.Png.Files;
+
+uses Std.Compress.Gzip as Gzip;
+
+// PNG signature for test files.
+public const Signature: array of uint8 := [137, 80, 78, 71, 13, 10, 26, 10];
+// IHDR chunk type for test files.
+public const IHDR: array of uint8 := [73, 72, 68, 82];
+// IDAT chunk type for test files.
+public const IDAT: array of uint8 := [73, 68, 65, 84];
+// TRNS chunk type for test files.
+public const TRNS: array of uint8 := [116, 82, 78, 83];
+// PLTE chunk type for test files.
+public const PLTE: array of uint8 := [80, 76, 84, 69];
+// SRGB chunk type for test files.
+public const SRGB: array of uint8 := [115, 82, 71, 66];
+// Complete IEND chunk for test files.
+public const Finish: array of uint8 := [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+
+// Return Value as four big-endian bytes.
+public function Word(Value: int64): array of uint8;
+requires (Value >= 0) and (Value <= $FFFFFFFF);
+ensures (Bytes: array of uint8): Bytes.Length() = 4;
+begin
+  return [
+    cast ((Value shr 24) and 255) as uint8, cast ((Value shr 16) and 255) as uint8,
+    cast ((Value shr 8) and 255) as uint8, cast (Value and 255) as uint8
+  ];
+end function;
+
+// Build fixtures independently of the decoder's table-based CRC.
+// Return a chunk with Kind, Payload and the computed checksum.
+public function Chunk(Kind: array of uint8; Payload: array of uint8): array of uint8;
+requires Kind.Length() = 4;
+ensures (Data: array of uint8): Data.Length() = Payload.Length() + 12;
+begin
+  var Crc: int64 := $FFFFFFFF;
+  const Body: array of uint8 := Kind + Payload;
+  for Byte: uint8 in Body do
+    Crc := Crc xor cast Byte as int64;
+    for Bit: int64 := 1 to 8 do
+      Crc := (Crc shr 1) xor (if (Crc and 1) = 0 then
+        0
+      else
+        $EDB88320
+      end if);
+    end for;
+  end for;
+
+  return Word(Payload.Length()) + Body + Word(Crc xor $FFFFFFFF);
+end function;
+
+// Reuse only the payload from the FPAS fixed-code encoder.
+// Return a zlib stream with Rows as its uncompressed payload.
+public function Stream(Rows: array of uint8): array of uint8;
+ensures (Data: array of uint8): Data.Length() >= 8;
+begin
+  const Wire: array of uint8 := Gzip.Compress(Rows).Unwrap();
+  const Prefix: array of uint8 := [$78, $01];
+  var A: int64 := 1;
+  var B: int64 := 0;
+  for Byte: uint8 in Rows do
+    A := (A + cast Byte as int64) mod 65521;
+    B := (B + A) mod 65521;
+  end for;
+
+  return Prefix + Wire[10..Wire.Length() - 9] + Word(B * 65536 + A);
+end function;
+
+// Return the signature and header for W by H pixels of Kind and Depth with interlace Mode.
+public function Header(W: int64; H: int64; Kind: uint8; Depth: uint8; Mode: uint8): array of uint8;
+requires (W >= 0) and (W <= $FFFFFFFF) and (H >= 0) and (H <= $FFFFFFFF);
+ensures (Data: array of uint8): Data.Length() = 33;
+begin
+  const Flags: array of uint8 := [Depth, Kind, 0, 0, Mode];
+  return Signature + Chunk(IHDR, Word(W) + Word(H) + Flags);
+end function;
+
+end unit;
+

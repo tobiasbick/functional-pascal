@@ -35,7 +35,27 @@ public type PngError = error
   InvalidStream = 'Invalid PNG zlib stream';
   // A scanline uses an unknown predictor.
   InvalidFilter = 'Invalid PNG scanline filter';
+  // A pixel references a missing palette entry.
+  InvalidPaletteIndex = 'Invalid PNG palette index';
 end error;
+
+// One nonempty scan of a PNG image.
+public type Pass = record
+  // First destination column.
+  public X: int64;
+  // First destination row.
+  public Y: int64;
+  // Column step in pixels.
+  public Dx: int64;
+  // Row step in pixels.
+  public Dy: int64;
+  // Pixels per pass row.
+  public Width: int64;
+  // Number of pass rows.
+  public Height: int64;
+  // Packed bytes per row without the filter byte.
+  public RowBytes: int64;
+end record;
 
 // Parsed image metadata and the consecutive IDAT payloads.
 public type Source = record
@@ -43,20 +63,71 @@ public type Source = record
   public Width: int64 := 0;
   // Number of rows.
   public Height: int64 := 0;
-  // Three RGB or four RGBA bytes per pixel.
+  // PNG color type from IHDR.
+  public Kind: uint8 := 0;
+  // Bits per sample or palette index.
+  public Depth: int64 := 0;
+  // Samples per pixel before conversion.
   public Channels: int64 := 0;
-  // Optional transparent RGB value. A negative value disables the color key.
+  // Whether the file uses the seven Adam7 passes.
+  public Interlaced: boolean := false;
+  // Optional grayscale or RGB key in source precision, using 16 bits per component.
   public Key: int64 := -1;
+  // RGB triples from PLTE.
+  public Palette: array of uint8 := [];
+  // Alpha bytes for the first palette entries.
+  public Alpha: array of uint8 := [];
   // One zlib stream from all IDAT chunks.
   public Data: array of uint8 := [];
 
-  // Return the number of uncompressed bytes in Self, including one filter byte per row.
-  public function FilteredBytes(Self: Source): int64;
+  // Return the scans of Self in file order. Index zero describes a sequential image.
+  public function Passes(Self: Source): array of Pass;
   requires (Self.Width >= 1) and (Self.Width <= 16384) and (Self.Height >= 1)
-    and (Self.Height <= 16384) and ((Self.Channels = 3) or (Self.Channels = 4));
+    and (Self.Height <= 16384) and (Self.Channels >= 1) and (Self.Channels <= 4)
+    and (Self.Depth >= 1) and (Self.Depth <= 16);
+  ensures (Rows: array of Pass): (Rows.Length() >= 1) and (Rows.Length() <= 7);
+  begin
+    const X: array of int64 := [0, 0, 4, 0, 2, 0, 1, 0];
+    const Y: array of int64 := [0, 0, 0, 4, 0, 2, 0, 1];
+    const Dx: array of int64 := [1, 8, 8, 4, 4, 2, 2, 1];
+    const Dy: array of int64 := [1, 8, 8, 8, 4, 4, 2, 2];
+    const First: int64 := if Self.Interlaced then
+      1
+    else
+      0
+    end if;
+    const Last: int64 := if Self.Interlaced then
+      7
+    else
+      0
+    end if;
+    var Scans: array of Pass := [];
+    for I: int64 := First to Last do
+      if (Self.Width > X[I]) and (Self.Height > Y[I]) then
+        const W: int64 := 1 + (Self.Width - 1 - X[I]) div Dx[I];
+        const H: int64 := 1 + (Self.Height - 1 - Y[I]) div Dy[I];
+        Scans := Scans + [
+          Pass(
+            X := X[I], Y := Y[I], Dx := Dx[I], Dy := Dy[I],
+            Width := W, Height := H, RowBytes := (W * Self.Channels * Self.Depth + 7) div 8
+          )
+        ];
+      end if;
+    end for;
+
+    return Scans;
+  end function;
+
+  // Return the exact expanded size of Self, including row padding and filter bytes.
+  public function FilteredBytes(Self: Source): int64;
   ensures (Result: int64): Result > 0;
   begin
-    return (1 + Self.Width * Self.Channels) * Self.Height;
+    var Size: int64 := 0;
+    for Scan: Pass in Self.Passes() do
+      Size := Size + (1 + Scan.RowBytes) * Scan.Height;
+    end for;
+
+    return Size;
   end function;
 end record;
 

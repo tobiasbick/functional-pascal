@@ -11,7 +11,7 @@ A [session](session.md) runs the same mixer on its own thread for native or simu
 | --- | ---: | ---: | --- |
 | `BlockFrames` | 256 | 1 to 4096 | Maximum frames in one `Render` or `Advance` call |
 | `MaxVoices` | 64 | 1 to 256 | Total slots, including feeds |
-| `MaxStreams` | 2 | 0 to 16 | Limit for PCM feeds in a mixer or [file streams](session.md#stream-a-wav-file) in a session |
+| `MaxStreams` | 2 | 0 to 16 | Limit for PCM feeds in a mixer or [file streams](session.md#stream-an-audio-file) in a session |
 | `MaxCommands` | 256 | 1 to 4096 | Commands in one `Mixer.Apply` call or outstanding [session commands](session.md#handle-full-queues) |
 | `MaxReports` | 256 | 1 to 4096 | Active reservations and uncollected reports combined |
 
@@ -87,7 +87,7 @@ A feed waits silently for initial prefill. `Finish` closes input and makes any r
 
 During starvation the mixer emits silence for that voice and keeps the missing source position.
 Linear interpolation can require the next block even when one source frame remains.
-A stop ramp still ends on time during starvation. The [streaming example](examples.md#inspect-a-wav-file) refills before each render.
+A stop ramp still ends on time during starvation. The [streaming example](examples.md#inspect-an-audio-file) refills before each render.
 
 ## Collect completions
 

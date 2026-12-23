@@ -2,6 +2,7 @@
 
 unit Std.Audio.Wav.Samples;
 
+uses Std.Audio.Encoded as IO;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Wav.Header as Header;
 uses Std.Audio.Wav.Source as Source;
@@ -34,7 +35,7 @@ end function;
 // Decode Count complete frames from First in Info through ReadAt. Return complete interleaved samples.
 public function Read(
   Info: Header.Info;
-  ReadAt: Source.Reader;
+  ReadAt: IO.Reader;
   First: int64;
   Count: int64
 ): result of (array of float32, Pcm.AudioError);
@@ -62,7 +63,7 @@ begin
     else
       Count - Done
     end if;
-    const Data: array of uint8 := try Source.Exact(
+    const Data: array of uint8 := try IO.Exact(
       ReadAt, Info.Start + (First + Done) * Step, Frames * Step
     );
     var At: int64 := 0;

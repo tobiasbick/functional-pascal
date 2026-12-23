@@ -1,20 +1,21 @@
 # Milestone 3. Audio output and mixing
 
-[`Std.Audio`](../../../pascal/std/audio.md) mixes PCM, tones and [WAV sources](formats.md) without a window or a device.
+[`Std.Audio`](../../../pascal/std/audio.md) mixes PCM, tones and [WAV and MP3 sources](formats.md) without a window or a device.
 [Harbor Chimes](../../../pascal/std/audio/examples.md) creates a stereo WAV.
 The [music example](../../../pascal/std/audio/examples.md#stream-music-with-effects) streams it alongside two effects.
 Both programs use FPAS. See the [offline measurements](#offline-measurements).
 
-Step 3.2 provides simulated output, queued controls and WAV streaming.
+Step 3.2 provides simulated output, queued controls and file streaming.
 [Step 3.3](#33-write-to-a-device) provides [native playback](../../../pascal/std/audio/device.md) with the same commands and events.
 [Step 3.4](#34-verify-playback) measures playback independently of the [game host](../engine.md).
 Steps 3.5 through 3.7 provide Linux playback through the desktop audio server.
 See the [load and loopback results](playback.md).
+The [audio format plan](formats.md) adds compressed music in the [shared image and audio format order](../README.md#image-and-audio-formats).
 
 ## Audio operations
 
 The [offline operations](../../../pascal/std/audio/mixer.md) act synchronously on a writable mixer.
-The [session](../../../pascal/std/audio/session.md) mixes clips and streamed WAV files on the output thread.
+The [session](../../../pascal/std/audio/session.md) mixes clips and streamed WAV and MP3 files on the output thread.
 Use [`Session.Open`](../../../pascal/std/audio/device.md#select-an-output) for a device and `Session.OpenSimulated` to advance the mixer manually.
 
 | Operation | Input | Result and lifetime |
@@ -45,7 +46,7 @@ A session release stops admission and invalidates remaining IDs.
 The [offline mixer](../../../pascal/std/audio/mixer.md) uses 48000 stereo frames per second and interleaved `float32` output.
 The default block holds 256 frames. The mixer allows 64 voices, including two PCM feeds, and 256 commands per update.
 Each voice has a source cursor, linear gain ramp, playback rate, pan and optional clip loop.
-The [WAV decoder](../../../pascal/std/audio/wav.md) returns complete clips and supports bounded reads at source frame offsets.
+The [WAV](../../../pascal/std/audio/wav.md) and [MP3](../../../pascal/std/audio/mp3.md) decoders return complete clips and support bounded reads at source frame offsets.
 An offline caller supplies PCM outside the render call. A session delegates file reads to [decoder workers](#323-add-decoder-workers).
 
 Use the [sample and lifetime checks](../../../pascal/std/audio/testing.md) before changing resampling or device conversion.
@@ -75,7 +76,7 @@ Use material prepared for 48000 Hz where possible. Compare a band-limited conver
 
 ### Memory during streaming
 
-The [stream example](../../../pascal/std/audio/examples.md#inspect-a-wav-file) read 16-bit stereo silence at 48000 Hz.
+The [stream example](../../../pascal/std/audio/examples.md#inspect-an-audio-file) read 16-bit stereo silence at 48000 Hz.
 Both hosts used a fresh release process for each file.
 Set `FPAS_NATIVE_ARC_LIMIT` to `8MiB` and `FPAS_NATIVE_ARC_STATS` to `1` on the executable.
 The table shows [managed heap statistics](../../../pascal/program-structure/native-heap.md#heap-settings).
@@ -114,8 +115,8 @@ The worker uses the same mixer as `Render`. The [sample checks](../../../pascal/
 
 ### 3.2.3. Add decoder workers
 
-[`PlayStream`](../../../pascal/std/audio/session.md#stream-a-wav-file) reserves one child per active file.
-The decoder opens the WAV file and supplies blocks of up to 1024 frames.
+[`PlayStream`](../../../pascal/std/audio/session.md#stream-an-audio-file) reserves one child per active file.
+The decoder opens the WAV or MP3 file and supplies blocks of up to 1024 frames.
 The mixer holds at most 8192 source frames per stream. It starts after 3072 frames or at the end of a shorter file.
 On starvation it advances the output clock and preserves the missing source position.
 
@@ -135,7 +136,7 @@ The [device API](../../../pascal/std/audio/device.md#handle-device-errors) disti
 A terminal device failure produces `OutputFailed` and a `Failed` event for each affected voice.
 The host can reopen the output or continue silently. The window and simulation remain independent.
 
-Use the [playback example](../../../pascal/std/audio/examples.md#play-on-a-device) to select a device or play a WAV file.
+Use the [playback example](../../../pascal/std/audio/examples.md#play-on-a-device) to select a device or play a WAV or MP3 file.
 The [device checks](../../../pascal/std/audio/testing.md#device-results) cover Windows endpoints, WSLg and two isolated Linux audio servers.
 
 ### Windows

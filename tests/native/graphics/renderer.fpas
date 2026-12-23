@@ -99,7 +99,7 @@ begin
       'probe.exe',
       [],
       0,
-      '189 offscreen pixel comparisons passed' + #10,
+      '378 offscreen pixel comparisons passed' + #10,
       []
     );
   end if;

@@ -1,0 +1,256 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Index;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Mp3.Frames as F;
+uses Std.Audio.Pcm as P;
+uses Std.Collections.ArrayList as List;
+
+// Number of compressed frames between absolute seek positions.
+public const Stride: int64 := 32;
+
+// One compressed frame address and its logical reservoir offset.
+public type Mark = record
+  // Absolute file byte offset.
+  public Offset: int64;
+  // Total payload bytes before this frame.
+  public Main: int64;
+end record;
+
+// Validated file boundaries. All sample counts refer to PCM frames per channel.
+public type Track = record
+  // Sample rate and channel count.
+  public Layout: P.Format;
+  // Total audible sample count.
+  public Length: int64;
+  // Leading encoder and synthesis delay.
+  public Skip: int64;
+  // Samples per compressed frame.
+  public Step: int64;
+  // File offset just after the audio data.
+  public Past: int64;
+  // One checkpoint per Stride frames.
+  public Marks: array of Mark;
+end record;
+
+type Tag = record
+  Present: boolean := false;
+  Count: int64 := 0;
+  Skip: int64 := 0;
+  Pad: int64 := 0;
+end record;
+
+function Big(Data: array of uint8; At: int64): int64;
+begin
+  return ((cast Data[At] as int64) shl 24) or ((cast Data[At + 1] as int64) shl 16)
+    or ((cast Data[At + 2] as int64) shl 8) or cast Data[At + 3] as int64;
+end function;
+
+function Xing(Data: array of uint8; H: F.Header): result of (Tag, P.AudioError);
+begin
+  var At: int64 := H.Payload;
+  if (H.Side = 6) and (At + 2 <= Data.Length()) and (Big(
+    Data,
+    At - 2
+  ) in [$58696E67, $496E666F])
+  then
+    At := At - 2;
+  end if;
+
+  if (At + 4 > Data.Length()) or not (Big(Data, At) in [$58696E67, $496E666F]) then
+    return Ok(Tag());
+  end if;
+
+  if At + 8 > Data.Length() then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Flags: int64 := Big(Data, At + 4);
+  At := At + 8;
+  var Info: Tag := Tag(Present := true);
+  if (Flags and 1) <> 0 then
+    if At + 4 > Data.Length() then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    Info.Count := Big(Data, At);
+    At := At + 4;
+  end if;
+
+  if (Flags and 2) <> 0 then
+    At := At + 4;
+  end if;
+
+  if (Flags and 4) <> 0 then
+    At := At + 100;
+  end if;
+
+  if (Flags and 8) <> 0 then
+    At := At + 4;
+  end if;
+
+  if At > Data.Length() then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  if (At + 24 <= Data.Length()) and (Big(Data, At) in [$4C414D45, $4C617663, $4C617666]) then
+    const Delay: int64 := (cast Data[
+      At + 21
+    ] as int64) * 16 + ((cast Data[At + 22] as int64) shr 4);
+    const Pad: int64 := ((cast Data[At + 22] as int64) and 15) * 256 + cast Data[At + 23] as int64;
+    if (Delay <= 3000) and (Pad >= 529) and (Pad <= 3000) then
+      Info.Skip := Delay + 529;
+      Info.Pad := Pad - 529;
+    end if;
+  end if;
+
+  return Ok(Info);
+end function;
+
+function Start(ReadAt: IO.Reader; Size: int64): result of (int64, P.AudioError);
+begin
+  var Pos: int64 := 0;
+  for I: int64 := 0 to 8 do
+    if Pos + 4 > Size then
+      return Error(P.AudioError.Truncated);
+    end if;
+    const Prefix: array of uint8 := try IO.Exact(ReadAt, Pos, 4);
+    if not ((Prefix[0] = 73) and (Prefix[1] = 68) and (Prefix[2] = 51)) then
+      if (Prefix[0] <> 255) or (Prefix[1] < 224) then
+        return Error(P.AudioError.UnknownFormat);
+      end if;
+
+      return Ok(Pos);
+    end if;
+
+    if Pos + 10 > Size then
+      return Error(P.AudioError.Truncated);
+    end if;
+    const Head: array of uint8 := try IO.Exact(ReadAt, Pos, 10);
+    if (Head[3] < 2) or (Head[3] > 4) then
+      return Error(P.AudioError.Unsupported);
+    end if;
+    const Reserved: uint8 := if Head[3] = 2 then
+      63
+    elsif Head[3] = 3 then
+      31
+    else
+      15
+    end if;
+    if (Head[4] = 255) or ((Head[5] and Reserved) <> 0) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+    var Length: int64 := 0;
+    for J: int64 := 6 to 9 do
+      if Head[J] >= 128 then
+        return Error(P.AudioError.InvalidData);
+      end if;
+
+      Length := Length * 128 + cast Head[J] as int64;
+    end for;
+
+    Pos := Pos + 10 + Length;
+    if (Head[3] = 4) and ((Head[5] and 16) <> 0) then
+      if Pos + 10 > Size then
+        return Error(P.AudioError.Truncated);
+      end if;
+      const Footer: array of uint8 := try IO.Exact(ReadAt, Pos, 10);
+      if (Footer[0..2] <> '3DI'.ToUtf8Bytes()) or (Footer[3..9] <> Head[3..9]) then
+        return Error(P.AudioError.InvalidData);
+      end if;
+
+      Pos := Pos + 10;
+    end if;
+
+    if Pos > 16777216 then
+      return Error(P.AudioError.LimitExceeded);
+    end if;
+  end for;
+
+  return Error(P.AudioError.LimitExceeded);
+end function;
+
+// Inspect Size bytes through ReadAt. Validate each frame boundary and build a bounded seek index.
+public function Open(Size: uint64; ReadAt: IO.Reader): result of (Track, P.AudioError);
+ensures (R: result of (Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Length > 0);
+begin
+  if Size > 4294967303 then
+    return Error(P.AudioError.LimitExceeded);
+  end if;
+  var Past: int64 := cast Size as int64;
+  var At: int64 := try Start(ReadAt, Past);
+  var Cache: F.Buffer := F.Buffer();
+  var Marks: List.Buffer of Mark := List.Empty();
+  var Count: int64 := 0;
+  var Total: int64 := 0;
+  var Layout: P.Format := P.Format();
+  var Step: int64 := 0;
+  var Info: Tag := Tag();
+  while At < Past do
+    if Past - At = 128 then
+      const Tail: array of uint8 := try F.Fetch(var Cache, ReadAt, Past, At, 3);
+      if Tail = [cast 84 as uint8, 65, 71] then
+        Past := At;
+        break;
+      end if;
+    end if;
+    const Header: array of uint8 := try F.Fetch(var Cache, ReadAt, Past, At, 4);
+    if (Header[0] <> 255) or (Header[1] < 224) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+    const H: F.Header := try F.Parse(Header, 0);
+    if At + H.Bytes > Past then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    if Step = 0 then
+      Layout := H.Layout;
+      Step := 576 * H.Granules;
+      Info := try Xing(try F.Fetch(var Cache, ReadAt, Past, At, H.Bytes), H);
+      if Info.Present then
+        At := At + H.Bytes;
+        continue;
+      end if;
+    elsif Layout <> H.Layout then
+      return Error(P.AudioError.Unsupported);
+    end if;
+
+    if (Count mod Stride) = 0 then
+      if Count >= Stride * 65536 then
+        return Error(P.AudioError.LimitExceeded);
+      end if;
+
+      List.Append(var Marks, Mark(Offset := At, Main := Total));
+    end if;
+
+    Total := Total + H.Bytes - H.Payload;
+    Count := Count + 1;
+    At := At + H.Bytes;
+  end while;
+
+  if Info.Count > Count then
+    return Error(P.AudioError.Truncated);
+  end if;
+
+  if (Info.Count > 0) and (Info.Count < Count) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Frames: int64 := Step * Count - Info.Skip - Info.Pad;
+  if Frames <= 0 then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  return Ok(
+    Track(
+      Layout := Layout,
+      Length := Frames,
+      Skip := Info.Skip,
+      Step := Step,
+      Past := Past,
+      Marks := List.Finish(Marks)
+    )
+  );
+end function;
+
+end unit;
+

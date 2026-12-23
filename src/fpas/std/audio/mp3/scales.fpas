@@ -1,0 +1,167 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Scales;
+
+uses Std.Audio.Mp3.Bands as Bands;
+uses Std.Audio.Mp3.Bits as B;
+uses Std.Audio.Mp3.Side as S;
+uses Std.Math as Math;
+
+// Scale factor history and the current per-band reconstruction parameters.
+public type Factors = record
+  // Transmitted values for reuse by a second granule.
+  public Raw: array of int64 := array.CreateFilled(40, cast 0 as int64);
+  // Panning positions, with negative entries for reserved values.
+  public Pan: array of int64 := array.CreateFilled(40, cast 0 as int64);
+  // Multipliers for requantized values.
+  public Gain: array of float64 := array.CreateFilled(40, cast 0.0 as float64);
+end record;
+
+function Partition(
+  Part: S.Channel;
+  High: boolean;
+  Intensity: boolean;
+  var Width: array of int64
+): array of int64;
+begin
+  if High then
+    const First: array of int64 := [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4];
+    const Second: array of int64 := [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3];
+    Width := [
+      First[Part.Compress],
+      First[Part.Compress],
+      Second[Part.Compress],
+      Second[Part.Compress]
+    ];
+    if Part.Mixed and (Part.Block = 2) then
+      return [8, 9, 6, 12];
+    end if;
+
+    if Part.Block = 2 then
+      return [9, 9, 6, 12];
+    end if;
+
+    return [6, 5, 5, 5];
+  end if;
+  // MPEG-2 maps the scale selector to four mixed-radix digits.
+  const Radix: array of int64 := [
+    5,
+    5,
+    4,
+    4,
+    5,
+    5,
+    4,
+    1,
+    4,
+    3,
+    1,
+    1,
+    5,
+    6,
+    6,
+    1,
+    4,
+    4,
+    4,
+    1,
+    4,
+    3,
+    1,
+    1
+  ];
+  const Counts: array of int64 := [
+    6, 5, 5, 5, 6, 5, 7, 3, 11, 10, 0, 0, 7, 7, 7, 0, 6, 6, 6, 3, 8, 8, 5, 0,
+    9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12, 12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0,
+    6, 9, 9, 9, 6, 9, 12, 6, 15, 18, 0, 0, 6, 15, 12, 0, 6, 12, 9, 6, 6, 18, 9, 0
+  ];
+  var Code: int64 := if Intensity then
+    Part.Compress div 2
+  else
+    Part.Compress
+  end if;
+  var Group: int64 := if Intensity then
+    12
+  else
+    0
+  end if;
+  while true do
+    const Count: int64 := Radix[Group] * Radix[Group + 1] * Radix[Group + 2] * Radix[Group + 3];
+    if Code < Count then
+      break;
+    end if;
+
+    Code := Code - Count;
+    Group := Group + 4;
+  end while;
+
+  for I: int64 := 0 to 3 do
+    const Base: int64 := Radix[Group + 3 - I];
+    Width[3 - I] := Code mod Base;
+    Code := Code div Base;
+  end for;
+  const Start: int64 := Group + (if Part.Mixed and (Part.Block = 2) then
+    48
+  elsif Part.Block = 2 then
+    24
+  else
+    0
+  end if);
+  return Counts[Start..Start + 3];
+end function;
+
+// Read scale factors from Input for Part and Layout into Values. High selects MPEG-1.
+// Intensity selects the right channel of an intensity pair. Return false on a bit overrun.
+public function Read(
+  var Input: B.Cursor;
+  Part: S.Channel;
+  Layout: Bands.Layout;
+  High: boolean;
+  Intensity: boolean;
+  var Values: Factors
+): boolean;
+begin
+  var Width: array of int64 := [0, 0, 0, 0];
+  const Counts: array of int64 := Partition(Part, High, Intensity, var Width);
+  var At: int64 := 0;
+  for Group: int64 := 0 to 3 do
+    const N: int64 := Width[Group];
+    for I: int64 := 1 to Counts[Group] do
+      if (Part.Copy and (8 shr Group)) = 0 then
+        const Code: int64 := B.Take(var Input, N);
+        Values.Raw[At] := Code;
+        Values.Pan[At] := if not High and (N > 0) and (Code = (1 shl N) - 1) then
+          -1
+        else
+          Code
+        end if;
+      end if;
+
+      At := At + 1;
+    end for;
+  end for;
+
+  if Input.At > Input.Past then
+    return false;
+  end if;
+  const Pre: array of int64 := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+  for I: int64 := 0 to Layout.Sizes.Length() - 1 do
+    if I >= At then
+      Values.Raw[I] := 0;
+      Values.Pan[I] := 0;
+    end if;
+    var Power: int64 := Part.Gain - 210 - Part.Scale * Values.Raw[I];
+    if I >= Layout.Long then
+      Power := Power - 8 * Part.Gains[(I - Layout.Long) mod 3];
+    elsif Part.Pre and (Part.Block <> 2) then
+      Power := Power - Part.Scale * Pre[I];
+    end if;
+
+    Values.Gain[I] := Math.Exp2((cast Power as float64) * 0.25);
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

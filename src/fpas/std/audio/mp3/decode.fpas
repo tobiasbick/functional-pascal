@@ -1,0 +1,92 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Decode;
+
+uses Std.Audio.Mp3.Bands as Bands;
+uses Std.Audio.Mp3.Bits as B;
+uses Std.Audio.Mp3.Frames as F;
+uses Std.Audio.Mp3.Huffman as Huffman;
+uses Std.Audio.Mp3.Hybrid as Hybrid;
+uses Std.Audio.Mp3.Scales as Scales;
+uses Std.Audio.Mp3.Side as Side;
+uses Std.Audio.Mp3.Stereo as Stereo;
+uses Std.Audio.Mp3.Synthesis as Synth;
+uses Std.Audio.Pcm as P;
+
+// Independent overlap and polyphase state for each output channel.
+public type State = record
+  // Mono or left channel.
+  public Left: Synth.History := Synth.History();
+  // Right channel for stereo.
+  public Right: Synth.History := Synth.History();
+end record;
+
+function Spectrum(
+  var Input: B.Cursor;
+  H: F.Header;
+  Part: Side.Channel;
+  Layout: Bands.Layout;
+  Right: boolean;
+  var Scale: Scales.Factors
+): result of (array of float64, P.AudioError);
+begin
+  Input.Past := Input.At + Part.Length;
+  if (Input.Past > Input.Data.Length() * 8) or not Scales.Read(
+    var Input, Part, Layout, H.Granules = 2,
+    Right and ((H.Stereo and 1) <> 0), var Scale
+  )
+  then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  var Lines: array of float64 := array.CreateFilled(576, 0.0);
+  if not Huffman.Decode(var Input, Part, Layout, Scale, var Lines) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  return Ok(Lines);
+end function;
+
+// Decode one frame with header H, side information Info and assembled main Data.
+// Use K for the transforms and update History only in decoding order. Return interleaved PCM.
+public function Frame(
+  H: F.Header;
+  Info: Side.Info;
+  Data: array of uint8;
+  K: Synth.Kernel;
+  var History: State
+): result of (array of float32, P.AudioError);
+requires Info.Parts.Length() = H.Layout.Channels * H.Granules;
+ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+  576 * Info.Parts.Length());
+begin
+  const N: int64 := H.Layout.Channels;
+  var Input: B.Cursor := B.Cursor(Data := Data, At := 0, Past := 0);
+  var Samples: array of float32 := array.CreateFilled(576 * N * H.Granules, cast 0.0 as float32);
+  var A: Scales.Factors := Scales.Factors();
+  var BScale: Scales.Factors := Scales.Factors();
+  for I: int64 := 0 to H.Granules - 1 do
+    const L: Side.Channel := Info.Parts[I * N];
+    const LB: Bands.Layout := Bands.Select(H.Layout.SampleRate, L);
+    var Left: array of float64 := try Spectrum(var Input, H, L, LB, false, var A);
+    const Offset: int64 := I * N * 576;
+    if N = 2 then
+      const R: Side.Channel := Info.Parts[I * N + 1];
+      const RB: Bands.Layout := Bands.Select(H.Layout.SampleRate, R);
+      var Right: array of float64 := try Spectrum(var Input, H, R, RB, true, var BScale);
+      if H.Stereo <> 0 then
+        Stereo.Recover(H, RB, BScale.Pan, (R.Compress and 1) <> 0, var Left, var Right);
+      end if;
+
+      Hybrid.Apply(K.Windows, R, RB, var Right, var History.Right.Overlap);
+      Synth.Apply(K, var History.Right, Right, var Samples, Offset + 1, N);
+    end if;
+
+    Hybrid.Apply(K.Windows, L, LB, var Left, var History.Left.Overlap);
+    Synth.Apply(K, var History.Left, Left, var Samples, Offset, N);
+  end for;
+
+  return Ok(Samples);
+end function;
+
+end unit;
+

@@ -1,0 +1,126 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Huffman;
+
+uses Std.Audio.Mp3.Bands as Bands;
+uses Std.Audio.Mp3.Bits as B;
+uses Std.Audio.Mp3.Books as Books;
+uses Std.Audio.Mp3.Scales as Scales;
+uses Std.Audio.Mp3.Side as S;
+uses Std.Math as Math;
+
+function Symbol(var Input: B.Cursor; Tree: array of int64; Root: int64): int64;
+begin
+  var Node: int64 := Root;
+  while Node >= 256 do
+    if Input.At >= Input.Past then
+      Input.At := Input.Past + 1;
+      return 0;
+    end if;
+    const Byte: int64 := cast Input.Data[Input.At shr 3] as int64;
+    const Branch: int64 := (Byte shr (7 - (Input.At and 7))) and 1;
+    Node := (Tree[Node - 256] shr (Branch * 12)) and 4095;
+    Input.At := Input.At + 1;
+  end while;
+
+  return Node;
+end function;
+
+function Signed(var Input: B.Cursor; Level: int64; Extra: int64): float64;
+begin
+  if Level = 0 then
+    return 0.0;
+  end if;
+  var Magnitude: int64 := Level;
+  if Level = 15 then
+    Magnitude := Magnitude + B.Take(var Input, Extra);
+  end if;
+  const X: float64 := cast Magnitude as float64;
+  const Y: float64 := if Magnitude = 1 then
+    1.0
+  else
+    X * Math.Cbrt(X)
+  end if;
+  return if B.Take(var Input, 1) = 0 then
+    Y
+  else
+    -Y
+  end if;
+end function;
+
+// Decode the pairs and complete count1 groups in Input into Lines in entropy order.
+// Apply Gain from Factors per Layout band. Return false for a pair outside the budget of Part.
+public function Decode(
+  var Input: B.Cursor;
+  Part: S.Channel;
+  Layout: Bands.Layout;
+  Factors: Scales.Factors;
+  var Lines: array of float64
+): boolean;
+requires Lines.Length() = 576;
+begin
+  const Tree: array of int64 := Books.Nodes;
+  const Roots: array of int64 := Books.Roots;
+  const Escape: array of int64 := Books.Escape;
+  var Band: int64 := 0;
+  var EndAt: int64 := Layout.Sizes[0];
+  var At: int64 := 0;
+  while At < Part.Pairs * 2 do
+    if At = EndAt then
+      Band := Band + 1;
+      EndAt := EndAt + Layout.Sizes[Band];
+    end if;
+    const Region: int64 := if Band < Part.Region then
+      0
+    elsif Band < Part.Last then
+      1
+    else
+      2
+    end if;
+    const Book: int64 := Part.Books[Region];
+    const Pair: int64 := Symbol(var Input, Tree, Roots[Book]);
+    const Gain: float64 := Factors.Gain[Band];
+    Lines[At] := Gain * Signed(var Input, Pair and 15, Escape[Book]);
+    Lines[At + 1] := Gain * Signed(var Input, Pair shr 4, Escape[Book]);
+    if Input.At > Input.Past then
+      return false;
+    end if;
+
+    At := At + 2;
+  end while;
+
+  while (At <= 572) and (Input.At < Input.Past) do
+    const Quad: int64 := Symbol(var Input, Tree, Roots[32 + Part.Quads]);
+    for I: int64 := 0 to 3 do
+      if At + I = EndAt then
+        Band := Band + 1;
+        EndAt := EndAt + Layout.Sizes[Band];
+      end if;
+
+      if (Quad and (8 shr I)) <> 0 then
+        Lines[At + I] := if B.Take(var Input, 1) = 0 then
+          Factors.Gain[Band]
+        else
+          -Factors.Gain[Band]
+        end if;
+      end if;
+    end for;
+
+    if Input.At > Input.Past then
+      // An incomplete count1 group at the end is stuffing.
+      for J: int64 := 0 to 3 do
+        Lines[At + J] := 0.0;
+      end for;
+
+      break;
+    end if;
+
+    At := At + 4;
+  end while;
+
+  Input.At := Input.Past;
+  return true;
+end function;
+
+end unit;
+

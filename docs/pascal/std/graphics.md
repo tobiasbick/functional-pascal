@@ -79,8 +79,8 @@ The [game scene](game/scene2d.md#place-and-order-sprites) uses the same bounds b
 Pass the rectangle to [`Project`](graphics/coordinates.md) for a visibility test. A pivot outside the view can still have visible pixels.
 
 The renderer checks every command before acquisition, including hidden sprites.
-It [groups adjacent visible sprites](graphics/vulkan/batches.md) with the same texture, blend mode and clip.
-Changing source, position, tint or orientation keeps a group intact.
+It [groups adjacent visible sprites](graphics/vulkan/batches.md) with the same texture and blend mode.
+Changing source, clip, position, tint or orientation keeps a group intact.
 The renderer preserves order during [sampling and blending](graphics/vulkan/shaders.md).
 
 `G.Draw(Renderer, Frame)` returns a `Report` or a graphics error.

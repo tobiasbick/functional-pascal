@@ -1,6 +1,6 @@
 # `Std.Audio`
 
-Mix tones, PCM samples and [WAV files](audio/wav.md) into stereo blocks.
+Mix tones, PCM samples, [WAV files](audio/wav.md) and [MP3 files](audio/mp3.md) into stereo blocks.
 One output frame contains a left sample followed by a right sample. Both are `float32`.
 The output rate `MixRate` is 48000 frames per second.
 
@@ -8,7 +8,7 @@ Use `Render` to advance an [offline mixer](audio/mixer.md) on the calling thread
 Use [`Session.Open`](audio/device.md) for native playback on Windows and Linux.
 Windows uses WASAPI. [Linux](audio/device.md#linux) prefers native PipeWire and falls back to PulseAudio, including WSLg.
 Use [`Session.OpenSimulated`](audio/session.md) to request blocks on a separate thread without an audio device.
-Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-a-wav-file) for WAV files.
+Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-an-audio-file) for WAV and MP3 files.
 Each file has its own decoder thread.
 Call [`Session.Measure`](audio/session.md#measure-a-session) to check mixing times, stream starvation and device underruns.
 Try the [silent probe](audio/examples.md#play-on-a-device) or create and play [Harbor Chimes](audio/examples.md).
@@ -53,8 +53,8 @@ Use `Unwrap` for known inputs in small examples. Handle `Error(Problem)` for use
 | --- | --- |
 | `Clip.Tone(Hertz, Frames)` | A mono sine at the mix rate, with unit amplitude and zero initial phase |
 | `Clip.FromPcm(Layout, Data)` | A clip from complete interleaved frames at the specified rate |
-| `Clip.Decode(Data, Limits())` | A complete WAV clip from an encoded byte array |
-| `Clip.Load(Path, Limits())` | A complete WAV clip from a regular file |
+| `Clip.Decode(Data, Limits())` | A complete WAV or MP3 clip from an encoded byte array |
+| `Clip.Load(Path, Limits())` | A complete WAV or MP3 clip from a regular file |
 | `Stream.FromFile(Input)` | A seekable decoder that borrows a file opened with [`File.OpenRead`](io/fs/file.md) |
 | `Stream.Open(Size, ReadAt)` | A seekable decoder over a stable source of `Size` bytes |
 
@@ -67,6 +67,7 @@ Use `Channels := 2` for stereo. Supply complete pairs in left, right order.
 A `Clip` holds immutable PCM. Use `SourceFormat()`, `Frames()` and `Samples()` to inspect it.
 Changing a copy of the input or output array leaves the clip unchanged.
 A [stream read](audio/wav.md#read-by-frame) can return an empty clip at the end of the source.
+For [MP3](audio/mp3.md#seek-and-loop), positions start after any recognized delay.
 `Play` and `Push` require nonempty clips.
 
 ## Drive the mixer
@@ -87,11 +88,14 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 - [Settings, controls and mixing rules](audio/mixer.md)
 - [Session commands, events and simulated output](audio/session.md)
 - [Device selection and native playback](audio/device.md)
-- [Decoder limits and errors](audio/wav.md)
+- [WAV limits and errors](audio/wav.md)
+- [MP3 decoding, seeking and trimming](audio/mp3.md)
 - [Tests and example checks](audio/testing.md)
 - [Block timing and resampling measurements](audio/benchmark.md)
 
 ## Source
 
 - [Public API and offline mixer](../../../src/fpas/std/audio.fpas)
+- [Clip and stream operations](../../../src/fpas/std/audio/sources.fpas)
+- [Bounded positional reads](../../../src/fpas/std/audio/encoded.fpas)
 - [PCM format, limits and errors](../../../src/fpas/std/audio/pcm.fpas)

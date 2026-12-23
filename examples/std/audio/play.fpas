@@ -73,13 +73,17 @@ begin
     case ListOutputs() of
       when Ok(const Count: int64):
         Console.WriteLn($"{Count} playback endpoints");
-        Console.WriteLn('Pass --probe, --tone or a WAV path followed by an optional output ID.');
+        Console.WriteLn(
+          'Pass --probe, --tone or a WAV or MP3 path followed by an optional output ID.'
+        );
       when Error(const Problem: A.AudioError):
         Console.WriteErrorLn(Problem);
         Process.SetExitCode(1);
     end case;
   elsif (Args.Length() > 2) or (Args[0] = '') then
-    Console.WriteErrorLn('Pass --probe, --tone or a WAV path followed by an optional output ID.');
+    Console.WriteErrorLn(
+      'Pass --probe, --tone or a WAV or MP3 path followed by an optional output ID.'
+    );
     Process.SetExitCode(2);
   else
     const Id: string := if Args.Length() = 2 then

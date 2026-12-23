@@ -1,0 +1,110 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Tests.Fpas.Std.Audio.Mp3.Samples;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Mp3.Signal as Signal;
+
+@Test.Fact
+procedure MatchesIndependentPcmAcrossBothReservoirBoundaries();
+begin
+  const Data: array of uint8 := Signal.Tone();
+  const Source: A.Stream := Signal.Split(Data, 1);
+  Assert.Equal(A.Format(SampleRate := 48000, Channels := 1), Source.SourceFormat());
+  Assert.Equal(3456, Source.Frames());
+  const All: array of float32 := Source.Load(A.Limits(MaxClipBytes := 13824)).Unwrap().Samples();
+  const At: array of int64 := [
+    529,
+    1000,
+    1105,
+    1151,
+    1152,
+    1171,
+    1664,
+    2233,
+    2303,
+    2304,
+    2512,
+    3000,
+    3264,
+    3411
+  ];
+  // FFmpeg float output without gapless metadata.
+  const Ref: array of float64 := [
+    0.000461823,
+    -0.000694408,
+    0.002175117,
+    -0.033094965,
+    -0.017882314,
+    0.086276352,
+    -0.076354086,
+    0.050975174,
+    -0.079482451,
+    -0.067329608,
+    0.117174029,
+    0.089447051,
+    -0.079201639,
+    -0.001910296
+  ];
+  for I: int64 := 0 to At.Length() - 1 do
+    const ErrorValue: float64 := (cast All[At[I]] as float64) - Ref[I];
+    Assert.IsTrue((ErrorValue < 0.00001) and (ErrorValue > -0.00001));
+  end for;
+
+  Assert.IsTrue(Source.Load(A.Limits(MaxClipBytes := 13823)) is Error(A.AudioError.LimitExceeded));
+  Assert.Equal(0, Source.Read(3456, 1).Unwrap().Frames());
+  Assert.Equal(All[3432..3455], Source.Read(3432, 1024).Unwrap().Samples());
+  Assert.IsTrue(A.Clip.Decode(Data[192..575], A.Limits()) is Error(A.AudioError.InvalidData));
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(30000)
+procedure RestoresHistoryAcrossSparseMarksAndLookahead();
+begin
+  const UnitBytes: array of uint8 := Signal.Tone();
+  const Data: array of uint8 := array.Generate(
+    576 * 116, function(I: int64): uint8 begin
+      return UnitBytes[I mod 576];
+    end function
+  );
+  const Source: A.Stream := Signal.Split(Data, 4093);
+  const All: array of float32 := Source.Load(A.Limits()).Unwrap().Samples();
+  const Points: array of int64 := [36799, 395417, 78293, 0, 36864, 237167, 1151, 281843];
+  for First: int64 in Points do
+    Assert.Equal(All[First..First + 1202], Source.Read(First, 1203).Unwrap().Samples());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AppliesGaplessOffsetsOnceAndIgnoresId3Payload();
+begin
+  const Data: array of uint8 := Signal.Tone();
+  var Tag: array of uint8 := array.CreateFilled(192, cast 0 as uint8);
+  for I: int64 := 0 to 3 do
+    Tag[I] := Data[I];
+    Tag[21 + I] := 'Xing'.ToUtf8Bytes()[I];
+    Tag[33 + I] := 'LAME'.ToUtf8Bytes()[I];
+  end for;
+
+  Tag[28] := 1;
+  Tag[32] := 3;
+  // Encoder delay 576, padding 720. Decoder delay shifts both boundaries by 529.
+  Tag[54] := 36;
+  Tag[55] := 2;
+  Tag[56] := 208;
+  const Id: array of uint8 := [73, 68, 51, 4, 0, 0, 0, 0, 0, 4, 255, 251, 84, 196];
+  const Tail: array of uint8 := 'TAG'.ToUtf8Bytes() + array.CreateFilled(125, cast 0 as uint8);
+  const Raw: array of float32 := Signal.Split(Data, 32).Load(A.Limits()).Unwrap().Samples();
+  const Trim: A.Stream := Signal.Split(Id + Tag + Data + Tail, 3);
+  Assert.Equal(2160, Trim.Frames());
+  Assert.Equal(Raw[1105..3264], Trim.Load(A.Limits()).Unwrap().Samples());
+  Assert.Equal(Raw[3128..3264], Trim.Read(2023, 555).Unwrap().Samples());
+  Tag[32] := 4;
+  Assert.IsTrue(A.Clip.Decode(Tag + Data, A.Limits()) is Error(A.AudioError.Truncated));
+end procedure;
+
+end unit;
+

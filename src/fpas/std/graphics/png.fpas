@@ -14,7 +14,7 @@ public type Limits = Model.Limits;
 // Input, format, checksum and resource errors.
 public type PngError = Model.PngError;
 
-// Decode a complete non-interlaced RGB8 or RGBA8 PNG in Data within Bounds.
+// Decode one static PNG in Data within Bounds, including Adam7 images.
 // Return tightly packed sRGB pixels with straight alpha, ready for upload.
 public function Decode(Data: array of uint8; Bounds: Limits): result of (Graphics.Image, PngError);
 ensures (Result: result of (Graphics.Image, PngError)): not Result.IsOk()

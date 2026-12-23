@@ -3,6 +3,7 @@
 unit Tests.Native.Graphics.Scenes;
 
 uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
 
 uses Tests.Native.Graphics.Reference as Reference;
 
@@ -100,6 +101,24 @@ begin
   return G.Image(Width := 5, Height := 3, Stride := 22, Pixels := Pixels, Space := Space);
 end function;
 
+// Return the same sRGB atlas from an Adam7 PNG with four-bit indices and partial tRNS.
+public function DecodedAtlas(): G.Image;
+ensures (Image: G.Image): Image.IsValid() and (Image.Width = 5) and (Image.Height = 3);
+begin
+  const File: array of uint8 := [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 5, 0, 0, 0, 3, 4, 3, 0, 0, 1, 222, 31, 232,
+    93, 0, 0, 0, 30, 80, 76, 84, 69, 255, 0, 255, 255, 0, 0, 0,
+    255, 0, 0, 0, 255, 255, 255, 255, 16, 32, 64, 255, 16, 96, 0, 128,
+    255, 255, 220, 16, 12, 24, 36, 114, 248, 31, 123, 0, 0, 0, 9, 116,
+    82, 78, 83, 255, 255, 255, 255, 128, 255, 0, 96, 128, 141, 52, 46, 20,
+    0, 0, 0, 23, 73, 68, 65, 84, 120, 1, 98, 0, 1, 5, 6, 14,
+    6, 6, 97, 134, 74, 6, 150, 48, 6, 192, 0, 5, 123, 1, 15, 225,
+    251, 215, 93, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+  ];
+  return Png.Decode(File, Png.Limits()).Unwrap();
+end function;
+
 function Frame(
   W: int32;
   H: int32;
@@ -187,7 +206,8 @@ begin
       Frame(W, H, Eye, Empty, [X, Y], 2, 1, 1),
       Frame(W, H, Eye, Empty, [Y, X], 2, 1, 1),
       Frame(W, H, Eye, Empty, [A, X, Y, Both, X], 5, 3, 1),
-      Frame(W, H, Eye, Empty, [X, Clipped, Clipped, Y], 4, 3, 3),
+      // Clipping changes the instance bounds without splitting the texture run.
+      Frame(W, H, Eye, Empty, [X, Clipped, Clipped, Y], 4, 2, 1),
       Frame(W, H, Eye, Empty, [A, Added, Added, Y], 4, 3, 3),
       Frame(W, H, Eye, Tint, [X, B, Y], 3, 3, 3),
       Frame(W, H, Eye, Empty, [Hidden, X, Hidden, Y], 2, 1, 1),

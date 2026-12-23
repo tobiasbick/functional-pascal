@@ -25,7 +25,7 @@ If decoding fails, the caller receives an error without a partial clip.
 A request near the end returns only the remaining frames. A read at the exact end succeeds with zero frames.
 A negative start or a start past the end returns `InvalidRange`. Reads leave the file cursor unchanged.
 Use `Stream.Load(Bounds)` to decode the same source as one clip.
-The [example](examples.md#inspect-a-wav-file) streams into a bounded [PCM feed](mixer.md#supply-a-feed).
+The [example](examples.md#inspect-an-audio-file) streams into a bounded [PCM feed](mixer.md#supply-a-feed).
 
 For other seekable storage use `Stream.Open(Size, ReadAt)`.
 Supply the exact byte count and an [escaping function](../../language/functions/closures.md#callback-lifetimes).
@@ -79,6 +79,6 @@ Other channel mappings, compressed WAV, RIFX and RF64 are outside this profile.
 ## Source
 
 - [Stream and clip operations](../../../../src/fpas/std/audio/sources.fpas)
-- [Bounded reads and little-endian fields](../../../../src/fpas/std/audio/wav/source.fpas)
+- [Little-endian fields](../../../../src/fpas/std/audio/wav/source.fpas)
 - [Container and format checks](../../../../src/fpas/std/audio/wav/header.fpas)
 - [Sample conversion](../../../../src/fpas/std/audio/wav/samples.fpas)

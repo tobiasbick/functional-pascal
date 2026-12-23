@@ -24,7 +24,7 @@ The last three beats fade the master gain to silence.
 The example packs the result as 16-bit stereo PCM at 48000 Hz.
 The small writer belongs to the example. `Std.Audio` returns interleaved floating-point samples.
 
-## Inspect a WAV file
+## Inspect an audio file
 
 ```sh
 fpas run stream.fpas -- chimes.wav
@@ -35,7 +35,7 @@ It keeps the [feed](mixer.md#supply-a-feed) ready before each 256-frame render.
 The final report uses the completion boundary to exclude padding in the last output block.
 For `chimes.wav` expect 384000 input and output frames, a peak near 0.53 and zero clipped samples.
 
-Use any [supported WAV file](wav.md#accepted-profile) as input.
+Use any [supported WAV file](wav.md#accepted-profile) or [MP3 file](mp3.md) as input.
 The source and output frame counts differ when the source has a different sample rate.
 
 ## Simulate stereo output
@@ -65,11 +65,14 @@ Use the file from [Create a stereo file](#create-a-stereo-file).
 fpas run music.fpas -- chimes.wav
 ```
 
-The [session](session.md#stream-a-wav-file) reads the WAV file in the background.
+The [session](session.md#stream-an-audio-file) reads the file in the background.
 It waits for `Started` before the first block and plays the same short tone at two rates, one per side.
 The effects end at output frames 3200 and 4800. The music uses all 384000 source frames.
 The program reports three completed voices and the number of missing frames.
 This count can vary because the simulation can request blocks faster than the decoder can read.
+
+You can also pass your own `music.mp3` to `music.fpas` and `play.fpas`.
+The decoder detects the file format from the data. The reported duration depends on the track.
 
 ## Play on a device
 
@@ -91,11 +94,13 @@ The following commands produce sound. Set a comfortable playback level first.
 ```sh
 fpas run play.fpas -- --tone
 fpas run play.fpas -- chimes.wav
+fpas run play.fpas -- music.mp3
 ```
 
 The first command plays a 440 Hz tone for 0.3 seconds.
 The second command streams the file from [Create a stereo file](#create-a-stereo-file).
 It prints `Drained 384000 source frames` when playback finishes.
+The third command plays your MP3 file and reports its decoded frame count.
 For a specific device, append the quoted ID after `--probe`, `--tone` or the file name.
 
 ## Run from the checkout

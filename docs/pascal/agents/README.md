@@ -72,7 +72,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects.md) and [testing](../program-structure/testing.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
-| Mix PCM, stream WAV or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
+| Mix PCM, stream WAV or MP3 files, or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
 | Advance a simulation or replay a turn | [`fpas doc Std.Game`](../std/game.md) and the [headless replay](../std/game.md#run-the-replay-example) |
 | Save and resume a game | [`fpas doc Std.Game.Restore`](../std/game.md#save-a-step) and [two portable missions](../std/game/missions-save.md) |
 | Select a pose and follow an actor | [`fpas doc Std.Game.Animation.Sequence.Sample`](../std/game/animation.md) and [`fpas doc Std.Game.Camera2D.Follow`](../std/game/camera2d.md) |

@@ -45,21 +45,60 @@ begin
     return Error(M.PngError.LimitExceeded);
   end if;
 
-  if (Data[At + 8] <> 8) or ((Kind <> 2) and (Kind <> 6)) or (Data[At + 10] <> 0)
-    or (Data[At + 11] <> 0) or (Data[At + 12] <> 0)
-  then
+  const Depth: int64 := cast Data[At + 8] as int64;
+  if (Data[At + 10] <> 0) or (Data[At + 11] <> 0) or (Data[At + 12] > 1) then
     return Error(M.PngError.Unsupported);
   end if;
+  const Packed: boolean := (Depth = 1) or (Depth = 2) or (Depth = 4);
+  if ((Kind <> 0) and (Kind <> 2) and (Kind <> 3) and (Kind <> 4) and (Kind <> 6))
+    or ((Depth <> 8) and (Depth <> 16) and not Packed)
+    or (Packed and (Kind <> 0) and (Kind <> 3)) or ((Kind = 3) and (Depth = 16))
+  then
+    return Error(M.PngError.InvalidChunk);
+  end if;
 
+  const Channels: int64 := case Kind of
+    when 2: 3;
+    when 4: 2;
+    when 6: 4;
+    else 1;
+  end case;
   return Ok(
     M.Source(
-      Width := W, Height := H, Channels := if Kind = 2 then
-        3
-      else
-        4
-      end if
+      Width := W, Height := H, Kind := Kind, Depth := Depth,
+      Channels := Channels, Interlaced := Data[At + 12] = 1
     )
   );
+end function;
+
+function Transparency(var Image: M.Source; Data: array of uint8; At: int64; Size: int64): boolean;
+begin
+  if Image.Kind = 3 then
+    if (Image.Palette.Length() = 0) or (Size > Image.Palette.Length() div 3) then
+      return false;
+    end if;
+
+    if Size > 0 then
+      Image.Alpha := Data[At..At + Size - 1];
+    end if;
+
+    return true;
+  end if;
+
+  if ((Image.Kind <> 0) and (Image.Kind <> 2)) or (Size <> 2 * Image.Channels) then
+    return false;
+  end if;
+  const Mask: int64 := (1 shl Image.Depth) - 1;
+  var Key: int64 := 0;
+  for I: int64 := 0 to Image.Channels - 1 do
+    const Part: int64 := (cast Data[At + 2 * I] as int64) * 256 + cast Data[
+      At + 2 * I + 1
+    ] as int64;
+    Key := Key * 65536 + (Part and Mask);
+  end for;
+
+  Image.Key := Key;
+  return true;
 end function;
 
 // Check Data against Limits. Return validated dimensions and one bounded zlib input.
@@ -78,7 +117,7 @@ begin
 
   var Image: M.Source := M.Source();
   var Compressed: Bytes.Buffer := Bytes.Empty();
-  var Palette: boolean := false;
+  var Transparent: boolean := false;
   var Intent: boolean := false;
   var Started: boolean := false;
   var Closed: boolean := false;
@@ -112,7 +151,7 @@ begin
     elsif Kind = IHDR then
       return Error(M.PngError.InvalidChunk);
     elsif Kind = IDAT then
-      if Closed then
+      if Closed or ((Image.Kind = 3) and (Image.Palette.Length() = 0)) then
         return Error(M.PngError.InvalidChunk);
       end if;
 
@@ -128,24 +167,22 @@ begin
       Image.Data := Bytes.Finish(Compressed);
       return Ok(Image);
     elsif Kind = PLTE then
-      if Started or Palette or (Image.Key >= 0) or (Size = 0) or (Size > 768) or ((Size mod 3) <>
-        0)
+      if Started or Transparent or (Image.Palette.Length() > 0) or (Size = 0)
+        or (Size > 768) or ((Size mod 3) <> 0) or (Image.Kind = 0) or (Image.Kind = 4)
+        or ((Image.Kind = 3) and (Size div 3 > (1 shl Image.Depth)))
       then
         return Error(M.PngError.InvalidChunk);
       end if;
 
-      Palette := true;
+      Image.Palette := Data[At..Past - 1];
     elsif Kind = TRNS then
-      if Started or (Image.Key >= 0) or (Image.Channels <> 3) or (Size <> 6)
-        or (Data[At] <> 0) or (Data[At + 2] <> 0) or (Data[At + 4] <> 0)
-      then
+      if Started or Transparent or not Transparency(var Image, Data, At, Size) then
         return Error(M.PngError.InvalidChunk);
       end if;
 
-      Image.Key := (cast Data[At + 1] as int64) * 65536 + (cast Data[At + 3] as int64) * 256 +
-        cast Data[At + 5] as int64;
+      Transparent := true;
     elsif Kind = SRGB then
-      if Started or Palette or Intent or (Size <> 1) or (Data[At] > 3) then
+      if Started or (Image.Palette.Length() > 0) or Intent or (Size <> 1) or (Data[At] > 3) then
         return Error(M.PngError.InvalidChunk);
       end if;
 

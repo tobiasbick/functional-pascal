@@ -7,7 +7,7 @@ The [Linux VM checks](milestone-1/verification.md#linux-vm) cover window events,
 [`Std.Graphics`](../../pascal/std/graphics.md) and [`Std.Graphics.Png`](../../pascal/std/graphics/png.md)
 implement steps 2.1 through 2.3.
 [`Std.Audio`](../../pascal/std/audio.md) implements the offline mixer and WAV decoder in step 3.1.
-Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background WAV decoding.
+Step 3.2 provides [simulated output](../../pascal/std/audio/session.md) with queued controls and background file decoding.
 [Step 3.3](audio/README.md#33-write-to-a-device) provides [native playback](../../pascal/std/audio/device.md) on Windows and Linux.
 [Step 3.4](audio/README.md#34-verify-playback) provides [playback measurements](audio/playback.md) and [fault tests](../../pascal/std/audio/testing.md#force-output-faults).
 Steps [3.5](audio/README.md#35-add-pulseaudio) and [3.6](audio/README.md#36-add-native-pipewire) provide PulseAudio and native PipeWire.
@@ -25,7 +25,8 @@ and [`Std.Game.Animation`](../../pascal/std/game/animation.md) provide [step 4.3
 [`Std.Game.Ui`](../../pascal/std/game/ui.md) provides [step 4.7](engine.md#47-game-ui).
 [Step 4.8](engine.md#48-reference-scenarios) combines the shared units in [Night Mail](../../pascal/std/game/jump.md),
 [Beacon Watch and Lamp Relay](../../pascal/std/game/missions.md).
-The next milestone expands Lamp Relay into the [first settlement game](first-game.md).
+The [image and audio format plan](#image-and-audio-formats) covers static PNG images and MP3 audio. JPEG comes next.
+Milestone 5 expands Lamp Relay into the [first settlement game](first-game.md).
 
 ## Start here
 
@@ -61,8 +62,25 @@ The next milestone expands Lamp Relay into the [first settlement game](first-gam
 | [5. First game](first-game.md) | An original isometric settlement can operate, expand, save and resume. | A complete production cycle across a region boundary and a repeatable long run |
 
 The order describes the demonstrations. Audio can run without graphics.
-The [compressed formats](audio/formats.md) can follow the WAV demonstration independently of the game.
 The first game must also run with audio disabled.
+
+## Image and audio formats
+
+The SDK reads [static PNG images](../../pascal/std/graphics/png.md), [WAV](../../pascal/std/audio/wav.md) and [MP3 audio](../../pascal/std/audio/mp3.md).
+Steps 1 and 2 are complete. Follow the remaining steps in order across both libraries.
+Milestone 5 can use the existing formats independently of this work.
+
+| Step | Format | Required result |
+| --- | --- | --- |
+| 1 | [PNG](image-formats.md#1-png) | Decode static images with palettes, grayscale, transparency, all legal bit depths and Adam7 interlacing. |
+| 2 | [MP3](audio/formats.md#mp3) | Decode Layer III clips and streams. Verify playback, seeking and loop boundaries. |
+| 3 | [JPEG](image-formats.md#3-jpeg) | Decode baseline and progressive grayscale and color images. |
+| 4 | [FLAC](audio/formats.md#later-formats) | Reconstruct lossless samples and verify exact seeks. |
+| 5 | [Ogg Vorbis and Ogg Opus](audio/formats.md#later-formats) | Use one Ogg container reader for both codecs. Add Vorbis first and Opus second. |
+| 6 | [WebP](image-formats.md#6-webp) | Decode static lossy and lossless images with transparency. |
+
+Implement the decoders in FPAS without external codecs. Check each step on Windows and Linux under WSL.
+Record [results and limits](#record-progress) for each format before marking it complete.
 
 ## Milestone 4 delivery order
 

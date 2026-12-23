@@ -2,6 +2,7 @@
 
 unit Std.Audio.Wav.Header;
 
+uses Std.Audio.Encoded as IO;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Wav.Source as Source;
 
@@ -93,12 +94,12 @@ begin
   return Ok(Info(Layout := Layout, Width := Bits div 8, Floating := Kind = 3));
 end function;
 
-function Container(Size: uint64; ReadAt: Source.Reader): result of (int64, Pcm.AudioError);
+function Container(Size: uint64; ReadAt: IO.Reader): result of (int64, Pcm.AudioError);
 begin
   if Size < 4 then
     return Error(Pcm.AudioError.Truncated);
   end if;
-  const Kind: int64 := Source.U32(try Source.Exact(ReadAt, 0, 4), 0);
+  const Kind: int64 := Source.U32(try IO.Exact(ReadAt, 0, 4), 0);
   if (Kind = $58464952) or (Kind = $34364652) then
     return Error(Pcm.AudioError.Unsupported);
   end if;
@@ -111,7 +112,7 @@ begin
     return Error(Pcm.AudioError.Truncated);
   end if;
 
-  const Rest: array of uint8 := try Source.Exact(ReadAt, 4, 8);
+  const Rest: array of uint8 := try IO.Exact(ReadAt, 4, 8);
   if Source.U32(Rest, 4) <> Wave then
     return Error(Pcm.AudioError.UnknownFormat);
   end if;
@@ -128,7 +129,7 @@ begin
 end function;
 
 // Inspect Size bytes through ReadAt. Return the single format and data range without reading samples.
-public function Parse(Size: uint64; ReadAt: Source.Reader): result of (Info, Pcm.AudioError);
+public function Parse(Size: uint64; ReadAt: IO.Reader): result of (Info, Pcm.AudioError);
 ensures (Value: result of (Info, Pcm.AudioError)): not Value.IsOk()
   or (Value.Unwrap().Layout.IsValid() and (Value.Unwrap().Frames > 0));
 begin
@@ -146,7 +147,7 @@ begin
       return Error(Pcm.AudioError.Truncated);
     end if;
 
-    const Chunk: array of uint8 := try Source.Exact(ReadAt, Pos, 8);
+    const Chunk: array of uint8 := try IO.Exact(ReadAt, Pos, 8);
     const Kind: int64 := Source.U32(Chunk, 0);
     const Length: int64 := Source.U32(Chunk, 4);
     Pos := Pos + 8;
@@ -164,7 +165,7 @@ begin
         return Error(Pcm.AudioError.Unsupported);
       end if;
 
-      Found := Some(try ParseFormat(try Source.Exact(ReadAt, Pos, Length)));
+      Found := Some(try ParseFormat(try IO.Exact(ReadAt, Pos, Length)));
     elsif Kind = Payload then
       if Found is None then
         return Error(Pcm.AudioError.InvalidData);

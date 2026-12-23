@@ -1,0 +1,207 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Tests.Fpas.Std.Graphics.Png.Profiles;
+
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.Png.Files as F;
+
+// The independent fixture writer selects pixels from the repeating 8 by 8 Adam7 pattern.
+const Pattern: array of int64 := [
+  1, 6, 4, 6, 2, 6, 4, 6,
+  7, 7, 7, 7, 7, 7, 7, 7,
+  5, 6, 5, 6, 5, 6, 5, 6,
+  7, 7, 7, 7, 7, 7, 7, 7,
+  3, 6, 4, 6, 3, 6, 4, 6,
+  7, 7, 7, 7, 7, 7, 7, 7,
+  5, 6, 5, 6, 5, 6, 5, 6,
+  7, 7, 7, 7, 7, 7, 7, 7
+];
+
+type Format = record
+  Kind: uint8;
+  Depth: int64;
+  Channels: int64;
+end record;
+
+function Value(P: Format; X: int64; Y: int64; C: int64): int64;
+begin
+  const Seed: int64 := X * 53 + Y * 39 + C * 91 + X * Y + 17;
+  if P.Kind = 3 then
+    return Seed mod (if P.Depth = 1 then
+      2
+    else
+      4
+    end if);
+  end if;
+
+  return Seed mod (1 shl (if P.Depth = 16 then
+    8
+  else
+    P.Depth
+  end if));
+end function;
+
+function Pixel(P: Format; X: int64; Y: int64): array of uint8;
+begin
+  const A: int64 := Value(P, X, Y, 0);
+  if P.Kind = 3 then
+    const Colors: array of uint8 := [7, 1, 2, 0, 3, 6, 9, 255, 44, 12, 30, 255, 90, 100, 110, 255];
+    return Colors[4 * A..4 * A + 3];
+  end if;
+
+  if P.Kind = 0 then
+    const Gray: uint8 := cast (if P.Depth < 8 then
+      A * (255 div ((1 shl P.Depth) - 1))
+    else
+      A
+    end if) as uint8;
+    return [Gray, Gray, Gray, 255];
+  end if;
+  const Red: uint8 := cast A as uint8;
+  const Green: uint8 := cast Value(P, X, Y, 1) as uint8;
+  if P.Kind = 4 then
+    return [Red, Red, Red, Green];
+  end if;
+  const Blue: uint8 := cast Value(P, X, Y, 2) as uint8;
+  return [
+    Red, Green, Blue, if P.Kind = 2 then
+      255
+    else
+      cast Value(P, X, Y, 3) as uint8
+    end if
+  ];
+end function;
+
+function Samples(P: Format; W: int64; Y: int64; Pass: int64): array of uint8;
+begin
+  var Line: array of uint8 := [];
+  var Bits: int64 := 0;
+  var Used: int64 := 0;
+  for X: int64 := 0 to W - 1 do
+    if (Pass <> 0) and (Pattern[(Y mod 8) * 8 + X mod 8] <> Pass) then
+      continue;
+    end if;
+
+    for C: int64 := 0 to P.Channels - 1 do
+      const V: int64 := Value(P, X, Y, C);
+      if P.Depth = 16 then
+        // Replicating both bytes gives the exact 8-bit reference value after scaling.
+        Line := Line + [cast V as uint8, cast V as uint8];
+      else
+        Bits := (Bits shl P.Depth) + V;
+        Used := Used + P.Depth;
+        if Used = 8 then
+          Line := Line + [cast Bits as uint8];
+          Bits := 0;
+          Used := 0;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  if Used > 0 then
+    // Fill unused low bits with ones so an extra palette lookup would fail.
+    Line := Line + [cast (((Bits + 1) shl (8 - Used)) - 1) as uint8];
+  end if;
+
+  return Line;
+end function;
+
+function Encode(P: Format; W: int64; H: int64; Mode: uint8): array of uint8;
+begin
+  var File: array of uint8 := F.Header(W, H, P.Kind, cast P.Depth as uint8, Mode);
+  if P.Kind = 3 then
+    const Palette: array of uint8 := [7, 1, 2, 3, 6, 9, 44, 12, 30, 90, 100, 110];
+    const Last: int64 := if P.Depth = 1 then
+      5
+    else
+      11
+    end if;
+    File := File + F.Chunk(F.PLTE, Palette[0..Last]) + F.Chunk(F.TRNS, [0]);
+  end if;
+  var Rows: array of uint8 := [];
+  const LastPass: int64 := if Mode = 0 then
+    0
+  else
+    7
+  end if;
+  for Pass: int64 := cast Mode as int64 to LastPass do
+    var Above: array of uint8 := [];
+    for Y: int64 := 0 to H - 1 do
+      const Line: array of uint8 := Samples(P, W, Y, Pass);
+      if Line.Length() = 0 then
+        continue;
+      end if;
+
+      // Use Up even on the first row to expose stale pass history.
+      Rows := Rows + [cast 2 as uint8];
+      for I: int64 := 0 to Line.Length() - 1 do
+        const Prior: int64 := if Above.Length() = 0 then
+          0
+        else
+          cast Above[I] as int64
+        end if;
+        Rows := Rows + [cast (((cast Line[I] as int64) + 256 - Prior) mod 256) as uint8];
+      end for;
+
+      Above := Line;
+    end for;
+  end for;
+
+  return File + F.Chunk(F.IDAT, F.Stream(Rows)) + F.Finish;
+end function;
+
+procedure Compare(P: Format; W: int64; H: int64);
+begin
+  var Expected: array of uint8 := [];
+  for Y: int64 := 0 to H - 1 do
+    for X: int64 := 0 to W - 1 do
+      Expected := Expected + Pixel(P, X, Y);
+    end for;
+  end for;
+
+  for Mode: uint8 in [cast 0 as uint8, 1] do
+    const Data: array of uint8 := Encode(P, W, H, Mode);
+    const Limits: Png.Limits := Png.Limits(MaxBytes := W * H * 4, MaxInputBytes := Data.Length());
+    const Image: G.Image := Png.Decode(Data, Limits).Unwrap();
+    if (Image.Pixels <> Expected) or (Image.Space <> G.Encoding.Srgb)
+      or (Image.Width <> cast W as int32) or (Image.Height <> cast H as int32)
+    then
+      panic($"PNG type {P.Kind} depth {P.Depth} mode {Mode} size {W}x{H}");
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MatchesAllFifteenProfilesInBothScanOrders();
+begin
+  var Count: int64 := 0;
+  for Kind: uint8 in [cast 0 as uint8, 2, 3, 4, 6] do
+    const Channels: int64 := case Kind of
+      when 0, 3: 1;
+      when 2: 3;
+      when 4: 2;
+      else 4;
+    end case;
+    for Depth: int64 in [1, 2, 4, 8, 16] do
+      if ((Channels > 1) and (Depth < 8)) or ((Kind = 3) and (Depth = 16)) then
+        continue;
+      end if;
+      const P: Format := Format(Kind := Kind, Depth := Depth, Channels := Channels);
+      Compare(P, 1, 1);
+      Compare(P, 1, 9);
+      Compare(P, 9, 1);
+      Compare(P, 13, 11);
+      Count := Count + 1;
+    end for;
+  end for;
+
+  Assert.IsTrue(Count = 15);
+end procedure;
+
+end unit;
+

@@ -8,8 +8,8 @@ It can reuse the dimensions of an immediately repeated ID during validation.
 
 1. Subtract the pivot from the destination position. [Project and clip](../coordinates.md) the world rectangle.
    Skip an empty intersection.
-2. Keep the next visible sprite in the active batch when its texture, blend mode and clip match and the batch has room.
-   Compare the supplied grid clips. A missing clip and an explicit full-grid clip are different states.
+2. Keep the next visible sprite in the batch if its texture and blend mode match and the batch has room.
+   Store the clipped rectangle in each instance. Different clips can share a draw.
 3. Issue the previous draw before changing the pipeline or descriptor. Update the [fragment parameters](shaders.md#draw-a-sprite)
    when the texture changes. Keep the same bindings across a capacity split.
 4. Write the visible instance at the next buffer position. Issue the last pending draw before the pass ends.

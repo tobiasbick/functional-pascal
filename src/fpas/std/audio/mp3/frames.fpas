@@ -1,0 +1,159 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Frames;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Pcm as P;
+
+// Validated fields of one MPEG Layer III header.
+public type Header = record
+  // PCM rate and channel count.
+  public Layout: P.Format;
+  // Total frame length including padding.
+  public Bytes: int64;
+  // First side information byte relative to the sync word.
+  public Side: int64;
+  // Start of main data including the optional CRC and side information.
+  public Payload: int64;
+  // Two granules for MPEG-1, one for MPEG-2.
+  public Granules: int64;
+  // Joint stereo modes. Bit zero enables intensity and bit one enables mid/side.
+  public Stereo: int64;
+end record;
+
+// Read a header in Data at Pos. Return its size and sampling parameters.
+public function Parse(Data: array of uint8; Pos: int64): result of (Header, P.AudioError);
+requires (Pos >= 0) and (Pos <= Data.Length() - 4);
+ensures (R: result of (Header, P.AudioError)): not R.IsOk() or (R.Unwrap().Bytes >
+  R.Unwrap().Payload);
+begin
+  const B: int64 := cast Data[Pos + 1] as int64;
+  const C: int64 := cast Data[Pos + 2] as int64;
+  const D: int64 := cast Data[Pos + 3] as int64;
+  if (Data[Pos] <> 255) or (B < 224) then
+    return Error(P.AudioError.UnknownFormat);
+  end if;
+  const Version: int64 := (B shr 3) and 3;
+  const Layer: int64 := (B shr 1) and 3;
+  const Rate: int64 := (C shr 2) and 3;
+  const Index: int64 := C shr 4;
+  if (Version = 1) or (Layer = 0) or (Rate = 3) or (Index = 15) or ((D and 3) = 2) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  if (Version = 0) or (Layer <> 1) or (Index = 0) then
+    return Error(P.AudioError.Unsupported);
+  end if;
+
+  const Rates: array of int64 := [22050, 24000, 16000];
+  const High: array of int64 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+  const Low: array of int64 := [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+  const G: int64 := if Version = 3 then
+    2
+  else
+    1
+  end if;
+  const Hertz: int64 := Rates[Rate] * G;
+  const Kbps: int64 := if G = 2 then
+    High[Index]
+  else
+    Low[Index]
+  end if;
+  const Mono: boolean := D shr 6 = 3;
+  const Channels: int64 := if Mono then
+    1
+  else
+    2
+  end if;
+  const Mode: int64 := if (D shr 6) = 1 then
+    (D shr 4) and 3
+  else
+    0
+  end if;
+  const Side: int64 := if (B and 1) = 0 then
+    6
+  else
+    4
+  end if;
+  const Length: int64 := if G = 2 then
+    2 + 15 * Channels
+  else
+    1 + 8 * Channels
+  end if;
+  return Ok(
+    Header(
+      Layout := P.Format(SampleRate := Hertz, Channels := Channels),
+      Bytes := (72000 * G * Kbps) div Hertz + ((C shr 1) and 1), Side := Side,
+      Payload := Side + Length, Granules := G, Stereo := Mode
+    )
+  );
+end function;
+
+// Return whether Data matches its MPEG CRC over protected header bits and side information for H.
+public function Verified(Data: array of uint8; H: Header): boolean;
+requires Data.Length() = H.Bytes;
+begin
+  if H.Side = 4 then
+    return true;
+  end if;
+  var Crc: int64 := 65535;
+  for I: int64 := 2 to H.Payload - 1 do
+    if (I = 4) or (I = 5) then
+      continue;
+    end if;
+
+    Crc := Crc xor ((cast Data[I] as int64) shl 8);
+    for J: int64 := 1 to 8 do
+      if (Crc and 32768) <> 0 then
+        Crc := (Crc shl 1) xor $8005;
+      else
+        Crc := Crc shl 1;
+      end if;
+
+      Crc := Crc and 65535;
+    end for;
+  end for;
+
+  return Crc = 256 * (cast Data[4] as int64) + cast Data[5] as int64;
+end function;
+
+// Bounded sequential lookahead over positional reads.
+public type Buffer = record
+  // Source byte offset for the first cached byte.
+  public Start: int64 := 0;
+  // Encoded file data.
+  public Data: array of uint8 := [];
+end record;
+
+// Return Count bytes at At before EndAt through ReadAt. Refill Cache for sequential access.
+public function Fetch(
+  var Cache: Buffer;
+  ReadAt: IO.Reader;
+  EndAt: int64;
+  At: int64;
+  Count: int64
+): result of (array of uint8, P.AudioError);
+requires (At >= 0) and (EndAt <= 4294967303) and (Count > 0) and (Count <= 65536);
+ensures (R: result of (array of uint8, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+  Count);
+begin
+  if At > EndAt - Count then
+    return Error(P.AudioError.Truncated);
+  end if;
+
+  if (At < Cache.Start) or (At + Count > Cache.Start + Cache.Data.Length()) then
+    Cache.Data := try IO.Exact(
+      ReadAt, At, if EndAt - At < 65536 then
+        EndAt - At
+      else
+        65536
+      end if
+    );
+    Cache.Start := At;
+  end if;
+  const Offset: int64 := At - Cache.Start;
+  return Ok(Cache.Data[Offset..Offset + Count - 1]);
+end function;
+
+end unit;
+

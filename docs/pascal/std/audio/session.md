@@ -1,6 +1,6 @@
 # Control an audio session
 
-Use [`Std.Audio`](../audio.md) to mix clips and WAV streams on a dedicated OS thread.
+Use [`Std.Audio`](../audio.md) to mix clips and file streams on a dedicated OS thread.
 A [native device](device.md) requests samples as it plays. The simulated device returns stereo samples to your program.
 Only `Advance` moves its output clock. Use it to compare samples or test game sound commands at exact frame boundaries.
 
@@ -61,7 +61,7 @@ It handles up to 64 messages before it checks the device again. Decoder replies 
 | Call on the session | Successful result |
 | --- | --- |
 | `Play(Sound, Settings)` | A reserved `Voice` for a nonempty `Clip` and valid [`Playback` settings](mixer.md#control-a-voice) |
-| `PlayStream(Path, Settings)` | A reserved `Voice` for a WAV file. The decoder opens `Path` on its own thread. |
+| `PlayStream(Path, Settings)` | A reserved `Voice` for a WAV or MP3 file. The decoder opens `Path` on its own thread. |
 | `Control(Id, Action)` | `true` when the queue accepts the [`Change`](mixer.md#control-a-voice) |
 | `SetBusGain(Group, Gain, Frames)` | `true` when the queue accepts the gain ramp |
 | `Poll()` | The oldest unread `Event` in `Some`, or `None` when the queue is empty |
@@ -72,7 +72,7 @@ It handles up to 64 messages before it checks the device again. Decoder replies 
 
 `Play`, `Control`, `SetBusGain` and `Poll` return without waiting for the worker.
 You can send commands as soon as `Play` or `PlayStream` returns the ID.
-The caller can use one immutable clip for several voices. Load [WAV clips](wav.md) before calling `Play`.
+The caller can use one immutable clip for several voices. Load [WAV](wav.md) or [MP3](mp3.md) clips before calling `Play`.
 A [PCM feed](mixer.md#supply-a-feed) belongs to an offline mixer.
 
 `Advance` on a native device and `WaitIdle` on a simulated device return `InvalidState`.
@@ -106,9 +106,10 @@ Short blocks can account for all calls on a device with a small period.
 Timing excludes file reads, waits for the device and sample transfer.
 Use the [playback benchmark](benchmark.md#measure-playback) to measure the time that the caller spends in `Advance` separately.
 
-## Stream a WAV file
+## Stream an audio file
 
-Use `Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music))` for long [WAV files](wav.md).
+Use `Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music))` for long [WAV](wav.md) or [MP3](mp3.md) files.
+For MP3 the decoder scans the frame headers before prefill. Seek and loop positions use the decoded timeline after trimming.
 Keep the file unchanged while it plays. The [music example](examples.md#stream-music-with-effects) uses `Threads.Run` with a limit of two.
 Choose a limit of at least three for two simultaneous tracks in one session.
 

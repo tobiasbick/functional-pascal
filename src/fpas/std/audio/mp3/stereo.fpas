@@ -1,0 +1,123 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mp3.md)
+
+unit Std.Audio.Mp3.Stereo;
+
+uses Std.Audio.Mp3.Bands as Bands;
+uses Std.Audio.Mp3.Frames as F;
+uses Std.Math as Math;
+
+procedure Gains(Position: int64; High: boolean; Fine: boolean; var L: float64; var R: float64);
+begin
+  if High then
+    const Ratios: array of float64 := [
+      0.0, 0.21132486540518712, 0.36602540378443865, 0.5,
+      0.6339745962155614, 0.7886751345948129, 1.0
+    ];
+    L := Ratios[Position];
+    R := 1.0 - L;
+  else
+    const Factor: float64 := Math.Exp2(
+      (cast ((Position + 1) div 2) as float64) * (if Fine then
+        -0.5
+      else
+        -0.25
+      end if)
+    );
+    L := if Position mod 2 = 1 then
+      Factor
+    else
+      1.0
+    end if;
+    R := if Position mod 2 = 0 then
+      Factor
+    else
+      1.0
+    end if;
+  end if;
+end procedure;
+
+// Recover Left and Right using the joint stereo flags in H. Use Layout and Pan from
+// the right channel, with Fine selecting the MPEG-2 intensity scale.
+public procedure Recover(
+  H: F.Header;
+  Layout: Bands.Layout;
+  Pan: array of int64;
+  Fine: boolean;
+  var Left: array of float64;
+  var Right: array of float64
+);
+requires (Left.Length() = 576) and (Right.Length() = 576) and (Pan.Length() >=
+  Layout.Sizes.Length());
+begin
+  const Mid: boolean := (H.Stereo and 2) <> 0;
+  const Intensity: boolean := (H.Stereo and 1) <> 0;
+  const High: boolean := H.Granules = 2;
+  const N: int64 := Layout.Sizes.Length();
+  const Windows: int64 := if N = Layout.Long then
+    1
+  else
+    3
+  end if;
+  var Last: array of int64 := [-1, -1, -1];
+  var At: int64 := 0;
+  if Intensity then
+    for I: int64 := 0 to N - 1 do
+      for J: int64 := At to At + Layout.Sizes[I] - 1 do
+        if Right[J] <> 0.0 then
+          Last[I mod Windows] := I;
+          break;
+        end if;
+      end for;
+
+      At := At + Layout.Sizes[I];
+    end for;
+
+    if Layout.Long > 0 then
+      var Top: int64 := -1;
+      for L: int64 in Last do
+        if L > Top then
+          Top := L;
+        end if;
+      end for;
+
+      Last := [Top, Top, Top];
+    end if;
+  end if;
+
+  At := 0;
+  for I: int64 := 0 to N - 1 do
+    const MaxBand: int64 := Last[I mod Windows];
+    var Position: int64 := Pan[I];
+    if I >= N - Windows then
+      Position := if MaxBand < I - Windows then
+        Pan[I - Windows]
+      elsif High then
+        3
+      else
+        0
+      end if;
+    end if;
+    const Past: int64 := At + Layout.Sizes[I];
+    if Intensity and (I > MaxBand) and (Position >= 0) and (not High or (Position < 7)) then
+      var A: float64 := 0.0;
+      var B: float64 := 0.0;
+      Gains(Position, High, Fine, var A, var B);
+      for K: int64 := At to Past - 1 do
+        Right[K] := Left[K] * B;
+        Left[K] := Left[K] * A;
+      end for;
+    elsif Mid then
+      for K: int64 := At to Past - 1 do
+        const L: float64 := Left[K];
+        const R: float64 := Right[K];
+        Left[K] := (L + R) * 0.7071067811865476;
+        Right[K] := (L - R) * 0.7071067811865476;
+      end for;
+    end if;
+
+    At := Past;
+  end for;
+end procedure;
+
+end unit;
+

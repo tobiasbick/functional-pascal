@@ -11,12 +11,13 @@ uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
 
 uses Courier.Atlas as Atlas;
+uses Courier.Footsteps as Feet;
 uses Courier.Route as Route;
 uses Courier.View as View;
 
-type Session = Host.Session of (Route.Walker, Route.Action, Route.Contact, Route.Picture);
+type Session = Host.Session of (Route.Walker, Route.Action, Feet.Contact, Route.Picture);
 
-type Batch = Host.Pass of Route.Contact;
+type Batch = Host.Pass of Feet.Contact;
 
 type Outcome = result of (boolean, Host.HostError);
 

@@ -1,17 +1,20 @@
 # Night Mail
 
 Follow a courier along a lakeside path. The courier walks between two markers.
+To control the courier and jump over freight, use the [delivery route](jump.md).
 The camera follows the courier. Each time a boot touches the path, the simulation emits one footstep.
 You can watch the walk, move one step at a time or compare the complete walk with a replay.
 
 ## Run the example
 
 Copy [main.fpas](../../../../examples/std/game/courier/main.fpas) into an empty directory.
-Create a `courier` subdirectory there. Copy these five units into it.
+Create a `courier` subdirectory there. Copy the following units into it.
+Also copy the [jump units](jump.md#source-files) into `courier/jump`. Both modes use the same executable.
 
 - [route.fpas](../../../../examples/std/game/courier/courier/route.fpas) defines the steps and contacts.
 - [art.fpas](../../../../examples/std/game/courier/courier/art.fpas) draws the landscape strips.
 - [atlas.fpas](../../../../examples/std/game/courier/courier/atlas.fpas) contains the PNG, walk sequence and route panel.
+- [footsteps.fpas](../../../../examples/std/game/courier/courier/footsteps.fpas) creates the two footstep clips and places each sound.
 - [view.fpas](../../../../examples/std/game/courier/courier/view.fpas) builds the scene.
 - [trace.fpas](../../../../examples/std/game/courier/courier/trace.fpas) checks each step without a display.
 
@@ -44,6 +47,7 @@ fpas run main.fpas -- --turns --mute
 
 | Argument | Behavior |
 | --- | --- |
+| `--jump` | Start the [delivery route](jump.md) with its own controls, replay and automatic run. |
 | `--turns` | Start at the western marker and wait for an explicit step. |
 | `--zoom` | Magnify the world by two. Keep the route panel at its normal size. |
 | `--animate` | Animate a single turn for 320 ms and close at position 162. |
@@ -88,7 +92,7 @@ The renderer uploads two images. One contains the landscape strips. The other co
 The panel stays near the upper left of the visible grid. Try resizing the window below the logical grid size.
 Click the panel to check that its hit region moves with it.
 
-The [application](../../../../examples/std/game/courier/main.fpas) maps each live contact to one of two generated clips.
+The [footstep adapter](../../../../examples/std/game/courier/courier/footsteps.fpas) maps each live contact to one of two generated clips.
 The [sound policy](sound.md) uses the world position of the contact.
 The listener follows the displayed camera. A resize or redraw can change the mix without another footstep.
 On exit, compare the upload count, peak sprite count, draw calls, buffer bytes and sound adjustments.

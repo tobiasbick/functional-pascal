@@ -1,0 +1,248 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Tiles;
+
+uses Std.Game.Physics2D as P;
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Terrain(Position: T.Cell): int64;
+begin
+  return if Position.Y = 0 then
+    1
+  else
+    0
+  end if;
+end function;
+
+function Classify(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+begin
+  if (Tile.Terrain = 1) or (Tile.Object is Some(_)) then
+    return Some(P.Surface.Solid);
+  end if;
+
+  if (Position.Y < 0) and (Tile.Overlay is Some(_)) then
+    return Some(P.Surface.OneWay);
+  end if;
+
+  return None;
+end function;
+
+function Board(Kind: T.Topology): T.Board;
+begin
+  const Grid: T.Grid := T.Grid(
+    First := T.Cell(X := -4, Y := -2),
+    Last := T.Cell(X := 3, Y := 1),
+    Kind := Kind
+  );
+  var Map: T.Board := T.Board.Open(T.Settings(Grid := Grid, Side := 2)).Unwrap();
+  for Row: int32 := -1 to 0 do
+    for Column: int32 := -2 to 1 do
+      discard T.Load(var Map, T.Cell(X := Column, Y := Row), Terrain).Unwrap();
+    end for;
+  end for;
+
+  return Map;
+end function;
+
+function Layer(Map: T.Board): P.TileLayer;
+begin
+  return P.TileLayer(
+    Board := Map,
+    OriginX := 3,
+    OriginY := 5,
+    Width := 10,
+    Height := 8,
+    Classify := Classify
+  );
+end function;
+
+function World(Map: T.Board): P.World;
+begin
+  return P.World.Create(P.Settings(Tiles := Some(Layer(Map)), Gravity := 1)).Unwrap();
+end function;
+
+function Actor(X: int64; Y: int64; DX: int32; DY: int32): P.Body;
+begin
+  return P.Body(
+    Bounds := P.Box(X := X, Y := Y, Width := 4, Height := 4),
+    Velocity := P.Vector(X := DX, Y := DY)
+  );
+end function;
+
+@Test.Fact
+procedure RunsBothWaysAcrossTileAndRegionSeamsWithoutLosingSupport();
+begin
+  const Map: T.Board := Board(T.Topology.Square);
+  const Stage: P.World := World(Map);
+  Assert.Equal(
+    P.Box(X := -7, Y := -3, Width := 10, Height := 8),
+    Layer(Map).Bounds(T.Cell(X := -1, Y := -1))
+  );
+  for Speed: int32 in [1, -1] do
+    var Runner: P.Body := Actor(
+      if Speed > 0 then
+        -35
+      else
+        37
+      end if, 1, Speed, 0
+    );
+    for Tick: int64 := 1 to 72 do
+      const Next: P.Motion := Stage.Step(Runner).Unwrap();
+      Assert.IsTrue(Next.Touches(P.Side.Floor));
+      Assert.IsFalse(Next.Touches(P.Side.Left) or Next.Touches(P.Side.Right));
+      Assert.Equal(Actor(Runner.Bounds.X + (cast Speed as int64), 1, Speed, 0), Next.Body);
+      Runner := Next.Body;
+    end for;
+  end for;
+  const Fast: P.Motion := Stage.Step(Actor(-35, 1, 70, 0)).Unwrap();
+  Assert.Equal(Actor(35, 1, 70, 0), Fast.Body);
+  Assert.Equal(P.Source.Tile(T.Cell(X := 3)), Fast.Contacts[0].Other);
+end procedure;
+
+@Test.Fact
+procedure OrdersPlatformsBeforeTilesAndTilesBySignedColumnAtASeam();
+begin
+  const Map: T.Board := Board(T.Topology.Diagonal);
+  const Surface: P.Platform := P.Platform(
+    Id := 77,
+    Bounds := P.Box(X := 0, Y := 5, Width := 12, Height := 1)
+  );
+  const Stage: P.World := P.World.Create(
+    P.Settings(Tiles := Some(Layer(Map)), Platforms := [Surface])
+  ).Unwrap();
+  const Stop: P.Motion := Stage.Step(Actor(1, -8, 0, 100000)).Unwrap();
+  Assert.Equal(Actor(1, 1, 0, 0), Stop.Body);
+  Assert.Equal(3, Stop.Contacts.Length());
+  Assert.Equal(P.Source.Platform(77), Stop.Contacts[0].Other);
+  Assert.Equal(P.Source.Tile(T.Cell(X := -1)), Stop.Contacts[1].Other);
+  Assert.Equal(P.Source.Tile(T.Cell()), Stop.Contacts[2].Other);
+  Assert.Equal(3, Stop.Impacts.Length());
+  for I: int64 := 0 to 2 do
+    Assert.Equal(Stop.Contacts[I], Stop.Impacts[I].Contact);
+  end for;
+
+  Assert.IsTrue(
+    Stage.Inspect(Actor(16, 2, 0, 0)) is Error(P.PhysicsError.Overlap(P.Source.Tile(_)))
+  );
+end procedure;
+
+@Test.Fact
+procedure UsesTheBoardSnapshotAndClassifiesTerrainObjectsAndOverlays();
+begin
+  var Map: T.Board := Board(T.Topology.Square);
+  const Before: P.World := World(Map);
+  const Upper: T.Cell := T.Cell(Y := -1);
+  discard T.SetLayer(var Map, Upper, T.Layer.Overlay(Some(9))).Unwrap();
+  const Area: T.Footprint := T.Footprint.At(
+    T.Cell(X := 1, Y := -1),
+    [T.Cell(), T.Cell(X := 1)]
+  ).Unwrap();
+  discard T.Place(var Map, Area, 42).Unwrap();
+  discard T.SetLayer(var Map, T.Cell(), T.Layer.Terrain(0)).Unwrap();
+  const After: P.World := World(Map);
+
+  const Drop: P.Body := Actor(6, -11, 0, 30);
+  Assert.Equal(Actor(6, 1, 0, 0), Before.Step(Drop).Unwrap().Body);
+  const Stop: P.Motion := After.Step(Drop).Unwrap();
+  Assert.Equal(Actor(6, -7, 0, 0), Stop.Body);
+  Assert.Equal(P.Surface.OneWay, Stop.Contacts[0].Kind);
+  Assert.Equal(Actor(6, -9, 0, -10), After.Step(Actor(6, 1, 0, -11)).Unwrap().Body);
+  Assert.Equal(Actor(6, 12, 0, 11), After.Step(Actor(6, 1, 0, 10)).Unwrap().Body);
+  const Wall: P.Motion := After.Step(Actor(-100, -2, 200, -1)).Unwrap();
+  Assert.Equal(Actor(9, -2, 0, 0), Wall.Body);
+  Assert.Equal(P.Source.Tile(T.Cell(X := 1, Y := -1)), Wall.Contacts[0].Other);
+  Assert.Equal(Actor(100, -2, 200, 0), Before.Step(Actor(-100, -2, 200, -1)).Unwrap().Body);
+end procedure;
+
+@Test.Fact
+procedure RequiresEveryRegionOfTheClosedSweepAndClipsAtTheMapBoundary();
+begin
+  var Map: T.Board := Board(T.Topology.Square);
+  const Key: T.Cell := T.Cell(X := -1);
+  const Removed: T.Region := T.Unload(var Map, Key).Unwrap();
+  const Missing: P.World := World(Map);
+  const Fast: P.Body := Actor(-31, 1, 60, 0);
+  const Failure: result of (P.Motion, P.PhysicsError) := Error(
+    P.PhysicsError.Tile(T.TileError.Missing(Key))
+  );
+  Assert.Equal(Failure, Missing.Step(Fast));
+  Assert.Equal(Failure, Missing.Inspect(Actor(3, 1, 0, 0)));
+  Assert.IsTrue(Missing.Inspect(Actor(4, 1, 0, 0)).IsOk());
+  Assert.Equal(Actor(-50, 2, 0, 1), Missing.Step(Actor(-50, 1, 0, 0)).Unwrap().Body);
+  discard T.Restore(var Map, Removed).Unwrap();
+  Assert.Equal(Actor(29, 1, 60, 0), World(Map).Step(Fast).Unwrap().Body);
+  Assert.Equal(Failure, Missing.Step(Fast));
+end procedure;
+
+function Forbidden(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+begin
+  Assert.IsTrue(false);
+  return Classify(Position, Tile);
+end function;
+
+@Test.Fact
+procedure LimitsTheQueryBeforeReadingOrClassifyingCells();
+begin
+  const Full: T.Grid := T.Grid(
+    First := T.Cell(X := -2147483648, Y := -2147483648),
+    Last := T.Cell(X := 2147483647, Y := 2147483647)
+  );
+  const Map: T.Board := T.Board.Open(T.Settings(Grid := Full, Side := 1)).Unwrap();
+  const Grid: P.TileLayer := P.TileLayer(
+    Board := Map,
+    Width := 1,
+    Height := 1,
+    MaxCells := 100,
+    Classify := Forbidden
+  );
+  const Stage: P.World := P.World.Create(P.Settings(Tiles := Some(Grid))).Unwrap();
+  Assert.IsTrue(
+    Stage.Step(Actor(0, 0, -2147483648, -2147483648)) is Error(P.PhysicsError.CellLimit(100))
+  );
+  Assert.IsTrue(
+    Stage.Step(Actor(0, 0, 1, 0)) is Error(P.PhysicsError.Tile(T.TileError.Missing(_)))
+  );
+  const Far: P.Body := Actor(9223372036854775800, -9223372036854775807, 0, 0);
+  Assert.Equal(P.Motion(Body := Far), Stage.Step(Far).Unwrap());
+
+  var Small: P.TileLayer := Layer(Board(T.Topology.Square));
+  Small.MaxCells := 3;
+  Small.Classify := Forbidden;
+  const Limited: P.World := P.World.Create(P.Settings(Tiles := Some(Small))).Unwrap();
+  Assert.IsTrue(Limited.Inspect(Actor(3, 5, 0, 0)) is Error(P.PhysicsError.CellLimit(3)));
+  Assert.IsTrue(Limited.Inspect(Far).IsOk());
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidDimensionsTopologyAndWorldEdges();
+begin
+  const Valid: P.TileLayer := Layer(Board(T.Topology.Square));
+  for Bad: P.TileLayer in [
+    Layer(Board(T.Topology.Hexagonal)),
+    Valid with
+      Width := -1;
+    end with,
+    Valid with
+      Height := 0;
+    end with,
+    Valid with
+      MaxCells := 0;
+    end with,
+    Valid with
+      OriginX := 9223372036854775807;
+    end with,
+    Valid with
+      OriginY := -9223372036854775807;
+    end with
+  ] do
+    Assert.IsFalse(Bad.IsValid());
+    Assert.IsTrue(
+      P.World.Create(P.Settings(Tiles := Some(Bad))) is Error(P.PhysicsError.InvalidLayer)
+    );
+  end for;
+end procedure;
+
+end unit;
+

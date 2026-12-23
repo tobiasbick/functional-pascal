@@ -1,0 +1,94 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Limits;
+
+uses Std.Game.Physics2D as P;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Actor(X: int64; Y: int64; DX: int32; DY: int32): P.Body;
+begin
+  return P.Body(
+    Bounds := P.Box(X := X, Y := Y, Width := 1, Height := 1),
+    Velocity := P.Vector(X := DX, Y := DY)
+  );
+end function;
+
+@Test.Fact
+procedure ComparesFractionsThatDifferByOneInTheCrossProduct();
+begin
+  // Both entry times round to the same binary64 value. The wall is first.
+  const Wall: P.Platform := P.Platform(
+    Id := 20,
+    Bounds := P.Box(X := 2147483646, Y := 2147483640, Width := 1, Height := 12)
+  );
+  const Floor: P.Platform := P.Platform(
+    Id := 10,
+    Bounds := P.Box(X := 2147483640, Y := 2147483647, Width := 12, Height := 1)
+  );
+  const World: P.World := P.World.Create(P.Settings(Platforms := [Floor, Wall])).Unwrap();
+  const Stop: P.Motion := World.Step(Actor(0, 0, 2147483646, 2147483647)).Unwrap();
+  Assert.Equal(Actor(2147483645, 2147483646, 0, 0), Stop.Body);
+  Assert.Equal(2, Stop.Impacts.Length());
+  Assert.Equal(P.Side.Right, Stop.Impacts[0].Contact.Side);
+  Assert.Equal(P.Side.Floor, Stop.Impacts[1].Contact.Side);
+  Assert.Equal(
+    1,
+    Stop.Impacts[
+      1
+    ].Distance * Stop.Impacts[0].Speed - Stop.Impacts[0].Distance * Stop.Impacts[1].Speed
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsTheFullSignedVelocityRangeAtBothCoordinateLimits();
+begin
+  const Low: int64 := -9223372036854775807 - 1;
+  const High: int64 := 9223372036854775807;
+  const Wall: P.Platform := P.Platform(
+    Id := Low,
+    Bounds := P.Box(X := Low, Y := High - 2, Width := 1, Height := 2)
+  );
+  const Remote: P.Platform := P.Platform(
+    Id := High,
+    Bounds := P.Box(X := High - 1, Y := Low, Width := 1, Height := 1)
+  );
+  const World: P.World := P.World.Create(P.Settings(Platforms := [Remote, Wall])).Unwrap();
+  const Start: P.Body := Actor(Low + 2147483649, High - 2147483648, -2147483648, 2147483647);
+  const Stop: P.Motion := World.Step(Start).Unwrap();
+  Assert.Equal(Actor(Low + 1, High - 1, 0, 2147483647), Stop.Body);
+  Assert.Equal(2147483648, Stop.Impacts[0].Speed);
+  Assert.Equal(2147483648, Stop.Impacts[0].Distance);
+  Assert.IsTrue(Stop.Touches(P.Side.Left));
+  Assert.Equal(P.Source.Platform(Low), Stop.Contacts[0].Other);
+end procedure;
+
+@Test.Fact
+procedure RejectsOverflowBeforeChangingEitherCoordinateOrVelocity();
+begin
+  const Low: int64 := -9223372036854775807 - 1;
+  const High: int64 := 9223372036854775807;
+  const World: P.World := P.World.Create(P.Settings()).Unwrap();
+  for Start: P.Body in [
+    Actor(Low, 0, -1, 1), Actor(0, Low, 1, -1), Actor(High - 1, 0, 1, 0), Actor(0, High - 1, 0, 1)
+  ] do
+    Assert.Equal(Start, World.Inspect(Start).Unwrap().Body);
+    Assert.IsTrue(World.Step(Start) is Error(P.PhysicsError.Overflow));
+  end for;
+
+  const Down: P.World := P.World.Create(P.Settings(Gravity := 1)).Unwrap();
+  const Up: P.World := P.World.Create(P.Settings(Gravity := -1)).Unwrap();
+  Assert.IsTrue(Down.Step(Actor(0, 0, 0, 2147483647)) is Error(P.PhysicsError.Overflow));
+  Assert.IsTrue(Up.Step(Actor(0, 0, 0, -2147483648)) is Error(P.PhysicsError.Overflow));
+  Assert.Equal(
+    Actor(0, 2147483647, 0, 2147483647),
+    Down.Step(Actor(0, 0, 0, 2147483646)).Unwrap().Body
+  );
+  Assert.Equal(
+    Actor(0, -2147483648, 0, -2147483648),
+    Up.Step(Actor(0, 0, 0, -2147483647)).Unwrap().Body
+  );
+end procedure;
+
+end unit;
+

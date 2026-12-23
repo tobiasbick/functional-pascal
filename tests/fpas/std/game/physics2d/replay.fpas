@@ -1,0 +1,119 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Replay;
+
+uses Std.Game as G;
+uses Std.Game.Physics2D as P;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+type Input = enum
+  Run;
+  Jump;
+end enum;
+
+type Runner = record
+  State: P.Motion;
+  Landed: int64 := 0;
+  LandingX: int64 := 0;
+  LandingY: int64 := 0;
+end record;
+
+type Session = G.Session of (Runner, Input, P.Motion, float64);
+
+function Update(
+  World: P.World;
+  Model: Runner;
+  Batch: G.Tick of Input
+): G.Transition of (Runner, P.Motion);
+begin
+  var Actor: P.Body := Model.State.Body;
+  Actor.Velocity.X := if Batch.Keys.Held(32) then
+    3
+  else
+    0
+  end if;
+  for Event: G.Action of Input in Batch.Actions do
+    if (Event.Value = Input.Jump) and Model.State.Touches(P.Side.Floor) then
+      Actor.Velocity.Y := -10;
+    end if;
+  end for;
+
+  var Next: Runner := Model;
+  Next.State := World.Step(Actor).Unwrap();
+  if not Model.State.Touches(P.Side.Floor) and Next.State.Touches(P.Side.Floor) then
+    Next.Landed := Batch.Number;
+    Next.LandingX := Next.State.Body.Bounds.X;
+    Next.LandingY := Next.State.Body.Bounds.Y;
+  end if;
+
+  return G.Transition(Model := Next, Effects := [Next.State]);
+end function;
+
+function View(Previous: Runner; Current: Runner; Fraction: float64): float64;
+begin
+  const X: int64 := Previous.State.Body.Bounds.X;
+  return (cast X as float64) + Fraction * (cast (Current.State.Body.Bounds.X - X) as float64);
+end function;
+
+function Start(): Session;
+begin
+  const World: P.World := P.World.Create(
+    P.Settings(
+      Gravity := 1, Platforms := [
+        P.Platform(Id := 1, Bounds := P.Box(Y := 100, Width := 512, Height := 1)),
+        P.Platform(Id := 2, Bounds := P.Box(X := 130, Width := 1, Height := 100))
+      ]
+    )
+  ).Unwrap();
+  const Initial: P.Body := P.Body(Bounds := P.Box(Y := 92, Width := 4, Height := 8));
+  var Game: Session := G.Start(
+    Runner(State := World.Inspect(Initial).Unwrap()),
+    function(Model: Runner; Batch: G.Tick of Input): G.Transition of (Runner, P.Motion) begin
+      return Update(World, Model, Batch);
+    end function,
+    View, G.Options(Mode := G.Mode.RealTime(60, 5))
+  ).Unwrap();
+  for Item: G.Action of Input in [
+    G.Action(Target := 1, Sequence := 0, Value := Input.Run, Key := G.KeyChange.Press(32)),
+    G.Action(Target := 3, Sequence := 0, Value := Input.Jump),
+    G.Action(Target := 7, Sequence := 0, Value := Input.Jump)
+  ] do
+    Assert.Equal(G.Admission.Accepted, G.QueueAction(var Game, Item));
+  end for;
+
+  return Game;
+end function;
+
+@Test.Fact
+procedure ReplaysEveryContactAndTheSameLandingAtThirtySixtyAndOneFortyFourHertz();
+begin
+  for Rate: int64 in [30, 60, 144] do
+    var Manual: Session := Start();
+    var Timed: Session := Start();
+    discard G.AdvanceClock(var Timed, 0).Unwrap();
+    for Frame: int64 := 1 to Rate do
+      const Sample: uint64 := cast (Frame * 1000000000 div Rate) as uint64;
+      const Pass: G.Report of P.Motion := G.AdvanceClock(var Timed, Sample).Unwrap();
+      Assert.Equal(Pass.Steps, Pass.Effects.Length());
+      for Item: G.Effect of P.Motion in Pass.Effects do
+        const Expected: array of G.Effect of P.Motion := G.Step(var Manual).Unwrap();
+        Assert.Equal(Expected[0], Item);
+      end for;
+
+      discard G.Describe(Timed);
+      Assert.Equal(Manual.Model(), Timed.Model());
+    end for;
+
+    Assert.Equal(60, Timed.StepNumber());
+    Assert.Equal(21, Timed.Model().Landed);
+    Assert.Equal(63, Timed.Model().LandingX);
+    Assert.Equal(92, Timed.Model().LandingY);
+    Assert.Equal(126, Timed.Model().State.Body.Bounds.X);
+    Assert.IsTrue(Timed.Model().State.Touches(P.Side.Floor));
+    Assert.IsTrue(Timed.Model().State.Touches(P.Side.Right));
+  end for;
+end procedure;
+
+end unit;
+

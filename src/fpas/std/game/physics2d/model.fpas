@@ -1,0 +1,178 @@
+// [Documentation](../../../../../docs/pascal/std/game/physics2d.md)
+
+unit Std.Game.Physics2D.Model;
+
+uses Std.Game.Tilemap as T;
+
+// A rectangle with an inclusive top left and an exclusive bottom right.
+public type Box = record
+  // Left edge in world units.
+  public X: int64 := 0;
+  // Top edge in world units. Positive Y points down.
+  public Y: int64 := 0;
+  // Positive horizontal extent.
+  public Width: int32;
+  // Positive vertical extent.
+  public Height: int32;
+
+  // Return whether Self has positive area and representable edges.
+  public function IsValid(Self: Box): boolean;
+  begin
+    return (Self.Width > 0) and (Self.Height > 0)
+      and (Self.X <= 9223372036854775807 - (cast Self.Width as int64))
+      and (Self.Y <= 9223372036854775807 - (cast Self.Height as int64));
+  end function;
+
+  // Return the exclusive right edge of Self.
+  public function Right(Self: Box): int64;
+  requires Self.IsValid();
+  ensures (Value: int64): Value > Self.X;
+  begin
+    return Self.X + (cast Self.Width as int64);
+  end function;
+
+  // Return the exclusive bottom edge of Self.
+  public function Bottom(Self: Box): int64;
+  requires Self.IsValid();
+  ensures (Value: int64): Value > Self.Y;
+  begin
+    return Self.Y + (cast Self.Height as int64);
+  end function;
+
+  // Return whether Self and Other share positive area. Edges alone do not overlap.
+  public function Overlaps(Self: Box; Other: Box): boolean;
+  requires Self.IsValid() and Other.IsValid();
+  begin
+    return (Self.X < Other.Right()) and (Other.X < Self.Right())
+      and (Self.Y < Other.Bottom()) and (Other.Y < Self.Bottom());
+  end function;
+end record;
+
+// Displacement in world units per fixed tick.
+public type Vector = record
+  // Horizontal velocity, positive to the right.
+  public X: int32 := 0;
+  // Vertical velocity, positive down.
+  public Y: int32 := 0;
+end record;
+
+// The physical state of one actor, independent of its graphics.
+public type Body = record
+  // World rectangle at the current tick boundary.
+  public Bounds: Box;
+  // Velocity before gravity for the next tick.
+  public Velocity: Vector := Vector();
+end record;
+
+// Which faces of a static rectangle block motion.
+public type Surface = enum
+  // Block entry through any face.
+  Solid;
+  // Block only a descent onto the top face from above.
+  OneWay;
+end enum;
+
+// A static rectangle with an application ID.
+public type Platform = record
+  // Stable ID, unique among the platforms in one world.
+  public Id: int64;
+  // World rectangle occupied by this platform.
+  public Bounds: Box;
+  // Faces that block the actor.
+  public Kind: Surface := Surface.Solid;
+end record;
+
+// Identity of a rectangle in a collision world.
+public type Source = enum
+  // Platform with the application ID Id.
+  Platform(Id: int64);
+  // Cell Position in the tile layer.
+  Tile(Position: T.Cell);
+end enum;
+
+// The face of the actor that meets a surface.
+public type Side = enum
+  // The bottom face rests on a surface.
+  Floor;
+  // The top face meets a solid above it.
+  Ceiling;
+  // The left face meets a solid on the left.
+  Left;
+  // The right face meets a solid on the right.
+  Right;
+end enum;
+
+// A face of the actor and the surface it meets.
+public type Contact = record
+  // Identity of the other rectangle.
+  public Other: Source;
+  // Blocking rule for that rectangle.
+  public Kind: Surface;
+  // Face of the actor.
+  public Side: Side;
+end record;
+
+// A stop at an exact fraction of a tick, Distance divided by Speed.
+public type Impact = record
+  // Surface and face that stopped one velocity component.
+  public Contact: Contact;
+  // Nonnegative distance to the face on the blocked axis.
+  public Distance: int64;
+  // Absolute speed on that axis after gravity and before the stop.
+  public Speed: int64;
+end record;
+
+// State at a tick boundary and the events that led to it.
+public type Motion = record
+  // Position and velocity for the next tick.
+  public Body: Body;
+  // Stops during this tick, in resolution order.
+  public Impacts: array of Impact := [];
+  // Adjacent faces with positive shared length at the end of the tick.
+  public Contacts: array of Contact := [];
+
+  // Return whether Self still has a contact on Face.
+  public function Touches(Self: Motion; Face: Side): boolean;
+  begin
+    for Item: Contact in Self.Contacts do
+      if Item.Side = Face then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end function;
+end record;
+
+// An invalid world, invalid starting state or rejected motion.
+public type PhysicsError = error
+  // The actor has invalid bounds.
+  InvalidBody = 'Invalid body bounds';
+  // The platform with Id has invalid bounds.
+  InvalidPlatform(Id: int64) = 'Invalid platform bounds';
+  // More than one platform has Id.
+  DuplicateId(Id: int64) = 'Duplicate platform ID';
+  // The tile dimensions, origin, topology or query limit are invalid.
+  InvalidLayer = 'Invalid collision layer';
+  // The closed path bounds require more than Limit cells.
+  CellLimit(Limit: int32) = 'Collision cell limit exceeded';
+  // A tile read failed with Cause.
+  Tile(Cause: T.TileError) = 'Cannot read collision tile';
+  // The initial rectangle penetrates solid Other.
+  Overlap(Other: Source) = 'Body starts inside a solid';
+  // Gravity or the free displacement would exceed the coordinate range.
+  Overflow = 'Motion outside the numeric range';
+end error;
+
+// A platform or tile selected for a motion query.
+public type Obstacle = record
+  // Stable identity in the world.
+  public Other: Source;
+  // World rectangle to test.
+  public Bounds: Box;
+  // Faces that can block the actor.
+  public Kind: Surface;
+end record;
+
+end unit;
+

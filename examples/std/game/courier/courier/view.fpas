@@ -20,6 +20,18 @@ begin
   );
 end function;
 
+// Return the sky, mountains, village and bridge. Draw Actors on the bridge.
+public function Landscape(Actors: array of S.Sprite): array of S.Layer;
+ensures (Value: array of S.Layer): Value.Length() = 4;
+begin
+  return [
+    S.Layer(Id := 0, Scroll := C.Scroll(X := 0.25), Items := [Strip(0, 0, 0, 384, 180)]),
+    S.Layer(Id := 1, Scroll := C.Scroll(X := 0.5), Items := [Strip(0, 180, 44, 384, 64)]),
+    S.Layer(Id := 2, Scroll := C.Scroll(X := 0.75), Items := [Strip(0, 244, 64, 256, 56)]),
+    S.Layer(Id := 3, Items := [Strip(1, 300, 88, 128, 92)] + Actors)
+  ];
+end function;
+
 // Return a frame description for Picture, using Walk for its pose and Zoom for the world.
 // Anchor the route panel to the visible grid in Port.
 public function Draw(
@@ -45,12 +57,7 @@ begin
   const Area: G.Rect := Atlas.Button(Port.Crop);
   return S.Scene(
     Eye := Eye, Clear := G.Color(Red := 0.008, Green := 0.009, Blue := 0.034),
-    Layers := [
-      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.25), Items := [Strip(0, 0, 0, 384, 180)]),
-      S.Layer(Id := 1, Scroll := C.Scroll(X := 0.5), Items := [Strip(0, 180, 44, 384, 64)]),
-      S.Layer(Id := 2, Scroll := C.Scroll(X := 0.75), Items := [Strip(0, 244, 64, 256, 56)]),
-      S.Layer(Id := 3, Items := [Strip(1, 300, 88, 128, 92), Courier])
-    ],
+    Layers := Landscape([Courier]),
     Hud := Atlas.Panel(Picture.X, Area), Regions := [S.Region(Id := 1, Area := Area)]
   );
 end function;

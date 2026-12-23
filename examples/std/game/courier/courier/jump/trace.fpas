@@ -1,0 +1,190 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Trace;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Animation as A;
+uses Std.Game.Physics2D as P;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+uses Courier.Atlas as Atlas;
+uses Courier.Footsteps as Feet;
+uses Courier.Jump.Course as Course;
+uses Courier.Jump.Runner as Runner;
+uses Courier.Jump.View as View;
+
+// Number of ticks in the automatic demonstration at 60 Hz.
+public const Duration: int64 := 270;
+
+// Return a session with the same held direction and jump presses for every display rate.
+// The press at 21 must have no effect because the courier is already in the air.
+public function Demo(World: P.World): Runner.Session;
+ensures (Value: Runner.Session): (Value.StepNumber() = 0) and (Value.Pending() = 7);
+begin
+  var State: Runner.Session := Runner.Start(World);
+  discard Game.QueueAction(var State, Runner.Key(1, 0, W.Right, true).Unwrap());
+  for Tick: int64 in [11, 21, 62, 112, 175] do
+    const Code: int32 := if Tick = 62 then
+      W.Up
+    else
+      W.Space
+    end if;
+    discard Game.QueueAction(var State, Runner.Key(Tick, 0, Code, true).Unwrap());
+  end for;
+
+  discard Game.QueueAction(var State, Runner.Key(249, 0, W.Right, false).Unwrap());
+  return State;
+end function;
+
+// Return whether Current reached the east wall on the fourth landing.
+public function Complete(Current: Runner.State): boolean;
+begin
+  return Current.Delivered and (Current.Landings = 4) and (Current.Landed = 224)
+    and Current.Motion.Touches(P.Side.Floor) and Current.Motion.Touches(P.Side.Right)
+    and (Current.Motion.Body.Bounds.X = 526 * 8) and (Current.Motion.Body.Bounds.Bottom() = 95 * 8);
+end function;
+
+// Move the pivot and its anchor together. The same image must reach the same boot position.
+function Visible(Frame: Runner.Picture; Walk: A.Sequence; Port: G.Viewport; Zoom: int32): boolean;
+begin
+  var Scene: S.Scene := View.Draw(Frame, Course.Platforms(), Walk, Zoom, Port);
+  const Layer: int64 := Scene.Layers.Length() - 1;
+  const Last: int64 := Scene.Layers[Layer].Items.Length() - 1;
+  var Courier: S.Sprite := Scene.Layers[Layer].Items[Last];
+  if Zoom = 2 then
+    Courier.Destination.X := Courier.Destination.X - 10;
+    Courier.Destination.Y := Courier.Destination.Y - 24;
+    Courier.Pivot := G.Point(X := 0, Y := 0);
+    Scene.Layers[Layer].Items[Last] := Courier;
+    Scene.Layers[0].Scroll.X := 0.125;
+  end if;
+
+  const Batch: S.Batch := S.Prepare(Scene, Port, 64).Unwrap();
+  const Boots: G.Point := Batch.Mapping.Playfield.GridPoint(Frame.X, Frame.Y);
+  for Sprite: S.Sprite in Batch.Items do
+    if (Sprite.Asset = Atlas.Name) and (Sprite.Id = Courier.Id) then
+      return (Sprite.Source = Courier.Source)
+        and ((cast Sprite.Destination.X as int64) - Sprite.Pivot.X + (cast (10 * Zoom) as int64) =
+        Boots.X)
+        and ((cast Sprite.Destination.Y as int64) - Sprite.Pivot.Y + (cast (24 * Zoom) as int64) =
+        Boots.Y);
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function Compare(World: P.World; Rate: int64): boolean;
+begin
+  const Ticks: array of int64 := [56, 110, 171, 224];
+  const X: array of int64 := [1952, 2600, 3332, 3968];
+  const Y: array of int64 := [115, 95, 111, 95];
+  const Port: G.Viewport := G.Fit(
+    G.Grid(Width := 320, Height := 180),
+    960,
+    540,
+    G.Camera()
+  ).Unwrap();
+  const Walk: A.Sequence := Atlas.Walk();
+  var Manual: Runner.Session := Demo(World);
+  var Timed: Runner.Session := Demo(World);
+  var Landings: int64 := 0;
+  discard Game.AdvanceClock(var Timed, 0).Unwrap();
+  for Frame: int64 := 1 to Rate * Duration div 60 do
+    const Sample: uint64 := cast (Frame * 1000000000 div Rate) as uint64;
+    const Pass: Game.Report of Feet.Contact := Game.AdvanceClock(var Timed, Sample).Unwrap();
+    var Effects: array of Game.Effect of Feet.Contact := [];
+    for Step: int64 := 1 to Pass.Steps do
+      const Live: array of Game.Effect of Feet.Contact := Game.Step(var Manual).Unwrap();
+      const Current: Runner.State := Manual.Model();
+      const Actor: P.Box := Current.Motion.Body.Bounds;
+      if (Actor.Width <> 80) or (Actor.Height <> 160) then
+        return false;
+      end if;
+
+      if Current.Landings > Landings then
+        if (Landings >= Ticks.Length()) or (Current.Landed <> Ticks[Landings])
+          or (Actor.X + 40 <> X[
+          Landings
+        ]) or (Actor.Bottom() <> Y[Landings] * 8) or (Live.Length() <> 1)
+        then
+          Console.WriteErrorLn(
+            $"Unexpected landing at tick {Current.Landed} with body {Actor.X},{Actor.Y}"
+          );
+          return false;
+        end if;
+
+        Landings := Landings + 1;
+      end if;
+
+      Effects := Effects + Live;
+    end for;
+    const Picture: Runner.Picture := Game.Describe(Timed);
+    if not Visible(Picture, Walk, Port, 1) or not Visible(Picture, Walk, Port, 2) then
+      return false;
+    end if;
+
+    if (Timed.Model() <> Manual.Model()) or (Effects <> Pass.Effects) then
+      return false;
+    end if;
+  end for;
+
+  return (Timed.StepNumber() = Duration) and (Landings = 4) and Complete(Timed.Model())
+    and not Timed.Held(W.Left) and not Timed.Held(W.Right)
+    and not Timed.Held(W.Space) and not Timed.Held(W.Up);
+end function;
+
+function CheckKeys(World: P.World): boolean;
+begin
+  var Live: Runner.Session := Runner.Start(World);
+  const Initial: Runner.State := Live.Model();
+  discard Game.QueueAction(var Live, Runner.Key(1, 0, W.Right, true).Unwrap());
+  discard Game.QueueAction(var Live, Runner.Key(2, 0, W.Space, true).Unwrap());
+  discard Game.QueueAction(
+    var Live, Game.Action(
+      Target := 2, Sequence := 1,
+      Value := Runner.Action.Lost, Key := Game.KeyChange.FocusLost
+    )
+  );
+  discard Game.QueueAction(var Live, Runner.Key(3, 0, 19, true).Unwrap());
+  discard Game.Step(var Live).Unwrap();
+  if not Live.Held(W.Right) or (Live.Model().Motion.Body.Velocity.X <= 0) then
+    return false;
+  end if;
+
+  discard Game.Step(var Live).Unwrap();
+  if Live.Held(W.Right) or not Live.Model().Motion.Touches(P.Side.Floor)
+    or (Live.Model().Motion.Body.Velocity.X <> 0)
+  then
+    return false;
+  end if;
+
+  discard Game.Step(var Live).Unwrap();
+  return (Live.Model() = Initial) and not Live.Held(19) and not Live.Held(W.Space)
+    and (Runner.Key(4, 0, W.Space, false) is None) and (Runner.Key(4, 0, 19, false) is None);
+end function;
+
+// Return whether the timed deliveries match each manual landing, contact and sound.
+public function Run(): boolean;
+begin
+  const World: P.World := Course.Build();
+  if not CheckKeys(World) then
+    return false;
+  end if;
+
+  for Rate: int64 in [30, 60, 144] do
+    if not Compare(World, Rate) then
+      return false;
+    end if;
+  end for;
+
+  Console.WriteLn('Jump 60 Hz frames 30 60 144 landings 56 110 171 224');
+  Console.WriteLn('Letters 3 delivered at 508 wall 531 floor 95');
+  return true;
+end function;
+
+end unit;
+

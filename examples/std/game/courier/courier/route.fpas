@@ -5,6 +5,8 @@ unit Courier.Route;
 uses Std.Game as Game;
 uses Std.Math as Math;
 
+uses Courier.Footsteps as Feet;
+
 // A command from a direction key, focus change or route preparation job.
 public type Action = enum
   // Face the western marker.
@@ -16,22 +18,6 @@ public type Action = enum
   // Forget physical keys after a focus change.
   Lost;
 end enum;
-
-// Foot that touches the path.
-public type Boot = enum
-  // Left boot.
-  Left;
-  // Right boot.
-  Right;
-end enum;
-
-// A committed footstep independent of the listener.
-public type Contact = record
-  // Boot that touches the ground.
-  public Foot: Boot;
-  // World position on the bridge.
-  public X: int32;
-end record;
 
 // Simulation coordinates and gait, independent of the window and audio session.
 public type Walker = record
@@ -65,8 +51,8 @@ end record;
 public function Update(
   Current: Walker;
   Tick: Game.Tick of Action
-): Game.Transition of (Walker, Contact);
-ensures (Next: Game.Transition of (Walker, Contact)): (Next.Model.X >= 160)
+): Game.Transition of (Walker, Feet.Contact);
+ensures (Next: Game.Transition of (Walker, Feet.Contact)): (Next.Model.X >= 160)
   and (Next.Model.X <= 416) and (Next.Effects.Length() <= 1);
 begin
   var Next: Walker := Current;
@@ -94,12 +80,12 @@ begin
   end if;
 
   Next.Steps := Next.Steps + 1;
-  const Foot: Boot := if Next.Phase = 0 then
-    Boot.Left
+  const Foot: Feet.Boot := if Next.Phase = 0 then
+    Feet.Boot.Left
   else
-    Boot.Right
+    Feet.Boot.Right
   end if;
-  return Game.Transition(Model := Next, Effects := [Contact(Foot := Foot, X := Next.X)]);
+  return Game.Transition(Model := Next, Effects := [Feet.Contact(Foot := Foot, X := Next.X)]);
 end function;
 
 // Interpolate between Previous and Current with Fraction as the weight of Current.
@@ -118,8 +104,8 @@ begin
 end function;
 
 // Start the walk at the western marker. Use explicit steps for Turns and 20 Hz otherwise.
-public function Start(Turns: boolean): Game.Session of (Walker, Action, Contact, Picture);
-ensures (State: Game.Session of (Walker, Action, Contact, Picture)): State.StepNumber() = 0;
+public function Start(Turns: boolean): Game.Session of (Walker, Action, Feet.Contact, Picture);
+ensures (State: Game.Session of (Walker, Action, Feet.Contact, Picture)): State.StepNumber() = 0;
 begin
   const Mode: Game.Mode := if Turns then
     Game.Mode.TurnBased

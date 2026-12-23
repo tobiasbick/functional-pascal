@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Course;
+
+uses Std.Game.Physics2D as P;
+uses Std.Game.Tilemap as T;
+
+// World units in one pixel. Gravity adds one unit per tick.
+public const Scale: int32 := 8;
+
+// Top of the stone bridge in pixels.
+public const Road: int32 := 143;
+
+// Center of the postbox on the last stack in pixels.
+public const Goal: int32 := 508;
+
+// Return the pixel coordinate of a nonnegative world edge Position, rounded to the nearest pixel.
+public function Pixel(Position: int64): int32;
+requires (Position >= 0) and (Position <= 2147483647 * (cast Scale as int64));
+ensures (Value: int32): Value >= 0;
+begin
+  const Units: int64 := cast Scale as int64;
+  return cast ((Position + Units div 2) div Units) as int32;
+end function;
+
+function Block(Id: int64; X: int32; Y: int32; W: int32; H: int32; Kind: P.Surface): P.Platform;
+begin
+  return P.Platform(
+    Id := Id, Kind := Kind, Bounds := P.Box(
+      X := cast (X * Scale) as int64,
+      Y := cast (Y * Scale) as int64,
+      Width := W * Scale,
+      Height := H * Scale
+    )
+  );
+end function;
+
+// Return both hanging walkways, both stacks and the two ends of the bridge.
+// The renderer and simulation use these same rectangles.
+public function Platforms(): array of P.Platform;
+ensures (Value: array of P.Platform): Value.Length() = 6;
+begin
+  return [
+    Block(1, 208, 115, 64, 8, P.Surface.OneWay),
+    Block(2, 288, 95, 48, 48, P.Surface.Solid),
+    Block(3, 376, 111, 64, 8, P.Surface.OneWay),
+    Block(4, 464, 95, 72, 48, P.Surface.Solid),
+    Block(5, 112, 39, 16, 104, P.Surface.Solid),
+    Block(6, 536, 39, 16, 104, P.Surface.Solid)
+  ];
+end function;
+
+function Paving(Position: T.Cell): int64;
+begin
+  return if Position.Y = 0 then
+    1
+  else
+    0
+  end if;
+end function;
+
+function Classify(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+begin
+  return if (Position.Y = 0) and (Tile.Terrain = 1) then
+    Some(P.Surface.Solid)
+  else
+    None
+  end if;
+end function;
+
+// Return the bridge tiles and platforms with gravity for 60 fixed steps per second.
+public function Build(): P.World;
+begin
+  const Grid: T.Grid := T.Grid(First := T.Cell(X := 8), Last := T.Cell(X := 33));
+  var Board: T.Board := T.Board.Open(T.Settings(Grid := Grid)).Unwrap();
+  discard T.Load(var Board, T.Cell(), Paving).Unwrap();
+  discard T.Load(var Board, T.Cell(X := 1), Paving).Unwrap();
+  const Tiles: P.TileLayer := P.TileLayer(
+    Board := Board, OriginY := cast (Road * Scale) as int64,
+    Width := 16 * Scale, Height := 32 * Scale, Classify := Classify
+  );
+  return P.World.Create(
+    P.Settings(Gravity := 1, Platforms := Platforms(), Tiles := Some(Tiles))
+  ).Unwrap();
+end function;
+
+// Return the initial contact state at the west end of World.
+public function Start(World: P.World): P.Motion;
+ensures (Value: P.Motion): Value.Touches(P.Side.Floor);
+begin
+  const Bounds: P.Box := P.Box(
+    X := cast (155 * Scale) as int64, Y := cast ((Road - 20) * Scale) as int64,
+    Width := 10 * Scale, Height := 20 * Scale
+  );
+  return World.Inspect(P.Body(Bounds := Bounds)).Unwrap();
+end function;
+
+end unit;
+

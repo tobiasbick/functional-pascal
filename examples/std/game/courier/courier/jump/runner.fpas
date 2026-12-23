@@ -1,0 +1,221 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Runner;
+
+uses Std.Game as Game;
+uses Std.Game.Physics2D as P;
+uses Std.Math as Math;
+uses Std.Ui.Window as W;
+
+uses Courier.Footsteps as Feet;
+uses Courier.Jump.Course as Course;
+
+// Actions delivered in tick order.
+public type Action = enum
+  // Apply the attached change to the held arrow keys.
+  Direction;
+  // Try one takeoff on the press edge.
+  Jump;
+  // Return to the west end of the bridge.
+  Restart;
+  // Release all keys after a focus change.
+  Lost;
+end enum;
+
+// Return the action at Target and Sequence for key Code and its Pressed state.
+// Only the two directions contribute to the held key set.
+public function Key(
+  Target: int64;
+  Sequence: int64;
+  Code: int32;
+  Pressed: boolean
+): option of Game.Action of Action;
+requires (Target > 0) and (Sequence >= 0);
+ensures (Value: option of Game.Action of Action): (Value is None)
+  or ((Value.Unwrap().Target = Target) and (Value.Unwrap().Sequence = Sequence));
+begin
+  if (Code = W.Left) or (Code = W.Right) then
+    const Change: Game.KeyChange := if Pressed then
+      Game.KeyChange.Press(Code)
+    else
+      Game.KeyChange.Release(Code)
+    end if;
+    return Some(
+      Game.Action(Target := Target, Sequence := Sequence, Value := Action.Direction, Key := Change)
+    );
+  end if;
+
+  if Pressed and ((Code = W.Space) or (Code = W.Up)) then
+    return Some(Game.Action(Target := Target, Sequence := Sequence, Value := Action.Jump));
+  end if;
+
+  if Pressed and (Code = 19) then
+    return Some(Game.Action(Target := Target, Sequence := Sequence, Value := Action.Restart));
+  end if;
+
+  return None;
+end function;
+
+// The courier on the bridge at one simulation boundary.
+public type State = record
+  // Physical state and contacts for this tick.
+  public Motion: P.Motion;
+  // Whether the courier last moved to the left.
+  public West: boolean := false;
+  // Elapsed ticks in the current stride.
+  public Stride: int64 := 0;
+  // A letter is ready for delivery after the courier lands on its platform.
+  public Letters: array of boolean := [false, false, false];
+  // Number of airborne to grounded transitions.
+  public Landings: int64 := 0;
+  // Tick of the last landing, or zero at the start.
+  public Landed: int64 := 0;
+  // Whether all three letters reached the postbox.
+  public Delivered: boolean := false;
+end record;
+
+// Display coordinates and pose, independent of the physical rectangle.
+public type Picture = record
+  // Current state for the mail and gait indicators.
+  public Current: State;
+  // Horizontal boot center in world pixels.
+  public X: int32;
+  // Bottom of the boots in world pixels.
+  public Y: int32;
+end record;
+
+// Live game or deterministic replay of one delivery.
+public type Session = Game.Session of (State, Action, Feet.Contact, Picture);
+
+function Center(Bounds: P.Box): int64;
+begin
+  return Bounds.X + (cast Bounds.Width as int64) div 2;
+end function;
+
+procedure Collect(var Next: State);
+begin
+  for Item: P.Contact in Next.Motion.Contacts do
+    if Item.Side <> P.Side.Floor then
+      continue;
+    end if;
+
+    for I: int64 := 0 to Next.Letters.Length() - 1 do
+      if Item.Other = P.Source.Platform(I + 1) then
+        Next.Letters[I] := true;
+      end if;
+    end for;
+
+    if (Item.Other = P.Source.Platform(4)) and (Next.Letters = [true, true, true])
+      and (Center(Next.Motion.Body.Bounds) >= cast (Course.Goal * Course.Scale) as int64)
+    then
+      Next.Delivered := true;
+    end if;
+  end for;
+end procedure;
+
+function Advance(
+  World: P.World;
+  Current: State;
+  Tick: Game.Tick of Action
+): Game.Transition of (State, Feet.Contact);
+begin
+  var Jump: boolean := false;
+  for Event: Game.Action of Action in Tick.Actions do
+    case Event.Value of
+      when Action.Restart:
+        return Game.Transition(Model := State(Motion := Course.Start(World)));
+      when Action.Jump:
+        Jump := true;
+      when Action.Lost:
+        Jump := false;
+      when Action.Direction:
+        null;
+    end case;
+  end for;
+
+  const Grounded: boolean := Current.Motion.Touches(P.Side.Floor);
+  var Actor: P.Body := Current.Motion.Body;
+  Actor.Velocity.X := 0;
+  if Tick.Keys.Held(W.Right) <> Tick.Keys.Held(W.Left) then
+    Actor.Velocity.X := if Tick.Keys.Held(W.Right) then
+      12
+    else
+      -12
+    end if;
+  end if;
+
+  if Jump and Grounded then
+    Actor.Velocity.Y := -28;
+  end if;
+
+  var Next: State := Current;
+  Next.Motion := World.Step(Actor).Unwrap();
+  const Bounds: P.Box := Next.Motion.Body.Bounds;
+  if Actor.Velocity.X <> 0 then
+    Next.West := Actor.Velocity.X < 0;
+  end if;
+  const OnFloor: boolean := Next.Motion.Touches(P.Side.Floor);
+  const Walking: boolean := OnFloor and (Bounds.X <> Current.Motion.Body.Bounds.X);
+  Next.Stride := if Walking then
+    (Current.Stride + 1) mod 24
+  else
+    0
+  end if;
+  if OnFloor and not Grounded then
+    Next.Landings := Next.Landings + 1;
+    Next.Landed := Tick.Number;
+  end if;
+
+  Collect(var Next);
+
+  if OnFloor and (not Grounded or (Walking and (Next.Stride mod 12 = 0))) then
+    const Boot: Feet.Boot := if Next.Stride < 12 then
+      Feet.Boot.Left
+    else
+      Feet.Boot.Right
+    end if;
+    const Step: Feet.Contact := Feet.Contact(
+      Foot := Boot,
+      X := Course.Pixel(Center(Bounds)),
+      Y := Course.Pixel(Bounds.Bottom())
+    );
+    return Game.Transition(Model := Next, Effects := [Step]);
+  end if;
+
+  return Game.Transition(Model := Next);
+end function;
+
+function Interpolate(A: int64; B: int64; Fraction: float64): int32;
+begin
+  return Course.Pixel(A + (cast Math.Round((cast (B - A) as float64) * Fraction) as int64));
+end function;
+
+function Describe(Previous: State; Current: State; Fraction: float64): Picture;
+begin
+  const A: P.Box := Previous.Motion.Body.Bounds;
+  const B: P.Box := Current.Motion.Body.Bounds;
+  return Picture(
+    Current := Current,
+    X := Interpolate(Center(A), Center(B), Fraction),
+    Y := Interpolate(A.Bottom(), B.Bottom(), Fraction)
+  );
+end function;
+
+// Return a session at the west end of World. Only fixed simulation ticks change the body.
+public function Start(World: P.World): Session;
+ensures (Value: Session): Value.StepNumber() = 0;
+begin
+  return Game.Start(
+    State(Motion := Course.Start(World)),
+    function(
+      Current: State;
+      Tick: Game.Tick of Action
+    ): Game.Transition of (State, Feet.Contact) begin
+      return Advance(World, Current, Tick);
+    end function,
+    Describe, Game.Options(Mode := Game.Mode.RealTime(60, 6))
+  ).Unwrap();
+end function;
+
+end unit;
+

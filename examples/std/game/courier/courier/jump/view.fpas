@@ -1,0 +1,138 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.View;
+
+uses Std.Game.Animation as A;
+uses Std.Game.Camera2D as C;
+uses Std.Game.Physics2D as P;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+uses Courier.Atlas as Atlas;
+uses Courier.Jump.Cargo as Cargo;
+uses Courier.Jump.Course as Course;
+uses Courier.Jump.Runner as Runner;
+uses Courier.View as Lake;
+
+function Part(Id: int64; Source: G.Rect; X: int32; Y: int32): S.Sprite;
+begin
+  return S.Sprite(
+    Id := Id, Asset := Cargo.Name, Source := Source, Ground := Some(0),
+    Destination := G.Rect(X := X, Y := Y, Width := Source.Width, Height := Source.Height)
+  );
+end function;
+
+function Mail(Id: int64; X: int32; Y: int32): S.Sprite;
+begin
+  return Part(Id, G.Rect(Y := 26, Width := 14, Height := 10), X, Y);
+end function;
+
+function Freight(Platforms: array of P.Platform; Current: Runner.State): array of S.Sprite;
+begin
+  var Items: array of S.Sprite := [];
+  for Item: P.Platform in Platforms do
+    const X: int32 := Course.Pixel(Item.Bounds.X);
+    const Y: int32 := Course.Pixel(Item.Bounds.Y);
+    const W: int32 := Item.Bounds.Width div Course.Scale;
+    const H: int32 := Item.Bounds.Height div Course.Scale;
+    const Id: int64 := Item.Id * 10;
+    if Item.Kind = P.Surface.OneWay then
+      Items := Items + [Part(Id, G.Rect(X := 32, Width := W, Height := H), X, Y)];
+    elsif W = 16 then
+      Items := Items + [Part(Id, G.Rect(X := 96, Width := W, Height := H), X, Y)];
+    else
+      for Row: int32 := 0 to H div 24 - 1 do
+        for Column: int32 := 0 to W div 24 - 1 do
+          const Code: int64 := Id + (cast (Row * 3 + Column) as int64);
+          Items := Items + [
+            Part(Code, G.Rect(Width := 24, Height := 24), X + Column * 24, Y + Row * 24)
+          ];
+        end for;
+      end for;
+    end if;
+
+    if (Item.Id <= Current.Letters.Length()) and not Current.Letters[Item.Id - 1] then
+      Items := Items + [Mail(70 + Item.Id, X + W div 2 - 7, Y - 18)];
+    end if;
+  end for;
+
+  const Box: G.Rect := G.Rect(
+    X := if Current.Delivered then
+      48
+    else
+      24
+    end if, Y := 24, Width := 24, Height := 32
+  );
+  return Items + [Part(80, Box, Course.Goal - 12, 95 - Box.Height)];
+end function;
+
+function Panel(Frame: Runner.Picture; Crop: G.Rect): array of S.Sprite;
+begin
+  const Area: G.Rect := Atlas.Button(Crop);
+  const Progress: int32 := if Frame.X <= 160 then
+    0
+  elsif Frame.X >= Course.Goal then
+    256
+  else
+    (Frame.X - 160) * 256 div (Course.Goal - 160)
+  end if;
+  var Items: array of S.Sprite := Atlas.Panel(160 + Progress, Area);
+  for I: int64 := 0 to Frame.Current.Letters.Length() - 1 do
+    if Frame.Current.Letters[I] then
+      Items := Items + [Mail(3 + I, Area.X + 80 + (cast I as int32) * 16, Area.Y + 1)];
+    end if;
+  end for;
+
+  return Items;
+end function;
+
+function Eye(Frame: Runner.Picture; Zoom: int32): C.Camera;
+begin
+  const Feet: G.Point := G.Point(X := cast Frame.X as int64, Y := cast Frame.Y as int64);
+  var Camera: C.Camera := C.Follow(Feet, Feet, 1.0, G.Point(X := 124, Y := 118), Zoom);
+  if (Zoom = 1) or (Camera.Y < 0.0) then
+    Camera.Y := 0.0;
+  elsif Camera.Y > 72.0 then
+    Camera.Y := 72.0;
+  end if;
+
+  return Camera;
+end function;
+
+// Return the scene for Frame and Port at Zoom. Sample Walk for the sprite only.
+// Place the freight from Platforms in the same world layer as the courier.
+public function Draw(
+  Frame: Runner.Picture;
+  Platforms: array of P.Platform;
+  Walk: A.Sequence;
+  Zoom: int32;
+  Port: G.Viewport
+): S.Scene;
+requires ((Zoom = 1) or (Zoom = 2)) and Port.IsValid();
+ensures (Value: S.Scene): (Value.Layers.Length() = 5) and (Value.Hud.Length() >= 3);
+begin
+  const Actor: P.Motion := Frame.Current.Motion;
+  const Phase: int64 := if Actor.Touches(P.Side.Floor) then
+    Frame.Current.Stride div 3
+  elsif Actor.Body.Velocity.Y < 0 then
+    2
+  else
+    6
+  end if;
+  const Courier: S.Sprite := S.Sprite(
+    Id := 100, Asset := Atlas.Name, Source := Walk.Sample(Phase).Source,
+    Destination := G.Rect(X := Frame.X, Y := Frame.Y, Width := 20, Height := 24),
+    Pivot := G.Point(X := 10, Y := 24), FlipX := Frame.Current.West
+  );
+  const Playfield: S.Layer := S.Layer(
+    Id := 4,
+    Items := Freight(Platforms, Frame.Current) + [Courier]
+  );
+  return S.Scene(
+    Eye := Eye(Frame, Zoom), Clear := G.Color(Red := 0.008, Green := 0.009, Blue := 0.034),
+    Layers := Lake.Landscape([]) + [Playfield], Hud := Panel(Frame, Port.Crop)
+  );
+end function;
+
+end unit;
+

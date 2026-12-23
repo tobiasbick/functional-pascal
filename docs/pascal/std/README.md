@@ -23,6 +23,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
 | Draw a pixel art scene and select a tile | [Texture example](graphics/texture.md), [pixel coordinates](graphics/coordinates.md) |
 | Select a map cell or place a building across regions | [Tile maps](game/tilemap.md), [projections](game/projection.md), [placement](game/regions.md) |
+| Land on a platform and stop at a wall | [Movement and collisions](game/physics2d.md), [Night Mail delivery](game/jump.md) |
 
 ## Find a unit
 
@@ -55,6 +56,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Camera2D](game/camera2d.md) | Follow a target, scroll layers and map pointer coordinates back to the world |
 | [Std.Game.Desktop](game/desktop.md) | Run a native game window with 2D graphics and optional sound |
 | [Std.Game.Host](game/host.md) | Schedule steps, collect worker results and deliver live effects once |
+| [Std.Game.Physics2D](game/physics2d.md) | Apply gravity and move a body through solid tiles and platforms in one fixed tick |
 | [Std.Game.Scene2D](game/scene2d.md) | Place sprites, repeat layers, pick HUD regions and [adjust sound](game/sound.md) |
 | [Std.Game.Tilemap](game/tilemap.md) | Project square and hexagonal grids, store cell layers and manage [resident regions](game/regions.md) |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |

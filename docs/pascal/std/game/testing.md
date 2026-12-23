@@ -35,9 +35,15 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Displayed map](../../../../tests/fpas/std/game/tilemap/display.fpas) | Cropping, margins, camera movement, zoom, resize, deferred frames and invalid projections |
 | [Regions](../../../../tests/fpas/std/game/tilemap/regions.fpas) | Negative coordinates, clipped generation, capacity, layer revisions, snapshots and load order |
 | [Footprints](../../../../tests/fpas/std/game/tilemap/footprints.fpas) | Placement and removal, conflicting snapshots, all 24 unload and 24 restore orders across four regions, and the 4096-cell limit |
+| [Movement](../../../../tests/fpas/std/game/physics2d/movement.fpas) | Gravity, rest, jumping, ceilings, one-way platforms, ledges, invalid boxes and initial overlap |
+| [Swept contacts](../../../../tests/fpas/std/game/physics2d/sweep.fpas) | Thin walls, diagonal crossings, sliding, simultaneous faces and seams |
+| [Numeric limits](../../../../tests/fpas/std/game/physics2d/limits.fpas) | Signed extremes, exact order of close hits and overflow errors |
+| [Collision tiles](../../../../tests/fpas/std/game/physics2d/tiles.fpas) | Tile and region boundaries, layer rules, snapshots, missing data and cell budget |
+| [Independent samples](../../../../tests/fpas/std/game/physics2d/reference.fpas) | Compare entry times, displacements, velocities and contacts in 4459 cases |
+| [Jump replay](../../../../tests/fpas/std/game/physics2d/replay.fpas) | Compare all 60 ticks of each timed jump with manual steps |
 | [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
-| [Portable example](../../../../tests/native/game/courier.fpas) | Copy the six Night Mail sources to an empty directory, build with the installed SDK and compare the entire walk with its replay |
+| [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |
 | [Portable maps](../../../../tests/native/game/isles.fpas) | Build the nine Lantern Isles files outside the checkout. Check 484 centers and a workshop without a window. Optionally display each view. |
 
 ## Compare replays
@@ -55,6 +61,20 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 The simulated display rates test the scheduling policy.
 The [Night Mail comparison](courier.md#compare-the-replay) checks 256 timed steps and 64 alternating contacts in both directions.
 Only the live cursor releases the effects.
+
+## Check movement and collisions
+
+```sh
+bin/fpas test --filter Tests.Fpas.Std.Game.Physics2D tests/fpas/std/game-tests.fpasproj
+bin/fpas run examples/std/game/courier/main.fpas -- --jump --headless
+```
+
+1. Check a wall one unit thick at a speed of 1000000 units per tick. The near face must stop the body.
+2. Compare the solver with an independent sample between every two possible crossing times for speeds from −3 to 3.
+   Include the instant at the end of the tick. A corner that the body leaves must stay free.
+3. Replay the same jump at 30, 60 and 144 frames per second. Expect a landing at (63, 92) on tick 21.
+4. Compare the [four delivery landings](jump.md#check-the-automatic-delivery) with manual steps.
+   Change the sprite pivot, sky speed and zoom and check the projected boot position at each frame.
 
 ## Test a native window
 
@@ -98,6 +118,7 @@ Repeat with `test --release` for the optimized build.
 | Full command limit | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1048576 geometry bytes. |
 | Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
 | [Lantern Isles](isles.md#check-the-result) with `--once --built --zoom` | Select the camera target in each of the four views. Expect one workshop, one atlas upload and one draw call. |
+| [Night Mail delivery](jump.md) with `--jump --once --zoom --mute` | Deliver all three letters. Expect position (531, 95), four landings, six muted contacts and three uploads. |
 
 Run [Night Mail](courier.md#choose-a-run) with `--once` to check the selected output and sample rate.
 Use `--turns --mute` for an input check. Press Enter eight times, resize the window, press R twice and close with Esc.
@@ -105,4 +126,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification)

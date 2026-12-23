@@ -1,0 +1,198 @@
+// [Documentation](../../../../../docs/pascal/std/game/physics2d.md)
+
+unit Std.Game.Physics2D.Sweep;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Physics2D.Model as M;
+
+type Axis = record
+  Low: int64;
+  High: int64;
+  Velocity: int64 := 0;
+end record;
+
+type Time = record
+  Distance: int64;
+  Speed: int64;
+end record;
+
+type Selection = record
+  Hits: List.Buffer of M.Impact;
+  Corner: boolean := false;
+  Vertical: boolean := false;
+end record;
+
+// Subtract only after both endpoints enclose the target face.
+function Entry(Actor: Axis; Target: Axis): option of Time;
+begin
+  const V: int64 := Actor.Velocity;
+  if (V > 0) and (Actor.High <= Target.Low) and (Actor.High + V >= Target.Low) then
+    return Some(Time(Distance := Target.Low - Actor.High, Speed := V));
+  end if;
+
+  if (V < 0) and (Actor.Low >= Target.High) and (Actor.Low + V <= Target.High) then
+    return Some(Time(Distance := Actor.Low - Target.High, Speed := -V));
+  end if;
+
+  return None;
+end function;
+
+// Compare Point + V * At with Edge. In the last case the gap is at most one tick of travel.
+// Each product then has magnitude at most 2^62, even at the signed world limits.
+function CompareAt(Point: int64; V: int64; Edge: int64; At: Time): int32;
+begin
+  if (Point < Edge) and (Point + V < Edge) then
+    return -1;
+  end if;
+
+  if (Point > Edge) and (Point + V > Edge) then
+    return 1;
+  end if;
+
+  const Motion: int64 := V * At.Distance;
+  const Gap: int64 := (Edge - Point) * At.Speed;
+  if Motion < Gap then
+    return -1;
+  end if;
+
+  return if Motion > Gap then
+    1
+  else
+    0
+  end if;
+end function;
+
+function CompareTime(At: Time; Other: M.Impact): int64;
+begin
+  return At.Distance * Other.Speed - Other.Distance * At.Speed;
+end function;
+
+// Prefer a face over a corner at a seam, then a vertical stop over a horizontal stop.
+// Preserve the candidate order for all surfaces that cause the same stop.
+procedure SelectHit(
+  var Best: Selection;
+  At: Time;
+  Vertical: boolean;
+  Corner: boolean;
+  Contact: M.Contact
+);
+begin
+  if List.Length(Best.Hits) > 0 then
+    const Order: int64 := CompareTime(At, List.Get(Best.Hits, 0));
+    if Order > 0 then
+      return;
+    end if;
+
+    if Order = 0 then
+      if (Corner and not Best.Corner) or ((Corner = Best.Corner) and Best.Vertical
+        and not Vertical)
+      then
+        return;
+      end if;
+    end if;
+
+    if (Order < 0) or (Corner <> Best.Corner) or (Vertical <> Best.Vertical) then
+      List.Clear(var Best.Hits);
+    end if;
+  end if;
+
+  Best.Corner := Corner;
+  Best.Vertical := Vertical;
+  List.Append(
+    var Best.Hits,
+    M.Impact(Contact := Contact, Distance := At.Distance, Speed := At.Speed)
+  );
+end procedure;
+
+procedure Consider(
+  var Best: Selection;
+  Normal: Axis;
+  Face: Axis;
+  Tangent: Axis;
+  Span: Axis;
+  Item: M.Obstacle;
+  Vertical: boolean;
+  Previous: option of M.Impact
+);
+begin
+  const Crossing: option of Time := Entry(Normal, Face);
+  if Crossing is None then
+    return;
+  end if;
+  const At: Time := Crossing.Unwrap();
+  if (Previous is Some(_)) and (CompareTime(At, Previous.Unwrap()) < 0) then
+    return;
+  end if;
+
+  const V: int64 := Tangent.Velocity;
+  const High: int32 := CompareAt(Tangent.High, V, Span.Low, At);
+  const Low: int32 := CompareAt(Tangent.Low, V, Span.High, At);
+  const Corner: boolean := (High = 0) or (Low = 0);
+  if (High < 0) or (Low > 0) then
+    return;
+  end if;
+
+  // A corner blocks only if both axes enter. A separating or grazing corner is free.
+  if Corner and (not Vertical or ((High = 0) and (V <= 0)) or ((Low = 0) and (V >= 0))) then
+    return;
+  end if;
+
+  const Side: M.Side := if Vertical then
+    if Normal.Velocity > 0 then
+      M.Side.Floor
+    else
+      M.Side.Ceiling
+    end if
+  else
+    if Normal.Velocity > 0 then
+      M.Side.Right
+    else
+      M.Side.Left
+    end if
+  end if;
+  SelectHit(
+    var Best,
+    At,
+    Vertical,
+    Corner,
+    M.Contact(Other := Item.Other, Kind := Item.Kind, Side := Side)
+  );
+end procedure;
+
+// Return the earliest group of stops of Actor against Items at or after Previous.
+// Actor retains its original coordinate on each axis that is still free.
+public function First(
+  Actor: M.Body;
+  Items: array of M.Obstacle;
+  Previous: option of M.Impact
+): array of M.Impact;
+requires Actor.Bounds.IsValid();
+begin
+  const X: Axis := Axis(
+    Low := Actor.Bounds.X,
+    High := Actor.Bounds.Right(),
+    Velocity := cast Actor.Velocity.X as int64
+  );
+  const Y: Axis := Axis(
+    Low := Actor.Bounds.Y,
+    High := Actor.Bounds.Bottom(),
+    Velocity := cast Actor.Velocity.Y as int64
+  );
+  var Best: Selection := Selection(Hits := List.Empty());
+  for Item: M.Obstacle in Items do
+    const Columns: Axis := Axis(Low := Item.Bounds.X, High := Item.Bounds.Right());
+    const Rows: Axis := Axis(Low := Item.Bounds.Y, High := Item.Bounds.Bottom());
+    if (Item.Kind = M.Surface.Solid) or (Y.Velocity > 0) then
+      Consider(var Best, Y, Rows, X, Columns, Item, true, Previous);
+    end if;
+
+    if Item.Kind = M.Surface.Solid then
+      Consider(var Best, X, Columns, Y, Rows, Item, false, Previous);
+    end if;
+  end for;
+
+  return List.Finish(Best.Hits);
+end function;
+
+end unit;
+

@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Play;
+
+uses Std.Game as Game;
+uses Std.Game.Animation as Animation;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Game.Physics2D as P;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+uses Courier.Art as Art;
+uses Courier.Atlas as Atlas;
+uses Courier.Footsteps as Feet;
+uses Courier.Jump.Cargo as Cargo;
+uses Courier.Jump.Course as Course;
+uses Courier.Jump.Runner as Runner;
+uses Courier.Jump.Trace as Trace;
+uses Courier.Jump.View as View;
+
+// Interactive or scripted delivery in the desktop host.
+public type App = Desktop.Application of (Runner.State, Runner.Action, Feet.Contact, Runner.Picture);
+
+type Command = Host.Command of Runner.Action;
+
+function Input(
+  Event: W.Event;
+  Context: Desktop.Context of Runner.State;
+  Scripted: boolean
+): array of Command;
+begin
+  if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = W.Escape) then
+    return [Command.Close];
+  end if;
+
+  if Scripted then
+    return [];
+  end if;
+
+  if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
+    return [
+      Command.Input(
+        Game.Action(
+          Target := Context.Step + 1, Sequence := Context.Sequence,
+          Value := Runner.Action.Lost, Key := Game.KeyChange.FocusLost
+        )
+      )
+    ];
+  end if;
+
+  if (Event.Kind <> W.Kind.Key) or Event.Repeated then
+    return [];
+  end if;
+
+  if Event.Pressed and (Event.Code = 25) then
+    return [Command.Pause(not Context.Paused)];
+  end if;
+
+  if Context.Paused and (Event.Code <> W.Left) and (Event.Code <> W.Right) then
+    return [];
+  end if;
+
+  const Mapped: option of Game.Action of Runner.Action := Runner.Key(
+    Context.Step + 1, Context.Sequence, Event.Code, Event.Pressed
+  );
+  return if Mapped is Some(_) then
+    [Command.Input(Mapped.Unwrap())]
+  else
+    []
+  end if;
+end function;
+
+// Return the jump course at Zoom. With Once, play the recorded route and close after delivery.
+public function Build(Once: boolean; Zoom: int32): App;
+requires (Zoom = 1) or (Zoom = 2);
+ensures (Value: App): Value.Assets.Length() = 3;
+begin
+  const World: P.World := Course.Build();
+  const Initial: Runner.Session := if Once then
+    Trace.Demo(World)
+  else
+    Runner.Start(World)
+  end if;
+  const Platforms: array of P.Platform := Course.Platforms();
+  const Walk: Animation.Sequence := Atlas.Walk();
+  var Finished: option of function(
+    Model: Runner.State;
+    Counters: Desktop.Statistics
+  ): boolean := None;
+  if Once then
+    Finished := Some(
+      function(Model: Runner.State; Counters: Desktop.Statistics): boolean begin
+        // Allow the last voice to report completion without holding a failed output open.
+        const Quiet: boolean := (Counters.Audio.Submitted = Counters.Audio.Ended)
+          or (Counters.Audio.Failures > 0) or (Counters.Steps >= Trace.Duration + 60);
+        return Quiet and (Counters.Frames > 0) and (Counters.Steps >= Trace.Duration)
+          and Trace.Complete(
+          Model
+        );
+      end function
+    );
+  end if;
+
+  return Desktop.Application(
+    Initial := Initial, Assets := [Art.Load(), Atlas.Load(), Cargo.Load()],
+    Route := function(
+      Event: W.Event;
+      State: Desktop.Context of Runner.State
+    ): array of Command begin
+      return Input(Event, State, Once);
+    end function,
+    Draw := function(Picture: Runner.Picture; Port: G.Viewport): S.Scene begin
+      return View.Draw(Picture, Platforms, Walk, Zoom, Port);
+    end function,
+    Effect := Feet.Sounds(), Finished := Finished
+  );
+end function;
+
+end unit;
+

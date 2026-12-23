@@ -11,7 +11,6 @@ uses Std.Game.Desktop as Desktop;
 uses Std.Game.Host as Host;
 uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
-uses Std.Math as Math;
 uses Std.Process as Process;
 uses Std.Text.Strings as Strings;
 uses Std.Time as Time;
@@ -19,13 +18,18 @@ uses Std.Ui.Window as W;
 
 uses Courier.Art as Art;
 uses Courier.Atlas as Atlas;
+uses Courier.Footsteps as Feet;
+uses Courier.Jump.Course as Course;
+uses Courier.Jump.Play as Play;
+uses Courier.Jump.Runner as Runner;
+uses Courier.Jump.Trace as Jumps;
 uses Courier.Route as Route;
 uses Courier.Trace as Trace;
 uses Courier.View as View;
 
 type Command = Host.Command of Route.Action;
 
-type App = Desktop.Application of (Route.Walker, Route.Action, Route.Contact, Route.Picture);
+type App = Desktop.Application of (Route.Walker, Route.Action, Feet.Contact, Route.Picture);
 
 function Bind(Code: int32; Pressed: boolean): option of Route.Action;
 begin
@@ -134,41 +138,6 @@ begin
   end if;
 end function;
 
-function Footstep(Frequency: float64): A.Clip;
-begin
-  // A short impact and a quieter scrape on the stone path.
-  const Samples: array of float32 := array.Generate(
-    2880, function(I: int64): float32 begin
-      const T: float64 := (cast I as float64) / 2880.0;
-      const Decay: float64 := (1.0 - T) * (1.0 - T);
-      const Impact: float64 := Math.Sin(Math.Tau * T * 0.06 * (Frequency - T * 45.0));
-      const Grain: float64 := (cast ((I * 137 + I * I * 47) mod 211) as float64) / 105.0 - 1.0;
-      return cast (Decay * (Impact * 0.48 + Grain * Decay * 0.11)) as float32;
-    end function
-  );
-  return A.Clip.FromPcm(A.Format(), Samples).Unwrap();
-end function;
-
-function Sounds(
-  Left: A.Clip;
-  Right: A.Clip
-): function(Item: Game.Effect of Route.Contact): option of Desktop.Cue;
-begin
-  return function(Item: Game.Effect of Route.Contact): option of Desktop.Cue begin
-    const Clip: A.Clip := if Item.Value.Foot = Route.Boot.Left then
-      Left
-    else
-      Right
-    end if;
-    const Location: G.Point := G.Point(X := cast Item.Value.X as int64, Y := 143);
-    const Foot: S.Sound := S.Sound(
-      Id := Item.Step, Family := 'steps', Position := Some(Location),
-      Settings := A.Playback(Gain := 0.17)
-    );
-    return Some(Desktop.Cue(Content := Desktop.Source.Clip(Clip), Sound := Foot));
-  end function;
-end function;
-
 function Ready(): Route.Action;
 begin
   // A bounded demonstration of a worker waking an idle turn.
@@ -235,7 +204,7 @@ begin
     Draw := function(Picture: Route.Picture; Port: G.Viewport): S.Scene begin
       return View.Draw(Picture, Walk, Zoom, Port);
     end function,
-    Effect := Sounds(Footstep(156.0), Footstep(132.0)),
+    Effect := Feet.Sounds(),
     Finished := Finished
   );
 end function;
@@ -261,13 +230,9 @@ begin
   return 'WASAPI';
 end function;
 
-procedure Print(Report: Desktop.Report of Route.Walker);
+procedure Print(Stats: Desktop.Statistics);
 begin
-  const Stats: Desktop.Statistics := Report.Counters;
   const Audio: Desktop.AudioStatistics := Stats.Audio;
-  Console.WriteLn(
-    $"{Protocol(Stats.Desktop)} steps {Report.Step} position {Report.Model.X} contacts {Report.Model.Steps}"
-  );
   Console.WriteLn(
     $"Frames {Stats.Frames} retries {Stats.Retries} wakes {Stats.Wakes} live {Stats.Effects} history {Stats.Historical}"
   );
@@ -288,23 +253,8 @@ begin
   end if;
 end procedure;
 
-function Run(
-  Args: array of string
-): result of (Desktop.Report of Route.Walker, Desktop.DesktopError);
-ensures (Value: result of (Desktop.Report of Route.Walker, Desktop.DesktopError)): not Value.IsOk()
-  or (Value.Unwrap().Step >= 0);
+function Options(Args: array of string; Once: boolean): Desktop.Options;
 begin
-  const Wake: boolean := '--wake' in Args;
-  const Replay: boolean := '--replay' in Args;
-  const Skip: boolean := '--skip' in Args;
-  const Animate: boolean := Skip or ('--animate' in Args);
-  const Zoom: int32 := if '--zoom' in Args then
-    2
-  else
-    1
-  end if;
-  const Turns: boolean := Wake or Replay or Animate or ('--turns' in Args);
-  const Once: boolean := Wake or Replay or Animate or ('--once' in Args);
   const Backend: W.Backend := if '--x11' in Args then
     W.Backend.X11
   elsif '--wayland' in Args then
@@ -323,23 +273,92 @@ begin
   else
     Some(A.Options(OutputId := Id, MaxStreams := 0))
   end if;
-  const Demo: App := Build(Turns, Once, Wake, Replay, Animate, Skip, Zoom);
   const Limit: option of uint64 := if Once then
     Some(Time.MonotonicMilliseconds().Unwrap() + 10000)
   else
     None
   end if;
-  return Desktop.Run(
-    Demo, Desktop.Options(
-      Window := W.Options(Title := 'Night Mail', Desktop := Backend),
-      Graphics := G.Options(Size := G.Grid(Width := 320, Height := 180)), Audio := Sound,
-      SoundPolicy := Some(S.SoundPolicy()), Workers := 1, DeadlineMs := Limit
-    )
+  return Desktop.Options(
+    Window := W.Options(Title := 'Night Mail', Desktop := Backend),
+    Graphics := G.Options(Size := G.Grid(Width := 320, Height := 180)), Audio := Sound,
+    SoundPolicy := Some(S.SoundPolicy()), Workers := 1, DeadlineMs := Limit
   );
 end function;
 
+procedure Fail(Problem: Desktop.DesktopError);
+begin
+  Console.WriteErrorLn(Problem);
+  Process.SetExitCode(1);
+end procedure;
+
+procedure Jump(Args: array of string; Zoom: int32);
+requires (Zoom = 1) or (Zoom = 2);
+begin
+  if '--headless' in Args then
+    if not Jumps.Run() then
+      Console.WriteErrorLn('The jump did not match its replay.');
+      Process.SetExitCode(1);
+    end if;
+
+    return;
+  end if;
+
+  Console.WriteLn(
+    'Night Mail | Arrows run | Space or Up jumps | P pauses | R restarts | Esc closes'
+  );
+  const Once: boolean := '--once' in Args;
+  case Desktop.Run(Play.Build(Once, Zoom), Options(Args, Once)) of
+    when Ok(const Answer: Desktop.Report of Runner.State):
+      const Model: Runner.State := Answer.Model;
+      const X: int32 := Course.Pixel(Model.Motion.Body.Bounds.X + 40);
+      const Y: int32 := Course.Pixel(Model.Motion.Body.Bounds.Bottom());
+      Console.WriteLn(
+        $"{Protocol(Answer.Counters.Desktop)} jump zoom {Zoom} steps {Answer.Step} position {X},{Y}"
+      );
+      Console.WriteLn($"Landings {Model.Landings} last {Model.Landed} delivered {Model.Delivered}");
+      Print(Answer.Counters);
+      if Once and not Jumps.Complete(Model) then
+        Console.WriteErrorLn('The automatic delivery did not finish.');
+        Process.SetExitCode(1);
+      end if;
+    when Error(const Problem: Desktop.DesktopError):
+      Fail(Problem);
+  end case;
+end procedure;
+
+procedure RunRoute(Args: array of string; Zoom: int32);
+requires (Zoom = 1) or (Zoom = 2);
+begin
+  const Wake: boolean := '--wake' in Args;
+  const Replay: boolean := '--replay' in Args;
+  const Skip: boolean := '--skip' in Args;
+  const Animate: boolean := Skip or ('--animate' in Args);
+  const Turns: boolean := Wake or Replay or Animate or ('--turns' in Args);
+  const Once: boolean := Wake or Replay or Animate or ('--once' in Args);
+  const Demo: App := Build(Turns, Once, Wake, Replay, Animate, Skip, Zoom);
+  case Desktop.Run(Demo, Options(Args, Once)) of
+    when Ok(const Answer: Desktop.Report of Route.Walker):
+      Console.WriteLn(
+        $"{Protocol(Answer.Counters.Desktop)} steps {Answer.Step} position {Answer.Model.X} contacts {Answer.Model.Steps}"
+      );
+      Print(Answer.Counters);
+    when Error(const Problem: Desktop.DesktopError):
+      Fail(Problem);
+  end case;
+end procedure;
+
 begin
   const Args: array of string := Process.Arguments();
+  const Zoom: int32 := if '--zoom' in Args then
+    2
+  else
+    1
+  end if;
+  if '--jump' in Args then
+    Jump(Args, Zoom);
+    return;
+  end if;
+
   if '--headless' in Args then
     if not (Trace.Run() is Ok(true)) then
       Console.WriteErrorLn('The walk did not match its replay.');
@@ -352,13 +371,7 @@ begin
   Console.WriteLn(
     'Night Mail | Arrows or click turn | Space pauses | Enter steps | S skips | R redraws | Esc closes'
   );
-  case Run(Args) of
-    when Ok(const Answer: Desktop.Report of Route.Walker):
-      Print(Answer);
-    when Error(const Problem: Desktop.DesktopError):
-      Console.WriteErrorLn(Problem);
-      Process.SetExitCode(1);
-  end case;
+  RunRoute(Args, Zoom);
 end;
 
 end program;

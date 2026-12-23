@@ -1,0 +1,177 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Cargo;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+// Shared texture for the delivery route.
+public const Name: string := 'freight';
+
+const Ink: int64 := $191432;
+const Cream: int64 := $fff4be;
+const Brass: int64 := $ffbc64;
+const Shadow: int64 := $39264a;
+
+type Page = array of int64;
+
+procedure Fill(var Sheet: Page; X: int32; Y: int32; W: int32; H: int32; Color: int64);
+requires (X >= 0) and (Y >= 0) and (W > 0) and (H > 0) and (X + W <= 112) and (Y + H <= 104);
+begin
+  for Row: int32 := Y to Y + H - 1 do
+    for Column: int32 := X to X + W - 1 do
+      Sheet[cast (112 * Row + Column) as int64] := (Color shl 8) or 255;
+    end for;
+  end for;
+end procedure;
+
+procedure Crate(var Sheet: Page);
+begin
+  Fill(var Sheet, 0, 0, 24, 24, Ink);
+  Fill(var Sheet, 1, 1, 22, 21, $70405b);
+  Fill(var Sheet, 2, 1, 20, 19, $ba6259);
+  Fill(var Sheet, 1, 0, 22, 2, Brass);
+  Fill(var Sheet, 1, 2, 2, 18, $ea9163);
+  Fill(var Sheet, 3, 3, 18, 18, Shadow);
+  for Column: int32 := 0 to 3 do
+    Fill(var Sheet, 4 + 4 * Column, 5, 3, 15, $79425a);
+    Fill(var Sheet, 4 + 4 * Column, 6, 1, 8, $945062);
+  end for;
+
+  for I: int32 := 0 to 14 do
+    Fill(var Sheet, 4 + I, 4 + I, 2, 3, $b26058);
+    Fill(var Sheet, 4 + I, 4 + I, 2, 1, $db7c60);
+    Fill(var Sheet, 4 + I, 18 - I, 2, 3, $ba6259);
+    Fill(var Sheet, 4 + I, 18 - I, 2, 1, $ffa669);
+  end for;
+
+  for X: int32 in [1, 20] do
+    for Y: int32 in [1, 20] do
+      Fill(var Sheet, X, Y, 3, 3, Ink);
+      Fill(var Sheet, X, Y, 2, 2, $c38a72);
+      Fill(var Sheet, X, Y, 1, 1, Cream);
+    end for;
+  end for;
+end procedure;
+
+procedure Walkway(var Sheet: Page);
+begin
+  Fill(var Sheet, 32, 0, 64, 8, Ink);
+  Fill(var Sheet, 33, 1, 62, 5, $265174);
+  Fill(var Sheet, 33, 0, 62, 2, $50d8c8);
+  Fill(var Sheet, 36, 0, 56, 1, $ccffdc);
+  for I: int32 := 0 to 6 do
+    Fill(var Sheet, 37 + I * 8, 3, 6, 1, $55999c);
+  end for;
+
+  for X: int32 in [34, 88] do
+    Fill(var Sheet, X, 0, 6, 8, Ink);
+    Fill(var Sheet, X + 1, 1, 4, 5, $dc805c);
+    Fill(var Sheet, X + 1, 0, 4, 2, Brass);
+    Fill(var Sheet, X + 2, 3, 2, 2, Shadow);
+  end for;
+
+  for X: int32 in [42, 62, 82] do
+    for I: int32 := 0 to 2 do
+      Fill(var Sheet, X - I, 3 + I, 2, 1, $9af9d8);
+      Fill(var Sheet, X + I, 3 + I, 2, 1, $9af9d8);
+    end for;
+  end for;
+end procedure;
+
+procedure Letter(var Sheet: Page; X: int32; Y: int32);
+begin
+  Fill(var Sheet, X, Y, 14, 10, Ink);
+  Fill(var Sheet, X + 1, Y + 1, 12, 8, Brass);
+  Fill(var Sheet, X + 1, Y + 1, 12, 6, Cream);
+  for I: int32 := 0 to 3 do
+    Fill(var Sheet, X + 1 + I, Y + 1 + I, 2, 1, $db6350);
+    Fill(var Sheet, X + 11 - I, Y + 1 + I, 2, 1, $db6350);
+  end for;
+
+  Fill(var Sheet, X + 5, Y + 4, 4, 3, $ba384d);
+  Fill(var Sheet, X + 6, Y + 4, 2, 1, $ff9067);
+end procedure;
+
+procedure Box(var Sheet: Page; X: int32; Delivered: boolean);
+begin
+  const Paint: int64 := if Delivered then
+    $258678
+  else
+    $c44350
+  end if;
+  const Light: int64 := if Delivered then
+    $68e3be
+  else
+    $ff8461
+  end if;
+  Fill(var Sheet, X + 3, 30, 18, 25, Ink);
+  Fill(var Sheet, X + 5, 28, 14, 2, Ink);
+  Fill(var Sheet, X + 8, 26, 8, 2, Ink);
+  Fill(var Sheet, X + 5, 31, 14, 22, Paint);
+  Fill(var Sheet, X + 6, 29, 12, 2, Light);
+  Fill(var Sheet, X + 5, 31, 2, 20, Light);
+  Fill(var Sheet, X + 1, 32, 22, 3, Ink);
+  Fill(var Sheet, X + 2, 32, 20, 1, Brass);
+  Fill(var Sheet, X + 7, 36, 10, 3, Ink);
+  Fill(var Sheet, X + 7, 39, 10, 1, Light);
+  Fill(var Sheet, X + 1, 53, 22, 3, Ink);
+  Fill(var Sheet, X + 3, 53, 18, 1, Shadow);
+  if Delivered then
+    for I: int32 := 0 to 2 do
+      Fill(var Sheet, X + 7 + I, 45 + I, 2, 2, Cream);
+    end for;
+
+    for I: int32 := 0 to 6 do
+      Fill(var Sheet, X + 10 + I, 48 - I, 2, 2, Cream);
+    end for;
+  else
+    Letter(var Sheet, X + 5, 41);
+  end if;
+end procedure;
+
+procedure Tower(var Sheet: Page);
+begin
+  Fill(var Sheet, 97, 13, 14, 91, Ink);
+  Fill(var Sheet, 99, 14, 10, 90, Shadow);
+  for I: int32 := 0 to 4 do
+    const Y: int32 := 19 + 17 * I;
+    Fill(var Sheet, 96, Y, 16, 5, Ink);
+    Fill(var Sheet, 96, Y, 16, 1, $8a546a);
+    for J: int32 := 0 to 9 do
+      Fill(var Sheet, 99 + J, Y + 6 + J, 1, 2, $68405f);
+      Fill(var Sheet, 108 - J, Y + 6 + J, 1, 2, $68405f);
+    end for;
+  end for;
+
+  Fill(var Sheet, 98, 3, 12, 13, Ink);
+  Fill(var Sheet, 100, 4, 8, 9, Brass);
+  Fill(var Sheet, 101, 5, 6, 7, Cream);
+  Fill(var Sheet, 102, 0, 4, 2, Ink);
+  Fill(var Sheet, 96, 2, 16, 2, Ink);
+  Fill(var Sheet, 96, 15, 16, 2, $864964);
+end procedure;
+
+// Return the pixel art for the bridge towers, planks, freight, letters and postbox.
+public function Load(): S.Asset;
+ensures (Value: S.Asset): (Value.Name = Name) and Value.Image.IsValid();
+begin
+  var Sheet: Page := array.CreateFilled(112 * 104, cast 0 as int64);
+  Crate(var Sheet);
+  Walkway(var Sheet);
+  Letter(var Sheet, 0, 26);
+  Box(var Sheet, 24, false);
+  Box(var Sheet, 48, true);
+  Tower(var Sheet);
+
+  const Pixels: Page := Sheet;
+  const Bytes: array of uint8 := array.Generate(
+    Pixels.Length() * 4, function(I: int64): uint8 begin
+      return cast ((Pixels[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
+    end function
+  );
+  return S.Asset(Name := Name, Image := G.Image(Width := 112, Height := 104, Pixels := Bytes));
+end function;
+
+end unit;
+

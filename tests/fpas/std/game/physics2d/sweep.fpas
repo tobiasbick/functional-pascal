@@ -1,0 +1,119 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Sweep;
+
+uses Std.Game.Physics2D as P;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Actor(X: int64; Y: int64; DX: int32; DY: int32): P.Body;
+begin
+  return P.Body(
+    Bounds := P.Box(X := X, Y := Y, Width := 2, Height := 2),
+    Velocity := P.Vector(X := DX, Y := DY)
+  );
+end function;
+
+function Block(Id: int64; X: int64; Y: int64; W: int32; H: int32): P.Platform;
+begin
+  return P.Platform(Id := Id, Bounds := P.Box(X := X, Y := Y, Width := W, Height := H));
+end function;
+
+function Scene(Items: array of P.Platform): P.World;
+begin
+  return P.World.Create(P.Settings(Platforms := Items)).Unwrap();
+end function;
+
+@Test.Fact
+procedure StopsAtAThinWallFromEveryDirectionAndKeepsTheFreeVelocity();
+begin
+  const World: P.World := Scene([Block(41, 5, -8, 1, 16), Block(42, -8, 5, 16, 1)]);
+  const East: P.Motion := World.Step(Actor(-30, 0, 1000000, -1)).Unwrap();
+  Assert.Equal(Actor(3, -1, 0, -1), East.Body);
+  Assert.Equal(33, East.Impacts[0].Distance);
+  Assert.Equal(1000000, East.Impacts[0].Speed);
+  Assert.IsTrue(East.Touches(P.Side.Right));
+  const West: P.Motion := World.Step(Actor(30, 0, -1000000, 1)).Unwrap();
+  Assert.Equal(Actor(6, 1, 0, 1), West.Body);
+  Assert.IsTrue(West.Touches(P.Side.Left));
+  Assert.Equal(Actor(1, 3, 1, 0), World.Step(Actor(0, -30, 1, 1000000)).Unwrap().Body);
+  Assert.Equal(Actor(-1, 6, -1, 0), World.Step(Actor(0, 30, -1, -1000000)).Unwrap().Body);
+  Assert.Equal(Actor(2, 0, -1, 0), World.Step(Actor(3, 0, -1, 0)).Unwrap().Body);
+  Assert.Equal(Actor(3, -4, 0, -4), World.Step(Actor(3, 0, 0, -4)).Unwrap().Body);
+end procedure;
+
+@Test.Fact
+procedure FindsAnIntermediateDiagonalCrossingAndDoesNotBlockANearMiss();
+begin
+  const World: P.World := Scene([Block(12, 12, 5, 1, 2)]);
+  const Through: P.Motion := World.Step(Actor(0, 0, 20, 10)).Unwrap();
+  Assert.Equal(Actor(10, 10, 0, 10), Through.Body);
+  Assert.Equal(P.Side.Right, Through.Impacts[0].Contact.Side);
+  Assert.Equal(0, Through.Contacts.Length());
+  Assert.Equal(Actor(20, 16, 20, 16), World.Step(Actor(0, 0, 20, 16)).Unwrap().Body);
+  Assert.Equal(Actor(20, 14, 20, 14), World.Step(Actor(0, 0, 20, 14)).Unwrap().Body);
+  Assert.Equal(Actor(20, 2, 20, 2), World.Step(Actor(0, 0, 20, 2)).Unwrap().Body);
+end procedure;
+
+@Test.Fact
+procedure SlidesIntoASecondFaceAtItsOriginalTickTime();
+begin
+  const Wall: P.Platform := Block(8, 5, 0, 1, 25);
+  const Ledge: P.Platform := Block(6, 2, 9, 3, 1);
+  const World: P.World := Scene([Ledge, Wall]);
+  const Stop: P.Motion := World.Step(Actor(0, 0, 11, 13)).Unwrap();
+  Assert.Equal(Actor(3, 7, 0, 0), Stop.Body);
+  Assert.Equal(2, Stop.Impacts.Length());
+  Assert.Equal(P.Side.Right, Stop.Impacts[0].Contact.Side);
+  Assert.Equal(3, Stop.Impacts[0].Distance);
+  Assert.Equal(11, Stop.Impacts[0].Speed);
+  Assert.Equal(P.Side.Floor, Stop.Impacts[1].Contact.Side);
+  Assert.Equal(7, Stop.Impacts[1].Distance);
+  Assert.Equal(13, Stop.Impacts[1].Speed);
+  Assert.IsTrue(Stop.Touches(P.Side.Right) and Stop.Touches(P.Side.Floor));
+  Assert.Equal(P.Source.Platform(6), Stop.Contacts[0].Other);
+  Assert.Equal(P.Source.Platform(8), Stop.Contacts[1].Other);
+end procedure;
+
+@Test.Fact
+procedure OrdersSimultaneousFacesByAxisThenStableIdRegardlessOfInsertion();
+begin
+  const Wall: P.Platform := Block(-12, 6, -8, 1, 20);
+  const Left: P.Platform := Block(17, 0, 5, 5, 1);
+  const Right: P.Platform := Block(-8, 5, 5, 5, 1);
+  const Start: P.Body := Actor(0, 0, 8, 6);
+  const Stop: P.Motion := Scene([Wall, Left, Right]).Step(Start).Unwrap();
+  Assert.Equal(Stop, Scene([Right, Wall, Left]).Step(Start).Unwrap());
+  Assert.Equal(Actor(4, 3, 0, 0), Stop.Body);
+  Assert.Equal(3, Stop.Impacts.Length());
+  Assert.Equal(P.Source.Platform(-8), Stop.Impacts[0].Contact.Other);
+  Assert.Equal(P.Source.Platform(17), Stop.Impacts[1].Contact.Other);
+  Assert.Equal(P.Source.Platform(-12), Stop.Impacts[2].Contact.Other);
+  Assert.Equal(P.Source.Platform(-12), Stop.Contacts[0].Other);
+  Assert.Equal(P.Source.Platform(-8), Stop.Contacts[1].Other);
+  Assert.Equal(P.Source.Platform(17), Stop.Contacts[2].Other);
+end procedure;
+
+@Test.Fact
+procedure ResolvesAnEnteringCornerButSlidesAlongVerticalAndHorizontalSeams();
+begin
+  const Tile: P.Platform := Block(1, 4, 4, 4, 4);
+  const Corner: P.Motion := Scene([Tile]).Step(Actor(0, 0, 4, 4)).Unwrap();
+  Assert.Equal(Actor(4, 2, 4, 0), Corner.Body);
+  Assert.IsTrue(Corner.Touches(P.Side.Floor));
+  const EndAtCorner: P.Motion := Scene([Tile]).Step(Actor(0, 0, 2, 2)).Unwrap();
+  Assert.Equal(1, EndAtCorner.Impacts.Length());
+  Assert.Equal(0, EndAtCorner.Contacts.Length());
+
+  const Wall: P.World := Scene([Tile, Block(2, 4, 0, 4, 4)]);
+  const Slide: P.Motion := Wall.Step(Actor(0, 0, 4, 4)).Unwrap();
+  Assert.Equal(Actor(2, 4, 0, 4), Slide.Body);
+  Assert.Equal(P.Side.Right, Slide.Impacts[0].Contact.Side);
+  Assert.Equal(P.Source.Platform(1), Slide.Contacts[0].Other);
+  const Floor: P.World := Scene([Tile, Block(2, 0, 4, 4, 4)]);
+  Assert.Equal(Actor(4, 2, 4, 0), Floor.Step(Actor(0, 0, 4, 4)).Unwrap().Body);
+  Assert.Equal(Actor(2, 2, 0, -2), Wall.Step(Actor(2, 4, 2, -2)).Unwrap().Body);
+end procedure;
+
+end unit;
+

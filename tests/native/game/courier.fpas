@@ -4,21 +4,50 @@ unit Tests.Native.Game.Courier;
 
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
 uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
+procedure Delivery(Directory: string; Backend: array of string);
+begin
+  const Args: array of string := Backend + ['--jump', '--once', '--zoom', '--mute'];
+  const Capture: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Directory, 'courier.exe'), Args, Child.StartOptions(WorkingDirectory := Directory),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Capture.Status);
+  const Output: string := Utf8.Decode(Capture.Stdout).Unwrap();
+  Assert.ContainsText('jump zoom 2 steps ', Output);
+  Assert.ContainsText('position 531,95', Output);
+  Assert.ContainsText('Landings 4 last 224 delivered true', Output);
+  Assert.ContainsText('live 6 history 0', Output);
+  Assert.ContainsText('muted 6 failures 0', Output);
+  Assert.ContainsText('Uploads 3 ', Output);
+end procedure;
+
 @Test.Fact
-@Test.TimeLimit(180000)
-procedure RunsTheRoundTripAndSilentReplayWithOnlyTheInstalledSdk();
+@Test.TimeLimit(210000)
+procedure RunsTheRoundTripAndPlatformDeliveryWithOnlyTheInstalledSdk();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Source: string := Harness.Join(Harness.Repository(), 'examples/std/game/courier');
   discard Dir.Create(Harness.Join(Work.Directory, 'courier')).Unwrap();
+  discard Dir.Create(Harness.Join(Work.Directory, 'courier/jump')).Unwrap();
   for Name: string in [
     'main.fpas',
     'courier/art.fpas',
     'courier/atlas.fpas',
+    'courier/footsteps.fpas',
+    'courier/jump/cargo.fpas',
+    'courier/jump/course.fpas',
+    'courier/jump/play.fpas',
+    'courier/jump/runner.fpas',
+    'courier/jump/trace.fpas',
+    'courier/jump/view.fpas',
     'courier/route.fpas',
     'courier/trace.fpas',
     'courier/view.fpas'
@@ -37,6 +66,21 @@ begin
     'Headless steps 256 turnaround 416 position 160 contacts 64' + #10 +
     'Live 64 history 64 replay playback 0' + #10, []
   );
+  discard Harness.RunWithEnv(
+    Work.Directory, 'courier.exe', ['--jump', '--headless'], [:], ['DISPLAY', 'WAYLAND_DISPLAY'], 0,
+    'Jump 60 Hz frames 30 60 144 landings 56 110 171 224' + #10 +
+    'Letters 3 delivered at 508 wall 531 floor 95' + #10
+  );
+  case Process.Environment('FPAS_TEST_GAME') of
+    when Ok('yes'):
+      Delivery(Work.Directory, []);
+    when Ok('x11'):
+      Delivery(Work.Directory, ['--x11']);
+    when Ok('wayland'):
+      Delivery(Work.Directory, ['--wayland']);
+    when Ok(_), Error(_):
+      null;
+  end case;
 end procedure;
 
 end unit;

@@ -1,0 +1,142 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Movement;
+
+uses Std.Game.Physics2D as P;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Actor(X: int64; Y: int64; DX: int32; DY: int32): P.Body;
+begin
+  return P.Body(
+    Bounds := P.Box(X := X, Y := Y, Width := 4, Height := 6),
+    Velocity := P.Vector(X := DX, Y := DY)
+  );
+end function;
+
+function Room(Gravity: int32; Kind: P.Surface): P.World;
+begin
+  return P.World.Create(
+    P.Settings(
+      Gravity := Gravity, Platforms := [
+        P.Platform(
+          Id := 7,
+          Bounds := P.Box(X := -32, Y := 20, Width := 64, Height := 2),
+          Kind := Kind
+        ),
+        P.Platform(Id := -8, Bounds := P.Box(X := -32, Y := -1, Width := 64, Height := 1))
+      ]
+    )
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure AppliesGravityBeforeTravelAndAllowsNegativeGravity();
+begin
+  const Initial: P.Body := Actor(7, 5, -2, 1);
+  const Down: P.World := Room(2, P.Surface.Solid);
+  const Still: P.Motion := Down.Inspect(Initial).Unwrap();
+  Assert.Equal(P.Motion(Body := Initial), Still);
+  const First: P.Motion := Down.Step(Initial).Unwrap();
+  Assert.Equal(Actor(5, 8, -2, 3), First.Body);
+  const Second: P.Motion := Down.Step(First.Body).Unwrap();
+  Assert.Equal(Actor(3, 13, -2, 5), Second.Body);
+  Assert.Equal(Actor(1, 14, -2, 0), Down.Step(Second.Body).Unwrap().Body);
+  Assert.Equal(Actor(5, 4, -2, -1), Room(-2, P.Surface.Solid).Step(Initial).Unwrap().Body);
+  Assert.Equal(Actor(5, 6, -2, 1), Room(0, P.Surface.Solid).Step(Initial).Unwrap().Body);
+end procedure;
+
+@Test.Fact
+procedure LandsJumpsHitsTheCeilingAndReturnsToRest();
+begin
+  const World: P.World := Room(2, P.Surface.Solid);
+  const Landing: P.Motion := World.Step(Actor(0, 7, 0, 5)).Unwrap();
+  Assert.Equal(Actor(0, 14, 0, 0), Landing.Body);
+  Assert.IsTrue(Landing.Touches(P.Side.Floor));
+  Assert.Equal(P.Source.Platform(7), Landing.Contacts[0].Other);
+  Assert.Equal(7, Landing.Impacts[0].Distance);
+  Assert.Equal(7, Landing.Impacts[0].Speed);
+  const Rest: P.Motion := World.Step(Landing.Body).Unwrap();
+  Assert.Equal(Landing.Body, Rest.Body);
+  Assert.Equal(0, Rest.Impacts[0].Distance);
+  Assert.Equal(Rest.Contacts, World.Inspect(Rest.Body).Unwrap().Contacts);
+
+  const Jump: P.Motion := World.Step(Actor(0, 14, 1, -12)).Unwrap();
+  Assert.Equal(Actor(1, 4, 1, -10), Jump.Body);
+  Assert.Equal(0, Jump.Contacts.Length());
+  const Ceiling: P.Motion := World.Step(Jump.Body).Unwrap();
+  Assert.Equal(Actor(2, 0, 1, 0), Ceiling.Body);
+  Assert.IsTrue(Ceiling.Touches(P.Side.Ceiling));
+  Assert.Equal(P.Source.Platform(-8), Ceiling.Impacts[0].Contact.Other);
+  const Fall: P.Motion := World.Step(Ceiling.Body).Unwrap();
+  Assert.Equal(Actor(3, 2, 1, 2), Fall.Body);
+  Assert.IsFalse(Fall.Touches(P.Side.Ceiling));
+  var Falling: P.Body := Fall.Body;
+  for Tick: int64 := 1 to 3 do
+    Falling := World.Step(Falling).Unwrap().Body;
+  end for;
+
+  Assert.Equal(Actor(6, 14, 1, 0), Falling);
+end procedure;
+
+@Test.Fact
+procedure DropsSupportWhenTheActorLeavesTheEdgeWithinOneTick();
+begin
+  const World: P.World := Room(1, P.Surface.Solid);
+  const Off: P.Motion := World.Step(Actor(29, 13, 4, 1)).Unwrap();
+  Assert.Equal(Actor(33, 14, 4, 0), Off.Body);
+  Assert.Equal(1, Off.Impacts.Length());
+  Assert.Equal(P.Side.Floor, Off.Impacts[0].Contact.Side);
+  Assert.IsFalse(Off.Touches(P.Side.Floor));
+  Assert.Equal(Actor(37, 15, 4, 1), World.Step(Off.Body).Unwrap().Body);
+  Assert.IsFalse(World.Inspect(Actor(32, 14, 0, 0)).Unwrap().Touches(P.Side.Floor));
+end procedure;
+
+@Test.Fact
+procedure PassesThroughOneWayFacesFromBelowAndFromTheSide();
+begin
+  const World: P.World := Room(0, P.Surface.OneWay);
+  const Rise: P.Motion := World.Step(Actor(0, 24, 0, -10)).Unwrap();
+  Assert.Equal(Actor(0, 14, 0, -10), Rise.Body);
+  Assert.Equal(0, Rise.Contacts.Length());
+  Assert.Equal(0, Rise.Impacts.Length());
+  Assert.Equal(Actor(0, 4, 0, -10), World.Step(Rise.Body).Unwrap().Body);
+  Assert.Equal(Actor(-28, 19, 8, 0), World.Step(Actor(-36, 19, 8, 0)).Unwrap().Body);
+  Assert.Equal(Actor(0, 30, 0, 15), World.Step(Actor(0, 15, 0, 15)).Unwrap().Body);
+  const Landing: P.Motion := World.Step(Actor(0, 5, 2, 1000)).Unwrap();
+  Assert.Equal(Actor(2, 14, 2, 0), Landing.Body);
+  Assert.Equal(P.Surface.OneWay, Landing.Contacts[0].Kind);
+  Assert.IsTrue(Landing.Touches(P.Side.Floor));
+  Assert.IsTrue(World.Step(Landing.Body).Unwrap().Touches(P.Side.Floor));
+end procedure;
+
+@Test.Fact
+procedure RejectsBrokenBoundsDuplicateIdsAndInitialPenetration();
+begin
+  const Bad: P.Box := P.Box(Width := 0, Height := 1);
+  Assert.IsFalse(Bad.IsValid());
+  Assert.IsFalse(P.Box(Width := 2, Height := -1).IsValid());
+  Assert.IsFalse(P.Box(X := 9223372036854775807, Width := 1, Height := 1).IsValid());
+  Assert.IsFalse(P.Box(Y := 9223372036854775806, Width := 1, Height := 2).IsValid());
+  Assert.IsTrue(
+    P.World.Create(P.Settings(Platforms := [P.Platform(Id := 8, Bounds := Bad)])) is
+    Error(P.PhysicsError.InvalidPlatform(8))
+  );
+  const Item: P.Platform := P.Platform(Id := -7, Bounds := P.Box(Width := 1, Height := 1));
+  Assert.IsTrue(
+    P.World.Create(P.Settings(Platforms := [Item, Item])) is Error(P.PhysicsError.DuplicateId(_))
+  );
+
+  const World: P.World := Room(1, P.Surface.Solid);
+  Assert.IsTrue(World.Step(P.Body(Bounds := Bad)) is Error(P.PhysicsError.InvalidBody));
+  Assert.IsTrue(World.Inspect(P.Body(Bounds := Bad)) is Error(P.PhysicsError.InvalidBody));
+  Assert.IsTrue(
+    World.Step(Actor(0, 15, 0, -3)) is Error(P.PhysicsError.Overlap(P.Source.Platform(7)))
+  );
+  Assert.IsTrue(World.Inspect(Actor(0, 19, 0, 0)) is Error(P.PhysicsError.Overlap(_)));
+  Assert.IsFalse(Actor(0, 0, 0, 0).Bounds.Overlaps(Actor(4, 0, 0, 0).Bounds));
+  Assert.IsTrue(Actor(0, 0, 0, 0).Bounds.Overlaps(Actor(3, 5, 0, 0).Bounds));
+end procedure;
+
+end unit;
+

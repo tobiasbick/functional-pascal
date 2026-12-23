@@ -17,7 +17,9 @@ begin
     'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound', 'Std.Game.Desktop.Presentation',
     'Std.Game.Scene2D.Placement', 'Std.Game.Scene2D.Acoustics',
     'Std.Game.Tilemap.Cells', 'Std.Game.Tilemap.Projections', 'Std.Game.Tilemap.Errors',
-    'Std.Game.Tilemap.Footprints', 'Std.Game.Tilemap.Partition', 'Std.Game.Tilemap.Regions'
+    'Std.Game.Tilemap.Footprints', 'Std.Game.Tilemap.Partition', 'Std.Game.Tilemap.Regions',
+    'Std.Game.Physics2D.Model', 'Std.Game.Physics2D.Field', 'Std.Game.Physics2D.Sweep',
+    'Std.Game.Physics2D.Solver'
   ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
@@ -165,6 +167,22 @@ begin
       0
     );
     Assert.ContainsText('Std.Game.' + Name, Help.Output);
+    Assert.ContainsText('function ', Help.Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DocumentsTheCollisionWorldAndItsContacts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'Box.IsValid', 'Box.Right', 'Box.Bottom', 'Box.Overlaps',
+    'TileLayer.IsValid', 'TileLayer.Bounds', 'World.Create', 'World.Inspect',
+    'World.Step', 'Motion.Touches'
+  ] do
+    const Topic: string := 'Std.Game.Physics2D.' + Name;
+    const Help: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Topic], 0);
+    Assert.ContainsText(Topic, Help.Output);
     Assert.ContainsText('function ', Help.Output);
   end for;
 end procedure;

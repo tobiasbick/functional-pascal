@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Physics2D.Reference;
+
+uses Std.Game.Physics2D as P;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// For speeds from -3 through 3 all face crossings fall on sixths of a tick.
+// Sample between each pair of crossings. One sample past the tick detects entry at its end.
+function FirstOverlap(X: int64; Y: int64; DX: int64; DY: int64): int64;
+begin
+  for Sixth: int64 := 0 to 6 do
+    const Left: int64 := X * 12 + DX * (2 * Sixth + 1);
+    const Top: int64 := Y * 12 + DY * (2 * Sixth + 1);
+    if (Left < 36) and (Left + 24 > 0) and (Top < 24) and (Top + 12 > 0) then
+      return Sixth;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+procedure Compare(World: P.World; Start: P.Box; VX: int32; VY: int32);
+begin
+  const DX: int64 := cast VX as int64;
+  const DY: int64 := cast VY as int64;
+  const At: int64 := FirstOverlap(Start.X, Start.Y, DX, DY);
+  const Actor: P.Body := P.Body(Bounds := Start, Velocity := P.Vector(X := VX, Y := VY));
+  const Motion: P.Motion := World.Step(Actor).Unwrap();
+  var Expected: P.Body := Actor;
+  Expected.Bounds.X := Start.X + DX;
+  Expected.Bounds.Y := Start.Y + DY;
+  if At < 0 then
+    Assert.Equal(0, Motion.Impacts.Length());
+  else
+    Assert.Equal(1, Motion.Impacts.Length());
+    Assert.Equal(At * Motion.Impacts[0].Speed, 6 * Motion.Impacts[0].Distance);
+    const Top: int64 := Start.Y * 6 + DY * At;
+    if ((Top = -6) and (DY > 0)) or ((Top = 12) and (DY < 0)) then
+      Expected.Bounds.Y := Top div 6;
+      Expected.Velocity.Y := 0;
+    else
+      Expected.Bounds.X := Start.X + DX * At div 6;
+      Expected.Velocity.X := 0;
+    end if;
+  end if;
+
+  Assert.Equal(Expected, Motion.Body);
+  Assert.Equal(World.Inspect(Expected).Unwrap().Contacts, Motion.Contacts);
+end procedure;
+
+@Test.Fact
+procedure MatchesIndependentSubtickSamplesForAllSmallSignedVelocities();
+begin
+  const Obstacle: P.Box := P.Box(Width := 3, Height := 2);
+  const World: P.World := P.World.Create(
+    P.Settings(Platforms := [P.Platform(Id := 1, Bounds := Obstacle)])
+  ).Unwrap();
+  var Count: int64 := 0;
+  for Y: int64 := -4 to 4 do
+    for X: int64 := -5 to 5 do
+      const Start: P.Box := P.Box(X := X, Y := Y, Width := 2, Height := 1);
+      if Start.Overlaps(Obstacle) then
+        continue;
+      end if;
+
+      for DX: int32 := -3 to 3 do
+        for DY: int32 := -3 to 3 do
+          Compare(World, Start, DX, DY);
+          Count := Count + 1;
+        end for;
+      end for;
+    end for;
+  end for;
+
+  Assert.Equal(4459, Count);
+end procedure;
+
+end unit;
+

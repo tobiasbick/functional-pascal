@@ -7,8 +7,8 @@ The [remaining units](architecture.md#planned-game-units) have [reserved names](
 [Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
 The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
 [Lantern Isles](../../pascal/std/game/isles.md) uses the same host to edit two maps in four views.
-The next step is [4.5. Movement and collisions](#45-movement-and-collisions).
-Extend Night Mail into the first of [three playable scenarios](#48-reference-scenarios).
+The [Night Mail delivery](../../pascal/std/game/jump.md) uses the [collision world](#45-movement-and-collisions).
+The next step is [4.6. Navigation](#46-navigation). The [three playable scenarios](#48-reference-scenarios) combine these capabilities.
 
 ## 4.1. Tick and input
 
@@ -200,13 +200,47 @@ with `fpas run main.fpas --` and the listed arguments.
 
 ## 4.5. Movement and collisions
 
-Use `Std.Game.Physics2D` for fixed-step movement, gravity and collision with solid tiles and platforms.
-Start with axis-aligned rectangles. Resolve simultaneous contacts in a stable order.
-Keep contact bounds independent of sprite frames, pivots, camera zoom and parallax.
+[`Std.Game.Physics2D`](../../pascal/std/game/physics2d.md) advances an axis-aligned body by one fixed tick.
+Use `World.Inspect` to check a spawn. Use `World.Step` to apply gravity and sweep the body against solid tiles and platforms.
+One-way platforms support a descent and allow a jump from below.
+The [tile layer](../../pascal/std/game/physics2d.md#use-solid-tiles) accepts a board snapshot and the game's surface rules.
 
-Check landing, jumping, wall contact and movement across tile seams.
-Move a body far enough to cross a thin wall in one tick. It must stop at the wall.
-Replay the same jump at different frame rates and compare the landing tick and position.
+The solver orders contacts by exact time, shared face before corner, vertical before horizontal, then platform ID or cell order.
+It preserves the free velocity component. Check `Motion.Impacts` for stops and `Motion.Contacts` for the final supporting faces.
+The game sets the jump velocity. The renderer selects the sprite, pivot, camera and layer speeds after the simulation step.
+
+### Movement verification
+
+The checks used the working tree based on `c6c41aaba` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL 2.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the WSL software driver.
+Use the [game test commands](../../pascal/std/game/testing.md#check-movement-and-collisions).
+Run [Night Mail](../../pascal/std/game/jump.md#check-the-automatic-delivery) with `fpas run main.fpas --` and the listed arguments.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| `verify.cmd full` and `sh ./verify full` | Rebuild the SDK, check the workspace and run the complete test suite. | All 56 projects and seven CTests passed on each platform. The workspace passed 2985 tests on Windows and 3031 on WSL. |
+| Physics tests | Stop at the near face of a wall one unit thick. Slide across tile seams. | All 21 tests passed. At 1000000 units per tick, the body stopped in both directions on both axes. It kept support across region boundaries. |
+| [Game and device tests](../../pascal/std/game/testing.md#test-a-native-window) | Run with a window and audio in development and release modes. | All 94 tests passed in both modes on Win32, Wayland and X11. |
+| `fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj` | Build both examples outside the checkout. Check the public reference and private units. | All nine SDK tests passed with `FPAS_TEST_GAME` set to `yes` on Windows and to `wayland` and `x11` on WSLg. |
+| Independent samples | Compare exact entry times and final motion for speeds from −3 to 3 on both axes. | All 4459 cases agreed. The order test also distinguished two fractions whose cross products differ by one. |
+| Timed jump | Match every manual step at 30, 60 and 144 frames per second. | Each run landed at (63, 92) on tick 21 and stopped against the right wall. |
+| `--jump --headless` | Collect three letters. Change the pivot, zoom and sky speed while checking the boot position. | Each run landed at ticks 56, 110, 171 and 224. The courier stopped at (531, 95). |
+| `--jump --once --zoom` | Present the route, submit six live cues and deliver the letters. | The individual Win32, Wayland and X11 runs showed four landings. Each output reported six starts and six completions at 48000 Hz. |
+| Interactive X11 window | Pause in the air, resize, restore and resume. | The restored pixels matched the paused image. The courier landed on the first walkway. |
+| Win32 input at zoom two | Run right, jump with Space, resize, then return with Left and Up. | The courier collected the first letter at (244, 115). The window scale changed from four to one. The second landing led to the west wall at (133, 143). |
+
+### Movement failure checks
+
+- Invalid extents, duplicate IDs and a start inside a solid returned separate errors. The solver rejected velocity and coordinate overflow.
+- A missing region stopped the query. Restoring it and creating a new world allowed the same tick to complete.
+- A query over the cell limit stopped before classification. A hexagonal grid failed layer validation.
+- The first Wayland run closed before the last audio completion arrived. The automatic run now allows up to one more second for playback.
+- Run `--jump --once --zoom` three times in succession on WSLg. Some Wayland and X11 runs received only three of six audio completions before shutdown.
+  Some later starts reported `StartupTimeout` and muted all six cues. The last landing stayed at tick 224 and the delivery succeeded.
+- For comparison, three runs on a separate X11 display with `xvfb-run -a` used the same executable and WSLg PulseAudio output.
+  All six voices finished in each run. Three audio-only runs with silent clips at the same intervals also finished all six voices.
+- A separate rapid-start check of the walk from `c6c41aaba` reached the X11 `MapNotify` timeout on the third start.
 
 ## 4.6. Navigation
 

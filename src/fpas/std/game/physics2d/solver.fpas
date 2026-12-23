@@ -1,0 +1,99 @@
+// [Documentation](../../../../../docs/pascal/std/game/physics2d.md)
+
+unit Std.Game.Physics2D.Solver;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Physics2D.Model as M;
+uses Std.Game.Physics2D.Sweep as Sweep;
+
+function Adjacent(Actor: M.Body; Item: M.Obstacle): option of M.Side;
+begin
+  const A: M.Box := Actor.Bounds;
+  const B: M.Box := Item.Bounds;
+  const Solid: boolean := Item.Kind = M.Surface.Solid;
+  if (A.X < B.Right()) and (B.X < A.Right()) then
+    if (A.Bottom() = B.Y) and (Solid or (Actor.Velocity.Y >= 0)) then
+      return Some(M.Side.Floor);
+    end if;
+
+    if Solid and (A.Y = B.Bottom()) then
+      return Some(M.Side.Ceiling);
+    end if;
+  end if;
+
+  if Solid and (A.Y < B.Bottom()) and (B.Y < A.Bottom()) then
+    if A.Right() = B.X then
+      return Some(M.Side.Right);
+    end if;
+
+    if A.X = B.Right() then
+      return Some(M.Side.Left);
+    end if;
+  end if;
+
+  return None;
+end function;
+
+// Return the faces that still touch Actor, in the stable order of Items.
+public function Contacts(Actor: M.Body; Items: array of M.Obstacle): array of M.Contact;
+requires Actor.Bounds.IsValid();
+begin
+  var Found: List.Buffer of M.Contact := List.Empty();
+  for Item: M.Obstacle in Items do
+    const Side: option of M.Side := Adjacent(Actor, Item);
+    if Side is Some(_) then
+      List.Append(
+        var Found,
+        M.Contact(Other := Item.Other, Kind := Item.Kind, Side := Side.Unwrap())
+      );
+    end if;
+  end for;
+
+  return List.Finish(Found);
+end function;
+
+procedure Stop(var Actor: M.Body; Hit: M.Impact);
+begin
+  case Hit.Contact.Side of
+    when M.Side.Floor:
+      Actor.Bounds.Y := Actor.Bounds.Y + Hit.Distance;
+      Actor.Velocity.Y := 0;
+    when M.Side.Ceiling:
+      Actor.Bounds.Y := Actor.Bounds.Y - Hit.Distance;
+      Actor.Velocity.Y := 0;
+    when M.Side.Right:
+      Actor.Bounds.X := Actor.Bounds.X + Hit.Distance;
+      Actor.Velocity.X := 0;
+    when M.Side.Left:
+      Actor.Bounds.X := Actor.Bounds.X - Hit.Distance;
+      Actor.Velocity.X := 0;
+  end case;
+end procedure;
+
+// Move Actor with gravity already applied through Items. Return the final state and contacts.
+// Each stop pins one axis. Keep the original time scale on the other axis to avoid rounding.
+public function Resolve(Actor: M.Body; Items: array of M.Obstacle): M.Motion;
+requires Actor.Bounds.IsValid();
+ensures (Value: M.Motion): Value.Body.Bounds.IsValid();
+begin
+  var Next: M.Body := Actor;
+  var Hits: array of M.Impact := [];
+  var Previous: option of M.Impact := None;
+  while (Next.Velocity.X <> 0) or (Next.Velocity.Y <> 0) do
+    const Group: array of M.Impact := Sweep.First(Next, Items, Previous);
+    if Group.Length() = 0 then
+      break;
+    end if;
+
+    Stop(var Next, Group[0]);
+    Hits := Hits + Group;
+    Previous := Some(Group[0]);
+  end while;
+
+  Next.Bounds.X := Next.Bounds.X + (cast Next.Velocity.X as int64);
+  Next.Bounds.Y := Next.Bounds.Y + (cast Next.Velocity.Y as int64);
+  return M.Motion(Body := Next, Impacts := Hits, Contacts := Contacts(Next, Items));
+end function;
+
+end unit;
+

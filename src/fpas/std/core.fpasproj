@@ -40,6 +40,7 @@
     "Std.Game.Camera2D",
     "Std.Game.Desktop",
     "Std.Game.Host",
+    "Std.Game.Physics2D",
     "Std.Game.Scene2D",
     "Std.Game.Tilemap",
     "Std.Graphics",

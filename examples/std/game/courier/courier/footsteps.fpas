@@ -1,0 +1,69 @@
+// [Documentation](../../../../../docs/pascal/std/game/courier.md)
+
+unit Courier.Footsteps;
+
+uses Std.Audio as A;
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+// Foot that touches the path.
+public type Boot = enum
+  // Left boot.
+  Left;
+  // Right boot.
+  Right;
+end enum;
+
+// A committed footstep independent of the listener.
+public type Contact = record
+  // Boot that touches the ground.
+  public Foot: Boot;
+  // Horizontal position in world pixels.
+  public X: int32;
+  // Height of the walking surface in world pixels.
+  public Y: int32 := 143;
+end record;
+
+function Footstep(Frequency: float64): A.Clip;
+begin
+  // A short impact and a quieter scrape on the stone path.
+  const Samples: array of float32 := array.Generate(
+    2880, function(I: int64): float32 begin
+      const T: float64 := (cast I as float64) / 2880.0;
+      const Decay: float64 := (1.0 - T) * (1.0 - T);
+      const Impact: float64 := Math.Sin(Math.Tau * T * 0.06 * (Frequency - T * 45.0));
+      const Grain: float64 := (cast ((I * 137 + I * I * 47) mod 211) as float64) / 105.0 - 1.0;
+      return cast (Decay * (Impact * 0.48 + Grain * Decay * 0.11)) as float32;
+    end function
+  );
+  return A.Clip.FromPcm(A.Format(), Samples).Unwrap();
+end function;
+
+// Return a sound adapter for alternating footsteps at the contact position.
+public function Sounds(): function(Item: Game.Effect of Contact): option of Desktop.Cue;
+begin
+  const Left: A.Clip := Footstep(156.0);
+  const Right: A.Clip := Footstep(132.0);
+  return function(Item: Game.Effect of Contact): option of Desktop.Cue begin
+    const Clip: A.Clip := if Item.Value.Foot = Boot.Left then
+      Left
+    else
+      Right
+    end if;
+    const Location: G.Point := G.Point(
+      X := cast Item.Value.X as int64,
+      Y := cast Item.Value.Y as int64
+    );
+    const Foot: S.Sound := S.Sound(
+      Id := Item.Step, Family := 'steps', Position := Some(Location),
+      Settings := A.Playback(Gain := 0.17)
+    );
+    return Some(Desktop.Cue(Content := Desktop.Source.Clip(Clip), Sound := Foot));
+  end function;
+end function;
+
+end unit;
+

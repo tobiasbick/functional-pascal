@@ -1,0 +1,125 @@
+// [Documentation](../../../../docs/pascal/std/game/physics2d.md)
+
+unit Std.Game.Physics2D;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Physics2D.Field as Field;
+uses Std.Game.Physics2D.Model as Model;
+uses Std.Game.Physics2D.Solver as Solver;
+
+// Physical rectangle in world units.
+public type Box = Model.Box;
+
+// Signed velocity in world units per fixed tick.
+public type Vector = Model.Vector;
+
+// Actor bounds and velocity.
+public type Body = Model.Body;
+
+// Solid or top-only collision rule.
+public type Surface = Model.Surface;
+
+// Static rectangle with a stable ID.
+public type Platform = Model.Platform;
+
+// Rectangular collision layer on a tile board.
+public type TileLayer = Field.TileLayer;
+
+// Static platforms, optional tile layer and gravity.
+public type Settings = Field.Settings;
+
+// Identity of a platform or tile.
+public type Source = Model.Source;
+
+// Face of the actor that meets a surface.
+public type Side = Model.Side;
+
+// An actor face and the adjacent obstacle.
+public type Contact = Model.Contact;
+
+// A blocked movement and its exact time in the tick.
+public type Impact = Model.Impact;
+
+// Final body, stops during the tick and remaining contacts.
+public type Motion = Model.Motion;
+
+// Invalid geometry, incomplete tile query or rejected movement.
+public type PhysicsError = Model.PhysicsError;
+
+function Before(Left: Platform; Right: Platform): boolean;
+begin
+  return Left.Id < Right.Id;
+end function;
+
+function Query(Config: Settings; Actor: Body; Move: boolean): result of (Motion, PhysicsError);
+begin
+  if not Actor.Bounds.IsValid() then
+    return Error(PhysicsError.InvalidBody);
+  end if;
+  var Travel: Vector := Vector();
+  if Move then
+    const Y: int64 := (cast Actor.Velocity.Y as int64) + (cast Config.Gravity as int64);
+    if (Y < -2147483648) or (Y > 2147483647) then
+      return Error(PhysicsError.Overflow);
+    end if;
+
+    Travel := Vector(X := Actor.Velocity.X, Y := cast Y as int32);
+  end if;
+
+  const Items: array of Model.Obstacle := try Field.Candidates(Config, Actor.Bounds, Travel);
+  if Move then
+    return Ok(Solver.Resolve(Body(Bounds := Actor.Bounds, Velocity := Travel), Items));
+  end if;
+
+  return Ok(Motion(Body := Actor, Contacts := Solver.Contacts(Actor, Items)));
+end function;
+
+// A validated snapshot of static surfaces that can serve multiple independent actors.
+public type World = record
+  Config: Settings;
+
+  // Return the world for Options or an error for invalid layers, rectangles or duplicate IDs.
+  public static function Create(Options: Settings): result of (World, PhysicsError);
+  begin
+    if (Options.Tiles is Some(_)) and not Options.Tiles.Unwrap().IsValid() then
+      return Error(PhysicsError.InvalidLayer);
+    end if;
+    const Ordered: array of Platform := Arrays.SortBy(Options.Platforms, Before);
+    for I: int64 := 0 to Ordered.Length() - 1 do
+      if not Ordered[I].Bounds.IsValid() then
+        return Error(PhysicsError.InvalidPlatform(Ordered[I].Id));
+      end if;
+
+      if (I > 0) and (Ordered[I - 1].Id = Ordered[I].Id) then
+        return Error(PhysicsError.DuplicateId(Ordered[I].Id));
+      end if;
+    end for;
+
+    return Ok(
+      World(
+        Config := Settings(Gravity := Options.Gravity, Platforms := Ordered, Tiles := Options.Tiles)
+      )
+    );
+  end function;
+
+  // Return the faces that touch Actor in Self without changing its state or applying gravity.
+  public function Inspect(Self: World; Actor: Body): result of (Motion, PhysicsError);
+  ensures (Value: result of (Motion, PhysicsError)): not Value.IsOk()
+    or ((Value.Unwrap().Body = Actor) and (Value.Unwrap().Impacts.Length() = 0));
+  begin
+    return Query(Self.Config, Actor, false);
+  end function;
+
+  // Advance Actor by one fixed tick in Self. Return the new state, impacts and final contacts.
+  public function Step(Self: World; Actor: Body): result of (Motion, PhysicsError);
+  ensures (Value: result of (Motion, PhysicsError)): not Value.IsOk()
+    or (Value.Unwrap().Body.Bounds.IsValid()
+    and (Value.Unwrap().Body.Bounds.Width = Actor.Bounds.Width)
+    and (Value.Unwrap().Body.Bounds.Height = Actor.Bounds.Height));
+  begin
+    return Query(Self.Config, Actor, true);
+  end function;
+end record;
+
+end unit;
+

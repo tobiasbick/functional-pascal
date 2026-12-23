@@ -1,0 +1,210 @@
+// [Documentation](../../../../../docs/pascal/std/game/physics2d.md)
+
+unit Std.Game.Physics2D.Field;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Physics2D.Model as M;
+uses Std.Game.Tilemap as T;
+
+// Check offsets before adding them to a signed world coordinate.
+function Fits(Origin: int64; Offset: int64): boolean;
+begin
+  if Offset < 0 then
+    return Origin >= (-9223372036854775807 - 1) - Offset;
+  end if;
+
+  return Origin <= 9223372036854775807 - Offset;
+end function;
+
+function FitsGrid(Origin: int64; Size: int32; First: int32; Last: int32): boolean;
+begin
+  const Units: int64 := cast Size as int64;
+  return Fits(Origin, (cast First as int64) * Units)
+    and Fits(Origin, ((cast Last as int64) + 1) * Units);
+end function;
+
+// A rectangular collision grid in world units, independent of the display projection.
+public type TileLayer = record
+  // Snapshot of the board and its resident regions.
+  public Board: T.Board;
+  // Width of one tile in world units.
+  public Width: int32;
+  // Height of one tile in world units.
+  public Height: int32;
+  // Left edge of column zero.
+  public OriginX: int64 := 0;
+  // Top edge of row zero.
+  public OriginY: int64 := 0;
+  // Return the surface of Tile at Position, or None for a passable cell.
+  public Classify: function(Position: T.Cell; Tile: T.Tile): option of M.Surface;
+  // Maximum number of cells to read for one query.
+  public MaxCells: int32 := 4096;
+
+  // Return whether the entire grid of Self fits in rectangular world coordinates.
+  public function IsValid(Self: TileLayer): boolean;
+  begin
+    const Grid: T.Grid := Self.Board.Config().Grid;
+    return (Self.Width > 0) and (Self.Height > 0) and (Self.MaxCells > 0)
+      and (Grid.Kind <> T.Topology.Hexagonal)
+      and FitsGrid(Self.OriginX, Self.Width, Grid.First.X, Grid.Last.X)
+      and FitsGrid(Self.OriginY, Self.Height, Grid.First.Y, Grid.Last.Y);
+  end function;
+
+  // Return the physical rectangle for Position in Self, even if its region is absent.
+  public function Bounds(Self: TileLayer; Position: T.Cell): M.Box;
+  requires Self.IsValid() and Self.Board.Config().Grid.Contains(Position);
+  ensures (Value: M.Box): Value.IsValid();
+  begin
+    return M.Box(
+      X := Self.OriginX + (cast Position.X as int64) * (cast Self.Width as int64),
+      Y := Self.OriginY + (cast Position.Y as int64) * (cast Self.Height as int64),
+      Width := Self.Width,
+      Height := Self.Height
+    );
+  end function;
+end record;
+
+// Static geometry and gravity for a fixed simulation tick.
+public type Settings = record
+  // Vertical velocity change applied before each move.
+  public Gravity: int32 := 0;
+  // Static rectangles in any order.
+  public Platforms: array of M.Platform := [];
+  // Optional board with application-defined surface rules.
+  public Tiles: option of TileLayer := None;
+end record;
+
+type Span = record
+  First: int64;
+  Last: int64;
+end record;
+
+// The actor can touch either edge of a cell. Clip before subtracting far-away coordinates.
+function Cells(Path: Span; Origin: int64; Size: int32; First: int32; Last: int32): Span;
+begin
+  const Units: int64 := cast Size as int64;
+  const Low: int64 := cast First as int64;
+  const High: int64 := cast Last as int64;
+  const Start: int64 := Origin + Low * Units;
+  const Stop: int64 := Origin + (High + 1) * Units;
+  if (Path.Last < Start) or (Path.First > Stop) then
+    return Span(First := 1, Last := 0);
+  end if;
+
+  return Span(
+    First := if Path.First <= Start then
+      Low
+    else
+      Low + (Path.First - Start - 1) div Units
+    end if,
+    Last := if Path.Last >= Stop then
+      High
+    else
+      Low + (Path.Last - Start) div Units
+    end if
+  );
+end function;
+
+function ReadTiles(
+  Layer: TileLayer;
+  X: Span;
+  Y: Span;
+  var Items: List.Buffer of M.Obstacle
+): option of M.PhysicsError;
+begin
+  const Grid: T.Grid := Layer.Board.Config().Grid;
+  const Columns: Span := Cells(X, Layer.OriginX, Layer.Width, Grid.First.X, Grid.Last.X);
+  const Rows: Span := Cells(Y, Layer.OriginY, Layer.Height, Grid.First.Y, Grid.Last.Y);
+  if (Columns.First > Columns.Last) or (Rows.First > Rows.Last) then
+    return None;
+  end if;
+
+  if Rows.Last - Rows.First + 1 > (cast Layer.MaxCells as int64) div (Columns.Last - Columns.First +
+    1)
+  then
+    return Some(M.PhysicsError.CellLimit(Layer.MaxCells));
+  end if;
+
+  for Row: int64 := Rows.First to Rows.Last do
+    for Column: int64 := Columns.First to Columns.Last do
+      const Position: T.Cell := T.Cell(X := cast Column as int32, Y := cast Row as int32);
+      case Layer.Board.Read(Position) of
+        when Error(const Problem: T.TileError):
+          return Some(M.PhysicsError.Tile(Problem));
+        when Ok(const Tile: T.Tile):
+          const Kind: option of M.Surface := Layer.Classify(Position, Tile);
+          if Kind is Some(_) then
+            List.Append(
+              var Items, M.Obstacle(
+                Other := M.Source.Tile(Position),
+                Bounds := Layer.Bounds(Position),
+                Kind := Kind.Unwrap()
+              )
+            );
+          end if;
+      end case;
+    end for;
+  end for;
+
+  return None;
+end function;
+
+function RangeOf(Low: int64; High: int64; Delta: int64): Span;
+begin
+  return if Delta < 0 then
+    Span(First := Low + Delta, Last := High)
+  else
+    Span(First := Low, Last := High + Delta)
+  end if;
+end function;
+
+// Return all obstacles in the closed path of Actor under Travel for validated Config.
+// Reject an unrepresentable path, an incomplete query or an initial penetration.
+public function Candidates(
+  Config: Settings;
+  Actor: M.Box;
+  Travel: M.Vector
+): result of (array of M.Obstacle, M.PhysicsError);
+requires Actor.IsValid();
+begin
+  const DX: int64 := cast Travel.X as int64;
+  const DY: int64 := cast Travel.Y as int64;
+  if not Fits(Actor.X, DX) or not Fits(Actor.Right(), DX)
+    or not Fits(Actor.Y, DY) or not Fits(Actor.Bottom(), DY)
+  then
+    return Error(M.PhysicsError.Overflow);
+  end if;
+
+  const X: Span := RangeOf(Actor.X, Actor.Right(), DX);
+  const Y: Span := RangeOf(Actor.Y, Actor.Bottom(), DY);
+  var Items: List.Buffer of M.Obstacle := List.Empty();
+  for Item: M.Platform in Config.Platforms do
+    if (Item.Bounds.X <= X.Last) and (Item.Bounds.Right() >= X.First)
+      and (Item.Bounds.Y <= Y.Last) and (Item.Bounds.Bottom() >= Y.First)
+    then
+      List.Append(
+        var Items,
+        M.Obstacle(Other := M.Source.Platform(Item.Id), Bounds := Item.Bounds, Kind := Item.Kind)
+      );
+    end if;
+  end for;
+
+  if Config.Tiles is Some(_) then
+    const Problem: option of M.PhysicsError := ReadTiles(Config.Tiles.Unwrap(), X, Y, var Items);
+    if Problem is Some(_) then
+      return Error(Problem.Unwrap());
+    end if;
+  end if;
+
+  const Found: array of M.Obstacle := List.Finish(Items);
+  for Item: M.Obstacle in Found do
+    if (Item.Kind = M.Surface.Solid) and Actor.Overlaps(Item.Bounds) then
+      return Error(M.PhysicsError.Overlap(Item.Other));
+    end if;
+  end for;
+
+  return Ok(Found);
+end function;
+
+end unit;
+

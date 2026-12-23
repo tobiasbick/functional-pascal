@@ -38,6 +38,7 @@ For files in the repository, follow the [standard library example instructions](
 | Sum values from a worker | [Mailbox](../../../examples/std/execution/mailboxes/sum.fpas) |
 | Replay game input without a window | [Fixed ticks](../std/game.md#run-the-replay-example) and [explicit turns](../std/game.md#process-turns-and-replay) |
 | Follow a walking character across parallax layers and play each footstep once | [Night Mail](../std/game/courier.md) with a native window or a headless replay |
+| Jump onto a platform and compare landing ticks across frame rates | [Night Mail delivery](../std/game/jump.md) with `--jump` |
 | Change a tile map projection and build across four regions | [Lantern Isles](../std/game/isles.md) with square and hexagonal islands |
 | Call an operating system function | [Process ID](../language/basics/target-directives.md) or [byte count](../language/functions/c-imports.md#count-bytes-with-a-system-library) |
 | Import your own C function | [C library and FPAS caller](../language/functions/c-imports.md) with a C compiler |

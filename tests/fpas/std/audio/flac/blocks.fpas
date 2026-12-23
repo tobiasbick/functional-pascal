@@ -1,0 +1,127 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Tests.Fpas.Std.Audio.Flac.Blocks;
+
+uses Std.Audio as A;
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Flac.Signal as F;
+
+// Build checksums bit by bit independently of the decoder table.
+function Crc(Data: array of uint8; Width: int64; Poly: int64): int64;
+begin
+  var State: int64 := 0;
+  const Top: int64 := 1 shl Width;
+  for V: uint8 in Data do
+    State := State xor ((cast V as int64) shl (Width - 8));
+    for K: int64 := 0 to 7 do
+      State := State * 2;
+      if State >= Top then
+        State := State xor (Top + Poly);
+      end if;
+    end for;
+  end for;
+
+  return State;
+end function;
+
+function Frame(N: uint8; Payload: array of uint8): array of uint8;
+begin
+  const Header: array of uint8 := [255, 248, 154, 8, N];
+  const Body: array of uint8 := Header + [cast Crc(Header, 8, 7) as uint8] + Payload;
+  const Check: int64 := Crc(Body, 16, $8005);
+  return Body + [cast (Check div 256) as uint8, cast (Check mod 256) as uint8];
+end function;
+
+function Info(Blocks: int64): array of uint8;
+begin
+  var Data: array of uint8 := F.Ramp()[0..41];
+  Data[4] := 128;
+  Data[8] := 2;
+  Data[10] := 2;
+  for I: int64 := 12 to 17 do
+    Data[I] := 0;
+  end for;
+
+  for I: int64 := 22 to 41 do
+    Data[I] := 0;
+  end for;
+
+  Data[24] := cast (Blocks * 2) as uint8;
+  return Data;
+end function;
+
+@Test.Fact
+procedure SeeksAcrossInputWindowsWithoutASeekTable();
+begin
+  var Data: array of uint8 := Info(96);
+  for N: int64 := 0 to 95 do
+    var Payload: array of uint8 := array.CreateFilled(1025, cast 0 as uint8);
+    Payload[0] := 2;
+    for K: int64 := 0 to 511 do
+      Payload[1 + 2 * K] := cast N as uint8;
+      Payload[2 + 2 * K] := cast (K mod 256) as uint8;
+    end for;
+
+    Data := Data + Frame(cast N as uint8, Payload);
+  end for;
+  const Bytes: array of uint8 := Data;
+  const Source: A.Stream := A.Stream.Open(
+    cast Bytes.Length() as uint64,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      Assert.IsTrue(Count <= 65536);
+      return Ok(Bytes[cast At as int64..cast (At + Count - 1) as int64]);
+    end function
+  ).Unwrap();
+  const All: array of float32 := Source.Load(A.Limits()).Unwrap().Samples();
+  Assert.Equal(49152, All.Length());
+  const Positions: array of int64 := [47613, 32119, 768, 40961, 0];
+  for At: int64 in Positions do
+    Assert.Equal(All[At..At + 1122], Source.Read(At, 1123).Unwrap().Samples());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SupportsConstantAndZeroWidthEscapedResiduals();
+begin
+  const Header: array of uint8 := Info(1);
+  const Constant: array of uint8 := [0, 192, 0];
+  const S: A.Clip := A.Clip.Decode(Header + Frame(0, Constant), A.Limits()).Unwrap();
+  Assert.Equal(array.CreateFilled(512, cast -0.5 as float32), S.Samples());
+  // Order zero, Rice2, partition order zero, escape 31 and raw width zero.
+  const Raw: array of uint8 := [16, 67, 224];
+  const Z: A.Clip := A.Clip.Decode(Header + Frame(0, Raw), A.Limits()).Unwrap();
+  Assert.Equal(array.CreateFilled(512, cast 0 as float32), Z.Samples());
+end procedure;
+
+@Test.Fact
+procedure RejectsReservedSubframesAndMalformedPredictionWithValidCrc();
+begin
+  const Header: array of uint8 := Info(1);
+  Assert.IsTrue(
+    A.Clip.Decode(Header + Frame(0, [4, 0]), A.Limits()) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(
+    A.Clip.Decode(Header + Frame(0, [16, 128]), A.Limits()) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(
+    A.Clip.Decode(
+      Header + Frame(0, [64, 0, 0, 240, 0]),
+      A.Limits()
+    ) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(
+    A.Clip.Decode(
+      Header + Frame(0, [64, 0, 0, 8, 0]),
+      A.Limits()
+    ) is Error(A.AudioError.InvalidData)
+  );
+  Assert.IsTrue(
+    A.Clip.Decode(Header + Frame(0, [16, 3, 193]), A.Limits()) is Error(A.AudioError.InvalidData)
+  );
+end procedure;
+
+end unit;
+

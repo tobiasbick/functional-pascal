@@ -1,0 +1,68 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Tests.Fpas.Std.Graphics.Jpeg.Files;
+
+// Return a marker Code with a length field and Payload.
+public function Segment(Code: uint8; Payload: array of uint8): array of uint8;
+requires Payload.Length() <= 65533;
+ensures (R: array of uint8): R.Length() = Payload.Length() + 4;
+begin
+  const Size: int64 := Payload.Length() + 2;
+  const Head: array of uint8 := [
+    255,
+    Code,
+    cast (Size div 256) as uint8,
+    cast (Size mod 256) as uint8
+  ];
+  return Head + Payload;
+end function;
+
+// Start of image.
+public const Start: array of uint8 := [255, 216];
+// End of image.
+public const Finish: array of uint8 := [255, 217];
+
+// Return a single 8-bit quantizer with all entries equal to one.
+public function Quant(): array of uint8;
+ensures (R: array of uint8): R.Length() = 69;
+begin
+  const Id: array of uint8 := [0];
+  return Segment(219, Id + array.CreateFilled(64, cast 1 as uint8));
+end function;
+
+// Return one-bit DC and AC tables with the only symbols DC and AC.
+public function Books(DC: uint8; AC: uint8): array of uint8;
+ensures (R: array of uint8): R.Length() = 40;
+begin
+  var Data: array of uint8 := array.CreateFilled(36, cast 0 as uint8);
+  Data[1] := 1;
+  Data[17] := DC;
+  Data[18] := 16;
+  Data[19] := 1;
+  Data[35] := AC;
+  return Segment(196, Data);
+end function;
+
+// Return a one-row grayscale frame of Width pixels and coding process Kind.
+public function Frame(Kind: uint8; Width: uint8): array of uint8;
+ensures (R: array of uint8): R.Length() = 13;
+begin
+  return Segment(Kind, [8, 0, 1, 0, Width, 1, 1, 17, 0]);
+end function;
+
+// Return the first segment of a scan covering First through Last with approximation Bits.
+public function Scan(First: uint8; Last: uint8; Bits: uint8): array of uint8;
+ensures (R: array of uint8): R.Length() = 10;
+begin
+  return Segment(218, [1, 1, 0, First, Last, Bits]);
+end function;
+
+// Return the tables and one-component frame for process Kind and Width pixels.
+public function Prefix(Kind: uint8; Width: uint8): array of uint8;
+ensures (R: array of uint8): R.Length() = 124;
+begin
+  return Start + Quant() + Books(0, 0) + Frame(Kind, Width);
+end function;
+
+end unit;
+

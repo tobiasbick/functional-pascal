@@ -70,7 +70,6 @@ A [failed voice](session.md) reports its error independently of other voices.
 ## Tests
 
 Run `bin/fpas test --filter Tests.Fpas.Std.Audio.Mp3 tests/fpas/std/audio-tests.fpasproj`.
-See the [reference files and measurements](../../../future/game/audio/mp3.md) for the numerical checks.
 
 - [Mono test signal and split reader](../../../../tests/fpas/std/audio/mp3/signal.fpas)
 - [PCM, seeking and gapless metadata](../../../../tests/fpas/std/audio/mp3/samples.fpas)

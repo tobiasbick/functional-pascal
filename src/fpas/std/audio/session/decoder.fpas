@@ -6,7 +6,6 @@ uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
-uses Std.Audio.Mp3.Reader as Music;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Protocol as Protocol;
 uses Std.Audio.Sources as Sources;
@@ -31,7 +30,7 @@ end record;
 // Fill one read. Short loops need at most two file reads per block.
 function Samples(
   Stream: Sources.Stream;
-  var Cursor: Music.Cursor;
+  var Cursor: Sources.Cursor;
   Order: Read
 ): result of (array of float32, Pcm.AudioError);
 begin
@@ -97,7 +96,7 @@ begin
         return Ok(0);
       end if;
 
-      var Cursor: Music.Cursor := Music.Cursor();
+      var Cursor: Sources.Cursor := Sources.Cursor();
       while true do
         case Boxes.Receive(Orders, $ffffffffffffffff) of
           when Boxes.Delivery.Received(const Order: Read):

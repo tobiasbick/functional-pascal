@@ -41,8 +41,6 @@ Compare `median_ns`, `p99_ns` and `max_ns` in nanoseconds.
 `over` counts blocks taking more than 5333333 ns, the duration of one block rounded down.
 This count measures offline work. Device underruns require a separate playback test.
 
-See the [recorded measurements](../../../future/game/audio/README.md#offline-measurements).
-
 ## Measure playback
 
 Generate the [stereo WAV](examples.md#create-a-stereo-file) and build the [playback benchmark](../../../../benchmarks/audio/playback.fpas)
@@ -97,4 +95,4 @@ bin/fpas profile run --output .temp-data/audio.json benchmarks/audio/playback.fp
 bin/fpas profile run --sample --output .temp-data/device.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav --device
 ```
 
-Compare the [playback results](../../../future/game/audio/playback.md) on the same host and device.
+Compare playback results on the same host and device.

@@ -1,0 +1,202 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Blocks;
+
+uses Std.Graphics.Jpeg.Bits as B;
+uses Std.Graphics.Jpeg.Tables as T;
+
+// Scan parameters shared by all blocks.
+public type Band = record
+  // First coefficient in zigzag order.
+  public First: int64;
+  // Last coefficient, inclusive.
+  public Last: int64;
+  // Previously transmitted low bit or zero for an initial scan.
+  public High: int64;
+  // Bit position sent by this scan.
+  public Low: int64;
+  // Whether end-of-band runs can span blocks.
+  public Progressive: boolean;
+end record;
+
+// Read a first AC transmission, including sequential JPEG.
+function Initial(
+  var Input: B.Reader;
+  Book: T.Book;
+  Range: Band;
+  var Run: int64;
+  var Values: array of int32;
+  Base: int64
+): boolean;
+begin
+  if Run > 0 then
+    Run := Run - 1;
+    return true;
+  end if;
+  var K: int64 := if Range.First = 0 then
+    1
+  else
+    Range.First
+  end if;
+  while K <= Range.Last do
+    const Code: int64 := B.Symbol(var Input, Book);
+    const Skip: int64 := Code div 16;
+    const Width: int64 := Code mod 16;
+    if Input.Failed or (Width > 10) then
+      return false;
+    end if;
+
+    if Width = 0 then
+      if Skip < 15 then
+        if not Range.Progressive and (Skip <> 0) then
+          return false;
+        end if;
+
+        Run := (1 shl Skip) + B.Take(var Input, Skip) - 1;
+        return not Input.Failed;
+      end if;
+
+      K := K + 16;
+      if K > Range.Last + 1 then
+        return false;
+      end if;
+    else
+      K := K + Skip;
+      if K > Range.Last then
+        return false;
+      end if;
+
+      Values[Base + K] := cast (B.Signed(var Input, Width) * (1 shl Range.Low)) as int32;
+      K := K + 1;
+    end if;
+  end while;
+
+  return not Input.Failed;
+end function;
+
+// A run skips only zero coefficients. Nonzero entries still receive one correction bit.
+function Refine(
+  var Input: B.Reader;
+  Book: T.Book;
+  Range: Band;
+  var Run: int64;
+  var Values: array of int32;
+  Base: int64
+): boolean;
+begin
+  const Step: int64 := 1 shl Range.Low;
+  var K: int64 := Range.First;
+  while K <= Range.Last do
+    var Zeros: int64 := 0;
+    var NewValue: int64 := 0;
+    if Run = 0 then
+      const Code: int64 := B.Symbol(var Input, Book);
+      if Input.Failed then
+        return false;
+      end if;
+
+      Zeros := Code div 16;
+      case Code mod 16 of
+        when 0:
+          if Zeros = 15 then
+            Zeros := 16;
+          else
+            Run := (1 shl Zeros) + B.Take(var Input, Zeros);
+            Zeros := 0;
+          end if;
+        when 1:
+          NewValue := if B.Take(var Input, 1) = 0 then
+            -Step
+          else
+            Step
+          end if;
+        else
+          return false;
+      end case;
+    end if;
+
+    while K <= Range.Last do
+      const V: int64 := cast Values[Base + K] as int64;
+      if V <> 0 then
+        if B.Take(var Input, 1) <> 0 then
+          Values[Base + K] := cast (if V > 0 then
+            V + Step
+          else
+            V - Step
+          end if) as int32;
+        end if;
+      elsif Run = 0 then
+        if Zeros = 0 then
+          Values[Base + K] := cast NewValue as int32;
+          NewValue := 0;
+          K := K + 1;
+          break;
+        end if;
+
+        Zeros := Zeros - 1;
+        if (Zeros = 0) and (NewValue = 0) then
+          K := K + 1;
+          break;
+        end if;
+      end if;
+
+      K := K + 1;
+    end while;
+
+    if Input.Failed or (Zeros <> 0) or (NewValue <> 0) then
+      return false;
+    end if;
+
+    if Run > 0 then
+      Run := Run - 1;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Decode Range at Base in Values from Input. Use DC and AC books and update Predictor
+// and the outstanding end-of-band Run. Return false for invalid entropy data.
+public function Read(
+  var Input: B.Reader;
+  DC: T.Book;
+  AC: T.Book;
+  Range: Band;
+  var Predictor: int64;
+  var Run: int64;
+  var Values: array of int32;
+  Base: int64
+): boolean;
+requires (Base >= 0) and (Base <= Values.Length() - 64) and (Range.First >= 0) and (Range.Last <=
+  63);
+begin
+  if Range.First = 0 then
+    if Range.High = 0 then
+      const Width: int64 := B.Symbol(var Input, DC);
+      Predictor := Predictor + B.Signed(var Input, Width);
+      if (Predictor < -2048) or (Predictor > 2047) then
+        return false;
+      end if;
+
+      Values[Base] := cast (Predictor * (1 shl Range.Low)) as int32;
+    else
+      Values[Base] := cast ((cast Values[Base] as int64) or (B.Take(
+        var Input,
+        1
+      ) shl Range.Low)) as int32;
+    end if;
+
+    if Input.Failed or (Range.Last = 0) then
+      return not Input.Failed;
+    end if;
+  end if;
+
+  if Range.High = 0 then
+    return Initial(var Input, AC, Range, var Run, var Values, Base);
+  end if;
+
+  return Refine(var Input, AC, Range, var Run, var Values, Base);
+end function;
+
+end unit;
+

@@ -1,0 +1,112 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Tables;
+
+uses Std.Graphics.Jpeg.Model as M;
+
+// Canonical prefix code ranges indexed by bit length.
+public type Book = record
+  // Exclusive upper bound of assigned codes.
+  public Past: array of int64 := [];
+  // Add this offset to a matched code to get its symbol index.
+  public Offset: array of int64 := [];
+  // Symbols in canonical order.
+  public Values: array of uint8 := [];
+end record;
+
+// Tables available to the next scan.
+public type Set = record
+  // Up to four quantizers in zigzag order.
+  public Quant: array of array of int64 := [[], [], [], []];
+  // Whether each active table uses 16-bit precision.
+  public Wide: array of boolean := [false, false, false, false];
+  // Four DC books followed by four AC books.
+  public Books: array of Book := array.CreateFilled(8, Book());
+end record;
+
+// Install all quantizers in Data into State. Return false for a malformed table.
+public function Quantizers(Data: array of uint8; var State: Set): boolean;
+begin
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Code: int64 := cast Data[At] as int64;
+    const Id: int64 := Code mod 16;
+    const Size: int64 := 1 + Code div 16;
+    At := At + 1;
+    if (Id > 3) or (Size > 2) or (At + 64 * Size > Data.Length()) then
+      return false;
+    end if;
+    var Values: array of int64 := array.CreateFilled(64, cast 0 as int64);
+    for I: int64 := 0 to 63 do
+      const V: int64 := if Size = 1 then
+        cast Data[At] as int64
+      else
+        M.Word(Data, At)
+      end if;
+      if V = 0 then
+        return false;
+      end if;
+
+      Values[I] := V;
+      At := At + Size;
+    end for;
+
+    State.Quant[Id] := Values;
+    State.Wide[Id] := Size = 2;
+  end while;
+
+  return At > 0;
+end function;
+
+// Install all Huffman books in Data into State. Reject oversubscribed trees and all-ones codes.
+public function Huffman(Data: array of uint8; var State: Set): boolean;
+begin
+  var At: int64 := 0;
+  while At < Data.Length() do
+    if At + 17 > Data.Length() then
+      return false;
+    end if;
+    const Kind: int64 := cast Data[At] as int64;
+    if (Kind > 19) or (Kind mod 16 > 3) then
+      return false;
+    end if;
+    const Id: int64 := 4 * (Kind div 16) + Kind mod 16;
+    var Past: array of int64 := array.CreateFilled(17, cast 0 as int64);
+    var Offset: array of int64 := Past;
+    var Code: int64 := 0;
+    var Total: int64 := 0;
+    for I: int64 := 1 to 16 do
+      const N: int64 := cast Data[At + I] as int64;
+      Offset[I] := Total - Code;
+      Code := Code + N;
+      if Code >= (1 shl I) then
+        return false;
+      end if;
+
+      Past[I] := Code;
+      Code := Code * 2;
+      Total := Total + N;
+    end for;
+
+    At := At + 17;
+    if (Total = 0) or (Total > 256) or (At + Total > Data.Length()) then
+      return false;
+    end if;
+
+    if Id < 4 then
+      for I: int64 := At to At + Total - 1 do
+        if Data[I] > 11 then
+          return false;
+        end if;
+      end for;
+    end if;
+
+    State.Books[Id] := Book(Past := Past, Offset := Offset, Values := Data[At..At + Total - 1]);
+    At := At + Total;
+  end while;
+
+  return At > 0;
+end function;
+
+end unit;
+

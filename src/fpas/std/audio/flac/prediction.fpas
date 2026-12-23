@@ -1,0 +1,176 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Prediction;
+
+uses Std.Audio.Flac.Bits as B;
+
+function Residuals(var Input: B.Reader; Order: int64; var Values: array of int64): boolean;
+begin
+  const Method: int64 := B.Take(var Input, 2);
+  const Parts: int64 := 1 shl B.Take(var Input, 4);
+  const Count: int64 := Values.Length() div Parts;
+  if (Method > 1) or (Count <= Order) or (Count * Parts <> Values.Length()) then
+    return false;
+  end if;
+  const Width: int64 := 4 + Method;
+  var I: int64 := Order;
+  for Part: int64 := 1 to Parts do
+    const Param: int64 := B.Take(var Input, Width);
+    const Past: int64 := Part * Count;
+    if Param = (1 shl Width) - 1 then
+      const Raw: int64 := B.Take(var Input, 5);
+      while I < Past do
+        Values[I] := B.Signed(var Input, Raw);
+        I := I + 1;
+      end while;
+    else
+      const Max: int64 := $FFFFFFFE shr Param;
+      while I < Past do
+        const Q: int64 := B.Unary(var Input, Max);
+        if Q < 0 then
+          return false;
+        end if;
+        const Folded: int64 := (Q shl Param) + B.Take(var Input, Param);
+        if Folded > $FFFFFFFE then
+          return false;
+        end if;
+
+        Values[I] := if (Folded and 1) = 0 then
+          Folded shr 1
+        else
+          -1 - (Folded shr 1)
+        end if;
+        I := I + 1;
+      end while;
+    end if;
+
+    if Input.Short then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Fixed(Order: int64): array of int64;
+begin
+  return case Order of
+    when 1: [1];
+    when 2: [2, -1];
+    when 3: [3, -3, 1];
+    when 4: [4, -6, 4, -1];
+    else [];
+  end case;
+end function;
+
+function Predict(
+  var Input: B.Reader;
+  Kind: int64;
+  Width: int64;
+  var Values: array of int64
+): boolean;
+begin
+  const Order: int64 := if Kind < 32 then
+    Kind - 8
+  else
+    Kind - 31
+  end if;
+  if Order >= Values.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Order - 1 do
+    Values[I] := B.Signed(var Input, Width);
+  end for;
+  var Coeff: array of int64 := [];
+  var Shift: int64 := 0;
+  if Kind < 32 then
+    Coeff := Fixed(Order);
+  else
+    const Precision: int64 := B.Take(var Input, 4) + 1;
+    Shift := B.Signed(var Input, 5);
+    if (Precision = 16) or (Shift < 0) then
+      return false;
+    end if;
+
+    Coeff := array.CreateFilled(Order, cast 0 as int64);
+    for I: int64 := 0 to Order - 1 do
+      Coeff[I] := B.Signed(var Input, Precision);
+    end for;
+  end if;
+
+  if Input.Short or not Residuals(var Input, Order, var Values) then
+    return false;
+  end if;
+
+  // A 33-bit side sample times 32 signed 15-bit coefficients fits in int64.
+  const Bound: int64 := 1 shl (Width - 1);
+  const Scale: int64 := 1 shl Shift;
+  for I: int64 := Order to Values.Length() - 1 do
+    var Sum: int64 := 0;
+    for K: int64 := 0 to Order - 1 do
+      Sum := Sum + Coeff[K] * Values[I - K - 1];
+    end for;
+    const Estimate: int64 := if Sum >= 0 then
+      Sum div Scale
+    else
+      -1 - ((-1 - Sum) div Scale)
+    end if;
+    const V: int64 := Values[I] + Estimate;
+    if (V < -Bound) or (V >= Bound) then
+      return false;
+    end if;
+
+    Values[I] := V;
+  end for;
+
+  return true;
+end function;
+
+// Decode one subframe of Depth bits from Input into Values. Restore any wasted low bits.
+// Return false for a reserved type, an invalid residual or an out-of-range prediction.
+public function Decode(var Input: B.Reader; Depth: int64; var Values: array of int64): boolean;
+requires (Depth >= 4) and (Depth <= 33) and (Values.Length() > 0);
+begin
+  const Head: int64 := B.Take(var Input, 8);
+  const Kind: int64 := Head div 2;
+  if Input.Short or (Kind >= 64) then
+    return false;
+  end if;
+  var Wasted: int64 := 0;
+  if Head mod 2 <> 0 then
+    Wasted := 1 + B.Unary(var Input, Depth - 2);
+    if Wasted = 0 then
+      return false;
+    end if;
+  end if;
+  const Width: int64 := Depth - Wasted;
+  if Kind = 0 then
+    const Value: int64 := B.Signed(var Input, Width);
+    for I: int64 := 0 to Values.Length() - 1 do
+      Values[I] := Value;
+    end for;
+  elsif Kind = 1 then
+    for I: int64 := 0 to Values.Length() - 1 do
+      Values[I] := B.Signed(var Input, Width);
+    end for;
+  elsif ((Kind >= 8) and (Kind <= 12)) or (Kind >= 32) then
+    if not Predict(var Input, Kind, Width, var Values) then
+      return false;
+    end if;
+  else
+    return false;
+  end if;
+
+  if Wasted > 0 then
+    const Factor: int64 := 1 shl Wasted;
+    for I: int64 := 0 to Values.Length() - 1 do
+      Values[I] := Values[I] * Factor;
+    end for;
+  end if;
+
+  return not Input.Short;
+end function;
+
+end unit;
+

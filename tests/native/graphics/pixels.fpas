@@ -300,6 +300,11 @@ begin
     end for;
   end for;
 
+  for Encoded: boolean in [false, true] do
+    const Photo: G.Texture := Textures.Upload(Context, Scenes.Photo(Encoded)).Unwrap();
+    Check(Context, 63, Scenes.Photograph(Photo));
+  end for;
+
   Descriptors.Close(Context);
   Textures.Collect(Context, true);
 end procedure;
@@ -317,7 +322,7 @@ begin
     Window.Options(Title := 'FPAS offscreen pixels', Width := 320, Height := 180)
   ).Unwrap();
   discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
-  Console.WriteLn('378 offscreen pixel comparisons passed');
+  Console.WriteLn('384 offscreen pixel comparisons passed');
 end;
 
 end program;

@@ -1,0 +1,138 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Seek;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Flac.Header as H;
+uses Std.Audio.Flac.Metadata as M;
+uses Std.Audio.Pcm as P;
+
+// Read a single frame header at Offset through ReadAt in Song.
+public function Header(
+  Song: M.Track;
+  ReadAt: IO.Reader;
+  Offset: int64
+): result of (H.Info, P.AudioError);
+requires (Offset >= Song.Start) and (Offset < Song.Size);
+begin
+  const Left: int64 := Song.Size - Offset;
+  return H.Parse(
+    try IO.Exact(
+      ReadAt, Offset, if Left < 16 then
+        Left
+      else
+        16
+      end if
+    ), 0, Song
+  );
+end function;
+
+// Look for a plausible header after At. Ignore sync-like payload bytes without a valid header CRC.
+function Probe(
+  Song: M.Track;
+  ReadAt: IO.Reader;
+  At: int64;
+  Past: int64
+): result of (option of M.Mark, P.AudioError);
+begin
+  var Pos: int64 := At;
+  while Pos + 6 <= Past do
+    const N: int64 := if Past - Pos > 65536 then
+      65536
+    else
+      Past - Pos
+    end if;
+    const Data: array of uint8 := try IO.Exact(ReadAt, Pos, N);
+    const Last: int64 := if Pos + N = Past then
+      N - 6
+    else
+      N - 16
+    end if;
+    for I: int64 := 0 to Last do
+      if (Data[I] = 255) and ((cast Data[I + 1] as int64) in [248, 249]) then
+        case H.Parse(Data, I, Song) of
+          when Ok(const Item: H.Info):
+            if (Item.Variable = Song.Variable) and (Item.First + Item.Count <= Song.Length) then
+              return Ok(
+                Some(
+                  M.Mark(Sample := Item.First, Offset := Pos + I - Song.Start, Count := Item.Count)
+                )
+              );
+            end if;
+          when Error(_):
+            null;
+        end case;
+      end if;
+    end for;
+
+    if Pos + N = Past then
+      break;
+    end if;
+
+    Pos := Pos + N - 15;
+  end while;
+
+  return Ok(None);
+end function;
+
+// Find an anchor at or before Target in Song through ReadAt.
+// Narrow long seek-table gaps by byte position. The decoder verifies the selected frame.
+public function Locate(
+  Song: M.Track;
+  ReadAt: IO.Reader;
+  Target: int64
+): result of (M.Mark, P.AudioError);
+requires (Target >= 0) and (Target < Song.Length);
+ensures (R: result of (M.Mark, P.AudioError)): not R.IsOk() or (R.Unwrap().Sample <= Target);
+begin
+  var Point: M.Mark := M.Mark(Sample := 0, Offset := 0, Count := 0);
+  var Past: int64 := Song.Size;
+  var Lo: int64 := 0;
+  var Hi: int64 := Song.Marks.Length();
+  while Lo < Hi do
+    const Mid: int64 := (Lo + Hi) div 2;
+    if Song.Marks[Mid].Sample <= Target then
+      Lo := Mid + 1;
+    else
+      Hi := Mid;
+    end if;
+  end while;
+
+  if Lo < Song.Marks.Length() then
+    Past := Song.Start + Song.Marks[Lo].Offset;
+  end if;
+
+  if Lo > 0 then
+    Point := Song.Marks[Lo - 1];
+    const Item: H.Info := try Header(Song, ReadAt, Song.Start + Point.Offset);
+    if (Item.First <> Point.Sample) or (Item.Count <> Point.Count) or (Item.Variable <>
+      Song.Variable)
+    then
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end if;
+
+  while (Target - Point.Sample > Song.Maximum) and (Past - Song.Start - Point.Offset > 65536) do
+    const At: int64 := (Song.Start + Point.Offset + Past) div 2;
+    const Candidate: option of M.Mark := try Probe(Song, ReadAt, At, Past);
+    if Candidate is None then
+      Past := At;
+      continue;
+    end if;
+    const Found: M.Mark := Candidate.Unwrap();
+    if Found.Sample <= Point.Sample then
+      break;
+    end if;
+
+    if Found.Sample <= Target then
+      Point := Found;
+    else
+      Past := At;
+    end if;
+  end while;
+
+  return Ok(Point);
+end function;
+
+end unit;
+

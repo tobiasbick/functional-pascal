@@ -74,7 +74,7 @@ begin
       when Ok(const Count: int64):
         Console.WriteLn($"{Count} playback endpoints");
         Console.WriteLn(
-          'Pass --probe, --tone or a WAV or MP3 path followed by an optional output ID.'
+          'Pass --probe, --tone or a WAV, MP3 or FLAC path followed by an optional output ID.'
         );
       when Error(const Problem: A.AudioError):
         Console.WriteErrorLn(Problem);
@@ -82,7 +82,7 @@ begin
     end case;
   elsif (Args.Length() > 2) or (Args[0] = '') then
     Console.WriteErrorLn(
-      'Pass --probe, --tone or a WAV or MP3 path followed by an optional output ID.'
+      'Pass --probe, --tone or a WAV, MP3 or FLAC path followed by an optional output ID.'
     );
     Process.SetExitCode(2);
   else

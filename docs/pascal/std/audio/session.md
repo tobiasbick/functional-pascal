@@ -61,7 +61,7 @@ It handles up to 64 messages before it checks the device again. Decoder replies 
 | Call on the session | Successful result |
 | --- | --- |
 | `Play(Sound, Settings)` | A reserved `Voice` for a nonempty `Clip` and valid [`Playback` settings](mixer.md#control-a-voice) |
-| `PlayStream(Path, Settings)` | A reserved `Voice` for a WAV or MP3 file. The decoder opens `Path` on its own thread. |
+| `PlayStream(Path, Settings)` | A reserved `Voice` for a WAV, MP3 or FLAC file. The decoder opens `Path` on its own thread. |
 | `Control(Id, Action)` | `true` when the queue accepts the [`Change`](mixer.md#control-a-voice) |
 | `SetBusGain(Group, Gain, Frames)` | `true` when the queue accepts the gain ramp |
 | `Poll()` | The oldest unread `Event` in `Some`, or `None` when the queue is empty |
@@ -72,7 +72,7 @@ It handles up to 64 messages before it checks the device again. Decoder replies 
 
 `Play`, `Control`, `SetBusGain` and `Poll` return without waiting for the worker.
 You can send commands as soon as `Play` or `PlayStream` returns the ID.
-The caller can use one immutable clip for several voices. Load [WAV](wav.md) or [MP3](mp3.md) clips before calling `Play`.
+The caller can use one immutable clip for several voices. Load [WAV](wav.md), [MP3](mp3.md) or [FLAC](flac.md) clips before calling `Play`.
 A [PCM feed](mixer.md#supply-a-feed) belongs to an offline mixer.
 
 `Advance` on a native device and `WaitIdle` on a simulated device return `InvalidState`.
@@ -108,8 +108,9 @@ Use the [playback benchmark](benchmark.md#measure-playback) to measure the time 
 
 ## Stream an audio file
 
-Use `Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music))` for long [WAV](wav.md) or [MP3](mp3.md) files.
+Use `Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music))` for long [WAV](wav.md), [MP3](mp3.md) or [FLAC](flac.md) files.
 For MP3 the decoder scans the frame headers before prefill. Seek and loop positions use the decoded timeline after trimming.
+For FLAC, the decoder reads the metadata and the first frame header before prefill. If the total frame count is unknown, it scans all frames first.
 Keep the file unchanged while it plays. The [music example](examples.md#stream-music-with-effects) uses `Threads.Run` with a limit of two.
 Choose a limit of at least three for two simultaneous tracks in one session.
 

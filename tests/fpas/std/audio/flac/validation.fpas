@@ -1,0 +1,89 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Tests.Fpas.Std.Audio.Flac.Validation;
+
+uses Std.Audio as A;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Flac.Signal as F;
+
+function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+begin
+  return A.Clip.Decode(Data, A.Limits());
+end function;
+
+@Test.Fact
+procedure RejectsShortFieldsAndPartialFrames();
+begin
+  const Data: array of uint8 := F.Wide();
+  for I: int64 := 0 to Data.Length() - 2 do
+    Assert.IsFalse(Decode(Data[0..I]).IsOk());
+  end for;
+
+  Assert.IsTrue(Decode(Data + [cast 0 as uint8]) is Error(A.AudioError.InvalidData));
+  Assert.IsTrue(Decode(Data[0..90]) is Error(A.AudioError.Truncated));
+end procedure;
+
+@Test.Fact
+procedure ChecksMetadataLengthsLayoutsAndSeekOrder();
+begin
+  const File: array of uint8 := F.Ramp();
+  var Data: array of uint8 := File;
+  Data[4] := 1;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[7] := 33;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[8] := 0;
+  Data[9] := 15;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[20] := 4;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.Unsupported));
+  Data := File;
+  Data[45] := 35;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[70] := 2;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[122] := 4;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := File;
+  Data[83] := 255;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.Truncated));
+end procedure;
+
+@Test.Fact
+procedure RejectsHeaderAndFrameCrcErrorsWithoutADigest();
+begin
+  var Data: array of uint8 := F.Ramp();
+  for I: int64 := 26 to 41 do
+    Data[I] := 0;
+  end for;
+
+  Assert.IsTrue(Decode(Data).IsOk());
+  const Offsets: array of int64 := [126, 127, 131, 132, 135, 170, 171, 172, 754];
+  for Offset: int64 in Offsets do
+    var Bad: array of uint8 := Data;
+    Bad[Offset] := Bad[Offset] xor 1;
+    Assert.IsTrue(Decode(Bad) is Error(A.AudioError.InvalidData));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DetectsAnIncorrectTotalAndDuplicateMetadata();
+begin
+  var Data: array of uint8 := F.Ramp();
+  Data[25] := 129;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.Truncated));
+  Data[25] := 127;
+  Assert.IsTrue(Decode(Data) is Error(A.AudioError.InvalidData));
+  Data := F.Ramp();
+  Assert.IsTrue(Decode(Data[0..81] + Data[42..754]) is Error(A.AudioError.InvalidData));
+end procedure;
+
+end unit;
+

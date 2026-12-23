@@ -86,7 +86,7 @@ end function;
 begin
   const Args: array of string := Process.Arguments();
   if (Args.Length() <> 1) or (Args[0].Length() = 0) then
-    Console.WriteErrorLn('Pass a WAV or MP3 file to measure');
+    Console.WriteErrorLn('Pass a WAV, MP3 or FLAC file to measure');
     Process.SetExitCode(2);
   else
     case Run(Args[0]) of

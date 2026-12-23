@@ -1,0 +1,135 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Tests.Fpas.Std.Audio.Flac.Playback;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Audio.Flac.Signal as Signal;
+
+function Next(Audio: A.Session): A.Event;
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    case Audio.Poll() of
+      when Some(const Item: A.Event):
+        return Item;
+      when None:
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end case;
+  end while;
+
+  panic('No decoder event');
+end function;
+
+function Exercise(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'song-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  const Bytes: array of uint8 := Signal.Ramp();
+  discard File.WriteBytes(Path, Bytes).Unwrap();
+  const Pcm: array of float32 := (try A.Clip.Load(Path, A.Limits())).Samples();
+  using const Audio: A.Session := try A.Session.OpenSimulated(
+    Within,
+    A.Options(BlockFrames := 2048)
+  );
+  const Loop: A.Loop := A.Loop(First := 996, Past := 1087);
+  const Song: A.Voice := try Audio.PlayStream(Path, A.Playback(Repeat := Some(Loop)));
+  Assert.Equal(A.Event.Started(Song, 0), Next(Audio));
+  const Block: A.Block := try Audio.Advance(2048);
+  Assert.Equal(0, Block.Starved);
+  for I: int64 := 0 to 2047 do
+    const J: int64 := if I < 1087 then
+      I
+    else
+      996 + (I - 1087) mod 91
+    end if;
+    Assert.Equal(Pcm[J], Block.Samples[I * 2]);
+  end for;
+
+  discard try Audio.Control(Song, A.Change.Seek(1059));
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
+    const After: A.Block := try Audio.Advance(1);
+    if After.Samples[0] <> 0.0 then
+      Assert.Equal(Pcm[1059], After.Samples[0]);
+      Audio.Close();
+      return Ok(1);
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end while;
+
+  panic('Seek did not finish');
+end function;
+
+@Test.Fact
+procedure LoopsAcrossCompressedFramesAndReplacesQueuedAudio();
+begin
+  Assert.Equal(1, Threads.Run(Exercise, 2).Unwrap());
+end procedure;
+
+function FailOne(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'broken-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  var Bytes: array of uint8 := Signal.Ramp();
+  Bytes[171] := Bytes[171] xor 1;
+  discard File.WriteBytes(Path, Bytes).Unwrap();
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [0.25, 0.5]);
+  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  Assert.Equal(A.Event.Started(Id, 0), Next(Audio));
+  const Bad: A.Voice := try Audio.PlayStream(Path, A.Playback());
+  Assert.Equal(A.Event.Failed(Bad, A.AudioError.InvalidData, 0), Next(Audio));
+  const Block: A.Block := try Audio.Advance(2);
+  Assert.Equal(cast 0.25 as float32, Block.Samples[0]);
+  Assert.Equal(cast 0.5 as float32, Block.Samples[2]);
+  return Ok(2);
+end function;
+
+@Test.Fact
+procedure KeepsOtherVoicesRunningOnChecksumFailure();
+begin
+  Assert.Equal(2, Threads.Run(FailOne, 2).Unwrap());
+end procedure;
+
+function Drain(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'flac-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteBytes(Path, Signal.Ramp()).Unwrap();
+  using const Audio: A.Session := try A.Session.Open(Within, A.Options());
+  const Id: A.Voice := try Audio.PlayStream(Path, A.Playback(Gain := 0.0));
+  Assert.IsTrue(try Audio.WaitIdle(5000));
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  const Stats: A.Measurements := try Audio.Measure();
+  Assert.Equal(0, Stats.Starved);
+  case Audio.Poll().Unwrap() of
+    when A.Event.Ended(const Done: A.Completion):
+      Assert.Equal(Id, Done.Id);
+      Assert.Equal(A.EndReason.Completed, Done.Reason);
+      return Ok(Done.Position.Frame);
+    when A.Event.Started(_, _), A.Event.Rejected(_, _, _, _), A.Event.Failed(_, _, _), A.Event.OutputFailed(_, _):
+      panic('Expected the FLAC stream to drain');
+  end case;
+end function;
+
+@Test.Fact
+@Test.TimeLimit(15000)
+procedure DrainsAllSourceFramesOnTheSelectedDeviceWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+    Assert.Equal(3456, Threads.Run(Drain, 2).Unwrap());
+  end if;
+end procedure;
+
+end unit;
+

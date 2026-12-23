@@ -102,4 +102,4 @@ With `--once --turns`, expect step zero. With `--once --guide`, expect `Modal [m
 | [Islands](../../../../examples/std/game/harbor/harbor/art/islands.fpas) | Draw the terrain, buildings and piers. |
 | [Replay](../../../../examples/std/game/harbor/harbor/checks.fpas) | Compare both input sequences with their expected game and UI states. |
 
-[Game tests](testing.md#check-game-controls) · [Verification results](../../../future/game/engine.md#game-ui-verification)
+[Game tests](testing.md#check-game-controls)

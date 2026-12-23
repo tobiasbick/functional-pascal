@@ -1,0 +1,60 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Tests.Fpas.Std.Audio.Flac.Signal;
+
+uses Std.Encoding.Base64 as B;
+
+function Bytes(Text: string): array of uint8;
+begin
+  return B.Decode(Text.ToUtf8Bytes(), B.Alphabet.Standard, B.Padding.Required).Unwrap();
+end function;
+
+// Return the 48 kHz mono ramp with a seek table and fixed prediction.
+public function Ramp(): array of uint8;
+ensures (R: array of uint8): R.Length() = 755;
+begin
+  return Bytes(
+    'ZkxhQwAAACIBAAEAAAAfAAAuC7gA8AAADYBbTiRMg2eUcnyfzJxNkHZFAwAAJAAAAAAAAAIAAAAAAAAAAFwBAAAA' +
+    'AAAAAAQAAAAAAAAAALgBAIQAACggAAAAcmVmZXJlbmNlIGxpYkZMQUMgMS41LjAgMjAyNTAyMTEAAAAA//iKCACu' +
+    'FQ8A4CAH/////////////////////////////////////////+BqUf/4iggBqRUIAAAgB///////////////////' +
+    '///////////////////////gZIj/+IoIAqAVDwDgIAf/////////////////////////////////////////4FlG' +
+    '//iKCAOnFQgAACAH/////////////////////////////////////////+BXn//4iggEshUPAOAgB///////////' +
+    '///////////////////////////////gDH//+IoIBbUVCAAAIAf/////////////////////////////////////' +
+    '////4AKm//iKCAa8FQ8A4CAH/////////////////////////////////////////+A/aP/4iggHuxUIAAAgB///' +
+    '///////////////////////////////////////gMbH/+IoICJYVDwDgIAf/////////////////////////////' +
+    '////////////4KYN//iKCAmRFQgAACAH/////////////////////////////////////////+Co1P/4iggKmBUP' +
+    'AOAgB//////////////////////////////////////////glRr/+IoIC58VCAAAIAf/////////////////////' +
+    '////////////////////4JvD//iKCAyKFQ8A4CAH/////////////////////////////////////////+DAI//4' +
+    'aggNf7QVCAAAIAf////////////////////g550='
+  );
+end function;
+
+// Return two 32-bit channels with a 33-bit side subframe.
+public function Wide(): array of uint8;
+ensures (R: array of uint8): R.Length() = 311;
+begin
+  return Bytes(
+    'ZkxhQwAAACIAIAAgAABCAACfC7gD8AAAACuLN8evCFzIDDufNRO4u3NPhAAAKCAAAAByZWZlcmVuY2UgbGliRkxB' +
+    'QyAxLjUuMCAyMDI1MDIxMQAAAAD/+GquAB9PEv////8ADMzMwATMzMwATMgUAAAABnu8AAV7vAAD3M0AAn3eAAFG' +
+    'qsAAxzNAAHWIkABDu8AAJlmcABVqrAAL1EUABnmaAANEiMAAJiJAACUAEAAbd4AAEjd8AAtZnAAGy70AA/VWAAIC' +
+    'ZsABJRFAAKR3kABbM0AAMhVcABtIjAABwzUAAXESAADARMAAhABAAFPvEAAwKCT/+GquAQoxEgAAAAIADMwATIEu' +
+    '8AAB3zPAARN3wACbqtAAVszgAC/iLAAYLvQADTZpAACqrAAAnRHAAHJmwABAbnI='
+  );
+end function;
+
+// Return a 24-bit mono sine encoded with linear prediction.
+public function Sine(): array of uint8;
+ensures (R: array of uint8): R.Length() = 345;
+begin
+  return Bytes(
+    'ZkxhQwAAACIBAAEAAAAaAAB2CsRBcAAAAhGQ959Z8vE56gIrEpam7gbChAAAKCAAAAByZWZlcmVuY2UgbGliRkxB' +
+    'QyAxLjUuMCAyMDI1MDIxMQAAAAD/+IkMAEdFAQAAAkMEe8UtIqsDXQBpZbJzJ3GTqioooiSIiwsKUsu6jL7r1Qmh' +
+    'RQiwkQpEWJYpcnc18y+IylJCiIkhIkhMSy1TWjJppqMllQkiQsSQpCJRYuuTro180mUlEUIoRQiiUVE1pyd09Mml' +
+    'lpFEkKz8//iJDAFARQHwcvEi8h7FLT6pQ2QASRZCYtImly1p1aZVIqSJZJQoksUtLlarIxNVKUkiyRSLFoWVkrLl' +
+    'rqk0lZZSSUSKExRaWWlrU161qlqJi0UkWJKRJahNZdrTEYjFSIyUUiiiwsixaS5VVky6lKDOqP/4aQwCEOwZAfi6' +
+    '9sj1BvN9ALyuhZXy55se'
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,136 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Bits;
+
+uses Std.Graphics.Jpeg.Tables as T;
+
+// Entropy reader. Stop at a marker without consuming it.
+public type Reader = record
+  // Complete encoded image.
+  public Data: array of uint8;
+  // Next unread byte.
+  public At: int64;
+  // Remaining low bits of the current byte.
+  public Value: int64 := 0;
+  // Number of unread bits.
+  public Left: int64 := 0;
+  // Whether a read failed.
+  public Failed: boolean := false;
+  // Whether the failure was at the physical end.
+  public Short: boolean := false;
+end record;
+
+// Consume Count bits from Input, most significant bit first. Flag an incomplete read.
+public function Take(var Input: Reader; Count: int64): int64;
+requires (Count >= 0) and (Count <= 16);
+ensures (N: int64): (N >= 0) and (N < (1 shl Count));
+begin
+  if Input.Failed then
+    return 0;
+  end if;
+
+  while Input.Left < Count do
+    if Input.At >= Input.Data.Length() then
+      Input.Short := true;
+      Input.Failed := true;
+      return 0;
+    end if;
+    const V: int64 := cast Input.Data[Input.At] as int64;
+    if V = 255 then
+      if (Input.At + 1 >= Input.Data.Length()) or (Input.Data[Input.At + 1] <> 0) then
+        Input.Short := Input.At + 1 >= Input.Data.Length();
+        Input.Failed := true;
+        return 0;
+      end if;
+
+      Input.At := Input.At + 1;
+    end if;
+
+    Input.At := Input.At + 1;
+    Input.Value := Input.Value * 256 + V;
+    Input.Left := Input.Left + 8;
+  end while;
+
+  Input.Left := Input.Left - Count;
+  const N: int64 := Input.Value shr Input.Left;
+  Input.Value := Input.Value and ((1 shl Input.Left) - 1);
+  return N;
+end function;
+
+// Return a signed amplitude of Width bits from Input using JPEG sign extension.
+public function Signed(var Input: Reader; Width: int64): int64;
+requires (Width >= 0) and (Width <= 11);
+begin
+  if Width = 0 then
+    return 0;
+  end if;
+  const N: int64 := Take(var Input, Width);
+  return if N < (1 shl (Width - 1)) then
+    N + 1 - (1 shl Width)
+  else
+    N
+  end if;
+end function;
+
+// Decode one symbol from Input with Book. Mark invalid prefixes as failures.
+public function Symbol(var Input: Reader; Book: T.Book): int64;
+requires Book.Values.Length() > 0;
+begin
+  var Code: int64 := 0;
+  for I: int64 := 1 to 16 do
+    Code := Code * 2 + Take(var Input, 1);
+    if Input.Failed then
+      return 0;
+    end if;
+
+    if Code < Book.Past[I] then
+      return cast Book.Values[Book.Offset[I] + Code] as int64;
+    end if;
+  end for;
+
+  Input.Failed := true;
+  return 0;
+end function;
+
+// Check the final one bits of Input and optionally consume restart marker Number.
+public function Boundary(var Input: Reader; Number: int64): boolean;
+requires (Number >= -1) and (Number <= 7);
+begin
+  if Input.Failed or (Input.Value <> (1 shl Input.Left) - 1) then
+    return false;
+  end if;
+
+  Input.Left := 0;
+  Input.Value := 0;
+  if Input.At + 1 >= Input.Data.Length() then
+    Input.Short := true;
+    return false;
+  end if;
+
+  if Input.Data[Input.At] <> 255 then
+    return false;
+  end if;
+
+  if Number < 0 then
+    return true;
+  end if;
+
+  while (Input.At < Input.Data.Length()) and (Input.Data[Input.At] = 255) do
+    Input.At := Input.At + 1;
+  end while;
+
+  if Input.At >= Input.Data.Length() then
+    Input.Short := true;
+    return false;
+  end if;
+
+  if (cast Input.Data[Input.At] as int64) <> 208 + Number then
+    return false;
+  end if;
+
+  Input.At := Input.At + 1;
+  return true;
+end function;
+
+end unit;
+

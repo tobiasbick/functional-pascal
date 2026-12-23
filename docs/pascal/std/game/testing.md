@@ -151,7 +151,7 @@ bin/fpas run examples/std/game/isles/relay.fpas -- --headless
 6. Pump 144 idle passes after the initial frame. Expect no tick, deadline, effect or redraw.
    With a device, measure each idle mode for another 125 ms. Expect zero commands, mixed frames and blocks.
 
-For an [extended checkpoint comparison](../../../future/game/engine.md#scenario-verification), include the initial and final steps.
+For an extended checkpoint comparison, include the initial and final steps.
 At each boundary, copy the session, pause the copy and [restore its checkpoint](../game.md#save-a-step).
 Verify that `Step` rejects the pause. Resume the copy and compare every remaining state and effect with the uninterrupted run.
 For each island projection, repeat the comparison with an active and a paused JSON checkpoint.
@@ -213,4 +213,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification) · [Game UI results](../../../future/game/engine.md#game-ui-verification) · [Scenario results](../../../future/game/engine.md#scenario-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md)

@@ -29,7 +29,6 @@ The [indexed path](vulkan/batches.md) uses the default capacity of 16384.
 Use FIFO presentation. Discard eight warm-up presentations. Measure 61 presented frames.
 The program verifies each draw count and the visible instance count.
 It rejects unexpected uploads during measurement and a geometry buffer smaller than the requested size.
-The [acceptance results](../../../future/game/graphics.md#sprite-measurements) include the reference run.
 
 ## Read the output
 

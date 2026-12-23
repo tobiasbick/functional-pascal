@@ -1,0 +1,224 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Scans;
+
+uses Std.Graphics.Jpeg.Bits as B;
+uses Std.Graphics.Jpeg.Blocks as Blocks;
+uses Std.Graphics.Jpeg.Model as M;
+uses Std.Graphics.Jpeg.Tables as T;
+
+type Selection = record
+  Index: int64;
+  DC: T.Book;
+  AC: T.Book;
+end record;
+
+function Select(
+  Data: array of uint8;
+  Range: Blocks.Band;
+  Tables: T.Set;
+  var Image: M.Frame
+): result of (array of Selection, M.JpegError);
+begin
+  var Items: array of Selection := [];
+  var BlocksPerUnit: int64 := 0;
+  for I: int64 := 0 to (cast Data[0] as int64) - 1 do
+    const Id: int64 := cast Data[1 + 2 * I] as int64;
+    const Books: int64 := cast Data[2 + 2 * I] as int64;
+    const D: int64 := Books div 16;
+    const A: int64 := Books mod 16;
+    const Limit: int64 := if Image.Progressive then
+      3
+    else
+      1
+    end if;
+    if (D > Limit) or (A > Limit) or ((Range.First > 0) and (D <> 0)) or ((Range.Last = 0) and (A <>
+      0))
+    then
+      return Error(M.JpegError.InvalidScan);
+    end if;
+    var Index: int64 := 0;
+    while (Index < Image.Planes.Length()) and (Image.Planes[Index].Id <> Id) do
+      Index := Index + 1;
+    end while;
+
+    if Index = Image.Planes.Length() then
+      return Error(M.JpegError.InvalidScan);
+    end if;
+    var Plane: M.Plane := Image.Planes[Index];
+    BlocksPerUnit := BlocksPerUnit + Plane.H * Plane.V;
+    if (Data[0] > 1) and (BlocksPerUnit > 10) then
+      return Error(M.JpegError.InvalidScan);
+    end if;
+
+    if (Range.First > 0) and (Plane.Bits[0] < 0) then
+      return Error(M.JpegError.InvalidScan);
+    end if;
+
+    for K: int64 := Range.First to Range.Last do
+      if Plane.Bits[K] <> (if Range.High = 0 then
+        -1
+      else
+        Range.High
+      end if)
+      then
+        return Error(M.JpegError.InvalidScan);
+      end if;
+
+      Plane.Bits[K] := Range.Low;
+    end for;
+
+    if Plane.Quant.Length() = 0 then
+      if not Image.Progressive and Tables.Wide[Plane.Table] then
+        return Error(M.JpegError.InvalidTable);
+      end if;
+
+      Plane.Quant := Tables.Quant[Plane.Table];
+    end if;
+
+    if (Plane.Quant.Length() = 0) or ((Range.First = 0) and (Range.High = 0) and (Tables.Books[
+      D
+    ].Values.Length() = 0))
+      or ((Range.Last > 0) and (Tables.Books[A + 4].Values.Length() = 0))
+    then
+      return Error(M.JpegError.InvalidTable);
+    end if;
+
+    Image.Planes[Index] := Plane;
+    Items := Items + [Selection(Index := Index, DC := Tables.Books[D], AC := Tables.Books[A + 4])];
+  end for;
+
+  return Ok(Items);
+end function;
+
+function Body(
+  var Input: B.Reader;
+  Image: M.Frame;
+  Items: array of Selection;
+  Range: Blocks.Band;
+  Interval: int64;
+  var Values: array of int32
+): boolean;
+begin
+  const Single: boolean := Items.Length() = 1;
+  const First: M.Plane := Image.Planes[Items[0].Index];
+  const Across: int64 := if Single then
+    (First.Width + 7) div 8
+  else
+    Image.Columns
+  end if;
+  const Down: int64 := if Single then
+    (First.Height + 7) div 8
+  else
+    Image.Rows
+  end if;
+  var Next: int64 := 0;
+  var Run: int64 := 0;
+  var Predictors: array of int64 := [0, 0, 0];
+  for UnitIndex: int64 := 0 to Across * Down - 1 do
+    if (Interval > 0) and (UnitIndex > 0) and (UnitIndex mod Interval = 0) then
+      if (Run <> 0) or not B.Boundary(var Input, Next) then
+        return false;
+      end if;
+
+      Next := (Next + 1) mod 8;
+      Predictors := [0, 0, 0];
+    end if;
+
+    for Item: Selection in Items do
+      const Plane: M.Plane := Image.Planes[Item.Index];
+      const H: int64 := if Single then
+        1
+      else
+        Plane.H
+      end if;
+      const V: int64 := if Single then
+        1
+      else
+        Plane.V
+      end if;
+      var Predictor: int64 := Predictors[Item.Index];
+      for Y: int64 := 0 to V - 1 do
+        const Row: int64 := (UnitIndex div Across) * V + Y;
+        for X: int64 := 0 to H - 1 do
+          const Column: int64 := (UnitIndex mod Across) * H + X;
+          const Base: int64 := Plane.Base + 64 * (Row * Plane.Columns + Column);
+          if not Blocks.Read(
+            var Input,
+            Item.DC,
+            Item.AC,
+            Range,
+            var Predictor,
+            var Run,
+            var Values,
+            Base
+          )
+          then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      Predictors[Item.Index] := Predictor;
+    end for;
+  end for;
+
+  return (Run = 0) and B.Boundary(var Input, -1);
+end function;
+
+// Validate the scan header Data against Image and Tables. Read Input with restart Interval,
+// update the shared Values and return the position of the next marker.
+public function Read(
+  Data: array of uint8;
+  var Input: B.Reader;
+  var Image: M.Frame;
+  Tables: T.Set;
+  Interval: int64;
+  var Values: array of int32
+): result of (int64, M.JpegError);
+requires (Image.Size = Values.Length()) and (Interval >= 0);
+ensures (R: result of (int64, M.JpegError)): not R.IsOk() or (R.Unwrap() = Input.At);
+begin
+  if Data.Length() < 6 then
+    return Error(M.JpegError.InvalidScan);
+  end if;
+  const N: int64 := cast Data[0] as int64;
+  const At: int64 := 1 + 2 * N;
+  if (N < 1) or (N > Image.Planes.Length()) or (Data.Length() <> At + 3) then
+    return Error(M.JpegError.InvalidScan);
+  end if;
+  const First: int64 := cast Data[At] as int64;
+  const Last: int64 := cast Data[At + 1] as int64;
+  const Bits: int64 := cast Data[At + 2] as int64;
+  const High: int64 := Bits div 16;
+  const Low: int64 := Bits mod 16;
+  if Image.Progressive then
+    if (First > Last) or (Last > 63) or ((First = 0) and (Last <> 0)) or ((First > 0) and (N <> 1))
+      or (Low > 13) or (High > 13) or ((High <> 0) and (High <> Low + 1))
+    then
+      return Error(M.JpegError.InvalidScan);
+    end if;
+  elsif (First <> 0) or (Last <> 63) or (Bits <> 0) then
+    return Error(M.JpegError.InvalidScan);
+  end if;
+  const Range: Blocks.Band := Blocks.Band(
+    First := First,
+    Last := Last,
+    High := High,
+    Low := Low,
+    Progressive := Image.Progressive
+  );
+  const Items: array of Selection := try Select(Data, Range, Tables, var Image);
+  if not Body(var Input, Image, Items, Range, Interval, var Values) then
+    if Input.Short then
+      return Error(M.JpegError.Truncated);
+    end if;
+
+    return Error(M.JpegError.InvalidStream);
+  end if;
+
+  return Ok(Input.At);
+end function;
+
+end unit;
+

@@ -1,0 +1,112 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Tags;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Pcm as P;
+
+// Ancillary fields are not exposed. Check nested lengths without reading pictures or following URLs.
+function Length(
+  ReadAt: IO.Reader;
+  At: int64;
+  Past: int64;
+  Little: boolean
+): result of (int64, P.AudioError);
+begin
+  if At + 4 > Past then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Word: array of uint8 := try IO.Exact(ReadAt, At, 4);
+  var Value: int64 := 0;
+  for I: int64 := 0 to 3 do
+    Value := Value * 256 + cast Word[
+      if Little then
+        3 - I
+      else
+        I
+      end if
+    ] as int64;
+  end for;
+
+  return Ok(Value);
+end function;
+
+function Comments(ReadAt: IO.Reader; Start: int64; Past: int64): result of (boolean, P.AudioError);
+begin
+  const Vendor: int64 := try Length(ReadAt, Start, Past, true);
+  var At: int64 := Start + 4 + Vendor;
+  const Count: int64 := try Length(ReadAt, At, Past, true);
+  At := At + 4;
+  if Count > (Past - At) div 4 then
+    return Ok(false);
+  end if;
+
+  if Count > 65536 then
+    return Error(P.AudioError.LimitExceeded);
+  end if;
+
+  for I: int64 := 1 to Count do
+    const N: int64 := try Length(ReadAt, At, Past, true);
+    At := At + 4 + N;
+    if At > Past then
+      return Ok(false);
+    end if;
+  end for;
+
+  return Ok(At = Past);
+end function;
+
+function Picture(ReadAt: IO.Reader; Start: int64; Past: int64): result of (boolean, P.AudioError);
+begin
+  const Mime: int64 := try Length(ReadAt, Start + 4, Past, false);
+  const Text: int64 := try Length(ReadAt, Start + 8 + Mime, Past, false);
+  const At: int64 := Start + 28 + Mime + Text;
+  const N: int64 := try Length(ReadAt, At, Past, false);
+  return Ok(At + 4 + N = Past);
+end function;
+
+function Cue(ReadAt: IO.Reader; Start: int64; Past: int64): result of (boolean, P.AudioError);
+begin
+  if Start + 396 > Past then
+    return Ok(false);
+  end if;
+  const Tracks: array of uint8 := try IO.Exact(ReadAt, Start + 395, 1);
+  var At: int64 := Start + 396;
+  if Tracks[0] = 0 then
+    return Ok(false);
+  end if;
+
+  for I: int64 := 1 to cast Tracks[0] as int64 do
+    if At + 36 > Past then
+      return Ok(false);
+    end if;
+    const Indexes: array of uint8 := try IO.Exact(ReadAt, At + 35, 1);
+    At := At + 36 + 12 * (cast Indexes[0] as int64);
+  end for;
+
+  return Ok(At = Past);
+end function;
+
+// Check the block of Kind between Start and Past through ReadAt. Skip opaque data.
+public function Valid(
+  ReadAt: IO.Reader;
+  Kind: int64;
+  Start: int64;
+  Past: int64
+): result of (boolean, P.AudioError);
+requires (Start >= 0) and (Start <= Past);
+begin
+  case Kind of
+    when 4:
+      return Comments(ReadAt, Start, Past);
+    when 5:
+      return Cue(ReadAt, Start, Past);
+    when 6:
+      return Picture(ReadAt, Start, Past);
+    else
+      return Ok(true);
+  end case;
+end function;
+
+end unit;
+

@@ -37,7 +37,7 @@ The public catalogue is the `exports` list in
 | Canonical unit | Responsibility |
 | --- | --- |
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
-| [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV and MP3 files and control native or simulated output |
+| [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV, MP3 and FLAC files and control native or simulated output |
 | `Std.Bytes` | Grow a packed byte buffer |
 | `Std.Collections.ArrayDeque` | Add and remove values at either end of a queue |
 | `Std.Collections.ArrayList` | Grow and edit an indexed sequence |
@@ -77,6 +77,7 @@ The public catalogue is the `exports` list in
 | [`Std.Game.Tilemap`](../pascal/std/game/tilemap.md) | Project square and axial hexagonal cells, select cells, place objects and manage bounded regions |
 | [`Std.Game.Ui`](../pascal/std/game/ui.md) | Lay out and draw game controls, route input and turn accepted signals into ordered actions |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
+| [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) | Decode JPEG bytes without a window or device |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
 | `Std.Interop.C` | Describe C types and access C memory |
@@ -189,6 +190,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
+| `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
 | `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
 | `Std.Game.Loop.Input`, `Std.Game.Loop.Timing` | `Std.Game` |
 | `Std.Game.Loop.Desktop.Platform`, `Std.Game.Loop.Desktop.Presentation`, `Std.Game.Loop.Desktop.Sound` | `Std.Game.Desktop` |
@@ -295,7 +297,7 @@ Moving a directory does not rename an API.
 - [`Std.Ui.Window`](../pascal/std/ui/window.md) owns native windows, display modes and input.
   [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
   [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
-  [`Std.Graphics.Png`](../pascal/std/graphics/png.md) produces an image from bytes. The caller chooses when to upload it.
+  [`Std.Graphics.Png`](../pascal/std/graphics/png.md) and [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) produce images from bytes. The caller chooses when to upload it.
 - [`Std.Game`](../pascal/std/game.md) owns simulation time, actions and effects.
   Keep simulation independent of windows, rendering and audio. Capture committed values and pending input in `Std.Game`.
   The application owns the game rules, random state, file version and save format.

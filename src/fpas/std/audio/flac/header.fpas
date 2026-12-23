@@ -1,0 +1,224 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Header;
+
+uses Std.Audio.Flac.Metadata as M;
+uses Std.Audio.Pcm as P;
+
+// Decoded frame prefix.
+public type Info = record
+  // First PCM sample per channel.
+  public First: int64;
+  // Block size in samples per channel.
+  public Count: int64;
+  // Independent, left-side, side-right or mid-side coding.
+  public Mode: int64;
+  // Byte position of the first subframe.
+  public Body: int64;
+  // Whether frame headers specify absolute samples.
+  public Variable: boolean;
+end record;
+
+function Check(Data: array of uint8; Start: int64; Past: int64): boolean;
+begin
+  var C: int64 := 0;
+  for I: int64 := Start to Past - 1 do
+    C := C xor cast Data[I] as int64;
+    for K: int64 := 1 to 8 do
+      C := if C >= 128 then
+        ((C * 2) xor 7) and 255
+      else
+        C * 2
+      end if;
+    end for;
+  end for;
+
+  return C = (cast Data[Past] as int64);
+end function;
+
+// Parse the frame at Start in Data. Check the header CRC and consistency with Song.
+public function Parse(
+  Data: array of uint8;
+  Start: int64;
+  Song: M.Track
+): result of (Info, P.AudioError);
+requires (Start >= 0) and (Start <= Data.Length());
+ensures (R: result of (Info, P.AudioError)): not R.IsOk() or (R.Unwrap().Count > 0);
+begin
+  if Start + 6 > Data.Length() then
+    return Error(P.AudioError.Truncated);
+  end if;
+
+  if (Data[Start] <> 255) or not ((cast Data[Start + 1] as int64) in [248, 249]) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Variable: boolean := Data[Start + 1] = 249;
+  const A: int64 := cast Data[Start + 2] as int64;
+  const B: int64 := cast Data[Start + 3] as int64;
+  const Block: int64 := A div 16;
+  const Rate: int64 := A mod 16;
+  const Mode: int64 := B div 16;
+  const Depth: int64 := (B div 2) mod 8;
+  const Widths: array of int64 := [Song.Depth, 8, 12, 0, 16, 20, 24, 32];
+  const Channels: int64 := if Mode <= 7 then
+    Mode + 1
+  else
+    2
+  end if;
+  if (Block = 0) or (Rate = 15) or (Mode > 10) or (B mod 2 <> 0) or (Widths[Depth] <> Song.Depth)
+    or (Channels <> Song.Layout.Channels)
+  then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  var At: int64 := Start + 4;
+  var Number: int64 := cast Data[At] as int64;
+  At := At + 1;
+  if Number >= 128 then
+    var N: int64 := 0;
+    while (N < 8) and ((Number and (128 shr N)) <> 0) do
+      N := N + 1;
+    end while;
+
+    if (N < 2) or (N > 7) or ((N = 7) and not Variable) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    if At + N - 1 > Data.Length() then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    Number := Number and (127 shr N);
+    for I: int64 := 1 to N - 1 do
+      const Part: int64 := cast Data[At] as int64;
+      if (Part < 128) or (Part >= 192) then
+        return Error(P.AudioError.InvalidData);
+      end if;
+
+      Number := Number * 64 + Part - 128;
+      At := At + 1;
+    end for;
+    const Min: int64 := if N = 2 then
+      128
+    else
+      1 shl (5 * N - 4)
+    end if;
+    if Number < Min then
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end if;
+  var Count: int64 := 0;
+  if Block = 1 then
+    Count := 192;
+  elsif Block <= 5 then
+    Count := 576 shl (Block - 2);
+  elsif Block <= 7 then
+    if At + Block - 5 > Data.Length() then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    Count := 1 + M.Big(Data, At, Block - 5);
+    At := At + Block - 5;
+  else
+    Count := 256 shl (Block - 8);
+  end if;
+  const Rates: array of int64 := [
+    Song.Layout.SampleRate,
+    88200,
+    176400,
+    192000,
+    8000,
+    16000,
+    22050,
+    24000,
+    32000,
+    44100,
+    48000,
+    96000
+  ];
+  var Hertz: int64 := 0;
+  if Rate < 12 then
+    Hertz := Rates[Rate];
+  elsif Rate = 12 then
+    if At >= Data.Length() then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    Hertz := (cast Data[At] as int64) * 1000;
+    At := At + 1;
+  else
+    if At + 2 > Data.Length() then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    Hertz := M.Big(Data, At, 2) * (if Rate = 14 then
+      10
+    else
+      1
+    end if);
+    At := At + 2;
+  end if;
+
+  if At >= Data.Length() then
+    return Error(P.AudioError.Truncated);
+  end if;
+
+  if (Hertz <> Song.Layout.SampleRate) or (Count > Song.Maximum) or not Check(Data, Start, At) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  // Streams written before the blocking flag used unequal STREAMINFO sizes to signal sample numbers.
+  const First: int64 := if Variable or (Song.Minimum <> Song.Maximum) then
+    Number
+  else
+    Number * Song.Maximum
+  end if;
+  if First + Count > $FFFFFFFFF then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  return Ok(
+    Info(First := First, Count := Count, Mode := Mode, Body := At + 1, Variable := Variable)
+  );
+end function;
+
+// Build the byte transition table for the FLAC frame CRC-16 polynomial.
+public function Table(): array of int64;
+ensures (R: array of int64): R.Length() = 256;
+begin
+  var Values: array of int64 := array.CreateFilled(256, cast 0 as int64);
+  for I: int64 := 0 to 255 do
+    var V: int64 := I * 256;
+    for J: int64 := 1 to 8 do
+      V := if V >= 32768 then
+        ((2 * V) xor $8005) and 65535
+      else
+        2 * V
+      end if;
+    end for;
+
+    Values[I] := V;
+  end for;
+
+  return Values;
+end function;
+
+// Check Data from Start through the checksum at Past using the transition TableValues.
+public function Verified(
+  Data: array of uint8;
+  Start: int64;
+  Past: int64;
+  TableValues: array of int64
+): boolean;
+requires (Start >= 0) and (Start < Past) and (Past + 2 <= Data.Length()) and (TableValues.Length() =
+  256);
+begin
+  var V: int64 := 0;
+  for I: int64 := Start to Past - 1 do
+    V := ((V shl 8) and 65535) xor TableValues[(V shr 8) xor (cast Data[I] as int64)];
+  end for;
+
+  return V = M.Big(Data, Past, 2);
+end function;
+
+end unit;
+

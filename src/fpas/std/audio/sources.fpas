@@ -3,6 +3,8 @@
 unit Std.Audio.Sources;
 
 uses Std.Audio.Encoded as Source;
+uses Std.Audio.Flac.Metadata as Flac;
+uses Std.Audio.Flac.Reader as Lossless;
 uses Std.Audio.Mp3.Index as Mp3;
 uses Std.Audio.Mp3.Reader as Music;
 uses Std.Audio.Pcm as Pcm;
@@ -127,12 +129,19 @@ public type Clip = record
   end function;
 end record;
 
+// Decoder state private to one source and one sequence of reads.
+public type Cursor = record
+  Mp3State: Music.Cursor := Music.Cursor();
+  FlacState: Lossless.Cursor := Lossless.Cursor();
+end record;
+
 // A validated, seekable source. No PCM blocks are retained between reads.
 public type Stream = record
   Layout: Pcm.Format;
   Length: int64;
   Wave: option of Header.Info := None;
   Song: option of Mp3.Track := None;
+  LosslessTrack: option of Flac.Track := None;
   ReadAt: Reader;
 
   // Return the decoded rate and channel count of Self.
@@ -156,8 +165,8 @@ public type Stream = record
     if (First < 0) or (First > Self.Length) or (Count < 1) or (Count > 8192) then
       return Error(Pcm.AudioError.InvalidRange);
     end if;
-    var Cursor: Music.Cursor := Music.Cursor();
-    return ReadBlock(Self, var Cursor, First, Count);
+    var State: Cursor := Cursor();
+    return ReadBlock(Self, var State, First, Count);
   end function;
 
   // Decode all frames of Self within Bounds. Charge the decoded bytes before allocating.
@@ -173,8 +182,8 @@ public type Stream = record
       return Error(Pcm.AudioError.LimitExceeded);
     end if;
 
-    var Cursor: Music.Cursor := Music.Cursor();
-    return ReadBlock(Self, var Cursor, 0, Self.Length);
+    var State: Cursor := Cursor();
+    return ReadBlock(Self, var State, 0, Self.Length);
   end function;
 
   // Inspect a stable source of Size bytes using the positional ReadAt operation.
@@ -192,6 +201,18 @@ public type Stream = record
           Stream(Layout := Info.Layout, Length := Info.Frames, Wave := Some(Info), ReadAt := ReadAt)
         );
       when Error(Pcm.AudioError.UnknownFormat):
+        const Prefix: array of uint8 := try Source.Exact(ReadAt, 0, 4);
+        if Prefix = 'fLaC'.ToUtf8Bytes() then
+          const Album: Flac.Track := try Lossless.Open(Size, ReadAt);
+          return Ok(
+            Stream(
+              Layout := Album.Layout,
+              Length := Album.Length,
+              LosslessTrack := Some(Album),
+              ReadAt := ReadAt
+            )
+          );
+        end if;
         const Track: Mp3.Track := try Mp3.Open(Size, ReadAt);
         return Ok(
           Stream(
@@ -231,10 +252,10 @@ public type Stream = record
   end function;
 end record;
 
-// Read up to Count frames from First in Input. Reuse Cursor only for this source.
+// Read up to Count frames from First in Input. Reuse State only for this source.
 public function ReadBlock(
   Input: Stream;
-  var Cursor: Music.Cursor;
+  var State: Cursor;
   First: int64;
   Count: int64
 ): result of (Clip, Pcm.AudioError);
@@ -249,7 +270,9 @@ begin
     Left
   end if;
   const Data: array of float32 := if Input.Song is Some(_) then
-    try Music.Read(var Cursor, Input.Song.Unwrap(), Input.ReadAt, First, N)
+    try Music.Read(var State.Mp3State, Input.Song.Unwrap(), Input.ReadAt, First, N)
+  elsif Input.LosslessTrack is Some(_) then
+    try Lossless.Read(var State.FlacState, Input.LosslessTrack.Unwrap(), Input.ReadAt, First, N)
   else
     try Samples.Read(Input.Wave.Unwrap(), Input.ReadAt, First, N)
   end if;

@@ -36,7 +36,7 @@ Device limits can be lower.
 
 ## Supply pixels
 
-Supply bytes directly or call [`Png.Decode`](graphics/png.md#decode-an-image).
+Supply bytes directly or call [`Png.Decode`](graphics/png.md#decode-an-image) or [`Jpeg.Decode`](graphics/jpeg.md#decode-an-image).
 Call `G.Upload(Renderer, Image)`. It returns a `G.Texture` or a graphics error.
 The rectangular `Image` starts at the top left. Each pixel has four `uint8` values in red, green, blue, alpha order.
 Supply straight alpha. Set `Space` to `Encoding.Srgb` (the default) or `Encoding.Linear`. Alpha is always linear.

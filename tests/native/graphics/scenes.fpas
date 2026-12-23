@@ -2,7 +2,9 @@
 
 unit Tests.Native.Graphics.Scenes;
 
+uses Std.Encoding.Base64 as B64;
 uses Std.Graphics as G;
+uses Std.Graphics.Jpeg as Jpeg;
 uses Std.Graphics.Png as Png;
 
 uses Tests.Native.Graphics.Reference as Reference;
@@ -117,6 +119,57 @@ begin
     251, 215, 93, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
   ];
   return Png.Decode(File, Png.Limits()).Unwrap();
+end function;
+
+// Return a 9 by 7 test image from progressive JPEG when Encoded, or from the reference PPM.
+public function Photo(Encoded: boolean): G.Image;
+ensures (Image: G.Image): Image.IsValid() and (Image.Width = 9) and (Image.Height = 7);
+begin
+  const Text: string := if Encoded then
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUEBAUEAwUFBAUGBgUGCA4JCAcHCBEMDQoOFBEVFBMRExMWGB8bFhce' +
+    'FxMTGyUcHiAhIyMjFRomKSYiKR8iIyL/2wBDAQYGBggHCBAJCRAiFhMWIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi' +
+    'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiL/wgARCAAHAAkDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAA' +
+    'AAX/xAAVAQEBAAAAAAAAAAAAAAAAAAADBP/dAAQAAv/aAAwDAQACEAMQAAABmXiUv//EABgQAAIDAAAAAAAAAAAA' +
+    'AAAAAAABBAUV/9oACAEBAAEFAo1SjHR//8QAGBEAAgMAAAAAAAAAAAAAAAAAAAQDEzH/2gAIAQMBAT8BTblr0//E' +
+    'ABgRAAIDAAAAAAAAAAAAAAAAAAECAAMR/9oACAECAQE/Aa3LjTP/xAAVEAEBAAAAAAAAAAAAAAAAAAAAQf/aAAgB' +
+    'AQAGPwKI/8QAGBAAAgMAAAAAAAAAAAAAAAAAAAERIWH/2gAIAQEAAT8hfihiP//aAAwDAQACAAMAAAAQe//EABYR' +
+    'AQEBAAAAAAAAAAAAAAAAAAEAEf/aAAgBAwEBPxAYyf/EABYRAQEBAAAAAAAAAAAAAAAAABEAAf/aAAgBAgEBPxBu' +
+    'u3//xAAXEAADAQAAAAAAAAAAAAAAAAAAAcHx/9oACAEBAAE/ELuRtI//2Q=='
+  else
+    'UDYKOSA3CjI1NQoAAx8HCCQaDSksDys/ES1UFC5oGDF3GzCEITUNHy0XIzEqJzg9KztRLD5lLkF6M0WHNkWWO0oV' +
+    'Oy4gQDUzRDxGR0JaSEZtS0yCUFOPUleeV10fXDIpYDg9ZUJQaUtkaVN4bFyMcGWac2ypeXUiei4tfzdBg0NVhk9o' +
+    'iFl8imaSjnOgkX6tl4ksmDM4nT1KoktepVlzp2eHqXacrIeqrpO4tqE5tj5EukhWv1hswmmBw3mVxYmpyp23zKvF' +
+    '07o='
+  end if;
+  const Data: array of uint8 := B64.Decode(
+    Text.ToUtf8Bytes(),
+    B64.Alphabet.Standard,
+    B64.Padding.Required
+  ).Unwrap();
+  if Encoded then
+    return Jpeg.Decode(Data, Jpeg.Limits()).Unwrap();
+  end if;
+
+  var Pixels: array of uint8 := array.CreateFilled(9 * 7 * 4, cast 255 as uint8);
+  for I: int64 := 0 to 62 do
+    for Channel: int64 := 0 to 2 do
+      Pixels[4 * I + Channel] := Data[11 + I * 3 + Channel];
+    end for;
+  end for;
+
+  return G.Image(Width := 9, Height := 7, Pixels := Pixels);
+end function;
+
+// Return a one-sprite scene for Texture with raw reference pixels.
+public function Photograph(Texture: G.Texture): Scene;
+ensures (Item: Scene): Item.Layers.Length() = 1;
+begin
+  const Quad: G.Quad := G.Quad(
+    Texture := Texture, Source := G.Rect(Width := 9, Height := 7),
+    Destination := G.Rect(X := 2, Y := 2, Width := 9, Height := 7)
+  );
+  const Layer: Reference.Layer := Reference.Layer(Image := Photo(false), Command := Quad);
+  return Frame(13, 11, G.Camera(), G.Color(), [Layer], 1, 1, 1);
 end function;
 
 function Frame(

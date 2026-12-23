@@ -72,7 +72,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects.md) and [testing](../program-structure/testing.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
-| Mix PCM, stream WAV or MP3 files, or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
+| Mix PCM, stream WAV, MP3 or FLAC files, or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
 | Advance a simulation or replay a turn | [`fpas doc Std.Game`](../std/game.md) and the [headless replay](../std/game.md#run-the-replay-example) |
 | Save and resume a game | [`fpas doc Std.Game.Restore`](../std/game.md#save-a-step) and [two portable missions](../std/game/missions-save.md) |
 | Select a pose and follow an actor | [`fpas doc Std.Game.Animation.Sequence.Sample`](../std/game/animation.md) and [`fpas doc Std.Game.Camera2D.Follow`](../std/game/camera2d.md) |
@@ -86,6 +86,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Run a game with sprites and sound | [`fpas doc Std.Game.Desktop.Run`](../std/game/desktop.md) and [Night Mail](../std/game/courier.md) |
 | Drive a native event loop and present a frame | [`fpas doc Std.Ui.Window`](../std/ui/window.md) and [`fpas doc Std.Graphics.Vulkan`](../std/graphics/vulkan.md) |
 | Draw sprites and map pointer input to world pixels | [`fpas doc Std.Graphics`](../std/graphics.md) and the [pixel art example](../std/graphics/texture.md) |
+| Decode JPEG images without a device | [`fpas doc Std.Graphics.Jpeg`](../std/graphics/jpeg.md) |
 | Decode a PNG atlas and draw ordered sprites | [`fpas doc Std.Graphics.Png`](../std/graphics/png.md) and the [harbor example](../std/graphics/harbor.md) |
 | Select a desktop renderer or draw a shader image | [Window renderers](../std/ui/gui/renderers.md) and [OpenGL](../std/ui/gui/opengl.md) |
 | Render while waiting for input | [Share terminal output with one task](../std/console.md#render-while-waiting-for-input) |

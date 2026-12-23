@@ -35,7 +35,7 @@ It keeps the [feed](mixer.md#supply-a-feed) ready before each 256-frame render.
 The final report uses the completion boundary to exclude padding in the last output block.
 For `chimes.wav` expect 384000 input and output frames, a peak near 0.53 and zero clipped samples.
 
-Use any [supported WAV file](wav.md#accepted-profile) or [MP3 file](mp3.md) as input.
+Use any [supported WAV file](wav.md#accepted-profile), [MP3 file](mp3.md) or [FLAC file](flac.md) as input.
 The source and output frame counts differ when the source has a different sample rate.
 
 ## Simulate stereo output
@@ -71,7 +71,7 @@ The effects end at output frames 3200 and 4800. The music uses all 384000 source
 The program reports three completed voices and the number of missing frames.
 This count can vary because the simulation can request blocks faster than the decoder can read.
 
-You can also pass your own `music.mp3` to `music.fpas` and `play.fpas`.
+You can also pass your own `music.mp3` or `music.flac` to `music.fpas` and `play.fpas`.
 The decoder detects the file format from the data. The reported duration depends on the track.
 
 ## Play on a device

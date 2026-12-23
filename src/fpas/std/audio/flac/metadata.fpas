@@ -1,0 +1,232 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Metadata;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Flac.Tags as Tags;
+uses Std.Audio.Pcm as P;
+uses Std.Collections.ArrayList as List;
+
+// One non-placeholder seek point from the file.
+public type Mark = record
+  // First PCM frame at this point.
+  public Sample: int64;
+  // Byte position relative to the first audio frame.
+  public Offset: int64;
+  // PCM frames in this block.
+  public Count: int64;
+end record;
+
+// Stream parameters and bounded seek metadata.
+public type Track = record
+  // Sample rate and channel count.
+  public Layout: P.Format;
+  // Signed sample precision in bits.
+  public Depth: int64;
+  // PCM frames per channel, initially zero for an unknown count.
+  public Length: int64;
+  // Smallest nonfinal block.
+  public Minimum: int64;
+  // Largest block, also the fixed frame stride.
+  public Maximum: int64;
+  // Lower encoded frame size bound or zero.
+  public MinBytes: int64;
+  // Upper encoded frame size bound or zero.
+  public MaxBytes: int64;
+  // First encoded frame offset.
+  public Start: int64 := 0;
+  // File length.
+  public Size: int64;
+  // Optional 16-byte digest of uncompressed samples.
+  public Digest: array of uint8;
+  // Seek points in ascending sample order.
+  public Marks: array of Mark := [];
+  // Whether frame headers carry sample positions instead of block numbers.
+  public Variable: boolean := false;
+end record;
+
+// Read Width big-endian bytes from Data at At.
+public function Big(Data: array of uint8; At: int64; Width: int64): int64;
+requires (Width >= 1) and (Width <= 6) and (At >= 0) and (At <= Data.Length() - Width);
+ensures (N: int64): N >= 0;
+begin
+  var V: int64 := 0;
+  for I: int64 := At to At + Width - 1 do
+    V := V * 256 + cast Data[I] as int64;
+  end for;
+
+  return V;
+end function;
+
+function Info(Data: array of uint8; Size: int64): result of (Track, P.AudioError);
+begin
+  const Small: int64 := Big(Data, 0, 2);
+  const Large: int64 := Big(Data, 2, 2);
+  const Low: int64 := Big(Data, 4, 3);
+  const High: int64 := Big(Data, 7, 3);
+  const Rate: int64 := Big(Data, 10, 3) shr 4;
+  const Channels: int64 := 1 + ((cast Data[12] as int64) shr 1 and 7);
+  const Bits: int64 := 1 + ((Big(Data, 12, 2) shr 4) and 31);
+  const Frames: int64 := Big(Data, 13, 5) and $FFFFFFFFF;
+  if (Small < 16) or (Large < Small) or ((High > 0) and (Low > High)) or (Bits < 4) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Layout: P.Format := P.Format(SampleRate := Rate, Channels := Channels);
+  if not Layout.IsValid() then
+    return Error(P.AudioError.Unsupported);
+  end if;
+  const Digest: array of uint8 := Data[18..33];
+  return Ok(
+    Track(
+      Layout := Layout,
+      Depth := Bits,
+      Length := Frames,
+      Minimum := Small,
+      Maximum := Large,
+      MinBytes := Low,
+      MaxBytes := High,
+      Size := Size,
+      Digest := if Digest = array.CreateFilled(16, cast 0 as uint8) then
+        []
+      else
+        Digest
+      end if
+    )
+  );
+end function;
+
+function Points(
+  ReadAt: IO.Reader;
+  At: int64;
+  Bytes: int64
+): result of (array of Mark, P.AudioError);
+begin
+  if Bytes mod 18 <> 0 then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Stride: int64 := (Bytes div 18 + 65535) div 65536;
+  var Items: List.Buffer of Mark := List.Empty();
+  var Last: int64 := -1;
+  var Previous: int64 := -1;
+  var Placeholder: boolean := false;
+  var Pos: int64 := At;
+  while Pos < At + Bytes do
+    const Left: int64 := At + Bytes - Pos;
+    const N: int64 := if Left > 65520 then
+      65520
+    else
+      Left
+    end if;
+    const Data: array of uint8 := try IO.Exact(ReadAt, Pos, N);
+    for I: int64 := 0 to N div 18 - 1 do
+      const K: int64 := I * 18;
+      if (Big(Data, K, 4) = $FFFFFFFF) and (Big(Data, K + 4, 4) = $FFFFFFFF) then
+        Placeholder := true;
+        continue;
+      end if;
+
+      if Placeholder or (Big(Data, K, 3) <> 0) or (Big(Data, K + 8, 4) <> 0) then
+        return Error(P.AudioError.InvalidData);
+      end if;
+      const Sample: int64 := Big(Data, K + 3, 5);
+      const Offset: int64 := Big(Data, K + 12, 4);
+      const Count: int64 := Big(Data, K + 16, 2);
+      if (Sample <= Last) or (Offset <= Previous) or (Count = 0) or ((Sample = 0) <> (Offset =
+        0))
+      then
+        return Error(P.AudioError.InvalidData);
+      end if;
+
+      if (((Pos - At) div 18 + I) mod Stride) = 0 then
+        List.Append(var Items, Mark(Sample := Sample, Offset := Offset, Count := Count));
+      end if;
+
+      Last := Sample;
+      Previous := Offset;
+    end for;
+
+    Pos := Pos + N;
+  end while;
+
+  return Ok(List.Finish(Items));
+end function;
+
+// Read native FLAC metadata through ReadAt from a file of Size bytes.
+// Skip ancillary payloads by offset and retain only stream information and seek points.
+public function Open(Size: uint64; ReadAt: IO.Reader): result of (Track, P.AudioError);
+ensures (R: result of (Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Start < R.Unwrap().Size);
+begin
+  if Size > 4294967295 then
+    return Error(P.AudioError.LimitExceeded);
+  end if;
+
+  if Size < 42 then
+    return Error(P.AudioError.Truncated);
+  end if;
+  const Past: int64 := cast Size as int64;
+  const Header: array of uint8 := try IO.Exact(ReadAt, 4, 4);
+  if ((Header[0] and 127) <> 0) or (Big(Header, 1, 3) <> 34) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  var Song: Track := try Info(try IO.Exact(ReadAt, 8, 34), Past);
+  var At: int64 := 42;
+  var Last: boolean := Header[0] >= 128;
+  var Seen: array of boolean := array.CreateFilled(7, false);
+  var Blocks: int64 := 1;
+  while not Last do
+    if Blocks >= 65536 then
+      return Error(P.AudioError.LimitExceeded);
+    end if;
+
+    if At + 4 > Past then
+      return Error(P.AudioError.Truncated);
+    end if;
+    const Head: array of uint8 := try IO.Exact(ReadAt, At, 4);
+    Last := Head[0] >= 128;
+    const Kind: int64 := (cast Head[0] as int64) and 127;
+    const N: int64 := Big(Head, 1, 3);
+    At := At + 4;
+    if At + N > Past then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    if (Kind = 0) or (Kind = 127) or ((Kind = 2) and (N < 4)) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    if Kind in [3, 4, 5] then
+      if Seen[Kind] then
+        return Error(P.AudioError.InvalidData);
+      end if;
+
+      Seen[Kind] := true;
+    end if;
+
+    if Kind = 3 then
+      Song.Marks := try Points(ReadAt, At, N);
+    elsif not (try Tags.Valid(ReadAt, Kind, At, At + N)) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    At := At + N;
+    Blocks := Blocks + 1;
+  end while;
+
+  if At >= Past then
+    return Error(P.AudioError.Truncated);
+  end if;
+
+  Song.Start := At;
+  for Point: Mark in Song.Marks do
+    if (Point.Offset >= Past - At) or (Point.Count > Song.Maximum) or ((Song.Length > 0)
+      and (Point.Sample + Point.Count > Song.Length))
+    then
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end for;
+
+  return Ok(Song);
+end function;
+
+end unit;
+

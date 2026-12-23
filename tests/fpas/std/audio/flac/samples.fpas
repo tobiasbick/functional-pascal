@@ -1,0 +1,103 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Tests.Fpas.Std.Audio.Flac.Samples;
+
+uses Std.Audio as A;
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Audio.Flac.Signal as F;
+
+function Split(Data: array of uint8): A.Stream;
+begin
+  return A.Stream.Open(
+    cast Data.Length() as uint64,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      Assert.IsTrue((Count > 0) and (Count <= 65536));
+      return Ok([Data[cast At as int64]]);
+    end function
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure ReadsEveryByteSeparatelyAndSeeksBySample();
+begin
+  const S: A.Stream := Split(F.Ramp());
+  Assert.Equal(A.Format(), S.SourceFormat());
+  Assert.Equal(3456, S.Frames());
+  Assert.IsTrue(S.Load(A.Limits(MaxClipBytes := 13823)) is Error(A.AudioError.LimitExceeded));
+  const All: array of float32 := S.Load(A.Limits(MaxClipBytes := 13824)).Unwrap().Samples();
+  for I: int64 := 0 to 3455 do
+    const V: int64 := (I mod 512) * 32 - 8192;
+    Assert.Equal(cast ((cast V as float64) / 32768.0) as float32, All[I]);
+  end for;
+  const Positions: array of int64 := [2081, 510, 512, 1024, 0, 254, 1023, 3201];
+  for At: int64 in Positions do
+    Assert.Equal(All[At..At + 254], S.Read(At, 255).Unwrap().Samples());
+  end for;
+
+  Assert.Equal(All[3400..3455], S.Read(3400, 1024).Unwrap().Samples());
+  Assert.Equal(0, S.Read(3456, 1).Unwrap().Frames());
+  Assert.IsTrue(S.Read(3457, 1) is Error(A.AudioError.InvalidRange));
+end procedure;
+
+@Test.Fact
+procedure ComputesMissingLengthAndAcceptsUnknownFrameSizes();
+begin
+  var Data: array of uint8 := F.Ramp();
+  for I: int64 := 12 to 17 do
+    Data[I] := 0;
+  end for;
+
+  for I: int64 := 22 to 25 do
+    Data[I] := 0;
+  end for;
+  const S: A.Stream := Split(Data);
+  Assert.Equal(3456, S.Frames());
+  Assert.Equal(
+    A.Clip.Decode(F.Ramp(), A.Limits()).Unwrap().Samples(),
+    S.Load(A.Limits()).Unwrap().Samples()
+  );
+end procedure;
+
+@Test.Fact
+procedure PreservesSignedExtremesThroughMidSideAndVerbatim();
+begin
+  const S: A.Stream := Split(F.Wide());
+  Assert.Equal(A.Format(Channels := 2), S.SourceFormat());
+  const All: array of float32 := S.Load(A.Limits()).Unwrap().Samples();
+  Assert.Equal(86, All.Length());
+  for I: int64 := 0 to 42 do
+    const Step: int64 := (I * 7919 mod 65536) * 65536;
+    const Left: int64 := Step - 2147483648 + I mod 13;
+    const Right: int64 := 2147483647 - Step;
+    Assert.Equal(cast ((cast Left as float64) / 2147483648.0) as float32, All[2 * I]);
+    Assert.Equal(cast ((cast Right as float64) / 2147483648.0) as float32, All[2 * I + 1]);
+  end for;
+
+  Assert.Equal(All[62..85], S.Read(31, 35).Unwrap().Samples());
+end procedure;
+
+@Test.Fact
+procedure VerifiesOriginalPcmAndRestoresLpcWithWastedBits();
+begin
+  const S: A.Stream := Split(F.Sine());
+  Assert.Equal(A.Format(SampleRate := 44100), S.SourceFormat());
+  const All: array of float32 := S.Load(A.Limits()).Unwrap().Samples();
+  Assert.Equal(529, All.Length());
+  Assert.Equal(cast (579.0 / 32768.0) as float32, All[1]);
+  Assert.Equal(cast (1147.0 / 32768.0) as float32, All[2]);
+  Assert.Equal(All[252..528], S.Read(252, 512).Unwrap().Samples());
+  var Data: array of uint8 := F.Sine();
+  Data[26] := Data[26] xor 1;
+  Assert.IsTrue(A.Clip.Decode(Data, A.Limits()) is Error(A.AudioError.InvalidData));
+  for I: int64 := 26 to 41 do
+    Data[I] := 0;
+  end for;
+
+  Assert.Equal(All, A.Clip.Decode(Data, A.Limits()).Unwrap().Samples());
+end procedure;
+
+end unit;
+

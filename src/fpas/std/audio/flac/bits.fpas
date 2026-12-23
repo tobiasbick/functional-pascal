@@ -1,0 +1,97 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Bits;
+
+// MSB-first view over a bounded encoded block.
+public type Reader = record
+  // Input window.
+  public Data: array of uint8;
+  // Next unread byte.
+  public At: int64;
+  // First byte outside the available subframe data.
+  public Past: int64;
+  // Low bits of the last byte.
+  public Value: int64 := 0;
+  // Number of unread low bits.
+  public Left: int64 := 0;
+  // Whether a field ran past the window.
+  public Short: boolean := false;
+end record;
+
+// Consume Width unsigned bits from Input. Set Short for an incomplete field.
+public function Take(var Input: Reader; Width: int64): int64;
+requires (Width >= 0) and (Width <= 33);
+ensures (N: int64): (N >= 0) and (N < (1 shl Width));
+begin
+  var Value: int64 := Input.Value;
+  var Left: int64 := Input.Left;
+  while Left < Width do
+    if Input.At >= Input.Past then
+      Input.Short := true;
+      return 0;
+    end if;
+
+    Value := Value * 256 + cast Input.Data[Input.At] as int64;
+    Input.At := Input.At + 1;
+    Left := Left + 8;
+  end while;
+
+  Input.Left := Left - Width;
+  Input.Value := Value and ((1 shl Input.Left) - 1);
+  return Value shr Input.Left;
+end function;
+
+// Consume Width two's-complement bits from Input, including a zero-bit escape.
+public function Signed(var Input: Reader; Width: int64): int64;
+requires (Width >= 0) and (Width <= 33);
+begin
+  if Width = 0 then
+    return 0;
+  end if;
+  const V: int64 := Take(var Input, Width);
+  return if V >= (1 shl (Width - 1)) then
+    V - (1 shl Width)
+  else
+    V
+  end if;
+end function;
+
+// Count zero bits up to the terminating one in Input. Return -1 above Limit or on exhaustion.
+public function Unary(var Input: Reader; Limit: int64): int64;
+requires Limit >= 0;
+ensures (N: int64): (N >= -1) and (N <= Limit);
+begin
+  var Count: int64 := 0;
+  while Input.Value = 0 do
+    Count := Count + Input.Left;
+    if Count > Limit then
+      return -1;
+    end if;
+
+    if Input.At >= Input.Past then
+      Input.Short := true;
+      return -1;
+    end if;
+
+    Input.Value := cast Input.Data[Input.At] as int64;
+    Input.Left := 8;
+    Input.At := Input.At + 1;
+  end while;
+  var Mask: int64 := 1 shl (Input.Left - 1);
+  while Input.Value < Mask do
+    Count := Count + 1;
+    Input.Left := Input.Left - 1;
+    Mask := Mask shr 1;
+  end while;
+
+  Input.Left := Input.Left - 1;
+  Input.Value := Input.Value - Mask;
+  return if Count > Limit then
+    -1
+  else
+    Count
+  end if;
+end function;
+
+end unit;
+

@@ -13,6 +13,8 @@ They also cover negative coordinates, extreme positions, row padding and limits 
 The [PNG checks](png.md#source) compare 15 color and depth combinations in both scan orders at four sizes.
 They cover packed samples, all five filters, palette limits, transparency keys and truncated passes.
 They also check split chunks, zlib window limits, stored blocks, fixed and dynamic codes, checksums and unsupported inputs.
+The [JPEG tests](jpeg.md#source) compare every pixel with independent grayscale and color references.
+They check single and multiple scans, successive approximation, restart markers and decoder limits.
 The native tests build the programs and reject corrupted shader modules.
 They check heap limits, memory types, cleanup after a failed binding, texture ownership, invalid commands and delayed destruction.
 Simulated driver calls check flush and invalidate order, missing map addresses and cleanup after device loss.
@@ -23,6 +25,8 @@ It builds the probes with a temporary copy of the library.
 
 Set `FPAS_TEST_VULKAN=yes` on a desktop with Vulkan to run the pixel probe after the build.
 Without the variable the test checks compilation and visibility of private units only.
+For WSL with Mesa Lavapipe, set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the test process.
+This selects the software driver and avoids diagnostics from other installed Vulkan drivers.
 
 ```sh
 FPAS_TEST_VULKAN=yes bin/fpas test --filter Tests.Native.Graphics.Renderer.OffscreenPixels tests/native/native-tests.fpasproj
@@ -48,7 +52,9 @@ Run 63 scenes with the reference strip, a two-sprite capacity and the default ca
 For each capacity, upload the same sRGB atlas from padded RGBA rows and from a four-bit indexed Adam7 PNG.
 Compare the two uploads against the same reference strip. The PNG has a partial alpha table.
 The two indexed runs must reproduce the reference strip bytes exactly.
-The probe checks the expected number of visible instances and draws for each of the 378 comparisons.
+For each capacity, also draw a 9 × 7 image from a progressive 4:2:0 JPEG and a direct RGBA upload.
+The direct upload uses the pixels from the independent PPM reference. Both draws must produce identical bytes.
+The probe checks the expected number of visible instances and draws for each of the 384 comparisons.
 
 - Compare untinted opaque sRGB texels exactly. Require an exact zero for a fully transparent background.
 - Allow a difference of two byte values per channel after blending or linear-to-sRGB conversion.

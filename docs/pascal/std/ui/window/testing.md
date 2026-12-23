@@ -29,7 +29,6 @@ On Win32, the input probe finds its window by title and checks the process ID be
 A compositor can wait for the first image before reporting a current output.
 Use the [presentation probe](../../graphics/vulkan/testing.md#desktop-probes) for a mapped Wayland window.
 Reserve physical mode changes for a dedicated interactive display.
-See the [acceptance matrix](../../../../future/game/milestone-1/verification.md) for the remaining hardware checks.
 
 ## Source
 

@@ -1,0 +1,133 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Frames;
+
+uses Std.Audio.Flac.Bits as B;
+uses Std.Audio.Flac.Header as H;
+uses Std.Audio.Flac.Metadata as M;
+uses Std.Audio.Flac.Prediction as Prediction;
+uses Std.Audio.Pcm as P;
+
+// Lossless output of a single encoded frame.
+public type Block = record
+  // First PCM frame in the stream.
+  public First: int64 := 0;
+  // Number of PCM frames.
+  public Count: int64 := 0;
+  // Encoded frame length in bytes.
+  public Bytes: int64 := 0;
+  // Signed channel samples before normalization.
+  public Samples: array of int64 := [];
+end record;
+
+function Channels(
+  Mode: int64;
+  Depth: int64;
+  Left: array of int64;
+  Right: array of int64
+): result of (array of int64, P.AudioError);
+begin
+  const Limit: int64 := 1 shl (Depth - 1);
+  var Output: array of int64 := array.CreateFilled(Left.Length() * 2, cast 0 as int64);
+  for I: int64 := 0 to Left.Length() - 1 do
+    var A: int64 := Left[I];
+    var BValue: int64 := Right[I];
+    case Mode of
+      when 8:
+        BValue := A - BValue;
+      when 9:
+        A := A + BValue;
+      when 10:
+        const Twice: int64 := 2 * A + (BValue and 1);
+        A := (Twice + BValue) div 2;
+        BValue := (Twice - BValue) div 2;
+      else
+        null;
+    end case;
+
+    if (A < -Limit) or (A >= Limit) or (BValue < -Limit) or (BValue >= Limit) then
+      return Error(P.AudioError.InvalidData);
+    end if;
+
+    Output[I * 2] := A;
+    Output[I * 2 + 1] := BValue;
+  end for;
+
+  return Ok(Output);
+end function;
+
+// Decode one frame from Start in Data. Check Song, Expected sample position and CRC using Table.
+// Return Truncated when the input window ends inside the frame.
+public function Decode(
+  Data: array of uint8;
+  Start: int64;
+  Song: M.Track;
+  Expected: int64;
+  Table: array of int64
+): result of (Block, P.AudioError);
+requires (Start >= 0) and (Start <= Data.Length()) and (Table.Length() = 256);
+ensures (R: result of (Block, P.AudioError)): not R.IsOk() or (R.Unwrap().Samples.Length() =
+  R.Unwrap().Count * Song.Layout.Channels);
+begin
+  const Head: H.Info := try H.Parse(Data, Start, Song);
+  if (Head.First <> Expected) or (Head.Variable <> Song.Variable)
+    or ((Song.Length > 0) and (Head.First + Head.Count > Song.Length))
+  then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Past: int64 := if (Song.MaxBytes > 0) and (Start + Song.MaxBytes <= Data.Length()) then
+    Start + Song.MaxBytes - 2
+  else
+    Data.Length() - 2
+  end if;
+  var Input: B.Reader := B.Reader(Data := Data, At := Head.Body, Past := Past);
+  const Extra: int64 := if Head.Mode = 9 then
+    1
+  else
+    0
+  end if;
+  var Left: array of int64 := array.CreateFilled(Head.Count, cast 0 as int64);
+  if not Prediction.Decode(var Input, Song.Depth + Extra, var Left) then
+    if Input.Short then
+      return Error(P.AudioError.Truncated);
+    end if;
+
+    return Error(P.AudioError.InvalidData);
+  end if;
+  var Right: array of int64 := [];
+  if Song.Layout.Channels = 2 then
+    Right := array.CreateFilled(Head.Count, cast 0 as int64);
+    const Side: int64 := if Head.Mode in [8, 10] then
+      1
+    else
+      0
+    end if;
+    if not Prediction.Decode(var Input, Song.Depth + Side, var Right) then
+      if Input.Short then
+        return Error(P.AudioError.Truncated);
+      end if;
+
+      return Error(P.AudioError.InvalidData);
+    end if;
+  end if;
+
+  if Input.At + 2 > Data.Length() then
+    return Error(P.AudioError.Truncated);
+  end if;
+  const Length: int64 := Input.At + 2 - Start;
+  if (Input.Value <> 0) or (Length < Song.MinBytes) or ((Song.MaxBytes > 0) and (Length >
+    Song.MaxBytes))
+    or not H.Verified(Data, Start, Input.At, Table)
+  then
+    return Error(P.AudioError.InvalidData);
+  end if;
+  const Samples: array of int64 := if Song.Layout.Channels = 1 then
+    Left
+  else
+    try Channels(Head.Mode, Song.Depth, Left, Right)
+  end if;
+  return Ok(Block(First := Expected, Count := Head.Count, Bytes := Length, Samples := Samples));
+end function;
+
+end unit;
+

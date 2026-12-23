@@ -1,0 +1,179 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Model;
+
+// Independent byte limits for one image.
+public type Limits = record
+  // Maximum encoded file size, including metadata.
+  public MaxInputBytes: int64 := 67108864;
+  // Maximum RGBA8 output size.
+  public MaxBytes: int64 := 67108864;
+  // Maximum combined payload of padded coefficient and sample planes.
+  public MaxPlaneBytes: int64 := 268435456;
+
+  // Return whether every bound in Self is positive and at most 256 MiB.
+  public function IsValid(Self: Limits): boolean;
+  begin
+    return (Self.MaxInputBytes > 0) and (Self.MaxInputBytes <= 268435456)
+      and (Self.MaxBytes > 0) and (Self.MaxBytes <= 268435456)
+      and (Self.MaxPlaneBytes > 0) and (Self.MaxPlaneBytes <= 268435456);
+  end function;
+end record;
+
+// Failures before publication of a complete image.
+public type JpegError = error
+  // A configured byte limit is outside the permitted range.
+  InvalidLimits = 'Invalid JPEG limits';
+  // A size, marker count or scan count exceeds the decoder budget.
+  LimitExceeded = 'JPEG exceeds a decoder limit';
+  // The file does not start with SOI.
+  InvalidSignature = 'Invalid JPEG signature';
+  // A mandatory field, segment or entropy byte is missing.
+  Truncated = 'Incomplete JPEG';
+  // A marker, length or frame parameter is invalid.
+  InvalidData = 'Invalid JPEG structure';
+  // A required quantization or Huffman table is absent or invalid.
+  InvalidTable = 'Invalid JPEG table';
+  // A component or coefficient occurs out of sequence.
+  InvalidScan = 'Invalid JPEG scan';
+  // The entropy data, padding or restart sequence is invalid.
+  InvalidStream = 'Invalid JPEG entropy data';
+  // The image uses an unsupported coding process or color model.
+  Unsupported = 'Unsupported JPEG format';
+end error;
+
+// Geometry and transmission history for one color component.
+public type Plane = record
+  // Component identifier from the frame header.
+  public Id: int64;
+  // Horizontal blocks per interleaved unit.
+  public H: int64;
+  // Vertical blocks per interleaved unit.
+  public V: int64;
+  // Quantization table selector.
+  public Table: int64;
+  // Visible samples per row.
+  public Width: int64;
+  // Visible rows.
+  public Height: int64;
+  // Padded block columns.
+  public Columns: int64;
+  // First coefficient or sample in shared storage.
+  public Base: int64;
+  // Quantizers in scan order, frozen on first use.
+  public Quant: array of int64 := [];
+  // Lowest transmitted bit per coefficient, or minus one before first use.
+  public Bits: array of int64 := array.CreateFilled(64, cast -1 as int64);
+end record;
+
+// Frame geometry shared by all scans.
+public type Frame = record
+  // Number of visible columns.
+  public Width: int64 := 0;
+  // Number of visible rows.
+  public Height: int64 := 0;
+  // Whether scans use spectral selection and successive approximation.
+  public Progressive: boolean := false;
+  // Interleaved units across the padded image.
+  public Columns: int64 := 0;
+  // Interleaved units down the padded image.
+  public Rows: int64 := 0;
+  // Total padded sample count.
+  public Size: int64 := 0;
+  // Grayscale or Y, Cb and Cr in frame order.
+  public Planes: array of Plane := [];
+end record;
+
+// Read a big-endian unsigned word at At in Data.
+public function Word(Data: array of uint8; At: int64): int64;
+requires (At >= 0) and (At <= Data.Length() - 2);
+ensures (N: int64): (N >= 0) and (N <= 65535);
+begin
+  return (cast Data[At] as int64) * 256 + cast Data[At + 1] as int64;
+end function;
+
+// Parse the frame payload Data for the selected Progressive mode within Bounds.
+public function Parse(
+  Data: array of uint8;
+  Progressive: boolean;
+  Bounds: Limits
+): result of (Frame, JpegError);
+requires Bounds.IsValid();
+ensures (R: result of (Frame, JpegError)): not R.IsOk() or (R.Unwrap().Size <=
+  Bounds.MaxPlaneBytes div 5);
+begin
+  if Data.Length() < 6 then
+    return Error(JpegError.InvalidData);
+  end if;
+  const N: int64 := cast Data[5] as int64;
+  const W: int64 := Word(Data, 3);
+  const H: int64 := Word(Data, 1);
+  if (N = 0) or (Data.Length() <> 6 + 3 * N) or (W = 0) then
+    return Error(JpegError.InvalidData);
+  end if;
+
+  if (Data[0] <> 8) or (H = 0) or not (N in [1, 3]) then
+    return Error(JpegError.Unsupported);
+  end if;
+
+  if (W > 16384) or (H > 16384) or (4 * W * H > Bounds.MaxBytes) then
+    return Error(JpegError.LimitExceeded);
+  end if;
+
+  if (N = 3) and (Data[6] = 82) and (Data[9] = 71) and (Data[12] = 66) then
+    return Error(JpegError.Unsupported);
+  end if;
+  var Image: Frame := Frame(Width := W, Height := H, Progressive := Progressive);
+  var X: int64 := 1;
+  var Y: int64 := 1;
+  for I: int64 := 0 to N - 1 do
+    const At: int64 := 6 + 3 * I;
+    const Id: int64 := cast Data[At] as int64;
+    const Sampling: int64 := cast Data[At + 1] as int64;
+    const Q: int64 := cast Data[At + 2] as int64;
+    for Previous: Plane in Image.Planes do
+      if Previous.Id = Id then
+        return Error(JpegError.InvalidData);
+      end if;
+    end for;
+    var A: int64 := Sampling div 16;
+    var B: int64 := Sampling mod 16;
+    if (Q > 3) or (A < 1) or (A > 4) or (B < 1) or (B > 4) then
+      return Error(JpegError.InvalidData);
+    end if;
+
+    if N = 1 then
+      A := 1;
+      B := 1;
+    end if;
+
+    if I = 0 then
+      X := A;
+      Y := B;
+      Image.Columns := (W + 8 * X - 1) div (8 * X);
+      Image.Rows := (H + 8 * Y - 1) div (8 * Y);
+    elsif I = 1 then
+      // Ratios also cover equivalent factors such as 2x1 for every component.
+      if not (((X = A) and (Y = B)) or ((X = 2 * A) and ((Y = B) or (Y = 2 * B)))) then
+        return Error(JpegError.Unsupported);
+      end if;
+    elsif (A <> Image.Planes[1].H) or (B <> Image.Planes[1].V) then
+      return Error(JpegError.Unsupported);
+    end if;
+    const Item: Plane := Plane(
+      Id := Id, H := A, V := B, Table := Q, Width := (W * A + X - 1) div X,
+      Height := (H * B + Y - 1) div Y, Columns := Image.Columns * A, Base := Image.Size
+    );
+    Image.Planes := Image.Planes + [Item];
+    Image.Size := Image.Size + Image.Columns * Image.Rows * A * B * 64;
+  end for;
+
+  if Image.Size > Bounds.MaxPlaneBytes div 5 then
+    return Error(JpegError.LimitExceeded);
+  end if;
+
+  return Ok(Image);
+end function;
+
+end unit;
+

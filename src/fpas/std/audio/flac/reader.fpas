@@ -1,0 +1,217 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Reader;
+
+uses Std.Audio.Encoded as IO;
+uses Std.Audio.Flac.Checksum as Sum;
+uses Std.Audio.Flac.Frames as F;
+uses Std.Audio.Flac.Header as H;
+uses Std.Audio.Flac.Metadata as M;
+uses Std.Audio.Flac.Seek as Seek;
+uses Std.Audio.Pcm as P;
+
+// File and decode history private to a sequence of reads.
+public type Cursor = record
+  // Byte offset after the current block.
+  public Next: int64 := 0;
+  // Retained integer samples.
+  public Current: F.Block := F.Block();
+  // First file byte in the input window.
+  public Start: int64 := 0;
+  // Bounded compressed bytes.
+  public Data: array of uint8 := [];
+  // Lazily prepared CRC-16 byte transitions.
+  public Table: array of int64 := [];
+end record;
+
+function Window(ReadAt: IO.Reader; At: int64; N: int64): result of (array of uint8, P.AudioError);
+begin
+  if N <= 65536 then
+    return IO.Exact(ReadAt, At, N);
+  end if;
+  var Data: array of uint8 := array.CreateFilled(N, cast 0 as uint8);
+  var Pos: int64 := 0;
+  while Pos < N do
+    const Count: int64 := if N - Pos > 65536 then
+      65536
+    else
+      N - Pos
+    end if;
+    const Chunk: array of uint8 := try IO.Exact(ReadAt, At + Pos, Count);
+    for Item: uint8 in Chunk do
+      Data[Pos] := Item;
+      Pos := Pos + 1;
+    end for;
+  end while;
+
+  return Ok(Data);
+end function;
+
+function Advance(
+  var State: Cursor;
+  Song: M.Track;
+  ReadAt: IO.Reader;
+  Expected: int64
+): result of (int64, P.AudioError);
+begin
+  const Offset: int64 := State.Next;
+  if Offset >= Song.Size then
+    return Error(P.AudioError.Truncated);
+  end if;
+  const Left: int64 := Song.Size - Offset;
+  const Max: int64 := if Left < 16777216 then
+    Left
+  else
+    16777216
+  end if;
+  var N: int64 := if Max < 65536 then
+    Max
+  else
+    65536
+  end if;
+  if State.Table.Length() = 0 then
+    State.Table := H.Table();
+  end if;
+
+  if (Offset >= State.Start) and (Offset < State.Start + State.Data.Length()) then
+    const Have: int64 := State.Start + State.Data.Length() - Offset;
+    if (Have >= N) or ((Song.MaxBytes > 0) and (Have >= Song.MaxBytes)) or ((Song.MaxBytes = 0)
+      and (Have >= 4096))
+    then
+      N := Have;
+    end if;
+  end if;
+
+  while true do
+    if (Offset < State.Start) or (Offset + N > State.Start + State.Data.Length()) then
+      State.Data := try Window(ReadAt, Offset, N);
+      State.Start := Offset;
+    end if;
+
+    case F.Decode(State.Data, Offset - State.Start, Song, Expected, State.Table) of
+      when Ok(const Block: F.Block):
+        State.Current := Block;
+        State.Next := Offset + Block.Bytes;
+        const Past: int64 := Expected + Block.Count;
+        if State.Next < Song.Size then
+          if (Block.Count < Song.Minimum)
+            or ((Song.Length > 0) and (Past >= Song.Length))
+          then
+            return Error(P.AudioError.InvalidData);
+          end if;
+        elsif (Song.Length > 0) and (Past <> Song.Length) then
+          return Error(P.AudioError.Truncated);
+        end if;
+
+        return Ok(Past);
+      when Error(P.AudioError.Truncated):
+        if (Song.MaxBytes > 0) and (N >= Song.MaxBytes) then
+          return Error(P.AudioError.InvalidData);
+        end if;
+
+        if N = Left then
+          return Error(P.AudioError.Truncated);
+        end if;
+
+        if N >= Max then
+          return Error(P.AudioError.LimitExceeded);
+        end if;
+
+        N := if N * 2 > Max then
+          Max
+        else
+          N * 2
+        end if;
+      when Error(const Failure: P.AudioError):
+        return Error(Failure);
+    end case;
+  end while;
+end function;
+
+// Read metadata and the first header of a native FLAC of Size bytes through ReadAt.
+// Count frames in a bounded pass when STREAMINFO has no sample count.
+public function Open(Size: uint64; ReadAt: IO.Reader): result of (M.Track, P.AudioError);
+ensures (R: result of (M.Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Length > 0);
+begin
+  var Song: M.Track := try M.Open(Size, ReadAt);
+  const First: H.Info := try Seek.Header(Song, ReadAt, Song.Start);
+  if (First.First <> 0) or ((Song.Length > 0) and (First.Count > Song.Length)) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  Song.Variable := First.Variable;
+  if Song.Length = 0 then
+    var State: Cursor := Cursor(Next := Song.Start);
+    var Count: int64 := 0;
+    while State.Next < Song.Size do
+      Count := try Advance(var State, Song, ReadAt, Count);
+    end while;
+
+    Song.Length := Count;
+  end if;
+
+  return Ok(Song);
+end function;
+
+// Read Count PCM frames at First from Song through ReadAt. Keep State for sequential reads.
+// A complete decode verifies any STREAMINFO checksum over the signed integers.
+public function Read(
+  var State: Cursor;
+  Song: M.Track;
+  ReadAt: IO.Reader;
+  First: int64;
+  Count: int64
+): result of (array of float32, P.AudioError);
+requires (First >= 0) and (Count >= 0) and (First <= Song.Length - Count) and (Count <=
+  P.MaxBytes div
+  (4 * Song.Layout.Channels));
+ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+  Count * Song.Layout.Channels);
+begin
+  if Count = 0 then
+    return Ok([]);
+  end if;
+  const Channels: int64 := Song.Layout.Channels;
+  const Scale: float64 := 1.0 / (cast (1 shl (Song.Depth - 1)) as float64);
+  const Verify: boolean := (Song.Digest.Length() <> 0) and (Count = Song.Length);
+  var Digest: Sum.Digest := Sum.Digest();
+  var Output: array of float32 := array.CreateFilled(Count * Channels, cast 0 as float32);
+  var Past: int64 := State.Current.First + State.Current.Count;
+  if (State.Next = 0) or (First < State.Current.First) or (First > Past) then
+    const Mark: M.Mark := try Seek.Locate(Song, ReadAt, First);
+    State.Next := Song.Start + Mark.Offset;
+    Past := Mark.Sample;
+  end if;
+  var Done: int64 := 0;
+  while Done < Count do
+    const Pos: int64 := First + Done;
+    while Pos >= Past do
+      Past := try Advance(var State, Song, ReadAt, Past);
+    end while;
+    const N: int64 := if Count - Done < Past - Pos then
+      Count - Done
+    else
+      Past - Pos
+    end if;
+    const Offset: int64 := (Pos - State.Current.First) * Channels;
+    const Values: array of int64 := State.Current.Samples;
+    if Verify then
+      Sum.Append(var Digest, Values, Song.Depth);
+    end if;
+
+    for I: int64 := 0 to N * Channels - 1 do
+      Output[Done * Channels + I] := cast ((cast Values[Offset + I] as float64) * Scale) as float32;
+    end for;
+
+    Done := Done + N;
+  end while;
+
+  if Verify and not Sum.Matches(var Digest, Song.Digest) then
+    return Error(P.AudioError.InvalidData);
+  end if;
+
+  return Ok(Output);
+end function;
+
+end unit;
+

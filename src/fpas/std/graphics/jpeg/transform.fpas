@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Std.Graphics.Jpeg.Transform;
+
+uses Std.Graphics.Jpeg.Model as M;
+uses Std.Math as Math;
+
+// Natural position of each coefficient in spectral order.
+const Order: array of int64 := [
+  0,
+  1,
+  8,
+  16,
+  9,
+  2,
+  3,
+  10,
+  17,
+  24,
+  32,
+  25,
+  18,
+  11,
+  4,
+  5,
+  12,
+  19,
+  26,
+  33,
+  40,
+  48,
+  41,
+  34,
+  27,
+  20,
+  13,
+  6,
+  7,
+  14,
+  21,
+  28,
+  35,
+  42,
+  49,
+  56,
+  57,
+  50,
+  43,
+  36,
+  29,
+  22,
+  15,
+  23,
+  30,
+  37,
+  44,
+  51,
+  58,
+  59,
+  52,
+  45,
+  38,
+  31,
+  39,
+  46,
+  53,
+  60,
+  61,
+  54,
+  47,
+  55,
+  62,
+  63
+];
+
+function Kernel(): array of float64;
+begin
+  var Basis: array of float64 := array.CreateFilled(64, 0.0);
+  for X: int64 := 0 to 7 do
+    Basis[X * 8] := 0.3535533905932738;
+    for K: int64 := 1 to 7 do
+      Basis[X * 8 + K] := 0.5 * Math.Cos(Math.Pi * (cast ((2 * X + 1) * K) as float64) / 16.0);
+    end for;
+  end for;
+
+  return Basis;
+end function;
+
+function Sample(Value: float64): uint8;
+begin
+  if Value <= -128.0 then
+    return 0;
+  end if;
+
+  if Value >= 127.0 then
+    return 255;
+  end if;
+
+  return cast Math.Floor(Value + 128.5) as uint8;
+end function;
+
+// Dequantize Values in Image and return padded sample planes in row order.
+public function Restore(Image: M.Frame; Values: array of int32): array of uint8;
+requires Image.Size = Values.Length();
+ensures (R: array of uint8): R.Length() = Image.Size;
+begin
+  const Basis: array of float64 := Kernel();
+  var Samples: array of uint8 := array.CreateFilled(Image.Size, cast 0 as uint8);
+  var Natural: array of float64 := array.CreateFilled(64, 0.0);
+  var Rows: array of float64 := Natural;
+  for Plane: M.Plane in Image.Planes do
+    const Stride: int64 := Plane.Columns * 8;
+    for Y: int64 := 0 to (Plane.Height - 1) div 8 do
+      for X: int64 := 0 to (Plane.Width - 1) div 8 do
+        const Base: int64 := Plane.Base + 64 * (Y * Plane.Columns + X);
+        const Dest: int64 := Plane.Base + 8 * (Y * Stride + X);
+        var Last: int64 := 63;
+        while (Last > 0) and (Values[Base + Last] = 0) do
+          Last := Last - 1;
+        end while;
+
+        if Last = 0 then
+          const V: uint8 := Sample(
+            (cast Values[Base] as float64) * (cast Plane.Quant[0] as float64) / 8.0
+          );
+          for I: int64 := 0 to 7 do
+            for J: int64 := 0 to 7 do
+              Samples[Dest + I * Stride + J] := V;
+            end for;
+          end for;
+
+          continue;
+        end if;
+
+        for I: int64 := 0 to 63 do
+          Natural[
+            Order[I]
+          ] := (cast Values[Base + I] as float64) * (cast Plane.Quant[I] as float64);
+        end for;
+
+        // Two separable eight-point inverse cosine transforms.
+        for I: int64 := 0 to 7 do
+          for J: int64 := 0 to 7 do
+            var Sum: float64 := 0.0;
+            for K: int64 := 0 to 7 do
+              Sum := Sum + Natural[I * 8 + K] * Basis[J * 8 + K];
+            end for;
+
+            Rows[I * 8 + J] := Sum;
+          end for;
+        end for;
+
+        for I: int64 := 0 to 7 do
+          for J: int64 := 0 to 7 do
+            var Total: float64 := 0.0;
+            for K: int64 := 0 to 7 do
+              Total := Total + Rows[K * 8 + J] * Basis[I * 8 + K];
+            end for;
+
+            Samples[Dest + I * Stride + J] := Sample(Total);
+          end for;
+        end for;
+      end for;
+    end for;
+  end for;
+
+  return Samples;
+end function;
+
+end unit;
+

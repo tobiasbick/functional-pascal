@@ -1,6 +1,6 @@
 # `Std.Audio`
 
-Mix tones, PCM samples, [WAV files](audio/wav.md) and [MP3 files](audio/mp3.md) into stereo blocks.
+Mix tones, PCM samples, [WAV files](audio/wav.md), [MP3 files](audio/mp3.md) and [FLAC files](audio/flac.md) into stereo blocks.
 One output frame contains a left sample followed by a right sample. Both are `float32`.
 The output rate `MixRate` is 48000 frames per second.
 
@@ -8,7 +8,7 @@ Use `Render` to advance an [offline mixer](audio/mixer.md) on the calling thread
 Use [`Session.Open`](audio/device.md) for native playback on Windows and Linux.
 Windows uses WASAPI. [Linux](audio/device.md#linux) prefers native PipeWire and falls back to PulseAudio, including WSLg.
 Use [`Session.OpenSimulated`](audio/session.md) to request blocks on a separate thread without an audio device.
-Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-an-audio-file) for WAV and MP3 files.
+Both sessions use `Play` for clips and [`PlayStream`](audio/session.md#stream-an-audio-file) for WAV, MP3 and FLAC files.
 Each file has its own decoder thread.
 Call [`Session.Measure`](audio/session.md#measure-a-session) to check mixing times, stream starvation and device underruns.
 Try the [silent probe](audio/examples.md#play-on-a-device) or create and play [Harbor Chimes](audio/examples.md).
@@ -53,8 +53,8 @@ Use `Unwrap` for known inputs in small examples. Handle `Error(Problem)` for use
 | --- | --- |
 | `Clip.Tone(Hertz, Frames)` | A mono sine at the mix rate, with unit amplitude and zero initial phase |
 | `Clip.FromPcm(Layout, Data)` | A clip from complete interleaved frames at the specified rate |
-| `Clip.Decode(Data, Limits())` | A complete WAV or MP3 clip from an encoded byte array |
-| `Clip.Load(Path, Limits())` | A complete WAV or MP3 clip from a regular file |
+| `Clip.Decode(Data, Limits())` | A complete WAV, MP3 or FLAC clip from an encoded byte array |
+| `Clip.Load(Path, Limits())` | A complete WAV, MP3 or FLAC clip from a regular file |
 | `Stream.FromFile(Input)` | A seekable decoder that borrows a file opened with [`File.OpenRead`](io/fs/file.md) |
 | `Stream.Open(Size, ReadAt)` | A seekable decoder over a stable source of `Size` bytes |
 
@@ -68,6 +68,7 @@ A `Clip` holds immutable PCM. Use `SourceFormat()`, `Frames()` and `Samples()` t
 Changing a copy of the input or output array leaves the clip unchanged.
 A [stream read](audio/wav.md#read-by-frame) can return an empty clip at the end of the source.
 For [MP3](audio/mp3.md#seek-and-loop), positions start after any recognized delay.
+For [FLAC](audio/flac.md), frame zero is the first sample in each channel.
 `Play` and `Push` require nonempty clips.
 
 ## Drive the mixer
@@ -90,6 +91,7 @@ Check `Mix.Frames()` for total output time and `Mix.ActiveVoices()` for occupied
 - [Device selection and native playback](audio/device.md)
 - [WAV limits and errors](audio/wav.md)
 - [MP3 decoding, seeking and trimming](audio/mp3.md)
+- [FLAC decoding and integrity checks](audio/flac.md)
 - [Tests and example checks](audio/testing.md)
 - [Block timing and resampling measurements](audio/benchmark.md)
 

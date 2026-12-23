@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/jpeg.md)
+
+unit Tests.Fpas.Std.Graphics.Jpeg.Validation;
+
+uses Std.Graphics as G;
+uses Std.Graphics.Jpeg as J;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.Jpeg.Files as F;
+
+function Decode(Data: array of uint8): result of (G.Image, J.JpegError);
+begin
+  return J.Decode(Data, J.Limits());
+end function;
+
+function Body(): array of uint8;
+begin
+  return F.Scan(0, 63, 0) + [cast 63 as uint8] + F.Finish;
+end function;
+
+@Test.Fact
+procedure ChecksEachBudgetBeforePublishingPixels();
+begin
+  const Data: array of uint8 := F.Prefix(192, 1) + Body();
+  const Exact: J.Limits := J.Limits(
+    MaxInputBytes := Data.Length(),
+    MaxBytes := 4,
+    MaxPlaneBytes := 320
+  );
+  const Image: G.Image := J.Decode(Data, Exact).Unwrap();
+  const Pixels: array of uint8 := [128, 128, 128, 255];
+  Assert.Equal(Pixels, Image.Pixels);
+  Assert.IsTrue(J.Decode(Data, J.Limits(MaxBytes := 0)) is Error(J.JpegError.InvalidLimits));
+  Assert.IsTrue(
+    J.Decode(Data, J.Limits(MaxPlaneBytes := 268435457)) is Error(J.JpegError.InvalidLimits)
+  );
+  Assert.IsTrue(
+    J.Decode(Data, J.Limits(MaxInputBytes := Data.Length() - 1)) is Error(J.JpegError.LimitExceeded)
+  );
+  Assert.IsTrue(J.Decode(Data, J.Limits(MaxBytes := 3)) is Error(J.JpegError.LimitExceeded));
+  Assert.IsTrue(J.Decode(Data, J.Limits(MaxPlaneBytes := 319)) is Error(J.JpegError.LimitExceeded));
+  const Large: array of uint8 := F.Segment(192, [8, 64, 0, 64, 0, 1, 1, 17, 0]);
+  Assert.IsTrue(Decode(F.Start + Large + Body()) is Error(J.JpegError.LimitExceeded));
+end procedure;
+
+@Test.Fact
+procedure RejectsEveryTruncatedPrefixAndAdditionalData();
+begin
+  const Data: array of uint8 := F.Prefix(192, 1) + Body();
+  for I: int64 := 0 to Data.Length() - 2 do
+    Assert.IsFalse(Decode(Data[0..I]).IsOk());
+  end for;
+
+  Assert.IsTrue(Decode(Data + [cast 0 as uint8]) is Error(J.JpegError.InvalidData));
+  Assert.IsTrue(Decode([255, 217]) is Error(J.JpegError.InvalidSignature));
+  Assert.IsTrue(Decode([255, 216, 255, 219, 0, 1]) is Error(J.JpegError.InvalidData));
+  Assert.IsTrue(Decode(F.Prefix(192, 1) + F.Scan(0, 63, 0)) is Error(J.JpegError.Truncated));
+  Assert.IsTrue(
+    Decode(F.Prefix(192, 1) + F.Scan(0, 63, 0) + F.Finish) is Error(J.JpegError.InvalidStream)
+  );
+  Assert.IsTrue(
+    Decode(
+      F.Prefix(192, 1) + F.Scan(0, 63, 0) + [cast 0 as uint8] + F.Finish
+    ) is Error(J.JpegError.InvalidStream)
+  );
+end procedure;
+
+@Test.Fact
+procedure ValidatesTablesAndCoefficientRuns();
+begin
+  const Header: array of uint8 := F.Start + F.Frame(192, 1);
+  Assert.IsTrue(Decode(Header + F.Quant() + Body()) is Error(J.JpegError.InvalidTable));
+  Assert.IsTrue(Decode(Header + F.Books(0, 0) + Body()) is Error(J.JpegError.InvalidTable));
+  var Bad: array of uint8 := F.Quant();
+  Bad[60] := 0;
+  Assert.IsTrue(Decode(Header + Bad + F.Books(0, 0) + Body()) is Error(J.JpegError.InvalidTable));
+  Bad := F.Books(0, 0);
+  Bad[5] := 2;
+  Assert.IsTrue(Decode(Header + F.Quant() + Bad + Body()) is Error(J.JpegError.InvalidTable));
+  Assert.IsTrue(
+    Decode(Header + F.Quant() + F.Books(12, 0) + Body()) is Error(J.JpegError.InvalidTable)
+  );
+  Assert.IsTrue(
+    Decode(Header + F.Quant() + F.Books(0, 11) + Body()) is Error(J.JpegError.InvalidStream)
+  );
+  const Runs: array of uint8 := Header + F.Quant() + F.Books(0, 240) + F.Scan(0, 63, 0);
+  Assert.IsTrue(Decode(Runs + [cast 7 as uint8] + F.Finish) is Error(J.JpegError.InvalidStream));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidScanOrderAndApproximation();
+begin
+  const First: array of uint8 := F.Prefix(194, 1);
+  const DC: array of uint8 := F.Scan(0, 0, 1) + [cast 127 as uint8];
+  const AC: array of uint8 := F.Scan(1, 63, 0) + [cast 127 as uint8];
+  Assert.IsTrue(Decode(First + AC + F.Finish) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(First + DC + DC + F.Finish) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(First + DC + AC + AC + F.Finish) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(First + DC + F.Scan(0, 0, 33) + F.Finish) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(First + DC + F.Scan(1, 8, 16) + F.Finish) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(First + Body()) is Error(J.JpegError.InvalidScan));
+  Assert.IsTrue(Decode(F.Prefix(192, 1) + DC + F.Finish) is Error(J.JpegError.InvalidScan));
+  const Stuffed: array of uint8 := [255, 0];
+  const Fine: array of uint8 := F.Scan(0, 0, 16) + Stuffed;
+  Assert.IsTrue(Decode(First + DC + Fine + AC + F.Finish).IsOk());
+end procedure;
+
+@Test.Fact
+procedure RestartsAtUnitBoundariesAndResetsDcPrediction();
+begin
+  const Prefix: array of uint8 := F.Start + F.Quant() + F.Books(4, 0) + F.Frame(192, 9) + F.Segment(
+    221,
+    [0, 1]
+  ) + F.Scan(0, 63, 0);
+  // DC category four, difference +8, EOB, then two pad bits.
+  const Good: array of uint8 := [67, 255, 208, 67];
+  const Image: G.Image := Decode(Prefix + Good + F.Finish).Unwrap();
+  Assert.Equal(cast 129 as uint8, Image.Pixels[0]);
+  Assert.Equal(Image.Pixels[0], Image.Pixels[32]);
+  const Wrong: array of uint8 := [67, 255, 209, 67];
+  Assert.IsTrue(Decode(Prefix + Wrong + F.Finish) is Error(J.JpegError.InvalidStream));
+  Assert.IsTrue(
+    Decode(Prefix + [cast 67 as uint8, 67] + F.Finish) is Error(J.JpegError.InvalidStream)
+  );
+end procedure;
+
+@Test.Fact
+procedure DistinguishesUnsupportedProfilesAndMalformedComponents();
+begin
+  Assert.IsTrue(Decode(F.Prefix(195, 1) + Body()) is Error(J.JpegError.Unsupported));
+  const Color: array of uint8 := [8, 0, 1, 0, 1, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0];
+  var Data: array of uint8 := Color;
+  Data[7] := 65;
+  Assert.IsTrue(Decode(F.Start + F.Segment(192, Data) + Body()) is Error(J.JpegError.Unsupported));
+  Data := Color;
+  Data[9] := 1;
+  Assert.IsTrue(Decode(F.Start + F.Segment(192, Data) + Body()) is Error(J.JpegError.InvalidData));
+  Data := Color;
+  Data[0] := 12;
+  Assert.IsTrue(Decode(F.Start + F.Segment(194, Data) + Body()) is Error(J.JpegError.Unsupported));
+end procedure;
+
+@Test.Fact
+procedure LimitsWideQuantizersToProgressiveFrames();
+begin
+  const Values: array of uint8 := array.Generate(
+    128, function(I: int64): uint8 begin
+      return cast (I mod 2) as uint8;
+    end function
+  );
+  const Head: array of uint8 := [16];
+  const Tables: array of uint8 := F.Start + F.Segment(219, Head + Values) + F.Books(0, 0);
+  Assert.IsTrue(Decode(Tables + F.Frame(192, 1) + Body()) is Error(J.JpegError.InvalidTable));
+  const DC: array of uint8 := F.Scan(0, 0, 0) + [cast 127 as uint8];
+  Assert.IsTrue(Decode(Tables + F.Frame(194, 1) + DC + F.Finish).IsOk());
+end procedure;
+
+@Test.Fact
+procedure ChecksProgressiveRunLimitsAndRefinementSymbols();
+begin
+  const Header: array of uint8 := F.Prefix(194, 1) + F.Scan(0, 0, 0) + [cast 127 as uint8];
+  const First: array of uint8 := F.Scan(1, 63, 1) + [cast 127 as uint8];
+  const Run: array of uint8 := F.Books(0, 16) + F.Scan(1, 63, 0) + [cast 63 as uint8];
+  Assert.IsTrue(Decode(Header + Run + F.Finish) is Error(J.JpegError.InvalidStream));
+  const Fine: array of uint8 := F.Books(0, 2) + F.Scan(1, 63, 16) + [cast 127 as uint8];
+  Assert.IsTrue(Decode(Header + First + Fine + F.Finish) is Error(J.JpegError.InvalidStream));
+end procedure;
+
+end unit;
+

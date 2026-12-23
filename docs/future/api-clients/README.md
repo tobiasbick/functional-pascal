@@ -6,7 +6,7 @@ Keep audio, WebRTC and SIP separate from the [WebSocket client](../../pascal/std
 Review platform capabilities and ownership before selecting public names.
 Follow the [namespace policy](../../specs/std-namespaces.md).
 
-Use the [audio output plan](../game/audio/README.md) for local playback and mixing.
+Use [`Std.Audio`](../../pascal/std/audio.md) for local playback and mixing.
 Capture, network timing and codec negotiation remain separate work here.
 
 | Work item | Required work | Acceptance |

@@ -1,0 +1,180 @@
+// [Documentation](../../../../../docs/pascal/std/audio/flac.md)
+
+unit Std.Audio.Flac.Checksum;
+
+// STREAMINFO uses MD5 over signed interleaved little-endian PCM (RFC 9639).
+// This checksum detects decoding errors. It does not authenticate a file.
+const Addends: array of int64 := [
+  3614090360,
+  3905402710,
+  606105819,
+  3250441966,
+  4118548399,
+  1200080426,
+  2821735955,
+  4249261313,
+  1770035416,
+  2336552879,
+  4294925233,
+  2304563134,
+  1804603682,
+  4254626195,
+  2792965006,
+  1236535329,
+  4129170786,
+  3225465664,
+  643717713,
+  3921069994,
+  3593408605,
+  38016083,
+  3634488961,
+  3889429448,
+  568446438,
+  3275163606,
+  4107603335,
+  1163531501,
+  2850285829,
+  4243563512,
+  1735328473,
+  2368359562,
+  4294588738,
+  2272392833,
+  1839030562,
+  4259657740,
+  2763975236,
+  1272893353,
+  4139469664,
+  3200236656,
+  681279174,
+  3936430074,
+  3572445317,
+  76029189,
+  3654602809,
+  3873151461,
+  530742520,
+  3299628645,
+  4096336452,
+  1126891415,
+  2878612391,
+  4237533241,
+  1700485571,
+  2399980690,
+  4293915773,
+  2240044497,
+  1873313359,
+  4264355552,
+  2734768916,
+  1309151649,
+  4149444226,
+  3174756917,
+  718787259,
+  3951481745
+];
+const Rotations: array of int64 := [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+const Mask: int64 := $FFFFFFFF;
+
+type State = record
+  A: int64 := $67452301;
+  B: int64 := $EFCDAB89;
+  C: int64 := $98BADCFE;
+  D: int64 := $10325476;
+end record;
+
+// Incremental checksum of the original PCM bytes.
+public type Digest = record
+  Current: State := State();
+  Words: array of int64 := array.CreateFilled(16, cast 0 as int64);
+  Bytes: int64 := 0;
+end record;
+
+procedure Compress(var S: State; Words: array of int64);
+begin
+  var A: int64 := S.A;
+  var B: int64 := S.B;
+  var C: int64 := S.C;
+  var D: int64 := S.D;
+  for I: int64 := 0 to 63 do
+    var F: int64 := 0;
+    var Index: int64 := 0;
+    if I < 16 then
+      F := D xor (B and (C xor D));
+      Index := I;
+    elsif I < 32 then
+      F := C xor (D and (B xor C));
+      Index := (5 * I + 1) mod 16;
+    elsif I < 48 then
+      F := B xor C xor D;
+      Index := (3 * I + 5) mod 16;
+    else
+      F := C xor (B or (D xor Mask));
+      Index := (7 * I) mod 16;
+    end if;
+    const V: int64 := (A + F + Addends[I] + Words[Index]) and Mask;
+    const K: int64 := Rotations[4 * (I div 16) + I mod 4];
+    A := D;
+    D := C;
+    C := B;
+    B := (B + (((V shl K) and Mask) or (V shr (32 - K)))) and Mask;
+  end for;
+
+  S.A := (S.A + A) and Mask;
+  S.B := (S.B + B) and Mask;
+  S.C := (S.C + C) and Mask;
+  S.D := (S.D + D) and Mask;
+end procedure;
+
+procedure Put(var Sum: Digest; V: int64);
+begin
+  const Pos: int64 := Sum.Bytes mod 64;
+  const I: int64 := Pos div 4;
+  if Pos mod 4 = 0 then
+    Sum.Words[I] := V;
+  else
+    Sum.Words[I] := Sum.Words[I] or (V shl (8 * (Pos mod 4)));
+  end if;
+
+  Sum.Bytes := Sum.Bytes + 1;
+  if Pos = 63 then
+    const Words: array of int64 := Sum.Words;
+    Compress(var Sum.Current, Words);
+  end if;
+end procedure;
+
+// Append signed interleaved Samples at Depth bits to Sum before float conversion.
+public procedure Append(var Sum: Digest; Samples: array of int64; Depth: int64);
+requires (Depth >= 4) and (Depth <= 32);
+begin
+  const Bytes: int64 := (Depth + 7) div 8;
+  for Value: int64 in Samples do
+    const V: int64 := Value and Mask;
+    for K: int64 := 0 to Bytes - 1 do
+      Put(var Sum, (V shr (8 * K)) and 255);
+    end for;
+  end for;
+end procedure;
+
+// Finish Sum and return whether the 16 bytes match Expected.
+public function Matches(var Sum: Digest; Expected: array of uint8): boolean;
+requires Expected.Length() = 16;
+begin
+  const Length: int64 := Sum.Bytes * 8;
+  Put(var Sum, 128);
+  while Sum.Bytes mod 64 <> 56 do
+    Put(var Sum, 0);
+  end while;
+
+  for I: int64 := 0 to 7 do
+    Put(var Sum, (Length shr (8 * I)) and 255);
+  end for;
+  const Words: array of int64 := [Sum.Current.A, Sum.Current.B, Sum.Current.C, Sum.Current.D];
+  for I: int64 := 0 to 15 do
+    if ((Words[I div 4] shr (8 * (I mod 4))) and 255) <> (cast Expected[I] as int64) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

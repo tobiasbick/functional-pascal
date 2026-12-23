@@ -34,7 +34,6 @@ It does not change the physical resolution. On Wayland it checks rejection of ph
 On X11 and Wayland it also closes the window during a pending change and checks both terminal events.
 
 Use the [interactive example](example.md) to force a Linux backend and test individual controls.
-See the [acceptance matrix](../../../../future/game/milestone-1/verification.md) for hardware coverage.
 
 ## Idle and resource measurements
 

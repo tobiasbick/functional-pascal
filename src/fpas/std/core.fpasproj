@@ -46,6 +46,7 @@
     "Std.Game.Tilemap",
     "Std.Game.Ui",
     "Std.Graphics",
+    "Std.Graphics.Jpeg",
     "Std.Graphics.Png",
     "Std.Graphics.Vulkan",
     "Std.Interop.C",

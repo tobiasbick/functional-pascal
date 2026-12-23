@@ -18,6 +18,7 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | [Voice limits](../../../../tests/fpas/std/audio/voices.fpas) | Slot reuse, stale IDs, clip seeks, command rollback, 64 voices, report capacity and stable order |
 | [PCM feeds](../../../../tests/fpas/std/audio/feeds.fpas) | Initial prefill, full and closed feeds, missing interpolation neighbors, stopping during starvation and stereo interpolation across page boundaries after unaligned writes |
 | [MP3 decoding](mp3.md#tests) | Independent PCM references, compressed frame boundaries, byte splits, seeks, trimming, loops and decoder errors |
+| [FLAC decoding](flac.md#tests) | Signed samples, prediction, checksums, short reads, seeks, loops and playback failures |
 | [WAV decoding](../../../../tests/fpas/std/audio/wav.fpas) | Sample extrema, every byte split, chunk bounds, invalid floats, seeks, file closure and truncation |
 | [Simulated output](../../../../tests/fpas/std/audio/session.fpas) | Exact offline agreement, command order, slot reuse, simultaneous completions and 256 voices |
 | [Measurements](../../../../tests/fpas/std/audio/measurements.fpas) | Interval boundaries, short blocks, command counts, unchanged events and the 512-sample limit |
@@ -95,6 +96,7 @@ The probe leaves the system volume unchanged. A missing endpoint gives `NoOutput
 For the optional test, set `FPAS_TEST_AUDIO` to `yes` in the process that runs the audio tests.
 The test needs an available playback endpoint. It sets the voice gain to zero.
 The [MP3 output check](../../../../tests/fpas/std/audio/mp3/device.fpas) must drain all 3456 source frames without starvation.
+The [FLAC output check](../../../../tests/fpas/std/audio/flac/playback.fpas) checks the same frame count with a muted 48 kHz stream.
 On Linux, set `FPAS_TEST_AUDIO_CLIENT` to `pulse` or `pipewire` to require a specific client.
 Check that an invalid ID for either client returns `NoOutput` even with a working default.
 
@@ -158,5 +160,4 @@ It does not measure speaker output or end-to-end latency.
 ## Measure separately
 
 Use the [release benchmarks](benchmark.md) for block timing, aliasing and sustained playback.
-See the [playback results](../../../future/game/audio/playback.md) for the measured devices and the loopback test.
 Offline tests do not establish device latency, driver support or sustained real-time playback.

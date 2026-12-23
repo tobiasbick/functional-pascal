@@ -1,0 +1,145 @@
+// [Documentation](../../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.Art.Objects;
+
+uses Isles.Art.Ink as Ink;
+
+procedure Shadow(var Page: Ink.Sheet; X: int32; Y: int32; R: int32);
+begin
+  for I: int32 := -2 to 2 do
+    const Width: int32 := R - I * I;
+    for J: int32 := -Width to Width do
+      Ink.Pixel(var Page, X + J, Y + I, $1b3946, 103);
+    end for;
+  end for;
+end procedure;
+
+procedure Pine(var Page: Ink.Sheet; X: int32; Y: int32; Size: int32);
+begin
+  Ink.Box(var Page, X - 1, Y - 9, 3, 10, $543c40);
+  Ink.Box(var Page, X - 1, Y - 6, 1, 6, $a66345);
+  for Tier: int32 := 0 to 2 do
+    const R: int32 := Size - Tier;
+    const Base: int32 := Y - 4 - Tier * (Size - 1);
+    for I: int32 := 0 to 2 * R do
+      const W: int32 := I div 2;
+      const Row: int32 := Base - 2 * R + I;
+      Ink.Box(var Page, X - W, Row, W * 2 + 1, 1, $164855);
+      if (I > 0) and (I < 2 * R) then
+        Ink.Box(
+          var Page, X - W, Row, W + 1, 1, if Tier = 2 then
+            $54bb73
+          else
+            $319668
+          end if
+        );
+        if W >= 2 then
+          Ink.Box(var Page, X + 1, Row, W - 1, 1, $166c61);
+        end if;
+      end if;
+    end for;
+
+    Ink.Box(var Page, X - 1, Base - 2 * R + 2, 1, 2, $a6df78);
+  end for;
+end procedure;
+
+procedure House(var Page: Ink.Sheet; X: int32; Y: int32; W: int32; Workshop: boolean);
+begin
+  Ink.Box(var Page, X - W, Y - 12, W * 2, 13, $563d49);
+  Ink.Box(var Page, X - W + 1, Y - 10, W * 2 - 2, 9, $da8b5a);
+  Ink.Box(var Page, X - W + 1, Y - 10, W + 1, 9, $ffe19a);
+  Ink.Box(var Page, X - W + 4, Y - 6, 4, 7, $653f3c);
+  Ink.Box(var Page, X - W + 5, Y - 5, 2, 5, $a65644);
+  for I: int32 := 0 to W div 5 - 1 do
+    Ink.Box(var Page, X + 2 + I * 5, Y - 8, 3, 5, $743948);
+    Ink.Box(var Page, X + 2 + I * 5, Y - 7, 2, 3, $ffcf5a);
+  end for;
+
+  Ink.Box(var Page, X - W, Y - 13, W * 2, 4, $885047);
+  for I: int32 := 0 to 9 do
+    const L: int32 := X - W - 2 + I;
+    const R: int32 := X + W + 1 - I;
+    Ink.Box(var Page, L, Y - 10 - I, R - L + 1, 1, $633346);
+    if I < 9 then
+      Ink.Box(
+        var Page, L + 1, Y - 10 - I, R - L - 1, 1, if I mod 3 = 0 then
+          $b6423e
+        else
+          $df5340
+        end if
+      );
+      Ink.Box(var Page, L + 1, Y - 10 - I, 2, 1, $ffa051);
+    end if;
+  end for;
+
+  Ink.Box(var Page, X - W + 7, Y - 20, W * 2 - 14, 2, $ffb75a);
+  Ink.Box(var Page, X + 3, Y - 23, 4, 8, $713842);
+  Ink.Box(var Page, X + 3, Y - 22, 2, 6, $c47755);
+  Ink.Box(var Page, X + 2, Y - 24, 6, 2, $523345);
+  if Workshop then
+    Ink.Box(var Page, X - 6, Y - 27, 2, 12, $563d49);
+    Ink.Box(var Page, X - 4, Y - 27, 7, 4, $ffad43);
+    Ink.Box(var Page, X - 4, Y - 27, 7, 1, $ffe583);
+    Ink.Box(var Page, X - 1, Y - 2, 7, 3, $785144);
+    Ink.Box(var Page, X, Y - 2, 5, 1, $e4a555);
+  end if;
+end procedure;
+
+procedure Beacon(var Page: Ink.Sheet; X: int32; Y: int32);
+begin
+  for I: int32 := 0 to 24 do
+    const W: int32 := 6 - I div 9;
+    const Red: boolean := (I div 6) mod 2 = 1;
+    Ink.Box(var Page, X - W, Y - I, 2 * W + 1, 1, $35384f);
+    Ink.Box(
+      var Page, X - W + 1, Y - I, 2 * W - 1, 1, if Red then
+        $cb4842
+      else
+        $c9b8ae
+      end if
+    );
+    Ink.Box(
+      var Page, X - W + 1, Y - I, W, 1, if Red then
+        $ff7550
+      else
+        $fff2cc
+      end if
+    );
+  end for;
+
+  Ink.Box(var Page, X - 2, Y - 5, 4, 6, $283d52);
+  Ink.Box(var Page, X - 1, Y - 17, 2, 3, $283d52);
+  Ink.Box(var Page, X - 7, Y - 25, 15, 3, $303c50);
+  Ink.Box(var Page, X - 5, Y - 32, 11, 7, $453950);
+  Ink.Box(var Page, X - 4, Y - 31, 9, 6, $ff9f3c);
+  Ink.Box(var Page, X - 3, Y - 31, 5, 5, $fff0a7);
+  for I: int32 := 0 to 5 do
+    Ink.Box(var Page, X - 6 + I, Y - 32 - I, 13 - I * 2, 1, $913843);
+    Ink.Box(var Page, X - 5 + I, Y - 32 - I, 6 - I, 1, $f16946);
+  end for;
+
+  Ink.Box(var Page, X, Y - 40, 1, 3, $263c57);
+end procedure;
+
+// Paint upright sprites and the trail marker in the second band of Page.
+public procedure Paint(var Page: Ink.Sheet);
+requires Page.Length() = 384 * 288;
+begin
+  Shadow(var Page, 73, 170, 12);
+  Pine(var Page, 77, 168, 7);
+  Pine(var Page, 67, 171, 5);
+  Shadow(var Page, 122, 170, 14);
+  House(var Page, 120, 170, 9, false);
+  Shadow(var Page, 170, 170, 11);
+  Beacon(var Page, 168, 170);
+  Shadow(var Page, 216, 170, 20);
+  House(var Page, 216, 170, 15, true);
+  for I: int32 := 0 to 2 do
+    const Y: int32 := 170 + (I mod 2) * 2;
+    Ink.Box(var Page, 258 + I * 5, Y, 4, 3, $9c764c);
+    Ink.Box(var Page, 258 + I * 5, Y, 4, 2, $ffe29a);
+  end for;
+end procedure;
+
+end unit;
+

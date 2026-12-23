@@ -19,6 +19,7 @@ These checks require no installed Vulkan driver.
 ## Desktop probes
 
 Use the installed SDK on an interactive desktop. Keep the center of the test window visible on Win32.
+The Win32 probe finds its window by title and checks the process ID before it samples a pixel or resizes the window.
 
 ```sh
 bin/fpas run tests/native/graphics/present.fpas

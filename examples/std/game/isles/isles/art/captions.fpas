@@ -1,0 +1,152 @@
+// [Documentation](../../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.Art.Captions;
+
+uses Isles.Art.Ink as Ink;
+
+function Rows(Letter: char): array of int64;
+begin
+  case Letter of
+    when 'A':
+      return [14, 17, 17, 31, 17, 17, 17];
+    when 'B':
+      return [30, 17, 17, 30, 17, 17, 30];
+    when 'C':
+      return [15, 16, 16, 16, 16, 16, 15];
+    when 'D':
+      return [30, 17, 17, 17, 17, 17, 30];
+    when 'E':
+      return [31, 16, 16, 30, 16, 16, 31];
+    when 'F':
+      return [31, 16, 16, 30, 16, 16, 16];
+    when 'G':
+      return [15, 16, 16, 19, 17, 17, 15];
+    when 'H':
+      return [17, 17, 17, 31, 17, 17, 17];
+    when 'I':
+      return [14, 4, 4, 4, 4, 4, 14];
+    when 'K':
+      return [17, 18, 20, 24, 20, 18, 17];
+    when 'L':
+      return [16, 16, 16, 16, 16, 16, 31];
+    when 'M':
+      return [17, 27, 21, 21, 17, 17, 17];
+    when 'N':
+      return [17, 25, 25, 21, 19, 19, 17];
+    when 'O':
+      return [14, 17, 17, 17, 17, 17, 14];
+    when 'P':
+      return [30, 17, 17, 30, 16, 16, 16];
+    when 'R':
+      return [30, 17, 17, 30, 20, 18, 17];
+    when 'S':
+      return [15, 16, 16, 14, 1, 1, 30];
+    when 'T':
+      return [31, 4, 4, 4, 4, 4, 4];
+    when 'U':
+      return [17, 17, 17, 17, 17, 17, 14];
+    when 'V':
+      return [17, 17, 17, 17, 17, 10, 4];
+    when 'W':
+      return [17, 17, 17, 21, 21, 27, 17];
+    when 'Y':
+      return [17, 17, 10, 4, 4, 4, 4];
+    when 'Z':
+      return [31, 1, 2, 4, 8, 16, 31];
+    when '1':
+      return [4, 12, 4, 4, 4, 4, 14];
+    when '2':
+      return [14, 17, 1, 6, 8, 16, 31];
+    when '3':
+      return [30, 1, 1, 14, 1, 1, 30];
+    when '4':
+      return [2, 6, 10, 18, 31, 2, 2];
+    else
+      return [0, 0, 0, 0, 0, 0, 0];
+  end case;
+end function;
+
+procedure Label(var Page: Ink.Sheet; X: int32; Y: int32; Text: string; RGB: int64);
+begin
+  var Pen: int32 := X;
+  for Letter: char in Text do
+    const Bits: array of int64 := Rows(Letter);
+    for Row: int32 := 0 to 6 do
+      for Column: int32 := 0 to 4 do
+        if ((Bits[cast Row as int64] shr (cast (4 - Column) as int64)) and 1) <> 0 then
+          Ink.Pixel(var Page, Pen + Column, Y + Row, RGB, 255);
+        end if;
+      end for;
+    end for;
+
+    Pen := Pen + 6;
+  end for;
+end procedure;
+
+procedure Panel(var Page: Ink.Sheet; X: int32; Y: int32; W: int32; Active: boolean);
+begin
+  Ink.Box(var Page, X + 2, Y + 2, W - 4, 19, $143046);
+  Ink.Box(var Page, X, Y + 2, W, 15, $143046);
+  const Ring: int64 := if Active then
+    $ffe3a2
+  else
+    $518799
+  end if;
+  Ink.Box(var Page, X + 2, Y + 1, W - 4, 17, Ring);
+  Ink.Box(var Page, X + 1, Y + 2, W - 2, 15, Ring);
+  Ink.Box(
+    var Page, X + 2, Y + 2, W - 4, 15, if Active then
+      $ffb856
+    else
+      $193952
+    end if
+  );
+end procedure;
+
+procedure Tabs(var Page: Ink.Sheet; Y: int32; Active: boolean);
+begin
+  const Titles: array of string := ['1 GRID', '2 ISO', '3 POINTY', '4 FLAT'];
+  for I: int32 := 0 to 3 do
+    const X: int32 := 136 + I * 62;
+    const Text: string := Titles[cast I as int64];
+    Panel(var Page, X, Y, 59, Active);
+    Label(
+      var Page, X + 30 - 3 * (cast Text.Length() as int32), Y + 6, Text, if Active then
+        $19354b
+      else
+        $e6f4d8
+      end if
+    );
+  end for;
+end procedure;
+
+// Paint the island banner, projection tabs and placement hints on Page.
+public procedure Paint(var Page: Ink.Sheet);
+requires Page.Length() = 384 * 288;
+begin
+  Panel(var Page, 0, 192, 109, false);
+  Ink.Box(var Page, 8, 201, 11, 1, $ffb654);
+  Ink.Box(var Page, 13, 195, 1, 13, $ffe491);
+  Ink.Box(var Page, 11, 200, 5, 3, $ffbe59);
+  Ink.Box(var Page, 12, 199, 3, 5, $ffdb80);
+  Ink.Pixel(var Page, 13, 201, $fffacc, 255);
+  Label(var Page, 24, 198, 'LANTERN ISLES', $ffdf96);
+  Tabs(var Page, 192, false);
+  Tabs(var Page, 216, true);
+  Panel(var Page, 0, 240, 279, false);
+  Label(var Page, 8, 246, 'LMB', $ffca69);
+  Label(var Page, 32, 246, 'BUILD', $eaf4da);
+  Label(var Page, 74, 246, 'RMB', $ffca69);
+  Label(var Page, 98, 246, 'REMOVE', $eaf4da);
+  Label(var Page, 146, 246, 'Z', $ffca69);
+  Label(var Page, 158, 246, 'ZOOM', $eaf4da);
+  Label(var Page, 194, 246, 'ARROWS', $ffca69);
+  Label(var Page, 236, 246, 'PAN', $eaf4da);
+  Panel(var Page, 300, 240, 80, false);
+  Panel(var Page, 300, 264, 80, false);
+  Label(var Page, 314, 246, 'SITE FREE', $aafd91);
+  Label(var Page, 320, 270, 'BLOCKED', $ff9674);
+end procedure;
+
+end unit;
+

@@ -24,6 +24,7 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | `Std.Game.Scene2D` · `game/scene2d.fpas` | Supply named sprites, layers, a HUD and a viewport. | Prepare visible copies in drawing order. Keep the last displayed geometry for input and positional sound. |
 | `Std.Game.Camera2D` · `game/camera2d.fpas` | Supply a target, anchor, zoom and scroll factors. | Project and pick world pixels through one rounded transform per layer. |
 | `Std.Game.Animation` · `game/animation.fpas` | Supply atlas rectangles and positive tick durations. | Reuse a validated sequence and select a pose by elapsed tick. |
+| [`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) · `game/tilemap.fpas` | Supply a logical grid, a projection and a region budget. | Project and select cells. Read terrain, edit overlays and place or remove whole buildings. |
 
 Keep implementation units beside their public owner in a directory with the same base name.
 Add a child to the public API only when another program needs to use it independently.
@@ -36,7 +37,6 @@ These paths are planned under `src/fpas/std/`. Each unit must have an independen
 
 | Reserved unit | Planned path | Inputs and results |
 | --- | --- | --- |
-| `Std.Game.Tilemap` | `game/tilemap.fpas` | Map cells to regions and layers. Project and pick cells on square and hexagonal grids. |
 | `Std.Game.Physics2D` | `game/physics2d.fpas` | Advance bodies by one fixed tick. Return positions, velocities and contacts. |
 | `Std.Game.Navigation` | `game/navigation.fpas` | Use neighbors, obstacles and costs to compute routes and movement ranges. |
 | `Std.Game.Ui` | `game/ui.fpas` | Map an MVU view and input to screen controls, drawing descriptions and application actions. |
@@ -62,7 +62,7 @@ Application
   |     |-- Std.Audio
   |     +-- Std.Ui.Window
   |-- Std.Game.Ui -----> Std.Ui.Mvu
-  |-- Std.Game.Scene2D
+  |-- Std.Game.Scene2D --> Std.Game.Tilemap
   |-- Std.Game.Camera2D
   |-- Std.Game.Animation
   |-- Std.Game.Tilemap

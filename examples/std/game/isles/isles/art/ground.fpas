@@ -1,0 +1,208 @@
+// [Documentation](../../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.Art.Ground;
+
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+
+uses Isles.Art.Ink as Ink;
+uses Isles.World as World;
+
+// Return the zero-based atlas row for Style.
+public function Index(Style: T.Shape): int32;
+ensures (Row: int32): (Row >= 0) and (Row <= 3);
+begin
+  return case Style of
+    when T.Shape.Orthogonal: 0;
+    when T.Shape.Isometric: 1;
+    when T.Shape.Pointy: 2;
+    when T.Shape.Flat: 3;
+  end case;
+end function;
+
+// Return the projection shared by Grid, the terrain artwork and hit testing for Style.
+public function Chart(Grid: T.Grid; Style: T.Shape): T.Projection;
+requires Grid.IsValid() and ((Grid.Kind = T.Topology.Hexagonal) = World.Hex(Style));
+ensures (Map: T.Projection): Map.IsValid();
+begin
+  case Style of
+    when T.Shape.Orthogonal:
+      return T.Projection(Grid := Grid, Style := Style, Width := 32, Height := 20);
+    when T.Shape.Isometric:
+      return T.Projection(Grid := Grid, Style := Style, Width := 40, Height := 20);
+    when T.Shape.Pointy:
+      return T.Projection(Grid := Grid, Style := Style, Width := 28, Height := 24);
+    when T.Shape.Flat:
+      return T.Projection(Grid := Grid, Style := Style, Width := 36, Height := 16);
+  end case;
+end function;
+
+function Grass(Kind: int32; X: int32; Y: int32): int64;
+begin
+  const Noise: int32 := (X * 23 + Y * 53 + X * Y * 3 + Kind * 47) mod 91;
+  if Kind = 3 then
+    return if Noise < 5 then
+      $e7ad67
+    else
+      $f9d991
+    end if;
+  end if;
+
+  if Noise < 3 then
+    return if Noise = 1 then
+      $cae578
+    else
+      $61a965
+    end if;
+  end if;
+
+  return if Kind = 1 then
+    $97ce65
+  else
+    $83c560
+  end if;
+end function;
+
+procedure Column(
+  var Page: Ink.Sheet;
+  X: int32;
+  Y: int32;
+  Top: int32;
+  Bottom: int32;
+  Kind: int32;
+  Edge: boolean
+);
+begin
+  if (Kind = 5) or (Kind = 6) then
+    const Hue: int64 := if Kind = 5 then
+      $ccffb9
+    else
+      $ff7662
+    end if;
+    for H: int32 := Top to Bottom do
+      const Border: boolean := Edge or (H < Top + 2) or (H > Bottom - 2);
+      Ink.Pixel(
+        var Page, X, Y + H, Hue, if Border then
+          255
+        else
+          94
+        end if
+      );
+    end for;
+
+    return;
+  end if;
+
+  // Shore foam, rock strata and the shadow below the turf.
+  Ink.Box(var Page, X, Y + Bottom + 1, 1, 6, $98f3d9);
+  Ink.Box(var Page, X, Y + Bottom + 1, 1, 5, $37565d);
+  Ink.Box(
+    var Page, X, Y + Bottom + 1, 1, 3 + (X div 3 mod 2), if X mod 7 < 3 then
+      $b5674c
+    else
+      $ca8054
+    end if
+  );
+  Ink.Box(var Page, X, Y + Bottom + 1, 1, 1, $815242);
+  for H: int32 := Top to Bottom do
+    var RGB: int64 := Grass(Kind, X, H);
+    if Kind = 7 then
+      RGB := if (H mod 5 = 0) or ((X + H div 5 * 4) mod 9 = 0) then
+        $a78470
+      else
+        $d8b484
+      end if;
+    elsif (H = Top) or Edge then
+      RGB := if Kind = 3 then
+        $fff0af
+      else
+        $bde579
+      end if;
+    elsif H = Bottom then
+      RGB := if Kind = 3 then
+        $e8b56b
+      else
+        $529257
+      end if;
+    end if;
+
+    Ink.Pixel(var Page, X, Y + H, RGB, 255);
+  end for;
+end procedure;
+
+procedure Terrain(var Page: Ink.Sheet; Style: T.Shape);
+begin
+  const Kind: T.Topology := if World.Hex(Style) then
+    T.Topology.Hexagonal
+  else
+    T.Topology.Square
+  end if;
+  const Map: T.Projection := Chart(
+    T.Grid(First := T.Cell(), Last := T.Cell(), Kind := Kind),
+    Style
+  );
+  const Y: int32 := Index(Style) * 32;
+  for X: int32 := 0 to Map.Width do
+    var Top: int32 := 0;
+    while not Map.Covers(
+      T.Cell(), G.Point(
+        X := cast (X - Map.Width div 2) as int64,
+        Y := cast (Top - Map.Height div 2) as int64
+      )
+    ) do
+      Top := Top + 1;
+    end while;
+
+    for Material: int32 in [1, 2, 3, 5, 6, 7] do
+      Column(
+        var Page,
+        Material * 48 + X,
+        Y,
+        Top,
+        Map.Height - Top,
+        Material,
+        (X = 0) or (X = Map.Width)
+      );
+    end for;
+  end for;
+end procedure;
+
+procedure Water(var Page: Ink.Sheet);
+begin
+  for Y: int32 := 0 to 63 do
+    for X: int32 := 0 to 95 do
+      const Distance: int32 := (X + Y * 11 + (Y div 8) * 9) mod 32;
+      var RGB: int64 := $267e99;
+      if (Y + (X div 12) mod 2) mod 8 < 3 then
+        RGB := $2886a0;
+      end if;
+
+      if (Y mod 8 = 2) and (Distance < 5) then
+        RGB := $3d9fb0;
+      end if;
+
+      Ink.Pixel(var Page, 288 + X, 128 + Y, RGB, 255);
+    end for;
+  end for;
+
+  for I: int32 := 0 to 6 do
+    const X: int32 := 291 + (I * 41) mod 79;
+    const Y: int32 := 132 + (I * 23) mod 54;
+    Ink.Box(var Page, X, Y, 7, 1, $65c7c7);
+    Ink.Box(var Page, X + 6, Y - 1, 4, 1, $65c7c7);
+    Ink.Box(var Page, X + 2, Y + 2, 3, 1, $206d90);
+  end for;
+end procedure;
+
+// Paint the sea and all four terrain rows of Page.
+public procedure Paint(var Page: Ink.Sheet);
+requires Page.Length() = 384 * 288;
+begin
+  Water(var Page);
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    Terrain(var Page, Style);
+  end for;
+end procedure;
+
+end unit;
+

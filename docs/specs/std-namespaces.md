@@ -72,6 +72,7 @@ The public catalogue is the `exports` list in
 | [`Std.Game.Desktop`](../pascal/std/game/desktop.md) | Run the native game loop with a window, 2D drawing and optional playback |
 | [`Std.Game.Host`](../pascal/std/game/host.md) | Schedule game updates and deferred actions, and separate replay from live effects |
 | [`Std.Game.Scene2D`](../pascal/std/game/scene2d.md) | Order and cull sprites, repeat layers, retain displayed geometry and apply optional [sound limits](../pascal/std/game/sound.md) |
+| [`Std.Game.Tilemap`](../pascal/std/game/tilemap.md) | Project square and axial hexagonal cells, select cells, place objects and manage bounded regions |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
@@ -305,7 +306,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Tile maps | `Std.Game.Tilemap` | [Orthogonal, isometric and hexagonal maps](../future/game/engine.md#44-tile-maps), cell selection, footprints and regions |
 | 2D physics | `Std.Game.Physics2D` | [Movement, gravity, collision detection and contact resolution](../future/game/engine.md#45-movement-and-collisions) |
 | Game navigation | `Std.Game.Navigation` | [Reachable cells and deterministic pathfinding](../future/game/engine.md#46-navigation) |
 | Game interfaces | `Std.Game.Ui` | [MVU controls, layout and input routing inside a game](../future/game/engine.md#47-game-ui) |

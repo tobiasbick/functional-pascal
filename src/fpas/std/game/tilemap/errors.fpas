@@ -1,0 +1,40 @@
+// [Documentation](../../../../../docs/pascal/std/game/regions.md)
+
+unit Std.Game.Tilemap.Errors;
+
+uses Std.Game.Tilemap.Cells as C;
+
+// A rejected region operation, tile edit or footprint.
+public type TileError = error
+  // Grid bounds, region side or resident capacity are invalid.
+  InvalidSettings = 'Invalid map settings';
+  // The map does not contain Position.
+  Outside(Position: C.Cell) = 'Cell outside the map';
+  // Region Key has no cells in this map.
+  OutsideRegion(Key: C.Cell) = 'Region outside the map';
+  // Region Key must be loaded before this operation.
+  Missing(Key: C.Cell) = 'Region is not resident';
+  // Region Key is already present.
+  Resident(Key: C.Cell) = 'Region already loaded';
+  // A new region would exceed the resident limit.
+  Capacity = 'Resident region limit reached';
+  // The saved region uses other bounds, topology or dimensions.
+  Incompatible = 'Region belongs to another grid';
+  // The restored data disagrees with a resident part of the footprint at Position.
+  Conflict(Position: C.Cell) = 'Inconsistent cross-region footprint';
+  // A footprint must include the anchor and contain 1 through 4096 cells.
+  InvalidFootprint = 'Invalid footprint';
+  // A translated offset exceeds the range of a cell coordinate.
+  Overflow = 'Cell coordinate overflow';
+  // The footprint lists Position more than once.
+  Duplicate(Position: C.Cell) = 'Duplicate footprint cell';
+  // Position already belongs to an object.
+  Occupied(Position: C.Cell) = 'Occupied cell';
+  // No object covers Position.
+  Empty(Position: C.Cell) = 'Empty cell';
+  // No larger revision is available for region Key.
+  RevisionLimit(Key: C.Cell) = 'Region revision exhausted';
+end error;
+
+end unit;
+

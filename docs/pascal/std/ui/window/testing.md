@@ -17,6 +17,7 @@ The queue probe checks native layouts, event order, overflow and terminal mode e
 
 Use an interactive desktop for these programs. Run each with `bin/fpas run` and the path in the table.
 None of them requires a Vulkan loader.
+On Win32, the input probe finds its window by title and checks the process ID before it sends events.
 
 | Program | Expected result |
 | --- | --- |

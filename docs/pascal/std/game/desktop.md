@@ -3,6 +3,7 @@
 Use `Std.Game.Desktop` to run a [game session](../game.md) with a native window,
 a [2D renderer](../graphics.md) and optional [playback](../audio/session.md).
 The [Night Mail example](courier.md) supplies a complete application.
+The [Lantern Isles example](isles.md) uses the displayed map for building placement.
 
 ## Configure the run
 
@@ -54,6 +55,8 @@ If one event produces several actions, assign a unique order to each. Reserve se
 
 Use `State.Display` for [pointer coordinates](scene2d.md#use-the-displayed-frame).
 It is absent before the first successful frame. A deferred frame keeps the last viewport, transforms and HUD regions.
+For a map, call [`Display.PickCell`](projection.md#select-a-displayed-cell) with the original pointer coordinates.
+Keep the logical board identity with the selected cell if an input batch can switch boards.
 Map press and release events, and clear held keys on [focus loss](../game.md#map-physical-keys).
 The host handles a native close request directly. Return `Host.Command.Close` to close from another event.
 

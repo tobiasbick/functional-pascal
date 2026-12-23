@@ -24,7 +24,7 @@ library Kernel
 end library;
 
 function FindWindow(
-  ClassName: C.WString;
+  ClassName: option of cpointer of uint16;
   Title: C.WString
 ): uint64 external User name 'FindWindowW';
 
@@ -65,10 +65,7 @@ function Pixel(Context: uint64; X: int32; Y: int32): uint32 external Graphics na
 
 function OwnWindow(): uint64;
 begin
-  const Id: uint64 := FindWindow(
-    cast 'Fpas.NativeWindow' as C.WString,
-    cast 'FPAS Vulkan probe' as C.WString
-  );
+  const Id: uint64 := FindWindow(None, cast 'FPAS Vulkan probe' as C.WString);
   var Pid: uint32 := 0;
   if (Id = 0) or (OwnerProcess(Id, var Pid) = 0) or (Pid <> ProcessId()) then
     panic('The test window is missing');

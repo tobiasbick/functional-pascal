@@ -1,0 +1,305 @@
+// [Documentation](../../../../docs/pascal/std/game/tilemap.md)
+
+unit Std.Game.Tilemap;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Tilemap.Cells as Cells;
+uses Std.Game.Tilemap.Errors as Errors;
+uses Std.Game.Tilemap.Footprints as Footprints;
+uses Std.Game.Tilemap.Partition as Partition;
+uses Std.Game.Tilemap.Projections as Geometry;
+uses Std.Game.Tilemap.Regions as Regions;
+
+// Signed column and row, or axial q and r.
+public type Cell = Cells.Cell;
+
+// Connections and open-grid metric of a logical map.
+public type Topology = Cells.Topology;
+
+// Inclusive logical bounds and topology.
+public type Grid = Cells.Grid;
+
+// Rectangle, diamond or hexagon orientation.
+public type Shape = Geometry.Shape;
+
+// Map between logical cells and world pixels.
+public type Projection = Geometry.Projection;
+
+// Rejected grid, region, placement or tile operation.
+public type TileError = Errors.TileError;
+
+// Signed region key and nonnegative local cell.
+public type Address = Partition.Address;
+
+// Logical grid, region dimensions and resident capacity.
+public type Settings = Partition.Settings;
+
+// Snapshot of a region and its revision.
+public type Region = Regions.Region;
+
+// A validated set of cells that includes its anchor.
+public type Footprint = Footprints.Footprint;
+
+// One object type and the entire area that it occupies.
+public type Occupant = Footprints.Occupant;
+
+// Independent terrain, object and overlay at one cell.
+public type Tile = Footprints.Tile;
+
+// A bounded set of resident regions. Logical cell IDs do not depend on residency.
+public type Board = record
+  Limits: Settings;
+  Blocks: Regions.Storage;
+
+  // Return the settings of Self.
+  public function Config(Self: Board): Settings;
+  ensures (Value: Settings): Value.IsValid();
+  begin
+    return Self.Limits;
+  end function;
+
+  // Return the number of resident regions of Self.
+  public function Count(Self: Board): int64;
+  ensures (Value: int64): (Value >= 0) and (Value <= Self.Limits.Capacity);
+  begin
+    return Self.Blocks.Length();
+  end function;
+
+  // Return the resident region keys of Self in stable row and column order.
+  public function Keys(Self: Board): array of Cell;
+  ensures (Values: array of Cell): Values.Length() = Self.Count();
+  begin
+    return Arrays.SortBy(Dict.Keys(Self.Blocks), Cells.Before);
+  end function;
+
+  // Return a snapshot of region Key in Self or None if absent.
+  public function Snapshot(Self: Board; Key: Cell): option of Region;
+  begin
+    return Dict.TryGet(Self.Blocks, Key);
+  end function;
+
+  // Return the tile in Self at Position. Distinguish an outside cell from a missing region.
+  public function Read(Self: Board; Position: Cell): result of (Tile, TileError);
+  begin
+    if not Self.Limits.Grid.Contains(Position) then
+      return Error(TileError.Outside(Position));
+    end if;
+    const Key: Cell := Self.Limits.Locate(Position).Key;
+    if not (Key in Self.Blocks) then
+      return Error(TileError.Missing(Key));
+    end if;
+
+    return Ok(Self.Blocks[Key].Read(Position).Unwrap());
+  end function;
+
+  // Return the first obstacle to placing Area in Self or None if all cells are free.
+  public function Preview(Self: Board; Area: Footprint): option of TileError;
+  begin
+    for Position: Cell in Area.Cells() do
+      case Self.Read(Position) of
+        when Error(const Problem: TileError):
+          return Some(Problem);
+        when Ok(const Value: Tile):
+          if Value.Object is Some(_) then
+            return Some(TileError.Occupied(Position));
+          end if;
+      end case;
+    end for;
+
+    return None;
+  end function;
+
+  // Open a board with Limits and no resident regions. Return an error for invalid settings.
+  public static function Open(Limits: Settings): result of (Board, TileError);
+  ensures (Value: result of (Board, TileError)): not Value.IsOk() or (Value.Unwrap().Count() = 0);
+  begin
+    if not Limits.IsValid() then
+      return Error(TileError.InvalidSettings);
+    end if;
+
+    return Ok(Board(Limits := Limits, Blocks := [:]));
+  end function;
+end record;
+
+function Attach(var World: Board; Block: Region): result of (Region, TileError);
+begin
+  const Conflict: option of TileError := Regions.Validate(World.Blocks, World.Limits, Block);
+  if Conflict is Some(_) then
+    return Error(Conflict.Unwrap());
+  end if;
+
+  World.Blocks[Block.Key()] := Block;
+  return Ok(Block);
+end function;
+
+// Load region Key into World. Call Terrain for its in-bounds cells and return the new snapshot.
+// Reject an invalid, duplicate or over-budget request before invoking Terrain.
+public function Load(
+  var World: Board;
+  Key: Cell;
+  Terrain: function(Position: Cell): int64
+): result of (Region, TileError);
+ensures (Value: result of (Region, TileError)): not Value.IsOk() or (Value.Unwrap().Key() = Key);
+begin
+  const Problem: option of TileError := Regions.Admission(World.Blocks, World.Limits, Key);
+  if Problem is Some(_) then
+    return Error(Problem.Unwrap());
+  end if;
+
+  const Block: Region := Regions.Generate(World.Limits, Key, Terrain);
+  return Attach(var World, Block);
+end function;
+
+// Restore Block to World. Return the accepted snapshot or an error without replacing resident data.
+public function Restore(var World: Board; Block: Region): result of (Region, TileError);
+ensures (Value: result of (Region, TileError)): not Value.IsOk() or (Value.Unwrap().Key() =
+  Block.Key());
+begin
+  const Problem: option of TileError := Regions.Admission(World.Blocks, World.Limits, Block.Key());
+  if Problem is Some(_) then
+    return Error(Problem.Unwrap());
+  end if;
+
+  return Attach(var World, Block);
+end function;
+
+// Remove region Key from World. Return the complete snapshot for storage by the host.
+public function Unload(var World: Board; Key: Cell): result of (Region, TileError);
+ensures (Value: result of (Region, TileError)): not Value.IsOk() or (World.Snapshot(Key) is None);
+begin
+  if not World.Limits.Includes(Key) then
+    return Error(TileError.OutsideRegion(Key));
+  end if;
+
+  if not (Key in World.Blocks) then
+    return Error(TileError.Missing(Key));
+  end if;
+
+  const Block: Region := World.Blocks[Key];
+  discard Dict.Remove(var World.Blocks, Key);
+  return Ok(Block);
+end function;
+
+// A single-cell edit. Only placement and removal can change the object layer.
+public type Layer = enum
+  // Replace the terrain with game-defined Id.
+  Terrain(Id: int64);
+  // Set the overlay to Id or clear it with None.
+  Overlay(Id: option of int64);
+end enum;
+
+function Updated(Previous: Tile; Change: Layer): Tile;
+begin
+  case Change of
+    when Layer.Terrain(const Id: int64):
+      return Previous with
+        Terrain := Id;
+      end with;
+    when Layer.Overlay(const Id: option of int64):
+      return Previous with
+        Overlay := Id;
+      end with;
+  end case;
+end function;
+
+// Apply Change at Position in World. Return whether the layer changed or a tile error.
+public function SetLayer(
+  var World: Board;
+  Position: Cell;
+  Change: Layer
+): result of (boolean, TileError);
+ensures (Value: result of (boolean, TileError)): not Value.IsOk() or World.Config().Grid.Contains(
+  Position
+);
+begin
+  const Previous: Tile := try World.Read(Position);
+  const Next: Tile := Updated(Previous, Change);
+  if Previous = Next then
+    return Ok(false);
+  end if;
+
+  const At: Address := World.Limits.Locate(Position);
+  if World.Blocks[At.Key].Revision() = 9223372036854775807 then
+    return Error(TileError.RevisionLimit(At.Key));
+  end if;
+
+  Regions.Write(
+    var World.Blocks[At.Key],
+    [Regions.Change(Local := At.Local, Value := Next)],
+    false
+  );
+  return Ok(true);
+end function;
+
+// Build the entire change set before writing any region.
+function Commit(var World: Board; Item: Occupant; Adding: boolean): result of (Occupant, TileError);
+begin
+  const Next: option of Occupant := if Adding then
+    Some(Item)
+  else
+    None
+  end if;
+  var Groups: dict of Cell to List.Buffer of Regions.Change := [:];
+  for Position: Cell in Item.Area.Cells() do
+    const Previous: Tile := try World.Read(Position);
+    if not Adding and (Previous.Object <> Some(Item)) then
+      return Error(TileError.Conflict(Position));
+    end if;
+
+    const At: Address := World.Limits.Locate(Position);
+    if not (At.Key in Groups) then
+      if World.Blocks[At.Key].Revision() = 9223372036854775807 then
+        return Error(TileError.RevisionLimit(At.Key));
+      end if;
+
+      Groups[At.Key] := List.Empty();
+    end if;
+    const Value: Tile := Previous with
+      Object := Next;
+    end with;
+    List.Append(var Groups[At.Key], Regions.Change(Local := At.Local, Value := Value));
+  end for;
+
+  const Shared: boolean := Groups.Length() > 1;
+  for Key: Cell in Groups do
+    const Changes: array of Regions.Change := List.Finish(Groups[Key]);
+    Regions.Write(var World.Blocks[Key], Changes, Shared);
+  end for;
+
+  return Ok(Item);
+end function;
+
+// Recheck Area in World, then place an object of Kind. Return the object or leave World unchanged.
+public function Place(
+  var World: Board;
+  Area: Footprint;
+  Kind: int64
+): result of (Occupant, TileError);
+ensures (Value: result of (Occupant, TileError)): not Value.IsOk() or (Value.Unwrap().Area = Area);
+begin
+  const Problem: option of TileError := World.Preview(Area);
+  if Problem is Some(_) then
+    return Error(Problem.Unwrap());
+  end if;
+
+  return Commit(var World, Occupant(Kind := Kind, Area := Area), true);
+end function;
+
+// Remove the entire object covering Position in World. Return it or leave World unchanged.
+public function Remove(var World: Board; Position: Cell): result of (Occupant, TileError);
+ensures (Value: result of (Occupant, TileError)): not Value.IsOk() or (World.Read(
+  Position
+).Unwrap().Object is None);
+begin
+  const Previous: Tile := try World.Read(Position);
+  if Previous.Object is None then
+    return Error(TileError.Empty(Position));
+  end if;
+
+  return Commit(var World, Previous.Object.Unwrap(), false);
+end function;
+
+end unit;
+

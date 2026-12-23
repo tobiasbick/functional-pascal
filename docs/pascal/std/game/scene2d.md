@@ -98,7 +98,8 @@ World 150
 
 The desktop host calls `Prepare(Picture, View, Limit)` with a neutral [viewport](../graphics/coordinates.md).
 The result contains ordered grid sprites, the clear color and the matching `Layout`.
-The layout stores the playfield transform, each layer transform by ID and the HUD regions.
+The layout stores the playfield transform, each layer transform by ID, the optional map projection and the HUD regions.
+For a tile map, set `Scene.Map` to `Some(Projection)` with the [projection](projection.md) used for its sprites.
 
 For a custom renderer loop, supply a `Textures` dictionary of live uploads to `Frame(Batch, Live, Revision)`.
 Submit the result with `Graphics.Draw`. The graphics camera stays at the origin with zoom one.
@@ -109,7 +110,8 @@ A retry keeps the last viewport, transforms and regions together.
 Use `Desktop.Context.Display` when you receive a pointer event. Before the first presentation, it is `None`.
 
 1. Call `Display.Hit(X, Y)` for the frontmost HUD region. Handle a hit before routing world input.
-2. Call `Display.Pick(X, Y)` for the playfield pixel. Ignore `None` in a margin.
+2. Call `Display.Pick(X, Y)` for a playfield pixel or `Display.PickCell(X, Y)` for a map cell.
+   Both take drawable coordinates. Ignore `None` in a margin. A cell also needs a displayed map and an in-bounds hit.
 3. For an individual layer, use `Display.PickLayer(Id, X, Y)`. An unknown ID returns `None`.
 4. Use `Display.Ear()` for the [listener](sound.md) at the center of the visible world.
 
@@ -119,6 +121,7 @@ Use `Desktop.Context.Display` when you receive a pointer event. Before the first
 | --- | --- |
 | `InvalidView` | Use a valid neutral viewport and a command limit from 1 through 16384. |
 | `InvalidCamera`, `InvalidClear` | Check the zoom, offsets and color channels. |
+| `InvalidProjection` | Check that the [tile dimensions and shape](projection.md#choose-a-shape) fit the logical grid. |
 | `DuplicateLayer(Id)`, `DuplicateSprite(Id)` | Assign distinct IDs at the indicated level. |
 | `InvalidSprite(Id)`, `InvalidRegion(Id)` | Check the name, bounds, color, clip and HUD targets. |
 | `InvalidAsset(Name)`, `MissingAsset(Name)` | Check the upload names and the assets of all visible sprites. |

@@ -30,9 +30,15 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Scrolling](../../../../tests/fpas/std/game/presentation/scrolling.fpas) | Exactly one copy per visible pixel during reversal, negative motion, zoom and cropping on both axes |
 | [Turn display](../../../../tests/fpas/std/game/presentation/turns.fpas) | Paused, skipped and completed moves, movement points, queued orders and the final idle wait |
 | [Sound](../../../../tests/fpas/std/game/presentation/sound.fpas) | Offline pan and gain, music, distance, stable ties, nearby limits and reserved capacity |
+| [Cells](../../../../tests/fpas/std/game/tilemap/cells.fpas) | Stable IDs, signed limits, ordered neighbors and distances |
+| [Projection](../../../../tests/fpas/std/game/tilemap/projection.fpas) | Routes across views, cell centers, shared edges and vertices, outer corners and an independent polygon check for each pixel |
+| [Displayed map](../../../../tests/fpas/std/game/tilemap/display.fpas) | Cropping, margins, camera movement, zoom, resize, deferred frames and invalid projections |
+| [Regions](../../../../tests/fpas/std/game/tilemap/regions.fpas) | Negative coordinates, clipped generation, capacity, layer revisions, snapshots and load order |
+| [Footprints](../../../../tests/fpas/std/game/tilemap/footprints.fpas) | Placement and removal, conflicting snapshots, all 24 unload and 24 restore orders across four regions, and the 4096-cell limit |
 | [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
 | [Portable example](../../../../tests/native/game/courier.fpas) | Copy the six Night Mail sources to an empty directory, build with the installed SDK and compare the entire walk with its replay |
+| [Portable maps](../../../../tests/native/game/isles.fpas) | Build the nine Lantern Isles files outside the checkout. Check 484 centers and a workshop without a window. Optionally display each view. |
 
 ## Compare replays
 
@@ -56,21 +62,27 @@ Set `FPAS_TEST_GAME=yes` to run the [desktop tests](../../../../tests/fpas/std/g
 On Linux, set it to `wayland` or `x11` to test that backend explicitly.
 These tests open temporary windows and require Vulkan.
 Add `FPAS_TEST_AUDIO=yes` to test a real output with a silent clip and a quiet moving cue.
+Run device cases one at a time to keep their windows and audio sessions separate.
 
 On Windows, run these commands in a new PowerShell session.
 
 ```powershell
 $env:FPAS_TEST_GAME = 'yes'
 $env:FPAS_TEST_AUDIO = 'yes'
-bin/fpas.exe test tests/fpas/std/game-tests.fpasproj
-bin/fpas.exe test --release tests/fpas/std/game-tests.fpasproj
+bin/fpas.exe test --jobs 1 tests/fpas/std/game-tests.fpasproj
+bin/fpas.exe test --jobs 1 --release tests/fpas/std/game-tests.fpasproj
+bin/fpas.exe test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
 ```
 
 On Linux or WSL, use the Linux SDK in a checkout on the Linux filesystem.
+If you use the default WSLg PulseAudio output, wait until `test -S /mnt/wslg/PulseServer` succeeds in the same session.
+The map tests only need `FPAS_TEST_GAME`.
 
 ```sh
-FPAS_TEST_GAME=wayland FPAS_TEST_AUDIO=yes bin/fpas test tests/fpas/std/game-tests.fpasproj
-FPAS_TEST_GAME=x11 FPAS_TEST_AUDIO=yes bin/fpas test tests/fpas/std/game-tests.fpasproj
+FPAS_TEST_GAME=wayland FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 tests/fpas/std/game-tests.fpasproj
+FPAS_TEST_GAME=x11 FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 tests/fpas/std/game-tests.fpasproj
+FPAS_TEST_GAME=wayland bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
+FPAS_TEST_GAME=x11 bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
 ```
 
 Repeat with `test --release` for the optimized build.
@@ -85,6 +97,7 @@ Repeat with `test --release` for the optimized build.
 | Three-command limit | Reject the four visible sprites with `Scene(CommandLimit(3))`. |
 | Full command limit | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1048576 geometry bytes. |
 | Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
+| [Lantern Isles](isles.md#check-the-result) with `--once --built --zoom` | Select the camera target in each of the four views. Expect one workshop, one atlas upload and one draw call. |
 
 Run [Night Mail](courier.md#choose-a-run) with `--once` to check the selected output and sample rate.
 Use `--turns --mute` for an input check. Press Enter eight times, resize the window, press R twice and close with Esc.
@@ -92,4 +105,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Verification results](../../../future/game/engine.md#presentation-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification)

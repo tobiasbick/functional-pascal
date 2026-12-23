@@ -6,6 +6,7 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Camera2D as Camera;
 uses Std.Game.Scene2D.Acoustics as Acoustics;
 uses Std.Game.Scene2D.Placement as Placement;
+uses Std.Game.Tilemap as Tiles;
 uses Std.Graphics as G;
 
 // One named sprite with its contact, ground order and drawing options.
@@ -56,6 +57,8 @@ end record;
 public type Scene = record
   // Position of the world at the grid origin and integer zoom.
   public Eye: Camera.Camera := Camera.Camera();
+  // Map projection used for the playfield, if this scene contains a tile map.
+  public Map: option of Tiles.Projection := None;
   // Clear color for the drawable surface, including margins.
   public Clear: G.Color := G.Color();
   // World layers. Their IDs set the drawing order.
@@ -70,6 +73,8 @@ end record;
 public type Layout = record
   // Transform of a layer that follows the camera at full speed.
   public Playfield: Camera.Transform;
+  // Projection that belongs to the displayed playfield.
+  public Map: option of Tiles.Projection := None;
   // Rounded transforms by layer ID.
   public Layers: dict of int64 to Camera.Transform;
   // HUD hit targets for this frame.
@@ -114,6 +119,21 @@ public type Display = record
   public function Pick(Self: Display; X: int32; Y: int32): option of G.Point;
   begin
     return Self.Mapping.Playfield.Pick(Self.View, X, Y);
+  end function;
+
+  // Return the cell under drawable X, Y on Self, or None outside the displayed map.
+  public function PickCell(Self: Display; X: int32; Y: int32): option of Tiles.Cell;
+  ensures (Hit: option of Tiles.Cell): (Hit is None) or (Self.Mapping.Map is Some(_));
+  begin
+    if Self.Mapping.Map is None then
+      return None;
+    end if;
+    const Pixel: option of G.Point := Self.Pick(X, Y);
+    if Pixel is None then
+      return None;
+    end if;
+
+    return Self.Mapping.Map.Unwrap().Pick(Pixel.Unwrap());
   end function;
 
   // Return the pixel of layer Id at drawable X, Y on Self or None outside the layer.
@@ -168,6 +188,10 @@ begin
   if not Picture.Clear.IsValid() then
     return Error(SceneError.InvalidClear);
   end if;
+
+  if (Picture.Map is Some(_)) and not Picture.Map.Unwrap().IsValid() then
+    return Error(SceneError.InvalidProjection);
+  end if;
   const Playfield: option of Camera.Transform := Picture.Eye.Layer(Camera.Scroll());
   if Playfield is None then
     return Error(SceneError.InvalidCamera);
@@ -201,6 +225,7 @@ begin
 
   const Mapping: Layout := Layout(
     Playfield := Playfield.Unwrap(),
+    Map := Picture.Map,
     Layers := Layers,
     Regions := Picture.Regions
   );

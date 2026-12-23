@@ -1,0 +1,180 @@
+// [Documentation](../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.Checks;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+uses Isles.Controls as Controls;
+uses Isles.View as View;
+uses Isles.World as World;
+
+type Session = Game.Session of (World.Model, World.Action, int64, World.Model);
+
+type Command = Host.Command of World.Action;
+
+function Display(State: World.Model): S.Display;
+begin
+  const Port: G.Viewport := G.Fit(
+    G.Grid(Width := 480, Height := 300),
+    960,
+    600,
+    G.Camera()
+  ).Unwrap();
+  const Batch: S.Batch := S.Prepare(View.Draw(State, Port), Port, 1024).Unwrap();
+  return S.Presented(
+    None,
+    Batch.Mapping,
+    G.Report(Status := G.Status.Presented, View := Some(Port))
+  ).Unwrap();
+end function;
+
+function Center(Frame: S.Display; Position: T.Cell): G.Point;
+begin
+  const WorldPoint: G.Point := Frame.Mapping.Map.Unwrap().Project(Position);
+  const Pixel: G.Point := Frame.Mapping.Playfield.GridPoint(
+    cast WorldPoint.X as int32,
+    cast WorldPoint.Y as int32
+  );
+  const Scale: int64 := cast Frame.View.Scale as int64;
+  return G.Point(
+    X := cast Frame.View.OriginX() as int64 + Pixel.X * Scale,
+    Y := cast Frame.View.OriginY() as int64 + Pixel.Y * Scale
+  );
+end function;
+
+// Check the projection, camera target and upload count of a single displayed run in Report.
+public function Presented(Report: Desktop.Report of World.Model): boolean;
+begin
+  const Stats: Desktop.Statistics := Report.Counters;
+  if (Stats.Display is None) or (Stats.Uploads <> 1) or (Stats.PeakDrawCalls <> 1) then
+    return false;
+  end if;
+  const Saved: S.Display := Stats.Display.Unwrap();
+  if (Saved.Mapping.Map is None) or (Saved.Mapping.Map.Unwrap().Style <> Report.Model.Style) then
+    return false;
+  end if;
+  const Pixel: G.Point := Center(Saved, Report.Model.Center);
+  return Saved.PickCell(cast Pixel.X as int32, cast Pixel.Y as int32) = Some(Report.Model.Center);
+end function;
+
+function Centers(Frame: S.Display): int64;
+begin
+  const Grid: T.Grid := Frame.Mapping.Map.Unwrap().Grid;
+  var Count: int64 := 0;
+  for Y: int32 := Grid.First.Y to Grid.Last.Y do
+    for X: int32 := Grid.First.X to Grid.Last.X do
+      const Position: T.Cell := T.Cell(X := X, Y := Y);
+      const Pixel: G.Point := Center(Frame, Position);
+      if Frame.PickCell(cast Pixel.X as int32, cast Pixel.Y as int32) = Some(Position) then
+        Count := Count + 1;
+      end if;
+    end for;
+  end for;
+
+  return Count;
+end function;
+
+function Click(
+  var State: Session;
+  Frame: S.Display;
+  Point: G.Point;
+  Button: int32;
+  Sequence: int64
+): boolean;
+begin
+  const Input: Desktop.Context of World.Model := Desktop.Context(
+    Model := State.Model(), Step := State.StepNumber(), Sequence := Sequence, Paused := false,
+    Display := Some(Frame), Animating := false, TurnBased := true
+  );
+  const Event: W.Event := W.Event(
+    Kind := W.Kind.Button, Code := Button, Pressed := true,
+    X := cast Point.X as int32, Y := cast Point.Y as int32
+  );
+  const Commands: array of Command := Controls.Route(Event, Input);
+  if (Commands.Length() <> 2) or not (Commands[1] is Command.Step) then
+    return false;
+  end if;
+
+  case Commands[0] of
+    when Command.Input(const Action: Game.Action of World.Action):
+      return Game.QueueAction(var State, Action) = Game.Admission.Accepted;
+    when Command.Step, Command.Replay, Command.Animate(_, _), Command.Skip, Command.Pause(_), Command.Suspend(_), Command.Redraw, Command.FrameAt(_), Command.Defer(_, _, _), Command.Cancel(_), Command.Close:
+      return false;
+  end case;
+end function;
+
+// Queue a tab change and a build on the same displayed frame before committing either.
+function ChangeAndBuild(var State: Session): boolean;
+begin
+  const Frame: S.Display := Display(State.Model());
+  const Site: G.Point := Center(Frame, T.Cell(X := -1, Y := -1));
+  if not Click(
+    var State,
+    Frame,
+    G.Point(X := 728, Y := 30),
+    1,
+    0
+  ) or not Click(var State, Frame, Site, 1, 1)
+  then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+
+  const Next: World.Model := State.Model();
+  return (Next.Style = T.Shape.Pointy) and (Next.Built = 1)
+    and (Next.Square.Read(T.Cell()).Unwrap().Object is Some(_))
+    and (Next.Axial.Read(T.Cell()).Unwrap().Object is None);
+end function;
+
+// Return whether all centers, a cross-region placement and its removal agree without a window.
+public function Run(): boolean;
+begin
+  const Initial: World.Model := World.Start(T.Shape.Isometric, 1);
+  var Hits: int64 := 0;
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    const Model: World.Model := World.Apply(Initial, World.Action.Select(Style));
+    Hits := Hits + Centers(Display(Model));
+  end for;
+
+  var State: Session := World.Session(Initial);
+  if (Hits <> 484) or not ChangeAndBuild(var State) then
+    return false;
+  end if;
+
+  const Hex: S.Display := Display(State.Model());
+  if not Click(var State, Hex, G.Point(X := 490, Y := 30), 1, 2) then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+  const Square: S.Display := Display(State.Model());
+  if (State.Model().Style <> T.Shape.Orthogonal) or not Click(
+    var State,
+    Square,
+    Center(Square, T.Cell()),
+    3,
+    3
+  )
+  then
+    return false;
+  end if;
+
+  discard Game.Step(var State).Unwrap();
+
+  const Last: World.Model := State.Model();
+  const Empty: boolean := Last.Square.Preview(World.Site(T.Cell(X := -1, Y := -1))) is None;
+  Console.WriteLn($"Views 4 centers {Hits} regions {Last.Square.Count()}");
+  Console.WriteLn($"Workshops built {Last.Built} removed {Last.Removed}");
+  return Empty and (Last.Built = 1) and (Last.Removed = 1) and (Last.Axial = Initial.Axial);
+end function;
+
+end unit;
+

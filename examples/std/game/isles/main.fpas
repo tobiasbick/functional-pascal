@@ -1,0 +1,148 @@
+// [Documentation](../../../../docs/pascal/std/game/isles.md)
+
+program LanternIsles;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Isles.Checks as Checks;
+uses Isles.Controls as Controls;
+uses Isles.View as View;
+uses Isles.World as World;
+
+type App = Desktop.Application of (World.Model, World.Action, int64, World.Model);
+
+type Outcome = Desktop.Report of World.Model;
+
+function Silent(Item: Game.Effect of int64): option of Desktop.Cue;
+begin
+  return None;
+end function;
+
+function Shown(Model: World.Model; Counters: Desktop.Statistics): boolean;
+begin
+  return Counters.Frames > 0;
+end function;
+
+function Start(Args: array of string): World.Model;
+begin
+  const Style: T.Shape := if '--pointy' in Args then
+    T.Shape.Pointy
+  elsif '--flat' in Args then
+    T.Shape.Flat
+  elsif '--grid' in Args then
+    T.Shape.Orthogonal
+  else
+    T.Shape.Isometric
+  end if;
+  const Zoom: int32 := if '--zoom' in Args then
+    2
+  else
+    1
+  end if;
+  const State: World.Model := World.Start(Style, Zoom);
+  return if '--built' in Args then
+    World.Apply(
+      State,
+      World.Action.Edit(State.Board().Config().Grid.Kind, T.Cell(X := -1, Y := -1), false)
+    )
+  else
+    State
+  end if;
+end function;
+
+function Run(Args: array of string): result of (Outcome, Desktop.DesktopError);
+ensures (Value: result of (Outcome, Desktop.DesktopError)): not Value.IsOk()
+  or (Value.Unwrap().Step >= 0);
+begin
+  const DesktopType: W.Backend := if '--x11' in Args then
+    W.Backend.X11
+  elsif '--wayland' in Args then
+    W.Backend.Wayland
+  else
+    W.Backend.Automatic
+  end if;
+  var Finish: option of function(Model: World.Model; Counters: Desktop.Statistics): boolean := None;
+  var Limit: option of uint64 := None;
+  if '--once' in Args then
+    Finish := Some(Shown);
+    Limit := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
+  end if;
+  const Demo: App := Desktop.Application(
+    Initial := World.Session(Start(Args)), Assets := [View.Atlas()],
+    Route := Controls.Route, Draw := View.Draw, Effect := Silent, Finished := Finish
+  );
+  return Desktop.Run(
+    Demo, Desktop.Options(
+      Window := W.Options(
+        Title := 'Lantern Isles',
+        Desktop := DesktopType,
+        Width := 960,
+        Height := 600
+      ),
+      Graphics := G.Options(Size := G.Grid(Width := 480, Height := 300)),
+      Workers := 1,
+      DeadlineMs := Limit
+    )
+  );
+end function;
+
+procedure Print(Report: Outcome);
+begin
+  const Stats: Desktop.Statistics := Report.Counters;
+  const State: World.Model := Report.Model;
+  const Backend: string := case Stats.Desktop of
+    when W.Backend.Win32: 'Win32';
+    when W.Backend.Wayland: 'Wayland';
+    when W.Backend.X11: 'X11';
+    when W.Backend.Automatic: 'auto';
+  end case;
+  const Style: string := case State.Style of
+    when T.Shape.Orthogonal: 'orthogonal';
+    when T.Shape.Isometric: 'isometric';
+    when T.Shape.Pointy: 'pointy';
+    when T.Shape.Flat: 'flat';
+  end case;
+  Console.WriteLn(
+    $"{Backend} {Style} zoom {State.Zoom} built {State.Built} removed {State.Removed}"
+  );
+  Console.WriteLn(
+    $"Frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls}"
+  );
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if '--headless' in Args then
+    if not Checks.Run() then
+      Console.WriteErrorLn('The island views or workshop cells did not agree.');
+      Process.SetExitCode(1);
+    end if;
+
+    return;
+  end if;
+
+  Console.WriteLn(
+    'Lantern Isles | 1-4 view | Space switch | arrows pan | Z zoom | click build | right click remove | Esc close'
+  );
+  case Run(Args) of
+    when Ok(const Report: Outcome):
+      Print(Report);
+      if ('--once' in Args) and not Checks.Presented(Report) then
+        Console.WriteErrorLn('The presented map does not match the requested view.');
+        Process.SetExitCode(1);
+      end if;
+    when Error(const Problem: Desktop.DesktopError):
+      Console.WriteErrorLn(Problem);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

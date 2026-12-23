@@ -1,0 +1,112 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Tilemap.Display;
+
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Projection(Style: T.Shape): T.Projection;
+begin
+  const Hex: boolean := (Style = T.Shape.Pointy) or (Style = T.Shape.Flat);
+  const Kind: T.Topology := if Hex then
+    T.Topology.Hexagonal
+  else
+    T.Topology.Square
+  end if;
+  return T.Projection(
+    Grid := T.Grid(First := T.Cell(X := -1, Y := -1), Last := T.Cell(X := 1, Y := 1), Kind := Kind),
+    Style := Style, Origin := G.Point(X := -23, Y := 7), Width := 12, Height := 8
+  );
+end function;
+
+function Frame(View: G.Viewport; Map: T.Projection; Zoom: int32): S.Batch;
+begin
+  const Anchor: G.Point := G.Point(X := 128, Y := 96);
+  const Eye: C.Camera := C.Follow(Map.Origin, Map.Origin, 1.0, Anchor, Zoom);
+  return S.Prepare(S.Scene(Eye := Eye, Map := Some(Map)), View, 2).Unwrap();
+end function;
+
+function Present(View: G.Viewport; Batch: S.Batch): S.Display;
+begin
+  const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
+  return S.Presented(None, Batch.Mapping, Report).Unwrap();
+end function;
+
+procedure Verify(View: G.Viewport; Map: T.Projection; Zoom: int32);
+begin
+  const Saved: S.Display := Present(View, Frame(View, Map, Zoom));
+  const Side: int32 := Zoom * View.Scale;
+  for Y: int32 := -17 to 17 do
+    for X: int32 := -24 to 24 do
+      const Pixel: G.Point := G.Point(
+        X := Map.Origin.X + (cast X as int64),
+        Y := Map.Origin.Y + (cast Y as int64)
+      );
+      const A: int32 := View.OriginX() + 128 * View.Scale + X * Side;
+      const B: int32 := View.OriginY() + 96 * View.Scale + Y * Side;
+      const Expected: option of T.Cell := Map.Pick(Pixel);
+      Assert.Equal(Expected, Saved.PickCell(A, B));
+      Assert.Equal(Expected, Saved.PickCell(A + Side - 1, B + Side - 1));
+    end for;
+  end for;
+
+  Assert.IsTrue(Saved.PickCell(View.Area.X - 1, View.Area.Y) is None);
+  Assert.IsTrue(Saved.PickCell(View.Area.X, View.Area.Y + View.Area.Height) is None);
+end procedure;
+
+@Test.Fact
+procedure InvertsTheSavedPlayfieldOnceAcrossEveryOutlineAtDifferentSizesAndZooms();
+begin
+  const Size: G.Grid := G.Grid(Width := 256, Height := 192);
+  for View: G.Viewport in [
+    G.Fit(Size, 819, 605, G.Camera()).Unwrap(),
+    G.Fit(Size, 205, 149, G.Camera()).Unwrap()
+  ] do
+    for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+      const Map: T.Projection := Projection(Style);
+      for Zoom: int32 in [1, 2, 4] do
+        Verify(View, Map, Zoom);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RetainsTheEarlierProjectionUntilAResizedFrameIsPresented();
+begin
+  const Size: G.Grid := G.Grid(Width := 256, Height := 192);
+  const First: G.Viewport := G.Fit(Size, 512, 384, G.Camera()).Unwrap();
+  const Next: G.Viewport := G.Fit(Size, 256, 192, G.Camera()).Unwrap();
+  const Square: T.Projection := Projection(T.Shape.Orthogonal);
+  const Diamond: T.Projection := Projection(T.Shape.Isometric);
+  const Saved: S.Display := Present(First, Frame(First, Square, 1));
+  const Change: S.Batch := Frame(Next, Diamond, 2);
+  Assert.Equal(T.Cell(X := 1), Saved.PickCell(280, 192).Unwrap());
+  for Status: G.Status in [G.Status.Rebuild, G.Status.Deferred] do
+    const Deferred: G.Report := G.Report(Status := Status, View := Some(Next));
+    const Visible: S.Display := S.Presented(Some(Saved), Change.Mapping, Deferred).Unwrap();
+    Assert.Equal(Saved, Visible);
+    Assert.Equal(T.Cell(X := 1), Visible.PickCell(280, 192).Unwrap());
+  end for;
+  const Updated: S.Display := Present(Next, Change);
+  Assert.Equal(T.Cell(X := 1), Updated.PickCell(140, 104).Unwrap());
+  Assert.IsTrue(Updated.PickCell(280, 192) is None);
+
+  const Bare: S.Display := Present(Next, S.Prepare(S.Scene(), Next, 2).Unwrap());
+  Assert.IsTrue(Bare.PickCell(128, 96) is None);
+  const Invalid: S.Scene := S.Scene(
+    Map := Some(
+      Square with
+        Style := T.Shape.Pointy;
+      end with
+    )
+  );
+  Assert.IsTrue(S.Prepare(Invalid, First, 2) is Error(S.SceneError.InvalidProjection));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,206 @@
+// [Documentation](../../../../../docs/pascal/std/game/regions.md)
+
+unit Std.Game.Tilemap.Regions;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Tilemap.Cells as C;
+uses Std.Game.Tilemap.Errors as E;
+uses Std.Game.Tilemap.Footprints as F;
+uses Std.Game.Tilemap.Partition as P;
+
+function Index(Side: int32; Local: C.Cell): int64;
+begin
+  return cast (Local.Y * Side + Local.X) as int64;
+end function;
+
+// A saved or resident block. Copies retain their data across edits and eviction.
+public type Region = record
+  Layout: P.Settings;
+  Position: C.Cell;
+  Values: array of F.Tile;
+  Version: int64 := 0;
+  Shared: dict of int64 to F.Occupant := [:];
+
+  // Return the signed region coordinates of Self.
+  public function Key(Self: Region): C.Cell;
+  begin
+    return Self.Position;
+  end function;
+
+  // Return the edit count of Self. A footprint edit counts once in each affected region.
+  public function Revision(Self: Region): int64;
+  ensures (Value: int64): Value >= 0;
+  begin
+    return Self.Version;
+  end function;
+
+  // Return the tile at absolute Position in Self or None outside the saved cells.
+  public function Read(Self: Region; Position: C.Cell): option of F.Tile;
+  begin
+    if not Self.Layout.Grid.Contains(Position) then
+      return None;
+    end if;
+    const At: P.Address := Self.Layout.Locate(Position);
+    if At.Key <> Self.Position then
+      return None;
+    end if;
+
+    return Some(Self.Values[Index(Self.Layout.Side, At.Local)]);
+  end function;
+end record;
+
+// Resident blocks indexed by signed region coordinates.
+public type Storage = dict of C.Cell to Region;
+
+// Return an admission error for Key in Store with Limits, or None before any generation work.
+public function Admission(Store: Storage; Limits: P.Settings; Key: C.Cell): option of E.TileError;
+requires Limits.IsValid();
+begin
+  if not Limits.Includes(Key) then
+    return Some(E.TileError.OutsideRegion(Key));
+  end if;
+
+  if Key in Store then
+    return Some(E.TileError.Resident(Key));
+  end if;
+
+  if Store.Length() >= Limits.Capacity then
+    return Some(E.TileError.Capacity);
+  end if;
+
+  return None;
+end function;
+
+// Generate a region for Key under Limits. Call Terrain only for included absolute cells.
+public function Generate(
+  Limits: P.Settings;
+  Key: C.Cell;
+  Terrain: function(Position: C.Cell): int64
+): Region;
+requires Limits.IsValid() and Limits.Includes(Key);
+ensures (Block: Region): (Block.Key() = Key) and (Block.Revision() = 0);
+begin
+  const D: int64 := cast Limits.Side as int64;
+  const Left: int64 := (cast Key.X as int64) * D;
+  const Top: int64 := (cast Key.Y as int64) * D;
+  const Grid: C.Grid := Limits.Grid;
+
+  const Values: array of F.Tile := array.Generate(
+    D * D, function(I: int64): F.Tile begin
+      const X: int64 := Left + I mod D;
+      const Y: int64 := Top + I div D;
+      if (X < cast Grid.First.X as int64) or (Y < cast Grid.First.Y as int64)
+        or (X > cast Grid.Last.X as int64) or (Y > cast Grid.Last.Y as int64)
+      then
+        return F.Tile();
+      end if;
+
+      return F.Tile(Terrain := Terrain(C.Cell(X := cast X as int32, Y := cast Y as int32)));
+    end function
+  );
+  return Region(Layout := Limits, Position := Key, Values := Values);
+end function;
+
+// A matching object has one entry in every resident region that it covers.
+// Two different objects can also disagree in a third region that is absent.
+function Conflict(
+  Item: F.Occupant;
+  Block: Region;
+  Pending: dict of C.Cell to boolean
+): option of E.TileError;
+begin
+  const Id: int64 := Item.Id();
+  if Id in Block.Shared then
+    if Block.Shared[Id] <> Item then
+      return Some(E.TileError.Conflict(Item.Area.Anchor()));
+    end if;
+
+    return None;
+  end if;
+
+  for Position: C.Cell in Item.Area.Cells() do
+    if (Position in Pending) or (Block.Layout.Locate(Position).Key = Block.Key()) then
+      return Some(E.TileError.Conflict(Position));
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Check Block against Limits and the cross-region footprints in Store before attaching it.
+public function Validate(Store: Storage; Limits: P.Settings; Block: Region): option of E.TileError;
+requires Limits.IsValid();
+begin
+  if (Block.Layout.Side <> Limits.Side) or (Block.Layout.Grid <> Limits.Grid) then
+    return Some(E.TileError.Incompatible);
+  end if;
+
+  var Pending: dict of C.Cell to boolean := [:];
+  for Id: int64 in Block.Shared do
+    for Position: C.Cell in Block.Shared[Id].Area.Cells() do
+      const Key: C.Cell := Limits.Locate(Position).Key;
+      if Key in Store then
+        if not (Id in Store[Key].Shared) then
+          return Some(E.TileError.Conflict(Position));
+        end if;
+      elsif Key <> Block.Key() then
+        Pending[Position] := true;
+      end if;
+    end for;
+  end for;
+
+  var Seen: dict of int64 to boolean := [:];
+  for Key: C.Cell in Store do
+    const Other: Region := Store[Key];
+    for Id: int64 in Other.Shared do
+      if not (Id in Seen) then
+        const Problem: option of E.TileError := Conflict(Other.Shared[Id], Block, Pending);
+        if Problem is Some(_) then
+          return Problem;
+        end if;
+
+        Seen[Id] := true;
+      end if;
+    end for;
+  end for;
+
+  return None;
+end function;
+
+// One validated replacement in a region.
+public type Change = record
+  // Local coordinates within the region.
+  public Local: C.Cell;
+  // All three layers after the edit.
+  public Value: F.Tile;
+end record;
+
+// Apply Changes to Block as one revision. For a Shared object, keep one entry per region.
+public procedure Write(var Block: Region; Changes: array of Change; Shared: boolean);
+requires (Changes.Length() > 0) and (Block.Version < 9223372036854775807);
+ensures Block.Version > 0;
+begin
+  if Shared then
+    const First: Change := Changes[0];
+    if First.Value.Object is Some(_) then
+      const Item: F.Occupant := First.Value.Object.Unwrap();
+      Block.Shared[Item.Id()] := Item;
+    else
+      const I: int64 := Index(Block.Layout.Side, First.Local);
+      const Id: int64 := Block.Values[I].Object.Unwrap().Id();
+      discard Dict.Remove(var Block.Shared, Id);
+    end if;
+  end if;
+
+  // Copy a shared tile array at most once for this whole group.
+  var Values: array of F.Tile := Block.Values;
+  for Item: Change in Changes do
+    Values[Index(Block.Layout.Side, Item.Local)] := Item.Value;
+  end for;
+
+  Block.Values := Values;
+  Block.Version := Block.Version + 1;
+end procedure;
+
+end unit;
+

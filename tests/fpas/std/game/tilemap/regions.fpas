@@ -1,0 +1,197 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Tilemap.Regions;
+
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Grid(): T.Grid;
+begin
+  return T.Grid(First := T.Cell(X := -3, Y := -1), Last := T.Cell(X := 5, Y := 2));
+end function;
+
+function Terrain(Position: T.Cell): int64;
+begin
+  Assert.IsTrue(Grid().Contains(Position));
+  return Position.Id();
+end function;
+
+function Forbidden(Position: T.Cell): int64;
+begin
+  Assert.IsTrue(false);
+  return Position.Id();
+end function;
+
+@Test.Fact
+procedure UsesFloorDivisionForEveryQuadrantAndPartialRegionsAtBothLimits();
+begin
+  const Default: T.Settings := T.Settings(Grid := Grid());
+  const Address: T.Address := Default.Locate(T.Cell(X := -1, Y := -33));
+  Assert.Equal(T.Cell(X := -1, Y := -2), Address.Key);
+  Assert.Equal(T.Cell(X := 31, Y := 31), Address.Local);
+
+  for Side: int32 in [1, 3, 7, 32, 255, 256] do
+    const Config: T.Settings := T.Settings(Grid := Grid(), Side := Side);
+    const D: int64 := cast Side as int64;
+    for V: int32 in [
+      -2147483648,
+      -1025,
+      -257,
+      -33,
+      -32,
+      -31,
+      -1,
+      0,
+      1,
+      31,
+      32,
+      33,
+      256,
+      2147483647
+    ] do
+      const Position: T.Cell := T.Cell(X := V, Y := -1 - V);
+      const At: T.Address := Config.Locate(Position);
+      Assert.IsTrue((At.Local.X >= 0) and (At.Local.X < Side));
+      Assert.IsTrue((At.Local.Y >= 0) and (At.Local.Y < Side));
+      Assert.Equal(
+        cast Position.X as int64,
+        (cast At.Key.X as int64) * D + (cast At.Local.X as int64)
+      );
+      Assert.Equal(
+        cast Position.Y as int64,
+        (cast At.Key.Y as int64) * D + (cast At.Local.Y as int64)
+      );
+    end for;
+  end for;
+
+  for V: int32 in [-2147483648, 2147483647] do
+    const Edge: T.Cell := T.Cell(X := V, Y := V);
+    const Single: T.Grid := T.Grid(First := Edge, Last := Edge);
+    const Settings: T.Settings := T.Settings(Grid := Single, Side := 3);
+    var World: T.Board := T.Board.Open(Settings).Unwrap();
+    const Block: T.Region := T.Load(
+      var World, Settings.Locate(Edge).Key,
+      function(Position: T.Cell): int64 begin
+        Assert.Equal(Edge, Position);
+        return Position.Id();
+      end function
+    ).Unwrap();
+    Assert.Equal(Edge.Id(), Block.Read(Edge).Unwrap().Terrain);
+    Assert.IsTrue(Block.Read(T.Cell()) is None);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChecksCapacityAndBoundsBeforeCallingTheGenerator();
+begin
+  const Config: T.Settings := T.Settings(Grid := Grid(), Side := 4, Capacity := 1);
+  for Bad: T.Settings in [
+    Config with
+      Capacity := 0;
+    end with, Config with
+      Side := 0;
+    end with,
+    Config with
+      Side := 257;
+    end with,
+    Config with
+      Grid := T.Grid(First := T.Cell(X := 1), Last := T.Cell());
+    end with
+  ] do
+    Assert.IsTrue(T.Board.Open(Bad) is Error(T.TileError.InvalidSettings));
+  end for;
+
+  var World: T.Board := T.Board.Open(Config).Unwrap();
+  const Left: T.Cell := T.Cell(X := -1);
+  const Right: T.Cell := T.Cell(X := 1);
+  Assert.Equal(0, World.Count());
+  Assert.IsTrue(World.Read(Left) is Error(T.TileError.Missing(_)));
+  Assert.IsTrue(World.Read(T.Cell(X := 6)) is Error(T.TileError.Outside(_)));
+  Assert.IsTrue(
+    T.Load(var World, T.Cell(X := 2), Forbidden) is Error(T.TileError.OutsideRegion(_))
+  );
+  const First: T.Region := T.Load(var World, Left, Terrain).Unwrap();
+  Assert.IsTrue(First.Read(T.Cell()) is None);
+  Assert.IsTrue(First.Read(T.Cell(X := -4)) is None);
+  Assert.IsTrue(T.Load(var World, Left, Forbidden) is Error(T.TileError.Resident(_)));
+  Assert.IsTrue(T.Load(var World, Right, Forbidden) is Error(T.TileError.Capacity));
+  Assert.IsTrue(T.Restore(var World, First) is Error(T.TileError.Resident(_)));
+  Assert.Equal([Left], World.Keys());
+  Assert.Equal(First, T.Unload(var World, Left).Unwrap());
+  Assert.IsTrue(T.Unload(var World, Left) is Error(T.TileError.Missing(_)));
+  Assert.IsTrue(T.Unload(var World, T.Cell(Y := 2)) is Error(T.TileError.OutsideRegion(_)));
+  discard T.Load(var World, Right, Terrain).Unwrap();
+  Assert.IsTrue(T.Restore(var World, First) is Error(T.TileError.Capacity));
+  Assert.Equal([Right], World.Keys());
+  Assert.Equal(1, World.Count());
+end procedure;
+
+@Test.Fact
+procedure RestoresEditsWithStableIdsAndAnIndependentStorageBudget();
+begin
+  const Config: T.Settings := T.Settings(Grid := Grid(), Side := 4, Capacity := 2);
+  var World: T.Board := T.Board.Open(Config).Unwrap();
+  const Left: T.Cell := T.Cell(X := -1);
+  const Right: T.Cell := T.Cell(X := 1);
+  const Position: T.Cell := T.Cell(X := -2, Y := 1);
+  const Initial: T.Region := T.Load(var World, Left, Terrain).Unwrap();
+  const Previous: T.Board := World;
+  Assert.IsTrue(T.SetLayer(var World, Position, T.Layer.Terrain(42)).Unwrap());
+  Assert.IsFalse(T.SetLayer(var World, Position, T.Layer.Terrain(42)).Unwrap());
+  Assert.IsTrue(T.SetLayer(var World, Position, T.Layer.Overlay(Some(8))).Unwrap());
+  Assert.IsFalse(T.SetLayer(var World, Position, T.Layer.Overlay(Some(8))).Unwrap());
+  Assert.IsTrue(
+    T.SetLayer(var World, T.Cell(), T.Layer.Overlay(None)) is Error(T.TileError.Missing(_))
+  );
+  Assert.IsTrue(
+    T.SetLayer(var World, T.Cell(X := 6), T.Layer.Terrain(0)) is Error(T.TileError.Outside(_))
+  );
+  const Edited: T.Region := T.Unload(var World, Left).Unwrap();
+  Assert.Equal(2, Edited.Revision());
+  Assert.Equal(0, Initial.Revision());
+  Assert.Equal(Position.Id(), Initial.Read(Position).Unwrap().Terrain);
+  Assert.Equal(Initial, Previous.Snapshot(Left).Unwrap());
+  Assert.IsTrue(World.Snapshot(Left) is None);
+  Assert.Equal(0, World.Count());
+
+  for Other: T.Settings in [
+    Config with
+      Side := 3;
+    end with,
+    Config with
+      Grid := Grid() with
+        Kind := T.Topology.Hexagonal;
+      end with;
+    end with
+  ] do
+    var Incompatible: T.Board := T.Board.Open(Other).Unwrap();
+    Assert.IsTrue(T.Restore(var Incompatible, Edited) is Error(T.TileError.Incompatible));
+    Assert.Equal(0, Incompatible.Count());
+  end for;
+
+  var Reloaded: T.Board := T.Board.Open(
+    Config with
+      Capacity := 3;
+    end with
+  ).Unwrap();
+  const East: T.Region := T.Load(var Reloaded, Right, Terrain).Unwrap();
+  discard T.Restore(var Reloaded, Edited).Unwrap();
+  Assert.Equal([Left, Right], Reloaded.Keys());
+  discard T.Restore(var World, Edited).Unwrap();
+  discard T.Restore(var World, East).Unwrap();
+  Assert.Equal(World.Keys(), Reloaded.Keys());
+  for Key: T.Cell in Reloaded.Keys() do
+    Assert.Equal(World.Snapshot(Key), Reloaded.Snapshot(Key));
+  end for;
+
+  Assert.Equal(T.Tile(Terrain := 42, Overlay := Some(8)), Reloaded.Read(Position).Unwrap());
+  Assert.IsTrue(T.SetLayer(var Reloaded, Position, T.Layer.Overlay(None)).Unwrap());
+  Assert.Equal(T.Tile(Terrain := 42), Reloaded.Read(Position).Unwrap());
+  Assert.Equal(3, Reloaded.Snapshot(Left).Unwrap().Revision());
+  Assert.Equal(2, World.Snapshot(Left).Unwrap().Revision());
+  Assert.Equal(Edited, World.Snapshot(Left).Unwrap());
+end procedure;
+
+end unit;
+

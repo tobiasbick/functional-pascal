@@ -1,0 +1,112 @@
+// [Documentation](../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.Controls;
+
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Ui.Window as W;
+
+uses Isles.World as World;
+
+type Command = Host.Command of World.Action;
+
+type Context = Desktop.Context of World.Model;
+
+function Send(State: Context; Action: World.Action): array of Command;
+begin
+  return [
+    Command.Input(
+      Game.Action(Target := State.Step + 1, Sequence := State.Sequence, Value := Action)
+    ),
+    Command.Step
+  ];
+end function;
+
+function Switch(State: Context; Index: int64): array of Command;
+begin
+  const Styles: array of T.Shape := [
+    T.Shape.Orthogonal,
+    T.Shape.Isometric,
+    T.Shape.Pointy,
+    T.Shape.Flat
+  ];
+  if (Index < 0) or (Index >= Styles.Length()) then
+    return [];
+  end if;
+
+  return Send(State, World.Action.Select(Styles[Index]));
+end function;
+
+function Pointer(Event: W.Event; State: Context): array of Command;
+begin
+  if State.Display is None then
+    return [];
+  end if;
+  const Display: S.Display := State.Display.Unwrap();
+  const Panel: option of int64 := Display.Hit(Event.X, Event.Y);
+  if Panel is Some(_) then
+    if (Event.Kind = W.Kind.Button) and (Event.Code = 1) then
+      return Switch(State, Panel.Unwrap());
+    end if;
+
+    return [];
+  end if;
+
+  const Position: option of T.Cell := Display.PickCell(Event.X, Event.Y);
+  if Event.Kind = W.Kind.Motion then
+    if Position <> State.Model.Cursor then
+      return Send(State, World.Action.Hover(Position));
+    end if;
+  elsif (Position is Some(_)) and ((Event.Code = 1) or (Event.Code = 3)) then
+    const Kind: T.Topology := Display.Mapping.Map.Unwrap().Grid.Kind;
+    return Send(State, World.Action.Edit(Kind, Position.Unwrap(), Event.Code = 3));
+  end if;
+
+  return [];
+end function;
+
+// Return the host commands for Event. Use the displayed projection of State for pointer input.
+public function Route(Event: W.Event; State: Context): array of Command;
+ensures (Values: array of Command): Values.Length() <= 2;
+begin
+  if (Event.Kind = W.Kind.Motion) or ((Event.Kind = W.Kind.Button) and Event.Pressed) then
+    return Pointer(Event, State);
+  end if;
+
+  if (Event.Kind <> W.Kind.Key) or not Event.Pressed or Event.Repeated then
+    return [];
+  end if;
+
+  case Event.Code of
+    when W.Escape:
+      return [Command.Close];
+    when 2, 3, 4, 5:
+      return Switch(State, cast (Event.Code - 2) as int64);
+    when W.Space:
+      const Other: T.Shape := case State.Model.Style of
+        when T.Shape.Orthogonal: T.Shape.Isometric;
+        when T.Shape.Isometric: T.Shape.Orthogonal;
+        when T.Shape.Pointy: T.Shape.Flat;
+        when T.Shape.Flat: T.Shape.Pointy;
+      end case;
+      return Send(State, World.Action.Select(Other));
+    when 44:
+      return Send(State, World.Action.Zoom);
+    when W.Left:
+      return Send(State, World.Action.Pan(T.Cell(X := -1)));
+    when W.Right:
+      return Send(State, World.Action.Pan(T.Cell(X := 1)));
+    when W.Up:
+      return Send(State, World.Action.Pan(T.Cell(Y := -1)));
+    when W.Down:
+      return Send(State, World.Action.Pan(T.Cell(Y := 1)));
+    else
+      return [];
+  end case;
+end function;
+
+end unit;
+

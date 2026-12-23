@@ -1,0 +1,177 @@
+// [Documentation](../../../../../docs/pascal/std/game/projection.md)
+
+unit Std.Game.Tilemap.Projections;
+
+uses Std.Game.Tilemap.Cells as C;
+uses Std.Graphics.Geometry as G;
+
+// Outline of one tile. Changing the outline does not change the logical grid.
+public type Shape = enum
+  // Axis-aligned rectangles on a square grid.
+  Orthogonal;
+  // Diamonds on a square grid.
+  Isometric;
+  // Axial hexagons with a corner at the top.
+  Pointy;
+  // Axial hexagons with a horizontal top edge.
+  Flat;
+end enum;
+
+// One lower integer candidate on each logical axis.
+type Base = record
+  X: int64;
+  Y: int64;
+end record;
+
+function Inverse(Style: Shape; X: int64; Y: int64; W: int64; H: int64): Base;
+begin
+  const Area: int64 := W * H;
+  case Style of
+    when Shape.Orthogonal:
+      return Base(X := C.Floor(X, W), Y := C.Floor(Y, H));
+    when Shape.Isometric:
+      return Base(X := C.Floor(X * H + Y * W, Area), Y := C.Floor(Y * W - X * H, Area));
+    when Shape.Pointy:
+      return Base(X := C.Floor(3 * X * H - 2 * Y * W, 3 * Area), Y := C.Floor(4 * Y, 3 * H));
+    when Shape.Flat:
+      return Base(X := C.Floor(4 * X, 3 * W), Y := C.Floor(3 * Y * W - 2 * X * H, 3 * Area));
+  end case;
+end function;
+
+function Inside(Style: Shape; Center: G.Point; Pixel: G.Point; W: int64; H: int64): boolean;
+begin
+  if (Pixel.X < Center.X - W div 2) or (Pixel.X > Center.X + W div 2)
+    or (Pixel.Y < Center.Y - H div 2) or (Pixel.Y > Center.Y + H div 2)
+  then
+    return false;
+  end if;
+
+  const X: int64 := if Pixel.X < Center.X then
+    Center.X - Pixel.X
+  else
+    Pixel.X - Center.X
+  end if;
+  const Y: int64 := if Pixel.Y < Center.Y then
+    Center.Y - Pixel.Y
+  else
+    Pixel.Y - Center.Y
+  end if;
+  case Style of
+    when Shape.Orthogonal:
+      return true;
+    when Shape.Isometric:
+      return 2 * (X * H + Y * W) <= W * H;
+    when Shape.Pointy:
+      return X * H + 2 * Y * W <= W * H;
+    when Shape.Flat:
+      return 2 * X * H + Y * W <= W * H;
+  end case;
+end function;
+
+// A grid projected into world pixels. Every cell center and corner is integral.
+public type Projection = record
+  // Logical cells that can receive a hit.
+  public Grid: C.Grid;
+  // Outline and orientation compatible with Grid.
+  public Style: Shape := Shape.Orthogonal;
+  // World center of cell (0, 0), even when that cell lies outside Grid.
+  public Origin: G.Point := G.Point(X := 0, Y := 0);
+  // Horizontal span in world pixels.
+  public Width: int32 := 64;
+  // Vertical span in world pixels.
+  public Height: int32 := 32;
+
+  // Return whether Self has valid bounds, matching topology and integral tile vertices.
+  public function IsValid(Self: Projection): boolean;
+  begin
+    if not Self.Grid.IsValid() or (Self.Width < 2) or (Self.Height < 2)
+      or (Self.Width > 16384) or (Self.Height > 16384)
+      or (Self.Width mod 2 <> 0) or (Self.Height mod 2 <> 0)
+      or (Self.Origin.X < -70368744177664) or (Self.Origin.X > 70368744177664)
+      or (Self.Origin.Y < -70368744177664) or (Self.Origin.Y > 70368744177664)
+    then
+      return false;
+    end if;
+
+    case Self.Style of
+      when Shape.Orthogonal, Shape.Isometric:
+        return Self.Grid.Kind <> C.Topology.Hexagonal;
+      when Shape.Pointy:
+        return (Self.Grid.Kind = C.Topology.Hexagonal) and (Self.Height mod 4 = 0);
+      when Shape.Flat:
+        return (Self.Grid.Kind = C.Topology.Hexagonal) and (Self.Width mod 4 = 0);
+    end case;
+  end function;
+
+  // Return the world center of Position under Self, before camera translation and zoom.
+  public function Project(Self: Projection; Position: C.Cell): G.Point;
+  requires Self.IsValid() and Self.Grid.Contains(Position);
+  begin
+    const X: int64 := cast Position.X as int64;
+    const Y: int64 := cast Position.Y as int64;
+    const W: int64 := cast Self.Width as int64;
+    const H: int64 := cast Self.Height as int64;
+    const O: G.Point := Self.Origin;
+    case Self.Style of
+      when Shape.Orthogonal:
+        return G.Point(X := O.X + X * W, Y := O.Y + Y * H);
+      when Shape.Isometric:
+        return G.Point(X := O.X + (X - Y) * (W div 2), Y := O.Y + (X + Y) * (H div 2));
+      when Shape.Pointy:
+        return G.Point(X := O.X + (2 * X + Y) * (W div 2), Y := O.Y + Y * (3 * H div 4));
+      when Shape.Flat:
+        return G.Point(X := O.X + X * (3 * W div 4), Y := O.Y + (X + 2 * Y) * (H div 2));
+    end case;
+  end function;
+
+  // Return whether the closed outline of Position in Self includes world Pixel.
+  // Adjacent cells can both cover the same boundary. Pick resolves the tie.
+  public function Covers(Self: Projection; Position: C.Cell; Pixel: G.Point): boolean;
+  begin
+    return Self.IsValid() and Self.Grid.Contains(Position)
+      and Inside(
+      Self.Style,
+      Self.Project(Position),
+      Pixel,
+      cast Self.Width as int64,
+      cast Self.Height as int64
+    );
+  end function;
+
+  // Return the lowest-ID cell of Self at world Pixel, or None outside the projected map.
+  public function Pick(Self: Projection; Pixel: G.Point): option of C.Cell;
+  ensures (Hit: option of C.Cell): (Hit is None) or Self.Grid.Contains(Hit.Unwrap());
+  begin
+    // All signed cells fit inside 2^46 pixels of the origin. Check before subtracting.
+    if not Self.IsValid() or (Pixel.X < Self.Origin.X - 70368744177664)
+      or (Pixel.X > Self.Origin.X + 70368744177664)
+      or (Pixel.Y < Self.Origin.Y - 70368744177664)
+      or (Pixel.Y > Self.Origin.Y + 70368744177664)
+    then
+      return None;
+    end if;
+
+    const W: int64 := cast Self.Width as int64;
+    const H: int64 := cast Self.Height as int64;
+    const Low: Base := Inverse(Self.Style, Pixel.X - Self.Origin.X, Pixel.Y - Self.Origin.Y, W, H);
+    // Each polygon spans less than one cell on either side of its center in logical coordinates.
+    for Row: int64 := Low.Y to Low.Y + 1 do
+      for Column: int64 := Low.X to Low.X + 1 do
+        if (Row >= cast Self.Grid.First.Y as int64) and (Row <= cast Self.Grid.Last.Y as int64)
+          and (Column >= cast Self.Grid.First.X as int64) and (Column <=
+          cast Self.Grid.Last.X as int64)
+        then
+          const Position: C.Cell := C.Cell(X := cast Column as int32, Y := cast Row as int32);
+          if Inside(Self.Style, Self.Project(Position), Pixel, W, H) then
+            return Some(Position);
+          end if;
+        end if;
+      end for;
+    end for;
+
+    return None;
+  end function;
+end record;
+
+end unit;
+

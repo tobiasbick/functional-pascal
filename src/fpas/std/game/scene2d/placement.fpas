@@ -13,6 +13,8 @@ public type SceneError = error
   InvalidView = 'Invalid scene viewport or command limit';
   // The zoom or a layer translation is outside the supported range.
   InvalidCamera = 'Invalid scene camera';
+  // The tile shape, dimensions or logical grid of the scene are invalid.
+  InvalidProjection = 'Invalid tile projection';
   // The clear color is invalid.
   InvalidClear = 'Invalid scene clear color';
   // Two layers share Id.

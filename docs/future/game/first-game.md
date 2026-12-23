@@ -3,7 +3,8 @@
 Expand the [real-time settlement scenario](engine.md#48-reference-scenarios) into a portable game with original pixel art and an open-ended world.
 Start with a short playable scenario. The scenario below tests the engine. The final game design remains open.
 
-Use the [planned game units](architecture.md#planned-game-units) for the map, camera, routes and controls.
+Use [tile maps](../../pascal/std/game/tilemap.md) and the [2D camera](../../pascal/std/game/camera2d.md).
+Use the [planned game units](architecture.md#planned-game-units) for routes and controls.
 Keep lamp production, reservations, visibility, region generation and the save format in the game.
 
 ## First playable cycle
@@ -28,7 +29,7 @@ Prove this cycle on a finite map before adding world generation.
 
 ## Isometric view
 
-- Use the [isometric projection](engine.md#44-tile-maps) of a square grid. Keep buildings, roads and routes in cell coordinates.
+- Use the [isometric projection](../../pascal/std/game/projection.md) of a square grid. Keep buildings, roads and routes in cell coordinates.
   For 64 × 32 diamonds, project cell centers to `x = (column - row) × 32` and `y = (column + row) × 16`.
   Apply the camera transform after projection. Use the same origin for drawing and hit testing.
 - Undo viewport, zoom and camera transforms before picking.
@@ -41,7 +42,7 @@ Prove this cycle on a finite map before adding world generation.
 
 ## Grow the world
 
-1. Configure `Std.Game.Tilemap` for 32 × 32 cells per region. Use signed coordinates and floor division.
+1. Configure [`Std.Game.Tilemap`](../../pascal/std/game/regions.md#set-a-region-budget) for 32 × 32 cells per region. Use signed coordinates and floor division.
    Column −1 belongs to region −1 at local column 31. Test all four quadrants.
 2. Derive a repeatable [random state](../../pascal/std/math/random.md) from world seed, generator version and region coordinates.
    Give terrain and resources separate sequences. Sample shared boundaries in world coordinates.

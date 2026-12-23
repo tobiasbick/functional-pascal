@@ -15,7 +15,9 @@ begin
   for Name: string in [
     'Std.Game.Input', 'Std.Game.Timing', 'Std.Game.Host.Schedule', 'Std.Game.Host.Turns',
     'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound', 'Std.Game.Desktop.Presentation',
-    'Std.Game.Scene2D.Placement', 'Std.Game.Scene2D.Acoustics'
+    'Std.Game.Scene2D.Placement', 'Std.Game.Scene2D.Acoustics',
+    'Std.Game.Tilemap.Cells', 'Std.Game.Tilemap.Projections', 'Std.Game.Tilemap.Errors',
+    'Std.Game.Tilemap.Footprints', 'Std.Game.Tilemap.Partition', 'Std.Game.Tilemap.Regions'
   ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
@@ -143,6 +145,27 @@ begin
     );
     Assert.ContainsText('Std.Game.' + Name, Help.Output);
     Assert.ContainsText('Signature: function', Help.Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DocumentsThePublicTilemapAndDisplayedCellSelection();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'Tilemap.Cell.Id', 'Tilemap.Grid.Neighbors', 'Tilemap.Grid.Distance',
+    'Tilemap.Projection.Project', 'Tilemap.Projection.Covers', 'Tilemap.Projection.Pick',
+    'Tilemap.Settings.Locate', 'Tilemap.Board.Open', 'Tilemap.Board.Preview',
+    'Tilemap.Footprint.At', 'Tilemap.Load', 'Tilemap.Unload', 'Tilemap.Restore',
+    'Tilemap.SetLayer', 'Tilemap.Place', 'Tilemap.Remove', 'Scene2D.Display.PickCell'
+  ] do
+    const Help: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['doc', 'Std.Game.' + Name],
+      0
+    );
+    Assert.ContainsText('Std.Game.' + Name, Help.Output);
+    Assert.ContainsText('function ', Help.Output);
   end for;
 end procedure;
 

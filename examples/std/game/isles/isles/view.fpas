@@ -1,0 +1,213 @@
+// [Documentation](../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.View;
+
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+
+uses Isles.Art.Captions as Captions;
+uses Isles.Art.Ground as Ground;
+uses Isles.Art.Ink as Ink;
+uses Isles.Art.Objects as Objects;
+uses Isles.World as World;
+
+// Return the combined map, building and HUD atlas for one renderer.
+public function Atlas(): S.Asset;
+ensures (Image: S.Asset): Image.Image.IsValid();
+begin
+  var Page: Ink.Sheet := Ink.Blank();
+  Ground.Paint(var Page);
+  Objects.Paint(var Page);
+  Captions.Paint(var Page);
+  return Ink.Asset(Page);
+end function;
+
+function Box(X: int32; Y: int32; W: int32; H: int32): G.Rect;
+begin
+  return G.Rect(X := X, Y := Y, Width := W, Height := H);
+end function;
+
+function Water(): S.Sprite;
+begin
+  return S.Sprite(
+    Id := 0, Asset := Ink.Name, Source := Box(288, 128, 96, 64),
+    Destination := Box(0, 0, 96, 64), RepeatX := true, RepeatY := true
+  );
+end function;
+
+function GroundTile(Map: T.Projection; Position: T.Cell; Material: int32): S.Sprite;
+begin
+  const Center: G.Point := Map.Project(Position);
+  const W: int32 := Map.Width + 1;
+  const H: int32 := Map.Height + 7;
+  return S.Sprite(
+    Id := Position.Id(), Asset := Ink.Name,
+    Source := Box(Material * 48, Ground.Index(Map.Style) * 32, W, H),
+    Destination := Box(cast Center.X as int32, cast Center.Y as int32, W, H),
+    Pivot := G.Point(X := cast (Map.Width div 2) as int64, Y := cast (Map.Height div 2) as int64)
+  );
+end function;
+
+function Upright(Id: int64; Center: G.Point; Kind: int64): S.Sprite;
+begin
+  return S.Sprite(
+    Id := Id, Asset := Ink.Name, Source := Box((cast Kind as int32) * 48, 128, 48, 48),
+    Destination := Box(cast Center.X as int32, cast Center.Y as int32, 48, 48),
+    Pivot := G.Point(X := 24, Y := 42)
+  );
+end function;
+
+function Building(Map: T.Projection; Item: T.Occupant): S.Sprite;
+begin
+  var X: int64 := 0;
+  var Y: int64 := 0;
+  const Cells: array of T.Cell := Item.Area.Cells();
+  for Position: T.Cell in Cells do
+    const Center: G.Point := Map.Project(Position);
+    X := X + Center.X;
+    Y := Y + Center.Y;
+  end for;
+
+  return Upright(
+    Item.Id(),
+    G.Point(X := X div Cells.Length(), Y := Y div Cells.Length() + 2),
+    Item.Kind
+  );
+end function;
+
+type Artwork = record
+  Land: array of S.Sprite := [];
+  Trails: array of S.Sprite := [];
+  Objects: array of S.Sprite := [];
+  Markers: array of S.Sprite := [];
+  Hud: array of S.Sprite := [];
+  Targets: array of S.Region := [];
+end record;
+
+procedure AddTile(var Art: Artwork; Map: T.Projection; Position: T.Cell; Tile: T.Tile);
+begin
+  var Material: int32 := cast Tile.Terrain as int32;
+  if Tile.Object is Some(_) then
+    const Item: T.Occupant := Tile.Object.Unwrap();
+    if Item.Kind = World.Workshop then
+      Material := 7;
+    end if;
+
+    if Item.Area.Anchor() = Position then
+      Art.Objects := Art.Objects + [Building(Map, Item)];
+    end if;
+  end if;
+
+  if Tile.Overlay is Some(_) then
+    Art.Trails := Art.Trails + [Upright(Position.Id(), Map.Project(Position), 5)];
+  end if;
+
+  if Tile.Terrain <> World.Water then
+    Art.Land := Art.Land + [GroundTile(Map, Position, Material)];
+  end if;
+end procedure;
+
+procedure Panel(var Art: Artwork; Id: int64; Source: G.Rect; X: int32; Y: int32);
+begin
+  const Area: G.Rect := Box(X, Y, Source.Width, Source.Height);
+  Art.Hud := Art.Hud + [
+    S.Sprite(Id := Id, Asset := Ink.Name, Source := Source, Destination := Area)
+  ];
+  Art.Targets := Art.Targets + [S.Region(Id := Id, Area := Area)];
+end procedure;
+
+procedure Controls(var Art: Artwork; Style: T.Shape; Crop: G.Rect);
+begin
+  const Left: int32 := Crop.X + 7;
+  const Right: int32 := Crop.X + Crop.Width - 7;
+  const Top: int32 := Crop.Y + 6;
+  if Crop.Width >= 380 then
+    Panel(var Art, 10, Box(0, 192, 109, 21), Left, Top);
+  end if;
+
+  if Crop.Width >= 260 then
+    for I: int32 := 0 to 3 do
+      const Row: int32 := if Ground.Index(Style) = I then
+        216
+      else
+        192
+      end if;
+      Panel(var Art, cast I as int64, Box(136 + I * 62, Row, 59, 21), Right - 245 + 62 * I, Top);
+    end for;
+  end if;
+
+  if (Crop.Width >= 380) and (Crop.Height >= 80) then
+    Panel(var Art, 11, Box(0, 240, 279, 21), Left, Crop.Y + Crop.Height - 27);
+  end if;
+end procedure;
+
+procedure Preview(
+  var Art: Artwork;
+  Board: T.Board;
+  Map: T.Projection;
+  Position: T.Cell;
+  Crop: G.Rect
+);
+begin
+  const Area: T.Footprint := World.Site(Position);
+  const Valid: boolean := World.Allowed(Board, Area);
+  const Marker: int32 := if Valid then
+    5
+  else
+    6
+  end if;
+  for Location: T.Cell in Area.Cells() do
+    if Map.Grid.Contains(Location) then
+      Art.Markers := Art.Markers + [GroundTile(Map, Location, Marker)];
+    end if;
+  end for;
+
+  if (Crop.Width >= 96) and (Crop.Height >= 80) then
+    const Row: int32 := if Valid then
+      240
+    else
+      264
+    end if;
+    Panel(var Art, 12, Box(300, Row, 80, 21), Crop.X + Crop.Width - 87, Crop.Y + Crop.Height - 27);
+  end if;
+end procedure;
+
+// Return the layers and matching input geometry of State for Port.
+public function Draw(State: World.Model; Port: G.Viewport): S.Scene;
+requires Port.IsValid();
+ensures (Scene: S.Scene): (Scene.Map is Some(_)) and (Scene.Layers.Length() = 5);
+begin
+  const Board: T.Board := State.Board();
+  const Grid: T.Grid := Board.Config().Grid;
+  const Map: T.Projection := Ground.Chart(Grid, State.Style);
+  const Center: G.Point := Map.Project(State.Center);
+  const Eye: C.Camera := C.Follow(Center, Center, 1.0, G.Point(X := 240, Y := 154), State.Zoom);
+  var Art: Artwork := Artwork();
+  for Y: int32 := Grid.First.Y to Grid.Last.Y do
+    for X: int32 := Grid.First.X to Grid.Last.X do
+      const Position: T.Cell := T.Cell(X := X, Y := Y);
+      AddTile(var Art, Map, Position, Board.Read(Position).Unwrap());
+    end for;
+  end for;
+
+  Controls(var Art, State.Style, Port.Crop);
+  if State.Cursor is Some(_) then
+    Preview(var Art, Board, Map, State.Cursor.Unwrap(), Port.Crop);
+  end if;
+
+  return S.Scene(
+    Eye := Eye, Map := Some(Map), Hud := Art.Hud, Regions := Art.Targets,
+    Layers := [
+      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.5, Y := 0.5), Items := [Water()]),
+      S.Layer(Id := 1, Items := Art.Land),
+      S.Layer(Id := 2, Items := Art.Trails),
+      S.Layer(Id := 3, Items := Art.Objects),
+      S.Layer(Id := 4, Items := Art.Markers)
+    ]
+  );
+end function;
+
+end unit;
+

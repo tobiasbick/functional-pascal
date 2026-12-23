@@ -6,8 +6,9 @@ The [remaining units](architecture.md#planned-game-units) have [reserved names](
 
 [Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
 The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
-The next step is [4.4. Tile maps](#44-tile-maps).
-Extend this example into the first of [three playable scenarios](#48-reference-scenarios).
+[Lantern Isles](../../pascal/std/game/isles.md) uses the same host to edit two maps in four views.
+The next step is [4.5. Movement and collisions](#45-movement-and-collisions).
+Extend Night Mail into the first of [three playable scenarios](#48-reference-scenarios).
 
 ## 4.1. Tick and input
 
@@ -149,28 +150,53 @@ For [Night Mail](../../pascal/std/game/courier.md#run-the-example), run `fpas ru
 
 ## 4.4. Tile maps
 
-Separate the logical grid from its projection in `Std.Game.Tilemap`.
-Store terrain, occupants and building footprints by cell. Changing the view must preserve cell IDs, neighbors, distances and routes.
+[`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) separates the logical grid from its projection.
+A change of view preserves cell IDs, neighbors, distances, routes and building footprints.
 
 | Logical grid | View | Neighbors and distance on an open grid |
 | --- | --- | --- |
 | Square, column and row | Orthogonal tiles or isometric diamonds | Four edge neighbors and Manhattan distance. With equal-cost diagonals, use eight neighbors and Chebyshev distance. |
 | Hexagonal, axial coordinates `q` and `r` | Pointy-top or flat-top hexagons | Six edge neighbors. With `s = -q - r`, take the largest absolute difference across `q`, `r` and `s`. |
 
-1. Project a cell into world pixels. Apply the camera transform after projection.
-   For picking, start with the [last displayed viewport](../../pascal/std/graphics/coordinates.md#select-a-world-pixel).
-   Convert the pointer to grid pixels. Invert the saved playfield transform and the map projection once each.
-   Test the candidate against the actual cell boundary.
-2. Use a stable cell order to resolve shared edges and vertices. Reject clicks outside the map or viewport.
-   Test centers, corners and both sides of each edge at different zoom levels and after resize.
-3. Support terrain, object and overlay layers. Use one set of occupied cells for previews, placement and removal.
-   Check every cell before committing a multi-cell building. A rejected placement must leave all cells unchanged.
-4. Divide large maps into regions. Use signed cell coordinates and floor division on both axes.
-   Let the host load regions on demand and cap resident storage. Keep logical cell IDs stable when regions leave memory.
-   Check footprints across region boundaries and reload regions in different orders.
+The [projection](../../pascal/std/game/projection.md) maps a cell center to world pixels before the camera transform.
+`Display.PickCell` starts with the [last displayed viewport](../../pascal/std/graphics/coordinates.md#select-a-world-pixel).
+It inverts the saved playfield transform and projection once each. It tests the candidate cells against the actual tile outline.
+The smallest in-bounds ID wins on shared edges and vertices. Points outside the map or viewport return `None`.
 
-Switch one square map between orthogonal and isometric views. Repeat with both hex orientations on one hex map.
-At each cell center, projection followed by picking must return the original cell.
+The [board](../../pascal/std/game/regions.md) stores terrain, occupants and overlays in regions.
+Signed cell coordinates use floor division on both axes. The host chooses which regions to load and sets a limit on resident regions.
+A snapshot retains edits and its revision. Reload order has no effect on cell identity.
+The preview, placement and removal operations share one footprint. Each edit checks every member before it changes any region.
+
+### Tile map verification
+
+The checks used the working tree based on `94caea365` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL 2.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the WSL software driver.
+Use the [game test commands](../../pascal/std/game/testing.md) and run [Lantern Isles](../../pascal/std/game/isles.md#run-the-example)
+with `fpas run main.fpas --` and the listed arguments.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| `verify.cmd full` and `sh ./verify full` | Check the workspace, handbook and native SDK. | All 56 projects and seven CTests passed on each system. The workspace passed 2962 tests on Windows and 3008 on WSL. |
+| Game and device tests | Run the same suite in development and release modes. | All 73 tests passed in both modes on Win32, Wayland and X11. |
+| Installed SDK tests with a window | Build the example outside the repository. Display all four views with a workshop at zoom two. | All eight game SDK tests passed on each backend. |
+| Projection and display tests | Match independent polygons at each pixel. Preserve selection through camera movement, zoom and resize. | All 13668 pixel comparisons passed. The two viewports agreed at zoom 1, 2 and 4. |
+| Region and footprint tests | Preserve IDs and layers after a reload. Increase each edited region's revision once. | All 1152 combinations of unload order, restore order and grid passed. Negative boundaries and the 4096-cell footprint passed. |
+| `--headless` | Select every cell in four views. Place across four regions and remove from another cell. | Both systems reported 484 matching centers, one placement and one removal. |
+| `--once` and `--once --zoom --built` | Reuse the same atlas for the map and panel. | All three backends used one upload and one draw call. The isometric view drew 152 sprites at zoom one and 115 with the workshop at zoom two. |
+| Interactive X11 window | Switch all four views, edit both maps, zoom, resize and restore. | The example counted two placements and two removals. The restored image matched the original pixels. |
+| Win32 input | Switch views with the keyboard and panel. Edit a workshop at zoom two after a resize. | The window scale changed from three to one. The example counted three placements and three removals with one upload. |
+
+### Tile map failure checks
+
+- Outside pixels and viewport margins selected no cell. A rejected or deferred frame kept the previous display.
+- A full board refused a load before generating terrain. A snapshot from a different grid failed.
+- Both load orders rejected conflicting building parts, including an overlap inside an unloaded region.
+- A missing region, an occupied cell and a footprint outside the grid left the layers and revisions unchanged.
+- The interactive checks used Win32 messages and a separate X11 display. The Wayland check used automatic single-frame runs.
+- The Win32 input check needed more than 15 seconds for the first frame during a parallel build. It passed with a 30-second limit.
+- On a cold WSLg start, the audio test ran before the PulseAudio socket was ready. It passed three times after the socket appeared.
 
 ## 4.5. Movement and collisions
 

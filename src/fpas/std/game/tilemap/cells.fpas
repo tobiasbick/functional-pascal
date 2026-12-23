@@ -1,0 +1,156 @@
+// [Documentation](../../../../../docs/pascal/std/game/tilemap.md)
+
+unit Std.Game.Tilemap.Cells;
+
+// Connections between logical cells, independent of the drawing projection.
+public type Topology = enum
+  // Four edge neighbors at unit cost.
+  Square;
+  // Four edge and four corner neighbors at the same cost.
+  Diagonal;
+  // Six edge neighbors on an axial grid.
+  Hexagonal;
+end enum;
+
+// A column and row, or axial coordinates q and r.
+public type Cell = record
+  // Column of a square cell or axial q.
+  public X: int32 := 0;
+  // Row of a square cell or axial r.
+  public Y: int32 := 0;
+
+  // Return a unique signed ID for Self, ordered first by row and then by column.
+  public function Id(Self: Cell): int64;
+  begin
+    return (cast Self.Y as int64) * 4294967296 + ((cast Self.X as int64) + 2147483648);
+  end function;
+
+  // Return Self translated by Offset, or None outside the signed coordinate range.
+  public function Shift(Self: Cell; Offset: Cell): option of Cell;
+  begin
+    const X: int64 := (cast Self.X as int64) + (cast Offset.X as int64);
+    const Y: int64 := (cast Self.Y as int64) + (cast Offset.Y as int64);
+    if (X < -2147483648) or (X > 2147483647) or (Y < -2147483648) or (Y > 2147483647) then
+      return None;
+    end if;
+
+    return Some(Cell(X := cast X as int32, Y := cast Y as int32));
+  end function;
+end record;
+
+// Return whether Left comes before Right in cell ID order.
+public function Before(Left: Cell; Right: Cell): boolean;
+begin
+  return (Left.Y < Right.Y) or ((Left.Y = Right.Y) and (Left.X < Right.X));
+end function;
+
+// Return the quotient of N and D rounded down, including for negative N.
+public function Floor(N: int64; D: int64): int64;
+requires D > 0;
+begin
+  return if N < 0 then
+    -1 - ((-1 - N) div D)
+  else
+    N div D
+  end if;
+end function;
+
+function Steps(Kind: Topology): array of Cell;
+begin
+  const E: Cell := Cell(X := 1);
+  const S: Cell := Cell(Y := 1);
+  const W: Cell := Cell(X := -1);
+  const N: Cell := Cell(Y := -1);
+  const SW: Cell := Cell(X := -1, Y := 1);
+  const NE: Cell := Cell(X := 1, Y := -1);
+  case Kind of
+    when Topology.Square:
+      return [E, S, W, N];
+    when Topology.Diagonal:
+      return [E, Cell(X := 1, Y := 1), S, SW, W, Cell(X := -1, Y := -1), N, NE];
+    when Topology.Hexagonal:
+      return [E, S, SW, W, N, NE];
+  end case;
+end function;
+
+function Magnitude(Value: int64): int64;
+begin
+  return if Value < 0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+// A finite rectangle in column and row or in axial coordinates.
+public type Grid = record
+  // Smallest included coordinates.
+  public First: Cell;
+  // Largest included coordinates.
+  public Last: Cell;
+  // Logical neighbors and open-grid metric.
+  public Kind: Topology := Topology.Square;
+
+  // Return whether both inclusive ranges in Self are nonempty.
+  public function IsValid(Self: Grid): boolean;
+  begin
+    return (Self.First.X <= Self.Last.X) and (Self.First.Y <= Self.Last.Y);
+  end function;
+
+  // Return whether Position lies in Self, regardless of region residency.
+  public function Contains(Self: Grid; Position: Cell): boolean;
+  begin
+    return (Position.X >= Self.First.X) and (Position.X <= Self.Last.X)
+      and (Position.Y >= Self.First.Y) and (Position.Y <= Self.Last.Y);
+  end function;
+
+  // Return neighbors of Position in Self in fixed cyclic order starting at (1, 0).
+  // An outside position has no neighbors.
+  public function Neighbors(Self: Grid; Position: Cell): array of Cell;
+  ensures (Items: array of Cell): Items.Length() <= 8;
+  begin
+    if not Self.Contains(Position) then
+      return [];
+    end if;
+
+    var Items: array of Cell := [];
+    for Offset: Cell in Steps(Self.Kind) do
+      const Other: option of Cell := Position.Shift(Offset);
+      if (Other is Some(_)) and Self.Contains(Other.Unwrap()) then
+        Items := Items + [Other.Unwrap()];
+      end if;
+    end for;
+
+    return Items;
+  end function;
+
+  // Return the open-grid step count from A to B for the topology of Self.
+  public function Distance(Self: Grid; A: Cell; B: Cell): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    const Dx: int64 := (cast B.X as int64) - (cast A.X as int64);
+    const Dy: int64 := (cast B.Y as int64) - (cast A.Y as int64);
+    const X: int64 := Magnitude(Dx);
+    const Y: int64 := Magnitude(Dy);
+    if Self.Kind = Topology.Square then
+      return X + Y;
+    end if;
+
+    const Longest: int64 := if X > Y then
+      X
+    else
+      Y
+    end if;
+    if Self.Kind = Topology.Hexagonal then
+      const Z: int64 := Magnitude(Dx + Dy);
+      if Z > Longest then
+        return Z;
+      end if;
+    end if;
+
+    return Longest;
+  end function;
+end record;
+
+end unit;
+

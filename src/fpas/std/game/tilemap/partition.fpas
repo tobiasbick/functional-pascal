@@ -1,0 +1,58 @@
+// [Documentation](../../../../../docs/pascal/std/game/regions.md)
+
+unit Std.Game.Tilemap.Partition;
+
+uses Std.Game.Tilemap.Cells as C;
+
+// Region and local coordinates of one signed cell.
+public type Address = record
+  // Region column and row.
+  public Key: C.Cell;
+  // Zero-based column and row within Key.
+  public Local: C.Cell;
+end record;
+
+// Logical grid and resident storage budget. No storage depends on the map area.
+public type Settings = record
+  // Bounds and neighbor rules for this map.
+  public Grid: C.Grid;
+  // Cells per row and column of a region, from 1 through 256.
+  public Side: int32 := 32;
+  // Maximum number of loaded regions.
+  public Capacity: int64 := 64;
+
+  // Return whether Self describes a nonempty grid with a positive budget.
+  public function IsValid(Self: Settings): boolean;
+  begin
+    return Self.Grid.IsValid() and (Self.Side >= 1) and (Self.Side <= 256) and (Self.Capacity > 0);
+  end function;
+
+  // Split Position using the region side of Self. Return nonnegative local coordinates.
+  public function Locate(Self: Settings; Position: C.Cell): Address;
+  requires Self.IsValid();
+  ensures (Value: Address): (Value.Local.X >= 0) and (Value.Local.X < Self.Side)
+    and (Value.Local.Y >= 0) and (Value.Local.Y < Self.Side);
+  begin
+    const D: int64 := cast Self.Side as int64;
+    const X: int64 := cast Position.X as int64;
+    const Y: int64 := cast Position.Y as int64;
+    const Q: int64 := C.Floor(X, D);
+    const R: int64 := C.Floor(Y, D);
+    return Address(
+      Key := C.Cell(X := cast Q as int32, Y := cast R as int32),
+      Local := C.Cell(X := cast (X - Q * D) as int32, Y := cast (Y - R * D) as int32)
+    );
+  end function;
+
+  // Return whether region Key contains at least one cell of Self.
+  public function Includes(Self: Settings; Key: C.Cell): boolean;
+  requires Self.IsValid();
+  begin
+    const First: C.Cell := Self.Locate(Self.Grid.First).Key;
+    const Last: C.Cell := Self.Locate(Self.Grid.Last).Key;
+    return (Key.X >= First.X) and (Key.X <= Last.X) and (Key.Y >= First.Y) and (Key.Y <= Last.Y);
+  end function;
+end record;
+
+end unit;
+

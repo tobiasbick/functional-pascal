@@ -1,0 +1,84 @@
+// [Documentation](../../../../../docs/pascal/std/game/regions.md)
+
+unit Std.Game.Tilemap.Footprints;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Tilemap.Cells as C;
+uses Std.Game.Tilemap.Errors as E;
+
+// One immutable set of occupied world cells shared by previews and object edits.
+public type Footprint = record
+  Root: C.Cell;
+  Members: array of C.Cell;
+
+  // Return the anchor of Self. Its cell ID identifies the placed object.
+  public function Anchor(Self: Footprint): C.Cell;
+  begin
+    return Self.Root;
+  end function;
+
+  // Return all absolute cells of Self in increasing cell ID order.
+  public function Cells(Self: Footprint): array of C.Cell;
+  ensures (Items: array of C.Cell): (Items.Length() >= 1) and (Items.Length() <= 4096);
+  begin
+    return Self.Members;
+  end function;
+
+  // Translate Offsets from Anchor. Return their unique cells or a shape error.
+  public static function At(
+    Anchor: C.Cell;
+    Offsets: array of C.Cell
+  ): result of (Footprint, E.TileError);
+  ensures (Value: result of (Footprint, E.TileError)): not Value.IsOk()
+    or (Value.Unwrap().Anchor() =
+    Anchor);
+  begin
+    if (Offsets.Length() < 1) or (Offsets.Length() > 4096) or not (C.Cell() in Offsets) then
+      return Error(E.TileError.InvalidFootprint);
+    end if;
+
+    const Ordered: array of C.Cell := Arrays.SortBy(Offsets, C.Before);
+    var Members: array of C.Cell := array.CreateFilled(Ordered.Length(), C.Cell());
+    for I: int64 := 0 to Ordered.Length() - 1 do
+      const Position: option of C.Cell := Anchor.Shift(Ordered[I]);
+      if Position is None then
+        return Error(E.TileError.Overflow);
+      end if;
+
+      if (I > 0) and (Ordered[I] = Ordered[I - 1]) then
+        return Error(E.TileError.Duplicate(Position.Unwrap()));
+      end if;
+
+      Members[I] := Position.Unwrap();
+    end for;
+
+    return Ok(Footprint(Root := Anchor, Members := Members));
+  end function;
+end record;
+
+// An object or building referenced from each occupied cell.
+public type Occupant = record
+  // Game-defined object type.
+  public Kind: int64;
+  // All cells covered by the same object, including its anchor.
+  public Area: Footprint;
+
+  // Return the anchor ID of Self. Two placed objects cannot share an anchor.
+  public function Id(Self: Occupant): int64;
+  begin
+    return Self.Area.Anchor().Id();
+  end function;
+end record;
+
+// Independent terrain, occupancy and overlay layers of a single cell.
+public type Tile = record
+  // Game-defined terrain ID.
+  public Terrain: int64 := 0;
+  // Object covering this cell, if present.
+  public Object: option of Occupant := None;
+  // Game-defined overlay ID, independent of placement.
+  public Overlay: option of int64 := None;
+end record;
+
+end unit;
+

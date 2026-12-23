@@ -1,0 +1,83 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Tilemap.Cells;
+
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function World(Kind: T.Topology): T.Grid;
+begin
+  return T.Grid(First := T.Cell(X := -4, Y := -4), Last := T.Cell(X := 4, Y := 4), Kind := Kind);
+end function;
+
+@Test.Fact
+procedure PreservesNeighborOrderAndMetricAtInteriorAndBoundaryCells();
+begin
+  const Here: T.Cell := T.Cell();
+  const E: T.Cell := T.Cell(X := 1);
+  const W: T.Cell := T.Cell(X := -1);
+  const N: T.Cell := T.Cell(Y := -1);
+  const S: T.Cell := T.Cell(Y := 1);
+  const NE: T.Cell := T.Cell(X := 1, Y := -1);
+  const SW: T.Cell := T.Cell(X := -1, Y := 1);
+  const SE: T.Cell := T.Cell(X := 1, Y := 1);
+  const NW: T.Cell := T.Cell(X := -1, Y := -1);
+  const Four: T.Grid := World(T.Topology.Square);
+  const Eight: T.Grid := World(T.Topology.Diagonal);
+  const Six: T.Grid := World(T.Topology.Hexagonal);
+  Assert.Equal([E, S, W, N], Four.Neighbors(Here));
+  Assert.Equal([E, SE, S, SW, W, NW, N, NE], Eight.Neighbors(Here));
+  Assert.Equal([E, S, SW, W, N, NE], Six.Neighbors(Here));
+  Assert.Equal(2, Four.Neighbors(Four.First).Length());
+  Assert.Equal(3, Eight.Neighbors(Eight.First).Length());
+  Assert.Equal(2, Six.Neighbors(Six.First).Length());
+  Assert.Equal(3, Six.Neighbors(T.Cell(X := 4, Y := -4)).Length());
+
+  for Grid: T.Grid in [Four, Eight, Six] do
+    Assert.Equal(0, Grid.Neighbors(T.Cell(X := 5)).Length());
+    for Y: int32 := -4 to 4 do
+      for X: int32 := -4 to 4 do
+        const Position: T.Cell := T.Cell(X := X, Y := Y);
+        Assert.Equal(0, Grid.Distance(Position, Position));
+        for Other: T.Cell in Grid.Neighbors(Position) do
+          Assert.IsTrue(Grid.Contains(Other));
+          Assert.IsTrue(Position in Grid.Neighbors(Other));
+          Assert.Equal(1, Grid.Distance(Position, Other));
+        end for;
+      end for;
+    end for;
+  end for;
+
+  const A: T.Cell := T.Cell(X := -3, Y := -1);
+  const B: T.Cell := T.Cell(X := 1, Y := 2);
+  const C: T.Cell := T.Cell(X := 1, Y := -4);
+  Assert.Equal(7, Four.Distance(A, B));
+  Assert.Equal(4, Eight.Distance(A, B));
+  Assert.Equal(7, Six.Distance(A, B));
+  Assert.Equal(4, Six.Distance(A, C));
+  Assert.Equal(4, Six.Distance(C, A));
+end procedure;
+
+@Test.Fact
+procedure KeepsSignedIdsAndDistancesAcrossTheFullCoordinateRange();
+begin
+  const Low: T.Cell := T.Cell(X := -2147483648, Y := -2147483648);
+  const High: T.Cell := T.Cell(X := 2147483647, Y := 2147483647);
+  const All: T.Grid := T.Grid(First := Low, Last := High);
+  Assert.Equal(-9223372036854775807 - 1, Low.Id());
+  Assert.Equal(9223372036854775807, High.Id());
+  Assert.Equal(-1, T.Cell(X := 2147483647, Y := -1).Id());
+  Assert.Equal(0, T.Cell(X := -2147483648, Y := 0).Id());
+  Assert.Equal(8589934590, All.Distance(Low, High));
+  Assert.Equal(8589934590, World(T.Topology.Hexagonal).Distance(Low, High));
+  Assert.Equal(4294967295, World(T.Topology.Diagonal).Distance(Low, High));
+  Assert.IsTrue(High.Shift(T.Cell(Y := 1)) is None);
+  Assert.IsTrue(Low.Shift(T.Cell(X := -1)) is None);
+  Assert.Equal(2, All.Neighbors(Low).Length());
+  Assert.Equal(2, All.Neighbors(High).Length());
+  Assert.IsFalse(T.Grid(First := High, Last := Low).IsValid());
+end procedure;
+
+end unit;
+

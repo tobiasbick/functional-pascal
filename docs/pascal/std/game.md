@@ -7,6 +7,8 @@ Use [`Std.Game.Host`](game/host.md) for deferred actions, deadlines and one-time
 Use [`Std.Game.Desktop`](game/desktop.md) to run the session with a native window, sprites and optional sound.
 Build a [scene](game/scene2d.md) with a [camera](game/camera2d.md) and [sprite animation](game/animation.md).
 Try the complete loop in [Night Mail](game/courier.md).
+Use [`Std.Game.Tilemap`](game/tilemap.md) to store terrain and objects on square or hexagonal cells.
+[Lantern Isles](game/isles.md) switches projections and places a workshop across four regions.
 
 ## Start a session
 

@@ -19,7 +19,8 @@ The [Linux tests](audio/playback.md#linux-server-playback) verified 48000 Hz cli
 connect the session to background work, graphics and sound in [step 4.2](engine.md#42-host-and-effects).
 [`Std.Game.Scene2D`](../../pascal/std/game/scene2d.md), [`Std.Game.Camera2D`](../../pascal/std/game/camera2d.md)
 and [`Std.Game.Animation`](../../pascal/std/game/animation.md) provide [step 4.3](engine.md#43-presentation).
-The next step is [4.4. Tile maps](engine.md#44-tile-maps).
+[`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) provides [step 4.4](engine.md#44-tile-maps).
+The next step is [4.5. Movement and collisions](engine.md#45-movement-and-collisions).
 The [remaining game units](architecture.md#planned-game-units) have reserved names.
 
 ## Start here
@@ -39,6 +40,7 @@ The [remaining game units](architecture.md#planned-game-units) have reserved nam
 9. Run the [headless replay](../../pascal/std/game.md#run-the-replay-example) and check the [session tests](../../pascal/std/game/testing.md).
 10. Run [Night Mail](../../pascal/std/game/courier.md) with a window and compare the walk with its headless replay.
     Check the [host results](engine.md#host-verification) and [presentation results](engine.md#presentation-verification).
+11. Run [Lantern Isles](../../pascal/std/game/isles.md) and check the [tile map results](engine.md#tile-map-verification).
 
 ## Delivery order
 
@@ -61,7 +63,7 @@ The first game must also run with audio disabled.
 | [4.1. Tick and input](engine.md#41-tick-and-input) | [Replay fixed ticks and process explicit turns](../../pascal/std/game.md) with `Std.Game`. |
 | [4.2. Host and effects](engine.md#42-host-and-effects) | [Run a native game window](../../pascal/std/game/desktop.md) and apply each live effect once. |
 | [4.3. Presentation](engine.md#43-presentation) | [Follow an animated courier](../../pascal/std/game/courier.md#inspect-the-scene) across parallax layers. Pick the HUD and position sounds. |
-| [4.4. Tile maps](engine.md#44-tile-maps) | Support orthogonal and isometric views of square cells and both orientations of hexagonal cells. |
+| [4.4. Tile maps](engine.md#44-tile-maps) | [Build across four regions](../../pascal/std/game/isles.md) in orthogonal, isometric and both hexagonal views. |
 | [4.5. Movement and collisions](engine.md#45-movement-and-collisions) and [4.6. Navigation](engine.md#46-navigation) | Resolve platform contacts. Find routes and reachable cells across regions. |
 | [4.7. Game UI](engine.md#47-game-ui) | Draw controls with the scene and route input to the UI before the map. |
 | [4.8. Reference scenarios](engine.md#48-reference-scenarios) | Verify a side-scroller, a turn-based hex strategy game and a real-time settlement simulation. |

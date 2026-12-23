@@ -65,6 +65,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
   See the [expected positions and effects](../../docs/pascal/std/game.md#run-the-replay-example).
 - [Night Mail](game/courier/main.fpas). Follow the courier through a scrolling scene and hear one sound per footfall.
   See the [controls and replay commands](../../docs/pascal/std/game/courier.md).
+- [Lantern Isles](game/isles/main.fpas). Place a workshop on a square or hexagonal island and change the projection.
+  See the [controls and headless checks](../../docs/pascal/std/game/isles.md).
 
 ## Graphics
 

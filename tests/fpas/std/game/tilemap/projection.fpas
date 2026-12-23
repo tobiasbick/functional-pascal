@@ -1,0 +1,220 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Tilemap.Projection;
+
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function P(X: int64; Y: int64): G.Point;
+begin
+  return G.Point(X := X, Y := Y);
+end function;
+
+function Hex(Style: T.Shape): boolean;
+begin
+  return (Style = T.Shape.Pointy) or (Style = T.Shape.Flat);
+end function;
+
+function Map(Style: T.Shape): T.Projection;
+begin
+  const Kind: T.Topology := if Hex(Style) then
+    T.Topology.Hexagonal
+  else
+    T.Topology.Square
+  end if;
+  return T.Projection(
+    Grid := T.Grid(First := T.Cell(X := -1, Y := -1), Last := T.Cell(X := 1, Y := 1), Kind := Kind),
+    Style := Style, Origin := P(-5, 3), Width := 16, Height := 12
+  );
+end function;
+
+function Corners(Style: T.Shape): array of G.Point;
+begin
+  case Style of
+    when T.Shape.Orthogonal:
+      return [P(-8, -6), P(8, -6), P(8, 6), P(-8, 6)];
+    when T.Shape.Isometric:
+      return [P(0, -6), P(8, 0), P(0, 6), P(-8, 0)];
+    when T.Shape.Pointy:
+      return [P(0, -6), P(8, -3), P(8, 3), P(0, 6), P(-8, 3), P(-8, -3)];
+    when T.Shape.Flat:
+      return [P(-4, -6), P(4, -6), P(8, 0), P(4, 6), P(-4, 6), P(-8, 0)];
+  end case;
+end function;
+
+// A slow reference test against every directed polygon edge.
+function Inside(Polygon: array of G.Point; X: int64; Y: int64): boolean;
+begin
+  var A: G.Point := Polygon[Polygon.Length() - 1];
+  for B: G.Point in Polygon do
+    if (B.X - A.X) * (Y - A.Y) < (B.Y - A.Y) * (X - A.X) then
+      return false;
+    end if;
+
+    A := B;
+  end for;
+
+  return true;
+end function;
+
+function Center(Style: T.Shape; X: int64; Y: int64): G.Point;
+begin
+  case Style of
+    when T.Shape.Orthogonal:
+      return P(-5 + 16 * X, 3 + 12 * Y);
+    when T.Shape.Isometric:
+      return P(-5 + 8 * X - 8 * Y, 3 + 6 * X + 6 * Y);
+    when T.Shape.Pointy:
+      return P(-5 + 16 * X + 8 * Y, 3 + 9 * Y);
+    when T.Shape.Flat:
+      return P(-5 + 12 * X, 3 + 6 * X + 12 * Y);
+  end case;
+end function;
+
+procedure ComparePixel(View: T.Projection; Polygon: array of G.Point; X: int64; Y: int64);
+begin
+  const Pixel: G.Point := P(X, Y);
+  var Expected: option of T.Cell := None;
+  for R: int32 := 1 downto -1 do
+    for Q: int32 := 1 downto -1 do
+      const Position: T.Cell := T.Cell(X := Q, Y := R);
+      const O: G.Point := Center(View.Style, cast Q as int64, cast R as int64);
+      const Covers: boolean := Inside(Polygon, X - O.X, Y - O.Y);
+      if Covers <> View.Covers(Position, Pixel) then
+        Assert.Equal(Covers, View.Covers(Position, Pixel));
+      end if;
+
+      if Covers then
+        Expected := Some(Position);
+      end if;
+    end for;
+  end for;
+
+  const Actual: option of T.Cell := View.Pick(Pixel);
+  if Actual <> Expected then
+    Assert.Equal(Expected, Actual);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure ComparesEveryPixelIncludingOuterCornersAndSharedEdgesWithPolygons();
+begin
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    const View: T.Projection := Map(Style);
+    const Polygon: array of G.Point := Corners(Style);
+    for Y: int64 := -22 to 28 do
+      for X: int64 := -38 to 28 do
+        ComparePixel(View, Polygon, X, Y);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AppliesTheSettlementScaleAndKeepsTheSameRouteAcrossViews();
+begin
+  const Route: array of T.Cell := [
+    T.Cell(X := -1),
+    T.Cell(),
+    T.Cell(Y := 1),
+    T.Cell(X := 1, Y := 1)
+  ];
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    const View: T.Projection := Map(Style) with
+      Width := 64;
+      Height := 32;
+      Origin := P(0, 0);
+    end with;
+    var Previous: T.Cell := Route[0];
+    for I: int64 := 0 to Route.Length() - 1 do
+      const Position: T.Cell := Route[I];
+      const World: G.Point := View.Project(Position);
+      if Style = T.Shape.Isometric then
+        const Column: int64 := cast Position.X as int64;
+        const Row: int64 := cast Position.Y as int64;
+        Assert.Equal(P((Column - Row) * 32, (Column + Row) * 16), World);
+      end if;
+
+      Assert.Equal(Position, View.Pick(World).Unwrap());
+      if I > 0 then
+        Assert.IsTrue(Position in View.Grid.Neighbors(Previous));
+        Assert.Equal(1, View.Grid.Distance(Previous, Position));
+      end if;
+
+      Previous := Position;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RoundTripsHugeSignedMapsAndRejectsImpossiblePointsBeforeArithmetic();
+begin
+  const Low: T.Cell := T.Cell(X := -2147483648, Y := -2147483648);
+  const High: T.Cell := T.Cell(X := 2147483647, Y := 2147483647);
+  for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
+    const Kind: T.Topology := if Hex(Style) then
+      T.Topology.Hexagonal
+    else
+      T.Topology.Diagonal
+    end if;
+    const View: T.Projection := T.Projection(
+      Grid := T.Grid(First := Low, Last := High, Kind := Kind),
+      Style := Style, Width := 16384, Height := 16384, Origin := P(-70368744177664, 70368744177664)
+    );
+    for Position: T.Cell in [
+      Low,
+      High,
+      T.Cell(X := Low.X, Y := High.Y),
+      T.Cell(X := High.X, Y := Low.Y)
+    ] do
+      Assert.Equal(Position, View.Pick(View.Project(Position)).Unwrap());
+    end for;
+
+    Assert.IsTrue(View.Pick(P(9223372036854775807, -9223372036854775807 - 1)) is None);
+    Assert.IsTrue(View.Pick(P(0, 0)) is None);
+    Assert.IsFalse(View.Covers(High, P(-9223372036854775807 - 1, 9223372036854775807)));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsIncompatibleShapesAndFractionalCorners();
+begin
+  const Square: T.Projection := Map(T.Shape.Orthogonal);
+  const Pointy: T.Projection := Map(T.Shape.Pointy);
+  const Flat: T.Projection := Map(T.Shape.Flat);
+  for View: T.Projection in [
+    Square with
+      Style := T.Shape.Flat;
+    end with,
+    Square with
+      Height := 0;
+    end with,
+    Square with
+      Width := 3;
+    end with,
+    Square with
+      Origin := P(0, 70368744177665);
+    end with,
+    Pointy with
+      Style := T.Shape.Isometric;
+    end with,
+    Pointy with
+      Height := 10;
+    end with,
+    Flat with
+      Width := 14;
+    end with,
+    Flat with
+      Height := 16386;
+    end with
+  ] do
+    Assert.IsFalse(View.IsValid());
+    Assert.IsTrue(View.Pick(P(-5, 3)) is None);
+    Assert.IsFalse(View.Covers(T.Cell(), P(-5, 3)));
+  end for;
+end procedure;
+
+end unit;
+

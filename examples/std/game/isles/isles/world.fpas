@@ -1,0 +1,258 @@
+// [Documentation](../../../../../docs/pascal/std/game/isles.md)
+
+unit Isles.World;
+
+uses Std.Game as Game;
+uses Std.Game.Tilemap as T;
+
+// Water cells cannot support a workshop.
+public const Water: int64 := 0;
+// Pine grove on a single tile.
+public const Pine: int64 := 1;
+// Cottage on a single tile.
+public const Cottage: int64 := 2;
+// Beacon on a single tile.
+public const Beacon: int64 := 3;
+// Workshop on four adjacent cells.
+public const Workshop: int64 := 4;
+
+function Cell(X: int32; Y: int32): T.Cell;
+begin
+  return T.Cell(X := X, Y := Y);
+end function;
+
+// Return whether Style selects the axial map.
+public function Hex(Style: T.Shape): boolean;
+begin
+  return (Style = T.Shape.Pointy) or (Style = T.Shape.Flat);
+end function;
+
+// A pair of independently editable boards and the state of their shared view.
+public type Model = record
+  // Square island with two drawing styles.
+  public Square: T.Board;
+  // Axial island with two drawing styles.
+  public Axial: T.Board;
+  // Selected drawing style.
+  public Style: T.Shape;
+  // Logical cell at the center of the playfield.
+  public Center: T.Cell := T.Cell();
+  // Cell under the pointer or None in the margins.
+  public Cursor: option of T.Cell := Some(T.Cell(X := -1, Y := -1));
+  // World magnification.
+  public Zoom: int32 := 1;
+  // Workshop placements in this session.
+  public Built: int64 := 0;
+  // Workshop removals in this session.
+  public Removed: int64 := 0;
+
+  // Return the board shown by Self.
+  public function Board(Self: Model): T.Board;
+  begin
+    return if Hex(Self.Style) then
+      Self.Axial
+    else
+      Self.Square
+    end if;
+  end function;
+end record;
+
+// Map and view actions supplied by the window.
+public type Action = enum
+  // Select a new projection.
+  Select(Style: T.Shape);
+  // Center the view one cell farther in Direction.
+  Pan(Direction: T.Cell);
+  // Switch between the two zoom levels.
+  Zoom;
+  // Move the preview to Position.
+  Hover(Position: option of T.Cell);
+  // Build at Position on the displayed grid Kind or remove a workshop when Erase is true.
+  Edit(Kind: T.Topology; Position: T.Cell; Erase: boolean);
+end enum;
+
+function Symbol(Position: T.Cell): char;
+begin
+  const Rows: array of string := [
+    '~~~~~ss~~~~',
+    '~~spp.p~ss~',
+    '~sp..h.~pb~',
+    '~p.:::.~~~s',
+    's..:..p..ps',
+    'bp.:...h..s',
+    's..:::...s~',
+    '~p.h..ps~~~',
+    '~~sp.ss~shs',
+    '~~~ss~~~.ps',
+    '~~~~~~~~ss~'
+  ];
+  return Rows[cast (Position.Y + 5) as int64][cast (Position.X + 5) as int64];
+end function;
+
+function Terrain(Position: T.Cell): int64;
+begin
+  case Symbol(Position) of
+    when '~':
+      return Water;
+    when 's':
+      return 3;
+    else
+      return 1 + ((cast (Position.X + 3 * Position.Y + 50) as int64) mod 3) div 2;
+  end case;
+end function;
+
+function Island(Kind: T.Topology): T.Board;
+begin
+  const Grid: T.Grid := T.Grid(First := Cell(-5, -5), Last := Cell(5, 5), Kind := Kind);
+  var Board: T.Board := T.Board.Open(T.Settings(Grid := Grid, Side := 8, Capacity := 4)).Unwrap();
+  for Key: T.Cell in [Cell(-1, -1), Cell(0, -1), Cell(-1, 0), Cell(0, 0)] do
+    discard T.Load(var Board, Key, Terrain).Unwrap();
+  end for;
+
+  for Y: int32 := -5 to 5 do
+    for X: int32 := -5 to 5 do
+      const Position: T.Cell := Cell(X, Y);
+      const Mark: char := Symbol(Position);
+      if Mark = ':' then
+        discard T.SetLayer(var Board, Position, T.Layer.Overlay(Some(1))).Unwrap();
+      end if;
+      const KindId: int64 := case Mark of
+        when 'p': Pine;
+        when 'h': Cottage;
+        when 'b': Beacon;
+        else 0;
+      end case;
+      if KindId > 0 then
+        discard T.Place(var Board, T.Footprint.At(Position, [T.Cell()]).Unwrap(), KindId).Unwrap();
+      end if;
+    end for;
+  end for;
+
+  return Board;
+end function;
+
+// Return both original islands with Style active and Zoom set to one or two.
+public function Start(Style: T.Shape; Zoom: int32): Model;
+requires (Zoom = 1) or (Zoom = 2);
+ensures (State: Model): State.Style = Style;
+begin
+  return Model(
+    Square := Island(T.Topology.Square),
+    Axial := Island(T.Topology.Hexagonal),
+    Style := Style,
+    Zoom := Zoom
+  );
+end function;
+
+// Return the workshop footprint at Position on either grid.
+public function Site(Position: T.Cell): T.Footprint;
+requires (Position.X >= -5) and (Position.X <= 5) and (Position.Y >= -5) and (Position.Y <= 5);
+ensures (Area: T.Footprint): Area.Cells().Length() = 4;
+begin
+  return T.Footprint.At(Position, [Cell(0, 0), Cell(1, 0), Cell(0, 1), Cell(1, 1)]).Unwrap();
+end function;
+
+// Return whether Area is free on Board and contains only land.
+public function Allowed(Board: T.Board; Area: T.Footprint): boolean;
+begin
+  if Board.Preview(Area) is Some(_) then
+    return false;
+  end if;
+
+  for Position: T.Cell in Area.Cells() do
+    if Board.Read(Position).Unwrap().Terrain = Water then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+procedure Edit(var State: Model; Kind: T.Topology; Position: T.Cell; Erase: boolean);
+begin
+  var Board: T.Board := if Kind = T.Topology.Hexagonal then
+    State.Axial
+  else
+    State.Square
+  end if;
+  if not Board.Config().Grid.Contains(Position) then
+    return;
+  end if;
+
+  State.Cursor := Some(Position);
+  if Erase then
+    const Current: option of T.Occupant := Board.Read(Position).Unwrap().Object;
+    if (Current is None) or (Current.Unwrap().Kind <> Workshop) then
+      return;
+    end if;
+
+    discard T.Remove(var Board, Position).Unwrap();
+    State.Removed := State.Removed + 1;
+  else
+    const Area: T.Footprint := Site(Position);
+    if not Allowed(Board, Area) then
+      return;
+    end if;
+
+    discard T.Place(var Board, Area, Workshop).Unwrap();
+    State.Built := State.Built + 1;
+  end if;
+
+  if Kind = T.Topology.Hexagonal then
+    State.Axial := Board;
+  else
+    State.Square := Board;
+  end if;
+
+  State.Cursor := None;
+end procedure;
+
+// Return the model after applying Input to State without advancing an idle clock.
+public function Apply(State: Model; Input: Action): Model;
+ensures (Next: Model): (Next.Zoom = 1) or (Next.Zoom = 2);
+begin
+  var Next: Model := State;
+  case Input of
+    when Action.Select(const Style: T.Shape):
+      Next.Style := Style;
+    when Action.Pan(const Offset: T.Cell):
+      const NewCenter: option of T.Cell := State.Center.Shift(Offset);
+      if (NewCenter is Some(_)) and State.Board().Config().Grid.Contains(NewCenter.Unwrap()) then
+        Next.Center := NewCenter.Unwrap();
+        Next.Cursor := None;
+      end if;
+    when Action.Zoom:
+      Next.Zoom := 3 - State.Zoom;
+    when Action.Hover(const Position: option of T.Cell):
+      Next.Cursor := Position;
+    when Action.Edit(const Kind: T.Topology, const Position: T.Cell, const Erase: boolean):
+      Edit(var Next, Kind, Position, Erase);
+  end case;
+
+  return Next;
+end function;
+
+function Update(Previous: Model; Tick: Game.Tick of Action): Game.Transition of (Model, int64);
+begin
+  var State: Model := Previous;
+  for Item: Game.Action of Action in Tick.Actions do
+    State := Apply(State, Item.Value);
+  end for;
+
+  return Game.Transition(Model := State);
+end function;
+
+function Picture(Previous: Model; Current: Model; Fraction: float64): Model;
+begin
+  return Current;
+end function;
+
+// Return a turn-based session for Initial. Map edits have no external effects.
+public function Session(Initial: Model): Game.Session of (Model, Action, int64, Model);
+ensures (State: Game.Session of (Model, Action, int64, Model)): State.TurnBased();
+begin
+  return Game.Start(Initial, Update, Picture, Game.Options(Mode := Game.Mode.TurnBased)).Unwrap();
+end function;
+
+end unit;
+

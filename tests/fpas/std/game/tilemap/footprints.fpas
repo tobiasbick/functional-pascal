@@ -1,0 +1,328 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Tilemap.Footprints;
+
+uses Std.Game.Tilemap as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Cell(X: int32; Y: int32): T.Cell;
+begin
+  return T.Cell(X := X, Y := Y);
+end function;
+
+function Terrain(Position: T.Cell): int64;
+begin
+  return Position.Id();
+end function;
+
+function Square(Anchor: T.Cell): T.Footprint;
+begin
+  return T.Footprint.At(Anchor, [Cell(1, 1), Cell(0, 1), Cell(0, 0), Cell(1, 0)]).Unwrap();
+end function;
+
+function Open(Kind: T.Topology): T.Board;
+begin
+  const Grid: T.Grid := T.Grid(First := Cell(-32, -32), Last := Cell(31, 31), Kind := Kind);
+  const Settings: T.Settings := T.Settings(Grid := Grid, Capacity := 4);
+  var World: T.Board := T.Board.Open(Settings).Unwrap();
+  for Key: T.Cell in [Cell(-1, -1), Cell(0, -1), Cell(-1, 0), Cell(0, 0)] do
+    discard T.Load(var World, Key, Terrain).Unwrap();
+  end for;
+
+  return World;
+end function;
+
+@Test.Fact
+procedure ValidatesOffsetsAndBuildsAnImmutableSortedSet();
+begin
+  const Anchor: T.Cell := Cell(3, -1);
+  Assert.IsTrue(T.Footprint.At(Anchor, []) is Error(T.TileError.InvalidFootprint));
+  Assert.IsTrue(T.Footprint.At(Anchor, [Cell(1, 0)]) is Error(T.TileError.InvalidFootprint));
+  Assert.IsTrue(
+    T.Footprint.At(
+      Anchor,
+      array.CreateFilled(4097, T.Cell())
+    ) is Error(T.TileError.InvalidFootprint)
+  );
+  Assert.IsTrue(
+    T.Footprint.At(Anchor, [T.Cell(), Cell(1, 0), T.Cell()]) is Error(T.TileError.Duplicate(_))
+  );
+  Assert.IsTrue(
+    T.Footprint.At(Cell(2147483647, 0), [T.Cell(), Cell(1, 0)]) is Error(T.TileError.Overflow)
+  );
+  Assert.IsTrue(
+    T.Footprint.At(Cell(0, -2147483648), [T.Cell(), Cell(0, -1)]) is Error(T.TileError.Overflow)
+  );
+
+  const Offsets: array of T.Cell := [Cell(-1, 0), Cell(1, -1), Cell(0, 0)];
+  const Area: T.Footprint := T.Footprint.At(Anchor, Offsets).Unwrap();
+  Assert.Equal([Cell(4, -2), Cell(2, -1), Anchor], Area.Cells());
+  Assert.Equal(Anchor, Area.Anchor());
+  var Copy: array of T.Cell := Area.Cells();
+  Copy[0] := Anchor;
+  Assert.Equal(Cell(4, -2), Area.Cells()[0]);
+  Assert.Equal(Anchor, Copy[0]);
+end procedure;
+
+@Test.Fact
+procedure RechecksEveryCellAfterPreviewWithoutPartialWrites();
+begin
+  var World: T.Board := Open(T.Topology.Square);
+  const Anchor: T.Cell := Cell(-1, -1);
+  const Area: T.Footprint := Square(Anchor);
+  Assert.IsTrue(World.Preview(Area) is None);
+  const Last: T.Cell := Cell(0, 0);
+  const Blocker: T.Footprint := T.Footprint.At(Last, [T.Cell()]).Unwrap();
+  discard T.Place(var World, Blocker, 7).Unwrap();
+
+  const Before: T.Board := World;
+  Assert.Equal(Some(T.TileError.Occupied(Last)), World.Preview(Area));
+  Assert.IsTrue(T.Place(var World, Area, 8) is Error(T.TileError.Occupied(_)));
+  Assert.IsTrue(T.Remove(var World, Anchor) is Error(T.TileError.Empty(_)));
+  Assert.IsTrue(T.Remove(var World, Cell(99, 99)) is Error(T.TileError.Outside(_)));
+  const Outside: T.Footprint := Square(Cell(31, 30));
+  Assert.IsTrue(World.Preview(Outside) is Some(T.TileError.Outside(_)));
+  Assert.IsTrue(T.Place(var World, Outside, 3) is Error(T.TileError.Outside(_)));
+  Assert.Equal(Before, World);
+  discard T.Remove(var World, Last).Unwrap();
+
+  const Block: T.Region := T.Unload(var World, Last).Unwrap();
+  const Missing: T.Board := World;
+  Assert.Equal(Some(T.TileError.Missing(Last)), World.Preview(Area));
+  Assert.IsTrue(T.Place(var World, Area, 9) is Error(T.TileError.Missing(_)));
+  Assert.Equal(Missing, World);
+  discard T.Restore(var World, Block).Unwrap();
+  Assert.IsTrue(World.Preview(Area) is None);
+end procedure;
+
+@Test.Fact
+procedure KeepsAllThreeLayersAcrossFourRegionsAndRemovesFromAnyCell();
+begin
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    var World: T.Board := Open(Kind);
+    const Area: T.Footprint := Square(Cell(-1, -1));
+    for Position: T.Cell in Area.Cells() do
+      discard T.SetLayer(var World, Position, T.Layer.Overlay(Some(12))).Unwrap();
+    end for;
+    const Before: T.Board := World;
+    const Building: T.Occupant := T.Place(var World, Area, 19).Unwrap();
+    Assert.Equal(Area.Anchor().Id(), Building.Id());
+    Assert.Equal(19, Building.Kind);
+    Assert.Equal(Area, Building.Area);
+
+    for Position: T.Cell in Area.Cells() do
+      const Tile: T.Tile := World.Read(Position).Unwrap();
+      Assert.Equal(Position.Id(), Tile.Terrain);
+      Assert.Equal(Some(12), Tile.Overlay);
+      Assert.Equal(Some(Building), Tile.Object);
+      Assert.IsTrue(Before.Read(Position).Unwrap().Object is None);
+      Assert.Equal(2, World.Snapshot(World.Config().Locate(Position).Key).Unwrap().Revision());
+    end for;
+    const Saved: T.Board := World;
+    for Position: T.Cell in Area.Cells() do
+      var Copy: T.Board := Saved;
+      Assert.Equal(Building, T.Remove(var Copy, Position).Unwrap());
+      Assert.IsTrue(Copy.Preview(Area) is None);
+      for Covered: T.Cell in Area.Cells() do
+        Assert.Equal(Before.Read(Covered).Unwrap(), Copy.Read(Covered).Unwrap());
+        Assert.IsTrue(Saved.Read(Covered).Unwrap().Object is Some(_));
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingAndStaleHalvesOfABuildingInEitherLoadOrder();
+begin
+  var World: T.Board := Open(T.Topology.Square);
+  const Left: T.Cell := Cell(-1, 0);
+  const Right: T.Cell := Cell(0, 0);
+  const Area: T.Footprint := Square(Left);
+  const OldLeft: T.Region := World.Snapshot(Left).Unwrap();
+  const OldRight: T.Region := World.Snapshot(Right).Unwrap();
+  const Building: T.Occupant := T.Place(var World, Area, 2).Unwrap();
+  discard T.SetLayer(var World, Right, T.Layer.Terrain(7)).Unwrap();
+  discard T.SetLayer(var World, Right, T.Layer.Overlay(Some(5))).Unwrap();
+  Assert.Equal(1, World.Snapshot(Left).Unwrap().Revision());
+  Assert.Equal(3, World.Snapshot(Right).Unwrap().Revision());
+
+  const East: T.Region := T.Unload(var World, Right).Unwrap();
+  const Before: T.Board := World;
+  Assert.IsTrue(T.Remove(var World, Left) is Error(T.TileError.Missing(_)));
+  Assert.IsTrue(T.Restore(var World, OldRight) is Error(T.TileError.Conflict(_)));
+  Assert.IsTrue(T.Load(var World, Right, Terrain) is Error(T.TileError.Conflict(_)));
+  Assert.Equal(Before, World);
+  const West: T.Region := T.Unload(var World, Left).Unwrap();
+  discard T.Restore(var World, OldLeft).Unwrap();
+  Assert.IsTrue(T.Restore(var World, East) is Error(T.TileError.Conflict(_)));
+  discard T.Unload(var World, Left).Unwrap();
+  discard T.Restore(var World, East).Unwrap();
+  discard T.Restore(var World, West).Unwrap();
+  Assert.Equal(Building, T.Remove(var World, Cell(0, 1)).Unwrap());
+  Assert.Equal(T.Tile(Terrain := 7, Overlay := Some(5)), World.Read(Right).Unwrap());
+  Assert.Equal(2, World.Snapshot(Left).Unwrap().Revision());
+  Assert.Equal(4, World.Snapshot(Right).Unwrap().Revision());
+  discard T.Unload(var World, Left).Unwrap();
+  Assert.IsTrue(T.Restore(var World, West) is Error(T.TileError.Conflict(_)));
+  discard T.Restore(var World, OldLeft).Unwrap();
+  Assert.IsTrue(World.Preview(Area) is None);
+end procedure;
+
+@Test.Fact
+procedure RejectsOverlappingClaimsEvenWhenTheirCommonRegionIsAbsent();
+begin
+  const Left: T.Cell := Cell(-1, 0);
+  const Right: T.Cell := Cell(1, 0);
+  const Middle: T.Cell := T.Cell();
+  const Grid: T.Grid := T.Grid(First := Left, Last := Right);
+  const Settings: T.Settings := T.Settings(Grid := Grid, Side := 1, Capacity := 3);
+  var World: T.Board := T.Board.Open(Settings).Unwrap();
+  for Key: T.Cell in [Left, Middle, Right] do
+    discard T.Load(var World, Key, Terrain).Unwrap();
+  end for;
+
+  const West: T.Footprint := T.Footprint.At(Left, [Middle, Right]).Unwrap();
+  const East: T.Footprint := T.Footprint.At(Right, [Left, Middle]).Unwrap();
+  discard T.Place(var World, West, 1).Unwrap();
+  const First: T.Region := World.Snapshot(Left).Unwrap();
+  const Matching: T.Region := World.Snapshot(Middle).Unwrap();
+  discard T.Remove(var World, Left).Unwrap();
+  discard T.Place(var World, East, 2).Unwrap();
+  const Last: T.Region := World.Snapshot(Right).Unwrap();
+
+  for Reverse: boolean in [false, true] do
+    var Copy: T.Board := T.Board.Open(Settings).Unwrap();
+    const A: T.Region := if Reverse then
+      Last
+    else
+      First
+    end if;
+    const B: T.Region := if Reverse then
+      First
+    else
+      Last
+    end if;
+    discard T.Restore(var Copy, A).Unwrap();
+    const Before: T.Board := Copy;
+    Assert.IsTrue(T.Restore(var Copy, B) is Error(T.TileError.Conflict(_)));
+    Assert.Equal(Before, Copy);
+  end for;
+
+  var Restored: T.Board := T.Board.Open(Settings).Unwrap();
+  discard T.Restore(var Restored, First).Unwrap();
+  discard T.Restore(var Restored, Matching).Unwrap();
+  Assert.Equal(West, T.Remove(var Restored, Middle).Unwrap().Area);
+  Assert.IsTrue(Restored.Preview(West) is None);
+end procedure;
+
+@Test.Fact
+procedure CommitsTheLargestFootprintAsOneRevisionPerAffectedRegion();
+begin
+  const Grid: T.Grid := T.Grid(First := Cell(-256, -256), Last := Cell(255, 255));
+  var World: T.Board := T.Board.Open(T.Settings(Grid := Grid, Side := 256, Capacity := 4)).Unwrap();
+  for Key: T.Cell in [Cell(-1, -1), Cell(0, -1), Cell(-1, 0), Cell(0, 0)] do
+    discard T.Load(var World, Key, Terrain).Unwrap();
+  end for;
+  const Offsets: array of T.Cell := array.Generate(
+    4096, function(I: int64): T.Cell begin
+      return Cell(cast (I mod 64) as int32, cast (I div 64) as int32);
+    end function
+  );
+  const Area: T.Footprint := T.Footprint.At(Cell(-32, -32), Offsets).Unwrap();
+  const Original: T.Board := World;
+  const Item: T.Occupant := T.Place(var World, Area, 11).Unwrap();
+  const Saved: T.Region := T.Unload(var World, T.Cell()).Unwrap();
+  discard T.Restore(var World, Saved).Unwrap();
+
+  for Position: T.Cell in Area.Cells() do
+    const Value: T.Tile := World.Read(Position).Unwrap();
+    Assert.Equal(Item.Id(), Value.Object.Unwrap().Id());
+    Assert.Equal(Position.Id(), Value.Terrain);
+  end for;
+
+  Assert.Equal(Item, T.Remove(var World, Cell(31, 31)).Unwrap());
+  Assert.IsTrue(World.Preview(Area) is None);
+  Assert.IsTrue(Saved.Read(T.Cell()).Unwrap().Object is Some(_));
+  for Key: T.Cell in World.Keys() do
+    Assert.Equal(0, Original.Snapshot(Key).Unwrap().Revision());
+    Assert.Equal(2, World.Snapshot(Key).Unwrap().Revision());
+  end for;
+end procedure;
+
+type Order = array of T.Cell;
+
+function Orders(Keys: Order): array of Order;
+begin
+  var Values: array of Order := [[]];
+  for I: int64 := 1 to Keys.Length() do
+    var Next: array of Order := [];
+    for Prefix: Order in Values do
+      for Key: T.Cell in Keys do
+        if not (Key in Prefix) then
+          Next := Next + [Prefix + [Key]];
+        end if;
+      end for;
+    end for;
+
+    Values := Next;
+  end for;
+
+  return Values;
+end function;
+
+function RestoreAll(Empty: T.Board; Saved: dict of T.Cell to T.Region; Incoming: Order): T.Board;
+begin
+  var Copy: T.Board := Empty;
+  for Key: T.Cell in Incoming do
+    discard T.Restore(var Copy, Saved[Key]).Unwrap();
+    if Copy.Count() < Incoming.Length() then
+      const Before: T.Board := Copy;
+      Assert.IsTrue(T.Remove(var Copy, Key) is Error(T.TileError.Missing(_)));
+      Assert.Equal(Before, Copy);
+    end if;
+  end for;
+
+  return Copy;
+end function;
+
+@Test.Fact
+procedure RestoresOneBuildingInAllFourRegionOrders();
+begin
+  const Area: T.Footprint := Square(Cell(-1, -1));
+  const Cases: array of Order := Orders(Area.Cells());
+  Assert.Equal(24, Cases.Length());
+
+  for Kind: T.Topology in [T.Topology.Square, T.Topology.Hexagonal] do
+    const Grid: T.Grid := T.Grid(First := Area.Anchor(), Last := T.Cell(), Kind := Kind);
+    var World: T.Board := T.Board.Open(T.Settings(Grid := Grid, Side := 1, Capacity := 4)).Unwrap();
+    for Key: T.Cell in Area.Cells() do
+      discard T.Load(var World, Key, Terrain).Unwrap();
+    end for;
+    const Item: T.Occupant := T.Place(var World, Area, 8).Unwrap();
+
+    for Outgoing: Order in Cases do
+      var Empty: T.Board := World;
+      var Saved: dict of T.Cell to T.Region := [:];
+      for Key: T.Cell in Outgoing do
+        Saved[Key] := T.Unload(var Empty, Key).Unwrap();
+      end for;
+
+      Assert.Equal(0, Empty.Count());
+
+      for Incoming: Order in Cases do
+        var Copy: T.Board := RestoreAll(Empty, Saved, Incoming);
+        Assert.Equal(World.Keys(), Copy.Keys());
+        for Key: T.Cell in Incoming do
+          Assert.Equal(World.Snapshot(Key), Copy.Snapshot(Key));
+        end for;
+
+        Assert.Equal(Item, T.Remove(var Copy, Incoming[0]).Unwrap());
+        Assert.IsTrue(Copy.Preview(Area) is None);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

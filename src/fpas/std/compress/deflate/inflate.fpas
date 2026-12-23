@@ -161,6 +161,51 @@ begin
   return true;
 end function;
 
+procedure GrowOutput(var OutBuf: array of uint8; Need: int64; Limit: uint64);
+begin
+  if Need <= OutBuf.Length() then
+    return;
+  end if;
+
+  var NewCap: int64 := if OutBuf.Length() < 256 then
+    256
+  else
+    OutBuf.Length()
+  end if;
+  while NewCap < Need do
+    if cast NewCap as uint64 >= Limit div 2 then
+      NewCap := cast Limit as int64;
+      break;
+    end if;
+
+    NewCap := NewCap * 2;
+  end while;
+
+  if (cast NewCap as uint64) > Limit then
+    NewCap := cast Limit as int64;
+  end if;
+
+  var Grown: array of uint8 := array.CreateFilled(NewCap, cast 0 as uint8);
+  for I: int64 := 0 to OutBuf.Length() - 1 do
+    Grown[I] := OutBuf[I];
+  end for;
+
+  OutBuf := Grown;
+end procedure;
+
+function FinishOutput(OutBuf: array of uint8; OutLen: int64): array of uint8;
+begin
+  if OutLen = 0 then
+    return [];
+  end if;
+
+  if OutLen = OutBuf.Length() then
+    return OutBuf;
+  end if;
+
+  return OutBuf[0..OutLen - 1];
+end function;
+
 function Decode(
   var S: State;
   Input: array of uint8;
@@ -169,10 +214,32 @@ function Decode(
   Limit: uint64
 ): result of (boolean, StepError);
 begin
+  const InputCap: uint64 := cast Input.Length() as uint64;
+  const InitEstimate: uint64 := if InputCap > 1073741824 then
+    Limit
+  else
+    InputCap * 2
+  end if;
+  const InitCap: int64 := if Limit = 0 then
+    0
+  elsif InitEstimate < 256 then
+    if Limit < 256 then
+      cast Limit as int64
+    else
+      256
+    end if
+  elsif InitEstimate > Limit then
+    cast Limit as int64
+  else
+    cast InitEstimate as int64
+  end if;
+  var OutBuf: array of uint8 := array.CreateFilled(InitCap, cast 0 as uint8);
+  var OutLen: int64 := 0;
   while S.Step <> Phase.Done do
     case S.Step of
       when Phase.BlockHeader:
         if not PullBits(var S, Input, var Pos, 3) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
 
@@ -189,15 +256,18 @@ begin
         elsif BType = 2 then
           S.Step := Phase.DynCounts;
         else
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
       when Phase.StoredLen:
         if not PullBits(var S, Input, var Pos, 32) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
         const Len: uint64 := TakeBits(var S, 16);
         const NLen: uint64 := TakeBits(var S, 16);
         if (Len xor $FFFF) <> NLen then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
@@ -213,6 +283,7 @@ begin
         end if;
       when Phase.StoredData:
         if Pos >= Input.Length() then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
 
@@ -222,11 +293,17 @@ begin
         else
           Available
         end if;
-        if cast Count as uint64 > Limit - cast Output.Length() as uint64 then
+        if cast Count as uint64 > Limit - cast OutLen as uint64 then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.OutputLimit);
         end if;
 
-        Output := Output + Input[Pos..Pos + Count - 1];
+        GrowOutput(var OutBuf, OutLen + Count, Limit);
+        for I: int64 := 0 to Count - 1 do
+          OutBuf[OutLen + I] := Input[Pos + I];
+        end for;
+
+        OutLen := OutLen + Count;
         Pos := Pos + Count;
         S.StoredLeft := S.StoredLeft - Count;
 
@@ -239,6 +316,7 @@ begin
         end if;
       when Phase.DynCounts:
         if not PullBits(var S, Input, var Pos, 14) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
 
@@ -246,6 +324,7 @@ begin
         S.HDist := cast TakeBits(var S, 5) as int64 + 1;
         S.HCLen := cast TakeBits(var S, 4) as int64 + 4;
         if (S.HLit > 286) or (S.HDist > 30) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
@@ -255,6 +334,7 @@ begin
       when Phase.DynCodeLens:
         while S.DynIndex < S.HCLen do
           if not PullBits(var S, Input, var Pos, 3) then
+            Output := FinishOutput(OutBuf, OutLen);
             return Ok(false);
           end if;
 
@@ -266,6 +346,7 @@ begin
           when Some(const Table: Huffman.Table):
             S.CodeLenTable := Table;
           when None:
+            Output := FinishOutput(OutBuf, OutLen);
             return Error(StepError.InvalidStream);
         end case;
 
@@ -276,8 +357,10 @@ begin
         const CodeTbl: Huffman.Table := S.CodeLenTable;
         const Sym: int64 := DecodeHuff(var S, Input, var Pos, CodeTbl);
         if Sym = -1 then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         elsif Sym < 0 then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
@@ -286,6 +369,7 @@ begin
           S.DynIndex := S.DynIndex + 1;
           if S.DynIndex = S.HLit + S.HDist then
             if not FinishDynTrees(var S) then
+              Output := FinishOutput(OutBuf, OutLen);
               return Error(StepError.InvalidStream);
             end if;
           end if;
@@ -302,6 +386,7 @@ begin
           7
         end if;
         if not PullBits(var S, Input, var Pos, ExtraBits) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
         const Raw: int64 := cast TakeBits(var S, ExtraBits) as int64;
@@ -309,6 +394,7 @@ begin
         var Value: int64 := 0;
         if S.DynRepeatSym = 16 then
           if S.DynIndex = 0 then
+            Output := FinishOutput(OutBuf, OutLen);
             return Error(StepError.InvalidStream);
           end if;
 
@@ -323,6 +409,7 @@ begin
         end if;
 
         if S.DynIndex + Repeat > S.HLit + S.HDist then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
@@ -333,6 +420,7 @@ begin
 
         if S.DynIndex = S.HLit + S.HDist then
           if not FinishDynTrees(var S) then
+            Output := FinishOutput(OutBuf, OutLen);
             return Error(StepError.InvalidStream);
           end if;
         else
@@ -354,6 +442,7 @@ begin
               if Pos = InputLen then
                 S.BitBuf := Bits;
                 S.BitCount := Available;
+                Output := FinishOutput(OutBuf, OutLen);
                 return Ok(false);
               end if;
 
@@ -378,17 +467,24 @@ begin
           if (Sym < 0) or (Sym > 285) then
             S.BitBuf := Bits;
             S.BitCount := Available;
+            Output := FinishOutput(OutBuf, OutLen);
             return Error(StepError.InvalidStream);
           end if;
 
           if Sym < 256 then
-            if cast Output.Length() as uint64 >= Limit then
+            if cast OutLen as uint64 >= Limit then
               S.BitBuf := Bits;
               S.BitCount := Available;
+              Output := FinishOutput(OutBuf, OutLen);
               return Error(StepError.OutputLimit);
             end if;
 
-            Output := Output + [cast Sym as uint8];
+            if OutLen = OutBuf.Length() then
+              GrowOutput(var OutBuf, OutLen + 1, Limit);
+            end if;
+
+            OutBuf[OutLen] := cast Sym as uint8;
+            OutLen := OutLen + 1;
           elsif Sym = 256 then
             KeepGoing := false;
             if S.FinalBlock then
@@ -411,6 +507,7 @@ begin
       when Phase.HuffLenExtra:
         const Extra: int64 := Huffman.LengthExtra(S.PendingCode);
         if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
         const Add: int64 := if Extra > 0 then
@@ -424,8 +521,10 @@ begin
         const DistTbl: Huffman.Table := S.DistTable;
         const DistSym: int64 := DecodeHuff(var S, Input, var Pos, DistTbl);
         if DistSym = -1 then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         elsif (DistSym < 0) or (DistSym > 29) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
@@ -434,6 +533,7 @@ begin
       when Phase.HuffDistExtra:
         const Extra: int64 := Huffman.DistExtra(S.PendingCode);
         if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
+          Output := FinishOutput(OutBuf, OutLen);
           return Ok(false);
         end if;
         const Add: int64 := if Extra > 0 then
@@ -443,29 +543,33 @@ begin
         end if;
         S.MatchDist := Huffman.DistBase(S.PendingCode) + Add;
         if (S.MatchDist <= 0) or (S.MatchDist > S.MaxDistance) or (S.MatchDist >
-          S.Window.Data.Length() + Output.Length())
+          S.Window.Data.Length() + OutLen)
         then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
         end if;
 
         S.Step := Phase.CopyMatch;
       when Phase.CopyMatch:
-        if cast S.MatchLen as uint64 > Limit - cast Output.Length() as uint64 then
+        if cast S.MatchLen as uint64 > Limit - cast OutLen as uint64 then
+          Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.OutputLimit);
         end if;
 
+        GrowOutput(var OutBuf, OutLen + S.MatchLen, Limit);
         // Negative positions refer to the previous chunk. Reading the growing
         // output also handles overlaps, including a distance of one byte.
-        var Source: int64 := Output.Length() - S.MatchDist;
+        var Source: int64 := OutLen - S.MatchDist;
         const Past: int64 := Source + S.MatchLen;
         while (Source < 0) and (Source < Past) do
-          Output := Output + [S.Window.Data[(S.Window.Pos + Source + 32768) and 32767]];
+          OutBuf[OutLen] := S.Window.Data[(S.Window.Pos + Source + 32768) and 32767];
+          OutLen := OutLen + 1;
           Source := Source + 1;
         end while;
 
         while Source < Past do
-          const Byte: uint8 := Output[Source];
-          Output := Output + [Byte];
+          OutBuf[OutLen] := OutBuf[Source];
+          OutLen := OutLen + 1;
           Source := Source + 1;
         end while;
 
@@ -475,6 +579,7 @@ begin
     end case;
   end while;
 
+  Output := FinishOutput(OutBuf, OutLen);
   return Ok(true);
 end function;
 

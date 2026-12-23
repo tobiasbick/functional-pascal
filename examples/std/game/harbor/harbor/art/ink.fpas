@@ -1,0 +1,84 @@
+// [Documentation](../../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Art.Ink;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+// Shared asset name for the chart, islands and moving vessels.
+public const Name: string := 'harbor';
+
+// Atlas width in pixels.
+public const Width: int32 := 384;
+// Atlas height in pixels.
+public const Height: int32 := 208;
+
+// Packed straight RGBA pixels.
+public type Sheet = array of int64;
+
+// Start with transparent pixels.
+public function Blank(): Sheet;
+ensures (Page: Sheet): Page.Length() = 79872;
+begin
+  return array.CreateFilled(79872, cast 0 as int64);
+end function;
+
+// Paint a single RGB pixel on Page at X, Y.
+public procedure Dot(var Page: Sheet; X: int32; Y: int32; RGB: int64);
+requires (X >= 0) and (Y >= 0) and (X < Width) and (Y < Height);
+begin
+  Page[cast (Y * Width + X) as int64] := (RGB shl 8) or 255;
+end procedure;
+
+// Paint a rectangle on Page from X, Y with size W by H and color RGB.
+public procedure Box(var Page: Sheet; X: int32; Y: int32; W: int32; H: int32; RGB: int64);
+requires (X >= 0) and (Y >= 0) and (W > 0) and (H > 0) and (X + W <= Width) and (Y + H <= Height);
+begin
+  for Row: int32 := Y to Y + H - 1 do
+    for Column: int32 := X to X + W - 1 do
+      Dot(var Page, Column, Row, RGB);
+    end for;
+  end for;
+end procedure;
+
+// Paint an oval of radii W and H on Page, centered at X, Y in RGB.
+public procedure Oval(var Page: Sheet; X: int32; Y: int32; W: int32; H: int32; RGB: int64);
+requires (X >= W) and (Y >= H) and (W > 0) and (H > 0) and (X + W < Width) and (Y + H < Height);
+begin
+  for Row: int32 := -H to H do
+    for Column: int32 := -W to W do
+      if Column * Column * H * H + Row * Row * W * W <= W * W * H * H then
+        Dot(var Page, X + Column, Y + Row, RGB);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Draw a triangle pointed up from the base at X, Y on Page with radius W, height H and color RGB.
+public procedure Roof(var Page: Sheet; X: int32; Y: int32; W: int32; H: int32; RGB: int64);
+requires (W > 0) and (H > 0) and (Y >= H) and (X >= W) and (X + W < Width);
+begin
+  for I: int32 := 0 to H do
+    const Radius: int32 := I * W div H;
+    Box(var Page, X - Radius, Y - H + I, 2 * Radius + 1, 1, RGB);
+  end for;
+end procedure;
+
+// Return a named texture from the pixels of Page.
+public function Asset(Page: Sheet): S.Asset;
+requires Page.Length() = 79872;
+ensures (Value: S.Asset): Value.Image.IsValid();
+begin
+  const Pixels: array of uint8 := array.Generate(
+    Page.Length() * 4, function(Index: int64): uint8 begin
+      return cast ((Page[Index div 4] shr (24 - 8 * (Index mod 4))) and 255) as uint8;
+    end function
+  );
+  return S.Asset(
+    Name := Name,
+    Image := G.Image(Width := Width, Height := Height, Pixels := Pixels)
+  );
+end function;
+
+end unit;
+

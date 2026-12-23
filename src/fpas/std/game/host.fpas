@@ -5,8 +5,8 @@ unit Std.Game.Host;
 uses Std.Collections.ArrayDeque as Queue;
 uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
-uses Std.Game.Host.Schedule as Schedule;
-uses Std.Game.Host.Turns as Turns;
+uses Std.Game.Loop.Host.Schedule as Schedule;
+uses Std.Game.Loop.Host.Turns as Turns;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 

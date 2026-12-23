@@ -13,14 +13,40 @@ procedure KeepsStorageAndPresentationHelpersPrivate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
-    'Std.Game.Loop.Input', 'Std.Game.Loop.Timing', 'Std.Game.Host.Schedule', 'Std.Game.Host.Turns',
-    'Std.Game.Desktop.Platform', 'Std.Game.Desktop.Sound', 'Std.Game.Desktop.Presentation',
-    'Std.Game.Scene2D.Placement', 'Std.Game.Scene2D.Acoustics',
-    'Std.Game.Tilemap.Cells', 'Std.Game.Tilemap.Projections', 'Std.Game.Tilemap.Errors',
-    'Std.Game.Tilemap.Footprints', 'Std.Game.Tilemap.Partition', 'Std.Game.Tilemap.Regions',
-    'Std.Game.Physics2D.Model', 'Std.Game.Physics2D.Field', 'Std.Game.Physics2D.Sweep',
-    'Std.Game.Physics2D.Solver', 'Std.Game.Navigation.Model', 'Std.Game.Navigation.Access',
-    'Std.Game.Navigation.Search'
+    'Std.Game.Loop.Input',
+    'Std.Game.Loop.Timing',
+    'Std.Game.Loop.Host.Schedule',
+    'Std.Game.Loop.Host.Turns',
+    'Std.Game.Loop.Desktop.Platform',
+    'Std.Game.Loop.Desktop.Sound',
+    'Std.Game.Loop.Desktop.Presentation',
+    'Std.Game.Scene2D.Placement',
+    'Std.Game.Scene2D.Acoustics',
+    'Std.Game.Tilemap.Cells',
+    'Std.Game.Tilemap.Projections',
+    'Std.Game.Tilemap.Errors',
+    'Std.Game.Tilemap.Footprints',
+    'Std.Game.Tilemap.Partition',
+    'Std.Game.Tilemap.Regions',
+    'Std.Game.Physics2D.Model',
+    'Std.Game.Physics2D.Field',
+    'Std.Game.Physics2D.Sweep',
+    'Std.Game.Physics2D.Solver',
+    'Std.Game.Navigation.Model',
+    'Std.Game.Navigation.Access',
+    'Std.Game.Navigation.Search',
+    'Std.Game.Ui.Model',
+    'Std.Game.Ui.Font',
+    'Std.Game.Ui.Ink',
+    'Std.Game.Ui.Bounds',
+    'Std.Game.Ui.Geometry',
+    'Std.Game.Ui.Arrangement',
+    'Std.Game.Ui.Paint',
+    'Std.Game.Ui.Interaction',
+    'Std.Game.Ui.Focus',
+    'Std.Game.Ui.Keyboard',
+    'Std.Game.Ui.Pointer',
+    'Std.Game.Ui.Routing'
   ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
@@ -201,6 +227,24 @@ begin
     const Help: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Topic], 0);
     Assert.ContainsText(Topic, Help.Output);
     Assert.ContainsText('function ', Help.Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DocumentsLayoutDrawingAndInputThroughThePublicGameUi();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'Bitmap.Measure', 'Bitmap.Glyph', 'Bitmap.Atlas', 'Session.Start', 'Session.IsOpen',
+    'Session.Displayed', 'Session.Snapshot', 'Layout.Hit', 'Layout.RowAt', 'Layout.Accepts',
+    'Node.Focusable', 'Node.Scrollable', 'State.Offset', 'State.Selected', 'State.IsOpen',
+    'Arrange', 'Draw', 'Present', 'Route', 'Dispatch', 'Apply', 'Close', 'Binding', 'Reply'
+  ] do
+    const Topic: string := 'Std.Game.Ui.' + Name;
+    const Help: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Topic], 0);
+    Assert.ContainsText(Topic, Help.Output);
+    Assert.ContainsText('uses Std.Game.Ui as Ui;', Help.Output);
+    Assert.ContainsText('Signature: ', Help.Output);
   end for;
 end procedure;
 

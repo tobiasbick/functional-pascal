@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Font;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+// Shared name of the type and solid-color atlas.
+public const Name: string := 'Std.Game.Ui';
+
+// Seven rows of five bits per glyph. Each digit is one row in base 32.
+// The last cell is a diamond with a hole for unsupported Unicode scalars.
+function Alphabet(): array of string;
+ensures (Values: array of string): Values.Length() = 96;
+begin
+  return [
+    '0000000', '4444404', 'AA00000', 'AAVAAVA', '4FKELU4', 'OP248J3', 'CII8LID', '4400000',
+    '2488842', '8422248', '0AL4LA0', '0044V44', '0000048', '000V000', '0000004', '112448G',
+    'EHJLPHE', '4C4444E', 'EH168GV', 'U11E11U', '26AIV22', 'VGGU11U', 'EGGUHHE', 'V124888',
+    'EHHEHHE', 'EHHF11E', '0400040', '0400048', '1248421', '00V0V00', 'G84248G', 'EH12404',
+    'EHLNNGE', 'EHHVHHH', 'UHHUHHU', 'FGGGGGF', 'UHHHHHU', 'VGGUGGV', 'VGGUGGG', 'FGGNHHF',
+    'HHHVHHH', 'E44444E', '71111HE', 'HIKOKIH', 'GGGGGGV', 'HRLLHHH', 'HPNLJHH', 'EHHHHHE',
+    'UHHUGGG', 'EHHHLID', 'UHHUKIH', 'FGGE11U', 'V444444', 'HHHHHHE', 'HHHHHA4', 'HHHLLLA',
+    'HHA4AHH', 'HHA4444', 'V1248GV', 'E88888E', 'GG84421', 'E22222E', '4AH0000', '000000V',
+    '8400000', '00E1FHF', 'GGUHHHU', '00FGGGF', '11FHHHF', '00EHVGE', '348U888', '00FHF1E',
+    'GGUHHHH', '40C444E', '207222C', 'GGIKOKI', 'C44444E', '00ULLLH', '00UHHHH', '00EHHHE',
+    '00UHUGG', '00FHF11', '00NOGGG', '00FGE1U', '88U8887', '00HHHHF', '00HHHA4', '00HHLLE',
+    '00HA4AH', '00HHF1E', '00V248V', '3484843', '4444444', 'O42424O', '009M000', '4AHHHA4'
+  ];
+end function;
+
+function Bits(Digit: char): int64;
+begin
+  const Value: int64 := cast Digit as int64;
+  return if Value <= 57 then
+    Value - 48
+  else
+    Value - 55
+  end if;
+end function;
+
+// Return the solid white texel outside all glyphs.
+public function Solid(): G.Rect;
+begin
+  return G.Rect(X := 95, Y := 47, Width := 1, Height := 1);
+end function;
+
+// Return the next pen position after Letter at Pen using the integer Scale.
+// A newline starts the next row at zero. Every other scalar occupies one cell.
+public function Advance(Pen: G.Point; Letter: char; Scale: int32): G.Point;
+requires (Scale >= 1) and (Scale <= 8);
+begin
+  const Size: int64 := cast Scale as int64;
+  return if Letter = #10 then
+    G.Point(X := 0, Y := Pen.Y + Size * 8)
+  else
+    G.Point(X := Pen.X + Size * 6, Y := Pen.Y)
+  end if;
+end function;
+
+// The 5 by 7 bitmap font in a 6 by 8 character cell.
+public type Bitmap = record
+  // Return the ink rectangle of Letter or the fallback glyph in the atlas.
+  public static function Glyph(Letter: char): G.Rect;
+  ensures (Box: G.Rect): (Box.Width = 5) and (Box.Height = 7);
+  begin
+    const Code: int64 := cast Letter as int64;
+    const Index: int32 := if (Code >= 32) and (Code <= 126) then
+      cast (Code - 32) as int32
+    else
+      95
+    end if;
+    return G.Rect(X := (Index mod 16) * 6, Y := (Index div 16) * 8, Width := 5, Height := 7);
+  end function;
+
+  // Return the atlas as straight-alpha white pixels for one renderer upload.
+  public static function Atlas(): S.Asset;
+  ensures (Value: S.Asset): (Value.Name = Name) and Value.Image.IsValid();
+  begin
+    const Patterns: array of string := Alphabet();
+    var Pixels: array of uint8 := array.CreateFilled(96 * 48 * 4, cast 255 as uint8);
+    for Y: int64 := 0 to 47 do
+      for X: int64 := 0 to 95 do
+        const Column: int64 := X mod 6;
+        const Row: int64 := Y mod 8;
+        const Index: int64 := (Y div 8) * 16 + X div 6;
+        if (Row = 7) or (Column = 5)
+          or ((Bits(Patterns[Index][Row]) and (1 shl (4 - Column))) = 0)
+        then
+          Pixels[(Y * 96 + X) * 4 + 3] := 0;
+        end if;
+      end for;
+    end for;
+
+    Pixels[Pixels.Length() - 1] := 255;
+    return S.Asset(Name := Name, Image := G.Image(Width := 96, Height := 48, Pixels := Pixels));
+  end function;
+
+  // Return the extent of Text in grid pixels at Scale, including the final advance.
+  public static function Measure(Text: string; Scale: int32): G.Point;
+  requires (Scale >= 1) and (Scale <= 8);
+  ensures (Size: G.Point): (Size.X >= 0) and (Size.Y >= 0);
+  begin
+    var Pen: G.Point := G.Point(X := 0, Y := 0);
+    var Width: int64 := 0;
+    if Text = '' then
+      return Pen;
+    end if;
+
+    for Letter: char in Text do
+      Pen := Advance(Pen, Letter, Scale);
+      if Pen.X > Width then
+        Width := Pen.X;
+      end if;
+    end for;
+
+    return G.Point(X := Width, Y := Pen.Y + 8 * (cast Scale as int64));
+  end function;
+end record;
+
+end unit;
+

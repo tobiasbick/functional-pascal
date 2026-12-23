@@ -6,12 +6,13 @@ uses Std.Collections.ArrayList as List;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
-uses Std.Game.Desktop.Platform as Platform;
-uses Std.Game.Desktop.Presentation as Presentation;
-uses Std.Game.Desktop.Sound as Sound;
 uses Std.Game.Host as Host;
-uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Loop.Desktop.Platform as Platform;
+uses Std.Game.Loop.Desktop.Presentation as Presentation;
+uses Std.Game.Loop.Desktop.Sound as Sound;
+uses Std.Game.Loop.Host.Schedule as Schedule;
 uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Ui.Window as W;
 
@@ -57,6 +58,8 @@ public type Application of (TModel, TAction, TEffect, TFrame) = record
   public Initial: Game.Session of (TModel, TAction, TEffect, TFrame);
   // Named images to upload once when the renderer opens.
   public Assets: array of S.Asset := [];
+  // Optional screen controls. The desktop uploads the UI atlas and routes input to these first.
+  public Controls: option of Ui.Binding of (TModel, TAction) := None;
   // Commands to dispatch after all selected services have started.
   public Start: array of Host.Command of TAction := [];
   // Translate Event using State. Return commands in owner order.
@@ -86,9 +89,12 @@ function Events of (TModel, TAction, TEffect, TFrame)(
   Owner: W.Handle;
   var State: Host.Session of (TModel, TAction, TEffect, TFrame);
   App: Application of (TModel, TAction, TEffect, TFrame);
+  var Local: Ui.Session;
   var Stats: Statistics
 ): result of (boolean, DesktopError);
 begin
+  var Turn: boolean := false;
+  var Scheduled: boolean := false;
   // Keep the owner available for worker reports and due ticks during an input burst.
   for Index: int64 := 1 to 64 do
     const Pending: option of W.Event := try Platform.WindowResult(W.Poll(Owner));
@@ -118,13 +124,54 @@ begin
       Sequence := Stats.Events, Paused := Current.Paused(), Display := Stats.Display,
       Animating := Stats.Animating, TurnBased := Current.TurnBased()
     );
+    if App.Controls is Some(_) then
+      if Input.Step = 9223372036854775807 then
+        return Error(DesktopError.Host(Host.HostError.Simulation(Game.GameError.StepOverflow)));
+      end if;
+      const Decision: Ui.Decision of TAction := Ui.Dispatch(
+        var Local, App.Controls.Unwrap(), Event,
+        Input.Model, Stats.Display, Input.Step + 1, Input.Sequence
+      );
+      if Decision.Close then
+        discard try Platform.HostResult(Host.Send(var State, Host.Command.Close));
+        return Ok(false);
+      end if;
+
+      if Decision.Redraw then
+        discard try Platform.HostResult(Host.Send(var State, Host.Command.Redraw));
+      end if;
+
+      if Decision.Input is Some(_) then
+        discard try Platform.HostResult(
+          Host.Send(var State, Host.Command.Input(Decision.Input.Unwrap()))
+        );
+        Stats.Commands := Stats.Commands + 1;
+        Turn := Input.TurnBased and not Scheduled;
+      end if;
+
+      if Decision.Consumed then
+        Stats.Consumed := Stats.Consumed + 1;
+        continue;
+      end if;
+    end if;
+
     for Item: Host.Command of TAction in App.Route(Event, Input) do
+      if (Item is Host.Command.Step) or (Item is Host.Command.Animate(_, _)) then
+        Scheduled := true;
+        Turn := false;
+      end if;
+
       discard try Platform.HostResult(Host.Send(var State, Item));
       if not State.IsOpen() then
         return Ok(false);
       end if;
     end for;
   end for;
+
+  // All accepted actions for this batch have the same target step.
+  if Turn then
+    discard try Platform.HostResult(Host.Send(var State, Host.Command.Step));
+  end if;
 
   return Ok(true);
 end function;
@@ -136,6 +183,7 @@ function Loop of (TModel, TAction, TEffect, TFrame)(
   App: Application of (TModel, TAction, TEffect, TFrame);
   Settings: Options;
   var State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  var Local: Ui.Session;
   InitialAudio: Sound.State;
   Service: Sound.Service
 ): result of (Report of TModel, DesktopError);
@@ -158,7 +206,7 @@ begin
   end for;
 
   while State.IsOpen() do
-    const ContinueRun: boolean := try Events(Owner, var State, App, var Stats);
+    const ContinueRun: boolean := try Events(Owner, var State, App, var Local, var Stats);
     if not ContinueRun then
       break;
     end if;
@@ -197,7 +245,15 @@ begin
 
     if Batch.Draw then
       const Shown: boolean := try Presentation.Draw(
-        Renderer, Textures, Settings.Graphics, Surface, State, App.Draw, var Stats
+        Renderer,
+        Textures,
+        Settings.Graphics,
+        Surface,
+        State,
+        App.Draw,
+        App.Controls,
+        var Local,
+        var Stats
       );
       if Shown then
         Retry := None;
@@ -270,6 +326,12 @@ begin
           Settings.Workers,
           Some(Platform.WakeFor(Token))
         );
+        const Start: Ui.State := if App.Controls is Some(_) then
+          App.Controls.Unwrap().Initial
+        else
+          Ui.State()
+        end if;
+        var Local: Ui.Session := Ui.Session.Start(Start);
         const Outcome: result of (Report of TModel, DesktopError) := Loop(
           Owner,
           Renderer,
@@ -277,9 +339,11 @@ begin
           App,
           Settings,
           var State,
+          var Local,
           Initial,
           Service
         );
+        Ui.Close(var Local);
         Host.Close(var State);
         return Boxes.Offer(Outbox, Outcome) = Boxes.Admission.Accepted;
       end function
@@ -345,10 +409,17 @@ begin
     return Error(DesktopError.InvalidOptions);
   end if;
 
-  discard try Presentation.Validate(App.Assets);
+  const Ready: Application of (TModel, TAction, TEffect, TFrame) := if App.Controls is Some(_) then
+    App with
+      Assets := App.Assets + [Ui.Bitmap.Atlas()];
+    end with
+  else
+    App
+  end if;
+  discard try Presentation.Validate(Ready.Assets);
   return Threads.Run(
     function(Within: Threads.Scope): result of (Report of TModel, DesktopError) begin
-      return try Platform.WindowResult(WindowLoop(Within, App, Settings));
+      return try Platform.WindowResult(WindowLoop(Within, Ready, Settings));
     end function, Settings.ThreadLimit()
   );
 end function;

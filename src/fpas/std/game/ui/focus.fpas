@@ -1,0 +1,144 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui-input.md)
+
+unit Std.Game.Ui.Focus;
+
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Graphics as G;
+
+// Return the first or next focusable control after Current in Screen. Reverse changes direction.
+public function Next(Screen: Geo.Layout; Current: string; Reverse: boolean): string;
+begin
+  const Count: int64 := Screen.Order.Length();
+  var Start: int64 := if Reverse then
+    0
+  else
+    -1
+  end if;
+  for Index: int64 := 0 to Count - 1 do
+    if Screen.Order[Index] = Current then
+      Start := Index;
+      break;
+    end if;
+  end for;
+
+  for Distance: int64 := 1 to Count do
+    const At: int64 := if Reverse then
+      (Start + Count - Distance) mod Count
+    else
+      (Start + Distance) mod Count
+    end if;
+    const Id: string := Screen.Order[At];
+    if Geo.CanFocus(Screen, Id) then
+      return Id;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Return an offset in the permitted range that shows the span from Top to Bottom in Window.
+function IntoView(Offset: int32; Limit: int32; Top: int32; Bottom: int32; Window: G.Rect): int32;
+begin
+  const EndY: int32 := Window.Y + Window.Height;
+  const Delta: int32 := if (Top < Window.Y) or (Bottom - Top > Window.Height) then
+    Top - Window.Y
+  elsif Bottom > EndY then
+    Bottom - EndY
+  else
+    0
+  end if;
+  return B.Clamp((cast Offset as int64) + (cast Delta as int64), Limit);
+end function;
+
+// Move focus in Local to Id on Screen and reveal it inside its enclosing scroll areas.
+public procedure Set(var Local: I.State; Screen: Geo.Layout; Id: string);
+requires Geo.CanFocus(Screen, Id);
+ensures Local.Focus = Id;
+begin
+  Local.Focus := Id;
+  const Target: Geo.Node := Screen.Nodes[Id];
+  var Parent: string := Target.Spec.Parent;
+  var Y: int32 := Target.Box.Y;
+  while Parent <> '' do
+    const Area: Geo.Node := Screen.Nodes[Parent];
+    if (Area.Spec.Kind = M.Kind.Scroll) and (Area.Limit > 0) then
+      const Window: G.Rect := Geo.Content(Area);
+      const Offset: int32 := IntoView(Area.Offset, Area.Limit, Y, Y + Target.Box.Height, Window);
+      Local.Offsets[Parent] := Offset;
+      Y := Y + Area.Offset - Offset;
+    end if;
+
+    Parent := Area.Spec.Parent;
+  end while;
+end procedure;
+
+// Commit a keyboard selection of Index in Item to Local. Height is the displayed row height.
+public procedure Select(var Local: I.State; Item: Geo.Node; Index: int64; Height: int32);
+requires (Index >= 0) and (Index < Item.Spec.Rows.Length()) and (Height > 0);
+begin
+  const Id: string := Item.Spec.Id;
+  const Offset: int32 := B.Clamp(cast Local.Offset(Id) as int64, Item.Limit);
+  const Window: G.Rect := Geo.Content(Item);
+  const Y: int32 := Window.Y + (cast Index as int32) * Height - Offset;
+  Local.Selection[Id] := Index;
+  Local.Offsets[Id] := IntoView(Offset, Item.Limit, Y, Y + Height, Window);
+end procedure;
+
+// Refresh the hover target in Local using only the accepted Screen and its pointer coordinates.
+public procedure Point(var Local: I.State; Screen: Geo.Layout);
+begin
+  Local.Hover := '';
+  Local.HoverRow := -1;
+  if Local.Pointed and (Local.Modal = Screen.Modal) then
+    const Id: string := Screen.Hit(Local.X, Local.Y);
+    Local.Hover := Id;
+    Local.HoverRow := Screen.RowAt(Id, Local.X, Local.Y);
+  end if;
+end procedure;
+
+// Return the effective snapshot for Screen, removing stale targets from Local.
+public function Match(Local: I.State; Screen: Geo.Layout): I.State;
+begin
+  var Value: I.State := Local;
+  if not Geo.CanFocus(Screen, Local.Focus) then
+    Value.Focus := if Screen.Modal <> '' then
+      Next(Screen, '', false)
+    else
+      ''
+    end if;
+  end if;
+
+  if Local.Capture <> '' then
+    if not Geo.CanFocus(Screen, Local.Capture) then
+      I.Cancel(var Value);
+    else
+      const Source: Geo.Node := Screen.Nodes[Local.Capture];
+      if (Source.Clip.Width = 0)
+        or ((Local.ScrollGrip is Some(_)) and (Geo.ScrollBar(Source) is None))
+        or ((Local.ScrollGrip is None) and (Source.Spec.Kind = M.Kind.Scroll))
+      then
+        I.Cancel(var Value);
+      end if;
+    end if;
+  end if;
+
+  for Id: string in Screen.Order do
+    const Item: Geo.Node := Screen.Nodes[Id];
+    if Item.Offset <> Value.Offset(Id) then
+      Value.Offsets[Id] := Item.Offset;
+    end if;
+
+    if (Item.Row >= 0) and (Item.Row <> Value.Selected(Id)) then
+      Value.Selection[Id] := Item.Row;
+    end if;
+  end for;
+
+  Point(var Value, Screen);
+  return Value;
+end function;
+
+end unit;
+

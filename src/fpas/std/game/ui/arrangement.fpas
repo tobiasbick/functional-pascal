@@ -1,0 +1,194 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Arrangement;
+
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Graphics as G;
+
+function Valid(Spec: M.Control): boolean;
+begin
+  const Box: G.Rect := Spec.Box;
+  if (Box.X < -16384) or (Box.Y < -16384) or (Box.X > 16384) or (Box.Y > 16384)
+    or (Box.Width < 1) or (Box.Width > 16384) or (Box.Height < 1) or (Box.Height > 16384)
+    or (Spec.Extent < 0) or (Spec.Extent > 1048576) or (Spec.Padding < 0)
+    or (Spec.Padding > 8192) or (Spec.Gap < 0) or (Spec.Gap > 16384)
+    or (Spec.Rows.Length() > 65536)
+  then
+    return false;
+  end if;
+
+  if Spec.Kind in [M.Kind.List, M.Kind.Menu] then
+    return (Box.Height > 2) and (Box.Width > 2) and ((Spec.Selected is None)
+      or ((Spec.Selected.Unwrap() >= 0) and (Spec.Selected.Unwrap() < Spec.Rows.Length())));
+  end if;
+
+  return (Spec.Rows.Length() = 0) and (Spec.Selected is None) and (Spec.Padding * 2 < Box.Width)
+    and (Spec.Padding * 2 < Box.Height);
+end function;
+
+function Anchor(Origin: int32; Span: int32; Size: int32; Offset: int32; Mode: M.Align): int32;
+begin
+  return case Mode of
+    when M.Align.Start: Origin + Offset;
+    when M.Align.Center: Origin + (Span - Size) div 2 + Offset;
+    when M.Align.EndEdge: Origin + Span - Size - Offset;
+  end case;
+end function;
+
+function Limit(Spec: M.Control; Style: M.Theme): int32;
+begin
+  var Max: int32 := 0;
+  if Spec.Kind = M.Kind.Scroll then
+    Max := Spec.Extent - Spec.Box.Height + 2 * Spec.Padding;
+  elsif Spec.Kind in [M.Kind.Menu, M.Kind.List] then
+    Max := (cast Spec.Rows.Length() as int32) * Style.RowHeight - Spec.Box.Height + 2;
+  end if;
+
+  return if Max > 0 then
+    Max
+  else
+    0
+  end if;
+end function;
+
+type Parent = record
+  Bounds: G.Rect;
+  Clip: G.Rect;
+  Flow: M.Flow := M.Flow.Free;
+  Gap: int32 := 0;
+  Enabled: boolean := true;
+  Modal: boolean := false;
+end record;
+
+function Container(Screen: Geo.Layout; Spec: M.Control): result of (Parent, M.UiError);
+begin
+  if Spec.Parent = '' then
+    return Ok(Parent(Bounds := Screen.View.Crop, Clip := Screen.View.Crop));
+  end if;
+
+  if not (Spec.Parent in Screen.Nodes) then
+    return Error(M.UiError.InvalidParent(Spec.Id));
+  end if;
+  const Outer: Geo.Node := Screen.Nodes[Spec.Parent];
+  if not (Outer.Spec.Kind in [M.Kind.Dialog, M.Kind.Panel, M.Kind.Scroll]) then
+    return Error(M.UiError.InvalidParent(Spec.Id));
+  end if;
+  const Inner: G.Rect := Geo.Content(Outer);
+  var Bounds: G.Rect := Inner;
+  Bounds.Y := Bounds.Y - Outer.Offset;
+  if (Outer.Spec.Kind = M.Kind.Scroll) and (Outer.Spec.Extent > Inner.Height) then
+    Bounds.Height := Outer.Spec.Extent;
+  end if;
+
+  return Ok(
+    Parent(
+      Bounds := Bounds, Clip := B.Intersect(Outer.Clip, Inner),
+      Flow := Outer.Spec.Flow, Gap := Outer.Spec.Gap, Enabled := Outer.Enabled, Modal := Outer.Modal
+    )
+  );
+end function;
+
+// A bounded number of controls and a bounded extent keep nested offsets within int32.
+function Place(Area: Parent; Spec: M.Control; var Next: dict of string to int32): G.Rect;
+begin
+  const Box: G.Rect := Spec.Box;
+  var X: int32 := Anchor(Area.Bounds.X, Area.Bounds.Width, Box.Width, Box.X, Spec.Horizontal);
+  var Y: int32 := Anchor(Area.Bounds.Y, Area.Bounds.Height, Box.Height, Box.Y, Spec.Vertical);
+  const Offset: int32 := if Spec.Parent in Next then
+    Next[Spec.Parent]
+  else
+    0
+  end if;
+  if Area.Flow = M.Flow.Row then
+    X := Area.Bounds.X + Offset + Box.X;
+    Next[Spec.Parent] := Offset + Box.X + Box.Width + Area.Gap;
+  elsif Area.Flow = M.Flow.Column then
+    Y := Area.Bounds.Y + Offset + Box.Y;
+    Next[Spec.Parent] := Offset + Box.Y + Box.Height + Area.Gap;
+  end if;
+
+  return Box with
+    X := X;
+    Y := Y;
+  end with;
+end function;
+
+// Measure Page on neutral View with Local scroll and selection values. Return a complete layout or an error.
+public function Arrange(
+  Page: M.Page;
+  View: G.Viewport;
+  Local: I.State
+): result of (Geo.Layout, M.UiError);
+ensures (Value: result of (Geo.Layout, M.UiError)): not Value.IsOk()
+  or (Value.Unwrap().Order.Length() = Page.Controls.Length());
+begin
+  if not View.IsValid() or (View.Camera <> G.Camera()) then
+    return Error(M.UiError.InvalidView);
+  end if;
+
+  if not Page.Theme.IsValid() then
+    return Error(M.UiError.InvalidTheme);
+  end if;
+
+  if Page.Controls.Length() > 1024 then
+    return Error(M.UiError.TooLarge);
+  end if;
+
+  var Screen: Geo.Layout := Geo.Layout(
+    View := View, Theme := Page.Theme, Modal := Local.Modal,
+    Order := [], Nodes := [:]
+  );
+  var Next: dict of string to int32 := [:];
+  var Dialog: boolean := false;
+  for Spec: M.Control in Page.Controls do
+    const Id: string := Spec.Id;
+    if (Id = '') or (Id in Screen.Nodes) then
+      return Error(M.UiError.InvalidId(Id));
+    end if;
+
+    if not Valid(Spec) then
+      return Error(M.UiError.InvalidControl(Id));
+    end if;
+    const Area: Parent := try Container(Screen, Spec);
+    if Spec.Kind = M.Kind.Dialog then
+      if (Id <> Local.Modal) or (Spec.Parent <> '') then
+        return Error(M.UiError.InvalidDialog(Id));
+      end if;
+
+      Dialog := true;
+    elsif Dialog and not Area.Modal then
+      return Error(M.UiError.InvalidDialog(Id));
+    end if;
+
+    const Box: G.Rect := Place(Area, Spec, var Next);
+    const Max: int32 := Limit(Spec, Page.Theme);
+    const Selected: int64 := if Spec.Selected is Some(_) then
+      Spec.Selected.Unwrap()
+    else
+      Local.Selected(Id)
+    end if;
+    const Row: int64 := if Selected < Spec.Rows.Length() then
+      Selected
+    else
+      Spec.Rows.Length() - 1
+    end if;
+    Screen.Nodes[Id] := Geo.Node(
+      Spec := Spec, Box := Box, Clip := B.Intersect(Box, Area.Clip),
+      Enabled := Area.Enabled and Spec.Enabled, Modal := Dialog, Row := Row, Limit := Max,
+      Offset := B.Clamp(cast Local.Offset(Id) as int64, Max)
+    );
+    Screen.Order := Screen.Order + [Id];
+  end for;
+
+  if (Local.Modal <> '') and not Dialog then
+    return Error(M.UiError.InvalidDialog(Local.Modal));
+  end if;
+
+  return Ok(Screen);
+end function;
+
+end unit;
+

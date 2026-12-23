@@ -1,6 +1,6 @@
-// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+// [Documentation](../../../../../../docs/pascal/std/game/desktop.md)
 
-unit Std.Game.Desktop.Sound;
+unit Std.Game.Loop.Desktop.Sound;
 
 uses Std.Audio as A;
 uses Std.Execution.Threads as Threads;

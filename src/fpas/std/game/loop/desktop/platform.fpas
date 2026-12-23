@@ -1,12 +1,13 @@
-// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+// [Documentation](../../../../../../docs/pascal/std/game/desktop.md)
 
-unit Std.Game.Desktop.Platform;
+unit Std.Game.Loop.Desktop.Platform;
 
 uses Std.Audio as A;
-uses Std.Game.Desktop.Sound as Sound;
 uses Std.Game.Host as Host;
-uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Loop.Desktop.Sound as Sound;
+uses Std.Game.Loop.Host.Schedule as Schedule;
 uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Time as Time;
 uses Std.Ui.Window as W;
@@ -73,6 +74,14 @@ public type Statistics = record
   public Displayed: option of G.Report := None;
   // Transforms and HUD targets for the last accepted frame.
   public Display: option of S.Display := None;
+  // Screen layout paired with Display, if the application has controls.
+  public Controls: option of Ui.Layout := None;
+  // Local state of the most recently displayed UI.
+  public Interface: option of Ui.State := None;
+  // Input events consumed before world routing.
+  public Consumed: int64 := 0;
+  // Accepted game actions from the UI.
+  public Commands: int64 := 0;
   // Number of named images uploaded to this renderer.
   public Uploads: int64 := 0;
   // Highest visible sprite count among accepted frames.
@@ -101,6 +110,8 @@ public type DesktopError = error
   Graphics(Cause: G.GraphicsError) = 'Game renderer failed';
   // The scene was invalid or exceeded the command limit for Cause.
   Scene(Cause: S.SceneError) = 'Game scene failed';
+  // The UI view supplied invalid controls, bounds or styling.
+  Controls(Cause: Ui.UiError) = 'Game UI failed';
   // The simulation or a command failed with Cause.
   Host(Cause: Host.HostError) = 'Game host failed';
   // The system failed to supply a monotonic reading.

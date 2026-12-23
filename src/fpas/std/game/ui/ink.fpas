@@ -1,0 +1,113 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Ink;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Font as Font;
+uses Std.Graphics as G;
+
+// One bounded append operation over a scene's existing HUD.
+public type Batch = record
+  // Existing IDs to skip when allocating sprite identities.
+  public Taken: dict of int64 to boolean := [:];
+  // First unused candidate ID for another sprite.
+  public Next: int64 := 0;
+  // Generated visible copies in paint order.
+  public Sprites: List.Buffer of S.Sprite := List.Empty();
+  // True if the overlay cannot fit even at the maximum renderer limit.
+  public Full: boolean := false;
+end record;
+
+procedure Emit(var Output: Batch; Source: G.Rect; Box: G.Rect; Clip: G.Rect; Tint: G.Color);
+begin
+  if Output.Full or (Tint.Alpha = 0.0) or (B.Intersect(Box, Clip).Width = 0) then
+    return;
+  end if;
+
+  if List.Length(Output.Sprites) >= 16384 then
+    Output.Full := true;
+    return;
+  end if;
+
+  while Output.Next in Output.Taken do
+    Output.Next := Output.Next + 1;
+  end while;
+  const Id: int64 := Output.Next;
+  List.Append(
+    var Output.Sprites, S.Sprite(
+      Id := Id, Asset := Font.Name, Source := Source,
+      Destination := Box, Clip := Some(Clip), Tint := Tint
+    )
+  );
+  Output.Next := Output.Next + 1;
+end procedure;
+
+// Paint a solid Box with Color inside Clip and append the visible sprite to Output.
+public procedure Fill(var Output: Batch; Box: G.Rect; Clip: G.Rect; Color: G.Color);
+begin
+  Emit(var Output, Font.Solid(), Box, Clip, Color);
+end procedure;
+
+// Add a frame with Edge and Face to Output inside Box and Clip.
+public procedure Frame(var Output: Batch; Box: G.Rect; Clip: G.Rect; Edge: G.Color; Face: G.Color);
+begin
+  Fill(var Output, Box, Clip, Edge);
+  Fill(var Output, B.Inset(Box, 1), Clip, Face);
+end procedure;
+
+function Center(Size: int64; Span: int32): int32;
+begin
+  return if Size >= (cast Span as int64) then
+    0
+  else
+    (Span - (cast Size as int32)) div 2
+  end if;
+end function;
+
+// Append Text at Scale with Color to Output in Box and Clip. Center both axes when Centered is true.
+public procedure Write(
+  var Output: Batch;
+  Text: string;
+  Scale: int32;
+  Color: G.Color;
+  Box: G.Rect;
+  Clip: G.Rect;
+  Centered: boolean
+);
+requires (Scale >= 1) and (Scale <= 8);
+begin
+  const Visible: G.Rect := B.Intersect(Box, Clip);
+  if (Visible.Width = 0) or (Text = '') or Output.Full then
+    return;
+  end if;
+  const Size: G.Point := Font.Bitmap.Measure(Text, Scale);
+  const Left: int64 := cast (Box.X + (if Centered then
+    Center(Size.X, Box.Width)
+  else
+    0
+  end if)) as int64;
+  const Top: int64 := cast (Box.Y + Center(Size.Y, Box.Height)) as int64;
+  const Right: int64 := cast (Visible.X + Visible.Width) as int64;
+  const Bottom: int64 := cast (Visible.Y + Visible.Height) as int64;
+  var Pen: G.Point := G.Point(X := 0, Y := 0);
+  for Letter: char in Text do
+    if (Top + Pen.Y >= Bottom) or Output.Full then
+      break;
+    end if;
+
+    if (Letter <> #10) and (Letter <> ' ') and (Left + Pen.X < Right) then
+      const Dest: G.Rect := G.Rect(
+        X := cast (Left + Pen.X) as int32, Y := cast (Top + Pen.Y) as int32,
+        Width := 5 * Scale, Height := 7 * Scale
+      );
+      Emit(var Output, Font.Bitmap.Glyph(Letter), Dest, Visible, Color);
+    end if;
+
+    Pen := Font.Advance(Pen, Letter, Scale);
+  end for;
+end procedure;
+
+end unit;
+

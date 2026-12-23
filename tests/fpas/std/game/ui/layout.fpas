@@ -1,0 +1,145 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Layout;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+@Test.Fact
+procedure InsetsFlowAndAncestorClipsApplyToDrawingAndPicking();
+begin
+  const Port: G.Viewport := F.View(160, 90);
+  const Page: U.Page := U.Page(
+    Controls := [
+      U.Control(
+        Id := 'root', Kind := U.Kind.Panel, Box := F.Box(5, 5, 80, 45),
+        Padding := 3, Flow := U.Flow.Column, Gap := 4, Horizontal := U.Align.EndEdge
+      ),
+      U.Control(Id := 'title', Kind := U.Kind.Label, Box := F.Box(0, 0, 50, 8), Parent := 'root'),
+      U.Control(
+        Id := 'bar', Kind := U.Kind.Panel, Box := F.Box(0, 0, 72, 32),
+        Parent := 'root', Flow := U.Flow.Row, Gap := 5
+      ),
+      U.Control(Id := 'a', Kind := U.Kind.Button, Box := F.Box(0, 0, 38, 20), Parent := 'bar'),
+      U.Control(
+        Id := 'b',
+        Kind := U.Kind.Button,
+        Box := F.Box(0, 0, 46, 31),
+        Parent := 'bar',
+        Text := 'Button'
+      )
+    ]
+  );
+  const Screen: U.Layout := U.Arrange(Page, Port, U.State()).Unwrap();
+  const B: U.Node := Screen.Nodes['b'];
+  Assert.Equal(F.Box(121, 20, 46, 31), B.Box);
+  Assert.Equal(F.Box(121, 20, 29, 27), B.Clip);
+  Assert.Equal('b', Screen.Hit(149, 46));
+  Assert.Equal('root', Screen.Hit(150, 46));
+  Assert.Equal('root', Screen.Hit(149, 47));
+  Assert.Equal('', Screen.Hit(155, 46));
+  const Hud: array of S.Sprite := U.Draw(S.Scene(), Screen, U.State()).Unwrap().Hud;
+  var Found: boolean := false;
+  for Item: S.Sprite in Hud do
+    if Item.Destination = B.Box then
+      Assert.Equal(Some(B.Clip), Item.Clip);
+      Found := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Found);
+end procedure;
+
+@Test.Fact
+procedure ADeferredResizePreservesTheDisplayedGeometryUntilTheMatchingPresentation();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Old: U.Layout := F.Show(var Owner, F.Page());
+  const View: G.Viewport := F.View(366, 220);
+  const Next: U.Layout := U.Arrange(F.Page(), View, Owner.Snapshot()).Unwrap();
+  const X: int32 := View.Area.X + 2 * 22;
+  const Y: int32 := View.Area.Y + 2 * 12;
+  Assert.Equal('', Old.Hit(X, Y));
+  Assert.Equal('open', Next.Hit(X, Y));
+  Assert.Equal('', Next.Hit(View.Area.X - 1, Y));
+  Assert.IsFalse(U.Present(var Owner, Next, G.Report(Status := G.Status.Deferred)));
+  Assert.IsFalse(
+    U.Present(var Owner, Next, G.Report(Status := G.Status.Presented, View := Some(Old.View)))
+  );
+  Assert.Equal(Some(Old), Owner.Displayed());
+  Assert.IsFalse(U.Route(var Owner, F.Button(X, Y, true)).Consumed);
+  Assert.IsTrue(
+    U.Present(var Owner, Next, G.Report(Status := G.Status.Presented, View := Some(View)))
+  );
+  Assert.IsTrue(U.Route(var Owner, F.Button(X, Y, true)).Consumed);
+  Assert.Equal(Some(U.Signal.Activate('open')), U.Route(var Owner, F.Button(X, Y, false)).Message);
+  U.Close(var Owner);
+  Assert.IsFalse(Owner.IsOpen());
+end procedure;
+
+@Test.Fact
+procedure InvalidTreesAndMetricsFailBeforePublishingAnyControls();
+begin
+  const View: G.Viewport := F.View(160, 90);
+  const First: U.Control := F.Page().Controls[0];
+  const Wrong: U.Control := First with
+    Id := 'bad';
+    Parent := First.Id;
+  end with;
+  Assert.IsTrue(
+    U.Arrange(U.Page(Controls := [First, First]), View, U.State()) is Error(U.UiError.InvalidId(_))
+  );
+  Assert.IsTrue(
+    U.Arrange(U.Page(Controls := [Wrong]), View, U.State()) is Error(U.UiError.InvalidParent(_))
+  );
+  Assert.IsTrue(
+    U.Arrange(
+      U.Page(Controls := [First, Wrong]),
+      View,
+      U.State()
+    ) is Error(U.UiError.InvalidParent(_))
+  );
+  Assert.IsTrue(
+    U.Arrange(
+      U.Page(Theme := U.Theme(Scale := 0)),
+      View,
+      U.State()
+    ) is Error(U.UiError.InvalidTheme)
+  );
+  Assert.IsTrue(
+    U.Arrange(
+      U.Page(), View with
+        Scale := 0;
+      end with, U.State()
+    ) is Error(U.UiError.InvalidView)
+  );
+  Assert.IsTrue(
+    U.Arrange(F.Page(), View, U.State(Modal := 'gone')) is Error(U.UiError.InvalidDialog(_))
+  );
+  Assert.IsTrue(
+    U.Arrange(
+      U.Page(
+        Controls := [
+          First with
+            Box := F.Box(0, 0, 0, 2);
+          end with
+        ]
+      ), View, U.State()
+    ) is Error(U.UiError.InvalidControl(_))
+  );
+  Assert.IsTrue(
+    U.Arrange(
+      U.Page(Controls := array.CreateFilled(1025, First)),
+      View,
+      U.State()
+    ) is Error(U.UiError.TooLarge)
+  );
+end procedure;
+
+end unit;
+

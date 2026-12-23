@@ -25,6 +25,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Select a map cell or place a building across regions | [Tile maps](game/tilemap.md), [projections](game/projection.md), [placement](game/regions.md) |
 | Land on a platform and stop at a wall | [Movement and collisions](game/physics2d.md), [Night Mail delivery](game/jump.md) |
 | Highlight reachable cells and follow the cheapest route | [Navigation](game/navigation.md), [Travel across Lantern Isles](game/travel.md) |
+| Draw a game HUD and handle a modal dialog | [Game controls](game/ui.md), [Input and focus](game/ui-input.md), [Harbor Lights](game/harbor.md) |
 
 ## Find a unit
 
@@ -61,6 +62,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Physics2D](game/physics2d.md) | Apply gravity and move a body through solid tiles and platforms in one fixed tick |
 | [Std.Game.Scene2D](game/scene2d.md) | Place sprites, repeat layers, pick HUD regions and [adjust sound](game/sound.md) |
 | [Std.Game.Tilemap](game/tilemap.md) | Project square and hexagonal grids, store cell layers and manage [resident regions](game/regions.md) |
+| [Std.Game.Ui](game/ui.md) | Draw game controls and route input through the displayed layout before the world |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Png](graphics/png.md) | Decode RGB8 and RGBA8 PNG files into bounded RGBA images |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |

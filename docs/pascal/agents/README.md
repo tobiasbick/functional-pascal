@@ -80,6 +80,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Place a building across regions | [`fpas doc Std.Game.Tilemap.Place`](../std/game/regions.md) and [Lantern Isles](../std/game/isles.md) |
 | Move a body and check the landing tick | [`fpas doc Std.Game.Physics2D.World.Step`](../std/game/physics2d.md) and the [Night Mail delivery](../std/game/jump.md) |
 | Find a route or highlight a movement range | [`fpas doc Std.Game.Navigation.FindPath`](../std/game/navigation.md) and [Lantern Isles travel mode](../std/game/travel.md) |
+| Put game controls over a map | [`fpas doc Std.Game.Ui.Dispatch`](../std/game/ui-input.md) and [Harbor Lights](../std/game/harbor.md) |
 | Schedule game updates and worker results | [`fpas doc Std.Game.Host`](../std/game/host.md) and the [host tests](../std/game/testing.md) |
 | Run a game with sprites and sound | [`fpas doc Std.Game.Desktop.Run`](../std/game/desktop.md) and [Night Mail](../std/game/courier.md) |
 | Drive a native event loop and present a frame | [`fpas doc Std.Ui.Window`](../std/ui/window.md) and [`fpas doc Std.Graphics.Vulkan`](../std/graphics/vulkan.md) |

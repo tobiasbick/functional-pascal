@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Fixtures;
+
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+// Return a neutral 160 by 90 view scaled to drawable Width and Height.
+public function View(Width: int32; Height: int32): G.Viewport;
+requires (Width > 0) and (Height > 0);
+ensures (Value: G.Viewport): Value.IsValid();
+begin
+  return G.Fit(G.Grid(Width := 160, Height := 90), Width, Height, G.Camera()).Unwrap();
+end function;
+
+// Return a control rectangle at X and Y with the given Width and Height.
+public function Box(X: int32; Y: int32; Width: int32; Height: int32): G.Rect;
+begin
+  return G.Rect(X := X, Y := Y, Width := Width, Height := Height);
+end function;
+
+// Return the test layout with two commands, an item and a drop slot.
+public function Page(): U.Page;
+begin
+  return U.Page(
+    Controls := [
+      U.Control(
+        Id := 'open',
+        Kind := U.Kind.Button,
+        Box := Box(5, 5, 40, 16),
+        Text := 'Open',
+        Tip := 'Orders'
+      ),
+      U.Control(Id := 'off', Kind := U.Kind.Button, Enabled := false, Box := Box(48, 5, 40, 16)),
+      U.Control(Id := 'send', Kind := U.Kind.Button, Box := Box(91, 5, 40, 16), Text := 'Send'),
+      U.Control(Id := 'wood', Kind := U.Kind.Item, Box := Box(5, 30, 40, 16), Text := 'Wood'),
+      U.Control(Id := 'dock', Kind := U.Kind.Slot, Box := Box(90, 30, 40, 16), Text := 'Dock')
+    ]
+  );
+end function;
+
+// Present Content to Owner at native grid scale and return the accepted layout.
+public function Show(var Owner: U.Session; Content: U.Page): U.Layout;
+requires Owner.IsOpen();
+ensures (Screen: U.Layout): Screen.Order.Length() = Content.Controls.Length();
+begin
+  const Port: G.Viewport := View(160, 90);
+  const Layout: U.Layout := U.Arrange(Content, Port, Owner.Snapshot()).Unwrap();
+  Assert.IsTrue(
+    U.Present(var Owner, Layout, G.Report(Status := G.Status.Presented, View := Some(Port)))
+  );
+  return Layout;
+end function;
+
+// Return the primary button edge Pressed at drawable X and Y.
+public function Button(X: int32; Y: int32; Pressed: boolean): W.Event;
+begin
+  return W.Event(Kind := W.Kind.Button, Code := 1, X := X, Y := Y, Pressed := Pressed);
+end function;
+
+// Send physical key Code with Shift to Owner and return the result of the press.
+public function Key(var Owner: U.Session; Code: int32; Shift: boolean): U.Delivery;
+requires Owner.IsOpen();
+begin
+  const Result: U.Delivery := U.Route(
+    var Owner,
+    W.Event(Kind := W.Kind.Key, Code := Code, Pressed := true, Shift := Shift)
+  );
+  const Released: U.Delivery := U.Route(var Owner, W.Event(Kind := W.Kind.Key, Code := Code));
+  if Result.Consumed then
+    Assert.IsTrue(Released.Consumed);
+  end if;
+
+  Assert.IsTrue(Released.Message is None);
+  return Result;
+end function;
+
+end unit;
+

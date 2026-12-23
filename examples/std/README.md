@@ -69,6 +69,8 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Lantern Isles](game/isles/main.fpas). Place a workshop on a square or hexagonal island and change the projection.
   Add `--travel` to [move a traveler](../../docs/pascal/std/game/travel.md) and check the cost of each destination.
   See the [controls and headless checks](../../docs/pascal/std/game/isles.md).
+- [Harbor Lights](game/harbor/main.fpas). Deliver cargo with drag and drop or the keyboard.
+  See the [controls and replay checks](../../docs/pascal/std/game/harbor.md).
 
 ## Graphics
 

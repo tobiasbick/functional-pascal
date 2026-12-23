@@ -15,8 +15,8 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | Test source | Checks |
 | --- | --- |
 | [Counter](../../../../tests/fpas/std/game/counter.fpas) | Shared model that counts steps, reports both snapshots and echoes the action values |
-| [Timing](../../../../tests/fpas/std/game/timing.fpas) | Default 20 Hz, catch-up limit, persistent overload, fractional ticks, irregular intervals and overflow before multiplication |
-| [Clock](../../../../tests/fpas/std/game/clock.fpas) | Native and simulated readings, pause, suspension, backward samples, manual steps and retained debt |
+| [Timing](../../../../tests/fpas/std/game/loop/timing.fpas) | Default 20 Hz, catch-up limit, persistent overload, fractional ticks, irregular intervals and overflow before multiplication |
+| [Clock](../../../../tests/fpas/std/game/loop/clock.fpas) | Native and simulated readings, pause, suspension, backward samples, manual steps and retained debt |
 | [Queue](../../../../tests/fpas/std/game/queue.fpas) | Full and duplicate rejection, 64-bit ordering, independent copies, slot reuse and effect order across updates |
 | [Keys](../../../../tests/fpas/std/game/keys.fpas) | Short taps, repeated presses, ignored keys, ordered focus loss and rejected input |
 | [Turns](../../../../tests/fpas/std/game/turns.fpas) | Orders, repeated views, rejection of timed calls and explicit transfer of control |
@@ -48,10 +48,20 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Route dependencies](../../../../tests/fpas/std/game/navigation/regions.fpas) | Invalidate changes to inspected regions, including shortcuts and divergent snapshots with the same revision |
 | [Navigation workers](../../../../tests/fpas/std/game/navigation/workers.fpas) | Run two queries on separate threads. Reject both results after a map edit. |
 | [Reference costs](../../../../tests/fpas/std/game/navigation/reference.fpas) | Compare A* and the movement range with repeated edge relaxation for 750 destinations |
+| [UI fixtures](../../../../tests/fpas/std/game/ui/fixtures.fpas) | Shared view, controls, presentation reports and input edges |
+| [Layout](../../../../tests/fpas/std/game/ui/layout.fpas) | Anchors, row and column flow, clipping, deferred resize, invalid trees and control limits |
+| [Bitmap text](../../../../tests/fpas/std/game/ui/font.fpas) | Printable characters, fallback, line breaks, scale, camera independence, HUD order and the visible sprite limit |
+| [Pointer](../../../../tests/fpas/std/game/ui/pointer.fpas) | Frontmost target, tooltip bounds, capture, slot and world drops, focus loss and cancellation |
+| [Scrolling](../../../../tests/fpas/std/game/ui/scroll.fpas) | Fractional wheel input, scroll handles, nested controls, keyboard movement, map selection and changed rows |
+| [Control picking](../../../../tests/fpas/std/game/ui/picking.fpas) | Compare 38318 points with a clipped menu and scroll bar in a cropped view and at 16 scales |
+| [Dialogs](../../../../tests/fpas/std/game/ui/modal.fpas) | Focus order and restoration, blocked input, pending transitions and press ownership |
+| [Game commands](../../../../tests/fpas/std/game/ui/dispatch.fpas) | Local changes at step zero, a rejected drop and two ordered commands on one step |
+| [UI window](../../../../tests/fpas/std/game/ui/desktop.fpas) | Atlas name conflicts, invalid modal state and reopening the native window |
 | [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
 | [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |
 | [Portable maps](../../../../tests/native/game/isles.fpas) | Build Lantern Isles outside the checkout. Check 484 centers, a workshop and 484 movement decisions. Optionally display each view in both modes. |
+| [Portable controls](../../../../tests/native/game/harbor.fpas) | Build Harbor Lights outside the checkout. Check six turn deliveries and a real-time confirmation. Optionally display each mode. |
 
 ## Compare replays
 
@@ -101,6 +111,22 @@ bin/fpas run examples/std/game/isles/main.fpas -- --travel --headless
 5. Check the [four travel views](travel.md#check-the-result). Compare the price on each marker with the points paid for the move.
    A pan, a zoom and a change of projection must preserve the route.
 
+## Check game controls
+
+```sh
+bin/fpas test --filter Tests.Fpas.Std.Game.Ui tests/fpas/std/game-tests.fpasproj
+bin/fpas run examples/std/game/harbor/main.fpas -- --headless
+bin/fpas test --filter Tests.Native.Game.Harbor tests/native/native-tests.fpasproj
+```
+
+1. Send a press and a release to a button above a map cell. Only the button must react.
+   Defer a resize. The old layout must keep its targets until the new viewport reaches the screen.
+2. Drag a crate across the map. Cancel with Escape and repeat with focus loss. Expect no transfer or chart input.
+   Check the drop slot and the projected map cell separately.
+3. Scroll inside a dialog. Use Tab and Shift+Tab. Check that the focus stays in the dialog and returns to the opener.
+4. Compare the [two replay results](harbor.md#check-the-result). A live dialog must allow three ticks before the confirmation.
+   The same local interaction in turn mode must take no turn.
+
 ## Test a native window
 
 Set `FPAS_TEST_GAME=yes` to run the [desktop tests](../../../../tests/fpas/std/game/desktop.fpas) with the default window backend.
@@ -135,6 +161,8 @@ Repeat with `test --release` for the optimized build.
 | Case | Expected result |
 | --- | --- |
 | Invalid camera while a job waits | Report `Scene(InvalidCamera)`, settle the job and allow another window in the same process. |
+| Invalid UI dialog | Report `Controls(InvalidDialog)`. Reopen the window, upload one atlas and show five controls at step zero. |
+| [Harbor Lights](harbor.md) with `--once --turns` and `--once --guide` | Show the chart and hold, then the guide in a separate run. Expect two uploads and two draw calls in each run. |
 | Idle window | Wait without a deadline. Accept a worker wake and commit a historical step followed by a live step. |
 | Missing endpoint | Record `NoOutput`, mute the live cue and reach the same model at step 2. |
 | Invalid request and missing WAV file | Record both failures. The valid clip starts and ends once. |
@@ -152,4 +180,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification) · [Game UI results](../../../future/game/engine.md#game-ui-verification)

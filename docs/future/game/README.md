@@ -22,7 +22,8 @@ and [`Std.Game.Animation`](../../pascal/std/game/animation.md) provide [step 4.3
 [`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) provides [step 4.4](engine.md#44-tile-maps).
 [`Std.Game.Physics2D`](../../pascal/std/game/physics2d.md) provides [step 4.5](engine.md#45-movement-and-collisions).
 [`Std.Game.Navigation`](../../pascal/std/game/navigation.md) provides [step 4.6](engine.md#46-navigation).
-The next step is [4.7. Game UI](engine.md#47-game-ui). The [planned unit](architecture.md#planned-game-units) has a reserved name.
+[`Std.Game.Ui`](../../pascal/std/game/ui.md) provides [step 4.7](engine.md#47-game-ui).
+The next step is [4.8. Reference scenarios](engine.md#48-reference-scenarios).
 
 ## Start here
 
@@ -43,6 +44,7 @@ The next step is [4.7. Game UI](engine.md#47-game-ui). The [planned unit](archit
     Check the [host results](engine.md#host-verification) and [presentation results](engine.md#presentation-verification).
 11. Run [Lantern Isles](../../pascal/std/game/isles.md) and check the [tile map results](engine.md#tile-map-verification).
 12. Run [travel mode](../../pascal/std/game/travel.md) and check the [navigation results](engine.md#navigation-verification).
+13. Run [Harbor Lights](../../pascal/std/game/harbor.md) and check the [game UI results](engine.md#game-ui-verification).
 
 ## Delivery order
 
@@ -68,7 +70,7 @@ The first game must also run with audio disabled.
 | [4.4. Tile maps](engine.md#44-tile-maps) | [Build across four regions](../../pascal/std/game/isles.md) in orthogonal, isometric and both hexagonal views. |
 | [4.5. Movement and collisions](engine.md#45-movement-and-collisions) | [Jump across freight stacks](../../pascal/std/game/jump.md) and replay the landings at three display rates. |
 | [4.6. Navigation](engine.md#46-navigation) | [Follow a route](../../pascal/std/game/travel.md) across regions. Compare movement prices and react to obstacles. |
-| [4.7. Game UI](engine.md#47-game-ui) | Draw controls with the scene and route input to the UI before the map. |
+| [4.7. Game UI](engine.md#47-game-ui) | [Deliver cargo](../../pascal/std/game/harbor.md) with the pointer or keyboard. Test focus, capture and input over a map. |
 | [4.8. Reference scenarios](engine.md#48-reference-scenarios) | Verify a side-scroller, a turn-based hex strategy game and a real-time settlement simulation. |
 
 ## Scope

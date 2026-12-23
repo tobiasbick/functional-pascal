@@ -1,0 +1,148 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Model;
+
+uses Std.Graphics as G;
+
+// Appearance and input behavior of a control.
+public type Kind = enum
+  // Plain text that lets the pointer pass through.
+  Label;
+  // A fixed background that blocks input to the world.
+  Panel;
+  // A command activated on release or with the keyboard.
+  Button;
+  // A vertical set of commands.
+  Menu;
+  // A scrollable set of selectable rows.
+  List;
+  // A vertical viewport over a group of controls.
+  Scroll;
+  // The root panel of a modal interaction.
+  Dialog;
+  // A focusable drag source.
+  Item;
+  // A destination for a dragged item.
+  Slot;
+end enum;
+
+// Position a control relative to the available span on one axis.
+public type Align = enum
+  // Offset from the near edge.
+  Start;
+  // Offset from a centered position.
+  Center;
+  // Inset from the far edge.
+  EndEdge;
+end enum;
+
+// Placement of a container's immediate children in declaration order.
+public type Flow = enum
+  // Use the two anchors and offsets independently.
+  Free;
+  // Advance horizontally after each child.
+  Row;
+  // Advance vertically after each child.
+  Column;
+end enum;
+
+// Colors are linear RGBA multipliers for one white atlas.
+public type Theme = record
+  // Background of a panel or dialog.
+  public Surface: G.Color := G.Color(Red := 0.012, Green := 0.036, Blue := 0.058);
+  // Face of a button or list.
+  public Face: G.Color := G.Color(Red := 0.026, Green := 0.085, Blue := 0.121);
+  // Edge of an idle control.
+  public Edge: G.Color := G.Color(Red := 0.075, Green := 0.216, Blue := 0.238);
+  // Background of the pointed control or row.
+  public Hot: G.Color := G.Color(Red := 0.046, Green := 0.180, Blue := 0.196);
+  // Focus outline and active fill.
+  public Accent: G.Color := G.Color(Red := 1.0, Green := 0.540, Blue := 0.125);
+  // Normal lettering.
+  public Ink: G.Color := G.Color(Red := 0.916, Green := 0.948, Blue := 0.846);
+  // Text and borders of disabled controls.
+  public Muted: G.Color := G.Color(Red := 0.248, Green := 0.369, Blue := 0.371);
+  // Screen tint behind a dialog.
+  public Shade: G.Color := G.Color(Alpha := 0.6);
+  // Integer multiple of the six by eight character cell.
+  public Scale: int32 := 1;
+  // Height of one list or menu entry.
+  public RowHeight: int32 := 16;
+  // Distance in grid pixels per wheel notch inside a scroll area.
+  public WheelStep: int32 := 16;
+
+  // Return whether Self has valid colors and usable text and scroll metrics.
+  public function IsValid(Self: Theme): boolean;
+  begin
+    return Self.Surface.IsValid() and Self.Face.IsValid() and Self.Edge.IsValid()
+      and Self.Hot.IsValid() and Self.Accent.IsValid() and Self.Ink.IsValid()
+      and Self.Muted.IsValid() and Self.Shade.IsValid() and (Self.Scale >= 1)
+      and (Self.Scale <= 8) and (Self.RowHeight >= 8 * Self.Scale)
+      and (Self.RowHeight <= 16384) and (Self.WheelStep > 0) and (Self.WheelStep <= 16384);
+  end function;
+end record;
+
+// One persistent identity in a back-to-front description of the screen.
+public type Control = record
+  // Unique nonempty name, stable across frames.
+  public Id: string;
+  // Drawing, focus and pointer behavior.
+  public Kind: Kind;
+  // Local offsets and positive size in grid pixels.
+  public Box: G.Rect;
+  // Name of a preceding container or the empty string for the visible crop.
+  public Parent: string := '';
+  // Horizontal anchor within the parent.
+  public Horizontal: Align := Align.Start;
+  // Vertical anchor within the parent.
+  public Vertical: Align := Align.Start;
+  // Placement of immediate children of a panel, dialog or scroll area.
+  public Flow: Flow := Flow.Free;
+  // Space between consecutive children along the flow axis.
+  public Gap: int32 := 0;
+  // Inset for child controls on all four sides.
+  public Padding: int32 := 0;
+  // Virtual height of the content of a scroll area.
+  public Extent: int32 := 0;
+  // Text of a label, button, item or slot.
+  public Text: string := '';
+  // Menu or list entries indexed from zero.
+  public Rows: array of string := [];
+  // Optional application selection for this frame. None keeps the local keyboard selection.
+  public Selected: option of int64 := None;
+  // Noninteractive help shown while the pointer is over this control.
+  public Tip: string := '';
+  // Disable activation and focus in the entire subtree while still shielding the world.
+  public Enabled: boolean := true;
+  // Draw a selected or important button or label with the accent color.
+  public Highlight: boolean := false;
+end record;
+
+// View of the UI for one frame.
+public type Page = record
+  // Palette and metrics for all controls in this view.
+  public Theme: Theme := Theme();
+  // Parents precede children. A dialog and its children come last.
+  public Controls: array of Control := [];
+end record;
+
+// Recoverable errors in one proposed UI frame.
+public type UiError = error
+  // The supplied viewport is invalid or includes a world camera.
+  InvalidView = 'Expected a neutral game viewport';
+  // A color or metric is outside its supported range.
+  InvalidTheme = 'Invalid game UI theme';
+  // Id is empty or already present in this view.
+  InvalidId(Id: string) = 'Invalid or duplicate control ID';
+  // The parent of Id is missing or cannot contain children.
+  InvalidParent(Id: string) = 'Invalid control parent';
+  // The size, offset, flow or content of Id is invalid.
+  InvalidControl(Id: string) = 'Invalid control description';
+  // Id does not identify a final root dialog with exclusive input.
+  InvalidDialog(Id: string) = 'Invalid modal layout';
+  // A view exceeds the control or sprite limit.
+  TooLarge = 'Game UI frame exceeds its limit';
+end error;
+
+end unit;
+

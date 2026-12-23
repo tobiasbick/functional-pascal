@@ -1,6 +1,6 @@
-// [Documentation](../../../../docs/pascal/std/game/testing.md)
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
 
-unit Tests.Fpas.Std.Game.Clock;
+unit Tests.Fpas.Std.Game.Loop.Clock;
 
 uses Std.Game as G;
 uses Std.Test as Test;

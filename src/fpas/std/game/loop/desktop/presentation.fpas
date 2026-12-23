@@ -1,10 +1,11 @@
-// [Documentation](../../../../../docs/pascal/std/game/desktop.md)
+// [Documentation](../../../../../../docs/pascal/std/game/desktop.md)
 
-unit Std.Game.Desktop.Presentation;
+unit Std.Game.Loop.Desktop.Presentation;
 
-uses Std.Game.Desktop.Platform as Platform;
 uses Std.Game.Host as Host;
+uses Std.Game.Loop.Desktop.Platform as Platform;
 uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Ui.Window as W;
 
@@ -50,6 +51,16 @@ begin
   end case;
 end function;
 
+function Overlay of T(Value: result of (T, Ui.UiError)): result of (T, Failure);
+begin
+  case Value of
+    when Ok(const Answer: T):
+      return Ok(Answer);
+    when Error(const Problem: Ui.UiError):
+      return Error(Failure.Controls(Problem));
+  end case;
+end function;
+
 procedure RecordReport(var Stats: Platform.Statistics; Report: G.Report; Animating: boolean);
 begin
   Stats.Displayed := Some(Report);
@@ -69,7 +80,7 @@ begin
 end procedure;
 
 // Use Describe to draw State for Surface with Renderer, Live uploads and the configured Settings.
-// Save the matching geometry in Stats on success. Return false for a retry.
+// Draw Controls with Local state last. Commit their geometry and Stats on success. Return false for a retry.
 // TModel, TAction, TEffect and TFrame describe the application.
 public function Draw of (TModel, TAction, TEffect, TFrame)(
   Renderer: G.Renderer;
@@ -78,6 +89,8 @@ public function Draw of (TModel, TAction, TEffect, TFrame)(
   Surface: W.Snapshot;
   State: Host.Session of (TModel, TAction, TEffect, TFrame);
   Describe: function(Picture: TFrame; View: G.Viewport): S.Scene;
+  Controls: option of Ui.Binding of (TModel, TAction);
+  var Local: Ui.Session;
   var Stats: Platform.Statistics
 ): result of (boolean, Failure);
 requires Settings.IsValid();
@@ -93,15 +106,36 @@ begin
   if View is None then
     return Error(Failure.Scene(S.SceneError.InvalidView));
   end if;
-  const Picture: S.Scene := Describe(State.Describe(), View.Unwrap());
+  var Picture: S.Scene := Describe(State.Describe(), View.Unwrap());
+  var Pending: option of Ui.Layout := None;
+  if Controls is Some(_) then
+    const Snapshot: Ui.State := Local.Snapshot();
+    const Page: Ui.Page := Controls.Unwrap().View(
+      State.Snapshot().Model(),
+      Snapshot,
+      View.Unwrap()
+    );
+    const Screen: Ui.Layout := try Overlay(Ui.Arrange(Page, View.Unwrap(), Snapshot));
+    Picture := try Overlay(Ui.Draw(Picture, Screen, Snapshot));
+    Pending := Some(Screen);
+  end if;
   const Batch: S.Batch := try Checked(S.Prepare(Picture, View.Unwrap(), Settings.MaxCommands));
   const Frame: G.Frame := try Checked(S.Frame(Batch, Live, Surface.Revision));
   case G.Draw(Renderer, Frame) of
     when Error(const Problem: G.GraphicsError):
       return Error(Failure.Graphics(Problem));
     when Ok(const Report: G.Report):
-      Stats.Display := S.Presented(Stats.Display, Batch.Mapping, Report);
       if (Report.Status = G.Status.Presented) and (Report.View is Some(_)) then
+        if Pending is Some(_) then
+          if not Ui.Present(var Local, Pending.Unwrap(), Report) then
+            return Error(Failure.Controls(Ui.UiError.InvalidView));
+          end if;
+
+          Stats.Controls := Local.Displayed();
+          Stats.Interface := Some(Local.Snapshot());
+        end if;
+
+        Stats.Display := S.Presented(Stats.Display, Batch.Mapping, Report);
         RecordReport(var Stats, Report, State.Animating());
         return Ok(true);
       end if;

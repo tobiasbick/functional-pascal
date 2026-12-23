@@ -44,6 +44,7 @@
     "Std.Game.Physics2D",
     "Std.Game.Scene2D",
     "Std.Game.Tilemap",
+    "Std.Game.Ui",
     "Std.Graphics",
     "Std.Graphics.Png",
     "Std.Graphics.Vulkan",

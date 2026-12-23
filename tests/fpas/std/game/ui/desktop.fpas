@@ -1,0 +1,121 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Desktop;
+
+uses Std.Game as Game;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as H;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+type Example = D.Application of (int64, string, string, Counter.Frame);
+
+function Route(Event: W.Event; Input: D.Context of int64): array of H.Command of string;
+begin
+  return [];
+end function;
+
+function Draw(Picture: Counter.Frame; View: G.Viewport): S.Scene;
+begin
+  return S.Scene();
+end function;
+
+function Effect(Item: Game.Effect of string): option of D.Cue;
+begin
+  return None;
+end function;
+
+function Show(Model: int64; Local: U.State; Port: G.Viewport): U.Page;
+begin
+  return F.Page();
+end function;
+
+function Handle(
+  Signal: U.Signal;
+  Local: U.State;
+  Model: int64;
+  Display: S.Display
+): U.Reply of string;
+begin
+  return U.Reply();
+end function;
+
+function Demo(): Example;
+begin
+  const Bind: U.Binding of (int64, string) := U.Binding(View := Show, Update := Handle);
+  return D.Application(
+    Initial := Counter.Open(Game.Options(Mode := Game.Mode.TurnBased)),
+    Route := Route,
+    Draw := Draw,
+    Effect := Effect,
+    Controls := Some(Bind),
+    Finished := Some(
+      function(Model: int64; Stats: D.Statistics): boolean begin
+        return Stats.Frames > 0;
+      end function
+    )
+  );
+end function;
+
+@Test.Fact
+procedure TheDesktopOwnsTheUiAtlasAndChecksForNameCollisionsBeforeOpeningAWindow();
+begin
+  const Conflict: Example := Demo() with
+    Assets := [U.Bitmap.Atlas()];
+  end with;
+  const Options: D.Options := D.Options(Window := W.Options(Width := 0));
+  Assert.IsTrue(
+    D.Run(Conflict, Options) is Error(D.DesktopError.Scene(S.SceneError.InvalidAsset(_)))
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(45000)
+procedure AWindowCanReopenAfterARejectedLayoutAndPresentControlsAtStepZero();
+begin
+  const Backend: W.Backend := case Process.Environment('FPAS_TEST_GAME') of
+    when Ok('wayland'): W.Backend.Wayland;
+    when Ok('x11'): W.Backend.X11;
+    when Ok(_), Error(_): W.Backend.Automatic;
+  end case;
+  if (Backend = W.Backend.Automatic) and not (Process.Environment(
+    'FPAS_TEST_GAME'
+  ) is Ok('yes'))
+  then
+    return;
+  end if;
+  const Settings: D.Options := D.Options(
+    Window := W.Options(Title := 'Game UI test', Width := 320, Height := 180, Desktop := Backend),
+    Graphics := G.Options(Size := G.Grid(Width := 160, Height := 90)),
+    Workers := 1, DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 35000)
+  );
+  const Broken: U.Binding of (int64, string) := Demo().Controls.Unwrap() with
+    Initial := U.State(Modal := 'missing');
+  end with;
+  const Bad: Example := Demo() with
+    Controls := Some(Broken);
+  end with;
+  Assert.IsTrue(D.Run(Bad, Settings) is Error(D.DesktopError.Controls(U.UiError.InvalidDialog(_))));
+  const Report: D.Report of int64 := D.Run(Demo(), Settings).Unwrap();
+  const Stats: D.Statistics := Report.Counters;
+  Assert.Equal(0, Report.Step);
+  Assert.Equal(0, Stats.Steps);
+  Assert.Equal(0, Stats.Commands);
+  Assert.Equal(1, Stats.Uploads);
+  Assert.Equal(1, Stats.PeakDrawCalls);
+  Assert.Equal(Stats.Display.Unwrap().View, Stats.Controls.Unwrap().View);
+  Assert.Equal(5, Stats.Controls.Unwrap().Order.Length());
+  Assert.Equal('', Stats.Interface.Unwrap().Modal);
+end procedure;
+
+end unit;
+

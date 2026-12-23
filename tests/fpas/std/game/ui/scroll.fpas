@@ -1,0 +1,307 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Scroll;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function Choices(Kind: U.Kind): U.Page;
+begin
+  return U.Page(
+    Controls := [
+      U.Control(
+        Id := 'orders', Kind := Kind, Box := F.Box(20, 10, 70, 34),
+        Rows := ['Bay', 'Port', 'Mine', 'Ship', 'City']
+      )
+    ]
+  );
+end function;
+
+function Wheel(var Owner: U.Session; Delta: int32): U.Delivery;
+begin
+  return U.Route(var Owner, W.Event(Kind := W.Kind.Wheel, X := 25, Y := 18, DeltaY := Delta));
+end function;
+
+@Test.Fact
+procedure TheVisibleListRowWinsOverPendingScrollEvenAtHalfOpenEdges();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Page: U.Page := Choices(U.Kind.List);
+  const Layout: U.Layout := F.Show(var Owner, Page);
+  Assert.Equal(-1, Layout.RowAt('orders', 22, 10));
+  Assert.Equal(0, Layout.RowAt('orders', 22, 11));
+  Assert.Equal(0, Layout.RowAt('orders', 22, 26));
+  Assert.Equal(1, Layout.RowAt('orders', 22, 27));
+  Assert.Equal(-1, Layout.RowAt('orders', 22, 43));
+  Assert.IsTrue(Wheel(var Owner, -120).Consumed);
+  Assert.Equal(16, Owner.Snapshot().Offset('orders'));
+  discard U.Route(var Owner, F.Button(24, 12, true));
+  Assert.Equal(
+    Some(U.Signal.Choose('orders', 0)),
+    U.Route(var Owner, F.Button(24, 12, false)).Message
+  );
+  discard F.Show(var Owner, Page);
+  discard U.Route(var Owner, F.Button(24, 12, true));
+  Assert.Equal(
+    Some(U.Signal.Choose('orders', 1)),
+    U.Route(var Owner, F.Button(24, 12, false)).Message
+  );
+  Assert.Equal(1, Owner.Snapshot().Selected('orders'));
+  discard Wheel(var Owner, -2147483648);
+  Assert.Equal(48, Owner.Snapshot().Offset('orders'));
+  discard Wheel(var Owner, 2147483647);
+  Assert.Equal(0, Owner.Snapshot().Offset('orders'));
+  Assert.IsFalse(
+    U.Route(var Owner, W.Event(Kind := W.Kind.Wheel, X := 10, DeltaY := 120)).Consumed
+  );
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure KeyboardNavigationRevealsRowsAndConfirmsOnlyOnActivation();
+begin
+  for Kind: U.Kind in [U.Kind.List, U.Kind.Menu] do
+    var Owner: U.Session := U.Session.Start(U.State());
+    const Page: U.Page := Choices(Kind);
+    discard F.Show(var Owner, Page);
+    discard F.Key(var Owner, 15, false);
+    for Code: int32 in [W.Down, W.Down, 109, 107] do
+      const Step: U.Delivery := F.Key(var Owner, Code, false);
+      Assert.IsTrue(Step.Consumed and Step.Redraw and (Step.Message is None));
+    end for;
+
+    Assert.Equal(4, Owner.Snapshot().Selected('orders'));
+    Assert.Equal(48, Owner.Snapshot().Offset('orders'));
+    Assert.Equal(
+      Some(U.Signal.Choose('orders', 4)),
+      F.Key(var Owner, W.KeypadEnter, false).Message
+    );
+    const Last: U.Layout := F.Show(var Owner, Page);
+    Assert.Equal(4, Last.RowAt('orders', 30, 30));
+    discard F.Key(var Owner, 104, false);
+    Assert.Equal(2, Owner.Snapshot().Selected('orders'));
+    discard F.Key(var Owner, 102, false);
+    Assert.Equal(0, Owner.Snapshot().Offset('orders'));
+    U.Apply(var Owner, U.Change.Select('orders', 33));
+    U.Apply(var Owner, U.Change.ScrollTo('orders', 200));
+    discard F.Show(var Owner, Page);
+    Assert.Equal(4, Owner.Snapshot().Selected('orders'));
+    Assert.Equal(48, Owner.Snapshot().Offset('orders'));
+    U.Close(var Owner);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure NestedButtonsScrollInsideTheParentAndStayKeyboardReachable();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Page: U.Page := U.Page(
+    Theme := U.Theme(WheelStep := 1), Controls := [
+      U.Control(
+        Id := 'pane',
+        Kind := U.Kind.Scroll,
+        Box := F.Box(10, 10, 90, 40),
+        Padding := 2,
+        Extent := 100
+      ),
+      U.Control(
+        Id := 'a',
+        Kind := U.Kind.Button,
+        Box := F.Box(0, 0, 50, 16),
+        Parent := 'pane',
+        Text := 'First'
+      ),
+      U.Control(
+        Id := 'b',
+        Kind := U.Kind.Button,
+        Box := F.Box(0, 84, 50, 16),
+        Parent := 'pane',
+        Text := 'Last'
+      )
+    ]
+  );
+  const First: U.Layout := F.Show(var Owner, Page);
+  Assert.Equal(0, First.Nodes['b'].Clip.Width);
+  Assert.Equal('', First.Hit(25, 55));
+  Assert.IsTrue(Wheel(var Owner, -60).Consumed);
+  Assert.Equal(0, Owner.Snapshot().Offset('pane'));
+  discard Wheel(var Owner, -60);
+  Assert.Equal(1, Owner.Snapshot().Offset('pane'));
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal('pane', Owner.Snapshot().Focus);
+  discard F.Key(var Owner, 15, false);
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal('b', Owner.Snapshot().Focus);
+  Assert.Equal(64, Owner.Snapshot().Offset('pane'));
+  const Last: U.Layout := F.Show(var Owner, Page);
+  Assert.Equal(F.Box(12, 32, 50, 16), Last.Nodes['b'].Clip);
+  Assert.Equal('b', Last.Hit(25, 47));
+  Assert.Equal('pane', Last.Hit(25, 48));
+  Assert.Equal(0, Last.Nodes['a'].Clip.Width);
+  const Scene: S.Scene := U.Draw(S.Scene(), Last, Owner.Snapshot()).Unwrap();
+  for Sprite: S.Sprite in Scene.Hud do
+    Assert.IsTrue(Sprite.Clip is Some(_));
+    Assert.IsTrue(Sprite.Clip.Unwrap().Y >= 10);
+  end for;
+
+  discard F.Key(var Owner, 15, true);
+  Assert.Equal('a', Owner.Snapshot().Focus);
+  Assert.Equal(0, Owner.Snapshot().Offset('pane'));
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure AWorldSelectionReplacesTheLocalRowOnlyOnceItAppearsOnScreen();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Original: U.Page := Choices(U.Kind.List);
+  discard F.Show(var Owner, Original);
+  const External: U.Control := Original.Controls[0] with
+    Selected := Some(1);
+  end with;
+  const Page: U.Page := U.Page(Controls := [External]);
+  const View: G.Viewport := F.View(160, 90);
+  const Proposed: U.Layout := U.Arrange(Page, View, Owner.Snapshot()).Unwrap();
+  Assert.IsFalse(U.Present(var Owner, Proposed, G.Report(Status := G.Status.Deferred)));
+  Assert.Equal(0, Owner.Snapshot().Selected('orders'));
+  Assert.Equal(1, F.Show(var Owner, Page).Nodes['orders'].Row);
+  Assert.Equal(1, Owner.Snapshot().Selected('orders'));
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal(Some(U.Signal.Choose('orders', 1)), F.Key(var Owner, W.Enter, false).Message);
+  const Bad: U.Page := U.Page(
+    Controls := [
+      External with
+        Selected := Some(5);
+      end with
+    ]
+  );
+  Assert.IsTrue(U.Arrange(Bad, View, Owner.Snapshot()) is Error(U.UiError.InvalidControl(_)));
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure KeyboardScrollWorksWithoutSelectableChildrenAndSkipsUnreachableTargets();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Page: U.Page := U.Page(
+    Controls := [
+      U.Control(
+        Id := 'notes',
+        Kind := U.Kind.Scroll,
+        Box := F.Box(4, 4, 100, 34),
+        Padding := 1,
+        Extent := 100
+      ),
+      U.Control(Id := 'clip', Kind := U.Kind.Panel, Parent := 'notes', Box := F.Box(0, 40, 50, 20)),
+      U.Control(
+        Id := 'hidden',
+        Kind := U.Kind.Button,
+        Parent := 'clip',
+        Box := F.Box(0, 26, 30, 10)
+      ),
+      U.Control(Id := 'back', Kind := U.Kind.Button, Box := F.Box(5, 65, 50, 16))
+    ]
+  );
+  discard F.Show(var Owner, Page);
+  discard U.Route(var Owner, F.Button(24, 12, true));
+  Assert.Equal('', Owner.Snapshot().Capture);
+  Assert.IsTrue(U.Route(var Owner, F.Button(24, 12, false)).Message is None);
+  Assert.Equal('notes', Owner.Snapshot().Focus);
+  const Turn: U.Delivery := F.Key(var Owner, 109, false);
+  Assert.IsTrue(Turn.Consumed and Turn.Redraw and (Turn.Message is None));
+  Assert.Equal(32, Owner.Snapshot().Offset('notes'));
+  discard F.Key(var Owner, W.Down, false);
+  Assert.Equal(48, Owner.Snapshot().Offset('notes'));
+  discard F.Key(var Owner, W.Space, false);
+  Assert.Equal(68, Owner.Snapshot().Offset('notes'));
+  discard F.Key(var Owner, W.Space, true);
+  Assert.Equal(36, Owner.Snapshot().Offset('notes'));
+  discard F.Key(var Owner, 102, false);
+  Assert.Equal(0, Owner.Snapshot().Offset('notes'));
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal('back', Owner.Snapshot().Focus);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure AReplacementRowCannotInheritAPressFromThePreviousFrame();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const First: U.Page := Choices(U.Kind.List);
+  discard F.Show(var Owner, First);
+  discard U.Route(var Owner, F.Button(30, 12, true));
+  const Next: U.Control := First.Controls[0] with
+    Rows := ['Island'];
+  end with;
+  discard F.Show(var Owner, U.Page(Controls := [Next]));
+  Assert.Equal('', Owner.Snapshot().Capture);
+  const Released: U.Delivery := U.Route(var Owner, F.Button(30, 12, false));
+  Assert.IsTrue(Released.Consumed and (Released.Message is None));
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure AScrollBarCannotConfirmTheRowBehindIt();
+begin
+  for Kind: U.Kind in [U.Kind.List, U.Kind.Menu] do
+    var Owner: U.Session := U.Session.Start(U.State());
+    const Page: U.Page := Choices(Kind);
+    const Screen: U.Layout := F.Show(var Owner, Page);
+    Assert.Equal(0, Screen.RowAt('orders', 85, 12));
+    Assert.Equal(-1, Screen.RowAt('orders', 88, 12));
+    discard U.Route(var Owner, F.Button(88, 12, true));
+    Assert.IsTrue(Owner.Snapshot().ScrollGrip is Some(1));
+    const Motion: W.Event := W.Event(Kind := W.Kind.Motion, X := 138, Y := 22);
+    Assert.IsTrue(U.Route(var Owner, Motion).Consumed);
+    Assert.Equal(24, Owner.Snapshot().Offset('orders'));
+    discard F.Show(var Owner, Page);
+    const Released: U.Delivery := U.Route(var Owner, F.Button(139, 76, false));
+    Assert.IsTrue(Released.Consumed and (Released.Message is None));
+    Assert.Equal(48, Owner.Snapshot().Offset('orders'));
+    Assert.IsTrue(Owner.Snapshot().ScrollGrip is None);
+    discard F.Show(var Owner, Page);
+
+    discard U.Route(var Owner, F.Button(87, 11, true));
+    Assert.IsTrue(U.Route(var Owner, F.Button(87, 11, false)).Message is None);
+    Assert.Equal(0, Owner.Snapshot().Offset('orders'));
+    Assert.Equal(0, Owner.Snapshot().Selected('orders'));
+    U.Close(var Owner);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TheTrackStaysAboveChildrenAndLosesCaptureWhenTheContentFits();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Area: U.Control := U.Control(
+    Id := 'notes', Kind := U.Kind.Scroll,
+    Box := F.Box(20, 10, 70, 34), Extent := 100
+  );
+  const Large: U.Control := U.Control(
+    Id := 'fill', Kind := U.Kind.Button, Parent := 'notes',
+    Box := F.Box(0, 0, 70, 90)
+  );
+  const Screen: U.Layout := F.Show(var Owner, U.Page(Controls := [Area, Large]));
+  Assert.Equal('fill', Screen.Hit(85, 12));
+  Assert.Equal('notes', Screen.Hit(88, 12));
+  discard U.Route(var Owner, F.Button(88, 12, true));
+  Assert.IsTrue(Owner.Snapshot().ScrollGrip is Some(_));
+  const Short: U.Control := Area with
+    Extent := 0;
+  end with;
+  discard F.Show(var Owner, U.Page(Controls := [Short, Large]));
+  Assert.IsTrue(Owner.Snapshot().ScrollGrip is None);
+  Assert.Equal('', Owner.Snapshot().Capture);
+  const Up: U.Delivery := U.Route(var Owner, F.Button(88, 12, false));
+  Assert.IsTrue(Up.Consumed and (Up.Message is None));
+  U.Close(var Owner);
+end procedure;
+
+end unit;
+

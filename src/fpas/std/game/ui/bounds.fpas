@@ -1,0 +1,74 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Bounds;
+
+uses Std.Graphics as G;
+
+// Return Value in the closed interval from zero through Limit.
+public function Clamp(Value: int64; Limit: int32): int32;
+requires Limit >= 0;
+ensures (Answer: int32): (Answer >= 0) and (Answer <= Limit);
+begin
+  return if Value < 0 then
+    0
+  elsif Value > (cast Limit as int64) then
+    Limit
+  else
+    cast Value as int32
+  end if;
+end function;
+
+// Return the overlap of two bounded grid rectangles A and B. Empty intersections have zero area.
+public function Intersect(A: G.Rect; B: G.Rect): G.Rect;
+ensures (Box: G.Rect): (Box.Width >= 0) and (Box.Height >= 0);
+begin
+  const X: int32 := if A.X > B.X then
+    A.X
+  else
+    B.X
+  end if;
+  const Y: int32 := if A.Y > B.Y then
+    A.Y
+  else
+    B.Y
+  end if;
+  const Right: int32 := if A.X + A.Width < B.X + B.Width then
+    A.X + A.Width
+  else
+    B.X + B.Width
+  end if;
+  const Bottom: int32 := if A.Y + A.Height < B.Y + B.Height then
+    A.Y + A.Height
+  else
+    B.Y + B.Height
+  end if;
+  if (Right <= X) or (Bottom <= Y) then
+    return G.Rect(Width := 0, Height := 0);
+  end if;
+
+  return G.Rect(X := X, Y := Y, Width := Right - X, Height := Bottom - Y);
+end function;
+
+// Return the inside of Box after reserving Margin on all sides.
+public function Inset(Box: G.Rect; Margin: int32): G.Rect;
+requires (Margin >= 0) and (Margin <= 8192);
+begin
+  const Width: int32 := Box.Width - 2 * Margin;
+  const Height: int32 := Box.Height - 2 * Margin;
+  return G.Rect(
+    X := Box.X + Margin, Y := Box.Y + Margin,
+    Width := if Width > 0 then
+      Width
+    else
+      0
+    end if,
+    Height := if Height > 0 then
+      Height
+    else
+      0
+    end if
+  );
+end function;
+
+end unit;
+

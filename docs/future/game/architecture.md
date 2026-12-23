@@ -7,7 +7,7 @@ The [SDK](../../../src/fpas/std/core.fpasproj) exports [`Std.Ui.Window`](../../p
 [`Std.Game.Host`](../../pascal/std/game/host.md) and [`Std.Game.Desktop`](../../pascal/std/game/desktop.md).
 The [2D scene](../../pascal/std/game/scene2d.md), [camera](../../pascal/std/game/camera2d.md)
 and [animation](../../pascal/std/game/animation.md) units also work without a window.
-The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves the [game UI unit](#planned-game-units) for milestone 4.
+The [namespace policy](../../specs/std-namespaces.md) separates the [game controls](../../pascal/std/game/ui.md) from desktop widgets.
 
 ## Public units
 
@@ -27,20 +27,15 @@ The [namespace policy](../../specs/std-namespaces.md#reserved-names) reserves th
 | [`Std.Game.Tilemap`](../../pascal/std/game/tilemap.md) · `game/tilemap.fpas` | Supply a logical grid, a projection and a region budget. | Project and select cells. Read terrain, edit overlays and place or remove whole buildings. |
 | [`Std.Game.Physics2D`](../../pascal/std/game/physics2d.md) · `game/physics2d.fpas` | Supply body bounds, velocity, gravity, platforms and an optional tile layer. | Advance one fixed tick. Return the body, times of impact and final contacts. |
 | [`Std.Game.Navigation`](../../pascal/std/game/navigation.md) · `game/navigation.fpas` | Supply a board snapshot, movement rules, a start and a goal or budget. | Return minimum-cost steps or reachable cells. Validate inspected regions before accepting the result. |
+| [`Std.Game.Ui`](../../pascal/std/game/ui.md) · `game/ui.fpas` | Supply an MVU view and update, a viewport and input events. | Draw controls after the scene. The window owner keeps the displayed layout and sends accepted actions to the simulation. |
 
-Keep implementation units beside their public owner in a directory with the same base name.
+Group implementation units by their public owner. The shared `game/loop/` directory contains timing, input, host and desktop services.
 Add a child to the public API only when another program needs to use it independently.
 Do not expose OS handles, C pointers, driver structures or platform conditions in application code.
 
-## Planned game units
+## Game ownership
 
 The [2D engine](engine.md) separates deterministic game rules from presentation.
-The planned path is relative to `src/fpas/std/`. The unit must have an independent use in a [reference scenario](engine.md#48-reference-scenarios) before publication.
-
-| Reserved unit | Planned path | Inputs and results |
-| --- | --- | --- |
-| `Std.Game.Ui` | `game/ui.fpas` | Map an MVU view and input to screen controls, drawing descriptions and application actions. |
-
 Keep the model, action queue and game state independent of device resources.
 The game supplies its turn rules, economy, terrain costs, world generation and save format.
 The host owns the window, renderer, textures and optional audio session.
@@ -57,11 +52,13 @@ Application
   |     |     |-- Std.Game --> Std.Time
   |     |     |-- Std.Ui.Mvu
   |     |     +-- Std.Ui.Mvu.Runner
+  |     |-- Std.Game.Ui --> Std.Ui.Mvu
+  |     |     +-- Std.Game.Scene2D
   |     |-- Std.Game.Scene2D --> Std.Game.Camera2D
   |     |-- Std.Graphics --> Std.Graphics.Vulkan --> Std.Ui.Window
   |     |-- Std.Audio
   |     +-- Std.Ui.Window
-  |-- Std.Game.Ui -----> Std.Ui.Mvu
+  |-- Std.Game.Ui
   |-- Std.Game.Scene2D --> Std.Game.Tilemap
   |-- Std.Game.Camera2D
   |-- Std.Game.Animation
@@ -79,7 +76,7 @@ Application
 - Keep the simulation and its tests free of device imports. A separate host maps committed effects to library calls.
 - Use [MVU](../../pascal/std/ui/mvu.md) for interactive state. The host owns the event loop, device lifetimes and time sources.
 - Use [grid neighbors](engine.md#44-tile-maps) for navigation. Projection, camera motion and parallax affect only the view.
-- Draw the [game UI](engine.md#47-game-ui) with the same renderer as the scene. Route input through the UI before the playfield.
+- Draw the [game UI](../../pascal/std/game/ui-input.md) with the same renderer as the scene. Route input through the UI before the playfield.
   Keep the game host independent of CUI and `Gui.Run`.
 - [Desktop renderers](../../pascal/std/ui/gui/renderers.md) remain part of the CUI host.
   [Audio widgets](../../pascal/std/ui/gui/voice.md) can display measurements supplied by an application.

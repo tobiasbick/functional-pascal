@@ -1,0 +1,203 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Geometry;
+
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Model as M;
+uses Std.Graphics as G;
+
+// Bounding boxes and input policy for one control in one view.
+public type Node = record
+  // Source control from the view.
+  public Spec: M.Control;
+  // Full rectangle in logical screen pixels.
+  public Box: G.Rect;
+  // Part of Box visible through all ancestors.
+  public Clip: G.Rect;
+  // Whether keyboard and pointer commands are available here.
+  public Enabled: boolean;
+  // True inside the modal layer.
+  public Modal: boolean;
+  // Actual scroll offset within this layout.
+  public Offset: int32;
+  // Largest allowed scroll offset for this control.
+  public Limit: int32;
+  // Current menu or list row, or minus one.
+  public Row: int64;
+
+  // Return whether Self accepts keyboard focus.
+  public function Focusable(Self: Node): boolean;
+  begin
+    return Self.Enabled and ((Self.Spec.Kind in [M.Kind.Button, M.Kind.Item]) or (Self.Row >= 0)
+      or ((Self.Spec.Kind = M.Kind.Scroll) and (Self.Limit > 0)));
+  end function;
+
+  // Return whether Self accepts vertical scrolling.
+  public function Scrollable(Self: Node): boolean;
+  begin
+    return Self.Spec.Kind in [M.Kind.List, M.Kind.Menu, M.Kind.Scroll];
+  end function;
+end record;
+
+// Vertical scroll indicator in logical screen pixels.
+public type Bar = record
+  // The full selectable strip.
+  public Track: G.Rect;
+  // The current handle inside the strip.
+  public Thumb: G.Rect;
+end record;
+
+// Return the shared painting and input geometry of Item's scroll bar, if it fits.
+public function ScrollBar(Item: Node): option of Bar;
+begin
+  const Inside: G.Rect := B.Inset(Item.Box, 1);
+  if (Item.Limit <= 0) or (Inside.Width < 5) or (Inside.Height < 3) then
+    return None;
+  end if;
+  const Track: G.Rect := G.Rect(
+    X := Inside.X + Inside.Width - 2, Y := Inside.Y,
+    Width := 2, Height := Inside.Height
+  );
+  const Span: int64 := cast Track.Height as int64;
+  const Limit: int64 := cast Item.Limit as int64;
+  const Window: int64 := if Item.Spec.Kind = M.Kind.Scroll then
+    cast (Item.Box.Height - 2 * Item.Spec.Padding) as int64
+  else
+    Span
+  end if;
+  const Size: int64 := Span * Window div (Window + Limit);
+  const Height: int64 := if Size < 2 then
+    2
+  else
+    Size
+  end if;
+  const Y: int64 := (Span - Height) * (cast Item.Offset as int64) div Limit;
+  const Thumb: G.Rect := Track with
+    Y := Track.Y + (cast Y as int32);
+    Height := cast Height as int32;
+  end with;
+  return Some(Bar(Track := Track, Thumb := Thumb));
+end function;
+
+// Return the space for Item's rows or children after padding and any scroll bar.
+public function Content(Item: Node): G.Rect;
+begin
+  const Padding: int32 := if Item.Spec.Kind in [M.Kind.List, M.Kind.Menu] then
+    1
+  else
+    Item.Spec.Padding
+  end if;
+  var Inner: G.Rect := B.Inset(Item.Box, Padding);
+  const Rail: option of Bar := ScrollBar(Item);
+  if Rail is Some(_) then
+    const Width: int32 := Rail.Unwrap().Track.X - 1 - Inner.X;
+    if Width < Inner.Width then
+      Inner.Width := Width;
+    end if;
+  end if;
+
+  return Inner;
+end function;
+
+// Frozen layout that accompanies one proposed or displayed frame.
+public type Layout = record
+  // Neutral screen transform.
+  public View: G.Viewport;
+  // Colors and metrics for the frame.
+  public Theme: M.Theme;
+  // ID of the exclusive dialog or the empty string.
+  public Modal: string;
+  // Back-to-front order of the controls.
+  public Order: array of string;
+  // Lookup table of control positions.
+  public Nodes: dict of string to Node;
+
+  // Return whether Id belongs to the active focus scope of Self.
+  public function Accepts(Self: Layout; Id: string): boolean;
+  begin
+    return (Id in Self.Nodes) and (Self.Nodes[Id].Modal = (Self.Modal <> ''));
+  end function;
+
+  // Return the foremost visible non-label target at drawable X, Y, or the empty string.
+  public function Hit(Self: Layout; X: int32; Y: int32): string;
+  begin
+    const Position: option of G.Point := Self.View.Pick(X, Y);
+    if Position is None then
+      return '';
+    end if;
+    const P: G.Point := Position.Unwrap();
+    for I: int64 := Self.Order.Length() - 1 downto 0 do
+      const Id: string := Self.Order[I];
+      const Item: Node := Self.Nodes[Id];
+      if (Item.Spec.Kind <> M.Kind.Label) and Self.Accepts(Id)
+        and Item.Clip.Contains(cast P.X as int32, cast P.Y as int32)
+      then
+        return Id;
+      end if;
+    end for;
+
+    return '';
+  end function;
+
+  // Return the displayed row at drawable X, Y in Id of Self, or minus one.
+  public function RowAt(Self: Layout; Id: string; X: int32; Y: int32): int64;
+  ensures (Index: int64): Index >= -1;
+  begin
+    if not Self.Accepts(Id) or (Self.Nodes[Id].Row < 0) then
+      return -1;
+    end if;
+    const Position: option of G.Point := Self.View.Pick(X, Y);
+    if Position is None then
+      return -1;
+    end if;
+    const P: G.Point := Position.Unwrap();
+    const Item: Node := Self.Nodes[Id];
+    if not Item.Clip.Contains(cast P.X as int32, cast P.Y as int32)
+      or not Content(Item).Contains(cast P.X as int32, cast P.Y as int32)
+    then
+      return -1;
+    end if;
+    const Relative: int64 := P.Y - (cast Item.Box.Y as int64) - 1 + (cast Item.Offset as int64);
+    const Index: int64 := Relative div (cast Self.Theme.RowHeight as int64);
+    return if Index < Item.Spec.Rows.Length() then
+      Index
+    else
+      -1
+    end if;
+  end function;
+end record;
+
+// Return whether Id can take focus in Screen, including a child reachable by scrolling.
+public function CanFocus(Screen: Layout; Id: string): boolean;
+begin
+  if not Screen.Accepts(Id) or not Screen.Nodes[Id].Focusable() then
+    return false;
+  end if;
+  const Target: Node := Screen.Nodes[Id];
+  if Target.Clip.Width > 0 then
+    return true;
+  end if;
+
+  var Reach: G.Rect := Target.Box;
+  var Parent: string := Target.Spec.Parent;
+  while Parent <> '' do
+    const Item: Node := Screen.Nodes[Parent];
+    // Carry the span reachable at any permitted offset through each fixed and scrolling clip.
+    if Item.Spec.Kind = M.Kind.Scroll then
+      Reach.Y := Reach.Y + Item.Offset - Item.Limit;
+      Reach.Height := Reach.Height + Item.Limit;
+    end if;
+
+    Reach := B.Intersect(Reach, Content(Item));
+    if Reach.Width = 0 then
+      return false;
+    end if;
+
+    Parent := Item.Spec.Parent;
+  end while;
+
+  return B.Intersect(Reach, Screen.View.Crop).Width > 0;
+end function;
+
+end unit;
+

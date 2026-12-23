@@ -1,0 +1,177 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Orders;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+
+uses Harbor.Manifest as M;
+uses Harbor.Panels as P;
+
+type Reply = U.Reply of M.Action;
+
+// Return the controls for Model, with Local state at the visible crop of Port.
+public function View(Model: M.Model; Local: U.State; Port: G.Viewport): U.Page;
+requires Port.IsValid();
+begin
+  var Items: array of U.Control := P.Header(Model, Local, Port);
+  if not Local.IsOpen('hidden') then
+    Items := Items + P.Hold(Model, Local);
+  end if;
+
+  if Local.IsOpen('menu') then
+    Items := Items + [P.Menu()];
+  end if;
+
+  if Local.Modal <> '' then
+    Items := Items + P.Dialog(Local);
+  end if;
+
+  return U.Page(Controls := Items, Theme := U.Theme(RowHeight := 18, WheelStep := 28));
+end function;
+
+function Index(Name: string): int64;
+begin
+  for I: int64 := 0 to 2 do
+    if Name = M.Goods(I) then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function Deliver(Model: M.Model; Cargo: int64; Dock: int64): Reply;
+begin
+  if not Model.Accepts(Cargo, Dock) then
+    return Reply(Changes := [U.Change.Panel('reject', true)]);
+  end if;
+  const Next: M.Model := M.Apply(Model, M.Action.Deliver(Cargo, Dock));
+  var Choice: int64 := if Next.Need(Dock) >= 0 then
+    Next.Need(Dock)
+  else
+    Cargo
+  end if;
+  for I: int64 := 0 to 2 do
+    if Next.Stock[Choice] = 0 then
+      Choice := (Choice + 1) mod 3;
+    end if;
+  end for;
+
+  return Reply(
+    Changes := [
+      U.Change.Panel('reject', false),
+      U.Change.Select('orders', Dock),
+      U.Change.Select('goods', Choice)
+    ], Action := Some(M.Action.Deliver(Cargo, Dock))
+  );
+end function;
+
+function Activate(Id: string; Local: U.State; Model: M.Model): Reply;
+begin
+  case Id of
+    when 'menu':
+      const Focus: string := if Local.IsOpen('menu') then
+        'menu'
+      else
+        'options'
+      end if;
+      return Reply(
+        Changes := [U.Change.Panel('menu', not Local.IsOpen('menu')), U.Change.Focus(Focus)]
+      );
+    when 'cargo':
+      return Reply(
+        Changes := [
+          U.Change.Panel('hidden', not Local.IsOpen('hidden')),
+          U.Change.Panel('menu', false)
+        ]
+      );
+    when 'guide':
+      return Reply(Changes := [U.Change.Panel('menu', false), U.Change.Open('manual')]);
+    when 'zoom':
+      return Reply(Action := Some(M.Action.Zoom));
+    when 'back', 'cancel':
+      return Reply(Changes := [U.Change.Dismiss]);
+    when 'send':
+      if Model.Total() = 6 then
+        return Reply(Changes := [U.Change.Open('restart')]);
+      end if;
+
+      return Reply(
+        Changes := [
+          U.Change.Select('load', Local.Selected('goods')),
+          U.Change.Select('destination', Model.Port), U.Change.Open('ship')
+        ]
+      );
+    when 'confirm':
+      if Local.Modal = 'restart' then
+        return Reply(
+          Changes := [
+            U.Change.Dismiss, U.Change.Select('goods', 0), U.Change.Select('orders', 0),
+            U.Change.Panel('reject', false)
+          ], Action := Some(M.Action.Restart)
+        );
+      end if;
+      const Sent: Reply := Deliver(Model, Local.Selected('load'), Local.Selected('destination'));
+      return Sent with
+        Changes := [U.Change.Dismiss] + Sent.Changes;
+      end with;
+    else
+      const Cargo: int64 := Index(Id);
+      if Cargo >= 0 then
+        return Reply(Changes := [U.Change.Select('goods', Cargo), U.Change.Panel('reject', false)]);
+      end if;
+  end case;
+
+  return Reply();
+end function;
+
+function Choose(Id: string; Row: int64): Reply;
+begin
+  if Id = 'orders' then
+    return Reply(
+      Changes := [U.Change.Panel('reject', false)],
+      Action := Some(M.Action.Select(Row))
+    );
+  end if;
+
+  if Row = 2 then
+    return Reply(Close := true);
+  end if;
+  const Dialog: string := if Row = 0 then
+    'manual'
+  else
+    'restart'
+  end if;
+  return Reply(
+    Changes := [U.Change.Panel('menu', false), U.Change.Focus('menu'), U.Change.Open(Dialog)]
+  );
+end function;
+
+// Interpret Item with Local and the current Model. Project a drop through the actual Display.
+public function Update(Item: U.Signal; Local: U.State; Model: M.Model; Display: S.Display): Reply;
+begin
+  case Item of
+    when U.Signal.Activate(const Id: string):
+      return Activate(Id, Local, Model);
+    when U.Signal.Choose(const Id: string, const Row: int64):
+      return Choose(Id, Row);
+    when U.Signal.Drop(const Source: string, const Target: string, const X: int32, const Y: int32):
+      var Dock: int64 := Model.Port;
+      if Target <> 'pier' then
+        const Cell: option of T.Cell := Display.PickCell(X, Y);
+        Dock := if Cell is Some(_) then
+          M.PortAt(Cell.Unwrap())
+        else
+          -1
+        end if;
+      end if;
+
+      return Deliver(Model, Index(Source), Dock);
+  end case;
+end function;
+
+end unit;
+

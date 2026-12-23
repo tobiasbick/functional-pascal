@@ -1,0 +1,196 @@
+// [Documentation](../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui.Arrangement as L;
+uses Std.Game.Ui.Focus as Focus;
+uses Std.Game.Ui.Font as Font;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Game.Ui.Paint as Paint;
+uses Std.Game.Ui.Routing as R;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+// Role of a game control.
+public type Kind = M.Kind;
+
+// Anchor relative to the parent or screen crop.
+public type Align = M.Align;
+
+// Placement of immediate children.
+public type Flow = M.Flow;
+
+// Colors and pixel metrics of one page.
+public type Theme = M.Theme;
+
+// One named element in the UI view.
+public type Control = M.Control;
+
+// All elements and styling of a proposed frame.
+public type Page = M.Page;
+
+// Reason a game UI description could not be drawn.
+public type UiError = M.UiError;
+
+// Focus, selection, scrolling and capture owned by the UI.
+public type State = I.State;
+
+// One local change requested by the application.
+public type Change = I.Change;
+
+// One user intent for the application.
+public type Signal = I.Signal;
+
+// Routing decision and optional intent for one window event.
+public type Delivery = I.Delivery;
+
+// A frozen screen layout with the viewport used to draw it.
+public type Layout = Geo.Layout;
+
+// One measured control in a layout.
+public type Node = Geo.Node;
+
+// The built-in font and its shared white texel.
+public type Bitmap = Font.Bitmap;
+
+// Return a validated screen layout for Content at View using the scroll and selection state in Local.
+public function Arrange(Content: Page; View: G.Viewport; Local: State): result of (Layout, UiError);
+ensures (Value: result of (Layout, UiError)): not Value.IsOk()
+  or (Value.Unwrap().Order.Length() = Content.Controls.Length());
+begin
+  return L.Arrange(Content, View, Local);
+end function;
+
+// Append Screen in front of World with the current Local feedback. Return a scene without device handles.
+public function Draw(World: S.Scene; Screen: Layout; Local: State): result of (S.Scene, UiError);
+ensures (Value: result of (S.Scene, UiError)): not Value.IsOk()
+  or (Value.Unwrap().Hud.Length() >= World.Hud.Length());
+begin
+  return Paint.Draw(World, Screen, Focus.Match(Local, Screen));
+end function;
+
+// An MVU session owned by the window thread, separate from the simulation clock.
+public type Session = R.Session;
+
+// Commit Screen on Owner only if Report confirms that its viewport reached the display.
+// Return false on retry, failure or a mismatched viewport.
+public function Present(var Owner: Session; Screen: Layout; Report: G.Report): boolean;
+requires Owner.IsOpen();
+ensures (Shown: boolean): not Shown or (Owner.Displayed() is Some(_));
+begin
+  if (Report.Status <> G.Status.Presented) or (Report.View <> Some(Screen.View)) then
+    return false;
+  end if;
+
+  discard R.Send(var Owner, R.Message.Present(Screen));
+  return true;
+end function;
+
+// Route Event on Owner against its last accepted frame. Return the decision before routing to the world.
+public function Route(var Owner: Session; Event: W.Event): Delivery;
+requires Owner.IsOpen();
+ensures (Result: Delivery): (Result.Message is None) or Result.Consumed;
+begin
+  return R.Send(var Owner, R.Message.Input(Event));
+end function;
+
+// Apply Request to Owner before the next input. Request a redraw to display the change.
+public procedure Apply(var Owner: Session; Request: Change);
+requires Owner.IsOpen();
+begin
+  discard R.Send(var Owner, R.Message.Request(Request));
+end procedure;
+
+// End input admission for Owner. Repeated calls have no effect.
+public procedure Close(var Owner: Session);
+ensures not Owner.IsOpen();
+begin
+  R.Close(var Owner);
+end procedure;
+
+// The application's decision for one signal. TAction belongs to the game.
+public type Reply of TAction = record
+  // Local requests in commit order, independent of the simulation.
+  public Changes: array of Change := [];
+  // Optional accepted simulation command.
+  public Action: option of TAction := None;
+  // Close the owner window after applying local requests.
+  public Close: boolean := false;
+end record;
+
+// View and update callbacks for a game with model TModel and input TAction.
+public type Binding of (TModel, TAction) = record
+  // Local state for the first frame.
+  public Initial: State := State();
+  // Describe controls for Model, the current Local state and neutral Viewport.
+  public View: function(Model: TModel; Local: State; Viewport: G.Viewport): Page;
+  // Interpret Item with Local state, the committed Model and the displayed scene Display.
+  public Update: function(
+    Item: Signal;
+    Local: State;
+    Model: TModel;
+    Display: S.Display
+  ): Reply of TAction;
+end record;
+
+// Result of dispatching one UI event, with an ordered action of type TAction when accepted.
+public type Decision of TAction = record
+  // Suppress world input for this event.
+  public Consumed: boolean;
+  // Request one screen refresh.
+  public Redraw: boolean;
+  // Optional accepted action with its replay position.
+  public Input: option of Game.Action of TAction := None;
+  // The application requested a window close.
+  public Close: boolean := false;
+end record;
+
+// Dispatch Event to Owner with Controls for the current Model and displayed scene Display.
+// Give the accepted TAction the simulation Target and Sequence supplied by the caller.
+// TModel is the committed game model. Return the decision before mapping world input.
+public function Dispatch of (TModel, TAction)(
+  var Owner: Session;
+  Controls: Binding of (TModel, TAction);
+  Event: W.Event;
+  Model: TModel;
+  Display: option of S.Display;
+  Target: int64;
+  Sequence: int64
+): Decision of TAction;
+requires Owner.IsOpen() and (Target > 0) and (Sequence >= 0);
+ensures (Value: Decision of TAction): (Value.Input is None) or Value.Consumed;
+begin
+  const Sent: Delivery := Route(var Owner, Event);
+  var Result: Decision of TAction := Decision(Consumed := Sent.Consumed, Redraw := Sent.Redraw);
+  if (Sent.Message is None) or (Display is None) or (Owner.Displayed() is None)
+    or (Owner.Displayed().Unwrap().View <> Display.Unwrap().View)
+  then
+    return Result;
+  end if;
+  const Response: Reply of TAction := Controls.Update(
+    Sent.Message.Unwrap(),
+    Owner.Snapshot(),
+    Model,
+    Display.Unwrap()
+  );
+  for Request: Change in Response.Changes do
+    Apply(var Owner, Request);
+    Result.Redraw := true;
+  end for;
+
+  Result.Close := Response.Close;
+  if (Response.Action is Some(_)) and not Result.Close then
+    Result.Input := Some(
+      Game.Action(Target := Target, Sequence := Sequence, Value := Response.Action.Unwrap())
+    );
+  end if;
+
+  return Result;
+end function;
+
+end unit;
+

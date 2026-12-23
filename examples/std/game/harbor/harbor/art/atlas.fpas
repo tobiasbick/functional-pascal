@@ -1,0 +1,114 @@
+// [Documentation](../../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Art.Atlas;
+
+uses Std.Game.Scene2D as S;
+
+uses Harbor.Art.Ink as I;
+uses Harbor.Art.Islands as Islands;
+
+procedure Sea(var Page: I.Sheet);
+begin
+  I.Box(var Page, 0, 0, 96, 96, $146681);
+  var Seed: int32 := 42;
+  for N: int32 := 0 to 177 do
+    Seed := (Seed * 347 + 107) mod 65521;
+    const X: int32 := Seed mod 79;
+    const Y: int32 := (Seed div 79) mod 95;
+    const W: int32 := 2 + Seed mod 14;
+    const Color: int64 := if N mod 3 = 0 then
+      $18748b
+    else
+      $135f7e
+    end if;
+    I.Box(var Page, X, Y, W, 1, Color);
+    if N mod 7 = 0 then
+      I.Box(var Page, X + 2, Y + 1, W - 1, 1, $2b8a9b);
+    end if;
+  end for;
+end procedure;
+
+procedure Ship(var Page: I.Sheet);
+begin
+  I.Oval(var Page, 122, 26, 15, 3, $0e465f);
+  I.Box(var Page, 104, 24, 8, 1, $a8ded0);
+  I.Box(var Page, 108, 27, 8, 1, $63c1c2);
+  I.Box(var Page, 112, 29, 19, 1, $318a9b);
+  for Row: int32 := 0 to 5 do
+    I.Box(
+      var Page, 108 + Row, 21 + Row, 30 - 2 * Row, 1, if Row < 2 then
+        $ffb052
+      else
+        $803e34
+      end if
+    );
+  end for;
+
+  I.Box(var Page, 121, 2, 2, 21, $633749);
+  I.Box(var Page, 122, 2, 8, 3, $f24c42);
+  for Y: int32 := 0 to 12 do
+    const Width: int32 := 1 + Y * 3 div 4;
+    I.Box(var Page, 121 - Width, 6 + Y, Width, 1, $ffe7ab);
+    I.Box(var Page, 124, 7 + Y, Width, 1, $fff5d5);
+    I.Dot(var Page, 124 + Width, 7 + Y, $deb38d);
+  end for;
+
+  I.Box(var Page, 110, 19, 11, 1, $d49267);
+end procedure;
+
+procedure Cargo(var Page: I.Sheet; X: int32; Color: int64);
+begin
+  I.Box(var Page, X, 2, 12, 12, $502f3b);
+  I.Box(var Page, X + 1, 3, 10, 9, Color);
+  I.Box(var Page, X + 1, 3, 10, 1, $ffe59c);
+  I.Box(var Page, X + 1, 4, 1, 7, $ffd178);
+  for N: int32 := 0 to 7 do
+    I.Dot(var Page, X + 2 + N, 4 + N, $844939);
+    I.Dot(var Page, X + 9 - N, 4 + N, $844939);
+  end for;
+end procedure;
+
+procedure Flag(var Page: I.Sheet; Index: int32);
+begin
+  const X: int32 := 148 + Index * 20;
+  const Rows: array of int64 := case Index of
+    when 0: [2, 6, 2, 2, 7];
+    when 1: [7, 1, 7, 4, 7];
+    else [7, 1, 7, 1, 7];
+  end case;
+  I.Box(var Page, X + 1, 20, 14, 15, $122d42);
+  I.Box(var Page, X, 21, 16, 13, $122d42);
+  I.Box(var Page, X + 2, 21, 12, 13, $ffc05a);
+  I.Box(var Page, X + 1, 22, 14, 11, $ffc05a);
+  for Y: int32 := 0 to 4 do
+    for A: int32 := 0 to 2 do
+      if ((Rows[cast Y as int64] shr (cast (2 - A) as int64)) and 1) <> 0 then
+        I.Box(var Page, X + 5 + A * 2, 23 + Y * 2, 2, 2, $153245);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Return one generated atlas containing the repeating sea, islands, vessel, cargo and pier signs.
+public function Make(): S.Asset;
+ensures (Value: S.Asset): Value.Image.IsValid();
+begin
+  var Page: I.Sheet := I.Blank();
+  Sea(var Page);
+  Ship(var Page);
+  Cargo(var Page, 148, $c77952);
+  Cargo(var Page, 164, $ffbc39);
+  Cargo(var Page, 180, $80dad4);
+  I.Box(var Page, 208, 0, 3, 2, $97d3c7);
+  I.Box(var Page, 216, 0, 1, 1, $ffcf6a);
+  I.Box(var Page, 222, 0, 1, 1, $eaffd7);
+  for Index: int32 := 0 to 2 do
+    Flag(var Page, Index);
+    Islands.Island(var Page, 56 + Index * 112, 156, Index);
+  end for;
+
+  return I.Asset(Page);
+end function;
+
+end unit;
+

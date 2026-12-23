@@ -1,0 +1,229 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Paint;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Font as Font;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Ink as Ink;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Graphics as G;
+
+function TextColor(Item: Geo.Node; Style: M.Theme; Active: boolean): G.Color;
+begin
+  return if not Item.Enabled then
+    Style.Muted
+  elsif Active then
+    Style.Surface
+  else
+    Style.Ink
+  end if;
+end function;
+
+procedure Rows(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
+begin
+  const Height: int32 := Style.RowHeight;
+  const Inside: G.Rect := Geo.Content(Item);
+  const Clip: G.Rect := B.Intersect(Inside, Item.Clip);
+  const Start: int32 := Item.Offset div Height;
+  const Top: int32 := Inside.Y - (Item.Offset mod Height);
+  for Index: int32 := Start to (cast Item.Spec.Rows.Length() as int32) - 1 do
+    const Y: int32 := Top + (Index - Start) * Height;
+    if (Y >= Clip.Y + Clip.Height) or Out.Full then
+      break;
+    end if;
+    const N: int64 := cast Index as int64;
+    const Box: G.Rect := G.Rect(X := Inside.X, Y := Y, Width := Inside.Width, Height := Height);
+    const Selected: boolean := Item.Enabled and (Item.Row = N)
+      and ((Item.Spec.Kind = M.Kind.List) or (Local.Focus = Item.Spec.Id));
+    const Hot: boolean := Item.Enabled and (Local.Hover = Item.Spec.Id) and (Local.HoverRow = N);
+    if Selected or Hot then
+      Ink.Fill(
+        var Out, Box, Clip, if Selected then
+          Style.Accent
+        else
+          Style.Hot
+        end if
+      );
+    end if;
+    const Text: G.Rect := Box with
+      X := Box.X + 4;
+    end with;
+    Ink.Write(
+      var Out, Item.Spec.Rows[N], Style.Scale, TextColor(Item, Style, Selected),
+      Text, B.Intersect(Clip, Box), Item.Spec.Kind = M.Kind.Menu
+    );
+  end for;
+end procedure;
+
+procedure ScrollBar(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
+begin
+  const Rail: option of Geo.Bar := Geo.ScrollBar(Item);
+  if Rail is Some(_) then
+    const Active: boolean := (Local.Capture = Item.Spec.Id) and (Local.ScrollGrip is Some(_));
+    Ink.Fill(var Out, Rail.Unwrap().Track, Item.Clip, Style.Edge);
+    Ink.Fill(
+      var Out, Rail.Unwrap().Thumb, Item.Clip, if Active then
+        Style.Accent
+      else
+        Style.Muted
+      end if
+    );
+  end if;
+end procedure;
+
+procedure Control(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
+begin
+  const Spec: M.Control := Item.Spec;
+  if Item.Clip.Width = 0 then
+    return;
+  end if;
+
+  if Spec.Kind = M.Kind.Label then
+    const Color: G.Color := if Spec.Highlight and Item.Enabled then
+      Style.Accent
+    else
+      TextColor(Item, Style, false)
+    end if;
+    Ink.Write(var Out, Spec.Text, Style.Scale, Color, Item.Box, Item.Clip, false);
+    return;
+  end if;
+  const Hover: boolean := Item.Enabled and (Local.Hover = Spec.Id);
+  const Active: boolean := Item.Enabled and (Spec.Highlight
+    or ((Local.Capture = Spec.Id) and Hover) or (Hover and Local.Dragging and (Spec.Kind =
+    M.Kind.Slot)));
+  const Edge: G.Color := if Item.Enabled and ((Local.Focus = Spec.Id) or (Spec.Kind =
+    M.Kind.Dialog))
+  then
+    Style.Accent
+  elsif Hover then
+    Style.Muted
+  else
+    Style.Edge
+  end if;
+  const Face: G.Color := if Spec.Kind in [M.Kind.Panel, M.Kind.Dialog, M.Kind.Scroll] then
+    Style.Surface
+  elsif Active then
+    Style.Accent
+  elsif Hover and not Item.Scrollable() then
+    Style.Hot
+  else
+    Style.Face
+  end if;
+  Ink.Frame(var Out, Item.Box, Item.Clip, Edge, Face);
+  if Spec.Kind in [M.Kind.Button, M.Kind.Item, M.Kind.Slot] then
+    if Active and (Local.Focus = Spec.Id) then
+      Ink.Frame(var Out, B.Inset(Item.Box, 1), Item.Clip, Style.Surface, Face);
+    end if;
+
+    Ink.Write(
+      var Out, Spec.Text, Style.Scale, TextColor(Item, Style, Active),
+      B.Inset(Item.Box, 1), Item.Clip, true
+    );
+  elsif Spec.Kind in [M.Kind.List, M.Kind.Menu] then
+    Rows(var Out, Item, Style, Local);
+  end if;
+
+  if Item.Scrollable() then
+    ScrollBar(var Out, Item, Style, Local);
+  end if;
+end procedure;
+
+procedure FloatText(var Out: Ink.Batch; Screen: Geo.Layout; Local: I.State);
+begin
+  const Drag: boolean := Local.Dragging and (Local.Capture in Screen.Nodes);
+  const Id: string := if Drag then
+    Local.Capture
+  else
+    Local.Hover
+  end if;
+  const At: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+  if not Screen.Accepts(Id) or (At is None) or (not Drag and (Local.Capture <> '')) then
+    return;
+  end if;
+  const Spec: M.Control := Screen.Nodes[Id].Spec;
+  const Text: string := if Drag then
+    Spec.Text
+  else
+    Spec.Tip
+  end if;
+  if (Text = '') and not Drag then
+    return;
+  end if;
+
+  const Style: M.Theme := Screen.Theme;
+  const Size: G.Point := Font.Bitmap.Measure(Text, Style.Scale);
+  const Crop: G.Rect := Screen.View.Crop;
+  const Width: int32 := B.Clamp(Size.X + 10, Crop.Width);
+  const Height: int32 := B.Clamp(Size.Y + 8, Crop.Height);
+  const X: int32 := Crop.X + B.Clamp(
+    At.Unwrap().X - (cast Crop.X as int64) + 7,
+    Crop.Width - Width
+  );
+  const Top: int64 := At.Unwrap().Y - (cast Crop.Y as int64);
+  const Desired: int64 := if Top + 9 + (cast Height as int64) <= (cast Crop.Height as int64) then
+    Top + 9
+  else
+    Top - 6 - (cast Height as int64)
+  end if;
+  const Y: int32 := Crop.Y + B.Clamp(Desired, Crop.Height - Height);
+  const Box: G.Rect := G.Rect(X := X, Y := Y, Width := Width, Height := Height);
+  Ink.Frame(
+    var Out, Box, Crop, Style.Accent, if Drag then
+      Style.Accent
+    else
+      Style.Surface
+    end if
+  );
+  Ink.Write(
+    var Out, Text, Style.Scale, if Drag then
+      Style.Surface
+    else
+      Style.Ink
+    end if, Box, Crop, true
+  );
+end procedure;
+
+// Append Screen after World, using Local for transient input feedback. Return a device-free scene.
+public function Draw(
+  World: S.Scene;
+  Screen: Geo.Layout;
+  Local: I.State
+): result of (S.Scene, M.UiError);
+ensures (Value: result of (S.Scene, M.UiError)): not Value.IsOk()
+  or (Value.Unwrap().Hud.Length() >= World.Hud.Length());
+begin
+  var Out: Ink.Batch := Ink.Batch();
+  for Sprite: S.Sprite in World.Hud do
+    Out.Taken[Sprite.Id] := true;
+  end for;
+
+  for Id: string in Screen.Order do
+    const Item: Geo.Node := Screen.Nodes[Id];
+    if Item.Spec.Kind = M.Kind.Dialog then
+      Ink.Fill(var Out, Screen.View.Crop, Screen.View.Crop, Screen.Theme.Shade);
+    end if;
+
+    Control(var Out, Item, Screen.Theme, Local);
+    if Out.Full then
+      return Error(M.UiError.TooLarge);
+    end if;
+  end for;
+
+  FloatText(var Out, Screen, Local);
+  if Out.Full then
+    return Error(M.UiError.TooLarge);
+  end if;
+
+  return Ok(
+    World with
+      Hud := World.Hud + List.Finish(Out.Sprites);
+    end with
+  );
+end function;
+
+end unit;
+

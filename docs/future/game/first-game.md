@@ -4,7 +4,7 @@ Expand the [real-time settlement scenario](engine.md#48-reference-scenarios) int
 Start with a short playable scenario. The scenario below tests the engine. The final game design remains open.
 
 Use [tile maps](../../pascal/std/game/tilemap.md) and the [2D camera](../../pascal/std/game/camera2d.md).
-Use [navigation](../../pascal/std/game/navigation.md) for routes and the [planned UI unit](architecture.md#planned-game-units) for controls.
+Use [navigation](../../pascal/std/game/navigation.md) for routes and the [game UI](../../pascal/std/game/ui.md) for controls.
 Keep lamp production, reservations, visibility, region generation and the save format in the game.
 
 ## First playable cycle
@@ -22,7 +22,7 @@ Light reveals a new path. The player chooses which path to maintain with a limit
 | 5.5 | Extend the path into a second region. Turn a beacon off and on. | Visibility and route access change on the correct tick. Existing workers can return safely. |
 | 5.6 | Save during a delivery, quit and resume. | The same later actions give the same cargo, charge, route, visibility and inventory. |
 
-Use the [game UI](engine.md#47-game-ui) for the building menu, stock display and carrier orders.
+Use the [game input binding](../../pascal/std/game/ui-input.md) for the building menu, stock display and carrier orders.
 Keep the controls fixed while the camera moves. A click on a control must never place a building underneath it.
 Keep the end state playable. Let the player recover a lamp or reroute a carrier after a beacon goes dark.
 Prove this cycle on a finite map before adding world generation.

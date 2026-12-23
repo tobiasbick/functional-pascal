@@ -2,14 +2,15 @@
 
 Milestone 4 covers 2D games only. Target side-scrollers, turn-based strategy and real-time settlement simulations.
 [`Std.Game`](../../pascal/std/game.md) provides the deterministic session.
-The [game UI unit](architecture.md#planned-game-units) has a [reserved name](../../specs/std-namespaces.md#reserved-names).
+The [game UI](../../pascal/std/game/ui.md) handles interaction in the same window as the scene.
 
 [Night Mail](../../pascal/std/game/courier.md) connects the session to the [game host](../../pascal/std/game/host.md).
 The example moves a character between two points, follows it with the camera and plays one footstep per ground contact.
 [Lantern Isles](../../pascal/std/game/isles.md) uses the same host to edit two maps in four views.
 The [Night Mail delivery](../../pascal/std/game/jump.md) uses the [collision world](#45-movement-and-collisions).
 [Travel mode](../../pascal/std/game/travel.md) uses [navigation](#46-navigation) to plan and price a route.
-The next step is [4.7. Game UI](#47-game-ui). The [three playable scenarios](#48-reference-scenarios) combine these capabilities.
+[Harbor Lights](../../pascal/std/game/harbor.md) uses panels, keyboard commands and drag and drop over a live chart.
+The next step is [4.8. Reference scenarios](#48-reference-scenarios).
 
 ## 4.1. Tick and input
 
@@ -288,20 +289,51 @@ Run [Lantern Isles](../../pascal/std/game/travel.md#run-the-example) with `fpas 
 
 ## 4.7. Game UI
 
-Use `Std.Game.Ui` with [MVU](../../pascal/std/ui/mvu.md) for a heads-up display (HUD), menus, panels, dialogs and tooltips.
-Draw the UI after the world with `Std.Graphics` in the same window and event loop.
+[`Std.Game.Ui`](../../pascal/std/game/ui.md) draws a heads-up display (HUD), controls, menus, tooltips and dialogs.
+The [desktop loop](../../pascal/std/game/desktop.md#connect-game-controls) appends the controls after the scene in the same window.
+One bitmap atlas provides text, fallback characters and solid colors. Text measurement and drawing share the same advances.
+Each control uses the visible intersection of its ancestors. Pan and zoom affect only the world.
 
-1. Provide layout, themes, text, buttons, lists and scroll areas. Start with a bitmap font atlas and a fallback glyph.
-   Measure and draw text with the same metrics. Clip child controls to their visible area.
-2. Keep screen coordinates independent of camera zoom. Use the displayed layout for hit testing after a resize.
-3. Give a modal dialog exclusive input until it closes. Otherwise, send pointer events to the control that captured the pointer.
-   Track keyboard focus. Support drag and drop. Cancel a drag and release capture on focus loss.
-   Pass only unconsumed input to the world when no dialog blocks it.
-4. Turn accepted game commands into ordered actions. Keep hovering, scrolling and opening a panel independent of simulation time.
+An [MVU session](../../pascal/std/game/ui-input.md) handles focus, selection, scrolling, pointer capture and modal input.
+Only a successful presentation replaces the layout for input. A captured gesture stays with its control until release or cancellation.
+The world receives unconsumed events. Accepted commands enter the simulation in event order.
+Hovering, scrolling and opening a panel require no turn. A modal dialog leaves the real-time clock running.
 
-Click a button over a map cell. Only the button must react.
-Drag an item across the map, then cancel. Check that the inventory and the map stay unchanged.
-Open a modal dialog over a running scene and check keyboard navigation, focus restoration and blocked world input.
+### Game UI verification
+
+The checks used the working tree based on `5afa26fa9` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL 2.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the WSL software driver.
+Use the [UI tests](../../pascal/std/game/testing.md#check-game-controls) and [native window commands](../../pascal/std/game/testing.md#test-a-native-window).
+Run [Harbor Lights](../../pascal/std/game/harbor.md#run-the-example) with `fpas run main.fpas --` and the listed arguments.
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| [Button program](../../pascal/std/game/ui.md#try-a-button-without-a-window) | Draw a five-letter button and activate it with a scaled pointer. | The HUD used seven sprites and printed `Open the guide`. |
+| `verify.cmd full` and `sh ./verify full` | Rebuild the SDK. Check every project, documentation example and workspace test. | All 56 projects and seven CTests passed on both systems. Windows passed 3037 workspace tests. WSL passed 3083. |
+| UI tests | Compare the layout, font, clips and input with the displayed frame. | All 28 tests passed on Win32, Wayland and X11. All 38318 points matched the expected target and row. |
+| [Game and device tests](../../pascal/std/game/testing.md#test-a-native-window) | Run with a window and audio in development and release modes. | All 140 tests passed in both modes on Win32, Wayland and X11. The [silent probes](../../pascal/std/audio/examples.md#play-on-a-device) reported 48000 Hz stereo on both systems. |
+| `fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj` | Check the public reference and private units. Build each example outside the checkout. | All 12 tests passed in both modes with `FPAS_TEST_GAME` set to `yes`, `wayland` and `x11`. |
+| `--once --turns` and `--once --guide` | Show the chart with controls and then with a modal guide in a separate window. | Each backend displayed both views with two uploads and two draw calls. The idle turn stayed at step zero. |
+| `--headless` | Open a guide over a cell. Cancel a drag and reject a wrong crate before the six deliveries. | Both systems recorded six turns, six deliveries and zero chart clicks. |
+| `--headless` with simulated elapsed time | Block chart clicks and zoom during a dialog. Confirm the delivery with Tab and Enter. | Three ticks passed before confirmation. Tick four recorded one delivery. Focus returned to the dispatch button. |
+| `--turns` on Win32 | Cancel a drag, confirm a shipment, resize, drop another crate, zoom and use the guide and list. | Four UI commands delivered two crates, zoomed and selected Sun Cape. The chart received no click. The scale changed from three to one. |
+| Paired commands on Win32 | Send two zoom clicks. Pair one zoom click with the Z key in both orders. | Each pair advanced exactly one step. The three pairs preserved the zoom and took the game from step four to step seven. |
+| `--turns --x11` on a separate Xvfb display | Cancel a drag, drop two crates, select an island, reject wrong cargo and resize. | Two UI commands and one chart click took three steps. The list and chart selected the same island. The frame used two draw calls. |
+| `--turns --x11` with all six orders | Complete every order, then confirm **New voyage**. | All six crates appeared on the piers. Step seven restored all six to the hold. The chart received no click. |
+| [Keyboard voyage](../../pascal/std/game/harbor.md#complete-a-voyage-with-the-keyboard) in release mode | Select both other islands and confirm all six shipments without a pointer. | Eight ordered actions took eight turns. All three ports received two crates. The chart received no click. |
+| `--turns --guide --x11` in release mode | Drag the scroll handle outside the panel. Go back to the top and repeat after resizing. | The first and restored images matched byte for byte. The guide showed the last lines at both sizes. No game action or step occurred. |
+| `--guide --x11` with live ticks | Scroll the guide, block chart input, close the guide and confirm one order with the keyboard. | The clock advanced through both dialogs. One command delivered one crate. The chart received no click and kept zoom one. |
+
+### Game UI failure checks
+
+- A duplicate atlas name fails before opening a window. An invalid dialog returns `Controls(InvalidDialog)`.
+  A second run in the same process displayed five controls at step zero.
+- A deferred resize and a mismatched report kept the previous hit targets.
+  A changed list row, a removed source, focus loss and overflow each cancelled capture without an action.
+- A frame with 16384 visible glyphs succeeded. One more glyph returned `TooLarge` without publishing a partial overlay.
+- Pressing a scroll bar over a menu entry must never confirm the entry. The handle kept capture outside the menu.
+  The full-height drag reached the last row. A click at the top returned to the first row without sending a command.
 
 ## 4.8. Reference scenarios
 

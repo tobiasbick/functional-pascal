@@ -1,0 +1,137 @@
+// [Documentation](../../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Art.Islands;
+
+uses Harbor.Art.Ink as I;
+
+procedure Tree(var Page: I.Sheet; X: int32; Y: int32; Small: boolean);
+begin
+  I.Oval(var Page, X + 2, Y, 6, 2, $49834f);
+  I.Box(var Page, X - 1, Y - 7, 3, 8, $704736);
+  const Count: int32 := if Small then
+    1
+  else
+    2
+  end if;
+  for Layer: int32 := 0 to Count do
+    const Top: int32 := Y - 4 - 5 * Layer;
+    I.Roof(var Page, X, Top + 1, 7 - Layer, 11, $144c45);
+    I.Roof(var Page, X - 1, Top - 1, 5 - Layer, 10, $25845b);
+    I.Roof(var Page, X - 2, Top - 2, 3 - Layer, 8, $55b052);
+  end for;
+end procedure;
+
+procedure House(var Page: I.Sheet; X: int32; Y: int32; Color: int64);
+begin
+  I.Oval(var Page, X + 4, Y, 15, 3, $528252);
+  I.Box(var Page, X - 10, Y - 14, 21, 15, $763e32);
+  I.Box(var Page, X - 9, Y - 13, 18, 12, $ffe7a4);
+  I.Box(var Page, X + 5, Y - 13, 5, 12, $e19a63);
+  I.Box(var Page, X - 6, Y - 8, 5, 8, $77402f);
+  I.Box(var Page, X - 5, Y - 6, 3, 6, $b26039);
+  I.Box(var Page, X + 1, Y - 9, 4, 5, $693a36);
+  I.Box(var Page, X + 2, Y - 8, 2, 3, $ffbc48);
+  I.Box(var Page, X + 5, Y - 22, 4, 11, $763e32);
+  I.Box(var Page, X + 5, Y - 21, 2, 6, $f19d76);
+  I.Roof(var Page, X, Y - 12, 13, 13, $873541);
+  I.Roof(var Page, X, Y - 14, 11, 12, Color);
+  I.Roof(var Page, X - 3, Y - 15, 6, 8, $ff9a4a);
+  I.Box(var Page, X - 11, Y - 14, 21, 1, $ffbd6b);
+end procedure;
+
+procedure Beacon(var Page: I.Sheet; X: int32; Y: int32);
+begin
+  I.Oval(var Page, X + 2, Y, 10, 3, $707347);
+  for Row: int32 := 0 to 28 do
+    const Radius: int32 := 4 + Row div 10;
+    const Bright: boolean := (Row div 7) mod 2 = 0;
+    I.Box(
+      var Page, X - Radius, Y - 28 + Row, 2 * Radius + 1, 1, if Bright then
+        $fff0c1
+      else
+        $f04d37
+      end if
+    );
+    I.Box(
+      var Page, X + Radius - 2, Y - 28 + Row, 3, 1, if Bright then
+        $d49983
+      else
+        $ac3540
+      end if
+    );
+  end for;
+
+  I.Box(var Page, X - 7, Y - 29, 15, 3, $43364b);
+  I.Box(var Page, X - 5, Y - 36, 11, 7, $4d4651);
+  I.Box(var Page, X - 3, Y - 35, 7, 5, $ffb029);
+  I.Box(var Page, X - 2, Y - 35, 3, 4, $fff6b8);
+  I.Roof(var Page, X, Y - 36, 7, 7, $be3647);
+  I.Box(var Page, X - 1, Y - 44, 2, 3, $76364b);
+  I.Box(var Page, X - 2, Y - 6, 5, 7, $553b42);
+end procedure;
+
+procedure Pier(var Page: I.Sheet; X: int32; Y: int32);
+begin
+  I.Box(var Page, X - 8, Y + 2, 19, 20, $14556a);
+  I.Box(var Page, X - 8, Y, 17, 20, $77483b);
+  for Plank: int32 := 0 to 5 do
+    I.Box(var Page, X - 7, Y + 3 * Plank, 15, 2, $d2874d);
+    I.Box(var Page, X - 7, Y + 3 * Plank, 12, 1, $ffd68a);
+  end for;
+
+  for Side: int32 in [-8, 8] do
+    for Row: int32 in [0, 9, 17] do
+      I.Box(var Page, X + Side - 1, Y + Row - 2, 3, 5, $673f37);
+      I.Box(var Page, X + Side - 1, Y + Row - 2, 3, 2, $ffce7e);
+    end for;
+  end for;
+end procedure;
+
+// Paint island Dock in a 112 by 104 cell of Page centered on X, Y.
+public procedure Island(var Page: I.Sheet; X: int32; Y: int32; Dock: int32);
+requires (X >= 56) and (X <= 328) and (Y >= 52) and (Y <= 156) and (Dock >= 0) and (Dock <= 2);
+begin
+  const Left: int32 := 26 - Dock * 5;
+  for Layer: int32 := 0 to 6 do
+    const Colors: array of int64 := [$258c99, $38b4ad, $91ded1, $bd7950, $f5bd72, $ffe29a, $96c75b];
+    const R: int32 := 46 - Layer * 2;
+    const Top: int32 := Y + 8 - Layer;
+    const Color: int64 := Colors[cast Layer as int64];
+    I.Oval(var Page, X, Top, R, R div 2 + 1, Color);
+    I.Oval(var Page, X - Left, Top + 3, R div 2, R div 3, Color);
+    I.Oval(var Page, X + 22, Top - 6, R div 2, R div 3, Color);
+  end for;
+
+  I.Oval(var Page, X - 4, Y + 2, 24, 11, $6eac50);
+  for N: int32 := 0 to 17 do
+    const A: int32 := X - 29 + (N * 13 + Dock * 5) mod 58;
+    const B: int32 := Y + 3 + (N * 7) mod 9;
+    I.Box(
+      var Page, A, B, 2, 1, if N mod 3 = 0 then
+        $ffde53
+      else
+        $c2df67
+      end if
+    );
+  end for;
+
+  Tree(var Page, X - 24, Y + 1, false);
+  Tree(var Page, X - 15, Y - 5, true);
+  Tree(var Page, X + 25, Y + 2, true);
+  if Dock = 0 then
+    Tree(var Page, X + 17, Y - 5, false);
+    House(var Page, X - 1, Y + 5, $d54c36);
+  elsif Dock = 1 then
+    Beacon(var Page, X + 9, Y);
+    House(var Page, X - 11, Y + 7, $ea6034);
+  else
+    House(var Page, X - 8, Y + 1, $c84d38);
+    House(var Page, X + 13, Y + 6, $cf5942);
+  end if;
+
+  Tree(var Page, X - 25, Y + 10, true);
+  Pier(var Page, X + 1, Y + 14);
+end procedure;
+
+end unit;
+

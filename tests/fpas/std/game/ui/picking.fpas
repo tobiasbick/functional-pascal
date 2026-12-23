@@ -1,0 +1,92 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Picking;
+
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function Show(var Owner: U.Session; Port: G.Viewport): U.Layout;
+begin
+  const Page: U.Page := U.Page(
+    Controls := [
+      U.Control(Id := 'box', Kind := U.Kind.Panel, Box := F.Box(2, 3, 45, 40), Padding := 3),
+      U.Control(
+        Id := 'menu', Kind := U.Kind.Menu, Parent := 'box', Box := F.Box(2, 1, 35, 34),
+        Rows := ['Bay', 'Port', 'Mine', 'Ship', 'City']
+      )
+    ]
+  );
+  const Screen: U.Layout := U.Arrange(Page, Port, Owner.Snapshot()).Unwrap();
+  Assert.IsTrue(
+    U.Present(var Owner, Screen, G.Report(Status := G.Status.Presented, View := Some(Port)))
+  );
+  return Screen;
+end function;
+
+procedure Check(Width: int32; Height: int32);
+begin
+  const Port: G.Viewport := G.Fit(
+    G.Grid(Width := 96, Height := 54),
+    Width,
+    Height,
+    G.Camera()
+  ).Unwrap();
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard Show(var Owner, Port);
+  const X: int32 := Port.Area.X + 40 * Port.Scale;
+  const Y: int32 := Port.Area.Y + 9 * Port.Scale;
+  discard U.Route(var Owner, F.Button(X, Y, true));
+  Assert.IsTrue(Owner.Snapshot().ScrollGrip is Some(1));
+  discard U.Route(
+    var Owner,
+    W.Event(Kind := W.Kind.Motion, X := X + 100, Y := Y + 10 * Port.Scale)
+  );
+  Assert.Equal(24, Owner.Snapshot().Offset('menu'));
+  discard Show(var Owner, Port);
+  const Release: U.Delivery := U.Route(var Owner, F.Button(0, 2147483647, false));
+  Assert.IsTrue(Release.Consumed and (Release.Message is None));
+  Assert.Equal(48, Owner.Snapshot().Offset('menu'));
+
+  const Screen: U.Layout := Show(var Owner, Port);
+  // Sample the final drawable pixel of each logical cell, including the margin and clipped edges.
+  for Column: int32 := -1 to 47 do
+    for Line: int32 := -1 to 44 do
+      const PX: int32 := Port.Area.X + (Column + 1) * Port.Scale - 1;
+      const PY: int32 := Port.Area.Y + (Line + 1) * Port.Scale - 1;
+      const Id: string := if (Column >= 7) and (Column < 42) and (Line >= 7) and (Line < 40) then
+        'menu'
+      elsif (Column >= 2) and (Column < 47) and (Line >= 3) and (Line < 43) then
+        'box'
+      else
+        ''
+      end if;
+      const Row: int64 := if (Column >= 8) and (Column < 38) and (Line >= 8) and (Line < 40) then
+        3 + (cast (Line - 8) as int64) div 16
+      else
+        -1
+      end if;
+      if (Id <> Screen.Hit(PX, PY)) or (Row <> Screen.RowAt('menu', PX, PY)) then
+        Assert.Fail($"Hit at {PX},{PY} in {Width} by {Height} must select [{Id}] row {Row}");
+      end if;
+    end for;
+  end for;
+
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure TheSameClippedMenuMatchesTheGridAfterCroppingAndAtSixteenScales();
+begin
+  Check(58, 45);
+  for Scale: int32 := 1 to 16 do
+    Check(96 * Scale + 13, 54 * Scale + 7);
+  end for;
+end procedure;
+
+end unit;
+

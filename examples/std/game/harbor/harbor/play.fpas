@@ -1,0 +1,99 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Play;
+
+uses Std.Game as Game;
+uses Std.Game.Desktop as Desktop;
+uses Std.Game.Host as Host;
+uses Std.Game.Tilemap as T;
+uses Std.Game.Ui as U;
+uses Std.Ui.Window as W;
+
+uses Harbor.Manifest as M;
+uses Harbor.Orders as Orders;
+
+// A game with the manifest as its frame and no audio effects.
+public type Session = Game.Session of (M.Model, M.Action, int64, M.Model);
+
+type Command = Host.Command of M.Action;
+
+function Update(
+  Previous: M.Model;
+  Tick: Game.Tick of M.Action
+): Game.Transition of (M.Model, int64);
+begin
+  var Next: M.Model := Previous;
+  for Item: Game.Action of M.Action in Tick.Actions do
+    Next := M.Apply(Next, Item.Value);
+  end for;
+
+  Next.Tick := Tick.Number;
+  return Game.Transition(Model := Next);
+end function;
+
+function View(Previous: M.Model; Current: M.Model; Fraction: float64): M.Model;
+begin
+  return Current;
+end function;
+
+// Start a fresh shipping run. Turns selects explicit commands instead of the tide clock.
+public function Start(Turns: boolean): Session;
+ensures (Value: Session): (Value.StepNumber() = 0) and (Value.TurnBased() = Turns);
+begin
+  const Mode: Game.Mode := if Turns then
+    Game.Mode.TurnBased
+  else
+    Game.Mode.RealTime(20, 5)
+  end if;
+  return Game.Start(M.Model(), Update, View, Game.Options(Mode := Mode)).Unwrap();
+end function;
+
+// Return the MVU callbacks. Guide opens the field guide on the first frame.
+public function Controls(Guide: boolean): U.Binding of (M.Model, M.Action);
+begin
+  const Initial: U.State := if Guide then
+    U.State(Modal := 'manual', Previous := 'guide')
+  else
+    U.State()
+  end if;
+  return U.Binding(Initial := Initial, View := Orders.View, Update := Orders.Update);
+end function;
+
+function Send(State: Desktop.Context of M.Model; Order: M.Action): array of Command;
+begin
+  const Action: Command := Command.Input(
+    Game.Action(Target := State.Step + 1, Sequence := State.Sequence, Value := Order)
+  );
+  return if State.TurnBased then
+    [Action, Command.Step]
+  else
+    [Action]
+  end if;
+end function;
+
+// Map unconsumed Event through the last display in State. Return the ordered world commands.
+public function Route(Event: W.Event; State: Desktop.Context of M.Model): array of Command;
+ensures (Items: array of Command): Items.Length() <= 2;
+begin
+  if (Event.Kind = W.Kind.Button) and (Event.Code = 1) and Event.Pressed and (State.Display is
+    Some(_))
+  then
+    const Position: option of T.Cell := State.Display.Unwrap().PickCell(Event.X, Event.Y);
+    if Position is Some(_) then
+      return Send(State, M.Action.Pick(Position.Unwrap()));
+    end if;
+  end if;
+
+  if (Event.Kind = W.Kind.Key) and Event.Pressed and not Event.Repeated then
+    if Event.Code = W.Escape then
+      return [Command.Close];
+    elsif Event.Code = 44 then
+      return Send(State, M.Action.Zoom);
+    end if;
+  end if;
+
+  return [];
+end function;
+
+end unit;
+

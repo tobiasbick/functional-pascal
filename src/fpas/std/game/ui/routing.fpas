@@ -1,0 +1,178 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui-input.md)
+
+unit Std.Game.Ui.Routing;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Ui.Focus as Focus;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Keyboard as Keyboard;
+uses Std.Game.Ui.Pointer as Pointer;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as W;
+
+// The UI owner keeps the accepted geometry separate from pending presentation state.
+type Model = record
+  // Local input state.
+  public Local: I.State;
+  // Last successfully presented geometry.
+  public Shown: option of Geo.Layout := None;
+  // Output of the most recent owner dispatch.
+  public Output: I.Delivery := I.Delivery();
+end record;
+
+// Events serialized by the UI owner.
+public type Message = enum
+  // One message from the same window as the game.
+  Input(Event: W.Event);
+  // A local application request.
+  Request(Action: I.Change);
+  // A successfully displayed layout.
+  Present(Screen: Geo.Layout);
+end enum;
+
+// Route one press or release to the same owner even across a focus loss or a modal transition.
+procedure Pair(var Edges: dict of int32 to boolean; Event: W.Event; var Result: I.Delivery);
+begin
+  if Event.Pressed and Event.Repeated and (Event.Code in Edges) then
+    Result.Consumed := true;
+  elsif Event.Pressed and Result.Consumed then
+    Edges[Event.Code] := true;
+  else
+    const Owned: boolean := Dict.Remove(var Edges, Event.Code);
+    if not Event.Pressed then
+      Result.Consumed := Result.Consumed or Owned;
+    end if;
+  end if;
+end procedure;
+
+function Input(var Local: I.State; Shown: option of Geo.Layout; Event: W.Event): I.Delivery;
+begin
+  if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
+    const Dirty: boolean := (Local.Capture <> '') or (Local.Hover <> '') or (Local.Focus <> '');
+    I.Cancel(var Local);
+    Local.Hover := '';
+    Local.HoverRow := -1;
+    Local.Pointed := false;
+    Local.Focus := '';
+    // Also let the simulation release its own held keys.
+    return I.Delivery(Redraw := Dirty);
+  end if;
+
+  if not (Event.Kind in [W.Kind.Key, W.Kind.Motion, W.Kind.Button, W.Kind.Wheel]) then
+    return I.Delivery();
+  end if;
+  var Response: I.Delivery := I.Delivery(Consumed := Local.Modal <> '');
+  if Shown is Some(_) then
+    const Screen: Geo.Layout := Shown.Unwrap();
+    if Screen.Modal <> Local.Modal then
+      // Block both layers until the new dialog state reaches the display.
+      Response.Consumed := true;
+    elsif Event.Kind = W.Kind.Key then
+      Response := Keyboard.Route(var Local, Screen, Event);
+    else
+      Response := Pointer.Route(var Local, Screen, Event);
+    end if;
+  end if;
+
+  if Event.Kind = W.Kind.Key then
+    Pair(var Local.Keys, Event, var Response);
+  elsif Event.Kind = W.Kind.Button then
+    Pair(var Local.Buttons, Event, var Response);
+  end if;
+
+  return Response;
+end function;
+
+// Apply Item to Previous and return the next model. No dispatch advances simulation time.
+function Update(Previous: Model; Item: Message): Mvu.Transition of (Model, Message, boolean);
+begin
+  var Local: I.State := Previous.Local;
+  var Shown: option of Geo.Layout := Previous.Shown;
+  var Response: I.Delivery := I.Delivery();
+  case Item of
+    when Message.Input(const Event: W.Event):
+      Response := Input(var Local, Shown, Event);
+    when Message.Request(const Action: I.Change):
+      I.Apply(var Local, Action);
+    when Message.Present(const Screen: Geo.Layout):
+      const Id: string := Local.Capture;
+      if (Id <> '') and (Shown is Some(_)) and Shown.Unwrap().Accepts(
+        Id
+      ) and Screen.Accepts(Id)
+      then
+        const Before: Geo.Node := Shown.Unwrap().Nodes[Id];
+        const After: Geo.Node := Screen.Nodes[Id];
+        const Row: int64 := Local.PressedRow;
+        if (Before.Spec.Kind <> After.Spec.Kind) or ((Row >= 0)
+          and ((Row >= After.Spec.Rows.Length()) or (Row >= Before.Spec.Rows.Length())
+          or (Before.Spec.Rows[Row] <> After.Spec.Rows[Row])))
+        then
+          I.Cancel(var Local);
+        end if;
+      end if;
+
+      Shown := Some(Screen);
+      Local := Focus.Match(Local, Screen);
+  end case;
+
+  return Mvu.Transition(Model := Model(Local := Local, Shown := Shown, Output := Response));
+end function;
+
+// The model carries the synchronous response. No host Request is needed for State.
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+// An MVU session owned by the window thread, separate from the simulation clock.
+public type Session = record
+  Core: Mvu.Session of (Model, Message, boolean, boolean);
+
+  // Return the committed UI state of Self for the next view.
+  public function Snapshot(Self: Session): I.State;
+  begin
+    return Self.Core.Current.Local;
+  end function;
+
+  // Return the last accepted layout of Self, or None before the first frame.
+  public function Displayed(Self: Session): option of Geo.Layout;
+  begin
+    return Self.Core.Current.Shown;
+  end function;
+
+  // Return whether Self still accepts input and layout changes.
+  public function IsOpen(Self: Session): boolean;
+  begin
+    return Self.Core.Open;
+  end function;
+
+  // Start a UI owner with Initial local state and no displayed layout.
+  public static function Start(Initial: I.State): Session;
+  ensures (Value: Session): Value.IsOpen() and (Value.Displayed() is None);
+  begin
+    const Core: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+      Model(Local := Initial), Update, Notify, 1
+    );
+    return Session(Core := Core);
+  end function;
+end record;
+
+// Dispatch Item through Owner and return the input decision after the update.
+public function Send(var Owner: Session; Item: Message): I.Delivery;
+requires Owner.IsOpen();
+begin
+  Mvu.Dispatch(var Owner.Core, Item);
+  return Owner.Core.Current.Output;
+end function;
+
+// Close the underlying MVU session for Owner.
+public procedure Close(var Owner: Session);
+ensures not Owner.IsOpen();
+begin
+  Mvu.Close(var Owner.Core);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,149 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui-input.md)
+
+unit Std.Game.Ui.Keyboard;
+
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Focus as Focus;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Ui.Window as W;
+
+function Move(var Local: I.State; Item: Geo.Node; Code: int32; Height: int32): I.Delivery;
+begin
+  const Current: int64 := Local.Selected(Item.Spec.Id);
+  const Last: int64 := Item.Spec.Rows.Length() - 1;
+  const Page: int64 := 1 + (cast (Item.Box.Height - 3) as int64) div (cast Height as int64);
+  const Index: int64 := case Code of
+    when W.Up: if Current > 0 then
+        Current - 1
+      else
+        0
+      end if;
+    when W.Down: if Current < Last then
+        Current + 1
+      else
+        Last
+      end if;
+    when 102: 0;
+    when 107: Last;
+    when 104: if Current > Page then
+        Current - Page
+      else
+        0
+      end if;
+    else if Current < Last - Page then
+      Current + Page
+    else
+      Last
+    end if;
+  end case;
+  const Row: int64 := if Index > Last then
+    Last
+  else
+    Index
+  end if;
+  Focus.Select(var Local, Item, Row, Height);
+  return I.Delivery(Consumed := true, Redraw := true);
+end function;
+
+function Scroll(var Local: I.State; Item: Geo.Node; Event: W.Event; Step: int32): I.Delivery;
+begin
+  const Id: string := Item.Spec.Id;
+  const Offset: int64 := cast Local.Offset(Id) as int64;
+  const Page: int64 := cast (Item.Box.Height - 2 * Item.Spec.Padding) as int64;
+  const Target: int64 := case Event.Code of
+    when W.Up: Offset - (cast Step as int64);
+    when W.Down: Offset + (cast Step as int64);
+    when 102: 0;
+    when 107: cast Item.Limit as int64;
+    when 104: Offset - Page;
+    when W.Space: if Event.Shift then
+        Offset - Page
+      else
+        Offset + Page
+      end if;
+    else Offset + Page;
+  end case;
+  const Value: int32 := B.Clamp(Target, Item.Limit);
+  I.Apply(var Local, I.Change.ScrollTo(Id, Value));
+  return I.Delivery(Consumed := true, Redraw := Offset <> (cast Value as int64));
+end function;
+
+// Route a key Event through the active focus scope of Screen, and update Local.
+public function Route(var Local: I.State; Screen: Geo.Layout; Event: W.Event): I.Delivery;
+requires Event.Kind = W.Kind.Key;
+begin
+  if not Event.Pressed then
+    return I.Delivery(Consumed := Local.Modal <> '');
+  end if;
+  const Code: int32 := Event.Code;
+  const Modal: boolean := Local.Modal <> '';
+  if Code = W.Escape then
+    if Event.Repeated then
+      return I.Delivery(Consumed := Modal or (Local.Capture <> '') or (Code in Local.Keys));
+    end if;
+
+    if Local.Capture <> '' then
+      I.Cancel(var Local);
+      return I.Delivery(Consumed := true, Redraw := true);
+    elsif Modal then
+      I.Apply(var Local, I.Change.Dismiss);
+      return I.Delivery(Consumed := true, Redraw := true);
+    end if;
+
+    return I.Delivery();
+  end if;
+
+  if Local.Capture <> '' then
+    return I.Delivery(Consumed := true);
+  end if;
+
+  if Code = 15 then
+    const Id: string := Focus.Next(Screen, Local.Focus, Event.Shift);
+    if Id <> '' then
+      Focus.Set(var Local, Screen, Id);
+      return I.Delivery(Consumed := true, Redraw := true);
+    end if;
+  end if;
+
+  if not Geo.CanFocus(Screen, Local.Focus) then
+    return I.Delivery(Consumed := Modal);
+  end if;
+
+  const Id: string := Local.Focus;
+  const Item: Geo.Node := Screen.Nodes[Id];
+  if Item.Spec.Kind = M.Kind.Scroll then
+    if Code in [W.Up, W.Down, 102, 104, 107, 109, W.Space] then
+      return Scroll(var Local, Item, Event, Screen.Theme.WheelStep);
+    end if;
+
+    return I.Delivery(Consumed := Modal);
+  end if;
+
+  if (Item.Row >= 0) and (Code in [W.Up, W.Down, 102, 104, 107, 109]) then
+    return Move(var Local, Item, Code, Screen.Theme.RowHeight);
+  end if;
+
+  if Code in [W.Enter, W.KeypadEnter, W.Space] then
+    if Event.Repeated then
+      return I.Delivery(Consumed := true);
+    end if;
+
+    if Item.Row >= 0 then
+      const Row: int64 := Local.Selected(Id);
+      if Row < Item.Spec.Rows.Length() then
+        return I.Delivery(Consumed := true, Message := Some(I.Signal.Choose(Id, Row)));
+      end if;
+
+      return I.Delivery(Consumed := true);
+    end if;
+
+    return I.Delivery(Consumed := true, Message := Some(I.Signal.Activate(Id)));
+  end if;
+
+  return I.Delivery(Consumed := Modal);
+end function;
+
+end unit;
+

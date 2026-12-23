@@ -1,6 +1,6 @@
-// [Documentation](../../../../../docs/pascal/std/game/host.md)
+// [Documentation](../../../../../../docs/pascal/std/game/host.md)
 
-unit Std.Game.Host.Schedule;
+unit Std.Game.Loop.Host.Schedule;
 
 // Request state for one display. A hidden display retains dirty content.
 public type Screen = record

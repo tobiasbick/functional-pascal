@@ -1,0 +1,169 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Modal;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function Dialog(): U.Page;
+begin
+  return U.Page(
+    Controls := F.Page().Controls + [
+      U.Control(Id := 'ask', Kind := U.Kind.Dialog, Box := F.Box(34, 24, 90, 45)),
+      U.Control(
+        Id := 'yes',
+        Kind := U.Kind.Button,
+        Box := F.Box(3, 10, 40, 18),
+        Parent := 'ask',
+        Text := 'Yes'
+      ),
+      U.Control(
+        Id := 'no',
+        Kind := U.Kind.Button,
+        Box := F.Box(45, 10, 40, 18),
+        Parent := 'ask',
+        Text := 'No'
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure FocusCyclesInBothDirectionsAndSkipsDisabledControls();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, F.Page());
+  Assert.IsTrue(F.Key(var Owner, 15, false).Consumed);
+  Assert.Equal('open', Owner.Snapshot().Focus);
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal('send', Owner.Snapshot().Focus);
+  Assert.Equal(Some(U.Signal.Activate('send')), F.Key(var Owner, W.Space, false).Message);
+  discard F.Key(var Owner, 15, true);
+  discard F.Key(var Owner, 15, true);
+  Assert.Equal('wood', Owner.Snapshot().Focus);
+  const Repeat: U.Delivery := U.Route(
+    var Owner, W.Event(
+      Kind := W.Kind.Key, Pressed := true,
+      Code := W.Enter, Repeated := true
+    )
+  );
+  Assert.IsTrue(Repeat.Consumed and (Repeat.Message is None));
+  Assert.IsFalse(F.Key(var Owner, W.Right, false).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure AModalShieldsTheMapAcrossBothTransitionsAndRestoresFocus();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, F.Page());
+  discard U.Route(var Owner, F.Button(11, 8, true));
+  Assert.Equal(Some(U.Signal.Activate('open')), U.Route(var Owner, F.Button(11, 8, false)).Message);
+  U.Apply(var Owner, U.Change.Open('ask'));
+  Assert.IsTrue(U.Route(var Owner, F.Button(102, 9, true)).Consumed);
+  Assert.IsTrue(U.Route(var Owner, F.Button(102, 9, false)).Message is None);
+  const Screen: U.Layout := F.Show(var Owner, Dialog());
+  Assert.Equal('yes', Owner.Snapshot().Focus);
+  Assert.Equal('', Screen.Hit(11, 8));
+  const Scene: S.Scene := U.Draw(S.Scene(), Screen, Owner.Snapshot()).Unwrap();
+  const Before: int64 := U.Draw(
+    S.Scene(),
+    U.Arrange(F.Page(), F.View(160, 90), U.State()).Unwrap(),
+    U.State()
+  ).Unwrap().Hud.Length();
+  Assert.Equal(Screen.View.Crop, Scene.Hud[Before].Destination);
+  Assert.Equal(Screen.Theme.Shade, Scene.Hud[Before].Tint);
+  for Event: W.Event in [
+    F.Button(11, 8, true),
+    F.Button(11, 8, false),
+    F.Button(139, 82, true),
+    F.Button(139, 82, false),
+    W.Event(Kind := W.Kind.Motion),
+    W.Event(Kind := W.Kind.Wheel, DeltaY := 120),
+    W.Event(Kind := W.Kind.Key, Code := 31, Pressed := true)
+  ] do
+    const Result: U.Delivery := U.Route(var Owner, Event);
+    Assert.IsTrue(Result.Consumed and (Result.Message is None));
+  end for;
+
+  discard F.Key(var Owner, 15, true);
+  Assert.Equal('no', Owner.Snapshot().Focus);
+  Assert.Equal(Some(U.Signal.Activate('no')), F.Key(var Owner, W.Enter, false).Message);
+  discard F.Key(var Owner, 15, false);
+  Assert.Equal('yes', Owner.Snapshot().Focus);
+  Assert.IsTrue(F.Key(var Owner, W.Escape, false).Consumed);
+  Assert.Equal('', Owner.Snapshot().Modal);
+  Assert.IsTrue(U.Route(var Owner, F.Button(145, 75, true)).Consumed);
+  discard F.Show(var Owner, F.Page());
+  Assert.Equal('open', Owner.Snapshot().Focus);
+  Assert.IsFalse(U.Route(var Owner, F.Button(145, 75, true)).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure OpeningADialogCancelsCaptureAndRejectsControlsOutsideItsLayer();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, F.Page());
+  discard U.Route(var Owner, F.Button(10, 35, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 71, Y := 70));
+  U.Apply(var Owner, U.Change.Open('ask'));
+  Assert.IsFalse(Owner.Snapshot().Dragging);
+  Assert.Equal('', Owner.Snapshot().Capture);
+  const Extra: U.Control := U.Control(
+    Id := 'late',
+    Kind := U.Kind.Button,
+    Box := F.Box(0, 0, 15, 15)
+  );
+  const Bad: U.Page := U.Page(Controls := Dialog().Controls + [Extra]);
+  Assert.IsTrue(
+    U.Arrange(Bad, F.View(160, 90), Owner.Snapshot()) is Error(U.UiError.InvalidDialog(_))
+  );
+  discard F.Show(var Owner, Dialog());
+  Assert.IsTrue(U.Route(var Owner, F.Button(71, 70, false)).Message is None);
+  U.Apply(var Owner, U.Change.Dismiss);
+  discard F.Show(var Owner, U.Page());
+  Assert.Equal('', Owner.Snapshot().Focus);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure PressOwnershipSurvivesPendingDialogChangesAndMissingReleases();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, F.Page());
+  U.Apply(var Owner, U.Change.Open('ask'));
+  const Down: W.Event := W.Event(Kind := W.Kind.Key, Code := W.Right, Pressed := true);
+  const Up: W.Event := Down with
+    Pressed := false;
+  end with;
+  Assert.IsTrue(U.Route(var Owner, Down).Consumed);
+  discard F.Show(var Owner, Dialog());
+  U.Apply(var Owner, U.Change.Dismiss);
+  Assert.IsTrue(U.Route(var Owner, F.Button(130, 70, true)).Consumed);
+  discard F.Show(var Owner, F.Page());
+  Assert.IsTrue(
+    U.Route(
+      var Owner, Down with
+        Repeated := true;
+      end with
+    ).Consumed
+  );
+  Assert.IsTrue(U.Route(var Owner, Up).Consumed);
+  Assert.IsTrue(U.Route(var Owner, F.Button(130, 70, false)).Consumed);
+  Assert.IsFalse(U.Route(var Owner, Up).Consumed);
+
+  discard U.Route(var Owner, F.Button(7, 9, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Focus, Focused := false));
+  Assert.IsFalse(U.Route(var Owner, F.Button(130, 70, true)).Consumed);
+  Assert.IsFalse(U.Route(var Owner, F.Button(130, 70, false)).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+end unit;
+

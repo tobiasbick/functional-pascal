@@ -1,10 +1,10 @@
-// [Documentation](../../../../../docs/pascal/std/game/host.md)
+// [Documentation](../../../../../../docs/pascal/std/game/host.md)
 
-unit Std.Game.Host.Turns;
+unit Std.Game.Loop.Host.Turns;
 
 uses Std.Collections.ArrayDeque as Queue;
 uses Std.Game as Game;
-uses Std.Game.Host.Schedule as Schedule;
+uses Std.Game.Loop.Host.Schedule as Schedule;
 
 // A manual step and its optional display interval.
 public type Order = record

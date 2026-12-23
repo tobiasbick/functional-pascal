@@ -1,0 +1,166 @@
+# Game controls and text
+
+Use `Std.Game.Ui` for a heads-up display (HUD), panels, tooltips, menus and dialogs in a [2D scene](scene2d.md).
+The [desktop loop](desktop.md#connect-game-controls) draws the controls in the game window after the world and the existing HUD.
+It sends [input](ui-input.md) to the controls first. A local change can request a frame without a simulation step.
+
+Run [Harbor Lights](harbor.md) to drag cargo to a map cell or operate the controls with the keyboard.
+
+## Try a button without a window
+
+Save the program as `chartbutton.fpas` and run `fpas run chartbutton.fpas` with the [installed SDK](../../program-structure/bootstrap.md).
+The program simulates one successful presentation. It sends a press and a release at drawable pixel (20, 16).
+With a scale of two, this pixel selects grid position (10, 8).
+
+```pascal run
+program ChartButton;
+
+uses Std.Console as Console;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+begin
+  const View: G.Viewport := G.Fit(
+    G.Grid(Width := 160, Height := 90),
+    320,
+    180,
+    G.Camera()
+  ).Unwrap();
+  const Guide: Ui.Control := Ui.Control(
+    Id := 'guide', Kind := Ui.Kind.Button,
+    Box := G.Rect(X := 8, Y := 6, Width := 48, Height := 16), Text := 'Guide'
+  );
+  var Owner: Ui.Session := Ui.Session.Start(Ui.State());
+
+  const Page: Ui.Page := Ui.Page(Controls := [Guide]);
+  const Layout: Ui.Layout := Ui.Arrange(Page, View, Owner.Snapshot()).Unwrap();
+  const Scene: S.Scene := Ui.Draw(S.Scene(), Layout, Owner.Snapshot()).Unwrap();
+  Console.WriteLn($"HUD sprites {Scene.Hud.Length()}");
+  const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
+  if Ui.Present(var Owner, Layout, Report) then
+    const Down: W.Event := W.Event(
+      Kind := W.Kind.Button,
+      Code := 1,
+      Pressed := true,
+      X := 20,
+      Y := 16
+    );
+    discard Ui.Route(var Owner, Down);
+    const Up: Ui.Delivery := Ui.Route(
+      var Owner, Down with
+        Pressed := false;
+      end with
+    );
+    if Up.Message is Some(Ui.Signal.Activate('guide')) then
+      Console.WriteLn('Open the guide');
+    end if;
+  end if;
+
+  Ui.Close(var Owner);
+end;
+
+end program;
+
+```
+
+```text stdout
+HUD sprites 7
+Open the guide
+```
+
+The seven sprites draw the border, the face and the five letters.
+In a real window, pass the report from the renderer to `Present`. [Desktop.Run](desktop.md) does this for you.
+
+## Describe the page
+
+Return a `Page` from the [view callback](ui-input.md#bind-controls-to-a-game). Put the controls in `Page.Controls` in drawing order.
+Give each `Control` a stable, unique, nonempty string `Id`. Omit a control to hide it.
+Use the same ID when the control returns to keep its selection and scroll offset.
+
+| `Kind` | Content and behavior |
+| --- | --- |
+| `Label` | Draw `Text`. A pointer can reach the control or map behind it. |
+| `Panel` | Group and clip children. The panel covers the map even between its children. |
+| `Button` | Show `Text` and send `Activate` on a valid release or keyboard activation. |
+| `Menu` | Show command names in `Rows`. Highlight the focused command. Send `Choose` on confirmation. |
+| `List` | Show `Rows` and keep the selected row visible as a highlight when focus moves. |
+| `Scroll` | Show part of a vertical group. Use `Extent` for the full content height. |
+| `Dialog` | Place a tint over the previous controls and the scene. Limit input to the dialog and its children. |
+| `Item` | Select with a click or the keyboard. Drag to a slot or the map. |
+| `Slot` | Accept a dropped item. The application decides whether the transfer is valid. |
+
+Set `Enabled` to false to disable a control and its descendants. A disabled control still covers the map.
+Use `Highlight` to emphasize a label, button or item. Set `Tip` on a pointer target to show help at the pointer.
+The tip stays within the crop and cannot receive input.
+
+### Position controls
+
+Use a neutral [viewport](../graphics.md) with `Graphics.Camera()`. Express `Box` in logical grid pixels.
+Root controls use `View.Crop` as their parent. A child names a preceding panel, dialog or scroll area in `Parent`.
+The parent insets its content by `Padding` on all sides. Each child inherits the intersection of all ancestor clips.
+
+- With `Flow.Free`, set `Horizontal` and `Vertical` independently.
+  `Align.Start` measures an offset from the near edge. `Center` adds the offset to the centered position.
+  `EndEdge` measures an inset from the far edge.
+- With `Flow.Row`, each child starts after the previous width and the parent `Gap`. `Box.X` adds space before that child.
+  `Flow.Column` uses the height, gap and `Box.Y`. The other axis still uses its anchor.
+- Set `Extent` on a scroll area to include the full content. The offset starts at zero.
+  The highest offset is the excess of `Extent` over the inner height, or zero when all children fit.
+  When a scroll bar fits, the layout reserves its strip before clipping the child controls.
+- For a list or menu, set `Rows` in display order. Indices start at zero.
+  Leave `Selected` at `None` for local selection. Supply `Some(Index)` to show a selection from the game model.
+  The selection takes effect when the frame reaches the display.
+
+`Arrange(Page, View, Local)` returns a `Layout`. `Order` lists its IDs from back to front.
+Read `Nodes[Id].Box` for the whole rectangle and `Clip` for its visible part.
+`Row`, `Offset` and `Limit` hold the effective selection, scroll position and maximum offset.
+`Row` is −1 for a control without selectable rows. Use [the displayed layout](ui-input.md#use-the-displayed-layout) for input.
+
+## Measure and draw text
+
+`Bitmap.Measure(Text, Scale)` returns the maximum line width in `X` and the full height in `Y`.
+An empty string measures (0, 0). Each character occupies a 6 × 8 cell times the integer scale.
+A space advances one cell. A line feed (`#10`) starts another line. A final line feed adds an empty line.
+Long lines stop at the clip. Insert line feeds to control line breaks.
+
+`Bitmap.Glyph(Letter)` returns a 5 × 7 source rectangle.
+The atlas contains printable ASCII characters from 32 through 126 and one fallback image for each other Unicode scalar.
+`Bitmap.Atlas()` returns a 96 × 48 RGBA image with white ink, transparent gaps and one solid white pixel.
+The pixel supplies all control backgrounds and borders.
+
+Set `Page.Theme` to change the ink, muted text, surface, face, edge, hover color (`Hot`), accent and dialog shade.
+Use valid [graphics colors](../graphics.md). The default `Scale` is 1, `RowHeight` is 16 and `WheelStep` is 16.
+Choose a scale from 1 through 8. Set the row height from `8 * Scale` through 16384 and the wheel step from 1 through 16384.
+
+## Prepare a frame
+
+1. Call `Arrange` and then `Draw(World, Screen, Local)` with the same local snapshot.
+   The returned scene includes the UI sprites after the existing HUD. World zoom and parallax leave these sprites in screen coordinates.
+2. With a custom renderer, upload `Bitmap.Atlas()` once under its asset name `Std.Game.Ui`.
+   Reserve that name for the UI. The desktop loop adds the asset when you supply `Controls`.
+3. Pass the scene through [scene preparation](scene2d.md). Count the world, HUD and visible UI sprites in `Graphics.MaxCommands`.
+4. Commit both the scene and the layout only after successful presentation. Keep the previous pair for a deferred frame.
+
+## Handle invalid pages
+
+| `UiError` | Check |
+| --- | --- |
+| `InvalidView` | Use a valid neutral viewport. Apply the world camera to the scene. |
+| `InvalidTheme` | Check colors, scale, row height and wheel step. |
+| `InvalidId(Id)` | Supply a unique name for every control. |
+| `InvalidParent(Id)` | Declare a container before the child. |
+| `InvalidControl(Id)` | Check the box, spacing, rows and selection. |
+| `InvalidDialog(Id)` | Supply exactly the requested root dialog. Put only its descendants after it. |
+| `TooLarge` | Limit each page to 1024 controls and the overlay to 16384 visible sprites. |
+
+Use box dimensions from 1 through 16384 and offsets from −16384 through 16384.
+Set `Gap` from 0 through 16384, `Padding` from 0 through 8192 and `Extent` from 0 through 1048576.
+Leave room inside the padding. Lists and menus need a box at least 3 × 3 and accept up to 65536 rows.
+Only lists and menus accept rows or an explicit selection. A selection must name an existing row.
+
+[Public API](../../../../src/fpas/std/game/ui.fpas) · [Controls and themes](../../../../src/fpas/std/game/ui/model.fpas) ·
+[Bounds](../../../../src/fpas/std/game/ui/bounds.fpas) · [Geometry](../../../../src/fpas/std/game/ui/geometry.fpas) · [Layout](../../../../src/fpas/std/game/ui/arrangement.fpas) ·
+[Font](../../../../src/fpas/std/game/ui/font.fpas) · [Sprite generation](../../../../src/fpas/std/game/ui/ink.fpas) ·
+[Painting](../../../../src/fpas/std/game/ui/paint.fpas) · [Tests](testing.md#check-game-controls)

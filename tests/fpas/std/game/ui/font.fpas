@@ -1,0 +1,137 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Font;
+
+uses Std.Game.Camera2D as Camera;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+@Test.Fact
+procedure TheAtlasCoversPrintableAsciiAndOneFallbackPerUnicodeScalar();
+begin
+  const Asset: S.Asset := U.Bitmap.Atlas();
+  Assert.IsTrue(Asset.Image.IsValid());
+  const Pixels: array of uint8 := Asset.Image.Pixels;
+  var Seen: dict of int64 to boolean := [:];
+  for Code: int64 := 32 to 127 do
+    const Box: G.Rect := U.Bitmap.Glyph(cast Code as char);
+    const Start: int64 := cast (Box.Y * Asset.Image.Width + Box.X) as int64;
+    Assert.IsFalse(Start in Seen);
+    Seen[Start] := true;
+    var Dots: int64 := 0;
+    for Y: int64 := 0 to 6 do
+      for X: int64 := 0 to 4 do
+        const Offset: int64 := 4 * (Start + Y * (cast Asset.Image.Width as int64) + X);
+        Assert.Equal(cast 255 as uint8, Pixels[Offset]);
+        if Pixels[Offset + 3] <> 0 then
+          Dots := Dots + 1;
+        end if;
+      end for;
+    end for;
+
+    Assert.Equal(Code > 32, Dots > 0);
+  end for;
+
+  Assert.IsTrue(U.Bitmap.Glyph('?') <> U.Bitmap.Glyph('🌿'));
+  Assert.Equal(U.Bitmap.Glyph('🌿'), U.Bitmap.Glyph('é'));
+  Assert.Equal(U.Bitmap.Glyph('🌿'), U.Bitmap.Glyph(cast 127 as char));
+  Assert.Equal(G.Point(X := 0, Y := 0), U.Bitmap.Measure('', 1));
+  Assert.Equal(G.Point(X := 36, Y := 32), U.Bitmap.Measure('A 🌿' + #10 + 'é', 2));
+end procedure;
+
+@Test.Fact
+procedure GlyphPositionsUseTheMeasuredAdvanceAndLineHeightAtEachScale();
+begin
+  const Port: G.Viewport := F.View(480, 270);
+  for Scale: int32 := 1 to 5 do
+    const Text: string := 'A 🌿' + #10 + 'x';
+    const Size: G.Point := U.Bitmap.Measure(Text, Scale);
+    const Style: U.Theme := U.Theme(
+      Scale := Scale,
+      RowHeight := Scale * 9,
+      Ink := G.Color(Red := 1.0)
+    );
+    const Box: G.Rect := F.Box(7, 3, cast Size.X as int32, cast Size.Y as int32);
+    const Page: U.Page := U.Page(
+      Theme := Style, Controls := [
+        U.Control(Id := 'text', Kind := U.Kind.Label, Box := Box, Text := Text)
+      ]
+    );
+    const Screen: U.Layout := U.Arrange(Page, Port, U.State()).Unwrap();
+    const Items: array of S.Sprite := U.Draw(S.Scene(), Screen, U.State()).Unwrap().Hud;
+    Assert.Equal(3, Items.Length());
+    Assert.Equal(7, Items[0].Destination.X);
+    Assert.Equal(7 + 12 * Scale, Items[1].Destination.X);
+    Assert.Equal(3 + 8 * Scale, Items[2].Destination.Y);
+    Assert.Equal(7, Items[2].Destination.X);
+    Assert.Equal(U.Bitmap.Glyph('🌿'), Items[1].Source);
+    Assert.Equal(Style.Ink, Items[2].Tint);
+    Assert.Equal('', Screen.Hit(21, 12));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TheUiFollowsWorldAndExistingHudAndIgnoresPanAndZoom();
+begin
+  const Port: G.Viewport := F.View(320, 180);
+  const Layout: U.Layout := U.Arrange(F.Page(), Port, U.State()).Unwrap();
+  const Art: S.Sprite := S.Sprite(
+    Id := 0, Asset := 'art', Source := F.Box(0, 0, 1, 1),
+    Destination := F.Box(0, 0, 2, 2)
+  );
+  const Scene: S.Scene := S.Scene(Layers := [S.Layer(Id := 1, Items := [Art])], Hud := [Art]);
+  const First: S.Scene := U.Draw(Scene, Layout, U.State()).Unwrap();
+  const Other: S.Scene := U.Draw(
+    Scene with
+      Eye := Camera.Camera(X := 8.0, Y := -5.0, Zoom := 3);
+    end with, Layout, U.State()
+  ).Unwrap();
+  const Batch: S.Batch := S.Prepare(First, Port, 1000).Unwrap();
+  Assert.Equal('art', Batch.Items[0].Asset);
+  Assert.Equal(Art, Batch.Items[1]);
+  Assert.Equal(U.Bitmap.Atlas().Name, Batch.Items[2].Asset);
+  Assert.Equal(First.Hud, Other.Hud);
+  Assert.Equal(First.Hud.Length() + 1, Batch.Items.Length());
+  Assert.IsTrue(S.Prepare(First, Port, 2) is Error(S.SceneError.CommandLimit(2)));
+end procedure;
+
+@Test.Fact
+procedure TheVisibleSpriteLimitIncludesTextAndRejectsAnIncompleteFrame();
+begin
+  const Size: G.Grid := G.Grid(Width := 768, Height := 64);
+  const Port: G.Viewport := G.Fit(Size, 768, 64, G.Camera()).Unwrap();
+  const Line: string := '0123456789ABCDEF';
+  const Caption: string := Line + Line + Line + Line + Line + Line + Line + Line;
+  const Labels: array of U.Control := array.Generate(
+    128, function(Index: int64): U.Control begin
+      return U.Control(
+        Id := $"line{Index}",
+        Kind := U.Kind.Label,
+        Box := F.Box(0, 0, 768, 8),
+        Text := Caption
+      );
+    end function
+  );
+  const Full: U.Layout := U.Arrange(U.Page(Controls := Labels), Port, U.State()).Unwrap();
+  Assert.Equal(16384, U.Draw(S.Scene(), Full, U.State()).Unwrap().Hud.Length());
+  const Extra: U.Control := U.Control(
+    Id := 'extra',
+    Kind := U.Kind.Label,
+    Box := F.Box(0, 0, 8, 8),
+    Text := 'x'
+  );
+  const TooMany: U.Layout := U.Arrange(
+    U.Page(Controls := Labels + [Extra]),
+    Port,
+    U.State()
+  ).Unwrap();
+  Assert.IsTrue(U.Draw(S.Scene(), TooMany, U.State()) is Error(U.UiError.TooLarge));
+end procedure;
+
+end unit;
+

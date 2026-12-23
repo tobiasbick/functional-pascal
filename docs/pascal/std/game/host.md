@@ -170,4 +170,4 @@ end program;
 | `Busy` | Wait for a slot, cancel a job or replace an existing ID. |
 | `Simulation(Cause)` | Check the [game error](../game.md#handle-errors) before continuing. |
 
-[Host source](../../../../src/fpas/std/game/host.fpas) · [Frame scheduling](../../../../src/fpas/std/game/host/schedule.fpas) · [Turn timeline](../../../../src/fpas/std/game/host/turns.fpas) · [Tests](testing.md) · [Night Mail](courier.md)
+[Host source](../../../../src/fpas/std/game/host.fpas) · [Frame scheduling](../../../../src/fpas/std/game/loop/host/schedule.fpas) · [Turn timeline](../../../../src/fpas/std/game/loop/host/turns.fpas) · [Tests](testing.md) · [Night Mail](courier.md)

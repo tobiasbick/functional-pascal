@@ -1,0 +1,141 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Pointer;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function Move(var Owner: U.Session; X: int32; Y: int32): U.Delivery;
+begin
+  return U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := X, Y := Y));
+end function;
+
+@Test.Fact
+procedure TheTopButtonOwnsTheGestureAndAReleaseOffTargetCancelsIt();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Top: U.Control := U.Control(
+    Id := 'top',
+    Kind := U.Kind.Button,
+    Box := F.Box(10, 5, 23, 16)
+  );
+  const Page: U.Page := U.Page(Controls := F.Page().Controls + [Top]);
+  discard F.Show(var Owner, Page);
+  const Press: U.Delivery := U.Route(var Owner, F.Button(11, 6, true));
+  Assert.IsTrue(Press.Consumed and Press.Redraw and (Press.Message is None));
+  Assert.Equal('top', Owner.Snapshot().Capture);
+  Assert.IsTrue(Move(var Owner, 111, 63).Consumed);
+  const Release: U.Delivery := U.Route(var Owner, F.Button(111, 63, false));
+  Assert.IsTrue(Release.Consumed and (Release.Message is None));
+  Assert.Equal('', Owner.Snapshot().Capture);
+  Assert.IsFalse(Move(var Owner, 112, 63).Consumed);
+  Assert.IsTrue(U.Route(var Owner, F.Button(11, 6, true)).Consumed);
+  Assert.Equal(Some(U.Signal.Activate('top')), U.Route(var Owner, F.Button(11, 6, false)).Message);
+  Assert.IsTrue(U.Route(var Owner, F.Button(11, 6, false)).Message is None);
+  Assert.IsTrue(U.Route(var Owner, F.Button(51, 6, true)).Consumed);
+  Assert.Equal('', Owner.Snapshot().Capture);
+  Assert.IsTrue(U.Route(var Owner, F.Button(51, 6, false)).Message is None);
+  Assert.IsFalse(U.Route(var Owner, F.Button(82, 75, true)).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ATooltipIsClampedToTheCropAndIsNeverAHitTarget();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Box: G.Rect := F.Box(120, 74, 40, 16);
+  const Page: U.Page := U.Page(
+    Controls := [
+      F.Page().Controls[0] with
+        Box := Box;
+      end with
+    ]
+  );
+  const Screen: U.Layout := F.Show(var Owner, Page);
+  const Plain: S.Scene := U.Draw(S.Scene(), Screen, Owner.Snapshot()).Unwrap();
+  const Hover: U.Delivery := Move(var Owner, 159, 89);
+  Assert.IsTrue(Hover.Consumed and Hover.Redraw and (Hover.Message is None));
+  const Help: S.Scene := U.Draw(S.Scene(), Screen, Owner.Snapshot()).Unwrap();
+  const Tip: G.Rect := Help.Hud[Plain.Hud.Length()].Destination;
+  Assert.Equal(Plain.Hud.Length() + 8, Help.Hud.Length());
+  Assert.Equal(160, Tip.X + Tip.Width);
+  Assert.IsTrue(Tip.Y + Tip.Height < 90);
+  Assert.Equal('', Screen.Hit(Tip.X, Tip.Y));
+  Assert.IsFalse(Move(var Owner, Tip.X, Tip.Y).Consumed);
+  Assert.Equal(Plain, U.Draw(S.Scene(), Screen, Owner.Snapshot()).Unwrap());
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ADragProducesOneDropOnAnEnabledSlotOrTheDisplayedMap();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Screen: U.Layout := F.Show(var Owner, F.Page());
+  for X: int32 in [96, 65, 50] do
+    Assert.IsTrue(U.Route(var Owner, F.Button(10, 35, true)).Consumed);
+    const Motion: U.Delivery := Move(var Owner, X, 35);
+    Assert.IsTrue(Motion.Consumed and Motion.Redraw and (Motion.Message is None));
+    Assert.IsTrue(Owner.Snapshot().Dragging);
+    Assert.Equal('wood', Owner.Snapshot().Capture);
+    const Ghost: S.Scene := U.Draw(S.Scene(), Screen, Owner.Snapshot()).Unwrap();
+    Assert.IsTrue(Ghost.Hud.Length() > U.Draw(S.Scene(), Screen, U.State()).Unwrap().Hud.Length());
+    const Drop: U.Delivery := U.Route(var Owner, F.Button(X, 35, false));
+    const Target: string := if X = 96 then
+      'dock'
+    else
+      ''
+    end if;
+    Assert.Equal(Some(U.Signal.Drop('wood', Target, X, 35)), Drop.Message);
+    Assert.IsTrue(Drop.Consumed);
+    Assert.IsFalse(Owner.Snapshot().Dragging);
+    Assert.IsTrue(U.Route(var Owner, F.Button(X, 35, false)).Message is None);
+  end for;
+
+  for X: int32 in [-1, 180, 95] do
+    discard U.Route(var Owner, F.Button(10, 35, true));
+    Assert.IsTrue(U.Route(var Owner, F.Button(X, 9, false)).Message is None);
+  end for;
+
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure EscapeLossOfFocusOverflowAndRemovedControlsCancelDrags();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  for Event: W.Event in [
+    W.Event(Kind := W.Kind.Key, Code := W.Escape, Pressed := true),
+    W.Event(Kind := W.Kind.Focus, Focused := false), W.Event(Kind := W.Kind.Overflow),
+    W.Event(Kind := W.Kind.Geometry)
+  ] do
+    discard F.Show(var Owner, F.Page());
+    discard U.Route(var Owner, F.Button(10, 35, true));
+    discard Move(var Owner, 120, 72);
+    Assert.IsTrue(Owner.Snapshot().Dragging);
+    const Outcome: U.Delivery := U.Route(var Owner, Event);
+    Assert.IsTrue(Outcome.Message is None);
+    if Event.Kind = W.Kind.Geometry then
+      discard F.Show(var Owner, U.Page());
+    else
+      Assert.Equal(Event.Kind = W.Kind.Key, Outcome.Consumed);
+    end if;
+
+    Assert.IsFalse(Owner.Snapshot().Dragging);
+    Assert.Equal('', Owner.Snapshot().Capture);
+    const Release: U.Delivery := U.Route(var Owner, F.Button(120, 72, false));
+    Assert.IsTrue(Release.Consumed and (Release.Message is None));
+    Assert.IsFalse(U.Route(var Owner, F.Button(120, 72, true)).Consumed);
+    Assert.IsFalse(U.Route(var Owner, F.Button(120, 72, false)).Consumed);
+  end for;
+
+  U.Close(var Owner);
+end procedure;
+
+end unit;
+

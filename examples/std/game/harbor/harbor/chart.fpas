@@ -1,0 +1,169 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Chart;
+
+uses Std.Game.Camera2D as Camera;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+
+uses Harbor.Art.Ink as I;
+uses Harbor.Manifest as M;
+uses Harbor.Panels as P;
+
+function Projection(): T.Projection;
+begin
+  return T.Projection(
+    Grid := T.Grid(First := T.Cell(), Last := T.Cell(X := 15, Y := 9)),
+    Origin := G.Point(X := 16, Y := 16), Width := 32, Height := 32
+  );
+end function;
+
+procedure Stamp(var Items: array of S.Sprite; Source: G.Rect; Destination: G.Rect; Flip: boolean);
+begin
+  const Id: int64 := Items.Length();
+  Items := Items + [
+    S.Sprite(
+      Id := Id, Asset := I.Name, Source := Source, Destination := Destination,
+      Ground := Some(0), FlipX := Flip
+    )
+  ];
+end procedure;
+
+function Route(Port: int64; Progress: int64): G.Point;
+begin
+  const First: G.Point := Projection().Project(M.Pier(Port));
+  const Last: G.Point := Projection().Project(M.Pier((Port + 1) mod 3));
+  const Bend: int64 := Progress * (96 - Progress) div 48;
+  const X: int64 := First.X + (Last.X - First.X) * Progress div 96;
+  const Y: int64 := First.Y + (Last.Y - First.Y) * Progress div 96 + 38;
+  return if Port = 2 then
+    G.Point(X := X - Bend - Bend div 2, Y := Y - Bend)
+  else
+    G.Point(X := X, Y := Y - Bend div 3)
+  end if;
+end function;
+
+procedure Sea(var Items: array of S.Sprite; Tick: int64);
+begin
+  const Origin: int32 := cast ((Tick div 5) mod 96) as int32;
+  Items := [
+    S.Sprite(
+      Id := 0, Asset := I.Name, Source := P.Box(0, 0, 96, 96),
+      Destination := P.Box(Origin, 0, 96, 96), RepeatX := true, RepeatY := true, Ground := Some(-1)
+    )
+  ];
+  for N: int32 := 0 to 19 do
+    const X: int32 := (N * 137 + 51) mod 416;
+    const Y: int32 := (N * 83 + 47) mod 285;
+    const Length: int32 := cast ((Tick div 4 + (cast N as int64)) mod 5) as int32;
+    if Length > 0 then
+      Stamp(var Items, P.Box(208, 0, 1, 1), P.Box(X, Y, Length, 1), false);
+    end if;
+  end for;
+
+  for Dock: int64 := 0 to 2 do
+    for N: int64 := 0 to 15 do
+      const Point: G.Point := Route(Dock, N * 6);
+      Stamp(
+        var Items,
+        P.Box(208, 0, 3, 2),
+        P.Box(cast Point.X as int32, cast Point.Y as int32, 3, 2),
+        false
+      );
+    end for;
+  end for;
+end procedure;
+
+procedure Brackets(var Items: array of S.Sprite; X: int32; Y: int32);
+begin
+  const Gold: G.Rect := P.Box(216, 0, 1, 1);
+  for DX: int32 in [-1, 1] do
+    for DY: int32 in [-1, 1] do
+      const Left: int32 := X + DX * 52;
+      const Top: int32 := Y + DY * 36;
+      Stamp(
+        var Items, Gold, P.Box(
+          Left - (if DX = 1 then
+            8
+          else
+            0
+          end if), Top, 10, 2
+        ), false
+      );
+      Stamp(
+        var Items, Gold, P.Box(
+          Left, Top - (if DY = 1 then
+            7
+          else
+            0
+          end if), 2, 9
+        ), false
+      );
+    end for;
+  end for;
+end procedure;
+
+procedure Islands(var Items: array of S.Sprite; Model: M.Model);
+begin
+  for Dock: int64 := 0 to 2 do
+    const N: int32 := cast Dock as int32;
+    const Spot: G.Point := Projection().Project(M.Pier(Dock));
+    const X: int32 := cast Spot.X as int32;
+    const Y: int32 := cast Spot.Y as int32;
+    Stamp(var Items, P.Box(N * 112, 104, 112, 104), P.Box(X - 56, Y - 52, 112, 104), false);
+    Stamp(var Items, P.Box(148 + 20 * N, 20, 16, 16), P.Box(X - 43, Y - 24, 16, 16), false);
+    for Crate: int64 := 0 to Model.Delivered[Dock] - 1 do
+      const Color: int32 := cast ((Dock + Crate) mod 3) as int32;
+      Stamp(
+        var Items,
+        P.Box(148 + Color * 16, 2, 12, 12),
+        P.Box(X - 12 + (cast Crate as int32) * 13, Y + 10, 12, 12),
+        false
+      );
+    end for;
+
+    if Dock = Model.Port then
+      Brackets(var Items, X, Y);
+    end if;
+  end for;
+end procedure;
+
+procedure Ship(var Items: array of S.Sprite; Tick: int64);
+begin
+  const Phase: int64 := (Tick + 43) mod 288;
+  const Spot: G.Point := Route(Phase div 96, Phase mod 96);
+  const Bob: int32 := cast (Tick div 5 mod 2) as int32;
+  const X: int32 := cast Spot.X as int32;
+  const Y: int32 := cast Spot.Y as int32;
+  Stamp(var Items, P.Box(104, 0, 36, 32), P.Box(X - 18, Y - 25 + Bob, 36, 32), Phase >= 96);
+end procedure;
+
+// Return the sea chart for Model and the neutral View. The desktop appends the screen layout.
+public function Draw(Model: M.Model; View: G.Viewport): S.Scene;
+requires View.IsValid();
+ensures (Scene: S.Scene): Scene.Map is Some(_);
+begin
+  var Items: array of S.Sprite := [];
+  Sea(var Items, Model.Tick);
+  Islands(var Items, Model);
+  Ship(var Items, Model.Tick);
+  const Port: G.Point := Projection().Project(M.Pier(Model.Port));
+  const Eye: Camera.Camera := if Model.Zoom = 1 then
+    Camera.Camera()
+  else
+    Camera.Camera(
+      X := (cast Port.X as float64) - 85.0,
+      Y := (cast Port.Y as float64) - 75.0,
+      Zoom := 2
+    )
+  end if;
+  return S.Scene(
+    Eye := Eye,
+    Map := Some(Projection()),
+    Layers := [S.Layer(Id := 0, Items := Items)]
+  );
+end function;
+
+end unit;
+

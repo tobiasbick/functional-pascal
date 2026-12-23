@@ -1,0 +1,167 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui-input.md)
+
+unit Std.Game.Ui.Interaction;
+
+// Notification to the application. Only an accepted notification becomes a game action.
+public type Signal = enum
+  // The player activated button or item Id.
+  Activate(Id: string);
+  // The player confirmed the zero-based Index in menu or list Id.
+  Choose(Id: string; Index: int64);
+  // The player released Source over slot Target or over the world when Target is empty.
+  // X and Y are drawable coordinates for the displayed scene.
+  Drop(Source: string; Target: string; X: int32; Y: int32);
+end enum;
+
+// A local request that needs no simulation update.
+public type Change = enum
+  // Set a named panel flag to Visible. The view decides which controls belong to that panel.
+  Panel(Id: string; Visible: boolean);
+  // Save the current focus and give dialog Id exclusive input.
+  Open(Id: string);
+  // Restore focus to the control that opened the dialog.
+  Dismiss;
+  // Request keyboard focus on Id in the next frame. An empty Id clears focus.
+  Focus(Id: string);
+  // Scroll Id to Offset grid pixels from the top, within the content limits.
+  ScrollTo(Id: string; Offset: int32);
+  // Set the current row in list or menu Id to zero-based Index.
+  Select(Id: string; Index: int64);
+end enum;
+
+// Result of handling one input edge.
+public type Delivery = record
+  // True if the game must not process the same input again.
+  public Consumed: boolean := false;
+  // True if the controls need another frame.
+  public Redraw: boolean := false;
+  // At most one application notification per input event.
+  public Message: option of Signal := None;
+end record;
+
+// Owner-local presentation state. The simulation does not need to store this record.
+public type State = record
+  // Control under the pointer, or the empty string.
+  public Hover: string := '';
+  // Current row under the pointer or minus one.
+  public HoverRow: int64 := -1;
+  // Active keyboard target, or the empty string.
+  public Focus: string := '';
+  // Control that owns the primary button until release or cancellation.
+  public Capture: string := '';
+  // True while moving an item away from its press position.
+  public Dragging: boolean := false;
+  // Exclusive dialog, or the empty string for ordinary routing.
+  public Modal: string := '';
+  // Focus to restore after dismissing the modal dialog.
+  public Previous: string := '';
+  // Latest drawable pointer position on the horizontal axis.
+  public X: int32 := 0;
+  // Latest drawable pointer position on the vertical axis.
+  public Y: int32 := 0;
+  // Whether the window has supplied a pointer position since focus loss.
+  public Pointed: boolean := false;
+  // Distance from the top of a captured scroll handle in logical pixels.
+  public ScrollGrip: option of int32 := None;
+  // Captured list or menu row, or minus one.
+  public PressedRow: int64 := -1;
+  // Horizontal press position in drawable pixels.
+  public StartX: int32 := 0;
+  // Vertical press position in drawable pixels.
+  public StartY: int32 := 0;
+  // Local visibility flags, keyed by application name.
+  public Panels: dict of string to boolean := [:];
+  // Selected rows, keyed by control ID.
+  public Selection: dict of string to int64 := [:];
+  // Vertical offsets, keyed by control ID.
+  public Offsets: dict of string to int32 := [:];
+  // Fractional wheel distances left after scrolling.
+  public Remainders: dict of string to int64 := [:];
+  // Keys whose releases belong to a consumed press.
+  public Keys: dict of int32 to boolean := [:];
+  // Pointer buttons whose releases belong to a consumed press.
+  public Buttons: dict of int32 to boolean := [:];
+
+  // Return whether the application opened panel Id in Self.
+  public function IsOpen(Self: State; Id: string): boolean;
+  begin
+    return (Id in Self.Panels) and Self.Panels[Id];
+  end function;
+
+  // Return the current row of Id in Self, or zero before the first selection.
+  public function Selected(Self: State; Id: string): int64;
+  ensures (Index: int64): Index >= 0;
+  begin
+    return if (Id in Self.Selection) and (Self.Selection[Id] > 0) then
+      Self.Selection[Id]
+    else
+      0
+    end if;
+  end function;
+
+  // Return the requested distance from the top of Id in Self.
+  public function Offset(Self: State; Id: string): int32;
+  ensures (Value: int32): Value >= 0;
+  begin
+    return if (Id in Self.Offsets) and (Self.Offsets[Id] > 0) then
+      Self.Offsets[Id]
+    else
+      0
+    end if;
+  end function;
+end record;
+
+// Drop the active pointer operation in Local without notifying the simulation.
+public procedure Cancel(var Local: State);
+ensures (Local.Capture = '') and not Local.Dragging;
+begin
+  Local.Capture := '';
+  Local.Dragging := false;
+  Local.PressedRow := -1;
+  Local.ScrollGrip := None;
+end procedure;
+
+// Commit one Request to Local. A modal change immediately cancels pointer capture.
+public procedure Apply(var Local: State; Request: Change);
+begin
+  case Request of
+    when Change.Panel(const Id: string, const Visible: boolean):
+      Local.Panels[Id] := Visible;
+    when Change.Open(const Id: string):
+      if (Id <> '') and (Local.Modal = '') then
+        Cancel(var Local);
+        Local.Previous := Local.Focus;
+        Local.Focus := '';
+        Local.Modal := Id;
+        Local.Hover := '';
+        Local.HoverRow := -1;
+      end if;
+    when Change.Dismiss:
+      if Local.Modal <> '' then
+        Cancel(var Local);
+        Local.Modal := '';
+        Local.Focus := Local.Previous;
+        Local.Previous := '';
+        Local.Hover := '';
+        Local.HoverRow := -1;
+      end if;
+    when Change.Focus(const Id: string):
+      Local.Focus := Id;
+    when Change.ScrollTo(const Id: string, const Amount: int32):
+      Local.Offsets[Id] := if Amount < 0 then
+        0
+      else
+        Amount
+      end if;
+      Local.Remainders[Id] := 0;
+    when Change.Select(const Id: string, const Index: int64):
+      Local.Selection[Id] := if Index < 0 then
+        0
+      else
+        Index
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

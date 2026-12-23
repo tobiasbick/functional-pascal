@@ -1,0 +1,225 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Checks;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as H;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Harbor.Chart as Chart;
+uses Harbor.Manifest as M;
+uses Harbor.Play as Play;
+
+type RunState = record
+  GameState: Play.Session;
+  Owner: U.Session;
+  Scene: option of S.Display := None;
+  Sequence: int64 := 0;
+  Actions: int64 := 0;
+end record;
+
+function Start(Turns: boolean): RunState;
+begin
+  return RunState(GameState := Play.Start(Turns), Owner := U.Session.Start(U.State()));
+end function;
+
+procedure Show(var Run: RunState);
+begin
+  const View: G.Viewport := G.Fit(
+    G.Grid(Width := 512, Height := 300),
+    512,
+    300,
+    G.Camera()
+  ).Unwrap();
+  const Local: U.State := Run.Owner.Snapshot();
+  const Model: M.Model := Run.GameState.Model();
+  const Screen: U.Layout := U.Arrange(
+    Play.Controls(false).View(Model, Local, View),
+    View,
+    Local
+  ).Unwrap();
+  const Scene: S.Scene := U.Draw(Chart.Draw(Model, View), Screen, Local).Unwrap();
+  const Batch: S.Batch := S.Prepare(Scene, View, 4096).Unwrap();
+  const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
+  if not U.Present(var Run.Owner, Screen, Report) then
+    panic('The game UI rejected the displayed viewport.');
+  end if;
+
+  Run.Scene := S.Presented(Run.Scene, Batch.Mapping, Report);
+end procedure;
+
+procedure Queue(var Run: RunState; Item: Game.Action of M.Action);
+begin
+  if Game.QueueAction(var Run.GameState, Item) <> Game.Admission.Accepted then
+    panic('The game rejected the replay command.');
+  end if;
+end procedure;
+
+procedure Send(var Run: RunState; Event: W.Event);
+begin
+  Run.Sequence := Run.Sequence + 1;
+  const State: D.Context of M.Model := D.Context(
+    Model := Run.GameState.Model(),
+    Step := Run.GameState.StepNumber(), Sequence := Run.Sequence, Paused := false,
+    Display := Run.Scene, Animating := false, TurnBased := Run.GameState.TurnBased()
+  );
+  const Decision: U.Decision of M.Action := U.Dispatch(
+    var Run.Owner, Play.Controls(false), Event,
+    State.Model, State.Display, State.Step + 1, State.Sequence
+  );
+  if Decision.Input is Some(_) then
+    Queue(var Run, Decision.Input.Unwrap());
+    Run.Actions := Run.Actions + 1;
+    if State.TurnBased then
+      discard Game.Step(var Run.GameState).Unwrap();
+    end if;
+  end if;
+
+  if not Decision.Consumed then
+    for Command: H.Command of M.Action in Play.Route(Event, State) do
+      case Command of
+        when H.Command.Input(const Action: Game.Action of M.Action):
+          Queue(var Run, Action);
+        when H.Command.Step:
+          discard Game.Step(var Run.GameState).Unwrap();
+        when H.Command.Animate(_, _), H.Command.Skip, H.Command.Replay, H.Command.Pause(_), H.Command.Suspend(_), H.Command.Redraw, H.Command.FrameAt(_), H.Command.Defer(_, _, _), H.Command.Cancel(_), H.Command.Close:
+          panic('Unexpected chart command in the replay.');
+      end case;
+    end for;
+  end if;
+end procedure;
+
+function Button(X: int32; Y: int32; Down: boolean): W.Event;
+begin
+  return W.Event(Kind := W.Kind.Button, Code := 1, Pressed := Down, X := X, Y := Y);
+end function;
+
+procedure Click(var Run: RunState; X: int32; Y: int32);
+begin
+  Send(var Run, Button(X, Y, true));
+  Send(var Run, Button(X, Y, false));
+  Show(var Run);
+end procedure;
+
+procedure Key(var Run: RunState; Code: int32);
+begin
+  Send(var Run, W.Event(Kind := W.Kind.Key, Code := Code, Pressed := true));
+  Send(var Run, W.Event(Kind := W.Kind.Key, Code := Code));
+end procedure;
+
+procedure Drag(var Run: RunState; Cargo: int64; Dock: int64; Cancel: boolean);
+begin
+  const X: int32 := 368 + 49 * (cast Cargo as int32);
+  const Y: int32 := 88;
+  const TargetX: int32 := M.Pier(Dock).X * 32 + 16;
+  const TargetY: int32 := M.Pier(Dock).Y * 32 + 16;
+  Send(var Run, Button(X, Y, true));
+  Send(var Run, W.Event(Kind := W.Kind.Motion, X := TargetX, Y := TargetY));
+  if not Run.Owner.Snapshot().Dragging then
+    panic('The item did not capture the pointer.');
+  end if;
+
+  if Cancel then
+    Key(var Run, W.Escape);
+  end if;
+
+  Send(var Run, Button(TargetX, TargetY, false));
+  Show(var Run);
+end procedure;
+
+function Voyage(): boolean;
+begin
+  var Run: RunState := Start(true);
+  Show(var Run);
+  const Initial: M.Model := Run.GameState.Model();
+  // The field guide button overlaps a valid map cell.
+  if Run.Scene.Unwrap().PickCell(399, 12) is None then
+    return false;
+  end if;
+
+  Click(var Run, 399, 12);
+  Send(var Run, W.Event(Kind := W.Kind.Wheel, X := 245, Y := 128, DeltaY := -120));
+  if (Run.Owner.Snapshot().Modal <> 'manual') or (Run.Owner.Snapshot().Offset('pages') = 0) then
+    return false;
+  end if;
+
+  Key(var Run, W.Escape);
+  Show(var Run);
+  if Run.Owner.Snapshot().Focus <> 'guide' then
+    return false;
+  end if;
+
+  Drag(var Run, 0, 0, true);
+  Drag(var Run, 1, 0, false);
+  if (Run.GameState.Model() <> Initial) or (Run.GameState.Pending() <> 0) or (Run.Actions <> 0) then
+    return false;
+  end if;
+
+  for Pass: int64 := 0 to 1 do
+    for Dock: int64 := 0 to 2 do
+      Drag(var Run, (Dock + Pass) mod 3, Dock, false);
+    end for;
+  end for;
+  const Final: M.Model := Run.GameState.Model();
+  U.Close(var Run.Owner);
+  return (Final.Clicks = 0) and (Final.Total() = 6) and (Final.Tick = 6) and (Run.Actions = 6)
+    and (Final.Stock = [0, 0, 0]) and (Final.Delivered = [2, 2, 2]);
+end function;
+
+function LiveDialog(): boolean;
+begin
+  var Run: RunState := Start(false);
+  Show(var Run);
+  Click(var Run, 410, 266);
+  if (Run.Owner.Snapshot().Modal <> 'ship') or (Run.Owner.Snapshot().Focus <> 'cancel') then
+    return false;
+  end if;
+
+  Click(var Run, 112, 80);
+  Key(var Run, 44);
+  Key(var Run, 15);
+  discard Game.AdvanceTime(var Run.GameState, Time.FromMilliseconds(150)).Unwrap();
+  Show(var Run);
+  const Model: M.Model := Run.GameState.Model();
+  if (Run.Owner.Snapshot().Focus <> 'confirm') or (Model.Clicks <> 0) or (Model.Zoom <> 1)
+    or (Model.Tick <> 3) or (Model.Total() <> 0) or (Run.GameState.Pending() <> 0)
+  then
+    return false;
+  end if;
+
+  Key(var Run, W.Enter);
+  discard Game.AdvanceTime(var Run.GameState, Time.FromMilliseconds(50)).Unwrap();
+  Show(var Run);
+  const Final: M.Model := Run.GameState.Model();
+  const Local: U.State := Run.Owner.Snapshot();
+  U.Close(var Run.Owner);
+  return (Final.Tick = 4) and (Final.Total() = 1) and (Run.Actions = 1)
+    and (Local.Modal = '') and (Local.Focus = 'send');
+end function;
+
+// Run both deterministic input traces without a device and return whether all observations agree.
+public function Replay(): boolean;
+begin
+  if not Voyage() then
+    Console.WriteErrorLn('A local gesture changed the manifest or a delivery was lost.');
+    return false;
+  end if;
+
+  Console.WriteLn('Turns 6 delivered 6 chart clicks 0');
+  if not LiveDialog() then
+    Console.WriteErrorLn('The modal dialog lost focus or let input through.');
+    return false;
+  end if;
+
+  Console.WriteLn('Live ticks 4 delivered 1 focus restored');
+  return true;
+end function;
+
+end unit;
+

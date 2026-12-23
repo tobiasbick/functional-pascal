@@ -1,0 +1,116 @@
+// [Documentation](../../../../docs/pascal/std/game/harbor.md)
+
+program HarborLights;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as D;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Harbor.Art.Atlas as Atlas;
+uses Harbor.Chart as Chart;
+uses Harbor.Checks as Checks;
+uses Harbor.Manifest as M;
+uses Harbor.Play as Play;
+
+type Application = D.Application of (M.Model, M.Action, int64, M.Model);
+
+function Silent(Item: Game.Effect of int64): option of D.Cue;
+begin
+  return None;
+end function;
+
+function Shown(Model: M.Model; Stats: D.Statistics): boolean;
+begin
+  return Stats.Frames > 0;
+end function;
+
+function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
+ensures (Output: result of (D.Report of M.Model, D.DesktopError)): not Output.IsOk()
+  or (Output.Unwrap().Step >= 0);
+begin
+  const Backend: W.Backend := if '--wayland' in Args then
+    W.Backend.Wayland
+  elsif '--x11' in Args then
+    W.Backend.X11
+  else
+    W.Backend.Automatic
+  end if;
+  var Finish: option of function(Model: M.Model; Stats: D.Statistics): boolean := None;
+  var Deadline: option of uint64 := None;
+  if '--once' in Args then
+    Finish := Some(Shown);
+    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
+  end if;
+  const App: Application := D.Application(
+    Initial := Play.Start('--turns' in Args), Assets := [Atlas.Make()],
+    Route := Play.Route, Draw := Chart.Draw, Effect := Silent, Finished := Finish,
+    Controls := Some(Play.Controls('--guide' in Args))
+  );
+  return D.Run(
+    App, D.Options(
+      Window := W.Options(
+        Title := 'Harbor Lights',
+        Width := 1024,
+        Height := 600,
+        Desktop := Backend
+      ),
+      Graphics := G.Options(Size := G.Grid(Width := 512, Height := 300)),
+      Workers := 1,
+      DeadlineMs := Deadline
+    )
+  );
+end function;
+
+procedure Report(Result: D.Report of M.Model; Args: array of string);
+begin
+  const Stats: D.Statistics := Result.Counters;
+  Console.WriteLn(
+    $"Tick {Result.Step} delivered {Result.Model.Total()} chart clicks {Result.Model.Clicks}"
+  );
+  Console.WriteLn(
+    $"UI actions {Stats.Commands} frames {Stats.Frames} uploads {Stats.Uploads} draws {Stats.PeakDrawCalls}"
+  );
+  if Stats.Interface is Some(_) then
+    const Local: string := Stats.Interface.Unwrap().Modal;
+    Console.WriteLn($"Modal [{Local}] zoom {Result.Model.Zoom}");
+  end if;
+
+  if ('--once' in Args) and ((Stats.Controls is None) or (Stats.Interface is None)
+    or (Stats.Display is None) or (Stats.Display.Unwrap().View <> Stats.Controls.Unwrap().View)
+    or (Stats.Uploads <> 2) or (Stats.PeakDrawCalls <> 2)
+    or (('--guide' in Args) <> (Stats.Controls.Unwrap().Modal = 'manual'))
+    or (('--turns' in Args) and (Result.Step <> 0)))
+  then
+    Console.WriteErrorLn('The presented chart and controls did not agree.');
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if '--headless' in Args then
+    if not Checks.Replay() then
+      Process.SetExitCode(1);
+    end if;
+
+    return;
+  end if;
+
+  Console.WriteLn(
+    'Harbor Lights | Drag crates to piers | Tab focus | Enter choose | Esc cancel or close'
+  );
+  case Run(Args) of
+    when Ok(const Result: D.Report of M.Model):
+      Report(Result, Args);
+    when Error(const Failure: D.DesktopError):
+      Console.WriteErrorLn(Failure);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

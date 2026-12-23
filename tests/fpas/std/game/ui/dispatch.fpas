@@ -1,0 +1,105 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Dispatch;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function View(Model: int64; Local: U.State; Port: G.Viewport): U.Page;
+begin
+  return F.Page();
+end function;
+
+function Update(
+  Item: U.Signal;
+  Local: U.State;
+  Model: int64;
+  Display: S.Display
+): U.Reply of string;
+begin
+  Assert.Equal(0, Model);
+  Assert.Equal(160, Display.View.Crop.Width);
+  case Item of
+    when U.Signal.Activate(const Id: string):
+      if Id = 'open' then
+        return U.Reply(Changes := [U.Change.Panel('orders', not Local.IsOpen('orders'))]);
+      end if;
+
+      return U.Reply(Action := Some(Id));
+    when U.Signal.Drop(const Source: string, const Target: string, _, _):
+      if Target <> '' then
+        return U.Reply(Action := Some(Source + ':' + Target));
+      end if;
+    when U.Signal.Choose(_, _):
+      null;
+  end case;
+
+  return U.Reply();
+end function;
+
+function Accepted(Layout: U.Layout): S.Display;
+begin
+  const Batch: S.Batch := S.Prepare(S.Scene(), Layout.View, 100).Unwrap();
+  return S.Display(View := Layout.View, Mapping := Batch.Mapping);
+end function;
+
+function Dispatch(var Owner: U.Session; Event: W.Event; Sequence: int64): U.Decision of string;
+begin
+  const Bind: U.Binding of (int64, string) := U.Binding(View := View, Update := Update);
+  const Display: S.Display := Accepted(Owner.Displayed().Unwrap());
+  return U.Dispatch(var Owner, Bind, Event, 0, Some(Display), 1, Sequence);
+end function;
+
+@Test.Fact
+procedure LocalStateNeedsNoTurnAndAcceptedActionsKeepTheEventOrder();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  var Simulation: Counter.Session := Counter.Open(Game.Options(Mode := Game.Mode.TurnBased));
+  discard F.Show(var Owner, F.Page());
+  discard Dispatch(var Owner, W.Event(Kind := W.Kind.Motion, X := 7, Y := 9), 1);
+  discard Dispatch(var Owner, F.Button(7, 9, true), 2);
+  const Panel: U.Decision of string := Dispatch(var Owner, F.Button(7, 9, false), 3);
+  Assert.IsTrue(Panel.Consumed and Panel.Redraw and (Panel.Input is None));
+  Assert.IsTrue(Owner.Snapshot().IsOpen('orders'));
+  Assert.Equal(0, Simulation.StepNumber());
+  Assert.Equal(0, Simulation.Pending());
+
+  discard Dispatch(var Owner, F.Button(111, 9, true), 4);
+  const Click: U.Decision of string := Dispatch(var Owner, F.Button(111, 9, false), 5);
+  discard Dispatch(var Owner, F.Button(11, 33, true), 6);
+  const Drop: U.Decision of string := Dispatch(var Owner, F.Button(99, 34, false), 7);
+  Assert.Equal(Game.Action(Target := 1, Sequence := 5, Value := 'send'), Click.Input.Unwrap());
+  Assert.Equal(Game.Action(Target := 1, Sequence := 7, Value := 'wood:dock'), Drop.Input.Unwrap());
+  Assert.Equal(Game.Admission.Accepted, Game.QueueAction(var Simulation, Drop.Input.Unwrap()));
+  Assert.Equal(Game.Admission.Accepted, Game.QueueAction(var Simulation, Click.Input.Unwrap()));
+  Assert.Equal(0, Simulation.StepNumber());
+  const Result: array of Game.Effect of string := Game.Step(var Simulation).Unwrap();
+  Assert.Equal(1, Simulation.StepNumber());
+  Assert.Equal(2, Result.Length());
+  Assert.Equal('send', Result[0].Value);
+  Assert.Equal('wood:dock', Result[1].Value);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ARejectedDropCannotBeRoutedToTheWorldAgain();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, F.Page());
+  discard Dispatch(var Owner, F.Button(10, 39, true), 1);
+  const Result: U.Decision of string := Dispatch(var Owner, F.Button(75, 38, false), 2);
+  Assert.IsTrue(Result.Consumed and Result.Redraw and (Result.Input is None));
+  Assert.IsFalse(Dispatch(var Owner, F.Button(75, 38, true), 3).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+end unit;
+

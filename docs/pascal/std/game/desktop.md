@@ -4,6 +4,7 @@ Use `Std.Game.Desktop` to run a [game session](../game.md) with a native window,
 a [2D renderer](../graphics.md) and optional [playback](../audio/session.md).
 The [Night Mail example](courier.md) supplies a complete application.
 The [Lantern Isles example](isles.md) uses the displayed map for building placement.
+[Harbor Lights](harbor.md) uses the same window for the chart, controls and modal dialogs.
 
 ## Configure the run
 
@@ -36,7 +37,8 @@ Use the model, action, effect and frame types of the simulation as the type para
 | `Initial` | A new or restored [session](../game.md#start-a-session). |
 | `Assets` | [Named RGBA images](scene2d.md#name-images-once) to upload once per renderer. |
 | `Start` | Optional [host commands](host.md#send-commands) to send after startup. |
-| `Route(Event, State)` | Map one window event and the latest committed state to an array of commands. Return an empty array to ignore the event. |
+| `Controls` | An optional [game UI binding](ui-input.md#bind-controls-to-a-game) for the model and action types. The default is `None`. |
+| `Route(Event, State)` | Map one unconsumed window event and the latest committed state to an array of commands. Return an empty array to ignore the event. |
 | `Draw(Picture, View)` | Return a [scene](scene2d.md) for the frame description and the current neutral viewport. Use `View.Crop` to position the HUD. |
 | `Effect(Item)` | Handle one live effect after the update commits. Return a sound cue or `None`. |
 | `Finished` | Optional function of the current model and counters. Return true to close after this pass. |
@@ -45,6 +47,20 @@ Keep textures, clips and device resources outside the game model.
 Use IDs or other application values in the model and resolve them in `Draw` and `Effect`.
 You can start with historical `Replay` commands and then send live `Step` commands.
 Only new live effects reach `Effect`. A historical step still updates the model and produces a picture.
+
+### Connect game controls
+
+Set `Controls` to `Some(Ui.Binding(View := Describe, Update := Handle))`.
+The loop starts the UI on the window thread and adds the [bitmap atlas](ui.md#measure-and-draw-text) to the assets.
+Reserve the asset name `Std.Game.Ui` and one texture slot for it.
+The UI view receives the committed model and the neutral viewport. The loop appends its sprites after the scene HUD.
+The loop commits the layout and the scene display together. A failed or deferred draw leaves the last displayed pair in use.
+
+Each [UI input decision](ui-input.md#handle-a-signal) precedes `Route`.
+A local change can request a redraw. An accepted command enters the queue with `Step + 1` and the event sequence.
+In turn mode, the loop requests one step for all accepted UI commands in the same event batch.
+A world `Step` or `Animate` in that batch already supplies the step.
+In real time, the next tick processes the commands.
 
 ### Route input
 
@@ -102,7 +118,9 @@ On success, `Desktop.Report` contains the final `Model`, the absolute `Step` and
 | `Steps`, `Effects`, `Historical` | Committed updates, delivered live effects and suppressed historical effects |
 | `Frames`, `Retries`, `Displayed` | Presented frames, deferred attempts and last successful [drawing report](../graphics.md) |
 | `Display`, `Animating` | Last accepted scene geometry and whether that frame showed a turn in progress |
-| `Uploads` | Number of named images uploaded to the renderer |
+| `Controls`, `Interface` | Layout and local state at the last successful UI presentation, or `None` before it |
+| `Consumed`, `Commands` | Events consumed by the UI and game actions accepted from the UI |
+| `Uploads` | Number of named images uploaded to the renderer, including the optional UI atlas |
 | `PeakSprites`, `PeakDrawCalls`, `PeakBufferBytes` | Maximum visible instances, draw calls and graphics buffer bytes across presented frames |
 | `PeakDebt`, `Overloads` | Largest observed tick backlog and passes with persistent overload |
 | `Audio.Output` | Selected endpoint and stream format, or `None` |
@@ -111,8 +129,8 @@ On success, `Desktop.Report` contains the final `Model`, the absolute `Step` and
 | `Audio.Muted`, `Audio.Failures`, `Audio.LastFailure` | Suppressed cues, failure count and latest audio error |
 
 `Desktop.DesktopError` reports `InvalidOptions`, `Clock` or `TimedOut`.
-The cases `Window`, `Graphics`, [`Scene`](scene2d.md#handle-scene-errors) and `Host` carry the original service error.
+The cases `Window`, `Graphics`, [`Scene`](scene2d.md#handle-scene-errors), [`Controls`](ui.md#handle-invalid-pages) and `Host` carry the original service error.
 On success or failure, the owner stops admission and settles the jobs before releasing audio.
 It releases the textures and renderer before closing the window and leaving the thread scope.
 
-[Desktop source](../../../../src/fpas/std/game/desktop.fpas) · [Settings and clocks](../../../../src/fpas/std/game/desktop/platform.fpas) · [Presentation](../../../../src/fpas/std/game/desktop/presentation.fpas) · [Audio adapter](../../../../src/fpas/std/game/desktop/sound.fpas) · [Tests](testing.md)
+[Desktop source](../../../../src/fpas/std/game/desktop.fpas) · [Settings and clocks](../../../../src/fpas/std/game/loop/desktop/platform.fpas) · [Presentation](../../../../src/fpas/std/game/loop/desktop/presentation.fpas) · [Audio adapter](../../../../src/fpas/std/game/loop/desktop/sound.fpas) · [Tests](testing.md)

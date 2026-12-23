@@ -1,0 +1,144 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Manifest;
+
+uses Std.Game.Tilemap as T;
+
+// Three island piers and their current shipping orders.
+public type Model = record
+  // Committed ticks since the first voyage.
+  public Tick: int64 := 0;
+  // Remaining timber, grain and sailcloth crates.
+  public Stock: array of int64 := [2, 2, 2];
+  // Number of fulfilled orders at each island.
+  public Delivered: array of int64 := [0, 0, 0];
+  // Selected destination index.
+  public Port: int64 := 0;
+  // Zoom of the sea chart.
+  public Zoom: int32 := 1;
+  // Number of clicks received by the chart.
+  public Clicks: int64 := 0;
+
+  // Return the number of crates already received in Self.
+  public function Total(Self: Model): int64;
+  ensures (Count: int64): (Count >= 0) and (Count <= 6);
+  begin
+    return Self.Delivered[0] + Self.Delivered[1] + Self.Delivered[2];
+  end function;
+
+  // Return the next requested cargo for Dock in Self, or minus one after both deliveries.
+  public function Need(Self: Model; Dock: int64): int64;
+  requires (Dock >= 0) and (Dock < 3);
+  ensures (Index: int64): (Index >= -1) and (Index < 3);
+  begin
+    return if Self.Delivered[Dock] = 2 then
+      -1
+    else
+      (Dock + Self.Delivered[Dock]) mod 3
+    end if;
+  end function;
+
+  // Return whether Dock still accepts Cargo in Self.
+  public function Accepts(Self: Model; Cargo: int64; Dock: int64): boolean;
+  begin
+    return (Dock >= 0) and (Dock < 3) and (Cargo >= 0) and (Cargo < 3)
+      and (Self.Stock[Cargo] > 0) and (Self.Need(Dock) = Cargo);
+  end function;
+end record;
+
+// Commands admitted through a control or the displayed chart.
+public type Action = enum
+  // Select Dock from the orders list.
+  Select(Dock: int64);
+  // Mark Cell on the chart.
+  Pick(Cell: T.Cell);
+  // Transfer one crate of Cargo to Dock if the current order still permits it.
+  Deliver(Cargo: int64; Dock: int64);
+  // Toggle chart magnification.
+  Zoom;
+  // Start another manifest without changing the simulation clock.
+  Restart;
+end enum;
+
+// Return the printed name for Cargo, or the completed status for minus one.
+public function Goods(Cargo: int64): string;
+requires (Cargo >= -1) and (Cargo < 3);
+begin
+  return case Cargo of
+    when 0: 'Timber';
+    when 1: 'Grain';
+    when 2: 'Cloth';
+    else 'Complete';
+  end case;
+end function;
+
+// Return the island name for Dock.
+public function Island(Dock: int64): string;
+requires (Dock >= 0) and (Dock < 3);
+begin
+  return case Dock of
+    when 0: 'Pine Key';
+    when 1: 'Sun Cape';
+    else 'Reef Bay';
+  end case;
+end function;
+
+// Return the receiving cell for Dock.
+public function Pier(Dock: int64): T.Cell;
+requires (Dock >= 0) and (Dock < 3);
+begin
+  return case Dock of
+    when 0: T.Cell(X := 3, Y := 2);
+    when 1: T.Cell(X := 8, Y := 4);
+    else T.Cell(X := 3, Y := 6);
+  end case;
+end function;
+
+// Return the island containing Position, or minus one in open water.
+public function PortAt(Position: T.Cell): int64;
+begin
+  for Index: int64 := 0 to 2 do
+    const Center: T.Cell := Pier(Index);
+    if (Position.X >= Center.X - 1) and (Position.X <= Center.X + 1)
+      and (Position.Y >= Center.Y - 1) and (Position.Y <= Center.Y + 1)
+    then
+      return Index;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Return the result of applying Order to Before. Check a delivery again at commit.
+public function Apply(Before: Model; Order: Action): Model;
+ensures (Next: Model): Next.Tick = Before.Tick;
+begin
+  var Next: Model := Before;
+  case Order of
+    when Action.Select(const Dock: int64):
+      if (Dock >= 0) and (Dock < 3) then
+        Next.Port := Dock;
+      end if;
+    when Action.Pick(const Cell: T.Cell):
+      Next.Clicks := Next.Clicks + 1;
+      const Dock: int64 := PortAt(Cell);
+      if Dock >= 0 then
+        Next.Port := Dock;
+      end if;
+    when Action.Deliver(const Cargo: int64, const Dock: int64):
+      if Before.Accepts(Cargo, Dock) then
+        Next.Port := Dock;
+        Next.Stock[Cargo] := Before.Stock[Cargo] - 1;
+        Next.Delivered[Dock] := Before.Delivered[Dock] + 1;
+      end if;
+    when Action.Zoom:
+      Next.Zoom := 3 - Before.Zoom;
+    when Action.Restart:
+      Next := Model(Tick := Before.Tick);
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

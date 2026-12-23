@@ -1,0 +1,240 @@
+// [Documentation](../../../../../docs/pascal/std/game/harbor.md)
+
+unit Harbor.Panels;
+
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+
+uses Harbor.Manifest as M;
+
+// Return a grid rectangle at X and Y with the given Width and Height.
+public function Box(X: int32; Y: int32; Width: int32; Height: int32): G.Rect;
+requires (Width > 0) and (Height > 0);
+begin
+  return G.Rect(X := X, Y := Y, Width := Width, Height := Height);
+end function;
+
+// Return a text line Id in Parent at X, Y with Caption and optional Accent.
+public function Label(
+  Id: string;
+  Parent: string;
+  X: int32;
+  Y: int32;
+  Caption: string;
+  Accent: boolean
+): U.Control;
+begin
+  return U.Control(
+    Id := Id, Parent := Parent, Kind := U.Kind.Label,
+    Box := Box(X, Y, 314, 10), Text := Caption, Highlight := Accent
+  );
+end function;
+
+// Return the title bar and map commands for State, Local flags and Port.
+public function Header(State: M.Model; Local: U.State; Port: G.Viewport): array of U.Control;
+begin
+  const Text: string := if State.Total() = 6 then
+    'ALL DELIVERED'
+  else
+    $"Delivered  {State.Total()} / 6"
+  end if;
+  return [
+    U.Control(Id := 'bar', Kind := U.Kind.Panel, Box := Box(0, 0, Port.Crop.Width, 28)),
+    Label('brand', 'bar', 12, 9, 'HARBOR LIGHTS', true),
+    Label('progress', 'bar', 112, 9, Text, false),
+    U.Control(
+      Id := 'cargo',
+      Kind := U.Kind.Button,
+      Parent := 'bar',
+      Box := Box(148, 5, 58, 18),
+      Horizontal := U.Align.EndEdge,
+      Text := 'Cargo',
+      Tip := 'Show or hide the hold',
+      Highlight := not Local.IsOpen('hidden')
+    ),
+    U.Control(
+      Id := 'guide', Kind := U.Kind.Button, Parent := 'bar', Box := Box(68, 5, 74, 18),
+      Horizontal := U.Align.EndEdge, Text := 'Field guide'
+    ),
+    U.Control(
+      Id := 'menu', Kind := U.Kind.Button, Parent := 'bar', Box := Box(6, 5, 56, 18),
+      Horizontal := U.Align.EndEdge, Text := 'Menu', Highlight := Local.IsOpen('menu')
+    ),
+    U.Control(
+      Id := 'zoom',
+      Kind := U.Kind.Button,
+      Box := Box(10, 10, 68, 20),
+      Vertical := U.Align.EndEdge,
+      Text := $"Zoom  {State.Zoom}x",
+      Tip := 'Center on the active island'
+    )
+  ];
+end function;
+
+// Return the hold, delivery slots and order list for State and the current Local selection.
+public function Hold(State: M.Model; Local: U.State): array of U.Control;
+begin
+  const Chosen: int64 := Local.Selected('goods');
+  var Items: array of U.Control := [
+    U.Control(
+      Id := 'hold',
+      Kind := U.Kind.Panel,
+      Box := Box(9, 36, 166, 255),
+      Horizontal := U.Align.EndEdge
+    ),
+    Label('hold-title', 'hold', 11, 9, 'CARGO HOLD', true),
+    Label('hint', 'hold', 11, 24, 'Drag a crate to a pier.', false),
+    U.Control(
+      Id := 'crates', Parent := 'hold', Kind := U.Kind.Panel, Box := Box(10, 40, 146, 26),
+      Flow := U.Flow.Row, Gap := 4, Padding := 1
+    )
+  ];
+  for Index: int64 := 0 to 2 do
+    const Name: string := M.Goods(Index);
+    Items := Items + [
+      U.Control(
+        Id := Name, Parent := 'crates', Kind := U.Kind.Item,
+        Box := Box(0, 0, 45, 24), Text := Name + #10 + $"x{State.Stock[Index]}",
+        Highlight := Chosen = Index, Enabled := State.Stock[Index] > 0, Tip := 'Pick up ' + Name
+      )
+    ];
+  end for;
+
+  const Rows: array of string := array.Generate(
+    3, function(I: int64): string begin
+      const Port: string := M.Island(I);
+      return $"{I+1} {Port}  {M.Goods(State.Need(I))}";
+    end function
+  );
+  const Dock: int64 := State.Port;
+  const Goods: string := M.Goods(State.Need(Dock));
+  const Destination: string := M.Island(Dock);
+  const Slot: string := if State.Need(Dock) < 0 then
+    'Order complete'
+  else
+    'Drop ' + Goods + ' here'
+  end if;
+  const Info: string := if State.Total() = 6 then
+    'All piers supplied!'
+  elsif Local.IsOpen('reject') then
+    'Check the pier order.'
+  else
+    $"{Destination}   {State.Delivered[Dock]} / 2"
+  end if;
+  return Items + [
+    Label('orders-title', 'hold', 11, 77, 'PIER ORDERS', true),
+    U.Control(
+      Id := 'orders', Parent := 'hold', Kind := U.Kind.List, Box := Box(10, 92, 146, 56),
+      Rows := Rows, Selected := if Local.Focus = 'orders' then
+        None
+      else
+        Some(Dock)
+      end if,
+      Tip := 'Select a destination'
+    ),
+    Label('status', 'hold', 11, 157, Info, Local.IsOpen('reject') or (State.Total() = 6)),
+    U.Control(
+      Id := 'pier', Parent := 'hold', Kind := U.Kind.Slot, Box := Box(10, 174, 146, 28),
+      Text := Slot, Enabled := State.Need(Dock) >= 0
+    ),
+    U.Control(
+      Id := 'send', Parent := 'hold', Kind := U.Kind.Button, Box := Box(10, 214, 146, 30),
+      Text := if State.Total() = 6 then
+        'New voyage'
+      else
+        'Dispatch crate'
+      end if,
+      Enabled := State.Accepts(Chosen, Dock) or (State.Total() = 6), Highlight := true,
+      Tip := 'Confirm the selected delivery'
+    )
+  ];
+end function;
+
+// Return the visible menu on the right side of the crop.
+public function Menu(): U.Control;
+begin
+  return U.Control(
+    Id := 'options', Kind := U.Kind.Menu, Box := Box(6, 27, 122, 56),
+    Horizontal := U.Align.EndEdge, Rows := ['Field guide', 'New voyage', 'Quit']
+  );
+end function;
+
+// Return an exclusive confirmation or scrollable guide for Local.
+public function Dialog(Local: U.State): array of U.Control;
+begin
+  const Id: string := Local.Modal;
+  const Reading: boolean := Id = 'manual';
+  const Height: int32 := if Reading then
+    152
+  else
+    104
+  end if;
+  var Items: array of U.Control := [
+    U.Control(
+      Id := Id, Kind := U.Kind.Dialog,
+      Box := Box(0, 0, 244, Height), Horizontal := U.Align.Center, Vertical := U.Align.Center
+    )
+  ];
+  if Reading then
+    const Lines: array of string := [
+      'Load all six crates.', 'Each island has two orders.',
+      'Click a pier or its order.', 'Select a matching cargo.',
+      'Dispatch or drag it to the pier.', 'Esc cancels a drag.',
+      'Z changes chart zoom.', 'Tab moves between controls.',
+      'Shift + Tab moves back.', 'Enter confirms a choice.',
+      'Scroll with PgDn or the wheel.', 'The tide runs behind this guide.'
+    ];
+    Items := Items + [
+      Label('guide-title', Id, 13, 10, 'FIELD GUIDE', true),
+      U.Control(
+        Id := 'pages', Parent := Id, Kind := U.Kind.Scroll,
+        Box := Box(12, 28, 220, 82), Padding := 6, Extent := 168, Flow := U.Flow.Column, Gap := 4
+      )
+    ];
+    for Index: int64 := 0 to Lines.Length() - 1 do
+      Items := Items + [
+        U.Control(
+          Id := $"line{Index}", Kind := U.Kind.Label, Parent := 'pages',
+          Box := Box(0, 0, 206, 10), Text := Lines[Index], Highlight := Index mod 2 = 0
+        )
+      ];
+    end for;
+
+    return Items + [
+      U.Control(
+        Id := 'back', Parent := Id, Kind := U.Kind.Button,
+        Box := Box(12, 120, 220, 21), Text := 'Back to chart'
+      )
+    ];
+  end if;
+  const Title: string := if Id = 'restart' then
+    'NEW VOYAGE'
+  else
+    'DISPATCH CRATE'
+  end if;
+  const Question: string := if Id = 'restart' then
+    'Replace the current manifest?'
+  else
+    'Send ' + M.Goods(
+      Local.Selected('load')
+    ) + ' to ' + M.Island(Local.Selected('destination')) + '?'
+  end if;
+  return Items + [
+    Label('dialog-title', Id, 14, 14, Title, true),
+    Label('question', Id, 14, 37, Question, false),
+    U.Control(
+      Id := 'cancel',
+      Parent := Id,
+      Kind := U.Kind.Button,
+      Box := Box(14, 64, 100, 25),
+      Text := 'Cancel'
+    ),
+    U.Control(
+      Id := 'confirm', Parent := Id, Kind := U.Kind.Button, Box := Box(126, 64, 104, 25),
+      Text := 'Confirm', Highlight := true
+    )
+  ];
+end function;
+
+end unit;
+

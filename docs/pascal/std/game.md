@@ -11,6 +11,7 @@ Use [`Std.Game.Physics2D`](game/physics2d.md) to move a body and resolve contact
 Use [`Std.Game.Tilemap`](game/tilemap.md) to store terrain and objects on square or hexagonal cells.
 [Lantern Isles](game/isles.md) switches projections and places a workshop across four regions.
 Use [`Std.Game.Navigation`](game/navigation.md) to find routes, show reachable cells and [move a traveler](game/travel.md).
+Use [`Std.Game.Ui`](game/ui.md) to draw controls and [route input](game/ui-input.md) before the world. Try [Harbor Lights](game/harbor.md).
 
 ## Start a session
 

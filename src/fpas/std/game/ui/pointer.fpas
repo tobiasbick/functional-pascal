@@ -1,0 +1,206 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui-input.md)
+
+unit Std.Game.Ui.Pointer;
+
+uses Std.Game.Ui.Bounds as B;
+uses Std.Game.Ui.Focus as Focus;
+uses Std.Game.Ui.Geometry as Geo;
+uses Std.Game.Ui.Interaction as I;
+uses Std.Game.Ui.Model as M;
+uses Std.Graphics as G;
+uses Std.Ui.Window as W;
+
+function Wheel(var Local: I.State; Screen: Geo.Layout; Delta: int32): boolean;
+begin
+  var Id: string := Local.Hover;
+  while Id <> '' do
+    const Item: Geo.Node := Screen.Nodes[Id];
+    if Item.Enabled and Item.Scrollable() and (Item.Limit > 0) then
+      const Step: int32 := if Item.Spec.Kind = M.Kind.Scroll then
+        Screen.Theme.WheelStep
+      else
+        Screen.Theme.RowHeight
+      end if;
+      const Fraction: int64 := if Id in Local.Remainders then
+        Local.Remainders[Id]
+      else
+        0
+      end if;
+      const Amount: int64 := Fraction - (cast Delta as int64) * (cast Step as int64);
+      const Start: int32 := Local.Offset(Id);
+      const Offset: int32 := B.Clamp((cast Start as int64) + Amount div 120, Item.Limit);
+      Local.Remainders[Id] := Amount mod 120;
+      Local.Offsets[Id] := Offset;
+      return Offset <> Start;
+    end if;
+
+    Id := Item.Spec.Parent;
+  end while;
+
+  return false;
+end function;
+
+procedure Slide(var Local: I.State; Screen: Geo.Layout; Rail: Geo.Bar);
+begin
+  const Y: int64 := ((cast Local.Y as int64) - (cast Screen.View.OriginY() as int64)) div
+    (cast Screen.View.Scale as int64);
+  const Travel: int32 := Rail.Track.Height - Rail.Thumb.Height;
+  const Top: int64 := Y - (cast Rail.Track.Y as int64) - (cast Local.ScrollGrip.Unwrap() as int64);
+  const Id: string := Local.Capture;
+  const Limit: int64 := cast Screen.Nodes[Id].Limit as int64;
+  const Span: int64 := cast Travel as int64;
+  const Offset: int64 := ((cast B.Clamp(Top, Travel) as int64) * Limit + Span div 2) div Span;
+  I.Apply(var Local, I.Change.ScrollTo(Id, cast Offset as int32));
+end procedure;
+
+function Grab(var Local: I.State; Screen: Geo.Layout; Item: Geo.Node): boolean;
+begin
+  const Rail: option of Geo.Bar := Geo.ScrollBar(Item);
+  if Rail is None then
+    return false;
+  end if;
+  const Pixel: G.Point := Screen.View.Pick(Local.X, Local.Y).Unwrap();
+  const X: int32 := cast Pixel.X as int32;
+  const Y: int32 := cast Pixel.Y as int32;
+  if not Rail.Unwrap().Track.Contains(X, Y) then
+    return false;
+  end if;
+  const Thumb: G.Rect := Rail.Unwrap().Thumb;
+  I.Cancel(var Local);
+  Local.Focus := Item.Spec.Id;
+  Local.Capture := Item.Spec.Id;
+  if Thumb.Contains(X, Y) then
+    Local.ScrollGrip := Some(Y - Thumb.Y);
+  else
+    Local.ScrollGrip := Some(Thumb.Height div 2);
+    Slide(var Local, Screen, Rail.Unwrap());
+  end if;
+
+  return true;
+end function;
+
+function Press(var Local: I.State; Screen: Geo.Layout; Event: W.Event): boolean;
+begin
+  const Id: string := Local.Hover;
+  if (Event.Code <> 1) or (Local.Capture <> '') then
+    return false;
+  end if;
+
+  if (Id = '') and (Local.Modal = '') then
+    const Changed: boolean := Local.Focus <> '';
+    Local.Focus := '';
+    return Changed;
+  end if;
+
+  if not Geo.CanFocus(Screen, Id) then
+    return false;
+  end if;
+  const Item: Geo.Node := Screen.Nodes[Id];
+  if Grab(var Local, Screen, Item) then
+    return true;
+  end if;
+
+  if (Item.Row >= 0) and (Local.HoverRow < 0) then
+    return false;
+  end if;
+
+  const Changed: boolean := Local.Focus <> Id;
+  Local.Focus := Id;
+  if Item.Spec.Kind = M.Kind.Scroll then
+    return Changed;
+  end if;
+
+  Local.Capture := Id;
+  Local.PressedRow := Local.HoverRow;
+  Local.StartX := Event.X;
+  Local.StartY := Event.Y;
+  Local.Dragging := false;
+  return true;
+end function;
+
+function Release(var Local: I.State; Screen: Geo.Layout): option of I.Signal;
+begin
+  const Id: string := Local.Capture;
+  const Drag: boolean := Local.Dragging;
+  const Scrolling: boolean := Local.ScrollGrip is Some(_);
+  const Row: int64 := Local.PressedRow;
+  I.Cancel(var Local);
+  if Scrolling or not Geo.CanFocus(Screen, Id) then
+    return None;
+  end if;
+  const Target: string := Local.Hover;
+  if Drag then
+    if (Target = '') and (Local.Modal = '') and (Screen.View.Pick(Local.X, Local.Y) is Some(_)) then
+      return Some(I.Signal.Drop(Id, '', Local.X, Local.Y));
+    end if;
+
+    if (Target <> '') and Screen.Nodes[
+      Target
+    ].Enabled and (Screen.Nodes[Target].Spec.Kind = M.Kind.Slot)
+    then
+      return Some(I.Signal.Drop(Id, Target, Local.X, Local.Y));
+    end if;
+
+    return None;
+  end if;
+
+  if (Id <> Target) or (Local.HoverRow <> Row) then
+    return None;
+  end if;
+
+  if Row >= 0 then
+    Local.Selection[Id] := Row;
+    return Some(I.Signal.Choose(Id, Row));
+  end if;
+
+  return Some(I.Signal.Activate(Id));
+end function;
+
+// Route pointer Event against Screen. Update Local, and return a signal only for a valid release.
+public function Route(var Local: I.State; Screen: Geo.Layout; Event: W.Event): I.Delivery;
+requires Event.Kind in [W.Kind.Motion, W.Kind.Button, W.Kind.Wheel];
+begin
+  const Before: string := Local.Hover;
+  const Row: int64 := Local.HoverRow;
+  const Captured: boolean := Local.Capture <> '';
+  const Vertical: boolean := Event.Y <> Local.Y;
+  const Moved: boolean := (Event.X <> Local.X) or Vertical;
+  Local.X := Event.X;
+  Local.Y := Event.Y;
+  Local.Pointed := true;
+  Focus.Point(var Local, Screen);
+  const Target: string := Local.Hover;
+  const Used: boolean := Captured or (Local.Modal <> '') or (Target <> '');
+  var Dirty: boolean := (Before <> Target) or (Row <> Local.HoverRow)
+    or (Moved and (Target <> '') and (Screen.Nodes[Target].Spec.Tip <> ''));
+  var Message: option of I.Signal := None;
+
+  if Captured and (Local.ScrollGrip is Some(_)) and Vertical then
+    const Rail: Geo.Bar := Geo.ScrollBar(Screen.Nodes[Local.Capture]).Unwrap();
+    Slide(var Local, Screen, Rail);
+    Dirty := true;
+  elsif Captured and (Screen.Nodes[Local.Capture].Spec.Kind = M.Kind.Item)
+    and ((Local.StartX <> Event.X) or (Local.StartY <> Event.Y))
+  then
+    Local.Dragging := true;
+    Dirty := Dirty or Moved;
+  end if;
+
+  if (Event.Kind = W.Kind.Wheel) and not Captured then
+    const Scrolled: boolean := Wheel(var Local, Screen, Event.DeltaY);
+    Dirty := Dirty or Scrolled;
+  elsif Event.Kind = W.Kind.Button then
+    if Event.Pressed then
+      const Down: boolean := Press(var Local, Screen, Event);
+      Dirty := Dirty or Down;
+    elsif Captured and (Event.Code = 1) then
+      Message := Release(var Local, Screen);
+      Dirty := true;
+    end if;
+  end if;
+
+  return I.Delivery(Consumed := Used, Redraw := Dirty, Message := Message);
+end function;
+
+end unit;
+

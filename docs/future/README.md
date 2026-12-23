@@ -13,5 +13,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [NemoChonk-Nano-95B-A7B agent review](nemochonk-nano-95b-a7b.md) | Agent-friendly language, CLI and documentation proposals |
 | [Qwen4-35B-A3B review](qwen4-35b-a3b.md) | Deferred decisions on extension methods, the terminal escape character and reproducible dependencies |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking and deferred execution features |
+| [Scientific computing](science/README.md) | Physical quantities, conversions, numerics, physics, signals, chemistry and dimensional analysis |
+| [Vectors, SIMD and GPU compute](vectors/README.md) | Linear algebra, native loop optimization, explicit CPU operations and Vulkan compute |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

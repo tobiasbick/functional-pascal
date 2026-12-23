@@ -140,6 +140,7 @@ A negative value means the candidate took less time. The win count compares indi
 | `time` | [time.fpasproj](../../../benchmarks/std/time/time.fpasproj), [time.fpas](../../../benchmarks/std/time/time.fpas) | Construct, format, parse, and analyze Gregorian calendar dates and ISO weeks |
 | `images` | [images.fpasproj](../../../benchmarks/std/graphics/images.fpasproj), [images.fpas](../../../benchmarks/std/graphics/images.fpas) | Decode a 64×64 RGBA PNG and a 17×19 RGB JPEG into `Std.Graphics.Image` |
 | `audio-codecs` | [codecs.fpasproj](../../../benchmarks/std/audio/codecs.fpasproj), [codecs.fpas](../../../benchmarks/std/audio/codecs.fpas) | Decode WAV, FLAC, and MP3 payloads with `Std.Audio.Clip.Decode` |
+| `net` | [net.fpasproj](../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../benchmarks/std/net/net.fpas) | Parse, resolve, format, and percent-encode URIs offline with `Std.Net.Uri` |
 
 Standalone workloads print one `checksum=<N>` line. The runner verifies that warmup,
 timed, and profiled runs produce the same checksum.

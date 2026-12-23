@@ -73,7 +73,7 @@ const Order: array of int64 := [
   63
 ];
 
-function Kernel(): array of float64;
+function BuildKernel(): array of float64;
 begin
   var Basis: array of float64 := array.CreateFilled(64, 0.0);
   for X: int64 := 0 to 7 do
@@ -85,6 +85,8 @@ begin
 
   return Basis;
 end function;
+
+const SharedBasis: array of float64 := BuildKernel();
 
 function Sample(Value: float64): uint8;
 begin
@@ -104,10 +106,10 @@ public function Restore(Image: M.Frame; Values: array of int32): array of uint8;
 requires Image.Size = Values.Length();
 ensures (R: array of uint8): R.Length() = Image.Size;
 begin
-  const Basis: array of float64 := Kernel();
+  const Basis: array of float64 := SharedBasis;
   var Samples: array of uint8 := array.CreateFilled(Image.Size, cast 0 as uint8);
   var Natural: array of float64 := array.CreateFilled(64, 0.0);
-  var Rows: array of float64 := Natural;
+  var Rows: array of float64 := array.CreateFilled(64, 0.0);
   for Plane: M.Plane in Image.Planes do
     const Stride: int64 := Plane.Columns * 8;
     for Y: int64 := 0 to (Plane.Height - 1) div 8 do

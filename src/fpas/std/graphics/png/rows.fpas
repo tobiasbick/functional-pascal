@@ -42,37 +42,100 @@ procedure Unfilter(
 );
 begin
   const Filter: uint8 := Plain[At];
-  for I: int64 := 0 to Size - 1 do
-    var Value: int64 := cast Plain[At + 1 + I] as int64;
-    if Filter <> 0 then
-      const Left: int64 := if I < Step then
-        0
+  const Src: int64 := At + 1;
+  case Filter of
+    when 0:
+      for I: int64 := 0 to Size - 1 do
+        Rows[Base + I] := Plain[Src + I];
+      end for;
+    when 1:
+      const FirstEnd: int64 := if Step < Size then
+        Step
       else
-        cast Rows[Base + I - Step] as int64
+        Size
       end if;
-      const Above: int64 := if Prior < 0 then
-        0
-      else
-        cast Rows[Prior + I] as int64
-      end if;
-      if Filter = 1 then
-        Value := Value + Left;
-      elsif Filter = 2 then
-        Value := Value + Above;
-      elsif Filter = 3 then
-        Value := Value + (Left + Above) div 2;
-      else
-        const Corner: int64 := if (Prior < 0) or (I < Step) then
-          0
-        else
-          cast Rows[Prior + I - Step] as int64
-        end if;
-        Value := Value + Paeth(Left, Above, Corner);
-      end if;
-    end if;
+      for I: int64 := 0 to FirstEnd - 1 do
+        Rows[Base + I] := Plain[Src + I];
+      end for;
 
-    Rows[Base + I] := cast (Value and 255) as uint8;
-  end for;
+      for I: int64 := Step to Size - 1 do
+        const Value: int64 := (cast Plain[Src + I] as int64) +
+          (cast Rows[Base + I - Step] as int64);
+        Rows[Base + I] := cast (Value and 255) as uint8;
+      end for;
+    when 2:
+      if Prior < 0 then
+        for I: int64 := 0 to Size - 1 do
+          Rows[Base + I] := Plain[Src + I];
+        end for;
+      else
+        for I: int64 := 0 to Size - 1 do
+          const Value: int64 := (cast Plain[Src + I] as int64) + (cast Rows[Prior + I] as int64);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+      end if;
+    when 3:
+      const FirstEnd: int64 := if Step < Size then
+        Step
+      else
+        Size
+      end if;
+      if Prior < 0 then
+        for I: int64 := 0 to FirstEnd - 1 do
+          Rows[Base + I] := Plain[Src + I];
+        end for;
+
+        for I: int64 := Step to Size - 1 do
+          const Left: int64 := cast Rows[Base + I - Step] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + (Left shr 1);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+      else
+        for I: int64 := 0 to FirstEnd - 1 do
+          const Above: int64 := cast Rows[Prior + I] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + (Above shr 1);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+
+        for I: int64 := Step to Size - 1 do
+          const Left: int64 := cast Rows[Base + I - Step] as int64;
+          const Above: int64 := cast Rows[Prior + I] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + ((Left + Above) shr 1);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+      end if;
+    else
+      const FirstEnd: int64 := if Step < Size then
+        Step
+      else
+        Size
+      end if;
+      if Prior < 0 then
+        for I: int64 := 0 to FirstEnd - 1 do
+          Rows[Base + I] := Plain[Src + I];
+        end for;
+
+        for I: int64 := Step to Size - 1 do
+          const Left: int64 := cast Rows[Base + I - Step] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(Left, 0, 0);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+      else
+        for I: int64 := 0 to FirstEnd - 1 do
+          const Above: int64 := cast Rows[Prior + I] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(0, Above, 0);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+
+        for I: int64 := Step to Size - 1 do
+          const Left: int64 := cast Rows[Base + I - Step] as int64;
+          const Above: int64 := cast Rows[Prior + I] as int64;
+          const Corner: int64 := cast Rows[Prior + I - Step] as int64;
+          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(Left, Above, Corner);
+          Rows[Base + I] := cast (Value and 255) as uint8;
+        end for;
+      end if;
+  end case;
 end procedure;
 
 function Expand(

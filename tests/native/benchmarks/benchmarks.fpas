@@ -570,6 +570,8 @@ begin
       'images',
       '--only',
       'audio-codecs',
+      '--only',
+      'net',
       '--quick',
       '--iterations',
       '1',
@@ -593,7 +595,8 @@ begin
     'jpeg-decode': '5467',
     'wav-decode': '40767',
     'flac-decode': '28800',
-    'mp3-decode': '27648'
+    'mp3-decode': '27648',
+    'net': '6168'
   ];
   Assert.Equal(Expected.Length(), Rows.Length());
   var Index: int64 := 0;

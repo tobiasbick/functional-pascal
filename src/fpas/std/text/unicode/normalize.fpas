@@ -44,16 +44,36 @@ begin
   return [Lead, Vowel, 4519 + Tail];
 end function;
 
-procedure Expand(DataSet: Normalizer; Code: int64; var Output: array of Scalar);
+procedure AppendScalar(var Output: array of Scalar; var Count: int64; Item: Scalar);
+begin
+  if Count = Output.Length() then
+    const NewCap: int64 := if Output.Length() < 16 then
+      16
+    else
+      Output.Length() * 2
+    end if;
+    var Grown: array of Scalar := array.CreateFilled(NewCap, Scalar(Point := 0, Rank := 0));
+    for I: int64 := 0 to Count - 1 do
+      Grown[I] := Output[I];
+    end for;
+
+    Output := Grown;
+  end if;
+
+  Output[Count] := Item;
+  Count := Count + 1;
+end procedure;
+
+procedure Expand(DataSet: Normalizer; Code: int64; var Output: array of Scalar; var Count: int64);
 begin
   if Code < 128 then
-    Output := Output + [Scalar(Point := Code, Rank := 0)];
+    AppendScalar(var Output, var Count, Scalar(Point := Code, Rank := 0));
     return;
   end if;
 
   if (Code >= 44032) and (Code < 55204) then
     for Part: int64 in Hangul(Code) do
-      Output := Output + [Scalar(Point := Part, Rank := 0)];
+      AppendScalar(var Output, var Count, Scalar(Point := Part, Rank := 0));
     end for;
 
     return;
@@ -65,12 +85,16 @@ begin
   end if;
 
   if Parts.Length() = 0 then
-    Output := Output + [Scalar(Point := Code, Rank := Tables.Range(DataSet.Classes, Code))];
+    AppendScalar(
+      var Output,
+      var Count,
+      Scalar(Point := Code, Rank := Tables.Range(DataSet.Classes, Code))
+    );
     return;
   end if;
 
   for Part: int64 in Parts do
-    Expand(DataSet, Part, var Output);
+    Expand(DataSet, Part, var Output, var Count);
   end for;
 end procedure;
 
@@ -129,7 +153,8 @@ end function;
 
 function Compose(Ordered: array of Scalar; Pairs: array of uint32): array of int64;
 begin
-  var Output: array of int64 := [];
+  var Output: array of int64 := array.CreateFilled(Ordered.Length(), cast 0 as int64);
+  var OutLen: int64 := 0;
   var Starter: int64 := -1;
   var LastRank: int64 := 0;
   for Mark: Scalar in Ordered do
@@ -142,14 +167,19 @@ begin
     end if;
 
     if Mark.Rank = 0 then
-      Starter := Output.Length();
+      Starter := OutLen;
     end if;
 
-    Output := Output + [Mark.Point];
+    Output[OutLen] := Mark.Point;
+    OutLen := OutLen + 1;
     LastRank := Mark.Rank;
   end for;
 
-  return Output;
+  if OutLen = Output.Length() then
+    return Output;
+  end if;
+
+  return Output[0..OutLen - 1];
 end function;
 
 // Load the tables for canonical or compatibility normalization and optional composition.
@@ -182,19 +212,31 @@ end function;
 public function Apply(Input: string; Lookup: Normalizer): string;
 begin
   const Points: array of int64 := Tables.Points(Input);
-  if Arrays.All(
-    Points, function(Code: int64): boolean begin
-      return Code < 128;
-    end function
-  )
-  then
+  var AllAscii: boolean := true;
+  for Code: int64 in Points do
+    if Code >= 128 then
+      AllAscii := false;
+      break;
+    end if;
+  end for;
+
+  if AllAscii then
     return Input;
   end if;
-  var Expanded: array of Scalar := [];
+  var Expanded: array of Scalar := array.CreateFilled(
+    Points.Length(),
+    Scalar(Point := 0, Rank := 0)
+  );
+  var ExpandedLen: int64 := 0;
   for Point: int64 in Points do
-    Expand(Lookup, Point, var Expanded);
+    Expand(Lookup, Point, var Expanded, var ExpandedLen);
   end for;
-  const Ordered: array of Scalar := CanonicalOrder(Expanded);
+  const Slice: array of Scalar := if ExpandedLen = Expanded.Length() then
+    Expanded
+  else
+    Expanded[0..ExpandedLen - 1]
+  end if;
+  const Ordered: array of Scalar := CanonicalOrder(Slice);
   if Lookup.ComposeResult then
     return Tables.Encode(Compose(Ordered, Lookup.Pairs));
   end if;

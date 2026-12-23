@@ -34,7 +34,8 @@ public const Groups: array of string := [
   'math',
   'time',
   'images',
-  'audio-codecs'
+  'audio-codecs',
+  'net'
 ];
 
 // Return the category (`compiler`, `runtime`, or `std`) owning benchmark group `Name`.
@@ -78,6 +79,8 @@ begin
     return 'benchmarks/std/graphics/images.fpasproj';
   elsif Name = 'audio-codecs' then
     return 'benchmarks/std/audio/codecs.fpasproj';
+  elsif Name = 'net' then
+    return 'benchmarks/std/net/net.fpasproj';
   elsif Name = 'tui' then
     return 'benchmarks/std/ui/tui/tui.fpasproj';
   end if;

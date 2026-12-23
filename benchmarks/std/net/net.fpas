@@ -1,0 +1,39 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchNet;
+
+uses Std.Console as Console;
+uses Std.Net.Uri as Uri;
+uses Std.Process as Process;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    64
+  else
+    4096
+  end if;
+  const Base: Uri.Reference := Uri.Parse(
+    'https://example.com:8443/api/v2/items/list?filter=active&sort=asc#top'
+  ).Unwrap();
+  const RelInputs: array of string := [
+    '../users/42?expand=roles#profile',
+    '/v3/search?q=hello%20world',
+    'details/page.html?ref=home'
+  ];
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Rel: Uri.Reference := Uri.Parse(RelInputs[I mod RelInputs.Length()]).Unwrap();
+    const Resolved: Uri.Reference := Uri.Resolve(Base, Rel).Unwrap();
+    const Formatted: string := Uri.Format(Resolved);
+    const Encoded: string := Uri.EncodeComponent('a/b c?d=e&f#g');
+    const Decoded: string := Uri.DecodeComponent(Encoded).Unwrap();
+    Sum := Sum + Formatted.Length() + Encoded.Length() + Decoded.Length();
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

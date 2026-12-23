@@ -121,6 +121,10 @@ begin
   return Previous * 365 + Previous div 4 - Previous div 100 + Previous div 400 - DaysBeforeEpoch;
 end function;
 
+const MonthOffsets: array of int64 := [
+  0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+];
+
 // Construct the Gregorian date from Year, Month, and Day, or return InvalidDate.
 public function MakeDate(Year: int64; Month: int64; Day: int64): result of (Date, CalendarError);
 begin
@@ -128,12 +132,13 @@ begin
   if (Day < 1) or (Day > Count) then
     return Error(CalendarError.InvalidDate);
   end if;
-  var Number: int64 := StartOfYear(Year) + Day - 1;
-  for Index: int64 := 1 to Month - 1 do
-    Number := Number + MonthLength(Year, Index);
-  end for;
 
-  return Ok(Date(DayIndex := Number));
+  const LeapOffset: int64 := if (Month > 2) and IsLeapYear(Year) then
+    1
+  else
+    0
+  end if;
+  return Ok(Date(DayIndex := StartOfYear(Year) + MonthOffsets[Month] + LeapOffset + Day - 1));
 end function;
 
 // Return the number of calendar days since 1970-01-01. Earlier dates are negative.
@@ -152,27 +157,31 @@ begin
   return Ok(Date(DayIndex := Number));
 end function;
 
-// Read the year, month, and day of Value.
+// Read the year, month, and day of Value using Howard Hinn's closed-form conversion.
 public function Parts(Value: Date): DateParts;
 begin
-  var Low: int64 := 1;
-  var High: int64 := 10000;
-  while High - Low > 1 do
-    const Middle: int64 := (Low + High) div 2;
-    if Value.DayIndex < StartOfYear(Middle) then
-      High := Middle;
-    else
-      Low := Middle;
-    end if;
-  end while;
-  var Remaining: int64 := Value.DayIndex - StartOfYear(Low);
-  var Month: int64 := 1;
-  while Remaining >= MonthLength(Low, Month) do
-    Remaining := Remaining - MonthLength(Low, Month);
-    Month := Month + 1;
-  end while;
+  const Z: int64 := Value.DayIndex + 719468;
+  const Era: int64 := (if Z >= 0 then
+    Z
+  else
+    Z - 146096
+  end if) div 146097;
+  const Doe: int64 := Z - Era * 146097;
+  const Yoe: int64 := (Doe - Doe div 1460 + Doe div 36524 - Doe div 146096) div 365;
+  var Year: int64 := Yoe + Era * 400;
+  const Doy: int64 := Doe - (365 * Yoe + Yoe div 4 - Yoe div 100);
+  const Mp: int64 := (5 * Doy + 2) div 153;
+  const Day: int64 := Doy - (153 * Mp + 2) div 5 + 1;
+  const Month: int64 := if Mp < 10 then
+    Mp + 3
+  else
+    Mp - 9
+  end if;
+  if Month <= 2 then
+    Year := Year + 1;
+  end if;
 
-  return DateParts(Year := Low, Month := Month, Day := Remaining + 1);
+  return DateParts(Year := Year, Month := Month, Day := Day);
 end function;
 
 // Shift Value by Count calendar days, or return OutOfRange.

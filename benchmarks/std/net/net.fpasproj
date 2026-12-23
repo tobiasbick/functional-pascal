@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-net",
+  "kind": "program",
+  "entry": "net.fpas",
+  "output": "../../../build/benchmarks/bench-net"
+}

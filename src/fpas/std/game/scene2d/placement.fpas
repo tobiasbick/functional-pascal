@@ -62,6 +62,11 @@ public type Sprite = record
   // Optional half-open clip in grid pixels.
   public Clip: option of G.Rect := None;
 
+  // Horizontal wind skew applied to the top edge in world pixels.
+  public Sway: float32 := 0.0;
+  // Phase offset in radians for wind gusts.
+  public WindPhase: float32 := 0.0;
+
   // Return the unscaled bounds of Self, or None for an invalid pivot or origin.
   public function Bounds(Self: Sprite): option of G.Rect;
   begin

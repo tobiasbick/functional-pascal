@@ -11,6 +11,7 @@ uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
+uses Std.Math as Math;
 
 @C.Layout
 type Viewport = record
@@ -192,6 +193,7 @@ procedure Encode(
   Commands: Encoder;
   View: Geometry.Viewport;
   Items: array of Graphics.Quad;
+  WindTime: float32;
   Output: Instances.Stream
 );
 begin
@@ -267,14 +269,30 @@ begin
       Region(Commands, Box);
     end if;
 
+    const TargetArea: Geometry.Rect := if Reference then
+      Box
+    else
+      View.Area
+    end if;
+    const WindPx: float32 := if Item.Sway <> 0.0 then
+      cast ((cast Item.Sway as float64) * Math.Sin(
+        (cast WindTime as float64) + (cast Item.WindPhase as float64)
+      )) as float32
+    else
+      cast 0.0 as float32
+    end if;
+    const WindNdc: float32 := if WindPx <> 0.0 then
+      cast (2.0 * (cast WindPx as float64) * View.ScaleX * ZoomF /
+        (cast TargetArea.Width as float64)) as float32
+    else
+      cast 0.0 as float32
+    end if;
     Instances.Write(
       Output, Next, Context.Settings.MaxCommands, Item, View.Camera, Bounds, Box,
-      if Reference then
-        Box
-      else
-        View.Area
-      end if,
-      IsCover
+      TargetArea,
+      IsCover,
+      WindNdc,
+      WindPx
     );
     Previous := Item;
     Next := Next + 1;
@@ -345,7 +363,8 @@ end function;
 public function Paint(
   Context: Canvas.Context;
   View: Geometry.Viewport;
-  Items: array of Graphics.Quad
+  Items: array of Graphics.Quad;
+  WindTime: float32
 ): result of (boolean, Model.VulkanError);
 requires View.IsValid() and (Items.Length() <= Context.Settings.MaxCommands);
 begin
@@ -407,7 +426,7 @@ begin
   discard try Mapping.Access(
     Data, Context.Data.Stream, false,
     procedure(Address: cpointer of uint8) begin
-      Encode(Context, Commands, View, Items, Instances.Open(Address, First));
+      Encode(Context, Commands, View, Items, WindTime, Instances.Open(Address, First));
     end procedure
   );
   if First then

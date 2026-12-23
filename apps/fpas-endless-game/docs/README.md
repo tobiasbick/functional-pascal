@@ -1,38 +1,40 @@
 # Architecture
 
-`fpas-endless-game` uses `Std.Game.Desktop`, `Std.Game.Scene2D`, `Std.Game.Ui`, and `Std.Graphics.Png`.
-The game simulation runs at a fixed 20 Hz tick rate to animate the start-screen backdrop smoothly.
-No gameplay loop is active yet.
+`fpas-endless-game` uses `Std.Game.Desktop`, `Std.Game.Scene2D`, `Std.Game.Tilemap`, `Std.Game.Ui`, and `Std.Graphics.Png`.
+The game simulation runs at a fixed 20 Hz tick rate to drive title-screen animations and GPU wind sway on grass hex tiles.
+No autonomous agent loop is active yet.
 
 ## Modules
 
 | File | Responsibility |
 | --- | --- |
-| [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, configure `Desktop.Options`, and launch the window. |
-| [assets.fpas](../src/endless/assets.fpas) | Decode `assets/title-backdrop.png` and create procedural cloud, sparkle, and smoke sprites. |
-| [model.fpas](../src/endless/model.fpas) | Define `Model`, `Settings`, `Action`, save-slot metadata, and deterministic tick updates. |
-| [theme.fpas](../src/endless/theme.fpas) | Provide the warm storybook `Std.Game.Ui.Theme` matching the floating hex diorama style. |
-| [scene.fpas](../src/endless/scene.fpas) | Build the layered `Std.Game.Scene2D.Scene` with drifting clouds, water sparkles, and rising smoke. |
-| [menu/state.fpas](../src/endless/menu/state.fpas) | Handle menu button signals, dialog transitions, settings changes, and clean exit requests. |
-| [menu/view.fpas](../src/endless/menu/view.fpas) | Build the `Std.Game.Ui.Page` for the title panel and modal dialogs. |
-| [tests/menu.fpas](../tests/menu.fpas) | Verify simulation ticks, settings limits, dialog flows, scene layout, and UI validation headlessly. |
+| [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
+| [assets.fpas](../src/endless/assets.fpas) | Decode painted PNG assets (`title-backdrop`, `logo-banner`, `ui-skin`, `ui-font`, `hex-grass`, `hex-fog`, `hex-select`, `grass-tuft`) and build procedural sky/pond sprites. |
+| [font.fpas](../src/endless/font.fpas) | Define the rounded proportional `Std.Game.Ui.Typeface` (with German umlauts) and 9-slice parchment `Std.Game.Ui.Skin`. |
+| [model.fpas](../src/endless/model.fpas) | Define `ScreenMode`, `Model`, `Settings`, `Action`, save-slot metadata, and deterministic tick updates. |
+| [world.fpas](../src/endless/world.fpas) | Define the radius-5 `Shape.Flat` grass hex island (91 tiles), three-state fog of war, `RevealAround`, and camera clamping. |
+| [theme.fpas](../src/endless/theme.fpas) | Provide the storybook parchment-and-terracotta `Std.Game.Ui.Theme` and sky clear color. |
+| [scene.fpas](../src/endless/scene.fpas) | Build the title scene or the playing hex-island scene with fog of war and wind-swaying grass tufts. |
+| [hud.fpas](../src/endless/hud.fpas) | Build the floating in-game `Lager`, `Bauen`, and `Inspektor` windows, top-right speed bar, and modal pause dialog. |
+| [menu/state.fpas](../src/endless/menu/state.fpas) | Handle start-screen, HUD, pause dialog, and floating window signals. |
+| [menu/view.fpas](../src/endless/menu/view.fpas) | Switch between the start screen and in-game HUD pages and attach shared modal dialogs. |
+| [tests/menu.fpas](../tests/menu.fpas) | Verify simulation ticks, settings limits, title dialogs, asset loading, and title animations headlessly. |
+| [tests/world.fpas](../tests/world.fpas) | Verify the 91-hex island, fog-of-war transitions, camera clamping, wind sway, map picking, and HUD layout. |
 
 ## Assets
 
-The start screen loads `assets/title-backdrop.png` relative to the application directory.
-The image uses sRGB straight-alpha RGBA8 pixels after decoding with `Std.Graphics.Png.Decode`.
-If the file is missing, the application falls back to a painted procedural sky-and-island image so startup stays reliable.
+All PNG assets load relative to the application directory using sRGB straight-alpha RGBA8 pixels.
+Missing files fall back cleanly so startup stays reliable.
 
-## Dialogs
+- `assets/hex-grass.png` holds four seamless hand-painted `128x88` `Shape.Flat` meadow variants.
+- `assets/hex-fog.png` holds four `128x88` painted cloud variants (`Hidden`) and one soft mist veil (`Explored`).
+- `assets/hex-select.png` holds a `128x88` anti-aliased golden hex border highlight.
+- `assets/grass-tuft.png` holds four `48x40` hand-painted grass and wildflower tufts swayed in the GPU vertex shader on `Visible` tiles.
 
-The title screen displays a floating main menu on the calm left side of the backdrop.
-Modal dialogs block background input using `Std.Game.Ui` focus capture:
+## Controls
 
-- `Start` opens a status dialog explaining that the island world is planned for the next step.
-- `Fortsetzen` stays disabled until a save slot exists.
-- `Laden` opens a dialog listing three empty save slots.
-- `Einstellungen` opens settings for music volume, sound effects volume, VSync, hex grid overlay, and language.
-- `Credits` opens project attribution.
-- `Beenden` requests a clean window close.
+- On the start screen, `Neues Spiel` enters the live grass hex island.
+- In game, left-click selects a hex tile, clicking the selected hex again (or right-click) moves fog-of-war sight there, `WASD` or arrow keys pan the camera, `Space` pauses/resumes, and `Escape` opens the draggable pause dialog.
+- Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the top-right bar.
 
 [Back to README](../README.md) · [Game concept](concept.md)

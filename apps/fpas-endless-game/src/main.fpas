@@ -6,6 +6,7 @@ uses Std.Console as Console;
 uses Std.Game as Game;
 uses Std.Game.Desktop as D;
 uses Std.Game.Host as Host;
+uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Process as Process;
 uses Std.Time as Time;
@@ -18,16 +19,71 @@ uses Endless.Scene as Scene;
 
 type Application = D.Application of (M.Model, M.Action, int64, M.Model);
 
+const KeyW: int32 := 17;
+const KeyA: int32 := 30;
+const KeyS: int32 := 31;
+const KeyD: int32 := 32;
+const PanStep: int32 := 48;
+
 function Silent(Item: Game.Effect of int64): option of D.Cue;
 begin
   return None;
 end function;
 
+function Send(State: D.Context of M.Model; Value: M.Action): array of Host.Command of M.Action;
+begin
+  return [
+    Host.Command.Input(
+      Game.Action(Target := State.Step + 1, Sequence := State.Sequence, Value := Value)
+    )
+  ];
+end function;
+
 function Route(Event: W.Event; State: D.Context of M.Model): array of Host.Command of M.Action;
 begin
-  // Escape with no open modal dialog closes the start screen cleanly.
-  if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = 27) then
-    return [Host.Command.Close];
+  if State.Model.Mode = M.ScreenMode.Title then
+    if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = W.Escape) then
+      return [Host.Command.Close];
+    end if;
+
+    return [];
+  end if;
+
+  if (Event.Kind = W.Kind.Key) and Event.Pressed then
+    if Event.Code = W.Escape then
+      return [Host.Command.Pause(true)];
+    elsif (Event.Code = W.Up) or (Event.Code = KeyW) then
+      return Send(State, M.Action.PanCamera(0, -PanStep));
+    elsif (Event.Code = W.Down) or (Event.Code = KeyS) then
+      return Send(State, M.Action.PanCamera(0, PanStep));
+    elsif (Event.Code = W.Left) or (Event.Code = KeyA) then
+      return Send(State, M.Action.PanCamera(-PanStep, 0));
+    elsif (Event.Code = W.Right) or (Event.Code = KeyD) then
+      return Send(State, M.Action.PanCamera(PanStep, 0));
+    elsif Event.Code = W.Space then
+      const NextSpeed: int32 := if State.Model.Speed = 0 then
+        1
+      else
+        0
+      end if;
+      return Send(State, M.Action.SetSpeed(NextSpeed));
+    end if;
+  end if;
+
+  if (Event.Kind = W.Kind.Button) and Event.Pressed and (State.Display is Some(_)) then
+    const Hit: option of Tm.Cell := State.Display.Unwrap().PickCell(Event.X, Event.Y);
+    if Hit is Some(_) then
+      const Cell: Tm.Cell := Hit.Unwrap();
+      if Event.Code = 3 then
+        return Send(State, M.Action.ExploreHex(Cell));
+      elsif Event.Code = 1 then
+        if State.Model.Island.Selected = Some(Cell) then
+          return Send(State, M.Action.ExploreHex(Cell));
+        else
+          return Send(State, M.Action.SelectHex(Cell));
+        end if;
+      end if;
+    end if;
   end if;
 
   return [];

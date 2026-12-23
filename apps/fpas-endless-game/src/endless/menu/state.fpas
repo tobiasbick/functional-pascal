@@ -5,10 +5,11 @@ unit Endless.Menu.State;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui as Ui;
 
+uses Endless.Hud as Hud;
 uses Endless.Menu.View as V;
 uses Endless.Model as M;
 
-// Handle one UI signal from the start screen and return local dialog changes or game actions.
+// Handle one UI signal from the start screen or in-game HUD and return changes or actions.
 public function Handle(
   Item: Ui.Signal;
   Local: Ui.State;
@@ -19,16 +20,32 @@ begin
   case Item of
     when Ui.Signal.Activate(const Id: string):
       if Id = V.BtnStart then
-        return Ui.Reply(Changes := [Ui.Change.Open(V.DialogNewGame)]);
+        return Ui.Reply(
+          Changes := [
+            Ui.Change.Dismiss,
+            Ui.Change.Panel(Hud.WinStock, true),
+            Ui.Change.Panel(Hud.WinBuild, true),
+            Ui.Change.Panel(Hud.WinInspector, true)
+          ],
+          Action := Some(M.Action.StartNewGame)
+        );
       elsif Id = V.BtnContinue then
         if Current.HasSave() then
-          return Ui.Reply(Changes := [Ui.Change.Open(V.DialogNewGame)]);
+          return Ui.Reply(
+            Changes := [
+              Ui.Change.Dismiss,
+              Ui.Change.Panel(Hud.WinStock, true),
+              Ui.Change.Panel(Hud.WinBuild, true),
+              Ui.Change.Panel(Hud.WinInspector, true)
+            ],
+            Action := Some(M.Action.StartNewGame)
+          );
         else
           return Ui.Reply();
         end if;
       elsif Id = V.BtnLoad then
         return Ui.Reply(Changes := [Ui.Change.Open(V.DialogLoad)]);
-      elsif Id = V.BtnSettings then
+      elsif (Id = V.BtnSettings) or (Id = Hud.BtnPauseSettings) then
         return Ui.Reply(Changes := [Ui.Change.Open(V.DialogSettings)]);
       elsif Id = V.BtnCredits then
         return Ui.Reply(
@@ -38,10 +55,41 @@ begin
             Ui.Change.Raise(V.WinCredits)
           ]
         );
-      elsif Id = V.BtnQuit then
+      elsif (Id = V.BtnQuit) or (Id = Hud.BtnPauseQuit) then
         return Ui.Reply(Close := true);
-      elsif Id = V.BtnDialogClose then
+      elsif (Id = V.BtnDialogClose) or (Id = Hud.BtnResume) then
         return Ui.Reply(Changes := [Ui.Change.Dismiss]);
+      elsif Id = Hud.BtnPauseMenu then
+        return Ui.Reply(Changes := [Ui.Change.Open(Hud.DialogPause)]);
+      elsif Id = Hud.BtnMainMenu then
+        return Ui.Reply(
+          Changes := [Ui.Change.Dismiss],
+          Action := Some(M.Action.ReturnToTitle)
+        );
+      elsif Id = Hud.BtnSpeed0 then
+        return Ui.Reply(Action := Some(M.Action.SetSpeed(0)));
+      elsif Id = Hud.BtnSpeed1 then
+        return Ui.Reply(Action := Some(M.Action.SetSpeed(1)));
+      elsif Id = Hud.BtnSpeed2 then
+        return Ui.Reply(Action := Some(M.Action.SetSpeed(2)));
+      elsif Id = Hud.BtnToggleStock then
+        return Ui.Reply(
+          Changes := [Ui.Change.Panel(Hud.WinStock, not Local.IsOpen(Hud.WinStock))]
+        );
+      elsif Id = Hud.BtnToggleBuild then
+        return Ui.Reply(
+          Changes := [Ui.Change.Panel(Hud.WinBuild, not Local.IsOpen(Hud.WinBuild))]
+        );
+      elsif Id = Hud.BtnToggleInspector then
+        return Ui.Reply(
+          Changes := [Ui.Change.Panel(Hud.WinInspector, not Local.IsOpen(Hud.WinInspector))]
+        );
+      elsif Id = Hud.BtnExploreHere then
+        if Current.Island.Selected is Some(_) then
+          return Ui.Reply(Action := Some(M.Action.ExploreHex(Current.Island.Selected.Unwrap())));
+        else
+          return Ui.Reply();
+        end if;
       elsif Id = V.BtnMusicDown then
         return Ui.Reply(Action := Some(M.Action.AdjustMusic(-10)));
       elsif Id = V.BtnMusicUp then
@@ -72,13 +120,15 @@ begin
   end case;
 end function;
 
-// Return the Std.Game.Ui binding connecting the start screen view and signal handler.
+// Return the Std.Game.Ui binding connecting the start screen, HUD, and pause dialog.
 public function Binding(): Ui.Binding of (M.Model, M.Action);
 begin
   return Ui.Binding(
+    PauseDialog := Hud.DialogPause,
     View := V.Build,
     Update := Handle
   );
 end function;
 
 end unit;
+

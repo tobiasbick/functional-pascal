@@ -3,13 +3,24 @@
 unit Endless.Model;
 
 uses Std.Game as Game;
+uses Std.Game.Tilemap as Tm;
 
-// Display language for the start screen interface.
+uses Endless.World as World;
+
+// Display language for the interface.
 public type Language = enum
-  // German labels using pure ASCII characters.
+  // German labels with full umlaut support.
   German;
   // English labels.
   English;
+end enum;
+
+// Active top-level screen mode.
+public type ScreenMode = enum
+  // Animated title backdrop with main menu.
+  Title;
+  // Live grass hex island with fog of war and floating in-game windows.
+  Playing;
 end enum;
 
 // Metadata for one save slot shown in the load dialog.
@@ -24,7 +35,7 @@ public type SaveSlot = record
   public Settlers: int64 := 0;
 end record;
 
-// Persistent player preferences configurable from the start screen.
+// Persistent player preferences configurable from settings.
 public type Settings = record
   // Music volume percentage in [0, 100].
   public MusicVolume: int32 := 70;
@@ -32,7 +43,7 @@ public type Settings = record
   public EffectsVolume: int32 := 80;
   // Request vertical synchronization when the window opens.
   public VSync: boolean := true;
-  // Show subtle hex-grid borders in gameplay when implemented.
+  // Show subtle hex-grid borders on the grass island.
   public ShowHexGrid: boolean := true;
   // Interface language.
   public Lang: Language := Language.German;
@@ -45,10 +56,20 @@ public type Settings = record
   end function;
 end record;
 
-// Committed state of the start screen simulation.
+// Committed state of the game and start screen simulation.
 public type Model = record
-  // Monotonic 20 Hz simulation tick used to drive backdrop animations.
+  // Monotonic 20 Hz simulation tick used to drive animations and wind.
   public Tick: int64 := 0;
+  // Active screen mode (Title or Playing).
+  public Mode: ScreenMode := ScreenMode.Title;
+  // Starter grass hex world and fog of war state.
+  public Island: World.State := World.Create();
+  // Simulation speed factor in [0, 2] (0 = paused, 1 = normal, 2 = fast).
+  public Speed: int32 := 1;
+  // Light storage counters ready for future autonomous agents.
+  public Wood: int64 := 0;
+  public Stone: int64 := 0;
+  public Fish: int64 := 0;
   // Current user preferences.
   public Config: Settings := Settings();
   // Save slots shown in the load menu.
@@ -73,7 +94,7 @@ public type Model = record
   end function;
 end record;
 
-// Menu and settings actions routed through the deterministic game queue.
+// Menu, world, and settings actions routed through the deterministic game queue.
 public type Action = enum
   // Add Delta to music volume and clamp to [0, 100].
   AdjustMusic(Delta: int32);
@@ -81,12 +102,26 @@ public type Action = enum
   AdjustEffects(Delta: int32);
   // Toggle vertical synchronization preference.
   ToggleVSync;
-  // Toggle the planned hex-grid overlay preference.
+  // Toggle the hex-grid border overlay.
   ToggleHexGrid;
   // Switch between German and English interface labels.
   ToggleLanguage;
   // Record the selected save slot index in the load dialog.
   SelectSlot(Index: int64);
+  // Enter the live hex grass island with a fresh map.
+  StartNewGame;
+  // Return to the animated title screen.
+  ReturnToTitle;
+  // Select a hex cell on the grass island.
+  SelectHex(Pos: Tm.Cell);
+  // Move fog-of-war sight to Pos and reveal surrounding hexes.
+  ExploreHex(Pos: Tm.Cell);
+  // Pan the hex map camera by (Dx, Dy) logical pixels.
+  PanCamera(Dx: int32; Dy: int32);
+  // Reset camera pan back to the island center.
+  ResetCamera;
+  // Set simulation speed (0 = paused, 1 = 1x, 2 = 2x).
+  SetSpeed(Value: int32);
 end enum;
 
 function ClampPercent(Value: int32; Delta: int32): int32;
@@ -123,19 +158,51 @@ begin
       if (Index >= 0) and (Index < Next.Slots.Length()) then
         Next.SelectedSlot := Index;
       end if;
+    when Action.StartNewGame:
+      Next.Mode := ScreenMode.Playing;
+      Next.Island := World.Create();
+      Next.Speed := 1;
+    when Action.ReturnToTitle:
+      Next.Mode := ScreenMode.Title;
+    when Action.SelectHex(const Pos: Tm.Cell):
+      if Pos.Id() in Next.Island.Tiles then
+        Next.Island.Selected := Some(Pos);
+      end if;
+    when Action.ExploreHex(const Pos: Tm.Cell):
+      if Pos.Id() in Next.Island.Tiles then
+        Next.Island := World.RevealAround(Next.Island, Pos);
+        Next.Island.Selected := Some(Pos);
+      end if;
+    when Action.PanCamera(const Dx: int32, const Dy: int32):
+      Next.Island := World.Pan(Next.Island, Dx, Dy);
+    when Action.ResetCamera:
+      Next.Island.CamX := 0;
+      Next.Island.CamY := 0;
+    when Action.SetSpeed(const Value: int32):
+      if (Value >= 0) and (Value <= 2) then
+        Next.Speed := Value;
+      end if;
   end case;
 
   return Next;
 end function;
 
-// Advance Current by one 20 Hz simulation tick and apply all due menu actions.
-public function Step(Current: Model; InputTick: Game.Tick of Action): Game.Transition of (Model, int64);
+// Advance Current by one 20 Hz simulation tick and apply all due actions.
+public function Step(
+  Current: Model;
+  InputTick: Game.Tick of Action
+): Game.Transition of (Model, int64);
 ensures (Result: Game.Transition of (Model, int64)): Result.Model.Config.IsValid()
   and (Result.Model.Tick >= Current.Tick);
 begin
   var Next: Model := Current;
-  if Next.Tick < 9223372036854775807 then
-    Next.Tick := Next.Tick + 1;
+  const Increment: int64 := if Next.Mode = ScreenMode.Title then
+    1
+  else
+    cast Next.Speed as int64
+  end if;
+  if Next.Tick <= 9223372036854775807 - Increment then
+    Next.Tick := Next.Tick + Increment;
   end if;
 
   for Entry: Game.Action of Action in InputTick.Actions do
@@ -145,7 +212,7 @@ begin
   return Game.Transition(Model := Next, Effects := []);
 end function;
 
-// Return the latest committed model for rendering the start screen.
+// Return the latest committed model for rendering.
 public function Describe(Previous: Model; Current: Model; Fraction: float64): Model;
 requires (Fraction >= 0.0) and (Fraction <= 1.0);
 begin
@@ -166,3 +233,4 @@ begin
 end function;
 
 end unit;
+

@@ -1,0 +1,20 @@
+// [Documentation](../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Tests.Fpas.Std.Graphics.Wind;
+
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure FrameDefaultsWindTimeToZeroAndPreservesValues();
+begin
+  const PlainFrame: G.Frame := G.Frame(Revision := 1);
+  Assert.IsTrue(PlainFrame.WindTime = 0.0);
+
+  const WindyFrame: G.Frame := G.Frame(Revision := 2, WindTime := 2.5);
+  Assert.IsTrue(WindyFrame.WindTime = 2.5);
+end procedure;
+
+end unit;
+

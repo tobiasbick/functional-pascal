@@ -137,6 +137,10 @@ public type Quad = record
   public Blend: Blend := Blend.Over;
   // Optional clip in logical grid pixels, independent of the camera.
   public Clip: option of Geometry.Rect := None;
+  // Horizontal top-edge wind sway amplitude in world pixels (0 disables wind).
+  public Sway: float32 := 0.0;
+  // Phase offset in radians for wind waves across multiple sprites.
+  public WindPhase: float32 := 0.0;
 
   // Return the world rectangle for Self or None for an invalid pivot or origin.
   public function Bounds(Self: Quad): option of Geometry.Rect;
@@ -155,6 +159,8 @@ public type Frame = record
   public Clear: Vulkan.Color := Vulkan.Color();
   // Sprites in caller order.
   public Quads: array of Quad := [];
+  // Wind animation clock in radians used by sprites with nonzero Sway.
+  public WindTime: float32 := 0.0;
 end record;
 
 // Result of a presentation attempt.

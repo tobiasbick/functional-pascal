@@ -2,6 +2,7 @@
 
 unit Std.Game.Ui.Model;
 
+uses Std.Game.Ui.Skin as S;
 uses Std.Graphics as G;
 
 // Appearance and input behavior of a control.
@@ -72,15 +73,32 @@ public type Theme = record
   public RowHeight: int32 := 16;
   // Distance in grid pixels per wheel notch inside a scroll area.
   public WheelStep: int32 := 16;
+  // Optional 9-slice skin atlas for rounded frames and buttons.
+  public Skin: option of S.Skin := None;
+  // Optional proportional anti-aliased typeface replacing the built-in 5x7 font.
+  public Typeface: option of S.Typeface := None;
 
   // Return whether Self has valid colors and usable text and scroll metrics.
   public function IsValid(Self: Theme): boolean;
   begin
-    return Self.Surface.IsValid() and Self.Face.IsValid() and Self.Edge.IsValid()
+    const BaseOk: boolean := Self.Surface.IsValid() and Self.Face.IsValid() and Self.Edge.IsValid()
       and Self.Hot.IsValid() and Self.Accent.IsValid() and Self.Ink.IsValid()
       and Self.Muted.IsValid() and Self.Shade.IsValid() and (Self.Scale >= 1)
       and (Self.Scale <= 8) and (Self.RowHeight >= 8 * Self.Scale)
       and (Self.RowHeight <= 16384) and (Self.WheelStep > 0) and (Self.WheelStep <= 16384);
+    if not BaseOk then
+      return false;
+    end if;
+
+    if (Self.Skin is Some(_)) and not Self.Skin.Unwrap().IsValid() then
+      return false;
+    end if;
+
+    if (Self.Typeface is Some(_)) and not Self.Typeface.Unwrap().IsValid() then
+      return false;
+    end if;
+
+    return true;
   end function;
 end record;
 
@@ -122,6 +140,8 @@ public type Control = record
   public Draggable: boolean := false;
   // Show a close button on a Window title bar that emits Signal.CloseWindow(Id).
   public Closable: boolean := false;
+  // Skip drawing the background fill and frame for a Panel container (keeps layout and children).
+  public Transparent: boolean := false;
 end record;
 
 // View of the UI for one frame.

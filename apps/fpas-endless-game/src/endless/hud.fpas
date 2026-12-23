@@ -1,0 +1,366 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Hud;
+
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Model as M;
+uses Endless.World as World;
+
+// Control identifiers shared by Endless.Hud, Endless.Menu.State, and tests.
+public const DialogPause: string := 'dialog-pause';
+
+public const WinStock: string := 'win-stock';
+public const WinBuild: string := 'win-build';
+public const WinInspector: string := 'win-inspector';
+
+public const BtnSpeed0: string := 'btn-speed-0';
+public const BtnSpeed1: string := 'btn-speed-1';
+public const BtnSpeed2: string := 'btn-speed-2';
+public const BtnToggleStock: string := 'btn-toggle-stock';
+public const BtnToggleBuild: string := 'btn-toggle-build';
+public const BtnToggleInspector: string := 'btn-toggle-inspector';
+public const BtnPauseMenu: string := 'btn-pause-menu';
+
+public const BtnExploreHere: string := 'btn-explore-here';
+
+public const BtnResume: string := 'btn-resume';
+public const BtnPauseSettings: string := 'btn-pause-settings';
+public const BtnMainMenu: string := 'btn-main-menu';
+public const BtnPauseQuit: string := 'btn-pause-quit';
+
+function Pick(Lang: M.Language; De: string; En: string): string;
+begin
+  return if Lang = M.Language.German then
+    De
+  else
+    En
+  end if;
+end function;
+
+function TopBar(Current: M.Model; Local: Ui.State): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  return [
+    Ui.Control(
+      Id := 'hud-top-bar',
+      Kind := Ui.Kind.Panel,
+      Box := G.Rect(X := 20, Y := 20, Width := 534, Height := 46),
+      Horizontal := Ui.Align.EndEdge,
+      Vertical := Ui.Align.Start,
+      Flow := Ui.Flow.Row,
+      Gap := 6,
+      Padding := 4,
+      Transparent := true
+    ),
+    Ui.Control(
+      Id := BtnSpeed0,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
+      Text := 'Pause',
+      Tip := Pick(Lang, 'Zeit anhalten', 'Pause simulation'),
+      Highlight := Current.Speed = 0
+    ),
+    Ui.Control(
+      Id := BtnSpeed1,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 38),
+      Text := '1×',
+      Tip := Pick(Lang, 'Normale Geschwindigkeit', 'Normal speed'),
+      Highlight := Current.Speed = 1
+    ),
+    Ui.Control(
+      Id := BtnSpeed2,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 38),
+      Text := '2×',
+      Tip := Pick(Lang, 'Doppelte Geschwindigkeit', 'Double speed'),
+      Highlight := Current.Speed = 2
+    ),
+    Ui.Control(
+      Id := BtnToggleStock,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
+      Text := Pick(Lang, 'Lager', 'Stock'),
+      Tip := Pick(Lang, 'Lagerfenster zeigen', 'Toggle stock window'),
+      Highlight := Local.IsOpen(WinStock)
+    ),
+    Ui.Control(
+      Id := BtnToggleBuild,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
+      Text := Pick(Lang, 'Bauen', 'Build'),
+      Tip := Pick(Lang, 'Baufenster zeigen', 'Toggle build window'),
+      Highlight := Local.IsOpen(WinBuild)
+    ),
+    Ui.Control(
+      Id := BtnToggleInspector,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 66, Height := 38),
+      Text := 'Info',
+      Tip := Pick(Lang, 'Inspektor zeigen', 'Toggle inspector'),
+      Highlight := Local.IsOpen(WinInspector)
+    ),
+    Ui.Control(
+      Id := BtnPauseMenu,
+      Kind := Ui.Kind.Button,
+      Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
+      Text := Pick(Lang, 'Menü', 'Menu'),
+      Tip := Pick(Lang, 'Pausenmenü öffnen (Esc)', 'Open pause menu (Esc)')
+    )
+  ];
+end function;
+
+function StockWindow(Current: M.Model): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  const Found: int64 := Current.Island.DiscoveredCount();
+  const Total: int64 := Current.Island.TotalCount();
+  return [
+    Ui.Control(
+      Id := WinStock,
+      Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 20, Y := 20, Width := 230, Height := 196),
+      Horizontal := Ui.Align.Start,
+      Vertical := Ui.Align.Start,
+      Flow := Ui.Flow.Column,
+      Gap := 6,
+      Padding := 14,
+      Text := Pick(Lang, 'Lager', 'Storage'),
+      Draggable := true,
+      Closable := true
+    ),
+    Ui.Control(
+      Id := 'stock-wood',
+      Kind := Ui.Kind.Label,
+      Parent := WinStock,
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
+      Text := $"{Pick(Lang, 'Holz', 'Wood')}: {Current.Wood}"
+    ),
+    Ui.Control(
+      Id := 'stock-stone',
+      Kind := Ui.Kind.Label,
+      Parent := WinStock,
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
+      Text := $"{Pick(Lang, 'Stein', 'Stone')}: {Current.Stone}"
+    ),
+    Ui.Control(
+      Id := 'stock-fish',
+      Kind := Ui.Kind.Label,
+      Parent := WinStock,
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
+      Text := $"{Pick(Lang, 'Fisch', 'Fish')}: {Current.Fish}"
+    ),
+    Ui.Control(
+      Id := 'stock-explored',
+      Kind := Ui.Kind.Label,
+      Parent := WinStock,
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
+      Text := $"{Pick(Lang, 'Erkundet', 'Explored')}: {Found} / {Total}"
+    )
+  ];
+end function;
+
+function BuildWindow(Lang: M.Language): array of Ui.Control;
+begin
+  return [
+    Ui.Control(
+      Id := WinBuild,
+      Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 20, Y := 20, Width := 286, Height := 296),
+      Horizontal := Ui.Align.Start,
+      Vertical := Ui.Align.EndEdge,
+      Flow := Ui.Flow.Column,
+      Gap := 8,
+      Padding := 14,
+      Text := Pick(Lang, 'Bauen', 'Build'),
+      Draggable := true,
+      Closable := true
+    ),
+    Ui.Control(
+      Id := 'build-hint',
+      Kind := Ui.Kind.Label,
+      Parent := WinBuild,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 46),
+      Text := Pick(
+        Lang,
+        'Werkzeug: Erkunden' + #10 + 'Klick wählt · 2× erkundet',
+        'Tool: Explore' + #10 + 'Click picks · 2× reveals'
+      )
+    ),
+    Ui.Control(
+      Id := 'build-forester',
+      Kind := Ui.Kind.Button,
+      Parent := WinBuild,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Text := Pick(Lang, 'Förster', 'Forester'),
+      Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
+      Enabled := false
+    ),
+    Ui.Control(
+      Id := 'build-woodcutter',
+      Kind := Ui.Kind.Button,
+      Parent := WinBuild,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Text := Pick(Lang, 'Holzfäller', 'Woodcutter'),
+      Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
+      Enabled := false
+    ),
+    Ui.Control(
+      Id := 'build-fisher',
+      Kind := Ui.Kind.Button,
+      Parent := WinBuild,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Text := Pick(Lang, 'Fischer', 'Fisher'),
+      Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
+      Enabled := false
+    ),
+    Ui.Control(
+      Id := 'build-store',
+      Kind := Ui.Kind.Button,
+      Parent := WinBuild,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Text := Pick(Lang, 'Lagerhaus', 'Storehouse'),
+      Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
+      Enabled := false
+    )
+  ];
+end function;
+
+function InspectorWindow(Current: M.Model): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  const Pos: Tm.Cell := Current.Island.Selected.Unwrap();
+  const Id: int64 := Pos.Id();
+  const Sight: World.Fog := if Id in Current.Island.Tiles then
+    Current.Island.Tiles[Id].Sight
+  else
+    World.Fog.Hidden
+  end if;
+  const FogName: string := World.FogLabel(Sight, Lang = M.Language.German);
+  return [
+    Ui.Control(
+      Id := WinInspector,
+      Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 20, Y := 20, Width := 248, Height := 214),
+      Horizontal := Ui.Align.EndEdge,
+      Vertical := Ui.Align.EndEdge,
+      Flow := Ui.Flow.Column,
+      Gap := 6,
+      Padding := 14,
+      Text := Pick(Lang, 'Inspektor', 'Inspector'),
+      Draggable := true,
+      Closable := true
+    ),
+    Ui.Control(
+      Id := 'insp-coord',
+      Kind := Ui.Kind.Label,
+      Parent := WinInspector,
+      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
+      Text := $"{Pick(Lang, 'Feld', 'Tile')}: ({Pos.X}, {Pos.Y})"
+    ),
+    Ui.Control(
+      Id := 'insp-terrain',
+      Kind := Ui.Kind.Label,
+      Parent := WinInspector,
+      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
+      Text := $"{Pick(Lang, 'Gelände', 'Terrain')}: {Pick(Lang, 'Wiese', 'Meadow')}"
+    ),
+    Ui.Control(
+      Id := 'insp-fog',
+      Kind := Ui.Kind.Label,
+      Parent := WinInspector,
+      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
+      Text := $"{Pick(Lang, 'Sicht', 'Sight')}: {FogName}"
+    ),
+    Ui.Control(
+      Id := BtnExploreHere,
+      Kind := Ui.Kind.Button,
+      Parent := WinInspector,
+      Box := G.Rect(X := 0, Y := 2, Width := 218, Height := 40),
+      Text := Pick(Lang, 'Hier erkunden', 'Explore here'),
+      Tip := Pick(Lang, 'Nebel um dieses Feld lichten', 'Reveal fog around this tile'),
+      Highlight := true
+    )
+  ];
+end function;
+
+// Build the draggable modal pause dialog used while playing.
+public function PauseModal(Lang: M.Language): array of Ui.Control;
+begin
+  return [
+    Ui.Control(
+      Id := DialogPause,
+      Kind := Ui.Kind.Dialog,
+      Box := G.Rect(X := 0, Y := 0, Width := 380, Height := 304),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 12,
+      Padding := 22,
+      Text := Pick(Lang, 'Pause', 'Paused'),
+      Draggable := true
+    ),
+    Ui.Control(
+      Id := BtnResume,
+      Kind := Ui.Kind.Button,
+      Parent := DialogPause,
+      Box := G.Rect(X := 0, Y := 0, Width := 336, Height := 44),
+      Text := Pick(Lang, 'Weiterspielen', 'Resume'),
+      Highlight := true
+    ),
+    Ui.Control(
+      Id := BtnPauseSettings,
+      Kind := Ui.Kind.Button,
+      Parent := DialogPause,
+      Box := G.Rect(X := 0, Y := 0, Width := 336, Height := 44),
+      Text := Pick(Lang, 'Einstellungen', 'Settings')
+    ),
+    Ui.Control(
+      Id := BtnMainMenu,
+      Kind := Ui.Kind.Button,
+      Parent := DialogPause,
+      Box := G.Rect(X := 0, Y := 0, Width := 336, Height := 44),
+      Text := Pick(Lang, 'Hauptmenü', 'Main Menu')
+    ),
+    Ui.Control(
+      Id := BtnPauseQuit,
+      Kind := Ui.Kind.Button,
+      Parent := DialogPause,
+      Box := G.Rect(X := 0, Y := 0, Width := 336, Height := 44),
+      Text := Pick(Lang, 'Beenden', 'Quit')
+    )
+  ];
+end function;
+
+// Build all in-game HUD controls for Current and Local window visibility flags.
+public function Controls(Current: M.Model; Local: Ui.State): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  var Items: array of Ui.Control := TopBar(Current, Local);
+  if Local.IsOpen(WinStock) then
+    Items := Items + StockWindow(Current);
+  end if;
+
+  if Local.IsOpen(WinBuild) then
+    Items := Items + BuildWindow(Lang);
+  end if;
+
+  if Local.IsOpen(WinInspector) and (Current.Island.Selected is Some(_)) then
+    Items := Items + InspectorWindow(Current);
+  end if;
+
+  return Items;
+end function;
+
+end unit;
+

@@ -1,0 +1,164 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Tests.Fpas.Std.Game.Ui.Skin;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function MakeSlice(X: int32; Y: int32): U.NineSlice;
+begin
+  return U.NineSlice(
+    Source := G.Rect(X := X, Y := Y, Width := 24, Height := 24),
+    Left := 6,
+    Top := 6,
+    Right := 6,
+    Bottom := 6
+  );
+end function;
+
+function MakeSkin(): U.Skin;
+begin
+  return U.Skin(
+    Asset := 'test-skin',
+    Panel := MakeSlice(0, 0),
+    Dialog := MakeSlice(24, 0),
+    Window := MakeSlice(48, 0),
+    Header := MakeSlice(72, 0),
+    Button := MakeSlice(0, 24),
+    ButtonHover := MakeSlice(24, 24),
+    ButtonActive := MakeSlice(48, 24),
+    Disabled := MakeSlice(72, 24),
+    Primary := MakeSlice(0, 48),
+    PrimaryHover := MakeSlice(24, 48),
+    PrimaryActive := MakeSlice(48, 48),
+    Close := MakeSlice(72, 48)
+  );
+end function;
+
+function MakeTypeface(): U.Typeface;
+begin
+  return U.Typeface(
+    Asset := 'test-font',
+    LineHeight := 16,
+    SpaceAdvance := 5,
+    Glyphs := [
+      65: U.Glyph(
+        Code := 65,
+        Source := G.Rect(X := 0, Y := 0, Width := 8, Height := 16),
+        Advance := 9
+      ),
+      228: U.Glyph(
+        Code := 228,
+        Source := G.Rect(X := 8, Y := 0, Width := 8, Height := 16),
+        Advance := 9
+      ),
+      246: U.Glyph(
+        Code := 246,
+        Source := G.Rect(X := 16, Y := 0, Width := 8, Height := 16),
+        Advance := 9
+      ),
+      252: U.Glyph(
+        Code := 252,
+        Source := G.Rect(X := 24, Y := 0, Width := 8, Height := 16),
+        Advance := 9
+      ),
+      223: U.Glyph(
+        Code := 223,
+        Source := G.Rect(X := 32, Y := 0, Width := 8, Height := 16),
+        Advance := 9
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure SkinAndTypefaceValidateThroughTheme();
+begin
+  const GoodTheme: U.Theme := U.Theme(
+    Skin := Some(MakeSkin()),
+    Typeface := Some(MakeTypeface())
+  );
+  Assert.IsTrue(GoodTheme.IsValid());
+
+  const BadSkin: U.Theme := U.Theme(
+    Skin := Some(
+      MakeSkin() with
+        Asset := '';
+      end with
+    )
+  );
+  Assert.IsFalse(BadSkin.IsValid());
+
+  const BadSlice: U.Theme := U.Theme(
+    Skin := Some(
+      MakeSkin() with
+        Panel := MakeSlice(0, 0) with
+          Left := 20;
+        end with;
+      end with
+    )
+  );
+  Assert.IsFalse(BadSlice.IsValid());
+
+  const BadFont: U.Theme := U.Theme(
+    Typeface := Some(
+      MakeTypeface() with
+        LineHeight := 0;
+      end with
+    )
+  );
+  Assert.IsFalse(BadFont.IsValid());
+end procedure;
+
+@Test.Fact
+procedure TransparentPanelOmitsBackgroundAndSkinnedButtonEmitsNineSlicesAndGlyphs();
+begin
+  const View: G.Viewport := F.View(320, 200);
+  const Local: U.State := U.State();
+  const Styled: U.Theme := U.Theme(
+    Skin := Some(MakeSkin()),
+    Typeface := Some(MakeTypeface())
+  );
+  const Page: U.Page := U.Page(
+    Theme := Styled,
+    Controls := [
+      U.Control(
+        Id := 'wrap',
+        Kind := U.Kind.Panel,
+        Box := F.Box(10, 10, 120, 60),
+        Transparent := true
+      ),
+      U.Control(
+        Id := 'ok',
+        Kind := U.Kind.Button,
+        Parent := 'wrap',
+        Box := F.Box(4, 4, 100, 32),
+        Text := 'Aäöüß',
+        Highlight := true
+      )
+    ]
+  );
+  const Layout: U.Layout := U.Arrange(Page, View, Local).Unwrap();
+  const Drawn: S.Scene := U.Draw(S.Scene(), Layout, Local).Unwrap();
+
+  var SkinSprites: int64 := 0;
+  var FontSprites: int64 := 0;
+  for Item: S.Sprite in Drawn.Hud do
+    if Item.Asset = 'test-skin' then
+      SkinSprites := SkinSprites + 1;
+    elsif Item.Asset = 'test-font' then
+      FontSprites := FontSprites + 1;
+    end if;
+  end for;
+
+  Assert.Equal(9, SkinSprites);
+  Assert.Equal(5, FontSprites);
+end procedure;
+
+end unit;
+

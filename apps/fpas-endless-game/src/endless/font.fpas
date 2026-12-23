@@ -1,0 +1,178 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Font;
+
+uses Std.Game.Ui as Skin;
+uses Std.Graphics as Gr;
+
+// Asset name for the rounded anti-aliased UI font atlas.
+public const FontName: string := 'ui-font';
+
+// Asset name for the 9-slice parchment and wood UI skin atlas.
+public const SkinName: string := 'ui-skin';
+
+function G(Code: int32; X: int32; Y: int32; W: int32; H: int32; Adv: int32): Skin.Glyph;
+begin
+  return Skin.Glyph(
+    Code := Code,
+    Source := Gr.Rect(X := X, Y := Y, Width := W, Height := H),
+    Advance := Adv,
+    OffsetY := 0
+  );
+end function;
+
+// Return the rounded proportional typeface covering ASCII and German umlauts.
+public function Rounded(): Skin.Typeface;
+begin
+  const Items: array of Skin.Glyph := [
+    G(Code := 33, X := 3, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 34, X := 15, Y := 2, W := 11, H := 24, Adv := 10),
+    G(Code := 35, X := 30, Y := 2, W := 12, H := 24, Adv := 11),
+    G(Code := 36, X := 46, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 37, X := 63, Y := 2, W := 18, H := 24, Adv := 17),
+    G(Code := 38, X := 85, Y := 2, W := 16, H := 24, Adv := 15),
+    G(Code := 39, X := 105, Y := 2, W := 7, H := 24, Adv := 6),
+    G(Code := 40, X := 116, Y := 2, W := 9, H := 24, Adv := 8),
+    G(Code := 41, X := 129, Y := 2, W := 9, H := 24, Adv := 8),
+    G(Code := 42, X := 142, Y := 2, W := 10, H := 24, Adv := 9),
+    G(Code := 43, X := 156, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 44, X := 173, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 45, X := 185, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 46, X := 197, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 47, X := 209, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 48, X := 221, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 49, X := 238, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 50, X := 255, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 51, X := 272, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 52, X := 289, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 53, X := 306, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 54, X := 323, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 55, X := 340, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 56, X := 357, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 57, X := 374, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 58, X := 391, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 59, X := 403, Y := 2, W := 8, H := 24, Adv := 7),
+    G(Code := 60, X := 415, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 61, X := 432, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 62, X := 449, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 63, X := 466, Y := 2, W := 13, H := 24, Adv := 12),
+    G(Code := 64, X := 483, Y := 2, W := 20, H := 24, Adv := 19),
+    G(Code := 65, X := 3, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 66, X := 22, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 67, X := 41, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 68, X := 61, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 69, X := 81, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 70, X := 100, Y := 29, W := 13, H := 24, Adv := 12),
+    G(Code := 71, X := 117, Y := 29, W := 17, H := 24, Adv := 16),
+    G(Code := 72, X := 138, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 73, X := 158, Y := 29, W := 8, H := 24, Adv := 7),
+    G(Code := 74, X := 170, Y := 29, W := 13, H := 24, Adv := 12),
+    G(Code := 75, X := 187, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 76, X := 207, Y := 29, W := 13, H := 24, Adv := 12),
+    G(Code := 77, X := 224, Y := 29, W := 17, H := 24, Adv := 16),
+    G(Code := 78, X := 245, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 79, X := 265, Y := 29, W := 17, H := 24, Adv := 16),
+    G(Code := 80, X := 286, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 81, X := 305, Y := 29, W := 17, H := 24, Adv := 16),
+    G(Code := 82, X := 326, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 83, X := 345, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 84, X := 364, Y := 29, W := 14, H := 24, Adv := 13),
+    G(Code := 85, X := 382, Y := 29, W := 16, H := 24, Adv := 15),
+    G(Code := 86, X := 402, Y := 29, W := 15, H := 24, Adv := 14),
+    G(Code := 87, X := 421, Y := 29, W := 19, H := 24, Adv := 18),
+    G(Code := 88, X := 444, Y := 29, W := 13, H := 24, Adv := 12),
+    G(Code := 89, X := 461, Y := 29, W := 14, H := 24, Adv := 13),
+    G(Code := 90, X := 479, Y := 29, W := 14, H := 24, Adv := 13),
+    G(Code := 91, X := 497, Y := 29, W := 9, H := 24, Adv := 8),
+    G(Code := 92, X := 3, Y := 56, W := 8, H := 24, Adv := 7),
+    G(Code := 93, X := 15, Y := 56, W := 9, H := 24, Adv := 8),
+    G(Code := 94, X := 28, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 95, X := 45, Y := 56, W := 11, H := 24, Adv := 10),
+    G(Code := 96, X := 60, Y := 56, W := 8, H := 24, Adv := 7),
+    G(Code := 97, X := 72, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 98, X := 89, Y := 56, W := 14, H := 24, Adv := 13),
+    G(Code := 99, X := 107, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 100, X := 124, Y := 56, W := 14, H := 24, Adv := 13),
+    G(Code := 101, X := 142, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 102, X := 159, Y := 56, W := 8, H := 24, Adv := 7),
+    G(Code := 103, X := 171, Y := 56, W := 14, H := 24, Adv := 13),
+    G(Code := 104, X := 189, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 105, X := 206, Y := 56, W := 7, H := 24, Adv := 6),
+    G(Code := 106, X := 217, Y := 56, W := 7, H := 24, Adv := 6),
+    G(Code := 107, X := 228, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 108, X := 245, Y := 56, W := 7, H := 24, Adv := 6),
+    G(Code := 109, X := 256, Y := 56, W := 18, H := 24, Adv := 17),
+    G(Code := 110, X := 278, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 111, X := 295, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 112, X := 312, Y := 56, W := 14, H := 24, Adv := 13),
+    G(Code := 113, X := 330, Y := 56, W := 14, H := 24, Adv := 13),
+    G(Code := 114, X := 348, Y := 56, W := 10, H := 24, Adv := 9),
+    G(Code := 115, X := 362, Y := 56, W := 12, H := 24, Adv := 11),
+    G(Code := 116, X := 378, Y := 56, W := 9, H := 24, Adv := 8),
+    G(Code := 117, X := 391, Y := 56, W := 13, H := 24, Adv := 12),
+    G(Code := 118, X := 408, Y := 56, W := 12, H := 24, Adv := 11),
+    G(Code := 119, X := 424, Y := 56, W := 17, H := 24, Adv := 16),
+    G(Code := 120, X := 445, Y := 56, W := 12, H := 24, Adv := 11),
+    G(Code := 121, X := 461, Y := 56, W := 12, H := 24, Adv := 11),
+    G(Code := 122, X := 477, Y := 56, W := 12, H := 24, Adv := 11),
+    G(Code := 123, X := 493, Y := 56, W := 9, H := 24, Adv := 8),
+    G(Code := 124, X := 3, Y := 83, W := 8, H := 24, Adv := 7),
+    G(Code := 125, X := 15, Y := 83, W := 9, H := 24, Adv := 8),
+    G(Code := 126, X := 28, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 183, X := 45, Y := 83, W := 8, H := 24, Adv := 7),
+    G(Code := 196, X := 57, Y := 83, W := 15, H := 24, Adv := 14),
+    G(Code := 214, X := 76, Y := 83, W := 17, H := 24, Adv := 16),
+    G(Code := 215, X := 97, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 220, X := 114, Y := 83, W := 16, H := 24, Adv := 15),
+    G(Code := 223, X := 134, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 228, X := 151, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 246, X := 168, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 252, X := 185, Y := 83, W := 13, H := 24, Adv := 12),
+    G(Code := 8211, X := 202, Y := 83, W := 11, H := 24, Adv := 10)
+  ];
+  var Table: dict of int32 to Skin.Glyph := [:];
+  for Item: Skin.Glyph in Items do
+    Table[Item.Code] := Item;
+  end for;
+
+  return Skin.Typeface(
+    Asset := FontName,
+    LineHeight := 24,
+    SpaceAdvance := 6,
+    Glyphs := Table
+  );
+end function;
+
+function Slice(X: int32; Y: int32; Edge: int32): Skin.NineSlice;
+begin
+  return Skin.NineSlice(
+    Source := Gr.Rect(X := X, Y := Y, Width := 48, Height := 48),
+    Left := Edge,
+    Top := Edge,
+    Right := Edge,
+    Bottom := Edge
+  );
+end function;
+
+// Return the storybook parchment and terracotta 9-slice skin.
+public function Storybook(): Skin.Skin;
+begin
+  return Skin.Skin(
+    Asset := SkinName,
+    Panel := Slice(8, 8, 14),
+    Dialog := Slice(64, 8, 15),
+    Window := Slice(120, 8, 14),
+    Header := Slice(176, 8, 10),
+    Button := Slice(8, 64, 14),
+    ButtonHover := Slice(64, 64, 14),
+    ButtonActive := Slice(120, 64, 14),
+    Disabled := Slice(176, 64, 14),
+    Primary := Slice(8, 120, 14),
+    PrimaryHover := Slice(64, 120, 14),
+    PrimaryActive := Slice(120, 120, 14),
+    Close := Slice(176, 120, 14)
+  );
+end function;
+
+end unit;
+

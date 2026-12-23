@@ -5,23 +5,26 @@ unit Endless.Theme;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 
-// Return the cozy warm wood-and-parchment theme for the start screen UI.
-// Colors are linear RGBA multipliers matching the floating hex diorama palette.
+uses Endless.Font as Font;
+
+// Return the airy storybook parchment-and-terracotta theme matching the floating island art.
 public function Cozy(): Ui.Theme;
 ensures (Style: Ui.Theme): Style.IsValid();
 begin
   return Ui.Theme(
-    Surface := G.Color(Red := 0.105, Green := 0.068, Blue := 0.042, Alpha := 0.90),
-    Face := G.Color(Red := 0.245, Green := 0.158, Blue := 0.092, Alpha := 0.96),
-    Edge := G.Color(Red := 0.620, Green := 0.435, Blue := 0.220, Alpha := 1.0),
-    Hot := G.Color(Red := 0.420, Green := 0.275, Blue := 0.132, Alpha := 1.0),
-    Accent := G.Color(Red := 0.910, Green := 0.410, Blue := 0.135, Alpha := 1.0),
-    Ink := G.Color(Red := 0.965, Green := 0.925, Blue := 0.800, Alpha := 1.0),
-    Muted := G.Color(Red := 0.495, Green := 0.440, Blue := 0.345, Alpha := 1.0),
-    Shade := G.Color(Red := 0.035, Green := 0.025, Blue := 0.018, Alpha := 0.48),
+    Surface := G.Color(Red := 0.94, Green := 0.87, Blue := 0.72, Alpha := 1.0),
+    Face := G.Color(Red := 0.95, Green := 0.89, Blue := 0.76, Alpha := 1.0),
+    Edge := G.Color(Red := 0.16, Green := 0.08, Blue := 0.035, Alpha := 1.0),
+    Hot := G.Color(Red := 0.98, Green := 0.83, Blue := 0.56, Alpha := 1.0),
+    Accent := G.Color(Red := 0.82, Green := 0.25, Blue := 0.06, Alpha := 1.0),
+    Ink := G.Color(Red := 0.085, Green := 0.042, Blue := 0.018, Alpha := 1.0),
+    Muted := G.Color(Red := 0.42, Green := 0.34, Blue := 0.24, Alpha := 1.0),
+    Shade := G.Color(Red := 0.06, Green := 0.045, Blue := 0.025, Alpha := 0.30),
     Scale := 2,
-    RowHeight := 30,
-    WheelStep := 24
+    RowHeight := 34,
+    WheelStep := 28,
+    Skin := Some(Font.Storybook()),
+    Typeface := Some(Font.Rounded())
   );
 end function;
 
@@ -33,3 +36,4 @@ begin
 end function;
 
 end unit;
+

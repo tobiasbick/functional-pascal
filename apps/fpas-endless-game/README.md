@@ -1,8 +1,8 @@
 # FPas Game (fpas-endless-game)
 
 A cozy endless sandbox game built with native FPAS and `Std.Game`.
-The current release implements the animated title screen, main menu, load dialog, settings dialog, and credits dialog.
-Gameplay is planned for the next milestones.
+The current release includes the animated title screen, a radius-5 grass hex island with three-state fog of war, GPU vertex-shader wind sway on visible grass tufts, and a storybook parchment-and-terracotta in-game UI (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
+Autonomous settlers are planned for the next milestones.
 
 ## Run
 
@@ -15,15 +15,17 @@ fpas build --release fpas-endless-game.fpasproj
 
 On Windows PowerShell, run `fpas.exe build --release fpas-endless-game.fpasproj`, then `.\fpas-endless-game.exe`.
 
-Keep the working directory at `apps/fpas-endless-game` so the application loads `assets/title-backdrop.png`.
+Keep the working directory at `apps/fpas-endless-game` so the application loads its `assets/*.png` files.
 Pass `--once` to render one frame and exit with a status report.
 
 ## Controls
 
-- Use the mouse to hover and click menu buttons.
-- Press `Tab` or `Shift+Tab` to move focus between controls.
-- Press `Enter` or `Space` to activate the focused button.
-- Press `Escape` to close an open dialog.
+- On the title screen, click `Neues Spiel` to enter the grass hex island.
+- Left-click a hex tile to select it in `Inspektor`; click it again or right-click to reveal fog of war around it.
+- Use `WASD` or arrow keys to pan the camera and `Space` to pause or resume.
+- Drag floating windows (`Lager`, `Bauen`, `Inspektor`) and dialogs by their title bars.
+- Click `×` on a floating window to close it, and use the top-right bar to toggle windows or change speed.
+- Press `Escape` to close an open dialog or open the pause menu in game.
 
 ## Check and test
 

@@ -2,15 +2,41 @@
 
 unit Endless.Scene;
 
+uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
 uses Endless.Model as M;
 uses Endless.Theme as Theme;
+uses Endless.World as World;
 
-function CloudSprite(Id: int64; Tick: int64; SpeedDiv: int64; StartX: int64; Y: int32; W: int32; H: int32; Alpha: float32): S.Sprite;
+type HexDraw = record
+  Tile: World.HexTile;
+  Center: G.Point;
+end record;
+
+function HexBefore(Left: HexDraw; Right: HexDraw): boolean;
+begin
+  if Left.Center.Y <> Right.Center.Y then
+    return Left.Center.Y < Right.Center.Y;
+  end if;
+
+  return Left.Center.X < Right.Center.X;
+end function;
+
+function CloudSprite(
+  Id: int64;
+  Tick: int64;
+  SpeedDiv: int64;
+  StartX: int64;
+  Y: int32;
+  W: int32;
+  H: int32;
+  Alpha: float32
+): S.Sprite;
 begin
   const Span: int64 := (cast Assets.GridWidth as int64) + (cast W as int64) + 80;
   const Travel: int64 := ((Tick div SpeedDiv) + StartX) mod Span;
@@ -91,10 +117,7 @@ begin
   );
 end function;
 
-// Build the animated start-screen scene for Picture inside neutral viewport View.
-public function Draw(Picture: M.Model; View: G.Viewport): S.Scene;
-requires View.IsValid();
-ensures (Scene: S.Scene): Scene.Layers.Length() = 3;
+function DrawTitle(Picture: M.Model; View: G.Viewport): S.Scene;
 begin
   const Tick: int64 := Picture.Tick;
   const Backdrop: S.Sprite := S.Sprite(
@@ -119,14 +142,204 @@ begin
     PondSparkle(42, Tick, 725, 528, 3.6),
     PondSparkle(43, Tick, 861, 475, 4.9)
   ];
+  const LogoBob: int32 := cast Math.RoundAwayFromZero(
+    Math.Sin((cast Tick as float64) * 0.08) * 3.0
+  ) as int32;
+  const Logo: S.Sprite := S.Sprite(
+    Id := 50,
+    Asset := Assets.LogoName,
+    Source := G.Rect(X := 0, Y := 0, Width := 390, Height := 148),
+    Destination := G.Rect(
+      X := View.Crop.X + 44,
+      Y := View.Crop.Y + 62 + LogoBob,
+      Width := 390,
+      Height := 148
+    )
+  );
   return S.Scene(
     Clear := Theme.SkyClear(),
     Layers := [
       S.Layer(Id := 0, Items := [Backdrop]),
       S.Layer(Id := 1, Items := Clouds),
       S.Layer(Id := 2, Items := Effects)
-    ]
+    ],
+    Hud := [Logo]
   );
 end function;
 
+function GrassTuft(
+  Id: int64;
+  Center: G.Point;
+  OffsetX: int32;
+  OffsetY: int32;
+  Variant: int32;
+  Phase: float32;
+  Sway: float32
+): S.Sprite;
+begin
+  const Tw: int32 := 48;
+  const Th: int32 := 40;
+  return S.Sprite(
+    Id := Id,
+    Asset := Assets.GrassTuftName,
+    Source := G.Rect(X := Variant * Tw, Y := 0, Width := Tw, Height := Th),
+    Destination := G.Rect(
+      X := (cast Center.X as int32) + OffsetX - Tw div 2,
+      Y := (cast Center.Y as int32) + OffsetY - Th,
+      Width := Tw,
+      Height := Th
+    ),
+    Sway := Sway,
+    WindPhase := Phase
+  );
+end function;
+
+function PositiveMod(Value: int32; Modulus: int32): int32;
+begin
+  return ((Value mod Modulus) + Modulus) mod Modulus;
+end function;
+
+function DrawPlaying(Picture: M.Model; View: G.Viewport): S.Scene;
+begin
+  const Island: World.State := Picture.Island;
+  const Proj: Tm.Projection := World.MakeProjection(View, Island.CamX, Island.CamY);
+  var Sorted: array of HexDraw := [];
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := Island.Tiles[Id];
+    Sorted := Sorted + [HexDraw(Tile := Tile, Center := Proj.Project(Tile.Pos))];
+  end for;
+
+  Sorted := Arrays.SortBy(Sorted, HexBefore);
+
+  var Terrain: array of S.Sprite := [];
+  var Overlays: array of S.Sprite := [];
+  var Tufts: array of S.Sprite := [];
+  var NextId: int64 := 1000;
+  const HalfW: int32 := World.HexWidth div 2;
+  const HalfH: int32 := World.HexHeight div 2;
+
+  for Entry: HexDraw in Sorted do
+    const Tile: World.HexTile := Entry.Tile;
+    const Dest: G.Rect := G.Rect(
+      X := (cast Entry.Center.X as int32) - HalfW,
+      Y := (cast Entry.Center.Y as int32) - HalfH,
+      Width := World.HexWidth,
+      Height := World.HexHeight
+    );
+    if Tile.Sight = World.Fog.Hidden then
+      Terrain := Terrain + [
+        S.Sprite(
+          Id := NextId,
+          Asset := Assets.HexFogName,
+          Source := G.Rect(
+            X := Tile.Variant * World.HexWidth,
+            Y := 0,
+            Width := World.HexWidth,
+            Height := World.HexHeight
+          ),
+          Destination := Dest
+        )
+      ];
+      NextId := NextId + 1;
+    else
+      Terrain := Terrain + [
+        S.Sprite(
+          Id := NextId,
+          Asset := Assets.HexGrassName,
+          Source := G.Rect(
+            X := Tile.Variant * World.HexWidth,
+            Y := 0,
+            Width := World.HexWidth,
+            Height := World.HexHeight
+          ),
+          Destination := Dest
+        )
+      ];
+      NextId := NextId + 1;
+
+      if Picture.Config.ShowHexGrid then
+        Overlays := Overlays + [
+          S.Sprite(
+            Id := NextId,
+            Asset := Assets.HexSelectName,
+            Source := G.Rect(X := 0, Y := 0, Width := World.HexWidth, Height := World.HexHeight),
+            Destination := Dest,
+            Tint := G.Color(Red := 0.25, Green := 0.36, Blue := 0.14, Alpha := 0.14)
+          )
+        ];
+        NextId := NextId + 1;
+      end if;
+
+      if Tile.Sight = World.Fog.Explored then
+        Overlays := Overlays + [
+          S.Sprite(
+            Id := NextId,
+            Asset := Assets.HexFogName,
+            Source := G.Rect(
+              X := 4 * World.HexWidth,
+              Y := 0,
+              Width := World.HexWidth,
+              Height := World.HexHeight
+            ),
+            Destination := Dest
+          )
+        ];
+        NextId := NextId + 1;
+      else
+        const Q: int32 := Tile.Pos.X;
+        const R: int32 := Tile.Pos.Y;
+        const PhaseBase: float32 := cast ((cast Q as float64) * 0.85 + (cast R as float64) *
+          1.15) as float32;
+        const V0: int32 := PositiveMod(Q * 3 + R * 5, 4);
+        const V1: int32 := PositiveMod(Q * 7 + R * 2 + 1, 4);
+        const V2: int32 := PositiveMod(Q * 5 + R * 11 + 2, 4);
+        const Jx: int32 := PositiveMod(Q * 13 + R * 7, 11) - 5;
+        const Jy: int32 := PositiveMod(Q * 9 + R * 17, 7) - 3;
+        Tufts := Tufts + [
+          GrassTuft(NextId, Entry.Center, -24 + Jx, -2 + Jy, V0, PhaseBase, 4.5),
+          GrassTuft(NextId + 1, Entry.Center, 22 - Jx, 6 - Jy, V1, PhaseBase + 0.55, 5.0),
+          GrassTuft(NextId + 2, Entry.Center, 0 + Jy, 20 + (Jx div 2), V2, PhaseBase + 1.10, 4.2)
+        ];
+        NextId := NextId + 3;
+      end if;
+    end if;
+
+    if Island.Selected = Some(Tile.Pos) then
+      Overlays := Overlays + [
+        S.Sprite(
+          Id := NextId,
+          Asset := Assets.HexSelectName,
+          Source := G.Rect(X := 0, Y := 0, Width := World.HexWidth, Height := World.HexHeight),
+          Destination := Dest
+        )
+      ];
+      NextId := NextId + 1;
+    end if;
+  end for;
+
+  const WindClock: float32 := cast ((cast Picture.Tick as float64) * 0.14) as float32;
+  return S.Scene(
+    Map := Some(Proj),
+    Clear := G.Color(Red := 0.80, Green := 0.88, Blue := 0.92, Alpha := 1.0),
+    Layers := [
+      S.Layer(Id := 0, Items := Terrain),
+      S.Layer(Id := 1, Items := Overlays),
+      S.Layer(Id := 2, Items := Tufts)
+    ],
+    WindTime := WindClock
+  );
+end function;
+
+// Build the start-screen or live hex-island scene for Picture inside neutral viewport View.
+public function Draw(Picture: M.Model; View: G.Viewport): S.Scene;
+requires View.IsValid();
+ensures (Scene: S.Scene): Scene.Layers.Length() = 3;
+begin
+  return case Picture.Mode of
+    when M.ScreenMode.Title: DrawTitle(Picture, View);
+    when M.ScreenMode.Playing: DrawPlaying(Picture, View);
+  end case;
+end function;
+
 end unit;
+

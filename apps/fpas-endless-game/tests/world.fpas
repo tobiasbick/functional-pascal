@@ -1,0 +1,187 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.World;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Hud as Hud;
+uses Endless.Menu.State as MenuState;
+uses Endless.Menu.View as MenuView;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+uses Endless.World as World;
+
+function MakeCoverView(): G.Viewport;
+begin
+  return G.Cover(
+    G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight),
+    Assets.GridWidth,
+    Assets.GridHeight,
+    G.Camera()
+  ).Unwrap();
+end function;
+
+function PlayingModel(): M.Model;
+begin
+  return M.Model(Mode := M.ScreenMode.Playing, Island := World.Create());
+end function;
+
+@Test.Fact
+procedure StarterIslandHasNinetyOneHexesAndThreeFogStates();
+begin
+  const Island: World.State := World.Create();
+  Assert.Equal(91, Island.TotalCount());
+  var Hidden: int64 := 0;
+  var Explored: int64 := 0;
+  var Visible: int64 := 0;
+  for Id: int64 in Island.Tiles do
+    case Island.Tiles[Id].Sight of
+      when World.Fog.Hidden:
+        Hidden := Hidden + 1;
+      when World.Fog.Explored:
+        Explored := Explored + 1;
+      when World.Fog.Visible:
+        Visible := Visible + 1;
+    end case;
+  end for;
+
+  Assert.IsTrue(Visible > 0);
+  Assert.IsTrue(Explored > 0);
+  Assert.IsTrue(Hidden > 0);
+  Assert.Equal(91, Hidden + Explored + Visible);
+end procedure;
+
+@Test.Fact
+procedure RevealAroundDimsPreviousVisibleTilesToExplored();
+begin
+  const Start: World.State := World.Create();
+  const Origin: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  const Far: Tm.Cell := Tm.Cell(X := 4, Y := 0);
+  Assert.IsTrue(Start.Tiles[Origin.Id()].Sight = World.Fog.Visible);
+  Assert.IsTrue(Start.Tiles[Far.Id()].Sight = World.Fog.Hidden);
+
+  const Moved: World.State := World.RevealAround(Start, Far);
+  Assert.IsTrue(Moved.Tiles[Far.Id()].Sight = World.Fog.Visible);
+  Assert.IsTrue(Moved.Tiles[Origin.Id()].Sight = World.Fog.Explored);
+  Assert.IsTrue(Moved.DiscoveredCount() > Start.DiscoveredCount());
+end procedure;
+
+@Test.Fact
+procedure PanClampsCameraOffsetWithinIslandBounds();
+begin
+  const Island: World.State := World.Create();
+  const West: World.State := World.Pan(Island, -9999, -9999);
+  Assert.Equal(-520, cast West.CamX as int64);
+  Assert.Equal(-380, cast West.CamY as int64);
+
+  const East: World.State := World.Pan(Island, 9999, 9999);
+  Assert.Equal(520, cast East.CamX as int64);
+  Assert.Equal(380, cast East.CamY as int64);
+end procedure;
+
+@Test.Fact
+procedure PlayingSceneExposesMapPickingAndWindSwayOnVisibleTufts();
+begin
+  const View: G.Viewport := MakeCoverView();
+  const Current: M.Model := PlayingModel() with
+    Tick := 10;
+  end with;
+  const Drawn: S.Scene := Scene.Draw(Current, View);
+  Assert.Equal(3, Drawn.Layers.Length());
+  Assert.IsTrue(Drawn.Map is Some(_));
+  Assert.IsTrue(Drawn.WindTime > 0.0);
+
+  // Layer 2 holds wind-swaying grass tufts exclusively on Visible tiles.
+  Assert.IsTrue(Drawn.Layers[2].Items.Length() > 0);
+  for Tuft: S.Sprite in Drawn.Layers[2].Items do
+    Assert.IsTrue(Tuft.Sway > 0.0);
+    Assert.IsTrue(Tuft.Asset = Assets.GrassTuftName);
+  end for;
+
+  const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
+  const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
+  const CenterHit: option of Tm.Cell := Display.PickCell(
+    Assets.GridWidth div 2,
+    Assets.GridHeight div 2
+  );
+  Assert.IsTrue(CenterHit is Some(_));
+  Assert.Equal(Tm.Cell(X := 0, Y := 0), CenterHit.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure InGameHudAndPauseDialogArrangeAndDrawWithoutClipping();
+begin
+  const View: G.Viewport := MakeCoverView();
+  const Current: M.Model := PlayingModel();
+  const OpenAll: Ui.State := Ui.State(
+    Panels := [
+      Hud.WinStock: true,
+      Hud.WinBuild: true,
+      Hud.WinInspector: true
+    ]
+  );
+  const Modals: array of string := ['', Hud.DialogPause, MenuView.DialogSettings];
+  for ModalId: string in Modals do
+    const Local: Ui.State := OpenAll with
+      Modal := ModalId;
+    end with;
+    const Page: Ui.Page := MenuView.Build(Current, Local, View);
+    const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+    const Drawn: S.Scene := Ui.Draw(Scene.Draw(Current, View), Layout, Local).Unwrap();
+    Assert.IsTrue(S.Prepare(Drawn, View, 4096).IsOk());
+    for Spec: Ui.Control in Page.Controls do
+      Assert.IsFalse('\n' in Spec.Text);
+      const Node: Ui.Node := Layout.Nodes[Spec.Id];
+      Assert.Equal(Node.Box.Height, Node.Clip.Height);
+      Assert.Equal(Node.Box.Width, Node.Clip.Width);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure HudActionsUpdateSpeedFogAndReturnToTitle();
+begin
+  const View: G.Viewport := MakeCoverView();
+  const Current: M.Model := PlayingModel();
+  const Batch: S.Batch := S.Prepare(Scene.Draw(Current, View), View, 4096).Unwrap();
+  const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
+  const Local: Ui.State := Ui.State(Panels := [Hud.WinStock: true]);
+
+  const Speed2: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(Hud.BtnSpeed2), Local, Current, Display
+  );
+  Assert.IsTrue(Speed2.Action is Some(M.Action.SetSpeed(2)));
+
+  const Explore: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(Hud.BtnExploreHere), Local, Current, Display
+  );
+  Assert.IsTrue(Explore.Action is Some(_));
+  Assert.IsTrue(Explore.Action.Unwrap() is M.Action.ExploreHex(_));
+
+  const Back: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(Hud.BtnMainMenu), Local, Current, Display
+  );
+  Assert.IsTrue(Back.Changes[0] is Ui.Change.Dismiss);
+  Assert.IsTrue(Back.Action is Some(M.Action.ReturnToTitle));
+
+  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(Current);
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 1, Value := M.Action.SetSpeed(0))
+  );
+  discard Game.Step(var Session).Unwrap();
+  Assert.Equal(0, cast Session.Model().Speed as int64);
+  const PausedTick: int64 := Session.Model().Tick;
+  discard Game.Step(var Session).Unwrap();
+  Assert.Equal(PausedTick, Session.Model().Tick);
+end procedure;
+
+end unit;
+

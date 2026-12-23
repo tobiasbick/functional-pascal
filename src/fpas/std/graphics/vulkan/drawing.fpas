@@ -53,7 +53,7 @@ begin
   return Commands.RecordPass(
     Data, Slot, Quads.Background(Frame.Clear),
     function(Target: Driver.View): result of (boolean, Model.VulkanError) begin
-      return Quads.Paint(Context, Fit.Unwrap(), Frame.Quads);
+      return Quads.Paint(Context, Fit.Unwrap(), Frame.Quads, Frame.WindTime);
     end function
   );
 end function;

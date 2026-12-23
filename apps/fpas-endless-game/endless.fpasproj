@@ -6,9 +6,12 @@
   "namespaces": ["Endless"],
   "exports": [
     "Endless.Assets",
+    "Endless.Font",
+    "Endless.Hud",
     "Endless.Model",
     "Endless.Scene",
     "Endless.Theme",
+    "Endless.World",
     "Endless.Menu.State",
     "Endless.Menu.View"
   ]

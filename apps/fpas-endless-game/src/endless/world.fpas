@@ -1,0 +1,199 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.World;
+
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+
+// Inclusive axial radius of the starter grass island (91 hex tiles).
+public const IslandRadius: int32 := 5;
+
+// Flat-top hex pixel width matching hex-grass.png (divisible by 4).
+public const HexWidth: int32 := 128;
+
+// Flat-top hex pixel height matching hex-grass.png (even).
+public const HexHeight: int32 := 88;
+
+// Reveal radius around an explored hex position.
+public const SightRadius: int64 := 2;
+
+// Fog-of-war state of one hexagonal tile.
+public type Fog = enum
+  // Unexplored cloud cover.
+  Hidden;
+  // Previously visited; dimmed terrain without live wind tufts.
+  Explored;
+  // Currently lit around the active camp or latest exploration pulse.
+  Visible;
+end enum;
+
+// Immutable snapshot of one grass hex tile on the starter island.
+public type HexTile = record
+  // Axial coordinates (q, r).
+  public Pos: Tm.Cell;
+  // Visual grass texture variant (0 or 1).
+  public Variant: int32 := 0;
+  // Current fog-of-war visibility.
+  public Sight: Fog := Fog.Hidden;
+end record;
+
+// Starter hex island state with fog of war, selection, and camera offset.
+public type State = record
+  // All island tiles keyed by unique Cell.Id().
+  public Tiles: dict of int64 to HexTile := [:];
+  // Currently selected hex cell for the inspector window.
+  public Selected: option of Tm.Cell := None;
+  // Most recent exploration focus cell (receives Visible sight).
+  public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Camera pan offset in logical grid pixels.
+  public CamX: int32 := 0;
+  // Camera pan offset in logical grid pixels.
+  public CamY: int32 := 0;
+
+  // Return the number of tiles currently Explored or Visible.
+  public function DiscoveredCount(Self: State): int64;
+  begin
+    var Count: int64 := 0;
+    for Id: int64 in Self.Tiles do
+      if Self.Tiles[Id].Sight <> Fog.Hidden then
+        Count := Count + 1;
+      end if;
+    end for;
+
+    return Count;
+  end function;
+
+  // Return the total number of hex tiles on the island.
+  public function TotalCount(Self: State): int64;
+  begin
+    return Self.Tiles.Length();
+  end function;
+end record;
+
+// Return the logical hexagonal grid enclosing the starter island.
+public function IslandGrid(): Tm.Grid;
+begin
+  return Tm.Grid(
+    First := Tm.Cell(X := -IslandRadius, Y := -IslandRadius),
+    Last := Tm.Cell(X := IslandRadius, Y := IslandRadius),
+    Kind := Tm.Topology.Hexagonal
+  );
+end function;
+
+// Return the Shape.Flat projection centered in View with camera pan (CamX, CamY).
+public function MakeProjection(View: G.Viewport; CamX: int32; CamY: int32): Tm.Projection;
+requires View.IsValid();
+begin
+  const CenterX: int64 := (cast View.Crop.X as int64) + (cast View.Crop.Width as int64) div 2 -
+    (cast CamX as int64);
+  const CenterY: int64 := (cast View.Crop.Y as int64) + (cast View.Crop.Height as int64) div 2 -
+    (cast CamY as int64);
+  return Tm.Projection(
+    Grid := IslandGrid(),
+    Style := Tm.Shape.Flat,
+    Origin := G.Point(X := CenterX, Y := CenterY),
+    Width := HexWidth,
+    Height := HexHeight
+  );
+end function;
+
+// Reveal tiles around Center (Visible within SightRadius, Explored within SightRadius + 1).
+// Previously Visible tiles outside the new light radius gently dim to Explored.
+public function RevealAround(Previous: State; Center: Tm.Cell): State;
+begin
+  var Next: State := Previous;
+  const Grid: Tm.Grid := IslandGrid();
+  if not Grid.Contains(Center) or not (Center.Id() in Next.Tiles) then
+    return Next;
+  end if;
+
+  Next.Focus := Center;
+  var Updated: dict of int64 to HexTile := [:];
+  for Id: int64 in Next.Tiles do
+    var Tile: HexTile := Next.Tiles[Id];
+    const Dist: int64 := Grid.Distance(Center, Tile.Pos);
+    if Dist <= SightRadius then
+      Tile.Sight := Fog.Visible;
+    elsif Dist = SightRadius + 1 then
+      if Tile.Sight <> Fog.Visible then
+        Tile.Sight := Fog.Explored;
+      end if;
+    elsif Tile.Sight = Fog.Visible then
+      Tile.Sight := Fog.Explored;
+    end if;
+
+    Updated[Id] := Tile;
+  end for;
+
+  Next.Tiles := Updated;
+  return Next;
+end function;
+
+// Create a fresh radius-5 grass hex island with starting visibility around (0, 0).
+public function Create(): State;
+ensures (World: State): (World.TotalCount() = 91) and (World.DiscoveredCount() > 0);
+begin
+  const Grid: Tm.Grid := IslandGrid();
+  const Origin: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var Tiles: dict of int64 to HexTile := [:];
+  for R: int32 := -IslandRadius to IslandRadius do
+    for Q: int32 := -IslandRadius to IslandRadius do
+      const Cell: Tm.Cell := Tm.Cell(X := Q, Y := R);
+      if Grid.Distance(Origin, Cell) <= cast IslandRadius as int64 then
+        const Hash: int32 := ((Q * 7 + R * 13) mod 4 + 4) mod 4;
+        Tiles[Cell.Id()] := HexTile(Pos := Cell, Variant := Hash, Sight := Fog.Hidden);
+      end if;
+    end for;
+  end for;
+
+  var World: State := State(Tiles := Tiles, Selected := Some(Origin), Focus := Origin);
+  return RevealAround(World, Origin);
+end function;
+
+// Clamp camera pan offset so the island stays reachable inside the viewport.
+public function Pan(Previous: State; Dx: int32; Dy: int32): State;
+begin
+  var Next: State := Previous;
+  var X: int32 := Next.CamX + Dx;
+  var Y: int32 := Next.CamY + Dy;
+  if X < -520 then
+    X := -520;
+  elsif X > 520 then
+    X := 520;
+  end if;
+
+  if Y < -380 then
+    Y := -380;
+  elsif Y > 380 then
+    Y := 380;
+  end if;
+
+  Next.CamX := X;
+  Next.CamY := Y;
+  return Next;
+end function;
+
+// Return the localized German or English name for Fog state Value.
+public function FogLabel(Value: Fog; German: boolean): string;
+begin
+  return case Value of
+    when Fog.Hidden: if German then
+        'Unentdeckt'
+      else
+        'Hidden'
+      end if;
+    when Fog.Explored: if German then
+        'Erkundet'
+      else
+        'Explored'
+      end if;
+    when Fog.Visible: if German then
+        'Sichtbar'
+      else
+        'Visible'
+      end if;
+  end case;
+end function;
+
+end unit;
+

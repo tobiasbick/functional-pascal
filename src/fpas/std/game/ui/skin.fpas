@@ -1,0 +1,166 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Skin;
+
+uses Std.Graphics as G;
+
+// One 9-slice source rectangle and its unstretched corner insets.
+public type NineSlice = record
+  // Texel rectangle inside the skin atlas.
+  public Source: G.Rect;
+  // Unstretched left border in texels.
+  public Left: int32 := 0;
+  // Unstretched top border in texels.
+  public Top: int32 := 0;
+  // Unstretched right border in texels.
+  public Right: int32 := 0;
+  // Unstretched bottom border in texels.
+  public Bottom: int32 := 0;
+
+  // Return whether Self describes a valid rectangle with fitting corner insets.
+  public function IsValid(Self: NineSlice): boolean;
+  begin
+    const S: G.Rect := Self.Source;
+    return (S.X >= 0) and (S.Y >= 0) and (S.Width >= 1) and (S.Height >= 1)
+      and (S.X <= 16384 - S.Width) and (S.Y <= 16384 - S.Height)
+      and (Self.Left >= 0) and (Self.Top >= 0) and (Self.Right >= 0) and (Self.Bottom >= 0)
+      and (Self.Left + Self.Right <= S.Width) and (Self.Top + Self.Bottom <= S.Height);
+  end function;
+end record;
+
+// Optional 9-slice visual theme drawn from a single RGBA skin atlas.
+public type Skin = record
+  // Name of the uploaded RGBA skin image in Scene2D.
+  public Asset: string := '';
+  // Container panel frame.
+  public Panel: NineSlice;
+  // Modal dialog frame.
+  public Dialog: NineSlice;
+  // Non-modal floating window frame.
+  public Window: NineSlice;
+  // Title bar strip for windows and draggable dialogs.
+  public Header: NineSlice;
+  // Normal button face.
+  public Button: NineSlice;
+  // Hovered button face.
+  public ButtonHover: NineSlice;
+  // Pressed button face.
+  public ButtonActive: NineSlice;
+  // Highlighted / primary button face.
+  public Primary: NineSlice;
+  // Hovered primary button face.
+  public PrimaryHover: NineSlice;
+  // Pressed primary button face.
+  public PrimaryActive: NineSlice;
+  // Disabled button face.
+  public Disabled: NineSlice;
+  // Title bar close button face.
+  public Close: NineSlice;
+
+  // Return whether Self names an asset and every slice rectangle is valid.
+  public function IsValid(Self: Skin): boolean;
+  begin
+    return (Self.Asset <> '')
+      and Self.Panel.IsValid() and Self.Dialog.IsValid() and Self.Window.IsValid()
+      and Self.Header.IsValid() and Self.Button.IsValid() and Self.ButtonHover.IsValid()
+      and Self.ButtonActive.IsValid() and Self.Primary.IsValid() and Self.PrimaryHover.IsValid()
+      and Self.PrimaryActive.IsValid() and Self.Disabled.IsValid() and Self.Close.IsValid();
+  end function;
+end record;
+
+// One proportional glyph inside an anti-aliased RGBA font atlas.
+public type Glyph = record
+  // Unicode scalar codepoint of this glyph.
+  public Code: int32;
+  // Source texel rectangle in the font atlas.
+  public Source: G.Rect;
+  // Horizontal cursor advance in logical grid pixels.
+  public Advance: int32;
+  // Vertical offset from line top in logical grid pixels.
+  public OffsetY: int32 := 0;
+
+  // Return whether Self has valid source bounds and a positive advance.
+  public function IsValid(Self: Glyph): boolean;
+  begin
+    const S: G.Rect := Self.Source;
+    return (S.X >= 0) and (S.Y >= 0) and (S.Width >= 1) and (S.Height >= 1)
+      and (S.X <= 16384 - S.Width) and (S.Y <= 16384 - S.Height)
+      and (Self.Advance >= 1) and (Self.Advance <= 256);
+  end function;
+end record;
+
+// Optional proportional anti-aliased font atlas covering ASCII and Unicode scalars.
+public type Typeface = record
+  // Name of the uploaded RGBA font image in Scene2D.
+  public Asset: string := '';
+  // Vertical height of one text line in logical grid pixels.
+  public LineHeight: int32 := 24;
+  // Horizontal advance for ASCII space.
+  public SpaceAdvance: int32 := 6;
+  // Glyph entries indexed by Unicode scalar codepoint.
+  public Glyphs: dict of int32 to Glyph := [:];
+
+  // Return whether Self has a valid asset name, positive metrics and valid glyphs.
+  public function IsValid(Self: Typeface): boolean;
+  begin
+    if (Self.Asset = '') or (Self.LineHeight < 1) or (Self.LineHeight > 256)
+      or (Self.SpaceAdvance < 1) or (Self.SpaceAdvance > 256)
+    then
+      return false;
+    end if;
+
+    for Code: int32 in Self.Glyphs do
+      if not Self.Glyphs[Code].IsValid() then
+        return false;
+      end if;
+    end for;
+
+    return true;
+  end function;
+
+  // Return the horizontal advance of one character under Self.
+  public function AdvanceOf(Self: Typeface; Letter: char): int32;
+  begin
+    if Letter = ' ' then
+      return Self.SpaceAdvance;
+    end if;
+    const Code: int32 := cast (cast Letter as int64) as int32;
+    if Code in Self.Glyphs then
+      return Self.Glyphs[Code].Advance;
+    end if;
+
+    return Self.SpaceAdvance;
+  end function;
+
+  // Return the measured bounding size of Text under Self in logical grid pixels.
+  public function Measure(Self: Typeface; Text: string): G.Point;
+  begin
+    if Text = '' then
+      return G.Point(X := 0, Y := 0);
+    end if;
+    var MaxWidth: int64 := 0;
+    var LineWidth: int64 := 0;
+    var Lines: int64 := 1;
+    for Letter: char in Text do
+      if Letter = #10 then
+        if LineWidth > MaxWidth then
+          MaxWidth := LineWidth;
+        end if;
+
+        LineWidth := 0;
+        Lines := Lines + 1;
+      else
+        LineWidth := LineWidth + (cast Self.AdvanceOf(Letter) as int64);
+      end if;
+    end for;
+
+    if LineWidth > MaxWidth then
+      MaxWidth := LineWidth;
+    end if;
+
+    return G.Point(X := MaxWidth, Y := Lines * (cast Self.LineHeight as int64));
+  end function;
+end record;
+
+end unit;
+

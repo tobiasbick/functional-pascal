@@ -96,10 +96,17 @@ begin
   const PX: int64 := 42;
   const PY: int64 := 43;
   const Clip: int64 := 44;
+  const WindIn: int64 := 45;
+  const WindOut: int64 := 46;
+  const Wind: int64 := 47;
+  const SwayNdc: int64 := 48;
+  const TopFrac: int64 := 49;
+  const ShiftX: int64 := 50;
+  const SkewPX: int64 := 51;
   var Code: S.Words := Header(
-    45,
+    52,
     0,
-    [BoxIn, DestIn, SourceIn, TintIn, DestOut, SourceOut, TintOut]
+    [BoxIn, DestIn, SourceIn, TintIn, WindIn, DestOut, SourceOut, TintOut, WindOut]
   );
   S.Emit(var Code, S.Decorate, [InputId, BuiltIn, VertexIndex]);
   S.Emit(var Code, S.Decorate, [OutputId, BuiltIn, Position]);
@@ -107,10 +114,14 @@ begin
     S.Emit(var Code, S.Decorate, [BoxIn + I, Location, I]);
   end for;
 
+  S.Emit(var Code, S.Decorate, [WindIn, Location, 4]);
   for I: int64 := 0 to 2 do
     S.Emit(var Code, S.Decorate, [DestOut + I, Location, I]);
     S.Emit(var Code, S.Decorate, [DestOut + I, Flat]);
   end for;
+
+  S.Emit(var Code, S.Decorate, [WindOut, Location, 3]);
+  S.Emit(var Code, S.Decorate, [WindOut, Flat]);
 
   Types(var Code);
   S.Emit(var Code, S.TypePointer, [IndexPointer, Input, Int]);
@@ -126,9 +137,11 @@ begin
   S.Emit(var Code, S.Variable, [IntInput, DestIn, Input]);
   S.Emit(var Code, S.Variable, [IntInput, SourceIn, Input]);
   S.Emit(var Code, S.Variable, [FloatInput, TintIn, Input]);
+  S.Emit(var Code, S.Variable, [FloatInput, WindIn, Input]);
   S.Emit(var Code, S.Variable, [IntOutput, DestOut, Output]);
   S.Emit(var Code, S.Variable, [IntOutput, SourceOut, Output]);
   S.Emit(var Code, S.Variable, [PositionPointer, TintOut, Output]);
+  S.Emit(var Code, S.Variable, [PositionPointer, WindOut, Output]);
   S.Emit(var Code, S.FunctionStart, [Void, Main, 0, Signature]);
   S.Emit(var Code, S.Label, [Start]);
   S.Emit(var Code, S.Load, [Int, Index, InputId]);
@@ -140,6 +153,7 @@ begin
   S.Emit(var Code, S.Load, [Int4, Dest, DestIn]);
   S.Emit(var Code, S.Load, [Int4, Source, SourceIn]);
   S.Emit(var Code, S.Load, [Float4, Tint, TintIn]);
+  S.Emit(var Code, S.Load, [Float4, Wind, WindIn]);
   for I: int64 := 0 to 3 do
     S.Emit(var Code, S.CompositeExtract, [Float, Left + I, Box, I]);
   end for;
@@ -147,11 +161,16 @@ begin
   S.Emit(var Code, S.FMul, [Float, DX, Width, X]);
   S.Emit(var Code, S.FMul, [Float, DY, Height, Y]);
   S.Emit(var Code, S.FAdd, [Float, PX, Left, DX]);
+  S.Emit(var Code, S.CompositeExtract, [Float, SwayNdc, Wind, 0]);
+  S.Emit(var Code, S.FSub, [Float, TopFrac, One, Y]);
+  S.Emit(var Code, S.FMul, [Float, ShiftX, TopFrac, SwayNdc]);
+  S.Emit(var Code, S.FAdd, [Float, SkewPX, PX, ShiftX]);
   S.Emit(var Code, S.FAdd, [Float, PY, Top, DY]);
-  S.Emit(var Code, S.CompositeConstruct, [Float4, Clip, PX, PY, Zero, One]);
+  S.Emit(var Code, S.CompositeConstruct, [Float4, Clip, SkewPX, PY, Zero, One]);
   S.Emit(var Code, S.Store, [DestOut, Dest]);
   S.Emit(var Code, S.Store, [SourceOut, Source]);
   S.Emit(var Code, S.Store, [TintOut, Tint]);
+  S.Emit(var Code, S.Store, [WindOut, Wind]);
   Finish(var Code, Clip);
   return Code;
 end function;
@@ -350,10 +369,19 @@ begin
   const UV: int64 := 52;
   const Combined: int64 := 53;
   const Color: int64 := 54;
-  const Tinted: int64 := 55;
+  const Tinted: int64 := 64;
+  const WindIn: int64 := 56;
+  const Wind: int64 := 57;
+  const SwayPx: int64 := 58;
+  const NormY: int64 := 59;
+  const TopFrac: int64 := 60;
+  const Skew: int64 := 61;
+  const SkewVec: int64 := 62;
+  const UnskewLocal: int64 := 63;
+  const UnskewNorm: int64 := 55;
   const Lod: int64 := 2;
 
-  var Code: S.Words := Header(56, 4, [DestIn, SourceIn, TintIn]);
+  var Code: S.Words := Header(65, 4, [DestIn, SourceIn, TintIn, WindIn]);
   S.Emit(var Code, S.ExecutionMode, [Main, OriginUpperLeft]);
   S.Emit(var Code, S.Decorate, [InputId, BuiltIn, FragCoord]);
   S.Emit(var Code, S.Decorate, [OutputId, Location, 0]);
@@ -364,6 +392,9 @@ begin
     S.Emit(var Code, S.Decorate, [DestIn + I, Location, I]);
     S.Emit(var Code, S.Decorate, [DestIn + I, Flat]);
   end for;
+
+  S.Emit(var Code, S.Decorate, [WindIn, Location, 3]);
+  S.Emit(var Code, S.Decorate, [WindIn, Flat]);
 
   for I: int64 := 0 to 2 do
     S.Emit(var Code, S.MemberDecorate, [Layout, I, Offset, I * 8]);
@@ -387,6 +418,7 @@ begin
   S.Emit(var Code, S.Variable, [IntInput, DestIn, Input]);
   S.Emit(var Code, S.Variable, [IntInput, SourceIn, Input]);
   S.Emit(var Code, S.Variable, [InPointer, TintIn, Input]);
+  S.Emit(var Code, S.Variable, [InPointer, WindIn, Input]);
 
   S.Emit(var Code, S.FunctionStart, [Void, Main, 0, Signature]);
   S.Emit(var Code, S.Label, [Start]);
@@ -399,6 +431,7 @@ begin
   S.Emit(var Code, S.Load, [Int4, DestRect, DestIn]);
   S.Emit(var Code, S.Load, [Int4, SourceRect, SourceIn]);
   S.Emit(var Code, S.Load, [Float4, Tint, TintIn]);
+  S.Emit(var Code, S.Load, [Float4, Wind, WindIn]);
   S.Emit(var Code, S.VectorShuffle, [Int2, Translation, DestRect, DestRect, 0, 1]);
   S.Emit(var Code, S.VectorShuffle, [Int2, DestinationSize, DestRect, DestRect, 2, 3]);
   S.Emit(var Code, S.VectorShuffle, [Int2, Source, SourceRect, SourceRect, 0, 1]);
@@ -409,8 +442,15 @@ begin
   S.Emit(var Code, S.FAdd, [Float2, Local, CameraPixel, TranslationF]);
   S.Emit(var Code, S.ConvertSToF, [Float2, DestSizeF, DestinationSize]);
   S.Emit(var Code, S.FDiv, [Float2, Norm, Local, DestSizeF]);
+  S.Emit(var Code, S.CompositeExtract, [Float, SwayPx, Wind, 1]);
+  S.Emit(var Code, S.CompositeExtract, [Float, NormY, Norm, 1]);
+  S.Emit(var Code, S.FSub, [Float, TopFrac, One, NormY]);
+  S.Emit(var Code, S.FMul, [Float, Skew, TopFrac, SwayPx]);
+  S.Emit(var Code, S.CompositeConstruct, [Float2, SkewVec, Skew, Zero]);
+  S.Emit(var Code, S.FSub, [Float2, UnskewLocal, Local, SkewVec]);
+  S.Emit(var Code, S.FDiv, [Float2, UnskewNorm, UnskewLocal, DestSizeF]);
   S.Emit(var Code, S.ConvertSToF, [Float2, SourceSizeF, SourceSize]);
-  S.Emit(var Code, S.FMul, [Float2, Delta, Norm, SourceSizeF]);
+  S.Emit(var Code, S.FMul, [Float2, Delta, UnskewNorm, SourceSizeF]);
   S.Emit(var Code, S.ConvertSToF, [Float2, SourceF, Source]);
   S.Emit(var Code, S.FAdd, [Float2, Texel, SourceF, Delta]);
   S.Emit(var Code, S.ConvertSToF, [Float2, Extent, TextureSize]);

@@ -147,8 +147,8 @@ begin
     var Wait: uint64 := 0;
     const Report: G.Report := try Present(Owner, Renderer, Items, var Elapsed, var Wait);
     if (Report.DrawCalls <> Draws) or (Report.Sprites <> Settings.Count)
-      or (Report.GeometryBytes <> Settings.Count * 64) or (Wait > Elapsed)
-      or (Report.BufferBytes < cast (16 + Settings.Count * 64) as uint64)
+      or (Report.GeometryBytes <> Settings.Count * 80) or (Wait > Elapsed)
+      or (Report.BufferBytes < cast (16 + Settings.Count * 80) as uint64)
     then
       panic('Unexpected submission counts or invalid measurement');
     end if;

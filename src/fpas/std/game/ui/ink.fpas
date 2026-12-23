@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as List;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui.Bounds as B;
 uses Std.Game.Ui.Font as Font;
+uses Std.Game.Ui.Skin as Skin;
 uses Std.Graphics as G;
 
 // One bounded append operation over a scene's existing HUD.
@@ -20,9 +21,18 @@ public type Batch = record
   public Full: boolean := false;
 end record;
 
-procedure Emit(var Output: Batch; Source: G.Rect; Box: G.Rect; Clip: G.Rect; Tint: G.Color);
+procedure EmitNamed(
+  var Output: Batch;
+  Asset: string;
+  Source: G.Rect;
+  Box: G.Rect;
+  Clip: G.Rect;
+  Tint: G.Color
+);
 begin
-  if Output.Full or (Tint.Alpha = 0.0) or (B.Intersect(Box, Clip).Width = 0) then
+  if Output.Full or (Tint.Alpha = 0.0) or (Box.Width <= 0) or (Box.Height <= 0)
+    or (B.Intersect(Box, Clip).Width = 0)
+  then
     return;
   end if;
 
@@ -37,11 +47,120 @@ begin
   const Id: int64 := Output.Next;
   List.Append(
     var Output.Sprites, S.Sprite(
-      Id := Id, Asset := Font.Name, Source := Source,
+      Id := Id, Asset := Asset, Source := Source,
       Destination := Box, Clip := Some(Clip), Tint := Tint
     )
   );
   Output.Next := Output.Next + 1;
+end procedure;
+
+procedure Emit(var Output: Batch; Source: G.Rect; Box: G.Rect; Clip: G.Rect; Tint: G.Color);
+begin
+  EmitNamed(var Output, Font.Name, Source, Box, Clip, Tint);
+end procedure;
+
+// Draw Piece from Asset as a 9-slice sprite across Box clipped to Clip.
+public procedure Slice(
+  var Output: Batch;
+  Asset: string;
+  Piece: Skin.NineSlice;
+  Box: G.Rect;
+  Clip: G.Rect;
+  Tint: G.Color
+);
+begin
+  if Output.Full or (Box.Width <= 0) or (Box.Height <= 0) or (B.Intersect(Box, Clip).Width = 0) then
+    return;
+  end if;
+  const Src: G.Rect := Piece.Source;
+  if (Box.Width <= Piece.Left + Piece.Right) or (Box.Height <= Piece.Top + Piece.Bottom) then
+    EmitNamed(var Output, Asset, Src, Box, Clip, Tint);
+    return;
+  end if;
+  const MidSw: int32 := Src.Width - Piece.Left - Piece.Right;
+  const MidSh: int32 := Src.Height - Piece.Top - Piece.Bottom;
+  const MidDw: int32 := Box.Width - Piece.Left - Piece.Right;
+  const MidDh: int32 := Box.Height - Piece.Top - Piece.Bottom;
+
+  const Sx: array of int32 := [Src.X, Src.X + Piece.Left, Src.X + Piece.Left + MidSw];
+  const Sw: array of int32 := [Piece.Left, MidSw, Piece.Right];
+  const Sy: array of int32 := [Src.Y, Src.Y + Piece.Top, Src.Y + Piece.Top + MidSh];
+  const Sh: array of int32 := [Piece.Top, MidSh, Piece.Bottom];
+
+  const Dx: array of int32 := [Box.X, Box.X + Piece.Left, Box.X + Piece.Left + MidDw];
+  const Dw: array of int32 := [Piece.Left, MidDw, Piece.Right];
+  const Dy: array of int32 := [Box.Y, Box.Y + Piece.Top, Box.Y + Piece.Top + MidDh];
+  const Dh: array of int32 := [Piece.Top, MidDh, Piece.Bottom];
+
+  for Row: int64 := 0 to 2 do
+    for Col: int64 := 0 to 2 do
+      if (Sw[Col] > 0) and (Sh[Row] > 0) and (Dw[Col] > 0) and (Dh[Row] > 0) then
+        EmitNamed(
+          var Output,
+          Asset,
+          G.Rect(X := Sx[Col], Y := Sy[Row], Width := Sw[Col], Height := Sh[Row]),
+          G.Rect(X := Dx[Col], Y := Dy[Row], Width := Dw[Col], Height := Dh[Row]),
+          Clip,
+          Tint
+        );
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Append proportional Text rendered with Face to Output inside Box and Clip.
+public procedure WriteWithTypeface(
+  var Output: Batch;
+  Face: Skin.Typeface;
+  Text: string;
+  Color: G.Color;
+  Box: G.Rect;
+  Clip: G.Rect;
+  Centered: boolean
+);
+begin
+  const Visible: G.Rect := B.Intersect(Box, Clip);
+  if (Visible.Width = 0) or (Text = '') or Output.Full then
+    return;
+  end if;
+  const Size: G.Point := Face.Measure(Text);
+  const Left: int64 := cast (Box.X + (if Centered then
+    Center(Size.X, Box.Width)
+  else
+    0
+  end if)) as int64;
+  const Top: int64 := cast (Box.Y + Center(Size.Y, Box.Height)) as int64;
+  const Right: int64 := cast (Visible.X + Visible.Width) as int64;
+  const Bottom: int64 := cast (Visible.Y + Visible.Height) as int64;
+  var PenX: int64 := 0;
+  var PenY: int64 := 0;
+  for Letter: char in Text do
+    if (Top + PenY >= Bottom) or Output.Full then
+      break;
+    end if;
+
+    if Letter = #10 then
+      PenX := 0;
+      PenY := PenY + (cast Face.LineHeight as int64);
+      continue;
+    end if;
+
+    if Letter <> ' ' then
+      const Code: int32 := cast (cast Letter as int64) as int32;
+      if (Code in Face.Glyphs) and (Left + PenX < Right) then
+        const Item: Skin.Glyph := Face.Glyphs[Code];
+        const Dest: G.Rect := G.Rect(
+          X := cast (Left + PenX) as int32,
+          Y := cast (Top + PenY + (cast Item.OffsetY as int64)) as int32,
+          Width := Item.Source.Width,
+          Height := Item.Source.Height
+        );
+        EmitNamed(var Output, Face.Asset, Item.Source, Dest, Visible, Color);
+      end if;
+    end if;
+
+    PenX := PenX + (cast Face.AdvanceOf(Letter) as int64);
+  end for;
 end procedure;
 
 // Paint a solid Box with Color inside Clip and append the visible sprite to Output.

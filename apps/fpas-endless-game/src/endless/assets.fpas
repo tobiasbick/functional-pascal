@@ -29,6 +29,27 @@ public const SparkleName: string := 'sparkle';
 // Asset name for the expanding fishing-line water ripple sprite.
 public const RippleName: string := 'ripple';
 
+// Asset name for the transparent storybook logo banner.
+public const LogoName: string := 'logo-banner';
+
+// Asset name for the 9-slice parchment and wood UI skin atlas.
+public const SkinName: string := 'ui-skin';
+
+// Asset name for the rounded anti-aliased UI font atlas.
+public const FontName: string := 'ui-font';
+
+// Asset name for the seamless grass hex atlas (4 variants, 128x88 each).
+public const HexGrassName: string := 'hex-grass';
+
+// Asset name for the fog-of-war hex overlay atlas (4 cloud variants + Explored veil, 128x88 each).
+public const HexFogName: string := 'hex-fog';
+
+// Asset name for the golden hex selection outline (128x88).
+public const HexSelectName: string := 'hex-select';
+
+// Asset name for the wind-swaying grass tuft atlas (4 variants, 48x40 each).
+public const GrassTuftName: string := 'grass-tuft';
+
 function ToByte(Value: float64): uint8;
 begin
   const Rounded: float64 := Math.RoundAwayFromZero(Value);
@@ -41,7 +62,16 @@ begin
   end if;
 end function;
 
-procedure SetPixel(var Data: array of uint8; Width: int32; X: int32; Y: int32; R: uint8; Gr: uint8; B: uint8; A: uint8);
+procedure SetPixel(
+  var Data: array of uint8;
+  Width: int32;
+  X: int32;
+  Y: int32;
+  R: uint8;
+  Gr: uint8;
+  B: uint8;
+  A: uint8
+);
 begin
   const At: int64 := ((cast Y as int64) * (cast Width as int64) + (cast X as int64)) * 4;
   Data[At] := R;
@@ -50,7 +80,14 @@ begin
   Data[At + 3] := A;
 end procedure;
 
-function SqDist(Ax: float64; Ay: float64; Bx: float64; By: float64; Rx: float64; Ry: float64): float64;
+function SqDist(
+  Ax: float64;
+  Ay: float64;
+  Bx: float64;
+  By: float64;
+  Rx: float64;
+  Ry: float64
+): float64;
 begin
   const Dx: float64 := (Ax - Bx) / Rx;
   const Dy: float64 := (Ay - By) / Ry;
@@ -61,7 +98,10 @@ function MakeFallbackBackdrop(): G.Image;
 begin
   const W: int32 := 320;
   const H: int32 := 180;
-  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  var Data: array of uint8 := array.CreateFilled(
+    (cast W as int64) * (cast H as int64) * 4,
+    cast 0 as uint8
+  );
   for Y: int32 := 0 to H - 1 do
     const V: float64 := (cast Y as float64) / (cast (H - 1) as float64);
     for X: int32 := 0 to W - 1 do
@@ -110,7 +150,10 @@ function MakeCloudSprite(): G.Image;
 begin
   const W: int32 := 64;
   const H: int32 := 28;
-  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  var Data: array of uint8 := array.CreateFilled(
+    (cast W as int64) * (cast H as int64) * 4,
+    cast 0 as uint8
+  );
   for Y: int32 := 0 to H - 1 do
     const Fy: float64 := cast Y as float64;
     for X: int32 := 0 to W - 1 do
@@ -141,7 +184,10 @@ function MakeSmokeSprite(): G.Image;
 begin
   const W: int32 := 24;
   const H: int32 := 24;
-  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  var Data: array of uint8 := array.CreateFilled(
+    (cast W as int64) * (cast H as int64) * 4,
+    cast 0 as uint8
+  );
   for Y: int32 := 0 to H - 1 do
     for X: int32 := 0 to W - 1 do
       const D: float64 := SqDist(cast X as float64, cast Y as float64, 11.5, 11.5, 10.5, 10.5);
@@ -159,7 +205,10 @@ function MakeSparkleSprite(): G.Image;
 begin
   const W: int32 := 16;
   const H: int32 := 16;
-  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  var Data: array of uint8 := array.CreateFilled(
+    (cast W as int64) * (cast H as int64) * 4,
+    cast 0 as uint8
+  );
   for Y: int32 := 0 to H - 1 do
     const Dy: float64 := if (cast Y as float64) < 7.5 then
       7.5 - (cast Y as float64)
@@ -201,7 +250,10 @@ function MakeRippleSprite(): G.Image;
 begin
   const W: int32 := 32;
   const H: int32 := 16;
-  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  var Data: array of uint8 := array.CreateFilled(
+    (cast W as int64) * (cast H as int64) * 4,
+    cast 0 as uint8
+  );
   for Y: int32 := 0 to H - 1 do
     for X: int32 := 0 to W - 1 do
       const D: float64 := SqDist(cast X as float64, cast Y as float64, 15.5, 7.5, 13.0, 5.8);
@@ -220,23 +272,83 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
-// Load the painted start-screen backdrop PNG and build procedural atmospheric sprites.
-// Falls back to a procedural sky-and-meadow image if the PNG file cannot be read.
-public function LoadAll(): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = 5;
+function MakeTinyFallback(): G.Image;
 begin
-  var Backdrop: option of G.Image := TryDecodeBackdrop('assets/title-backdrop.png');
-  if Backdrop is None then
-    Backdrop := TryDecodeBackdrop('apps/fpas-endless-game/assets/title-backdrop.png');
+  return G.Image(
+    Width := 1,
+    Height := 1,
+    Space := G.Encoding.Srgb,
+    Pixels := [0, 0, 0, 0]
+  );
+end function;
+
+function LoadImageOrFallback(Primary: string; Secondary: string; Fallback: G.Image): G.Image;
+begin
+  var Img: option of G.Image := TryDecodeBackdrop(Primary);
+  if Img is None then
+    Img := TryDecodeBackdrop(Secondary);
   end if;
 
-  const Hero: G.Image := if Backdrop is Some(_) then
-    Backdrop.Unwrap()
+  return if Img is Some(_) then
+    Img.Unwrap()
   else
-    MakeFallbackBackdrop()
+    Fallback
   end if;
+end function;
+
+// Load painted start-screen art, UI skin, font atlas, hex tiles, and atmospheric sprites.
+public function LoadAll(): array of S.Asset;
+ensures (Items: array of S.Asset): Items.Length() = 12;
+begin
+  const Hero: G.Image := LoadImageOrFallback(
+    'assets/title-backdrop.png',
+    'apps/fpas-endless-game/assets/title-backdrop.png',
+    MakeFallbackBackdrop()
+  );
+  const Logo: G.Image := LoadImageOrFallback(
+    'assets/logo-banner.png',
+    'apps/fpas-endless-game/assets/logo-banner.png',
+    MakeTinyFallback()
+  );
+  const UiSkin: G.Image := LoadImageOrFallback(
+    'assets/ui-skin.png',
+    'apps/fpas-endless-game/assets/ui-skin.png',
+    MakeTinyFallback()
+  );
+  const UiFont: G.Image := LoadImageOrFallback(
+    'assets/ui-font.png',
+    'apps/fpas-endless-game/assets/ui-font.png',
+    MakeTinyFallback()
+  );
+  const HexGrass: G.Image := LoadImageOrFallback(
+    'assets/hex-grass.png',
+    'apps/fpas-endless-game/assets/hex-grass.png',
+    MakeTinyFallback()
+  );
+  const HexFog: G.Image := LoadImageOrFallback(
+    'assets/hex-fog.png',
+    'apps/fpas-endless-game/assets/hex-fog.png',
+    MakeTinyFallback()
+  );
+  const HexSelect: G.Image := LoadImageOrFallback(
+    'assets/hex-select.png',
+    'apps/fpas-endless-game/assets/hex-select.png',
+    MakeTinyFallback()
+  );
+  const GrassTuft: G.Image := LoadImageOrFallback(
+    'assets/grass-tuft.png',
+    'apps/fpas-endless-game/assets/grass-tuft.png',
+    MakeTinyFallback()
+  );
   return [
     S.Asset(Name := BackdropName, Image := Hero),
+    S.Asset(Name := LogoName, Image := Logo),
+    S.Asset(Name := SkinName, Image := UiSkin),
+    S.Asset(Name := FontName, Image := UiFont),
+    S.Asset(Name := HexGrassName, Image := HexGrass),
+    S.Asset(Name := HexFogName, Image := HexFog),
+    S.Asset(Name := HexSelectName, Image := HexSelect),
+    S.Asset(Name := GrassTuftName, Image := GrassTuft),
     S.Asset(Name := CloudName, Image := MakeCloudSprite()),
     S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),
     S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),
@@ -245,3 +357,4 @@ begin
 end function;
 
 end unit;
+

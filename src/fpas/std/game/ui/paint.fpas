@@ -10,17 +10,43 @@ uses Std.Game.Ui.Geometry as Geo;
 uses Std.Game.Ui.Ink as Ink;
 uses Std.Game.Ui.Interaction as I;
 uses Std.Game.Ui.Model as M;
+uses Std.Game.Ui.Skin as Skin;
 uses Std.Graphics as G;
+
+const White: G.Color := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0, Alpha := 1.0);
+
+procedure WriteText(
+  var Out: Ink.Batch;
+  Style: M.Theme;
+  Text: string;
+  Color: G.Color;
+  Box: G.Rect;
+  Clip: G.Rect;
+  Centered: boolean
+);
+begin
+  if Style.Typeface is Some(_) then
+    Ink.WriteWithTypeface(var Out, Style.Typeface.Unwrap(), Text, Color, Box, Clip, Centered);
+  else
+    Ink.Write(var Out, Text, Style.Scale, Color, Box, Clip, Centered);
+  end if;
+end procedure;
 
 function TextColor(Item: Geo.Node; Style: M.Theme; Active: boolean): G.Color;
 begin
-  return if not Item.Enabled then
-    Style.Muted
-  elsif Active then
-    Style.Surface
-  else
-    Style.Ink
+  if not Item.Enabled then
+    return Style.Muted;
   end if;
+
+  if Active then
+    return if Style.Skin is Some(_) then
+      G.Color(Red := 1.0, Green := 0.96, Blue := 0.88, Alpha := 1.0)
+    else
+      Style.Surface
+    end if;
+  end if;
+
+  return Style.Ink;
 end function;
 
 procedure Rows(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
@@ -52,8 +78,8 @@ begin
     const Text: G.Rect := Box with
       X := Box.X + 4;
     end with;
-    Ink.Write(
-      var Out, Item.Spec.Rows[N], Style.Scale, TextColor(Item, Style, Selected),
+    WriteText(
+      var Out, Style, Item.Spec.Rows[N], TextColor(Item, Style, Selected),
       Text, B.Intersect(Clip, Box), Item.Spec.Kind = M.Kind.Menu
     );
   end for;
@@ -88,13 +114,25 @@ begin
     else
       TextColor(Item, Style, false)
     end if;
-    Ink.Write(var Out, Spec.Text, Style.Scale, Color, Item.Box, Item.Clip, false);
+    WriteText(
+      var Out,
+      Style,
+      Spec.Text,
+      Color,
+      Item.Box,
+      Item.Clip,
+      Spec.Horizontal = M.Align.Center
+    );
+    return;
+  end if;
+
+  if (Spec.Kind = M.Kind.Panel) and Spec.Transparent then
     return;
   end if;
   const Hover: boolean := Item.Enabled and (Local.Hover = Spec.Id);
+  const Pressed: boolean := Item.Enabled and (Local.Capture = Spec.Id) and Hover;
   const Active: boolean := Item.Enabled and (Spec.Highlight
-    or ((Local.Capture = Spec.Id) and Hover) or (Hover and Local.Dragging and (Spec.Kind =
-    M.Kind.Slot)));
+    or Pressed or (Hover and Local.Dragging and (Spec.Kind = M.Kind.Slot)));
   const Edge: G.Color := if Item.Enabled and ((Local.Focus = Spec.Id) or (Spec.Kind =
     M.Kind.Dialog))
   then
@@ -119,19 +157,54 @@ begin
   else
     Style.Face
   end if;
-  Ink.Frame(var Out, Item.Box, Item.Clip, Edge, Face);
+  if Style.Skin is Some(_) then
+    const Sk: Skin.Skin := Style.Skin.Unwrap();
+    const Piece: Skin.NineSlice := case Spec.Kind of
+      when M.Kind.Dialog: Sk.Dialog;
+      when M.Kind.Window: Sk.Window;
+      when M.Kind.Panel, M.Kind.Scroll, M.Kind.List, M.Kind.Menu: Sk.Panel;
+      when M.Kind.Label: Sk.Panel;
+      when M.Kind.Button, M.Kind.Item, M.Kind.Slot: if not Item.Enabled then
+          Sk.Disabled
+        elsif Spec.Highlight then
+          if Pressed then
+            Sk.PrimaryActive
+          elsif Hover then
+            Sk.PrimaryHover
+          else
+            Sk.Primary
+          end if
+        else
+          if Pressed then
+            Sk.ButtonActive
+          elsif Hover then
+            Sk.ButtonHover
+          else
+            Sk.Button
+          end if
+        end if;
+    end case;
+    Ink.Slice(var Out, Sk.Asset, Piece, Item.Box, Item.Clip, White);
+  else
+    Ink.Frame(var Out, Item.Box, Item.Clip, Edge, Face);
+  end if;
   const Header: option of G.Rect := Geo.HeaderRect(Item);
   if Header is Some(_) then
     const Bar: G.Rect := Header.Unwrap();
     const TopWindow: boolean := (Spec.Kind = M.Kind.Window)
       and (Local.WindowOrder.Length() > 0)
       and (Local.WindowOrder[Local.WindowOrder.Length() - 1] = Spec.Id);
-    const BarFace: G.Color := if TopWindow or (Spec.Kind = M.Kind.Dialog) then
-      Style.Hot
+    if Style.Skin is Some(_) then
+      const Sk: Skin.Skin := Style.Skin.Unwrap();
+      Ink.Slice(var Out, Sk.Asset, Sk.Header, Bar, Item.Clip, White);
     else
-      Style.Face
+      const BarFace: G.Color := if TopWindow or (Spec.Kind = M.Kind.Dialog) then
+        Style.Hot
+      else
+        Style.Face
+      end if;
+      Ink.Fill(var Out, Bar, Item.Clip, BarFace);
     end if;
-    Ink.Fill(var Out, Bar, Item.Clip, BarFace);
     const CloseBtn: option of G.Rect := Geo.CloseRect(Item);
     const TitleWidth: int32 := if CloseBtn is Some(_) then
       CloseBtn.Unwrap().X - Bar.X - 6
@@ -140,37 +213,59 @@ begin
     end if;
     if TitleWidth > 0 then
       const TitleBox: G.Rect := G.Rect(
-        X := Bar.X + 6,
+        X := Bar.X + 8,
         Y := Bar.Y,
         Width := TitleWidth,
         Height := Bar.Height
       );
-      Ink.Write(
-        var Out, Spec.Text, Style.Scale,
-        if TopWindow or (Spec.Kind = M.Kind.Dialog) then
-          Style.Accent
-        else
-          Style.Ink
-        end if,
+      const TitleInk: G.Color := if Style.Skin is Some(_) then
+        Style.Ink
+      elsif TopWindow or (Spec.Kind = M.Kind.Dialog) then
+        Style.Accent
+      else
+        Style.Ink
+      end if;
+      WriteText(
+        var Out, Style, Spec.Text, TitleInk,
         TitleBox, B.Intersect(Item.Clip, TitleBox), false
       );
     end if;
 
     if CloseBtn is Some(_) then
       const Cb: G.Rect := CloseBtn.Unwrap();
-      Ink.Frame(var Out, Cb, Item.Clip, Style.Edge, Style.Face);
-      Ink.Write(var Out, 'x', Style.Scale, Style.Ink, Cb, B.Intersect(Item.Clip, Cb), true);
+      if Style.Skin is Some(_) then
+        const Sk: Skin.Skin := Style.Skin.Unwrap();
+        Ink.Slice(var Out, Sk.Asset, Sk.Close, Cb, Item.Clip, White);
+        WriteText(
+          var Out, Style, '×',
+          G.Color(Red := 1.0, Green := 0.96, Blue := 0.88, Alpha := 1.0),
+          Cb, B.Intersect(Item.Clip, Cb), true
+        );
+      else
+        Ink.Frame(var Out, Cb, Item.Clip, Style.Edge, Style.Face);
+        WriteText(var Out, Style, 'x', Style.Ink, Cb, B.Intersect(Item.Clip, Cb), true);
+      end if;
     end if;
   end if;
 
   if Spec.Kind in [M.Kind.Button, M.Kind.Item, M.Kind.Slot] then
-    if Active and (Local.Focus = Spec.Id) then
+    if (Style.Skin is None) and Active and (Local.Focus = Spec.Id) then
       Ink.Frame(var Out, B.Inset(Item.Box, 1), Item.Clip, Style.Surface, Face);
     end if;
-
-    Ink.Write(
-      var Out, Spec.Text, Style.Scale, TextColor(Item, Style, Active),
-      B.Inset(Item.Box, 1), Item.Clip, true
+    const BtnTextInk: G.Color := if Style.Skin is Some(_) then
+      if not Item.Enabled then
+        Style.Muted
+      elsif Spec.Highlight then
+        G.Color(Red := 1.0, Green := 0.97, Blue := 0.90, Alpha := 1.0)
+      else
+        Style.Ink
+      end if
+    else
+      TextColor(Item, Style, Active)
+    end if;
+    WriteText(
+      var Out, Style, Spec.Text, BtnTextInk,
+      B.Inset(Item.Box, 2), Item.Clip, true
     );
   elsif Spec.Kind in [M.Kind.List, M.Kind.Menu] then
     Rows(var Out, Item, Style, Local);
@@ -204,10 +299,14 @@ begin
   end if;
 
   const Style: M.Theme := Screen.Theme;
-  const Size: G.Point := Font.Bitmap.Measure(Text, Style.Scale);
+  const Size: G.Point := if Style.Typeface is Some(_) then
+    Style.Typeface.Unwrap().Measure(Text)
+  else
+    Font.Bitmap.Measure(Text, Style.Scale)
+  end if;
   const Crop: G.Rect := Screen.View.Crop;
-  const Width: int32 := B.Clamp(Size.X + 10, Crop.Width);
-  const Height: int32 := B.Clamp(Size.Y + 8, Crop.Height);
+  const Width: int32 := B.Clamp(Size.X + 16, Crop.Width);
+  const Height: int32 := B.Clamp(Size.Y + 10, Crop.Height);
   const X: int32 := Crop.X + B.Clamp(
     At.Unwrap().X - (cast Crop.X as int64) + 7,
     Crop.Width - Width
@@ -220,15 +319,21 @@ begin
   end if;
   const Y: int32 := Crop.Y + B.Clamp(Desired, Crop.Height - Height);
   const Box: G.Rect := G.Rect(X := X, Y := Y, Width := Width, Height := Height);
-  Ink.Frame(
-    var Out, Box, Crop, Style.Accent, if Drag then
-      Style.Accent
-    else
-      Style.Surface
-    end if
-  );
-  Ink.Write(
-    var Out, Text, Style.Scale, if Drag then
+  if Style.Skin is Some(_) then
+    const Sk: Skin.Skin := Style.Skin.Unwrap();
+    Ink.Slice(var Out, Sk.Asset, Sk.Panel, Box, Crop, White);
+  else
+    Ink.Frame(
+      var Out, Box, Crop, Style.Accent, if Drag then
+        Style.Accent
+      else
+        Style.Surface
+      end if
+    );
+  end if;
+
+  WriteText(
+    var Out, Style, Text, if Drag and (Style.Skin is None) then
       Style.Surface
     else
       Style.Ink

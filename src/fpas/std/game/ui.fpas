@@ -12,6 +12,7 @@ uses Std.Game.Ui.Interaction as I;
 uses Std.Game.Ui.Model as M;
 uses Std.Game.Ui.Paint as Paint;
 uses Std.Game.Ui.Routing as R;
+uses Std.Game.Ui.Skin as Sk;
 uses Std.Graphics as G;
 uses Std.Ui.Window as W;
 
@@ -26,6 +27,18 @@ public type Flow = M.Flow;
 
 // Colors and pixel metrics of one page.
 public type Theme = M.Theme;
+
+// One 9-slice source rectangle for skinned controls.
+public type NineSlice = Sk.NineSlice;
+
+// Optional 9-slice visual theme atlas.
+public type Skin = Sk.Skin;
+
+// One glyph entry inside a proportional typeface atlas.
+public type Glyph = Sk.Glyph;
+
+// Optional proportional anti-aliased typeface atlas.
+public type Typeface = Sk.Typeface;
 
 // One named element in the UI view.
 public type Control = M.Control;

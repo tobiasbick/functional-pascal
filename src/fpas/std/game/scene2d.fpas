@@ -67,6 +67,8 @@ public type Scene = record
   public Hud: array of Sprite := [];
   // Fixed hit targets in back-to-front order.
   public Regions: array of Region := [];
+  // Wind animation clock in radians forwarded to swaying sprites.
+  public WindTime: float32 := 0.0;
 end record;
 
 // The geometry used for input and sound on one frame.
@@ -89,6 +91,8 @@ public type Batch = record
   public Clear: G.Color;
   // Visible copies in final drawing order.
   public Items: array of Sprite;
+  // Wind animation clock in radians forwarded to the graphics frame.
+  public WindTime: float32 := 0.0;
 end record;
 
 // Last accepted viewport and its matching layout.
@@ -229,7 +233,14 @@ begin
     Layers := Layers,
     Regions := Picture.Regions
   );
-  return Ok(Batch(Mapping := Mapping, Clear := Picture.Clear, Items := Output));
+  return Ok(
+    Batch(
+      Mapping := Mapping,
+      Clear := Picture.Clear,
+      Items := Output,
+      WindTime := Picture.WindTime
+    )
+  );
 end function;
 
 // Resolve the named images in Prepared using Live. Return one neutral frame for Revision.
@@ -261,11 +272,20 @@ begin
         FlipX := Item.FlipX,
         FlipY := Item.FlipY,
         Blend := Item.Blend,
-        Clip := Item.Clip
+        Clip := Item.Clip,
+        Sway := Item.Sway,
+        WindPhase := Item.WindPhase
       );
     end function
   );
-  return Ok(G.Frame(Revision := Revision, Clear := Prepared.Clear, Quads := Quads));
+  return Ok(
+    G.Frame(
+      Revision := Revision,
+      Clear := Prepared.Clear,
+      Quads := Quads,
+      WindTime := Prepared.WindTime
+    )
+  );
 end function;
 
 // Pair Mapping with the actual viewport in Report only after presentation.

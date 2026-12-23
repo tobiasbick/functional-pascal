@@ -135,6 +135,7 @@ The pixel supplies all control backgrounds and borders.
 Set `Page.Theme` to change the ink, muted text, surface, face, edge, hover color (`Hot`), accent and dialog shade.
 Use valid [graphics colors](../graphics.md). The default `Scale` is 1, `RowHeight` is 16 and `WheelStep` is 16.
 Choose a scale from 1 through 8. Set the row height from `8 * Scale` through 16384 and the wheel step from 1 through 16384.
+Optionally attach a `Skin` (nine-slice atlas) and a proportional `Typeface` (glyph table) to `Page.Theme`, and set `Transparent := true` on a `Panel` to group controls without drawing a background.
 
 ## Prepare a frame
 

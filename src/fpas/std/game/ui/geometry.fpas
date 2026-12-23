@@ -84,6 +84,10 @@ end function;
 // Return the title bar height for Style in logical screen pixels.
 public function TitleBarHeight(Style: M.Theme): int32;
 begin
+  if Style.Typeface is Some(_) then
+    return Style.Typeface.Unwrap().LineHeight + 12;
+  end if;
+
   return 8 * Style.Scale + 8;
 end function;
 

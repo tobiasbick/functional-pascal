@@ -10,6 +10,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Endless.Assets as Assets;
+uses Endless.Hud as Hud;
 uses Endless.Menu.State as MenuState;
 uses Endless.Menu.View as MenuView;
 uses Endless.Model as M;
@@ -105,18 +106,22 @@ begin
 end procedure;
 
 @Test.Fact
-procedure MenuButtonsOpenDialogsAndQuitCleanly();
+procedure MenuButtonsStartGameOpenDialogsAndQuitCleanly();
 begin
   const View: G.Viewport := MakeView();
   const Display: S.Display := MakeDisplay(View);
   const Empty: M.Model := M.Model();
   const Local: Ui.State := Ui.State();
 
-  const OpenStart: Ui.Reply of M.Action := MenuState.Handle(
+  const StartGame: Ui.Reply of M.Action := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnStart), Local, Empty, Display
   );
-  Assert.Equal(1, OpenStart.Changes.Length());
-  Assert.IsTrue(OpenStart.Changes[0] is Ui.Change.Open(MenuView.DialogNewGame));
+  Assert.Equal(4, StartGame.Changes.Length());
+  Assert.IsTrue(StartGame.Changes[0] is Ui.Change.Dismiss);
+  Assert.IsTrue(StartGame.Changes[1] is Ui.Change.Panel(Hud.WinStock, true));
+  Assert.IsTrue(StartGame.Changes[2] is Ui.Change.Panel(Hud.WinBuild, true));
+  Assert.IsTrue(StartGame.Changes[3] is Ui.Change.Panel(Hud.WinInspector, true));
+  Assert.IsTrue(StartGame.Action is Some(M.Action.StartNewGame));
 
   const OpenLoad: Ui.Reply of M.Action := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnLoad), Local, Empty, Display
@@ -180,10 +185,10 @@ begin
 end procedure;
 
 @Test.Fact
-procedure LoadAssetsProducesFiveValidImages();
+procedure LoadAssetsProducesTwelveValidImages();
 begin
   const Items: array of S.Asset := Assets.LoadAll();
-  Assert.Equal(5, Items.Length());
+  Assert.Equal(12, Items.Length());
   for Entry: S.Asset in Items do
     Assert.IsTrue(Entry.Name <> '');
     Assert.IsTrue(Entry.Image.IsValid());

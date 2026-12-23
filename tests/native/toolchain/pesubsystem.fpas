@@ -1,0 +1,104 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#executable-headers)
+
+unit Tests.Native.Toolchain.PeSubsystem;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+#if target.os = 'windows'
+function U16(Data: array of uint8; Offset: int64): int64;
+begin
+  return (cast Data[Offset] as int64) or ((cast Data[Offset + 1] as int64) shl 8);
+end function;
+
+function U32(Data: array of uint8; Offset: int64): int64;
+begin
+  return U16(Data, Offset) or (U16(Data, Offset + 2) shl 16);
+end function;
+
+function SubsystemOf(Path: string): int64;
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal(cast 77 as uint8, Data[0]);
+  Assert.Equal(cast 90 as uint8, Data[1]);
+  const Pe: int64 := U32(Data, 60);
+  // PE signature (4) + COFF header (20) + OptionalHeader Subsystem offset (68).
+  return U16(Data, Pe + 24 + 68);
+end function;
+
+@Test.Fact
+procedure EmitsConsoleAndGuiPeSubsystemsAndInvalidatesCache();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Sample;'#10'begin end;'#10'end program;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'sample.fpasproj',
+    '{'#10'  "version": 1,'#10'  "name": "sample",'#10'  "kind": "program",'#10
+    '  "entry": "main.fpas"'#10'}'#10
+  );
+  const OutExe: string := Harness.Join(Work.Directory, 'sample.exe');
+  discard Harness.Compiler(Work.Directory, ['build', 'sample.fpasproj', OutExe], 0);
+  Assert.Equal(3, SubsystemOf(OutExe));
+
+  Harness.Write(
+    Work.Directory,
+    'sample.fpasproj',
+    '{'#10'  "version": 1,'#10'  "name": "sample",'#10'  "kind": "program",'#10
+    '  "subsystem": "gui",'#10'  "entry": "main.fpas"'#10'}'#10
+  );
+  discard Harness.Compiler(Work.Directory, ['build', 'sample.fpasproj', OutExe], 0);
+  Assert.Equal(2, SubsystemOf(OutExe));
+
+  Harness.Write(
+    Work.Directory,
+    'sample.fpasproj',
+    '{'#10'  "version": 1,'#10'  "name": "sample",'#10'  "kind": "program",'#10
+    '  "subsystem": "console",'#10'  "entry": "main.fpas"'#10'}'#10
+  );
+  discard Harness.Compiler(Work.Directory, ['build', 'sample.fpasproj', OutExe], 0);
+  Assert.Equal(3, SubsystemOf(OutExe));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSubsystemAndUnitsProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Sample;'#10'begin end;'#10'end program;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'bad.fpasproj',
+    '{'#10'  "version": 1,'#10'  "name": "bad",'#10'  "kind": "program",'#10
+    '  "subsystem": "window",'#10'  "entry": "main.fpas"'#10'}'#10
+  );
+  const Bad: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'bad.fpasproj'], 1);
+  Assert.ContainsText('Unknown project subsystem', Bad.Diagnostic);
+
+  Harness.Write(
+    Work.Directory,
+    'lib.fpasproj',
+    '{'#10'  "version": 1,'#10'  "name": "lib",'#10'  "kind": "units",'#10
+    '  "subsystem": "gui",'#10'  "namespaces": ["Lib"],'#10'  "exports": ["Lib.Core"]'#10'}'#10
+  );
+  const Forbidden: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'lib.fpasproj'],
+    1
+  );
+  Assert.ContainsText('not valid for a units project', Forbidden.Diagnostic);
+end procedure;
+#endif
+
+end unit;
+

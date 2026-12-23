@@ -322,7 +322,7 @@ begin
           Progress.FileEvent('cache.selected', 'Cache', CacheDir);
           const Plan: Incremental.Plan := Incremental.Prepare(
             Exe, SourcePath, SourcePath, OutputPath, CacheDir, None, Inputs.Snapshot(), Optimize,
-            Progress.BuildEvent
+            false, Progress.BuildEvent
           );
           Results := Incremental.Publish(Exe, [Plan], Progress.BuildEvent);
         when None:

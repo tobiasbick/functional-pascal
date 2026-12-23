@@ -23,6 +23,7 @@ uses Native.Runtime.Process.Platform as Platform;
 uses Native.Runtime.Profile as Profile;
 uses Native.Runtime.Profile.Metrics as Metrics;
 uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Cpu as Cpu;
 uses Native.Runtime.Tasks.Execution as ExecutionState;
 uses Native.Runtime.Termination.Platform as Termination;
 uses Native.Runtime.Text as Text;
@@ -230,6 +231,7 @@ begin
     Metrics.SetBeforeCleanup(Monitor, Mem.LoadU64(Heap, Layout.HeapLive));
   end if;
 
+  Cpu.Shutdown();
   Pins.Close();
   Policy.Finish(Heap);
   Termination.Uninstall();

@@ -2,10 +2,10 @@
 
 unit Std.Ui.Tui.Output;
 
+uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Math.Integer as Int;
-uses Std.Text.Builder as Builder;
-uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Tui as Tui;
 
 // A text cell or the continuation of a wide grapheme.
@@ -25,6 +25,8 @@ public type Buffer = record
   Grid: array of Cell := [];
 end record;
 
+const DefaultStyle: Tui.Style := Tui.Style();
+
 // A wide grapheme clipped at the right edge leaves a styled blank.
 function Visible(Item: Cell; Remaining: int64): Cell;
 begin
@@ -35,10 +37,215 @@ begin
   return Item;
 end function;
 
-function Position(X: int64; Y: int64): string;
+procedure Grow(var Data: array of uint8; Length: int64; Extra: int64);
 begin
-  return #27'[' + Format.Int64(Y + 1, Format.Radix.Decimal) + ';' +
-    Format.Int64(X + 1, Format.Radix.Decimal) + 'H';
+  const Needed: int64 := Length + Extra;
+  const Current: int64 := Data.Length();
+  if Needed <= Current then
+    return;
+  end if;
+
+  var Next: int64 := if Current < 256 then
+    256
+  else
+    Current * 2
+  end if;
+  while Next < Needed do
+    Next := Next * 2;
+  end while;
+
+  var Grown: array of uint8 := array.CreateFilled(Next, cast 0 as uint8);
+  for Index: int64 := 0 to Length - 1 do
+    Grown[Index] := Data[Index];
+  end for;
+
+  Data := Grown;
+end procedure;
+
+function PutByteValue(var Data: array of uint8; Len: int64; Value: int64): int64;
+begin
+  if Value >= 100 then
+    Data[Len] := cast (48 + Value div 100) as uint8;
+    Data[Len + 1] := cast (48 + (Value div 10) mod 10) as uint8;
+    Data[Len + 2] := cast (48 + Value mod 10) as uint8;
+    return Len + 3;
+  elsif Value >= 10 then
+    Data[Len] := cast (48 + Value div 10) as uint8;
+    Data[Len + 1] := cast (48 + Value mod 10) as uint8;
+    return Len + 2;
+  end if;
+
+  Data[Len] := cast (48 + Value) as uint8;
+  return Len + 1;
+end function;
+
+function PutInt(var Data: array of uint8; Len: int64; Value: int64): int64;
+begin
+  if Value < 1000 then
+    return PutByteValue(var Data, Len, Value);
+  end if;
+
+  var Scale: int64 := 1;
+  while Value div Scale >= 10 do
+    Scale := Scale * 10;
+  end while;
+
+  var At: int64 := Len;
+  while Scale > 0 do
+    Data[At] := cast (48 + (Value div Scale) mod 10) as uint8;
+    At := At + 1;
+    Scale := Scale div 10;
+  end while;
+
+  return At;
+end function;
+
+function PutPosition(var Data: array of uint8; Len: int64; X: int64; Y: int64): int64;
+begin
+  Grow(var Data, Len, 24);
+  Data[Len] := 27;
+  Data[Len + 1] := 91;
+  const Mid: int64 := PutInt(var Data, Len + 2, Y + 1);
+  Data[Mid] := 59;
+  const EndAt: int64 := PutInt(var Data, Mid + 1, X + 1);
+  Data[EndAt] := 72;
+  return EndAt + 1;
+end function;
+
+function PutRgb(var Data: array of uint8; Len: int64; Prefix: uint8; Color: Tui.Rgb): int64;
+begin
+  Data[Len] := Prefix;
+  Data[Len + 1] := 56;
+  Data[Len + 2] := 59;
+  Data[Len + 3] := 50;
+  Data[Len + 4] := 59;
+  const AfterR: int64 := PutByteValue(var Data, Len + 5, cast Color.Red as int64);
+  Data[AfterR] := 59;
+  const AfterG: int64 := PutByteValue(var Data, AfterR + 1, cast Color.Green as int64);
+  Data[AfterG] := 59;
+  return PutByteValue(var Data, AfterG + 1, cast Color.Blue as int64);
+end function;
+
+function PutStyle(
+  var Data: array of uint8;
+  Len: int64;
+  Previous: Tui.Style;
+  Next: Tui.Style
+): int64;
+begin
+  Grow(var Data, Len, 48);
+  var At: int64 := Len;
+  if Next = DefaultStyle then
+    Data[At] := 27;
+    Data[At + 1] := 91;
+    Data[At + 2] := 48;
+    Data[At + 3] := 109;
+    return At + 4;
+  end if;
+
+  const SameAttrs: boolean := (Previous.Bold = Next.Bold)
+    and (Previous.Underlined = Next.Underlined)
+    and (Previous.Inverse = Next.Inverse);
+  const ClearedFg: boolean := (Previous.Foreground is Some(_)) and (Next.Foreground = None);
+  const ClearedBg: boolean := (Previous.Background is Some(_)) and (Next.Background = None);
+  if (Previous <> DefaultStyle) and SameAttrs and not ClearedFg and not ClearedBg then
+    const ChangeFg: boolean := Previous.Foreground <> Next.Foreground;
+    const ChangeBg: boolean := Previous.Background <> Next.Background;
+    Data[At] := 27;
+    Data[At + 1] := 91;
+    At := At + 2;
+    if ChangeFg then
+      At := PutRgb(var Data, At, 51, Next.Foreground.Unwrap());
+    end if;
+
+    if ChangeFg and ChangeBg then
+      Data[At] := 59;
+      At := At + 1;
+    end if;
+
+    if ChangeBg then
+      At := PutRgb(var Data, At, 52, Next.Background.Unwrap());
+    end if;
+
+    Data[At] := 109;
+    return At + 1;
+  end if;
+
+  Data[At] := 27;
+  Data[At + 1] := 91;
+  Data[At + 2] := 48;
+  At := At + 3;
+  if Next.Bold then
+    Data[At] := 59;
+    Data[At + 1] := 49;
+    At := At + 2;
+  end if;
+
+  if Next.Underlined then
+    Data[At] := 59;
+    Data[At + 1] := 52;
+    At := At + 2;
+  end if;
+
+  if Next.Inverse then
+    Data[At] := 59;
+    Data[At + 1] := 55;
+    At := At + 2;
+  end if;
+
+  case Next.Foreground of
+    when Some(const Color: Tui.Rgb):
+      Data[At] := 59;
+      At := PutRgb(var Data, At + 1, 51, Color);
+    when None:
+      null;
+  end case;
+
+  case Next.Background of
+    when Some(const Color: Tui.Rgb):
+      Data[At] := 59;
+      At := PutRgb(var Data, At + 1, 52, Color);
+    when None:
+      null;
+  end case;
+
+  Data[At] := 109;
+  return At + 1;
+end function;
+
+function PutText(var Data: array of uint8; Len: int64; Text: string): int64;
+begin
+  const Size: int64 := Text.Length();
+  if Size = 0 then
+    return Len;
+  end if;
+
+  if Size = 1 then
+    const Code: int64 := cast Text[0] as int64;
+    if Code < 128 then
+      Grow(var Data, Len, 1);
+      Data[Len] := cast Code as uint8;
+      return Len + 1;
+    end if;
+  end if;
+
+  if Text = '▀' then
+    Grow(var Data, Len, 3);
+    Data[Len] := 226;
+    Data[Len + 1] := 150;
+    Data[Len + 2] := 128;
+    return Len + 3;
+  end if;
+
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  Grow(var Data, Len, Raw.Length());
+  var At: int64 := Len;
+  for ByteValue: uint8 in Raw do
+    Data[At] := ByteValue;
+    At := At + 1;
+  end for;
+
+  return At;
 end function;
 
 // Return the ANSI changes from Front to Grid in row order. Area gives the grid size.
@@ -56,10 +263,24 @@ begin
   const Full: boolean := (Front.Window <> Some(Window)) or (Front.Area <> Area);
   const Columns: int64 := Int.Min(Window.Columns, Area.Columns);
   const Rows: int64 := Int.Min(Window.Rows, Area.Rows);
-  var Output: Builder.Buffer := Builder.Empty();
-  var Appearance: Tui.Style := Tui.Style();
+  var Data: array of uint8 := [];
+  var Len: int64 := 0;
+  if Full and (Columns > 0) and (Rows > 0) then
+    Data := array.CreateFilled(Columns * Rows * 32, cast 0 as uint8);
+  end if;
+
+  var Appearance: Tui.Style := DefaultStyle;
   if Full then
-    Builder.Append(var Output, #27'[0m'#27'[2J');
+    Grow(var Data, Len, 8);
+    Data[0] := 27;
+    Data[1] := 91;
+    Data[2] := 48;
+    Data[3] := 109;
+    Data[4] := 27;
+    Data[5] := 91;
+    Data[6] := 50;
+    Data[7] := 74;
+    Len := 8;
   end if;
 
   for Y: int64 := 0 to Rows - 1 do
@@ -67,18 +288,32 @@ begin
     var InRun: boolean := false;
     var X: int64 := 0;
     while X < Columns do
-      const Item: Cell := Visible(Grid[Start + X], Columns - X);
-      if Full or (Item <> Visible(Front.Grid[Start + X], Columns - X)) then
+      const Remaining: int64 := Columns - X;
+      const Item: Cell := if Remaining = 1 then
+        Visible(Grid[Start + X], 1)
+      else
+        Grid[Start + X]
+      end if;
+      const Changed: boolean := if Full then
+        true
+      else
+        Item <> (if Remaining = 1 then
+          Visible(Front.Grid[Start + X], 1)
+        else
+          Front.Grid[Start + X]
+        end if)
+      end if;
+      if Changed then
         if not InRun then
-          Builder.Append(var Output, Position(X, Y));
+          Len := PutPosition(var Data, Len, X, Y);
         end if;
 
         if Item.Appearance <> Appearance then
+          Len := PutStyle(var Data, Len, Appearance, Item.Appearance);
           Appearance := Item.Appearance;
-          Builder.Append(var Output, Tui.EncodeStyle(Appearance));
         end if;
 
-        Builder.Append(var Output, Item.Text);
+        Len := PutText(var Data, Len, Item.Text);
         InRun := true;
       else
         InRun := false;
@@ -88,13 +323,21 @@ begin
     end while;
   end for;
 
-  if Appearance <> Tui.Style() then
-    Builder.Append(var Output, #27'[0m');
+  if Appearance <> DefaultStyle then
+    Grow(var Data, Len, 4);
+    Data[Len] := 27;
+    Data[Len + 1] := 91;
+    Data[Len + 2] := 48;
+    Data[Len + 3] := 109;
+    Len := Len + 4;
   end if;
 
-  const Text: string := Builder.Finish(Output);
   Front := Buffer(Window := Some(Window), Area := Area, Grid := Grid);
-  return Text;
+  if Len = 0 then
+    return '';
+  end if;
+
+  return Utf8.Decode(Arrays.Slice(Data, 0, Len)).Unwrap();
 end function;
 
 end unit;

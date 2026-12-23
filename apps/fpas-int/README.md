@@ -1,18 +1,22 @@
 # FPAS Int
 
-Explore the Mandelbrot set in independent views. Choose **File → New Mandelbrot** to add a tab.
-Drag a tab to the side to compare views. Each view has its own toolbar and properties.
+Explore Mandelbrot, Julia, Burning Ship, Tricorn and Newton basins in independent views.
+Choose **File → New Fractal** to add a tab. Drag a tab to the side to compare views.
+Each view has its own toolbar, fractal selector and properties.
 
 ![FPAS Int with the Mandelbrot set and pixel dimensions on Linux](docs/mandelbrot.png)
 
 ## Run
 
 Use the native FPAS SDK with the matching standard library and CUI shared library.
-Run these commands from this directory with `fpas` on your path.
+Run this command from this directory with `fpas` on your path.
 
 ```sh
-fpas run fpas-int.fpasproj
+fpas build --release fpas-int.fpasproj
+./fpas-int
 ```
+
+On Windows PowerShell, run `fpas.exe build --release fpas-int.fpasproj`, then `.\fpas-int.exe`.
 
 On Windows, the application places the menus and window controls in a custom title bar.
 On Linux, the window manager keeps its frame and the application draws the menu row below it.

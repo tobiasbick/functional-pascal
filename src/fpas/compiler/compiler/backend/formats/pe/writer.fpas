@@ -61,7 +61,7 @@ begin
     Buffer.Release(Output);
     return false;
   end if;
-  const Header: array of uint8 := Headers.Header(Layout);
+  const Header: array of uint8 := Headers.Header(Layout, Code.Program().GuiSubsystem);
   var Offset: int64 := 0;
   while Offset < Header.Length() do
     Mem.StoreU8(Buffer.Data(Output), cast Offset as uint64, Header[Offset]);

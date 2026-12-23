@@ -97,5 +97,34 @@ begin
   Assert.Equal('', Frames.Encode(var Front, Empty, Large));
 end procedure;
 
+@Test.Fact
+procedure EmitsDeltaSgrForMatchingAttributes();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 3, Rows := 1);
+  const A: Tui.Style := Tui.Style(
+    Foreground := Some(Tui.Rgb(Red := 1, Green := 2, Blue := 3)),
+    Background := Some(Tui.Rgb(Red := 4, Green := 5, Blue := 6))
+  );
+  const B: Tui.Style := A with
+    Foreground := Some(Tui.Rgb(Red := 7, Green := 8, Blue := 9));
+  end with;
+  const C: Tui.Style := B with
+    Background := Some(Tui.Rgb(Red := 10, Green := 11, Blue := 12));
+  end with;
+  const Root: View := View.Row(
+    [View.Text('▀', A), View.Text('▀', B), View.Text('▀', C)],
+    Views.Flow()
+  );
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  Assert.Equal(
+    Clear + #27'[1;1H'#27'[0;38;2;1;2;3;48;2;4;5;6m▀' +
+    #27'[38;2;7;8;9m▀' +
+    #27'[48;2;10;11;12m▀' +
+    #27'[0m',
+    Frames.Encode(var Front, Frames.Render(Root, Size, None).Unwrap(), Size)
+  );
+end procedure;
+
 end unit;
 

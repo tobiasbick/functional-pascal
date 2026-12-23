@@ -3,5 +3,6 @@
   "name": "fpas-int",
   "kind": "program",
   "entry": "src/main.fpas",
+  "subsystem": "gui",
   "references": ["fractal.fpasproj"]
 }

@@ -5,8 +5,26 @@ unit Fractal.Mandelbrot.Render;
 uses Std.Math as Math;
 uses Std.Ui.Gui.Disclosure as Images;
 
+// Fractal family indices in inspector order.
+public const FamilyMandelbrot: int32 := 0;
+public const FamilyJulia: int32 := 1;
+public const FamilyBurningShip: int32 := 2;
+public const FamilyTricorn: int32 := 3;
+public const FamilyNewton: int32 := 4;
+
+// Labels for the fractal family selector.
+public const FamilyNames: array of string := [
+  'Mandelbrot',
+  'Julia',
+  'Burning Ship',
+  'Tricorn',
+  'Newton'
+];
+
 // Width of the complex plane is 3.6 at unit zoom.
 public type Parameters = record
+  // Active fractal family index.
+  public Family: int32 := FamilyMandelbrot;
   // Number of columns in the source image.
   public PixelWidth: int32 := 320;
   // Number of rows in the source image.
@@ -23,24 +41,89 @@ public type Parameters = record
   public Palette: int32 := 0;
   // Use fractional escape levels for color interpolation.
   public Smooth: boolean := true;
+  // Real part of the Julia constant.
+  public JuliaReal: float32 := -0.8;
+  // Imaginary part of the Julia constant.
+  public JuliaImag: float32 := 0.156;
 end record;
 
-// Return a fractional escape count, or zero for a point inside the iteration limit.
-public function Escape(A: float64; B: float64; Limit: int32; Smooth: boolean): float64;
+// Return the default parameters for Family.
+public function Home(Family: int32): Parameters;
 begin
-  var X: float64 := 0.0;
-  var Y: float64 := 0.0;
+  return case Family of
+    when 1: Parameters(Family := FamilyJulia, RealPart := 0.0, Imaginary := 0.0, Iterations := 128);
+    when 2: Parameters(
+      Family := FamilyBurningShip,
+      RealPart := -0.45,
+      Imaginary := -0.55,
+      Zoom := 0.9,
+      Iterations := 160,
+      Palette := 2
+    );
+    when 3: Parameters(
+      Family := FamilyTricorn,
+      RealPart := 0.0,
+      Imaginary := 0.0,
+      Zoom := 0.9,
+      Iterations := 160,
+      Palette := 1
+    );
+    when 4: Parameters(
+      Family := FamilyNewton,
+      RealPart := 0.0,
+      Imaginary := 0.0,
+      Zoom := 1.0,
+      Iterations := 48
+    );
+    else Parameters();
+  end case;
+end function;
+
+function InsideMandelbrot(A: float64; B: float64): boolean;
+begin
+  const Shifted: float64 := A - 0.25;
+  const Dist: float64 := Shifted * Shifted + B * B;
+  const Bulb: float64 := A + 1.0;
+  return (Dist * (Dist + Shifted) <= 0.25 * B * B) or (Bulb * Bulb + B * B <= 0.0625);
+end function;
+
+function EscapeOrbit(
+  StartX: float64;
+  StartY: float64;
+  Cr: float64;
+  Ci: float64;
+  Family: int32;
+  Limit: int32;
+  Smooth: boolean
+): float64;
+begin
+  var X: float64 := StartX;
+  var Y: float64 := StartY;
   for I: int32 := 1 to Limit do
-    const Next: float64 := X * X - Y * Y + A;
-    Y := 2.0 * X * Y + B;
+    const Cross: float64 := 2.0 * X * Y;
+    const Next: float64 := X * X - Y * Y + Cr;
+    Y := Ci + (if Family = FamilyBurningShip then
+      Math.Abs(Cross)
+    elsif Family = FamilyTricorn then
+      -Cross
+    else
+      Cross
+    end if);
     X := Next;
     const Radius: float64 := X * X + Y * Y;
     if Radius > 4.0 then
       if Smooth then
         // Two extra steps reduce visible bands near the escape threshold.
         for K: int32 := 1 to 2 do
-          const RealNext: float64 := X * X - Y * Y + A;
-          Y := 2.0 * X * Y + B;
+          const ExtraCross: float64 := 2.0 * X * Y;
+          const RealNext: float64 := X * X - Y * Y + Cr;
+          Y := Ci + (if Family = FamilyBurningShip then
+            Math.Abs(ExtraCross)
+          elsif Family = FamilyTricorn then
+            -ExtraCross
+          else
+            ExtraCross
+          end if);
           X := RealNext;
         end for;
         const Level: float64 := (cast I as float64) + 3.0 - Math.Log(
@@ -58,6 +141,16 @@ begin
   end for;
 
   return 0.0;
+end function;
+
+// Return a fractional Mandelbrot escape count, or zero for a point inside the iteration limit.
+public function Escape(A: float64; B: float64; Limit: int32; Smooth: boolean): float64;
+begin
+  if InsideMandelbrot(A, B) then
+    return 0.0;
+  end if;
+
+  return EscapeOrbit(0.0, 0.0, A, B, FamilyMandelbrot, Limit, Smooth);
 end function;
 
 function Ramp(Palette: int32): array of int64;
@@ -147,6 +240,69 @@ begin
   end case;
 end function;
 
+const NewtonRoots: array of int64 := [232, 129, 103, 111, 195, 147, 116, 156, 235];
+
+procedure ShadeNewton(
+  var Line: array of uint8;
+  Start: int64;
+  A: float64;
+  B: float64;
+  Limit: int32;
+  Smooth: boolean
+);
+begin
+  var Re: float64 := A;
+  var Im: float64 := B;
+  for N: int32 := 0 to Limit - 1 do
+    const R2: float64 := Re * Re - Im * Im;
+    const I2: float64 := 2.0 * Re * Im;
+    const Den: float64 := R2 * R2 + I2 * I2;
+    if Den < 1.0e-12 then
+      Line[Start] := 3;
+      Line[Start + 1] := 5;
+      Line[Start + 2] := 16;
+      return;
+    end if;
+
+    const NextX: float64 := (2.0 * Re + R2 / Den) / 3.0;
+    const NextY: float64 := (2.0 * Im - I2 / Den) / 3.0;
+    const Dx: float64 := NextX - Re;
+    const Dy: float64 := NextY - Im;
+    if Dx * Dx + Dy * Dy < 1.0e-6 then
+      const Root: int64 := if NextX > 0.0 then
+        0
+      elsif NextY > 0.0 then
+        1
+      else
+        2
+      end if;
+      const Base: int64 := Root * 3;
+      const Amount: float64 := if Smooth then
+        0.18 + 0.82 * Math.Exp(-0.09 * (cast N as float64))
+      else
+        1.0
+      end if;
+      Line[Start] := cast Math.Round(
+        3.0 + Amount * (cast (NewtonRoots[Base] - 3) as float64)
+      ) as uint8;
+      Line[Start + 1] := cast Math.Round(
+        5.0 + Amount * (cast (NewtonRoots[Base + 1] - 5) as float64)
+      ) as uint8;
+      Line[Start + 2] := cast Math.Round(
+        16.0 + Amount * (cast (NewtonRoots[Base + 2] - 16) as float64)
+      ) as uint8;
+      return;
+    end if;
+
+    Re := NextX;
+    Im := NextY;
+  end for;
+
+  Line[Start] := 3;
+  Line[Start + 1] := 5;
+  Line[Start + 2] := 16;
+end procedure;
+
 const RowBands: int64 := 16;
 
 // Interleave rows across bands so contiguous parallel chunks share interior work evenly.
@@ -179,10 +335,23 @@ function RenderRow(
 begin
   const B: float64 := (cast P.Imaginary as float64) + (MidY - (cast Row as float64)) * Scale;
   var Line: array of uint8 := array.CreateFilled(Width * 4, cast 255 as uint8);
+  const JuliaX: float64 := cast P.JuliaReal as float64;
+  const JuliaY: float64 := cast P.JuliaImag as float64;
   for Col: int64 := 0 to Width - 1 do
     const A: float64 := (cast P.RealPart as float64) + ((cast Col as float64) - MidX) * Scale;
-    const Value: float64 := Escape(A, B, P.Iterations, P.Smooth);
     const Start: int64 := 4 * Col;
+    if P.Family = FamilyNewton then
+      ShadeNewton(var Line, Start, A, B, P.Iterations, P.Smooth);
+      continue;
+    end if;
+
+    const Value: float64 := if P.Family = FamilyMandelbrot then
+      Escape(A, B, P.Iterations, P.Smooth)
+    elsif P.Family = FamilyJulia then
+      EscapeOrbit(A, B, JuliaX, JuliaY, P.Family, P.Iterations, P.Smooth)
+    else
+      EscapeOrbit(0.0, 0.0, A, B, P.Family, P.Iterations, P.Smooth)
+    end if;
     if Value <= 0.0 then
       Line[Start] := 3;
       Line[Start + 1] := 5;

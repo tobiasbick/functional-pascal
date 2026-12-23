@@ -26,7 +26,33 @@ begin
     16384
   end if;
   var Sum: int64 := 0;
-  if Args[0] = 'array-same' then
+  if Args[0] = 'array-parallel' then
+    const ParallelRounds: int64 := if '--quick' in Args then
+      8
+    else
+      64
+    end if;
+    const Rows: int64 := if '--quick' in Args then
+      32
+    else
+      128
+    end if;
+    for Round: int64 := 1 to ParallelRounds do
+      const Totals: array of int64 := array.GenerateParallel(
+        Rows, function(Row: int64): int64 begin
+          var Acc: int64 := Round + Row;
+          for Step: int64 := 1 to 256 do
+            Acc := ((Acc * 1103515245) + 12345 + Step) and $7FFFFFFF;
+          end for;
+
+          return Acc;
+        end function
+      );
+      for Value: int64 in Totals do
+        Sum := Sum + Value;
+      end for;
+    end for;
+  elsif Args[0] = 'array-same' then
     const Bytes: array of uint8 := array.CreateFilled(Count, cast 42 as uint8);
     const Writes: int64 := if '--quick' in Args then
       64

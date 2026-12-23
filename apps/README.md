@@ -8,8 +8,8 @@ its directory with the native FPAS SDK on `PATH`.
 | --- | --- | --- |
 | [GUI Gallery](gui-gallery/README.md) | Explore desktop widgets and compare rendered frames with CUI. | [gui-gallery.workspace](gui-gallery/gui-gallery.workspace) |
 | [TUI Gallery](tui-gallery/README.md) | Navigate terminal controls with the keyboard and mouse. | [tui-gallery.workspace](tui-gallery/tui-gallery.workspace) |
-| [FPAS Int](fpas-int/README.md) | Compare Mandelbrot views in tabs or split panes. | [fpas-int.workspace](fpas-int/fpas-int.workspace) |
-| [Mandelbrot Explorer](tui/mandelbrot-explorer/README.md) | Zoom into the Mandelbrot set in a true-color terminal. | [mandelbrot-explorer.workspace](tui/mandelbrot-explorer/mandelbrot-explorer.workspace) |
+| [FPAS Int](fpas-int/README.md) | Compare five fractal families in tabs or split panes. | [fpas-int.workspace](fpas-int/fpas-int.workspace) |
+| [Fractal Explorer](tui/mandelbrot-explorer/README.md) | Explore five fractals and adjust the Julia constant in a true-color terminal. | [mandelbrot-explorer.workspace](tui/mandelbrot-explorer/mandelbrot-explorer.workspace) |
 
 Use `fpas env` to check the selected SDK. The desktop applications need its
 matching CUI shared library. The GUI Gallery pixel tests also need a display

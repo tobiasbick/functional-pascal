@@ -5,51 +5,403 @@ unit Tests.Update;
 uses Std.Console as Console;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Frames as Frames;
 
 uses Explorer.Model as Model;
 uses Explorer.Update as Actions;
+uses Explorer.View as View;
 
 const Held: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+const Normal: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
+
+function Dispatch(State: Model.State; Event: Console.Event): Actions.Transition;
+begin
+  return Actions.Update(State, Actions.Message.Input(Event));
+end function;
+
+function Send(State: Model.State; Event: Console.Event): Model.State;
+begin
+  return Dispatch(State, Event).Model;
+end function;
+
+function Key(State: Model.State; Pressed: Console.Key): Model.State;
+begin
+  return Send(State, Console.Event.KeyPressed(Pressed, Held));
+end function;
+
+function Text(State: Model.State; Value: string): Model.State;
+begin
+  return Send(State, Console.Event.TextEntered(Value, Held));
+end function;
 
 @Test.Fact
-procedure TinyTerminalPreservesViewportUntilRestored();
+procedure BrowseClampAndTabResetsCursor();
 begin
-  const Normal: Console.Dimensions := Console.Dimensions(Columns := 56, Rows := 24);
-  const Small: Console.Dimensions := Console.Dimensions(Columns := 7, Rows := 3);
-  const At: Console.Cell := Console.Cell(Column := 2, Row := 1);
-  const Initial: Model.State := Model.State(Scene := Model.HomeView(Normal), Area := Normal);
-  const Wheel: Console.Event := Console.Event.MouseWheel(120, At, Held);
-  const Zoomed: Model.State := Actions.Update(Initial, Wheel).Model;
-  const Tiny: Model.State := Actions.Update(Zoomed, Console.Event.Resized(Small)).Model;
+  var State: Model.State := Model.State(Area := Normal);
+  Assert.Equal(Model.Kind.Mandelbrot, Key(State, Console.Key.Up).Cursor);
 
-  Assert.IsTrue(Zoomed.Scene.Span < Initial.Scene.Span);
-  Assert.Equal(Tiny, Actions.Update(Tiny, Wheel).Model);
-  Assert.Equal(
-    Tiny,
-    Actions.Update(Tiny, Console.Event.MouseDown(Console.Button.Left, At, Held)).Model
+  State := Key(State, Console.Key.Down);
+  Assert.Equal(Model.Kind.Julia, State.Cursor);
+  Assert.Equal(Model.Kind.Mandelbrot, State.Scene.Family);
+  Assert.IsFalse(State.Rendering);
+
+  State := Key(State, Console.Key.Down);
+  Assert.Equal(Model.Kind.BurningShip, State.Cursor);
+  State := Key(State, Console.Key.Down);
+  Assert.Equal(Model.Kind.Tricorn, State.Cursor);
+  State := Key(State, Console.Key.Down);
+  Assert.Equal(Model.Kind.Newton, State.Cursor);
+  State := Key(State, Console.Key.Down);
+  Assert.Equal(Model.Kind.Newton, State.Cursor);
+
+  const Focused: Model.State := Key(State, Console.Key.Tab);
+  Assert.IsTrue(Focused.InPlot);
+  Assert.Equal(Model.Kind.Mandelbrot, Focused.Cursor);
+end procedure;
+
+@Test.Fact
+procedure ActivateSameFamilyPreservesCameraAndDifferentFamilyClearsImage();
+begin
+  const Initial: Model.State := Model.State(Area := Normal, InPlot := true);
+  const Zoomed: Model.State := Text(Text(Initial, '+'), '3');
+  const Ready: Model.State := Actions.Update(
+    Zoomed,
+    Actions.Message.Ready(array.CreateFilled(62 * 17, Frames.Cell(Text := '▀')))
+  ).Model;
+  const SameClick: Actions.Transition := Dispatch(
+    Ready,
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 5, Row := 1), Held)
   );
-  Assert.Equal(Zoomed, Actions.Update(Tiny, Console.Event.Resized(Normal)).Model);
+  Assert.IsFalse(SameClick.Model.InPlot);
+  Assert.Equal(Zoomed.Scene, SameClick.Model.Scene);
+  Assert.Empty(SameClick.Commands);
+  Assert.Count(62 * 17, SameClick.Model.Image);
+
+  const SameEnter: Actions.Transition := Dispatch(
+    SameClick.Model,
+    Console.Event.KeyPressed(Console.Key.Enter, Held)
+  );
+  Assert.Equal(Zoomed.Scene, SameEnter.Model.Scene);
+  Assert.Empty(SameEnter.Commands);
+
+  const Switch: Actions.Transition := Dispatch(
+    SameClick.Model,
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 5, Row := 2), Held)
+  );
+  Assert.Equal(Model.Home(Model.Kind.Julia), Switch.Model.Scene);
+  Assert.IsTrue(Switch.Model.Rendering);
+  Assert.Empty(Switch.Model.Image);
+  Assert.Single(Switch.Commands);
+end procedure;
+
+@Test.Fact
+procedure PanAllDirectionsAndGuardListKeys();
+begin
+  const ListState: Model.State := Model.State(Area := Normal);
+  Assert.Equal(ListState, Key(ListState, Console.Key.Left));
+  Assert.Equal(ListState, Key(ListState, Console.Key.Right));
+  Assert.Equal(ListState, Key(ListState, Console.Key.PageUp));
+  Assert.Equal(ListState, Key(ListState, Console.Key.PageDown));
+  Assert.Equal(ListState, Text(ListState, 'w'));
+  Assert.Equal(ListState, Text(ListState, 'a'));
+  Assert.Equal(ListState, Text(ListState, 's'));
+  Assert.Equal(ListState, Text(ListState, 'd'));
+
+  const Plot: Model.State := Key(ListState, Console.Key.Tab);
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  const Step: float64 := Model.PixelStep(Plot.Scene, Box.Rows);
+  const Dx: float64 := (cast Box.Columns as float64) * Step * 0.14;
+  const Dy: float64 := (cast Box.Rows as float64) * Step * 0.28;
+  Assert.CloseTo(Plot.Scene.X - Dx, Key(Plot, Console.Key.Left).Scene.X, 1.0e-12);
+  Assert.CloseTo(Plot.Scene.X + Dx, Key(Plot, Console.Key.Right).Scene.X, 1.0e-12);
+  Assert.CloseTo(Plot.Scene.Y + Dy, Key(Plot, Console.Key.Up).Scene.Y, 1.0e-12);
+  Assert.CloseTo(Plot.Scene.Y - Dy, Key(Plot, Console.Key.Down).Scene.Y, 1.0e-12);
+  Assert.Equal(Model.Palette.DeepOcean, Text(Text(Plot, '2'), '1').Scene.Colors);
+  Assert.Equal(Model.Palette.Ember, Text(Plot, '2').Scene.Colors);
+  Assert.Equal(Model.Palette.Aurora, Text(Plot, '3').Scene.Colors);
+  Assert.Equal(1.25, Text(ListState, '+').Scene.Zoom);
+  Assert.Equal(0.8, Text(ListState, '-').Scene.Zoom);
+end procedure;
+
+@Test.Fact
+procedure BrowseActivateAndAdjustJulia();
+begin
+  const Initial: Model.State := Model.State(Area := Normal);
+  const Browse: Model.State := Key(Initial, Console.Key.Down);
+  Assert.Equal(Model.Kind.Julia, Browse.Cursor);
+  Assert.Equal(Initial.Scene, Browse.Scene);
+  Assert.IsFalse(Browse.Rendering);
+
+  const Julia: Model.State := Key(Browse, Console.Key.Enter);
+  Assert.Equal(Model.Home(Model.Kind.Julia), Julia.Scene);
+  Assert.IsTrue(Julia.Rendering);
+  const Plot: Model.State := Key(Julia, Console.Key.Tab);
+  const Panned: Model.State := Key(Plot, Console.Key.Up);
+  Assert.CloseTo(0.336, Panned.Scene.Y, 1.0e-12);
+  const Changed: Model.State := Text(Text(Text(Panned, 'W'), 'd'), '2');
+  Assert.CloseTo(-0.78, Changed.Scene.JuliaX, 1.0e-12);
+  Assert.CloseTo(0.176, Changed.Scene.JuliaY, 1.0e-12);
+  Assert.Equal(Model.Palette.Ember, Changed.Scene.Colors);
+  const Lowered: Model.State := Text(Text(Changed, 's'), 'A');
+  Assert.CloseTo(-0.8, Lowered.Scene.JuliaX, 1.0e-12);
+  Assert.CloseTo(0.156, Lowered.Scene.JuliaY, 1.0e-12);
+  Assert.Equal(128, Key(Changed, Console.Key.PageUp).Scene.Iterations);
+  Assert.Equal(64, Key(Changed, Console.Key.PageDown).Scene.Iterations);
+  Assert.Equal(Julia.Scene, Text(Changed, 'R').Scene);
+  Assert.Equal(Julia.Scene, Text(Changed, 'r').Scene);
+  const Back: Model.State := Send(
+    Changed, Console.Event.KeyPressed(
+      Console.Key.Tab, Held with
+        Shift := true;
+      end with
+    )
+  );
+  Assert.IsFalse(Back.InPlot);
+  Assert.Equal(Model.Kind.Julia, Back.Cursor);
+end procedure;
+
+@Test.Fact
+procedure NewtonIgnoresPaletteAndJuliaKeys();
+begin
+  const Newton: Model.State := Send(
+    Model.State(Area := Normal),
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 1, Row := 5), Held)
+  );
+  Assert.Equal(Model.Kind.Newton, Newton.Scene.Family);
+  Assert.Equal(Newton, Text(Newton, '1'));
+  Assert.Equal(Newton, Text(Newton, '2'));
+  Assert.Equal(Newton, Text(Newton, '3'));
+  Assert.Equal(Newton, Text(Newton, 'w'));
+  Assert.Equal(Newton, Text(Newton, 'a'));
+  Assert.Equal(Newton, Text(Newton, 's'));
+  Assert.Equal(Newton, Text(Newton, 'd'));
+end procedure;
+
+@Test.Fact
+procedure HelpBlocksControlsAndRestoresFocus();
+begin
+  const InPlot: Model.State := Model.State(Area := Normal, InPlot := true);
+  const Help: Model.State := Text(InPlot, 'H');
+  Assert.IsTrue(Help.Help);
+  Assert.Equal(Help, Text(Help, 'h'));
+  Assert.Equal(Help, Key(Help, Console.Key.Tab));
+  Assert.Equal(Help, Key(Help, Console.Key.Up));
+  Assert.Equal(Help, Key(Help, Console.Key.Enter));
+  Assert.Equal(Help, Key(Help, Console.Key.Home));
+  Assert.Equal(Help, Key(Help, Console.Key.PageDown));
+  Assert.Equal(Help, Text(Help, '+'));
+  Assert.Equal(Help, Text(Help, '2'));
+  Assert.Equal(Help, Text(Help, 'r'));
+  Assert.Equal(Help, Text(Help, 'w'));
+  Assert.Equal(
+    Help,
+    Send(
+      Help,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 20, Row := 5), Held)
+    )
+  );
+  Assert.Equal(
+    Help,
+    Send(Help, Console.Event.MouseWheel(120, Console.Cell(Column := 20, Row := 5), Held))
+  );
+  Assert.Equal(InPlot, Key(Help, Console.Key.Escape));
+
+  const Small: Console.Dimensions := Console.Dimensions(Columns := 74, Rows := 22);
+  const Resized: Actions.Transition := Dispatch(Help, Console.Event.Resized(Small));
+  Assert.IsTrue(Resized.Model.Help);
+  Assert.Equal(Small, Resized.Model.Area);
+  Assert.IsTrue(Resized.Model.Rendering);
+  Assert.Single(Resized.Commands);
+
+  const ListState: Model.State := Model.State(Area := Normal);
+  Assert.Equal(ListState, Key(Text(ListState, 'h'), Console.Key.Escape));
 end procedure;
 
 @Test.Fact
 procedure ExitMessagesCloseTheExplorer();
 begin
-  const Area: Console.Dimensions := Console.Dimensions(Columns := 56, Rows := 24);
-  const Initial: Model.State := Model.State(Scene := Model.HomeView(Area), Area := Area);
-
+  const Initial: Model.State := Model.State(Area := Normal, InPlot := true);
+  const Help: Model.State := Text(Initial, 'h');
+  Assert.IsTrue(Key(Initial, Console.Key.Escape).Closing);
+  Assert.IsTrue(Text(Initial, 'q').Closing);
+  Assert.IsTrue(Text(Help, 'Q').Closing);
+  Assert.IsTrue(Send(Help, Console.Event.InputClosed).Closing);
   Assert.IsTrue(
-    Actions.Update(Initial, Console.Event.KeyPressed(Console.Key.Escape, Held)).Model.Closing
-  );
-  Assert.IsTrue(Actions.Update(Initial, Console.Event.InputClosed).Model.Closing);
-  Assert.IsTrue(
-    Actions.Update(
+    Send(
       Initial, Console.Event.TextEntered(
         'C', Held with
           Ctrl := true;
         end with
       )
-    ).Model.Closing
+    ).Closing
   );
+end procedure;
+
+@Test.Fact
+procedure PointerUsesLocalCoordinatesAndIgnoresBorders();
+begin
+  const Initial: Model.State := Model.State(Area := Normal);
+  const At: Console.Cell := Console.Cell(Column := 17, Row := 1);
+  const Corner: Console.Event := Console.Event.MouseDown(Console.Button.Left, At, Held);
+  const Centered: Model.State := Send(Initial, Corner);
+  Assert.IsTrue(Centered.InPlot);
+  Assert.CloseTo(-0.75 - 30.5 * 2.4 / 34.0, Centered.Scene.X, 1.0e-12);
+  Assert.CloseTo(16.0 * 2.4 / 34.0, Centered.Scene.Y, 1.0e-12);
+
+  const Wheel: Console.Event := Console.Event.MouseWheel(120, At, Held);
+  const Zoomed: Model.State := Send(Initial, Wheel);
+  Assert.Equal(1.25, Zoomed.Scene.Zoom);
+  Assert.CloseTo(Centered.Scene.X, Send(Zoomed, Corner).Scene.X, 1.0e-12);
+  Assert.CloseTo(Centered.Scene.Y, Send(Zoomed, Corner).Scene.Y, 1.0e-12);
+  Assert.Equal(1.0, Send(Zoomed, Console.Event.MouseWheel(-120, At, Held)).Scene.Zoom);
+  Assert.CloseTo(
+    35.52713678800501,
+    Send(Initial, Console.Event.MouseWheel(100000, At, Held)).Scene.Zoom,
+    1.0e-9
+  );
+  Assert.Equal(
+    Initial,
+    Send(Initial, Console.Event.MouseWheel(0, At, Held))
+  );
+  Assert.Equal(
+    Zoomed.Scene,
+    Send(Zoomed, Console.Event.MouseDown(Console.Button.Right, At, Held)).Scene
+  );
+  Assert.Equal(
+    Zoomed,
+    Send(
+      Zoomed,
+      Console.Event.MouseDown(Console.Button.Middle, Console.Cell(Column := 5, Row := 1), Held)
+    )
+  );
+  Assert.Equal(
+    Zoomed,
+    Send(
+      Zoomed,
+      Console.Event.MouseDown(Console.Button.Middle, Console.Cell(Column := 16, Row := 1), Held)
+    )
+  );
+  Assert.Equal(
+    Initial.Scene,
+    Send(Zoomed, Console.Event.MouseDown(Console.Button.Middle, At, Held)).Scene
+  );
+  Assert.Equal(
+    Initial,
+    Send(
+      Initial,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 0, Row := 1), Held)
+    )
+  );
+  Assert.Equal(
+    Initial,
+    Send(
+      Initial,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 15, Row := 1), Held)
+    )
+  );
+  Assert.Equal(
+    Initial,
+    Send(
+      Initial,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 5, Row := 0), Held)
+    )
+  );
+  Assert.Equal(
+    Initial,
+    Send(
+      Initial,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 5, Row := 6), Held)
+    )
+  );
+  Assert.Equal(
+    Initial,
+    Send(Initial, Console.Event.MouseWheel(120, Console.Cell(Column := 16, Row := 1), Held))
+  );
+  Assert.Equal(Initial, Send(Initial, Console.Event.MouseMoved(At, Held)));
+  Assert.Equal(Initial, Send(Initial, Console.Event.MouseUp(Console.Button.Left, At, Held)));
+
+  const Compact: Model.State := Model.State(Area := Console.Dimensions(Columns := 40, Rows := 10));
+  const CompactClick: Model.State := Send(
+    Compact,
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 2, Row := 2), Held)
+  );
+  Assert.IsTrue(CompactClick.InPlot);
+  Assert.Equal(Model.Kind.Mandelbrot, CompactClick.Scene.Family);
+
+  const Small: Console.Dimensions := Console.Dimensions(Columns := 7, Rows := 3);
+  const TinyChange: Actions.Transition := Dispatch(Zoomed, Console.Event.Resized(Small));
+  Assert.IsFalse(TinyChange.Model.Rendering);
+  Assert.Empty(TinyChange.Model.Image);
+  Assert.Single(TinyChange.Commands);
+  Assert.IsTrue(TinyChange.Commands[0] is Mvu.Command.Cancel('render'));
+  Assert.Equal(TinyChange.Model, Send(TinyChange.Model, Wheel));
+  Assert.Equal(TinyChange.Model, Send(TinyChange.Model, Corner));
+  Assert.Equal(Zoomed, Send(TinyChange.Model, Console.Event.Resized(Normal)));
+end procedure;
+
+@Test.Fact
+procedure ClampZoomIterationsAndNoOpCommands();
+begin
+  var State: Model.State := Model.State(Area := Normal, InPlot := true);
+  Assert.Empty(Dispatch(State, Console.Event.KeyPressed(Console.Key.Home, Held)).Commands);
+  Assert.Empty(Dispatch(State, Console.Event.TextEntered('1', Held)).Commands);
+
+  for I: int64 := 1 to 80 do
+    State := Key(Text(State, '+'), Console.Key.PageUp);
+  end for;
+
+  Assert.Equal(1000000.0, State.Scene.Zoom);
+  Assert.Equal(2048, State.Scene.Iterations);
+  Assert.Empty(Dispatch(State, Console.Event.TextEntered('+', Held)).Commands);
+  Assert.Empty(Dispatch(State, Console.Event.KeyPressed(Console.Key.PageUp, Held)).Commands);
+
+  for I: int64 := 1 to 80 do
+    State := Key(Text(State, '-'), Console.Key.PageDown);
+  end for;
+
+  Assert.Equal(0.25, State.Scene.Zoom);
+  Assert.Equal(32, State.Scene.Iterations);
+  Assert.Empty(Dispatch(State, Console.Event.TextEntered('-', Held)).Commands);
+  Assert.Empty(Dispatch(State, Console.Event.KeyPressed(Console.Key.PageDown, Held)).Commands);
+  Assert.Equal(Model.Camera(), Key(State, Console.Key.Home).Scene);
+end procedure;
+
+type Session = Mvu.Session of (Model.State, Actions.Message, Console.Event, boolean);
+
+procedure Notify(State: Model.State; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+@Test.Fact
+procedure OnlyTheLatestImageReachesTheFrame();
+begin
+  var State: Session := Mvu.Start(Model.State(), Actions.Update, Notify, 1);
+  Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.Resized(Normal)));
+  const Old: Mvu.Job of Actions.Message := Mvu.TakeWork(var State).Unwrap();
+  const Pending: View.Picture := View.Render(Mvu.Model(State));
+  Assert.ContainsText('Rendering', Frames.Line(Pending, 20).Unwrap());
+
+  Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.TextEntered('+', Held)));
+  const Latest: Mvu.Job of Actions.Message := Mvu.TakeWork(var State).Unwrap();
+  Assert.Equal(Mvu.Admission.Stale, Mvu.Complete(var State, Old, Some(Mvu.Run(Old))));
+  Assert.IsTrue(Mvu.Model(State).Rendering);
+  Assert.Empty(Mvu.Model(State).Image);
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var State, Latest, Some(Mvu.Run(Latest))));
+  discard Mvu.Advance(var State);
+  const Ready: Model.State := Mvu.Model(State);
+  Assert.IsFalse(Ready.Rendering);
+  Assert.Count(62 * 17, Ready.Image);
+  Assert.ContainsText('1.25×', Frames.Line(View.Render(Ready), 22).Unwrap());
+
+  const PreviousImage: array of Frames.Cell := Ready.Image;
+  Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.TextEntered('+', Held)));
+  const NextModel: Model.State := Mvu.Model(State);
+  Assert.IsTrue(NextModel.Rendering);
+  Assert.Equal(PreviousImage, NextModel.Image);
+  Mvu.Close(var State);
 end procedure;
 
 end unit;

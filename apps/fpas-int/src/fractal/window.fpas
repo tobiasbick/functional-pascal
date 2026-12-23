@@ -41,7 +41,7 @@ begin
       [
         D.Menu(
           Title := 'File', Items := [
-            D.Action(Key := 'new', Label := 'New Mandelbrot', Disabled := not S.CanAdd(M)),
+            D.Action(Key := 'new', Label := 'New Fractal', Disabled := not S.CanAdd(M)),
             D.Action(), D.Action(Key := 'exit', Label := 'Exit')
           ]
         ),
@@ -97,7 +97,7 @@ begin
       [
         D.Action(
           Key := 'new',
-          Label := 'New Mandelbrot',
+          Label := 'New Fractal',
           Icon := I.Plus,
           Disabled := not S.CanAdd(M)
         ),

@@ -15,6 +15,44 @@ begin
   else
     128
   end if;
+  if 'tui-encode' in Args then
+    const Size: Console.Dimensions := Console.Dimensions(Columns := 200, Rows := 50);
+    const Grid: array of Frames.Cell := array.Generate(
+      Size.Columns * Size.Rows, function(Index: int64): Frames.Cell begin
+        const Col: int64 := Index mod Size.Columns;
+        const Row: int64 := Index div Size.Columns;
+        return Frames.Cell(
+          Text := '▀',
+          Appearance := Tui.Style(
+            Foreground := Some(
+              Tui.Rgb(
+                Red := cast ((Col * 3) mod 256) as uint8,
+                Green := cast ((Row * 5) mod 256) as uint8,
+                Blue := cast ((Col + Row) mod 256) as uint8
+              )
+            ),
+            Background := Some(
+              Tui.Rgb(
+                Red := cast ((Col * 7) mod 256) as uint8,
+                Green := cast ((Row * 2) mod 256) as uint8,
+                Blue := cast (255 - ((Col + Row) mod 256)) as uint8
+              )
+            )
+          )
+        );
+      end function
+    );
+    const Frame: Frames.Frame of int64 := Frames.Frame(Area := Size, Grid := Grid, Targets := []);
+    var Count: int64 := 0;
+    for I: int64 := 1 to Rounds do
+      var Front: Frames.Buffer := Frames.Buffer();
+      Count := Count + Frames.Encode(var Front, Frame, Size).Length();
+    end for;
+
+    Console.WriteLn($"checksum={Count}");
+    return;
+  end if;
+
   if 'tui-clip' in Args then
     var Tail: string := 'x';
     for I: int64 := 1 to 12 do

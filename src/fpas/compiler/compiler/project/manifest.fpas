@@ -323,6 +323,7 @@ begin
 
   var Entry: string := '';
   var Output: string := '';
+  var GuiSubsystem: boolean := false;
   var Entries: array of string := [];
   var OutputDir: string := '';
   case Kind of
@@ -347,6 +348,19 @@ begin
         end if;
 
         Output := PathOps.Join(BaseDir, RawOutput, PathOps.NativeStyle());
+      end if;
+
+      if 'subsystem' in Fields then
+        const RawSubsystem: string := Doc.ExpectString(Fields['subsystem'], 'subsystem');
+        if RawSubsystem = 'gui' then
+          GuiSubsystem := true;
+        elsif RawSubsystem <> 'console' then
+          Doc.FailWithHelp(
+            Doc.GetNode(Fields['subsystem']).Position,
+            'Unknown project subsystem ' + RawSubsystem,
+            'Use console or gui. See fpas doc projects.'
+          );
+        end if;
       end if;
     when Model.ProjectKind.Tests:
       CheckKindFields(Doc, Fields, 'tests');
@@ -396,6 +410,7 @@ begin
     Standard := Standard,
     Entry := Entry,
     Output := Output,
+    GuiSubsystem := GuiSubsystem,
     Entries := Entries,
     OutputDir := OutputDir,
     Root := Root,

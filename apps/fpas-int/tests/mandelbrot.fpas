@@ -63,11 +63,11 @@ begin
   M := Edit(M, D.Event.Properties(Groups));
   Assert.Equal(0, M.Docs[0].Revision);
   Assert.IsFalse(M.Docs[0].Expanded[0]);
-  Groups[1].Rows[0].Current := D.Value.Integer(31);
-  Groups[1].Rows[1].Current := D.Value.Integer(17);
-  Groups[1].Rows[2].Current := D.Value.Integer(64);
-  Groups[1].Rows[3].Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], 2);
-  Groups[1].Rows[4].Current := D.Value.Switch(false);
+  Groups[1].Rows[1].Current := D.Value.Integer(31);
+  Groups[1].Rows[2].Current := D.Value.Integer(17);
+  Groups[1].Rows[3].Current := D.Value.Integer(64);
+  Groups[1].Rows[4].Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], 2);
+  Groups[1].Rows[5].Current := D.Value.Switch(false);
   M := Edit(M, D.Event.Properties(Groups));
   Assert.Equal(1, M.Docs[0].Revision);
   const P: R.Parameters := M.Docs[0].Params;
@@ -253,6 +253,128 @@ begin
   const M: S.Model := S.Model();
   Assert.IsTrue(Pointer(M, Media.Gesture.Wheel(Media.Point(X := 0.3, Y := 0.1), 0.0)) = M);
   Assert.IsTrue(S.Update(M, S.Message.Resize(0.0)).Model = M);
+end procedure;
+
+@Test.Fact
+procedure AllFiveFamiliesRenderDistinctFramesAndRespectInspector();
+begin
+  var M: S.Model := S.Model();
+  var Groups: array of D.Group := DocumentView.Groups(M.Docs[0]);
+  Assert.Equal(6, Groups[1].Rows.Length());
+  Groups[1].Rows[1].Current := D.Value.Integer(65);
+  Groups[1].Rows[2].Current := D.Value.Integer(41);
+  M := Edit(M, D.Event.Properties(Groups));
+  const Mandelbrot: Images.Pixels := R.Draw(M.Docs[0].Params);
+
+  // Switching to Julia keeps resolution and exposes Julia X / Julia Y rows.
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Groups[1].Rows[0].Current := D.Value.Choice(R.FamilyNames, R.FamilyJulia);
+  M := Edit(M, D.Event.Properties(Groups));
+  Assert.Equal(R.FamilyJulia, M.Docs[0].Params.Family);
+  Assert.Equal(65, cast M.Docs[0].Params.PixelWidth as int64);
+  Assert.Equal(41, cast M.Docs[0].Params.PixelHeight as int64);
+  const Julia: Images.Pixels := R.Draw(M.Docs[0].Params);
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Assert.Equal(8, Groups[1].Rows.Length());
+  Groups[1].Rows[6].Current := D.Value.Number(-0.4);
+  Groups[1].Rows[7].Current := D.Value.Number(0.6);
+  M := Edit(M, D.Event.Properties(Groups));
+  const ShiftedJulia: Images.Pixels := R.Draw(M.Docs[0].Params);
+  Assert.NotEqual(Julia.Data, ShiftedJulia.Data);
+
+  // Burning Ship and Tricorn render distinct images.
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Groups[1].Rows[0].Current := D.Value.Choice(R.FamilyNames, R.FamilyBurningShip);
+  M := Edit(M, D.Event.Properties(Groups));
+  const Ship: Images.Pixels := R.Draw(M.Docs[0].Params);
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Groups[1].Rows[0].Current := D.Value.Choice(R.FamilyNames, R.FamilyTricorn);
+  M := Edit(M, D.Event.Properties(Groups));
+  const Tricorn: Images.Pixels := R.Draw(M.Docs[0].Params);
+
+  // Newton ignores palette changes and keeps its family on reset.
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Groups[1].Rows[0].Current := D.Value.Choice(R.FamilyNames, R.FamilyNewton);
+  M := Edit(M, D.Event.Properties(Groups));
+  const NewtonA: Images.Pixels := R.Draw(M.Docs[0].Params);
+  Groups := DocumentView.Groups(M.Docs[0]);
+  Groups[1].Rows[4].Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], 2);
+  M := Edit(M, D.Event.Properties(Groups));
+  const NewtonB: Images.Pixels := R.Draw(M.Docs[0].Params);
+  Assert.Equal(NewtonA.Data, NewtonB.Data);
+  M := Edit(M, D.Event.Invoke('reset'));
+  Assert.Equal(R.FamilyNewton, M.Docs[0].Params.Family);
+
+  // Check Newton root basin colors (right=red, top-left=green, bottom-left=blue).
+  const RedAt: int64 := 4 * (20 * 65 + 50);
+  const GreenAt: int64 := 4 * (8 * 65 + 22);
+  const BlueAt: int64 := 4 * (32 * 65 + 22);
+  Assert.IsTrue(
+    (NewtonA.Data[RedAt] > NewtonA.Data[
+      RedAt + 1
+    ]) and (NewtonA.Data[RedAt] > NewtonA.Data[RedAt + 2])
+  );
+  Assert.IsTrue(
+    (NewtonA.Data[
+      GreenAt + 1
+    ] > NewtonA.Data[GreenAt]) and (NewtonA.Data[GreenAt + 1] > NewtonA.Data[GreenAt + 2])
+  );
+  Assert.IsTrue(
+    (NewtonA.Data[
+      BlueAt + 2
+    ] > NewtonA.Data[BlueAt]) and (NewtonA.Data[BlueAt + 2] > NewtonA.Data[BlueAt + 1])
+  );
+
+  Assert.NotEqual(Mandelbrot.Data, Julia.Data);
+  Assert.NotEqual(Julia.Data, Ship.Data);
+  Assert.NotEqual(Ship.Data, Tricorn.Data);
+  Assert.NotEqual(Tricorn.Data, NewtonA.Data);
+
+  // Seahorse Valley switches back to Mandelbrot.
+  M := Edit(M, D.Event.Invoke('seahorse'));
+  Assert.Equal(R.FamilyMandelbrot, M.Docs[0].Params.Family);
+end procedure;
+
+@Test.Fact
+procedure TricornIsSymmetricAndBurningShipIsAsymmetric();
+begin
+  const Tricorn: Images.Pixels := R.Draw(
+    R.Home(R.FamilyTricorn) with
+      PixelWidth := 64;
+      PixelHeight := 40;
+    end with
+  );
+  for Row: int64 := 0 to 19 do
+    const Mirror: int64 := 39 - Row;
+    for Col: int64 := 0 to 63 do
+      for Channel: int64 := 0 to 3 do
+        Assert.Equal(
+          Tricorn.Data[4 * (Row * 64 + Col) + Channel],
+          Tricorn.Data[4 * (Mirror * 64 + Col) + Channel]
+        );
+      end for;
+    end for;
+  end for;
+
+  const Ship: Images.Pixels := R.Draw(
+    R.Home(R.FamilyBurningShip) with
+      PixelWidth := 64;
+      PixelHeight := 40;
+      RealPart := 0.0;
+      Imaginary := 0.0;
+    end with
+  );
+  var Differs: boolean := false;
+  for Row: int64 := 0 to 19 do
+    const Mirror: int64 := 39 - Row;
+    for Col: int64 := 0 to 63 do
+      if Ship.Data[4 * (Row * 64 + Col)] <> Ship.Data[4 * (Mirror * 64 + Col)] then
+        Differs := true;
+      end if;
+    end for;
+  end for;
+
+  Assert.IsTrue(Differs);
 end procedure;
 
 end unit;

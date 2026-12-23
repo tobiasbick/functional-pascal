@@ -123,6 +123,7 @@ public function Prepare(
   Project: option of Workspace.Snapshot;
   Seed: Inputs.Snapshot;
   Optimize: boolean;
+  GuiSubsystem: boolean;
   OnBuild: Events.Observer
 ): Plan;
 begin
@@ -135,11 +136,17 @@ begin
   else
     'dev'
   end if;
+  const SubsystemTag: string := if GuiSubsystem then
+    'gui'
+  else
+    'console'
+  end if;
   const Context: string := Json.Quote(
     Cache.Absolute('.')
   ) + Json.Quote(Source) + Json.Quote(
     Analysis.StandardLibraryRoot()
-  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId) + Json.Quote(ModeTag);
+  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId) +
+    Json.Quote(ModeTag) + Json.Quote(SubsystemTag);
   const Location: string := Cache.LocationFor(CacheDir, Path, '.build');
   const Target: Plan := Plan(
     Path := Path,
@@ -161,7 +168,7 @@ begin
 
   Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
   const Tool: array of uint8 := Cache.ToolDigest(Exe);
-  const Program: SsaProgram.Module := case Project of
+  var Program: SsaProgram.Module := case Project of
     when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
       Graph,
       false,
@@ -169,6 +176,7 @@ begin
     );
     when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project, Optimize);
   end case;
+  Program.GuiSubsystem := GuiSubsystem;
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   if Tool.Length() = 0 then
     Diagnostics.FailOutput(Path, 'Cannot read the compiler.', 'Use a complete FPAS SDK.');

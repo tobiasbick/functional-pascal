@@ -1,80 +1,157 @@
-// [Documentation](../../README.md)
+// [Documentation](../../README.md#structure)
 
 unit Explorer.Model;
 
 uses Std.Console as Console;
+uses Std.Ui.Tui.Frames as Frames;
 
-// Visible window on the complex plane. Span is the width along the real axis.
-public type View = record
-  // Real coordinate at the center.
-  public CenterReal: float64;
-  // Imaginary coordinate at the center.
-  public CenterImag: float64;
-  // Width along the real axis.
-  public Span: float64;
+// Fractals in sidebar order.
+public type Kind = enum
+  // Quadratic parameter plane.
+  Mandelbrot;
+  // Quadratic dynamical plane.
+  Julia;
+  // Square after taking absolute components.
+  BurningShip;
+  // Square the complex conjugate.
+  Tricorn;
+  // Basins of the three cubic roots of unity.
+  Newton;
+end enum;
+
+// Families in keyboard and pointer navigation order.
+public const Families: array of Kind := [
+  Kind.Mandelbrot,
+  Kind.Julia,
+  Kind.BurningShip,
+  Kind.Tricorn,
+  Kind.Newton
+];
+
+// Escape-time color ramps.
+public type Palette = enum
+  // Blue through turquoise.
+  DeepOcean;
+  // Red through yellow.
+  Ember;
+  // Violet through green.
+  Aurora;
+end enum;
+
+// Width of the family list including both borders.
+public const SidebarWidth: int64 := 16;
+// Magnification at the left end of the zoom gauge.
+public const MinZoom: float64 := 0.25;
+// Magnification at the right end of the zoom gauge.
+public const MaxZoom: float64 := 1000000.0;
+// Upper bound on the number of steps for one sample.
+public const MaxIterations: int64 := 2048;
+
+// Parameters for both navigation and sampling.
+public type Camera = record
+  // Active recurrence.
+  public Family: Kind := Kind.Mandelbrot;
+  // Real part of the center.
+  public X: float64 := -0.75;
+  // Imaginary part of the center.
+  public Y: float64 := 0.0;
+  // Vertical span at unit magnification.
+  public BaseSpan: float64 := 2.4;
+  // Magnification relative to the initial view.
+  public Zoom: float64 := 1.0;
+  // Maximum steps per sample.
+  public Iterations: int64 := 160;
+  // Ramp for escaped points.
+  public Colors: Palette := Palette.DeepOcean;
+  // Real part of the Julia constant.
+  public JuliaX: float64 := -0.8;
+  // Imaginary part of the Julia constant.
+  public JuliaY: float64 := 0.156;
 end record;
 
-// Pixel geometry of one view. Each terminal cell is two pixels high.
-public type Plane = record
-  // Real coordinate of the leftmost pixel.
-  public Left: float64;
-  // Imaginary coordinate of the top pixel.
-  public Top: float64;
-  // Horizontal distance between pixels.
-  public StepX: float64;
-  // Vertical distance between pixels.
-  public StepY: float64;
-end record;
-
-// Report whether Area can show a picture and a status row.
-public function Usable(Area: Console.Dimensions): boolean;
-requires true;
-ensures (Fits: boolean): Fits = ((Area.Columns >= 8) and (Area.Rows >= 4));
+// Return the initial camera for Family.
+public function Home(Family: Kind): Camera;
+ensures (Scene: Camera): (Scene.Family = Family) and (Scene.Zoom = 1.0);
 begin
-  return (Area.Columns >= 8) and (Area.Rows >= 4);
+  return case Family of
+    when Kind.Mandelbrot: Camera();
+    when Kind.Julia: Camera(Family := Family, X := 0.0, Iterations := 96);
+    when Kind.BurningShip: Camera(
+      Family := Family,
+      X := -0.45,
+      Y := -0.55,
+      BaseSpan := 2.8,
+      Colors := Palette.Ember
+    );
+    when Kind.Tricorn: Camera(
+      Family := Family,
+      X := 0.0,
+      BaseSpan := 2.8,
+      Colors := Palette.Aurora
+    );
+    when Kind.Newton: Camera(Family := Family, X := 0.0, BaseSpan := 3.0, Iterations := 48);
+  end case;
 end function;
 
-// Frame the whole set for Area. A short window widens the real axis to keep pixels square.
-public function HomeView(Area: Console.Dimensions): View;
-requires true;
-ensures (Scene: View): Scene.Span >= 3.4;
+// Return the sidebar caption for Family.
+public function Title(Family: Kind): string;
+ensures (Label: string): Label <> '';
 begin
-  var Span: float64 := 3.4;
-  if Usable(Area) then
-    const Needed: float64 := 2.7 * (cast Area.Columns as float64) / (cast ((Area.Rows - 1) *
-      2) as float64);
-    if Needed > Span then
-      Span := Needed;
-    end if;
+  return case Family of
+    when Kind.Mandelbrot: 'Mandelbrot';
+    when Kind.Julia: 'Julia';
+    when Kind.BurningShip: 'Burning Ship';
+    when Kind.Tricorn: 'Tricorn';
+    when Kind.Newton: 'Newton';
+  end case;
+end function;
+
+// Return the image rectangle for Area. A compact screen reserves only one status row.
+public function Plot(Area: Console.Dimensions): Frames.Bounds;
+ensures (Box: Frames.Bounds): (Box.Columns >= 0) and (Box.Rows >= 0);
+begin
+  if (Area.Columns < 8) or (Area.Rows < 4) then
+    return Frames.Bounds();
   end if;
 
-  return View(CenterReal := -0.6, CenterImag := 0.0, Span := Span);
-end function;
+  if (Area.Columns < 48) or (Area.Rows < 13) then
+    return Frames.Bounds(Columns := Area.Columns, Rows := Area.Rows - 1);
+  end if;
 
-// Map Scene onto square pixels. Each terminal cell is two pixels high.
-public function Measure(Scene: View; Area: Console.Dimensions): Plane;
-requires Usable(Area) and (Scene.Span > 0.0);
-ensures (Geometry: Plane): (Geometry.StepX > 0.0) and (Geometry.StepY > 0.0);
-begin
-  const Width: float64 := cast Area.Columns as float64;
-  const Height: float64 := cast ((Area.Rows - 1) * 2) as float64;
-  const SpanY: float64 := Scene.Span * Height / Width;
-  const StepX: float64 := Scene.Span / Width;
-  const StepY: float64 := SpanY / Height;
-  return Plane(
-    Left := Scene.CenterReal - Scene.Span * 0.5 + StepX * 0.5,
-    Top := Scene.CenterImag + SpanY * 0.5 - StepY * 0.5, StepX := StepX, StepY := StepY
+  return Frames.Bounds(
+    Column := SidebarWidth + 1,
+    Row := 1,
+    Columns := Area.Columns - SidebarWidth - 2,
+    Rows := Area.Rows - 8
   );
 end function;
 
-// The complete state of the explorer slice.
+// Return the distance between adjacent samples for Scene at a height of Rows cells.
+public function PixelStep(Scene: Camera; Rows: int64): float64;
+requires (Rows > 0) and (Scene.Zoom > 0.0) and (Scene.BaseSpan > 0.0);
+ensures (Step: float64): Step > 0.0;
+begin
+  return Scene.BaseSpan / (2.0 * (cast Rows as float64) * Scene.Zoom);
+end function;
+
+// The requested camera, controls and last complete image.
 public type State = record
-  // Visible complex coordinates.
-  public Scene: View;
-  // Terminal size including the status row.
-  public Area: Console.Dimensions;
+  // Parameters for the next image.
+  public Scene: Camera := Camera();
+  // Terminal size including the footer.
+  public Area: Console.Dimensions := Console.Dimensions(Columns := 0, Rows := 0);
+  // Highlighted family awaiting activation.
+  public Cursor: Kind := Kind.Mandelbrot;
+  // Give arrow keys to the plot instead of the list.
+  public InPlot: boolean := false;
+  // Show the controls sheet and intercept input.
+  public Help: boolean := false;
   // Stop consuming input and close the terminal.
   public Closing: boolean := false;
+  // A new image is pending.
+  public Rendering: boolean := false;
+  // Row-major cells of the last completed plot at this size and family.
+  public Image: array of Frames.Cell := [];
 end record;
 
 end unit;

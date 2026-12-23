@@ -447,6 +447,25 @@ begin
       Mem.StoreU64(Session, cast 160 as uint64, Repeats - cast 1 as uint64);
       return Mem.LoadU64(Session, cast 152 as uint64);
     end if;
+
+    if Mem.LoadU64(Decoder, Layout.ConsoleInputCountOffset) <> cast 0 as uint64 then
+      const Immediate: uint32 := Wait(Handle, cast 0 as uint32);
+      if Immediate = cast 0 as uint32 then
+        const RecordEvent: uint64 := NextRecord(Session, Handle, Scratch, Reply);
+        if RecordEvent <> cast 0 as uint64 then
+          return RecordEvent;
+        end if;
+
+        Now := Tick();
+        continue;
+      end if;
+
+      if Immediate <> cast 258 as uint32 then
+        Faults.Local(Reply, cast 4 as uint64);
+        break;
+      end if;
+    end if;
+
     const Ready: uint64 := Input.Take(Decoder, Now, false, Scratch);
     if Ready <> cast 0 as uint64 or (Polled and Now >= Deadline) then
       return Ready;

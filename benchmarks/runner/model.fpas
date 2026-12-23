@@ -298,7 +298,7 @@ begin
   if Name = 'unicode' then
     return ['unicode-ascii', 'unicode-mixed', 'utf8-ascii', 'utf8-mixed', 'unicode-category'];
   elsif Name = 'tui' then
-    return ['tui', 'tui-clip'];
+    return ['tui', 'tui-clip', 'tui-encode'];
   elsif Name = 'collections' then
     return ['collections', 'tree-map', 'list-set', 'list-history', 'priority-queue', 'list-large'];
   elsif Name = 'schema' then
@@ -319,7 +319,7 @@ begin
   elsif Name = 'membership' then
     return ['membership-enum', 'membership-int'];
   elsif Name = 'arrays' then
-    return ['array-sort', 'array-sorted', 'array-filter', 'array-same'];
+    return ['array-sort', 'array-sorted', 'array-filter', 'array-same', 'array-parallel'];
   elsif Name = 'dictionary' then
     return ['dict-keys', 'dict-values', 'dict-paired', 'dict-same', 'dict-versions'];
   elsif Name = 'lifetimes' then

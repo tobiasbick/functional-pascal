@@ -21,6 +21,56 @@ type Item = Media.Item of (S.Message, Node);
 public function Groups(M: S.Model): array of D.Group;
 begin
   const P: R.Parameters := M.Params;
+  var Rendering: array of D.Property := [
+    D.Property(Label := 'Fractal', Current := D.Value.Choice(R.FamilyNames, P.Family)),
+    D.Property(
+      Label := 'Width (px)',
+      Current := D.Value.Integer(P.PixelWidth),
+      Minimum := 1.0,
+      Maximum := 2048.0,
+      Step := 1.0
+    ),
+    D.Property(
+      Label := 'Height (px)',
+      Current := D.Value.Integer(P.PixelHeight),
+      Minimum := 1.0,
+      Maximum := 2048.0,
+      Step := 1.0
+    ),
+    D.Property(
+      Label := 'Iterations',
+      Current := D.Value.Integer(P.Iterations),
+      Minimum := 8.0,
+      Maximum := 2048.0,
+      Step := 1.0
+    ),
+    D.Property(
+      Label := 'Palette',
+      Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], P.Palette)
+    ),
+    D.Property(Label := 'Smooth', Current := D.Value.Switch(P.Smooth))
+  ];
+  if P.Family = R.FamilyJulia then
+    Rendering := Rendering + [
+      D.Property(
+        Label := 'Julia X',
+        Current := D.Value.Number(P.JuliaReal),
+        Minimum := -2.0,
+        Maximum := 2.0,
+        Step := 0.01,
+        Digits := 4
+      ),
+      D.Property(
+        Label := 'Julia Y',
+        Current := D.Value.Number(P.JuliaImag),
+        Minimum := -2.0,
+        Maximum := 2.0,
+        Step := 0.01,
+        Digits := 4
+      )
+    ];
+  end if;
+
   return [
     D.Group(
       Title := 'Viewport', Open := M.Expanded[0], Rows := [
@@ -50,36 +100,7 @@ begin
         )
       ]
     ),
-    D.Group(
-      Title := 'Rendering', Open := M.Expanded[1], Rows := [
-        D.Property(
-          Label := 'Width (px)',
-          Current := D.Value.Integer(P.PixelWidth),
-          Minimum := 1.0,
-          Maximum := 2048.0,
-          Step := 1.0
-        ),
-        D.Property(
-          Label := 'Height (px)',
-          Current := D.Value.Integer(P.PixelHeight),
-          Minimum := 1.0,
-          Maximum := 2048.0,
-          Step := 1.0
-        ),
-        D.Property(
-          Label := 'Iterations',
-          Current := D.Value.Integer(P.Iterations),
-          Minimum := 8.0,
-          Maximum := 1024.0,
-          Step := 1.0
-        ),
-        D.Property(
-          Label := 'Palette',
-          Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], P.Palette)
-        ),
-        D.Property(Label := 'Smooth', Current := D.Value.Switch(P.Smooth))
-      ]
-    )
+    D.Group(Title := 'Rendering', Open := M.Expanded[1], Rows := Rendering)
   ];
 end function;
 

@@ -1,19 +1,20 @@
-// [Documentation](../README.md)
-// Colored console Mandelbrot explorer. The wheel zooms at the pointer and a click recenters.
+// [Documentation](../README.md#structure)
 
-program Mandelbrot;
+program FractalExplorer;
 
 uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
 uses Std.Io.Fs as Fs;
 uses Std.Process as Process;
 uses Std.Ui.Mvu as Mvu;
-uses Std.Ui.Tui as Tui;
+uses Std.Ui.Mvu.Runner as Runner;
+uses Std.Ui.Tui.Frames as Frames;
 
 uses Explorer.Model as Model;
 uses Explorer.Update as Actions;
-uses Explorer.View as Picture;
+uses Explorer.View as View;
 
-type Session = Mvu.Session of (Model.State, Console.Event, Console.Event, boolean);
+type Session = Mvu.Session of (Model.State, Actions.Message, Console.Event, boolean);
 
 procedure Notify(Current: Model.State; Request: Mvu.HostRequest of boolean);
 begin
@@ -21,57 +22,98 @@ begin
   discard Request;
 end procedure;
 
-// Commit input in order and paint once per batch. A resize always invalidates the screen.
-function Pump(Terminal: Console.Terminal; var State: Session): result of (boolean, Console.IoError);
+function Changed(Before: Model.State; After: Model.State): boolean;
 begin
-  const Palette: array of Tui.Rgb := Picture.PreparePalette();
-  const Initial: Model.State := Mvu.Model(State);
-  Console.Write(Picture.Render(Initial.Scene, Initial.Area, Palette, true));
+  return (Before.Scene <> After.Scene)
+    or (Before.Area <> After.Area)
+    or (Before.Cursor <> After.Cursor)
+    or (Before.InPlot <> After.InPlot)
+    or (Before.Help <> After.Help)
+    or (Before.Closing <> After.Closing)
+    or (Before.Rendering <> After.Rendering);
+end function;
 
+function Fits(Size: Console.Dimensions): boolean;
+begin
+  return (Size.Columns <= 32767) and (Size.Rows <= 32767)
+    and (Size.Columns * Size.Rows <= Frames.MaxCells);
+end function;
+
+// Reduce a burst of input before starting the latest requested render.
+function Pump(
+  Terminal: Console.Terminal;
+  var State: Session;
+  var Work: Runner.Runner of Actions.Message
+): result of (boolean, Console.IoError);
+begin
+  var Front: Frames.Buffer := Frames.Buffer();
+  var Dirty: boolean := true;
   while true do
-    const Previous: Model.State := Mvu.Model(State);
-    var Clear: boolean := false;
-    var Timeout: uint64 := 1000;
+    Runner.Pump(var Work, var State);
+    if Mvu.Advance(var State) is Mvu.Step.Updated then
+      Dirty := true;
+    end if;
+
+    if Dirty then
+      discard try Frames.Present(Terminal, var Front, View.Render(Mvu.Model(State)));
+      Dirty := false;
+    end if;
+
+    const Busy: boolean := Runner.HasWork(Work);
+    var Timeout: uint64 := if Busy then
+      0
+    else
+      1000
+    end if;
     for Pending: int64 := 0 to 200 do
-      const Next: option of Console.Event := try Console.ReadEvent(Terminal, Timeout);
-      case Next of
+      const Event: option of Console.Event := try Console.ReadEvent(Terminal, Timeout);
+      case Event of
         when None:
+          if Busy and (Pending = 0) then
+            discard Runner.Wait(var Work, 10);
+          end if;
+
           break;
         when Some(const Value: Console.Event):
-          Clear := Clear or (Value is Console.Event.Resized(_));
-          Mvu.Dispatch(var State, Value);
-          if Mvu.Model(State).Closing then
+          const Before: Model.State := Mvu.Model(State);
+          Mvu.Dispatch(var State, Actions.Message.Input(Value));
+          const After: Model.State := Mvu.Model(State);
+          if After.Closing then
             return Ok(true);
           end if;
+
+          if not Fits(After.Area) then
+            return Error(Console.IoError.Limit);
+          end if;
+
+          Dirty := Dirty or Changed(Before, After);
       end case;
 
       Timeout := 0;
     end for;
-
-    const Current: Model.State := Mvu.Model(State);
-    if Clear or (Current <> Previous) then
-      Console.Write(Picture.Render(Current.Scene, Current.Area, Palette, Clear));
-    end if;
   end while;
 end function;
 
-// Run the explorer until quit or end of input. Close the session after any terminal failure.
-function Explore(): result of (boolean, Console.IoError);
-requires true;
-ensures (Outcome: result of (boolean, Console.IoError)): (Outcome is Error(_)) or (Outcome is
-  Ok(true));
+// Run the terminal session inside Scope and settle all render jobs before closing it.
+function Explore(Scope: Tasks.Scope): result of (boolean, Console.IoError);
+ensures (Outcome: result of (boolean, Console.IoError)): not (Outcome is Ok(false));
 begin
   using const Terminal: Console.Terminal := try Console.OpenTerminal();
   const Area: Console.Dimensions := try Console.Size(Terminal);
-  const Initial: Model.State := Model.State(Scene := Model.HomeView(Area), Area := Area);
-  var State: Session := Mvu.Start(Initial, Actions.Update, Notify, 1);
-  const Output: result of (boolean, Console.IoError) := Pump(Terminal, var State);
-  Mvu.Close(var State);
+  if not Fits(Area) then
+    return Error(Console.IoError.Limit);
+  end if;
+
+  var State: Session := Mvu.Start(Model.State(), Actions.Update, Notify, 1);
+  var Work: Runner.Runner of Actions.Message := Runner.Open(Scope, 1, None);
+  Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.Resized(Area)));
+  const Output: result of (boolean, Console.IoError) := Pump(Terminal, var State, var Work);
+  Runner.Close(var Work, var State);
   return Output;
 end function;
 
 begin
-  case Explore() of
+  case Tasks.Run(Explore, 2) of
     when Ok(_):
       null;
     when Error(Console.IoError.TerminalInputRequired), Error(Console.IoError.TerminalOutputRequired), Error(Console.IoError.TerminalInputAndOutputRequired):

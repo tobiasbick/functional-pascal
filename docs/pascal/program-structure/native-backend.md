@@ -485,7 +485,11 @@ The run path includes `$ORIGIN`.
 
 ## Executable headers
 
+PE32+ executables default to the Windows console subsystem (`3`).
+Set `"subsystem": "gui"` in a program manifest to emit the Windows GUI subsystem (`2`) without a console window.
+
 - [PE32+ headers](../../../src/fpas/compiler/compiler/backend/formats/pe/headers.fpas)
+- [PE subsystem tests](../../../tests/native/toolchain/pesubsystem.fpas)
 - [ELF headers and program headers](../../../src/fpas/compiler/compiler/backend/formats/elf/headers.fpas)
 
 ## Executable output

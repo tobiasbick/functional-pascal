@@ -1,248 +1,290 @@
-// [Documentation](../../README.md)
+// [Documentation](../../README.md#structure)
 
 unit Explorer.View;
 
 uses Std.Console as Console;
 uses Std.Math as Math;
-uses Std.Text.Builder as Text;
+uses Std.Math.Integer as Int;
 uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
 uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
 
 uses Explorer.Model as Model;
 
-const Interior: int64 := 256;
-const HalfBlock: string := '▀';
-const StatusStyle: Tui.Style := Tui.Style(
-  Foreground := Some(Tui.Rgb(Red := 232, Green := 232, Blue := 240)),
-  Background := Some(Tui.Rgb(Red := 16, Green := 16, Blue := 28))
+type Widget = Views.View of Model.Kind;
+
+// Terminal frame with the selectable family links.
+public type Picture = Frames.Frame of Model.Kind;
+
+const Paper: Tui.Rgb := Tui.Rgb(Red := 18, Green := 18, Blue := 18);
+const Blue: Tui.Rgb := Tui.Rgb(Red := 107, Green := 162, Blue := 255);
+const Teal: Tui.Rgb := Tui.Rgb(Red := 52, Green := 211, Blue := 167);
+const Normal: Tui.Style := Tui.Style(
+  Foreground := Some(Tui.Rgb(Red := 242, Green := 242, Blue := 242)),
+  Background := Some(Paper)
 );
+const Muted: Tui.Style := Tui.Style(
+  Foreground := Some(Tui.Rgb(Red := 151, Green := 151, Blue := 151)),
+  Background := Some(Paper)
+);
+const Accent: Tui.Style := Tui.Style(Foreground := Some(Blue), Background := Some(Paper));
 
-// Choose the iteration limit from the current magnification.
-function Depth(Span: float64): int64;
+function Number(Value: float64; Places: int64): string;
 begin
-  var Limit: int64 := 80;
-  var Width: float64 := Span;
-  while Width < 3.3 do
-    Width := Width * 1.8;
-    Limit := Limit + 32;
-    if Limit >= 960 then
-      return 960;
-    end if;
+  const Text: string := Format.Float64(Value, Format.RealStyle.Fixed(Places));
+  var Count: int64 := Text.Length();
+  while Text[Count - 1] = '0' do
+    Count := Count - 1;
   end while;
 
-  return Limit;
-end function;
-
-// Report whether Cre and Cim lie in the main cardioid or the period-2 bulb.
-function Inside(Cre: float64; Cim: float64): boolean;
-begin
-  const Shifted: float64 := Cre - 0.25;
-  const Dist: float64 := Shifted * Shifted + Cim * Cim;
-  if Dist * (Dist + Shifted) <= 0.25 * Cim * Cim then
-    return true;
+  if Text[Count - 1] = '.' then
+    Count := Count - 1;
   end if;
 
-  const Bulb: float64 := Cre + 1.0;
-  return Bulb * Bulb + Cim * Cim <= 0.0625;
-end function;
-
-// Turn an escaped point into a fractional iteration count.
-function Smooth(Real: float64; Imag: float64; Count: int64): float64;
-begin
-  const Radius: float64 := Math.Hypot(Real, Imag);
-  const Power: float64 := if Radius > 2.0 then
-    Math.Log2(Radius)
+  const Trimmed: string := Strings.Slice(Text, 0, Count);
+  return if Trimmed = '-0' then
+    '0'
   else
-    1.0
+    Trimmed
   end if;
-  if Power <= 1.0 then
-    return cast Count as float64;
-  end if;
-
-  return Math.Max(0.0, (cast Count as float64) + 1.0 - Math.Log2(Power));
 end function;
 
-// Count iterations until Cre and Cim escape. None means the point stays in the set.
-function Dwell(Cre: float64; Cim: float64; Limit: int64): option of float64;
+function Palette(Scene: Model.Camera): string;
 begin
-  if Inside(Cre, Cim) then
-    return None;
+  if Scene.Family = Model.Kind.Newton then
+    return 'Root basins';
   end if;
 
-  var Real: float64 := 0.0;
-  var Imag: float64 := 0.0;
-  var Count: int64 := 0;
-  while Count < Limit do
-    if (Real > 2.0) or (Real < -2.0) or (Imag > 2.0) or (Imag < -2.0) then
-      return Some(Smooth(Real, Imag, Count));
-    end if;
-
-    const Real2: float64 := Real * Real;
-    const Imag2: float64 := Imag * Imag;
-    Imag := 2.0 * Real * Imag + Cim;
-    Real := Real2 - Imag2 + Cre;
-    Count := Count + 1;
-  end while;
-
-  return None;
-end function;
-
-// Return one channel of a cosine palette in 0..255.
-function Wave(Turn: float64; Phase: float64): uint8;
-begin
-  const Unit: float64 := Math.Clamp(0.55 + 0.45 * Math.Cos(Math.Tau * Turn + Phase), 0.0, 1.0);
-  return cast Math.Floor(Unit * 255.0) as uint8;
-end function;
-
-// Build a smooth palette and the black interior.
-public function PreparePalette(): array of Tui.Rgb;
-requires true;
-ensures (Colors: array of Tui.Rgb): Colors.Length() = Interior + 1;
-begin
-  const Black: Tui.Rgb := Tui.Rgb(Red := 0, Green := 0, Blue := 0);
-  var Palette: array of Tui.Rgb := array.CreateFilled(Interior + 1, Black);
-  for Index: int64 := 0 to Interior - 1 do
-    const Turn: float64 := (cast Index as float64) / (cast Interior as float64);
-    Palette[Index] := Tui.Rgb(
-      Red := Wave(Turn, 0.0),
-      Green := Wave(Turn, 2.0943951023931953),
-      Blue := Wave(Turn, 4.1887902047863905)
-    );
-  end for;
-
-  return Palette;
-end function;
-
-// Map a fractional iteration count onto the palette. The interior uses the last entry.
-function Shade(Sample: option of float64): int64;
-begin
-  case Sample of
-    when None:
-      return Interior;
-    when Some(const Value: float64):
-      const Level: float64 := Math.Modulo(Math.Max(0.0, Value) * 8.0, cast Interior as float64);
-      return cast Math.Floor(Level) as int64;
+  return case Scene.Colors of
+    when Model.Palette.DeepOcean: 'Deep Ocean';
+    when Model.Palette.Ember: 'Ember';
+    when Model.Palette.Aurora: 'Aurora';
   end case;
 end function;
 
-// Format Value with enough decimal places to show a move at the current scale.
-function Compact(Value: float64; Places: int64): string;
+function Details(Scene: Model.Camera; Status: string; Width: int64): string;
 begin
-  const Magnitude: float64 := Math.Abs(Value);
-  if (Places = 4) and (Magnitude <> 0.0) and ((Magnitude < 0.001) or (Magnitude >= 1000.0)) then
-    return Format.Float64(Value, Format.RealStyle.Scientific(3));
+  const Center: string := 'Center (' + Number(Scene.X, 8) + ', ' + Number(Scene.Y, 8) + ')';
+  const Parameter: string := if Scene.Family = Model.Kind.Julia then
+    '   c (' + Number(Scene.JuliaX, 3) + ', ' + Number(Scene.JuliaY, 3) + ')'
+  else
+    ''
+  end if;
+  const Colors: string := Palette(Scene) + Parameter;
+  const Line: string := Status + '   ' + Center + '   ' + Colors;
+  if Line.Length() > Width then
+    return Views.Cell(Status + '  ' + Colors + '  ' + Center, Width);
   end if;
 
-  return Format.Float64(Value, Format.RealStyle.Fixed(Places));
+  return Line;
 end function;
 
-// Fit Label into Width cells, clipping the end or padding with spaces.
-function Fit(Label: string; Width: int64): string;
+function Gauge(
+  Width: int64;
+  Caption: string;
+  Keys: string;
+  Value: string;
+  Fraction: float64;
+  Color: Tui.Rgb
+): Widget;
 begin
-  const Clipped: string := Tui.Clip(Label, Width);
-  const Padding: int64 := Width - Tui.Width(Clipped);
-  var Padded: Text.Buffer := Text.Empty();
-  Text.Append(var Padded, Clipped);
-  for Index: int64 := 1 to Padding do
-    Text.Append(var Padded, ' ');
-  end for;
-
-  return Text.Finish(Padded);
+  const Length: int64 := Width - 33;
+  const Filled: int64 := Int.Clamp(
+    cast Math.RoundAwayFromZero(Fraction * (cast Length as float64)) as int64,
+    0,
+    Length
+  );
+  const Bar: Tui.Style := Tui.Style(Foreground := Some(Color), Background := Some(Paper));
+  return Widget.Row(
+    [
+      Widget.Text(Views.Cell(Caption, 11), Normal),
+      Widget.Text(Views.Cell(Keys, 10), Muted),
+      Widget.Text(Strings.Join(array.CreateFilled(Filled, '─'), ''), Bar),
+      Widget.Text(Strings.Join(array.CreateFilled(Length - Filled, '─'), ''), Muted),
+      Widget.Text(' ' + Value, Normal)
+    ], Views.Flow()
+  );
 end function;
 
-// Address each row in the output batch. The terminal session disables wrapping.
-function RowStart(Row: int64): string;
+function Footer(State: Model.State; Status: string): Widget;
 begin
-  return #27'[' + Format.Int64(Row + 1, Format.Radix.Decimal) + ';1H';
-end function;
-
-// Render one picture row with two pixels per cell and a style change per color run.
-function RenderRow(
-  Current: Model.Plane;
-  Row: int64;
-  Columns: int64;
-  Limit: int64;
-  Palette: array of Tui.Rgb
-): string;
-begin
-  var Frame: Text.Buffer := Text.Empty();
-  const TopImag: float64 := Current.Top - Current.StepY * (cast (Row * 2) as float64);
-  const BottomImag: float64 := Current.Top - Current.StepY * (cast (Row * 2 + 1) as float64);
-  var PreviousTop: int64 := -1;
-  var PreviousBottom: int64 := -1;
-  Text.Append(var Frame, RowStart(Row));
-  for Column: int64 := 0 to Columns - 1 do
-    const Real: float64 := Current.Left + Current.StepX * (cast Column as float64);
-    const Top: int64 := Shade(Dwell(Real, TopImag, Limit));
-    const Bottom: int64 := Shade(Dwell(Real, BottomImag, Limit));
-    if (Top <> PreviousTop) or (Bottom <> PreviousBottom) then
-      const Appearance: Tui.Style := Tui.Style(
-        Foreground := Some(Palette[Top]), Background := Some(Palette[Bottom])
-      );
-      Text.Append(var Frame, Tui.EncodeStyle(Appearance));
-      PreviousTop := Top;
-      PreviousBottom := Bottom;
-    end if;
-
-    Text.Append(var Frame, HalfBlock);
-  end for;
-
-  return Text.Finish(Frame);
-end function;
-
-// Return a frame for the current Scene and Area with the prepared Palette. Clear erases the screen.
-public function Render(
-  Scene: Model.View;
-  Area: Console.Dimensions;
-  Palette: array of Tui.Rgb;
-  Clear: boolean
-): string;
-requires Palette.Length() = Interior + 1;
-ensures (Output: string): Output <> '';
-begin
-  var Frame: Text.Buffer := Text.Empty();
-  const Reset: string := Tui.EncodeStyle(Tui.Style());
-  Text.Append(var Frame, Reset);
-  if Clear then
-    Text.Append(var Frame, #27'[2J');
+  const Width: int64 := State.Area.Columns - 4;
+  const Scene: Model.Camera := State.Scene;
+  const Fraction: float64 := Math.Log(
+    Scene.Zoom / Model.MinZoom
+  ) / Math.Log(Model.MaxZoom / Model.MinZoom);
+  const Tab: string := if State.InPlot then
+    'Tab: list'
+  else
+    'Tab: image'
   end if;
-
-  if (Area.Columns < 1) or (Area.Rows < 1) then
-    return Text.Finish(Frame);
+  const Hints: string := if State.Help then
+    'Esc: close help'
+  elsif Width >= 68 then
+    Tab + '   Wheel zoom   Click center   R reset   H help   Esc quit'
+  else
+    Tab + '   R reset   H help   Esc quit'
   end if;
+  const Body: Widget := Widget.Column(
+    [
+      Widget.Text(Details(Scene, Status, Width), Normal),
+      Gauge(
+        Width,
+        'Iterations',
+        'PgUp/PgDn',
+        $"{Scene.Iterations} / {Model.MaxIterations}",
+        (cast Scene.Iterations as float64) / (cast Model.MaxIterations as float64),
+        Blue
+      ),
+      Gauge(Width, 'Zoom', '+/-', Number(Scene.Zoom, 2) + '×', Fraction, Teal),
+      Widget.Text(Hints, Normal)
+    ], Views.Flow()
+  );
+  return Views.Panel(
+    Widget.Box(Body, Views.BoxOptions(Padding := Views.Insets(Left := 1, Right := 1))),
+    ' Status ', State.Area.Columns, 4, Muted
+  );
+end function;
 
-  if not Model.Usable(Area) then
-    Text.Append(var Frame, RowStart(0));
-    Text.Append(var Frame, Fit('Terminal zu klein', Area.Columns));
-    return Text.Finish(Frame);
-  end if;
-
-  const Current: Model.Plane := Model.Measure(Scene, Area);
-  const Limit: int64 := Depth(Scene.Span);
-  const PlotRows: int64 := Area.Rows - 1;
-  const Rows: array of string := array.GenerateParallel(
-    PlotRows, function(Row: int64): string begin
-      return RenderRow(Current, Row, Area.Columns, Limit, Palette);
+function Sidebar(State: Model.State; Rows: int64): Widget;
+begin
+  const Items: array of Widget := array.Generate(
+    Model.Families.Length(), function(Index: int64): Widget begin
+      const Family: Model.Kind := Model.Families[Index];
+      const Title: string := Model.Title(Family);
+      const Ink: Tui.Style := if (Family = State.Scene.Family) or ((Family = State.Cursor)
+        and not State.InPlot)
+      then
+        Accent
+      else
+        Normal
+      end if;
+      return Widget.Link(Title, Views.Cell(' ' + Title, Model.SidebarWidth - 2), Family, Ink);
     end function
   );
-  for Line: string in Rows do
-    Text.Append(var Frame, Line);
-  end for;
+  return Views.Panel(
+    Widget.Column(Items, Views.Flow()),
+    ' Fractals ',
+    Model.SidebarWidth,
+    Rows,
+    Muted
+  );
+end function;
 
-  const Places: int64 := cast Math.Clamp(
-    Math.Ceiling(-Math.Log10(Current.StepX)),
-    4.0,
-    17.0
-  ) as int64;
-  const Caption: string := 're ' + Compact(Scene.CenterReal, Places) + '  im ' +
-    Compact(Scene.CenterImag, Places) + '  Breite ' + Compact(Scene.Span, 4) + '  n ' +
-    Format.Int64(Limit, Format.Radix.Decimal) +
-    '   Rad zoomt   Klick zentriert   r Start   q/esc Ende';
-  Text.Append(var Frame, RowStart(PlotRows));
-  Text.Append(var Frame, Tui.EncodeStyle(StatusStyle));
-  Text.Append(var Frame, Fit(Caption, Area.Columns));
-  Text.Append(var Frame, Reset);
-  return Text.Finish(Frame);
+function Screen(State: Model.State; Box: Frames.Bounds): Widget;
+begin
+  const Status: string := if State.Rendering then
+    'Rendering'
+  else
+    'Ready'
+  end if;
+  const Title: string := Model.Title(State.Scene.Family);
+  if Box.Rows = 0 then
+    return Widget.Text('Terminal zu klein', Normal);
+  end if;
+
+  if Box.Column = 0 then
+    const Browse: string := if State.InPlot then
+      'Pan  ' + Title
+    elsif State.Cursor = State.Scene.Family then
+      '>' + Title
+    else
+      '>' + Model.Title(State.Cursor) + '  Enter   ' + Title
+    end if;
+    const Caption: string := Browse + '  ' + Status + '  ' + Number(
+      State.Scene.Zoom,
+      2
+    ) + '×  H help';
+    return Widget.Box(
+      Widget.Text(Caption, Normal),
+      Views.BoxOptions(Padding := Views.Insets(Top := Box.Rows))
+    );
+  end if;
+
+  const Border: Tui.Style := if State.InPlot then
+    Accent
+  else
+    Muted
+  end if;
+  const Plot: Widget := Views.Panel(
+    Widget.Text('', Normal),
+    ' ' + Title + ' ',
+    Box.Columns + 2,
+    Box.Rows,
+    Border
+  );
+  const Panes: Widget := Widget.Row([Sidebar(State, Box.Rows), Plot], Views.Flow());
+  return Widget.Column([Panes, Footer(State, Status)], Views.Flow());
+end function;
+
+procedure Paste(var Frame: Picture; Box: Frames.Bounds; Cells: array of Frames.Cell);
+requires Cells.Length() = Box.Rows * Box.Columns;
+begin
+  for Row: int64 := 0 to Box.Rows - 1 do
+    const Start: int64 := (Box.Row + Row) * Frame.Area.Columns + Box.Column;
+    for Col: int64 := 0 to Box.Columns - 1 do
+      Frame.Grid[Start + Col] := Cells[Row * Box.Columns + Col];
+    end for;
+  end for;
+end procedure;
+
+procedure Help(var Frame: Picture);
+begin
+  const Width: int64 := Int.Min(52, Frame.Area.Columns);
+  const Height: int64 := Int.Min(12, Frame.Area.Rows);
+  const Lines: array of string := [
+    ' Esc             Close help or quit',
+    ' Tab / Shift+Tab Switch list and image',
+    ' Up/Down, Enter  Browse and select',
+    ' Image arrows    Pan',
+    ' Click / wheel   Center / zoom at pointer',
+    ' + / -           Zoom at center',
+    ' PgUp / PgDn     Change iterations by 32',
+    ' 1 / 2 / 3       Deep Ocean / Ember / Aurora',
+    ' W A S D         Adjust Julia constant',
+    ' R / middle      Reset current fractal'
+  ];
+  const Body: Widget := Widget.Text(Strings.Join(Lines, #10), Normal);
+  const Panel: Widget := Views.Panel(Body, ' Controls ', Width, Height - 2, Accent);
+  const Size: Console.Dimensions := Console.Dimensions(Columns := Width, Rows := Height);
+  const Root: Widget := Widget.Box(Panel, Views.BoxOptions(Fill := Some(Normal)));
+  const Sheet: Picture := Frames.Render(Root, Size, None).Unwrap();
+  const Box: Frames.Bounds := Frames.Bounds(
+    Column := (Frame.Area.Columns - Width) div 2,
+    Row := (Frame.Area.Rows - Height) div 2, Columns := Width, Rows := Height
+  );
+  Paste(var Frame, Box, Sheet.Grid);
+end procedure;
+
+// Compose State into a terminal frame, including its last complete plot and modal help.
+public function Render(State: Model.State): Picture;
+requires (State.Area.Columns >= 0) and (State.Area.Rows >= 0);
+ensures (Frame: Picture): Frame.Area = State.Area;
+begin
+  const Box: Frames.Bounds := Model.Plot(State.Area);
+  const Root: Widget := Widget.Box(
+    Screen(State, Box), Views.BoxOptions(
+      Fill := Some(Normal),
+      Columns := Some(State.Area.Columns), Rows := Some(State.Area.Rows)
+    )
+  );
+  const Focus: option of string := if State.InPlot or State.Help then
+    None
+  else
+    Some(Model.Title(State.Cursor))
+  end if;
+  var Frame: Picture := Frames.Render(Root, State.Area, Focus).Unwrap();
+  if State.Image.Length() > 0 then
+    Paste(var Frame, Box, State.Image);
+  end if;
+
+  if State.Help and (Box.Rows > 0) then
+    Help(var Frame);
+  end if;
+
+  return Frame;
 end function;
 
 end unit;

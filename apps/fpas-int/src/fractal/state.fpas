@@ -15,7 +15,7 @@ public type Model = record
   // Last usable window height in logical pixels.
   public Height: float32 := 692.0;
   // Dock slots with titles and open flags.
-  public Panels: array of D.Tab := [D.Tab(Title := 'Mandelbrot 1', Icon := I.Image)];
+  public Panels: array of D.Tab := [D.Tab(Title := 'Fractal 1', Icon := I.Image)];
   // Document for each slot, including placeholders for closed tabs.
   public Docs: array of Child.Model := [Child.Model()];
   // Keep the reset request active until the dock acknowledges it.
@@ -55,7 +55,7 @@ begin
   end for;
 
   if CanAdd(M) then
-    const Name: string := 'Mandelbrot ' + F.Int64(M.Docs.Length() + 1, F.Radix.Decimal);
+    const Name: string := 'Fractal ' + F.Int64(M.Docs.Length() + 1, F.Radix.Decimal);
     M.Panels := M.Panels + [D.Tab(Title := Name, Icon := I.Image)];
     M.Docs := M.Docs + [Child.Model()];
   end if;

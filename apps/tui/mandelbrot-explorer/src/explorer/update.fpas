@@ -1,119 +1,246 @@
-// [Documentation](../../README.md)
+// [Documentation](../../README.md#structure)
 
 unit Explorer.Update;
 
 uses Std.Console as Console;
 uses Std.Math as Math;
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
 uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
 
 uses Explorer.Model as Model;
+uses Explorer.Rendering as Rendering;
 
-// One synchronous change of the explorer's model.
-public type Transition = Mvu.Transition of (Model.State, Console.Event, boolean);
+// Messages from the terminal and the active render job.
+public type Message = enum
+  // Route the terminal event Value.
+  Input(Value: Console.Event);
+  // Publish the completed plot Cells.
+  Ready(Cells: array of Frames.Cell);
+end enum;
 
-// Return the wheel scale for Delta. Positive Delta zooms in. 120 is one notch.
-function Magnify(Delta: int64): float64;
+// A committed explorer state and its render commands.
+public type Transition = Mvu.Transition of (Model.State, Message, boolean);
+
+type Command = Mvu.Command of (Message, boolean);
+
+function Zoom(Scene: Model.Camera; Steps: float64; X: float64; Y: float64): Model.Camera;
 begin
-  if Delta = 0 then
-    return 1.0;
-  end if;
-
-  const Steps: float64 := Math.Min(2400.0, Math.Abs(cast Delta as float64));
-  const Factor: float64 := Math.Pow(1.8, Steps / 120.0);
-  return if Delta > 0 then
-    1.0 / Factor
-  else
-    Factor
-  end if;
-end function;
-
-// Zoom Scene toward the cell at Column and Row. The status row zooms about the center.
-function Zoom(
-  Scene: Model.View;
-  Area: Console.Dimensions;
-  Column: int64;
-  Row: int64;
-  Delta: int64
-): Model.View;
-begin
-  const Limit: float64 := Math.Max(8.0, Math.Max(Model.HomeView(Area).Span, Scene.Span));
-  const Next: float64 := Math.Clamp(Scene.Span * Magnify(Delta), 1.0e-14, Limit);
-  if Next = Scene.Span then
-    return Scene;
-  end if;
-
-  const PlotRows: int64 := Area.Rows - 1;
-  if (Row < 0) or (Row >= PlotRows) or (Column < 0)
-    or (Column >= Area.Columns)
-  then
-    return Scene with
-      Span := Next;
-    end with;
-  end if;
-
-  const Current: Model.Plane := Model.Measure(Scene, Area);
-  const AnchorReal: float64 := Current.Left + Current.StepX * (cast Column as float64);
-  const AnchorImag: float64 := Current.Top - Current.StepY * (cast (Row * 2) as float64 + 0.5);
-  const Ratio: float64 := Next / Scene.Span;
-  return Model.View(
-    CenterReal := AnchorReal - (AnchorReal - Scene.CenterReal) * Ratio,
-    CenterImag := AnchorImag - (AnchorImag - Scene.CenterImag) * Ratio, Span := Next
+  const Value: float64 := Math.Clamp(
+    Scene.Zoom * Math.Pow(1.25, Steps),
+    Model.MinZoom,
+    Model.MaxZoom
   );
-end function;
-
-// Move the center of Scene to the cell at Column and Row.
-function Recenter(
-  Scene: Model.View;
-  Area: Console.Dimensions;
-  Column: int64;
-  Row: int64
-): Model.View;
-begin
-  const Current: Model.Plane := Model.Measure(Scene, Area);
+  const Fraction: float64 := 1.0 - Scene.Zoom / Value;
   return Scene with
-    CenterReal := Current.Left + Current.StepX * (cast Column as float64);
-    CenterImag := Current.Top - Current.StepY * (cast (Row * 2) as float64 + 0.5);
+    Zoom := Value;
+    X := Scene.X + X * Fraction;
+    Y := Scene.Y + Y * Fraction;
   end with;
 end function;
 
-// Apply the next terminal message to Current without performing I/O.
-public function Update(Current: Model.State; Message: Console.Event): Transition;
-requires Current.Scene.Span > 0.0;
-ensures (Next: Transition): Next.Model.Scene.Span > 0.0;
+procedure SelectFamily(var Next: Model.State; Family: Model.Kind);
+begin
+  Next.Cursor := Family;
+  Next.InPlot := false;
+  if Family <> Next.Scene.Family then
+    Next.Scene := Model.Home(Family);
+  end if;
+end procedure;
+
+procedure KeyPress(var Next: Model.State; Key: Console.Key; Box: Frames.Bounds);
+begin
+  if Key = Console.Key.Tab then
+    Next.InPlot := not Next.InPlot;
+    Next.Cursor := Next.Scene.Family;
+  elsif Key = Console.Key.Home then
+    Next.Scene := Model.Home(Next.Scene.Family);
+  elsif not Next.InPlot then
+    if Key = Console.Key.Enter then
+      const CurrentFamily: Model.Kind := Next.Cursor;
+      SelectFamily(var Next, CurrentFamily);
+    elsif Key in [Console.Key.Up, Console.Key.Down] then
+      const Count: int64 := Model.Families.Length();
+      for Index: int64 := 0 to Count - 1 do
+        if Model.Families[Index] = Next.Cursor then
+          Next.Cursor := Model.Families[Views.Move(Index, Count, Count, Key)];
+          break;
+        end if;
+      end for;
+    end if;
+  else
+    const Step: float64 := Model.PixelStep(Next.Scene, Box.Rows);
+    const Dx: float64 := (cast Box.Columns as float64) * Step * 0.14;
+    const Dy: float64 := (cast Box.Rows as float64) * Step * 0.28;
+    if Key = Console.Key.Left then
+      Next.Scene.X := Next.Scene.X - Dx;
+    elsif Key = Console.Key.Right then
+      Next.Scene.X := Next.Scene.X + Dx;
+    elsif Key = Console.Key.Up then
+      Next.Scene.Y := Next.Scene.Y + Dy;
+    elsif Key = Console.Key.Down then
+      Next.Scene.Y := Next.Scene.Y - Dy;
+    elsif Key in [Console.Key.PageUp, Console.Key.PageDown] then
+      const Delta: int64 := if Key = Console.Key.PageUp then
+        32
+      else
+        -32
+      end if;
+      Next.Scene.Iterations := Int.Clamp(Next.Scene.Iterations + Delta, 32, Model.MaxIterations);
+    end if;
+  end if;
+end procedure;
+
+procedure Shortcut(var Next: Model.State; Key: string);
+begin
+  if Key = 'h' then
+    Next.Help := true;
+  elsif Key = 'r' then
+    Next.Scene := Model.Home(Next.Scene.Family);
+  elsif Key in ['+', '-'] then
+    Next.Scene := Zoom(
+      Next.Scene, if Key = '+' then
+        1.0
+      else
+        -1.0
+      end if, 0.0, 0.0
+    );
+  elsif (Next.Scene.Family <> Model.Kind.Newton) and (Key in ['1', '2', '3']) then
+    Next.Scene.Colors := case Key of
+      when '1': Model.Palette.DeepOcean;
+      when '2': Model.Palette.Ember;
+      else Model.Palette.Aurora;
+    end case;
+  elsif Next.Scene.Family = Model.Kind.Julia then
+    case Key of
+      when 'w':
+        Next.Scene.JuliaY := Next.Scene.JuliaY + 0.02;
+      when 's':
+        Next.Scene.JuliaY := Next.Scene.JuliaY - 0.02;
+      when 'a':
+        Next.Scene.JuliaX := Next.Scene.JuliaX - 0.02;
+      when 'd':
+        Next.Scene.JuliaX := Next.Scene.JuliaX + 0.02;
+      else
+        null;
+    end case;
+  end if;
+end procedure;
+
+procedure Pointer(var Next: Model.State; Box: Frames.Bounds; At: Console.Cell; Delta: int64);
+begin
+  const Col: int64 := At.Column - Box.Column;
+  const Row: int64 := At.Row - Box.Row;
+  if (Col < 0) or (Col >= Box.Columns) or (Row < 0) or (Row >= Box.Rows) then
+    return;
+  end if;
+
+  const Step: float64 := Model.PixelStep(Next.Scene, Box.Rows);
+  const X: float64 := ((cast Col as float64) + 0.5 - 0.5 * (cast Box.Columns as float64)) * Step;
+  const Y: float64 := (cast (Box.Rows - 2 * Row - 1) as float64) * Step;
+  if Delta = 0 then
+    Next.InPlot := true;
+    Next.Cursor := Next.Scene.Family;
+    Next.Scene.X := Next.Scene.X + X;
+    Next.Scene.Y := Next.Scene.Y + Y;
+  else
+    const Steps: float64 := Math.Clamp((cast Delta as float64) / 120.0, -16.0, 16.0);
+    Next.Scene := Zoom(Next.Scene, Steps, X, Y);
+  end if;
+end procedure;
+
+function Route(Current: Model.State; Event: Console.Event): Model.State;
 begin
   var Next: Model.State := Current;
-  const Area: Console.Dimensions := Current.Area;
-  case Message of
-    when Console.Event.KeyPressed(Console.Key.Escape, _), Console.Event.InputClosed:
+  const Box: Frames.Bounds := Model.Plot(Current.Area);
+  const Active: boolean := (Box.Rows > 0) and not Current.Help;
+  case Event of
+    when Console.Event.InputClosed:
       Next.Closing := true;
-    when Console.Event.KeyPressed(Console.Key.Home, _):
-      if Model.Usable(Area) then
-        Next.Scene := Model.HomeView(Area);
-      end if;
-    when Console.Event.TextEntered(const InputText: string, const Held: Console.Modifiers):
-      if (InputText in ['q', 'Q']) or (Held.Ctrl and (InputText in ['c', 'C'])) then
-        Next.Closing := true;
-      elsif (InputText in ['r', 'R']) and Model.Usable(Area) then
-        Next.Scene := Model.HomeView(Area);
-      end if;
-    when Console.Event.MouseDown(const Pressed: Console.Button, const At: Console.Cell, _):
-      if (Pressed = Console.Button.Left) and Model.Usable(Area)
-        and (At.Row >= 0) and (At.Row < Area.Rows - 1)
-        and (At.Column >= 0) and (At.Column < Area.Columns)
-      then
-        Next.Scene := Recenter(Current.Scene, Area, At.Column, At.Row);
-      end if;
-    when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, _):
-      if Model.Usable(Area) and (Delta <> 0) then
-        Next.Scene := Zoom(Current.Scene, Area, At.Column, At.Row, Delta);
-      end if;
     when Console.Event.Resized(const Size: Console.Dimensions):
       Next.Area := Size;
-    when Console.Event.KeyPressed(_, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _):
+    when Console.Event.KeyPressed(Console.Key.Escape, _):
+      Next.Closing := not Current.Help;
+      Next.Help := false;
+    when Console.Event.KeyPressed(const Key: Console.Key, _):
+      if Active then
+        KeyPress(var Next, Key, Box);
+      end if;
+    when Console.Event.TextEntered(const Value: string, const Held: Console.Modifiers):
+      const Text: string := Strings.LowerAscii(Value);
+      if (Text = 'q') or (Held.Ctrl and (Text = 'c')) then
+        Next.Closing := true;
+      elsif Active then
+        Shortcut(var Next, Text);
+      end if;
+    when Console.Event.MouseDown(const Button: Console.Button, const At: Console.Cell, _):
+      if Active and (Button = Console.Button.Left) then
+        if (Box.Column > 0) and (At.Column >= 1) and (At.Column < Model.SidebarWidth - 1)
+          and (At.Row >= 1) and (At.Row <= Model.Families.Length())
+        then
+          SelectFamily(var Next, Model.Families[At.Row - 1]);
+        else
+          Pointer(var Next, Box, At, 0);
+        end if;
+      elsif Active and (Button = Console.Button.Middle)
+        and (At.Column >= Box.Column) and (At.Column < Box.Column + Box.Columns)
+        and (At.Row >= Box.Row) and (At.Row < Box.Row + Box.Rows)
+      then
+        Next.Scene := Model.Home(Next.Scene.Family);
+      end if;
+    when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, _):
+      if Active and (Delta <> 0) then
+        Pointer(var Next, Box, At, Delta);
+      end if;
+    when Console.Event.MouseMoved(_, _), Console.Event.MouseUp(_, _, _):
       null;
   end case;
 
-  return Transition(Model := Next);
+  return Next;
+end function;
+
+// Capture only the immutable render parameters. MVU discards replies from replaced jobs.
+function Request(Scene: Model.Camera; Box: Frames.Bounds): Command;
+begin
+  return Command.Start(
+    'render', function(): Message begin
+      return Message.Ready(Rendering.Draw(Scene, Box));
+    end function
+  );
+end function;
+
+// Apply Value to Current. Replace pending work only when the image parameters change.
+public function Update(Current: Model.State; Value: Message): Transition;
+requires Current.Scene.Zoom > 0.0;
+ensures (Next: Transition): Next.Model.Scene.Zoom > 0.0;
+begin
+  var Next: Model.State := Current;
+  case Value of
+    when Message.Ready(const Cells: array of Frames.Cell):
+      Next.Image := Cells;
+      Next.Rendering := false;
+      return Transition(Model := Next);
+    when Message.Input(const Event: Console.Event):
+      Next := Route(Current, Event);
+  end case;
+
+  if (Next.Scene = Current.Scene) and (Next.Area = Current.Area) then
+    return Transition(Model := Next);
+  end if;
+
+  if (Next.Scene.Family <> Current.Scene.Family) or (Next.Area <> Current.Area) then
+    Next.Image := [];
+  end if;
+
+  const Box: Frames.Bounds := Model.Plot(Next.Area);
+  Next.Rendering := Box.Rows > 0;
+  if not Next.Rendering then
+    return Transition(Model := Next, Commands := [Command.Cancel('render')]);
+  end if;
+
+  return Transition(Model := Next, Commands := [Request(Next.Scene, Box)]);
 end function;
 
 end unit;

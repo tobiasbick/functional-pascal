@@ -153,6 +153,8 @@ It checks all 7,424 decoded bytes against the original input.
 `string-periodic` searches 32 KiB of repeated `ab` for an 8 KiB pattern that ends in `cb`.
 It checks a miss and a match at the last possible start.
 `tui-clip` fits a wide character and six ASCII letters into eight cells with a long unused suffix.
+`tui-encode` encodes a full `200×50` true-color half-block frame with `Frames.Encode`.
+`array-parallel` runs repeated `array.GenerateParallel` rounds over independent rows.
 `tree-map` updates existing keys in permutation order and checks both the new values and a snapshot.
 `list-set` writes across page boundaries and checks the original list.
 `list-history` also retains and checks the version before each write.

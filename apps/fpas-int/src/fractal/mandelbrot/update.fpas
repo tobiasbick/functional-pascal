@@ -23,6 +23,10 @@ begin
               M.Params.Imaginary := V;
             when 'Zoom':
               M.Params.Zoom := V;
+            when 'Julia X':
+              M.Params.JuliaReal := V;
+            when 'Julia Y':
+              M.Params.JuliaImag := V;
             else
               null;
           end case;
@@ -38,7 +42,20 @@ begin
               null;
           end case;
         when D.Value.Choice(_, const Selected: int32):
-          M.Params.Palette := Selected;
+          case Row.Label of
+            when 'Fractal':
+              if Selected <> M.Params.Family then
+                M.Params := R.Home(Selected) with
+                  PixelWidth := M.Params.PixelWidth;
+                  PixelHeight := M.Params.PixelHeight;
+                  Smooth := M.Params.Smooth;
+                end with;
+              end if;
+            when 'Palette':
+              M.Params.Palette := Selected;
+            else
+              null;
+          end case;
         when D.Value.Switch(const Enabled: boolean):
           M.Params.Smooth := Enabled;
         when D.Value.Text(_, _), D.Value.Vector(_), D.Value.Color(_):
@@ -52,9 +69,10 @@ procedure Invoke(var M: S.Model; Key: string);
 begin
   case Key of
     when 'reset':
-      M.Params := R.Parameters();
+      M.Params := R.Home(M.Params.Family);
     when 'seahorse':
       M.Params := R.Parameters(
+        Family := R.FamilyMandelbrot,
         PixelWidth := M.Params.PixelWidth, PixelHeight := M.Params.PixelHeight,
         RealPart := -0.745,
         Imaginary := 0.113,
@@ -63,6 +81,7 @@ begin
       );
     when 'elephant':
       M.Params := R.Parameters(
+        Family := R.FamilyMandelbrot,
         PixelWidth := M.Params.PixelWidth, PixelHeight := M.Params.PixelHeight,
         RealPart := 0.285,
         Imaginary := 0.01,

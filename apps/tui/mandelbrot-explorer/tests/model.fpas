@@ -1,0 +1,129 @@
+// [Documentation](../README.md#test)
+
+unit Tests.Model;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Tui.Frames as Frames;
+
+uses Explorer.Model as Model;
+
+@Test.Fact
+procedure FamiliesAndTitlesMatchSidebarOrder();
+begin
+  Assert.Equal(
+    [
+      Model.Kind.Mandelbrot,
+      Model.Kind.Julia,
+      Model.Kind.BurningShip,
+      Model.Kind.Tricorn,
+      Model.Kind.Newton
+    ],
+    Model.Families
+  );
+  Assert.Equal('Mandelbrot', Model.Title(Model.Kind.Mandelbrot));
+  Assert.Equal('Julia', Model.Title(Model.Kind.Julia));
+  Assert.Equal('Burning Ship', Model.Title(Model.Kind.BurningShip));
+  Assert.Equal('Tricorn', Model.Title(Model.Kind.Tricorn));
+  Assert.Equal('Newton', Model.Title(Model.Kind.Newton));
+end procedure;
+
+@Test.Fact
+procedure HomeCamerasMatchEachFamily();
+begin
+  const Mandelbrot: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
+  Assert.Equal(Model.Kind.Mandelbrot, Mandelbrot.Family);
+  Assert.Equal(-0.75, Mandelbrot.X);
+  Assert.Equal(0.0, Mandelbrot.Y);
+  Assert.Equal(2.4, Mandelbrot.BaseSpan);
+  Assert.Equal(1.0, Mandelbrot.Zoom);
+  Assert.Equal(160, Mandelbrot.Iterations);
+  Assert.Equal(Model.Palette.DeepOcean, Mandelbrot.Colors);
+
+  const Julia: Model.Camera := Model.Home(Model.Kind.Julia);
+  Assert.Equal(Model.Kind.Julia, Julia.Family);
+  Assert.Equal(0.0, Julia.X);
+  Assert.Equal(0.0, Julia.Y);
+  Assert.Equal(2.4, Julia.BaseSpan);
+  Assert.Equal(1.0, Julia.Zoom);
+  Assert.Equal(96, Julia.Iterations);
+  Assert.Equal(Model.Palette.DeepOcean, Julia.Colors);
+  Assert.Equal(-0.8, Julia.JuliaX);
+  Assert.Equal(0.156, Julia.JuliaY);
+
+  const Ship: Model.Camera := Model.Home(Model.Kind.BurningShip);
+  Assert.Equal(Model.Kind.BurningShip, Ship.Family);
+  Assert.Equal(-0.45, Ship.X);
+  Assert.Equal(-0.55, Ship.Y);
+  Assert.Equal(2.8, Ship.BaseSpan);
+  Assert.Equal(1.0, Ship.Zoom);
+  Assert.Equal(160, Ship.Iterations);
+  Assert.Equal(Model.Palette.Ember, Ship.Colors);
+
+  const Tricorn: Model.Camera := Model.Home(Model.Kind.Tricorn);
+  Assert.Equal(Model.Kind.Tricorn, Tricorn.Family);
+  Assert.Equal(0.0, Tricorn.X);
+  Assert.Equal(0.0, Tricorn.Y);
+  Assert.Equal(2.8, Tricorn.BaseSpan);
+  Assert.Equal(1.0, Tricorn.Zoom);
+  Assert.Equal(160, Tricorn.Iterations);
+  Assert.Equal(Model.Palette.Aurora, Tricorn.Colors);
+
+  const Newton: Model.Camera := Model.Home(Model.Kind.Newton);
+  Assert.Equal(Model.Kind.Newton, Newton.Family);
+  Assert.Equal(0.0, Newton.X);
+  Assert.Equal(0.0, Newton.Y);
+  Assert.Equal(3.0, Newton.BaseSpan);
+  Assert.Equal(1.0, Newton.Zoom);
+  Assert.Equal(48, Newton.Iterations);
+  Assert.Equal(Model.Palette.DeepOcean, Newton.Colors);
+end procedure;
+
+@Test.Fact
+procedure PlotBoundsRespectLayoutThresholds();
+begin
+  Assert.Equal(Frames.Bounds(), Model.Plot(Console.Dimensions(Columns := 0, Rows := 0)));
+  Assert.Equal(Frames.Bounds(), Model.Plot(Console.Dimensions(Columns := 7, Rows := 4)));
+  Assert.Equal(Frames.Bounds(), Model.Plot(Console.Dimensions(Columns := 8, Rows := 3)));
+  Assert.Equal(
+    Frames.Bounds(Column := 0, Row := 0, Columns := 8, Rows := 3),
+    Model.Plot(Console.Dimensions(Columns := 8, Rows := 4))
+  );
+  Assert.Equal(
+    Frames.Bounds(Column := 0, Row := 0, Columns := 47, Rows := 24),
+    Model.Plot(Console.Dimensions(Columns := 47, Rows := 25))
+  );
+  Assert.Equal(
+    Frames.Bounds(Column := 0, Row := 0, Columns := 80, Rows := 11),
+    Model.Plot(Console.Dimensions(Columns := 80, Rows := 12))
+  );
+  Assert.Equal(
+    Frames.Bounds(Column := 17, Row := 1, Columns := 30, Rows := 5),
+    Model.Plot(Console.Dimensions(Columns := 48, Rows := 13))
+  );
+  Assert.Equal(
+    Frames.Bounds(Column := 17, Row := 1, Columns := 62, Rows := 17),
+    Model.Plot(Console.Dimensions(Columns := 80, Rows := 25))
+  );
+end procedure;
+
+@Test.Fact
+procedure PixelStepScalesWithSpanRowsAndZoom();
+begin
+  const Scene: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
+  Assert.CloseTo(0.1, Model.PixelStep(Scene, 12), 1.0e-12);
+  Assert.CloseTo(
+    0.05,
+    Model.PixelStep(
+      Scene with
+        Zoom := 2.0;
+      end with, 12
+    ),
+    1.0e-12
+  );
+  Assert.CloseTo(0.1, Model.PixelStep(Model.Home(Model.Kind.Newton), 15), 1.0e-12);
+end procedure;
+
+end unit;
+

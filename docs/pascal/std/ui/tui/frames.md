@@ -40,7 +40,8 @@ On a resize event, render the view again with the new dimensions to reflow its l
 The first call clears the screen and writes the visible frame.
 If the terminal or frame changes size, the next call repeats this full redraw.
 Otherwise, the presenter compares the new grid with the grid in `Front`.
-It writes adjacent changed cells together and retains the new grid in `Front`.
+The presenter writes adjacent changed cells together and retains the new grid in `Front`.
+It encodes ANSI bytes directly and omits repeated attributes when only foreground or background colors change.
 If all visible text, cell widths and styles match, it writes nothing.
 A wide grapheme that crosses the right edge appears as a styled blank.
 

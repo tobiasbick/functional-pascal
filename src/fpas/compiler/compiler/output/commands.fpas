@@ -33,7 +33,7 @@ begin
     Artifacts := Artifacts + [
       Incremental.Prepare(
         Exe, Plan.Root.Path, Item.Entry, Item.Output, Graph.CacheDir,
-        Some(Graph), Seed, Optimize, OnBuild
+        Some(Graph), Seed, Optimize, Item.GuiSubsystem, OnBuild
       )
     ];
   end for;

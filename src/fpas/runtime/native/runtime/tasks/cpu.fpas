@@ -147,9 +147,14 @@ begin
   return Mem.LoadU64(Pool, Layout.CpuPoolWidth);
 end function;
 
-// Join the CPU workers before releasing the group's synchronization state.
 @Rt.Routine
-public procedure Close(Pool: Mem.Address);
+function PoolCache(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+@Rt.Routine
+procedure Destroy(Pool: Mem.Address);
 begin
   const Lock: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolLock);
   Sync.Lock(Lock);
@@ -175,11 +180,59 @@ begin
   Mem.Free(Pool);
 end procedure;
 
-// Reserve CPU worker slots and start the first thread. Return NullAddress on failure.
+// Join and release any cached idle CPU worker pool during process shutdown.
+@Rt.Routine
+public procedure Shutdown();
+begin
+  const Cache: Mem.Address := PoolCache();
+  const Pool: Mem.Address := Mem.LoadAddress(Cache, cast 0 as uint64);
+  if Pool = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.StoreAddress(Cache, cast 0 as uint64, Mem.NullAddress);
+  Destroy(Pool);
+end procedure;
+
+// Return an idle owned pool to the cache for reuse, or join and release it.
+@Rt.Routine
+public procedure Close(Pool: Mem.Address);
+begin
+  if (Mem.LoadU8(Pool, Layout.CpuPoolBorrowed) = cast 0 as uint8)
+    and (Mem.LoadU64(Pool, Layout.CpuPoolClosing) = cast 0 as uint64)
+    and (Mem.LoadU64(Pool, Layout.CpuPoolPending) = cast 0 as uint64)
+    and (not Execution.Terminating())
+    and (Mem.LoadAddress(PoolCache(), cast 0 as uint64) = Mem.NullAddress)
+  then
+    Local.ReleaseAll(State.Heap());
+    Mem.StoreAddress(PoolCache(), cast 0 as uint64, Pool);
+    return;
+  end if;
+
+  Destroy(Pool);
+end procedure;
+
+// Reuse a cached pool when available, or reserve slots and start the first thread.
 @Rt.Routine
 public function Open(Maximum: uint64; EntryPoint: Mem.Address): Mem.Address;
 begin
   const Shared: Mem.Address := Threads.IndependentGate();
+  if Shared = Mem.NullAddress then
+    const Cache: Mem.Address := PoolCache();
+    const Cached: Mem.Address := Mem.LoadAddress(Cache, cast 0 as uint64);
+    if Cached <> Mem.NullAddress then
+      Mem.StoreAddress(Cache, cast 0 as uint64, Mem.NullAddress);
+      if (Width(Cached) >= Maximum) and (Mem.LoadAddress(
+        Cached,
+        Layout.CpuPoolEntry
+      ) = EntryPoint)
+      then
+        return Cached;
+      end if;
+
+      Destroy(Cached);
+    end if;
+  end if;
   const Gate: Mem.Address := if Shared = Mem.NullAddress then
     Threads.Open(false, false)
   else

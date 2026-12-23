@@ -272,10 +272,44 @@ begin
   Console.Write('CON_TASK_DONE');
 end procedure;
 
+procedure RunEscSplit();
+begin
+  using const Term: Console.Terminal := Console.OpenTerminal().Unwrap();
+  Console.Write('CON_SPLIT_READY');
+  discard Timers.Sleep(Time.FromMilliseconds(200)).Unwrap();
+  const Wheel: Console.Event := Console.Event.MouseWheel(
+    120,
+    Console.Cell(Column := 49, Row := 11),
+    Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+  );
+  var SawWheel: boolean := false;
+  for Attempt: int64 := 1 to 3 do
+    const Ev: option of Console.Event := Console.ReadEvent(Term, 0).Unwrap();
+    if Ev = Some(Wheel) then
+      SawWheel := true;
+      break;
+    end if;
+
+    if Ev is Some(Console.Event.KeyPressed(Console.Key.Escape, _)) then
+      panic('Escape sequence split into standalone Escape');
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(80)).Unwrap();
+  end for;
+
+  if not SawWheel then
+    panic('Did not decode SGR mouse wheel event');
+  end if;
+
+  Console.Write('CON_SPLIT_DONE');
+end procedure;
+
 begin
   const Args: array of string := Process.Arguments();
   if (Args.Length() = 1) and (Args[0] = 'panic') then
     RunPanic();
+  elsif (Args.Length() = 1) and (Args[0] = 'esc-split') then
+    RunEscSplit();
   elsif (Args.Length() = 1) and (Args[0] = 'task-cancel') then
     RunInTask(true);
   elsif (Args.Length() = 1) and (Args[0] = 'task-input') then

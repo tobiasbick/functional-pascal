@@ -1,19 +1,23 @@
-# Mandelbrot Explorer
+# Fractal Explorer
 
-Explore the Mandelbrot set in an interactive terminal. The program draws two
-pixels per cell with a half-block glyph and separate foreground and background
-colors. The explorer computes rows with `array.GenerateParallel` and writes them to the terminal in order.
-The status row shows the center coordinates, view width, and iteration limit.
+Explore Mandelbrot, Julia, Burning Ship, Tricorn and the Newton basins of `z³ − 1`.
+Use an 80 × 25 terminal for the family list, a 62 × 17 image and the full status panel.
+The panel shows the center, palette, iteration limit, zoom and render state.
+For Julia, it also shows the complex constant.
+
+Press Down and Enter to open Julia. Press Tab to focus the image.
+Use the arrow keys to pan. Press W to change the pattern, then R to reset it.
 
 ## Structure
 
-The [terminal host](src/main.fpas) owns the terminal and the `Std.Ui.Mvu`
-session. It dispatches events in order and paints once per input batch.
-The [explorer library](src/explorer.fpasproj) has three parts for its single screen.
+The [terminal host](src/main.fpas) owns the `Std.Ui.Mvu` session and its background runner.
+It processes input in batches and presents changed cells with `Std.Ui.Tui.Frames`.
+The [explorer library](src/explorer.fpasproj) contains four units.
 
-- [Model](src/explorer/model.fpas) stores the viewport and terminal dimensions and maps cells to the complex plane.
-- [Update](src/explorer/update.fpas) handles input and returns the next state without terminal I/O.
-- [View](src/explorer/view.fpas) calculates colors and builds the output frame.
+- [Model](src/explorer/model.fpas) defines the cameras, plot bounds and sample spacing.
+- [Update](src/explorer/update.fpas) routes input and replaces the render job when the camera or terminal size changes.
+- [Rendering](src/explorer/rendering.fpas) computes each row with `array.GenerateParallel` as packed RGB values before materializing half-block cells.
+- [View](src/explorer/view.fpas) combines the last complete image with the family list, status panel and help.
 
 ## Build and run
 
@@ -21,14 +25,14 @@ Use the native FPAS SDK and a terminal that supports 24-bit colors and mouse
 reporting. From this directory, build the app and start its executable.
 
 ```sh
-fpas build mandelbrot-explorer.fpasproj
+fpas build --release mandelbrot-explorer.fpasproj
 ./mandelbrot-explorer
 ```
 
 In PowerShell on Windows, run these commands from the same directory.
 
 ```powershell
-fpas.exe build mandelbrot-explorer.fpasproj
+fpas.exe build --release mandelbrot-explorer.fpasproj
 .\mandelbrot-explorer.exe
 ```
 
@@ -38,13 +42,25 @@ fpas.exe build mandelbrot-explorer.fpasproj
 
 | Input | Action |
 | --- | --- |
-| Mouse wheel | Zoom around the pointer. |
-| Left click | Center the selected point. |
-| Home or `r` | Reset the view to fit the terminal. |
-| `q`, Escape, or Ctrl+C | Close the explorer and restore the terminal. |
+| Up or Down in the list | Browse families without changing the image. |
+| Enter or left click in the list | Select a family. A different family opens at its initial view. |
+| Tab or Shift+Tab | Switch between the list and the image. |
+| Arrow keys in the image | Pan by 14% of the visible width or height. |
+| Left click in the image | Center the selected point and focus the image. |
+| Mouse wheel in the image | Zoom around the pointer. |
+| `+` or `-` | Zoom around the center. Each step changes magnification by a factor of 1.25. |
+| Page Up or Page Down in the image | Change the iteration limit by 32 within the range 32 to 2048. |
+| `1`, `2` or `3` | Select Deep Ocean, Ember or Aurora. Newton uses fixed colors for its three roots. |
+| `A` or `D` in Julia | Decrease or increase the real part of the constant by 0.02. |
+| `W` or `S` in Julia | Increase or decrease the imaginary part by 0.02. |
+| `R`, Home or middle click in the image | Restore the initial camera, palette and iteration limit of the active family. |
+| `H` | Open help. Escape closes help and restores focus. |
+| `Q`, Ctrl+C or Escape outside help | Close the explorer and restore the terminal. |
 
-Resize the terminal to redraw the current view. The picture requires at
-least eight columns and four rows. Smaller terminals ignore mouse input.
+Zoom ranges from 0.25× to 1,000,000×. Resizing preserves the camera.
+Below 48 columns or 13 rows, the explorer shows a compact status row.
+Use Tab to switch focus and the keyboard to select a family in this layout.
+Below eight columns or four rows, the explorer pauses rendering until the terminal grows.
 
 ## Test
 
@@ -58,9 +74,11 @@ fpas test mandelbrot-explorer.workspace
 Set `FPAS_APP_TEST_COMPILER` to an absolute compiler path to select the SDK
 for nested builds. By default the tests use `fpas` from `PATH`.
 
-The [update tests](tests/update.fpas) cover exit messages and mouse input while the screen is too small.
-The [integration tests](tests/terminal.fpas) build the app in a temporary directory and drive it with
-`Std.Test.Terminal`. They check rendering, resize, reset, and exit.
-On Linux, they also check mouse zoom, coordinate precision, 24-bit colors,
-and terminal restoration.
+The [model tests](tests/model.fpas) check the families, initial cameras, plot bounds and sample spacing.
+The [rendering tests](tests/rendering.fpas) check half-block cells, palettes, interior checks, symmetry, Julia constants, Newton singularity handling and extreme limits.
+The [update tests](tests/update.fpas) check navigation, camera limits, pointer coordinates, help blocking and replacement or cancellation of render jobs.
+The [frame tests](tests/view.fpas) check all five families, full, compact and tiny layouts, focus styling, help and the three Newton root colors.
+The [terminal test](tests/terminal.fpas) builds the app and drives it with `Std.Test.Terminal`.
+It checks keyboard controls, all five families, help, resize and exit.
+On Linux, it also checks mouse input, 24-bit colors and terminal restoration.
 [Test project](tests/mandelbrot-explorer-tests.fpasproj)

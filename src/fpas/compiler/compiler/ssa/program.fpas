@@ -233,6 +233,8 @@ public type Module = record
   public Debugging: boolean := false;
   // True when whole-program optimizations and register calling conventions are enabled.
   public Optimize: boolean := true;
+  // True to emit a Windows GUI subsystem executable with no console window.
+  public GuiSubsystem: boolean := false;
   // UTF-8 byte payloads of all interned program and runtime archive strings.
   public Strings: array of array of uint8 := [];
   // Non-primitive type descriptors indexed by TypeId - FirstDescriptor.

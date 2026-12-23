@@ -1,0 +1,190 @@
+// [Documentation](../../README.md#structure)
+
+unit Explorer.Rendering;
+
+uses Std.Math as Math;
+uses Std.Math.Integer as Int;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+
+uses Explorer.Model as Model;
+
+const Ocean: array of int64 := [$051025, $143F79, $1884B3, $51C9D4, $DCF7F4];
+const Ember: array of int64 := [$300909, $9E2A15, $E16D1C, $FFC25E, $FFF2D3];
+const Aurora: array of int64 := [$12122D, $553D95, $407DAD, $3AC9A4, $DCF5C2];
+const Roots: array of int64 := [$E88167, $6FC393, $749CEB];
+const InteriorRgb: int64 := $080D19;
+
+function Blend(A: int64; B: int64; Amount: float64): int64;
+  function Channel(Shift: int64): int64;
+  begin
+    const Start: int64 := (A shr Shift) and 255;
+    const Target: int64 := (B shr Shift) and 255;
+    return cast Math.Truncate(
+      (cast Start as float64) + (cast (Target - Start) as float64) * Amount
+    ) as int64;
+  end function;
+
+begin
+  return (Channel(16) shl 16) or (Channel(8) shl 8) or Channel(0);
+end function;
+
+function Unpack(Packed: int64): Tui.Rgb;
+begin
+  return Tui.Rgb(
+    Red := cast ((Packed shr 16) and 255) as uint8,
+    Green := cast ((Packed shr 8) and 255) as uint8,
+    Blue := cast (Packed and 255) as uint8
+  );
+end function;
+
+// For z³ - 1 the Newton step reduces to (2z + 1/z²) / 3.
+function Newton(X: float64; Y: float64; Limit: int64): int64;
+begin
+  var Re: float64 := X;
+  var Im: float64 := Y;
+  for N: int64 := 0 to Limit - 1 do
+    const R2: float64 := Re * Re - Im * Im;
+    const I2: float64 := 2.0 * Re * Im;
+    const Den: float64 := R2 * R2 + I2 * I2;
+    if Den < 1.0e-12 then
+      return InteriorRgb;
+    end if;
+
+    const NextX: float64 := (2.0 * Re + R2 / Den) / 3.0;
+    const NextY: float64 := (2.0 * Im - I2 / Den) / 3.0;
+    const Dx: float64 := NextX - Re;
+    const Dy: float64 := NextY - Im;
+    if Dx * Dx + Dy * Dy < 1.0e-6 then
+      const Root: int64 := if NextX > 0.0 then
+        0
+      elsif NextY > 0.0 then
+        1
+      else
+        2
+      end if;
+      return Blend(InteriorRgb, Roots[Root], 0.18 + 0.82 * Math.Exp(-0.09 * (cast N as float64)));
+    end if;
+
+    Re := NextX;
+    Im := NextY;
+  end for;
+
+  return InteriorRgb;
+end function;
+
+// Skip the main cardioid and period-two bulb only in the Mandelbrot plane.
+function Inside(X: float64; Y: float64): boolean;
+begin
+  const Shifted: float64 := X - 0.25;
+  const Dist: float64 := Shifted * Shifted + Y * Y;
+  const Bulb: float64 := X + 1.0;
+  return (Dist * (Dist + Shifted) <= 0.25 * Y * Y) or (Bulb * Bulb + Y * Y <= 0.0625);
+end function;
+
+function ColorAt(Scene: Model.Camera; X: float64; Y: float64; Ramp: array of int64): int64;
+begin
+  if Scene.Family = Model.Kind.Newton then
+    return Newton(X, Y, Scene.Iterations);
+  end if;
+
+  if (Scene.Family = Model.Kind.Mandelbrot) and Inside(X, Y) then
+    return InteriorRgb;
+  end if;
+
+  var Re: float64 := 0.0;
+  var Im: float64 := 0.0;
+  var Cr: float64 := X;
+  var Ci: float64 := Y;
+  if Scene.Family = Model.Kind.Julia then
+    Re := X;
+    Im := Y;
+    Cr := Scene.JuliaX;
+    Ci := Scene.JuliaY;
+  end if;
+
+  var N: int64 := 0;
+  while (N < Scene.Iterations) and (Re * Re + Im * Im <= 256.0) do
+    const Square: float64 := Re * Re - Im * Im;
+    const Cross: float64 := 2.0 * Re * Im;
+    Im := Ci + (if Scene.Family = Model.Kind.BurningShip then
+      Math.Abs(Cross)
+    elsif Scene.Family = Model.Kind.Tricorn then
+      -Cross
+    else
+      Cross
+    end if);
+    Re := Square + Cr;
+    N := N + 1;
+  end while;
+
+  if N = Scene.Iterations then
+    return InteriorRgb;
+  end if;
+
+  const Smooth: float64 := (cast N as float64) + 1.0 - Math.Log2(0.5 * Math.Log(Re * Re + Im * Im));
+  const Phase: float64 := Math.Abs(Math.Remainder(Smooth / 10.0, 2.0)) * 4.0;
+  const Index: int64 := Int.Min(cast Math.Floor(Phase) as int64, 3);
+  return Blend(Ramp[Index], Ramp[Index + 1], Phase - (cast Index as float64));
+end function;
+
+// Draw Scene in Box. Compute each row as packed RGB integers before materializing cells.
+public function Draw(Scene: Model.Camera; Box: Frames.Bounds): array of Frames.Cell;
+requires (Box.Columns > 0) and (Box.Rows > 0) and (Scene.Iterations > 0);
+requires (Scene.BaseSpan > 0.0) and (Scene.Zoom > 0.0);
+ensures (Image: array of Frames.Cell): Image.Length() = Box.Columns * Box.Rows;
+begin
+  const Ramp: array of int64 := case Scene.Colors of
+    when Model.Palette.DeepOcean: Ocean;
+    when Model.Palette.Ember: Ember;
+    when Model.Palette.Aurora: Aurora;
+  end case;
+  const Step: float64 := Model.PixelStep(Scene, Box.Rows);
+  const Left: float64 := Scene.X + (0.5 - 0.5 * (cast Box.Columns as float64)) * Step;
+  const Rows: array of array of int64 := array.GenerateParallel(
+    Box.Rows, function(Row: int64): array of int64 begin
+      const Top: float64 := Scene.Y + ((cast (Box.Rows - 2 * Row) as float64) - 0.5) * Step;
+      const Bottom: float64 := Top - Step;
+      var Line: array of int64 := array.CreateFilled(Box.Columns, 0);
+      for Column: int64 := 0 to Box.Columns - 1 do
+        const X: float64 := Left + (cast Column as float64) * Step;
+        const TopRgb: int64 := ColorAt(Scene, X, Top, Ramp);
+        const BottomRgb: int64 := ColorAt(Scene, X, Bottom, Ramp);
+        Line[Column] := (TopRgb shl 24) or BottomRgb;
+      end for;
+
+      return Line;
+    end function
+  );
+
+  const InteriorCell: Frames.Cell := Frames.Cell(
+    Text := '▀',
+    Appearance := Tui.Style(
+      Foreground := Some(Unpack(InteriorRgb)),
+      Background := Some(Unpack(InteriorRgb))
+    )
+  );
+  const InteriorPair: int64 := (InteriorRgb shl 24) or InteriorRgb;
+  var Image: array of Frames.Cell := array.CreateFilled(Box.Columns * Box.Rows, InteriorCell);
+  for Row: int64 := 0 to Box.Rows - 1 do
+    const Line: array of int64 := Rows[Row];
+    const Start: int64 := Row * Box.Columns;
+    for Column: int64 := 0 to Box.Columns - 1 do
+      const Pair: int64 := Line[Column];
+      if Pair <> InteriorPair then
+        Image[Start + Column] := Frames.Cell(
+          Text := '▀',
+          Appearance := Tui.Style(
+            Foreground := Some(Unpack(Pair shr 24)),
+            Background := Some(Unpack(Pair and $FFFFFF))
+          )
+        );
+      end if;
+    end for;
+  end for;
+
+  return Image;
+end function;
+
+end unit;
+

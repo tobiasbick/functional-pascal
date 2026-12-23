@@ -51,7 +51,7 @@ begin
   return Wire.Words([Layout[SectionStart(Index) + 1], Size]);
 end function;
 
-function OptionalHeader(Layout: array of int64): array of uint8;
+function OptionalHeader(Layout: array of int64; GuiSubsystem: boolean): array of uint8;
 begin
   const Text: int64 := Layout[SectionStart(0) + 2];
   var Data: int64 := 0;
@@ -60,11 +60,16 @@ begin
   end for;
 
   const TextRva: int64 := Layout[SectionStart(0) + 1];
-  // PE32+ magic, console subsystem, and high entropy, dynamic base, NX, and terminal server flags.
+  const Subsystem: int64 := if GuiSubsystem then
+    $81600002
+  else
+    $81600003
+  end if;
+  // PE32+ magic, console or GUI subsystem, and high entropy, dynamic base, NX, and terminal server flags.
   const Fields: array of uint8 := Wire.Words(
     [$20b, Text, Data, 0, TextRva, TextRva]
   ) + Wire.I64($140000000) +
-    Wire.Words([SectionAlignment, FileAlignment, 6, 0, 6, 0, Layout[1], Layout[0], 0, $81600003]);
+    Wire.Words([SectionAlignment, FileAlignment, 6, 0, 6, 0, Layout[1], Layout[0], 0, Subsystem]);
   // Reserve room for recursive frames with inline objects. Commit one page initially.
   const Sizes: array of uint8 := Wire.I64(
     $800000
@@ -84,7 +89,7 @@ end function;
 // Encode the PE32+ headers for the linked Layout, padded to the section data offset.
 // Layout contains the header size, image size, import size, and four words per section.
 // Each section gives its virtual size, RVA, raw size, and raw file offset.
-public function Header(Layout: array of int64): array of uint8;
+public function Header(Layout: array of int64; GuiSubsystem: boolean): array of uint8;
 requires Layout.Length() = FirstSection + SectionCount * SectionWords;
 begin
   const DosHeader: array of uint8 := 'MZ'.ToUtf8Bytes() + Zeros(58) + Wire.U32(PeOffset) + Zeros(
@@ -109,7 +114,10 @@ begin
       $00220000 or OptionalSize
     ]
   );
-  const Headers: array of uint8 := DosHeader + Coff + OptionalHeader(Layout) + Sections;
+  const Headers: array of uint8 := DosHeader + Coff + OptionalHeader(
+    Layout,
+    GuiSubsystem
+  ) + Sections;
   return Headers + Zeros(Layout[0] - Headers.Length());
 end function;
 

@@ -1,0 +1,225 @@
+// [Documentation](../README.md#test)
+
+unit Tests.Rendering;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+
+uses Explorer.Model as Model;
+uses Explorer.Update as Actions;
+
+const Inside: Tui.Rgb := Tui.Rgb(Red := 8, Green := 13, Blue := 25);
+const Normal: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
+
+function RenderImage(Scene: Model.Camera; Area: Console.Dimensions): array of Frames.Cell;
+begin
+  const Seed: Model.State := Model.State(
+    Scene := Scene,
+    Area := Console.Dimensions(Columns := Area.Columns + 1, Rows := Area.Rows)
+  );
+  const Change: Actions.Transition := Actions.Update(
+    Seed,
+    Actions.Message.Input(Console.Event.Resized(Area))
+  );
+  Assert.Single(Change.Commands);
+  case Change.Commands[0] of
+    when Mvu.Command.Start(const Id: string, const Draw: function(): Actions.Message):
+      Assert.Equal('render', Id);
+      return Actions.Update(Change.Model, Draw()).Model.Image;
+    when Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
+      panic('Expected a render job');
+  end case;
+end function;
+
+procedure AssertValidCells(Image: array of Frames.Cell; Box: Frames.Bounds);
+begin
+  Assert.Count(Box.Columns * Box.Rows, Image);
+  for Cell: Frames.Cell in Image do
+    Assert.Equal('▀', Cell.Text);
+    Assert.IsTrue(Cell.Appearance.Foreground is Some(_));
+    Assert.IsTrue(Cell.Appearance.Background is Some(_));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure EveryCellUsesHalfBlockWithTrueColor();
+begin
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  for Family: Model.Kind in Model.Families do
+    AssertValidCells(RenderImage(Model.Home(Family), Normal), Box);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure PalettesProduceDistinctImagesAndNewtonIgnoresThem();
+begin
+  const Base: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
+  const Ocean: array of Frames.Cell := RenderImage(
+    Base with
+      Colors := Model.Palette.DeepOcean;
+    end with, Normal
+  );
+  const Ember: array of Frames.Cell := RenderImage(
+    Base with
+      Colors := Model.Palette.Ember;
+    end with, Normal
+  );
+  const Aurora: array of Frames.Cell := RenderImage(
+    Base with
+      Colors := Model.Palette.Aurora;
+    end with, Normal
+  );
+  Assert.NotEqual(Ocean, Ember);
+  Assert.NotEqual(Ember, Aurora);
+  Assert.NotEqual(Ocean, Aurora);
+
+  const Newton: Model.Camera := Model.Home(Model.Kind.Newton);
+  const NewtonOcean: array of Frames.Cell := RenderImage(
+    Newton with
+      Colors := Model.Palette.DeepOcean;
+    end with, Normal
+  );
+  const NewtonEmber: array of Frames.Cell := RenderImage(
+    Newton with
+      Colors := Model.Palette.Ember;
+    end with, Normal
+  );
+  const NewtonAurora: array of Frames.Cell := RenderImage(
+    Newton with
+      Colors := Model.Palette.Aurora;
+    end with, Normal
+  );
+  Assert.Equal(NewtonOcean, NewtonEmber);
+  Assert.Equal(NewtonOcean, NewtonAurora);
+end procedure;
+
+@Test.Fact
+procedure MandelbrotCardioidAndPeriodTwoBulbStayInterior();
+begin
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  const Cardioid: array of Frames.Cell := RenderImage(Model.Home(Model.Kind.Mandelbrot), Normal);
+  const Center: Frames.Cell := Cardioid[(Box.Rows div 2) * Box.Columns + Box.Columns div 2];
+  Assert.Equal(Some(Inside), Center.Appearance.Foreground);
+  Assert.Equal(Some(Inside), Center.Appearance.Background);
+
+  const BulbScene: Model.Camera := Model.Home(Model.Kind.Mandelbrot) with
+    X := -1.0;
+    Y := 0.0;
+  end with;
+  const Bulb: array of Frames.Cell := RenderImage(BulbScene, Normal);
+  const BulbCenter: Frames.Cell := Bulb[(Box.Rows div 2) * Box.Columns + Box.Columns div 2];
+  Assert.Equal(Some(Inside), BulbCenter.Appearance.Foreground);
+  Assert.Equal(Some(Inside), BulbCenter.Appearance.Background);
+end procedure;
+
+@Test.Fact
+procedure TricornIsSymmetricAndBurningShipIsAsymmetric();
+begin
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  const Tricorn: array of Frames.Cell := RenderImage(Model.Home(Model.Kind.Tricorn), Normal);
+  for Row: int64 := 0 to Box.Rows - 1 do
+    for Col: int64 := 0 to Box.Columns - 1 do
+      const TopCell: Frames.Cell := Tricorn[Row * Box.Columns + Col];
+      const MirrorCell: Frames.Cell := Tricorn[(Box.Rows - 1 - Row) * Box.Columns + Col];
+      Assert.Equal(TopCell.Appearance.Foreground, MirrorCell.Appearance.Background);
+    end for;
+  end for;
+
+  const CenteredShip: Model.Camera := Model.Home(Model.Kind.BurningShip) with
+    X := 0.0;
+    Y := 0.0;
+  end with;
+  const Ship: array of Frames.Cell := RenderImage(CenteredShip, Normal);
+  var Differs: boolean := false;
+  for Row: int64 := 0 to Box.Rows - 1 do
+    for Col: int64 := 0 to Box.Columns - 1 do
+      if Ship[Row * Box.Columns + Col].Appearance.Foreground <> Ship[
+        (Box.Rows - 1 - Row) *
+        Box.Columns + Col
+      ].Appearance.Background
+      then
+        Differs := true;
+      end if;
+    end for;
+  end for;
+
+  Assert.IsTrue(Differs);
+end procedure;
+
+@Test.Fact
+procedure JuliaRespondsToConstantAndHandlesFarEscape();
+begin
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  const DefaultJulia: Model.Camera := Model.Home(Model.Kind.Julia);
+  const First: array of Frames.Cell := RenderImage(DefaultJulia, Normal);
+  const Shifted: array of Frames.Cell := RenderImage(
+    DefaultJulia with
+      JuliaX := -0.4;
+      JuliaY := 0.6;
+    end with, Normal
+  );
+  Assert.NotEqual(First, Shifted);
+
+  const Far: array of Frames.Cell := RenderImage(
+    DefaultJulia with
+      X := 40.0;
+      Y := 40.0;
+    end with, Normal
+  );
+  AssertValidCells(Far, Box);
+  Assert.NotEqual(Some(Inside), Far[0].Appearance.Foreground);
+end procedure;
+
+@Test.Fact
+procedure NewtonHandlesSingularityAndSingleIteration();
+begin
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 81, Rows := 25);
+  const Box: Frames.Bounds := Model.Plot(Area);
+  const Base: Model.Camera := Model.Home(Model.Kind.Newton);
+  const Step: float64 := Model.PixelStep(Base, Box.Rows);
+  const AtOrigin: array of Frames.Cell := RenderImage(
+    Base with
+      X := 0.0;
+      Y := -0.5 * Step;
+    end with, Area
+  );
+  const Mid: Frames.Cell := AtOrigin[(Box.Rows div 2) * Box.Columns + Box.Columns div 2];
+  Assert.Equal(Some(Inside), Mid.Appearance.Foreground);
+
+  const OneStep: array of Frames.Cell := RenderImage(
+    Base with
+      Iterations := 1;
+    end with, Area
+  );
+  AssertValidCells(OneStep, Box);
+end procedure;
+
+@Test.Fact
+procedure ExtremeZoomAndIterationsRenderCleanly();
+begin
+  const Box: Frames.Bounds := Model.Plot(Normal);
+  const Base: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
+  AssertValidCells(
+    RenderImage(
+      Base with
+        Zoom := Model.MinZoom;
+        Iterations := 32;
+      end with, Normal
+    ), Box
+  );
+  AssertValidCells(
+    RenderImage(
+      Base with
+        Zoom := Model.MaxZoom;
+        Iterations := Model.MaxIterations;
+      end with, Normal
+    ), Box
+  );
+end procedure;
+
+end unit;
+

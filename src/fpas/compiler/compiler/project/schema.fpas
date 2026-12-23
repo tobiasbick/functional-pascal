@@ -10,7 +10,7 @@ uses Compiler.Workspace.ProjectModel as Model;
 // Recognized project fields before the reader knows the project kind.
 public const ProjectFields: array of string := [
   'version', 'name', 'kind', 'standard', 'root', 'namespaces', 'exports', 'references',
-  'entry', 'output', 'entries', 'outputDir', 'cacheDir'
+  'entry', 'output', 'subsystem', 'entries', 'outputDir', 'cacheDir'
 ];
 
 // Recognized workspace fields.
@@ -21,9 +21,9 @@ public function Forbidden(Kind: string): array of string;
 requires Kind in ['units', 'program', 'tests'];
 begin
   return case Kind of
-    when 'units': ['entry', 'output', 'entries', 'outputDir'];
+    when 'units': ['entry', 'output', 'subsystem', 'entries', 'outputDir'];
     when 'program': ['standard', 'exports', 'entries', 'outputDir'];
-    else ['standard', 'exports', 'entry', 'output'];
+    else ['standard', 'exports', 'entry', 'output', 'subsystem'];
   end case;
 end function;
 
@@ -47,6 +47,8 @@ begin
     return '{"type":"array","uniqueItems":true,"items":' + Text + Minimum + '}';
   elsif Key = 'root' then
     return '{"type":"string","minLength":1,"default":"."}';
+  elsif Key = 'subsystem' then
+    return '{"type":"string","enum":["console","gui"],"default":"console"}';
   elsif Key = 'cacheDir' then
     return '{"type":"string","minLength":1,"default":' + Json.Quote(Model.DefaultCacheName) + '}';
   end if;

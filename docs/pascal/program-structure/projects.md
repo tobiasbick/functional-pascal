@@ -22,6 +22,7 @@ and duplicate object keys are errors.
 | `references` string array | optional | optional | optional | Direct library paths, for example `["app/logic.fpasproj"]`. Defaults to `[]`. |
 | `entry` string | forbidden | required | forbidden | Program source, for example `"main.fpas"`. |
 | `output` string | forbidden | optional | forbidden | Executable path, for example `"out/demo.exe"`. Defaults to the platform executable name beside the manifest. |
+| `subsystem` string | forbidden | optional | forbidden | Windows PE subsystem: `"console"` (default) or `"gui"`. `"gui"` hides the console window on Windows and is ignored on Linux. |
 | `entries` string array | forbidden | forbidden | optional | Nonempty standalone program list, for example `["smoke.fpas"]`. Omit for annotated tests. |
 | `cacheDir` string | optional | optional | optional | Persistent compiler cache. Defaults to `".build"` for a direct build. |
 | `outputDir` string | forbidden | forbidden | optional | Directory for test executables from `fpas build`, for example `"out"`. Defaults to the manifest directory. |

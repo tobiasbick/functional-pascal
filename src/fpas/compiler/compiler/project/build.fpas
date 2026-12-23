@@ -17,6 +17,8 @@ public type Executable = record
   public Entry: string;
   // Destination of the executable.
   public Output: string;
+  // Emit a Windows GUI subsystem executable with no console window.
+  public GuiSubsystem: boolean := false;
 end record;
 
 // Build targets for one selected project.
@@ -73,7 +75,7 @@ begin
             Root.Output
           end if;
       end case;
-      return [Executable(Entry := Root.Entry, Output := Output)];
+      return [Executable(Entry := Root.Entry, Output := Output, GuiSubsystem := Root.GuiSubsystem)];
     when Model.ProjectKind.Tests:
       const Directory: string := case Override of
         when Some(const Path: string): Path;

@@ -38,6 +38,8 @@ public type ProjectSpec = record
   public Entry: string := '';
   // Explicit program image path, if configured.
   public Output: string := '';
+  // Emit a Windows GUI subsystem executable with no console window.
+  public GuiSubsystem: boolean := false;
   // Test program entry paths, if declared.
   public Entries: array of string := [];
   // Explicit output directory for standalone test programs.

@@ -1,0 +1,218 @@
+// [Documentation](../README.md#test)
+
+unit Tests.View;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+
+uses Explorer.Model as Model;
+uses Explorer.Update as Actions;
+uses Explorer.View as View;
+
+const Held: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+function Complete(Change: Actions.Transition): Model.State;
+begin
+  Assert.Single(Change.Commands);
+  case Change.Commands[0] of
+    when Mvu.Command.Start(const Id: string, const Draw: function(): Actions.Message):
+      Assert.Equal('render', Id);
+      return Actions.Update(Change.Model, Draw()).Model;
+    when Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
+      panic('Expected a render job');
+  end case;
+end function;
+
+function Choose(State: Model.State; Row: int64): Model.State;
+begin
+  const At: Console.Cell := Console.Cell(Column := 2, Row := Row);
+  const Event: Console.Event := Console.Event.MouseDown(Console.Button.Left, At, Held);
+  return Complete(Actions.Update(State, Actions.Message.Input(Event)));
+end function;
+
+procedure CheckFooter(Frame: View.Picture);
+begin
+  const Top: int64 := Frame.Area.Rows - 6;
+  Assert.StartsWith('╭ Status ', Frames.Line(Frame, Top).Unwrap());
+  Assert.EndsWith('╮', Frames.Line(Frame, Top).Unwrap());
+  for Row: int64 := Top + 1 to Top + 4 do
+    const Line: string := Frames.Line(Frame, Row).Unwrap();
+    Assert.StartsWith('│ ', Line);
+    Assert.EndsWith(' │', Line);
+  end for;
+
+  Assert.ContainsText('Iterations PgUp/PgDn', Frames.Line(Frame, Top + 2).Unwrap());
+  Assert.ContainsText('Zoom       +/-', Frames.Line(Frame, Top + 3).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure LayoutAndEscapeTimeFamilies();
+begin
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
+  const First: Model.State := Complete(
+    Actions.Update(Model.State(), Actions.Message.Input(Console.Event.Resized(Area)))
+  );
+  const Frame: View.Picture := View.Render(First);
+  CheckFooter(Frame);
+  Assert.StartsWith('╭ Fractals ', Frames.Line(Frame, 0).Unwrap());
+  Assert.ContainsText('╭ Mandelbrot ', Frames.Line(Frame, 0).Unwrap());
+  Assert.Count(5, Frame.Targets);
+  Assert.IsTrue(Frame.Targets[0].Focused);
+  Assert.Equal(Model.Kind.Mandelbrot, Frame.Targets[0].Message);
+  Assert.Equal(Frames.Bounds(Column := 17, Row := 1, Columns := 62, Rows := 17), Model.Plot(Area));
+  Assert.ContainsText('Ready   Center (-0.75, 0)   Deep Ocean', Frames.Line(Frame, 20).Unwrap());
+  Assert.ContainsText('160 / 2048', Frames.Line(Frame, 21).Unwrap());
+  Assert.ContainsText('1×', Frames.Line(Frame, 22).Unwrap());
+  Assert.ContainsText(
+    'Tab: image   Wheel zoom   Click center   R reset   H help   Esc quit',
+    Frames.Line(Frame, 23).Unwrap()
+  );
+
+  const Center: Frames.Cell := Frame.Grid[9 * Area.Columns + 48];
+  const Inside: Tui.Rgb := Tui.Rgb(Red := 8, Green := 13, Blue := 25);
+  Assert.Equal('▀', Center.Text);
+  Assert.Equal(Some(Inside), Center.Appearance.Foreground);
+  Assert.Equal(Some(Inside), Center.Appearance.Background);
+  const Corner: Frames.Cell := Frame.Grid[Area.Columns + 17];
+  Assert.NotEqual(Corner.Appearance.Foreground, Corner.Appearance.Background);
+
+  const Julia: Model.State := Choose(First, 2);
+  Assert.ContainsText('Deep Ocean   c (-0.8, 0.156)', Frames.Line(View.Render(Julia), 20).Unwrap());
+  const Ship: Model.State := Choose(Julia, 3);
+  Assert.ContainsText('Center (-0.45, -0.55)   Ember', Frames.Line(View.Render(Ship), 20).Unwrap());
+  const Tricorn: Model.State := Choose(Ship, 4);
+  Assert.ContainsText('Center (0, 0)   Aurora', Frames.Line(View.Render(Tricorn), 20).Unwrap());
+  Assert.NotEqual(First.Image, Julia.Image);
+  Assert.NotEqual(Julia.Image, Ship.Image);
+  Assert.NotEqual(Ship.Image, Tricorn.Image);
+end procedure;
+
+@Test.Fact
+procedure NewtonBasinsSurviveResize();
+begin
+  const State: Model.State := Model.State(Area := Console.Dimensions(Columns := 80, Rows := 25));
+  const Newton: Model.State := Choose(State, 5);
+  const Palette: Console.Event := Console.Event.TextEntered('2', Held);
+  Assert.Equal(Newton, Actions.Update(Newton, Actions.Message.Input(Palette)).Model);
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 74, Rows := 22);
+  const Change: Actions.Transition := Actions.Update(
+    Newton,
+    Actions.Message.Input(Console.Event.Resized(Area))
+  );
+  Assert.Empty(Change.Model.Image);
+  const Frame: View.Picture := View.Render(Complete(Change));
+  CheckFooter(Frame);
+  Assert.ContainsText('Root basins', Frames.Line(Frame, 17).Unwrap());
+  const Box: Frames.Bounds := Model.Plot(Area);
+  Assert.Equal(56, Box.Columns);
+  Assert.Equal(14, Box.Rows);
+  const Middle: int64 := (Box.Row + Box.Rows div 2) * Area.Columns + Box.Column + Box.Columns div 2;
+  const Red: Tui.Rgb := Frame.Grid[Middle + 10].Appearance.Foreground.Unwrap();
+  const Green: Tui.Rgb := Frame.Grid[Middle - 4 * Area.Columns - 6].Appearance.Foreground.Unwrap();
+  const Blue: Tui.Rgb := Frame.Grid[Middle + 4 * Area.Columns - 6].Appearance.Foreground.Unwrap();
+  Assert.IsTrue((Red.Red > Red.Green) and (Red.Red > Red.Blue));
+  Assert.IsTrue((Green.Green > Green.Red) and (Green.Green > Green.Blue));
+  Assert.IsTrue((Blue.Blue > Blue.Red) and (Blue.Blue > Blue.Green));
+end procedure;
+
+@Test.Fact
+procedure FocusHighlightPlotBorderAndHelpOverlay();
+begin
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
+  const ListFrame: View.Picture := View.Render(Model.State(Area := Area));
+  const PlotFrame: View.Picture := View.Render(Model.State(Area := Area, InPlot := true));
+  Assert.NotEqual(
+    ListFrame.Grid[17].Appearance.Foreground,
+    PlotFrame.Grid[17].Appearance.Foreground
+  );
+  Assert.ContainsText('Tab: list', Frames.Line(PlotFrame, 23).Unwrap());
+  for Target: Frames.Control of Model.Kind in PlotFrame.Targets do
+    Assert.IsFalse(Target.Focused);
+  end for;
+
+  const HelpFrame: View.Picture := View.Render(Model.State(Area := Area, Help := true));
+  Assert.ContainsText('╭ Controls ', Frames.Line(HelpFrame, 6).Unwrap());
+  Assert.ContainsText('Esc: close help', Frames.Line(HelpFrame, 23).Unwrap());
+  Assert.ContainsText('Close help or quit', Frames.Line(HelpFrame, 7).Unwrap());
+  Assert.ContainsText('Reset current fractal', Frames.Line(HelpFrame, 16).Unwrap());
+  for Target: Frames.Control of Model.Kind in HelpFrame.Targets do
+    Assert.IsFalse(Target.Focused);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MinimumFullLayoutAndDetailsFallback();
+begin
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 48, Rows := 13);
+  const Extreme: Model.Camera := Model.Home(Model.Kind.Julia) with
+    Zoom := Model.MaxZoom;
+    Iterations := Model.MaxIterations;
+  end with;
+  const Frame: View.Picture := View.Render(
+    Model.State(Scene := Extreme, Area := Area, Rendering := true)
+  );
+  CheckFooter(Frame);
+  Assert.ContainsText('Rendering  Deep Ocean', Frames.Line(Frame, 8).Unwrap());
+  Assert.ContainsText('…', Frames.Line(Frame, 8).Unwrap());
+  Assert.ContainsText('2048 / 2048', Frames.Line(Frame, 9).Unwrap());
+  Assert.ContainsText('1000000×', Frames.Line(Frame, 10).Unwrap());
+  Assert.ContainsText('Tab: image   R reset   H help   Esc quit', Frames.Line(Frame, 11).Unwrap());
+
+  const MinZoomFrame: View.Picture := View.Render(
+    Model.State(
+      Scene := Model.Camera() with
+        X := -0.0;
+        Y := -0.0;
+        Zoom := Model.MinZoom;
+        Iterations := 32;
+      end with, Area := Area
+    )
+  );
+  CheckFooter(MinZoomFrame);
+  Assert.ContainsText('Center (0, 0)', Frames.Line(MinZoomFrame, 8).Unwrap());
+  Assert.ContainsText('32 / 2048', Frames.Line(MinZoomFrame, 9).Unwrap());
+  Assert.ContainsText('0.25×', Frames.Line(MinZoomFrame, 10).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CompactAndTinyLayoutsRenderWithoutErrors();
+begin
+  const Compact: Console.Dimensions := Console.Dimensions(Columns := 40, Rows := 10);
+  const BrowseSame: View.Picture := View.Render(Model.State(Area := Compact));
+  Assert.Empty(BrowseSame.Targets);
+  Assert.ContainsText('>Mandelbrot  Ready  1×  H help', Frames.Line(BrowseSame, 9).Unwrap());
+
+  const BrowseOther: View.Picture := View.Render(
+    Model.State(Area := Compact, Cursor := Model.Kind.Julia)
+  );
+  Assert.ContainsText('>Julia  Enter   Mandelbrot', Frames.Line(BrowseOther, 9).Unwrap());
+
+  const Panning: View.Picture := View.Render(
+    Model.State(Area := Compact, Scene := Model.Home(Model.Kind.Tricorn), InPlot := true)
+  );
+  Assert.ContainsText('Pan  Tricorn  Ready  1×  H help', Frames.Line(Panning, 9).Unwrap());
+
+  const CompactHelp: View.Picture := View.Render(Model.State(Area := Compact, Help := true));
+  Assert.ContainsText('╭ Controls ', Frames.Line(CompactHelp, 0).Unwrap());
+
+  const TinyPlotHelp: View.Picture := View.Render(
+    Model.State(Area := Console.Dimensions(Columns := 8, Rows := 4), Help := true)
+  );
+  Assert.ContainsText('╭ Cont', Frames.Line(TinyPlotHelp, 0).Unwrap());
+
+  const TooSmall: View.Picture := View.Render(
+    Model.State(Area := Console.Dimensions(Columns := 7, Rows := 3), Help := true)
+  );
+  Assert.Equal('Termina', Frames.Line(TooSmall, 0).Unwrap());
+
+  const Empty: View.Picture := View.Render(Model.State());
+  Assert.Empty(Empty.Grid);
+  Assert.Empty(Empty.Targets);
+end procedure;
+
+end unit;
+

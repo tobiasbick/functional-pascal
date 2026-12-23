@@ -182,6 +182,23 @@ begin
   Assert.Equal(1, Finished.ExitCode);
   Assert.IsTrue(Raw.Contains(Finished.Bytes, 'console unwind'.ToUtf8Bytes()));
 end procedure;
+
+@Test.Fact
+procedure WindowsConsoleZeroTimeoutKeepsSgrMouseSequenceWhole();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: ConPty.Session := ConPty.Start(Executable, ['esc-split'], 80, 24);
+
+  const Ready: array of uint8 := ConPty.ReadUntil(Session, 'CON_SPLIT_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'CON_SPLIT_READY'.ToUtf8Bytes()));
+
+  ConPty.Write(Session, #27'[<64;50;12M');
+  const Finished: ConPty.ExitOutput := ConPty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'CON_SPLIT_DONE'.ToUtf8Bytes()));
+end procedure;
 #endif
 
 end unit;

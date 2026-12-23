@@ -106,5 +106,22 @@ begin
   Assert.Equal(Prefix, Bytes.Finish(Data));
 end procedure;
 
+@Test.Fact
+procedure SingleByteAppendsGrowPastInitialAndReservedCapacity();
+begin
+  const Count: int64 := 65536;
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, 80);
+  for I: int64 := 0 to Count - 1 do
+    Bytes.Append(var Data, cast (I mod 251) as uint8);
+  end for;
+
+  const Output: array of uint8 := Bytes.Finish(Data);
+  Assert.Equal(Count, Output.Length());
+  Assert.Equal(0, cast Output[0] as int64);
+  Assert.Equal(80, cast Output[80] as int64);
+  Assert.Equal(cast ((Count - 1) mod 251) as int64, cast Output[Count - 1] as int64);
+end procedure;
+
 end unit;
 

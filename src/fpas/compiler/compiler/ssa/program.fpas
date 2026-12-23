@@ -276,6 +276,9 @@ end function;
 // Return the storage type ID of Id in Prog, unwrapping distinct and subrange types.
 public function TypeStorage(Prog: Module; Id: uint64): uint64;
 begin
+  if Id < FirstDescriptor then
+    return Id;
+  end if;
   const Kind: uint64 := TypeKind(Prog, Id);
   if Kind = KindDistinct then
     return Prog.Types[cast (Id - FirstDescriptor) as int64].First;
@@ -297,10 +300,15 @@ end function;
 // Report whether a value of type Id in Prog holds a managed heap reference.
 public function IsManaged(Prog: Module; Id: uint64): boolean;
 begin
+  if Id < FirstDescriptor then
+    return (Id = Op.TypeString) or IsBoxed(Id);
+  end if;
   const Stored: uint64 := TypeStorage(Prog, Id);
+  if Stored < FirstDescriptor then
+    return (Stored = Op.TypeString) or IsBoxed(Stored);
+  end if;
   const Kind: uint64 := TypeKind(Prog, Stored);
-  return (Stored = Op.TypeString) or IsBoxed(Stored)
-    or ((Kind <> cast 0 as uint64) and (Kind <> KindCPointer));
+  return (Kind <> cast 0 as uint64) and (Kind <> KindCPointer);
 end function;
 
 // Return the two's-complement 64-bit unsigned representation of signed integer Value.

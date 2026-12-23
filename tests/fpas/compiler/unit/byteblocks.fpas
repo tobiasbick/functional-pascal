@@ -116,5 +116,22 @@ begin
   Assert.Equal(2147483648, Blocks.ReadWord(MinVal, 4));
 end procedure;
 
+@Test.Fact
+procedure EncodesAndDecodesLargeSingleByteStream();
+begin
+  const Count: int64 := 32768;
+  var Output: Stream.Writer := Stream.Writer();
+  for I: int64 := 0 to Count - 1 do
+    Stream.Number(var Output, I mod 252);
+  end for;
+
+  var Input: Stream.Reader := Stream.Reader(Data := Stream.Finish(Output));
+  for I: int64 := 0 to Count - 1 do
+    Assert.Equal(I mod 252, Stream.ReadNumber(var Input));
+  end for;
+
+  Assert.IsTrue(Stream.Done(Input));
+end procedure;
+
 end unit;
 

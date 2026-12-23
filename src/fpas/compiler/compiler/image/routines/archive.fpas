@@ -10,6 +10,7 @@ uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.SsaLower as SsaLower;
+uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Ssa.Program as Program;
 
 function TracePath(Path: string; StandardRoot: string): string;
@@ -29,12 +30,7 @@ begin
   end if;
 
   if Debug.Enabled then
-    case PathOps.Absolute(Path) of
-      when Ok(const Absolute: string):
-        return PathOps.Normalize(Absolute, PathOps.NativeStyle());
-      when Error(_):
-        null;
-    end case;
+    return Identity.Absolute(Path);
   end if;
 
   return Path;

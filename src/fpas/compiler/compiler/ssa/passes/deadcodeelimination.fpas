@@ -75,21 +75,34 @@ end function;
 
 function Remap(Step: Ssa.Instruction; Map: Mem.Address): Ssa.Instruction;
 begin
-  var Output: Ssa.Instruction := Step;
-  if Step.Destination >= 0 then
-    const Id: int64 := Scratch.GetIdx(Map, Step.Destination);
-    if Id <> Step.Destination then
-      Output.Destination := Id;
-    end if;
+  const OldDest: int64 := Step.Destination;
+  const NewDest: int64 := if OldDest >= 0 then
+    Scratch.GetIdx(Map, OldDest)
+  else
+    OldDest
   end if;
-
+  var InputsChanged: boolean := false;
   for I: int64 := 0 to Step.Inputs.Length() - 1 do
     const Input: int64 := Step.Inputs[I];
-    const Id: int64 := Scratch.GetIdx(Map, Input);
-    if Id <> Input then
-      Output.Inputs[I] := Id;
+    if Scratch.GetIdx(Map, Input) <> Input then
+      InputsChanged := true;
+      break;
     end if;
   end for;
+
+  if (NewDest = OldDest) and not InputsChanged then
+    return Step;
+  end if;
+
+  var Output: Ssa.Instruction := Step;
+  Output.Destination := NewDest;
+  if InputsChanged then
+    Output.Inputs := array.Generate(
+      Step.Inputs.Length(), function(I: int64): int64 begin
+        return Scratch.GetIdx(Map, Step.Inputs[I]);
+      end function
+    );
+  end if;
 
   return Output;
 end function;

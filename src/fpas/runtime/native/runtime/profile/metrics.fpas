@@ -665,7 +665,7 @@ begin
   SetWord(
     Profile,
     cast 4 as uint64,
-    cast 32 as uint64 + Mem.LoadU64(Profile, Layout.ProfileLast) mod cast 67 as uint64
+    cast 1024 as uint64 + Mem.LoadU64(Profile, Layout.ProfileLast) mod cast 1021 as uint64
   );
   return false;
 end function;

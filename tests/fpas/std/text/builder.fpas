@@ -48,5 +48,23 @@ begin
   Assert.Equal(Expected, Builder.Finish(Original));
 end procedure;
 
+@Test.Fact
+procedure LargeAppendSequenceStaysExact();
+begin
+  const Rounds: int64 := 4096;
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 1 to Rounds do
+    Builder.Append(var Out, 'a');
+    Builder.Append(var Out, 'é');
+    Builder.Append(var Out, '🙂');
+    Builder.Append(var Out, ';');
+  end for;
+
+  const ResultText: string := Builder.Finish(Out);
+  const Raw: array of uint8 := ResultText.ToUtf8Bytes();
+  Assert.Equal(Rounds * 8, Raw.Length());
+  Assert.Equal('aé🙂;aé🙂;'.ToUtf8Bytes(), Raw[0..15]);
+end procedure;
+
 end unit;
 

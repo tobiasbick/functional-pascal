@@ -7,21 +7,32 @@ uses Std.Text.Strings as Strings;
 
 uses Compiler.Source.Wire as Wire;
 
+var AbsoluteCache: dict of string to string := [:];
+
 // Return the normalized absolute path for Path. Keep '<stdin>' and the original spelling if resolution fails.
 public function Absolute(Path: string): string;
 begin
   if Path = '<stdin>' then
     return Path;
   end if;
-
-  return case Paths.Absolute(Path) of
-    when Ok(const Full: string): if Paths.NativeStyle() = Paths.Style.Windows then
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Cacheable: boolean := Paths.IsAbsolute(Path, Style);
+  if Cacheable and (Path in AbsoluteCache) then
+    return AbsoluteCache[Path];
+  end if;
+  const Resolved: string := case Paths.Absolute(Path) of
+    when Ok(const Full: string): if Style = Paths.Style.Windows then
         Paths.Normalize(Full, Paths.Style.Windows)
       else
         Full
       end if;
     when Error(_): Path;
   end case;
+  if Cacheable then
+    AbsoluteCache[Path] := Resolved;
+  end if;
+
+  return Resolved;
 end function;
 
 // Return the absolute identity of Path. Windows comparisons ignore ASCII case.

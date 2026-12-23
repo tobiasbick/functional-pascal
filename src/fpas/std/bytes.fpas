@@ -54,24 +54,47 @@ begin
   Data.Storage[Index] := Item;
 end procedure;
 
+// Grow Data.Storage geometrically so repeated appends stay amortized O(1).
+procedure EnsureCapacity(var Data: Buffer; Needed: int64);
+begin
+  const At: int64 := Data.Count;
+  const Current: int64 := Data.Storage.Length();
+  if Needed <= Current then
+    return;
+  end if;
+
+  var Capacity: int64 := if (At = 0) and (Data.Reserved > 0) and (Data.Reserved <= 1048576) then
+    Data.Reserved
+  elsif Current < 64 then
+    64
+  else
+    Current
+  end if;
+  while Capacity < Needed do
+    if Capacity > MaxLength div 2 then
+      Capacity := MaxLength;
+      break;
+    end if;
+
+    Capacity := Capacity * 2;
+  end while;
+
+  var Grown: array of uint8 := array.CreateFilled(Capacity, cast 0 as uint8);
+  for I: int64 := 0 to At - 1 do
+    Grown[I] := Data.Storage[I];
+  end for;
+
+  Data.Storage := Grown;
+end procedure;
+
 // Append one byte Item to Data.
 public procedure Append(var Data: Buffer; Item: uint8);
 requires Data.Count < MaxLength;
 ensures Data.Count <= MaxLength;
 begin
   const At: int64 := Data.Count;
-  if At = Data.Storage.Length() then
-    if (At = 0) and (Data.Reserved > 0) and (Data.Reserved <= 1048576) then
-      var Initial: array of uint8 := array.CreateFilled(Data.Reserved, cast 0 as uint8);
-      Initial[0] := Item;
-      Data.Storage := Initial;
-    else
-      Data.Storage := Data.Storage + [Item];
-    end if;
-  else
-    Data.Storage[At] := Item;
-  end if;
-
+  EnsureCapacity(var Data, At + 1);
+  Data.Storage[At] := Item;
   Data.Count := At + 1;
 end procedure;
 
@@ -88,38 +111,11 @@ begin
   const Added: int64 := Items.Length();
   if At = 0 then
     Data.Storage := Items;
-  elsif At + Added <= Data.Storage.Length() then
+  else
+    EnsureCapacity(var Data, At + Added);
     for I: int64 := 0 to Added - 1 do
       Data.Storage[At + I] := Items[I];
     end for;
-  else
-    // Grow geometrically so repeated fixed-size chunk appends stay amortized O(1).
-    const Needed: int64 := At + Added;
-    const Current: int64 := Data.Storage.Length();
-    var Capacity: int64 := if Current < 64 then
-      64
-    else
-      Current
-    end if;
-    while Capacity < Needed do
-      if Capacity > MaxLength div 2 then
-        Capacity := MaxLength;
-        break;
-      end if;
-
-      Capacity := Capacity * 2;
-    end while;
-
-    var Grown: array of uint8 := array.CreateFilled(Capacity, cast 0 as uint8);
-    for I: int64 := 0 to At - 1 do
-      Grown[I] := Data.Storage[I];
-    end for;
-
-    for I: int64 := 0 to Added - 1 do
-      Grown[At + I] := Items[I];
-    end for;
-
-    Data.Storage := Grown;
   end if;
 
   Data.Count := At + Added;

@@ -1,0 +1,155 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchImages;
+
+uses Std.Compress.Gzip as Gzip;
+uses Std.Console as Console;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Graphics as Graphics;
+uses Std.Graphics.Jpeg as Jpeg;
+uses Std.Graphics.Png as Png;
+uses Std.Process as Process;
+
+function WordBE(Value: int64): array of uint8;
+begin
+  return [
+    cast ((Value shr 24) and 255) as uint8,
+    cast ((Value shr 16) and 255) as uint8,
+    cast ((Value shr 8) and 255) as uint8,
+    cast (Value and 255) as uint8
+  ];
+end function;
+
+function MakeChunk(Kind: array of uint8; Payload: array of uint8): array of uint8;
+begin
+  var Crc: int64 := $FFFFFFFF;
+  const Body: array of uint8 := Kind + Payload;
+  for Byte: uint8 in Body do
+    Crc := Crc xor cast Byte as int64;
+    for Bit: int64 := 1 to 8 do
+      Crc := (Crc shr 1) xor (if (Crc and 1) = 0 then
+        0
+      else
+        $EDB88320
+      end if);
+    end for;
+  end for;
+
+  return WordBE(Payload.Length()) + Body + WordBE(Crc xor $FFFFFFFF);
+end function;
+
+function ZlibWrap(Rows: array of uint8): array of uint8;
+begin
+  const Wire: array of uint8 := Gzip.Compress(Rows).Unwrap();
+  var A: int64 := 1;
+  var B: int64 := 0;
+  for Byte: uint8 in Rows do
+    A := (A + cast Byte as int64) mod 65521;
+    B := (B + A) mod 65521;
+  end for;
+
+  return [$78, $01] + Wire[10..Wire.Length() - 9] + WordBE(B * 65536 + A);
+end function;
+
+function MakePng(Width: int64; Height: int64): array of uint8;
+begin
+  const Stride: int64 := 1 + Width * 4;
+  var Rows: array of uint8 := array.CreateFilled(Height * Stride, cast 0 as uint8);
+  for Y: int64 := 0 to Height - 1 do
+    const RowStart: int64 := Y * Stride;
+    Rows[RowStart] := 1; // Sub filter
+    for X: int64 := 0 to Width - 1 do
+      const At: int64 := RowStart + 1 + X * 4;
+      Rows[At] := cast ((X * 7 + Y * 3) mod 256) as uint8;
+      Rows[At + 1] := cast ((X * 5 + Y * 11) mod 256) as uint8;
+      Rows[At + 2] := cast ((X * 13 + Y * 17) mod 256) as uint8;
+      Rows[At + 3] := 255;
+    end for;
+  end for;
+
+  const Signature: array of uint8 := [137, 80, 78, 71, 13, 10, 26, 10];
+  const Header: array of uint8 := MakeChunk(
+    [73, 72, 68, 82],
+    WordBE(Width) + WordBE(Height) + [8, 6, 0, 0, 0]
+  );
+  const Data: array of uint8 := MakeChunk([73, 68, 65, 84], ZlibWrap(Rows));
+  const EndChunk: array of uint8 := [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+  return Signature + Header + Data + EndChunk;
+end function;
+
+function SampleJpeg(): array of uint8;
+begin
+  const Text: string := '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUEBAUEAwUFBAUGBgUGCA4JCAcHCBEMDQoOFBEVFBMRExMWGB8bFhce' +
+    'FxMTGyUcHiAhIyMjFRomKSYiKR8iIyL/2wBDAQYGBggHCBAJCRAiFhMWIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi' +
+    'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiL/wAARCAATABEDASIAAhEBAxEB/8QAGAABAQEBAQAAAAAAAAAAAAAA' +
+    'AAYFAgT/xAAvEAABAwMCAgYLAAAAAAAAAAABAgMEAAURBiEHMRITFlFVlBUiIyQyVJGhsdHS/8QAFwEAAwEAAAAA' +
+    'AAAAAAAAAAAAAwQFBv/EACoRAAEDAgIIBwAAAAAAAAAAAAECAxEAIQQSBRMUMUFRU5EjcYGTsdLh/90ABAAC/9oA' +
+    'DAMBAAIRAxEAPwCd0xwd6zoe7/aqfV+hLXp2zxI10kRIiJbg6ZfdQjluE+t37kbj4Dz3rm0cOZ9wQ3KujsmZJCQ2' +
+    '25JcU4oDcgZVnYZJxXkd4YibqJbjTHXJHs2yQMYHM5HMFRJHeDS7DjOZBW8CQMyjlJCZMJiDdRNxa0SQRQ3cacHo' +
+    'sNqxcKcOWAOG9VyrdFjbjWR2W0h4va/OM/1StnsjY/H7N5tn90qtDnTc9pP2pTYB1l9vyv/Ql0Xq6yNLvMyrpPkM' +
+    '9StwtPyluIKkjKSUqJBwd96nNO22GA8sR0BYVgEDkMgfilKq4ZSm2XshiBIjmGRB9JMeZrQaW8PEYVCLCCYG66hP' +
+    'wOwq19C2/wCUb+lKUpbVo5CqetXzNf/Z';
+  return Base64.Decode(
+    Text.ToUtf8Bytes(),
+    Base64.Alphabet.Standard,
+    Base64.Padding.Required
+  ).Unwrap();
+end function;
+
+function RunPng(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    16
+  else
+    512
+  end if;
+  const Data: array of uint8 := MakePng(64, 64);
+  const Limit: Png.Limits := Png.Limits();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Image: Graphics.Image := Png.Decode(Data, Limit).Unwrap();
+    Sum := Sum + (cast Image.Width as uint64) + (cast Image.Height as uint64) +
+      (cast Image.Pixels[(I * 13) mod Image.Pixels.Length()] as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunJpeg(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    32
+  else
+    1024
+  end if;
+  const Data: array of uint8 := SampleJpeg();
+  const Limit: Jpeg.Limits := Jpeg.Limits();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Image: Graphics.Image := Jpeg.Decode(Data, Limit).Unwrap();
+    Sum := Sum + (cast Image.Width as uint64) + (cast Image.Height as uint64) +
+      (cast Image.Pixels[(I * 17) mod Image.Pixels.Length()] as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Mode: string := if 'jpeg-decode' in Args then
+    'jpeg-decode'
+  else
+    'png-decode'
+  end if;
+  const Checksum: uint64 := if Mode = 'jpeg-decode' then
+    RunJpeg(Quick)
+  else
+    RunPng(Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

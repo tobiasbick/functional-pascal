@@ -92,7 +92,7 @@ See [projects and workspaces](../program-structure/projects.md) and [compiler in
 | Compare profiles | `fpas profile compare --json before.json after.json` | [Comparison](../program-structure/profiling.md#compare-two-reports) |
 | Measure compiler phases and memory | `fpas profile self --sample --json app.fpasproj` | [Compiler profiling](../program-structure/profiling.md#profile-the-compiler) |
 | Measure time, allocations and ARC | `fpas profile run --json app.fpasproj` | [Profiling](../program-structure/profiling.md) |
-| Record compiler and runtime baselines | `fpas build benchmarks/benchmarks.fpasproj` | [Benchmarks](../program-structure/benchmarks.md) <!-- repository-only --> |
+| Record compiler and runtime baselines | `fpas build benchmarks/runner/benchmarks.fpasproj` | [Benchmarks](../program-structure/benchmarks.md) <!-- repository-only --> |
 | Inspect build and analysis caches | `fpas cache show --json fpas.workspace` | [Cache commands](../program-structure/cache.md) |
 
 Use [`--json`](../program-structure/cli.md#structured-output) for structured output.

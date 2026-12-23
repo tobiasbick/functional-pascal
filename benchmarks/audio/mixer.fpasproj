@@ -1,7 +1,0 @@
-{
-  "version": 1,
-  "name": "bench-audio-mixer",
-  "kind": "program",
-  "entry": "mixer.fpas",
-  "output": "../../build/benchmarks/bench-audio-mixer"
-}

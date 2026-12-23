@@ -1,0 +1,37 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchTime;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Time.Calendar as Calendar;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    256
+  else
+    16384
+  end if;
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Year: int64 := 1900 + (I mod 250);
+    const Month: int64 := 1 + (I mod 12);
+    const Day: int64 := 1 + (I mod 28);
+    const Date: Calendar.Date := Calendar.MakeDate(Year, Month, Day).Unwrap();
+    const Text: string := Calendar.FormatDate(Date);
+    const Parsed: Calendar.Date := Calendar.ParseDate(Text).Unwrap();
+    if Calendar.DayNumber(Parsed) <> Calendar.DayNumber(Date) then
+      panic('Calendar date round-trip mismatch');
+    end if;
+
+    const Week: Calendar.WeekDate := Calendar.IsoWeek(Parsed);
+    Sum := Sum + Week.Year + Week.Week + Calendar.DayOfYear(Parsed);
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

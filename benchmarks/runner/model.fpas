@@ -4,6 +4,9 @@ unit Benchmarks.Runner.Model;
 
 uses Std.Collections.Arrays as Arrays;
 
+// Selectable categories for grouping benchmark targets.
+public const Categories: array of string := ['compiler', 'runtime', 'std'];
+
 // Selectable projects in default execution order.
 public const Groups: array of string := [
   'self-build',
@@ -25,8 +28,62 @@ public const Groups: array of string := [
   'schema',
   'heap',
   'lifetimes',
-  'lifetimes-serial'
+  'lifetimes-serial',
+  'crypto',
+  'encoding',
+  'math',
+  'time',
+  'images',
+  'audio-codecs'
 ];
+
+// Return the category (`compiler`, `runtime`, or `std`) owning benchmark group `Name`.
+public function CategoryOf(Name: string): string;
+begin
+  if Name = 'self-build' then
+    return 'compiler';
+  elsif Name in [
+    'arrays', 'dictionary', 'dict-remove', 'heap', 'lifetimes',
+    'lifetimes-serial', 'membership', 'owned-append', 'returns', 'values'
+  ]
+  then
+    return 'runtime';
+  end if;
+
+  return 'std';
+end function;
+
+// Return the repository-relative project manifest path for workload group `Name`.
+public function ProjectPath(Name: string): string;
+begin
+  if Name = 'self-build' then
+    return 'src/fpas/compiler/fpas.fpasproj';
+  elsif Name = 'collections' then
+    return 'benchmarks/std/collections/collections.fpasproj';
+  elsif Name = 'gzip' then
+    return 'benchmarks/std/compress/gzip.fpasproj';
+  elsif Name = 'crypto' then
+    return 'benchmarks/std/crypto/crypto.fpasproj';
+  elsif Name = 'encoding' then
+    return 'benchmarks/std/encoding/encoding.fpasproj';
+  elsif Name = 'pipes' then
+    return 'benchmarks/std/io/pipes.fpasproj';
+  elsif Name = 'math' then
+    return 'benchmarks/std/math/math.fpasproj';
+  elsif Name in ['regex', 'schema', 'search', 'strings', 'unicode'] then
+    return 'benchmarks/std/text/' + Name + '.fpasproj';
+  elsif Name = 'time' then
+    return 'benchmarks/std/time/time.fpasproj';
+  elsif Name = 'images' then
+    return 'benchmarks/std/graphics/images.fpasproj';
+  elsif Name = 'audio-codecs' then
+    return 'benchmarks/std/audio/codecs.fpasproj';
+  elsif Name = 'tui' then
+    return 'benchmarks/std/ui/tui/tui.fpasproj';
+  end if;
+
+  return 'benchmarks/runtime/' + Name + '.fpasproj';
+end function;
 
 // Failure reported while configuring, running, or saving benchmark measurements.
 public type BenchError = error
@@ -52,6 +109,8 @@ public type Config = record
   public Format: string := 'text';
   // Optional destination file for the JSON report.
   public OutputPath: string := '';
+  // Optional directory to save full `FPAS_PROFILE_OUTPUT` JSON reports.
+  public SaveProfilesDir: string := '';
   // Timed unprofiled runs per workload benchmark.
   public Iterations: int64 := 3;
   // Warmup runs before timing each workload benchmark.
@@ -98,12 +157,20 @@ public type ProfileStats = record
   public AllocatedBytes: int64 := 0;
   // Peak live managed heap size in bytes during the profiled run.
   public PeakHeapBytes: int64 := 0;
+  // Managed heap bytes still live at process exit.
+  public LiveHeapBytes: int64 := 0;
   // Peak resident process memory in bytes.
   public PeakResidentBytes: int64 := 0;
   // Native allocations recorded by the runtime.
   public NativeAllocations: int64 := 0;
   // Cumulative bytes requested from the native allocator.
   public NativeAllocatedBytes: int64 := 0;
+  // Tracked native frees recorded by the runtime.
+  public NativeFrees: int64 := 0;
+  // Tracked native bytes still live at process exit.
+  public LiveNativeBytes: int64 := 0;
+  // Peak tracked native live bytes during the profiled run.
+  public PeakNativeBytes: int64 := 0;
   // Shared ARC commits during the profiled run.
   public ArcCommits: int64 := 0;
   // Consuming updates that regained exclusive access.
@@ -266,6 +333,10 @@ begin
     ];
   elsif Name = 'lifetimes-serial' then
     return ['serial-read-wide', 'serial-release-wide', 'serial-mvu-headless'];
+  elsif Name = 'images' then
+    return ['png-decode', 'jpeg-decode'];
+  elsif Name = 'audio-codecs' then
+    return ['wav-decode', 'flac-decode', 'mp3-decode'];
   elsif Name <> 'values' then
     return [Name];
   end if;

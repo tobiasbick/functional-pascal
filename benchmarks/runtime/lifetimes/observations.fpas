@@ -1,0 +1,34 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#event-timings)
+
+unit Benchmarks.Runtime.Lifetimes.Observations;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Time as Time;
+
+// Return the monotonic time in nanoseconds when Enabled selects event timings.
+public function Now(Enabled: boolean): uint64;
+ensures (Stamp: uint64): Enabled or (Stamp = 0);
+begin
+  if Enabled then
+    return Time.MonotonicNanoseconds().Unwrap();
+  end if;
+
+  return 0;
+end function;
+
+// Print the nearest-rank percentiles and maximum of Samples in nanoseconds.
+public procedure Report(Samples: array of uint64);
+requires Samples.Length() > 0;
+begin
+  const Data: array of uint64 := Arrays.Sort(Samples);
+  const N: int64 := Data.Length();
+  const Median: uint64 := Data[(N - 1) div 2];
+  const P95: uint64 := Data[(N * 95 - 1) div 100];
+  const P99: uint64 := Data[(N * 99 - 1) div 100];
+
+  Console.WriteLn($"events={N} p50ns={Median} p95ns={P95} p99ns={P99} maxns={Data[N - 1]}");
+end procedure;
+
+end unit;
+

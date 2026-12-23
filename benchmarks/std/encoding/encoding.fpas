@@ -1,0 +1,52 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchEncoding;
+
+uses Std.Console as Console;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Process as Process;
+
+function MakePayload(Length: int64): array of uint8;
+begin
+  return array.Generate(
+    Length, function(I: int64): uint8 begin
+      return cast ((I * 37 + 13) mod 256) as uint8;
+    end function
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    8
+  else
+    256
+  end if;
+  const Payload: array of uint8 := MakePayload(4096);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Base64.Encode(
+      Payload,
+      Base64.Alphabet.Standard,
+      Base64.Padding.Required
+    ).Unwrap();
+    const Decoded: array of uint8 := Base64.Decode(
+      Encoded,
+      Base64.Alphabet.Standard,
+      Base64.Padding.Required
+    ).Unwrap();
+    if Decoded.Length() <> Payload.Length() then
+      panic('Base64 round-trip length mismatch');
+    end if;
+
+    Sum := Sum + (cast Encoded.Length() as uint64) + (cast Decoded[
+      I mod Decoded.Length()
+    ] as uint64);
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

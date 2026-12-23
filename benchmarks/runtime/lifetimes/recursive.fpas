@@ -1,0 +1,110 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#recursive-construction)
+
+unit Benchmarks.Runtime.Lifetimes.Recursive;
+
+type Chain = enum
+  Empty;
+  Link(Value: int64; Tail: Chain);
+end enum;
+
+type Tree = enum
+  Leaf(Value: int64);
+  Fork(Left: Tree; Right: Tree);
+end enum;
+
+function MapChain(Input: Chain): Chain;
+begin
+  case Input of
+    when Chain.Empty:
+      return Chain.Empty;
+    when Chain.Link(const N: int64, const Tail: Chain):
+      return Chain.Link(N + 1, MapChain(Tail));
+  end case;
+end function;
+
+function SumChain(Input: Chain): int64;
+begin
+  case Input of
+    when Chain.Empty:
+      return 0;
+    when Chain.Link(const N: int64, const Tail: Chain):
+      return N + SumChain(Tail);
+  end case;
+end function;
+
+function Build(Depth: int64; First: int64): Tree;
+begin
+  if Depth = 0 then
+    return Tree.Leaf(First);
+  end if;
+
+  return Tree.Fork(Build(Depth - 1, First * 2), Build(Depth - 1, First * 2 + 1));
+end function;
+
+function MapTree(Input: Tree): Tree;
+begin
+  case Input of
+    when Tree.Leaf(const N: int64):
+      return Tree.Leaf(N + 1);
+    when Tree.Fork(const Left: Tree, const Right: Tree):
+      return Tree.Fork(MapTree(Left), MapTree(Right));
+  end case;
+end function;
+
+function SumTree(Input: Tree): int64;
+begin
+  case Input of
+    when Tree.Leaf(const N: int64):
+      return N;
+    when Tree.Fork(const Left: Tree, const Right: Tree):
+      return SumTree(Left) + SumTree(Right);
+  end case;
+end function;
+
+// Map a list or binary tree through Rounds increments. Quick selects eight values.
+// Branching selects the tree. Return the sum of all payloads after the last map.
+public function Maps(Branching: boolean; Quick: boolean; Rounds: int64): int64;
+requires (Rounds > 0) and (Rounds <= 4096);
+ensures (Total: int64): Total > 0;
+begin
+  const Count: int64 := if Quick then
+    8
+  else
+    128
+  end if;
+  var Sum: int64 := 0;
+  if Branching then
+    var Root: Tree := Build(
+      if Quick then
+        3
+      else
+        7
+      end if, 0
+    );
+    for I: int64 := 1 to Rounds do
+      Root := MapTree(Root);
+    end for;
+
+    Sum := SumTree(Root);
+  else
+    var Head: Chain := Chain.Empty;
+    for I: int64 := 0 to Count - 1 do
+      Head := Chain.Link(I, Head);
+    end for;
+
+    for I: int64 := 1 to Rounds do
+      Head := MapChain(Head);
+    end for;
+
+    Sum := SumChain(Head);
+  end if;
+
+  if Sum <> Count * Rounds + Count * (Count - 1) div 2 then
+    panic('Recursive map lost a payload');
+  end if;
+
+  return Sum;
+end function;
+
+end unit;
+

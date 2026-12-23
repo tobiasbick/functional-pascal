@@ -144,13 +144,52 @@ end procedure;
 public procedure Append(var Sum: Digest; Samples: array of int64; Depth: int64);
 requires (Depth >= 4) and (Depth <= 32);
 begin
-  const Bytes: int64 := (Depth + 7) div 8;
-  for Value: int64 in Samples do
-    const V: int64 := Value and Mask;
-    for K: int64 := 0 to Bytes - 1 do
-      Put(var Sum, (V shr (8 * K)) and 255);
+  const ByteCount: int64 := (Depth + 7) div 8;
+  var Words: array of int64 := Sum.Words;
+  var Pos: int64 := Sum.Bytes and 63;
+  var Total: int64 := Sum.Bytes;
+  if (ByteCount = 2) and ((Pos and 1) = 0) then
+    for Value: int64 in Samples do
+      const V: int64 := Value and 65535;
+      const WordIndex: int64 := Pos shr 2;
+      if (Pos and 2) = 0 then
+        Words[WordIndex] := V;
+      else
+        Words[WordIndex] := Words[WordIndex] or (V shl 16);
+      end if;
+
+      Pos := Pos + 2;
+      Total := Total + 2;
+      if Pos = 64 then
+        Compress(var Sum.Current, Words);
+        Pos := 0;
+      end if;
     end for;
-  end for;
+  else
+    for Value: int64 in Samples do
+      const V: int64 := Value and Mask;
+      for K: int64 := 0 to ByteCount - 1 do
+        const ByteVal: int64 := (V shr (8 * K)) and 255;
+        const WordIndex: int64 := Pos shr 2;
+        const Shift: int64 := (Pos and 3) shl 3;
+        if Shift = 0 then
+          Words[WordIndex] := ByteVal;
+        else
+          Words[WordIndex] := Words[WordIndex] or (ByteVal shl Shift);
+        end if;
+
+        Pos := Pos + 1;
+        Total := Total + 1;
+        if Pos = 64 then
+          Compress(var Sum.Current, Words);
+          Pos := 0;
+        end if;
+      end for;
+    end for;
+  end if;
+
+  Sum.Words := Words;
+  Sum.Bytes := Total;
 end procedure;
 
 // Finish Sum and return whether the 16 bytes match Expected.

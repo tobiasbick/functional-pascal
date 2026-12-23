@@ -101,7 +101,10 @@ begin
     ''
   end if;
   const OutputPath: string := Harness.Join(Directory, 'benchmarks' + Suffix);
-  const Project: string := Harness.Join(Harness.Repository(), 'benchmarks/benchmarks.fpasproj');
+  const Project: string := Harness.Join(
+    Harness.Repository(),
+    'benchmarks/runner/benchmarks.fpasproj'
+  );
   const Built: Harness.Execution := Harness.Compiler(
     Directory,
     ['build', Project, OutputPath],
@@ -142,6 +145,10 @@ begin
   Assert.IsTrue(IntField(Doc, RowNode, 'allocations') > 0);
   Assert.IsTrue(IntField(Doc, RowNode, 'allocatedBytes') > 1000000);
   Assert.IsTrue(IntField(Doc, RowNode, 'peakHeapBytes') > 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'liveHeapBytes') >= 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'nativeFrees') >= 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'liveNativeBytes') >= 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'peakNativeBytes') >= 0);
   Assert.IsTrue(IntField(Doc, RowNode, 'arcCommits') > 0);
   Assert.IsTrue(IntField(Doc, RowNode, 'arcRecovered') >= 0);
   Assert.IsTrue(IntField(Doc, RowNode, 'arcReused') >= 0);
@@ -255,10 +262,16 @@ begin
       'Usage: benchmarks',
       '--report',
       '--output',
+      '--save-profiles',
+      '--group',
       '--only',
       'owned-append',
       'pipes',
       'heap',
+      'crypto',
+      'encoding',
+      'math',
+      'time',
       '--cpu',
       '--baseline'
     ]
@@ -537,12 +550,77 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ProfilesAddedStdCasesAndSavesProfiles();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const SavedDir: string := Harness.Join(Work.Directory, 'profiles');
+  const Run: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--only',
+      'crypto',
+      '--only',
+      'encoding',
+      '--only',
+      'math',
+      '--only',
+      'time',
+      '--only',
+      'images',
+      '--only',
+      'audio-codecs',
+      '--quick',
+      '--iterations',
+      '1',
+      '--warmup',
+      '0',
+      '--save-profiles',
+      SavedDir,
+      '--report',
+      'json'
+    ], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
+  const Expected: dict of string to string := [
+    'crypto': '4191',
+    'encoding': '44596',
+    'math': '33760',
+    'time': '570145',
+    'png-decode': '4338',
+    'jpeg-decode': '5467',
+    'wav-decode': '40767',
+    'flac-decode': '28800',
+    'mp3-decode': '27648'
+  ];
+  Assert.Equal(Expected.Length(), Rows.Length());
+  var Index: int64 := 0;
+  for Name: string in Expected do
+    const Row: int64 := Rows[Index];
+    Assert.Equal(Name, StringField(Doc, Row, 'name'));
+    Assert.Equal(Expected[Name], StringField(Doc, Row, 'checksum'));
+    Assert.IsTrue(BoolField(Doc, Row, 'profiled'));
+    Assert.IsTrue(IntField(Doc, Row, 'peakHeapBytes') > 0);
+    Assert.IsTrue(IntField(Doc, Row, 'liveHeapBytes') >= 0);
+    Assert.IsTrue(IntField(Doc, Row, 'peakResidentBytes') > 0);
+    Assert.IsTrue(IntField(Doc, Row, 'nativeFrees') >= 0);
+    Assert.IsTrue(IntField(Doc, Row, 'liveNativeBytes') >= 0);
+    Assert.IsTrue(IntField(Doc, Row, 'peakNativeBytes') >= 0);
+    const ProfilePath: string := Harness.Join(SavedDir, Name + '.json');
+    Assert.IsTrue(Fs.Exists(ProfilePath).Unwrap());
+    Index := Index + 1;
+  end for;
+end procedure;
+
+@Test.Fact
 procedure ReportsLifetimeEventsSeparatelyFromChecksums();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Project: string := Harness.Join(
     Harness.Repository(),
-    'benchmarks/workloads/lifetimes.fpasproj'
+    'benchmarks/runtime/lifetimes.fpasproj'
   );
   Harness.Compile(Work.Directory, Project, 'lifetimes.exe');
   const Probe: string := Harness.Join(Work.Directory, 'lifetimes.exe');

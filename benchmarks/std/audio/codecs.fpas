@@ -1,0 +1,146 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchAudioCodecs;
+
+uses Std.Audio as Audio;
+uses Std.Console as Console;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Math as Math;
+uses Std.Process as Process;
+
+procedure PushU16LE(var Out: array of uint8; Value: int64);
+begin
+  Out := Out + [cast (Value and 255) as uint8, cast ((Value shr 8) and 255) as uint8];
+end procedure;
+
+procedure PushU32LE(var Out: array of uint8; Value: int64);
+begin
+  Out := Out + [
+    cast (Value and 255) as uint8,
+    cast ((Value shr 8) and 255) as uint8,
+    cast ((Value shr 16) and 255) as uint8,
+    cast ((Value shr 24) and 255) as uint8
+  ];
+end procedure;
+
+function MakeWav(Frames: int64): array of uint8;
+begin
+  const DataSize: int64 := Frames * 2;
+  var Out: array of uint8 := [82, 73, 70, 70]; // RIFF
+  PushU32LE(var Out, 36 + DataSize);
+  Out := Out + [87, 65, 86, 69]; // WAVE
+  Out := Out + [102, 109, 116, 32]; // fmt 
+  PushU32LE(var Out, 16); // PCM chunk size
+  PushU16LE(var Out, 1); // PCM format
+  PushU16LE(var Out, 1); // mono
+  PushU32LE(var Out, 48000); // sample rate
+  PushU32LE(var Out, 48000 * 2); // byte rate
+  PushU16LE(var Out, 2); // block align
+  PushU16LE(var Out, 16); // bits per sample
+  Out := Out + [100, 97, 116, 97]; // data
+  PushU32LE(var Out, DataSize);
+  for I: int64 := 0 to Frames - 1 do
+    const Sample: int64 := ((I * 197) mod 32768) - 16384;
+    PushU16LE(var Out, Sample and 65535);
+  end for;
+
+  return Out;
+end function;
+
+function DecodeBase64(Text: string): array of uint8;
+begin
+  return Base64.Decode(
+    Text.ToUtf8Bytes(),
+    Base64.Alphabet.Standard,
+    Base64.Padding.Required
+  ).Unwrap();
+end function;
+
+function SampleFlac(): array of uint8;
+begin
+  return DecodeBase64(
+    'ZkxhQwAAACIBAAEAAAAfAAAuC7gA8AAADYBbTiRMg2eUcnyfzJxNkHZFAwAAJAAAAAAAAAIAAAAAAAAAAFwBAAAA' +
+    'AAAAAAQAAAAAAAAAALgBAIQAACggAAAAcmVmZXJlbmNlIGxpYkZMQUMgMS41LjAgMjAyNTAyMTEAAAAA//iKCACu' +
+    'FQ8A4CAH/////////////////////////////////////////+BqUf/4iggBqRUIAAAgB///////////////////' +
+    '///////////////////////gZIj/+IoIAqAVDwDgIAf/////////////////////////////////////////4FlG' +
+    '//iKCAOnFQgAACAH/////////////////////////////////////////+BXn//4iggEshUPAOAgB///////////' +
+    '///////////////////////////////gDH//+IoIBbUVCAAAIAf/////////////////////////////////////' +
+    '////4AKm//iKCAa8FQ8A4CAH/////////////////////////////////////////+A/aP/4iggHuxUIAAAgB///' +
+    '///////////////////////////////////////gMbH/+IoICJYVDwDgIAf/////////////////////////////' +
+    '////////////4KYN//iKCAmRFQgAACAH/////////////////////////////////////////+Co1P/4iggKmBUP' +
+    'AOAgB//////////////////////////////////////////glRr/+IoIC58VCAAAIAf/////////////////////' +
+    '////////////////////4JvD//iKCAyKFQ8A4CAH/////////////////////////////////////////+DAI//4' +
+    'aggNf7QVCAAAIAf////////////////////g550='
+  );
+end function;
+
+function SampleMp3(): array of uint8;
+begin
+  return DecodeBase64(
+    '//tUxAAACXQ1PHWEgAFVFCbDOQAAAUjckZ2w9d6713tfi8xGHbTnAozOk1pM4y0am7viRAQCgUChAgBM' +
+    'HwfB8/BAENYPn8oco8P9Hv6PfrBwMYIA++sCBjIA/wIc4f6PeBQgYVDm4J98TJJWAPJKAES+NAmWO2a1' +
+    'KxkETBkjlAZb6QBbAGVcGwojoPm/D4hyRcv4rUhw5w5xM/+RUipkXiaMf/y6XUi8XgV/hIGhKEv8GhKd' +
+    'BpbTtS6GzABAB8wB//tUxAUACpgtDh38AAERhaU+upAEwBRME4AnzBYAYUwO4AnMBWBozD0hasxRRoXN' +
+    'ANEYDEFwlowIUA3MAmAUzAcADkQgBiEJpUs6326v32W9uz/T/q291n+3M19n/Wq4BAAAAA412sjd1+cr' +
+    'l6jYKC0KAsYOAcYRiCYvhiZGeqPukYViqYgguDgDaU2gKGW0eeRV19n7ui7/kfr0/3/9n07vL/VV+7uJ' +
+    'uzBF8qZ0ZJbC2lFOfCPd+13KBeAuPGAA//tUxA2AC5C5ThmUAAEFmiSXFNACv0HkA3BUf/QooNRoNf/v' +
+    'ezyBVBZv/4rTQWGlSav//N775oxREDXuc6JiQKiH9+4iDQmJBr/T7CIdaSDTP////+HQAJIAAAlACvG5' +
+    'vovkkU/AbIOkOH82MSj+FuE+IRd/+5ImJql//mRkbI//+YmLJKmSX+BWgqAmf+FAK0XATGf/qApMQU1F' +
+    'My4xMDEgKGJldGEgMymqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'
+  );
+end function;
+
+function RunDecode(Data: array of uint8; Rounds: int64): uint64;
+begin
+  const Limit: Audio.Limits := Audio.Limits();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Clip: Audio.Clip := Audio.Clip.Decode(Data, Limit).Unwrap();
+    const Samples: array of float32 := Clip.Samples();
+    const Sample: float32 := Samples[(I * 31) mod Samples.Length()];
+    const Scaled: int64 := cast Math.Round((cast Sample as float64) * 1000.0) as int64;
+    Sum := Sum + (cast Clip.Frames() as uint64) + (cast (if Scaled < 0 then
+      -Scaled
+    else
+      Scaled
+    end if) as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  var Checksum: uint64 := 0;
+  if 'flac-decode' in Args then
+    Checksum := RunDecode(
+      SampleFlac(), if Quick then
+        8
+      else
+        256
+      end if
+    );
+  elsif 'mp3-decode' in Args then
+    Checksum := RunDecode(
+      SampleMp3(), if Quick then
+        8
+      else
+        256
+      end if
+    );
+  else
+    Checksum := RunDecode(
+      MakeWav(1024), if Quick then
+        32
+      else
+        1024
+      end if
+    );
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

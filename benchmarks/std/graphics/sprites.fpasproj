@@ -1,0 +1,9 @@
+﻿{
+  "version": 1,
+  "name": "bench-sprites",
+  "kind": "program",
+  "entry": "sprites.fpas",
+  "output": "../../../build/benchmarks/bench-sprites",
+  "root": "../../..",
+  "namespaces": ["Benchmarks.Shared"]
+}

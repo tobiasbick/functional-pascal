@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-audio-codecs",
+  "kind": "program",
+  "entry": "codecs.fpas",
+  "output": "../../../build/benchmarks/bench-audio-codecs"
+}

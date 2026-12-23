@@ -41,6 +41,19 @@ begin
   end case;
 end function;
 
+function ReadOptionalIntField(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Key: string
+): result of (int64, Model.BenchError);
+begin
+  if FindField(Doc, NodeIndex, Key) < 0 then
+    return Ok(0);
+  end if;
+
+  return ReadIntField(Doc, NodeIndex, Key);
+end function;
+
 function ReadStats(Doc: Json.JsonDocument): result of (Model.ProfileStats, Model.BenchError);
 begin
   const WallNs: int64 := try ReadIntField(Doc, Doc.Root, 'wallNs');
@@ -50,6 +63,7 @@ begin
   const Allocations: int64 := try ReadIntField(Doc, Doc.Root, 'allocations');
   const AllocatedBytes: int64 := try ReadIntField(Doc, Doc.Root, 'allocatedBytes');
   const PeakHeapBytes: int64 := try ReadIntField(Doc, Doc.Root, 'peakHeapBytes');
+  const LiveHeapBytes: int64 := try ReadOptionalIntField(Doc, Doc.Root, 'liveHeapBytes');
   const ArcCommits: int64 := try ReadIntField(Doc, Doc.Root, 'arcCommits');
   // A baseline compiler without direct constructor reuse reports no such events.
   const Direct: boolean := FindField(Doc, Doc.Root, 'arcReused') >= 0;
@@ -64,9 +78,13 @@ begin
       Allocations := Allocations,
       AllocatedBytes := AllocatedBytes,
       PeakHeapBytes := PeakHeapBytes,
+      LiveHeapBytes := LiveHeapBytes,
       PeakResidentBytes := try ReadIntField(Doc, Doc.Root, 'peakResidentBytes'),
       NativeAllocations := try ReadIntField(Doc, Doc.Root, 'nativeAllocations'),
       NativeAllocatedBytes := try ReadIntField(Doc, Doc.Root, 'nativeAllocatedBytes'),
+      NativeFrees := try ReadOptionalIntField(Doc, Doc.Root, 'nativeFrees'),
+      LiveNativeBytes := try ReadOptionalIntField(Doc, Doc.Root, 'liveNativeBytes'),
+      PeakNativeBytes := try ReadOptionalIntField(Doc, Doc.Root, 'peakNativeBytes'),
       ArcCommits := ArcCommits,
       ArcRecovered := try ReadIntField(Doc, Doc.Root, 'arcRecovered'),
       ArcReused := if Direct then

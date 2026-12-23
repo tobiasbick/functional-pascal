@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-pipes",
+  "kind": "program",
+  "entry": "pipes.fpas",
+  "output": "../../../build/benchmarks/bench-pipes"
+}

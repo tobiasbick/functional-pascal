@@ -1,0 +1,82 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#headless-mvu)
+
+unit Benchmarks.Runtime.Lifetimes.Headless;
+
+uses Std.Ui.Mvu as Mvu;
+
+uses Benchmarks.Runtime.Lifetimes.Observations as Observations;
+
+type Model = record
+  // Sum of the messages processed so far.
+  public Total: int64;
+  // Last message at each position in the circular history.
+  public History: array of int64;
+end record;
+
+type Transition = Mvu.Transition of (Model, int64, string);
+
+type Session = Mvu.Session of (Model, int64, int64, string);
+
+function Update(Before: Model; Value: int64): Transition;
+begin
+  var After: Model := Before;
+  After.Total := Before.Total + Value;
+  After.History[Value mod 32] := Value;
+  return Transition(Model := After);
+end function;
+
+procedure Observe(Current: Model; Request: Mvu.HostRequest of string);
+begin
+  panic('Unexpected host request');
+end procedure;
+
+// Advance Count queued messages in groups of four without a renderer. Details enables
+// individual update timings. Return the final model sum after checking all old snapshots.
+public function Run(Count: int64; Details: boolean): int64;
+requires (Count > 0) and (Count mod 4 = 0);
+ensures (Total: int64): Total = Count * (Count + 1) div 2;
+begin
+  const Initial: Model := Model(Total := 0, History := array.CreateFilled(32, cast 0 as int64));
+  var State: Session := Mvu.Start(Initial, Update, Observe, 4);
+  var Samples: array of uint64 := array.CreateFilled(Count, cast 0 as uint64);
+
+  for Batch: int64 := 0 to Count div 4 - 1 do
+    for Index: int64 := 1 to 4 do
+      if Mvu.Post(var State, Batch * 4 + Index) <> Mvu.Admission.Accepted then
+        panic('MVU queue rejected a message');
+      end if;
+    end for;
+    const Earlier: Model := Mvu.Model(State);
+    for Index: int64 := 1 to 4 do
+      const N: int64 := Batch * 4 + Index;
+      const Start: uint64 := Observations.Now(Details);
+      const Step: Mvu.Step of int64 := Mvu.Advance(var State);
+      if Details then
+        Samples[N - 1] := Observations.Now(true) - Start;
+      end if;
+      const Previous: int64 := if N > 32 then
+        N - 32
+      else
+        0
+      end if;
+      if not (Step is Mvu.Step.Updated) or (Mvu.Model(State).History[N mod 32] <> N)
+        or (Earlier.History[N mod 32] <> Previous)
+      then
+        panic('Incorrect headless MVU snapshot');
+      end if;
+    end for;
+  end for;
+
+  if not (Mvu.Advance(var State) is Mvu.Step.Idle) then
+    panic('Expected an empty MVU queue');
+  end if;
+
+  if Details then
+    Observations.Report(Samples);
+  end if;
+
+  return Mvu.Model(State).Total;
+end function;
+
+end unit;
+

@@ -1,0 +1,40 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchCrypto;
+
+uses Std.Console as Console;
+uses Std.Crypto.Hash as Hash;
+uses Std.Crypto.Hmac as Hmac;
+uses Std.Process as Process;
+
+function MakePayload(Length: int64): array of uint8;
+begin
+  return array.Generate(
+    Length, function(I: int64): uint8 begin
+      return cast ((I * 31 + 17) mod 256) as uint8;
+    end function
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    16
+  else
+    512
+  end if;
+  const Payload: array of uint8 := MakePayload(4096);
+  const Key: array of uint8 := MakePayload(32);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Digest: array of uint8 := Hash.Sha256(Payload).Unwrap();
+    const Tag: array of uint8 := Hmac.Sha256(Key, Payload).Unwrap();
+    Sum := Sum + (cast Digest[I mod 32] as uint64) + (cast Tag[I mod 32] as uint64);
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

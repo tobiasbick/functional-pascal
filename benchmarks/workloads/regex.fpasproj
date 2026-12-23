@@ -1,7 +1,0 @@
-{
-  "version": 1,
-  "name": "bench-regex",
-  "kind": "program",
-  "entry": "regex.fpas",
-  "output": "../../build/benchmarks/bench-regex"
-}

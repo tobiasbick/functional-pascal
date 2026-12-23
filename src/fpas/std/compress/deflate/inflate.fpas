@@ -340,31 +340,74 @@ begin
         end if;
       when Phase.HuffSym:
         const LitTbl: Huffman.Table := S.LitTable;
-        const Sym: int64 := DecodeHuff(var S, Input, var Pos, LitTbl);
-        if Sym = -1 then
-          return Ok(false);
-        elsif (Sym < 0) or (Sym > 285) then
-          return Error(StepError.InvalidStream);
-        end if;
+        const InputLen: int64 := Input.Length();
+        var Bits: uint64 := S.BitBuf;
+        var Available: int64 := S.BitCount;
+        var KeepGoing: boolean := true;
+        while KeepGoing do
+          var Code: int64 := 0;
+          var First: int64 := 0;
+          var Index: int64 := 0;
+          var Sym: int64 := -2;
+          for Width: int64 := 1 to LitTbl.MaxBits do
+            if Width > Available then
+              if Pos = InputLen then
+                S.BitBuf := Bits;
+                S.BitCount := Available;
+                return Ok(false);
+              end if;
 
-        if Sym < 256 then
-          if cast Output.Length() as uint64 >= Limit then
-            return Error(StepError.OutputLimit);
+              Bits := Bits or ((cast Input[Pos] as uint64) shl cast Available as uint64);
+              Available := Available + 8;
+              Pos := Pos + 1;
+            end if;
+
+            Code := Code * 2 + cast ((Bits shr cast (Width - 1) as uint64) and 1) as int64;
+            const Count: int64 := LitTbl.Counts[Width];
+            if Code - First < Count then
+              Bits := Bits shr cast Width as uint64;
+              Available := Available - Width;
+              Sym := LitTbl.Symbols[Index + Code - First];
+              break;
+            end if;
+
+            Index := Index + Count;
+            First := (First + Count) * 2;
+          end for;
+
+          if (Sym < 0) or (Sym > 285) then
+            S.BitBuf := Bits;
+            S.BitCount := Available;
+            return Error(StepError.InvalidStream);
           end if;
 
-          Output := Output + [cast Sym as uint8];
-        elsif Sym = 256 then
-          if S.FinalBlock then
-            S.BitBuf := 0;
-            S.BitCount := 0;
-            S.Step := Phase.Done;
+          if Sym < 256 then
+            if cast Output.Length() as uint64 >= Limit then
+              S.BitBuf := Bits;
+              S.BitCount := Available;
+              return Error(StepError.OutputLimit);
+            end if;
+
+            Output := Output + [cast Sym as uint8];
+          elsif Sym = 256 then
+            KeepGoing := false;
+            if S.FinalBlock then
+              S.BitBuf := 0;
+              S.BitCount := 0;
+              S.Step := Phase.Done;
+            else
+              S.BitBuf := Bits;
+              S.BitCount := Available;
+              S.Step := Phase.BlockHeader;
+            end if;
           else
-            S.Step := Phase.BlockHeader;
+            KeepGoing := false;
+            S.BitBuf := Bits;
+            S.BitCount := Available;
+            S.PendingCode := Sym;
+            S.Step := Phase.HuffLenExtra;
           end if;
-        else
-          S.PendingCode := Sym;
-          S.Step := Phase.HuffLenExtra;
-        end if;
+        end while;
       when Phase.HuffLenExtra:
         const Extra: int64 := Huffman.LengthExtra(S.PendingCode);
         if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then

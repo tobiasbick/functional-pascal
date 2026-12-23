@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-time",
+  "kind": "program",
+  "entry": "time.fpas",
+  "output": "../../../build/benchmarks/bench-time"
+}

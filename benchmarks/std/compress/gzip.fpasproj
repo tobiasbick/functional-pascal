@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-gzip",
+  "kind": "program",
+  "entry": "gzip.fpas",
+  "output": "../../../build/benchmarks/bench-gzip"
+}

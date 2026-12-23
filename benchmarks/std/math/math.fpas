@@ -1,0 +1,33 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchMath;
+
+uses Std.Console as Console;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as IntMath;
+uses Std.Process as Process;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    1024
+  else
+    131072
+  end if;
+
+  var Acc: uint64 := $9E3779B97F4A7C15;
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    Acc := IntMath.WrappingAdd(Bits.RotateLeft(Acc, 13), cast (I * 2654435761) as uint64);
+    const Rev: uint64 := Bits.ReverseBytes(Acc);
+    Sum := IntMath.WrappingAdd(
+      Sum,
+      Bits.CountOnes(Acc) + Bits.LeadingZeros(Rev) + Bits.TrailingZeros(Acc or 1)
+    );
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

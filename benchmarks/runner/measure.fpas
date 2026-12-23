@@ -4,6 +4,7 @@ unit Benchmarks.Runner.Measure;
 
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Native as FsNative;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Io.Fs.Temp as Temp;
@@ -156,7 +157,7 @@ begin
 
   const Binary: string := NativeJoin(Directory, 'bench-' + Name + ExecutableSuffix());
   const Build: Commands.CommandResult := try BuildProject(
-    Settings, Compiler, 'benchmarks/workloads/' + Name + '.fpasproj', Binary,
+    Settings, Compiler, Model.ProjectPath(Name), Binary,
     NativeJoin(Directory, 'cache-' + Name), '', 'build ' + Name
   );
   return Ok(Target(Compiler := Compiler, Directory := Directory, Binary := Binary, Build := Build));
@@ -342,13 +343,49 @@ begin
   return Ok(true);
 end function;
 
+function SaveProfileCopy(
+  SourcePath: string;
+  SaveDir: string;
+  Prefix: string;
+  Name: string
+): result of (boolean, Model.BenchError);
+begin
+  var Bytes: array of uint8 := [];
+  case Fs.ReadBytes(SourcePath) of
+    when Ok(const Content: array of uint8):
+      Bytes := Content;
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot read profile report ' + SourcePath));
+  end case;
+  const Destination: string := NativeJoin(SaveDir, Prefix + Name + '.json');
+  case Dir.CreateAll(SaveDir) of
+    when Ok(_):
+      null;
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot create profile directory ' + SaveDir));
+  end case;
+
+  case File.WriteBytes(Destination, Bytes) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot write saved profile ' + Destination));
+  end case;
+end function;
+
 function LoadProfiles(
   Directory: string;
+  SaveDir: string;
+  Prefix: string;
   var Items: array of Model.BenchmarkResult
 ): result of (boolean, Model.BenchError);
 begin
   for I: int64 := 0 to Items.Length() - 1 do
     const Path: string := ProfileFile(Directory, Items[I].Name);
+    if SaveDir <> '' then
+      discard try SaveProfileCopy(Path, SaveDir, Prefix, Items[I].Name);
+    end if;
+
     Items[I].Profile := try Commands.ReadProfileFile(Path);
   end for;
 
@@ -368,8 +405,23 @@ begin
 
   // Parsing a profile can raise the resident memory peak of the next child on Linux.
   if not Settings.SkipProfile then
-    discard try LoadProfiles(CurrentDir, var Results.Current);
-    discard try LoadProfiles(BaselineDir, var Results.Baseline);
+    const CurrentPrefix: string := if Settings.Baseline <> '' then
+      'measured-'
+    else
+      ''
+    end if;
+    discard try LoadProfiles(
+      CurrentDir,
+      Settings.SaveProfilesDir,
+      CurrentPrefix,
+      var Results.Current
+    );
+    discard try LoadProfiles(
+      BaselineDir,
+      Settings.SaveProfilesDir,
+      'baseline-',
+      var Results.Baseline
+    );
   end if;
 
   return Ok(

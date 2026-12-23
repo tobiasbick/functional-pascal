@@ -1,0 +1,99 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#snapshots)
+
+unit Benchmarks.Runtime.Lifetimes.Snapshots;
+
+type Page = record
+  // Array reached through both the current record and its snapshots.
+  public Items: array of int64;
+end record;
+
+// Make the alias escape the routine which takes the snapshot.
+var Saved: Page := Page(Items := []);
+
+procedure Remember(Items: array of int64);
+begin
+  Saved := Page(Items := Items);
+end procedure;
+
+procedure Forget(Expected: int64);
+begin
+  if Saved.Items[0] <> Expected then
+    panic('Write changed an array snapshot');
+  end if;
+
+  Saved := Page(Items := []);
+end procedure;
+
+// Change word zero Count times in an array of Words elements. Mode selects the lifetime
+// of the second reference. Return the sum of all observed new values.
+public function Writes(Mode: string; Words: int64; Count: int64): int64;
+requires (Words > 1) and (Count > 0);
+requires Mode in ['local', 'expired', 'live'];
+ensures (Sum: int64): Sum > 0;
+begin
+  var Items: array of int64 := array.CreateFilled(Words, cast 0 as int64);
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Count do
+    if Mode <> 'local' then
+      Remember(Items);
+      if Mode = 'expired' then
+        Forget(I - 1);
+      end if;
+    end if;
+
+    Items[0] := I;
+    if Mode = 'live' then
+      Forget(I - 1);
+    end if;
+
+    Sum := Sum + Items[0];
+  end for;
+
+  if (Items[Words - 1] <> 0) or (Sum <> Count * (Count + 1) div 2) then
+    panic('Wrong array write checksum');
+  end if;
+
+  return Sum;
+end function;
+
+procedure Change(var Item: int64; Next: int64);
+begin
+  Item := Next;
+end procedure;
+
+procedure Forward(var Items: array of int64; Slot: int64; Next: int64);
+begin
+  Change(var Items[Slot], Next);
+end procedure;
+
+// Forward a write through a shared record for Count rounds. Return the sum of old and
+// new values after checking that each snapshot still contains the original word.
+public function Ancestor(Count: int64): int64;
+requires Count > 0;
+ensures (Sum: int64): Sum > 0;
+begin
+  const Width: int64 := 256;
+  var Current: Page := Page(Items := array.CreateFilled(Width, cast 0 as int64));
+  var Sum: int64 := 0;
+
+  for I: int64 := 1 to Count do
+    const Earlier: Page := Current;
+    const Slot: int64 := (I - 1) mod Width;
+    const Old: int64 := if I > Width then
+      I - Width
+    else
+      0
+    end if;
+    Forward(var Current.Items, Slot, I);
+    if (Earlier.Items[Slot] <> Old) or (Current.Items[Slot] <> I) then
+      panic('A borrowed store changed the wrong version');
+    end if;
+
+    Sum := Sum + Earlier.Items[Slot] + Current.Items[Slot];
+  end for;
+
+  return Sum;
+end function;
+
+end unit;
+

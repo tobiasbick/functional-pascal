@@ -1,0 +1,107 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#queue-cycles)
+
+unit Benchmarks.Runtime.Lifetimes.Cycles;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Memory as Memory;
+
+uses Benchmarks.Runtime.Lifetimes.Observations as Observations;
+uses Benchmarks.Runtime.Lifetimes.Pressure as Pressure;
+
+type Read = function(): int64;
+
+type Queue = Mailboxes.Mailbox of Read;
+
+type Witness = Memory.Weak of array of int64;
+
+function Edge(Other: Queue; Token: array of int64): Read;
+begin
+  return function(): int64 begin
+    if not (Mailboxes.Receive(Other, 0) is Mailboxes.Delivery.Received(_)) then
+      panic('Missing reverse edge');
+    end if;
+
+    return Token[0];
+  end function;
+end function;
+
+function Pair(Token: array of int64): Queue;
+begin
+  const Left: Queue := Mailboxes.Open(1);
+  const Right: Queue := Mailboxes.Open(1);
+  if (Mailboxes.Offer(Left, Edge(Right, Token)) <> Mailboxes.Admission.Accepted)
+    or (Mailboxes.Offer(Right, Edge(Left, Token)) <> Mailboxes.Admission.Accepted)
+  then
+    panic('Missing cycle edge');
+  end if;
+
+  Mailboxes.Close(Left);
+  Mailboxes.Close(Right);
+  return Left;
+end function;
+
+function Abandon(Id: int64): Witness;
+begin
+  const Token: array of int64 := array.CreateFilled(32, Id);
+  discard Pair(Token);
+  return Memory.Weaken(Token);
+end function;
+
+function ReadLive(Box: Queue): int64;
+begin
+  case Mailboxes.Receive(Box, 0) of
+    when Mailboxes.Delivery.Received(const Value: Read):
+      return Value();
+    when Mailboxes.Delivery.Closed, Mailboxes.Delivery.TimedOut:
+      panic('Lost the live cycle');
+  end case;
+
+  return 0;
+end function;
+
+// Abandon Width linked pairs in each of Rounds batches. Keep one independent pair live.
+// Details reports allocation pressure and batch timings. Return the number of expired tokens.
+public function Run(Width: int64; Rounds: int64; Details: boolean): int64;
+requires (Width > 0) and (Rounds > 0);
+ensures (Count: int64): Count = Width * Rounds;
+begin
+  var Count: int64 := 0;
+  var Batches: int64 := 0;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  for Round: int64 := 0 to Rounds - 1 do
+    const Live: Queue := Pair(array.CreateFilled(32, Round + 1));
+    const Dead: array of Witness := array.Generate(
+      Width, function(I: int64): Witness begin
+        return Abandon(Round * Width + I + 1);
+      end function
+    );
+    const Start: uint64 := Observations.Now(Details);
+    Batches := Batches + Pressure.Expire(Dead[Width - 1], (Round + 1) * Width);
+    if Details then
+      Samples[Round] := Observations.Now(true) - Start;
+    end if;
+
+    for I: int64 := 0 to Width - 1 do
+      if Pressure.Alive(Dead[I], Round * Width + I + 1) then
+        panic('A dead cycle kept its token');
+      end if;
+
+      Count := Count + 1;
+    end for;
+
+    if ReadLive(Live) <> Round + 1 then
+      panic('Live cycle returned a stale token');
+    end if;
+  end for;
+
+  if Details then
+    Console.WriteLn($"expired={Count} pressureMiB={Batches}");
+    Observations.Report(Samples);
+  end if;
+
+  return Count;
+end function;
+
+end unit;
+

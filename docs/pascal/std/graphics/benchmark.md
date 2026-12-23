@@ -1,11 +1,11 @@
 # Measure sprite submission
 
-Use the [benchmark project](../../../../benchmarks/graphics/sprites.fpasproj) on a desktop with Vulkan.
+Use the [benchmark project](../../../../benchmarks/std/graphics/sprites.fpasproj) on a desktop with Vulkan.
 Build once with optimization. Start a fresh process for each row so that a previous run cannot raise the memory peak.
 On Windows use `bin/fpas.exe` and add `.exe` to the executable name.
 
 ```sh
-bin/fpas build --release benchmarks/graphics/sprites.fpasproj .temp-data/sprites
+bin/fpas build --release benchmarks/std/graphics/sprites.fpasproj .temp-data/sprites
 .temp-data/sprites 1
 .temp-data/sprites 1000
 .temp-data/sprites 10000
@@ -54,5 +54,5 @@ Report the geometry allocation separately. The process peak cannot identify all 
 
 ## Source
 
-- [Sprite lists, presentation and samples](../../../../benchmarks/graphics/sprites.fpas)
-- [CPU and resident memory measurements](../../../../benchmarks/metrics.fpas)
+- [Sprite lists, presentation and samples](../../../../benchmarks/std/graphics/sprites.fpas)
+- [CPU and resident memory measurements](../../../../benchmarks/shared/metrics.fpas)

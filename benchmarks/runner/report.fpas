@@ -119,6 +119,7 @@ begin
   Builder.Append(var Out, ',"allocations":' + Model.FormatI64(Entry.Profile.Allocations));
   Builder.Append(var Out, ',"allocatedBytes":' + Model.FormatI64(Entry.Profile.AllocatedBytes));
   Builder.Append(var Out, ',"peakHeapBytes":' + Model.FormatI64(Entry.Profile.PeakHeapBytes));
+  Builder.Append(var Out, ',"liveHeapBytes":' + Model.FormatI64(Entry.Profile.LiveHeapBytes));
   Builder.Append(
     var Out,
     ',"peakResidentBytes":' + Model.FormatI64(Entry.Profile.PeakResidentBytes)
@@ -131,6 +132,9 @@ begin
     var Out,
     ',"nativeAllocatedBytes":' + Model.FormatI64(Entry.Profile.NativeAllocatedBytes)
   );
+  Builder.Append(var Out, ',"nativeFrees":' + Model.FormatI64(Entry.Profile.NativeFrees));
+  Builder.Append(var Out, ',"liveNativeBytes":' + Model.FormatI64(Entry.Profile.LiveNativeBytes));
+  Builder.Append(var Out, ',"peakNativeBytes":' + Model.FormatI64(Entry.Profile.PeakNativeBytes));
   Builder.Append(var Out, ',"arcCommits":' + Model.FormatI64(Entry.Profile.ArcCommits));
   Builder.Append(var Out, ',"arcRecovered":' + Model.FormatI64(Entry.Profile.ArcRecovered));
   Builder.Append(var Out, ',"arcReused":' + Model.FormatI64(Entry.Profile.ArcReused));

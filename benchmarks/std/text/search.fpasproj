@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-search",
+  "kind": "program",
+  "entry": "search.fpas",
+  "output": "../../../build/benchmarks/bench-search"
+}

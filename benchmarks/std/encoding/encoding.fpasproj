@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-encoding",
+  "kind": "program",
+  "entry": "encoding.fpas",
+  "output": "../../../build/benchmarks/bench-encoding"
+}

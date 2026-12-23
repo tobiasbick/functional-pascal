@@ -1,0 +1,145 @@
+// [Documentation](../../../docs/pascal/std/audio/benchmark.md)
+
+program MixBenchmark;
+
+uses Std.Audio as A;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Time as Time;
+
+const Warmup: int64 := 16;
+const Trials: int64 := 301;
+
+function Mono(SampleRate: int64; Hertz: float64; Frames: int64): A.Clip;
+requires (SampleRate > 0) and (Hertz > 0.0) and (Frames > 0);
+ensures (Clip: A.Clip): Clip.Frames() = Frames;
+begin
+  const Step: float64 := Math.Tau * Hertz / (cast SampleRate as float64);
+  const Data: array of float32 := array.Generate(
+    Frames,
+    function(I: int64): float32 begin
+      return cast Math.Sin((cast I as float64) * Step) as float32;
+    end function
+  );
+  return A.Clip.FromPcm(A.Format(SampleRate := SampleRate), Data).Unwrap();
+end function;
+
+function MeasureBin(Samples: array of float32; Hertz: float64): float64;
+requires (Samples.Length() > 0) and ((Samples.Length() mod 2) = 0);
+ensures (Amplitude: float64): Amplitude >= 0.0;
+begin
+  const Step: float64 := Math.Tau * Hertz / 48000.0;
+  const Count: int64 := Samples.Length() div 2;
+  var Real: float64 := 0.0;
+  var Imaginary: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Angle: float64 := (cast I as float64) * Step;
+    const Value: float64 := cast Samples[2 * I] as float64;
+    Real := Real + Value * Math.Cos(Angle);
+    Imaginary := Imaginary - Value * Math.Sin(Angle);
+  end for;
+
+  return 2.0 * Math.Sqrt(Real * Real + Imaginary * Imaginary) / (cast Count as float64);
+end function;
+
+procedure Spectrum(SampleRate: int64; Hertz: float64; Bin: float64);
+requires (SampleRate > 0) and (Hertz > 0.0) and (Bin > 0.0);
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Input: A.Clip := Mono(SampleRate, Hertz, SampleRate div 10 + 1);
+  discard A.Play(var Mix, Input, A.Playback()).Unwrap();
+
+  var Samples: array of float32 := array.CreateFilled(9600, cast 0.0 as float32);
+  var Next: int64 := 0;
+  while Mix.Frames() < 4800 do
+    const Block: A.Block := A.Render(var Mix, 240).Unwrap();
+    for Sample: float32 in Block.Samples do
+      Samples[Next] := Sample;
+      Next := Next + 1;
+    end for;
+  end while;
+  const Amplitude: float64 := MeasureBin(Samples, Bin);
+  Console.WriteLn($"rate={SampleRate} tone={Hertz} bin={Bin} amplitude={Amplitude}");
+end procedure;
+
+procedure TimeMix(Effects: int64; Streams: int64);
+requires (Effects > 0) and (Streams >= 0) and (Streams <= 2) and (Effects + Streams <= 64);
+begin
+  var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const Clip: A.Clip := Mono(44100, 700.0, 4410);
+  const Range: A.Loop := A.Loop(First := 0, Past := Clip.Frames());
+  for I: int64 := 1 to Effects do
+    const Speed: float64 := 0.75 + (cast (I mod 16) as float64) / 32.0;
+    discard A.Play(
+      var Mix,
+      Clip,
+      A.Playback(Gain := 0.0125, Rate := Speed, Repeat := Some(Range))
+    ).Unwrap();
+  end for;
+
+  const Layout: A.Format := A.Format(Channels := 2);
+  const Part: A.Clip := A.Clip.FromPcm(
+    Layout,
+    A.Clip.Tone(750.0, 2048).Unwrap().Samples()
+  ).Unwrap();
+  var Feeds: array of A.Feed := [];
+  for I: int64 := 1 to Streams do
+    const Pipe: A.Feed := A.Feed.Start(
+      var Mix,
+      Layout,
+      A.Playback(Group := A.Bus.Music, Gain := 0.05)
+    ).Unwrap();
+    Feeds := Feeds + [Pipe];
+    for J: int64 := 1 to 3 do
+      discard Pipe.Push(var Mix, Part).Unwrap();
+    end for;
+  end for;
+
+  var Times: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+  var Over: int64 := 0;
+  var Checksum: float64 := 0.0;
+  for I: int64 := 1 to Warmup + Trials do
+    for Pipe: A.Feed in Feeds do
+      if Mix.State(Pipe.Id()).Unwrap().Buffered <= 2048 then
+        discard Pipe.Push(var Mix, Part).Unwrap();
+      end if;
+    end for;
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Block: A.Block := A.Render(var Mix, 256).Unwrap();
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+    if (Block.Starved <> 0) or (Block.Clipped <> 0) or (Mix.ActiveVoices() <> Effects +
+      Streams)
+    then
+      panic('Unexpected output state');
+    end if;
+
+    if I > Warmup then
+      Times[I - Warmup - 1] := Elapsed;
+      if Elapsed > 5333333 then
+        Over := Over + 1;
+      end if;
+
+      Checksum := Checksum + (cast Block.Samples[20] as float64);
+    end if;
+  end for;
+  const Sorted: array of uint64 := Arrays.Sort(Times);
+  const Median: uint64 := Sorted[Trials div 2];
+  const High: uint64 := Sorted[(Trials * 99 + 99) div 100 - 1];
+  const Peak: uint64 := Sorted[Trials - 1];
+  Console.WriteLn(
+    $"clips={Effects} feeds={Streams} median_ns={Median} p99_ns={High} max_ns={Peak} over={Over} check={Checksum}"
+  );
+end procedure;
+
+begin
+  Spectrum(44100, 12000.0, 12000.0);
+  Spectrum(44100, 12000.0, 15900.0);
+  Spectrum(96000, 30000.0, 18000.0);
+  TimeMix(1, 0);
+  TimeMix(32, 2);
+  TimeMix(64, 0);
+end;
+
+end program;
+

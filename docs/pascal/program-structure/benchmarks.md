@@ -5,13 +5,14 @@ managed heap allocations, ARC, and native executable size.
 
 ## Running benchmarks
 
-Build the [benchmark project](../../../benchmarks/benchmarks.fpasproj) and start the executable
+Build the [benchmark project](../../../benchmarks/runner/benchmarks.fpasproj) and start the executable
 from the repository root.
 
 ```sh
-bin/fpas build benchmarks/benchmarks.fpasproj .temp-data/benchmarks
+bin/fpas build benchmarks/runner/benchmarks.fpasproj .temp-data/benchmarks
 .temp-data/benchmarks
 .temp-data/benchmarks --report json --output .temp-data/baseline.json
+.temp-data/benchmarks --group std --quick --save-profiles .temp-data/profiles
 .temp-data/benchmarks --only collections --only strings --iterations 5
 ```
 
@@ -55,6 +56,8 @@ build, run `MALLOC_MMAP_THRESHOLD_=65536 ./dist.sh`.
 | --- | --- | --- |
 | `--report FORMAT` | `text` | Write an aligned table (`text`) or JSON (`json`) to stdout. |
 | `--output FILE` | none | Write the UTF-8 JSON report atomically to `FILE`. |
+| `--save-profiles DIR` | none | Save full `FPAS_PROFILE_OUTPUT` JSON reports to `DIR`. |
+| `--group CATEGORY` | all groups | Select all groups in `compiler`, `runtime`, or `std`. Repeat to select more categories. |
 | `--only NAME` | all groups | Select one group from [Workloads](#workloads). Repeat the option to select more groups. |
 | `--iterations N` | `3` | Timed unprofiled runs per workload benchmark (`1` through `50`). |
 | `--warmup N` | `1` | Unprofiled warmup runs before timing each workload (`0` through `10`). |
@@ -83,7 +86,7 @@ On Linux, it reads `getrusage(RUSAGE_CHILDREN)` before and after each command.
 The counters can report zero for short commands. The number of decimal places indicates the output format only.
 On a multicore system, CPU time can exceed elapsed time.
 
-The [graphics](../std/graphics/benchmark.md) and [audio](../std/audio/benchmark.md#measure-playback) benchmarks use the same [OS counters](../../../benchmarks/metrics.fpas).
+The [graphics](../std/graphics/benchmark.md) and [audio](../std/audio/benchmark.md#measure-playback) benchmarks use the same [OS counters](../../../benchmarks/shared/metrics.fpas).
 `ThreadTime` measures the calling thread. `ProcessTime` includes the other threads in the process.
 Both return nanoseconds. `PeakBytes` returns the peak resident size of the process in bytes.
 
@@ -112,25 +115,31 @@ A negative value means the candidate took less time. The win count compares indi
 | Benchmark | Target | Coverage |
 | --- | --- | --- |
 | `self-build` | [fpas.fpasproj](../../../src/fpas/compiler/fpas.fpasproj) | Uncached full native compiler self-build and executable size |
-| `collections` | [collections.fpasproj](../../../benchmarks/workloads/collections.fpasproj), [collections.fpas](../../../benchmarks/workloads/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
-| `strings` | [strings.fpasproj](../../../benchmarks/workloads/strings.fpasproj), [strings.fpas](../../../benchmarks/workloads/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
-| `values` | [values.fpasproj](../../../benchmarks/workloads/values.fpasproj), [values.fpas](../../../benchmarks/workloads/values.fpas) | [Collection values](#collection-values), snapshots and traversal |
-| `unicode` | [unicode.fpasproj](../../../benchmarks/workloads/unicode.fpasproj), [unicode.fpas](../../../benchmarks/workloads/unicode.fpas) | Normalization, case folding, grapheme counts and UTF-8 decoding for ASCII and mixed scripts |
-| `tui` | [tui.fpasproj](../../../benchmarks/workloads/tui.fpasproj), [tui.fpas](../../../benchmarks/workloads/tui.fpas) | Render 80×25 frames with ASCII and wide labels. Check the label and action. |
-| `regex` | [regex.fpasproj](../../../benchmarks/workloads/regex.fpasproj), [regex.fpas](../../../benchmarks/workloads/regex.fpas) | Find nonoverlapping matches with captures. Test a failed search with nested repetitions. |
-| `dict-remove` | [dict-remove.fpasproj](../../../benchmarks/workloads/dict-remove.fpasproj), [dict-remove.fpas](../../../benchmarks/workloads/dict-remove.fpas) | Remove dictionary keys in a permutation until the dictionary is empty |
-| `owned-append` | [owned-append.fpasproj](../../../benchmarks/workloads/owned-append.fpasproj), [owned-append.fpas](../../../benchmarks/workloads/owned-append.fpas) | Generate an array of resources and check reverse release order |
-| `gzip` | [gzip.fpasproj](../../../benchmarks/workloads/gzip.fpasproj), [gzip.fpas](../../../benchmarks/workloads/gzip.fpas) | Measure compression and decompression separately. Stream chunks across the sliding window. |
-| `pipes` | [pipes.fpasproj](../../../benchmarks/workloads/pipes.fpasproj), [pipes.fpas](../../../benchmarks/workloads/pipes.fpas) | Read 4 KiB writes with one `Pipes.ReadExactly` call and verify each byte |
-| `search` | [search.fpasproj](../../../benchmarks/workloads/search.fpasproj), [search.fpas](../../../benchmarks/workloads/search.fpas) | Byte membership, substring membership, `Strings.IndexOf`, replacement and trimming |
-| `returns` | [returns.fpasproj](../../../benchmarks/workloads/returns.fpasproj), [returns.fpas](../../../benchmarks/workloads/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
-| `membership` | [membership.fpasproj](../../../benchmarks/workloads/membership.fpasproj), [membership.fpas](../../../benchmarks/workloads/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
-| `arrays` | [arrays.fpasproj](../../../benchmarks/workloads/arrays.fpasproj), [arrays.fpas](../../../benchmarks/workloads/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
-| `dictionary` | [dictionary.fpasproj](../../../benchmarks/workloads/dictionary.fpasproj), [dictionary.fpas](../../../benchmarks/workloads/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
-| `schema` | [schema.fpasproj](../../../benchmarks/workloads/schema.fpasproj), [schema.fpas](../../../benchmarks/workloads/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
-| `heap` | [heap.fpasproj](../../../benchmarks/workloads/heap.fpasproj), [heap.fpas](../../../benchmarks/workloads/heap.fpas) | Replace small byte arrays in a fixed set of live references across ARC commits |
+| `collections` | [collections.fpasproj](../../../benchmarks/std/collections/collections.fpasproj), [collections.fpas](../../../benchmarks/std/collections/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
+| `strings` | [strings.fpasproj](../../../benchmarks/std/text/strings.fpasproj), [strings.fpas](../../../benchmarks/std/text/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
+| `values` | [values.fpasproj](../../../benchmarks/runtime/values.fpasproj), [values.fpas](../../../benchmarks/runtime/values.fpas) | [Collection values](#collection-values), snapshots and traversal |
+| `unicode` | [unicode.fpasproj](../../../benchmarks/std/text/unicode.fpasproj), [unicode.fpas](../../../benchmarks/std/text/unicode.fpas) | Normalization, case folding, grapheme counts and UTF-8 decoding for ASCII and mixed scripts |
+| `tui` | [tui.fpasproj](../../../benchmarks/std/ui/tui/tui.fpasproj), [tui.fpas](../../../benchmarks/std/ui/tui/tui.fpas) | Render 80×25 frames with ASCII and wide labels. Check the label and action. |
+| `regex` | [regex.fpasproj](../../../benchmarks/std/text/regex.fpasproj), [regex.fpas](../../../benchmarks/std/text/regex.fpas) | Find nonoverlapping matches with captures. Test a failed search with nested repetitions. |
+| `dict-remove` | [dict-remove.fpasproj](../../../benchmarks/runtime/dict-remove.fpasproj), [dict-remove.fpas](../../../benchmarks/runtime/dict-remove.fpas) | Remove dictionary keys in a permutation until the dictionary is empty |
+| `owned-append` | [owned-append.fpasproj](../../../benchmarks/runtime/owned-append.fpasproj), [owned-append.fpas](../../../benchmarks/runtime/owned-append.fpas) | Generate an array of resources and check reverse release order |
+| `gzip` | [gzip.fpasproj](../../../benchmarks/std/compress/gzip.fpasproj), [gzip.fpas](../../../benchmarks/std/compress/gzip.fpas) | Measure compression and decompression separately. Stream chunks across the sliding window. |
+| `pipes` | [pipes.fpasproj](../../../benchmarks/std/io/pipes.fpasproj), [pipes.fpas](../../../benchmarks/std/io/pipes.fpas) | Read 4 KiB writes with one `Pipes.ReadExactly` call and verify each byte |
+| `search` | [search.fpasproj](../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../benchmarks/std/text/search.fpas) | Byte membership, substring membership, `Strings.IndexOf`, replacement and trimming |
+| `returns` | [returns.fpasproj](../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
+| `membership` | [membership.fpasproj](../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
+| `arrays` | [arrays.fpasproj](../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../benchmarks/runtime/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
+| `dictionary` | [dictionary.fpasproj](../../../benchmarks/runtime/dictionary.fpasproj), [dictionary.fpas](../../../benchmarks/runtime/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
+| `schema` | [schema.fpasproj](../../../benchmarks/std/text/schema.fpasproj), [schema.fpas](../../../benchmarks/std/text/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
+| `heap` | [heap.fpasproj](../../../benchmarks/runtime/heap.fpasproj), [heap.fpas](../../../benchmarks/runtime/heap.fpas) | Replace small byte arrays in a fixed set of live references across ARC commits |
 | `lifetimes` | [Lifetime workloads](benchmark-lifetimes.md) | Check array copies, nested borrows, graph release, cross-thread messages, cycles, weak promotion and headless MVU |
 | `lifetimes-serial` | [Serial control](benchmark-lifetimes.md#serial-control) | Run the same graph and MVU operations in a program without workers |
+| `crypto` | [crypto.fpasproj](../../../benchmarks/std/crypto/crypto.fpasproj), [crypto.fpas](../../../benchmarks/std/crypto/crypto.fpas) | Compute SHA-256 and HMAC-SHA-256 digests over a 4 KiB payload |
+| `encoding` | [encoding.fpasproj](../../../benchmarks/std/encoding/encoding.fpasproj), [encoding.fpas](../../../benchmarks/std/encoding/encoding.fpas) | Encode and decode a 4 KiB payload with RFC 4648 Base64 |
+| `math` | [math.fpasproj](../../../benchmarks/std/math/math.fpasproj), [math.fpas](../../../benchmarks/std/math/math.fpas) | Exercise `Std.Math.Bits` and wrapping integer arithmetic |
+| `time` | [time.fpasproj](../../../benchmarks/std/time/time.fpasproj), [time.fpas](../../../benchmarks/std/time/time.fpas) | Construct, format, parse, and analyze Gregorian calendar dates and ISO weeks |
+| `images` | [images.fpasproj](../../../benchmarks/std/graphics/images.fpasproj), [images.fpas](../../../benchmarks/std/graphics/images.fpas) | Decode a 64×64 RGBA PNG and a 17×19 RGB JPEG into `Std.Graphics.Image` |
+| `audio-codecs` | [codecs.fpasproj](../../../benchmarks/std/audio/codecs.fpasproj), [codecs.fpas](../../../benchmarks/std/audio/codecs.fpas) | Decode WAV, FLAC, and MP3 payloads with `Std.Audio.Clip.Decode` |
 
 Standalone workloads print one `checksum=<N>` line. The runner verifies that warmup,
 timed, and profiled runs produce the same checksum.
@@ -157,8 +166,8 @@ The pipe test includes writer startup in elapsed time. Only the reader process r
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.
 Windows must allow the writer to connect to the local named pipe.
 
-The standalone [fib.fpasproj](../../../benchmarks/workloads/fib.fpasproj) and
-[fib.fpas](../../../benchmarks/workloads/fib.fpas) workload mirrors `drujensen/fib`
+The standalone [fib.fpasproj](../../../benchmarks/runtime/fib.fpasproj) and
+[fib.fpas](../../../benchmarks/runtime/fib.fpas) workload mirrors `drujensen/fib`
 with naive recursive `uint64` arithmetic (`2971215073` for `47`, `832040` for `30`
 with `--quick`). It is excluded from the default runner groups.
 
@@ -209,7 +218,8 @@ changing the selected stdout format.
 
 Each item in `benchmarks` contains `name`, `buildMs`, `buildCpuMs`, `executableBytes`,
 `runMs`, `cpuMs`, `profiled`, `allocations`, `allocatedBytes`,
-`peakHeapBytes`, `peakResidentBytes`, `nativeAllocations`, `nativeAllocatedBytes`, `arcCommits`, `arcMs`, `arcRecovered`, `arcReused`, `arcSettles`, `arcSettleMs`, `calls` and `checksum`.
+`peakHeapBytes`, `liveHeapBytes`, `peakResidentBytes`, `nativeAllocations`, `nativeAllocatedBytes`,
+`nativeFrees`, `liveNativeBytes`, `peakNativeBytes`, `arcCommits`, `arcMs`, `arcRecovered`, `arcReused`, `arcSettles`, `arcSettleMs`, `calls` and `checksum`.
 The ARC counters separate shared commits, recovered write permissions, [constructor reuse](benchmark-lifetimes.md#constructor-reuse) and local transfers.
 `arcSettleMs` is the part of `arcMs` spent on local transfers.
 Both `runMs` and `cpuMs` contain `median`, `mad`, `min`, `max` and `samples` in execution order.
@@ -222,8 +232,8 @@ A zero baseline median gives `null` for the percentage.
 
 ## Runner source
 
-- [Project manifest](../../../benchmarks/benchmarks.fpasproj)
-- [CLI entry point](../../../benchmarks/runner.fpas)
+- [Project manifest](../../../benchmarks/runner/benchmarks.fpasproj)
+- [CLI entry point](../../../benchmarks/runner/runner.fpas)
 - [Data model and timing summary](../../../benchmarks/runner/model.fpas)
 - [Profile JSON reader](../../../benchmarks/runner/profile.fpas)
 - [Child process timings and output checks](../../../benchmarks/runner/commands.fpas)

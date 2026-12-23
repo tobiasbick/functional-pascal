@@ -49,8 +49,7 @@ begin
   );
 end function;
 
-// Return the inverse MDCT coefficients for one decoder.
-public function Prepare(): Kernel;
+function BuildKernel(): Kernel;
 ensures (K: Kernel): (K.Wide.Length() = 1944) and (K.Short.Length() = 72);
 begin
   var Long: array of float64 := array.CreateFilled(1944, 0.0);
@@ -83,6 +82,15 @@ begin
   end for;
 
   return Kernel(Wide := Long, Short := Short);
+end function;
+
+const SharedKernel: Kernel := BuildKernel();
+
+// Return the inverse MDCT coefficients for one decoder.
+public function Prepare(): Kernel;
+ensures (K: Kernel): (K.Wide.Length() = 1944) and (K.Short.Length() = 72);
+begin
+  return SharedKernel;
 end function;
 
 procedure Order(Layout: Bands.Layout; var Values: array of float64);

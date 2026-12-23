@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-crypto",
+  "kind": "program",
+  "entry": "crypto.fpas",
+  "output": "../../../build/benchmarks/bench-crypto"
+}

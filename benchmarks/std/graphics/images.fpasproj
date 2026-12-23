@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-images",
+  "kind": "program",
+  "entry": "images.fpas",
+  "output": "../../../build/benchmarks/bench-images"
+}

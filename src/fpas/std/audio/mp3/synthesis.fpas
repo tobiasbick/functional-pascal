@@ -55,8 +55,7 @@ public type History = record
   public Base: int64 := 0;
 end record;
 
-// Return the inverse transform and synthesis tables for a stream.
-public function Prepare(): Kernel;
+function BuildKernel(): Kernel;
 ensures (K: Kernel): (K.Cosine.Length() = 512) and (K.Filter.Length() = 512);
 begin
   var Cosine: array of float64 := array.CreateFilled(512, 0.0);
@@ -77,6 +76,15 @@ begin
   end for;
 
   return Kernel(Windows := Hybrid.Prepare(), Cosine := Cosine, Filter := Filter);
+end function;
+
+const SharedKernel: Kernel := BuildKernel();
+
+// Return the inverse transform and synthesis tables for a stream.
+public function Prepare(): Kernel;
+ensures (K: Kernel): (K.Cosine.Length() = 512) and (K.Filter.Length() = 512);
+begin
+  return SharedKernel;
 end function;
 
 // Synthesize 18 slots of Lines with Tables into interleaved Output from At with Stride.

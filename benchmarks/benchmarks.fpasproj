@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "name": "benchmarks",
-  "kind": "program",
-  "entry": "runner.fpas",
-  "output": "../build/benchmarks/benchmarks",
-  "root": "..",
-  "namespaces": ["Benchmarks.Runner"]
-}

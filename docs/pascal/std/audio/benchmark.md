@@ -2,12 +2,12 @@
 
 ## Run the offline mixer
 
-Build the [mixer benchmark](../../../../benchmarks/audio/mixer.fpas) from its
-[project](../../../../benchmarks/audio/mixer.fpasproj) with optimizations enabled.
+Build the [mixer benchmark](../../../../benchmarks/std/audio/mixer.fpas) from its
+[project](../../../../benchmarks/std/audio/mixer.fpasproj) with optimizations enabled.
 Run it on an idle host. Use `bin/fpas.exe` and add `.exe` to the output path on Windows.
 
 ```sh
-bin/fpas build --release benchmarks/audio/mixer.fpasproj .temp-data/mix
+bin/fpas build --release benchmarks/std/audio/mixer.fpasproj .temp-data/mix
 .temp-data/mix
 ```
 
@@ -43,12 +43,12 @@ This count measures offline work. Device underruns require a separate playback t
 
 ## Measure playback
 
-Generate the [stereo WAV](examples.md#create-a-stereo-file) and build the [playback benchmark](../../../../benchmarks/audio/playback.fpas)
-from its [project](../../../../benchmarks/audio/playback.fpasproj). Use the same input on each host.
+Generate the [stereo WAV](examples.md#create-a-stereo-file) and build the [playback benchmark](../../../../benchmarks/std/audio/playback.fpas)
+from its [project](../../../../benchmarks/std/audio/playback.fpasproj). Use the same input on each host.
 
 ```sh
 bin/fpas run examples/std/audio/chimes.fpas -- .temp-data/chimes.wav
-bin/fpas build --release benchmarks/audio/playback.fpasproj .temp-data/playback
+bin/fpas build --release benchmarks/std/audio/playback.fpasproj .temp-data/playback
 .temp-data/playback .temp-data/chimes.wav
 ```
 
@@ -91,8 +91,8 @@ Use `--sample` for the longer device run. The profile includes startup and shutd
 Keep the unprofiled run for timing comparisons.
 
 ```sh
-bin/fpas profile run --output .temp-data/audio.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav
-bin/fpas profile run --sample --output .temp-data/device.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav --device
+bin/fpas profile run --output .temp-data/audio.json benchmarks/std/audio/playback.fpasproj -- .temp-data/chimes.wav
+bin/fpas profile run --sample --output .temp-data/device.json benchmarks/std/audio/playback.fpasproj -- .temp-data/chimes.wav --device
 ```
 
 Compare playback results on the same host and device.

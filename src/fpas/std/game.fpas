@@ -42,6 +42,21 @@ public type Action of T = record
   public Key: KeyChange := Input.KeyChange.Unchanged;
 end record;
 
+// Device-independent data at a commit boundary. TModel includes application random state.
+// TAction is the application's input type. The application owns the storage format.
+public type Checkpoint of (TModel, TAction) = record
+  // Last committed step, or zero for the initial model.
+  public Step: int64;
+  // Value committed by Step.
+  public Model: TModel;
+  // Future inputs in strict target and sequence order.
+  public Pending: array of Action of TAction := [];
+  // Distinct held key codes in ascending order.
+  public Held: array of int32 := [];
+  // Whether simulation time must wait for an explicit resume.
+  public Paused: boolean := false;
+end record;
+
 // All input of type T for a single deterministic update.
 public type Tick of T = record
   // One-based step number.
@@ -116,6 +131,19 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
   ensures (Count: int64): (Count >= 0) and (Count <= Self.Queue.Capacity);
   begin
     return Self.Queue.Count();
+  end function;
+
+  // Return the committed state and pending input of Self without clocks, callbacks or effects.
+  public function Capture(
+    Self: Session of (TModel, TAction, TEffect, TFrame)
+  ): Checkpoint of (TModel, TAction);
+  ensures (Saved: Checkpoint of (TModel, TAction)): (Saved.Step = Self.StepNumber())
+    and (Saved.Pending.Length() = Self.Pending());
+  begin
+    return Checkpoint(
+      Step := Self.Number, Model := Self.Current, Pending := Self.Queue.Ordered(),
+      Held := Self.Keyboard.Codes(), Paused := Self.Timer.Paused
+    );
   end function;
 
   // Return whether Self held the physical key Code at the last committed step.
@@ -196,6 +224,55 @@ ensures (Status: Admission): (Status <> Admission.Accepted) or (State.Pending() 
 begin
   const Completed: int64 := State.Number;
   return Input.Offer(var State.Queue, Completed, Item.Target, Item.Sequence, Item);
+end function;
+
+// Restore Saved at a step boundary with the callbacks, timing policy and capacity of Template.
+// TModel and TAction describe stored values. TEffect and TFrame describe new effects and frames.
+// Return a fresh session or reject the entire checkpoint without changing Template.
+public function Restore of (TModel, TAction, TEffect, TFrame)(
+  Template: Session of (TModel, TAction, TEffect, TFrame);
+  Saved: Checkpoint of (TModel, TAction)
+): result of (Session of (TModel, TAction, TEffect, TFrame), GameError);
+ensures (Value: result of (Session of (TModel, TAction, TEffect, TFrame), GameError)): not Value.IsOk()
+  or ((Value.Unwrap().StepNumber() = Saved.Step) and (Value.Unwrap().Pending() =
+  Saved.Pending.Length()));
+begin
+  if (Saved.Step < 0) or (Saved.Pending.Length() > Template.Queue.Capacity) then
+    return Error(GameError.InvalidCheckpoint);
+  end if;
+
+  var Restored: Session of (TModel, TAction, TEffect, TFrame) := Session(
+    Number := Saved.Step, Current := Saved.Model, Previous := Saved.Model,
+    Queue := Input.Queue(Capacity := Template.Queue.Capacity),
+    Timer := Timing.Clock(
+      Rate := Template.Timer.Rate,
+      Limit := Template.Timer.Limit,
+      Paused := Saved.Paused
+    ),
+    Update := Template.Update, View := Template.View
+  );
+  for I: int64 := 0 to Saved.Held.Length() - 1 do
+    if (I > 0) and (Saved.Held[I] <= Saved.Held[I - 1]) then
+      return Error(GameError.InvalidCheckpoint);
+    end if;
+
+    Input.Apply(var Restored.Keyboard, KeyChange.Press(Saved.Held[I]));
+  end for;
+
+  var Target: int64 := Saved.Step;
+  var Sequence: int64 := -1;
+  for Item: Action of TAction in Saved.Pending do
+    if (Item.Target < Target) or ((Item.Target = Target) and (Item.Sequence <= Sequence))
+      or (QueueAction(var Restored, Item) <> Admission.Accepted)
+    then
+      return Error(GameError.InvalidCheckpoint);
+    end if;
+
+    Target := Item.Target;
+    Sequence := Item.Sequence;
+  end for;
+
+  return Ok(Restored);
 end function;
 
 // Suspend or resume State. Reset the clock baseline on each transition.

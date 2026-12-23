@@ -1,0 +1,169 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions-save.md)
+
+unit Isles.Missions.Storage;
+
+uses Std.Game as G;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Text.Json as J;
+uses Std.Text.Json.Writer as W;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Storage.Input as Input;
+uses Isles.Missions.Storage.Model as Model;
+uses Isles.Missions.Storage.Values as V;
+uses Isles.World as World;
+
+const Version: int64 := 1;
+
+// Return a versioned UTF-8 snapshot of Saved in canonical field order.
+public function Encode(Saved: Rules.Save): string;
+requires Saved.Pending.Length() <= 128;
+ensures (Text: string): Text <> '';
+begin
+  const Held: array of W.Value := array.Generate(
+    Saved.Held.Length(), function(I: int64): W.Value begin
+      return W.Integer(cast Saved.Held[I] as int128);
+    end function
+  );
+  return W.Finish(
+    W.Object(
+      [
+        V.Number('lantern', Version), V.Number('step', Saved.Step),
+        W.Field(Name := 'paused', Item := W.Boolean(Saved.Paused)),
+        W.Field(Name := 'model', Item := Model.Encode(Saved.Model)),
+        W.Field(Name := 'held', Item := W.Array(Held).Unwrap()),
+        W.Field(Name := 'pending', Item := Input.Encode(Saved.Pending))
+      ]
+    ).Unwrap()
+  );
+end function;
+
+function Restore(Doc: J.JsonDocument; Land: World.Model): option of Rules.Session;
+begin
+  const Root: int64 := Doc.Root;
+  if (try V.ReadNumber(Doc, Root, 'lantern')) <> Version then
+    return None;
+  end if;
+
+  const Step: int64 := try V.ReadNumber(Doc, Root, 'step');
+  if (Step < 0) or (Step = 9223372036854775807) then
+    return None;
+  end if;
+
+  const Codes: array of int64 := try V.Children(Doc, Root, 'held');
+  if Codes.Length() > 128 then
+    return None;
+  end if;
+
+  var Held: array of int32 := [];
+  for Index: int64 in Codes do
+    Held := Held + [try V.Small(Doc.GetNode(Index).Value)];
+  end for;
+  const Queue: array of G.Action of O.Order := try Input.Decode(Doc, Land.Board().Config().Grid);
+  for Item: G.Action of O.Order in Queue do
+    // Bound the replay horizon and leave sequence space for new desktop events.
+    if (Item.Target <= Step) or (Item.Target - Step > 128) or (Item.Sequence =
+      9223372036854775807)
+    then
+      return None;
+    end if;
+  end for;
+
+  const Saved: Rules.Save := G.Checkpoint(
+    Step := Step, Model := try Model.Decode(Doc, Land),
+    Paused := (try V.Field(Doc, Root, 'paused')) is J.JsonValue.BoolValue(true),
+    Pending := Queue, Held := Held
+  );
+  // Reject ambiguous records, including extra keys, wrong scalar types and multiple key changes.
+  if Encode(Saved) <> J.Serialize(Doc) then
+    return None;
+  end if;
+
+  case G.Restore(Rules.Open(Land), Saved) of
+    when Ok(const Session: Rules.Session):
+      return Some(Session);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Decode at most 64 KiB of Bytes on Land. Reject broken saves before starting any device.
+public function Decode(Bytes: array of uint8; Land: World.Model): option of Rules.Session;
+ensures (Result: option of Rules.Session): (Result is None) or (Result.Unwrap().TurnBased() =
+  World.Hex(
+  Land.Style
+));
+begin
+  if Bytes.Length() > 65536 then
+    return None;
+  end if;
+
+  case J.Parse(Bytes) of
+    when Ok(const Doc: J.JsonDocument):
+      return Restore(Doc, Land);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+function Read(Path: string): result of (array of uint8, Fs.IoError);
+begin
+  using const InputFile: File.Reader := try File.OpenRead(Path);
+  const Size: uint64 := try File.Size(InputFile);
+  if (Size = 0) or (Size > 65536) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  var Bytes: array of uint8 := [];
+  while (cast Bytes.Length() as uint64) < Size do
+    const Chunk: array of uint8 := try File.ReadChunk(
+      InputFile,
+      Size - (cast Bytes.Length() as uint64)
+    );
+    if Chunk.Length() = 0 then
+      return Error(Fs.IoError.InvalidText);
+    end if;
+
+    Bytes := Bytes + Chunk;
+  end while;
+
+  return Ok(Bytes);
+end function;
+
+// Read Path for Land or return None for an unreadable or invalid file.
+public function Load(Path: string; Land: World.Model): option of Rules.Session;
+requires Path <> '';
+begin
+  case Read(Path) of
+    when Ok(const Data: array of uint8):
+      return Decode(Data, Land);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Atomically publish Saved at Path. Return false on a size or write failure.
+public function Store(Path: string; Saved: Rules.Save): boolean;
+requires (Path <> '') and (Saved.Pending.Length() <= 128);
+begin
+  if Saved.Held.Length() > 128 then
+    return false;
+  end if;
+
+  const Data: array of uint8 := Encode(Saved).ToUtf8Bytes();
+  if Data.Length() > 65536 then
+    return false;
+  end if;
+
+  case File.CreateBytesDurable(Path, Data) of
+    when Ok(const Count: uint64):
+      return Count = (cast Data.Length() as uint64);
+    when Error(const Problem: Fs.IoError):
+      return (Problem = Fs.IoError.AlreadyExists) and File.ReplaceBytesDurable(Path, Data).IsOk();
+  end case;
+end function;
+
+end unit;
+

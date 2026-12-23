@@ -116,6 +116,70 @@ begin
   );
 end function;
 
+@Test.Fact
+@Test.TimeLimit(45000)
+procedure SavingAtShutdownKeepsFutureActionsAndReopensWithoutPlayingHistory();
+begin
+  const Backend: option of W.Backend := Selected();
+  if Backend is None then
+    return;
+  end if;
+
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
+  end with;
+  const Outbox: Boxes.Mailbox of G.Checkpoint of (int64, string) := Boxes.Open(1);
+  const First: AppSpec := Example() with
+    Finished := Some(
+      function(Model: int64; Stats: Desktop.Statistics): boolean begin
+        return (Model = 1) and (Stats.Frames > 0);
+      end function
+    );
+    Save := Some(
+      function(Saved: G.Checkpoint of (int64, string)): boolean begin
+        return Boxes.Offer(Outbox, Saved) = Boxes.Admission.Accepted;
+      end function
+    );
+  end with;
+  const History: Desktop.Report of int64 := Desktop.Run(First, Options).Unwrap();
+  Assert.Equal(0, History.Counters.Effects);
+  Assert.Equal(1, History.Counters.Historical);
+  Assert.Equal(0, History.Counters.Audio.Muted);
+
+  case Boxes.Receive(Outbox, 0) of
+    when Boxes.Delivery.Received(const Saved: G.Checkpoint of (int64, string)):
+      Assert.Equal(1, Saved.Step);
+      Assert.Equal(1, Saved.Pending.Length());
+      const Next: AppSpec := Example() with
+        Initial := G.Restore(First.Initial, Saved).Unwrap();
+        Start := [Command.Step];
+      end with;
+      const Resumed: Desktop.Report of int64 := Desktop.Run(Next, Options).Unwrap();
+      Assert.Equal(2, Resumed.Step);
+      Assert.Equal(1, Resumed.Counters.Steps);
+      Assert.Equal(Some(Resumed.Step), Resumed.Counters.DisplayedStep);
+      Assert.Equal(1, Resumed.Counters.TickSamples);
+      Assert.Equal(Resumed.Counters.UpdateNs, Resumed.Counters.TickNs);
+      Assert.Equal(Resumed.Counters.TickNs, Resumed.Counters.PeakTickNs);
+      Assert.Equal(1, Resumed.Counters.Audio.Muted);
+      Assert.Equal(1, Resumed.Counters.PeakPending);
+      Assert.Equal(0, Resumed.Counters.Historical);
+    when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+      panic('Missing checkpoint');
+  end case;
+
+  Boxes.Close(Outbox);
+
+  const Refused: AppSpec := First with
+    Save := Some(
+      function(Saved: G.Checkpoint of (int64, string)): boolean begin
+        return false;
+      end function
+    );
+  end with;
+  Assert.IsTrue(Desktop.Run(Refused, Options) is Error(Desktop.DesktopError.SaveFailed));
+end procedure;
+
 function Block(Gate: Boxes.Mailbox of boolean): function(): string;
 begin
   return function(): string begin
@@ -180,6 +244,13 @@ begin
   Assert.Equal(1, Final.Counters.Historical);
   Assert.Equal(1, Final.Counters.Effects);
   Assert.Equal(1, Final.Counters.Audio.Muted);
+  Assert.IsTrue(Final.Counters.PeakPending >= 2);
+  Assert.IsTrue(Final.Counters.UpdateNs >= Final.Counters.PeakUpdateNs);
+  Assert.IsTrue(Final.Counters.PeakUpdateNs > 0);
+  Assert.Equal(2, Final.Counters.TickSamples);
+  Assert.Equal(Final.Counters.UpdateNs, Final.Counters.TickNs);
+  Assert.Equal(Final.Counters.PeakUpdateNs, Final.Counters.PeakTickNs);
+  Assert.IsTrue(Final.Counters.DrawNs > 0);
   Assert.Equal(0, Final.Counters.Audio.Failures);
 end procedure;
 
@@ -267,6 +338,9 @@ begin
   Assert.Equal(2, Finished.Submitted);
   Assert.Equal(1, Finished.Started);
   Assert.Equal(1, Finished.Ended);
+  Assert.Equal(0, Finished.Active);
+  Assert.Equal(1, Finished.PeakVoices);
+  Assert.IsTrue(Finished.MixBlocks > 0);
   Assert.Equal(2, Finished.Failures);
   Assert.IsTrue(Finished.LastFailure is Some(A.AudioError.Io(_)));
 end procedure;

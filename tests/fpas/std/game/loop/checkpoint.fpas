@@ -1,0 +1,125 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Loop.Checkpoint;
+
+uses Std.Game as G;
+uses Std.Game.Host as H;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type Save = G.Checkpoint of (int64, string);
+
+type Action = G.Action of string;
+
+@Test.Fact
+procedure CapturesOnlyCommittedStateAndSortedFutureInput();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.TurnBased));
+  const Future: Action := Action(Target := 3, Sequence := 2, Value := 'finish');
+  const Lost: Action := Action(
+    Target := 2,
+    Sequence := 9,
+    Value := 'blur',
+    Key := G.KeyChange.FocusLost
+  );
+  const Tap: Action := Action(
+    Target := 2,
+    Sequence := 1,
+    Value := 'tap',
+    Key := G.KeyChange.Release(9)
+  );
+  for Item: Action in [
+    Future, Lost, Tap,
+    Action(Target := 1, Sequence := 0, Value := 'one', Key := G.KeyChange.Press(9)),
+    Action(Target := 1, Sequence := 1, Value := 'two', Key := G.KeyChange.Press(2))
+  ] do
+    Assert.Equal(G.Admission.Accepted, G.QueueAction(var State, Item));
+  end for;
+
+  const Old: array of G.Effect of string := G.Step(var State).Unwrap();
+  G.SetPaused(var State, true);
+  const Saved: Save := State.Capture();
+  Assert.Equal(1, Saved.Step);
+  Assert.Equal(1, Saved.Model);
+  Assert.IsTrue(Saved.Pending = [Tap, Lost, Future]);
+  Assert.IsTrue(Saved.Held = [2, 9]);
+  Assert.IsTrue(Saved.Paused);
+
+  G.SetPaused(var State, false);
+  const Expected: array of G.Effect of string := G.Step(var State).Unwrap();
+  var Loaded: Counter.Session := G.Restore(State, Saved).Unwrap();
+  Assert.IsTrue(Loaded.TurnBased() and Loaded.Paused());
+  Assert.IsTrue(G.Step(var Loaded) is Error(G.GameError.Paused));
+  Assert.Equal(1, G.Describe(Loaded).Previous);
+  Assert.Equal(1, G.Describe(Loaded).Current);
+  Assert.IsTrue(Loaded.Capture() = Saved);
+
+  G.SetPaused(var Loaded, false);
+  const Effects: array of G.Effect of string := G.Step(var Loaded).Unwrap();
+  Assert.IsTrue(Effects = Expected);
+  Assert.IsTrue(Loaded.Capture() = State.Capture());
+  Assert.IsFalse(Loaded.Held(9) or Loaded.Held(2));
+  var Cursor: H.Cursor := H.Cursor();
+  const Batch: H.Pass of string := H.Pass(Steps := 1, Effects := Effects);
+  Assert.IsTrue(H.TakeLive(var Cursor, Batch) = Expected);
+  const Stale: H.Pass of string := H.Pass(Effects := Old);
+  Assert.Equal(0, H.TakeLive(var Cursor, Stale).Length());
+  Assert.Equal(0, H.TakeLive(var Cursor, Batch).Length());
+  Assert.IsTrue(G.Step(var Loaded).Unwrap() = G.Step(var State).Unwrap());
+  Assert.Equal(0, Loaded.Pending());
+end procedure;
+
+@Test.Fact
+procedure TheClockRestartsAtTheBoundaryWithoutElapsedStorageTimeOrOldDebt();
+begin
+  var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(20, 1)));
+  Assert.Equal(0, G.AdvanceClock(var State, 1000000000).Unwrap().Steps);
+  Assert.Equal(3, G.AdvanceClock(var State, 1225000000).Unwrap().Debt);
+  var Loaded: Counter.Session := G.Restore(State, State.Capture()).Unwrap();
+  Assert.IsTrue(Loaded.TickDelayNs() is Some(50000000));
+  Assert.Equal(0, G.AdvanceClock(var Loaded, 1).Unwrap().Steps);
+  Assert.Equal(1, G.AdvanceClock(var Loaded, 50000001).Unwrap().Steps);
+  Assert.Equal(2, Loaded.Model());
+  Assert.Equal(1, State.Model());
+  Assert.Equal(2, G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap().Debt);
+end procedure;
+
+@Test.Fact
+procedure RejectsBrokenOrderLateActionsAndCapacityBeforeReleasingAResult();
+begin
+  const State: Counter.Session := Counter.Open(G.Options(Capacity := 2));
+  const A: Action := Action(Target := 3, Sequence := 2, Value := 'a');
+  const B: Action := Action(Target := 3, Sequence := 5, Value := 'b');
+  const C: Action := Action(Target := 4, Sequence := 0, Value := 'c');
+  for Bad: Save in [
+    Save(Step := -1, Model := 0),
+    Save(Step := 2, Model := 2, Held := [1, 1]),
+    Save(Step := 2, Model := 2, Held := [2, 1]),
+    Save(Step := 3, Model := 3, Pending := [A]),
+    Save(Step := 2, Model := 2, Pending := [A, A]),
+    Save(Step := 2, Model := 2, Pending := [B, A]),
+    Save(Step := 2, Model := 2, Pending := [C, A]),
+    Save(Step := 2, Model := 2, Pending := [A, B, C]),
+    Save(
+      Step := 2, Model := 2, Pending := [
+        A with
+          Sequence := -1;
+        end with
+      ]
+    )
+  ] do
+    Assert.IsTrue(G.Restore(State, Bad) is Error(G.GameError.InvalidCheckpoint));
+  end for;
+
+  Assert.Equal(0, State.Pending());
+  const Last: Save := Save(Step := 9223372036854775807, Model := 0);
+  var Full: Counter.Session := G.Restore(State, Last).Unwrap();
+  Assert.IsTrue(G.Step(var Full) is Error(G.GameError.StepOverflow));
+  Assert.IsTrue(Full.Capture() = Last);
+end procedure;
+
+end unit;
+

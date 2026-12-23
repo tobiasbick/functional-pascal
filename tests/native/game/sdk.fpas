@@ -74,6 +74,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in [
     'Start',
+    'Restore',
     'QueueAction',
     'MapKey',
     'Step',
@@ -165,6 +166,8 @@ begin
     'Scene2D.SoundPolicy.Mix',
     'Scene2D.SoundPolicy.Select',
     'Host.Session.Describe',
+    'Host.Session.Capture',
+    'Session.Capture',
     'Session.Interpolate'
   ] do
     const Help: Harness.Execution := Harness.Compiler(

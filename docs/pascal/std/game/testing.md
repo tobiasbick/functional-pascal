@@ -21,6 +21,8 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Keys](../../../../tests/fpas/std/game/keys.fpas) | Short taps, repeated presses, ignored keys, ordered focus loss and rejected input |
 | [Turns](../../../../tests/fpas/std/game/turns.fpas) | Orders, repeated views, rejection of timed calls and explicit transfer of control |
 | [Replay](../../../../tests/fpas/std/game/replay.fpas) | Exact manual steps and comparison at three simulated display rates |
+| [Checkpoints](../../../../tests/fpas/std/game/loop/checkpoint.fpas) | Ordered future input, held keys, independent copies, restored timing, malformed queues and step overflow |
+| [Idle sessions](../../../../tests/fpas/std/game/loop/idle.fpas) | Paused and turn-based passes without periodic frames, deadlines or mixer work |
 | [Host](../../../../tests/fpas/std/game/host.fpas) | Idle turns, frame requests, pause, suspension, deadlines, tick debt, one-time effects and shutdown |
 | [Deferred work](../../../../tests/fpas/std/game/work.fpas) | Reverse completion order, owner wake, replacement, cancellation and closed admission |
 | [Capacity](../../../../tests/fpas/std/game/capacity.fpas) | A game job waits while a decoder and simulated output play a WAV file in the same scope |
@@ -56,12 +58,13 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Control picking](../../../../tests/fpas/std/game/ui/picking.fpas) | Compare 38318 points with a clipped menu and scroll bar in a cropped view and at 16 scales |
 | [Dialogs](../../../../tests/fpas/std/game/ui/modal.fpas) | Focus order and restoration, blocked input, pending transitions and press ownership |
 | [Game commands](../../../../tests/fpas/std/game/ui/dispatch.fpas) | Local changes at step zero, a rejected drop and two ordered commands on one step |
-| [UI window](../../../../tests/fpas/std/game/ui/desktop.fpas) | Atlas name conflicts, invalid modal state and reopening the native window |
-| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Settings and asset names. Device checks cover restart, wake, upload lifetime, draw order and playback. |
+| [UI window](../../../../tests/fpas/std/game/ui/desktop.fpas) | Atlas name conflicts, invalid modal state, pause on startup and a restored pause |
+| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Save on exit, restart, failed writes, wake, upload lifetime, draw order, playback and measurements |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
 | [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |
 | [Portable maps](../../../../tests/native/game/isles.fpas) | Build Lantern Isles outside the checkout. Check 484 centers, a workshop and 484 movement decisions. Optionally display each view in both modes. |
 | [Portable controls](../../../../tests/native/game/harbor.fpas) | Build Harbor Lights outside the checkout. Check six turn deliveries and a real-time confirmation. Optionally display each mode. |
+| [Portable missions](../../../../tests/native/game/missions.fpas) | Build both island missions with the installed SDK. Resume each from a file, check errors and optionally show the restored games. |
 
 ## Compare replays
 
@@ -127,12 +130,39 @@ bin/fpas test --filter Tests.Native.Game.Harbor tests/native/native-tests.fpaspr
 4. Compare the [two replay results](harbor.md#check-the-result). A live dialog must allow three ticks before the confirmation.
    The same local interaction in turn mode must take no turn.
 
+## Check the reference scenarios
+
+```sh
+bin/fpas run examples/std/game/courier/main.fpas -- --jump --headless
+bin/fpas run examples/std/game/isles/watch.fpas -- --headless
+bin/fpas run examples/std/game/isles/relay.fpas -- --headless
+```
+
+1. Compare manual steps with 30, 60 and 144 simulated display frames per second.
+   Check pause, focus loss, same-step input and a delayed pass in each trace.
+2. Check both zoom levels of the [delivery route](jump.md#check-the-automatic-delivery).
+   Six live cues must reach the cursor once. Repeating the batch or processing history must return no cues.
+3. Compare the [two island missions](missions.md#replay-the-orders) in both projections.
+   Try every cell and check panel input after a view change.
+4. Hold back each route job in turn. The first report must allow a redraw without committing the step.
+   The second report must release both actions in sequence order at the same step.
+5. [Resume the files](missions-save.md#compare-a-resumed-run) and compare the remaining effects and state after each step.
+   Reject the wrong mission, truncated data, invalid fields, duplicate input and an unwritable destination.
+6. Pump 144 idle passes after the initial frame. Expect no tick, deadline, effect or redraw.
+   With a device, measure each idle mode for another 125 ms. Expect zero commands, mixed frames and blocks.
+
+For an [extended checkpoint comparison](../../../future/game/engine.md#scenario-verification), include the initial and final steps.
+At each boundary, copy the session, pause the copy and [restore its checkpoint](../game.md#save-a-step).
+Verify that `Step` rejects the pause. Resume the copy and compare every remaining state and effect with the uninterrupted run.
+For each island projection, repeat the comparison with an active and a paused JSON checkpoint.
+Start the loader in the other projection to check that the file selects the saved view.
+
 ## Test a native window
 
 Set `FPAS_TEST_GAME=yes` to run the [desktop tests](../../../../tests/fpas/std/game/desktop.fpas) with the default window backend.
 On Linux, set it to `wayland` or `x11` to test that backend explicitly.
 These tests open temporary windows and require Vulkan.
-Add `FPAS_TEST_AUDIO=yes` to test a real output with a silent clip and a quiet moving cue.
+Add `FPAS_TEST_AUDIO=yes` to test a real output with a silent clip, a quiet moving cue and the resumed mission bells.
 Run device cases one at a time to keep their windows and audio sessions separate.
 
 On Windows, run these commands in a new PowerShell session.
@@ -152,8 +182,8 @@ The map tests only need `FPAS_TEST_GAME`.
 ```sh
 FPAS_TEST_GAME=wayland FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 tests/fpas/std/game-tests.fpasproj
 FPAS_TEST_GAME=x11 FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 tests/fpas/std/game-tests.fpasproj
-FPAS_TEST_GAME=wayland bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
-FPAS_TEST_GAME=x11 bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
+FPAS_TEST_GAME=wayland FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
+FPAS_TEST_GAME=x11 FPAS_TEST_AUDIO=yes bin/fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj
 ```
 
 Repeat with `test --release` for the optimized build.
@@ -172,7 +202,10 @@ Repeat with `test --release` for the optimized build.
 | Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
 | [Lantern Isles](isles.md#check-the-result) with `--once --built --zoom` | Select the camera target in each of the four views. Expect one workshop, one atlas upload and one draw call. |
 | [Travel mode](travel.md) with `--once --travel --zoom` | Check the initial traveler at (−2, −2) with twelve points. Expect one atlas upload and one draw call in each view. |
-| [Night Mail delivery](jump.md) with `--jump --once --zoom --mute` | Deliver all three letters. Expect position (531, 95), four landings, six muted contacts and three uploads. |
+| [Night Mail delivery](jump.md) with `--jump --once --zoom --mute` | Deliver all three letters. Expect position (531, 95), four landings, six muted contacts and four uploads. |
+| [Saved patrol and delivery](missions-save.md#compare-a-resumed-run) with `--once --mute --load` | Expect two uploads and two draw calls in each run. Count three muted cues for the patrol and five for the delivery. |
+| Same checkpoints with `FPAS_TEST_AUDIO=yes` | All three and five new cues finish before the deadline. Expect no active voice, error or timeout on exit. |
+| Saved application pause | Open the pause dialog before the first tick. Expect no effect, simulation step or tick sample. |
 
 Run [Night Mail](courier.md#choose-a-run) with `--once` to check the selected output and sample rate.
 Use `--turns --mute` for an input check. Press Enter eight times, resize the window, press R twice and close with Esc.
@@ -180,4 +213,4 @@ Expect position 176 and two muted contacts. The number of frames can vary.
 Run `--animate --zoom --mute` and `--skip --mute` separately. Both runs must finish at step 1 and position 162.
 Resize a paused window and restore its size. Check that the pose, world position and contact count stay the same.
 
-[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification) · [Game UI results](../../../future/game/engine.md#game-ui-verification)
+[Game sessions](../game.md) · [Host](host.md) · [Desktop](desktop.md) · [Presentation results](../../../future/game/engine.md#presentation-verification) · [Tile map results](../../../future/game/engine.md#tile-map-verification) · [Movement results](../../../future/game/engine.md#movement-verification) · [Navigation results](../../../future/game/engine.md#navigation-verification) · [Game UI results](../../../future/game/engine.md#game-ui-verification) · [Scenario results](../../../future/game/engine.md#scenario-verification)

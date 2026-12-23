@@ -19,6 +19,7 @@ Set these fields in `Desktop.Options`.
 | `Window` | [`Window.Options()`](../ui/window.md) selects the system desktop. Supply a title, initial client size and optional backend. |
 | `Graphics` | [`Graphics.Options()`](../graphics.md) sets the logical grid, synchronization and texture budgets. |
 | `Audio` | `None` disables audio. Use `Some(Audio.Options())` for the default playback device. |
+| `DrainMs` | Zero closes without waiting for playback. A positive value limits the wait for submitted sound on a clean exit. |
 | `SoundPolicy` | `None` keeps the supplied settings and order. Supply a [scene sound policy](sound.md) for spatial playback and voice limits. |
 | `Workers` | Two simultaneous game jobs. Choose a value from 1 through 256. |
 | `DeadlineMs` | `None` for normal use. Set an absolute monotonic time in milliseconds to bound the event loop. |
@@ -42,6 +43,7 @@ Use the model, action, effect and frame types of the simulation as the type para
 | `Draw(Picture, View)` | Return a [scene](scene2d.md) for the frame description and the current neutral viewport. Use `View.Crop` to position the HUD. |
 | `Effect(Item)` | Handle one live effect after the update commits. Return a sound cue or `None`. |
 | `Finished` | Optional function of the current model and counters. Return true to close after this pass. |
+| `Save` | Optional function that receives a [checkpoint](../game.md#save-a-step) on a clean exit. Return true after a successful write. |
 
 Keep textures, clips and device resources outside the game model.
 Use IDs or other application values in the model and resolve them in `Draw` and `Effect`.
@@ -66,6 +68,8 @@ In real time, the next tick processes the commands.
 
 `Desktop.Context` supplies `Model`, the committed `Step`, an event `Sequence` and the effective `Paused` flag.
 Read `TurnBased` and `Animating` to choose between a timed step, a [turn animation](host.md#animate-a-turn) and a skip.
+The event sequence starts above all sequence numbers in the initial queue.
+If the next number exceeds the signed 64-bit range, the host reports `InvalidSequence`.
 Use `Step + 1` for an action on the next step. For one action per event, use the event sequence as its order.
 If one event produces several actions, assign a unique order to each. Reserve separate numbers for deferred actions.
 
@@ -106,7 +110,20 @@ Read the selected [device](../audio/device.md) and its negotiated format from th
 If output is disabled or fails to open, the game continues and counts muted cues.
 An invalid playback request or a decoder failure increments the failure count.
 The host collects audio events on owner passes and once more before shutdown.
-It does not wait for a sound to end when the game closes.
+With a positive `DrainMs`, it waits for idle output before the last collection.
+If the wait expires, the report sets `Audio.DrainTimeout`.
+
+## Save on exit
+
+Set `Application.Save` when you need to keep a game across runs.
+The loop calls the function once on normal shutdown, after it collects the last audio events.
+It skips the function on a window, graphics, host or deadline error.
+If [host capture](host.md#capture-a-checkpoint) cannot include a required worker result, the loop returns `SaveFailed`.
+The same error indicates that the function returned false.
+
+Load the file before you open another window. Supply the restored session in `Initial`.
+The host uploads the images again and starts a new sound session.
+Use [the island examples](missions-save.md) to compare playback before and after a save.
 
 ## Inspect the result
 
@@ -116,7 +133,12 @@ On success, `Desktop.Report` contains the final `Model`, the absolute `Step` and
 | --- | --- |
 | `Desktop`, `Events`, `Wakes`, `IdleWaits` | Selected window backend, received events, worker wake events and waits without a deadline |
 | `Steps`, `Effects`, `Historical` | Committed updates, delivered live effects and suppressed historical effects |
+| `UpdateNs`, `PeakUpdateNs` | Total and longest simulation pass in nanoseconds, including grouped catch-up ticks |
+| `TickSamples`, `TickNs`, `PeakTickNs` | Count, total duration and longest duration of measured passes with exactly one tick |
+| `PeakPending` | Largest action count before an update, including completed worker results |
+| `DrawNs` | Total time inside `Graphics.Draw`, including driver and presentation waits |
 | `Frames`, `Retries`, `Displayed` | Presented frames, deferred attempts and last successful [drawing report](../graphics.md) |
+| `DisplayedStep` | Absolute simulation step of the last accepted frame, or `None` before the first frame |
 | `Display`, `Animating` | Last accepted scene geometry and whether that frame showed a turn in progress |
 | `Controls`, `Interface` | Layout and local state at the last successful UI presentation, or `None` before it |
 | `Consumed`, `Commands` | Events consumed by the UI and game actions accepted from the UI |
@@ -125,10 +147,18 @@ On success, `Desktop.Report` contains the final `Model`, the absolute `Step` and
 | `PeakDebt`, `Overloads` | Largest observed tick backlog and passes with persistent overload |
 | `Audio.Output` | Selected endpoint and stream format, or `None` |
 | `Audio.Submitted`, `Audio.Started`, `Audio.Ended` | Accepted cues and observed start and end events |
+| `Audio.Active`, `Audio.PeakVoices` | Active and maximum simultaneous voices according to the collected playback events |
+| `Audio.MixBlocks`, `Audio.DrainTimeout` | Mixer calls through shutdown, including partial blocks, and the result of the optional wait |
 | `Audio.Dropped`, `Audio.Adjustments` | Requests omitted by the policy and accepted gain or pan changes |
 | `Audio.Muted`, `Audio.Failures`, `Audio.LastFailure` | Suppressed cues, failure count and latest audio error |
 
-`Desktop.DesktopError` reports `InvalidOptions`, `Clock` or `TimedOut`.
+Divide `TickNs` by `TickSamples` only when the count is positive.
+The update timer excludes waiting for workers, drawing, file decoding and audio submission.
+The draw timer measures time on the calling thread. It cannot isolate GPU execution time.
+The [audio output](../audio/device.md) reports the buffer and period sizes of the stream.
+To measure latency at the speakers, use a separate playback test.
+
+`Desktop.DesktopError` reports `InvalidOptions`, `Clock`, `SaveFailed` or `TimedOut`.
 The cases `Window`, `Graphics`, [`Scene`](scene2d.md#handle-scene-errors), [`Controls`](ui.md#handle-invalid-pages) and `Host` carry the original service error.
 On success or failure, the owner stops admission and settles the jobs before releasing audio.
 It releases the textures and renderer before closing the window and leaving the thread scope.

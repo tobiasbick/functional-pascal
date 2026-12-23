@@ -19,6 +19,17 @@ It can run without a window or sound device. For a native event loop, use [`Std.
 The host uses an [MVU session](../ui/mvu.md) and a [runner](../ui/mvu/runner.md) in the same scope.
 Treat the host as a single owner. Copy a simulation snapshot for comparison or replay.
 
+## Capture a checkpoint
+
+Use `State.Capture()` to obtain a [checkpoint](../game.md#save-a-step) with the explicit application pause.
+Window suspension does not change this flag.
+The host returns `None` while a required worker or its report is outstanding.
+Keep servicing the host until it accepts the report or settles a cancellation.
+
+The checkpoint holds simulation actions. It excludes host commands, pending animation frames, jobs and device handles.
+When you reopen a turn-based game, schedule the explicit steps for the pending actions.
+The [island missions](missions-save.md) create a new host and effect cursor for each run.
+
 ## Send commands
 
 Call `Host.Send(var State, Request)` with a `Host.Command` of the action type.
@@ -70,6 +81,8 @@ A successful call returns a `Host.Pass` with these fields.
 | Field | Meaning |
 | --- | --- |
 | `Steps` | Number of committed updates. A pass handles at most one explicit step or the configured number of timed ticks. |
+| `Queued` | Actions waiting after the owner collects worker reports and before it runs the update. |
+| `UpdateNs` | Owner time in nanoseconds for the simulation pass. Idle passes and unavailable readings give zero. |
 | `Effects`, `Historical` | Ordered values from these commits and the replay flag for this batch. |
 | `Draw` | A frame is due. Call `State.Describe()` to include the current turn animation. |
 | `DeadlineNs` | Earliest absolute time to pump again. `None` lets the owner wait for an event. |

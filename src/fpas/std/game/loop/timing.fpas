@@ -16,6 +16,8 @@ end enum;
 public type GameError = error
   // The rate, catch-up limit or action capacity is outside its supported range.
   InvalidOptions = 'Invalid game session options';
+  // A checkpoint has an invalid step, unordered keys or inadmissible pending actions.
+  InvalidCheckpoint = 'Invalid game checkpoint';
   // A turn-based session cannot consume elapsed time.
   WrongMode = 'Turn-based games require an explicit step';
   // Resume before requesting a manual step.

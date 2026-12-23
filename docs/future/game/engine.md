@@ -10,7 +10,8 @@ The example moves a character between two points, follows it with the camera and
 The [Night Mail delivery](../../pascal/std/game/jump.md) uses the [collision world](#45-movement-and-collisions).
 [Travel mode](../../pascal/std/game/travel.md) uses [navigation](#46-navigation) to plan and price a route.
 [Harbor Lights](../../pascal/std/game/harbor.md) uses panels, keyboard commands and drag and drop over a live chart.
-The next step is [4.8. Reference scenarios](#48-reference-scenarios).
+[Beacon Watch and Lamp Relay](../../pascal/std/game/missions.md) complete the [three reference scenarios](#48-reference-scenarios).
+The [next milestone](first-game.md) expands the settlement.
 
 ## 4.1. Tick and input
 
@@ -297,7 +298,7 @@ Each control uses the visible intersection of its ancestors. Pan and zoom affect
 An [MVU session](../../pascal/std/game/ui-input.md) handles focus, selection, scrolling, pointer capture and modal input.
 Only a successful presentation replaces the layout for input. A captured gesture stays with its control until release or cancellation.
 The world receives unconsumed events. Accepted commands enter the simulation in event order.
-Hovering, scrolling and opening a panel require no turn. A modal dialog leaves the real-time clock running.
+Hovering, scrolling and opening a panel require no turn. Only a [pause dialog](../../pascal/std/game/ui-input.md#pause-with-a-dialog) stops the real-time clock.
 
 ### Game UI verification
 
@@ -337,20 +338,75 @@ Run [Harbor Lights](../../pascal/std/game/harbor.md#run-the-example) with `fpas 
 
 ## 4.8. Reference scenarios
 
-Use three small, playable prototypes to verify the shared units. Keep their rules and original assets in the applications.
+The three playable prototypes use the shared units. Each example supplies its own rules and original assets.
 
 | Scenario | Playable sequence | Acceptance |
 | --- | --- | --- |
-| Side-scroller | Run and jump between platforms. Follow the character past repeating parallax layers. Show a HUD and a pause menu. | The camera reverses without seams. Each footstep plays once. The HUD stays fixed. |
-| Turn-based strategy | Select a unit on a hex map. Show its range, move it to a city and end the turn from a panel. | Both hex orientations give the same cost and route. An idle turn consumes no moves. |
-| Real-time settlement | Place a workshop on a square map. Send a carrier across a region boundary. Inspect stock in a panel. | Orthogonal and isometric views agree on placement, delivery and inventory. |
+| [Night Mail](../../pascal/std/game/jump.md) | Run and jump between platforms. Follow the courier past repeating parallax layers. Open the pause menu. | The camera reverses without seams. Each footstep plays once. The HUD stays fixed. |
+| [Beacon Watch](../../pascal/std/game/missions.md#patrol-the-cities) | Select the scout on a hex map. Show its range, move it to a city and end the turn from the panel. | Both hex orientations give the same cost and route. An idle turn consumes no moves. |
+| [Lamp Relay](../../pascal/std/game/missions.md#deliver-the-lamps) | Place a workshop on a square map. Send a carrier across a region boundary. Inspect stock in the panel. | Orthogonal and isometric views agree on placement, delivery and inventory. |
 
 ### Save and resume
 
-Capture the committed step, model, random state and pending actions with their sequence numbers.
-Let the application version and store this data. Recreate device resources in the host.
-Compare a resumed turn and a resumed delivery with uninterrupted runs. Historical actions must never repeat an audible cue.
-Expand the settlement into the [first game](first-game.md) in milestone 5.
+The [checkpoint](../../pascal/std/game.md#save-a-step) contains the committed step, model, pause, held keys and ordered future actions.
+The model holds the random state. Each action keeps its target step, sequence number and key change.
+The [mission programs](../../pascal/std/game/missions-save.md) store versioned JSON and rebuild the route from the island.
+The host creates new device resources. It never sends historical actions to the audio device.
+
+### Scenario verification
+
+The checks used the working tree based on `c8f0670db` on Windows x86-64 and Ubuntu 26.04 x86-64 in WSL 2.
+Windows used Win32, Vulkan and WASAPI. WSLg used Wayland and X11 with Mesa Lavapipe and PulseAudio.
+Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` for the WSL software driver.
+Use the [replay commands](../../pascal/std/game/testing.md#check-the-reference-scenarios) and [device tests](../../pascal/std/game/testing.md#test-a-native-window).
+
+| Check | Expected result | Observed result |
+| --- | --- | --- |
+| `verify.cmd full` and `sh ./verify full` | Rebuild the SDK. Check every project, documentation example and workspace test. | Both systems passed all 56 project checks and seven CTests. Windows passed 3048 workspace tests. WSL passed 3094. |
+| [Native game tests](../../pascal/std/game/testing.md#test-a-native-window) | Exercise the host with real windows, rendering and audio in development and release modes. | All 147 tests passed in both modes on Win32, Wayland and X11. |
+| `fpas test --jobs 1 --filter Tests.Native.Game tests/native/native-tests.fpasproj` | Build portable examples and check the SDK reference. Load the two files with sound enabled and disabled. | All 13 tests passed in both modes on each of the three window backends. |
+| [Night Mail replay](../../pascal/std/game/jump.md#check-the-automatic-delivery) | Reverse the camera at both zoom levels. Keep all four strips continuous and the HUD fixed. | The courier landed on ticks 56, 110, 171 and 224. Six contacts reached the live cursor once. History produced no playback. |
+| [Beacon Watch](../../pascal/std/game/missions.md#replay-the-orders) | Compare both hex orientations and spend the same movement points. | Two visits cost nine and eight points. The sixth step started turn three with twelve points. |
+| [Lamp Relay](../../pascal/std/game/missions.md#replay-the-orders) | Keep six lamps across the three inventories. Switch views in transit. | The two loads crossed on ticks 11 and 33. At tick 43 the depot held four lamps and the workshop held two. |
+| Timed and manual replays | Pause, delay a pass, clear held input and process two actions together. | Each checkpoint and effect sequence matched at 30, 60 and 144 simulated display frames per second. |
+| Worker order | Delay each route job in turn. Keep the owner available for drawing. | One result allowed a redraw with no step or deadline. Both results committed in sequence order at step one. |
+| [File exchange](../../pascal/std/game/missions-save.md#compare-a-resumed-run) | Resume steps 4 and 8 on the other platform. Play only new effects. | The checkpoints and final files matched byte for byte in both directions. The resumed games produced three and five live cues. |
+| Additional checkpoint comparison | Restore every step of the three traces. Compare all remaining steps and ordered effects. | Each system matched 36585 courier steps after 271 in-memory restores. The island programs matched 5184 steps after 232 JSON round trips. |
+| X11 with Openbox on a separate Xvfb display | Pause a live shipment and close the window. Resume the file and finish the trip. | The reopened menu showed six of twenty travel ticks. Two lamps reached the depot. Four stayed in the workshop. |
+| Win32 panel and map | Select a scout, pause, close and load. Dismiss the menu and switch projection with another action pending. | The saved action and view switch shared step two. A map click cost nine points. The end button started turn two at step four. |
+| X11 controls in release mode | Restart a paused jump. Switch views in both missions and finish the route or delivery. | The courier returned to (160, 143). Two map clicks reached the cities. Four shipments delivered all six lamps. |
+| Silent turns and paused real time | Wait without periodic presentation or output. | After the first frame, 144 passes requested no redraw or deadline. Each 125 ms audio interval had zero commands, mixed frames and blocks. |
+
+### Measurements for the three scenarios
+
+Build the examples with `fpas build --release` using the installed SDK.
+Run Night Mail with `--jump --once --zoom`, Beacon Watch with `--once --flat` and Lamp Relay with `--once --grid`.
+The following samples show one run per backend. Timing varies with the system load.
+The [desktop counters](../../pascal/std/game/desktop.md#inspect-the-result) measure the owner separately from presentation and sound.
+
+| Win32 run | Steps | Single ticks | Longest single tick | Total update time | Total draw time | Peak sprites / draws | Peak queued actions / voices |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Night Mail | 270 | 231 | 9.86 ms | 60.82 ms | 434.48 ms | 32 / 5 | 11 / 1 |
+| Beacon Watch | 6 | 6 | 3.06 ms | 6.68 ms | 90.34 ms | 433 / 2 | 7 / 6 |
+| Lamp Relay | 50 | 50 | 0.71 ms | 6.64 ms | 211.75 ms | 375 / 2 | 5 / 2 |
+
+Night Mail took 270 ticks on each backend. Wayland measured 266 single ticks and X11 measured 268.
+The owner spent 55.18 ms on updates and 4165.65 ms in drawing on Wayland.
+X11 measured 69.01 ms and 1717.53 ms respectively. The draw interval includes waits in the software driver.
+The WSL results do not measure performance on a physical GPU.
+The live runs reported zero peak tick debt. The delayed replays verified that the host carried excess ticks into later passes.
+
+All three backends played six, six and seven cues in the respective scenarios at 48000 Hz.
+The examples use buffered clips without a file decoder.
+WASAPI reported a 1056-frame buffer and a 480-frame period. PulseAudio reported 3072 and 512 frames.
+These sizes describe the stream. The tests did not measure latency at the speakers.
+
+### Rejected scenario inputs
+
+- The missions tried all 121 cells. Unreachable moves left the budget unchanged. A workshop with a blocked exit produced no route.
+- Repeated dispatches during a trip or after the last lamp left the inventory and random state unchanged.
+- The reader rejected a wrong island, unknown version, truncated input, invalid stock and duplicate actions.
+- Host capture returned `None` with a required worker outstanding. A failed save callback returned `SaveFailed`.
 
 ## Acceptance
 

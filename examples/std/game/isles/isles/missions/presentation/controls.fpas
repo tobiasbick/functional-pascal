@@ -1,0 +1,113 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Presentation.Controls;
+
+uses Std.Game as G;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as H;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as Graphics;
+uses Std.Ui.Window as W;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Presentation.Panel as Panel;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+
+type Context = D.Context of Rules.Model;
+
+type Command = H.Command of O.Order;
+
+function Pick(Display: S.Display; Model: Rules.Model; X: int32; Y: int32): option of T.Cell;
+begin
+  const Position: option of T.Cell := Display.PickCell(X, Y);
+  if Display.Mapping.Map is None then
+    return None;
+  end if;
+
+  // Allow the scout's hood to select the unit above its ground cell.
+  case Model.Play of
+    when Rules.Mission.Patrol(const Scout: Watch.State):
+      if not Scout.Selected then
+        const Pixel: option of Graphics.Point := Display.Pick(X, Y);
+        const Center: Graphics.Point := Display.Mapping.Map.Unwrap().Project(Scout.UnitCell);
+        if (Pixel is Some(_)) and (Pixel.Unwrap().X >= Center.X - 10)
+          and (Pixel.Unwrap().X <= Center.X + 10) and (Pixel.Unwrap().Y >= Center.Y - 23)
+          and (Pixel.Unwrap().Y <= Center.Y)
+        then
+          return Some(Scout.UnitCell);
+        end if;
+      end if;
+    when Rules.Mission.Lamps(_):
+      null;
+  end case;
+
+  return Position;
+end function;
+
+function Send(State: Context; Order: O.Order): array of Command;
+begin
+  const Edge: G.KeyChange := if Order = O.Order.Blur then
+    G.KeyChange.FocusLost
+  else
+    G.KeyChange.Unchanged
+  end if;
+  const Input: Command := Command.Input(
+    G.Action(
+      Target := State.Step + 1,
+      Sequence := State.Sequence, Value := Order, Key := Edge
+    )
+  );
+  return if State.TurnBased then
+    [Input, Command.Step]
+  else
+    [Input]
+  end if;
+end function;
+
+// Return host commands for Event after the controls have used the displayed frame in State.
+public function Route(Event: W.Event; State: Context): array of Command;
+ensures (Items: array of Command): Items.Length() <= 2;
+begin
+  if (Event.Kind = W.Kind.Key) and Event.Pressed and not Event.Repeated and (Event.Code =
+    W.Escape)
+  then
+    return [Command.Close];
+  end if;
+
+  if State.Paused then
+    return [];
+  end if;
+
+  if (Event.Kind = W.Kind.Button) and Event.Pressed and (Event.Code = 1) and (State.Display is
+    Some(_))
+  then
+    const Position: option of T.Cell := Pick(State.Display.Unwrap(), State.Model, Event.X, Event.Y);
+    if Position is Some(_) then
+      return Send(State, O.Order.Pick(Position.Unwrap()));
+    end if;
+  elsif (Event.Kind = W.Kind.Key) and Event.Pressed and not Event.Repeated then
+    case Event.Code of
+      when W.Enter, W.KeypadEnter:
+        return Send(State, Panel.Primary(State.Model));
+      when W.Space:
+        return Send(State, O.Order.Switch);
+      when 18:
+        if State.TurnBased then
+          return Send(State, O.Order.EndTurn);
+        end if;
+      when 19:
+        return Send(State, O.Order.Reset);
+      when 25:
+        return [Command.Pause(true)];
+      else
+        null;
+    end case;
+  end if;
+
+  return [];
+end function;
+
+end unit;
+

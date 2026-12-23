@@ -1,0 +1,187 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Checks.Limits;
+
+uses Std.Game.Tilemap as T;
+uses Std.Math.Random as Random;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Watch as Watch;
+uses Isles.Travel as Travel;
+uses Isles.World as World;
+
+function Move(Board: T.Board; Trip: Travel.Journey; Cell: T.Cell): boolean;
+begin
+  var Dice: Random.Generator := Random.Seed(48);
+  const Selected: Watch.State := Watch.State(Selected := true);
+  var UnitState: Watch.State := Selected;
+  const Bells: array of O.Bell := Watch.Apply(Board, var UnitState, var Dice, O.Order.Pick(Cell));
+  if Dice.Counter <> 48 then
+    return false;
+  end if;
+
+  if Cell = Selected.UnitCell then
+    return (Bells.Length() = 0) and (UnitState = Watch.State());
+  end if;
+  const Price: option of int64 := Trip.Area.Cost(Cell);
+  if Price is None then
+    return (Bells.Length() = 0) and (UnitState = Selected);
+  end if;
+
+  if (UnitState.UnitCell <> Cell) or UnitState.Selected or (UnitState.Spent <> Price.Unwrap())
+    or (UnitState.Points <> Travel.Allowance - Price.Unwrap())
+  then
+    return false;
+  end if;
+
+  if Cell = Selected.City() then
+    const Arrived: Watch.State := UnitState with
+      Selected := true;
+    end with;
+    UnitState := Arrived;
+    const Refused: array of O.Bell := Watch.Apply(
+      Board,
+      var UnitState,
+      var Dice,
+      O.Order.Pick(Selected.UnitCell)
+    );
+    return (Bells = [
+      O.Bell.Move,
+      O.Bell.Arrive
+    ]) and (Refused.Length() = 0) and (UnitState = Arrived);
+  end if;
+
+  return (Bells = [O.Bell.Move]) and (UnitState.Visits = 0);
+end function;
+
+function Site(Board: T.Board; Anchor: T.Cell): boolean;
+begin
+  var Dice: Random.Generator := Random.Seed(48);
+  var Docks: Relay.State := Relay.State();
+  const Built: array of O.Bell := Relay.Apply(Board, var Docks, var Dice, O.Order.Pick(Anchor));
+  if (Dice.Counter <> 48) or not Relay.Valid(Board, Docks) then
+    return false;
+  end if;
+
+  if Built.Length() = 0 then
+    return (Anchor <> O.Site()) and (Docks = Relay.State());
+  end if;
+
+  if (Built <> [O.Bell.Build]) or (Docks.Workshop <> Some(Anchor)) or (Anchor.X > -2)
+    or (Docks.Path[0] <> T.Cell(X := Anchor.X + 1, Y := Anchor.Y + 2))
+  then
+    return false;
+  end if;
+  const Before: Relay.State := Docks;
+  if (Relay.Apply(
+    Board,
+    var Docks,
+    var Dice,
+    O.Order.Pick(O.Site())
+  ).Length() <> 0) or (Docks <> Before)
+    or (Relay.Apply(Board, var Docks, var Dice, O.Order.Send) <> [O.Bell.Depart])
+  then
+    return false;
+  end if;
+  const Carrier: Relay.State := Docks;
+  const Counter: uint64 := Dice.Counter;
+  if (Relay.Apply(Board, var Docks, var Dice, O.Order.Send).Length() <> 0)
+    or (Docks <> Carrier) or (Dice.Counter <> Counter)
+  then
+    return false;
+  end if;
+
+  var Crossed: boolean := false;
+  var Delivered: int64 := 0;
+  for I: int64 := 1 to (Docks.Path.Length() - 1) * Relay.Pace + 2 do
+    for Bell: O.Bell in Relay.Tick(Board, var Docks) do
+      if Bell = O.Bell.Cross then
+        Crossed := true;
+      elsif Bell = O.Bell.Deliver then
+        Delivered := Delivered + 1;
+      else
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return Crossed and (Delivered = 1) and (Docks.Delivered = Carrier.Cargo)
+    and (Docks.Cargo = 0) and Relay.Valid(Board, Docks);
+end function;
+
+function Exhaust(Board: T.Board): boolean;
+begin
+  var Dice: Random.Generator := Random.Seed(48);
+  var Docks: Relay.State := Relay.State();
+  for Anchor: T.Cell in [
+    T.Cell(X := -5, Y := -5), T.Cell(X := -3, Y := -3), O.East(),
+    T.Cell(X := -2, Y := 5), T.Cell(X := -3, Y := 0)
+  ] do
+    if Relay.Route(Board, Anchor).Length() <> 0 then
+      return false;
+    end if;
+  end for;
+
+  if (Relay.Apply(Board, var Docks, var Dice, O.Order.Send).Length() <> 0)
+    or (Dice.Counter <> 48) or (Relay.Apply(
+    Board,
+    var Docks,
+    var Dice,
+    O.Order.Pick(O.Site())
+  ) <> [O.Bell.Build])
+  then
+    return false;
+  end if;
+
+  for I: int64 := 1 to Relay.Supply do
+    if Docks.Stock = 0 then
+      break;
+    end if;
+
+    if Relay.Apply(Board, var Docks, var Dice, O.Order.Send) <> [O.Bell.Depart] then
+      return false;
+    end if;
+
+    for K: int64 := 1 to (Docks.Path.Length() - 1) * Relay.Pace do
+      discard Relay.Tick(Board, var Docks);
+    end for;
+  end for;
+
+  const Counter: uint64 := Dice.Counter;
+  return (Docks.Delivered = Relay.Supply) and (Docks.Stock = 0) and (Docks.Cargo = 0)
+    and (Relay.Apply(Board, var Docks, var Dice, O.Order.Send).Length() = 0)
+    and (Counter = Dice.Counter);
+end function;
+
+// Try every cell on Land. Check blocked destinations and the final dispatch from an empty workshop.
+public function Run(Land: World.Model): boolean;
+begin
+  const Board: T.Board := Land.Board();
+  const Grid: T.Grid := Board.Config().Grid;
+  if World.Hex(Land.Style) then
+    const Trip: Travel.Journey := Watch.Plan(Board, Watch.State());
+    for Y: int32 := Grid.First.Y to Grid.Last.Y do
+      for X: int32 := Grid.First.X to Grid.Last.X do
+        if not Move(Board, Trip, T.Cell(X := X, Y := Y)) then
+          return false;
+        end if;
+      end for;
+    end for;
+
+    return true;
+  end if;
+
+  for Y: int32 := Grid.First.Y to Grid.Last.Y do
+    for X: int32 := Grid.First.X to Grid.Last.X do
+      if not Site(Board, T.Cell(X := X, Y := Y)) then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return Exhaust(Board);
+end function;
+
+end unit;
+

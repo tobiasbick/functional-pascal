@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions-save.md)
+
+unit Isles.Missions.Storage.Model;
+
+uses Std.Game.Tilemap as T;
+uses Std.Math.Random as Random;
+uses Std.Text.Json as J;
+uses Std.Text.Json.Writer as W;
+
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Storage.Values as V;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+function StyleName(Style: T.Shape): string;
+begin
+  return case Style of
+    when T.Shape.Pointy: 'pointy';
+    when T.Shape.Flat: 'flat';
+    when T.Shape.Orthogonal: 'grid';
+    when T.Shape.Isometric: 'isometric';
+  end case;
+end function;
+
+// Return the projection, random counter and resources of State without derived routes.
+public function Encode(State: Rules.Model): W.Value;
+begin
+  var Fields: array of W.Field := [
+    W.Field(Name := 'view', Item := W.String(StyleName(State.Style))),
+    W.Field(Name := 'random', Item := W.Unsigned(cast State.Dice.Counter as uint128))
+  ];
+  case State.Play of
+    when Rules.Mission.Patrol(const P: Watch.State):
+      Fields := Fields + [
+        W.Field(Name := 'unit', Item := V.Cell(P.UnitCell)),
+        W.Field(Name := 'selected', Item := W.Boolean(P.Selected)),
+        V.Number('points', P.Points), V.Number('spent', P.Spent),
+        V.Number('turn', P.Turn), V.Number('visits', P.Visits)
+      ];
+    when Rules.Mission.Lamps(const D: Relay.State):
+      const Site: W.Value := if D.Workshop is None then
+        W.Null()
+      else
+        V.Cell(D.Workshop.Unwrap())
+      end if;
+      Fields := Fields + [
+        W.Field(Name := 'workshop', Item := Site),
+        V.Number('stock', D.Stock), V.Number('cargo', D.Cargo),
+        V.Number('delivered', D.Delivered), V.Number('elapsed', D.Elapsed)
+      ];
+  end case;
+
+  return W.Object(Fields).Unwrap();
+end function;
+
+function Patrol(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of Rules.Mission;
+begin
+  const State: Watch.State := Watch.State(
+    UnitCell := try V.ReadCell(Doc, Index, 'unit', Board.Config().Grid),
+    Selected := (try V.Field(Doc, Index, 'selected')) is J.JsonValue.BoolValue(true),
+    Points := try V.ReadNumber(Doc, Index, 'points'),
+    Spent := try V.ReadNumber(Doc, Index, 'spent'),
+    Turn := try V.ReadNumber(Doc, Index, 'turn'),
+    Visits := try V.ReadNumber(Doc, Index, 'visits')
+  );
+  return if Watch.Valid(Board, State) then
+    Some(Rules.Mission.Patrol(State))
+  else
+    None
+  end if;
+end function;
+
+function Lamps(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of Rules.Mission;
+begin
+  var State: Relay.State := Relay.State(
+    Stock := try V.ReadNumber(Doc, Index, 'stock'),
+    Cargo := try V.ReadNumber(Doc, Index, 'cargo'),
+    Delivered := try V.ReadNumber(Doc, Index, 'delivered'),
+    Elapsed := try V.ReadNumber(Doc, Index, 'elapsed')
+  );
+  if not ((try V.Field(Doc, Index, 'workshop')) is J.JsonValue.NullValue) then
+    const Position: T.Cell := try V.ReadCell(Doc, Index, 'workshop', Board.Config().Grid);
+    State.Workshop := Some(Position);
+    State.Path := Relay.Route(Board, Position);
+  end if;
+
+  return if Relay.Valid(Board, State) then
+    Some(Rules.Mission.Lamps(State))
+  else
+    None
+  end if;
+end function;
+
+// Read the model from Doc for Land. Reconstruct the workshop route and reject incompatible maps.
+public function Decode(Doc: J.JsonDocument; Land: World.Model): option of Rules.Model;
+ensures (Value: option of Rules.Model): (Value is None)
+  or (World.Hex(Value.Unwrap().Style) = World.Hex(Land.Style));
+begin
+  const Index: int64 := try J.Field(Doc, Doc.Root, 'model');
+  const View: J.JsonValue := try V.Field(Doc, Index, 'view');
+  const Counter: uint64 := try J.TryToUInt64(try V.Field(Doc, Index, 'random'));
+  for Style: T.Shape in [Land.Style, Rules.Other(Land.Style)] do
+    if View = J.JsonValue.StringValue(StyleName(Style)) then
+      const Play: Rules.Mission := if World.Hex(Style) then
+        try Patrol(Doc, Index, Land.Board())
+      else
+        try Lamps(Doc, Index, Land.Board())
+      end if;
+      return Some(Rules.Model(Style := Style, Dice := Random.Seed(Counter), Play := Play));
+    end if;
+  end for;
+
+  return None;
+end function;
+
+end unit;
+

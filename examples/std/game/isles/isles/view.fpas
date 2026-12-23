@@ -226,16 +226,13 @@ begin
   end if;
 end procedure;
 
-// Return the layers and matching input geometry of State for Port.
-public function Draw(State: World.Model; Port: G.Viewport): S.Scene;
-requires Port.IsValid();
-ensures (Scene: S.Scene): (Scene.Map is Some(_)) and (Scene.Layers.Length() = 5);
+// Draw Board with Style and Eye. Return the base terrain, paths and buildings without controls.
+public function Terrain(Board: T.Board; Style: T.Shape; Eye: C.Camera): S.Scene;
+requires (World.Hex(Style) = (Board.Config().Grid.Kind = T.Topology.Hexagonal));
+ensures (Scene: S.Scene): (Scene.Map is Some(_)) and (Scene.Layers.Length() = 4);
 begin
-  const Board: T.Board := State.Board();
   const Grid: T.Grid := Board.Config().Grid;
-  const Map: T.Projection := Ground.Chart(Grid, State.Style);
-  const Center: G.Point := Map.Project(State.Center);
-  const Eye: C.Camera := C.Follow(Center, Center, 1.0, G.Point(X := 240, Y := 154), State.Zoom);
+  const Map: T.Projection := Ground.Chart(Grid, Style);
   var Art: Artwork := Artwork();
   for Y: int32 := Grid.First.Y to Grid.Last.Y do
     for X: int32 := Grid.First.X to Grid.Last.X do
@@ -244,6 +241,27 @@ begin
     end for;
   end for;
 
+  return S.Scene(
+    Eye := Eye, Map := Some(Map), Layers := [
+      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.5, Y := 0.5), Items := [Water()]),
+      S.Layer(Id := 1, Items := Art.Land),
+      S.Layer(Id := 2, Items := Art.Trails),
+      S.Layer(Id := 3, Items := Art.Objects)
+    ]
+  );
+end function;
+
+// Return the layers and matching input geometry of State for Port.
+public function Draw(State: World.Model; Port: G.Viewport): S.Scene;
+requires Port.IsValid();
+ensures (Scene: S.Scene): (Scene.Map is Some(_)) and (Scene.Layers.Length() = 5);
+begin
+  const Board: T.Board := State.Board();
+  const Map: T.Projection := Ground.Chart(Board.Config().Grid, State.Style);
+  const Center: G.Point := Map.Project(State.Center);
+  const Eye: C.Camera := C.Follow(Center, Center, 1.0, G.Point(X := 240, Y := 154), State.Zoom);
+  const Base: S.Scene := Terrain(Board, State.Style, Eye);
+  var Art: Artwork := Artwork();
   Controls(var Art, State.Style, Port.Crop, State.Trip());
   if State.Trip() is Some(_) then
     Art.Markers := Markers.Draw(Map, State.Trip().Unwrap());
@@ -251,16 +269,11 @@ begin
     Preview(var Art, Board, Map, State.Cursor.Unwrap(), Port.Crop);
   end if;
 
-  return S.Scene(
-    Eye := Eye, Map := Some(Map), Hud := Art.Hud, Regions := Art.Targets,
-    Layers := [
-      S.Layer(Id := 0, Scroll := C.Scroll(X := 0.5, Y := 0.5), Items := [Water()]),
-      S.Layer(Id := 1, Items := Art.Land),
-      S.Layer(Id := 2, Items := Art.Trails),
-      S.Layer(Id := 3, Items := Art.Objects),
-      S.Layer(Id := 4, Items := Art.Markers)
-    ]
-  );
+  return Base with
+    Hud := Art.Hud;
+    Regions := Art.Targets;
+    Layers := Base.Layers + [S.Layer(Id := 4, Items := Art.Markers)];
+  end with;
 end function;
 
 end unit;

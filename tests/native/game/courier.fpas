@@ -26,7 +26,8 @@ begin
   Assert.ContainsText('Landings 4 last 224 delivered true', Output);
   Assert.ContainsText('live 6 history 0', Output);
   Assert.ContainsText('muted 6 failures 0', Output);
-  Assert.ContainsText('Uploads 3 ', Output);
+  Assert.ContainsText('Uploads 4 ', Output);
+  Assert.ContainsText('Voices 0 peak 0 mixer blocks 0', Output);
 end procedure;
 
 @Test.Fact
@@ -44,6 +45,7 @@ begin
     'courier/footsteps.fpas',
     'courier/jump/cargo.fpas',
     'courier/jump/course.fpas',
+    'courier/jump/menu.fpas',
     'courier/jump/play.fpas',
     'courier/jump/runner.fpas',
     'courier/jump/trace.fpas',
@@ -69,7 +71,8 @@ begin
   discard Harness.RunWithEnv(
     Work.Directory, 'courier.exe', ['--jump', '--headless'], [:], ['DISPLAY', 'WAYLAND_DISPLAY'], 0,
     'Jump 60 Hz frames 30 60 144 landings 56 110 171 224' + #10 +
-    'Letters 3 delivered at 508 wall 531 floor 95' + #10
+    'Letters 3 delivered at 508 wall 531 floor 95' + #10 +
+    'Reversal seamless HUD fixed cues 6 replay 0' + #10
   );
   case Process.Environment('FPAS_TEST_GAME') of
     when Ok('yes'):

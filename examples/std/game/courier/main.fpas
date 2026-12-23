@@ -243,6 +243,13 @@ begin
     $"Uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} buffer {Stats.PeakBufferBytes} bytes"
   );
   Console.WriteLn($"Sound adjustments {Audio.Adjustments} dropped {Audio.Dropped}");
+  Console.WriteLn(
+    $"Update ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}"
+  );
+  Console.WriteLn(
+    $"Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}"
+  );
+  Console.WriteLn($"Voices {Audio.Active} peak {Audio.PeakVoices} mixer blocks {Audio.MixBlocks}");
   if Audio.Output is Some(_) then
     const Info: A.OutputInfo := Audio.Output.Unwrap();
     Console.WriteLn($"Output {Client(Info.Endpoint.Id)} {Info.SampleRate} Hz");
@@ -304,7 +311,7 @@ begin
   end if;
 
   Console.WriteLn(
-    'Night Mail | Arrows run | Space or Up jumps | P pauses | R restarts | Esc closes'
+    'Night Mail | Arrows run | Space or Up jumps | P opens pause menu | R restarts | Esc resumes or closes'
   );
   const Once: boolean := '--once' in Args;
   case Desktop.Run(Play.Build(Once, Zoom), Options(Args, Once)) of

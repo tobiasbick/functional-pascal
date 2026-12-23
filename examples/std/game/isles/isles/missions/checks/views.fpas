@@ -1,0 +1,231 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Checks.Views;
+
+uses Std.Game as G;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as H;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Game.Ui as U;
+uses Std.Graphics as Graphics;
+uses Std.Ui.Window as W;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Presentation.Chart as Chart;
+uses Isles.Missions.Presentation.Controls as Controls;
+uses Isles.Missions.Presentation.Panel as Panel;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+type RunState = record
+  State: Rules.Session;
+  Screen: U.Session;
+  Display: option of S.Display := None;
+  Sequence: int64 := 0;
+end record;
+
+function Center(Display: S.Display; Place: T.Cell): Graphics.Point;
+begin
+  const WorldPoint: Graphics.Point := Display.Mapping.Map.Unwrap().Project(Place);
+  return Display.Mapping.Playfield.GridPoint(
+    cast WorldPoint.X as int32,
+    cast WorldPoint.Y as int32
+  );
+end function;
+
+function Show(var Run: RunState; Board: T.Board): boolean;
+begin
+  const View: Graphics.Viewport := Graphics.Fit(
+    Graphics.Grid(Width := 600, Height := 336),
+    1211,
+    693,
+    Graphics.Camera()
+  ).Unwrap();
+  const Local: U.State := Run.Screen.Snapshot();
+  const Model: Rules.Model := Run.State.Model();
+  const Page: U.Page := Panel.Controls().View(Model, Local, View);
+  const Layout: U.Layout := U.Arrange(Page, View, Local).Unwrap();
+  const Scene: S.Scene := U.Draw(Chart.Draw(Board, Model), Layout, Local).Unwrap();
+  const Batch: S.Batch := S.Prepare(Scene, View, 4096).Unwrap();
+  const Report: Graphics.Report := Graphics.Report(
+    Status := Graphics.Status.Presented,
+    View := Some(View)
+  );
+  if not U.Present(var Run.Screen, Layout, Report) then
+    return false;
+  end if;
+
+  Run.Display := S.Presented(Run.Display, Batch.Mapping, Report);
+  const Display: S.Display := Run.Display.Unwrap();
+  const Map: T.Projection := Display.Mapping.Map.Unwrap();
+  for Y: int32 := Map.Grid.First.Y to Map.Grid.Last.Y do
+    for X: int32 := Map.Grid.First.X to Map.Grid.Last.X do
+      const Cell: T.Cell := T.Cell(X := X, Y := Y);
+      const Point: Graphics.Point := Center(Display, Cell);
+      if Display.PickCell(
+        View.OriginX() + (cast Point.X as int32) * View.Scale,
+        View.OriginY() + (cast Point.Y as int32) * View.Scale
+      ) <> Some(Cell)
+      then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function Click(var Run: RunState; Position: Graphics.Point; PanelHit: boolean): boolean;
+begin
+  const Port: Graphics.Viewport := Run.Display.Unwrap().View;
+  const X: int32 := Port.OriginX() + (cast Position.X as int32) * Port.Scale;
+  const Y: int32 := Port.OriginY() + (cast Position.Y as int32) * Port.Scale;
+  const Step: int64 := Run.State.StepNumber();
+  for Down: boolean in [true, false] do
+    Run.Sequence := Run.Sequence + 1;
+    const Event: W.Event := W.Event(
+      Kind := W.Kind.Button,
+      X := X,
+      Y := Y,
+      Code := 1,
+      Pressed := Down
+    );
+    const Current: Rules.Model := Run.State.Model();
+    const Display: option of S.Display := Run.Display;
+    const Sequence: int64 := Run.Sequence;
+    const Decision: U.Decision of O.Order := U.Dispatch(
+      var Run.Screen, Panel.Controls(), Event,
+      Current, Display, Step + 1, Sequence
+    );
+    if Decision.Consumed <> PanelHit then
+      return false;
+    end if;
+
+    if Decision.Input is Some(_) then
+      if G.QueueAction(var Run.State, Decision.Input.Unwrap()) <> G.Admission.Accepted then
+        return false;
+      end if;
+    elsif not Decision.Consumed then
+      const Context: D.Context of Rules.Model := D.Context(
+        Model := Run.State.Model(),
+        Step := Step,
+        Sequence := Run.Sequence,
+        Paused := false,
+        Display := Run.Display,
+        Animating := false,
+        TurnBased := Run.State.TurnBased()
+      );
+      for Cmd: H.Command of O.Order in Controls.Route(Event, Context) do
+        case Cmd of
+          when H.Command.Input(const Action: G.Action of O.Order):
+            if G.QueueAction(var Run.State, Action) <> G.Admission.Accepted then
+              return false;
+            end if;
+          when H.Command.Step:
+            if not Run.State.TurnBased() then
+              return false;
+            end if;
+          when H.Command.Pause(_), H.Command.Suspend(_), H.Command.Animate(_, _), H.Command.Skip, H.Command.Replay, H.Command.Redraw, H.Command.FrameAt(_), H.Command.Defer(_, _, _), H.Command.Cancel(_), H.Command.Close:
+            return false;
+        end case;
+      end for;
+    end if;
+  end for;
+
+  if Run.State.Pending() <> 1 then
+    return false;
+  end if;
+
+  discard G.Step(var Run.State).Unwrap();
+  return true;
+end function;
+
+function Button(var Run: RunState; Id: string): boolean;
+begin
+  const Rect: Graphics.Rect := Run.Screen.Displayed().Unwrap().Nodes[Id].Box;
+  return Click(
+    var Run, Graphics.Point(
+      X := cast (Rect.X + Rect.Width div 2) as int64,
+      Y := cast (Rect.Y + Rect.Height div 2) as int64
+    ), true
+  );
+end function;
+
+function Patrol(var Run: RunState; Board: T.Board): boolean;
+begin
+  const Start: Graphics.Point := Center(Run.Display.Unwrap(), Watch.State().UnitCell);
+  if not Click(var Run, Start, false) or not Show(var Run, Board) then
+    return false;
+  end if;
+
+  if not Button(var Run, 'switch') or not Show(var Run, Board) then
+    return false;
+  end if;
+  const Goal: Graphics.Point := Center(Run.Display.Unwrap(), O.East());
+  if not Click(var Run, Goal, false) or not Show(var Run, Board) or not Button(var Run, 'end') then
+    return false;
+  end if;
+
+  case Run.State.Model().Play of
+    when Rules.Mission.Patrol(const State: Watch.State):
+      return (State.Turn = 2) and (State.UnitCell = O.East()) and (State.Spent = 9)
+        and (State.Visits = 1) and not State.Selected;
+    when Rules.Mission.Lamps(_):
+      return false;
+  end case;
+end function;
+
+function Delivery(var Run: RunState; Board: T.Board): boolean;
+begin
+  const Site: Graphics.Point := Center(Run.Display.Unwrap(), O.Site());
+  if not Click(
+    var Run,
+    Site,
+    false
+  ) or not Show(var Run, Board) or not Button(var Run, 'primary')
+  then
+    return false;
+  end if;
+
+  if not Show(var Run, Board) or not Button(var Run, 'switch') then
+    return false;
+  end if;
+
+  for I: int64 := 1 to 18 do
+    discard G.Step(var Run.State).Unwrap();
+  end for;
+
+  if not Show(var Run, Board) then
+    return false;
+  end if;
+
+  case Run.State.Model().Play of
+    when Rules.Mission.Lamps(const State: Relay.State):
+      return (State.Workshop = Some(
+        O.Site()
+      )) and (State.Position() = O.East()) and (State.Stock = 4)
+        and (State.Delivered = 2) and (State.Cargo = 0);
+    when Rules.Mission.Patrol(_):
+      return false;
+  end case;
+end function;
+
+// Pick displayed cells and operate the live panel for Land before and after a projection switch.
+public function Check(Land: World.Model): boolean;
+begin
+  var Owner: RunState := RunState(State := Rules.Open(Land), Screen := U.Session.Start(U.State()));
+  const Visible: boolean := Show(var Owner, Land.Board());
+  const Passed: boolean := Visible and (if World.Hex(Land.Style) then
+    Patrol(var Owner, Land.Board())
+  else
+    Delivery(var Owner, Land.Board())
+  end if);
+  U.Close(var Owner.Screen);
+  return Passed and (Owner.State.Model().Style = Rules.Other(Land.Style));
+end function;
+
+end unit;
+

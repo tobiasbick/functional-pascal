@@ -1,0 +1,125 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Watch;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Math.Random as Random;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Travel as Travel;
+
+const LastTurn: int64 := 9223372036854775807 div Travel.Allowance;
+
+// A patrol between two cities. Points change only on a move or an explicit turn end.
+public type State = record
+  // Unit position in axial coordinates.
+  public UnitCell: T.Cell := T.Cell(X := -2, Y := -2);
+  // Whether the range and the route to the next city are visible.
+  public Selected: boolean := false;
+  // Unspent movement points.
+  public Points: int64 := Travel.Allowance;
+  // Total price of accepted routes.
+  public Spent: int64 := 0;
+  // One-based watch number.
+  public Turn: int64 := 1;
+  // Cities reached in the requested order.
+  public Visits: int64 := 0;
+
+  // Return the destination of Self, alternating after each arrival.
+  public function City(Self: State): T.Cell;
+  begin
+    return if Self.Visits mod 2 = 0 then
+      O.East()
+    else
+      T.Cell(X := -2, Y := -2)
+    end if;
+  end function;
+end record;
+
+// Return the movement range of Current on Board and the lowest-cost route to the next city.
+public function Plan(Board: T.Board; Current: State): Travel.Journey;
+requires Board.Config().Grid.Contains(Current.UnitCell) and (Current.Points >= 0);
+ensures (Trip: Travel.Journey): Trip.Area.Start() = Current.UnitCell;
+begin
+  return Travel.Journey(
+    Area := N.Reachable(Board, Current.UnitCell, Current.Points, Travel.Policy()).Unwrap(),
+    Path := N.FindPath(Board, Current.UnitCell, Current.City(), Travel.Policy()).Unwrap(),
+    Paid := Current.Spent
+  );
+end function;
+
+// Return whether Current describes a legal turn and a passable cell on Board.
+public function Valid(Board: T.Board; Current: State): boolean;
+begin
+  if (Current.Points < 0) or (Current.Points > Travel.Allowance) or (Current.Turn < 1)
+    or (Current.Turn > LastTurn) or (Current.Spent < 0)
+    or (Current.Spent > Current.Turn * Travel.Allowance - Current.Points) or (Current.Visits < 0)
+    or (Current.Visits > Current.Spent) or (Current.UnitCell = Current.City())
+    or not Board.Config().Grid.Contains(Current.UnitCell)
+  then
+    return false;
+  end if;
+
+  const Tile: T.Tile := Board.Read(Current.UnitCell).Unwrap();
+  return (Tile.Object is None) and (Tile.Terrain <> 0);
+end function;
+
+// Apply Input on Board to Current. Draw the next allowance from Dice only at a change of turn.
+// Return the bells earned by the order, in movement and then arrival order.
+public function Apply(
+  Board: T.Board;
+  var Current: State;
+  var Dice: Random.Generator;
+  Input: O.Order
+): array of O.Bell;
+requires Valid(Board, Current);
+ensures (Bells: array of O.Bell): (Bells.Length() <= 2) and Valid(Board, Current);
+begin
+  case Input of
+    when O.Order.EndTurn:
+      if Current.Turn = LastTurn then
+        return [];
+      end if;
+
+      Current.Turn := Current.Turn + 1;
+      Current.Points := 10 + (cast Random.Below(var Dice, 3) as int64);
+      Current.Selected := false;
+      return [O.Bell.Relief];
+    when O.Order.Pick(const Goal: T.Cell):
+      if Goal = Current.UnitCell then
+        Current.Selected := not Current.Selected;
+        return [];
+      end if;
+
+      if not Current.Selected or not Board.Config().Grid.Contains(Goal) then
+        return [];
+      end if;
+
+      var Land: T.Board := Board;
+      const Trip: Travel.Journey := Travel.Apply(
+        var Land,
+        Plan(Board, Current),
+        Travel.Order.Move(Goal)
+      );
+      if Trip.Area.Start() <> Goal then
+        return [];
+      end if;
+
+      Current.UnitCell := Goal;
+      Current.Spent := Trip.Paid;
+      Current.Points := Trip.Area.Budget();
+      Current.Selected := false;
+      if Goal = Current.City() then
+        Current.Visits := Current.Visits + 1;
+        return [O.Bell.Move, O.Bell.Arrive];
+      end if;
+
+      return [O.Bell.Move];
+    when O.Order.Send, O.Order.Reset, O.Order.Blur, O.Order.Switch:
+      return [];
+  end case;
+end function;
+
+end unit;
+

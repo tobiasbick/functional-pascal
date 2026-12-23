@@ -126,6 +126,8 @@ end record;
 public type Binding of (TModel, TAction) = record
   // Local state for the first frame.
   public Initial: State := State();
+  // Optional dialog ID that follows the desktop pause. Dismissing it resumes the game.
+  public PauseDialog: string := '';
   // Describe controls for Model, the current Local state and neutral Viewport.
   public View: function(Model: TModel; Local: State; Viewport: G.Viewport): Page;
   // Interpret Item with Local state, the committed Model and the displayed scene Display.

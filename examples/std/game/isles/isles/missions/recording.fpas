@@ -1,0 +1,86 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Recording;
+
+uses Std.Game as G;
+uses Std.Game.Tilemap as T;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Rules as Rules;
+uses Isles.World as World;
+
+type Action = G.Action of O.Order;
+
+// Return the step at which to store a selected unit or a shipment in motion.
+public function Cut(Turns: boolean): int64;
+ensures (Step: int64): Step > 0;
+begin
+  return if Turns then
+    4
+  else
+    8
+  end if;
+end function;
+
+// Return the length of the reference patrol or delivery trace.
+public function Last(Turns: boolean): int64;
+ensures (Step: int64): Step > Cut(Turns);
+begin
+  return if Turns then
+    6
+  else
+    50
+  end if;
+end function;
+
+function Patrol(): array of Action;
+begin
+  const West: T.Cell := T.Cell(X := -2, Y := -2);
+  return [
+    G.Action(Target := 1, Sequence := 7, Value := O.Order.Pick(West)),
+    G.Action(Target := 2, Sequence := 4, Value := O.Order.Pick(O.East())),
+    G.Action(Target := 3, Sequence := 8, Value := O.Order.EndTurn),
+    G.Action(
+      Target := 4,
+      Sequence := 1,
+      Value := O.Order.Pick(O.East()),
+      Key := G.KeyChange.Press(22)
+    ),
+    G.Action(Target := 5, Sequence := 7, Value := O.Order.Pick(West)),
+    G.Action(Target := 5, Sequence := 2, Value := O.Order.Blur, Key := G.KeyChange.FocusLost),
+    G.Action(Target := 6, Sequence := 9, Value := O.Order.EndTurn)
+  ];
+end function;
+
+function Delivery(): array of Action;
+begin
+  return [
+    G.Action(Target := 1, Sequence := 5, Value := O.Order.Pick(O.Site())),
+    G.Action(Target := 2, Sequence := 2, Value := O.Order.Send, Key := G.KeyChange.Press(31)),
+    G.Action(Target := 10, Sequence := 9, Value := O.Order.Send),
+    G.Action(Target := 10, Sequence := 1, Value := O.Order.Blur, Key := G.KeyChange.FocusLost),
+    G.Action(Target := 24, Sequence := 6, Value := O.Order.Send)
+  ];
+end function;
+
+// Return the mission on Land with the recorded input queued by step and sequence number.
+public function Start(Land: World.Model): Rules.Session;
+ensures (State: Rules.Session): (State.StepNumber() = 0) and (State.Pending() > 0);
+begin
+  var State: Rules.Session := Rules.Open(Land);
+  const Orders: array of Action := if State.TurnBased() then
+    Patrol()
+  else
+    Delivery()
+  end if;
+  for Item: Action in Orders do
+    if G.QueueAction(var State, Item) <> G.Admission.Accepted then
+      panic('Invalid mission recording');
+    end if;
+  end for;
+
+  return State;
+end function;
+
+end unit;
+

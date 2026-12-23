@@ -1,0 +1,219 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions-save.md)
+
+unit Isles.Missions.Checks.Resume;
+
+uses Std.Game as G;
+uses Std.Game.Host as H;
+uses Std.Game.Tilemap as T;
+uses Std.Text.Strings as Strings;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Recording as Recording;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Storage as Storage;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+type Effect = G.Effect of O.Bell;
+
+function Broken(Model: Rules.Model): Rules.Model;
+begin
+  case Model.Play of
+    when Rules.Mission.Patrol(const P: Watch.State):
+      return Model with
+        Play := Rules.Mission.Patrol(
+          P with
+            Points := -1;
+          end with
+        );
+      end with;
+    when Rules.Mission.Lamps(const D: Relay.State):
+      return Model with
+        Play := Rules.Mission.Lamps(
+          D with
+            Stock := Relay.Supply;
+          end with
+        );
+      end with;
+  end case;
+end function;
+
+function Rejected(Land: World.Model; Saved: Rules.Save): boolean;
+begin
+  const Text: string := Storage.Encode(Saved);
+  const Incompatible: T.Shape := if World.Hex(Land.Style) then
+    T.Shape.Isometric
+  else
+    T.Shape.Pointy
+  end if;
+  if Storage.Decode(Text.ToUtf8Bytes(), World.Start(Incompatible, 1)) is Some(_) then
+    return false;
+  end if;
+
+  if (Storage.Decode(array.CreateFilled(65537, cast 32 as uint8), Land) is Some(_))
+    or (Storage.Decode([255, 254, 253], Land) is Some(_))
+  then
+    return false;
+  end if;
+
+  const First: G.Action of O.Order := Saved.Pending[0];
+  for Invalid: string in [
+    '', '{', Text + '0', Strings.Replace(Text, '"lantern":1', '"lantern":2'),
+    Strings.Replace(Text, '"paused":false', '"paused":7'),
+    Strings.Replace(Text, '"lantern":1', '"lantern":1,"extra":1'),
+    Strings.Replace(Text, '"order":"blur"', '"order":"unknown"'),
+    Strings.Replace(Text, '"focusLost":true', '"press":7,"focusLost":true'),
+    Storage.Encode(
+      Saved with
+        Pending := [
+          First with
+            Target := Saved.Step + 129;
+          end with
+        ];
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Pending := [
+          First with
+            Sequence := 9223372036854775807;
+          end with
+        ];
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Pending := [
+          First with
+            Value := O.Order.Pick(T.Cell(X := -6));
+          end with
+        ];
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Step := -1;
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Model := Broken(Saved.Model);
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Held := [2, 2];
+      end with
+    ),
+    Storage.Encode(
+      Saved with
+        Pending := [Saved.Pending[0], Saved.Pending[0]];
+      end with
+    )
+  ] do
+    if Storage.Decode(Invalid.ToUtf8Bytes(), Land) is Some(_) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Paused(Land: World.Model; Saved: Rules.Save): boolean;
+begin
+  const Target: int64 := Saved.Step + 1;
+  const Orders: array of G.Action of O.Order := [
+    G.Action(
+      Target := Target,
+      Sequence := 0,
+      Value := O.Order.Switch,
+      Key := G.KeyChange.Press(31)
+    ),
+    G.Action(
+      Target := Target,
+      Sequence := 1,
+      Value := O.Order.Reset,
+      Key := G.KeyChange.Release(31)
+    )
+  ];
+  const Menu: Rules.Save := Saved with
+    Paused := true;
+    Pending := Orders;
+  end with;
+  const State: option of Rules.Session := Storage.Decode(Storage.Encode(Menu).ToUtf8Bytes(), Land);
+  if State is None then
+    return false;
+  end if;
+  var Restored: Rules.Session := State.Unwrap();
+  return Restored.Paused() and (G.Step(var Restored) is Error(G.GameError.Paused))
+    and (Restored.Capture() = Menu);
+end function;
+
+function Compare(var Live: Rules.Session; var Loaded: Rules.Session; var Cursor: H.Cursor): boolean;
+begin
+  if Live.Capture() <> Loaded.Capture() then
+    return false;
+  end if;
+
+  for I: int64 := Live.StepNumber() + 1 to Recording.Last(Live.TurnBased()) do
+    const Expected: array of Effect := G.Step(var Live).Unwrap();
+    const Applied: array of Effect := G.Step(var Loaded).Unwrap();
+    const Pass: H.Pass of O.Bell := H.Pass(Steps := 1, Effects := Applied);
+    if (Expected <> Applied) or (Live.Capture() <> Loaded.Capture())
+      or (H.TakeLive(var Cursor, Pass) <> Expected)
+      or (H.TakeLive(var Cursor, Pass).Length() <> 0)
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Compare Land with a versioned save in memory or at Path. Preserve all queued orders.
+public function Run(Land: World.Model; Path: option of string): boolean;
+requires (Path is None) or (Path.Unwrap() <> '');
+begin
+  var Live: Rules.Session := Recording.Start(Land);
+  var Cursor: H.Cursor := H.Cursor();
+  for I: int64 := 1 to Recording.Cut(Live.TurnBased()) do
+    const Output: array of Effect := G.Step(var Live).Unwrap();
+    const History: H.Pass of O.Bell := H.Pass(Effects := Output, Historical := true);
+    if (H.TakeLive(var Cursor, History).Length() <> 0)
+      or (H.TakeLive(
+      var Cursor, History with
+        Historical := false;
+      end with
+    ).Length() <> 0)
+    then
+      return false;
+    end if;
+  end for;
+
+  const Saved: Rules.Save := Live.Capture();
+  if (Saved.Pending.Length() <> 3) or (Saved.Held.Length() <> 1)
+    or (Saved.Model.Dice.Counter = 48) or not Rejected(Land, Saved) or not Paused(Land, Saved)
+  then
+    return false;
+  end if;
+
+  const Text: string := Storage.Encode(Saved);
+  var Decoded: option of Rules.Session := Storage.Decode(Text.ToUtf8Bytes(), Land);
+  if Path is Some(_) then
+    if not Storage.Store(Path.Unwrap(), Saved) then
+      return false;
+    end if;
+
+    Decoded := Storage.Load(Path.Unwrap(), Land);
+  end if;
+
+  if Decoded is None then
+    return false;
+  end if;
+  var Loaded: Rules.Session := Decoded.Unwrap();
+  return (Storage.Encode(Loaded.Capture()) = Text) and Compare(var Live, var Loaded, var Cursor);
+end function;
+
+end unit;
+

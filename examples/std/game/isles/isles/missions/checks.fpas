@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Checks;
+
+uses Std.Console as Console;
+uses Std.Game as G;
+
+uses Isles.Missions.Checks.Limits as Limits;
+uses Isles.Missions.Checks.Resume as Resume;
+uses Isles.Missions.Checks.Timing as Timing;
+uses Isles.Missions.Checks.Views as Views;
+uses Isles.Missions.Checks.Workers as Workers;
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Recording as Recording;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+uses Isles.Travel as Travel;
+uses Isles.World as World;
+
+type Effect = G.Effect of O.Bell;
+
+function Expected(Turns: boolean; Step: int64): array of O.Bell;
+begin
+  if Turns then
+    return case Step of
+      when 2, 5: [O.Bell.Move, O.Bell.Arrive];
+      when 3, 6: [O.Bell.Relief];
+      else [];
+    end case;
+  end if;
+
+  return case Step of
+    when 1: [O.Bell.Build];
+    when 2, 24: [O.Bell.Depart];
+    when 11, 33: [O.Bell.Cross];
+    when 21, 43: [O.Bell.Deliver];
+    else [];
+  end case;
+end function;
+
+function Same(A: World.Model; B: World.Model): boolean;
+begin
+  var First: Rules.Session := Recording.Start(A);
+  var Second: Rules.Session := Recording.Start(B);
+  const Turns: boolean := First.TurnBased();
+  for I: int64 := 1 to Recording.Last(Turns) do
+    const Events: array of Effect := G.Step(var First).Unwrap();
+    const Other: array of Effect := G.Step(var Second).Unwrap();
+    const Values: array of O.Bell := Expected(Turns, I);
+    if (Events <> Other) or (Events.Length() <> Values.Length()) then
+      return false;
+    end if;
+
+    for K: int64 := 0 to Events.Length() - 1 do
+      if (Events[K].Step <> I) or (Events[K].Sequence <> K) or (Events[K].Value <> Values[K]) then
+        return false;
+      end if;
+    end for;
+    const State: Rules.Save := First.Capture();
+    const Projected: Rules.Model := State.Model with
+      Style := B.Style;
+    end with;
+    if (State with
+      Model := Projected;
+    end with) <> Second.Capture()
+    then
+      return false;
+    end if;
+
+    case State.Model.Play of
+      when Rules.Mission.Patrol(const Scout: Watch.State):
+        if Scout.Selected then
+          const Trip: Travel.Journey := Watch.Plan(A.Board(), Scout);
+          const Peer: Travel.Journey := Watch.Plan(B.Board(), Scout);
+          const Price: int64 := if I = 1 then
+            9
+          else
+            8
+          end if;
+          if (Trip.Path.Steps() <> Peer.Path.Steps()) or (Trip.Area.Entries() <>
+            Peer.Area.Entries())
+            or (Trip.Path.Cost() <> Some(Price)) or (Trip.Area.Cost(Scout.City()) <> Some(Price))
+          then
+            return false;
+          end if;
+        end if;
+      when Rules.Mission.Lamps(const Delivery: Relay.State):
+        if not Relay.Valid(A.Board(), Delivery) then
+          return false;
+        end if;
+    end case;
+  end for;
+
+  return Finished(First.Model()) and (First.Pending() = 0);
+end function;
+
+// Return whether Current reached the known patrol or delivery endpoint.
+public function Finished(Current: Rules.Model): boolean;
+begin
+  case Current.Play of
+    when Rules.Mission.Patrol(const Scout: Watch.State):
+      return (Scout.Turn = 3) and (Scout.Spent = 17) and (Scout.Visits = 2)
+        and (Scout.UnitCell = Watch.State().UnitCell) and not Scout.Selected;
+    when Rules.Mission.Lamps(const D: Relay.State):
+      return (D.Workshop = Some(O.Site())) and (D.Stock = 2) and (D.Cargo = 0) and (D.Delivered = 4)
+        and (D.Position() = O.East());
+  end case;
+end function;
+
+// Check both orientations of Land. Optionally write the mid-mission save to Path.
+public function Run(Land: World.Model; Path: option of string): boolean;
+requires (Path is None) or (Path.Unwrap() <> '');
+begin
+  const Other: World.Model := World.Start(Rules.Other(Land.Style), 1);
+  if not Same(Land, Other) then
+    Console.WriteErrorLn('A mission step, route or effect differs between views.');
+    return false;
+  end if;
+
+  if not Limits.Run(Land) then
+    Console.WriteErrorLn('A rejected order, movement cost or stock count changed the mission.');
+    return false;
+  end if;
+
+  for Island: World.Model in [Land, Other] do
+    if not Views.Check(Island) then
+      Console.WriteErrorLn('Map picking or the command panel disagrees with the displayed frame.');
+      return false;
+    end if;
+
+    if not Timing.Run(Island) then
+      Console.WriteErrorLn('The display schedule changed the simulation.');
+      return false;
+    end if;
+
+    if not Workers.Run(Island) then
+      Console.WriteErrorLn('The two worker orders disagreed.');
+      return false;
+    end if;
+
+    if not Resume.Run(
+      Island, if Island.Style = Land.Style then
+        Path
+      else
+        None
+      end if
+    )
+    then
+      Console.WriteErrorLn('Cannot store or resume the reference mission.');
+      return false;
+    end if;
+  end for;
+
+  if World.Hex(Land.Style) then
+    Console.WriteLn('Beacon Watch | views 2 steps 6 turns 3 prices 9 8 arrivals 2 bells 6');
+    Console.WriteLn('Resume 4 pending 3 live 3 history 0');
+  else
+    Console.WriteLn(
+      'Lamp Relay | views 2 steps 50 crossings 11 33 deliveries 21 43 stock 2 cargo 0 depot 4 bells 7'
+    );
+    Console.WriteLn('Resume 8 pending 3 live 5 history 0');
+  end if;
+
+  Console.WriteLn('Frames 30 60 144 manual | pause focus delay | worker orders 2');
+  return true;
+end function;
+
+end unit;
+

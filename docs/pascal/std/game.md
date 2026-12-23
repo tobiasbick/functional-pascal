@@ -12,6 +12,7 @@ Use [`Std.Game.Tilemap`](game/tilemap.md) to store terrain and objects on square
 [Lantern Isles](game/isles.md) switches projections and places a workshop across four regions.
 Use [`Std.Game.Navigation`](game/navigation.md) to find routes, show reachable cells and [move a traveler](game/travel.md).
 Use [`Std.Game.Ui`](game/ui.md) to draw controls and [route input](game/ui-input.md) before the world. Try [Harbor Lights](game/harbor.md).
+Play [Beacon Watch or Lamp Relay](game/missions.md) to compare a resumed turn or shipment with a complete replay.
 
 ## Start a session
 
@@ -61,6 +62,7 @@ Queue each returned action. Map both edges of a binding. Filter repeated presses
 
 `Tick.Actions` contains every due action in sequence order. A press and release between ticks remain two actions.
 `Tick.Keys.Held(Code)` gives the state after all changes in this tick. `State.Held(Code)` reads the last committed state.
+Use `Tick.Keys.Codes()` to list all held codes in ascending order.
 Queue an action with `Key := Game.KeyChange.FocusLost` when the window loses focus.
 It clears all held keys at its position in the sequence. A later press can hold a key again.
 Actions without a key change leave the held keys intact.
@@ -176,6 +178,28 @@ An effect has the committed `Step`, a zero-based `Sequence` within that step and
 Use a [host cursor](game/host.md#consume-effects-once) to apply each live effect once.
 Compare the returned values during replay and skip device calls.
 
+## Save a step
+
+Call `State.Capture()` after a commit to get a `Game.Checkpoint of (TModel, TAction)`.
+The checkpoint contains only values that the next step needs.
+
+| Field | Contents |
+| --- | --- |
+| `Step`, `Model` | Last committed step and its model. Keep the random generator state in the model. |
+| `Pending` | Future actions in target and sequence order, including their key changes. |
+| `Held` | Distinct physical key codes in increasing order. |
+| `Paused` | Pause flag of the simulation. Use [host capture](game/host.md#capture-a-checkpoint) to exclude temporary window suspension. |
+
+1. Define the [file format and version](game/missions-save.md) in the application.
+2. Read and validate the model and the type of game.
+3. Use `Game.Start` to create a template with the same callbacks, timing policy and queue capacity.
+4. Call `Game.Restore(Template, Saved)`. Check the result before you start the host.
+
+The new session uses the saved model for both view snapshots.
+It starts with zero time credit and no clock reading. The next clock sample sets the baseline.
+The loader never executes a past action. It restores neither effects nor device resources.
+The template stays unchanged on success and failure.
+
 ## Handle errors
 
 A failed step or timed pass leaves the session unchanged.
@@ -183,6 +207,7 @@ A failed step or timed pass leaves the session unchanged.
 | `Game.GameError` | Cause |
 | --- | --- |
 | `InvalidOptions` | The rate, limit or capacity is outside its supported range. |
+| `InvalidCheckpoint` | The step is negative, the held keys are unordered or repeated, or the queue exceeds capacity. The same error covers late, invalid, duplicate or unordered actions. |
 | `WrongMode` | A turn-based session received a timed call. |
 | `Paused` | A paused session received a manual step. |
 | `TimeReversed` | A duration is negative or a sample precedes the last reading. |

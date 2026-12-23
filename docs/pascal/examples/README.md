@@ -42,6 +42,7 @@ For files in the repository, follow the [standard library example instructions](
 | Change a tile map projection and build across four regions | [Lantern Isles](../std/game/isles.md) with square and hexagonal islands |
 | Pick a destination, pay for movement and close a road | [Travel across Lantern Isles](../std/game/travel.md) with [navigation](../std/game/navigation.md) |
 | Drag cargo to an island or confirm a delivery by keyboard | [Harbor Lights](../std/game/harbor.md) with [game controls](../std/game/ui.md) |
+| Play a hex patrol or a real-time delivery | [Beacon Watch and Lamp Relay](../std/game/missions.md) with [save and resume](../std/game/missions-save.md) |
 | Call an operating system function | [Process ID](../language/basics/target-directives.md) or [byte count](../language/functions/c-imports.md#count-bytes-with-a-system-library) |
 | Import your own C function | [C library and FPAS caller](../language/functions/c-imports.md) with a C compiler |
 | Build a desktop interface | [Desktop slices](../../../examples/std/ui/gui/slices.fpas) with the [desktop host run instructions](../std/ui/gui/host.md#run-the-example) |

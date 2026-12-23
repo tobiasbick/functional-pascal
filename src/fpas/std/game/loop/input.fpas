@@ -41,6 +41,13 @@ public type Keys = record
   begin
     return Set.Contains(Self.Down, Code);
   end function;
+
+  // Return the distinct physical codes held in Self, in ascending order.
+  public function Codes(Self: Keys): array of int32;
+  ensures (Items: array of int32): Items.Length() = Set.Length(Self.Down);
+  begin
+    return Set.Values(Self.Down);
+  end function;
 end record;
 
 // Apply Change to State without merging the actions seen by the update.
@@ -70,6 +77,18 @@ public type Queue of T = record
   ensures (Size: int64): (Size >= 0) and (Size <= Self.Capacity);
   begin
     return Map.Length(Self.Items);
+  end function;
+
+  // Return every pending value of type T in Self in delivery order.
+  public function Ordered(Self: Queue of T): array of T;
+  ensures (Values: array of T): Values.Length() = Self.Count();
+  begin
+    var Values: List.Buffer of T := List.Empty();
+    for Item: Map.Entry of (int128, T) in Self.Items do
+      List.Append(var Values, Item.Value);
+    end for;
+
+    return List.Finish(Values);
   end function;
 end record;
 

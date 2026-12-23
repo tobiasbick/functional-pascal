@@ -1,0 +1,202 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Launch;
+
+uses Std.Console as Console;
+uses Std.Game as G;
+uses Std.Game.Desktop as D;
+uses Std.Game.Tilemap as T;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Ui.Window as W;
+
+uses Isles.Missions.Checks as Checks;
+uses Isles.Missions.Orders as Orders;
+uses Isles.Missions.Play as Play;
+uses Isles.Missions.Recording as Recording;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Storage as Storage;
+uses Isles.World as World;
+
+function Spec(Turns: boolean): Cli.Application;
+begin
+  const Name: string := if Turns then
+    'watch'
+  else
+    'relay'
+  end if;
+  const Title: string := if Turns then
+    'Patrol the two cities of Beacon Watch.'
+  else
+    'Deliver lamps in Lamp Relay.'
+  end if;
+  const View: Cli.OptionSpec := if Turns then
+    Cli.OptionSpec(Name := '--flat', Description := 'Start with flat-top hexagons.')
+  else
+    Cli.OptionSpec(Name := '--grid', Description := 'Start with the orthogonal view.')
+  end if;
+  return Cli.Application(
+    Root := Cli.Command(
+      Name := Name, Description := Title, Options := [
+        View,
+        Cli.OptionSpec(
+          Name := '--headless',
+          Description := 'Check the two views or finish a save without devices.'
+        ),
+        Cli.OptionSpec(
+          Name := '--once',
+          Description := 'Play the reference orders and close the window.'
+        ),
+        Cli.OptionSpec(
+          Name := '--save', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+          Description := 'Write the headless checkpoint or save when closing the window.'
+        ),
+        Cli.OptionSpec(
+          Name := '--load', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+          Description := 'Continue a saved mission in its stored view.'
+        ),
+        Cli.OptionSpec(Name := '--mute', Description := 'Leave the playback device closed.'),
+        Cli.OptionSpec(Name := '--wayland', Description := 'Select Wayland.'),
+        Cli.OptionSpec(Name := '--x11', Description := 'Select X11.')
+      ], Examples := [Name + ' --headless --save mission.json', Name + ' --load mission.json']
+    )
+  );
+end function;
+
+function Flag(Call: Cli.Invocation; Key: string): boolean;
+begin
+  return Call.GetValues(Key) = [Cli.Value.Flag(true)];
+end function;
+
+function Path(Call: Cli.Invocation; Key: string): option of string;
+begin
+  for Value: Cli.Value in Call.GetValues(Key) do
+    case Value of
+      when Cli.Value.Text(const Text: string):
+        return Some(Text);
+      when Cli.Value.Flag(_), Cli.Value.Integer(_):
+        null;
+    end case;
+  end for;
+
+  return None;
+end function;
+
+function Finish(Initial: Rules.Session; Save: option of string): boolean;
+begin
+  var State: Rules.Session := Initial;
+  G.SetPaused(var State, false);
+  var Effects: int64 := 0;
+  while true do
+    const Moving: boolean := case State.Model().Play of
+      when Rules.Mission.Patrol(_): false;
+      when Rules.Mission.Lamps(const Delivery: Relay.State): Delivery.Cargo > 0;
+    end case;
+    if (State.Pending() = 0) and not Moving then
+      break;
+    end if;
+    const Pass: result of (array of G.Effect of Orders.Bell, G.GameError) := G.Step(var State);
+    if not Pass.IsOk() then
+      return false;
+    end if;
+
+    Effects := Effects + Pass.Unwrap().Length();
+  end while;
+
+  if (Save is Some(_)) and not Storage.Store(Save.Unwrap(), State.Capture()) then
+    Console.WriteErrorLn('Cannot store the resumed mission.');
+    return false;
+  end if;
+
+  Play.Describe(State.Model(), State.StepNumber());
+  Console.WriteLn($"Resumed at {Initial.StepNumber()} new effects {Effects} playback 0");
+  return true;
+end function;
+
+function Execute(Turns: boolean; Call: Cli.Invocation): boolean;
+begin
+  const Headless: boolean := Flag(Call, '--headless');
+  const Once: boolean := Flag(Call, '--once');
+  const Load: option of string := Path(Call, '--load');
+  const Save: option of string := Path(Call, '--save');
+  if (Headless and Once) or (Flag(Call, '--wayland') and Flag(Call, '--x11'))
+    or (Load is Some('')) or (Save is Some(''))
+  then
+    Console.WriteErrorLn('Choose one run mode, one backend and nonempty save paths.');
+    return false;
+  end if;
+  const Style: T.Shape := if Turns then
+    if Flag(Call, '--flat') then
+      T.Shape.Flat
+    else
+      T.Shape.Pointy
+    end if
+  elsif Flag(Call, '--grid') then
+    T.Shape.Orthogonal
+  else
+    T.Shape.Isometric
+  end if;
+  const Land: World.Model := World.Start(Style, 1);
+  if Headless and (Load is None) then
+    return Checks.Run(Land, Save);
+  end if;
+
+  var Initial: Rules.Session := Rules.Open(Land);
+  if Load is Some(_) then
+    const Saved: option of Rules.Session := Storage.Load(Load.Unwrap(), Land);
+    if Saved is None then
+      Console.WriteErrorLn('Cannot load this mission. Check the file, version and island.');
+      return false;
+    end if;
+
+    Initial := Saved.Unwrap();
+    if Headless then
+      return Finish(Initial, Save);
+    end if;
+  elsif Once then
+    Initial := Recording.Start(Land);
+  end if;
+  const Backend: W.Backend := if Flag(Call, '--wayland') then
+    W.Backend.Wayland
+  elsif Flag(Call, '--x11') then
+    W.Backend.X11
+  else
+    W.Backend.Automatic
+  end if;
+  const Config: Play.Options := Play.Options(
+    Backend := Backend,
+    Muted := Flag(Call, '--mute'),
+    Once := Once,
+    Save := Save
+  );
+  case Play.Run(Land, Initial, Config) of
+    when Ok(const Answer: D.Report of Rules.Model):
+      const Visible: boolean := Play.Report(Answer);
+      return not Once or (Visible and ((Load is Some(_)) or Checks.Finished(Answer.Model)));
+    when Error(const Problem: D.DesktopError):
+      Console.WriteErrorLn(Problem);
+      return false;
+  end case;
+end function;
+
+// Run the patrol when Turns is true or the delivery otherwise. Report usage and exit status.
+public procedure Run(Turns: boolean);
+begin
+  case Cli.Parse(Spec(Turns), Process.Arguments()) of
+    when Ok(Cli.Outcome.Parsed(const Call: Cli.Invocation)):
+      if not Execute(Turns, Call) then
+        Process.SetExitCode(1);
+      end if;
+    when Ok(Cli.Outcome.Help(const Help: string)):
+      Console.Write(Help);
+    when Ok(Cli.Outcome.Version(const Version: string)):
+      Console.WriteLn(Version);
+    when Error(Cli.ParseError.Invalid(const Command: string, const Message: string)):
+      Console.WriteErrorLn(Message + '. See ' + Command + ' --help.');
+      Process.SetExitCode(2);
+  end case;
+end procedure;
+
+end unit;
+

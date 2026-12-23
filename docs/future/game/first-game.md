@@ -1,6 +1,8 @@
 # Milestone 5. An isometric settlement
 
-Expand the [real-time settlement scenario](engine.md#48-reference-scenarios) into a portable game with original pixel art and an open-ended world.
+Expand [Lamp Relay](../../pascal/std/game/missions.md#deliver-the-lamps) from [step 4.8](engine.md#48-reference-scenarios) into a portable game with original pixel art and an open-ended world.
+The prototype has six lamps, a depot and a [resumable delivery](../../pascal/std/game/missions-save.md).
+The game adds production, a return journey and a changing supply of light.
 Start with a short playable scenario. The scenario below tests the engine. The final game design remains open.
 
 Use [tile maps](../../pascal/std/game/tilemap.md) and the [2D camera](../../pascal/std/game/camera2d.md).

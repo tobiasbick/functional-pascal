@@ -1,0 +1,95 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Loop.Idle;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Game as G;
+uses Std.Game.Host as H;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Game.Counter as Counter;
+
+type Host = H.Session of (int64, string, string, Counter.Frame);
+
+function Quiet(Within: Threads.Scope; Turns: boolean): boolean;
+begin
+  const Mode: G.Mode := if Turns then
+    G.Mode.TurnBased
+  else
+    G.Mode.RealTime(60, 6)
+  end if;
+  var State: Host := H.Open(Within, Counter.Open(G.Options(Mode := Mode)), 1, None);
+  if not Turns then
+    discard H.Send(var State, H.Command.Pause(true)).Unwrap();
+  end if;
+
+  discard H.Send(
+    var State,
+    H.Command.Input(G.Action(Target := 1, Sequence := 7, Value := 'pending'))
+  ).Unwrap();
+  const Initial: H.Pass of string := H.Pump(var State, 0).Unwrap();
+  Assert.IsTrue(Initial.Draw and (Initial.DeadlineNs is None));
+
+  for Frame: int64 := 1 to 144 do
+    const Batch: H.Pass of string := H.Pump(
+      var State,
+      cast (Frame * 1000000000) as uint64
+    ).Unwrap();
+    Assert.IsFalse(Batch.Draw or Batch.Waiting);
+    Assert.IsTrue(Batch.DeadlineNs is None);
+    Assert.Equal(0, Batch.Steps);
+    Assert.Equal(0, Batch.Effects.Length());
+    Assert.Equal(0, Batch.UpdateNs);
+    Assert.Equal(1, Batch.Queued);
+  end for;
+
+  discard H.Send(var State, H.Command.Suspend(true)).Unwrap();
+  Assert.Equal(not Turns, State.Capture().Unwrap().Paused);
+  Assert.Equal(0, State.Snapshot().StepNumber());
+  H.Close(var State);
+  return true;
+end function;
+
+function Both(Within: Threads.Scope): result of (boolean, H.HostError);
+begin
+  return Ok(Quiet(Within, true) and Quiet(Within, false));
+end function;
+
+@Test.Fact
+procedure AQuietTurnOrPauseHasNoDeadlineOrPeriodicFrame();
+begin
+  Assert.IsTrue(Threads.Run(Both, 1).Unwrap());
+end procedure;
+
+function OnDevice(Within: Threads.Scope): result of (boolean, A.AudioError);
+begin
+  using const Device: A.Session := try A.Session.Open(Within, A.Options(MaxStreams := 0));
+  Assert.IsTrue(try Device.WaitIdle(2000));
+  discard try Device.Measure();
+  for Turns: boolean in [true, false] do
+    Assert.IsTrue(Quiet(Within, Turns));
+    discard Timers.Sleep(Time.FromMilliseconds(125)).Unwrap();
+    const Counts: A.Measurements := try Device.Measure();
+    Assert.Equal(0, Counts.Blocks);
+    Assert.Equal(0, Counts.Frames);
+    Assert.Equal(0, Counts.Commands);
+  end for;
+
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure NeitherIdleModeRunsTheDeviceMixerWhenEnabled();
+begin
+  if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+    Assert.IsTrue(Threads.Run(OnDevice, 2).Unwrap());
+  end if;
+end procedure;
+
+end unit;
+

@@ -5,11 +5,13 @@ unit Courier.Jump.Trace;
 uses Std.Console as Console;
 uses Std.Game as Game;
 uses Std.Game.Animation as A;
+uses Std.Game.Host as H;
 uses Std.Game.Physics2D as P;
 uses Std.Game.Scene2D as S;
 uses Std.Graphics as G;
 uses Std.Ui.Window as W;
 
+uses Courier.Art as Art;
 uses Courier.Atlas as Atlas;
 uses Courier.Footsteps as Feet;
 uses Courier.Jump.Course as Course;
@@ -22,7 +24,7 @@ public const Duration: int64 := 270;
 // Return a session with the same held direction and jump presses for every display rate.
 // The press at 21 must have no effect because the courier is already in the air.
 public function Demo(World: P.World): Runner.Session;
-ensures (Value: Runner.Session): (Value.StepNumber() = 0) and (Value.Pending() = 7);
+ensures (Value: Runner.Session): (Value.StepNumber() = 0) and (Value.Pending() = 11);
 begin
   var State: Runner.Session := Runner.Start(World);
   discard Game.QueueAction(var State, Runner.Key(1, 0, W.Right, true).Unwrap());
@@ -36,6 +38,16 @@ begin
   end for;
 
   discard Game.QueueAction(var State, Runner.Key(249, 0, W.Right, false).Unwrap());
+  // Reverse at the east wall. Resume east after losing the held direction on focus loss.
+  discard Game.QueueAction(var State, Runner.Key(249, 1, W.Left, true).Unwrap());
+  discard Game.QueueAction(var State, Runner.Key(254, 1, W.Right, true).Unwrap());
+  discard Game.QueueAction(
+    var State, Game.Action(
+      Target := 254, Sequence := 0,
+      Value := Runner.Action.Lost, Key := Game.KeyChange.FocusLost
+    )
+  );
+  discard Game.QueueAction(var State, Runner.Key(259, 0, W.Right, false).Unwrap());
   return State;
 end function;
 
@@ -47,10 +59,42 @@ begin
     and (Current.Motion.Body.Bounds.X = 526 * 8) and (Current.Motion.Body.Bounds.Bottom() = 95 * 8);
 end function;
 
+// Check each repeating strip after the camera transforms and clips its copies.
+function Continuous(Batch: S.Batch; Crop: G.Rect): boolean;
+begin
+  for Row: int32 in [0, 180, 244, 300] do
+    var Next: int32 := Crop.X;
+    for Tile: S.Sprite in Batch.Items do
+      if (Tile.Asset <> Art.Name) or (Tile.Source.Y <> Row) then
+        continue;
+      end if;
+      const Box: G.Rect := Tile.Bounds().Unwrap();
+      if (Box.X > Next) or ((Next > Crop.X) and (Box.X <> Next)) then
+        return false;
+      end if;
+
+      Next := Box.X + Box.Width;
+    end for;
+
+    if Next < Crop.X + Crop.Width then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 // Move the pivot and its anchor together. The same image must reach the same boot position.
-function Visible(Frame: Runner.Picture; Walk: A.Sequence; Port: G.Viewport; Zoom: int32): boolean;
+function Visible(
+  Frame: Runner.Picture;
+  Walk: A.Sequence;
+  Port: G.Viewport;
+  Zoom: int32;
+  var Eye: float64
+): boolean;
 begin
   var Scene: S.Scene := View.Draw(Frame, Course.Platforms(), Walk, Zoom, Port);
+  Eye := Scene.Eye.X;
   const Layer: int64 := Scene.Layers.Length() - 1;
   const Last: int64 := Scene.Layers[Layer].Items.Length() - 1;
   var Courier: S.Sprite := Scene.Layers[Layer].Items[Last];
@@ -63,6 +107,12 @@ begin
   end if;
 
   const Batch: S.Batch := S.Prepare(Scene, Port, 64).Unwrap();
+  const Hud: int64 := Batch.Items.Length() - Scene.Hud.Length();
+  if (Batch.Items[Hud].Destination <> Atlas.Button(Port.Crop))
+    or not Continuous(Batch, Port.Crop)
+  then
+    return false;
+  end if;
   const Boots: G.Point := Batch.Mapping.Playfield.GridPoint(Frame.X, Frame.Y);
   for Sprite: S.Sprite in Batch.Items do
     if (Sprite.Asset = Atlas.Name) and (Sprite.Id = Courier.Id) then
@@ -80,6 +130,7 @@ end function;
 function Compare(World: P.World; Rate: int64): boolean;
 begin
   const Ticks: array of int64 := [56, 110, 171, 224];
+  const Footsteps: array of int64 := [56, 110, 171, 224, 235, 247];
   const X: array of int64 := [1952, 2600, 3332, 3968];
   const Y: array of int64 := [115, 95, 111, 95];
   const Port: G.Viewport := G.Fit(
@@ -92,14 +143,44 @@ begin
   var Manual: Runner.Session := Demo(World);
   var Timed: Runner.Session := Demo(World);
   var Landings: int64 := 0;
+  var LiveCursor: H.Cursor := H.Cursor();
+  var PastCursor: H.Cursor := H.Cursor();
+  var Contacts: int64 := 0;
+  var Delayed: boolean := false;
+  var West: boolean := false;
+  var Shift: uint64 := 0;
+  var Eye: float64 := 0.0;
+  var CloseEye: float64 := 0.0;
+  var Reversed: boolean := false;
+  var Returned: boolean := false;
   discard Game.AdvanceClock(var Timed, 0).Unwrap();
   for Frame: int64 := 1 to Rate * Duration div 60 do
-    const Sample: uint64 := cast (Frame * 1000000000 div Rate) as uint64;
+    if (Frame * 2 > 3 * Rate) and (Frame < Rate * 2) then
+      continue;
+    end if;
+    const Sample: uint64 := (cast (Frame * 1000000000 div Rate) as uint64) + Shift;
     const Pass: Game.Report of Feet.Contact := Game.AdvanceClock(var Timed, Sample).Unwrap();
+    Delayed := Delayed or (Pass.Debt > 0);
+    if Frame = Rate then
+      const Prior: Runner.State := Timed.Model();
+      Game.SetPaused(var Timed, true);
+      if (Game.AdvanceClock(
+        var Timed,
+        Sample + 5000000000
+      ).Unwrap().Steps <> 0) or (Timed.Model() <> Prior)
+      then
+        return false;
+      end if;
+
+      Game.SetPaused(var Timed, false);
+      Shift := 5000000000;
+      discard Game.AdvanceClock(var Timed, Sample + Shift).Unwrap();
+    end if;
     var Effects: array of Game.Effect of Feet.Contact := [];
     for Step: int64 := 1 to Pass.Steps do
       const Live: array of Game.Effect of Feet.Contact := Game.Step(var Manual).Unwrap();
       const Current: Runner.State := Manual.Model();
+      West := West or (Current.West and (Current.Motion.Body.Velocity.X < 0));
       const Actor: P.Box := Current.Motion.Body.Bounds;
       if (Actor.Width <> 80) or (Actor.Height <> 160) then
         return false;
@@ -123,16 +204,51 @@ begin
       Effects := Effects + Live;
     end for;
     const Picture: Runner.Picture := Game.Describe(Timed);
-    if not Visible(Picture, Walk, Port, 1) or not Visible(Picture, Walk, Port, 2) then
+    const PriorEye: float64 := Eye;
+    const PriorClose: float64 := CloseEye;
+    if not Visible(
+      Picture,
+      Walk,
+      Port,
+      1,
+      var Eye
+    ) or not Visible(Picture, Walk, Port, 2, var CloseEye)
+    then
       return false;
     end if;
 
-    if (Timed.Model() <> Manual.Model()) or (Effects <> Pass.Effects) then
+    Reversed := Reversed or (West and (Eye < PriorEye) and (CloseEye < PriorClose));
+    Returned := Returned or (Reversed and (Eye > PriorEye) and (CloseEye > PriorClose));
+
+    const Batch: H.Pass of Feet.Contact := H.Pass(Steps := Pass.Steps, Effects := Pass.Effects);
+    const History: H.Pass of Feet.Contact := Batch with
+      Historical := true;
+    end with;
+    const Heard: array of Game.Effect of Feet.Contact := H.TakeLive(var LiveCursor, Batch);
+    if (Timed.Capture() <> Manual.Capture()) or (Effects <> Pass.Effects) or (Heard <> Effects)
+      or (H.TakeLive(var LiveCursor, Batch).Length() <> 0)
+      or (H.TakeLive(var PastCursor, History).Length() <> 0)
+      or (H.TakeLive(var PastCursor, Batch).Length() <> 0)
+    then
       return false;
     end if;
+
+    for Item: Game.Effect of Feet.Contact in Heard do
+      if (Contacts >= Footsteps.Length()) or (Item.Step <> Footsteps[
+        Contacts
+      ]) or (Item.Sequence <> 0)
+      then
+        return false;
+      end if;
+
+      Contacts := Contacts + 1;
+    end for;
   end for;
 
-  return (Timed.StepNumber() = Duration) and (Landings = 4) and Complete(Timed.Model())
+  return Delayed and Returned and (Contacts = Footsteps.Length()) and (Timed.StepNumber() =
+    Duration) and (Landings = 4) and Complete(
+    Timed.Model()
+  )
     and not Timed.Held(W.Left) and not Timed.Held(W.Right)
     and not Timed.Held(W.Space) and not Timed.Held(W.Up);
 end function;
@@ -183,6 +299,7 @@ begin
 
   Console.WriteLn('Jump 60 Hz frames 30 60 144 landings 56 110 171 224');
   Console.WriteLn('Letters 3 delivered at 508 wall 531 floor 95');
+  Console.WriteLn('Reversal seamless HUD fixed cues 6 replay 0');
   return true;
 end function;
 

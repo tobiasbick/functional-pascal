@@ -66,7 +66,7 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
-| [`Std.Game`](../pascal/std/game.md) | Run fixed ticks and explicit turns with ordered input, effects and headless replay |
+| [`Std.Game`](../pascal/std/game.md) | Run fixed ticks and explicit turns with ordered input, effects, [checkpoints](../pascal/std/game.md#save-a-step) and headless replay |
 | [`Std.Game.Animation`](../pascal/std/game/animation.md) | Select atlas rectangles by tick for repeating and one-shot sequences |
 | [`Std.Game.Camera2D`](../pascal/std/game/camera2d.md) | Track targets, zoom, scroll layers and invert displayed coordinates |
 | [`Std.Game.Desktop`](../pascal/std/game/desktop.md) | Run the native game loop with a window, 2D drawing and optional playback |
@@ -297,7 +297,8 @@ Moving a directory does not rename an API.
   [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
   [`Std.Graphics.Png`](../pascal/std/graphics/png.md) produces an image from bytes. The caller chooses when to upload it.
 - [`Std.Game`](../pascal/std/game.md) owns simulation time, actions and effects.
-  Keep simulation independent of windows, rendering and audio. The application owns the game rules and save format.
+  Keep simulation independent of windows, rendering and audio. Capture committed values and pending input in `Std.Game`.
+  The application owns the game rules, random state, file version and save format.
   [`Std.Game.Host`](../pascal/std/game/host.md) uses the MVU runner and works without devices.
   [`Std.Game.Desktop`](../pascal/std/game/desktop.md) owns the window loop, renderer and optional audio session.
   [`Std.Game.Scene2D`](../pascal/std/game/scene2d.md) prepares visible sprites without a graphics device.

@@ -1,0 +1,226 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Play;
+
+uses Std.Audio as A;
+uses Std.Console as Console;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as H;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as Graphics;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Presentation.Art as Art;
+uses Isles.Missions.Presentation.Bells as Bells;
+uses Isles.Missions.Presentation.Chart as Chart;
+uses Isles.Missions.Presentation.Controls as Controls;
+uses Isles.Missions.Presentation.Panel as Panel;
+uses Isles.Missions.Recording as Recording;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Storage as Storage;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+type Command = H.Command of O.Order;
+
+// Native settings for one mission.
+public type Options = record
+  // Selected window system.
+  public Backend: W.Backend;
+  // Suppress playback while retaining all simulated effects.
+  public Muted: boolean;
+  // Close after the recorded actions and the final presentation.
+  public Once: boolean;
+  // Optional destination for the last committed state.
+  public Save: option of string;
+end record;
+
+function Settings(Turns: boolean; Config: Options): D.Options;
+begin
+  const Title: string := if Turns then
+    'Beacon Watch'
+  else
+    'Lamp Relay'
+  end if;
+  const Audio: option of A.Options := if Config.Muted then
+    None
+  else
+    Some(A.Options(MaxStreams := 0))
+  end if;
+  const Limit: option of uint64 := if Config.Once then
+    Some(Time.MonotonicMilliseconds().Unwrap() + 20000)
+  else
+    None
+  end if;
+  return D.Options(
+    Window := W.Options(Title := Title, Desktop := Config.Backend, Width := 1200, Height := 672),
+    Graphics := Graphics.Options(Size := Graphics.Grid(Width := 600, Height := 336)),
+    Audio := Audio, DrainMs := if Config.Once then
+      1500
+    else
+      0
+    end if, DeadlineMs := Limit
+  );
+end function;
+
+// Return the number of explicit steps up to the last pending order in State.
+function Steps(State: Rules.Session): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  const Saved: Rules.Save := State.Capture();
+  return if Saved.Pending.Length() = 0 then
+    0
+  else
+    Saved.Pending[Saved.Pending.Length() - 1].Target - Saved.Step
+  end if;
+end function;
+
+function Start(State: Rules.Session; Once: boolean): array of Command;
+begin
+  var Items: array of Command := [];
+  if Once and State.Paused() then
+    Items := [Command.Pause(false)];
+  end if;
+
+  if State.TurnBased() then
+    for I: int64 := 1 to Steps(State) do
+      Items := Items + [Command.Step];
+    end for;
+  end if;
+
+  return Items;
+end function;
+
+function Automatic(Event: W.Event; Input: D.Context of Rules.Model): array of Command;
+begin
+  return if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = W.Escape) then
+    [Command.Close]
+  else
+    []
+  end if;
+end function;
+
+function Arrived(Model: Rules.Model): boolean;
+begin
+  case Model.Play of
+    when Rules.Mission.Patrol(_):
+      return true;
+    when Rules.Mission.Lamps(const Delivery: Relay.State):
+      return Delivery.Cargo = 0;
+  end case;
+end function;
+
+// Run Initial on Land with Config. Recreate all graphics, controls and audio before live steps.
+public function Run(
+  Land: World.Model;
+  Initial: Rules.Session;
+  Config: Options
+): result of (D.Report of Rules.Model, D.DesktopError);
+requires (Steps(Initial) <= 128) and (Initial.TurnBased() = World.Hex(Land.Style));
+ensures (Answer: result of (D.Report of Rules.Model, D.DesktopError)): not Answer.IsOk()
+  or (Answer.Unwrap().Step >= Initial.StepNumber());
+begin
+  const Board: T.Board := Land.Board();
+  var App: D.Application of (Rules.Model, O.Order, O.Bell, Rules.Model) := D.Application(
+    Initial := Initial, Start := Start(Initial, Config.Once), Assets := [Art.Atlas()],
+    Route := Controls.Route, Controls := Some(Panel.Controls()), Effect := Bells.Open(),
+    Draw := function(Model: Rules.Model; Port: Graphics.Viewport): S.Scene begin
+      return Chart.Draw(Board, Model);
+    end function
+  );
+  if Config.Once then
+    const Pending: int64 := Steps(Initial);
+    const Minimum: int64 := if Initial.TurnBased() or (Initial.StepNumber() >= Recording.Last(
+      false
+    ))
+      or (Pending = 0)
+    then
+      Pending
+    else
+      Recording.Last(false) - Initial.StepNumber()
+    end if;
+    App.Route := Automatic;
+    App.Finished := Some(
+      function(Model: Rules.Model; Stats: D.Statistics): boolean begin
+        return (Stats.Steps >= Minimum) and (Stats.Steps >= Pending)
+          and (Stats.DisplayedStep = Some(Initial.StepNumber() + Stats.Steps)) and Arrived(Model);
+      end function
+    );
+  end if;
+
+  if Config.Save is Some(_) then
+    const Path: string := Config.Save.Unwrap();
+    App.Save := Some(
+      function(Saved: Rules.Save): boolean begin
+        return Storage.Store(Path, Saved);
+      end function
+    );
+  end if;
+
+  return D.Run(App, Settings(Initial.TurnBased(), Config));
+end function;
+
+// Print the current mission and Step without copying device identifiers to the console.
+public procedure Describe(Current: Rules.Model; Step: int64);
+requires Step >= 0;
+begin
+  case Current.Play of
+    when Rules.Mission.Patrol(const Scout: Watch.State):
+      Console.WriteLn(
+        $"Beacon Watch step {Step} turn {Scout.Turn} visits {Scout.Visits} cost {Scout.Spent} points {Scout.Points}"
+      );
+    when Rules.Mission.Lamps(const Docks: Relay.State):
+      Console.WriteLn(
+        $"Lamp Relay step {Step} stock {Docks.Stock} cargo {Docks.Cargo} depot {Docks.Delivered}"
+      );
+  end case;
+end procedure;
+
+// Print device counters in Result and return whether the scene and controls agree.
+public function Report(Result: D.Report of Rules.Model): boolean;
+begin
+  const Stats: D.Statistics := Result.Counters;
+  const Sound: D.AudioStatistics := Stats.Audio;
+  const Backend: string := case Stats.Desktop of
+    when W.Backend.Win32: 'Win32';
+    when W.Backend.Wayland: 'Wayland';
+    when W.Backend.X11: 'X11';
+    when W.Backend.Automatic: 'auto';
+  end case;
+  Describe(Result.Model, Result.Step);
+  Console.WriteLn(
+    $"{Backend} frames {Stats.Frames} uploads {Stats.Uploads} sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} UI orders {Stats.Commands}"
+  );
+  Console.WriteLn(
+    $"Updates {Stats.Steps} total ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}"
+  );
+  Console.WriteLn(
+    $"Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}"
+  );
+  Console.WriteLn(
+    $"Live {Stats.Effects} history {Stats.Historical} submitted {Sound.Submitted} ended {Sound.Ended} muted {Sound.Muted} failures {Sound.Failures}"
+  );
+  Console.WriteLn(
+    $"Voices {Sound.Active} peak {Sound.PeakVoices} mixer blocks {Sound.MixBlocks} drain timeout {Sound.DrainTimeout}"
+  );
+  if Sound.Output is Some(_) then
+    const Info: A.OutputInfo := Sound.Output.Unwrap();
+    Console.WriteLn(
+      $"Output {Info.SampleRate} Hz buffer {Info.BufferFrames} frames period {Info.PeriodFrames}"
+    );
+  end if;
+
+  if Sound.LastFailure is Some(_) then
+    Console.WriteErrorLn(Sound.LastFailure.Unwrap());
+  end if;
+
+  return (Stats.Display is Some(_)) and (Stats.Controls is Some(_)) and (Stats.Uploads = 2)
+    and (Stats.Display.Unwrap().View = Stats.Controls.Unwrap().View) and (Stats.PeakDrawCalls = 2);
+end function;
+
+end unit;
+

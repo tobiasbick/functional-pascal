@@ -30,6 +30,14 @@ public type Statistics = record
   public Submitted: int64 := 0;
   // Playback starts observed on the session.
   public Started: int64 := 0;
+  // Voices with a start event and no terminal event at the last drain.
+  public Active: int64 := 0;
+  // Highest simultaneous active voice count observed in event order.
+  public PeakVoices: int64 := 0;
+  // Total output mixer calls reported at shutdown, including partial blocks.
+  public MixBlocks: int64 := 0;
+  // True if the requested wait for output on clean exit expired.
+  public DrainTimeout: boolean := false;
   // Voices that finished before shutdown.
   public Ended: int64 := 0;
   // Cues suppressed because no output was available.
@@ -48,6 +56,7 @@ type Voice = record
   Id: A.Voice;
   Original: Scene.Sound;
   Applied: A.Playback;
+  Playing: boolean := false;
 end record;
 
 // Session state owned by the desktop loop. Only the counters leave the scope.
@@ -61,7 +70,8 @@ end record;
 public type Service = procedure(
   var Current: State;
   Ear: option of Scene.Listener;
-  Requests: array of Cue
+  Requests: array of Cue;
+  Final: boolean
 );
 
 // Run the owner loop with the initial audio state and a borrowed playback procedure.
@@ -73,7 +83,12 @@ begin
   Current.Counters.LastFailure := Some(Reason);
 end procedure;
 
-procedure Silent(var Current: State; Ear: option of Scene.Listener; Requests: array of Cue);
+procedure Silent(
+  var Current: State;
+  Ear: option of Scene.Listener;
+  Requests: array of Cue;
+  Final: boolean
+);
 begin
   Current.Counters.Muted := Current.Counters.Muted + Requests.Length();
 end procedure;
@@ -82,6 +97,9 @@ procedure Forget(var Current: State; Id: A.Voice);
 begin
   for I: int64 := 0 to Current.Live.Length() - 1 do
     if Current.Live[I].Id = Id then
+      if Current.Live[I].Playing then
+        Current.Counters.Active := Current.Counters.Active - 1;
+      end if;
       const Last: int64 := Current.Live.Length() - 1;
       const Live: array of Voice := Current.Live;
       const Removed: int64 := I;
@@ -107,8 +125,19 @@ begin
         return;
       when Some(const Event: A.Event):
         case Event of
-          when A.Event.Started(_, _):
+          when A.Event.Started(const Id: A.Voice, _):
             Current.Counters.Started := Current.Counters.Started + 1;
+            for I: int64 := 0 to Current.Live.Length() - 1 do
+              if Current.Live[I].Id = Id then
+                Current.Live[I].Playing := true;
+                Current.Counters.Active := Current.Counters.Active + 1;
+                if Current.Counters.Active > Current.Counters.PeakVoices then
+                  Current.Counters.PeakVoices := Current.Counters.Active;
+                end if;
+
+                break;
+              end if;
+            end for;
           when A.Event.Ended(const Report: A.Completion):
             Forget(var Current, Report.Id);
             Current.Counters.Ended := Current.Counters.Ended + 1;
@@ -122,6 +151,7 @@ begin
             end if;
           when A.Event.OutputFailed(const Problem: A.AudioError, _):
             Current.Live := [];
+            Current.Counters.Active := 0;
             Failed(var Current, Problem);
         end case;
     end case;
@@ -189,22 +219,14 @@ begin
   end case;
 end function;
 
-procedure Submit(
-  Device: A.Session;
-  var Current: State;
-  Item: Cue;
-  Settings: A.Playback;
-  Track: boolean
-);
+procedure Submit(Device: A.Session; var Current: State; Item: Cue; Settings: A.Playback);
 begin
   case PlayCue(Device, Item.Content, Settings) of
     when Ok(const Id: A.Voice):
       Current.Counters.Submitted := Current.Counters.Submitted + 1;
-      if Track then
-        Current.Live := Current.Live + [
-          Voice(Id := Id, Original := Item.Sound, Applied := Settings)
-        ];
-      end if;
+      Current.Live := Current.Live + [
+        Voice(Id := Id, Original := Item.Sound, Applied := Settings)
+      ];
     when Error(const Problem: A.AudioError):
       Failed(var Current, Problem);
   end case;
@@ -222,7 +244,7 @@ begin
   Drain(Device, var Current);
   if Policy is None then
     for Item: Cue in Requests do
-      Submit(Device, var Current, Item, Item.Sound.Settings, false);
+      Submit(Device, var Current, Item, Item.Sound.Settings);
     end for;
 
     return;
@@ -247,22 +269,50 @@ begin
   const Indices: array of int64 := Rules.Select(Ear, Capacity, Active, Pending);
   Current.Counters.Dropped := Current.Counters.Dropped + Requests.Length() - Indices.Length();
   for I: int64 in Indices do
-    Submit(Device, var Current, Requests[I], Rules.Mix(Ear, Pending[I]), true);
+    Submit(Device, var Current, Requests[I], Rules.Mix(Ear, Pending[I]));
   end for;
 end procedure;
 
 function Connect(
   Within: Threads.Scope;
   Settings: A.Options;
+  DrainMs: uint64;
   Policy: option of Scene.SoundPolicy;
   Body: Loop
 ): result of (boolean, A.AudioError);
 begin
   using const Device: A.Session := try A.Session.Open(Within, Settings);
+  // The first measurement opens the interval. Read it only once more on exit.
+  discard try Device.Measure();
   const Finished: boolean := Body(
     State(Counters := Statistics(Output := Device.OutputInfo())),
-    procedure(var Current: State; Ear: option of Scene.Listener; Requests: array of Cue) begin
+    procedure(
+      var Current: State;
+      Ear: option of Scene.Listener;
+      Requests: array of Cue;
+      Final: boolean
+    ) begin
       Dispatch(Device, var Current, Policy, Settings.MaxVoices, Ear, Requests);
+      if Final then
+        if (DrainMs > 0) and (Current.Counters.Submitted > 0) then
+          case Device.WaitIdle(DrainMs) of
+            when Ok(const Quiet: boolean):
+              Current.Counters.DrainTimeout := not Quiet;
+            when Error(const Problem: A.AudioError):
+              Failed(var Current, Problem);
+          end case;
+
+          Drain(Device, var Current);
+        end if;
+
+        case Device.Measure() of
+          when Ok(const Sample: A.Measurements):
+            Current.Counters.MixBlocks := Sample.Blocks;
+          when Error(_):
+            // A failed output has already reported its terminal event.
+            null;
+        end case;
+      end if;
     end procedure
   );
   return Ok(Finished);
@@ -280,11 +330,13 @@ begin
   end if;
 end function;
 
-// Open the requested output in Within with Policy and return the result of Body.
+// Open Settings in Within with Policy and return the result of Body.
+// Allow up to DrainMs milliseconds for sound on clean exit.
 // A missing endpoint or disabled Settings selects silent processing for this run.
 public function Run(
   Within: Threads.Scope;
   Settings: option of A.Options;
+  DrainMs: uint64;
   Policy: option of Scene.SoundPolicy;
   Body: Loop
 ): boolean;
@@ -292,7 +344,7 @@ requires (Settings is None) or Settings.Unwrap().IsValid();
 begin
   var Initial: State := State();
   if Settings is Some(_) then
-    case Connect(Within, Settings.Unwrap(), Policy, Body) of
+    case Connect(Within, Settings.Unwrap(), DrainMs, Policy, Body) of
       when Ok(const Answer: boolean):
         return Answer;
       when Error(const Reason: A.AudioError):

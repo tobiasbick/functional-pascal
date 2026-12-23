@@ -1,0 +1,200 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Relay;
+
+uses Std.Game.Navigation as N;
+uses Std.Game.Tilemap as T;
+uses Std.Math.Random as Random;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Travel as Travel;
+uses Isles.World as World;
+
+// Lamps available to the first workshop.
+public const Supply: int64 := 6;
+
+// Ticks spent on one edge at ten updates per second.
+public const Pace: int64 := 5;
+
+// A delivery from the workshop yard to the eastern depot.
+public type State = record
+  // Northwest corner of the workshop, or None before placement.
+  public Workshop: option of T.Cell := None;
+  // Route from the yard to the depot, derived from the workshop on load.
+  public Path: array of T.Cell := [];
+  // Lamps waiting for pickup.
+  public Stock: int64 := Supply;
+  // Lamps carried on the active trip.
+  public Cargo: int64 := 0;
+  // Lamps already added to the depot.
+  public Delivered: int64 := 0;
+  // Completed travel ticks on the current or most recent trip.
+  public Elapsed: int64 := 0;
+
+  // Return whether the inventory of Self accounts for every lamp.
+  public function Balanced(Self: State): boolean;
+  begin
+    return (Self.Stock >= 0) and (Self.Stock <= Supply) and (Self.Cargo >= 0)
+      and (Self.Cargo <= 2) and (Self.Delivered >= 0) and (Self.Delivered <= Supply)
+      and (Self.Stock + Self.Cargo + Self.Delivered = Supply);
+  end function;
+
+  // Return the cell occupied by the carrier of Self after the last whole edge.
+  public function Position(Self: State): T.Cell;
+  requires (Self.Elapsed >= 0) and (Self.Elapsed div Pace < Self.Path.Length());
+  begin
+    return Self.Path[Self.Elapsed div Pace];
+  end function;
+end record;
+
+// Return the square Board with the workshop at Anchor or None for a blocked site.
+// Reserve a free exit on its south side in the western region.
+public function Place(Board: T.Board; Anchor: T.Cell): option of T.Board;
+ensures (Land: option of T.Board): (Land is None) or (Anchor.X <= -2);
+begin
+  if (Anchor.X > -2) or not Board.Config().Grid.Contains(Anchor) then
+    return None;
+  end if;
+  const Area: T.Footprint := World.Site(Anchor);
+  if not World.Allowed(Board, Area) then
+    return None;
+  end if;
+
+  var Land: T.Board := Board;
+  discard T.Place(var Land, Area, World.Workshop).Unwrap();
+  return Some(Land);
+end function;
+
+// Return the route for a workshop at Anchor on Board. An empty path rejects the placement.
+public function Route(Board: T.Board; Anchor: T.Cell): array of T.Cell;
+ensures (Cells: array of T.Cell): (Cells.Length() = 0) or (Cells[Cells.Length() - 1] = O.East());
+begin
+  const Land: option of T.Board := Place(Board, Anchor);
+  if Land is None then
+    return [];
+  end if;
+
+  const Yard: T.Cell := T.Cell(X := Anchor.X + 1, Y := Anchor.Y + 2);
+  if not Board.Config().Grid.Contains(Yard) then
+    return [];
+  end if;
+  const Path: result of (N.Route, N.NavigationError) := N.FindPath(
+    Land.Unwrap(),
+    Yard,
+    O.East(),
+    Travel.Policy()
+  );
+  if not Path.IsOk() then
+    // The four workshop cells can be free even when the yard is blocked.
+    return [];
+  end if;
+  const Steps: array of N.Visit := Path.Unwrap().Steps();
+  if (Steps.Length() < 2) or (Board.Config().Locate(Yard).Key = Board.Config().Locate(
+    O.East()
+  ).Key)
+  then
+    return [];
+  end if;
+
+  return array.Generate(
+    Steps.Length(), function(I: int64): T.Cell begin
+      return Steps[I].Position;
+    end function
+  );
+end function;
+
+// Return whether Saved has a valid position, inventory and route on Board.
+public function Valid(Board: T.Board; Saved: State): boolean;
+begin
+  if Saved.Workshop is None then
+    return Saved = State();
+  end if;
+
+  if not Saved.Balanced() or (Saved.Path.Length() < 2)
+    or (Saved.Path <> Route(Board, Saved.Workshop.Unwrap()))
+  then
+    return false;
+  end if;
+
+  const Duration: int64 := (Saved.Path.Length() - 1) * Pace;
+  if Saved.Cargo > 0 then
+    return (Saved.Elapsed >= 0) and (Saved.Elapsed < Duration);
+  end if;
+
+  return if Saved.Delivered = 0 then
+    Saved.Elapsed = 0
+  else
+    Saved.Elapsed = Duration
+  end if;
+end function;
+
+// Apply Input to Current on Board. Draw the shipment size from Dice only on pickup.
+// Return one bell for an accepted placement or dispatch.
+public function Apply(
+  Board: T.Board;
+  var Current: State;
+  var Dice: Random.Generator;
+  Input: O.Order
+): array of O.Bell;
+requires Current.Balanced();
+ensures (Bells: array of O.Bell): Current.Balanced() and (Bells.Length() <= 1);
+begin
+  case Input of
+    when O.Order.Pick(const Anchor: T.Cell):
+      if Current.Workshop is Some(_) then
+        return [];
+      end if;
+      const Path: array of T.Cell := Route(Board, Anchor);
+      if Path.Length() = 0 then
+        return [];
+      end if;
+
+      Current.Workshop := Some(Anchor);
+      Current.Path := Path;
+      return [O.Bell.Build];
+    when O.Order.Send:
+      if (Current.Workshop is None) or (Current.Cargo > 0) or (Current.Stock = 0) then
+        return [];
+      end if;
+      const Count: int64 := 1 + (cast Random.Below(var Dice, 2) as int64);
+      Current.Cargo := if Count > Current.Stock then
+        Current.Stock
+      else
+        Count
+      end if;
+      Current.Stock := Current.Stock - Current.Cargo;
+      Current.Elapsed := 0;
+      return [O.Bell.Depart];
+    when O.Order.EndTurn, O.Order.Reset, O.Order.Blur, O.Order.Switch:
+      return [];
+  end case;
+end function;
+
+// Advance Current one fixed tick. Return crossing and arrival bells using Board region keys.
+public function Tick(Board: T.Board; var Current: State): array of O.Bell;
+requires Current.Balanced() and ((Current.Cargo = 0) or ((Current.Elapsed >= 0)
+  and (Current.Elapsed < (Current.Path.Length() - 1) * Pace)));
+ensures (Bells: array of O.Bell): Current.Balanced() and (Bells.Length() <= 2);
+begin
+  if Current.Cargo = 0 then
+    return [];
+  end if;
+  const Prior: T.Cell := Current.Position();
+  Current.Elapsed := Current.Elapsed + 1;
+  const Next: T.Cell := Current.Position();
+  var Bells: array of O.Bell := [];
+  if Board.Config().Locate(Prior).Key.X <> Board.Config().Locate(Next).Key.X then
+    Bells := [O.Bell.Cross];
+  end if;
+
+  if Next = O.East() then
+    Current.Delivered := Current.Delivered + Current.Cargo;
+    Current.Cargo := 0;
+    Bells := Bells + [O.Bell.Deliver];
+  end if;
+
+  return Bells;
+end function;
+
+end unit;
+

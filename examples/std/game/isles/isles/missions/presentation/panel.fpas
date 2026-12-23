@@ -1,0 +1,255 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Presentation.Panel;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+
+function Box(X: int32; Y: int32; Width: int32; Height: int32): G.Rect;
+begin
+  return G.Rect(X := X, Y := Y, Width := Width, Height := Height);
+end function;
+
+// Return the keyboard or panel order for the next operation of Current.
+public function Primary(Current: Rules.Model): O.Order;
+ensures (Value: O.Order): (Value is O.Order.Pick(_)) or (Value = O.Order.Send);
+begin
+  case Current.Play of
+    when Rules.Mission.Patrol(const State: Watch.State):
+      return O.Order.Pick(
+        if State.Selected then
+          State.City()
+        else
+          State.UnitCell
+        end if
+      );
+    when Rules.Mission.Lamps(const Delivery: Relay.State):
+      return if Delivery.Workshop is None then
+        O.Order.Pick(O.Site())
+      else
+        O.Order.Send
+      end if;
+  end case;
+end function;
+
+function Info(Id: string; Top: int32; Text: string; Gold: boolean): U.Control;
+begin
+  return U.Control(
+    Id := Id, Parent := 'panel', Kind := U.Kind.Label,
+    Box := Box(12, Top, 124, 10), Text := Text, Highlight := Gold
+  );
+end function;
+
+function Button(Id: string; Top: int32; Title: string; Tip: string; Enabled: boolean): U.Control;
+begin
+  return U.Control(
+    Id := Id, Parent := 'panel', Kind := U.Kind.Button, Box := Box(10, Top, 126, 23),
+    Text := Title, Tip := Tip, Enabled := Enabled, Highlight := Id = 'primary'
+  );
+end function;
+
+function CityOrders(State: Watch.State): array of U.Control;
+begin
+  const Next: string := if State.City() = O.East() then
+    'Eastgate'
+  else
+    'Westgate'
+  end if;
+  const Caption: string := if State.Selected then
+    'Move to ' + Next
+  else
+    'Select scout'
+  end if;
+  return [
+    Info('title', 13, 'BEACON WATCH', true),
+    Info('turn', 39, $"Turn        {State.Turn}", false),
+    Info('moves', 55, $"Points      {State.Points}", false),
+    Info('visits', 71, $"Arrivals    {State.Visits}", false),
+    Info('spent', 87, $"Total cost  {State.Spent}", false),
+    Info('objective', 111, 'Goal   ' + Next, true),
+    Button('primary', 131, Caption, 'Enter   Select or move to the city', true),
+    Button('end', 159, 'End turn', 'E   Roll the next movement allowance', true)
+  ];
+end function;
+
+function Stock(Delivery: Relay.State): array of U.Control;
+begin
+  const Ready: boolean := Delivery.Workshop is Some(_);
+  const Caption: string := if Ready then
+    'Send carrier'
+  else
+    'Build workshop'
+  end if;
+  const Stage: string := if not Ready then
+    'Choose a site'
+  elsif Delivery.Cargo > 0 then
+    if Delivery.Position().X < 0 then
+      'Carrier   West'
+    else
+      'Carrier   East'
+    end if
+  elsif Delivery.Stock > 0 then
+    'Ready to load'
+  else
+    'All lamps delivered'
+  end if;
+  return [
+    Info('title', 13, 'LAMP RELAY', true),
+    Info('stock', 39, $"Workshop    {Delivery.Stock}", false),
+    Info('cargo', 55, $"In transit  {Delivery.Cargo}", false),
+    Info('depot', 71, $"Depot       {Delivery.Delivered}", false),
+    Info('supply', 87, $"Total       {Relay.Supply}", false),
+    Info('objective', 111, Stage, true),
+    Button(
+      'primary',
+      131,
+      Caption,
+      'Enter   Build at the marked site or send',
+      (Delivery.Stock > 0) and (Delivery.Cargo = 0)
+    ),
+    Info(
+      'trip', 166, if Delivery.Cargo > 0 then
+        $"Travel  {Delivery.Elapsed} / {(Delivery.Path.Length() - 1) * Relay.Pace}"
+      else
+        'One or two per trip'
+      end if, false
+    )
+  ];
+end function;
+
+function Hints(Current: Rules.Model): string;
+begin
+  case Current.Play of
+    when Rules.Mission.Patrol(const State: Watch.State):
+      if State.Selected then
+        return 'Pick a numbered cell to move. Follow the gold road to the city.';
+      end if;
+
+      return 'Select the red scout. Reach the gold city before ending your turn.';
+    when Rules.Mission.Lamps(const Delivery: Relay.State):
+      if Delivery.Workshop is None then
+        return 'Pick a clear western site with a free exit on its south side.';
+      elsif Delivery.Delivered = Relay.Supply then
+        return 'Every lamp reached the depot. Start again to try another site.';
+      end if;
+
+      return 'Send lamps to the depot. Watch the carrier enter the east region.';
+  end case;
+end function;
+
+function Page(Current: Rules.Model; Local: U.State; Port: G.Viewport): U.Page;
+begin
+  const Style: string := case Current.Style of
+    when T.Shape.Pointy: 'Pointy hex';
+    when T.Shape.Flat: 'Flat hex';
+    when T.Shape.Orthogonal: 'Square';
+    when T.Shape.Isometric: 'Isometric';
+  end case;
+  const Orders: array of U.Control := case Current.Play of
+    when Rules.Mission.Patrol(const State: Watch.State): CityOrders(State);
+    when Rules.Mission.Lamps(const Delivery: Relay.State): Stock(Delivery);
+  end case;
+  var Items: array of U.Control := [
+    U.Control(
+      Id := 'panel',
+      Kind := U.Kind.Panel,
+      Horizontal := U.Align.EndEdge,
+      Vertical := U.Align.Center,
+      Box := Box(9, 0, 146, 312)
+    )
+  ] + Orders + [
+    Info('view', 197, Style, true),
+    Button('switch', 213, 'Switch view', 'Space   Keep the same island', true),
+    Button('restart', 241, 'Restart', 'R   Start a fresh mission', true),
+    Button('quit', 269, 'Quit', 'Esc   Close the mission', true)
+  ];
+  if Port.Crop.Width >= 590 then
+    Items := Items + [
+      U.Control(Id := 'bar', Kind := U.Kind.Panel, Box := Box(10, 11, 420, 22)),
+      U.Control(
+        Id := 'hint',
+        Parent := 'bar',
+        Kind := U.Kind.Label,
+        Box := Box(10, 7, 404, 9),
+        Text := Hints(Current)
+      ),
+      U.Control(
+        Id := 'keys',
+        Kind := U.Kind.Panel,
+        Box := Box(10, 11, 294, 21),
+        Vertical := U.Align.EndEdge
+      ),
+      U.Control(
+        Id := 'help', Parent := 'keys', Kind := U.Kind.Label, Box := Box(9, 6, 280, 9),
+        Text := 'ENTER  Order     SPACE  View     P  Pause', Highlight := true
+      )
+    ];
+  end if;
+
+  if Local.Modal = 'pause' then
+    Items := Items + [
+      U.Control(
+        Id := 'pause', Kind := U.Kind.Dialog, Horizontal := U.Align.Center,
+        Vertical := U.Align.Center, Box := Box(0, 0, 170, 72)
+      ),
+      U.Control(
+        Id := 'stopped', Parent := 'pause', Kind := U.Kind.Label, Box := Box(13, 14, 146, 10),
+        Text := 'LANTERN ISLES   PAUSED', Highlight := true
+      ),
+      U.Control(
+        Id := 'resume',
+        Parent := 'pause',
+        Kind := U.Kind.Button,
+        Box := Box(12, 34, 146, 24),
+        Text := 'Resume'
+      )
+    ];
+  end if;
+
+  return U.Page(Controls := Items);
+end function;
+
+function Handle(
+  Signal: U.Signal;
+  Local: U.State;
+  Current: Rules.Model;
+  Display: S.Display
+): U.Reply of O.Order;
+begin
+  case Signal of
+    when U.Signal.Activate(const Id: string):
+      case Id of
+        when 'primary':
+          return U.Reply(Action := Some(Primary(Current)));
+        when 'end':
+          return U.Reply(Action := Some(O.Order.EndTurn));
+        when 'switch':
+          return U.Reply(Action := Some(O.Order.Switch));
+        when 'restart':
+          return U.Reply(Action := Some(O.Order.Reset));
+        when 'resume':
+          return U.Reply(Changes := [U.Change.Dismiss]);
+        else
+          return U.Reply(Close := Id = 'quit');
+      end case;
+    when U.Signal.Drop(_, _, _, _), U.Signal.Choose(_, _):
+      return U.Reply();
+  end case;
+end function;
+
+// Return the fixed game controls and pause dialog shared by the two missions.
+public function Controls(): U.Binding of (Rules.Model, O.Order);
+ensures (Value: U.Binding of (Rules.Model, O.Order)): Value.PauseDialog = 'pause';
+begin
+  return U.Binding(PauseDialog := 'pause', View := Page, Update := Handle);
+end function;
+
+end unit;
+

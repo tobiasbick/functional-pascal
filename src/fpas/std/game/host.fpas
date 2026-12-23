@@ -7,6 +7,7 @@ uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
 uses Std.Game.Loop.Host.Schedule as Schedule;
 uses Std.Game.Loop.Host.Turns as Turns;
+uses Std.Time as Time;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 
@@ -58,6 +59,10 @@ end error;
 public type Pass of T = record
   // Number of completed steps.
   public Steps: int64 := 0;
+  // Pending actions at the boundary, after collecting worker reports and before stepping.
+  public Queued: int64 := 0;
+  // Measured nanoseconds for the simulation pass. Zero for idle passes or an unavailable clock.
+  public UpdateNs: uint64 := 0;
   // Ordered effects for inspection, including historical effects.
   public Effects: array of Game.Effect of T := [];
   // True when this pass replays an earlier step.
@@ -144,6 +149,25 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
   ): Game.Session of (TModel, TAction, TEffect, TFrame);
   begin
     return Self.State.Current.GameState;
+  end function;
+
+  // Return the committed checkpoint of Self with the application pause independent of visibility.
+  // A required worker must finish before the application can save its input.
+  public function Capture(
+    Self: Session of (TModel, TAction, TEffect, TFrame)
+  ): option of Game.Checkpoint of (TModel, TAction);
+  ensures (Saved: option of Game.Checkpoint of (TModel, TAction)): (Saved is None)
+    or (Saved.Unwrap().Step = Self.Snapshot().StepNumber());
+  begin
+    if Runner.HasWork(Self.Work) or (Mvu.Snapshot(Self.State).Work.Length() > 0) then
+      return None;
+    end if;
+
+    return Some(
+      Self.Snapshot().Capture() with
+        Paused := Self.State.Current.Paused;
+      end with
+    );
   end function;
 
   // Return the frame at the last scheduled display sample of Self without advancing time.
@@ -431,12 +455,23 @@ begin
   until false;
 
   const Waiting: boolean := Runner.HasWork(State.Work);
+  const Queued: int64 := State.Snapshot().Pending();
+  const Before: result of (uint64, Time.IoError) := Time.MonotonicNanoseconds();
   Mvu.Dispatch(var State.State, Message.Pump(SampleNs, Waiting));
   if State.State.Current.Failure is Some(_) then
     return Error(State.State.Current.Failure.Unwrap());
   end if;
 
-  return Ok(State.State.Current.Output);
+  var Output: Pass of TEffect := State.State.Current.Output;
+  Output.Queued := Queued;
+  if (Output.Steps > 0) and Before.IsOk() then
+    const After: result of (uint64, Time.IoError) := Time.MonotonicNanoseconds();
+    if After.IsOk() and (After.Unwrap() >= Before.Unwrap()) then
+      Output.UpdateNs := After.Unwrap() - Before.Unwrap();
+    end if;
+  end if;
+
+  return Ok(Output);
 end function;
 
 // Wait up to TimeoutMs for a worker report on State without a native event loop.

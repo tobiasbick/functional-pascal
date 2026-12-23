@@ -1,0 +1,136 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions-save.md)
+
+unit Isles.Missions.Storage.Input;
+
+uses Std.Game as G;
+uses Std.Game.Tilemap as T;
+uses Std.Text.Json as J;
+uses Std.Text.Json.Writer as W;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Storage.Values as V;
+
+type Action = G.Action of O.Order;
+
+function Name(Value: O.Order): string;
+begin
+  return case Value of
+    when O.Order.Pick(_): 'pick';
+    when O.Order.EndTurn: 'end';
+    when O.Order.Send: 'send';
+    when O.Order.Reset: 'reset';
+    when O.Order.Switch: 'switch';
+    when O.Order.Blur: 'blur';
+  end case;
+end function;
+
+function Edge(Change: G.KeyChange): W.Field;
+begin
+  case Change of
+    when G.KeyChange.Press(const Code: int32):
+      return V.Number('press', cast Code as int64);
+    when G.KeyChange.Release(const Code: int32):
+      return V.Number('release', cast Code as int64);
+    when G.KeyChange.FocusLost:
+      return W.Field(Name := 'focusLost', Item := W.Boolean(true));
+    when G.KeyChange.Unchanged:
+      return W.Field(Name := 'focusLost', Item := W.Boolean(false));
+  end case;
+end function;
+
+// Encode every entry in Queue, preserving target, sequence, action and key change.
+public function Encode(Queue: array of Action): W.Value;
+requires Queue.Length() <= 128;
+begin
+  var Items: array of W.Value := [];
+  for Item: Action in Queue do
+    var Fields: array of W.Field := [
+      V.Number('step', Item.Target), V.Number('sequence', Item.Sequence),
+      W.Field(Name := 'order', Item := W.String(Name(Item.Value))), Edge(Item.Key)
+    ];
+    case Item.Value of
+      when O.Order.Pick(const Position: T.Cell):
+        Fields := Fields + [W.Field(Name := 'cell', Item := V.Cell(Position))];
+      when O.Order.EndTurn, O.Order.Send, O.Order.Switch, O.Order.Reset, O.Order.Blur:
+        null;
+    end case;
+
+    Items := Items + [W.Object(Fields).Unwrap()];
+  end for;
+
+  return W.Array(Items).Unwrap();
+end function;
+
+function ReadOrder(Doc: J.JsonDocument; Index: int64; Grid: T.Grid): option of O.Order;
+begin
+  const Value: J.JsonValue := try V.Field(Doc, Index, 'order');
+  case Value of
+    when J.JsonValue.StringValue(const Tag: string):
+      case Tag of
+        when 'pick':
+          return Some(O.Order.Pick(try V.ReadCell(Doc, Index, 'cell', Grid)));
+        when 'end':
+          return Some(O.Order.EndTurn);
+        when 'send':
+          return Some(O.Order.Send);
+        when 'reset':
+          return Some(O.Order.Reset);
+        when 'switch':
+          return Some(O.Order.Switch);
+        when 'blur':
+          return Some(O.Order.Blur);
+        else
+          return None;
+      end case;
+    when J.JsonValue.BoolValue(_), J.JsonValue.NullValue, J.JsonValue.NumberValue(_), J.JsonValue.ArrayValue(_), J.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+function ReadEdge(Doc: J.JsonDocument; Index: int64): option of G.KeyChange;
+begin
+  if J.Field(Doc, Index, 'press') is Some(_) then
+    return Some(G.KeyChange.Press(try V.Small(try V.Field(Doc, Index, 'press'))));
+  elsif J.Field(Doc, Index, 'release') is Some(_) then
+    return Some(G.KeyChange.Release(try V.Small(try V.Field(Doc, Index, 'release'))));
+  end if;
+
+  const Value: J.JsonValue := try V.Field(Doc, Index, 'focusLost');
+  case Value of
+    when J.JsonValue.BoolValue(const Lost: boolean):
+      return if Lost then
+        Some(G.KeyChange.FocusLost)
+      else
+        Some(G.KeyChange.Unchanged)
+      end if;
+    when J.JsonValue.StringValue(_), J.JsonValue.NullValue, J.JsonValue.NumberValue(_), J.JsonValue.ArrayValue(_), J.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+// Read at most 128 future orders from Doc. Check cell coordinates against Grid.
+public function Decode(Doc: J.JsonDocument; Grid: T.Grid): option of array of Action;
+requires Grid.IsValid();
+ensures (Items: option of array of Action): (Items is None) or (Items.Unwrap().Length() <= 128);
+begin
+  const Entries: array of int64 := try V.Children(Doc, Doc.Root, 'pending');
+  if Entries.Length() > 128 then
+    return None;
+  end if;
+
+  var Items: array of Action := [];
+  for Index: int64 in Entries do
+    const Sequence: int64 := try V.ReadNumber(Doc, Index, 'sequence');
+    Items := Items + [
+      G.Action(
+        Target := try V.ReadNumber(Doc, Index, 'step'), Sequence := Sequence,
+        Value := try ReadOrder(Doc, Index, Grid), Key := try ReadEdge(Doc, Index)
+      )
+    ];
+  end for;
+
+  return Some(Items);
+end function;
+
+end unit;
+

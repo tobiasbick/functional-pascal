@@ -1,0 +1,120 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Checks.Timing;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Game as G;
+uses Std.Game.Host as H;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Recording as Recording;
+uses Isles.Missions.Rules as Rules;
+uses Isles.World as World;
+
+type Host = H.Session of (Rules.Model, O.Order, O.Bell, Rules.Model);
+
+type Batch = H.Pass of O.Bell;
+
+type Command = H.Command of O.Order;
+
+type Effect = G.Effect of O.Bell;
+
+function Match(var Manual: Rules.Session; Owner: Host; Pass: Batch; var Cursor: H.Cursor): boolean;
+begin
+  var Expected: array of Effect := [];
+  for I: int64 := 1 to Pass.Steps do
+    Expected := Expected + G.Step(var Manual).Unwrap();
+  end for;
+
+  return (Manual.Capture() = Owner.Snapshot().Capture()) and (Pass.Effects = Expected)
+    and (H.TakeLive(var Cursor, Pass) = Expected) and (H.TakeLive(var Cursor, Pass).Length() = 0);
+end function;
+
+function Pause(var Owner: Host; Clock: uint64): boolean;
+begin
+  discard H.Send(var Owner, Command.Pause(true)).Unwrap();
+  const Before: Rules.Save := Owner.Snapshot().Capture();
+  const Frozen: Batch := H.Pump(var Owner, Clock + 3000000000).Unwrap();
+  const Still: Batch := H.Pump(var Owner, Clock + 4000000000).Unwrap();
+  if not Frozen.Draw or Still.Draw or (Still.DeadlineNs is Some(_))
+    or (Before <> Owner.Snapshot().Capture()) or (Frozen.Steps + Still.Steps <> 0)
+  then
+    return false;
+  end if;
+
+  discard H.Send(var Owner, Command.Pause(false)).Unwrap();
+  return H.Pump(var Owner, Clock + 4000000000).Unwrap().Steps = 0;
+end function;
+
+function Compare(var Owner: Host; Initial: Rules.Session; Hertz: int64): boolean;
+begin
+  var Manual: Rules.Session := Initial;
+  var Cursor: H.Cursor := H.Cursor();
+  var Delayed: boolean := false;
+  var SeenDebt: boolean := false;
+  var Idle: boolean := false;
+  var Shift: uint64 := 0;
+  discard H.Pump(var Owner, 0).Unwrap();
+  for Frame: int64 := 1 to Hertz * 5 do
+    // Deliver the next owner pass half a second late, crossing a turn boundary.
+    if (Frame * 4 > 7 * Hertz) and (Frame * 4 < 9 * Hertz) then
+      Delayed := true;
+      continue;
+    end if;
+    const Clock: uint64 := (cast (Frame * 1000000000 div Hertz) as uint64) + Shift;
+    if Initial.TurnBased() and (Manual.StepNumber() < Recording.Last(true))
+      and (Frame * 2 >= (Manual.StepNumber() + 1) * Hertz)
+    then
+      discard H.Send(var Owner, Command.Step).Unwrap();
+    end if;
+    const Pass: Batch := H.Pump(var Owner, Clock).Unwrap();
+    if not Match(var Manual, Owner, Pass, var Cursor) then
+      return false;
+    end if;
+
+    SeenDebt := SeenDebt or (Pass.Debt > 0);
+    if Initial.TurnBased() and (Pass.Steps = 0) then
+      if Pass.Draw or (Pass.DeadlineNs is Some(_)) then
+        return false;
+      end if;
+
+      Idle := true;
+    end if;
+
+    if Frame = Hertz then
+      if not Pause(var Owner, Clock) then
+        return false;
+      end if;
+
+      Shift := 4000000000;
+    end if;
+  end for;
+
+  return Delayed and (Idle = Initial.TurnBased()) and (SeenDebt <> Initial.TurnBased())
+    and (Manual.StepNumber() = Recording.Last(Initial.TurnBased())) and (Manual.Pending() = 0)
+    and (Manual.Capture().Held.Length() = 0);
+end function;
+
+// Replay Land with three simulated display rates. Compare each owner pass with manual steps.
+public function Run(Land: World.Model): boolean;
+begin
+  const Initial: Rules.Session := Recording.Start(Land);
+  const Result: result of (boolean, H.HostError) := Threads.Run(
+    function(Within: Threads.Scope): result of (boolean, H.HostError) begin
+      for Hertz: int64 in [30, 60, 144] do
+        var Owner: Host := H.Open(Within, Initial, 1, None);
+        const Matches: boolean := Compare(var Owner, Initial, Hertz);
+        H.Close(var Owner);
+        if not Matches then
+          return Ok(false);
+        end if;
+      end for;
+
+      return Ok(true);
+    end function, 1
+  );
+  return Result is Ok(true);
+end function;
+
+end unit;
+

@@ -1,0 +1,12 @@
+// [Documentation](../../../../docs/pascal/std/game/missions.md)
+
+program BeaconWatch;
+
+uses Isles.Missions.Launch as Launch;
+
+begin
+  Launch.Run(true);
+end;
+
+end program;
+

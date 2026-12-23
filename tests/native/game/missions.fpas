@@ -1,0 +1,206 @@
+// [Documentation](../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Native.Game.Missions;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Build(Directory: string);
+begin
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/game/isles');
+  for Name: string in [
+    'isles', 'isles/art', 'isles/travel', 'isles/missions', 'isles/missions/checks',
+    'isles/missions/storage', 'isles/missions/presentation'
+  ] do
+    discard Dir.Create(Harness.Join(Directory, Name)).Unwrap();
+  end for;
+
+  for Name: string in [
+    'watch.fpas',
+    'relay.fpas',
+    'isles/view.fpas',
+    'isles/world.fpas',
+    'isles/travel.fpas',
+    'isles/travel/markers.fpas',
+    'isles/art/signs.fpas',
+    'isles/art/ink.fpas',
+    'isles/art/ground.fpas',
+    'isles/art/objects.fpas',
+    'isles/art/captions.fpas',
+    'isles/missions/presentation/art.fpas',
+    'isles/missions/presentation/bells.fpas',
+    'isles/missions/presentation/chart.fpas',
+    'isles/missions/checks.fpas',
+    'isles/missions/checks/limits.fpas',
+    'isles/missions/checks/resume.fpas',
+    'isles/missions/checks/timing.fpas',
+    'isles/missions/checks/views.fpas',
+    'isles/missions/checks/workers.fpas',
+    'isles/missions/presentation/controls.fpas',
+    'isles/missions/launch.fpas',
+    'isles/missions/orders.fpas',
+    'isles/missions/presentation/panel.fpas',
+    'isles/missions/play.fpas',
+    'isles/missions/recording.fpas',
+    'isles/missions/relay.fpas',
+    'isles/missions/rules.fpas',
+    'isles/missions/storage.fpas',
+    'isles/missions/storage/input.fpas',
+    'isles/missions/storage/model.fpas',
+    'isles/missions/storage/values.fpas',
+    'isles/missions/watch.fpas'
+  ] do
+    discard File.Copy(Harness.Join(Source, Name), Harness.Join(Directory, Name)).Unwrap();
+  end for;
+
+  for Name: string in ['watch', 'relay'] do
+    discard Harness.CompilerWithTimeout(
+      Directory, ['build', Name + '.fpas', Name + '.exe'], 0, 120000
+    );
+  end for;
+end procedure;
+
+procedure CheckHeadless(Directory: string);
+begin
+  const Unset: array of string := ['DISPLAY', 'WAYLAND_DISPLAY', 'PULSE_SERVER'];
+  const Schedule: string := 'Frames 30 60 144 manual | pause focus delay | worker orders 2' + #10;
+  discard Harness.RunWithEnv(
+    Directory, 'watch.exe', ['--headless', '--flat', '--save', 'watch.json'], [:], Unset, 0,
+    'Beacon Watch | views 2 steps 6 turns 3 prices 9 8 arrivals 2 bells 6' + #10 +
+    'Resume 4 pending 3 live 3 history 0' + #10 + Schedule
+  );
+  discard Harness.RunWithEnv(
+    Directory, 'relay.exe', ['--headless', '--grid', '--save', 'relay.json'], [:], Unset, 0,
+    'Lamp Relay | views 2 steps 50 crossings 11 33 deliveries 21 43 stock 2 cargo 0 depot 4 bells 7' +
+    #10 +
+    'Resume 8 pending 3 live 5 history 0' + #10 + Schedule
+  );
+  discard Harness.RunWithEnv(
+    Directory, 'watch.exe', ['--headless', '--load', 'watch.json'], [:], Unset, 0,
+    'Beacon Watch step 6 turn 3 visits 2 cost 17 points 12' + #10 +
+    'Resumed at 4 new effects 3 playback 0' + #10
+  );
+  discard Harness.RunWithEnv(
+    Directory,
+    'relay.exe',
+    ['--headless', '--load', 'relay.json', '--save', 'done.json'],
+    [:],
+    Unset,
+    0,
+    'Lamp Relay step 43 stock 2 cargo 0 depot 4' + #10 + 'Resumed at 8 new effects 5 playback 0' +
+    #10
+  );
+  discard Harness.RunWithEnv(
+    Directory,
+    'relay.exe',
+    ['--headless', '--load', 'done.json', '--save', 'done.json'],
+    [:],
+    Unset,
+    0,
+    'Lamp Relay step 43 stock 2 cargo 0 depot 4' + #10 + 'Resumed at 43 new effects 0 playback 0' +
+    #10
+  );
+
+  Harness.Write(Directory, 'short.json', '{"lantern":1,');
+  for Path: string in ['relay.json', 'short.json', 'missing.json'] do
+    const Bad: Harness.Execution := Harness.RunWithEnv(
+      Directory, 'watch.exe', ['--load', Path], [:], Unset, 1, ''
+    );
+    Assert.ContainsText('Cannot load this mission', Bad.Diagnostic);
+  end for;
+  const Failed: Harness.Execution := Harness.RunWithEnv(
+    Directory, 'relay.exe', ['--headless', '--save', 'isles'], [:], Unset, 1, ''
+  );
+  Assert.ContainsText('Cannot store or resume', Failed.Diagnostic);
+  const FailedResume: Harness.Execution := Harness.RunWithEnv(
+    Directory,
+    'watch.exe',
+    ['--headless', '--load', 'watch.json', '--save', 'isles'],
+    [:],
+    Unset,
+    1,
+    ''
+  );
+  Assert.ContainsText('Cannot store the resumed mission', FailedResume.Diagnostic);
+end procedure;
+
+function Show(Directory: string; Name: string; Flags: array of string): string;
+begin
+  const Args: array of string := Flags + ['--once', '--load', Name + '.json'];
+  const Capture: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Directory, Name + '.exe'), Args,
+    Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Output: string := Utf8.Decode(Capture.Stdout).Unwrap();
+  if Capture.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Name + #10 + Output + Utf8.Decode(Capture.Stderr).Unwrap());
+  end if;
+
+  Assert.ContainsText('uploads 2', Output);
+  Assert.ContainsText('draws 2', Output);
+  if Name = 'watch' then
+    Assert.ContainsText('Beacon Watch step 6 turn 3 visits 2 cost 17 points 12', Output);
+  else
+    Assert.ContainsText('stock 2 cargo 0 depot 4', Output);
+  end if;
+
+  return Output;
+end function;
+
+procedure CheckDesktop(Directory: string; Backend: array of string);
+begin
+  for Name: string in ['watch', 'relay'] do
+    const Muted: string := Show(Directory, Name, Backend + ['--mute']);
+    const Count: string := if Name = 'watch' then
+      '3'
+    else
+      '5'
+    end if;
+    Assert.ContainsText(
+      'Live ' + Count + ' history 0 submitted 0 ended 0 muted ' + Count + ' failures 0',
+      Muted
+    );
+    Assert.ContainsText('Voices 0 peak 0 mixer blocks 0', Muted);
+
+    if Process.Environment('FPAS_TEST_AUDIO') is Ok('yes') then
+      const Live: string := Show(Directory, Name, Backend);
+      Assert.ContainsText(
+        'Live ' + Count + ' history 0 submitted ' + Count + ' ended ' + Count +
+        ' muted 0 failures 0',
+        Live
+      );
+      Assert.ContainsText('Voices 0 peak ', Live);
+      Assert.ContainsText('drain timeout false', Live);
+      Assert.ContainsText(' Hz buffer ', Live);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(360000)
+procedure PlaysAndResumesBothIslandsFromPortableSdkSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Build(Work.Directory);
+  CheckHeadless(Work.Directory);
+  case Process.Environment('FPAS_TEST_GAME') of
+    when Ok('yes'):
+      CheckDesktop(Work.Directory, []);
+    when Ok('x11'):
+      CheckDesktop(Work.Directory, ['--x11']);
+    when Ok('wayland'):
+      CheckDesktop(Work.Directory, ['--wayland']);
+    when Ok(_), Error(_):
+      null;
+  end case;
+end procedure;
+
+end unit;
+

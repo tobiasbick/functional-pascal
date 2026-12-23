@@ -16,6 +16,7 @@ uses Courier.Atlas as Atlas;
 uses Courier.Footsteps as Feet;
 uses Courier.Jump.Cargo as Cargo;
 uses Courier.Jump.Course as Course;
+uses Courier.Jump.Menu as Menu;
 uses Courier.Jump.Runner as Runner;
 uses Courier.Jump.Trace as Trace;
 uses Courier.Jump.View as View;
@@ -55,7 +56,16 @@ begin
   end if;
 
   if Event.Pressed and (Event.Code = 25) then
-    return [Command.Pause(not Context.Paused)];
+    // The modal menu owns releases. Stop a held direction before resuming the route.
+    return [
+      Command.Input(
+        Game.Action(
+          Target := Context.Step + 1, Sequence := Context.Sequence,
+          Value := Runner.Action.Lost, Key := Game.KeyChange.FocusLost
+        )
+      ),
+      Command.Pause(true)
+    ];
   end if;
 
   if Context.Paused and (Event.Code <> W.Left) and (Event.Code <> W.Right) then
@@ -95,7 +105,9 @@ begin
         // Allow the last voice to report completion without holding a failed output open.
         const Quiet: boolean := (Counters.Audio.Submitted = Counters.Audio.Ended)
           or (Counters.Audio.Failures > 0) or (Counters.Steps >= Trace.Duration + 60);
-        return Quiet and (Counters.Frames > 0) and (Counters.Steps >= Trace.Duration)
+        return Quiet and (Counters.DisplayedStep = Some(
+          Counters.Steps
+        )) and (Counters.Steps >= Trace.Duration)
           and Trace.Complete(
           Model
         );
@@ -105,6 +117,7 @@ begin
 
   return Desktop.Application(
     Initial := Initial, Assets := [Art.Load(), Atlas.Load(), Cargo.Load()],
+    Controls := Some(Menu.Controls()),
     Route := function(
       Event: W.Event;
       State: Desktop.Context of Runner.State

@@ -1,0 +1,132 @@
+// [Documentation](../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Rules;
+
+uses Std.Game as G;
+uses Std.Game.Tilemap as T;
+uses Std.Math.Random as Random;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+// Rules and resources for exactly one island.
+public type Mission = enum
+  // A turn-based patrol of the two cities.
+  Patrol(UnitState: Watch.State);
+  // A real-time shipment from a workshop.
+  Lamps(Delivery: Relay.State);
+end enum;
+
+// Committed state, independent of the window, atlas and audio session.
+public type Model = record
+  // Projection of the logical board.
+  public Style: T.Shape;
+  // Counter of the next allowance or shipment draw.
+  public Dice: Random.Generator := Random.Seed(48);
+  // The chosen scenario.
+  public Play: Mission;
+end record;
+
+// Runtime state shared by live input and recorded orders.
+public type Session = G.Session of (Model, O.Order, O.Bell, Model);
+
+// Data stored between runs of the same mission.
+public type Save = G.Checkpoint of (Model, O.Order);
+
+// Return the other projection of the same grid as Style.
+public function Other(Style: T.Shape): T.Shape;
+ensures (Next: T.Shape): (Next <> Style) and (World.Hex(Next) = World.Hex(Style));
+begin
+  return case Style of
+    when T.Shape.Pointy: T.Shape.Flat;
+    when T.Shape.Flat: T.Shape.Pointy;
+    when T.Shape.Isometric: T.Shape.Orthogonal;
+    when T.Shape.Orthogonal: T.Shape.Isometric;
+  end case;
+end function;
+
+function Start(Style: T.Shape): Model;
+begin
+  return if World.Hex(Style) then
+    Model(Style := Style, Play := Mission.Patrol(Watch.State()))
+  else
+    Model(Style := Style, Play := Mission.Lamps(Relay.State()))
+  end if;
+end function;
+
+function Action(Board: T.Board; var Current: Model; Input: O.Order): array of O.Bell;
+begin
+  if Input = O.Order.Reset then
+    Current := Start(Current.Style);
+    return [];
+  elsif Input = O.Order.Switch then
+    Current.Style := Other(Current.Style);
+    return [];
+  end if;
+
+  case Current.Play of
+    when Mission.Patrol(const UnitState: Watch.State):
+      var UnitNext: Watch.State := UnitState;
+      const Bells: array of O.Bell := Watch.Apply(Board, var UnitNext, var Current.Dice, Input);
+      Current.Play := Mission.Patrol(UnitNext);
+      return Bells;
+    when Mission.Lamps(const Delivery: Relay.State):
+      var Next: Relay.State := Delivery;
+      const Bells: array of O.Bell := Relay.Apply(Board, var Next, var Current.Dice, Input);
+      Current.Play := Mission.Lamps(Next);
+      return Bells;
+  end case;
+end function;
+
+function Update(
+  Board: T.Board;
+  Current: Model;
+  Batch: G.Tick of O.Order
+): G.Transition of (Model, O.Bell);
+begin
+  var Next: Model := Current;
+  var Bells: array of O.Bell := [];
+  for Item: G.Action of O.Order in Batch.Actions do
+    Bells := Bells + Action(Board, var Next, Item.Value);
+  end for;
+
+  case Next.Play of
+    when Mission.Lamps(const Delivery: Relay.State):
+      var Moving: Relay.State := Delivery;
+      Bells := Bells + Relay.Tick(Board, var Moving);
+      Next.Play := Mission.Lamps(Moving);
+    when Mission.Patrol(_):
+      null;
+  end case;
+
+  return G.Transition(Model := Next, Effects := Bells);
+end function;
+
+function View(Previous: Model; Current: Model; Fraction: float64): Model;
+begin
+  return Current;
+end function;
+
+// Return a session on the active island of Land. Both projections use the same board.
+public function Open(Land: World.Model): Session;
+ensures (Value: Session): (Value.StepNumber() = 0) and (Value.TurnBased() = World.Hex(Land.Style));
+begin
+  const Mode: G.Mode := if World.Hex(Land.Style) then
+    G.Mode.TurnBased
+  else
+    G.Mode.RealTime(10, 2)
+  end if;
+  const Board: T.Board := Land.Board();
+  return G.Start(
+    Start(Land.Style),
+    function(Current: Model; Batch: G.Tick of O.Order): G.Transition of (Model, O.Bell) begin
+      return Update(Board, Current, Batch);
+    end function,
+    View, G.Options(Mode := Mode, Capacity := 128)
+  ).Unwrap();
+end function;
+
+end unit;
+

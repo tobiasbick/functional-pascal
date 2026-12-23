@@ -5,6 +5,7 @@ The [desktop loop](desktop.md#connect-game-controls) draws the controls in the g
 It sends [input](ui-input.md) to the controls first. A local change can request a frame without a simulation step.
 
 Run [Harbor Lights](harbor.md) to drag cargo to a map cell or operate the controls with the keyboard.
+See the [pause dialog](ui-input.md#pause-with-a-dialog) for a menu that stops the simulation until the player dismisses it.
 
 ## Try a button without a window
 

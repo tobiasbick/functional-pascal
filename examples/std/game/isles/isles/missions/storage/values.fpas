@@ -1,0 +1,89 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions-save.md)
+
+unit Isles.Missions.Storage.Values;
+
+uses Std.Game.Tilemap as T;
+uses Std.Text.Json as J;
+uses Std.Text.Json.Writer as W;
+
+// Return a named signed field for the game integer Value.
+public function Number(Name: string; Value: int64): W.Field;
+requires Name <> '';
+begin
+  return W.Field(Name := Name, Item := W.Integer(cast Value as int128));
+end function;
+
+// Return Position as a pair of signed coordinates.
+public function Cell(Position: T.Cell): W.Value;
+begin
+  return W.Array(
+    [W.Integer(cast Position.X as int128), W.Integer(cast Position.Y as int128)]
+  ).Unwrap();
+end function;
+
+// Read the named field under ObjectIndex in Doc. Return None if the field is missing.
+public function Field(Doc: J.JsonDocument; ObjectIndex: int64; Name: string): option of J.JsonValue;
+requires (ObjectIndex >= 0) and (ObjectIndex < Doc.NodeCount());
+begin
+  const Index: int64 := try J.Field(Doc, ObjectIndex, Name);
+  return Some(Doc.GetNode(Index).Value);
+end function;
+
+// Read the signed integer Name from object Index in Doc.
+public function ReadNumber(Doc: J.JsonDocument; Index: int64; Name: string): option of int64;
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  return J.TryToInt64(try Field(Doc, Index, Name));
+end function;
+
+// Read the array of node indices for Name under Index in Doc.
+public function Children(Doc: J.JsonDocument; Index: int64; Name: string): option of array of int64;
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Value: J.JsonValue := try Field(Doc, Index, Name);
+  case Value of
+    when J.JsonValue.ArrayValue(const Items: array of int64):
+      return Some(Items);
+    when J.JsonValue.BoolValue(_), J.JsonValue.NullValue, J.JsonValue.NumberValue(_), J.JsonValue.StringValue(_), J.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+// Read one in-range game key code or map coordinate from Value.
+public function Small(Value: J.JsonValue): option of int32;
+begin
+  const N: int64 := try J.TryToInt64(Value);
+  if (N < -2147483648) or (N > 2147483647) then
+    return None;
+  end if;
+
+  return Some(cast N as int32);
+end function;
+
+// Read the cell Name under Index in Doc and check its position against Grid.
+public function ReadCell(
+  Doc: J.JsonDocument;
+  Index: int64;
+  Name: string;
+  Grid: T.Grid
+): option of T.Cell;
+requires Grid.IsValid() and (Index >= 0) and (Index < Doc.NodeCount());
+ensures (Value: option of T.Cell): (Value is None) or Grid.Contains(Value.Unwrap());
+begin
+  const Pair: array of int64 := try Children(Doc, Index, Name);
+  if Pair.Length() <> 2 then
+    return None;
+  end if;
+  const Position: T.Cell := T.Cell(
+    X := try Small(Doc.GetNode(Pair[0]).Value),
+    Y := try Small(Doc.GetNode(Pair[1]).Value)
+  );
+  return if Grid.Contains(Position) then
+    Some(Position)
+  else
+    None
+  end if;
+end function;
+
+end unit;
+

@@ -12,6 +12,7 @@ Use `Ui.Binding of (TModel, TAction)` with the same model and action types as th
 | Field | Supply |
 | --- | --- |
 | `Initial` | Start with `Ui.State()` or supply local state for the first frame. |
+| `PauseDialog` | Optional dialog ID for the [application pause](#pause-with-a-dialog). The empty default keeps dialogs independent of simulation time. |
 | `View(Model, Local, Viewport)` | Return a page for the committed model, current UI snapshot and neutral viewport. |
 | `Update(Item, Local, Model, Display)` | Check one signal against the current model and the displayed scene. Return a `Ui.Reply of TAction`. |
 
@@ -40,7 +41,7 @@ Use the three fields of `Reply` independently.
 
 The desktop loop calls the world route only for an unconsumed event.
 Hover, scrolling and opening a panel can request a redraw without advancing the simulation.
-A dialog blocks input while real-time ticks continue. Use a game command if the rules also require a pause.
+By default a dialog blocks input while real-time ticks continue. Use [`PauseDialog`](#pause-with-a-dialog) to stop the clock.
 
 ### Request a local change
 
@@ -92,6 +93,18 @@ A dialog takes exclusive keyboard, pointer and wheel input. The first available 
 Tab stays inside the dialog. Only one dialog can be open at a time.
 Input stays blocked while the visible dialog and the requested dialog differ.
 The window can still close, report focus changes and request a new frame.
+
+## Pause with a dialog
+
+1. Set `PauseDialog` to the ID of a `Dialog` control.
+2. In the view, include the dialog and its buttons when `Local.Modal` matches the ID.
+3. Return `Host.Command.Pause(true)` to open the menu. A restored pause opens the same dialog on startup.
+4. Return `Ui.Change.Dismiss` for the resume button. Escape also dismisses the dialog.
+
+Opening this dialog through the UI pauses the simulation. Closing it clears the explicit pause.
+A hidden surface still suspends the game. Other dialogs can stay open while time advances.
+If the world uses held directions, queue a key reset before opening the menu.
+The [Night Mail delivery](jump.md) clears the keys this way because the menu owns subsequent releases.
 
 ## Drag or cancel an item
 

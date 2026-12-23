@@ -37,6 +37,8 @@ Do not expose OS handles, C pointers, driver structures or platform conditions i
 
 The [2D engine](engine.md) separates deterministic game rules from presentation.
 Keep the model, action queue and game state independent of device resources.
+Use [game checkpoints](../../pascal/std/game.md#save-a-step) for committed values and future actions.
+The [application](../../pascal/std/game/missions-save.md) validates its version, random state and rules before it opens a new host.
 The game supplies its turn rules, economy, terrain costs, world generation and save format.
 The host owns the window, renderer, textures and optional audio session.
 

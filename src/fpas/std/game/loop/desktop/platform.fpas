@@ -20,6 +20,8 @@ public type Options = record
   public Graphics: G.Options := G.Options();
   // Request a native endpoint or leave output disabled.
   public Audio: option of A.Options := None;
+  // Maximum milliseconds to wait for submitted sound on clean exit. Zero skips the wait.
+  public DrainMs: uint64 := 0;
   // Optional spatial mixing and voice admission limits. None submits cues in effect order.
   public SoundPolicy: option of S.SoundPolicy := None;
   // Maximum simultaneous application jobs, excluding audio and decoder threads.
@@ -62,6 +64,20 @@ public type Statistics = record
   public IdleWaits: int64 := 0;
   // Number of simulation updates in this run.
   public Steps: int64 := 0;
+  // Total owner time for passes that committed steps, excluding presentation and sound.
+  public UpdateNs: uint64 := 0;
+  // Longest simulation pass, including all its catch-up ticks.
+  public PeakUpdateNs: uint64 := 0;
+  // Number of timed passes with exactly one committed tick.
+  public TickSamples: int64 := 0;
+  // Total nanoseconds for the single-tick samples, excluding grouped catch-up work.
+  public TickNs: uint64 := 0;
+  // Longest single-tick sample in nanoseconds.
+  public PeakTickNs: uint64 := 0;
+  // Action queue high-water mark immediately before simulation passes.
+  public PeakPending: int64 := 0;
+  // Time spent inside Graphics.Draw, including driver and presentation waits.
+  public DrawNs: uint64 := 0;
   // Number of live effects delivered to the application.
   public Effects: int64 := 0;
   // Number of historical effects collected without device calls.
@@ -72,6 +88,8 @@ public type Statistics = record
   public Retries: int64 := 0;
   // Last accepted frame, including the displayed transform.
   public Displayed: option of G.Report := None;
+  // Committed step of that frame, including steps restored before the run.
+  public DisplayedStep: option of int64 := None;
   // Transforms and HUD targets for the last accepted frame.
   public Display: option of S.Display := None;
   // Screen layout paired with Display, if the application has controls.
@@ -118,6 +136,8 @@ public type DesktopError = error
   Clock = 'Game clock unavailable';
   // A bounded run did not finish in time.
   TimedOut = 'Game host reached its deadline';
+  // A required action is still outstanding or the application could not store its checkpoint.
+  SaveFailed = 'Cannot save game checkpoint';
 end error;
 
 // Return the value of Response or preserve its window error for the caller. T is the result type.

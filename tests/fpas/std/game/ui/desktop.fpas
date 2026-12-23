@@ -36,6 +36,18 @@ end function;
 
 function Show(Model: int64; Local: U.State; Port: G.Viewport): U.Page;
 begin
+  if Local.Modal = 'pause' then
+    return U.Page(
+      Controls := [
+        U.Control(Id := 'pause', Kind := U.Kind.Dialog, Box := F.Box(34, 24, 90, 45)),
+        U.Control(
+          Id := 'resume', Parent := 'pause', Kind := U.Kind.Button,
+          Text := 'Resume', Box := F.Box(8, 8, 72, 20)
+        )
+      ]
+    );
+  end if;
+
   return F.Page();
 end function;
 
@@ -115,6 +127,57 @@ begin
   Assert.Equal(Stats.Display.Unwrap().View, Stats.Controls.Unwrap().View);
   Assert.Equal(5, Stats.Controls.Unwrap().Order.Length());
   Assert.Equal('', Stats.Interface.Unwrap().Modal);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(45000)
+procedure AStoredPauseOrAStartupPauseOpensTheDialogBeforeTheFirstStep();
+begin
+  const Backend: W.Backend := case Process.Environment('FPAS_TEST_GAME') of
+    when Ok('wayland'): W.Backend.Wayland;
+    when Ok('x11'): W.Backend.X11;
+    when Ok(_), Error(_): W.Backend.Automatic;
+  end case;
+  if (Backend = W.Backend.Automatic) and not (Process.Environment(
+    'FPAS_TEST_GAME'
+  ) is Ok('yes'))
+  then
+    return;
+  end if;
+  const Settings: D.Options := D.Options(
+    Window := W.Options(
+      Title := 'Game pause test',
+      Width := 320,
+      Height := 180,
+      Desktop := Backend
+    ),
+    Graphics := G.Options(Size := G.Grid(Width := 160, Height := 90)),
+    Workers := 1, DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 35000)
+  );
+  const Bind: U.Binding of (int64, string) := Demo().Controls.Unwrap() with
+    PauseDialog := 'pause';
+  end with;
+  for Restore: boolean in [false, true] do
+    var App: Example := Demo() with
+      Controls := Some(Bind);
+      Start := [H.Command.Pause(true), H.Command.Step];
+    end with;
+    if Restore then
+      const Saved: Game.Checkpoint of (int64, string) := App.Initial.Capture() with
+        Paused := true;
+      end with;
+      App.Initial := Game.Restore(App.Initial, Saved).Unwrap();
+      App.Start := [H.Command.Step];
+    end if;
+
+    const Stats: D.Statistics := D.Run(App, Settings).Unwrap().Counters;
+    Assert.Equal(Some(0), Stats.DisplayedStep);
+    Assert.Equal(0, Stats.Steps);
+    Assert.Equal(0, Stats.TickSamples);
+    Assert.Equal(0, Stats.Effects);
+    Assert.Equal('pause', Stats.Interface.Unwrap().Modal);
+    Assert.Equal(2, Stats.Controls.Unwrap().Order.Length());
+  end for;
 end procedure;
 
 end unit;

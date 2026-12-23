@@ -44,7 +44,7 @@ begin
   return 'fast';
 end function;
 
-function Ordered(Within: Threads.Scope): Outcome;
+function Ordered(Within: Threads.Scope; Reverse: boolean): Outcome;
 begin
   const Slow: Signal := Boxes.Open(1);
   const Wakes: Signal := Boxes.Open(2);
@@ -54,8 +54,35 @@ begin
     2,
     Some(Notify(Wakes))
   );
-  discard try Host.Send(var State, Command.Defer('first', 10, Blocked(Slow, 'slow')));
-  discard try Host.Send(var State, Command.Defer('last', 30, Fast));
+  const Early: int64 := if Reverse then
+    30
+  else
+    10
+  end if;
+  const Late: int64 := if Reverse then
+    10
+  else
+    30
+  end if;
+  const First: string := if Reverse then
+    'third'
+  else
+    'first'
+  end if;
+  const Last: string := if Reverse then
+    'first'
+  else
+    'third'
+  end if;
+  discard try Host.Send(var State, Command.Defer('delayed', Late, Blocked(Slow, Last)));
+  discard try Host.Send(
+    var State, Command.Defer(
+      'ready', Early, function(): string begin
+        return First;
+      end function
+    )
+  );
+  Assert.IsTrue(State.Capture() is None);
   Assert.IsTrue(
     Host.Send(var State, Command.Defer('third', 1, Fast)) is Error(Host.HostError.Busy)
   );
@@ -75,6 +102,13 @@ begin
   Assert.IsTrue(Partial.Waiting);
   Assert.IsFalse(Partial.Draw);
   Assert.Equal(2, State.Snapshot().Pending());
+  Assert.IsTrue(State.Capture() is None);
+  discard try Host.Send(var State, Command.Redraw);
+  const Ready: Batch := try Host.Pump(var State, 250);
+  Assert.IsTrue(Ready.Waiting and Ready.Draw);
+  Assert.IsTrue(Ready.DeadlineNs is None);
+  Assert.Equal(0, Ready.Steps);
+  Assert.Equal(2, Ready.Queued);
   Assert.IsFalse(Host.Wait(var State, 0));
   Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Slow, true));
   Assert.IsTrue(Host.Wait(var State, 5000));
@@ -87,9 +121,16 @@ begin
   Assert.IsTrue(Complete.DeadlineNs is None);
   Assert.Equal(1, Complete.Steps);
   Assert.Equal(3, Complete.Effects.Length());
-  Assert.Equal('slow', Complete.Effects[0].Value);
+  Assert.Equal(3, Complete.Queued);
+  Assert.Equal('first', Complete.Effects[0].Value);
   Assert.Equal('local', Complete.Effects[1].Value);
-  Assert.Equal('fast', Complete.Effects[2].Value);
+  Assert.Equal('third', Complete.Effects[2].Value);
+  for I: int64 := 0 to 2 do
+    Assert.Equal(1, Complete.Effects[I].Step);
+    Assert.Equal(I, Complete.Effects[I].Sequence);
+  end for;
+
+  Assert.Equal(1, State.Capture().Unwrap().Step);
   Assert.Equal(0, State.Snapshot().Pending());
   Host.Close(var State);
   Boxes.Close(Slow);
@@ -98,9 +139,22 @@ begin
 end function;
 
 @Test.Fact
-procedure DeferredActionsUseSequenceOrderEvenWhenJobsFinishInReverse();
+procedure DeferredActionsUseSequenceOrderWithEitherJobCompletingFirst();
 begin
-  Assert.IsTrue(Threads.Run(Ordered, 2).Unwrap());
+  Assert.IsTrue(
+    Threads.Run(
+      function(Within: Threads.Scope): Outcome begin
+        return Ordered(Within, false);
+      end function, 2
+    ).Unwrap()
+  );
+  Assert.IsTrue(
+    Threads.Run(
+      function(Within: Threads.Scope): Outcome begin
+        return Ordered(Within, true);
+      end function, 2
+    ).Unwrap()
+  );
 end procedure;
 
 function Replaced(Within: Threads.Scope): Outcome;

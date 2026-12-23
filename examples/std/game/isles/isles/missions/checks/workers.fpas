@@ -1,0 +1,138 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Checks.Workers;
+
+uses Std.Execution.Mailboxes as B;
+uses Std.Execution.Threads as Threads;
+uses Std.Game as G;
+uses Std.Game.Host as H;
+uses Std.Game.Tilemap as T;
+
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+uses Isles.World as World;
+
+type Command = H.Command of O.Order;
+
+type Host = H.Session of (Rules.Model, O.Order, O.Bell, Rules.Model);
+
+type Gate = B.Mailbox of boolean;
+
+function Order(Board: T.Board; First: boolean; Delay: boolean; Release: Gate): function(): O.Order;
+begin
+  return function(): O.Order begin
+    if Delay and not (B.Receive(Release, 5000) is B.Delivery.Received(true)) then
+      return O.Order.Blur;
+    end if;
+
+    if Board.Config().Grid.Kind = T.Topology.Hexagonal then
+      const Patrol: Watch.State := Watch.State();
+      if not Watch.Plan(Board, Patrol).Area.Contains(Patrol.City()) then
+        return O.Order.Blur;
+      end if;
+
+      return O.Order.Pick(
+        if First then
+          Patrol.UnitCell
+        else
+          Patrol.City()
+        end if
+      );
+    end if;
+
+    if Relay.Route(Board, O.Site()).Length() < 2 then
+      return O.Order.Blur;
+    end if;
+
+    return if First then
+      O.Order.Pick(O.Site())
+    else
+      O.Order.Send
+    end if;
+  end function;
+end function;
+
+function Compare(var Owner: Host; Board: T.Board; DelayFirst: boolean; Release: Gate): boolean;
+begin
+  discard H.Pump(var Owner, 0).Unwrap();
+  discard H.Send(
+    var Owner,
+    Command.Defer('select', 1, Order(Board, true, DelayFirst, Release))
+  ).Unwrap();
+  discard H.Send(
+    var Owner,
+    Command.Defer('commit', 2, Order(Board, false, not DelayFirst, Release))
+  ).Unwrap();
+  if Owner.Snapshot().TurnBased() then
+    discard H.Send(var Owner, Command.Step).Unwrap();
+  end if;
+  const Start: H.Pass of O.Bell := H.Pump(var Owner, 100000000).Unwrap();
+  if not Start.Waiting or (Start.Steps <> 0) then
+    return false;
+  end if;
+
+  if (Owner.Snapshot().Pending() = 0) and not H.Wait(var Owner, 5000) then
+    return false;
+  end if;
+
+  discard H.Send(var Owner, Command.Redraw).Unwrap();
+  const Partial: H.Pass of O.Bell := H.Pump(var Owner, 120000000).Unwrap();
+  if not Partial.Waiting or not Partial.Draw or (Partial.DeadlineNs is Some(_))
+    or (Partial.Queued <> 1) or (Owner.Snapshot().StepNumber() <> 0) or (Owner.Capture() is Some(_))
+  then
+    return false;
+  end if;
+
+  if (B.Offer(Release, true) <> B.Admission.Accepted) or not H.Wait(var Owner, 5000) then
+    return false;
+  end if;
+  const Done: H.Pass of O.Bell := H.Pump(var Owner, 140000000).Unwrap();
+  const First: O.Bell := if Owner.Snapshot().TurnBased() then
+    O.Bell.Move
+  else
+    O.Bell.Build
+  end if;
+  const Second: O.Bell := if Owner.Snapshot().TurnBased() then
+    O.Bell.Arrive
+  else
+    O.Bell.Depart
+  end if;
+  const Expected: array of G.Effect of O.Bell := [
+    G.Effect(Step := 1, Sequence := 0, Value := First),
+    G.Effect(Step := 1, Sequence := 1, Value := Second)
+  ];
+  return not Done.Waiting and (Done.Steps = 1) and (Done.Queued = 2)
+    and (Done.Effects = Expected) and (Owner.Snapshot().Pending() = 0);
+end function;
+
+// Run both mission jobs on Land in each completion order. Compare the first committed states.
+public function Run(Land: World.Model): boolean;
+begin
+  const Initial: Rules.Session := Rules.Open(Land);
+  const Result: result of (boolean, H.HostError) := Threads.Run(
+    function(Within: Threads.Scope): result of (boolean, H.HostError) begin
+      var Prior: option of Rules.Save := None;
+      for Reverse: boolean in [true, false] do
+        const Release: Gate := B.Open(1);
+        var Owner: Host := H.Open(Within, Initial, 2, None);
+        const Passed: boolean := Compare(var Owner, Land.Board(), Reverse, Release);
+        const Saved: option of Rules.Save := Owner.Capture();
+        B.Close(Release);
+        H.Close(var Owner);
+        if not Passed or (Saved is None) or ((Prior is Some(_)) and (Prior <> Saved)) then
+          return Ok(false);
+        end if;
+
+        Prior := Saved;
+      end for;
+
+      return Ok(true);
+    end function, 2
+  );
+  return Result is Ok(true);
+end function;
+
+end unit;
+

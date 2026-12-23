@@ -3,6 +3,7 @@
 Build a workshop on a small island. Switch between orthogonal and isometric tiles on the square map.
 Use a second island to try pointy and flat hexagons. Each island keeps its own buildings when you change the view.
 Use [travel mode](travel.md) to plan a route on either island and spend movement points.
+Use the same islands to [patrol two cities or deliver lamps](missions.md). These missions have separate programs and [save files](missions-save.md).
 
 ## Run the example
 
@@ -14,7 +15,7 @@ Both modes use the same executable.
 | --- | --- |
 | [isles/world.fpas](../../../../examples/std/game/isles/isles/world.fpas) | Create two boards. Check land and occupancy before placing a workshop. |
 | [isles/controls.fpas](../../../../examples/std/game/isles/isles/controls.fpas) | Route input to the top panel or the displayed island. |
-| [isles/view.fpas](../../../../examples/std/game/isles/isles/view.fpas) | Draw the layers, preview and controls with the same atlas. |
+| [isles/view.fpas](../../../../examples/std/game/isles/isles/view.fpas) | Draw terrain for all island programs. Add the preview and controls for the editor. |
 | [isles/checks.fpas](../../../../examples/std/game/isles/isles/checks.fpas) | Check cell selection and workshop edits with or without a window. |
 | [isles/probe.fpas](../../../../examples/std/game/isles/isles/probe.fpas) | Prepare the displayed frame and send test clicks and keys to the game. |
 | [isles/art/ink.fpas](../../../../examples/std/game/isles/isles/art/ink.fpas) | Set pixels and draw shapes in the atlas. |

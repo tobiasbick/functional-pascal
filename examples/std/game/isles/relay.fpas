@@ -1,0 +1,12 @@
+// [Documentation](../../../../docs/pascal/std/game/missions.md)
+
+program LampRelay;
+
+uses Isles.Missions.Launch as Launch;
+
+begin
+  Launch.Run(false);
+end;
+
+end program;
+

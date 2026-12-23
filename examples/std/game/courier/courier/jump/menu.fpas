@@ -1,0 +1,85 @@
+// [Documentation](../../../../../../docs/pascal/std/game/jump.md)
+
+unit Courier.Jump.Menu;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+
+uses Courier.Jump.Runner as Runner;
+
+function Choice(Id: string; Top: int32; Caption: string): U.Control;
+begin
+  return U.Control(
+    Id := Id, Parent := 'pause', Kind := U.Kind.Button, Text := Caption,
+    Box := G.Rect(X := 12, Y := Top, Width := 140, Height := 19)
+  );
+end function;
+
+function View(Model: Runner.State; Local: U.State; Port: G.Viewport): U.Page;
+begin
+  var Items: array of U.Control := [];
+  if Port.Crop.Width >= 226 then
+    const Caption: string := if Model.Delivered then
+      'DELIVERED'
+    else
+      '[P] PAUSE'
+    end if;
+    Items := [
+      U.Control(
+        Id := 'status', Kind := U.Kind.Panel, Horizontal := U.Align.EndEdge,
+        Box := G.Rect(X := 8, Y := 7, Width := 66, Height := 14)
+      ),
+      U.Control(
+        Id := 'caption', Parent := 'status', Kind := U.Kind.Label,
+        Box := G.Rect(X := 6, Y := 3, Width := 55, Height := 8),
+        Text := Caption, Highlight := Model.Delivered
+      )
+    ];
+  end if;
+
+  if Local.Modal = 'pause' then
+    Items := Items + [
+      U.Control(
+        Id := 'pause', Kind := U.Kind.Dialog, Horizontal := U.Align.Center,
+        Vertical := U.Align.Center, Box := G.Rect(Width := 164, Height := 110)
+      ),
+      U.Control(
+        Id := 'heading', Parent := 'pause', Kind := U.Kind.Label,
+        Text := 'NIGHT MAIL   /   PAUSED', Highlight := true,
+        Box := G.Rect(X := 13, Y := 11, Width := 142, Height := 9)
+      ),
+      Choice('resume', 29, 'Resume'),
+      Choice('restart', 53, 'Restart delivery'),
+      Choice('quit', 77, 'Quit')
+    ];
+  end if;
+
+  return U.Page(Controls := Items);
+end function;
+
+function Choose(
+  Item: U.Signal;
+  Local: U.State;
+  Model: Runner.State;
+  Display: S.Display
+): U.Reply of Runner.Action;
+begin
+  if Item is U.Signal.Activate('resume') then
+    return U.Reply(Changes := [U.Change.Dismiss]);
+  elsif Item is U.Signal.Activate('restart') then
+    return U.Reply(Changes := [U.Change.Dismiss], Action := Some(Runner.Action.Restart));
+  end if;
+
+  return U.Reply(Close := Item is U.Signal.Activate('quit'));
+end function;
+
+// Return the fixed status label and the exclusive dialog for the paused simulation.
+public function Controls(): U.Binding of (Runner.State, Runner.Action);
+ensures (Value: U.Binding of (Runner.State, Runner.Action)): Value.PauseDialog = 'pause';
+begin
+  return U.Binding(PauseDialog := 'pause', View := View, Update := Choose);
+end function;
+
+end unit;
+

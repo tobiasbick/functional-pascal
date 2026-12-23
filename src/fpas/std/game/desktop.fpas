@@ -40,7 +40,7 @@ public type Context of TModel = record
   public Model: TModel;
   // Number of completed steps.
   public Step: int64;
-  // Monotonic event number within this window.
+  // Monotonic event number after inputs already pending on entry.
   public Sequence: int64;
   // Whether time is paused or suspended.
   public Paused: boolean;
@@ -73,6 +73,8 @@ public type Application of (TModel, TAction, TEffect, TFrame) = record
   public Effect: function(Item: Game.Effect of TEffect): option of Cue;
   // Optionally finish after a pass with the given Model and Counters.
   public Finished: option of function(Model: TModel; Counters: Statistics): boolean := None;
+  // Optionally store Saved on a clean exit. Return false if the write failed.
+  public Save: option of function(Saved: Game.Checkpoint of (TModel, TAction)): boolean := None;
 end record;
 
 // Final TModel and device measurements copied out before releasing the desktop.
@@ -85,10 +87,24 @@ public type Report of TModel = record
   public Counters: Statistics;
 end record;
 
+procedure Menu(var Local: Ui.Session; Id: string; Paused: boolean);
+begin
+  if Id = '' then
+    return;
+  end if;
+
+  if Paused then
+    Ui.Apply(var Local, Ui.Change.Open(Id));
+  elsif Local.Snapshot().Modal = Id then
+    Ui.Apply(var Local, Ui.Change.Dismiss);
+  end if;
+end procedure;
+
 function Events of (TModel, TAction, TEffect, TFrame)(
   Owner: W.Handle;
   var State: Host.Session of (TModel, TAction, TEffect, TFrame);
   App: Application of (TModel, TAction, TEffect, TFrame);
+  Offset: int64;
   var Local: Ui.Session;
   var Stats: Statistics
 ): result of (boolean, DesktopError);
@@ -119,15 +135,20 @@ begin
     end if;
 
     const Current: Game.Session of (TModel, TAction, TEffect, TFrame) := State.Snapshot();
+    if Stats.Events > 9223372036854775807 - Offset then
+      return Error(DesktopError.Host(Host.HostError.Rejected(Game.Admission.InvalidSequence)));
+    end if;
     const Input: Context of TModel := Context(
       Model := Current.Model(), Step := Current.StepNumber(),
-      Sequence := Stats.Events, Paused := Current.Paused(), Display := Stats.Display,
+      Sequence := Offset + Stats.Events, Paused := Current.Paused(), Display := Stats.Display,
       Animating := Stats.Animating, TurnBased := Current.TurnBased()
     );
     if App.Controls is Some(_) then
       if Input.Step = 9223372036854775807 then
         return Error(DesktopError.Host(Host.HostError.Simulation(Game.GameError.StepOverflow)));
       end if;
+      const Dialog: string := App.Controls.Unwrap().PauseDialog;
+      const Before: string := Local.Snapshot().Modal;
       const Decision: Ui.Decision of TAction := Ui.Dispatch(
         var Local, App.Controls.Unwrap(), Event,
         Input.Model, Stats.Display, Input.Step + 1, Input.Sequence
@@ -135,6 +156,11 @@ begin
       if Decision.Close then
         discard try Platform.HostResult(Host.Send(var State, Host.Command.Close));
         return Ok(false);
+      end if;
+
+      const After: string := Local.Snapshot().Modal;
+      if (Dialog <> '') and ((Before = Dialog) <> (After = Dialog)) then
+        discard try Platform.HostResult(Host.Send(var State, Host.Command.Pause(After = Dialog)));
       end if;
 
       if Decision.Redraw then
@@ -162,6 +188,10 @@ begin
       end if;
 
       discard try Platform.HostResult(Host.Send(var State, Item));
+      if (Item is Host.Command.Pause(_)) and (App.Controls is Some(_)) then
+        Menu(var Local, App.Controls.Unwrap().PauseDialog, Item is Host.Command.Pause(true));
+      end if;
+
       if not State.IsOpen() then
         return Ok(false);
       end if;
@@ -198,6 +228,15 @@ begin
   var Ear: option of S.Listener := None;
   var Cursor: Host.Cursor := Host.Cursor();
   var Retry: option of uint64 := None;
+  var Offset: int64 := 0;
+  if App.Initial.Pending() > 0 then
+    for Action: Game.Action of TAction in App.Initial.Capture().Pending do
+      if Action.Sequence > Offset then
+        Offset := Action.Sequence;
+      end if;
+    end for;
+  end if;
+
   for Item: Host.Command of TAction in App.Start do
     discard try Platform.HostResult(Host.Send(var State, Item));
     if not State.IsOpen() then
@@ -205,8 +244,12 @@ begin
     end if;
   end for;
 
+  if App.Controls is Some(_) then
+    Menu(var Local, App.Controls.Unwrap().PauseDialog, State.Snapshot().Paused());
+  end if;
+
   while State.IsOpen() do
-    const ContinueRun: boolean := try Events(Owner, var State, App, var Local, var Stats);
+    const ContinueRun: boolean := try Events(Owner, var State, App, Offset, var Local, var Stats);
     if not ContinueRun then
       break;
     end if;
@@ -222,6 +265,23 @@ begin
     end if;
     const Batch: Host.Pass of TEffect := try Platform.HostResult(Host.Pump(var State, Sample));
     Stats.Steps := Stats.Steps + Batch.Steps;
+    Stats.UpdateNs := Stats.UpdateNs + Batch.UpdateNs;
+    if Batch.UpdateNs > Stats.PeakUpdateNs then
+      Stats.PeakUpdateNs := Batch.UpdateNs;
+    end if;
+
+    if (Batch.Steps = 1) and (Batch.UpdateNs > 0) then
+      Stats.TickSamples := Stats.TickSamples + 1;
+      Stats.TickNs := Stats.TickNs + Batch.UpdateNs;
+      if Batch.UpdateNs > Stats.PeakTickNs then
+        Stats.PeakTickNs := Batch.UpdateNs;
+      end if;
+    end if;
+
+    if Batch.Queued > Stats.PeakPending then
+      Stats.PeakPending := Batch.Queued;
+    end if;
+
     if Batch.Overloaded then
       Stats.Overloads := Stats.Overloads + 1;
     end if;
@@ -257,6 +317,7 @@ begin
       );
       if Shown then
         Retry := None;
+        Stats.DisplayedStep := Some(State.Snapshot().StepNumber());
         Ear := Some(Stats.Display.Unwrap().Ear());
       else
         // A transient surface change must not consume a later animation request.
@@ -264,7 +325,7 @@ begin
       end if;
     end if;
 
-    Service(var Audio, Ear, List.Finish(Requests));
+    Service(var Audio, Ear, List.Finish(Requests), false);
     Stats.Audio := Audio.Counters;
     if App.Finished is Some(_) then
       const Done: function(Model: TModel; Counters: Statistics): boolean := App.Finished.Unwrap();
@@ -281,8 +342,18 @@ begin
     discard try Platform.WindowResult(W.Wait(Owner, Deadline));
   end while;
 
-  Service(var Audio, Ear, []);
+  Service(var Audio, Ear, [], true);
   Stats.Audio := Audio.Counters;
+  if App.Save is Some(_) then
+    const Saved: option of Game.Checkpoint of (TModel, TAction) := State.Capture();
+    const Store: function(
+      Value: Game.Checkpoint of (TModel, TAction)
+    ): boolean := App.Save.Unwrap();
+    if (Saved is None) or not Store(Saved.Unwrap()) then
+      return Error(DesktopError.SaveFailed);
+    end if;
+  end if;
+
   return Ok(
     Report(
       Model := State.Snapshot().Model(),
@@ -318,6 +389,7 @@ begin
     Sound.Run(
       Within,
       Settings.Audio,
+      Settings.DrainMs,
       Settings.SoundPolicy,
       function(Initial: Sound.State; Service: Sound.Service): boolean begin
         var State: Host.Session of (TModel, TAction, TEffect, TFrame) := Host.Open(

@@ -1,0 +1,142 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Presentation.Chart;
+
+uses Std.Game.Camera2D as C;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as T;
+uses Std.Graphics as G;
+
+uses Isles.Art.Ground as Ground;
+uses Isles.Art.Ink as Ink;
+uses Isles.Missions.Orders as O;
+uses Isles.Missions.Presentation.Art as Art;
+uses Isles.Missions.Relay as Relay;
+uses Isles.Missions.Rules as Rules;
+uses Isles.Missions.Watch as Watch;
+uses Isles.Travel.Markers as Markers;
+uses Isles.View as View;
+uses Isles.World as World;
+
+function Sprite(Id: int64; Image: G.Rect; At: G.Point; Raise: int32): S.Sprite;
+begin
+  return S.Sprite(
+    Id := Id, Asset := Ink.Name, Source := Image,
+    Destination := G.Rect(
+      X := cast At.X as int32,
+      Y := cast At.Y as int32,
+      Width := Image.Width,
+      Height := Image.Height
+    ),
+    Pivot := G.Point(X := cast (Image.Width div 2) as int64, Y := cast Raise as int64)
+  );
+end function;
+
+function Walker(Position: G.Point): S.Sprite;
+begin
+  return Sprite(0, G.Rect(X := 222, Y := 288, Width := 25, Height := 26), Position, 23);
+end function;
+
+function Patrol(Board: T.Board; Map: T.Projection; State: Watch.State): array of S.Layer;
+begin
+  const West: T.Cell := T.Cell(X := -2, Y := -2);
+  const Cities: array of S.Sprite := [
+    Sprite(0, Art.Gate(State.City() = West), Map.Project(West), 39),
+    Sprite(1, Art.Gate(State.City() = O.East()), Map.Project(O.East()), 39)
+  ];
+  const Range: array of S.Sprite := if State.Selected then
+    Markers.Draw(Map, Watch.Plan(Board, State))
+  else
+    [Walker(Map.Project(State.UnitCell))]
+  end if;
+  return [S.Layer(Id := 4, Items := Cities), S.Layer(Id := 5, Items := Range)];
+end function;
+
+function Between(A: G.Point; B: G.Point; Tick: int64): G.Point;
+begin
+  return G.Point(
+    X := A.X + (B.X - A.X) * Tick div Relay.Pace,
+    Y := A.Y + (B.Y - A.Y) * Tick div Relay.Pace
+  );
+end function;
+
+function Shipment(Map: T.Projection; State: Relay.State): array of S.Layer;
+begin
+  const Depot: G.Point := Map.Project(O.East());
+  var Items: array of S.Sprite := [Sprite(0, Art.Gate(true), Depot, 39)];
+  for I: int64 := 0 to Relay.Supply - 1 do
+    Items := Items + [
+      Sprite(
+        I + 1, Art.Light(I < State.Delivered),
+        G.Point(X := Depot.X - 30 + 12 * I, Y := Depot.Y - 44), 14
+      )
+    ];
+  end for;
+
+  if State.Workshop is None then
+    for Position: T.Cell in World.Site(O.Site()).Cells() do
+      const Tile: G.Rect := G.Rect(
+        X := 5 * 48, Y := Ground.Index(Map.Style) * 32,
+        Width := Map.Width + 1, Height := Map.Height + 7
+      );
+      Items := Items + [Sprite(Items.Length(), Tile, Map.Project(Position), Map.Height div 2)];
+    end for;
+
+    return [S.Layer(Id := 4, Items := Items)];
+  end if;
+
+  for I: int64 := 1 to State.Path.Length() - 1 do
+    const Start: G.Point := Map.Project(State.Path[I - 1]);
+    const Goal: G.Point := Map.Project(State.Path[I]);
+    for Part: int64 := 1 to Relay.Pace - 1 do
+      Items := Items + [
+        Sprite(
+          Items.Length(), G.Rect(X := 300, Y := 288, Width := 5, Height := 5),
+          Between(Start, Goal, Part), 2
+        )
+      ];
+    end for;
+  end for;
+
+  var Position: G.Point := Map.Project(State.Position());
+  if State.Cargo > 0 then
+    const Next: G.Point := Map.Project(State.Path[State.Elapsed div Relay.Pace + 1]);
+    Position := Between(Position, Next, State.Elapsed mod Relay.Pace);
+  end if;
+  var Actor: array of S.Sprite := [Walker(Position)];
+  if State.Cargo > 0 then
+    Actor := Actor + [
+      Sprite(1, Art.Light(true), G.Point(X := Position.X + 11, Y := Position.Y - 2), 14)
+    ];
+  end if;
+
+  return [S.Layer(Id := 4, Items := Items), S.Layer(Id := 5, Items := Actor)];
+end function;
+
+// Return the scene for Current on Board. Keep the right side of the logical grid for the panel.
+public function Draw(Board: T.Board; Current: Rules.Model): S.Scene;
+requires (Board.Config().Grid.Kind = T.Topology.Hexagonal) = World.Hex(Current.Style);
+ensures (Scene: S.Scene): (Scene.Map is Some(_)) and (Scene.Layers.Length() >= 5);
+begin
+  const Map: T.Projection := Ground.Chart(Board.Config().Grid, Current.Style);
+  var Land: T.Board := Board;
+  var Layers: array of S.Layer := [];
+  case Current.Play of
+    when Rules.Mission.Patrol(const State: Watch.State):
+      Layers := Patrol(Board, Map, State);
+    when Rules.Mission.Lamps(const Delivery: Relay.State):
+      if Delivery.Workshop is Some(_) then
+        Land := Relay.Place(Board, Delivery.Workshop.Unwrap()).Unwrap();
+      end if;
+
+      Layers := Shipment(Map, Delivery);
+  end case;
+
+  const Scene: S.Scene := View.Terrain(Land, Current.Style, C.Camera(X := -222.0, Y := -177.0));
+  return Scene with
+    Layers := Scene.Layers + Layers;
+  end with;
+end function;
+
+end unit;
+

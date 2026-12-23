@@ -63,6 +63,8 @@ fpas run main.fpas -- --turns --mute
 The windowed runs that close automatically have a ten-second deadline.
 A missing output prints an audio error and leaves the walk active.
 A window, graphics or simulation failure sets the exit code to 1.
+The [desktop counters](desktop.md#inspect-the-result) separate single ticks, catch-up passes and draws.
+They also show peak debt, queue length, active voices and mixer blocks.
 
 ## Compare the replay
 

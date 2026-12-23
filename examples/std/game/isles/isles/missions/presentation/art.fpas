@@ -1,0 +1,129 @@
+// [Documentation](../../../../../../../docs/pascal/std/game/missions.md)
+
+unit Isles.Missions.Presentation.Art;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+
+uses Isles.Art.Ground as Ground;
+uses Isles.Art.Ink as I;
+uses Isles.Art.Objects as Objects;
+uses Isles.Art.Signs as Signs;
+
+procedure Tower(var Page: I.Sheet; X: int32; Top: int32; Gold: boolean);
+begin
+  const Roof: int64 := if Gold then
+    $cd4f36
+  else
+    $19607a
+  end if;
+  const Highlight: int64 := if Gold then
+    $ff9861
+  else
+    $4ac9c1
+  end if;
+  I.Box(var Page, X - 6, Top, 13, 17, $422f46);
+  I.Box(var Page, X - 5, Top + 1, 10, 15, $f5d399);
+  I.Box(var Page, X + 2, Top + 1, 3, 15, $ba7761);
+  I.Box(var Page, X - 3, Top + 5, 3, 5, $3c3444);
+  I.Box(var Page, X - 2, Top + 6, 1, 3, $ffd748);
+  for Row: int32 := 0 to 8 do
+    I.Box(var Page, X - Row, Top - 6 + Row, 1 + Row * 2, 2, $422f46);
+    if Row > 0 then
+      I.Box(var Page, X + 1 - Row, Top - 6 + Row, Row * 2 - 1, 1, Roof);
+      I.Box(var Page, X + 1 - Row, Top - 6 + Row, Row, 1, Highlight);
+    end if;
+  end for;
+end procedure;
+
+procedure City(var Page: I.Sheet; Left: int32; Gold: boolean);
+begin
+  const X: int32 := Left + 20;
+  for Offset: int32 := -15 to 16 do
+    I.Pixel(var Page, X + Offset, 232, $283546, 112);
+    I.Pixel(var Page, X + Offset, 233, $283546, 70);
+  end for;
+
+  Tower(var Page, X, 209, Gold);
+  Tower(var Page, X - 10, 215, Gold);
+  Tower(var Page, X + 10, 215, Gold);
+  I.Box(var Page, X - 10, 220, 21, 12, $452f45);
+  I.Box(var Page, X - 9, 222, 19, 9, $e0ae78);
+  for Index: int32 := 0 to 4 do
+    I.Box(var Page, X - 10 + Index * 4, 218, 3, 4, $452f45);
+    I.Box(var Page, X - 9 + Index * 4, 219, 2, 3, $fff0ad);
+  end for;
+
+  I.Box(var Page, X - 4, 225, 9, 7, $362c46);
+  I.Box(var Page, X - 2, 223, 5, 3, $362c46);
+  I.Box(var Page, X - 1, 226, 3, 6, $875150);
+  I.Box(var Page, X - 1, 194, 2, 10, $503149);
+  I.Box(
+    var Page, X + 1, 195, 10, 5, if Gold then
+      $ffb33e
+    else
+      $50edd4
+    end if
+  );
+  I.Box(var Page, X + 1, 195, 9, 1, $fffaaf);
+end procedure;
+
+procedure Lamp(var Page: I.Sheet; Left: int32; Lit: boolean);
+begin
+  I.Box(var Page, Left + 3, 192, 5, 4, $43364a);
+  I.Box(var Page, Left + 1, 195, 9, 10, $43364a);
+  I.Box(var Page, Left + 2, 196, 7, 8, $99673c);
+  if Lit then
+    I.Box(var Page, Left + 2, 196, 7, 7, $ffad3b);
+    I.Box(var Page, Left + 3, 197, 5, 5, $fff569);
+    I.Box(var Page, Left + 4, 197, 3, 4, $ffffda);
+  else
+    I.Box(var Page, Left + 3, 197, 5, 5, $375e65);
+  end if;
+
+  I.Box(var Page, Left, 204, 11, 2, $3b344a);
+end procedure;
+
+// Return one island atlas with amber and teal cities, the courier and lamp stock.
+public function Atlas(): S.Asset;
+ensures (Image: S.Asset): Image.Image.IsValid();
+begin
+  var Pixels: I.Sheet := I.Blank();
+  Ground.Paint(var Pixels);
+  Objects.Paint(var Pixels);
+  Signs.Paint(var Pixels);
+  City(var Pixels, 0, true);
+  City(var Pixels, 40, false);
+  Lamp(var Pixels, 80, true);
+  Lamp(var Pixels, 92, false);
+  return I.Asset(Pixels);
+end function;
+
+// Return the city source rectangle for an active or inactive destination.
+public function Gate(Active: boolean): G.Rect;
+ensures (Box: G.Rect): Box.Width = 40;
+begin
+  return G.Rect(
+    X := if Active then
+      0
+    else
+      40
+    end if, Y := 192, Width := 40, Height := 42
+  );
+end function;
+
+// Return the atlas coordinates for a Lit or empty lamp.
+public function Light(Lit: boolean): G.Rect;
+ensures (Box: G.Rect): Box.Height = 14;
+begin
+  return G.Rect(
+    X := if Lit then
+      80
+    else
+      92
+    end if, Y := 192, Width := 11, Height := 14
+  );
+end function;
+
+end unit;
+

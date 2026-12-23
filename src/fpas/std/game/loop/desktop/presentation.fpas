@@ -121,7 +121,11 @@ begin
   end if;
   const Batch: S.Batch := try Checked(S.Prepare(Picture, View.Unwrap(), Settings.MaxCommands));
   const Frame: G.Frame := try Checked(S.Frame(Batch, Live, Surface.Revision));
-  case G.Draw(Renderer, Frame) of
+  const Before: uint64 := try Platform.Now();
+  const Submitted: result of (G.Report, G.GraphicsError) := G.Draw(Renderer, Frame);
+  const After: uint64 := try Platform.Now();
+  Stats.DrawNs := Stats.DrawNs + (After - Before);
+  case Submitted of
     when Error(const Problem: G.GraphicsError):
       return Error(Failure.Graphics(Problem));
     when Ok(const Report: G.Report):

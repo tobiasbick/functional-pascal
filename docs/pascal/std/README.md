@@ -53,7 +53,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
-| [Std.Game](game.md) | Advance fixed ticks or explicit turns, queue actions and replay ordered effects |
+| [Std.Game](game.md) | Advance fixed ticks or explicit turns, [restore checkpoints](game.md#save-a-step) and replay ordered effects |
 | [Std.Game.Animation](game/animation.md) | Select repeating or one-shot atlas frames by tick |
 | [Std.Game.Camera2D](game/camera2d.md) | Follow a target, scroll layers and map pointer coordinates back to the world |
 | [Std.Game.Desktop](game/desktop.md) | Run a native game window with 2D graphics and optional sound |

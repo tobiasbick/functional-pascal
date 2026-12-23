@@ -36,7 +36,35 @@ begin
     Search.Shot.Messages
   );
   Assert.IsTrue(Scene.Subscribe(Search.After).WindowCommand is None);
-  const Bar: Frame := Steps.Reveal(var D, Search, 'desktop-placement');
+  const Full: Frame := Steps.Reveal(var D, Search, 'desktop-fullscreen');
+  const Entered: Frame := Steps.Click(var D, Full, 'desktop-fullscreen');
+  const Enter: Desktop.Command of Msg := Scene.Subscribe(Entered.After).WindowCommand.Unwrap();
+  Assert.Equal(Desktop.Request.Fullscreen, Enter.Operation);
+  const InFull: Model.State := AppHost.Dispatch(
+    Entered.After,
+    Enter.Complete(Desktop.Reply.Done)
+  ).Model;
+  Assert.IsTrue(Scene.Subscribe(InFull).WindowCommand is None);
+  const Shown: Frame := Host.Present(var D, InFull, []);
+  const Status: Frame := Steps.Reveal(var D, Shown, 'desktop-state');
+  const Query: Frame := Steps.Click(var D, Status, 'desktop-state');
+  const StateOp: Desktop.Command of Msg := Scene.Subscribe(Query.After).WindowCommand.Unwrap();
+  Assert.Equal(Desktop.Request.ReadWindowState, StateOp.Operation);
+  const Answer: Msg := StateOp.Complete(Desktop.Reply.State(Desktop.WindowState.Fullscreen));
+  const Reported: Model.State := AppHost.Dispatch(Query.After, Answer).Model;
+  Assert.Equal('Fullscreen', Reported.Desktop.Placement);
+  const Visible: Frame := Host.Present(var D, Reported, []);
+  const Workers: Frame := Steps.Reveal(var D, Visible, 'desktop-parallel');
+  const Selected: Frame := Steps.Click(var D, Workers, 'desktop-parallel');
+  const Draw: Desktop.Command of Msg := Scene.Subscribe(Selected.After).WindowCommand.Unwrap();
+  Assert.Equal(Desktop.Request.SetSoftwareThreads(4), Draw.Operation);
+  const Applied: Model.State := AppHost.Dispatch(
+    Selected.After,
+    Draw.Complete(Desktop.Reply.Done)
+  ).Model;
+  Assert.Equal('Software thread request: 4', Applied.Desktop.Placement);
+  const Updated: Frame := Host.Present(var D, Applied, []);
+  const Bar: Frame := Steps.Reveal(var D, Updated, 'desktop-placement');
   const Read: Frame := Steps.Click(var D, Bar, 'desktop-placement');
   const Request: Desktop.Command of Msg := Scene.Subscribe(Read.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.ReadPlacement, Request.Operation);

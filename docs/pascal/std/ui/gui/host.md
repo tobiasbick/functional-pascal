@@ -20,6 +20,13 @@ Use `Gui.RunWithSubscriptions` to select
 - Set `LoadSystemCjk := true` to load a system font for Chinese, Japanese and Korean text.
   CUI calls `cui_font_add_system_fallback` once at startup. If no font is available,
   the default fonts stay in use. The option defaults to false to avoid loading a 17–20 MB font.
+- Set `Fullscreen := true` to open on the whole display. Use the [desktop commands](widgets/desktop.md#window-and-clipboard) to leave fullscreen.
+- `SoftwareThreads := Some(4)` requests four drawing threads including the window thread.
+  The software renderer limits the count to 1 through 32. With `None`, it uses up to eight cores.
+  This setting does not affect GPU renderers or MVU workers.
+- `OnNativeDisplay` receives the borrowed display connection once on the window thread before the event loop starts.
+  Native X11 supplies a `Display *`. Native Wayland supplies a `wl_display *`. Other backends supply `None`.
+  Use the pointer only during the callback. Do not close the connection or send it to a worker.
 
 ## Native window loop
 

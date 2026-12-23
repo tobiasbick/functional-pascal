@@ -137,6 +137,13 @@ begin
           else
             ' place chosen by the system'
           end if);
+        when D.Reply.State(const Value: D.WindowState):
+          M.Placement := case Value of
+            when D.WindowState.Normal: 'Normal';
+            when D.WindowState.Maximized: 'Maximized';
+            when D.WindowState.Minimized: 'Minimized';
+            when D.WindowState.Fullscreen: 'Fullscreen';
+          end case;
         when D.Reply.Clipboard(const Value: string):
           M.Pasted := if Value = '' then
             'No text pasted'
@@ -150,7 +157,12 @@ begin
             M.Pasted := 'Clipboard unavailable';
           end if;
         when D.Reply.Done:
-          null;
+          case Current.Pending.Unwrap() of
+            when D.Request.SetSoftwareThreads(const Count: int32):
+              M.Placement := 'Software thread request: ' + Number(Count);
+            when D.Request.Maximize, D.Request.Minimize, D.Request.Fullscreen, D.Request.Restore, D.Request.ReadWindowState, D.Request.Move(_, _), D.Request.ReadPlacement, D.Request.Copy(_), D.Request.Paste:
+              null;
+          end case;
       end case;
   end case;
 

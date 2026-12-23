@@ -62,6 +62,8 @@ public type AppOptions = record
   public CustomTitleBar: boolean := false;
   // Load a system font for Chinese, Japanese and Korean text at startup.
   public LoadSystemCjk: boolean := false;
+  // Open fullscreen and retain the normal bounds for Restore.
+  public Fullscreen: boolean := false;
 end record;
 
 @C.Enum
@@ -203,6 +205,17 @@ public function Open(
 
 // Release the window and its rendering context.
 public procedure Close(Window: App) external Cui name 'cui_app_destroy';
+
+// Return the borrowed X11 or Wayland connection for Window, or None on other backends.
+public function NativeDisplay(
+  Window: App
+): option of cpointer of C.Untyped external Cui name 'cui_app_native_display';
+
+// Set the number of drawing threads for Window, including the caller. CUI clamps Count to 1 through 32.
+public procedure SetSoftwareThreads(
+  Window: App;
+  Count: int32
+) external Cui name 'cui_app_set_sw_threads';
 
 // Present the preceding frame and begin the next one. Return false on close.
 public function Frame(Window: App): boolean external Cui name 'cui_app_frame';

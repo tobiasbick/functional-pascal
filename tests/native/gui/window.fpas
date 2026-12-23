@@ -4,6 +4,7 @@ program WindowSubscriptions;
 
 uses Std.Console as Console;
 uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Interop.C as C;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Test.Assert as Assert;
@@ -11,6 +12,7 @@ uses Std.Test.Gui as Driver;
 uses Std.Test.Gui.Window as Window;
 uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
@@ -104,6 +106,100 @@ begin
   return Driver.Step(var Host, Tree, [Driver.Input.Button(0, false)], 0.016);
 end function;
 
+// Exercise the real window thread before the input scenario. Xvfb can have no window manager.
+procedure CheckWindowCommands(
+  Displays: Mailboxes.Mailbox of boolean;
+  Backends: Mailboxes.Mailbox of string
+);
+
+  procedure Inspect(Display: option of cpointer of C.Untyped);
+  begin
+    discard Mailboxes.Offer(Displays, Display is Some(_));
+  end procedure;
+
+  function Advance(
+    Model: int64;
+    Reply: Desktop.Reply
+  ): Mvu.Transition of (int64, Desktop.Reply, boolean);
+  begin
+    if Model in [0, 3, 5] then
+      Assert.IsTrue(Reply is Desktop.Reply.State(_));
+      if Process.Platform() = 'windows' then
+        if Model = 5 then
+          Assert.Equal(Desktop.Reply.State(Desktop.WindowState.Normal), Reply);
+        else
+          Assert.Equal(Desktop.Reply.State(Desktop.WindowState.Fullscreen), Reply);
+        end if;
+      end if;
+    else
+      Assert.Equal(Desktop.Reply.Done, Reply);
+    end if;
+
+    if Model = 7 then
+      const Close: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+      return Mvu.Transition(Model := Model, Commands := [Mvu.Command.Host(Close)]);
+    end if;
+
+    return Mvu.Transition(Model := Model + 1);
+  end function;
+
+  function Scene(Model: int64): Views.View of Desktop.Reply;
+  begin
+    return Views.View.Text('Window state');
+  end function;
+
+  procedure Ignore(Model: int64; Request: Mvu.HostRequest of boolean);
+  begin
+  end procedure;
+
+  procedure RememberBackend(Frame: Events.Completed);
+  begin
+    if Frame.Number = 1 then
+      discard Mailboxes.Offer(Backends, Frame.Backend);
+    end if;
+  end procedure;
+
+  function SelectCommand(Model: int64): Events.Subscriptions of Desktop.Reply;
+    function Complete(Value: Desktop.Reply): Desktop.Reply;
+    begin
+      return Value;
+    end function;
+
+  begin
+    const Operation: Desktop.Request := case Model of
+      when 0, 3, 5: Desktop.Request.ReadWindowState;
+      when 1, 4: Desktop.Request.Restore;
+      when 2: Desktop.Request.Fullscreen;
+      when 6: Desktop.Request.SetSoftwareThreads(1);
+      else Desktop.Request.SetSoftwareThreads(4);
+    end case;
+    const Next: Desktop.Command of Desktop.Reply := Desktop.Command(
+      Operation := Operation,
+      Complete := Complete
+    );
+    return Events.Subscriptions(WindowCommand := Some(Next), OnLayout := Some(RememberBackend));
+  end function;
+
+begin
+  const Settings: Gui.Options := Gui.Options(
+    Title := 'Window commands', Renderer := Gui.Renderer.Software,
+    Fullscreen := true, SoftwareThreads := Some(2), OnNativeDisplay := Some(Inspect)
+  );
+  const Start: int64 := 0;
+  Assert.IsTrue(
+    Gui.RunWithSubscriptions(Start, Advance, Scene, Ignore, Settings, SelectCommand).Unwrap()
+  );
+  const Display: Mailboxes.Delivery of boolean := Mailboxes.Receive(Displays, 0);
+  case Mailboxes.Receive(Backends, 0) of
+    when Mailboxes.Delivery.Received(const Backend: string):
+      Assert.Equal(Mailboxes.Delivery.Received(Backend in ['x11', 'wayland']), Display);
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('Missing window backend');
+  end case;
+
+  Assert.IsTrue(Mailboxes.Receive(Displays, 0) is Mailboxes.Delivery.TimedOut);
+end procedure;
+
 procedure Exercise(Run: Window.Launch; First: Mailboxes.Mailbox of int64);
   function Subscribe(Model: string): Events.Subscriptions of Change;
     procedure Observe(Frame: Events.Completed);
@@ -146,6 +242,7 @@ begin
     panic('Intentional window failure');
   end if;
 
+  CheckWindowCommands(Mailboxes.Open(2), Mailboxes.Open(1));
   const Snapshot: Driver.Snapshot of Change := Driver.RunWindow(
     Gui.Options(Title := 'Controlled input', Width := 480, Height := 320), Click
   );

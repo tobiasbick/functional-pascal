@@ -62,6 +62,8 @@ public type AppOptions = record
   public CustomTitleBar: boolean := false;
   // Load a system font for Chinese, Japanese and Korean text at startup.
   public LoadSystemCjk: boolean := false;
+  // Open fullscreen and retain the normal bounds for Restore.
+  public Fullscreen: boolean := false;
 end record;
 
 @C.Enum

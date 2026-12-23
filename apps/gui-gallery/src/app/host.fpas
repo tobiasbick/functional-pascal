@@ -2,6 +2,8 @@
 
 unit App.Host;
 
+uses Std.Console as Console;
+uses Std.Interop.C as C;
 uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Gui as Gui;
@@ -23,6 +25,19 @@ begin
   return Initial;
 end function;
 
+procedure ReportDisplay(Display: option of cpointer of C.Untyped);
+begin
+  if Process.Environment('FPAS_GALLERY_DISPLAY') is Ok('1') then
+    Console.WriteLn(
+      if Display is Some(_) then
+        'Native display available'
+      else
+        'No native display'
+      end if
+    );
+  end if;
+end procedure;
+
 // Apply the gallery's standard desktop options to the requested title and size.
 public function Settings(Title: string; Width: int32; Height: int32): Gui.Options;
 requires (Width >= 720) and (Height >= 480);
@@ -30,6 +45,8 @@ begin
   return Gui.Options(
     Title := Title,
     CustomTitleBar := Process.Platform() = 'windows',
+    Fullscreen := Process.Environment('FPAS_GALLERY_FULLSCREEN') is Ok('1'),
+    OnNativeDisplay := Some(ReportDisplay),
     LoadSystemCjk := case Process.Environment('FPAS_GALLERY_CJK') of
       when Ok(const Setting: string): Setting = '1';
       when Error(_): false;

@@ -12,6 +12,14 @@ Drag a [workspace](../src/pages/desktop/workspace.fpas) tab to dock a panel. Use
 Below 620 points of content width, the workspace stacks two tab groups. Below 440 points, the split view stacks its panes.
 Select an object, edit the sample material or clear the log. Drag the divider in the split view.
 The title bar example has no window buttons. The window controls below it operate on the gallery window.
+Select **Fullscreen** and then **Read state**. On Linux, wait for the window manager to apply the change.
+**Read placement** shows the bounds and state for **Restore**.
+Select **1 thread** or **4 threads** to change software drawing. GPU renderers ignore the request.
+
+Set `FPAS_GALLERY_FULLSCREEN=1` to start the gallery in fullscreen mode.
+Set `FPAS_GALLERY_DISPLAY=1` to print whether the native backend supplied a display connection.
+The [host](../src/app/host.fpas) never stores the connection.
+
 **Copy path** replaces the system clipboard text. **Paste text** shows the current clipboard text.
 Leaving App chrome clears the pending command. The gallery ignores replies when it has no pending command.
 The [command test](../tests/support/chrome.fpas) supplies synthetic replies and leaves the system clipboard alone.

@@ -453,8 +453,10 @@ typedef enum cui_cursor {
  * points, then register again. Legacy replay retains existing text-size limits.
  * The caller owns queue limits and error policy.
  * Key events preserve each call, including repeated down and modifier-only
- * CUI_KEY_NONE events. Touch events (cui_input_touch and cui_input_touch_move)
- * also pass through this interface as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
+ * CUI_KEY_NONE events. Text events hold no ASCII control characters: Enter, Tab,
+ * Backspace, Escape and Delete arrive as keys only. Touch events
+ * (cui_input_touch and cui_input_touch_move) also pass through this interface
+ * as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
  * File drops are not intercepted by this interface. */
 typedef enum cui_input_event_kind {
     CUI_INPUT_MOUSE_MOVE, CUI_INPUT_MOUSE_BUTTON, CUI_INPUT_MOUSE_LEAVE,
@@ -500,7 +502,7 @@ CUI_API void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button button, bool d
 CUI_API void cui_input_mouse_leave(cui_ctx *ui);
 CUI_API void cui_input_scroll(cui_ctx *ui, float dx, float dy);  /* in lines; +dy scrolls up */
 CUI_API void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods);
-CUI_API void cui_input_text(cui_ctx *ui, const char *utf8);
+CUI_API void cui_input_text(cui_ctx *ui, const char *utf8);  /* ASCII control characters are left out; send their keys */
 CUI_API void cui_input_focus(cui_ctx *ui, bool window_focused);
 
 /* Raw multi-touch, for apps and touch-first components. Fingers are numbered
@@ -6079,7 +6081,8 @@ typedef enum cui_renderer_kind {
 typedef enum cui_window_state {
     CUI_WINDOW_NORMAL = 0,
     CUI_WINDOW_MAXIMIZED,
-    CUI_WINDOW_MINIMIZED
+    CUI_WINDOW_MINIMIZED,
+    CUI_WINDOW_FULLSCREEN
 } cui_window_state;
 
 /* The material behind the window. A backend maps these roles to its native
@@ -6100,13 +6103,14 @@ typedef enum cui_window_backdrop {
     CUI_BACKDROP_POPOVER = 6      /* the transient variant: desktop Acrylic, or popover vibrancy */
 } cui_window_backdrop;
 
-/* Where the window is when it is neither maximized nor minimized, and whether it is maximized:
- * what an app saves when it closes (cui_app_placement) and hands back as cui_app_desc.placement
- * to open where it was. x and y are the top-left corner of the window's content in desktop
- * coordinates, y growing down: pixels on Windows and X11, points on macOS. Keep them only to
- * pass back. width and height are logical points, the units of cui_app_size. state is
+/* Where the window is when it is neither maximized, minimized nor fullscreen, and whether it is
+ * maximized: what an app saves when it closes (cui_app_placement) and hands back as
+ * cui_app_desc.placement to open where it was. x and y are the top-left corner of the window's
+ * content in desktop coordinates, y growing down: pixels on Windows and X11, points on macOS.
+ * Keep them only to pass back. width and height are logical points, the units of cui_app_size. state is
  * CUI_WINDOW_NORMAL or CUI_WINDOW_MAXIMIZED; for a minimized window it is the state it comes
- * back in, so a window closed from the taskbar reopens as it was. */
+ * back in, so a window closed from the taskbar reopens as it was, and for a fullscreen one the
+ * state it goes back to. */
 typedef struct cui_window_placement {
     int x, y;
     int width, height;
@@ -6150,6 +6154,9 @@ typedef struct cui_app_desc {
      * 17 to 20 MB of memory and up to about 10 ms of startup.
      * Default: off. */
     bool load_system_cjk;
+    /* Open fullscreen, as cui_app_fullscreen does. width and height, or placement, are what
+     * cui_app_restore goes back to. Default: a window. */
+    bool fullscreen;
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
@@ -6229,32 +6236,42 @@ CUI_API cui_window_backdrop cui_app_backdrop(cui_app *app);
 CUI_API void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity);
 /* The opacity CUI_BACKDROP_TRANSLUCENT uses, or 0 without an app or in the web build. */
 CUI_API uint8_t cui_app_backdrop_opacity(cui_app *app);
-/* The window's size in logical points (the same units as cui_app_desc.width). */
+/* The window's size in logical points (the same units as cui_app_desc.width). Setting it does
+ * nothing while the window is fullscreen. */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);
 CUI_API cui_vec2 cui_app_size(cui_app *app);
 /* Maximizes the window on its display, as the title bar's maximize button does. NULL means the
  * running app, so a cui_app_run callback can call it on its first frame; with the loop form it is
- * fine right after cui_app_create. Nothing happens for a fixed-size window or where the window
- * manager does not support it (an X11 window manager without EWMH). */
+ * fine right after cui_app_create. Nothing happens for a fixed-size or a fullscreen window, or
+ * where the window manager does not support it (an X11 window manager without EWMH). */
 CUI_API void cui_app_maximize(cui_app *app);
 /* Minimizes the window to the taskbar or the dock. Nothing happens where the window manager
  * does not support it. */
 CUI_API void cui_app_minimize(cui_app *app);
-/* Undoes a maximize or a minimize: a maximized window gets its normal size and place back, a
- * minimized one comes back as it was before, maximized or not. */
+/* Fills the window's display with its content, without title bar, border or taskbar. The
+ * display keeps its resolution. cui_app_restore goes back. Also for a fixed-size window, and
+ * right after cui_app_create; cui_app_desc.fullscreen opens the window that way. Calling it
+ * again changes nothing. Nothing happens in the browser, on phones, and under an X11 window
+ * manager without _NET_WM_STATE_FULLSCREEN or without a window manager. */
+CUI_API void cui_app_fullscreen(cui_app *app);
+/* Undoes a maximize, a minimize or a fullscreen: a maximized window gets its normal size and
+ * place back, a minimized one comes back as it was before, and a fullscreen one goes back to
+ * the size, the place and the maximized state it had. */
 CUI_API void cui_app_restore(cui_app *app);
-/* Normal, maximized or minimized, as the system reports it now. On X11 the window manager
- * carries out what cui_app_maximize, cui_app_minimize and cui_app_restore ask for, so the new
- * state can take a few frames to show here. */
+/* Normal, maximized, minimized or fullscreen, as the system reports it now, also after the user
+ * or the window manager changed it. On Linux the window manager carries out what
+ * cui_app_maximize, cui_app_minimize, cui_app_fullscreen and cui_app_restore ask for, so the
+ * new state can take a few frames to show here. */
 CUI_API cui_window_state cui_app_window_state(cui_app *app);
 /* Moves the window so the top-left corner of its content is at x, y, in the desktop
  * coordinates of cui_window_placement. Meant for a normal window: on Windows a maximized or
  * minimized one takes the new place when it is restored; elsewhere the window manager decides.
- * Nothing happens where windows cannot place themselves (Wayland). */
+ * Nothing happens while the window is fullscreen, or where windows cannot place themselves
+ * (Wayland). */
 CUI_API void cui_app_set_position(cui_app *app, int x, int y);
 /* Writes the window's normal size and place, and whether it is or comes back maximized, to
- * out, also while it is maximized or minimized, so an app can save them when it closes.
- * Returns false when there is no app. */
+ * out, also while it is maximized, minimized or fullscreen, so an app can save them when it
+ * closes. Returns false when there is no app. */
 CUI_API bool cui_app_placement(cui_app *app, cui_window_placement *out);
 /* Starts or stops following the OS light/dark setting, as cui_app_desc.follow_system_theme
  * does at creation, for a theme switcher with Light, Dark and System. Starting applies the
@@ -6263,8 +6280,16 @@ CUI_API bool cui_app_placement(cui_app *app, cui_window_placement *out);
 CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
 /* True when the software renderer is drawing (no usable OpenGL, or it was asked for). */
 CUI_API bool cui_app_is_software(cui_app *app);
-/* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
+/* How many threads the software renderer draws with, as cui_sw_set_threads: 1 draws on the
+ * window thread alone, and values outside 1 to 32 are clamped. Default: the number of cores,
+ * up to 8. Does nothing when OpenGL or a GPU API draws. Call on the window thread. */
+CUI_API void cui_app_set_sw_threads(cui_app *app, int threads);
+/* HWND, NSWindow*, X11 Window (cast to uintptr_t), Wayland wl_surface*, SDL_Window* or GLFWwindow*. */
 CUI_API void *cui_app_native_window(cui_app *app);
+/* The connection that window belongs to, for X11 and Wayland calls of your own: the Display * of
+ * the X11 backend or the wl_display * of the Wayland one. It stays the app's: do not close it.
+ * NULL everywhere else; SDL and GLFW give theirs through their own calls. */
+CUI_API void *cui_app_native_display(cui_app *app);
 /* Name of the active backend: "win32", "cocoa", "x11", "sdl2", "glfw". */
 CUI_API const char *cui_app_backend(cui_app *app);
 
@@ -6338,7 +6363,8 @@ CUI_API cui_renderer_iface cui_sw_iface(cui_sw_renderer *r);
 /* Renders draw data into a pixel buffer of width x height. stride is in bytes. */
 CUI_API void cui_sw_render(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels,
                            int width, int height, int stride, cui_sw_format format);
-/* Number of worker threads (1 = single threaded, default: number of cores up to 8).
+/* Number of threads that draw, the calling one included (1 = single threaded, default:
+ * number of cores up to 8). Values outside 1 to 32 are clamped.
  * The extra threads are started by the first frame big enough to share and then
  * wait between frames, until the thread count changes or cui_sw_destroy. */
 CUI_API void cui_sw_set_threads(cui_sw_renderer *r, int threads);

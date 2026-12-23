@@ -210,6 +210,9 @@ Keep this executable separate from display-free tests. Start with a deterministi
 
 <!-- repository-only -->
 Use the [subscription test](../../../../../tests/native/gui/window.fpas) as a complete example.
+It opens a software window in fullscreen mode and checks the display callback against the active backend.
+It reads the initial state, restores the window, enters fullscreen again and restores it before changing the thread count.
+Win32 must report fullscreen. A bare Xvfb display has no window manager to apply the request.
 Run it from the repository root. Start the executable without arguments.
 The test checks focus before the first click and again after resizing the window.
 These OS tests run separately from `verify full`.

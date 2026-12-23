@@ -56,6 +56,7 @@ function Run(
 begin
   var Values: dict of string to string := [
     'CUI_RENDERER': 'software', 'CUI_SCALE': S.Scale, 'CUI_THEME': 'light', 'CUI_ACCENT': 'neutral',
+    'FPAS_GALLERY_FULLSCREEN': '0', 'FPAS_GALLERY_DISPLAY': '0',
     'FPAS_GALLERY_CJK': '0', 'FPAS_GALLERY_TRACE': Trace, 'FPAS_GALLERY_EVIDENCE': S.Root,
     'FPAS_GALLERY_BINARY': Join(S.Bin, 'gallery.exe'),
     'FPAS_GALLERY_REFERENCE': Join(S.Bin, 'reference.exe')

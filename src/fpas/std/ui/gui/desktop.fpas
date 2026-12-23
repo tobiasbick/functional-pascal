@@ -2,6 +2,7 @@
 
 unit Std.Ui.Gui.Desktop;
 
+uses Std.Interop.C as C;
 uses Std.Ui.Gui.Editors as E;
 uses Std.Ui.Gui.Inputs as Fields;
 
@@ -165,17 +166,36 @@ public type Scene of (M, V) = record
   public Children: array of V := [];
 end record;
 
+// State reported by CUI for the current desktop window.
+@C.Enum
+public type WindowState = enum
+  // Window with its normal bounds.
+  Normal = 0;
+  // Window expanded to the work area.
+  Maximized = 1;
+  // Window hidden by the window manager.
+  Minimized = 2;
+  // Window covering the whole display.
+  Fullscreen = 3;
+end enum;
+
 // Host actions for the current window.
 public type Request = enum
   // Maximize the current window.
   Maximize;
   // Minimize the current window.
   Minimize;
-  // Restore normal window size.
+  // Fill the display without changing its resolution.
+  Fullscreen;
+  // Read the current window state, including fullscreen.
+  ReadWindowState;
+  // Set the total software drawing thread count, clamped to 1 through 32.
+  SetSoftwareThreads(Count: int32);
+  // Leave fullscreen or undo a minimize or maximize.
   Restore;
   // Request the given screen coordinates.
   Move(X: int32; Y: int32);
-  // Read normal bounds and current state.
+  // Read normal bounds and the state to restore.
   ReadPlacement;
   // Write UTF-8 text to the system clipboard.
   Copy(Value: string);
@@ -189,7 +209,9 @@ public type Reply = enum
   Done;
   // The host could not read or transfer the value.
   Unavailable;
-  // Normal bounds, state and coordinate availability.
+  // Current state reported by the window manager.
+  State(Value: WindowState);
+  // Normal bounds, restore state and coordinate availability.
   Placement(X: int32; Y: int32; Width: int32; Height: int32; State: int32; Positioned: boolean);
   // Text copied from the clipboard.
   Clipboard(Value: string);

@@ -10727,19 +10727,28 @@ const char *cui_dropped_file(cui_ctx *ui, int index) {
 }
 bool cui_file_drag_active(cui_ctx *ui) { return ui->drag_hover; }
 
+/* Whether a byte belongs in typed text: anything but an ASCII control character, so all of UTF-8. */
+static bool cui__typed_byte(char c) { return (unsigned char)c >= 32 && c != 127; }
+
 void cui_input_text(cui_ctx *ui, const char *utf8) {
     if (!utf8) return;
+    /* X11 and Wayland send "\r", "\t", "\b", "\x1b" and "\x7f" as text after the key event
+     * of Enter, Tab, Backspace, Escape and Delete. Keys handle those, so neither the input
+     * hook nor text_in sees them. */
+    size_t len = 0, kept = 0;
+    for (; utf8[len]; len++) kept += cui__typed_byte(utf8[len]);
+    if (!kept) return;
+    if (kept < len) {
+        char *typed = cui__frame_alloc(ui, kept + 1);   /* zeroed, so it ends with a NUL */
+        if (!typed) return;
+        for (size_t i = 0, n = 0; i < len; i++) if (cui__typed_byte(utf8[i])) typed[n++] = utf8[i];
+        utf8 = typed;
+    }
     const cui_input_event event = { .kind = CUI_INPUT_TEXT, .text = utf8 };
     if (cui__input_handled(ui, &event)) return;
-    int n = (int)strlen(utf8);
-    if (ui->text_in_len + n >= (int)sizeof(ui->text_in)) return;
-    /* drop control characters; keys handle those */
-    for (int i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)utf8[i];
-        if (c < 32 || c == 127) continue;
-        ui->text_in[ui->text_in_len++] = (char)c;
-    }
-    ui->text_in[ui->text_in_len] = 0;
+    if ((size_t)ui->text_in_len + kept >= sizeof ui->text_in) return;
+    memcpy(ui->text_in + ui->text_in_len, utf8, kept + 1);
+    ui->text_in_len += (int)kept;
     cui__poke(ui);
 }
 
@@ -49556,11 +49565,15 @@ bool cui_carousel_begin(cui_ctx *ui, const char *id_str, int count, int *index, 
     if (r.hovered) cui__set_cursor(ui, st->dragging ? CUI_CURSOR_MOVE : CUI_CURSOR_ARROW);
     cui__open(ui, view);
     /* the track of slides is a layer inside the clipped view: it never sets the view's minimum
-       width, so the carousel fits a phone and every slide takes the width the view has */
-    int row = cui__absolute(ui, 0, 0, 0, b->count * stride, h);
+       width, so the carousel fits a phone and every slide takes the width the view has.
+       It moves by its position, in whole pixels, so the rectangles in a slide are where the slide is
+       drawn, for the pointer, popovers and the text caret; tx, which moves only the picture, adds the
+       rest of a pixel for a smooth glide */
+    float off = st->pos.x * stride, whole = roundf(off * ui->scale) / ui->scale;
+    int row = cui__absolute(ui, 0, -whole, 0, b->count * stride, h);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW; rn->gap = gap;
-    rn->tx = -st->pos.x * stride;
+    rn->tx = whole - off;
     cui__open(ui, row);
     b->row = row;
     cui__focus_ring(ui, view, r.focus_visible ? 1.0f : 0.0f);
@@ -82391,6 +82404,7 @@ void cui__plat_set_title(cui_app *app, const char *title);
 void cui__plat_set_size(cui_app *app, int w, int h);
 void cui__plat_show(cui_app *app);
 void *cui__plat_native(cui_app *app);
+void *cui__plat_native_display(cui_app *app);   /* Display * or wl_display *; NULL where the window needs none */
 const char *cui__plat_name(void);
 double cui__plat_now(void);
 int cui__plat_system_dark(void);                      /* -1 unknown, 0 light, 1 dark */
@@ -82410,11 +82424,16 @@ void cui__app_window_button(void *user, cui_window_button button);
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);
 void cui__plat_restore(cui_app *app);
-cui_window_state cui__plat_window_state(cui_app *app);
+cui_window_state cui__plat_window_state(cui_app *app);   /* leaves fullscreen to cui__plat_is_fullscreen */
+/* Enters or leaves fullscreen. cui_app.c calls it only for a change, and enters only from a window
+ * that is not minimized. Leaving goes back to the size, place and maximized state before. */
+void cui__plat_set_fullscreen(cui_app *app, bool on);
+bool cui__plat_is_fullscreen(cui_app *app);              /* also while a fullscreen window is minimized */
 void cui__plat_set_position(cui_app *app, int x, int y);
-/* Fills in the normal size and place, and the state: maximized also for a minimized window that
- * comes back maximized. desc.placement, when set, has already set desc.width and desc.height;
- * cui__plat_init places the window and cui__plat_show opens it maximized. */
+/* Fills in the normal size and place, and the state: maximized also for a minimized or a
+ * fullscreen window that goes back to maximized. desc.placement, when set, has already set
+ * desc.width and desc.height; cui__plat_init places the window and cui__plat_show opens it
+ * maximized, and fullscreen for desc.fullscreen. */
 void cui__plat_placement(cui_app *app, cui_window_placement *out);
 
 #endif
@@ -82652,7 +82671,12 @@ void cui__app_request_close(cui_app *app) {
     cui_request_redraw(app->ui);
 }
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
+void cui_app_set_sw_threads(cui_app *app, int threads) {
+    app = cui__app_or_current(app);
+    if (app && app->sw) cui_sw_set_threads(app->sw, threads);
+}
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
+void *cui_app_native_display(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native_display(app) : NULL; }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 
 void cui_app_set_title(cui_app *app, const char *title) {
@@ -82711,7 +82735,12 @@ uint8_t cui_app_backdrop_opacity(cui_app *app) {
     return app ? app->backdrop.opacity : 0;
 }
 
-void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
+/* A fullscreen window has its display's size and place, so resizing, moving and maximizing it do
+ * nothing, on every backend alike. */
+void cui_app_set_size(cui_app *app, int w, int h) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_size(app, w, h);
+}
 
 void cui_app_follow_system_theme(cui_app *app, bool follow) {
     app = cui__app_or_current(app);
@@ -82867,9 +82896,10 @@ bool cui_app_frame(cui_app *app) {
                 app->pace_frames = 0;
             }
         }
-        if ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast) {
+        if (cui_frame_count(ui) > 0 && ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast)) {
             /* one frame per period, counted from when the last one began; events that come
-             * in the meantime are taken in but do not start the frame early */
+             * in the meantime are taken in but do not start the frame early. The first frame
+             * has none before it: last_time is then when the window was created. */
             double until = app->last_time + 1.0 / (app->desc.no_vsync && app->hz < 120 ? 120 : app->hz);
             for (double left = until - now; left > 0.0005 && app->running; left = until - cui__plat_now())
                 cui__plat_wait(app, left);
@@ -82989,17 +83019,35 @@ void cui_app_maximize(cui_app *app) {
     app = cui__app_or_current(app);
     /* a fixed-size window has no maximized state: on Win32 its borders are gone, and other
      * backends would still grow it */
-    if (app && !app->desc.fixed_size) cui__plat_maximize(app);
+    if (app && !app->desc.fixed_size && !cui__plat_is_fullscreen(app)) cui__plat_maximize(app);
 }
 
 void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_minimize(app); }
-void cui_app_restore(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_restore(app); }
-void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_or_current(app); if (app) cui__plat_set_position(app, x, y); }
+
+void cui_app_fullscreen(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui__plat_window_state(app) == CUI_WINDOW_MINIMIZED) cui__plat_restore(app);   /* as cui_app_maximize brings it back */
+    if (!cui__plat_is_fullscreen(app)) cui__plat_set_fullscreen(app, true);
+}
+
+void cui_app_restore(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui_app_window_state(app) == CUI_WINDOW_FULLSCREEN) cui__plat_set_fullscreen(app, false);
+    else cui__plat_restore(app);   /* a minimized fullscreen window comes back fullscreen */
+}
+
+void cui_app_set_position(cui_app *app, int x, int y) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_position(app, x, y);
+}
 
 bool cui__app_window_frame(void *user, cui_window_frame *frame) {
     cui_app *app = user;
     if (!app->title_bar) return false;
-    frame->maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
+    cui_window_state state = cui_app_window_state(app);
+    frame->maximized = state == CUI_WINDOW_MAXIMIZED || state == CUI_WINDOW_FULLSCREEN;   /* the button restores from both */
     frame->resizable = !app->desc.fixed_size;
     return true;
 }
@@ -83017,7 +83065,9 @@ void cui__app_window_button(void *user, cui_window_button button) {
 
 cui_window_state cui_app_window_state(cui_app *app) {
     app = cui__app_or_current(app);
-    return app ? cui__plat_window_state(app) : CUI_WINDOW_NORMAL;
+    if (!app) return CUI_WINDOW_NORMAL;
+    cui_window_state state = cui__plat_window_state(app);
+    return state != CUI_WINDOW_MINIMIZED && cui__plat_is_fullscreen(app) ? CUI_WINDOW_FULLSCREEN : state;
 }
 
 bool cui_app_placement(cui_app *app, cui_window_placement *out) {
@@ -83354,8 +83404,10 @@ typedef struct {
     /* SDL keeps no normal size and place for a maximized window: noted while it is normal */
     int normal_x, normal_y, normal_w, normal_h;
     bool normal_pos_known;
-    bool was_maximized;   /* the state before a minimize, which SDL's restore forgets on X11 */
+    bool was_maximized;   /* the state before a minimize, which SDL's restore forgets on X11, or a fullscreen */
     double hold_place_until;   /* after a restore from minimized: keep the window at its normal place */
+    bool was_fullscreen;
+    double settle_until;       /* after a fullscreen over a maximized window: a normal state on the way back is none */
 } cui__sdl;
 
 static cui__sdl *cui__s(cui_app *app) { return app->plat; }
@@ -83507,7 +83559,8 @@ void cui__plat_show(cui_app *app) {
         SDL_GetWindowPosition(s->win, &s->normal_x, &s->normal_y);
         s->normal_pos_known = true;
     }
-    if (pl && pl->state == CUI_WINDOW_MAXIMIZED) SDL_MaximizeWindow(s->win);
+    if (pl && pl->state == CUI_WINDOW_MAXIMIZED) cui__plat_maximize(app);
+    if (app->desc.fullscreen) cui__plat_set_fullscreen(app, true);
 }
 
 void cui__plat_shutdown(cui_app *app) {
@@ -83566,6 +83619,7 @@ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w
 void cui__plat_set_title(cui_app *app, const char *title) { SDL_SetWindowTitle(cui__s(app)->win, title); }
 void cui__plat_set_size(cui_app *app, int w, int h) { SDL_SetWindowSize(cui__s(app)->win, w, h); }
 void *cui__plat_native(cui_app *app) { return cui__s(app)->win; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 static cui_key cui__sdl_key(SDL_Keycode k) {
     if (k >= SDLK_a && k <= SDLK_z) return (cui_key)(CUI_KEY_A + (k - SDLK_a));
@@ -83671,8 +83725,10 @@ void cui__plat_wait(cui_app *app, double timeout) {
     /* after the whole batch, so a state change that came with a resize is already seen */
     cui__sdl *s = cui__s(app);
     Uint32 flags = SDL_GetWindowFlags(s->win);
-    if (!(flags & SDL_WINDOW_MINIMIZED)) s->was_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_HIDDEN))) {
+    if (s->was_fullscreen && !(flags & SDL_WINDOW_FULLSCREEN) && s->was_maximized) s->settle_until = cui__plat_now() + 0.5;
+    s->was_fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN))) s->was_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIDDEN)) && cui__plat_now() >= s->settle_until) {
         SDL_GetWindowSize(s->win, &s->normal_w, &s->normal_h);
         if (s->hold_place_until > cui__plat_now()) {
             /* SDL 3 on KWin X11 puts a window it restores from minimized a title bar lower */
@@ -83706,11 +83762,19 @@ void cui__plat_maximize(cui_app *app) {
 
 void cui__plat_minimize(cui_app *app) { SDL_MinimizeWindow(cui__s(app)->win); }
 
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__sdl *s = cui__s(app);
+    SDL_SetWindowFullscreen(s->win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    if (!on && s->was_maximized) SDL_MaximizeWindow(s->win);   /* SDL2 goes back to the normal size on X11 */
+}
+bool cui__plat_is_fullscreen(cui_app *app) { return (SDL_GetWindowFlags(cui__s(app)->win) & SDL_WINDOW_FULLSCREEN) != 0; }
+
 void cui__plat_restore(cui_app *app) {
     cui__sdl *s = cui__s(app);
     bool minimized = (SDL_GetWindowFlags(s->win) & SDL_WINDOW_MINIMIZED) != 0;
     SDL_RestoreWindow(s->win);
     if (!minimized) s->was_maximized = false;   /* normal now, also for a minimize before the next frame */
+    if (cui__plat_is_fullscreen(app)) return;   /* it comes back fullscreen */
     if (minimized && s->was_maximized) SDL_MaximizeWindow(s->win);
     else if (minimized && s->normal_pos_known && cui__sdl_positions()) s->hold_place_until = cui__plat_now() + 0.5;
 }
@@ -83735,7 +83799,7 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->height = s->normal_h;
     out->has_position = s->normal_pos_known;
     Uint32 flags = SDL_GetWindowFlags(s->win);
-    bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & SDL_WINDOW_MINIMIZED) && s->was_maximized);
+    bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)) && s->was_maximized);
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 #elif defined(CUI_PLATFORM_SDL3)
@@ -83767,8 +83831,10 @@ typedef struct {
      * The size is in points, the place in the desktop's units. */
     int normal_x, normal_y, normal_w, normal_h;
     bool normal_pos_known;
-    bool was_maximized;   /* the state before a minimize, which SDL's restore forgets on X11 */
+    bool was_maximized;   /* the state before a minimize, which SDL's restore forgets on X11, or a fullscreen */
     double hold_place_until;   /* after a restore from minimized: keep the window at its normal place */
+    bool was_fullscreen;
+    double settle_until;       /* after a fullscreen over a maximized window: a normal state on the way back is none */
     bool resized;              /* a resize that has not been drawn yet */
     /* files of one drop, handed to CUI together when the drop completes */
     char **drop;
@@ -83988,7 +84054,8 @@ void cui__plat_show(cui_app *app) {
         SDL_GetWindowPosition(s->win, &s->normal_x, &s->normal_y);
         s->normal_pos_known = true;
     }
-    if (pl && pl->state == CUI_WINDOW_MAXIMIZED) SDL_MaximizeWindow(s->win);
+    if (pl && pl->state == CUI_WINDOW_MAXIMIZED) cui__plat_maximize(app);
+    if (app->desc.fullscreen) cui__plat_set_fullscreen(app, true);
 }
 
 static void cui__sdl3_drop_clear(cui__sdl3 *s) {
@@ -84073,6 +84140,7 @@ void cui__plat_set_size(cui_app *app, int w, int h) {
     SDL_SetWindowSize(s->win, cui__sdl3_round((float)w * k), cui__sdl3_round((float)h * k));
 }
 void *cui__plat_native(cui_app *app) { return cui__s3(app)->win; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 static cui_key cui__sdl3_key(SDL_Keycode k) {
     if (k >= SDLK_A && k <= SDLK_Z) return (cui_key)(CUI_KEY_A + (k - SDLK_A));
@@ -84212,8 +84280,10 @@ void cui__plat_wait(cui_app *app, double timeout) {
     cui__sdl3 *s = cui__s3(app);
     s->resized = false;   /* the frame that follows draws it */
     SDL_WindowFlags flags = SDL_GetWindowFlags(s->win);
-    if (!(flags & SDL_WINDOW_MINIMIZED)) s->was_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_HIDDEN))) {
+    if (s->was_fullscreen && !(flags & SDL_WINDOW_FULLSCREEN) && s->was_maximized) s->settle_until = cui__plat_now() + 0.5;
+    s->was_fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN))) s->was_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIDDEN)) && cui__plat_now() >= s->settle_until) {
         int ww, wh;
         float k = cui__sdl3_units(s);
         SDL_GetWindowSize(s->win, &ww, &wh);
@@ -84251,11 +84321,15 @@ void cui__plat_maximize(cui_app *app) {
 
 void cui__plat_minimize(cui_app *app) { SDL_MinimizeWindow(cui__s3(app)->win); }
 
+void cui__plat_set_fullscreen(cui_app *app, bool on) { SDL_SetWindowFullscreen(cui__s3(app)->win, on); }
+bool cui__plat_is_fullscreen(cui_app *app) { return (SDL_GetWindowFlags(cui__s3(app)->win) & SDL_WINDOW_FULLSCREEN) != 0; }
+
 void cui__plat_restore(cui_app *app) {
     cui__sdl3 *s = cui__s3(app);
     bool minimized = (SDL_GetWindowFlags(s->win) & SDL_WINDOW_MINIMIZED) != 0;
     SDL_RestoreWindow(s->win);
     if (!minimized) s->was_maximized = false;   /* normal now, also for a minimize before the next frame */
+    if (cui__plat_is_fullscreen(app)) return;   /* it comes back fullscreen */
     if (minimized && s->was_maximized) SDL_MaximizeWindow(s->win);
     else if (minimized && s->normal_pos_known && cui__sdl3_positions()) s->hold_place_until = cui__plat_now() + 0.5;
 }
@@ -84280,7 +84354,7 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->height = s->normal_h;
     out->has_position = s->normal_pos_known;
     SDL_WindowFlags flags = SDL_GetWindowFlags(s->win);
-    bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & SDL_WINDOW_MINIMIZED) && s->was_maximized);
+    bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)) && s->was_maximized);
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 #elif defined(CUI_PLATFORM_GLFW)
@@ -84297,9 +84371,11 @@ typedef struct {
     /* GLFW keeps no normal size and place for a maximized window: noted while it is normal,
      * the place in screen coordinates and the size in points */
     int normal_x, normal_y, normal_w, normal_h;
+    int screen_w, screen_h;  /* the normal size in screen coordinates, to go back to from fullscreen */
     bool normal_pos_known;
     bool geometry_changed;   /* moved or resized: note them after the batch */
-    bool was_maximized;      /* the state before a minimize */
+    bool was_maximized;      /* the state before a minimize or a fullscreen */
+    double settle_until;     /* after a fullscreen: the sizes on the way back are not normal ones */
     bool maximize_after_frame;   /* opening maximized: once the first frame is shown */
 } cui__glfw;
 
@@ -84436,6 +84512,8 @@ static void cui__glfw_note_size(cui__glfw *g) {
     int ww, wh, fw, fh;
     float s = 1;
     glfwGetWindowSize(g->win, &ww, &wh);
+    g->screen_w = ww;
+    g->screen_h = wh;
     glfwGetFramebufferSize(g->win, &fw, &fh);
     cui__glfw_scale(g->win, &s);
     float points = ww > 0 && fw > 0 && s > 0 ? (float)fw / (float)ww / s : 1.0f;
@@ -84504,6 +84582,8 @@ bool cui__plat_init(cui_app *app) {
     g->normal_h = app->desc.height;
     int screen_w, screen_h;   /* the size in screen coordinates, the units of a saved place */
     glfwGetWindowSize(g->win, &screen_w, &screen_h);
+    g->screen_w = screen_w;
+    g->screen_h = screen_h;
     if (pl && pl->has_position && cui__glfw_positions() && cui__glfw_on_screen(pl->x, pl->y, screen_w)) {
         glfwGetError(NULL);
         glfwSetWindowPos(g->win, pl->x, pl->y);   /* still hidden: it opens there */
@@ -84533,7 +84613,12 @@ void cui__plat_show(cui_app *app) {
      * restore to only for a window that showed a picture at it, and GLFW_MAXIMIZED at creation
      * or a maximize before the first frame leaves the maximized size after a restore */
     const cui_window_placement *pl = app->desc.placement;
-    g->maximize_after_frame = pl && pl->state == CUI_WINDOW_MAXIMIZED;
+    bool maximized = pl && pl->state == CUI_WINDOW_MAXIMIZED;
+    g->maximize_after_frame = maximized && !app->desc.fullscreen;
+    if (app->desc.fullscreen) {
+        cui__plat_set_fullscreen(app, true);
+        g->was_maximized = maximized;
+    }
 }
 
 void cui__plat_shutdown(cui_app *app) {
@@ -84589,6 +84674,7 @@ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w
 void cui__plat_set_title(cui_app *app, const char *title) { glfwSetWindowTitle(cui__g(app)->win, title); }
 void cui__plat_set_size(cui_app *app, int w, int h) { glfwSetWindowSize(cui__g(app)->win, w, h); }
 void *cui__plat_native(cui_app *app) { return cui__g(app)->win; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 void cui__plat_wake(cui_app *app) { (void)app; glfwPostEmptyEvent(); }
 
@@ -84598,6 +84684,7 @@ void cui__plat_wait(cui_app *app, double timeout) {
     else glfwPollEvents();
     /* after the whole batch, so a state change that came with a resize is already seen */
     cui__glfw *g = cui__g(app);
+    if (cui__plat_is_fullscreen(app) || cui__plat_now() < g->settle_until) return;
     cui_window_state state = cui__plat_window_state(app);
     if (state != CUI_WINDOW_MINIMIZED) g->was_maximized = state == CUI_WINDOW_MAXIMIZED;
     if (g->geometry_changed && state == CUI_WINDOW_NORMAL && glfwGetWindowAttrib(g->win, GLFW_VISIBLE)) {
@@ -84633,6 +84720,51 @@ void cui__plat_restore(cui_app *app) {
     glfwRestoreWindow(g->win);
 }
 
+/* The monitor that shows the most of the window; the primary one where windows have no place. */
+static GLFWmonitor *cui__glfw_monitor(cui__glfw *g) {
+    GLFWmonitor *best = glfwGetPrimaryMonitor();
+    if (!cui__glfw_positions()) return best;
+    int x = 0, y = 0, w = 0, h = 0, count = 0;
+    long most = 0;
+    glfwGetWindowPos(g->win, &x, &y);
+    glfwGetWindowSize(g->win, &w, &h);
+    GLFWmonitor **monitors = glfwGetMonitors(&count);
+    for (int i = 0; i < count; i++) {
+        const GLFWvidmode *mode = glfwGetVideoMode(monitors[i]);
+        int mx, my;
+        if (!mode) continue;
+        glfwGetMonitorPos(monitors[i], &mx, &my);
+        long across = CUI_MIN(x + w, mx + mode->width) - CUI_MAX(x, mx), down = CUI_MIN(y + h, my + mode->height) - CUI_MAX(y, my);
+        if (across > 0 && down > 0 && across * down > most) { most = across * down; best = monitors[i]; }
+    }
+    return best;
+}
+
+/* GLFW keeps no window underneath a fullscreen one: it goes back to the noted normal size and
+ * place, and from there to maximized. The mode asked for is the one the monitor has, so nothing
+ * switches. */
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__glfw *g = cui__g(app);
+    if (on) {
+        GLFWmonitor *monitor = cui__glfw_monitor(g);
+        const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : NULL;
+        if (!mode) return;
+        g->was_maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED || g->maximize_after_frame;
+        g->maximize_after_frame = false;
+        if (cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED) glfwRestoreWindow(g->win);
+        else if (cui__plat_now() >= g->settle_until) { cui__glfw_note_size(g); cui__glfw_note_position(g); }
+        glfwSetWindowAttrib(g->win, GLFW_AUTO_ICONIFY, GLFW_FALSE);   /* not minimized when another window gets the focus */
+        glfwSetWindowMonitor(g->win, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+    } else {
+        glfwSetWindowMonitor(g->win, NULL, g->normal_x, g->normal_y, g->screen_w, g->screen_h, GLFW_DONT_CARE);
+        g->settle_until = cui__plat_now() + 0.5;
+        if (g->was_maximized) glfwMaximizeWindow(g->win);
+    }
+    cui_request_redraw(app->ui);
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) { return glfwGetWindowMonitor(cui__g(app)->win) != NULL; }
+
 cui_window_state cui__plat_window_state(cui_app *app) {
     GLFWwindow *win = cui__g(app)->win;
     return glfwGetWindowAttrib(win, GLFW_ICONIFIED) ? CUI_WINDOW_MINIMIZED
@@ -84651,7 +84783,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->height = g->normal_h;
     out->has_position = g->normal_pos_known;
     cui_window_state state = cui__plat_window_state(app);
-    bool maximized = state == CUI_WINDOW_MAXIMIZED || (state == CUI_WINDOW_MINIMIZED && g->was_maximized);
+    bool maximized = state == CUI_WINDOW_MAXIMIZED ||
+                     ((state == CUI_WINDOW_MINIMIZED || cui__plat_is_fullscreen(app)) && g->was_maximized);
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 #elif defined(_WIN32)
@@ -84777,6 +84910,12 @@ typedef struct {
         bool updating;
         int inset[CUI__WIN32_MAX_CORNER];   /* how far each corner row is clipped at both ends */
     } shape;
+    struct {
+        bool on, leaving;          /* leaving: the placement below is already in its monitor's pixels */
+        LONG_PTR style;            /* the style, placement and saved placement of the window underneath */
+        WINDOWPLACEMENT placement;
+        cui_window_placement saved;
+    } full;
     HANDLE timer;          /* timed waits: high resolution where Windows has it (10 1803 and later) */
     int frame_dark;        /* the theme the system's frame was last set to: 1 dark, 0 light, -1 not yet */
 } cui__win32;
@@ -85166,6 +85305,11 @@ static int cui__win32_visible_border(HWND hwnd) {
     return 1;
 }
 
+/* The window's style, or while it is fullscreen the style it goes back to. */
+static LONG_PTR cui__win32_window_style(cui__win32 *w) {
+    return w->full.on ? w->full.style : GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+}
+
 /* The frame around the window's content at its DPI, in the normal state. */
 static RECT cui__win32_frame(cui_app *app, HWND hwnd) {
     if (cui__win32_layered(hwnd)) return (RECT){0};
@@ -85205,11 +85349,17 @@ static LONG_PTR cui__win32_caption_style(LONG_PTR style, bool custom, bool glass
 static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material) {
     cui__win32 *w = cui__w(app);
     HWND hwnd = w->hwnd;
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    LONG_PTR style = cui__win32_window_style(w);
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     LONG_PTR wanted_style = app->title_bar ? cui__win32_caption_style(style, true, material) : style;
     LONG_PTR wanted_ex = layered ? ex | WS_EX_LAYERED : ex & ~(LONG_PTR)WS_EX_LAYERED;
     if (wanted_style == style && wanted_ex == ex) return true;
+    if (w->full.on) {   /* the frame is the window's underneath: change it there */
+        cui__plat_set_fullscreen(app, false);
+        bool changed = cui__win32_set_backdrop_frame(app, layered, material);
+        cui__plat_set_fullscreen(app, true);
+        return changed;
+    }
 
     /* DWM recomposes from the old client image. Replay a completed software
      * picture if it still fits; GL already has a front image. Neither path
@@ -85275,9 +85425,14 @@ static bool cui__win32_set_custom_title_bar(cui_app *app, bool custom) {
     if (!custom && layered) return false;
     if (custom == app->title_bar) return true;
 
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    LONG_PTR style = cui__win32_window_style(w);
     bool glass = !w->composition && !layered && app->backdrop.active != CUI_BACKDROP_NONE;
     LONG_PTR wanted = cui__win32_caption_style(style, custom, glass);
+    if (w->full.on) {   /* no caption shows now: the window goes back to the new one */
+        w->full.style = wanted;
+        app->title_bar = custom;
+        return true;
+    }
     if (wanted != style && !cui__win32_set_style(hwnd, GWL_STYLE, wanted)) return false;
 
     /* Keep the same outer rectangle and window state; only the client/caption
@@ -85364,7 +85519,9 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
     }
     case WM_NCCALCSIZE: {
         RECT *r = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
-        if (layered) {
+        if (w->full.on) {
+            /* all content */
+        } else if (layered) {
             if (IsZoomed(hwnd)) {
                 /* Maximized outer bounds still include the resize frame that hangs
                  * off-screen. Use the work area, not that frame, for content. */
@@ -85384,6 +85541,7 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
         return true;
     }
     case WM_NCHITTEST: {
+        if (w->full.on) { *out = HTCLIENT; return true; }   /* the app's bar neither moves the window nor offers snap layouts */
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         if (w->composition && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
             RECT r;
@@ -85459,6 +85617,14 @@ static void cui__win32_transition(cui_app *app) {
     if (!w->swap_fast) { w->set_swap_interval(0); w->swap_fast = true; app->present_fast = true; }
 }
 
+/* Puts the window over the whole of the monitor it is on. */
+static void cui__win32_cover_monitor(HWND hwnd) {
+    MONITORINFO mi = { .cbSize = sizeof mi };
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT r = mi.rcMonitor;
+    SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+}
+
 /** Dispatch Win32 window messages and let the app handle WM_CLOSE. */
 static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     cui_app *app = (cui_app *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -85490,6 +85656,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_ENTERSIZEMOVE: if (w) w->in_size_move = true; return 0;
     case WM_SYSCOMMAND: {   /* the title bar's buttons and double-click, the taskbar */
         UINT cmd = (UINT)wp & 0xFFF0;
+        if (w && w->full.on && (cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE)) return 0;   /* from the Alt+Space menu */
         if (cmd == SC_MAXIMIZE || cmd == SC_MINIMIZE || cmd == SC_RESTORE) cui__win32_transition(app);
         break;   /* DefWindowProc runs the command */
     }
@@ -85508,12 +85675,18 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_DPICHANGED: {
         if (w) w->scale = (float)HIWORD(wp) / 96.0f;
         RECT *r = (RECT *)lp;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (w && w->full.on) cui__win32_cover_monitor(hwnd);
+        else if (!w || !w->full.leaving)
+            SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         cui_request_redraw(ui);
         return 0;
     }
+    case WM_DISPLAYCHANGE:   /* another resolution, or a monitor less */
+        if (w && w->full.on && !IsIconic(hwnd)) cui__win32_cover_monitor(hwnd);
+        break;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)lp;
+        if (w && w->full.on) return 0;   /* the monitor's size, also below the app's smallest */
         if (app->title_bar || cui__win32_layered(hwnd)) {
             float tsc = w && w->scale > 0 ? w->scale : cui__win32_window_scale(hwnd);
             RECT f = cui__win32_frame(app, hwnd);
@@ -85600,7 +85773,6 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             cp = 0x10000 + (((uint32_t)w->high_surrogate - 0xD800) << 10) + ((uint32_t)c - 0xDC00);
             w->high_surrogate = 0;
         }
-        if (cp < 32 || cp == 127) return 0;
         char buf[8];
         int n = cui__utf8_encode(cp, buf);
         buf[n] = 0;
@@ -85769,7 +85941,17 @@ bool cui__plat_init(cui_app *app) {
 void cui__plat_show(cui_app *app) {
     cui__win32 *w = cui__w(app);
     const cui_window_placement *pl = app->desc.placement;
-    ShowWindow(w->hwnd, pl && pl->state == CUI_WINDOW_MAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    bool maximized = pl && pl->state == CUI_WINDOW_MAXIMIZED;
+    if (app->desc.fullscreen) {
+        cui__plat_set_fullscreen(app, true);
+        if (maximized) {   /* still hidden, the window underneath was not */
+            w->full.saved.state = CUI_WINDOW_MAXIMIZED;
+            w->full.placement.showCmd = SW_SHOWMAXIMIZED;
+        }
+        ShowWindow(w->hwnd, SW_SHOW);
+    } else {
+        ShowWindow(w->hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    }
     UpdateWindow(w->hwnd);
 }
 
@@ -86024,7 +86206,7 @@ static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width
     cui__win32 *w = cui__w(app);
     int ox, oy, ww, wh;
     if (IsIconic(w->hwnd) || !cui__win32_layered_geometry(w, &ox, &oy, &ww, &wh)) return false;
-    bool maximized = IsZoomed(w->hwnd) != FALSE;
+    bool maximized = IsZoomed(w->hwnd) || w->full.on;   /* square corners, no outline */
     cui__win32_layered_shape(w, ww, wh, maximized);
     if (!cui__win32_alpha_dib(app, ww, wh)) return false;
     uint32_t *bits = w->alpha_bits;
@@ -86061,7 +86243,7 @@ void cui__plat_present(cui_app *app, const void *bgra, int width, int height, in
         if (width != w->width || height != w->height || IsIconic(w->hwnd)) return;
         UINT dpi = cui__win32_dpi(w->hwnd);
         int radius = MulDiv(CUI__WIN32_CORNER_DIP, dpi ? (int)dpi : 96, 96) - cui__win32_visible_border(w->hwnd);
-        if (IsZoomed(w->hwnd)) radius = 0;
+        if (IsZoomed(w->hwnd) || w->full.on) radius = 0;
         if (!cui__win32_comp_present(w->composition, bgra, width, height, stride,
                                      CUI_MAX(0, CUI_MIN(radius, CUI__WIN32_MAX_CORNER)), app->title_bar)) {
             app->force_present = true;
@@ -86139,6 +86321,7 @@ void cui__plat_set_size(cui_app *app, int width, int height) {
 }
 
 void *cui__plat_native(cui_app *app) { return cui__w(app)->hwnd; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 void cui__plat_wake(cui_app *app) {
     PostMessageW(cui__w(app)->hwnd, WM_NULL, 0, 0);
@@ -86297,8 +86480,47 @@ void cui__plat_set_position(cui_app *app, int x, int y) {
     SetWindowPlacement(hwnd, &wp);
 }
 
+/* What fullscreen takes from the window's style. WS_MAXIMIZE goes too: a maximized window would be
+ * fitted to the work area again. The system menu and the minimize box stay, for the taskbar. */
+#define CUI__WIN32_FRAME_STYLE ((LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX))
+
+/* Fullscreen is a window without a frame that covers its monitor; Windows then keeps the taskbar
+ * behind it. The display's mode stays. */
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__win32 *w = cui__w(app);
+    HWND hwnd = w->hwnd;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (on) {
+        WINDOWPLACEMENT placement = { .length = sizeof placement };
+        if (!GetWindowPlacement(hwnd, &placement)) return;
+        cui__plat_placement(app, &w->full.saved);
+        placement.flags = 0;
+        placement.showCmd = IsZoomed(hwnd) ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        w->full.placement = placement;
+        w->full.style = style;
+        w->full.on = true;   /* the messages below ask for it */
+        cui__win32_transition(app);
+        (void)cui__win32_set_style(hwnd, GWL_STYLE, style & ~(CUI__WIN32_FRAME_STYLE | (LONG_PTR)WS_MAXIMIZE));
+        cui__win32_cover_monitor(hwnd);
+    } else {
+        w->full.on = false;
+        w->full.leaving = true;
+        cui__win32_transition(app);
+        (void)cui__win32_set_style(hwnd, GWL_STYLE, (style & ~CUI__WIN32_FRAME_STYLE) | (w->full.style & CUI__WIN32_FRAME_STYLE));
+        if (!IsWindowVisible(hwnd)) w->full.placement.showCmd = SW_HIDE;
+        SetWindowPlacement(hwnd, &w->full.placement);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        w->full.leaving = false;
+    }
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) { return cui__w(app)->full.on; }
+
 void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     cui__win32 *w = cui__w(app);
+    if (w->full.on) { *out = w->full.saved; return; }
     /* the normal rectangle, which also outlasts a snap to half the screen, as Windows' own
      * windows remember it */
     WINDOWPLACEMENT wp;
@@ -86816,7 +87038,10 @@ bool cui__win32_comp_present(cui__win32_comp *c, const void *pixels, int width, 
 /* AppKit keeps the size and place a zoomed window returns to to itself: noted while normal */
 @property (nonatomic, assign) NSRect normal;      /* content rectangle, screen coordinates */
 @property (nonatomic, assign) BOOL holdNormal;    /* zooming: the frames on the way are not normal */
-@property (nonatomic, assign) BOOL wasZoomed;     /* the state before a miniaturize */
+@property (nonatomic, assign) BOOL wasZoomed;     /* the state before a miniaturize or a fullscreen */
+/* AppKit animates into and out of fullscreen and ignores requests meanwhile */
+@property (nonatomic, assign) BOOL animating;
+@property (nonatomic, assign) BOOL wantsFull;     /* where the animation goes, or where to go after it */
 - (void)noteNormal;
 @end
 
@@ -87033,6 +87258,7 @@ void cui__plat_wake(cui_app *app) {
     return NSTerminateCancel;
 }
 - (void)noteNormal {
+    if (self.animating || (self.window.styleMask & NSWindowStyleMaskFullScreen)) return;
     if (self.holdNormal) {
         if (self.window.isZoomed) self.holdNormal = NO;
         return;
@@ -87055,6 +87281,35 @@ void cui__plat_wake(cui_app *app) {
     if (self.gl) [self.gl update];
     cui_request_redraw(self.app->ui);
     if (self.window.inLiveResize) cui__app_live_frame(self.app);
+}
+/* The green button, the menu bar and Mission Control enter and leave fullscreen as well as
+ * cui__plat_set_fullscreen, so the state follows these notifications. */
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+    (void)n;
+    self.wasZoomed = self.window.isZoomed;
+    self.animating = YES;
+    self.wantsFull = YES;
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n { (void)n; self.animating = YES; self.wantsFull = NO; }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { (void)n; [self fullscreenSettled]; }
+- (void)windowDidExitFullScreen:(NSNotification *)n { (void)n; [self fullscreenSettled]; }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)w { (void)w; self.wantsFull = NO; [self fullscreenSettled]; }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)w { (void)w; self.wantsFull = YES; [self fullscreenSettled]; }
+- (void)fullscreenSettled {
+    self.animating = NO;
+    BOOL full = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (!full && !self.wantsFull && self.app->desc.fixed_size) {   /* as cui__plat_set_fullscreen found it */
+        self.window.styleMask &= ~NSWindowStyleMaskResizable;
+        self.window.collectionBehavior &= ~NSWindowCollectionBehaviorFullScreenPrimary;
+    }
+    [self noteNormal];
+    cui_request_redraw(self.app->ui);
+    cui__mac_wake();
+    if (full != self.wantsFull)   /* asked to turn round during the animation: once AppKit is done with it */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.window && !self.animating && self.wantsFull != ((self.window.styleMask & NSWindowStyleMaskFullScreen) != 0))
+                [self.window toggleFullScreen:nil];
+        });
 }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { (void)n; if (self.gl) [self.gl update]; cui_request_redraw(self.app->ui); }
 - (void)windowDidBecomeKey:(NSNotification *)n { (void)n; cui_input_focus(self.app->ui, true); }
@@ -87194,6 +87449,7 @@ void cui__plat_show(cui_app *app) {
     [NSApp activateIgnoringOtherApps:YES];
     const cui_window_placement *pl = app->desc.placement;
     if (pl && pl->state == CUI_WINDOW_MAXIMIZED && !p.window.isZoomed) [p.window zoom:nil];
+    if (app->desc.fullscreen) cui__plat_set_fullscreen(app, true);
 }
 
 void cui__plat_shutdown(cui_app *app) {
@@ -87282,6 +87538,7 @@ void cui__plat_set_size(cui_app *app, int w, int h) {
 }
 
 void *cui__plat_native(cui_app *app) { return (__bridge void *)cui__p(app).window; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 void cui__plat_wait(cui_app *app, double timeout) {
     @autoreleasepool {
@@ -87307,6 +87564,22 @@ void cui__plat_restore(cui_app *app) {
     else if (w.isZoomed) [w zoom:nil];
 }
 
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    CUIPlat *p = cui__p(app);
+    if (p.animating) { p.wantsFull = on; return; }   /* fullscreenSettled goes there */
+    if (on && app->desc.fixed_size) {   /* AppKit makes only a resizable window fullscreen; undone when it is back */
+        p.window.styleMask |= NSWindowStyleMaskResizable;
+        p.window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    }
+    p.wantsFull = on;
+    [p.window toggleFullScreen:nil];
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) {
+    CUIPlat *p = cui__p(app);
+    return p.animating ? p.wantsFull : (p.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+
 cui_window_state cui__plat_window_state(cui_app *app) {
     NSWindow *w = cui__p(app).window;
     return w.isMiniaturized ? CUI_WINDOW_MINIMIZED : w.isZoomed ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
@@ -87322,7 +87595,7 @@ void cui__plat_set_position(cui_app *app, int x, int y) {
 void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     CUIPlat *p = cui__p(app);
     NSRect r = p.normal;
-    bool maximized = p.window.isZoomed || (p.window.isMiniaturized && p.wasZoomed);
+    bool maximized = p.window.isMiniaturized || cui__plat_is_fullscreen(app) ? p.wasZoomed : p.window.isZoomed;
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
     out->x = (int)lround(r.origin.x);
     out->y = (int)lround(cui__mac_main_top() - NSMaxY(r));
@@ -87475,7 +87748,7 @@ typedef struct {
     bool ime_spot_set;
     unsigned long event_mask;
     Atom wm_delete, wm_protocols, net_wm_name, utf8_string, clipboard, targets, cui_sel, net_wm_icon_name;
-    Atom wm_state, net_wm_state, net_wm_maximized_horz, net_wm_maximized_vert, net_wm_hidden, net_active_window;
+    Atom wm_state, net_wm_state, net_wm_maximized_horz, net_wm_maximized_vert, net_wm_hidden, net_wm_fullscreen, net_active_window;
     Cursor cursors[CUI_CURSOR_COUNT];
     cui_cursor current_cursor;
     int width, height;     /* pixels */
@@ -87499,6 +87772,10 @@ typedef struct {
     int normal_x, normal_y, normal_w, normal_h;   /* content origin on the root window, size in pixels */
     bool normal_pos_known;
     bool geometry_changed;                        /* a ConfigureNotify came: note them after the batch */
+    bool was_fullscreen;                          /* at the last such batch */
+    bool was_maximized;                           /* before it was fullscreen: some window managers drop the property meanwhile */
+    double settle_until;                          /* it goes back to maximized: a normal state on the way is none */
+    bool size_freed;                              /* the hints of a fixed-size window are off for fullscreen */
     /* drag and drop (XDND) */
     Atom xdnd_aware, xdnd_enter, xdnd_position, xdnd_status, xdnd_leave, xdnd_drop, xdnd_finished,
          xdnd_selection, xdnd_action_copy, uri_list, cui_xdnd;
@@ -87619,6 +87896,33 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
     return XCreateIC(x->im, XNInputStyle, style, XNClientWindow, x->win, XNFocusWindow, x->win, NULL);
 }
 
+/* Tells the window manager the smallest size and, for a fixed-size window, the only one. Window
+ * managers refuse to make such a window fullscreen: freed leaves the only size out until it is
+ * back. */
+static void cui__x11_size_hints(cui_app *app, bool freed) {
+    cui__x11 *x = cui__x(app);
+    XSizeHints *hints = XAllocSizeHints();
+    if (!hints) return;
+    /* static gravity: positions name the content's corner, not the window manager's frame */
+    hints->flags = PMinSize | PWinGravity;
+    hints->win_gravity = StaticGravity;
+    if (x->normal_pos_known && !x->mapped) {
+        hints->flags |= USPosition;
+        hints->x = x->normal_x;
+        hints->y = x->normal_y;
+    }
+    hints->min_width = (int)(app->desc.min_width * x->scale);
+    hints->min_height = (int)(app->desc.min_height * x->scale);
+    if (app->desc.fixed_size && !freed) {
+        hints->flags |= PMaxSize;
+        hints->min_width = hints->max_width = x->normal_w;
+        hints->min_height = hints->max_height = x->normal_h;
+    }
+    XSetWMNormalHints(x->dpy, x->win, hints);
+    XFree(hints);
+    x->size_freed = app->desc.fixed_size && freed;
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__x11 *x = calloc(1, sizeof *x);
     if (!x) return false;
@@ -87693,6 +87997,7 @@ bool cui__plat_init(cui_app *app) {
     x->net_wm_maximized_horz = XInternAtom(x->dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
     x->net_wm_maximized_vert = XInternAtom(x->dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
     x->net_wm_hidden = XInternAtom(x->dpy, "_NET_WM_STATE_HIDDEN", False);
+    x->net_wm_fullscreen = XInternAtom(x->dpy, "_NET_WM_STATE_FULLSCREEN", False);
     x->net_active_window = XInternAtom(x->dpy, "_NET_ACTIVE_WINDOW", False);
     XSetWMProtocols(x->dpy, x->win, &x->wm_delete, 1);
     /* accept files dragged from file managers (XDND version 5) */
@@ -87711,26 +88016,7 @@ bool cui__plat_init(cui_app *app) {
         Atom version = 5;
         XChangeProperty(x->dpy, x->win, x->xdnd_aware, XA_ATOM, 32, PropModeReplace, (unsigned char *)&version, 1);
     }
-    XSizeHints *hints = XAllocSizeHints();
-    if (hints) {
-        /* static gravity: positions name the content's corner, not the window manager's frame */
-        hints->flags = PMinSize | PWinGravity;
-        hints->win_gravity = StaticGravity;
-        if (x->normal_pos_known) {
-            hints->flags |= USPosition;
-            hints->x = x->normal_x;
-            hints->y = x->normal_y;
-        }
-        hints->min_width = (int)(app->desc.min_width * x->scale);
-        hints->min_height = (int)(app->desc.min_height * x->scale);
-        if (app->desc.fixed_size) {
-            hints->flags |= PMaxSize;
-            hints->min_width = hints->max_width = x->width;
-            hints->min_height = hints->max_height = x->height;
-        }
-        XSetWMNormalHints(x->dpy, x->win, hints);
-        XFree(hints);
-    }
+    cui__x11_size_hints(app, false);
     /* Desktops find the window's .desktop file (name, icon, dock entry) by
      * matching WM_CLASS against its file name, so both parts carry the app ID */
     XClassHint *ch = XAllocClassHint();
@@ -87785,15 +88071,38 @@ static bool cui__x11_has_ewmh(cui__x11 *x) {
     return found;
 }
 
+/* True while the window manager that runs lists fullscreen among what it supports. */
+static bool cui__x11_has_fullscreen(cui__x11 *x) {
+    if (!cui__x11_has_ewmh(x)) return false;
+    Atom supported = XInternAtom(x->dpy, "_NET_SUPPORTED", False), type;
+    int format;
+    unsigned long count = 0, after;
+    unsigned char *data = NULL;
+    bool found = false;
+    if (XGetWindowProperty(x->dpy, RootWindow(x->dpy, x->screen), supported, 0, 4096, False, XA_ATOM, &type, &format,
+                           &count, &after, &data) == Success && data && format == 32)
+        for (unsigned long i = 0; i < count && !found; i++) found = ((const Atom *)data)[i] == x->net_wm_fullscreen;
+    if (data) XFree(data);
+    return found;
+}
+
 void cui__plat_show(cui_app *app) {
     cui__x11 *x = cui__x(app);
     const cui_window_placement *pl = app->desc.placement;
+    /* EWMH: a window that is not mapped yet asks for its state with the property. Without a
+     * window manager to carry it out, the property would only claim that state. */
+    Atom state[3];
+    int count = 0;
     if (pl && pl->state == CUI_WINDOW_MAXIMIZED && cui__x11_has_ewmh(x)) {
-        /* EWMH: a window that is not mapped yet asks for its state with the property. Without a
-         * window manager to carry it out, the property would only claim a maximized window. */
-        Atom maximized[2] = { x->net_wm_maximized_horz, x->net_wm_maximized_vert };
-        XChangeProperty(x->dpy, x->win, x->net_wm_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)maximized, 2);
+        state[count++] = x->net_wm_maximized_horz;
+        state[count++] = x->net_wm_maximized_vert;
     }
+    if (app->desc.fullscreen && cui__x11_has_fullscreen(x)) {
+        state[count++] = x->net_wm_fullscreen;
+        x->was_maximized = count > 1;
+        if (app->desc.fixed_size) cui__x11_size_hints(app, true);
+    }
+    if (count) XChangeProperty(x->dpy, x->win, x->net_wm_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)state, count);
     XMapWindow(x->dpy, x->win);
     XFlush(x->dpy);
     x->mapped = true;
@@ -87919,6 +88228,7 @@ void cui__plat_set_size(cui_app *app, int w, int h) {
 }
 
 void *cui__plat_native(cui_app *app) { return (void *)(uintptr_t)cui__x(app)->win; }
+void *cui__plat_native_display(cui_app *app) { return cui__x(app)->dpy; }
 
 cui_x11_window *cui__plat_x11_window(cui_app *app) {
     cui__x11 *x = cui__x(app);
@@ -88294,6 +88604,51 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
     }
 }
 
+/* Reads _NET_WM_STATE and WM_STATE. A minimized or fullscreen window keeps its other properties. */
+static void cui__x11_read_state(cui__x11 *x, bool *maximized, bool *minimized, bool *fullscreen) {
+    bool horz = false, vert = false, hidden = false, full = false;
+    Atom type;
+    int format;
+    unsigned long count, after;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(x->dpy, x->win, x->net_wm_state, 0, 64, False, XA_ATOM, &type, &format, &count, &after, &data) == Success &&
+        data && format == 32) {
+        const Atom *atoms = (const Atom *)data;   /* format 32 arrives as an array of longs */
+        for (unsigned long i = 0; i < count; i++) {
+            if (atoms[i] == x->net_wm_maximized_horz) horz = true;
+            if (atoms[i] == x->net_wm_maximized_vert) vert = true;
+            if (atoms[i] == x->net_wm_hidden) hidden = true;
+            if (atoms[i] == x->net_wm_fullscreen) full = true;
+        }
+    }
+    if (data) XFree(data);
+    /* ICCCM WM_STATE, for window managers that minimize without _NET_WM_STATE_HIDDEN */
+    data = NULL;
+    if (XGetWindowProperty(x->dpy, x->win, x->wm_state, 0, 2, False, x->wm_state, &type, &format, &count, &after, &data) == Success &&
+        data && format == 32 && count >= 1 && ((const long *)data)[0] == IconicState)
+        hidden = true;
+    if (data) XFree(data);
+    *maximized = horz && vert;
+    *minimized = hidden;
+    *fullscreen = full;
+}
+
+/* Follows the window into and out of fullscreen, whoever asked for it, and returns whether it is
+ * in its normal state. Openbox shows a window that goes back to maximized as a normal one of the
+ * maximized size in between, so for a moment that is not taken for one. */
+static bool cui__x11_track_state(cui_app *app) {
+    cui__x11 *x = cui__x(app);
+    bool maximized, minimized, fullscreen;
+    cui__x11_read_state(x, &maximized, &minimized, &fullscreen);
+    if (x->was_fullscreen && !fullscreen) {
+        if (x->size_freed) cui__x11_size_hints(app, false);
+        if (x->was_maximized) x->settle_until = cui__plat_now() + 0.5;
+    }
+    x->was_fullscreen = fullscreen;
+    if (!fullscreen && !minimized) x->was_maximized = maximized;
+    return !maximized && !minimized && !fullscreen && cui__plat_now() >= x->settle_until;
+}
+
 void cui__plat_wake(cui_app *app) { cui__wake_pipe_post(cui__x(app)->wake); }
 
 void cui__plat_wait(cui_app *app, double timeout) {
@@ -88324,12 +88679,12 @@ void cui__plat_wait(cui_app *app, double timeout) {
     /* after the whole batch, which also carries a state change that came with the move */
     if (x->geometry_changed) {
         x->geometry_changed = false;
-        if (x->mapped && cui__plat_window_state(app) == CUI_WINDOW_NORMAL) {
+        if (cui__x11_track_state(app) && x->mapped) {
             int px, py;
             cui__x11_content_origin(x, &px, &py);
             /* another client can maximize the window between the two queries: keep only a place
              * read while the window stayed normal, and only with the size it had then */
-            if (cui__plat_window_state(app) == CUI_WINDOW_NORMAL && !XPending(x->dpy)) {
+            if (cui__x11_track_state(app) && !XPending(x->dpy)) {
                 x->normal_x = px;
                 x->normal_y = py;
                 x->normal_pos_known = true;
@@ -88342,7 +88697,7 @@ void cui__plat_wait(cui_app *app, double timeout) {
     }
 }
 
-/* Asks the window manager to add (1) or remove (0) two _NET_WM_STATE properties. */
+/* Asks the window manager to add (1) or remove (0) one or two _NET_WM_STATE properties. */
 static void cui__x11_send_state(cui__x11 *x, long action, Atom a, Atom b) {
     XEvent e;
     memset(&e, 0, sizeof e);
@@ -88389,37 +88744,24 @@ void cui__plat_restore(cui_app *app) {
     }
 }
 
-/* Reads _NET_WM_STATE and WM_STATE. A minimized window keeps its maximized properties. */
-static void cui__x11_read_state(cui__x11 *x, bool *maximized, bool *minimized) {
-    bool horz = false, vert = false, hidden = false;
-    Atom type;
-    int format;
-    unsigned long count, after;
-    unsigned char *data = NULL;
-    if (XGetWindowProperty(x->dpy, x->win, x->net_wm_state, 0, 64, False, XA_ATOM, &type, &format, &count, &after, &data) == Success &&
-        data && format == 32) {
-        const Atom *atoms = (const Atom *)data;   /* format 32 arrives as an array of longs */
-        for (unsigned long i = 0; i < count; i++) {
-            if (atoms[i] == x->net_wm_maximized_horz) horz = true;
-            if (atoms[i] == x->net_wm_maximized_vert) vert = true;
-            if (atoms[i] == x->net_wm_hidden) hidden = true;
-        }
-    }
-    if (data) XFree(data);
-    /* ICCCM WM_STATE, for window managers that minimize without _NET_WM_STATE_HIDDEN */
-    data = NULL;
-    if (XGetWindowProperty(x->dpy, x->win, x->wm_state, 0, 2, False, x->wm_state, &type, &format, &count, &after, &data) == Success &&
-        data && format == 32 && count >= 1 && ((const long *)data)[0] == IconicState)
-        hidden = true;
-    if (data) XFree(data);
-    *maximized = horz && vert;
-    *minimized = hidden;
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__x11 *x = cui__x(app);
+    if (on && !cui__x11_has_fullscreen(x)) return;
+    if (on && app->desc.fixed_size) cui__x11_size_hints(app, true);
+    if (on) x->was_maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
+    cui__x11_send_state(x, on ? 1 : 0, x->net_wm_fullscreen, None);
 }
 
 cui_window_state cui__plat_window_state(cui_app *app) {
-    bool maximized, minimized;
-    cui__x11_read_state(cui__x(app), &maximized, &minimized);
+    bool maximized, minimized, fullscreen;
+    cui__x11_read_state(cui__x(app), &maximized, &minimized, &fullscreen);
     return minimized ? CUI_WINDOW_MINIMIZED : maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) {
+    bool maximized, minimized, fullscreen;
+    cui__x11_read_state(cui__x(app), &maximized, &minimized, &fullscreen);
+    return fullscreen;
 }
 
 void cui__plat_set_position(cui_app *app, int px, int py) {
@@ -88432,14 +88774,14 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     cui__x11 *x = cui__x(app);
     /* the bounds noted after the last event batch: a live read can catch the window manager
      * between placing the frame and reporting a new state */
-    bool maximized, minimized;
-    cui__x11_read_state(x, &maximized, &minimized);
+    bool maximized, minimized, fullscreen;
+    cui__x11_read_state(x, &maximized, &minimized, &fullscreen);
     out->x = x->normal_x;
     out->y = x->normal_y;
     out->width = (int)((float)x->normal_w / x->scale + 0.5f);
     out->height = (int)((float)x->normal_h / x->scale + 0.5f);
     out->has_position = x->normal_pos_known;
-    out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+    out->state = maximized || (fullscreen && x->was_maximized) ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 #endif
 #endif /* CUI_NO_APP */

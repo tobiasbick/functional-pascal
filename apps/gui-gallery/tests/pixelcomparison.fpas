@@ -217,6 +217,7 @@ begin
   Run(
     Image, [Scene, Format.Int64(Width, Format.Radix.Decimal)], Child.StartOptions(
       Environment := [
+        'FPAS_GALLERY_FULLSCREEN': '0', 'FPAS_GALLERY_DISPLAY': '0',
         'FPAS_GALLERY_PROBE': Probe, 'CUI_SCREENSHOT': Png,
         'CUI_SCREENSHOT_FRAMES': Frames,
         'CUI_RENDERER': 'software',

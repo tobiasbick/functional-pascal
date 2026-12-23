@@ -5,7 +5,7 @@ Explore the CUI component gallery through `Std.Ui.Gui` and `Std.Ui.Mvu`. Close t
 
 ## CUI acceptance criteria
 
-Use only widgets, options and behavior from the [pinned CUI version](https://github.com/tobiasbick/CUI/tree/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f). Report a missing reference before adding a feature.
+Use only widgets, options and behavior from the [pinned CUI version](https://github.com/tobiasbick/CUI/tree/480abe6e696eca97b5f652d517711a7a0cef3123). Report a missing reference before adding a feature.
 Preserve the upstream scene’s data, layout, styling and interactions. Verify the direct CUI fixture independently of the FPAS implementation.
 Extend the [pixel test](#pixel-test) for each new or changed scene. Match viewport, scale, fonts, renderer, theme, accent, input and animation timing.
 Require **zero differing RGBA pixels**. Investigate differences before accepting a change. A missing comparison leaves the scene unverified.
@@ -496,4 +496,4 @@ The references for [Overlays](tests/reference/overlays.fpas), [Navigation](tests
 The [navigation test](tests/navigationmodel.fpas) checks the captions, order, and icons against the reference catalog.
 [Reference program](tests/cui-reference.fpas) · [Reference navigation](tests/reference/navigation.fpas) ·
 [Reference catalog](tests/navigationcatalog.fpas) ·
-[CUI snapshot](https://github.com/tobiasbick/CUI/tree/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f)
+[CUI snapshot](https://github.com/tobiasbick/CUI/tree/480abe6e696eca97b5f652d517711a7a0cef3123)

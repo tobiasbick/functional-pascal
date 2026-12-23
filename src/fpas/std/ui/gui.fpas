@@ -34,6 +34,12 @@ public type Options = record
   public CustomTitleBar: boolean := false;
   // Load a system font for Chinese, Japanese and Korean text at startup.
   public LoadSystemCjk: boolean := false;
+  // Open fullscreen and retain the normal bounds for Restore.
+  public Fullscreen: boolean := false;
+  // Software drawing threads including the caller. None lets CUI choose.
+  public SoftwareThreads: option of int32 := None;
+  // Called once on the window thread. Display is borrowed and absent outside native X11 and Wayland.
+  public OnNativeDisplay: option of procedure(Display: option of cpointer of C.Untyped) := None;
   // Initial width in logical points.
   public Width: int32 := 960;
   // Initial height in logical points.
@@ -371,7 +377,7 @@ ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
         MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
         RenderMode := Mode.Unwrap(),
         CustomTitleBar := Settings.CustomTitleBar and (Process.Platform() = 'windows'),
-        LoadSystemCjk := Settings.LoadSystemCjk
+        LoadSystemCjk := Settings.LoadSystemCjk, Fullscreen := Settings.Fullscreen
       )
     );
     case Raw.Open(Native.Address()) of
@@ -384,6 +390,17 @@ ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
           Raw.Close(Window);
           return Error(RunError.RendererUnavailable);
         end if;
+
+        if Settings.SoftwareThreads is Some(_) then
+          Raw.SetSoftwareThreads(Window, Settings.SoftwareThreads.Unwrap());
+        end if;
+
+        case Settings.OnNativeDisplay of
+          when Some(const InspectDisplay: procedure(Display: option of cpointer of C.Untyped)):
+            InspectDisplay(Raw.NativeDisplay(Window));
+          when None:
+            null;
+        end case;
 
         const Outcome: result of (boolean, RunError) := Serve(Window);
         Raw.Close(Window);

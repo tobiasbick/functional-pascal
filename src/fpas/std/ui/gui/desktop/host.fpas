@@ -25,6 +25,10 @@ procedure Minimize(Window: R.App) external Cui name 'cui_app_minimize';
 
 procedure Restore(Window: R.App) external Cui name 'cui_app_restore';
 
+procedure Fullscreen(Window: R.App) external Cui name 'cui_app_fullscreen';
+
+function CurrentState(Window: R.App): D.WindowState external Cui name 'cui_app_window_state';
+
 procedure Move(Window: R.App; X: int32; Y: int32) external Cui name 'cui_app_set_position';
 
 function Placement(
@@ -49,6 +53,12 @@ begin
       Maximize(Window);
     when D.Request.Minimize:
       Minimize(Window);
+    when D.Request.Fullscreen:
+      Fullscreen(Window);
+    when D.Request.ReadWindowState:
+      return D.Reply.State(CurrentState(Window));
+    when D.Request.SetSoftwareThreads(const Count: int32):
+      R.SetSoftwareThreads(Window, Count);
     when D.Request.Restore:
       Restore(Window);
     when D.Request.Move(const X: int32, const Y: int32):

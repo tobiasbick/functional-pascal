@@ -97,12 +97,26 @@ begin
         [
           Button('desktop-maximize', 'Maximize window', D.Request.Maximize),
           Button('desktop-minimize', 'Minimize', D.Request.Minimize),
-          Button('desktop-restore', 'Restore', D.Request.Restore),
+          Button('desktop-fullscreen', 'Fullscreen', D.Request.Fullscreen),
+          Button('desktop-restore', 'Restore', D.Request.Restore)
+        ], 8.0
+      ),
+      G.Line(
+        [
+          Button('desktop-state', 'Read state', D.Request.ReadWindowState),
           Button('desktop-move', 'Move to 120, 120', D.Request.Move(120, 120)),
           Button('desktop-placement', 'Read placement', D.Request.ReadPlacement)
         ], 8.0
       ),
-      Node.Text(M.Placement), Node.Text(S.SamplePath),
+      Node.Text(M.Placement),
+      G.Line(
+        [
+          Node.Text('Software rendering'),
+          Button('desktop-single', '1 thread', D.Request.SetSoftwareThreads(1)),
+          Button('desktop-parallel', '4 threads', D.Request.SetSoftwareThreads(4))
+        ], 8.0
+      ),
+      Node.Text(S.SamplePath),
       G.Line(
         [
           Button('desktop-copy-path', 'Copy path', D.Request.Copy(S.SamplePath)),

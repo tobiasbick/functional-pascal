@@ -3,15 +3,15 @@
 The amalgamated [`cui.c`](upstream/cui.c) and [`cui.h`](upstream/cui.h) come
 from CUI 1.5.0 on the fork branch `master`.
 Generate both files with `python3 tools/amalgamate.py` from
-[`ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f`](https://github.com/tobiasbick/CUI/commit/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f).
-Keep LF line endings. The fork matches [upstream](https://github.com/yappologistic/CUI/commit/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f) at this revision.
+[`480abe6e696eca97b5f652d517711a7a0cef3123`](https://github.com/tobiasbick/CUI/commit/480abe6e696eca97b5f652d517711a7a0cef3123).
+Keep LF line endings. The fork matches [upstream](https://github.com/yappologistic/CUI/commit/480abe6e696eca97b5f652d517711a7a0cef3123) at this revision.
 See the [native window loop](../../docs/pascal/std/ui/gui/host.md#native-window-loop) and
 [picker and hover card regression results](../../docs/future/gui-behavior-tests.md#phase-2--isolated-regression-tests-implemented).
 
 | File | SHA-256 |
 | --- | --- |
-| `cui.c` | `431cbf7a759f025ac747c9aaa751b6658f3400711366d236951443c18c0caf80` |
-| `cui.h` | `72094625260bff1fa318cab13bdc5fcf4c8c81e3dd330f4e1ee35d347e34019e` |
+| `cui.c` | `bc79cc83b62adec5195c47fce0978298c531b828f88c6612afd81772069b4de7` |
+| `cui.h` | `3f7b04471b83473bc6c6625e76fa006ce7ff08bc0ca94bb28c98880916f09a1e` |
 
 ## Optional backends and renderers
 
@@ -25,10 +25,11 @@ The build uses the separate app loop, dialogs and Wayland source instead.
 | File | SHA-256 |
 | --- | --- |
 | [Internal declarations](upstream/src/cui_internal.h) | `c6b86d8dabfe8be55412b4479ab7cd33b1c1be513ba270eb42b62ba111011698` |
-| [App loop](upstream/src/platform/cui_app.c) | `c7fffdfd0666624875f528906b97bf16f07df8ffd2bbf9c49f51ec4a6ac5ecba` |
-| [Wayland](upstream/src/platform/cui_app_wayland.c) | `179c12b516147083fe5ad97457efd5f52f2596740fb50002e37ed2f22558b46b` |
+| [App loop](upstream/src/platform/cui_app.c) | `8049fc244f8d671eb27ca4d3c7a7a2aaae5b242c08f7cfc25cb2e92b7f193631` |
+| [Wayland](upstream/src/platform/cui_app_wayland.c) | `c23f6ddbeabd376de5c8ab3ed13608916ff75a4d50abc53801e57cc6b118a0a8` |
+| [Wayland keymap cache](upstream/src/platform/cui_wayland_keymap.h) | `e3e7f9de3564859ea94ac9010ab09e490337e295d7fa54da4c26e0c5c00a516f` |
 | [Dialogs](upstream/src/platform/cui_dialogs.c) | `fce628ff67383463450893a46b7ca25c19947c1c8fdd79e10a09bb6ef2182482` |
-| [Window interface](upstream/src/platform/cui_platform.h) | `4a58c47c527d411cba8505058229ea2fe45dbcd560268710323251b4ed6a0d07` |
+| [Window interface](upstream/src/platform/cui_platform.h) | `bbaa4453dc9ae8ab110602c6c5b4803b510a4aac996b58063a77282672f73aa5` |
 | [Wake pipe](upstream/src/platform/cui_wake_pipe.h) | `0e93ac514fd02f486264b5c9089d6a1769952b889d9f472bceb0a3541578415e` |
 | [Direct3D 12](upstream/src/render/cui_render_d3d12.c) | `5fe40f4436fb08c45db3856ebb15f40e684b319e6a15e4f1c5cc73f5aa39d81a` |
 | [Vulkan](upstream/src/render/cui_render_vulkan.c) | `b50b11d87a0d49e476dd397c2ecaa3baf783b8b378a3b4cc707b920606393043` |
@@ -44,7 +45,7 @@ Trace options occupy 88 bytes. The trace and flame graph functions return 32 and
 The native bindings use the default tab size, edge style and trace gutter width.
 The C inspection adapter reads draw data through the matching header.
 
-The unmodified CUI Debug suite passed 41 of 41 tests on Windows and 33 of 33 on Linux with Xvfb.
+The unmodified CUI Debug suite passed 43 of 43 tests on Windows and 36 of 36 on Linux with Xvfb.
 The [separate menu probe](../../docs/future/cui-upstream-bugs.md#cui-186) is outside that suite.
 
 ## License notices

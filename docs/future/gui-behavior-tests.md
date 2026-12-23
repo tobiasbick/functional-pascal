@@ -20,7 +20,7 @@ The headless test passed on Windows x86-64 with the SDK inspection adapter.
 
 ## Phase 2 — Isolated regression tests implemented
 
-The [diagnostic suite](../pascal/std/ui/gui/testing.md#isolated-regressions) passed 13 of 14 cases on `ecebbd1` on Windows and Linux x86-64.
+The [diagnostic suite](../pascal/std/ui/gui/testing.md#isolated-regressions) passed 13 of 14 cases on `480abe6` on Windows and Linux x86-64.
 All four controls and all nine search, dismissal and timer checks passed. Only CUI-185 failed.
 
 The original comparison used one FPAS test binary per platform across four libraries.

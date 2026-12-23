@@ -71,8 +71,15 @@ Clear the source lines when `Event.ClearLog` arrives.
 Supply a pending `Desktop.Command` in [Subscriptions](../subscriptions.md) through `WindowCommand`.
 The GUI thread executes the request and dispatches the result through `Complete`.
 Clear the pending command in that update to prevent repetition.
-Use `Maximize`, `Minimize`, `Restore`, `Move` or `ReadPlacement` for the current window.
-Placement reports normal size and state (0 normal, 1 maximized, 2 minimized).
+Use `Maximize`, `Minimize`, `Fullscreen`, `Restore` or `Move` for the current window.
+`Fullscreen` keeps the display resolution. A repeated request has no effect.
+`Restore` returns to the previous normal or maximized window. The window ignores move and maximize requests while fullscreen.
+On X11 the window manager must support fullscreen.
+`ReadWindowState` returns `Reply.State` with `WindowState.Normal`, `Maximized`, `Minimized` or `Fullscreen`.
+On Linux, allow time for the window manager to apply a request.
+`ReadPlacement` returns normal bounds and the state to restore (0 normal or 1 maximized).
+`SetSoftwareThreads(1)` draws on the window thread alone. CUI limits the total to 1 through 32.
+A `Done` reply confirms that the host sent the request. GPU renderers ignore the thread count.
 Use the coordinates only when `Positioned` is true. The window manager can ignore move requests.
 `Copy` and `Paste` use the system text clipboard. Handle `Unavailable` for failed reads and invalid copy text.
 

@@ -23,7 +23,7 @@ Run the [window test](../behavior.md#real-window) separately from this suite.
 
 The [headless suite](../behavior.md) checks messages, model changes and later presentations.
 The [strict diagnostics](../behavior.md#run-strict-diagnostics) run separately from the required workspace tests.
-On `ecebbd1`, Windows and Linux x86-64 each passed all 118 fast tests and 6 of 14 strict diagnostics.
+On `480abe6`, Windows and Linux x86-64 each passed all 118 fast tests and 6 of 14 strict diagnostics.
 All four dismissal and disabled input cases and both hover timer cases passed.
 The other eight checks still fail for alerts, calendar focus, country focus, the compact drawer, Languages focus, number input and the theme switch.
 

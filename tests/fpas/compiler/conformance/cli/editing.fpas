@@ -37,7 +37,7 @@ begin
     'tests.fpasproj',
     '{"version":1,"name":"suite","kind":"tests","namespaces":["Tests"]}'
   );
-  const Args: array of string := ['new', 'unit', 'App.Clock', '--project', 'app.fpasproj'];
+  const Args: array of string := ['new', 'unit', 'App.Clock', '--project-file', 'app.fpasproj'];
   const Preview: string := Run(Root, Args + ['--dry-run'], 0);
   Harness.ExpectText(Preview, ['"status":"preview"', 'app/clock.fpas', '+unit App.Clock;']);
   Assert.IsFalse(Fs.Exists(Harness.Join(Root, 'app')).Unwrap());
@@ -46,9 +46,9 @@ begin
   Assert.ContainsText('unit App.Clock;', Original);
   Assert.ContainsText('already exists', Run(Root, Args, 1));
   Assert.Equal(Original, Read(Root, 'app/clock.fpas'));
-  discard Run(Root, ['new', 'unit', 'Other.Clock', '--project', 'app.fpasproj'], 1);
+  discard Run(Root, ['new', 'unit', 'Other.Clock', '--project-file', 'app.fpasproj'], 1);
   discard Run(Root, ['new', 'unit', 'App..Bad'], 1);
-  discard Run(Root, ['new', 'test', 'Tests.Clock', '--project', 'tests.fpasproj'], 0);
+  discard Run(Root, ['new', 'test', 'Tests.Clock', '--project-file', 'tests.fpasproj'], 0);
   Assert.ContainsText('@Test.Fact', Read(Root, 'tests/clock.fpas'));
   discard Harness.Compiler(Root, ['fmt', '--check', 'app/clock.fpas', 'tests/clock.fpas'], 0);
   discard Harness.Compiler(Root, ['check', 'app.fpasproj'], 0);

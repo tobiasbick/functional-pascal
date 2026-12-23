@@ -27,7 +27,7 @@ begin
     Cli.ArgumentSpec(Name := 'NAME', Description := 'Qualified FPAS unit name.')
   ];
   const Creation: array of Cli.OptionSpec := [
-    Value('--project', 'FILE', 'Check namespace ownership and use the .fpasproj source root.'),
+    Value('--project-file', 'FILE', 'Check namespace ownership and use the .fpasproj source root.'),
     Value(
       '--root',
       'DIR',
@@ -47,7 +47,7 @@ begin
       Description := 'Create a unit without overwriting an existing file.',
       Arguments := Target,
       Options := Creation,
-      Examples := ['fpas new unit App.Clock --project app.fpasproj --dry-run']
+      Examples := ['fpas new unit App.Clock --project-file app.fpasproj --dry-run']
     ),
     Cli.Command(
       Name := 'test',
@@ -55,7 +55,7 @@ begin
       Description := 'Create an annotated test unit.',
       Arguments := Target,
       Options := Creation,
-      Examples := ['fpas new test Tests.Clock --project tests.fpasproj']
+      Examples := ['fpas new test Tests.Clock --project-file tests.fpasproj']
     ),
     Cli.Command(
       Name := 'edit',

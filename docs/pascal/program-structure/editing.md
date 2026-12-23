@@ -15,9 +15,9 @@ without returning an incomplete plan.
 ## Create a unit or test
 
 ```sh
-fpas new unit App.Clock --project app.fpasproj --dry-run
-fpas new unit App.Clock --project app.fpasproj
-fpas new test Tests.Clock --project tests.fpasproj
+fpas new unit App.Clock --project-file app.fpasproj --dry-run
+fpas new unit App.Clock --project-file app.fpasproj
+fpas new test Tests.Clock --project-file tests.fpasproj
 ```
 
 Supply a qualified unit name. The command checks the [project namespaces](projects.md#namespaces) and uses the source root from the manifest.

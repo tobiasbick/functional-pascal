@@ -87,7 +87,7 @@ CLI projects live under `compiler/cli/` and use the shared CLI project. The test
 
 ### Run, debug, and profile
 
-[compiler-run.fpasproj](../../../src/fpas/compiler/compiler-run.fpasproj) implements `fpas run`, `fpas debug`, `fpas profile`, `fpas profile-self` and `fpas profile-compare`.
+[compiler-run.fpasproj](../../../src/fpas/compiler/compiler-run.fpasproj) implements `fpas run`, `fpas debug`, `fpas profile run`, `fpas profile self` and `fpas profile compare`.
 
 - [debugevents.fpas](../../../src/fpas/compiler/compiler/cli/run/debugevents.fpas) Displays debugger stops, source lines, frames, and locals.
 - [debugger.fpas](../../../src/fpas/compiler/compiler/cli/run/debugger.fpas) Compiles and supervises debug sessions and forwards JSON Lines events.

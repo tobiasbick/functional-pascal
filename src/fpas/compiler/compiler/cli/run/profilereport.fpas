@@ -7,6 +7,7 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Io.Fs as Fs;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -26,12 +27,20 @@ public type RoutineRow = record
   public SelfNs: int64 := 0;
   // Nanoseconds spent in this routine and its callees.
   public InclusiveNs: int64 := 0;
+  // Host operations called directly by this routine.
+  public HostCalls: int64 := 0;
   // Nanoseconds spent inside host operations called directly by this routine.
   public HostNs: int64 := 0;
   // Managed allocations performed directly by this routine.
   public Allocations: int64 := 0;
   // Managed bytes allocated directly by this routine.
   public AllocatedBytes: int64 := 0;
+  // Raw/C allocations performed directly by this routine.
+  public NativeAllocations: int64 := 0;
+  // Raw/C bytes allocated directly by this routine.
+  public NativeAllocatedBytes: int64 := 0;
+  // Sampling hits attributed directly to this routine in sample mode.
+  public Samples: int64 := 0;
   // Most frequent direct caller of this routine, or empty when none.
   public TopCaller: string := '';
 end record;
@@ -50,6 +59,98 @@ public type LineRow = record
   public Allocations: int64 := 0;
   // Managed bytes allocated on this line.
   public AllocatedBytes: int64 := 0;
+  // Sampling hits attributed to this line in sample mode.
+  public Samples: int64 := 0;
+end record;
+
+// Aggregated host operation totals for one category.
+public type HostCategoryRow = record
+  // Category name: fs, console, process, network, pipe, or other.
+  public Name: string := '';
+  // Logical calls in this category.
+  public Calls: int64 := 0;
+  // Elapsed nanoseconds in synchronous host slices of this category.
+  public Ns: int64 := 0;
+end record;
+
+// One root-to-leaf call stack collected for folded-stack / flamegraph output.
+public type StackRow = record
+  // Routine names ordered from root caller to leaf routine.
+  public Frames: array of string := [];
+  // Self nanoseconds attributed to this exact stack.
+  public SelfNs: int64 := 0;
+  // Count of samples or charge events hitting this stack.
+  public Samples: int64 := 0;
+  // True if the stack exceeded the runtime capture depth limit.
+  public Truncated: boolean := false;
+end record;
+
+// One signed scalar delta between baseline and current profiles.
+public type DeltaEntry = record
+  // Metric or phase name.
+  public Name: string := '';
+  // Baseline value.
+  public Before: int64 := 0;
+  // Current value.
+  public After: int64 := 0;
+  // Signed difference (After - Before).
+  public Delta: int64 := 0;
+end record;
+
+// Per-routine regression or improvement between two profiles.
+public type RoutineDelta = record
+  // Routine name.
+  public Name: string := '';
+  // Baseline self nanoseconds.
+  public BeforeSelfNs: int64 := 0;
+  // Current self nanoseconds.
+  public AfterSelfNs: int64 := 0;
+  // Signed self-nanosecond change.
+  public DeltaSelfNs: int64 := 0;
+  // Baseline managed bytes allocated.
+  public BeforeBytes: int64 := 0;
+  // Current managed bytes allocated.
+  public AfterBytes: int64 := 0;
+  // Signed allocated-byte change.
+  public DeltaBytes: int64 := 0;
+  // Baseline call count.
+  public BeforeCalls: int64 := 0;
+  // Current call count.
+  public AfterCalls: int64 := 0;
+  // Signed call-count change.
+  public DeltaCalls: int64 := 0;
+end record;
+
+// Per-line timing regression or improvement between two profiles.
+public type LineDelta = record
+  // Display path of the source file.
+  public FilePath: string := '';
+  // One-based line number.
+  public Line: int64 := 0;
+  // Enclosing routine name.
+  public Routine: string := '';
+  // Baseline self nanoseconds.
+  public BeforeSelfNs: int64 := 0;
+  // Current self nanoseconds.
+  public AfterSelfNs: int64 := 0;
+  // Signed self-nanosecond change.
+  public DeltaSelfNs: int64 := 0;
+end record;
+
+// Full comparison details against a baseline profile.
+public type Comparison = record
+  // Target executable digest from the baseline report.
+  public BeforeDigest: string := '';
+  // Target executable digest from the current report.
+  public AfterDigest: string := '';
+  // Signed summary and counter changes.
+  public SummaryDeltas: array of DeltaEntry := [];
+  // Signed compiler phase changes for `fpas profile self` reports.
+  public PhaseDeltas: array of DeltaEntry := [];
+  // Per-routine changes sorted by absolute self-time delta.
+  public RoutineDeltas: array of RoutineDelta := [];
+  // Per-line changes sorted by absolute self-time delta.
+  public LineDeltas: array of LineDelta := [];
 end record;
 
 // One quantitative measurement supporting a profiler finding.
@@ -88,7 +189,7 @@ public type Finding = record
   public NextSteps: array of string;
 end record;
 
-// Complete normalized profile report ready for JSON or text output.
+// Complete normalized profile report ready for JSON, folded, or text output.
 public type Report = record
   // Outcome status: ok, error, or timeout.
   public Status: string := 'ok';
@@ -98,19 +199,19 @@ public type Report = record
   public Signal: option of int64 := None;
   // Optional failure or timeout explanation.
   public Message: string := '';
-  // Target kind: source or project.
+  // Target kind: source, project, or compiler.
   public TargetKind: string := 'source';
-  // Relative display name of the profiled target.
+  // Absolute display path of the profiled target.
   public TargetName: string := '';
-  // Deterministic fingerprint of the compiled IR image.
+  // Deterministic fingerprint of the compiled executable image.
   public TargetDigest: string := '';
   // Wall-clock time measured by the runtime in nanoseconds.
   public WallNs: int64 := 0;
-  // Active FPAS execution time in nanoseconds, excluding ARC pauses.
+  // Active FPAS execution time in nanoseconds, excluding ARC pauses and host slices.
   public ActiveNs: int64 := 0;
-  // Time spent on ARC commits in nanoseconds.
+  // Time spent on ARC commits and local transfers in nanoseconds.
   public ArcNs: int64 := 0;
-  // Time spent in host operations in nanoseconds.
+  // Time spent in synchronous host operation slices in nanoseconds.
   public HostNs: int64 := 0;
   // Total routine calls observed.
   public Calls: int64 := 0;
@@ -126,7 +227,7 @@ public type Report = record
   public ArcCommits: int64 := 0;
   // Objects with newly published or replaced fields, counted once per commit.
   public ArcPublished: int64 := 0;
-  // Objects freed across all ARC commits.
+  // Objects freed across all ARC commits and direct drops.
   public ArcReleased: int64 := 0;
   // Logical host operations invoked.
   public HostCalls: int64 := 0;
@@ -134,12 +235,18 @@ public type Report = record
   public TaskSpawns: int64 := 0;
   // Cooperative task yields performed.
   public TaskYields: int64 := 0;
-  // Runtime counter for peakResidentBytes.
+  // Peak resident process memory in bytes.
   public PeakResidentBytes: int64 := 0;
-  // Runtime counter for nativeAllocations.
+  // Successful raw and C allocations.
   public NativeAllocations: int64 := 0;
-  // Runtime counter for nativeAllocatedBytes.
+  // Total bytes requested through raw and C allocators.
   public NativeAllocatedBytes: int64 := 0;
+  // Raw and C free calls observed while profiling.
+  public NativeFrees: int64 := 0;
+  // Tracked live raw and C bytes remaining at report generation.
+  public LiveNativeBytes: int64 := 0;
+  // Peak tracked live raw and C bytes observed.
+  public PeakNativeBytes: int64 := 0;
   // Previously shared objects that regained a unique hold.
   public ArcRecovered: int64 := 0;
   // Constructors that reused a final input's allocation.
@@ -147,20 +254,38 @@ public type Report = record
   // Local transfers and their share of total ARC time.
   public ArcSettles: int64 := 0;
   public ArcSettleNs: int64 := 0;
-  // Runtime counter for sampling.
+  // Sampling mode flag (0 = exact, 1 = sampled).
   public Sampling: int64 := 0;
-  // Runtime counter for samples.
+  // Number of stack samples taken.
   public Samples: int64 := 0;
-  // Runtime counter for droppedEdges.
+  // Calls that the edge table could not record.
   public DroppedEdges: int64 := 0;
-  // Runtime counter for heapBeforeCleanupBytes.
+  // Routines that the routine table could not record.
+  public DroppedRoutines: int64 := 0;
+  // Source lines that the line table could not record.
+  public DroppedLines: int64 := 0;
+  // Call stacks that the stack table could not record.
+  public DroppedStacks: int64 := 0;
+  // Managed heap usage before final shutdown cleanup.
   public HeapBeforeCleanupBytes: int64 := 0;
+  // Host operation totals grouped by category.
+  public HostCategories: array of HostCategoryRow := [];
   // Complete dynamic caller edges, independent of the display limit.
   public GraphJson: string := '[]';
+  // Root-to-leaf stack samples for folded flamegraph export.
+  public Stacks: array of StackRow := [];
   // Compiler phase durations in nanoseconds.
   public Phases: array of int64 := [];
-  // Signed differences from the selected baseline.
+  // Signed core differences from the selected baseline (6 summary metrics).
   public Deltas: array of int64 := [];
+  // Full structured comparison against the selected baseline.
+  public Compare: option of Comparison := None;
+  // Number of measured runs performed (1 unless --runs > 1).
+  public Runs: int64 := 1;
+  // Number of warmup runs discarded before measurement.
+  public Warmup: int64 := 0;
+  // Wall durations across all measured runs in nanoseconds.
+  public RunWallNs: array of int64 := [];
   // Ranked routine rows.
   public Routines: array of RoutineRow := [];
   // Ranked source line rows.
@@ -168,6 +293,25 @@ public type Report = record
   // Structured findings derived from counters and hotspots.
   public Findings: array of Finding := [];
 end record;
+
+// Return the canonical compiler phase names in report order.
+public function PhaseNames(): array of string;
+begin
+  return ['parsing', 'semantics', 'loweringSsa', 'optimization', 'codegen', 'linking'];
+end function;
+
+// Return the six core summary delta names in report order.
+public function CoreDeltaNames(): array of string;
+begin
+  return [
+    'wallNs',
+    'allocatedBytes',
+    'peakHeapBytes',
+    'peakResidentBytes',
+    'nativeAllocatedBytes',
+    'arcNs'
+  ];
+end function;
 
 // Format nanoseconds as a JSON decimal string in milliseconds with microsecond precision.
 public function FormatMs(Nanos: int64): string;
@@ -205,6 +349,40 @@ begin
   return Diagnostics.FormatDecimal(Tenths div 10) + '.' + Diagnostics.FormatDecimal(Tenths mod 10);
 end function;
 
+// Format signed delta percentage relative to Before.
+public function FormatDeltaPercent(Before: int64; After: int64): string;
+begin
+  if Before = 0 then
+    return if After = 0 then
+      '0.0%'
+    else
+      'new'
+    end if;
+  end if;
+  const Diff: int64 := After - Before;
+  const Sign: string := if Diff > 0 then
+    '+'
+  elsif Diff < 0 then
+    '-'
+  else
+    ''
+  end if;
+  const MagDiff: int64 := if Diff < 0 then
+    -Diff
+  else
+    Diff
+  end if;
+  const MagBase: int64 := if Before < 0 then
+    -Before
+  else
+    Before
+  end if;
+  const Tenths: int64 := (MagDiff * 1000 + MagBase div 2) div MagBase;
+  return Sign + Diagnostics.FormatDecimal(Tenths div 10) + '.' + Diagnostics.FormatDecimal(
+    Tenths mod 10
+  ) + '%';
+end function;
+
 function IntField(Doc: Json.JsonDocument; Node: int64; Key: string): int64;
 begin
   const At: int64 := Fields.Field(Doc, Node, Key);
@@ -231,7 +409,16 @@ begin
   end case;
 end function;
 
-function RoutineBefore(Left: RoutineRow; Right: RoutineRow): boolean;
+function ContainsInsensitive(Haystack: string; NeedleLower: string): boolean;
+begin
+  if NeedleLower = '' then
+    return true;
+  end if;
+
+  return NeedleLower in Strings.LowerAscii(Haystack);
+end function;
+
+function RoutineBeforeSelf(Left: RoutineRow; Right: RoutineRow): boolean;
 begin
   if Left.SelfNs <> Right.SelfNs then
     return Left.SelfNs > Right.SelfNs;
@@ -252,7 +439,61 @@ begin
   return Left.Name < Right.Name;
 end function;
 
-function LineBefore(Left: LineRow; Right: LineRow): boolean;
+function RoutineBeforeInclusive(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.InclusiveNs <> Right.InclusiveNs then
+    return Left.InclusiveNs > Right.InclusiveNs;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeAllocations(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.Allocations <> Right.Allocations then
+    return Left.Allocations > Right.Allocations;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeBytes(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeNativeBytes(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.NativeAllocatedBytes <> Right.NativeAllocatedBytes then
+    return Left.NativeAllocatedBytes > Right.NativeAllocatedBytes;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeCalls(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.Calls <> Right.Calls then
+    return Left.Calls > Right.Calls;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeHost(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.HostNs <> Right.HostNs then
+    return Left.HostNs > Right.HostNs;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function LineBeforeSelf(Left: LineRow; Right: LineRow): boolean;
 begin
   if Left.SelfNs <> Right.SelfNs then
     return Left.SelfNs > Right.SelfNs;
@@ -269,6 +510,73 @@ begin
   return Left.Line < Right.Line;
 end function;
 
+function LineBeforeBytes(Left: LineRow; Right: LineRow): boolean;
+begin
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  return LineBeforeSelf(Left, Right);
+end function;
+
+function LineBeforeAllocations(Left: LineRow; Right: LineRow): boolean;
+begin
+  if Left.Allocations <> Right.Allocations then
+    return Left.Allocations > Right.Allocations;
+  end if;
+
+  return LineBeforeSelf(Left, Right);
+end function;
+
+function AbsI64(Value: int64): int64;
+begin
+  return if Value < 0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+function RoutineDeltaBefore(Left: RoutineDelta; Right: RoutineDelta): boolean;
+begin
+  const LA: int64 := AbsI64(Left.DeltaSelfNs);
+  const RA: int64 := AbsI64(Right.DeltaSelfNs);
+  if LA <> RA then
+    return LA > RA;
+  end if;
+  const LB: int64 := AbsI64(Left.DeltaBytes);
+  const RB: int64 := AbsI64(Right.DeltaBytes);
+  if LB <> RB then
+    return LB > RB;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+function LineDeltaBefore(Left: LineDelta; Right: LineDelta): boolean;
+begin
+  const LA: int64 := AbsI64(Left.DeltaSelfNs);
+  const RA: int64 := AbsI64(Right.DeltaSelfNs);
+  if LA <> RA then
+    return LA > RA;
+  end if;
+
+  if Left.FilePath <> Right.FilePath then
+    return Left.FilePath < Right.FilePath;
+  end if;
+
+  return Left.Line < Right.Line;
+end function;
+
+function StackBefore(Left: StackRow; Right: StackRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  return Left.Samples > Right.Samples;
+end function;
+
 function SourcePath(var Paths: Maps.Table of (string, string); Path: string): string;
 begin
   case Maps.TryGet(Paths, Path) of
@@ -281,6 +589,203 @@ begin
   end case;
 end function;
 
+// Filter and sort routines and lines in Data without changing report totals or findings.
+public function ApplyView(
+  Data: Report;
+  SortKey: string;
+  FilterText: string;
+  MinPercent: int64
+): Report;
+begin
+  const Needle: string := Strings.LowerAscii(FilterText);
+  var FilteredRoutines: ArrayList.Buffer of RoutineRow := ArrayList.Empty();
+  for Row: RoutineRow in Data.Routines do
+    const MatchText: boolean := (Needle = '')
+      or ContainsInsensitive(Row.Name, Needle)
+      or ContainsInsensitive(Row.FilePath, Needle);
+    const MatchShare: boolean := (MinPercent <= 0)
+      or ((Data.ActiveNs > 0) and (Row.SelfNs * 100 >= Data.ActiveNs * MinPercent));
+    if MatchText and MatchShare then
+      ArrayList.Append(var FilteredRoutines, Row);
+    end if;
+  end for;
+
+  var FilteredLines: ArrayList.Buffer of LineRow := ArrayList.Empty();
+  for Row: LineRow in Data.Lines do
+    const MatchText: boolean := (Needle = '')
+      or ContainsInsensitive(Row.Routine, Needle)
+      or ContainsInsensitive(Row.FilePath, Needle);
+    const MatchShare: boolean := (MinPercent <= 0)
+      or ((Data.ActiveNs > 0) and (Row.SelfNs * 100 >= Data.ActiveNs * MinPercent));
+    if MatchText and MatchShare then
+      ArrayList.Append(var FilteredLines, Row);
+    end if;
+  end for;
+
+  const RawRoutines: array of RoutineRow := ArrayList.Finish(FilteredRoutines);
+  const SortedRoutines: array of RoutineRow := case SortKey of
+    when 'inclusive': Arrays.SortBy(RawRoutines, RoutineBeforeInclusive);
+    when 'allocations': Arrays.SortBy(RawRoutines, RoutineBeforeAllocations);
+    when 'bytes': Arrays.SortBy(RawRoutines, RoutineBeforeBytes);
+    when 'native-bytes': Arrays.SortBy(RawRoutines, RoutineBeforeNativeBytes);
+    when 'calls': Arrays.SortBy(RawRoutines, RoutineBeforeCalls);
+    when 'host': Arrays.SortBy(RawRoutines, RoutineBeforeHost);
+    else Arrays.SortBy(RawRoutines, RoutineBeforeSelf);
+  end case;
+  const RawLines: array of LineRow := ArrayList.Finish(FilteredLines);
+  const SortedLines: array of LineRow := case SortKey of
+    when 'allocations': Arrays.SortBy(RawLines, LineBeforeAllocations);
+    when 'bytes': Arrays.SortBy(RawLines, LineBeforeBytes);
+    else Arrays.SortBy(RawLines, LineBeforeSelf);
+  end case;
+  return Data with
+    Routines := SortedRoutines;
+    Lines := SortedLines;
+  end with;
+end function;
+
+function ParseRoutines(
+  Doc: Json.JsonDocument;
+  ArrayNode: int64;
+  var Paths: Maps.Table of (string, string)
+): array of RoutineRow;
+begin
+  var Items: ArrayList.Buffer of RoutineRow := ArrayList.Empty();
+  if ArrayNode < 0 then
+    return [];
+  end if;
+
+  case Doc.GetNode(ArrayNode).Value of
+    when Json.JsonValue.ArrayValue(const Rows: array of int64):
+      for Row: int64 in Rows do
+        ArrayList.Append(
+          var Items,
+          RoutineRow(
+            Name := StringField(Doc, Row, 'name'),
+            FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
+            Line := IntField(Doc, Row, 'line'),
+            Calls := IntField(Doc, Row, 'calls'),
+            SelfNs := IntField(Doc, Row, 'selfNs'),
+            InclusiveNs := IntField(Doc, Row, 'inclusiveNs'),
+            HostCalls := IntField(Doc, Row, 'hostCalls'),
+            HostNs := IntField(Doc, Row, 'hostNs'),
+            Allocations := IntField(Doc, Row, 'allocations'),
+            AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+            NativeAllocations := IntField(Doc, Row, 'nativeAllocations'),
+            NativeAllocatedBytes := IntField(Doc, Row, 'nativeAllocatedBytes'),
+            Samples := IntField(Doc, Row, 'samples'),
+            TopCaller := StringField(Doc, Row, 'topCaller')
+          )
+        );
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+
+  return ArrayList.Finish(Items);
+end function;
+
+function ParseLines(
+  Doc: Json.JsonDocument;
+  ArrayNode: int64;
+  var Paths: Maps.Table of (string, string)
+): array of LineRow;
+begin
+  var Items: ArrayList.Buffer of LineRow := ArrayList.Empty();
+  if ArrayNode < 0 then
+    return [];
+  end if;
+
+  case Doc.GetNode(ArrayNode).Value of
+    when Json.JsonValue.ArrayValue(const Rows: array of int64):
+      for Row: int64 in Rows do
+        ArrayList.Append(
+          var Items,
+          LineRow(
+            FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
+            Line := IntField(Doc, Row, 'line'),
+            Routine := StringField(Doc, Row, 'routine'),
+            SelfNs := IntField(Doc, Row, 'selfNs'),
+            Allocations := IntField(Doc, Row, 'allocations'),
+            AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+            Samples := IntField(Doc, Row, 'samples')
+          )
+        );
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+
+  return ArrayList.Finish(Items);
+end function;
+
+function ParseCategories(Doc: Json.JsonDocument; Node: int64): array of HostCategoryRow;
+begin
+  if Node < 0 then
+    return [];
+  end if;
+  var Items: ArrayList.Buffer of HostCategoryRow := ArrayList.Empty();
+  for Name: string in ['fs', 'console', 'process', 'network', 'pipe', 'other'] do
+    const Entry: int64 := Fields.Field(Doc, Node, Name);
+    if Entry >= 0 then
+      ArrayList.Append(
+        var Items,
+        HostCategoryRow(
+          Name := Name,
+          Calls := IntField(Doc, Entry, 'calls'),
+          Ns := IntField(Doc, Entry, 'ns')
+        )
+      );
+    end if;
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+function ParseStacks(Doc: Json.JsonDocument; Node: int64): array of StackRow;
+begin
+  if Node < 0 then
+    return [];
+  end if;
+  var Items: ArrayList.Buffer of StackRow := ArrayList.Empty();
+  case Doc.GetNode(Node).Value of
+    when Json.JsonValue.ArrayValue(const Rows: array of int64):
+      for Row: int64 in Rows do
+        var Frames: ArrayList.Buffer of string := ArrayList.Empty();
+        const FramesNode: int64 := Fields.Field(Doc, Row, 'frames');
+        if FramesNode >= 0 then
+          case Doc.GetNode(FramesNode).Value of
+            when Json.JsonValue.ArrayValue(const FrameIds: array of int64):
+              for FrameId: int64 in FrameIds do
+                case Doc.GetNode(FrameId).Value of
+                  when Json.JsonValue.StringValue(const Name: string):
+                    ArrayList.Append(var Frames, Name);
+                  when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+                    null;
+                end case;
+              end for;
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+              null;
+          end case;
+        end if;
+
+        ArrayList.Append(
+          var Items,
+          StackRow(
+            Frames := ArrayList.Finish(Frames),
+            SelfNs := IntField(Doc, Row, 'selfNs'),
+            Samples := IntField(Doc, Row, 'samples'),
+            Truncated := IntField(Doc, Row, 'truncated') <> 0
+          )
+        );
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+
+  return Arrays.SortBy(ArrayList.Finish(Items), StackBefore);
+end function;
+
 // Parse raw runtime profile JSON bytes into a sorted Report.
 public function ParseRaw(RawBytes: array of uint8; Base: Report): option of Report;
 begin
@@ -289,63 +794,23 @@ begin
     when Error(_):
       return None;
     when Ok(const Doc: Json.JsonDocument):
-      var Paths: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
-      var Routines: ArrayList.Buffer of RoutineRow := ArrayList.Empty();
       const RoutinesNode: int64 := Fields.Field(Doc, Doc.Root, 'routines');
-      if RoutinesNode >= 0 then
-        case Doc.GetNode(RoutinesNode).Value of
-          when Json.JsonValue.ArrayValue(const Rows: array of int64):
-            for Row: int64 in Rows do
-              ArrayList.Append(
-                var Routines,
-                RoutineRow(
-                  Name := StringField(Doc, Row, 'name'),
-                  FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
-                  Line := IntField(Doc, Row, 'line'),
-                  Calls := IntField(Doc, Row, 'calls'),
-                  SelfNs := IntField(Doc, Row, 'selfNs'),
-                  InclusiveNs := IntField(Doc, Row, 'inclusiveNs'),
-                  HostNs := IntField(Doc, Row, 'hostNs'),
-                  Allocations := IntField(Doc, Row, 'allocations'),
-                  AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
-                  TopCaller := StringField(Doc, Row, 'topCaller')
-                )
-              );
-            end for;
-          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
-            null;
-        end case;
-      end if;
-
-      var Lines: ArrayList.Buffer of LineRow := ArrayList.Empty();
       const LinesNode: int64 := Fields.Field(Doc, Doc.Root, 'lines');
-      if LinesNode >= 0 then
-        case Doc.GetNode(LinesNode).Value of
-          when Json.JsonValue.ArrayValue(const Rows: array of int64):
-            for Row: int64 in Rows do
-              ArrayList.Append(
-                var Lines,
-                LineRow(
-                  FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
-                  Line := IntField(Doc, Row, 'line'),
-                  Routine := StringField(Doc, Row, 'routine'),
-                  SelfNs := IntField(Doc, Row, 'selfNs'),
-                  Allocations := IntField(Doc, Row, 'allocations'),
-                  AllocatedBytes := IntField(Doc, Row, 'allocatedBytes')
-                )
-              );
-            end for;
-          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
-            null;
-        end case;
-      end if;
-
       const Graph: int64 := Fields.Field(Doc, Doc.Root, 'callGraph');
       if (Graph < 0) or (RoutinesNode < 0) or (LinesNode < 0)
         or (Fields.Field(Doc, Doc.Root, 'wallNs') < 0)
       then
         return None;
       end if;
+      var Paths: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+      const Routines: array of RoutineRow := Arrays.SortBy(
+        ParseRoutines(Doc, RoutinesNode, var Paths),
+        RoutineBeforeSelf
+      );
+      const Lines: array of LineRow := Arrays.SortBy(
+        ParseLines(Doc, LinesNode, var Paths),
+        LineBeforeSelf
+      );
       const Complete: Report := Base with
         WallNs := IntField(Doc, Doc.Root, 'wallNs');
         ActiveNs := IntField(Doc, Doc.Root, 'activeNs');
@@ -359,6 +824,9 @@ begin
         PeakResidentBytes := IntField(Doc, Doc.Root, 'peakResidentBytes');
         NativeAllocations := IntField(Doc, Doc.Root, 'nativeAllocations');
         NativeAllocatedBytes := IntField(Doc, Doc.Root, 'nativeAllocatedBytes');
+        NativeFrees := IntField(Doc, Doc.Root, 'nativeFrees');
+        LiveNativeBytes := IntField(Doc, Doc.Root, 'liveNativeBytes');
+        PeakNativeBytes := IntField(Doc, Doc.Root, 'peakNativeBytes');
         ArcRecovered := IntField(Doc, Doc.Root, 'arcRecovered');
         ArcReused := IntField(Doc, Doc.Root, 'arcReused');
         ArcSettles := IntField(Doc, Doc.Root, 'arcSettles');
@@ -366,20 +834,21 @@ begin
         Sampling := IntField(Doc, Doc.Root, 'sampling');
         Samples := IntField(Doc, Doc.Root, 'samples');
         DroppedEdges := IntField(Doc, Doc.Root, 'droppedEdges');
+        DroppedRoutines := IntField(Doc, Doc.Root, 'droppedRoutines');
+        DroppedLines := IntField(Doc, Doc.Root, 'droppedLines');
+        DroppedStacks := IntField(Doc, Doc.Root, 'droppedStacks');
         HeapBeforeCleanupBytes := IntField(Doc, Doc.Root, 'heapBeforeCleanupBytes');
-        GraphJson := if Graph >= 0 then
-          Fields.Render(Doc, Graph)
-        else
-          '[]'
-        end if;
+        HostCategories := ParseCategories(Doc, Fields.Field(Doc, Doc.Root, 'hostCategories'));
+        GraphJson := Fields.Render(Doc, Graph);
+        Stacks := ParseStacks(Doc, Fields.Field(Doc, Doc.Root, 'stacks'));
         ArcCommits := IntField(Doc, Doc.Root, 'arcCommits');
         ArcPublished := IntField(Doc, Doc.Root, 'arcPublished');
         ArcReleased := IntField(Doc, Doc.Root, 'arcReleased');
         HostCalls := IntField(Doc, Doc.Root, 'hostCalls');
         TaskSpawns := IntField(Doc, Doc.Root, 'taskSpawns');
         TaskYields := IntField(Doc, Doc.Root, 'taskYields');
-        Routines := Arrays.SortBy(ArrayList.Finish(Routines), RoutineBefore);
-        Lines := Arrays.SortBy(ArrayList.Finish(Lines), LineBefore);
+        Routines := Routines;
+        Lines := Lines;
       end with;
       return Some(Complete);
   end case;
@@ -406,12 +875,13 @@ public function ReadPhases(Data: Report; Path: string): Report;
 begin
   case ReadDocument(Path) of
     when Some(const Doc: Json.JsonDocument):
+      var Items: array of int64 := [];
+      for Key: string in PhaseNames() do
+        Items := Items + [IntField(Doc, Doc.Root, Key)];
+      end for;
+
       return Data with
-        Phases := [
-          IntField(Doc, Doc.Root, 'parsing'), IntField(Doc, Doc.Root, 'semantics'),
-          IntField(Doc, Doc.Root, 'loweringSsa'), IntField(Doc, Doc.Root, 'optimization'),
-          IntField(Doc, Doc.Root, 'codegen'), IntField(Doc, Doc.Root, 'linking')
-        ];
+        Phases := Items;
       end with;
     when None:
       return Data with
@@ -421,7 +891,89 @@ begin
   end case;
 end function;
 
-// Read the validated summary from a successful profile at Path. Return None on failure.
+function SavedRoutineRow(Doc: Json.JsonDocument; Row: int64): RoutineRow;
+begin
+  const SelfMsNode: int64 := Fields.Field(Doc, Row, 'selfMs');
+  const SelfNs: int64 := if Fields.Field(Doc, Row, 'selfNs') >= 0 then
+    IntField(Doc, Row, 'selfNs')
+  elsif SelfMsNode >= 0 then
+    ParseMsToNs(Fields.Render(Doc, SelfMsNode))
+  else
+    0
+  end if;
+  const InclNs: int64 := if Fields.Field(Doc, Row, 'inclusiveNs') >= 0 then
+    IntField(Doc, Row, 'inclusiveNs')
+  elsif Fields.Field(Doc, Row, 'inclusiveMs') >= 0 then
+    ParseMsToNs(Fields.Render(Doc, Fields.Field(Doc, Row, 'inclusiveMs')))
+  else
+    0
+  end if;
+  return RoutineRow(
+    Name := StringField(Doc, Row, 'name'),
+    FilePath := StringField(Doc, Row, 'file'),
+    Line := IntField(Doc, Row, 'line'),
+    Calls := IntField(Doc, Row, 'calls'),
+    SelfNs := SelfNs,
+    InclusiveNs := InclNs,
+    HostCalls := IntField(Doc, Row, 'hostCalls'),
+    Allocations := IntField(Doc, Row, 'allocations'),
+    AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+    NativeAllocations := IntField(Doc, Row, 'nativeAllocations'),
+    NativeAllocatedBytes := IntField(Doc, Row, 'nativeAllocatedBytes'),
+    Samples := IntField(Doc, Row, 'samples'),
+    TopCaller := StringField(Doc, Row, 'topCaller')
+  );
+end function;
+
+function SavedLineRow(Doc: Json.JsonDocument; Row: int64): LineRow;
+begin
+  const SelfNs: int64 := if Fields.Field(Doc, Row, 'selfNs') >= 0 then
+    IntField(Doc, Row, 'selfNs')
+  elsif Fields.Field(Doc, Row, 'selfMs') >= 0 then
+    ParseMsToNs(Fields.Render(Doc, Fields.Field(Doc, Row, 'selfMs')))
+  else
+    0
+  end if;
+  return LineRow(
+    FilePath := StringField(Doc, Row, 'file'),
+    Line := IntField(Doc, Row, 'line'),
+    Routine := StringField(Doc, Row, 'routine'),
+    SelfNs := SelfNs,
+    Allocations := IntField(Doc, Row, 'allocations'),
+    AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+    Samples := IntField(Doc, Row, 'samples')
+  );
+end function;
+
+function ParseMsToNs(Text: string): int64;
+begin
+  var Whole: int64 := 0;
+  var Frac: int64 := 0;
+  var FracDigits: int64 := 0;
+  var InFrac: boolean := false;
+  for B: uint8 in Text.ToUtf8Bytes() do
+    if B = 46 then
+      InFrac := true;
+    elsif (B >= 48) and (B <= 57) then
+      const Digit: int64 := cast (B - 48) as int64;
+      if not InFrac then
+        Whole := Whole * 10 + Digit;
+      elsif FracDigits < 6 then
+        Frac := Frac * 10 + Digit;
+        FracDigits := FracDigits + 1;
+      end if;
+    end if;
+  end for;
+
+  while FracDigits < 6 do
+    Frac := Frac * 10;
+    FracDigits := FracDigits + 1;
+  end while;
+
+  return Whole * 1000000 + Frac * 1000;
+end function;
+
+// Read the validated data from a successful profile at Path. Return None on failure.
 public function Saved(Path: string): option of Report;
 begin
   case ReadDocument(Path) of
@@ -452,42 +1004,328 @@ begin
         end if;
       end for;
 
+      const Counters: int64 := Fields.Field(Doc, Doc.Root, 'counters');
+      var SavedPhases: array of int64 := [];
+      const PhasesNode: int64 := Fields.Field(Doc, Doc.Root, 'phasesNs');
+      if PhasesNode >= 0 then
+        for Key: string in PhaseNames() do
+          SavedPhases := SavedPhases + [IntField(Doc, PhasesNode, Key)];
+        end for;
+      end if;
+
+      var SavedRoutines: ArrayList.Buffer of RoutineRow := ArrayList.Empty();
+      const RoutinesGroup: int64 := Fields.Field(Doc, Doc.Root, 'routines');
+      if RoutinesGroup >= 0 then
+        const RowsNode: int64 := Fields.Field(Doc, RoutinesGroup, 'rows');
+        if RowsNode >= 0 then
+          case Doc.GetNode(RowsNode).Value of
+            when Json.JsonValue.ArrayValue(const Rows: array of int64):
+              for Row: int64 in Rows do
+                ArrayList.Append(var SavedRoutines, SavedRoutineRow(Doc, Row));
+              end for;
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+              null;
+          end case;
+        end if;
+      end if;
+
+      var SavedLines: ArrayList.Buffer of LineRow := ArrayList.Empty();
+      const LinesGroup: int64 := Fields.Field(Doc, Doc.Root, 'lines');
+      if LinesGroup >= 0 then
+        const RowsNode: int64 := Fields.Field(Doc, LinesGroup, 'rows');
+        if RowsNode >= 0 then
+          case Doc.GetNode(RowsNode).Value of
+            when Json.JsonValue.ArrayValue(const Rows: array of int64):
+              for Row: int64 in Rows do
+                ArrayList.Append(var SavedLines, SavedLineRow(Doc, Row));
+              end for;
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+              null;
+          end case;
+        end if;
+      end if;
+
+      const ActiveNs: int64 := if Fields.Field(Doc, Summary, 'activeNs') >= 0 then
+        IntField(Doc, Summary, 'activeNs')
+      elsif Fields.Field(Doc, Summary, 'activeMs') >= 0 then
+        ParseMsToNs(Fields.Render(Doc, Fields.Field(Doc, Summary, 'activeMs')))
+      else
+        0
+      end if;
+      const HostNs: int64 := if Fields.Field(Doc, Summary, 'hostNs') >= 0 then
+        IntField(Doc, Summary, 'hostNs')
+      elsif Fields.Field(Doc, Summary, 'hostMs') >= 0 then
+        ParseMsToNs(Fields.Render(Doc, Fields.Field(Doc, Summary, 'hostMs')))
+      else
+        0
+      end if;
+
       return Some(
         Report(
           TargetName := StringField(Doc, Target, 'name'),
           TargetKind := StringField(Doc, Target, 'kind'),
+          TargetDigest := StringField(Doc, Target, 'digest'),
           Sampling := IntField(Doc, Summary, 'sampling'),
+          Samples := IntField(Doc, Summary, 'samples'),
           WallNs := IntField(Doc, Summary, 'wallNs'),
+          ActiveNs := ActiveNs,
+          ArcNs := IntField(Doc, Summary, 'arcNs'),
+          HostNs := HostNs,
+          Calls := IntField(Doc, Summary, 'calls'),
+          Allocations := IntField(Doc, Summary, 'allocations'),
           AllocatedBytes := IntField(Doc, Summary, 'allocatedBytes'),
+          LiveHeapBytes := if Counters >= 0 then
+            IntField(Doc, Counters, 'liveHeapBytes')
+          else
+            0
+          end if,
           PeakHeapBytes := IntField(Doc, Summary, 'peakHeapBytes'),
           PeakResidentBytes := IntField(Doc, Summary, 'peakResidentBytes'),
+          NativeAllocations := IntField(Doc, Summary, 'nativeAllocations'),
           NativeAllocatedBytes := IntField(Doc, Summary, 'nativeAllocatedBytes'),
-          ArcNs := IntField(Doc, Summary, 'arcNs')
+          NativeFrees := IntField(Doc, Summary, 'nativeFrees'),
+          LiveNativeBytes := IntField(Doc, Summary, 'liveNativeBytes'),
+          PeakNativeBytes := IntField(Doc, Summary, 'peakNativeBytes'),
+          ArcCommits := IntField(Doc, Summary, 'arcCommits'),
+          ArcPublished := if Counters >= 0 then
+            IntField(Doc, Counters, 'arcPublished')
+          else
+            0
+          end if,
+          ArcReleased := if Counters >= 0 then
+            IntField(Doc, Counters, 'arcReleased')
+          else
+            0
+          end if,
+          ArcRecovered := IntField(Doc, Summary, 'arcRecovered'),
+          ArcReused := IntField(Doc, Summary, 'arcReused'),
+          ArcSettles := IntField(Doc, Summary, 'arcSettles'),
+          ArcSettleNs := IntField(Doc, Summary, 'arcSettleNs'),
+          HostCalls := if Counters >= 0 then
+            IntField(Doc, Counters, 'hostCalls')
+          else
+            0
+          end if,
+          TaskSpawns := if Counters >= 0 then
+            IntField(Doc, Counters, 'taskSpawns')
+          else
+            0
+          end if,
+          TaskYields := if Counters >= 0 then
+            IntField(Doc, Counters, 'taskYields')
+          else
+            0
+          end if,
+          DroppedEdges := IntField(Doc, Summary, 'droppedEdges'),
+          Phases := SavedPhases,
+          Routines := ArrayList.Finish(SavedRoutines),
+          Lines := ArrayList.Finish(SavedLines)
         )
       );
   end case;
 end function;
 
+function MakeEntry(Name: string; Before: int64; After: int64): DeltaEntry;
+begin
+  return DeltaEntry(Name := Name, Before := Before, After := After, Delta := After - Before);
+end function;
+
+function ComputeRoutineDeltas(
+  BaseRows: array of RoutineRow;
+  AfterRows: array of RoutineRow
+): array of RoutineDelta;
+begin
+  var BaseMap: Maps.Table of (string, RoutineRow) := Maps.Empty(Maps.HashText);
+  for Row: RoutineRow in BaseRows do
+    Maps.Set(var BaseMap, Row.Name, Row);
+  end for;
+
+  var Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Diffs: ArrayList.Buffer of RoutineDelta := ArrayList.Empty();
+  for Row: RoutineRow in AfterRows do
+    Maps.Set(var Seen, Row.Name, true);
+    const Prev: RoutineRow := case Maps.TryGet(BaseMap, Row.Name) of
+      when Some(const Found: RoutineRow): Found;
+      when None: RoutineRow(Name := Row.Name);
+    end case;
+    if (Row.SelfNs <> Prev.SelfNs) or (Row.AllocatedBytes <> Prev.AllocatedBytes)
+      or (Row.Calls <> Prev.Calls)
+    then
+      ArrayList.Append(
+        var Diffs,
+        RoutineDelta(
+          Name := Row.Name,
+          BeforeSelfNs := Prev.SelfNs,
+          AfterSelfNs := Row.SelfNs,
+          DeltaSelfNs := Row.SelfNs - Prev.SelfNs,
+          BeforeBytes := Prev.AllocatedBytes,
+          AfterBytes := Row.AllocatedBytes,
+          DeltaBytes := Row.AllocatedBytes - Prev.AllocatedBytes,
+          BeforeCalls := Prev.Calls,
+          AfterCalls := Row.Calls,
+          DeltaCalls := Row.Calls - Prev.Calls
+        )
+      );
+    end if;
+  end for;
+
+  for Row: RoutineRow in BaseRows do
+    if Maps.TryGet(Seen, Row.Name) = None then
+      ArrayList.Append(
+        var Diffs,
+        RoutineDelta(
+          Name := Row.Name,
+          BeforeSelfNs := Row.SelfNs,
+          AfterSelfNs := 0,
+          DeltaSelfNs := -Row.SelfNs,
+          BeforeBytes := Row.AllocatedBytes,
+          AfterBytes := 0,
+          DeltaBytes := -Row.AllocatedBytes,
+          BeforeCalls := Row.Calls,
+          AfterCalls := 0,
+          DeltaCalls := -Row.Calls
+        )
+      );
+    end if;
+  end for;
+
+  return Arrays.SortBy(ArrayList.Finish(Diffs), RoutineDeltaBefore);
+end function;
+
+function LineKey(Row: LineRow): string;
+begin
+  return Row.FilePath + ':' + Diagnostics.FormatDecimal(Row.Line) + ':' + Row.Routine;
+end function;
+
+function ComputeLineDeltas(
+  BaseRows: array of LineRow;
+  AfterRows: array of LineRow
+): array of LineDelta;
+begin
+  var BaseMap: Maps.Table of (string, LineRow) := Maps.Empty(Maps.HashText);
+  for Row: LineRow in BaseRows do
+    Maps.Set(var BaseMap, LineKey(Row), Row);
+  end for;
+
+  var Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Diffs: ArrayList.Buffer of LineDelta := ArrayList.Empty();
+  for Row: LineRow in AfterRows do
+    const Key: string := LineKey(Row);
+    Maps.Set(var Seen, Key, true);
+    const Prev: LineRow := case Maps.TryGet(BaseMap, Key) of
+      when Some(const Found: LineRow): Found;
+      when None: LineRow(FilePath := Row.FilePath, Line := Row.Line, Routine := Row.Routine);
+    end case;
+    if Row.SelfNs <> Prev.SelfNs then
+      ArrayList.Append(
+        var Diffs,
+        LineDelta(
+          FilePath := Row.FilePath,
+          Line := Row.Line,
+          Routine := Row.Routine,
+          BeforeSelfNs := Prev.SelfNs,
+          AfterSelfNs := Row.SelfNs,
+          DeltaSelfNs := Row.SelfNs - Prev.SelfNs
+        )
+      );
+    end if;
+  end for;
+
+  for Row: LineRow in BaseRows do
+    if Maps.TryGet(Seen, LineKey(Row)) = None then
+      ArrayList.Append(
+        var Diffs,
+        LineDelta(
+          FilePath := Row.FilePath,
+          Line := Row.Line,
+          Routine := Row.Routine,
+          BeforeSelfNs := Row.SelfNs,
+          AfterSelfNs := 0,
+          DeltaSelfNs := -Row.SelfNs
+        )
+      );
+    end if;
+  end for;
+
+  return Arrays.SortBy(ArrayList.Finish(Diffs), LineDeltaBefore);
+end function;
+
+// Compute full signed changes between Data and a validated baseline Report.
+public function CompareReports(Data: Report; Base: Report): option of Report;
+begin
+  if (Base.TargetName <> Data.TargetName) or (Base.TargetKind <> Data.TargetKind)
+    or (Base.Sampling <> Data.Sampling)
+  then
+    return None;
+  end if;
+
+  const Core: array of int64 := [
+    Data.WallNs - Base.WallNs,
+    Data.AllocatedBytes - Base.AllocatedBytes,
+    Data.PeakHeapBytes - Base.PeakHeapBytes,
+    Data.PeakResidentBytes - Base.PeakResidentBytes,
+    Data.NativeAllocatedBytes - Base.NativeAllocatedBytes,
+    Data.ArcNs - Base.ArcNs
+  ];
+  const SummaryDeltas: array of DeltaEntry := [
+    MakeEntry('wallNs', Base.WallNs, Data.WallNs),
+    MakeEntry('activeNs', Base.ActiveNs, Data.ActiveNs),
+    MakeEntry('arcNs', Base.ArcNs, Data.ArcNs),
+    MakeEntry('arcSettleNs', Base.ArcSettleNs, Data.ArcSettleNs),
+    MakeEntry('hostNs', Base.HostNs, Data.HostNs),
+    MakeEntry('hostCalls', Base.HostCalls, Data.HostCalls),
+    MakeEntry('calls', Base.Calls, Data.Calls),
+    MakeEntry('allocations', Base.Allocations, Data.Allocations),
+    MakeEntry('allocatedBytes', Base.AllocatedBytes, Data.AllocatedBytes),
+    MakeEntry('peakHeapBytes', Base.PeakHeapBytes, Data.PeakHeapBytes),
+    MakeEntry('peakResidentBytes', Base.PeakResidentBytes, Data.PeakResidentBytes),
+    MakeEntry('nativeAllocations', Base.NativeAllocations, Data.NativeAllocations),
+    MakeEntry('nativeAllocatedBytes', Base.NativeAllocatedBytes, Data.NativeAllocatedBytes),
+    MakeEntry('nativeFrees', Base.NativeFrees, Data.NativeFrees),
+    MakeEntry('liveNativeBytes', Base.LiveNativeBytes, Data.LiveNativeBytes),
+    MakeEntry('peakNativeBytes', Base.PeakNativeBytes, Data.PeakNativeBytes),
+    MakeEntry('arcCommits', Base.ArcCommits, Data.ArcCommits),
+    MakeEntry('arcSettles', Base.ArcSettles, Data.ArcSettles),
+    MakeEntry('arcPublished', Base.ArcPublished, Data.ArcPublished),
+    MakeEntry('arcReleased', Base.ArcReleased, Data.ArcReleased),
+    MakeEntry('arcRecovered', Base.ArcRecovered, Data.ArcRecovered),
+    MakeEntry('arcReused', Base.ArcReused, Data.ArcReused),
+    MakeEntry('taskSpawns', Base.TaskSpawns, Data.TaskSpawns),
+    MakeEntry('taskYields', Base.TaskYields, Data.TaskYields),
+    MakeEntry('samples', Base.Samples, Data.Samples),
+    MakeEntry('droppedEdges', Base.DroppedEdges, Data.DroppedEdges)
+  ];
+  var PhaseDeltas: array of DeltaEntry := [];
+  const Names: array of string := PhaseNames();
+  if (Base.Phases.Length() = Names.Length()) and (Data.Phases.Length() = Names.Length()) then
+    for I: int64 := 0 to Names.Length() - 1 do
+      PhaseDeltas := PhaseDeltas + [MakeEntry(Names[I], Base.Phases[I], Data.Phases[I])];
+    end for;
+  end if;
+
+  return Some(
+    Data with
+      Deltas := Core;
+      Compare := Some(
+        Comparison(
+          BeforeDigest := Base.TargetDigest,
+          AfterDigest := Data.TargetDigest,
+          SummaryDeltas := SummaryDeltas,
+          PhaseDeltas := PhaseDeltas,
+          RoutineDeltas := ComputeRoutineDeltas(Base.Routines, Data.Routines),
+          LineDeltas := ComputeLineDeltas(Base.Lines, Data.Lines)
+        )
+      );
+    end with
+  );
+end function;
+
 // Return Data with signed changes from Path, or None for incompatible reports.
 public function CompareWith(Data: Report; Path: string): option of Report;
 begin
-  case Saved(Path) of
-    when Some(const Base: Report) if (Base.TargetName = Data.TargetName)
-      and (Base.TargetKind = Data.TargetKind) and (Base.Sampling = Data.Sampling):
-      return Some(
-        Data with
-          Deltas := [
-            Data.WallNs - Base.WallNs,
-            Data.AllocatedBytes - Base.AllocatedBytes,
-            Data.PeakHeapBytes - Base.PeakHeapBytes,
-            Data.PeakResidentBytes - Base.PeakResidentBytes,
-            Data.NativeAllocatedBytes - Base.NativeAllocatedBytes,
-            Data.ArcNs - Base.ArcNs
-          ];
-        end with
-      );
-    when Some(_), None:
-      return None;
+  return case Saved(Path) of
+    when Some(const Base: Report): CompareReports(Data, Base);
+    when None: None;
   end case;
 end function;
 

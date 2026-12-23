@@ -67,7 +67,7 @@ begin
 
     if Found <> Sites.Length() then
       return Error(
-        'Cannot append an argument to an implicit call. Use --edits for explicit caller changes.'
+        'Cannot append an argument to an implicit call. Use --plan for explicit caller changes.'
       );
     end if;
   end for;

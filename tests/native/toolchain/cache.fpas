@@ -277,8 +277,8 @@ begin
     ['debug', 'member/app.fpasproj', '--command', 'continue'],
     0
   );
-  discard Harness.Compiler(Work.Directory, ['profile', 'member/app.fpasproj'], 0);
-  discard Harness.Compiler(Work.Directory, ['profile', 'member/app.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['profile', 'run', 'member/app.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['profile', 'run', 'member/app.fpasproj'], 0);
   Assert.Equal(1, Records(Cache, '.profile'));
   CheckNativeRecords(Cache, '.profile');
 end procedure;

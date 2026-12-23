@@ -7,7 +7,7 @@ begin
   return '';
 end function;
 
-// Start phase Next and return the previous phase. The CLI installs the timer for profile-self.
+// Start phase Next and return the previous phase. The CLI installs the timer for profile self.
 public var Switch: function(Next: string): string := Inactive;
 
 end unit;

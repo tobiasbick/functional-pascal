@@ -44,7 +44,7 @@ The selection limits which cases run. A valid selection can have zero cases.
 ```sh
 fpas edit shared.fpas --replace "Value: int64 := 7" --with "Value: int64 := 8" --dry-run --json > edits.json
 fpas test suite.workspace --affected --plan edits.json --list
-fpas refactor validate suite.workspace --edits edits.json > checked.json
+fpas refactor validate suite.workspace --plan edits.json > checked.json
 fpas refactor apply --plan checked.json
 fpas test suite.workspace --affected --plan checked.json
 ```

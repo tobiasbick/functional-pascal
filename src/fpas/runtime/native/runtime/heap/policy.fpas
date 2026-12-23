@@ -196,10 +196,15 @@ begin
     return cast 0 as uint64;
   end if;
   const Current: Mem.Address := Threads.Current();
-  const LocalPages: boolean := (Current <> Mem.NullAddress) and (State.Monitor() = Mem.NullAddress);
+  const LocalPages: boolean := Current <> Mem.NullAddress;
   if LocalPages then
     const Fast: uint64 := Local.Allocate(Current, Heap, Kind, Length, Payload);
     if Fast <> cast 0 as uint64 then
+      const Monitor: Mem.Address := State.Monitor();
+      if Monitor <> Mem.NullAddress then
+        Profile.Allocate(Monitor, Tasks.Current(), Payload + Layout.ObjectFields);
+      end if;
+
       return Fast;
     end if;
   end if;

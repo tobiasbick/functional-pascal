@@ -649,13 +649,62 @@ begin
   return Parents;
 end function;
 
+function IsInternalCommand(Spec: Cli.Command): boolean;
+begin
+  return (Spec.Parent = ['runtime'])
+    and (Spec.Name in ['index', 'std-units', 'std-archive']);
+end function;
+
+function DefaultFormat(Spec: Cli.Command): string;
+begin
+  if (Spec.Parent = ['refactor'])
+    or ((Spec.Parent = ['query']) and not (Spec.Name in ['outline', 'dependencies']))
+  then
+    return 'json';
+  end if;
+
+  return 'text';
+end function;
+
 function CommandEntryJson(Spec: Cli.Command): string;
 begin
+  var Extra: string := ',"defaultFormat":' + Json.Quote(DefaultFormat(Spec));
+  if IsInternalCommand(Spec) then
+    Extra := Extra + ',"internal":true';
+  end if;
+
   return '{"path":' + JsonArray(Spec.Parent + [Spec.Name]) +
     ',"description":' + Json.Quote(Spec.Description) +
+    Extra +
     ',"arguments":' + ArgumentList(Spec.Arguments) +
     ',"options":' + OptionList(Spec.Options) +
     ',"examples":' + JsonArray(Spec.Examples) + '}';
+end function;
+
+function CommandSummaryJson(Spec: Cli.Command): string;
+begin
+  return '{"path":' + JsonArray(Spec.Parent + [Spec.Name]) +
+    ',"description":' + Json.Quote(Spec.Description) +
+    ',"defaultFormat":' + Json.Quote(DefaultFormat(Spec)) + '}';
+end function;
+
+function MatchesPrefix(Spec: Cli.Command; Prefix: array of string): boolean;
+begin
+  if Prefix.Length() = 0 then
+    return true;
+  end if;
+  const Full: array of string := Spec.Parent + [Spec.Name];
+  if Full.Length() < Prefix.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Prefix.Length() - 1 do
+    if Full[I] <> Prefix[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
 end function;
 
 // Emit compact generated help for the selected command in Words.
@@ -728,27 +777,50 @@ begin
   Console.WriteLn(Body);
 end procedure;
 
-// Emit the full machine-readable CLI command and option catalog as JSON.
-public procedure SchemaJson(App: Cli.Application);
+// Emit the machine-readable CLI catalog, optionally compacted or filtered to FilterPath.
+public procedure SchemaJson(App: Cli.Application; Summary: boolean; FilterPath: array of string);
 begin
   var Commands: array of string := [];
   for Spec: Cli.Command in App.Subcommands do
-    Commands := Commands + [CommandEntryJson(Spec)];
+    if not MatchesPrefix(Spec, FilterPath) then
+      continue;
+    end if;
+
+    if Summary and IsInternalCommand(Spec) then
+      continue;
+    end if;
+
+    Commands := Commands + [
+      if Summary then
+        CommandSummaryJson(Spec)
+      else
+        CommandEntryJson(Spec)
+      end if
+    ];
   end for;
 
+  const Globals: string := if Summary or (FilterPath.Length() > 0) then
+    ''
+  else
+    ',"globalOptions":' + OptionList(App.GlobalOptions)
+  end if;
   Console.WriteLn(
     JsonHeader + ',"command":"schema","status":"ok","diagnostics":[]' +
-    ',"globalOptions":' + OptionList(App.GlobalOptions) +
+    ',"exitCodes":{"0":"success","1":"error","2":"usage","124":"timeout"}' +
+    Globals +
     ',"commands":[' + Strings.Join(Commands, ',') + ']}'
   );
 end procedure;
 
-// Print the full CLI command tree as aligned text.
-public procedure SchemaText(App: Cli.Application);
+// Print the CLI command tree as aligned text, optionally compacted or filtered to FilterPath.
+public procedure SchemaText(App: Cli.Application; Summary: boolean; FilterPath: array of string);
 begin
   const Color: boolean := OutputColorEnabled();
   Console.WriteLn(Paint(Color, '1;36', 'Commands:'));
   for Spec: Cli.Command in App.Subcommands do
+    if not MatchesPrefix(Spec, FilterPath) or (Summary and IsInternalCommand(Spec)) then
+      continue;
+    end if;
     const Label: string := App.Root.Name + ' ' + Strings.Join(Spec.Parent + [Spec.Name], ' ');
     var Pad: string := '';
     for Count: int64 := Label.Length() + 1 to 30 do

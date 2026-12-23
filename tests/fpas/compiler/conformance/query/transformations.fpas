@@ -204,8 +204,8 @@ begin
     0
   );
   Harness.Write(Root, 'callers.json', Edit.Output);
-  discard Run(Root, ['validate', 'suite.workspace', '--edits', 'callers.json'], 1);
-  Save(Root, Signature + ['--edits', 'callers.json', '--fmt']);
+  discard Run(Root, ['validate', 'suite.workspace', '--plan', 'callers.json'], 1);
+  Save(Root, Signature + ['--plan', 'callers.json', '--fmt']);
   const Manifest: string := Read(Root, 'lib.fpasproj');
   Harness.Write(Root, 'lib.fpasproj', Manifest + #10);
   Assert.ContainsText('stale_plan', Apply(Root, 1));
@@ -247,6 +247,14 @@ begin
   );
   discard Apply(Root, 0);
   Assert.ContainsText('procedure Helper();', Read(Root, 'demo.fpas'));
+
+  const Direct: string := Run(
+    Root,
+    ['add-use', 'demo.fpas', '--unit', 'Std.Console', '--alias', 'DirectConsole', '--apply'],
+    0
+  );
+  Assert.ContainsText('"status":"applied"', Direct);
+  Assert.ContainsText('uses Std.Console as DirectConsole;', Read(Root, 'demo.fpas'));
 end procedure;
 
 @Test.Fact

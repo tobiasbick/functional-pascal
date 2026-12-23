@@ -6,6 +6,17 @@ uses Native.Runtime.Addressing as Addressing;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function RawMalloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+public procedure RawFree(Base: Mem.Address) external CRT name 'free';
+
 #if target.os = 'windows'
 library Kernel32
   windows 'kernel32.dll';
@@ -56,14 +67,74 @@ function WriteFile(
 @Rt.Routine
 function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
 
-// Write Count bytes at Data to the configured UTF-16 path and close the handle.
 @Rt.Routine
-public procedure WriteReport(
+function FileAttrs(Path: Mem.Address): uint32 external Kernel32 name 'GetFileAttributesW';
+
+@Rt.Routine
+function MoveReplace(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Flags: uint32
+): int32 external Kernel32 name 'MoveFileExW';
+
+// Return true if Path exists on disk.
+@Rt.Routine
+public function FileExists(Path: Mem.Address): boolean;
+begin
+  if Path = Mem.NullAddress then
+    return false;
+  end if;
+
+  return FileAttrs(Path) <> cast 4294967295 as uint32;
+end function;
+
+// Atomically replace Destination with Source.
+@Rt.Routine
+public function ReplaceFile(Source: Mem.Address; Destination: Mem.Address): boolean;
+begin
+  return MoveReplace(Source, Destination, cast 1 as uint32) <> cast 0 as int32;
+end function;
+
+// Allocate a UTF-16 copy of Path with an ASCII Suffix appended. Caller releases with RawFree.
+@Rt.Routine
+public function AppendSuffix(Path: Mem.Address; Suffix: Mem.Address): Mem.Address;
+begin
+  var BaseLen: uint64 := cast 0 as uint64;
+  while (Mem.LoadU8(Path, BaseLen * cast 2 as uint64) <> cast 0 as uint8)
+    or (Mem.LoadU8(Path, BaseLen * cast 2 as uint64 + cast 1 as uint64) <> cast 0 as uint8) do
+    BaseLen := BaseLen + cast 1 as uint64;
+  end while;
+  var SufLen: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Suffix, SufLen) <> cast 0 as uint8 do
+    SufLen := SufLen + cast 1 as uint64;
+  end while;
+  const Out: Mem.Address := RawMalloc((BaseLen + SufLen + cast 1 as uint64) * cast 2 as uint64);
+  if Out = Mem.NullAddress then
+    return Out;
+  end if;
+
+  Mem.Copy(Out, Path, BaseLen * cast 2 as uint64);
+  var I: uint64 := cast 0 as uint64;
+  while I < SufLen do
+    Mem.StoreU8(Out, (BaseLen + I) * cast 2 as uint64, Mem.LoadU8(Suffix, I));
+    Mem.StoreU8(Out, (BaseLen + I) * cast 2 as uint64 + cast 1 as uint64, cast 0 as uint8);
+    I := I + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU8(Out, (BaseLen + SufLen) * cast 2 as uint64, cast 0 as uint8);
+  Mem.StoreU8(Out, (BaseLen + SufLen) * cast 2 as uint64 + cast 1 as uint64, cast 0 as uint8);
+  return Out;
+end function;
+
+// Write Count bytes at Data to the configured UTF-16 path and close the handle.
+// Return false if opening, writing, or closing fails.
+@Rt.Routine
+public function WriteReport(
   Path: Mem.Address;
   Data: Mem.Address;
   Count: uint64;
   Scratch: Mem.Address
-);
+): boolean;
 begin
   const Handle: Mem.Address := CreateFile(
     Path,
@@ -75,10 +146,11 @@ begin
     Mem.NullAddress
   );
   if Mem.AddressBits(Handle) = cast 18446744073709551615 as uint64 then
-    return;
+    return false;
   end if;
 
   var Offset: uint64 := cast 0 as uint64;
+  var Good: boolean := true;
   while Offset < Count do
     const Remaining: uint64 := Count - Offset;
     const Chunk: uint32 := if Remaining > cast 1073741824 as uint64 then
@@ -94,18 +166,21 @@ begin
       Mem.NullAddress
     ) = cast 0 as int32
     then
+      Good := false;
       break;
     end if;
     const Written: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64) and cast 4294967295 as uint64;
-    if Written = cast 0 as uint64 then
+    if (Written = cast 0 as uint64) or (Written > cast Chunk as uint64) then
+      Good := false;
       break;
     end if;
 
     Offset := Offset + Written;
   end while;
 
-  discard CloseHandle(Handle);
-end procedure;
+  const Closed: boolean := CloseHandle(Handle) <> cast 0 as int32;
+  return Good and Closed and (Offset = Count);
+end function;
 #else
 library LibC
   linux 'libc.so.6';
@@ -140,24 +215,96 @@ function Write(
 @Rt.Routine
 function Close(File: Mem.Address): int32 external LibC name 'fclose';
 
-// Write Count bytes at Data to Path and close the stream. Linux needs no Scratch space.
 @Rt.Routine
-public procedure WriteReport(
+function Access(Path: Mem.Address; Mode: int32): int32 external LibC name 'access';
+
+@Rt.Routine
+function Rename(Source: Mem.Address; Destination: Mem.Address): int32 external LibC name 'rename';
+
+// Return true if Path exists on disk.
+@Rt.Routine
+public function FileExists(Path: Mem.Address): boolean;
+begin
+  if Path = Mem.NullAddress then
+    return false;
+  end if;
+
+  return Access(Path, cast 0 as int32) = cast 0 as int32;
+end function;
+
+// Atomically replace Destination with Source.
+@Rt.Routine
+public function ReplaceFile(Source: Mem.Address; Destination: Mem.Address): boolean;
+begin
+  return Rename(Source, Destination) = cast 0 as int32;
+end function;
+
+// Allocate a UTF-8 copy of Path with an ASCII Suffix appended. Caller releases with RawFree.
+@Rt.Routine
+public function AppendSuffix(Path: Mem.Address; Suffix: Mem.Address): Mem.Address;
+begin
+  var BaseLen: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Path, BaseLen) <> cast 0 as uint8 do
+    BaseLen := BaseLen + cast 1 as uint64;
+  end while;
+  var SufLen: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Suffix, SufLen) <> cast 0 as uint8 do
+    SufLen := SufLen + cast 1 as uint64;
+  end while;
+  const Out: Mem.Address := RawMalloc(BaseLen + SufLen + cast 1 as uint64);
+  if Out = Mem.NullAddress then
+    return Out;
+  end if;
+
+  Mem.Copy(Out, Path, BaseLen);
+  Mem.Copy(Addressing.At(Out, BaseLen), Suffix, SufLen);
+  Mem.StoreU8(Out, BaseLen + SufLen, cast 0 as uint8);
+  return Out;
+end function;
+
+// Write Count bytes at Data to Path and close the stream. Linux needs no Scratch space.
+// Return false if opening, writing, or closing fails.
+@Rt.Routine
+public function WriteReport(
   Path: Mem.Address;
   Data: Mem.Address;
   Count: uint64;
   Scratch: Mem.Address
-);
+): boolean;
 begin
   const Stream: Mem.Address := Open(Path, Mem.Text('wb'));
   if Stream = Mem.NullAddress then
-    return;
+    return false;
   end if;
 
-  discard Write(Data, cast 1 as uint64, Count, Stream);
-  discard Close(Stream);
-end procedure;
+  var Offset: uint64 := cast 0 as uint64;
+  var Good: boolean := true;
+  while Offset < Count do
+    const Written: uint64 := Write(
+      Addressing.At(Data, Offset),
+      cast 1 as uint64,
+      Count - Offset,
+      Stream
+    );
+    if Written = cast 0 as uint64 then
+      Good := false;
+      break;
+    end if;
+
+    Offset := Offset + Written;
+  end while;
+
+  const Closed: boolean := Close(Stream) = cast 0 as int32;
+  return Good and Closed and (Offset = Count);
+end function;
 #endif
+// Create or truncate Path as an empty marker file.
+@Rt.Routine
+public procedure TouchFile(Path: Mem.Address);
+begin
+  const Scratch: Mem.Address := Mem.Stack(16);
+  discard WriteReport(Path, Scratch, cast 0 as uint64, Scratch);
+end procedure;
 
 end unit;
 

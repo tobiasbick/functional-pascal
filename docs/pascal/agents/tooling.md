@@ -52,7 +52,7 @@ See [projects and workspaces](../program-structure/projects.md) and [compiler in
 
 | Task | Command | Read |
 | --- | --- | --- |
-| List global or command options | `fpas --help` or `fpas test --help` | [Command help](../program-structure/cli.md#command-help) |
+| List global or command options | `fpas --help`, `fpas schema --summary --json`, or `fpas schema COMMAND --json` | [Command help](../program-structure/cli.md#command-help) |
 | Read the agent reference | `fpas doc language` | [Agent reference](README.md) |
 | Find SDK declarations by name, type, or comment | `fpas doc --search read --json --limit 10` | [SDK search](../program-structure/api-lookup.md#search-the-sdk) |
 | Explain a compiler or runtime diagnostic | `fpas doc FP5206 --json` | [Diagnostic explanations](../program-structure/diagnostics.md#explain-a-diagnostic) |
@@ -61,7 +61,7 @@ See [projects and workspaces](../program-structure/projects.md) and [compiler in
 | Create a project in a new directory | `fpas init project Demo` | [Starter projects](../program-structure/cli.md#creating-a-starter-project) |
 | Check all sources and get diagnostics | `fpas check --json fpas.workspace` | [Compiler diagnostics](../program-structure/diagnostics.md) |
 | Select a named workspace project | `fpas check --project NAME fpas.workspace` | [Workspace selection](../program-structure/projects.md#selecting-one-workspace-project) |
-| Build and run a program | `fpas run --stdin=null --timeout-ms 30000 --json app.fpasproj -- input.txt` | [Running a program](../program-structure/cli.md#running-a-program) |
+| Build and run a program | `fpas run --stdin-mode=null --timeout-ms 30000 --json app.fpasproj -- input.txt` | [Running a program](../program-structure/cli.md#running-a-program) |
 | Preview compiler-provided edits | `fpas check --fix --dry-run --json main.fpas` | [Diagnostic corrections](../program-structure/checking.md#applying-diagnostic-corrections) |
 | Format a project or check its layout | `fpas fmt app.fpasproj` or `fpas fmt --check --list app.fpasproj` | [Formatting](../program-structure/formatting.md) |
 | Preview formatting changes as a unified diff | `fpas fmt --diff main.fpas` | [Formatting](../program-structure/formatting.md#command-line) |
@@ -83,15 +83,15 @@ See [projects and workspaces](../program-structure/projects.md) and [compiler in
 | Search declarations and inspect references, types, or callers | `fpas query find fpas.workspace --name ReadText` | [Source queries](../program-structure/source-queries.md) |
 | Read an initializer type even when a binding is wrong | `fpas query type main.fpas --file main.fpas --line 4 --column 27` | [Checked types](../program-structure/source-queries.md#querying-a-checked-type) |
 | Find completions and expected types in incomplete source | `fpas query complete app.fpasproj --file main.fpas --line 5 --column 18` | [Source completion](../program-structure/source-queries.md#completing-incomplete-source) |
-| Create a unit or test | `fpas new unit App.Clock --project app.fpasproj` and `fpas new test Tests.Clock --project tests.fpasproj` | [Create files](../program-structure/editing.md) |
+| Create a unit or test | `fpas new unit App.Clock --project-file app.fpasproj` and `fpas new test Tests.Clock --project-file tests.fpasproj` | [Create files](../program-structure/editing.md) |
 | Preview a text change | `fpas edit main.fpas --replace Draft --with Ready --dry-run --json` | [Apply a preview](../program-structure/editing.md#save-and-apply-a-preview) |
 | Change a declaration | `fpas refactor replace fpas.workspace --symbol Demo.Read --stdin` | [Check callers](../program-structure/transformations.md) |
-| Check an edit plan | `fpas refactor validate fpas.workspace --edits edits.json --fmt` | [Validate edits](../program-structure/transformations.md#check-a-set-of-edits) |
+| Check an edit plan | `fpas refactor validate fpas.workspace --plan edits.json --fmt` | [Validate edits](../program-structure/transformations.md#check-a-set-of-edits) |
 | Preview a rename | `fpas refactor rename fpas.workspace --symbol Demo.Read --new-name Load` | [Refactoring](../program-structure/refactoring.md#previewing-a-rename) |
 | Stop when a local has a specific value | `fpas debug app.fpasproj --command "break main.fpas:42 if Count = 2" --command continue --command "locals --filter Count"` | [Debugger commands](../program-structure/debugging.md#commands) |
-| Compare profiles | `fpas profile-compare --json before.json after.json` | [Comparison](../program-structure/profiling.md#compare-two-reports) |
-| Measure compiler phases and memory | `fpas profile-self --sample --json app.fpasproj` | [Compiler profiling](../program-structure/profiling.md#profile-the-compiler) |
-| Measure time, allocations and ARC | `fpas profile --json app.fpasproj` | [Profiling](../program-structure/profiling.md) |
+| Compare profiles | `fpas profile compare --json before.json after.json` | [Comparison](../program-structure/profiling.md#compare-two-reports) |
+| Measure compiler phases and memory | `fpas profile self --sample --json app.fpasproj` | [Compiler profiling](../program-structure/profiling.md#profile-the-compiler) |
+| Measure time, allocations and ARC | `fpas profile run --json app.fpasproj` | [Profiling](../program-structure/profiling.md) |
 | Record compiler and runtime baselines | `fpas build benchmarks/benchmarks.fpasproj` | [Benchmarks](../program-structure/benchmarks.md) <!-- repository-only --> |
 | Inspect build and analysis caches | `fpas cache show --json fpas.workspace` | [Cache commands](../program-structure/cache.md) |
 
@@ -121,10 +121,10 @@ Create a `tests/` directory. Save this complete manifest as `tests/tests.fpaspro
 ```
 
 Run these commands from the parent of `tests/`.
-`fpas new test --project` requires an existing manifest. It creates the test unit.
+`fpas new test --project-file` requires an existing manifest. It creates the test unit.
 
 ```sh
-fpas new test Tests.Smoke --project tests/tests.fpasproj
+fpas new test Tests.Smoke --project-file tests/tests.fpasproj
 fpas test --list tests/tests.fpasproj
 fpas test tests/tests.fpasproj
 ```

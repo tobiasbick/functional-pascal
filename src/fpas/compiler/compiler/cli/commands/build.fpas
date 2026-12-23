@@ -36,14 +36,14 @@ var Optimization: uint64 := 0;
 var Generation: uint64 := 0;
 var Linking: uint64 := 0;
 
-// Enable phase timing only for a build launched by profile-self.
+// Enable phase timing only for a build launched by profile self.
 procedure StartPhases();
 begin
   case Process.Environment('FPAS_PROFILE_PHASES') of
-    when Ok(const Path: string):
+    when Ok(const Path: string) if Path <> '':
       Destination := Path;
       Phases.Switch := SwitchPhase;
-    when Error(_):
+    when Ok(_), Error(_):
       null;
   end case;
 end procedure;
@@ -93,7 +93,7 @@ begin
     ',"optimization":' + SourceDiagnostics.FormatDecimal(cast Optimization as int64) +
     ',"codegen":' + SourceDiagnostics.FormatDecimal(cast Generation as int64) +
     ',"linking":' + SourceDiagnostics.FormatDecimal(cast Linking as int64) + '}';
-  discard File.CreateBytes(Destination, Body.ToUtf8Bytes()).Unwrap();
+  discard File.CreateBytes(Destination, Body.ToUtf8Bytes());
 end procedure;
 
 // Run Call in Member when selected, using compiler Exe and diagnostic mode JsonMode.

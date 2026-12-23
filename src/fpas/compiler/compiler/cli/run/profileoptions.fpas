@@ -8,11 +8,118 @@ uses Compiler.Cli.Run.Profiler as Profiler;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 
+// Return the parent command specification for profiling operations.
+public function ParentCommand(): Cli.Command;
+begin
+  return Cli.Command(
+    Name := 'profile',
+    Description := 'Profile programs, profile the compiler, or compare saved reports.',
+    Examples := [
+      'fpas profile run hello.fpas',
+      'fpas profile self --sample',
+      'fpas profile compare before.json after.json'
+    ]
+  );
+end function;
+
 // Return the command for a compiler build when SelfBuild is true or a program run otherwise.
 public function ProgramCommand(SelfBuild: boolean): Cli.Command;
 begin
+  const CommonOptions: array of Cli.OptionSpec := [
+    Cli.OptionSpec(
+      Name := '--dry-run',
+      Description := 'Preview the output path without executing the program.'
+    ),
+    Cli.OptionSpec(Name := '--sample', Description := 'Sample the stack at runtime events.'),
+    Cli.OptionSpec(
+      Name := '--compare', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+      Description := 'Compare with a saved JSON profile.'
+    ),
+    Cli.OptionSpec(
+      Name := '--format',
+      Kind := Cli.OptionKind.Text,
+      ValueName := 'FORMAT',
+      Choices := ['text', 'json', 'folded'],
+      DefaultValue := Some('text'),
+      Description := 'Output format: text, json, or folded (flamegraph stacks).'
+    ),
+    Cli.OptionSpec(
+      Name := '--sort',
+      Kind := Cli.OptionKind.Text,
+      ValueName := 'KEY',
+      Choices := ['self', 'inclusive', 'allocations', 'bytes', 'native-bytes', 'calls', 'host'],
+      DefaultValue := Some('self'),
+      Description := 'Sort routine rows by self, inclusive, allocations, bytes, native-bytes, calls, or host.'
+    ),
+    Cli.OptionSpec(
+      Name := '--filter',
+      Kind := Cli.OptionKind.Text,
+      ValueName := 'TEXT',
+      DefaultValue := Some(''),
+      Description := 'Include only routines and lines matching TEXT (ASCII case-insensitive).'
+    ),
+    Cli.OptionSpec(
+      Name := '--min-percent',
+      Kind := Cli.OptionKind.Integer,
+      ValueName := 'N',
+      DefaultValue := Some('0'),
+      Description := 'Exclude rows below N percent of active time (0 to 100).'
+    ),
+    Cli.OptionSpec(
+      Name := '--runs',
+      Kind := Cli.OptionKind.Integer,
+      ValueName := 'N',
+      DefaultValue := Some('1'),
+      Description := 'Measured runs to perform (1 to 20). Reports the median-wall-time run.'
+    ),
+    Cli.OptionSpec(
+      Name := '--warmup',
+      Kind := Cli.OptionKind.Integer,
+      ValueName := 'N',
+      DefaultValue := Some('0'),
+      Description := 'Unmeasured warmup runs to perform before measurement (0 to 5).'
+    ),
+    Cli.OptionSpec(
+      Name := '--output', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+      Description := 'Save the report to FILE and relay program streams. Incompatible with --json.'
+    ),
+    Cli.OptionSpec(
+      Name := '--limit',
+      Kind := Cli.OptionKind.Integer,
+      ValueName := 'N',
+      DefaultValue := Some('20'),
+      Description := 'Maximum routine, line, and stack rows to include (1 to 200).'
+    ),
+    Cli.OptionSpec(
+      Name := '--summary',
+      Description := 'In JSON mode, omit routine, line, stack, and callGraph row arrays.'
+    ),
+    Cli.OptionSpec(
+      Name := '--timeout-ms',
+      Kind := Cli.OptionKind.Integer,
+      ValueName := 'MS',
+      DefaultValue := if SelfBuild then
+        Some('600000')
+      else
+        Some('120000')
+      end if,
+      Description := 'Execution limit in milliseconds. Use 0 to disable.'
+    )
+  ];
+  const ModeOption: Cli.OptionSpec := if SelfBuild then
+    Cli.OptionSpec(
+      Name := '--release',
+      Description := 'Pass --release to the profiled compiler build.'
+    )
+  else
+    Cli.OptionSpec(
+      Name := '--dev',
+      Description := 'Build without whole-program optimizations.'
+    )
+  end if;
   const ProfileProgram: Cli.Command := Cli.Command(
-    Name := 'profile',
+    Name := 'run',
+    Parent := ['profile'],
     Description := 'Profile execution time, allocations, ARC, and host calls.',
     Arguments := [
       Cli.ArgumentSpec(Name := 'INPUT', Description := 'Path to a program source or project.'),
@@ -21,44 +128,13 @@ begin
         Description := 'Passed to the program. Use -- before a value that starts with a hyphen.'
       )
     ],
-    Options := [
-      Cli.OptionSpec(
-        Name := '--dry-run',
-        Description := 'Preview the output path without executing the program.'
-      ),
-      Cli.OptionSpec(Name := '--sample', Description := 'Sample the stack at runtime events.'),
-      Cli.OptionSpec(
-        Name := '--compare', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
-        Description := 'Compare with a saved JSON profile.'
-      ),
-      Cli.OptionSpec(
-        Name := '--output', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
-        Description := 'Save the JSON report and relay program streams. Incompatible with --json.'
-      ),
-      Cli.OptionSpec(
-        Name := '--top',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('20'),
-        Description := 'Maximum routine and line rows to include (1 to 200).'
-      ),
-      Cli.OptionSpec(
-        Name := '--timeout-ms',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'MS',
-        DefaultValue := if SelfBuild then
-          Some('600000')
-        else
-          Some('120000')
-        end if,
-        Description := 'Execution limit in milliseconds. Use 0 to disable.'
-      )
-    ],
+    Options := CommonOptions + [ModeOption],
     Examples := [
-      'fpas profile hello.fpas',
-      'fpas profile --json app.fpasproj -- input.txt',
-      'fpas profile --output profile.json --top 25 app.fpasproj -- input.txt',
-      'fpas profile --timeout-ms 30000 hello.fpas'
+      'fpas profile run hello.fpas',
+      'fpas profile run --json app.fpasproj -- input.txt',
+      'fpas profile run --format folded --output profile.folded app.fpasproj',
+      'fpas profile run --sort bytes --filter Parser app.fpasproj',
+      'fpas profile run --runs 5 --warmup 1 --json hello.fpas'
     ]
   );
   if not SelfBuild then
@@ -66,7 +142,7 @@ begin
   end if;
 
   return ProfileProgram with
-    Name := 'profile-self';
+    Name := 'self';
     Description := 'Profile this compiler during an uncached native build.';
     Arguments := [
       Cli.ArgumentSpec(
@@ -75,21 +151,55 @@ begin
         Description := 'Program or project. Defaults to the compiler project.'
       )
     ];
-    Examples := ['fpas profile-self --sample', 'fpas profile-self --json hello.fpas'];
+    Examples := [
+      'fpas profile self --sample',
+      'fpas profile self --release --json hello.fpas'
+    ];
   end with;
+end function;
+
+// Return the command specification for comparing two saved profile reports.
+public function CompareCommand(): Cli.Command;
+begin
+  return Cli.Command(
+    Name := 'compare',
+    Parent := ['profile'],
+    Description := 'Compare two saved JSON profiles without running the target.',
+    Arguments := [
+      Cli.ArgumentSpec(Name := 'BEFORE', Description := 'Baseline JSON profile.'),
+      Cli.ArgumentSpec(Name := 'AFTER', Description := 'New JSON profile.')
+    ],
+    Options := [
+      Cli.OptionSpec(
+        Name := '--limit',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'N',
+        DefaultValue := Some('20'),
+        Description := 'Maximum routine and line delta rows to include (1 to 200).'
+      ),
+      Cli.OptionSpec(
+        Name := '--output', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+        Description := 'Save the comparison report to FILE. Incompatible with --json.'
+      )
+    ],
+    Examples := [
+      'fpas profile compare before.json after.json',
+      'fpas profile compare --json --limit 10 before.json after.json'
+    ]
+  );
 end function;
 
 // Validate a profile request before launching the program.
 public procedure ExecuteProfile(Call: Cli.Invocation; Exe: string; JsonMode: boolean);
 begin
-  const SelfBuild: boolean := Call.CommandName = 'profile-self';
+  const SelfBuild: boolean := Call.CommandName = 'self';
   const Words: array of string := if SelfBuild and (Call.Arguments.Length() = 0) then
     ['src/fpas/compiler/fpas.fpasproj']
   else
     Call.Arguments
   end if;
   const Timeout: int64 := Options.IntegerOption(Call, '--timeout-ms');
-  if (Timeout < 0) or (Words[0] = '') then
+  if (Words.Length() = 0) or (Timeout < 0) or (Words[0] = '') then
     Options.UsageError(
       Call.CommandPath,
       'Use a program path and a nonnegative --timeout-ms.',
@@ -97,12 +207,44 @@ begin
     );
     return;
   end if;
-  const TopLimit: int64 := Options.IntegerOption(Call, '--top');
-  if (TopLimit < 1) or (TopLimit > 200) then
-    Options.UsageError(Call.CommandPath, '--top must be between 1 and 200.', JsonMode);
+  const RowLimit: int64 := Options.IntegerOption(Call, '--limit');
+  if (RowLimit < 1) or (RowLimit > 200) then
+    Options.UsageError(Call.CommandPath, '--limit must be between 1 and 200.', JsonMode);
+    return;
+  end if;
+  const MinPercent: int64 := Options.IntegerOption(Call, '--min-percent');
+  if (MinPercent < 0) or (MinPercent > 100) then
+    Options.UsageError(Call.CommandPath, '--min-percent must be between 0 and 100.', JsonMode);
+    return;
+  end if;
+  const Runs: int64 := Options.IntegerOption(Call, '--runs');
+  if (Runs < 1) or (Runs > 20) then
+    Options.UsageError(Call.CommandPath, '--runs must be between 1 and 20.', JsonMode);
+    return;
+  end if;
+  const Warmup: int64 := Options.IntegerOption(Call, '--warmup');
+  if (Warmup < 0) or (Warmup > 5) then
+    Options.UsageError(Call.CommandPath, '--warmup must be between 0 and 5.', JsonMode);
+    return;
+  end if;
+  const FormatSupplied: boolean := Call.IsSupplied('--format');
+  const RequestedFormat: string := Options.TextOption(Call, '--format');
+  if JsonMode and Call.IsSupplied('--json') and FormatSupplied and (RequestedFormat <> 'json') then
+    Options.UsageError(
+      Call.CommandPath,
+      'Do not combine --json with --format ' + RequestedFormat + '.',
+      JsonMode
+    );
     return;
   end if;
   const HasOutput: boolean := Call.IsSupplied('--output');
+  const EffectiveFormat: string := if FormatSupplied then
+    RequestedFormat
+  elsif JsonMode or HasOutput then
+    'json'
+  else
+    'text'
+  end if;
   const OutputPath: string := if HasOutput then
     Options.TextOption(Call, '--output')
   else
@@ -126,14 +268,75 @@ begin
     Options.UsageError(Call.CommandPath, 'Choose either --json or --output FILE.', JsonMode);
     return;
   end if;
-
+  const Optimize: boolean := if SelfBuild then
+    Call.IsSupplied('--release')
+  else
+    not Call.IsSupplied('--dev')
+  end if;
   Profiler.Execute(
-    Words, Exe, OutputPath, TopLimit, cast Timeout as uint64, JsonMode, SelfBuild,
-    Call.IsSupplied('--sample'), Call.IsSupplied('--dry-run'), if Call.IsSupplied('--compare') then
-      Options.TextOption(Call, '--compare')
-    else
-      ''
-    end if
+    Profiler.Request(
+      CommandPath := Call.CommandPath,
+      Words := Words,
+      Exe := Exe,
+      OutputPath := OutputPath,
+      TopLimit := RowLimit,
+      SummaryOnly := Call.IsSupplied('--summary'),
+      TimeoutMs := cast Timeout as uint64,
+      JsonMode := JsonMode,
+      OutputFormat := EffectiveFormat,
+      SelfBuild := SelfBuild,
+      Optimize := Optimize,
+      Sample := Call.IsSupplied('--sample'),
+      Preview := Call.IsSupplied('--dry-run'),
+      Compare := if Call.IsSupplied('--compare') then
+        Options.TextOption(Call, '--compare')
+      else
+        ''
+      end if,
+      SortKey := Options.TextOption(Call, '--sort'),
+      FilterText := Options.TextOption(Call, '--filter'),
+      MinPercent := MinPercent,
+      Runs := Runs,
+      Warmup := Warmup
+    )
+  );
+end procedure;
+
+// Validate and execute a saved-profile comparison.
+public procedure ExecuteCompare(Call: Cli.Invocation; JsonMode: boolean);
+begin
+  const RowLimit: int64 := Options.IntegerOption(Call, '--limit');
+  if (RowLimit < 1) or (RowLimit > 200) then
+    Options.UsageError(Call.CommandPath, '--limit must be between 1 and 200.', JsonMode);
+    return;
+  end if;
+  const HasOutput: boolean := Call.IsSupplied('--output');
+  const OutputPath: string := if HasOutput then
+    Options.TextOption(Call, '--output')
+  else
+    ''
+  end if;
+  if HasOutput and ((OutputPath in ['', '-']) or not OutputPaths.LocalTarget(OutputPath)) then
+    Options.UsageError(
+      Call.CommandPath,
+      '--output requires a file path under the working directory outside .git without links or parent traversal.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if HasOutput and JsonMode and Call.IsSupplied('--json') then
+    Options.UsageError(Call.CommandPath, 'Choose either --json or --output FILE.', JsonMode);
+    return;
+  end if;
+
+  Profiler.CompareSaved(
+    Call.CommandPath,
+    Call.Arguments[0],
+    Call.Arguments[1],
+    JsonMode,
+    RowLimit,
+    OutputPath
   );
 end procedure;
 

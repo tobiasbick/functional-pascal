@@ -163,8 +163,8 @@ begin
   else
     Call.IsSupplied('--path')
   end if;
-  if HasRoot and Call.IsSupplied('--project') then
-    return Error('Choose a path or --project FILE.');
+  if HasRoot and Call.IsSupplied('--project-file') then
+    return Error('Choose a path or --project-file FILE.');
   end if;
   const Root: string := if not HasRoot then
     '.'
@@ -175,7 +175,7 @@ begin
   end if;
   const Filter: Inventory.Filter := Inventory.Filter(
     Root := Root,
-    Project := Optional(Call, '--project'),
+    Project := Optional(Call, '--project-file'),
     Glob := Optional(Call, '--glob'),
     Tests := Call.IsSupplied('--tests')
   );
@@ -254,7 +254,15 @@ begin
     Call.CommandPath,
     Diag.FormatDecimal(Context)
   ] + Call.Arguments;
-  for Key: string in ['--file', '--path', '--project', '--glob', '--kind', '--lines', '--symbol'] do
+  for Key: string in [
+    '--file',
+    '--path',
+    '--project-file',
+    '--glob',
+    '--kind',
+    '--lines',
+    '--symbol'
+  ] do
     const Value: string := Optional(Call, Key);
     if Call.IsSupplied(Key) and (Value = '') then
       Problem := Key + ' requires a nonempty value.';

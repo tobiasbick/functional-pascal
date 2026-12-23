@@ -14,7 +14,7 @@ The separate `snapshotId` belongs to the paging cursor.
 ```sh
 fpas files --tree
 fpas files src --glob "**/*.fpas"
-fpas files --project app.fpasproj
+fpas files --project-file app.fpasproj
 fpas files --tests --glob "*.fpas"
 ```
 
@@ -26,7 +26,7 @@ Pass a file to select only that file. A directory walk skips symbolic links.
 
 - `--glob` matches a file name. If the pattern contains a slash, it matches a path relative to the selected root.
   Use `*` and `?` within a component. Use `**` as a complete component to match zero or more directories.
-- `--project` selects FPAS sources from a project or workspace manifest in place of a search root.
+- `--project-file` selects FPAS sources from a project or workspace manifest in place of a search root.
   It returns absolute paths. Write path patterns relative to the manifest directory.
 - `--tests` selects files under `test` or `tests` and names that end in `test.fpas` or `tests.fpas`, ignoring ASCII case.
 

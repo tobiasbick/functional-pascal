@@ -45,7 +45,7 @@ begin
   const Commands: array of array of string := [
     ['env'], ['check'], ['build'], ['run'], ['fmt'], ['lint'], ['test'], ['doc'],
     ['cache', 'show'], ['cache', 'clear'], ['query', 'find'], ['refactor', 'rename'],
-    ['debug'], ['profile'], ['init', 'project'], ['runtime', 'build']
+    ['debug'], ['profile', 'run'], ['init', 'project'], ['runtime', 'build']
   ];
   for Command: array of string in Commands do
     const Invalid: Harness.Execution := Harness.Compiler(
@@ -197,7 +197,7 @@ begin
   );
   const Limited: Harness.Execution := Harness.CompilerWithTimeout(
     Work.Directory,
-    ['run', '--json', '--stdin=null', '--timeout-ms', '80', 'loop.fpas'],
+    ['run', '--json', '--stdin-mode=null', '--timeout-ms', '80', 'loop.fpas'],
     124,
     30000
   );

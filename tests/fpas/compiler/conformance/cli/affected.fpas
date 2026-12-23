@@ -120,7 +120,7 @@ begin
   const Before: string := Run(Root, Preview);
   Assert.DoesNotContainText('Other.Third', Before);
   Harness.ExpectText(Before, ['Direct.First', 'Indirect.Second']);
-  const Checked: string := Run(Root, ['refactor', 'validate', Suite, '--edits', 'edits.json']);
+  const Checked: string := Run(Root, ['refactor', 'validate', Suite, '--plan', 'edits.json']);
   Harness.Write(Root, 'edits.json', Checked);
   discard Run(Root, ['refactor', 'apply', '--plan', 'edits.json']);
   Assert.Equal(Before, Run(Root, Preview));

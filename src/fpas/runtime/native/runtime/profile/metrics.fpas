@@ -3,146 +3,650 @@
 unit Native.Runtime.Profile.Metrics;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Profile.Table as Table;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-// Return the total bytes for the header, location cache, counters and edge table.
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Malloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+procedure Free(Base: Mem.Address) external CRT name 'free';
+
+// Named offsets after the 8 KiB source-location cache in the profile state block.
+// Cache occupies [Layout.ProfileSize, Layout.ProfileSize + 8192).
+@Rt.Routine
+function Base(): uint64;
+begin
+  return Layout.ProfileSize + cast 8192 as uint64;
+end function;
+
+@Rt.Routine
+function Word(Profile: Mem.Address; Slot: uint64): uint64;
+begin
+  return Mem.LoadU64(Profile, Base() + Slot * cast 8 as uint64);
+end function;
+
+@Rt.Routine
+procedure SetWord(Profile: Mem.Address; Slot: uint64; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Base() + Slot * cast 8 as uint64, Value);
+end procedure;
+
+@Rt.Routine
+procedure AddWord(Profile: Mem.Address; Slot: uint64; Amount: uint64);
+begin
+  const Before: uint64 := Word(Profile, Slot);
+  const MaxVal: uint64 := cast 18446744073709551615 as uint64;
+  SetWord(
+    Profile, Slot, if Amount > MaxVal - Before then
+      MaxVal
+    else
+      Before + Amount
+    end if
+  );
+end procedure;
+
+// Scalar slots:
+//   0: Recovered, 1: NativeCalls, 2: NativeBytes, 3: Sampling,
+//   4: Countdown, 5: Samples, 6: DroppedEdges, 7: BeforeCleanup,
+//   8: NativeFrees, 9: NativeLive, 10: NativePeak, 11: DroppedRoutines,
+//   12: DroppedLines, 13: DroppedStacks, 14: Finished, 15: reserved.
+// Host category pairs (Calls, Ns) occupy slots 16..27 (6 categories * 2 words):
+//   0=fs, 1=console, 2=process, 3=network, 4=pipe, 5=other.
+// Edges table descriptor (32 bytes): offset Base + 224 (slot 28..31).
+// Stacks table descriptor (32 bytes): offset Base + 256 (slot 32..35).
+// Native live-pointer table descriptor (32 bytes): offset Base + 288 (slot 36..39).
+
+// Return the total bytes for the header, location cache, counters, and tables.
 @Rt.Routine
 public function Size(): uint64;
 begin
-  return Layout.ProfileSize + cast 8288 as uint64;
+  return Base() + cast 320 as uint64;
 end function;
 
 // Return the caller-callee table for Profile.
 @Rt.Routine
 public function Edges(Profile: Mem.Address): Mem.Address;
 begin
-  return Addressing.At(Profile, Layout.ProfileSize + cast 8256 as uint64);
+  return Addressing.At(Profile, Base() + cast 224 as uint64);
+end function;
+
+// Return the call-stack table for Profile.
+@Rt.Routine
+public function Stacks(Profile: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Profile, Base() + cast 256 as uint64);
+end function;
+
+// Return the live native allocation table descriptor for Profile.
+@Rt.Routine
+function NativeTable(Profile: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Profile, Base() + cast 288 as uint64);
+end function;
+
+// Return the number of host operation categories tracked by Profile.
+@Rt.Routine
+public function HostCategoryCount(): uint64;
+begin
+  return cast 6 as uint64;
+end function;
+
+// Classify a host operation id into one of 6 categories:
+// 0=fs, 1=console, 2=process, 3=network, 4=pipe, 5=other.
+@Rt.Routine
+public function HostCategory(Operation: uint64): uint64;
+begin
+  if (Operation >= Layout.HostOpFsRead and Operation <= Layout.HostOpFsDirDelete)
+    or (Operation >= Layout.HostOpFsOpenUnder and Operation <= Layout.HostOpFsSetMetadata)
+    or (Operation = Layout.HostOpFsShare)
+    or (Operation = Layout.HostOpFsReadAt)
+    or (Operation = Layout.HostOpFsWriteAt)
+    or (Operation = Layout.HostOpFsDigest)
+  then
+    return cast 0 as uint64;
+  end if;
+
+  if (Operation = Layout.HostOpConsoleWrite)
+    or (Operation >= Layout.HostOpConsoleOpen and Operation <= Layout.HostOpConsoleRelease)
+    or (Operation = Layout.HostOpConsoleShare)
+    or (Operation = Layout.HostOpConsoleSharedSize)
+  then
+    return cast 1 as uint64;
+  end if;
+
+  if ((Operation >= Layout.HostOpProcessStart and Operation <= Layout.HostOpProcessRelease)
+    and (Operation <> Layout.HostOpProcessClock))
+    or (Operation = Layout.HostOpProcessDetached)
+    or (Operation = Layout.HostOpProcessStartTerminal)
+    or (Operation = Layout.HostOpProcessStartRedirected)
+    or (Operation = Layout.HostOpProcessResizeTerminal)
+    or (Operation = Layout.HostOpProcessShare)
+    or (Operation = Layout.HostOpProcessSharedWrite)
+    or (Operation = Layout.HostOpProcessSharedClose)
+    or (Operation = Layout.HostOpProcessOutput)
+  then
+    return cast 2 as uint64;
+  end if;
+
+  if (Operation >= Layout.HostOpTcpListen and Operation <= Layout.HostOpTlsRelease)
+    or (Operation = Layout.HostOpTlsUpgrade)
+    or (Operation = Layout.HostOpTlsAccept)
+    or (Operation >= Layout.HostOpTcpShare and Operation <= Layout.HostOpTlsSharedWrite)
+    or (Operation = Layout.HostOpTcpShareListener)
+    or (Operation = Layout.HostOpTcpSharedAccept)
+  then
+    return cast 3 as uint64;
+  end if;
+
+  if (Operation >= Layout.HostOpPipeListen and Operation <= Layout.HostOpPipeRelease)
+    or (Operation >= Layout.HostOpStreamPair and Operation <= Layout.HostOpStreamClose)
+    or (Operation >= Layout.HostOpPipeShare and Operation <= Layout.HostOpStreamSharedClose)
+  then
+    return cast 4 as uint64;
+  end if;
+
+  return cast 5 as uint64;
+end function;
+
+// Increment call count for host Category in Profile.
+@Rt.Routine
+public procedure AddHostCategoryCall(Profile: Mem.Address; Category: uint64);
+begin
+  if Category < cast 6 as uint64 then
+    AddWord(Profile, cast 16 as uint64 + Category * cast 2 as uint64, cast 1 as uint64);
+  end if;
+end procedure;
+
+// Add elapsed nanoseconds for host Category in Profile.
+@Rt.Routine
+public procedure AddHostCategoryNs(Profile: Mem.Address; Category: uint64; Delta: uint64);
+begin
+  if Category < cast 6 as uint64 then
+    AddWord(Profile, cast 17 as uint64 + Category * cast 2 as uint64, Delta);
+  end if;
+end procedure;
+
+// Return the call count for host Category in Profile.
+@Rt.Routine
+public function HostCategoryCalls(Profile: Mem.Address; Category: uint64): uint64;
+begin
+  return if Category < cast 6 as uint64 then
+    Word(Profile, cast 16 as uint64 + Category * cast 2 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Return elapsed nanoseconds for host Category in Profile.
+@Rt.Routine
+public function HostCategoryNs(Profile: Mem.Address; Category: uint64): uint64;
+begin
+  return if Category < cast 6 as uint64 then
+    Word(Profile, cast 17 as uint64 + Category * cast 2 as uint64)
+  else
+    cast 0 as uint64
+  end if;
 end function;
 
 // Return the number of recovered unique holds in Profile.
 @Rt.Routine
 public function Recovered(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8192 as uint64);
+  return Word(Profile, cast 0 as uint64);
 end function;
 
 // Set the number of recovered unique holds in Profile to Value.
 @Rt.Routine
 public procedure SetRecovered(Profile: Mem.Address; Value: uint64);
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8192 as uint64, Value);
+  SetWord(Profile, cast 0 as uint64, Value);
 end procedure;
 
 // Return the NativeCalls counter in Profile.
 @Rt.Routine
 public function NativeCalls(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8200 as uint64);
+  return Word(Profile, cast 1 as uint64);
 end function;
-
-// Set the NativeCalls counter in Profile to Value.
-@Rt.Routine
-public procedure SetNativeCalls(Profile: Mem.Address; Value: uint64);
-begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8200 as uint64, Value);
-end procedure;
 
 // Return the NativeBytes counter in Profile.
 @Rt.Routine
 public function NativeBytes(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8208 as uint64);
+  return Word(Profile, cast 2 as uint64);
 end function;
 
-// Set the NativeBytes counter in Profile to Value.
+// Return the NativeFrees counter in Profile.
 @Rt.Routine
-public procedure SetNativeBytes(Profile: Mem.Address; Value: uint64);
+public function NativeFrees(Profile: Mem.Address): uint64;
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8208 as uint64, Value);
-end procedure;
+  return Word(Profile, cast 8 as uint64);
+end function;
 
-// Return the Sampling counter in Profile.
+// Return the currently live native bytes in Profile.
+@Rt.Routine
+public function NativeLive(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 9 as uint64);
+end function;
+
+// Return the peak live native bytes observed in Profile.
+@Rt.Routine
+public function NativePeak(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 10 as uint64);
+end function;
+
+// Return the Sampling mode flag (0 or 1) in Profile.
 @Rt.Routine
 public function Sampling(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8216 as uint64);
+  return Word(Profile, cast 3 as uint64);
 end function;
 
-// Set the Sampling counter in Profile to Value.
+// Set the Sampling mode flag in Profile to Value.
 @Rt.Routine
 public procedure SetSampling(Profile: Mem.Address; Value: uint64);
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8216 as uint64, Value);
-end procedure;
-
-// Return the Countdown counter in Profile.
-@Rt.Routine
-public function Countdown(Profile: Mem.Address): uint64;
-begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8224 as uint64);
-end function;
-
-// Set the Countdown counter in Profile to Value.
-@Rt.Routine
-public procedure SetCountdown(Profile: Mem.Address; Value: uint64);
-begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8224 as uint64, Value);
+  SetWord(Profile, cast 3 as uint64, Value);
 end procedure;
 
 // Return the Samples counter in Profile.
 @Rt.Routine
 public function Samples(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8232 as uint64);
+  return Word(Profile, cast 5 as uint64);
 end function;
 
 // Set the Samples counter in Profile to Value.
 @Rt.Routine
 public procedure SetSamples(Profile: Mem.Address; Value: uint64);
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8232 as uint64, Value);
+  SetWord(Profile, cast 5 as uint64, Value);
 end procedure;
 
-// Return the Dropped counter in Profile.
+// Return the Dropped edges counter in Profile.
 @Rt.Routine
 public function Dropped(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8240 as uint64);
+  return Word(Profile, cast 6 as uint64);
 end function;
 
-// Set the Dropped counter in Profile to Value.
+// Set the Dropped edges counter in Profile to Value.
 @Rt.Routine
 public procedure SetDropped(Profile: Mem.Address; Value: uint64);
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8240 as uint64, Value);
+  SetWord(Profile, cast 6 as uint64, Value);
+end procedure;
+
+// Return the DroppedRoutines counter in Profile.
+@Rt.Routine
+public function DroppedRoutines(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 11 as uint64);
+end function;
+
+// Increment DroppedRoutines in Profile.
+@Rt.Routine
+public procedure IncDroppedRoutines(Profile: Mem.Address);
+begin
+  AddWord(Profile, cast 11 as uint64, cast 1 as uint64);
+end procedure;
+
+// Return the DroppedLines counter in Profile.
+@Rt.Routine
+public function DroppedLines(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 12 as uint64);
+end function;
+
+// Increment DroppedLines in Profile.
+@Rt.Routine
+public procedure IncDroppedLines(Profile: Mem.Address);
+begin
+  AddWord(Profile, cast 12 as uint64, cast 1 as uint64);
+end procedure;
+
+// Return the DroppedStacks counter in Profile.
+@Rt.Routine
+public function DroppedStacks(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 13 as uint64);
+end function;
+
+// Increment DroppedStacks in Profile.
+@Rt.Routine
+public procedure IncDroppedStacks(Profile: Mem.Address);
+begin
+  AddWord(Profile, cast 13 as uint64, cast 1 as uint64);
 end procedure;
 
 // Return the BeforeCleanup counter in Profile.
 @Rt.Routine
 public function BeforeCleanup(Profile: Mem.Address): uint64;
 begin
-  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8248 as uint64);
+  return Word(Profile, cast 7 as uint64);
 end function;
 
 // Set the BeforeCleanup counter in Profile to Value.
 @Rt.Routine
 public procedure SetBeforeCleanup(Profile: Mem.Address; Value: uint64);
 begin
-  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8248 as uint64, Value);
+  SetWord(Profile, cast 7 as uint64, Value);
 end procedure;
 
-// Count a successful native allocation of Bytes while Profile is active.
+// Return non-zero if Finish has already completed for Profile.
 @Rt.Routine
-public procedure Native(Profile: Mem.Address; Bytes: uint64);
+public function Finished(Profile: Mem.Address): uint64;
 begin
-  if Profile <> Mem.NullAddress then
-    SetNativeCalls(Profile, NativeCalls(Profile) + cast 1 as uint64);
-    if Bytes <= cast 18446744073709551615 as uint64 - NativeBytes(Profile) then
-      SetNativeBytes(Profile, NativeBytes(Profile) + Bytes);
+  return Word(Profile, cast 14 as uint64);
+end function;
+
+// Mark Profile as finished to prevent duplicate report writes or frees.
+@Rt.Routine
+public procedure SetFinished(Profile: Mem.Address);
+begin
+  SetWord(Profile, cast 14 as uint64, cast 1 as uint64);
+end procedure;
+
+// Return the nesting depth of active profiler updates on the managed thread.
+@Rt.Routine
+public function InUpdate(Profile: Mem.Address): uint64;
+begin
+  return Word(Profile, cast 15 as uint64);
+end function;
+
+// Increment the active profiler update depth so the timer sampler skips torn states.
+@Rt.Routine
+public procedure EnterUpdate(Profile: Mem.Address);
+begin
+  SetWord(Profile, cast 15 as uint64, Word(Profile, cast 15 as uint64) + cast 1 as uint64);
+end procedure;
+
+// Decrement the active profiler update depth.
+@Rt.Routine
+public procedure LeaveUpdate(Profile: Mem.Address);
+begin
+  const Depth: uint64 := Word(Profile, cast 15 as uint64);
+  if Depth > cast 0 as uint64 then
+    SetWord(Profile, cast 15 as uint64, Depth - cast 1 as uint64);
+  end if;
+end procedure;
+
+// Open-addressing live-pointer -> byte-size table with tombstones.
+// Each slot is 16 bytes: key (0 = empty, 1 = tombstone, else pointer), size (bytes).
+@Rt.Routine
+function HashPtr(Ptr: uint64): uint64;
+begin
+  return (Ptr shr cast 4 as uint64) xor (Ptr shr cast 17 as uint64) xor (Ptr shr cast 29 as uint64);
+end function;
+
+@Rt.Routine
+function GrowNativeTable(Desc: Mem.Address; From: uint64): boolean;
+begin
+  if From >= cast 1048576 as uint64 then
+    return false;
+  end if;
+  const Count: uint64 := if From = cast 0 as uint64 then
+    cast 256 as uint64
+  else
+    From * cast 2 as uint64
+  end if;
+  const Rows: Mem.Address := Malloc(Count * cast 16 as uint64);
+  if Rows = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.Zero(Rows, Count * cast 16 as uint64);
+  const Old: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
+  const Mask: uint64 := Count - cast 1 as uint64;
+  var LiveCount: uint64 := cast 0 as uint64;
+  var I: uint64 := cast 0 as uint64;
+  while I < From do
+    const OldSlot: Mem.Address := Addressing.At(Old, I * cast 16 as uint64);
+    const Key: uint64 := Mem.LoadU64(OldSlot, cast 0 as uint64);
+    if Key > cast 1 as uint64 then
+      var Index: uint64 := HashPtr(Key) and Mask;
+      while Mem.LoadU64(
+        Addressing.At(Rows, Index * cast 16 as uint64),
+        cast 0 as uint64
+      ) <> cast 0 as uint64 do
+        Index := (Index + cast 1 as uint64) and Mask;
+      end while;
+      const Dest: Mem.Address := Addressing.At(Rows, Index * cast 16 as uint64);
+      Mem.StoreU64(Dest, cast 0 as uint64, Key);
+      Mem.StoreU64(Dest, cast 8 as uint64, Mem.LoadU64(OldSlot, cast 8 as uint64));
+      LiveCount := LiveCount + cast 1 as uint64;
+    end if;
+
+    I := I + cast 1 as uint64;
+  end while;
+
+  if Old <> Mem.NullAddress then
+    Free(Old);
+  end if;
+
+  Mem.StoreAddress(Desc, cast 0 as uint64, Rows);
+  Mem.StoreU64(Desc, cast 8 as uint64, Count);
+  Mem.StoreU64(Desc, cast 16 as uint64, LiveCount);
+  Mem.StoreU64(Desc, cast 24 as uint64, LiveCount);
+  return true;
+end function;
+
+@Rt.Routine
+procedure TrackNativeAlloc(Desc: Mem.Address; Ptr: uint64; Bytes: uint64);
+begin
+  if Ptr <= cast 1 as uint64 then
+    return;
+  end if;
+  var Cap: uint64 := Mem.LoadU64(Desc, cast 8 as uint64);
+  if (Cap = cast 0 as uint64) and not GrowNativeTable(Desc, cast 0 as uint64) then
+    return;
+  end if;
+
+  Cap := Mem.LoadU64(Desc, cast 8 as uint64);
+  const Used: uint64 := Mem.LoadU64(Desc, cast 24 as uint64);
+  if ((Used + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64)
+    and GrowNativeTable(Desc, Cap)
+  then
+    Cap := Mem.LoadU64(Desc, cast 8 as uint64);
+  end if;
+  const Rows: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
+  const Mask: uint64 := Cap - cast 1 as uint64;
+  var Index: uint64 := HashPtr(Ptr) and Mask;
+  var FirstTomb: Mem.Address := Mem.NullAddress;
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < Cap do
+    const Slot: Mem.Address := Addressing.At(Rows, Index * cast 16 as uint64);
+    const Key: uint64 := Mem.LoadU64(Slot, cast 0 as uint64);
+    if Key = Ptr then
+      Mem.StoreU64(Slot, cast 8 as uint64, Bytes);
+      return;
+    elsif Key = cast 1 as uint64 then
+      if FirstTomb = Mem.NullAddress then
+        FirstTomb := Slot;
+      end if;
+    elsif Key = cast 0 as uint64 then
+      const Target: Mem.Address := if FirstTomb <> Mem.NullAddress then
+        FirstTomb
+      else
+        Slot
+      end if;
+      Mem.StoreU64(Target, cast 0 as uint64, Ptr);
+      Mem.StoreU64(Target, cast 8 as uint64, Bytes);
+      Mem.StoreU64(
+        Desc,
+        cast 16 as uint64,
+        Mem.LoadU64(Desc, cast 16 as uint64) + cast 1 as uint64
+      );
+      if FirstTomb = Mem.NullAddress then
+        Mem.StoreU64(Desc, cast 24 as uint64, Used + cast 1 as uint64);
+      end if;
+
+      return;
+    end if;
+
+    Index := (Index + cast 1 as uint64) and Mask;
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function TakeNativeAlloc(Desc: Mem.Address; Ptr: uint64): uint64;
+begin
+  const Cap: uint64 := Mem.LoadU64(Desc, cast 8 as uint64);
+  if (Cap = cast 0 as uint64) or (Ptr <= cast 1 as uint64) then
+    return cast 0 as uint64;
+  end if;
+  const Rows: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
+  const Mask: uint64 := Cap - cast 1 as uint64;
+  var Index: uint64 := HashPtr(Ptr) and Mask;
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < Cap do
+    const Slot: Mem.Address := Addressing.At(Rows, Index * cast 16 as uint64);
+    const Key: uint64 := Mem.LoadU64(Slot, cast 0 as uint64);
+    if Key = Ptr then
+      const Bytes: uint64 := Mem.LoadU64(Slot, cast 8 as uint64);
+      Mem.StoreU64(Slot, cast 0 as uint64, cast 1 as uint64);
+      Mem.StoreU64(Slot, cast 8 as uint64, cast 0 as uint64);
+      const LiveCount: uint64 := Mem.LoadU64(Desc, cast 16 as uint64);
+      if LiveCount > cast 0 as uint64 then
+        Mem.StoreU64(Desc, cast 16 as uint64, LiveCount - cast 1 as uint64);
+      end if;
+
+      return Bytes;
+    elsif Key = cast 0 as uint64 then
+      return cast 0 as uint64;
+    end if;
+
+    Index := (Index + cast 1 as uint64) and Mask;
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Release the native live-allocation table owned by Profile.
+@Rt.Routine
+public procedure DisposeNativeTable(Profile: Mem.Address);
+begin
+  const Desc: Mem.Address := NativeTable(Profile);
+  const BasePtr: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
+  if BasePtr <> Mem.NullAddress then
+    Free(BasePtr);
+    Mem.StoreAddress(Desc, cast 0 as uint64, Mem.NullAddress);
+    Mem.StoreU64(Desc, cast 8 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Desc, cast 16 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Desc, cast 24 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Count a successful native allocation of Bytes at Block while Profile is active.
+@Rt.Routine
+public procedure NativeAlloc(Profile: Mem.Address; Block: Mem.Address; Bytes: uint64);
+begin
+  if (Profile = Mem.NullAddress) or Table.IsSamplerThread() then
+    return;
+  end if;
+
+  EnterUpdate(Profile);
+  Table.Lock();
+  AddWord(Profile, cast 1 as uint64, cast 1 as uint64);
+  AddWord(Profile, cast 2 as uint64, Bytes);
+  AddWord(Profile, cast 9 as uint64, Bytes);
+  const Live: uint64 := Word(Profile, cast 9 as uint64);
+  if Live > Word(Profile, cast 10 as uint64) then
+    SetWord(Profile, cast 10 as uint64, Live);
+  end if;
+
+  TrackNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block), Bytes);
+  Table.Unlock();
+  LeaveUpdate(Profile);
+end procedure;
+
+// Charge a Bytes-sized native allocation to the active routine in Execution and to Profile.
+@Rt.Routine
+public procedure ChargeNative(Profile: Mem.Address; Execution: Mem.Address; Bytes: uint64);
+begin
+  if (Profile = Mem.NullAddress) or (Execution = Mem.NullAddress)
+    or (Sampling(Profile) <> cast 0 as uint64)
+    or Table.IsSamplerThread()
+  then
+    return;
+  end if;
+
+  EnterUpdate(Profile);
+  Table.Lock();
+  var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  while (Frame <> Mem.NullAddress) and (Mem.LoadAddress(
+    Frame,
+    Layout.FrameLayout
+  ) = Mem.NullAddress) do
+    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+  end while;
+
+  if Frame <> Mem.NullAddress then
+    const Meta: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
+    const Routine: Mem.Address := Table.Find(
+      Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize,
+      Meta, Mem.NullAddress, cast 0 as uint64
+    );
+    if Routine = Mem.NullAddress then
+      IncDroppedRoutines(Profile);
+    else
+      const MaxVal: uint64 := cast 18446744073709551615 as uint64;
+      const CallsBefore: uint64 := Mem.LoadU64(Routine, Layout.ProfileRowNativeAllocations);
+      if CallsBefore < MaxVal then
+        Mem.StoreU64(Routine, Layout.ProfileRowNativeAllocations, CallsBefore + cast 1 as uint64);
+      end if;
+      const BytesBefore: uint64 := Mem.LoadU64(Routine, Layout.ProfileRowNativeBytes);
+      Mem.StoreU64(
+        Routine, Layout.ProfileRowNativeBytes, if Bytes > MaxVal - BytesBefore then
+          MaxVal
+        else
+          BytesBefore + Bytes
+        end if
+      );
     end if;
   end if;
+
+  Table.Unlock();
+  LeaveUpdate(Profile);
+end procedure;
+
+// Count a native free of Block while Profile is active and deduct its tracked size from live bytes.
+@Rt.Routine
+public procedure NativeFree(Profile: Mem.Address; Block: Mem.Address);
+begin
+  if (Profile = Mem.NullAddress) or (Block = Mem.NullAddress) or Table.IsSamplerThread() then
+    return;
+  end if;
+
+  EnterUpdate(Profile);
+  Table.Lock();
+  AddWord(Profile, cast 8 as uint64, cast 1 as uint64);
+  const Bytes: uint64 := TakeNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block));
+  if Bytes <> cast 0 as uint64 then
+    const Live: uint64 := Word(Profile, cast 9 as uint64);
+    SetWord(
+      Profile, cast 9 as uint64, if Bytes > Live then
+        cast 0 as uint64
+      else
+        Live - Bytes
+      end if
+    );
+  end if;
+
+  Table.Unlock();
+  LeaveUpdate(Profile);
 end procedure;
 
 // Return true when Profile can skip this event. Vary the interval to avoid loop periods.
@@ -152,15 +656,15 @@ begin
   if Sampling(Profile) = cast 0 as uint64 then
     return false;
   end if;
-
-  const Left: uint64 := Countdown(Profile);
+  const Left: uint64 := Word(Profile, cast 4 as uint64);
   if Left <> cast 0 as uint64 then
-    SetCountdown(Profile, Left - cast 1 as uint64);
+    SetWord(Profile, cast 4 as uint64, Left - cast 1 as uint64);
     return true;
   end if;
 
-  SetCountdown(
+  SetWord(
     Profile,
+    cast 4 as uint64,
     cast 32 as uint64 + Mem.LoadU64(Profile, Layout.ProfileLast) mod cast 67 as uint64
   );
   return false;

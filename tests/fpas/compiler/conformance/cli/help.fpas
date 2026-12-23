@@ -233,18 +233,68 @@ begin
   Assert.DoesNotContainText('"commands":', CompleteHelp);
 
   const QueryHelp: string := OutputOf(Work.Directory, ['query', '--help', '--json']);
-  Harness.ExpectText(QueryHelp, ['"commandPath":["query"]', '"subcommands":[']);
+  Harness.ExpectText(
+    QueryHelp,
+    ['"commandPath":["query"]', '"subcommands":[', '"examples":["fpas query ']
+  );
   Assert.DoesNotContainText('"globalOptions":', QueryHelp);
   Assert.DoesNotContainText('"commands":', QueryHelp);
+
+  const RefactorHelp: string := OutputOf(Work.Directory, ['refactor', '--help', '--json']);
+  Harness.ExpectText(
+    RefactorHelp,
+    ['"commandPath":["refactor"]', '"subcommands":[', '"examples":["fpas refactor ']
+  );
+  Assert.DoesNotContainText('"globalOptions":', RefactorHelp);
+
+  const ProfileHelp: string := OutputOf(Work.Directory, ['profile', '--help', '--json']);
+  Harness.ExpectText(
+    ProfileHelp,
+    ['"commandPath":["profile"]', '"subcommands":[', '"run"', '"self"', '"compare"']
+  );
 
   const SchemaJson: string := OutputOf(Work.Directory, ['schema', '--json']);
   Harness.ExpectText(
     SchemaJson,
-    ['"command":"schema"', '"globalOptions":[', '"commands":[', '"query"', '"complete"', '"check"']
+    [
+      '"command":"schema"',
+      '"exitCodes":{"0":"success","1":"error","2":"usage","124":"timeout"}',
+      '"globalOptions":[',
+      '"commands":['
+    ]
   );
+  Assert.ContainsText('"defaultFormat":"json"', SchemaJson);
+  Assert.ContainsText('"internal":true', SchemaJson);
+  Assert.ContainsText('"query"', SchemaJson);
+  Assert.ContainsText('"complete"', SchemaJson);
+  Assert.ContainsText('"check"', SchemaJson);
+
+  const SchemaSummary: string := OutputOf(Work.Directory, ['schema', '--summary', '--json']);
+  Harness.ExpectText(
+    SchemaSummary,
+    ['"command":"schema"', '"exitCodes":{', '"commands":[']
+  );
+  Assert.ContainsText('"defaultFormat":"text"', SchemaSummary);
+  Assert.ContainsText('"profile","run"', SchemaSummary);
+  Assert.DoesNotContainText('"globalOptions":', SchemaSummary);
+  Assert.DoesNotContainText('"options":', SchemaSummary);
+  Assert.DoesNotContainText('"runtime","index"', SchemaSummary);
+  Assert.IsTrue(SchemaSummary.Length() < SchemaJson.Length() div 2);
+
+  const SchemaProfile: string := OutputOf(Work.Directory, ['schema', 'profile', '--json']);
+  Assert.ContainsText('"profile","run"', SchemaProfile);
+  Assert.ContainsText('"profile","self"', SchemaProfile);
+  Assert.ContainsText('"profile","compare"', SchemaProfile);
+  Assert.ContainsText('"--limit"', SchemaProfile);
+  Assert.ContainsText('"--summary"', SchemaProfile);
+  Assert.DoesNotContainText('"globalOptions":', SchemaProfile);
+  Assert.DoesNotContainText('"query","complete"', SchemaProfile);
+
   const SchemaText: string := OutputOf(Work.Directory, ['schema']);
   Harness.ExpectText(SchemaText, ['Commands:', 'fpas check', 'fpas query complete']);
   Assert.DoesNotContainText(#27, SchemaText);
+  const SchemaSummaryText: string := OutputOf(Work.Directory, ['schema', '--summary']);
+  Assert.DoesNotContainText('fpas runtime index', SchemaSummaryText);
 end procedure;
 
 end unit;

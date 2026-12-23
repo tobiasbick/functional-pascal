@@ -20,7 +20,7 @@ The routine body stays in place. If callers need different expressions, prepare 
 
 ```sh
 fpas edit main.fpas --replace "M.Read() + M.Read()" --with "M.Read(1) + M.Read(2)" --dry-run --json > callers.json
-fpas refactor change-signature suite.workspace --symbol Math.Read --with "public function Read(N: int64): int64;" --edits callers.json > plan.json
+fpas refactor change-signature suite.workspace --symbol Math.Read --with "public function Read(N: int64): int64;" --plan callers.json > plan.json
 ```
 
 ## Select a declaration
@@ -32,26 +32,29 @@ Use [source queries](source-queries.md) to find the position.
 ```sh
 fpas refactor replace suite.workspace --file math.fpas --line 4 --column 17 --stdin < read.txt
 fpas refactor replace suite.workspace --symbol Math.Read --replace-doc --stdin < documented-read.txt
-fpas refactor move suite.workspace --symbol Math.Read --to arithmetic.fpas --edits move-imports.json
+fpas refactor move suite.workspace --symbol Math.Read --to arithmetic.fpas --plan move-imports.json
 ```
 
 - `replace` takes a complete routine, type, constant, or global variable.
   It keeps the adjacent `//` documentation. Use `--replace-doc` to include those lines in the replacement.
 - `move` transfers a top-level declaration and its documentation to another editable file.
-  Supply any required import and caller changes with `--edits`.
+  Supply any required import and caller changes with `--plan`.
 - For `replace`, `add-routine`, and `change-signature`, choose `--with TEXT` or `--stdin`.
   Input redirection in these examples requires a shell that supports `<`.
 
 ## Edit a file
 
 ```sh
-fpas refactor add-use main.fpas --file main.fpas --unit Std.Console --alias Console
-fpas refactor remove-use main.fpas --file main.fpas --alias Console
-fpas refactor add-routine main.fpas --file main.fpas --stdin < helper.txt
-fpas refactor extract main.fpas --file main.fpas --lines 12:14 --name ShowTotal
+fpas refactor add-use main.fpas --unit Std.Console --alias Console
+fpas refactor remove-use main.fpas --alias Console
+fpas refactor add-routine main.fpas --stdin < helper.txt
+fpas refactor extract main.fpas --lines 12:14 --name ShowTotal
 ```
 
-Each example produces a separate preview. Remove an import by its local alias.
+When `CONTEXT` is a `.fpas` file, `--file` defaults to `CONTEXT`.
+Pass `--file PATH` when `CONTEXT` is a project or workspace.
+Each example produces a separate preview. Pass `--apply` to apply a valid preview immediately.
+Remove an import by its local alias.
 Supply one complete function or procedure for `add-routine`.
 For `extract`, select whole statements in the main block of a routine.
 The range includes both lines. The command creates a nested procedure without parameters and inserts a call.
@@ -61,11 +64,12 @@ The selected statements cannot contain `return`, `break`, `continue`, or `using`
 
 ```sh
 fpas edit --patch --stdin --dry-run --json < changes.diff > edits.json
-fpas refactor validate suite.workspace --edits edits.json --fmt > plan.json
+fpas refactor validate suite.workspace --plan edits.json --fmt > plan.json
 fpas refactor apply --plan plan.json
 ```
 
 Use `validate` to check a [saved edit preview](editing.md#save-and-apply-a-preview) on its own.
+Pass `--apply` to `validate` or any transformation command to write valid edits immediately.
 You can also attach it to any transformation above. All edits must use the original file positions and must not overlap.
 With `--fmt`, the formatter processes each changed file in memory before the compiler checks the result.
 If the proposed source fails the check, `validation_failed` contains diagnostics for that source.

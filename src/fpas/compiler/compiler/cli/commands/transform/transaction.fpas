@@ -160,13 +160,15 @@ end function;
 
 // Validate Work in Context, optionally Reformat it, and preview or publish against Saved.
 // Original contains the inputs captured before any edits. DryRun skips writing when Saved is set.
+// ApplyNow writes the validated edits directly without a second refactor apply call.
 public procedure Validate(
   Context: string;
   Original: Inputs.Snapshot;
   Work: Changes.Batch;
   Reformat: boolean;
   Saved: string;
-  DryRun: boolean
+  DryRun: boolean;
+  ApplyNow: boolean
 );
 begin
   const Prepared: result of (array of Edits.FilePlan, string) := Prepare(Work, Original, Reformat);
@@ -226,7 +228,11 @@ begin
     end if;
   end for;
 
-  Console.WriteLn(Report);
+  if ApplyNow then
+    Output.PrintPublication(Publish.Apply(Targets, Files));
+  else
+    Console.WriteLn(Report);
+  end if;
 end procedure;
 
 procedure PrintAlreadyApplied(Paths: array of string);
@@ -272,7 +278,7 @@ begin
             return;
           end if;
 
-          Validate(Context, Original, Work, false, Json.Serialize(Doc), DryRun);
+          Validate(Context, Original, Work, false, Json.Serialize(Doc), DryRun, false);
       end case;
   end case;
 end procedure;

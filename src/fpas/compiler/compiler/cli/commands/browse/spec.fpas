@@ -22,7 +22,7 @@ begin
   const Page: array of Cli.OptionSpec := [Limit, Cursor, Options.ByteLimit()];
   const Filters: array of Cli.OptionSpec := Page + [
     Value('--glob', 'PATTERN', 'Match file names or slash-separated relative paths.'),
-    Value('--project', 'FILE', 'Select the sources of a .fpasproj or .workspace.'),
+    Value('--project-file', 'FILE', 'Select the sources of a .fpasproj or .workspace.'),
     Cli.OptionSpec(Name := '--tests', Description := 'Select test directories and test file names.')
   ];
   const Context: Cli.OptionSpec := Cli.OptionSpec(

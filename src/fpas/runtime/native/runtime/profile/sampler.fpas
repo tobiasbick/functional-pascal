@@ -1,0 +1,586 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Sampler;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Environment as Environment;
+uses Native.Runtime.FrameLocation as Trace;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.MonotonicClock as Monotonic;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile.Metrics as Metrics;
+uses Native.Runtime.Profile.Platform as Platform;
+uses Native.Runtime.Profile.Report as Report;
+uses Native.Runtime.Profile.Stacks as Stacks;
+uses Native.Runtime.Profile.Table as Table;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function RawMalloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+procedure RawFree(Base: Mem.Address) external CRT name 'free';
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CurrentThreadId(): uint32 external Kernel32 name 'GetCurrentThreadId';
+
+@Rt.Routine
+function OpenThread(
+  Access: uint32;
+  Inherit: int32;
+  Id: uint32
+): Mem.Address external Kernel32 name 'OpenThread';
+
+@Rt.Routine
+function SuspendThread(Handle: Mem.Address): uint32 external Kernel32 name 'SuspendThread';
+
+@Rt.Routine
+function ResumeThread(Handle: Mem.Address): uint32 external Kernel32 name 'ResumeThread';
+
+@Rt.Routine
+function GetThreadContext(
+  Handle: Mem.Address;
+  Context: Mem.Address
+): int32 external Kernel32 name 'GetThreadContext';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function PthreadSelf(): uint64 external LibC name 'pthread_self';
+
+@Rt.Routine
+function PthreadKill(Thread: uint64; Sig: int32): int32 external LibC name 'pthread_kill';
+
+@Rt.Routine
+function SigAction(
+  Sig: int32;
+  Act: Mem.Address;
+  OldAct: Mem.Address
+): int32 external LibC name 'sigaction';
+#endif
+// Sampler state layout (allocated with CRT malloc outside measured allocators):
+//   0: Profile (Mem.Address)
+//   8: Gate (Sync mutex+cond for 10ms timed wait / immediate shutdown)
+//  16: SnapshotLock (Sync mutex shared with Table.SetLock)
+//  24: Thread handle slot (8 bytes)
+//  32: Stopping flag (uint64)
+//  40: StopPath (Mem.Address, or NullAddress)
+//  48: DonePath (Mem.Address, or NullAddress)
+//  56: MainThread handle / pthread_t (uint64)
+//  64: RawContext / OldSigAction (Mem.Address)
+//  72: AlignedContext (Mem.Address, 16-byte aligned on Windows)
+//  80: Sampled (uint64, 1 if timer sampling is enabled)
+//  88: MailReady (uint64, used on Linux SIGPROF handler)
+//  96: MailRip (uint64)
+// 104: MailDepth (uint64)
+// 112: MailTruncated (uint64)
+// 120..311: MailFrames[0..23] (24 * 8 = 192 bytes)
+// Total: 312 bytes
+
+@Rt.Routine
+function StateCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+@Rt.Routine
+procedure AddSat(Block: Mem.Address; Offset: uint64; Amount: uint64);
+begin
+  const Before: uint64 := Mem.LoadU64(Block, Offset);
+  const MaxVal: uint64 := cast 18446744073709551615 as uint64;
+  Mem.StoreU64(
+    Block, Offset, if Amount > MaxVal - Before then
+      MaxVal
+    else
+      Before + Amount
+    end if
+  );
+end procedure;
+
+@Rt.Routine
+function ReadNow(Profile: Mem.Address): uint64;
+begin
+  const Last: uint64 := Mem.LoadU64(Profile, Layout.ProfileLast);
+  const Sample: Mem.Address := Mem.Stack(8);
+  if not Monotonic.Read(Addressing.At(Profile, Layout.ProfileClock), Sample) then
+    return Last;
+  end if;
+  const Time: uint64 := Mem.LoadU64(Sample, cast 0 as uint64);
+  return if Time >= Last then
+    Time
+  else
+    Last
+  end if;
+end function;
+
+@Rt.Routine
+function WalkShadow(Frames: Mem.Address; TruncatedCell: Mem.Address): uint64;
+begin
+  const Execution: Mem.Address := Mem.LoadAddress(Mem.ExecutionCells(), Layout.TaskStateCurrent);
+  if Execution = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  var Cursor: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  var Depth: uint64 := cast 0 as uint64;
+  Mem.StoreU64(TruncatedCell, cast 0 as uint64, cast 0 as uint64);
+  while Cursor <> Mem.NullAddress do
+    const Meta: Mem.Address := Mem.LoadAddress(Cursor, Layout.FrameLayout);
+    if Meta <> Mem.NullAddress then
+      if Depth = Stacks.MaxDepth() then
+        Mem.StoreU64(TruncatedCell, cast 0 as uint64, cast 1 as uint64);
+        break;
+      end if;
+
+      Mem.StoreAddress(Frames, Depth * cast 8 as uint64, Meta);
+      Depth := Depth + cast 1 as uint64;
+    end if;
+
+    Cursor := Mem.LoadAddress(Cursor, Layout.FramePrevious);
+  end while;
+
+  return Depth;
+end function;
+
+@Rt.Routine
+function PointForRip(LeafMeta: Mem.Address; Rip: uint64): Mem.Address;
+begin
+  const CodeOff: uint64 := Objects.ReadU32(LeafMeta, Layout.FrameLayoutCode);
+  const PcTableOff: uint64 := Objects.ReadU32(LeafMeta, Layout.FrameLayoutPcTable);
+  if (CodeOff = cast 0 as uint64) or (PcTableOff = cast 0 as uint64) then
+    return Mem.NullAddress;
+  end if;
+  const CodeStart: uint64 := Mem.AddressBits(LeafMeta) + CodeOff;
+  if Rip < CodeStart then
+    return Mem.NullAddress;
+  end if;
+  const Key: uint64 := Rip - CodeStart;
+  const PcTable: Mem.Address := Addressing.At(LeafMeta, PcTableOff);
+  const Count: uint64 := Objects.ReadU32(PcTable, cast 0 as uint64);
+  if Count = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+  const LastEntry: Mem.Address := Addressing.At(
+    PcTable,
+    cast 4 as uint64 + (Count - cast 1 as uint64) * Layout.TracePointSize
+  );
+  const LastPc: uint64 := Objects.ReadU32(LastEntry, Layout.TracePointInstruction);
+  // Ignore RIPs outside the routine's code span (e.g. inside blocking C or OS calls).
+  if Key > LastPc + cast 256 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  return Trace.ProfilePoint(LeafMeta, Key);
+end function;
+
+// Apply one captured timer sample while holding Table.Lock().
+@Rt.Routine
+procedure ApplySample(
+  Profile: Mem.Address;
+  Rip: uint64;
+  Frames: Mem.Address;
+  Depth: uint64;
+  Truncated: uint64
+);
+begin
+  if (Depth = cast 0 as uint64) or (Metrics.Finished(Profile) <> cast 0 as uint64) then
+    return;
+  end if;
+  const Time: uint64 := ReadNow(Profile);
+  const Last: uint64 := Mem.LoadU64(Profile, Layout.ProfileLast);
+  const Delta: uint64 := Time - Last;
+  Mem.StoreU64(Profile, Layout.ProfileLast, Time);
+  if Delta = cast 0 as uint64 then
+    return;
+  end if;
+
+  AddSat(Profile, Layout.ProfileActive, Delta);
+  Metrics.SetSamples(Profile, Metrics.Samples(Profile) + cast 1 as uint64);
+
+  const Routines: Mem.Address := Addressing.At(Profile, Layout.ProfileRoutines);
+  const LeafMeta: Mem.Address := Mem.LoadAddress(Frames, cast 0 as uint64);
+  const LeafRow: Mem.Address := Table.Find(
+    Routines, Layout.ProfileRowRoutineSize, LeafMeta, Mem.NullAddress, cast 0 as uint64
+  );
+  if LeafRow = Mem.NullAddress then
+    Metrics.IncDroppedRoutines(Profile);
+  else
+    AddSat(LeafRow, Layout.ProfileRowSelfTime, Delta);
+    AddSat(LeafRow, Layout.ProfileRowSamples, cast 1 as uint64);
+  end if;
+
+  var Step: uint64 := cast 0 as uint64;
+  while Step < Depth do
+    const Meta: Mem.Address := Mem.LoadAddress(Frames, Step * cast 8 as uint64);
+    const Row: Mem.Address := Table.Find(
+      Routines, Layout.ProfileRowRoutineSize, Meta, Mem.NullAddress, cast 0 as uint64
+    );
+    if (Row <> Mem.NullAddress) and (Mem.LoadU64(Row, Layout.ProfileRowEntered) <> Time) then
+      AddSat(Row, Layout.ProfileRowInclusive, Delta);
+      Mem.StoreU64(Row, Layout.ProfileRowEntered, Time);
+    end if;
+
+    Step := Step + cast 1 as uint64;
+  end while;
+
+  const Point: Mem.Address := PointForRip(LeafMeta, Rip);
+  if Point <> Mem.NullAddress then
+    const File: Mem.Address := Objects.RelativeAddress(Point, Layout.TracePointPath);
+    const Line: uint64 := Objects.ReadU32(Point, Layout.TracePointLine);
+    if (File <> Mem.NullAddress) and (Line <> cast 0 as uint64) then
+      const LineRow: Mem.Address := Table.Find(
+        Addressing.At(Profile, Layout.ProfileLines), Layout.ProfileRowLineSize,
+        LeafMeta, File, Line
+      );
+      if LineRow = Mem.NullAddress then
+        Metrics.IncDroppedLines(Profile);
+      else
+        AddSat(LineRow, Layout.ProfileRowSelfTime, Delta);
+        AddSat(LineRow, Layout.ProfileRowLineSamples, cast 1 as uint64);
+      end if;
+    end if;
+  end if;
+
+  if not Stacks.RecordChain(Metrics.Stacks(Profile), Frames, Depth, Truncated, Delta) then
+    Metrics.IncDroppedStacks(Profile);
+  end if;
+end procedure;
+
+#if target.os = 'windows'
+@Rt.Routine
+procedure TakeTimerSample(State: Mem.Address);
+begin
+  const Handle: Mem.Address := Mem.LoadAddress(State, cast 56 as uint64);
+  const Ctx: Mem.Address := Mem.LoadAddress(State, cast 72 as uint64);
+  const Profile: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if (Handle = Mem.NullAddress) or (Ctx = Mem.NullAddress) then
+    return;
+  end if;
+  const Frames: Mem.Address := Mem.Stack(192);
+  const TruncatedCell: Mem.Address := Mem.Stack(8);
+  var Rip: uint64 := cast 0 as uint64;
+  var Depth: uint64 := cast 0 as uint64;
+  // Never acquire SnapshotLock while the main thread is suspended.
+  const Prev: uint32 := SuspendThread(Handle);
+  if Prev = cast 4294967295 as uint32 then
+    return;
+  end if;
+
+  if Metrics.InUpdate(Profile) = cast 0 as uint64 then
+    // CONTEXT_CONTROL | CONTEXT_INTEGER on x86-64.
+    Mem.StoreU64(Ctx, cast 48 as uint64, cast 1048579 as uint64);
+    if GetThreadContext(Handle, Ctx) <> cast 0 as int32 then
+      Rip := Mem.LoadU64(Ctx, cast 248 as uint64);
+    end if;
+
+    Depth := WalkShadow(Frames, TruncatedCell);
+  end if;
+
+  discard ResumeThread(Handle);
+  if Depth > cast 0 as uint64 then
+    Table.Lock();
+    ApplySample(Profile, Rip, Frames, Depth, Mem.LoadU64(TruncatedCell, cast 0 as uint64));
+    Table.Unlock();
+  end if;
+end procedure;
+#else
+@Rt.Routine
+procedure OnSigProf(Sig: int32; Info: Mem.Address; UContext: Mem.Address);
+begin
+  const State: Mem.Address := Mem.LoadAddress(StateCell(), cast 0 as uint64);
+  if State = Mem.NullAddress then
+    return;
+  end if;
+  const Profile: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if (Metrics.InUpdate(Profile) <> cast 0 as uint64)
+    or (Mem.LoadU64(State, cast 88 as uint64) <> cast 0 as uint64)
+  then
+    return;
+  end if;
+
+  var Rip: uint64 := cast 0 as uint64;
+  if UContext <> Mem.NullAddress then
+    // Linux x86-64 glibc ucontext_t: uc_mcontext.gregs[REG_RIP] at offset 168.
+    Rip := Mem.LoadU64(UContext, cast 168 as uint64);
+  end if;
+  const TruncatedCell: Mem.Address := Mem.Stack(8);
+  const Depth: uint64 := WalkShadow(Addressing.At(State, cast 120 as uint64), TruncatedCell);
+  if Depth > cast 0 as uint64 then
+    Mem.StoreU64(State, cast 96 as uint64, Rip);
+    Mem.StoreU64(State, cast 104 as uint64, Depth);
+    Mem.StoreU64(State, cast 112 as uint64, Mem.LoadU64(TruncatedCell, cast 0 as uint64));
+    Mem.StoreU64(State, cast 88 as uint64, cast 1 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure TakeTimerSample(State: Mem.Address);
+begin
+  const Profile: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  const ThreadId: uint64 := Mem.LoadU64(State, cast 56 as uint64);
+  if ThreadId <> cast 0 as uint64 then
+    discard PthreadKill(ThreadId, cast 27 as int32);
+  end if;
+
+  if Mem.LoadU64(State, cast 88 as uint64) <> cast 0 as uint64 then
+    Table.Lock();
+    ApplySample(
+      Profile,
+      Mem.LoadU64(State, cast 96 as uint64),
+      Addressing.At(State, cast 120 as uint64),
+      Mem.LoadU64(State, cast 104 as uint64),
+      Mem.LoadU64(State, cast 112 as uint64)
+    );
+    Table.Unlock();
+    Mem.StoreU64(State, cast 88 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+#endif
+@Rt.Routine
+procedure RunLoop(State: Mem.Address);
+begin
+  Table.SetSamplerThread(ThreadPlatform.Identity());
+  const Profile: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  const Gate: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  const StopPath: Mem.Address := Mem.LoadAddress(State, cast 40 as uint64);
+  const DonePath: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+  const Sampled: boolean := Mem.LoadU64(State, cast 80 as uint64) <> cast 0 as uint64;
+  while true do
+    Sync.Lock(Gate);
+    const Stopping: boolean := Mem.LoadU64(State, cast 32 as uint64) <> cast 0 as uint64;
+    if not Stopping then
+      Sync.WaitFor(Gate, cast 0 as uint64, cast 10 as uint64);
+    end if;
+    const ExitNow: boolean := Mem.LoadU64(State, cast 32 as uint64) <> cast 0 as uint64;
+    Sync.Unlock(Gate);
+    if ExitNow then
+      Table.SetSamplerThread(cast 0 as uint64);
+      return;
+    end if;
+
+    if Sampled then
+      TakeTimerSample(State);
+    end if;
+
+    if (StopPath <> Mem.NullAddress) and Platform.FileExists(StopPath) then
+      if Sampled then
+        TakeTimerSample(State);
+      end if;
+
+      Table.Lock();
+      if Metrics.Finished(Profile) = cast 0 as uint64 then
+        const Wall: uint64 := ReadNow(Profile) - Mem.LoadU64(Profile, Layout.ProfileStart);
+        const Heap: Mem.Address := RuntimeState.Heap();
+        Report.WriteSnapshot(
+          Profile,
+          DonePath,
+          cast 124 as uint64,
+          Wall,
+          Mem.LoadU64(Heap, Layout.HeapLive),
+          Mem.LoadU64(Heap, Layout.HeapPeak)
+        );
+      end if;
+
+      Table.Unlock();
+      Table.SetSamplerThread(cast 0 as uint64);
+      return;
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+#if target.os = 'windows'
+function ThreadEntry(State: Mem.Address): uint32;
+begin
+  RunLoop(State);
+  return cast 0 as uint32;
+end function;
+#else
+function ThreadEntry(State: Mem.Address): Mem.Address;
+begin
+  RunLoop(State);
+  return Mem.NullAddress;
+end function;
+#endif
+// Start the background timer sampler and timeout snapshot watcher when needed.
+@Rt.Routine
+public procedure Start(Profile: Mem.Address);
+begin
+  const Sampled: boolean := Metrics.Sampling(Profile) <> cast 0 as uint64;
+  const StopPath: Mem.Address := Environment.Read(Mem.Text('FPAS_PROFILE_STOP'), true);
+  if not Sampled and (StopPath = Mem.NullAddress) then
+    return;
+  end if;
+  const State: Mem.Address := RawMalloc(cast 312 as uint64);
+  if State = Mem.NullAddress then
+    if StopPath <> Mem.NullAddress then
+      Mem.Free(StopPath);
+    end if;
+
+    return;
+  end if;
+
+  Mem.Zero(State, cast 312 as uint64);
+  const Gate: Mem.Address := Sync.Open(cast 1 as uint64);
+  const SnapLock: Mem.Address := Sync.Open(cast 1 as uint64);
+  if (Gate = Mem.NullAddress) or (SnapLock = Mem.NullAddress) then
+    if Gate <> Mem.NullAddress then
+      Sync.Close(Gate, cast 1 as uint64);
+    end if;
+
+    if SnapLock <> Mem.NullAddress then
+      Sync.Close(SnapLock, cast 1 as uint64);
+    end if;
+
+    if StopPath <> Mem.NullAddress then
+      Mem.Free(StopPath);
+    end if;
+
+    RawFree(State);
+    return;
+  end if;
+
+  Mem.StoreAddress(State, cast 0 as uint64, Profile);
+  Mem.StoreAddress(State, cast 8 as uint64, Gate);
+  Mem.StoreAddress(State, cast 16 as uint64, SnapLock);
+  Mem.StoreAddress(State, cast 40 as uint64, StopPath);
+  if StopPath <> Mem.NullAddress then
+    const DonePath: Mem.Address := Platform.AppendSuffix(
+      Mem.LoadAddress(Profile, Layout.ProfilePath),
+      Mem.Text('.snap')
+    );
+    Mem.StoreAddress(State, cast 48 as uint64, DonePath);
+  end if;
+
+  if Sampled then
+    Mem.StoreU64(State, cast 80 as uint64, cast 1 as uint64);
+#if target.os = 'windows'
+    const Handle: Mem.Address := OpenThread(
+      cast 10 as uint32,
+      cast 0 as int32,
+      CurrentThreadId()
+    );
+    const RawCtx: Mem.Address := RawMalloc(cast 1248 as uint64);
+    if (Handle <> Mem.NullAddress) and (RawCtx <> Mem.NullAddress) then
+      const Bits: uint64 := (Mem.AddressBits(RawCtx) + cast 15 as uint64) and not cast 15 as uint64;
+      Mem.Zero(Mem.AddressFromBits(Bits), cast 1232 as uint64);
+      Mem.StoreAddress(State, cast 56 as uint64, Handle);
+      Mem.StoreAddress(State, cast 64 as uint64, RawCtx);
+      Mem.StoreAddress(State, cast 72 as uint64, Mem.AddressFromBits(Bits));
+    end if;
+#else
+    Mem.StoreU64(State, cast 56 as uint64, PthreadSelf());
+    const OldAct: Mem.Address := RawMalloc(cast 152 as uint64);
+    const NewAct: Mem.Address := Mem.Stack(152);
+    if OldAct <> Mem.NullAddress then
+      Mem.Zero(NewAct, cast 152 as uint64);
+      Mem.StoreAddress(NewAct, cast 0 as uint64, Mem.Callback(OnSigProf));
+      // SA_SIGINFO (4) | SA_RESTART (0x10000000)
+      Mem.StoreU64(NewAct, cast 136 as uint64, cast 268435460 as uint64);
+      discard SigAction(cast 27 as int32, NewAct, OldAct);
+      Mem.StoreAddress(State, cast 64 as uint64, OldAct);
+    end if;
+#endif
+  end if;
+
+  Mem.StoreAddress(StateCell(), cast 0 as uint64, State);
+  Table.SetLock(SnapLock);
+  if not Sync.Start(Addressing.At(State, cast 24 as uint64), Mem.Callback(ThreadEntry), State) then
+    Table.SetLock(Mem.NullAddress);
+    Mem.StoreAddress(StateCell(), cast 0 as uint64, Mem.NullAddress);
+#if target.os = 'windows'
+    const Handle: Mem.Address := Mem.LoadAddress(State, cast 56 as uint64);
+    if Handle <> Mem.NullAddress then
+      discard CloseHandle(Handle);
+    end if;
+#else
+    const OldAct: Mem.Address := Mem.LoadAddress(State, cast 64 as uint64);
+    if OldAct <> Mem.NullAddress then
+      discard SigAction(cast 27 as int32, OldAct, Mem.NullAddress);
+    end if;
+#endif
+    const DonePath: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+    if DonePath <> Mem.NullAddress then
+      Platform.RawFree(DonePath);
+    end if;
+    const Extra: Mem.Address := Mem.LoadAddress(State, cast 64 as uint64);
+    if Extra <> Mem.NullAddress then
+      RawFree(Extra);
+    end if;
+
+    if StopPath <> Mem.NullAddress then
+      Mem.Free(StopPath);
+    end if;
+
+    Sync.Close(SnapLock, cast 1 as uint64);
+    Sync.Close(Gate, cast 1 as uint64);
+    RawFree(State);
+  end if;
+end procedure;
+
+// Stop and join the sampler thread, restore OS state, and clear the table lock.
+@Rt.Routine
+public procedure Stop();
+begin
+  const State: Mem.Address := Mem.LoadAddress(StateCell(), cast 0 as uint64);
+  if State = Mem.NullAddress then
+    return;
+  end if;
+  const Gate: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  Sync.Lock(Gate);
+  Mem.StoreU64(State, cast 32 as uint64, cast 1 as uint64);
+  Sync.Notify(Gate, cast 0 as uint64);
+  Sync.Unlock(Gate);
+  Sync.Join(Addressing.At(State, cast 24 as uint64));
+
+  Table.SetLock(Mem.NullAddress);
+  Mem.StoreAddress(StateCell(), cast 0 as uint64, Mem.NullAddress);
+#if target.os = 'windows'
+  const Handle: Mem.Address := Mem.LoadAddress(State, cast 56 as uint64);
+  if Handle <> Mem.NullAddress then
+    discard CloseHandle(Handle);
+  end if;
+#else
+  const OldAct: Mem.Address := Mem.LoadAddress(State, cast 64 as uint64);
+  if OldAct <> Mem.NullAddress then
+    discard SigAction(cast 27 as int32, OldAct, Mem.NullAddress);
+  end if;
+#endif
+  const Extra: Mem.Address := Mem.LoadAddress(State, cast 64 as uint64);
+  if Extra <> Mem.NullAddress then
+    RawFree(Extra);
+  end if;
+  const DonePath: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+  if DonePath <> Mem.NullAddress then
+    Platform.RawFree(DonePath);
+  end if;
+  const StopPath: Mem.Address := Mem.LoadAddress(State, cast 40 as uint64);
+  if StopPath <> Mem.NullAddress then
+    Mem.Free(StopPath);
+  end if;
+
+  Sync.Close(Mem.LoadAddress(State, cast 16 as uint64), cast 1 as uint64);
+  Sync.Close(Gate, cast 1 as uint64);
+  RawFree(State);
+end procedure;
+
+end unit;
+

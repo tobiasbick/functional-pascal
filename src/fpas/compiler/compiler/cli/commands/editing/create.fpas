@@ -29,10 +29,10 @@ begin
     end if;
   end for;
   const Style: Paths.Style := Paths.NativeStyle();
-  if Call.IsSupplied('--project') then
-    const Path: string := Options.TextOption(Call, '--project');
+  if Call.IsSupplied('--project-file') then
+    const Path: string := Options.TextOption(Call, '--project-file');
     if Call.IsSupplied('--root') or (Paths.Extension(Path, Style) <> '.fpasproj') then
-      return Error('Use either --project FILE.fpasproj or --root DIR.');
+      return Error('Use either --project-file FILE.fpasproj or --root DIR.');
     end if;
 
     case Paths.Absolute(Path) of

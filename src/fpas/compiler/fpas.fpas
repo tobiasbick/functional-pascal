@@ -30,7 +30,6 @@ uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Run.Debugger as Debugger;
 uses Compiler.Cli.Run.Launch as RunProgram;
 uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
-uses Compiler.Cli.Run.Profiler as Profiler;
 uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
@@ -175,10 +174,11 @@ end function;
 procedure Run(Call: Cli.Invocation; JsonMode: boolean);
 begin
   if Call.CommandName = 'schema' then
+    const Summary: boolean := Call.IsSupplied('--summary');
     if JsonMode then
-      CliDiagnostics.SchemaJson(Usage.Commands);
+      CliDiagnostics.SchemaJson(Usage.Commands, Summary, Call.Arguments);
     else
-      CliDiagnostics.SchemaText(Usage.Commands);
+      CliDiagnostics.SchemaText(Usage.Commands, Summary, Call.Arguments);
     end if;
 
     return;
@@ -194,7 +194,7 @@ begin
   end if;
   const Paths: array of string := Call.Arguments;
   if not (Call.CommandName in [
-    'doc', 'debug', 'profile', 'run', 'type', 'definition', 'inspect',
+    'doc', 'debug', 'run', 'self', 'type', 'definition', 'inspect',
     'refs', 'callers', 'callees', 'find', 'rename'
   ])
     and ('' in Paths)
@@ -223,7 +223,12 @@ begin
   end if;
 
   Progress.Configure(
-    Options.TextOption(Call, '--progress'), Call.CommandName,
+    Options.TextOption(Call, '--progress'),
+    if Strings.StartsWith(Call.CommandPath, 'fpas profile ') then
+      CliDiagnostics.SelectedCommand
+    else
+      Call.CommandName
+    end if,
     JsonMode or Call.IsSupplied('--list') or Strings.StartsWith(Call.CommandPath, 'fpas query ')
     or Strings.StartsWith(Call.CommandPath, 'fpas refactor '),
     WorkspaceCommand
@@ -317,12 +322,19 @@ begin
     end case;
   end if;
 
-  if (Call.CommandName in ['profile', 'profile-self']) and Call.IsSupplied('--dry-run') then
+  if (Call.CommandPath in ['fpas profile run', 'fpas profile self'])
+    and Call.IsSupplied('--dry-run')
+  then
     ProfileOptions.ExecuteProfile(Call, ExecutablePath, JsonMode);
     return;
   end if;
 
   if Toolchain.PrepareRuntime(Sources, Call, ExecutablePath, JsonMode) then
+    return;
+  end if;
+
+  if Call.CommandPath in ['fpas profile run', 'fpas profile self'] then
+    ProfileOptions.ExecuteProfile(Call, ExecutablePath, JsonMode);
     return;
   end if;
 
@@ -384,7 +396,7 @@ begin
           ExecutablePath,
           JsonMode,
           Options.IntegerOption(Call, '--timeout-ms'),
-          Options.TextOption(Call, '--stdin') = 'inherit',
+          Options.TextOption(Call, '--stdin-mode') = 'inherit',
           Call.GetValues('--release') = [Cli.Value.Flag(true)]
         );
         return;
@@ -506,10 +518,8 @@ begin
       FormatCommand.Execute(Call, JsonMode);
     when 'debug':
       ExecuteDebug(Call, ExecutablePath, JsonMode);
-    when 'profile-compare':
-      Profiler.CompareSaved(Paths[0], Paths[1], JsonMode);
-    when 'profile', 'profile-self':
-      ProfileOptions.ExecuteProfile(Call, ExecutablePath, JsonMode);
+    when 'compare':
+      ProfileOptions.ExecuteCompare(Call, JsonMode);
     when 'show':
       const Target: string := if Paths.Length() > 0 then
         Paths[0]
@@ -585,6 +595,8 @@ begin
       ] and (Invocation.CommandPath <> 'fpas test')
       then
         'new'
+      elsif Strings.StartsWith(Invocation.CommandPath, 'fpas profile ') then
+        Strings.Slice(Invocation.CommandPath, 5, Invocation.CommandPath.Length() - 5)
       else
         Invocation.CommandName
       end if;
@@ -593,7 +605,16 @@ begin
       else
         DefaultJson
       end if;
-      if Invocation.CommandName in ['cache', 'query', 'refactor', 'init', 'runtime', 'new'] then
+      if Invocation.CommandName in [
+        'cache',
+        'query',
+        'refactor',
+        'init',
+        'runtime',
+        'new',
+        'profile'
+      ]
+      then
         if JsonMode then
           Options.UsageError(Invocation.CommandPath, 'Expected a subcommand.', true);
         else

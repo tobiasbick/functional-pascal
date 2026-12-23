@@ -45,6 +45,19 @@ begin
   return Ok(true);
 end function;
 
+function ResolveTargetFile(Call: Cli.Invocation): result of (string, string);
+begin
+  if Call.IsSupplied('--file') then
+    return Ok(Options.TextOption(Call, '--file'));
+  end if;
+  const Context: string := Call.Arguments[0];
+  if S.EndsWith(Context, '.fpas') then
+    return Ok(Context);
+  end if;
+
+  return Error('Supply --file PATH when CONTEXT is a project or workspace.');
+end function;
+
 function ForFile(
   Call: Cli.Invocation;
   World: Model.WorkspaceSemantics;
@@ -52,11 +65,8 @@ function ForFile(
   var Work: Changes.Batch
 ): result of (boolean, string);
 begin
-  const File: Pool.SyntaxFile := try Changes.Source(
-    World,
-    Original,
-    Options.TextOption(Call, '--file')
-  );
+  const FilePath: string := try ResolveTargetFile(Call);
+  const File: Pool.SyntaxFile := try Changes.Source(World, Original, FilePath);
   case Call.CommandName of
     when 'extract':
       return OutcomeOf(
@@ -177,8 +187,8 @@ begin
       null;
   end case;
 
-  if Call.IsSupplied('--edits') then
-    case Plans.Load(Options.TextOption(Call, '--edits')) of
+  if Call.IsSupplied('--plan') then
+    case Plans.Load(Options.TextOption(Call, '--plan')) of
       when Error(const Failure: string):
         Transaction.Reject('invalid_plan', Failure, 1);
         return;
@@ -191,7 +201,15 @@ begin
     end case;
   end if;
 
-  Transaction.Validate(Context, Original, Work, Call.IsSupplied('--fmt'), '', false);
+  Transaction.Validate(
+    Context,
+    Original,
+    Work,
+    Call.IsSupplied('--fmt'),
+    '',
+    false,
+    Call.IsSupplied('--apply')
+  );
 end procedure;
 
 end unit;

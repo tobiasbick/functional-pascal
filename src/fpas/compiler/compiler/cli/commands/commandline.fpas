@@ -78,7 +78,7 @@ begin
         Description := 'Stop the program after MS milliseconds. Zero disables the limit.'
       ),
       Cli.OptionSpec(
-        Name := '--stdin',
+        Name := '--stdin-mode',
         Kind := Cli.OptionKind.Text,
         Choices := ['inherit', 'null'],
         DefaultValue := Some('inherit'),
@@ -322,8 +322,27 @@ begin
     Examples := ['fpas env', 'fpas env --json']
   );
   const SchemaCmd: Cli.Command := Cli.Command(
-    Name := 'schema', Description := 'Emit the full CLI command and option catalog.',
-    Examples := ['fpas schema --json', 'fpas schema']
+    Name := 'schema',
+    Description := 'Emit the CLI command and option catalog.',
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'COMMAND',
+        Required := false,
+        Repeatable := true,
+        Description := 'Optional command path to filter, for example: profile run.'
+      )
+    ],
+    Options := [
+      Cli.OptionSpec(
+        Name := '--summary',
+        Description := 'Emit compact command paths and descriptions without option details.'
+      )
+    ],
+    Examples := [
+      'fpas schema --summary --json',
+      'fpas schema profile --json',
+      'fpas schema --json'
+    ]
   );
   const CacheCmd: Cli.Command := Cli.Command(
     Name := 'cache', Description := 'Inspect or clear local FPAS build caches.',
@@ -464,16 +483,10 @@ begin
       Lint,
       TestCmd,
       DebugProgram,
+      ProfileOptions.ParentCommand(),
       ProfileOptions.ProgramCommand(false),
       ProfileOptions.ProgramCommand(true),
-      Cli.Command(
-        Name := 'profile-compare',
-        Description := 'Compare two saved JSON profiles without running the target.',
-        Arguments := [
-          Cli.ArgumentSpec(Name := 'BEFORE', Description := 'Baseline JSON profile.'),
-          Cli.ArgumentSpec(Name := 'AFTER', Description := 'New JSON profile.')
-        ]
-      ),
+      ProfileOptions.CompareCommand(),
       Environment,
       SchemaCmd,
       FormatCommand.Spec(),

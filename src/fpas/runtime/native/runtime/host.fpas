@@ -27,21 +27,21 @@ uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 @Rt.Routine
-function ProfileStart(CountCall: boolean): uint64;
+function ProfileStart(CountCall: boolean; Operation: uint64): uint64;
 begin
   const Monitor: Mem.Address := ExecutionState.Monitor();
   return if Monitor = Mem.NullAddress then
     cast 0 as uint64
   else
-    Profile.BeginHost(Monitor, ExecutionState.Current(), CountCall)
+    Profile.BeginHost(Monitor, ExecutionState.Current(), CountCall, Operation)
   end if;
 end function;
 
 @Rt.Routine
-procedure ProfileEnd(Started: uint64);
+procedure ProfileEnd(Started: uint64; Operation: uint64);
 begin
   if Started <> cast 0 as uint64 then
-    Profile.EndHost(ExecutionState.Monitor(), ExecutionState.Current(), Started);
+    Profile.EndHost(ExecutionState.Monitor(), ExecutionState.Current(), Started, Operation);
   end if;
 end procedure;
 
@@ -65,9 +65,9 @@ begin
     return false;
   end if;
   const Slot: Mem.Address := Workers.Reserve(Pool);
-  const Started: uint64 := ProfileStart(true);
+  const Started: uint64 := ProfileStart(true, Operation);
   const Status: uint64 := Workers.Start(Pool, Slot, Call);
-  ProfileEnd(Started);
+  ProfileEnd(Started, Operation);
   if Status <> Layout.HostStatusOk then
     Mem.StoreU64(Reply, cast 0 as uint64, Status);
     return true;
@@ -82,9 +82,9 @@ begin
       return false;
     end if;
 
-    const Poll: uint64 := ProfileStart(false);
+    const Poll: uint64 := ProfileStart(false, Operation);
     Workers.Poll(Pool, Slot, Reply);
-    ProfileEnd(Poll);
+    ProfileEnd(Poll, Operation);
     if cast Mem.LoadU8(Reply, cast 0 as uint64) as uint64 <> Layout.HostStatusPending then
       break;
     end if;
@@ -124,9 +124,9 @@ begin
   if Catalog.Shares(Actual) then
     return true;
   elsif Actual = Layout.HostOpDnsResolve then
-    const StartedDns: uint64 := ProfileStart(true);
+    const StartedDns: uint64 := ProfileStart(true, Actual);
     const Done: boolean := Adapter.Resolve(State, Call, Reply);
-    ProfileEnd(StartedDns);
+    ProfileEnd(StartedDns, Actual);
     Validate(Call, Reply, Actual);
     return Done;
   end if;
@@ -147,9 +147,9 @@ begin
   end if;
   const Work: Mem.Address := Addressing.At(Call, Layout.HostCallWork);
   Mem.Zero(Work, Layout.HostReplySize * cast 2 as uint64);
-  const Started: uint64 := ProfileStart(true);
+  const Started: uint64 := ProfileStart(true, Actual);
   Adapter.Invoke(State, Call, Work);
-  ProfileEnd(Started);
+  ProfileEnd(Started, Actual);
   Validate(Call, Work, Actual);
   Mem.Copy(Reply, Work, Layout.HostReplySize);
   return true;
@@ -163,7 +163,7 @@ begin
     or Operation = Layout.HostOpProcessClockNs
     or Operation = Layout.HostOpConsoleWrite
   then
-    const Started: uint64 := ProfileStart(true);
+    const Started: uint64 := ProfileStart(true, Operation);
     const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
     const Value: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
     if Operation = Layout.HostOpProcessEnv then
@@ -176,7 +176,7 @@ begin
       Local.fpn_local_clock(Mem.NullAddress, Call, Mem.NullAddress);
     end if;
 
-    ProfileEnd(Started);
+    ProfileEnd(Started, Operation);
     return true;
   end if;
 
@@ -365,9 +365,9 @@ begin
   const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
   Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusOk);
   Requests.PrepareConsole(Heap, Call, Arguments);
-  const Started: uint64 := ProfileStart(true);
+  const Started: uint64 := ProfileStart(true, Layout.HostOpConsoleWrite);
   WriteConsole(Call, Reply, Addressing.At(Reply, Layout.HostReplyPayload));
-  ProfileEnd(Started);
+  ProfileEnd(Started, Layout.HostOpConsoleWrite);
   if Mem.LoadU64(Reply, cast 0 as uint64) <> Layout.HostStatusOk then
     if Interrupted() then
       Process.Cancel(Heap);
@@ -420,11 +420,11 @@ begin
   const Profiled: boolean := (Id <> Layout.HostOpBytesDigest) and (Id <> Layout.HostOpIoErrorCode);
   var Started: uint64 := cast 0 as uint64;
   if Profiled then
-    Started := ProfileStart(true);
+    Started := ProfileStart(true, Id);
   end if;
 
   discard Mem.Invoke(Handler, Words, cast 0 as uint64);
-  ProfileEnd(Started);
+  ProfileEnd(Started, Id);
   const Value: uint64 := Finish(Heap, Call, Layout.HostOpUnknown, Reference, Mem.NullAddress);
   Threads.Resume(Worker);
   return Value;

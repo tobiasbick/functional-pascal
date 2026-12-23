@@ -3,6 +3,8 @@
 unit Native.Runtime.Profile.Table;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
@@ -35,11 +37,66 @@ begin
   return Addressing.At(Mem.LoadAddress(Table, cast 0 as uint64), Index * Width);
 end function;
 
+@Rt.Routine
+function LockCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(16);
+end function;
+
+// Record the OS identity of the background sampler thread (0 to clear).
+@Rt.Routine
+public procedure SetSamplerThread(Id: uint64);
+begin
+  Mem.StoreU64(LockCell(), cast 8 as uint64, Id);
+end procedure;
+
+// Return true when the caller is the background profiler sampler thread.
+@Rt.Routine
+public function IsSamplerThread(): boolean;
+begin
+  const Sampler: uint64 := Mem.LoadU64(LockCell(), cast 8 as uint64);
+  return (Sampler <> cast 0 as uint64) and (ThreadPlatform.Identity() = Sampler);
+end function;
+
+// Install or clear the mutex protecting table growth and disposal against snapshot reads.
+@Rt.Routine
+public procedure SetLock(Gate: Mem.Address);
+begin
+  Mem.StoreAddress(LockCell(), cast 0 as uint64, Gate);
+end procedure;
+
+// Acquire the profiler snapshot mutex when installed.
+@Rt.Routine
+public procedure Lock();
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(LockCell(), cast 0 as uint64);
+  if Gate <> Mem.NullAddress then
+    Sync.Lock(Gate);
+  end if;
+end procedure;
+
+// Release the profiler snapshot mutex when installed.
+@Rt.Routine
+public procedure Unlock();
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(LockCell(), cast 0 as uint64);
+  if Gate <> Mem.NullAddress then
+    Sync.Unlock(Gate);
+  end if;
+end procedure;
+
 // Release the rows owned by Table.
 @Rt.Routine
 public procedure Dispose(Table: Mem.Address);
 begin
-  Release(Mem.LoadAddress(Table, cast 0 as uint64));
+  const Base: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
+  if Base <> Mem.NullAddress then
+    Release(Base);
+    Mem.StoreAddress(Table, cast 0 as uint64, Mem.NullAddress);
+    Mem.StoreU64(Table, cast 8 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Table, cast 16 as uint64, cast 0 as uint64);
+    Mem.StoreAddress(Table, cast 24 as uint64, Mem.NullAddress);
+  end if;
 end procedure;
 
 @Rt.Routine
@@ -88,6 +145,9 @@ begin
     cast 256 as uint64
   else
     From * cast 2 as uint64
+  end if;
+  if (Width = cast 0 as uint64) or (Count > (cast 18446744073709551615 as uint64 div Width)) then
+    return false;
   end if;
   const Rows: Mem.Address := Allocate(Count * Width);
   if Rows = Mem.NullAddress then

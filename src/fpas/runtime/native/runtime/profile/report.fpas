@@ -5,8 +5,10 @@ unit Native.Runtime.Profile.Report;
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Json as Json;
 uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
 uses Native.Runtime.Profile.Metrics as Metrics;
 uses Native.Runtime.Profile.Platform as Platform;
+uses Native.Runtime.Profile.Stacks as Stacks;
 uses Native.Runtime.Profile.Table as Table;
 uses Native.Runtime.State as RuntimeState;
 uses Native.Runtime.Text as Text;
@@ -75,8 +77,20 @@ begin
   Number(Out, Mem.Text(',"calls":'), Mem.LoadU64(Entry, Layout.ProfileRowCalls));
   Number(Out, Mem.Text(',"selfNs":'), Mem.LoadU64(Entry, Layout.ProfileRowSelfTime));
   Number(Out, Mem.Text(',"inclusiveNs":'), Mem.LoadU64(Entry, Layout.ProfileRowInclusive));
+  Number(Out, Mem.Text(',"hostCalls":'), Mem.LoadU64(Entry, Layout.ProfileRowHostCalls));
   Number(Out, Mem.Text(',"hostNs":'), Mem.LoadU64(Entry, Layout.ProfileRowHostTime));
   Usage(Out, Entry);
+  Number(
+    Out,
+    Mem.Text(',"nativeAllocations":'),
+    Mem.LoadU64(Entry, Layout.ProfileRowNativeAllocations)
+  );
+  Number(
+    Out,
+    Mem.Text(',"nativeAllocatedBytes":'),
+    Mem.LoadU64(Entry, Layout.ProfileRowNativeBytes)
+  );
+  Number(Out, Mem.Text(',"samples":'), Mem.LoadU64(Entry, Layout.ProfileRowSamples));
   Text.Append(Out, Mem.Text(',"topCaller":'));
   Json.Quote(Out, TopCaller(Entry), Scratch);
   Text.AppendByte(Out, cast 125 as uint8);
@@ -92,6 +106,7 @@ begin
   Json.Quote(Out, Name(Mem.LoadAddress(Entry, Layout.ProfileRowMetadata)), Scratch);
   Number(Out, Mem.Text(',"selfNs":'), Mem.LoadU64(Entry, Layout.ProfileRowSelfTime));
   Usage(Out, Entry);
+  Number(Out, Mem.Text(',"samples":'), Mem.LoadU64(Entry, Layout.ProfileRowLineSamples));
   Text.AppendByte(Out, cast 125 as uint8);
 end procedure;
 
@@ -126,7 +141,8 @@ begin
   Text.Append(Out, Mem.Text(',"callGraph":['));
   var Index: uint64 := cast 0 as uint64;
   var First: boolean := true;
-  while Index < Table.Capacity(Edges) do
+  const Count: uint64 := Table.Capacity(Edges);
+  while (Index < Count) and not Text.Failed(Out) do
     const Edge: Mem.Address := Table.Row(Edges, Index, Layout.ProfileRowLineSize);
     const Callee: Mem.Address := Mem.LoadAddress(Edge, Layout.ProfileRowMetadata);
     if Callee <> Mem.NullAddress then
@@ -149,10 +165,84 @@ begin
   Text.AppendByte(Out, cast 93 as uint8);
 end procedure;
 
-// Write the raw JSON report. Profile holds the counters and both attribution tables.
 @Rt.Routine
-public procedure Write(
+procedure Category(Out: Mem.Address; Profile: Mem.Address; Key: Mem.Address; Id: uint64);
+begin
+  if Id > cast 0 as uint64 then
+    Text.AppendByte(Out, cast 44 as uint8);
+  end if;
+
+  Text.Append(Out, Key);
+  Number(Out, Mem.Text(':{"calls":'), Metrics.HostCategoryCalls(Profile, Id));
+  Number(Out, Mem.Text(',"ns":'), Metrics.HostCategoryNs(Profile, Id));
+  Text.AppendByte(Out, cast 125 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure HostCategories(Out: Mem.Address; Profile: Mem.Address);
+begin
+  Text.Append(Out, Mem.Text(',"hostCategories":{'));
+  Category(Out, Profile, Mem.Text('"fs"'), cast 0 as uint64);
+  Category(Out, Profile, Mem.Text('"console"'), cast 1 as uint64);
+  Category(Out, Profile, Mem.Text('"process"'), cast 2 as uint64);
+  Category(Out, Profile, Mem.Text('"network"'), cast 3 as uint64);
+  Category(Out, Profile, Mem.Text('"pipe"'), cast 4 as uint64);
+  Category(Out, Profile, Mem.Text('"other"'), cast 5 as uint64);
+  Text.AppendByte(Out, cast 125 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure StackList(Out: Mem.Address; StackTable: Mem.Address; Scratch: Mem.Address);
+begin
+  Text.Append(Out, Mem.Text(',"stacks":['));
+  var Index: uint64 := cast 0 as uint64;
+  var First: boolean := true;
+  const Count: uint64 := Stacks.Capacity(StackTable);
+  while (Index < Count) and not Text.Failed(Out) do
+    const Entry: Mem.Address := Stacks.Row(StackTable, Index);
+    const DepthWord: uint64 := Mem.LoadU64(Entry, cast 24 as uint64);
+    const Depth: uint64 := DepthWord and cast 4294967295 as uint64;
+    if Depth <> cast 0 as uint64 then
+      if not First then
+        Text.AppendByte(Out, cast 44 as uint8);
+      end if;
+
+      First := false;
+      Text.Append(Out, Mem.Text('{"frames":['));
+      // Emit root-to-leaf order so folded stacks read main;Caller;Callee.
+      var Step: uint64 := Depth;
+      while Step > cast 0 as uint64 do
+        Step := Step - cast 1 as uint64;
+        if Step < Depth - cast 1 as uint64 then
+          Text.AppendByte(Out, cast 44 as uint8);
+        end if;
+
+        Json.Quote(
+          Out,
+          Name(Mem.LoadAddress(Entry, cast 32 as uint64 + Step * cast 8 as uint64)),
+          Scratch
+        );
+      end while;
+
+      Text.AppendByte(Out, cast 93 as uint8);
+      Number(Out, Mem.Text(',"selfNs":'), Mem.LoadU64(Entry, cast 8 as uint64));
+      Number(Out, Mem.Text(',"samples":'), Mem.LoadU64(Entry, cast 16 as uint64));
+      Number(Out, Mem.Text(',"truncated":'), DepthWord shr cast 32 as uint64);
+      Text.AppendByte(Out, cast 125 as uint8);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Text.AppendByte(Out, cast 93 as uint8);
+end procedure;
+
+// Write the raw JSON report to Destination using local scratch space.
+@Rt.Routine
+procedure WriteAt(
   Profile: Mem.Address;
+  Destination: Mem.Address;
+  Atomic: boolean;
   Code: uint64;
   Wall: uint64;
   Live: uint64;
@@ -162,9 +252,11 @@ begin
   const Resident: uint64 := Platform.PeakResident();
   const Out: Mem.Address := Text.New();
   if Out = Mem.NullAddress then
+    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory writing report'#10);
+    discard Output.WriteError(Err, Text.TextLength(Err));
     return;
   end if;
-  const Scratch: Mem.Address := Addressing.At(Profile, Layout.ProfileScratch);
+  const Scratch: Mem.Address := Mem.Stack(24);
 
   Number(Out, Mem.Text('{"exitCode":'), Code);
   Number(Out, Mem.Text(',"wallNs":'), Wall);
@@ -179,6 +271,9 @@ begin
   Number(Out, Mem.Text(',"peakResidentBytes":'), Resident);
   Number(Out, Mem.Text(',"nativeAllocations":'), Metrics.NativeCalls(Profile));
   Number(Out, Mem.Text(',"nativeAllocatedBytes":'), Metrics.NativeBytes(Profile));
+  Number(Out, Mem.Text(',"nativeFrees":'), Metrics.NativeFrees(Profile));
+  Number(Out, Mem.Text(',"liveNativeBytes":'), Metrics.NativeLive(Profile));
+  Number(Out, Mem.Text(',"peakNativeBytes":'), Metrics.NativePeak(Profile));
   Number(Out, Mem.Text(',"arcRecovered":'), Metrics.Recovered(Profile));
   Number(Out, Mem.Text(',"arcReused":'), Mem.LoadU64(RuntimeState.Heap(), Layout.HeapReused));
   Number(Out, Mem.Text(',"arcSettles":'), Mem.LoadU64(RuntimeState.Heap(), Layout.HeapSettles));
@@ -186,8 +281,13 @@ begin
   Number(Out, Mem.Text(',"sampling":'), Metrics.Sampling(Profile));
   Number(Out, Mem.Text(',"samples":'), Metrics.Samples(Profile));
   Number(Out, Mem.Text(',"droppedEdges":'), Metrics.Dropped(Profile));
+  Number(Out, Mem.Text(',"droppedRoutines":'), Metrics.DroppedRoutines(Profile));
+  Number(Out, Mem.Text(',"droppedLines":'), Metrics.DroppedLines(Profile));
+  Number(Out, Mem.Text(',"droppedStacks":'), Metrics.DroppedStacks(Profile));
   Number(Out, Mem.Text(',"heapBeforeCleanupBytes":'), Metrics.BeforeCleanup(Profile));
+  HostCategories(Out, Profile);
   Graph(Out, Metrics.Edges(Profile), Scratch);
+  StackList(Out, Metrics.Stacks(Profile), Scratch);
   Number(Out, Mem.Text(',"arcCommits":'), Mem.LoadU64(Profile, Layout.ProfileArcCommits));
   Number(Out, Mem.Text(',"arcPublished":'), Mem.LoadU64(Profile, Layout.ProfileArcPublished));
   Number(Out, Mem.Text(',"arcReleased":'), Mem.LoadU64(Profile, Layout.ProfileArcReleased));
@@ -200,16 +300,81 @@ begin
   Rows(Out, Addressing.At(Profile, Layout.ProfileLines), Layout.ProfileRowLineSize, Scratch);
   Text.Append(Out, Mem.Text(']}'#10));
 
-  if not Text.Failed(Out) then
-    Platform.WriteReport(
-      Mem.LoadAddress(Profile, Layout.ProfilePath),
-      Text.Data(Out),
-      Text.Length(Out),
-      Scratch
-    );
+  if Text.Failed(Out) then
+    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory serializing report'#10);
+    discard Output.WriteError(Err, Text.TextLength(Err));
+  elsif Atomic then
+    const TmpPath: Mem.Address := Platform.AppendSuffix(Destination, Mem.Text('.tmp'));
+    if (TmpPath <> Mem.NullAddress)
+      and Platform.WriteReport(TmpPath, Text.Data(Out), Text.Length(Out), Scratch)
+      and Platform.ReplaceFile(TmpPath, Destination)
+    then
+      Platform.RawFree(TmpPath);
+    else
+      if TmpPath <> Mem.NullAddress then
+        Platform.RawFree(TmpPath);
+      end if;
+      const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile snapshot'#10);
+      discard Output.WriteError(Err, Text.TextLength(Err));
+    end if;
+  elsif not Platform.WriteReport(
+    Destination,
+    Text.Data(Out),
+    Text.Length(Out),
+    Scratch
+  )
+  then
+    const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile report'#10);
+    discard Output.WriteError(Err, Text.TextLength(Err));
   end if;
 
   Text.Dispose(Out);
+end procedure;
+
+// Write the raw JSON report. Profile holds the counters and attribution tables.
+@Rt.Routine
+public procedure Write(
+  Profile: Mem.Address;
+  Code: uint64;
+  Wall: uint64;
+  Live: uint64;
+  Peak: uint64
+);
+begin
+  WriteAt(
+    Profile,
+    Mem.LoadAddress(Profile, Layout.ProfilePath),
+    false,
+    Code,
+    Wall,
+    Live,
+    Peak
+  );
+end procedure;
+
+// Atomically write a partial snapshot report to ProfilePath and signal DonePath.
+@Rt.Routine
+public procedure WriteSnapshot(
+  Profile: Mem.Address;
+  DonePath: Mem.Address;
+  Code: uint64;
+  Wall: uint64;
+  Live: uint64;
+  Peak: uint64
+);
+begin
+  WriteAt(
+    Profile,
+    Mem.LoadAddress(Profile, Layout.ProfilePath),
+    true,
+    Code,
+    Wall,
+    Live,
+    Peak
+  );
+  if DonePath <> Mem.NullAddress then
+    Platform.TouchFile(DonePath);
+  end if;
 end procedure;
 
 end unit;

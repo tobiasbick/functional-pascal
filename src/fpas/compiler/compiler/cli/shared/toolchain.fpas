@@ -57,7 +57,7 @@ begin
     Cli.Command(
       Name := 'index',
       Parent := ['runtime'],
-      Description := 'Write the prebuilt std.index for the selected standard library root.',
+      Description := '[internal] Write the prebuilt std.index for the selected standard library root.',
       Arguments := [
         Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for std.index.')
       ],
@@ -66,7 +66,7 @@ begin
     Cli.Command(
       Name := 'std-units',
       Parent := ['runtime'],
-      Description := 'Write the prebuilt standard-library semantic bundle.',
+      Description := '[internal] Write the prebuilt standard-library semantic bundle.',
       Arguments := [
         Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for std.units.')
       ],
@@ -75,7 +75,7 @@ begin
     Cli.Command(
       Name := 'std-archive',
       Parent := ['runtime'],
-      Description := 'Write the prebuilt relocatable standard-library object archive.',
+      Description := '[internal] Write the prebuilt relocatable standard-library object archive.',
       Arguments := [
         Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for <target>.fpstd.')
       ],

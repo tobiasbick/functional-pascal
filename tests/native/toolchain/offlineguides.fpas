@@ -215,7 +215,7 @@ begin
   discard Fixture.Run(
     Compiler,
     Smoke,
-    ['new', 'test', 'Tests.Smoke', '--project', 'tests/tests.fpasproj'],
+    ['new', 'test', 'Tests.Smoke', '--project-file', 'tests/tests.fpasproj'],
     0
   );
   Assert.ContainsText(

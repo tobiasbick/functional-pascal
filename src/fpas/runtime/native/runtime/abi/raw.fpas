@@ -6,8 +6,10 @@ uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Output as Output;
 uses Native.Runtime.Profile.Metrics as Metrics;
 uses Native.Runtime.State as State;
+uses Native.Runtime.Tasks.Threads as Threads;
 uses Native.Runtime.Text as Text;
 uses Runtime as Rt;
+uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 library CRT
@@ -33,6 +35,18 @@ public procedure Exit(Status: int32) external CRT name 'exit';
 @Rt.Routine
 public procedure Abort() external CRT name 'abort';
 
+@Rt.Routine
+function ActiveExecution(): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Current();
+  const Cells: Mem.Address := if Worker = Mem.NullAddress then
+    Mem.ExecutionCells()
+  else
+    Worker
+  end if;
+  return Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+end function;
+
 // Reserve an aligned, untraced block or return NullAddress on failure.
 @Rt.Routine
 function fpn_raw_allocate(Bytes: uint64): Mem.Address;
@@ -42,8 +56,10 @@ begin
   end if;
 
   const ResultBlock: Mem.Address := Allocate(Bytes);
-  if ResultBlock <> Mem.NullAddress then
-    Metrics.Native(State.Monitor(), Bytes);
+  const Monitor: Mem.Address := State.Monitor();
+  if (ResultBlock <> Mem.NullAddress) and (Monitor <> Mem.NullAddress) then
+    Metrics.NativeAlloc(Monitor, ResultBlock, Bytes);
+    Metrics.ChargeNative(Monitor, ActiveExecution(), Bytes);
   end if;
 
   return ResultBlock;
@@ -53,6 +69,14 @@ end function;
 @Rt.Routine
 procedure fpn_raw_free(Base: Mem.Address);
 begin
+  if Base = Mem.NullAddress then
+    return;
+  end if;
+  const Monitor: Mem.Address := State.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Metrics.NativeFree(Monitor, Base);
+  end if;
+
   Release(Base);
 end procedure;
 
@@ -77,7 +101,12 @@ begin
   const Aligned: Mem.Address := Mem.AddressFromBits(Bits);
   Mem.StoreAddress(Mem.AddressFromBits(Bits - cast 8 as uint64), cast 0 as uint64, Base);
   Mem.Zero(Aligned, Bytes);
-  Metrics.Native(State.Monitor(), Bytes);
+  const Monitor: Mem.Address := State.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Metrics.NativeAlloc(Monitor, Aligned, Bytes);
+    Metrics.ChargeNative(Monitor, ActiveExecution(), Bytes);
+  end if;
+
   return Aligned;
 end function;
 
@@ -87,6 +116,10 @@ public procedure fpn_c_free(Block: Mem.Address);
 begin
   if Block = Mem.NullAddress then
     return;
+  end if;
+  const Monitor: Mem.Address := State.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Metrics.NativeFree(Monitor, Block);
   end if;
 
   const Header: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Block) - cast 8 as uint64);

@@ -15,7 +15,12 @@ ensures (Items: array of Cli.Command): Items.Length() > 0;
 begin
   const QueryCommand: Cli.Command := Cli.Command(
     Name := 'query',
-    Description := 'Inspect source structure or query checked declarations as JSON.'
+    Description := 'Inspect source structure or query checked declarations as JSON.',
+    Examples := [
+      'fpas query outline main.fpas --json',
+      'fpas query definition fpas.workspace --symbol Demo.Read',
+      'fpas query refs app.fpasproj --file main.fpas --line 5 --column 10'
+    ]
   );
   const QueryContext: Cli.ArgumentSpec := Cli.ArgumentSpec(
     Name := 'CONTEXT',
@@ -178,7 +183,12 @@ begin
   );
   const Refactor: Cli.Command := Cli.Command(
     Name := 'refactor',
-    Description := 'Preview and apply checked source changes.'
+    Description := 'Preview and apply checked source changes.',
+    Examples := [
+      'fpas refactor rename app.fpasproj --symbol Demo.Read --new-name Compute',
+      'fpas refactor add-use main.fpas --unit Std.Console --alias Console --apply',
+      'fpas refactor apply --plan rename.json'
+    ]
   );
   const RenameSymbol: Cli.Command := Cli.Command(
     Name := 'rename', Parent := ['refactor'],

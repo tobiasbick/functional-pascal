@@ -308,7 +308,7 @@ begin
   const Environment: dict of string to string := PrepareIndependent(Work.Directory);
   const Session: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory, [
-      'profile', '--json', '--top', '200', '--progress', 'off',
+      'profile', 'run', '--json', '--limit', '200', '--progress', 'off',
       'independent_tasks.fpas', '--', '42'
     ], Environment, [], 0
   );

@@ -24,8 +24,8 @@ begin
   const File: Cli.OptionSpec := Value(
     '--file',
     'PATH',
-    'Editable source in the selected context.',
-    true
+    'Editable source in the selected context. Defaults to CONTEXT for a .fpas file.',
+    false
   );
   const Input: Cli.OptionSpec := Cli.OptionSpec(
     Name := '--stdin',
@@ -36,8 +36,8 @@ begin
     Value('--with', 'TEXT', 'Supply the declaration instead of --stdin.', false)
   ];
   const Extra: Cli.OptionSpec := Value(
-    '--edits',
-    'PLAN',
+    '--plan',
+    'FILE',
     'Combine an fpas edit --dry-run --json preview with this operation.',
     false
   );
@@ -45,7 +45,11 @@ begin
     Name := '--fmt',
     Description := 'Format each changed file before checking it.'
   );
-  const Common: array of Cli.OptionSpec := [Extra, Format];
+  const ApplyNow: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--apply',
+    Description := 'Write the validated changes instead of only printing a preview.'
+  );
+  const Common: array of Cli.OptionSpec := [Extra, Format, ApplyNow];
   const Alias: Cli.OptionSpec := Value('--alias', 'NAME', 'Local import name.', true);
   return [
     Cli.Command(
@@ -68,7 +72,7 @@ begin
       Description := 'Preview a new uses clause in an editable source.',
       Options := [File, Value('--unit', 'UNIT', 'Qualified unit to import.', true), Alias] + Common,
       Examples := [
-        'fpas refactor add-use main.fpas --file main.fpas --unit Std.Console --alias Console'
+        'fpas refactor add-use main.fpas --unit Std.Console --alias Console'
       ]
     ),
     Cli.Command(
@@ -77,7 +81,7 @@ begin
       Arguments := [Context],
       Description := 'Preview removal of a uses clause by alias.',
       Options := [File, Alias] + Common,
-      Examples := ['fpas refactor remove-use main.fpas --file main.fpas --alias Console']
+      Examples := ['fpas refactor remove-use main.fpas --alias Console']
     ),
     Cli.Command(
       Name := 'add-routine',
@@ -85,7 +89,7 @@ begin
       Arguments := [Context],
       Description := 'Preview a top-level function or procedure in an editable source.',
       Options := [File] + Code + Common,
-      Examples := ['fpas refactor add-routine main.fpas --file main.fpas --stdin --fmt']
+      Examples := ['fpas refactor add-routine main.fpas --stdin --fmt']
     ),
     Cli.Command(
       Name := 'move',
@@ -94,7 +98,7 @@ begin
       Description := 'Move a top-level declaration and its documentation between files.',
       Options := Selector + [Value('--to', 'FILE', 'Editable destination file.', true)] + Common,
       Examples := [
-        'fpas refactor move app.fpasproj --symbol App.Sum --to app/math.fpas --edits callers.json'
+        'fpas refactor move app.fpasproj --symbol App.Sum --to app/math.fpas --plan callers.json'
       ]
     ),
     Cli.Command(
@@ -107,7 +111,7 @@ begin
         Value('--lines', 'FIRST:LAST', 'Inclusive source lines.', true),
         Value('--name', 'NAME', 'New local procedure name.', true)
       ] + Common,
-      Examples := ['fpas refactor extract main.fpas --file main.fpas --lines 7:9 --name Log --fmt']
+      Examples := ['fpas refactor extract main.fpas --lines 7:9 --name Log --fmt']
     ),
     Cli.Command(
       Name := 'change-signature',
@@ -119,16 +123,16 @@ begin
       ],
       Examples := [
         'fpas refactor change-signature main.fpas --symbol Show --stdin --append-argument true',
-        'fpas refactor change-signature app.fpasproj --symbol App.Run --stdin --edits callers.json'
+        'fpas refactor change-signature app.fpasproj --symbol App.Run --stdin --plan callers.json'
       ]
     ),
     Cli.Command(
       Name := 'validate',
       Parent := ['refactor'],
       Arguments := [Context],
-      Description := 'Check a saved multi-file edit in memory and preview it for refactor apply.',
-      Options := [Value('--edits', 'PLAN', 'JSON preview from fpas edit.', true), Format],
-      Examples := ['fpas refactor validate app.fpasproj --edits changes.json --fmt']
+      Description := 'Check a saved multi-file edit in memory and preview or apply it.',
+      Options := [Value('--plan', 'FILE', 'JSON preview from fpas edit.', true), Format, ApplyNow],
+      Examples := ['fpas refactor validate app.fpasproj --plan changes.json --fmt']
     )
   ];
 end function;

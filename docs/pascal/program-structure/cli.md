@@ -62,7 +62,11 @@ options. You can pass global options before or after a subcommand.
 With `--help --json`, root help returns `globalOptions` and top-level command
 summaries. Subcommand help returns only the selected command (and direct
 `subcommands` for parent commands), with no `globalOptions` or unrelated
-commands. Run `fpas schema --json` for the complete command and option catalog.
+commands. Run `fpas schema --summary --json` for a compact index, `fpas schema COMMAND --json`
+for one command group, or `fpas schema --json` for the complete catalog.
+Each catalog includes `exitCodes` and per-command `defaultFormat`.
+Full schema output marks internal toolchain commands with `"internal":true`.
+Summary output omits internal commands.
 Text help, diffs, and status messages use ANSI color when stdout supports it
 and `NO_COLOR` is unset. Redirected output contains no color codes.
 
@@ -104,7 +108,7 @@ bin/fpas run app.fpasproj -- 'two words' --verbose
 ```
 
 The program inherits the caller's working directory and, in text mode, standard streams.
-Use `--stdin=null` to supply EOF. The default is `--stdin=inherit`.
+Use `--stdin-mode=null` to supply EOF. The default is `--stdin-mode=inherit`.
 `--timeout-ms N` stops the child process tree after N milliseconds of execution
 and returns 124. Compilation time is excluded. Zero disables the timeout by default.
 `fpas run` returns the program's exit code from 0 to 255. On Linux, a signal
@@ -139,7 +143,7 @@ Use the global `--json` option before or after a command to write its report
 to stdout. Set `FPAS_OUTPUT=json` to select this mode for all invocations.
 Use `--json=false` to override the environment.
 Run `fpas --version` to see `fpas native` and the executable fingerprint.
-Run `fpas --help --json` for root help, `fpas COMMAND --help --json` for one command's arguments, options, and examples, or `fpas schema --json` for the complete catalog.
+Run `fpas --help --json` for root help, `fpas COMMAND --help --json` for one command's arguments, options, and examples, `fpas schema --summary --json` for a compact index, `fpas schema COMMAND --json` for one command group, or `fpas schema --json` for the complete catalog.
 A parent command such as `cache` without a subcommand prints help in text mode
 and returns a usage diagnostic in JSON mode.
 Pass `--` before options for the program that FPAS starts.
@@ -163,7 +167,7 @@ status and the [diagnostic fields](diagnostics.md) to handle failures.
   Compiler progress stays on the compiler's stderr.
 - `fmt --json` reports in-place changes. `fmt --check --json` reports formatting
   drift. Select one output mode when you use `--diff`, `--list`, or `--stdout`.
-- `profile --output FILE` saves the report and relays the program streams.
+- `profile run --output FILE` saves the report and relays the program streams.
   The file option takes precedence over the environment default.
 
 [Output conformance tests](../../../tests/fpas/compiler/conformance/cli/outputmode.fpas)
@@ -255,12 +259,12 @@ See [Debugging FPAS programs](debugging.md) for batch commands and live JSON Lin
 
 ## Profiling a program
 
-Use `fpas profile` to measure routine timing, line hotspots, heap allocations, ARC commits,
-and host operations. Use `fpas profile-self [INPUT]` to measure an uncached compiler build.
-Both commands accept `--sample` and `--compare FILE`.
-Use `fpas profile-compare BEFORE AFTER` to compare saved reports.
-Use `--json` for one JSON document on stdout or
-`--output FILE` to save the JSON report while relaying program streams.
+Use `fpas profile run` to measure routine timing, line hotspots, managed and raw/C allocations, ARC commits,
+host operations, and call stacks. Use `fpas profile self [INPUT]` to measure an uncached compiler build.
+Both commands accept `--sample`, `--compare FILE`, `--format text|json|folded`, `--sort`, `--filter`,
+`--min-percent`, `--runs`, `--warmup`, `--limit N`, and `--summary`.
+Use `fpas profile compare BEFORE AFTER` to compare saved reports with optional `--limit N` and `--output FILE`.
+Use `--json` for one JSON document on stdout or `--output FILE` to save the report while relaying program streams.
 See [Profiling FPAS programs](profiling.md) for the report schema and findings.
 
 ## Checking sources and projects

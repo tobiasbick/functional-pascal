@@ -1,0 +1,263 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Stacks;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Malloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+procedure Free(Base: Mem.Address) external CRT name 'free';
+
+// Row layout (224 bytes):
+//   0: Hash (u64)
+//   8: SelfNs (u64)
+//  16: Count (u64)
+//  24: Depth (u32, 0 = empty, 1..24 = frames stored)
+//  28: Truncated (u32, 1 if deeper than 24)
+//  32..223: Frames[0..23] (leaf-to-root metadata pointers)
+
+@Rt.Routine
+public function MaxDepth(): uint64;
+begin
+  return cast 24 as uint64;
+end function;
+
+@Rt.Routine
+public function RowWidth(): uint64;
+begin
+  return cast 224 as uint64;
+end function;
+
+@Rt.Routine
+public function Capacity(Table: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Table, cast 8 as uint64);
+end function;
+
+@Rt.Routine
+public function Row(Table: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Mem.LoadAddress(Table, cast 0 as uint64), Index * RowWidth());
+end function;
+
+@Rt.Routine
+public procedure Dispose(Table: Mem.Address);
+begin
+  const Base: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
+  if Base <> Mem.NullAddress then
+    Free(Base);
+    Mem.StoreAddress(Table, cast 0 as uint64, Mem.NullAddress);
+    Mem.StoreU64(Table, cast 8 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Table, cast 16 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+function SameStack(Entry: Mem.Address; Depth: uint64; Frames: Mem.Address): boolean;
+begin
+  var I: uint64 := cast 0 as uint64;
+  while I < Depth do
+    if Mem.LoadAddress(Entry, cast 32 as uint64 + I * cast 8 as uint64) <> Mem.LoadAddress(
+      Frames,
+      I * cast 8 as uint64
+    )
+    then
+      return false;
+    end if;
+
+    I := I + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function Grow(Table: Mem.Address; From: uint64): boolean;
+begin
+  if From >= cast 65536 as uint64 then
+    return false;
+  end if;
+  const Count: uint64 := if From = cast 0 as uint64 then
+    cast 64 as uint64
+  else
+    From * cast 2 as uint64
+  end if;
+  const Rows: Mem.Address := Malloc(Count * RowWidth());
+  if Rows = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.Zero(Rows, Count * RowWidth());
+  const Old: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
+  const Mask: uint64 := Count - cast 1 as uint64;
+  var I: uint64 := cast 0 as uint64;
+  while I < From do
+    const Entry: Mem.Address := Addressing.At(Old, I * RowWidth());
+    const Depth: uint64 := Mem.LoadU64(Entry, cast 24 as uint64) and cast 4294967295 as uint64;
+    if Depth <> cast 0 as uint64 then
+      const Hash: uint64 := Mem.LoadU64(Entry, cast 0 as uint64);
+      var Index: uint64 := Hash and Mask;
+      while (Mem.LoadU64(
+        Addressing.At(Rows, Index * RowWidth()),
+        cast 24 as uint64
+      ) and cast 4294967295 as uint64) <> cast 0 as uint64 do
+        Index := (Index + cast 1 as uint64) and Mask;
+      end while;
+
+      Mem.Copy(Addressing.At(Rows, Index * RowWidth()), Entry, RowWidth());
+    end if;
+
+    I := I + cast 1 as uint64;
+  end while;
+
+  if Old <> Mem.NullAddress then
+    Free(Old);
+  end if;
+
+  Mem.StoreAddress(Table, cast 0 as uint64, Rows);
+  Mem.StoreU64(Table, cast 8 as uint64, Count);
+  return true;
+end function;
+
+@Rt.Routine
+function Mapped(Frame: Mem.Address): Mem.Address;
+begin
+  var Current: Mem.Address := Frame;
+  while (Current <> Mem.NullAddress) and (Mem.LoadAddress(
+    Current,
+    Layout.FrameLayout
+  ) = Mem.NullAddress) do
+    Current := Mem.LoadAddress(Current, Layout.FramePrevious);
+  end while;
+
+  return Current;
+end function;
+
+// Record Delta nanoseconds and one count for an already captured leaf-to-root Meta chain.
+// Return false when the stack table is full and the sample had to be dropped.
+@Rt.Routine
+public function RecordChain(
+  TableAddr: Mem.Address;
+  Frames: Mem.Address;
+  Depth: uint64;
+  Truncated: uint64;
+  Delta: uint64
+): boolean;
+begin
+  if Depth = cast 0 as uint64 then
+    return true;
+  end if;
+  var Hash: uint64 := cast 14695981039346656037 as uint64;
+  var Step: uint64 := cast 0 as uint64;
+  while Step < Depth do
+    const Bits: uint64 := Mem.AddressBits(Mem.LoadAddress(Frames, Step * cast 8 as uint64));
+    Hash := ((Hash shl cast 5 as uint64) or (Hash shr cast 59 as uint64))
+      xor (Bits shr cast 3 as uint64)
+      xor (Bits shr cast 19 as uint64);
+    Step := Step + cast 1 as uint64;
+  end while;
+  var Cap: uint64 := Capacity(TableAddr);
+  if (Cap = cast 0 as uint64) and not Grow(TableAddr, cast 0 as uint64) then
+    return false;
+  end if;
+
+  Cap := Capacity(TableAddr);
+  const Taken: uint64 := Mem.LoadU64(TableAddr, cast 16 as uint64);
+  if ((Taken + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64)
+    and Grow(TableAddr, Cap)
+  then
+    Cap := Capacity(TableAddr);
+  end if;
+  const Rows: Mem.Address := Mem.LoadAddress(TableAddr, cast 0 as uint64);
+  const Mask: uint64 := Cap - cast 1 as uint64;
+  var Index: uint64 := Hash and Mask;
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < Cap do
+    const Entry: Mem.Address := Addressing.At(Rows, Index * RowWidth());
+    const ExistingDepth: uint64 := Mem.LoadU64(
+      Entry,
+      cast 24 as uint64
+    ) and cast 4294967295 as uint64;
+    if ExistingDepth = cast 0 as uint64 then
+      Mem.StoreU64(Entry, cast 0 as uint64, Hash);
+      Mem.StoreU64(Entry, cast 8 as uint64, Delta);
+      Mem.StoreU64(Entry, cast 16 as uint64, cast 1 as uint64);
+      Mem.StoreU64(Entry, cast 24 as uint64, Depth or (Truncated shl cast 32 as uint64));
+      var I: uint64 := cast 0 as uint64;
+      while I < Depth do
+        Mem.StoreAddress(
+          Entry,
+          cast 32 as uint64 + I * cast 8 as uint64,
+          Mem.LoadAddress(Frames, I * cast 8 as uint64)
+        );
+        I := I + cast 1 as uint64;
+      end while;
+
+      Mem.StoreU64(TableAddr, cast 16 as uint64, Taken + cast 1 as uint64);
+      return true;
+    elsif (Mem.LoadU64(Entry, cast 0 as uint64) = Hash)
+      and (ExistingDepth = Depth)
+      and SameStack(Entry, Depth, Frames)
+    then
+      const BeforeNs: uint64 := Mem.LoadU64(Entry, cast 8 as uint64);
+      const MaxVal: uint64 := cast 18446744073709551615 as uint64;
+      Mem.StoreU64(
+        Entry, cast 8 as uint64, if Delta > MaxVal - BeforeNs then
+          MaxVal
+        else
+          BeforeNs + Delta
+        end if
+      );
+      Mem.StoreU64(
+        Entry,
+        cast 16 as uint64,
+        Mem.LoadU64(Entry, cast 16 as uint64) + cast 1 as uint64
+      );
+      return true;
+    end if;
+
+    Index := (Index + cast 1 as uint64) and Mask;
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+// Record Delta nanoseconds and one count for the active shadow stack starting at Active.
+// Return false when the stack table is full and the sample had to be dropped.
+@Rt.Routine
+public function Record(Table: Mem.Address; Active: Mem.Address; Delta: uint64): boolean;
+begin
+  if Active = Mem.NullAddress then
+    return true;
+  end if;
+  const Frames: Mem.Address := Mem.Stack(192);
+  var Depth: uint64 := cast 0 as uint64;
+  var Truncated: uint64 := cast 0 as uint64;
+  var Cursor: Mem.Address := Active;
+  while Cursor <> Mem.NullAddress do
+    if Depth = MaxDepth() then
+      Truncated := cast 1 as uint64;
+      break;
+    end if;
+    const Meta: Mem.Address := Mem.LoadAddress(Cursor, Layout.FrameLayout);
+    Mem.StoreAddress(Frames, Depth * cast 8 as uint64, Meta);
+    Depth := Depth + cast 1 as uint64;
+    Cursor := Mapped(Mem.LoadAddress(Cursor, Layout.FramePrevious));
+  end while;
+
+  return RecordChain(Table, Frames, Depth, Truncated, Delta);
+end function;
+
+end unit;
+

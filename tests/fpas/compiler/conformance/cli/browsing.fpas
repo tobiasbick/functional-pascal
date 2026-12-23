@@ -110,7 +110,7 @@ begin
   Harness.Write(Work.Directory, 'tests/main.fpas', 'program Sample; begin null; end; end program;');
   Assert.ContainsText(
     'main.fpas',
-    Run(Work.Directory, ['files', '--project', 'app.fpasproj', '--glob', 'tests/**/*.fpas'], 0)
+    Run(Work.Directory, ['files', '--project-file', 'app.fpasproj', '--glob', 'tests/**/*.fpas'], 0)
   );
 end procedure;
 

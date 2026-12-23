@@ -93,8 +93,8 @@ Use `--sample` for the longer device run. The profile includes startup and shutd
 Keep the unprofiled run for timing comparisons.
 
 ```sh
-bin/fpas profile --output .temp-data/audio.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav
-bin/fpas profile --sample --output .temp-data/device.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav --device
+bin/fpas profile run --output .temp-data/audio.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav
+bin/fpas profile run --sample --output .temp-data/device.json benchmarks/audio/playback.fpasproj -- .temp-data/chimes.wav --device
 ```
 
 Compare the [playback results](../../../future/game/audio/playback.md) on the same host and device.

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "fpas-endless-game-tests",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": ["Tests"],
+  "references": ["../endless.fpasproj"]
+}

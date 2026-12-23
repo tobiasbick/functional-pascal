@@ -1,0 +1,194 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Menu;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Menu.State as MenuState;
+uses Endless.Menu.View as MenuView;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+
+function MakeView(): G.Viewport;
+begin
+  return G.Fit(
+    G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight),
+    Assets.GridWidth,
+    Assets.GridHeight,
+    G.Camera()
+  ).Unwrap();
+end function;
+
+function MakeDisplay(View: G.Viewport): S.Display;
+begin
+  const SceneValue: S.Scene := Scene.Draw(M.Model(), View);
+  const Batch: S.Batch := S.Prepare(SceneValue, View, 4096).Unwrap();
+  return S.Display(View := View, Mapping := Batch.Mapping);
+end function;
+
+@Test.Fact
+procedure StartSessionTicksAndClampsSettings();
+begin
+  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(M.Model());
+  Assert.Equal(0, Session.StepNumber());
+  Assert.IsFalse(Session.Model().HasSave());
+  Assert.Equal(70, cast Session.Model().Config.MusicVolume as int64);
+  Assert.Equal(80, cast Session.Model().Config.EffectsVolume as int64);
+
+  for I: int64 := 1 to 12 do
+    discard Game.QueueAction(
+      var Session,
+      Game.Action(Target := 1, Sequence := I, Value := M.Action.AdjustMusic(10))
+    );
+  end for;
+
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 13, Value := M.Action.AdjustEffects(-100))
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 14, Value := M.Action.ToggleVSync)
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 15, Value := M.Action.ToggleHexGrid)
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 16, Value := M.Action.ToggleLanguage)
+  );
+  discard Game.Step(var Session).Unwrap();
+
+  const After: M.Model := Session.Model();
+  Assert.Equal(1, After.Tick);
+  Assert.Equal(100, cast After.Config.MusicVolume as int64);
+  Assert.Equal(0, cast After.Config.EffectsVolume as int64);
+  Assert.IsFalse(After.Config.VSync);
+  Assert.IsFalse(After.Config.ShowHexGrid);
+  Assert.IsTrue(After.Config.Lang = M.Language.English);
+end procedure;
+
+@Test.Fact
+procedure MainMenuAndEveryModalArrangeAndDrawCleanly();
+begin
+  const View: G.Viewport := MakeView();
+  const Current: M.Model := M.Model();
+  const Modals: array of string := [
+    '',
+    MenuView.DialogNewGame,
+    MenuView.DialogLoad,
+    MenuView.DialogSettings
+  ];
+  for ModalId: string in Modals do
+    const Local: Ui.State := Ui.State(Modal := ModalId);
+    const Page: Ui.Page := MenuView.Build(Current, Local, View);
+    const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+    const World: S.Scene := Scene.Draw(Current, View);
+    const Drawn: S.Scene := Ui.Draw(World, Layout, Local).Unwrap();
+    const Prepared: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
+    Assert.IsTrue(Prepared.Items.Length() > 0);
+    // Ensure every child fits completely inside its parent clip and no literal "\n" escapes appear.
+    for Spec: Ui.Control in Page.Controls do
+      Assert.IsFalse('\n' in Spec.Text);
+      const Node: Ui.Node := Layout.Nodes[Spec.Id];
+      Assert.Equal(Node.Box.Height, Node.Clip.Height);
+      Assert.Equal(Node.Box.Width, Node.Clip.Width);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MenuButtonsOpenDialogsAndQuitCleanly();
+begin
+  const View: G.Viewport := MakeView();
+  const Display: S.Display := MakeDisplay(View);
+  const Empty: M.Model := M.Model();
+  const Local: Ui.State := Ui.State();
+
+  const OpenStart: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnStart), Local, Empty, Display
+  );
+  Assert.Equal(1, OpenStart.Changes.Length());
+  Assert.IsTrue(OpenStart.Changes[0] is Ui.Change.Open(MenuView.DialogNewGame));
+
+  const OpenLoad: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnLoad), Local, Empty, Display
+  );
+  Assert.IsTrue(OpenLoad.Changes[0] is Ui.Change.Open(MenuView.DialogLoad));
+
+  const OpenSettings: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnSettings), Local, Empty, Display
+  );
+  Assert.IsTrue(OpenSettings.Changes[0] is Ui.Change.Open(MenuView.DialogSettings));
+
+  const OpenCredits: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnCredits), Local, Empty, Display
+  );
+  Assert.Equal(3, OpenCredits.Changes.Length());
+  Assert.IsTrue(OpenCredits.Changes[0] is Ui.Change.Panel(MenuView.WinHint, true));
+  Assert.IsTrue(OpenCredits.Changes[1] is Ui.Change.Panel(MenuView.WinCredits, true));
+  Assert.IsTrue(OpenCredits.Changes[2] is Ui.Change.Raise(MenuView.WinCredits));
+
+  // Verify the two floating windows arrange and draw together cleanly.
+  const TwoWins: Ui.State := Ui.State(
+    Panels := [MenuView.WinHint: true, MenuView.WinCredits: true]
+  );
+  const WinsPage: Ui.Page := MenuView.Build(Empty, TwoWins, View);
+  const WinsLayout: Ui.Layout := Ui.Arrange(WinsPage, View, TwoWins).Unwrap();
+  Assert.IsTrue(Ui.Draw(Scene.Draw(Empty, View), WinsLayout, TwoWins).IsOk());
+  for Spec: Ui.Control in WinsPage.Controls do
+    Assert.IsFalse('\n' in Spec.Text);
+    const Node: Ui.Node := WinsLayout.Nodes[Spec.Id];
+    Assert.Equal(Node.Box.Height, Node.Clip.Height);
+    Assert.Equal(Node.Box.Width, Node.Clip.Width);
+  end for;
+
+  const CloseWin: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.CloseWindow(MenuView.WinCredits), TwoWins, Empty, Display
+  );
+  Assert.IsTrue(CloseWin.Changes[0] is Ui.Change.Panel(MenuView.WinCredits, false));
+
+  const QuitReply: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnQuit), Local, Empty, Display
+  );
+  Assert.IsTrue(QuitReply.Close);
+
+  const IgnoredContinue: Ui.Reply of M.Action := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnContinue), Local, Empty, Display
+  );
+  Assert.Equal(0, IgnoredContinue.Changes.Length());
+  Assert.IsFalse(IgnoredContinue.Close);
+end procedure;
+
+@Test.Fact
+procedure AnimatedBackdropAdvancesSmokeAndCloudsAcrossTicks();
+begin
+  const View: G.Viewport := MakeView();
+  const FrameA: S.Scene := Scene.Draw(M.Model(Tick := 0), View);
+  const FrameB: S.Scene := Scene.Draw(M.Model(Tick := 25), View);
+  Assert.Equal(3, FrameA.Layers.Length());
+  Assert.Equal(3, FrameB.Layers.Length());
+  Assert.NotEqual(FrameA.Layers[1].Items[0].Destination.X, FrameB.Layers[1].Items[0].Destination.X);
+  Assert.NotEqual(FrameA.Layers[2].Items[0].Destination.Y, FrameB.Layers[2].Items[0].Destination.Y);
+end procedure;
+
+@Test.Fact
+procedure LoadAssetsProducesFiveValidImages();
+begin
+  const Items: array of S.Asset := Assets.LoadAll();
+  Assert.Equal(5, Items.Length());
+  for Entry: S.Asset in Items do
+    Assert.IsTrue(Entry.Name <> '');
+    Assert.IsTrue(Entry.Image.IsValid());
+  end for;
+end procedure;
+
+end unit;
+

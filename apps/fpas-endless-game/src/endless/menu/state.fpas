@@ -1,0 +1,84 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.State;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
+
+uses Endless.Menu.View as V;
+uses Endless.Model as M;
+
+// Handle one UI signal from the start screen and return local dialog changes or game actions.
+public function Handle(
+  Item: Ui.Signal;
+  Local: Ui.State;
+  Current: M.Model;
+  Display: S.Display
+): Ui.Reply of M.Action;
+begin
+  case Item of
+    when Ui.Signal.Activate(const Id: string):
+      if Id = V.BtnStart then
+        return Ui.Reply(Changes := [Ui.Change.Open(V.DialogNewGame)]);
+      elsif Id = V.BtnContinue then
+        if Current.HasSave() then
+          return Ui.Reply(Changes := [Ui.Change.Open(V.DialogNewGame)]);
+        else
+          return Ui.Reply();
+        end if;
+      elsif Id = V.BtnLoad then
+        return Ui.Reply(Changes := [Ui.Change.Open(V.DialogLoad)]);
+      elsif Id = V.BtnSettings then
+        return Ui.Reply(Changes := [Ui.Change.Open(V.DialogSettings)]);
+      elsif Id = V.BtnCredits then
+        return Ui.Reply(
+          Changes := [
+            Ui.Change.Panel(V.WinHint, true),
+            Ui.Change.Panel(V.WinCredits, true),
+            Ui.Change.Raise(V.WinCredits)
+          ]
+        );
+      elsif Id = V.BtnQuit then
+        return Ui.Reply(Close := true);
+      elsif Id = V.BtnDialogClose then
+        return Ui.Reply(Changes := [Ui.Change.Dismiss]);
+      elsif Id = V.BtnMusicDown then
+        return Ui.Reply(Action := Some(M.Action.AdjustMusic(-10)));
+      elsif Id = V.BtnMusicUp then
+        return Ui.Reply(Action := Some(M.Action.AdjustMusic(10)));
+      elsif Id = V.BtnEffectsDown then
+        return Ui.Reply(Action := Some(M.Action.AdjustEffects(-10)));
+      elsif Id = V.BtnEffectsUp then
+        return Ui.Reply(Action := Some(M.Action.AdjustEffects(10)));
+      elsif Id = V.BtnToggleVSync then
+        return Ui.Reply(Action := Some(M.Action.ToggleVSync));
+      elsif Id = V.BtnToggleGrid then
+        return Ui.Reply(Action := Some(M.Action.ToggleHexGrid));
+      elsif Id = V.BtnToggleLang then
+        return Ui.Reply(Action := Some(M.Action.ToggleLanguage));
+      else
+        return Ui.Reply();
+      end if;
+    when Ui.Signal.Choose(const Id: string, const Index: int64):
+      if Id = V.ListSlots then
+        return Ui.Reply(Action := Some(M.Action.SelectSlot(Index)));
+      else
+        return Ui.Reply();
+      end if;
+    when Ui.Signal.CloseWindow(const Id: string):
+      return Ui.Reply(Changes := [Ui.Change.Panel(Id, false)]);
+    when Ui.Signal.Drop(_, _, _, _):
+      return Ui.Reply();
+  end case;
+end function;
+
+// Return the Std.Game.Ui binding connecting the start screen view and signal handler.
+public function Binding(): Ui.Binding of (M.Model, M.Action);
+begin
+  return Ui.Binding(
+    View := V.Build,
+    Update := Handle
+  );
+end function;
+
+end unit;

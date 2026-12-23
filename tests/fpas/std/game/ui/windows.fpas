@@ -1,0 +1,253 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Ui.Windows;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Window as W;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function TwoWindows(): U.Page;
+begin
+  return U.Page(
+    Controls := [
+      U.Control(
+        Id := 'win-a',
+        Kind := U.Kind.Window,
+        Box := F.Box(10, 10, 60, 46),
+        Text := 'Stock',
+        Draggable := true,
+        Closable := true
+      ),
+      U.Control(
+        Id := 'btn-a',
+        Kind := U.Kind.Button,
+        Parent := 'win-a',
+        Box := F.Box(4, 4, 40, 16),
+        Text := 'Logs'
+      ),
+      U.Control(
+        Id := 'win-b',
+        Kind := U.Kind.Window,
+        Box := F.Box(40, 20, 60, 46),
+        Text := 'Build',
+        Draggable := true,
+        Closable := true
+      ),
+      U.Control(
+        Id := 'btn-b',
+        Kind := U.Kind.Button,
+        Parent := 'win-b',
+        Box := F.Box(4, 4, 40, 16),
+        Text := 'Hut'
+      )
+    ]
+  );
+end function;
+
+function DraggableDialogPage(): U.Page;
+begin
+  return U.Page(
+    Controls := [
+      U.Control(
+        Id := 'settings',
+        Kind := U.Kind.Dialog,
+        Box := F.Box(30, 18, 90, 52),
+        Text := 'Settings',
+        Draggable := true
+      ),
+      U.Control(
+        Id := 'done',
+        Kind := U.Kind.Button,
+        Parent := 'settings',
+        Box := F.Box(20, 10, 44, 16),
+        Text := 'Done'
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure WindowsSupportZOrderDragCloseAndWorldPassthrough();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const First: U.Layout := F.Show(var Owner, TwoWindows());
+  // Initially win-b sits above win-a in declaration order.
+  Assert.Equal('win-b', First.Hit(50, 26));
+  // Click outside both windows: event passes straight through to the world.
+  Assert.IsFalse(U.Route(var Owner, F.Button(150, 80, true)).Consumed);
+  // Click on win-a header (15, 14) promotes win-a above win-b.
+  Assert.IsTrue(U.Route(var Owner, F.Button(15, 14, true)).Consumed);
+  Assert.IsTrue(Owner.Snapshot().MovingWindow);
+  // Drag win-a by (+20, +8) logical pixels (Scale=1 in fixture view).
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 35, Y := 22));
+  discard U.Route(var Owner, F.Button(35, 22, false));
+  const Moved: U.Layout := F.Show(var Owner, TwoWindows());
+  Assert.Equal(30, cast Moved.Nodes['win-a'].Box.X as int64);
+  Assert.Equal(18, cast Moved.Nodes['win-a'].Box.Y as int64);
+  // win-a now renders on top of win-b at the overlapping point (50, 26).
+  Assert.Equal('win-a', Moved.Hit(50, 26));
+
+  // Click the close button of win-a (top-right inside its 16px title bar).
+  const CloseX: int32 := Moved.Nodes['win-a'].Box.X + Moved.Nodes['win-a'].Box.Width - 6;
+  const CloseY: int32 := Moved.Nodes['win-a'].Box.Y + 6;
+  discard U.Route(var Owner, F.Button(CloseX, CloseY, true));
+  const Closed: U.Delivery := U.Route(var Owner, F.Button(CloseX, CloseY, false));
+  Assert.Equal(Some(U.Signal.CloseWindow('win-a')), Closed.Message);
+
+  // Drawing succeeds cleanly with title bars and close buttons emitted.
+  const Drawn: S.Scene := U.Draw(S.Scene(), Moved, Owner.Snapshot()).Unwrap();
+  Assert.IsTrue(Drawn.Hud.Length() > 0);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure DraggableDialogMovesAndClampsInsideCrop();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  U.Apply(var Owner, U.Change.Open('settings'));
+  const Shown: U.Layout := F.Show(var Owner, DraggableDialogPage());
+  Assert.Equal(30, cast Shown.Nodes['settings'].Box.X as int64);
+  // Grab the header at (50, 22) and try dragging far off-screen to (500, 300).
+  discard U.Route(var Owner, F.Button(50, 22, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 500, Y := 300));
+  discard U.Route(var Owner, F.Button(500, 300, false));
+  const Clamped: U.Layout := F.Show(var Owner, DraggableDialogPage());
+  // Crop is 160x90, dialog is 90x52 -> max X=70, max Y=38.
+  Assert.Equal(70, cast Clamped.Nodes['settings'].Box.X as int64);
+  Assert.Equal(38, cast Clamped.Nodes['settings'].Box.Y as int64);
+  // Modal shielding stays intact after dragging.
+  Assert.IsTrue(U.Route(var Owner, F.Button(5, 5, true)).Consumed);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure DraggingUnderFractionalCoverScaleRoundsCleanly();
+begin
+  const View: G.Viewport := G.Cover(
+    G.Grid(Width := 160, Height := 90),
+    240,
+    129,
+    G.Camera()
+  ).Unwrap();
+  var Owner: U.Session := U.Session.Start(U.State());
+  U.Apply(var Owner, U.Change.Open('settings'));
+  const Page: U.Page := DraggableDialogPage();
+  const Layout: U.Layout := U.Arrange(Page, View, Owner.Snapshot()).Unwrap();
+  Assert.IsTrue(
+    U.Present(var Owner, Layout, G.Report(Status := G.Status.Presented, View := Some(View)))
+  );
+  // ScaleX = 1.5; dragging by (+5, +7) and then (-6, -9) drawable pixels must not raise FP5101.
+  discard U.Route(var Owner, F.Button(75, 36, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 76, Y := 38));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 80, Y := 43));
+  discard U.Route(var Owner, F.Button(80, 43, false));
+  const After: U.Layout := U.Arrange(Page, View, Owner.Snapshot()).Unwrap();
+  // Crop starts at Y=2 (centered 86-row crop in 90-row grid), so dialog starts at Y=20.
+  // Dragging by (+5, +7) at Scale=1.5 moves by (+3, +5) -> (33, 25).
+  Assert.Equal(33, cast After.Nodes['settings'].Box.X as int64);
+  Assert.Equal(25, cast After.Nodes['settings'].Box.Y as int64);
+
+  // Dragging in the negative direction also rounds cleanly without FP5101.
+  discard U.Route(var Owner, F.Button(80, 43, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := 74, Y := 34));
+  discard U.Route(var Owner, F.Button(74, 34, false));
+  const Back: U.Layout := U.Arrange(Page, View, Owner.Snapshot()).Unwrap();
+  // (-6, -9) / 1.5 = (-4, -6) -> (29, 19).
+  Assert.Equal(29, cast Back.Nodes['settings'].Box.X as int64);
+  Assert.Equal(19, cast Back.Nodes['settings'].Box.Y as int64);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ClickingChildRaisesWindowAndActivatesChild();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  const Shown: U.Layout := F.Show(var Owner, TwoWindows());
+  Assert.Equal('win-b', Shown.Hit(50, 26));
+  // Button 'btn-a' is inside win-a at (14, 30)..(54, 46); click on its left edge (20, 38) outside win-b.
+  discard U.Route(var Owner, F.Button(20, 38, true));
+  const Reply: U.Delivery := U.Route(var Owner, F.Button(20, 38, false));
+  Assert.Equal(Some(U.Signal.Activate('btn-a')), Reply.Message);
+  const Raised: U.Layout := F.Show(var Owner, TwoWindows());
+  Assert.Equal('win-a', Raised.Hit(50, 26));
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ResetPositionAndNegativeClampingKeepWindowsVisible();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  discard F.Show(var Owner, TwoWindows());
+  // Drag win-a far past top-left (-500, -500) -> clamped to (0, 0).
+  discard U.Route(var Owner, F.Button(15, 14, true));
+  discard U.Route(var Owner, W.Event(Kind := W.Kind.Motion, X := -500, Y := -500));
+  discard U.Route(var Owner, F.Button(-500, -500, false));
+  const Clamped: U.Layout := F.Show(var Owner, TwoWindows());
+  Assert.Equal(0, cast Clamped.Nodes['win-a'].Box.X as int64);
+  Assert.Equal(0, cast Clamped.Nodes['win-a'].Box.Y as int64);
+
+  // ResetPosition restores win-a to its declared anchor (10, 10).
+  U.Apply(var Owner, U.Change.ResetPosition('win-a'));
+  const Reset: U.Layout := F.Show(var Owner, TwoWindows());
+  Assert.Equal(10, cast Reset.Nodes['win-a'].Box.X as int64);
+  Assert.Equal(10, cast Reset.Nodes['win-a'].Box.Y as int64);
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure ClosingOneWindowPreservesOtherWindowsAndPositions();
+begin
+  var Owner: U.Session := U.Session.Start(U.State());
+  U.Apply(var Owner, U.Change.Move('win-b', 12, 8));
+  U.Apply(var Owner, U.Change.Raise('win-a'));
+  const OnlyB: U.Page := U.Page(
+    Controls := [
+      TwoWindows().Controls[2],
+      TwoWindows().Controls[3]
+    ]
+  );
+  const Layout: U.Layout := F.Show(var Owner, OnlyB);
+  Assert.Equal(52, cast Layout.Nodes['win-b'].Box.X as int64);
+  Assert.Equal(28, cast Layout.Nodes['win-b'].Box.Y as int64);
+  Assert.Equal('win-b', Layout.Hit(60, 34));
+  U.Close(var Owner);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidWindowAndDraggableControlCombinations();
+begin
+  const View: G.Viewport := F.View(160, 90);
+  const Local: U.State := U.State();
+  // Window with a parent is rejected.
+  const NestedWin: U.Page := U.Page(
+    Controls := [
+      U.Control(Id := 'outer', Kind := U.Kind.Panel, Box := F.Box(0, 0, 80, 60)),
+      U.Control(Id := 'inner', Kind := U.Kind.Window, Parent := 'outer', Box := F.Box(4, 4, 40, 30))
+    ]
+  );
+  Assert.IsTrue(U.Arrange(NestedWin, View, Local) is Error(U.UiError.InvalidParent(_)));
+
+  // Closable on a non-Window control is rejected.
+  const BadClose: U.Page := U.Page(
+    Controls := [
+      U.Control(Id := 'panel', Kind := U.Kind.Panel, Box := F.Box(0, 0, 40, 30), Closable := true)
+    ]
+  );
+  Assert.IsTrue(U.Arrange(BadClose, View, Local) is Error(U.UiError.InvalidControl(_)));
+
+  // Draggable on a Button is rejected.
+  const BadDrag: U.Page := U.Page(
+    Controls := [
+      U.Control(Id := 'btn', Kind := U.Kind.Button, Box := F.Box(0, 0, 40, 20), Draggable := true)
+    ]
+  );
+  Assert.IsTrue(U.Arrange(BadDrag, View, Local) is Error(U.UiError.InvalidControl(_)));
+end procedure;
+
+end unit;
+

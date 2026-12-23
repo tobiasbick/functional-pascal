@@ -10,6 +10,8 @@ uses Std.Ui.Window as Window;
 public type Options = record
   // Logical drawing grid.
   public Size: Geometry.Grid := Geometry.Grid();
+  // How the logical grid maps onto the drawable surface.
+  public Scale: Geometry.ScaleMode := Geometry.ScaleMode.Fit;
   // Select FIFO presentation. False requires immediate presentation.
   public VSync: boolean := true;
   // Maximum number of live texture IDs.

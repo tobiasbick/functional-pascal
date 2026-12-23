@@ -1,0 +1,6 @@
+.build/
+.fpas-test-*/
+.temp-data/
+/fpas-endless-game
+/fpas-endless-game.exe
+/cui.dll

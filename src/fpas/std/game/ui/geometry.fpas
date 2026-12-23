@@ -24,6 +24,8 @@ public type Node = record
   public Limit: int32;
   // Current menu or list row, or minus one.
   public Row: int64;
+  // Reserved top title-bar height in logical pixels for windows and titled draggable dialogs.
+  public TitleHeight: int32 := 0;
 
   // Return whether Self accepts keyboard focus.
   public function Focusable(Self: Node): boolean;
@@ -79,7 +81,62 @@ begin
   return Some(Bar(Track := Track, Thumb := Thumb));
 end function;
 
-// Return the space for Item's rows or children after padding and any scroll bar.
+// Return the title bar height for Style in logical screen pixels.
+public function TitleBarHeight(Style: M.Theme): int32;
+begin
+  return 8 * Style.Scale + 8;
+end function;
+
+// Return whether Spec draws a top title bar strip.
+public function HasTitleBar(Spec: M.Control): boolean;
+begin
+  return (Spec.Kind = M.Kind.Window)
+    or ((Spec.Kind = M.Kind.Dialog) and Spec.Draggable and (Spec.Text <> ''));
+end function;
+
+// Return the clickable header bar of Item inside its border, or None if it has no title bar.
+public function HeaderRect(Item: Node): option of G.Rect;
+begin
+  if Item.TitleHeight <= 0 then
+    return None;
+  end if;
+  const Width: int32 := Item.Box.Width - 2;
+  if Width <= 0 then
+    return None;
+  end if;
+
+  return Some(
+    G.Rect(X := Item.Box.X + 1, Y := Item.Box.Y + 1, Width := Width, Height := Item.TitleHeight)
+  );
+end function;
+
+// Return the close button square inside a closable Window title bar, or None.
+public function CloseRect(Item: Node): option of G.Rect;
+begin
+  if (Item.Spec.Kind <> M.Kind.Window) or not Item.Spec.Closable or (Item.TitleHeight <= 2) then
+    return None;
+  end if;
+  const Title: option of G.Rect := HeaderRect(Item);
+  if Title is None then
+    return None;
+  end if;
+  const Header: G.Rect := Title.Unwrap();
+  const Size: int32 := Item.TitleHeight - 4;
+  if (Size <= 0) or (Header.Width < Size + 4) then
+    return None;
+  end if;
+
+  return Some(
+    G.Rect(
+      X := Header.X + Header.Width - Size - 2,
+      Y := Header.Y + 2,
+      Width := Size,
+      Height := Size
+    )
+  );
+end function;
+
+// Return the space for Item's rows or children after padding, title bar and any scroll bar.
 public function Content(Item: Node): G.Rect;
 begin
   const Padding: int32 := if Item.Spec.Kind in [M.Kind.List, M.Kind.Menu] then
@@ -88,6 +145,15 @@ begin
     Item.Spec.Padding
   end if;
   var Inner: G.Rect := B.Inset(Item.Box, Padding);
+  if Item.TitleHeight > 0 then
+    const Shift: int32 := Item.TitleHeight;
+    if Shift < Inner.Height then
+      Inner.Y := Inner.Y + Shift;
+      Inner.Height := Inner.Height - Shift;
+    else
+      Inner.Height := 0;
+    end if;
+  end if;
   const Rail: option of Bar := ScrollBar(Item);
   if Rail is Some(_) then
     const Width: int32 := Rail.Unwrap().Track.X - 1 - Inner.X;

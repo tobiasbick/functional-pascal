@@ -211,6 +211,8 @@ begin
   const Data: Driver.View := Context.Session.Data;
   const State: Canvas.View := Context.Data;
   Memory.Drop(Data, 'Buffer', State.Stream);
+  Resources.Drop(Data, 'Pipeline', State.CoverAdditive);
+  Resources.Drop(Data, 'Pipeline', State.CoverPipeline);
   Resources.Drop(Data, 'Pipeline', State.Additive);
   Resources.Drop(Data, 'Pipeline', State.Pipeline);
   Resources.Drop(Data, 'DescriptorPool', State.Pool);

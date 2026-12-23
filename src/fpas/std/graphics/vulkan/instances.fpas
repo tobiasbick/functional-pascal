@@ -89,7 +89,8 @@ public procedure Write(
   Eye: Geometry.Camera;
   World: Geometry.Rect;
   Box: Geometry.Rect;
-  Area: Geometry.Rect
+  Area: Geometry.Rect;
+  ExactEdge: boolean
 );
 requires (Index >= 0) and (Index < Limit) and (Area.Width > 0) and (Area.Height > 0);
 begin
@@ -106,16 +107,21 @@ begin
   C.Store(Slot.TranslateY, Eye.Y - World.Y);
   C.Store(Slot.WorldWidth, World.Width);
   C.Store(Slot.WorldHeight, World.Height);
+  const FlipBias: int32 := if ExactEdge then
+    0
+  else
+    1
+  end if;
   C.Store(
     Slot.SourceX, if Item.FlipX then
-      Src.X + Src.Width - 1
+      Src.X + Src.Width - FlipBias
     else
       Src.X
     end if
   );
   C.Store(
     Slot.SourceY, if Item.FlipY then
-      Src.Y + Src.Height - 1
+      Src.Y + Src.Height - FlipBias
     else
       Src.Y
     end if

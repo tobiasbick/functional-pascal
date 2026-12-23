@@ -2,6 +2,8 @@
 
 unit Std.Game.Ui.Interaction;
 
+uses Std.Graphics as G;
+
 // Notification to the application. Only an accepted notification becomes a game action.
 public type Signal = enum
   // The player activated button or item Id.
@@ -11,6 +13,8 @@ public type Signal = enum
   // The player released Source over slot Target or over the world when Target is empty.
   // X and Y are drawable coordinates for the displayed scene.
   Drop(Source: string; Target: string; X: int32; Y: int32);
+  // The player clicked the close button of non-modal window Id.
+  CloseWindow(Id: string);
 end enum;
 
 // A local request that needs no simulation update.
@@ -27,6 +31,12 @@ public type Change = enum
   ScrollTo(Id: string; Offset: int32);
   // Set the current row in list or menu Id to zero-based Index.
   Select(Id: string; Index: int64);
+  // Set the drag offset of draggable window or dialog Id in logical grid pixels.
+  Move(Id: string; X: int32; Y: int32);
+  // Bring non-modal window Id to the front of the floating window stack.
+  Raise(Id: string);
+  // Clear the stored drag offset of window or dialog Id.
+  ResetPosition(Id: string);
 end enum;
 
 // Result of handling one input edge.
@@ -51,6 +61,14 @@ public type State = record
   public Capture: string := '';
   // True while moving an item away from its press position.
   public Dragging: boolean := false;
+  // True while dragging a floating window or draggable dialog.
+  public MovingWindow: boolean := false;
+  // True when the captured press started on a window close button.
+  public ClosingWindow: boolean := false;
+  // Stored drag offset X when a window move started.
+  public DragBaseX: int32 := 0;
+  // Stored drag offset Y when a window move started.
+  public DragBaseY: int32 := 0;
   // Exclusive dialog, or the empty string for ordinary routing.
   public Modal: string := '';
   // Focus to restore after dismissing the modal dialog.
@@ -75,6 +93,10 @@ public type State = record
   public Selection: dict of string to int64 := [:];
   // Vertical offsets, keyed by control ID.
   public Offsets: dict of string to int32 := [:];
+  // Drag offsets of floating windows and draggable dialogs, keyed by control ID.
+  public Positions: dict of string to G.Point := [:];
+  // Back-to-front Z-order of non-modal floating windows.
+  public WindowOrder: array of string := [];
   // Fractional wheel distances left after scrolling.
   public Remainders: dict of string to int64 := [:];
   // Keys whose releases belong to a consumed press.
@@ -109,16 +131,47 @@ public type State = record
       0
     end if;
   end function;
+
+  // Return the stored drag offset of window or dialog Id in Self, or (0, 0).
+  public function Position(Self: State; Id: string): G.Point;
+  begin
+    return if Id in Self.Positions then
+      Self.Positions[Id]
+    else
+      G.Point(X := 0, Y := 0)
+    end if;
+  end function;
 end record;
 
 // Drop the active pointer operation in Local without notifying the simulation.
 public procedure Cancel(var Local: State);
-ensures (Local.Capture = '') and not Local.Dragging;
+ensures (Local.Capture = '') and not Local.Dragging and not Local.MovingWindow
+  and not Local.ClosingWindow;
 begin
   Local.Capture := '';
   Local.Dragging := false;
+  Local.MovingWindow := false;
+  Local.ClosingWindow := false;
+  Local.DragBaseX := 0;
+  Local.DragBaseY := 0;
   Local.PressedRow := -1;
   Local.ScrollGrip := None;
+end procedure;
+
+procedure Promote(var Order: array of string; Id: string);
+begin
+  if Id = '' then
+    return;
+  end if;
+
+  var Next: array of string := [];
+  for Entry: string in Order do
+    if Entry <> Id then
+      Next := Next + [Entry];
+    end if;
+  end for;
+
+  Order := Next + [Id];
 end procedure;
 
 // Commit one Request to Local. A modal change immediately cancels pointer capture.
@@ -159,6 +212,16 @@ begin
         0
       else
         Index
+      end if;
+    when Change.Move(const Id: string, const X: int32, const Y: int32):
+      if Id <> '' then
+        Local.Positions[Id] := G.Point(X := cast X as int64, Y := cast Y as int64);
+      end if;
+    when Change.Raise(const Id: string):
+      Promote(var Local.WindowOrder, Id);
+    when Change.ResetPosition(const Id: string):
+      if Id <> '' then
+        Local.Positions[Id] := G.Point(X := 0, Y := 0);
       end if;
   end case;
 end procedure;

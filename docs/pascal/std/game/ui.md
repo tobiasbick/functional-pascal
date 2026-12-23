@@ -88,7 +88,8 @@ Use the same ID when the control returns to keep its selection and scroll offset
 | `Menu` | Show command names in `Rows`. Highlight the focused command. Send `Choose` on confirmation. |
 | `List` | Show `Rows` and keep the selected row visible as a highlight when focus moves. |
 | `Scroll` | Show part of a vertical group. Use `Extent` for the full content height. |
-| `Dialog` | Place a tint over the previous controls and the scene. Limit input to the dialog and its children. |
+| `Dialog` | Place a tint over the previous controls and the scene. Limit input to the dialog and its children. Set `Draggable := true` to drag it. |
+| `Window` | Place a non-modal floating container with a title bar. Multiple windows stay open with Z-order, optional `Draggable` and `Closable` flags. |
 | `Item` | Select with a click or the keyboard. Drag to a slot or the map. |
 | `Slot` | Accept a dropped item. The application decides whether the transfer is valid. |
 
@@ -160,6 +161,10 @@ Use box dimensions from 1 through 16384 and offsets from −16384 through 16384.
 Set `Gap` from 0 through 16384, `Padding` from 0 through 8192 and `Extent` from 0 through 1048576.
 Leave room inside the padding. Lists and menus need a box at least 3 × 3 and accept up to 65536 rows.
 Only lists and menus accept rows or an explicit selection. A selection must name an existing row.
+
+`Window` emits `Signal.CloseWindow(Id)` when the player activates its close button.
+Clicking any part of a `Window` brings it to the front.
+Dragging a `Window` title bar or a `Draggable` `Dialog` updates `Local.Positions[Id]` and clamps it inside `View.Crop`.
 
 [Public API](../../../../src/fpas/std/game/ui.fpas) · [Controls and themes](../../../../src/fpas/std/game/ui/model.fpas) ·
 [Bounds](../../../../src/fpas/std/game/ui/bounds.fpas) · [Geometry](../../../../src/fpas/std/game/ui/geometry.fpas) · [Layout](../../../../src/fpas/std/game/ui/arrangement.fpas) ·

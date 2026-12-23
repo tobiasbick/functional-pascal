@@ -2,7 +2,17 @@
 
 unit Std.Graphics.Geometry;
 
-// Logical pixel dimensions before integer scaling.
+uses Std.Math as Math;
+
+// How a logical grid maps onto a drawable surface.
+public type ScaleMode = enum
+  // Center the grid at an integer scale with optional margins.
+  Fit;
+  // Fill the entire drawable at a uniform fractional scale, preserving aspect ratio.
+  Cover;
+end enum;
+
+// Logical pixel dimensions before scaling.
 public type Grid = record
   // Number of columns.
   public Width: int32 := 640;
@@ -65,25 +75,47 @@ end record;
 public type Viewport = record
   // World origin and zoom of this frame.
   public Camera: Camera;
-  // Drawable pixels per grid pixel.
+  // Drawable pixels per grid pixel (nearest integer when Mode is Cover).
   public Scale: int32;
   // Part of the logical grid visible in Area.
   public Crop: Rect;
   // Drawable pixel rectangle excluding the margins.
   public Area: Rect;
+  // Scaling mode used to construct Self.
+  public Mode: ScaleMode := ScaleMode.Fit;
+  // Horizontal drawable pixels per grid pixel. Equals Scale when Mode is Fit.
+  public ScaleX: float64 := 1.0;
+  // Vertical drawable pixels per grid pixel. Equals Scale when Mode is Fit.
+  public ScaleY: float64 := 1.0;
+  // Exact left grid edge visible in Area. Equals Crop.X when Mode is Fit.
+  public CropOriginX: float64 := 0.0;
+  // Exact top grid edge visible in Area. Equals Crop.Y when Mode is Fit.
+  public CropOriginY: float64 := 0.0;
 
-  // Return whether the crop and visible area of Self form a safe integer transform.
+  // Return whether the crop and visible area of Self form a safe transform.
   public function IsValid(Self: Viewport): boolean;
   begin
-    return Self.Camera.IsValid() and (Self.Scale >= 1) and (Self.Scale <= 32768)
+    const BaseOk: boolean := Self.Camera.IsValid() and (Self.Scale >= 1) and (Self.Scale <= 32768)
       and (Self.Crop.X >= 0) and (Self.Crop.Y >= 0)
       and (Self.Crop.Width > 0) and (Self.Crop.Width <= 16384)
       and (Self.Crop.Height > 0) and (Self.Crop.Height <= 16384)
       and (Self.Crop.X <= 16384 - Self.Crop.Width) and (Self.Crop.Y <= 16384 - Self.Crop.Height)
       and (Self.Area.X >= 0) and (Self.Area.Y >= 0)
-      and (Self.Area.Width = Self.Crop.Width * Self.Scale) and (Self.Area.Height =
-      Self.Crop.Height * Self.Scale)
+      and (Self.Area.Width > 0) and (Self.Area.Height > 0)
       and (Self.Area.X <= 32768 - Self.Area.Width) and (Self.Area.Y <= 32768 - Self.Area.Height);
+    if not BaseOk then
+      return false;
+    end if;
+
+    if Self.Mode = ScaleMode.Cover then
+      return (Self.ScaleX > 0.0) and (Self.ScaleX <= 32768.0)
+        and (Self.ScaleY > 0.0) and (Self.ScaleY <= 32768.0)
+        and (Self.CropOriginX >= 0.0) and (Self.CropOriginY >= 0.0)
+        and (Self.CropOriginX <= 16384.0) and (Self.CropOriginY <= 16384.0);
+    end if;
+
+    return (Self.Area.Width = Self.Crop.Width * Self.Scale)
+      and (Self.Area.Height = Self.Crop.Height * Self.Scale);
   end function;
 
   // Return the drawable X coordinate of grid column zero in Self.
@@ -100,12 +132,49 @@ public type Viewport = record
     return Self.Area.Y - Self.Crop.Y * Self.Scale;
   end function;
 
+  // Return the exact drawable X coordinate of grid origin zero in Self.
+  public function OriginFX(Self: Viewport): float32;
+  requires Self.IsValid();
+  begin
+    if Self.Mode = ScaleMode.Cover then
+      return cast ((cast Self.Area.X as float64) - Self.CropOriginX * Self.ScaleX) as float32;
+    end if;
+
+    return cast Self.OriginX() as float32;
+  end function;
+
+  // Return the exact drawable Y coordinate of grid origin zero in Self.
+  public function OriginFY(Self: Viewport): float32;
+  requires Self.IsValid();
+  begin
+    if Self.Mode = ScaleMode.Cover then
+      return cast ((cast Self.Area.Y as float64) - Self.CropOriginY * Self.ScaleY) as float32;
+    end if;
+
+    return cast Self.OriginY() as float32;
+  end function;
+
   // Return the world pixel at drawable coordinates X and Y in Self, or None in a margin.
   public function Pick(Self: Viewport; X: int32; Y: int32): option of Point;
   begin
     if not Self.Area.Contains(X, Y) or not Self.IsValid() then
       return None;
     end if;
+
+    if Self.Mode = ScaleMode.Cover then
+      const Zoom: float64 := cast Self.Camera.Zoom as float64;
+      const Fx: float64 := ((cast X as float64) + 0.5 - (cast Self.Area.X as float64)) /
+        Self.ScaleX + Self.CropOriginX;
+      const Fy: float64 := ((cast Y as float64) + 0.5 - (cast Self.Area.Y as float64)) /
+        Self.ScaleY + Self.CropOriginY;
+      return Some(
+        Point(
+          X := (cast Self.Camera.X as int64) + cast Math.Floor(Fx / Zoom) as int64,
+          Y := (cast Self.Camera.Y as int64) + cast Math.Floor(Fy / Zoom) as int64
+        )
+      );
+    end if;
+
     const Step: int64 := (cast Self.Scale as int64) * (cast Self.Camera.Zoom as int64);
     return Some(
       Point(
@@ -168,7 +237,128 @@ begin
     X := (Size.Width - Columns) div 2, Y := (Size.Height - Rows) div 2,
     Width := Columns, Height := Rows
   );
-  return Some(Viewport(Camera := Eye, Scale := Scale, Crop := Crop, Area := Area));
+  return Some(
+    Viewport(
+      Camera := Eye,
+      Scale := Scale,
+      Crop := Crop,
+      Area := Area,
+      Mode := ScaleMode.Fit,
+      ScaleX := cast Scale as float64,
+      ScaleY := cast Scale as float64,
+      CropOriginX := cast Crop.X as float64,
+      CropOriginY := cast Crop.Y as float64
+    )
+  );
+end function;
+
+// Fill the entire drawable of Width by Height pixels with Size at a uniform fractional scale
+// while keeping the aspect ratio of Size. Excess edges are cropped symmetrically around the center.
+public function Cover(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
+ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+begin
+  if not Size.IsValid() or not Eye.IsValid() or (Width <= 0) or (Height <= 0)
+    or (Width > 32768) or (Height > 32768)
+  then
+    return None;
+  end if;
+  const Gw: float64 := cast Size.Width as float64;
+  const Gh: float64 := cast Size.Height as float64;
+  const Dw: float64 := cast Width as float64;
+  const Dh: float64 := cast Height as float64;
+  const Sx: float64 := Dw / Gw;
+  const Sy: float64 := Dh / Gh;
+  const Factor: float64 := if Sx > Sy then
+    Sx
+  else
+    Sy
+  end if;
+  if (Factor <= 0.0) or (Factor > 32768.0) then
+    return None;
+  end if;
+  const VisibleW: float64 := Dw / Factor;
+  const VisibleH: float64 := Dh / Factor;
+  const OriginX: float64 := if Gw > VisibleW then
+    (Gw - VisibleW) * 0.5
+  else
+    0.0
+  end if;
+  const OriginY: float64 := if Gh > VisibleH then
+    (Gh - VisibleH) * 0.5
+  else
+    0.0
+  end if;
+  var CropX: int32 := cast Math.Floor(OriginX) as int32;
+  var CropY: int32 := cast Math.Floor(OriginY) as int32;
+  if CropX < 0 then
+    CropX := 0;
+  elsif CropX >= Size.Width then
+    CropX := Size.Width - 1;
+  end if;
+
+  if CropY < 0 then
+    CropY := 0;
+  elsif CropY >= Size.Height then
+    CropY := Size.Height - 1;
+  end if;
+
+  var CropEndX: int32 := cast Math.Ceiling(OriginX + VisibleW) as int32;
+  var CropEndY: int32 := cast Math.Ceiling(OriginY + VisibleH) as int32;
+  if CropEndX > Size.Width then
+    CropEndX := Size.Width;
+  end if;
+
+  if CropEndY > Size.Height then
+    CropEndY := Size.Height;
+  end if;
+
+  var CropW: int32 := CropEndX - CropX;
+  var CropH: int32 := CropEndY - CropY;
+  if CropW < 1 then
+    CropW := 1;
+  end if;
+
+  if CropH < 1 then
+    CropH := 1;
+  end if;
+
+  const Rounded: float64 := Math.RoundAwayFromZero(Factor);
+  const IntScale: int32 := if Rounded < 1.0 then
+    1
+  elsif Rounded > 32768.0 then
+    32768
+  else
+    cast Rounded as int32
+  end if;
+  return Some(
+    Viewport(
+      Camera := Eye,
+      Scale := IntScale,
+      Crop := Rect(X := CropX, Y := CropY, Width := CropW, Height := CropH),
+      Area := Rect(X := 0, Y := 0, Width := Width, Height := Height),
+      Mode := ScaleMode.Cover,
+      ScaleX := Factor,
+      ScaleY := Factor,
+      CropOriginX := OriginX,
+      CropOriginY := OriginY
+    )
+  );
+end function;
+
+// Compute a viewport for Mode on a drawable of Width by Height pixels with camera Eye.
+public function Resolve(
+  Mode: ScaleMode;
+  Size: Grid;
+  Width: int32;
+  Height: int32;
+  Eye: Camera
+): option of Viewport;
+ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+begin
+  return case Mode of
+    when ScaleMode.Fit: Fit(Size, Width, Height, Eye);
+    when ScaleMode.Cover: Cover(Size, Width, Height, Eye);
+  end case;
 end function;
 
 // Intersect World in world pixels with View and an optional grid-space Clip.
@@ -181,6 +371,78 @@ begin
   const Zoom: int64 := cast View.Camera.Zoom as int64;
   const X: int64 := ((cast World.X as int64) - (cast View.Camera.X as int64)) * Zoom;
   const Y: int64 := ((cast World.Y as int64) - (cast View.Camera.Y as int64)) * Zoom;
+  if View.Mode = ScaleMode.Cover then
+    var FLeft: float64 := cast X as float64;
+    var FTop: float64 := cast Y as float64;
+    var FRight: float64 := cast (X + (cast World.Width as int64) * Zoom) as float64;
+    var FBottom: float64 := cast (Y + (cast World.Height as int64) * Zoom) as float64;
+    if Clip is Some(_) then
+      const Box: Rect := Clip.Unwrap();
+      const Cl: float64 := cast Box.X as float64;
+      const Ct: float64 := cast Box.Y as float64;
+      const Cr: float64 := cast ((cast Box.X as int64) + (cast Box.Width as int64)) as float64;
+      const Cb: float64 := cast ((cast Box.Y as int64) + (cast Box.Height as int64)) as float64;
+      if Cl > FLeft then
+        FLeft := Cl;
+      end if;
+
+      if Ct > FTop then
+        FTop := Ct;
+      end if;
+
+      if Cr < FRight then
+        FRight := Cr;
+      end if;
+
+      if Cb < FBottom then
+        FBottom := Cb;
+      end if;
+    end if;
+
+    const AreaL: float64 := cast View.Area.X as float64;
+    const AreaT: float64 := cast View.Area.Y as float64;
+    const AreaR: float64 := cast ((cast View.Area.X as int64) +
+      (cast View.Area.Width as int64)) as float64;
+    const AreaB: float64 := cast ((cast View.Area.Y as int64) +
+      (cast View.Area.Height as int64)) as float64;
+    const PxL: float64 := Math.Floor(AreaL + (FLeft - View.CropOriginX) * View.ScaleX);
+    const PxT: float64 := Math.Floor(AreaT + (FTop - View.CropOriginY) * View.ScaleY);
+    const PxR: float64 := Math.Ceiling(AreaL + (FRight - View.CropOriginX) * View.ScaleX);
+    const PxB: float64 := Math.Ceiling(AreaT + (FBottom - View.CropOriginY) * View.ScaleY);
+    const ClampL: float64 := if PxL > AreaL then
+      PxL
+    else
+      AreaL
+    end if;
+    const ClampT: float64 := if PxT > AreaT then
+      PxT
+    else
+      AreaT
+    end if;
+    const ClampR: float64 := if PxR < AreaR then
+      PxR
+    else
+      AreaR
+    end if;
+    const ClampB: float64 := if PxB < AreaB then
+      PxB
+    else
+      AreaB
+    end if;
+    if (ClampR <= ClampL) or (ClampB <= ClampT) then
+      return None;
+    end if;
+
+    return Some(
+      Rect(
+        X := cast ClampL as int32,
+        Y := cast ClampT as int32,
+        Width := cast (ClampR - ClampL) as int32,
+        Height := cast (ClampB - ClampT) as int32
+      )
+    );
+  end if;
+
   const StartX: int64 := cast View.Crop.X as int64;
   const StartY: int64 := cast View.Crop.Y as int64;
   var Left: int64 := Max(X, StartX);

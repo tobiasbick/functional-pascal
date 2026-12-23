@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "endless",
+  "kind": "units",
+  "root": "src",
+  "namespaces": ["Endless"],
+  "exports": [
+    "Endless.Assets",
+    "Endless.Model",
+    "Endless.Scene",
+    "Endless.Theme",
+    "Endless.Menu.State",
+    "Endless.Menu.View"
+  ]
+}

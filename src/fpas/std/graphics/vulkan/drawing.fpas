@@ -22,7 +22,8 @@ begin
     return None;
   end if;
 
-  return Geometry.Fit(
+  return Geometry.Resolve(
+    Context.Settings.Scale,
     Context.Settings.Size,
     cast C.Load(Data.Width) as int32,
     cast C.Load(Data.Height) as int32,

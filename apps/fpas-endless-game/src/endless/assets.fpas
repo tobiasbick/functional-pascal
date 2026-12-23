@@ -1,0 +1,247 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Assets;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Graphics.Png as Png;
+uses Std.Io.Fs as Fs;
+uses Std.Math as Math;
+
+// Logical drawing width in grid pixels matching the 16:9 backdrop image.
+public const GridWidth: int32 := 1280;
+
+// Logical drawing height in grid pixels matching the 16:9 backdrop image.
+public const GridHeight: int32 := 720;
+
+// Asset name for the painted hero diorama backdrop.
+public const BackdropName: string := 'backdrop';
+
+// Asset name for the soft drifting sky cloud sprite.
+public const CloudName: string := 'cloud';
+
+// Asset name for the rising chimney smoke puff sprite.
+public const SmokeName: string := 'smoke';
+
+// Asset name for the pond sunlight sparkle sprite.
+public const SparkleName: string := 'sparkle';
+
+// Asset name for the expanding fishing-line water ripple sprite.
+public const RippleName: string := 'ripple';
+
+function ToByte(Value: float64): uint8;
+begin
+  const Rounded: float64 := Math.RoundAwayFromZero(Value);
+  if Rounded <= 0.0 then
+    return 0;
+  elsif Rounded >= 255.0 then
+    return 255;
+  else
+    return cast Rounded as uint8;
+  end if;
+end function;
+
+procedure SetPixel(var Data: array of uint8; Width: int32; X: int32; Y: int32; R: uint8; Gr: uint8; B: uint8; A: uint8);
+begin
+  const At: int64 := ((cast Y as int64) * (cast Width as int64) + (cast X as int64)) * 4;
+  Data[At] := R;
+  Data[At + 1] := Gr;
+  Data[At + 2] := B;
+  Data[At + 3] := A;
+end procedure;
+
+function SqDist(Ax: float64; Ay: float64; Bx: float64; By: float64; Rx: float64; Ry: float64): float64;
+begin
+  const Dx: float64 := (Ax - Bx) / Rx;
+  const Dy: float64 := (Ay - By) / Ry;
+  return Dx * Dx + Dy * Dy;
+end function;
+
+function MakeFallbackBackdrop(): G.Image;
+begin
+  const W: int32 := 320;
+  const H: int32 := 180;
+  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  for Y: int32 := 0 to H - 1 do
+    const V: float64 := (cast Y as float64) / (cast (H - 1) as float64);
+    for X: int32 := 0 to W - 1 do
+      if V < 0.78 then
+        const T: float64 := V / 0.78;
+        SetPixel(
+          var Data, W, X, Y,
+          ToByte(178.0 + T * 62.0),
+          ToByte(218.0 + T * 24.0),
+          ToByte(236.0 - T * 28.0),
+          255
+        );
+      else
+        const T: float64 := (V - 0.78) / 0.22;
+        SetPixel(
+          var Data, W, X, Y,
+          ToByte(152.0 - T * 34.0),
+          ToByte(202.0 - T * 42.0),
+          ToByte(102.0 - T * 26.0),
+          255
+        );
+      end if;
+    end for;
+  end for;
+
+  return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
+end function;
+
+function TryDecodeBackdrop(Path: string): option of G.Image;
+begin
+  case Fs.ReadBytes(Path) of
+    when Error(_):
+      return None;
+    when Ok(const Raw: array of uint8):
+      const Limits: Png.Limits := Png.Limits(MaxInputBytes := 8388608, MaxBytes := 33554432);
+      case Png.Decode(Raw, Limits) of
+        when Ok(const Img: G.Image):
+          return Some(Img);
+        when Error(_):
+          return None;
+      end case;
+  end case;
+end function;
+
+function MakeCloudSprite(): G.Image;
+begin
+  const W: int32 := 64;
+  const H: int32 := 28;
+  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  for Y: int32 := 0 to H - 1 do
+    const Fy: float64 := cast Y as float64;
+    for X: int32 := 0 to W - 1 do
+      const Fx: float64 := cast X as float64;
+      const D1: float64 := SqDist(Fx, Fy, 20.0, 17.0, 14.0, 9.0);
+      const D2: float64 := SqDist(Fx, Fy, 34.0, 13.0, 16.0, 11.0);
+      const D3: float64 := SqDist(Fx, Fy, 47.0, 18.0, 12.0, 8.0);
+      var Best: float64 := D1;
+      if D2 < Best then
+        Best := D2;
+      end if;
+
+      if D3 < Best then
+        Best := D3;
+      end if;
+
+      if Best < 1.0 then
+        const Soft: float64 := (1.0 - Best) * (1.0 - Best);
+        SetPixel(var Data, W, X, Y, 255, 252, 240, ToByte(Soft * 195.0));
+      end if;
+    end for;
+  end for;
+
+  return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
+end function;
+
+function MakeSmokeSprite(): G.Image;
+begin
+  const W: int32 := 24;
+  const H: int32 := 24;
+  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  for Y: int32 := 0 to H - 1 do
+    for X: int32 := 0 to W - 1 do
+      const D: float64 := SqDist(cast X as float64, cast Y as float64, 11.5, 11.5, 10.5, 10.5);
+      if D < 1.0 then
+        const Soft: float64 := (1.0 - D) * (1.0 - D);
+        SetPixel(var Data, W, X, Y, 255, 250, 238, ToByte(Soft * 210.0));
+      end if;
+    end for;
+  end for;
+
+  return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
+end function;
+
+function MakeSparkleSprite(): G.Image;
+begin
+  const W: int32 := 16;
+  const H: int32 := 16;
+  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  for Y: int32 := 0 to H - 1 do
+    const Dy: float64 := if (cast Y as float64) < 7.5 then
+      7.5 - (cast Y as float64)
+    else
+      (cast Y as float64) - 7.5
+    end if;
+    for X: int32 := 0 to W - 1 do
+      const Dx: float64 := if (cast X as float64) < 7.5 then
+        7.5 - (cast X as float64)
+      else
+        (cast X as float64) - 7.5
+      end if;
+      const Cross: float64 := (Dx / 7.2) * (Dy / 1.4);
+      const Star: float64 := if Dx > Dy then
+        Dy / 1.5 + Dx / 7.5
+      else
+        Dx / 1.5 + Dy / 7.5
+      end if;
+      var Alpha: float64 := 0.0;
+      if Star < 1.0 then
+        Alpha := (1.0 - Star) * 255.0;
+      elsif Cross < 0.2 then
+        const Core: float64 := SqDist(cast X as float64, cast Y as float64, 7.5, 7.5, 3.0, 3.0);
+        if Core < 1.0 then
+          Alpha := (1.0 - Core) * 180.0;
+        end if;
+      end if;
+
+      if Alpha > 1.0 then
+        SetPixel(var Data, W, X, Y, 255, 255, 232, ToByte(Alpha));
+      end if;
+    end for;
+  end for;
+
+  return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
+end function;
+
+function MakeRippleSprite(): G.Image;
+begin
+  const W: int32 := 32;
+  const H: int32 := 16;
+  var Data: array of uint8 := array.CreateFilled((cast W as int64) * (cast H as int64) * 4, cast 0 as uint8);
+  for Y: int32 := 0 to H - 1 do
+    for X: int32 := 0 to W - 1 do
+      const D: float64 := SqDist(cast X as float64, cast Y as float64, 15.5, 7.5, 13.0, 5.8);
+      const Band: float64 := if D > 0.72 then
+        D - 0.72
+      else
+        0.72 - D
+      end if;
+      if Band < 0.24 then
+        const Soft: float64 := 1.0 - Band / 0.24;
+        SetPixel(var Data, W, X, Y, 232, 254, 255, ToByte(Soft * Soft * 210.0));
+      end if;
+    end for;
+  end for;
+
+  return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
+end function;
+
+// Load the painted start-screen backdrop PNG and build procedural atmospheric sprites.
+// Falls back to a procedural sky-and-meadow image if the PNG file cannot be read.
+public function LoadAll(): array of S.Asset;
+ensures (Items: array of S.Asset): Items.Length() = 5;
+begin
+  var Backdrop: option of G.Image := TryDecodeBackdrop('assets/title-backdrop.png');
+  if Backdrop is None then
+    Backdrop := TryDecodeBackdrop('apps/fpas-endless-game/assets/title-backdrop.png');
+  end if;
+
+  const Hero: G.Image := if Backdrop is Some(_) then
+    Backdrop.Unwrap()
+  else
+    MakeFallbackBackdrop()
+  end if;
+  return [
+    S.Asset(Name := BackdropName, Image := Hero),
+    S.Asset(Name := CloudName, Image := MakeCloudSprite()),
+    S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),
+    S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),
+    S.Asset(Name := RippleName, Image := MakeRippleSprite())
+  ];
+end function;
+
+end unit;

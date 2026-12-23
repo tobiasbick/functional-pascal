@@ -41,6 +41,17 @@ type Parameters = record
   TextureHeight: int32;
 end record;
 
+// Matching 24-byte block with float2 Origin and Step for fractional Cover scaling.
+@C.Layout
+type CoverParameters = record
+  OriginX: float32;
+  OriginY: float32;
+  StepX: float32;
+  StepY: float32;
+  TextureWidth: int32;
+  TextureHeight: int32;
+end record;
+
 type BindPipeline = cpointer of procedure(Buffer: uint64; Point: uint32; Pipeline: uint64);
 
 type SetViewport = cpointer of procedure(
@@ -75,6 +86,15 @@ type Push = cpointer of procedure(
   Offset: uint32;
   Size: uint32;
   var Values: Parameters
+);
+
+type PushCover = cpointer of procedure(
+  Buffer: uint64;
+  Layout: uint64;
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+  var Values: CoverParameters
 );
 
 type Draw = cpointer of procedure(
@@ -117,6 +137,7 @@ type Encoder = record
   Limit: SetScissor;
   Select: BindSets;
   Write: Push;
+  WriteCover: PushCover;
   Strip: Draw;
   Indexed: DrawIndexed;
 end record;
@@ -135,12 +156,26 @@ begin
   Commands.Limit(Commands.Buffer, 0, 1, var Clip);
 end procedure;
 
-procedure SelectTexture(Commands: Encoder; Slot: Canvas.Slot; var Values: Parameters);
+procedure SelectTexture(
+  Commands: Encoder;
+  Slot: Canvas.Slot;
+  Cover: boolean;
+  var Values: Parameters;
+  var CoverValues: CoverParameters
+);
 begin
-  Values.TextureWidth := C.Load(Slot.Width);
-  Values.TextureHeight := C.Load(Slot.Height);
+  const Tw: int32 := C.Load(Slot.Width);
+  const Th: int32 := C.Load(Slot.Height);
   Commands.Select(Commands.Buffer, 0, Commands.Layout, 0, 1, Slot.Descriptor, 0, 0);
-  Commands.Write(Commands.Buffer, Commands.Layout, $10, 0, 24, var Values);
+  if Cover then
+    CoverValues.TextureWidth := Tw;
+    CoverValues.TextureHeight := Th;
+    Commands.WriteCover(Commands.Buffer, Commands.Layout, $10, 0, 24, var CoverValues);
+  else
+    Values.TextureWidth := Tw;
+    Values.TextureHeight := Th;
+    Commands.Write(Commands.Buffer, Commands.Layout, $10, 0, 24, var Values);
+  end if;
 end procedure;
 
 procedure Flush(Commands: Encoder; Reference: boolean; First: int64; Count: int64);
@@ -161,9 +196,17 @@ procedure Encode(
 );
 begin
   const Reference: boolean := Context.Settings.BatchSize = 1;
+  const IsCover: boolean := View.Mode = Geometry.ScaleMode.Cover;
   const Step: int32 := View.Scale * View.Camera.Zoom;
   var Values: Parameters := Parameters(
     OriginX := View.OriginX(), OriginY := View.OriginY(), StepX := Step, StepY := Step
+  );
+  const ZoomF: float64 := cast View.Camera.Zoom as float64;
+  var CoverValues: CoverParameters := CoverParameters(
+    OriginX := View.OriginFX(),
+    OriginY := View.OriginFY(),
+    StepX := cast (View.ScaleX * ZoomF) as float32,
+    StepY := cast (View.ScaleY * ZoomF) as float32
   );
   var First: int64 := 0;
   var Next: int64 := 0;
@@ -193,16 +236,30 @@ begin
     end if;
 
     if NewBlend then
-      const Pipeline: uint64 := if Item.Blend = Graphics.Blend.Over then
-        C.Load(Context.Data.Pipeline)
+      const Pipeline: uint64 := if IsCover then
+        if Item.Blend = Graphics.Blend.Over then
+          C.Load(Context.Data.CoverPipeline)
+        else
+          C.Load(Context.Data.CoverAdditive)
+        end if
       else
-        C.Load(Context.Data.Additive)
+        if Item.Blend = Graphics.Blend.Over then
+          C.Load(Context.Data.Pipeline)
+        else
+          C.Load(Context.Data.Additive)
+        end if
       end if;
       Commands.Bind(Commands.Buffer, 0, Pipeline);
     end if;
 
     if NewTexture then
-      SelectTexture(Commands, Textures.Lookup(Context, Item.Texture).Unwrap(), var Values);
+      SelectTexture(
+        Commands,
+        Textures.Lookup(Context, Item.Texture).Unwrap(),
+        IsCover,
+        var Values,
+        var CoverValues
+      );
     end if;
 
     // The reference strip uses the visible box as its own viewport and scissor.
@@ -216,7 +273,8 @@ begin
         Box
       else
         View.Area
-      end if
+      end if,
+      IsCover
     );
     Previous := Item;
     Next := Next + 1;
@@ -312,6 +370,9 @@ begin
   const Write: Push := C.Assume(
     try Driver.Cached(Data, Data.Commands.CmdPushConstants, 'vkCmdPushConstants')
   );
+  const WriteCover: PushCover := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdPushConstants, 'vkCmdPushConstants')
+  );
   const Emit: Draw := C.Assume(try Driver.Cached(Data, Data.Commands.CmdDraw, 'vkCmdDraw'));
   const Indexed: DrawIndexed := C.Assume(
     try Driver.Cached(Data, Data.Commands.CmdDrawIndexed, 'vkCmdDrawIndexed')
@@ -330,6 +391,7 @@ begin
     Limit := Limit,
     Select := Select,
     Write := Write,
+    WriteCover := WriteCover,
     Strip := Emit,
     Indexed := Indexed
   );

@@ -171,33 +171,23 @@ type Create = cpointer of function(
   var Pipeline: uint64
 ): int32;
 
-function Build(
+function BuildPair(
   Context: Canvas.Context;
   Pass: uint64;
-  Format: uint32
+  Format: uint32;
+  Cover: boolean;
+  OverSlot: cpointer of uint64;
+  AddSlot: cpointer of uint64
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Context.Session.Data;
-  const Inspect: Query := C.Assume(
-    try Driver.Instance(Context.Session, 'vkGetPhysicalDeviceFormatProperties')
-  );
-  var Features: Properties := Properties();
-  Inspect(C.Load(Data.Physical), Format, var Features);
-  if (Features.Optimal and $100) = 0 then
-    return Error(Model.VulkanError.Unsupported('color attachment blending'));
-  end if;
-
-  // R32G32B32A32_SINT and R32G32B32A32_SFLOAT must support vertex fetch.
-  for Code: uint32 in [cast 108 as uint32, 109] do
-    Inspect(C.Load(Data.Physical), Code, var Features);
-    if (Features.Buffer and $40) = 0 then
-      return Error(Model.VulkanError.Unsupported('sprite vertex format'));
-    end if;
-  end for;
   const Make: Create := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
-  discard try Driver.Device(Data, 'vkDestroyPipeline');
   using const Handles: C.Block of uint64 := C.Allocate(2);
-  using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
+  using const Pair: Modules.Pair := Modules.Pair(
+    Data := Data,
+    Handles := Handles.Address(),
+    Cover := Cover
+  );
   discard try Modules.Open(Pair);
 
   using const Name: C.Block of C.Char := C.TextBlock('main');
@@ -299,17 +289,61 @@ begin
     end if;
 
     if I = 0 then
-      C.Store(Context.Data.Pipeline, Handle);
+      C.Store(OverSlot, Handle);
     else
-      C.Store(Context.Data.Additive, Handle);
+      C.Store(AddSlot, Handle);
     end if;
   end for;
 
+  return Ok(true);
+end function;
+
+function Build(
+  Context: Canvas.Context;
+  Pass: uint64;
+  Format: uint32
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Inspect: Query := C.Assume(
+    try Driver.Instance(Context.Session, 'vkGetPhysicalDeviceFormatProperties')
+  );
+  var Features: Properties := Properties();
+  Inspect(C.Load(Data.Physical), Format, var Features);
+  if (Features.Optimal and $100) = 0 then
+    return Error(Model.VulkanError.Unsupported('color attachment blending'));
+  end if;
+
+  // R32G32B32A32_SINT and R32G32B32A32_SFLOAT must support vertex fetch.
+  for Code: uint32 in [cast 108 as uint32, 109] do
+    Inspect(C.Load(Data.Physical), Code, var Features);
+    if (Features.Buffer and $40) = 0 then
+      return Error(Model.VulkanError.Unsupported('sprite vertex format'));
+    end if;
+  end for;
+
+  discard try Driver.Device(Data, 'vkDestroyPipeline');
+  discard try BuildPair(
+    Context,
+    Pass,
+    Format,
+    false,
+    Context.Data.Pipeline,
+    Context.Data.Additive
+  );
+  discard try BuildPair(
+    Context,
+    Pass,
+    Format,
+    true,
+    Context.Data.CoverPipeline,
+    Context.Data.CoverAdditive
+  );
   C.Store(Context.Data.Format, Format);
   return Ok(true);
 end function;
 
-// Prepare both blend pipelines in Context for Pass and its sRGB Format. Compatible passes
+// Prepare blend pipelines in Context for Pass and its sRGB Format. Compatible passes
 // share the pipelines across extent changes. The previous submission must be complete.
 public function Prepare(
   Context: Canvas.Context;
@@ -322,13 +356,15 @@ begin
     return Error(Model.VulkanError.Unsupported('sRGB color attachment'));
   end if;
 
-  if (C.Load(
-    Context.Data.Pipeline
-  ) <> 0) and (C.Load(Context.Data.Additive) <> 0) and (C.Load(Context.Data.Format) = Format)
+  if (C.Load(Context.Data.Pipeline) <> 0) and (C.Load(Context.Data.Additive) <> 0)
+    and (C.Load(Context.Data.CoverPipeline) <> 0) and (C.Load(Context.Data.CoverAdditive) <> 0)
+    and (C.Load(Context.Data.Format) = Format)
   then
     return Ok(true);
   end if;
 
+  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.CoverAdditive);
+  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.CoverPipeline);
   Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Additive);
   Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Pipeline);
   return Build(Context, Pass, Format);

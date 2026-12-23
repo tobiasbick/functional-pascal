@@ -25,6 +25,14 @@ begin
       or ((Spec.Selected.Unwrap() >= 0) and (Spec.Selected.Unwrap() < Spec.Rows.Length())));
   end if;
 
+  if Spec.Closable and (Spec.Kind <> M.Kind.Window) then
+    return false;
+  end if;
+
+  if Spec.Draggable and not (Spec.Kind in [M.Kind.Dialog, M.Kind.Window]) then
+    return false;
+  end if;
+
   return (Spec.Rows.Length() = 0) and (Spec.Selected is None) and (Spec.Padding * 2 < Box.Width)
     and (Spec.Padding * 2 < Box.Height);
 end function;
@@ -73,7 +81,7 @@ begin
     return Error(M.UiError.InvalidParent(Spec.Id));
   end if;
   const Outer: Geo.Node := Screen.Nodes[Spec.Parent];
-  if not (Outer.Spec.Kind in [M.Kind.Dialog, M.Kind.Panel, M.Kind.Scroll]) then
+  if not (Outer.Spec.Kind in [M.Kind.Dialog, M.Kind.Window, M.Kind.Panel, M.Kind.Scroll]) then
     return Error(M.UiError.InvalidParent(Spec.Id));
   end if;
   const Inner: G.Rect := Geo.Content(Outer);
@@ -116,6 +124,99 @@ begin
   end with;
 end function;
 
+function ClampBoxToCrop(Box: G.Rect; Crop: G.Rect): G.Rect;
+begin
+  const MaxX: int32 := Crop.X + Crop.Width - Box.Width;
+  const MaxY: int32 := Crop.Y + Crop.Height - Box.Height;
+  var X: int32 := Box.X;
+  var Y: int32 := Box.Y;
+  if MaxX >= Crop.X then
+    if X < Crop.X then
+      X := Crop.X;
+    elsif X > MaxX then
+      X := MaxX;
+    end if;
+  else
+    X := Crop.X;
+  end if;
+
+  if MaxY >= Crop.Y then
+    if Y < Crop.Y then
+      Y := Crop.Y;
+    elsif Y > MaxY then
+      Y := MaxY;
+    end if;
+  else
+    Y := Crop.Y;
+  end if;
+
+  return Box with
+    X := X;
+    Y := Y;
+  end with;
+end function;
+
+function SortWindows(
+  Order: array of string;
+  Nodes: dict of string to Geo.Node;
+  ZOrder: array of string
+): array of string;
+begin
+  var Background: array of string := [];
+  var WindowRoots: array of string := [];
+  var ModalIds: array of string := [];
+  var RootOf: dict of string to string := [:];
+  var ChildrenOf: dict of string to array of string := [:];
+
+  for Id: string in Order do
+    const Item: Geo.Node := Nodes[Id];
+    if Item.Modal then
+      ModalIds := ModalIds + [Id];
+    elsif Item.Spec.Kind = M.Kind.Window then
+      WindowRoots := WindowRoots + [Id];
+      RootOf[Id] := Id;
+      ChildrenOf[Id] := [Id];
+    elsif (Item.Spec.Parent <> '') and (Item.Spec.Parent in RootOf) then
+      const RootId: string := RootOf[Item.Spec.Parent];
+      RootOf[Id] := RootId;
+      ChildrenOf[RootId] := ChildrenOf[RootId] + [Id];
+    else
+      Background := Background + [Id];
+    end if;
+  end for;
+
+  if WindowRoots.Length() <= 1 then
+    return Order;
+  end if;
+
+  var Placed: dict of string to boolean := [:];
+  var Ordered: array of string := Background;
+  // Windows not yet present in ZOrder stay behind promoted ones in declaration order.
+  for RootId: string in WindowRoots do
+    var InZ: boolean := false;
+    for ZId: string in ZOrder do
+      if ZId = RootId then
+        InZ := true;
+        break;
+      end if;
+    end for;
+
+    if not InZ then
+      Ordered := Ordered + ChildrenOf[RootId];
+      Placed[RootId] := true;
+    end if;
+  end for;
+
+  for ZId: string in ZOrder do
+    if (ZId in ChildrenOf) and not (ZId in Placed) then
+      Ordered := Ordered + ChildrenOf[ZId];
+      Placed[ZId] := true;
+    end if;
+  end for;
+
+  return Ordered + ModalIds;
+end function;
+
 // Measure Page on neutral View with Local scroll and selection values. Return a complete layout or an error.
 public function Arrange(
   Page: M.Page;
@@ -152,6 +253,10 @@ begin
     if not Valid(Spec) then
       return Error(M.UiError.InvalidControl(Id));
     end if;
+
+    if (Spec.Kind = M.Kind.Window) and (Spec.Parent <> '') then
+      return Error(M.UiError.InvalidParent(Id));
+    end if;
     const Area: Parent := try Container(Screen, Spec);
     if Spec.Kind = M.Kind.Dialog then
       if (Id <> Local.Modal) or (Spec.Parent <> '') then
@@ -163,7 +268,18 @@ begin
       return Error(M.UiError.InvalidDialog(Id));
     end if;
 
-    const Box: G.Rect := Place(Area, Spec, var Next);
+    var Box: G.Rect := Place(Area, Spec, var Next);
+    if (Spec.Kind = M.Kind.Window) or ((Spec.Kind = M.Kind.Dialog) and Spec.Draggable) then
+      const Shift: G.Point := Local.Position(Id);
+      Box.X := Box.X + cast Shift.X as int32;
+      Box.Y := Box.Y + cast Shift.Y as int32;
+      Box := ClampBoxToCrop(Box, View.Crop);
+    end if;
+    const TitleH: int32 := if Geo.HasTitleBar(Spec) then
+      Geo.TitleBarHeight(Page.Theme)
+    else
+      0
+    end if;
     const Max: int32 := Limit(Spec, Page.Theme);
     const Selected: int64 := if Spec.Selected is Some(_) then
       Spec.Selected.Unwrap()
@@ -178,7 +294,7 @@ begin
     Screen.Nodes[Id] := Geo.Node(
       Spec := Spec, Box := Box, Clip := B.Intersect(Box, Area.Clip),
       Enabled := Area.Enabled and Spec.Enabled, Modal := Dialog, Row := Row, Limit := Max,
-      Offset := B.Clamp(cast Local.Offset(Id) as int64, Max)
+      Offset := B.Clamp(cast Local.Offset(Id) as int64, Max), TitleHeight := TitleH
     );
     Screen.Order := Screen.Order + [Id];
   end for;
@@ -187,6 +303,7 @@ begin
     return Error(M.UiError.InvalidDialog(Local.Modal));
   end if;
 
+  Screen.Order := SortWindows(Screen.Order, Screen.Nodes, Local.WindowOrder);
   return Ok(Screen);
 end function;
 

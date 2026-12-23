@@ -2,12 +2,14 @@
 
 unit Std.Graphics.Vulkan.Spirv;
 
-// Stage-specific interface of the two fixed SPIR-V 1.0 modules.
+// Stage-specific interface of the fixed SPIR-V 1.0 modules.
 public type Stage = enum
   // Generate four corners from VertexIndex and an instance.
   Vertex;
-  // Select texels from a combined image sampler.
+  // Select integer texels from a combined image sampler.
   Fragment;
+  // Select fractionally scaled texels from a combined image sampler.
+  FragmentCover;
 end enum;
 
 // Native words, including the five-word SPIR-V header.
@@ -75,6 +77,8 @@ public const IAdd: int64 := 128;
 public const FAdd: int64 := 129;
 // Subtract integers.
 public const ISub: int64 := 130;
+// Subtract floating-point values.
+public const FSub: int64 := 131;
 // Multiply integers.
 public const IMul: int64 := 132;
 // Multiply floating-point values.
@@ -152,7 +156,7 @@ begin
       return 'idi';
     when Store:
       return 'ii';
-    when ConstantComposite, IAdd, FAdd, ISub, FMul, IMul, SDiv, FDiv, ShiftRightLogical, BitwiseAnd:
+    when ConstantComposite, IAdd, FAdd, ISub, FSub, FMul, IMul, SDiv, FDiv, ShiftRightLogical, BitwiseAnd:
       return 'idii';
     when VectorShuffle:
       return 'idiill';
@@ -260,12 +264,12 @@ end function;
 // all result IDs, the entry point, stage interface, descriptors and push offsets.
 public function Valid(Code: Words; Target: Stage): boolean;
 begin
-  const Pixel: boolean := Target = Stage.Fragment;
-  const Bound: int64 := if Pixel then
-    62
-  else
-    45
-  end if;
+  const Pixel: boolean := (Target = Stage.Fragment) or (Target = Stage.FragmentCover);
+  const Bound: int64 := case Target of
+    when Stage.Vertex: 45;
+    when Stage.Fragment: 62;
+    when Stage.FragmentCover: 56;
+  end case;
   if (Code.Length() < 5) or (Code.Length() > 1024) or (Code[
     0
   ] <> $07230203) or (Code[1] <> $00010000)

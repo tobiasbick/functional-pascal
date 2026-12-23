@@ -297,5 +297,130 @@ begin
   return Code;
 end function;
 
+// Return the fragment module for fractional Cover scaling using float Origin and Step push constants.
+// Bounds use exact edges for both normal and flipped sprites (SourceX = Src.X + W when flipped).
+public function FragmentCover(): S.Words;
+begin
+  const OriginUpperLeft: int64 := 7;
+  const FragCoord: int64 := 15;
+  const Binding: int64 := 33;
+  const DescriptorSet: int64 := 34;
+  const Offset: int64 := 35;
+  const Block: int64 := 2;
+  const Int2: int64 := 12;
+  const InPointer: int64 := 13;
+  const OutPointer: int64 := 14;
+  const Image: int64 := 15;
+  const Sampler: int64 := 16;
+  const SamplerPointer: int64 := 17;
+  const Texture: int64 := 18;
+  const Layout: int64 := 19;
+  const LayoutPointer: int64 := 20;
+  const Parameters: int64 := 21;
+  const Start: int64 := 22;
+  const Position: int64 := 23;
+  const PositionXY: int64 := 24;
+  const Values: int64 := 25;
+  const Origin: int64 := 26;
+  const Step: int64 := 27;
+  const TextureSize: int64 := 28;
+  const Int4: int64 := 29;
+  const DestinationSize: int64 := 30;
+  const DestRect: int64 := 31;
+  const SourceRect: int64 := 32;
+  const Tint: int64 := 33;
+  const Translation: int64 := 34;
+  const IntInput: int64 := 35;
+  const DestIn: int64 := 36;
+  const SourceIn: int64 := 37;
+  const TintIn: int64 := 38;
+  const Source: int64 := 39;
+  const SourceSize: int64 := 40;
+  const OffsetPixels: int64 := 41;
+  const CameraPixel: int64 := 42;
+  const TranslationF: int64 := 43;
+  const Local: int64 := 44;
+  const DestSizeF: int64 := 45;
+  const Norm: int64 := 46;
+  const SourceSizeF: int64 := 47;
+  const Delta: int64 := 48;
+  const SourceF: int64 := 49;
+  const Texel: int64 := 50;
+  const Extent: int64 := 51;
+  const UV: int64 := 52;
+  const Combined: int64 := 53;
+  const Color: int64 := 54;
+  const Tinted: int64 := 55;
+  const Lod: int64 := 2;
+
+  var Code: S.Words := Header(56, 4, [DestIn, SourceIn, TintIn]);
+  S.Emit(var Code, S.ExecutionMode, [Main, OriginUpperLeft]);
+  S.Emit(var Code, S.Decorate, [InputId, BuiltIn, FragCoord]);
+  S.Emit(var Code, S.Decorate, [OutputId, Location, 0]);
+  S.Emit(var Code, S.Decorate, [Texture, DescriptorSet, 0]);
+  S.Emit(var Code, S.Decorate, [Texture, Binding, 0]);
+  S.Emit(var Code, S.Decorate, [Layout, Block]);
+  for I: int64 := 0 to 2 do
+    S.Emit(var Code, S.Decorate, [DestIn + I, Location, I]);
+    S.Emit(var Code, S.Decorate, [DestIn + I, Flat]);
+  end for;
+
+  for I: int64 := 0 to 2 do
+    S.Emit(var Code, S.MemberDecorate, [Layout, I, Offset, I * 8]);
+  end for;
+
+  Types(var Code);
+  S.Emit(var Code, S.TypeVector, [Int2, Int, 2]);
+  S.Emit(var Code, S.TypeVector, [Int4, Int, 4]);
+  S.Emit(var Code, S.TypePointer, [IntInput, Input, Int4]);
+  S.Emit(var Code, S.TypePointer, [InPointer, Input, Float4]);
+  S.Emit(var Code, S.TypePointer, [OutPointer, Output, Float4]);
+  S.Emit(var Code, S.TypeImage, [Image, Float, 1, 0, 0, 0, 1, 0]);
+  S.Emit(var Code, S.TypeSampledImage, [Sampler, Image]);
+  S.Emit(var Code, S.TypePointer, [SamplerPointer, UniformConstant, Sampler]);
+  S.Emit(var Code, S.TypeStruct, [Layout, Float2, Float2, Int2]);
+  S.Emit(var Code, S.TypePointer, [LayoutPointer, PushConstant, Layout]);
+  S.Emit(var Code, S.Variable, [InPointer, InputId, Input]);
+  S.Emit(var Code, S.Variable, [OutPointer, OutputId, Output]);
+  S.Emit(var Code, S.Variable, [SamplerPointer, Texture, UniformConstant]);
+  S.Emit(var Code, S.Variable, [LayoutPointer, Parameters, PushConstant]);
+  S.Emit(var Code, S.Variable, [IntInput, DestIn, Input]);
+  S.Emit(var Code, S.Variable, [IntInput, SourceIn, Input]);
+  S.Emit(var Code, S.Variable, [InPointer, TintIn, Input]);
+
+  S.Emit(var Code, S.FunctionStart, [Void, Main, 0, Signature]);
+  S.Emit(var Code, S.Label, [Start]);
+  S.Emit(var Code, S.Load, [Float4, Position, InputId]);
+  S.Emit(var Code, S.VectorShuffle, [Float2, PositionXY, Position, Position, 0, 1]);
+  S.Emit(var Code, S.Load, [Layout, Values, Parameters]);
+  S.Emit(var Code, S.CompositeExtract, [Float2, Origin, Values, 0]);
+  S.Emit(var Code, S.CompositeExtract, [Float2, Step, Values, 1]);
+  S.Emit(var Code, S.CompositeExtract, [Int2, TextureSize, Values, 2]);
+  S.Emit(var Code, S.Load, [Int4, DestRect, DestIn]);
+  S.Emit(var Code, S.Load, [Int4, SourceRect, SourceIn]);
+  S.Emit(var Code, S.Load, [Float4, Tint, TintIn]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, Translation, DestRect, DestRect, 0, 1]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, DestinationSize, DestRect, DestRect, 2, 3]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, Source, SourceRect, SourceRect, 0, 1]);
+  S.Emit(var Code, S.VectorShuffle, [Int2, SourceSize, SourceRect, SourceRect, 2, 3]);
+  S.Emit(var Code, S.FSub, [Float2, OffsetPixels, PositionXY, Origin]);
+  S.Emit(var Code, S.FDiv, [Float2, CameraPixel, OffsetPixels, Step]);
+  S.Emit(var Code, S.ConvertSToF, [Float2, TranslationF, Translation]);
+  S.Emit(var Code, S.FAdd, [Float2, Local, CameraPixel, TranslationF]);
+  S.Emit(var Code, S.ConvertSToF, [Float2, DestSizeF, DestinationSize]);
+  S.Emit(var Code, S.FDiv, [Float2, Norm, Local, DestSizeF]);
+  S.Emit(var Code, S.ConvertSToF, [Float2, SourceSizeF, SourceSize]);
+  S.Emit(var Code, S.FMul, [Float2, Delta, Norm, SourceSizeF]);
+  S.Emit(var Code, S.ConvertSToF, [Float2, SourceF, Source]);
+  S.Emit(var Code, S.FAdd, [Float2, Texel, SourceF, Delta]);
+  S.Emit(var Code, S.ConvertSToF, [Float2, Extent, TextureSize]);
+  S.Emit(var Code, S.FDiv, [Float2, UV, Texel, Extent]);
+  S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
+  S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Color, Combined, UV, Lod, Zero]);
+  S.Emit(var Code, S.FMul, [Float4, Tinted, Color, Tint]);
+  Finish(var Code, Tinted);
+  return Code;
+end function;
+
 end unit;
 

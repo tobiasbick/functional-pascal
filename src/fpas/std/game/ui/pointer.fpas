@@ -8,6 +8,7 @@ uses Std.Game.Ui.Geometry as Geo;
 uses Std.Game.Ui.Interaction as I;
 uses Std.Game.Ui.Model as M;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 uses Std.Ui.Window as W;
 
 function Wheel(var Local: I.State; Screen: Geo.Layout; Delta: int32): boolean;
@@ -42,8 +43,13 @@ end function;
 
 procedure Slide(var Local: I.State; Screen: Geo.Layout; Rail: Geo.Bar);
 begin
-  const Y: int64 := ((cast Local.Y as int64) - (cast Screen.View.OriginY() as int64)) div
-    (cast Screen.View.Scale as int64);
+  const Picked: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+  const Y: int64 := if Picked is Some(_) then
+    Picked.Unwrap().Y
+  else
+    ((cast Local.Y as int64) - (cast Screen.View.OriginY() as int64)) div
+    (cast Screen.View.Scale as int64)
+  end if;
   const Travel: int32 := Rail.Track.Height - Rail.Thumb.Height;
   const Top: int64 := Y - (cast Rail.Track.Y as int64) - (cast Local.ScrollGrip.Unwrap() as int64);
   const Id: string := Local.Capture;
@@ -79,6 +85,94 @@ begin
   return true;
 end function;
 
+function OwnerWindow(Screen: Geo.Layout; Id: string): string;
+begin
+  var Current: string := Id;
+  while Current <> '' do
+    if not (Current in Screen.Nodes) then
+      return '';
+    end if;
+    const Item: Geo.Node := Screen.Nodes[Current];
+    if Item.Spec.Kind = M.Kind.Window then
+      return Current;
+    end if;
+
+    Current := Item.Spec.Parent;
+  end while;
+
+  return '';
+end function;
+
+function DragContainer(
+  var Local: I.State;
+  Screen: Geo.Layout;
+  Item: Geo.Node;
+  Event: W.Event
+): boolean;
+begin
+  if not (Item.Spec.Kind in [M.Kind.Window, M.Kind.Dialog]) then
+    return false;
+  end if;
+  const Pixel: option of G.Point := Screen.View.Pick(Event.X, Event.Y);
+  if Pixel is None then
+    return false;
+  end if;
+  const Px: int32 := cast Pixel.Unwrap().X as int32;
+  const Py: int32 := cast Pixel.Unwrap().Y as int32;
+  const CloseBtn: option of G.Rect := Geo.CloseRect(Item);
+  if (CloseBtn is Some(_)) and CloseBtn.Unwrap().Contains(Px, Py) then
+    I.Cancel(var Local);
+    Local.Capture := Item.Spec.Id;
+    Local.ClosingWindow := true;
+    Local.StartX := Event.X;
+    Local.StartY := Event.Y;
+    return true;
+  end if;
+
+  if not Item.Spec.Draggable then
+    return false;
+  end if;
+  const Bar: option of G.Rect := Geo.HeaderRect(Item);
+  const OnHeader: boolean := (Bar is Some(_)) and Bar.Unwrap().Contains(Px, Py);
+  const OpenDialog: boolean := (Item.Spec.Kind = M.Kind.Dialog) and (Bar is None);
+  if not OnHeader and not OpenDialog then
+    return false;
+  end if;
+  const Base: G.Point := Local.Position(Item.Spec.Id);
+  I.Cancel(var Local);
+  Local.Capture := Item.Spec.Id;
+  Local.MovingWindow := true;
+  Local.StartX := Event.X;
+  Local.StartY := Event.Y;
+  Local.DragBaseX := cast Base.X as int32;
+  Local.DragBaseY := cast Base.Y as int32;
+  return true;
+end function;
+
+procedure MoveCaptured(var Local: I.State; Screen: Geo.Layout; Event: W.Event);
+begin
+  const ScaleX: float64 := if Screen.View.ScaleX > 0.0 then
+    Screen.View.ScaleX
+  else
+    cast Screen.View.Scale as float64
+  end if;
+  const ScaleY: float64 := if Screen.View.ScaleY > 0.0 then
+    Screen.View.ScaleY
+  else
+    cast Screen.View.Scale as float64
+  end if;
+  const Dx: int32 := cast Math.RoundAwayFromZero(
+    ((cast Event.X as float64) - (cast Local.StartX as float64)) / ScaleX
+  ) as int32;
+  const Dy: int32 := cast Math.RoundAwayFromZero(
+    ((cast Event.Y as float64) - (cast Local.StartY as float64)) / ScaleY
+  ) as int32;
+  const Id: string := Local.Capture;
+  const NextX: int32 := Local.DragBaseX + Dx;
+  const NextY: int32 := Local.DragBaseY + Dy;
+  I.Apply(var Local, I.Change.Move(Id, NextX, NextY));
+end procedure;
+
 function Press(var Local: I.State; Screen: Geo.Layout; Event: W.Event): boolean;
 begin
   const Id: string := Local.Hover;
@@ -92,8 +186,23 @@ begin
     return Changed;
   end if;
 
+  var Raised: boolean := false;
+  if (Id <> '') and (Local.Modal = '') then
+    const WinId: string := OwnerWindow(Screen, Id);
+    if WinId <> '' then
+      I.Apply(var Local, I.Change.Raise(WinId));
+      Raised := true;
+    end if;
+  end if;
+
+  if (Id in Screen.Nodes) and Screen.Nodes[Id].Enabled then
+    if DragContainer(var Local, Screen, Screen.Nodes[Id], Event) then
+      return true;
+    end if;
+  end if;
+
   if not Geo.CanFocus(Screen, Id) then
-    return false;
+    return Raised;
   end if;
   const Item: Geo.Node := Screen.Nodes[Id];
   if Grab(var Local, Screen, Item) then
@@ -101,13 +210,13 @@ begin
   end if;
 
   if (Item.Row >= 0) and (Local.HoverRow < 0) then
-    return false;
+    return Raised;
   end if;
 
   const Changed: boolean := Local.Focus <> Id;
   Local.Focus := Id;
   if Item.Spec.Kind = M.Kind.Scroll then
-    return Changed;
+    return Changed or Raised;
   end if;
 
   Local.Capture := Id;
@@ -122,10 +231,29 @@ function Release(var Local: I.State; Screen: Geo.Layout): option of I.Signal;
 begin
   const Id: string := Local.Capture;
   const Drag: boolean := Local.Dragging;
+  const Moving: boolean := Local.MovingWindow;
+  const Closing: boolean := Local.ClosingWindow;
   const Scrolling: boolean := Local.ScrollGrip is Some(_);
   const Row: int64 := Local.PressedRow;
   I.Cancel(var Local);
-  if Scrolling or not Geo.CanFocus(Screen, Id) then
+  if Closing then
+    if (Id in Screen.Nodes) and Screen.Nodes[Id].Enabled then
+      const CloseBtn: option of G.Rect := Geo.CloseRect(Screen.Nodes[Id]);
+      const Pixel: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+      if (CloseBtn is Some(_)) and (Pixel is Some(_))
+        and CloseBtn.Unwrap().Contains(
+        cast Pixel.Unwrap().X as int32,
+        cast Pixel.Unwrap().Y as int32
+      )
+      then
+        return Some(I.Signal.CloseWindow(Id));
+      end if;
+    end if;
+
+    return None;
+  end if;
+
+  if Moving or Scrolling or not Geo.CanFocus(Screen, Id) then
     return None;
   end if;
   const Target: string := Local.Hover;
@@ -179,7 +307,11 @@ begin
     const Rail: Geo.Bar := Geo.ScrollBar(Screen.Nodes[Local.Capture]).Unwrap();
     Slide(var Local, Screen, Rail);
     Dirty := true;
-  elsif Captured and (Screen.Nodes[Local.Capture].Spec.Kind = M.Kind.Item)
+  elsif Captured and Local.MovingWindow and Moved then
+    MoveCaptured(var Local, Screen, Event);
+    Dirty := true;
+  elsif Captured and not Local.ClosingWindow and (Local.Capture in Screen.Nodes)
+    and (Screen.Nodes[Local.Capture].Spec.Kind = M.Kind.Item)
     and ((Local.StartX <> Event.X) or (Local.StartY <> Event.Y))
   then
     Local.Dragging := true;

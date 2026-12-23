@@ -1,0 +1,148 @@
+// [Documentation](../../../docs/pascal/std/graphics/coordinates.md)
+
+program ViewportBenchmark;
+
+uses Std.Console as Console;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Time as Time;
+
+const TransformIterations: int64 := 100000;
+const UiIterations: int64 := 500;
+
+function MeasureTransform(Mode: G.ScaleMode; DrawW: int32; DrawH: int32): uint64;
+begin
+  const Grid: G.Grid := G.Grid(Width := 1280, Height := 720);
+  const View: G.Viewport := if Mode = G.ScaleMode.Cover then
+    G.Cover(Grid, DrawW, DrawH, G.Camera()).Unwrap()
+  else
+    G.Fit(Grid, DrawW, DrawH, G.Camera()).Unwrap()
+  end if;
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Sink: int64 := 0;
+  for I: int64 := 0 to TransformIterations - 1 do
+    const X: int32 := cast ((I * 13) mod (cast DrawW as int64)) as int32;
+    const Y: int32 := cast ((I * 7) mod (cast DrawH as int64)) as int32;
+    const Hit: option of G.Point := View.Pick(X, Y);
+    if Hit is Some(_) then
+      Sink := Sink + Hit.Unwrap().X;
+    end if;
+    const Box: option of G.Rect := G.Project(
+      View,
+      G.Rect(
+        X := cast (I mod 900) as int32,
+        Y := cast (I mod 400) as int32,
+        Width := 64,
+        Height := 64
+      ),
+      None
+    );
+    if Box is Some(_) then
+      Sink := Sink + cast Box.Unwrap().Width as int64;
+    end if;
+  end for;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+  if Sink = -1 then
+    Console.WriteLn('unreachable');
+  end if;
+
+  return Elapsed div (cast TransformIterations as uint64);
+end function;
+
+function MakeWindowsPage(): Ui.Page;
+begin
+  return Ui.Page(
+    Controls := [
+      Ui.Control(
+        Id := 'stock',
+        Kind := Ui.Kind.Window,
+        Box := G.Rect(X := 20, Y := 20, Width := 220, Height := 120),
+        Text := 'Stock',
+        Draggable := true,
+        Closable := true
+      ),
+      Ui.Control(
+        Id := 'stock-lbl',
+        Kind := Ui.Kind.Label,
+        Parent := 'stock',
+        Box := G.Rect(X := 8, Y := 8, Width := 190, Height := 20),
+        Text := 'Wood: 24  Fish: 9'
+      ),
+      Ui.Control(
+        Id := 'build',
+        Kind := Ui.Kind.Window,
+        Box := G.Rect(X := 260, Y := 40, Width := 220, Height := 120),
+        Text := 'Build',
+        Draggable := true,
+        Closable := true
+      ),
+      Ui.Control(
+        Id := 'build-btn',
+        Kind := Ui.Kind.Button,
+        Parent := 'build',
+        Box := G.Rect(X := 8, Y := 8, Width := 180, Height := 28),
+        Text := 'Woodcutter'
+      ),
+      Ui.Control(
+        Id := 'agent',
+        Kind := Ui.Kind.Window,
+        Box := G.Rect(X := 500, Y := 60, Width := 220, Height := 120),
+        Text := 'Agent',
+        Draggable := true,
+        Closable := true
+      ),
+      Ui.Control(
+        Id := 'agent-lbl',
+        Kind := Ui.Kind.Label,
+        Parent := 'agent',
+        Box := G.Rect(X := 8, Y := 8, Width := 190, Height := 20),
+        Text := 'Chopping pine'
+      )
+    ]
+  );
+end function;
+
+function MeasureWindowsUi(): uint64;
+begin
+  const View: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1920,
+    1032,
+    G.Camera()
+  ).Unwrap();
+  const Page: Ui.Page := MakeWindowsPage();
+  var Owner: Ui.Session := Ui.Session.Start(Ui.State());
+  Ui.Apply(var Owner, Ui.Change.Raise('stock'));
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Sink: int64 := 0;
+  for I: int64 := 0 to UiIterations - 1 do
+    Ui.Apply(
+      var Owner,
+      Ui.Change.Move('stock', cast (I mod 80) as int32, cast (I mod 40) as int32)
+    );
+    const Local: Ui.State := Owner.Snapshot();
+    const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+    const Drawn: S.Scene := Ui.Draw(S.Scene(), Layout, Local).Unwrap();
+    Sink := Sink + Drawn.Hud.Length();
+  end for;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+  Ui.Close(var Owner);
+  if Sink = -1 then
+    Console.WriteLn('unreachable');
+  end if;
+
+  return Elapsed div (cast UiIterations as uint64);
+end function;
+
+begin
+  const FitNs: uint64 := MeasureTransform(G.ScaleMode.Fit, 1920, 1032);
+  const CoverNs: uint64 := MeasureTransform(G.ScaleMode.Cover, 1920, 1032);
+  const UiNs: uint64 := MeasureWindowsUi();
+  Console.WriteLn($"viewport fit   pick+project: {FitNs} ns/op ({TransformIterations} iters)");
+  Console.WriteLn($"viewport cover pick+project: {CoverNs} ns/op ({TransformIterations} iters)");
+  Console.WriteLn($"ui 3-window    arrange+draw: {UiNs} ns/op ({UiIterations} iters)");
+end;
+
+end program;
+

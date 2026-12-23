@@ -1,0 +1,465 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Menu.View;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Model as M;
+uses Endless.Theme as Theme;
+
+// Control identifiers shared by Endless.Menu.View and Endless.Menu.State.
+public const DialogNewGame: string := 'dialog-new-game';
+public const DialogLoad: string := 'dialog-load';
+public const DialogSettings: string := 'dialog-settings';
+public const DialogCredits: string := 'dialog-credits';
+
+public const BtnStart: string := 'btn-start';
+public const BtnContinue: string := 'btn-continue';
+public const BtnLoad: string := 'btn-load';
+public const BtnSettings: string := 'btn-settings';
+public const BtnCredits: string := 'btn-credits';
+public const BtnQuit: string := 'btn-quit';
+
+public const WinCredits: string := 'win-credits';
+public const WinHint: string := 'win-hint';
+
+public const ListSlots: string := 'list-slots';
+public const BtnLoadConfirm: string := 'btn-load-confirm';
+public const BtnDialogClose: string := 'btn-dialog-close';
+
+public const BtnMusicDown: string := 'btn-music-down';
+public const BtnMusicUp: string := 'btn-music-up';
+public const BtnEffectsDown: string := 'btn-effects-down';
+public const BtnEffectsUp: string := 'btn-effects-up';
+public const BtnToggleVSync: string := 'btn-toggle-vsync';
+public const BtnToggleGrid: string := 'btn-toggle-grid';
+public const BtnToggleLang: string := 'btn-toggle-lang';
+
+function Pick(Lang: M.Language; De: string; En: string): string;
+begin
+  return if Lang = M.Language.German then
+    De
+  else
+    En
+  end if;
+end function;
+
+function OnOff(Lang: M.Language; Active: boolean): string;
+begin
+  return if Active then
+    Pick(Lang, 'AN', 'ON')
+  else
+    Pick(Lang, 'AUS', 'OFF')
+  end if;
+end function;
+
+function SlotLabels(Slots: array of M.SaveSlot; Lang: M.Language): array of string;
+begin
+  var Rows: array of string := [];
+  for Slot: M.SaveSlot in Slots do
+    const Text: string := if Slot.Occupied then
+      $"{Slot.Name} - {Pick(Lang, 'Tag', 'Day')} {Slot.Day}"
+    else
+      $"{Slot.Name} - {Pick(Lang, 'Leer', 'Empty')}"
+    end if;
+    Rows := Rows + [Text];
+  end for;
+
+  return Rows;
+end function;
+
+function MainMenu(Current: M.Model): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  const CanContinue: boolean := Current.HasSave();
+  return [
+    Ui.Control(
+      Id := 'menu-panel',
+      Kind := Ui.Kind.Panel,
+      Box := G.Rect(X := 60, Y := 0, Width := 312, Height := 424),
+      Horizontal := Ui.Align.Start,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 12,
+      Padding := 20
+    ),
+    Ui.Control(
+      Id := 'title-main',
+      Kind := Ui.Kind.Label,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 28),
+      Horizontal := Ui.Align.Center,
+      Text := 'FPAS GAME',
+      Highlight := true
+    ),
+    Ui.Control(
+      Id := 'title-sub',
+      Kind := Ui.Kind.Label,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 24),
+      Horizontal := Ui.Align.Center,
+      Text := 'Endless Sandbox'
+    ),
+    Ui.Control(
+      Id := BtnStart,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 8, Width := 272, Height := 38),
+      Text := Pick(Lang, 'Start', 'New Game'),
+      Tip := Pick(Lang, 'Neue Insel beginnen', 'Start a new island'),
+      Highlight := true
+    ),
+    Ui.Control(
+      Id := BtnContinue,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 36),
+      Text := Pick(Lang, 'Fortsetzen', 'Continue'),
+      Tip := if CanContinue then
+        Pick(Lang, 'Letzten Stand laden', 'Resume last save')
+      else
+        Pick(Lang, 'Kein Spielstand', 'No save found')
+      end if,
+      Enabled := CanContinue
+    ),
+    Ui.Control(
+      Id := BtnLoad,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 36),
+      Text := Pick(Lang, 'Laden', 'Load'),
+      Tip := Pick(Lang, 'Spielstand waehlen', 'Choose a save slot')
+    ),
+    Ui.Control(
+      Id := BtnSettings,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 36),
+      Text := Pick(Lang, 'Einstellungen', 'Settings'),
+      Tip := Pick(Lang, 'Ton und Anzeige', 'Audio and display')
+    ),
+    Ui.Control(
+      Id := BtnCredits,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 36),
+      Text := 'Credits',
+      Tip := Pick(Lang, 'Ueber das Spiel', 'About this game')
+    ),
+    Ui.Control(
+      Id := BtnQuit,
+      Kind := Ui.Kind.Button,
+      Parent := 'menu-panel',
+      Box := G.Rect(X := 0, Y := 0, Width := 272, Height := 36),
+      Text := Pick(Lang, 'Beenden', 'Quit'),
+      Tip := Pick(Lang, 'Fenster schliessen', 'Close the window')
+    ),
+    Ui.Control(
+      Id := 'version-label',
+      Kind := Ui.Kind.Label,
+      Box := G.Rect(X := 24, Y := 16, Width := 320, Height := 22),
+      Horizontal := Ui.Align.Start,
+      Vertical := Ui.Align.EndEdge,
+      Text := 'v0.1  Startscreen'
+    )
+  ];
+end function;
+
+function NewGameModal(Lang: M.Language): array of Ui.Control;
+begin
+  return [
+    Ui.Control(
+      Id := DialogNewGame,
+      Kind := Ui.Kind.Dialog,
+      Box := G.Rect(X := 0, Y := 0, Width := 560, Height := 240),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 14,
+      Padding := 24,
+      Text := Pick(Lang, 'NEUES SPIEL', 'NEW GAME'),
+      Draggable := true
+    ),
+    Ui.Control(
+      Id := 'new-body',
+      Kind := Ui.Kind.Label,
+      Parent := DialogNewGame,
+      Box := G.Rect(X := 0, Y := 0, Width := 512, Height := 100),
+      Horizontal := Ui.Align.Center,
+      Text := Pick(
+        Lang,
+        'Die Spielwelt folgt im naechsten' + #10 + 'Schritt.' + #10 + #10 + 'Geplant: Hex-Insel, Foerster,' + #10 + 'Holzfaeller, Fischer und Lager.',
+        'The island world comes in the' + #10 + 'next step.' + #10 + #10 + 'Planned: hex island, forester,' + #10 + 'woodcutter, fisher, and storage.'
+      )
+    ),
+    Ui.Control(
+      Id := BtnDialogClose,
+      Kind := Ui.Kind.Button,
+      Parent := DialogNewGame,
+      Box := G.Rect(X := 0, Y := 8, Width := 220, Height := 38),
+      Horizontal := Ui.Align.Center,
+      Text := Pick(Lang, 'Verstanden', 'OK'),
+      Highlight := true
+    )
+  ];
+end function;
+
+function LoadModal(Current: M.Model): array of Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  const SlotOccupied: boolean := (Current.SelectedSlot >= 0)
+    and (Current.SelectedSlot < Current.Slots.Length())
+    and Current.Slots[Current.SelectedSlot].Occupied;
+  return [
+    Ui.Control(
+      Id := DialogLoad,
+      Kind := Ui.Kind.Dialog,
+      Box := G.Rect(X := 0, Y := 0, Width := 480, Height := 284),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 12,
+      Padding := 22,
+      Text := Pick(Lang, 'SPIELSTAND LADEN', 'LOAD GAME'),
+      Draggable := true
+    ),
+    Ui.Control(
+      Id := ListSlots,
+      Kind := Ui.Kind.List,
+      Parent := DialogLoad,
+      Box := G.Rect(X := 0, Y := 0, Width := 420, Height := 96),
+      Rows := SlotLabels(Current.Slots, Lang),
+      Selected := Some(Current.SelectedSlot)
+    ),
+    Ui.Control(
+      Id := 'load-note',
+      Kind := Ui.Kind.Label,
+      Parent := DialogLoad,
+      Box := G.Rect(X := 0, Y := 0, Width := 420, Height := 22),
+      Horizontal := Ui.Align.Center,
+      Text := Pick(Lang, 'Noch kein Spielstand vorhanden.', 'No saved islands yet.')
+    ),
+    Ui.Control(
+      Id := 'load-buttons',
+      Kind := Ui.Kind.Panel,
+      Parent := DialogLoad,
+      Box := G.Rect(X := 0, Y := 4, Width := 420, Height := 42),
+      Flow := Ui.Flow.Row,
+      Gap := 12,
+      Padding := 4
+    ),
+    Ui.Control(
+      Id := BtnLoadConfirm,
+      Kind := Ui.Kind.Button,
+      Parent := 'load-buttons',
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 34),
+      Text := Pick(Lang, 'Laden', 'Load'),
+      Enabled := SlotOccupied
+    ),
+    Ui.Control(
+      Id := BtnDialogClose,
+      Kind := Ui.Kind.Button,
+      Parent := 'load-buttons',
+      Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 34),
+      Text := Pick(Lang, 'Abbrechen', 'Close'),
+      Highlight := true
+    )
+  ];
+end function;
+
+function SettingsModal(Current: M.Model): array of Ui.Control;
+begin
+  const Cfg: M.Settings := Current.Config;
+  const Lang: M.Language := Cfg.Lang;
+  return [
+    Ui.Control(
+      Id := DialogSettings,
+      Kind := Ui.Kind.Dialog,
+      Box := G.Rect(X := 0, Y := 0, Width := 540, Height := 386),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 10,
+      Padding := 20,
+      Text := Pick(Lang, 'EINSTELLUNGEN', 'SETTINGS'),
+      Draggable := true
+    ),
+    Ui.Control(
+      Id := 'row-music',
+      Kind := Ui.Kind.Panel,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 42),
+      Flow := Ui.Flow.Row,
+      Gap := 8,
+      Padding := 4
+    ),
+    Ui.Control(
+      Id := 'lbl-music',
+      Kind := Ui.Kind.Label,
+      Parent := 'row-music',
+      Box := G.Rect(X := 8, Y := 0, Width := 262, Height := 34),
+      Text := $"{Pick(Lang, 'Musik', 'Music')}: {Cfg.MusicVolume}%"
+    ),
+    Ui.Control(
+      Id := BtnMusicDown,
+      Kind := Ui.Kind.Button,
+      Parent := 'row-music',
+      Box := G.Rect(X := 0, Y := 0, Width := 98, Height := 34),
+      Text := '-10'
+    ),
+    Ui.Control(
+      Id := BtnMusicUp,
+      Kind := Ui.Kind.Button,
+      Parent := 'row-music',
+      Box := G.Rect(X := 0, Y := 0, Width := 98, Height := 34),
+      Text := '+10'
+    ),
+    Ui.Control(
+      Id := 'row-effects',
+      Kind := Ui.Kind.Panel,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 42),
+      Flow := Ui.Flow.Row,
+      Gap := 8,
+      Padding := 4
+    ),
+    Ui.Control(
+      Id := 'lbl-effects',
+      Kind := Ui.Kind.Label,
+      Parent := 'row-effects',
+      Box := G.Rect(X := 8, Y := 0, Width := 262, Height := 34),
+      Text := $"{Pick(Lang, 'Effekte', 'Effects')}: {Cfg.EffectsVolume}%"
+    ),
+    Ui.Control(
+      Id := BtnEffectsDown,
+      Kind := Ui.Kind.Button,
+      Parent := 'row-effects',
+      Box := G.Rect(X := 0, Y := 0, Width := 98, Height := 34),
+      Text := '-10'
+    ),
+    Ui.Control(
+      Id := BtnEffectsUp,
+      Kind := Ui.Kind.Button,
+      Parent := 'row-effects',
+      Box := G.Rect(X := 0, Y := 0, Width := 98, Height := 34),
+      Text := '+10'
+    ),
+    Ui.Control(
+      Id := BtnToggleVSync,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 36),
+      Text := $"VSync: {OnOff(Lang, Cfg.VSync)}"
+    ),
+    Ui.Control(
+      Id := BtnToggleGrid,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 36),
+      Text := $"{Pick(Lang, 'Hex-Raster', 'Hex Grid')}: {OnOff(Lang, Cfg.ShowHexGrid)}"
+    ),
+    Ui.Control(
+      Id := BtnToggleLang,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 36),
+      Text := $"{Pick(Lang, 'Sprache', 'Language')}: {Pick(Lang, 'DE', 'EN')}"
+    ),
+    Ui.Control(
+      Id := BtnDialogClose,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 8, Width := 220, Height := 36),
+      Horizontal := Ui.Align.Center,
+      Text := Pick(Lang, 'Fertig', 'Done'),
+      Highlight := true
+    )
+  ];
+end function;
+
+function CreditsWindow(Lang: M.Language): array of Ui.Control;
+begin
+  return [
+    Ui.Control(
+      Id := WinCredits,
+      Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 40, Y := 40, Width := 460, Height := 178),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 10,
+      Padding := 18,
+      Text := 'CREDITS',
+      Draggable := true,
+      Closable := true
+    ),
+    Ui.Control(
+      Id := 'credits-body',
+      Kind := Ui.Kind.Label,
+      Parent := WinCredits,
+      Box := G.Rect(X := 0, Y := 6, Width := 424, Height := 78),
+      Horizontal := Ui.Align.Center,
+      Text := 'FPas Game - Endless Sandbox' + #10 + #10 + 'Engine: FPAS Std.Game'
+    )
+  ];
+end function;
+
+function HintWindow(Lang: M.Language): array of Ui.Control;
+begin
+  return [
+    Ui.Control(
+      Id := WinHint,
+      Kind := Ui.Kind.Window,
+      Box := G.Rect(X := -20, Y := -40, Width := 440, Height := 162),
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.Center,
+      Flow := Ui.Flow.Column,
+      Gap := 8,
+      Padding := 18,
+      Text := Pick(Lang, 'HINWEIS', 'TIP'),
+      Draggable := true,
+      Closable := true
+    ),
+    Ui.Control(
+      Id := 'hint-body',
+      Kind := Ui.Kind.Label,
+      Parent := WinHint,
+      Box := G.Rect(X := 0, Y := 6, Width := 404, Height := 66),
+      Horizontal := Ui.Align.Center,
+      Text := Pick(
+        Lang,
+        'Ziehe Fenster an der Titelleiste.' + #10 + 'Klick holt sie nach vorne.',
+        'Drag windows by the title bar.' + #10 + 'Click brings them to the front.'
+      )
+    )
+  ];
+end function;
+
+// Describe the complete start screen UI page for Current and Local modal state.
+public function Build(Current: M.Model; Local: Ui.State; View: G.Viewport): Ui.Page;
+requires View.IsValid() and (View.Camera = G.Camera());
+ensures (Page: Ui.Page): Page.Theme.IsValid() and (Page.Controls.Length() >= 10);
+begin
+  var Controls: array of Ui.Control := MainMenu(Current);
+  const Lang: M.Language := Current.Config.Lang;
+  if Local.IsOpen(WinHint) then
+    Controls := Controls + HintWindow(Lang);
+  end if;
+
+  if Local.IsOpen(WinCredits) then
+    Controls := Controls + CreditsWindow(Lang);
+  end if;
+
+  if Local.Modal = DialogNewGame then
+    Controls := Controls + NewGameModal(Lang);
+  elsif Local.Modal = DialogLoad then
+    Controls := Controls + LoadModal(Current);
+  elsif Local.Modal = DialogSettings then
+    Controls := Controls + SettingsModal(Current);
+  end if;
+
+  return Ui.Page(Theme := Theme.Cozy(), Controls := Controls);
+end function;
+
+end unit;

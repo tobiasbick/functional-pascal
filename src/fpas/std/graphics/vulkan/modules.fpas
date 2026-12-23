@@ -24,6 +24,8 @@ public type Pair = record
   public Data: Driver.View;
   // First slot for the vertex module and second slot for the fragment module.
   public Handles: cpointer of uint64;
+  // True to select the fractional Cover fragment shader instead of integer Fit.
+  public Cover: boolean := false;
 
   release procedure Close(Self: Pair);
   begin
@@ -59,6 +61,15 @@ end function;
 public function Open(Target: Pair): result of (boolean, Model.VulkanError);
 begin
   discard try Make(Target.Data, Target.Handles, Shaders.Vertex(), S.Stage.Vertex);
+  if Target.Cover then
+    return Make(
+      Target.Data,
+      C.Offset(Target.Handles, 1),
+      Shaders.FragmentCover(),
+      S.Stage.FragmentCover
+    );
+  end if;
+
   return Make(Target.Data, C.Offset(Target.Handles, 1), Shaders.Fragment(), S.Stage.Fragment);
 end function;
 

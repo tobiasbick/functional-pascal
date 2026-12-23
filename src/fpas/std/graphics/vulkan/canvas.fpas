@@ -44,6 +44,10 @@ public type State = record
   public Pipeline: uint64;
   // Matching pipeline with additive destination color.
   public Additive: uint64;
+  // Graphics pipeline for fractional Cover scaling.
+  public CoverPipeline: uint64;
+  // Matching Cover pipeline with additive destination color.
+  public CoverAdditive: uint64;
   // One reusable index and instance buffer for the single frame in flight.
   public Stream: Memory.Allocation;
   // Color target format of the graphics pipeline.

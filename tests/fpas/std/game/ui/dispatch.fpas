@@ -38,7 +38,7 @@ begin
       if Target <> '' then
         return U.Reply(Action := Some(Source + ':' + Target));
       end if;
-    when U.Signal.Choose(_, _):
+    when U.Signal.Choose(_, _), U.Signal.CloseWindow(_):
       null;
   end case;
 

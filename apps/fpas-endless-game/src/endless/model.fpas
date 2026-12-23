@@ -1,0 +1,168 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Model;
+
+uses Std.Game as Game;
+
+// Display language for the start screen interface.
+public type Language = enum
+  // German labels using pure ASCII characters.
+  German;
+  // English labels.
+  English;
+end enum;
+
+// Metadata for one save slot shown in the load dialog.
+public type SaveSlot = record
+  // Display name of the slot.
+  public Name: string;
+  // True when a saved island exists in this slot.
+  public Occupied: boolean := false;
+  // Recorded island day count when occupied.
+  public Day: int64 := 0;
+  // Recorded autonomous agent count when occupied.
+  public Settlers: int64 := 0;
+end record;
+
+// Persistent player preferences configurable from the start screen.
+public type Settings = record
+  // Music volume percentage in [0, 100].
+  public MusicVolume: int32 := 70;
+  // Sound effects volume percentage in [0, 100].
+  public EffectsVolume: int32 := 80;
+  // Request vertical synchronization when the window opens.
+  public VSync: boolean := true;
+  // Show subtle hex-grid borders in gameplay when implemented.
+  public ShowHexGrid: boolean := true;
+  // Interface language.
+  public Lang: Language := Language.German;
+
+  // Return whether all numeric preferences in Self lie within valid bounds.
+  public function IsValid(Self: Settings): boolean;
+  begin
+    return (Self.MusicVolume >= 0) and (Self.MusicVolume <= 100)
+      and (Self.EffectsVolume >= 0) and (Self.EffectsVolume <= 100);
+  end function;
+end record;
+
+// Committed state of the start screen simulation.
+public type Model = record
+  // Monotonic 20 Hz simulation tick used to drive backdrop animations.
+  public Tick: int64 := 0;
+  // Current user preferences.
+  public Config: Settings := Settings();
+  // Save slots shown in the load menu.
+  public Slots: array of SaveSlot := [
+    SaveSlot(Name := 'Insel 1'),
+    SaveSlot(Name := 'Insel 2'),
+    SaveSlot(Name := 'Insel 3')
+  ];
+  // Currently highlighted save slot index in the load dialog.
+  public SelectedSlot: int64 := 0;
+
+  // Return whether at least one save slot in Self holds a saved game.
+  public function HasSave(Self: Model): boolean;
+  begin
+    for Slot: SaveSlot in Self.Slots do
+      if Slot.Occupied then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end function;
+end record;
+
+// Menu and settings actions routed through the deterministic game queue.
+public type Action = enum
+  // Add Delta to music volume and clamp to [0, 100].
+  AdjustMusic(Delta: int32);
+  // Add Delta to sound effects volume and clamp to [0, 100].
+  AdjustEffects(Delta: int32);
+  // Toggle vertical synchronization preference.
+  ToggleVSync;
+  // Toggle the planned hex-grid overlay preference.
+  ToggleHexGrid;
+  // Switch between German and English interface labels.
+  ToggleLanguage;
+  // Record the selected save slot index in the load dialog.
+  SelectSlot(Index: int64);
+end enum;
+
+function ClampPercent(Value: int32; Delta: int32): int32;
+begin
+  const Next: int64 := (cast Value as int64) + (cast Delta as int64);
+  if Next < 0 then
+    return 0;
+  elsif Next > 100 then
+    return 100;
+  else
+    return cast Next as int32;
+  end if;
+end function;
+
+function ApplyAction(Current: Model; Item: Action): Model;
+begin
+  var Next: Model := Current;
+  case Item of
+    when Action.AdjustMusic(const Delta: int32):
+      Next.Config.MusicVolume := ClampPercent(Next.Config.MusicVolume, Delta);
+    when Action.AdjustEffects(const Delta: int32):
+      Next.Config.EffectsVolume := ClampPercent(Next.Config.EffectsVolume, Delta);
+    when Action.ToggleVSync:
+      Next.Config.VSync := not Next.Config.VSync;
+    when Action.ToggleHexGrid:
+      Next.Config.ShowHexGrid := not Next.Config.ShowHexGrid;
+    when Action.ToggleLanguage:
+      Next.Config.Lang := if Next.Config.Lang = Language.German then
+        Language.English
+      else
+        Language.German
+      end if;
+    when Action.SelectSlot(const Index: int64):
+      if (Index >= 0) and (Index < Next.Slots.Length()) then
+        Next.SelectedSlot := Index;
+      end if;
+  end case;
+
+  return Next;
+end function;
+
+// Advance Current by one 20 Hz simulation tick and apply all due menu actions.
+public function Step(Current: Model; InputTick: Game.Tick of Action): Game.Transition of (Model, int64);
+ensures (Result: Game.Transition of (Model, int64)): Result.Model.Config.IsValid()
+  and (Result.Model.Tick >= Current.Tick);
+begin
+  var Next: Model := Current;
+  if Next.Tick < 9223372036854775807 then
+    Next.Tick := Next.Tick + 1;
+  end if;
+
+  for Entry: Game.Action of Action in InputTick.Actions do
+    Next := ApplyAction(Next, Entry.Value);
+  end for;
+
+  return Game.Transition(Model := Next, Effects := []);
+end function;
+
+// Return the latest committed model for rendering the start screen.
+public function Describe(Previous: Model; Current: Model; Fraction: float64): Model;
+requires (Fraction >= 0.0) and (Fraction <= 1.0);
+begin
+  return Current;
+end function;
+
+// Create a real-time 20 Hz game session starting from Initial.
+public function StartSession(Initial: Model): Game.Session of (Model, Action, int64, Model);
+requires Initial.Config.IsValid();
+ensures (Session: Game.Session of (Model, Action, int64, Model)): Session.StepNumber() = 0;
+begin
+  return Game.Start(
+    Initial,
+    Step,
+    Describe,
+    Game.Options(Mode := Game.Mode.RealTime(20, 5), Capacity := 64)
+  ).Unwrap();
+end function;
+
+end unit;

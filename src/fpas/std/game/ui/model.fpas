@@ -20,6 +20,8 @@ public type Kind = enum
   Scroll;
   // The root panel of a modal interaction.
   Dialog;
+  // A non-modal draggable floating container. Multiple windows can be open at once.
+  Window;
   // A focusable drag source.
   Item;
   // A destination for a dragged item.
@@ -116,6 +118,10 @@ public type Control = record
   public Enabled: boolean := true;
   // Draw a selected or important button or label with the accent color.
   public Highlight: boolean := false;
+  // Allow dragging a Dialog or Window by its title bar (or free surface for untitled dialogs).
+  public Draggable: boolean := false;
+  // Show a close button on a Window title bar that emits Signal.CloseWindow(Id).
+  public Closable: boolean := false;
 end record;
 
 // View of the UI for one frame.

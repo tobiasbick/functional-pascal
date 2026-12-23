@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-viewport",
+  "kind": "program",
+  "entry": "viewport.fpas",
+  "output": "../../../build/benchmarks/bench-viewport"
+}

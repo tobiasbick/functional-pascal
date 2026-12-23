@@ -134,5 +134,81 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure CoverFillsEntireDrawableAndPreservesAspect();
+begin
+  const Grid: G.Grid := G.Grid(Width := 1280, Height := 720);
+  // Maximized 1920x1032 (Windows taskbar height) fills edge-to-edge with zero margins.
+  const Maximized: G.Viewport := G.Cover(Grid, 1920, 1032, G.Camera()).Unwrap();
+  Assert.IsTrue(Maximized.Mode = G.ScaleMode.Cover);
+  Assert.IsTrue(Maximized.Area = G.Rect(X := 0, Y := 0, Width := 1920, Height := 1032));
+  Assert.IsTrue(Maximized.ScaleX = 1.5);
+  Assert.IsTrue(Maximized.ScaleY = 1.5);
+  Assert.IsTrue((Maximized.CropOriginY > 15.9) and (Maximized.CropOriginY < 16.1));
+  Assert.IsTrue(Maximized.Pick(0, 0) is Some(_));
+  Assert.IsTrue(Maximized.Pick(1919, 1031) is Some(_));
+  Assert.IsTrue(Maximized.Pick(1920, 0) is None);
+  Assert.IsTrue(Maximized.Pick(0, 1032) is None);
+
+  // Exact match (1280x720) maps 1:1 with zero crop offset.
+  const Exact: G.Viewport := G.Cover(Grid, 1280, 720, G.Camera()).Unwrap();
+  Assert.IsTrue(Exact.ScaleX = 1.0);
+  Assert.IsTrue(Exact.CropOriginX = 0.0);
+  Assert.IsTrue(Exact.CropOriginY = 0.0);
+  Assert.IsTrue(Exact.Pick(0, 0) = Some(G.Point(X := 0, Y := 0)));
+  Assert.IsTrue(Exact.Pick(1279, 719) = Some(G.Point(X := 1279, Y := 719)));
+
+  // Portrait and ultrawide both fill the entire drawable without margins.
+  const Portrait: G.Viewport := G.Cover(Grid, 720, 1280, G.Camera()).Unwrap();
+  Assert.IsTrue(Portrait.Area = G.Rect(X := 0, Y := 0, Width := 720, Height := 1280));
+  Assert.IsTrue(Portrait.CropOriginX > 0.0);
+  Assert.IsTrue(Portrait.CropOriginY = 0.0);
+
+  const Wide: G.Viewport := G.Cover(Grid, 2560, 1080, G.Camera()).Unwrap();
+  Assert.IsTrue(Wide.Area = G.Rect(X := 0, Y := 0, Width := 2560, Height := 1080));
+  Assert.IsTrue(Wide.ScaleX = 2.0);
+  Assert.IsTrue(Wide.CropOriginX = 0.0);
+  Assert.IsTrue(Wide.CropOriginY > 0.0);
+
+  // Invalid Cover inputs return None.
+  Assert.IsTrue(G.Cover(Grid, 0, 720, G.Camera()) is None);
+  Assert.IsTrue(G.Cover(Grid, 32769, 720, G.Camera()) is None);
+  Assert.IsTrue(G.Cover(Grid, 1280, 720, G.Camera(Zoom := 0)) is None);
+end procedure;
+
+@Test.Fact
+procedure CoverProjectionCoversWorldWithoutGaps();
+begin
+  const Grid: G.Grid := G.Grid(Width := 1280, Height := 720);
+  const View: G.Viewport := G.Cover(Grid, 1920, 1032, G.Camera()).Unwrap();
+  const Full: G.Rect := G.Project(
+    View,
+    G.Rect(X := 0, Y := 0, Width := 1280, Height := 720),
+    None
+  ).Unwrap();
+  Assert.IsTrue(Full = G.Rect(X := 0, Y := 0, Width := 1920, Height := 1032));
+
+  const Left: G.Rect := G.Project(
+    View,
+    G.Rect(X := 100, Y := 100, Width := 64, Height := 64),
+    None
+  ).Unwrap();
+  const Right: G.Rect := G.Project(
+    View,
+    G.Rect(X := 164, Y := 100, Width := 64, Height := 64),
+    None
+  ).Unwrap();
+  Assert.IsTrue(Left.X + Left.Width >= Right.X);
+
+  // Resolve dispatches cleanly for both Fit and Cover modes.
+  Assert.IsTrue(
+    G.Resolve(G.ScaleMode.Fit, Grid, 1920, 1032, G.Camera()).Unwrap().Mode = G.ScaleMode.Fit
+  );
+  Assert.IsTrue(
+    G.Resolve(G.ScaleMode.Cover, Grid, 1920, 1032, G.Camera()).Unwrap().Mode = G.ScaleMode.Cover
+  );
+  Assert.IsTrue(G.Options(Size := Grid, Scale := G.ScaleMode.Cover).IsValid());
+end procedure;
+
 end unit;
 

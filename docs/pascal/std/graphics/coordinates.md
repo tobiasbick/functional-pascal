@@ -28,7 +28,23 @@ For an odd difference, the extra pixel goes on the right or at the bottom.
 `OriginX()` and `OriginY()` return the drawable position of grid pixel (0, 0).
 For the last row, the origin is (−161, 70).
 Use a smaller grid explicitly to show a wider part of that grid on a small display.
-Use a viewport from `Fit` or a successful draw. `Viewport.IsValid()` checks the transform bounds.
+Use a viewport from `Fit`, `Cover` or a successful draw. `Viewport.IsValid()` checks the transform bounds.
+
+## Fill a drawable with `Cover`
+
+Call `G.Cover(Size, Width, Height, Eye)` or set `Graphics.Options.Scale := G.ScaleMode.Cover`.
+`Cover` picks the larger horizontal or vertical ratio so the grid fills the entire drawable without margins.
+Excess edges crop symmetrically around the center.
+`Area` matches `(0, 0, Width, Height)`, while `ScaleX`, `ScaleY`, `CropOriginX` and `CropOriginY` hold exact fractional values.
+
+| Drawable (1280 × 720 grid) | `ScaleX` / `ScaleY` | `Area` in drawable pixels | `CropOrigin` |
+| --- | --- | --- | --- |
+| 1280 × 720 | 1.0 | (0, 0), 1280 × 720 | (0.0, 0.0) |
+| 1920 × 1032 | 1.5 | (0, 0), 1920 × 1032 | (0.0, 16.0) |
+| 2560 × 1080 | 2.0 | (0, 0), 2560 × 1080 | (0.0, 90.0) |
+
+`View.Pick` and `G.Project` honor `View.Mode` automatically.
+The Vulkan renderer uses a separate float-scaled fragment pipeline for `Cover` while keeping `Fit` strictly integer.
 
 ## Project a rectangle
 

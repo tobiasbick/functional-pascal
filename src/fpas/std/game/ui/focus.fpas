@@ -112,7 +112,11 @@ begin
   end if;
 
   if Local.Capture <> '' then
-    if not Geo.CanFocus(Screen, Local.Capture) then
+    if Local.MovingWindow or Local.ClosingWindow then
+      if not (Local.Capture in Screen.Nodes) or not Screen.Nodes[Local.Capture].Enabled then
+        I.Cancel(var Value);
+      end if;
+    elsif not Geo.CanFocus(Screen, Local.Capture) then
       I.Cancel(var Value);
     else
       const Source: Geo.Node := Screen.Nodes[Local.Capture];

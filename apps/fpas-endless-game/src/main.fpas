@@ -1,0 +1,93 @@
+// [Documentation](../docs/README.md)
+
+program KleineInsel;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as D;
+uses Std.Game.Host as Host;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+uses Endless.Assets as Assets;
+uses Endless.Menu.State as MenuState;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+
+type Application = D.Application of (M.Model, M.Action, int64, M.Model);
+
+function Silent(Item: Game.Effect of int64): option of D.Cue;
+begin
+  return None;
+end function;
+
+function Route(Event: W.Event; State: D.Context of M.Model): array of Host.Command of M.Action;
+begin
+  // Escape with no open modal dialog closes the start screen cleanly.
+  if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = 27) then
+    return [Host.Command.Close];
+  end if;
+
+  return [];
+end function;
+
+function Shown(Model: M.Model; Stats: D.Statistics): boolean;
+begin
+  return Stats.Frames > 0;
+end function;
+
+function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
+begin
+  var Finish: option of function(Model: M.Model; Stats: D.Statistics): boolean := None;
+  var Deadline: option of uint64 := None;
+  if '--once' in Args then
+    Finish := Some(Shown);
+    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
+  end if;
+
+  const App: Application := D.Application(
+    Initial := M.StartSession(M.Model()),
+    Assets := Assets.LoadAll(),
+    Controls := Some(MenuState.Binding()),
+    Route := Route,
+    Draw := Scene.Draw,
+    Effect := Silent,
+    Finished := Finish
+  );
+  return D.Run(
+    App,
+    D.Options(
+      Window := W.Options(
+        Title := 'FPas Game',
+        Width := 1280,
+        Height := 720
+      ),
+      Graphics := G.Options(
+        Size := G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight),
+        Scale := G.ScaleMode.Cover,
+        MaxCommands := 4096
+      ),
+      Workers := 1,
+      DeadlineMs := Deadline
+    )
+  );
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  case Run(Args) of
+    when Ok(const Result: D.Report of M.Model):
+      const Stats: D.Statistics := Result.Counters;
+      Console.WriteLn(
+        $"FPas Game closed | ticks {Result.Step} frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites}"
+      );
+    when Error(const Failure: D.DesktopError):
+      Console.WriteErrorLn(Failure);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

@@ -1,0 +1,35 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Theme;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+// Return the cozy warm wood-and-parchment theme for the start screen UI.
+// Colors are linear RGBA multipliers matching the floating hex diorama palette.
+public function Cozy(): Ui.Theme;
+ensures (Style: Ui.Theme): Style.IsValid();
+begin
+  return Ui.Theme(
+    Surface := G.Color(Red := 0.105, Green := 0.068, Blue := 0.042, Alpha := 0.90),
+    Face := G.Color(Red := 0.245, Green := 0.158, Blue := 0.092, Alpha := 0.96),
+    Edge := G.Color(Red := 0.620, Green := 0.435, Blue := 0.220, Alpha := 1.0),
+    Hot := G.Color(Red := 0.420, Green := 0.275, Blue := 0.132, Alpha := 1.0),
+    Accent := G.Color(Red := 0.910, Green := 0.410, Blue := 0.135, Alpha := 1.0),
+    Ink := G.Color(Red := 0.965, Green := 0.925, Blue := 0.800, Alpha := 1.0),
+    Muted := G.Color(Red := 0.495, Green := 0.440, Blue := 0.345, Alpha := 1.0),
+    Shade := G.Color(Red := 0.035, Green := 0.025, Blue := 0.018, Alpha := 0.48),
+    Scale := 2,
+    RowHeight := 30,
+    WheelStep := 24
+  );
+end function;
+
+// Return the warm pastel sky clear color used behind the backdrop image.
+public function SkyClear(): G.Color;
+ensures (Color: G.Color): Color.IsValid();
+begin
+  return G.Color(Red := 0.49, Green := 0.69, Blue := 0.78, Alpha := 1.0);
+end function;
+
+end unit;

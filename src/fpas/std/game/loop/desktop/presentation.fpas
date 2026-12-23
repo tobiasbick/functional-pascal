@@ -97,7 +97,8 @@ requires Settings.IsValid();
 ensures (Value: result of (boolean, Failure)): not (Value is Ok(true)) or (Stats.Display is
   Some(_));
 begin
-  const View: option of G.Viewport := G.Fit(
+  const View: option of G.Viewport := G.Resolve(
+    Settings.Scale,
     Settings.Size,
     Surface.Width,
     Surface.Height,

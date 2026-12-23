@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "fpas-endless-game",
+  "kind": "program",
+  "entry": "src/main.fpas",
+  "subsystem": "gui",
+  "references": ["endless.fpasproj"]
+}

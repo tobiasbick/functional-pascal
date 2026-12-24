@@ -67,7 +67,7 @@ begin
     const Paths: array of string := Project.Files + Project.InternalFiles;
     for FileIndex: int64 := 0 to Paths.Length() - 1 do
       const Path: string := Paths[FileIndex];
-      const Found: option of Files.Entry := Files.Header(var Sources, Path, Capture);
+      const Found: option of Files.Entry := Files.HeaderWithUses(var Sources, Path, Capture);
       if Files.IsProgram(Found) then
         Maps.Set(var Catalog.Programs, Path, true);
         continue;

@@ -79,12 +79,14 @@ end function;
 
 procedure Extend(Starts: Mem.Address; Ends: Mem.Address; Id: int64; Pos: int64);
 begin
-  if Pos < Scratch.GetIdx(Starts, Id) then
-    Scratch.SetIdx(Starts, Id, Pos);
+  const ByteOff: uint64 := cast Id as uint64 shl cast 3 as uint64;
+  const Encoded: uint64 := cast (Pos + 1) as uint64;
+  if Encoded < Mem.LoadU64(Starts, ByteOff) then
+    Mem.StoreU64(Starts, ByteOff, Encoded);
   end if;
 
-  if Pos > Scratch.GetIdx(Ends, Id) then
-    Scratch.SetIdx(Ends, Id, Pos);
+  if Encoded > Mem.LoadU64(Ends, ByteOff) then
+    Mem.StoreU64(Ends, ByteOff, Encoded);
   end if;
 end procedure;
 

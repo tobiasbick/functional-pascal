@@ -76,15 +76,20 @@ begin
   ];
 end function;
 
-// Return the modification time of Info as Unix epoch seconds, or zero when unknown.
-public function ModifiedEpoch(Info: Fs.EntryInfo): int64;
+function ModifiedTimeEpoch(Stamp: option of Fs.FileTime): int64;
 begin
-  case Info.ModifiedAt of
-    when Some(const Stamp: Fs.FileTime):
-      return Stamp.Seconds;
+  case Stamp of
+    when Some(const Value: Fs.FileTime):
+      return Value.Seconds;
     when None:
       return 0;
   end case;
+end function;
+
+// Return the modification time of Info as Unix epoch seconds, or zero when unknown.
+public function ModifiedEpoch(Info: Fs.EntryInfo): int64;
+begin
+  return ModifiedTimeEpoch(Info.ModifiedAt);
 end function;
 
 function SumTreeBytes(Path: string): result of (int64, Fs.IoError);
@@ -94,12 +99,7 @@ begin
   while true do
     case try Directory.Next(Cursor) of
       when Some(const Item: Directory.Entry) if Item.Kind = Fs.EntryKind.RegularFile:
-        case Fs.Stat(Item.Path) of
-          when Ok(const Info: Fs.EntryInfo):
-            Total := Total + cast Info.Size as int64;
-          when Error(_):
-            null;
-        end case;
+        Total := Total + cast Item.Size as int64;
       when Some(_):
         null;
       when None:
@@ -129,83 +129,92 @@ begin
   return Strings.Slice(LockName, 0, LockName.Length() - 5);
 end function;
 
-// Inspect all FPAS-managed entries in Directory relative to Now (Unix epoch seconds).
-public function InspectDirectory(DirPath: string; Now: int64): DirectoryReport;
+function ScanDirectory(
+  DirPath: string;
+  Now: int64;
+  var Report: DirectoryReport
+): result of (boolean, Fs.IoError);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  var Report: DirectoryReport := DirectoryReport(Directory := DirPath);
-  case Fs.Stat(DirPath) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
-      Report.Exists := true;
-    when Ok(_), Error(_):
-      return Report;
-  end case;
-
-  var Names: array of string := [];
-  case Directory.List(DirPath) of
-    when Ok(const Found: array of string):
-      Names := Found;
-    when Error(_):
-      return Report;
-  end case;
-
-  var Present: dict of string to boolean := [:];
-  for Name: string in Names do
-    Present[Name] := true;
-  end for;
+  using const Cursor: Native.DirectoryCursor := try Directory.Open(DirPath);
+  Report.Exists := true;
 
   var EntriesBuf: ArrayList.Buffer of EntryRecord := ArrayList.Empty();
-  for Name: string in Names do
-    const Full: string := Paths.Join(DirPath, Name, Style);
-    case Fs.Stat(Full) of
-      when Ok(const Info: Fs.EntryInfo):
-        const Kind: Policy.ArtifactKind := Policy.Classify(Name, Info.Kind);
+  var LockIndices: ArrayList.Buffer of int64 := ArrayList.Empty();
+  while true do
+    case try Directory.Next(Cursor) of
+      when None:
+        break;
+      when Some(const Item: Directory.Entry):
+        const Kind: Policy.ArtifactKind := Policy.Classify(Item.Name, Item.Kind);
         if Kind = Policy.ArtifactKind.Control then
-          if Name = StampFile then
-            Report.LastGcSeconds := ModifiedEpoch(Info);
+          if Item.Name = StampFile then
+            Report.LastGcSeconds := ModifiedTimeEpoch(Item.ModifiedAt);
           end if;
         elsif Kind = Policy.ArtifactKind.Other then
           Report.UntouchedCount := Report.UntouchedCount + 1;
         else
-          const Modified: int64 := ModifiedEpoch(Info);
+          var Bytes: int64 := cast Item.Size as int64;
+          var ModifiedAt: option of Fs.FileTime := Item.ModifiedAt;
+          var Identity: option of Fs.FileIdentity := None;
+          if Kind = Policy.ArtifactKind.Build then
+            case Fs.Stat(Item.Path) of
+              when Ok(const Info: Fs.EntryInfo):
+                Bytes := cast Info.Size as int64;
+                ModifiedAt := Info.ModifiedAt;
+                Identity := Info.Identity;
+              when Error(_):
+                continue;
+            end case;
+          elsif Kind = Policy.ArtifactKind.Temp then
+            Bytes := DirectoryTreeBytes(Item.Path);
+          end if;
+          const Modified: int64 := ModifiedTimeEpoch(ModifiedAt);
           const Age: int64 := if (Now > 0) and (Modified > 0) and (Now > Modified) then
             Now - Modified
           else
             0
           end if;
-          const Size: int64 := if Kind = Policy.ArtifactKind.Temp then
-            DirectoryTreeBytes(Full)
-          else
-            cast Info.Size as int64
-          end if;
-          const IsOrphan: boolean := if Kind = Policy.ArtifactKind.Lock then
-            not (LockOwnerName(Name) in Present)
-          elsif Kind = Policy.ArtifactKind.Temp then
-            Age >= StaleTempAgeSeconds
-          else
-            false
-          end if;
+          const IsOrphan: boolean := (Kind = Policy.ArtifactKind.Temp)
+            and (Age >= StaleTempAgeSeconds);
+          const RowIndex: int64 := ArrayList.Length(EntriesBuf);
           const Row: EntryRecord := EntryRecord(
-            Name := Name, Directory := DirPath, Path := Full, Kind := Kind, Bytes := Size,
-            ModifiedSeconds := Modified, ModifiedAt := Info.ModifiedAt, Identity := Info.Identity,
-            AgeSeconds := Age, Orphan := IsOrphan
+            Name := Item.Name, Directory := DirPath, Path := Item.Path, Kind := Kind,
+            Bytes := Bytes, ModifiedSeconds := Modified, ModifiedAt := ModifiedAt,
+            Identity := Identity, AgeSeconds := Age, Orphan := IsOrphan
           );
           ArrayList.Append(var EntriesBuf, Row);
-          Report.TotalBytes := Report.TotalBytes + Size;
+          Report.TotalBytes := Report.TotalBytes + Bytes;
           if IsPrimary(Kind) then
             Report.EntryCount := Report.EntryCount + 1;
-          elsif (Kind = Policy.ArtifactKind.Lock) and IsOrphan then
-            Report.OrphanLockCount := Report.OrphanLockCount + 1;
+          elsif Kind = Policy.ArtifactKind.Lock then
+            ArrayList.Append(var LockIndices, RowIndex);
           elsif Kind = Policy.ArtifactKind.Temp then
             Report.TempCount := Report.TempCount + 1;
           end if;
         end if;
-      when Error(_):
-        null;
     end case;
+  end while;
+
+  var Entries: array of EntryRecord := ArrayList.Finish(EntriesBuf);
+  const Locks: array of int64 := ArrayList.Finish(LockIndices);
+  for RowIndex: int64 in Locks do
+    const OwnerPath: string := Paths.Join(DirPath, LockOwnerName(Entries[RowIndex].Name), Style);
+    if not (Fs.Exists(OwnerPath) is Ok(true)) then
+      Entries[RowIndex].Orphan := true;
+      Report.OrphanLockCount := Report.OrphanLockCount + 1;
+    end if;
   end for;
 
-  Report.Entries := ArrayList.Finish(EntriesBuf);
+  Report.Entries := Entries;
+  return Ok(true);
+end function;
+
+// Inspect all FPAS-managed entries in Directory relative to Now (Unix epoch seconds).
+public function InspectDirectory(DirPath: string; Now: int64): DirectoryReport;
+begin
+  var Report: DirectoryReport := DirectoryReport(Directory := DirPath);
+  discard ScanDirectory(DirPath, Now, var Report);
   return Report;
 end function;
 

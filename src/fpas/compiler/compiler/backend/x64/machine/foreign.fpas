@@ -39,7 +39,8 @@ end procedure;
 procedure LoadSymbol(State: Mem.Address; Import: uint64; Optional: boolean);
 begin
   const Prog: Program.Module := Code.Program();
-  if not Optional and not Prog.Debugging
+  const Relocatable: boolean := Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64;
+  if not Relocatable and not Optional and not Prog.Debugging
     and (Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64)
     and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64)
     and (Code.Get(State, Code.ApplicationForeignCalls) = cast 0 as uint64)
@@ -57,12 +58,17 @@ begin
   Code.Relative(State, Code.TargetSymbolCache, Import);
   Code.EmitBytes(State, [$48, $85, $c0, $75]);
   const Skip: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
-  Encoding.Address(
-    State,
-    Encoding.Arg0,
-    Code.TargetData,
-    Code.Slot(State, Code.Libraries, Row.Library)
-  );
+  if Relocatable then
+    Encoding.Address(State, Encoding.Arg0, Code.TargetCLibrary, Row.Library);
+  else
+    Encoding.Address(
+      State,
+      Encoding.Arg0,
+      Code.TargetData,
+      Code.Slot(State, Code.Libraries, Row.Library)
+    );
+  end if;
+
   Encoding.Address(
     State,
     Encoding.Arg1,
@@ -329,7 +335,8 @@ begin
   else
     Types.TypeVoid
   end if;
-  const Hooks: boolean := (Code.Get(F.State, Code.ManagedCallbacks) <> cast 0 as uint64)
+  const Hooks: boolean := (Code.Get(F.State, Code.RelocatableFlag) <> cast 0 as uint64)
+    or (Code.Get(F.State, Code.ManagedCallbacks) <> cast 0 as uint64)
     or ((Code.Get(F.State, Code.IndependentScopes) <> cast 0 as uint64)
     and (Code.Get(F.State, Code.ApplicationEntries) = cast 0 as uint64));
   var WideCount: uint64 := cast 0 as uint64;

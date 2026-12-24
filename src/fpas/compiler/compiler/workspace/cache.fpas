@@ -6,6 +6,8 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
 
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
@@ -47,6 +49,7 @@ begin
 end function;
 
 var EnsuredDirs: dict of string to boolean := [:];
+var WritableDirs: dict of string to boolean := [:];
 
 // Create the cache directory for Location. Return false if it is unavailable.
 public function EnsureDirectory(Location: string): boolean;
@@ -69,6 +72,58 @@ begin
   end if;
 
   return OkDir;
+end function;
+
+// Report whether cache artifacts can be created inside DirPath. Result is cached per process.
+public function DirectoryWritable(DirPath: string): boolean;
+begin
+  if DirPath = '' then
+    return false;
+  end if;
+
+  if DirPath in WritableDirs then
+    return WritableDirs[DirPath];
+  end if;
+
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Status: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(DirPath);
+  if Status is Error(Fs.IoError.NotFound) then
+    discard Directory.CreateAll(DirPath);
+    Status := Fs.Stat(DirPath);
+  end if;
+
+  const Exists: boolean := case Status of
+    when Ok(const Info: Fs.EntryInfo): Info.Kind = Fs.EntryKind.Directory;
+    when Error(_): false;
+  end case;
+  if not Exists then
+    WritableDirs[DirPath] := false;
+    return false;
+  end if;
+
+  EnsuredDirs[DirPath] := true;
+  const Nonce: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Ms: uint64): Ms;
+    when Error(_): cast 0 as uint64;
+  end case;
+  const Probe: string := Paths.Join(
+    DirPath,
+    '.fpas-probe-' + Format.UInt64(Nonce, Format.Radix.Hexadecimal),
+    Style
+  );
+  var CanWrite: boolean := false;
+  case File.CreateBytes(Probe, []) of
+    when Ok(_):
+      discard File.Delete(Probe);
+      CanWrite := true;
+    when Error(Fs.IoError.AlreadyExists):
+      CanWrite := true;
+    when Error(_):
+      CanWrite := false;
+  end case;
+
+  WritableDirs[DirPath] := CanWrite;
+  return CanWrite;
 end function;
 
 // Return Key as an absolute path when it can be resolved.
@@ -188,33 +243,37 @@ begin
   return Ok(Outcome);
 end function;
 
-function ReadRaw(Location: string): option of Entry;
+function ReadRaw(Location: string; Touch: boolean): option of Entry;
 begin
   const Parent: string := Paths.Parent(Location, Paths.NativeStyle());
-  case Fs.Stat(Parent) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
-      null;
-    when Ok(_), Error(_):
-      return None;
-  end case;
+  if not (Parent in EnsuredDirs) then
+    case Fs.Stat(Parent) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
+        EnsuredDirs[Parent] := true;
+      when Ok(_), Error(_):
+        return None;
+    end case;
+  end if;
 
   case Fs.Stat(Location) of
-    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size <=
-      cast Entries.Limit as uint64):
-      null;
-    when Ok(_), Error(_):
-      return None;
-  end case;
+    when Ok(const FileInfo: Fs.EntryInfo) if (FileInfo.Kind = Fs.EntryKind.RegularFile)
+      and (FileInfo.Size <= cast Entries.Limit as uint64):
+      case Fs.ReadBytes(Location) of
+        when Ok(const Data: array of uint8):
+          case Entries.Decode(Data) of
+            when Ok(const Saved: Entry):
+              if Touch then
+                Gc.TouchOnHitInfo(Location, FileInfo);
+              end if;
 
-  case Fs.ReadBytes(Location) of
-    when Ok(const Data: array of uint8):
-      case Entries.Decode(Data) of
-        when Ok(const Saved: Entry):
-          return Some(Saved);
+              return Some(Saved);
+            when Error(_):
+              return None;
+          end case;
         when Error(_):
           return None;
       end case;
-    when Error(_):
+    when Ok(_), Error(_):
       return None;
   end case;
 end function;
@@ -226,19 +285,17 @@ begin
     return None;
   end if;
 
-  return ReadRaw(Location);
+  return ReadRaw(Location, false);
 end function;
 
 // Read a persistent cache entry from Location when caching is enabled. Touch it for LRU on hit.
 public function Load(Location: string): option of Entry;
 begin
-  case Peek(Location) of
-    when Some(const Saved: Entry):
-      Gc.TouchOnHit(Location);
-      return Some(Saved);
-    when None:
-      return None;
-  end case;
+  if Policy.Current().MaxMb = 0 then
+    return None;
+  end if;
+
+  return ReadRaw(Location, true);
 end function;
 
 // Verify the FPAS owner and integrity footer on the executable stored in Data.

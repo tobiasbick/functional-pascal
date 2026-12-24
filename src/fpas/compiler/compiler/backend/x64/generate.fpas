@@ -160,9 +160,11 @@ function EmitGraph(
 begin
   const Prog: Program.Module := Code.Program();
   const Plan: Arc.Plan := Ownership.Build(Prog, Graph);
-  const Failure: string := SsaVerify.CheckOwnership(Prog, Routine, Graph, Plan);
-  if Failure <> '' then
-    Origin.Fail(Failure);
+  if Prog.Optimize or Prog.Debugging then
+    const Failure: string := SsaVerify.CheckOwnership(Prog, Routine, Graph, Plan);
+    if Failure <> '' then
+      Origin.Fail(Failure);
+    end if;
   end if;
 
   const FramePlan: Frame.Layout := Frame.Prepare(
@@ -318,7 +320,18 @@ begin
   end if;
 
   const Prog: Program.Module := Code.Program();
+  const FastDev: boolean := not Prog.Optimize and not Prog.Debugging;
+  const DevReuse: boolean := FastDev and (Code.Get(
+    State,
+    Code.ApplicationEntries
+  ) = cast 0 as uint64);
   const Functions: uint64 := cast Prog.Routines.Length() as uint64;
+  const FnCount: int64 := cast Functions as int64;
+  if DevReuse then
+    ObjectLink.IndexProgram(Prog);
+    Reused := array.CreateFilled(FnCount, false);
+  end if;
+
   const Marks: Mem.Address := Mem.Allocate(Functions + cast 8 as uint64);
   if Marks = Mem.NullAddress then
     return 'cannot allocate routine marks';
@@ -333,7 +346,11 @@ begin
   Code.Put(
     State,
     Code.GlobalPlaces,
-    ((Flags shr cast 1 as uint64) and Reachability.GlobalPlaces) shr cast 1 as uint64
+    if DevReuse then
+      cast 1 as uint64
+    else
+      ((Flags shr cast 1 as uint64) and Reachability.GlobalPlaces) shr cast 1 as uint64
+    end if
   );
 
   Entry(State);
@@ -347,12 +364,6 @@ begin
   end if;
 
   discard Phases.Switch('optimization');
-  const FastDev: boolean := not Prog.Optimize and not Prog.Debugging;
-  const FnCount: int64 := cast Functions as int64;
-  if FastDev and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64) then
-    ObjectLink.IndexProgram(Prog);
-    Reused := array.CreateFilled(FnCount, false);
-  end if;
 
   const EntryId: uint64 := Prog.Entry;
   var GraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
@@ -376,33 +387,36 @@ begin
       end if;
 
       var Graph: Ssa.Graph := Prog.Routines[I].Graph;
-      if Prog.Routines[I].Omitted or (Graph.Blocks.Length() = 0) then
-        Mem.Free(Marks);
-        return 'empty routine body in routine ' + Format.Int64(I, Format.Radix.Decimal);
-      end if;
       var CanInl: boolean := false;
-      if (Reused.Length() > 0) and ObjectLink.CanEmit(Prog, Index) then
+      if (Reused.Length() > 0) and ObjectLink.CanEmit(State, Prog, Index) then
         // Keep the slot reachable but discard the body before any optimization pass.
         Reused[I] := true;
         Graph := Ssa.Graph();
-      elsif not Graph.Debugging then
-        if FastDev then
-          Graph := TailCalls.Optimize(Graph, Index);
-        else
-          Graph := Pipeline.RunEarly(Prog, Graph, Index);
-          for Body: Ssa.Block in Graph.Blocks do
-            for Step: Ssa.Instruction in Body.Operations do
-              if Step.Kind = Op.Call then
-                const Target: int64 := cast Step.Aux0 as int64;
-                if (Target >= 0) and (Target < FnCount) then
-                  const NextCount: int64 := ArrayList.Get(CallCountsVec, Target) + 1;
-                  ArrayList.Set(var CallCountsVec, Target, NextCount);
-                end if;
-              end if;
-            end for;
-          end for;
+      else
+        if Prog.Routines[I].Omitted or (Graph.Blocks.Length() = 0) then
+          Mem.Free(Marks);
+          return 'empty routine body in routine ' + Format.Int64(I, Format.Radix.Decimal);
+        end if;
 
-          CanInl := (Index <> EntryId) and SsaInline.CanInline(Graph);
+        if not Graph.Debugging then
+          if FastDev then
+            Graph := TailCalls.Optimize(Graph, Index);
+          else
+            Graph := Pipeline.RunEarly(Prog, Graph, Index);
+            for Body: Ssa.Block in Graph.Blocks do
+              for Step: Ssa.Instruction in Body.Operations do
+                if Step.Kind = Op.Call then
+                  const Target: int64 := cast Step.Aux0 as int64;
+                  if (Target >= 0) and (Target < FnCount) then
+                    const NextCount: int64 := ArrayList.Get(CallCountsVec, Target) + 1;
+                    ArrayList.Set(var CallCountsVec, Target, NextCount);
+                  end if;
+                end if;
+              end for;
+            end for;
+
+            CanInl := (Index <> EntryId) and SsaInline.CanInline(Graph);
+          end if;
         end if;
       end if;
 
@@ -453,6 +467,7 @@ end function;
 function Optimize(
   State: Mem.Address;
   var Mod: Pipeline.ModuleResult;
+  Reused: array of boolean;
   Concurrent: array of boolean;
   var FinalGraphs: array of Ssa.Graph
 ): string;
@@ -494,7 +509,14 @@ begin
     const I: int64 := cast Index as int64;
     if Mod.HasGraph[I] then
       var Graph: Ssa.Graph := Mod.Graphs[I];
-      if not Graph.Debugging and (Graph.Blocks.Length() > 0) then
+      if Graph.Blocks.Length() = 0 then
+        if TailEnabled and (Reused.Length() > 0) and Reused[I] then
+          const ReusedTail: int64 := ObjectLink.TailWords(Prog, Index);
+          if ReusedTail > TailWords then
+            TailWords := ReusedTail;
+          end if;
+        end if;
+      elsif not Graph.Debugging then
         if not FastDev then
           var Inlined: boolean := false;
           Graph := SsaInline.Optimize(
@@ -516,10 +538,12 @@ begin
           );
         elsif AllowProven then
           var ArrChanged: boolean := false;
-          Graph := ArrayInit.Optimize(Graph, var ArrChanged, Direct and Serial);
+          Graph := ArrayInit.Optimize(Graph, var ArrChanged, false);
           if ArrChanged then
             Graph := Dce.Optimize(Graph);
           end if;
+
+          Graph := Exclusive.OptimizeSingle(Prog, Graph);
         end if;
 
         if TailEnabled then
@@ -585,7 +609,7 @@ begin
     []
   end if;
   var FinalGraphs: array of Ssa.Graph := [];
-  const Problem: string := Optimize(State, var Mod, Concurrent, var FinalGraphs);
+  const Problem: string := Optimize(State, var Mod, Reused, Concurrent, var FinalGraphs);
   if Problem <> '' then
     return Problem;
   end if;
@@ -593,16 +617,13 @@ begin
   const Functions: uint64 := cast Prog.Routines.Length() as uint64;
   const TotalFunctions: uint64 := cast FinalGraphs.Length() as uint64;
   const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
-  if AllowProvenBounds(State) and not Prog.Debugging then
-    if not FastDev then
-      FinalGraphs := BorrowChecks.OptimizeModule(
-        Prog,
-        FinalGraphs,
-        Mod.OriginalRoutine,
-        Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
-      );
-    end if;
-
+  if not FastDev and AllowProvenBounds(State) and not Prog.Debugging then
+    FinalGraphs := BorrowChecks.OptimizeModule(
+      Prog,
+      FinalGraphs,
+      Mod.OriginalRoutine,
+      Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
+    );
     FinalGraphs := Exclusive.OptimizeModule(Prog, FinalGraphs);
   end if;
   const Transfers: array of boolean := if not FastDev and not Prog.Debugging

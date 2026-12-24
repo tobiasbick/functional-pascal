@@ -31,7 +31,9 @@ Recursive deletion returns `Limit` when the tree exceeds 256 levels.
 Bind a `Cursor` with `using const`. The runtime closes its directory handles at
 scope exit. `Next` returns `Ok(Some(Entry))` or `Ok(None)` at EOF.
 To list names from an open directory handle, use [`ListAt`](file.md#open-relative-to-a-directory).
-An `Entry` has `Name`, `Path`, `RelativePath`, and `Kind`.
+An `Entry` has `Name`, `Path`, `RelativePath`, `Kind`, `Size`, and `ModifiedAt`.
+`Size` is the regular file size in bytes (zero for other entries).
+`ModifiedAt` is the last modification time when the host reports it during enumeration.
 `Path` includes the input directory. `RelativePath` starts below it.
 The cursor reports symbolic links as entries and skips traversal through them.
 The starting path must resolve to a directory with a final segment of kind `Directory`.

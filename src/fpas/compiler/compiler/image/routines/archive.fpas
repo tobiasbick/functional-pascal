@@ -2,7 +2,6 @@
 
 unit Compiler.Image.Routines.Archive;
 
-uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Io.Fs.Path as PathOps;
 
@@ -12,6 +11,8 @@ uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.SsaLower as SsaLower;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Ssa.Program as Program;
+
+const EmptyTrace: Program.TracePoint := Program.TracePoint();
 
 function TracePath(Path: string; StandardRoot: string): string;
 begin
@@ -49,46 +50,71 @@ public function BuildRoutines(
   WithLocations: boolean
 ): array of Program.Routine;
 begin
+  const Count: int64 := ImageRoutines.FunctionCount;
   var Paths: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
-  var Out: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
-  ArrayList.Reserve(var Out, ImageRoutines.FunctionCount);
-  for Slot: int64 := 0 to ImageRoutines.FunctionCount - 1 do
-    const Fn: ImageRoutines.CompiledFunction := ImageRoutines.FunctionAt(Slot);
-    var Traces: ArrayList.Buffer of Program.TracePoint := ArrayList.Empty();
-    if WithLocations and (Fn.Traces.Length() > 0) then
-      ArrayList.Reserve(var Traces, Fn.Traces.Length());
+  if WithLocations then
+    var LastPath: string := '';
+    var HasLast: boolean := false;
+    for Slot: int64 := 0 to Count - 1 do
+      const Fn: ImageRoutines.CompiledFunction := ImageRoutines.FunctionAt(Slot);
       for Raw: SsaLower.RawTrace in Fn.Traces do
-        var PathId: int64 := 0;
+        if HasLast and (Raw.Path = LastPath) then
+          continue;
+        end if;
+
+        LastPath := Raw.Path;
+        HasLast := true;
         case Maps.TryGet(Paths, Raw.Path) of
-          when Some(const Existing: int64):
-            PathId := Existing;
+          when Some(_):
+            null;
           when None:
-            PathId := ImageConstants.AddString(
+            const PathId: int64 := ImageConstants.AddString(
               TracePath(Raw.Path, StandardRoot).ToUtf8Bytes()
             );
             Maps.Set(var Paths, Raw.Path, PathId);
         end case;
-
-        ArrayList.Append(
-          var Traces,
-          Program.TracePoint(
-            Pc := Raw.Pc,
-            Path := cast PathId as uint64,
-            Line := Raw.Line
-          )
-        );
       end for;
-    end if;
+    end for;
+  end if;
 
-    const Bindings: array of Program.DebugBinding := if WithLocations and Debug.Enabled then
-      Fn.Bindings
-    else
-      []
-    end if;
-    const Omitted: boolean := (Fn.Signature = 0) and not Fn.RuntimeDefault;
-    ArrayList.Append(
-      var Out,
-      Program.Routine(
+  const PathIds: Maps.Table of (string, int64) := Paths;
+  return array.Generate(
+    Count,
+    function(Slot: int64): Program.Routine begin
+      const Fn: ImageRoutines.CompiledFunction := ImageRoutines.FunctionAt(Slot);
+      const TraceCount: int64 := Fn.Traces.Length();
+      var Traces: array of Program.TracePoint := [];
+      if WithLocations and (TraceCount > 0) then
+        Traces := array.CreateFilled(TraceCount, EmptyTrace);
+        var LastPath: string := '';
+        var LastPathId: uint64 := cast 0 as uint64;
+        var HasLast: boolean := false;
+        for I: int64 := 0 to TraceCount - 1 do
+          const Raw: SsaLower.RawTrace := Fn.Traces[I];
+          if not HasLast or (Raw.Path <> LastPath) then
+            LastPath := Raw.Path;
+            HasLast := true;
+            LastPathId := case Maps.TryGet(PathIds, Raw.Path) of
+              when Some(const Existing: int64): cast Existing as uint64;
+              when None: cast 0 as uint64;
+            end case;
+          end if;
+
+          Traces[I] := Program.TracePoint(
+            Pc := Raw.Pc,
+            Path := LastPathId,
+            Line := Raw.Line
+          );
+        end for;
+      end if;
+
+      const Bindings: array of Program.DebugBinding := if WithLocations and Debug.Enabled then
+        Fn.Bindings
+      else
+        []
+      end if;
+      const Omitted: boolean := (Fn.Signature = 0) and not Fn.RuntimeDefault;
+      return Program.Routine(
         Name := cast Fn.NameIndex as uint64,
         Signature := cast Fn.Signature as uint64,
         Captures := cast Fn.CaptureCount as uint64,
@@ -100,15 +126,14 @@ begin
         else
           Fn.ObjectUnit
         end if,
+        Prebuilt := Fn.Prebuilt,
         Entry := cast Fn.Entry as uint64,
         Graph := Fn.Graph,
-        Traces := ArrayList.Finish(Traces),
+        Traces := Traces,
         Bindings := Bindings
-      )
-    );
-  end for;
-
-  return ArrayList.Finish(Out);
+      );
+    end function
+  );
 end function;
 
 end unit;

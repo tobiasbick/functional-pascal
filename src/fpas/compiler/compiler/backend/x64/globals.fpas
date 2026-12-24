@@ -64,7 +64,15 @@ begin
   Code.Emit(State, cast $48 as uint64);
   Code.Emit(State, Opcode);
   Code.Emit(State, cast $05 as uint64);
-  Code.Relative(State, Code.TargetGlobalData, SlotOffset(Index));
+  Code.Relative(
+    State,
+    Code.TargetGlobalData,
+    if Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64 then
+      Index
+    else
+      SlotOffset(Index)
+    end if
+  );
 end procedure;
 
 // Register the global frame and run the initializers in declaration order.
@@ -116,13 +124,27 @@ end procedure;
 // Put the address of an accessible global slot in Arg0. Return false if Index has no slot.
 public function Address(State: Mem.Address; Index: uint64): boolean;
 begin
-  const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, Index);
-  if Slot = Code.Missing then
+  const Relocatable: boolean := Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64;
+  const Slot: uint64 := if Relocatable then
+    Index
+  else
+    Code.Slot(State, Code.GlobalSlots, Index)
+  end if;
+  if not Relocatable and (Slot = Code.Missing) then
     return false;
   end if;
 
   Check(State, Code.Program().Globals[cast Index as int64].Mutable);
-  Encoding.Address(State, Encoding.Arg0, Code.TargetGlobalData, SlotOffset(Slot));
+  Encoding.Address(
+    State,
+    Encoding.Arg0,
+    Code.TargetGlobalData,
+    if Relocatable then
+      Index
+    else
+      SlotOffset(Slot)
+    end if
+  );
   return true;
 end function;
 
@@ -133,7 +155,17 @@ begin
   const IsMutable: boolean := Code.Program().Globals[cast Index as int64].Mutable;
   Check(State, IsMutable);
   if not Proven and (Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64) and IsMutable then
-    Encoding.Address(State, Encoding.Arg0, Code.TargetGlobalData, SlotOffset(Slot));
+    const Relocatable: boolean := Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64;
+    Encoding.Address(
+      State,
+      Encoding.Arg0,
+      Code.TargetGlobalData,
+      if Relocatable then
+        Index
+      else
+        SlotOffset(Slot)
+      end if
+    );
     Encoding.CallImport(State, Imports.FpnCheckRoot);
   end if;
 end procedure;

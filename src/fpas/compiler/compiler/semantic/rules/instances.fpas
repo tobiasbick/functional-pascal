@@ -168,6 +168,7 @@ begin
   Maps.Set(var Work.Seen, Key, true);
   const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
   if not Owned and (Entry.NodeId >= 0) then
+    Model.EnsureUnitBody(var State, Entry.OwnerUnit);
     const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
     return Descend(var State, var Work, UnitData, Entry.NodeId, Bound);
   end if;
@@ -187,6 +188,8 @@ begin
   if Entry.NodeId < 0 then
     return '';
   end if;
+
+  Model.EnsureUnitBody(var State, Entry.OwnerUnit);
   const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
   const Found: array of Rules.Finding := Checks.Inspect(
     State,
@@ -223,6 +226,7 @@ begin
     Owned := Owned or Ownership.Owns(State, Argument);
   end for;
 
+  Model.EnsureUnitBody(var State, Owner.OwnerUnit);
   const UnitData: Model.UnitSemantics := State.Units[Owner.OwnerUnit];
   for Name: string in Owner.Members do
     const Member: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);

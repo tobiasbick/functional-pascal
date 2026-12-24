@@ -31,10 +31,29 @@ public type ClearResult = record
 end record;
 
 const LockFile: string := '.gc.lock';
-const SweepIntervalSeconds: int64 := 300;
+const SweepIntervalSeconds: int64 := 3600;
 const TouchIntervalSeconds: int64 := 3600;
 
 var SweptDirs: dict of string to boolean := [:];
+
+// Refresh the modification timestamp of Location using an already-read Stat Info when stale.
+public procedure TouchOnHitInfo(Location: string; Info: Fs.EntryInfo);
+begin
+  const Now: int64 := Policy.WallClockSeconds();
+  if Now <= 0 then
+    return;
+  end if;
+
+  const Modified: int64 := Inventory.ModifiedEpoch(Info);
+  if (Modified <= 0) or (Now - Modified >= TouchIntervalSeconds) then
+    discard Fs.SetTime(
+      Location,
+      Fs.TimeField.Modified,
+      Fs.FileTime(Seconds := Now, Nanoseconds := 0),
+      false
+    );
+  end if;
+end procedure;
 
 // Refresh the modification timestamp of Location on a cache hit when older than one hour.
 public procedure TouchOnHit(Location: string);

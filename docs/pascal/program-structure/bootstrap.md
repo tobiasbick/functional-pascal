@@ -19,13 +19,21 @@ WSL verification.
 
 | Mode | Windows PowerShell | Linux or WSL |
 | --- | --- | --- |
+| Incrementally rebuild `bin/fpas` in development mode | `.\verify.cmd dev` | `sh ./verify dev` |
 | Build FPAS and check the workspace | `.\verify.cmd quick` | `sh ./verify quick` |
 | Run the complete verification | `.\verify.cmd full` | `sh ./verify full` |
 
 Verification keeps separate Release builds in `.bootstrap/verify/`. Each
-run builds and publishes FPAS before using that executable for
+`quick` or `full` run builds and publishes FPAS before using that executable for
 `fpas check` on [fpas.workspace](../../../fpas.workspace). The output identifies the
 platform, executable and failing step.
+
+`dev` uses the Release compiler from `.bootstrap/verify/` to rebuild
+`src/fpas/compiler/fpas.fpasproj` incrementally with a persistent cache and updates
+`bin/fpas` and `bin/std/`. It falls back to the full CMake bootstrap if the host
+compiler is missing or if C bootstrap, runtime, or CUI sources changed.
+Use `quick` or `full` to publish a Release compiler and refresh prebuilt standard-library
+bundles (`std.units` and `<target>.fpstd`) and offline guides.
 
 In full mode, CTest checks metadata verification, division, runtime reachability and [distribution mismatch handling](distribution.md#verification).
 It then uses the C bootstrap compiler to build and start a small arithmetic program.

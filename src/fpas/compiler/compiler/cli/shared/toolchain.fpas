@@ -239,7 +239,7 @@ begin
     var Graph: Workspace.Snapshot
   ): Model.WorkspaceSemantics begin
     if Graph.RuntimeSource = '' then
-      return UnitCache.CheckProject(var Graph);
+      return UnitCache.CheckForBuild(var Graph);
     end if;
 
     return UnitCache.CheckRuntime(var Graph, Directory);

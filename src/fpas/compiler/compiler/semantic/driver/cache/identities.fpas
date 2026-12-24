@@ -47,15 +47,26 @@ begin
   return Owner.Project + #0 + Owner.Source.Document.Path + #0 + Prefix + Entity.QualifiedName;
 end function;
 
-// Start relocating symbols owned by Source in their declaration order.
-public function StartPacking(Source: Model.UnitSemantics): Packed;
+// Start relocating the first Count symbols owned by Source in their declaration order.
+public function StartPackingCount(Source: Model.UnitSemantics; Count: int64): Packed;
 begin
   var Plan: Packed := Packed();
-  for Slot: int64 := 0 to Source.Symbols.Length() - 1 do
+  const Limit: int64 := if Count < Source.Symbols.Length() then
+    Count
+  else
+    Source.Symbols.Length()
+  end if;
+  for Slot: int64 := 0 to Limit - 1 do
     Maps.Set(var Plan.Local, Source.Symbols[Slot], Slot);
   end for;
 
   return Plan;
+end function;
+
+// Start relocating symbols owned by Source in their declaration order.
+public function StartPacking(Source: Model.UnitSemantics): Packed;
+begin
+  return StartPackingCount(Source, Source.Symbols.Length());
 end function;
 
 // Convert Id to its local ordinal, external identity ordinal, or absence marker.

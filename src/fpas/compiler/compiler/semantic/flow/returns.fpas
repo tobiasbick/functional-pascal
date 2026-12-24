@@ -12,12 +12,11 @@ uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Nodes as Nodes;
 
-type ExitPaths = record
-  public Falls: boolean := false;
-  public Returns: boolean := false;
-  public Breaks: boolean := false;
-  public Continues: boolean := false;
-end record;
+const PathNone: int64 := 0;
+const PathFalls: int64 := 1;
+const PathReturns: int64 := 2;
+const PathBreaks: int64 := 4;
+const PathContinues: int64 := 8;
 
 type ReturnFacts = record
   public TypeTable: Types.Table;
@@ -25,12 +24,9 @@ type ReturnFacts = record
   public MayReturn: ArrayList.Buffer of boolean := ArrayList.Empty();
 end record;
 
-function Combine(Left: ExitPaths; Right: ExitPaths): ExitPaths;
+function HasFlag(Paths: int64; Flag: int64): boolean;
 begin
-  return ExitPaths(
-    Falls := Left.Falls or Right.Falls, Returns := Left.Returns or Right.Returns,
-    Breaks := Left.Breaks or Right.Breaks, Continues := Left.Continues or Right.Continues
-  );
+  return (Paths and Flag) <> 0;
 end function;
 
 function TestValue(UnitData: Model.UnitSemantics; Id: int64): string;
@@ -56,52 +52,50 @@ function Sequence(
   First: int64;
   Past: int64;
   Facts: ReturnFacts
-): ExitPaths;
+): int64;
 begin
-  var Paths: ExitPaths := ExitPaths(Falls := true);
+  var Paths: int64 := PathFalls;
   var Child: int64 := First;
-  while (Child >= 0) and (Child <> Past) and Paths.Falls do
-    const Through: ExitPaths := Read(UnitData, Child, Facts);
-    Paths.Falls := Through.Falls;
-    Paths.Returns := Paths.Returns or Through.Returns;
-    Paths.Breaks := Paths.Breaks or Through.Breaks;
-    Paths.Continues := Paths.Continues or Through.Continues;
+  while (Child >= 0) and (Child <> Past) and HasFlag(Paths, PathFalls) do
+    const Through: int64 := Read(UnitData, Child, Facts);
+    Paths := (Paths and not PathFalls) or Through;
     Child := Model.NodeAt(UnitData, Child).NextSibling;
   end while;
 
   return Paths;
 end function;
 
-function ShortCircuit(
-  UnitData: Model.UnitSemantics;
-  Node: Nodes.Node;
-  Facts: ReturnFacts
-): ExitPaths;
+function ShortCircuit(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): int64;
 begin
-  const Left: ExitPaths := Read(UnitData, Node.FirstChild, Facts);
+  const Left: int64 := Read(UnitData, Node.FirstChild, Facts);
   const Guard: string := TestValue(UnitData, Node.FirstChild);
-  if not Left.Falls or ((Node.Name = 'and') and (Guard = 'false'))
+  if not HasFlag(Left, PathFalls) or ((Node.Name = 'and') and (Guard = 'false'))
     or ((Node.Name = 'or') and (Guard = 'true'))
   then
     return Left;
   end if;
 
-  const Right: ExitPaths := Read(UnitData, Node.LastChild, Facts);
-  return ExitPaths(Falls := (Guard = '') or Right.Falls, Returns := Left.Returns or Right.Returns);
+  const Right: int64 := Read(UnitData, Node.LastChild, Facts);
+  const Falls: int64 := if (Guard = '') or HasFlag(Right, PathFalls) then
+    PathFalls
+  else
+    PathNone
+  end if;
+  return Falls or ((Left or Right) and PathReturns);
 end function;
 
-function Branches(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): ExitPaths;
+function Branches(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): int64;
 begin
-  var Paths: ExitPaths := ExitPaths();
+  var Paths: int64 := PathNone;
   var Child: int64 := Node.FirstChild;
   const IsCase: boolean := Node.Tag in [Nodes.Kind.CaseStmt, Nodes.Kind.CaseExpr];
   if IsCase then
-    const Subject: ExitPaths := Read(UnitData, Child, Facts);
-    if not Subject.Falls then
+    const Subject: int64 := Read(UnitData, Child, Facts);
+    if not HasFlag(Subject, PathFalls) then
       return Subject;
     end if;
 
-    Paths.Returns := Subject.Returns;
+    Paths := Subject and PathReturns;
     Child := Model.NodeAt(UnitData, Child).NextSibling;
   end if;
 
@@ -113,9 +107,9 @@ begin
     end while;
     var Guard: string := '';
     if (Test >= 0) and (Test <> Arm.LastChild) then
-      const Condition: ExitPaths := Read(UnitData, Test, Facts);
-      Paths.Returns := Paths.Returns or Condition.Returns;
-      if not Condition.Falls then
+      const Condition: int64 := Read(UnitData, Test, Facts);
+      Paths := Paths or (Condition and PathReturns);
+      if not HasFlag(Condition, PathFalls) then
         if not IsCase then
           return Paths;
         end if;
@@ -129,7 +123,7 @@ begin
     end if;
 
     if Guard <> 'false' then
-      Paths := Combine(Paths, Read(UnitData, Arm.LastChild, Facts));
+      Paths := Paths or Read(UnitData, Arm.LastChild, Facts);
       if (Arm.Name = 'else') or (not IsCase and (Guard = 'true')) then
         return Paths;
       end if;
@@ -139,47 +133,53 @@ begin
   end while;
 
   if not IsCase then
-    Paths.Falls := true;
+    Paths := Paths or PathFalls;
   end if;
 
   return Paths;
 end function;
 
-function Loop(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): ExitPaths;
+function Loop(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): int64;
 begin
   if Node.Tag = Nodes.Kind.RepeatStmt then
-    const Body: ExitPaths := Read(UnitData, Node.FirstChild, Facts);
-    var Paths: ExitPaths := ExitPaths(Falls := Body.Breaks, Returns := Body.Returns);
-    if Body.Falls or Body.Continues then
-      const Test: ExitPaths := Read(UnitData, Node.LastChild, Facts);
-      Paths.Returns := Paths.Returns or Test.Returns;
-      Paths.Falls := Paths.Falls or (Test.Falls and (TestValue(
-        UnitData,
-        Node.LastChild
-      ) <> 'false'));
+    const Body: int64 := Read(UnitData, Node.FirstChild, Facts);
+    var Paths: int64 := (Body and PathReturns) or (if HasFlag(Body, PathBreaks) then
+      PathFalls
+    else
+      PathNone
+    end if);
+    if HasFlag(Body, PathFalls or PathContinues) then
+      const Test: int64 := Read(UnitData, Node.LastChild, Facts);
+      Paths := Paths or (Test and PathReturns);
+      if HasFlag(Test, PathFalls) and (TestValue(UnitData, Node.LastChild) <> 'false') then
+        Paths := Paths or PathFalls;
+      end if;
     end if;
 
     return Paths;
   end if;
 
-  const Header: ExitPaths := Sequence(UnitData, Node.FirstChild, Node.LastChild, Facts);
+  const Header: int64 := Sequence(UnitData, Node.FirstChild, Node.LastChild, Facts);
   const Guard: string := if Node.Tag = Nodes.Kind.WhileStmt then
     TestValue(UnitData, Node.FirstChild)
   else
     ''
   end if;
-  if not Header.Falls or (Guard = 'false') then
+  if not HasFlag(Header, PathFalls) or (Guard = 'false') then
     return Header;
   end if;
 
-  const Through: ExitPaths := Read(UnitData, Node.LastChild, Facts);
-  return ExitPaths(
-    Falls := (Guard <> 'true') or Through.Breaks, Returns := Header.Returns or Through.Returns
-  );
+  const Through: int64 := Read(UnitData, Node.LastChild, Facts);
+  const Falls: int64 := if (Guard <> 'true') or HasFlag(Through, PathBreaks) then
+    PathFalls
+  else
+    PathNone
+  end if;
+  return Falls or ((Header or Through) and PathReturns);
 end function;
 
 // A known constructor selects one path. An unknown option or result can take either path.
-function Propagation(UnitData: Model.UnitSemantics; Operand: int64; Paths: ExitPaths): ExitPaths;
+function Propagation(UnitData: Model.UnitSemantics; Operand: int64; Paths: int64): int64;
 begin
   var Value: Nodes.Node := Model.NodeAt(UnitData, Operand);
   while Value.Tag = Nodes.Kind.Group do
@@ -194,24 +194,24 @@ begin
       end if;
 
       if Target.BuiltinName = 'Error' then
-        return ExitPaths(Returns := true);
+        return PathReturns;
       end if;
     end if;
   elsif (Value.Tag = Nodes.Kind.Literal) and (Value.Name = 'None') then
-    return ExitPaths(Returns := true);
+    return PathReturns;
   end if;
 
-  return ExitPaths(Falls := true, Returns := true);
+  return PathFalls or PathReturns;
 end function;
 
-function Read(UnitData: Model.UnitSemantics; Id: int64; Facts: ReturnFacts): ExitPaths;
+function Read(UnitData: Model.UnitSemantics; Id: int64; Facts: ReturnFacts): int64;
 begin
   if Id < 0 then
-    return ExitPaths(Falls := true);
+    return PathFalls;
   end if;
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   if Node.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.Closure] then
-    return ExitPaths(Falls := true);
+    return PathFalls;
   end if;
 
   if Node.Tag in [
@@ -229,11 +229,11 @@ begin
   end if;
 
   if Node.Tag = Nodes.Kind.ContinueStmt then
-    return ExitPaths(Continues := true);
+    return PathContinues;
   end if;
 
   if Node.Tag = Nodes.Kind.BreakStmt then
-    return ExitPaths(Breaks := true);
+    return PathBreaks;
   end if;
 
   if (Node.Tag = Nodes.Kind.Binary) and (Node.Name in ['and', 'or'])
@@ -246,8 +246,8 @@ begin
   end if;
 
   // A return from an operand precedes the call, panic or explicit return that consumes it.
-  var Paths: ExitPaths := Sequence(UnitData, Node.FirstChild, -1, Facts);
-  if not Paths.Falls then
+  var Paths: int64 := Sequence(UnitData, Node.FirstChild, -1, Facts);
+  if not HasFlag(Paths, PathFalls) then
     return Paths;
   end if;
 
@@ -256,14 +256,16 @@ begin
     if (Target >= 0) and (Target < ArrayList.Length(Facts.Bodies))
       and (ArrayList.Get(Facts.Bodies, Target) >= 0)
     then
-      Paths.Falls := ArrayList.Get(Facts.MayReturn, Target);
+      if not ArrayList.Get(Facts.MayReturn, Target) then
+        Paths := Paths and not PathFalls;
+      end if;
     end if;
   elsif (Node.Tag = Nodes.Kind.Unary) and (Node.Name = 'try') then
     return Propagation(UnitData, Node.FirstChild, Paths);
   elsif Node.Tag = Nodes.Kind.ReturnStmt then
-    return ExitPaths(Returns := true);
+    return PathReturns;
   elsif Node.Tag = Nodes.Kind.PanicStmt then
-    Paths.Falls := false;
+    Paths := Paths and not PathFalls;
   end if;
 
   return Paths;
@@ -353,12 +355,12 @@ begin
     Next := Next + 1;
     ArrayList.Set(var Queued, Id, false);
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    const Reach: ExitPaths := Read(
+    const Reach: int64 := Read(
       State.Units[Entry.OwnerUnit],
       ArrayList.Get(Facts.Bodies, Id),
       Facts
     );
-    if not (Reach.Falls or Reach.Returns) then
+    if not HasFlag(Reach, PathFalls or PathReturns) then
       continue;
     end if;
 
@@ -456,7 +458,7 @@ begin
       continue;
     end if;
     var Item: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
-    if not Read(Item, ArrayList.Get(Facts.Bodies, Id), Facts).Falls then
+    if not HasFlag(Read(Item, ArrayList.Get(Facts.Bodies, Id), Facts), PathFalls) then
       continue;
     end if;
     const Doc: Directives.Document := Item.Source.Document;

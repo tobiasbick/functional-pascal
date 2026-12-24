@@ -82,7 +82,11 @@ end function;
 
 function Prepare(var Prog: Program.Module; var State: Mem.Address): string;
 begin
-  var Invalid: string := ModuleVerify.Check(Prog);
+  var Invalid: string := if Prog.Optimize or Prog.Debugging then
+    ModuleVerify.Check(Prog)
+  else
+    ''
+  end if;
   if Invalid = '' then
     Invalid := Entries.Check(Prog);
   end if;

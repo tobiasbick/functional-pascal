@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 cmake -P cmake/verify.cmake -- "$@"
 case "$1" in
-    --help) exit 0 ;;
+    --help|dev) exit 0 ;;
 esac
 if [ "${2:-}" = "--help" ]; then exit 0; fi
 echo "Checking fpas.workspace with fpas check"

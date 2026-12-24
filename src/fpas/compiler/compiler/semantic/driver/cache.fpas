@@ -19,51 +19,95 @@ uses Compiler.Syntax.Pool as Pool;
 
 const DigestLength: int64 := 40;
 
-// Decode cached unit payload Data for SourceDigest into its reusable sections, or return a miss
-// record when Data is malformed.
-public function DecodePayload(Data: array of uint8; SourceDigest: array of uint8): Model.RecordData;
+// Decoded full syntax and checked body sections from a companion body payload.
+public type DecodedBody = record
+  // True when Data decoded cleanly into a valid body payload.
+  public Valid: boolean := false;
+  // Encoded full syntax tree for a unit, or empty for a program file.
+  public SyntaxBytes: array of uint8 := [];
+  // Encoded local symbols, expressions, places, references, and effect tables.
+  public BodyBytes: array of uint8 := [];
+end record;
+
+function NoOpBodyReader(Loc: Model.DeferredBody): option of array of uint8;
+begin
+  discard Loc;
+  return None;
+end function;
+
+// Callback installed by the unit cache to fetch companion .body-1 or std.units body bytes on demand.
+public var BodyByteReader: function(
+  Loc: Model.DeferredBody
+): option of array of uint8 := NoOpBodyReader;
+
+var ActiveRegistry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+
+// Decode a cached unit interface payload for SourceDigest, or return a miss record when malformed.
+public function DecodeInterfacePayload(
+  Data: array of uint8;
+  SourceDigest: array of uint8
+): Model.RecordData;
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
   const InterfaceDigest: array of uint8 := Wire.ReadFrame(var Input);
   const Dependencies: array of uint8 := Wire.ReadFrame(var Input);
   const SummaryBytes: array of uint8 := Wire.ReadFrame(var Input);
-  const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
-  const CheckedBytes: array of uint8 := Wire.ReadFrame(var Input);
+  const DeclSyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
+  const InterfaceBytes: array of uint8 := Wire.ReadFrame(var Input);
+  const BodyTag: string := Wire.ReadText(var Input);
   if Wire.Done(Input) and (InterfaceDigest.Length() = DigestLength)
     and (Dependencies.Length() = DigestLength)
     and (SummaryBytes.Length() > 0)
-    and (CheckedBytes.Length() > 0)
+    and (InterfaceBytes.Length() > 0)
+    and (BodyTag <> '')
   then
     return Model.RecordData(
       SourceDigest := SourceDigest,
       InterfaceDigest := InterfaceDigest,
       Dependencies := Dependencies,
       SummaryBytes := SummaryBytes,
-      SyntaxBytes := SyntaxBytes,
-      CheckedBytes := CheckedBytes
+      DeclSyntaxBytes := DeclSyntaxBytes,
+      InterfaceBytes := InterfaceBytes,
+      BodyTag := BodyTag
     );
   end if;
 
   return Model.RecordData(SourceDigest := SourceDigest);
 end function;
 
-// Encode checked unit Item from State with the Own interface digest and Dependencies digest.
-// Reuse Saved syntax and restored bodies. IncludeSyntax also stores newly parsed syntax.
-public function EncodePayload(
+// Decode a companion body payload containing full syntax and checked body tables.
+public function DecodeBodyPayload(Data: array of uint8): DecodedBody;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
+  const BodyBytes: array of uint8 := Wire.ReadFrame(var Input);
+  if Wire.Done(Input) and (BodyBytes.Length() > 0) then
+    return DecodedBody(Valid := true, SyntaxBytes := SyntaxBytes, BodyBytes := BodyBytes);
+  end if;
+
+  return DecodedBody();
+end function;
+
+// Encode the lightweight interface payload of Item for fast warm loading.
+public function EncodeInterfacePayload(
   State: Model.WorkspaceSemantics;
   Item: Model.UnitSemantics;
   Saved: Model.RecordData;
   Own: array of uint8;
   Dependencies: array of uint8;
+  BodyTag: string;
   IncludeSyntax: boolean
 ): array of uint8;
-requires (Own.Length() = DigestLength) and (Dependencies.Length() = DigestLength);
+requires (Own.Length() = DigestLength) and (Dependencies.Length() = DigestLength) and (BodyTag <>
+  '');
 ensures (Out: array of uint8): Out.Length() > 0;
 begin
-  const SyntaxBytes: array of uint8 := if Saved.SyntaxBytes.Length() > 0 then
-    Saved.SyntaxBytes
+  const DeclSyntaxBytes: array of uint8 := if Saved.DeclSyntaxBytes.Length() > 0 then
+    Saved.DeclSyntaxBytes
   elsif not IncludeSyntax then
     []
+  elsif Item.Source.Heading.Kind = Nodes.FileKind.UnitFile then
+    Tree.EncodeDecl(Item.Source)
   else
     Tree.Encode(Item.Source)
   end if;
@@ -71,11 +115,41 @@ begin
   Wire.Frame(var Output, Own);
   Wire.Frame(var Output, Dependencies);
   Wire.Frame(var Output, Summary.Encode(Item));
-  Wire.Frame(var Output, SyntaxBytes);
-  if (Item.Checks = 0) and (Saved.CheckedBytes.Length() > 0) then
-    Wire.Frame(var Output, Saved.CheckedBytes);
+  Wire.Frame(var Output, DeclSyntaxBytes);
+  if (Item.Checks = 0) and (Saved.InterfaceBytes.Length() > 0) then
+    Wire.Frame(var Output, Saved.InterfaceBytes);
   else
-    Wire.Frame(var Output, Body.Encode(State, Item));
+    Wire.Frame(var Output, Body.EncodeInterface(State, Item));
+  end if;
+
+  Wire.Text(var Output, BodyTag);
+  return Wire.Finish(Output);
+end function;
+
+// Encode the companion full syntax and checked body tables of Item for on-demand loading.
+public function EncodeBodyPayload(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  Saved: Model.RecordData;
+  IncludeSyntax: boolean
+): array of uint8;
+ensures (Out: array of uint8): Out.Length() > 0;
+begin
+  const SyntaxBytes: array of uint8 := if Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
+    []
+  elsif Saved.SyntaxBytes.Length() > 0 then
+    Saved.SyntaxBytes
+  elsif not IncludeSyntax then
+    []
+  else
+    Tree.Encode(Item.Source)
+  end if;
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Frame(var Output, SyntaxBytes);
+  if (Item.Checks = 0) and (Saved.BodyBytes.Length() > 0) then
+    Wire.Frame(var Output, Saved.BodyBytes);
+  else
+    Wire.Frame(var Output, Body.EncodeBody(State, Item));
   end if;
 
   return Wire.Finish(Output);
@@ -122,6 +196,29 @@ begin
   return Tree.Decode(Bytes, Document, Heading);
 end function;
 
+// Restore a cached declaration-only syntax tree over Document and Heading.
+public function DecodeDeclSyntax(
+  Bytes: array of uint8;
+  Document: Directives.Document;
+  Heading: Pool.Header
+): option of Pool.SyntaxFile;
+begin
+  return Tree.DecodeDecl(Bytes, Document, Heading);
+end function;
+
+// Upgrade a declaration-only unit syntax tree to its full cached tree from Bytes.
+public function UpgradeSyntax(Bytes: array of uint8; var Item: Model.UnitSemantics): boolean;
+begin
+  case Tree.Decode(Bytes, Item.Source.Document, Item.Source.Heading) of
+    when Some(const Full: Pool.SyntaxFile):
+      Item.Source := Full;
+      Item.PendingSyntax := [];
+      return true;
+    when None:
+      return false;
+  end case;
+end function;
+
 // Compute the public interface fingerprint of Source.
 public function SurfaceDigest(Source: Pool.SyntaxFile): array of uint8;
 begin
@@ -140,7 +237,18 @@ begin
   return Registry;
 end function;
 
-// Restore a checked unit body from Bytes using Registry to rebind symbol identities.
+// Restore only the resolved interface symbols and problems of Item from Bytes.
+public function RestoreInterface(
+  Bytes: array of uint8;
+  Registry: Maps.Table of (string, int64);
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics
+): boolean;
+begin
+  return Body.RestoreInterface(Bytes, Registry, var State, var Item);
+end function;
+
+// Restore a checked unit's deferred body tables from Bytes using Registry.
 public function RestoreBody(
   Bytes: array of uint8;
   Registry: Maps.Table of (string, int64);
@@ -148,8 +256,70 @@ public function RestoreBody(
   var Item: Model.UnitSemantics
 ): boolean;
 begin
-  return Body.Restore(Bytes, Registry, var State, var Item);
+  return Body.RestoreBody(Bytes, Registry, var State, var Item);
 end function;
+
+procedure RestoreUnitBody(var State: Model.WorkspaceSemantics; UnitId: int64);
+begin
+  if (UnitId < 0) or (UnitId >= State.Units.Length()) then
+    return;
+  end if;
+
+  var Item: Model.UnitSemantics := State.Units[UnitId];
+  if not Model.HasPendingBody(Item) then
+    return;
+  end if;
+
+  if (Item.PendingLocation.Path <> '') or (Item.PendingLocation.BundleOffset >= 0) then
+    const Loc: Model.DeferredBody := Item.PendingLocation;
+    Item.PendingLocation := Model.DeferredBody();
+    case BodyByteReader(Loc) of
+      when Some(const Raw: array of uint8):
+        const Decoded: DecodedBody := DecodeBodyPayload(Raw);
+        if not Decoded.Valid then
+          panic('Corrupt companion unit body cache entry');
+        end if;
+
+        Item.PendingSyntax := Decoded.SyntaxBytes;
+        Item.PendingBody := Decoded.BodyBytes;
+      when None:
+        panic('Missing companion unit body cache entry');
+    end case;
+  end if;
+
+  if Item.PendingSyntax.Length() > 0 then
+    const RawSyntax: array of uint8 := Item.PendingSyntax;
+    if not UpgradeSyntax(RawSyntax, var Item) then
+      panic('Corrupt deferred unit syntax cache entry');
+    end if;
+  end if;
+
+  if Item.PendingBody.Length() > 0 then
+    const Pending: array of uint8 := Item.PendingBody;
+    if not Body.RestoreBody(Pending, ActiveRegistry, var State, var Item) then
+      panic('Corrupt deferred unit body cache entry');
+    end if;
+  end if;
+
+  State.Units[UnitId] := Item;
+end procedure;
+
+// Install Registry as the active symbol table for on-demand deferred body restoration.
+public procedure UseLazyBodies(Registry: Maps.Table of (string, int64));
+begin
+  ActiveRegistry := Registry;
+  Model.BodyLoader := RestoreUnitBody;
+end procedure;
+
+// Restore all remaining deferred unit syntax trees and bodies in State using the active registry.
+public procedure LoadAllBodies(var State: Model.WorkspaceSemantics);
+begin
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    if Model.HasPendingBody(State.Units[Id]) then
+      RestoreUnitBody(var State, Id);
+    end if;
+  end for;
+end procedure;
 
 // Restore a unit's cached flow-validation summary and return facts from Bytes.
 public function RestoreSummary(Bytes: array of uint8; var Item: Model.UnitSemantics): boolean;

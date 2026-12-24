@@ -60,6 +60,12 @@ begin
   return 0;
 end function;
 
+// Report whether any non-runtime unit bound a Runtime.Entry override.
+public function HasApplicationEntries(): boolean;
+begin
+  return Bound.Length() > 0;
+end function;
+
 // Report whether RegisterType is an untraced scalar allowed in runtime routines.
 public function RawScalar(RegisterType: int64): boolean;
 begin

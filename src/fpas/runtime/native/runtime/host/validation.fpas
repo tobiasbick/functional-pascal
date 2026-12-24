@@ -70,7 +70,7 @@ begin
     return true;
   end if;
 
-  if Fields <> cast 4 as uint64 or Mem.LoadU64(Span, Layout.HostSpanLength) < cast 8 as uint64 then
+  if Fields <> cast 8 as uint64 or Mem.LoadU64(Span, Layout.HostSpanLength) < cast 16 as uint64 then
     return false;
   end if;
   const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);

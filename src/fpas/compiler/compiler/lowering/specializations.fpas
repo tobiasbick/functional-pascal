@@ -8,12 +8,15 @@ uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Lowering.Declarations.DataTypes as DataTypes;
 uses Compiler.Lowering.Declarations.Records as RecordLayouts;
 uses Compiler.Lowering.Declarations.Variants as Variants;
+uses Compiler.Lowering.Deferred as Deferred;
+uses Compiler.Lowering.Deferred.Prebuilt as Prebuilt;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.TypeRules as TypeRules;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
 uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Semantic.Model as Model;
@@ -83,6 +86,8 @@ type PendingRecord = record
   public Slots: array of int64;
   public Tree: Syntax.Pool;
   public Declaration: Nodes.Node;
+  public OwnerUnit: string := '';
+  public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
 end record;
 
 type PendingRoutine = record
@@ -91,6 +96,8 @@ type PendingRoutine = record
   public Definition: Generics.GenericSource;
   public Heading: RoutineSymbols.RoutineHeading;
   public Slot: int64;
+  public OwnerUnit: string := '';
+  public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
 end record;
 
 var GenericFunctions: array of PendingRoutine := [];
@@ -122,6 +129,12 @@ begin
 
   const Template: Generics.GenericData := Generics.GenericTypes[Key];
   const Caller: Generics.GenericSource := Generics.SaveGenericSource();
+  const OwnerUnit: string := Generics.CurrentOwnerUnit(
+    UnitSymbols.ActiveUnit(),
+    Caller.Bindings.Length()
+  );
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  Generics.ActiveOwnerUnit := OwnerUnit;
   const Name: string := TypeInstanceKey(Template.Name, Arguments);
   const Bound: dict of string to int64 := TypeRules.BindTypeArguments(
     Template.Definition.Bindings,
@@ -157,10 +170,28 @@ begin
       Instance,
       Name
     );
+    const MemberNames: array of string := RecordLayouts.ReservedMemberNames(
+      Template.Tree,
+      Template.Declaration
+    );
+    for I: int64 := 0 to Slots.Length() - 1 do
+      if I < MemberNames.Length() then
+        Generics.RecordRoutineOrigin(
+          Slots[I],
+          Generics.GenericOrigin(Key := Key + '.' + MemberNames[I], Arguments := Arguments)
+        );
+      end if;
+    end for;
+
+    if OwnerUnit <> '' then
+      ImageRoutines.SetObjectUnit(Slots, OwnerUnit, 0);
+    end if;
+
     GenericRecords := GenericRecords + [
       PendingRecord(
         Name := Name, Definition := Definition, Slots := Slots, Tree := Template.Tree,
-        Declaration := Template.Declaration
+        Declaration := Template.Declaration, OwnerUnit := OwnerUnit,
+        Origin := Generics.GenericOrigin(Key := Key, Arguments := Arguments)
       )
     ];
   elsif Template.Declaration.Tag = Nodes.Kind.EnumType then
@@ -173,12 +204,14 @@ begin
     when Some(const Layout: int64):
       Described := Layout;
     when None:
+      Generics.ActiveOwnerUnit := SavedOwner;
       Generics.RestoreGenericSource(Caller);
       Origin.FailAt(Position, 'Generic type has no layout');
   end case;
 
   Generics.GenericOrigins[Described] := Generics.GenericOrigin(Key := Key, Arguments := Arguments);
 
+  Generics.ActiveOwnerUnit := SavedOwner;
   Generics.RestoreGenericSource(Caller);
   return Described;
 end function;
@@ -192,6 +225,12 @@ begin
 
   const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - Index - 1];
   const Caller: Generics.GenericSource := Generics.SaveGenericSource();
+  const OwnerUnit: string := Generics.CurrentOwnerUnit(
+    UnitSymbols.ActiveUnit(),
+    Caller.Bindings.Length()
+  );
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  Generics.ActiveOwnerUnit := OwnerUnit;
   const Bound: dict of string to int64 := TypeRules.BindTypeArguments(
     Template.Definition.Bindings,
     Template.Parameters,
@@ -203,6 +242,7 @@ begin
   end with;
   const Name: string := TypeInstanceKey(Template.Name, Arguments);
   Generics.RestoreGenericSource(Definition);
+  const ScopedTemplate: string := UnitSymbols.ScopedName(Template.Name);
   if Template.RecordKey <> '' then
     const Owner: Generics.GenericData := Generics.GenericTypes[Template.RecordKey];
     const RecordArguments: array of int64 := array.Generate(
@@ -212,13 +252,26 @@ begin
     );
     discard InstantiateData(Template.RecordKey, RecordArguments, Position);
   end if;
-  const Heading: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+  const Heading: RoutineSymbols.RoutineHeading := TypeSyntax.HeadingFor(
     Context.Tree(),
+    Template.NodeId,
     Template.Declaration,
     Template.IsFunction,
     Template.AllowSelf
   );
   const Slot: int64 := ImageRoutines.ReserveFunction();
+  var RoutineOrigin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
+  if not Template.IsNested then
+    RoutineOrigin := Generics.GenericOrigin(
+      Key := ScopedTemplate,
+      Arguments := Arguments
+    );
+    Generics.RecordRoutineOrigin(Slot, RoutineOrigin);
+    if OwnerUnit <> '' then
+      ImageRoutines.SetObjectUnit([Slot], OwnerUnit, 0);
+    end if;
+  end if;
+
   RoutineSymbols.RecordRoutine(
     Slot,
     Heading.ResultType,
@@ -234,9 +287,11 @@ begin
   GenericFunctions := GenericFunctions + [
     PendingRoutine(
       Name := Name, Template := Template,
-      Definition := Definition, Heading := Heading, Slot := Slot
+      Definition := Definition, Heading := Heading, Slot := Slot,
+      OwnerUnit := OwnerUnit, Origin := RoutineOrigin
     )
   ];
+  Generics.ActiveOwnerUnit := SavedOwner;
   Generics.RestoreGenericSource(Caller);
   return Slot;
 end function;
@@ -246,8 +301,14 @@ begin
   const Pending: PendingRecord := GenericRecords[NextGenericRecord];
   NextGenericRecord := NextGenericRecord + 1;
   Generics.RestoreGenericSource(Pending.Definition);
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  const SavedOrigin: Generics.GenericOrigin := Generics.ActiveRoutineOrigin;
+  Generics.ActiveOwnerUnit := Pending.OwnerUnit;
+  Generics.ActiveRoutineOrigin := Pending.Origin;
   var SlotCursor: int64 := 0;
   CompileRecord(Pending.Tree, Pending.Declaration, Pending.Name, Pending.Slots, var SlotCursor);
+  Generics.ActiveOwnerUnit := SavedOwner;
+  Generics.ActiveRoutineOrigin := SavedOrigin;
 end procedure;
 
 // Drain the record and routine specialization queues, including work requested by newly
@@ -256,6 +317,8 @@ public procedure CompileAll();
 begin
   const Caller: Generics.GenericSource := Generics.SaveGenericSource();
   const Scope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  const SavedOrigin: Generics.GenericOrigin := Generics.ActiveRoutineOrigin;
   while (NextGenericRecord < GenericRecords.Length()) or (NextGenericFunction <
     GenericFunctions.Length()) do
     Inputs.OnPulse();
@@ -265,21 +328,38 @@ begin
       const Pending: PendingRoutine := GenericFunctions[NextGenericFunction];
       NextGenericFunction := NextGenericFunction + 1;
       Generics.RestoreGenericSource(Pending.Definition);
-      const RoutineScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
-      Generics.InstallLocalRoutines(Pending.Template.LocalRoutines);
-      CompileRoutine(
-        Context.Tree(),
-        Pending.Template.Declaration,
-        Pending.Name,
-        Pending.Heading,
-        Pending.Template.IsFunction,
+      Generics.ActiveOwnerUnit := Pending.OwnerUnit;
+      Generics.ActiveRoutineOrigin := Pending.Origin;
+      const DisplayName: string := UnitSymbols.ScopedName(Pending.Name);
+      case Prebuilt.TrySkipGeneric(
         Pending.Slot,
-        Pending.Template.Captures
-      );
-      Sym.ResumeFrameScope(RoutineScope);
+        Pending.OwnerUnit,
+        DisplayName,
+        Pending.Template.Captures.Length(),
+        Deferred.EagerAll
+      ) of
+        when Some(const Callees: array of int64):
+          Deferred.EnqueueAll(Callees);
+        when None:
+          Context.EnsureBody(Context.UnitId());
+          const RoutineScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+          Generics.InstallLocalRoutines(Pending.Template.LocalRoutines);
+          CompileRoutine(
+            Context.Tree(),
+            Pending.Template.Declaration,
+            Pending.Name,
+            Pending.Heading,
+            Pending.Template.IsFunction,
+            Pending.Slot,
+            Pending.Template.Captures
+          );
+          Sym.ResumeFrameScope(RoutineScope);
+      end case;
     end if;
   end while;
 
+  Generics.ActiveOwnerUnit := SavedOwner;
+  Generics.ActiveRoutineOrigin := SavedOrigin;
   Sym.ResumeFrameScope(Scope);
   Generics.RestoreGenericSource(Caller);
 end procedure;

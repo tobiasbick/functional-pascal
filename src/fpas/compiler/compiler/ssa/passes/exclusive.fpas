@@ -334,15 +334,16 @@ begin
   return Output;
 end function;
 
-function OptimizeRoutine(
+function OptimizeGraph(
   Prog: Program.Module;
+  SourceGraph: Ssa.Graph;
   Graphs: array of Ssa.Graph;
   ReadOnly: ArrayList.Buffer of array of boolean;
-  RoutineId: int64;
+  ReadOnlySelf: array of boolean;
   Exposed: boolean
 ): Ssa.Graph;
 begin
-  const Graph: Ssa.Graph := Loads.FoldAppendOne(Prog, Graphs[RoutineId]);
+  const Graph: Ssa.Graph := Loads.FoldAppendOne(Prog, SourceGraph);
   const N: int64 := Graph.ValueTypes.Length();
   const Tracked: Mem.Address := Scratch.NewBool(N);
   var Any: boolean := false;
@@ -371,7 +372,7 @@ begin
   );
   Liveness.Solve(Graph, C.LiveIn, C.LiveOut, Words);
   Loads.Classify(ReadOnly, Graph, Tracked, C.LiveOut, Words, C.Held);
-  FindExclusive(C, ArrayList.Get(ReadOnly, RoutineId));
+  FindExclusive(C, ReadOnlySelf);
   const Output: Ssa.Graph := RewriteBlocks(Prog, C, Graphs, ReadOnly);
   Scratch.Free(Tracked);
   Scratch.Free(C.May);
@@ -379,6 +380,35 @@ begin
   Scratch.Free(C.LiveIn);
   Scratch.Free(C.LiveOut);
   return Output;
+end function;
+
+function OptimizeRoutine(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph;
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  RoutineId: int64;
+  Exposed: boolean
+): Ssa.Graph;
+begin
+  return OptimizeGraph(
+    Prog,
+    Graphs[RoutineId],
+    Graphs,
+    ReadOnly,
+    ArrayList.Get(ReadOnly, RoutineId),
+    Exposed
+  );
+end function;
+
+// Conservatively enable in-place exclusive updates for a single separately compiled routine.
+public function OptimizeSingle(Prog: Program.Module; Graph: Ssa.Graph): Ssa.Graph;
+requires not Prog.Debugging;
+begin
+  if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+    return Graph;
+  end if;
+
+  return OptimizeGraph(Prog, Graph, [], ArrayList.Empty(), [], true);
 end function;
 
 function ParamIsReadOnly(

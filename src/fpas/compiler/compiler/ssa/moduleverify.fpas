@@ -284,7 +284,7 @@ begin
 
   const Graph: Ssa.Graph := Routine.Graph;
   if Graph.Blocks.Length() = 0 then
-    return if Routine.Runtime and Routine.RuntimeDefault then
+    return if (Routine.Runtime and Routine.RuntimeDefault) or Routine.Prebuilt then
       ''
     else
       'empty routine body'

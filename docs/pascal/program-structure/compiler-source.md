@@ -175,6 +175,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 
 - [ctypes.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/ctypes.fpas) Lowers C-compatible declarations and their layout annotations.
 - [deferred.fpas](../../../src/fpas/compiler/compiler/lowering/deferred.fpas) Records deferred routine bodies and lowers them on demand.
+- [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas) Matches deferred and generic routines against cached unit objects and resolves their symbolic dependencies before lowering.
 - [captures.fpas](../../../src/fpas/compiler/compiler/lowering/declarations/captures.fpas) Maps checked closure environments to the enclosing frame's registers.
 - [context.fpas](../../../src/fpas/compiler/compiler/lowering/targets/context.fpas) Holds the checked workspace for one native target.
 - [lower.fpas](../../../src/fpas/compiler/compiler/lowering/lower.fpas) Lowers checked workspaces to compiler IR for native programs and test suites.

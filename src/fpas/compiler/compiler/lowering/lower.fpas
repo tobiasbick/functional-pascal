@@ -11,6 +11,7 @@ uses Compiler.Lowering.Declarations.Foreign as Ffi;
 uses Compiler.Lowering.Declarations.Routines as Routines;
 uses Compiler.Lowering.Declarations.Units as SourceUnits;
 uses Compiler.Lowering.Deferred as Deferred;
+uses Compiler.Lowering.Deferred.Prebuilt as Prebuilt;
 uses Compiler.Lowering.Expressions as Expr;
 uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Callbacks as CCallbacks;
 uses Compiler.Lowering.Expressions.Values.State as Val;
@@ -128,6 +129,23 @@ begin
   return Entry;
 end function;
 
+// Symbolic dependencies of a prebuilt unit-object routine checked before skipping SSA lowering.
+public type PrebuiltHit = Prebuilt.PrebuiltHit;
+
+// Install a dev-mode prebuilt routine lookup callback.
+public procedure UsePrebuilt(
+  Hook: escaping function(UnitName: string; ScopedName: string; SigKey: string): PrebuiltHit
+);
+begin
+  Prebuilt.Use(Hook);
+end procedure;
+
+// Disable the dev-mode prebuilt routine lookup callback.
+public procedure ClearPrebuilt();
+begin
+  Prebuilt.Clear();
+end procedure;
+
 // Toggle eager lowering of all non-generic declarations (used when building std-archive).
 public procedure SetEagerAll(Enabled: boolean);
 begin
@@ -148,11 +166,21 @@ requires Owner <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
   Debug.Enabled := DebugInfo;
+  if Optimize or DebugInfo then
+    Prebuilt.Clear();
+  end if;
+
   BeginProgram(var Target);
   const Entry: int64 := LowerProgramEntry();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
   const Built: SsaProgram.Module := Bc.NativeProgram(
-    Entry, StandardRoot, OwnerId, true, Optimize, Generics.GenericOrigins
+    Entry,
+    StandardRoot,
+    OwnerId,
+    true,
+    Optimize,
+    Generics.GenericOrigins,
+    Generics.RoutineGenericOrigins
   );
   ResetCompiler();
   Debug.Enabled := false;
@@ -173,6 +201,10 @@ requires Owner <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
   var World: Model.WorkspaceSemantics := Driver.CheckedTarget.Take(var Target);
+  if Optimize or DebugInfo then
+    Prebuilt.Clear();
+  end if;
+
   Debug.Enabled := DebugInfo;
   ResetCompiler();
   UnitSymbols.UseRootProject(Owner);
@@ -195,7 +227,13 @@ begin
   FinishEmission();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
   const Built: SsaProgram.Module := Bc.NativeProgram(
-    Entry, StandardRoot, OwnerId, true, Optimize, Generics.GenericOrigins
+    Entry,
+    StandardRoot,
+    OwnerId,
+    true,
+    Optimize,
+    Generics.GenericOrigins,
+    Generics.RoutineGenericOrigins
   );
   ResetCompiler();
   Debug.Enabled := false;

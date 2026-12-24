@@ -83,7 +83,19 @@ begin
     Child := Item.NextSibling;
     const Key: string := Units.ScopedName(Item.Name);
     if Item.Tag = Nodes.Kind.DistinctType then
-      const Base: int64 := TypeSyntax.TypeOf(Item.LastChild);
+      const Entry: Model.Symbol := Model.SymbolAt(World, Context.Declaration(NodeId));
+      const Info: SemanticTypes.TypeInfo := SemanticTypes.Read(World.TypeTable, Entry.TypeId);
+      const Base: int64 := if (Info.Tag = SemanticTypes.Kind.DistinctValue)
+        and (Info.Parts.Length() = 1)
+      then
+        TypeSyntax.LayoutOfSemanticType(
+          Info.Parts[0],
+          Syntax.Read(Tree, Item.LastChild).StartByte,
+          false
+        )
+      else
+        TypeSyntax.TypeOf(Item.LastChild)
+      end if;
       Types.RegisterTypeAlias(Key, ImageTypes.AddDistinct(Key, Base));
       continue;
     elsif Item.Tag = Nodes.Kind.SubrangeType then

@@ -272,16 +272,52 @@ begin
   Source.References := ArrayList.Finish(AllPages);
 end procedure;
 
-// Encode the checked unit before workspace-wide diagnostics are calculated.
-public function Encode(
+// Encode only the resolved interface symbols and diagnostics of Source for fast warm loading.
+public function EncodeInterface(
   State: Model.WorkspaceSemantics;
   Source: Model.UnitSemantics
 ): array of uint8;
 begin
+  const InterfaceCount: int64 := if (Source.InterfaceSymbols > 0)
+    and (Source.InterfaceSymbols <= Source.Symbols.Length())
+  then
+    Source.InterfaceSymbols
+  else
+    Source.Symbols.Length()
+  end if;
+  var Plan: Ids.Packed := Ids.StartPackingCount(Source, InterfaceCount);
+  var Data: Wire.Writer := Wire.Writer();
+  for Slot: int64 := 0 to InterfaceCount - 1 do
+    Symbols.Write(var Data, var Plan, State, Model.SymbolAt(State, Source.Symbols[Slot]));
+  end for;
+
+  Problems.Write(var Data, Source.Problems);
+
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, InterfaceCount);
+  Wire.Number(var Output, Source.Symbols.Length());
+  Ids.WriteTable(var Output, Plan);
+  Wire.Frame(var Output, Wire.Finish(Data));
+  return Wire.Finish(Output);
+end function;
+
+// Encode the local symbols, expressions, places, references, and effect tables of Source.
+public function EncodeBody(
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics
+): array of uint8;
+begin
+  const InterfaceCount: int64 := if (Source.InterfaceSymbols > 0)
+    and (Source.InterfaceSymbols <= Source.Symbols.Length())
+  then
+    Source.InterfaceSymbols
+  else
+    Source.Symbols.Length()
+  end if;
   var Plan: Ids.Packed := Ids.StartPacking(Source);
   var Data: Wire.Writer := Wire.Writer();
-  for Id: int64 in Source.Symbols do
-    Symbols.Write(var Data, var Plan, State, Model.SymbolAt(State, Id));
+  for Slot: int64 := InterfaceCount to Source.Symbols.Length() - 1 do
+    Symbols.Write(var Data, var Plan, State, Model.SymbolAt(State, Source.Symbols[Slot]));
   end for;
 
   WriteExpressions(var Data, var Plan, State, Source);
@@ -304,16 +340,15 @@ begin
     Symbols.Sequence(var Data, var Plan, State, Group);
   end for;
 
-  Problems.Write(var Data, Source.Problems);
-
   var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, InterfaceCount);
   Wire.Number(var Output, Source.Symbols.Length());
   Ids.WriteTable(var Output, Plan);
   Wire.Frame(var Output, Wire.Finish(Data));
   return Wire.Finish(Output);
 end function;
 
-procedure ReadBody(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
+procedure ReadBodyTables(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
 begin
   ReadExpressions(var Input, Plan, var Source);
   Places.Read(var Input, Plan, var Source);
@@ -355,11 +390,10 @@ begin
   end for;
 
   Source.ParallelGroups := ArrayList.Finish(Groups);
-  Source.Problems := Problems.Read(var Input);
 end procedure;
 
-// Attempt to restore a checked unit and rebind its IDs. Failed decoding keeps the caller's model unchanged.
-public function Restore(
+// Restore only the resolved interface symbols and problems of Source. Leave body tables lazy.
+public function RestoreInterface(
   Data: array of uint8;
   Registry: Maps.Table of (string, int64);
   var State: Model.WorkspaceSemantics;
@@ -367,14 +401,74 @@ public function Restore(
 ): boolean;
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
-  const Count: int64 := Wire.Count(var Input);
-  if (Count < Source.Symbols.Length()) or (Count > Data.Length() div 16) then
+  const InterfaceCount: int64 := Wire.Count(var Input);
+  const TotalCount: int64 := Wire.ReadNumber(var Input);
+  if not Input.Valid or (InterfaceCount <> Source.Symbols.Length())
+    or (TotalCount < InterfaceCount)
+  then
     return false;
   end if;
+
   var Rebound: Model.WorkspaceSemantics := State;
   var ModelSource: Model.UnitSemantics := Source;
   const Owner: int64 := Source.UnitId;
-  for Slot: int64 := ModelSource.Symbols.Length() to Count - 1 do
+  const Plan: Ids.Bound := Ids.ReadTable(var Input, var Rebound, ModelSource.Symbols, Registry);
+  if not Input.Valid then
+    return false;
+  end if;
+
+  const Payload: array of uint8 := Wire.ReadFrame(var Input);
+  if not Wire.Done(Input) then
+    return false;
+  end if;
+
+  var RowInput: Wire.Reader := Wire.Reader(Data := Payload);
+  for Id: int64 in ModelSource.Symbols do
+    const Item: Model.Symbol := Symbols.Read(var RowInput, Plan, Id, Owner);
+    if not RowInput.Valid or (Item.NodeId < -1) or (Item.NodeId >= Source.Source.Tree.Count) then
+      return false;
+    end if;
+
+    Model.SaveSymbol(var Rebound, Item);
+    if Item.NodeId >= 0 then
+      Model.SetDeclaration(var ModelSource, Item.NodeId, Id);
+    end if;
+  end for;
+
+  ModelSource.Problems := Problems.Read(var RowInput);
+  if not Wire.Done(RowInput) then
+    return false;
+  end if;
+
+  ModelSource.InterfaceSymbols := InterfaceCount;
+  ModelSource.CachedSymbolCount := TotalCount;
+  ModelSource.Checked := true;
+  State := Rebound;
+  Source := ModelSource;
+  return true;
+end function;
+
+// Restore the deferred local symbols and body tables of Source on demand.
+public function RestoreBody(
+  Data: array of uint8;
+  Registry: Maps.Table of (string, int64);
+  var State: Model.WorkspaceSemantics;
+  var Source: Model.UnitSemantics
+): boolean;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const InterfaceCount: int64 := Wire.Count(var Input);
+  const TotalCount: int64 := Wire.Count(var Input);
+  if not Input.Valid or (InterfaceCount <> Source.Symbols.Length())
+    or (TotalCount < InterfaceCount) or (TotalCount - InterfaceCount > Data.Length() div 8)
+  then
+    return false;
+  end if;
+
+  var Rebound: Model.WorkspaceSemantics := State;
+  var ModelSource: Model.UnitSemantics := Source;
+  const Owner: int64 := Source.UnitId;
+  for Slot: int64 := InterfaceCount to TotalCount - 1 do
     const Id: int64 := Model.AddSymbol(
       var Rebound, Model.Symbol(
         OwnerUnit := Owner, Kind := Model.SymbolKind.LocalBinding,
@@ -390,12 +484,15 @@ begin
   if not Input.Valid then
     return false;
   end if;
+
   const Payload: array of uint8 := Wire.ReadFrame(var Input);
   if not Wire.Done(Input) then
     return false;
   end if;
+
   var RowInput: Wire.Reader := Wire.Reader(Data := Payload);
-  for Id: int64 in ModelSource.Symbols do
+  for Slot: int64 := InterfaceCount to TotalCount - 1 do
+    const Id: int64 := ModelSource.Symbols[Slot];
     const Item: Model.Symbol := Symbols.Read(var RowInput, Plan, Id, Owner);
     if not RowInput.Valid or (Item.NodeId < -1) or (Item.NodeId >= Source.Source.Tree.Count) then
       return false;
@@ -407,12 +504,12 @@ begin
     end if;
   end for;
 
-  ReadBody(var RowInput, Plan, var ModelSource);
+  ReadBodyTables(var RowInput, Plan, var ModelSource);
   if not Wire.Done(RowInput) then
     return false;
   end if;
 
-  ModelSource.Checked := true;
+  ModelSource.PendingBody := [];
   State := Rebound;
   Source := ModelSource;
   return true;

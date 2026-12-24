@@ -35,8 +35,13 @@ end procedure;
 function EmitGlobal(F: Frame.Layout; Step: Machine.Instruction): boolean;
 begin
   const Loading: boolean := Step.Kind = Op.GlobalGet;
-  const Slot: uint64 := Code.Slot(F.State, Code.GlobalSlots, Step.Aux0);
-  if Slot = Code.Missing then
+  const Relocatable: boolean := Code.Get(F.State, Code.RelocatableFlag) <> cast 0 as uint64;
+  const Slot: uint64 := if Relocatable then
+    Step.Aux0
+  else
+    Code.Slot(F.State, Code.GlobalSlots, Step.Aux0)
+  end if;
+  if not Relocatable and (Slot = Code.Missing) then
     return false;
   end if;
 

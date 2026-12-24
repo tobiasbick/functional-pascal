@@ -91,8 +91,44 @@ function(remove_published_file root relative_path)
     endif()
 endfunction()
 
+# Hash the sorted relative paths and file contents under root.
+function(hash_files out_var root)
+    set(files ${ARGN})
+    list(REMOVE_DUPLICATES files)
+    list(SORT files)
+    set(lines "")
+    foreach(rel IN LISTS files)
+        set(full "${root}/${rel}")
+        if(EXISTS "${full}" AND NOT IS_DIRECTORY "${full}")
+            file(SHA256 "${full}" digest)
+            string(APPEND lines "${rel}=${digest}\n")
+        else()
+            string(APPEND lines "${rel}=MISSING\n")
+        endif()
+    endforeach()
+    string(SHA256 combined "${lines}")
+    set(${out_var} "${combined}" PARENT_SCOPE)
+endfunction()
+
+function(stamp_matches stamp_path expected out_var)
+    set(matched OFF)
+    if(EXISTS "${stamp_path}")
+        file(READ "${stamp_path}" current)
+        string(STRIP "${current}" current)
+        if(current STREQUAL expected)
+            set(matched ON)
+        endif()
+    endif()
+    set(${out_var} "${matched}" PARENT_SCOPE)
+endfunction()
+
+function(write_stamp stamp_path value)
+    file(WRITE "${stamp_path}.new" "${value}\n")
+    file(RENAME "${stamp_path}.new" "${stamp_path}")
+endfunction()
+
 # Publish source files and prune files listed in the previous SDK manifest.
-function(publish_sources tree source old_paths)
+function(publish_sources tree source old_paths published_out)
     set(destination "${bin}/${tree}")
     set(manifest "${prefix}/.bootstrap/installed-${tree}.txt")
     file(GLOB_RECURSE units RELATIVE "${source}" ${ARGN})
@@ -115,13 +151,16 @@ function(publish_sources tree source old_paths)
     if(NOT old_paths STREQUAL "")
         set(${old_paths} ${units} ${previous} PARENT_SCOPE)
     endif()
+    if(NOT published_out STREQUAL "")
+        set(${published_out} ${units} PARENT_SCOPE)
+    endif()
     list(TRANSFORM units PREPEND "${tree}/")
     set(sdk_files ${sdk_files} ${units} PARENT_SCOPE)
 endfunction()
 
-publish_sources(std "${STANDARD_SOURCES}" legacy_std_files
+publish_sources(std "${STANDARD_SOURCES}" legacy_std_files published_std_files
     "${STANDARD_SOURCES}/*.fpas" "${STANDARD_SOURCES}/*.fpasproj" "${STANDARD_SOURCES}/*.workspace")
-publish_sources(runtime "${RUNTIME_SOURCES}" "" "${RUNTIME_SOURCES}/*.fpas")
+publish_sources(runtime "${RUNTIME_SOURCES}" "" "" "${RUNTIME_SOURCES}/*.fpas")
 get_filename_component(archive_name "${RUNTIME_ARCHIVE}" NAME)
 configure_file("${RUNTIME_ARCHIVE}" "${bin}/runtime/${archive_name}" COPYONLY)
 list(APPEND sdk_files "runtime/${archive_name}")
@@ -158,41 +197,99 @@ foreach(dir IN ITEMS "${old_std}" "${prefix}/share/fpas" "${prefix}/share")
     endif()
 endforeach()
 
-message(STATUS "Building the standard library index with the published compiler")
-execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
-    runtime index "${bin}/std/std.index"
-    COMMAND_ERROR_IS_FATAL ANY)
+hash_files(std_sources_hash "${bin}/std" ${published_std_files})
+
+set(std_index_stamp "${prefix}/.bootstrap/std-index.stamp")
+stamp_matches("${std_index_stamp}" "${std_sources_hash}" std_index_current)
+if(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.index" OR NOT std_index_current)
+    message(STATUS "Building the standard library index with the published compiler")
+    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
+        runtime index "${bin}/std/std.index"
+        COMMAND_ERROR_IS_FATAL ANY)
+    write_stamp("${std_index_stamp}" "${std_sources_hash}")
+else()
+    message(STATUS "Reusing up-to-date standard library index")
+endif()
 list(APPEND sdk_files "std/std.index")
 
-message(STATUS "Building the prebuilt standard library semantic bundle with the published compiler")
-execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
-    runtime std-units "${bin}/std/std.units"
-    COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${OUTPUT}" published_compiler_hash)
+file(SHA256 "${bin}/std/std.index" std_index_hash)
+set(std_bundle_key "${published_compiler_hash}:${std_index_hash}:${std_sources_hash}")
+
+set(std_units_stamp "${prefix}/.bootstrap/std-units.stamp")
+stamp_matches("${std_units_stamp}" "${std_bundle_key}" std_units_current)
+if(NOT DISTRIBUTION AND FAST_PUBLISH)
+    message(STATUS "Skipping prebuilt standard library semantic bundle (FAST_PUBLISH=ON)")
+elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.units" OR NOT std_units_current)
+    message(STATUS "Building the prebuilt standard library semantic bundle with the published compiler")
+    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
+        runtime std-units "${bin}/std/std.units"
+        COMMAND_ERROR_IS_FATAL ANY)
+    write_stamp("${std_units_stamp}" "${std_bundle_key}")
+else()
+    message(STATUS "Reusing up-to-date standard library semantic bundle")
+endif()
 list(APPEND sdk_files "std/std.units")
 
 get_filename_component(std_archive_stem "${RUNTIME_ARCHIVE}" NAME_WE)
 set(std_archive_name "${std_archive_stem}.fpstd")
-message(STATUS "Building the prebuilt standard library object archive with the published compiler")
-execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
-    --progress off runtime std-archive "${bin}/std/${std_archive_name}"
-    COMMAND_ERROR_IS_FATAL ANY)
+set(std_archive_stamp "${prefix}/.bootstrap/std-archive-${std_archive_stem}.stamp")
+stamp_matches("${std_archive_stamp}" "${std_bundle_key}" std_archive_current)
+if(NOT DISTRIBUTION AND FAST_PUBLISH)
+    message(STATUS "Skipping prebuilt standard library object archive (FAST_PUBLISH=ON)")
+elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/${std_archive_name}" OR NOT std_archive_current)
+    message(STATUS "Building the prebuilt standard library object archive with the published compiler")
+    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
+        --progress off runtime std-archive "${bin}/std/${std_archive_name}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    write_stamp("${std_archive_stamp}" "${std_bundle_key}")
+else()
+    message(STATUS "Reusing up-to-date standard library object archive")
+endif()
 list(APPEND sdk_files "std/${std_archive_name}")
 
-message(STATUS "Building the SDK documentation generator with the published compiler")
-execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
-    --progress off build --cache-dir "${DOC_DIR}/cache" "${DOC_PROJECT}" "${DOC_GENERATOR}"
-    COMMAND_ERROR_IS_FATAL ANY)
-
-message(STATUS "Generating the SDK documentation")
-file(MAKE_DIRECTORY "${DOC_DIR}")
-execute_process(COMMAND "${DOC_GENERATOR}" "${prefix}" "${DOC_DIR}" ${GUIDES}
-    COMMAND_ERROR_IS_FATAL ANY)
-configure_file("${DOC_DIR}/language.md" "${bin}/docs/language.md" COPYONLY)
+file(GLOB_RECURSE doc_tool_files RELATIVE "${repository}"
+    "${repository}/tools/sdk-docs/*.fpas"
+    "${repository}/tools/sdk-docs/*.fpasproj")
+file(GLOB doc_agent_files RELATIVE "${repository}"
+    "${repository}/docs/pascal/agents/*.md")
+set(doc_guide_files)
+set(docs_outputs_present ON)
+if(NOT EXISTS "${bin}/docs/language.md")
+    set(docs_outputs_present OFF)
+endif()
 foreach(guide IN LISTS GUIDES)
     string(REGEX REPLACE "=.*" "" topic "${guide}")
-    configure_file("${DOC_DIR}/${topic}.md" "${bin}/docs/${topic}.md" COPYONLY)
+    string(REGEX REPLACE "^[^=]*=" "" guide_rel "${guide}")
+    list(APPEND doc_guide_files "docs/pascal/${guide_rel}")
+    if(NOT EXISTS "${bin}/docs/${topic}.md")
+        set(docs_outputs_present OFF)
+    endif()
     list(APPEND sdk_files "docs/${topic}.md")
 endforeach()
+hash_files(docs_inputs_hash "${repository}" ${doc_tool_files} ${doc_agent_files} ${doc_guide_files})
+string(SHA256 docs_stamp_key "${GUIDES}\n${docs_inputs_hash}")
+set(docs_stamp "${prefix}/.bootstrap/sdk-docs.stamp")
+stamp_matches("${docs_stamp}" "${docs_stamp_key}" docs_current)
+if(DISTRIBUTION OR NOT docs_outputs_present OR NOT docs_current)
+    message(STATUS "Building the SDK documentation generator with the published compiler")
+    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
+        --progress off build --cache-dir "${DOC_DIR}/cache" "${DOC_PROJECT}" "${DOC_GENERATOR}"
+        COMMAND_ERROR_IS_FATAL ANY)
+
+    message(STATUS "Generating the SDK documentation")
+    file(MAKE_DIRECTORY "${DOC_DIR}")
+    execute_process(COMMAND "${DOC_GENERATOR}" "${prefix}" "${DOC_DIR}" ${GUIDES}
+        COMMAND_ERROR_IS_FATAL ANY)
+    configure_file("${DOC_DIR}/language.md" "${bin}/docs/language.md" COPYONLY)
+    foreach(guide IN LISTS GUIDES)
+        string(REGEX REPLACE "=.*" "" topic "${guide}")
+        configure_file("${DOC_DIR}/${topic}.md" "${bin}/docs/${topic}.md" COPYONLY)
+    endforeach()
+    write_stamp("${docs_stamp}" "${docs_stamp_key}")
+else()
+    message(STATUS "Reusing up-to-date SDK documentation")
+endif()
 remove_published_file("${bin}/docs" "test-terminal.md")
 
 if(DISTRIBUTION)

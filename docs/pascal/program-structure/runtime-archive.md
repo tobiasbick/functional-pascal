@@ -38,7 +38,7 @@ See the [runtime environment test](../../../tests/native/toolchain/runtimeenviro
 
 Each routine has a qualified name, a raw ABI signature, an optional entry binding, machine code, and a writable storage size.
 Branches within a member already have their final displacements. Other references use archive member IDs, text indices, ABI import IDs, or storage offsets.
-A platform import identifies both the library and the symbol. The file header starts with `FPAS ARC archive 1` and identifies the target. A checksum covers the payload.
+A platform import identifies both the library and the symbol. The file header starts with `FPAS ARC archive 2` and identifies the target. A checksum covers the payload, and member code and fixups decode lazily when selected.
 
 The compiler reserves the first routine slots in the program IR for member signatures. Each archived routine has zero IR instructions.
 The linker starts from references emitted by program code and startup stubs. It copies each referenced member once and follows its fixups.

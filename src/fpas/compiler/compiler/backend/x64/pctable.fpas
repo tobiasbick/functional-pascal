@@ -21,17 +21,38 @@ const OffTrapSites: uint64 := 64;
 const OffTrapTargets: uint64 := 72;
 const OffTrapLines: uint64 := 80;
 const OffTrapPaths: uint64 := 88;
-const TableBytes: int64 := 96;
+const OffLastPc: uint64 := 96;
+const OffLastIdx: uint64 := 104;
+const TableBytes: int64 := 112;
+const NoLastPc: uint64 := $ffffffffffffffff;
 
 procedure ResolvePc(
   Traces: array of Program.TracePoint;
   Pc: uint64;
+  var LastIdx: int64;
   var Line: uint64;
   var Path: uint64
 );
 begin
+  const Count: int64 := Traces.Length();
+  if (LastIdx >= 0) and (LastIdx < Count) and (Traces[LastIdx].Pc <= Pc) then
+    if (LastIdx + 1 >= Count) or (Traces[LastIdx + 1].Pc > Pc) then
+      Path := Traces[LastIdx].Path;
+      Line := Traces[LastIdx].Line;
+      return;
+    end if;
+
+    const Next: int64 := LastIdx + 1;
+    if (Traces[Next].Pc <= Pc) and ((Next + 1 >= Count) or (Traces[Next + 1].Pc > Pc)) then
+      LastIdx := Next;
+      Path := Traces[Next].Path;
+      Line := Traces[Next].Line;
+      return;
+    end if;
+  end if;
+
   var First: int64 := 0;
-  var Past: int64 := Traces.Length();
+  var Past: int64 := Count;
   while First < Past do
     const Middle: int64 := First + (Past - First) div 2;
     if Traces[Middle].Pc <= Pc then
@@ -46,6 +67,7 @@ begin
   else
     0
   end if;
+  LastIdx := Pick;
   Path := Traces[Pick].Path;
   Line := Traces[Pick].Line;
 end procedure;
@@ -101,6 +123,8 @@ begin
   const First: Program.TracePoint := Traces[0];
   Mem.StoreU64(Tbl, OffCurLine, First.Line);
   Mem.StoreU64(Tbl, OffCurPath, First.Path);
+  Mem.StoreU64(Tbl, OffLastPc, NoLastPc);
+  Mem.StoreU64(Tbl, OffLastIdx, cast 0 as uint64);
   Record(Tbl, 0, cast First.Line as int64, cast First.Path as int64);
   Code.Put(State, Code.PcTableState, Mem.AddressBits(Tbl));
 end procedure;
@@ -114,10 +138,18 @@ begin
   end if;
 
   const Tbl: Mem.Address := Mem.AddressFromBits(Bits);
+  const UPc: uint64 := cast Pc as uint64;
+  if Mem.LoadU64(Tbl, OffLastPc) = UPc then
+    return;
+  end if;
+
   const Routine: int64 := cast Mem.LoadU64(Tbl, OffRoutine) as int64;
+  var LastIdx: int64 := cast Mem.LoadU64(Tbl, OffLastIdx) as int64;
   var Line: uint64 := cast 0 as uint64;
   var Path: uint64 := cast 0 as uint64;
-  ResolvePc(Code.Program().Routines[Routine].Traces, cast Pc as uint64, var Line, var Path);
+  ResolvePc(Code.Program().Routines[Routine].Traces, UPc, var LastIdx, var Line, var Path);
+  Mem.StoreU64(Tbl, OffLastPc, UPc);
+  Mem.StoreU64(Tbl, OffLastIdx, cast LastIdx as uint64);
   Mem.StoreU64(Tbl, OffCurLine, Line);
   Mem.StoreU64(Tbl, OffCurPath, Path);
   const Delta: int64 := cast (Code.Here(State) - Mem.LoadU64(Tbl, OffCodeStart)) as int64;

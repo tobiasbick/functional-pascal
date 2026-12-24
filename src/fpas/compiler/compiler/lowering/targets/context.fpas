@@ -79,9 +79,26 @@ begin
   return ActiveTree;
 end function;
 
+// Restore the deferred semantic body and full syntax of Id on demand and refresh active caches.
+public procedure EnsureBody(Id: int64);
+begin
+  if (Id >= 0) and (Id < Checked.Units.Length()) and Model.HasPendingBody(Checked.Units[Id]) then
+    Model.EnsureUnitBody(var Checked, Id);
+    if Id = ActiveUnit then
+      ActiveTree := Checked.Units[Id].Source.Tree;
+      ActiveExpressions := Checked.Units[Id].Expressions;
+      ActiveExpressionsFlushed := Checked.Units[Id].ActivePage.Index < 0;
+    end if;
+  end if;
+end procedure;
+
 // Return the checked expression metadata for syntax node Id in the active unit.
 public function Expression(Id: int64): Model.Expression;
 begin
+  if (ActiveUnit >= 0) and Model.HasPendingBody(Checked.Units[ActiveUnit]) then
+    EnsureBody(ActiveUnit);
+  end if;
+
   if not ActiveExpressionsFlushed then
     return Model.ExpressionAt(Workspace().Units[ActiveUnit], Id);
   end if;
@@ -104,12 +121,22 @@ end function;
 // Return the checked declaration symbol ID for syntax node Id in the active unit, or -1.
 public function Declaration(Id: int64): int64;
 begin
+  const Direct: int64 := Model.DeclarationAt(Workspace().Units[ActiveUnit], Id);
+  if (Direct >= 0) or not Model.HasPendingBody(Checked.Units[ActiveUnit]) then
+    return Direct;
+  end if;
+
+  EnsureBody(ActiveUnit);
   return Model.DeclarationAt(Workspace().Units[ActiveUnit], Id);
 end function;
 
 // Return the checked writable place that designator node Id in the active unit names.
 public function Place(Id: int64): Model.Place;
 begin
+  if (ActiveUnit >= 0) and Model.HasPendingBody(Checked.Units[ActiveUnit]) then
+    EnsureBody(ActiveUnit);
+  end if;
+
   case Maps.TryGet(Workspace().Units[ActiveUnit].Places, Id) of
     when Some(const Target: Model.Place):
       return Target;

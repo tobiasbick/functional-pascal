@@ -7,6 +7,7 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
 function ErrorStub(State: Mem.Address; Message: string): uint64;
@@ -47,7 +48,10 @@ begin
   );
   Code.Put(State, Code.RawFailure, Stubs.RawFailure(State));
   if Code.Get(State, Code.GlobalCount) <> cast 0 as uint64 then
-    if Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64 then
+    const Prog: Program.Module := Code.Program();
+    if (Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64)
+      or (not Prog.Optimize and not Prog.Debugging)
+    then
       PutError(State, Code.GlobalConcurrent, 'Concurrent task cannot access a mutable global');
     end if;
   end if;

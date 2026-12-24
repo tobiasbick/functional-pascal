@@ -99,18 +99,15 @@ begin
   return DescribedType(Id, false);
 end function;
 
-// Lower Id, allowing an opaque declaration as the target of an alias.
-public function DescribedType(Id: int64; AllowOpaque: boolean): int64;
+// Lower SemanticType from the active checked workspace into an image layout without touching
+// deferred expression tables.
+public function LayoutOfSemanticType(
+  SemanticType: int64;
+  Position: int64;
+  AllowOpaque: boolean
+): int64;
 begin
-  const Node: Nodes.Node := Syntax.Read(Context.Tree(), Id);
-  const Position: int64 := Node.StartByte;
-  const Info: Semantics.Expression := Context.Expression(Id);
-  const Resolved: int64 := if Info.TypeValue and (Node.Name <> 'void') then
-    Info.TypeId
-  else
-    SemanticTypes.Pending
-  end if;
-  case CheckedLayout.Layout(Context.Workspace(), Resolved, Position) of
+  case CheckedLayout.Layout(Context.Workspace(), SemanticType, Position) of
     when Some(const Described: int64):
       if not AllowOpaque and (ImageTypes.TypePart(Described, 0) = ImageWire.KindOpaque) then
         Origin.FailAt(Position, 'An opaque C type can only appear as a cpointer target');
@@ -122,9 +119,44 @@ begin
   end case;
 end function;
 
-// Lay out the signature of Item in Tree. AllowSelf permits an instance receiver.
-public function Heading(
+// Lower the checked type of declaration DeclNodeId from its restored interface symbol, falling
+// back to TypeNodeId expression metadata only when no symbol type is present.
+public function DeclarationType(DeclNodeId: int64; TypeNodeId: int64; AllowOpaque: boolean): int64;
+begin
+  if DeclNodeId >= 0 then
+    const SymId: int64 := Context.Declaration(DeclNodeId);
+    if SymId >= 0 then
+      const World: Semantics.WorkspaceSemantics := Context.Workspace();
+      const SemanticType: int64 := Semantics.SymbolAt(World, SymId).TypeId;
+      if SemanticType <> SemanticTypes.Pending then
+        const Position: int64 := Syntax.Read(Context.Tree(), TypeNodeId).StartByte;
+        return LayoutOfSemanticType(SemanticType, Position, AllowOpaque);
+      end if;
+    end if;
+  end if;
+
+  return DescribedType(TypeNodeId, AllowOpaque);
+end function;
+
+// Lower Id, allowing an opaque declaration as the target of an alias.
+public function DescribedType(Id: int64; AllowOpaque: boolean): int64;
+begin
+  const Node: Nodes.Node := Syntax.Read(Context.Tree(), Id);
+  const Position: int64 := Node.StartByte;
+  const Info: Semantics.Expression := Context.Expression(Id);
+  const Resolved: int64 := if Info.TypeValue and (Node.Name <> 'void') then
+    Info.TypeId
+  else
+    SemanticTypes.Pending
+  end if;
+  return LayoutOfSemanticType(Resolved, Position, AllowOpaque);
+end function;
+
+// Lay out the signature of declaration DeclNodeId (or -1 for an anonymous node) in Tree.
+// AllowSelf permits an instance receiver.
+public function HeadingFor(
   Tree: Syntax.Pool;
+  DeclNodeId: int64;
   Item: Nodes.Node;
   IsFunction: boolean;
   AllowSelf: boolean
@@ -145,6 +177,21 @@ begin
     Name := Item.Name;
   end if;
 
+  var ResultSemantic: int64 := SemanticTypes.Pending;
+  if IsFunction and not Anonymous and (DeclNodeId >= 0) then
+    const DeclSym: int64 := Context.Declaration(DeclNodeId);
+    if DeclSym >= 0 then
+      const World: Semantics.WorkspaceSemantics := Context.Workspace();
+      const Shape: SemanticTypes.TypeInfo := SemanticTypes.Read(
+        World.TypeTable,
+        Semantics.SymbolAt(World, DeclSym).TypeId
+      );
+      if (Shape.Tag = SemanticTypes.Kind.Callable) and (Shape.Parts.Length() > 0) then
+        ResultSemantic := Shape.Parts[Shape.Parts.Length() - 1];
+      end if;
+    end if;
+  end if;
+
   var Names: array of string := [];
   var Starts: array of int64 := [];
   var Parameters: array of int64 := [];
@@ -159,7 +206,11 @@ begin
         Formal.NameStart,
         AllowSelf and (Names.Length() = 0)
       );
-      const Layout: int64 := TypeOf(Formal.FirstChild);
+      const Layout: int64 := if not Anonymous then
+        DeclarationType(Child, Formal.FirstChild, false)
+      else
+        TypeOf(Formal.FirstChild)
+      end if;
       const ByVar: boolean := Formal.Modifier = 'var';
       const Owned: boolean := ImageTypes.TypeOwns(Layout);
       if ByVar and Owned then
@@ -179,7 +230,11 @@ begin
         end if
       ];
     elsif IsFunction and Nodes.IsType(Formal.Tag) then
-      ResultType := TypeOf(Child);
+      ResultType := if ResultSemantic <> SemanticTypes.Pending then
+        LayoutOfSemanticType(ResultSemantic, Formal.StartByte, false)
+      else
+        TypeOf(Child)
+      end if;
     end if;
 
     Child := Formal.NextSibling;
@@ -189,6 +244,17 @@ begin
     Name := Name, Start := Start, ParamStarts := Starts, ParamNames := Names,
     ParamTypes := Parameters, ParamModes := Modes, ResultType := ResultType
   );
+end function;
+
+// Lay out the signature of Item in Tree. AllowSelf permits an instance receiver.
+public function Heading(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  IsFunction: boolean;
+  AllowSelf: boolean
+): RoutineSymbols.RoutineHeading;
+begin
+  return HeadingFor(Tree, -1, Item, IsFunction, AllowSelf);
 end function;
 
 end unit;

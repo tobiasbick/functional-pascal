@@ -76,6 +76,7 @@ begin
     var Item: Model.UnitSemantics := State.Units[Id];
     Interfaces.BindImports(var State, var Item);
     Model.FlushBuffers(var Item);
+    Item.InterfaceSymbols := Item.Symbols.Length();
     State.Units[Id] := Item;
   end for;
 end procedure;

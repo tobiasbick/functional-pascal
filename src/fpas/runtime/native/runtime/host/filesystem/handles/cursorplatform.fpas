@@ -161,6 +161,39 @@ begin
   return Mem.NullAddress;
 end function;
 
+// Write file size and modification time for the entry returned by the last Next call into Out.
+// Layout: size (u64 at 0), seconds (two's-complement u64 at 8), nanos (u32 at 16), present (u8 at 20).
+@Rt.Routine
+public procedure WriteMetadata(Cursor: Mem.Address; Reply: Mem.Address; Out: Mem.Address);
+begin
+  Mem.Zero(Out, cast 24 as uint64);
+  const Entry: Mem.Address := Addressing.At(Cursor, cast 24 as uint64);
+  const Tag: uint64 := Mem.LoadU64(Reply, Layout.HostReplyPayload);
+  if Tag = cast 0 as uint64 then
+    const High: uint64 := Objects.ReadU32(Entry, cast 28 as uint64);
+    const Low: uint64 := Objects.ReadU32(Entry, cast 32 as uint64);
+    const Size: uint64 := (High shl cast 32 as uint64) or Low;
+    if Size <= cast 9223372036854775807 as uint64 then
+      Mem.StoreU64(Out, cast 0 as uint64, Size);
+    end if;
+  end if;
+  const LowTime: uint64 := Objects.ReadU32(Entry, cast 20 as uint64);
+  const HighTime: uint64 := Objects.ReadU32(Entry, cast 24 as uint64);
+  const Ticks: uint64 := LowTime or (HighTime shl cast 32 as uint64);
+  if Ticks <> cast 0 as uint64 and Ticks <= cast 9223372036854775807 as uint64 then
+    const Time: int64 := cast (Ticks div cast 10000000 as uint64) as int64 - 11644473600;
+    const Bits: uint64 := if Time >= 0 then
+      cast Time as uint64
+    else
+      cast 18446744073709551615 as uint64 - cast (-1 - Time) as uint64
+    end if;
+    const Nanos: uint64 := (Ticks mod cast 10000000 as uint64) * cast 100 as uint64;
+    Mem.StoreU64(Out, cast 8 as uint64, Bits);
+    Objects.WriteU32(Out, cast 16 as uint64, Nanos);
+    Mem.StoreU8(Out, cast 20 as uint64, cast 1 as uint8);
+  end if;
+end procedure;
+
 // Consume Cursor and release its native handles. Keep the first error in Reply.
 @Rt.Routine
 public procedure Close(Cursor: Mem.Address; Reply: Mem.Address);
@@ -339,6 +372,29 @@ public function Next(Cursor: Mem.Address; Reply: Mem.Address; Cancel: Mem.Addres
 begin
   return NextNative(Cursor, Reply, Cancel, true);
 end function;
+
+// Write file size and modification time for the entry returned by the last Next call into Out.
+// Layout: size (u64 at 0), seconds (two's-complement u64 at 8), nanos (u32 at 16), present (u8 at 20).
+@Rt.Routine
+public procedure WriteMetadata(Cursor: Mem.Address; Reply: Mem.Address; Out: Mem.Address);
+begin
+  discard Cursor;
+  Mem.Zero(Out, cast 24 as uint64);
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Tag: uint64 := Mem.LoadU64(Reply, Layout.HostReplyPayload);
+  if Tag = cast 0 as uint64 then
+    const Size: uint64 := LinuxStat.Length(Info);
+    if Size <= cast 9223372036854775807 as uint64 then
+      Mem.StoreU64(Out, cast 0 as uint64, Size);
+    end if;
+  end if;
+  const Nanos: uint64 := LinuxStat.Nanoseconds(Info, cast 1 as uint64);
+  if Nanos < cast 1000000000 as uint64 then
+    Mem.StoreU64(Out, cast 8 as uint64, LinuxStat.Seconds(Info, cast 1 as uint64));
+    Objects.WriteU32(Out, cast 16 as uint64, Nanos);
+    Mem.StoreU8(Out, cast 20 as uint64, cast 1 as uint8);
+  end if;
+end procedure;
 
 // Consume Cursor and release its native descriptor. Keep the first error in Reply.
 @Rt.Routine

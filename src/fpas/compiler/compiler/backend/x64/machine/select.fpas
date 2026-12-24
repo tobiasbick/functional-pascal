@@ -2,14 +2,40 @@
 
 unit Compiler.Backend.X64.Machine.Select;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
 uses Compiler.Ssa.Program as Program;
+
+const EmptyMove: Machine.Move := Machine.Move(Source := -1, Destination := -1);
+const EmptyEdge: Machine.Edge := Machine.Edge(Target := -1, Moves := []);
+const EmptyInstruction: Machine.Instruction := Machine.Instruction(
+  Form := Machine.Form.Unsupported,
+  Kind := 0,
+  Destination := -1,
+  Inputs := [],
+  Aux0 := 0,
+  Aux1 := 0,
+  Aux2 := 0,
+  Bits := 0,
+  Storage := 0,
+  InputStorage := 0,
+  Pc := -1,
+  TraceSite := false
+);
+const EmptyBlock: Machine.Block := Machine.Block(
+  Operations := [],
+  EndKind := Machine.Transfer.Unsupported,
+  Operand := -1,
+  Aux := 0,
+  Edges := [],
+  Pc := -1,
+  TraceSite := false,
+  Poll := false
+);
+const EmptySlot: Machine.Slot := Machine.Slot(TypeId := 0, Role := 0, Addressed := false);
 
 type Choice = record
   public Form: Machine.Form;
@@ -201,15 +227,17 @@ end function;
 function Edge(Body: Ssa.Edge; Graph: Ssa.Graph): Machine.Edge;
 begin
   const Targets: array of int64 := Graph.Blocks[Body.Target].Parameters;
-  var Moves: ArrayList.Buffer of Machine.Move := ArrayList.Empty();
-  for At: int64 := 0 to Targets.Length() - 1 do
-    ArrayList.Append(
-      var Moves,
-      Machine.Move(Source := Body.Arguments[At], Destination := Targets[At])
-    );
+  const Count: int64 := Targets.Length();
+  if Count = 0 then
+    return Machine.Edge(Target := Body.Target, Moves := []);
+  end if;
+
+  var Moves: array of Machine.Move := array.CreateFilled(Count, EmptyMove);
+  for At: int64 := 0 to Count - 1 do
+    Moves[At] := Machine.Move(Source := Body.Arguments[At], Destination := Targets[At]);
   end for;
 
-  return Machine.Edge(Target := Body.Target, Moves := ArrayList.Finish(Moves));
+  return Machine.Edge(Target := Body.Target, Moves := Moves);
 end function;
 
 const AssertionPrefix: array of uint8 := 'Std.Test.Assert.'.ToUtf8Bytes();
@@ -309,8 +337,13 @@ function Block(
   HasLocalObjects: boolean
 ): Machine.Block;
 begin
-  var Operations: ArrayList.Buffer of Machine.Instruction := ArrayList.Empty();
-  const Last: int64 := Body.Operations.Length() - 1;
+  const OpCount: int64 := Body.Operations.Length();
+  var Operations: array of Machine.Instruction := if OpCount = 0 then
+    []
+  else
+    array.CreateFilled(OpCount, EmptyInstruction)
+  end if;
+  const Last: int64 := OpCount - 1;
   for Index: int64 := 0 to Last do
     const Step: Ssa.Instruction := Body.Operations[Index];
     var Selected: Machine.Instruction := Instruction(Prog, Graph, Step, InlineReads);
@@ -339,11 +372,16 @@ begin
       Selected.Form := Machine.Form.BranchCompare;
     end if;
 
-    ArrayList.Append(var Operations, Selected);
+    Operations[Index] := Selected;
   end for;
-  var Edges: ArrayList.Buffer of Machine.Edge := ArrayList.Empty();
-  for Link: Ssa.Edge in Body.Edges do
-    ArrayList.Append(var Edges, Edge(Link, Graph));
+  const EdgeCount: int64 := Body.Edges.Length();
+  var Edges: array of Machine.Edge := if EdgeCount = 0 then
+    []
+  else
+    array.CreateFilled(EdgeCount, EmptyEdge)
+  end if;
+  for E: int64 := 0 to EdgeCount - 1 do
+    Edges[E] := Edge(Body.Edges[E], Graph);
   end for;
   const EndKind: Machine.Transfer := case Body.Terminator of
     when Op.TermJump: Machine.Transfer.Jump;
@@ -363,8 +401,8 @@ begin
   ])
     or (Poll and Body.Backward);
   return Machine.Block(
-    Operations := ArrayList.Finish(Operations), EndKind := EndKind, Operand := Body.Operand,
-    Aux := Body.Aux, Edges := ArrayList.Finish(Edges), Pc := Body.Pc, TraceSite := Trace,
+    Operations := Operations, EndKind := EndKind, Operand := Body.Operand,
+    Aux := Body.Aux, Edges := Edges, Pc := Body.Pc, TraceSite := Trace,
     Poll := not Graph.Runtime and Poll and Body.Backward
   );
 end function;
@@ -389,29 +427,31 @@ begin
     and not Routine.RuntimeDefault
     and (Routine.Entry = cast 0 as uint64) and not TailCalls.HasFrameObligations(Graph);
   const Uses: array of int64 := CountUses(Graph);
-  var Blocks: ArrayList.Buffer of Machine.Block := ArrayList.Empty();
-  for Body: Ssa.Block in Graph.Blocks do
-    ArrayList.Append(
-      var Blocks,
-      Block(
-        Prog, Graph, Body, Uses, InlineReads, Poll, if CanTail then
-          TailOrigins
-        else
-          []
-        end if, HasLocalObjects
-      )
+  const ActiveTails: array of uint64 := if CanTail then
+    TailOrigins
+  else
+    []
+  end if;
+  const BlockCount: int64 := Graph.Blocks.Length();
+  var Blocks: array of Machine.Block := array.CreateFilled(BlockCount, EmptyBlock);
+  for B: int64 := 0 to BlockCount - 1 do
+    Blocks[B] := Block(
+      Prog, Graph, Graph.Blocks[B], Uses, InlineReads, Poll, ActiveTails, HasLocalObjects
     );
   end for;
-  var Slots: ArrayList.Buffer of Machine.Slot := ArrayList.Empty();
-  for Item: Ssa.Slot in Graph.Slots do
-    ArrayList.Append(
-      var Slots,
-      Machine.Slot(TypeId := Item.TypeId, Role := Item.Role, Addressed := Item.Addressed)
-    );
+  const SlotCount: int64 := Graph.Slots.Length();
+  var Slots: array of Machine.Slot := if SlotCount = 0 then
+    []
+  else
+    array.CreateFilled(SlotCount, EmptySlot)
+  end if;
+  for S: int64 := 0 to SlotCount - 1 do
+    const Item: Ssa.Slot := Graph.Slots[S];
+    Slots[S] := Machine.Slot(TypeId := Item.TypeId, Role := Item.Role, Addressed := Item.Addressed);
   end for;
 
   return Machine.Routine(
-    Blocks := ArrayList.Finish(Blocks), Slots := ArrayList.Finish(Slots),
+    Blocks := Blocks, Slots := Slots,
     RegisterTypes := Graph.ValueTypes, RegisterRoles := Graph.ValueRoles,
     ParameterCount := Graph.ParameterCount, Runtime := Graph.Runtime, Debugging := Graph.Debugging
   );

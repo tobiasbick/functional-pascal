@@ -90,7 +90,8 @@ begin
 
   var Child: int64 := RecordNode.FirstChild;
   while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    const MemberId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, MemberId);
     Child := Item.NextSibling;
     if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method, Nodes.Kind.CImport]) then
       continue;
@@ -122,6 +123,7 @@ begin
 
         const TemplateIndex: int64 := Templates.RegisterTemplateRoutine(
           Tree,
+          MemberId,
           Item,
           Name + '.',
           IsFunction,
@@ -139,8 +141,9 @@ begin
       if Item.Tag = Nodes.Kind.CImport then
         Origin.FailAt(Item.StartByte, 'Only top-level routines can be external');
       end if;
-      const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+      const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.HeadingFor(
         Tree,
+        MemberId,
         Item,
         IsFunction,
         not StaticCall
@@ -203,6 +206,29 @@ begin
   return Slots;
 end function;
 
+// Return the member names matching the slots reserved by Prepare in source order.
+public function ReservedMemberNames(Tree: Syntax.Pool; RecordNode: Nodes.Node): array of string;
+begin
+  var Names: array of string := [];
+  var Child: int64 := RecordNode.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if Item.Tag = Nodes.Kind.Method then
+      if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
+        Names := Names + [Item.Name];
+      end if;
+    elsif Item.Tag = Nodes.Kind.Field then
+      const TypeId: int64 := FieldTypeNode(Tree, Item);
+      if TypeId <> Item.LastChild then
+        Names := Names + [Item.Name];
+      end if;
+    end if;
+  end while;
+
+  return Names;
+end function;
+
 // Register a record layout and reserve its method and default initializer slots in source order.
 public function Prepare(
   Tree: Syntax.Pool;
@@ -218,7 +244,8 @@ begin
 
   var Child: int64 := RecordNode.FirstChild;
   while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    const FieldId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, FieldId);
     Child := Item.NextSibling;
     if Item.Tag <> Nodes.Kind.Field then
       continue;
@@ -237,7 +264,7 @@ begin
       Origin.FailAt(Item.NameStart, 'Duplicate field ' + Member);
     end if;
 
-    const FieldType: int64 := TypeSyntax.TypeOf(FieldTypeNode(Tree, Item));
+    const FieldType: int64 := TypeSyntax.DeclarationType(FieldId, FieldTypeNode(Tree, Item), false);
     Fields := Fields + [Member];
     FieldNameIds := FieldNameIds + [ImageConstants.AddString(Member.ToUtf8Bytes())];
     FieldTypes := FieldTypes + [FieldType];

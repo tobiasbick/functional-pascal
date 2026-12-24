@@ -199,16 +199,16 @@ begin
     UnitId := 0, Source := File, Project := 'many'
   );
   const Digest: array of uint8 := array.CreateFilled(40, cast 0 as uint8);
-  const Payload: array of uint8 := Cache.EncodePayload(
-    Model.Empty(), UnitData, Model.RecordData(), Digest, Digest, true
+  const Payload: array of uint8 := Cache.EncodeInterfacePayload(
+    Model.Empty(), UnitData, Model.RecordData(), Digest, Digest, 'body', true
   );
-  const Saved: Model.RecordData := Cache.DecodePayload(Payload, Digest);
+  const Saved: Model.RecordData := Cache.DecodeInterfacePayload(Payload, Digest);
   const Restored: Pool.SyntaxFile := Cache.DecodeSyntax(
-    Saved.SyntaxBytes, File.Document, File.Heading
+    Saved.DeclSyntaxBytes, File.Document, File.Heading
   ).Unwrap();
   Assert.Equal(File, Restored);
 
-  var Corrupt: array of uint8 := Saved.SyntaxBytes;
+  var Corrupt: array of uint8 := Saved.DeclSyntaxBytes;
   var Header: Wire.Reader := Wire.Reader(Data := Corrupt);
   Assert.Equal(File.Tree.Count, Wire.ReadNumber(var Header));
   Assert.Equal(File.Root, Wire.ReadNumber(var Header));

@@ -7,7 +7,15 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Text.Utf8 as Utf8;
 
+uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Wire as RawWire;
+
+const SingleBytes: array of array of uint8 := array.Generate(
+  256,
+  function(B: int64): array of uint8 begin
+    return [cast B as uint8];
+  end function
+);
 
 // Byte buffer for one cache payload.
 // Small writes accumulate in Pending; full chunks flush to Chunks so writes stay O(n) even
@@ -44,19 +52,32 @@ begin
   end if;
 end procedure;
 
-function JoinChunks(Chunks: array of array of uint8; First: int64; Past: int64): array of uint8;
+function JoinChunks(Chunks: array of array of uint8): array of uint8;
 begin
-  const Span: int64 := Past - First;
-  if Span <= 0 then
+  if Chunks.Length() = 0 then
     return [];
   end if;
 
-  if Span = 1 then
-    return Chunks[First];
+  if Chunks.Length() = 1 then
+    return Chunks[0];
   end if;
 
-  const Mid: int64 := First + Span div 2;
-  return JoinChunks(Chunks, First, Mid) + JoinChunks(Chunks, Mid, Past);
+  var Total: int64 := 0;
+  for Part: array of uint8 in Chunks do
+    Total := Total + Part.Length();
+  end for;
+
+  var Out: array of uint8 := array.CreateFilled(Total, cast 0 as uint8);
+  var Pos: int64 := 0;
+  for Part: array of uint8 in Chunks do
+    for I: int64 := 0 to Part.Length() - 1 do
+      Out[Pos + I] := Part[I];
+    end for;
+
+    Pos := Pos + Part.Length();
+  end for;
+
+  return Out;
 end function;
 
 // Append the raw bytes in Data to Output without a length prefix.
@@ -87,15 +108,14 @@ begin
     ArrayList.Append(var All, Output.Pending);
   end if;
 
-  const Chunks: array of array of uint8 := ArrayList.Finish(All);
-  return JoinChunks(Chunks, 0, Chunks.Length());
+  return JoinChunks(ArrayList.Finish(All));
 end function;
 
 // Append a signed 32-bit Value to Output using one, three or five bytes.
 public procedure Number(var Output: Writer; Value: int64);
 begin
   if (Value >= -1) and (Value <= 252) then
-    Append(var Output, [cast (Value + 1) as uint8]);
+    Append(var Output, SingleBytes[Value + 1]);
   elsif (Value >= -32768) and (Value <= 32767) then
     const Encoded: int64 := Value + 32768;
     Append(
@@ -119,11 +139,11 @@ public procedure Flag(var Output: Writer; Value: boolean);
 begin
   Append(
     var Output,
-    [
+    SingleBytes[
       if Value then
-        cast 1 as uint8
+        1
       else
-        cast 0 as uint8
+        0
       end if
     ]
   );
@@ -297,6 +317,15 @@ begin
   end if;
   const At: int64 := Input.Offset;
   Input.Offset := At + Size;
+  if Size = 1 then
+    const Byte: int64 := cast Input.Data[At] as int64;
+    if Byte < 128 then
+      const Single: string := Characters.Ascii[Byte];
+      ArrayList.Append(var Input.Strings, Single);
+      return Single;
+    end if;
+  end if;
+
   case Utf8.DecodeSlice(Input.Data, At, Size) of
     when Ok(const Value: string):
       ArrayList.Append(var Input.Strings, Value);

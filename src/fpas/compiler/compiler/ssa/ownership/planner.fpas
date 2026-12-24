@@ -11,6 +11,41 @@ uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
+const NoUses: array of Arc.Use := [];
+const OneRead: array of Arc.Use := [Arc.Use.Read];
+const TwoReads: array of Arc.Use := [Arc.Use.Read, Arc.Use.Read];
+const ThreeReads: array of Arc.Use := [Arc.Use.Read, Arc.Use.Read, Arc.Use.Read];
+const FourReads: array of Arc.Use := [Arc.Use.Read, Arc.Use.Read, Arc.Use.Read, Arc.Use.Read];
+const EmptySite0: Arc.Site := Arc.Site(Inputs := NoUses);
+const EmptySite1: Arc.Site := Arc.Site(Inputs := OneRead);
+const EmptySite2: Arc.Site := Arc.Site(Inputs := TwoReads);
+const EmptySite3: Arc.Site := Arc.Site(Inputs := ThreeReads);
+const EmptySite4: Arc.Site := Arc.Site(Inputs := FourReads);
+const EmptyBlock: Arc.Block := Arc.Block();
+
+function SharedReads(Count: int64): array of Arc.Use;
+begin
+  return case Count of
+    when 0: NoUses;
+    when 1: OneRead;
+    when 2: TwoReads;
+    when 3: ThreeReads;
+    when 4: FourReads;
+    else array.CreateFilled(Count, Arc.Use.Read);
+  end case;
+end function;
+
+function SharedEmptySite(Count: int64): Arc.Site;
+begin
+  return case Count of
+    when 0: EmptySite0;
+    when 1: EmptySite1;
+    when 2: EmptySite2;
+    when 3: EmptySite3;
+    else EmptySite4;
+  end case;
+end function;
+
 // Work backwards from the continuation. Process transfers before reads so an operand
 // can be both read and handed off at the same commit point.
 procedure Inputs(
@@ -31,20 +66,42 @@ begin
     end if;
   end for;
 
+  var EndCount: int64 := 0;
+  var FirstEnd: int64 := -1;
+  var SecondEnd: int64 := -1;
   var Ends: array of int64 := [];
   for Id: int64 in Names do
     if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
-      Ends := Ends + [Id];
       Scratch.BitSet(Live, 0, Id);
+      if EndCount = 0 then
+        FirstEnd := Id;
+      elsif EndCount = 1 then
+        SecondEnd := Id;
+      elsif EndCount = 2 then
+        Ends := [FirstEnd, SecondEnd, Id];
+      else
+        Ends := Ends + [Id];
+      end if;
+
+      EndCount := EndCount + 1;
     end if;
   end for;
 
-  if Ends.Length() > 0 then
-    Site.Ends := if Site.Ends.Length() = 0 then
-      Ends
-    else
-      Site.Ends + Ends
-    end if;
+  if EndCount = 0 then
+    return;
+  end if;
+
+  const Added: array of int64 := if EndCount = 1 then
+    [FirstEnd]
+  elsif EndCount = 2 then
+    [FirstEnd, SecondEnd]
+  else
+    Ends
+  end if;
+  Site.Ends := if Site.Ends.Length() = 0 then
+    Added
+  else
+    Site.Ends + Added
   end if;
 end procedure;
 
@@ -56,14 +113,46 @@ function Instruction(
   Live: Mem.Address
 ): Arc.Site;
 begin
-  var Site: Arc.Site := Arc.Site(
-    Inputs := array.CreateFilled(Step.Inputs.Length(), Arc.Use.Read),
-    Output := Rules.Output(Prog, Graph, Step),
-    Write := Rules.Write(Step),
-    Failure := Rules.Failure(Step)
-  );
+  const InputCount: int64 := Step.Inputs.Length();
+  var UseList: array of Arc.Use := SharedReads(InputCount);
+  var Copied: boolean := InputCount > 4;
+  var AnyManagedInput: boolean := false;
+  for I: int64 := 0 to InputCount - 1 do
+    const ValClass: Arc.Class := Values[Step.Inputs[I]];
+    if ValClass <> Arc.Class.Raw then
+      AnyManagedInput := true;
+    end if;
+
+    const NextUse: Arc.Use := Rules.Input(Step, I, ValClass);
+    if NextUse <> Arc.Use.Read then
+      if not Copied then
+        UseList := array.CreateFilled(InputCount, Arc.Use.Read);
+        Copied := true;
+      end if;
+
+      UseList[I] := NextUse;
+    end if;
+  end for;
+
+  const Output: Arc.ResultKind := Rules.Output(Prog, Graph, Step);
+  const Write: Arc.Storage := Rules.Write(Step);
+  const Failure: Arc.Cleanup := Rules.Failure(Step);
   const D: int64 := Step.Destination;
-  if (D >= 0) and (Values[D] <> Arc.Class.Raw) then
+  const ManagedDest: boolean := (D >= 0) and (Values[D] <> Arc.Class.Raw);
+  if not Copied and not AnyManagedInput and not ManagedDest
+    and (Output = Arc.ResultKind.Raw) and (Write = Arc.Storage.Unchanged)
+    and (Failure = Arc.Cleanup.Infallible)
+  then
+    return SharedEmptySite(InputCount);
+  end if;
+
+  var Site: Arc.Site := Arc.Site(
+    Inputs := UseList,
+    Output := Output,
+    Write := Write,
+    Failure := Failure
+  );
+  if ManagedDest then
     if not Scratch.BitTest(Live, 0, D) then
       Site.Ends := [D];
     end if;
@@ -71,11 +160,10 @@ begin
     Scratch.BitClear(Live, 0, D);
   end if;
 
-  for I: int64 := 0 to Step.Inputs.Length() - 1 do
-    Site.Inputs[I] := Rules.Input(Step, I, Values[Step.Inputs[I]]);
-  end for;
+  if AnyManagedInput then
+    Inputs(Values, Step.Inputs, Live, var Site);
+  end if;
 
-  Inputs(Values, Step.Inputs, Live, var Site);
   return Site;
 end function;
 
@@ -91,15 +179,13 @@ begin
 
   const Id: int64 := Body.Operand;
   if Id >= 0 then
-    Site.Inputs := [Arc.Use.Read];
-    if (Body.Terminator = Op.TermReturn) and (Values[Id] in [
-      Arc.Class.Strong,
-      Arc.Class.Scoped
-    ])
+    Site.Inputs := if (Body.Terminator = Op.TermReturn)
+      and (Values[Id] in [Arc.Class.Strong, Arc.Class.Scoped])
     then
-      Site.Inputs := [Arc.Use.Move];
+      [Arc.Use.Move]
+    else
+      OneRead
     end if;
-
     Inputs(Values, [Id], Live, var Site);
   end if;
 
@@ -117,26 +203,47 @@ function Outgoing(
   Words: int64
 ): Arc.Site;
 begin
-  var Site: Arc.Site := Arc.Site(
-    Inputs := array.CreateFilled(Edge.Arguments.Length(), Arc.Use.Read)
-  );
+  const ArgCount: int64 := Edge.Arguments.Length();
+  var UseList: array of Arc.Use := SharedReads(ArgCount);
+  var Copied: boolean := ArgCount > 4;
   Scratch.BitCopy(Live, 0, LiveIn, Edge.Target * Words, Words);
-  for I: int64 := 0 to Edge.Arguments.Length() - 1 do
+  for I: int64 := 0 to ArgCount - 1 do
     if Values[Edge.Arguments[I]] = Arc.Class.Strong then
-      Site.Inputs[I] := Arc.Use.Move;
+      if not Copied then
+        UseList := array.CreateFilled(ArgCount, Arc.Use.Read);
+        Copied := true;
+      end if;
+
+      UseList[I] := Arc.Use.Move;
     end if;
   end for;
 
-  Inputs(Values, Edge.Arguments, Live, var Site);
+  var Site: Arc.Site := Arc.Site(Inputs := UseList);
+  if ArgCount > 0 then
+    Inputs(Values, Edge.Arguments, Live, var Site);
+  end if;
 
   // Values needed only on another arm die here.
+  var EndCount: int64 := 0;
+  var FirstEnd: int64 := -1;
+  var SecondEnd: int64 := -1;
   var Ends: array of int64 := [];
   for W: int64 := 0 to Words - 1 do
     var Bits: uint64 := Scratch.GetU64(LiveOut, Base + W) and not Scratch.GetU64(Live, W);
     var Id: int64 := W * 64;
     while Bits <> cast 0 as uint64 do
       if ((Bits and cast 1 as uint64) <> cast 0 as uint64) and (Values[Id] <> Arc.Class.Raw) then
-        Ends := Ends + [Id];
+        if EndCount = 0 then
+          FirstEnd := Id;
+        elsif EndCount = 1 then
+          SecondEnd := Id;
+        elsif EndCount = 2 then
+          Ends := [FirstEnd, SecondEnd, Id];
+        else
+          Ends := Ends + [Id];
+        end if;
+
+        EndCount := EndCount + 1;
       end if;
 
       Bits := Bits shr cast 1 as uint64;
@@ -144,11 +251,18 @@ begin
     end while;
   end for;
 
-  if Ends.Length() > 0 then
-    Site.Ends := if Site.Ends.Length() = 0 then
-      Ends
+  if EndCount > 0 then
+    const Added: array of int64 := if EndCount = 1 then
+      [FirstEnd]
+    elsif EndCount = 2 then
+      [FirstEnd, SecondEnd]
     else
-      Site.Ends + Ends
+      Ends
+    end if;
+    Site.Ends := if Site.Ends.Length() = 0 then
+      Added
+    else
+      Site.Ends + Added
     end if;
   end if;
 
@@ -169,15 +283,15 @@ begin
   Liveness.Solve(Graph, LiveIn, LiveOut, Words);
 
   const BlockCount: int64 := Graph.Blocks.Length();
-  var Output: array of Arc.Block := array.CreateFilled(BlockCount, Arc.Block());
+  var Output: array of Arc.Block := array.CreateFilled(BlockCount, EmptyBlock);
   for B: int64 := 0 to BlockCount - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
     var Transfers: Arc.Block := Arc.Block(
-      Operations := array.CreateFilled(Body.Operations.Length(), Arc.Site())
+      Operations := array.CreateFilled(Body.Operations.Length(), EmptySite0)
     );
     const EdgeCount: int64 := Body.Edges.Length();
     if EdgeCount > 0 then
-      var NextEdges: array of Arc.Site := array.CreateFilled(EdgeCount, Arc.Site());
+      var NextEdges: array of Arc.Site := array.CreateFilled(EdgeCount, EmptySite0);
       for E: int64 := 0 to EdgeCount - 1 do
         NextEdges[E] := Outgoing(Values, Body.Edges[E], Live, LiveIn, LiveOut, B * Words, Words);
       end for;

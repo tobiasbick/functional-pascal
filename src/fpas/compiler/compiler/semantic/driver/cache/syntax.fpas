@@ -9,6 +9,149 @@ uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 
+procedure EncodeNode(var Output: Wire.Writer; Item: Nodes.Node);
+begin
+  // Most nodes have no declaration, control-flow or child metadata.
+  var Flags: int64 := 0;
+  Flags[0] := Item.Name <> '';
+  Flags[1] := (Item.NameStart <> -1) or (Item.NamePast <> -1);
+  Flags[2] := Item.SignaturePast <> -1;
+  Flags[3] := Item.Depth <> 0;
+  Flags[4] := (Item.FirstChild <> -1) or (Item.LastChild <> -1);
+  Flags[5] := Item.NextSibling <> -1;
+  Flags[6] := Item.Modifier <> '';
+  Flags[7] := Item.Exported;
+  Wire.Number(var Output, Nodes.KindCode(Item.Tag));
+  Wire.Number(var Output, Flags);
+  Wire.Number(var Output, Item.StartByte);
+  Wire.Number(var Output, Item.EndByte - Item.StartByte);
+  if Flags[0] then
+    Wire.Text(var Output, Item.Name);
+  end if;
+
+  if Flags[1] then
+    Wire.Number(var Output, Item.NameStart);
+    Wire.Number(var Output, Item.NamePast);
+  end if;
+
+  if Flags[2] then
+    Wire.Number(var Output, Item.SignaturePast);
+  end if;
+
+  if Flags[3] then
+    Wire.Number(var Output, Item.Depth);
+  end if;
+
+  if Flags[4] then
+    Wire.Number(var Output, Item.FirstChild);
+    Wire.Number(var Output, Item.LastChild);
+  end if;
+
+  if Flags[5] then
+    Wire.Number(var Output, Item.NextSibling);
+  end if;
+
+  if Flags[6] then
+    Wire.Text(var Output, Item.Modifier);
+  end if;
+end procedure;
+
+function FirstNonAnnotation(Tree: Pool.Pool; Item: Nodes.Node): int64;
+begin
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Pool.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+procedure MarkSubtree(Tree: Pool.Pool; Id: int64; var Kept: array of boolean);
+begin
+  if (Id < 0) or (Id >= Kept.Length()) or Kept[Id] then
+    return;
+  end if;
+
+  Kept[Id] := true;
+  var Child: int64 := Pool.Read(Tree, Id).FirstChild;
+  while Child >= 0 do
+    MarkSubtree(Tree, Child, var Kept);
+    Child := Pool.Read(Tree, Child).NextSibling;
+  end while;
+end procedure;
+
+procedure MarkRoutineHeader(Tree: Pool.Pool; NodeId: int64; var Kept: array of boolean);
+begin
+  Kept[NodeId] := true;
+  var Child: int64 := Pool.Read(Tree, NodeId).FirstChild;
+  while Child >= 0 do
+    const Sub: Nodes.Node := Pool.Read(Tree, Child);
+    if (Sub.Tag in [
+      Nodes.Kind.Annotation, Nodes.Kind.TypeParameter, Nodes.Kind.Parameter,
+      Nodes.Kind.Variadic, Nodes.Kind.Conformance
+    ]) or Nodes.IsType(Sub.Tag)
+    then
+      MarkSubtree(Tree, Child, var Kept);
+    else
+      Kept[Child] := true;
+    end if;
+
+    Child := Sub.NextSibling;
+  end while;
+end procedure;
+
+procedure MarkTypedDeclaration(Tree: Pool.Pool; NodeId: int64; var Kept: array of boolean);
+begin
+  Kept[NodeId] := true;
+  const Item: Nodes.Node := Pool.Read(Tree, NodeId);
+  const TypeNode: int64 := FirstNonAnnotation(Tree, Item);
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Sub: Nodes.Node := Pool.Read(Tree, Child);
+    if (Sub.Tag = Nodes.Kind.Annotation) or (Child = TypeNode) then
+      MarkSubtree(Tree, Child, var Kept);
+    else
+      Kept[Child] := true;
+    end if;
+
+    Child := Sub.NextSibling;
+  end while;
+end procedure;
+
+procedure MarkDeclaration(Tree: Pool.Pool; NodeId: int64; var Kept: array of boolean);
+begin
+  const Item: Nodes.Node := Pool.Read(Tree, NodeId);
+  if Item.Tag = Nodes.Kind.Routine then
+    MarkRoutineHeader(Tree, NodeId, var Kept);
+  elsif Item.Tag in [Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType] then
+    Kept[NodeId] := true;
+    var Child: int64 := Item.FirstChild;
+    while Child >= 0 do
+      const Member: Nodes.Node := Pool.Read(Tree, Child);
+      if Member.Tag = Nodes.Kind.Field then
+        MarkTypedDeclaration(Tree, Child, var Kept);
+      elsif Member.Tag = Nodes.Kind.Method then
+        MarkRoutineHeader(Tree, Child, var Kept);
+      else
+        MarkSubtree(Tree, Child, var Kept);
+      end if;
+
+      Child := Member.NextSibling;
+    end while;
+  elsif (Item.Tag = Nodes.Kind.VarDecl)
+    or ((Item.Tag = Nodes.Kind.ConstDecl) and not Item.Exported)
+  then
+    MarkTypedDeclaration(Tree, NodeId, var Kept);
+  else
+    MarkSubtree(Tree, NodeId, var Kept);
+  end if;
+end procedure;
+
 // Encode the validated syntax tree without copying the original source bytes.
 public function Encode(Source: Pool.SyntaxFile): array of uint8;
 begin
@@ -17,48 +160,46 @@ begin
   Wire.Number(var Output, Source.Root);
   Wire.Number(var Output, Source.ProgramBody);
   for Item: Nodes.Node in Source.Tree.Nodes do
-    // Most nodes have no declaration, control-flow or child metadata.
-    var Flags: int64 := 0;
-    Flags[0] := Item.Name <> '';
-    Flags[1] := (Item.NameStart <> -1) or (Item.NamePast <> -1);
-    Flags[2] := Item.SignaturePast <> -1;
-    Flags[3] := Item.Depth <> 0;
-    Flags[4] := (Item.FirstChild <> -1) or (Item.LastChild <> -1);
-    Flags[5] := Item.NextSibling <> -1;
-    Flags[6] := Item.Modifier <> '';
-    Flags[7] := Item.Exported;
-    Wire.Number(var Output, Nodes.KindCode(Item.Tag));
-    Wire.Number(var Output, Flags);
-    Wire.Number(var Output, Item.StartByte);
-    Wire.Number(var Output, Item.EndByte - Item.StartByte);
-    if Flags[0] then
-      Wire.Text(var Output, Item.Name);
-    end if;
+    EncodeNode(var Output, Item);
+  end for;
 
-    if Flags[1] then
-      Wire.Number(var Output, Item.NameStart);
-      Wire.Number(var Output, Item.NamePast);
-    end if;
+  return Wire.Finish(Output);
+end function;
 
-    if Flags[2] then
-      Wire.Number(var Output, Item.SignaturePast);
-    end if;
+// Encode only the declaration and signature nodes of a unit, preserving exact node IDs.
+// Return an empty array for program files, which decode the full syntax tree directly.
+public function EncodeDecl(Source: Pool.SyntaxFile): array of uint8;
+begin
+  if (Source.Heading.Kind <> Nodes.FileKind.UnitFile) or (Source.Tree.Count <= 0)
+    or (Source.Root < 0) or (Source.Root >= Source.Tree.Count)
+  then
+    return [];
+  end if;
 
-    if Flags[3] then
-      Wire.Number(var Output, Item.Depth);
-    end if;
+  var Kept: array of boolean := array.CreateFilled(Source.Tree.Count, false);
+  Kept[Source.Root] := true;
+  var Child: int64 := Pool.Read(Source.Tree, Source.Root).FirstChild;
+  while Child >= 0 do
+    MarkDeclaration(Source.Tree, Child, var Kept);
+    Child := Pool.Read(Source.Tree, Child).NextSibling;
+  end while;
 
-    if Flags[4] then
-      Wire.Number(var Output, Item.FirstChild);
-      Wire.Number(var Output, Item.LastChild);
+  var KeptCount: int64 := 0;
+  for Flag: boolean in Kept do
+    if Flag then
+      KeptCount := KeptCount + 1;
     end if;
+  end for;
 
-    if Flags[5] then
-      Wire.Number(var Output, Item.NextSibling);
-    end if;
-
-    if Flags[6] then
-      Wire.Text(var Output, Item.Modifier);
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, Source.Tree.Count);
+  Wire.Number(var Output, Source.Root);
+  Wire.Number(var Output, Source.ProgramBody);
+  Wire.Number(var Output, KeptCount);
+  for Id: int64 := 0 to Source.Tree.Count - 1 do
+    if Kept[Id] then
+      Wire.Number(var Output, Id);
+      EncodeNode(var Output, Source.Tree.Nodes[Id]);
     end if;
   end for;
 
@@ -161,6 +302,53 @@ begin
       Document := Document,
       Heading := Heading,
       Tree := Pool.Pool(Nodes := ArrayList.Finish(Items), Count := Count),
+      Root := Root,
+      ProgramBody := Main
+    )
+  );
+end function;
+
+// Restore a cached declaration-only syntax tree over the verified, current Document and Heading.
+public function DecodeDecl(
+  Data: array of uint8;
+  Document: Directives.Document;
+  Heading: Pool.Header
+): option of Pool.SyntaxFile;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const Count: int64 := Wire.ReadNumber(var Input);
+  const Root: int64 := Wire.ReadNumber(var Input);
+  const Main: int64 := Wire.ReadNumber(var Input);
+  const KeptCount: int64 := Wire.ReadNumber(var Input);
+  if not Input.Valid or (Count < 0) or (KeptCount < 0) or (KeptCount > Count)
+    or (KeptCount > Data.Length() div 4) or (Root < 0) or (Root >= Count)
+    or (Main < -1) or (Main >= Count)
+  then
+    return None;
+  end if;
+
+  const Empty: Nodes.Node := Nodes.Node(Tag := Nodes.Kind.Invalid, StartByte := 0, EndByte := 0);
+  var Items: array of Nodes.Node := array.CreateFilled(Count, Empty);
+  const TextSize: int64 := Document.Text.Length();
+  for Slot: int64 := 1 to KeptCount do
+    const Id: int64 := Wire.Index(var Input, Count);
+    const Item: Nodes.Node := DecodeNode(var Input, Count, TextSize);
+    if not Input.Valid or (Id < 0) then
+      return None;
+    end if;
+
+    Items[Id] := Item;
+  end for;
+
+  if not Wire.Done(Input) then
+    return None;
+  end if;
+
+  return Some(
+    Pool.SyntaxFile(
+      Document := Document,
+      Heading := Heading,
+      Tree := Pool.Pool(Nodes := Items, Count := Count),
       Root := Root,
       ProgramBody := Main
     )

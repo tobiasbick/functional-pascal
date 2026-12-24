@@ -24,6 +24,10 @@ public type Entry = record
   public Document: option of Directives.Document := None;
   // Header before the uses clauses.
   public Heading: option of Pool.Header := None;
+  // True when Heading also parsed the uses clauses.
+  public UsesParsed: boolean := false;
+  // True when Bytes came from an in-memory overlay instead of disk.
+  public FromOverlay: boolean := false;
   // Fully parsed file.
   public Syntax: option of Pool.SyntaxFile := None;
 end record;
@@ -131,7 +135,11 @@ begin
   for Path: string in Captured do
     const Identity: string := IdentityFor(var Files, Path);
     if not Maps.Contains(Files.Items, Identity) then
-      Maps.Set(var Files.Items, Identity, Some(Entry(Bytes := Captured[Path])));
+      Maps.Set(
+        var Files.Items,
+        Identity,
+        Some(Entry(Bytes := Captured[Path], FromOverlay := true))
+      );
     end if;
   end for;
 
@@ -143,7 +151,7 @@ public procedure Overlay(var Files: Cache; Changed: dict of string to array of u
 begin
   for Path: string in Changed do
     const Identity: string := IdentityFor(var Files, Path);
-    Maps.Set(var Files.Items, Identity, Some(Entry(Bytes := Changed[Path])));
+    Maps.Set(var Files.Items, Identity, Some(Entry(Bytes := Changed[Path], FromOverlay := true)));
   end for;
 end procedure;
 
@@ -191,6 +199,34 @@ begin
     when None:
       return None;
   end case;
+end function;
+
+// Read the FPAS heading and uses clauses at Path and prepare directives. Reuse both on further access.
+public function HeaderWithUses(var Files: Cache; Path: string; Observe: boolean): option of Entry;
+begin
+  const Identity: string := IdentityFor(var Files, Path);
+  var Found: Entry := Entry(Bytes := []);
+  case Load(var Files, Path, Identity, Observe) of
+    when Some(const Data: Entry):
+      Found := Data;
+    when None:
+      return None;
+  end case;
+
+  if (Found.Heading = None) or not Found.UsesParsed then
+    const Previous: string := Phases.Switch('parsing');
+    const Prepared: Directives.Document := case Found.Document of
+      when Some(const Existing: Directives.Document): Existing;
+      when None: Directives.Prepare(Path, Found.Bytes);
+    end case;
+    Found.Document := Some(Prepared);
+    Found.Heading := Some(Parser.ParseHeader(Prepared, true));
+    Found.UsesParsed := true;
+    discard Phases.Switch(Previous);
+    Maps.Set(var Files.Items, Identity, Some(Found));
+  end if;
+
+  return Some(Found);
 end function;
 
 // Read the FPAS heading at Path and prepare directives. Reuse both on further access.

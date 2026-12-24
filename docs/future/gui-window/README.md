@@ -39,7 +39,11 @@ Before phase 1, record the [reference results](migration.md#record-the-reference
 Keep the existing host available for comparison until phase 4.
 Do not add a public option to switch between two GUI hosts.
 
-## Renderer decision
+## Backend and renderer decisions
+
+The target SDK supports the three native window protocols in `Std.Ui.Window`: Win32, X11 and Wayland.
+On Linux, one SDK selects Wayland or X11 at runtime through `Std.Ui.Window`.
+Remove `FPAS_CUI_BACKEND` (including `sdl2`, `sdl3`, `glfw` and separate Linux CUI backend builds) and `FPAS_CUI_BACKEND_NOTICES` with the CUI app layer in phase 5.
 
 The target SDK supports two renderers, FPAS Vulkan and CUI software.
 For desktop applications, `Gui.Renderer.Automatic` prefers hardware Vulkan and falls back to software.
@@ -49,7 +53,6 @@ See [renderer selection](rendering.md#renderer-selection) for explicit requests 
 
 ## Remaining decisions before the switch
 
-- Review the SDL2, SDL3 and GLFW build options. They select CUI window implementations outside the three native targets.
 - Record any change to public options, desktop capabilities or application requirements before phase 4.
   Keep the existing behavior until each change has a decision and a test.
 

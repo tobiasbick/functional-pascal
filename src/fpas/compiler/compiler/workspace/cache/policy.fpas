@@ -39,7 +39,7 @@ public type ArtifactKind = enum
   Check;
   // Saved query index (.query-index-*).
   Index;
-  // Saved checked unit and syntax (.unit-1) or native code (.fpobj).
+  // Saved checked unit interface (.unit-1), deferred body (.body-1), or native code (.fpobj).
   UnitCheck;
   // Lock file alongside an artifact (*.lock).
   Lock;
@@ -345,7 +345,7 @@ begin
       return ArtifactKind.Lock;
     end if;
 
-    if Strings.EndsWith(Name, '.unit-1') then
+    if Strings.EndsWith(Name, '.unit-1') or Strings.EndsWith(Name, '.body-1') then
       return ArtifactKind.UnitCheck;
     end if;
 

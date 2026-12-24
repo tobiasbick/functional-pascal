@@ -34,17 +34,26 @@ procedure RejectsACorruptStdUnitPayloadOnLookup();
 begin
   const Digest: array of uint8 := Fingerprints.ContentDigest('source'.ToUtf8Bytes());
   const Entry: StdUnits.UnitEntry := StdUnits.UnitEntry(
-    RelPath := 'demo.fpas', SourceDigest := Digest, Payload := 'checked'.ToUtf8Bytes()
+    RelPath := 'demo.fpas',
+    SourceDigest := Digest,
+    InterfacePayload := 'iface'.ToUtf8Bytes(),
+    BodyPayload := 'body'.ToUtf8Bytes()
   );
   var Data: array of uint8 := StdUnits.Encode(
     UnitCache.PayloadVersion, 'test', Digest, Digest, [Entry]
   );
   const Original: StdUnits.BundleIndex := StdUnits.Open(Data).Unwrap();
-  Assert.Equal(Some(Entry.Payload), StdUnits.Lookup(Original, Entry.RelPath, Digest));
+  const Hit: StdUnits.InterfaceHit := StdUnits.LookupInterface(
+    Original, Entry.RelPath, Digest
+  ).Unwrap();
+  Assert.Equal(Entry.InterfacePayload, Hit.InterfaceBytes);
+  Assert.Equal(
+    Some(Entry.BodyPayload),
+    StdUnits.SliceRange(Original, Hit.BodyOffset, Hit.BodySize)
+  );
 
-  Data[Data.Length() - 1] := 0;
-  const Damaged: StdUnits.BundleIndex := StdUnits.Open(Data).Unwrap();
-  Assert.IsTrue(StdUnits.Lookup(Damaged, Entry.RelPath, Digest) = None);
+  Data[Data.Length() - 5] := Data[Data.Length() - 5] xor cast 1 as uint8;
+  Assert.IsTrue(StdUnits.Open(Data) = None);
 end procedure;
 
 @Test.Fact

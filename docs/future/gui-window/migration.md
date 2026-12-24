@@ -50,7 +50,9 @@ Changing the definition alone leaves those dependencies in place.
 2. Remove unused app bindings and window descriptors from the [FPAS bindings](../../../src/fpas/std/ui/gui/host/cui.fpas).
    Check SDK sources, examples, application tests and tools for direct and indirect imports.
 3. Define `CUI_NO_APP` for the combined CUI implementation on each target.
-   Remove separate app sources, app-only libraries, `FPAS_CUI_GPU` and the CUI Direct3D 12 and Vulkan backends from the [build](../../../cmake/cui.cmake).
+   Remove separate app sources, app-only libraries, `FPAS_CUI_BACKEND`, `FPAS_CUI_BACKEND_NOTICES`, `FPAS_CUI_GPU`,
+   [portable backend setup](../../../cmake/cui/portable.cmake) (SDL2, SDL3 and GLFW),
+   [Wayland backend setup](../../../cmake/cui/wayland.cmake) and the CUI Direct3D 12 and Vulkan backends from the [build](../../../cmake/cui.cmake).
    The [combined source](../../../third-party/cui/upstream/cui.c) includes OpenGL before the `CUI_NO_APP` guard.
    Exclude that renderer when generating the combined source or build the required CUI units separately.
    Keep the core, software renderer, fonts, text shaping and required licenses. FPAS supplies Vulkan.

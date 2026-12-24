@@ -170,6 +170,90 @@ begin
   return N;
 end function;
 
+// Fast development allocator: skip liveness, interval sorting, and register scanning, placing
+// each non-entry SSA value directly into its own frame slot with permanent bitmap tracking.
+public function AllocateFast(Prog: Program.Module; Graph: Ssa.Graph): Assignment;
+requires Graph.Blocks.Length() > 0;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  if N = 0 then
+    return Assignment();
+  end if;
+
+  const IsEntry: Mem.Address := Scratch.NewBool(N);
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    Scratch.SetBool(IsEntry, Id, true);
+  end for;
+
+  var Constant: array of boolean := array.CreateFilled(N, false);
+  var ConstantBits: array of uint64 := array.CreateFilled(N, cast 0 as uint64);
+  if not Graph.Debugging then
+    const MustMem: Mem.Address := Scratch.NewBool(N);
+    for V: int64 := 0 to N - 1 do
+      if Program.TypeStorage(Prog, Graph.ValueTypes[V]) = Op.TypeFloat64 then
+        Scratch.SetBool(MustMem, V, true);
+      end if;
+    end for;
+
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if (Step.Kind = Op.Sse32)
+          or ((Step.Kind = Op.Compare)
+          and (Program.TypeStorage(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Op.TypeFloat64))
+          or ((Step.Kind = Op.Convert)
+          and ((Graph.ValueTypes[Step.Destination] = Op.TypeFloat64)
+          or (Graph.ValueTypes[Step.Inputs[0]] = Op.TypeFloat64)))
+        then
+          if Step.Destination >= 0 then
+            Scratch.SetBool(MustMem, Step.Destination, true);
+          end if;
+
+          for Id: int64 in Step.Inputs do
+            Scratch.SetBool(MustMem, Id, true);
+          end for;
+        end if;
+      end for;
+    end for;
+
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if (Step.Destination >= 0) and not Scratch.GetBool(MustMem, Step.Destination)
+          and IsWordConstant(Prog, Graph, Step)
+        then
+          Constant[Step.Destination] := true;
+          ConstantBits[Step.Destination] := Step.Bits;
+        end if;
+      end for;
+    end for;
+
+    Scratch.Free(MustMem);
+  end if;
+
+  const FastSpill: Mem.Address := Scratch.NewIdx(N);
+  const FastTraced: Mem.Address := Scratch.NewBool(N);
+  var SCount: int64 := 0;
+  for V: int64 := 0 to N - 1 do
+    if not Scratch.GetBool(IsEntry, V) and not Constant[V] then
+      Scratch.SetIdx(FastSpill, V, SCount);
+      Scratch.SetBool(FastTraced, SCount, Graph.ValueTraced[V]);
+      SCount := SCount + 1;
+    end if;
+  end for;
+
+  const Result: Assignment := Assignment(
+    ValueReg := array.CreateFilled(N, -1),
+    ValueSpill := Scratch.IdxToArray(FastSpill, N),
+    Constant := Constant,
+    ConstantBits := ConstantBits,
+    SpillTraced := Scratch.BoolToArray(FastTraced, SCount),
+    UsedCallee := []
+  );
+  Scratch.Free(IsEntry);
+  Scratch.Free(FastSpill);
+  Scratch.Free(FastTraced);
+  return Result;
+end function;
+
 // Allocate registers and spill slots for Graph in Prog with the pools in Target.
 // Poll adds worker poll sites. Return the assignment and live-out sets.
 public function Allocate(
@@ -311,9 +395,11 @@ begin
 
     var AI: int64 := 0;
     while AI < ActiveCount do
-      if Scratch.GetIdx(ActiveEnd, AI) < S then
-        const Loc: int64 := Scratch.GetIdx(ActiveLoc, AI);
-        const PTag: int64 := Scratch.GetIdx(ActivePool, AI);
+      const AOff: uint64 := cast AI as uint64 shl cast 3 as uint64;
+      const EndPos: int64 := cast Mem.LoadU64(ActiveEnd, AOff) as int64 - 1;
+      if EndPos < S then
+        const Loc: int64 := cast Mem.LoadU64(ActiveLoc, AOff) as int64 - 1;
+        const PTag: int64 := cast Mem.LoadU64(ActivePool, AOff) as int64 - 1;
         if PTag = 0 then
           Scratch.Push(FreeCaller, Loc);
         elsif PTag = 1 then
@@ -330,9 +416,10 @@ begin
 
         ActiveCount := ActiveCount - 1;
         if AI < ActiveCount then
-          Scratch.SetIdx(ActiveEnd, AI, Scratch.GetIdx(ActiveEnd, ActiveCount));
-          Scratch.SetIdx(ActiveLoc, AI, Scratch.GetIdx(ActiveLoc, ActiveCount));
-          Scratch.SetIdx(ActivePool, AI, Scratch.GetIdx(ActivePool, ActiveCount));
+          const LastOff: uint64 := cast ActiveCount as uint64 shl cast 3 as uint64;
+          Mem.StoreU64(ActiveEnd, AOff, Mem.LoadU64(ActiveEnd, LastOff));
+          Mem.StoreU64(ActiveLoc, AOff, Mem.LoadU64(ActiveLoc, LastOff));
+          Mem.StoreU64(ActivePool, AOff, Mem.LoadU64(ActivePool, LastOff));
         end if;
       else
         AI := AI + 1;

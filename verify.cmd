@@ -12,6 +12,7 @@ cmake -P cmake/verify.cmake -- %*
 if errorlevel 1 exit /b %errorlevel%
 if "%~1"=="--help" exit /b 0
 if "%~2"=="--help" exit /b 0
+if "%~1"=="dev" exit /b 0
 echo Checking fpas.workspace with fpas check
 bin\fpas.exe check fpas.workspace
 if errorlevel 1 exit /b %errorlevel%

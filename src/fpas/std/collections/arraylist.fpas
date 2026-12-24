@@ -115,34 +115,59 @@ begin
   const Index: int64 := Values.Count;
   Values.Count := Index + 1;
   // Capacity and complete pages change only at leaf boundaries.
-  if (Index and (LeafSize - 1)) <> 0 then
-    Values.Tail := Values.Tail + [Item];
+  const Offset: int64 := Index and (LeafSize - 1);
+  if Offset <> 0 then
+    if Offset < Values.Tail.Length() then
+      Values.Tail[Offset] := Item;
+      return;
+    end if;
+
+    const NextCap: int64 := if Offset < 4 then
+      4
+    elsif Offset < 8 then
+      8
+    elsif Offset < 16 then
+      16
+    else
+      LeafSize
+    end if;
+    var Next: array of T := array.CreateFilled(NextCap, Item);
+    for I: int64 := 0 to Offset - 1 do
+      Next[I] := Values.Tail[I];
+    end for;
+
+    Values.Tail := Next;
     return;
   end if;
 
+  const InitialFull: boolean := Values.Reserved >= LeafSize;
   if Index = Values.Reserved then
     Values.Reserved := Index + LeafSize;
   end if;
 
   if Index = Values.FullCount then
-    Values.Tail := [Item];
+    Values.Tail := if InitialFull or (Values.FullCount > 0) then
+      array.CreateFilled(LeafSize, Item)
+    else
+      [Item]
+    end if;
     return;
   end if;
 
-  const Offset: int64 := Values.FullCount;
-  if (Offset and ((1 shl Values.PageShift) - 1)) = 0 then
+  const Full: int64 := Values.FullCount;
+  if (Full and ((1 shl Values.PageShift) - 1)) = 0 then
     if Values.Pages.Length() >= PageLimit(Values.PageShift) then
       GrowPages(var Values);
     end if;
 
     Values.Pages := Values.Pages + [[Values.Tail]];
   else
-    const Root: int64 := Offset shr Values.PageShift;
+    const Root: int64 := Full shr Values.PageShift;
     Values.Pages[Root] := Values.Pages[Root] + [Values.Tail];
   end if;
 
-  Values.FullCount := Offset + LeafSize;
-  Values.Tail := [Item];
+  Values.FullCount := Full + LeafSize;
+  Values.Tail := array.CreateFilled(LeafSize, Item);
 end procedure;
 
 // Return the value of type T at the zero-based Index in Values.
@@ -179,8 +204,7 @@ begin
     return None;
   end if;
 
-  Values.Count := Values.Count - 1;
-  if Values.Tail.Length() = 0 then
+  if Values.Count = Values.FullCount then
     const FullCount: int64 := Values.FullCount - LeafSize;
     Values.FullCount := FullCount;
     const Shift: int64 := Values.PageShift;
@@ -193,9 +217,16 @@ begin
       Values.Pages[Root] := Native.Array_SliceCopy(Values.Pages[Root], 0, Mid);
     end if;
   end if;
-  const Last: int64 := Values.Tail.Length() - 1;
+
+  Values.Count := Values.Count - 1;
+  const Last: int64 := Values.Count - Values.FullCount;
   const Item: T := Values.Tail[Last];
-  Values.Tail := Native.Array_SliceCopy(Values.Tail, 0, Last);
+  if Last = 0 then
+    Values.Tail := [];
+  else
+    Values.Tail[Last] := Values.Tail[0];
+  end if;
+
   return Some(Item);
 end function;
 
@@ -207,7 +238,11 @@ begin
   end if;
 
   if Values.FullCount = 0 then
-    return Values.Tail;
+    if Values.Tail.Length() = Values.Count then
+      return Values.Tail;
+    end if;
+
+    return Native.Array_SliceCopy(Values.Tail, 0, Values.Count);
   end if;
 
   // Fill the result once instead of merging pairs of pages into temporary arrays.
@@ -358,8 +393,9 @@ begin
     end for;
   end for;
 
-  for Item: T in Values.Tail do
-    State := Combine(State, Item);
+  const TailCount: int64 := Values.Count - Values.FullCount;
+  for I: int64 := 0 to TailCount - 1 do
+    State := Combine(State, Values.Tail[I]);
   end for;
 
   return State;

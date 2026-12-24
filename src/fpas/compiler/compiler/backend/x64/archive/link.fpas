@@ -17,10 +17,18 @@ begin
   const TextCount: int64 := Archive.Selected.Texts.Length();
   const FirstText: int64 := Prog.Strings.Length() - TextCount;
   const Id: int64 := cast Routine as int64;
-  if (Id < 0) or (Id >= Archive.Selected.Members.Length()) then
-    return 'missing runtime archive member';
-  end if;
-  const Item: Archive.Member := Archive.Selected.Members[Id];
+  var Item: Archive.Member := Archive.Member(
+    Name := [],
+    Entry := 0,
+    Returned := 0,
+    Parameters := []
+  );
+  case Archive.LoadMember(Id) of
+    when Ok(const Loaded: Archive.Member):
+      Item := Loaded;
+    when Error(const Reason: string):
+      return Reason;
+  end case;
   const Base: uint64 := Code.Get(State, Code.RuntimeBytes);
   if cast Item.Storage as uint64 > cast 16777216 as uint64 - Base then
     return 'runtime data exceeds its size limit';

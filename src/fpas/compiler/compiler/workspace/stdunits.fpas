@@ -4,31 +4,44 @@ unit Compiler.Workspace.StdUnits;
 
 uses Std.Collections.Arrays as Arrays;
 
-uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
 
 // Filename of the prebuilt standard-library semantic bundle stored inside a standard-library root.
 public const FileName: string := 'std.units';
 
-const Magic: array of uint8 := 'FPASSTDU2'.ToUtf8Bytes();
+const Magic: array of uint8 := 'FPASSTDU4'.ToUtf8Bytes();
 const DigestLength: int64 := 40;
 const MaxBytes: int64 := 67108864;
 
-// One encoded unit payload stored in a prebuilt std.units bundle.
+// One encoded unit stored in a prebuilt std.units bundle, split into interface and lazy body.
 public type UnitEntry = record
   // Normalized POSIX path relative to the standard-library root.
   public RelPath: string;
   // Length-prefixed SHA-256 digest of the raw source file bytes.
   public SourceDigest: array of uint8;
-  // Encoded semantic cache payload for the bundle's payload version.
-  public Payload: array of uint8;
+  // Encoded interface payload read eagerly on every warm build.
+  public InterfacePayload: array of uint8;
+  // Encoded full syntax and checked body payload sliced only on demand.
+  public BodyPayload: array of uint8;
+end record;
+
+// Interface payload bytes and deferred body byte range returned by LookupInterface.
+public type InterfaceHit = record
+  // Encoded interface payload bytes for this unit.
+  public InterfaceBytes: array of uint8;
+  // Absolute byte offset of the unit's body payload inside BundleIndex.Raw.
+  public BodyOffset: int64;
+  // Byte length of the unit's body payload inside BundleIndex.Raw.
+  public BodySize: int64;
 end record;
 
 type Location = record
-  public Offset: int64;
-  public Size: int64;
+  public InterfaceOffset: int64;
+  public InterfaceSize: int64;
+  public BodyOffset: int64;
+  public BodySize: int64;
   public SourceDigest: array of uint8;
-  public PayloadDigest: array of uint8;
 end record;
 
 // In-memory table of contents for a lazily sliced std.units bundle.
@@ -67,21 +80,24 @@ begin
   for Item: UnitEntry in Units do
     Stream.Text(var Out, Item.RelPath);
     Stream.Frame(var Out, Item.SourceDigest);
-    Stream.Frame(var Out, Fingerprints.ContentDigest(Item.Payload));
-    Stream.Number(var Out, Item.Payload.Length());
+    Stream.Number(var Out, Item.InterfacePayload.Length());
+    Stream.Number(var Out, Item.BodyPayload.Length());
   end for;
 
   for Item: UnitEntry in Units do
-    Stream.Append(var Out, Item.Payload);
+    Stream.Append(var Out, Item.InterfacePayload);
+    Stream.Append(var Out, Item.BodyPayload);
   end for;
 
+  const Body: array of uint8 := Stream.Finish(Out);
+  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
   return Stream.Finish(Out);
 end function;
 
-// Return the validated bundle index in Data, or None for a malformed header or table.
+// Return the validated bundle index in Data, or None for a malformed header, table, or checksum.
 public function Open(Data: array of uint8): option of BundleIndex;
 begin
-  if (Data.Length() < Magic.Length()) or (Data.Length() > MaxBytes) then
+  if (Data.Length() < Magic.Length() + 4) or (Data.Length() > MaxBytes) then
     return None;
   end if;
 
@@ -90,6 +106,11 @@ begin
       return None;
     end if;
   end for;
+
+  const PayloadLimit: int64 := Data.Length() - 4;
+  if RawWire.Checksum(Data, 0, PayloadLimit) <> RawWire.ReadWord(Data, PayloadLimit) then
+    return None;
+  end if;
 
   var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
   const PayloadVersion: string := Stream.ReadText(var Inp);
@@ -109,23 +130,28 @@ begin
   for I: int64 := 0 to UnitCount - 1 do
     const RelPath: string := Stream.ReadText(var Inp);
     const SourceDigest: array of uint8 := Stream.ReadFrame(var Inp);
-    const PayloadDigest: array of uint8 := Stream.ReadFrame(var Inp);
-    const Size: int64 := Stream.ReadNumber(var Inp);
+    const IfaceSize: int64 := Stream.ReadNumber(var Inp);
+    const BodySize: int64 := Stream.ReadNumber(var Inp);
     if not Inp.Valid or (RelPath = '') or (RelPath in Entries)
-      or (SourceDigest.Length() <> DigestLength) or (PayloadDigest.Length() <> DigestLength)
-      or (Size <= 0) or (Size > Data.Length() - Extent)
+      or (SourceDigest.Length() <> DigestLength)
+      or (IfaceSize <= 0) or (BodySize <= 0)
+      or (IfaceSize > PayloadLimit - Extent)
+      or (BodySize > PayloadLimit - Extent - IfaceSize)
     then
       return None;
     end if;
 
     Entries[RelPath] := Location(
-      Offset := Extent, Size := Size,
-      SourceDigest := SourceDigest, PayloadDigest := PayloadDigest
+      InterfaceOffset := Extent,
+      InterfaceSize := IfaceSize,
+      BodyOffset := Extent + IfaceSize,
+      BodySize := BodySize,
+      SourceDigest := SourceDigest
     );
-    Extent := Extent + Size;
+    Extent := Extent + IfaceSize + BodySize;
   end for;
 
-  if not Inp.Valid or (Extent <> Data.Length() - Inp.Offset) then
+  if not Inp.Valid or (Extent <> PayloadLimit - Inp.Offset) then
     return None;
   end if;
 
@@ -142,12 +168,12 @@ begin
   );
 end function;
 
-// Return the payload for RelPosixPath in Index if SourceDigest and the payload checksum match.
-public function Lookup(
+// Return the interface payload and deferred body range for RelPosixPath when SourceDigest matches.
+public function LookupInterface(
   Index: BundleIndex;
   RelPosixPath: string;
   SourceDigest: array of uint8
-): option of array of uint8;
+): option of InterfaceHit;
 begin
   if not (RelPosixPath in Index.Entries) then
     return None;
@@ -158,12 +184,31 @@ begin
     return None;
   end if;
 
-  const Payload: array of uint8 := Arrays.Slice(Index.Raw, Index.Base + Item.Offset, Item.Size);
-  if Fingerprints.ContentDigest(Payload) <> Item.PayloadDigest then
+  return Some(
+    InterfaceHit(
+      InterfaceBytes := Arrays.Slice(
+        Index.Raw,
+        Index.Base + Item.InterfaceOffset,
+        Item.InterfaceSize
+      ),
+      BodyOffset := Index.Base + Item.BodyOffset,
+      BodySize := Item.BodySize
+    )
+  );
+end function;
+
+// Slice a previously located body byte range from Index on demand.
+public function SliceRange(
+  Index: BundleIndex;
+  Offset: int64;
+  Size: int64
+): option of array of uint8;
+begin
+  if (Offset < 0) or (Size <= 0) or (Offset > Index.Raw.Length() - Size) then
     return None;
   end if;
 
-  return Some(Payload);
+  return Some(Arrays.Slice(Index.Raw, Offset, Size));
 end function;
 
 end unit;

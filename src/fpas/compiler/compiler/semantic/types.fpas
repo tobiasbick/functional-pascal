@@ -77,12 +77,44 @@ public type Table = record
   public Pages: array of array of TypeInfo := [];
   public Count: int64 := 0;
   public Keys: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  // Fast integer-keyed caches for plain one-part and two-part structural shapes.
+  public UnaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public BinaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   // Scalar IDs follow first-use order within this table.
   public Scalars: dict of string to int64 := [:];
 end record;
 
 // Unresolved or indeterminate type information.
 public const Pending: int64 := 0;
+
+function TagCode(Tag: Kind): int64;
+begin
+  return case Tag of
+    when Kind.Unknown: 0;
+    when Kind.VoidValue: 1;
+    when Kind.BoolValue: 2;
+    when Kind.TextValue: 3;
+    when Kind.IntegerValue: 4;
+    when Kind.FractionValue: 5;
+    when Kind.ArrayValue: 6;
+    when Kind.DictionaryValue: 7;
+    when Kind.OptionValue: 8;
+    when Kind.ResultValue: 9;
+    when Kind.ForeignPointer: 10;
+    when Kind.RecordValue: 11;
+    when Kind.EnumValue: 12;
+    when Kind.ErrorValue: 13;
+    when Kind.DistinctValue: 14;
+    when Kind.SubrangeValue: 15;
+    when Kind.OpaqueValue: 16;
+    when Kind.Callable: 17;
+    when Kind.TypeParameter: 18;
+    when Kind.Instance: 19;
+    when Kind.AddressValue: 20;
+    when Kind.CharValue: 21;
+    when Kind.ConstraintValue: 22;
+  end case;
+end function;
 
 function Code(Tag: Kind): string;
 begin
@@ -217,9 +249,45 @@ const BlankTypePage: array of TypeInfo := array.CreateFilled(256, UnknownType);
 // Return the existing or newly added ID for Shape in Store.
 public function Intern(var Store: Table; Shape: TypeInfo): int64;
 begin
+  const PlainMeta: boolean := (Shape.Name = '') and (Shape.Declaration < 0)
+    and (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
+    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds
+    and (Shape.Bound = Constraint.Unconstrained);
+  var FastKind: int64 := 0;
+  var FastKey: int64 := 0;
+  if PlainMeta then
+    if (Shape.Parts.Length() = 1) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4294967296) then
+      FastKind := 1;
+      FastKey := (TagCode(Shape.Tag) shl 32) or Shape.Parts[0];
+      case Maps.TryGet(Store.UnaryPlain, FastKey) of
+        when Some(const Existing: int64):
+          return Existing;
+        when None:
+          null;
+      end case;
+    elsif (Shape.Parts.Length() = 2) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4194304)
+      and (Shape.Parts[1] >= 0) and (Shape.Parts[1] < 4194304)
+    then
+      FastKind := 2;
+      FastKey := (TagCode(Shape.Tag) shl 44) or (Shape.Parts[0] shl 22) or Shape.Parts[1];
+      case Maps.TryGet(Store.BinaryPlain, FastKey) of
+        when Some(const Existing: int64):
+          return Existing;
+        when None:
+          null;
+      end case;
+    end if;
+  end if;
+
   const Identity: string := Key(Shape);
   case Maps.TryGet(Store.Keys, Identity) of
     when Some(const Existing: int64):
+      if FastKind = 1 then
+        Maps.Set(var Store.UnaryPlain, FastKey, Existing);
+      elsif FastKind = 2 then
+        Maps.Set(var Store.BinaryPlain, FastKey, Existing);
+      end if;
+
       return Existing;
     when None:
       null;
@@ -233,6 +301,12 @@ begin
   Store.Pages[Page][Id and 255] := Shape;
   Store.Count := Id + 1;
   Maps.Set(var Store.Keys, Identity, Id);
+  if FastKind = 1 then
+    Maps.Set(var Store.UnaryPlain, FastKey, Id);
+  elsif FastKind = 2 then
+    Maps.Set(var Store.BinaryPlain, FastKey, Id);
+  end if;
+
   return Id;
 end function;
 

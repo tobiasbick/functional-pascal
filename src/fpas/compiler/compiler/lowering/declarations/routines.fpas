@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Declarations.Routines;
 
+uses Std.Text.Format as Format;
+
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Compound as Compound;
@@ -114,7 +116,13 @@ begin
     const IsFunction: boolean := Item.Modifier = 'function';
     const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
     if IsGeneric then
-      const Slot: int64 := Templates.RegisterGenericRoutine(Tree, Item, Qualifier, IsFunction);
+      const Slot: int64 := Templates.RegisterGenericRoutine(
+        Tree,
+        NodeId,
+        Item,
+        Qualifier,
+        IsFunction
+      );
       const Index: int64 := 0 - Slot - 1;
       Generics.GenericRoutines[Index] := Generics.GenericRoutines[Index] with
         IsNested := true;
@@ -136,6 +144,24 @@ begin
       false
     );
     const Slot: int64 := ImageRoutines.ReserveFunction();
+    if Generics.TypeBindings.Length() = 0 then
+      ImageRoutines.SetObjectUnit(
+        [Slot],
+        Generics.CurrentOwnerUnit(UnitSymbols.ActiveUnit(), 0),
+        0
+      );
+    elsif (Generics.ActiveRoutineOrigin.Key <> '') and (Generics.ActiveOwnerUnit <> '') then
+      Generics.RecordRoutineOrigin(
+        Slot,
+        Generics.GenericOrigin(
+          Key := Generics.ActiveRoutineOrigin.Key + '#n' + Format.Int64(
+            NodeId, Format.Radix.Decimal
+          ),
+          Arguments := Generics.ActiveRoutineOrigin.Arguments
+        )
+      );
+      ImageRoutines.SetObjectUnit([Slot], Generics.ActiveOwnerUnit, 0);
+    end if;
 
     Bindings.Declare(Heading.Name, Heading.Start, Sym.Symbol.Routine(Slot));
     RoutineSymbols.RecordRoutine(
@@ -223,6 +249,9 @@ procedure CompileRoutineBody(
 begin
   Origin.At(Heading.Start);
   const Scoped: string := UnitSymbols.ScopedName(FullName);
+  if ImageRoutines.FunctionAt(Slot).ObjectUnit <> '' then
+    ImageRoutines.RecordSlotName(Scoped, Slot);
+  end if;
   const Name: array of uint8 := Scoped.ToUtf8Bytes();
   const Signature: int64 := ImageTypes.SignatureWithModes(
     Heading.ResultType,
@@ -372,6 +401,34 @@ begin
     Item.StartByte
   );
   const Slot: int64 := ImageRoutines.ReserveFunction();
+  const ConcreteClosure: boolean := Generics.TypeBindings.Length() = 0;
+  const GenericClosure: boolean := not ConcreteClosure
+    and (Generics.ActiveRoutineOrigin.Key <> '')
+    and (Generics.ActiveOwnerUnit <> '');
+  if ConcreteClosure then
+    const ClosureUnit: string := Generics.CurrentOwnerUnit(UnitSymbols.ActiveUnit(), 0);
+    Generics.RecordRoutineOrigin(
+      Slot,
+      Generics.GenericOrigin(
+        Key := ClosureUnit + '#c' + Format.Int64(NodeId, Format.Radix.Decimal),
+        Arguments := []
+      )
+    );
+    ImageRoutines.SetObjectUnit([Slot], ClosureUnit, 0);
+  elsif GenericClosure then
+    Generics.RecordRoutineOrigin(
+      Slot,
+      Generics.GenericOrigin(
+        Key := Generics.ActiveRoutineOrigin.Key + '#c' + Format.Int64(
+          NodeId, Format.Radix.Decimal
+        ),
+        Arguments := Generics.ActiveRoutineOrigin.Arguments
+      )
+    );
+    ImageRoutines.SetObjectUnit([Slot], Generics.ActiveOwnerUnit, 0);
+  end if;
+
+  const ClosureName: string := 'closure';
   const SigType: int64 := ImageTypes.SignatureWithModes(
     Heading.ResultType,
     Heading.ParamTypes,
@@ -383,7 +440,7 @@ begin
   const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
   const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
 
-  CompileRoutineBody(Tree, Item, 'closure', Heading, IsFunction, Slot, Captures, false);
+  CompileRoutineBody(Tree, Item, ClosureName, Heading, IsFunction, Slot, Captures, false);
 
   Sym.ResumeFrameScope(SavedScope);
   Loops.ResumeLoops(SavedLoops);

@@ -178,17 +178,16 @@ begin
   end if;
   const Name: Nodes.Node := Syntax.Read(Tree, Reference);
   const Spelling: string := Name.Name;
-  const Info: Model.Expression := Context.Expression(Reference);
-  // A retired unit keeps its checked top-level symbols but releases expression pages.
+  // A retired or body-deferred unit keeps its checked top-level symbols without loading expressions.
   // Its private library belongs to the declaration's unit even when a caller uses the same name.
   const World: Model.WorkspaceSemantics := Context.Workspace();
   const Owner: Model.UnitSemantics := World.Units[Context.UnitId()];
-  const LibraryId: int64 := if Info.SymbolId >= 0 then
-    Info.SymbolId
-  elsif Spelling in Owner.TopLevel then
+  const LibraryId: int64 := if (Model.HasPendingBody(Owner) or (Owner.Expressions.Length() =
+    0)) and (Spelling in Owner.TopLevel)
+  then
     Owner.TopLevel[Spelling]
   else
-    -1
+    Context.Expression(Reference).SymbolId
   end if;
   if (LibraryId < 0) or (Model.SymbolAt(World, LibraryId).Kind <> Model.SymbolKind.LibraryName) then
     Origin.FailAt(Name.StartByte, 'Missing checked C library binding for ' + Spelling);

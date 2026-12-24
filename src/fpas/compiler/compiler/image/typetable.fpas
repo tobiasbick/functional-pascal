@@ -24,6 +24,8 @@ public type Entry = record
   public HasCallable: boolean := false;
   // True if a member can refer to an unfinished or recursive descriptor.
   public Deferred: boolean := false;
+  // True until DefineFields or DefineVariants populates this reserved nominal descriptor.
+  public Unfinished: boolean := false;
 end record;
 
 const PageSize: int64 := 64;
@@ -43,6 +45,12 @@ begin
   else
     Pages[Index div PageSize][Index mod PageSize]
   end if;
+end function;
+
+// Return the number of registered descriptors currently in the table.
+public function DescriptorCount(): int64;
+begin
+  return Count;
 end function;
 
 // Return the type that stores values of Id, resolving distinct types and subranges.
@@ -167,6 +175,7 @@ begin
   if Kind = Wire.KindRecord then
     var Value: Entry := RecordLayout(Name, [], [], Owns, HasCallable);
     Value.Deferred := Deferred;
+    Value.Unfinished := true;
     return Add(Value);
   end if;
 
@@ -176,7 +185,7 @@ begin
         Kind := Program.KindEnum, Name := cast Name as uint64,
         First := cast Flavor as uint64
       ), Kind := Kind, Second := Flavor,
-      Owns := Owns, HasCallable := HasCallable, Deferred := Deferred
+      Owns := Owns, HasCallable := HasCallable, Deferred := Deferred, Unfinished := true
     )
   );
 end function;
@@ -188,6 +197,7 @@ begin
   Item.Desc.FieldNames := Names;
   Item.Desc.FieldTypes := Fields;
   Item.Deferred := false;
+  Item.Unfinished := false;
   for Field: uint64 in Fields do
     IncludeMember(var Item, cast Field as int64);
   end for;
@@ -209,6 +219,7 @@ begin
   Item.First := Variants.Length();
   Item.Second := Flavor;
   Item.Deferred := false;
+  Item.Unfinished := false;
   for Variant: Program.VariantDesc in Variants do
     for Field: uint64 in Variant.FieldTypes do
       IncludeMember(var Item, cast Field as int64);
@@ -249,20 +260,23 @@ begin
     return false;
   end if;
 
-  const Root: Entry := Read(Id);
-  if not Root.Deferred then
-    return if Callable then
-      Root.HasCallable
-    else
-      Root.Owns
-    end if;
+  var Root: Entry := Read(Id);
+  if (Callable and Root.HasCallable) or (not Callable and Root.Owns) then
+    return true;
   end if;
 
-  // A shared or recursive member needs only one visit per search. A later search can see
-  // new fields after a forward declaration has been completed.
+  if not Root.Deferred then
+    return false;
+  end if;
+
+  // A shared or recursive member needs only one visit per search. When every reached nominal
+  // descriptor is finished, cache both properties so later queries stay O(1).
   var Pending: ArrayList.Buffer of uint64 := ArrayList.Empty();
   ArrayList.Append(var Pending, cast Id as uint64);
   var Seen: dict of int64 to boolean := [:];
+  var SawUnfinished: boolean := false;
+  var FoundOwns: boolean := Root.Owns;
+  var FoundCallable: boolean := Root.HasCallable;
   var Next: int64 := 0;
   while Next < ArrayList.Length(Pending) do
     const Current: int64 := cast ArrayList.Get(Pending, Next) as int64;
@@ -272,8 +286,10 @@ begin
     end if;
 
     const Item: Entry := Read(Current);
-    if (Callable and Item.HasCallable) or (not Callable and Item.Owns) then
-      return true;
+    FoundOwns := FoundOwns or Item.Owns;
+    FoundCallable := FoundCallable or Item.HasCallable;
+    if Item.Unfinished then
+      SawUnfinished := true;
     end if;
 
     if not Item.Deferred then
@@ -292,7 +308,27 @@ begin
     end if;
   end while;
 
-  return false;
+  if FoundOwns then
+    Root.Owns := true;
+  end if;
+
+  if FoundCallable then
+    Root.HasCallable := true;
+  end if;
+
+  if not SawUnfinished then
+    Root.Deferred := false;
+  end if;
+
+  if FoundOwns or FoundCallable or not SawUnfinished then
+    Save(Id, Root);
+  end if;
+
+  return if Callable then
+    FoundCallable
+  else
+    FoundOwns
+  end if;
 end function;
 
 // Preserve the final resource property for callback captures after SSA copy elimination.

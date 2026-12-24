@@ -22,12 +22,16 @@ public type Member = record
   public Returned: int64;
   // Primitive parameter type IDs in call order.
   public Parameters: array of int64;
-  // Encoded instructions with local branches resolved.
-  public Code: array of uint8;
+  // Encoded instructions with local branches resolved (decoded lazily when BodyLength > 0).
+  public Code: array of uint8 := [];
   // Bytes of aligned writable storage owned by this member.
-  public Storage: int64;
+  public Storage: int64 := 0;
   // Fixups in groups of four words: site, kind, target, and auxiliary index.
-  public Links: array of int64;
+  public Links: array of int64 := [];
+  // Byte offset of the encoded Code and Links inside Contents.Raw, or zero when already decoded.
+  public BodyOffset: int64 := 0;
+  // Byte length of the encoded Code and Links inside Contents.Raw, or zero when already decoded.
+  public BodyLength: int64 := 0;
 end record;
 
 // Target-specific runtime code and its archive-local symbol tables.
@@ -38,6 +42,8 @@ public type Contents = record
   public Texts: array of array of uint8 := [];
   // Members in deterministic symbol order.
   public Members: array of Member := [];
+  // Complete archive bytes backing lazy per-member decoding.
+  public Raw: array of uint8 := [];
 end record;
 
 // Runtime archive used by the active native build.
@@ -72,6 +78,41 @@ begin
   return Ok(true);
 end function;
 
+// Return member Id with its Code and Links decoded, caching the decoded body in Selected.
+public function LoadMember(Id: int64): result of (Member, string);
+begin
+  if (Id < 0) or (Id >= Selected.Members.Length()) then
+    return Error('missing runtime archive member');
+  end if;
+
+  const Item: Member := Selected.Members[Id];
+  if Item.Code.Length() > 0 then
+    return Ok(Item);
+  end if;
+
+  if (Item.BodyLength <= 0) or (Item.BodyOffset < 0)
+    or (Item.BodyOffset + Item.BodyLength > Selected.Raw.Length())
+  then
+    return Error('invalid runtime archive member');
+  end if;
+
+  var Inp: Stream.Reader := Stream.Reader(Data := Selected.Raw, Offset := Item.BodyOffset);
+  const Code: array of uint8 := Stream.ReadFrame(var Inp);
+  const Links: array of int64 := Stream.ReadNumbers(var Inp);
+  if not Inp.Valid or (Inp.Offset <> Item.BodyOffset + Item.BodyLength)
+    or (Code.Length() = 0) or (Links.Length() mod 4 <> 0)
+  then
+    return Error('invalid runtime archive member');
+  end if;
+
+  const Decoded: Member := Item with
+    Code := Code;
+    Links := Links;
+  end with;
+  Selected.Members[Id] := Decoded;
+  return Ok(Decoded);
+end function;
+
 // Return whether Name and Path identify the same unit that supplied the archived routines.
 public function SharedUnit(Name: string; Path: string): boolean;
 begin
@@ -81,12 +122,22 @@ end function;
 
 function Magic(): string;
 begin
-  return 'FPAS ARC archive 1 ' + Target.HostTarget();
+  return 'FPAS ARC archive 2 ' + Target.HostTarget();
 end function;
 
-// Encode LibraryData for this toolchain ABI and target, with a content digest.
+// Encode LibraryData for this toolchain ABI and target, with a content digest and member TOC.
 public function Encode(LibraryData: Contents): array of uint8;
 begin
+  var Bodies: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  ArrayList.Reserve(var Bodies, LibraryData.Members.Length());
+  for Item: Member in LibraryData.Members do
+    var BodyOut: Stream.Writer := Stream.Writer();
+    Stream.Frame(var BodyOut, Item.Code);
+    Stream.Numbers(var BodyOut, Item.Links);
+    ArrayList.Append(var Bodies, Stream.Finish(BodyOut));
+  end for;
+
+  const EncodedBodies: array of array of uint8 := ArrayList.Finish(Bodies);
   var Out: Stream.Writer := Stream.Writer();
   Stream.Text(var Out, Magic());
   Stream.Number(var Out, LibraryData.Units.Length());
@@ -101,15 +152,20 @@ begin
   end for;
 
   Stream.Number(var Out, LibraryData.Members.Length());
-  for Item: Member in LibraryData.Members do
+  for I: int64 := 0 to LibraryData.Members.Length() - 1 do
+    const Item: Member := LibraryData.Members[I];
     Stream.Frame(var Out, Item.Name);
     Stream.Number(var Out, Item.Entry);
     Stream.Number(var Out, Item.Returned);
     Stream.Numbers(var Out, Item.Parameters);
     Stream.Number(var Out, Item.Storage);
-    Stream.Frame(var Out, Item.Code);
-    Stream.Numbers(var Out, Item.Links);
+    Stream.Number(var Out, EncodedBodies[I].Length());
   end for;
+
+  for BodyBytes: array of uint8 in EncodedBodies do
+    Stream.Append(var Out, BodyBytes);
+  end for;
+
   const Payload: array of uint8 := Stream.Finish(Out);
   var File: Stream.Writer := Stream.Writer();
   Stream.Wide(var File, RawWire.Checksum(Payload, 0, Payload.Length()));
@@ -117,7 +173,8 @@ begin
   return Stream.Finish(File);
 end function;
 
-// Read Data after checking its target, format, digest, and member boundaries.
+// Read Data after checking its target, format, digest, and member table of contents.
+// Member machine code and fixup tables decode lazily via LoadMember.
 public function Decode(Data: array of uint8): result of (Contents, string);
 begin
   var Inp: Stream.Reader := Stream.Reader(Data := Data);
@@ -145,6 +202,7 @@ begin
 
     Units[Name] := Path;
   end for;
+
   var Texts: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const Count: int64 := Stream.Count(var Inp);
   for Index: int64 := 1 to Count do
@@ -153,18 +211,21 @@ begin
       return Error('invalid runtime archive string');
     end if;
   end for;
+
   var Members: ArrayList.Buffer of Member := ArrayList.Empty();
   const Total: int64 := Stream.Count(var Inp);
+  ArrayList.Reserve(var Members, Total);
+  var ExpectedBody: int64 := 0;
   for Index: int64 := 1 to Total do
     const Name: array of uint8 := Stream.ReadFrame(var Inp);
     const Entry: int64 := Stream.Index(var Inp, Contracts.RuntimeEntryResolveObject + 1);
     const Returned: int64 := Stream.Index(var Inp, 19);
     const Params: array of int64 := Stream.ReadNumbers(var Inp);
     const Storage: int64 := Stream.ReadNumber(var Inp);
-    const Code: array of uint8 := Stream.ReadFrame(var Inp);
-    const Links: array of int64 := Stream.ReadNumbers(var Inp);
-    if not Inp.Valid or Name.Length() = 0 or Code.Length() = 0 or Storage < 0
-      or Storage > 16777216 or Storage mod 8 <> 0 or Links.Length() mod 4 <> 0
+    const BodyLength: int64 := Stream.ReadNumber(var Inp);
+    if not Inp.Valid or (Name.Length() = 0) or (Storage < 0)
+      or (Storage > 16777216) or (Storage mod 8 <> 0)
+      or (BodyLength <= 0) or (BodyLength > Data.Length() - ExpectedBody)
     then
       return Error('invalid runtime archive member');
     end if;
@@ -178,17 +239,30 @@ begin
     ArrayList.Append(
       var Members, Member(
         Name := Name, Entry := Entry, Returned := Returned,
-        Parameters := Params, Storage := Storage, Code := Code, Links := Links
+        Parameters := Params, Storage := Storage,
+        BodyOffset := ExpectedBody, BodyLength := BodyLength
       )
     );
+    ExpectedBody := ExpectedBody + BodyLength;
   end for;
 
-  if not Stream.Done(Inp) or Total = 0 then
+  if not Inp.Valid or (Total = 0) or (Data.Length() - Inp.Offset <> ExpectedBody) then
     return Error('incomplete runtime archive');
   end if;
 
+  const BodyBase: int64 := Inp.Offset;
+  var Resolved: array of Member := ArrayList.Finish(Members);
+  for I: int64 := 0 to Resolved.Length() - 1 do
+    Resolved[I].BodyOffset := BodyBase + Resolved[I].BodyOffset;
+  end for;
+
   return Ok(
-    Contents(Units := Units, Texts := ArrayList.Finish(Texts), Members := ArrayList.Finish(Members))
+    Contents(
+      Units := Units,
+      Texts := ArrayList.Finish(Texts),
+      Members := Resolved,
+      Raw := Data
+    )
   );
 end function;
 

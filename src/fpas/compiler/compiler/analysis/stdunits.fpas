@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
+uses Std.Text.Format as Format;
 
 uses Compiler.Analysis.CheckCache as CheckCache;
 uses Compiler.Project.Manifest as Manifest;
@@ -14,6 +15,7 @@ uses Compiler.Semantic.Driver.Cache as SemanticCache;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire as RawWire;
 uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Files as SourceFiles;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
@@ -87,6 +89,7 @@ begin
   end for;
 
   Driver.FinishValidation(var State);
+  Driver.FinishEffects(var State);
   const Report: Driver.Report := Driver.Problems(State, 1);
   if Report.Problems.Length() > 0 then
     return Error(Report.Problems[0].Message);
@@ -133,12 +136,23 @@ begin
     Item.FlowValidated := true;
     State.Units[Id] := Item;
     const Saved: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
-    const Payload: array of uint8 := SemanticCache.EncodePayload(
+    const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(
+      State,
+      Item,
+      Saved,
+      true
+    );
+    const BodyTag: string := Format.Int64(
+      RawWire.Checksum(BodyPayload, 0, BodyPayload.Length()),
+      Format.Radix.Hexadecimal
+    );
+    const InterfacePayload: array of uint8 := SemanticCache.EncodeInterfacePayload(
       State,
       Item,
       Saved,
       Own,
       Dependencies,
+      BodyTag,
       true
     );
     ArrayList.Append(
@@ -146,7 +160,8 @@ begin
       WorkspaceStdUnits.UnitEntry(
         RelPath := RelPath,
         SourceDigest := SourceDigest,
-        Payload := Payload
+        InterfacePayload := InterfacePayload,
+        BodyPayload := BodyPayload
       )
     );
   end for;

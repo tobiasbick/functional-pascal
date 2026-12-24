@@ -205,6 +205,8 @@ public type Routine = record
   public Omitted: boolean := false;
   // Declaring unit for a stable source declaration. Empty for program and generated routines.
   public ObjectUnit: string := '';
+  // True when a prebuilt unit object supplies machine code and SSA lowering was skipped.
+  public Prebuilt: boolean := false;
   // Runtime entry ID (1..EntryMax), or zero if unbound.
   public Entry: uint64 := 0;
   // Typed SSA graph of the routine body, or an empty graph for archived SDK routines.
@@ -241,6 +243,8 @@ public type Module = record
   public Types: array of TypeDesc := [];
   // Generic instance origins by type ID for relocatable objects.
   public GenericOrigins: dict of int64 to GenericOrigin := [:];
+  // Generic routine origins by routine slot for relocatable objects.
+  public RoutineGenericOrigins: dict of int64 to GenericOrigin := [:];
   // Decoded constant pool entries.
   public Constants: array of Constant := [];
   // Global variable descriptors.

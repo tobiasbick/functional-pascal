@@ -309,7 +309,8 @@ begin
   var PublicFields: array of boolean := [];
   var Child: int64 := Decl.FirstChild;
   while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    const FieldId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, FieldId);
     Child := Item.NextSibling;
     if Item.Tag = Nodes.Kind.Method then
       Origin.FailAt(Item.NameStart, 'Annotations cannot declare methods');
@@ -334,7 +335,7 @@ begin
       TypeNodeId := Syntax.Read(Tree, TypeNodeId).NextSibling;
     end while;
 
-    const Element: int64 := TypeSyntax.TypeOf(TypeNodeId);
+    const Element: int64 := TypeSyntax.DeclarationType(FieldId, TypeNodeId, false);
     if not (Element in [Wire.StringType, Wire.BooleanType, Wire.Int64Type]) then
       Origin.FailAt(Item.NameStart, 'Annotation elements require string, boolean or int64');
     end if;

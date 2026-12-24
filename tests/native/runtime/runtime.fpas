@@ -162,14 +162,15 @@ begin
   Harness.Run(Home, 'fixture.exe', ['first'], 1, '', [Trap, 'float64_pairs.fpas:9)']);
   Harness.Run(Home, 'fixture.exe', ['second'], 1, '', [Trap, 'float64_pairs.fpas:10)']);
 
-  // Check ADDPD, MULPD and SUBPD with a register operand and MXCSR restoration.
+  // Check packed ADDPD, MULPD and SUBPD with a register operand.
+  // Standalone executables without foreign calls initialize MXCSR once at startup.
   const Image: array of uint8 := File.ReadBytes(
     Harness.Join(Home, 'fixture.exe')
   ).Unwrap();
   var Found: array of uint8 := [];
-  for I: int64 := 0 to Image.Length() - 7 do
+  for I: int64 := 0 to Image.Length() - 4 do
     if (Image[I] = $66) and (Image[I + 1] = $0f) and (Image[I + 3] >= $c0)
-      and (Image[I + 4] = $0f) and (Image[I + 5] = $ae) and (Image[I + 6] = $14)
+      and (Image[I + 3] <= $c5)
     then
       Found := Found + [Image[I + 2]];
     end if;

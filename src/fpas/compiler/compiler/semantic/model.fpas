@@ -3,6 +3,7 @@
 unit Compiler.Semantic.Model;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Types as Types;
@@ -210,6 +211,20 @@ public type UnitInterface = record
   public Exports: dict of string to int64 := [:];
 end record;
 
+// Location of a unit's deferred full syntax tree and checked body tables.
+public type DeferredBody = record
+  // Companion .body-1 path on disk, or empty when backed by a std.units slice.
+  public Path: string := '';
+  // Expected owner path, tool context, source digest, and payload tag for disk verification.
+  public Owner: string := '';
+  public Tool: string := '';
+  public SourceDigest: array of uint8 := [];
+  public Tag: string := '';
+  // Byte range inside the active std.units bundle, or negative when unused.
+  public BundleOffset: int64 := -1;
+  public BundleSize: int64 := 0;
+end record;
+
 // The source and results of analysis for one unit or program.
 public type UnitSemantics = record
   // Stable unit ID and the source document and tree.
@@ -245,6 +260,7 @@ public type UnitSemantics = record
   // References in source traversal order, in pages of 32.
   public References: array of array of RefRecord := [];
   public ReferenceTail: array of RefRecord := [];
+  public ReferenceTailCount: int64 := 0;
   public SymbolBuffer: ArrayList.Buffer of int64 := ArrayList.Empty();
   // Direct host effects and calls subject to contract restrictions.
   public HostEffects: array of EffectUse := [];
@@ -268,6 +284,16 @@ public type UnitSemantics = record
   public FlowValidated: boolean := false;
   // Local ordinals in Symbols for routines proven able to return or fall through.
   public ReturnFacts: array of int64 := [];
+  // Number of interface symbols registered before body checking.
+  public InterfaceSymbols: int64 := 0;
+  // Total symbol count recorded in the cached interface summary, or zero when uncached.
+  public CachedSymbolCount: int64 := 0;
+  // Undecoded body cache bytes waiting for lazy restoration on first body access.
+  public PendingBody: array of uint8 := [];
+  // Undecoded full syntax tree bytes waiting for lazy upgrade on first body access.
+  public PendingSyntax: array of uint8 := [];
+  // Deferred disk or std.units location of the unit's full syntax and body payload.
+  public PendingLocation: DeferredBody := DeferredBody();
 end record;
 
 // Complete source and semantic tables from one workspace analysis.
@@ -360,17 +386,27 @@ end procedure;
 public procedure FlushBuffers(var Source: UnitSemantics);
 begin
   if Source.ActivePage.Index >= 0 then
-    Source.Expressions[Source.ActivePage.Index] := Source.ActivePage.Entries;
+    const OldIdx: int64 := Source.ActivePage.Index;
+    const OldEntries: array of Expression := Source.ActivePage.Entries;
     Source.ActivePage := ExpressionPage();
+    Source.Expressions[OldIdx] := OldEntries;
   end if;
 
   if ArrayList.Length(Source.SymbolBuffer) <> Source.Symbols.Length() then
     Source.Symbols := ArrayList.Finish(Source.SymbolBuffer);
   end if;
 
-  if Source.ReferenceTail.Length() > 0 then
-    Source.References := Source.References + [Source.ReferenceTail];
+  if Source.ReferenceTailCount > 0 then
+    const Tail: array of RefRecord := if Source.ReferenceTailCount =
+      Source.ReferenceTail.Length()
+    then
+      Source.ReferenceTail
+    else
+      Arrays.Slice(Source.ReferenceTail, 0, Source.ReferenceTailCount)
+    end if;
     Source.ReferenceTail := [];
+    Source.ReferenceTailCount := 0;
+    Source.References := Source.References + [Tail];
   end if;
 end procedure;
 
@@ -385,7 +421,10 @@ begin
   const Page: int64 := NodeId shr 5;
   if Page <> Source.ActivePage.Index then
     if Source.ActivePage.Index >= 0 then
-      Source.Expressions[Source.ActivePage.Index] := Source.ActivePage.Entries;
+      const OldIdx: int64 := Source.ActivePage.Index;
+      const OldEntries: array of Expression := Source.ActivePage.Entries;
+      Source.ActivePage := ExpressionPage();
+      Source.Expressions[OldIdx] := OldEntries;
     end if;
 
     if Source.Expressions.Length() <= Page then
@@ -400,7 +439,9 @@ begin
       );
     end if;
 
-    Source.ActivePage := ExpressionPage(Index := Page, Entries := Source.Expressions[Page]);
+    const NextEntries: array of Expression := Source.Expressions[Page];
+    Source.Expressions[Page] := [];
+    Source.ActivePage := ExpressionPage(Index := Page, Entries := NextEntries);
   end if;
 
   Source.ActivePage.Entries[NodeId and 31] := Info;
@@ -434,10 +475,22 @@ end procedure;
 // Append one resolved reference to Source in fixed-size pages.
 public procedure AddReference(var Source: UnitSemantics; Item: RefRecord);
 begin
-  Source.ReferenceTail := Source.ReferenceTail + [Item];
-  if Source.ReferenceTail.Length() = PageSize then
-    Source.References := Source.References + [Source.ReferenceTail];
+  const Count: int64 := Source.ReferenceTailCount;
+  if Count = 0 then
+    Source.ReferenceTail := array.CreateFilled(PageSize, Item);
+    Source.ReferenceTailCount := 1;
+    return;
+  end if;
+
+  Source.ReferenceTail[Count] := Item;
+  const Next: int64 := Count + 1;
+  if Next = PageSize then
+    const Full: array of RefRecord := Source.ReferenceTail;
     Source.ReferenceTail := [];
+    Source.ReferenceTailCount := 0;
+    Source.References := Source.References + [Full];
+  else
+    Source.ReferenceTailCount := Next;
   end if;
 end procedure;
 
@@ -493,13 +546,42 @@ public type RecordData = record
   public SourceDigest: array of uint8 := [];
   public InterfaceDigest: array of uint8 := [];
   public Dependencies: array of uint8 := [];
-  // Serialized validation summary, syntax tree, and checked semantic tables.
+  // Serialized validation summary, declaration syntax, full syntax, interface, and body tables.
   public SummaryBytes: array of uint8 := [];
+  public DeclSyntaxBytes: array of uint8 := [];
   public SyntaxBytes: array of uint8 := [];
-  public CheckedBytes: array of uint8 := [];
+  public InterfaceBytes: array of uint8 := [];
+  public BodyBytes: array of uint8 := [];
+  // Payload tag and deferred storage location of the companion body record.
+  public BodyTag: string := '';
+  public BodyLocation: DeferredBody := DeferredBody();
   // True when loaded from the prebuilt SDK std.units bundle.
   public FromStdBundle: boolean := false;
 end record;
+
+// Report whether Item still has deferred full syntax or body tables waiting to load.
+public function HasPendingBody(Item: UnitSemantics): boolean;
+begin
+  return (Item.PendingBody.Length() > 0) or (Item.PendingSyntax.Length() > 0)
+    or (Item.PendingLocation.Path <> '') or (Item.PendingLocation.BundleOffset >= 0);
+end function;
+
+procedure NoOpBodyLoader(var State: WorkspaceSemantics; UnitId: int64);
+begin
+  discard State;
+  discard UnitId;
+end procedure;
+
+// Callback installed by the unit cache to restore deferred syntax and body data on demand.
+public var BodyLoader: procedure(var State: WorkspaceSemantics; UnitId: int64) := NoOpBodyLoader;
+
+// Restore deferred syntax and body tables for UnitId in State if they have not yet been decoded.
+public procedure EnsureUnitBody(var State: WorkspaceSemantics; UnitId: int64);
+begin
+  if (UnitId >= 0) and (UnitId < State.Units.Length()) and HasPendingBody(State.Units[UnitId]) then
+    BodyLoader(var State, UnitId);
+  end if;
+end procedure;
 
 // Return the syntax node identified by Id in Source.
 public function NodeAt(Source: UnitSemantics; Id: int64): Nodes.Node;

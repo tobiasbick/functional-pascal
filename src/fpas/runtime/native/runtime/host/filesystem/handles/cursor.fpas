@@ -5,6 +5,7 @@ unit Native.Runtime.Host.Filesystem.Handles.Cursor;
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
 uses Native.Runtime.Host.Filesystem.Handles.CursorPlatform as Os;
+uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Text as Text;
 uses Native.Runtime.Utf8 as Utf8;
 uses Runtime as Rt;
@@ -145,6 +146,7 @@ function Describe(
   Scan: Mem.Address;
   Parent: Mem.Address;
   Leaf: Mem.Address;
+  Meta: Mem.Address;
   Reply: Mem.Address
 ): Mem.Address;
 begin
@@ -167,6 +169,22 @@ begin
   Text.AppendBytes(Output, Path, Count);
   const Relative: uint64 := Mem.LoadU64(Scan, cast 8 as uint64);
   Text.AppendBytes(Output, Addressing.At(Path, Relative), Count - Relative);
+  Text.AppendDecimal(Output, Mem.LoadU64(Meta, cast 0 as uint64));
+  Text.AppendByte(Output, cast 0 as uint8);
+  const Present: uint8 := Mem.LoadU8(Meta, cast 20 as uint64);
+  Text.AppendByte(
+    Output,
+    if Present <> cast 0 as uint8 then
+      cast 49 as uint8
+    else
+      cast 48 as uint8
+    end if
+  );
+  Text.AppendByte(Output, cast 0 as uint8);
+  Text.AppendDecimal(Output, Mem.LoadU64(Meta, cast 8 as uint64));
+  Text.AppendByte(Output, cast 0 as uint8);
+  Text.AppendDecimal(Output, Objects.ReadU32(Meta, cast 16 as uint64));
+  Text.AppendByte(Output, cast 0 as uint8);
   if Text.Failed(Output) then
     Text.Dispose(Output);
     Mem.Free(Path);
@@ -195,16 +213,20 @@ begin
   end if;
   var Level: Mem.Address := Mem.LoadAddress(Scan, cast 0 as uint64);
   while Level <> Mem.NullAddress do
-    const Leaf: Mem.Address := Os.Next(Mem.LoadAddress(Level, cast 8 as uint64), Reply, Cancel);
+    const Handle: Mem.Address := Mem.LoadAddress(Level, cast 8 as uint64);
+    const Leaf: Mem.Address := Os.Next(Handle, Reply, Cancel);
     if Faults.Failed(Reply) then
       return Mem.NullAddress;
     end if;
 
     if Leaf <> Mem.NullAddress then
+      const Meta: Mem.Address := Mem.Stack(24);
+      Os.WriteMetadata(Handle, Reply, Meta);
       const Bytes: Mem.Address := Describe(
         Scan,
         Mem.LoadAddress(Level, cast 16 as uint64),
         Leaf,
+        Meta,
         Reply
       );
       Mem.Free(Leaf);

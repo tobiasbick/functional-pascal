@@ -40,6 +40,8 @@ public type CompiledFunction = record
   public ObjectUnit: string := '';
   // True for a routine defined in the SDK runtime source project.
   public RuntimeDefault: boolean := false;
+  // True when a cached unit object supplies native code and SSA lowering was skipped.
+  public Prebuilt: boolean := false;
   // Callable type index.
   public Signature: int64 := 0;
   // Constructed block-parameter typed SSA graph, or empty for archived SDK members.
@@ -77,6 +79,8 @@ var RuntimePrefix: int64 := 0;
 var RuntimeFunctions: dict of int64 to boolean := [:];
 // Whether the routine being compiled is a runtime routine.
 var CurrentRuntime: boolean := false;
+// Canonical routine names mapped to unique slots for prebuilt dependency resolution.
+var SlotsByName: dict of string to int64 := [:];
 
 procedure NoOpReference(Slot: int64);
 begin
@@ -249,6 +253,52 @@ begin
   CurrentRuntime := Saved.Runtime;
 end procedure;
 
+// Record a canonical Name for Slot so prebuilt unit objects can resolve and enqueue callees.
+public procedure RecordSlotName(Name: string; Slot: int64);
+begin
+  if Name = '' then
+    return;
+  end if;
+
+  if Name in SlotsByName then
+    if SlotsByName[Name] <> Slot then
+      SlotsByName[Name] := -1;
+    end if;
+  else
+    SlotsByName[Name] := Slot;
+  end if;
+end procedure;
+
+// Return the unique slot registered under Name, or -1 if missing or ambiguous.
+public function LookupSlot(Name: string): int64;
+begin
+  if not (Name in SlotsByName) then
+    return -1;
+  end if;
+
+  return SlotsByName[Name];
+end function;
+
+// Store a prebuilt routine header at Slot without lowering an SSA body.
+public procedure FinishPrebuiltAt(
+  Slot: int64;
+  Name: array of uint8;
+  Signature: int64;
+  CaptureCount: int64
+);
+begin
+  const Index: int64 := ImageConstants.AddString(Name);
+  StoreFunction(
+    Slot, CompiledFunction(
+      NameIndex := Index,
+      Signature := Signature,
+      CaptureCount := CaptureCount,
+      ObjectUnit := FunctionAt(Slot).ObjectUnit,
+      Prebuilt := true
+    )
+  );
+end procedure;
+
 // Store the current routine in reserved Slot with UTF-8 Name, callable Signature, and leading
 // CaptureCount registers. Clear the current emission state.
 public procedure FinishFunctionAt(
@@ -354,6 +404,7 @@ begin
   ConstructorWrappers := [:];
   RuntimePrefix := 0;
   RuntimeFunctions := [:];
+  SlotsByName := [:];
   OnReference := NoOpReference;
   EntryBindings.Reset();
   ResetCurrent();

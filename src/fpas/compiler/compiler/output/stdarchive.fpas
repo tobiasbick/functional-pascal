@@ -33,6 +33,7 @@ var CachedPath: string := '';
 var CachedDigest: string := '';
 var CachedIndex: UnitObject.ArchiveIndex := UnitObject.ArchiveIndex();
 var CachedUnits: dict of string to UnitObject.Bundle := [:];
+var CachedChecked: boolean := false;
 var CachedValid: boolean := false;
 
 // File name of the prebuilt standard-library object archive for the host target.
@@ -161,7 +162,7 @@ begin
   Lower.SetEagerAll(false);
   const AllPrefixes: array of string := ArrayList.Finish(Prefixes);
   const Built: array of UnitObject.Bundle := try ObjectBuilder.BuildMany(
-    Prog, AllPrefixes, ArrayList.Finish(Digests)
+    Prog, AllPrefixes, ArrayList.Finish(Digests), true
   );
   var UnitsOut: ArrayList.Buffer of UnitObject.ArchiveUnit := ArrayList.Empty();
   for I: int64 := 0 to Built.Length() - 1 do
@@ -187,18 +188,21 @@ begin
 
   const Style: Paths.Style := Paths.NativeStyle();
   const ArchivePath: string := Paths.Join(StandardRoot, Name(), Style);
-  if CachedValid and (CachedPath = ArchivePath) and (CachedDigest = Digest) then
-    return true;
+  if CachedChecked and (CachedPath = ArchivePath) and (CachedDigest = Digest) then
+    return CachedValid;
   end if;
 
+  CachedPath := ArchivePath;
+  CachedDigest := Digest;
+  CachedIndex := UnitObject.ArchiveIndex();
+  CachedUnits := [:];
+  CachedChecked := true;
+  CachedValid := false;
   case Fs.ReadBytes(ArchivePath) of
     when Ok(const Data: array of uint8):
       case UnitObject.OpenArchive(Data) of
         when Ok(const Opened: UnitObject.ArchiveIndex) if Opened.Digest = Digest:
-          CachedPath := ArchivePath;
-          CachedDigest := Digest;
           CachedIndex := Opened;
-          CachedUnits := [:];
           CachedValid := true;
           return true;
         when Ok(_), Error(_):
@@ -207,6 +211,36 @@ begin
     when Error(_):
       return false;
   end case;
+end function;
+
+// Lazily load one standard unit bundle whose checked sources and imports match Stamp.
+// Return None when the archive is unavailable or the unit digest differs.
+public function LoadUnitForDev(
+  StandardRoot: string;
+  ArchiveKey: string;
+  Prefix: string;
+  Stamp: array of uint8
+): option of UnitObject.Bundle;
+begin
+  if not EnsureArchive(StandardRoot, ArchiveKey) then
+    return None;
+  end if;
+
+  if not (Prefix in CachedUnits) then
+    case UnitObject.ReadArchiveUnit(CachedIndex, Prefix) of
+      when Ok(Some(const Loaded: UnitObject.Bundle)):
+        CachedUnits[Prefix] := Loaded;
+      when Ok(None), Error(_):
+        return None;
+    end case;
+  end if;
+
+  const Bundle: UnitObject.Bundle := CachedUnits[Prefix];
+  if Bundle.Digest <> Fingerprints.Text(Stamp) then
+    return None;
+  end if;
+
+  return Some(Bundle);
 end function;
 
 // Load only live standard units whose checked sources and imports match Needed.
@@ -222,19 +256,12 @@ begin
   end if;
 
   for Prefix: string in Needed do
-    if not (Prefix in CachedUnits) then
-      case UnitObject.ReadArchiveUnit(CachedIndex, Prefix) of
-        when Ok(Some(const Loaded: UnitObject.Bundle)):
-          CachedUnits[Prefix] := Loaded;
-        when Ok(None), Error(_):
-          continue;
-      end case;
-    end if;
-
-    const Bundle: UnitObject.Bundle := CachedUnits[Prefix];
-    if Bundle.Digest = Fingerprints.Text(Needed[Prefix]) then
-      ObjectLink.AddBundle(Bundle);
-    end if;
+    case LoadUnitForDev(StandardRoot, ArchiveKey, Prefix, Needed[Prefix]) of
+      when Some(const Bundle: UnitObject.Bundle):
+        ObjectLink.AddBundle(Bundle);
+      when None:
+        null;
+    end case;
   end for;
 end procedure;
 

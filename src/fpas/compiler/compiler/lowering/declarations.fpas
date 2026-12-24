@@ -18,18 +18,21 @@ uses Compiler.Lowering.Declarations.Routines as Routines;
 uses Compiler.Lowering.Declarations.Templates as Templates;
 uses Compiler.Lowering.Declarations.Variants as Variants;
 uses Compiler.Lowering.Deferred as Deferred;
+uses Compiler.Lowering.Deferred.Prebuilt as Prebuilt;
 uses Compiler.Lowering.Expressions as Expr;
 uses Compiler.Lowering.Expressions.Calls as Calls;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Reflection.Annotations as Annotations;
 uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
 uses Compiler.Lowering.Symbols.Types as TypeSymbols;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Semantic.Model as Sem;
 uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
@@ -112,7 +115,7 @@ begin
       );
     end if;
 
-    const Aliased: int64 := TypeSyntax.DescribedType(Item.LastChild, true);
+    const Aliased: int64 := TypeSyntax.DeclarationType(NodeId, Item.LastChild, true);
     TypeSymbols.RegisterTypeAlias(Key, Aliased);
     return [];
   end if;
@@ -129,11 +132,16 @@ begin
   return Slots;
 end function;
 
-// Declare the global Item before any body is compiled. A routine can use a later global.
-procedure ReserveGlobal(Tree: Syntax.Pool; Item: Nodes.Node; Initializer: int64);
+// Declare the global Item at NodeId before any body is compiled. A routine can use a later global.
+function ReserveGlobal(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Initializer: int64
+): int64;
 begin
   const Mutable: boolean := Item.Tag = Nodes.Kind.VarDecl;
-  const Bound: int64 := TypeSyntax.TypeOf(FirstNonAnnotation(Tree, Item));
+  const Bound: int64 := TypeSyntax.DeclarationType(NodeId, FirstNonAnnotation(Tree, Item), false);
   const Slot: int64 := Globals.Reserve(
     UnitSymbols.ScopedName(Item.Name).ToUtf8Bytes(),
     Bound,
@@ -141,7 +149,8 @@ begin
     Mutable
   );
   Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Binding(Slot, Bound, true, Mutable));
-end procedure;
+  return Bound;
+end function;
 
 // Reserve routine and initializer slots and register named layouts in syntax declaration order.
 function Prepare(SourceFile: Syntax.SyntaxFile): array of int64;
@@ -187,11 +196,12 @@ begin
       end if;
 
       if IsGeneric then
-        const Index: int64 := Templates.RegisterGenericRoutine(Tree, Item, '', IsFunction);
+        const Index: int64 := Templates.RegisterGenericRoutine(Tree, NodeId, Item, '', IsFunction);
         Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Routine(Index));
       else
-        const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+        const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.HeadingFor(
           Tree,
+          NodeId,
           Item,
           IsFunction,
           false
@@ -205,6 +215,7 @@ begin
           ImageRoutines.ReserveFunction()
         end if;
         Bindings.Declare(Signature.Name, Signature.Start, Sym.Symbol.Routine(Index));
+        ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Signature.Name), Index);
         RoutineSymbols.RecordRoutine(
           Index,
           Signature.ResultType,
@@ -244,8 +255,9 @@ begin
       continue;
     elsif Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl] then
       const Index: int64 := ImageRoutines.ReserveFunction();
-      RoutineSymbols.RecordRoutine(Index, ImageWire.VoidType, [], [], []);
-      ReserveGlobal(Tree, Item, Index);
+      const Bound: int64 := ReserveGlobal(Tree, NodeId, Item, Index);
+      RoutineSymbols.RecordRoutine(Index, Bound, [], [], []);
+      ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Item.Name), Index);
       Slots := Slots + [Index];
     else
       SourceOrigin.FailAt(Item.StartByte, 'Expected a declaration');
@@ -354,13 +366,27 @@ begin
   if Defer then
     Deferred.RegisterFieldDefault(NodeId, Name, Slot);
   else
-    EmitFieldDefault(Tree, Item, Name, Slot);
+    const FieldKey: string := UnitSymbols.ScopedName(Name + '.' + Item.Name);
+    case Prebuilt.TrySkipGeneric(
+      Slot,
+      Generics.ActiveOwnerUnit,
+      FieldKey,
+      0,
+      Deferred.EagerAll
+    ) of
+      when Some(const Callees: array of int64):
+        Deferred.EnqueueAll(Callees);
+      when None:
+        Context.EnsureBody(Context.UnitId());
+        EmitFieldDefault(Context.Tree(), Item, Name, Slot);
+    end case;
   end if;
 end procedure;
 
 // A program-level `var` or `const` with a required type. Its initializer becomes its own function.
 procedure GlobalDeclaration(
   Tree: Syntax.Pool;
+  NodeId: int64;
   Item: Nodes.Node;
   Mutable: boolean;
   Initializer: int64
@@ -368,16 +394,35 @@ procedure GlobalDeclaration(
 begin
   const GlobalKey: string := UnitSymbols.ScopedName(Item.Name);
   const TypeId: int64 := FirstNonAnnotation(Tree, Item);
-  const Bound: int64 := TypeSyntax.TypeOf(TypeId);
+  const Bound: int64 := TypeSyntax.DeclarationType(NodeId, TypeId, false);
   if ImageTypes.TypeOwns(Bound) then
     SourceOrigin.FailAt(Item.NameStart, 'Globals cannot hold resource values');
   end if;
 
+  if not Deferred.EagerAll
+    and (Mutable or (ImageTypes.TypePart(Bound, 0) <> ImageWire.KindCallable))
+  then
+    case Prebuilt.TrySkipConcrete(
+      Initializer,
+      GlobalKey,
+      EntryBindings.FromRuntime,
+      Deferred.EagerAll
+    ) of
+      when Some(const Callees: array of int64):
+        Deferred.EnqueueAll(Callees);
+        return;
+      when None:
+        null;
+    end case;
+  end if;
+
+  Context.EnsureBody(Context.UnitId());
+  const FullTree: Syntax.Pool := Context.Tree();
   Val.ResetFrameState();
   ImageRoutines.CurrentResult := Bound;
   Val.Expected := Bound;
 
-  Expr.Emit(Tree, Item.LastChild);
+  Expr.Emit(FullTree, Item.LastChild);
 
   Val.CoerceSubrange(Bound);
   Val.ExpectType(Bound, 'Initializer has a different type');
@@ -417,7 +462,20 @@ begin
       if Defer and not Modifiers.IsReleaseModifier(Item) then
         Deferred.RegisterRoutine(NodeId, Name + '.', Slot, false);
       else
-        Routines.EmitDeclaration(Tree, Item, Name + '.', Slot, false);
+        const MethodKey: string := UnitSymbols.ScopedName(Name + '.' + Item.Name);
+        case Prebuilt.TrySkipGeneric(
+          Slot,
+          Generics.ActiveOwnerUnit,
+          MethodKey,
+          0,
+          Deferred.EagerAll
+        ) of
+          when Some(const Callees: array of int64):
+            Deferred.EnqueueAll(Callees);
+          when None:
+            Context.EnsureBody(Context.UnitId());
+            Routines.EmitDeclaration(Context.Tree(), Item, Name + '.', Slot, false);
+        end case;
       end if;
     end if;
   end while;
@@ -441,7 +499,12 @@ begin
   const SourceFile: Syntax.SyntaxFile := Source.Source;
   DataTypes.Prepare(SourceFile);
   const Slots: array of int64 := Prepare(SourceFile);
-  ImageRoutines.SetObjectUnit(Slots, UnitSymbols.ActiveUnit(), Archive.Selected.Members.Length());
+  const ObjectUnit: string := if UnitSymbols.ActiveUnit() <> '' then
+    UnitSymbols.ActiveUnit()
+  else
+    '$program'
+  end if;
+  ImageRoutines.SetObjectUnit(Slots, ObjectUnit, Archive.Selected.Members.Length());
   const Tree: Syntax.Pool := SourceFile.Tree;
   var SlotCursor: int64 := 0;
   var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
@@ -469,9 +532,11 @@ begin
           or (Markers.Present and (Item.Tag <> Nodes.Kind.CImport))
           or Markers.EntryPresent
         then
-          Routines.EmitDeclaration(Tree, Item, '', Slot, SaveError);
+          Context.EnsureBody(Context.UnitId());
+          const FullTree: Syntax.Pool := Context.Tree();
+          Routines.EmitDeclaration(FullTree, Item, '', Slot, SaveError);
           if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
-            AnnotateRoutine(Tree, Markers, Slot, Item.Name);
+            AnnotateRoutine(FullTree, Markers, Slot, Item.Name);
           end if;
         else
           Deferred.RegisterRoutine(NodeId, '', Slot, SaveError);
@@ -482,7 +547,7 @@ begin
     elsif Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl] then
       const Slot: int64 := Slots[SlotCursor];
       SlotCursor := SlotCursor + 1;
-      GlobalDeclaration(Tree, Item, Item.Tag = Nodes.Kind.VarDecl, Slot);
+      GlobalDeclaration(Tree, NodeId, Item, Item.Tag = Nodes.Kind.VarDecl, Slot);
     elsif Item.Tag = Nodes.Kind.RecordType then
       if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
         RecordMembers(Tree, Item, Item.Name, Slots, var SlotCursor, not Deferred.EagerAll);

@@ -5,10 +5,12 @@ unit Compiler.Backend.Reachability;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Routines as Routines;
 uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.UnitObject as UnitObject;
 uses Runtime.Memory as Mem;
 
 // Flag for a reachable task graph or task batch.
@@ -42,7 +44,19 @@ function Droppable(Prog: Program.Module; GlobalItem: Program.Global): boolean;
 begin
   const TypeId: uint64 := GlobalItem.TypeId;
   const Init: Program.Routine := Prog.Routines[cast GlobalItem.Initializer as int64];
-  if not Op.IsUnboxedScalar(TypeId) or Init.Runtime or (Init.Graph.Blocks.Length() > 2) then
+  if not Op.IsUnboxedScalar(TypeId) or Init.Runtime then
+    return false;
+  end if;
+
+  if Init.Prebuilt then
+    return (ObjectLink.PrebuiltFlags(
+      Prog,
+      GlobalItem.Initializer
+    ) and UnitObject.FlagDroppableInit) <>
+      0;
+  end if;
+
+  if Init.Graph.Blocks.Length() > 2 then
     return false;
   end if;
 
@@ -163,6 +177,36 @@ begin
   while (Read < Past) and (Past <> Code.Missing) do
     const RoutineIndex: uint64 := Mem.LoadU64(Queue, Read * cast 8 as uint64);
     const Routine: Program.Routine := Prog.Routines[cast RoutineIndex as int64];
+    if Routine.Prebuilt then
+      const Info: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(Prog, RoutineIndex);
+      if (Info.Flags and UnitObject.FlagHasGlobalPlace) <> 0 then
+        Flags := Flags or GlobalPlaces;
+      end if;
+
+      if (Info.Flags and UnitObject.FlagHasForeignCall) <> 0 then
+        Code.Put(State, Code.ApplicationForeignCalls, cast 1 as uint64);
+      end if;
+
+      for Callee: uint64 in Info.Routines do
+        if Past = Code.Missing then
+          break;
+        end if;
+
+        Past := Add(Prog, Marks, Queue, Past, Stubs.SelectedRoutine(State, Callee));
+      end for;
+
+      for GlobalIdx: uint64 in Info.Globals do
+        if Past = Code.Missing then
+          break;
+        end if;
+
+        Past := AddGlobal(State, Marks, Queue, Past, GlobalIdx);
+      end for;
+
+      Read := Read + cast 1 as uint64;
+      continue;
+    end if;
+
     const Graph: Ssa.Graph := Routine.Graph;
     for Body: Ssa.Block in Graph.Blocks do
       for Step: Ssa.Instruction in Body.Operations do

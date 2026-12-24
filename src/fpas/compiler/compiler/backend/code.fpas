@@ -145,6 +145,8 @@ public const TargetExecutionCells: uint64 := 16;
 public const TargetTypeId32: uint64 := 17;
 // Relative reference to a shared trap or ARC helper stub by Trap* ID.
 public const TargetTrap: uint64 := 18;
+// Relative reference to a C library file list by library index (relocatable unit objects).
+public const TargetCLibrary: uint64 := 19;
 
 // Stable relocatable IDs for shared trap and ARC helper stubs.
 public const TrapOverflow: uint64 := 1;

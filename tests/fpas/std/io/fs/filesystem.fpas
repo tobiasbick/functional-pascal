@@ -367,7 +367,10 @@ begin
         break;
       when Some(const Item: Dir.Entry):
         Check(Item.RelativePath = Item.Name, 'immediate entry path is its name');
-        Check(Fs.Stat(Item.Path).Unwrap().Kind = Item.Kind, 'entry path and kind agree');
+        const Info: Fs.EntryInfo := Fs.Stat(Item.Path).Unwrap();
+        Check(Info.Kind = Item.Kind, 'entry path and kind agree');
+        Check(Info.Size = Item.Size, 'entry size matches stat');
+        Check(Info.ModifiedAt = Item.ModifiedAt, 'entry modification time matches stat');
         Names := Names + [Item.Name];
     end case;
   end while;

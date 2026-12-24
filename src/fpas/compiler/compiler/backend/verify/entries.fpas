@@ -61,7 +61,14 @@ begin
     const Routine: uint64 := ArrayList.Get(Work.Queue, Head);
     Head := Head + 1;
     if Routine < cast Archive.Selected.Members.Length() as uint64 then
-      const Links: array of int64 := Archive.Selected.Members[cast Routine as int64].Links;
+      var Links: array of int64 := [];
+      case Archive.LoadMember(cast Routine as int64) of
+        when Ok(const Loaded: Archive.Member):
+          Links := Loaded.Links;
+        when Error(_):
+          null;
+      end case;
+
       for Link: int64 := 0 to (Links.Length() div 4) - 1 do
         const Kind: uint64 := cast Links[Link * 4 + 1] as uint64;
         const Ref: uint64 := cast Links[Link * 4 + 2] as uint64;

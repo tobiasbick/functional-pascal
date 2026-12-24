@@ -6,9 +6,11 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Backend.X64.Object.Builder as ObjectBuilder;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Output.StdArchive as StdArchive;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
@@ -16,6 +18,7 @@ uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Cache.Gc as Gc;
 uses Compiler.Workspace.Cache.Policy as Policy;
@@ -26,14 +29,30 @@ type UnitStamp = record
   public Path: string;
 end record;
 
+type IndexedUnit = record
+  public Bundle: UnitObject.Bundle := UnitObject.Bundle();
+  public ByName: dict of string to int64 := [:];
+end record;
+
+type GenericRoutineRef = record
+  public UnitName: string := '';
+  public RoutineIndex: int64 := -1;
+end record;
+
 type Candidates = record
   public StandardRoot: string := '';
   public ArchiveKey: string := '';
   public Standard: dict of string to array of uint8 := [:];
   public Local: array of UnitStamp := [];
+  public LocalByPrefix: dict of string to UnitStamp := [:];
 end record;
 
 var Active: Candidates := Candidates();
+var PreloadedUnits: dict of string to boolean := [:];
+var IndexedUnits: dict of string to IndexedUnit := [:];
+var IndexedGenerics: dict of string to GenericRoutineRef := [:];
+var AllLocalLoaded: boolean := false;
+var AllStandardLoaded: boolean := false;
 
 function EnvValue(Name: string): string;
 begin
@@ -81,13 +100,251 @@ begin
   return '';
 end function;
 
+function IndexBundle(UnitName: string; Bundle: UnitObject.Bundle): IndexedUnit;
+begin
+  var Map: dict of string to int64 := [:];
+  for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+    const Name: string := Bundle.Routines[I].Name;
+    if Strings.StartsWith(Name, 'g:') then
+      if not (Name in Map) then
+        Map[Name] := I;
+      end if;
+
+      if not (Name in IndexedGenerics) then
+        IndexedGenerics[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := I);
+      end if;
+    elsif Name in Map then
+      Map[Name] := -1;
+    else
+      Map[Name] := I;
+    end if;
+  end for;
+
+  return IndexedUnit(Bundle := Bundle, ByName := Map);
+end function;
+
+function LoadLocalBundle(Stamp: UnitStamp): option of UnitObject.Bundle;
+begin
+  case Fs.ReadBytes(Stamp.Path) of
+    when Ok(const Data: array of uint8):
+      case UnitObject.Decode(Data) of
+        when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
+          Gc.TouchOnHit(Stamp.Path);
+          return Some(Bundle);
+        when Ok(_), Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+procedure EnsureUnitLoaded(UnitName: string);
+begin
+  if UnitName in PreloadedUnits then
+    return;
+  end if;
+
+  if UnitName in Active.Standard then
+    PreloadedUnits[UnitName] := false;
+    case StdArchive.LoadUnitForDev(
+      Active.StandardRoot,
+      Active.ArchiveKey,
+      UnitName,
+      Active.Standard[UnitName]
+    ) of
+      when Some(const Bundle: UnitObject.Bundle):
+        PreloadedUnits[UnitName] := true;
+        if Bundle.Routines.Length() > 0 then
+          ObjectLink.AddBundle(Bundle);
+          IndexedUnits[UnitName] := IndexBundle(UnitName, Bundle);
+        end if;
+      when None:
+        null;
+    end case;
+
+    return;
+  end if;
+
+  if UnitName in Active.LocalByPrefix then
+    PreloadedUnits[UnitName] := false;
+    case LoadLocalBundle(Active.LocalByPrefix[UnitName]) of
+      when Some(const Bundle: UnitObject.Bundle):
+        PreloadedUnits[UnitName] := true;
+        if Bundle.Routines.Length() > 0 then
+          ObjectLink.AddBundle(Bundle);
+          IndexedUnits[UnitName] := IndexBundle(UnitName, Bundle);
+        end if;
+      when None:
+        null;
+    end case;
+  end if;
+end procedure;
+
+function MatchRoutineObject(
+  Bundle: UnitObject.Bundle;
+  Obj: UnitObject.RoutineObject;
+  SigKey: string
+): Lower.PrebuiltHit;
+begin
+  if ((SigKey <> '') and (Obj.SigKey <> SigKey))
+    or ((Obj.Flags and (UnitObject.FlagGlobalPlacesOff or UnitObject.FlagSerialOnly
+    or UnitObject.FlagNoTailCalls)) <> 0)
+  then
+    return Lower.PrebuiltHit();
+  end if;
+
+  const Deps: ObjectLink.RoutineDependencies := ObjectLink.RoutineDeps(Bundle, Obj);
+  if not Deps.Valid then
+    return Lower.PrebuiltHit();
+  end if;
+
+  return Lower.PrebuiltHit(
+    Matched := true,
+    SigKey := Obj.SigKey,
+    CalledRoutines := Deps.CalledRoutines,
+    GlobalKeys := Deps.GlobalKeys,
+    CImportKeys := Deps.CImportKeys,
+    CLibKeys := Deps.CLibKeys,
+    TypeKeys := Deps.TypeKeys
+  );
+end function;
+
+function LookupGenericLoaded(ScopedName: string; SigKey: string): Lower.PrebuiltHit;
+begin
+  if ScopedName in IndexedGenerics then
+    const Found: GenericRoutineRef := IndexedGenerics[ScopedName];
+    if Found.UnitName in IndexedUnits then
+      const Entry: IndexedUnit := IndexedUnits[Found.UnitName];
+      return MatchRoutineObject(
+        Entry.Bundle,
+        Entry.Bundle.Routines[Found.RoutineIndex],
+        SigKey
+      );
+    end if;
+  end if;
+
+  return Lower.PrebuiltHit();
+end function;
+
+function LookupPrebuilt(UnitName: string; ScopedName: string; SigKey: string): Lower.PrebuiltHit;
+begin
+  if UnitName <> '' then
+    EnsureUnitLoaded(UnitName);
+    if UnitName in IndexedUnits then
+      const Entry: IndexedUnit := IndexedUnits[UnitName];
+      if ScopedName in Entry.ByName then
+        const RoutineIdx: int64 := Entry.ByName[ScopedName];
+        if RoutineIdx >= 0 then
+          const Hit: Lower.PrebuiltHit := MatchRoutineObject(
+            Entry.Bundle,
+            Entry.Bundle.Routines[RoutineIdx],
+            SigKey
+          );
+          if Hit.Matched then
+            return Hit;
+          end if;
+        end if;
+      end if;
+    end if;
+  end if;
+
+  if Strings.StartsWith(ScopedName, 'g:') then
+    const Direct: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
+    if Direct.Matched then
+      return Direct;
+    end if;
+
+    if not AllLocalLoaded then
+      AllLocalLoaded := true;
+      for Stamp: UnitStamp in Active.Local do
+        EnsureUnitLoaded(Stamp.Prefix);
+      end for;
+
+      const FromLocal: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
+      if FromLocal.Matched then
+        return FromLocal;
+      end if;
+    end if;
+
+    if not AllStandardLoaded and Strings.StartsWith(ScopedName, 'g:Std.') then
+      AllStandardLoaded := true;
+      for Prefix: string in Active.Standard do
+        EnsureUnitLoaded(Prefix);
+      end for;
+
+      const FromStd: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
+      if FromStd.Matched then
+        return FromStd;
+      end if;
+    end if;
+  end if;
+
+  return Lower.PrebuiltHit();
+end function;
+
+function HasApplicationRuntimeEntry(World: Model.WorkspaceSemantics): boolean;
+begin
+  for Item: Model.UnitSemantics in World.Units do
+    if (World.RuntimeSource <> '') and (World.RuntimeSource in Item.ProjectOwners) then
+      continue;
+    end if;
+
+    var RuntimeAlias: string := '';
+    for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+      if Use.UnitName = 'Runtime' then
+        RuntimeAlias := Use.Alias;
+        break;
+      end if;
+    end for;
+
+    if RuntimeAlias = '' then
+      continue;
+    end if;
+
+    const TargetName: string := RuntimeAlias + '.Entry';
+    const Tree: Syntax.Pool := Item.Source.Tree;
+    if (Item.Source.Root < 0) or (Item.Source.Root >= Tree.Count) then
+      continue;
+    end if;
+
+    var Child: int64 := Syntax.Read(Tree, Item.Source.Root).FirstChild;
+    while Child >= 0 do
+      const Decl: Nodes.Node := Syntax.Read(Tree, Child);
+      var Note: int64 := Decl.FirstChild;
+      while Note >= 0 do
+        const Mark: Nodes.Node := Syntax.Read(Tree, Note);
+        if Mark.Tag <> Nodes.Kind.Annotation then
+          break;
+        end if;
+
+        if Mark.Name = TargetName then
+          return true;
+        end if;
+
+        Note := Mark.NextSibling;
+      end while;
+
+      Child := Decl.NextSibling;
+    end while;
+  end for;
+
+  return false;
+end function;
+
 // Collect the checked unit fingerprints in World for the build with StandardRoot.
 // Reading sources again here can associate old code with a new file.
 public procedure PrepareDev(var World: Model.WorkspaceSemantics; StandardRoot: string);
 begin
   Active := Candidates();
+  PreloadedUnits := [:];
+  IndexedUnits := [:];
+  IndexedGenerics := [:];
+  AllLocalLoaded := false;
+  AllStandardLoaded := false;
+  Lower.ClearPrebuilt();
   const ObjDir: string := Directory();
-  if Policy.Current().MaxMb = 0 then
+  if (Policy.Current().MaxMb = 0) or HasApplicationRuntimeEntry(World) then
     return;
   end if;
 
@@ -100,11 +357,19 @@ begin
   Active.ArchiveKey := StdArchive.Key(World.StandardDigest, Tool);
   var Local: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
   for Item: Model.UnitSemantics in World.Units do
-    const Prefix: string := Item.Source.Heading.Name;
-    if (Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile)
+    const IsProgram: boolean := Item.Source.Heading.Kind = Nodes.FileKind.ProgramFile;
+    if (not IsProgram and (Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile))
       or (Item.ValidationStamp.Length() = 0)
-      or ((Prefix in World.Names) and (World.Names[Prefix].Length() > 1))
     then
+      continue;
+    end if;
+
+    const Prefix: string := if IsProgram then
+      '$program'
+    else
+      Item.Source.Heading.Name
+    end if;
+    if not IsProgram and (Prefix in World.Names) and (World.Names[Prefix].Length() > 1) then
       continue;
     end if;
 
@@ -114,29 +379,28 @@ begin
       const Source: string := Identity.Key(Item.Source.Document.Path);
       const Key: string := Fingerprints.Bytes(Tool + Item.ValidationStamp + Source.ToUtf8Bytes());
       const Path: string := Paths.Join(ObjDir, Key + '.fpobj', Paths.NativeStyle());
-      ArrayList.Append(var Local, UnitStamp(Prefix := Prefix, Key := Key, Path := Path));
+      const Stamp: UnitStamp := UnitStamp(Prefix := Prefix, Key := Key, Path := Path);
+      ArrayList.Append(var Local, Stamp);
+      Active.LocalByPrefix[Prefix] := Stamp;
     end if;
   end for;
 
   Active.Local := ArrayList.Finish(Local);
+  if (Active.Standard.Length() > 0) or (Active.Local.Length() > 0) then
+    Lower.UsePrebuilt(LookupPrebuilt);
+  end if;
 end procedure;
 
 function LoadUnit(Stamp: UnitStamp): boolean;
 begin
-  case Fs.ReadBytes(Stamp.Path) of
-    when Ok(const Data: array of uint8):
-      case UnitObject.Decode(Data) of
-        when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
-          if Bundle.Routines.Length() > 0 then
-            ObjectLink.AddBundle(Bundle);
-          end if;
+  case LoadLocalBundle(Stamp) of
+    when Some(const Bundle: UnitObject.Bundle):
+      if Bundle.Routines.Length() > 0 then
+        ObjectLink.AddBundle(Bundle);
+      end if;
 
-          Gc.TouchOnHit(Stamp.Path);
-          return true;
-        when Ok(_), Error(_):
-          return false;
-      end case;
-    when Error(_):
+      return true;
+    when None:
       return false;
   end case;
 end function;
@@ -146,6 +410,7 @@ end function;
 procedure SaveMissingUnits(
   Units: array of UnitStamp;
   Live: dict of string to boolean;
+  Preloaded: dict of string to boolean;
   Prog: SsaProgram.Module
 );
 begin
@@ -153,11 +418,21 @@ begin
   var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
   var Keys: ArrayList.Buffer of string := ArrayList.Empty();
   for Stamp: UnitStamp in Units do
-    if (Stamp.Prefix in Live) and not LoadUnit(Stamp) then
-      ArrayList.Append(var Missing, Stamp);
-      ArrayList.Append(var Prefixes, Stamp.Prefix);
-      ArrayList.Append(var Keys, Stamp.Key);
+    if not (Stamp.Prefix in Live) then
+      continue;
     end if;
+
+    if Stamp.Prefix in Preloaded then
+      if Preloaded[Stamp.Prefix] then
+        continue;
+      end if;
+    elsif LoadUnit(Stamp) then
+      continue;
+    end if;
+
+    ArrayList.Append(var Missing, Stamp);
+    ArrayList.Append(var Prefixes, Stamp.Prefix);
+    ArrayList.Append(var Keys, Stamp.Key);
   end for;
 
   const Todo: array of UnitStamp := ArrayList.Finish(Missing);
@@ -165,21 +440,34 @@ begin
     return;
   end if;
 
-  case ObjectBuilder.BuildMany(Prog, ArrayList.Finish(Prefixes), ArrayList.Finish(Keys)) of
+  const Style: Paths.Style := Paths.NativeStyle();
+  const ObjDir: string := Paths.Parent(Todo[0].Path, Style);
+  if not Cache.DirectoryWritable(ObjDir) then
+    return;
+  end if;
+
+  case ObjectBuilder.BuildMany(
+    Prog,
+    ArrayList.Finish(Prefixes),
+    ArrayList.Finish(Keys),
+    false
+  ) of
     when Ok(const Built: array of UnitObject.Bundle):
+      var LastPublished: string := '';
       for I: int64 := 0 to Todo.Length() - 1 do
         const Bundle: UnitObject.Bundle := Built[I];
-        if Cache.EnsureDirectory(Todo[I].Path) then
-          if Cache.PublishCache(Todo[I].Path, UnitObject.Encode(Bundle)) is Ok(_) then
-            const Style: Paths.Style := Paths.NativeStyle();
-            Gc.MaybeSweep(Paths.Parent(Todo[I].Path, Style), Paths.Name(Todo[I].Path, Style));
-          end if;
+        if Cache.PublishCache(Todo[I].Path, UnitObject.Encode(Bundle)) is Ok(_) then
+          LastPublished := Paths.Name(Todo[I].Path, Style);
         end if;
 
         if Bundle.Routines.Length() > 0 then
           ObjectLink.AddBundle(Bundle);
         end if;
       end for;
+
+      if LastPublished <> '' then
+        Gc.MaybeSweep(ObjDir, LastPublished);
+      end if;
     when Error(_):
       null;
   end case;
@@ -189,7 +477,14 @@ end procedure;
 public procedure SaveDev(Prog: SsaProgram.Module);
 begin
   const Units: Candidates := Active;
+  const Preloaded: dict of string to boolean := PreloadedUnits;
   Active := Candidates();
+  PreloadedUnits := [:];
+  IndexedUnits := [:];
+  IndexedGenerics := [:];
+  AllLocalLoaded := false;
+  AllStandardLoaded := false;
+  Lower.ClearPrebuilt();
   if Prog.Optimize or Prog.Debugging or ((Units.Standard.Length() = 0) and (Units.Local.Length() =
     0))
   then
@@ -205,13 +500,13 @@ begin
     end if;
 
     Live[Prefix] := true;
-    if Prefix in Units.Standard then
+    if (Prefix in Units.Standard) and not (Prefix in Preloaded) then
       Needed[Prefix] := Units.Standard[Prefix];
     end if;
   end for;
 
   StdArchive.LoadForDev(Units.StandardRoot, Units.ArchiveKey, Needed);
-  SaveMissingUnits(Units.Local, Live, Prog);
+  SaveMissingUnits(Units.Local, Live, Preloaded, Prog);
 end procedure;
 
 end unit;

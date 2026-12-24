@@ -3,12 +3,14 @@
 unit Compiler.Backend.X64.Object.Builder;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
+uses Compiler.Backend.Bindings.HostOperations as Host;
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
-uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Bindings as Bindings;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Emit as MachineEmit;
@@ -19,10 +21,12 @@ uses Compiler.Ssa.Ownership.Model as Arc;
 uses Compiler.Ssa.Ownership.Planner as Ownership;
 uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
 uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Ssa.Verify as SsaVerify;
+uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 type Tables = record
@@ -32,6 +36,12 @@ type Tables = record
   public LinkNames: ArrayList.Buffer of string := ArrayList.Empty();
   public TypeIds: dict of string to int64 := [:];
   public TypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+  public GlobalIds: dict of string to int64 := [:];
+  public Globals: ArrayList.Buffer of string := ArrayList.Empty();
+  public CImportIds: dict of string to int64 := [:];
+  public CImports: ArrayList.Buffer of string := ArrayList.Empty();
+  public CLibIds: dict of string to int64 := [:];
+  public CLibraries: ArrayList.Buffer of string := ArrayList.Empty();
   public NameCounts: dict of string to int64 := [:];
   public RoutineNames: array of string := [];
 end record;
@@ -93,28 +103,70 @@ begin
   return Id;
 end function;
 
-function BuildNames(Prog: Program.Module): Tables;
+function InternGlobal(
+  var State: Tables;
+  Prog: Program.Module;
+  GlobalId: uint64;
+  var TypeKeyCache: dict of uint64 to string
+): option of int64;
+begin
+  const Key: string := UnitObject.GlobalKeyCached(Prog, GlobalId, var TypeKeyCache);
+  if Key = '' then
+    return None;
+  end if;
+
+  if Key in State.GlobalIds then
+    return Some(State.GlobalIds[Key]);
+  end if;
+
+  const Id: int64 := ArrayList.Length(State.Globals);
+  State.GlobalIds[Key] := Id;
+  ArrayList.Append(var State.Globals, Key);
+  return Some(Id);
+end function;
+
+function InternCImport(
+  var State: Tables;
+  Prog: Program.Module;
+  ImportId: uint64;
+  var TypeKeyCache: dict of uint64 to string
+): option of int64;
+begin
+  const Key: string := UnitObject.CImportKeyCached(Prog, ImportId, var TypeKeyCache);
+  if Key = '' then
+    return None;
+  end if;
+
+  if Key in State.CImportIds then
+    return Some(State.CImportIds[Key]);
+  end if;
+
+  const Id: int64 := ArrayList.Length(State.CImports);
+  State.CImportIds[Key] := Id;
+  ArrayList.Append(var State.CImports, Key);
+  return Some(Id);
+end function;
+
+function InternCLibrary(var State: Tables; Prog: Program.Module; LibId: uint64): int64;
+begin
+  const Key: string := UnitObject.CLibraryKey(Prog, LibId);
+  if Key in State.CLibIds then
+    return State.CLibIds[Key];
+  end if;
+
+  const Id: int64 := ArrayList.Length(State.CLibraries);
+  State.CLibIds[Key] := Id;
+  ArrayList.Append(var State.CLibraries, Key);
+  return Id;
+end function;
+
+function BuildNames(Prog: Program.Module; var TypeKeyCache: dict of uint64 to string): Tables;
 begin
   var Out: Tables := Tables();
   var Names: ArrayList.Buffer of string := ArrayList.Empty();
   ArrayList.Reserve(var Names, Prog.Routines.Length());
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    if (Prog.Routines[I].ObjectUnit = '') and not Prog.Routines[I].RuntimeDefault then
-      ArrayList.Append(var Names, '');
-      continue;
-    end if;
-
-    const NameIdx: uint64 := Routines.Name(Prog, cast I as uint64);
-    var Name: string := '';
-    if NameIdx < cast Prog.Strings.Length() as uint64 then
-      case Utf8.Decode(Prog.Strings[cast NameIdx as int64]) of
-        when Ok(const Text: string):
-          Name := Text;
-        when Error(_):
-          Name := '';
-      end case;
-    end if;
-
+    const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
     ArrayList.Append(var Names, Name);
     if Name <> '' then
       if Name in Out.NameCounts then
@@ -140,8 +192,15 @@ begin
   return (Name <> '') and (State.NameCounts[Name] = 1);
 end function;
 
-function Eligible(State: Tables; Prog: Program.Module; Index: uint64): boolean;
+function Eligible(
+  State: Tables;
+  Prog: Program.Module;
+  Index: uint64;
+  GlobalPlacesOn: boolean;
+  var RoutineFlags: int64
+): boolean;
 begin
+  RoutineFlags := 0;
   const I: int64 := cast Index as int64;
   const Routine: Program.Routine := Prog.Routines[I];
   if Routine.Runtime or Routine.Omitted or (Routine.Entry <> cast 0 as uint64) then
@@ -149,7 +208,10 @@ begin
   end if;
 
   const Name: string := State.RoutineNames[I];
-  if (Name = '') or (State.NameCounts[Name] <> 1) then
+  if (Name = '') or (State.NameCounts[Name] <> 1)
+    or Strings.StartsWith(Name, 'g:Std.Collections.Iterators.StoreCursorState(')
+    or Strings.StartsWith(Name, 'g:Std.Collections.Iterators.LoadCursorState(')
+  then
     return false;
   end if;
 
@@ -161,20 +223,88 @@ begin
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if Step.Kind in [
-        Op.CallC, Op.CallCPointer, Op.CSymbol, Op.CLibraryHandle, Op.CCallback,
-        Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel,
-        Op.GlobalGet, Op.GlobalSet, Op.GlobalPlace, Op.HostCall
+        Op.CCallback, Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel
       ]
       then
         return false;
       end if;
 
-      if (Step.Kind = Op.Call) or (Step.Kind = Op.MakeClosure)
+      if Step.Kind = Op.HostCall then
+        if Host.Operation(Prog, Step.Aux0) = cast 0 as uint64 then
+          return false;
+        end if;
+      elsif Step.Kind = Op.CallC then
+        if (Step.Aux0 >= cast Prog.CImports.Length() as uint64)
+          or Program.WorkerMath(Prog, Step.Aux0)
+        then
+          return false;
+        end if;
+
+        RoutineFlags := RoutineFlags or UnitObject.FlagHasForeignCall;
+      elsif Step.Kind in [Op.CallCPointer, Op.CSymbol, Op.CLibraryHandle] then
+        RoutineFlags := RoutineFlags or UnitObject.FlagHasForeignCall;
+      elsif Step.Kind in [Op.GlobalGet, Op.GlobalSet, Op.GlobalPlace] then
+        if Step.Aux0 >= cast Prog.Globals.Length() as uint64 then
+          return false;
+        end if;
+
+        if Prog.Globals[cast Step.Aux0 as int64].Mutable then
+          RoutineFlags := RoutineFlags or (if GlobalPlacesOn then
+            UnitObject.FlagGlobalPlacesOn
+          else
+            UnitObject.FlagGlobalPlacesOff
+          end if);
+        end if;
+
+        if Step.Kind = Op.GlobalPlace then
+          RoutineFlags := RoutineFlags or UnitObject.FlagHasGlobalPlace;
+        end if;
+      elsif (Step.Kind = Op.Call) or (Step.Kind = Op.MakeClosure)
         or (Step.Kind = Op.RuntimeCallback)
       then
         if not UniqueTarget(State, Prog, Step.Aux0) then
           return false;
         end if;
+      elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
+        if not UniqueTarget(State, Prog, Step.Aux1) then
+          return false;
+        end if;
+      elsif (Step.Kind = Op.MakeAggregate)
+        or ((Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeAggregate))
+      then
+        const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
+        if (Release <> cast 0 as uint64) and not UniqueTarget(
+          State, Prog, Release - cast 1 as uint64
+        )
+        then
+          return false;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function IsDroppableInit(Prog: Program.Module; GlobalItem: Program.Global): boolean;
+begin
+  const TypeId: uint64 := GlobalItem.TypeId;
+  const Init: Program.Routine := Prog.Routines[cast GlobalItem.Initializer as int64];
+  if not Op.IsUnboxedScalar(TypeId) or Init.Runtime or Init.Prebuilt
+    or (Init.Graph.Blocks.Length() > 2)
+  then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Init.Graph.Blocks do
+    if not (Body.Terminator in [Op.TermJump, Op.TermReturn]) or Body.Backward then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      const Literal: boolean := Step.HasBits and (Step.Kind in [Op.ConstBits, Op.LoadConst]);
+      if not Literal and not (Step.Kind in [Op.SlotStore, Op.SlotLoad]) then
+        return false;
       end if;
     end for;
   end for;
@@ -188,12 +318,21 @@ function CaptureRoutineCached(
   CodeState: Mem.Address;
   var State: Tables;
   var TypeKeyCache: dict of uint64 to string;
-  Index: uint64
+  TailOrigins: array of uint64;
+  DroppableInits: dict of int64 to boolean;
+  Index: uint64;
+  GlobalPlacesOn: boolean;
+  ProgramParallel: boolean
 ): result of (option of UnitObject.RoutineObject, string);
 begin
   const Prog: Program.Module := Code.Program();
-  if not Eligible(State, Prog, Index) then
+  var RoutineFlags: int64 := 0;
+  if not Eligible(State, Prog, Index, GlobalPlacesOn, var RoutineFlags) then
     return Ok(None);
+  end if;
+
+  if cast Index as int64 in DroppableInits then
+    RoutineFlags := RoutineFlags or UnitObject.FlagDroppableInit;
   end if;
 
   const Body: Mem.Address := Code.Output(CodeState);
@@ -210,7 +349,46 @@ begin
     if ArrChanged then
       Graph := Dce.Optimize(Graph);
     end if;
+
+    Graph := Exclusive.OptimizeSingle(Prog, Graph);
   end if;
+
+  var MaxTailWords: int64 := 0;
+  var HasCrossTail: boolean := false;
+  for BlockItem: Ssa.Block in Graph.Blocks do
+    const Arity: int64 := TailCalls.ReturningArity(BlockItem);
+    if Arity >= 0 then
+      HasCrossTail := true;
+      if Arity > MaxTailWords then
+        MaxTailWords := Arity;
+      end if;
+    end if;
+  end for;
+
+  const CanSerialTail: boolean := HasCrossTail and not TailCalls.HasFrameObligations(Graph);
+  const UsePoll: boolean := ProgramParallel or not CanSerialTail;
+  if CanSerialTail then
+    if UsePoll then
+      RoutineFlags := RoutineFlags or UnitObject.FlagNoTailCalls;
+    else
+      RoutineFlags := RoutineFlags or UnitObject.FlagSerialOnly;
+    end if;
+  end if;
+
+  Code.Put(
+    CodeState,
+    Code.ParallelFlag,
+    if UsePoll then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  Code.Put(
+    CodeState,
+    Code.RuntimeBytes,
+    Layout.TaskStateSize + cast MaxTailWords as uint64 * Layout.WordSize
+  );
 
   const Plan: Arc.Plan := Ownership.Build(Prog, Graph);
   const OwnFailure: string := SsaVerify.CheckOwnership(Prog, Index, Graph, Plan);
@@ -220,7 +398,7 @@ begin
   end if;
 
   const FramePlan: Frame.Layout := Frame.Prepare(
-    CodeState, Index, Index, Graph, Plan, true, [], [], [], [], []
+    CodeState, Index, Index, Graph, Plan, UsePoll, [], [], [], [], []
   );
   const EmitFailure: string := MachineEmit.Routine(
     FramePlan,
@@ -228,8 +406,12 @@ begin
       Prog,
       Graph,
       FramePlan.InlineReads,
-      true,
-      [],
+      UsePoll,
+      if FramePlan.Inline then
+        TailOrigins
+      else
+        []
+      end if,
       FramePlan.Objects.Length() <> 0,
       Index
     )
@@ -267,7 +449,23 @@ begin
         MappedRef := InternType(var State, Prog, LocalType, var TypeKeyCache);
       when Code.TargetTypeId32:
         MappedRef := InternType(var State, Prog, Ref, var TypeKeyCache);
-      when Code.TargetData, Code.TargetImport, Code.TargetTrap, Code.TargetTypeTable:
+      when Code.TargetGlobalData:
+        case InternGlobal(var State, Prog, Ref, var TypeKeyCache) of
+          when Some(const GlobalRef: int64):
+            MappedRef := GlobalRef;
+          when None:
+            return Ok(None);
+        end case;
+      when Code.TargetSymbolCache:
+        case InternCImport(var State, Prog, Ref, var TypeKeyCache) of
+          when Some(const ImportRef: int64):
+            MappedRef := ImportRef;
+          when None:
+            return Ok(None);
+        end case;
+      when Code.TargetCLibrary:
+        MappedRef := InternCLibrary(var State, Prog, Ref);
+      when Code.TargetData, Code.TargetImport, Code.TargetTrap, Code.TargetTypeTable, Code.TargetRuntimeData, Code.TargetExecutionCells:
         null;
       else
         return Ok(None);
@@ -285,6 +483,8 @@ begin
       UnitObject.RoutineObject(
         Name := State.RoutineNames[cast Index as int64],
         SigKey := UnitObject.SignatureKeyCached(Prog, Index, var TypeKeyCache),
+        Flags := RoutineFlags,
+        TailWords := MaxTailWords,
         EntryOffset := cast EntryOffset as int64,
         Code := CopyBytes(Buffer.Data(Body), Buffer.Length(Body)),
         Links := ArrayList.Finish(Links)
@@ -293,12 +493,37 @@ begin
   );
 end function;
 
+function ProgramHasParallel(Prog: Program.Module): boolean;
+begin
+  if Prog.Graphs.Length() > 0 then
+    return true;
+  end if;
+
+  for Routine: Program.Routine in Prog.Routines do
+    if Routine.Runtime or Routine.Omitted or Routine.Prebuilt then
+      continue;
+    end if;
+
+    for Body: Ssa.Block in Routine.Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel] then
+          return true;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return false;
+end function;
+
 // Return one bundle per requested unit in Prefixes with its matching entry in Digests.
 // The declaration's exact unit in Prog separates methods from nested unit names.
+// When ForceParallel is true, all routines compile in parallel-safe mode (for shared archives).
 public function BuildMany(
   Prog: Program.Module;
   Prefixes: array of string;
-  Digests: array of string
+  Digests: array of string;
+  ForceParallel: boolean
 ): result of (array of UnitObject.Bundle, string);
 requires Prefixes.Length() = Digests.Length();
 begin
@@ -318,12 +543,29 @@ begin
     return Error(BindFailure);
   end if;
 
+  const GlobalPlacesOn: boolean := true;
+  const ProgramParallel: boolean := ForceParallel or ProgramHasParallel(Prog);
+  Code.Put(CodeState, Code.ParallelFlag, cast 1 as uint64);
+  Code.Put(CodeState, Code.GlobalPlaces, cast 1 as uint64);
+
   var PrefixMap: dict of string to int64 := [:];
   for I: int64 := 0 to Prefixes.Length() - 1 do
     PrefixMap[Prefixes[I]] := I;
   end for;
 
-  const SharedNames: Tables := BuildNames(Prog);
+  var TypeKeyCache: dict of uint64 to string := [:];
+  const SharedNames: Tables := BuildNames(Prog, var TypeKeyCache);
+  const TailOrigins: array of uint64 := array.Generate(
+    Prog.Routines.Length(), function(At: int64): uint64 begin
+      return cast At as uint64;
+    end function
+  );
+  var DroppableInits: dict of int64 to boolean := [:];
+  for GlobalItem: Program.Global in Prog.Globals do
+    if IsDroppableInit(Prog, GlobalItem) then
+      DroppableInits[cast GlobalItem.Initializer as int64] := true;
+    end if;
+  end for;
   var Buckets: array of Tables := array.CreateFilled(Prefixes.Length(), Tables());
   var RoutineBuckets: array of ArrayList.Buffer of UnitObject.RoutineObject := array.CreateFilled(
     Prefixes.Length(), ArrayList.Empty()
@@ -335,8 +577,11 @@ begin
     );
   end for;
 
-  var TypeKeyCache: dict of uint64 to string := [:];
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if Prog.Routines[I].Prebuilt then
+      continue;
+    end if;
+
     const Owner: string := Prog.Routines[I].ObjectUnit;
     if (Owner = '') or not (Owner in PrefixMap) then
       continue;
@@ -344,7 +589,8 @@ begin
 
     const Bucket: int64 := PrefixMap[Owner];
     const Captured: result of (option of UnitObject.RoutineObject, string) := CaptureRoutineCached(
-      CodeState, var Buckets[Bucket], var TypeKeyCache, cast I as uint64
+      CodeState, var Buckets[Bucket], var TypeKeyCache, TailOrigins, DroppableInits,
+      cast I as uint64, GlobalPlacesOn, ProgramParallel
     );
     case Captured of
       when Ok(Some(const Obj: UnitObject.RoutineObject)):
@@ -367,6 +613,9 @@ begin
         Strings := ArrayList.Finish(Buckets[I].Strings),
         Names := ArrayList.Finish(Buckets[I].LinkNames),
         TypeKeys := ArrayList.Finish(Buckets[I].TypeKeys),
+        Globals := ArrayList.Finish(Buckets[I].Globals),
+        CImports := ArrayList.Finish(Buckets[I].CImports),
+        CLibraries := ArrayList.Finish(Buckets[I].CLibraries),
         Routines := ArrayList.Finish(RoutineBuckets[I])
       )
     );

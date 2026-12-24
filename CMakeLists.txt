@@ -31,6 +31,7 @@ target_compile_definitions(fpas_bootstrap_target INTERFACE
     "FPN_TARGET_OS_ID=FPAS_OS_${target_os}")
 
 option(BUILD_TESTING "Register the C bootstrap tests" ON)
+option(FPAS_FAST_PUBLISH "Skip rebuilding std.units and .fpstd during local development publication" OFF)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -128,6 +129,9 @@ set(FPAS_STD_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/std")
 set(FPAS_THIRD_PARTY_LICENSES ${FPAS_CUI_LICENSES})
 file(GLOB_RECURSE FPAS_COMPILER_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/compiler/*.fpas")
+set(FPAS_STAGE1_SOURCES ${FPAS_COMPILER_SOURCES})
+list(FILTER FPAS_STAGE1_SOURCES EXCLUDE REGEX
+    "/src/fpas/compiler/compiler/(cli/|analysis/|output/(cache/|buildevents\\.fpas$|commands\\.fpas$|incremental\\.fpas$|runtimearchive\\.fpas$|stdarchive\\.fpas$)|semantic/driver/cache(\\.fpas$|/)|workspace/(cache(\\.fpas$|/)|cachedirectory\\.fpas$|stdunits\\.fpas$))")
 file(GLOB FPAS_COMPILER_PROJECTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/*.fpasproj")
 file(GLOB_RECURSE FPAS_STD_SOURCES CONFIGURE_DEPENDS
@@ -162,7 +166,7 @@ add_custom_command(OUTPUT "${FPAS_STAGE1}"
     COMMAND "$<TARGET_FILE:fpas-bootstrap>" --std-root "${FPAS_STD_SOURCE}"
         "${FPAS_STAGE1_SOURCE}" "${FPAS_STAGE1}.new"
     COMMAND "${CMAKE_COMMAND}" -E rename "${FPAS_STAGE1}.new" "${FPAS_STAGE1}"
-    DEPENDS fpas-bootstrap "${FPAS_STAGE1_SOURCE}" ${FPAS_COMPILER_SOURCES} ${FPAS_STD_SOURCES}
+    DEPENDS fpas-bootstrap "${FPAS_STAGE1_SOURCE}" ${FPAS_STAGE1_SOURCES} ${FPAS_STD_SOURCES}
     COMMENT "Building the stage 1 compiler with fpas-bootstrap"
     VERBATIM)
 add_custom_command(OUTPUT "${FPAS_RUNTIME_ARCHIVE}"
@@ -177,13 +181,14 @@ add_custom_command(OUTPUT "${FPAS_COMPILER_EXECUTABLE}"
         "${FPAS_COMPILER_PROJECT}" "${FPAS_COMPILER_EXECUTABLE}.new" "${FPAS_STD_SOURCE}" "${FPAS_RUNTIME_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E rename "${FPAS_COMPILER_EXECUTABLE}.new" "${FPAS_COMPILER_EXECUTABLE}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    DEPENDS "${FPAS_STAGE1}" "${FPAS_RUNTIME_ARCHIVE}" "${FPAS_COMPILER_SOURCE}" ${FPAS_COMPILER_PROJECTS} ${FPAS_COMPILER_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+    DEPENDS "${FPAS_STAGE1}" "${FPAS_RUNTIME_ARCHIVE}" "${FPAS_COMPILER_SOURCE}" ${FPAS_COMPILER_PROJECTS} ${FPAS_COMPILER_SOURCES}
     COMMENT "Building the self-hosted FPAS compiler and CLI"
     VERBATIM)
 add_custom_target(fpas ALL
     COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${FPAS_COMPILER_EXECUTABLE}"
         "-DOUTPUT=${FPAS_COMPILER}"
         "-DDISTRIBUTION=${FPAS_DIST}"
+        "-DFAST_PUBLISH=$<BOOL:${FPAS_FAST_PUBLISH}>"
         "-DCOMPILER_PROJECT=${FPAS_COMPILER_PROJECT}"
         "-DSTANDARD_SOURCES=${FPAS_STD_SOURCE}"
         "-DRUNTIME_SOURCES=${FPAS_RUNTIME_ROOT}"

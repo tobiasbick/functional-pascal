@@ -34,7 +34,11 @@ begin
     return false;
   end if;
 
-  const Limit: int64 := Item.Symbols.Length();
+  const Limit: int64 := if Item.CachedSymbolCount > Item.Symbols.Length() then
+    Item.CachedSymbolCount
+  else
+    Item.Symbols.Length()
+  end if;
   for Slot: int64 in Facts do
     if (Slot < 0) or (Slot >= Limit) then
       return false;

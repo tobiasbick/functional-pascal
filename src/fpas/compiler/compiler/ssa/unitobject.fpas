@@ -3,6 +3,7 @@
 unit Compiler.Ssa.UnitObject;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as TextBuilder;
 uses Std.Text.Format as Format;
 uses Std.Text.Utf8 as Utf8;
 
@@ -11,22 +12,35 @@ uses Compiler.Source.Wire as Wire;
 uses Compiler.Source.Wire.Stream as Stream;
 uses Compiler.Ssa.Program as Program;
 
+// Routine flags recorded on a relocatable RoutineObject.
+public const FlagGlobalPlacesOff: int64 := 1;
+public const FlagGlobalPlacesOn: int64 := 2;
+public const FlagHasGlobalPlace: int64 := 4;
+public const FlagHasForeignCall: int64 := 8;
+public const FlagSerialOnly: int64 := 16;
+public const FlagNoTailCalls: int64 := 32;
+public const FlagDroppableInit: int64 := 64;
+
 // One symbolic relocation entry in a relocatable routine object.
 public type LinkEntry = record
   // Byte offset inside RoutineObject.Code where the fixup applies.
   public Site: int64;
   // Code.Target* fixup kind.
   public Kind: int64;
-  // Primary reference (string index, type index, import ID, trap ID, or code-local offset).
+  // Primary reference (string, name, type, global, C import, C library, import, trap, or offset).
   public Ref: int64;
 end record;
 
 // One relocatable routine's machine code and symbolic fixups.
 public type RoutineObject = record
-  // Scoped routine name matching Program.Strings[Routine.Name].
+  // Canonical routine key (scoped name or generic origin key).
   public Name: string;
   // Canonical structural signature key verified before linking.
   public SigKey: string;
+  // Compilation mode and effect flags (Flag*).
+  public Flags: int64 := 0;
+  // Maximum outgoing cross-routine tail-call argument count in this routine.
+  public TailWords: int64 := 0;
   // Byte offset of the routine entry point inside Code (after frame metadata and stack maps).
   public EntryOffset: int64;
   // Encoded metadata and x64 machine code bytes.
@@ -41,10 +55,16 @@ public type Bundle = record
   public Digest: string := '';
   // UTF-8 strings referenced by TargetString links.
   public Strings: array of array of uint8 := [];
-  // Routine names referenced by TargetFunction and TargetCallback links.
+  // Routine keys referenced by TargetFunction and TargetCallback links.
   public Names: array of string := [];
   // Canonical type keys referenced by TargetTypeSelector and TargetTypeId32 links.
   public TypeKeys: array of string := [];
+  // Canonical global keys referenced by TargetGlobalData links.
+  public Globals: array of string := [];
+  // Canonical C import keys referenced by TargetSymbolCache links.
+  public CImports: array of string := [];
+  // Canonical C library keys referenced by TargetCLibrary links.
+  public CLibraries: array of string := [];
   // Relocatable routines in deterministic order.
   public Routines: array of RoutineObject := [];
 end record;
@@ -71,12 +91,12 @@ end record;
 
 function Magic(): string;
 begin
-  return 'FPAS OBJ 3 ' + Target.HostTarget();
+  return 'FPAS OBJ 5 ' + Target.HostTarget();
 end function;
 
 function ArchiveMagic(): string;
 begin
-  return 'FPAS STD 3 ' + Target.HostTarget();
+  return 'FPAS STD 5 ' + Target.HostTarget();
 end function;
 
 function NumberText(Value: int64): string;
@@ -214,11 +234,131 @@ public function SignatureKeyCached(
 ): string;
 begin
   const Routine: Program.Routine := Prog.Routines[cast Index as int64];
-  return Routine.ObjectUnit + ':' + NumberText(
+  const OwnerTag: string := if cast Index as int64 in Prog.RoutineGenericOrigins then
+    'g'
+  else
+    Routine.ObjectUnit
+  end if;
+  return OwnerTag + ':' + NumberText(
     cast Routine.Captures as int64
   ) + ':' + TypeKeyCached(
     Prog, Routine.Signature, var Cache
   );
+end function;
+
+function DecodeStringAt(Prog: Program.Module; Index: uint64): string;
+begin
+  if Index >= cast Prog.Strings.Length() as uint64 then
+    return '';
+  end if;
+
+  case Utf8.Decode(Prog.Strings[cast Index as int64]) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+// Return the canonical link key of routine Index in Prog, or empty if unidentifiable across builds.
+public function RoutineKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.Routines.Length()) then
+    return '';
+  end if;
+
+  if I in Prog.RoutineGenericOrigins then
+    const Origin: Program.GenericOrigin := Prog.RoutineGenericOrigins[I];
+    var Out: TextBuilder.Buffer := TextBuilder.Empty();
+    TextBuilder.Append(var Out, 'g:' + Origin.Key + '(');
+    for Arg: int64 in Origin.Arguments do
+      TextBuilder.Append(var Out, TypeKeyCached(Prog, cast Arg as uint64, var Cache) + ',');
+    end for;
+
+    TextBuilder.Append(var Out, ')');
+    return TextBuilder.Finish(Out);
+  end if;
+
+  const Routine: Program.Routine := Prog.Routines[I];
+  if (Routine.ObjectUnit = '') and not Routine.RuntimeDefault then
+    return '';
+  end if;
+
+  return DecodeStringAt(Prog, Routine.Name);
+end function;
+
+// Return the canonical link key of global Index in Prog, or empty if unnamed.
+public function GlobalKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.Globals.Length()) then
+    return '';
+  end if;
+
+  const Item: Program.Global := Prog.Globals[I];
+  const Name: string := DecodeStringAt(Prog, Item.Name);
+  if Name = '' then
+    return '';
+  end if;
+
+  return Name + ':' + (if Item.Mutable then
+    '1'
+  else
+    '0'
+  end if) + ':' + TypeKeyCached(Prog, Item.TypeId, var Cache);
+end function;
+
+// Return the canonical target-OS file list key of C library Index in Prog.
+public function CLibraryKey(Prog: Program.Module; Index: uint64): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.CLibraries.Length()) then
+    return '';
+  end if;
+
+  const Lib: Program.CLibrary := Prog.CLibraries[I];
+  var Out: TextBuilder.Buffer := TextBuilder.Empty();
+  for Pos: int64 := 0 to Lib.OsTags.Length() - 1 do
+    if Lib.OsTags[Pos] = Target.LibraryOs then
+      TextBuilder.Append(var Out, DecodeStringAt(Prog, Lib.Files[Pos]) + #0);
+    end if;
+  end for;
+
+  return TextBuilder.Finish(Out);
+end function;
+
+// Return the canonical link key of C import Index in Prog, or empty if unnamed.
+public function CImportKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.CImports.Length()) then
+    return '';
+  end if;
+
+  const Row: Program.CImport := Prog.CImports[I];
+  const Symbol: string := DecodeStringAt(Prog, Row.Name);
+  if Symbol = '' then
+    return '';
+  end if;
+
+  return CLibraryKey(Prog, Row.Library) + '|' + Symbol + '|' + (if Row.SaveError then
+    '1'
+  else
+    '0'
+  end if) + '|' + TypeKeyCached(Prog, Row.Signature, var Cache);
 end function;
 
 // Encode Data into the versioned binary unit-object format.
@@ -242,10 +382,27 @@ begin
     Stream.Text(var Out, Key);
   end for;
 
+  Stream.Number(var Out, Data.Globals.Length());
+  for Key: string in Data.Globals do
+    Stream.Text(var Out, Key);
+  end for;
+
+  Stream.Number(var Out, Data.CImports.Length());
+  for Key: string in Data.CImports do
+    Stream.Text(var Out, Key);
+  end for;
+
+  Stream.Number(var Out, Data.CLibraries.Length());
+  for Key: string in Data.CLibraries do
+    Stream.Text(var Out, Key);
+  end for;
+
   Stream.Number(var Out, Data.Routines.Length());
   for Item: RoutineObject in Data.Routines do
     Stream.Text(var Out, Item.Name);
     Stream.Text(var Out, Item.SigKey);
+    Stream.Number(var Out, Item.Flags);
+    Stream.Number(var Out, Item.TailWords);
     Stream.Number(var Out, Item.EntryOffset);
     Stream.Frame(var Out, Item.Code);
     Stream.Number(var Out, Item.Links.Length());
@@ -278,39 +435,68 @@ begin
 
   const Digest: string := Stream.ReadText(var Input);
   const StringCount: int64 := Stream.Count(var Input);
-  var Strings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  const EmptyBytes: array of uint8 := [];
+  var Strings: array of array of uint8 := array.CreateFilled(StringCount, EmptyBytes);
   for I: int64 := 0 to StringCount - 1 do
-    ArrayList.Append(var Strings, Stream.ReadFrame(var Input));
+    Strings[I] := Stream.ReadFrame(var Input);
   end for;
 
   const NameCount: int64 := Stream.Count(var Input);
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: array of string := array.CreateFilled(NameCount, '');
   for I: int64 := 0 to NameCount - 1 do
-    ArrayList.Append(var Names, Stream.ReadText(var Input));
+    Names[I] := Stream.ReadText(var Input);
   end for;
 
   const TypeCount: int64 := Stream.Count(var Input);
-  var TypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+  var TypeKeys: array of string := array.CreateFilled(TypeCount, '');
   for I: int64 := 0 to TypeCount - 1 do
-    ArrayList.Append(var TypeKeys, Stream.ReadText(var Input));
+    TypeKeys[I] := Stream.ReadText(var Input);
+  end for;
+
+  const GlobalCount: int64 := Stream.Count(var Input);
+  var Globals: array of string := array.CreateFilled(GlobalCount, '');
+  for I: int64 := 0 to GlobalCount - 1 do
+    Globals[I] := Stream.ReadText(var Input);
+  end for;
+
+  const CImportCount: int64 := Stream.Count(var Input);
+  var CImports: array of string := array.CreateFilled(CImportCount, '');
+  for I: int64 := 0 to CImportCount - 1 do
+    CImports[I] := Stream.ReadText(var Input);
+  end for;
+
+  const CLibCount: int64 := Stream.Count(var Input);
+  var CLibraries: array of string := array.CreateFilled(CLibCount, '');
+  for I: int64 := 0 to CLibCount - 1 do
+    CLibraries[I] := Stream.ReadText(var Input);
   end for;
 
   const RoutineCount: int64 := Stream.Count(var Input);
-  var Routines: ArrayList.Buffer of RoutineObject := ArrayList.Empty();
+  const EmptyRoutine: RoutineObject := RoutineObject(
+    Name := '',
+    SigKey := '',
+    EntryOffset := 0,
+    Code := [],
+    Links := []
+  );
+  const EmptyLink: LinkEntry := LinkEntry(Site := 0, Kind := 0, Ref := 0);
+  var Routines: array of RoutineObject := array.CreateFilled(RoutineCount, EmptyRoutine);
   for I: int64 := 0 to RoutineCount - 1 do
     const Name: string := Stream.ReadText(var Input);
     const SigKey: string := Stream.ReadText(var Input);
+    const Flags: int64 := Stream.ReadNumber(var Input);
+    const TailWords: int64 := Stream.ReadNumber(var Input);
     const EntryOffset: int64 := Stream.ReadNumber(var Input);
     const Code: array of uint8 := Stream.ReadFrame(var Input);
     const LinkCount: int64 := Stream.Count(var Input);
-    if not Input.Valid or (Name = '') or (SigKey = '') or (EntryOffset < 0)
+    if not Input.Valid or (Name = '') or (SigKey = '') or (Flags < 0) or (TailWords < 0)
+      or (EntryOffset < 0)
       or (EntryOffset >= Code.Length()) or (LinkCount > (PayloadLimit - Input.Offset) div 3)
     then
       return Error('Unit object routine entry is invalid.');
     end if;
 
-    var Links: ArrayList.Buffer of LinkEntry := ArrayList.Empty();
-    ArrayList.Reserve(var Links, LinkCount);
+    var Links: array of LinkEntry := array.CreateFilled(LinkCount, EmptyLink);
     for J: int64 := 0 to LinkCount - 1 do
       const Site: int64 := Stream.ReadNumber(var Input);
       const Kind: int64 := Stream.ReadNumber(var Input);
@@ -321,21 +507,17 @@ begin
         return Error('Unit object relocation is invalid.');
       end if;
 
-      ArrayList.Append(
-        var Links,
-        LinkEntry(Site := Site, Kind := Kind, Ref := Ref)
-      );
+      Links[J] := LinkEntry(Site := Site, Kind := Kind, Ref := Ref);
     end for;
 
-    ArrayList.Append(
-      var Routines,
-      RoutineObject(
-        Name := Name,
-        SigKey := SigKey,
-        EntryOffset := EntryOffset,
-        Code := Code,
-        Links := ArrayList.Finish(Links)
-      )
+    Routines[I] := RoutineObject(
+      Name := Name,
+      SigKey := SigKey,
+      Flags := Flags,
+      TailWords := TailWords,
+      EntryOffset := EntryOffset,
+      Code := Code,
+      Links := Links
     );
   end for;
 
@@ -346,10 +528,13 @@ begin
   return Ok(
     Bundle(
       Digest := Digest,
-      Strings := ArrayList.Finish(Strings),
-      Names := ArrayList.Finish(Names),
-      TypeKeys := ArrayList.Finish(TypeKeys),
-      Routines := ArrayList.Finish(Routines)
+      Strings := Strings,
+      Names := Names,
+      TypeKeys := TypeKeys,
+      Globals := Globals,
+      CImports := CImports,
+      CLibraries := CLibraries,
+      Routines := Routines
     )
   );
 end function;

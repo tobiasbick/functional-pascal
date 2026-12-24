@@ -106,6 +106,7 @@ begin
     );
   end if;
 
+  const Optimize: boolean := Code.Program().Optimize;
   const Trace: boolean := not Graph.Runtime and not UsePcTable and HasTraces;
   var Labels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
   var ScalarLabels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
@@ -118,9 +119,11 @@ begin
       -1
     end if;
     Labels[B] := Code.Here(State);
-    const VecBody: int64 := VectorLoop.Emit(F, Graph, B);
-    if VecBody >= 0 then
-      VectorBodyOf[B] := VecBody;
+    if Optimize then
+      const VecBody: int64 := VectorLoop.Emit(F, Graph, B);
+      if VecBody >= 0 then
+        VectorBodyOf[B] := VecBody;
+      end if;
     end if;
 
     ScalarLabels[B] := Code.Here(State);
@@ -128,6 +131,7 @@ begin
       Arc.Ends(F, F.Ownership.Blocks[B].Unused);
     end if;
     var LastPc: int64 := -1;
+    var LastTablePc: int64 := -1;
     // The scalar frame starts with the empty map and cannot change it.
     var Stored: int64 := if F.ScalarRecursive then
       0
@@ -141,8 +145,9 @@ begin
         continue;
       end if;
       const Step: Machine.Instruction := Body.Operations[I];
-      if UsePcTable and (Step.Pc >= 0) then
+      if UsePcTable and (Step.Pc >= 0) and (Step.Pc <> LastTablePc) then
         PcTable.Mark(State, Step.Pc);
+        LastTablePc := Step.Pc;
       end if;
 
       if F.Mapped and (I < F.Points.Operations[B].Length())
@@ -152,7 +157,7 @@ begin
         SsaEntry.Safepoint(State, Stored);
       end if;
 
-      if (Step.Form = Machine.Form.FloatArithmetic) and not Graph.Debugging
+      if Optimize and (Step.Form = Machine.Form.FloatArithmetic) and not Graph.Debugging
         and (I + 1 < Body.Operations.Length())
         and (not F.Mapped or (I + 1 >= F.Points.Operations[B].Length())
         or (F.Points.Operations[B][I + 1] < 0) or (F.Points.Operations[B][I + 1] = Stored))
@@ -251,7 +256,7 @@ begin
       Arc.Finish(F, Graph, Step, B, I);
     end for;
 
-    if UsePcTable and (Body.Pc >= 0) then
+    if UsePcTable and (Body.Pc >= 0) and (Body.Pc <> LastTablePc) then
       PcTable.Mark(State, Body.Pc);
     end if;
 

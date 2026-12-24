@@ -4,6 +4,7 @@ unit Compiler.Lowering.Declarations.Templates;
 
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;
@@ -19,23 +20,25 @@ begin
   return TypeSyntax.TypeParameters(Tree, Item, Inherited);
 end function;
 
-// Register a free routine template Item in Tree and return its negative routine index. Prefix
-// qualifies its name and IsFunction selects its heading form.
+// Register a free routine template Item at NodeId in Tree and return its negative routine index.
+// Prefix qualifies its name and IsFunction selects its heading form.
 public function RegisterGenericRoutine(
   Tree: Syntax.Pool;
+  NodeId: int64;
   Item: Nodes.Node;
   Prefix: string;
   IsFunction: boolean
 ): int64;
 begin
-  return RegisterTemplateRoutine(Tree, Item, Prefix, IsFunction, false, []);
+  return RegisterTemplateRoutine(Tree, NodeId, Item, Prefix, IsFunction, false, []);
 end function;
 
-// Register a routine template Item in Tree and return its negative index. Prefix qualifies its
-// name, IsFunction selects its result form, AllowSelf permits a receiver, and OwnerParameters
-// contributes record type parameters.
+// Register a routine template Item at NodeId in Tree and return its negative index. Prefix
+// qualifies its name, IsFunction selects its result form, AllowSelf permits a receiver, and
+// OwnerParameters contributes record type parameters.
 public function RegisterTemplateRoutine(
   Tree: Syntax.Pool;
+  NodeId: int64;
   Item: Nodes.Node;
   Prefix: string;
   IsFunction: boolean;
@@ -60,12 +63,17 @@ begin
       NameStart := NameAt,
       Parameters := Parameters,
       Definition := Definition,
+      NodeId := NodeId,
       Declaration := Item,
       IsFunction := IsFunction,
       AllowSelf := AllowSelf
     )
   ];
   const Index: int64 := 0 - Generics.GenericRoutines.Length();
+  const ScopedKey: string := UnitSymbols.ScopedName(Prefix + Name);
+  if (ScopedKey <> '') and not (ScopedKey in Generics.GenericRoutineByKey) then
+    Generics.GenericRoutineByKey[ScopedKey] := Index;
+  end if;
 
   return Index;
 end function;
@@ -88,7 +96,8 @@ begin
   const Tree: Syntax.Pool := Template.Tree;
   var Child: int64 := Template.Declaration.FirstChild;
   while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    const MemberId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, MemberId);
     Child := Item.NextSibling;
     const IsFunction: boolean := Item.Modifier = 'static function';
     if (Item.Tag <> Nodes.Kind.Method) or (Item.Name <> Member)
@@ -99,6 +108,7 @@ begin
 
     const Index: int64 := RegisterTemplateRoutine(
       Tree,
+      MemberId,
       Item,
       Template.Name + '.',
       IsFunction,

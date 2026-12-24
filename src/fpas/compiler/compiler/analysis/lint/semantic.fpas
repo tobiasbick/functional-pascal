@@ -46,7 +46,8 @@ begin
       end for;
     end for;
 
-    for Ref: Model.RefRecord in UnitData.ReferenceTail do
+    for I: int64 := 0 to UnitData.ReferenceTailCount - 1 do
+      const Ref: Model.RefRecord := UnitData.ReferenceTail[I];
       if (Ref.TargetSymbol >= 0) and not Maps.Contains(Used, Ref.TargetSymbol) then
         Maps.Set(var Used, Ref.TargetSymbol, true);
       end if;

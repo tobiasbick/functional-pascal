@@ -4,9 +4,12 @@ unit Compiler.Lowering.Deferred;
 
 uses Std.Collections.ArrayList as ArrayList;
 
+uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Entries as Entries;
+uses Compiler.Lowering.Deferred.Prebuilt as Prebuilt;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Files.Inputs as Inputs;
@@ -92,6 +95,7 @@ begin
   Requested := [:];
   Queue := ArrayList.Empty();
   NextQueued := 0;
+  Prebuilt.Reset();
 end procedure;
 
 // Return the number of registered deferred declarations.
@@ -103,6 +107,8 @@ end function;
 // Defer emitting the non-generic routine or C import at NodeId into reserved Slot.
 public procedure RegisterRoutine(NodeId: int64; Qualifier: string; Slot: int64; SaveError: boolean);
 begin
+  const Item: Nodes.Node := Syntax.Read(Context.Tree(), NodeId);
+  ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Qualifier + Item.Name), Slot);
   Register(
     Slot,
     PendingEntry(
@@ -120,6 +126,8 @@ end procedure;
 // Defer emitting the record field default initializer at NodeId into reserved Slot.
 public procedure RegisterFieldDefault(NodeId: int64; Name: string; Slot: int64);
 begin
+  const Item: Nodes.Node := Syntax.Read(Context.Tree(), NodeId);
+  ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Name + '.' + Item.Name), Slot);
   Register(
     Slot,
     PendingEntry(
@@ -145,6 +153,14 @@ begin
   if Slot in Pending then
     ArrayList.Append(var Queue, Slot);
   end if;
+end procedure;
+
+// Schedule every slot in Slots for lowering.
+public procedure EnqueueAll(Slots: array of int64);
+begin
+  for Slot: int64 in Slots do
+    Enqueue(Slot);
+  end for;
 end procedure;
 
 // Return whether any queued deferred declarations remain to be lowered.
@@ -173,9 +189,27 @@ begin
     const Item: Nodes.Node := Syntax.Read(Tree, Entry.NodeId);
     case Entry.Kind of
       when PendingKind.Routine:
-        CompileRoutine(Tree, Item, Entry.Qualifier, Entry.Slot, Entry.SaveError);
+        if Item.Tag = Nodes.Kind.CImport then
+          CompileRoutine(Tree, Item, Entry.Qualifier, Entry.Slot, Entry.SaveError);
+        else
+          const ScopedName: string := UnitSymbols.ScopedName(Entry.Qualifier + Item.Name);
+          case Prebuilt.TrySkipConcrete(Entry.Slot, ScopedName, Entry.FromRuntime, EagerAll) of
+            when Some(const Callees: array of int64):
+              EnqueueAll(Callees);
+            when None:
+              Context.EnsureBody(Context.UnitId());
+              CompileRoutine(Context.Tree(), Item, Entry.Qualifier, Entry.Slot, Entry.SaveError);
+          end case;
+        end if;
       when PendingKind.FieldDefault:
-        CompileFieldDefault(Tree, Item, Entry.Qualifier, Entry.Slot);
+        const FieldName: string := UnitSymbols.ScopedName(Entry.Qualifier + '.' + Item.Name);
+        case Prebuilt.TrySkipConcrete(Entry.Slot, FieldName, Entry.FromRuntime, EagerAll) of
+          when Some(const Callees: array of int64):
+            EnqueueAll(Callees);
+          when None:
+            Context.EnsureBody(Context.UnitId());
+            CompileFieldDefault(Context.Tree(), Item, Entry.Qualifier, Entry.Slot);
+        end case;
     end case;
   end while;
 

@@ -1,0 +1,1041 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Deferred.Prebuilt;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as TextBuilder;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Foreign.Imports as ForeignImports;
+uses Compiler.Image.Globals as ImageGlobals;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Entries as Entries;
+uses Compiler.Image.TypeTable as TypeTable;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as Program;
+
+// Symbolic dependencies of a prebuilt unit-object routine checked before skipping SSA lowering.
+public type PrebuiltHit = record
+  // True when a matching prebuilt RoutineObject was found.
+  public Matched: boolean := false;
+  // Canonical signature key recorded on the matched RoutineObject.
+  public SigKey: string := '';
+  // Canonical names of routines referenced by TargetFunction or TargetCallback links.
+  public CalledRoutines: array of string := [];
+  // Canonical keys of globals referenced by TargetGlobalData links.
+  public GlobalKeys: array of string := [];
+  // Canonical keys of C imports referenced by TargetSymbolCache links.
+  public CImportKeys: array of string := [];
+  // Canonical keys of C libraries referenced by TargetCLibrary links.
+  public CLibKeys: array of string := [];
+  // Canonical keys of types referenced by TargetTypeSelector or TargetTypeId32 links.
+  public TypeKeys: array of string := [];
+end record;
+
+function NoOpPrebuilt(UnitName: string; ScopedName: string; SigKey: string): PrebuiltHit;
+begin
+  discard UnitName;
+  discard ScopedName;
+  discard SigKey;
+  return PrebuiltHit();
+end function;
+
+var LookupHook: function(
+  UnitName: string;
+  ScopedName: string;
+  SigKey: string
+): PrebuiltHit := NoOpPrebuilt;
+var HookActive: boolean := false;
+
+var LiveTypeKeyCache: dict of int64 to string := [:];
+var LiveTypesByKey: dict of string to int64 := [:];
+var LiveTypesIndexed: int64 := 0;
+var LiveGlobalsByKey: dict of string to int64 := [:];
+var LiveGlobalsIndexed: int64 := 0;
+var LiveCLibsByKey: dict of string to int64 := [:];
+var LiveCLibsIndexed: int64 := 0;
+var LiveCImportsByKey: dict of string to int64 := [:];
+var LiveCImportsIndexed: int64 := 0;
+var LiveGenericsByKey: dict of string to int64 := [:];
+var LiveGenericsIndexed: int64 := 0;
+
+// Install a dev-mode prebuilt routine lookup callback.
+public procedure Use(
+  Hook: escaping function(UnitName: string; ScopedName: string; SigKey: string): PrebuiltHit
+);
+begin
+  LookupHook := Hook;
+  HookActive := true;
+end procedure;
+
+// Disable the dev-mode prebuilt routine lookup callback.
+public procedure Clear();
+begin
+  LookupHook := NoOpPrebuilt;
+  HookActive := false;
+end procedure;
+
+// Clear cached live-program tables between builds.
+public procedure Reset();
+begin
+  LiveTypeKeyCache := [:];
+  LiveTypesByKey := [:];
+  LiveTypesIndexed := 0;
+  LiveGlobalsByKey := [:];
+  LiveGlobalsIndexed := 0;
+  LiveCLibsByKey := [:];
+  LiveCLibsIndexed := 0;
+  LiveCImportsByKey := [:];
+  LiveCImportsIndexed := 0;
+  LiveGenericsByKey := [:];
+  LiveGenericsIndexed := 0;
+end procedure;
+
+function DecodeImageString(Index: uint64): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= ImageConstants.StringCount()) then
+    return '';
+  end if;
+
+  case Utf8.Decode(ImageConstants.StringAt(I)) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function NumberText(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function LiveTypeKeyInner(Id: int64; var Seen: dict of int64 to boolean): string;
+begin
+  if Id in LiveTypeKeyCache then
+    return LiveTypeKeyCache[Id];
+  end if;
+
+  if Id < cast Program.FirstDescriptor as int64 then
+    const Result: string := 'p' + NumberText(Id);
+    LiveTypeKeyCache[Id] := Result;
+    return Result;
+  end if;
+
+  if Id - cast Program.FirstDescriptor as int64 >= TypeTable.DescriptorCount() then
+    const Result: string := 'x' + NumberText(Id);
+    LiveTypeKeyCache[Id] := Result;
+    return Result;
+  end if;
+
+  const Desc: Program.TypeDesc := TypeTable.Read(Id).Desc;
+  const Named: boolean := Desc.Kind in [
+    Program.KindRecord, Program.KindEnum, Program.KindDistinct, Program.KindSubrange,
+    Program.KindOpaque, Program.KindHostResource
+  ];
+  if Named and (Id in Generics.GenericOrigins) then
+    const GenOrigin: Program.GenericOrigin := Generics.GenericOrigins[Id];
+    var Key: string := 'g' + GenOrigin.Key + '(';
+    for Arg: int64 in GenOrigin.Arguments do
+      Key := Key + LiveTypeKeyInner(Arg, var Seen) + ',';
+    end for;
+
+    Key := Key + ')';
+    LiveTypeKeyCache[Id] := Key;
+    return Key;
+  end if;
+
+  if Named then
+    const NameText: string := DecodeImageString(Desc.Name);
+    if NameText <> '' then
+      const Result: string := 'n' + NumberText(cast Desc.Kind as int64) + ':' + NameText;
+      LiveTypeKeyCache[Id] := Result;
+      return Result;
+    end if;
+  end if;
+
+  if Id in Seen then
+    return 'c' + NumberText(Id);
+  end if;
+
+  Seen[Id] := true;
+  var Result: string := '';
+  if Desc.Kind = Program.KindArray then
+    Result := 'a(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ')';
+  elsif Desc.Kind = Program.KindDictionary then
+    Result := 'd(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ',' + LiveTypeKeyInner(
+      cast Desc.Second as int64, var Seen
+    ) + ')';
+  elsif Desc.Kind = Program.KindOption then
+    Result := 'o(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ')';
+  elsif Desc.Kind = Program.KindResult then
+    Result := 'r(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ',' + LiveTypeKeyInner(
+      cast Desc.Second as int64, var Seen
+    ) + ')';
+  elsif Desc.Kind = Program.KindCPointer then
+    Result := 'k(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ')';
+  elsif Desc.Kind = Program.KindCallable then
+    var Key: string := 'f(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ':' +
+      NumberText(cast Desc.Second as int64) + ':';
+    for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
+      if I > 0 then
+        Key := Key + ',';
+      end if;
+
+      const Mode: int64 := if I < Desc.ParamModes.Length() then
+        cast Desc.ParamModes[I] as int64
+      else
+        0
+      end if;
+      Key := Key + NumberText(Mode) + ':' + LiveTypeKeyInner(
+        cast Desc.FieldTypes[I] as int64, var Seen
+      );
+    end for;
+
+    Result := Key + ')';
+  else
+    Result := 'u' + NumberText(cast Desc.Kind as int64) + ':' + NumberText(Id);
+  end if;
+
+  LiveTypeKeyCache[Id] := Result;
+  return Result;
+end function;
+
+function LiveTypeKey(Id: int64): string;
+begin
+  if Id in LiveTypeKeyCache then
+    return LiveTypeKeyCache[Id];
+  end if;
+
+  var Seen: dict of int64 to boolean := [:];
+  return LiveTypeKeyInner(Id, var Seen);
+end function;
+
+procedure SyncLiveTypes();
+begin
+  const Total: int64 := TypeTable.DescriptorCount();
+  while LiveTypesIndexed < Total do
+    const TypeId: int64 := cast Program.FirstDescriptor as int64 + LiveTypesIndexed;
+    const EntryKey: string := LiveTypeKey(TypeId);
+    if not (EntryKey in LiveTypesByKey) then
+      LiveTypesByKey[EntryKey] := TypeId;
+    end if;
+
+    LiveTypesIndexed := LiveTypesIndexed + 1;
+  end while;
+end procedure;
+
+function ParseUnsigned(Bytes: array of uint8; var Pos: int64): int64;
+begin
+  const Start: int64 := Pos;
+  var Value: int64 := 0;
+  while Pos < Bytes.Length() do
+    const Ch: int64 := cast Bytes[Pos] as int64;
+    if (Ch < 48) or (Ch > 57) then
+      break;
+    end if;
+
+    Value := Value * 10 + (Ch - 48);
+    Pos := Pos + 1;
+  end while;
+
+  if Pos = Start then
+    return -1;
+  end if;
+
+  return Value;
+end function;
+
+function DecodeSlice(Bytes: array of uint8; Start: int64; Stop: int64): string;
+begin
+  if (Start < 0) or (Stop < Start) or (Stop > Bytes.Length()) then
+    return '';
+  end if;
+
+  var Slice: array of uint8 := array.CreateFilled(Stop - Start, cast 0 as uint8);
+  for I: int64 := 0 to Stop - Start - 1 do
+    Slice[I] := Bytes[Start + I];
+  end for;
+
+  case Utf8.Decode(Slice) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function ParseTypeKey(Bytes: array of uint8; var Pos: int64): int64;
+begin
+  if Pos >= Bytes.Length() then
+    return -1;
+  end if;
+
+  const Start: int64 := Pos;
+  const Tag: int64 := cast Bytes[Pos] as int64;
+  Pos := Pos + 1;
+  if Tag = 112 then // 'p'
+    const Prim: int64 := ParseUnsigned(Bytes, var Pos);
+    if (Prim < 0) or (Prim >= cast Program.FirstDescriptor as int64) then
+      return -1;
+    end if;
+
+    return Prim;
+  elsif Tag = 110 then // 'n'
+    const KindId: int64 := ParseUnsigned(Bytes, var Pos);
+    if (KindId < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    while Pos < Bytes.Length() do
+      const Ch: uint8 := Bytes[Pos];
+      if (Ch = cast 58 as uint8) or (Ch = cast 44 as uint8) or (Ch = cast 41 as uint8) then
+        break;
+      end if;
+
+      Pos := Pos + 1;
+    end while;
+
+    const Key: string := DecodeSlice(Bytes, Start, Pos);
+    SyncLiveTypes();
+    if Key in LiveTypesByKey then
+      return LiveTypesByKey[Key];
+    end if;
+
+    return -1;
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Inner: int64 := ParseTypeKey(Bytes, var Pos);
+    if (Inner < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Kind: int64 := if Tag = 97 then
+      ImageWire.KindArray
+    elsif Tag = 111 then
+      ImageWire.KindOption
+    else
+      ImageWire.KindCPointer
+    end if;
+    return ImageTypes.InternType(Kind, Inner, 0);
+  elsif (Tag = 100) or (Tag = 114) then // 'd', 'r'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const First: int64 := ParseTypeKey(Bytes, var Pos);
+    if (First < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Second: int64 := ParseTypeKey(Bytes, var Pos);
+    if (Second < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Kind: int64 := if Tag = 100 then
+      ImageWire.KindDictionary
+    else
+      ImageWire.KindResult
+    end if;
+    return ImageTypes.InternType(Kind, First, Second);
+  elsif Tag = 102 then // 'f'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Ret: int64 := ParseTypeKey(Bytes, var Pos);
+    if (Ret < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const Variadic: int64 := ParseUnsigned(Bytes, var Pos);
+    if (Variadic < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    var Params: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Modes: ArrayList.Buffer of int64 := ArrayList.Empty();
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      const Mode: int64 := ParseUnsigned(Bytes, var Pos);
+      if (Mode < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+        return -1;
+      end if;
+
+      Pos := Pos + 1;
+      const ParamType: int64 := ParseTypeKey(Bytes, var Pos);
+      if ParamType < 0 then
+        return -1;
+      end if;
+
+      ArrayList.Append(var Modes, Mode);
+      ArrayList.Append(var Params, ParamType);
+      if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+        Pos := Pos + 1;
+      end if;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    return ImageTypes.CallSignature(
+      Ret,
+      ArrayList.Finish(Params),
+      ArrayList.Finish(Modes),
+      Variadic
+    );
+  elsif Tag = 103 then // 'g'
+    const NameStart: int64 := Pos;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos = NameStart) or (Pos >= Bytes.Length()) then
+      return -1;
+    end if;
+
+    const TemplateKey: string := DecodeSlice(Bytes, NameStart, Pos);
+    Pos := Pos + 1;
+    var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      const Arg: int64 := ParseTypeKey(Bytes, var Pos);
+      if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
+        return -1;
+      end if;
+
+      Pos := Pos + 1;
+      ArrayList.Append(var Args, Arg);
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    const FullKey: string := DecodeSlice(Bytes, Start, Pos);
+    SyncLiveTypes();
+    if FullKey in LiveTypesByKey then
+      return LiveTypesByKey[FullKey];
+    end if;
+
+    const ArgList: array of int64 := ArrayList.Finish(Args);
+    if not (TemplateKey in Generics.GenericTypes)
+      or (Generics.GenericTypes[TemplateKey].Parameters.Length() <> ArgList.Length())
+    then
+      return -1;
+    end if;
+
+    return Generics.InstantiateType(TemplateKey, ArgList, 0);
+  end if;
+
+  return -1;
+end function;
+
+function EnsureLiveType(Key: string): boolean;
+begin
+  SyncLiveTypes();
+  if Key in LiveTypesByKey then
+    return true;
+  end if;
+
+  const Bytes: array of uint8 := Key.ToUtf8Bytes();
+  var Pos: int64 := 0;
+  const Resolved: int64 := ParseTypeKey(Bytes, var Pos);
+  return (Resolved >= 0) and (Pos = Bytes.Length());
+end function;
+
+function LiveCLibKey(Lib: ForeignImports.LibraryEntry): string;
+begin
+  const PairCount: int64 := Lib.Files.Length() div 2;
+  var Out: TextBuilder.Buffer := TextBuilder.Empty();
+  for I: int64 := 0 to PairCount - 1 do
+    if cast Lib.Files[I * 2] as uint64 = Target.LibraryOs then
+      TextBuilder.Append(var Out, DecodeImageString(cast Lib.Files[I * 2 + 1] as uint64) + #0);
+    end if;
+  end for;
+
+  return TextBuilder.Finish(Out);
+end function;
+
+function HasLiveGlobal(Key: string): boolean;
+begin
+  const GlobalItems: array of ImageGlobals.Entry := ImageGlobals.Entries();
+  while LiveGlobalsIndexed < GlobalItems.Length() do
+    const Item: ImageGlobals.Entry := GlobalItems[LiveGlobalsIndexed];
+    const Name: string := DecodeImageString(cast Item.NameIndex as uint64);
+    if Name <> '' then
+      const EntryKey: string := Name + ':' + (if Item.Mutable then
+        '1'
+      else
+        '0'
+      end if) + ':' + LiveTypeKey(Item.Bound);
+      if EntryKey in LiveGlobalsByKey then
+        LiveGlobalsByKey[EntryKey] := -1;
+      else
+        LiveGlobalsByKey[EntryKey] := LiveGlobalsIndexed;
+      end if;
+    end if;
+
+    LiveGlobalsIndexed := LiveGlobalsIndexed + 1;
+  end while;
+
+  return (Key in LiveGlobalsByKey) and (LiveGlobalsByKey[Key] >= 0);
+end function;
+
+function HasLiveCLibrary(Key: string): boolean;
+begin
+  const Libs: array of ForeignImports.LibraryEntry := ForeignImports.Libraries();
+  while LiveCLibsIndexed < Libs.Length() do
+    const EntryKey: string := LiveCLibKey(Libs[LiveCLibsIndexed]);
+    if not (EntryKey in LiveCLibsByKey) then
+      LiveCLibsByKey[EntryKey] := LiveCLibsIndexed;
+    end if;
+
+    LiveCLibsIndexed := LiveCLibsIndexed + 1;
+  end while;
+
+  return Key in LiveCLibsByKey;
+end function;
+
+function HasLiveCImport(Key: string): boolean;
+begin
+  const ImportItems: array of ForeignImports.Entry := ForeignImports.Entries();
+  if LiveCImportsIndexed < ImportItems.Length() then
+    const Libs: array of ForeignImports.LibraryEntry := ForeignImports.Libraries();
+    while LiveCImportsIndexed < ImportItems.Length() do
+      const Row: ForeignImports.Entry := ImportItems[LiveCImportsIndexed];
+      const Symbol: string := DecodeImageString(cast Row.NameIndex as uint64);
+      if Symbol <> '' then
+        const EntryKey: string := LiveCLibKey(Libs[Row.LibraryIndex]) + '|' + Symbol + '|' +
+          (if Row.SaveError then
+          '1'
+        else
+          '0'
+        end if) + '|' + LiveTypeKey(Row.Signature);
+        if not (EntryKey in LiveCImportsByKey) then
+          LiveCImportsByKey[EntryKey] := LiveCImportsIndexed;
+        end if;
+      end if;
+
+      LiveCImportsIndexed := LiveCImportsIndexed + 1;
+    end while;
+  end if;
+
+  return Key in LiveCImportsByKey;
+end function;
+
+function GenericRoutineKey(GenOrigin: Generics.GenericOrigin): string;
+begin
+  var Out: TextBuilder.Buffer := TextBuilder.Empty();
+  TextBuilder.Append(var Out, 'g:' + GenOrigin.Key + '(');
+  for Arg: int64 in GenOrigin.Arguments do
+    TextBuilder.Append(var Out, LiveTypeKey(Arg) + ',');
+  end for;
+
+  TextBuilder.Append(var Out, ')');
+  return TextBuilder.Finish(Out);
+end function;
+
+procedure SyncLiveGenerics();
+begin
+  const Total: int64 := ArrayList.Length(Generics.RoutineGenericOrder);
+  while LiveGenericsIndexed < Total do
+    const Slot: int64 := ArrayList.Get(Generics.RoutineGenericOrder, LiveGenericsIndexed);
+    const Key: string := GenericRoutineKey(Generics.RoutineGenericOrigins[Slot]);
+    if not (Key in LiveGenericsByKey) then
+      LiveGenericsByKey[Key] := Slot;
+    end if;
+
+    LiveGenericsIndexed := LiveGenericsIndexed + 1;
+  end while;
+end procedure;
+
+function SplitOwnerRecord(Key: string): string;
+begin
+  const Bytes: array of uint8 := Key.ToUtf8Bytes();
+  var Pos: int64 := Bytes.Length() - 1;
+  while Pos >= 0 do
+    if Bytes[Pos] = cast 46 as uint8 then
+      return DecodeSlice(Bytes, 0, Pos);
+    end if;
+
+    Pos := Pos - 1;
+  end while;
+
+  return '';
+end function;
+
+function EnsureLiveRoutine(Name: string): int64;
+begin
+  const Direct: int64 := ImageRoutines.LookupSlot(Name);
+  if Direct >= 0 then
+    return Direct;
+  end if;
+
+  if not Strings.StartsWith(Name, 'g:') then
+    return -1;
+  end if;
+
+  SyncLiveGenerics();
+  if Name in LiveGenericsByKey then
+    return LiveGenericsByKey[Name];
+  end if;
+
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  var Pos: int64 := 2;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+    if Bytes[Pos] = cast 35 as uint8 then // '#' closure or nested routine
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+  end while;
+
+  if (Pos <= 2) or (Pos >= Bytes.Length()) then
+    return -1;
+  end if;
+
+  const TemplateKey: string := DecodeSlice(Bytes, 2, Pos);
+  Pos := Pos + 1;
+  var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+    const Arg: int64 := ParseTypeKey(Bytes, var Pos);
+    if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
+      return -1;
+    end if;
+
+    Pos := Pos + 1;
+    ArrayList.Append(var Args, Arg);
+  end while;
+
+  if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) or (Pos + 1 <> Bytes.Length()) then
+    return -1;
+  end if;
+
+  const ArgList: array of int64 := ArrayList.Finish(Args);
+  if TemplateKey in Generics.GenericRoutineByKey then
+    const TemplateIndex: int64 := Generics.GenericRoutineByKey[TemplateKey];
+    const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - TemplateIndex - 1];
+    if not Template.IsNested and (Template.Parameters.Length() = ArgList.Length()) then
+      const Slot: int64 := Generics.InstantiateRoutine(TemplateIndex, ArgList, 0);
+      SyncLiveGenerics();
+      return Slot;
+    end if;
+  end if;
+
+  const OwnerKey: string := SplitOwnerRecord(TemplateKey);
+  if (OwnerKey <> '') and (OwnerKey in Generics.GenericTypes) then
+    const Owner: Generics.GenericData := Generics.GenericTypes[OwnerKey];
+    if Owner.Parameters.Length() = ArgList.Length() then
+      discard Generics.InstantiateType(OwnerKey, ArgList, 0);
+      SyncLiveGenerics();
+      if Name in LiveGenericsByKey then
+        return LiveGenericsByKey[Name];
+      end if;
+    end if;
+  end if;
+
+  return -1;
+end function;
+
+type PlannedLocal = record
+  public Name: string := '';
+  public OwnerUnit: string := '';
+  public IsGeneric: boolean := false;
+  public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
+  public Signature: int64 := 0;
+  public CaptureCount: int64 := 0;
+end record;
+
+type ParsedSig = record
+  public Valid: boolean := false;
+  public OwnerTag: string := '';
+  public CaptureCount: int64 := 0;
+  public Signature: int64 := 0;
+end record;
+
+function ParseSigKey(SigKey: string): ParsedSig;
+begin
+  const Bytes: array of uint8 := SigKey.ToUtf8Bytes();
+  var Pos: int64 := 0;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 58 as uint8) do
+    Pos := Pos + 1;
+  end while;
+
+  if (Pos = 0) or (Pos >= Bytes.Length()) then
+    return ParsedSig();
+  end if;
+
+  const OwnerTag: string := DecodeSlice(Bytes, 0, Pos);
+  Pos := Pos + 1;
+  const Captures: int64 := ParseUnsigned(Bytes, var Pos);
+  if (Captures < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+    return ParsedSig();
+  end if;
+
+  Pos := Pos + 1;
+  const SigType: int64 := ParseTypeKey(Bytes, var Pos);
+  if (SigType < 0) or (Pos <> Bytes.Length()) then
+    return ParsedSig();
+  end if;
+
+  return ParsedSig(
+    Valid := true,
+    OwnerTag := OwnerTag,
+    CaptureCount := Captures,
+    Signature := SigType
+  );
+end function;
+
+type ParsedGenericLocal = record
+  public Valid: boolean := false;
+  public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
+end record;
+
+function ParseGenericLocalName(Name: string): ParsedGenericLocal;
+begin
+  if not Strings.StartsWith(Name, 'g:') then
+    return ParsedGenericLocal();
+  end if;
+
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  var Pos: int64 := 2;
+  var HasHash: boolean := false;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+    if Bytes[Pos] = cast 35 as uint8 then
+      HasHash := true;
+    end if;
+
+    Pos := Pos + 1;
+  end while;
+
+  if not HasHash or (Pos <= 2) or (Pos >= Bytes.Length()) then
+    return ParsedGenericLocal();
+  end if;
+
+  const TemplateKey: string := DecodeSlice(Bytes, 2, Pos);
+  Pos := Pos + 1;
+  var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+    const Arg: int64 := ParseTypeKey(Bytes, var Pos);
+    if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
+      return ParsedGenericLocal();
+    end if;
+
+    Pos := Pos + 1;
+    ArrayList.Append(var Args, Arg);
+  end while;
+
+  if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) or (Pos + 1 <> Bytes.Length()) then
+    return ParsedGenericLocal();
+  end if;
+
+  return ParsedGenericLocal(
+    Valid := true,
+    Origin := Generics.GenericOrigin(Key := TemplateKey, Arguments := ArrayList.Finish(Args))
+  );
+end function;
+
+function CheckHitScalars(Hit: PrebuiltHit): boolean;
+begin
+  for TypeKey: string in Hit.TypeKeys do
+    if not EnsureLiveType(TypeKey) then
+      return false;
+    end if;
+  end for;
+
+  for GlobalKey: string in Hit.GlobalKeys do
+    if not HasLiveGlobal(GlobalKey) then
+      return false;
+    end if;
+  end for;
+
+  for LibKey: string in Hit.CLibKeys do
+    if not HasLiveCLibrary(LibKey) then
+      return false;
+    end if;
+  end for;
+
+  for ImportKey: string in Hit.CImportKeys do
+    if not HasLiveCImport(ImportKey) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function CanBeLocalHelper(UnitName: string; CalleeName: string): boolean;
+begin
+  if Strings.StartsWith(CalleeName, 'g:') then
+    return true;
+  end if;
+
+  if UnitName = '$program' then
+    return ImageRoutines.LookupSlot(CalleeName) < 0;
+  end if;
+
+  return (UnitName <> '') and Strings.StartsWith(CalleeName, UnitName + '.')
+    and (ImageRoutines.LookupSlot(CalleeName) < 0);
+end function;
+
+function PlanLocalHelper(
+  OwnerUnit: string;
+  EnclosingKey: string;
+  CalleeName: string;
+  var Seen: dict of string to boolean;
+  var Planned: ArrayList.Buffer of PlannedLocal;
+  var CalleeSlots: ArrayList.Buffer of int64
+): boolean;
+begin
+  if (CalleeName = EnclosingKey) or (CalleeName in Seen) then
+    return true;
+  end if;
+
+  if not CanBeLocalHelper(OwnerUnit, CalleeName) then
+    return false;
+  end if;
+
+  const IsGeneric: boolean := Strings.StartsWith(CalleeName, 'g:');
+  var LocalOrigin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
+  if IsGeneric then
+    const Parsed: ParsedGenericLocal := ParseGenericLocalName(CalleeName);
+    if not Parsed.Valid then
+      return false;
+    end if;
+
+    LocalOrigin := Parsed.Origin;
+  end if;
+
+  const Hit: PrebuiltHit := LookupHook(OwnerUnit, CalleeName, '');
+  if not Hit.Matched then
+    return false;
+  end if;
+
+  const Sig: ParsedSig := ParseSigKey(Hit.SigKey);
+  if not Sig.Valid then
+    return false;
+  end if;
+
+  const ExpectedOwner: string := if IsGeneric then
+    'g'
+  else
+    OwnerUnit
+  end if;
+  if Sig.OwnerTag <> ExpectedOwner then
+    return false;
+  end if;
+
+  if not CheckHitScalars(Hit) then
+    return false;
+  end if;
+
+  Seen[CalleeName] := true;
+  for InnerCallee: string in Hit.CalledRoutines do
+    if (InnerCallee = EnclosingKey) or (InnerCallee in Seen) then
+      continue;
+    end if;
+
+    const InnerSlot: int64 := EnsureLiveRoutine(InnerCallee);
+    if InnerSlot >= 0 then
+      ArrayList.Append(var CalleeSlots, InnerSlot);
+    elsif not PlanLocalHelper(
+      OwnerUnit,
+      EnclosingKey,
+      InnerCallee,
+      var Seen,
+      var Planned,
+      var CalleeSlots
+    )
+    then
+      return false;
+    end if;
+  end for;
+
+  ArrayList.Append(
+    var Planned,
+    PlannedLocal(
+      Name := CalleeName,
+      OwnerUnit := OwnerUnit,
+      IsGeneric := IsGeneric,
+      Origin := LocalOrigin,
+      Signature := Sig.Signature,
+      CaptureCount := Sig.CaptureCount
+    )
+  );
+  return true;
+end function;
+
+function VerifyAndFinish(
+  Slot: int64;
+  OwnerUnit: string;
+  EnclosingKey: string;
+  DisplayName: string;
+  Signature: int64;
+  CaptureCount: int64;
+  Hit: PrebuiltHit
+): option of array of int64;
+begin
+  if not Hit.Matched or not CheckHitScalars(Hit) then
+    return None;
+  end if;
+
+  var CalleeSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  ArrayList.Reserve(var CalleeSlots, Hit.CalledRoutines.Length());
+  var SeenLocals: dict of string to boolean := [:];
+  var PlannedLocals: ArrayList.Buffer of PlannedLocal := ArrayList.Empty();
+  for CalleeName: string in Hit.CalledRoutines do
+    if CalleeName = EnclosingKey then
+      continue;
+    end if;
+
+    const CalleeSlot: int64 := EnsureLiveRoutine(CalleeName);
+    if CalleeSlot >= 0 then
+      ArrayList.Append(var CalleeSlots, CalleeSlot);
+    elsif not PlanLocalHelper(
+      OwnerUnit,
+      EnclosingKey,
+      CalleeName,
+      var SeenLocals,
+      var PlannedLocals,
+      var CalleeSlots
+    )
+    then
+      return None;
+    end if;
+  end for;
+
+  for LocalItem: PlannedLocal in ArrayList.Finish(PlannedLocals) do
+    const LocalSlot: int64 := ImageRoutines.ReserveFunction();
+    if LocalItem.OwnerUnit <> '' then
+      ImageRoutines.SetObjectUnit([LocalSlot], LocalItem.OwnerUnit, 0);
+    end if;
+
+    if LocalItem.IsGeneric then
+      Generics.RecordRoutineOrigin(LocalSlot, LocalItem.Origin);
+    else
+      ImageRoutines.RecordSlotName(LocalItem.Name, LocalSlot);
+    end if;
+
+    const LocalDisplay: string := if LocalItem.IsGeneric
+      and (Strings.IndexOf(LocalItem.Origin.Key, '#c') is Some(_))
+    then
+      'closure'
+    else
+      LocalItem.Name
+    end if;
+    ImageRoutines.FinishPrebuiltAt(
+      LocalSlot,
+      LocalDisplay.ToUtf8Bytes(),
+      LocalItem.Signature,
+      LocalItem.CaptureCount
+    );
+  end for;
+
+  if ArrayList.Length(Generics.RoutineGenericOrder) > LiveGenericsIndexed then
+    SyncLiveGenerics();
+  end if;
+
+  ImageRoutines.FinishPrebuiltAt(Slot, DisplayName.ToUtf8Bytes(), Signature, CaptureCount);
+  return Some(ArrayList.Finish(CalleeSlots));
+end function;
+
+// Skip lowering a concrete routine or field default when a compatible cached unit object exists.
+// Return Some(CalleeSlots) to enqueue on hit, or None to fall back to SSA lowering.
+public function TrySkipConcrete(
+  Slot: int64;
+  ScopedName: string;
+  FromRuntime: boolean;
+  EagerAll: boolean
+): option of array of int64;
+begin
+  if not HookActive or EagerAll or Debug.Enabled or FromRuntime
+    or Entries.HasApplicationEntries()
+  then
+    return None;
+  end if;
+
+  const UnitName: string := ImageRoutines.FunctionAt(Slot).ObjectUnit;
+  if (UnitName = '') or (ImageRoutines.LookupSlot(ScopedName) <> Slot) then
+    return None;
+  end if;
+
+  const Reserved: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    Reserved.ResultType,
+    Reserved.ParameterTypes,
+    Reserved.ParameterModes
+  );
+  const SigKey: string := UnitName + ':0:' + LiveTypeKey(Signature);
+  return VerifyAndFinish(
+    Slot,
+    UnitName,
+    ScopedName,
+    ScopedName,
+    Signature,
+    0,
+    LookupHook(UnitName, ScopedName, SigKey)
+  );
+end function;
+
+// Skip lowering a generic routine or generic record member when a compatible cached unit object
+// exists. Return Some(CalleeSlots) to enqueue on hit, or None to fall back to SSA lowering.
+public function TrySkipGeneric(
+  Slot: int64;
+  OwnerUnit: string;
+  DisplayName: string;
+  CaptureCount: int64;
+  EagerAll: boolean
+): option of array of int64;
+begin
+  if not HookActive or EagerAll or Debug.Enabled or Entries.HasApplicationEntries()
+    or not (Slot in Generics.RoutineGenericOrigins)
+  then
+    return None;
+  end if;
+
+  const GenOrigin: Generics.GenericOrigin := Generics.RoutineGenericOrigins[Slot];
+  const CanonicalName: string := GenericRoutineKey(GenOrigin);
+  const Reserved: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    Reserved.ResultType,
+    Reserved.ParameterTypes,
+    Reserved.ParameterModes
+  );
+  const SigKey: string := 'g:' + NumberText(CaptureCount) + ':' + LiveTypeKey(Signature);
+  return VerifyAndFinish(
+    Slot,
+    OwnerUnit,
+    CanonicalName,
+    DisplayName,
+    Signature,
+    CaptureCount,
+    LookupHook(OwnerUnit, CanonicalName, SigKey)
+  );
+end function;
+
+end unit;
+

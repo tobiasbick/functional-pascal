@@ -270,10 +270,10 @@ public function Prepare(
 begin
   var Target: RegAlloc.TargetDesc := X64Target(State, Graph);
   const Relocatable: boolean := Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64;
-  const DirectMode: boolean := not Relocatable and not Graph.Runtime and (Code.Get(
-    State,
-    Code.ArcRetire
-  ) <> cast 0 as uint64);
+  const FastDev: boolean := not Relocatable and not Code.Program().Optimize
+    and not Graph.Debugging and not Graph.Runtime;
+  const DirectMode: boolean := not FastDev and not Relocatable and not Graph.Runtime
+    and (Code.Get(State, Code.ArcRetire) <> cast 0 as uint64);
   if DirectMode then
     var Direct: array of boolean := array.CreateFilled(Plan.Values.Length(), false);
     for V: int64 := 0 to Direct.Length() - 1 do
@@ -288,12 +288,16 @@ begin
   end if;
   const EntryCount: int64 := Graph.CaptureCount + Graph.ParameterCount;
   const RegisterEntry: uint64 := Registers.Target(RegisterArity, Routine, EntryCount);
-  const Recursive: boolean := not Graph.Runtime and not Graph.Debugging and not Poll
-    and IsScalarRecursive(Graph, Routine);
+  const Recursive: boolean := not FastDev and not Graph.Runtime and not Graph.Debugging
+    and not Poll and IsScalarRecursive(Graph, Routine);
   if Recursive and (RegisterEntry <> cast 0 as uint64) then
     Target.NextRegister := Registers.Destinations(Graph);
   end if;
-  const Alloc: RegAlloc.Assignment := RegAlloc.Allocate(Code.Program(), Graph, Target, Poll);
+  const Alloc: RegAlloc.Assignment := if FastDev then
+    RegAlloc.AllocateFast(Code.Program(), Graph)
+  else
+    RegAlloc.Allocate(Code.Program(), Graph, Target, Poll)
+  end if;
   const SlotCount: int64 := Graph.Slots.Length();
   const ValCount: int64 := Graph.ValueTypes.Length();
   const SlotFrameBuf: Mem.Address := Scratch.NewIdx(SlotCount);
@@ -347,7 +351,8 @@ begin
     end if;
   end for;
 
-  const Mapped: boolean := not Graph.Runtime and not Graph.Debugging
+  const Mapped: boolean := not FastDev and not Graph.Runtime and not Graph.Debugging
+    and (Alloc.LiveOutWords > 0)
     and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
   // The fields of a frame object are roots in their own right. An optional
   // caller buffer can still produce a heap result and must keep its count.
@@ -370,7 +375,7 @@ begin
   Scratch.Free(SlotFrameBuf);
   Scratch.Free(ValueFrameBuf);
 
-  const Inline: boolean := not Relocatable and Mapped and InlineLink(State, Poll);
+  const Inline: boolean := (Mapped or FastDev) and InlineLink(State, Poll);
   const Consumes: boolean := (Transfers.Length() > 0) and Transfers[cast Routine as int64];
   const Actions: array of int64 := Reuse.Pair(
     Code.Program(),

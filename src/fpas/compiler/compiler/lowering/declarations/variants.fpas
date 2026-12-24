@@ -37,14 +37,15 @@ begin
   var Fields: Payload := Payload();
   var Child: int64 := Variant.FirstChild;
   while Child >= 0 do
-    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    const ParamId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, ParamId);
     Child := Item.NextSibling;
     if Item.Tag <> Nodes.Kind.Parameter then
       continue;
     end if;
 
     const Field: string := Item.Name;
-    const Layout: int64 := TypeSyntax.TypeOf(Item.FirstChild);
+    const Layout: int64 := TypeSyntax.DeclarationType(ParamId, Item.FirstChild, false);
     Fields.Names := Fields.Names + [Field];
     Fields.Layouts := Fields.Layouts + [Layout];
   end while;

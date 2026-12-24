@@ -138,6 +138,18 @@ begin
   return ArrayList.Finish(Strings);
 end function;
 
+// Return the number of interned strings currently in the pool.
+public function StringCount(): int64;
+begin
+  return ArrayList.Length(Strings);
+end function;
+
+// Return the UTF-8 bytes stored at string index Index.
+public function StringAt(Index: int64): array of uint8;
+begin
+  return ArrayList.Get(Strings, Index);
+end function;
+
 // Clear both tables and restart their indices at zero.
 public procedure Reset();
 begin

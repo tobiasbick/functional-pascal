@@ -2,6 +2,7 @@
 
 unit Compiler.Lowering.Symbols.Generics;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
@@ -82,7 +83,8 @@ public type GenericRoutine = record
   public Parameters: array of TypeParameter;
   // Saved source context for re-reading the heading and body.
   public Definition: GenericSource;
-  // Checked syntax declaration used to specialize the signature and body.
+  // Checked syntax declaration and node ID used to specialize the signature and body.
+  public NodeId: int64 := -1;
   public Declaration: Nodes.Node;
   // Whether the declaration requires an explicit result type.
   public IsFunction: boolean;
@@ -107,10 +109,20 @@ public var TypeBindings: dict of string to int64 := [:];
 public var GenericTypes: dict of string to GenericData := [:];
 // Routine templates in registration order. Negative symbol indices select these entries.
 public var GenericRoutines: array of GenericRoutine := [];
+// Non-nested generic routine template indices keyed by scoped template name.
+public var GenericRoutineByKey: dict of string to int64 := [:];
 // Generic static-method indices cached by qualified member name.
 public var GenericStaticMethods: dict of string to int64 := [:];
 // Generic template and type arguments for each instantiated data layout.
 public var GenericOrigins: dict of int64 to GenericOrigin := [:];
+// Generic template and type arguments for each instantiated routine slot.
+public var RoutineGenericOrigins: dict of int64 to GenericOrigin := [:];
+// Instantiated generic routine slots in registration order for incremental indexing.
+public var RoutineGenericOrder: ArrayList.Buffer of int64 := ArrayList.Empty();
+// Concrete unit responsible for caching specializations triggered from the active scope.
+public var ActiveOwnerUnit: string := '';
+// Enclosing generic origin while compiling a specialization, or empty Key when concrete.
+public var ActiveRoutineOrigin: GenericOrigin := GenericOrigin(Key := '', Arguments := []);
 
 function UnsetRoutineInstantiation(Index: int64; Arguments: array of int64; Position: int64): int64;
 begin
@@ -196,14 +208,43 @@ begin
   end for;
 end procedure;
 
+// Record the canonical generic Origin for routine Slot and append Slot to the registration order.
+public procedure RecordRoutineOrigin(Slot: int64; OriginInfo: GenericOrigin);
+begin
+  if not (Slot in RoutineGenericOrigins) then
+    ArrayList.Append(var RoutineGenericOrder, Slot);
+  end if;
+
+  RoutineGenericOrigins[Slot] := OriginInfo;
+end procedure;
+
+// Return the concrete unit responsible for caching specializations triggered from the active scope.
+public function CurrentOwnerUnit(CallerUnit: string; CallerBindings: int64): string;
+begin
+  if CallerBindings = 0 then
+    if CallerUnit <> '' then
+      return CallerUnit;
+    end if;
+
+    return '$program';
+  end if;
+
+  return ActiveOwnerUnit;
+end function;
+
 // Clear the generic declarations and the current type bindings.
 public procedure Reset();
 begin
   TypeBindings := [:];
   GenericTypes := [:];
   GenericRoutines := [];
+  GenericRoutineByKey := [:];
   GenericStaticMethods := [:];
   GenericOrigins := [:];
+  RoutineGenericOrigins := [:];
+  RoutineGenericOrder := ArrayList.Empty();
+  ActiveOwnerUnit := '';
+  ActiveRoutineOrigin := GenericOrigin(Key := '', Arguments := []);
 end procedure;
 
 end unit;

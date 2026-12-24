@@ -28,6 +28,12 @@ begin
         Signature := Signature, Runtime := true, RuntimeDefault := true, Entry := Item.Entry
       )
     );
+    case Utf8.Decode(Item.Name) of
+      when Ok(const MemberName: string):
+        Routines.RecordSlotName(MemberName, Slot);
+      when Error(_):
+        null;
+    end case;
   end for;
 end procedure;
 

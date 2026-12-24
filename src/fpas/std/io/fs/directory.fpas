@@ -23,6 +23,10 @@ public type Entry = record
   public RelativePath: string;
   // Kind of the entry itself.
   public Kind: Fs.EntryKind;
+  // Size of a regular file in bytes reported during enumeration. Zero for other entries.
+  public Size: uint64 := 0;
+  // Last file data modification time reported during enumeration, when available.
+  public ModifiedAt: option of Fs.FileTime := None;
 end record;
 
 // Create the directory at `Path` under an existing parent. Return `Ok(true)` on success or an I/O
@@ -75,6 +79,31 @@ begin
   return Native.OpenDirectory(Path, true);
 end function;
 
+function ParseUInt64(Text: string): uint64;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Total: uint64 := 0;
+  for Byte: uint8 in Bytes do
+    if (Byte < 48) or (Byte > 57) then
+      return 0;
+    end if;
+
+    Total := Total * 10 + cast (Byte - 48) as uint64;
+  end for;
+
+  return Total;
+end function;
+
+function DecodeSignedSeconds(Text: string): int64;
+begin
+  const Whole: uint64 := ParseUInt64(Text);
+  return if Whole[63] then
+    -1 - cast (not Whole) as int64
+  else
+    cast Whole as int64
+  end if;
+end function;
+
 // Advance Input and return the next entry, None at EOF, or an I/O error.
 public function Next(Input: Cursor): result of (option of Entry, Fs.IoError);
 begin
@@ -88,8 +117,28 @@ begin
     when '2': Fs.EntryKind.Symlink;
     else Fs.EntryKind.Other;
   end case;
+  const Size: uint64 := ParseUInt64(Fields[4]);
+  const ModifiedAt: option of Fs.FileTime := if Fields[5] = '1' then
+    Some(
+      Fs.FileTime(
+        Seconds := DecodeSignedSeconds(Fields[6]),
+        Nanoseconds := cast ParseUInt64(Fields[7]) as uint32
+      )
+    )
+  else
+    None
+  end if;
   return Ok(
-    Some(Entry(Kind := Kind, Name := Fields[1], Path := Fields[2], RelativePath := Fields[3]))
+    Some(
+      Entry(
+        Kind := Kind,
+        Name := Fields[1],
+        Path := Fields[2],
+        RelativePath := Fields[3],
+        Size := Size,
+        ModifiedAt := ModifiedAt
+      )
+    )
   );
 end function;
 

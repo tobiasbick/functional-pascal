@@ -159,11 +159,22 @@ end procedure;
 
 function FindSlot(Rows: SparseRows; Block: int64; Reg: int64): int64;
 begin
-  var Lo: int64 := Scratch.GetIdx(Rows.RowOff, Block);
-  var Hi: int64 := Scratch.GetIdx(Rows.RowOff, Block + 1) - 1;
+  const OffBase: Mem.Address := Rows.RowOff;
+  const KeyBase: Mem.Address := Rows.Keys;
+  var Lo: int64 := cast Mem.LoadU64(
+    OffBase,
+    cast Block as uint64 shl cast 3 as uint64
+  ) as int64 - 1;
+  var Hi: int64 := cast Mem.LoadU64(
+    OffBase,
+    cast (Block + 1) as uint64 shl cast 3 as uint64
+  ) as int64 - 2;
   while Lo <= Hi do
     const Mid: int64 := Lo + ((Hi - Lo) div 2);
-    const Key: int64 := Scratch.GetIdx(Rows.Keys, Mid);
+    const Key: int64 := cast Mem.LoadU64(
+      KeyBase,
+      cast Mid as uint64 shl cast 3 as uint64
+    ) as int64 - 1;
     if Key = Reg then
       return Mid;
     elsif Key < Reg then
@@ -180,7 +191,7 @@ function GetRow(Rows: SparseRows; Block: int64; Reg: int64): int64;
 begin
   const Slot: int64 := FindSlot(Rows, Block, Reg);
   return if Slot >= 0 then
-    Scratch.GetIdx(Rows.Vals, Slot)
+    cast Mem.LoadU64(Rows.Vals, cast Slot as uint64 shl cast 3 as uint64) as int64 - 1
   else
     -1
   end if;

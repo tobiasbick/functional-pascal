@@ -1,7 +1,7 @@
 # Phase 2. Physical vectors
 
-Start with [physical quantities](units.md) and the scalar interface from [vector phase 1](../vectors/math.md).
-The vector plan owns vectors, matrices, quaternions and their algorithms.
+Start with [physical quantities](units.md) and the scalar interface in [Std.Math.Linear](../../pascal/std/math/linear.md).
+`Std.Math.Linear` owns vectors, matrices, quaternions and their algorithms.
 This phase owns the meaning of the components and the units of the results.
 
 ## 2.1 Agree on representation
@@ -42,6 +42,6 @@ Keep coordinate conversion to pixels and integer ticks at the [game boundary](..
 - Test perpendicular force and displacement for zero work. Reverse a cross product and check the sign.
 - Reject a position where a velocity is required. Check mixed units and conversions near the precision limit.
 
-Repeat the [batch measurements](../vectors/measurements.md) with raw and typed components.
-Report packing time, allocations and numerical error separately. Send storage costs to [vector phase 2](../vectors/compiler.md).
+Repeat batch measurements with raw and typed components using the [benchmark suite](../../pascal/program-structure/benchmarks.md).
+Report packing time, allocations and numerical error separately. Check loop behavior against [native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md).
 Pass the scalar fixtures to [physics](physics.md). Keep later SIMD and GPU choices independent of public quantity types.

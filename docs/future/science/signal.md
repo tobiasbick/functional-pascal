@@ -44,5 +44,5 @@ Prepare plans and buffers before real-time processing. Require no new per-block 
 Run the [mixer and playback checks](../../pascal/std/audio/benchmark.md) before integrating a filter into an audio path.
 Report p99 block time, late calls and device underruns separately.
 
-Send expensive loops to [automatic SIMD](../vectors/compiler.md) before proposing [explicit SIMD](../vectors/simd.md).
-Keep the real-time path independent of GPU completion. Evaluate offline batch processing under the [compute criteria](../vectors/compute.md) only after profiling.
+Check expensive loops under [automatic SIMD](../../pascal/program-structure/native-vector-loops.md) before proposing explicit lane operations.
+Keep the real-time path independent of GPU completion. Evaluate offline batch processing against [internal Vulkan compute](../../pascal/std/graphics/vulkan/compute.md) only after profiling.

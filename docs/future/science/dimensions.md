@@ -8,7 +8,7 @@ The first deliverable is a decision document. Obtain explicit user approval befo
 1. Collect repeated conversions, invalid combinations, confusing diagnostics and missing result types from real examples.
 2. Classify each case as a library gap, a representation cost or a type-system limitation.
 3. Compare named routines, [generic records](../../pascal/language/types/generics.md) and compiler-assisted dimension checking on the same cases.
-4. Send allocation and register costs to the [vector compiler plan](../vectors/compiler.md). Measure compilation and execution separately.
+4. Send allocation and register costs to [native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md). Measure compilation and execution separately.
 5. Continue only if the library cannot express an important rule or callers repeatedly lose a quantity distinction.
 
 ## 8.2 Specify the type rules

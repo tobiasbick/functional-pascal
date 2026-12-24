@@ -81,3 +81,4 @@ Compare handle or descriptor counts and resident memory after warmup. Stable cou
 - [Deterministic driver failures](../../../../../tests/native/graphics/faults.fpas)
 - [Instance and device setup checks](../../../../../tests/native/graphics/setup.fpas)
 - [Idle and lifecycle measurement](../../../../../tests/native/graphics/measure.fpas)
+- [Internal Vulkan compute](compute.md)

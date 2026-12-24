@@ -30,12 +30,12 @@ If a later phase exposes a missing operation, add it to the unit that owns the c
 ## Dependencies
 
 - Phase 1 uses [Std.Time](../../pascal/std/time.md) and [Std.Math](../../pascal/std/math.md). It can start before the vector work.
-- Phase 2 consumes [vector phase 1](../vectors/math.md). Both plans share one scalar linear algebra implementation.
+- Phase 2 consumes [Std.Math.Linear](../../pascal/std/math/linear.md). Both share one scalar linear algebra implementation.
 - Phase 3 keeps numerical algorithms independent of physical units. Phases 4 to 7 apply units at domain boundaries.
 - Phase 5 reuses complex numbers. Phase 6 uses quantity conversions, exact fractions and versioned data.
 - Phase 7 reuses angles, vectors, numerical solvers and physical constants. Phase 8 evaluates evidence from all earlier phases.
 
-The [vector plan](../vectors/README.md) owns storage optimization, SIMD and GPU execution.
+[Native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md) and [internal Vulkan compute](../../pascal/std/graphics/vulkan/compute.md) handle storage optimization, SIMD and GPU execution.
 None of these features is a prerequisite for scalar scientific computing.
 Keep phases 1 to 7 within existing FPAS syntax. Obtain explicit user approval before changing syntax or adding a third-party DLL.
 

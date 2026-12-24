@@ -5,6 +5,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | Topic | Scope |
 | --- | --- |
 | [API clients and real-time media](api-clients/README.md) | Audio, WebRTC, SIP and interoperability tests |
+| [Build performance](build-performance/README.md) | Bootstrap roundtrip, unit-object reuse, split interface cache, fast dev backend and parallel compilation |
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
@@ -15,6 +16,5 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking and deferred execution features |
 | [Scientific computing](science/README.md) | Physical quantities, conversions, numerics, physics, signals, chemistry and dimensional analysis |
 | [TrueType font renderer](truetype/README.md) | Zero-dependency FPAS TrueType parser, atlas rasterizer, Vulkan SDF/MSDF shader, and game UI fonts |
-| [Vectors, SIMD and GPU compute](vectors/README.md) | Linear algebra, native loop optimization, explicit CPU operations and Vulkan compute |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

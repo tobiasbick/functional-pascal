@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/future/vectors/compute.md)
+// [Documentation](../../../docs/pascal/std/graphics/vulkan/compute.md)
 
 program ComputeMeasure;
 

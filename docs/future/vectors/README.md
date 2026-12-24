@@ -12,7 +12,7 @@ The [handbook](../../pascal/README.md) describes the shipped features (`Std.Math
 | 3. [Explicit CPU SIMD](simd.md) | Complete | Retained internal stereo audio fast path; omitted public `Std.Simd` and deferred primitive SIMD types |
 | 4. [Vulkan compute](compute.md) | Complete | Shipped internal `Std.Graphics.Vulkan.Compute*`, verified dispatches and particle direct draw; deferred public compute API and FPAS-to-SPIR-V backend |
 
-Physical Linux GPU timing, physical audio endpoint underrun tests and Vulkan validation-layer runs remain open and are tracked in [results.md](results.md#open-and-untested-targets).
+Physical Linux GPU timing remains open and is tracked in [results.md](results.md#open-and-untested-targets).
 
 ## Goals
 

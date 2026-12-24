@@ -65,6 +65,10 @@ Hoisting local accumulators and adding the stereo unit-rate widening fast path p
   - `clips = 32, feeds = 2`: `12.756 ms` to `0.642 ms` (**19.9× faster**; `over: 301` to `0`).
   - `clips = 64, feeds = 0`: `23.706 ms` to `1.206 ms` (**19.7× faster**; `over: 301` to `0`).
 - Simulated `playback` (`--release`, `--simulated`): median mix time `5.12–5.55 ms` to `0.886 ms` (**6.0× faster**; `late: 88–208` to `0`).
+- Physical Windows WASAPI endpoint `playback --device` (`--release`, 5 s warmup + 10 s measured, 48,000 Hz stereo, `period = 480`, `buffer = 1056`, `block = 256`, 34 active voices, two consecutive runs):
+  - Run 1: `frames = 480,480`, `blocks = 2,002`, **`late = 0`**, **`starved = 0`**, **`underruns = 0`**, `mix` median `1.358 ms`, p99 `2.382 ms`, max `3.216 ms`, peak RSS `19.5 MiB`.
+  - Run 2: `frames = 480,000`, `blocks = 2,000`, **`late = 0`**, **`starved = 0`**, **`underruns = 0`**, `mix` median `1.094 ms`, p99 `2.353 ms`, max `3.761 ms`, peak RSS `19.0 MiB`.
+  - All 5 device tests in `tests/fpas/std/audio-tests.fpasproj --filter Device` pass.
 - 32 stereo 48 kHz voices (256 frames, stereo block fast path): `254.29 µs` (scalar) to `36.61 µs` (SSE2) / `36.18 µs` (AVX2, **7.03× faster**, bit-for-bit identical).
 
 Explicit record wrapper comparison (`Float64x2` / `Float32x4` records vs automatic SIMD):
@@ -84,6 +88,8 @@ All Phase 4 verification checks pass on the physical Radeon 890M Vulkan GPU (`Te
 - Strict SPIR-V 1.0 validation rejects malformed headers, wrong stages, mismatched local sizes, missing bindings, missing bounds guards, and trailing words before pipeline creation.
 - Kernel 1 (`AddOffset`, `LocalSize = 64`) passes for `N = 0, 1, 63, 64, 65, 1024` with intact leading and trailing sentinel values and typed errors on invalid limits.
 - Kernel 2 (`ParticleStep`, `N = 257`, 60 steps from fixed seed) matches the CPU `float32` reference within `1e-4` and produces matching offscreen 400×400 RGBA8 pixels across CPU+Upload+Draw, GPU+Readback+Draw, and GPU+DirectDraw.
+- **Khronos Vulkan validation layers (Vulkan SDK 1.4.370.0):** both `tests/native/graphics/compute.fpas` and `Tests.Native.Graphics.Renderer.OffscreenPixels` (384 offscreen pixel comparisons, `FPAS_TEST_VULKAN=yes`) passed with **zero errors, zero warnings and zero synchronization hazards** under `VK_LAYER_KHRONOS_validation` (`validate_core`, `check_image_layout`, `check_command_buffer`, `check_object_in_use`, `check_query`, `check_shaders`, `validate_sync`, `syncval_full_validation`, `syncval_shader_accesses_heuristic`).
+- **`spirv-val --target-env vulkan1.0`:** all four pure-FPAS generated SPIR-V 1.0 modules (`AddOffset`, `ParticleStep`, `ParticleVertex`, `ParticleFragment`) passed Khronos `spirv-val` cleanly with zero errors or warnings.
 
 Two additional bottlenecks discovered and fixed during Phase 4 benchmarking:
 
@@ -147,5 +153,3 @@ On the Lavapipe software Vulkan device (`DeviceType = 4`), `VulkanComputeDispatc
 ## Open and untested targets
 
 - **Native physical-GPU Linux Vulkan timing:** WSL2 Linux verified Vulkan compute correctness on Mesa Lavapipe (`DeviceType = 4`); physical Linux GPU timing remains open.
-- **Physical audio endpoint underruns:** offline mixer and simulated playback measurements ran without opening a physical audio output device. Hardware audio endpoint runs remain open.
-- **Vulkan validation layers:** physical AMD Radeon 890M (Windows) and Lavapipe (WSL2 Linux) runs passed cleanly; a separate run with Khronos validation layers enabled remains open.

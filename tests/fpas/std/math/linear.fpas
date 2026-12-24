@@ -1,0 +1,483 @@
+// [Documentation](../../../../docs/pascal/std/math/linear.md)
+
+unit Tests.Fpas.Std.Math.Linear;
+
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+procedure Near2(Expected: L.Vector2; Actual: L.Vector2; Tol: float64);
+begin
+  Assert.CloseTo(Expected.X, Actual.X, Tol);
+  Assert.CloseTo(Expected.Y, Actual.Y, Tol);
+end procedure;
+
+procedure Near3(Expected: L.Vector3; Actual: L.Vector3; Tol: float64);
+begin
+  Assert.CloseTo(Expected.X, Actual.X, Tol);
+  Assert.CloseTo(Expected.Y, Actual.Y, Tol);
+  Assert.CloseTo(Expected.Z, Actual.Z, Tol);
+end procedure;
+
+procedure NearMat3(Expected: L.Matrix3; Actual: L.Matrix3; Tol: float64);
+begin
+  Assert.CloseTo(Expected.M00, Actual.M00, Tol);
+  Assert.CloseTo(Expected.M01, Actual.M01, Tol);
+  Assert.CloseTo(Expected.M02, Actual.M02, Tol);
+  Assert.CloseTo(Expected.M10, Actual.M10, Tol);
+  Assert.CloseTo(Expected.M11, Actual.M11, Tol);
+  Assert.CloseTo(Expected.M12, Actual.M12, Tol);
+  Assert.CloseTo(Expected.M20, Actual.M20, Tol);
+  Assert.CloseTo(Expected.M21, Actual.M21, Tol);
+  Assert.CloseTo(Expected.M22, Actual.M22, Tol);
+end procedure;
+
+@Test.Fact('Vector2 arithmetic, dot product, distance and interpolation')
+procedure Vector2Arithmetic();
+begin
+  const A: L.Vector2 := L.Vec2(3.0, 4.0);
+  const B: L.Vector2 := L.Vec2(-1.0, 2.0);
+  Assert.Equal(L.Vec2(0.0, 0.0), L.Vec2Zero());
+  Assert.Equal(L.Vec2(1.0, 0.0), L.Vec2UnitX());
+  Assert.Equal(L.Vec2(0.0, 1.0), L.Vec2UnitY());
+  Assert.Equal(L.Vec2(2.0, 6.0), L.Add2(A, B));
+  Assert.Equal(L.Vec2(4.0, 2.0), L.Subtract2(A, B));
+  Assert.Equal(L.Vec2(-3.0, -4.0), L.Negate2(A));
+  Assert.Equal(L.Vec2(6.0, 8.0), L.Scale2(A, 2.0));
+  Assert.Equal(5.0, L.Dot2(A, B));
+  Assert.Equal(25.0, L.LengthSquared2(A));
+  Assert.Equal(5.0, L.Length2(A));
+  Assert.Equal(5.0, L.Distance2(L.Vec2Zero(), A));
+  Assert.Equal(A, L.Lerp2(A, B, 0.0));
+  Assert.Equal(B, L.Lerp2(A, B, 1.0));
+  Near2(L.Vec2(1.0, 3.0), L.Lerp2(A, B, 0.5), 1.0e-14);
+end procedure;
+
+@Test.Fact('Vector2 length and normalization handle zero, signed zero and extreme scales')
+procedure Vector2NormalizeExtremes();
+begin
+  Assert.IsTrue(L.Normalize2(L.Vec2Zero()) is None);
+  Assert.IsTrue(L.Normalize2(L.Vec2(-0.0, 0.0)) is None);
+
+  const Unit34: L.Vector2 := L.Normalize2(L.Vec2(3.0, 4.0)).Unwrap();
+  Near2(L.Vec2(0.6, 0.8), Unit34, 1.0e-14);
+  Assert.CloseTo(1.0, L.Length2(Unit34), 1.0e-14);
+
+  for Mag: float64 in [1.0e300, 1.0e-300] do
+    const V: L.Vector2 := L.Vec2(Mag, Mag);
+    Assert.CloseTo(Mag * Math.Sqrt2, L.Length2(V), Mag * 1.0e-13);
+    const U: L.Vector2 := L.Normalize2(V).Unwrap();
+    Near2(L.Vec2(1.0 / Math.Sqrt2, 1.0 / Math.Sqrt2), U, 1.0e-13);
+  end for;
+
+  const Mixed: L.Vector2 := L.Vec2(1.0e300, 1.0e-300);
+  Assert.CloseTo(1.0e300, L.Length2(Mixed), 1.0e286);
+  const MixedU: L.Vector2 := L.Normalize2(Mixed).Unwrap();
+  Assert.CloseTo(1.0, MixedU.X, 1.0e-14);
+  Assert.CloseTo(0.0, MixedU.Y, 1.0e-14);
+end procedure;
+
+@Test.Fact('Vector3 arithmetic, cross product, orthogonality and interpolation')
+procedure Vector3Arithmetic();
+begin
+  const X: L.Vector3 := L.Vec3UnitX();
+  const Y: L.Vector3 := L.Vec3UnitY();
+  const Z: L.Vector3 := L.Vec3UnitZ();
+  Assert.Equal(L.Vec3(0.0, 0.0, 0.0), L.Vec3Zero());
+  Assert.Equal(Z, L.Cross3(X, Y));
+  Assert.Equal(L.Negate3(Z), L.Cross3(Y, X));
+  Assert.Equal(X, L.Cross3(Y, Z));
+  Assert.Equal(Y, L.Cross3(Z, X));
+
+  const A: L.Vector3 := L.Vec3(1.0, 2.0, 3.0);
+  const B: L.Vector3 := L.Vec3(4.0, -5.0, 6.0);
+  const C: L.Vector3 := L.Cross3(A, B);
+  Assert.Equal(L.Vec3(5.0, -3.0, 9.0), L.Add3(A, B));
+  Assert.Equal(L.Vec3(-3.0, 7.0, -3.0), L.Subtract3(A, B));
+  Assert.Equal(L.Vec3(-1.0, -2.0, -3.0), L.Negate3(A));
+  Assert.Equal(L.Vec3(2.0, 4.0, 6.0), L.Scale3(A, 2.0));
+  Assert.Equal(12.0, L.Dot3(A, B));
+  Assert.Equal(0.0, L.Dot3(C, A));
+  Assert.Equal(0.0, L.Dot3(C, B));
+  Assert.Equal(L.Negate3(C), L.Cross3(B, A));
+  Assert.Equal(14.0, L.LengthSquared3(A));
+  Assert.CloseTo(Math.Sqrt(14.0), L.Length3(A), 1.0e-14);
+  Assert.Equal(3.0, L.Distance3(L.Vec3(1.0, 2.0, 3.0), L.Vec3(1.0, 4.0, 3.0 + Math.Sqrt(5.0))));
+  Assert.Equal(A, L.Lerp3(A, B, 0.0));
+  Assert.Equal(B, L.Lerp3(A, B, 1.0));
+  Near3(L.Vec3(2.5, -1.5, 4.5), L.Lerp3(A, B, 0.5), 1.0e-14);
+end procedure;
+
+@Test.Fact('Vector3 length and normalization handle zero, signed zero and extreme scales')
+procedure Vector3NormalizeExtremes();
+begin
+  Assert.IsTrue(L.Normalize3(L.Vec3Zero()) is None);
+  Assert.IsTrue(L.Normalize3(L.Vec3(-0.0, 0.0, -0.0)) is None);
+  Assert.Equal(0.0, L.Length3(L.Vec3(-0.0, 0.0, -0.0)));
+
+  const Sqrt3: float64 := Math.Sqrt(3.0);
+  for Mag: float64 in [1.0e300, 1.0e-300] do
+    const V: L.Vector3 := L.Vec3(Mag, Mag, Mag);
+    Assert.CloseTo(Mag * Sqrt3, L.Length3(V), Mag * 1.0e-13);
+    const U: L.Vector3 := L.Normalize3(V).Unwrap();
+    Near3(L.Vec3(1.0 / Sqrt3, 1.0 / Sqrt3, 1.0 / Sqrt3), U, 1.0e-13);
+  end for;
+
+  const Mixed: L.Vector3 := L.Vec3(1.0e-300, 1.0e300, -1.0e-300);
+  Assert.CloseTo(1.0e300, L.Length3(Mixed), 1.0e286);
+  const MixedU: L.Vector3 := L.Normalize3(Mixed).Unwrap();
+  Near3(L.Vec3(0.0, 1.0, 0.0), MixedU, 1.0e-14);
+end procedure;
+
+@Test.Fact('Matrix3 identity, transpose, composition order and point vs direction')
+procedure Matrix3Transforms();
+begin
+  const I: L.Matrix3 := L.Mat3Identity();
+  const T: L.Matrix3 := L.Mat3Translation2(L.Vec2(10.0, -4.0));
+  const R: L.Matrix3 := L.Mat3Rotation2(Math.Pi / 2.0);
+  const S: L.Matrix3 := L.Mat3Scale2(L.Vec2(2.0, 3.0));
+
+  Assert.Equal(T, L.Mat3Multiply(I, T));
+  Assert.Equal(T, L.Mat3Multiply(T, I));
+  Assert.Equal(T, L.Mat3Transpose(L.Mat3Transpose(T)));
+
+  const P: L.Vector2 := L.Vec2(1.0, 0.0);
+  // T * R applies rotation first: (1, 0) -> (0, 1) -> (10, -3).
+  Near2(L.Vec2(10.0, -3.0), L.Mat3TransformPoint2(L.Mat3Multiply(T, R), P).Unwrap(), 1.0e-13);
+  // R * T applies translation first: (1, 0) -> (11, -4) -> (4, 11).
+  Near2(L.Vec2(4.0, 11.0), L.Mat3TransformPoint2(L.Mat3Multiply(R, T), P).Unwrap(), 1.0e-13);
+
+  // Translation affects points (W = 1) and leaves directions (W = 0) unchanged.
+  Near2(L.Vec2(11.0, -4.0), L.Mat3TransformPoint2(T, P).Unwrap(), 1.0e-14);
+  Assert.Equal(P, L.Mat3TransformDirection2(T, P));
+
+  // Scale then rotate then translate.
+  const Combined: L.Matrix3 := L.Mat3Multiply(T, L.Mat3Multiply(R, S));
+  Near2(L.Vec2(10.0, -2.0), L.Mat3TransformPoint2(Combined, L.Vec2(1.0, 0.0)).Unwrap(), 1.0e-13);
+  Near2(L.Vec2(-3.0, 0.0), L.Mat3TransformDirection2(Combined, L.Vec2(0.0, 1.0)), 1.0e-13);
+
+  // Homogeneous vector transform matches W = 1 point and W = 0 direction.
+  Assert.Equal(L.Vec3(11.0, -4.0, 1.0), L.Mat3TransformVec3(T, L.Vec3(1.0, 0.0, 1.0)));
+  Assert.Equal(L.Vec3(1.0, 0.0, 0.0), L.Mat3TransformVec3(T, L.Vec3(1.0, 0.0, 0.0)));
+
+  // Perspective row producing W = 0 returns None.
+  const ZeroW: L.Matrix3 := L.Matrix3(
+    M00 := 1.0, M01 := 0.0, M02 := 0.0,
+    M10 := 0.0, M11 := 1.0, M12 := 0.0,
+    M20 := 1.0, M21 := 0.0, M22 := -1.0
+  );
+  Assert.IsTrue(L.Mat3TransformPoint2(ZeroW, L.Vec2(1.0, 5.0)) is None);
+end procedure;
+
+@Test.Fact('Matrix3 inverse round-trips and rejects singular or ill-conditioned matrices')
+procedure Matrix3InverseTests();
+begin
+  const I: L.Matrix3 := L.Mat3Identity();
+  Assert.Equal(I, L.Mat3Inverse(I).Unwrap());
+  Assert.Equal(1.0, L.Mat3Determinant(I));
+
+  const ReflectX: L.Matrix3 := L.Mat3Scale2(L.Vec2(-1.0, 1.0));
+  Assert.Equal(-1.0, L.Mat3Determinant(ReflectX));
+  NearMat3(I, L.Mat3Multiply(ReflectX, L.Mat3Inverse(ReflectX).Unwrap()), 1.0e-14);
+
+  const NonUniform: L.Matrix3 := L.Mat3Scale2(L.Vec2(2.0, 5.0));
+  Assert.Equal(10.0, L.Mat3Determinant(NonUniform));
+  NearMat3(I, L.Mat3Multiply(NonUniform, L.Mat3Inverse(NonUniform).Unwrap()), 1.0e-14);
+
+  const Composed: L.Matrix3 := L.Mat3Multiply(
+    L.Mat3Translation2(L.Vec2(7.5, -12.25)),
+    L.Mat3Multiply(L.Mat3Rotation2(0.73), L.Mat3Scale2(L.Vec2(1.5, -2.5)))
+  );
+  const InvComposed: L.Matrix3 := L.Mat3Inverse(Composed).Unwrap();
+  NearMat3(I, L.Mat3Multiply(Composed, InvComposed), 1.0e-13);
+  NearMat3(I, L.Mat3Multiply(InvComposed, Composed), 1.0e-13);
+
+  const Scaled: L.Matrix3 := L.Matrix3(
+    M00 := 1.0e100, M01 := 0.0, M02 := 0.0,
+    M10 := 0.0, M11 := 2.0e100, M12 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 4.0e100
+  );
+  const InvScaled: L.Matrix3 := L.Mat3Inverse(Scaled).Unwrap();
+  NearMat3(I, L.Mat3Multiply(Scaled, InvScaled), 1.0e-13);
+
+  // Zero and rank-deficient matrices are singular.
+  const ZeroMat: L.Matrix3 := L.Matrix3(
+    M00 := 0.0, M01 := 0.0, M02 := 0.0,
+    M10 := 0.0, M11 := 0.0, M12 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 0.0
+  );
+  Assert.IsTrue(L.Mat3Inverse(ZeroMat) is None);
+
+  const Singular: L.Matrix3 := L.Matrix3(
+    M00 := 1.0, M01 := 2.0, M02 := 3.0,
+    M10 := 2.0, M11 := 4.0, M12 := 6.0,
+    M20 := 0.0, M21 := 0.0, M22 := 1.0
+  );
+  Assert.Equal(0.0, L.Mat3Determinant(Singular));
+  Assert.IsTrue(L.Mat3Inverse(Singular) is None);
+
+  // Scaled determinant below 1.0e-12 is rejected.
+  const NearlySingular: L.Matrix3 := L.Matrix3(
+    M00 := 1.0, M01 := 0.0, M02 := 0.0,
+    M10 := 0.0, M11 := 1.0e-13, M12 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 1.0
+  );
+  Assert.IsTrue(L.Mat3Inverse(NearlySingular) is None);
+end procedure;
+
+@Test.Fact('Moving 2D points convert to integer pixels once at the boundary')
+procedure MovingPointsToPixels();
+begin
+  const Points: array of L.Vector2 := [
+    L.Vec2(0.0, 0.0),
+    L.Vec2(1.0, 0.0),
+    L.Vec2(0.0, 2.0),
+    L.Vec2(-1.5, 0.5)
+  ];
+  const Transform: L.Matrix3 := L.Mat3Multiply(
+    L.Mat3Translation2(L.Vec2(100.2, 50.6)),
+    L.Mat3Scale2(L.Vec2(10.0, 10.0))
+  );
+
+  const ExpectedX: array of int64 := [100, 110, 100, 85];
+  const ExpectedY: array of int64 := [51, 51, 71, 56];
+
+  for I: int64 := 0 to Points.Length() - 1 do
+    const World: L.Vector2 := L.Mat3TransformPoint2(Transform, Points[I]).Unwrap();
+    const PixelX: int64 := cast Math.Round(World.X) as int64;
+    const PixelY: int64 := cast Math.Round(World.Y) as int64;
+    Assert.Equal(ExpectedX[I], PixelX);
+    Assert.Equal(ExpectedY[I], PixelY);
+  end for;
+end procedure;
+
+procedure Near4(Expected: L.Vector4; Actual: L.Vector4; Tol: float64);
+begin
+  Assert.CloseTo(Expected.X, Actual.X, Tol);
+  Assert.CloseTo(Expected.Y, Actual.Y, Tol);
+  Assert.CloseTo(Expected.Z, Actual.Z, Tol);
+  Assert.CloseTo(Expected.W, Actual.W, Tol);
+end procedure;
+
+procedure NearQuat(Expected: L.Quaternion; Actual: L.Quaternion; Tol: float64);
+begin
+  Assert.CloseTo(Expected.X, Actual.X, Tol);
+  Assert.CloseTo(Expected.Y, Actual.Y, Tol);
+  Assert.CloseTo(Expected.Z, Actual.Z, Tol);
+  Assert.CloseTo(Expected.W, Actual.W, Tol);
+end procedure;
+
+procedure NearMat4(Expected: L.Matrix4; Actual: L.Matrix4; Tol: float64);
+begin
+  Assert.CloseTo(Expected.M00, Actual.M00, Tol);
+  Assert.CloseTo(Expected.M01, Actual.M01, Tol);
+  Assert.CloseTo(Expected.M02, Actual.M02, Tol);
+  Assert.CloseTo(Expected.M03, Actual.M03, Tol);
+  Assert.CloseTo(Expected.M10, Actual.M10, Tol);
+  Assert.CloseTo(Expected.M11, Actual.M11, Tol);
+  Assert.CloseTo(Expected.M12, Actual.M12, Tol);
+  Assert.CloseTo(Expected.M13, Actual.M13, Tol);
+  Assert.CloseTo(Expected.M20, Actual.M20, Tol);
+  Assert.CloseTo(Expected.M21, Actual.M21, Tol);
+  Assert.CloseTo(Expected.M22, Actual.M22, Tol);
+  Assert.CloseTo(Expected.M23, Actual.M23, Tol);
+  Assert.CloseTo(Expected.M30, Actual.M30, Tol);
+  Assert.CloseTo(Expected.M31, Actual.M31, Tol);
+  Assert.CloseTo(Expected.M32, Actual.M32, Tol);
+  Assert.CloseTo(Expected.M33, Actual.M33, Tol);
+end procedure;
+
+@Test.Fact('Vector4 arithmetic, homogeneous coordinates, extremes and interpolation')
+procedure Vector4Tests();
+begin
+  const A: L.Vector4 := L.Vec4(1.0, 2.0, 3.0, 4.0);
+  const B: L.Vector4 := L.Vec4(-2.0, 1.0, 0.0, 3.0);
+  Assert.Equal(L.Vec4(0.0, 0.0, 0.0, 0.0), L.Vec4Zero());
+  Assert.Equal(L.Vec4(-1.0, 3.0, 3.0, 7.0), L.Add4(A, B));
+  Assert.Equal(L.Vec4(3.0, 1.0, 3.0, 1.0), L.Subtract4(A, B));
+  Assert.Equal(L.Vec4(-1.0, -2.0, -3.0, -4.0), L.Negate4(A));
+  Assert.Equal(L.Vec4(2.0, 4.0, 6.0, 8.0), L.Scale4(A, 2.0));
+  Assert.Equal(12.0, L.Dot4(A, B));
+  Assert.Equal(30.0, L.LengthSquared4(A));
+  Assert.CloseTo(Math.Sqrt(30.0), L.Length4(A), 1.0e-14);
+  Assert.CloseTo(Math.Sqrt(20.0), L.Distance4(A, B), 1.0e-14);
+  Assert.Equal(A, L.Lerp4(A, B, 0.0));
+  Assert.Equal(B, L.Lerp4(A, B, 1.0));
+  Near4(L.Vec4(-0.5, 1.5, 1.5, 3.5), L.Lerp4(A, B, 0.5), 1.0e-14);
+
+  Assert.IsTrue(L.Normalize4(L.Vec4Zero()) is None);
+  Assert.IsTrue(L.Normalize4(L.Vec4(-0.0, 0.0, -0.0, 0.0)) is None);
+  for Mag: float64 in [1.0e300, 1.0e-300] do
+    const V: L.Vector4 := L.Vec4(Mag, Mag, Mag, Mag);
+    Assert.CloseTo(Mag * 2.0, L.Length4(V), Mag * 1.0e-13);
+    Near4(L.Vec4(0.5, 0.5, 0.5, 0.5), L.Normalize4(V).Unwrap(), 1.0e-13);
+  end for;
+
+  const Mixed: L.Vector4 := L.Vec4(1.0e-300, -1.0e-300, 1.0e300, 0.0);
+  Assert.CloseTo(1.0e300, L.Length4(Mixed), 1.0e286);
+  Near4(L.Vec4(0.0, 0.0, 1.0, 0.0), L.Normalize4(Mixed).Unwrap(), 1.0e-14);
+
+  const T: L.Matrix4 := L.Mat4Translation3(L.Vec3(5.0, -2.0, 9.0));
+  const P: L.Vector3 := L.Vec3(1.0, 2.0, 3.0);
+  Assert.Equal(L.Vec4(6.0, 0.0, 12.0, 1.0), L.Mat4TransformVec4(T, L.Vec4FromPoint3(P)));
+  Assert.Equal(L.Vec4(1.0, 2.0, 3.0, 0.0), L.Mat4TransformVec4(T, L.Vec4FromDirection3(P)));
+end procedure;
+
+@Test.Fact('Matrix4 transforms, rotation axes, composition order and perspective zero W')
+procedure Matrix4Transforms();
+begin
+  const I: L.Matrix4 := L.Mat4Identity();
+  const T: L.Matrix4 := L.Mat4Translation3(L.Vec3(10.0, -4.0, 2.0));
+  const Rx: L.Matrix4 := L.Mat4RotationX(Math.Pi / 2.0);
+  const Ry: L.Matrix4 := L.Mat4RotationY(Math.Pi / 2.0);
+  const Rz: L.Matrix4 := L.Mat4RotationZ(Math.Pi / 2.0);
+  const S: L.Matrix4 := L.Mat4Scale3(L.Vec3(2.0, 3.0, 4.0));
+
+  Assert.Equal(T, L.Mat4Multiply(I, T));
+  Assert.Equal(T, L.Mat4Multiply(T, I));
+  Assert.Equal(T, L.Mat4Transpose(L.Mat4Transpose(T)));
+
+  // Right-handed axis rotations on basis vectors.
+  Near3(L.Vec3(0.0, 0.0, 1.0), L.Mat4TransformDirection3(Rx, L.Vec3UnitY()), 1.0e-14);
+  Near3(L.Vec3(0.0, 0.0, -1.0), L.Mat4TransformDirection3(Ry, L.Vec3UnitX()), 1.0e-14);
+  Near3(L.Vec3(0.0, 1.0, 0.0), L.Mat4TransformDirection3(Rz, L.Vec3UnitX()), 1.0e-14);
+
+  Assert.IsTrue(L.Mat4RotationAxis(L.Vec3Zero(), 1.0) is None);
+  NearMat4(Rz, L.Mat4RotationAxis(L.Vec3(0.0, 0.0, 5.0), Math.Pi / 2.0).Unwrap(), 1.0e-14);
+
+  // Composition order: T * Rz rotates first, then translates.
+  const P: L.Vector3 := L.Vec3(1.0, 0.0, 0.0);
+  Near3(L.Vec3(10.0, -3.0, 2.0), L.Mat4TransformPoint3(L.Mat4Multiply(T, Rz), P).Unwrap(), 1.0e-13);
+  Near3(L.Vec3(4.0, 11.0, 2.0), L.Mat4TransformPoint3(L.Mat4Multiply(Rz, T), P).Unwrap(), 1.0e-13);
+
+  // Point vs direction under translation and scale.
+  const Combined: L.Matrix4 := L.Mat4Multiply(T, L.Mat4Multiply(Rz, S));
+  Near3(L.Vec3(10.0, -2.0, 2.0), L.Mat4TransformPoint3(Combined, P).Unwrap(), 1.0e-13);
+  Near3(L.Vec3(-3.0, 0.0, 0.0), L.Mat4TransformDirection3(Combined, L.Vec3UnitY()), 1.0e-13);
+
+  const ZeroW: L.Matrix4 := L.Matrix4(
+    M00 := 1.0, M01 := 0.0, M02 := 0.0, M03 := 0.0,
+    M10 := 0.0, M11 := 1.0, M12 := 0.0, M13 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 1.0, M23 := 0.0,
+    M30 := 1.0, M31 := 0.0, M32 := 0.0, M33 := -1.0
+  );
+  Assert.IsTrue(L.Mat4TransformPoint3(ZeroW, L.Vec3(1.0, 2.0, 3.0)) is None);
+end procedure;
+
+@Test.Fact('Matrix4 inverse round-trips and rejects singular or ill-conditioned matrices')
+procedure Matrix4InverseTests();
+begin
+  const I: L.Matrix4 := L.Mat4Identity();
+  Assert.Equal(I, L.Mat4Inverse(I).Unwrap());
+  Assert.Equal(1.0, L.Mat4Determinant(I));
+
+  const ReflectX: L.Matrix4 := L.Mat4Scale3(L.Vec3(-1.0, 1.0, 1.0));
+  Assert.Equal(-1.0, L.Mat4Determinant(ReflectX));
+  NearMat4(I, L.Mat4Multiply(ReflectX, L.Mat4Inverse(ReflectX).Unwrap()), 1.0e-14);
+
+  const Composed: L.Matrix4 := L.Mat4Multiply(
+    L.Mat4Translation3(L.Vec3(7.5, -12.25, 3.75)),
+    L.Mat4Multiply(
+      L.Mat4RotationAxis(L.Vec3(1.0, 2.0, -3.0), 0.91).Unwrap(),
+      L.Mat4Scale3(L.Vec3(1.5, -2.5, 0.5))
+    )
+  );
+  const InvComposed: L.Matrix4 := L.Mat4Inverse(Composed).Unwrap();
+  NearMat4(I, L.Mat4Multiply(Composed, InvComposed), 1.0e-13);
+  NearMat4(I, L.Mat4Multiply(InvComposed, Composed), 1.0e-13);
+
+  const Scaled: L.Matrix4 := L.Matrix4(
+    M00 := 1.0e100, M01 := 0.0, M02 := 0.0, M03 := 0.0,
+    M10 := 0.0, M11 := 2.0e100, M12 := 0.0, M13 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 4.0e100, M23 := 0.0,
+    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 8.0e100
+  );
+  NearMat4(I, L.Mat4Multiply(Scaled, L.Mat4Inverse(Scaled).Unwrap()), 1.0e-13);
+
+  const ZeroMat: L.Matrix4 := L.Matrix4(
+    M00 := 0.0, M01 := 0.0, M02 := 0.0, M03 := 0.0,
+    M10 := 0.0, M11 := 0.0, M12 := 0.0, M13 := 0.0,
+    M20 := 0.0, M21 := 0.0, M22 := 0.0, M23 := 0.0,
+    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 0.0
+  );
+  Assert.IsTrue(L.Mat4Inverse(ZeroMat) is None);
+
+  const Singular: L.Matrix4 := L.Matrix4(
+    M00 := 1.0, M01 := 2.0, M02 := 3.0, M03 := 0.0,
+    M10 := 2.0, M11 := 4.0, M12 := 6.0, M13 := 0.0,
+    M20 := 0.0, M21 := 1.0, M22 := 2.0, M23 := 0.0,
+    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
+  );
+  Assert.Equal(0.0, L.Mat4Determinant(Singular));
+  Assert.IsTrue(L.Mat4Inverse(Singular) is None);
+
+  const NearlySingular: L.Matrix4 := L.Mat4Scale3(L.Vec3(1.0, 1.0e-13, 1.0));
+  Assert.IsTrue(L.Mat4Inverse(NearlySingular) is None);
+end procedure;
+
+@Test.Fact('Quaternion rotation, matrix equivalence, sign symmetry, slerp and drift')
+procedure QuaternionTests();
+begin
+  const Id: L.Quaternion := L.QuatIdentity();
+  Assert.Equal(L.Quat(0.0, 0.0, 0.0, 1.0), Id);
+  Assert.Equal(1.0, L.QuatLength(Id));
+  Assert.IsTrue(L.QuatFromAxisAngle(L.Vec3Zero(), 0.5) is None);
+  Assert.IsTrue(L.QuatNormalize(L.Quat(0.0, -0.0, 0.0, -0.0)) is None);
+
+  const Qx: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitX(), 0.7).Unwrap();
+  const Qy: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitY(), -1.1).Unwrap();
+  const Q: L.Quaternion := L.QuatNormalize(L.QuatMultiply(Qy, Qx)).Unwrap();
+  const M: L.Matrix4 := L.Mat4Multiply(L.Mat4RotationY(-1.1), L.Mat4RotationX(0.7));
+  NearMat4(M, L.QuatToMat4(Q), 1.0e-14);
+
+  for Basis: L.Vector3 in [L.Vec3UnitX(), L.Vec3UnitY(), L.Vec3UnitZ()] do
+    Near3(L.Mat4TransformDirection3(M, Basis), L.QuatRotateVec3(Q, Basis), 1.0e-14);
+  end for;
+
+  // Conjugate inverts a unit rotation.
+  NearQuat(Id, L.QuatMultiply(Q, L.QuatConjugate(Q)), 1.0e-14);
+
+  // Opposite signs represent the same rotation.
+  const NegQ: L.Quaternion := L.Quat(-Q.X, -Q.Y, -Q.Z, -Q.W);
+  Assert.CloseTo(1.0, L.QuatDot(Q, Q), 1.0e-14);
+  Assert.CloseTo(-1.0, L.QuatDot(Q, NegQ), 1.0e-14);
+  Assert.Equal(0.0, L.QuatDot(Id, L.Quat(1.0, 0.0, 0.0, 0.0)));
+  Near3(
+    L.QuatRotateVec3(Q, L.Vec3(1.0, 2.0, 3.0)),
+    L.QuatRotateVec3(NegQ, L.Vec3(1.0, 2.0, 3.0)),
+    1.0e-14
+  );
+  NearMat4(L.QuatToMat4(Q), L.QuatToMat4(NegQ), 1.0e-14);
+
+  // Extreme magnitude scaling in QuatNormalize.
+  const HugeQ: L.Quaternion := L.Quat(1.0e300, 1.0e300, 1.0e300, 1.0e300);
+  NearQuat(L.Quat(0.5, 0.5, 0.5, 0.5), L.QuatNormalize(HugeQ).Unwrap(), 1.0e-13);
+
+  // Slerp shortest arc including opposite hemisphere and nearly equal fallback.
+  const Q90: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), Math.Pi / 2.0).Unwrap();
+  const Q45: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), Math.Pi / 4.0).Unwrap();
+  const NegQ90: L.Quaternion := L.Quat(-Q90.X, -Q90.Y, -Q90.Z, -Q90.W);
+  Assert.IsTrue(L.QuatSlerp(L.Quat(0.0, 0.0, 0.0, 0.0), Q90, 0.5) is None);
+  NearQuat(Id, L.QuatSlerp(Id, Q90, 0.0).Unwrap(), 1.0e-14);
+  NearQuat(Q90, L.QuatSlerp(Id, Q90, 1.0).Unwrap(), 1.0e-14);
+  NearQuat(Q45, L.QuatSlerp(Id, Q90, 0.5).Unwrap(), 1.0e-14);
+  NearQuat(Q45, L.QuatSlerp(Id, NegQ90, 0.5).Unwrap(), 1.0e-14);
+
+  const Tiny: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), 1.0e-4).Unwrap();
+  const HalfTiny: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), 0.5e-4).Unwrap();
+  NearQuat(HalfTiny, L.QuatSlerp(Id, Tiny, 0.5).Unwrap(), 1.0e-12);
+
+  // Repeated composition drift remains small and normalization restores unit length.
+  const Step: L.Quaternion := L.QuatFromAxisAngle(L.Vec3(1.0, 1.0, 1.0), 0.01).Unwrap();
+  var Acc: L.Quaternion := Id;
+  for I: int64 := 1 to 1000 do
+    Acc := L.QuatMultiply(Step, Acc);
+  end for;
+
+  Assert.CloseTo(1.0, L.QuatLength(Acc), 1.0e-11);
+  Assert.CloseTo(1.0, L.QuatLength(L.QuatNormalize(Acc).Unwrap()), 1.0e-14);
+end procedure;
+
+end unit;
+

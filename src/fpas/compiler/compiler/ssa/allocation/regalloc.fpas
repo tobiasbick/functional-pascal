@@ -82,7 +82,7 @@ begin
     for Step: Ssa.Instruction in Body.Operations do
       const Id: int64 := Step.Destination;
       if (Id >= 0) and (Graph.ValueTypes[Id] = Op.TypeFloat64)
-        and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg])
+        and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg, Op.FloatSqrt, Op.FloatAbs])
       then
         const Word: uint64 := Live.LiveOut[B * Live.LiveOutWords + (Id shr 6)];
         const Mask: uint64 := cast 1 as uint64 shl cast (Id and 63) as uint64;

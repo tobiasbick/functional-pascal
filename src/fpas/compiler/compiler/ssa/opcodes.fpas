@@ -158,6 +158,10 @@ public const Share: uint64 := 128;
 public const ValueText: uint64 := 129;
 // Test the bit in Aux1 at the unsigned distance from Aux0. Distances of 64 or more miss.
 public const InMask: uint64 := 130;
+// Compute the checked IEEE-754 square root of a float64 value.
+public const FloatSqrt: uint64 := 131;
+// Clear the sign bit of a finite float64 value (both zeroes map to +0.0).
+public const FloatAbs: uint64 := 132;
 
 // Uniform opcode effect flags.
 public const FlagPure: uint64 := 1;
@@ -196,7 +200,7 @@ end function;
 public function Flags(Kind: uint64): uint64;
 begin
   case Kind of
-    when ConstBits, CopyValue, BoolNot, InMask, StaticText, RuntimeCallback, CCallback, COffset:
+    when ConstBits, CopyValue, BoolNot, InMask, FloatAbs, StaticText, RuntimeCallback, CCallback, COffset:
       return FlagPure;
     when BitAnd, BitOr, BitXor:
       return FlagPure or FlagCommutative;
@@ -206,7 +210,7 @@ begin
       return FlagSafepoint;
     when Add, Mul:
       return FlagMayTrap or FlagSafepoint or FlagCommutative;
-    when Neg, Sub, Divide, IntegerDivide, Modulo, Convert, ShiftLeft, ShiftRight, CFloatBits:
+    when Neg, FloatSqrt, Sub, Divide, IntegerDivide, Modulo, Convert, ShiftLeft, ShiftRight, CFloatBits:
       return FlagMayTrap or FlagSafepoint;
     when Compare, StringHash:
       return FlagPure or FlagSafepoint;

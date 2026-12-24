@@ -181,11 +181,9 @@ public function Gamma(Value: float64): float64 external PlatformMath name 'tgamm
 public function Abs(Value: float64): float64;
 ensures (Magnitude: float64): Magnitude >= 0.0;
 begin
-  if Value = 0.0 then
-    return 0.0;
-  end if;
-
-  return if Value < 0.0 then
+  return if Value = 0.0 then
+    0.0
+  elsif Value < 0.0 then
     -Value
   else
     Value

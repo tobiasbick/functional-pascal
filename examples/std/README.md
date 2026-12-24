@@ -103,6 +103,7 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Complex coordinates](math/complex/coordinates.fpas) and [Mandelbrot escape times](math/complex/mandelbrot.fpas). Use complex arithmetic and interpolation.
 - [Feature flags](math/bits/flags.fpas). Count enabled flags in a mask with `Bits`.
 - [Reduce a ratio](math/integer/ratio.fpas). Use `Integer.Gcd` to reduce screen dimensions to an aspect ratio.
+- [Linear transforms](math/linear/transforms.fpas). Compose 2D transforms, separate points from directions, and normalize 3D vectors with `Std.Math.Linear`.
 - [Seeded dice](math/random/dice.fpas). Roll dice with a reproducible `Random` generator.
 
 ## Memory

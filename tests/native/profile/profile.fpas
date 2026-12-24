@@ -185,7 +185,10 @@ end procedure;
 @Test.Fact
 procedure BranchesForwardFieldsAndTagsWithoutAllocations();
 begin
-  CheckNoAllocations('ssa_joins.fpas', ['PickRecord', 'PickResult', 'PickOption']);
+  CheckNoAllocations(
+    'ssa_joins.fpas',
+    ['PickRecord', 'PickResult', 'PickOption', 'PickOptionRecord', 'LinearLoop']
+  );
 end procedure;
 
 @Test.Fact

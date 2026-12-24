@@ -105,8 +105,10 @@ public const ArcDrop: uint64 := 42;
 public const ArcAtomicDrop: uint64 := 43;
 // Nonzero while emitting a relocatable unit object.
 public const RelocatableFlag: uint64 := 44;
+// Trap offset for a non-finite math intrinsic domain result.
+public const FloatDomain: uint64 := 45;
 
-const FieldCount: uint64 := 45;
+const FieldCount: uint64 := 46;
 
 // Sentinel for an unbound stub.
 public const Missing: uint64 := $ffffffffffffffff;
@@ -157,6 +159,7 @@ public const TrapArcRetain: uint64 := 9;
 public const TrapArcAtomicRetain: uint64 := 10;
 public const TrapArcDrop: uint64 := 11;
 public const TrapArcAtomicDrop: uint64 := 12;
+public const TrapFloatDomain: uint64 := 13;
 
 // Map a code-state stub offset Field to its stable relocatable trap ID, or zero if unmapped.
 public function TrapId(Field: uint64): uint64;
@@ -174,6 +177,7 @@ begin
     when ArcAtomicRetain: TrapArcAtomicRetain;
     when ArcDrop: TrapArcDrop;
     when ArcAtomicDrop: TrapArcAtomicDrop;
+    when FloatDomain: TrapFloatDomain;
     else cast 0 as uint64;
   end case;
 end function;
@@ -194,6 +198,7 @@ begin
     when TrapArcAtomicRetain: ArcAtomicRetain;
     when TrapArcDrop: ArcDrop;
     when TrapArcAtomicDrop: ArcAtomicDrop;
+    when TrapFloatDomain: FloatDomain;
     else Missing;
   end case;
 end function;

@@ -159,6 +159,8 @@ begin
         Op.Sub,
         Op.Mul,
         Op.Neg,
+        Op.FloatSqrt,
+        Op.FloatAbs,
         Op.BitAnd,
         Op.BitOr,
         Op.BitXor,

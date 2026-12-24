@@ -28,8 +28,20 @@ begin
   PcTable.JumpTrap(State, Code.TrapTarget(State, Handler));
 end procedure;
 
+function NeedsFloatEnvironment(State: Mem.Address): boolean;
+begin
+  return (Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ApplicationForeignCalls) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ManagedCallbacks) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64);
+end function;
+
 procedure BeginFloatEnvironment(State: Mem.Address);
 begin
+  if not NeedsFloatEnvironment(State) then
+    return;
+  end if;
+
   // Save MXCSR and select nearest-even rounding, masked exceptions, and gradual underflow.
   Code.EmitBytes(State, [$48, $83, $ec, $10]);
   Code.EmitBytes(State, [$0f, $ae, $1c, $24]);
@@ -39,6 +51,10 @@ end procedure;
 
 procedure EndFloatEnvironment(State: Mem.Address);
 begin
+  if not NeedsFloatEnvironment(State) then
+    return;
+  end if;
+
   // Restore MXCSR and release the stack space without changing the comparison flags.
   Code.EmitBytes(State, [$0f, $ae, $14, $24, $48, $8d, $64, $24, $10]);
 end procedure;
@@ -111,15 +127,20 @@ begin
   end if;
 end procedure;
 
-procedure CheckedResult(F: Frame.Layout; Target: int64);
+procedure CheckedResultWith(F: Frame.Layout; Target: int64; Trap: uint64);
 begin
   const State: Mem.Address := F.State;
   Code.EmitBytes(
     State,
     [$66, $48, $0f, $7e, $c0, $48, $d1, $e0, $48, $c1, $e8, 53, $3d, $ff, $07, 0, 0]
   );
-  JumpOn(State, cast $84 as uint64, Code.FloatOverflow);
+  JumpOn(State, cast $84 as uint64, Trap);
   Operand(F, cast $f2 as uint64, cast $11 as uint64, Target);
+end procedure;
+
+procedure CheckedResult(F: Frame.Layout; Target: int64);
+begin
+  CheckedResultWith(F, Target, Code.FloatOverflow);
 end procedure;
 
 procedure Pack(F: Frame.Layout; Low: int64; High: int64);
@@ -187,15 +208,26 @@ begin
   const Left: int64 := Step.Inputs[0];
   const Target: int64 := Step.Destination;
   const Reg: int64 := Vector(F, Target);
-  if Opcode = Op.Neg then
+  if (Opcode = Op.Neg) or (Opcode = Op.FloatAbs) then
     LoadBits(F, Left);
-    Code.EmitBytes(State, [$48, $0f, $ba, $f8, 63]);
+    if Opcode = Op.Neg then
+      Code.EmitBytes(State, [$48, $0f, $ba, $f8, 63]);
+    else
+      Code.EmitBytes(State, [$48, $0f, $ba, $f0, 63]);
+    end if;
+
     if Reg < 0 then
       Frame.SaveValue(F, Target);
     else
       Encoding.VectorWord(State, cast Reg as uint64, Encoding.Rax, true);
     end if;
 
+    return true;
+  elsif Opcode = Op.FloatSqrt then
+    BeginFloatEnvironment(State);
+    Operand(F, cast $f2 as uint64, cast $51 as uint64, Left);
+    EndFloatEnvironment(State);
+    CheckedResultWith(F, Target, Code.FloatDomain);
     return true;
   end if;
 

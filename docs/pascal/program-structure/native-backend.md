@@ -152,12 +152,12 @@ When the live values at a block entry change, the solver schedules its predecess
 Each block can have only one pending visit, even if both branch edges reach the same target.
 
 In release builds, the driver runs a two-phase SSA pipeline across all reachable program routines.
-Phase one lowers self-recursive tail calls to loop back-edges, runs constant propagation, CFG simplification,
-common subexpression elimination, and dead code elimination, and marks small loop-free leaf routines for inlining.
+Phase one lowers `Std.Math.Sqrt` to `Op.FloatSqrt` and `Std.Math.Abs` to `Op.FloatAbs`, lowers self-recursive tail calls to loop back-edges, runs constant propagation, CFG simplification,
+common subexpression elimination (including pure `Op.GetField` reads), and dead code elimination, and marks small loop-free leaf routines for inlining.
 Module optimization devirtualizes zero-capture closure calls, splices small capturing closures at their call sites,
-promotes tiny wrapper routines through two bottom-up inlining rounds, and specializes higher-order routines called
+promotes wrapper routines through up to three bottom-up inlining rounds with SROA and CSE, and specializes higher-order routines called
 with known zero-capture closures.
-Phase two inlines hot leaf calls and [direct calls in loops](native-inlining.md).
+Phase two inlines hot leaf calls (including trivial wrappers and single-use leaf calls inside repeating loops, with a separate site cap for non-tiny callees) and [direct calls in loops](native-inlining.md).
 It elides direct local `var` borrows into slot accesses, promotes non-escaping
 local slots with `mem2reg`, replaces non-escaping records and variants with SROA, lowers fixed-length array-append
 loops into single pre-allocated `AllocArray` and inline `InitElement` stores, cleans up with scalar passes,
@@ -188,8 +188,9 @@ If all arguments come from known local constructors or record updates, the compi
 Repeated reads of the same field share a parameter. Each field must have the expected type and reference flag.
 For an empty variant, the compiler can pass zero in place of a payload only if a tag comparison prevents every payload read.
 The matching branch must be the only way to enter the block that reads the payload.
+After splitting a variant join, `ThreadConstBranches` redirects constant-tag dispatch edges directly to their targets and removes the empty placeholder before the next SROA round eliminates an inner record.
 The [SSA tests](../../../tests/fpas/compiler/unit/ssasroajoins.fpas) check these conditions.
-The [native fixture](../../../tests/native/numerics/ssa_joins.fpas) checks initializer order, tags, and managed fields under ARC stress.
+The [native fixture](../../../tests/native/numerics/ssa_joins.fpas) checks initializer order, tags, nested option records, inlined linear loops, and managed fields under ARC stress.
 
 The compiler keeps an update if it cannot trace the receiver to a local record constructor.
 It also keeps values that escape through a return, a call or an unresolved control-flow edge.
@@ -222,6 +223,8 @@ It gives [direct strong references](native-ownership.md#direct-reference-operati
 Separate spill pools prevent a scalar or an implicit reference from occupying a direct slot.
 The [SSE2 encoder](../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) reserves XMM0 as its accumulator.
 XMM1 through XMM5 hold block-local `float64` results for arithmetic and comparisons.
+`Op.FloatSqrt` emits `SQRTSD` and traps non-finite results through the `FP5206` domain stub. `Op.FloatAbs` clears the sign bit with `BTR`.
+When a whole executable has no reachable foreign C calls, C callbacks, custom runtime entries, or relocatable object output, the encoder relies on the `MXCSR` initialized at program entry and omits per-instruction `MXCSR` save and restore.
 During `float64` to `int64` conversion, RDX preserves the low 64 bits of XMM1 across range and fraction checks.
 Conversion inputs, excess results and values that cross calls or block boundaries use frame slots. Debug builds use slots for all values.
 

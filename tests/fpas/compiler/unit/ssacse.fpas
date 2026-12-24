@@ -184,5 +184,36 @@ begin
   Expect(Graph, Expected);
 end procedure;
 
+@Test.Fact
+procedure DeduplicatesRepeatedRecordFieldReadsByFieldIndex();
+begin
+  const Rec: uint64 := 100;
+  const F: uint64 := Op.TypeFloat64;
+  var Graph: Ssa.Graph := NewGraph(
+    [Rec],
+    F,
+    [Rec, F, F, F, F, F],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Instr(Op.GetField, 1, [0], 0),
+          Instr(Op.GetField, 2, [0], 1),
+          Instr(Op.GetField, 3, [0], 0),
+          Instr(Op.Add, 4, [1, 2], 0),
+          Instr(Op.Add, 5, [4, 3], 0)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 5
+      )
+    ]
+  );
+  Graph.ValueTraced := [true, false, false, false, false, false];
+
+  var Expected: Ssa.Graph := Graph;
+  Expected.Blocks[0].Operations[2] := Instr(Op.CopyValue, 3, [1], 0);
+  Expect(Graph, Expected);
+end procedure;
+
 end unit;
 

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-math-linear",
+  "kind": "program",
+  "entry": "linear.fpas",
+  "output": "../../../build/benchmarks/bench-math-linear"
+}

@@ -30,7 +30,9 @@ begin
     Machine.Form.Unsupported
   elsif Types.RuntimeNumber(Id) then
     Machine.Form.NumberArithmetic
-  elsif (Id = Types.TypeFloat64) and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg]) then
+  elsif (Id = Types.TypeFloat64)
+    and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg, Op.FloatSqrt, Op.FloatAbs])
+  then
     Machine.Form.FloatArithmetic
   else
     Machine.Form.Unsupported
@@ -133,7 +135,7 @@ begin
       return Comparison(Prog, Graph, Step);
     when Op.Convert:
       return Conversion(Prog, Graph, Step);
-    when Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight:
+    when Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.FloatSqrt, Op.FloatAbs, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight:
       return Arithmetic(Prog, Graph, Step);
     when Op.Call:
       return Choice(Form := Machine.Form.DirectCall);
@@ -159,7 +161,7 @@ begin
   end if;
 
   case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
       return false;
     when Op.LoadConst:
       return not Step.HasBits;

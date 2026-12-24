@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
@@ -177,6 +178,33 @@ begin
   end for;
 
   return true;
+end function;
+
+function ValueUsedOutside(Graph: Ssa.Graph; SkipBlock: int64; Id: int64): boolean;
+begin
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    if B = SkipBlock then
+      continue;
+    end if;
+    const Body: Ssa.Block := Graph.Blocks[B];
+    if Body.Operand = Id then
+      return true;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Id in Edge.Arguments then
+        return true;
+      end if;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Id in Step.Inputs then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
 end function;
 
 function CanProject(
@@ -398,6 +426,295 @@ begin
   end if;
 
   Scratch.Free(Known);
+  return Output;
+end function;
+
+function BlockUsesAny(Body: Ssa.Block; Params: array of int64; Positions: array of int64): boolean;
+begin
+  for Pos: int64 in Positions do
+    const Id: int64 := Params[Pos];
+    if Body.Operand = Id then
+      return true;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Id in Edge.Arguments then
+        return true;
+      end if;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Id in Step.Inputs then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// Report whether every use of Params[Positions] outside SkipBlock is strictly dominated by Dom.
+function StrictlyDominatedBy(
+  Graph: Ssa.Graph;
+  SkipBlock: int64;
+  Dom: int64;
+  Params: array of int64;
+  Positions: array of int64
+): boolean;
+begin
+  if Dom <= 0 then
+    return false;
+  end if;
+
+  const Count: int64 := Graph.Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * Count);
+  const Seen: Mem.Address := Scratch.Slice(Storage, 0, Count);
+  const Stack: Mem.Address := Scratch.Slice(Storage, Count, Count);
+
+  Scratch.SetIdx(Seen, 0, 0);
+  Scratch.SetIdx(Stack, 0, 0);
+  var Pending: int64 := 1;
+  while Pending > 0 do
+    Pending := Pending - 1;
+    const B: int64 := Scratch.GetIdx(Stack, Pending);
+    if (B <> SkipBlock) and BlockUsesAny(Graph.Blocks[B], Params, Positions) then
+      return false;
+    end if;
+
+    for Edge: Ssa.Edge in Graph.Blocks[B].Edges do
+      const Next: int64 := Edge.Target;
+      if (Next <> Dom) and (Scratch.GetIdx(Seen, Next) < 0) then
+        Scratch.SetIdx(Seen, Next, 0);
+        Scratch.SetIdx(Stack, Pending, Next);
+        Pending := Pending + 1;
+      end if;
+    end for;
+  end while;
+
+  return true;
+end function;
+
+// Thread pure constant-tag branch blocks produced by variant join projection
+// directly to their statically selected targets.
+public function ThreadConstBranches(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  Changed := false;
+  const BCount: int64 := Graph.Blocks.Length();
+  const N: int64 := Graph.ValueTypes.Length();
+  if (BCount < 3) or (N = 0) then
+    return Graph;
+  end if;
+
+  const ConstKnown: Mem.Address := Scratch.NewBool(N);
+  const ConstBits: Mem.Address := Scratch.NewU64(N);
+  const Preds: Mem.Address := Scratch.NewU64(BCount);
+  for B: int64 := 0 to BCount - 1 do
+    for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
+      if (Step.Kind = Op.ConstBits) and Step.HasBits and (Step.Destination >= 0) then
+        Scratch.SetBool(ConstKnown, Step.Destination, true);
+        Scratch.SetU64(ConstBits, Step.Destination, Step.Bits);
+      end if;
+    end for;
+
+    for Edge: Ssa.Edge in Graph.Blocks[B].Edges do
+      Scratch.SetU64(Preds, Edge.Target, Scratch.GetU64(Preds, Edge.Target) + cast 1 as uint64);
+    end for;
+  end for;
+
+  var Output: Ssa.Graph := Graph;
+  for M: int64 := 1 to BCount - 1 do
+    const Body: Ssa.Block := Output.Blocks[M];
+    if Body.Backward or (Body.Terminator <> Op.TermBranch) or (Body.Operand < 0)
+      or (Body.Edges.Length() <> 2) or (Body.Parameters.Length() = 0)
+      or (Scratch.GetU64(Preds, M) = cast 0 as uint64)
+    then
+      continue;
+    end if;
+
+    const TrueT: int64 := Body.Edges[0].Target;
+    const FalseT: int64 := Body.Edges[1].Target;
+    if (TrueT <= 0) or (FalseT <= 0) or (TrueT = M) or (FalseT = M) or (TrueT = FalseT)
+      or (Body.Edges[0].Arguments.Length() <> 0) or (Body.Edges[1].Arguments.Length() <> 0)
+    then
+      continue;
+    end if;
+
+    var Pure: boolean := true;
+    var TagPos: int64 := -1;
+    var CmpBits: uint64 := cast 0 as uint64;
+    var CmpAux: uint64 := cast 0 as uint64;
+    for Step: Ssa.Instruction in Body.Operations do
+      if not (Step.Kind in [Op.ConstBits, Op.CopyValue, Op.Compare]) then
+        Pure := false;
+        break;
+      end if;
+
+      if (Step.Kind = Op.ConstBits) and not Step.HasBits then
+        Pure := false;
+        break;
+      end if;
+
+      if (Step.Destination >= 0) and ValueUsedOutside(Output, M, Step.Destination) then
+        Pure := false;
+        break;
+      end if;
+
+      if (Step.Kind = Op.Compare) and (Step.Destination = Body.Operand)
+        and (Step.Inputs.Length() = 2)
+        and (Step.Aux0 in [cast 0 as uint64, cast 1 as uint64])
+      then
+        const L: int64 := Step.Inputs[0];
+        const R: int64 := Step.Inputs[1];
+        if (Output.ValueTypes[L] = Op.TypeInt64) and (Output.ValueTypes[R] = Op.TypeInt64) then
+          for P: int64 := 0 to Body.Parameters.Length() - 1 do
+            if (Body.Parameters[P] = L) and Scratch.GetBool(ConstKnown, R) then
+              TagPos := P;
+              CmpBits := Scratch.GetU64(ConstBits, R);
+              CmpAux := Step.Aux0;
+              break;
+            elsif (Body.Parameters[P] = R) and Scratch.GetBool(ConstKnown, L) then
+              TagPos := P;
+              CmpBits := Scratch.GetU64(ConstBits, L);
+              CmpAux := Step.Aux0;
+              break;
+            end if;
+          end for;
+        end if;
+      end if;
+    end for;
+
+    if not Pure or (TagPos < 0) then
+      continue;
+    end if;
+
+    var AllConst: boolean := true;
+    for B: int64 := 0 to BCount - 1 do
+      for Edge: Ssa.Edge in Output.Blocks[B].Edges do
+        if Edge.Target = M then
+          if (B = M) or (TagPos >= Edge.Arguments.Length())
+            or not Scratch.GetBool(ConstKnown, Edge.Arguments[TagPos])
+          then
+            AllConst := false;
+            break;
+          end if;
+        end if;
+      end for;
+
+      if not AllConst then
+        break;
+      end if;
+    end for;
+
+    if not AllConst then
+      continue;
+    end if;
+
+    const CanFeedTrue: boolean := (Scratch.GetU64(Preds, TrueT) = cast 1 as uint64)
+      and (Output.Blocks[TrueT].Parameters.Length() = 0);
+    const CanFeedFalse: boolean := (Scratch.GetU64(Preds, FalseT) = cast 1 as uint64)
+      and (Output.Blocks[FalseT].Parameters.Length() = 0);
+    var TrueBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var FalseBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var CanPartition: boolean := true;
+    for P: int64 := 0 to Body.Parameters.Length() - 1 do
+      if not ValueUsedOutside(Output, M, Body.Parameters[P]) then
+        continue;
+      end if;
+
+      if CanFeedTrue and StrictlyDominatedBy(Output, M, TrueT, Body.Parameters, [P]) then
+        ArrayList.Append(var TrueBuf, P);
+      elsif CanFeedFalse and StrictlyDominatedBy(Output, M, FalseT, Body.Parameters, [P]) then
+        ArrayList.Append(var FalseBuf, P);
+      else
+        CanPartition := false;
+        break;
+      end if;
+    end for;
+
+    if not CanPartition then
+      continue;
+    end if;
+
+    const TruePos: array of int64 := ArrayList.Finish(TrueBuf);
+    const FalsePos: array of int64 := ArrayList.Finish(FalseBuf);
+    if TruePos.Length() > 0 then
+      var NewTrueParams: ArrayList.Buffer of int64 := ArrayList.Empty();
+      for Pos: int64 in TruePos do
+        ArrayList.Append(var NewTrueParams, Body.Parameters[Pos]);
+      end for;
+
+      Output.Blocks[TrueT].Parameters := ArrayList.Finish(NewTrueParams);
+    end if;
+
+    if FalsePos.Length() > 0 then
+      var NewFalseParams: ArrayList.Buffer of int64 := ArrayList.Empty();
+      for Pos: int64 in FalsePos do
+        ArrayList.Append(var NewFalseParams, Body.Parameters[Pos]);
+      end for;
+
+      Output.Blocks[FalseT].Parameters := ArrayList.Finish(NewFalseParams);
+    end if;
+
+    for B: int64 := 0 to BCount - 1 do
+      var PredBody: Ssa.Block := Output.Blocks[B];
+      var Dirty: boolean := false;
+      for E: int64 := 0 to PredBody.Edges.Length() - 1 do
+        if PredBody.Edges[E].Target <> M then
+          continue;
+        end if;
+        const OldArgs: array of int64 := PredBody.Edges[E].Arguments;
+        const ArgBits: uint64 := Scratch.GetU64(ConstBits, OldArgs[TagPos]);
+        const Eq: boolean := ArgBits = CmpBits;
+        const TakeTrue: boolean := if CmpAux = cast 0 as uint64 then
+          Eq
+        else
+          not Eq
+        end if;
+        const Dest: int64 := if TakeTrue then
+          TrueT
+        else
+          FalseT
+        end if;
+        const KeepPos: array of int64 := if TakeTrue then
+          TruePos
+        else
+          FalsePos
+        end if;
+        var NextArgs: array of int64 := [];
+        if KeepPos.Length() > 0 then
+          var ArgBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+          for Pos: int64 in KeepPos do
+            ArrayList.Append(var ArgBuf, OldArgs[Pos]);
+          end for;
+
+          NextArgs := ArrayList.Finish(ArgBuf);
+        end if;
+
+        PredBody.Edges[E] := Ssa.Edge(Target := Dest, Arguments := NextArgs);
+        Scratch.SetU64(Preds, M, Scratch.GetU64(Preds, M) - cast 1 as uint64);
+        Scratch.SetU64(Preds, Dest, Scratch.GetU64(Preds, Dest) + cast 1 as uint64);
+        Dirty := true;
+      end for;
+
+      if Dirty then
+        Output.Blocks[B] := PredBody;
+      end if;
+    end for;
+
+    Scratch.SetU64(Preds, TrueT, Scratch.GetU64(Preds, TrueT) - cast 1 as uint64);
+    Scratch.SetU64(Preds, FalseT, Scratch.GetU64(Preds, FalseT) - cast 1 as uint64);
+    Output.Blocks[M] := Ssa.Block(Terminator := Op.TermReturnVoid);
+    Changed := true;
+  end for;
+
+  Scratch.Free(ConstKnown);
+  Scratch.Free(ConstBits);
+  Scratch.Free(Preds);
+  if Changed then
+    return Simplify.Compact(Output);
+  end if;
+
   return Output;
 end function;
 

@@ -52,7 +52,7 @@ begin
   then
     return true;
   elsif (Step.Destination >= 0) and (Graph.ValueTypes[Step.Destination] = Op.TypeFloat64)
-    and (K in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg])
+    and (K in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg, Op.FloatSqrt, Op.FloatAbs])
   then
     return true;
   elsif K in [

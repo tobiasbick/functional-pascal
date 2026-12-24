@@ -23,7 +23,7 @@ begin
   end if;
   const DestType: uint64 := Graph.ValueTypes[Step.Destination];
   if (Step.Kind = Op.ConstBits) or (Step.Kind = Op.CopyValue) or (Step.Kind = Op.BoolNot)
-    or (Step.Kind = Op.InMask)
+    or (Step.Kind = Op.InMask) or (Step.Kind = Op.FloatAbs)
     or (Step.Kind = Op.StaticText) or (Step.Kind = Op.RuntimeCallback)
   then
     return true;

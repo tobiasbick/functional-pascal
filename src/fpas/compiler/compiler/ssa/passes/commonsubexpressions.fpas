@@ -35,8 +35,14 @@ begin
   const DestType: uint64 := Graph.ValueTypes[Step.Destination];
   if Step.Kind = Op.BoolNot then
     return DestType = Op.TypeBoolean;
+  elsif Step.Kind = Op.FloatAbs then
+    return DestType = Op.TypeFloat64;
   elsif Step.Kind = Op.BitNot then
     return (DestType = Op.TypeInt64) or (DestType = Op.TypeUInt64);
+  elsif Step.Kind = Op.GetField then
+    return (Step.Inputs.Length() = 1)
+      and (Graph.ValueRoles[Step.Inputs[0]] = Op.RoleValue)
+      and (Graph.ValueRoles[Step.Destination] = Op.RoleValue);
   elsif Step.Kind = Op.Compare then
     return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
   elsif Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.BitAnd, Op.BitOr, Op.BitXor] then
@@ -88,7 +94,7 @@ begin
       var Key: Expression := Expression(
         Kind := Step.Kind,
         TypeId := Graph.ValueTypes[Id],
-        Aux0 := if Step.Kind = Op.Compare then
+        Aux0 := if (Step.Kind = Op.Compare) or (Step.Kind = Op.GetField) then
           Step.Aux0
         else
           cast 0 as uint64

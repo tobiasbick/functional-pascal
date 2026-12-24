@@ -436,6 +436,12 @@ begin
   var Output: Ssa.Graph := ReplaceLocal(Graph, var Changed, var Nested);
   while Nested do
     Output := Dce.Optimize(Simplify.Optimize(Output));
+    var Threaded: boolean := false;
+    Output := Joins.ThreadConstBranches(Output, var Threaded);
+    if Threaded then
+      Output := Dce.Optimize(Simplify.Optimize(Output));
+    end if;
+
     var Removed: boolean := false;
     Output := ReplaceLocal(Output, var Removed, var Nested);
   end while;

@@ -64,6 +64,7 @@
     "Std.Math.Bits",
     "Std.Math.Complex",
     "Std.Math.Integer",
+    "Std.Math.Linear",
     "Std.Math.Random",
     "Std.Memory",
     "Std.Net.Dns",

@@ -40,6 +40,11 @@ begin
     Code.FloatConversion,
     Codes.InvalidValue + ': Float64 value cannot be represented as Int64'
   );
+  PutError(
+    State,
+    Code.FloatDomain,
+    Codes.NativeValue + ': C function returned a non-finite floating-point value'
+  );
   Code.Put(State, Code.RawFailure, Stubs.RawFailure(State));
   if Code.Get(State, Code.GlobalCount) <> cast 0 as uint64 then
     if Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64 then

@@ -3,6 +3,8 @@
 program BranchObjects;
 
 uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
 
 type Parcel = record
   // Value that survives the branch.
@@ -44,6 +46,33 @@ begin
   end case;
 end function;
 
+function PickOptionRecord(Flag: boolean; Left: string; Right: string): string;
+begin
+  const Value: option of Parcel := if Flag then
+    Some(Parcel(Text := Left, Count := Observe(5)))
+  else
+    None
+  end if;
+  case Value of
+    when Some(const Item: Parcel):
+      return Item.Text;
+    when None:
+      return Right;
+  end case;
+end function;
+
+function LinearLoop(Transform: L.Matrix3; Point: L.Vector2; Direction: L.Vector3): float64;
+begin
+  var Total: float64 := 0.0;
+  for I: int64 := 1 to 16 do
+    const Moved: L.Vector2 := L.Mat3TransformPoint2(Transform, Point).Unwrap();
+    const Unit: L.Vector3 := L.Normalize3(Direction).Unwrap();
+    Total := Total + Moved.X + Moved.Y + Unit.X + Unit.Y + Unit.Z;
+  end for;
+
+  return Total;
+end function;
+
 function PickResult(Flag: boolean; Left: string; Right: string): string;
 begin
   const Value: result of (string, string) := if Flag then
@@ -78,6 +107,18 @@ begin
 
   if (PickOption(false, Left, Right) <> 'rightB') or (PickOption(true, Left, Right) <> 'leftA') then
     panic('Wrong option arm or payload');
+  end if;
+
+  if (PickOptionRecord(false, Left, Right) <> 'rightB')
+    or (PickOptionRecord(true, Left, Right) <> 'leftA') or (History <> 12435)
+  then
+    panic('Wrong nested option record payload or initializer order');
+  end if;
+
+  const Transform: L.Matrix3 := L.Mat3Translation2(L.Vec2(2.0, 3.0));
+  const LoopSum: float64 := LinearLoop(Transform, L.Vec2(1.0, 4.0), L.Vec3(3.0, 0.0, 4.0));
+  if Math.Abs(LoopSum - 182.4) > 1.0e-12 then
+    panic('Wrong inlined linear loop result');
   end if;
 
   Console.WriteLn('ok');

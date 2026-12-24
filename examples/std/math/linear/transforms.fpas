@@ -1,0 +1,40 @@
+// [Documentation](../../../../docs/pascal/std/math/linear.md)
+
+program LinearTransforms;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
+
+begin
+  const Transform: L.Matrix3 := L.Mat3Multiply(
+    L.Mat3Translation2(L.Vec2(10.0, -4.0)),
+    L.Mat3Rotation2(Math.Pi / 2.0)
+  );
+  const Point: L.Vector2 := L.Vec2(1.0, 0.0);
+  const Moved: L.Vector2 := L.Mat3TransformPoint2(Transform, Point).Unwrap();
+  const Heading: L.Vector2 := L.Mat3TransformDirection2(Transform, Point);
+  const Restored: L.Vector2 := L.Mat3TransformPoint2(
+    L.Mat3Inverse(Transform).Unwrap(),
+    Moved
+  ).Unwrap();
+  const Up: L.Vector3 := L.Cross3(L.Vec3UnitX(), L.Vec3UnitY());
+  const UnitDiag: L.Vector3 := L.Normalize3(L.Vec3(3.0, 0.0, 4.0)).Unwrap();
+  const Spin: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), Math.Pi / 2.0).Unwrap();
+  const Spun: L.Vector3 := L.QuatRotateVec3(Spin, L.Vec3UnitX());
+  const Moved3: L.Vector3 := L.Mat4TransformPoint3(
+    L.Mat4Multiply(L.Mat4Translation3(L.Vec3(1.0, 2.0, 3.0)), L.QuatToMat4(Spin)),
+    L.Vec3UnitX()
+  ).Unwrap();
+
+  Console.WriteLn($"moved = ({Moved.X:F1}, {Moved.Y:F1})");
+  Console.WriteLn($"heading = ({Heading.X:F1}, {Heading.Y:F1})");
+  Console.WriteLn($"restored = ({Restored.X:F1}, {Restored.Y:F1})");
+  Console.WriteLn($"up = ({Up.X:F1}, {Up.Y:F1}, {Up.Z:F1})");
+  Console.WriteLn($"unit = ({UnitDiag.X:F1}, {UnitDiag.Y:F1}, {UnitDiag.Z:F1})");
+  Console.WriteLn($"spun = ({Spun.X:F1}, {Spun.Y:F1}, {Spun.Z:F1})");
+  Console.WriteLn($"moved3 = ({Moved3.X:F1}, {Moved3.Y:F1}, {Moved3.Z:F1})");
+end;
+
+end program;
+

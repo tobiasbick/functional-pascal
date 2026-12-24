@@ -1,0 +1,153 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchMathLinear;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+procedure ReportCase(
+  Name: string;
+  Count: int64;
+  Repeats: int64;
+  ElapsedNs: uint64;
+  Detail: boolean
+);
+begin
+  if Detail then
+    const TotalOps: int64 := Count * Repeats;
+    const NsPerOp: float64 := (cast ElapsedNs as float64) / (cast TotalOps as float64);
+    Console.WriteLn(
+      $"case={Name} n={Count} repeats={Repeats} ns={ElapsedNs} ns_per_op={NsPerOp:F2}"
+    );
+  end if;
+end procedure;
+
+function MakePoints2(Count: int64): array of L.Vector2;
+begin
+  return array.Generate(
+    Count,
+    function(I: int64): L.Vector2 begin
+      const X: float64 := (cast ((I mod 97) - 48) as float64) * 0.25;
+      const Y: float64 := (cast ((I mod 89) - 44) as float64) * 0.5;
+      return L.Vec2(X, Y);
+    end function
+  );
+end function;
+
+function MakeVectors3(Count: int64): array of L.Vector3;
+begin
+  return array.Generate(
+    Count,
+    function(I: int64): L.Vector3 begin
+      const X: float64 := (cast ((I mod 101) - 50) as float64) * 0.125 + 1.0;
+      const Y: float64 := (cast ((I mod 97) - 48) as float64) * 0.25 - 0.5;
+      const Z: float64 := (cast ((I mod 89) - 44) as float64) * 0.5 + 0.25;
+      return L.Vec3(X, Y, Z);
+    end function
+  );
+end function;
+
+function RunBatch(Count: int64; TotalOps: int64; Detail: boolean): int64;
+begin
+  const Repeats: int64 := if TotalOps >= Count then
+    TotalOps div Count
+  else
+    1
+  end if;
+
+  // Prepare inputs outside timed intervals.
+  const Points: array of L.Vector2 := MakePoints2(Count);
+  const Left3: array of L.Vector3 := MakeVectors3(Count);
+  const Right3: array of L.Vector3 := MakeVectors3(Count);
+  const Transform: L.Matrix3 := L.Mat3Multiply(
+    L.Mat3Translation2(L.Vec2(12.5, -7.25)),
+    L.Mat3Multiply(L.Mat3Rotation2(0.73), L.Mat3Scale2(L.Vec2(1.5, 2.25)))
+  );
+
+  var SumTransform: float64 := 0.0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for R: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to Count - 1 do
+      const P: L.Vector2 := L.Mat3TransformPoint2(Transform, Points[I]).Unwrap();
+      SumTransform := SumTransform + P.X + P.Y;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportCase('transform2', Count, Repeats, T1 - T0, Detail);
+
+  var SumDot: float64 := 0.0;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for R: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to Count - 1 do
+      SumDot := SumDot + L.Dot3(Left3[I], Right3[I]);
+    end for;
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportCase('dot3', Count, Repeats, T3 - T2, Detail);
+
+  var SumNorm: float64 := 0.0;
+  const T4: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for R: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to Count - 1 do
+      const U: L.Vector3 := L.Normalize3(Left3[I]).Unwrap();
+      SumNorm := SumNorm + U.X + U.Y + U.Z;
+    end for;
+  end for;
+  const T5: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportCase('normalize3', Count, Repeats, T5 - T4, Detail);
+
+  const Spin: L.Quaternion := L.QuatFromAxisAngle(L.Vec3(1.0, 2.0, -1.0), 0.73).Unwrap();
+  const Transform3: L.Matrix4 := L.Mat4Multiply(
+    L.Mat4Translation3(L.Vec3(12.5, -7.25, 3.0)),
+    L.Mat4Multiply(L.QuatToMat4(Spin), L.Mat4Scale3(L.Vec3(1.5, 2.25, 0.75)))
+  );
+
+  var SumTransform3: float64 := 0.0;
+  const T6: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for R: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to Count - 1 do
+      const P3: L.Vector3 := L.Mat4TransformPoint3(Transform3, Left3[I]).Unwrap();
+      SumTransform3 := SumTransform3 + P3.X + P3.Y + P3.Z;
+    end for;
+  end for;
+  const T7: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportCase('transform3', Count, Repeats, T7 - T6, Detail);
+
+  var SumQuat: float64 := 0.0;
+  const T8: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for R: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to Count - 1 do
+      const Rot: L.Vector3 := L.QuatRotateVec3(Spin, Left3[I]);
+      SumQuat := SumQuat + Rot.X + Rot.Y + Rot.Z;
+    end for;
+  end for;
+  const T9: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportCase('quat_rotate', Count, Repeats, T9 - T8, Detail);
+
+  return cast Math.Round(
+    (SumTransform + SumDot + SumNorm + SumTransform3 + SumQuat) * 100.0
+  ) as int64;
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+  const TotalOps: int64 := if Quick then
+    65536
+  else
+    524288
+  end if;
+
+  var Check: int64 := 0;
+  for Size: int64 in [1, 256, 65536] do
+    Check := Check + RunBatch(Size, TotalOps, Detail);
+  end for;
+
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

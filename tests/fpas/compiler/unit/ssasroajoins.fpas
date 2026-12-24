@@ -7,6 +7,8 @@ uses Std.Test.Assert as Assert;
 
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
 uses Compiler.Ssa.Passes.Sroa as Sroa;
 uses Compiler.Ssa.Verify as Verify;
 
@@ -179,6 +181,86 @@ begin
   Graph := OptionGraph();
   Graph.Blocks[5] := Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]);
   Preserved(Graph);
+end procedure;
+
+@Test.Fact
+procedure OptionOfRecordThreadsTagAndEliminatesInnerRecord();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Rec: uint64 := 101;
+  const Opt: uint64 := 102;
+  // Block 0: branch on cond -> Block 1 (Some(Rec(x, y))) or Block 2 (None)
+  // Block 3 (merge): GetTag == 1 -> Block 4 (Unwrap + GetField 0 + GetField 1 + Add) or Block 5 (return y)
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 3,
+    EntryTypes := [B, W, W],
+    EntryRoles := array.CreateFilled(3, Op.RoleValue),
+    EntrySlots := [-1, -1, -1],
+    ResultType := W,
+    ValueTypes := [B, W, W, Rec, Opt, Opt, Opt, W, W, B, Rec, W, W, W],
+    ValueRoles := array.CreateFilled(14, Op.RoleValue),
+    ValueTraced := [
+      false, false, false, true, true, true, true, false, false, false, true, false, false, false
+    ],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Terminator := Op.TermBranch,
+        Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 3, Inputs := [1, 2], Aux1 := 1),
+          Ssa.Instruction(
+            Kind := Op.MakeVariant, Destination := 4, Inputs := [3], Aux0 := 1, Aux1 := 1
+          )
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 3, Arguments := [4])]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeVariant, Destination := 5, Aux0 := 0, Aux1 := 1)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 3, Arguments := [5])]
+      ),
+      Ssa.Block(
+        Parameters := [6],
+        Operations := [
+          Ssa.Instruction(Kind := Op.GetTag, Destination := 7, Inputs := [6]),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 8, HasBits := true, Bits := 1),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 9, Inputs := [7, 8], Aux0 := 0)
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 9,
+        Edges := [Ssa.Edge(Target := 4), Ssa.Edge(Target := 5)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GetField, Destination := 10, Inputs := [6], Aux0 := 0),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 11, Inputs := [10], Aux0 := 0),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 12, Inputs := [10], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.Add, Destination := 13, Inputs := [11, 12])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 13
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+    ]
+  );
+
+  const Out: Ssa.Graph := Dce.Optimize(Simplify.Optimize(Replaced(Graph)));
+  Assert.Equal('', Verify.Check(Out));
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.ConstBits) and (Step.Destination >= 0) then
+        Assert.IsFalse(Out.ValueTraced[Step.Destination]);
+      end if;
+    end for;
+  end for;
 end procedure;
 
 @Test.Fact

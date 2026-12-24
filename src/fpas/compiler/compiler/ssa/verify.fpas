@@ -129,7 +129,7 @@ begin
       if Step.Inputs.Length() <> 0 then
         return 'has the wrong operand count';
       end if;
-    when Op.CopyValue, Op.BoolNot, Op.InMask, Op.Neg, Op.BitNot, Op.Convert, Op.GetField, Op.GetTag, Op.Length, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.FieldPlace, Op.Borrow, Op.LoadBorrow, Op.TakeField, Op.Alloc, Op.AllocArray, Op.CTextRead, Op.CFloatBits:
+    when Op.CopyValue, Op.BoolNot, Op.InMask, Op.Neg, Op.FloatSqrt, Op.FloatAbs, Op.BitNot, Op.Convert, Op.GetField, Op.GetTag, Op.Length, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.FieldPlace, Op.Borrow, Op.LoadBorrow, Op.TakeField, Op.Alloc, Op.AllocArray, Op.CTextRead, Op.CFloatBits:
       if Step.Inputs.Length() <> 1 then
         return ValueError(Step.Destination, 'has the wrong operand count');
       end if;
@@ -180,6 +180,12 @@ begin
       or not (Op.IsMachineInt(Input) or (Input = Op.TypeChar) or (Input = Op.TypeBoolean))
     then
       return ValueError(Step.Destination, 'invalid mask test types');
+    end if;
+  elsif (Step.Kind = Op.FloatSqrt) or (Step.Kind = Op.FloatAbs) then
+    if (Graph.ValueTypes[Step.Destination] <> Op.TypeFloat64)
+      or (Graph.ValueTypes[Step.Inputs[0]] <> Op.TypeFloat64)
+    then
+      return ValueError(Step.Destination, 'invalid float unary operation types');
     end if;
   end if;
 

@@ -6,6 +6,7 @@ Use `Std.Math` for `float64` calculations. Import the unit with
 
 For complex arithmetic, see [Std.Math.Complex](math/complex.md).
 For exact integer arithmetic, see [Std.Math.Integer](math/integer.md).
+For vectors, matrices, and quaternions, see [Std.Math.Linear](math/linear.md).
 For word operations, see [Std.Math.Bits](math/bits.md).
 For seeded samples, see [Std.Math.Random](math/random.md).
 

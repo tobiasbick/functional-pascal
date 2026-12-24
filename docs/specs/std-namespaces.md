@@ -95,6 +95,7 @@ The public catalogue is the `exports` list in
 | `Std.Math.Bits` | Bit counts, rotations, and reversal on unsigned words |
 | `Std.Math.Complex` | Complex arithmetic, polar coordinates and elementary functions |
 | `Std.Math.Integer` | Exact integer roots, divisibility, and combinatorics |
+| `Std.Math.Linear` | 2D, 3D, and 4D `float64` vectors, 3x3 and 4x4 matrices, and quaternions |
 | `Std.Math.Random` | Reproducible pseudorandom numbers with explicit state |
 | `Std.Memory` | Weak references to managed values |
 | `Std.Net.Dns` | System name resolution with optional time limits |

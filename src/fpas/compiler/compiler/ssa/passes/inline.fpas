@@ -6,12 +6,15 @@ uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.InlineSplice as Splice;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
 
-const MaxCalleeOps: int64 := 45;
-const MaxCalleeBlocks: int64 := 8;
+const MaxCalleeOps: int64 := 72;
+const MaxCalleeBlocks: int64 := 32;
 const MaxCallerOps: int64 := 280;
 const TinyCalleeOps: int64 := 16;
 const TinyCalleeBlocks: int64 := 4;
+const TrivialCalleeOps: int64 := 2;
 const MaxTinyCallerOps: int64 := 900;
 const MaxInlinedSites: int64 := 8;
 const MaxTinySites: int64 := 24;
@@ -134,6 +137,36 @@ begin
   return CheckInlineable(Callee, true, true, false, CallerId, CalleeId);
 end function;
 
+// Report whether control can return to block Start through at least one outgoing path.
+function Repeats(Graph: Ssa.Graph; Start: int64): boolean;
+begin
+  const Count: int64 := Graph.Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * Count);
+  const Seen: Mem.Address := Scratch.Slice(Storage, 0, Count);
+  const Stack: Mem.Address := Scratch.Slice(Storage, Count, Count);
+
+  var Pending: int64 := 1;
+  Scratch.SetIdx(Stack, 0, Start);
+  while Pending > 0 do
+    Pending := Pending - 1;
+    const Block: int64 := Scratch.GetIdx(Stack, Pending);
+    for Edge: Ssa.Edge in Graph.Blocks[Block].Edges do
+      const Next: int64 := Edge.Target;
+      if Next = Start then
+        return true;
+      end if;
+
+      if Scratch.GetIdx(Seen, Next) < 0 then
+        Scratch.SetIdx(Seen, Next, 0);
+        Scratch.SetIdx(Stack, Pending, Next);
+        Pending := Pending + 1;
+      end if;
+    end for;
+  end while;
+
+  return false;
+end function;
+
 // Inline eligible hot small leaf callees into Caller. Sets Changed when at least one site inlines.
 public function Optimize(
   CallerId: uint64;
@@ -154,6 +187,7 @@ begin
   var Output: Ssa.Graph := Caller;
   var OpsCount: int64 := Flow.TotalOps(Output);
   var InlinedSites: int64 := 0;
+  var NonTinySites: int64 := 0;
   var B: int64 := 0;
   while (B < Output.Blocks.Length()) and (InlinedSites < MaxTinySites)
     and (OpsCount < MaxTinyCallerOps) do
@@ -171,25 +205,25 @@ begin
         continue;
       end if;
 
-      if (CallCounts[CalleeId] < 2) and not Body.Backward then
+      const Callee: Ssa.Graph := Graphs[CalleeId];
+      const CalleeOps: int64 := Flow.TotalOps(Callee);
+      const IsTrivial: boolean := (CalleeOps <= TrivialCalleeOps)
+        and (Callee.Blocks.Length() = 1);
+      const InLoop: boolean := Body.Backward or Repeats(Output, B);
+      if (CallCounts[CalleeId] < 2) and not InLoop and not IsTrivial then
         continue;
       end if;
 
-      const Callee: Ssa.Graph := Graphs[CalleeId];
-      const CalleeOps: int64 := Flow.TotalOps(Callee);
       const IsTiny: boolean := (CalleeOps <= TinyCalleeOps)
         and (Callee.Blocks.Length() <= TinyCalleeBlocks);
-      const SiteCap: int64 := if IsTiny then
-        MaxTinySites
-      else
-        MaxInlinedSites
-      end if;
-      const CallerCap: int64 := if IsTiny then
+      const CallerCap: int64 := if IsTiny or InLoop then
         MaxTinyCallerOps
       else
         MaxCallerOps
       end if;
-      if (InlinedSites >= SiteCap) or (OpsCount + CalleeOps > CallerCap) then
+      if ((not IsTiny) and (NonTinySites >= MaxInlinedSites))
+        or (OpsCount + CalleeOps > CallerCap)
+      then
         continue;
       end if;
 
@@ -198,6 +232,10 @@ begin
           Output := Next;
           OpsCount := OpsCount + CalleeOps;
           InlinedSites := InlinedSites + 1;
+          if not IsTiny then
+            NonTinySites := NonTinySites + 1;
+          end if;
+
           Changed := true;
           DidInline := true;
           break;

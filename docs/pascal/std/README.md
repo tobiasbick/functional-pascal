@@ -82,6 +82,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Math.Bits](math/bits.md) | Count, rotate and reverse bits in a 64-bit word |
 | [Std.Math.Complex](math/complex.md) | Complex arithmetic, polar coordinates, powers and trigonometry |
 | [Std.Math.Integer](math/integer.md) | Choose checked or wrapping integer arithmetic |
+| [Std.Math.Linear](math/linear.md) | 2D/3D/4D `float64` vectors, 3x3/4x4 matrices, and quaternions |
 | [Std.Math.Random](math/random.md) | Generate reproducible samples from a seed |
 | [Std.Memory](memory.md) | Weak references that do not keep their targets alive |
 | [Std.Net.Dns](net/dns.md) | Resolve host names to IP addresses with the system resolver |

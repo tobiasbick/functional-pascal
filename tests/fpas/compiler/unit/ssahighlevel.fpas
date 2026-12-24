@@ -423,5 +423,194 @@ begin
   end for;
 end procedure;
 
+@Test.Fact
+procedure SingleUseLeafInlinesInsideRepeatingLoopOnly();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Callee: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, W, W, W],
+    ValueRoles := array.CreateFilled(4, Op.RoleValue),
+    ValueTraced := array.CreateFilled(4, false),
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Add, Destination := 1, Inputs := [0, 0], Pc := 1),
+          Ssa.Instruction(Kind := Op.Add, Destination := 2, Inputs := [1, 0], Pc := 2),
+          Ssa.Instruction(Kind := Op.Add, Destination := 3, Inputs := [2, 1], Pc := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+
+  // Block 1 is outside the loop; Block 3 is inside the loop without Backward on Block 3 itself.
+  const Caller: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, W, W, W, B, W, W, W],
+    ValueRoles := array.CreateFilled(8, Op.RoleValue),
+    ValueTraced := array.CreateFilled(8, false),
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.Call, Destination := 1, Inputs := [0], Aux0 := 1, Pc := 2)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 2, Arguments := [1])]
+      ),
+      Ssa.Block(
+        Parameters := [2],
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 3, HasBits := true, Bits := 0),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 4, Inputs := [2, 3], Aux0 := 4)
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 4,
+        Edges := [Ssa.Edge(Target := 3), Ssa.Edge(Target := 5)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.Call, Destination := 5, Inputs := [2], Aux0 := 2, Pc := 3)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 6, HasBits := true, Bits := 1),
+          Ssa.Instruction(Kind := Op.Sub, Destination := 7, Inputs := [5, 6])
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 2, Arguments := [7])],
+        Backward := true
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+    ]
+  );
+  Assert.Equal('', Verify.Check(Callee));
+  Assert.Equal('', Verify.Check(Caller));
+
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := SsaInline.Optimize(
+    cast 3 as uint64,
+    cast 0 as uint64,
+    Caller,
+    [Ssa.Graph(), Callee, Callee, Caller],
+    [false, true, true, false],
+    [0, 1, 1, 1],
+    var Changed
+  );
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  // Setup call to Callee 1 (CallCounts = 1, outside loop) remains; loop call to Callee 2 inlines.
+  var Calls1: int64 := 0;
+  var Calls2: int64 := 0;
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Call then
+        if Step.Aux0 = cast 1 as uint64 then
+          Calls1 := Calls1 + 1;
+        elsif Step.Aux0 = cast 2 as uint64 then
+          Calls2 := Calls2 + 1;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  Assert.Equal(1, Calls1);
+  Assert.Equal(0, Calls2);
+end procedure;
+
+@Test.Fact
+procedure RunEarlyRewritesPlatformMathSqrtToFloatSqrt();
+begin
+  const F: uint64 := Op.TypeFloat64;
+  const Prog: Program.Module := Program.Module(
+    Strings := ['Std.Math.PlatformMath'.ToUtf8Bytes(), 'sqrt'.ToUtf8Bytes()],
+    CLibraries := [Program.CLibrary(Name := 0)],
+    CImports := [Program.CImport(Library := 0, Name := 1)]
+  );
+  const Input: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [F],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := F,
+    ValueTypes := [F, F],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CallC, Destination := 1, Inputs := [0], Aux0 := 0, Pc := 1)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 1
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Input));
+
+  const Output: Ssa.Graph := Pipeline.RunEarly(Prog, Input, 0);
+  Assert.Equal('', Verify.Check(Output));
+  Assert.Equal(Op.FloatSqrt, Output.Blocks[0].Operations[0].Kind);
+  Assert.IsTrue(SsaInline.CanInline(Output));
+end procedure;
+
+@Test.Fact
+procedure RunEarlyRewritesStdMathAbsToFloatAbs();
+begin
+  const F: uint64 := Op.TypeFloat64;
+  const Input: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [F],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := F,
+    ValueTypes := [F, F],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [0], Pc := 1)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 1
+      )
+    ]
+  );
+  const Prog: Program.Module := Program.Module(
+    Strings := ['Std.Math.Abs'.ToUtf8Bytes()],
+    Routines := [Program.Routine(Name := 0, Graph := Input)]
+  );
+  Assert.Equal('', Verify.Check(Input));
+
+  const Output: Ssa.Graph := Pipeline.RunEarly(Prog, Input, 0);
+  Assert.Equal('', Verify.Check(Output));
+  Assert.Equal(1, Output.Blocks.Length());
+  Assert.Equal(1, Output.Blocks[0].Operations.Length());
+  Assert.Equal(Op.FloatAbs, Output.Blocks[0].Operations[0].Kind);
+  Assert.IsTrue(SsaInline.CanInline(Output));
+end procedure;
+
 end unit;
 

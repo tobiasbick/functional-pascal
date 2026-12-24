@@ -35,11 +35,122 @@ public type ModuleResult = record
   public SpecCount: int64 := 0;
 end record;
 
+function IsPlatformMathSqrt(Prog: Program.Module; ImportIndex: uint64): boolean;
+begin
+  if ImportIndex >= cast Prog.CImports.Length() as uint64 then
+    return false;
+  end if;
+
+  const Spec: Program.CImport := Prog.CImports[cast ImportIndex as int64];
+  if Spec.SaveError or (Spec.Library >= cast Prog.CLibraries.Length() as uint64)
+    or (Spec.Name >= cast Prog.Strings.Length() as uint64)
+  then
+    return false;
+  end if;
+
+  const Lib: Program.CLibrary := Prog.CLibraries[cast Spec.Library as int64];
+  if Lib.Name >= cast Prog.Strings.Length() as uint64 then
+    return false;
+  end if;
+
+  return (Prog.Strings[cast Lib.Name as int64] = 'Std.Math.PlatformMath'.ToUtf8Bytes())
+    and (Prog.Strings[cast Spec.Name as int64] = 'sqrt'.ToUtf8Bytes());
+end function;
+
+function IsStdMathAbs(Prog: Program.Module; Graph: Ssa.Graph; Index: uint64): boolean;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0)
+    or (Graph.ParameterCount <> 1) or (Graph.EntryTypes.Length() <> 1)
+    or (Graph.EntryTypes[0] <> Op.TypeFloat64) or (Graph.EntryRoles[0] <> Op.RoleValue)
+    or (Graph.ResultType <> Op.TypeFloat64)
+    or (Index >= cast Prog.Routines.Length() as uint64)
+  then
+    return false;
+  end if;
+
+  const NameIdx: uint64 := Prog.Routines[cast Index as int64].Name;
+  if NameIdx >= cast Prog.Strings.Length() as uint64 then
+    return false;
+  end if;
+
+  return Prog.Strings[cast NameIdx as int64] = 'Std.Math.Abs'.ToUtf8Bytes();
+end function;
+
+function LowerMathIntrinsics(Prog: Program.Module; Graph: Ssa.Graph; Index: uint64): Ssa.Graph;
+begin
+  if IsStdMathAbs(Prog, Graph, Index) then
+    const Pc: int64 := if (Graph.Blocks.Length() > 0) and (Graph.Blocks[
+      0
+    ].Operations.Length() > 0)
+    then
+      Graph.Blocks[0].Operations[0].Pc
+    else
+      0
+    end if;
+    return Ssa.Graph(
+      ParameterCount := 1,
+      EntryTypes := [Op.TypeFloat64],
+      EntryRoles := [Op.RoleValue],
+      EntrySlots := [-1],
+      ResultType := Op.TypeFloat64,
+      ValueTypes := [Op.TypeFloat64, Op.TypeFloat64],
+      ValueRoles := [Op.RoleValue, Op.RoleValue],
+      ValueTraced := [false, false],
+      Blocks := [
+        Ssa.Block(
+          Parameters := [0],
+          Operations := [
+            Ssa.Instruction(Kind := Op.FloatAbs, Destination := 1, Inputs := [0], Pc := Pc)
+          ],
+          Terminator := Op.TermReturn,
+          Operand := 1,
+          Pc := Pc
+        )
+      ]
+    );
+  end if;
+
+  if Graph.Runtime or Graph.Debugging or (Prog.CImports.Length() = 0) then
+    return Graph;
+  end if;
+
+  var Output: Ssa.Graph := Graph;
+  for B: int64 := 0 to Output.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Output.Blocks[B];
+    var Dirty: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind = Op.CallC) and (Step.Destination >= 0) and (Step.Inputs.Length() = 1)
+        and (Output.ValueTypes[Step.Destination] = Op.TypeFloat64)
+        and (Output.ValueTypes[Step.Inputs[0]] = Op.TypeFloat64)
+        and (Output.ValueRoles[Step.Destination] = Op.RoleValue)
+        and (Output.ValueRoles[Step.Inputs[0]] = Op.RoleValue)
+        and IsPlatformMathSqrt(Prog, Step.Aux0)
+      then
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.FloatSqrt,
+          Destination := Step.Destination,
+          Inputs := Step.Inputs,
+          Pc := Step.Pc
+        );
+        Dirty := true;
+      end if;
+    end for;
+
+    if Dirty then
+      Output.Blocks[B] := Body;
+    end if;
+  end for;
+
+  return Output;
+end function;
+
 // Run the early SSA optimizations for the Graph of routine Index in Prog before interprocedural
 // analysis.
 public function RunEarly(Prog: Program.Module; Graph: Ssa.Graph; Index: uint64): Ssa.Graph;
 begin
-  var Out: Ssa.Graph := TailCalls.Optimize(Graph, Index);
+  var Out: Ssa.Graph := LowerMathIntrinsics(Prog, Graph, Index);
+  Out := TailCalls.Optimize(Out, Index);
   Out := Enumerations.Optimize(Prog, Out);
   Out := Propagation.Optimize(Out);
   Out := Simplify.Optimize(Out);
@@ -136,11 +247,11 @@ begin
   end if;
 
   // Phase 2: promote tiny wrapper routines whose only calls are already inlineable leaves.
-  for Round: int64 := 0 to 1 do
+  for Round: int64 := 0 to 2 do
     var Promoted: boolean := false;
     for I: int64 := 0 to FnCount - 1 do
       if HasGraph[I] and not Inlineable[I] and (cast I as uint64 <> EntryId)
-        and not Graphs[I].Debugging and (Graphs[I].Blocks.Length() <= 8)
+        and not Graphs[I].Debugging and (Graphs[I].Blocks.Length() <= 32)
       then
         var InlinedLeaf: boolean := false;
         var Next: Ssa.Graph := SsaInline.Optimize(
@@ -148,6 +259,18 @@ begin
         );
         if InlinedLeaf then
           Next := Simplify.Optimize(Next);
+          var SroaChanged: boolean := false;
+          Next := Sroa.Optimize(Next, var SroaChanged);
+          if SroaChanged then
+            Next := Simplify.Optimize(Next);
+          end if;
+
+          var CseChanged: boolean := false;
+          Next := Cse.OptimizeTracked(Next, var CseChanged);
+          if CseChanged then
+            Next := Simplify.Optimize(Next);
+          end if;
+
           Next := Dce.Optimize(Next);
           ArrayList.Set(var GraphsVec, I, Next);
           if SsaInline.CanInline(Next) then

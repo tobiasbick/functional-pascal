@@ -32,6 +32,7 @@ public const Groups: array of string := [
   'crypto',
   'encoding',
   'math',
+  'math-linear',
   'time',
   'images',
   'audio-codecs',
@@ -71,6 +72,8 @@ begin
     return 'benchmarks/std/io/pipes.fpasproj';
   elsif Name = 'math' then
     return 'benchmarks/std/math/math.fpasproj';
+  elsif Name = 'math-linear' then
+    return 'benchmarks/std/math/linear.fpasproj';
   elsif Name in ['regex', 'schema', 'search', 'strings', 'unicode'] then
     return 'benchmarks/std/text/' + Name + '.fpasproj';
   elsif Name = 'time' then

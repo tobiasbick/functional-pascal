@@ -82,7 +82,7 @@ Use that list to decide whether to start [phase 3](simd.md).
 
 ## Outcome
 
-Phase 2 is complete on x86-64 Windows.
+Phase 2 is complete and verified on x86-64 Windows and Linux (WSL2).
 The release compiler now ships `Op.FloatSqrt`, `Op.FloatAbs`, whole-program `MXCSR` elision, `GetField` CSE, leaf inlining, `SroaJoins.ThreadConstBranches`, inline scalar `float32` SSE2, and automatic SSE2/AVX2 loop vectorization with runtime `CPUID`/`XGETBV` selection and `FPAS_SIMD` overrides.
 Inline record arrays were deferred after Phase 2.1 layout measurements showed contiguous SoA primitive arrays already reach 4.17× higher throughput above LLC without ABI blast radius.
 See [native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md) and [results.md](results.md).

@@ -116,7 +116,7 @@ End the study if the subset cannot preserve its documented behavior or offers no
 
 ## Outcome
 
-Phase 4 is complete on x86-64 Windows with a physical AMD Radeon 890M Vulkan GPU.
+Phase 4 is complete on x86-64 Windows (physical AMD Radeon 890M Vulkan GPU) and verified functionally on x86-64 Linux (WSL2 Mesa Lavapipe software device).
 `Std.Graphics.Vulkan.Compute*` remains internal to the standard library, enforces strict SPIR-V 1.0 interface validation, proves bounded `AddOffset` dispatch with surrounding sentinels, and runs all three offscreen particle paths (`CPU+Upload+Draw`, `GPU+Readback+Draw` and `GPU+DirectDraw`) with matching particle state and pixels.
 `GPU+DirectDraw` outperforms both `CPU-AoS+Upload+Draw` (1.77×–145.9×) and `CPU-SoA-AVX2+Upload+Draw` (1.23×–16.6×) across `N = 256..262144` with zero per-frame host transfer; `GPU+Readback+Draw` loses to CPU-SoA below `N = 4,096`.
 A public compute API is deferred until a second GPU workload requires shared abstractions, and the optional FPAS-to-SPIR-V backend (4.5) is deferred because the four fixed shaders and validator fit in 507 lines of pure FPAS.

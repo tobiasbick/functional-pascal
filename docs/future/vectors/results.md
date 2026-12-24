@@ -1,7 +1,9 @@
 # Vectors, SIMD and GPU compute results
 
-This report records the verified Windows x86-64 results and phase decisions for the [vectors proposal](README.md).
-All benchmarks used release builds (`--release`) on an x86-64 Windows host with an AMD Ryzen AI 9 HX PRO 370 CPU (SSE2, AVX2) and an AMD Radeon 890M integrated GPU (Vulkan 1.0, 64-bit timestamps with 10 ns period).
+This report records the verified x86-64 Windows and x86-64 Linux (WSL2 Ubuntu, GCC 15.2.0) results and phase decisions for the [vectors proposal](README.md).
+All benchmarks used release builds (`--release`) on an AMD Ryzen AI 9 HX PRO 370 CPU (SSE2, AVX2).
+Physical GPU measurements used an AMD Radeon 890M integrated GPU on Windows (Vulkan 1.0, `DeviceType = 1`, 64-bit timestamps with 10 ns period).
+WSL2 Linux Vulkan runs used the Mesa Lavapipe software device (`DeviceType = 4`, 64-bit timestamps with 1 ns period) for functional verification only.
 
 ## Summary of phase decisions
 
@@ -110,8 +112,40 @@ Crossover and fallback policy:
 - **Fallback policy:** when Vulkan compute or a combined graphics+compute queue is unavailable, keep the CPU-SoA auto-vectorized particle path and standard drawing path active without failing.
 - **Phase 4.5 (FPAS-to-SPIR-V backend):** deferred. All four fixed SPIR-V 1.0 shaders and their validator fit in 507 lines of pure FPAS (`compute/shaders.fpas`) with zero syntax changes and zero third-party DLLs. A dedicated SPIR-V compiler backend is not justified until many independent compute kernels exist.
 
+## Linux x86-64 verification (WSL2 Ubuntu)
+
+A clean checkout on the WSL2 Linux filesystem (`./verify quick`, GCC 15.2.0) built and checked all **57/57** workspace projects.
+
+Verified Linux x86-64 test suites:
+
+- `math-tests`: 34 passed, 0 failed.
+- `audio-tests`: 82 passed, 0 failed.
+- `graphics-tests`: 37 passed, 0 failed.
+- `game-tests`: 157 passed, 0 failed.
+- `tests/fpas/runtime/layout.fpas`: passed.
+- `Tests.Native.Numerics`: 22 passed, 0 failed (including `VectorLoops` across `scalar`, `sse2`, `auto` and debug builds under SysV ABI).
+- `Tests.Native.Graphics`: 10 passed, 0 failed (including `VulkanComputeDispatchAndParticles` on Lavapipe `DeviceType = 4`, `FixedShaderInterfaces` and `OffscreenPixels`).
+- `Tests.Native.Runtime.SerialArc`: 11 passed, 0 failed (including `UpdatesLargeRecordArrayWithoutSettleStorm`).
+- `compiler-tests` targeted (`CodeGenerationCannotReportLanguageErrors`, `docs/pascal/std/math`): passed.
+
+Linux x86-64 release benchmarks (`--release`, bit-for-bit identical outputs to Windows across `scalar`, `sse2` and `auto`):
+
+| Workload | Metric | Scalar (`FPAS_SIMD=scalar`) | SSE2 (`FPAS_SIMD=sse2`) | AVX2 (`auto`) | Notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| `f64_saxpy` (`N = 256`) | ns/op | 2.931 | 0.231 | 0.152 | 19.3× vs scalar (1.52× vs SSE2) |
+| `f64_saxpy` (`N = 65,536`) | ns/op | 2.941 | 0.203 | 0.106 | 27.7× vs scalar (1.91× vs SSE2) |
+| `f64_saxpy` (`N = 4,194,304`, >LLC) | ns/op | 2.680 | 0.446 | 0.454 | 6.0× (memory-bound) |
+| `f32_saxpy` (`N = 256`) | ns/op | 3.316 | 0.144 | 0.140 | 23.7× vs scalar |
+| `f32_saxpy` (`N = 65,536`) | ns/op | 3.237 | 0.122 | 0.0756 | 42.8× vs scalar (1.62× vs SSE2) |
+| `audio mixer` (`clips = 1`) | median / p99 | — | — | 0.041 / 0.077 ms | `over = 0`, exact checksum |
+| `audio mixer` (`clips = 32, feeds = 2`) | median / p99 | — | — | 0.631 / 0.674 ms | `over = 0`, exact checksum `27.802995143458247` |
+| `audio mixer` (`clips = 64`) | median / p99 | — | — | 1.264 / 1.392 ms | `over = 0`, exact checksum `-0.011555541423149407` |
+
+`math-linear` produced the exact Windows checksum (`52607876075`).
+On the Lavapipe software Vulkan device (`DeviceType = 4`), `VulkanComputeDispatchAndParticles` passed all shader, sentinel and 60-step particle checks; software device timings are excluded from physical GPU crossover claims.
+
 ## Open and untested targets
 
-- **Linux x86-64:** all builds, conformance tests, AVX2 checks, and Vulkan compute benchmarks in this report ran on x86-64 Windows. Linux x86-64 verification remains open.
-- **Physical audio endpoint underruns:** offline mixer and simulated playback measurements ran on Windows without opening a physical audio output device. Hardware audio endpoint runs remain open.
-- **Vulkan validation layers:** physical AMD Radeon 890M driver execution passed cleanly; a separate run with Khronos validation layers enabled remains open.
+- **Native physical-GPU Linux Vulkan timing:** WSL2 Linux verified Vulkan compute correctness on Mesa Lavapipe (`DeviceType = 4`); physical Linux GPU timing remains open.
+- **Physical audio endpoint underruns:** offline mixer and simulated playback measurements ran without opening a physical audio output device. Hardware audio endpoint runs remain open.
+- **Vulkan validation layers:** physical AMD Radeon 890M (Windows) and Lavapipe (WSL2 Linux) runs passed cleanly; a separate run with Khronos validation layers enabled remains open.

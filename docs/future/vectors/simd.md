@@ -77,7 +77,7 @@ Obtain explicit user approval before changing syntax. A decision to defer primit
 
 ## Outcome
 
-Phase 3 is complete on x86-64 Windows.
+Phase 3 is complete and verified on x86-64 Windows and Linux (WSL2).
 Fixing the shared-root COW bottleneck and adding the stereo unit-rate widening block fast path in `Std.Audio.Mixer.Render.Mix` achieved a 19.7×–44.6× offline mixer speedup, 6.0× simulated playback speedup and 7.03× stereo render speedup with bit-for-bit identical output and zero extra allocations.
 Automatic SSE2/AVX2 outperformed explicit `Float64x2`/`Float32x4` record wrappers by 18×–105× on both stereo mixing and particle integration.
 Accordingly, the internal stereo fast path is retained, public `Std.Simd` is omitted and primitive SIMD types are deferred.

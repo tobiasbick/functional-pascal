@@ -3,6 +3,8 @@
 unit Tests.Native.Graphics.Contracts;
 
 uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Window.Contracts as Fixtures;
@@ -60,8 +62,10 @@ end procedure;
 @Test.TimeLimit(240000)
 procedure VulkanComputeDispatchAndParticles();
 begin
-  Fixtures.RunProbe(
-    'graphics/compute',
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Fixtures.BuildProbe(
+    Work.Directory,
+    'graphics/compute.fpas',
     [
       'Std.Graphics.Vulkan.Compute',
       'Std.Graphics.Vulkan.Compute.Device',
@@ -70,8 +74,13 @@ begin
       'Std.Graphics.Vulkan.Driver',
       'Std.Graphics.Vulkan.Model',
       'Std.Graphics.Vulkan.Spirv'
-    ], 'Vulkan compute checks passed'
+    ]
   );
+  // Mesa Vulkan loaders on Linux can print benign ICD probe warnings on stderr for absent devices.
+  const Ran: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'probe.exe', [], [:], [], 0, 'Vulkan compute checks passed' + #10
+  );
+  Assert.IsTrue(Strings.IndexOf(Ran.Diagnostic, 'fpas-native:') is None);
 end procedure;
 
 end unit;

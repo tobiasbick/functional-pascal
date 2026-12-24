@@ -1,6 +1,6 @@
 # Vectors, SIMD and GPU compute
 
-This proposal covers four phases. All four phases have been implemented and verified on x86-64 Windows and x86-64 Linux (WSL2 Ubuntu); see the [consolidated results and decisions](results.md).
+This proposal covers four phases. All four phases have been implemented and verified on x86-64 Windows and x86-64 Linux (WSL2 Ubuntu and native Linux with a physical Vulkan GPU); see the [consolidated results and decisions](results.md).
 The [handbook](../../pascal/README.md) describes the shipped features (`Std.Math.Linear`, native SIMD loop vectorization and audio mixer fast path).
 
 ## Status
@@ -12,7 +12,7 @@ The [handbook](../../pascal/README.md) describes the shipped features (`Std.Math
 | 3. [Explicit CPU SIMD](simd.md) | Complete | Retained internal stereo audio fast path; omitted public `Std.Simd` and deferred primitive SIMD types |
 | 4. [Vulkan compute](compute.md) | Complete | Shipped internal `Std.Graphics.Vulkan.Compute*`, verified dispatches and particle direct draw; deferred public compute API and FPAS-to-SPIR-V backend |
 
-Physical Linux GPU timing remains open and is tracked in [results.md](results.md#open-and-untested-targets).
+No planned targets remain open; see [results.md](results.md) for Windows, WSL2 Linux and native physical-GPU Linux measurements.
 
 ## Goals
 

@@ -1,8 +1,8 @@
 # Vectors, SIMD and GPU compute results
 
-This report records the verified x86-64 Windows and x86-64 Linux (WSL2 Ubuntu, GCC 15.2.0) results and phase decisions for the [vectors proposal](README.md).
-All benchmarks used release builds (`--release`) on an AMD Ryzen AI 9 HX PRO 370 CPU (SSE2, AVX2).
-Physical GPU measurements used an AMD Radeon 890M integrated GPU on Windows (Vulkan 1.0, `DeviceType = 1`, 64-bit timestamps with 10 ns period).
+This report records the verified x86-64 Windows and x86-64 Linux (WSL2 Ubuntu, GCC 15.2.0; native Linux, GCC 16.2.1) results and phase decisions for the [vectors proposal](README.md).
+CPU benchmarks used release builds (`--release`) on an AMD Ryzen AI 9 HX PRO 370 CPU (SSE2, AVX2).
+Physical GPU measurements used an AMD Radeon 890M integrated GPU on Windows (Vulkan 1.0, `DeviceType = 1`, 64-bit timestamps with 10 ns period) and an Intel HD Graphics 500 integrated GPU on native Linux (Apollo Lake GT1, Mesa `vulkan-intel` 26.3.1, `vulkan-icd-loader` 1.4.363.0, `DeviceType = 1`, 36-bit timestamps with 52.08 ns period, paired with an Intel Celeron N3350 CPU supporting SSE2/SSE4.2 without AVX2).
 WSL2 Linux Vulkan runs used the Mesa Lavapipe software device (`DeviceType = 4`, 64-bit timestamps with 1 ns period) for functional verification only.
 
 ## Summary of phase decisions
@@ -150,6 +150,35 @@ Linux x86-64 release benchmarks (`--release`, bit-for-bit identical outputs to W
 `math-linear` produced the exact Windows checksum (`52607876075`).
 On the Lavapipe software Vulkan device (`DeviceType = 4`), `VulkanComputeDispatchAndParticles` passed all shader, sentinel and 60-step particle checks; software device timings are excluded from physical GPU crossover claims.
 
+## Native physical-GPU Linux Vulkan verification
+
+On native x86-64 Linux (GCC 16.2.1, Intel Celeron N3350 without AVX2, physical Intel HD Graphics 500 GPU with Mesa `vulkan-intel` 26.3.1, `DeviceType = 1`, `MaxStorage = 4294967295`, `MaxWG = 1024`, 36-bit timestamps with `52.08 ns` period):
+
+- `sh ./verify quick` built and checked all **57/57** workspace projects.
+- `Tests.Native.Numerics.VectorLoops` passed on the non-AVX2 CPU, confirming the automatic `CPUID`/`XGETBV` fallback to SSE2.
+- `Tests.Native.Graphics.Contracts.VulkanComputeDispatchAndParticles` and `tests/native/graphics/compute.fpas` (`--release`) passed on the physical Intel HD Graphics 500 device (`DeviceType = 1`), covering SPIR-V validation, `AddOffset` sentinels, 60-step `ParticleStep` accuracy (`<= 1e-4`), and matching 400×400 RGBA8 pixels across all three draw paths.
+
+Offscreen 400×400 particle simulation and draw crossover on native Linux (`tests/native/graphics/compute_measure.fpas`, `--release`, 15 paired interleaved steady-state frames, pipeline creation `14.74 ms` cold / `2.74–7.87 ms` warm; crossover and GPU timestamps confirmed across two consecutive runs):
+
+| Particles `N` | CPU-AoS + Upload + Draw | CPU-SoA (SSE2) + Upload + Draw | GPU + Readback + Draw | GPU + DirectDraw | Direct vs AoS | Direct vs SoA-SSE2 | Direct vs Readback | GPU timestamp (Direct) | Peak device memory |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 2,297.7 µs (38.8% MAD) | 2,047.9 µs (44.1% MAD) | 4,172.4 µs (43.3% MAD) | 785.0 µs (29.7% MAD) | 2.93× | 2.61× | 5.32× | 35.1 µs | 0.68 MiB |
+| 512 | 4,233.7 µs (53.0% MAD) | 3,175.0 µs (60.7% MAD) | 3,545.2 µs (41.3% MAD) | 1,099.0 µs (28.6% MAD) | 3.85× | 2.89× | 3.23× | 45.2 µs | 0.70 MiB |
+| 1,024 | 3,251.9 µs (21.4% MAD) | 1,835.1 µs (24.4% MAD) | 5,092.8 µs (59.3% MAD) | 1,104.7 µs (26.6% MAD) | 2.94× | 1.66× | 4.61× | 52.3 µs | 0.73 MiB |
+| 2,048 | 18,490.6 µs (39.9% MAD) | 3,333.7 µs (41.5% MAD) | 3,689.0 µs (35.5% MAD) | 1,106.2 µs (20.6% MAD) | 16.72× | 3.01× | 3.33× | 83.7 µs | 0.79 MiB |
+| 4,096 | 20,017.5 µs (47.6% MAD) | 4,123.1 µs (17.5% MAD) | 2,670.7 µs (14.3% MAD) | 1,021.1 µs (23.1% MAD) | 19.60× | 4.04× | 2.62× | 129.6 µs | 0.91 MiB |
+| 8,192 | 25,500.3 µs (13.8% MAD) | 4,946.0 µs (17.8% MAD) | 3,522.0 µs (21.9% MAD) | 1,177.4 µs (27.5% MAD) | 21.66× | 4.20× | 2.99× | 243.5 µs | 1.16 MiB |
+| 16,384 | 40,769.2 µs (22.0% MAD) | 11,066.3 µs (37.6% MAD) | 7,981.5 µs (41.6% MAD) | 1,297.8 µs (16.3% MAD) | 31.41× | 8.53× | 6.15× | 483.5 µs | 1.66 MiB |
+| 32,768 | 78,948.6 µs (12.6% MAD) | 25,405.1 µs (18.3% MAD) | 20,281.5 µs (35.0% MAD) | 2,228.8 µs (16.8% MAD) | 35.42× | 11.40× | 9.10× | 1,032.0 µs | 2.66 MiB |
+| 65,536 | 195,129.3 µs (16.3% MAD) | 41,357.4 µs (31.4% MAD) | 25,703.3 µs (25.5% MAD) | 4,554.7 µs (32.8% MAD) | 42.84× | 9.08× | 5.64× | 2,028.4 µs | 4.66 MiB |
+| 262,144 | 1,063,325.8 µs (3.7% MAD) | 153,600.1 µs (14.2% MAD) | 48,053.0 µs (25.3% MAD) | 21,784.7 µs (3.9% MAD) | 48.81× | 7.05× | 2.21× | 20,443.2 µs | 16.66 MiB |
+
+Native Linux crossover findings match the Windows decision:
+
+- **Direct draw wins at every tested count (`N >= 256`):** `GPU + DirectDraw` stays `1.66×–11.40×` faster than `CPU-SoA (SSE2) + Upload + Draw`, `2.93×–48.81×` faster than `CPU-AoS + Upload + Draw`, and `2.21×–9.10×` faster than `GPU + Readback + Draw` with `0 B/frame` transfer.
+- **Readback loses below `N = 4,096`:** `GPU + Readback + Draw` trails `CPU-SoA (SSE2) + Upload + Draw` at `N <= 2,048` and pulls ahead from `N = 4,096` onward, matching the Windows crossover point.
+- **60 Hz budget (`16.67 ms`):** `GPU + DirectDraw` stays within budget through `N = 65,536` (`4.55 ms`, GPU timestamp `2.03 ms`) before becoming GPU-bound at `N = 262,144` (`21.78 ms`, GPU timestamp `20.44 ms`); `CPU-SoA (SSE2)` misses 60 Hz at `N = 32,768` (`25.41 ms`) and takes `153.60 ms` at `N = 262,144`.
+
 ## Open and untested targets
 
-- **Native physical-GPU Linux Vulkan timing:** WSL2 Linux verified Vulkan compute correctness on Mesa Lavapipe (`DeviceType = 4`); physical Linux GPU timing remains open.
+None. All planned x86-64 Windows and Linux targets (CPU SIMD, physical audio output, Khronos Vulkan validation layers, `spirv-val`, and physical GPU Vulkan timing on Windows and Linux) are verified.

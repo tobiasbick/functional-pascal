@@ -116,11 +116,11 @@ End the study if the subset cannot preserve its documented behavior or offers no
 
 ## Outcome
 
-Phase 4 is complete on x86-64 Windows (physical AMD Radeon 890M Vulkan GPU) and verified functionally on x86-64 Linux (WSL2 Mesa Lavapipe software device).
+Phase 4 is complete on x86-64 Windows (physical AMD Radeon 890M Vulkan GPU) and x86-64 Linux (physical Intel HD Graphics 500 Vulkan GPU and WSL2 Mesa Lavapipe).
 `Std.Graphics.Vulkan.Compute*` remains internal to the standard library, enforces strict SPIR-V 1.0 interface validation, proves bounded `AddOffset` dispatch with surrounding sentinels, and runs all three offscreen particle paths (`CPU+Upload+Draw`, `GPU+Readback+Draw` and `GPU+DirectDraw`) with matching particle state and pixels.
-`GPU+DirectDraw` outperforms both `CPU-AoS+Upload+Draw` (1.77×–145.9×) and `CPU-SoA-AVX2+Upload+Draw` (1.23×–16.6×) across `N = 256..262144` with zero per-frame host transfer; `GPU+Readback+Draw` loses to CPU-SoA below `N = 4,096`.
+`GPU+DirectDraw` outperforms `CPU-AoS+Upload+Draw` and auto-vectorized `CPU-SoA+Upload+Draw` across `N = 256..262144` on both physical GPUs with zero per-frame host transfer (Windows Radeon 890M: 1.77×–145.9× vs AoS and 1.23×–16.6× vs SoA-AVX2; Linux Intel HD Graphics 500: 2.93×–48.8× vs AoS and 1.66×–11.4× vs SoA-SSE2); `GPU+Readback+Draw` loses to CPU-SoA below `N = 4,096` on both platforms.
 A public compute API is deferred until a second GPU workload requires shared abstractions, and the optional FPAS-to-SPIR-V backend (4.5) is deferred because the four fixed shaders and validator fit in 507 lines of pure FPAS.
-See [results.md](results.md) for full crossover data, bonus runtime/readback fixes and open Linux/validation items.
+See [results.md](results.md) for full Windows and Linux crossover data, validation results and runtime/readback fixes.
 
 ## Source
 

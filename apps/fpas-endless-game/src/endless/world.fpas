@@ -6,22 +6,30 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
-uses Std.Math as Math;
 
-// Inclusive axial radius of the starter grass island (91 hex tiles).
+// Inclusive axial radius of the starter floating island (91 hex tiles).
 public const IslandRadius: int32 := 5;
 
-// Flat-top hex pixel width matching hex-grass.png (divisible by 4).
+// Flat-top hex pixel width matching Shape.Flat (divisible by 4).
 public const HexWidth: int32 := 128;
 
-// Flat-top hex pixel height matching hex-grass.png (even).
+// Flat-top hex pixel height matching Shape.Flat (even).
 public const HexHeight: int32 := 88;
 
-// Base reveal radius around an explored flat meadow hex position.
+// Base reveal radius around an explored tile at level 0 or water.
 public const SightRadius: int64 := 2;
 
-// Vertical screen lift in logical pixels per real terrain meter.
-public const MeterToPixels: float64 := 0.56;
+// Lowest discrete water depth level.
+public const MinLevel: int32 := -3;
+
+// Highest discrete land plateau level.
+public const MaxLevel: int32 := 3;
+
+// Upward vertical lift in logical pixels per discrete land plateau step.
+public const StepPixels: float64 := 20.0;
+
+// Vertical offset of the flat turquoise water surface below level 0 land.
+public const WaterSurfaceOffset: float64 := -8.0;
 
 // Minimum allowed camera zoom factor.
 public const MinZoom: float64 := 0.55;
@@ -33,27 +41,25 @@ public const MaxZoom: float64 := 2.20;
 public type Fog = enum
   // Unexplored cloud cover.
   Hidden;
-  // Previously visited; mist-veiled heightfield without live wind tufts.
+  // Previously visited; mist-veiled plateau without live animations.
   Explored;
   // Currently lit around the active camp or latest exploration pulse.
   Visible;
 end enum;
 
-// Immutable snapshot of one grass hex tile on the starter heightfield island.
+// Immutable snapshot of one hex tile on the terraced floating island.
 public type HexTile = record
   // Axial coordinates (q, r).
   public Pos: Tm.Cell;
-  // Visual variation index.
+  // Visual variation index (0..3).
   public Variant: int32 := 0;
-  // Discrete sight tier derived from HeightMeters (0 = meadow, 1 = hill, 2 = mountain).
+  // Discrete elevation level in [-3, +3] (-3..-1 = water, 0 = meadow, +1..+3 = raised plateaus).
   public Elevation: int32 := 0;
-  // Real terrain height at the tile center in meters (shared corner heightfield).
-  public HeightMeters: float64 := 24.0;
   // Current fog-of-war visibility.
   public Sight: Fog := Fog.Hidden;
 end record;
 
-// Starter hex island state with continuous heightfield, fog of war, selection, and camera offset.
+// Starter floating island state with discrete -3..+3 plateaus, fog of war, pan, and zoom.
 public type State = record
   // All island tiles keyed by unique Cell.Id().
   public Tiles: dict of int64 to HexTile := [:];
@@ -61,9 +67,9 @@ public type State = record
   public Selected: option of Tm.Cell := None;
   // Most recent exploration focus cell (receives Visible sight).
   public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
-  // Camera pan offset in logical grid pixels.
+  // Camera pan offset in unzoomed logical grid pixels.
   public CamX: int32 := 0;
-  // Camera pan offset in logical grid pixels.
+  // Camera pan offset in unzoomed logical grid pixels.
   public CamY: int32 := 0;
   // Camera magnification factor clamped to [MinZoom, MaxZoom].
   public Zoom: float64 := 1.0;
@@ -136,57 +142,65 @@ begin
   end case;
 end function;
 
-function Gauss(
-  X: float64;
-  Y: float64;
-  Cx: float64;
-  Cy: float64;
-  Radius: float64;
-  Peak: float64
-): float64;
+// Convert a discrete elevation level in [-3, +3] to upward logical pixel lift.
+// All water levels (-3..-1) share one flat basin slightly recessed below meadow level 0.
+public function LevelOffsetPixels(Level: int32): float64;
 begin
-  const Dx: float64 := (X - Cx) / Radius;
-  const Dy: float64 := (Y - Cy) / Radius;
-  return Peak * Math.Exp(- (Dx * Dx + Dy * Dy));
-end function;
-
-// Return the continuous shared terrain height in meters at un-displaced island point (LocalX, LocalY).
-// Adjacent hexes share the exact same coordinates at corners, guaranteeing zero cracks or steps.
-public function HeightAt(LocalX: float64; LocalY: float64): float64;
-begin
-  const Base: float64 := 12.0;
-  const PeakNE: float64 := Gauss(LocalX, LocalY, 160.0, -160.0, 125.0, 168.0);
-  const RidgeW: float64 := Gauss(LocalX, LocalY, -255.0, -25.0, 130.0, 112.0);
-  const HillSW: float64 := Gauss(LocalX, LocalY, -95.0, 210.0, 125.0, 74.0);
-  const KnollE: float64 := Gauss(LocalX, LocalY, 285.0, 115.0, 120.0, 88.0);
-  const CrestNW: float64 := Gauss(LocalX, LocalY, -225.0, -265.0, 130.0, 148.0);
-  const Ripple: float64 := 6.0 * Math.Sin(LocalX * 0.011) * Math.Cos(LocalY * 0.014);
-  const Total: float64 := Base + PeakNE + RidgeW + HillSW + KnollE + CrestNW + Ripple;
-  if Total < 0.0 then
-    return 0.0;
-  elsif Total > 195.0 then
-    return 195.0;
-  else
-    return Total;
+  if Level < 0 then
+    return WaterSurfaceOffset;
   end if;
+
+  return cast Level as float64 * StepPixels;
 end function;
 
-// Convert terrain height in meters to upward logical screen displacement in pixels.
-public function HeightToPixels(Meters: float64): float64;
+// Return the discrete storybook elevation (-3..+3) for axial cell (Q, R) on the starter island.
+function InitialLevel(Q: int32; R: int32): int32;
 begin
-  return Meters * MeterToPixels;
-end function;
+  // Raised terraced hill plateaus (+1..+3) to the north/northwest/northeast (like title-backdrop).
+  if ((Q = 1) and (R = -2)) or ((Q = -2) and (R = -2)) or ((Q = 2) and (R = -4)) then
+    return 3;
+  end if;
 
-// Classify real terrain height in meters into sight tier (0 = meadow, 1 = hill, 2 = mountain).
-public function ElevationTier(Meters: float64): int32;
-begin
-  if Meters >= 115.0 then
+  if ((Q = 0) and (R = -2)) or ((Q = 1) and (R = -1)) or ((Q = 2) and (R = -2))
+    or ((Q = -1) and (R = -1)) or ((Q = -2) and (R = 0)) or ((Q = -1) and (R = -2))
+    or ((Q = 0) and (R = -3)) or ((Q = 3) and (R = -3)) or ((Q = -3) and (R = -1))
+  then
     return 2;
-  elsif Meters >= 62.0 then
-    return 1;
-  else
-    return 0;
   end if;
+
+  if ((Q = 0) and (R = -1)) or ((Q = -1) and (R = 0)) or ((Q = -2) and (R = 1))
+    or ((Q = 2) and (R = -1)) or ((Q = -3) and (R = 0)) or ((Q = -3) and (R = 2))
+    or ((Q = 1) and (R = -3)) or ((Q = 2) and (R = -3)) or ((Q = 3) and (R = -2))
+    or ((Q = 3) and (R = -1)) or ((Q = 4) and (R = -3)) or ((Q = 0) and (R = -4))
+    or ((Q = -1) and (R = -3)) or ((Q = -2) and (R = -1)) or ((Q = -3) and (R = 1))
+  then
+    return 1;
+  end if;
+
+  // Scenic turquoise pond & sea coves (-1 shallow, -2 mid, -3 deep) right in the foreground!
+  if ((Q = 0) and (R = 3)) or ((Q = 1) and (R = 3)) or ((Q = -1) and (R = 4))
+    or ((Q = 3) and (R = 1)) or ((Q = 4) and (R = 0)) or ((Q = 5) and (R = -2))
+  then
+    return -3;
+  end if;
+
+  if ((Q = 0) and (R = 2)) or ((Q = 1) and (R = 2)) or ((Q = -1) and (R = 3))
+    or ((Q = 2) and (R = 1)) or ((Q = 2) and (R = 2)) or ((Q = 3) and (R = 0))
+    or ((Q = 4) and (R = -1)) or ((Q = 4) and (R = 1)) or ((Q = -2) and (R = 4))
+    or ((Q = -3) and (R = 4))
+  then
+    return -2;
+  end if;
+
+  if ((Q = 0) and (R = 1)) or ((Q = 1) and (R = 1)) or ((Q = -1) and (R = 2))
+    or ((Q = 2) and (R = 0)) or ((Q = -2) and (R = 3)) or ((Q = 3) and (R = 2))
+    or ((Q = 1) and (R = 4)) or ((Q = 0) and (R = 4)) or ((Q = -1) and (R = 5))
+    or ((Q = 4) and (R = -2))
+  then
+    return -1;
+  end if;
+
+  return 0;
 end function;
 
 // Return the Shape.Flat projection centered in View with camera pan (CamX, CamY).
@@ -206,15 +220,16 @@ begin
   );
 end function;
 
-// Return the fog-of-war reveal radius granted from Tile (hills +1, mountains +2).
+// Return the fog-of-war reveal radius granted from Tile (levels +1/+2 -> +1, level +3 -> +2).
 public function EffectiveSight(Tile: HexTile): int64;
 begin
-  const Bonus: int64 := if Tile.Elevation > 0 then
-    cast Tile.Elevation as int64
+  if Tile.Elevation >= 3 then
+    return SightRadius + 2;
+  elsif Tile.Elevation >= 1 then
+    return SightRadius + 1;
   else
-    0
+    return SightRadius;
   end if;
-  return SightRadius + Bonus;
 end function;
 
 // Reveal tiles around Center using Center's elevation bonus (Visible within radius, Explored +1).
@@ -250,7 +265,7 @@ begin
   return Next;
 end function;
 
-// Create a fresh radius-5 continuous-heightfield grass hex island with starting sight around (0, 0).
+// Create a fresh radius-5 terraced floating island (-3..+3) with starting sight around (0, 0).
 public function Create(): State;
 ensures (World: State): (World.TotalCount() = 91) and (World.DiscoveredCount() > 0);
 begin
@@ -262,14 +277,10 @@ begin
       const Cell: Tm.Cell := Tm.Cell(X := Q, Y := R);
       if Grid.Distance(Origin, Cell) <= cast IslandRadius as int64 then
         const Hash: int32 := ((Q * 7 + R * 13) mod 4 + 4) mod 4;
-        const Cx: float64 := LocalCenterX(Q, R);
-        const Cy: float64 := LocalCenterY(Q, R);
-        const Meters: float64 := HeightAt(Cx, Cy);
         Tiles[Cell.Id()] := HexTile(
           Pos := Cell,
           Variant := Hash,
-          Elevation := ElevationTier(Meters),
-          HeightMeters := Meters,
+          Elevation := InitialLevel(Q, R),
           Sight := Fog.Hidden
         );
       end if;
@@ -373,7 +384,7 @@ begin
   return Left.LocalX > Right.LocalX;
 end function;
 
-// Pick the frontmost heightfield hex under drawable pixel (ScreenX, ScreenY) in Display.
+// Pick the frontmost terraced hex plateau under drawable pixel (ScreenX, ScreenY) in Display.
 public function PickHex(
   Island: State;
   Display: S.Display;
@@ -411,40 +422,30 @@ begin
   Ordered := Arrays.SortBy(Ordered, FrontFirst);
   for Entry: SortCell in Ordered do
     const Tile: HexTile := Island.Tiles[Entry.Cell.Id()];
+    const Lift: float64 := if Tile.Sight = Fog.Hidden then
+      0.0
+    else
+      LevelOffsetPixels(Tile.Elevation)
+    end if;
     const BaseX: float64 := Entry.LocalX;
     const BaseY: float64 := Entry.LocalY;
-    const CenterH: float64 := if Tile.Sight = Fog.Hidden then
-      18.0
-    else
-      HeightAt(BaseX, BaseY)
-    end if;
     const Scx: float64 := OriginX + BaseX * Z;
-    const Scy: float64 := OriginY + (BaseY - HeightToPixels(CenterH)) * Z;
+    const Scy: float64 := OriginY + (BaseY - Lift) * Z;
     for K: int32 := 0 to 5 do
       const KNext: int32 := (K + 1) mod 6;
       const X1: float64 := BaseX + CornerOffsetX(K);
       const Y1: float64 := BaseY + CornerOffsetY(K);
       const X2: float64 := BaseX + CornerOffsetX(KNext);
       const Y2: float64 := BaseY + CornerOffsetY(KNext);
-      const H1: float64 := if Tile.Sight = Fog.Hidden then
-        18.0
-      else
-        HeightAt(X1, Y1)
-      end if;
-      const H2: float64 := if Tile.Sight = Fog.Hidden then
-        18.0
-      else
-        HeightAt(X2, Y2)
-      end if;
       if PointInTriangle(
         Gx,
         Gy,
         Scx,
         Scy,
         OriginX + X1 * Z,
-        OriginY + (Y1 - HeightToPixels(H1)) * Z,
+        OriginY + (Y1 - Lift) * Z,
         OriginX + X2 * Z,
-        OriginY + (Y2 - HeightToPixels(H2)) * Z
+        OriginY + (Y2 - Lift) * Z
       )
       then
         return Some(Entry.Cell);
@@ -455,28 +456,46 @@ begin
   return None;
 end function;
 
-// Return the localized German or English terrain label for elevation Level.
-public function ElevationLabel(Level: int32; German: boolean): string;
+// Return the localized German or English terrain label for discrete elevation Level (-3..+3).
+public function LevelLabel(Level: int32; German: boolean): string;
 begin
-  if Level <= 0 then
-    return if German then
-      'Wiese'
+  return case Level of
+    when -3: if German then
+        'Tiefwasser'
+      else
+        'Deep Pond'
+      end if;
+    when -2: if German then
+        'Wasser'
+      else
+        'Water'
+      end if;
+    when -1: if German then
+        'Flachwasser'
+      else
+        'Shallows'
+      end if;
+    when 0: if German then
+        'Wiese'
+      else
+        'Meadow'
+      end if;
+    when 1: if German then
+        'Terrasse'
+      else
+        'Terrace'
+      end if;
+    when 2: if German then
+        'Hügel'
+      else
+        'Hill'
+      end if;
+    else if German then
+      'Hochplateau'
     else
-      'Meadow'
+      'Highland'
     end if;
-  elsif Level = 1 then
-    return if German then
-      'Hügel'
-    else
-      'Hill'
-    end if;
-  else
-    return if German then
-      'Berg'
-    else
-      'Mountain'
-    end if;
-  end if;
+  end case;
 end function;
 
 // Return the localized German or English name for Fog state Value.

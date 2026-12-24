@@ -126,6 +126,11 @@ begin
   return Stats.Frames > 0;
 end function;
 
+function ProbeDone(Model: M.Model; Stats: D.Statistics): boolean;
+begin
+  return Model.Tick >= 20;
+end function;
+
 function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
 begin
   var Finish: option of function(Model: M.Model; Stats: D.Statistics): boolean := None;
@@ -133,6 +138,9 @@ begin
   if '--once' in Args then
     Finish := Some(Shown);
     Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
+  elsif '--probe' in Args then
+    Finish := Some(ProbeDone);
+    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
   end if;
 
   var InitialModel: M.Model := M.Model();

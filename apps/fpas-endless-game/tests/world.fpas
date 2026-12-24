@@ -99,20 +99,27 @@ begin
   Assert.IsTrue(Drawn.Map is Some(_));
   Assert.IsTrue(Drawn.WindTime > 0.0);
 
-  // Triangles hold the seamless heightfield mesh and slope-hugging selection lines.
+  // Triangles hold drifting sky clouds, layered soil cliffs, tops, inked rims, and selection.
   Assert.IsTrue(Drawn.Triangles.Length() > 546);
-  // Layer 2 holds wind-swaying grass tufts seated on Visible heightfield hexes.
+  // Layer 2 holds wind-swaying grass tufts on land and sparse animated props on water.
   Assert.IsTrue(Drawn.Layers[2].Items.Length() > 0);
   for Item: S.Sprite in Drawn.Layers[2].Items do
-    Assert.IsTrue(Item.Asset = Assets.GrassTuftName);
-    Assert.IsTrue(Item.Sway > 0.0);
+    if Item.Asset = Assets.GrassTuftName then
+      Assert.IsTrue(Item.Sway > 0.0);
+    else
+      Assert.IsTrue(Item.Asset = Assets.WaterPropsName);
+    end if;
   end for;
 
   const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
   Assert.Equal(Drawn.Triangles.Length(), Batch.Triangles.Length());
   const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
-  const OriginH: float64 := World.HeightToPixels(World.HeightAt(0.0, 0.0));
-  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(OriginH) as int32;
+  const OriginLift: float64 := World.LevelOffsetPixels(
+    Current.Island.Tiles[Tm.Cell(X := 0, Y := 0).Id()].Elevation
+  );
+  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(
+    OriginLift
+  ) as int32;
   const CenterHit: option of Tm.Cell := World.PickHex(
     Current.Island, Display, Assets.GridWidth div 2, CenterY
   );
@@ -189,36 +196,37 @@ begin
 end procedure;
 
 @Test.Fact
-procedure ElevationHeightfieldContainsValleysHillsAndMountains();
+procedure DiscreteLevelsCoverMinusThreeThroughPlusThreeAndSightBonuses();
 begin
   const Island: World.State := World.Create();
-  var Meadows: int64 := 0;
-  var Hills: int64 := 0;
-  var Mountains: int64 := 0;
+  var Seen: dict of int32 to int64 := [:];
   for Id: int64 in Island.Tiles do
     const Tile: World.HexTile := Island.Tiles[Id];
-    Assert.IsTrue((Tile.HeightMeters >= 0.0) and (Tile.HeightMeters <= 195.0));
-    Assert.Equal(World.SightRadius + cast Tile.Elevation as int64, World.EffectiveSight(Tile));
-    case Tile.Elevation of
-      when 0:
-        Meadows := Meadows + 1;
-      when 1:
-        Hills := Hills + 1;
-      else
-        Mountains := Mountains + 1;
-    end case;
+    Assert.IsTrue(
+      (Tile.Elevation >= World.MinLevel) and (Tile.Elevation <= World.MaxLevel)
+    );
+    if Tile.Elevation < 0 then
+      Assert.IsTrue(World.LevelOffsetPixels(Tile.Elevation) = World.WaterSurfaceOffset);
+      Assert.Equal(World.SightRadius, World.EffectiveSight(Tile));
+    elsif Tile.Elevation = 0 then
+      Assert.Equal(World.SightRadius, World.EffectiveSight(Tile));
+    elsif Tile.Elevation < 3 then
+      Assert.Equal(World.SightRadius + 1, World.EffectiveSight(Tile));
+    else
+      Assert.Equal(World.SightRadius + 2, World.EffectiveSight(Tile));
+    end if;
+
+    const Prev: int64 := if Tile.Elevation in Seen then
+      Seen[Tile.Elevation]
+    else
+      0
+    end if;
+    Seen[Tile.Elevation] := Prev + 1;
   end for;
 
-  Assert.IsTrue(Meadows > 0);
-  Assert.IsTrue(Hills > 0);
-  Assert.IsTrue(Mountains > 0);
-  Assert.Equal(91, Meadows + Hills + Mountains);
-  // Shared corner heights must match identically across adjacent hexes (zero cracks).
-  const P0X: float64 := World.LocalCenterX(0, 0) + World.CornerOffsetX(1);
-  const P0Y: float64 := World.LocalCenterY(0, 0) + World.CornerOffsetY(1);
-  const P1X: float64 := World.LocalCenterX(1, -1) + World.CornerOffsetX(5);
-  const P1Y: float64 := World.LocalCenterY(1, -1) + World.CornerOffsetY(5);
-  Assert.IsTrue(World.HeightAt(P0X, P0Y) = World.HeightAt(P1X, P1Y));
+  for Level: int32 := World.MinLevel to World.MaxLevel do
+    Assert.IsTrue((Level in Seen) and (Seen[Level] > 0));
+  end for;
 end procedure;
 
 @Test.Fact
@@ -283,8 +291,12 @@ begin
   const Drawn: S.Scene := Scene.Draw(M.Model(Mode := M.ScreenMode.Playing, Island := Close), View);
   const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
   const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
-  const OriginH: float64 := World.HeightToPixels(World.HeightAt(0.0, 0.0)) * Close.Zoom;
-  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(OriginH) as int32;
+  const OriginLift: float64 := World.LevelOffsetPixels(
+    Close.Tiles[Tm.Cell(X := 0, Y := 0).Id()].Elevation
+  ) * Close.Zoom;
+  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(
+    OriginLift
+  ) as int32;
   const Hit: option of Tm.Cell := World.PickHex(Close, Display, Assets.GridWidth div 2, CenterY);
   Assert.IsTrue(Hit is Some(_));
   Assert.Equal(Tm.Cell(X := 0, Y := 0), Hit.Unwrap());

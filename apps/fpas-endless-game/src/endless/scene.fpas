@@ -2,6 +2,7 @@
 
 unit Endless.Scene;
 
+uses Std.Collections.ArrayList as List;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
@@ -209,6 +210,40 @@ begin
   );
 end function;
 
+function WaterPropSprite(
+  Id: int64;
+  CenterX: int32;
+  CenterY: int32;
+  Slot: int32;
+  Size: float64;
+  OffsetX: float64;
+  OffsetY: float64;
+  Alpha: float32;
+  Zoom: float64
+): S.Sprite;
+begin
+  const Px: int32 := cast Math.RoundAwayFromZero(Size * Zoom) as int32;
+  const Ox: int32 := cast Math.RoundAwayFromZero(OffsetX * Zoom) as int32;
+  const Oy: int32 := cast Math.RoundAwayFromZero(OffsetY * Zoom) as int32;
+  const Dim: int32 := if Px < 1 then
+    1
+  else
+    Px
+  end if;
+  return S.Sprite(
+    Id := Id,
+    Asset := Assets.WaterPropsName,
+    Source := G.Rect(X := Slot * 48, Y := 0, Width := 48, Height := 48),
+    Destination := G.Rect(
+      X := CenterX + Ox - Dim div 2,
+      Y := CenterY + Oy - Dim div 2,
+      Width := Dim,
+      Height := Dim
+    ),
+    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0, Alpha := Alpha)
+  );
+end function;
+
 function PositiveMod(Value: int32; Modulus: int32): int32;
 begin
   return ((Value mod Modulus) + Modulus) mod Modulus;
@@ -235,102 +270,6 @@ begin
   else
     return cast Norm as float32;
   end if;
-end function;
-
-// Compute directional SimCity-style hillshading from real corner heights in meters.
-function SlopeColor(
-  Ax: float64;
-  Ay: float64;
-  Az: float64;
-  Bx: float64;
-  By: float64;
-  Bz: float64;
-  Cx: float64;
-  Cy: float64;
-  Cz: float64;
-  AvgMeters: float64;
-  Sight: World.Fog
-): G.Color;
-begin
-  // Exaggerate Z slightly for crisp, readable sunlit NW vs shaded SE slopes.
-  const Ux: float64 := Bx - Ax;
-  const Uy: float64 := By - Ay;
-  const Uz: float64 := (Bz - Az) * 1.35;
-  const Vx: float64 := Cx - Ax;
-  const Vy: float64 := Cy - Ay;
-  const Vz: float64 := (Cz - Az) * 1.35;
-  var Nx: float64 := Uy * Vz - Uz * Vy;
-  var Ny: float64 := Uz * Vx - Ux * Vz;
-  var Nz: float64 := Ux * Vy - Uy * Vx;
-  if Nz < 0.0 then
-    Nx := -Nx;
-    Ny := -Ny;
-    Nz := -Nz;
-  end if;
-
-  const Len: float64 := Math.Sqrt(Nx * Nx + Ny * Ny + Nz * Nz);
-  const Inv: float64 := if Len > 0.0001 then
-    1.0 / Len
-  else
-    1.0
-  end if;
-  Nx := Nx * Inv;
-  Ny := Ny * Inv;
-  Nz := Nz * Inv;
-
-  // Warm sunlight from the northwest / upper-left.
-  const Dot: float64 := Nx * (-0.56) + Ny * (-0.48) + Nz * 0.67;
-  var Light: float64 := 0.56 + Dot * 0.58;
-  if Light < 0.36 then
-    Light := 0.36;
-  elsif Light > 1.0 then
-    Light := 1.0;
-  end if;
-
-  // Subtle biome warmth by real height in meters (all in linear [0, 1]).
-  var R: float64 := Light;
-  var Gr: float64 := Light;
-  var B: float64 := Light;
-  if AvgMeters < 65.0 then
-    R := Light * 0.94;
-    Gr := Light * 1.00;
-    B := Light * 0.86;
-  elsif AvgMeters < 120.0 then
-    const T: float64 := (AvgMeters - 65.0) / 55.0;
-    R := Light * (0.94 + T * 0.06);
-    Gr := Light * (1.00 - T * 0.04);
-    B := Light * (0.86 - T * 0.04);
-  else
-    const T: float64 := if AvgMeters >= 165.0 then
-      1.0
-    else
-      (AvgMeters - 120.0) / 45.0
-    end if;
-    R := Light * (1.00 - T * 0.05);
-    Gr := Light * (0.96 + T * 0.02);
-    B := Light * (0.82 + T * 0.18);
-  end if;
-
-  // Cool blue tint slightly in shadow slopes for lively storybook depth.
-  if Dot < 0.55 then
-    const Sh: float64 := (0.55 - Dot) * 0.25;
-    R := R - Sh * 0.45;
-    Gr := Gr - Sh * 0.15;
-    B := B + Sh * 0.25;
-  end if;
-
-  if Sight = World.Fog.Explored then
-    R := R * 0.58 + 0.34;
-    Gr := Gr * 0.58 + 0.38;
-    B := B * 0.58 + 0.42;
-  end if;
-
-  return G.Color(
-    Red := ClampUnit(R),
-    Green := ClampUnit(Gr),
-    Blue := ClampUnit(B),
-    Alpha := 1.0
-  );
 end function;
 
 function MakeLineQuad(
@@ -385,6 +324,191 @@ begin
   ];
 end function;
 
+procedure AppendCloudQuad(
+  var Out: List.Buffer of S.Face;
+  X: float64;
+  Y: float64;
+  W: float64;
+  H: float64;
+  Alpha: float32
+);
+begin
+  const Tint: G.Color := G.Color(Red := 1.0, Green := 0.99, Blue := 0.95, Alpha := Alpha);
+  const V0: G.Vertex := G.Vertex(
+    X := cast X as float32,
+    Y := cast Y as float32,
+    U := 0.0,
+    V := 0.0,
+    Tint := Tint
+  );
+  const V1: G.Vertex := G.Vertex(
+    X := cast (X + W) as float32,
+    Y := cast Y as float32,
+    U := 1.0,
+    V := 0.0,
+    Tint := Tint
+  );
+  const V2: G.Vertex := G.Vertex(
+    X := cast (X + W) as float32,
+    Y := cast (Y + H) as float32,
+    U := 1.0,
+    V := 1.0,
+    Tint := Tint
+  );
+  const V3: G.Vertex := G.Vertex(
+    X := cast X as float32,
+    Y := cast (Y + H) as float32,
+    U := 0.0,
+    V := 1.0,
+    Tint := Tint
+  );
+  List.Append(var Out, S.Face(Asset := Assets.CloudName, A := V0, B := V1, C := V2));
+  List.Append(var Out, S.Face(Asset := Assets.CloudName, A := V0, B := V2, C := V3));
+end procedure;
+
+procedure AppendCliffFace(
+  var Out: List.Buffer of S.Face;
+  X1: float64;
+  Y1: float64;
+  X2: float64;
+  Y2: float64;
+  DropPx: float64;
+  U0: float32;
+  U1: float32;
+  Tint: G.Color
+);
+begin
+  const VMax: float32 := if DropPx >= 56.0 then
+    cast 0.98 as float32
+  elsif DropPx <= 12.0 then
+    cast 0.36 as float32
+  else
+    cast (0.36 + (DropPx - 12.0) / 44.0 * 0.62) as float32
+  end if;
+  const A: G.Vertex := G.Vertex(
+    X := cast X1 as float32,
+    Y := cast Y1 as float32,
+    U := U0,
+    V := 0.02,
+    Tint := Tint
+  );
+  const B: G.Vertex := G.Vertex(
+    X := cast X2 as float32,
+    Y := cast Y2 as float32,
+    U := U1,
+    V := 0.02,
+    Tint := Tint
+  );
+  const C: G.Vertex := G.Vertex(
+    X := cast X2 as float32,
+    Y := cast (Y2 + DropPx) as float32,
+    U := U1,
+    V := VMax,
+    Tint := Tint
+  );
+  const D: G.Vertex := G.Vertex(
+    X := cast X1 as float32,
+    Y := cast (Y1 + DropPx) as float32,
+    U := U0,
+    V := VMax,
+    Tint := Tint
+  );
+  List.Append(var Out, S.Face(Asset := Assets.CliffWallName, A := A, B := B, C := C));
+  List.Append(var Out, S.Face(Asset := Assets.CliffWallName, A := A, B := C, C := D));
+end procedure;
+
+function NeighborDrop(Island: World.State; Tile: World.HexTile; Nq: int32; Nr: int32): float64;
+begin
+  const MyLift: float64 := World.LevelOffsetPixels(Tile.Elevation);
+  const NId: int64 := Tm.Cell(X := Nq, Y := Nr).Id();
+  if not (NId in Island.Tiles) then
+    // Floating-island outer cliff dropping cleanly into the sunny sky!
+    return MyLift + 46.0;
+  end if;
+
+  const Neighbor: World.HexTile := Island.Tiles[NId];
+  if Neighbor.Sight = World.Fog.Hidden then
+    return MyLift + 26.0;
+  end if;
+
+  const OtherLift: float64 := World.LevelOffsetPixels(Neighbor.Elevation);
+  if MyLift > OtherLift then
+    return MyLift - OtherLift;
+  end if;
+
+  return 0.0;
+end function;
+
+function TopColor(Level: int32; Sight: World.Fog): G.Color;
+begin
+  // Bright, sunny title-backdrop palette — slight warm brightening on raised plateaus!
+  var R: float64 := 1.00;
+  var Gr: float64 := 1.00;
+  var B: float64 := 1.00;
+  if Level >= 3 then
+    R := 1.00;
+    Gr := 1.00;
+    B := 0.90;
+  elsif Level = 2 then
+    R := 0.98;
+    Gr := 0.99;
+    B := 0.90;
+  elsif Level = 1 then
+    R := 0.95;
+    Gr := 0.98;
+    B := 0.90;
+  elsif Level = 0 then
+    R := 0.90;
+    Gr := 0.95;
+    B := 0.87;
+  elsif Level = -1 then
+    // Luminous shallow crystal turquoise pond matching title-backdrop.png!
+    R := 0.94;
+    Gr := 1.00;
+    B := 0.99;
+  elsif Level = -2 then
+    R := 0.72;
+    Gr := 0.90;
+    B := 0.96;
+  else
+    R := 0.50;
+    Gr := 0.72;
+    B := 0.86;
+  end if;
+
+  if Sight = World.Fog.Explored then
+    R := R * 0.64 + 0.30;
+    Gr := Gr * 0.64 + 0.34;
+    B := B * 0.64 + 0.38;
+  end if;
+
+  return G.Color(
+    Red := ClampUnit(R),
+    Green := ClampUnit(Gr),
+    Blue := ClampUnit(B),
+    Alpha := 1.0
+  );
+end function;
+
+function CliffShade(SideTint: float64; Sight: World.Fog): G.Color;
+begin
+  var R: float64 := SideTint;
+  var Gr: float64 := SideTint * 0.97;
+  var B: float64 := SideTint * 0.93;
+  if Sight = World.Fog.Explored then
+    R := R * 0.60 + 0.30;
+    Gr := Gr * 0.60 + 0.34;
+    B := B * 0.60 + 0.38;
+  end if;
+
+  return G.Color(
+    Red := ClampUnit(R),
+    Green := ClampUnit(Gr),
+    Blue := ClampUnit(B),
+    Alpha := 1.0
+  );
+end function;
+
 function DrawPlaying(Picture: M.Model; View: G.Viewport): S.Scene;
 begin
   const Island: World.State := Picture.Island;
@@ -394,6 +518,20 @@ begin
     cast Island.CamX as float64 * Z;
   const OriginY: float64 := cast View.Crop.Y as float64 + cast View.Crop.Height as float64 * 0.5 -
     cast Island.CamY as float64 * Z;
+  const TickF: float64 := cast Picture.Tick as float64;
+
+  var TerrainList: List.Buffer of S.Face := List.Empty();
+  var SelectList: List.Buffer of S.Face := List.Empty();
+  var TuftList: List.Buffer of S.Sprite := List.Empty();
+  var NextId: int64 := 1000;
+
+  // Drifting storybook clouds behind the floating island!
+  const CloudTravel1: float64 := cast (((Picture.Tick div 2) + 120) mod 1520) as float64 - 160.0;
+  const CloudTravel2: float64 := cast (((Picture.Tick div 3) + 640) mod 1520) as float64 - 160.0;
+  const CloudTravel3: float64 := cast (((Picture.Tick div 4) + 1080) mod 1520) as float64 - 160.0;
+  AppendCloudQuad(var TerrainList, CloudTravel1, 74.0, 210.0, 92.0, 0.72);
+  AppendCloudQuad(var TerrainList, CloudTravel2, 220.0, 170.0, 74.0, 0.56);
+  AppendCloudQuad(var TerrainList, CloudTravel3, 520.0, 230.0, 100.0, 0.62);
 
   var Sorted: array of HexDraw := [];
   for Id: int64 in Island.Tiles do
@@ -409,36 +547,118 @@ begin
 
   Sorted := Arrays.SortBy(Sorted, HexBefore);
 
-  var TerrainFaces: array of S.Face := [];
-  var Tufts: array of S.Sprite := [];
-  var SelectFaces: array of S.Face := [];
-  var NextId: int64 := 1000;
-  const MeadowSpan: float64 := 1180.0;
+  const WorldSpan: float64 := 1180.0;
+  const WaterSpan: float64 := 1240.0;
   const CloudSpan: float64 := 1240.0;
-  const GridTint: G.Color := G.Color(Red := 0.28, Green := 0.36, Blue := 0.16, Alpha := 0.20);
-  const SelectTint: G.Color := G.Color(Red := 1.0, Green := 0.85, Blue := 0.28, Alpha := 0.96);
+  const WaterDriftX: float64 := Math.Sin(TickF * 0.04) * 18.0;
+  const WaterDriftY: float64 := Math.Cos(TickF * 0.03) * 11.0;
+  const InkColor: G.Color := G.Color(Red := 0.29, Green := 0.19, Blue := 0.12, Alpha := 0.85);
+  const GridColor: G.Color := G.Color(Red := 0.29, Green := 0.19, Blue := 0.12, Alpha := 0.18);
+  const SelectColor: G.Color := G.Color(Red := 1.0, Green := 0.86, Blue := 0.30, Alpha := 0.98);
+  const ShoreFoam: G.Color := G.Color(Red := 0.88, Green := 0.98, Blue := 0.98, Alpha := 0.65);
 
   for Entry: HexDraw in Sorted do
     const Tile: World.HexTile := Entry.Tile;
+    const Q: int32 := Tile.Pos.X;
+    const R: int32 := Tile.Pos.Y;
     const BaseX: float64 := Entry.LocalX;
     const BaseY: float64 := Entry.LocalY;
     const IsHidden: boolean := Tile.Sight = World.Fog.Hidden;
-    const CenterH: float64 := if IsHidden then
-      18.0
+    const IsWater: boolean := not IsHidden and (Tile.Elevation < 0);
+    const Lift: float64 := if IsHidden then
+      0.0
     else
-      World.HeightAt(BaseX, BaseY)
+      World.LevelOffsetPixels(Tile.Elevation)
     end if;
     const Scx: float64 := OriginX + BaseX * Z;
-    const Scy: float64 := OriginY + (BaseY - World.HeightToPixels(CenterH)) * Z;
+    const Scy: float64 := OriginY + (BaseY - Lift) * Z;
+
+    // 1. Draw inked layered soil cliffs on the 3 front-facing edges of land plateaus!
+    if not IsHidden and not IsWater then
+      const X5: float64 := OriginX + (BaseX + World.CornerOffsetX(5)) * Z;
+      const Y5: float64 := OriginY + (BaseY + World.CornerOffsetY(5) - Lift) * Z;
+      const X4: float64 := OriginX + (BaseX + World.CornerOffsetX(4)) * Z;
+      const Y4: float64 := OriginY + (BaseY + World.CornerOffsetY(4) - Lift) * Z;
+      const X3: float64 := OriginX + (BaseX + World.CornerOffsetX(3)) * Z;
+      const Y3: float64 := OriginY + (BaseY + World.CornerOffsetY(3) - Lift) * Z;
+      const X2: float64 := OriginX + (BaseX + World.CornerOffsetX(2)) * Z;
+      const Y2: float64 := OriginY + (BaseY + World.CornerOffsetY(2) - Lift) * Z;
+
+      const DropSW: float64 := NeighborDrop(Island, Tile, Q - 1, R + 1);
+      if DropSW > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X5,
+          Y5,
+          X4,
+          Y4,
+          DropSW * Z,
+          0.02,
+          0.34,
+          CliffShade(1.00, Tile.Sight)
+        );
+      end if;
+
+      const DropS: float64 := NeighborDrop(Island, Tile, Q, R + 1);
+      if DropS > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X4,
+          Y4,
+          X3,
+          Y3,
+          DropS * Z,
+          0.34,
+          0.66,
+          CliffShade(0.90, Tile.Sight)
+        );
+      end if;
+
+      const DropSE: float64 := NeighborDrop(Island, Tile, Q + 1, R);
+      if DropSE > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X3,
+          Y3,
+          X2,
+          Y2,
+          DropSE * Z,
+          0.66,
+          0.98,
+          CliffShade(0.76, Tile.Sight)
+        );
+      end if;
+    end if;
+
+    // 2. Draw top hex surface (meadow, turquoise pond water, or fluffy cloud mist).
     const AssetName: string := if IsHidden then
       Assets.CloudTerrainName
+    elsif IsWater then
+      Assets.WaterTerrainName
     else
       Assets.MeadowTerrainName
     end if;
     const UvSpan: float64 := if IsHidden then
       CloudSpan
+    elsif IsWater then
+      WaterSpan
     else
-      MeadowSpan
+      WorldSpan
+    end if;
+    const Ux: float64 := if IsWater then
+      WaterDriftX
+    else
+      0.0
+    end if;
+    const Uy: float64 := if IsWater then
+      WaterDriftY
+    else
+      0.0
+    end if;
+    const FaceColor: G.Color := if IsHidden then
+      G.Color(Red := 0.96, Green := 0.98, Blue := 1.00, Alpha := 0.88)
+    else
+      TopColor(Tile.Elevation, Tile.Sight)
     end if;
 
     for K: int32 := 0 to 5 do
@@ -447,104 +667,206 @@ begin
       const Y1: float64 := BaseY + World.CornerOffsetY(K);
       const X2: float64 := BaseX + World.CornerOffsetX(KNext);
       const Y2: float64 := BaseY + World.CornerOffsetY(KNext);
-      const H1: float64 := if IsHidden then
-        18.0
-      else
-        World.HeightAt(X1, Y1)
-      end if;
-      const H2: float64 := if IsHidden then
-        18.0
-      else
-        World.HeightAt(X2, Y2)
-      end if;
-      const AvgH: float64 := (CenterH + H1 + H2) / 3.0;
-      const FaceColor: G.Color := if IsHidden then
-        G.Color(Red := 0.95, Green := 0.97, Blue := 0.99, Alpha := 1.0)
-      else
-        SlopeColor(BaseX, BaseY, CenterH, X1, Y1, H1, X2, Y2, H2, AvgH, Tile.Sight)
-      end if;
+      const P1X: float64 := OriginX + X1 * Z;
+      const P1Y: float64 := OriginY + (Y1 - Lift) * Z;
+      const P2X: float64 := OriginX + X2 * Z;
+      const P2Y: float64 := OriginY + (Y2 - Lift) * Z;
       const VA: G.Vertex := G.Vertex(
         X := cast Scx as float32,
         Y := cast Scy as float32,
-        U := TexCoord(BaseX, UvSpan),
-        V := TexCoord(BaseY, UvSpan),
+        U := TexCoord(BaseX + Ux, UvSpan),
+        V := TexCoord(BaseY + Uy, UvSpan),
         Tint := FaceColor
       );
       const VB: G.Vertex := G.Vertex(
-        X := cast (OriginX + X1 * Z) as float32,
-        Y := cast (OriginY + (Y1 - World.HeightToPixels(H1)) * Z) as float32,
-        U := TexCoord(X1, UvSpan),
-        V := TexCoord(Y1, UvSpan),
+        X := cast P1X as float32,
+        Y := cast P1Y as float32,
+        U := TexCoord(X1 + Ux, UvSpan),
+        V := TexCoord(Y1 + Uy, UvSpan),
         Tint := FaceColor
       );
       const VC: G.Vertex := G.Vertex(
-        X := cast (OriginX + X2 * Z) as float32,
-        Y := cast (OriginY + (Y2 - World.HeightToPixels(H2)) * Z) as float32,
-        U := TexCoord(X2, UvSpan),
-        V := TexCoord(Y2, UvSpan),
+        X := cast P2X as float32,
+        Y := cast P2Y as float32,
+        U := TexCoord(X2 + Ux, UvSpan),
+        V := TexCoord(Y2 + Uy, UvSpan),
         Tint := FaceColor
       );
-      TerrainFaces := TerrainFaces + [S.Face(Asset := AssetName, A := VA, B := VB, C := VC)];
+      List.Append(var TerrainList, S.Face(Asset := AssetName, A := VA, B := VB, C := VC));
 
-      if not IsHidden and Picture.Config.ShowHexGrid then
-        TerrainFaces := TerrainFaces + MakeLineQuad(
-          OriginX + X1 * Z,
-          OriginY + (Y1 - World.HeightToPixels(H1)) * Z,
-          OriginX + X2 * Z,
-          OriginY + (Y2 - World.HeightToPixels(H2)) * Z,
-          0.9 * Z,
-          GridTint
-        );
+      // Crisp warm-brown ink outline on exposed plateau edges & soft foam where water meets land.
+      if not IsHidden then
+        const Nq: int32 := case K of
+          when 0: Q;
+          when 1: Q + 1;
+          when 2: Q + 1;
+          when 3: Q;
+          when 4: Q - 1;
+          else Q - 1;
+        end case;
+        const Nr: int32 := case K of
+          when 0: R - 1;
+          when 1: R - 1;
+          when 2: R;
+          when 3: R + 1;
+          when 4: R + 1;
+          else R;
+        end case;
+        const NId: int64 := Tm.Cell(X := Nq, Y := Nr).Id();
+        const HasNeighbor: boolean := NId in Island.Tiles;
+        const HigherEdge: boolean := not HasNeighbor
+          or (Island.Tiles[NId].Sight = World.Fog.Hidden)
+          or (Island.Tiles[NId].Elevation < Tile.Elevation);
+        if not IsWater and HigherEdge then
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 1.05 * Z, InkColor) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+        elsif IsWater and HasNeighbor and (Island.Tiles[NId].Sight <> World.Fog.Hidden)
+          and (Island.Tiles[NId].Elevation >= 0)
+        then
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 2.1 * Z, ShoreFoam) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+        elsif not IsWater and Picture.Config.ShowHexGrid then
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 0.7 * Z, GridColor) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+        end if;
       end if;
 
       if Island.Selected = Some(Tile.Pos) then
-        SelectFaces := SelectFaces + MakeLineQuad(
-          OriginX + X1 * Z,
-          OriginY + (Y1 - World.HeightToPixels(H1)) * Z,
-          OriginX + X2 * Z,
-          OriginY + (Y2 - World.HeightToPixels(H2)) * Z,
-          2.2 * Z,
-          SelectTint
-        );
+        for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 2.4 * Z, SelectColor) do
+          List.Append(var SelectList, EdgeFace);
+        end for;
       end if;
     end for;
 
-    if (Tile.Sight = World.Fog.Visible) and (CenterH < 138.0) then
-      const Q: int32 := Tile.Pos.X;
-      const R: int32 := Tile.Pos.Y;
-      const PhaseBase: float32 := cast ((cast Q as float64) * 0.85 + (cast R as float64) *
-        1.15) as float32;
-      const V0: int32 := PositiveMod(Q * 3 + R * 5, 4);
-      const V1: int32 := PositiveMod(Q * 7 + R * 2 + 1, 4);
-      const V2: int32 := PositiveMod(Q * 5 + R * 11 + 2, 4);
-      const Jx: int32 := PositiveMod(Q * 13 + R * 7, 11) - 5;
-      const Jy: int32 := PositiveMod(Q * 9 + R * 17, 7) - 3;
+    // 3. Living storybook details: wind-swaying meadow tufts & peaceful water life.
+    if Tile.Sight = World.Fog.Visible then
       const Tcx: int32 := cast Math.RoundAwayFromZero(Scx) as int32;
       const Tcy: int32 := cast Math.RoundAwayFromZero(Scy) as int32;
-      Tufts := Tufts + [
-        GrassTuft(NextId, Tcx, Tcy, -22 + Jx, 2 + Jy, V0, PhaseBase, 4.5, Z),
-        GrassTuft(NextId + 1, Tcx, Tcy, 20 - Jx, 8 - Jy, V1, PhaseBase + 0.55, 5.0, Z),
-        GrassTuft(NextId + 2, Tcx, Tcy, 0 + Jy, 20 + (Jx div 2), V2, PhaseBase + 1.10, 4.2, Z)
-      ];
-      NextId := NextId + 3;
+      if IsWater then
+        const Pick: int32 := PositiveMod(Q * 17 + R * 31 + 7, 100);
+        const Phase: float64 := cast (Q * 3 + R * 5) as float64 * 0.7;
+        const Ox: float64 := cast (PositiveMod(Q * 11 + R * 7, 29) - 14) as float64;
+        const Oy: float64 := cast (PositiveMod(Q * 13 + R * 19, 21) - 10) as float64;
+        if Tile.Elevation = -1 then
+          if Pick < 28 then
+            List.Append(
+              var TuftList,
+              WaterPropSprite(
+                NextId, Tcx, Tcy, 2, 34.0, Ox, Oy + Math.Sin(TickF * 0.08 + Phase) * 2.0, 0.98, Z
+              )
+            );
+            NextId := NextId + 1;
+          elsif Pick < 50 then
+            List.Append(
+              var TuftList,
+              WaterPropSprite(
+                NextId,
+                Tcx,
+                Tcy,
+                0,
+                32.0,
+                Ox + Math.Sin(TickF * 0.065 + Phase) * 14.0,
+                Oy + Math.Cos(TickF * 0.048 + Phase) * 6.0,
+                0.96,
+                Z
+              )
+            );
+            NextId := NextId + 1;
+          end if;
+        elsif Tile.Elevation = -2 then
+          if Pick < 26 then
+            List.Append(
+              var TuftList,
+              WaterPropSprite(
+                NextId,
+                Tcx,
+                Tcy,
+                1,
+                36.0,
+                Ox + Math.Sin(TickF * 0.06 + Phase) * 15.0,
+                Oy + Math.Cos(TickF * 0.04 + Phase) * 6.0,
+                0.90,
+                Z
+              )
+            );
+            NextId := NextId + 1;
+          elsif Pick < 44 then
+            const Shimmer: float64 := 0.35 + 0.60 * (0.5 + 0.5 * Math.Sin(TickF * 0.12 + Phase));
+            List.Append(
+              var TuftList,
+              WaterPropSprite(NextId, Tcx, Tcy, 3, 30.0, Ox, Oy, ClampUnit(Shimmer), Z)
+            );
+            NextId := NextId + 1;
+          end if;
+        else
+          if Pick < 22 then
+            const Shimmer: float64 := 0.30 + 0.60 * (0.5 + 0.5 * Math.Sin(TickF * 0.11 + Phase));
+            List.Append(
+              var TuftList,
+              WaterPropSprite(NextId, Tcx, Tcy, 3, 32.0, Ox, Oy, ClampUnit(Shimmer), Z)
+            );
+            NextId := NextId + 1;
+          elsif Pick < 34 then
+            List.Append(
+              var TuftList,
+              WaterPropSprite(
+                NextId,
+                Tcx,
+                Tcy,
+                1,
+                30.0,
+                Ox + Math.Sin(TickF * 0.05 + Phase) * 12.0,
+                Oy + Math.Cos(TickF * 0.035 + Phase) * 4.0,
+                0.68,
+                Z
+              )
+            );
+            NextId := NextId + 1;
+          end if;
+        end if;
+      else
+        const PhaseBase: float32 := cast ((cast Q as float64) * 0.65 + (cast R as float64) *
+          0.90) as float32;
+        const V0: int32 := PositiveMod(Q * 3 + R * 5, 4);
+        const V1: int32 := PositiveMod(Q * 7 + R * 2 + 1, 4);
+        const V2: int32 := PositiveMod(Q * 5 + R * 11 + 2, 4);
+        const Jx: int32 := PositiveMod(Q * 13 + R * 7, 11) - 5;
+        const Jy: int32 := PositiveMod(Q * 9 + R * 17, 7) - 3;
+        List.Append(
+          var TuftList,
+          GrassTuft(NextId, Tcx, Tcy, -22 + Jx, 2 + Jy, V0, PhaseBase, 6.8, Z)
+        );
+        List.Append(
+          var TuftList,
+          GrassTuft(NextId + 1, Tcx, Tcy, 20 - Jx, 8 - Jy, V1, PhaseBase + 0.55, 7.6, Z)
+        );
+        List.Append(
+          var TuftList,
+          GrassTuft(NextId + 2, Tcx, Tcy, 0 + Jy, 20 + (Jx div 2), V2, PhaseBase + 1.10, 6.2, Z)
+        );
+        NextId := NextId + 3;
+      end if;
     end if;
   end for;
 
-  const WindClock: float32 := cast ((cast Picture.Tick as float64) * 0.14) as float32;
+  const WindClock: float32 := cast (TickF * 0.16) as float32;
   return S.Scene(
     Map := Some(Proj),
-    Clear := G.Color(Red := 0.80, Green := 0.88, Blue := 0.92, Alpha := 1.0),
-    Triangles := TerrainFaces + SelectFaces,
+    Clear := Theme.SkyClear(),
+    Triangles := List.Finish(TerrainList) + List.Finish(SelectList),
     Layers := [
       S.Layer(Id := 0, Items := []),
       S.Layer(Id := 1, Items := []),
-      S.Layer(Id := 2, Items := Tufts)
+      S.Layer(Id := 2, Items := List.Finish(TuftList))
     ],
     WindTime := WindClock
   );
 end function;
 
-// Build the start-screen or live heightfield hex-island scene for Picture inside View.
+// Build the start-screen or live terraced floating-island scene for Picture inside View.
 public function Draw(Picture: M.Model; View: G.Viewport): S.Scene;
 requires View.IsValid();
 ensures (Scene: S.Scene): Scene.Layers.Length() = 3;

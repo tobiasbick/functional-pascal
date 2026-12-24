@@ -34,6 +34,12 @@ public type Blend = Model.Blend;
 // One ordered sprite with a pivot, tint, sampling direction and optional clipping.
 public type Quad = Model.Quad;
 
+// One vertex of a textured, vertex-tinted triangle in logical grid pixels.
+public type Vertex = Model.Vertex;
+
+// One textured triangle drawn beneath sprites (used for heightfields and sloped surfaces).
+public type Triangle = Model.Triangle;
+
 // Window revision, camera, clear color and ordered quads.
 public type Frame = Model.Frame;
 

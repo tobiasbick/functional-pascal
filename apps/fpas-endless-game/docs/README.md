@@ -29,9 +29,12 @@ Missing files fall back cleanly so startup stays reliable.
 - `assets/hex-grass.png` holds four seamless hand-painted `128x88` `Shape.Flat` meadow variants.
 - `assets/hex-fog.png` holds four `128x88` painted cloud variants (`Hidden`) and one soft mist veil (`Explored`).
 - `assets/hex-select.png` holds a `128x88` anti-aliased golden hex border highlight.
-- `assets/meadow-terrain.png` holds a seamless `1024x1024` hand-painted meadow texture mapped across the continuous hex heightfield mesh.
+- `assets/meadow-terrain.png` holds a seamless `1024x1024` hand-inked sunny meadow texture matching `title-backdrop.png` (`0..+3`).
+- `assets/cliff-wall.png` holds a `1024x512` layered soil cliff wall with overhanging grass lip, roots, and pebbles drawn along plateau front edges.
+- `assets/water-terrain.png` holds a seamless `1024x1024` luminous turquoise pond texture matching `title-backdrop.png` (`-3..-1`).
+- `assets/water-props.png` holds four `48x48` hand-painted pond/sea props (koi, fish school, lily pad, wave crest) drawn sparsely on visible water tiles.
 - `assets/cloud-terrain.png` holds a seamless `512x512` hand-painted cloud-sea texture mapped across unexplored (`Hidden`) fog-of-war hex triangles.
-- `assets/grass-tuft.png` holds four `48x40` hand-painted grass and wildflower tufts swayed in the GPU vertex shader on `Visible` tiles.
+- `assets/grass-tuft.png` holds four `48x40` hand-painted grass and wildflower tufts swayed in the GPU vertex shader on `Visible` land tiles.
 
 ## Controls
 

@@ -5,7 +5,6 @@ unit Endless.Hud;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
-uses Std.Math as Math;
 
 uses Endless.Model as M;
 uses Endless.World as World;
@@ -253,18 +252,25 @@ begin
   else
     0
   end if;
-  const Meters: int64 := if HasTile then
-    cast Math.RoundAwayFromZero(Current.Island.Tiles[Id].HeightMeters) as int64
+  const IsGerman: boolean := Lang = M.Language.German;
+  const FogName: string := World.FogLabel(Sight, IsGerman);
+  const TerrainName: string := World.LevelLabel(Elevation, IsGerman);
+  const SightBonus: int64 := if Elevation >= 3 then
+    2
+  elsif Elevation >= 1 then
+    1
   else
     0
   end if;
-  const IsGerman: boolean := Lang = M.Language.German;
-  const FogName: string := World.FogLabel(Sight, IsGerman);
-  const TerrainName: string := World.ElevationLabel(Elevation, IsGerman);
-  const HeightText: string := if Elevation > 0 then
-    $"{Meters} m (+{Elevation} {Pick(Lang, 'Sicht', 'Sight')})"
+  const LevelStr: string := if Elevation > 0 then
+    $"+{Elevation}"
   else
-    $"{Meters} m"
+    $"{Elevation}"
+  end if;
+  const HeightText: string := if SightBonus > 0 then
+    $"{Pick(Lang, 'Stufe', 'Level')}: {LevelStr} (+{SightBonus} {Pick(Lang, 'Sicht', 'Sight')})"
+  else
+    $"{Pick(Lang, 'Stufe', 'Level')}: {LevelStr}"
   end if;
   return [
     Ui.Control(
@@ -299,7 +305,7 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
       Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
-      Text := $"{Pick(Lang, 'Höhe', 'Height')}: {HeightText}"
+      Text := HeightText
     ),
     Ui.Control(
       Id := 'insp-fog',

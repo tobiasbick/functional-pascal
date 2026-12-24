@@ -185,10 +185,10 @@ begin
 end procedure;
 
 @Test.Fact
-procedure LoadAssetsProducesFifteenValidImages();
+procedure LoadAssetsProducesEighteenValidImages();
 begin
   const Items: array of S.Asset := Assets.LoadAll();
-  Assert.Equal(15, Items.Length());
+  Assert.Equal(18, Items.Length());
   for Entry: S.Asset in Items do
     Assert.IsTrue(Entry.Name <> '');
     Assert.IsTrue(Entry.Image.IsValid());

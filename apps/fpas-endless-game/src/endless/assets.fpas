@@ -56,7 +56,16 @@ public const MeadowTerrainName: string := 'meadow-terrain';
 // Asset name for the hand-painted seamless cloud-sea fog texture (512x512).
 public const CloudTerrainName: string := 'cloud-terrain';
 
-// Asset name for a solid white 1x1 texel used for slope-hugging selection lines.
+// Asset name for the hand-painted seamless watercolor water texture (1024x1024).
+public const WaterTerrainName: string := 'water-terrain';
+
+// Asset name for cute sparse water props (koi, fish school, lily pad, wave crest, 48x48 each).
+public const WaterPropsName: string := 'water-props';
+
+// Asset name for the hand-inked layered soil cliff wall with overhanging grass lip (1024x512).
+public const CliffWallName: string := 'cliff-wall';
+
+// Asset name for a solid white 1x1 texel used for inked rims and selection lines.
 public const WhiteName: string := 'white';
 
 function ToByte(Value: float64): uint8;
@@ -315,9 +324,9 @@ begin
   );
 end function;
 
-// Load painted start-screen art, UI skin, font atlas, hex terrain meshes, and sprites.
+// Load painted start-screen art, UI skin, font atlas, hex plateaus, soil cliff, water props, and sprites.
 public function LoadAll(): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = 15;
+ensures (Items: array of S.Asset): Items.Length() = 18;
 begin
   const Hero: G.Image := LoadImageOrFallback(
     'assets/title-backdrop.png',
@@ -369,6 +378,21 @@ begin
     'apps/fpas-endless-game/assets/cloud-terrain.png',
     MakeSolidWhite()
   );
+  const WaterTerrain: G.Image := LoadImageOrFallback(
+    'assets/water-terrain.png',
+    'apps/fpas-endless-game/assets/water-terrain.png',
+    MakeSolidWhite()
+  );
+  const WaterProps: G.Image := LoadImageOrFallback(
+    'assets/water-props.png',
+    'apps/fpas-endless-game/assets/water-props.png',
+    MakeTinyFallback()
+  );
+  const CliffWall: G.Image := LoadImageOrFallback(
+    'assets/cliff-wall.png',
+    'apps/fpas-endless-game/assets/cliff-wall.png',
+    MakeSolidWhite()
+  );
   return [
     S.Asset(Name := BackdropName, Image := Hero),
     S.Asset(Name := LogoName, Image := Logo),
@@ -380,6 +404,9 @@ begin
     S.Asset(Name := GrassTuftName, Image := GrassTuft),
     S.Asset(Name := MeadowTerrainName, Image := MeadowTerrain),
     S.Asset(Name := CloudTerrainName, Image := CloudTerrain),
+    S.Asset(Name := WaterTerrainName, Image := WaterTerrain),
+    S.Asset(Name := WaterPropsName, Image := WaterProps),
+    S.Asset(Name := CliffWallName, Image := CliffWall),
     S.Asset(Name := WhiteName, Image := MakeSolidWhite()),
     S.Asset(Name := CloudName, Image := MakeCloudSprite()),
     S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),

@@ -184,5 +184,75 @@ begin
   Assert.Equal(0, Mix.ActiveVoices());
 end procedure;
 
+@Test.Fact
+procedure StereoBlockFastPathMatchesScalarAcrossLoopAndEndBoundaries();
+begin
+  const Frames: int64 := 30;
+  const Pcm: array of float32 := array.Generate(
+    Frames * 2, function(I: int64): float32 begin
+      const Sign: float64 := if I mod 2 = 0 then
+        1.0
+      else
+        -1.0
+      end if;
+      return cast (Sign * (cast ((I div 2) + 1) as float64) * 0.01) as float32;
+    end function
+  );
+  const Clip: A.Clip := A.Clip.FromPcm(
+    A.Format(SampleRate := A.MixRate, Channels := 2),
+    Pcm
+  ).Unwrap();
+  const Gain: float64 := 0.5;
+  const Loop: A.Loop := A.Loop(First := 4, Past := 19);
+
+  // Fast stereo looping voice across multiple unaligned block boundaries.
+  var FastLoop: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const LoopVoice: A.Voice := A.Play(
+    var FastLoop,
+    Clip,
+    A.Playback(Gain := Gain, Repeat := Some(Loop))
+  ).Unwrap();
+  // One-shot fast stereo voice ending mid-block.
+  var FastEnd: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+  const EndVoice: A.Voice := A.Play(var FastEnd, Clip, A.Playback(Gain := Gain)).Unwrap();
+
+  const BlockSizes: array of int64 := [7, 13, 19, 11];
+  var ExpectedFrame: int64 := 0;
+  var TotalFrames: int64 := 0;
+  for Size: int64 in BlockSizes do
+    const LoopBlock: A.Block := A.Render(var FastLoop, Size).Unwrap();
+    const EndBlock: A.Block := A.Render(var FastEnd, Size).Unwrap();
+    for I: int64 := 0 to Size - 1 do
+      const WantL: float32 := cast ((cast Pcm[ExpectedFrame * 2] as float64) * Gain) as float32;
+      const WantR: float32 := cast ((cast Pcm[ExpectedFrame * 2 + 1] as float64) * Gain) as float32;
+      Assert.Equal(WantL, LoopBlock.Samples[2 * I]);
+      Assert.Equal(WantR, LoopBlock.Samples[2 * I + 1]);
+      ExpectedFrame := ExpectedFrame + 1;
+      if ExpectedFrame >= Loop.Past then
+        ExpectedFrame := Loop.First;
+      end if;
+
+      const AbsFrame: int64 := TotalFrames + I;
+      if AbsFrame < Frames then
+        const EndL: float32 := cast ((cast Pcm[AbsFrame * 2] as float64) * Gain) as float32;
+        const EndR: float32 := cast ((cast Pcm[AbsFrame * 2 + 1] as float64) * Gain) as float32;
+        Assert.Equal(EndL, EndBlock.Samples[2 * I]);
+        Assert.Equal(EndR, EndBlock.Samples[2 * I + 1]);
+      else
+        Assert.Equal(cast 0.0 as float32, EndBlock.Samples[2 * I]);
+        Assert.Equal(cast 0.0 as float32, EndBlock.Samples[2 * I + 1]);
+      end if;
+    end for;
+
+    TotalFrames := TotalFrames + Size;
+  end for;
+
+  Assert.Equal(ExpectedFrame, FastLoop.State(LoopVoice).Unwrap().Position.Frame);
+  Assert.Equal(0, FastLoop.State(LoopVoice).Unwrap().Position.Fraction);
+  Assert.Equal(1, FastLoop.ActiveVoices());
+  Assert.Equal(0, FastEnd.ActiveVoices());
+  Assert.IsError(FastEnd.State(EndVoice));
+end procedure;
+
 end unit;
 

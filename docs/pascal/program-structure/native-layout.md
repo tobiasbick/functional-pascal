@@ -305,8 +305,9 @@ inline frame entry call `fpn_enter_hook`.
 | `TaskStateForeignDepth` | 32 | 8 | Number of active C calls on the current thread |
 | `TaskStateCallbackDepth` | 40 | 8 | Number of managed callbacks on the current thread |
 | `TaskStateThread` | 48 | 8 | Identity of the process entry thread |
+| `TaskStateSimd` | 56 | 8 | Cached runtime SIMD mode (`FPAS_SIMD` / `CPUID` + `XGETBV`) |
 
-`TaskStateSize` is 56 bytes. In serial release builds, the [tail call window](native-backend.md#machine-code-stage)
+`TaskStateSize` is 64 bytes. In serial release builds, the [tail call window](native-backend.md#machine-code-stage)
 can follow these bytes. Each argument occupies one word. Runtime archive storage
 starts after the window.
 

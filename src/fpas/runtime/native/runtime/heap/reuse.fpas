@@ -208,8 +208,12 @@ begin
     return Strong = cast 1 as uint64;
   end if;
   const State: uint8 := Mem.LoadU8(Value, Layout.ObjectState);
-  if not Paired and (State <> cast 5 as uint8)
-    and ((State <> cast 2 as uint8) or (Drops <= cast 1 as uint64))
+  // State 1 marks a deferred drop from a live container mutation or live root transfer,
+  // not a dead parent (State 5). Settling on State 1 inside a container-update loop
+  // causes O(N^2) full commits while the container remains dirty.
+  if (State = cast 1 as uint8)
+    or (not Paired and (State <> cast 5 as uint8)
+    and ((State <> cast 2 as uint8) or (Drops <= cast 1 as uint64)))
   then
     return false;
   end if;

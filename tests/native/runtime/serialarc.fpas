@@ -124,6 +124,30 @@ begin
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
 end procedure;
 
+// Updating a large array of records in a loop must not trigger repeated speculative settles.
+@Test.Fact
+procedure UpdatesLargeRecordArrayWithoutSettleStorm();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Repo('tests/native/arc/settle_storm.fpas'), 'settle_storm.exe'],
+    0
+  );
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'settle_storm.exe', [], ['FPAS_NATIVE_ARC_STATS': '1'],
+    ['FPAS_NATIVE_ARC_STRESS'], 0, 'settle-storm-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', Run.Diagnostic);
+  const Settles: string := Harness.TextBetween(Run.Diagnostic, ' settles=', ' heap=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Settles)) of
+    when Some(const Count: int64):
+      Assert.IsTrue(Count <= 4);
+    when None:
+      Assert.Fail('Invalid ARC settle count: ' + Settles);
+  end case;
+end procedure;
+
 // Give each object a second construction hold in a private runtime. The first audit must reject it.
 @Test.Fact
 @Test.TimeLimit(300000)

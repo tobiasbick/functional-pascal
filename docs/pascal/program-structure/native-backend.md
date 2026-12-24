@@ -221,21 +221,10 @@ The linear-scan allocator assigns no location to a word constant. The encoder wr
 The allocator maps other scalar values to caller-saved and callee-saved general-purpose registers.
 It gives [direct strong references](native-ownership.md#direct-reference-operations) their own frame slots so the unwinder can find each initialized hold.
 Separate spill pools prevent a scalar or an implicit reference from occupying a direct slot.
-The [SSE2 encoder](../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) reserves XMM0 as its accumulator.
-XMM1 through XMM5 hold block-local `float64` results for arithmetic and comparisons.
-`Op.FloatSqrt` emits `SQRTSD` and traps non-finite results through the `FP5206` domain stub. `Op.FloatAbs` clears the sign bit with `BTR`.
-When a whole executable has no reachable foreign C calls, C callbacks, custom runtime entries, or relocatable object output, the encoder relies on the `MXCSR` initialized at program entry and omits per-instruction `MXCSR` save and restore.
+The [SSE2 encoder](../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) reserves XMM0 as its accumulator and uses XMM1 through XMM5 for block-local floating-point values.
 During `float64` to `int64` conversion, RDX preserves the low 64 bits of XMM1 across range and fraction checks.
 Conversion inputs, excess results and values that cross calls or block boundaries use frame slots. Debug builds use slots for all values.
-
-In release builds, the [x64 emitter](../../../src/fpas/compiler/compiler/backend/x64/machine/emit.fpas) can combine two adjacent, independent `float64` operations.
-Both operations must use the same operator (`+`, `-`, or `*`) in one basic block.
-The encoder packs two operands per register and emits SSE2 `ADDPD`, `SUBPD`, or `MULPD`.
-The lanes share one floating-point environment. FPAS checks each result in source order
-and reports the location of the first overflow.
-The [paired arithmetic fixture](../../../tests/native/numerics/float64_pairs.fpas)
-tests rounding, subnormal results, dependencies, live values across a conversion and overflow in either lane.
-Division and dependent operations stay scalar. FPAS does not reorder reductions or vectorize whole loops.
+See [native SIMD and loop vectorization](native-vector-loops.md) for inline `float32`/`float64` instructions, paired `float64` arithmetic, automatic SSE2/AVX2 loop vectorization, and `FPAS_SIMD` selection.
 
 The x86-64 machine encoder emits direct object-header reads for fields, tags, enum ordinals, array lengths, and
 checked or proven array elements, jumping to cold slow paths on null or out-of-bounds traps.

@@ -212,8 +212,8 @@ begin
   end if;
 
   // Both worker records use Layout.CpuWorkerSize.
-  const Owner: Mem.Address := Mem.Stack(240);
-  const Worker: Mem.Address := Mem.Stack(240);
+  const Owner: Mem.Address := Mem.Stack(248);
+  const Worker: Mem.Address := Mem.Stack(248);
   const Control: Mem.Address := Mem.Stack(40);
   const Handle: Mem.Address := Mem.Stack(8);
   Mem.Zero(Owner, Layout.CpuWorkerSize);

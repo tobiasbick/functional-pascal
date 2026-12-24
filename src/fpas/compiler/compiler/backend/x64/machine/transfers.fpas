@@ -16,6 +16,8 @@ uses Runtime.Memory as Mem;
 public type Jump = record
   // Code offset of the displacement.
   public Site: uint64;
+  // Index of the source block emitting this jump, or -1.
+  public Source: int64 := -1;
   // Index of the destination block.
   public Target: int64;
 end record;
@@ -129,9 +131,9 @@ begin
   end while;
 end procedure;
 
-procedure JumpTo(F: Frame.Layout; Target: int64; var Jumps: array of Jump);
+procedure JumpTo(F: Frame.Layout; Source: int64; Target: int64; var Jumps: array of Jump);
 begin
-  Jumps := Jumps + [Jump(Site := Code.Here(F.State), Target := Target)];
+  Jumps := Jumps + [Jump(Site := Code.Here(F.State), Source := Source, Target := Target)];
   Code.Emit32(F.State, cast 0 as uint64);
 end procedure;
 
@@ -160,7 +162,7 @@ begin
   Arc.AfterEdge(F, Edge, Transfer);
   if Edge.Target <> FallthroughTarget then
     Code.Emit(F.State, cast $e9 as uint64);
-    JumpTo(F, Edge.Target, var Jumps);
+    JumpTo(F, B, Edge.Target, var Jumps);
   end if;
 end procedure;
 
@@ -231,11 +233,11 @@ begin
   Code.Emit(F.State, cast $0f as uint64);
   if TrueDirect and (not FalseDirect or (FalseEdge.Target = NextBlock)) then
     Code.Emit(F.State, Taken);
-    JumpTo(F, TrueEdge.Target, var Jumps);
+    JumpTo(F, B, TrueEdge.Target, var Jumps);
     FollowPending(F, FalseEdge, FalsePending, B, 1, NextBlock, var Jumps);
   elsif FalseDirect then
     Code.Emit(F.State, Opposite);
-    JumpTo(F, FalseEdge.Target, var Jumps);
+    JumpTo(F, B, FalseEdge.Target, var Jumps);
     FollowPending(F, TrueEdge, TruePending, B, 0, NextBlock, var Jumps);
   else
     Code.Emit(F.State, Opposite);

@@ -125,7 +125,8 @@ begin
   Require('TaskStateForeignDepth', Layout.TaskStateForeignDepth, cast 32 as uint64);
   Require('TaskStateCallbackDepth', Layout.TaskStateCallbackDepth, cast 40 as uint64);
   Require('TaskStateThread', Layout.TaskStateThread, cast 48 as uint64);
-  Require('TaskStateSize', Layout.TaskStateSize, cast 56 as uint64);
+  Require('TaskStateSimd', Layout.TaskStateSimd, cast 56 as uint64);
+  Require('TaskStateSize', Layout.TaskStateSize, cast 64 as uint64);
   Require('RootSpanSize', Layout.RootSpanSize, cast 16 as uint64);
   Require('RootSpanSlots', Layout.RootSpanSlots, cast 0 as uint64);
   Require('RootSpanCount', Layout.RootSpanCount, cast 8 as uint64);

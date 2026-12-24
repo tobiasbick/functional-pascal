@@ -102,8 +102,10 @@ A fully counted record, variant or closure can keep its field holds when the mas
 Otherwise, the runtime saves the old field references before it replaces the tag, reference mask and payload.
 If the check fails, the ordinary constructor allocates the result.
 The ordinary constructor installs the result before the emitter releases the saved reference.
+Objects with deferred drops from live container mutations (`ObjectState = 1`) skip speculative settles so loops over large record arrays stay linear in time.
 
 The [constructor test](../../../tests/native/arc/reuse.fpas) checks live aliases, duplicate fields, packed elements, variant tags and weak observations.
+The [settle-storm test](../../../tests/native/arc/settle_storm.fpas) checks that updating a large array of records in a loop avoids repeated settles.
 The [lifetime benchmarks](benchmark-lifetimes.md#constructor-reuse) report how often the check succeeds.
 
 ## Recursive constructors

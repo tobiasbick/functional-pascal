@@ -1,0 +1,51 @@
+// [Documentation](../../../docs/pascal/program-structure/native-ownership.md#constructor-reuse)
+
+program SettleStorm;
+
+uses Std.Console as Console;
+
+type Item = record
+  public Px: float32 := 0.0;
+  public Py: float32 := 0.0;
+  public Vx: float32 := 0.0;
+  public Vy: float32 := 0.0;
+  public Life: float32 := 0.0;
+  public R: float32 := 0.0;
+  public G: float32 := 0.0;
+  public B: float32 := 0.0;
+end record;
+
+procedure StepAll(var Items: array of Item; Dt: float32);
+begin
+  const N: int64 := Items.Length();
+  for I: int64 := 0 to N - 1 do
+    const P: Item := Items[I];
+    Items[I] := Item(
+      Px := P.Px + P.Vx * Dt,
+      Py := P.Py + P.Vy * Dt,
+      Vx := P.Vx,
+      Vy := P.Vy,
+      Life := P.Life - Dt,
+      R := P.R,
+      G := P.G,
+      B := P.B
+    );
+  end for;
+end procedure;
+
+begin
+  const N: int64 := 32768;
+  var Items: array of Item := array.CreateFilled(N, Item(Px := 1.0, Vx := 2.0, Life := 5.0));
+  for Step: int64 := 1 to 3 do
+    StepAll(var Items, cast 0.5 as float32);
+  end for;
+
+  if (Items[0].Px <> 4.0) or (Items[N - 1].Px <> 4.0) or (Items[0].Life <> 3.5) then
+    panic('unexpected item update result');
+  end if;
+
+  Console.WriteLn('settle-storm-ok');
+end;
+
+end program;
+

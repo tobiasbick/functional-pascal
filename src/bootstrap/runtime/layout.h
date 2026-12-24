@@ -26,7 +26,7 @@ _Static_assert(sizeof(FpnBorrowPath) == 32, "Native borrow path scratch storage"
 /* Byte offsets, sizes, and object kind ids shared with Runtime.Layout. */
 enum {
     FPN_WORD_SIZE = 8,
-    FPN_TASK_STATE_SIZE = 56,
+    FPN_TASK_STATE_SIZE = 64,
     FPN_FRAME_SIZE = 104,
     FPN_FRAME_PREVIOUS = 0,
     FPN_FRAME_SLOTS = 8,

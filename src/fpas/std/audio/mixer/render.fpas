@@ -71,16 +71,19 @@ begin
   const SpeechCurve: array of float64 := Curve(var Speech, Frames);
   const InvUnits: float64 := 1.0 / (cast Voices.Units as float64);
   const Need: int64 := 2 * Frames;
-  if Sum.Length() < Need then
-    Sum := array.CreateFilled(Need, 0.0);
+  var Acc: array of float64 := Sum;
+  if Acc.Length() < Need then
+    Acc := array.CreateFilled(Need, 0.0);
   else
     for ZeroIdx: int64 := 0 to Need - 1 do
-      Sum[ZeroIdx] := 0.0;
+      Acc[ZeroIdx] := 0.0;
     end for;
   end if;
+  var Slots: array of Voices.Track := Tracks.Slots;
+  var DirtySlots: boolean := false;
   var Starved: int64 := 0;
-  for Slot: int64 := 0 to Tracks.Slots.Length() - 1 do
-    var Live: Voices.Track := Tracks.Slots[Slot];
+  for Slot: int64 := 0 to Slots.Length() - 1 do
+    var Live: Voices.Track := Slots[Slot];
     if (Live.Generation = 0) or Live.Paused or not Live.Ready then
       continue;
     end if;
@@ -136,93 +139,150 @@ begin
     var Missing: int64 := 0;
     var EndAt: int64 := 0;
     var OutIdx: int64 := 0;
+    const FastStereo: boolean := (Channels = 2) and (WholeStep = 1) and (FracStep = 0)
+      and (Part = 0) and (Fading = 0) and FixedBus and not Stopping and (Live.Pan = 0.0);
 
-    for I: int64 := 0 to Frames - 1 do
-      // A feed must have both neighbors before advancing a fractional position.
-      if not Closed and ((Frame >= Past) or ((Frame = Past - 1) and (Part > 0))) then
-        Missing := Frames - I;
-        if not Stopping then
+    if FastStereo then
+      const Level: float64 := Gain * FlatBusGain;
+      var I: int64 := 0;
+      while I < Frames do
+        if not Closed and (Frame >= Past) then
+          Missing := Frames - I;
           break;
         end if;
 
-        if Fading <= Missing then
-          Missing := Fading;
-          EndAt := I + Missing;
+        if Frame >= Boundary then
+          const Offset: int64 := Frame - Live.Origin;
+          Page := (Offset mod Voices.Capacity) div Voices.PageFrames;
+          Data := Pages[Page];
+          Base := Frame - Offset mod Voices.PageFrames;
+          Boundary := Base + Voices.PageFrames;
         end if;
 
-        Fading := Fading - Missing;
-        Gain := Target - Delta * (cast Fading as float64);
-        break;
-      end if;
-
-      if Frame >= Boundary then
-        const Offset: int64 := Frame - Live.Origin;
-        Page := (Offset mod Voices.Capacity) div Voices.PageFrames;
-        Data := Pages[Page];
-        Base := Frame - Offset mod Voices.PageFrames;
-        Boundary := Base + Voices.PageFrames;
-      end if;
-      const At: int64 := (Frame - Base) * Channels;
-      var L: float64 := cast Data[At] as float64;
-      var R: float64 := if Channels = 1 then
-        L
-      else
-        cast Data[At + 1] as float64
-      end if;
-      if (Part <> 0) and ((Frame + 1 < Past) or Looping) then
-        var Neighbor: array of float32 := Data;
-        var Next: int64 := At + Channels;
-        if Frame + 1 = Past then
-          Next := First * Channels;
-        elsif Frame + 1 = Boundary then
-          Neighbor := Pages[(Page + 1) mod Pages.Length()];
-          Next := 0;
+        var Run: int64 := Frames - I;
+        const PageLeft: int64 := Boundary - Frame;
+        if PageLeft < Run then
+          Run := PageLeft;
         end if;
-        const T: float64 := (cast Part as float64) * InvUnits;
-        L := L + ((cast Neighbor[Next] as float64) - L) * T;
-        R := if Channels = 1 then
+
+        const PastLeft: int64 := Past - Frame;
+        if PastLeft < Run then
+          Run := PastLeft;
+        end if;
+
+        if Run <= 0 then
+          break;
+        end if;
+
+        const SrcOff: int64 := (Frame - Base) * 2;
+        const DstOff: int64 := OutIdx;
+        const Samples: int64 := Run * 2;
+        for K: int64 := 0 to Samples - 1 do
+          Acc[K + DstOff] := Acc[K + DstOff] + (cast Data[K + SrcOff] as float64) * Level;
+        end for;
+
+        Frame := Frame + Run;
+        OutIdx := OutIdx + Samples;
+        I := I + Run;
+        if Frame >= Past then
+          if Looping then
+            Frame := First + (Frame - Past) mod LoopLen;
+          elsif Closed then
+            Frame := Past;
+            Part := 0;
+            EndAt := I;
+            break;
+          end if;
+        end if;
+      end while;
+    else
+      for I: int64 := 0 to Frames - 1 do
+        // A feed must have both neighbors before advancing a fractional position.
+        if not Closed and ((Frame >= Past) or ((Frame = Past - 1) and (Part > 0))) then
+          Missing := Frames - I;
+          if not Stopping then
+            break;
+          end if;
+
+          if Fading <= Missing then
+            Missing := Fading;
+            EndAt := I + Missing;
+          end if;
+
+          Fading := Fading - Missing;
+          Gain := Target - Delta * (cast Fading as float64);
+          break;
+        end if;
+
+        if Frame >= Boundary then
+          const Offset: int64 := Frame - Live.Origin;
+          Page := (Offset mod Voices.Capacity) div Voices.PageFrames;
+          Data := Pages[Page];
+          Base := Frame - Offset mod Voices.PageFrames;
+          Boundary := Base + Voices.PageFrames;
+        end if;
+        const At: int64 := (Frame - Base) * Channels;
+        var L: float64 := cast Data[At] as float64;
+        var R: float64 := if Channels = 1 then
           L
         else
-          R + ((cast Neighbor[Next + 1] as float64) - R) * T
+          cast Data[At + 1] as float64
         end if;
-      end if;
+        if (Part <> 0) and ((Frame + 1 < Past) or Looping) then
+          var Neighbor: array of float32 := Data;
+          var Next: int64 := At + Channels;
+          if Frame + 1 = Past then
+            Next := First * Channels;
+          elsif Frame + 1 = Boundary then
+            Neighbor := Pages[(Page + 1) mod Pages.Length()];
+            Next := 0;
+          end if;
+          const T: float64 := (cast Part as float64) * InvUnits;
+          L := L + ((cast Neighbor[Next] as float64) - L) * T;
+          R := if Channels = 1 then
+            L
+          else
+            R + ((cast Neighbor[Next + 1] as float64) - R) * T
+          end if;
+        end if;
 
-      if Fading > 0 then
-        Fading := Fading - 1;
-        Gain := Target - Delta * (cast Fading as float64);
-      end if;
-      const Level: float64 := Gain * (if FixedBus then
-        FlatBusGain
-      else
-        Group[I]
-      end if);
-      Sum[OutIdx] := Sum[OutIdx] + L * Left * Level;
-      Sum[OutIdx + 1] := Sum[OutIdx + 1] + R * Right * Level;
-      OutIdx := OutIdx + 2;
+        if Fading > 0 then
+          Fading := Fading - 1;
+          Gain := Target - Delta * (cast Fading as float64);
+        end if;
+        const Level: float64 := Gain * (if FixedBus then
+          FlatBusGain
+        else
+          Group[I]
+        end if);
+        Acc[OutIdx] := Acc[OutIdx] + L * Left * Level;
+        Acc[OutIdx + 1] := Acc[OutIdx + 1] + R * Right * Level;
+        OutIdx := OutIdx + 2;
 
-      Frame := Frame + WholeStep;
-      Part := Part + FracStep;
-      if Part >= Voices.Units then
-        Frame := Frame + 1;
-        Part := Part - Voices.Units;
-      end if;
+        Frame := Frame + WholeStep;
+        Part := Part + FracStep;
+        if Part >= Voices.Units then
+          Frame := Frame + 1;
+          Part := Part - Voices.Units;
+        end if;
 
-      if Frame >= Past then
-        if Looping then
-          Frame := First + (Frame - Past) mod LoopLen;
-        elsif Closed then
-          Frame := Past;
-          Part := 0;
+        if Frame >= Past then
+          if Looping then
+            Frame := First + (Frame - Past) mod LoopLen;
+          elsif Closed then
+            Frame := Past;
+            Part := 0;
+            EndAt := I + 1;
+            break;
+          end if;
+        end if;
+
+        if Stopping and (Fading = 0) then
           EndAt := I + 1;
           break;
         end if;
-      end if;
-
-      if Stopping and (Fading = 0) then
-        EndAt := I + 1;
-        break;
-      end if;
-    end for;
+      end for;
+    end if;
 
     Live.Frame := Frame;
     Live.Part := Part;
@@ -230,13 +290,22 @@ begin
       Live.Gain := Ramps.Ramp(Value := Gain, Target := Target, Step := Delta, Left := Fading);
     end if;
 
-    Tracks.Slots[Slot] := Live;
+    Slots[Slot] := Live;
+    DirtySlots := true;
     Starved := Starved + Missing;
     if EndAt > 0 then
+      Tracks.Slots := Slots;
+      DirtySlots := false;
       Pool.Complete(var Tracks, Slot, Clock + EndAt);
+      Slots := Tracks.Slots;
     end if;
   end for;
 
+  if DirtySlots then
+    Tracks.Slots := Slots;
+  end if;
+
+  Sum := Acc;
   return Starved;
 end function;
 

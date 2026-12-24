@@ -22,6 +22,7 @@ uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Machine.RuntimeOps as RuntimeOps;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.Machine.Updates as Updates;
+uses Compiler.Backend.X64.Machine.VectorLoop as VectorLoop;
 uses Compiler.Backend.X64.PcTable as PcTable;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Opcodes as Op;
@@ -107,6 +108,8 @@ begin
 
   const Trace: boolean := not Graph.Runtime and not UsePcTable and HasTraces;
   var Labels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
+  var ScalarLabels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
+  var VectorBodyOf: array of int64 := array.CreateFilled(Graph.Blocks.Length(), -1);
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Machine.Block := Graph.Blocks[B];
     const NextBlock: int64 := if B + 1 < Graph.Blocks.Length() then
@@ -115,6 +118,12 @@ begin
       -1
     end if;
     Labels[B] := Code.Here(State);
+    const VecBody: int64 := VectorLoop.Emit(F, Graph, B);
+    if VecBody >= 0 then
+      VectorBodyOf[B] := VecBody;
+    end if;
+
+    ScalarLabels[B] := Code.Here(State);
     if F.Direct.Length() > 0 then
       Arc.Ends(F, F.Ownership.Blocks[B].Unused);
     end if;
@@ -311,7 +320,14 @@ begin
   end if;
 
   for Fix: Transfers.Jump in Jumps do
-    Transfers.Patch(State, Fix.Site, Labels[Fix.Target]);
+    const TargetOffset: uint64 := if (Fix.Source >= 0)
+      and (VectorBodyOf[Fix.Target] = Fix.Source)
+    then
+      ScalarLabels[Fix.Target]
+    else
+      Labels[Fix.Target]
+    end if;
+    Transfers.Patch(State, Fix.Site, TargetOffset);
   end for;
 
   PcTable.Finish(State);

@@ -57,7 +57,7 @@ begin
       return Item.Word;
     elsif (CodeAlias <> '') and (Prior = CodeAlias) and (Item.Word = '.') then
       const Member: string := Tokens.Read(Doc, At).Word;
-      if not (Member in ['NativeValueNumber', 'InvalidValue']) then
+      if not (Member in ['NativeValue', 'NativeValueNumber', 'InvalidValue']) then
         return Member;
       end if;
     end if;

@@ -189,6 +189,10 @@ begin
   end if;
 
   if Step.Form = Machine.Form.BoxedCompare then
+    if (Stored = Types.TypeFloat32) and Floats.Float32Compare(F, Step) then
+      return true;
+    end if;
+
     Encoding.Immediate(F.State, Encoding.Arg0, Stored);
     Encoding.Immediate(F.State, Encoding.Arg1, Mode);
     Frame.LoadValue(F, Encoding.Arg2, LeftId);
@@ -268,6 +272,18 @@ begin
       Code.EmitBytes(F.State, [$66, $0f, $6e, $c0, $f3, $0f, $5a, $c0, $66, $48, $0f, $7e, $c0]);
     elsif (Step.InputStorage = Types.TypeFloat64) and (Step.Storage = Types.TypeFloat32) then
       Floats.Float64ToFloat32(F, SrcId, Step.InputStorage, Step.Storage);
+    elsif (Step.Storage = Types.TypeFloat32)
+      and (Step.InputStorage in [
+      Types.TypeInt8,
+      Types.TypeInt16,
+      Types.TypeInt32,
+      Types.TypeInt64,
+      Types.TypeUInt8,
+      Types.TypeUInt16,
+      Types.TypeUInt32
+    ])
+    then
+      Floats.IntToFloat32(F, SrcId);
     else
       Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
       Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
@@ -435,6 +451,10 @@ begin
   elsif Step.Form = Machine.Form.FloatArithmetic then
     return Floats.Float64(F, Step);
   elsif Step.Form = Machine.Form.NumberArithmetic then
+    if (Step.Storage = Types.TypeFloat32) and Floats.Float32(F, Step) then
+      return true;
+    end if;
+
     return ScalarCall(F, Graph, Step, Step.Storage);
   elsif Step.Form = Machine.Form.WordArithmetic then
     return EmitWord(F, Graph, Step);

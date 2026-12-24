@@ -65,6 +65,13 @@ begin
   );
 end procedure;
 
+// Record the startup SIMD cap (0 = auto probe, 1 = scalar, 2 = SSE2) in the root cells.
+@Rt.Routine
+public procedure SetSimd(Mode: uint64);
+begin
+  Mem.StoreU64(Mem.ExecutionCells(), Layout.TaskStateSimd, Mode);
+end procedure;
+
 // Return the task on the current stack, or NullAddress for the process root.
 @Rt.Routine
 public function Active(): Mem.Address;

@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/program-structure/native-vector-loops.md)
+
+unit Tests.Native.Numerics.VectorLoops;
+
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function RunMode(
+  WorkDir: string;
+  Exe: string;
+  Args: array of string;
+  Simd: string;
+  ExpectedExit: int64
+): Harness.Execution;
+begin
+  const Env: dict of string to string := if Simd = '' then
+    [:]
+  else
+    ['FPAS_SIMD': Simd]
+  end if;
+  const Unset: array of string := if Simd = '' then
+    ['FPAS_SIMD']
+  else
+    []
+  end if;
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    Args,
+    Child.StartOptions(WorkingDirectory := WorkDir, Environment := Env, UnsetEnvironment := Unset),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(ExpectedExit) then
+    Assert.Fail($"Unexpected exit status for simd={Simd}: stdout={Out} stderr={Err}");
+  end if;
+
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+procedure ScalarSse2AndAutoAgreeBitForBitIncludingOverflowOrder();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/numerics/vector_loops_program.fpas'
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'vec_rel.exe'], 0
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', Source, 'vec_dbg.exe'], 0
+  );
+
+  // Bit-for-bit equality across scalar, SSE2, auto (AVX2 on AVX2 hosts), and debug builds.
+  const ScalarOut: Harness.Execution := RunMode(Work.Directory, 'vec_rel.exe', [], 'scalar', 0);
+  const Sse2Out: Harness.Execution := RunMode(Work.Directory, 'vec_rel.exe', [], 'sse2', 0);
+  const AutoOut: Harness.Execution := RunMode(Work.Directory, 'vec_rel.exe', [], '', 0);
+  const DebugOut: Harness.Execution := RunMode(Work.Directory, 'vec_dbg.exe', [], '', 0);
+  Assert.IsTrue(Strings.StartsWith(ScalarOut.Output, 'ok '));
+  Assert.Equal(ScalarOut.Output, Sse2Out.Output);
+  Assert.Equal(ScalarOut.Output, AutoOut.Output);
+  Assert.Equal(ScalarOut.Output, DebugOut.Output);
+
+  // Exact overflow diagnostic and first failing source line across every lane and mode.
+  const FailModes: array of string := [
+    'f64-0', 'f64-1', 'f64-2', 'f64-3', 'f64-5', 'f64-mid',
+    'f32-0', 'f32-3', 'f32-7', 'f32-9', 'oob'
+  ];
+  for Mode: string in FailModes do
+    const ScalarErr: Harness.Execution := RunMode(
+      Work.Directory, 'vec_rel.exe', [Mode], 'scalar', 1
+    );
+    const Sse2Err: Harness.Execution := RunMode(Work.Directory, 'vec_rel.exe', [Mode], 'sse2', 1);
+    const AutoErr: Harness.Execution := RunMode(Work.Directory, 'vec_rel.exe', [Mode], '', 1);
+    Assert.Equal(ScalarErr.Diagnostic, Sse2Err.Diagnostic);
+    Assert.Equal(ScalarErr.Diagnostic, AutoErr.Diagnostic);
+  end for;
+end procedure;
+
+end unit;
+

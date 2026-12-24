@@ -1,0 +1,1654 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-vector-loops.md)
+
+unit Compiler.Backend.X64.Machine.VectorLoop;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+const MaxSources: int64 := 7;
+const MaxNodes: int64 := 24;
+const ScratchBytes: uint64 := 896;
+const SlotStartIdx: uint64 := 0;
+const SlotCount: uint64 := 8;
+const SlotBases: uint64 := 16;
+const SlotSimdMode: uint64 := 72;
+const SlotMxcsr: uint64 := 80;
+const SlotDag: uint64 := 96;
+
+const NodeBroadcast: uint64 := 1;
+const NodeLoad: uint64 := 2;
+const NodeAdd: uint64 := 3;
+const NodeSub: uint64 := 4;
+const NodeMul: uint64 := 5;
+const NodeNeg: uint64 := 6;
+const NodeAbs: uint64 := 7;
+
+type ArrayAccess = record
+  ArrId: int64 := -1;
+  IsDst: boolean := false;
+  HasOffset: boolean := false;
+  OffsetId: int64 := -1;
+  OffsetNeg: boolean := false;
+  Width: uint64 := 0;
+end record;
+
+type DagNode = record
+  Kind: uint64 := 0;
+  SourceIdx: int64 := -1;
+  ScalarId: int64 := -1;
+  HasBits: boolean := false;
+  Bits: uint64 := 0;
+  Left: int64 := -1;
+  Right: int64 := -1;
+  Reg: int64 := -1;
+end record;
+
+type LoopPlan = record
+  Valid: boolean := false;
+  BodyIdx: int64 := -1;
+  BackEdgeIdx: int64 := -1;
+  BottomTested: boolean := false;
+  IdxReg: int64 := -1;
+  LimitReg: int64 := -1;
+  Inclusive: boolean := false;
+  ElemType: uint64 := 0;
+  ElemWidth: uint64 := 0;
+  DstReg: int64 := -1;
+  DstSlot: int64 := -1;
+  Sources: array of ArrayAccess := [];
+  Nodes: array of DagNode := [];
+  ResultNode: int64 := -1;
+  HasTrapping: boolean := false;
+end record;
+
+function NeedsFloatEnvironment(State: Mem.Address): boolean;
+begin
+  return (Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ApplicationForeignCalls) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ManagedCallbacks) <> cast 0 as uint64)
+    or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64);
+end function;
+
+function ResolveCopy(CopyOf: array of int64; Id: int64): int64;
+begin
+  var Cur: int64 := Id;
+  var Steps: int64 := 0;
+  while (Cur >= 0) and (Cur < CopyOf.Length()) and (CopyOf[Cur] >= 0) and (Steps < 16) do
+    Cur := CopyOf[Cur];
+    Steps := Steps + 1;
+  end while;
+
+  return Cur;
+end function;
+
+function IsConstOne(
+  F: Frame.Layout;
+  HasConst: array of boolean;
+  ConstVals: array of uint64;
+  Id: int64
+): boolean;
+begin
+  if (Id < 0) or (Id >= F.Constant.Length()) then
+    return false;
+  end if;
+
+  if F.Constant[Id] then
+    return F.ConstantBits[Id] = cast 1 as uint64;
+  end if;
+
+  return HasConst[Id] and (ConstVals[Id] = cast 1 as uint64);
+end function;
+
+function SameAccess(A: ArrayAccess; B: ArrayAccess): boolean;
+begin
+  return (A.IsDst = B.IsDst) and (A.ArrId = B.ArrId)
+    and (A.HasOffset = B.HasOffset) and (A.OffsetId = B.OffsetId)
+    and (A.OffsetNeg = B.OffsetNeg) and (A.Width = B.Width);
+end function;
+
+function AddSource(var Sources: ArrayList.Buffer of ArrayAccess; Item: ArrayAccess): int64;
+begin
+  for I: int64 := 0 to ArrayList.Length(Sources) - 1 do
+    if SameAccess(ArrayList.Get(Sources, I), Item) then
+      return I;
+    end if;
+  end for;
+
+  if ArrayList.Length(Sources) >= MaxSources then
+    return -1;
+  end if;
+  const Idx: int64 := ArrayList.Length(Sources);
+  ArrayList.Append(var Sources, Item);
+  return Idx;
+end function;
+
+function FindOrAddConstBroadcast(var Nodes: ArrayList.Buffer of DagNode; Bits: uint64): int64;
+begin
+  for I: int64 := 0 to ArrayList.Length(Nodes) - 1 do
+    const Existing: DagNode := ArrayList.Get(Nodes, I);
+    if (Existing.Kind = NodeBroadcast) and Existing.HasBits and (Existing.Bits = Bits) then
+      return I;
+    end if;
+  end for;
+
+  if ArrayList.Length(Nodes) >= MaxNodes then
+    return -1;
+  end if;
+  const Idx: int64 := ArrayList.Length(Nodes);
+  ArrayList.Append(
+    var Nodes,
+    DagNode(Kind := NodeBroadcast, ScalarId := -1, HasBits := true, Bits := Bits)
+  );
+  return Idx;
+end function;
+
+function FindOrAddBroadcast(
+  F: Frame.Layout;
+  HasConst: array of boolean;
+  ConstVals: array of uint64;
+  var Nodes: ArrayList.Buffer of DagNode;
+  ScalarId: int64
+): int64;
+begin
+  const IsConst: boolean := F.Constant[ScalarId] or HasConst[ScalarId];
+  const Bits: uint64 := if F.Constant[ScalarId] then
+    F.ConstantBits[ScalarId]
+  elsif HasConst[ScalarId] then
+    ConstVals[ScalarId]
+  else
+    cast 0 as uint64
+  end if;
+  for I: int64 := 0 to ArrayList.Length(Nodes) - 1 do
+    const Existing: DagNode := ArrayList.Get(Nodes, I);
+    if Existing.Kind = NodeBroadcast then
+      if IsConst and Existing.HasBits and (Existing.Bits = Bits) then
+        return I;
+      elsif not IsConst and not Existing.HasBits and (Existing.ScalarId = ScalarId) then
+        return I;
+      end if;
+    end if;
+  end for;
+
+  if ArrayList.Length(Nodes) >= MaxNodes then
+    return -1;
+  end if;
+  const Idx: int64 := ArrayList.Length(Nodes);
+  ArrayList.Append(
+    var Nodes,
+    DagNode(
+      Kind := NodeBroadcast,
+      ScalarId := if IsConst then
+        -1
+      else
+        ScalarId
+      end if,
+      HasBits := IsConst,
+      Bits := Bits
+    )
+  );
+  return Idx;
+end function;
+
+function EscapesBody(
+  Graph: Machine.Routine;
+  BodyIdx: int64;
+  AllowedEscape: int64;
+  InBody: array of boolean
+): boolean;
+begin
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    if B = BodyIdx then
+      continue;
+    end if;
+    const Blk: Machine.Block := Graph.Blocks[B];
+    if (Blk.Operand >= 0) and InBody[Blk.Operand] and (Blk.Operand <> AllowedEscape) then
+      return true;
+    end if;
+
+    for Step: Machine.Instruction in Blk.Operations do
+      for Id: int64 in Step.Inputs do
+        if (Id >= 0) and InBody[Id] and (Id <> AllowedEscape) then
+          return true;
+        end if;
+      end for;
+    end for;
+
+    for Edge: Machine.Edge in Blk.Edges do
+      for M: Machine.Move in Edge.Moves do
+        if (M.Source >= 0) and InBody[M.Source] and (M.Source <> AllowedEscape) then
+          return true;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+procedure AllocateNodeRegs(var Nodes: array of DagNode; ResultNode: int64);
+begin
+  const N: int64 := Nodes.Length();
+  var LastUse: array of int64 := array.CreateFilled(N, -1);
+  for I: int64 := 0 to N - 1 do
+    if Nodes[I].Left >= 0 then
+      LastUse[Nodes[I].Left] := I;
+    end if;
+
+    if Nodes[I].Right >= 0 then
+      LastUse[Nodes[I].Right] := I;
+    end if;
+  end for;
+
+  LastUse[ResultNode] := N;
+  var Owner: array of int64 := array.CreateFilled(4, -1);
+  // Reserve up to 2 persistent registers for broadcasts FIRST so no earlier or later node
+  // can overwrite a preloaded loop-invariant broadcast across iterations.
+  var BroadcastRegs: int64 := 0;
+  for I: int64 := 0 to N - 1 do
+    if Nodes[I].Kind = NodeBroadcast then
+      LastUse[I] := N;
+      if BroadcastRegs < 2 then
+        Nodes[I].Reg := BroadcastRegs;
+        Owner[BroadcastRegs] := I;
+        BroadcastRegs := BroadcastRegs + 1;
+      else
+        Nodes[I].Reg := -1;
+      end if;
+    end if;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    if Nodes[I].Kind = NodeBroadcast then
+      continue;
+    end if;
+
+    for R: int64 := BroadcastRegs to 3 do
+      if (Owner[R] >= 0) and (LastUse[Owner[R]] < I) then
+        Owner[R] := -1;
+      end if;
+    end for;
+
+    var Picked: int64 := -1;
+    // Reuse a dying non-broadcast left operand register in place when possible.
+    if (Nodes[I].Left >= 0) and (Nodes[Nodes[I].Left].Kind <> NodeBroadcast)
+      and (Nodes[Nodes[I].Left].Reg >= BroadcastRegs)
+      and (LastUse[Nodes[I].Left] = I)
+    then
+      Picked := Nodes[Nodes[I].Left].Reg;
+    else
+      for R: int64 := BroadcastRegs to 3 do
+        if Owner[R] < 0 then
+          Picked := R;
+          break;
+        end if;
+      end for;
+    end if;
+
+    if Picked >= 0 then
+      Nodes[I].Reg := Picked;
+      Owner[Picked] := I;
+    else
+      Nodes[I].Reg := -1;
+    end if;
+  end for;
+end procedure;
+
+function Analyze(F: Frame.Layout; Graph: Machine.Routine; H: int64): LoopPlan;
+begin
+  const Empty: LoopPlan := LoopPlan();
+  if Graph.Debugging or Graph.Runtime or not F.InlineReads
+    or (Code.Get(F.State, Code.ApplicationEntries) <> cast 0 as uint64)
+  then
+    return Empty;
+  end if;
+
+  const Header: Machine.Block := Graph.Blocks[H];
+  if (Header.EndKind <> Machine.Transfer.Branch) or Header.Poll or (Header.Edges.Length() <> 2)
+    or (Header.Operations.Length() = 0)
+  then
+    return Empty;
+  end if;
+
+  if (F.Direct.Length() > 0) and (F.Ownership.Blocks[H].Unused.Length() > 0) then
+    return Empty;
+  end if;
+
+  const LastHeader: int64 := Header.Operations.Length() - 1;
+  const Cond: Machine.Instruction := Header.Operations[LastHeader];
+  if (Cond.Kind <> Op.Compare) or (Cond.Destination <> Header.Operand)
+    or (Cond.Storage <> Types.TypeInt64)
+  then
+    return Empty;
+  end if;
+
+  var BottomTested: boolean := false;
+  var BodyIdx: int64 := -1;
+  var BackEdgeIdx: int64 := -1;
+  var Inclusive: boolean := false;
+  var IdxReg: int64 := -1;
+  var LimitReg: int64 := -1;
+  if Cond.Aux0 in [cast 2 as uint64, cast 3 as uint64] then
+    // Top-tested loop: Header checks Idx < Limit or Idx <= Limit, true edge enters Body.
+    BodyIdx := Header.Edges[0].Target;
+    BackEdgeIdx := BodyIdx;
+    Inclusive := Cond.Aux0 = cast 3 as uint64;
+    if (BodyIdx <= H) or (BodyIdx >= Graph.Blocks.Length())
+      or (Header.Edges[0].Moves.Length() <> 0)
+    then
+      return Empty;
+    end if;
+
+    if (F.Direct.Length() > 0)
+      and Arc.HasWork(F, Header.Edges[0], F.Ownership.Blocks[H].Edges[0])
+    then
+      return Empty;
+    end if;
+
+    for I: int64 := 0 to LastHeader - 1 do
+      const Step: Machine.Instruction := Header.Operations[I];
+      if (Step.Kind <> Op.ConstBits) or (Step.Destination < 0) or not F.Constant[
+        Step.Destination
+      ]
+      then
+        return Empty;
+      end if;
+    end for;
+
+    IdxReg := Cond.Inputs[0];
+    LimitReg := Cond.Inputs[1];
+  elsif Cond.Aux0 = cast 0 as uint64 then
+    // Bottom-tested counted for loop: Header IS the body, ends with Idx = Limit -> Exit / Latch.
+    BottomTested := true;
+    BodyIdx := H;
+    BackEdgeIdx := Header.Edges[1].Target;
+    Inclusive := true;
+    if (BackEdgeIdx <= H) or (BackEdgeIdx >= Graph.Blocks.Length())
+      or (Header.Edges[1].Moves.Length() <> 0)
+    then
+      return Empty;
+    end if;
+
+    if (F.Direct.Length() > 0)
+      and Arc.HasWork(F, Header.Edges[1], F.Ownership.Blocks[H].Edges[1])
+    then
+      return Empty;
+    end if;
+
+    IdxReg := Cond.Inputs[0];
+    LimitReg := Cond.Inputs[1];
+  else
+    return Empty;
+  end if;
+
+  if (IdxReg < 0) or (LimitReg < 0) or (IdxReg = LimitReg) or F.Constant[IdxReg]
+    or (Graph.RegisterTypes[IdxReg] <> Types.TypeInt64)
+    or (Graph.RegisterTypes[LimitReg] <> Types.TypeInt64)
+  then
+    return Empty;
+  end if;
+
+  const Body: Machine.Block := Graph.Blocks[BodyIdx];
+  const BackBlock: Machine.Block := Graph.Blocks[BackEdgeIdx];
+  if (BackBlock.EndKind <> Machine.Transfer.Jump) or BackBlock.Poll
+    or (BackBlock.Edges.Length() <> 1) or (BackBlock.Edges[0].Target <> H)
+    or (Body.Operations.Length() = 0)
+  then
+    return Empty;
+  end if;
+
+  if (F.Direct.Length() > 0) and (F.Ownership.Blocks[BackEdgeIdx].Unused.Length() > 0) then
+    return Empty;
+  end if;
+
+  const RegCount: int64 := Graph.RegisterTypes.Length();
+  var InBody: array of boolean := array.CreateFilled(RegCount, false);
+  const BodyOpLimit: int64 := if BottomTested then
+    Body.Operations.Length() - 1
+  else
+    Body.Operations.Length()
+  end if;
+  for I: int64 := 0 to BodyOpLimit - 1 do
+    const Step: Machine.Instruction := Body.Operations[I];
+    if Step.Destination >= 0 then
+      InBody[Step.Destination] := true;
+    end if;
+  end for;
+
+  if InBody[LimitReg] then
+    return Empty;
+  end if;
+
+  var IdxNext: int64 := -1;
+  var DstReg: int64 := -1;
+  var DstNext: int64 := -1;
+  for M: Machine.Move in BackBlock.Edges[0].Moves do
+    if M.Source = M.Destination then
+      continue;
+    end if;
+
+    if M.Destination = IdxReg then
+      if IdxNext >= 0 then
+        return Empty;
+      end if;
+
+      IdxNext := M.Source;
+    elsif DstReg < 0 then
+      DstReg := M.Destination;
+      DstNext := M.Source;
+    else
+      return Empty;
+    end if;
+  end for;
+
+  if IdxNext < 0 then
+    return Empty;
+  end if;
+
+  const AllowedEscape: int64 := if BottomTested then
+    DstNext
+  else
+    -1
+  end if;
+  if EscapesBody(Graph, BodyIdx, AllowedEscape, InBody) then
+    return Empty;
+  end if;
+
+  const Prog: Program.Module := Code.Program();
+  var CopyOf: array of int64 := array.CreateFilled(RegCount, -1);
+  var HasConst: array of boolean := array.CreateFilled(RegCount, false);
+  var ConstVals: array of uint64 := array.CreateFilled(RegCount, cast 0 as uint64);
+  var IsOffset: array of boolean := array.CreateFilled(RegCount, false);
+  var OffBaseId: array of int64 := array.CreateFilled(RegCount, -1);
+  var OffNeg: array of boolean := array.CreateFilled(RegCount, false);
+  var OffUsed: array of boolean := array.CreateFilled(RegCount, false);
+  var SlotLoaded: array of int64 := array.CreateFilled(RegCount, -1);
+
+  var FoundIdxNext: boolean := false;
+  if BottomTested then
+    // Verify BackBlock (Latch) contains only IdxNext := IdxReg + 1 (and optional constants/copies).
+    for Step: Machine.Instruction in BackBlock.Operations do
+      const D: int64 := Step.Destination;
+      if Step.Kind = Op.ConstBits then
+        if D >= 0 then
+          HasConst[D] := true;
+          ConstVals[D] := Step.Bits;
+        end if;
+      elsif Step.Kind = Op.CopyValue then
+        if D >= 0 then
+          CopyOf[D] := ResolveCopy(CopyOf, Step.Inputs[0]);
+        end if;
+      elsif (Step.Kind = Op.Add) and (D = IdxNext)
+        and (Graph.RegisterTypes[D] = Types.TypeInt64)
+      then
+        const A: int64 := ResolveCopy(CopyOf, Step.Inputs[0]);
+        const B: int64 := ResolveCopy(CopyOf, Step.Inputs[1]);
+        if ((A = IdxReg) and IsConstOne(F, HasConst, ConstVals, B))
+          or ((B = IdxReg) and IsConstOne(F, HasConst, ConstVals, A))
+        then
+          FoundIdxNext := true;
+        else
+          return Empty;
+        end if;
+      else
+        return Empty;
+      end if;
+    end for;
+
+    if not FoundIdxNext then
+      return Empty;
+    end if;
+  end if;
+
+  var ReplacePos: int64 := -1;
+  var DstSlot: int64 := -1;
+  var SlotStoreCount: int64 := 0;
+  for I: int64 := 0 to BodyOpLimit - 1 do
+    const Step: Machine.Instruction := Body.Operations[I];
+    const D: int64 := Step.Destination;
+    case Step.Kind of
+      when Op.ConstBits:
+        if D >= 0 then
+          HasConst[D] := true;
+          ConstVals[D] := Step.Bits;
+        end if;
+      when Op.LoadConst:
+        if (D < 0) or (Step.Aux0 >= cast Prog.Constants.Length() as uint64) then
+          return Empty;
+        end if;
+        const Item: Program.Constant := Prog.Constants[cast Step.Aux0 as int64];
+        const Stored: uint64 := Types.Storage(Prog, Item.TypeId);
+        if not (Stored in [Types.TypeFloat64, Types.TypeFloat32, Types.TypeInt64]) then
+          return Empty;
+        end if;
+
+        HasConst[D] := true;
+        ConstVals[D] := Item.Low;
+      when Op.CopyValue:
+        if D >= 0 then
+          CopyOf[D] := ResolveCopy(CopyOf, Step.Inputs[0]);
+        end if;
+      when Op.SlotLoad:
+        if (D < 0) or (Step.Aux1 <> cast 0 as uint64) then
+          return Empty;
+        end if;
+
+        SlotLoaded[D] := cast Step.Aux0 as int64;
+      when Op.Add, Op.Sub:
+        if (D < 0) or not (Graph.RegisterTypes[D] in [
+          Types.TypeInt64,
+          Types.TypeFloat64,
+          Types.TypeFloat32
+        ])
+        then
+          return Empty;
+        end if;
+
+        if Graph.RegisterTypes[D] = Types.TypeInt64 then
+          const A: int64 := ResolveCopy(CopyOf, Step.Inputs[0]);
+          const B: int64 := ResolveCopy(CopyOf, Step.Inputs[1]);
+          if (Step.Kind = Op.Add)
+            and (((A = IdxReg) and IsConstOne(F, HasConst, ConstVals, B))
+            or ((B = IdxReg) and IsConstOne(F, HasConst, ConstVals, A)))
+            and (D = IdxNext)
+          then
+            FoundIdxNext := true;
+          elsif (A = IdxReg) and (not InBody[B] or HasConst[B]) then
+            IsOffset[D] := true;
+            OffBaseId[D] := B;
+            OffNeg[D] := Step.Kind = Op.Sub;
+          elsif (Step.Kind = Op.Add) and (B = IdxReg) and (not InBody[A] or HasConst[A]) then
+            IsOffset[D] := true;
+            OffBaseId[D] := A;
+            OffNeg[D] := false;
+          else
+            return Empty;
+          end if;
+        end if;
+      when Op.ReplaceIndex:
+        if (ReplacePos >= 0) or (Step.Aux1 <> Exclusive.Consumes) then
+          return Empty;
+        end if;
+
+        ReplacePos := I;
+      when Op.SlotStore:
+        if Step.Aux1 <> cast 0 as uint64 then
+          return Empty;
+        end if;
+
+        SlotStoreCount := SlotStoreCount + 1;
+        DstSlot := cast Step.Aux0 as int64;
+      when Op.GetIndex, Op.ProvenElementRead, Op.Mul, Op.Neg, Op.FloatAbs, Op.Convert:
+        null;
+      else
+        return Empty;
+    end case;
+  end for;
+
+  if not FoundIdxNext or (ReplacePos < 0) then
+    return Empty;
+  end if;
+
+  const Rep: Machine.Instruction := Body.Operations[ReplacePos];
+  const RepBase: int64 := ResolveCopy(CopyOf, Rep.Inputs[0]);
+  if DstReg >= 0 then
+    if (SlotStoreCount <> 0) or (RepBase <> DstReg)
+      or (ResolveCopy(CopyOf, DstNext) <> Rep.Destination)
+    then
+      return Empty;
+    end if;
+  else
+    if (SlotStoreCount <> 1) or (DstSlot < 0) or (SlotLoaded[RepBase] <> DstSlot) then
+      return Empty;
+    end if;
+
+    var MatchedStore: boolean := false;
+    for Step: Machine.Instruction in Body.Operations do
+      if (Step.Kind = Op.SlotStore)
+        and (cast Step.Aux0 as int64 = DstSlot)
+        and (ResolveCopy(CopyOf, Step.Inputs[0]) = Rep.Destination)
+      then
+        MatchedStore := true;
+      end if;
+    end for;
+
+    if not MatchedStore then
+      return Empty;
+    end if;
+  end if;
+
+  const DstType: uint64 := Graph.RegisterTypes[RepBase];
+  if Types.Kind(Prog, DstType) <> Types.KindArray then
+    return Empty;
+  end if;
+
+  const ElemType: uint64 := Types.Storage(Prog, Types.Desc(Prog, DstType).First);
+  if not (ElemType in [Types.TypeFloat64, Types.TypeFloat32]) then
+    return Empty;
+  end if;
+  const ElemWidth: uint64 := Types.ElementWidth(ElemType);
+  const RepIdx: int64 := ResolveCopy(CopyOf, Rep.Inputs[1]);
+  var DstAccess: ArrayAccess := ArrayAccess(
+    ArrId := DstReg,
+    IsDst := true,
+    Width := ElemWidth
+  );
+  if RepIdx = IdxReg then
+    DstAccess.HasOffset := false;
+  elsif IsOffset[RepIdx] then
+    DstAccess.HasOffset := true;
+    DstAccess.OffsetId := OffBaseId[RepIdx];
+    DstAccess.OffsetNeg := OffNeg[RepIdx];
+    OffUsed[RepIdx] := true;
+  else
+    return Empty;
+  end if;
+
+  var Sources: ArrayList.Buffer of ArrayAccess := ArrayList.Empty();
+  discard AddSource(var Sources, DstAccess);
+
+  // Build the vector DAG in topological order.
+  var Nodes: ArrayList.Buffer of DagNode := ArrayList.Empty();
+  var RegToNode: array of int64 := array.CreateFilled(RegCount, -1);
+  var WidenedLoad: array of int64 := array.CreateFilled(RegCount, -1);
+  var NodeToStep: array of int64 := array.CreateFilled(MaxNodes, -1);
+  var FloatOpSteps: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var LoadSteps: ArrayList.Buffer of int64 := ArrayList.Empty();
+
+  for I: int64 := 0 to BodyOpLimit - 1 do
+    const Step: Machine.Instruction := Body.Operations[I];
+    const D: int64 := Step.Destination;
+    if Step.Kind in [Op.GetIndex, Op.ProvenElementRead] then
+      if D < 0 then
+        return Empty;
+      end if;
+      const Base: int64 := ResolveCopy(CopyOf, Step.Inputs[0]);
+      const Idx: int64 := ResolveCopy(CopyOf, Step.Inputs[1]);
+      const IsDstRead: boolean := ((DstReg >= 0) and (Base = DstReg))
+        or ((DstSlot >= 0) and (SlotLoaded[Base] = DstSlot));
+      if not IsDstRead and InBody[Base] then
+        return Empty;
+      end if;
+
+      const ArrType: uint64 := Graph.RegisterTypes[Base];
+      if Types.Kind(Prog, ArrType) <> Types.KindArray then
+        return Empty;
+      end if;
+      const SrcElem: uint64 := Types.Storage(Prog, Types.Desc(Prog, ArrType).First);
+      const Widening: boolean := (ElemType = Types.TypeFloat64) and (SrcElem = Types.TypeFloat32);
+      if (SrcElem <> ElemType) and not Widening then
+        return Empty;
+      end if;
+
+      var Acc: ArrayAccess := ArrayAccess(
+        ArrId := if IsDstRead then
+          DstReg
+        else
+          Base
+        end if,
+        IsDst := IsDstRead,
+        Width := Types.ElementWidth(SrcElem)
+      );
+      if Idx = IdxReg then
+        Acc.HasOffset := false;
+      elsif IsOffset[Idx] then
+        Acc.HasOffset := true;
+        Acc.OffsetId := OffBaseId[Idx];
+        Acc.OffsetNeg := OffNeg[Idx];
+        OffUsed[Idx] := true;
+      else
+        return Empty;
+      end if;
+
+      if IsDstRead
+        and ((Acc.HasOffset <> DstAccess.HasOffset)
+        or (Acc.OffsetId <> DstAccess.OffsetId)
+        or (Acc.OffsetNeg <> DstAccess.OffsetNeg)
+        or (Acc.Width <> ElemWidth))
+      then
+        return Empty;
+      end if;
+
+      const SrcIdx: int64 := AddSource(var Sources, Acc);
+      if (SrcIdx < 0) or (ArrayList.Length(Nodes) >= MaxNodes) then
+        return Empty;
+      end if;
+
+      const NodeIdx: int64 := ArrayList.Length(Nodes);
+      ArrayList.Append(var Nodes, DagNode(Kind := NodeLoad, SourceIdx := SrcIdx));
+      NodeToStep[NodeIdx] := I;
+      ArrayList.Append(var LoadSteps, I);
+      if Widening then
+        WidenedLoad[D] := NodeIdx;
+      else
+        RegToNode[D] := NodeIdx;
+      end if;
+    elsif Step.Kind = Op.Convert then
+      if (D < 0) or (ElemType <> Types.TypeFloat64)
+        or (Step.InputStorage <> Types.TypeFloat32) or (Step.Storage <> Types.TypeFloat64)
+      then
+        return Empty;
+      end if;
+      const SrcReg: int64 := ResolveCopy(CopyOf, Step.Inputs[0]);
+      if WidenedLoad[SrcReg] < 0 then
+        return Empty;
+      end if;
+
+      RegToNode[D] := WidenedLoad[SrcReg];
+    elsif Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.FloatAbs] then
+      if D < 0 then
+        return Empty;
+      end if;
+
+      if Graph.RegisterTypes[D] = Types.TypeInt64 then
+        continue;
+      end if;
+
+      if Graph.RegisterTypes[D] <> ElemType then
+        return Empty;
+      end if;
+
+      if (Step.Kind = Op.FloatAbs) and (ElemType <> Types.TypeFloat64) then
+        return Empty;
+      end if;
+
+      const LeftId: int64 := ResolveCopy(CopyOf, Step.Inputs[0]);
+      var LeftNode: int64 := RegToNode[LeftId];
+      if LeftNode < 0 then
+        if InBody[LeftId] and not HasConst[LeftId] then
+          return Empty;
+        end if;
+
+        LeftNode := FindOrAddBroadcast(F, HasConst, ConstVals, var Nodes, LeftId);
+        if LeftNode < 0 then
+          return Empty;
+        end if;
+      end if;
+
+      var RightNode: int64 := -1;
+      if Step.Kind in [Op.Add, Op.Sub, Op.Mul] then
+        const RightId: int64 := ResolveCopy(CopyOf, Step.Inputs[1]);
+        RightNode := RegToNode[RightId];
+        if RightNode < 0 then
+          if InBody[RightId] and not HasConst[RightId] then
+            return Empty;
+          end if;
+
+          RightNode := FindOrAddBroadcast(F, HasConst, ConstVals, var Nodes, RightId);
+          if RightNode < 0 then
+            return Empty;
+          end if;
+        end if;
+      else
+        const MaskBits: uint64 := if Step.Kind = Op.Neg then
+          if ElemType = Types.TypeFloat64 then
+            cast $8000000000000000 as uint64
+          else
+            cast $80000000 as uint64
+          end if
+        else
+          cast $7fffffffffffffff as uint64
+        end if;
+        RightNode := FindOrAddConstBroadcast(var Nodes, MaskBits);
+        if RightNode < 0 then
+          return Empty;
+        end if;
+      end if;
+
+      if ArrayList.Length(Nodes) >= MaxNodes then
+        return Empty;
+      end if;
+      const NKind: uint64 := case Step.Kind of
+        when Op.Add: NodeAdd;
+        when Op.Sub: NodeSub;
+        when Op.Mul: NodeMul;
+        when Op.Neg: NodeNeg;
+        else NodeAbs;
+      end case;
+      const NodeIdx: int64 := ArrayList.Length(Nodes);
+      ArrayList.Append(var Nodes, DagNode(Kind := NKind, Left := LeftNode, Right := RightNode));
+      NodeToStep[NodeIdx] := I;
+      RegToNode[D] := NodeIdx;
+      if Step.Kind in [Op.Add, Op.Sub, Op.Mul] then
+        ArrayList.Append(var FloatOpSteps, I);
+      end if;
+    elsif Step.Kind = Op.SlotLoad then
+      if (DstSlot < 0) or (cast Step.Aux0 as int64 <> DstSlot) then
+        return Empty;
+      end if;
+    end if;
+  end for;
+
+  // Reject any unused index offset arithmetic that might trap in scalar.
+  for I: int64 := 0 to RegCount - 1 do
+    if IsOffset[I] and not OffUsed[I] then
+      return Empty;
+    end if;
+  end for;
+
+  const StoreReg: int64 := ResolveCopy(CopyOf, Rep.Inputs[2]);
+  var ResultNode: int64 := RegToNode[StoreReg];
+  if ResultNode < 0 then
+    if InBody[StoreReg] and not HasConst[StoreReg] then
+      return Empty;
+    end if;
+
+    ResultNode := FindOrAddBroadcast(F, HasConst, ConstVals, var Nodes, StoreReg);
+    if ResultNode < 0 then
+      return Empty;
+    end if;
+  end if;
+
+  // Verify every trapping float operation and array read in Body feeds ResultNode.
+  const NodeCount: int64 := ArrayList.Length(Nodes);
+  var NodeArr: array of DagNode := ArrayList.Finish(Nodes);
+  var LiveNode: array of boolean := array.CreateFilled(NodeCount, false);
+  LiveNode[ResultNode] := true;
+  for I: int64 := NodeCount - 1 downto 0 do
+    if LiveNode[I] then
+      if NodeArr[I].Left >= 0 then
+        LiveNode[NodeArr[I].Left] := true;
+      end if;
+
+      if NodeArr[I].Right >= 0 then
+        LiveNode[NodeArr[I].Right] := true;
+      end if;
+    end if;
+  end for;
+
+  var StepReached: array of boolean := array.CreateFilled(Body.Operations.Length(), false);
+  var HasTrapping: boolean := false;
+  for I: int64 := 0 to NodeCount - 1 do
+    if LiveNode[I] then
+      if NodeToStep[I] >= 0 then
+        StepReached[NodeToStep[I]] := true;
+      end if;
+
+      if NodeArr[I].Kind in [NodeAdd, NodeSub, NodeMul] then
+        HasTrapping := true;
+      end if;
+    end if;
+  end for;
+
+  for K: int64 := 0 to ArrayList.Length(FloatOpSteps) - 1 do
+    if not StepReached[ArrayList.Get(FloatOpSteps, K)] then
+      return Empty;
+    end if;
+  end for;
+
+  for K: int64 := 0 to ArrayList.Length(LoadSteps) - 1 do
+    if not StepReached[ArrayList.Get(LoadSteps, K)] then
+      return Empty;
+    end if;
+  end for;
+
+  // Reject any WidenedLoad whose float32 value was also used directly without Convert.
+  for I: int64 := 0 to BodyOpLimit - 1 do
+    const Step: Machine.Instruction := Body.Operations[I];
+    if Step.Kind <> Op.Convert then
+      for Id: int64 in Step.Inputs do
+        if (Id >= 0) and (WidenedLoad[ResolveCopy(CopyOf, Id)] >= 0) then
+          return Empty;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  AllocateNodeRegs(var NodeArr, ResultNode);
+  return LoopPlan(
+    Valid := true,
+    BodyIdx := BodyIdx,
+    BackEdgeIdx := BackEdgeIdx,
+    BottomTested := BottomTested,
+    IdxReg := IdxReg,
+    LimitReg := LimitReg,
+    Inclusive := Inclusive,
+    ElemType := ElemType,
+    ElemWidth := ElemWidth,
+    DstReg := DstReg,
+    DstSlot := DstSlot,
+    Sources := ArrayList.Finish(Sources),
+    Nodes := NodeArr,
+    ResultNode := ResultNode,
+    HasTrapping := HasTrapping
+  );
+end function;
+
+procedure Patch32(State: Mem.Address; Site: uint64; Target: uint64);
+begin
+  if not Code.HasFailed(State) then
+    Buffer.Put32(
+      Code.Output(State),
+      Site,
+      Code.Bits(cast Target as int64 - cast Site as int64 - 4)
+    );
+  end if;
+end procedure;
+
+procedure EmitJcc32(State: Mem.Address; Cond: uint8; var Fixups: ArrayList.Buffer of uint64);
+begin
+  Code.EmitBytes(State, [$0f, Cond]);
+  ArrayList.Append(var Fixups, Code.Here(State));
+  Code.Emit32(State, cast 0 as uint64);
+end procedure;
+
+procedure EmitSubRsp(State: Mem.Address; Amount: uint64);
+begin
+  // sub rsp, imm32
+  Code.EmitBytes(State, [$48, $81, $ec]);
+  Code.Emit32(State, Amount);
+end procedure;
+
+procedure EmitAddRsp(State: Mem.Address; Amount: uint64);
+begin
+  // add rsp, imm32
+  Code.EmitBytes(State, [$48, $81, $c4]);
+  Code.Emit32(State, Amount);
+end procedure;
+
+procedure EmitStackLoad64(State: Mem.Address; Reg: uint64; Offset: uint64);
+begin
+  // mov reg, [rsp + disp32]
+  Code.Emit(State, cast $48 as uint64 or ((Reg shr cast 3 as uint64) shl cast 2 as uint64));
+  Code.Emit(State, cast $8b as uint64);
+  Code.Emit(State, cast $84 as uint64 or ((Reg and cast 7 as uint64) shl cast 3 as uint64));
+  Code.Emit(State, cast $24 as uint64);
+  Code.Emit32(State, Offset);
+end procedure;
+
+procedure EmitStackStore64(State: Mem.Address; Reg: uint64; Offset: uint64);
+begin
+  // mov [rsp + disp32], reg
+  Code.Emit(State, cast $48 as uint64 or ((Reg shr cast 3 as uint64) shl cast 2 as uint64));
+  Code.Emit(State, cast $89 as uint64);
+  Code.Emit(State, cast $84 as uint64 or ((Reg and cast 7 as uint64) shl cast 3 as uint64));
+  Code.Emit(State, cast $24 as uint64);
+  Code.Emit32(State, Offset);
+end procedure;
+
+procedure EmitVex(
+  State: Mem.Address;
+  Map: uint64;
+  BaseHigh: boolean;
+  Vvvv: int64;
+  L256: boolean;
+  Pp: uint64;
+  Opcode: uint8
+);
+begin
+  const B1: uint8 := cast (cast $c0 as uint64 or (if BaseHigh then
+    cast 0 as uint64
+  else
+    cast $20 as uint64
+  end if) or (Map and cast 31 as uint64)) as uint8;
+  const V: uint64 := (not cast Vvvv as uint64) and cast 15 as uint64;
+  const B2: uint8 := cast ((V shl cast 3 as uint64)
+    or (if L256 then
+    cast 4 as uint64
+  else
+    cast 0 as uint64
+  end if)
+    or (Pp and cast 3 as uint64)) as uint8;
+  Code.EmitBytes(State, [$c4, B1, B2, Opcode]);
+end procedure;
+
+procedure EmitVecSpillStore(State: Mem.Address; Avx: boolean; Reg: int64; SlotOffset: uint64);
+begin
+  if Avx then
+    // vmovdqu [rsp + disp32], ymm_reg
+    EmitVex(State, 1, false, 0, true, 2, $7f);
+  else
+    // movdqu [rsp + disp32], xmm_reg
+    Code.EmitBytes(State, [$f3, $0f, $7f]);
+  end if;
+
+  Code.EmitBytes(State, [cast ($84 or (Reg shl 3)) as uint8, $24]);
+  Code.Emit32(State, SlotOffset);
+end procedure;
+
+procedure EmitVecSpillLoad(State: Mem.Address; Avx: boolean; Reg: int64; SlotOffset: uint64);
+begin
+  if Avx then
+    // vmovdqu ymm_reg, [rsp + disp32]
+    EmitVex(State, 1, false, 0, true, 2, $6f);
+  else
+    // movdqu xmm_reg, [rsp + disp32]
+    Code.EmitBytes(State, [$f3, $0f, $6f]);
+  end if;
+
+  Code.EmitBytes(State, [cast ($84 or (Reg shl 3)) as uint8, $24]);
+  Code.Emit32(State, SlotOffset);
+end procedure;
+
+// Broadcast the 64-bit or 32-bit scalar bits in RAX into vector register Reg (XMM/YMM).
+procedure EmitBroadcastRax(State: Mem.Address; Avx: boolean; IsF64: boolean; Reg: int64);
+begin
+  if Avx then
+    if IsF64 then
+      // vmovq xmm_reg, rax (VEX.128.66.0F.W1 6E /r)
+      Code.EmitBytes(State, [$c4, $e1, $f9, $6e, cast ($c0 or (Reg shl 3)) as uint8]);
+      // vbroadcastsd ymm_reg, xmm_reg (VEX.256.66.0F38.W0 19 /r)
+      EmitVex(State, 2, false, 0, true, 1, $19);
+      Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
+    else
+      // vmovd xmm_reg, eax (VEX.128.66.0F.W0 6E /r)
+      EmitVex(State, 1, false, 0, false, 1, $6e);
+      Code.Emit(State, cast ($c0 or (Reg shl 3)) as uint64);
+      // vbroadcastss ymm_reg, xmm_reg (VEX.256.66.0F38.W0 18 /r)
+      EmitVex(State, 2, false, 0, true, 1, $18);
+      Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
+    end if;
+  else
+    if IsF64 then
+      // movq xmm_reg, rax; unpcklpd xmm_reg, xmm_reg (pure SSE2)
+      Code.EmitBytes(State, [$66, $48, $0f, $6e, cast ($c0 or (Reg shl 3)) as uint8]);
+      Code.EmitBytes(State, [$66, $0f, $14, cast ($c0 or (Reg shl 3) or Reg) as uint8]);
+    else
+      // movd xmm_reg, eax; shufps xmm_reg, xmm_reg, 0 (pure SSE/SSE2)
+      Code.EmitBytes(State, [$66, $0f, $6e, cast ($c0 or (Reg shl 3)) as uint8]);
+      Code.EmitBytes(State, [$0f, $c6, cast ($c0 or (Reg shl 3) or Reg) as uint8, $00]);
+    end if;
+  end if;
+end procedure;
+
+// Load vector from [BaseReg + RAX * Width] into Reg. Widen float32->float64 when needed.
+procedure EmitVecLoadIndexed(
+  State: Mem.Address;
+  Avx: boolean;
+  IsF64: boolean;
+  SrcWidth: uint64;
+  BaseReg: uint64;
+  Reg: int64
+);
+begin
+  const ScaleBits: uint64 := if SrcWidth = cast 8 as uint64 then
+    cast $c0 as uint64
+  else
+    cast $80 as uint64
+  end if;
+  const ModRm: uint8 := cast ($04 or (Reg shl 3)) as uint8;
+  const Sib: uint8 := cast (ScaleBits or (BaseReg and cast 7 as uint64)) as uint8;
+  const BaseHigh: boolean := BaseReg >= cast 8 as uint64;
+  if IsF64 and (SrcWidth = cast 4 as uint64) then
+    if Avx then
+      // vmovups xmm_reg, [base + rax*4]; vcvtps2pd ymm_reg, xmm_reg
+      EmitVex(State, 1, BaseHigh, 0, false, 0, $10);
+      Code.EmitBytes(State, [ModRm, Sib]);
+      EmitVex(State, 1, false, 0, true, 0, $5a);
+      Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
+    else
+      // movq xmm_reg, [base + rax*4]; cvtps2pd xmm_reg, xmm_reg
+      Code.Emit(State, cast $f3 as uint64);
+      if BaseHigh then
+        Code.Emit(State, cast $41 as uint64);
+      end if;
+
+      Code.EmitBytes(State, [$0f, $7e, ModRm, Sib]);
+      Code.EmitBytes(State, [$0f, $5a, cast ($c0 or (Reg shl 3) or Reg) as uint8]);
+    end if;
+
+    return;
+  end if;
+
+  if Avx then
+    EmitVex(
+      State, 1, BaseHigh, 0, true, if IsF64 then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if, $10
+    );
+    Code.EmitBytes(State, [ModRm, Sib]);
+  else
+    if IsF64 then
+      Code.Emit(State, cast $66 as uint64);
+    end if;
+
+    if BaseHigh then
+      Code.Emit(State, cast $41 as uint64);
+    end if;
+
+    Code.EmitBytes(State, [$0f, $10, ModRm, Sib]);
+  end if;
+end procedure;
+
+procedure EmitVecStoreIndexed(
+  State: Mem.Address;
+  Avx: boolean;
+  IsF64: boolean;
+  BaseReg: uint64;
+  Reg: int64
+);
+begin
+  const ScaleBits: uint64 := if IsF64 then
+    cast $c0 as uint64
+  else
+    cast $80 as uint64
+  end if;
+  const ModRm: uint8 := cast ($04 or (Reg shl 3)) as uint8;
+  const Sib: uint8 := cast (ScaleBits or (BaseReg and cast 7 as uint64)) as uint8;
+  const BaseHigh: boolean := BaseReg >= cast 8 as uint64;
+  if Avx then
+    EmitVex(
+      State, 1, BaseHigh, 0, true, if IsF64 then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if, $11
+    );
+    Code.EmitBytes(State, [ModRm, Sib]);
+  else
+    if IsF64 then
+      Code.Emit(State, cast $66 as uint64);
+    end if;
+
+    if BaseHigh then
+      Code.Emit(State, cast $41 as uint64);
+    end if;
+
+    Code.EmitBytes(State, [$0f, $11, ModRm, Sib]);
+  end if;
+end procedure;
+
+procedure EmitVecMove(State: Mem.Address; Avx: boolean; Dst: int64; Src: int64);
+begin
+  if Dst = Src then
+    return;
+  end if;
+
+  if Avx then
+    // vmovapd ymm_dst, ymm_src
+    EmitVex(State, 1, false, 0, true, 1, $28);
+    Code.Emit(State, cast ($c0 or (Dst shl 3) or Src) as uint64);
+  else
+    // movapd xmm_dst, xmm_src
+    Code.EmitBytes(State, [$66, $0f, $28, cast ($c0 or (Dst shl 3) or Src) as uint8]);
+  end if;
+end procedure;
+
+procedure EmitVecBinary(
+  State: Mem.Address;
+  Avx: boolean;
+  IsF64: boolean;
+  OpByte: uint8;
+  Dst: int64;
+  Left: int64;
+  Right: int64
+);
+begin
+  if Avx then
+    EmitVex(
+      State, 1, false, Left, true, if IsF64 then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if, OpByte
+    );
+    Code.Emit(State, cast ($c0 or (Dst shl 3) or Right) as uint64);
+  else
+    if Dst <> Left then
+      EmitVecMove(State, false, Dst, Left);
+    end if;
+
+    if IsF64 then
+      Code.Emit(State, cast $66 as uint64);
+    end if;
+
+    Code.EmitBytes(State, [$0f, OpByte, cast ($c0 or (Dst shl 3) or Right) as uint8]);
+  end if;
+end procedure;
+
+// Emit the runtime CPUID + XGETBV probe. Input: none. Output in RAX: 2 = SSE2, 3 = AVX2.
+procedure EmitCpuProbe(State: Mem.Address);
+begin
+  // push rbx
+  Code.Emit(State, cast $53 as uint64);
+  // mov eax, 1; cpuid
+  Code.EmitBytes(State, [$b8, $01, $00, $00, $00, $0f, $a2]);
+  // and ecx, 0x18000000 (OSXSAVE | AVX); cmp ecx, 0x18000000; jne sse2
+  Code.EmitBytes(
+    State,
+    [$81, $e1, $00, $00, $00, $18, $81, $f9, $00, $00, $00, $18, $0f, $85]
+  );
+  const NoAvx: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  // xor ecx, ecx; xgetbv; and eax, 6; cmp eax, 6; jne sse2
+  Code.EmitBytes(State, [$31, $c9, $0f, $01, $d0, $83, $e0, $06, $83, $f8, $06, $0f, $85]);
+  const NoOsState: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  // mov eax, 7; xor ecx, ecx; cpuid; test ebx, 0x20 (AVX2); jz sse2
+  Code.EmitBytes(State, [$b8, $07, $00, $00, $00, $31, $c9, $0f, $a2, $f6, $c3, $20, $0f, $84]);
+  const NoAvx2: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  // mov eax, 3 (AVX2); jmp done
+  Code.EmitBytes(State, [$b8, $03, $00, $00, $00, $eb, $05]);
+  const SseSite: uint64 := Code.Here(State);
+  // mov eax, 2 (SSE2)
+  Code.EmitBytes(State, [$b8, $02, $00, $00, $00]);
+  // pop rbx
+  Code.Emit(State, cast $5b as uint64);
+  Patch32(State, NoAvx, SseSite);
+  Patch32(State, NoOsState, SseSite);
+  Patch32(State, NoAvx2, SseSite);
+end procedure;
+
+procedure EmitVectorKernel(
+  F: Frame.Layout;
+  Plan: LoopPlan;
+  Avx: boolean;
+  var ExitFixups: ArrayList.Buffer of uint64
+);
+begin
+  const State: Mem.Address := F.State;
+  const IsF64: boolean := Plan.ElemType = Types.TypeFloat64;
+  const Lanes: uint64 := if Avx then
+    if IsF64 then
+      cast 4 as uint64
+    else
+      cast 8 as uint64
+    end if
+  else
+    if IsF64 then
+      cast 2 as uint64
+    else
+      cast 4 as uint64
+    end if
+  end if;
+
+  // RDX = (Count div Lanes) * Lanes
+  EmitStackLoad64(State, Encoding.Rdx, SlotCount);
+  Encoding.ImmediateOp(State, 4, Encoding.Rdx, not (Lanes - cast 1 as uint64));
+
+  // Preload exponent mask into XMM5/YMM5 and invariant broadcasts once outside the loop.
+  if Plan.HasTrapping then
+    Encoding.Immediate(
+      State, Encoding.Rax, if IsF64 then
+        cast $7ff0000000000000 as uint64
+      else
+        cast $7f800000 as uint64
+      end if
+    );
+    EmitBroadcastRax(State, Avx, IsF64, 5);
+  end if;
+
+  for I: int64 := 0 to Plan.Nodes.Length() - 1 do
+    const Node: DagNode := Plan.Nodes[I];
+    if Node.Kind = NodeBroadcast then
+      if Node.HasBits then
+        Encoding.Immediate(State, Encoding.Rax, Node.Bits);
+      else
+        Frame.LoadValue(F, Encoding.Rax, Node.ScalarId);
+      end if;
+
+      const Target: int64 := if Node.Reg >= 0 then
+        Node.Reg
+      else
+        4
+      end if;
+      EmitBroadcastRax(State, Avx, IsF64, Target);
+      if Node.Reg < 0 then
+        EmitVecSpillStore(State, Avx, 4, SlotDag + cast I as uint64 * cast 32 as uint64);
+      end if;
+    end if;
+  end for;
+
+  // R8 = DstBase, R9 = Src1Base (when present), RAX = K = 0.
+  EmitStackLoad64(State, Encoding.R8, SlotBases);
+  if Plan.Sources.Length() > 1 then
+    EmitStackLoad64(State, Encoding.R9, SlotBases + cast 8 as uint64);
+  end if;
+
+  Encoding.Zero(State, Encoding.Rax);
+  const LoopTop: uint64 := Code.Here(State);
+
+  for I: int64 := 0 to Plan.Nodes.Length() - 1 do
+    const Node: DagNode := Plan.Nodes[I];
+    if Node.Kind = NodeBroadcast then
+      continue;
+    end if;
+
+    const Target: int64 := if Node.Reg >= 0 then
+      Node.Reg
+    else
+      4
+    end if;
+    if Node.Kind = NodeLoad then
+      const SIdx: int64 := Node.SourceIdx;
+      var BaseReg: uint64 := Encoding.R8;
+      if SIdx = 1 then
+        BaseReg := Encoding.R9;
+      elsif SIdx > 1 then
+        EmitStackLoad64(State, Encoding.Rcx, SlotBases + cast SIdx as uint64 * cast 8 as uint64);
+        BaseReg := Encoding.Rcx;
+      end if;
+
+      EmitVecLoadIndexed(State, Avx, IsF64, Plan.Sources[SIdx].Width, BaseReg, Target);
+    else
+      const LeftNode: DagNode := Plan.Nodes[Node.Left];
+      const RightNode: DagNode := Plan.Nodes[Node.Right];
+      var LReg: int64 := LeftNode.Reg;
+      var RReg: int64 := RightNode.Reg;
+      if LReg < 0 then
+        EmitVecSpillLoad(
+          State,
+          Avx,
+          Target,
+          SlotDag + cast Node.Left as uint64 * cast 32 as uint64
+        );
+        LReg := Target;
+      end if;
+
+      if RReg < 0 then
+        EmitVecSpillLoad(State, Avx, 4, SlotDag + cast Node.Right as uint64 * cast 32 as uint64);
+        RReg := 4;
+      end if;
+
+      const OpByte: uint8 := if Node.Kind = NodeAdd then
+        $58
+      elsif Node.Kind = NodeSub then
+        $5c
+      elsif Node.Kind = NodeMul then
+        $59
+      elsif Node.Kind = NodeNeg then
+        $57
+      else
+        $54
+      end if;
+      // In SSE2 (2-address), if Target == RReg and Target != LReg, copy RReg to scratch 4 first.
+      if not Avx and (Target = RReg) and (Target <> LReg) then
+        EmitVecMove(State, false, 4, RReg);
+        RReg := 4;
+      end if;
+
+      EmitVecBinary(State, Avx, IsF64, OpByte, Target, LReg, RReg);
+    end if;
+
+    if Node.Reg < 0 then
+      EmitVecSpillStore(State, Avx, Target, SlotDag + cast I as uint64 * cast 32 as uint64);
+    end if;
+  end for;
+
+  // Materialize result register for finite check and store.
+  var ResReg: int64 := Plan.Nodes[Plan.ResultNode].Reg;
+  if ResReg < 0 then
+    EmitVecSpillLoad(
+      State, Avx, 0, SlotDag + cast Plan.ResultNode as uint64 * cast 32 as uint64
+    );
+    ResReg := 0;
+  end if;
+
+  var ReplayJump: uint64 := 0;
+  if Plan.HasTrapping then
+    // Check exponent bits == all ones in any lane before writing Dst.
+    if Avx then
+      EmitVecBinary(State, true, IsF64, $54, 4, ResReg, 5);
+      EmitVex(
+        State, 1, false, 4, true, if IsF64 then
+          cast 1 as uint64
+        else
+          cast 0 as uint64
+        end if, $c2
+      );
+      Code.EmitBytes(State, [cast ($c0 or (4 shl 3) or 5) as uint8, $00]);
+      EmitVex(
+        State, 1, false, 0, true, if IsF64 then
+          cast 1 as uint64
+        else
+          cast 0 as uint64
+        end if, $50
+      );
+      Code.Emit(State, cast ($c8 or 4) as uint64);
+    else
+      EmitVecMove(State, false, 4, ResReg);
+      EmitVecBinary(State, false, IsF64, $54, 4, 4, 5);
+      if IsF64 then
+        Code.EmitBytes(State, [$66, $0f, $c2, $e5, $00, $66, $0f, $50, $cc]);
+      else
+        Code.EmitBytes(State, [$0f, $c2, $e5, $00, $0f, $50, $cc]);
+      end if;
+    end if;
+
+    // test ecx, ecx; jnz replay (replay from untouched Dst[Start + K]!)
+    Code.EmitBytes(State, [$85, $c9, $0f, $85]);
+    ReplayJump := Code.Here(State);
+    Code.Emit32(State, cast 0 as uint64);
+  end if;
+
+  EmitVecStoreIndexed(State, Avx, IsF64, Encoding.R8, ResReg);
+  // add rax, Lanes; cmp rax, rdx; jb LoopTop
+  Code.EmitBytes(State, [$48, $83, $c0, cast Lanes as uint8, $48, $39, $d0, $0f, $82]);
+  const BackSite: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Patch32(State, BackSite, LoopTop);
+
+  const DoneSite: uint64 := Code.Here(State);
+  if Plan.HasTrapping then
+    Patch32(State, ReplayJump, DoneSite);
+  end if;
+
+  if Avx then
+    // vzeroupper before returning to SSE2/scalar code.
+    Code.EmitBytes(State, [$c5, $f8, $77]);
+  end if;
+
+  Code.Emit(State, cast $e9 as uint64);
+  ArrayList.Append(var ExitFixups, Code.Here(State));
+  Code.Emit32(State, cast 0 as uint64);
+end procedure;
+
+// Emit a vectorized SSE2/AVX2 fast path before scalar loop header H when proven safe.
+// Return the loop body block index on success, or -1 when leaving the loop scalar.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; H: int64): int64;
+begin
+  const Plan: LoopPlan := Analyze(F, Graph, H);
+  if not Plan.Valid then
+    return -1;
+  end if;
+
+  const State: Mem.Address := F.State;
+  const IsF64: boolean := Plan.ElemType = Types.TypeFloat64;
+  const MinSseLanes: uint64 := if IsF64 then
+    cast 2 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  const MinAvxLanes: uint64 := MinSseLanes * cast 2 as uint64;
+
+  // Fast scalar bypass before allocating scratch space: load TaskStateSimd.
+  Encoding.Address(State, Encoding.Rax, Code.TargetExecutionCells, cast 0 as uint64);
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Rax, Layout.TaskStateSimd);
+  Code.EmitBytes(State, [$48, $83, $f8, $01, $0f, $84]);
+  const ScalarBypass: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  EmitSubRsp(State, ScratchBytes);
+  var BailFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
+
+  // Lazy CPUID + XGETBV probe when TaskStateSimd == 0.
+  Code.EmitBytes(State, [$48, $85, $c0, $0f, $85]);
+  const HaveSimd: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  EmitCpuProbe(State);
+  Encoding.Address(State, Encoding.Rcx, Code.TargetExecutionCells, cast 0 as uint64);
+  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, Encoding.Rcx, Layout.TaskStateSimd);
+  Patch32(State, HaveSimd, Code.Here(State));
+  EmitStackStore64(State, Encoding.Rax, SlotSimdMode);
+
+  // Verify default MXCSR rounding/FTZ/DAZ when foreign code can alter MXCSR.
+  if NeedsFloatEnvironment(State) then
+    // stmxcsr [rsp + SlotMxcsr]; mov eax, [rsp + SlotMxcsr]; and eax, 0xffc0; cmp eax, 0x1f80; jne bail
+    Code.EmitBytes(State, [$0f, $ae, $5c, $24, cast SlotMxcsr as uint8]);
+    Code.EmitBytes(State, [$8b, $44, $24, cast SlotMxcsr as uint8]);
+    Code.EmitBytes(State, [$25, $c0, $ff, $00, $00, $3d, $80, $1f, $00, $00]);
+    EmitJcc32(State, $85, var BailFixups);
+  end if;
+
+  // Guard 3: trip count (overflow-safe signed to unsigned difference).
+  Frame.LoadValue(F, Encoding.Rax, Plan.IdxReg);
+  EmitStackStore64(State, Encoding.Rax, SlotStartIdx);
+  Frame.LoadValue(F, Encoding.Rcx, Plan.LimitReg);
+  // cmp rax, rcx
+  Code.EmitBytes(State, [$48, $39, $c8]);
+  if Plan.BottomTested then
+    // Leave at least one iteration for the bottom-tested scalar body: MaxVec = Limit - Start.
+    EmitJcc32(State, $8d, var BailFixups); // jge bail (need Start < Limit -> Count >= 2)
+    Code.EmitBytes(State, [$48, $29, $c1]); // sub rcx, rax -> RCX = Limit - Start = Count - 1
+  elsif Plan.Inclusive then
+    EmitJcc32(State, $8f, var BailFixups); // jg bail
+    Code.EmitBytes(State, [$48, $29, $c1]); // sub rcx, rax
+    Code.EmitBytes(State, [$48, $83, $f9, $ff]); // cmp rcx, -1
+    EmitJcc32(State, $84, var BailFixups); // je bail
+    Code.EmitBytes(State, [$48, $ff, $c1]); // inc rcx
+  else
+    EmitJcc32(State, $8d, var BailFixups); // jge bail
+    Code.EmitBytes(State, [$48, $29, $c1]); // sub rcx, rax
+  end if;
+
+  // Require Count >= MinSseLanes and Count <= 0x0fffffffffffffff.
+  Code.EmitBytes(State, [$48, $83, $f9, cast MinSseLanes as uint8]);
+  EmitJcc32(State, $82, var BailFixups); // jb bail
+  Encoding.Immediate(State, Encoding.Rdx, cast $0fffffffffffffff as uint64);
+  Code.EmitBytes(State, [$48, $39, $d1]); // cmp rcx, rdx
+  EmitJcc32(State, $87, var BailFixups); // ja bail
+  EmitStackStore64(State, Encoding.Rcx, SlotCount);
+
+  // Guard 4: Dst exclusivity (non-null, Exclusive bit 0, Strong <= 1 or Strong - 1 <= Drops, Weak == 0).
+  if Plan.DstReg >= 0 then
+    Frame.LoadValue(F, Encoding.R8, Plan.DstReg);
+  else
+    Frame.LoadSlot(F, Encoding.R8, cast Plan.DstSlot as uint64);
+  end if;
+
+  // test r8, r8; jz bail
+  Code.EmitBytes(State, [$4d, $85, $c0]);
+  EmitJcc32(State, $84, var BailFixups);
+  // test byte [r8 + ObjectExclusive], 1; jz bail
+  Code.EmitBytes(State, [$41, $f6, $80]);
+  Code.Emit32(State, Layout.ObjectExclusive);
+  Code.Emit(State, cast 1 as uint64);
+  EmitJcc32(State, $84, var BailFixups);
+  // mov rax, [r8 + ObjectStrong]; cmp rax, 1; jbe strong_ok; dec rax; cmp rax, [r8 + ObjectDrops]; ja bail
+  Code.EmitBytes(State, [$49, $8b, $80]);
+  Code.Emit32(State, Layout.ObjectStrong);
+  Code.EmitBytes(State, [$48, $83, $f8, $01, $76, $10, $48, $ff, $c8, $49, $3b, $80]);
+  Code.Emit32(State, Layout.ObjectDrops);
+  EmitJcc32(State, $87, var BailFixups);
+  // cmp byte [r8 + ObjectWeak], 0; jne bail
+  Code.EmitBytes(State, [$41, $80, $b8]);
+  Code.Emit32(State, Layout.ObjectWeak);
+  Code.Emit(State, cast 0 as uint64);
+  EmitJcc32(State, $85, var BailFixups);
+
+  // Guard 5 & 6: range bounds, aliasing, and base pointers for Dst and every source array.
+  const DstAcc: ArrayAccess := Plan.Sources[0];
+  for S: int64 := 0 to Plan.Sources.Length() - 1 do
+    const Acc: ArrayAccess := Plan.Sources[S];
+    if Acc.IsDst then
+      Encoding.Move(State, Encoding.Rcx, Encoding.R8);
+    else
+      Frame.LoadValue(F, Encoding.Rcx, Acc.ArrId);
+      // test rcx, rcx; jz bail
+      Code.EmitBytes(State, [$48, $85, $c9]);
+      EmitJcc32(State, $84, var BailFixups);
+      const DifferentOffset: boolean := (Acc.HasOffset <> DstAcc.HasOffset)
+        or (Acc.OffsetId <> DstAcc.OffsetId) or (Acc.OffsetNeg <> DstAcc.OffsetNeg);
+      if DifferentOffset or (Acc.Width <> Plan.ElemWidth) then
+        // cmp rcx, r8; je bail
+        Code.EmitBytes(State, [$4c, $39, $c1]);
+        EmitJcc32(State, $84, var BailFixups);
+      end if;
+    end if;
+
+    EmitStackLoad64(State, Encoding.Rax, SlotStartIdx);
+    if Acc.HasOffset then
+      Frame.LoadValue(F, Encoding.Rdx, Acc.OffsetId);
+      if Acc.OffsetNeg then
+        Code.EmitBytes(State, [$48, $29, $d0]); // sub rax, rdx
+      else
+        Code.EmitBytes(State, [$48, $01, $d0]); // add rax, rdx
+      end if;
+
+      EmitJcc32(State, $80, var BailFixups); // jo bail
+    end if;
+
+    // FirstIdx >= 0
+    Code.EmitBytes(State, [$48, $85, $c0]);
+    EmitJcc32(State, $88, var BailFixups); // js bail
+    // LastIdxExcl = FirstIdx + Count <= Arr.Length
+    Encoding.Move(State, Encoding.Rdx, Encoding.Rax);
+    // add rdx, [rsp + SlotCount]; jc bail
+    Code.EmitBytes(State, [$48, $03, $94, $24]);
+    Code.Emit32(State, SlotCount);
+    EmitJcc32(State, $82, var BailFixups); // jc bail
+    // cmp rdx, [rcx + Layout.ObjectLength]; ja bail
+    Code.EmitBytes(State, [$48, $3b, $51, cast Layout.ObjectLength as uint8]);
+    EmitJcc32(State, $87, var BailFixups); // ja bail
+
+    // BasePtr = rcx + rax * Width + ObjectFields
+    const ScaleByte: uint8 := if Acc.Width = cast 8 as uint64 then
+      $c1
+    else
+      $81
+    end if;
+    Code.EmitBytes(State, [$48, $8d, $44, ScaleByte, cast Layout.ObjectFields as uint8]);
+    EmitStackStore64(State, Encoding.Rax, SlotBases + cast S as uint64 * cast 8 as uint64);
+  end for;
+
+  var ExitFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
+
+  // Select AVX2 when SimdMode == 3 and Count >= MinAvxLanes.
+  EmitStackLoad64(State, Encoding.Rax, SlotSimdMode);
+  Code.EmitBytes(State, [$48, $83, $f8, $03, $0f, $85]);
+  const NotAvxMode: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  EmitStackLoad64(State, Encoding.Rcx, SlotCount);
+  Code.EmitBytes(State, [$48, $83, $f9, cast MinAvxLanes as uint8, $0f, $82]);
+  const TooShortForAvx: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  EmitVectorKernel(F, Plan, true, var ExitFixups);
+
+  const SseEntry: uint64 := Code.Here(State);
+  Patch32(State, NotAvxMode, SseEntry);
+  Patch32(State, TooShortForAvx, SseEntry);
+  EmitVectorKernel(F, Plan, false, var ExitFixups);
+
+  // Update IdxReg = StartIdx + K before entering scalar tail or scalar replay.
+  const ExitUpdate: uint64 := Code.Here(State);
+  for K: int64 := 0 to ArrayList.Length(ExitFixups) - 1 do
+    Patch32(State, ArrayList.Get(ExitFixups, K), ExitUpdate);
+  end for;
+
+  // add rax, [rsp + SlotStartIdx]
+  Code.EmitBytes(State, [$48, $03, $84, $24]);
+  Code.Emit32(State, SlotStartIdx);
+  const IdxPhys: int64 := F.ValueReg[Plan.IdxReg];
+  if IdxPhys >= 0 then
+    Encoding.Move(State, cast IdxPhys as uint64, Encoding.Rax);
+  else
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Frame.ValueOffset(F, Plan.IdxReg));
+  end if;
+
+  const BailSite: uint64 := Code.Here(State);
+  for K: int64 := 0 to ArrayList.Length(BailFixups) - 1 do
+    Patch32(State, ArrayList.Get(BailFixups, K), BailSite);
+  end for;
+
+  EmitAddRsp(State, ScratchBytes);
+  Patch32(State, ScalarBypass, Code.Here(State));
+  return Plan.BackEdgeIdx;
+end function;
+
+end unit;
+

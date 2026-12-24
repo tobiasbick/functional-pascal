@@ -77,6 +77,20 @@ begin
 end function;
 
 @Rt.Routine
+function SimdMode(): uint64;
+begin
+  const Buffer: Mem.Address := Mem.Stack(16);
+  const Length: uint64 := Environment.ReadAscii(Mem.Text('FPAS_SIMD'), Buffer, cast 16 as uint64);
+  if (Length = cast 6 as uint64) and Text.StartsWith(Buffer, Mem.Text('scalar')) then
+    return cast 1 as uint64;
+  elsif (Length = cast 4 as uint64) and Text.StartsWith(Buffer, Mem.Text('sse2')) then
+    return cast 2 as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
 procedure Start(Heap: Mem.Address; Storage: Mem.Address; Count: uint64; Values: Mem.Address);
 begin
   #if target.os = 'windows'
@@ -84,6 +98,7 @@ begin
   #endif
   Overflow.Install();
   Termination.Install();
+  ExecutionState.SetSimd(SimdMode());
   Mem.StoreU64(
     Storage, Layout.ProcessStats, if Policy.Configure(Heap) then
       cast 1 as uint64

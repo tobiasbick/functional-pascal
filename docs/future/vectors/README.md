@@ -1,7 +1,18 @@
 # Vectors, SIMD and GPU compute
 
-This proposal covers four phases. All phases are open. The names of new units and types are proposals.
-The [handbook](../../pascal/README.md) describes the available features.
+This proposal covers four phases. All four phases have been implemented and evaluated on x86-64 Windows; see the [consolidated results and decisions](results.md).
+The [handbook](../../pascal/README.md) describes the shipped features (`Std.Math.Linear`, native SIMD loop vectorization and audio mixer fast path).
+
+## Status
+
+| Phase | Status | Outcome |
+| --- | --- | --- |
+| 1. [Linear algebra](math.md) | Complete | Shipped `Std.Math.Linear` (`float64`, 80 routines), tests, example, benchmark and handbook docs |
+| 2. [Native storage and automatic SIMD](compiler.md) | Complete | Shipped SROA/inlining/MXCSR elision, inline `float32` SSE2 and SSE2/AVX2 loop vectorization; deferred inline record arrays |
+| 3. [Explicit CPU SIMD](simd.md) | Complete | Retained internal stereo audio fast path; omitted public `Std.Simd` and deferred primitive SIMD types |
+| 4. [Vulkan compute](compute.md) | Complete | Shipped internal `Std.Graphics.Vulkan.Compute*`, verified dispatches and particle direct draw; deferred public compute API and FPAS-to-SPIR-V backend |
+
+Linux x86-64 runs, physical audio endpoint underrun tests and Vulkan validation-layer runs remain open and are tracked in [results.md](results.md#open-and-untested-targets).
 
 ## Goals
 

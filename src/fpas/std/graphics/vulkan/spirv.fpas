@@ -377,17 +377,23 @@ begin
         else
           0
         end if;
-        const Extra: int64 := case Target of
-          when Stage.Vertex: 9;
-          when Stage.Fragment: 3;
-          when Stage.FragmentCover: 4;
+        const Channels: array of uint32 := case Target of
+          when Stage.Vertex: [cast 25 as uint32, 26, 27, 28, 45, 29, 30, 31, 46];
+          when Stage.Fragment: [cast 36 as uint32, 37, 38];
+          when Stage.FragmentCover: [cast 36 as uint32, 37, 38, 56];
         end case;
-        if Entry or (Count <> 7 + Extra) or (Code[At + 1] <> Model) or (Code[At + 2] <> 1)
-          or (Code[At + 3] <> $6e69616d) or (Code[At + 4] <> 0)
+        if Entry or (Count <> 7 + Channels.Length()) or (Code[At + 1] <> Model)
+          or (Code[At + 2] <> 1) or (Code[At + 3] <> $6e69616d) or (Code[At + 4] <> 0)
           or (Code[At + 5] <> 2) or (Code[At + 6] <> 3)
         then
           return false;
         end if;
+
+        for I: int64 := 0 to Channels.Length() - 1 do
+          if Code[At + 7 + I] <> Channels[I] then
+            return false;
+          end if;
+        end for;
 
         Entry := true;
       when ExecutionMode:

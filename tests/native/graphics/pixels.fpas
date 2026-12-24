@@ -246,7 +246,7 @@ begin
     Height,
     Quads.Background(Frame.Clear),
     function(Device: Driver.View): result of (boolean, V.VulkanError) begin
-      return Quads.Paint(Context, View, Frame.Quads);
+      return Quads.Paint(Context, View, Frame.Quads, 0.0);
     end function
   ).Unwrap();
   const Expected: int64 := if Capacity = 1 then

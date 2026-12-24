@@ -1,0 +1,918 @@
+// [Documentation](../../../../../docs/future/vectors/compute.md)
+
+unit Std.Graphics.Vulkan.Compute;
+
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
+uses Std.Graphics.Vulkan.Compute.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+
+// Scoped device or staging buffer allocation that releases itself on scope exit.
+public type OwnedBuffer = record
+  // Borrowed logical device view.
+  public Data: Driver.View;
+  // Pointer to the allocation slot.
+  public Slot: Memory.Slot;
+
+  release procedure Close(Self: OwnedBuffer);
+  begin
+    Memory.Drop(Self.Data, 'Buffer', Self.Slot);
+  end procedure;
+end record;
+
+// Native handles owned by one two-binding Vulkan compute pipeline.
+@C.Layout
+public type PipelineHandles = record
+  public SetLayout: uint64;
+  public Layout: uint64;
+  public Pool: uint64;
+  public SetA: uint64;
+  public SetB: uint64;
+  public Pipeline: uint64;
+  public Queries: uint64;
+end record;
+
+// Scoped compute pipeline with descriptor sets and optional GPU timestamp query pool.
+public type Pipeline = record
+  public Data: Driver.View;
+  public Handles: cpointer of PipelineHandles;
+  public LocalSize: int64;
+  public TimestampPeriodNs: float32;
+  public TimestampValidBits: uint32;
+
+  release procedure Close(Self: Pipeline);
+  begin
+    Resources.Drop(Self.Data, 'QueryPool', Self.Handles.Queries);
+    Resources.Drop(Self.Data, 'Pipeline', Self.Handles.Pipeline);
+    Resources.Drop(Self.Data, 'DescriptorPool', Self.Handles.Pool);
+    Resources.Drop(Self.Data, 'PipelineLayout', Self.Handles.Layout);
+    Resources.Drop(Self.Data, 'DescriptorSetLayout', Self.Handles.SetLayout);
+  end procedure;
+end record;
+
+// Outcome of Kernel 1 (AddOffset) including device timing and sentinel verification.
+public type OffsetReport = record
+  public Values: array of int32 := [];
+  public GpuNanoseconds: float64 := 0.0;
+  public SentinelsIntact: boolean := false;
+end record;
+
+@C.Layout
+type ModuleInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Bytes: uint64;
+  Code: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type StageInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Module: uint64;
+  Name: option of cpointer of C.Char;
+  Specialization: uint64;
+end record;
+
+@C.Layout
+type ComputePipelineInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Stage: StageInfo;
+  Layout: uint64;
+  BaseHandle: uint64;
+  BaseIndex: int32;
+end record;
+
+@C.Layout
+type BindingInfo = record
+  Index: uint32;
+  Kind: uint32;
+  Count: uint32;
+  Stages: uint32;
+  Immutable: uint64;
+end record;
+
+@C.Layout
+type SetLayoutInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Bindings: option of cpointer of BindingInfo;
+end record;
+
+@C.Layout
+type PushRange = record
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+end record;
+
+@C.Layout
+type PipelineLayoutInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Sets: option of cpointer of uint64;
+  RangeCount: uint32;
+  Ranges: option of cpointer of PushRange;
+end record;
+
+@C.Layout
+type PoolSize = record
+  Kind: uint32;
+  Count: uint32;
+end record;
+
+@C.Layout
+type DescriptorPoolInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  MaxSets: uint32;
+  Count: uint32;
+  Sizes: option of cpointer of PoolSize;
+end record;
+
+@C.Layout
+type DescriptorAllocateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Pool: uint64;
+  Count: uint32;
+  Layouts: option of cpointer of uint64;
+end record;
+
+@C.Layout
+type BufferDescriptor = record
+  Buffer: uint64;
+  Offset: uint64;
+  Range: uint64;
+end record;
+
+@C.Layout
+type WriteDescriptor = record
+  Tag: uint32;
+  Next: uint64;
+  Target: uint64;
+  Binding: uint32;
+  First: uint32;
+  Count: uint32;
+  Kind: uint32;
+  Images: uint64;
+  Buffers: option of cpointer of BufferDescriptor;
+  Texels: uint64;
+end record;
+
+@C.Layout
+type QueryPoolInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Count: uint32;
+  Stats: uint32;
+end record;
+
+@C.Layout
+type BufferCopyRegion = record
+  SrcOffset: uint64;
+  DstOffset: uint64;
+  Size: uint64;
+end record;
+
+@C.Layout
+type BufferBarrier = record
+  Tag: uint32;
+  Next: uint64;
+  SrcAccess: uint32;
+  DstAccess: uint32;
+  SrcFamily: uint32;
+  DstFamily: uint32;
+  Buffer: uint64;
+  Offset: uint64;
+  Size: uint64;
+end record;
+
+@C.Layout
+type OffsetPush = record
+  Count: uint32;
+  Offset: int32;
+end record;
+
+type CreateComputePipelines = cpointer of function(
+  Device: uint64;
+  Cache: uint64;
+  Count: uint32;
+  var Info: ComputePipelineInfo;
+  Allocator: uint64;
+  var Pipeline: uint64
+): int32;
+
+type AllocateSets = cpointer of function(
+  Device: uint64;
+  var Info: DescriptorAllocateInfo;
+  Sets: cpointer of uint64
+): int32;
+
+type UpdateSets = cpointer of procedure(
+  Device: uint64;
+  WriteCount: uint32;
+  Writes: cpointer of WriteDescriptor;
+  CopyCount: uint32;
+  Copies: uint64
+);
+
+type CmdCopyBuffer = cpointer of procedure(
+  Buffer: uint64;
+  Src: uint64;
+  Dst: uint64;
+  Count: uint32;
+  var Region: BufferCopyRegion
+);
+
+type CmdPipelineBarrier = cpointer of procedure(
+  Buffer: uint64;
+  SrcStage: uint32;
+  DstStage: uint32;
+  Flags: uint32;
+  MemoryCount: uint32;
+  MemoryBarriers: uint64;
+  BufferCount: uint32;
+  BufferBarriers: option of cpointer of BufferBarrier;
+  ImageCount: uint32;
+  ImageBarriers: uint64
+);
+
+type CmdBindPipeline = cpointer of procedure(Buffer: uint64; BindPoint: uint32; Pipe: uint64);
+
+type CmdBindSets = cpointer of procedure(
+  Buffer: uint64;
+  BindPoint: uint32;
+  Layout: uint64;
+  First: uint32;
+  Count: uint32;
+  Sets: cpointer of uint64;
+  OffsetCount: uint32;
+  Offsets: uint64
+);
+
+type CmdPushRaw = cpointer of procedure(
+  Buffer: uint64;
+  Layout: uint64;
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+  Values: cpointer of C.Untyped
+);
+
+type CmdDispatch = cpointer of procedure(Buffer: uint64; X: uint32; Y: uint32; Z: uint32);
+
+type CmdResetQueryPool = cpointer of procedure(
+  Buffer: uint64;
+  Pool: uint64;
+  First: uint32;
+  Count: uint32
+);
+
+type CmdWriteTimestamp = cpointer of procedure(
+  Buffer: uint64;
+  Stage: uint32;
+  Pool: uint64;
+  Query: uint32
+);
+
+type GetQueryPoolResults = cpointer of function(
+  Device: uint64;
+  Pool: uint64;
+  First: uint32;
+  Count: uint32;
+  DataSize: uint64;
+  Data: cpointer of uint64;
+  Stride: uint64;
+  Flags: uint32
+): int32;
+
+type ScopedShader = record
+  Data: Driver.View;
+  Handle: cpointer of uint64;
+
+  release procedure Close(Self: ScopedShader);
+  begin
+    Resources.Drop(Self.Data, 'ShaderModule', Self.Handle);
+  end procedure;
+end record;
+
+// Validate Count, LocalSize and buffer Bytes against DeviceLimits and compute overflow-safe X workgroup count.
+public function DispatchGroups(
+  Count: int64;
+  LocalSize: int64;
+  Bytes: int64;
+  DeviceLimits: ComputeDevice.Limits
+): result of (uint32, Model.VulkanError);
+begin
+  if (Count < 0) or (Bytes < 0) then
+    return Error(Model.VulkanError.InvalidReply('negative compute dispatch size'));
+  end if;
+
+  if (LocalSize < 1) or (LocalSize > cast DeviceLimits.MaxWorkGroupSizeX as int64)
+    or (LocalSize > cast DeviceLimits.MaxWorkGroupInvocations as int64)
+  then
+    return Error(Model.VulkanError.Unsupported('compute local workgroup size'));
+  end if;
+
+  if (Bytes > 0) and (cast Bytes as uint64 > cast DeviceLimits.MaxStorageBufferRange as uint64) then
+    return Error(Model.VulkanError.Unsupported('storage buffer exceeds maxStorageBufferRange'));
+  end if;
+
+  if Count = 0 then
+    return Ok(cast 0 as uint32);
+  end if;
+
+  // Overflow-safe ceil(Count / LocalSize) = ((Count - 1) div LocalSize) + 1.
+  const Groups: int64 := ((Count - 1) div LocalSize) + 1;
+  if Groups > cast DeviceLimits.MaxWorkGroupCountX as int64 then
+    return Error(Model.VulkanError.Unsupported('dispatch exceeds maxComputeWorkGroupCount[0]'));
+  end if;
+
+  return Ok(cast Groups as uint32);
+end function;
+
+// Record a buffer copy region between Src and Dst on the active command buffer of Data.
+public function RecordCopy(
+  Data: Driver.View;
+  Src: uint64;
+  Dst: uint64;
+  SrcOffset: uint64;
+  DstOffset: uint64;
+  Bytes: uint64
+): result of (boolean, Model.VulkanError);
+requires (Src <> 0) and (Dst <> 0) and (Bytes > 0);
+begin
+  const Copy: CmdCopyBuffer := C.Assume(try Driver.Device(Data, 'vkCmdCopyBuffer'));
+  var Area: BufferCopyRegion := BufferCopyRegion(
+    SrcOffset := SrcOffset,
+    DstOffset := DstOffset,
+    Size := Bytes
+  );
+  Copy(C.Load(Data.Buffer), Src, Dst, 1, var Area);
+  return Ok(true);
+end function;
+
+// Record an explicit buffer memory barrier on Buffer between SrcStage/SrcAccess and DstStage/DstAccess.
+public function RecordBufferBarrier(
+  Data: Driver.View;
+  Buffer: uint64;
+  Offset: uint64;
+  Size: uint64;
+  SrcStage: uint32;
+  DstStage: uint32;
+  SrcAccess: uint32;
+  DstAccess: uint32
+): result of (boolean, Model.VulkanError);
+requires (Buffer <> 0) and (Size > 0);
+begin
+  const Sync: CmdPipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
+  using const Barrier: C.Block of BufferBarrier := C.Allocate(1);
+  Barrier.Store(
+    0, BufferBarrier(
+      Tag := 44, SrcAccess := SrcAccess, DstAccess := DstAccess,
+      SrcFamily := $ffffffff, DstFamily := $ffffffff,
+      Buffer := Buffer, Offset := Offset, Size := Size
+    )
+  );
+  Sync(
+    C.Load(Data.Buffer),
+    SrcStage,
+    DstStage,
+    0,
+    0,
+    0,
+    1,
+    Some(Barrier.Address()),
+    0,
+    0
+  );
+  return Ok(true);
+end function;
+
+// Bind two storage buffers (Src @ binding 0, Dst @ binding 1) to DescriptorSet.
+public function BindStoragePair(
+  Data: Driver.View;
+  DescriptorSet: uint64;
+  SrcBuffer: uint64;
+  SrcOffset: uint64;
+  SrcRange: uint64;
+  DstBuffer: uint64;
+  DstOffset: uint64;
+  DstRange: uint64
+): result of (boolean, Model.VulkanError);
+requires (DescriptorSet <> 0) and (SrcBuffer <> 0) and (DstBuffer <> 0);
+begin
+  const Update: UpdateSets := C.Assume(try Driver.Device(Data, 'vkUpdateDescriptorSets'));
+  using const Descs: C.Block of BufferDescriptor := C.Allocate(2);
+  Descs.Store(0, BufferDescriptor(Buffer := SrcBuffer, Offset := SrcOffset, Range := SrcRange));
+  Descs.Store(1, BufferDescriptor(Buffer := DstBuffer, Offset := DstOffset, Range := DstRange));
+  using const Writes: C.Block of WriteDescriptor := C.Allocate(2);
+  Writes.Store(
+    0, WriteDescriptor(
+      Tag := 35, Target := DescriptorSet, Binding := 0, Count := 1, Kind := 7,
+      Buffers := Some(Descs.Address())
+    )
+  );
+  Writes.Store(
+    1, WriteDescriptor(
+      Tag := 35, Target := DescriptorSet, Binding := 1, Count := 1, Kind := 7,
+      Buffers := Some(C.Offset(Descs.Address(), 1))
+    )
+  );
+  Update(C.Load(Data.Device), 2, Writes.Address(), 0, 0);
+  return Ok(true);
+end function;
+
+// Validate Code against Kind and ExpectedLocalSize and build a compute pipeline with SetCount descriptor sets.
+public function OpenPipeline(
+  Data: Driver.View;
+  Handles: cpointer of PipelineHandles;
+  DeviceLimits: ComputeDevice.Limits;
+  Code: S.Words;
+  Kind: Shaders.Kernel;
+  ExpectedLocalSize: int64;
+  PushBytes: uint32;
+  SetCount: int64
+): result of (boolean, Model.VulkanError);
+requires (SetCount >= 1) and (SetCount <= 2);
+begin
+  if not Shaders.Valid(Code, Kind, ExpectedLocalSize) then
+    return Error(Model.VulkanError.InvalidReply('invalid compute SPIR-V module'));
+  end if;
+
+  if (ExpectedLocalSize < 1) or (ExpectedLocalSize > cast DeviceLimits.MaxWorkGroupSizeX as int64)
+    or (ExpectedLocalSize > cast DeviceLimits.MaxWorkGroupInvocations as int64)
+  then
+    return Error(Model.VulkanError.Unsupported('compute local workgroup size'));
+  end if;
+
+  const MakePipe: CreateComputePipelines := C.Assume(
+    try Driver.Device(Data, 'vkCreateComputePipelines')
+  );
+  const AllocSets: AllocateSets := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
+  discard try Driver.Device(Data, 'vkDestroyPipeline');
+  discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
+
+  using const Bindings: C.Block of BindingInfo := C.Allocate(2);
+  Bindings.Store(0, BindingInfo(Index := 0, Kind := 7, Count := 1, Stages := $20));
+  Bindings.Store(1, BindingInfo(Index := 1, Kind := 7, Count := 1, Stages := $20));
+  discard try Resources.Create(
+    Data,
+    'DescriptorSetLayout',
+    SetLayoutInfo(Tag := 32, Count := 2, Bindings := Some(Bindings.Address())),
+    Handles.SetLayout
+  );
+
+  using const Range: C.Block of PushRange := C.Allocate(1);
+  Range.Store(0, PushRange(Stages := $20, Offset := 0, Size := PushBytes));
+  discard try Resources.Create(
+    Data,
+    'PipelineLayout',
+    PipelineLayoutInfo(
+      Tag := 30,
+      Count := 1,
+      Sets := Some(Handles.SetLayout),
+      RangeCount := if PushBytes > 0 then
+        1
+      else
+        0
+      end if,
+      Ranges := if PushBytes > 0 then
+        Some(Range.Address())
+      else
+        None
+      end if
+    ),
+    Handles.Layout
+  );
+
+  using const PoolSizes: C.Block of PoolSize := C.Allocate(1);
+  PoolSizes.Store(0, PoolSize(Kind := 7, Count := cast (SetCount * 2) as uint32));
+  discard try Resources.Create(
+    Data,
+    'DescriptorPool',
+    DescriptorPoolInfo(
+      Tag := 33,
+      MaxSets := cast SetCount as uint32,
+      Count := 1,
+      Sizes := Some(PoolSizes.Address())
+    ),
+    Handles.Pool
+  );
+
+  using const Layouts: C.Block of uint64 := C.Allocate(SetCount);
+  using const Sets: C.Block of uint64 := C.Allocate(SetCount);
+  for I: int64 := 0 to SetCount - 1 do
+    Layouts.Store(I, C.Load(Handles.SetLayout));
+  end for;
+  var AllocInfo: DescriptorAllocateInfo := DescriptorAllocateInfo(
+    Tag := 34,
+    Pool := C.Load(Handles.Pool),
+    Count := cast SetCount as uint32,
+    Layouts := Some(Layouts.Address())
+  );
+  discard try Driver.Checked(
+    Data,
+    'vkAllocateDescriptorSets',
+    AllocSets(C.Load(Data.Device), var AllocInfo, Sets.Address())
+  );
+  C.Store(Handles.SetA, Sets.Load(0));
+  if SetCount > 1 then
+    C.Store(Handles.SetB, Sets.Load(1));
+  end if;
+
+  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
+  for I: int64 := 0 to Code.Length() - 1 do
+    Words.Store(I, Code[I]);
+  end for;
+
+  using const ModSlot: C.Block of uint64 := C.Allocate(1);
+  using const Shader: ScopedShader := ScopedShader(Data := Data, Handle := ModSlot.Address());
+  discard try Resources.Create(
+    Data,
+    'ShaderModule',
+    ModuleInfo(
+      Tag := 16,
+      Bytes := cast (Code.Length() * 4) as uint64,
+      Code := Some(Words.Address())
+    ),
+    ModSlot.Address()
+  );
+
+  using const EntryName: C.Block of C.Char := C.TextBlock('main');
+  var PipeInfo: ComputePipelineInfo := ComputePipelineInfo(
+    Tag := 29,
+    Stage := StageInfo(
+      Tag := 18,
+      Kind := $20,
+      Module := ModSlot.Load(0),
+      Name := Some(EntryName.Address())
+    ),
+    Layout := C.Load(Handles.Layout),
+    BaseIndex := -1
+  );
+  var Handle: uint64 := 0;
+  discard try Driver.Checked(
+    Data,
+    'vkCreateComputePipelines',
+    MakePipe(C.Load(Data.Device), 0, 1, var PipeInfo, 0, var Handle)
+  );
+  if Handle = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateComputePipelines'));
+  end if;
+
+  C.Store(Handles.Pipeline, Handle);
+
+  if (DeviceLimits.TimestampValidBits > 0) and (DeviceLimits.TimestampPeriodNs > 0.0) then
+    discard try Resources.Create(
+      Data,
+      'QueryPool',
+      QueryPoolInfo(Tag := 11, Kind := 2, Count := 2),
+      Handles.Queries
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+// Reset the timestamp query pool and write query 0 (start) on the active command buffer when available.
+public function BeginTimestamp(
+  Data: Driver.View;
+  QueryPool: uint64
+): result of (boolean, Model.VulkanError);
+begin
+  if QueryPool = 0 then
+    return Ok(false);
+  end if;
+
+  const ResetPool: CmdResetQueryPool := C.Assume(try Driver.Device(Data, 'vkCmdResetQueryPool'));
+  const WriteTs: CmdWriteTimestamp := C.Assume(try Driver.Device(Data, 'vkCmdWriteTimestamp'));
+  const Cmd: uint64 := C.Load(Data.Buffer);
+  ResetPool(Cmd, QueryPool, 0, 2);
+  WriteTs(Cmd, 1, QueryPool, 0);
+  return Ok(true);
+end function;
+
+// Write query 1 (end) on the active command buffer when available.
+public function EndTimestamp(
+  Data: Driver.View;
+  QueryPool: uint64
+): result of (boolean, Model.VulkanError);
+begin
+  if QueryPool = 0 then
+    return Ok(false);
+  end if;
+
+  const WriteTs: CmdWriteTimestamp := C.Assume(try Driver.Device(Data, 'vkCmdWriteTimestamp'));
+  WriteTs(C.Load(Data.Buffer), $2000, QueryPool, 1);
+  return Ok(true);
+end function;
+
+// Read elapsed GPU nanoseconds from a completed 2-entry timestamp query pool (0.0 when unsupported).
+public function ReadTimestampNs(
+  Data: Driver.View;
+  QueryPool: uint64;
+  PeriodNs: float32;
+  ValidBits: uint32
+): result of (float64, Model.VulkanError);
+begin
+  if (QueryPool = 0) or (ValidBits = 0) or (PeriodNs <= 0.0) then
+    return Ok(0.0);
+  end if;
+
+  const GetResults: GetQueryPoolResults := C.Assume(
+    try Driver.Device(Data, 'vkGetQueryPoolResults')
+  );
+  using const Ticks: C.Block of uint64 := C.Allocate(2);
+  discard try Driver.Checked(
+    Data,
+    'vkGetQueryPoolResults',
+    GetResults(C.Load(Data.Device), QueryPool, 0, 2, 16, Ticks.Address(), 8, 3)
+  );
+  const T0: uint64 := Ticks.Load(0);
+  const T1: uint64 := Ticks.Load(1);
+  var Delta: uint64 := T1 - T0;
+  if ValidBits < 64 then
+    const Mask: uint64 := (cast 1 as uint64 shl cast ValidBits as uint64) - cast 1 as uint64;
+    Delta := Delta and Mask;
+  end if;
+
+  return Ok((cast Delta as float64) * (cast PeriodNs as float64));
+end function;
+
+// Record compute pipeline bind, descriptor bind, push constants and 1D dispatch on Data.
+public function RecordDispatch(
+  Data: Driver.View;
+  Handles: cpointer of PipelineHandles;
+  DescriptorSet: uint64;
+  PushData: cpointer of C.Untyped;
+  PushBytes: uint32;
+  GroupsX: uint32
+): result of (boolean, Model.VulkanError);
+requires (DescriptorSet <> 0) and (GroupsX > 0);
+begin
+  const BindPipe: CmdBindPipeline := C.Assume(try Driver.Device(Data, 'vkCmdBindPipeline'));
+  const BindSet: CmdBindSets := C.Assume(try Driver.Device(Data, 'vkCmdBindDescriptorSets'));
+  const Push: CmdPushRaw := C.Assume(try Driver.Device(Data, 'vkCmdPushConstants'));
+  const Dispatch: CmdDispatch := C.Assume(try Driver.Device(Data, 'vkCmdDispatch'));
+  const Cmd: uint64 := C.Load(Data.Buffer);
+  const Layout: uint64 := C.Load(Handles.Layout);
+  using const SetSlot: C.Block of uint64 := C.Allocate(1);
+  SetSlot.Store(0, DescriptorSet);
+
+  BindPipe(Cmd, 1, C.Load(Handles.Pipeline));
+  BindSet(Cmd, 1, Layout, 0, 1, SetSlot.Address(), 0, 0);
+  if PushBytes > 0 then
+    Push(Cmd, Layout, $20, 0, PushBytes, PushData);
+  end if;
+
+  Dispatch(Cmd, GroupsX, 1, 1);
+  return Ok(true);
+end function;
+
+// Run Kernel 1 (AddOffset): out[i] = Input[i] + Offset using distinct device-local storage buffers.
+// Surround the output range with sentinel int32 values to prove out-of-range invocations do not write past bounds.
+public function RunAddOffset(
+  Session: Driver.Context;
+  DeviceLimits: ComputeDevice.Limits;
+  Input: array of int32;
+  Offset: int32;
+  LocalSize: int64
+): result of (OffsetReport, Model.VulkanError);
+begin
+  const Count: int64 := Input.Length();
+  const DataBytes: int64 := Count * 4;
+  const Groups: uint32 := try DispatchGroups(Count, LocalSize, DataBytes, DeviceLimits);
+  if Count = 0 then
+    return Ok(OffsetReport(Values := [], GpuNanoseconds := 0.0, SentinelsIntact := true));
+  end if;
+
+  const Data: Driver.View := Session.Data;
+  const SentinelBefore: int32 := $5a5a1234;
+  const SentinelAfter: int32 := $3c3c5678;
+  // Keep sentinel prefix aligned to minStorageBufferOffsetAlignment (minimum 256 bytes / 64 int32s).
+  const AlignBytes: int64 := if DeviceLimits.MinStorageBufferOffsetAlignment > 256 then
+    cast DeviceLimits.MinStorageBufferOffsetAlignment as int64
+  else
+    256
+  end if;
+  const PrefixInts: int64 := (AlignBytes + 3) div 4;
+  const SuffixInts: int64 := 64;
+  const OutTotalInts: int64 := PrefixInts + Count + SuffixInts;
+  const OutTotalBytes: int64 := OutTotalInts * 4;
+  const OutOffsetBytes: uint64 := cast (PrefixInts * 4) as uint64;
+  if cast OutTotalBytes as uint64 > cast DeviceLimits.MaxStorageBufferRange as uint64 then
+    return Error(Model.VulkanError.Unsupported('output buffer exceeds maxStorageBufferRange'));
+  end if;
+
+  using const PipeBlock: C.Block of PipelineHandles := C.Allocate(1);
+  using const Pipe: Pipeline := Pipeline(
+    Data := Data,
+    Handles := PipeBlock.Address(),
+    LocalSize := LocalSize,
+    TimestampPeriodNs := DeviceLimits.TimestampPeriodNs,
+    TimestampValidBits := DeviceLimits.TimestampValidBits
+  );
+  discard try OpenPipeline(
+    Data,
+    Pipe.Handles,
+    DeviceLimits,
+    Shaders.AddOffset(LocalSize),
+    Shaders.Kernel.AddOffset,
+    LocalSize,
+    8,
+    1
+  );
+
+  using const InStageSlot: C.Block of Memory.Allocation := C.Allocate(1);
+  using const InStage: OwnedBuffer := OwnedBuffer(Data := Data, Slot := InStageSlot.Address());
+  using const OutInitSlot: C.Block of Memory.Allocation := C.Allocate(1);
+  using const OutInit: OwnedBuffer := OwnedBuffer(Data := Data, Slot := OutInitSlot.Address());
+  using const ReadSlot: C.Block of Memory.Allocation := C.Allocate(1);
+  using const ReadBuf: OwnedBuffer := OwnedBuffer(Data := Data, Slot := ReadSlot.Address());
+  using const DevInSlot: C.Block of Memory.Allocation := C.Allocate(1);
+  using const DevIn: OwnedBuffer := OwnedBuffer(Data := Data, Slot := DevInSlot.Address());
+  using const DevOutSlot: C.Block of Memory.Allocation := C.Allocate(1);
+  using const DevOut: OwnedBuffer := OwnedBuffer(Data := Data, Slot := DevOutSlot.Address());
+
+  discard try Memory.Buffer(Session, InStage.Slot, DataBytes, Memory.Usage.Upload);
+  discard try Memory.Buffer(Session, OutInit.Slot, OutTotalBytes, Memory.Usage.Upload);
+  discard try Memory.Buffer(Session, ReadBuf.Slot, OutTotalBytes, Memory.Usage.Readback);
+  discard try Memory.Buffer(Session, DevIn.Slot, DataBytes, Memory.Usage.Storage);
+  discard try Memory.Buffer(Session, DevOut.Slot, OutTotalBytes, Memory.Usage.Storage);
+
+  discard try Mapping.Access(
+    Data, InStage.Slot, false, procedure(Address: cpointer of uint8) begin
+      const Dst: cpointer of int32 := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to Count - 1 do
+        C.Store(C.Offset(Dst, I), Input[I]);
+      end for;
+    end procedure
+  );
+  discard try Mapping.Access(
+    Data, OutInit.Slot, false, procedure(Address: cpointer of uint8) begin
+      const Dst: cpointer of int32 := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to PrefixInts - 1 do
+        C.Store(C.Offset(Dst, I), SentinelBefore);
+      end for;
+
+      for I: int64 := 0 to Count - 1 do
+        C.Store(C.Offset(Dst, PrefixInts + I), cast 0 as int32);
+      end for;
+
+      for I: int64 := 0 to SuffixInts - 1 do
+        C.Store(C.Offset(Dst, PrefixInts + Count + I), SentinelAfter);
+      end for;
+    end procedure
+  );
+
+  discard try BindStoragePair(
+    Data,
+    C.Load(Pipe.Handles.SetA),
+    C.Load(DevIn.Slot.Object),
+    0,
+    cast DataBytes as uint64,
+    C.Load(DevOut.Slot.Object),
+    OutOffsetBytes,
+    cast DataBytes as uint64
+  );
+
+  using const PushBlock: C.Block of OffsetPush := C.Allocate(1);
+  PushBlock.Store(0, OffsetPush(Count := cast Count as uint32, Offset := Offset));
+
+  discard try Commands.BeginRecording(Data);
+  discard try RecordCopy(
+    Data, C.Load(InStage.Slot.Object), C.Load(DevIn.Slot.Object), 0, 0, cast DataBytes as uint64
+  );
+  discard try RecordCopy(
+    Data,
+    C.Load(OutInit.Slot.Object),
+    C.Load(DevOut.Slot.Object),
+    0,
+    0,
+    cast OutTotalBytes as uint64
+  );
+  discard try RecordBufferBarrier(
+    Data,
+    C.Load(DevIn.Slot.Object),
+    0,
+    cast DataBytes as uint64,
+    $1000,
+    $800,
+    $1000,
+    $20
+  );
+  discard try RecordBufferBarrier(
+    Data,
+    C.Load(DevOut.Slot.Object),
+    0,
+    cast OutTotalBytes as uint64,
+    $1000,
+    $800,
+    $1000,
+    $40
+  );
+  discard try BeginTimestamp(Data, C.Load(Pipe.Handles.Queries));
+  discard try RecordDispatch(
+    Data,
+    Pipe.Handles,
+    C.Load(Pipe.Handles.SetA),
+    C.Erase(PushBlock.Address()),
+    8,
+    Groups
+  );
+  discard try EndTimestamp(Data, C.Load(Pipe.Handles.Queries));
+  discard try RecordBufferBarrier(
+    Data,
+    C.Load(DevOut.Slot.Object),
+    0,
+    cast OutTotalBytes as uint64,
+    $800,
+    $1000,
+    $40,
+    $800
+  );
+  discard try RecordCopy(
+    Data,
+    C.Load(DevOut.Slot.Object),
+    C.Load(ReadBuf.Slot.Object),
+    0,
+    0,
+    cast OutTotalBytes as uint64
+  );
+  discard try RecordBufferBarrier(
+    Data,
+    C.Load(ReadBuf.Slot.Object),
+    0,
+    cast OutTotalBytes as uint64,
+    $1000,
+    $4000,
+    $1000,
+    $2000
+  );
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+
+  const GpuNs: float64 := try ReadTimestampNs(
+    Data,
+    C.Load(Pipe.Handles.Queries),
+    DeviceLimits.TimestampPeriodNs,
+    DeviceLimits.TimestampValidBits
+  );
+
+  using const OutBlock: C.Block of int32 := C.Allocate(Count);
+  using const IntactBlock: C.Block of uint32 := C.Allocate(1);
+  IntactBlock.Store(0, 1);
+  const OutPtr: cpointer of int32 := OutBlock.Address();
+  const IntactPtr: cpointer of uint32 := IntactBlock.Address();
+  discard try Mapping.Access(
+    Data, ReadBuf.Slot, true, procedure(Address: cpointer of uint8) begin
+      const Src: cpointer of int32 := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to PrefixInts - 1 do
+        if C.Load(C.Offset(Src, I)) <> SentinelBefore then
+          C.Store(IntactPtr, cast 0 as uint32);
+        end if;
+      end for;
+
+      for I: int64 := 0 to Count - 1 do
+        C.Store(C.Offset(OutPtr, I), C.Load(C.Offset(Src, PrefixInts + I)));
+      end for;
+
+      for I: int64 := 0 to SuffixInts - 1 do
+        if C.Load(C.Offset(Src, PrefixInts + Count + I)) <> SentinelAfter then
+          C.Store(IntactPtr, cast 0 as uint32);
+        end if;
+      end for;
+    end procedure
+  );
+
+  var Values: array of int32 := array.CreateFilled(Count, cast 0 as int32);
+  for I: int64 := 0 to Count - 1 do
+    Values[I] := OutBlock.Load(I);
+  end for;
+  const Intact: boolean := IntactBlock.Load(0) <> 0;
+
+  return Ok(OffsetReport(Values := Values, GpuNanoseconds := GpuNs, SentinelsIntact := Intact));
+end function;
+
+end unit;
+

@@ -56,5 +56,23 @@ begin
   discard Harness.CompilerWithTimeout(Work.Directory, ['build', Example, 'window.exe'], 0, 180000);
 end procedure;
 
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure VulkanComputeDispatchAndParticles();
+begin
+  Fixtures.RunProbe(
+    'graphics/compute',
+    [
+      'Std.Graphics.Vulkan.Compute',
+      'Std.Graphics.Vulkan.Compute.Device',
+      'Std.Graphics.Vulkan.Compute.Particles',
+      'Std.Graphics.Vulkan.Compute.Shaders',
+      'Std.Graphics.Vulkan.Driver',
+      'Std.Graphics.Vulkan.Model',
+      'Std.Graphics.Vulkan.Spirv'
+    ], 'Vulkan compute checks passed'
+  );
+end procedure;
+
 end unit;
 

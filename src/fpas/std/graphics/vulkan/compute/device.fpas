@@ -1,0 +1,603 @@
+// [Documentation](../../../../../../docs/future/vectors/compute.md)
+
+unit Std.Graphics.Vulkan.Compute.Device;
+
+uses Std.Graphics.Vulkan.Device as VulkanDevice;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Instance as Instance;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+// Confirmed compute device capabilities and queue limits.
+public type Limits = record
+  // Physical device name reported by Vulkan.
+  public Name: string := '';
+  // Physical device type (1=integrated, 2=discrete, 3=virtual, 4=cpu).
+  public DeviceType: uint32 := 0;
+  // Vulkan API version of the physical device.
+  public ApiVersion: uint32 := 0;
+  // Queue family index supporting compute (and graphics when RequireGraphics is true).
+  public QueueFamily: uint32 := 0;
+  // True when the selected queue family also supports graphics commands.
+  public SupportsGraphics: boolean := false;
+  // Maximum storage buffer binding size in bytes.
+  public MaxStorageBufferRange: uint32 := 0;
+  // Minimum byte alignment for storage buffer offsets.
+  public MinStorageBufferOffsetAlignment: uint64 := 0;
+  // Maximum compute workgroup dispatch count along X.
+  public MaxWorkGroupCountX: uint32 := 0;
+  // Maximum invocations in a single compute workgroup.
+  public MaxWorkGroupInvocations: uint32 := 0;
+  // Maximum compute workgroup size along X.
+  public MaxWorkGroupSizeX: uint32 := 0;
+  // Nanoseconds per GPU timestamp tick (0 when unavailable).
+  public TimestampPeriodNs: float32 := cast 0.0 as float32;
+  // Valid low bits of GPU timestamps on the selected queue family (0 when unsupported).
+  public TimestampValidBits: uint32 := 0;
+end record;
+
+@C.Layout
+type QueueInfo = record
+  Flags: uint32;
+  Count: uint32;
+  TimestampBits: uint32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+end record;
+
+// Exact Vulkan 1.0 VkPhysicalDeviceLimits layout (504 bytes, 8-byte aligned).
+@C.Layout
+type RawLimits = record
+  MaxImageDim1D: uint32;
+  MaxImageDim2D: uint32;
+  MaxImageDim3D: uint32;
+  MaxImageDimCube: uint32;
+  MaxImageArrayLayers: uint32;
+  MaxTexelBufferElements: uint32;
+  MaxUniformBufferRange: uint32;
+  MaxStorageBufferRange: uint32;
+  MaxPushConstantsSize: uint32;
+  MaxMemoryAllocationCount: uint32;
+  MaxSamplerAllocationCount: uint32;
+  BufferImageGranularity: uint64;
+  SparseAddressSpaceSize: uint64;
+  MaxBoundDescriptorSets: uint32;
+  MaxPerStageSamplers: uint32;
+  MaxPerStageUniformBuffers: uint32;
+  MaxPerStageStorageBuffers: uint32;
+  MaxPerStageSampledImages: uint32;
+  MaxPerStageStorageImages: uint32;
+  MaxPerStageInputAttachments: uint32;
+  MaxPerStageResources: uint32;
+  MaxDescriptorSetSamplers: uint32;
+  MaxDescriptorSetUniformBuffers: uint32;
+  MaxDescriptorSetUniformBuffersDynamic: uint32;
+  MaxDescriptorSetStorageBuffers: uint32;
+  MaxDescriptorSetStorageBuffersDynamic: uint32;
+  MaxDescriptorSetSampledImages: uint32;
+  MaxDescriptorSetStorageImages: uint32;
+  MaxDescriptorSetInputAttachments: uint32;
+  MaxVertexInputAttributes: uint32;
+  MaxVertexInputBindings: uint32;
+  MaxVertexInputAttributeOffset: uint32;
+  MaxVertexInputBindingStride: uint32;
+  MaxVertexOutputComponents: uint32;
+  MaxTessGenLevel: uint32;
+  MaxTessPatchSize: uint32;
+  MaxTessControlPerVertexIn: uint32;
+  MaxTessControlPerVertexOut: uint32;
+  MaxTessControlPerPatchOut: uint32;
+  MaxTessControlTotalOut: uint32;
+  MaxTessEvalIn: uint32;
+  MaxTessEvalOut: uint32;
+  MaxGeometryInvocations: uint32;
+  MaxGeometryIn: uint32;
+  MaxGeometryOut: uint32;
+  MaxGeometryOutVerts: uint32;
+  MaxGeometryTotalOut: uint32;
+  MaxFragmentIn: uint32;
+  MaxFragmentOutAttachments: uint32;
+  MaxFragmentDualSrcAttachments: uint32;
+  MaxFragmentCombinedOut: uint32;
+  MaxComputeSharedMemorySize: uint32;
+  MaxComputeWorkGroupCount: array of uint32 length 3;
+  MaxComputeWorkGroupInvocations: uint32;
+  MaxComputeWorkGroupSize: array of uint32 length 3;
+  SubPixelPrecisionBits: uint32;
+  SubTexelPrecisionBits: uint32;
+  MipmapPrecisionBits: uint32;
+  MaxDrawIndexedIndexValue: uint32;
+  MaxDrawIndirectCount: uint32;
+  MaxSamplerLodBias: float32;
+  MaxSamplerAnisotropy: float32;
+  MaxViewports: uint32;
+  MaxViewportDimensions: array of uint32 length 2;
+  ViewportBoundsRange: array of float32 length 2;
+  ViewportSubPixelBits: uint32;
+  MinMemoryMapAlignment: uint64;
+  MinTexelBufferOffsetAlignment: uint64;
+  MinUniformBufferOffsetAlignment: uint64;
+  MinStorageBufferOffsetAlignment: uint64;
+  MinTexelOffset: int32;
+  MaxTexelOffset: uint32;
+  MinTexelGatherOffset: int32;
+  MaxTexelGatherOffset: uint32;
+  MinInterpolationOffset: float32;
+  MaxInterpolationOffset: float32;
+  SubPixelInterpolationOffsetBits: uint32;
+  MaxFramebufferWidth: uint32;
+  MaxFramebufferHeight: uint32;
+  MaxFramebufferLayers: uint32;
+  FramebufferColorSamples: uint32;
+  FramebufferDepthSamples: uint32;
+  FramebufferStencilSamples: uint32;
+  FramebufferNoAttachSamples: uint32;
+  MaxColorAttachments: uint32;
+  SampledImageColorSamples: uint32;
+  SampledImageIntSamples: uint32;
+  SampledImageDepthSamples: uint32;
+  SampledImageStencilSamples: uint32;
+  StorageImageSamples: uint32;
+  MaxSampleMaskWords: uint32;
+  TimestampComputeAndGraphics: uint32;
+  TimestampPeriod: float32;
+  MaxClipDistances: uint32;
+  MaxCullDistances: uint32;
+  MaxCombinedClipAndCullDistances: uint32;
+  DiscreteQueuePriorities: uint32;
+  PointSizeRange: array of float32 length 2;
+  LineWidthRange: array of float32 length 2;
+  PointSizeGranularity: float32;
+  LineWidthGranularity: float32;
+  StrictLines: uint32;
+  StandardSampleLocations: uint32;
+  OptimalBufferCopyOffsetAlignment: uint64;
+  OptimalBufferCopyRowPitchAlignment: uint64;
+  NonCoherentAtomSize: uint64;
+end record;
+
+// VkPhysicalDeviceProperties is 824 bytes; Limits begins at byte offset 296.
+@C.Layout
+type RawProperties = record
+  Api: uint32;
+  DriverVersion: uint32;
+  Vendor: uint32;
+  Id: uint32;
+  Kind: uint32;
+  Name: array of C.Char length 256;
+  Uuid: array of uint8 length 16;
+  DeviceLimits: RawLimits;
+  Sparse: array of uint32 length 5;
+end record;
+
+@C.Layout
+type ApplicationInfo = record
+  Tag: uint32;
+  Next: uint64;
+  AppName: uint64;
+  AppVersion: uint32;
+  EngineName: uint64;
+  EngineVersion: uint32;
+  ApiVersion: uint32;
+end record;
+
+@C.Layout
+type InstanceInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  App: option of cpointer of ApplicationInfo;
+  LayerCount: uint32;
+  Layers: uint64;
+  ExtCount: uint32;
+  Exts: uint64;
+end record;
+
+@C.Layout
+type QueueCreate = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Family: uint32;
+  Count: uint32;
+  Priorities: option of cpointer of float32;
+end record;
+
+@C.Layout
+type DeviceCreate = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  QueueCount: uint32;
+  Queues: option of cpointer of QueueCreate;
+  LayerCount: uint32;
+  Layers: uint64;
+  ExtCount: uint32;
+  Exts: uint64;
+  Features: uint64;
+end record;
+
+type CreateInstance = cpointer of function(
+  var Info: InstanceInfo;
+  Callbacks: uint64;
+  var Output: uint64
+): int32;
+
+type QueryDevices = cpointer of function(
+  Instance: uint64;
+  var Count: uint32;
+  Items: option of cpointer of uint64
+): int32;
+
+type QueryQueues = cpointer of procedure(
+  Physical: uint64;
+  var Count: uint32;
+  Items: option of cpointer of QueueInfo
+);
+
+type ReadProperties = cpointer of procedure(Physical: uint64; Output: cpointer of RawProperties);
+
+type CreateDevice = cpointer of function(
+  Physical: uint64;
+  var Info: DeviceCreate;
+  Callbacks: uint64;
+  var Output: uint64
+): int32;
+
+@C.Layout
+type PoolInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Family: uint32;
+end record;
+
+@C.Layout
+type AllocateCmdInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Pool: uint64;
+  Level: uint32;
+  Count: uint32;
+end record;
+
+type AllocateCommandBuffers = cpointer of function(
+  Device: uint64;
+  var Info: AllocateCmdInfo;
+  var Buffer: uint64
+): int32;
+
+type GetQueue = cpointer of procedure(
+  Device: uint64;
+  Family: uint32;
+  Index: uint32;
+  var Queue: uint64
+);
+
+function OpenComputeResources(Data: Driver.View): result of (boolean, Model.VulkanError);
+begin
+  discard try Driver.Cached(Data, Data.Commands.WaitForFences, 'vkWaitForFences');
+  discard try Driver.Cached(Data, Data.Commands.ResetFences, 'vkResetFences');
+  discard try Driver.Cached(Data, Data.Commands.DeviceWaitIdle, 'vkDeviceWaitIdle');
+  discard try Driver.Cached(Data, Data.Commands.QueueSubmit, 'vkQueueSubmit');
+  discard try Driver.Cached(Data, Data.Commands.ResetCommandPool, 'vkResetCommandPool');
+  discard try Driver.Cached(Data, Data.Commands.BeginCommandBuffer, 'vkBeginCommandBuffer');
+  discard try Driver.Cached(Data, Data.Commands.CmdBeginRenderPass, 'vkCmdBeginRenderPass');
+  discard try Driver.Cached(Data, Data.Commands.CmdEndRenderPass, 'vkCmdEndRenderPass');
+  discard try Driver.Cached(Data, Data.Commands.EndCommandBuffer, 'vkEndCommandBuffer');
+
+  discard try Resources.Create(
+    Data,
+    'CommandPool',
+    PoolInfo(Tag := 39, Family := C.Load(Data.GraphicsFamily)),
+    Data.Pool
+  );
+  const Allocate: AllocateCommandBuffers := C.Assume(
+    try Driver.Device(Data, 'vkAllocateCommandBuffers')
+  );
+  var Info: AllocateCmdInfo := AllocateCmdInfo(Tag := 40, Pool := C.Load(Data.Pool), Count := 1);
+  var Buffer: uint64 := 0;
+  discard try Driver.Checked(
+    Data,
+    'vkAllocateCommandBuffers',
+    Allocate(C.Load(Data.Device), var Info, var Buffer)
+  );
+  C.Store(Data.Buffer, Buffer);
+  return Resources.Fence(Data, Data.Submitted, true);
+end function;
+
+function DecodeLimits(
+  Details: cpointer of RawProperties;
+  QueueFamily: uint32;
+  Queue: QueueInfo
+): Limits;
+begin
+  const TsCg: uint32 := C.Load(Details.DeviceLimits.TimestampComputeAndGraphics);
+  const Period: float32 := if (TsCg <> 0) and (Queue.TimestampBits > 0) then
+    C.Load(Details.DeviceLimits.TimestampPeriod)
+  else
+    cast 0.0 as float32
+  end if;
+  return Limits(
+    Name := C.CopyText(C.Element(Details.Name, 0)),
+    DeviceType := C.Load(Details.Kind),
+    ApiVersion := C.Load(Details.Api),
+    QueueFamily := QueueFamily,
+    SupportsGraphics := (Queue.Flags and 1) <> 0,
+    MaxStorageBufferRange := C.Load(Details.DeviceLimits.MaxStorageBufferRange),
+    MinStorageBufferOffsetAlignment := C.Load(Details.DeviceLimits.MinStorageBufferOffsetAlignment),
+    MaxWorkGroupCountX := C.Load(C.Element(Details.DeviceLimits.MaxComputeWorkGroupCount, 0)),
+    MaxWorkGroupInvocations := C.Load(Details.DeviceLimits.MaxComputeWorkGroupInvocations),
+    MaxWorkGroupSizeX := C.Load(C.Element(Details.DeviceLimits.MaxComputeWorkGroupSize, 0)),
+    TimestampPeriodNs := Period,
+    TimestampValidBits := if TsCg <> 0 then
+      Queue.TimestampBits
+    else
+      0
+    end if
+  );
+end function;
+
+// Query compute limits for an already-selected physical device and queue family in Session.
+// Return Unsupported if the selected graphics queue family does not support compute.
+public function QueryLimits(
+  Session: Driver.Context;
+  Family: uint32
+): result of (Limits, Model.VulkanError);
+begin
+  const Physical: uint64 := C.Load(Session.Data.Physical);
+  if Physical = 0 then
+    return Error(Model.VulkanError.NoDevice('no physical device'));
+  end if;
+  const QueryQ: QueryQueues := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceQueueFamilyProperties')
+  );
+  const ReadProps: ReadProperties := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
+  );
+  var Count: uint32 := 0;
+  QueryQ(Physical, var Count, None);
+  if (Count = 0) or (Family >= Count) or (Count > 4096) then
+    return Error(Model.VulkanError.InvalidReply('vkGetPhysicalDeviceQueueFamilyProperties'));
+  end if;
+
+  using const Families: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  QueryQ(Physical, var Count, Some(Families.Address()));
+  const Info: QueueInfo := Families.Load(cast Family as int64);
+  if (Info.Count = 0) or ((Info.Flags and 2) = 0) then
+    return Error(Model.VulkanError.Unsupported('queue family lacks compute support'));
+  end if;
+
+  using const Props: C.Block of RawProperties := C.Allocate(1);
+  ReadProps(Physical, Props.Address());
+  return Ok(DecodeLimits(Props.Address(), Family, Info));
+end function;
+
+// Scoped headless Vulkan compute session without requiring a window or surface.
+public type Headless = record
+  public Session: Driver.Context;
+
+  release procedure Close(Self: Headless);
+  begin
+    Resources.Close(Self.Session.Data);
+    VulkanDevice.Close(Self.Session);
+    Instance.Close(Self.Session);
+  end procedure;
+end record;
+
+function FindQueue(
+  Session: Driver.Context;
+  Physical: uint64;
+  RequireGraphics: boolean
+): result of (option of uint32, Model.VulkanError);
+begin
+  const QueryQ: QueryQueues := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceQueueFamilyProperties')
+  );
+  var Count: uint32 := 0;
+  QueryQ(Physical, var Count, None);
+  if (Count = 0) or (Count > 4096) then
+    return Ok(None);
+  end if;
+
+  using const Families: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  QueryQ(Physical, var Count, Some(Families.Address()));
+  const Need: uint32 := if RequireGraphics then
+    3
+  else
+    2
+  end if;
+  var Fallback: option of uint32 := None;
+  for I: int64 := 0 to (cast Count as int64) - 1 do
+    const Q: QueueInfo := Families.Load(I);
+    if (Q.Count > 0) and ((Q.Flags and Need) = Need) then
+      // Prefer a combined graphics+compute queue family when available.
+      if (Q.Flags and 1) <> 0 then
+        return Ok(Some(cast I as uint32));
+      end if;
+
+      if Fallback is None then
+        Fallback := Some(cast I as uint32);
+      end if;
+    end if;
+  end for;
+
+  return Ok(Fallback);
+end function;
+
+function OpenHeadless(
+  Session: Driver.Context;
+  RequireGraphics: boolean
+): result of (Limits, Model.VulkanError);
+begin
+  const CreateInst: CreateInstance := C.Assume(try Driver.Instance(Session, 'vkCreateInstance'));
+  using const AppBlock: C.Block of ApplicationInfo := C.Allocate(1);
+  AppBlock.Store(0, ApplicationInfo(Tag := 0, ApiVersion := $400000));
+  var InstInfo: InstanceInfo := InstanceInfo(Tag := 1, App := Some(AppBlock.Address()));
+  var Inst: uint64 := 0;
+  discard try Driver.Checked(
+    Session.Data,
+    'vkCreateInstance',
+    CreateInst(var InstInfo, 0, var Inst)
+  );
+  if Inst = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateInstance'));
+  end if;
+
+  C.Store(Session.Data.Instance, Inst);
+  const EnumDevs: QueryDevices := C.Assume(
+    try Driver.Instance(Session, 'vkEnumeratePhysicalDevices')
+  );
+  var DevCount: uint32 := 0;
+  discard try Driver.Checked(
+    Session.Data,
+    'vkEnumeratePhysicalDevices',
+    EnumDevs(Inst, var DevCount, None)
+  );
+  if (DevCount = 0) or (DevCount > 1024) then
+    return Error(Model.VulkanError.NoDevice('no Vulkan physical device'));
+  end if;
+
+  using const Devices: C.Block of uint64 := C.Allocate(cast DevCount as int64);
+  discard try Driver.Checked(
+    Session.Data,
+    'vkEnumeratePhysicalDevices',
+    EnumDevs(Inst, var DevCount, Some(Devices.Address()))
+  );
+  var PickedPhysical: uint64 := 0;
+  var PickedFamily: uint32 := 0;
+  var PickedScore: int64 := -1;
+  const ReadProps: ReadProperties := C.Assume(
+    try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
+  );
+  using const Props: C.Block of RawProperties := C.Allocate(1);
+  for I: int64 := 0 to (cast DevCount as int64) - 1 do
+    const Candidate: uint64 := Devices.Load(I);
+    const Found: option of uint32 := try FindQueue(Session, Candidate, RequireGraphics);
+    if Found is None then
+      continue;
+    end if;
+
+    ReadProps(Candidate, Props.Address());
+    const Kind: uint32 := C.Load(Props.Address().Kind);
+    // Prefer discrete (2), then integrated (1), then virtual (3), then CPU (4).
+    const Score: int64 := case Kind of
+      when 2: 4;
+      when 1: 3;
+      when 3: 2;
+      when 4: 1;
+      else 0;
+    end case;
+    if Score > PickedScore then
+      PickedScore := Score;
+      PickedPhysical := Candidate;
+      PickedFamily := Found.Unwrap();
+    end if;
+  end for;
+
+  if PickedPhysical = 0 then
+    return Error(Model.VulkanError.Unsupported('no compute-capable Vulkan queue family'));
+  end if;
+
+  const MakeDev: CreateDevice := C.Assume(try Driver.Instance(Session, 'vkCreateDevice'));
+  const GetProc: Driver.Resolver := C.Assume(
+    try Driver.Instance(Session, 'vkGetDeviceProcAddr')
+  );
+  using const Priority: C.Block of float32 := C.Allocate(1);
+  Priority.Store(0, cast 1.0 as float32);
+  using const QueueReq: C.Block of QueueCreate := C.Allocate(1);
+  QueueReq.Store(
+    0,
+    QueueCreate(
+      Tag := 2,
+      Family := PickedFamily,
+      Count := 1,
+      Priorities := Some(Priority.Address())
+    )
+  );
+  var DevInfo: DeviceCreate := DeviceCreate(
+    Tag := 3,
+    QueueCount := 1,
+    Queues := Some(QueueReq.Address())
+  );
+  var Logical: uint64 := 0;
+  discard try Driver.Checked(
+    Session.Data,
+    'vkCreateDevice',
+    MakeDev(PickedPhysical, var DevInfo, 0, var Logical)
+  );
+  if Logical = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateDevice'));
+  end if;
+
+  C.Store(Session.Data.Physical, PickedPhysical);
+  C.Store(Session.Data.Device, Logical);
+  C.Store(Session.Data.Resolve, Some(GetProc));
+  C.Store(Session.Data.GraphicsFamily, PickedFamily);
+  C.Store(Session.Data.PresentFamily, PickedFamily);
+  const TakeQueue: GetQueue := C.Assume(try Driver.Device(Session.Data, 'vkGetDeviceQueue'));
+  var QueueHandle: uint64 := 0;
+  TakeQueue(Logical, PickedFamily, 0, var QueueHandle);
+  if QueueHandle = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkGetDeviceQueue'));
+  end if;
+
+  C.Store(Session.Data.Graphics, QueueHandle);
+  C.Store(Session.Data.Present, QueueHandle);
+  discard try OpenComputeResources(Session.Data);
+  return QueryLimits(Session, PickedFamily);
+end function;
+
+function RunLoaded of T(
+  Loader: C.Library;
+  RequireGraphics: boolean;
+  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
+): result of (T, Model.VulkanError);
+begin
+  const Address: option of cpointer of C.Untyped := Loader.Find('vkGetInstanceProcAddr');
+  if Address is None then
+    return Error(Model.VulkanError.MissingCommand('vkGetInstanceProcAddr'));
+  end if;
+  const Root: Driver.Resolver := C.Assume(Address.Unwrap());
+  using const Memory: C.Block of Driver.State := C.Allocate(1);
+  // Window pointer is unused in headless mode.
+  const DummyWindow: cpointer of C.Untyped := C.Assume(C.Erase(Memory.Address()));
+  const Context: Driver.Context := Driver.Context(
+    Root := Root,
+    Data := Memory.Address(),
+    Window := C.Assume(DummyWindow)
+  );
+  using const Scope: Headless := Headless(Session := Context);
+  const Info: Limits := try OpenHeadless(Context, RequireGraphics);
+  return Body(Context, Info);
+end function;
+
+function LoadHeadless of T(
+  RequireGraphics: boolean;
+  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
+): result of (result of (T, Model.VulkanError), C.LoadError);
+begin
+#if target.os = 'windows'
+  using const Loader: C.Library := try C.Open('vulkan-1.dll');
+#else
+  using const Loader: C.Library := try C.Open('libvulkan.so.1');
+#endif
+  return Ok(RunLoaded(Loader, RequireGraphics, Body));
+end function;
+
+// Open a scoped headless Vulkan compute device (without requiring a window or surface) and run Body.
+public function WithDevice of T(
+  RequireGraphics: boolean;
+  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
+): result of (T, Model.VulkanError);
+begin
+  return case LoadHeadless(RequireGraphics, Body) of
+    when Ok(const Answer: result of (T, Model.VulkanError)): Answer;
+    when Error(_): Error(Model.VulkanError.MissingLoader);
+  end case;
+end function;
+
+end unit;
+

@@ -17,7 +17,8 @@ The byte budget counts the unpadded RGBA rows.
    Check the heap index and size against the [allocation requirements](https://docs.vulkan.org/refpages/latest/refpages/source/vkAllocateMemory.html).
    Exclude tile heaps and memory types that require lazy allocation, [protected images](https://docs.vulkan.org/refpages/latest/refpages/source/vkBindImageMemory.html)
    or the AMD device-coherent feature. Prefer device-local memory. Create a color image view.
-3. Create a transfer source buffer in host-visible memory. Prefer coherent memory.
+3. Create a transfer source buffer in host-visible memory. Prefer coherent memory for uploads and cached host memory for readback buffers.
+   Device-local storage and storage-vertex buffers prefer device-local memory.
    Map the full allocation and copy each RGBA row without padding.
 4. For noncoherent memory, flush the [mapped range](https://docs.vulkan.org/refpages/latest/refpages/source/VkMappedMemoryRange.html)
    before unmapping. Use offset zero and `VK_WHOLE_SIZE` to include the final partial atom.

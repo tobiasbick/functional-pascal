@@ -72,3 +72,7 @@ For absolute changes, use the same percentile of absolute differences.
 
 For each comparison, record the hypothesis, inputs, selected path, correctness result, reference value, candidate value and decision.
 Use the last accepted version as the next reference. Retain the initial baseline for the final comparison.
+
+## Recorded results
+
+See [results.md](results.md) for all x86-64 Windows baseline and final comparisons, noise (MAD) estimates, speedups, crossover measurements and explicitly marked open targets (Linux x86-64, physical audio endpoint and Vulkan validation layers).

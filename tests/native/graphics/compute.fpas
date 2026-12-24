@@ -1,0 +1,370 @@
+// [Documentation](../../../docs/future/vectors/compute.md)
+
+program ComputeChecks;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Compute as Compute;
+uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
+uses Std.Graphics.Vulkan.Compute.Particles as Particles;
+uses Std.Graphics.Vulkan.Compute.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+function FindOpcode(Code: S.Words; Opcode: int64; Index: int64): int64;
+begin
+  var At: int64 := 5;
+  var Seen: int64 := 0;
+  while At < Code.Length() do
+    const Word: int64 := cast Code[At] as int64;
+    if (Word and 65535) = Opcode then
+      if Seen = Index then
+        return At;
+      end if;
+
+      Seen := Seen + 1;
+    end if;
+
+    At := At + (Word shr 16);
+  end while;
+
+  panic($"Missing opcode {Opcode}");
+end function;
+
+procedure RejectWord(
+  Code: S.Words;
+  Kind: Shaders.Kernel;
+  LocalSize: int64;
+  At: int64;
+  Value: uint32;
+  Reason: string
+);
+begin
+  var Broken: S.Words := Code;
+  Broken[At] := Value;
+  Require(not Shaders.Valid(Broken, Kind, LocalSize), Reason);
+end procedure;
+
+procedure CheckShaders();
+begin
+  const Add64: S.Words := Shaders.AddOffset(64);
+  const Step64: S.Words := Shaders.ParticleStep(64);
+  const Vert: S.Words := Shaders.ParticleVertex();
+  const Frag: S.Words := Shaders.ParticleFragment();
+
+  Require(Shaders.Valid(Add64, Shaders.Kernel.AddOffset, 64), 'Valid AddOffset rejected');
+  Require(Shaders.Valid(Step64, Shaders.Kernel.ParticleStep, 64), 'Valid ParticleStep rejected');
+  Require(Shaders.Valid(Vert, Shaders.Kernel.ParticleVertex, 0), 'Valid ParticleVertex rejected');
+  Require(
+    Shaders.Valid(Frag, Shaders.Kernel.ParticleFragment, 0),
+    'Valid ParticleFragment rejected'
+  );
+
+  // Wrong expected local size or shader stage.
+  Require(not Shaders.Valid(Add64, Shaders.Kernel.AddOffset, 32), 'Mismatched local size accepted');
+  Require(not Shaders.Valid(Add64, Shaders.Kernel.ParticleVertex, 0), 'Compute accepted as vertex');
+  Require(
+    not Shaders.Valid(Vert, Shaders.Kernel.ParticleFragment, 0),
+    'Vertex accepted as fragment'
+  );
+  Require(not Shaders.Valid(Frag, Shaders.Kernel.AddOffset, 64), 'Fragment accepted as compute');
+
+  // Corrupted magic, version, bound, entry point, bounds guard, and trailing word.
+  RejectWord(Add64, Shaders.Kernel.AddOffset, 64, 0, 0, 'Bad magic accepted');
+  RejectWord(Add64, Shaders.Kernel.AddOffset, 64, 1, $00010500, 'Wrong SPIR-V version accepted');
+  RejectWord(Add64, Shaders.Kernel.AddOffset, 64, 3, 0, 'Zero bound accepted');
+  RejectWord(Add64, Shaders.Kernel.AddOffset, 64, 4, 1, 'Non-zero schema accepted');
+  const Entry: int64 := FindOpcode(Add64, S.EntryPoint, 0);
+  RejectWord(
+    Add64,
+    Shaders.Kernel.AddOffset,
+    64,
+    Entry + 3,
+    $6e69616e,
+    'Wrong entry name accepted'
+  );
+  const Mode: int64 := FindOpcode(Step64, S.ExecutionMode, 0);
+  RejectWord(
+    Step64,
+    Shaders.Kernel.ParticleStep,
+    64,
+    Mode + 3,
+    128,
+    'Corrupted local size accepted'
+  );
+  const Guard: int64 := FindOpcode(Add64, 175, 0);
+  RejectWord(
+    Add64,
+    Shaders.Kernel.AddOffset,
+    64,
+    Guard,
+    (cast 5 as uint32 shl 16) or 170,
+    'Missing bounds guard accepted'
+  );
+  Require(
+    not Shaders.Valid(Add64 + [cast $00010038 as uint32], Shaders.Kernel.AddOffset, 64),
+    'Trailing instruction accepted'
+  );
+end procedure;
+
+procedure CheckDispatchLimits();
+begin
+  const MockLimits: ComputeDevice.Limits := ComputeDevice.Limits(
+    MaxStorageBufferRange := 1024,
+    MaxWorkGroupCountX := 16,
+    MaxWorkGroupInvocations := 128,
+    MaxWorkGroupSizeX := 64
+  );
+  Require(
+    Compute.DispatchGroups(0, 64, 0, MockLimits) is Ok(0),
+    'Zero count should return 0 groups'
+  );
+  Require(Compute.DispatchGroups(1, 64, 4, MockLimits) is Ok(1), 'Count 1 should return 1 group');
+  Require(
+    Compute.DispatchGroups(63, 64, 252, MockLimits) is Ok(1),
+    'Count 63 should return 1 group'
+  );
+  Require(
+    Compute.DispatchGroups(64, 64, 256, MockLimits) is Ok(1),
+    'Count 64 should return 1 group'
+  );
+  Require(
+    Compute.DispatchGroups(65, 64, 260, MockLimits) is Ok(2),
+    'Count 65 should return 2 groups'
+  );
+  Require(Compute.DispatchGroups(1024, 64, 1024, MockLimits) is Ok(16), 'Max groups rejected');
+  Require(
+    Compute.DispatchGroups(1025, 64, 1024, MockLimits) is Error(Model.VulkanError.Unsupported(_)),
+    'Excess group count accepted'
+  );
+  Require(
+    Compute.DispatchGroups(64, 0, 256, MockLimits) is Error(Model.VulkanError.Unsupported(_)),
+    'Zero local size accepted'
+  );
+  Require(
+    Compute.DispatchGroups(64, 65, 256, MockLimits) is Error(Model.VulkanError.Unsupported(_)),
+    'Oversized local size accepted'
+  );
+  Require(
+    Compute.DispatchGroups(64, 64, 1028, MockLimits) is Error(Model.VulkanError.Unsupported(_)),
+    'Oversized buffer accepted'
+  );
+  Require(
+    Compute.DispatchGroups(-1, 64, 4, MockLimits) is Error(Model.VulkanError.InvalidReply(_)),
+    'Negative count accepted'
+  );
+end procedure;
+
+function CheckDevice(
+  Session: Driver.Context;
+  Limits: ComputeDevice.Limits
+): result of (boolean, Model.VulkanError);
+begin
+  Require(Limits.MaxStorageBufferRange >= 16384, 'Unexpectedly small maxStorageBufferRange');
+  Require(Limits.MaxWorkGroupSizeX >= 64, 'Unexpectedly small maxComputeWorkGroupSize[0]');
+  Require(
+    Limits.MaxWorkGroupInvocations >= 64,
+    'Unexpectedly small maxComputeWorkGroupInvocations'
+  );
+  Require(Limits.MaxWorkGroupCountX >= 64, 'Unexpectedly small maxComputeWorkGroupCount[0]');
+  Require(Limits.SupportsGraphics, 'Combined graphics+compute queue expected');
+
+  // Corrupted SPIR-V must fail validation before Vulkan pipeline creation.
+  var Broken: S.Words := Shaders.AddOffset(64);
+  Broken[0] := 0;
+  using const BadPipeBlock: C.Block of Compute.PipelineHandles := C.Allocate(1);
+  using const BadPipe: Compute.Pipeline := Compute.Pipeline(
+    Data := Session.Data,
+    Handles := BadPipeBlock.Address(),
+    LocalSize := 64,
+    TimestampPeriodNs := 0.0,
+    TimestampValidBits := 0
+  );
+  const BadStatus: result of (boolean, Model.VulkanError) := Compute.OpenPipeline(
+    Session.Data, BadPipe.Handles, Limits, Broken, Shaders.Kernel.AddOffset, 64, 8, 1
+  );
+  Require(
+    BadStatus is Error(Model.VulkanError.InvalidReply(_)),
+    'Corrupted SPIR-V was not rejected'
+  );
+
+  // Kernel 1 (AddOffset): counts 0, 1, wg-1 (63), wg (64), wg+1 (65), 1024.
+  const Counts: array of int64 := [0, 1, 63, 64, 65, 1024];
+  for N: int64 in Counts do
+    var Input: array of int32 := array.CreateFilled(N, cast 0 as int32);
+    for I: int64 := 0 to N - 1 do
+      Input[I] := cast ((I * 17) - 500) as int32;
+    end for;
+    const Offset: int32 := 1337;
+    const Report: Compute.OffsetReport := try Compute.RunAddOffset(
+      Session,
+      Limits,
+      Input,
+      Offset,
+      64
+    );
+    Require(Report.SentinelsIntact, $"Sentinel overwritten for count={N}");
+    Require(Report.Values.Length() = N, $"Output length mismatch for count={N}");
+    for I: int64 := 0 to N - 1 do
+      if Report.Values[I] <> (Input[I] + Offset) then
+        panic($"AddOffset mismatch at count={N} idx={I}");
+      end if;
+    end for;
+  end for;
+
+  // Error handling for invalid local sizes on live device.
+  const Single: array of int32 := [cast 7 as int32];
+  Require(
+    Compute.RunAddOffset(Session, Limits, Single, 1, 0) is Error(Model.VulkanError.Unsupported(_)),
+    'LocalSize=0 accepted'
+  );
+  Require(
+    Compute.RunAddOffset(
+      Session, Limits, Single, 1, (cast Limits.MaxWorkGroupSizeX as int64) + 1
+    ) is Error(Model.VulkanError.Unsupported(_)),
+    'Oversized LocalSize accepted'
+  );
+
+  // Kernel 2 (ParticleStep) + all three draw paths: 257 particles (non-multiple of 64), 60 steps.
+  const Count: int64 := 257;
+  const Width: uint32 := 400;
+  const Height: uint32 := 400;
+  const Dt: float32 := cast (1.0 / 60.0) as float32;
+  const Gravity: float32 := cast 9.8 as float32;
+  const Initial: array of Particles.Particle := Particles.Generate(Count, 42, 400, 400);
+  const Groups: uint32 := try Compute.DispatchGroups(Count, 64, Count * 32, Limits);
+
+  using const SimBlock: C.Block of Particles.SimulatorHandles := C.Allocate(1);
+  using const Sim: Particles.Simulator := Particles.Simulator(
+    Session := Session,
+    Handles := SimBlock.Address(),
+    DeviceLimits := Limits,
+    Count := Count,
+    LocalSize := 64,
+    Groups := Groups,
+    Width := Width,
+    Height := Height
+  );
+  discard try Particles.Open(Sim);
+
+  // Path 3: 60 GPU direct-draw steps without per-frame readback, capturing pixels on step 60.
+  discard try Particles.Upload(Sim, Initial);
+  for Step: int64 := 1 to 60 do
+    const T: Particles.StepTiming := try Particles.RunGpuDirectDraw(Sim, Dt, Gravity, Step = 60);
+    Require(T.TransferredBytes = 0, 'Direct draw must not transfer per frame');
+  end for;
+
+  const GpuParticles: array of Particles.Particle := try Particles.ReadParticles(Sim);
+  const DirectPixels: array of uint8 := try Particles.ReadPixels(Sim);
+
+  // CPU reference: 59 CPU steps + Path 1 (CPU step 60 + upload + draw + capture).
+  var CpuParticles: array of Particles.Particle := Initial;
+  for Step: int64 := 1 to 59 do
+    Particles.StepCpu(var CpuParticles, Dt, Gravity);
+  end for;
+  const CpuTiming: Particles.StepTiming := try Particles.RunCpuUploadDraw(
+    Sim, var CpuParticles, Dt, Gravity, true
+  );
+  Require(CpuTiming.TransferredBytes = Count * 32, 'CPU upload bytes mismatch');
+  const CpuPixels: array of uint8 := try Particles.ReadPixels(Sim);
+
+  // Compare particle state after 60 steps within 1e-4 tolerance.
+  Require(GpuParticles.Length() = Count, 'Readback particle count mismatch');
+  var MaxDiff: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const G: Particles.Particle := GpuParticles[I];
+    const CRef: Particles.Particle := CpuParticles[I];
+    const Dpx: float64 := Math.Abs((cast G.Px as float64) - (cast CRef.Px as float64));
+    const Dpy: float64 := Math.Abs((cast G.Py as float64) - (cast CRef.Py as float64));
+    const Dvx: float64 := Math.Abs((cast G.Vx as float64) - (cast CRef.Vx as float64));
+    const Dvy: float64 := Math.Abs((cast G.Vy as float64) - (cast CRef.Vy as float64));
+    const Dlife: float64 := Math.Abs((cast G.Life as float64) - (cast CRef.Life as float64));
+    if Dpx > MaxDiff then
+      MaxDiff := Dpx;
+    end if;
+
+    if Dpy > MaxDiff then
+      MaxDiff := Dpy;
+    end if;
+
+    if Dvx > MaxDiff then
+      MaxDiff := Dvx;
+    end if;
+
+    if Dvy > MaxDiff then
+      MaxDiff := Dvy;
+    end if;
+
+    if Dlife > MaxDiff then
+      MaxDiff := Dlife;
+    end if;
+
+    if (Dpx > 0.0001) or (Dpy > 0.0001) or (Dvx > 0.0001) or (Dvy > 0.0001) or (Dlife > 0.0001)
+      or (G.R <> CRef.R) or (G.G <> CRef.G) or (G.B <> CRef.B)
+    then
+      panic($"Particle {I} diverged beyond 1e-4 (max={MaxDiff})");
+    end if;
+  end for;
+
+  // Verify offscreen pixels are non-empty and match between Path 1 (CPU+Upload+Draw) and Path 3 (GPU+DirectDraw).
+  var NonBlack: int64 := 0;
+  var PixelDiffs: int64 := 0;
+  for I: int64 := 0 to DirectPixels.Length() - 1 do
+    if ((I mod 4) < 3) and (DirectPixels[I] > 0) then
+      NonBlack := NonBlack + 1;
+    end if;
+
+    const Delta: int64 := (cast DirectPixels[I] as int64) - (cast CpuPixels[I] as int64);
+    if (Delta < -1) or (Delta > 1) then
+      PixelDiffs := PixelDiffs + 1;
+    end if;
+  end for;
+
+  Require(NonBlack > 100, 'Offscreen particle draw produced an empty frame');
+  Require(
+    PixelDiffs = 0,
+    $"Direct-draw pixels differed from CPU-upload pixels ({PixelDiffs} channels)"
+  );
+
+  // Compare Path 2 (GPU+Readback+Draw) against Path 3 (GPU+DirectDraw) from identical initial state.
+  discard try Particles.Upload(Sim, Initial);
+  const RbTiming: Particles.StepTiming := try Particles.RunGpuReadbackDraw(Sim, Dt, Gravity, true);
+  Require(RbTiming.TransferredBytes = Count * 64, 'Readback draw transfer bytes mismatch');
+  const ReadbackPixels: array of uint8 := try Particles.ReadPixels(Sim);
+
+  discard try Particles.Upload(Sim, Initial);
+  discard try Particles.RunGpuDirectDraw(Sim, Dt, Gravity, true);
+  const SingleDirectPixels: array of uint8 := try Particles.ReadPixels(Sim);
+  Require(
+    ReadbackPixels = SingleDirectPixels,
+    'GPU readback+draw pixels differed from GPU direct-draw pixels'
+  );
+
+  return Ok(true);
+end function;
+
+begin
+  CheckShaders();
+  CheckDispatchLimits();
+  const Ran: result of (boolean, Model.VulkanError) := ComputeDevice.WithDevice(true, CheckDevice);
+  case Ran of
+    when Ok(_):
+      Console.WriteLn('Vulkan compute checks passed');
+    when Error(Model.VulkanError.MissingLoader), Error(Model.VulkanError.NoDevice(_)), Error(Model.VulkanError.Unsupported(_)):
+      Console.WriteLn('Vulkan compute checks passed (CPU fallback: no compute device)');
+    when Error(_):
+      discard Ran.Unwrap();
+  end case;
+end;
+
+end program;
+

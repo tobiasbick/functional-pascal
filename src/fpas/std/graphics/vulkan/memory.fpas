@@ -125,17 +125,56 @@ begin
   return Fallback;
 end function;
 
-// Allocate the exact device requirement for Target in Session. Staging selects a host buffer.
-// Offset zero satisfies any alignment. The caller drops Target on all exits.
-public function Bind(
+// Select a host-visible memory type for readback, preferring HOST_CACHED (and HOST_COHERENT)
+// so CPU reads do not stall on write-combined uncached memory.
+function SelectReadback(Flags: array of uint32; Mask: uint32): option of int64;
+begin
+  const Excluded: uint32 := $10 or $20 or $40;
+  var CachedOnly: option of int64 := None;
+  var CoherentOnly: option of int64 := None;
+  var AnyHost: option of int64 := None;
+  for I: int64 := 0 to Flags.Length() - 1 do
+    if I >= 32 then
+      break;
+    end if;
+
+    const Bit: uint32 := cast (1 shl I) as uint32;
+    const F: uint32 := Flags[I];
+    if ((Mask and Bit) <> 0) and ((F and Excluded) = 0) and ((F and 2) <> 0) then
+      if (F and $C) = $C then
+        return Some(I);
+      elsif ((F and 8) <> 0) and (CachedOnly is None) then
+        CachedOnly := Some(I);
+      elsif ((F and 4) <> 0) and (CoherentOnly is None) then
+        CoherentOnly := Some(I);
+      elsif AnyHost is None then
+        AnyHost := Some(I);
+      end if;
+    end if;
+  end for;
+
+  if CachedOnly is Some(_) then
+    return CachedOnly;
+  elsif CoherentOnly is Some(_) then
+    return CoherentOnly;
+  end if;
+
+  return AnyHost;
+end function;
+
+// Allocate the exact device requirement for Target in Session. Staging selects host-visible memory;
+// PreferCached prefers HOST_CACHED memory for readback; BufferTarget selects buffer versus image.
+function BindResource(
   Session: Driver.Context;
   Target: Slot;
-  Staging: boolean
+  Staging: boolean;
+  PreferCached: boolean;
+  BufferTarget: boolean
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Session.Data;
   const Device: uint64 := C.Load(Data.Device);
-  const Kind: string := if Staging then
+  const Kind: string := if BufferTarget then
     'Buffer'
   else
     'Image'
@@ -179,7 +218,11 @@ begin
 
     Flags := Flags + [C.Load(Item.Flags)];
   end for;
-  const Found: option of int64 := Select(Flags, Need.Mask and Allowed, Staging);
+  const Found: option of int64 := if Staging and PreferCached then
+    SelectReadback(Flags, Need.Mask and Allowed)
+  else
+    Select(Flags, Need.Mask and Allowed, Staging)
+  end if;
   if Found is None then
     return Error(Model.VulkanError.Unsupported('memory type for ' + Kind));
   end if;
@@ -201,17 +244,33 @@ begin
   return Driver.Checked(Data, Name, BindObject(Device, C.Load(Target.Object), Handle, 0));
 end function;
 
-// Access requested for one host-visible buffer.
+// Allocate the exact device requirement for Target in Session. Staging selects a host buffer.
+// Offset zero satisfies any alignment. The caller drops Target on all exits.
+public function Bind(
+  Session: Driver.Context;
+  Target: Slot;
+  Staging: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  return BindResource(Session, Target, Staging, false, Staging);
+end function;
+
+// Access requested for one buffer.
 public type Usage = enum
-  // Copy this buffer to a device image.
+  // Copy this buffer to a device image or buffer.
   Upload;
-  // Copy a device image to this buffer.
+  // Copy a device image or buffer to this buffer.
   Readback;
   // Bind the index prefix and the sprite instance array together.
   Geometry;
+  // Device-local storage buffer supporting transfers.
+  Storage;
+  // Device-local storage buffer also usable directly as a vertex buffer.
+  StorageVertex;
 end enum;
 
-// Create a host-visible buffer of Bytes for Session and Purpose.
+// Create a buffer of Bytes for Session and Purpose.
+// Upload, Readback and Geometry allocate host-visible memory; Storage and StorageVertex prefer device-local memory.
 // The caller owns Target even on partial failure.
 public function Buffer(
   Session: Driver.Context;
@@ -221,16 +280,19 @@ public function Buffer(
 ): result of (boolean, Model.VulkanError);
 requires Bytes > 0;
 begin
+  const HostVisible: boolean := Purpose in [Usage.Upload, Usage.Readback, Usage.Geometry];
   const Info: BufferInfo := BufferInfo(
     Tag := 12, Size := cast Bytes as uint64,
     Usage := case Purpose of
       when Usage.Upload: 1;
       when Usage.Readback: 2;
       when Usage.Geometry: $C0;
+      when Usage.Storage: $23;
+      when Usage.StorageVertex: $A3;
     end case
   );
   discard try Resources.Create(Session.Data, 'Buffer', Info, Target.Object);
-  discard try Bind(Session, Target, true);
+  discard try BindResource(Session, Target, HostVisible, Purpose = Usage.Readback, true);
   if C.Load(Target.Size) < cast Bytes as uint64 then
     return Error(Model.VulkanError.InvalidReply('buffer allocation size'));
   end if;

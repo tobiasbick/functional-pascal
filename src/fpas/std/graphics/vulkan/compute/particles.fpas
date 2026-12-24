@@ -1,0 +1,1249 @@
+// [Documentation](../../../../../../docs/future/vectors/compute.md)
+
+unit Std.Graphics.Vulkan.Compute.Particles;
+
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Compute as Compute;
+uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
+uses Std.Graphics.Vulkan.Compute.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Images as Images;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.RenderPass as RenderPass;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+
+// Structure-of-Arrays particle state for auto-vectorized CPU SIMD comparison.
+public type ParticleSoa = record
+  public Px: array of float32 := [];
+  public Py: array of float32 := [];
+  public Vx: array of float32 := [];
+  public Vy: array of float32 := [];
+  public Life: array of float32 := [];
+  public R: array of float32 := [];
+  public G: array of float32 := [];
+  public B: array of float32 := [];
+end record;
+
+function ClockNs(): int64;
+begin
+  return cast Time.MonotonicNanoseconds().Unwrap() as int64;
+end function;
+
+// 32-byte particle state shared by compute simulation and instanced vertex fetch.
+@C.Layout
+public type Particle = record
+  public Px: float32;
+  public Py: float32;
+  public Vx: float32;
+  public Vy: float32;
+  public Life: float32;
+  public R: float32;
+  public G: float32;
+  public B: float32;
+end record;
+
+// Measurements for one complete offscreen simulation and draw step.
+public type StepTiming = record
+  public FrameNanoseconds: int64 := 0;
+  public GpuNanoseconds: float64 := 0.0;
+  public TransferredBytes: int64 := 0;
+  public PeakDeviceBytes: int64 := 0;
+end record;
+
+// Native Vulkan handles owned by the offscreen particle simulator.
+@C.Layout
+public type SimulatorHandles = record
+  public ComputePipe: Compute.PipelineHandles;
+  public BufferA: Memory.Allocation;
+  public BufferB: Memory.Allocation;
+  public UploadStage: Memory.Allocation;
+  public ReadbackStage: Memory.Allocation;
+  public TargetImage: Memory.Allocation;
+  public PixelReadback: Memory.Allocation;
+  public TargetView: uint64;
+  public RenderPass: uint64;
+  public Framebuffer: uint64;
+  public DrawLayout: uint64;
+  public DrawPipeline: uint64;
+  public ActiveIndex: int64;
+  public PeakDeviceBytes: int64;
+  public PipelineCreateNs: int64;
+end record;
+
+// Scoped GPU particle simulator and offscreen 400x400 renderer supporting all three paths.
+public type Simulator = record
+  public Session: Driver.Context;
+  public Handles: cpointer of SimulatorHandles;
+  public DeviceLimits: ComputeDevice.Limits;
+  public Count: int64;
+  public LocalSize: int64;
+  public Groups: uint32;
+  public Width: uint32;
+  public Height: uint32;
+
+  release procedure Close(Self: Simulator);
+  begin
+    const Data: Driver.View := Self.Session.Data;
+    Resources.Drop(Data, 'Pipeline', Self.Handles.DrawPipeline);
+    Resources.Drop(Data, 'PipelineLayout', Self.Handles.DrawLayout);
+    Resources.Drop(Data, 'Framebuffer', Self.Handles.Framebuffer);
+    Resources.Drop(Data, 'RenderPass', Self.Handles.RenderPass);
+    Resources.Drop(Data, 'ImageView', Self.Handles.TargetView);
+    Memory.Drop(Data, 'Buffer', Self.Handles.PixelReadback);
+    Memory.Drop(Data, 'Image', Self.Handles.TargetImage);
+    Memory.Drop(Data, 'Buffer', Self.Handles.ReadbackStage);
+    Memory.Drop(Data, 'Buffer', Self.Handles.UploadStage);
+    Memory.Drop(Data, 'Buffer', Self.Handles.BufferB);
+    Memory.Drop(Data, 'Buffer', Self.Handles.BufferA);
+    Resources.Drop(Data, 'QueryPool', Self.Handles.ComputePipe.Queries);
+    Resources.Drop(Data, 'Pipeline', Self.Handles.ComputePipe.Pipeline);
+    Resources.Drop(Data, 'DescriptorPool', Self.Handles.ComputePipe.Pool);
+    Resources.Drop(Data, 'PipelineLayout', Self.Handles.ComputePipe.Layout);
+    Resources.Drop(Data, 'DescriptorSetLayout', Self.Handles.ComputePipe.SetLayout);
+  end procedure;
+end record;
+
+@C.Layout
+type StepPush = record
+  Count: uint32;
+  Dt: float32;
+  Gravity: float32;
+end record;
+
+@C.Layout
+type DrawPush = record
+  InvHalfW: float32;
+  InvHalfH: float32;
+end record;
+
+@C.Layout
+type ModuleInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Bytes: uint64;
+  Code: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type StageInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Module: uint64;
+  Name: option of cpointer of C.Char;
+  Specialization: uint64;
+end record;
+
+@C.Layout
+type VertexBinding = record
+  Slot: uint32;
+  Stride: uint32;
+  Rate: uint32;
+end record;
+
+@C.Layout
+type VertexAttribute = record
+  Location: uint32;
+  Slot: uint32;
+  Format: uint32;
+  Offset: uint32;
+end record;
+
+@C.Layout
+type VertexInputInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  BindingCount: uint32;
+  Bindings: option of cpointer of VertexBinding;
+  AttributeCount: uint32;
+  Attributes: option of cpointer of VertexAttribute;
+end record;
+
+@C.Layout
+type AssemblyInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Topology: uint32;
+  Restart: uint32;
+end record;
+
+@C.Layout
+type ViewportStateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  ViewportCount: uint32;
+  Viewports: uint64;
+  ScissorCount: uint32;
+  Scissors: uint64;
+end record;
+
+@C.Layout
+type RasterInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  DepthClamp: uint32;
+  Discard: uint32;
+  Polygon: uint32;
+  Cull: uint32;
+  FrontFace: uint32;
+  DepthBias: uint32;
+  ConstantBias: float32;
+  Clamp: float32;
+  Slope: float32;
+  LineWidth: float32;
+end record;
+
+@C.Layout
+type SampleInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Shading: uint32;
+  Minimum: float32;
+  Mask: uint64;
+  Coverage: uint32;
+  AlphaOne: uint32;
+end record;
+
+@C.Layout
+type BlendAttachment = record
+  Enable: uint32;
+  SourceColor: uint32;
+  DestinationColor: uint32;
+  ColorOp: uint32;
+  SourceAlpha: uint32;
+  DestinationAlpha: uint32;
+  AlphaOp: uint32;
+  WriteMask: uint32;
+end record;
+
+@C.Layout
+type BlendStateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  LogicEnable: uint32;
+  Logic: uint32;
+  Count: uint32;
+  Attachments: option of cpointer of BlendAttachment;
+  Constants: array of float32 length 4;
+end record;
+
+@C.Layout
+type DynamicStateInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  States: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type GraphicsPipelineInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Stages: option of cpointer of StageInfo;
+  Vertices: option of cpointer of VertexInputInfo;
+  Input: option of cpointer of AssemblyInfo;
+  Tessellation: uint64;
+  Viewport: option of cpointer of ViewportStateInfo;
+  Raster: option of cpointer of RasterInfo;
+  Multisample: option of cpointer of SampleInfo;
+  DepthStencil: uint64;
+  Blending: option of cpointer of BlendStateInfo;
+  Dynamic: option of cpointer of DynamicStateInfo;
+  Layout: uint64;
+  Pass: uint64;
+  Subpass: uint32;
+  Parent: uint64;
+  Index: int32;
+end record;
+
+@C.Layout
+type PushRange = record
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+end record;
+
+@C.Layout
+type LayoutInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Sets: uint64;
+  RangeCount: uint32;
+  Ranges: option of cpointer of PushRange;
+end record;
+
+@C.Layout
+type Viewport = record
+  X: float32;
+  Y: float32;
+  Width: float32;
+  Height: float32;
+  Near: float32;
+  Far: float32;
+end record;
+
+@C.Layout
+type Scissor = record
+  X: int32;
+  Y: int32;
+  Width: uint32;
+  Height: uint32;
+end record;
+
+@C.Layout
+type ImageBarrier = record
+  Tag: uint32;
+  Next: uint64;
+  Source: uint32;
+  Target: uint32;
+  Before: uint32;
+  After: uint32;
+  Family: uint32;
+  Other: uint32;
+  Image: uint64;
+  Aspect: uint32;
+  First: uint32;
+  Count: uint32;
+  Base: uint32;
+  Layers: uint32;
+end record;
+
+@C.Layout
+type MemoryBarrier = record
+  Tag: uint32;
+  Next: uint64;
+  Source: uint32;
+  Target: uint32;
+end record;
+
+@C.Layout
+type ImageCopyRegion = record
+  Offset: uint64;
+  RowLength: uint32;
+  Rows: uint32;
+  Aspect: uint32;
+  Level: uint32;
+  BaseLayer: uint32;
+  Layers: uint32;
+  X: int32;
+  Y: int32;
+  Z: int32;
+  Width: uint32;
+  Height: uint32;
+  Depth: uint32;
+end record;
+
+type CreateGraphicsPipelines = cpointer of function(
+  Device: uint64;
+  Cache: uint64;
+  Count: uint32;
+  var Info: GraphicsPipelineInfo;
+  Allocator: uint64;
+  var Pipeline: uint64
+): int32;
+
+type CmdBindPipeline = cpointer of procedure(Buffer: uint64; Point: uint32; Pipe: uint64);
+
+type CmdSetViewport = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var Area: Viewport
+);
+
+type CmdSetScissor = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var Clip: Scissor
+);
+
+type CmdPushDraw = cpointer of procedure(
+  Buffer: uint64;
+  Layout: uint64;
+  Stages: uint32;
+  Offset: uint32;
+  Size: uint32;
+  var Values: DrawPush
+);
+
+type CmdBindVertices = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  Handles: cpointer of uint64;
+  var Offset: uint64
+);
+
+type CmdDraw = cpointer of procedure(
+  Buffer: uint64;
+  Vertices: uint32;
+  Instances: uint32;
+  First: uint32;
+  Base: uint32
+);
+
+type CmdImageBarrier = cpointer of procedure(
+  Buffer: uint64;
+  SrcStage: uint32;
+  DstStage: uint32;
+  Flags: uint32;
+  MemCount: uint32;
+  MemBarriers: option of cpointer of MemoryBarrier;
+  BufCount: uint32;
+  BufBarriers: uint64;
+  ImgCount: uint32;
+  ImgBarriers: option of cpointer of ImageBarrier
+);
+
+type CmdCopyImageToBuffer = cpointer of procedure(
+  Buffer: uint64;
+  SrcImage: uint64;
+  Layout: uint32;
+  DstBuffer: uint64;
+  Count: uint32;
+  var Region: ImageCopyRegion
+);
+
+type ScopedPair = record
+  Data: Driver.View;
+  Handles: cpointer of uint64;
+
+  release procedure Close(Self: ScopedPair);
+  begin
+    Resources.Drop(Self.Data, 'ShaderModule', C.Offset(Self.Handles, 1));
+    Resources.Drop(Self.Data, 'ShaderModule', Self.Handles);
+  end procedure;
+end record;
+
+// Generate Count deterministic particles inside a Width x Height viewport from Seed.
+public function Generate(
+  Count: int64;
+  Seed: uint32;
+  Width: int64;
+  Height: int64
+): array of Particle;
+requires (Count >= 0) and (Width > 8) and (Height > 8);
+begin
+  var Items: array of Particle := array.CreateFilled(Count, Particle());
+  var State: uint32 := if Seed = 0 then
+    cast $12345678 as uint32
+  else
+    Seed
+  end if;
+  const MaxX: float64 := cast (Width - 8) as float64;
+  const MaxY: float64 := cast (Height - 8) as float64;
+  for I: int64 := 0 to Count - 1 do
+    State := State xor (State shl 13);
+    State := State xor (State shr 17);
+    State := State xor (State shl 5);
+    const U0: float64 := (cast (State and $ffff) as float64) / 65536.0;
+    const U1: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
+    State := State xor (State shl 13);
+    State := State xor (State shr 17);
+    State := State xor (State shl 5);
+    const U2: float64 := (cast (State and $ffff) as float64) / 65536.0;
+    const U3: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
+    Items[I] := Particle(
+      Px := cast (4.0 + U0 * MaxX) as float32,
+      Py := cast (4.0 + U1 * MaxY) as float32,
+      Vx := cast ((U2 - 0.5) * 40.0) as float32,
+      Vy := cast ((U3 - 0.5) * 40.0) as float32,
+      Life := cast (1.0 + U0 * 4.0) as float32,
+      R := cast (0.25 + U0 * 0.75) as float32,
+      G := cast (0.25 + U1 * 0.75) as float32,
+      B := cast (0.25 + U2 * 0.75) as float32
+    );
+  end for;
+
+  return Items;
+end function;
+
+// Convert an AoS particle array to SoA float32 arrays for auto-vectorized CPU SIMD comparison.
+public function ToSoa(Items: array of Particle): ParticleSoa;
+begin
+  const N: int64 := Items.Length();
+  var Px: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Py: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Vx: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Vy: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Life: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var R: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var G: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var B: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  for I: int64 := 0 to N - 1 do
+    const P: Particle := Items[I];
+    Px[I] := P.Px;
+    Py[I] := P.Py;
+    Vx[I] := P.Vx;
+    Vy[I] := P.Vy;
+    Life[I] := P.Life;
+    R[I] := P.R;
+    G[I] := P.G;
+    B[I] := P.B;
+  end for;
+
+  return ParticleSoa(Px := Px, Py := Py, Vx := Vx, Vy := Vy, Life := Life, R := R, G := G, B := B);
+end function;
+
+// Auto-vectorizable CPU SoA float32 step matching Shaders.ParticleStep identically.
+public procedure StepCpuSoa(var State: ParticleSoa; Dt: float32; Gravity: float32);
+begin
+  const N: int64 := State.Px.Length();
+  const Dv: float32 := Gravity * Dt;
+  var Px: array of float32 := State.Px;
+  var Py: array of float32 := State.Py;
+  const Vx: array of float32 := State.Vx;
+  var Vy: array of float32 := State.Vy;
+  var Life: array of float32 := State.Life;
+  for I: int64 := 0 to N - 1 do
+    Px[I] := Px[I] + Vx[I] * Dt;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    Py[I] := Py[I] + Vy[I] * Dt;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    Vy[I] := Vy[I] + Dv;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    Life[I] := Life[I] - Dt;
+  end for;
+
+  State.Px := Px;
+  State.Py := Py;
+  State.Vy := Vy;
+  State.Life := Life;
+end procedure;
+
+// CPU float32 reference step matching Shaders.ParticleStep identically.
+public procedure StepCpu(var Items: array of Particle; Dt: float32; Gravity: float32);
+begin
+  const N: int64 := Items.Length();
+  for I: int64 := 0 to N - 1 do
+    const P: Particle := Items[I];
+    Items[I] := Particle(
+      Px := P.Px + P.Vx * Dt,
+      Py := P.Py + P.Vy * Dt,
+      Vx := P.Vx,
+      Vy := P.Vy + Gravity * Dt,
+      Life := P.Life - Dt,
+      R := P.R,
+      G := P.G,
+      B := P.B
+    );
+  end for;
+end procedure;
+
+function MakeShader(
+  Data: Driver.View;
+  Target: cpointer of uint64;
+  Code: S.Words;
+  Kind: Shaders.Kernel
+): result of (boolean, Model.VulkanError);
+begin
+  if not Shaders.Valid(Code, Kind, 0) then
+    return Error(Model.VulkanError.InvalidReply('invalid particle graphics SPIR-V'));
+  end if;
+
+  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
+  for I: int64 := 0 to Code.Length() - 1 do
+    Words.Store(I, Code[I]);
+  end for;
+
+  return Resources.Create(
+    Data,
+    'ShaderModule',
+    ModuleInfo(
+      Tag := 16,
+      Bytes := cast (Code.Length() * 4) as uint64,
+      Code := Some(Words.Address())
+    ),
+    Target
+  );
+end function;
+
+function OpenGraphicsPipeline(
+  Data: Driver.View;
+  Handles: cpointer of SimulatorHandles
+): result of (boolean, Model.VulkanError);
+begin
+  const MakePipe: CreateGraphicsPipelines := C.Assume(
+    try Driver.Device(Data, 'vkCreateGraphicsPipelines')
+  );
+  discard try Driver.Device(Data, 'vkDestroyPipeline');
+  using const Range: C.Block of PushRange := C.Allocate(1);
+  Range.Store(0, PushRange(Stages := 1, Offset := 0, Size := 8));
+  discard try Resources.Create(
+    Data,
+    'PipelineLayout',
+    LayoutInfo(Tag := 30, RangeCount := 1, Ranges := Some(Range.Address())),
+    Handles.DrawLayout
+  );
+
+  using const ModSlots: C.Block of uint64 := C.Allocate(2);
+  using const Mods: ScopedPair := ScopedPair(Data := Data, Handles := ModSlots.Address());
+  discard try MakeShader(
+    Data,
+    ModSlots.Address(),
+    Shaders.ParticleVertex(),
+    Shaders.Kernel.ParticleVertex
+  );
+  discard try MakeShader(
+    Data,
+    C.Offset(ModSlots.Address(), 1),
+    Shaders.ParticleFragment(),
+    Shaders.Kernel.ParticleFragment
+  );
+
+  using const Name: C.Block of C.Char := C.TextBlock('main');
+  using const Stages: C.Block of StageInfo := C.Allocate(2);
+  Stages.Store(
+    0, StageInfo(Tag := 18, Kind := 1, Module := ModSlots.Load(0), Name := Some(Name.Address()))
+  );
+  Stages.Store(
+    1, StageInfo(Tag := 18, Kind := $10, Module := ModSlots.Load(1), Name := Some(Name.Address()))
+  );
+
+  using const Bindings: C.Block of VertexBinding := C.Allocate(1);
+  Bindings.Store(0, VertexBinding(Slot := 0, Stride := 32, Rate := 1));
+  using const Attributes: C.Block of VertexAttribute := C.Allocate(2);
+  Attributes.Store(0, VertexAttribute(Location := 0, Slot := 0, Format := 109, Offset := 0));
+  Attributes.Store(1, VertexAttribute(Location := 1, Slot := 0, Format := 109, Offset := 16));
+  using const Vertices: C.Block of VertexInputInfo := C.Allocate(1);
+  Vertices.Store(
+    0, VertexInputInfo(
+      Tag := 19,
+      BindingCount := 1,
+      Bindings := Some(Bindings.Address()),
+      AttributeCount := 2,
+      Attributes := Some(Attributes.Address())
+    )
+  );
+  using const Assembly: C.Block of AssemblyInfo := C.Allocate(1);
+  Assembly.Store(0, AssemblyInfo(Tag := 20, Topology := 4));
+  using const ViewState: C.Block of ViewportStateInfo := C.Allocate(1);
+  ViewState.Store(0, ViewportStateInfo(Tag := 22, ViewportCount := 1, ScissorCount := 1));
+  using const Raster: C.Block of RasterInfo := C.Allocate(1);
+  Raster.Store(0, RasterInfo(Tag := 23, LineWidth := 1.0));
+  using const Samples: C.Block of SampleInfo := C.Allocate(1);
+  Samples.Store(0, SampleInfo(Tag := 24, Count := 1));
+  using const Attach: C.Block of BlendAttachment := C.Allocate(1);
+  Attach.Store(0, BlendAttachment(Enable := 0, WriteMask := 15));
+  using const Blending: C.Block of BlendStateInfo := C.Allocate(1);
+  Blending.Store(0, BlendStateInfo(Tag := 26, Count := 1, Attachments := Some(Attach.Address())));
+  using const States: C.Block of uint32 := C.Allocate(2);
+  States.Store(0, 0);
+  States.Store(1, 1);
+  using const Dynamic: C.Block of DynamicStateInfo := C.Allocate(1);
+  Dynamic.Store(0, DynamicStateInfo(Tag := 27, Count := 2, States := Some(States.Address())));
+
+  var PipeInfo: GraphicsPipelineInfo := GraphicsPipelineInfo(
+    Tag := 28,
+    Count := 2,
+    Stages := Some(Stages.Address()),
+    Vertices := Some(Vertices.Address()),
+    Input := Some(Assembly.Address()),
+    Viewport := Some(ViewState.Address()),
+    Raster := Some(Raster.Address()),
+    Multisample := Some(Samples.Address()),
+    Blending := Some(Blending.Address()),
+    Dynamic := Some(Dynamic.Address()),
+    Layout := C.Load(Handles.DrawLayout),
+    Pass := C.Load(Handles.RenderPass),
+    Index := -1
+  );
+  var Handle: uint64 := 0;
+  discard try Driver.Checked(
+    Data,
+    'vkCreateGraphicsPipelines',
+    MakePipe(C.Load(Data.Device), 0, 1, var PipeInfo, 0, var Handle)
+  );
+  if Handle = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateGraphicsPipelines'));
+  end if;
+
+  C.Store(Handles.DrawPipeline, Handle);
+  return Ok(true);
+end function;
+
+// Initialize ping-pong StorageVertex buffers, offscreen RGBA8 target, compute pipeline and draw pipeline.
+public function Open(Sim: Simulator): result of (boolean, Model.VulkanError);
+requires (Sim.Count > 0) and (Sim.Width > 0) and (Sim.Height > 0);
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: int64 := Sim.Count * 32;
+  const PixelBytes: int64 := (cast Sim.Width as int64) * (cast Sim.Height as int64) * 4;
+  discard try Compute.DispatchGroups(Sim.Count, Sim.LocalSize, Bytes, Sim.DeviceLimits);
+
+  discard try Memory.Buffer(Sim.Session, Sim.Handles.BufferA, Bytes, Memory.Usage.StorageVertex);
+  discard try Memory.Buffer(Sim.Session, Sim.Handles.BufferB, Bytes, Memory.Usage.StorageVertex);
+  discard try Memory.Buffer(Sim.Session, Sim.Handles.UploadStage, Bytes, Memory.Usage.Upload);
+  discard try Memory.Buffer(Sim.Session, Sim.Handles.ReadbackStage, Bytes, Memory.Usage.Readback);
+  discard try Images.Open(Sim.Session, Sim.Handles.TargetImage, 37, $11, Sim.Width, Sim.Height);
+  discard try Images.View(Data, C.Load(Sim.Handles.TargetImage.Object), 37, Sim.Handles.TargetView);
+  discard try Memory.Buffer(
+    Sim.Session,
+    Sim.Handles.PixelReadback,
+    PixelBytes,
+    Memory.Usage.Readback
+  );
+  discard try RenderPass.ColorPass(Data, 37, 2, Sim.Handles.RenderPass);
+  discard try RenderPass.Framebuffer(
+    Data,
+    C.Load(Sim.Handles.RenderPass),
+    Sim.Handles.TargetView,
+    Sim.Width,
+    Sim.Height,
+    Sim.Handles.Framebuffer
+  );
+
+  const T0: int64 := ClockNs();
+  discard try Compute.OpenPipeline(
+    Data,
+    Sim.Handles.ComputePipe,
+    Sim.DeviceLimits,
+    Shaders.ParticleStep(Sim.LocalSize),
+    Shaders.Kernel.ParticleStep,
+    Sim.LocalSize,
+    12,
+    2
+  );
+  discard try OpenGraphicsPipeline(Data, Sim.Handles);
+  const T1: int64 := ClockNs();
+  C.Store(Sim.Handles.PipelineCreateNs, T1 - T0);
+
+  discard try Compute.BindStoragePair(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.SetA),
+    C.Load(Sim.Handles.BufferA.Object),
+    0,
+    cast Bytes as uint64,
+    C.Load(Sim.Handles.BufferB.Object),
+    0,
+    cast Bytes as uint64
+  );
+  discard try Compute.BindStoragePair(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.SetB),
+    C.Load(Sim.Handles.BufferB.Object),
+    0,
+    cast Bytes as uint64,
+    C.Load(Sim.Handles.BufferA.Object),
+    0,
+    cast Bytes as uint64
+  );
+
+  const Peak: int64 := cast (C.Load(Sim.Handles.BufferA.Size) + C.Load(Sim.Handles.BufferB.Size) +
+    C.Load(Sim.Handles.TargetImage.Size)) as int64;
+  C.Store(Sim.Handles.PeakDeviceBytes, Peak);
+  C.Store(Sim.Handles.ActiveIndex, cast 0 as int64);
+  return Ok(true);
+end function;
+
+function ActiveBuffer(Handles: cpointer of SimulatorHandles): uint64;
+begin
+  return if C.Load(Handles.ActiveIndex) = 0 then
+    C.Load(Handles.BufferA.Object)
+  else
+    C.Load(Handles.BufferB.Object)
+  end if;
+end function;
+
+function NextBuffer(Handles: cpointer of SimulatorHandles): uint64;
+begin
+  return if C.Load(Handles.ActiveIndex) = 0 then
+    C.Load(Handles.BufferB.Object)
+  else
+    C.Load(Handles.BufferA.Object)
+  end if;
+end function;
+
+function ActiveSet(Handles: cpointer of SimulatorHandles): uint64;
+begin
+  return if C.Load(Handles.ActiveIndex) = 0 then
+    C.Load(Handles.ComputePipe.SetA)
+  else
+    C.Load(Handles.ComputePipe.SetB)
+  end if;
+end function;
+
+procedure WriteParticles(Address: cpointer of uint8; Items: array of Particle);
+begin
+  const Out: cpointer of float32 := C.Assume(C.Erase(Address));
+  for I: int64 := 0 to Items.Length() - 1 do
+    const P: Particle := Items[I];
+    const Base: int64 := I * 8;
+    C.Store(C.Offset(Out, Base), P.Px);
+    C.Store(C.Offset(Out, Base + 1), P.Py);
+    C.Store(C.Offset(Out, Base + 2), P.Vx);
+    C.Store(C.Offset(Out, Base + 3), P.Vy);
+    C.Store(C.Offset(Out, Base + 4), P.Life);
+    C.Store(C.Offset(Out, Base + 5), P.R);
+    C.Store(C.Offset(Out, Base + 6), P.G);
+    C.Store(C.Offset(Out, Base + 7), P.B);
+  end for;
+end procedure;
+
+function ReadParticlesFrom(Address: cpointer of uint8; Count: int64): array of Particle;
+begin
+  var Items: array of Particle := array.CreateFilled(Count, Particle());
+  const Src: cpointer of Particle := C.Assume(C.Erase(Address));
+  for I: int64 := 0 to Count - 1 do
+    Items[I] := C.Load(C.Offset(Src, I));
+  end for;
+
+  return Items;
+end function;
+
+// Upload initial particle state into the active device buffer and wait for completion.
+public function Upload(
+  Sim: Simulator;
+  Items: array of Particle
+): result of (boolean, Model.VulkanError);
+requires Items.Length() = Sim.Count;
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: uint64 := cast (Sim.Count * 32) as uint64;
+  const Dst: uint64 := ActiveBuffer(Sim.Handles);
+  discard try Mapping.Access(
+    Data, Sim.Handles.UploadStage, false, procedure(Address: cpointer of uint8) begin
+      WriteParticles(Address, Items);
+    end procedure
+  );
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.RecordCopy(Data, C.Load(Sim.Handles.UploadStage.Object), Dst, 0, 0, Bytes);
+  discard try Compute.RecordBufferBarrier(Data, Dst, 0, Bytes, $1000, $804, $1000, $24);
+  discard try Commands.EndRecording(Data);
+  return Commands.Transfer(Data);
+end function;
+
+// Read back the active particle buffer from device memory to host memory.
+public function ReadParticles(Sim: Simulator): result of (array of Particle, Model.VulkanError);
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: uint64 := cast (Sim.Count * 32) as uint64;
+  const Src: uint64 := ActiveBuffer(Sim.Handles);
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.RecordBufferBarrier(Data, Src, 0, Bytes, $800, $1000, $40, $800);
+  discard try Compute.RecordCopy(Data, Src, C.Load(Sim.Handles.ReadbackStage.Object), 0, 0, Bytes);
+  discard try Compute.RecordBufferBarrier(
+    Data, C.Load(Sim.Handles.ReadbackStage.Object), 0, Bytes, $1000, $4000, $1000, $2000
+  );
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+
+  using const CopyBlock: C.Block of Particle := C.Allocate(Sim.Count);
+  const CopyPtr: cpointer of Particle := CopyBlock.Address();
+  discard try Mapping.Access(
+    Data, Sim.Handles.ReadbackStage, true, procedure(Address: cpointer of uint8) begin
+      const Source: cpointer of Particle := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to Sim.Count - 1 do
+        C.Store(C.Offset(CopyPtr, I), C.Load(C.Offset(Source, I)));
+      end for;
+    end procedure
+  );
+  var Output: array of Particle := array.CreateFilled(Sim.Count, Particle());
+  for I: int64 := 0 to Sim.Count - 1 do
+    Output[I] := CopyBlock.Load(I);
+  end for;
+
+  return Ok(Output);
+end function;
+
+function RecordDrawPass(
+  Sim: Simulator;
+  VertexBuffer: uint64;
+  IncludeReadback: boolean
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const BindPipe: CmdBindPipeline := C.Assume(try Driver.Device(Data, 'vkCmdBindPipeline'));
+  const SetArea: CmdSetViewport := C.Assume(try Driver.Device(Data, 'vkCmdSetViewport'));
+  const SetClip: CmdSetScissor := C.Assume(try Driver.Device(Data, 'vkCmdSetScissor'));
+  const Push: CmdPushDraw := C.Assume(try Driver.Device(Data, 'vkCmdPushConstants'));
+  const BindVerts: CmdBindVertices := C.Assume(try Driver.Device(Data, 'vkCmdBindVertexBuffers'));
+  const Emit: CmdDraw := C.Assume(try Driver.Device(Data, 'vkCmdDraw'));
+  const Clear: Model.Color := Model.Color(Red := 0.0, Green := 0.0, Blue := 0.0, Alpha := 1.0);
+  discard try Commands.ColorPass(
+    Data,
+    C.Load(Sim.Handles.RenderPass),
+    C.Load(Sim.Handles.Framebuffer),
+    Sim.Width,
+    Sim.Height,
+    Clear,
+    function(Device: Driver.View): result of (boolean, Model.VulkanError) begin
+      const Cmd: uint64 := C.Load(Device.Buffer);
+      var Area: Viewport := Viewport(
+        X := 0.0,
+        Y := 0.0,
+        Width := cast Sim.Width as float32,
+        Height := cast Sim.Height as float32,
+        Near := 0.0,
+        Far := 1.0
+      );
+      var Clip: Scissor := Scissor(X := 0, Y := 0, Width := Sim.Width, Height := Sim.Height);
+      var Params: DrawPush := DrawPush(
+        InvHalfW := cast (2.0 / (cast Sim.Width as float64)) as float32,
+        InvHalfH := cast (2.0 / (cast Sim.Height as float64)) as float32
+      );
+      using const BufSlot: C.Block of uint64 := C.Allocate(1);
+      BufSlot.Store(0, VertexBuffer);
+      var Offset: uint64 := 0;
+
+      BindPipe(Cmd, 0, C.Load(Sim.Handles.DrawPipeline));
+      SetArea(Cmd, 0, 1, var Area);
+      SetClip(Cmd, 0, 1, var Clip);
+      Push(Cmd, C.Load(Sim.Handles.DrawLayout), 1, 0, 8, var Params);
+      BindVerts(Cmd, 0, 1, BufSlot.Address(), var Offset);
+      Emit(Cmd, 4, cast Sim.Count as uint32, 0, 0);
+      return Ok(true);
+    end function
+  );
+
+  if IncludeReadback then
+    const Sync: CmdImageBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
+    const CopyImg: CmdCopyImageToBuffer := C.Assume(
+      try Driver.Device(Data, 'vkCmdCopyImageToBuffer')
+    );
+    const Cmd: uint64 := C.Load(Data.Buffer);
+    const Img: uint64 := C.Load(Sim.Handles.TargetImage.Object);
+    using const Edge: C.Block of ImageBarrier := C.Allocate(1);
+    Edge.Store(
+      0, ImageBarrier(
+        Tag := 45, Source := $100, Target := $800, Before := 2, After := 6,
+        Family := $ffffffff, Other := $ffffffff, Image := Img, Aspect := 1, Count := 1, Layers := 1
+      )
+    );
+    Sync(Cmd, $400, $1000, 0, 0, None, 0, 0, 1, Some(Edge.Address()));
+    var Area: ImageCopyRegion := ImageCopyRegion(
+      Aspect := 1, Layers := 1, Width := Sim.Width, Height := Sim.Height, Depth := 1
+    );
+    CopyImg(Cmd, Img, 6, C.Load(Sim.Handles.PixelReadback.Object), 1, var Area);
+    using const Host: C.Block of MemoryBarrier := C.Allocate(1);
+    Host.Store(0, MemoryBarrier(Tag := 46, Source := $1000, Target := $2000));
+    Sync(Cmd, $1000, $4000, 0, 1, Some(Host.Address()), 0, 0, 0, None);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Read the last captured offscreen RGBA8 framebuffer (valid when IncludeReadback was true).
+public function ReadPixels(Sim: Simulator): result of (array of uint8, Model.VulkanError);
+begin
+  const PixelBytes: int64 := (cast Sim.Width as int64) * (cast Sim.Height as int64) * 4;
+  using const CopyBlock: C.Block of uint8 := C.Allocate(PixelBytes);
+  const CopyPtr: cpointer of uint8 := CopyBlock.Address();
+  discard try Mapping.Access(
+    Sim.Session.Data, Sim.Handles.PixelReadback, true, procedure(Address: cpointer of uint8) begin
+      for I: int64 := 0 to PixelBytes - 1 do
+        C.Store(C.Offset(CopyPtr, I), C.Load(C.Offset(Address, I)));
+      end for;
+    end procedure
+  );
+  var Pixels: array of uint8 := array.CreateFilled(PixelBytes, cast 0 as uint8);
+  for I: int64 := 0 to PixelBytes - 1 do
+    Pixels[I] := CopyBlock.Load(I);
+  end for;
+
+  return Ok(Pixels);
+end function;
+
+// Path 1: step particles on CPU, upload to device buffer and draw offscreen frame.
+public function RunCpuUploadDraw(
+  Sim: Simulator;
+  var CpuItems: array of Particle;
+  Dt: float32;
+  Gravity: float32;
+  CapturePixels: boolean
+): result of (StepTiming, Model.VulkanError);
+requires CpuItems.Length() = Sim.Count;
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: int64 := Sim.Count * 32;
+  const Dst: uint64 := ActiveBuffer(Sim.Handles);
+  const T0: int64 := ClockNs();
+  StepCpu(var CpuItems, Dt, Gravity);
+  const Snapshot: array of Particle := CpuItems;
+  discard try Mapping.Access(
+    Data, Sim.Handles.UploadStage, false, procedure(Address: cpointer of uint8) begin
+      WriteParticles(Address, Snapshot);
+    end procedure
+  );
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.BeginTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Compute.RecordCopy(
+    Data, C.Load(Sim.Handles.UploadStage.Object), Dst, 0, 0, cast Bytes as uint64
+  );
+  discard try Compute.RecordBufferBarrier(
+    Data, Dst, 0, cast Bytes as uint64, $1000, $4, $1000, $4
+  );
+  discard try RecordDrawPass(Sim, Dst, CapturePixels);
+  discard try Compute.EndTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const T1: int64 := ClockNs();
+
+  const GpuNs: float64 := try Compute.ReadTimestampNs(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.Queries),
+    Sim.DeviceLimits.TimestampPeriodNs,
+    Sim.DeviceLimits.TimestampValidBits
+  );
+  return Ok(
+    StepTiming(
+      FrameNanoseconds := T1 - T0,
+      GpuNanoseconds := GpuNs,
+      TransferredBytes := Bytes,
+      PeakDeviceBytes := C.Load(Sim.Handles.PeakDeviceBytes)
+    )
+  );
+end function;
+
+// Path 1b: step particles on CPU using auto-vectorized SoA float32 arrays, pack/upload and draw.
+public function RunCpuSoaUploadDraw(
+  Sim: Simulator;
+  var CpuState: ParticleSoa;
+  Dt: float32;
+  Gravity: float32;
+  CapturePixels: boolean
+): result of (StepTiming, Model.VulkanError);
+requires CpuState.Px.Length() = Sim.Count;
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: int64 := Sim.Count * 32;
+  const Dst: uint64 := ActiveBuffer(Sim.Handles);
+  const T0: int64 := ClockNs();
+  StepCpuSoa(var CpuState, Dt, Gravity);
+  const Snap: ParticleSoa := CpuState;
+  discard try Mapping.Access(
+    Data, Sim.Handles.UploadStage, false, procedure(Address: cpointer of uint8) begin
+      const Out: cpointer of float32 := C.Assume(C.Erase(Address));
+      const Px: array of float32 := Snap.Px;
+      const Py: array of float32 := Snap.Py;
+      const Vx: array of float32 := Snap.Vx;
+      const Vy: array of float32 := Snap.Vy;
+      const Life: array of float32 := Snap.Life;
+      const R: array of float32 := Snap.R;
+      const G: array of float32 := Snap.G;
+      const B: array of float32 := Snap.B;
+      for I: int64 := 0 to Sim.Count - 1 do
+        const Base: int64 := I * 8;
+        C.Store(C.Offset(Out, Base), Px[I]);
+        C.Store(C.Offset(Out, Base + 1), Py[I]);
+        C.Store(C.Offset(Out, Base + 2), Vx[I]);
+        C.Store(C.Offset(Out, Base + 3), Vy[I]);
+        C.Store(C.Offset(Out, Base + 4), Life[I]);
+        C.Store(C.Offset(Out, Base + 5), R[I]);
+        C.Store(C.Offset(Out, Base + 6), G[I]);
+        C.Store(C.Offset(Out, Base + 7), B[I]);
+      end for;
+    end procedure
+  );
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.BeginTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Compute.RecordCopy(
+    Data, C.Load(Sim.Handles.UploadStage.Object), Dst, 0, 0, cast Bytes as uint64
+  );
+  discard try Compute.RecordBufferBarrier(
+    Data, Dst, 0, cast Bytes as uint64, $1000, $4, $1000, $4
+  );
+  discard try RecordDrawPass(Sim, Dst, CapturePixels);
+  discard try Compute.EndTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const T1: int64 := ClockNs();
+
+  const GpuNs: float64 := try Compute.ReadTimestampNs(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.Queries),
+    Sim.DeviceLimits.TimestampPeriodNs,
+    Sim.DeviceLimits.TimestampValidBits
+  );
+  return Ok(
+    StepTiming(
+      FrameNanoseconds := T1 - T0,
+      GpuNanoseconds := GpuNs,
+      TransferredBytes := Bytes,
+      PeakDeviceBytes := C.Load(Sim.Handles.PeakDeviceBytes)
+    )
+  );
+end function;
+
+// Path 2: step particles on GPU, read back to CPU, re-upload and draw offscreen frame.
+public function RunGpuReadbackDraw(
+  Sim: Simulator;
+  Dt: float32;
+  Gravity: float32;
+  CapturePixels: boolean
+): result of (StepTiming, Model.VulkanError);
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: int64 := Sim.Count * 32;
+  const Dst: uint64 := NextBuffer(Sim.Handles);
+  using const PushBlock: C.Block of StepPush := C.Allocate(1);
+  PushBlock.Store(0, StepPush(Count := cast Sim.Count as uint32, Dt := Dt, Gravity := Gravity));
+
+  const T0: int64 := ClockNs();
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.BeginTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Compute.RecordDispatch(
+    Data,
+    Sim.Handles.ComputePipe,
+    ActiveSet(Sim.Handles),
+    C.Erase(PushBlock.Address()),
+    12,
+    Sim.Groups
+  );
+  discard try Compute.RecordBufferBarrier(
+    Data, Dst, 0, cast Bytes as uint64, $800, $1000, $40, $800
+  );
+  discard try Compute.RecordCopy(
+    Data, Dst, C.Load(Sim.Handles.ReadbackStage.Object), 0, 0, cast Bytes as uint64
+  );
+  discard try Compute.RecordBufferBarrier(
+    Data,
+    C.Load(Sim.Handles.ReadbackStage.Object),
+    0,
+    cast Bytes as uint64,
+    $1000,
+    $4000,
+    $1000,
+    $2000
+  );
+  discard try Compute.EndTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const GpuStepNs: float64 := try Compute.ReadTimestampNs(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.Queries),
+    Sim.DeviceLimits.TimestampPeriodNs,
+    Sim.DeviceLimits.TimestampValidBits
+  );
+
+  const Words: int64 := Sim.Count * 4;
+  using const HostBuf: C.Block of uint64 := C.Allocate(Words);
+  const HostPtr: cpointer of uint64 := HostBuf.Address();
+  discard try Mapping.Access(
+    Data, Sim.Handles.ReadbackStage, true, procedure(Address: cpointer of uint8) begin
+      const Src: cpointer of uint64 := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to Words - 1 do
+        C.Store(C.Offset(HostPtr, I), C.Load(C.Offset(Src, I)));
+      end for;
+    end procedure
+  );
+  discard try Mapping.Access(
+    Data, Sim.Handles.UploadStage, false, procedure(Address: cpointer of uint8) begin
+      const Out: cpointer of uint64 := C.Assume(C.Erase(Address));
+      for I: int64 := 0 to Words - 1 do
+        C.Store(C.Offset(Out, I), C.Load(C.Offset(HostPtr, I)));
+      end for;
+    end procedure
+  );
+
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.BeginTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Compute.RecordCopy(
+    Data, C.Load(Sim.Handles.UploadStage.Object), Dst, 0, 0, cast Bytes as uint64
+  );
+  discard try Compute.RecordBufferBarrier(
+    Data, Dst, 0, cast Bytes as uint64, $1000, $4, $1000, $4
+  );
+  discard try RecordDrawPass(Sim, Dst, CapturePixels);
+  discard try Compute.EndTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const T1: int64 := ClockNs();
+  const GpuDrawNs: float64 := try Compute.ReadTimestampNs(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.Queries),
+    Sim.DeviceLimits.TimestampPeriodNs,
+    Sim.DeviceLimits.TimestampValidBits
+  );
+
+  C.Store(Sim.Handles.ActiveIndex, 1 - C.Load(Sim.Handles.ActiveIndex));
+  return Ok(
+    StepTiming(
+      FrameNanoseconds := T1 - T0,
+      GpuNanoseconds := GpuStepNs + GpuDrawNs,
+      TransferredBytes := Bytes * 2,
+      PeakDeviceBytes := C.Load(Sim.Handles.PeakDeviceBytes)
+    )
+  );
+end function;
+
+// Path 3: step particles on GPU and draw directly from the device storage buffer with zero readback.
+public function RunGpuDirectDraw(
+  Sim: Simulator;
+  Dt: float32;
+  Gravity: float32;
+  CapturePixels: boolean
+): result of (StepTiming, Model.VulkanError);
+begin
+  const Data: Driver.View := Sim.Session.Data;
+  const Bytes: int64 := Sim.Count * 32;
+  const Dst: uint64 := NextBuffer(Sim.Handles);
+  using const PushBlock: C.Block of StepPush := C.Allocate(1);
+  PushBlock.Store(0, StepPush(Count := cast Sim.Count as uint32, Dt := Dt, Gravity := Gravity));
+
+  const T0: int64 := ClockNs();
+  discard try Commands.BeginRecording(Data);
+  discard try Compute.BeginTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Compute.RecordDispatch(
+    Data,
+    Sim.Handles.ComputePipe,
+    ActiveSet(Sim.Handles),
+    C.Erase(PushBlock.Address()),
+    12,
+    Sim.Groups
+  );
+  // Explicit Compute Shader Write -> Vertex Input Attribute Read barrier before direct draw.
+  discard try Compute.RecordBufferBarrier(
+    Data, Dst, 0, cast Bytes as uint64, $800, $4, $40, $4
+  );
+  discard try RecordDrawPass(Sim, Dst, CapturePixels);
+  discard try Compute.EndTimestamp(Data, C.Load(Sim.Handles.ComputePipe.Queries));
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const T1: int64 := ClockNs();
+
+  const GpuNs: float64 := try Compute.ReadTimestampNs(
+    Data,
+    C.Load(Sim.Handles.ComputePipe.Queries),
+    Sim.DeviceLimits.TimestampPeriodNs,
+    Sim.DeviceLimits.TimestampValidBits
+  );
+  C.Store(Sim.Handles.ActiveIndex, 1 - C.Load(Sim.Handles.ActiveIndex));
+  return Ok(
+    StepTiming(
+      FrameNanoseconds := T1 - T0,
+      GpuNanoseconds := GpuNs,
+      TransferredBytes := 0,
+      PeakDeviceBytes := C.Load(Sim.Handles.PeakDeviceBytes)
+    )
+  );
+end function;
+
+end unit;
+

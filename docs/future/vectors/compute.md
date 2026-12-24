@@ -113,3 +113,20 @@ Compare a restricted FPAS backend with the fixed shader path on the same two ker
 
 Do not extend FPAS syntax or add a third-party DLL without explicit user approval.
 End the study if the subset cannot preserve its documented behavior or offers no practical benefit.
+
+## Outcome
+
+Phase 4 is complete on x86-64 Windows with a physical AMD Radeon 890M Vulkan GPU.
+`Std.Graphics.Vulkan.Compute*` remains internal to the standard library, enforces strict SPIR-V 1.0 interface validation, proves bounded `AddOffset` dispatch with surrounding sentinels, and runs all three offscreen particle paths (`CPU+Upload+Draw`, `GPU+Readback+Draw` and `GPU+DirectDraw`) with matching particle state and pixels.
+`GPU+DirectDraw` outperforms both `CPU-AoS+Upload+Draw` (1.77×–145.9×) and `CPU-SoA-AVX2+Upload+Draw` (1.23×–16.6×) across `N = 256..262144` with zero per-frame host transfer; `GPU+Readback+Draw` loses to CPU-SoA below `N = 4,096`.
+A public compute API is deferred until a second GPU workload requires shared abstractions, and the optional FPAS-to-SPIR-V backend (4.5) is deferred because the four fixed shaders and validator fit in 507 lines of pure FPAS.
+See [results.md](results.md) for full crossover data, bonus runtime/readback fixes and open Linux/validation items.
+
+## Source
+
+- [Headless compute device and limits](../../../src/fpas/std/graphics/vulkan/compute/device.fpas)
+- [Fixed SPIR-V 1.0 compute and particle shaders](../../../src/fpas/std/graphics/vulkan/compute/shaders.fpas)
+- [Compute pipelines, barriers, timestamps and AddOffset](../../../src/fpas/std/graphics/vulkan/compute.fpas)
+- [Offscreen particle simulator and three draw paths](../../../src/fpas/std/graphics/vulkan/compute/particles.fpas)
+- [Vulkan compute conformance probe](../../../tests/native/graphics/compute.fpas)
+- [Offscreen particle crossover benchmark](../../../tests/native/graphics/compute_measure.fpas)

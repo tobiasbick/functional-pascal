@@ -1,0 +1,508 @@
+// [Documentation](../../../../../../docs/future/vectors/compute.md)
+
+unit Std.Graphics.Vulkan.Compute.Shaders;
+
+uses Std.Graphics.Vulkan.Spirv as S;
+
+// Fixed compute and particle-drawing SPIR-V 1.0 shader kinds.
+public type Kernel = enum
+  // Bounded integer offset: out[gid] = in[gid] + offset (gid < count).
+  AddOffset;
+  // Particle step: integrate position, velocity and lifetime into ping-pong output buffer.
+  ParticleStep;
+  // Instanced 2x2 pixel quad vertex shader reading 32-byte particle records directly.
+  ParticleVertex;
+  // Flat premultiplied color fragment shader for particle quads.
+  ParticleFragment;
+end enum;
+
+const OpTypeBool: int64 := 20;
+const OpTypeRuntimeArray: int64 := 29;
+const OpAccessChain: int64 := 65;
+const OpUGreaterThanEqual: int64 := 175;
+const OpSelectionMerge: int64 := 247;
+const OpBranch: int64 := 249;
+const OpBranchConditional: int64 := 250;
+
+function Header(Bound: int64): S.Words;
+begin
+  return [
+    cast $07230203 as uint32,
+    cast $00010000 as uint32,
+    cast 0 as uint32,
+    cast Bound as uint32,
+    cast 0 as uint32
+  ];
+end function;
+
+function FloatBits(Value: float32): int64;
+begin
+  // Encode exact IEEE-754 binary32 bits for fixed shader literals.
+  if Value = 0.0 then
+    return 0;
+  elsif Value = 1.0 then
+    return $3f800000;
+  elsif Value = 2.0 then
+    return $40000000;
+  end if;
+
+  panic('Unsupported shader float literal');
+end function;
+
+// Build Kernel 1 (AddOffset): out[gid] = in[gid] + offset for gid < count.
+// Push constants: { count: uint32 (@0), offset: int32 (@4) }.
+// Bindings: set 0 binding 0 = readonly int32[], set 0 binding 1 = int32[].
+public function AddOffset(LocalSize: int64): S.Words;
+requires (LocalSize >= 1) and (LocalSize <= 1024);
+begin
+  var Code: S.Words := Header(40);
+  S.Emit(var Code, S.Capability, [1]);
+  S.Emit(var Code, S.MemoryModel, [0, 1]);
+  // EntryPoint GLCompute(5), %main(4), "main", %gid_var(19)
+  S.Emit(var Code, S.EntryPoint, [5, 4, $6e69616d, 0, 19]);
+  // ExecutionMode %main(4), LocalSize(17), LocalSize, 1, 1
+  S.Emit(var Code, S.ExecutionMode, [4, 17, LocalSize, 1, 1]);
+
+  // Decorations.
+  S.Emit(var Code, S.Decorate, [19, 11, 28]); // BuiltIn GlobalInvocationId
+  S.Emit(var Code, S.Decorate, [9, 6, 4]); // ArrayStride 4 on int32[]
+  S.Emit(var Code, S.Decorate, [10, 3]); // BufferBlock on InBuf
+  S.Emit(var Code, S.MemberDecorate, [10, 0, 35, 0]); // Offset 0
+  S.Emit(var Code, S.Decorate, [11, 3]); // BufferBlock on OutBuf
+  S.Emit(var Code, S.MemberDecorate, [11, 0, 35, 0]); // Offset 0
+  S.Emit(var Code, S.Decorate, [12, 2]); // Block on PushConstants
+  S.Emit(var Code, S.MemberDecorate, [12, 0, 35, 0]); // count @ 0
+  S.Emit(var Code, S.MemberDecorate, [12, 1, 35, 4]); // offset @ 4
+  S.Emit(var Code, S.Decorate, [20, 34, 0]); // InBuf DescriptorSet 0
+  S.Emit(var Code, S.Decorate, [20, 33, 0]); // InBuf Binding 0
+  S.Emit(var Code, S.Decorate, [20, 24]); // InBuf NonWritable
+  S.Emit(var Code, S.Decorate, [21, 34, 0]); // OutBuf DescriptorSet 0
+  S.Emit(var Code, S.Decorate, [21, 33, 1]); // OutBuf Binding 1
+
+  // Types.
+  S.Emit(var Code, S.TypeVoid, [1]);
+  S.Emit(var Code, S.TypeFunction, [2, 1]);
+  S.Emit(var Code, OpTypeBool, [3]);
+  S.Emit(var Code, S.TypeInt, [5, 32, 0]); // uint32
+  S.Emit(var Code, S.TypeInt, [6, 32, 1]); // int32
+  S.Emit(var Code, S.TypeVector, [7, 5, 3]); // uvec3
+  S.Emit(var Code, OpTypeRuntimeArray, [9, 6]); // int32[]
+  S.Emit(var Code, S.TypeStruct, [10, 9]); // InBuf
+  S.Emit(var Code, S.TypeStruct, [11, 9]); // OutBuf
+  S.Emit(var Code, S.TypeStruct, [12, 5, 6]); // PC { count: u32, offset: i32 }
+  S.Emit(var Code, S.TypePointer, [13, 1, 7]); // Input *uvec3
+  S.Emit(var Code, S.TypePointer, [14, 1, 5]); // Input *u32
+  S.Emit(var Code, S.TypePointer, [15, 2, 10]); // Uniform *InBuf
+  S.Emit(var Code, S.TypePointer, [16, 2, 11]); // Uniform *OutBuf
+  S.Emit(var Code, S.TypePointer, [17, 2, 6]); // Uniform *i32
+  S.Emit(var Code, S.TypePointer, [18, 9, 12]); // PushConstant *PC
+  S.Emit(var Code, S.TypePointer, [23, 9, 5]); // PushConstant *u32
+  S.Emit(var Code, S.TypePointer, [24, 9, 6]); // PushConstant *i32
+
+  // Constants and variables.
+  S.Emit(var Code, S.Constant, [5, 25, 0]); // u32 0
+  S.Emit(var Code, S.Constant, [5, 26, 1]); // u32 1
+  S.Emit(var Code, S.Variable, [13, 19, 1]); // %gid_var
+  S.Emit(var Code, S.Variable, [15, 20, 2]); // %in_var
+  S.Emit(var Code, S.Variable, [16, 21, 2]); // %out_var
+  S.Emit(var Code, S.Variable, [18, 22, 9]); // %pc_var
+
+  // Function %main(4).
+  S.Emit(var Code, S.FunctionStart, [1, 4, 0, 2]);
+  S.Emit(var Code, S.Label, [27]); // %entry
+  S.Emit(var Code, OpAccessChain, [14, 28, 19, 25]); // &gid.x
+  S.Emit(var Code, S.Load, [5, 29, 28]); // gid
+  S.Emit(var Code, OpAccessChain, [23, 30, 22, 25]); // &pc.count
+  S.Emit(var Code, S.Load, [5, 31, 30]); // count
+  S.Emit(var Code, OpUGreaterThanEqual, [3, 32, 29, 31]); // gid >= count
+  S.Emit(var Code, OpSelectionMerge, [39, 0]);
+  S.Emit(var Code, OpBranchConditional, [32, 39, 33]);
+
+  S.Emit(var Code, S.Label, [33]); // %body
+  S.Emit(var Code, OpAccessChain, [24, 34, 22, 26]); // &pc.offset
+  S.Emit(var Code, S.Load, [6, 35, 34]); // offset
+  S.Emit(var Code, OpAccessChain, [17, 36, 20, 25, 29]); // &in[gid]
+  S.Emit(var Code, S.Load, [6, 37, 36]); // val
+  S.Emit(var Code, S.IAdd, [6, 38, 37, 35]); // val + offset
+  S.Emit(var Code, OpAccessChain, [17, 8, 21, 25, 29]); // &out[gid]
+  S.Emit(var Code, S.Store, [8, 38]);
+  S.Emit(var Code, OpBranch, [39]);
+
+  S.Emit(var Code, S.Label, [39]); // %merge
+  S.Emit(var Code, S.ReturnVoid, []);
+  S.Emit(var Code, S.FunctionEnd, []);
+  return Code;
+end function;
+
+// Build Kernel 2 (ParticleStep): integrate 32-byte { vec4(px,py,vx,vy), vec4(life,r,g,b) } particles.
+// Push constants: { count: uint32 (@0), dt: float32 (@4), gravity: float32 (@8) }.
+// Bindings: set 0 binding 0 = readonly Particle[], set 0 binding 1 = Particle[].
+public function ParticleStep(LocalSize: int64): S.Words;
+requires (LocalSize >= 1) and (LocalSize <= 1024);
+begin
+  var Code: S.Words := Header(70);
+  S.Emit(var Code, S.Capability, [1]);
+  S.Emit(var Code, S.MemoryModel, [0, 1]);
+  S.Emit(var Code, S.EntryPoint, [5, 4, $6e69616d, 0, 21]);
+  S.Emit(var Code, S.ExecutionMode, [4, 17, LocalSize, 1, 1]);
+
+  // Decorations.
+  S.Emit(var Code, S.Decorate, [21, 11, 28]); // BuiltIn GlobalInvocationId
+  S.Emit(var Code, S.MemberDecorate, [9, 0, 35, 0]); // Particle.pv @ 0
+  S.Emit(var Code, S.MemberDecorate, [9, 1, 35, 16]); // Particle.lc @ 16
+  S.Emit(var Code, S.Decorate, [10, 6, 32]); // ArrayStride 32 on Particle[]
+  S.Emit(var Code, S.Decorate, [11, 3]); // BufferBlock InBuf
+  S.Emit(var Code, S.MemberDecorate, [11, 0, 35, 0]);
+  S.Emit(var Code, S.Decorate, [12, 3]); // BufferBlock OutBuf
+  S.Emit(var Code, S.MemberDecorate, [12, 0, 35, 0]);
+  S.Emit(var Code, S.Decorate, [13, 2]); // Block PC
+  S.Emit(var Code, S.MemberDecorate, [13, 0, 35, 0]); // count @ 0
+  S.Emit(var Code, S.MemberDecorate, [13, 1, 35, 4]); // dt @ 4
+  S.Emit(var Code, S.MemberDecorate, [13, 2, 35, 8]); // gravity @ 8
+  S.Emit(var Code, S.Decorate, [22, 34, 0]); // InBuf set 0
+  S.Emit(var Code, S.Decorate, [22, 33, 0]); // InBuf binding 0
+  S.Emit(var Code, S.Decorate, [22, 24]); // InBuf NonWritable
+  S.Emit(var Code, S.Decorate, [23, 34, 0]); // OutBuf set 0
+  S.Emit(var Code, S.Decorate, [23, 33, 1]); // OutBuf binding 1
+
+  // Types.
+  S.Emit(var Code, S.TypeVoid, [1]);
+  S.Emit(var Code, S.TypeFunction, [2, 1]);
+  S.Emit(var Code, OpTypeBool, [3]);
+  S.Emit(var Code, S.TypeInt, [5, 32, 0]); // u32
+  S.Emit(var Code, S.TypeFloat, [6, 32]); // f32
+  S.Emit(var Code, S.TypeVector, [7, 5, 3]); // uvec3
+  S.Emit(var Code, S.TypeVector, [8, 6, 4]); // vec4
+  S.Emit(var Code, S.TypeStruct, [9, 8, 8]); // Particle { vec4 pv, vec4 lc }
+  S.Emit(var Code, OpTypeRuntimeArray, [10, 9]); // Particle[]
+  S.Emit(var Code, S.TypeStruct, [11, 10]); // InBuf
+  S.Emit(var Code, S.TypeStruct, [12, 10]); // OutBuf
+  S.Emit(var Code, S.TypeStruct, [13, 5, 6, 6]); // PC { count, dt, gravity }
+  S.Emit(var Code, S.TypePointer, [14, 1, 7]); // Input *uvec3
+  S.Emit(var Code, S.TypePointer, [15, 1, 5]); // Input *u32
+  S.Emit(var Code, S.TypePointer, [16, 2, 11]); // Uniform *InBuf
+  S.Emit(var Code, S.TypePointer, [17, 2, 12]); // Uniform *OutBuf
+  S.Emit(var Code, S.TypePointer, [18, 2, 8]); // Uniform *vec4
+  S.Emit(var Code, S.TypePointer, [19, 9, 13]); // PushConstant *PC
+  S.Emit(var Code, S.TypePointer, [20, 9, 5]); // PushConstant *u32
+  S.Emit(var Code, S.TypePointer, [25, 9, 6]); // PushConstant *f32
+
+  // Constants and variables.
+  S.Emit(var Code, S.Constant, [5, 26, 0]); // u32 0
+  S.Emit(var Code, S.Constant, [5, 27, 1]); // u32 1
+  S.Emit(var Code, S.Constant, [5, 28, 2]); // u32 2
+  S.Emit(var Code, S.Variable, [14, 21, 1]); // %gid_var
+  S.Emit(var Code, S.Variable, [16, 22, 2]); // %in_var
+  S.Emit(var Code, S.Variable, [17, 23, 2]); // %out_var
+  S.Emit(var Code, S.Variable, [19, 24, 9]); // %pc_var
+
+  // Function %main(4).
+  S.Emit(var Code, S.FunctionStart, [1, 4, 0, 2]);
+  S.Emit(var Code, S.Label, [30]); // %entry
+  S.Emit(var Code, OpAccessChain, [15, 31, 21, 26]); // &gid.x
+  S.Emit(var Code, S.Load, [5, 32, 31]); // gid
+  S.Emit(var Code, OpAccessChain, [20, 33, 24, 26]); // &pc.count
+  S.Emit(var Code, S.Load, [5, 34, 33]); // count
+  S.Emit(var Code, OpUGreaterThanEqual, [3, 35, 32, 34]); // gid >= count
+  S.Emit(var Code, OpSelectionMerge, [69, 0]);
+  S.Emit(var Code, OpBranchConditional, [35, 69, 36]);
+
+  S.Emit(var Code, S.Label, [36]); // %body
+  S.Emit(var Code, OpAccessChain, [25, 37, 24, 27]); // &pc.dt
+  S.Emit(var Code, S.Load, [6, 38, 37]); // dt
+  S.Emit(var Code, OpAccessChain, [25, 39, 24, 28]); // &pc.gravity
+  S.Emit(var Code, S.Load, [6, 40, 39]); // gravity
+  S.Emit(var Code, OpAccessChain, [18, 41, 22, 26, 32, 26]); // &in[gid].pv
+  S.Emit(var Code, S.Load, [8, 42, 41]); // pv
+  S.Emit(var Code, OpAccessChain, [18, 43, 22, 26, 32, 27]); // &in[gid].lc
+  S.Emit(var Code, S.Load, [8, 44, 43]); // lc
+
+  // Extract components: px(45), py(46), vx(47), vy(48), life(49), r(50), g(51), b(52).
+  S.Emit(var Code, S.CompositeExtract, [6, 45, 42, 0]);
+  S.Emit(var Code, S.CompositeExtract, [6, 46, 42, 1]);
+  S.Emit(var Code, S.CompositeExtract, [6, 47, 42, 2]);
+  S.Emit(var Code, S.CompositeExtract, [6, 48, 42, 3]);
+  S.Emit(var Code, S.CompositeExtract, [6, 49, 44, 0]);
+  S.Emit(var Code, S.CompositeExtract, [6, 50, 44, 1]);
+  S.Emit(var Code, S.CompositeExtract, [6, 51, 44, 2]);
+  S.Emit(var Code, S.CompositeExtract, [6, 52, 44, 3]);
+
+  // Integrate: nx = px + vx * dt; ny = py + vy * dt; vy2 = vy + gravity * dt; life2 = life - dt.
+  S.Emit(var Code, S.FMul, [6, 53, 47, 38]); // vx * dt
+  S.Emit(var Code, S.FAdd, [6, 54, 45, 53]); // nx
+  S.Emit(var Code, S.FMul, [6, 55, 48, 38]); // vy * dt
+  S.Emit(var Code, S.FAdd, [6, 56, 46, 55]); // ny
+  S.Emit(var Code, S.FMul, [6, 57, 40, 38]); // gravity * dt
+  S.Emit(var Code, S.FAdd, [6, 58, 48, 57]); // vy2
+  S.Emit(var Code, S.FSub, [6, 59, 49, 38]); // life2
+
+  S.Emit(var Code, S.CompositeConstruct, [8, 60, 54, 56, 47, 58]); // new pv
+  S.Emit(var Code, S.CompositeConstruct, [8, 61, 59, 50, 51, 52]); // new lc
+  S.Emit(var Code, OpAccessChain, [18, 62, 23, 26, 32, 26]); // &out[gid].pv
+  S.Emit(var Code, S.Store, [62, 60]);
+  S.Emit(var Code, OpAccessChain, [18, 63, 23, 26, 32, 27]); // &out[gid].lc
+  S.Emit(var Code, S.Store, [63, 61]);
+  S.Emit(var Code, OpBranch, [69]);
+
+  S.Emit(var Code, S.Label, [69]); // %merge
+  S.Emit(var Code, S.ReturnVoid, []);
+  S.Emit(var Code, S.FunctionEnd, []);
+  return Code;
+end function;
+
+// Build the instanced particle quad vertex shader consuming 32-byte particle buffers directly.
+// Vertex inputs (per-instance): loc 0 = vec4(px, py, vx, vy), loc 1 = vec4(life, r, g, b).
+// Push constants (vertex): { invHalfWidth: float32 (@0), invHalfHeight: float32 (@4) }.
+public function ParticleVertex(): S.Words;
+begin
+  var Code: S.Words := Header(56);
+  S.Emit(var Code, S.Capability, [1]);
+  S.Emit(var Code, S.MemoryModel, [0, 1]);
+  // EntryPoint Vertex(0), %main(4), "main", %vidx(15), %in_pv(16), %in_lc(17), %out_pos(18), %out_col(19)
+  S.Emit(var Code, S.EntryPoint, [0, 4, $6e69616d, 0, 15, 16, 17, 18, 19]);
+
+  S.Emit(var Code, S.Decorate, [15, 11, 42]); // BuiltIn VertexIndex
+  S.Emit(var Code, S.Decorate, [16, 30, 0]); // Location 0 (pv)
+  S.Emit(var Code, S.Decorate, [17, 30, 1]); // Location 1 (lc)
+  S.Emit(var Code, S.Decorate, [18, 11, 0]); // BuiltIn Position
+  S.Emit(var Code, S.Decorate, [19, 30, 0]); // Location 0 (color)
+  S.Emit(var Code, S.Decorate, [9, 2]); // Block PC
+  S.Emit(var Code, S.MemberDecorate, [9, 0, 35, 0]); // invHalfWidth @ 0
+  S.Emit(var Code, S.MemberDecorate, [9, 1, 35, 4]); // invHalfHeight @ 4
+
+  // Types.
+  S.Emit(var Code, S.TypeVoid, [1]);
+  S.Emit(var Code, S.TypeFunction, [2, 1]);
+  S.Emit(var Code, S.TypeInt, [5, 32, 1]); // i32
+  S.Emit(var Code, S.TypeInt, [6, 32, 0]); // u32
+  S.Emit(var Code, S.TypeFloat, [7, 32]); // f32
+  S.Emit(var Code, S.TypeVector, [8, 7, 4]); // vec4
+  S.Emit(var Code, S.TypeStruct, [9, 7, 7]); // PC { invHalfW, invHalfH }
+  S.Emit(var Code, S.TypePointer, [10, 1, 5]); // Input *i32
+  S.Emit(var Code, S.TypePointer, [11, 1, 8]); // Input *vec4
+  S.Emit(var Code, S.TypePointer, [12, 3, 8]); // Output *vec4
+  S.Emit(var Code, S.TypePointer, [13, 9, 9]); // PushConstant *PC
+  S.Emit(var Code, S.TypePointer, [14, 9, 7]); // PushConstant *f32
+
+  // Constants and variables.
+  S.Emit(var Code, S.Constant, [5, 21, 1]); // i32 1
+  S.Emit(var Code, S.Constant, [6, 22, 0]); // u32 0
+  S.Emit(var Code, S.Constant, [6, 23, 1]); // u32 1
+  S.Emit(var Code, S.Constant, [7, 24, FloatBits(0.0)]); // f32 0.0
+  S.Emit(var Code, S.Constant, [7, 25, FloatBits(1.0)]); // f32 1.0
+  S.Emit(var Code, S.Constant, [7, 26, FloatBits(2.0)]); // f32 2.0
+  S.Emit(var Code, S.Variable, [10, 15, 1]); // %vidx
+  S.Emit(var Code, S.Variable, [11, 16, 1]); // %in_pv
+  S.Emit(var Code, S.Variable, [11, 17, 1]); // %in_lc
+  S.Emit(var Code, S.Variable, [12, 18, 3]); // %out_pos
+  S.Emit(var Code, S.Variable, [12, 19, 3]); // %out_col
+  S.Emit(var Code, S.Variable, [13, 20, 9]); // %pc_var
+
+  // Function %main(4).
+  S.Emit(var Code, S.FunctionStart, [1, 4, 0, 2]);
+  S.Emit(var Code, S.Label, [27]);
+  S.Emit(var Code, S.Load, [5, 28, 15]); // vidx
+  S.Emit(var Code, S.BitwiseAnd, [5, 29, 28, 21]); // vidx & 1
+  S.Emit(var Code, S.ShiftRightLogical, [5, 30, 28, 21]); // vidx >> 1
+  S.Emit(var Code, S.BitwiseAnd, [5, 31, 30, 21]); // (vidx >> 1) & 1
+  S.Emit(var Code, S.ConvertSToF, [7, 32, 29]); // float(cx)
+  S.Emit(var Code, S.ConvertSToF, [7, 33, 31]); // float(cy)
+  S.Emit(var Code, S.FMul, [7, 34, 32, 26]); // dx = cx * 2.0
+  S.Emit(var Code, S.FMul, [7, 35, 33, 26]); // dy = cy * 2.0
+
+  S.Emit(var Code, S.Load, [8, 36, 16]); // pv
+  S.Emit(var Code, S.Load, [8, 37, 17]); // lc
+  S.Emit(var Code, S.CompositeExtract, [7, 38, 36, 0]); // px
+  S.Emit(var Code, S.CompositeExtract, [7, 39, 36, 1]); // py
+  S.Emit(var Code, S.CompositeExtract, [7, 40, 37, 1]); // r
+  S.Emit(var Code, S.CompositeExtract, [7, 41, 37, 2]); // g
+  S.Emit(var Code, S.CompositeExtract, [7, 42, 37, 3]); // b
+
+  S.Emit(var Code, OpAccessChain, [14, 43, 20, 22]); // &pc.invHalfW
+  S.Emit(var Code, S.Load, [7, 44, 43]);
+  S.Emit(var Code, OpAccessChain, [14, 45, 20, 23]); // &pc.invHalfH
+  S.Emit(var Code, S.Load, [7, 46, 45]);
+
+  S.Emit(var Code, S.FAdd, [7, 47, 38, 34]); // px + dx
+  S.Emit(var Code, S.FMul, [7, 48, 47, 44]); // * invHalfW
+  S.Emit(var Code, S.FSub, [7, 49, 48, 25]); // ndcX
+  S.Emit(var Code, S.FAdd, [7, 50, 39, 35]); // py + dy
+  S.Emit(var Code, S.FMul, [7, 51, 50, 46]); // * invHalfH
+  S.Emit(var Code, S.FSub, [7, 52, 51, 25]); // ndcY
+
+  S.Emit(var Code, S.CompositeConstruct, [8, 53, 49, 52, 24, 25]); // vec4(ndcX, ndcY, 0, 1)
+  S.Emit(var Code, S.Store, [18, 53]);
+  S.Emit(var Code, S.CompositeConstruct, [8, 54, 40, 41, 42, 25]); // vec4(r, g, b, 1)
+  S.Emit(var Code, S.Store, [19, 54]);
+  S.Emit(var Code, S.ReturnVoid, []);
+  S.Emit(var Code, S.FunctionEnd, []);
+  return Code;
+end function;
+
+// Build the flat color fragment shader for particle quads.
+public function ParticleFragment(): S.Words;
+begin
+  var Code: S.Words := Header(16);
+  S.Emit(var Code, S.Capability, [1]);
+  S.Emit(var Code, S.MemoryModel, [0, 1]);
+  S.Emit(var Code, S.EntryPoint, [4, 4, $6e69616d, 0, 10, 11]);
+  S.Emit(var Code, S.ExecutionMode, [4, 7]); // OriginUpperLeft
+  S.Emit(var Code, S.Decorate, [10, 30, 0]); // Input Location 0
+  S.Emit(var Code, S.Decorate, [11, 30, 0]); // Output Location 0
+
+  S.Emit(var Code, S.TypeVoid, [1]);
+  S.Emit(var Code, S.TypeFunction, [2, 1]);
+  S.Emit(var Code, S.TypeFloat, [5, 32]);
+  S.Emit(var Code, S.TypeVector, [6, 5, 4]);
+  S.Emit(var Code, S.TypePointer, [7, 1, 6]); // Input *vec4
+  S.Emit(var Code, S.TypePointer, [8, 3, 6]); // Output *vec4
+  S.Emit(var Code, S.Variable, [7, 10, 1]);
+  S.Emit(var Code, S.Variable, [8, 11, 3]);
+
+  S.Emit(var Code, S.FunctionStart, [1, 4, 0, 2]);
+  S.Emit(var Code, S.Label, [12]);
+  S.Emit(var Code, S.Load, [6, 13, 10]);
+  S.Emit(var Code, S.Store, [11, 13]);
+  S.Emit(var Code, S.ReturnVoid, []);
+  S.Emit(var Code, S.FunctionEnd, []);
+  return Code;
+end function;
+
+// Validate a fixed SPIR-V 1.0 compute or particle shader module against its expected interface.
+// Reject malformed headers, unknown or mismatched entry points, invalid local sizes, or corrupted words.
+public function Valid(Code: S.Words; Kind: Kernel; ExpectedLocalSize: int64): boolean;
+begin
+  if (Code.Length() < 12) or (Code[0] <> cast $07230203 as uint32)
+    or (Code[1] <> cast $00010000 as uint32) or (Code[2] <> 0) or (Code[4] <> 0)
+  then
+    return false;
+  end if;
+
+  const Bound: int64 := cast Code[3] as int64;
+  if (Bound <= 1) or (Bound > 256) then
+    return false;
+  end if;
+
+  const WantModel: int64 := case Kind of
+    when Kernel.AddOffset, Kernel.ParticleStep: 5;
+    when Kernel.ParticleVertex: 0;
+    when Kernel.ParticleFragment: 4;
+  end case;
+  var At: int64 := 5;
+  var HasCap: boolean := false;
+  var HasMem: boolean := false;
+  var HasEntry: boolean := false;
+  var HasMode: boolean := false;
+  var HasLocalSize: boolean := false;
+  var HasBinding0: boolean := false;
+  var HasBinding1: boolean := false;
+  var HasBoundsGuard: boolean := false;
+  var FunctionCount: int64 := 0;
+  var EndCount: int64 := 0;
+  var ReturnCount: int64 := 0;
+  while At < Code.Length() do
+    const Word: int64 := cast Code[At] as int64;
+    const Count: int64 := Word shr 16;
+    const Opcode: int64 := Word and 65535;
+    if (Count <= 0) or (At + Count > Code.Length()) then
+      return false;
+    end if;
+
+    if Opcode = S.Capability then
+      if (Count <> 2) or (cast Code[At + 1] as int64 <> 1) then
+        return false;
+      end if;
+
+      HasCap := true;
+    elsif Opcode = S.MemoryModel then
+      if (Count <> 3) or (cast Code[At + 1] as int64 <> 0) or (cast Code[At + 2] as int64 <> 1) then
+        return false;
+      end if;
+
+      HasMem := true;
+    elsif Opcode = S.EntryPoint then
+      if (Count < 5) or (cast Code[At + 1] as int64 <> WantModel)
+        or (cast Code[At + 2] as int64 <= 0) or (cast Code[At + 2] as int64 >= Bound)
+        or (cast Code[At + 3] as int64 <> $6e69616d) or (cast Code[At + 4] as int64 <> 0)
+      then
+        return false;
+      end if;
+
+      HasEntry := true;
+    elsif Opcode = S.ExecutionMode then
+      HasMode := true;
+      if WantModel = 5 then
+        if (Count <> 6) or (cast Code[At + 2] as int64 <> 17)
+          or (cast Code[At + 3] as int64 <> ExpectedLocalSize)
+          or (cast Code[At + 4] as int64 <> 1) or (cast Code[At + 5] as int64 <> 1)
+        then
+          return false;
+        end if;
+
+        HasLocalSize := true;
+      elsif WantModel = 4 then
+        if (Count <> 3) or (cast Code[At + 2] as int64 <> 7) then
+          return false;
+        end if;
+      else
+        return false;
+      end if;
+    elsif Opcode = S.Decorate then
+      if (Count < 3) or (cast Code[At + 1] as int64 <= 0)
+        or (cast Code[At + 1] as int64 >= Bound)
+      then
+        return false;
+      end if;
+
+      if (Count = 4) and (cast Code[At + 2] as int64 = 33) then
+        if cast Code[At + 3] as int64 = 0 then
+          HasBinding0 := true;
+        elsif cast Code[At + 3] as int64 = 1 then
+          HasBinding1 := true;
+        end if;
+      end if;
+    elsif Opcode = OpUGreaterThanEqual then
+      if Count <> 5 then
+        return false;
+      end if;
+
+      HasBoundsGuard := true;
+    elsif Opcode = S.FunctionStart then
+      FunctionCount := FunctionCount + 1;
+    elsif Opcode = S.FunctionEnd then
+      if Count <> 1 then
+        return false;
+      end if;
+
+      EndCount := EndCount + 1;
+      if At + Count <> Code.Length() then
+        return false;
+      end if;
+    elsif Opcode = S.ReturnVoid then
+      if Count <> 1 then
+        return false;
+      end if;
+
+      ReturnCount := ReturnCount + 1;
+    end if;
+
+    At := At + Count;
+  end while;
+
+  if not HasCap or not HasMem or not HasEntry
+    or (FunctionCount <> 1) or (EndCount <> 1) or (ReturnCount <> 1)
+  then
+    return false;
+  end if;
+
+  if WantModel = 5 then
+    return HasMode and HasLocalSize and HasBinding0 and HasBinding1 and HasBoundsGuard;
+  elsif WantModel = 4 then
+    return HasMode;
+  end if;
+
+  return not HasMode;
+end function;
+
+end unit;
+

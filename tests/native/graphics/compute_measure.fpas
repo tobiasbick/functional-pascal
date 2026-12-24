@@ -1,0 +1,227 @@
+// [Documentation](../../../docs/future/vectors/compute.md)
+
+program ComputeMeasure;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Compute as Compute;
+uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
+uses Std.Graphics.Vulkan.Compute.Particles as Particles;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+
+function SortI64(Values: array of int64): array of int64;
+begin
+  var Out: array of int64 := Values;
+  for I: int64 := 1 to Out.Length() - 1 do
+    const Key: int64 := Out[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and (Out[J] > Key) do
+      Out[J + 1] := Out[J];
+      J := J - 1;
+    end while;
+
+    Out[J + 1] := Key;
+  end for;
+
+  return Out;
+end function;
+
+function SortF64(Values: array of float64): array of float64;
+begin
+  var Out: array of float64 := Values;
+  for I: int64 := 1 to Out.Length() - 1 do
+    const Key: float64 := Out[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and (Out[J] > Key) do
+      Out[J + 1] := Out[J];
+      J := J - 1;
+    end while;
+
+    Out[J + 1] := Key;
+  end for;
+
+  return Out;
+end function;
+
+function MedianI64(Values: array of int64): int64;
+begin
+  const S: array of int64 := SortI64(Values);
+  return S[S.Length() div 2];
+end function;
+
+function MedianF64(Values: array of float64): float64;
+begin
+  const S: array of float64 := SortF64(Values);
+  return S[S.Length() div 2];
+end function;
+
+function MadPct(Values: array of int64; Median: int64): float64;
+begin
+  if Median <= 0 then
+    return 0.0;
+  end if;
+
+  var Devs: array of int64 := array.CreateFilled(Values.Length(), 0);
+  for I: int64 := 0 to Values.Length() - 1 do
+    const D: int64 := Values[I] - Median;
+    Devs[I] := if D < 0 then
+      -D
+    else
+      D
+    end if;
+  end for;
+
+  const Mad: int64 := MedianI64(Devs);
+  return ((cast Mad as float64) * 100.0) / (cast Median as float64);
+end function;
+
+function MeasureCount(
+  Session: Driver.Context;
+  Limits: ComputeDevice.Limits;
+  Count: int64
+): result of (boolean, Model.VulkanError);
+begin
+  const Width: uint32 := 400;
+  const Height: uint32 := 400;
+  const Dt: float32 := cast (1.0 / 60.0) as float32;
+  const Gravity: float32 := cast 9.8 as float32;
+  const Warmups: int64 := 3;
+  const Runs: int64 := 15;
+  const Groups: uint32 := try Compute.DispatchGroups(Count, 64, Count * 32, Limits);
+
+  using const SimBlock: C.Block of Particles.SimulatorHandles := C.Allocate(1);
+  using const Sim: Particles.Simulator := Particles.Simulator(
+    Session := Session,
+    Handles := SimBlock.Address(),
+    DeviceLimits := Limits,
+    Count := Count,
+    LocalSize := 64,
+    Groups := Groups,
+    Width := Width,
+    Height := Height
+  );
+  discard try Particles.Open(Sim);
+  const PipeCreateUs: float64 := (cast C.Load(Sim.Handles.PipelineCreateNs) as float64) / 1000.0;
+  const PeakMb: float64 := (cast C.Load(
+    Sim.Handles.PeakDeviceBytes
+  ) as float64) / (1024.0 * 1024.0);
+
+  // Give each CPU path its own exclusively owned buffers (refcount=1) so steady-state frames
+  // mutate in place and trigger AVX2 auto-vectorization without artificial COW clones.
+  var CpuItems: array of Particles.Particle := Particles.Generate(Count, 99, 400, 400);
+  var CpuSoa: Particles.ParticleSoa := Particles.ToSoa(CpuItems);
+  discard try Particles.Upload(Sim, CpuItems);
+  for W: int64 := 0 to Warmups - 1 do
+    discard try Particles.RunCpuUploadDraw(Sim, var CpuItems, Dt, Gravity, false);
+    discard try Particles.RunCpuSoaUploadDraw(Sim, var CpuSoa, Dt, Gravity, false);
+    discard try Particles.RunGpuReadbackDraw(Sim, Dt, Gravity, false);
+    discard try Particles.RunGpuDirectDraw(Sim, Dt, Gravity, false);
+  end for;
+
+  var CpuFrame: array of int64 := array.CreateFilled(Runs, 0);
+  var CpuGpu: array of float64 := array.CreateFilled(Runs, 0.0);
+  var SoaFrame: array of int64 := array.CreateFilled(Runs, 0);
+  var SoaGpu: array of float64 := array.CreateFilled(Runs, 0.0);
+  var RbFrame: array of int64 := array.CreateFilled(Runs, 0);
+  var RbGpu: array of float64 := array.CreateFilled(Runs, 0.0);
+  var DirFrame: array of int64 := array.CreateFilled(Runs, 0);
+  var DirGpu: array of float64 := array.CreateFilled(Runs, 0.0);
+  var CpuBytes: int64 := 0;
+  var RbBytes: int64 := 0;
+  var DirBytes: int64 := 0;
+
+  // Paired interleaved steady-state frames (0.25s total) to suppress thermal/frequency drift.
+  for R: int64 := 0 to Runs - 1 do
+    const T1: Particles.StepTiming := try Particles.RunCpuUploadDraw(
+      Sim,
+      var CpuItems,
+      Dt,
+      Gravity,
+      false
+    );
+    CpuFrame[R] := T1.FrameNanoseconds;
+    CpuGpu[R] := T1.GpuNanoseconds;
+    CpuBytes := T1.TransferredBytes;
+
+    const T1b: Particles.StepTiming := try Particles.RunCpuSoaUploadDraw(
+      Sim,
+      var CpuSoa,
+      Dt,
+      Gravity,
+      false
+    );
+    SoaFrame[R] := T1b.FrameNanoseconds;
+    SoaGpu[R] := T1b.GpuNanoseconds;
+
+    const T2: Particles.StepTiming := try Particles.RunGpuReadbackDraw(Sim, Dt, Gravity, false);
+    RbFrame[R] := T2.FrameNanoseconds;
+    RbGpu[R] := T2.GpuNanoseconds;
+    RbBytes := T2.TransferredBytes;
+
+    const T3: Particles.StepTiming := try Particles.RunGpuDirectDraw(Sim, Dt, Gravity, false);
+    DirFrame[R] := T3.FrameNanoseconds;
+    DirGpu[R] := T3.GpuNanoseconds;
+    DirBytes := T3.TransferredBytes;
+  end for;
+
+  const M1: int64 := MedianI64(CpuFrame);
+  const M1b: int64 := MedianI64(SoaFrame);
+  const M2: int64 := MedianI64(RbFrame);
+  const M3: int64 := MedianI64(DirFrame);
+  const G1: float64 := MedianF64(CpuGpu);
+  const G1b: float64 := MedianF64(SoaGpu);
+  const G2: float64 := MedianF64(RbGpu);
+  const G3: float64 := MedianF64(DirGpu);
+  const RatioDirVsCpu: float64 := (cast M1 as float64) / (cast M3 as float64);
+  const RatioDirVsSoa: float64 := (cast M1b as float64) / (cast M3 as float64);
+  const RatioDirVsRb: float64 := (cast M2 as float64) / (cast M3 as float64);
+
+  Console.WriteLn($"=== N={Count} (pipe_create={PipeCreateUs} us, peak_dev={PeakMb} MiB) ===");
+  Console.WriteLn(
+    $"  CPU-AoS+Upload+Draw : frame={(cast M1 as float64) / 1000.0} us (MAD {MadPct(CpuFrame, M1)}%) | gpu={G1 / 1000.0} us | xfer={CpuBytes} B"
+  );
+  Console.WriteLn(
+    $"  CPU-SoA+Upload+Draw : frame={(cast M1b as float64) / 1000.0} us (MAD {MadPct(SoaFrame, M1b)}%) | gpu={G1b / 1000.0} us | xfer={CpuBytes} B"
+  );
+  Console.WriteLn(
+    $"  GPU+Readback+Draw   : frame={(cast M2 as float64) / 1000.0} us (MAD {MadPct(RbFrame, M2)}%) | gpu={G2 / 1000.0} us | xfer={RbBytes} B"
+  );
+  Console.WriteLn(
+    $"  GPU+DirectDraw      : frame={(cast M3 as float64) / 1000.0} us (MAD {MadPct(DirFrame, M3)}%) | gpu={G3 / 1000.0} us | xfer={DirBytes} B"
+  );
+  Console.WriteLn(
+    $"  Speedup Direct vs AoS={RatioDirVsCpu}x | Direct vs SoA-AVX2={RatioDirVsSoa}x | Direct vs Readback={RatioDirVsRb}x"
+  );
+  return Ok(true);
+end function;
+
+function RunAll(
+  Session: Driver.Context;
+  Limits: ComputeDevice.Limits
+): result of (boolean, Model.VulkanError);
+begin
+  Console.WriteLn(
+    $"DeviceType={Limits.DeviceType} MaxStorage={Limits.MaxStorageBufferRange} MaxWG={Limits.MaxWorkGroupSizeX} TsBits={Limits.TimestampValidBits} TsPeriodNs={Limits.TimestampPeriodNs}"
+  );
+  const Sizes: array of int64 := [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 262144];
+  for N: int64 in Sizes do
+    discard try MeasureCount(Session, Limits, N);
+  end for;
+
+  return Ok(true);
+end function;
+
+begin
+  const Status: result of (boolean, Model.VulkanError) := ComputeDevice.WithDevice(true, RunAll);
+  case Status of
+    when Ok(_):
+      Console.WriteLn('Compute particle benchmark complete');
+    when Error(_):
+      discard Status.Unwrap();
+  end case;
+end;
+
+end program;
+

@@ -61,3 +61,8 @@ Measure drift over repeated compositions. Document when callers must normalize.
 
 Finish when the scalar API, conventions, failure cases and reference fixtures agree on both targets.
 Pass the largest measured costs to [phase 2](compiler.md). Keep the scalar routines available for differential tests.
+
+## Outcome
+
+Phase 1 is complete on x86-64 Windows. `Std.Math.Linear` ships with `float64` precision (`Vector2`, `Vector3`, `Vector4`, `Matrix3`, `Matrix4`, `Quaternion`, 80 routines), 34 unit tests, a portable example, the `math-linear` benchmark and [handbook coverage](../../pascal/std/math.md).
+See [results.md](results.md) for verified timings and open Linux verification.

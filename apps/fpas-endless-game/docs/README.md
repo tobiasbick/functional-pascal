@@ -29,12 +29,14 @@ Missing files fall back cleanly so startup stays reliable.
 - `assets/hex-grass.png` holds four seamless hand-painted `128x88` `Shape.Flat` meadow variants.
 - `assets/hex-fog.png` holds four `128x88` painted cloud variants (`Hidden`) and one soft mist veil (`Explored`).
 - `assets/hex-select.png` holds a `128x88` anti-aliased golden hex border highlight.
+- `assets/meadow-terrain.png` holds a seamless `1024x1024` hand-painted meadow texture mapped across the continuous hex heightfield mesh.
+- `assets/cloud-terrain.png` holds a seamless `512x512` hand-painted cloud-sea texture mapped across unexplored (`Hidden`) fog-of-war hex triangles.
 - `assets/grass-tuft.png` holds four `48x40` hand-painted grass and wildflower tufts swayed in the GPU vertex shader on `Visible` tiles.
 
 ## Controls
 
 - On the start screen, `Neues Spiel` enters the live grass hex island.
-- In game, left-click selects a hex tile, clicking the selected hex again (or right-click) moves fog-of-war sight there, `WASD` or arrow keys pan the camera, `Space` pauses/resumes, and `Escape` opens the draggable pause dialog.
+- In game, left-click selects a hex tile, clicking the selected hex again (or a short right-click) moves fog-of-war sight there, right-click drag, `WASD`, or arrow keys pan the camera, the mouse wheel zooms smoothly, `Space` pauses/resumes, and `Escape` opens the draggable pause dialog.
 - Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the top-right bar.
 
 [Back to README](../README.md) · [Game concept](concept.md)

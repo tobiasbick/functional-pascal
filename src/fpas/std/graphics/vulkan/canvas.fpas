@@ -48,6 +48,12 @@ public type State = record
   public CoverPipeline: uint64;
   // Matching Cover pipeline with additive destination color.
   public CoverAdditive: uint64;
+  // Lazy textured-triangle pipeline for heightfields and sloped meshes.
+  public MeshPipeline: uint64;
+  // Color attachment format of MeshPipeline.
+  public MeshFormat: uint32;
+  // Reusable host-visible vertex buffer for textured triangles.
+  public MeshStream: Memory.Allocation;
   // One reusable index and instance buffer for the single frame in flight.
   public Stream: Memory.Allocation;
   // Color target format of the graphics pipeline.

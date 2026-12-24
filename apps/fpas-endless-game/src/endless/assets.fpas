@@ -50,6 +50,15 @@ public const HexSelectName: string := 'hex-select';
 // Asset name for the wind-swaying grass tuft atlas (4 variants, 48x40 each).
 public const GrassTuftName: string := 'grass-tuft';
 
+// Asset name for the hand-painted seamless meadow terrain mesh texture (1024x1024).
+public const MeadowTerrainName: string := 'meadow-terrain';
+
+// Asset name for the hand-painted seamless cloud-sea fog texture (512x512).
+public const CloudTerrainName: string := 'cloud-terrain';
+
+// Asset name for a solid white 1x1 texel used for slope-hugging selection lines.
+public const WhiteName: string := 'white';
+
 function ToByte(Value: float64): uint8;
 begin
   const Rounded: float64 := Math.RoundAwayFromZero(Value);
@@ -296,9 +305,19 @@ begin
   end if;
 end function;
 
-// Load painted start-screen art, UI skin, font atlas, hex tiles, and atmospheric sprites.
+function MakeSolidWhite(): G.Image;
+begin
+  return G.Image(
+    Width := 1,
+    Height := 1,
+    Space := G.Encoding.Srgb,
+    Pixels := [255, 255, 255, 255]
+  );
+end function;
+
+// Load painted start-screen art, UI skin, font atlas, hex terrain meshes, and sprites.
 public function LoadAll(): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = 12;
+ensures (Items: array of S.Asset): Items.Length() = 15;
 begin
   const Hero: G.Image := LoadImageOrFallback(
     'assets/title-backdrop.png',
@@ -340,6 +359,16 @@ begin
     'apps/fpas-endless-game/assets/grass-tuft.png',
     MakeTinyFallback()
   );
+  const MeadowTerrain: G.Image := LoadImageOrFallback(
+    'assets/meadow-terrain.png',
+    'apps/fpas-endless-game/assets/meadow-terrain.png',
+    MakeFallbackBackdrop()
+  );
+  const CloudTerrain: G.Image := LoadImageOrFallback(
+    'assets/cloud-terrain.png',
+    'apps/fpas-endless-game/assets/cloud-terrain.png',
+    MakeSolidWhite()
+  );
   return [
     S.Asset(Name := BackdropName, Image := Hero),
     S.Asset(Name := LogoName, Image := Logo),
@@ -349,6 +378,9 @@ begin
     S.Asset(Name := HexFogName, Image := HexFog),
     S.Asset(Name := HexSelectName, Image := HexSelect),
     S.Asset(Name := GrassTuftName, Image := GrassTuft),
+    S.Asset(Name := MeadowTerrainName, Image := MeadowTerrain),
+    S.Asset(Name := CloudTerrainName, Image := CloudTerrain),
+    S.Asset(Name := WhiteName, Image := MakeSolidWhite()),
     S.Asset(Name := CloudName, Image := MakeCloudSprite()),
     S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),
     S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),

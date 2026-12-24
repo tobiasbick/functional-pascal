@@ -11,9 +11,15 @@ procedure FrameDefaultsWindTimeToZeroAndPreservesValues();
 begin
   const PlainFrame: G.Frame := G.Frame(Revision := 1);
   Assert.IsTrue(PlainFrame.WindTime = 0.0);
+  Assert.Equal(0, PlainFrame.Triangles.Length());
 
   const WindyFrame: G.Frame := G.Frame(Revision := 2, WindTime := 2.5);
   Assert.IsTrue(WindyFrame.WindTime = 2.5);
+
+  const GoodVertex: G.Vertex := G.Vertex(X := 10.0, Y := 20.0, U := 0.25, V := 0.75);
+  Assert.IsTrue(GoodVertex.IsValid());
+  const BadUv: G.Vertex := G.Vertex(X := 10.0, Y := 20.0, U := 1.5, V := 0.5);
+  Assert.IsFalse(BadUv.IsValid());
 end procedure;
 
 end unit;

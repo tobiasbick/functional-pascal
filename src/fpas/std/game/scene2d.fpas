@@ -53,6 +53,18 @@ public type Region = record
   public Area: G.Rect;
 end record;
 
+// One textured triangle using a named asset, drawn beneath sprite layers.
+public type Face = record
+  // Registered asset name resolved during Frame.
+  public Asset: string;
+  // First corner in logical grid pixels.
+  public A: G.Vertex;
+  // Second corner in logical grid pixels.
+  public B: G.Vertex;
+  // Third corner in logical grid pixels.
+  public C: G.Vertex;
+end record;
+
 // A complete description without texture handles or renderer state.
 public type Scene = record
   // Position of the world at the grid origin and integer zoom.
@@ -61,6 +73,8 @@ public type Scene = record
   public Map: option of Tiles.Projection := None;
   // Clear color for the drawable surface, including margins.
   public Clear: G.Color := G.Color();
+  // Textured triangles drawn beneath world layers (for heightfields and sloped terrain).
+  public Triangles: array of Face := [];
   // World layers. Their IDs set the drawing order.
   public Layers: array of Layer := [];
   // Fixed sprites in drawing order, independent of world zoom.
@@ -89,6 +103,8 @@ public type Batch = record
   public Mapping: Layout;
   // Background color for submission.
   public Clear: G.Color;
+  // Textured triangles forwarded beneath sprites.
+  public Triangles: array of Face := [];
   // Visible copies in final drawing order.
   public Items: array of Sprite;
   // Wind animation clock in radians forwarded to the graphics frame.
@@ -237,6 +253,7 @@ begin
     Batch(
       Mapping := Mapping,
       Clear := Picture.Clear,
+      Triangles := Picture.Triangles,
       Items := Output,
       WindTime := Picture.WindTime
     )
@@ -258,6 +275,24 @@ begin
       return Error(SceneError.MissingAsset(Item.Asset));
     end if;
   end for;
+
+  for Tri: Face in Prepared.Triangles do
+    if not (Tri.Asset in Live) then
+      return Error(SceneError.MissingAsset(Tri.Asset));
+    end if;
+  end for;
+
+  const Triangles: array of G.Triangle := array.Generate(
+    Prepared.Triangles.Length(), function(I: int64): G.Triangle begin
+      const Tri: Face := Prepared.Triangles[I];
+      return G.Triangle(
+        Texture := Live[Tri.Asset],
+        A := Tri.A,
+        B := Tri.B,
+        C := Tri.C
+      );
+    end function
+  );
 
   // Allocate the exact number of quads once all names have passed validation.
   const Quads: array of G.Quad := array.Generate(
@@ -282,6 +317,7 @@ begin
     G.Frame(
       Revision := Revision,
       Clear := Prepared.Clear,
+      Triangles := Triangles,
       Quads := Quads,
       WindTime := Prepared.WindTime
     )

@@ -16,6 +16,7 @@ uses Endless.Assets as Assets;
 uses Endless.Menu.State as MenuState;
 uses Endless.Model as M;
 uses Endless.Scene as Scene;
+uses Endless.World as World;
 
 type Application = D.Application of (M.Model, M.Action, int64, M.Model);
 
@@ -70,18 +71,49 @@ begin
     end if;
   end if;
 
-  if (Event.Kind = W.Kind.Button) and Event.Pressed and (State.Display is Some(_)) then
-    const Hit: option of Tm.Cell := State.Display.Unwrap().PickCell(Event.X, Event.Y);
+  if (Event.Kind = W.Kind.Focus) and not Event.Focused and (State.Model.PanAnchor is Some(_)) then
+    return Send(State, M.Action.EndPan(None));
+  end if;
+
+  if (Event.Kind = W.Kind.Wheel) and (Event.DeltaY <> 0) then
+    return Send(State, M.Action.ZoomCamera(Event.DeltaY));
+  end if;
+
+  if (Event.Kind = W.Kind.Motion) and (State.Model.PanAnchor is Some(_))
+    and (State.Display is Some(_))
+  then
+    const View: G.Viewport := State.Display.Unwrap().View;
+    return Send(State, M.Action.DragPan(Event.X, Event.Y, View.ScaleX, View.ScaleY));
+  end if;
+
+  if (Event.Kind = W.Kind.Button) and (Event.Code = 3) then
+    if Event.Pressed then
+      return Send(State, M.Action.BeginPan(Event.X, Event.Y));
+    else
+      const Hit: option of Tm.Cell := if State.Display is Some(_) then
+        World.PickHex(State.Model.Island, State.Display.Unwrap(), Event.X, Event.Y)
+      else
+        None
+      end if;
+      return Send(State, M.Action.EndPan(Hit));
+    end if;
+  end if;
+
+  if (Event.Kind = W.Kind.Button) and Event.Pressed and (Event.Code = 1)
+    and (State.Display is Some(_))
+  then
+    const Hit: option of Tm.Cell := World.PickHex(
+      State.Model.Island,
+      State.Display.Unwrap(),
+      Event.X,
+      Event.Y
+    );
     if Hit is Some(_) then
       const Cell: Tm.Cell := Hit.Unwrap();
-      if Event.Code = 3 then
+      if State.Model.Island.Selected = Some(Cell) then
         return Send(State, M.Action.ExploreHex(Cell));
-      elsif Event.Code = 1 then
-        if State.Model.Island.Selected = Some(Cell) then
-          return Send(State, M.Action.ExploreHex(Cell));
-        else
-          return Send(State, M.Action.SelectHex(Cell));
-        end if;
+      else
+        return Send(State, M.Action.SelectHex(Cell));
       end if;
     end if;
   end if;
@@ -103,8 +135,13 @@ begin
     Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
   end if;
 
+  var InitialModel: M.Model := M.Model();
+  if '--play' in Args then
+    InitialModel.Mode := M.ScreenMode.Playing;
+  end if;
+
   const App: Application := D.Application(
-    Initial := M.StartSession(M.Model()),
+    Initial := M.StartSession(InitialModel),
     Assets := Assets.LoadAll(),
     Controls := Some(MenuState.Binding()),
     Route := Route,

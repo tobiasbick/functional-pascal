@@ -5,6 +5,7 @@ unit Endless.Hud;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 
 uses Endless.Model as M;
 uses Endless.World as World;
@@ -241,17 +242,35 @@ begin
   const Lang: M.Language := Current.Config.Lang;
   const Pos: Tm.Cell := Current.Island.Selected.Unwrap();
   const Id: int64 := Pos.Id();
-  const Sight: World.Fog := if Id in Current.Island.Tiles then
+  const HasTile: boolean := Id in Current.Island.Tiles;
+  const Sight: World.Fog := if HasTile then
     Current.Island.Tiles[Id].Sight
   else
     World.Fog.Hidden
   end if;
-  const FogName: string := World.FogLabel(Sight, Lang = M.Language.German);
+  const Elevation: int32 := if HasTile then
+    Current.Island.Tiles[Id].Elevation
+  else
+    0
+  end if;
+  const Meters: int64 := if HasTile then
+    cast Math.RoundAwayFromZero(Current.Island.Tiles[Id].HeightMeters) as int64
+  else
+    0
+  end if;
+  const IsGerman: boolean := Lang = M.Language.German;
+  const FogName: string := World.FogLabel(Sight, IsGerman);
+  const TerrainName: string := World.ElevationLabel(Elevation, IsGerman);
+  const HeightText: string := if Elevation > 0 then
+    $"{Meters} m (+{Elevation} {Pick(Lang, 'Sicht', 'Sight')})"
+  else
+    $"{Meters} m"
+  end if;
   return [
     Ui.Control(
       Id := WinInspector,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := 248, Height := 214),
+      Box := G.Rect(X := 20, Y := 20, Width := 256, Height := 242),
       Horizontal := Ui.Align.EndEdge,
       Vertical := Ui.Align.EndEdge,
       Flow := Ui.Flow.Column,
@@ -265,28 +284,35 @@ begin
       Id := 'insp-coord',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
       Text := $"{Pick(Lang, 'Feld', 'Tile')}: ({Pos.X}, {Pos.Y})"
     ),
     Ui.Control(
       Id := 'insp-terrain',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
-      Text := $"{Pick(Lang, 'Gelände', 'Terrain')}: {Pick(Lang, 'Wiese', 'Meadow')}"
+      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Text := $"{Pick(Lang, 'Gelände', 'Terrain')}: {TerrainName}"
+    ),
+    Ui.Control(
+      Id := 'insp-elevation',
+      Kind := Ui.Kind.Label,
+      Parent := WinInspector,
+      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Text := $"{Pick(Lang, 'Höhe', 'Height')}: {HeightText}"
     ),
     Ui.Control(
       Id := 'insp-fog',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 218, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
       Text := $"{Pick(Lang, 'Sicht', 'Sight')}: {FogName}"
     ),
     Ui.Control(
       Id := BtnExploreHere,
       Kind := Ui.Kind.Button,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 2, Width := 218, Height := 40),
+      Box := G.Rect(X := 0, Y := 2, Width := 226, Height := 40),
       Text := Pick(Lang, 'Hier erkunden', 'Explore here'),
       Tip := Pick(Lang, 'Nebel um dieses Feld lichten', 'Reveal fog around this tile'),
       Highlight := true

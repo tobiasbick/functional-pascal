@@ -9,6 +9,7 @@ uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Frames as Frames;
 uses Std.Graphics.Vulkan.Instances as Instances;
+uses Std.Graphics.Vulkan.Mesh as Mesh;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Pipeline as Pipeline;
 uses Std.Graphics.Vulkan.Quads as Quads;
@@ -49,10 +50,17 @@ begin
 
   Textures.Collect(Context, false);
   discard try Pipeline.Prepare(Context, C.Load(Data.Pass), C.Load(Data.Format));
+  discard try Mesh.Prepare(
+    Context,
+    C.Load(Data.Pass),
+    C.Load(Data.Format),
+    Frame.Triangles.Length()
+  );
   C.Store(Context.Data.Recorded, true);
   return Commands.RecordPass(
     Data, Slot, Quads.Background(Frame.Clear),
     function(Target: Driver.View): result of (boolean, Model.VulkanError) begin
+      discard try Mesh.Paint(Context, Fit.Unwrap(), Frame.Triangles);
       return Quads.Paint(Context, Fit.Unwrap(), Frame.Quads, Frame.WindTime);
     end function
   );
@@ -65,6 +73,7 @@ public function Draw(
   Frame: Graphics.Frame
 ): result of (Graphics.Report, Graphics.GraphicsError);
 begin
+  discard try Mesh.Validate(Context, Frame.Triangles);
   discard try Quads.Validate(Context, Frame);
   const Data: Driver.View := Context.Session.Data;
   C.Store(Context.Data.Draws, cast 0 as int64);

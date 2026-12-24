@@ -4,6 +4,8 @@ unit Endless.Model;
 
 uses Std.Game as Game;
 uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
 
 uses Endless.World as World;
 
@@ -80,6 +82,14 @@ public type Model = record
   ];
   // Currently highlighted save slot index in the load dialog.
   public SelectedSlot: int64 := 0;
+  // Right-click drag anchor in drawable pixels while panning the map.
+  public PanAnchor: option of G.Point := None;
+  // Camera offset X when the current right-click drag started.
+  public PanBaseX: int32 := 0;
+  // Camera offset Y when the current right-click drag started.
+  public PanBaseY: int32 := 0;
+  // True once the current right-click drag moved past the click threshold.
+  public PanMoved: boolean := false;
 
   // Return whether at least one save slot in Self holds a saved game.
   public function HasSave(Self: Model): boolean;
@@ -118,6 +128,14 @@ public type Action = enum
   ExploreHex(Pos: Tm.Cell);
   // Pan the hex map camera by (Dx, Dy) logical pixels.
   PanCamera(Dx: int32; Dy: int32);
+  // Begin a right-click drag pan anchored at drawable pixel (X, Y).
+  BeginPan(X: int32; Y: int32);
+  // Update camera position while dragging to drawable pixel (X, Y) at viewport scale (ScaleX, ScaleY).
+  DragPan(X: int32; Y: int32; ScaleX: float64; ScaleY: float64);
+  // Finish a right-click drag; explore Hit when the pointer did not drag.
+  EndPan(Hit: option of Tm.Cell);
+  // Adjust camera zoom from a mouse wheel delta.
+  ZoomCamera(DeltaY: int32);
   // Reset camera pan back to the island center.
   ResetCamera;
   // Set simulation speed (0 = paused, 1 = 1x, 2 = 2x).
@@ -162,8 +180,12 @@ begin
       Next.Mode := ScreenMode.Playing;
       Next.Island := World.Create();
       Next.Speed := 1;
+      Next.PanAnchor := None;
+      Next.PanMoved := false;
     when Action.ReturnToTitle:
       Next.Mode := ScreenMode.Title;
+      Next.PanAnchor := None;
+      Next.PanMoved := false;
     when Action.SelectHex(const Pos: Tm.Cell):
       if Pos.Id() in Next.Island.Tiles then
         Next.Island.Selected := Some(Pos);
@@ -175,9 +197,55 @@ begin
       end if;
     when Action.PanCamera(const Dx: int32, const Dy: int32):
       Next.Island := World.Pan(Next.Island, Dx, Dy);
+    when Action.BeginPan(const X: int32, const Y: int32):
+      Next.PanAnchor := Some(G.Point(X := cast X as int64, Y := cast Y as int64));
+      Next.PanBaseX := Next.Island.CamX;
+      Next.PanBaseY := Next.Island.CamY;
+      Next.PanMoved := false;
+    when Action.DragPan(const X: int32, const Y: int32, const ScaleX: float64, const ScaleY: float64):
+      if (Next.PanAnchor is Some(_)) and (ScaleX > 0.0) and (ScaleY > 0.0) then
+        const Anchor: G.Point := Next.PanAnchor.Unwrap();
+        const DeltaX: int64 := cast X as int64 - Anchor.X;
+        const DeltaY: int64 := cast Y as int64 - Anchor.Y;
+        const AbsX: int64 := if DeltaX < 0 then
+          -DeltaX
+        else
+          DeltaX
+        end if;
+        const AbsY: int64 := if DeltaY < 0 then
+          -DeltaY
+        else
+          DeltaY
+        end if;
+        if AbsX + AbsY > 4 then
+          Next.PanMoved := true;
+        end if;
+
+        const ShiftX: int32 := cast Math.RoundAwayFromZero(
+          (cast (-DeltaX) as float64) / (ScaleX * Next.Island.Zoom)
+        ) as int32;
+        const ShiftY: int32 := cast Math.RoundAwayFromZero(
+          (cast (-DeltaY) as float64) / (ScaleY * Next.Island.Zoom)
+        ) as int32;
+        Next.Island := World.SetCamera(Next.Island, Next.PanBaseX + ShiftX, Next.PanBaseY + ShiftY);
+      end if;
+    when Action.EndPan(const Hit: option of Tm.Cell):
+      if not Next.PanMoved and (Hit is Some(_)) then
+        const Cell: Tm.Cell := Hit.Unwrap();
+        if Cell.Id() in Next.Island.Tiles then
+          Next.Island := World.RevealAround(Next.Island, Cell);
+          Next.Island.Selected := Some(Cell);
+        end if;
+      end if;
+
+      Next.PanAnchor := None;
+      Next.PanMoved := false;
+    when Action.ZoomCamera(const DeltaY: int32):
+      Next.Island := World.AdjustZoom(Next.Island, DeltaY);
     when Action.ResetCamera:
       Next.Island.CamX := 0;
       Next.Island.CamY := 0;
+      Next.Island.Zoom := 1.0;
     when Action.SetSpeed(const Value: int32):
       if (Value >= 0) and (Value <= 2) then
         Next.Speed := Value;

@@ -15,16 +15,17 @@ uses Endless.World as World;
 
 type HexDraw = record
   Tile: World.HexTile;
-  Center: G.Point;
+  LocalX: float64;
+  LocalY: float64;
 end record;
 
 function HexBefore(Left: HexDraw; Right: HexDraw): boolean;
 begin
-  if Left.Center.Y <> Right.Center.Y then
-    return Left.Center.Y < Right.Center.Y;
+  if Left.LocalY <> Right.LocalY then
+    return Left.LocalY < Right.LocalY;
   end if;
 
-  return Left.Center.X < Right.Center.X;
+  return Left.LocalX < Right.LocalX;
 end function;
 
 function CloudSprite(
@@ -169,27 +170,41 @@ end function;
 
 function GrassTuft(
   Id: int64;
-  Center: G.Point;
+  CenterX: int32;
+  CenterY: int32;
   OffsetX: int32;
   OffsetY: int32;
   Variant: int32;
   Phase: float32;
-  Sway: float32
+  Sway: float32;
+  Zoom: float64
 ): S.Sprite;
 begin
   const Tw: int32 := 48;
   const Th: int32 := 40;
+  const Dw: int32 := cast Math.RoundAwayFromZero(cast Tw as float64 * Zoom) as int32;
+  const Dh: int32 := cast Math.RoundAwayFromZero(cast Th as float64 * Zoom) as int32;
+  const Ox: int32 := cast Math.RoundAwayFromZero(cast OffsetX as float64 * Zoom) as int32;
+  const Oy: int32 := cast Math.RoundAwayFromZero(cast OffsetY as float64 * Zoom) as int32;
   return S.Sprite(
     Id := Id,
     Asset := Assets.GrassTuftName,
     Source := G.Rect(X := Variant * Tw, Y := 0, Width := Tw, Height := Th),
     Destination := G.Rect(
-      X := (cast Center.X as int32) + OffsetX - Tw div 2,
-      Y := (cast Center.Y as int32) + OffsetY - Th,
-      Width := Tw,
-      Height := Th
+      X := CenterX + Ox - Dw div 2,
+      Y := CenterY + Oy - Dh,
+      Width := if Dw < 1 then
+        1
+      else
+        Dw
+      end if,
+      Height := if Dh < 1 then
+        1
+      else
+        Dh
+      end if
     ),
-    Sway := Sway,
+    Sway := cast (cast Sway as float64 * Zoom) as float32,
     WindPhase := Phase
   );
 end function;
@@ -199,121 +214,319 @@ begin
   return ((Value mod Modulus) + Modulus) mod Modulus;
 end function;
 
+function ClampUnit(Value: float64): float32;
+begin
+  if Value < 0.0 then
+    return cast 0.0 as float32;
+  elsif Value > 1.0 then
+    return cast 1.0 as float32;
+  else
+    return cast Value as float32;
+  end if;
+end function;
+
+function TexCoord(Value: float64; Span: float64): float32;
+begin
+  const Norm: float64 := (Value + Span * 0.5) / Span;
+  if Norm < 0.01 then
+    return cast 0.01 as float32;
+  elsif Norm > 0.99 then
+    return cast 0.99 as float32;
+  else
+    return cast Norm as float32;
+  end if;
+end function;
+
+// Compute directional SimCity-style hillshading from real corner heights in meters.
+function SlopeColor(
+  Ax: float64;
+  Ay: float64;
+  Az: float64;
+  Bx: float64;
+  By: float64;
+  Bz: float64;
+  Cx: float64;
+  Cy: float64;
+  Cz: float64;
+  AvgMeters: float64;
+  Sight: World.Fog
+): G.Color;
+begin
+  // Exaggerate Z slightly for crisp, readable sunlit NW vs shaded SE slopes.
+  const Ux: float64 := Bx - Ax;
+  const Uy: float64 := By - Ay;
+  const Uz: float64 := (Bz - Az) * 1.35;
+  const Vx: float64 := Cx - Ax;
+  const Vy: float64 := Cy - Ay;
+  const Vz: float64 := (Cz - Az) * 1.35;
+  var Nx: float64 := Uy * Vz - Uz * Vy;
+  var Ny: float64 := Uz * Vx - Ux * Vz;
+  var Nz: float64 := Ux * Vy - Uy * Vx;
+  if Nz < 0.0 then
+    Nx := -Nx;
+    Ny := -Ny;
+    Nz := -Nz;
+  end if;
+
+  const Len: float64 := Math.Sqrt(Nx * Nx + Ny * Ny + Nz * Nz);
+  const Inv: float64 := if Len > 0.0001 then
+    1.0 / Len
+  else
+    1.0
+  end if;
+  Nx := Nx * Inv;
+  Ny := Ny * Inv;
+  Nz := Nz * Inv;
+
+  // Warm sunlight from the northwest / upper-left.
+  const Dot: float64 := Nx * (-0.56) + Ny * (-0.48) + Nz * 0.67;
+  var Light: float64 := 0.56 + Dot * 0.58;
+  if Light < 0.36 then
+    Light := 0.36;
+  elsif Light > 1.0 then
+    Light := 1.0;
+  end if;
+
+  // Subtle biome warmth by real height in meters (all in linear [0, 1]).
+  var R: float64 := Light;
+  var Gr: float64 := Light;
+  var B: float64 := Light;
+  if AvgMeters < 65.0 then
+    R := Light * 0.94;
+    Gr := Light * 1.00;
+    B := Light * 0.86;
+  elsif AvgMeters < 120.0 then
+    const T: float64 := (AvgMeters - 65.0) / 55.0;
+    R := Light * (0.94 + T * 0.06);
+    Gr := Light * (1.00 - T * 0.04);
+    B := Light * (0.86 - T * 0.04);
+  else
+    const T: float64 := if AvgMeters >= 165.0 then
+      1.0
+    else
+      (AvgMeters - 120.0) / 45.0
+    end if;
+    R := Light * (1.00 - T * 0.05);
+    Gr := Light * (0.96 + T * 0.02);
+    B := Light * (0.82 + T * 0.18);
+  end if;
+
+  // Cool blue tint slightly in shadow slopes for lively storybook depth.
+  if Dot < 0.55 then
+    const Sh: float64 := (0.55 - Dot) * 0.25;
+    R := R - Sh * 0.45;
+    Gr := Gr - Sh * 0.15;
+    B := B + Sh * 0.25;
+  end if;
+
+  if Sight = World.Fog.Explored then
+    R := R * 0.58 + 0.34;
+    Gr := Gr * 0.58 + 0.38;
+    B := B * 0.58 + 0.42;
+  end if;
+
+  return G.Color(
+    Red := ClampUnit(R),
+    Green := ClampUnit(Gr),
+    Blue := ClampUnit(B),
+    Alpha := 1.0
+  );
+end function;
+
+function MakeLineQuad(
+  X1: float64;
+  Y1: float64;
+  X2: float64;
+  Y2: float64;
+  HalfThick: float64;
+  Tint: G.Color
+): array of S.Face;
+begin
+  const Dx: float64 := X2 - X1;
+  const Dy: float64 := Y2 - Y1;
+  const Len: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
+  if Len < 0.01 then
+    return [];
+  end if;
+
+  const Nx: float64 := -Dy / Len * HalfThick;
+  const Ny: float64 := Dx / Len * HalfThick;
+  const V0: G.Vertex := G.Vertex(
+    X := cast (X1 + Nx) as float32,
+    Y := cast (Y1 + Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V1: G.Vertex := G.Vertex(
+    X := cast (X2 + Nx) as float32,
+    Y := cast (Y2 + Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V2: G.Vertex := G.Vertex(
+    X := cast (X2 - Nx) as float32,
+    Y := cast (Y2 - Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V3: G.Vertex := G.Vertex(
+    X := cast (X1 - Nx) as float32,
+    Y := cast (Y1 - Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  return [
+    S.Face(Asset := Assets.WhiteName, A := V0, B := V1, C := V2),
+    S.Face(Asset := Assets.WhiteName, A := V0, B := V2, C := V3)
+  ];
+end function;
+
 function DrawPlaying(Picture: M.Model; View: G.Viewport): S.Scene;
 begin
   const Island: World.State := Picture.Island;
   const Proj: Tm.Projection := World.MakeProjection(View, Island.CamX, Island.CamY);
+  const Z: float64 := Island.Zoom;
+  const OriginX: float64 := cast View.Crop.X as float64 + cast View.Crop.Width as float64 * 0.5 -
+    cast Island.CamX as float64 * Z;
+  const OriginY: float64 := cast View.Crop.Y as float64 + cast View.Crop.Height as float64 * 0.5 -
+    cast Island.CamY as float64 * Z;
+
   var Sorted: array of HexDraw := [];
   for Id: int64 in Island.Tiles do
     const Tile: World.HexTile := Island.Tiles[Id];
-    Sorted := Sorted + [HexDraw(Tile := Tile, Center := Proj.Project(Tile.Pos))];
+    Sorted := Sorted + [
+      HexDraw(
+        Tile := Tile,
+        LocalX := World.LocalCenterX(Tile.Pos.X, Tile.Pos.Y),
+        LocalY := World.LocalCenterY(Tile.Pos.X, Tile.Pos.Y)
+      )
+    ];
   end for;
 
   Sorted := Arrays.SortBy(Sorted, HexBefore);
 
-  var Terrain: array of S.Sprite := [];
-  var Overlays: array of S.Sprite := [];
+  var TerrainFaces: array of S.Face := [];
   var Tufts: array of S.Sprite := [];
+  var SelectFaces: array of S.Face := [];
   var NextId: int64 := 1000;
-  const HalfW: int32 := World.HexWidth div 2;
-  const HalfH: int32 := World.HexHeight div 2;
+  const MeadowSpan: float64 := 1180.0;
+  const CloudSpan: float64 := 1240.0;
+  const GridTint: G.Color := G.Color(Red := 0.28, Green := 0.36, Blue := 0.16, Alpha := 0.20);
+  const SelectTint: G.Color := G.Color(Red := 1.0, Green := 0.85, Blue := 0.28, Alpha := 0.96);
 
   for Entry: HexDraw in Sorted do
     const Tile: World.HexTile := Entry.Tile;
-    const Dest: G.Rect := G.Rect(
-      X := (cast Entry.Center.X as int32) - HalfW,
-      Y := (cast Entry.Center.Y as int32) - HalfH,
-      Width := World.HexWidth,
-      Height := World.HexHeight
-    );
-    if Tile.Sight = World.Fog.Hidden then
-      Terrain := Terrain + [
-        S.Sprite(
-          Id := NextId,
-          Asset := Assets.HexFogName,
-          Source := G.Rect(
-            X := Tile.Variant * World.HexWidth,
-            Y := 0,
-            Width := World.HexWidth,
-            Height := World.HexHeight
-          ),
-          Destination := Dest
-        )
-      ];
-      NextId := NextId + 1;
+    const BaseX: float64 := Entry.LocalX;
+    const BaseY: float64 := Entry.LocalY;
+    const IsHidden: boolean := Tile.Sight = World.Fog.Hidden;
+    const CenterH: float64 := if IsHidden then
+      18.0
     else
-      Terrain := Terrain + [
-        S.Sprite(
-          Id := NextId,
-          Asset := Assets.HexGrassName,
-          Source := G.Rect(
-            X := Tile.Variant * World.HexWidth,
-            Y := 0,
-            Width := World.HexWidth,
-            Height := World.HexHeight
-          ),
-          Destination := Dest
-        )
-      ];
-      NextId := NextId + 1;
-
-      if Picture.Config.ShowHexGrid then
-        Overlays := Overlays + [
-          S.Sprite(
-            Id := NextId,
-            Asset := Assets.HexSelectName,
-            Source := G.Rect(X := 0, Y := 0, Width := World.HexWidth, Height := World.HexHeight),
-            Destination := Dest,
-            Tint := G.Color(Red := 0.25, Green := 0.36, Blue := 0.14, Alpha := 0.14)
-          )
-        ];
-        NextId := NextId + 1;
-      end if;
-
-      if Tile.Sight = World.Fog.Explored then
-        Overlays := Overlays + [
-          S.Sprite(
-            Id := NextId,
-            Asset := Assets.HexFogName,
-            Source := G.Rect(
-              X := 4 * World.HexWidth,
-              Y := 0,
-              Width := World.HexWidth,
-              Height := World.HexHeight
-            ),
-            Destination := Dest
-          )
-        ];
-        NextId := NextId + 1;
-      else
-        const Q: int32 := Tile.Pos.X;
-        const R: int32 := Tile.Pos.Y;
-        const PhaseBase: float32 := cast ((cast Q as float64) * 0.85 + (cast R as float64) *
-          1.15) as float32;
-        const V0: int32 := PositiveMod(Q * 3 + R * 5, 4);
-        const V1: int32 := PositiveMod(Q * 7 + R * 2 + 1, 4);
-        const V2: int32 := PositiveMod(Q * 5 + R * 11 + 2, 4);
-        const Jx: int32 := PositiveMod(Q * 13 + R * 7, 11) - 5;
-        const Jy: int32 := PositiveMod(Q * 9 + R * 17, 7) - 3;
-        Tufts := Tufts + [
-          GrassTuft(NextId, Entry.Center, -24 + Jx, -2 + Jy, V0, PhaseBase, 4.5),
-          GrassTuft(NextId + 1, Entry.Center, 22 - Jx, 6 - Jy, V1, PhaseBase + 0.55, 5.0),
-          GrassTuft(NextId + 2, Entry.Center, 0 + Jy, 20 + (Jx div 2), V2, PhaseBase + 1.10, 4.2)
-        ];
-        NextId := NextId + 3;
-      end if;
+      World.HeightAt(BaseX, BaseY)
+    end if;
+    const Scx: float64 := OriginX + BaseX * Z;
+    const Scy: float64 := OriginY + (BaseY - World.HeightToPixels(CenterH)) * Z;
+    const AssetName: string := if IsHidden then
+      Assets.CloudTerrainName
+    else
+      Assets.MeadowTerrainName
+    end if;
+    const UvSpan: float64 := if IsHidden then
+      CloudSpan
+    else
+      MeadowSpan
     end if;
 
-    if Island.Selected = Some(Tile.Pos) then
-      Overlays := Overlays + [
-        S.Sprite(
-          Id := NextId,
-          Asset := Assets.HexSelectName,
-          Source := G.Rect(X := 0, Y := 0, Width := World.HexWidth, Height := World.HexHeight),
-          Destination := Dest
-        )
+    for K: int32 := 0 to 5 do
+      const KNext: int32 := (K + 1) mod 6;
+      const X1: float64 := BaseX + World.CornerOffsetX(K);
+      const Y1: float64 := BaseY + World.CornerOffsetY(K);
+      const X2: float64 := BaseX + World.CornerOffsetX(KNext);
+      const Y2: float64 := BaseY + World.CornerOffsetY(KNext);
+      const H1: float64 := if IsHidden then
+        18.0
+      else
+        World.HeightAt(X1, Y1)
+      end if;
+      const H2: float64 := if IsHidden then
+        18.0
+      else
+        World.HeightAt(X2, Y2)
+      end if;
+      const AvgH: float64 := (CenterH + H1 + H2) / 3.0;
+      const FaceColor: G.Color := if IsHidden then
+        G.Color(Red := 0.95, Green := 0.97, Blue := 0.99, Alpha := 1.0)
+      else
+        SlopeColor(BaseX, BaseY, CenterH, X1, Y1, H1, X2, Y2, H2, AvgH, Tile.Sight)
+      end if;
+      const VA: G.Vertex := G.Vertex(
+        X := cast Scx as float32,
+        Y := cast Scy as float32,
+        U := TexCoord(BaseX, UvSpan),
+        V := TexCoord(BaseY, UvSpan),
+        Tint := FaceColor
+      );
+      const VB: G.Vertex := G.Vertex(
+        X := cast (OriginX + X1 * Z) as float32,
+        Y := cast (OriginY + (Y1 - World.HeightToPixels(H1)) * Z) as float32,
+        U := TexCoord(X1, UvSpan),
+        V := TexCoord(Y1, UvSpan),
+        Tint := FaceColor
+      );
+      const VC: G.Vertex := G.Vertex(
+        X := cast (OriginX + X2 * Z) as float32,
+        Y := cast (OriginY + (Y2 - World.HeightToPixels(H2)) * Z) as float32,
+        U := TexCoord(X2, UvSpan),
+        V := TexCoord(Y2, UvSpan),
+        Tint := FaceColor
+      );
+      TerrainFaces := TerrainFaces + [S.Face(Asset := AssetName, A := VA, B := VB, C := VC)];
+
+      if not IsHidden and Picture.Config.ShowHexGrid then
+        TerrainFaces := TerrainFaces + MakeLineQuad(
+          OriginX + X1 * Z,
+          OriginY + (Y1 - World.HeightToPixels(H1)) * Z,
+          OriginX + X2 * Z,
+          OriginY + (Y2 - World.HeightToPixels(H2)) * Z,
+          0.9 * Z,
+          GridTint
+        );
+      end if;
+
+      if Island.Selected = Some(Tile.Pos) then
+        SelectFaces := SelectFaces + MakeLineQuad(
+          OriginX + X1 * Z,
+          OriginY + (Y1 - World.HeightToPixels(H1)) * Z,
+          OriginX + X2 * Z,
+          OriginY + (Y2 - World.HeightToPixels(H2)) * Z,
+          2.2 * Z,
+          SelectTint
+        );
+      end if;
+    end for;
+
+    if (Tile.Sight = World.Fog.Visible) and (CenterH < 138.0) then
+      const Q: int32 := Tile.Pos.X;
+      const R: int32 := Tile.Pos.Y;
+      const PhaseBase: float32 := cast ((cast Q as float64) * 0.85 + (cast R as float64) *
+        1.15) as float32;
+      const V0: int32 := PositiveMod(Q * 3 + R * 5, 4);
+      const V1: int32 := PositiveMod(Q * 7 + R * 2 + 1, 4);
+      const V2: int32 := PositiveMod(Q * 5 + R * 11 + 2, 4);
+      const Jx: int32 := PositiveMod(Q * 13 + R * 7, 11) - 5;
+      const Jy: int32 := PositiveMod(Q * 9 + R * 17, 7) - 3;
+      const Tcx: int32 := cast Math.RoundAwayFromZero(Scx) as int32;
+      const Tcy: int32 := cast Math.RoundAwayFromZero(Scy) as int32;
+      Tufts := Tufts + [
+        GrassTuft(NextId, Tcx, Tcy, -22 + Jx, 2 + Jy, V0, PhaseBase, 4.5, Z),
+        GrassTuft(NextId + 1, Tcx, Tcy, 20 - Jx, 8 - Jy, V1, PhaseBase + 0.55, 5.0, Z),
+        GrassTuft(NextId + 2, Tcx, Tcy, 0 + Jy, 20 + (Jx div 2), V2, PhaseBase + 1.10, 4.2, Z)
       ];
-      NextId := NextId + 1;
+      NextId := NextId + 3;
     end if;
   end for;
 
@@ -321,16 +534,17 @@ begin
   return S.Scene(
     Map := Some(Proj),
     Clear := G.Color(Red := 0.80, Green := 0.88, Blue := 0.92, Alpha := 1.0),
+    Triangles := TerrainFaces + SelectFaces,
     Layers := [
-      S.Layer(Id := 0, Items := Terrain),
-      S.Layer(Id := 1, Items := Overlays),
+      S.Layer(Id := 0, Items := []),
+      S.Layer(Id := 1, Items := []),
       S.Layer(Id := 2, Items := Tufts)
     ],
     WindTime := WindClock
   );
 end function;
 
-// Build the start-screen or live hex-island scene for Picture inside neutral viewport View.
+// Build the start-screen or live heightfield hex-island scene for Picture inside View.
 public function Draw(Picture: M.Model; View: G.Viewport): S.Scene;
 requires View.IsValid();
 ensures (Scene: S.Scene): Scene.Layers.Length() = 3;

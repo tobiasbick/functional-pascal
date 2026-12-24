@@ -2,8 +2,11 @@
 
 unit Endless.World;
 
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 
 // Inclusive axial radius of the starter grass island (91 hex tiles).
 public const IslandRadius: int32 := 5;
@@ -14,30 +17,43 @@ public const HexWidth: int32 := 128;
 // Flat-top hex pixel height matching hex-grass.png (even).
 public const HexHeight: int32 := 88;
 
-// Reveal radius around an explored hex position.
+// Base reveal radius around an explored flat meadow hex position.
 public const SightRadius: int64 := 2;
+
+// Vertical screen lift in logical pixels per real terrain meter.
+public const MeterToPixels: float64 := 0.56;
+
+// Minimum allowed camera zoom factor.
+public const MinZoom: float64 := 0.55;
+
+// Maximum allowed camera zoom factor.
+public const MaxZoom: float64 := 2.20;
 
 // Fog-of-war state of one hexagonal tile.
 public type Fog = enum
   // Unexplored cloud cover.
   Hidden;
-  // Previously visited; dimmed terrain without live wind tufts.
+  // Previously visited; mist-veiled heightfield without live wind tufts.
   Explored;
   // Currently lit around the active camp or latest exploration pulse.
   Visible;
 end enum;
 
-// Immutable snapshot of one grass hex tile on the starter island.
+// Immutable snapshot of one grass hex tile on the starter heightfield island.
 public type HexTile = record
   // Axial coordinates (q, r).
   public Pos: Tm.Cell;
-  // Visual grass texture variant (0 or 1).
+  // Visual variation index.
   public Variant: int32 := 0;
+  // Discrete sight tier derived from HeightMeters (0 = meadow, 1 = hill, 2 = mountain).
+  public Elevation: int32 := 0;
+  // Real terrain height at the tile center in meters (shared corner heightfield).
+  public HeightMeters: float64 := 24.0;
   // Current fog-of-war visibility.
   public Sight: Fog := Fog.Hidden;
 end record;
 
-// Starter hex island state with fog of war, selection, and camera offset.
+// Starter hex island state with continuous heightfield, fog of war, selection, and camera offset.
 public type State = record
   // All island tiles keyed by unique Cell.Id().
   public Tiles: dict of int64 to HexTile := [:];
@@ -49,6 +65,8 @@ public type State = record
   public CamX: int32 := 0;
   // Camera pan offset in logical grid pixels.
   public CamY: int32 := 0;
+  // Camera magnification factor clamped to [MinZoom, MaxZoom].
+  public Zoom: float64 := 1.0;
 
   // Return the number of tiles currently Explored or Visible.
   public function DiscoveredCount(Self: State): int64;
@@ -80,6 +98,97 @@ begin
   );
 end function;
 
+// Return the un-displaced local world X coordinate of axial cell (Q, R) relative to (0, 0).
+public function LocalCenterX(Q: int32; R: int32): float64;
+begin
+  return cast Q as float64 * 96.0;
+end function;
+
+// Return the un-displaced local world Y coordinate of axial cell (Q, R) relative to (0, 0).
+public function LocalCenterY(Q: int32; R: int32): float64;
+begin
+  return (cast Q as float64 + cast R as float64 * 2.0) * 44.0;
+end function;
+
+// Return corner K (0..5) X offset relative to a flat-top hex center.
+public function CornerOffsetX(K: int32): float64;
+begin
+  return case K of
+    when 0: -32.0;
+    when 1: 32.0;
+    when 2: 64.0;
+    when 3: 32.0;
+    when 4: -32.0;
+    else -64.0;
+  end case;
+end function;
+
+// Return corner K (0..5) Y offset relative to a flat-top hex center.
+public function CornerOffsetY(K: int32): float64;
+begin
+  return case K of
+    when 0: -44.0;
+    when 1: -44.0;
+    when 2: 0.0;
+    when 3: 44.0;
+    when 4: 44.0;
+    else 0.0;
+  end case;
+end function;
+
+function Gauss(
+  X: float64;
+  Y: float64;
+  Cx: float64;
+  Cy: float64;
+  Radius: float64;
+  Peak: float64
+): float64;
+begin
+  const Dx: float64 := (X - Cx) / Radius;
+  const Dy: float64 := (Y - Cy) / Radius;
+  return Peak * Math.Exp(- (Dx * Dx + Dy * Dy));
+end function;
+
+// Return the continuous shared terrain height in meters at un-displaced island point (LocalX, LocalY).
+// Adjacent hexes share the exact same coordinates at corners, guaranteeing zero cracks or steps.
+public function HeightAt(LocalX: float64; LocalY: float64): float64;
+begin
+  const Base: float64 := 12.0;
+  const PeakNE: float64 := Gauss(LocalX, LocalY, 160.0, -160.0, 125.0, 168.0);
+  const RidgeW: float64 := Gauss(LocalX, LocalY, -255.0, -25.0, 130.0, 112.0);
+  const HillSW: float64 := Gauss(LocalX, LocalY, -95.0, 210.0, 125.0, 74.0);
+  const KnollE: float64 := Gauss(LocalX, LocalY, 285.0, 115.0, 120.0, 88.0);
+  const CrestNW: float64 := Gauss(LocalX, LocalY, -225.0, -265.0, 130.0, 148.0);
+  const Ripple: float64 := 6.0 * Math.Sin(LocalX * 0.011) * Math.Cos(LocalY * 0.014);
+  const Total: float64 := Base + PeakNE + RidgeW + HillSW + KnollE + CrestNW + Ripple;
+  if Total < 0.0 then
+    return 0.0;
+  elsif Total > 195.0 then
+    return 195.0;
+  else
+    return Total;
+  end if;
+end function;
+
+// Convert terrain height in meters to upward logical screen displacement in pixels.
+public function HeightToPixels(Meters: float64): float64;
+begin
+  return Meters * MeterToPixels;
+end function;
+
+// Classify real terrain height in meters into sight tier (0 = meadow, 1 = hill, 2 = mountain).
+public function ElevationTier(Meters: float64): int32;
+begin
+  if Meters >= 115.0 then
+    return 2;
+  elsif Meters >= 62.0 then
+    return 1;
+  else
+    return 0;
+  end if;
+end function;
+
 // Return the Shape.Flat projection centered in View with camera pan (CamX, CamY).
 public function MakeProjection(View: G.Viewport; CamX: int32; CamY: int32): Tm.Projection;
 requires View.IsValid();
@@ -97,7 +206,18 @@ begin
   );
 end function;
 
-// Reveal tiles around Center (Visible within SightRadius, Explored within SightRadius + 1).
+// Return the fog-of-war reveal radius granted from Tile (hills +1, mountains +2).
+public function EffectiveSight(Tile: HexTile): int64;
+begin
+  const Bonus: int64 := if Tile.Elevation > 0 then
+    cast Tile.Elevation as int64
+  else
+    0
+  end if;
+  return SightRadius + Bonus;
+end function;
+
+// Reveal tiles around Center using Center's elevation bonus (Visible within radius, Explored +1).
 // Previously Visible tiles outside the new light radius gently dim to Explored.
 public function RevealAround(Previous: State; Center: Tm.Cell): State;
 begin
@@ -107,14 +227,15 @@ begin
     return Next;
   end if;
 
+  const Radius: int64 := EffectiveSight(Next.Tiles[Center.Id()]);
   Next.Focus := Center;
   var Updated: dict of int64 to HexTile := [:];
   for Id: int64 in Next.Tiles do
     var Tile: HexTile := Next.Tiles[Id];
     const Dist: int64 := Grid.Distance(Center, Tile.Pos);
-    if Dist <= SightRadius then
+    if Dist <= Radius then
       Tile.Sight := Fog.Visible;
-    elsif Dist = SightRadius + 1 then
+    elsif Dist = Radius + 1 then
       if Tile.Sight <> Fog.Visible then
         Tile.Sight := Fog.Explored;
       end if;
@@ -129,7 +250,7 @@ begin
   return Next;
 end function;
 
-// Create a fresh radius-5 grass hex island with starting visibility around (0, 0).
+// Create a fresh radius-5 continuous-heightfield grass hex island with starting sight around (0, 0).
 public function Create(): State;
 ensures (World: State): (World.TotalCount() = 91) and (World.DiscoveredCount() > 0);
 begin
@@ -141,7 +262,16 @@ begin
       const Cell: Tm.Cell := Tm.Cell(X := Q, Y := R);
       if Grid.Distance(Origin, Cell) <= cast IslandRadius as int64 then
         const Hash: int32 := ((Q * 7 + R * 13) mod 4 + 4) mod 4;
-        Tiles[Cell.Id()] := HexTile(Pos := Cell, Variant := Hash, Sight := Fog.Hidden);
+        const Cx: float64 := LocalCenterX(Q, R);
+        const Cy: float64 := LocalCenterY(Q, R);
+        const Meters: float64 := HeightAt(Cx, Cy);
+        Tiles[Cell.Id()] := HexTile(
+          Pos := Cell,
+          Variant := Hash,
+          Elevation := ElevationTier(Meters),
+          HeightMeters := Meters,
+          Sight := Fog.Hidden
+        );
       end if;
     end for;
   end for;
@@ -150,27 +280,203 @@ begin
   return RevealAround(World, Origin);
 end function;
 
-// Clamp camera pan offset so the island stays reachable inside the viewport.
-public function Pan(Previous: State; Dx: int32; Dy: int32): State;
+// Set camera pan offset clamped so the island stays reachable inside the viewport.
+public function SetCamera(Previous: State; X: int32; Y: int32): State;
 begin
   var Next: State := Previous;
-  var X: int32 := Next.CamX + Dx;
-  var Y: int32 := Next.CamY + Dy;
-  if X < -520 then
-    X := -520;
-  elsif X > 520 then
-    X := 520;
+  var ClampedX: int32 := X;
+  var ClampedY: int32 := Y;
+  if ClampedX < -520 then
+    ClampedX := -520;
+  elsif ClampedX > 520 then
+    ClampedX := 520;
   end if;
 
-  if Y < -380 then
-    Y := -380;
-  elsif Y > 380 then
-    Y := 380;
+  if ClampedY < -380 then
+    ClampedY := -380;
+  elsif ClampedY > 380 then
+    ClampedY := 380;
   end if;
 
-  Next.CamX := X;
-  Next.CamY := Y;
+  Next.CamX := ClampedX;
+  Next.CamY := ClampedY;
   return Next;
+end function;
+
+// Offset camera pan position and clamp so the island stays reachable inside the viewport.
+public function Pan(Previous: State; Dx: int32; Dy: int32): State;
+begin
+  return SetCamera(Previous, Previous.CamX + Dx, Previous.CamY + Dy);
+end function;
+
+// Set camera magnification clamped to [MinZoom, MaxZoom].
+public function SetZoom(Previous: State; Value: float64): State;
+begin
+  var Next: State := Previous;
+  var Clamped: float64 := Value;
+  if Clamped < MinZoom then
+    Clamped := MinZoom;
+  elsif Clamped > MaxZoom then
+    Clamped := MaxZoom;
+  end if;
+
+  Next.Zoom := Clamped;
+  return Next;
+end function;
+
+// Zoom in (DeltaY > 0) or out (DeltaY < 0) by smooth multiplicative wheel steps.
+public function AdjustZoom(Previous: State; DeltaY: int32): State;
+begin
+  if DeltaY = 0 then
+    return Previous;
+  end if;
+
+  const Factor: float64 := if DeltaY > 0 then
+    1.12
+  else
+    1.0 / 1.12
+  end if;
+  return SetZoom(Previous, Previous.Zoom * Factor);
+end function;
+
+function PointInTriangle(
+  Px: float64;
+  Py: float64;
+  Ax: float64;
+  Ay: float64;
+  Bx: float64;
+  By: float64;
+  Cx: float64;
+  Cy: float64
+): boolean;
+begin
+  const D1: float64 := (Px - Bx) * (Ay - By) - (Ax - Bx) * (Py - By);
+  const D2: float64 := (Px - Cx) * (By - Cy) - (Bx - Cx) * (Py - Cy);
+  const D3: float64 := (Px - Ax) * (Cy - Ay) - (Cx - Ax) * (Py - Ay);
+  const HasNeg: boolean := (D1 < 0.0) or (D2 < 0.0) or (D3 < 0.0);
+  const HasPos: boolean := (D1 > 0.0) or (D2 > 0.0) or (D3 > 0.0);
+  return not (HasNeg and HasPos);
+end function;
+
+type SortCell = record
+  Cell: Tm.Cell;
+  LocalY: float64;
+  LocalX: float64;
+end record;
+
+function FrontFirst(Left: SortCell; Right: SortCell): boolean;
+begin
+  if Left.LocalY <> Right.LocalY then
+    return Left.LocalY > Right.LocalY;
+  end if;
+
+  return Left.LocalX > Right.LocalX;
+end function;
+
+// Pick the frontmost heightfield hex under drawable pixel (ScreenX, ScreenY) in Display.
+public function PickHex(
+  Island: State;
+  Display: S.Display;
+  ScreenX: int32;
+  ScreenY: int32
+): option of Tm.Cell;
+begin
+  const View: G.Viewport := Display.View;
+  if not View.IsValid() or not View.Area.Contains(ScreenX, ScreenY) then
+    return None;
+  end if;
+
+  const Gx: float64 := (cast ScreenX as float64 + 0.5 - cast View.OriginFX() as float64) /
+    View.ScaleX;
+  const Gy: float64 := (cast ScreenY as float64 + 0.5 - cast View.OriginFY() as float64) /
+    View.ScaleY;
+  const Z: float64 := Island.Zoom;
+  const OriginX: float64 := cast View.Crop.X as float64 + cast View.Crop.Width as float64 * 0.5 -
+    cast Island.CamX as float64 * Z;
+  const OriginY: float64 := cast View.Crop.Y as float64 + cast View.Crop.Height as float64 * 0.5 -
+    cast Island.CamY as float64 * Z;
+
+  var Ordered: array of SortCell := [];
+  for Id: int64 in Island.Tiles do
+    const Pos: Tm.Cell := Island.Tiles[Id].Pos;
+    Ordered := Ordered + [
+      SortCell(
+        Cell := Pos,
+        LocalY := LocalCenterY(Pos.X, Pos.Y),
+        LocalX := LocalCenterX(Pos.X, Pos.Y)
+      )
+    ];
+  end for;
+
+  Ordered := Arrays.SortBy(Ordered, FrontFirst);
+  for Entry: SortCell in Ordered do
+    const Tile: HexTile := Island.Tiles[Entry.Cell.Id()];
+    const BaseX: float64 := Entry.LocalX;
+    const BaseY: float64 := Entry.LocalY;
+    const CenterH: float64 := if Tile.Sight = Fog.Hidden then
+      18.0
+    else
+      HeightAt(BaseX, BaseY)
+    end if;
+    const Scx: float64 := OriginX + BaseX * Z;
+    const Scy: float64 := OriginY + (BaseY - HeightToPixels(CenterH)) * Z;
+    for K: int32 := 0 to 5 do
+      const KNext: int32 := (K + 1) mod 6;
+      const X1: float64 := BaseX + CornerOffsetX(K);
+      const Y1: float64 := BaseY + CornerOffsetY(K);
+      const X2: float64 := BaseX + CornerOffsetX(KNext);
+      const Y2: float64 := BaseY + CornerOffsetY(KNext);
+      const H1: float64 := if Tile.Sight = Fog.Hidden then
+        18.0
+      else
+        HeightAt(X1, Y1)
+      end if;
+      const H2: float64 := if Tile.Sight = Fog.Hidden then
+        18.0
+      else
+        HeightAt(X2, Y2)
+      end if;
+      if PointInTriangle(
+        Gx,
+        Gy,
+        Scx,
+        Scy,
+        OriginX + X1 * Z,
+        OriginY + (Y1 - HeightToPixels(H1)) * Z,
+        OriginX + X2 * Z,
+        OriginY + (Y2 - HeightToPixels(H2)) * Z
+      )
+      then
+        return Some(Entry.Cell);
+      end if;
+    end for;
+  end for;
+
+  return None;
+end function;
+
+// Return the localized German or English terrain label for elevation Level.
+public function ElevationLabel(Level: int32; German: boolean): string;
+begin
+  if Level <= 0 then
+    return if German then
+      'Wiese'
+    else
+      'Meadow'
+    end if;
+  elsif Level = 1 then
+    return if German then
+      'Hügel'
+    else
+      'Hill'
+    end if;
+  else
+    return if German then
+      'Berg'
+    else
+      'Mountain'
+    end if;
+  end if;
 end function;
 
 // Return the localized German or English name for Fog state Value.

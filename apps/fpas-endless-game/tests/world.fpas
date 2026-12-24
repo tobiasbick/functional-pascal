@@ -7,6 +7,7 @@ uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -98,18 +99,22 @@ begin
   Assert.IsTrue(Drawn.Map is Some(_));
   Assert.IsTrue(Drawn.WindTime > 0.0);
 
-  // Layer 2 holds wind-swaying grass tufts exclusively on Visible tiles.
+  // Triangles hold the seamless heightfield mesh and slope-hugging selection lines.
+  Assert.IsTrue(Drawn.Triangles.Length() > 546);
+  // Layer 2 holds wind-swaying grass tufts seated on Visible heightfield hexes.
   Assert.IsTrue(Drawn.Layers[2].Items.Length() > 0);
-  for Tuft: S.Sprite in Drawn.Layers[2].Items do
-    Assert.IsTrue(Tuft.Sway > 0.0);
-    Assert.IsTrue(Tuft.Asset = Assets.GrassTuftName);
+  for Item: S.Sprite in Drawn.Layers[2].Items do
+    Assert.IsTrue(Item.Asset = Assets.GrassTuftName);
+    Assert.IsTrue(Item.Sway > 0.0);
   end for;
 
   const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
+  Assert.Equal(Drawn.Triangles.Length(), Batch.Triangles.Length());
   const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
-  const CenterHit: option of Tm.Cell := Display.PickCell(
-    Assets.GridWidth div 2,
-    Assets.GridHeight div 2
+  const OriginH: float64 := World.HeightToPixels(World.HeightAt(0.0, 0.0));
+  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(OriginH) as int32;
+  const CenterHit: option of Tm.Cell := World.PickHex(
+    Current.Island, Display, Assets.GridWidth div 2, CenterY
   );
   Assert.IsTrue(CenterHit is Some(_));
   Assert.Equal(Tm.Cell(X := 0, Y := 0), CenterHit.Unwrap());
@@ -181,6 +186,108 @@ begin
   const PausedTick: int64 := Session.Model().Tick;
   discard Game.Step(var Session).Unwrap();
   Assert.Equal(PausedTick, Session.Model().Tick);
+end procedure;
+
+@Test.Fact
+procedure ElevationHeightfieldContainsValleysHillsAndMountains();
+begin
+  const Island: World.State := World.Create();
+  var Meadows: int64 := 0;
+  var Hills: int64 := 0;
+  var Mountains: int64 := 0;
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := Island.Tiles[Id];
+    Assert.IsTrue((Tile.HeightMeters >= 0.0) and (Tile.HeightMeters <= 195.0));
+    Assert.Equal(World.SightRadius + cast Tile.Elevation as int64, World.EffectiveSight(Tile));
+    case Tile.Elevation of
+      when 0:
+        Meadows := Meadows + 1;
+      when 1:
+        Hills := Hills + 1;
+      else
+        Mountains := Mountains + 1;
+    end case;
+  end for;
+
+  Assert.IsTrue(Meadows > 0);
+  Assert.IsTrue(Hills > 0);
+  Assert.IsTrue(Mountains > 0);
+  Assert.Equal(91, Meadows + Hills + Mountains);
+  // Shared corner heights must match identically across adjacent hexes (zero cracks).
+  const P0X: float64 := World.LocalCenterX(0, 0) + World.CornerOffsetX(1);
+  const P0Y: float64 := World.LocalCenterY(0, 0) + World.CornerOffsetY(1);
+  const P1X: float64 := World.LocalCenterX(1, -1) + World.CornerOffsetX(5);
+  const P1Y: float64 := World.LocalCenterY(1, -1) + World.CornerOffsetY(5);
+  Assert.IsTrue(World.HeightAt(P0X, P0Y) = World.HeightAt(P1X, P1Y));
+end procedure;
+
+@Test.Fact
+procedure RightClickDragPansWithoutExploringAndShortRightClickExplores();
+begin
+  const Current: M.Model := PlayingModel();
+  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(Current);
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 1, Value := M.Action.BeginPan(400, 300))
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 2, Value := M.Action.DragPan(500, 260, 2.0, 2.0))
+  );
+  discard Game.Step(var Session).Unwrap();
+  Assert.Equal(-50, cast Session.Model().Island.CamX as int64);
+  Assert.Equal(20, cast Session.Model().Island.CamY as int64);
+  Assert.IsTrue(Session.Model().PanMoved);
+
+  // Finishing a real drag must NOT move fog-of-war focus.
+  const TargetHex: Tm.Cell := Tm.Cell(X := 4, Y := 0);
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 2, Sequence := 3, Value := M.Action.EndPan(Some(TargetHex)))
+  );
+  discard Game.Step(var Session).Unwrap();
+  Assert.IsTrue(Session.Model().PanAnchor is None);
+  Assert.Equal(Tm.Cell(X := 0, Y := 0), Session.Model().Island.Focus);
+
+  // A short right-click without dragging explores the clicked hex.
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 3, Sequence := 4, Value := M.Action.BeginPan(400, 300))
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 3, Sequence := 5, Value := M.Action.EndPan(Some(TargetHex)))
+  );
+  discard Game.Step(var Session).Unwrap();
+  Assert.Equal(TargetHex, Session.Model().Island.Focus);
+  Assert.IsTrue(Session.Model().Island.Tiles[TargetHex.Id()].Sight = World.Fog.Visible);
+end procedure;
+
+@Test.Fact
+procedure MouseWheelZoomsClampsAndKeepsHeightfieldPickingAccurate();
+begin
+  const Start: World.State := World.Create();
+  const ZoomedIn: World.State := World.AdjustZoom(Start, 120);
+  Assert.IsTrue(ZoomedIn.Zoom > 1.0);
+  const ZoomedOut: World.State := World.AdjustZoom(Start, -120);
+  Assert.IsTrue(ZoomedOut.Zoom < 1.0);
+
+  const Huge: World.State := World.SetZoom(Start, 99.0);
+  Assert.IsTrue(Huge.Zoom = World.MaxZoom);
+  const Tiny: World.State := World.SetZoom(Start, 0.01);
+  Assert.IsTrue(Tiny.Zoom = World.MinZoom);
+
+  // Verify heightfield picking still hits (0, 0) cleanly when zoomed in to 1.6x.
+  const View: G.Viewport := MakeCoverView();
+  const Close: World.State := World.SetZoom(Start, 1.6);
+  const Drawn: S.Scene := Scene.Draw(M.Model(Mode := M.ScreenMode.Playing, Island := Close), View);
+  const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
+  const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
+  const OriginH: float64 := World.HeightToPixels(World.HeightAt(0.0, 0.0)) * Close.Zoom;
+  const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(OriginH) as int32;
+  const Hit: option of Tm.Cell := World.PickHex(Close, Display, Assets.GridWidth div 2, CenterY);
+  Assert.IsTrue(Hit is Some(_));
+  Assert.Equal(Tm.Cell(X := 0, Y := 0), Hit.Unwrap());
 end procedure;
 
 end unit;

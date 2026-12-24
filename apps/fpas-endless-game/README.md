@@ -21,8 +21,8 @@ Pass `--once` to render one frame and exit with a status report.
 ## Controls
 
 - On the title screen, click `Neues Spiel` to enter the grass hex island.
-- Left-click a hex tile to select it in `Inspektor`; click it again or right-click to reveal fog of war around it.
-- Use `WASD` or arrow keys to pan the camera and `Space` to pause or resume.
+- Left-click a hex tile to select it in `Inspektor`; click it again or short right-click to reveal fog of war around it (hills grant +1 sight, mountains grant +2).
+- Right-click and drag, or use `WASD` / arrow keys, to pan the camera; scroll the mouse wheel to zoom; press `Space` to pause or resume.
 - Drag floating windows (`Lager`, `Bauen`, `Inspektor`) and dialogs by their title bars.
 - Click `×` on a floating window to close it, and use the top-right bar to toggle windows or change speed.
 - Press `Escape` to close an open dialog or open the pause menu in game.

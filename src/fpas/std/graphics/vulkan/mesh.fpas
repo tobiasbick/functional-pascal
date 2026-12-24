@@ -1,0 +1,568 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/batches.md)
+
+unit Std.Graphics.Vulkan.Mesh;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Mesh.Shaders as Shaders;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Spirv as Spirv;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+
+// Maximum triangles accepted per frame in the lazy mesh vertex buffer.
+public const MaxTriangles: int64 := 8192;
+
+// Size of one GPU triangle vertex (vec2 Pos + vec2 UV + vec4 Color = 32 bytes).
+public const VertexStride: int64 := 32;
+
+@C.Layout
+type GpuVertex = record
+  X: float32;
+  Y: float32;
+  U: float32;
+  V: float32;
+  Red: float32;
+  Green: float32;
+  Blue: float32;
+  Alpha: float32;
+end record;
+
+@C.Layout
+type ModuleInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Size: uint64;
+  Code: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type Stage = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Kind: uint32;
+  Module: uint64;
+  Name: option of cpointer of C.Char;
+  Specialization: uint64;
+end record;
+
+@C.Layout
+type Binding = record
+  Slot: uint32;
+  Stride: uint32;
+  Rate: uint32;
+end record;
+
+@C.Layout
+type Attribute = record
+  Location: uint32;
+  Slot: uint32;
+  Format: uint32;
+  Offset: uint32;
+end record;
+
+@C.Layout
+type VertexInput = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  BindingCount: uint32;
+  Bindings: option of cpointer of Binding;
+  AttributeCount: uint32;
+  Attributes: option of cpointer of Attribute;
+end record;
+
+@C.Layout
+type Assembly = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Topology: uint32;
+  Restart: uint32;
+end record;
+
+@C.Layout
+type ViewportState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  ViewportCount: uint32;
+  Viewports: uint64;
+  ScissorCount: uint32;
+  Scissors: uint64;
+end record;
+
+@C.Layout
+type Rasterization = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  DepthClamp: uint32;
+  Discard: uint32;
+  Polygon: uint32;
+  Cull: uint32;
+  FrontFace: uint32;
+  DepthBias: uint32;
+  ConstantBias: float32;
+  Clamp: float32;
+  Slope: float32;
+  LineWidth: float32;
+end record;
+
+@C.Layout
+type Samples = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Shading: uint32;
+  Minimum: float32;
+  Mask: uint64;
+  Coverage: uint32;
+  AlphaOne: uint32;
+end record;
+
+@C.Layout
+type Blend = record
+  Enable: uint32;
+  SourceColor: uint32;
+  DestinationColor: uint32;
+  ColorOp: uint32;
+  SourceAlpha: uint32;
+  DestinationAlpha: uint32;
+  AlphaOp: uint32;
+  WriteMask: uint32;
+end record;
+
+@C.Layout
+type BlendState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  LogicEnable: uint32;
+  Logic: uint32;
+  Count: uint32;
+  Attachments: option of cpointer of Blend;
+  Constants: array of float32 length 4;
+end record;
+
+@C.Layout
+type DynamicState = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  States: option of cpointer of uint32;
+end record;
+
+@C.Layout
+type PipelineInfo = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Count: uint32;
+  Stages: option of cpointer of Stage;
+  Vertices: option of cpointer of VertexInput;
+  Input: option of cpointer of Assembly;
+  Tessellation: uint64;
+  Viewport: option of cpointer of ViewportState;
+  Raster: option of cpointer of Rasterization;
+  Multisample: option of cpointer of Samples;
+  DepthStencil: uint64;
+  Blending: option of cpointer of BlendState;
+  Dynamic: option of cpointer of DynamicState;
+  Layout: uint64;
+  Pass: uint64;
+  Subpass: uint32;
+  Parent: uint64;
+  Index: int32;
+end record;
+
+@C.Layout
+type Viewport = record
+  X: float32;
+  Y: float32;
+  Width: float32;
+  Height: float32;
+  Near: float32;
+  Far: float32;
+end record;
+
+@C.Layout
+type Scissor = record
+  X: int32;
+  Y: int32;
+  Width: uint32;
+  Height: uint32;
+end record;
+
+type CreatePipeline = cpointer of function(
+  Device: uint64;
+  Cache: uint64;
+  Count: uint32;
+  var Info: PipelineInfo;
+  Allocator: uint64;
+  var Pipeline: uint64
+): int32;
+
+type BindPipeline = cpointer of procedure(Buffer: uint64; Point: uint32; Pipeline: uint64);
+
+type SetViewport = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var Values: Viewport
+);
+
+type SetScissor = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  var Values: Scissor
+);
+
+type BindSets = cpointer of procedure(
+  Buffer: uint64;
+  Point: uint32;
+  Layout: uint64;
+  First: uint32;
+  Count: uint32;
+  Sets: cpointer of uint64;
+  OffsetCount: uint32;
+  Offsets: uint64
+);
+
+type BindVertices = cpointer of procedure(
+  Buffer: uint64;
+  First: uint32;
+  Count: uint32;
+  Handles: cpointer of uint64;
+  var Offset: uint64
+);
+
+type Draw = cpointer of procedure(
+  Buffer: uint64;
+  Vertices: uint32;
+  Instances: uint32;
+  First: uint32;
+  Base: uint32
+);
+
+function LoadModule(
+  Data: Driver.View;
+  Code: Spirv.Words;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+begin
+  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
+  for I: int64 := 0 to Code.Length() - 1 do
+    Words.Store(I, Code[I]);
+  end for;
+
+  return Resources.Create(
+    Data,
+    'ShaderModule',
+    ModuleInfo(
+      Tag := 16,
+      Size := cast (Code.Length() * 4) as uint64,
+      Code := Some(Words.Address())
+    ),
+    Target
+  );
+end function;
+
+function BuildPipeline(
+  Context: Canvas.Context;
+  Pass: uint64;
+  Format: uint32
+): result of (boolean, Model.VulkanError);
+begin
+  const Data: Driver.View := Context.Session.Data;
+  const Make: CreatePipeline := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
+  using const Modules: C.Block of uint64 := C.Allocate(2);
+  Modules.Store(0, cast 0 as uint64);
+  Modules.Store(1, cast 0 as uint64);
+  const VertRes: result of (boolean, Model.VulkanError) := LoadModule(
+    Data, Shaders.Vertex(), C.Offset(Modules.Address(), 0)
+  );
+  case VertRes of
+    when Error(const Problem: Model.VulkanError):
+      return Error(Problem);
+    when Ok(_):
+      null;
+  end case;
+
+  const FragRes: result of (boolean, Model.VulkanError) := LoadModule(
+    Data, Shaders.Fragment(), C.Offset(Modules.Address(), 1)
+  );
+  case FragRes of
+    when Error(const Problem: Model.VulkanError):
+      Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 0));
+      return Error(Problem);
+    when Ok(_):
+      null;
+  end case;
+
+  using const Name: C.Block of C.Char := C.TextBlock('main');
+  using const Stages: C.Block of Stage := C.Allocate(2);
+  Stages.Store(
+    0,
+    Stage(Tag := 18, Kind := 1, Module := Modules.Load(0), Name := Some(Name.Address()))
+  );
+  Stages.Store(
+    1,
+    Stage(Tag := 18, Kind := $10, Module := Modules.Load(1), Name := Some(Name.Address()))
+  );
+
+  using const Bindings: C.Block of Binding := C.Allocate(1);
+  Bindings.Store(0, Binding(Stride := cast VertexStride as uint32, Rate := 0));
+  using const Attributes: C.Block of Attribute := C.Allocate(3);
+  Attributes.Store(0, Attribute(Location := 0, Format := 103, Offset := 0));
+  Attributes.Store(1, Attribute(Location := 1, Format := 103, Offset := 8));
+  Attributes.Store(2, Attribute(Location := 2, Format := 109, Offset := 16));
+
+  using const Vertices: C.Block of VertexInput := C.Allocate(1);
+  Vertices.Store(
+    0, VertexInput(
+      Tag := 19, BindingCount := 1, Bindings := Some(Bindings.Address()),
+      AttributeCount := 3, Attributes := Some(Attributes.Address())
+    )
+  );
+  using const Input: C.Block of Assembly := C.Allocate(1);
+  Input.Store(0, Assembly(Tag := 20, Topology := 3));
+  using const ViewportInfo: C.Block of ViewportState := C.Allocate(1);
+  ViewportInfo.Store(0, ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
+  using const Raster: C.Block of Rasterization := C.Allocate(1);
+  Raster.Store(0, Rasterization(Tag := 23, LineWidth := 1.0));
+  using const Multisample: C.Block of Samples := C.Allocate(1);
+  Multisample.Store(0, Samples(Tag := 24, Count := 1));
+  using const Attachment: C.Block of Blend := C.Allocate(1);
+  Attachment.Store(
+    0, Blend(
+      Enable := 1, SourceColor := 6, DestinationColor := 7,
+      SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
+    )
+  );
+  using const Blending: C.Block of BlendState := C.Allocate(1);
+  Blending.Store(0, BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address())));
+  using const States: C.Block of uint32 := C.Allocate(2);
+  States.Store(0, 0);
+  States.Store(1, 1);
+  using const Dynamic: C.Block of DynamicState := C.Allocate(1);
+  Dynamic.Store(0, DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
+
+  var Info: PipelineInfo := PipelineInfo(
+    Tag := 28,
+    Count := 2,
+    Stages := Some(Stages.Address()),
+    Vertices := Some(Vertices.Address()),
+    Input := Some(Input.Address()),
+    Viewport := Some(ViewportInfo.Address()),
+    Raster := Some(Raster.Address()),
+    Multisample := Some(Multisample.Address()),
+    Blending := Some(Blending.Address()),
+    Dynamic := Some(Dynamic.Address()),
+    Layout := C.Load(Context.Data.Layout),
+    Pass := Pass,
+    Index := -1
+  );
+  var Handle: uint64 := 0;
+  const Built: result of (boolean, Model.VulkanError) := Driver.Checked(
+    Data, 'vkCreateGraphicsPipelines',
+    Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
+  );
+  Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 1));
+  Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 0));
+  discard try Built;
+  if Handle = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateGraphicsPipelines mesh'));
+  end if;
+
+  C.Store(Context.Data.MeshPipeline, Handle);
+  C.Store(Context.Data.MeshFormat, Format);
+  return Ok(true);
+end function;
+
+// Validate every triangle texture handle and vertex coordinate before submission.
+public function Validate(
+  Context: Canvas.Context;
+  Items: array of Graphics.Triangle
+): result of (boolean, Graphics.GraphicsError);
+begin
+  if Items.Length() > MaxTriangles then
+    return Error(Graphics.GraphicsError.BudgetExceeded('mesh triangles'));
+  end if;
+
+  if Items.Length() = 0 then
+    return Ok(true);
+  end if;
+
+  var LastTexture: Graphics.Texture := Items[0].Texture;
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Tri: Graphics.Triangle := Items[I];
+    if (I = 0) or (Tri.Texture <> LastTexture) then
+      discard try Textures.Lookup(Context, Tri.Texture);
+      LastTexture := Tri.Texture;
+    end if;
+
+    if not Tri.A.IsValid() or not Tri.B.IsValid() or not Tri.C.IsValid() then
+      return Error(Graphics.GraphicsError.InvalidFrame);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Lazily create the mesh pipeline and vertex buffer when a frame includes triangles.
+public function Prepare(
+  Context: Canvas.Context;
+  Pass: uint64;
+  Format: uint32;
+  Count: int64
+): result of (boolean, Model.VulkanError);
+begin
+  if Count = 0 then
+    return Ok(true);
+  end if;
+
+  if (C.Load(Context.Data.MeshPipeline) = 0) or (C.Load(Context.Data.MeshFormat) <> Format) then
+    Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.MeshPipeline);
+    discard try BuildPipeline(Context, Pass, Format);
+  end if;
+
+  if C.Load(Context.Data.MeshStream.Object) = 0 then
+    using const Layout: C.Block of GpuVertex := C.Allocate(1);
+    if Layout.ElementSize() <> VertexStride then
+      return Error(Model.VulkanError.InvalidReply('mesh vertex layout'));
+    end if;
+
+    const Bytes: int64 := MaxTriangles * 3 * VertexStride;
+    discard try Memory.Buffer(
+      Context.Session,
+      Context.Data.MeshStream,
+      Bytes,
+      Memory.Usage.Geometry
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure WriteVertex(
+  Base: cpointer of GpuVertex;
+  Index: int64;
+  Item: Graphics.Vertex;
+  View: Geometry.Viewport
+);
+begin
+  const ZoomF: float64 := cast View.Camera.Zoom as float64;
+  const ScreenX: float64 := cast View.OriginFX() as float64 + (cast Item.X as float64 -
+    cast View.Camera.X as float64) * View.ScaleX * ZoomF;
+  const ScreenY: float64 := cast View.OriginFY() as float64 + (cast Item.Y as float64 -
+    cast View.Camera.Y as float64) * View.ScaleY * ZoomF;
+  const NdcX: float64 := 2.0 * (ScreenX - cast View.Area.X as float64) /
+    cast View.Area.Width as float64 - 1.0;
+  const NdcY: float64 := 2.0 * (ScreenY - cast View.Area.Y as float64) /
+    cast View.Area.Height as float64 - 1.0;
+  const Slot: cpointer of GpuVertex := C.Offset(Base, Index);
+  C.Store(Slot.X, cast NdcX as float32);
+  C.Store(Slot.Y, cast NdcY as float32);
+  C.Store(Slot.U, Item.U);
+  C.Store(Slot.V, Item.V);
+  C.Store(Slot.Red, Item.Tint.Red);
+  C.Store(Slot.Green, Item.Tint.Green);
+  C.Store(Slot.Blue, Item.Tint.Blue);
+  C.Store(Slot.Alpha, Item.Tint.Alpha);
+end procedure;
+
+// Record textured, vertex-tinted triangles into the active render pass before sprites.
+public function Paint(
+  Context: Canvas.Context;
+  View: Geometry.Viewport;
+  Items: array of Graphics.Triangle
+): result of (boolean, Model.VulkanError);
+requires View.IsValid() and (Items.Length() <= MaxTriangles);
+begin
+  if Items.Length() = 0 then
+    return Ok(true);
+  end if;
+
+  const Data: Driver.View := Context.Session.Data;
+  const Buffer: uint64 := C.Load(Data.Buffer);
+  const Layout: uint64 := C.Load(Context.Data.Layout);
+  const Bind: BindPipeline := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindPipeline, 'vkCmdBindPipeline')
+  );
+  const SetArea: SetViewport := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdSetViewport, 'vkCmdSetViewport')
+  );
+  const Limit: SetScissor := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdSetScissor, 'vkCmdSetScissor')
+  );
+  const Select: BindSets := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindDescriptorSets, 'vkCmdBindDescriptorSets')
+  );
+  const Vertices: BindVertices := C.Assume(
+    try Driver.Cached(Data, Data.Commands.CmdBindVertexBuffers, 'vkCmdBindVertexBuffers')
+  );
+  const Emit: Draw := C.Assume(try Driver.Cached(Data, Data.Commands.CmdDraw, 'vkCmdDraw'));
+
+  var Area: Viewport := Viewport(
+    X := cast View.Area.X as float32, Y := cast View.Area.Y as float32,
+    Width := cast View.Area.Width as float32, Height := cast View.Area.Height as float32, Far := 1.0
+  );
+  var Clip: Scissor := Scissor(
+    X := View.Area.X, Y := View.Area.Y,
+    Width := cast View.Area.Width as uint32, Height := cast View.Area.Height as uint32
+  );
+  Bind(Buffer, 0, C.Load(Context.Data.MeshPipeline));
+  SetArea(Buffer, 0, 1, var Area);
+  Limit(Buffer, 0, 1, var Clip);
+  var Offset: uint64 := 0;
+  Vertices(Buffer, 0, 1, Context.Data.MeshStream.Object, var Offset);
+
+  discard try Mapping.Access(
+    Data, Context.Data.MeshStream, false,
+    procedure(Address: cpointer of uint8) begin
+      const Target: cpointer of GpuVertex := C.Assume(C.Erase(Address));
+      var FirstVertex: int64 := 0;
+      var LastTexture: Graphics.Texture := Items[0].Texture;
+      for I: int64 := 0 to Items.Length() - 1 do
+        const Tri: Graphics.Triangle := Items[I];
+        const Base: int64 := I * 3;
+        WriteVertex(Target, Base, Tri.A, View);
+        WriteVertex(Target, Base + 1, Tri.B, View);
+        WriteVertex(Target, Base + 2, Tri.C, View);
+        if (I > 0) and (Tri.Texture <> LastTexture) then
+          const PrevSlot: Canvas.Slot := Textures.Lookup(Context, LastTexture).Unwrap();
+          Select(Buffer, 0, Layout, 0, 1, PrevSlot.Descriptor, 0, 0);
+          Emit(Buffer, cast (Base - FirstVertex) as uint32, 1, cast FirstVertex as uint32, 0);
+          FirstVertex := Base;
+          LastTexture := Tri.Texture;
+        end if;
+      end for;
+
+      const LastSlot: Canvas.Slot := Textures.Lookup(Context, LastTexture).Unwrap();
+      Select(Buffer, 0, Layout, 0, 1, LastSlot.Descriptor, 0, 0);
+      Emit(
+        Buffer,
+        cast (Items.Length() * 3 - FirstVertex) as uint32,
+        1,
+        cast FirstVertex as uint32,
+        0
+      );
+    end procedure
+  );
+
+  return Ok(true);
+end function;
+
+end unit;
+

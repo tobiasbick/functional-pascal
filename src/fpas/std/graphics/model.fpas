@@ -149,6 +149,42 @@ public type Quad = record
   end function;
 end record;
 
+// One corner of a textured, vertex-tinted triangle in logical grid pixels.
+public type Vertex = record
+  // Horizontal position in logical grid pixels.
+  public X: float32;
+  // Vertical position in logical grid pixels.
+  public Y: float32;
+  // Normalized horizontal texture coordinate in [0, 1].
+  public U: float32;
+  // Normalized vertical texture coordinate in [0, 1].
+  public V: float32;
+  // Linear per-vertex color multiplier (supports smooth hillshading and fog tinting).
+  public Tint: Vulkan.Color := Vulkan.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+
+  // Return whether all coordinates and the tint color in Self are finite and valid.
+  public function IsValid(Self: Vertex): boolean;
+  begin
+    return (Self.X >= -65536.0) and (Self.X <= 65536.0)
+      and (Self.Y >= -65536.0) and (Self.Y <= 65536.0)
+      and (Self.U >= 0.0) and (Self.U <= 1.0)
+      and (Self.V >= 0.0) and (Self.V <= 1.0)
+      and Self.Tint.IsValid();
+  end function;
+end record;
+
+// One textured triangle drawn beneath sprites in submission order.
+public type Triangle = record
+  // Live texture bound at set 0, binding 0.
+  public Texture: Texture;
+  // First corner.
+  public A: Vertex;
+  // Second corner.
+  public B: Vertex;
+  // Third corner.
+  public C: Vertex;
+end record;
+
 // Description of a frame for one confirmed drawable revision.
 public type Frame = record
   // Window geometry revision used by the application.
@@ -157,6 +193,8 @@ public type Frame = record
   public Camera: Geometry.Camera := Geometry.Camera();
   // Linear background color with straight alpha, including any margins.
   public Clear: Vulkan.Color := Vulkan.Color();
+  // Textured triangles drawn beneath Quads (for heightfields and sloped surfaces).
+  public Triangles: array of Triangle := [];
   // Sprites in caller order.
   public Quads: array of Quad := [];
   // Wind animation clock in radians used by sprites with nonzero Sway.

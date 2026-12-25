@@ -265,6 +265,13 @@ Key conclusion:
   2. **Compact compiler allocation** (arena or value-type records in place of heap-allocated compiler records and the `16.5%` ARC share).
   3. Building `std.fplib` directly from source in `cmake/bootstrap.cmake` so the three legacy `std` files can be removed.
 
+### Step 5c status (`std.fplib` built directly from source, legacy `std` files removed from `bin/std/`)
+
+- Added `BuildWithDigest` in [stdunits.fpas](../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) and [stdarchive.fpas](../../../src/fpas/compiler/compiler/output/stdarchive.fpas) so [stdlib.fpas](../../../src/fpas/compiler/compiler/output/stdlib.fpas) builds `std.fplib` directly from `std/` sources in one `fpas runtime std-lib` invocation.
+- Updated [bootstrap.cmake](../../../cmake/bootstrap.cmake) to remove `std.index`, `std.units`, and `<target>.fpstd` from `bin/std/` and ship only `std/std.fplib` (`28,143,420` bytes instead of ~`56 MB` across four files).
+- Updated [unit-objects.md](../../pascal/program-structure/unit-objects.md), [bootstrap.md](../../pascal/program-structure/bootstrap.md), [sdkcache.fpas](../../../tests/fpas/compiler/conformance/build/sdkcache.fpas), and [installedsdk.fpas](../../../tests/native/toolchain/installedsdk.fpas).
+- Published `bin/fpas.exe` (SHA-256 `96c0f5337f112407c76118a72a5e23862908463ee56dbca50bb4028ddb2388e5`) via `verify.cmd quick` (`57/57` checked).
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

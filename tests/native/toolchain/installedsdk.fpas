@@ -219,7 +219,7 @@ begin
   const Source: string := 'program App; begin null; end; end program;';
   Harness.Write(Work.Directory, 'app.fpas', Source);
   Harness.Write(Work.Directory, 'std.workspace', '{}');
-  for Command: string in ['index', 'std-units', 'std-archive'] do
+  for Command: string in ['index', 'std-units', 'std-archive', 'std-lib'] do
     const Path: string := if Command = 'index' then
       './std.workspace'
     else

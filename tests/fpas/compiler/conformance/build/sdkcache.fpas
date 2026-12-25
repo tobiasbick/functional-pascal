@@ -12,6 +12,7 @@ uses Std.Text.Strings as Strings;
 uses Compiler.Analysis.CheckCache as UnitCache;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as StdUnits;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
@@ -20,7 +21,10 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsAChangedUnitVisibilityFlagInTheSdkIndex();
 begin
   const Root: string := Harness.Join(Harness.Repository(), 'bin/std');
-  var Data: array of uint8 := File.ReadBytes(Harness.Join(Root, SdkIndex.FileName)).Unwrap();
+  const Lib: FpLib.ArchiveIndex := FpLib.Open(
+    File.ReadBytes(Harness.Join(Root, FpLib.FileName)).Unwrap()
+  ).Unwrap();
+  var Data: array of uint8 := FpLib.SliceManifest(Lib).Unwrap();
   Assert.IsTrue(SdkIndex.Decode(Root, Data) is Some(_));
 
   // The last flag before the checksum remains a valid Boolean after the bit flip.

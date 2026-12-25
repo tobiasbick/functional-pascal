@@ -39,13 +39,15 @@ begin
   end case;
 end function;
 
-// Check every unit in StandardRoot/std.workspace and encode a prebuilt std.units bundle.
-public function Build(StandardRoot: string): result of (array of uint8, string);
-requires StandardRoot <> '';
+// Check every unit in StandardRoot/std.workspace and encode a prebuilt std.units bundle using SdkDigest.
+public function BuildWithDigest(
+  StandardRoot: string;
+  SdkDigest: array of uint8
+): result of (array of uint8, string);
+requires (StandardRoot <> '') and (SdkDigest.Length() = 40);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Root: string := Paths.Normalize(StandardRoot, Style);
-  const SdkDigest: array of uint8 := try ReadSdkDigest(Root);
   var CompilerDigest: array of uint8 := [];
   case Fingerprints.FileDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8):
@@ -175,6 +177,16 @@ begin
       ArrayList.Finish(Entries)
     )
   );
+end function;
+
+// Check every unit in StandardRoot/std.workspace using std.index and encode a std.units bundle.
+public function Build(StandardRoot: string): result of (array of uint8, string);
+requires StandardRoot <> '';
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Root: string := Paths.Normalize(StandardRoot, Style);
+  const SdkDigest: array of uint8 := try ReadSdkDigest(Root);
+  return BuildWithDigest(Root, SdkDigest);
 end function;
 
 end unit;

@@ -199,65 +199,24 @@ endforeach()
 
 hash_files(std_sources_hash "${bin}/std" ${published_std_files})
 
-set(std_index_stamp "${prefix}/.bootstrap/std-index.stamp")
-stamp_matches("${std_index_stamp}" "${std_sources_hash}" std_index_current)
-if(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.index" OR NOT std_index_current)
-    message(STATUS "Building the standard library index with the published compiler")
-    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
-        runtime index "${bin}/std/std.index"
-        COMMAND_ERROR_IS_FATAL ANY)
-    write_stamp("${std_index_stamp}" "${std_sources_hash}")
-else()
-    message(STATUS "Reusing up-to-date standard library index")
-endif()
-list(APPEND sdk_files "std/std.index")
+get_filename_component(std_archive_stem "${RUNTIME_ARCHIVE}" NAME_WE)
+foreach(legacy IN ITEMS "std.index" "std.units" "${std_archive_stem}.fpstd")
+    remove_published_file("${bin}/std" "${legacy}")
+endforeach()
 
 file(SHA256 "${OUTPUT}" published_compiler_hash)
-file(SHA256 "${bin}/std/std.index" std_index_hash)
-set(std_bundle_key "${published_compiler_hash}:${std_index_hash}:${std_sources_hash}")
-
-set(std_units_stamp "${prefix}/.bootstrap/std-units.stamp")
-stamp_matches("${std_units_stamp}" "${std_bundle_key}" std_units_current)
-if(NOT DISTRIBUTION AND FAST_PUBLISH)
-    message(STATUS "Skipping prebuilt standard library semantic bundle (FAST_PUBLISH=ON)")
-elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.units" OR NOT std_units_current)
-    message(STATUS "Building the prebuilt standard library semantic bundle with the published compiler")
-    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std" --progress off
-        runtime std-units "${bin}/std/std.units"
-        COMMAND_ERROR_IS_FATAL ANY)
-    write_stamp("${std_units_stamp}" "${std_bundle_key}")
-else()
-    message(STATUS "Reusing up-to-date standard library semantic bundle")
-endif()
-list(APPEND sdk_files "std/std.units")
-
-get_filename_component(std_archive_stem "${RUNTIME_ARCHIVE}" NAME_WE)
-set(std_archive_name "${std_archive_stem}.fpstd")
-set(std_archive_stamp "${prefix}/.bootstrap/std-archive-${std_archive_stem}.stamp")
-stamp_matches("${std_archive_stamp}" "${std_bundle_key}" std_archive_current)
-if(NOT DISTRIBUTION AND FAST_PUBLISH)
-    message(STATUS "Skipping prebuilt standard library object archive (FAST_PUBLISH=ON)")
-elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/${std_archive_name}" OR NOT std_archive_current)
-    message(STATUS "Building the prebuilt standard library object archive with the published compiler")
-    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
-        --progress off runtime std-archive "${bin}/std/${std_archive_name}"
-        COMMAND_ERROR_IS_FATAL ANY)
-    write_stamp("${std_archive_stamp}" "${std_bundle_key}")
-else()
-    message(STATUS "Reusing up-to-date standard library object archive")
-endif()
-list(APPEND sdk_files "std/${std_archive_name}")
+set(std_lib_key "${published_compiler_hash}:${std_sources_hash}")
 
 set(std_lib_stamp "${prefix}/.bootstrap/std-lib.stamp")
-stamp_matches("${std_lib_stamp}" "${std_bundle_key}" std_lib_current)
+stamp_matches("${std_lib_stamp}" "${std_lib_key}" std_lib_current)
 if(NOT DISTRIBUTION AND FAST_PUBLISH)
     message(STATUS "Skipping prebuilt standard library archive std.fplib (FAST_PUBLISH=ON)")
 elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.fplib" OR NOT std_lib_current)
-    message(STATUS "Packing std.fplib with the published compiler")
+    message(STATUS "Building std.fplib with the published compiler")
     execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
         --progress off runtime std-lib "${bin}/std/std.fplib"
         COMMAND_ERROR_IS_FATAL ANY)
-    write_stamp("${std_lib_stamp}" "${std_bundle_key}")
+    write_stamp("${std_lib_stamp}" "${std_lib_key}")
 else()
     message(STATUS "Reusing up-to-date standard library archive std.fplib")
 endif()

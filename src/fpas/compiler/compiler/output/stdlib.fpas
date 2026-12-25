@@ -5,9 +5,12 @@ unit Compiler.Output.StdLib;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 
+uses Compiler.Analysis.StdUnits as AnalysisStdUnits;
+uses Compiler.Output.StdArchive as StdArchive;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.FpLib as FpLib;
@@ -15,14 +18,6 @@ uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as StdUnits;
 uses Compiler.Workspace.UnitIndex as UnitIndex;
-
-function ReadFileBytes(Path: string; Label: string): result of (array of uint8, string);
-begin
-  return case Fs.ReadBytes(Path) of
-    when Ok(const Data: array of uint8): Ok(Data);
-    when Error(_): Error('Cannot read ' + Label + ' at ' + Path + '.');
-  end case;
-end function;
 
 function RelativePosix(Root: string; FullPath: string): option of string;
 begin
@@ -33,46 +28,49 @@ begin
   end case;
 end function;
 
-// Pack std.index, std.units, and <target>.fpstd under StandardRoot into one std.fplib archive.
-// Used by the Step 3 prototype to measure and test the unified container format.
-public function Build(StandardRoot: string): result of (array of uint8, string);
+// Build std.fplib directly from StandardRoot sources in one invocation.
+// OutputParent provides a writable directory for the temporary archive driver file.
+public function Build(
+  StandardRoot: string;
+  OutputParent: string
+): result of (array of uint8, string);
 requires StandardRoot <> '';
 begin
-  const Style: Paths.Style := Paths.NativeStyle();
   const TargetName: string := Target.HostTarget();
-  const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
-  const UnitsPath: string := Paths.Join(StandardRoot, StdUnits.FileName, Style);
-  const ArchivePath: string := Paths.Join(StandardRoot, TargetName + '.fpstd', Style);
-
-  const IndexBytes: array of uint8 := try ReadFileBytes(IndexPath, 'std.index');
-  const UnitsBytes: array of uint8 := try ReadFileBytes(UnitsPath, 'std.units');
-  const ArchiveBytes: array of uint8 := try ReadFileBytes(ArchivePath, TargetName + '.fpstd');
+  const IndexBytes: array of uint8 := try SdkIndex.Build(
+    StandardRoot,
+    Manifest.ReadProjectMetadata,
+    Manifest.ReadWorkspaceMetadata,
+    Fingerprints.ContentDigest
+  );
 
   var Sdk: SdkIndex.LoadedSdk := SdkIndex.LoadedSdk();
   case SdkIndex.Decode(StandardRoot, IndexBytes) of
     when Some(const Value: SdkIndex.LoadedSdk):
       Sdk := Value;
     when None:
-      return Error('Cannot decode std.index under ' + StandardRoot + '.');
+      return Error('Cannot decode generated standard-library index for ' + StandardRoot + '.');
   end case;
+
+  const UnitsBytes: array of uint8 := try AnalysisStdUnits.BuildWithDigest(
+    StandardRoot,
+    Sdk.Digest
+  );
+  const ArchiveBytes: array of uint8 := try StdArchive.BuildWithDigest(
+    StandardRoot,
+    OutputParent,
+    Sdk.Digest
+  );
 
   var Semantic: StdUnits.BundleIndex := StdUnits.BundleIndex();
   case StdUnits.Open(UnitsBytes) of
     when Some(const Value: StdUnits.BundleIndex):
       Semantic := Value;
     when None:
-      return Error('Cannot decode std.units under ' + StandardRoot + '.');
+      return Error('Cannot decode generated standard-library semantic bundle.');
   end case;
 
   const Native: UnitObject.ArchiveIndex := try UnitObject.OpenArchive(ArchiveBytes);
-  if Semantic.TargetName <> TargetName then
-    return Error('std.units target does not match host target ' + TargetName + '.');
-  end if;
-
-  if Semantic.SdkDigest <> Sdk.Digest then
-    return Error('std.units SDK digest does not match std.index.');
-  end if;
-
   var Packed: ArrayList.Buffer of FpLib.UnitEntry := ArrayList.Empty();
   for Row: Maps.Entry of (string, array of UnitIndex.Candidate) in Maps.Entries(
     Sdk.Index.Units
@@ -99,7 +97,7 @@ begin
       when Some(const Value: StdUnits.RawEntry):
         SemEntry := Value;
       when None:
-        return Error('Missing std.units entry for ' + RelPath + '.');
+        return Error('Missing semantic entry for ' + RelPath + '.');
     end case;
 
     const CodeBytes: array of uint8 := if UnitName in Native.Offsets then

@@ -30,19 +30,17 @@ The compiler reads the file into memory and decodes only the requested bundles.
 
 ## Prebuilt standard-library archive
 
-The SDK build generates these files in `std/`, in order.
+The SDK build generates one unified archive in `std/`:
 
 | Command | Output | Contents |
 | --- | --- | --- |
-| `fpas runtime index OUTPUT` | `std.index` | Project manifests, unit paths, exports and the SDK fingerprint |
-| `fpas runtime std-units OUTPUT` | `std.units` | Indexed syntax trees, checked bodies and validation summaries |
-| `fpas runtime std-archive OUTPUT` | `windows-x86_64.fpstd` or `linux-x86_64.fpstd` | Native objects for eligible standard-library routines |
+| `fpas runtime std-lib OUTPUT` | `std.fplib` | Project manifests, unit interfaces, deferred bodies, and relocatable native code for the target |
 
-Each command takes the output file path. The last two commands read `std.index` from the selected standard-library root.
-Regenerate the files in this order after changing the SDK.
-If the index checksum fails or the manifests differ from the index, FPAS reads the project graph from source.
-The compiler checks the archive against the compiler and SDK fingerprints.
-It also checks each unit against its source and imports, including private body changes in a copy selected with `--std-root`.
+FPAS validates the archive against the compiler, target, and SDK fingerprints.
+If the archive is missing or its checksum fails, FPAS reads the standard library from source.
+It also validates each unit against its source and imports, including edits in a copy selected with `--std-root`.
+
+The lower-level internal commands (`fpas runtime index`, `fpas runtime std-units`, and `fpas runtime std-archive`) remain available for isolated index and bundle tests.
 
 ## Source
 
@@ -51,4 +49,7 @@ It also checks each unit against its source and imports, including private body 
 - [Relocatable x86-64 object builder](../../../src/fpas/compiler/compiler/backend/x64/object/builder.fpas)
 - [Unit object linker](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas)
 - [Unit object cache and lazy loading](../../../src/fpas/compiler/compiler/output/cache/objects.fpas)
+- [Unified `.fpunit` codec](../../../src/fpas/compiler/compiler/workspace/fpunit.fpas)
+- [Unified `.fplib` archive codec](../../../src/fpas/compiler/compiler/workspace/fplib.fpas)
+- [Standard-library archive builder](../../../src/fpas/compiler/compiler/output/stdlib.fpas)
 - [Standard-library native archive builder](../../../src/fpas/compiler/compiler/output/stdarchive.fpas)

@@ -80,18 +80,25 @@ begin
   return Ok(Builder.Finish(Source));
 end function;
 
-// Compile all exported Std.* units under StandardRoot into an indexed .fpstd archive.
-// OutputParent provides a writable directory for the temporary driver file.
-public function Build(
+// Compile all exported Std.* units under StandardRoot into an indexed .fpstd archive using
+// StandardDigest (or the active SDK digest when empty). OutputParent provides a writable directory
+// for the temporary driver file.
+public function BuildWithDigest(
   StandardRoot: string;
-  OutputParent: string
+  OutputParent: string;
+  StandardDigest: array of uint8
 ): result of (array of uint8, string);
 requires StandardRoot <> '';
 begin
   Native.RequireRuntime();
   const Sdk: Workspace.Snapshot := Analysis.OpenSdk();
   const Tool: array of uint8 := Cache.ToolDigest(Process.ExecutablePath());
-  const SdkDigest: string := Key(Sdk.StandardDigest, Tool);
+  const EffectiveDigest: array of uint8 := if StandardDigest.Length() > 0 then
+    StandardDigest
+  else
+    Sdk.StandardDigest
+  end if;
+  const SdkDigest: string := Key(EffectiveDigest, Tool);
   if SdkDigest = '' then
     return Error(
       'Cannot identify the compiler or the standard-library index. Run fpas runtime index.'
@@ -110,6 +117,17 @@ begin
     when Error(_):
       return Error('Cannot create the temporary std-archive driver in ' + ScratchParent);
   end case;
+end function;
+
+// Compile all exported Std.* units under StandardRoot into an indexed .fpstd archive.
+// OutputParent provides a writable directory for the temporary driver file.
+public function Build(
+  StandardRoot: string;
+  OutputParent: string
+): result of (array of uint8, string);
+requires StandardRoot <> '';
+begin
+  return BuildWithDigest(StandardRoot, OutputParent, []);
 end function;
 
 function BuildInDirectory(

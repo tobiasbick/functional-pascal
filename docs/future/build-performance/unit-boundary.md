@@ -1,12 +1,13 @@
 # Semantic boundary for `.fpunit`
 
-This document describes the remaining invalidation and metadata proposal for [Unified unit package plan](unit-package-plan.md).
+This document defines the invalidation contract for Step A1 of [Unit-level development builds](unit-linking.md).
 See [Binary format for `.fpunit` and `.fplib`](../../pascal/program-structure/build/unit-format.md) for the implemented container layout.
-Every rule maps directly to the compiler code inspected in FPAS.
+Each rule refers to the compiler code that implements the coupling.
 
 ## Coupling points
 
-`CodeStamp` and `HasParallel` are already implemented; full two-hash invalidation and unit-level `(UnitIndex, SlotIndex)` trust remain open.
+The compiler implements `CodeStamp` and `HasParallel`.
+Step A1 implements the two digests. Steps A3 and A5 implement whole-unit trust.
 
 | Mechanism | Source | Cross-unit coupling |
 | --- | --- | --- |
@@ -25,7 +26,7 @@ Replace the single transitive `ValidationStamp` in development builds with two h
 
 | Hash | Inputs | Invalidates |
 | --- | --- | --- |
-| `InterfaceDigest` | Exported declarations, exported type layouts, exported `ReturnFacts`, exported effect flags, and imported `InterfaceDigest` values | Callers and dependent units |
+| `InterfaceDigest` | Exported declarations, exported type layouts, exported `ReturnFacts`, exported effect flags, exported generic bodies, and imported `InterfaceDigest` values | Callers and dependent units |
 | `BodyDigest` | Raw source file bytes and compiler/target identity | Only this unit's own code and body sections |
 
 When a private body edit leaves exported declarations, `ReturnFacts`, and exported effect flags unchanged:
@@ -66,7 +67,7 @@ When a `.fpunit` matches the compiler digest, target, `BodyDigest` (for owned un
 
 Development builds use `.fpunit` and `.fplib` for fast incremental compilation and direct linking.
 `--release` builds continue to perform whole-program optimization and inlining from source.
-Adding an IR section to `.fpunit` for release builds remains deferred until dev builds meet the `< 2.0 s` warm target.
+The development unit format does not store compiler IR.
 
 ## Decision
 

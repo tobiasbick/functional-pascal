@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "edit-loop-bench",
+  "kind": "program",
+  "entry": "main.fpas",
+  "namespaces": ["EditLoop"]
+}

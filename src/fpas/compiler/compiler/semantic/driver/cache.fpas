@@ -49,13 +49,13 @@ public function DecodeInterfacePayload(
 ): Model.RecordData;
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
-  const InterfaceDigest: array of uint8 := Wire.ReadFrame(var Input);
+  const SavedInterfaceDigest: array of uint8 := Wire.ReadFrame(var Input);
   const Dependencies: array of uint8 := Wire.ReadFrame(var Input);
   const SummaryBytes: array of uint8 := Wire.ReadFrame(var Input);
   const DeclSyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
   const InterfaceBytes: array of uint8 := Wire.ReadFrame(var Input);
   const BodyTag: string := Wire.ReadText(var Input);
-  if Wire.Done(Input) and (InterfaceDigest.Length() = DigestLength)
+  if Wire.Done(Input) and (SavedInterfaceDigest.Length() = DigestLength)
     and (Dependencies.Length() = DigestLength)
     and (SummaryBytes.Length() > 0)
     and (InterfaceBytes.Length() > 0)
@@ -63,7 +63,7 @@ begin
   then
     return Model.RecordData(
       SourceDigest := SourceDigest,
-      InterfaceDigest := InterfaceDigest,
+      InterfaceDigest := SavedInterfaceDigest,
       Dependencies := Dependencies,
       SummaryBytes := SummaryBytes,
       DeclSyntaxBytes := DeclSyntaxBytes,
@@ -155,9 +155,100 @@ begin
   return Wire.Finish(Output);
 end function;
 
+// Fingerprint the exported flow facts of Item (and raw source bytes when it exports generics).
+public function ExportFlowDigest(
+  Item: Model.UnitSemantics;
+  SourceDigest: array of uint8;
+  GenericExport: boolean
+): array of uint8;
+ensures (Out: array of uint8): Out.Length() = DigestLength;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Flag(var Output, GenericExport);
+  if GenericExport then
+    Wire.Frame(var Output, SourceDigest);
+  end if;
+
+  Wire.Numbers(var Output, Item.NoReturnFacts);
+  Wire.Number(var Output, Item.ExportEffects.Length());
+  for Eff: Model.SymbolEffect in Item.ExportEffects do
+    Wire.Number(var Output, Eff.Slot);
+    Wire.Number(var Output, Eff.Bits);
+    Wire.Text(var Output, Eff.Restriction);
+  end for;
+
+  Wire.Number(var Output, Item.ExportIndirects.Length());
+  for Ind: Model.SymbolIndirect in Item.ExportIndirects do
+    Wire.Number(var Output, Ind.Slot);
+    Wire.Text(var Output, Ind.SigKey);
+  end for;
+
+  Wire.Flag(var Output, Item.HasParallel);
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+// Fingerprint the public interface of Item: surface syntax, exported flow facts, and imported
+// InterfaceDigest values in UsesItems order.
+public function InterfaceDigest(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  SurfaceHash: array of uint8;
+  ExportFlow: array of uint8
+): array of uint8;
+requires (SurfaceHash.Length() = DigestLength) and (ExportFlow.Length() = DigestLength);
+ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Frame(var Output, SurfaceHash);
+  Wire.Frame(var Output, ExportFlow);
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      const Stamp: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
+      if Stamp.Length() <> DigestLength then
+        return [];
+      end if;
+
+      Wire.Frame(var Output, Stamp);
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+// Fingerprint the inputs to Item's flow validation: raw source bytes, project flags, and imported
+// InterfaceDigest values in UsesItems order.
+public function FlowStamp(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  SourceDigest: array of uint8;
+  Dependencies: array of uint8
+): array of uint8;
+requires Dependencies.Length() = DigestLength;
+ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
+begin
+  if SourceDigest.Length() <> DigestLength then
+    return [];
+  end if;
+
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Frame(var Output, SourceDigest);
+  Wire.Frame(var Output, Dependencies);
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      const Stamp: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
+      if Stamp.Length() <> DigestLength then
+        return [];
+      end if;
+
+      Wire.Frame(var Output, Stamp);
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
 // Fingerprint the source bytes and resolved imports of Item in declaration order.
-// Dependencies covers project flags and public interfaces. Private edits must also
-// invalidate flow facts and native code, even when imports were checked separately.
+// Kept for std.fpstd archive lookups.
 public function ValidationStamp(
   State: Model.WorkspaceSemantics;
   Item: Model.UnitSemantics;
@@ -337,11 +428,24 @@ begin
   end for;
 end procedure;
 
-// Restore a unit's cached flow-validation summary and return facts from Bytes.
-public function RestoreSummary(Bytes: array of uint8; var Item: Model.UnitSemantics): boolean;
+// Decode a unit's cached flow-validation summary from Bytes.
+public function DecodeSummary(
+  Bytes: array of uint8;
+  InterfaceLimit: int64
+): option of Model.FlowSummary;
 begin
-  return Summary.Restore(Bytes, var Item);
+  return Summary.Decode(Bytes, InterfaceLimit);
 end function;
+
+// Apply a decoded flow-validation summary to Item and its interface symbols.
+public procedure ApplySummary(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Data: Model.FlowSummary
+);
+begin
+  Summary.Apply(var State, var Item, Data);
+end procedure;
 
 // Compute the dependency fingerprint of Item from its project flags and imported interfaces.
 public function DependencyStamp(

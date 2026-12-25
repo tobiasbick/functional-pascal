@@ -113,7 +113,8 @@ begin
       Item,
       InterfacesByUnit
     );
-    ArrayList.Set(var InterfacesByUnit, Id, Fingerprints.ContentDigest(Own + Dependencies));
+    const SurfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
+    ArrayList.Set(var InterfacesByUnit, Id, SurfaceHash);
 
     const UnitPath: string := Item.Source.Document.Path;
     var RelPath: string := '';
@@ -135,8 +136,20 @@ begin
 
     const SourceDigest: array of uint8 := Fingerprints.ContentDigest(RawBytes);
     Item.ValidationStamp := SemanticCache.ValidationStamp(State, Item, SourceDigest, Dependencies);
-    Item.FlowValidated := true;
     Item.HasParallel := CheckCache.UnitHasParallel(Item);
+    Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(
+      Item,
+      SourceDigest,
+      CheckCache.HasGenericExport(Item)
+    );
+    Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+      State,
+      Item,
+      SurfaceHash,
+      Item.ExportFlowDigest
+    );
+    Item.FlowStamp := SemanticCache.FlowStamp(State, Item, SourceDigest, Dependencies);
+    Item.FlowValidated := true;
     State.Units[Id] := Item;
     const Saved: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
     const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(

@@ -82,16 +82,27 @@ begin
   end case;
 end function;
 
-procedure Add(var Found: Bodies; At: Place; UnitId: int64; Act: Action);
+procedure Add(var Found: Bodies; At: Place; UnitId: int64; GenericOnly: boolean; Act: Action);
 begin
+  if At.Root < 0 then
+    if not GenericOnly then
+      ArrayList.Append(
+        var Found.Plain,
+        Site(
+          Owner := At.Owner,
+          UnitId := UnitId,
+          ContractAt := At.ContractAt,
+          Act := Act
+        )
+      );
+    end if;
+
+    return;
+  end if;
   const Item: Site := Site(
     Owner := At.Owner, UnitId := UnitId,
     ContractAt := At.ContractAt, Act := Act
   );
-  if At.Root < 0 then
-    ArrayList.Append(var Found.Plain, Item);
-    return;
-  end if;
   var Items: ArrayList.Buffer of Site := case Maps.TryGet(Found.Generic, At.Root) of
     when Some(const Earlier: ArrayList.Buffer of Site): Earlier;
     when None: ArrayList.Empty();
@@ -145,6 +156,7 @@ procedure AddDefaults(
   At: Place;
   Node: Nodes.Node;
   Info: Model.Expression;
+  GenericOnly: boolean;
   var Found: Bodies
 );
 begin
@@ -164,6 +176,7 @@ begin
         var Found,
         At,
         UnitData.UnitId,
+        GenericOnly,
         Action.Default(Member.Id, Info.Substitutions)
       );
     end if;
@@ -176,11 +189,12 @@ procedure AddCall(
   At: Place;
   Node: Nodes.Node;
   Info: Model.Expression;
+  GenericOnly: boolean;
   var Found: Bodies
 );
 begin
   if (At.Root >= 0) or Ownership.Owns(State, Info.TypeId) then
-    Add(var Found, At, UnitData.UnitId, Action.Own(Info.TypeId));
+    Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Own(Info.TypeId));
   end if;
 
   if Info.SymbolId < 0 then
@@ -189,7 +203,7 @@ begin
   const Target: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
   if Target.Kind = Model.SymbolKind.TypeName then
     if Model.ExpressionAt(UnitData, Node.FirstChild).TypeValue then
-      AddDefaults(State, UnitData, At, Node, Info, var Found);
+      AddDefaults(State, UnitData, At, Node, Info, GenericOnly, var Found);
     end if;
   elsif Target.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method] then
     if (Target.EnclosingSymbol >= 0) and (Types.Read(
@@ -198,9 +212,15 @@ begin
     ).Tag = Types.Kind.ConstraintValue)
     then
       const Receiver: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).ReceiverType;
-      Add(var Found, At, UnitData.UnitId, Action.Method(Receiver, Target.Name));
+      Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Method(Receiver, Target.Name));
     elsif (At.Root >= 0) or (Info.Substitutions.Length() > 0) then
-      Add(var Found, At, UnitData.UnitId, Action.Invoke(Target.Id, Info.Substitutions));
+      Add(
+        var Found,
+        At,
+        UnitData.UnitId,
+        GenericOnly,
+        Action.Invoke(Target.Id, Info.Substitutions)
+      );
     end if;
   end if;
 end procedure;
@@ -213,6 +233,7 @@ function Walk(
   Outer: Place;
   Id: int64;
   Called: boolean;
+  GenericOnly: boolean;
   var Found: Bodies
 ): int64;
 begin
@@ -232,10 +253,16 @@ begin
   if Node.Tag = Nodes.Kind.Closure then
     if At.Root >= 0 then
       const TypeId: int64 := Model.SymbolAt(State, At.Owner).TypeId;
-      Add(var Found, At, UnitData.UnitId, Action.Reference(At.Owner, TypeId, []));
+      Add(
+        var Found,
+        At,
+        UnitData.UnitId,
+        GenericOnly,
+        Action.Reference(At.Owner, TypeId, [])
+      );
     end if;
   elsif Node.Tag = Nodes.Kind.Call then
-    AddCall(State, UnitData, At, Node, Model.ExpressionAt(UnitData, Id), var Found);
+    AddCall(State, UnitData, At, Node, Model.ExpressionAt(UnitData, Id), GenericOnly, var Found);
   elsif not Called and (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
     const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
     if (Info.SymbolId >= 0) and ((At.Root >= 0)
@@ -249,6 +276,7 @@ begin
         var Found,
         At,
         UnitData.UnitId,
+        GenericOnly,
         Action.Reference(Info.SymbolId, Info.TypeId, Info.Substitutions)
       );
     end if;
@@ -266,37 +294,53 @@ begin
         Types.Kind.Instance
       ]
       then
-        Add(var Found, At, UnitData.UnitId, Action.Iterate(Collection));
+        Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Iterate(Collection));
       end if;
     end if;
     const IsCallee: boolean := IsCall and (Child = Node.FirstChild);
-    Child := Walk(State, UnitData, Parallel, At, Child, IsCallee, var Found);
+    Child := Walk(State, UnitData, Parallel, At, Child, IsCallee, GenericOnly, var Found);
   end while;
 
   return Node.NextSibling;
 end function;
 
-// Collect the sites of each unit in State.
+// Collect the sites of unit UnitId into Found. When GenericOnly is true, skip non-generic plain sites.
+public procedure CollectUnit(
+  State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  GenericOnly: boolean;
+  var Found: Bodies
+);
+begin
+  const UnitData: Model.UnitSemantics := State.Units[UnitId];
+  var Parallel: dict of int64 to boolean := [:];
+  for Group: array of int64 in UnitData.ParallelGroups do
+    for Id: int64 in Group do
+      Parallel[Id] := true;
+    end for;
+  end for;
+  const Top: Place := Place(Owner := UnitData.HeaderSymbol, Root := -1, ContractAt := -1);
+  discard Walk(State, UnitData, Parallel, Top, UnitData.Source.Root, false, GenericOnly, var Found);
+  for Use: Model.IndirectCall in UnitData.IndirectCalls do
+    const Root: int64 := RootOf(Found, Use.Owner);
+    if Root >= 0 then
+      const At: Place := Place(Owner := Use.Owner, Root := Root, ContractAt := Use.ContractAt);
+      Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Dispatch(Use.Signature));
+    end if;
+  end for;
+end procedure;
+
+// Collect the sites of each unvalidated unit in State.
 public function Collect(State: Model.WorkspaceSemantics): Bodies;
 begin
   var Found: Bodies := Bodies();
-  for UnitData: Model.UnitSemantics in State.Units do
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if State.Units[UnitId].FlowValidated then
+      continue;
+    end if;
+
     Inputs.OnPulse();
-    var Parallel: dict of int64 to boolean := [:];
-    for Group: array of int64 in UnitData.ParallelGroups do
-      for Id: int64 in Group do
-        Parallel[Id] := true;
-      end for;
-    end for;
-    const Top: Place := Place(Owner := UnitData.HeaderSymbol, Root := -1, ContractAt := -1);
-    discard Walk(State, UnitData, Parallel, Top, UnitData.Source.Root, false, var Found);
-    for Use: Model.IndirectCall in UnitData.IndirectCalls do
-      const Root: int64 := RootOf(Found, Use.Owner);
-      if Root >= 0 then
-        const At: Place := Place(Owner := Use.Owner, Root := Root, ContractAt := Use.ContractAt);
-        Add(var Found, At, UnitData.UnitId, Action.Dispatch(Use.Signature));
-      end if;
-    end for;
+    CollectUnit(State, UnitId, false, var Found);
   end for;
 
   return Found;

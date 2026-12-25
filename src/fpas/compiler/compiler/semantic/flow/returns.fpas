@@ -21,6 +21,7 @@ const PathContinues: int64 := 8;
 type ReturnFacts = record
   public TypeTable: Types.Table;
   public Bodies: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public HasBody: ArrayList.Buffer of boolean := ArrayList.Empty();
   public MayReturn: ArrayList.Buffer of boolean := ArrayList.Empty();
 end record;
 
@@ -253,8 +254,8 @@ begin
 
   if Node.Tag = Nodes.Kind.Call then
     const Target: int64 := Model.ExpressionAt(UnitData, Id).SymbolId;
-    if (Target >= 0) and (Target < ArrayList.Length(Facts.Bodies))
-      and (ArrayList.Get(Facts.Bodies, Target) >= 0)
+    if (Target >= 0) and (Target < ArrayList.Length(Facts.HasBody))
+      and ArrayList.Get(Facts.HasBody, Target)
     then
       if not ArrayList.Get(Facts.MayReturn, Target) then
         Paths := Paths and not PathFalls;
@@ -400,11 +401,18 @@ begin
       Inputs.OnPulse();
     end if;
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    const Body: int64 := BodyOf(State, Entry);
-    ArrayList.Append(var Facts.Bodies, Body);
-    ArrayList.Append(var Facts.MayReturn, false);
-    if (Body >= 0) and not State.Units[Entry.OwnerUnit].FlowValidated then
-      ArrayList.Append(var Routines, Id);
+    if State.Units[Entry.OwnerUnit].FlowValidated then
+      ArrayList.Append(var Facts.Bodies, -1);
+      ArrayList.Append(var Facts.HasBody, false);
+      ArrayList.Append(var Facts.MayReturn, true);
+    else
+      const Body: int64 := BodyOf(State, Entry);
+      ArrayList.Append(var Facts.Bodies, Body);
+      ArrayList.Append(var Facts.HasBody, Body >= 0);
+      ArrayList.Append(var Facts.MayReturn, false);
+      if Body >= 0 then
+        ArrayList.Append(var Routines, Id);
+      end if;
     end if;
   end for;
 
@@ -413,9 +421,10 @@ begin
       continue;
     end if;
 
-    for Slot: int64 in Item.ReturnFacts do
+    for Slot: int64 in Item.NoReturnFacts do
       if (Slot >= 0) and (Slot < Item.Symbols.Length()) then
-        ArrayList.Set(var Facts.MayReturn, Item.Symbols[Slot], true);
+        ArrayList.Set(var Facts.HasBody, Item.Symbols[Slot], true);
+        ArrayList.Set(var Facts.MayReturn, Item.Symbols[Slot], false);
       end if;
     end for;
   end for;
@@ -431,15 +440,22 @@ begin
       continue;
     end if;
 
+    const InterfaceLimit: int64 := if (Item.InterfaceSymbols > 0)
+      and (Item.InterfaceSymbols <= Item.Symbols.Length())
+    then
+      Item.InterfaceSymbols
+    else
+      Item.Symbols.Length()
+    end if;
     var SavedFacts: ArrayList.Buffer of int64 := ArrayList.Empty();
-    for Slot: int64 := 0 to Item.Symbols.Length() - 1 do
+    for Slot: int64 := 0 to InterfaceLimit - 1 do
       const SymId: int64 := Item.Symbols[Slot];
-      if (ArrayList.Get(Facts.Bodies, SymId) >= 0) and ArrayList.Get(Facts.MayReturn, SymId) then
+      if ArrayList.Get(Facts.HasBody, SymId) and not ArrayList.Get(Facts.MayReturn, SymId) then
         ArrayList.Append(var SavedFacts, Slot);
       end if;
     end for;
 
-    Item.ReturnFacts := ArrayList.Finish(SavedFacts);
+    Item.NoReturnFacts := ArrayList.Finish(SavedFacts);
     State.Units[UnitId] := Item;
   end for;
 

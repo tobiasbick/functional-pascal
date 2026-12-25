@@ -77,6 +77,10 @@ public procedure Check(
 begin
   for Slot: int64 := 0 to State.Units.Length() - 1 do
     var Item: Model.UnitSemantics := State.Units[Slot];
+    if Item.FlowValidated then
+      continue;
+    end if;
+
     const Fields: dict of string to int64 := Item.TopLevel;
     const Document: Directives.Document := Item.Source.Document;
     for Name: string in Fields do

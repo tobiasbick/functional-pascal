@@ -1,0 +1,595 @@
+// [Documentation](../../docs/future/build-performance/unit-linking.md#step-a0-edit-loop-benchmark)
+
+program EditLoopBench;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+uses EditLoop.Jsonl as Jsonl;
+uses EditLoop.Workspace as Ws;
+
+const MaxOutputBytes: uint64 := 67108864;
+const BuildTimeoutMs: uint64 := 600000;
+
+type TargetSpec = record
+  public Name: string;
+  public SourceDir: string;
+  public ProjectRel: string;
+  public OutputName: string;
+  public W1FileRel: string;
+  public W1Old: string;
+  public W1NewPrefix: string;
+  public W1NewSuffix: string;
+  public W2FileRel: string;
+  public W2Old: string;
+  public W2NewPrefix: string;
+  public W2NewSuffix: string;
+  public W3FileRel: string;
+end record;
+
+type WallStats = record
+  public MedianMs: int64 := 0;
+  public MinMs: int64 := 0;
+  public MaxMs: int64 := 0;
+end record;
+
+type ScenarioRow = record
+  public Target: string;
+  public Scenario: string;
+  public Stats: WallStats;
+  public Summary: Jsonl.PhaseSummary;
+end record;
+
+function ComputeStats(Samples: array of int64): WallStats;
+requires Samples.Length() > 0;
+begin
+  var Sorted: array of int64 := Samples;
+  for I: int64 := 1 to Sorted.Length() - 1 do
+    const Key: int64 := Sorted[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and (Sorted[J] > Key) do
+      Sorted[J + 1] := Sorted[J];
+      J := J - 1;
+    end while;
+
+    Sorted[J + 1] := Key;
+  end for;
+
+  const Count: int64 := Sorted.Length();
+  const Median: int64 := if (Count mod 2) = 1 then
+    Sorted[Count div 2]
+  else
+    (Sorted[(Count div 2) - 1] + Sorted[Count div 2]) div 2
+  end if;
+  return WallStats(
+    MedianMs := Median,
+    MinMs := Sorted[0],
+    MaxMs := Sorted[Count - 1]
+  );
+end function;
+
+var NonceCounter: int64 := 1;
+
+function NextNonce(): string;
+begin
+  const Value: int64 := NonceCounter;
+  NonceCounter := NonceCounter + 1;
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function ExeSuffix(): string;
+begin
+  return if Process.Platform() = 'windows' then
+    '.exe'
+  else
+    ''
+  end if;
+end function;
+
+function NativeJoin(Base: string; Tail: string): string;
+begin
+  return Paths.Join(Base, Tail, Paths.NativeStyle());
+end function;
+
+function BuildApp(): Cli.Application;
+begin
+  return Cli.Application(
+    Root := Cli.Command(
+      Name := 'edit-loop-bench',
+      Description := 'Measure C0 and W0-W3 development build scenarios on isolated project copies.',
+      Options := [
+        Cli.OptionSpec(
+          Name := '--compiler',
+          Description := 'Path to the fpas executable.',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'PATH'
+        ),
+        Cli.OptionSpec(
+          Name := '--target',
+          Description := 'Target to measure: all, gui-gallery, or fpas.',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'NAME',
+          DefaultValue := Some('all'),
+          Choices := ['all', 'gui-gallery', 'fpas']
+        ),
+        Cli.OptionSpec(
+          Name := '--runs',
+          Description := 'Number of timed --progress=off runs per scenario.',
+          Kind := Cli.OptionKind.Integer,
+          ValueName := 'N',
+          DefaultValue := Some('3')
+        ),
+        Cli.OptionSpec(
+          Name := '--work-dir',
+          Description := 'Temporary directory for copied sources and isolated caches.',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'DIR',
+          DefaultValue := Some('.temp-data/edit-loop-bench')
+        )
+      ],
+      Examples := [
+        'edit-loop-bench',
+        'edit-loop-bench --target gui-gallery --runs 3'
+      ]
+    )
+  );
+end function;
+
+type RunOutcome = record
+  public WallMs: int64 := 0;
+  public Stderr: array of uint8 := [];
+end record;
+
+function LaunchWithFiles(
+  Compiler: string;
+  WorkDir: string;
+  Args: array of string;
+  StdoutPath: string;
+  StderrPath: string
+): result of (Child.ExitStatus, Fs.IoError);
+begin
+  using const OutFile: File.Writer := try File.OpenWrite(
+    StdoutPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  );
+  using const ErrFile: File.Writer := try File.OpenWrite(
+    StderrPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  );
+  using const Proc: Child.Handle := try Child.StartWithOutputs(
+    Compiler,
+    Args,
+    Child.StartOptions(
+      WorkingDirectory := WorkDir,
+      UnsetEnvironment := ['FPAS_PROFILE_OUTPUT']
+    ),
+    OutFile,
+    ErrFile
+  );
+  while true do
+    case try Child.WaitNext(Proc, BuildTimeoutMs) of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        return Ok(Status);
+      when Some(Child.Event.Stdout(_)), Some(Child.Event.Stderr(_)), Some(Child.Event.OutputClosed):
+        continue;
+      when None:
+        return Error(Fs.IoError.Timeout);
+    end case;
+  end while;
+end function;
+
+function RunBuild(
+  Compiler: string;
+  WorkDir: string;
+  LogDir: string;
+  CacheDir: string;
+  ProjectPath: string;
+  OutputPath: string;
+  Progress: string;
+  Label: string
+): result of (RunOutcome, string);
+begin
+  Ws.DeleteIfPresent(OutputPath);
+  const Args: array of string := [
+    '--cache-dir', CacheDir,
+    '--progress=' + Progress,
+    'build', ProjectPath, OutputPath
+  ];
+  var StartNs: uint64 := 0;
+  case Time.MonotonicNanoseconds() of
+    when Ok(const Now: uint64):
+      StartNs := Now;
+    when Error(_):
+      return Error('Cannot read monotonic clock for ' + Label);
+  end case;
+
+  var Status: Child.ExitStatus := Child.ExitStatus.Exited(0);
+  var Stderr: array of uint8 := [];
+  if Progress = 'jsonl' then
+    const StdoutPath: string := NativeJoin(LogDir, 'progress.out');
+    const StderrPath: string := NativeJoin(LogDir, 'progress.jsonl');
+    case LaunchWithFiles(Compiler, WorkDir, Args, StdoutPath, StderrPath) of
+      when Ok(const Done: Child.ExitStatus):
+        Status := Done;
+      when Error(const Err: Fs.IoError):
+        return Error('Cannot run compiler for ' + Label + ': ' + Fs.ErrorName(Err));
+    end case;
+
+    if Status <> Child.ExitStatus.Exited(0) then
+      return Error('Build failed for ' + Label);
+    end if;
+
+    case Fs.ReadBytes(StderrPath) of
+      when Ok(const Bytes: array of uint8):
+        Stderr := Bytes;
+      when Error(const Err: Fs.IoError):
+        return Error('Cannot read JSONL progress for ' + Label + ': ' + Fs.ErrorName(Err));
+    end case;
+  else
+    case Child.RunWithOptions(
+      Compiler,
+      Args,
+      Child.StartOptions(
+        WorkingDirectory := WorkDir,
+        UnsetEnvironment := ['FPAS_PROFILE_OUTPUT']
+      ),
+      Child.RunLimits(TimeoutMs := BuildTimeoutMs, MaxOutputBytes := MaxOutputBytes)
+    ) of
+      when Ok(const Captured: Child.RunOutput):
+        Status := Captured.Status;
+        Stderr := Captured.Stderr;
+      when Error(_):
+        return Error('Cannot run compiler for ' + Label);
+    end case;
+
+    if Status <> Child.ExitStatus.Exited(0) then
+      return Error('Build failed for ' + Label);
+    end if;
+  end if;
+
+  var EndNs: uint64 := StartNs;
+  case Time.MonotonicNanoseconds() of
+    when Ok(const Now: uint64):
+      EndNs := Now;
+    when Error(_):
+      null;
+  end case;
+
+  const ElapsedMs: int64 := cast ((EndNs - StartNs) div 1000000) as int64;
+  return Ok(RunOutcome(WallMs := ElapsedMs, Stderr := Stderr));
+end function;
+
+procedure PrintRow(Row: ScenarioRow);
+begin
+  const S: Jsonl.PhaseSummary := Row.Summary;
+  const Spread: string := Format.Int64(Row.Stats.MinMs, Format.Radix.Decimal) + '..' +
+    Format.Int64(Row.Stats.MaxMs, Format.Radix.Decimal);
+  Console.WriteLn(
+    '| ' + Row.Target + ' | ' + Row.Scenario + ' | ' + Format.Int64(
+      Row.Stats.MedianMs, Format.Radix.Decimal
+    ) + ' | ' + Spread + ' | ' + Format.Int64(
+      S.DurationMs, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(
+      S.StartupReadGapMs, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(S.CheckReuseMs, Format.Radix.Decimal) + ' | ' + Format.Int64(
+      S.FlowSaveMs, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(
+      S.LowerMs, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(S.FinishMs, Format.Radix.Decimal) + ' | ' + Format.Int64(
+      S.BackendMs, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(S.CheckedUnits, Format.Radix.Decimal) + '/' + Format.Int64(
+      S.ReusedUnits, Format.Radix.Decimal
+    ) + ' | ' + Format.Int64(S.ReusedRoutines, Format.Radix.Decimal) + '/' + Format.Int64(
+      S.TotalRoutines, Format.Radix.Decimal
+    ) + ' |'
+  );
+end procedure;
+
+function MeasureTarget(
+  Compiler: string;
+  WorkRoot: string;
+  Runs: int64;
+  Spec: TargetSpec
+): result of (boolean, string);
+begin
+  const BaseDir: string := NativeJoin(WorkRoot, Spec.Name);
+  const SrcDir: string := NativeJoin(BaseDir, 'src');
+  const CacheDir: string := NativeJoin(BaseDir, 'cache');
+  const ProjectPath: string := NativeJoin(SrcDir, Spec.ProjectRel);
+  const OutputPath: string := NativeJoin(BaseDir, Spec.OutputName + ExeSuffix());
+  Console.WriteErrorLn('Preparing copy for ' + Spec.Name + '...');
+  discard try Ws.CopySourceTree(Spec.SourceDir, SrcDir);
+
+  // C0: cold build into a fresh empty cache. Keep the last populated cache for warm runs.
+  var ColdTimes: array of int64 := [];
+  for I: int64 := 1 to Runs do
+    discard try Ws.ResetDirectory(CacheDir);
+    const Res: RunOutcome := try RunBuild(
+      Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
+      Spec.Name + ' C0 run ' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    ColdTimes := ColdTimes + [Res.WallMs];
+  end for;
+
+  discard try Ws.ResetDirectory(CacheDir);
+  const ColdJsonl: RunOutcome := try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' C0 jsonl'
+  );
+  PrintRow(
+    ScenarioRow(
+      Target := Spec.Name,
+      Scenario := 'C0',
+      Stats := ComputeStats(ColdTimes),
+      Summary := Jsonl.ParseProgress(ColdJsonl.Stderr)
+    )
+  );
+
+  // W0: no source edit, new output path.
+  var W0Times: array of int64 := [];
+  for I: int64 := 1 to Runs do
+    const Res: RunOutcome := try RunBuild(
+      Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
+      Spec.Name + ' W0 run ' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    W0Times := W0Times + [Res.WallMs];
+  end for;
+
+  const W0Jsonl: RunOutcome := try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W0 jsonl'
+  );
+  PrintRow(
+    ScenarioRow(
+      Target := Spec.Name,
+      Scenario := 'W0',
+      Stats := ComputeStats(W0Times),
+      Summary := Jsonl.ParseProgress(W0Jsonl.Stderr)
+    )
+  );
+
+  // W1: private body edit in a low fan-in unit.
+  const W1Path: string := NativeJoin(SrcDir, Spec.W1FileRel);
+  const W1Orig: array of uint8 := try Ws.ReadOriginal(W1Path);
+  var W1Times: array of int64 := [];
+  for I: int64 := 1 to Runs do
+    const Nonce: string := NextNonce();
+    discard try Ws.WritePatched(
+      W1Path, W1Orig, Spec.W1Old, Spec.W1NewPrefix + Nonce + Spec.W1NewSuffix
+    );
+    const Res: RunOutcome := try RunBuild(
+      Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
+      Spec.Name + ' W1 run ' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    W1Times := W1Times + [Res.WallMs];
+  end for;
+
+  discard try Ws.WritePatched(
+    W1Path, W1Orig, Spec.W1Old, Spec.W1NewPrefix + NextNonce() + Spec.W1NewSuffix
+  );
+  const W1Jsonl: RunOutcome := try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W1 jsonl'
+  );
+  PrintRow(
+    ScenarioRow(
+      Target := Spec.Name,
+      Scenario := 'W1',
+      Stats := ComputeStats(W1Times),
+      Summary := Jsonl.ParseProgress(W1Jsonl.Stderr)
+    )
+  );
+  discard try Ws.RestoreFile(W1Path, W1Orig);
+  discard try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off', Spec.Name + ' W1 restore'
+  );
+
+  // W2: private body edit in a high fan-in unit.
+  const W2Path: string := NativeJoin(SrcDir, Spec.W2FileRel);
+  const W2Orig: array of uint8 := try Ws.ReadOriginal(W2Path);
+  var W2Times: array of int64 := [];
+  for I: int64 := 1 to Runs do
+    const Nonce: string := NextNonce();
+    discard try Ws.WritePatched(
+      W2Path, W2Orig, Spec.W2Old, Spec.W2NewPrefix + Nonce + Spec.W2NewSuffix
+    );
+    const Res: RunOutcome := try RunBuild(
+      Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
+      Spec.Name + ' W2 run ' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    W2Times := W2Times + [Res.WallMs];
+  end for;
+
+  discard try Ws.WritePatched(
+    W2Path, W2Orig, Spec.W2Old, Spec.W2NewPrefix + NextNonce() + Spec.W2NewSuffix
+  );
+  const W2Jsonl: RunOutcome := try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W2 jsonl'
+  );
+  PrintRow(
+    ScenarioRow(
+      Target := Spec.Name,
+      Scenario := 'W2',
+      Stats := ComputeStats(W2Times),
+      Summary := Jsonl.ParseProgress(W2Jsonl.Stderr)
+    )
+  );
+  discard try Ws.RestoreFile(W2Path, W2Orig);
+  discard try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off', Spec.Name + ' W2 restore'
+  );
+
+  // W3: exported signature edit in a low fan-in unit.
+  const W3Path: string := NativeJoin(SrcDir, Spec.W3FileRel);
+  const W3Orig: array of uint8 := try Ws.ReadOriginal(W3Path);
+  var W3Times: array of int64 := [];
+  for I: int64 := 1 to Runs do
+    const Nonce: string := NextNonce();
+    const ExportFn: string := 'public function BenchExport' + Nonce +
+      '(): int64;'#10'begin'#10'  return ' + Nonce + ';'#10'end function;'#10#10'end unit;';
+    discard try Ws.WritePatched(W3Path, W3Orig, 'end unit;', ExportFn);
+    const Res: RunOutcome := try RunBuild(
+      Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
+      Spec.Name + ' W3 run ' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    W3Times := W3Times + [Res.WallMs];
+  end for;
+
+  const JsonlNonce: string := NextNonce();
+  const JsonlExport: string := 'public function BenchExport' + JsonlNonce +
+    '(): int64;'#10'begin'#10'  return ' + JsonlNonce + ';'#10'end function;'#10#10'end unit;';
+  discard try Ws.WritePatched(W3Path, W3Orig, 'end unit;', JsonlExport);
+  const W3Jsonl: RunOutcome := try RunBuild(
+    Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W3 jsonl'
+  );
+  PrintRow(
+    ScenarioRow(
+      Target := Spec.Name,
+      Scenario := 'W3',
+      Stats := ComputeStats(W3Times),
+      Summary := Jsonl.ParseProgress(W3Jsonl.Stderr)
+    )
+  );
+  discard try Ws.RestoreFile(W3Path, W3Orig);
+  return Ok(true);
+end function;
+
+function TextOption(Call: Cli.Invocation; Name: string; Fallback: string): string;
+begin
+  const Values: array of Cli.Value := Call.GetValues(Name);
+  if Values.Length() = 0 then
+    return Fallback;
+  end if;
+
+  return case Values[Values.Length() - 1] of
+    when Cli.Value.Text(const Text: string): Text;
+    when Cli.Value.Flag(_), Cli.Value.Integer(_): Fallback;
+  end case;
+end function;
+
+function IntOption(Call: Cli.Invocation; Name: string; Fallback: int64): int64;
+begin
+  const Values: array of Cli.Value := Call.GetValues(Name);
+  if Values.Length() = 0 then
+    return Fallback;
+  end if;
+
+  return case Values[Values.Length() - 1] of
+    when Cli.Value.Integer(const Number: int64): Number;
+    when Cli.Value.Flag(_), Cli.Value.Text(_): Fallback;
+  end case;
+end function;
+
+function Execute(Call: Cli.Invocation): result of (boolean, string);
+begin
+  const DefaultCompiler: string := NativeJoin('bin', 'fpas' + ExeSuffix());
+  const CompilerArg: string := TextOption(Call, '--compiler', DefaultCompiler);
+  var Compiler: string := CompilerArg;
+  case Paths.Absolute(CompilerArg) of
+    when Ok(const Resolved: string):
+      Compiler := Resolved;
+    when Error(_):
+      null;
+  end case;
+
+  const TargetName: string := TextOption(Call, '--target', 'all');
+  const Runs: int64 := IntOption(Call, '--runs', 3);
+  if Runs < 1 then
+    return Error('--runs must be at least 1.');
+  end if;
+
+  const WorkDirArg: string := TextOption(Call, '--work-dir', '.temp-data/edit-loop-bench');
+  var WorkRoot: string := WorkDirArg;
+  case Paths.Absolute(WorkDirArg) of
+    when Ok(const Resolved: string):
+      WorkRoot := Resolved;
+    when Error(_):
+      null;
+  end case;
+
+  const Specs: array of TargetSpec := [
+    TargetSpec(
+      Name := 'gui-gallery',
+      SourceDir := NativeJoin('apps', 'gui-gallery'),
+      ProjectRel := 'gui-gallery.fpasproj',
+      OutputName := 'gui-gallery',
+      W1FileRel := NativeJoin('src', NativeJoin('pages', NativeJoin('buttons', 'view.fpas'))),
+      W1Old := 'One primary action per view.',
+      W1NewPrefix := 'One primary action per view [w1-',
+      W1NewSuffix := '].',
+      W2FileRel := NativeJoin('src', NativeJoin('shared', 'sections.fpas')),
+      W2Old := 'var Items: array of Gui.View of M := [Gui.View.Heading(Title, 4)];',
+      W2NewPrefix := 'var Items: array of Gui.View of M := [Gui.View.Heading(Title, 4)];'#10'  const BenchW2: int64 := ',
+      W2NewSuffix := ';'#10'  discard BenchW2;',
+      W3FileRel := NativeJoin('src', NativeJoin('pages', NativeJoin('buttons', 'view.fpas')))
+    ),
+    TargetSpec(
+      Name := 'fpas',
+      SourceDir := NativeJoin('src', NativeJoin('fpas', 'compiler')),
+      ProjectRel := 'fpas.fpasproj',
+      OutputName := 'fpas',
+      W1FileRel := NativeJoin(
+        'compiler',
+        NativeJoin('cli', NativeJoin('commands', 'initproject.fpas'))
+      ),
+      W1Old := 'Create an FPAS starter project.',
+      W1NewPrefix := 'Create an FPAS starter project [w1-',
+      W1NewSuffix := '].',
+      W2FileRel := NativeJoin('compiler', NativeJoin('source', 'diagnostics.fpas')),
+      W2Old := 'Recovered := [];',
+      W2NewPrefix := 'Recovered := [];'#10'  const BenchW2: int64 := ',
+      W2NewSuffix := ';'#10'  discard BenchW2;',
+      W3FileRel := NativeJoin(
+        'compiler',
+        NativeJoin('cli', NativeJoin('commands', 'initproject.fpas'))
+      )
+    )
+  ];
+
+  Console.WriteLn(
+    '| Target | Scenario | Median wall (ms) | Spread (ms) | JSONL (ms) | Startup+read+gap | Check+reuse | Flow+save | Lower | Finish | Backend | Units chk/reuse | Routines reuse/total |'
+  );
+  Console.WriteLn(
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+  );
+
+  for Spec: TargetSpec in Specs do
+    if (TargetName <> 'all') and (TargetName <> Spec.Name) then
+      continue;
+    end if;
+
+    discard try MeasureTarget(Compiler, WorkRoot, Runs, Spec);
+  end for;
+
+  return Ok(true);
+end function;
+
+begin
+  const App: Cli.Application := BuildApp();
+  case Cli.Parse(App, Process.Arguments()) of
+    when Ok(Cli.Outcome.Help(const Text: string)):
+      Console.Write(Text);
+    when Ok(Cli.Outcome.Version(const Text: string)):
+      Console.WriteLn(Text);
+    when Error(Cli.ParseError.Invalid(const Path: string, const Message: string)):
+      Console.WriteErrorLn('edit-loop-bench: ' + Message + '. See ' + Path + ' --help.');
+      Process.SetExitCode(2);
+    when Ok(Cli.Outcome.Parsed(const Call: Cli.Invocation)):
+      case Execute(Call) of
+        when Ok(_):
+          null;
+        when Error(const Message: string):
+          Console.WriteErrorLn('edit-loop-bench: ' + Message);
+          Process.SetExitCode(1);
+      end case;
+  end case;
+end;
+
+end program;
+

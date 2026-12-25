@@ -1,0 +1,166 @@
+// [Documentation](../../../docs/future/build-performance/unit-linking.md#step-a0-edit-loop-benchmark)
+
+unit EditLoop.Jsonl;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Phase deltas and reuse counters extracted from `fpas build --progress=jsonl`.
+public type PhaseSummary = record
+  // Total duration reported by command.finished in milliseconds.
+  public DurationMs: int64 := 0;
+  // Time from process start to the first check or reuse phase event.
+  public StartupReadGapMs: int64 := 0;
+  // Span covering all check and reuse phase.started events.
+  public CheckReuseMs: int64 := 0;
+  // Span from the last check or reuse event to the first lower event (flow validation and cache save).
+  public FlowSaveMs: int64 := 0;
+  // Span from the first lower event to the finish phase event.
+  public LowerMs: int64 := 0;
+  // Span from the finish phase event to target.emitting.
+  public FinishMs: int64 := 0;
+  // Span from target.emitting to target.built.
+  public BackendMs: int64 := 0;
+  // Number of units that entered check.
+  public CheckedUnits: int64 := 0;
+  // Number of units reused from cache.
+  public ReusedUnits: int64 := 0;
+  // Total non-runtime routines emitted or reused.
+  public TotalRoutines: int64 := 0;
+  // Routines reused from cached unit objects.
+  public ReusedRoutines: int64 := 0;
+end record;
+
+function StringField(Doc: Json.JsonDocument; Root: int64; Name: string): string;
+begin
+  case Json.Field(Doc, Root, Name) of
+    when Some(const Index: int64):
+      case Doc.Nodes[Index].Value of
+        when Json.JsonValue.StringValue(const Text: string):
+          return Text;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return '';
+      end case;
+    when None:
+      return '';
+  end case;
+end function;
+
+function IntField(Doc: Json.JsonDocument; Root: int64; Name: string): int64;
+begin
+  case Json.Field(Doc, Root, Name) of
+    when Some(const Index: int64):
+      case Json.TryToInt64(Doc.Nodes[Index].Value) of
+        when Some(const Value: int64):
+          return Value;
+        when None:
+          return -1;
+      end case;
+    when None:
+      return -1;
+  end case;
+end function;
+
+// Parse JSON Lines progress events from stderr bytes into a PhaseSummary.
+public function ParseProgress(RawBytes: array of uint8): PhaseSummary;
+begin
+  var Summary: PhaseSummary := PhaseSummary();
+  var Text: string := '';
+  case Utf8.Decode(RawBytes) of
+    when Ok(const Decoded: string):
+      Text := Decoded;
+    when Error(_):
+      return Summary;
+  end case;
+
+  var FirstCheckOrReuse: int64 := -1;
+  var LastCheckOrReuse: int64 := -1;
+  var FirstLower: int64 := -1;
+  var FinishAt: int64 := -1;
+  var EmitAt: int64 := -1;
+  var BuiltAt: int64 := -1;
+  const Lines: array of string := Strings.Split(Text, #10);
+  for RawLine: string in Lines do
+    const Line: string := Strings.Trim(RawLine);
+    if not Strings.StartsWith(Line, '{') then
+      continue;
+    end if;
+
+    var Doc: Json.JsonDocument := Json.JsonDocument(Nodes := [], Root := 0);
+    case Json.Parse(Line.ToUtf8Bytes()) of
+      when Ok(const Parsed: Json.JsonDocument):
+        Doc := Parsed;
+      when Error(_):
+        continue;
+    end case;
+
+    const EventName: string := StringField(Doc, Doc.Root, 'event');
+    const PhaseName: string := Strings.LowerAscii(StringField(Doc, Doc.Root, 'phase'));
+    const AtMs: int64 := IntField(Doc, Doc.Root, 'atMs');
+    if EventName = 'phase.started' then
+      if (PhaseName = 'check') or (PhaseName = 'reuse') then
+        if PhaseName = 'check' then
+          Summary.CheckedUnits := Summary.CheckedUnits + 1;
+        else
+          Summary.ReusedUnits := Summary.ReusedUnits + 1;
+        end if;
+
+        if AtMs >= 0 then
+          if FirstCheckOrReuse < 0 then
+            FirstCheckOrReuse := AtMs;
+          end if;
+
+          LastCheckOrReuse := AtMs;
+        end if;
+      elsif (PhaseName = 'lower') and (AtMs >= 0) then
+        if FirstLower < 0 then
+          FirstLower := AtMs;
+        end if;
+      elsif (PhaseName = 'finish') and (AtMs >= 0) then
+        FinishAt := AtMs;
+      end if;
+    elsif (EventName = 'target.emitting') and (AtMs >= 0) then
+      EmitAt := AtMs;
+    elsif (EventName = 'target.built') and (AtMs >= 0) then
+      BuiltAt := AtMs;
+    elsif EventName = 'native.routine' then
+      Summary.TotalRoutines := Summary.TotalRoutines + 1;
+    elsif EventName = 'native.routine.reused' then
+      Summary.ReusedRoutines := Summary.ReusedRoutines + 1;
+    elsif EventName = 'command.finished' then
+      const Duration: int64 := IntField(Doc, Doc.Root, 'durationMs');
+      if Duration >= 0 then
+        Summary.DurationMs := Duration;
+      end if;
+    end if;
+  end for;
+
+  if FirstCheckOrReuse >= 0 then
+    Summary.StartupReadGapMs := FirstCheckOrReuse;
+    Summary.CheckReuseMs := LastCheckOrReuse - FirstCheckOrReuse;
+  end if;
+
+  if (FirstLower >= 0) and (LastCheckOrReuse >= 0) and (FirstLower >= LastCheckOrReuse) then
+    Summary.FlowSaveMs := FirstLower - LastCheckOrReuse;
+  end if;
+
+  if (FinishAt >= 0) and (FirstLower >= 0) and (FinishAt >= FirstLower) then
+    Summary.LowerMs := FinishAt - FirstLower;
+  elsif (FinishAt >= 0) and (LastCheckOrReuse >= 0) and (FinishAt >= LastCheckOrReuse) then
+    Summary.LowerMs := FinishAt - LastCheckOrReuse;
+  end if;
+
+  if (EmitAt >= 0) and (FinishAt >= 0) and (EmitAt >= FinishAt) then
+    Summary.FinishMs := EmitAt - FinishAt;
+  end if;
+
+  if (BuiltAt >= 0) and (EmitAt >= 0) and (BuiltAt >= EmitAt) then
+    Summary.BackendMs := BuiltAt - EmitAt;
+  end if;
+
+  return Summary;
+end function;
+
+end unit;
+

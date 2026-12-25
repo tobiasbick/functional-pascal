@@ -5,13 +5,39 @@ unit Compiler.Semantic.Driver.Cache.Summary;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Wire.Stream as Wire;
 
-// Encode the validation stamp, return facts, and parallel-use flag for Item after validation.
+// Encode the flow-validation summary and exported flow facts for Item after validation.
 public function Encode(Item: Model.UnitSemantics): array of uint8;
 begin
   var Output: Wire.Writer := Wire.Writer();
   if Item.FlowValidated then
-    Wire.Frame(var Output, Item.ValidationStamp);
-    Wire.Numbers(var Output, Item.ReturnFacts);
+    Wire.Frame(var Output, Item.FlowStamp);
+    Wire.Frame(var Output, Item.ExportFlowDigest);
+    Wire.Numbers(var Output, Item.NoReturnFacts);
+    Wire.Number(var Output, Item.ExportEffects.Length());
+    for Eff: Model.SymbolEffect in Item.ExportEffects do
+      Wire.Number(var Output, Eff.Slot);
+      Wire.Number(var Output, Eff.Bits);
+      Wire.Text(var Output, Eff.Restriction);
+    end for;
+
+    Wire.Number(var Output, Item.ExportIndirects.Length());
+    for Ind: Model.SymbolIndirect in Item.ExportIndirects do
+      Wire.Number(var Output, Ind.Slot);
+      Wire.Text(var Output, Ind.SigKey);
+    end for;
+
+    Wire.Number(var Output, Item.CallableTargets.Length());
+    for Cal: Model.CallableEffect in Item.CallableTargets do
+      Wire.Text(var Output, Cal.SigKey);
+      Wire.Number(var Output, Cal.Bits);
+      Wire.Text(var Output, Cal.Restriction);
+    end for;
+
+    Wire.Number(var Output, Item.IndirectCheckSigs.Length());
+    for SigKey: string in Item.IndirectCheckSigs do
+      Wire.Text(var Output, SigKey);
+    end for;
+
     Wire.Flag(var Output, Item.HasParallel);
   else
     Wire.Frame(var Output, []);
@@ -20,38 +46,156 @@ begin
   return Wire.Finish(Output);
 end function;
 
-// Restore a unit's flow-validation status, return-fact ordinals, and parallel-use flag from Data.
-// Return false without changing Item for missing, stale or invalid summaries.
-public function Restore(Data: array of uint8; var Item: Model.UnitSemantics): boolean;
+// Decode a unit's cached flow-validation summary without mutating Item.
+// Return None for missing, malformed, or out-of-range summaries.
+public function Decode(Data: array of uint8; InterfaceLimit: int64): option of Model.FlowSummary;
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
-  const Stamp: array of uint8 := Wire.ReadFrame(var Input);
-  if (Stamp.Length() = 0) or (Stamp <> Item.ValidationStamp) then
-    return false;
+  const FlowStamp: array of uint8 := Wire.ReadFrame(var Input);
+  if FlowStamp.Length() <> 40 then
+    return None;
   end if;
 
-  const Facts: array of int64 := Wire.ReadNumbers(var Input);
-  const HasParallel: boolean := Wire.ReadFlag(var Input);
-  if not Wire.Done(Input) then
-    return false;
+  const ExportFlowDigest: array of uint8 := Wire.ReadFrame(var Input);
+  if ExportFlowDigest.Length() <> 40 then
+    return None;
   end if;
 
-  const Limit: int64 := if Item.CachedSymbolCount > Item.Symbols.Length() then
-    Item.CachedSymbolCount
-  else
-    Item.Symbols.Length()
-  end if;
-  for Slot: int64 in Facts do
-    if (Slot < 0) or (Slot >= Limit) then
-      return false;
+  const NoReturnFacts: array of int64 := Wire.ReadNumbers(var Input);
+  for Slot: int64 in NoReturnFacts do
+    if (Slot < 0) or (Slot >= InterfaceLimit) then
+      return None;
     end if;
   end for;
 
-  Item.FlowValidated := true;
-  Item.ReturnFacts := Facts;
-  Item.HasParallel := HasParallel;
-  return true;
+  const EffectCount: int64 := Wire.Count(var Input);
+  if not Input.Valid then
+    return None;
+  end if;
+
+  var ExportEffects: array of Model.SymbolEffect := array.CreateFilled(
+    EffectCount,
+    Model.SymbolEffect()
+  );
+  for I: int64 := 0 to EffectCount - 1 do
+    const Slot: int64 := Wire.ReadNumber(var Input);
+    const Bits: int64 := Wire.ReadNumber(var Input);
+    const Restriction: string := Wire.ReadText(var Input);
+    if not Input.Valid or (Slot < 0) or (Slot >= InterfaceLimit) then
+      return None;
+    end if;
+
+    ExportEffects[I] := Model.SymbolEffect(Slot := Slot, Bits := Bits, Restriction := Restriction);
+  end for;
+
+  const IndirectCount: int64 := Wire.Count(var Input);
+  if not Input.Valid then
+    return None;
+  end if;
+
+  var ExportIndirects: array of Model.SymbolIndirect := array.CreateFilled(
+    IndirectCount,
+    Model.SymbolIndirect()
+  );
+  for I: int64 := 0 to IndirectCount - 1 do
+    const Slot: int64 := Wire.ReadNumber(var Input);
+    const SigKey: string := Wire.ReadText(var Input);
+    if not Input.Valid or (Slot < 0) or (Slot >= InterfaceLimit) or (SigKey = '') then
+      return None;
+    end if;
+
+    ExportIndirects[I] := Model.SymbolIndirect(Slot := Slot, SigKey := SigKey);
+  end for;
+
+  const TargetCount: int64 := Wire.Count(var Input);
+  if not Input.Valid then
+    return None;
+  end if;
+
+  var CallableTargets: array of Model.CallableEffect := array.CreateFilled(
+    TargetCount,
+    Model.CallableEffect()
+  );
+  for I: int64 := 0 to TargetCount - 1 do
+    const SigKey: string := Wire.ReadText(var Input);
+    const Bits: int64 := Wire.ReadNumber(var Input);
+    const Restriction: string := Wire.ReadText(var Input);
+    if not Input.Valid or (SigKey = '') then
+      return None;
+    end if;
+
+    CallableTargets[I] := Model.CallableEffect(
+      SigKey := SigKey,
+      Bits := Bits,
+      Restriction := Restriction
+    );
+  end for;
+
+  const CheckCount: int64 := Wire.Count(var Input);
+  if not Input.Valid then
+    return None;
+  end if;
+
+  var IndirectCheckSigs: array of string := array.CreateFilled(CheckCount, '');
+  for I: int64 := 0 to CheckCount - 1 do
+    const SigKey: string := Wire.ReadText(var Input);
+    if not Input.Valid or (SigKey = '') then
+      return None;
+    end if;
+
+    IndirectCheckSigs[I] := SigKey;
+  end for;
+
+  const HasParallel: boolean := Wire.ReadFlag(var Input);
+  if not Wire.Done(Input) then
+    return None;
+  end if;
+
+  return Some(
+    Model.FlowSummary(
+      FlowStamp := FlowStamp,
+      ExportFlowDigest := ExportFlowDigest,
+      NoReturnFacts := NoReturnFacts,
+      ExportEffects := ExportEffects,
+      ExportIndirects := ExportIndirects,
+      CallableTargets := CallableTargets,
+      IndirectCheckSigs := IndirectCheckSigs,
+      HasParallel := HasParallel
+    )
+  );
 end function;
+
+// Apply a decoded flow summary to Item and populate MayPerformIo/MayReadMutableGlobal on its symbols.
+public procedure Apply(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Data: Model.FlowSummary
+);
+begin
+  Item.FlowValidated := true;
+  Item.FlowStamp := Data.FlowStamp;
+  Item.ExportFlowDigest := Data.ExportFlowDigest;
+  Item.NoReturnFacts := Data.NoReturnFacts;
+  Item.ExportEffects := Data.ExportEffects;
+  Item.ExportIndirects := Data.ExportIndirects;
+  Item.CallableTargets := Data.CallableTargets;
+  Item.IndirectCheckSigs := Data.IndirectCheckSigs;
+  Item.HasParallel := Data.HasParallel;
+  for Eff: Model.SymbolEffect in Data.ExportEffects do
+    if (Eff.Slot < 0) or (Eff.Slot >= Item.Symbols.Length()) then
+      continue;
+    end if;
+
+    const PerformsIo: boolean := (Eff.Bits and Model.EffectMayPerformIo) <> 0;
+    const ReadsGlobal: boolean := (Eff.Bits and Model.EffectMayReadMutableGlobal) <> 0;
+    if PerformsIo or ReadsGlobal then
+      var Entry: Model.Symbol := Model.SymbolAt(State, Item.Symbols[Eff.Slot]);
+      Entry.MayPerformIo := PerformsIo;
+      Entry.MayReadMutableGlobal := ReadsGlobal;
+      Model.SaveSymbol(var State, Entry);
+    end if;
+  end for;
+end procedure;
 
 end unit;
 

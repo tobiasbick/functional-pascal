@@ -5,7 +5,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | Topic | Scope |
 | --- | --- |
 | [API clients and real-time media](api-clients/README.md) | Audio, WebRTC, SIP and interoperability tests |
-| [Build performance](build-performance/README.md) | Bootstrap roundtrip, unit-object reuse, split interface cache, fast dev backend and parallel compilation |
+| [Build performance](build-performance/README.md) | Unit-level development builds and the compiler memory model |
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |

@@ -35,15 +35,20 @@ uses Compiler.Workspace.Store as Workspace;
 public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '18';
+public const PayloadVersion: string := '19';
 
-type PendingSave = record
-  public UnitId: int64;
-  public Cache: Session;
-  public Saved: Model.RecordData;
-  public Own: array of uint8;
-  public Dependencies: array of uint8;
-  public BodyProblemCount: int64;
+type UnitMeta = record
+  public Cache: Session := Session();
+  public Saved: Model.RecordData := Model.RecordData();
+  public Own: array of uint8 := [];
+  public Dependencies: array of uint8 := [];
+  public SurfaceHash: array of uint8 := [];
+  public Cacheable: boolean := false;
+  public Restored: boolean := false;
+  public WasDirty: boolean := false;
+  public GenericExport: boolean := false;
+  public BodyProblemCount: int64 := 0;
+  public DecodedSummary: option of Model.FlowSummary := None;
 end record;
 
 var CachedStdRoot: string := '';
@@ -510,10 +515,10 @@ begin
   else
     '$program'
   end if;
-  const InterfaceDigest: array of uint8 := if Item.ValidationStamp.Length() =
+  const InterfaceDigest: array of uint8 := if Item.InterfaceDigest.Length() =
     FpUnit.DigestLength
   then
-    Item.ValidationStamp
+    Item.InterfaceDigest
   else
     Dependencies
   end if;
@@ -566,7 +571,8 @@ begin
   return true;
 end function;
 
-function HasGenericExport(Item: Model.UnitSemantics): boolean;
+// Report whether Item exports a generic routine or a record with a generic method.
+public function HasGenericExport(Item: Model.UnitSemantics): boolean;
 begin
   if Item.Source.Root < 0 then
     return false;
@@ -604,7 +610,7 @@ function ComputeCodeStamp(
   Item: Model.UnitSemantics;
   SourceDigest: array of uint8;
   Dependencies: array of uint8;
-  ExportCodeByUnit: ArrayList.Buffer of array of uint8
+  State: Model.WorkspaceSemantics
 ): array of uint8;
 begin
   if (SourceDigest.Length() <> FpUnit.DigestLength)
@@ -616,7 +622,7 @@ begin
   var Data: array of uint8 := SourceDigest + Dependencies;
   for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
     if Use.Alias in Item.Imports then
-      const DepDigest: array of uint8 := ArrayList.Get(ExportCodeByUnit, Item.Imports[Use.Alias]);
+      const DepDigest: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
       if DepDigest.Length() <> FpUnit.DigestLength then
         return [];
       end if;
@@ -626,6 +632,40 @@ begin
   end for;
 
   return Fingerprints.ContentDigest(Data);
+end function;
+
+function AllImportsHaveInterface(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics
+): boolean;
+begin
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      if State.Units[Item.Imports[Use.Alias]].InterfaceDigest.Length() <> FpUnit.DigestLength then
+        return false;
+      end if;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function HasAnyIndirectCheckHit(
+  Item: Model.UnitSemantics;
+  DirtySigs: dict of string to boolean
+): boolean;
+begin
+  if DirtySigs.Length() = 0 then
+    return false;
+  end if;
+
+  for SigKey: string in Item.IndirectCheckSigs do
+    if SigKey in DirtySigs then
+      return true;
+    end if;
+  end for;
+
+  return false;
 end function;
 
 function CheckUnits(
@@ -685,12 +725,10 @@ begin
   end if;
   var NeedRegistry: boolean := false;
   var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
-  var ExportCodeByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const EmptyDigest: array of uint8 := [];
   for Payload: Model.RecordData in Payloads do
     NeedRegistry := NeedRegistry or (Payload.InterfaceBytes.Length() > 0);
     ArrayList.Append(var InterfacesByUnit, EmptyDigest);
-    ArrayList.Append(var ExportCodeByUnit, EmptyDigest);
   end for;
   const Registry: Maps.Table of (string, int64) := if NeedRegistry then
     SemanticCache.BuildRegistry(State)
@@ -702,7 +740,7 @@ begin
     SemanticCache.UseLazyBodies(Registry);
   end if;
 
-  var PendingSaves: ArrayList.Buffer of PendingSave := ArrayList.Empty();
+  var Metas: array of UnitMeta := array.CreateFilled(State.Units.Length(), UnitMeta());
   var Position: int64 := 0;
   const Total: int64 := State.UnitOrder.Length();
   for Id: int64 in State.UnitOrder do
@@ -721,28 +759,13 @@ begin
       Item,
       InterfacesByUnit
     );
-    const InterfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
-    ArrayList.Set(var InterfacesByUnit, Id, InterfaceHash);
+    const SurfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
+    ArrayList.Set(var InterfacesByUnit, Id, SurfaceHash);
     Item.ValidationStamp := SemanticCache.ValidationStamp(
       State,
       Item,
       Saved.SourceDigest,
       Dependencies
-    );
-    Item.CodeStamp := ComputeCodeStamp(
-      Item,
-      Saved.SourceDigest,
-      Dependencies,
-      ExportCodeByUnit
-    );
-    ArrayList.Set(
-      var ExportCodeByUnit,
-      Id,
-      if HasGenericExport(Item) then
-        Item.ValidationStamp
-      else
-        InterfaceHash
-      end if
     );
     const Path: string := Item.Source.Document.Path;
     // Cached syntax omits parser diagnostics. Restoring an interface also replaces the
@@ -757,10 +780,10 @@ begin
       var State,
       var Item
     );
+    var DecodedSummary: option of Model.FlowSummary := None;
     if Restored then
       Item.PendingLocation := Saved.BodyLocation;
-      discard SemanticCache.RestoreSummary(Saved.SummaryBytes, var Item);
-      Item.HasParallel := UnitHasParallel(Item);
+      DecodedSummary := SemanticCache.DecodeSummary(Saved.SummaryBytes, Item.InterfaceSymbols);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       if (Item.Source.Heading.Kind = Nodes.FileKind.UnitFile)
@@ -788,70 +811,213 @@ begin
       Item.HasParallel := UnitHasParallel(Item);
     end if;
 
-    if Cacheable and (Cache.Directory <> '') and Item.Checked
-      and not (Restored and (Item.FlowValidated or Saved.FromStdBundle))
-    then
-      var Retained: Model.RecordData := Saved;
-      Retained.SummaryBytes := [];
-      if Item.Checks > 0 then
-        Retained.InterfaceBytes := [];
-        Retained.BodyBytes := [];
-      end if;
-
-      ArrayList.Append(
-        var PendingSaves,
-        PendingSave(
-          UnitId := Id,
-          Cache := Cache,
-          Saved := Retained,
-          Own := Own,
-          Dependencies := Dependencies,
-          BodyProblemCount := Item.Problems.Length()
-        )
-      );
+    var Retained: Model.RecordData := Saved;
+    Retained.SummaryBytes := [];
+    if Item.Checks > 0 then
+      Retained.InterfaceBytes := [];
+      Retained.BodyBytes := [];
     end if;
 
+    Metas[Id] := UnitMeta(
+      Cache := Cache,
+      Saved := Retained,
+      Own := Own,
+      Dependencies := Dependencies,
+      SurfaceHash := SurfaceHash,
+      Cacheable := Cacheable,
+      Restored := Restored,
+      WasDirty := not Restored,
+      GenericExport := HasGenericExport(Item),
+      BodyProblemCount := Item.Problems.Length(),
+      DecodedSummary := DecodedSummary
+    );
     State.Units[Id] := Item;
   end for;
 
+  // Phase 2: apply cached flow summaries. Units whose imports are dirty stay tentatively clean
+  // so Wave 1 does not load their bodies unless an imported InterfaceDigest actually changes.
+  for Id: int64 in State.UnitOrder do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    const Meta: UnitMeta := Metas[Id];
+    if not Meta.Restored or (Item.Problems.Length() > 0)
+      or (Meta.Saved.SourceDigest.Length() <> FpUnit.DigestLength)
+    then
+      Metas[Id].WasDirty := true;
+      continue;
+    end if;
+
+    case Meta.DecodedSummary of
+      when Some(const Sum: Model.FlowSummary):
+        if AllImportsHaveInterface(State, Item) then
+          const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
+            State,
+            Item,
+            Meta.Saved.SourceDigest,
+            Meta.Dependencies
+          );
+          if ExpectedFlow = Sum.FlowStamp then
+            SemanticCache.ApplySummary(var State, var Item, Sum);
+            Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+              State,
+              Item,
+              Meta.SurfaceHash,
+              Sum.ExportFlowDigest
+            );
+            State.Units[Id] := Item;
+          else
+            Metas[Id].WasDirty := true;
+          end if;
+        else
+          SemanticCache.ApplySummary(var State, var Item, Sum);
+          State.Units[Id] := Item;
+        end if;
+      when None:
+        Metas[Id].WasDirty := true;
+    end case;
+  end for;
+
+  // Phase 3: validate dirty units in waves, keeping clean importers lazy unless an exported
+  // flow fact or relevant effectful callable target changes.
+  var RanValidation: boolean := false;
   if not AllFlowValidated(State) then
-    for Id: int64 := 0 to State.Units.Length() - 1 do
-      if not State.Units[Id].FlowValidated then
+    RanValidation := true;
+    var Wave: int64 := 0;
+    while true do
+      Wave := Wave + 1;
+      for Id: int64 := 0 to State.Units.Length() - 1 do
+        if State.Units[Id].FlowValidated then
+          continue;
+        end if;
+
+        if (Wave > 1) and (State.Units[Id].Problems.Length() > Metas[Id].BodyProblemCount) then
+          var ResetUnit: Model.UnitSemantics := State.Units[Id];
+          ResetUnit.Problems := Arrays.Slice(ResetUnit.Problems, 0, Metas[Id].BodyProblemCount);
+          State.Units[Id] := ResetUnit;
+        end if;
+
         Model.EnsureUnitBody(var State, Id);
-      end if;
-    end for;
+      end for;
 
-    Driver.FinishValidation(var State);
-    SemanticCache.LoadAllBodies(var State);
-    Driver.FinishEffects(var State);
-    for Id: int64 := 0 to State.Units.Length() - 1 do
-      if not State.Units[Id].HasParallel and UnitHasParallel(State.Units[Id]) then
-        var ParallelUnit: Model.UnitSemantics := State.Units[Id];
-        ParallelUnit.HasParallel := true;
-        State.Units[Id] := ParallelUnit;
-      end if;
-    end for;
+      Driver.FinishValidation(var State);
+      Driver.FinishEffects(var State);
+      var DirtyCallableSigs: dict of string to boolean := [:];
+      for Id: int64 := 0 to State.Units.Length() - 1 do
+        if State.Units[Id].FlowValidated then
+          continue;
+        end if;
 
+        var DirtyUnit: Model.UnitSemantics := State.Units[Id];
+        if not DirtyUnit.HasParallel and UnitHasParallel(DirtyUnit) then
+          DirtyUnit.HasParallel := true;
+        end if;
+
+        for Cal: Model.CallableEffect in DirtyUnit.CallableTargets do
+          if Cal.Bits <> 0 then
+            DirtyCallableSigs[Cal.SigKey] := true;
+          end if;
+        end for;
+
+        State.Units[Id] := DirtyUnit;
+      end for;
+
+      var NewlyDirty: boolean := false;
+      for Id: int64 in State.UnitOrder do
+        var Item: Model.UnitSemantics := State.Units[Id];
+        const Meta: UnitMeta := Metas[Id];
+        if not Item.FlowValidated then
+          Metas[Id].WasDirty := true;
+          Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(
+            Item,
+            Meta.Saved.SourceDigest,
+            Meta.GenericExport
+          );
+          Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+            State,
+            Item,
+            Meta.SurfaceHash,
+            Item.ExportFlowDigest
+          );
+          Item.FlowStamp := SemanticCache.FlowStamp(
+            State,
+            Item,
+            Meta.Saved.SourceDigest,
+            Meta.Dependencies
+          );
+          State.Units[Id] := Item;
+        else
+          const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
+            State,
+            Item,
+            Meta.Saved.SourceDigest,
+            Meta.Dependencies
+          );
+          const StampMismatch: boolean := (ExpectedFlow.Length() <> FpUnit.DigestLength)
+            or (ExpectedFlow <> Item.FlowStamp);
+          const IndirectMismatch: boolean := HasAnyIndirectCheckHit(Item, DirtyCallableSigs);
+          if StampMismatch or IndirectMismatch then
+            Item.FlowValidated := false;
+            Item.InterfaceDigest := [];
+            Metas[Id].WasDirty := true;
+            State.Units[Id] := Item;
+            NewlyDirty := true;
+          else
+            Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+              State,
+              Item,
+              Meta.SurfaceHash,
+              Item.ExportFlowDigest
+            );
+            State.Units[Id] := Item;
+          end if;
+        end if;
+      end for;
+
+      if not NewlyDirty then
+        break;
+      end if;
+    end while;
+  end if;
+
+  // Phase 4: compute CodeStamp from finalized InterfaceDigest values and save only dirty units.
+  for Id: int64 in State.UnitOrder do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    Item.CodeStamp := ComputeCodeStamp(
+      Item,
+      Metas[Id].Saved.SourceDigest,
+      Metas[Id].Dependencies,
+      State
+    );
+    State.Units[Id] := Item;
+  end for;
+
+  if RanValidation then
     // Instance and effect checks can fail in any unit. Only a clean pass certifies new summaries.
     const Validated: boolean := Driver.Problems(State, 1).Problems.Length() = 0;
-    const ToSave: array of PendingSave := ArrayList.Finish(PendingSaves);
-    for Entry: PendingSave in ToSave do
-      var Item: Model.UnitSemantics := State.Units[Entry.UnitId];
-      Item.FlowValidated := Validated and (Item.ValidationStamp.Length() > 0)
+    for Id: int64 in State.UnitOrder do
+      const Meta: UnitMeta := Metas[Id];
+      if not Meta.WasDirty then
+        continue;
+      end if;
+
+      var Item: Model.UnitSemantics := State.Units[Id];
+      if not Meta.Cacheable or (Meta.Cache.Directory = '') or not Item.Checked then
+        continue;
+      end if;
+
+      Item.FlowValidated := Validated and (Item.FlowStamp.Length() = FpUnit.DigestLength)
         and (Item.RejectedImports.Length() = 0);
       if not Item.FlowValidated and (Item.Checks = 0) then
         continue;
       end if;
 
-      State.Units[Entry.UnitId] := Item;
-
-      if Item.Problems.Length() > Entry.BodyProblemCount then
+      State.Units[Id] := Item;
+      if Item.Problems.Length() > Meta.BodyProblemCount then
         var BodyOnly: Model.UnitSemantics := Item;
-        BodyOnly.Problems := Arrays.Slice(Item.Problems, 0, Entry.BodyProblemCount);
+        BodyOnly.Problems := Arrays.Slice(Item.Problems, 0, Meta.BodyProblemCount);
         BodyOnly.FlowValidated := false;
-        Save(Entry.Cache, State, BodyOnly, Entry.Saved, Entry.Own, Entry.Dependencies);
+        Save(Meta.Cache, State, BodyOnly, Meta.Saved, Meta.Own, Meta.Dependencies);
       else
-        Save(Entry.Cache, State, Item, Entry.Saved, Entry.Own, Entry.Dependencies);
+        Save(Meta.Cache, State, Item, Meta.Saved, Meta.Own, Meta.Dependencies);
       end if;
     end for;
   end if;

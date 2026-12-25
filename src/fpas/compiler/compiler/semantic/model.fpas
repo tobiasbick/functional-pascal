@@ -205,6 +205,55 @@ public type Place = record
   public TypeId: int64 := Types.Pending;
 end record;
 
+// Bit flags summarizing transitive flow and effect facts for an exported symbol or callable.
+public const EffectMayPerformIo: int64 := 1;
+public const EffectMayReadMutableGlobal: int64 := 2;
+public const EffectCpuRestricted: int64 := 4;
+public const EffectRestricted: int64 := 8;
+public const EffectUnresolved: int64 := 16;
+public const EffectUnprovable: int64 := 32;
+public const EffectNoReturn: int64 := 64;
+
+// Cached transitive effect bits for one interface symbol in a unit.
+public type SymbolEffect = record
+  // Local ordinal in UnitSemantics.Symbols (must be < InterfaceSymbols).
+  public Slot: int64 := 0;
+  // Bitwise combination of Effect* constants.
+  public Bits: int64 := 0;
+  // Parallel restriction label when EffectRestricted is set, or empty.
+  public Restriction: string := '';
+end record;
+
+// Aggregated effect bits for concrete callable targets in a unit matching SigKey.
+public type CallableEffect = record
+  // Canonical type key matching Types.Same semantics.
+  public SigKey: string := '';
+  // Bitwise OR of Effect* constants across matching targets in this unit.
+  public Bits: int64 := 0;
+  // Representative parallel restriction label when EffectRestricted is set, or empty.
+  public Restriction: string := '';
+end record;
+
+// Cached association from an exported symbol to a concrete indirect call signature it reaches.
+public type SymbolIndirect = record
+  // Local ordinal in UnitSemantics.Symbols (must be < InterfaceSymbols).
+  public Slot: int64 := 0;
+  // Canonical type key of the called callable signature.
+  public SigKey: string := '';
+end record;
+
+// Decoded flow-validation summary stored in a unit's interface cache payload.
+public type FlowSummary = record
+  public FlowStamp: array of uint8 := [];
+  public ExportFlowDigest: array of uint8 := [];
+  public NoReturnFacts: array of int64 := [];
+  public ExportEffects: array of SymbolEffect := [];
+  public ExportIndirects: array of SymbolIndirect := [];
+  public CallableTargets: array of CallableEffect := [];
+  public IndirectCheckSigs: array of string := [];
+  public HasParallel: boolean := false;
+end record;
+
 // Public declarations of a unit, keyed by their local names.
 public type UnitInterface = record
   // Resolved export symbols. Their type and member layouts live in the workspace pools.
@@ -283,13 +332,28 @@ public type UnitSemantics = record
   // and imported validation stamps only when an import exports a generic declaration.
   public CodeStamp: array of uint8 := [];
   // True when generic instance checks, entry checks, and return-flow validation succeeded for this
-  // unit and all of its imports.
+  // unit and its imported interfaces.
   public FlowValidated: boolean := false;
+  // Digest of exported declarations, type layouts, exported flow facts, exported generic bodies,
+  // and imported InterfaceDigest values.
+  public InterfaceDigest: array of uint8 := [];
+  // Digest of this unit's source bytes, project flags, and imported InterfaceDigest values.
+  public FlowStamp: array of uint8 := [];
+  // Digest of this unit's exported flow facts (and source bytes if it exports generics).
+  public ExportFlowDigest: array of uint8 := [];
   // True when this unit contains parallel blocks, array.GenerateParallel, or imports
   // Std.Execution.Native / Std.Memory.Native. Cached in the interface summary for lazy units.
   public HasParallel: boolean := false;
-  // Local ordinals in Symbols for routines proven able to return or fall through.
-  public ReturnFacts: array of int64 := [];
+  // Local ordinals in Symbols (within InterfaceSymbols) for routines proven unable to return.
+  public NoReturnFacts: array of int64 := [];
+  // Exported per-symbol transitive effect summaries cached for lazy cross-unit propagation.
+  public ExportEffects: array of SymbolEffect := [];
+  // Exported interface symbols that reach concrete indirect calls in this unit.
+  public ExportIndirects: array of SymbolIndirect := [];
+  // Concrete callable targets exposed by this unit, aggregated by canonical signature key.
+  public CallableTargets: array of CallableEffect := [];
+  // Canonical signature keys of indirect calls guarded by contracts, parallel, or global init.
+  public IndirectCheckSigs: array of string := [];
   // Number of interface symbols registered before body checking.
   public InterfaceSymbols: int64 := 0;
   // Total symbol count recorded in the cached interface summary, or zero when uncached.

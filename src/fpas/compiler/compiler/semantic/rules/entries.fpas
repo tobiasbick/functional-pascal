@@ -22,25 +22,26 @@ type Access = record
   public Seen: array of int64 := [];
 end record;
 
-procedure Follow(State: Model.WorkspaceSemantics; SymbolId: int64; var Reached: Access);
+procedure Follow(var State: Model.WorkspaceSemantics; SymbolId: int64; var Reached: Access);
 begin
   const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
   if (Entry.Kind <> Model.SymbolKind.Routine) or (SymbolId in Reached.Seen) then
     return;
   end if;
 
+  Model.EnsureUnitBody(var State, Entry.OwnerUnit);
   Reached.Seen := Reached.Seen + [SymbolId];
-  Collect(State, State.Units[Entry.OwnerUnit], Entry.NodeId, var Reached);
+  Collect(var State, Entry.OwnerUnit, Entry.NodeId, var Reached);
 end procedure;
 
 procedure Collect(
-  State: Model.WorkspaceSemantics;
-  UnitData: Model.UnitSemantics;
+  var State: Model.WorkspaceSemantics;
+  UnitId: int64;
   Id: int64;
   var Reached: Access
 );
 begin
-  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  const Info: Model.Expression := Model.ExpressionAt(State.Units[UnitId], Id);
   if Info.BuiltinUnit = 'Runtime.Memory' then
     Reached.Allocates := Reached.Allocates or (Info.BuiltinName = 'Allocate');
     Reached.Frees := Reached.Frees or (Info.BuiltinName = 'Free');
@@ -52,31 +53,35 @@ begin
       end if;
     end for;
 
-    Follow(State, Info.SymbolId, var Reached);
+    Follow(var State, Info.SymbolId, var Reached);
   end if;
-  var Child: int64 := Model.NodeAt(UnitData, Id).FirstChild;
+  var Child: int64 := Model.NodeAt(State.Units[UnitId], Id).FirstChild;
   while Child >= 0 do
-    Collect(State, UnitData, Child, var Reached);
-    Child := Model.NodeAt(UnitData, Child).NextSibling;
+    Collect(var State, UnitId, Child, var Reached);
+    Child := Model.NodeAt(State.Units[UnitId], Child).NextSibling;
   end while;
 end procedure;
 
-function Reach(State: Model.WorkspaceSemantics; Found: array of Binding; EntryId: int64): Access;
+function Reach(
+  var State: Model.WorkspaceSemantics;
+  Found: array of Binding;
+  EntryId: int64
+): Access;
 begin
   var Reached: Access := Access(Bindings := Found);
   for Item: Binding in Found do
     if Item.EntryId = EntryId then
-      Follow(State, Item.SymbolId, var Reached);
+      Follow(var State, Item.SymbolId, var Reached);
     end if;
   end for;
 
   return Reached;
 end function;
 
-function Flaw(State: Model.WorkspaceSemantics; Found: array of Binding): string;
+function Flaw(var State: Model.WorkspaceSemantics; Found: array of Binding): string;
 begin
-  const Allocate: Access := Reach(State, Found, ImageWire.RuntimeEntryAllocate);
-  const Free: Access := Reach(State, Found, ImageWire.RuntimeEntryFree);
+  const Allocate: Access := Reach(var State, Found, ImageWire.RuntimeEntryAllocate);
+  const Free: Access := Reach(var State, Found, ImageWire.RuntimeEntryFree);
   if Allocate.Allocates or Free.Frees then
     return 'A runtime entry cannot call itself';
   elsif Allocate.Frees and Free.Allocates then
@@ -105,7 +110,7 @@ begin
 
     Seen := Seen + [Item.EntryId];
   end for;
-  const Message: string := Flaw(State, Found);
+  const Message: string := Flaw(var State, Found);
   if Message <> '' then
     Report(var State, Found[0].SymbolId, Message);
   end if;

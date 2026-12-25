@@ -1,66 +1,109 @@
-# Build performance overhaul
+# Build performance
 
-> [!NOTE]
-> The project author does not like this overall build-performance approach or its results and is looking for a different solution.
+This proposal sets the path to fast development builds on x86-64 Windows and Linux.
+These handbook pages describe the implemented behavior:
 
-This document summarizes the build-performance investigation, implemented changes (phases 1 through 4 plus follow-ups), measured results, and architectural blockers on Windows x86-64.
-For the `.fpunit` and `.fplib` rollout plan and measurements, see [Unified unit package plan](unit-package-plan.md).
-Use [Unit format](../../pascal/program-structure/build/unit-format.md), [Unit objects](../../pascal/program-structure/build/unit-objects.md), [Runtime archive](../../pascal/program-structure/build/runtime-archive.md), and [Compiler bootstrap](../../pascal/program-structure/build/bootstrap.md) for the implemented behavior.
+- [Build caches](../../pascal/program-structure/cli/cache.md)
+- [Unit format](../../pascal/program-structure/build/unit-format.md)
+- [Unit objects](../../pascal/program-structure/build/unit-objects.md)
+- [Runtime archive](../../pascal/program-structure/build/runtime-archive.md)
+- [Compiler bootstrap](../../pascal/program-structure/build/bootstrap.md)
 
-## Goals vs. measured outcome (Windows x86-64)
+## Goals
 
-| Workload | Baseline | After changes | Target |
-| --- | ---: | ---: | ---: |
-| Warm dev `fpas.fpasproj` (526 units, new output) | 16.1 s to 18.6 s | **8.0 s to 11.1 s** (no-op 259 ms) | Under 2.0 s |
-| Warm dev `apps/gui-gallery` (294 units, new output) | 15.6 s to 16.1 s | **5.49 s** (no-op 125 ms) | Under 2.0 s |
-| Cold dev `fpas.fpasproj` (`--cache-max-mb 0`, unprofiled) | 26.3 s | **17.05 s** (profiled 22.47 s) | Under 8.0 s |
-| Cold dev `fpas.fpasproj` (empty `--cache-dir`, writes caches) | — | **33.80 s** (+16.75 s cache writes) | Under 8.0 s |
-| Cold dev `apps/gui-gallery` (`--cache-max-mb 0`) | 22.78 s | **12.91 s** (-43.3 percent) | — |
-| `fpas check fpas.workspace` (57 projects, uncached / cold cache / warm) | — | **19.66 s / 37.28 s / 281 ms** | — |
-| Compiler edit roundtrip (`verify dev` 1-file edit / no-op) | ~90 s to 110 s | **29 s / 0.9 s** (`verify quick` no-op 2.3 s) | Under 15 s |
-| `fpas cache show` on 35,656 `.fpobj` files (284.8 MB, warm OS cache) | 2,472 ms | **1,429 ms** (-42.2 percent) | — |
+| Scenario | Definition | Target |
+| --- | --- | ---: |
+| W0 | No source change. New output path, so the build receipt does not apply. | Under 2.0 s |
+| W1 | Private body edit in a unit that few other units import. | Under 2.0 s |
+| W2 | Private body edit in a unit that most other units import. | Under 2.0 s |
+| W3 | Edit of an exported signature in a unit that few other units import. | Measure only |
+| C0 | Cold build to an empty `--cache-dir`. | Under 8.0 s |
 
-## Implemented phases and changes
+Measure each scenario for `apps/gui-gallery/gui-gallery.fpasproj` (294 units) and `src/fpas/compiler/fpas.fpasproj` (527 units).
 
-| Phase | Status | Summary |
+## Measured state
+
+Windows x86-64, published compiler after Step A1, isolated `--cache-dir`, `--runs 3` median (`min..max`):
+
+| Scenario | `gui-gallery` (294 units) | `fpas.fpasproj` (530 units) |
+| --- | ---: | ---: |
+| No-op with build receipt (pre-A1) | `197 ms` | `318 ms` |
+| W0 | `3,624 ms` (`3,585..3,745`) | `6,356 ms` (`5,484..7,213`) |
+| W1 | `4,898 ms` (`4,830..5,630`) | `7,060 ms` (`6,997..7,677`) |
+| W2 | `16,648 ms` (`16,316..16,982`) | `7,478 ms` (`7,060..10,133`) |
+| W3 | `15,193 ms` (`15,180..16,289`) | `7,450 ms` (`7,201..8,815`) |
+| C0 | `19,640 ms` (`19,559..20,116`) | `39,221 ms` (`36,748..42,361`) |
+| `fpas check fpas.workspace` (57 projects, cold, pre-A1) | — | `29,703 ms` |
+
+Edit-loop phase breakdown from [edit-loop-bench](../../../tools/edit-loop-bench/main.fpas) (file-redirected `--progress=jsonl` run, `atMs` deltas):
+
+| Target | Scenario | `Startup+read` | `Check+reuse` | `Flow+save` | `Lower` | `Finish` | `Backend` | Units `chk/reuse` | Routines `reuse/total` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gui-gallery` | C0 | `797 ms` | `968 ms` | `4,829 ms` | `421 ms` | `12,016 ms` | `1,000 ms` | `122/172` | `10,402/10,454` |
+| `gui-gallery` | W0 | `735 ms` | `547 ms` | `46 ms` | `375 ms` | `1,500 ms` | `1,188 ms` | `0/294` | `10,402/10,454` |
+| `gui-gallery` | W1 | `656 ms` | `453 ms` | `141 ms` | `296 ms` | `2,672 ms` | `922 ms` | `1/293` | `10,402/10,454` |
+| `gui-gallery` | W2 | `656 ms` | `469 ms` | `4,375 ms` | `406 ms` | `10,313 ms` | `969 ms` | `1/293` | `10,402/10,454` |
+| `gui-gallery` | W3 | `657 ms` | `468 ms` | `3,282 ms` | `343 ms` | `10,922 ms` | `1,297 ms` | `4/290` | `10,402/10,454` |
+| `fpas` | C0 | `2,657 ms` | `5,187 ms` | `11,859 ms` | `563 ms` | `15,797 ms` | `1,094 ms` | `474/56` | `10,492/10,572` |
+| `fpas` | W0 | `1,172 ms` | `672 ms` | `94 ms` | `578 ms` | `1,844 ms` | `1,031 ms` | `0/530` | `10,492/10,572` |
+| `fpas` | W1 | `1,188 ms` | `687 ms` | `234 ms` | `579 ms` | `3,718 ms` | `1,141 ms` | `1/529` | `10,492/10,572` |
+| `fpas` | W2 | `1,172 ms` | `1,203 ms` | `313 ms` | `812 ms` | `4,391 ms` | `1,015 ms` | `1/529` | `10,492/10,572` |
+| `fpas` | W3 | `1,156 ms` | `719 ms` | `281 ms` | `609 ms` | `4,063 ms` | `1,093 ms` | `3/527` | `10,492/10,572` |
+
+The backend reuses 99.5 percent (`gui-gallery`) and 99.2 percent (`fpas.fpasproj`) of the routines from cached unit objects.
+`gui-gallery` W2 edits `src/shared/sections.fpas`, which exports generic functions, so importers still re-validate its instantiations.
+
+## Diagnosis
+
+1. **Warm builds still lower every unit.**
+   The unit cache skips machine code generation only.
+   Each warm build runs `Declarations.CompileDeclarations` for all units, instantiates generics, and verifies each of more than 10,000 reused routines with canonical string keys.
+   Declaration lowering and `Finish` take `1.6 s` (`gui-gallery`) and `2.4 s` (`fpas.fpasproj`).
+2. **Step A1 removed the invalidation cascade on non-generic body edits.**
+   Previously, `ValidationStamp` included the source digest of every transitive import, so one private body edit invalidated all flow summaries.
+   With `InterfaceDigest`, `FlowStamp`, and cached exported flow facts in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas), `Flow+save` dropped from `4,531 ms` to `141 ms` (`gui-gallery` W1) and from `8,094 ms` to `313 ms` (`fpas` W2, 109 importers).
+   `Finish` (`2.7 s` to `4.4 s` on W1/W2) and `Lower` now dominate warm edit builds; Steps A2 to A5 remove that cost.
+3. **Cold builds depend on compiler throughput.**
+   The unit format does not change parsing, checking, lowering, or code generation on a first build.
+   The Step B0 `fpas profile self --sample` runs measured `33.25 M` managed allocations (`4.45 GB`, `18.1 percent` ARC) for `fpas.fpasproj` and `30.64 M` managed allocations (`3.93 GB`, `25.5 percent` ARC) for `apps/gui-gallery`.
+4. **Local tuning has reached its limit.**
+   The last two tuning rounds saved 5 percent and 3 percent of W0.
+   Do not continue small optimizations that save less than 3 percent of a scenario unless an architectural step needs them.
+
+## Path
+
+| Track | Plan | Scenarios |
 | --- | --- | --- |
-| 1. Bootstrap roundtrip | Implemented (Windows verified) | Narrowed `FPAS_STAGE1` inputs in `CMakeLists.txt`, added incremental `bootstrap.cmake` stamps, and added `verify dev` self-hosted loop in `verify` / `verify.cmd` / `cmake/verify.cmake`. |
-| 2. Unit-object coverage | Implemented (Windows verified) | Added unit-object v5 relocations (`TargetGlobalData`, `TargetSymbolCache`, `TargetCLibrary`, `TargetRuntimeData`, `TargetExecutionCells`), canonical keys for generics, record members, closures, and nested routines, per-routine `Exclusive.OptimizeSingle`, and pre-lowering skip. Reuse rose to **99.1 percent** (`fpas.fpasproj`) and **99.4 percent** (`gui-gallery`). |
-| 3. Split interface cache & lazy runtime archive (superseded by `.fpunit`) | Implemented (Windows verified) | Split `.unit-1` interface and lazy `.body-1` caches (`PayloadVersion 17`, `FPASSTDU4`), declaration-only syntax trees, lazy runtime archive (`FPAS ARC archive 2`), symbol-based declaration lowering, and flat-array unit-object decoding. `read` + `reuse` + `flow` dropped to **1.58 s** (`fpas.fpasproj`) and **0.98 s** (`gui-gallery`). |
-| 4. Fast dev backend & allocation reductions | Partially met (Windows verified) | Guarded release-only passes (`VectorLoop.Emit`, `Floats.Pair`, `Exclusive.OptimizeModule`), added `RegAlloc.AllocateFast` with inline frames and per-routine `ArrayInit` + `Exclusive.OptimizeSingle`, direct `Mem.LoadU64`/`StoreU64` scratch access, skipped redundant dev `ModuleVerify.Check`/`CheckOwnership`, cached `PcTable.Mark`, replaced `ArrayList` with flat arrays in `Machine.Select` and `Archive.BuildRoutines`, shared `Ownership.Planner` sites, in-place `ArrayList.Tail` growth, `Format.Integers` small tables, `Wire.Stream` `SingleBytes`, `Model.SetExpression` detach + preallocated `ReferenceTail`, bitmask `Returns.ExitPaths`, `Types.Intern` plain caches, and cache GC throttling (`SweepIntervalSeconds = 3600`, `Cache.DirectoryWritable`). `optimization` + `codegen` dropped **-43.9 percent** (7.98 s to 4.48 s), calls **-27.2 percent**, native allocations **-36.0 percent**; managed allocations fell **-11.2 percent** and ARC share stayed at **16.5 percent**. |
-| Directory enumeration metadata | Implemented (Windows verified) | Exposed `Size` and `ModifiedAt` on `Std.Io.Fs.Directory.Entry` directly from `WIN32_FIND_DATAW` (Windows) and `fstatat` (Linux) in `CursorPlatform` / `Cursor` / `Validation`, and switched `Inventory.InspectDirectory` and `SumTreeBytes` to a single streaming pass without per-file `Fs.Stat` on non-`.build` entries. |
-| 5. Parallel compilation | Blocked (measured and reverted) | Prototyped in-process Stage B parallelism (`Generate.Generate` and `ObjectBuilder.BuildMany`) through `Code.RunWorkers` wired to `Std.Execution.Tasks.RunBatch`. Reverted due to hard runtime blockers below. |
+| A | [Unit-level development builds](unit-linking.md) | W0 to W3 |
+| B | [Compiler memory model](compiler-memory.md) | C0, and all phases of W0 to W3 |
 
-## Cold dev self-profile comparison (`fpas.fpasproj`)
+Work in this order:
 
-| Metric | Baseline (25.87 s) | Phase 4 final | Change |
-| --- | ---: | ---: | ---: |
-| Wall time (sampled) | 26,559.6 ms | **22,467.3 ms** | **-15.4 percent** |
-| `parsing` | 2,632.1 ms | 2,679.3 ms | +1.8 percent |
-| `semantics` | 7,969.9 ms | 7,817.9 ms | -1.9 percent |
-| `loweringSsa` | 6,628.1 ms | 6,837.1 ms | +3.2 percent |
-| `optimization` | 1,030.6 ms | 620.8 ms | -39.8 percent |
-| `codegen` | 6,954.0 ms | 3,855.2 ms | -44.6 percent |
-| `optimization` + `codegen` | 7,984.6 ms | **4,476.0 ms** | **-43.9 percent** |
-| `linking` | 40.2 ms | 35.7 ms | -11.2 percent |
-| Calls | 94.8 M | **69.0 M** | **-27.2 percent** |
-| Managed allocations | 36.4 M | **32.3 M** | **-11.2 percent** |
-| Native allocations | 1,159.6 K (543.7 MiB) | **741.8 K (408.2 MiB)** | **-36.0 percent** |
-| ARC share | 15.0 percent | 16.5 percent | — |
+1. Measure and harden the baseline: Step A0 (at least three runs, median and spread, and file-redirected JSONL `stderr`) and Step B0.
+2. Stop invalidation cascades for body edits: Step A1 with the [semantic boundary](unit-boundary.md).
+3. Apply the two clear cold wins (over 3 percent in Step B0) in `Compiler.Semantic.Types.Generics.Substitute` and `Compiler.Semantic.Types.Key`.
+4. Fix the exact-mode `fpas profile self` timeout (`FP0002`) before starting Step B1.
+5. Continue Track A (Steps A2 to A6: unit-level linking) and Track B (Steps B1 to B3: flat tables, wider caller storage, and a value-record proposal if needed).
 
-## Key architectural findings and blockers
+After each step, record the new numbers in the plan of the track and in the tables on this page.
 
-1. **Heap-allocated records dominate frontend time and ARC:** FPAS records (`Nodes.Node`, `Model.Expression`, `Tokens.Token`, `Types.TypeInfo`, `Ssa.Instruction`) allocate on the managed heap on every return. Closing the remaining allocation and ARC gap requires value-type / stack-allocated records or arena allocation in the native compiler and runtime.
-2. **Global atomic ARC blocks in-process compiler tasks:** Linking `Std.Execution.Tasks` into `bin/fpas.exe` sets `ParallelFlag = 1` globally, forcing atomic `lock xadd` ARC and cancellation polls across single-threaded frontend phases. Cold dev `fpas build --jobs 1` regressed from **22.47 s to 34.23 s (+52.3 percent)** and `fpas check fpas.workspace` regressed from **29.69 s to 63.98 s (+115.5 percent)**. That penalty exceeds the entire 3.86 s `codegen` phase.
-3. **Mutable globals block concurrent backend tasks:** Running `--jobs 4` trapped in `Code.CreateWorker` (`code.fpas:436`) with `Concurrent task cannot access a mutable global` on `Code.ActiveProgram`. In addition, `fpas-bootstrap` (C11) lacks `Std.Execution.Native`.
-4. **Cold cache-write overhead and Windows multi-process contention (historical baseline before `.fpunit`):** Writing `.unit-1`, `.body-1`, and `.fpobj` caches on an empty `--cache-dir` added **+12.52 s** to `fpas check fpas.fpasproj`, **+16.75 s** to `fpas build fpas.fpasproj`, and **+17.63 s** to `fpas check fpas.workspace`. Running two `fpas` processes concurrently slowed `cold_workspace_check` to **77.55 s** and `cold_fpas_build` to **66.24 s**. Micro-benchmarking 500 x 10 KiB writes on Windows gave `CreateBytes` 172 ms, `ReplaceBytes` 344 ms (includes DACL copy + rename), and `WriteBytes` 63 ms new / 46 ms overwrite.
-5. **`Exclusive.OptimizeSingle` share barrier fix:** An earlier `HasUpdate` early exit skipped routines that snapshot tracked aggregates without mutating them (such as `Scope.SuspendFrameScope`), omitting `Op.Share` and causing a dev-built compiler `FP9001` in `simplify.fpas:230`. Removing `HasUpdate` fixed the defect.
+## Constraints
 
-## Verification status
+- **Release builds:** `--release` stays a whole-program build from source. The development unit format does not store compiler IR.
+- **Caches:** Keep each cache inside the project or `--cache-dir`. Do not add a shared cache in the user profile.
+- **In-process parallel compilation:** Linking `Std.Execution.Tasks` into the compiler sets the global parallel flag and makes all ARC operations atomic.
+  This made a cold `fpas build --jobs 1` 52 percent slower and `fpas check fpas.workspace` 115 percent slower.
+  The backend also reads mutable globals such as `Code.ActiveProgram` from tasks.
+  Do not try again before the runtime supports serial ARC for single-threaded phases.
+- **Windows file writes:** Write checksum-verified cache files with `File.WriteBytes`.
+  `ReplaceBytes` copies the DACL and renames the file, which takes about 5 times longer for many small files.
+- **Linux:** Verify each step on x86-64 Linux before you mark it complete.
 
-Verified on Windows x86-64 (`bin/fpas.exe` SHA-256 `9f9240fa2ea905bb46bc9ee178f824521c1691c66ca4b3c7c09a2274c7a73cf1`):
-- `verify.cmd quick`: passed (57/57 workspace checks).
-- Dev-built `fpas-dev.exe` self-compiling `src/fpas/compiler/fpas.fpasproj`: passed (`exit 0`).
-- `PublishedCompilerReproducesItself`: passed (35,062 ms, byte-identical).
-- `Cache` (38/38), `Ssa` (135/135), `Lint`, `text-tests` (48/48), `mvu-tests` (25/25), `window-tests` (3/3), `ctest -R distribution` (3/3), `tests/fpas/std/io/fs/filesystem.fpas`, `ExecutesDeepMutualTailCalls`, `LargeLiveHeapUsesBoundedBatches`, `TaskFailureReportsTheCallAcrossTemporaryRoots`, `VectorLoops`, and `Float64PairsUsePackedOperationsAndPreserveTrapLocations`: all passed.
-- Linux x86-64 verification (including the Linux `fstatat` path in `CursorPlatform.WriteMetadata` and `PublishedCompilerReproducesItself`) remains open.
+## Measurement method
+
+- Use an isolated `--cache-dir` under `.temp-data/`.
+- For W0, delete the output executable before each run, so the build receipt does not apply.
+- Use `--progress=off` for wall time and `--progress=jsonl` for phases. Send `stderr` to a file with `cmd /c` on Windows to get unwrapped JSON Lines.
+- Use `fpas profile self` for phase and allocation data of an uncached build. See [profiling](../../pascal/program-structure/cli/profiling.md#profile-the-compiler).
+- Run each scenario at least three times and record the median and spread (`min..max`).
+- Redirect `--progress=jsonl` `stderr` to a file instead of a pipe so progress output does not distort backend timing.

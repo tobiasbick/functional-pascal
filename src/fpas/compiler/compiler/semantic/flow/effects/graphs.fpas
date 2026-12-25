@@ -4,7 +4,10 @@ unit Compiler.Semantic.Flow.Effects.Graphs;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
 
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
@@ -84,13 +87,115 @@ begin
   return false;
 end function;
 
+function TypeTagCode(Tag: Types.Kind): int64;
+begin
+  return case Tag of
+    when Types.Kind.Unknown: 0;
+    when Types.Kind.VoidValue: 1;
+    when Types.Kind.BoolValue: 2;
+    when Types.Kind.TextValue: 3;
+    when Types.Kind.IntegerValue: 4;
+    when Types.Kind.FractionValue: 5;
+    when Types.Kind.ArrayValue: 6;
+    when Types.Kind.DictionaryValue: 7;
+    when Types.Kind.OptionValue: 8;
+    when Types.Kind.ResultValue: 9;
+    when Types.Kind.ForeignPointer: 10;
+    when Types.Kind.RecordValue: 11;
+    when Types.Kind.EnumValue: 12;
+    when Types.Kind.ErrorValue: 13;
+    when Types.Kind.DistinctValue: 14;
+    when Types.Kind.SubrangeValue: 15;
+    when Types.Kind.OpaqueValue: 16;
+    when Types.Kind.Callable: 17;
+    when Types.Kind.TypeParameter: 18;
+    when Types.Kind.Instance: 19;
+    when Types.Kind.AddressValue: 20;
+    when Types.Kind.CharValue: 21;
+    when Types.Kind.ConstraintValue: 22;
+  end case;
+end function;
+
+// Build a deterministic structural key matching Types.Same semantics across unit caches.
+procedure AppendCanonicalTypeKey(
+  var Out: Builder.Buffer;
+  State: Model.WorkspaceSemantics;
+  Id: int64
+);
+begin
+  if Id = Types.Pending then
+    Builder.Append(var Out, '?');
+    return;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  Builder.Append(var Out, Format.Int64(TypeTagCode(Shape.Tag), Format.Radix.Decimal));
+  Builder.Append(var Out, ':');
+  Builder.Append(var Out, Format.Int64(Shape.Name.Length(), Format.Radix.Decimal));
+  Builder.Append(var Out, ':');
+  Builder.Append(var Out, Shape.Name);
+  Builder.Append(var Out, ':');
+  if Shape.Declaration >= 0 then
+    const DeclKey: string := Ids.Key(State, Model.SymbolAt(State, Shape.Declaration));
+    Builder.Append(var Out, Format.Int64(DeclKey.Length(), Format.Radix.Decimal));
+    Builder.Append(var Out, ':');
+    Builder.Append(var Out, DeclKey);
+  else
+    Builder.Append(var Out, '-');
+  end if;
+
+  Builder.Append(var Out, '(');
+  for Slot: int64 := 0 to Shape.Parts.Length() - 1 do
+    if Slot > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    AppendCanonicalTypeKey(var Out, State, Shape.Parts[Slot]);
+  end for;
+
+  Builder.Append(var Out, ')');
+  if Shape.Borrows.Length() > 0 then
+    Builder.Append(var Out, 'b');
+    for Mutable: boolean in Shape.Borrows do
+      Builder.Append(
+        var Out, if Mutable then
+          'v'
+        else
+          'c'
+        end if
+      );
+    end for;
+  end if;
+
+  if Shape.Escaping.Length() > 0 then
+    Builder.Append(var Out, 'e');
+    for Slot: int64 in Shape.Escaping do
+      Builder.Append(var Out, Format.Int64(Slot, Format.Radix.Decimal));
+      Builder.Append(var Out, ';');
+    end for;
+  end if;
+end procedure;
+
+// Return a deterministic key matching Types.Same semantics (ignoring labels and bounds).
+public function CanonicalTypeKey(State: Model.WorkspaceSemantics; Id: int64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  AppendCanonicalTypeKey(var Out, State, Id);
+  return Builder.Finish(Out);
+end function;
+
 // Resolve the item of a parallel factory through immutable callable aliases.
-public function ItemTarget(State: Model.WorkspaceSemantics; UnitId: int64; NodeId: int64): int64;
+public function ItemTarget(
+  var State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  NodeId: int64
+): int64;
 begin
   var Owner: int64 := UnitId;
   var Current: int64 := NodeId;
   var Seen: array of int64 := [];
   while Current >= 0 do
+    Model.EnsureUnitBody(var State, Owner);
     const UnitData: Model.UnitSemantics := State.Units[Owner];
     const Node: Nodes.Node := Model.NodeAt(UnitData, Current);
     if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
@@ -271,7 +376,12 @@ begin
   );
 end function;
 
-function FindRestriction(Owner: int64; Dependencies: EdgeMap; Restrictions: LabelMap): string;
+// Return the first parallel restriction label reachable from Owner along Dependencies.
+public function FindRestriction(
+  Owner: int64;
+  Dependencies: EdgeMap;
+  Restrictions: LabelMap
+): string;
 begin
   var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
   ArrayList.Append(var Pending, Owner);

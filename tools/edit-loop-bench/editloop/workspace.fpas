@@ -1,0 +1,160 @@
+// [Documentation](../../../docs/future/build-performance/unit-linking.md#step-a0-edit-loop-benchmark)
+
+unit EditLoop.Workspace;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Remove Path if it exists as a file.
+public procedure DeleteIfPresent(Path: string);
+requires Path <> '';
+begin
+  if Fs.Stat(Path) is Ok(_) then
+    discard File.Delete(Path);
+  end if;
+end procedure;
+
+// Remove any existing tree at Path and recreate it as an empty directory.
+public function ResetDirectory(Path: string): result of (boolean, string);
+requires Path <> '';
+begin
+  if Fs.Stat(Path) is Ok(_) then
+    case Dir.DeleteTree(Path) of
+      when Ok(_):
+        null;
+      when Error(const Err: Fs.IoError):
+        return Error('Cannot remove ' + Path + ': ' + Fs.ErrorName(Err));
+    end case;
+  end if;
+
+  case Dir.CreateAll(Path) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot create ' + Path + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
+function CopyTreeIo(SourceDir: string; DestDir: string): result of (boolean, Fs.IoError);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  using const Cursor: Dir.Cursor := try Dir.OpenTree(SourceDir);
+  while true do
+    var Item: Dir.Entry := Dir.Entry(
+      Name := '',
+      Path := '',
+      RelativePath := '',
+      Kind := Fs.EntryKind.Other
+    );
+    case try Dir.Next(Cursor) of
+      when Some(const Found: Dir.Entry):
+        Item := Found;
+      when None:
+        break;
+    end case;
+
+    const SkipDir: boolean := Strings.StartsWith(Item.Name, '.')
+      or (Item.Name = 'build');
+    if Item.Kind = Fs.EntryKind.Directory then
+      if SkipDir then
+        discard Dir.SkipDescendants(Cursor);
+        continue;
+      end if;
+
+      discard try Dir.CreateAll(Paths.Join(DestDir, Item.RelativePath, Style));
+      continue;
+    end if;
+
+    if Item.Kind <> Fs.EntryKind.RegularFile then
+      continue;
+    end if;
+
+    const TargetFile: string := Paths.Join(DestDir, Item.RelativePath, Style);
+    const ParentDir: string := Paths.Parent(TargetFile, Style);
+    if ParentDir <> '' then
+      discard try Dir.CreateAll(ParentDir);
+    end if;
+
+    const Bytes: array of uint8 := try Fs.ReadBytes(Item.Path);
+    discard try File.WriteBytes(TargetFile, Bytes);
+  end while;
+
+  return Ok(true);
+end function;
+
+// Copy SourceDir to a fresh DestDir, skipping hidden dot entries and top-level build directories.
+public function CopySourceTree(SourceDir: string; DestDir: string): result of (boolean, string);
+requires (SourceDir <> '') and (DestDir <> '');
+begin
+  discard try ResetDirectory(DestDir);
+  case CopyTreeIo(SourceDir, DestDir) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot copy ' + SourceDir + ' to ' + DestDir + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
+// Read FilePath as raw bytes.
+public function ReadOriginal(FilePath: string): result of (array of uint8, string);
+requires FilePath <> '';
+begin
+  case Fs.ReadBytes(FilePath) of
+    when Ok(const Bytes: array of uint8):
+      return Ok(Bytes);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot read ' + FilePath + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
+// Replace OldText in OriginalBytes and write the patched UTF-8 bytes to FilePath.
+public function WritePatched(
+  FilePath: string;
+  OriginalBytes: array of uint8;
+  OldText: string;
+  NewText: string
+): result of (boolean, string);
+requires (FilePath <> '') and (OldText <> '');
+begin
+  var Original: string := '';
+  case Utf8.Decode(OriginalBytes) of
+    when Ok(const Text: string):
+      Original := Text;
+    when Error(_):
+      return Error('File is not valid UTF-8: ' + FilePath);
+  end case;
+
+  if not (Strings.IndexOf(Original, OldText) is Some(_)) then
+    return Error('Patch anchor not found in ' + FilePath + ': ' + OldText);
+  end if;
+
+  const Updated: string := Strings.Replace(Original, OldText, NewText);
+  case File.WriteBytes(FilePath, Updated.ToUtf8Bytes()) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot write ' + FilePath + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
+// Restore FilePath to OriginalBytes.
+public function RestoreFile(
+  FilePath: string;
+  OriginalBytes: array of uint8
+): result of (boolean, string);
+requires FilePath <> '';
+begin
+  case File.WriteBytes(FilePath, OriginalBytes) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot restore ' + FilePath + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
+end unit;
+

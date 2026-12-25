@@ -46,6 +46,12 @@ public type Findings = record
   public Targets: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
   // Direct calls in contract clauses.
   public Contracts: ArrayList.Buffer of ContractLink := ArrayList.Empty();
+  // Clean units whose bodies were loaded on demand to expand generic declarations.
+  public ExpandedUnits: dict of int64 to boolean := [:];
+  // Next synthetic node ID beyond all symbol and instance nodes.
+  public NextNode: int64 := 0;
+  // Owning unit ID for each synthetic generic-instance node.
+  public NodeOwners: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
 end record;
 
 // One instance of the generic declaration Root. Bound holds its type arguments.
@@ -80,7 +86,12 @@ begin
 end function;
 
 // Return the ID of SymbolId in the instance Active. A symbol outside an instance keeps its ID.
-function NodeOf(var Work: Survey; Active: Instance; SymbolId: int64): int64;
+function NodeOf(
+  State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Active: Instance;
+  SymbolId: int64
+): int64;
 begin
   if Active.Key = '' then
     return SymbolId;
@@ -95,13 +106,20 @@ begin
   const Id: int64 := Work.NextNode;
   Work.NextNode := Id + 1;
   Maps.Set(var Work.Nodes, Key, Id);
+  Maps.Set(var Work.Found.NodeOwners, Id, Model.SymbolAt(State, SymbolId).OwnerUnit);
   // The body effects that do not depend on a type argument belong to the symbol.
   ArrayList.Append(var Work.Found.Links, Link(Caller := Id, Callee := SymbolId));
   return Id;
 end function;
 
 // Record that Site in the instance Active calls Callee.
-procedure Connect(var Work: Survey; Active: Instance; Site: Sites.Site; Callee: int64);
+procedure Connect(
+  State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Active: Instance;
+  Site: Sites.Site;
+  Callee: int64
+);
 begin
   if Site.ContractAt >= 0 then
     ArrayList.Append(
@@ -109,7 +127,7 @@ begin
       ContractLink(UnitId := Site.UnitId, ContractAt := Site.ContractAt, Callee := Callee)
     );
   end if;
-  const Caller: int64 := NodeOf(var Work, Active, Site.Owner);
+  const Caller: int64 := NodeOf(State, var Work, Active, Site.Owner);
   ArrayList.Append(var Work.Found.Links, Link(Caller := Caller, Callee := Callee));
 end procedure;
 
@@ -127,7 +145,7 @@ begin
   if Formals.Length() = 0 then
     // A nested routine belongs to the instance of its enclosing routine.
     return if Sites.RootOf(Work.Bodies, SymbolId) = Active.Root then
-      NodeOf(var Work, Active, SymbolId)
+      NodeOf(State, var Work, Active, SymbolId)
     else
       SymbolId
     end if;
@@ -150,7 +168,7 @@ begin
     ArrayList.Append(var Work.Pending, Next);
   end if;
 
-  return NodeOf(var Work, Next, SymbolId);
+  return NodeOf(State, var Work, Next, SymbolId);
 end function;
 
 function Applied(
@@ -256,7 +274,7 @@ begin
   const Bound: Generics.Arguments := Generics.Receiver(State, Receiver);
   const Callee: int64 := Instantiate(State, var Work, Active, Method.Id, Bound);
   if Callee >= 0 then
-    Connect(var Work, Active, Site, Callee);
+    Connect(State, var Work, Active, Site, Callee);
   end if;
 
   return Generics.Substitute(
@@ -279,7 +297,7 @@ begin
       const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
       const Callee: int64 := Instantiate(State, var Work, Active, SymbolId, Bound);
       if (Callee >= 0) and (Callee <> SymbolId) then
-        Connect(var Work, Active, Site, Callee);
+        Connect(State, var Work, Active, Site, Callee);
       end if;
     when Sites.Action.Reference(const SymbolId: int64, const TypeId: int64, const Items: array of Model.TypeSubstitution):
       const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
@@ -302,19 +320,19 @@ begin
         const Bound: Generics.Arguments := Generics.Receiver(State, Item.Receiver);
         const Callee: int64 := Instantiate(State, var Work, Active, Item.Method, Bound);
         if Callee >= 0 then
-          Connect(var Work, Active, Site, Callee);
+          Connect(State, var Work, Active, Site, Callee);
         end if;
       end for;
     when Sites.Action.Default(const FieldId: int64, const Items: array of Model.TypeSubstitution):
       const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
       const Callee: int64 := Instantiate(State, var Work, Active, FieldId, Bound);
       if Callee >= 0 then
-        Connect(var Work, Active, Site, Callee);
+        Connect(State, var Work, Active, Site, Callee);
       end if;
     when Sites.Action.Dispatch(const Signature: int64):
       const Actual: int64 := Generics.Substitute(var State, Signature, Active.Bound);
       if (Active.Key <> '') and IsConcrete(State, Actual) then
-        const Caller: int64 := NodeOf(var Work, Active, Site.Owner);
+        const Caller: int64 := NodeOf(State, var Work, Active, Site.Owner);
         ArrayList.Append(
           var Work.Found.Dispatches,
           Dispatch(
@@ -332,6 +350,13 @@ public function Collect(var State: Model.WorkspaceSemantics): Findings;
 begin
   const Bodies: Sites.Bodies := Sites.Collect(State);
   var Work: Survey := Survey(Bodies := Bodies, NextNode := State.SymbolCount);
+  var LoadedGenericUnits: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if not State.Units[UnitId].FlowValidated then
+      Maps.Set(var LoadedGenericUnits, UnitId, true);
+    end if;
+  end for;
+
   const Outside: Instance := Instance(Root := -1, Key := '', Bound := Generics.Arguments());
   for Slot: int64 := 0 to ArrayList.Length(Bodies.Plain) - 1 do
     Expand(var State, var Work, Outside, ArrayList.Get(Bodies.Plain, Slot));
@@ -340,7 +365,15 @@ begin
   while Position < ArrayList.Length(Work.Pending) do
     const Active: Instance := ArrayList.Get(Work.Pending, Position);
     Position := Position + 1;
-    case Maps.TryGet(Bodies.Generic, Active.Root) of
+    const OwnerUnit: int64 := Model.SymbolAt(State, Active.Root).OwnerUnit;
+    if not Maps.Contains(LoadedGenericUnits, OwnerUnit) then
+      Maps.Set(var LoadedGenericUnits, OwnerUnit, true);
+      Model.EnsureUnitBody(var State, OwnerUnit);
+      Sites.CollectUnit(State, OwnerUnit, true, var Work.Bodies);
+      Work.Found.ExpandedUnits[OwnerUnit] := true;
+    end if;
+
+    case Maps.TryGet(Work.Bodies.Generic, Active.Root) of
       when Some(const Items: ArrayList.Buffer of Sites.Site):
         for Slot: int64 := 0 to ArrayList.Length(Items) - 1 do
           Expand(var State, var Work, Active, ArrayList.Get(Items, Slot));
@@ -350,6 +383,7 @@ begin
     end case;
   end while;
 
+  Work.Found.NextNode := Work.NextNode;
   return Work.Found;
 end function;
 

@@ -1,0 +1,130 @@
+# Unit-level development builds
+
+This plan is Track A of [Build performance](README.md).
+It applies the Turbo Pascal and Free Pascal unit model to development builds:
+the compiler checks and lowers only changed units and links unchanged units from their cached machine code.
+
+## Starting point
+
+- Each local unit has one `.fpunit` package in the project cache. The standard library ships as `std/std.fplib`. See [Unit format](../../pascal/program-structure/build/unit-format.md).
+- `SectionCode` holds relocatable machine code with symbolic links by canonical name. See [Unit objects](../../pascal/program-structure/build/unit-objects.md).
+- `CodeStamp` keeps the cached code of importers valid after a private body edit in a unit without generic exports.
+- Lowering still runs for all units. For each reachable routine, `Prebuilt.TrySkipConcrete` or `Prebuilt.TrySkipGeneric` in [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas) verifies the cached object with string keys before it skips SSA lowering.
+
+## Target build flow
+
+1. Read the `.fpunit` headers. Find the dirty units: a unit is dirty if its `BodyDigest` or an imported `InterfaceDigest` changed, or if its package is missing.
+2. Check the dirty units. Restore only the interfaces that they import.
+3. Lower the dirty units and `$program`. Get the declarations of clean imports from their cached interfaces, not from `Declarations.CompileDeclarations`.
+4. Link from the entry routine. Use cached code for clean units and new code for dirty units.
+
+Estimated W1 time: header read and discovery `0.4 s` to `0.7 s`, check and lower of one unit `0.1 s` to `0.3 s`, link `0.5 s` to `0.9 s`.
+
+## Step A0: Edit-loop benchmark
+
+Status: **done** (Windows x86-64 baselines recorded in [Measured state](README.md#measured-state)).
+
+The FPAS benchmark lives under `tools/edit-loop-bench/`:
+
+- [edit-loop-bench.fpasproj](../../../tools/edit-loop-bench/edit-loop-bench.fpasproj)
+- [main.fpas](../../../tools/edit-loop-bench/main.fpas)
+- [workspace.fpas](../../../tools/edit-loop-bench/editloop/workspace.fpas)
+- [jsonl.fpas](../../../tools/edit-loop-bench/editloop/jsonl.fpas)
+
+Scripted edits applied to isolated copies under `.temp-data/edit-loop-bench/`:
+
+| Target | W1 (private body, low fan-in) | W2 (private body, high fan-in) | W3 (exported signature, low fan-in) |
+| --- | --- | --- | --- |
+| `gui-gallery` | `src/pages/buttons/view.fpas` (1 importer) | `src/shared/sections.fpas` (24 importers) | `src/pages/buttons/view.fpas` (1 importer) |
+| `fpas` | `compiler/cli/commands/initproject.fpas` (2 importers) | `compiler/source/diagnostics.fpas` (109 importers) | `compiler/cli/commands/initproject.fpas` (2 importers) |
+
+Build and run from the repository root:
+
+```sh
+bin/fpas build tools/edit-loop-bench/edit-loop-bench.fpasproj .temp-data/edit-loop-bench.exe
+.temp-data/edit-loop-bench.exe --runs 3
+```
+
+The benchmark defaults to `--runs 3` and prints the median wall time with `min..max` spread.
+For `--progress=jsonl` runs, it redirects `stderr` to a file with `Std.Process.Child.StartWithOutputs` so pipe capture does not distort backend timing.
+Note that `gui-gallery` W2 (`src/shared/sections.fpas`) exports generic functions, so importers re-validate its instantiations.
+In contrast, `fpas` W2 (`compiler/source/diagnostics.fpas`) is non-generic with 109 importers and should trigger no cascade after Step A1.
+Each scenario removes the output executable before timed runs and writes a fresh nonce on each edit.
+The benchmark restores original bytes and runs one unmeasured warm build between W1, W2, and W3.
+`Flow+save` separates the span between the last `check`/`reuse` event and the first `lower` event.
+
+## Step A1: Stop invalidation cascades
+
+Status: **done on Windows x86-64** (Linux x86-64 verification pending).
+
+Measured post-A1 improvements on Windows x86-64 (`--runs 3`, file-redirected JSONL):
+
+- `gui-gallery` W1 `Flow+save`: `4,531 ms` -> `141 ms` (-96.9%); median wall `10,887 ms` -> `4,898 ms`.
+- `fpas` W1 `Flow+save`: `28,485 ms` (pre-A1 run under load; `4,156 ms` in A0) -> `234 ms`; median wall `7,060 ms`.
+- `fpas` W2 `Flow+save` (109 importers): `8,094 ms` -> `313 ms` (-96.1%); median wall `13,596 ms` -> `7,478 ms`.
+- `fpas` W3 `Flow+save`: `5,157 ms` -> `281 ms` (-94.6%); median wall `13,710 ms` -> `7,450 ms`.
+
+Implement the [semantic boundary](unit-boundary.md):
+
+1. Compute `InterfaceDigest` from exported declarations, exported type layouts, exported flow facts, exported generic bodies, and imported `InterfaceDigest` values.
+2. Compute `BodyDigest` from the source bytes and the compiler and target identity.
+3. Bind the flow summary of a unit to its `BodyDigest` and the `InterfaceDigest` of each import, not to the transitive `ValidationStamp`.
+4. In `CheckUnits`, validate only the dirty units. Do not load the bodies of clean units after a body-only edit.
+
+Done when:
+
+- W1 and W2 do not load bodies of clean units.
+- A body edit that adds host I/O to an exported routine still reports `ContractIo` and `parallel` diagnostics in importers.
+- The `UnitCache` and `Cache` test suites pass, with new tests for both cases.
+
+## Step A2: Link manifest
+
+The linker resolves types, globals, and C imports against the lowered program.
+Without lowering, it must get this data from the packages.
+
+1. Add a link manifest to `SectionCode`:
+   - type descriptors by canonical type key, with layouts and release routine names
+   - globals by key, with type key, mutability, and initializer routine name
+   - C imports and C libraries by key
+   - exported routines by scoped name, with signature keys
+2. Change the unit object format version.
+3. Let the backend build its type, global, and import tables from manifests and lowered routines.
+
+Done when: a W0 build of both target projects links from manifests and the executables pass the native test suites.
+
+## Step A3: Skip lowering of clean units
+
+1. Lower only dirty units and `$program`.
+2. Import declarations of clean units on demand from the semantic interface: routine signatures, record layouts, enum variants, and globals.
+3. Start reachability at the entry routine. Follow symbolic links across cached bundles and new routines.
+4. Keep the full lowering path for `--release`, `--debug`, and programs with application runtime entries.
+
+Done when: W0 runs no lowering, and W1 lowers only the edited unit and `$program`.
+
+## Step A4: Generic specializations
+
+1. For a specialization that a dirty unit needs, look for an object with the same canonical key in the loaded packages. Lower it only if no package has it.
+2. Store specialized record layouts and field default routine names in `SectionSpecs`. `Specs.CompileAll` must not run `CompileRecord` for a cached layout.
+3. Store new specializations in the package of the dirty unit that requests them.
+
+Done when: a page edit in `gui-gallery` lowers only specializations that no package contains.
+
+## Step A5: Index-based link tables
+
+1. Resolve the `Names`, `TypeKeys`, and `Globals` tables of each bundle to program indices one time per bundle.
+2. Resolve each relocation through these index arrays instead of a dictionary lookup by name.
+3. Remove the per-routine string verification for packages that passed the header checks.
+
+Done when: backend setup and routine emission together take less than `0.5 s` in W0 for both target projects.
+
+## Step A6: Clean up and verify
+
+1. Remove `Prebuilt.TrySkipConcrete` and `Prebuilt.TrySkipGeneric` if no build path uses them.
+2. Update the handbook pages for caches, unit objects, and the unit format.
+3. Verify all scenarios on x86-64 Linux.
+
+## Risks
+
+- **Parallel mode:** A package compiled for a serial program can contain tail calls that a parallel program cannot use. The linker must select a compatible object or lower the unit again.
+- **Generic exports:** An edit in an exported generic body changes the code of each importer that instantiates it. `InterfaceDigest` must include these bodies.
+- **Diagnostics:** Skipped checks must not hide errors. Every rule that crosses a unit boundary must depend on data in `InterfaceDigest`.

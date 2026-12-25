@@ -421,7 +421,7 @@ begin
     return Ok(None);
   end if;
 
-  var Links: ArrayList.Buffer of UnitObject.LinkEntry := ArrayList.Empty();
+  var Links: ArrayList.Buffer of int64 := ArrayList.Empty();
   const Rows: Mem.Address := Buffer.Data(Fixups);
   var At: uint64 := cast 0 as uint64;
   while At < Buffer.Length(Fixups) do
@@ -471,10 +471,9 @@ begin
         return Ok(None);
     end case;
 
-    ArrayList.Append(
-      var Links,
-      UnitObject.LinkEntry(Site := cast Site as int64, Kind := cast Kind as int64, Ref := MappedRef)
-    );
+    ArrayList.Append(var Links, cast Site as int64);
+    ArrayList.Append(var Links, cast Kind as int64);
+    ArrayList.Append(var Links, MappedRef);
   end while;
 
   const EntryOffset: uint64 := Code.Slot(CodeState, Code.FunctionOffsets, Index);

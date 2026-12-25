@@ -318,6 +318,12 @@ begin
                   SourceDigest := SourceDigest,
                   Tag := Decoded.BodyTag
                 );
+                case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
+                  when Some(const CodeBytes: array of uint8):
+                    FpUnit.RememberCodeSection(PackagePath, Cache.CompilerDigest, CodeBytes);
+                  when None:
+                    null;
+                end case;
               end if;
 
               return Decoded;
@@ -630,6 +636,7 @@ function CheckUnits(
   KeepBodiesLazy: boolean
 ): Model.WorkspaceSemantics;
 begin
+  FpUnit.ClearCodeSections();
   const StandardRoot: string := if Snapshot.StandardManifest <> '' then
     Paths.Parent(Snapshot.StandardManifest, Paths.NativeStyle())
   else

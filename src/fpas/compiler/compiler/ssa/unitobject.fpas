@@ -21,16 +21,6 @@ public const FlagSerialOnly: int64 := 16;
 public const FlagNoTailCalls: int64 := 32;
 public const FlagDroppableInit: int64 := 64;
 
-// One symbolic relocation entry in a relocatable routine object.
-public type LinkEntry = record
-  // Byte offset inside RoutineObject.Code where the fixup applies.
-  public Site: int64;
-  // Code.Target* fixup kind.
-  public Kind: int64;
-  // Primary reference (string, name, type, global, C import, C library, import, trap, or offset).
-  public Ref: int64;
-end record;
-
 // One relocatable routine's machine code and symbolic fixups.
 public type RoutineObject = record
   // Canonical routine key (scoped name or generic origin key).
@@ -45,8 +35,8 @@ public type RoutineObject = record
   public EntryOffset: int64;
   // Encoded metadata and x64 machine code bytes.
   public Code: array of uint8;
-  // Symbolic fixups referencing Bundle tables, runtime ABI entries, or trap IDs.
-  public Links: array of LinkEntry;
+  // Flat symbolic fixup triples (Site, Kind, Ref) referencing Bundle tables, runtime ABI, or traps.
+  public Links: array of int64;
 end record;
 
 // Target-specific collection of relocatable routine objects and their local tables.
@@ -405,12 +395,14 @@ begin
     Stream.Number(var Out, Item.TailWords);
     Stream.Number(var Out, Item.EntryOffset);
     Stream.Frame(var Out, Item.Code);
-    Stream.Number(var Out, Item.Links.Length());
-    for Link: LinkEntry in Item.Links do
-      Stream.Number(var Out, Link.Site);
-      Stream.Number(var Out, Link.Kind);
-      Stream.Number(var Out, Link.Ref);
-    end for;
+    Stream.Number(var Out, Item.Links.Length() div 3);
+    var At: int64 := 0;
+    while At + 2 < Item.Links.Length() do
+      Stream.Number(var Out, Item.Links[At]);
+      Stream.Number(var Out, Item.Links[At + 1]);
+      Stream.Number(var Out, Item.Links[At + 2]);
+      At := At + 3;
+    end while;
   end for;
 
   const Payload: array of uint8 := Stream.Finish(Out);
@@ -436,37 +428,61 @@ begin
   const Digest: string := Stream.ReadText(var Input);
   const StringCount: int64 := Stream.Count(var Input);
   const EmptyBytes: array of uint8 := [];
-  var Strings: array of array of uint8 := array.CreateFilled(StringCount, EmptyBytes);
+  var Strings: array of array of uint8 := if StringCount > 0 then
+    array.CreateFilled(StringCount, EmptyBytes)
+  else
+    []
+  end if;
   for I: int64 := 0 to StringCount - 1 do
     Strings[I] := Stream.ReadFrame(var Input);
   end for;
 
   const NameCount: int64 := Stream.Count(var Input);
-  var Names: array of string := array.CreateFilled(NameCount, '');
+  var Names: array of string := if NameCount > 0 then
+    array.CreateFilled(NameCount, '')
+  else
+    []
+  end if;
   for I: int64 := 0 to NameCount - 1 do
     Names[I] := Stream.ReadText(var Input);
   end for;
 
   const TypeCount: int64 := Stream.Count(var Input);
-  var TypeKeys: array of string := array.CreateFilled(TypeCount, '');
+  var TypeKeys: array of string := if TypeCount > 0 then
+    array.CreateFilled(TypeCount, '')
+  else
+    []
+  end if;
   for I: int64 := 0 to TypeCount - 1 do
     TypeKeys[I] := Stream.ReadText(var Input);
   end for;
 
   const GlobalCount: int64 := Stream.Count(var Input);
-  var Globals: array of string := array.CreateFilled(GlobalCount, '');
+  var Globals: array of string := if GlobalCount > 0 then
+    array.CreateFilled(GlobalCount, '')
+  else
+    []
+  end if;
   for I: int64 := 0 to GlobalCount - 1 do
     Globals[I] := Stream.ReadText(var Input);
   end for;
 
   const CImportCount: int64 := Stream.Count(var Input);
-  var CImports: array of string := array.CreateFilled(CImportCount, '');
+  var CImports: array of string := if CImportCount > 0 then
+    array.CreateFilled(CImportCount, '')
+  else
+    []
+  end if;
   for I: int64 := 0 to CImportCount - 1 do
     CImports[I] := Stream.ReadText(var Input);
   end for;
 
   const CLibCount: int64 := Stream.Count(var Input);
-  var CLibraries: array of string := array.CreateFilled(CLibCount, '');
+  var CLibraries: array of string := if CLibCount > 0 then
+    array.CreateFilled(CLibCount, '')
+  else
+    []
+  end if;
   for I: int64 := 0 to CLibCount - 1 do
     CLibraries[I] := Stream.ReadText(var Input);
   end for;
@@ -479,8 +495,11 @@ begin
     Code := [],
     Links := []
   );
-  const EmptyLink: LinkEntry := LinkEntry(Site := 0, Kind := 0, Ref := 0);
-  var Routines: array of RoutineObject := array.CreateFilled(RoutineCount, EmptyRoutine);
+  var Routines: array of RoutineObject := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, EmptyRoutine)
+  else
+    []
+  end if;
   for I: int64 := 0 to RoutineCount - 1 do
     const Name: string := Stream.ReadText(var Input);
     const SigKey: string := Stream.ReadText(var Input);
@@ -496,7 +515,11 @@ begin
       return Error('Unit object routine entry is invalid.');
     end if;
 
-    var Links: array of LinkEntry := array.CreateFilled(LinkCount, EmptyLink);
+    var Links: array of int64 := if LinkCount > 0 then
+      array.CreateFilled(LinkCount * 3, 0)
+    else
+      []
+    end if;
     for J: int64 := 0 to LinkCount - 1 do
       const Site: int64 := Stream.ReadNumber(var Input);
       const Kind: int64 := Stream.ReadNumber(var Input);
@@ -507,7 +530,10 @@ begin
         return Error('Unit object relocation is invalid.');
       end if;
 
-      Links[J] := LinkEntry(Site := Site, Kind := Kind, Ref := Ref);
+      const Base: int64 := J * 3;
+      Links[Base] := Site;
+      Links[Base + 1] := Kind;
+      Links[Base + 2] := Ref;
     end for;
 
     Routines[I] := RoutineObject(

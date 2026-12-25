@@ -8,6 +8,7 @@ uses Compiler.Project.Manifest as Manifest;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.ProjectModel as ProjectModel;
 uses Compiler.Workspace.Store as Workspace;
 
@@ -136,7 +137,10 @@ public function CheckNativeTarget(
 ): Model.WorkspaceSemantics;
 requires (Archive.Selected.Members.Length() > 0) or (Archive.PendingPath <> '');
 begin
-  return CheckTarget(Path, Project);
+  FpUnit.RetainCodeSections := true;
+  const Result: Model.WorkspaceSemantics := CheckTarget(Path, Project);
+  FpUnit.RetainCodeSections := false;
+  return Result;
 end function;
 
 // Open the SDK workspace for documentation queries.

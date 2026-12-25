@@ -134,6 +134,19 @@ end function;
 
 function LoadLocalBundle(Stamp: UnitStamp): option of UnitObject.Bundle;
 begin
+  case FpUnit.TakeCodeSection(Stamp.Path, Stamp.ToolDigest) of
+    when Some(const CachedCode: array of uint8):
+      case UnitObject.Decode(CachedCode) of
+        when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
+          Gc.TouchOnHit(Stamp.Path);
+          return Some(Bundle);
+        when Ok(_), Error(_):
+          return None;
+      end case;
+    when None:
+      null;
+  end case;
+
   case Fs.ReadBytes(Stamp.Path) of
     when Ok(const Data: array of uint8):
       case FpUnit.OpenHeader(Data) of
@@ -295,8 +308,234 @@ begin
   return Lower.PrebuiltHit();
 end function;
 
+function DeclaringUnitForGeneric(ScopedName: string): string;
+begin
+  const OpenParen: option of int64 := Strings.IndexOf(ScopedName, '(');
+  const Stop: int64 := case OpenParen of
+    when Some(const At: int64): At;
+    when None: ScopedName.Length();
+  end case;
+  const Prefix: string := Strings.Slice(ScopedName, 2, Stop);
+  const HashPos: option of int64 := Strings.IndexOf(Prefix, '#');
+  const Base: string := case HashPos of
+    when Some(const At: int64): Strings.Slice(Prefix, 0, At);
+    when None: Prefix;
+  end case;
+  var At: int64 := Base.Length() - 1;
+  while At > 0 do
+    if Base[At] = '.' then
+      return Strings.Slice(Base, 0, At);
+    end if;
+
+    At := At - 1;
+  end while;
+
+  return '';
+end function;
+
+function StartsWithStdAt(Bytes: array of uint8; Pos: int64): boolean;
+begin
+  return (Pos + 4 <= Bytes.Length())
+    and (Bytes[Pos] = cast 83 as uint8) // 'S'
+    and (Bytes[Pos + 1] = cast 116 as uint8) // 't'
+    and (Bytes[Pos + 2] = cast 100 as uint8) // 'd'
+    and (Bytes[Pos + 3] = cast 46 as uint8); // '.'
+end function;
+
+function TypeKeyAllStandard(Bytes: array of uint8; var Pos: int64): boolean;
+begin
+  if Pos >= Bytes.Length() then
+    return true;
+  end if;
+
+  const Tag: int64 := cast Bytes[Pos] as int64;
+  Pos := Pos + 1;
+  if (Tag = 112) or (Tag = 99) or (Tag = 120) then // 'p', 'c', 'x'
+    while (Pos < Bytes.Length()) and (Bytes[Pos] >= cast 48 as uint8)
+      and (Bytes[Pos] <= cast 57 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    return true;
+  elsif Tag = 110 then // 'n<kind>:<name>'
+    while (Pos < Bytes.Length()) and (Bytes[Pos] >= cast 48 as uint8)
+      and (Bytes[Pos] <= cast 57 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    if not StartsWithStdAt(Bytes, Pos) then
+      return false;
+    end if;
+
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 44 as uint8)
+      and (Bytes[Pos] <> cast 41 as uint8) and (Bytes[Pos] <> cast 58 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    return true;
+  elsif Tag = 103 then // 'g<name>(<args>)'
+    if not StartsWithStdAt(Bytes, Pos) then
+      return false;
+    end if;
+
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if Pos >= Bytes.Length() then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      if not TypeKeyAllStandard(Bytes, var Pos) then
+        return false;
+      end if;
+
+      if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+        Pos := Pos + 1;
+      end if;
+    end while;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 41 as uint8) then
+      Pos := Pos + 1;
+    end if;
+
+    return true;
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    if not TypeKeyAllStandard(Bytes, var Pos) then
+      return false;
+    end if;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 41 as uint8) then
+      Pos := Pos + 1;
+    end if;
+
+    return true;
+  elsif (Tag = 100) or (Tag = 114) then // 'd', 'r'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    if not TypeKeyAllStandard(Bytes, var Pos) then
+      return false;
+    end if;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+      Pos := Pos + 1;
+    end if;
+
+    if not TypeKeyAllStandard(Bytes, var Pos) then
+      return false;
+    end if;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 41 as uint8) then
+      Pos := Pos + 1;
+    end if;
+
+    return true;
+  elsif Tag = 102 then // 'f(<ret>:<cc>:<mode>:<param>,...)'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    if not TypeKeyAllStandard(Bytes, var Pos) then
+      return false;
+    end if;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 58 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 58 as uint8) do
+        Pos := Pos + 1;
+      end while;
+
+      if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+        return true;
+      end if;
+
+      Pos := Pos + 1;
+      if not TypeKeyAllStandard(Bytes, var Pos) then
+        return false;
+      end if;
+
+      if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+        Pos := Pos + 1;
+      end if;
+    end while;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 41 as uint8) then
+      Pos := Pos + 1;
+    end if;
+
+    return true;
+  end if;
+
+  return true;
+end function;
+
+function MayExistInStdArchive(ScopedName: string): boolean;
+begin
+  if not Strings.StartsWith(ScopedName, 'g:Std.') then
+    return false;
+  end if;
+
+  const Bytes: array of uint8 := ScopedName.ToUtf8Bytes();
+  var Pos: int64 := 2;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+    Pos := Pos + 1;
+  end while;
+
+  if Pos >= Bytes.Length() then
+    return true;
+  end if;
+
+  Pos := Pos + 1;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+    if not TypeKeyAllStandard(Bytes, var Pos) then
+      return false;
+    end if;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+      Pos := Pos + 1;
+    end if;
+  end while;
+
+  return true;
+end function;
+
 function LookupPrebuilt(UnitName: string; ScopedName: string; SigKey: string): Lower.PrebuiltHit;
 begin
+  if Strings.StartsWith(ScopedName, 'g:Std.Collections.Iterators.StoreCursorState(')
+    or Strings.StartsWith(ScopedName, 'g:Std.Collections.Iterators.LoadCursorState(')
+  then
+    return Lower.PrebuiltHit();
+  end if;
+
   if UnitName <> '' then
     EnsureUnitLoaded(UnitName);
     if UnitName in IndexedUnits then
@@ -323,6 +562,15 @@ begin
       return Direct;
     end if;
 
+    const DeclUnit: string := DeclaringUnitForGeneric(ScopedName);
+    if (DeclUnit <> '') and (DeclUnit <> UnitName) and not (DeclUnit in PreloadedUnits) then
+      EnsureUnitLoaded(DeclUnit);
+      const FromDecl: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
+      if FromDecl.Matched then
+        return FromDecl;
+      end if;
+    end if;
+
     if not AllLocalLoaded then
       AllLocalLoaded := true;
       for Stamp: UnitStamp in Active.Local do
@@ -335,7 +583,7 @@ begin
       end if;
     end if;
 
-    if not AllStandardLoaded and Strings.StartsWith(ScopedName, 'g:Std.') then
+    if not AllStandardLoaded and MayExistInStdArchive(ScopedName) then
       AllStandardLoaded := true;
       for Prefix: string in Active.Standard do
         EnsureUnitLoaded(Prefix);
@@ -440,6 +688,7 @@ begin
   IndexedGenerics := [:];
   AllLocalLoaded := false;
   AllStandardLoaded := false;
+  FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   const ObjDir: string := Directory(EntryPath, Project);
   if (Policy.Current().MaxMb = 0) or HasApplicationRuntimeEntry(World) then
@@ -597,6 +846,7 @@ begin
   IndexedGenerics := [:];
   AllLocalLoaded := false;
   AllStandardLoaded := false;
+  FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   if Prog.Optimize or Prog.Debugging or ((Units.Standard.Length() = 0) and (Units.Local.Length() =
     0))

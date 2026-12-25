@@ -295,6 +295,27 @@ Measured with the published compiler in isolated `--cache-dir` directories (warm
 
 Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `TaskFailureReportsTheCallAcrossTemporaryRoots` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
 
+### Step 6b status (flat relocation arrays, single-pass `.fpunit` handoff, and targeted generic lookup)
+
+- Replaced per-relocation heap-allocated `LinkEntry` records on `UnitObject.RoutineObject.Links` with a flat unboxed `array of int64` (`Site`, `Kind`, `Ref` triples) across [unitobject.fpas](../../../src/fpas/compiler/compiler/ssa/unitobject.fpas), [builder.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/builder.fpas), and [link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas) without changing the wire format.
+- Retained verified `SectionCode` slices in memory during `Analysis.CheckNativeTarget` ([fpunit.fpas](../../../src/fpas/compiler/compiler/workspace/fpunit.fpas), [analysis.fpas](../../../src/fpas/compiler/compiler/analysis.fpas), [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas), [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas)) so dev codegen skips a second disk read per local `.fpunit` while `fpas check` retains nothing.
+- Narrowed fallback bundle loading in `LookupPrebuilt` ([objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas)) by skipping uncached iterator cursor helpers, checking the generic's declaring unit first, and skipping `AllStandardLoaded` when a `g:Std.*` specialization references a non-`Std.` type argument.
+- Cached canonical generic routine keys per slot, fast-pathed routines without local helpers or outgoing calls, and resolved `g:array.createfilled` / `g:array.generate` via `ArrayFactories.Wrapper` in [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas).
+- Published `bin/fpas.exe` (SHA-256 `92559c4db9ca5548452695eb380b3c09e6b3792e6d327d14bc9a08aee57aaa5e`) via `verify.cmd quick` (`57/57` checked).
+
+Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed):
+
+| Metric | Step 0 baseline | After Step 6a | After Step 6b | Change vs Step 6a | Change vs Step 0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `apps/gui-gallery` cold to empty cache | `31,064 ms` | `17,586 ms` | **`17,884 ms`** | `+1.7%` | **`-42.4%`** |
+| `apps/gui-gallery` warm (`--progress=off`) | `8,139 ms` | `3,718 – 3,784 ms` | **`3,518 – 3,562 ms`** | **`-5.4%`** | **`-56.8%`** |
+| `apps/gui-gallery` warm `finish` (`jsonl`) | — | `1,891 ms` | **`1,203 ms`** (`10,355/10,407` reused) | **`-36.4%`** | — |
+| `fpas.fpasproj` cold to empty cache | `42,842 ms` | — | **`29,821 ms`** | — | **`-30.4%`** |
+| `fpas.fpasproj` warm (`--progress=off`) | `8,989 ms` | `5,611 ms` | **`5,247 – 5,273 ms`** | **`-6.5%`** | **`-41.6%`** |
+| `fpas.fpasproj` warm `finish` (`jsonl`) | — | `2,172 ms` | **`1,750 ms`** (`10,258/10,337` reused) | **`-19.4%`** | — |
+
+Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

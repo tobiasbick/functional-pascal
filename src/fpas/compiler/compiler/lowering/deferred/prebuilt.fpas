@@ -16,6 +16,7 @@ uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Entries as Entries;
 uses Compiler.Image.TypeTable as TypeTable;
 uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Intrinsics.ArrayFactories as ArrayFactories;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Metadata.Encoding as ImageWire;
@@ -65,6 +66,7 @@ var LiveCLibsIndexed: int64 := 0;
 var LiveCImportsByKey: dict of string to int64 := [:];
 var LiveCImportsIndexed: int64 := 0;
 var LiveGenericsByKey: dict of string to int64 := [:];
+var LiveGenericKeyBySlot: dict of int64 to string := [:];
 var LiveGenericsIndexed: int64 := 0;
 
 // Install a dev-mode prebuilt routine lookup callback.
@@ -96,6 +98,7 @@ begin
   LiveCImportsByKey := [:];
   LiveCImportsIndexed := 0;
   LiveGenericsByKey := [:];
+  LiveGenericKeyBySlot := [:];
   LiveGenericsIndexed := 0;
 end procedure;
 
@@ -565,6 +568,7 @@ begin
   while LiveGenericsIndexed < Total do
     const Slot: int64 := ArrayList.Get(Generics.RoutineGenericOrder, LiveGenericsIndexed);
     const Key: string := GenericRoutineKey(Generics.RoutineGenericOrigins[Slot]);
+    LiveGenericKeyBySlot[Slot] := Key;
     if not (Key in LiveGenericsByKey) then
       LiveGenericsByKey[Key] := Slot;
     end if;
@@ -599,7 +603,10 @@ begin
     return -1;
   end if;
 
-  SyncLiveGenerics();
+  if LiveGenericsIndexed < ArrayList.Length(Generics.RoutineGenericOrder) then
+    SyncLiveGenerics();
+  end if;
+
   if Name in LiveGenericsByKey then
     return LiveGenericsByKey[Name];
   end if;
@@ -636,6 +643,18 @@ begin
   end if;
 
   const ArgList: array of int64 := ArrayList.Finish(Args);
+  if ((TemplateKey = 'array.createfilled') or (TemplateKey = 'array.generate'))
+    and (ArgList.Length() = 1)
+    and (ImageTypes.TypePart(ArgList[0], 0) = ImageWire.KindCallable)
+  then
+    const Spec: ImageTypes.CallableSignature := ImageTypes.CallableOf(ArgList[0]);
+    if Spec.ParamTypes.Length() = 2 then
+      const Slot: int64 := ArrayFactories.Wrapper(TemplateKey = 'array.generate', ArgList[0]);
+      SyncLiveGenerics();
+      return Slot;
+    end if;
+  end if;
+
   if TemplateKey in Generics.GenericRoutineByKey then
     const TemplateIndex: int64 := Generics.GenericRoutineByKey[TemplateKey];
     const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - TemplateIndex - 1];
@@ -903,8 +922,14 @@ begin
     return None;
   end if;
 
+  if Hit.CalledRoutines.Length() = 0 then
+    ImageRoutines.FinishPrebuiltAt(Slot, DisplayName.ToUtf8Bytes(), Signature, CaptureCount);
+    return Some([]);
+  end if;
+
   var CalleeSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
   ArrayList.Reserve(var CalleeSlots, Hit.CalledRoutines.Length());
+  var HasLocals: boolean := false;
   var SeenLocals: dict of string to boolean := [:];
   var PlannedLocals: ArrayList.Buffer of PlannedLocal := ArrayList.Empty();
   for CalleeName: string in Hit.CalledRoutines do
@@ -915,48 +940,53 @@ begin
     const CalleeSlot: int64 := EnsureLiveRoutine(CalleeName);
     if CalleeSlot >= 0 then
       ArrayList.Append(var CalleeSlots, CalleeSlot);
-    elsif not PlanLocalHelper(
-      OwnerUnit,
-      EnclosingKey,
-      CalleeName,
-      var SeenLocals,
-      var PlannedLocals,
-      var CalleeSlots
-    )
-    then
-      return None;
+    else
+      HasLocals := true;
+      if not PlanLocalHelper(
+        OwnerUnit,
+        EnclosingKey,
+        CalleeName,
+        var SeenLocals,
+        var PlannedLocals,
+        var CalleeSlots
+      )
+      then
+        return None;
+      end if;
     end if;
   end for;
 
-  for LocalItem: PlannedLocal in ArrayList.Finish(PlannedLocals) do
-    const LocalSlot: int64 := ImageRoutines.ReserveFunction();
-    if LocalItem.OwnerUnit <> '' then
-      ImageRoutines.SetObjectUnit([LocalSlot], LocalItem.OwnerUnit, 0);
-    end if;
+  if HasLocals then
+    for LocalItem: PlannedLocal in ArrayList.Finish(PlannedLocals) do
+      const LocalSlot: int64 := ImageRoutines.ReserveFunction();
+      if LocalItem.OwnerUnit <> '' then
+        ImageRoutines.SetObjectUnit([LocalSlot], LocalItem.OwnerUnit, 0);
+      end if;
 
-    if LocalItem.IsGeneric then
-      Generics.RecordRoutineOrigin(LocalSlot, LocalItem.Origin);
-    else
-      ImageRoutines.RecordSlotName(LocalItem.Name, LocalSlot);
-    end if;
+      if LocalItem.IsGeneric then
+        Generics.RecordRoutineOrigin(LocalSlot, LocalItem.Origin);
+      else
+        ImageRoutines.RecordSlotName(LocalItem.Name, LocalSlot);
+      end if;
 
-    const LocalDisplay: string := if LocalItem.IsGeneric
-      and (Strings.IndexOf(LocalItem.Origin.Key, '#c') is Some(_))
-    then
-      'closure'
-    else
-      LocalItem.Name
-    end if;
-    ImageRoutines.FinishPrebuiltAt(
-      LocalSlot,
-      LocalDisplay.ToUtf8Bytes(),
-      LocalItem.Signature,
-      LocalItem.CaptureCount
-    );
-  end for;
+      const LocalDisplay: string := if LocalItem.IsGeneric
+        and (Strings.IndexOf(LocalItem.Origin.Key, '#c') is Some(_))
+      then
+        'closure'
+      else
+        LocalItem.Name
+      end if;
+      ImageRoutines.FinishPrebuiltAt(
+        LocalSlot,
+        LocalDisplay.ToUtf8Bytes(),
+        LocalItem.Signature,
+        LocalItem.CaptureCount
+      );
+    end for;
 
-  if ArrayList.Length(Generics.RoutineGenericOrder) > LiveGenericsIndexed then
-    SyncLiveGenerics();
+    if ArrayList.Length(Generics.RoutineGenericOrder) > LiveGenericsIndexed then
+      SyncLiveGenerics();
+    end if;
   end if;
 
   ImageRoutines.FinishPrebuiltAt(Slot, DisplayName.ToUtf8Bytes(), Signature, CaptureCount);
@@ -1017,8 +1047,11 @@ begin
     return None;
   end if;
 
-  const GenOrigin: Generics.GenericOrigin := Generics.RoutineGenericOrigins[Slot];
-  const CanonicalName: string := GenericRoutineKey(GenOrigin);
+  const CanonicalName: string := if Slot in LiveGenericKeyBySlot then
+    LiveGenericKeyBySlot[Slot]
+  else
+    GenericRoutineKey(Generics.RoutineGenericOrigins[Slot])
+  end if;
   const Reserved: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
   const Signature: int64 := ImageTypes.SignatureWithModes(
     Reserved.ResultType,

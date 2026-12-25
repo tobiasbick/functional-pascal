@@ -348,83 +348,88 @@ begin
     return false;
   end if;
 
-  for Link: UnitObject.LinkEntry in Obj.Links do
-    if (Link.Site < 0) or (Link.Site + 4 > Obj.Code.Length()) then
+  var At: int64 := 0;
+  while At + 2 < Obj.Links.Length() do
+    const LinkSite: int64 := Obj.Links[At];
+    const LinkKind: int64 := Obj.Links[At + 1];
+    const LinkRef: int64 := Obj.Links[At + 2];
+    At := At + 3;
+    if (LinkSite < 0) or (LinkSite + 4 > Obj.Code.Length()) then
       return false;
     end if;
 
-    case cast Link.Kind as uint64 of
+    case cast LinkKind as uint64 of
       when Code.TargetData:
-        if (Link.Ref < 0) or (Link.Ref >= Obj.Code.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Obj.Code.Length()) then
           return false;
         end if;
       when Code.TargetString:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.Strings.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.Strings.Length()) then
           return false;
         end if;
       when Code.TargetTypeTable:
-        if Link.Ref <> 0 then
+        if LinkRef <> 0 then
           return false;
         end if;
       when Code.TargetFunction, Code.TargetCallback:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.Names.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.Names.Length()) then
           return false;
         end if;
 
-        if ResolveRoutineName(Bundle.Names[Link.Ref]) = Code.Missing then
+        if ResolveRoutineName(Bundle.Names[LinkRef]) = Code.Missing then
           return false;
         end if;
       when Code.TargetTypeSelector, Code.TargetTypeId32:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.TypeKeys.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.TypeKeys.Length()) then
           return false;
         end if;
 
-        if ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]) = Code.Missing then
+        if ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]) = Code.Missing then
           return false;
         end if;
       when Code.TargetGlobalData:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.Globals.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.Globals.Length()) then
           return false;
         end if;
 
-        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[Link.Ref]);
+        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
         if (GlobalIdx = Code.Missing)
           or (Code.Slot(State, Code.GlobalSlots, GlobalIdx) = Code.Missing)
         then
           return false;
         end if;
       when Code.TargetSymbolCache:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.CImports.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.CImports.Length()) then
           return false;
         end if;
 
-        if ResolveCImportKey(Prog, Bundle.CImports[Link.Ref]) = Code.Missing then
+        if ResolveCImportKey(Prog, Bundle.CImports[LinkRef]) = Code.Missing then
           return false;
         end if;
       when Code.TargetCLibrary:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.CLibraries.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.CLibraries.Length()) then
           return false;
         end if;
 
-        if ResolveCLibraryKey(Prog, Bundle.CLibraries[Link.Ref]) = Code.Missing then
+        if ResolveCLibraryKey(Prog, Bundle.CLibraries[LinkRef]) = Code.Missing then
           return false;
         end if;
       when Code.TargetImport:
-        if (Link.Ref < 0) or (cast Link.Ref as uint64 >= Imports.Count) then
+        if (LinkRef < 0) or (cast LinkRef as uint64 >= Imports.Count) then
           return false;
         end if;
       when Code.TargetTrap:
-        if Code.TrapField(cast Link.Ref as uint64) = Code.Missing then
+        if Code.TrapField(cast LinkRef as uint64) = Code.Missing then
           return false;
         end if;
       when Code.TargetRuntimeData, Code.TargetExecutionCells:
-        if Link.Ref < 0 then
+        if LinkRef < 0 then
           return false;
         end if;
       else
         return false;
     end case;
-  end for;
+  end while;
 
   return true;
 end function;
@@ -460,34 +465,38 @@ begin
   var CImportCount: int64 := 0;
   var CLibCount: int64 := 0;
   var TypeCount: int64 := 0;
-  for Link: UnitObject.LinkEntry in Obj.Links do
-    case cast Link.Kind as uint64 of
+  var At: int64 := 0;
+  while At + 2 < Obj.Links.Length() do
+    const LinkKind: int64 := Obj.Links[At + 1];
+    const LinkRef: int64 := Obj.Links[At + 2];
+    At := At + 3;
+    case cast LinkKind as uint64 of
       when Code.TargetFunction, Code.TargetCallback:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.Names.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.Names.Length()) then
           return RoutineDependencies();
         end if;
 
         CalledCount := CalledCount + 1;
       when Code.TargetGlobalData:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.Globals.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.Globals.Length()) then
           return RoutineDependencies();
         end if;
 
         GlobalCount := GlobalCount + 1;
       when Code.TargetSymbolCache:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.CImports.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.CImports.Length()) then
           return RoutineDependencies();
         end if;
 
         CImportCount := CImportCount + 1;
       when Code.TargetCLibrary:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.CLibraries.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.CLibraries.Length()) then
           return RoutineDependencies();
         end if;
 
         CLibCount := CLibCount + 1;
       when Code.TargetTypeSelector, Code.TargetTypeId32:
-        if (Link.Ref < 0) or (Link.Ref >= Bundle.TypeKeys.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Bundle.TypeKeys.Length()) then
           return RoutineDependencies();
         end if;
 
@@ -495,7 +504,7 @@ begin
       else
         null;
     end case;
-  end for;
+  end while;
 
   var Called: array of string := if CalledCount > 0 then
     array.CreateFilled(CalledCount, '')
@@ -527,27 +536,31 @@ begin
   var IPos: int64 := 0;
   var LPos: int64 := 0;
   var TPos: int64 := 0;
-  for Link: UnitObject.LinkEntry in Obj.Links do
-    case cast Link.Kind as uint64 of
+  At := 0;
+  while At + 2 < Obj.Links.Length() do
+    const LinkKind: int64 := Obj.Links[At + 1];
+    const LinkRef: int64 := Obj.Links[At + 2];
+    At := At + 3;
+    case cast LinkKind as uint64 of
       when Code.TargetFunction, Code.TargetCallback:
-        Called[CPos] := Bundle.Names[Link.Ref];
+        Called[CPos] := Bundle.Names[LinkRef];
         CPos := CPos + 1;
       when Code.TargetGlobalData:
-        Globals[GPos] := Bundle.Globals[Link.Ref];
+        Globals[GPos] := Bundle.Globals[LinkRef];
         GPos := GPos + 1;
       when Code.TargetSymbolCache:
-        CImports[IPos] := Bundle.CImports[Link.Ref];
+        CImports[IPos] := Bundle.CImports[LinkRef];
         IPos := IPos + 1;
       when Code.TargetCLibrary:
-        CLibs[LPos] := Bundle.CLibraries[Link.Ref];
+        CLibs[LPos] := Bundle.CLibraries[LinkRef];
         LPos := LPos + 1;
       when Code.TargetTypeSelector, Code.TargetTypeId32:
-        TypeKeys[TPos] := Bundle.TypeKeys[Link.Ref];
+        TypeKeys[TPos] := Bundle.TypeKeys[LinkRef];
         TPos := TPos + 1;
       else
         null;
     end case;
-  end for;
+  end while;
 
   return RoutineDependencies(
     Valid := true,
@@ -591,20 +604,28 @@ begin
 
   const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
   const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
+  if Obj.Links.Length() = 0 then
+    return PrebuiltInfo(Found := true, Flags := Obj.Flags);
+  end if;
+
   var RoutinesOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
   var GlobalsOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  for Link: UnitObject.LinkEntry in Obj.Links do
-    case cast Link.Kind as uint64 of
+  var At: int64 := 0;
+  while At + 2 < Obj.Links.Length() do
+    const LinkKind: int64 := Obj.Links[At + 1];
+    const LinkRef: int64 := Obj.Links[At + 2];
+    At := At + 3;
+    case cast LinkKind as uint64 of
       when Code.TargetFunction, Code.TargetCallback:
-        if (Link.Ref >= 0) and (Link.Ref < Bundle.Names.Length()) then
-          const Callee: uint64 := ResolveRoutineName(Bundle.Names[Link.Ref]);
+        if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length()) then
+          const Callee: uint64 := ResolveRoutineName(Bundle.Names[LinkRef]);
           if Callee <> Code.Missing then
             ArrayList.Append(var RoutinesOut, Callee);
           end if;
         end if;
       when Code.TargetGlobalData:
-        if (Link.Ref >= 0) and (Link.Ref < Bundle.Globals.Length()) then
-          const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[Link.Ref]);
+        if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length()) then
+          const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
           if GlobalIdx <> Code.Missing then
             ArrayList.Append(var GlobalsOut, GlobalIdx);
           end if;
@@ -612,12 +633,20 @@ begin
       else
         null;
     end case;
-  end for;
+  end while;
 
   return PrebuiltInfo(
     Found := true,
-    Routines := ArrayList.Finish(RoutinesOut),
-    Globals := ArrayList.Finish(GlobalsOut),
+    Routines := if ArrayList.Length(RoutinesOut) > 0 then
+      ArrayList.Finish(RoutinesOut)
+    else
+      []
+    end if,
+    Globals := if ArrayList.Length(GlobalsOut) > 0 then
+      ArrayList.Finish(GlobalsOut)
+    else
+      []
+    end if,
     Flags := Obj.Flags
   );
 end function;
@@ -680,23 +709,28 @@ begin
   Code.SetSlot(State, Code.FunctionOffsets, Routine, Start + cast Obj.EntryOffset as uint64);
   Code.EmitBytes(State, Obj.Code);
 
-  for Link: UnitObject.LinkEntry in Obj.Links do
-    const Site: uint64 := Start + cast Link.Site as uint64;
-    case cast Link.Kind as uint64 of
+  var At: int64 := 0;
+  while At + 2 < Obj.Links.Length() do
+    const LinkSite: int64 := Obj.Links[At];
+    const LinkKind: int64 := Obj.Links[At + 1];
+    const LinkRef: int64 := Obj.Links[At + 2];
+    At := At + 3;
+    const Site: uint64 := Start + cast LinkSite as uint64;
+    case cast LinkKind as uint64 of
       when Code.TargetData:
-        Code.RecordFixup(State, Site, Code.TargetData, Start + cast Link.Ref as uint64);
+        Code.RecordFixup(State, Site, Code.TargetData, Start + cast LinkRef as uint64);
       when Code.TargetFunction, Code.TargetCallback:
         const TargetSlot: uint64 := Stubs.SelectedRoutine(
-          State, ResolveRoutineName(Bundle.Names[Link.Ref])
+          State, ResolveRoutineName(Bundle.Names[LinkRef])
         );
-        Code.RecordFixup(State, Site, cast Link.Kind as uint64, TargetSlot);
+        Code.RecordFixup(State, Site, cast LinkKind as uint64, TargetSlot);
       when Code.TargetString:
-        const Offset: uint64 := InternOutputString(State, Bundle.Strings[Link.Ref]);
+        const Offset: uint64 := InternOutputString(State, Bundle.Strings[LinkRef]);
         Code.RecordFixup(State, Site, Code.TargetData, Offset);
       when Code.TargetImport:
-        Code.RecordFixup(State, Site, Code.TargetImport, cast Link.Ref as uint64);
+        Code.RecordFixup(State, Site, Code.TargetImport, cast LinkRef as uint64);
       when Code.TargetTrap:
-        var Trap: uint64 := cast Link.Ref as uint64;
+        var Trap: uint64 := cast LinkRef as uint64;
         if Serial then
           if Trap = Code.TrapArcAtomicRetain then
             Trap := Code.TrapArcRetain;
@@ -710,7 +744,7 @@ begin
         Code.Put(State, Code.AssertionLayouts, Code.Missing);
         Code.RecordFixup(State, Site, Code.TargetTypeTable, cast 0 as uint64);
       when Code.TargetTypeSelector:
-        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]);
+        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]);
         Code.Put(State, Code.ComparisonDescriptors, Code.Missing);
         Code.RecordFixup(
           State,
@@ -719,10 +753,10 @@ begin
           (TypeId - Program.FirstDescriptor) * cast 8 as uint64
         );
       when Code.TargetTypeId32:
-        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[Link.Ref]);
+        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]);
         Code.RecordFixup(State, Site, Code.TargetTypeId32, TypeId);
       when Code.TargetGlobalData:
-        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[Link.Ref]);
+        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
         const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, GlobalIdx);
         Code.RecordFixup(
           State,
@@ -731,11 +765,11 @@ begin
           Encoding.FrameSize + Slot * cast 8 as uint64
         );
       when Code.TargetSymbolCache:
-        const ImportIdx: uint64 := ResolveCImportKey(Prog, Bundle.CImports[Link.Ref]);
+        const ImportIdx: uint64 := ResolveCImportKey(Prog, Bundle.CImports[LinkRef]);
         Code.Put(State, Code.SymbolCacheCount, cast Prog.CImports.Length() as uint64);
         Code.RecordFixup(State, Site, Code.TargetSymbolCache, ImportIdx);
       when Code.TargetCLibrary:
-        const LibIdx: uint64 := ResolveCLibraryKey(Prog, Bundle.CLibraries[Link.Ref]);
+        const LibIdx: uint64 := ResolveCLibraryKey(Prog, Bundle.CLibraries[LinkRef]);
         Code.RecordFixup(
           State,
           Site,
@@ -743,11 +777,11 @@ begin
           Code.Slot(State, Code.Libraries, LibIdx)
         );
       when Code.TargetRuntimeData, Code.TargetExecutionCells:
-        Code.RecordFixup(State, Site, cast Link.Kind as uint64, cast Link.Ref as uint64);
+        Code.RecordFixup(State, Site, cast LinkKind as uint64, cast LinkRef as uint64);
       else
         return 'unsupported unit object fixup';
     end case;
-  end for;
+  end while;
 
   Trace.Routine(Prog, Routine, 'routine.reused');
   return '';

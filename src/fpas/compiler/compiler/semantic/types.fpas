@@ -75,12 +75,16 @@ end record;
 public type Table = record
   // Interned shapes in 256-entry pages.
   public Pages: array of array of TypeInfo := [];
+  // Bit 0: contains a type parameter (Generic). Bit 1: contains Pending (Open).
+  public FlagPages: array of array of uint8 := [];
   public Count: int64 := 0;
   public Keys: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
-  // Fast integer-keyed caches for plain nominal, one-part, and two-part shapes.
+  // Fast integer-keyed caches for plain nominal, one-part, two-part, and Instance shapes.
   public NominalPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   public UnaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   public BinaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public InstanceUnary: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public InstanceBinary: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   // Scalar IDs follow first-use order within this table.
   public Scalars: dict of string to int64 := [:];
 end record;
@@ -246,6 +250,7 @@ end function;
 
 const UnknownType: TypeInfo := TypeInfo(Tag := Kind.Unknown);
 const BlankTypePage: array of TypeInfo := array.CreateFilled(256, UnknownType);
+const BlankFlagPage: array of uint8 := array.CreateFilled(256, cast 0 as uint8);
 
 // Return the existing or newly added ID for Shape in Store.
 public function Intern(var Store: Table; Shape: TypeInfo): int64;
@@ -276,6 +281,35 @@ begin
             return Existing;
           end if;
         end if;
+      end if;
+    elsif (Shape.Tag = Kind.Instance) and (Shape.Declaration >= 0) then
+      if (Shape.Parts.Length() = 1) and (Shape.Declaration < 2147483648)
+        and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 2147483648)
+      then
+        FastKind := 5;
+        FastKey := (Shape.Declaration shl 31) or Shape.Parts[0];
+        case Maps.TryGet(Store.InstanceUnary, FastKey) of
+          when Some(const Existing: int64):
+            if Store.Pages[Existing shr 8][Existing and 255].Name = Shape.Name then
+              return Existing;
+            end if;
+          when None:
+            null;
+        end case;
+      elsif (Shape.Parts.Length() = 2) and (Shape.Declaration < 2097152)
+        and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 2097152)
+        and (Shape.Parts[1] >= 0) and (Shape.Parts[1] < 2097152)
+      then
+        FastKind := 6;
+        FastKey := (Shape.Declaration shl 42) or (Shape.Parts[0] shl 21) or Shape.Parts[1];
+        case Maps.TryGet(Store.InstanceBinary, FastKey) of
+          when Some(const Existing: int64):
+            if Store.Pages[Existing shr 8][Existing and 255].Name = Shape.Name then
+              return Existing;
+            end if;
+          when None:
+            null;
+        end case;
       end if;
     elsif (Shape.Name = '') and (Shape.Declaration < 0) then
       if (Shape.Parts.Length() = 1) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4294967296) then
@@ -313,6 +347,10 @@ begin
         Maps.Set(var Store.NominalPlain, FastKey, Existing);
       elsif (FastKind = 4) and not (Shape.Name in Store.Scalars) then
         Store.Scalars[Shape.Name] := Existing;
+      elsif FastKind = 5 then
+        Maps.Set(var Store.InstanceUnary, FastKey, Existing);
+      elsif FastKind = 6 then
+        Maps.Set(var Store.InstanceBinary, FastKey, Existing);
       end if;
 
       return Existing;
@@ -323,9 +361,28 @@ begin
   const Page: int64 := Id shr 8;
   if Page >= Store.Pages.Length() then
     Store.Pages := Store.Pages + [BlankTypePage];
+    Store.FlagPages := Store.FlagPages + [BlankFlagPage];
   end if;
 
+  var Flags: uint8 := cast 0 as uint8;
+  if Shape.Tag = Kind.TypeParameter then
+    Flags := Flags or cast 1 as uint8;
+  end if;
+
+  if Id = Pending then
+    Flags := Flags or cast 2 as uint8;
+  end if;
+
+  for Part: int64 in Shape.Parts do
+    if Part = Pending then
+      Flags := Flags or cast 2 as uint8;
+    elsif (Part > 0) and (Part < Store.Count) then
+      Flags := Flags or Store.FlagPages[Part shr 8][Part and 255];
+    end if;
+  end for;
+
   Store.Pages[Page][Id and 255] := Shape;
+  Store.FlagPages[Page][Id and 255] := Flags;
   Store.Count := Id + 1;
   Maps.Set(var Store.Keys, Identity, Id);
   if FastKind = 1 then
@@ -336,6 +393,10 @@ begin
     Maps.Set(var Store.NominalPlain, FastKey, Id);
   elsif (FastKind = 4) and not (Shape.Name in Store.Scalars) then
     Store.Scalars[Shape.Name] := Id;
+  elsif FastKind = 5 then
+    Maps.Set(var Store.InstanceUnary, FastKey, Id);
+  elsif FastKind = 6 then
+    Maps.Set(var Store.InstanceBinary, FastKey, Id);
   end if;
 
   return Id;
@@ -518,34 +579,21 @@ end function;
 // Report whether Id is unresolved or contains an unresolved component.
 public function Open(Store: Table; Id: int64): boolean;
 begin
-  if Id = Pending then
-    return true;
+  if (Id <= Pending) or (Id >= Store.Count) then
+    return Id = Pending;
   end if;
 
-  for Part: int64 in Read(Store, Id).Parts do
-    if Open(Store, Part) then
-      return true;
-    end if;
-  end for;
-
-  return false;
+  return (Store.FlagPages[Id shr 8][Id and 255] and cast 2 as uint8) <> cast 0 as uint8;
 end function;
 
 // Report whether Id is a type parameter or contains one.
 public function Generic(Store: Table; Id: int64): boolean;
 begin
-  const Shape: TypeInfo := Read(Store, Id);
-  if Shape.Tag = Kind.TypeParameter then
-    return true;
+  if (Id <= Pending) or (Id >= Store.Count) then
+    return false;
   end if;
 
-  for Part: int64 in Shape.Parts do
-    if Generic(Store, Part) then
-      return true;
-    end if;
-  end for;
-
-  return false;
+  return (Store.FlagPages[Id shr 8][Id and 255] and cast 1 as uint8) <> cast 0 as uint8;
 end function;
 
 // Return the structural type kind for syntax Tag, or Unknown for other nodes.

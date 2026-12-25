@@ -212,6 +212,7 @@ stamp_matches("${std_lib_stamp}" "${std_lib_key}" std_lib_current)
 if(NOT DISTRIBUTION AND FAST_PUBLISH)
     message(STATUS "Skipping prebuilt standard library archive std.fplib (FAST_PUBLISH=ON)")
 elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.fplib" OR NOT std_lib_current)
+    remove_published_file("${bin}/std" "std.fplib")
     message(STATUS "Building std.fplib with the published compiler")
     execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
         --progress off runtime std-lib "${bin}/std/std.fplib"

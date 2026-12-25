@@ -109,10 +109,58 @@ bin/fpas profile self --sample --format json --limit 50 --output .temp-data/memo
 
 ### Pre-B1 actions from Step B0
 
-1. Fix the exact-mode `fpas profile self` timeout (`FP0002`) so per-routine allocation counts work before Step B1.
-2. Apply two clear cold wins (over 3 percent) before structural table rewrites:
-   - Remove the quadratic `Children := Children + [Resolved]` append in `Compiler.Semantic.Types.Generics.Substitute` ([generics.fpas](../../../src/fpas/compiler/compiler/semantic/types/generics.fpas)).
-   - Reduce `Types.Key` and `FormatDecimal` formatting work in [types.fpas](../../../src/fpas/compiler/compiler/semantic/types.fpas).
+Status: **done on Windows x86-64** (Linux x86-64 verification pending).
+
+1. **Exact-mode `fpas profile self` timeout (`FP0002`) fixed:**
+   When `Stacks.RecordChain` in [stacks.fpas](../../../src/fpas/runtime/native/runtime/profile/stacks.fpas) reached its 65,536-row cap, or `Metrics.TrackNativeAlloc` in [metrics.fpas](../../../src/fpas/runtime/native/runtime/profile/metrics.fpas) reached 1,048,576 rows, both kept inserting past the 70 percent load factor until every probe scanned the entire table.
+   A `CanInsert` guard stops new insertions once `Grow` fails while keeping existing-entry updates intact.
+   Exact-mode `fpas profile self` now completes with zero dropped routines and lines: `edit-loop-bench` in `38 s`, `gui-gallery` in `~3m50s` (`gui-exact.json`), and `fpas.fpasproj` in `184.8 s` wall (`fpas-exact.json`).
+2. **Step 3 type interning and `Generics.Substitute` pass applied:**
+   - Added 2-bit `FlagPages` (`Generic` and `Open`) and integer-keyed `InstanceUnary` / `InstanceBinary` fast paths to [types.fpas](../../../src/fpas/compiler/compiler/semantic/types.fpas), making `Types.Generic` and `Types.Open` O(1) without record reads.
+   - Added an O(1) non-generic early exit and lazy copy-on-change `Parts` update in `Generics.Substitute` ([generics.fpas](../../../src/fpas/compiler/compiler/semantic/types/generics.fpas)).
+   - Sampled before/after comparison:
+     - `gui-gallery`: `allocations` dropped `-5.9%` (`30,642,488 -> 28,833,172`) and `allocatedBytes` dropped `-3.0%` (`3.93 GB -> 3.81 GB`). That run experienced transient host load across every phase (`wallMs 21.4 s -> 37.4 s`, `loweringSsa +72.7%`).
+     - `fpas.fpasproj`: `activeMs` dropped `-4.6%` (`27,017.0 ms -> 25,763.7 ms`) and `loweringSsa` dropped `-27.3%` (`10,917.8 ms -> 7,932.8 ms`); `wallMs` stayed near baseline (`31,483.8 ms -> 31,941.3 ms`).
+
+### Exact top 15 allocators (`gui-exact.json`, `28.83 M` allocs, `0` dropped routines/lines)
+
+| # | Routine | Source | `allocations` | `allocatedBytes` | `selfMs` | Top caller |
+| ---: | --- | --- | ---: | ---: | ---: | --- |
+| 1 | `array.createfilled` | `linkedhashmap.fpas:17` | `1,505,804` | `214.0 MB` | `2,692.6` | `Compiler.Syntax.Pool.Selectors` |
+| 2 | `Compiler.Semantic.Types.Generics.Substitute` | `generics.fpas:116` | `1,411,871` | `167.9 MB` | `4,690.4` | `Compiler.Semantic.Rules.Instances.Descend` |
+| 3 | `Std.Text.Utf8.DecodeSlice` | `utf8.fpas:117` | `1,357,719` | `120.5 MB` | `2,914.7` | `Std.Text.Format.Integers.Unsigned64` |
+| 4 | `array.createfilled` | `builtins.fpas:227` | `1,332,438` | `153.6 MB` | `1,845.1` | `Std.Collections.ArrayList.Append<17,>` |
+| 5 | `Std.Text.Format.Integers.Unsigned64` | `integers.fpas:44` | `1,143,186` | `106.7 MB` | `2,430.4` | `Std.Text.Format.Integers.Signed64` |
+| 6 | `array.createfilled` | `deadcodeelimination.fpas:139` | `798,730` | `98.3 MB` | `994.3` | `Std.Collections.ArrayList.Append<1457,>` |
+| 7 | `Std.Text.Builder.Finish` | `builder.fpas:36` | `778,784` | `76.0 MB` | `1,291.2` | `Compiler.Semantic.Types.Key` |
+| 8 | `Compiler.Semantic.Types.Key` | `types.fpas:169` | `733,770` | `63.3 MB` | `2,878.1` | `Compiler.Semantic.Types.Intern` |
+| 9 | `Compiler.Image.SsaLowerOps.Operation` | `ssalowerops.fpas:139` | `581,355` | `71.9 MB` | `1,814.0` | `Compiler.Image.SsaLower.Emit` |
+| 10 | `array.createfilled` | `deadcodeelimination.fpas:306` | `542,829` | `97.2 MB` | `1,103.3` | `Std.Collections.ArrayList.Append<10,>` |
+| 11 | `array.createfilled` | `planner.fpas:290` | `373,244` | `39.0 MB` | `525.8` | `Compiler.Ssa.Ownership.Planner.Blocks` |
+| 12 | `Compiler.Backend.X64.Machine.Select.Instruction` | `select.fpas:210` | `356,065` | `62.7 MB` | `1,869.6` | `Compiler.Backend.X64.Machine.Select.Block` |
+| 13 | `Compiler.Semantic.Expressions.Visit` | `expressions.fpas:344` | `350,220` | `39.2 MB` | `1,170.8` | `Compiler.Semantic.Expressions.Visitor.Visit` |
+| 14 | `array.createfilled` | `planner.fpas:349` | `349,481` | `31.9 MB` | `403.8` | `Compiler.Ssa.Ownership.Planner.Instruction` |
+| 15 | `Compiler.Ssa.Build.closure` | `build.fpas:485` | `333,755` | `50.7 MB` | `2,368.6` | `Compiler.Ssa.Build.Construct` |
+
+### Exact top 15 allocators (`fpas-exact.json`, `34.21 M` allocs, `0` dropped routines/lines)
+
+| # | Routine | Source | `allocations` | `allocatedBytes` | `selfMs` | Top caller |
+| ---: | --- | --- | ---: | ---: | ---: | --- |
+| 1 | `array.createfilled` | `linkedhashmap.fpas:17` | `1,381,218` | `188.4 MB` | `1,880.9` | `Compiler.Syntax.Pool.Selectors` |
+| 2 | `Compiler.Semantic.Expressions.Visit` | `expressions.fpas:344` | `1,219,101` | `136.5 MB` | `2,424.7` | `Compiler.Semantic.Expressions.Visitor.Visit` |
+| 3 | `array.createfilled` | `deadcodeelimination.fpas:139` | `977,018` | `118.0 MB` | `2,075.8` | `Std.Collections.ArrayList.Append<1457,>` |
+| 4 | `Compiler.Semantic.Expressions.Dispatch` | `expressions.fpas:240` | `833,765` | `95.0 MB` | `1,664.1` | `Compiler.Semantic.Expressions.Visit` |
+| 5 | `Compiler.Syntax.Links.BuildNode` | `links.fpas:319` | `801,510` | `117.8 MB` | `543.7` | `Compiler.Syntax.Links.Freeze` |
+| 6 | `Compiler.Image.SsaLowerOps.Operation` | `ssalowerops.fpas:139` | `640,376` | `79.8 MB` | `1,292.3` | `Compiler.Image.SsaLower.Emit` |
+| 7 | `array.createfilled` | `deadcodeelimination.fpas:306` | `595,445` | `105.5 MB` | `655.5` | `Std.Collections.ArrayList.Append<10,>` |
+| 8 | `Compiler.Semantic.Model.SetExpression` | `model.fpas:491` | `516,485` | `126.3 MB` | `1,055.6` | `Compiler.Semantic.Expressions.Visit` |
+| 9 | `Compiler.Semantic.Expressions.Calls.ReadArguments` | `calls.fpas:33` | `498,481` | `59.9 MB` | `734.3` | `Compiler.Semantic.Expressions.Calls.ReadCall` |
+| 10 | `Compiler.Source.Scanner.Tokens.Read` | `tokens.fpas:122` | `496,904` | `43.0 MB` | `1,692.2` | `Compiler.Syntax.Cursor.Advance` |
+| 11 | `array.createfilled` | `planner.fpas:290` | `485,182` | `49.7 MB` | `684.0` | `Compiler.Ssa.Ownership.Planner.Blocks` |
+| 12 | `Compiler.Syntax.Expressions.Postfix` | `expressions.fpas:335` | `439,452` | `49.2 MB` | `677.2` | `Compiler.Syntax.Expressions.Prefix` |
+| 13 | `Std.Text.Utf8.DecodeSlice` | `utf8.fpas:117` | `418,303` | `37.8 MB` | `379.1` | `Std.Text.Format.Integers.Unsigned64` |
+| 14 | `Compiler.Backend.X64.Machine.Select.Instruction` | `select.fpas:210` | `409,405` | `72.1 MB` | `2,270.2` | `Compiler.Backend.X64.Machine.Select.Block` |
+| 15 | `Compiler.Semantic.Scopes.Reference` | `scopes.fpas:420` | `405,024` | `47.0 MB` | `707.9` | `Compiler.Semantic.Expressions.Members.Name` |
 
 ## Step B1: Flat tables for hot records
 

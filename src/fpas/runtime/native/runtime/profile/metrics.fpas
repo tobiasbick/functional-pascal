@@ -437,10 +437,13 @@ begin
 
   Cap := Mem.LoadU64(Desc, cast 8 as uint64);
   const Used: uint64 := Mem.LoadU64(Desc, cast 24 as uint64);
-  if ((Used + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64)
-    and GrowNativeTable(Desc, Cap)
-  then
-    Cap := Mem.LoadU64(Desc, cast 8 as uint64);
+  var CanInsert: boolean := true;
+  if (Used + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64 then
+    if GrowNativeTable(Desc, Cap) then
+      Cap := Mem.LoadU64(Desc, cast 8 as uint64);
+    else
+      CanInsert := false;
+    end if;
   end if;
   const Rows: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
   const Mask: uint64 := Cap - cast 1 as uint64;
@@ -458,6 +461,10 @@ begin
         FirstTomb := Slot;
       end if;
     elsif Key = cast 0 as uint64 then
+      if not CanInsert and (FirstTomb = Mem.NullAddress) then
+        return;
+      end if;
+
       const Target: Mem.Address := if FirstTomb <> Mem.NullAddress then
         FirstTomb
       else

@@ -43,6 +43,7 @@ Offer the shared GUI frame as an optional layer. Preserve the sprite controls in
    Keep press and release with the same owner. Clear capture on focus loss.
 2. Resolve pointer targets against the last displayed frame. Keep GUI points independent of camera transforms and scene scaling.
    Treat `cui_wants_mouse` and `cui_wants_keyboard` as hints. Track modal state and capture explicitly.
+   Evaluate `cui_dispatch_input` with a route callback for this order before writing a separate router.
 3. Translate accepted GUI messages to ordered game commands. Keep CUI state out of simulation snapshots and replays.
    A GUI timer can redraw a paused game without advancing the simulation.
 4. Commit new input geometry only after [successful presentation](../../../src/fpas/std/game/loop/desktop/presentation.fpas).

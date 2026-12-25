@@ -9,6 +9,10 @@ Use [Std.Ui.Window](../../pascal/std/ui/window.md) for every native FPAS window 
 Keep CUI for widgets, layout, fonts, drawing commands and software rendering.
 Remove the CUI app layer from the published SDK.
 
+FPAS owns the event loop. CUI receives input, builds the frame and returns drawing commands.
+CUI never waits, never reads the native window and never presents.
+The GUI reacts to CUI through widget messages, redraw and timer requests, and [platform callbacks](host.md#handle-cui-callbacks).
+
 Desktop applications keep calling `Gui.Run` or `Gui.RunWithSubscriptions`.
 Games can draw the same views in their own window.
 Each window has one event loop, one owner thread and one presenter.
@@ -55,5 +59,7 @@ See [renderer selection](rendering.md#renderer-selection) for explicit requests 
 
 - Record any change to public options, desktop capabilities or application requirements before phase 4.
   Keep the existing behavior until each change has a decision and a test.
+- Confirm the [cached clipboard](window.md#read-the-clipboard) with tests on X11 and Wayland.
+  If it gives stale pastes, propose an asynchronous paste request for CUI upstream.
 
 The migration needs no language changes. Obtain approval before adding a third-party DLL.

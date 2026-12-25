@@ -113,24 +113,40 @@ end function;
 // Substitute inferred type arguments through nested type components without emitting specializations.
 public function Substitute(var State: Model.WorkspaceSemantics; Id: int64; Bound: Arguments): int64;
 begin
+  if Bound.TypesByParameter.Length() = 0 then
+    return Id;
+  end if;
+
+  if not Types.Generic(State.TypeTable, Id) then
+    return Id;
+  end if;
+
   if Id in Bound.TypesByParameter then
     return Bound.TypesByParameter[Id];
   end if;
 
-  if Bound.TypesByParameter.Length() = 0 then
-    return Id;
-  end if;
   var Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
   if Shape.Parts.Length() = 0 then
     return Id;
   end if;
+
+  const Parts: array of int64 := Shape.Parts;
+  var Changed: boolean := false;
   var Children: array of int64 := [];
-  for Part: int64 in Shape.Parts do
+  for Slot: int64 := 0 to Parts.Length() - 1 do
+    const Part: int64 := Parts[Slot];
     const Resolved: int64 := Substitute(var State, Part, Bound);
-    Children := Children + [Resolved];
+    if Resolved <> Part then
+      if not Changed then
+        Changed := true;
+        Children := Parts;
+      end if;
+
+      Children[Slot] := Resolved;
+    end if;
   end for;
 
-  if Children = Shape.Parts then
+  if not Changed then
     return Id;
   end if;
 

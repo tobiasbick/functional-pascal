@@ -170,10 +170,13 @@ begin
 
   Cap := Capacity(TableAddr);
   const Taken: uint64 := Mem.LoadU64(TableAddr, cast 16 as uint64);
-  if ((Taken + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64)
-    and Grow(TableAddr, Cap)
-  then
-    Cap := Capacity(TableAddr);
+  var CanInsert: boolean := true;
+  if (Taken + cast 1 as uint64) * cast 10 as uint64 >= Cap * cast 7 as uint64 then
+    if Grow(TableAddr, Cap) then
+      Cap := Capacity(TableAddr);
+    else
+      CanInsert := false;
+    end if;
   end if;
   const Rows: Mem.Address := Mem.LoadAddress(TableAddr, cast 0 as uint64);
   const Mask: uint64 := Cap - cast 1 as uint64;
@@ -186,6 +189,10 @@ begin
       cast 24 as uint64
     ) and cast 4294967295 as uint64;
     if ExistingDepth = cast 0 as uint64 then
+      if not CanInsert then
+        return false;
+      end if;
+
       Mem.StoreU64(Entry, cast 0 as uint64, Hash);
       Mem.StoreU64(Entry, cast 8 as uint64, Delta);
       Mem.StoreU64(Entry, cast 16 as uint64, cast 1 as uint64);

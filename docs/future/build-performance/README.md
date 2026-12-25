@@ -79,10 +79,10 @@ The backend reuses 99.5 percent (`gui-gallery`) and 99.2 percent (`fpas.fpasproj
 
 Work in this order:
 
-1. Measure and harden the baseline: Step A0 (at least three runs, median and spread, and file-redirected JSONL `stderr`) and Step B0.
-2. Stop invalidation cascades for body edits: Step A1 with the [semantic boundary](unit-boundary.md).
-3. Apply the two clear cold wins (over 3 percent in Step B0) in `Compiler.Semantic.Types.Generics.Substitute` and `Compiler.Semantic.Types.Key`.
-4. Fix the exact-mode `fpas profile self` timeout (`FP0002`) before starting Step B1.
+1. Measure and harden the baseline: Step A0 (done on Windows) and Step B0 (done on Windows).
+2. Stop invalidation cascades for body edits: Step A1 with the [semantic boundary](unit-boundary.md) (done on Windows).
+3. Apply the Step 3 type interning and `Generics.Substitute` pass (done on Windows; `gui-gallery` allocations `-5.9%`, `fpas` `activeMs` `-4.6%`).
+4. Fix the exact-mode `fpas profile self` timeout (`FP0002`) (done on Windows; exact top lists recorded in [compiler-memory.md](compiler-memory.md)).
 5. Continue Track A (Steps A2 to A6: unit-level linking) and Track B (Steps B1 to B3: flat tables, wider caller storage, and a value-record proposal if needed).
 
 After each step, record the new numbers in the plan of the track and in the tables on this page.

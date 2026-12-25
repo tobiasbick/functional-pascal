@@ -242,6 +242,29 @@ Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`).
 - Published `bin/fpas.exe` (SHA-256 `f56b1f9aa8ff7d24e746754516b402cb190d3b261743eaa23bfbe172b9f4e09e`) via `verify.cmd quick` (`57/57` checked in `29,906 ms`).
 - Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`, including `UpdatesTransitiveEffectsWithoutCheckingTheConsumerBody`).
 
+### Step 5b status (warm `Prebuilt` profile breakdown)
+
+Measured with a temporary release-built profiler (`.temp-data/step5b/fpas-5b.exe`, reverted after measuring) and standalone `std.fplib`:
+
+| Bucket (warm build) | `apps/gui-gallery` (`finish` ~`3,156 ms`) | `fpas.fpasproj` (`finish` ~`4,813 ms`) |
+| --- | ---: | ---: |
+| Concrete / generic calls | `2,451` / `5,662` | `6,458` / `4,973` |
+| `sigKey` (`SignatureWithModes` + `LiveTypeKey`) | `344 ms` | `233 ms` |
+| `lookup` (`AllLocalLoaded` + `RoutineDeps`) | `484 ms` | `780 ms` |
+| `scalars` (`SyncLiveTypes`, globals, C imports) | `16 ms` | `221 ms` |
+| `callees` (`EnsureLiveRoutine` + `PlanLocalHelper`) | `407 ms` (`localHelper` `204 ms`) | `263 ms` (`localHelper` `0 ms`) |
+| **Total inside `Prebuilt`** | **`1,251 ms`** | **`1,497 ms`** |
+| **Remaining in `finish` (outside `Prebuilt`)** | **`~1,905 ms`** | **`~3,316 ms`** |
+
+Key conclusion:
+
+- Even deleting **all** of `Prebuilt` would only recover `1.25 s` (`gui-gallery`) to `1.50 s` (`fpas.fpasproj`).
+- Over **60% of `finish`** sits **outside `Prebuilt`** inside `Specs.CompileAll` and `Deferred.Drain` (instantiating 5,000+ generic routines and record layouts, `BindTypeArguments`, `TypeSyntax.HeadingFor`, `RestoreGenericSource`, and lowering the remaining missed routines).
+- Closing the gap to `< 2.0 s` warm requires:
+  1. **Direct unit-level linking** from `.fpunit` `SectionCode` and `SectionSpecs` (bypassing generic template re-instantiation for unchanged units).
+  2. **Compact compiler allocation** (arena or value-type records in place of heap-allocated compiler records and the `16.5%` ARC share).
+  3. Building `std.fplib` directly from source in `cmake/bootstrap.cmake` so the three legacy `std` files can be removed.
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

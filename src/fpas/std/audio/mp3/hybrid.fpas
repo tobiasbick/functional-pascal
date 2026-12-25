@@ -115,19 +115,45 @@ begin
   end while;
 end procedure;
 
+const AliasCi: array of float64 := [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
+
+function BuildAliasCs(): array of float64;
+begin
+  var Out: array of float64 := array.CreateFilled(8, 0.0);
+  for I: int64 := 0 to 7 do
+    const C: float64 := AliasCi[I];
+    Out[I] := 1.0 / Math.Sqrt(1.0 + C * C);
+  end for;
+
+  return Out;
+end function;
+
+function BuildAliasCa(): array of float64;
+begin
+  var Out: array of float64 := array.CreateFilled(8, 0.0);
+  for I: int64 := 0 to 7 do
+    const C: float64 := AliasCi[I];
+    Out[I] := C / Math.Sqrt(1.0 + C * C);
+  end for;
+
+  return Out;
+end function;
+
+const AliasCs: array of float64 := BuildAliasCs();
+const AliasCa: array of float64 := BuildAliasCa();
+
 procedure Alias(Count: int64; var Values: array of float64);
 begin
-  const Ci: array of float64 := [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
   for I: int64 := 0 to 7 do
-    const C: float64 := Ci[I];
-    const Scale: float64 := 1.0 / Math.Sqrt(1.0 + C * C);
+    const Cs: float64 := AliasCs[I];
+    const Ca: float64 := AliasCa[I];
     for Band: int64 := 1 to Count - 1 do
       const Lo: int64 := Band * 18 - 1 - I;
       const Hi: int64 := Band * 18 + I;
       const A: float64 := Values[Lo];
       const B: float64 := Values[Hi];
-      Values[Lo] := (A - B * C) * Scale;
-      Values[Hi] := (B + A * C) * Scale;
+      Values[Lo] := A * Cs - B * Ca;
+      Values[Hi] := B * Cs + A * Ca;
     end for;
   end for;
 end procedure;

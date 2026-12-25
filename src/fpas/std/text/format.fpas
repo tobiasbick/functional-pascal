@@ -80,35 +80,35 @@ begin
   return Integers.Signed128(Value, BaseValue(Base));
 end function;
 
-// Format uint8 Value in Base. Return the digits with a leading minus for negative values.
+// Format uint8 Value in Base. Return the unsigned digits.
 public function UInt8(Value: uint8; Base: Radix): string;
 ensures (Output: string): Output <> '';
 begin
   return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
 end function;
 
-// Format uint16 Value in Base. Return the digits with a leading minus for negative values.
+// Format uint16 Value in Base. Return the unsigned digits.
 public function UInt16(Value: uint16; Base: Radix): string;
 ensures (Output: string): Output <> '';
 begin
   return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
 end function;
 
-// Format uint32 Value in Base. Return the digits with a leading minus for negative values.
+// Format uint32 Value in Base. Return the unsigned digits.
 public function UInt32(Value: uint32; Base: Radix): string;
 ensures (Output: string): Output <> '';
 begin
   return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
 end function;
 
-// Format uint64 Value in Base. Return the digits with a leading minus for negative values.
+// Format uint64 Value in Base. Return the unsigned digits.
 public function UInt64(Value: uint64; Base: Radix): string;
 ensures (Output: string): Output <> '';
 begin
   return Integers.Unsigned64(Value, BaseValue(Base));
 end function;
 
-// Format uint128 Value in Base. Return the digits with a leading minus for negative values.
+// Format uint128 Value in Base. Return the unsigned digits.
 public function UInt128(Value: uint128; Base: Radix): string;
 ensures (Output: string): Output <> '';
 begin

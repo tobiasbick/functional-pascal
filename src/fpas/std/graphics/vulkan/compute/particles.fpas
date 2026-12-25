@@ -2,9 +2,11 @@
 
 unit Std.Graphics.Vulkan.Compute.Particles;
 
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Compute as Compute;
 uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
+uses Std.Graphics.Vulkan.Compute.Particles.Model as ParticlesModel;
 uses Std.Graphics.Vulkan.Compute.Shaders as Shaders;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Images as Images;
@@ -17,43 +19,17 @@ uses Std.Graphics.Vulkan.Spirv as S;
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 
-// Structure-of-Arrays particle state for auto-vectorized CPU SIMD comparison.
-public type ParticleSoa = record
-  public Px: array of float32 := [];
-  public Py: array of float32 := [];
-  public Vx: array of float32 := [];
-  public Vy: array of float32 := [];
-  public Life: array of float32 := [];
-  public R: array of float32 := [];
-  public G: array of float32 := [];
-  public B: array of float32 := [];
-end record;
+// Re-export pure particle state and CPU stepper types from Particles.Model.
+public type ParticleSoa = ParticlesModel.ParticleSoa;
+
+public type Particle = ParticlesModel.Particle;
+
+public type StepTiming = ParticlesModel.StepTiming;
 
 function ClockNs(): int64;
 begin
   return cast Time.MonotonicNanoseconds().Unwrap() as int64;
 end function;
-
-// 32-byte particle state shared by compute simulation and instanced vertex fetch.
-@C.Layout
-public type Particle = record
-  public Px: float32;
-  public Py: float32;
-  public Vx: float32;
-  public Vy: float32;
-  public Life: float32;
-  public R: float32;
-  public G: float32;
-  public B: float32;
-end record;
-
-// Measurements for one complete offscreen simulation and draw step.
-public type StepTiming = record
-  public FrameNanoseconds: int64 := 0;
-  public GpuNanoseconds: float64 := 0.0;
-  public TransferredBytes: int64 := 0;
-  public PeakDeviceBytes: int64 := 0;
-end record;
 
 // Native Vulkan handles owned by the offscreen particle simulator.
 @C.Layout
@@ -122,176 +98,6 @@ type DrawPush = record
 end record;
 
 @C.Layout
-type ModuleInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Bytes: uint64;
-  Code: option of cpointer of uint32;
-end record;
-
-@C.Layout
-type StageInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Kind: uint32;
-  Module: uint64;
-  Name: option of cpointer of C.Char;
-  Specialization: uint64;
-end record;
-
-@C.Layout
-type VertexBinding = record
-  Slot: uint32;
-  Stride: uint32;
-  Rate: uint32;
-end record;
-
-@C.Layout
-type VertexAttribute = record
-  Location: uint32;
-  Slot: uint32;
-  Format: uint32;
-  Offset: uint32;
-end record;
-
-@C.Layout
-type VertexInputInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  BindingCount: uint32;
-  Bindings: option of cpointer of VertexBinding;
-  AttributeCount: uint32;
-  Attributes: option of cpointer of VertexAttribute;
-end record;
-
-@C.Layout
-type AssemblyInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Topology: uint32;
-  Restart: uint32;
-end record;
-
-@C.Layout
-type ViewportStateInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  ViewportCount: uint32;
-  Viewports: uint64;
-  ScissorCount: uint32;
-  Scissors: uint64;
-end record;
-
-@C.Layout
-type RasterInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  DepthClamp: uint32;
-  Discard: uint32;
-  Polygon: uint32;
-  Cull: uint32;
-  FrontFace: uint32;
-  DepthBias: uint32;
-  ConstantBias: float32;
-  Clamp: float32;
-  Slope: float32;
-  LineWidth: float32;
-end record;
-
-@C.Layout
-type SampleInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Shading: uint32;
-  Minimum: float32;
-  Mask: uint64;
-  Coverage: uint32;
-  AlphaOne: uint32;
-end record;
-
-@C.Layout
-type BlendAttachment = record
-  Enable: uint32;
-  SourceColor: uint32;
-  DestinationColor: uint32;
-  ColorOp: uint32;
-  SourceAlpha: uint32;
-  DestinationAlpha: uint32;
-  AlphaOp: uint32;
-  WriteMask: uint32;
-end record;
-
-@C.Layout
-type BlendStateInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  LogicEnable: uint32;
-  Logic: uint32;
-  Count: uint32;
-  Attachments: option of cpointer of BlendAttachment;
-  Constants: array of float32 length 4;
-end record;
-
-@C.Layout
-type DynamicStateInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  States: option of cpointer of uint32;
-end record;
-
-@C.Layout
-type GraphicsPipelineInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Stages: option of cpointer of StageInfo;
-  Vertices: option of cpointer of VertexInputInfo;
-  Input: option of cpointer of AssemblyInfo;
-  Tessellation: uint64;
-  Viewport: option of cpointer of ViewportStateInfo;
-  Raster: option of cpointer of RasterInfo;
-  Multisample: option of cpointer of SampleInfo;
-  DepthStencil: uint64;
-  Blending: option of cpointer of BlendStateInfo;
-  Dynamic: option of cpointer of DynamicStateInfo;
-  Layout: uint64;
-  Pass: uint64;
-  Subpass: uint32;
-  Parent: uint64;
-  Index: int32;
-end record;
-
-@C.Layout
-type PushRange = record
-  Stages: uint32;
-  Offset: uint32;
-  Size: uint32;
-end record;
-
-@C.Layout
-type LayoutInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Sets: uint64;
-  RangeCount: uint32;
-  Ranges: option of cpointer of PushRange;
-end record;
-
-@C.Layout
 type Viewport = record
   X: float32;
   Y: float32;
@@ -310,24 +116,6 @@ type Scissor = record
 end record;
 
 @C.Layout
-type ImageBarrier = record
-  Tag: uint32;
-  Next: uint64;
-  Source: uint32;
-  Target: uint32;
-  Before: uint32;
-  After: uint32;
-  Family: uint32;
-  Other: uint32;
-  Image: uint64;
-  Aspect: uint32;
-  First: uint32;
-  Count: uint32;
-  Base: uint32;
-  Layers: uint32;
-end record;
-
-@C.Layout
 type MemoryBarrier = record
   Tag: uint32;
   Next: uint64;
@@ -335,28 +123,11 @@ type MemoryBarrier = record
   Target: uint32;
 end record;
 
-@C.Layout
-type ImageCopyRegion = record
-  Offset: uint64;
-  RowLength: uint32;
-  Rows: uint32;
-  Aspect: uint32;
-  Level: uint32;
-  BaseLayer: uint32;
-  Layers: uint32;
-  X: int32;
-  Y: int32;
-  Z: int32;
-  Width: uint32;
-  Height: uint32;
-  Depth: uint32;
-end record;
-
 type CreateGraphicsPipelines = cpointer of function(
   Device: uint64;
   Cache: uint64;
   Count: uint32;
-  var Info: GraphicsPipelineInfo;
+  var Info: Abi.PipelineInfo;
   Allocator: uint64;
   var Pipeline: uint64
 ): int32;
@@ -412,7 +183,7 @@ type CmdImageBarrier = cpointer of procedure(
   BufCount: uint32;
   BufBarriers: uint64;
   ImgCount: uint32;
-  ImgBarriers: option of cpointer of ImageBarrier
+  ImgBarriers: option of cpointer of Abi.ImageBarrier
 );
 
 type CmdCopyImageToBuffer = cpointer of procedure(
@@ -421,7 +192,7 @@ type CmdCopyImageToBuffer = cpointer of procedure(
   Layout: uint32;
   DstBuffer: uint64;
   Count: uint32;
-  var Region: ImageCopyRegion
+  var Region: Abi.ImageCopyRegion
 );
 
 type ScopedPair = record
@@ -444,116 +215,29 @@ public function Generate(
 ): array of Particle;
 requires (Count >= 0) and (Width > 8) and (Height > 8);
 begin
-  var Items: array of Particle := array.CreateFilled(Count, Particle());
-  var State: uint32 := if Seed = 0 then
-    cast $12345678 as uint32
-  else
-    Seed
-  end if;
-  const MaxX: float64 := cast (Width - 8) as float64;
-  const MaxY: float64 := cast (Height - 8) as float64;
-  for I: int64 := 0 to Count - 1 do
-    State := State xor (State shl 13);
-    State := State xor (State shr 17);
-    State := State xor (State shl 5);
-    const U0: float64 := (cast (State and $ffff) as float64) / 65536.0;
-    const U1: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
-    State := State xor (State shl 13);
-    State := State xor (State shr 17);
-    State := State xor (State shl 5);
-    const U2: float64 := (cast (State and $ffff) as float64) / 65536.0;
-    const U3: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
-    Items[I] := Particle(
-      Px := cast (4.0 + U0 * MaxX) as float32,
-      Py := cast (4.0 + U1 * MaxY) as float32,
-      Vx := cast ((U2 - 0.5) * 40.0) as float32,
-      Vy := cast ((U3 - 0.5) * 40.0) as float32,
-      Life := cast (1.0 + U0 * 4.0) as float32,
-      R := cast (0.25 + U0 * 0.75) as float32,
-      G := cast (0.25 + U1 * 0.75) as float32,
-      B := cast (0.25 + U2 * 0.75) as float32
-    );
-  end for;
-
-  return Items;
+  return ParticlesModel.Generate(Count, Seed, Width, Height);
 end function;
 
 // Convert an AoS particle array to SoA float32 arrays for auto-vectorized CPU SIMD comparison.
 public function ToSoa(Items: array of Particle): ParticleSoa;
 begin
-  const N: int64 := Items.Length();
-  var Px: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var Py: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var Vx: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var Vy: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var Life: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var R: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var G: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  var B: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
-  for I: int64 := 0 to N - 1 do
-    const P: Particle := Items[I];
-    Px[I] := P.Px;
-    Py[I] := P.Py;
-    Vx[I] := P.Vx;
-    Vy[I] := P.Vy;
-    Life[I] := P.Life;
-    R[I] := P.R;
-    G[I] := P.G;
-    B[I] := P.B;
-  end for;
-
-  return ParticleSoa(Px := Px, Py := Py, Vx := Vx, Vy := Vy, Life := Life, R := R, G := G, B := B);
+  return ParticlesModel.ToSoa(Items);
 end function;
 
 // Auto-vectorizable CPU SoA float32 step matching Shaders.ParticleStep identically.
 public procedure StepCpuSoa(var State: ParticleSoa; Dt: float32; Gravity: float32);
+requires (State.Py.Length() = State.Px.Length())
+  and (State.Vx.Length() = State.Px.Length())
+  and (State.Vy.Length() = State.Px.Length())
+  and (State.Life.Length() = State.Px.Length());
 begin
-  const N: int64 := State.Px.Length();
-  const Dv: float32 := Gravity * Dt;
-  var Px: array of float32 := State.Px;
-  var Py: array of float32 := State.Py;
-  const Vx: array of float32 := State.Vx;
-  var Vy: array of float32 := State.Vy;
-  var Life: array of float32 := State.Life;
-  for I: int64 := 0 to N - 1 do
-    Px[I] := Px[I] + Vx[I] * Dt;
-  end for;
-
-  for I: int64 := 0 to N - 1 do
-    Py[I] := Py[I] + Vy[I] * Dt;
-  end for;
-
-  for I: int64 := 0 to N - 1 do
-    Vy[I] := Vy[I] + Dv;
-  end for;
-
-  for I: int64 := 0 to N - 1 do
-    Life[I] := Life[I] - Dt;
-  end for;
-
-  State.Px := Px;
-  State.Py := Py;
-  State.Vy := Vy;
-  State.Life := Life;
+  ParticlesModel.StepCpuSoa(var State, Dt, Gravity);
 end procedure;
 
 // CPU float32 reference step matching Shaders.ParticleStep identically.
 public procedure StepCpu(var Items: array of Particle; Dt: float32; Gravity: float32);
 begin
-  const N: int64 := Items.Length();
-  for I: int64 := 0 to N - 1 do
-    const P: Particle := Items[I];
-    Items[I] := Particle(
-      Px := P.Px + P.Vx * Dt,
-      Py := P.Py + P.Vy * Dt,
-      Vx := P.Vx,
-      Vy := P.Vy + Gravity * Dt,
-      Life := P.Life - Dt,
-      R := P.R,
-      G := P.G,
-      B := P.B
-    );
-  end for;
+  ParticlesModel.StepCpu(var Items, Dt, Gravity);
 end procedure;
 
 function MakeShader(
@@ -575,7 +259,7 @@ begin
   return Resources.Create(
     Data,
     'ShaderModule',
-    ModuleInfo(
+    Abi.ModuleInfo(
       Tag := 16,
       Bytes := cast (Code.Length() * 4) as uint64,
       Code := Some(Words.Address())
@@ -593,12 +277,12 @@ begin
     try Driver.Device(Data, 'vkCreateGraphicsPipelines')
   );
   discard try Driver.Device(Data, 'vkDestroyPipeline');
-  using const Range: C.Block of PushRange := C.Allocate(1);
-  Range.Store(0, PushRange(Stages := 1, Offset := 0, Size := 8));
+  using const Range: C.Block of Abi.PushRange := C.Allocate(1);
+  Range.Store(0, Abi.PushRange(Stages := 1, Offset := 0, Size := 8));
   discard try Resources.Create(
     Data,
     'PipelineLayout',
-    LayoutInfo(Tag := 30, RangeCount := 1, Ranges := Some(Range.Address())),
+    Abi.LayoutInfo(Tag := 30, RangeCount := 1, Ranges := Some(Range.Address())),
     Handles.DrawLayout
   );
 
@@ -618,22 +302,23 @@ begin
   );
 
   using const Name: C.Block of C.Char := C.TextBlock('main');
-  using const Stages: C.Block of StageInfo := C.Allocate(2);
+  using const Stages: C.Block of Abi.StageInfo := C.Allocate(2);
   Stages.Store(
-    0, StageInfo(Tag := 18, Kind := 1, Module := ModSlots.Load(0), Name := Some(Name.Address()))
+    0, Abi.StageInfo(Tag := 18, Kind := 1, Module := ModSlots.Load(0), Name := Some(Name.Address()))
   );
   Stages.Store(
-    1, StageInfo(Tag := 18, Kind := $10, Module := ModSlots.Load(1), Name := Some(Name.Address()))
+    1,
+    Abi.StageInfo(Tag := 18, Kind := $10, Module := ModSlots.Load(1), Name := Some(Name.Address()))
   );
 
-  using const Bindings: C.Block of VertexBinding := C.Allocate(1);
-  Bindings.Store(0, VertexBinding(Slot := 0, Stride := 32, Rate := 1));
-  using const Attributes: C.Block of VertexAttribute := C.Allocate(2);
-  Attributes.Store(0, VertexAttribute(Location := 0, Slot := 0, Format := 109, Offset := 0));
-  Attributes.Store(1, VertexAttribute(Location := 1, Slot := 0, Format := 109, Offset := 16));
-  using const Vertices: C.Block of VertexInputInfo := C.Allocate(1);
+  using const Bindings: C.Block of Abi.VertexBinding := C.Allocate(1);
+  Bindings.Store(0, Abi.VertexBinding(Slot := 0, Stride := 32, Rate := 1));
+  using const Attributes: C.Block of Abi.VertexAttribute := C.Allocate(2);
+  Attributes.Store(0, Abi.VertexAttribute(Location := 0, Slot := 0, Format := 109, Offset := 0));
+  Attributes.Store(1, Abi.VertexAttribute(Location := 1, Slot := 0, Format := 109, Offset := 16));
+  using const Vertices: C.Block of Abi.VertexInput := C.Allocate(1);
   Vertices.Store(
-    0, VertexInputInfo(
+    0, Abi.VertexInput(
       Tag := 19,
       BindingCount := 1,
       Bindings := Some(Bindings.Address()),
@@ -641,25 +326,28 @@ begin
       Attributes := Some(Attributes.Address())
     )
   );
-  using const Assembly: C.Block of AssemblyInfo := C.Allocate(1);
-  Assembly.Store(0, AssemblyInfo(Tag := 20, Topology := 4));
-  using const ViewState: C.Block of ViewportStateInfo := C.Allocate(1);
-  ViewState.Store(0, ViewportStateInfo(Tag := 22, ViewportCount := 1, ScissorCount := 1));
-  using const Raster: C.Block of RasterInfo := C.Allocate(1);
-  Raster.Store(0, RasterInfo(Tag := 23, LineWidth := 1.0));
-  using const Samples: C.Block of SampleInfo := C.Allocate(1);
-  Samples.Store(0, SampleInfo(Tag := 24, Count := 1));
-  using const Attach: C.Block of BlendAttachment := C.Allocate(1);
-  Attach.Store(0, BlendAttachment(Enable := 0, WriteMask := 15));
-  using const Blending: C.Block of BlendStateInfo := C.Allocate(1);
-  Blending.Store(0, BlendStateInfo(Tag := 26, Count := 1, Attachments := Some(Attach.Address())));
+  using const Assembly: C.Block of Abi.Assembly := C.Allocate(1);
+  Assembly.Store(0, Abi.Assembly(Tag := 20, Topology := 4));
+  using const ViewState: C.Block of Abi.ViewportState := C.Allocate(1);
+  ViewState.Store(0, Abi.ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
+  using const Raster: C.Block of Abi.Rasterization := C.Allocate(1);
+  Raster.Store(0, Abi.Rasterization(Tag := 23, LineWidth := 1.0));
+  using const Samples: C.Block of Abi.Samples := C.Allocate(1);
+  Samples.Store(0, Abi.Samples(Tag := 24, Count := 1));
+  using const Attach: C.Block of Abi.Blend := C.Allocate(1);
+  Attach.Store(0, Abi.Blend(Enable := 0, WriteMask := 15));
+  using const Blending: C.Block of Abi.BlendState := C.Allocate(1);
+  Blending.Store(
+    0,
+    Abi.BlendState(Tag := 26, Count := 1, Attachments := Some(Attach.Address()))
+  );
   using const States: C.Block of uint32 := C.Allocate(2);
   States.Store(0, 0);
   States.Store(1, 1);
-  using const Dynamic: C.Block of DynamicStateInfo := C.Allocate(1);
-  Dynamic.Store(0, DynamicStateInfo(Tag := 27, Count := 2, States := Some(States.Address())));
+  using const Dynamic: C.Block of Abi.DynamicState := C.Allocate(1);
+  Dynamic.Store(0, Abi.DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
 
-  var PipeInfo: GraphicsPipelineInfo := GraphicsPipelineInfo(
+  var PipeInfo: Abi.PipelineInfo := Abi.PipelineInfo(
     Tag := 28,
     Count := 2,
     Stages := Some(Stages.Address()),
@@ -693,6 +381,13 @@ public function Open(Sim: Simulator): result of (boolean, Model.VulkanError);
 requires (Sim.Count > 0) and (Sim.Width > 0) and (Sim.Height > 0);
 begin
   const Data: Driver.View := Sim.Session.Data;
+  const MaxRange: int64 := cast Sim.DeviceLimits.MaxStorageBufferRange as int64;
+  if (Sim.Count > MaxRange div 32)
+    or ((cast Sim.Height as int64) > (9223372036854775807 div 4) div (cast Sim.Width as int64))
+  then
+    return Error(Model.VulkanError.Unsupported('particle or target buffer exceeds supported size'));
+  end if;
+
   const Bytes: int64 := Sim.Count * 32;
   const PixelBytes: int64 := (cast Sim.Width as int64) * (cast Sim.Height as int64) * 4;
   discard try Compute.DispatchGroups(Sim.Count, Sim.LocalSize, Bytes, Sim.DeviceLimits);
@@ -806,17 +501,6 @@ begin
   end for;
 end procedure;
 
-function ReadParticlesFrom(Address: cpointer of uint8; Count: int64): array of Particle;
-begin
-  var Items: array of Particle := array.CreateFilled(Count, Particle());
-  const Src: cpointer of Particle := C.Assume(C.Erase(Address));
-  for I: int64 := 0 to Count - 1 do
-    Items[I] := C.Load(C.Offset(Src, I));
-  end for;
-
-  return Items;
-end function;
-
 // Upload initial particle state into the active device buffer and wait for completion.
 public function Upload(
   Sim: Simulator;
@@ -929,15 +613,16 @@ begin
     );
     const Cmd: uint64 := C.Load(Data.Buffer);
     const Img: uint64 := C.Load(Sim.Handles.TargetImage.Object);
-    using const Edge: C.Block of ImageBarrier := C.Allocate(1);
+    using const Edge: C.Block of Abi.ImageBarrier := C.Allocate(1);
     Edge.Store(
-      0, ImageBarrier(
-        Tag := 45, Source := $100, Target := $800, Before := 2, After := 6,
-        Family := $ffffffff, Other := $ffffffff, Image := Img, Aspect := 1, Count := 1, Layers := 1
+      0, Abi.ImageBarrier(
+        Tag := 45, SourceAccess := $100, DestinationAccess := $800, Before := 2, After := 6,
+        SourceFamily := $ffffffff, DestinationFamily := $ffffffff, Image := Img,
+        Aspect := 1, Levels := 1, Layers := 1
       )
     );
     Sync(Cmd, $400, $1000, 0, 0, None, 0, 0, 1, Some(Edge.Address()));
-    var Area: ImageCopyRegion := ImageCopyRegion(
+    var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
       Aspect := 1, Layers := 1, Width := Sim.Width, Height := Sim.Height, Depth := 1
     );
     CopyImg(Cmd, Img, 6, C.Load(Sim.Handles.PixelReadback.Object), 1, var Area);

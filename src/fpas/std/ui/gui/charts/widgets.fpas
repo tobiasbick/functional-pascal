@@ -25,7 +25,7 @@ end function;
 
 function Finite(Value: float32): boolean;
 begin
-  return (Value - Value) = 0.0;
+  return Widgets.Finite32(Value);
 end function;
 
 function ValidCount(Count: int64): boolean;

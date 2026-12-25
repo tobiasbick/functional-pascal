@@ -289,10 +289,10 @@ public function Menu(
 public procedure EndMenu(Ui: Raw.Context) external Cui name 'cui_tree_table_menu_end';
 
 // Copy Text to the clipboard of Ui.
-public procedure CopyName(
-  Ui: Raw.Context;
-  Text: cpointer of C.Char
-) external Cui name 'cui_set_clipboard_text';
+public procedure CopyName(Ui: Raw.Context; Text: cpointer of C.Char);
+begin
+  Raw.SetClipboardText(Ui, Text);
+end procedure;
 
 // Prepare Data with Capacity bytes of Text and Count Lines.
 public procedure Init(

@@ -2,715 +2,508 @@
 
 unit Std.Math.Linear;
 
-uses Std.Math as Math;
+uses Std.Math.Linear.Matrices as Mat;
+uses Std.Math.Linear.Quaternions as Q;
+uses Std.Math.Linear.Vectors as V;
 
 // A finite two-dimensional vector or point with `float64` components.
-public type Vector2 = record
-  // Component along the X axis.
-  public X: float64;
-  // Component along the Y axis.
-  public Y: float64;
-end record;
+public type Vector2 = V.Vector2;
 
 // A finite three-dimensional vector or point with `float64` components.
-public type Vector3 = record
-  // Component along the X axis.
-  public X: float64;
-  // Component along the Y axis.
-  public Y: float64;
-  // Component along the Z axis.
-  public Z: float64;
-end record;
+public type Vector3 = V.Vector3;
+
+// A finite four-dimensional vector or homogeneous 3D coordinate with `float64` components.
+public type Vector4 = V.Vector4;
 
 // A 3x3 matrix in row-column order (`M<row><col>`) for column vectors.
-public type Matrix3 = record
-  // Row 0, column 0 entry.
-  public M00: float64;
-  // Row 0, column 1 entry.
-  public M01: float64;
-  // Row 0, column 2 entry.
-  public M02: float64;
-  // Row 1, column 0 entry.
-  public M10: float64;
-  // Row 1, column 1 entry.
-  public M11: float64;
-  // Row 1, column 2 entry.
-  public M12: float64;
-  // Row 2, column 0 entry.
-  public M20: float64;
-  // Row 2, column 1 entry.
-  public M21: float64;
-  // Row 2, column 2 entry.
-  public M22: float64;
-end record;
+public type Matrix3 = Mat.Matrix3;
 
-// Conditioning threshold for the scaled determinant in `Mat3Inverse`.
-const SingularTolerance: float64 := 1.0e-12;
+// A 4x4 matrix in row-column order (`M<row><col>`) for column vectors.
+public type Matrix4 = Mat.Matrix4;
+
+// A quaternion representing a 3D rotation with vector part `(X, Y, Z)` and scalar part `W`.
+public type Quaternion = Q.Quaternion;
 
 // Construct a `Vector2` from `X` and `Y`.
 public function Vec2(X: float64; Y: float64): Vector2;
 begin
-  return Vector2(X := X, Y := Y);
+  return V.Vec2(X, Y);
 end function;
 
 // Return the zero `Vector2` `(0, 0)`.
 public function Vec2Zero(): Vector2;
 begin
-  return Vec2(0.0, 0.0);
+  return V.Vec2Zero();
 end function;
 
 // Return the unit X basis vector `(1, 0)`.
 public function Vec2UnitX(): Vector2;
 begin
-  return Vec2(1.0, 0.0);
+  return V.Vec2UnitX();
 end function;
 
 // Return the unit Y basis vector `(0, 1)`.
 public function Vec2UnitY(): Vector2;
 begin
-  return Vec2(0.0, 1.0);
+  return V.Vec2UnitY();
 end function;
 
 // Return the component-wise sum of `Left` and `Right`.
 public function Add2(Left: Vector2; Right: Vector2): Vector2;
 begin
-  return Vec2(Left.X + Right.X, Left.Y + Right.Y);
+  return V.Add2(Left, Right);
 end function;
 
 // Return the component-wise difference `Left - Right`.
 public function Subtract2(Left: Vector2; Right: Vector2): Vector2;
 begin
-  return Vec2(Left.X - Right.X, Left.Y - Right.Y);
+  return V.Subtract2(Left, Right);
 end function;
 
 // Return `-V`.
-public function Negate2(V: Vector2): Vector2;
+public function Negate2(Item: Vector2): Vector2;
 begin
-  return Vec2(-V.X, -V.Y);
+  return V.Negate2(Item);
 end function;
 
-// Multiply both components of `V` by `Factor`.
-public function Scale2(V: Vector2; Factor: float64): Vector2;
+// Multiply both components of `Item` by `Factor`.
+public function Scale2(Item: Vector2; Factor: float64): Vector2;
 begin
-  return Vec2(V.X * Factor, V.Y * Factor);
+  return V.Scale2(Item, Factor);
 end function;
 
 // Return the dot product of `Left` and `Right`.
 public function Dot2(Left: Vector2; Right: Vector2): float64;
 begin
-  return Left.X * Right.X + Left.Y * Right.Y;
+  return V.Dot2(Left, Right);
 end function;
 
-// Return the squared Euclidean length of `V`.
-public function LengthSquared2(V: Vector2): float64;
+// Return the squared Euclidean length of `Item`.
+public function LengthSquared2(Item: Vector2): float64;
 begin
-  return V.X * V.X + V.Y * V.Y;
+  return V.LengthSquared2(Item);
 end function;
 
-// Return the Euclidean length of `V` without unnecessary overflow or underflow.
-public function Length2(V: Vector2): float64;
+// Return the Euclidean length of `Item` without unnecessary overflow or underflow.
+public function Length2(Item: Vector2): float64;
 begin
-  return Math.Hypot(V.X, V.Y);
+  return V.Length2(Item);
 end function;
 
 // Return the Euclidean distance between `Left` and `Right`.
 public function Distance2(Left: Vector2; Right: Vector2): float64;
 begin
-  return Length2(Subtract2(Right, Left));
+  return V.Distance2(Left, Right);
 end function;
 
-// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize2(V: Vector2): option of Vector2;
+// Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
+public function Normalize2(Item: Vector2): option of Vector2;
 begin
-  const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Abs(V.Y));
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const SX: float64 := V.X / Scale;
-  const SY: float64 := V.Y / Scale;
-  const Len: float64 := Math.Hypot(SX, SY);
-  return Some(Vec2(SX / Len, SY / Len));
+  return V.Normalize2(Item);
 end function;
 
 // Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
 public function Lerp2(Start: Vector2; Finish: Vector2; Weight: float64): Vector2;
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
-  return Vec2(
-    Math.Lerp(Start.X, Finish.X, Weight),
-    Math.Lerp(Start.Y, Finish.Y, Weight)
-  );
+  return V.Lerp2(Start, Finish, Weight);
 end function;
 
 // Construct a `Vector3` from `X`, `Y`, and `Z`.
 public function Vec3(X: float64; Y: float64; Z: float64): Vector3;
 begin
-  return Vector3(X := X, Y := Y, Z := Z);
+  return V.Vec3(X, Y, Z);
 end function;
 
 // Return the zero `Vector3` `(0, 0, 0)`.
 public function Vec3Zero(): Vector3;
 begin
-  return Vec3(0.0, 0.0, 0.0);
+  return V.Vec3Zero();
 end function;
 
 // Return the unit X basis vector `(1, 0, 0)`.
 public function Vec3UnitX(): Vector3;
 begin
-  return Vec3(1.0, 0.0, 0.0);
+  return V.Vec3UnitX();
 end function;
 
 // Return the unit Y basis vector `(0, 1, 0)`.
 public function Vec3UnitY(): Vector3;
 begin
-  return Vec3(0.0, 1.0, 0.0);
+  return V.Vec3UnitY();
 end function;
 
 // Return the unit Z basis vector `(0, 0, 1)`.
 public function Vec3UnitZ(): Vector3;
 begin
-  return Vec3(0.0, 0.0, 1.0);
+  return V.Vec3UnitZ();
 end function;
 
 // Return the component-wise sum of `Left` and `Right`.
 public function Add3(Left: Vector3; Right: Vector3): Vector3;
 begin
-  return Vec3(Left.X + Right.X, Left.Y + Right.Y, Left.Z + Right.Z);
+  return V.Add3(Left, Right);
 end function;
 
 // Return the component-wise difference `Left - Right`.
 public function Subtract3(Left: Vector3; Right: Vector3): Vector3;
 begin
-  return Vec3(Left.X - Right.X, Left.Y - Right.Y, Left.Z - Right.Z);
+  return V.Subtract3(Left, Right);
 end function;
 
-// Return `-V`.
-public function Negate3(V: Vector3): Vector3;
+// Return `-Item`.
+public function Negate3(Item: Vector3): Vector3;
 begin
-  return Vec3(-V.X, -V.Y, -V.Z);
+  return V.Negate3(Item);
 end function;
 
-// Multiply all components of `V` by `Factor`.
-public function Scale3(V: Vector3; Factor: float64): Vector3;
+// Multiply all components of `Item` by `Factor`.
+public function Scale3(Item: Vector3; Factor: float64): Vector3;
 begin
-  return Vec3(V.X * Factor, V.Y * Factor, V.Z * Factor);
+  return V.Scale3(Item, Factor);
 end function;
 
 // Return the dot product of `Left` and `Right`.
 public function Dot3(Left: Vector3; Right: Vector3): float64;
 begin
-  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z;
+  return V.Dot3(Left, Right);
 end function;
 
 // Return the right-handed cross product `Left x Right`.
 public function Cross3(Left: Vector3; Right: Vector3): Vector3;
 begin
-  return Vec3(
-    Left.Y * Right.Z - Left.Z * Right.Y,
-    Left.Z * Right.X - Left.X * Right.Z,
-    Left.X * Right.Y - Left.Y * Right.X
-  );
+  return V.Cross3(Left, Right);
 end function;
 
-// Return the squared Euclidean length of `V`.
-public function LengthSquared3(V: Vector3): float64;
+// Return the squared Euclidean length of `Item`.
+public function LengthSquared3(Item: Vector3): float64;
 begin
-  return V.X * V.X + V.Y * V.Y + V.Z * V.Z;
+  return V.LengthSquared3(Item);
 end function;
 
-// Return the Euclidean length of `V` scaled to avoid unnecessary overflow or underflow.
-public function Length3(V: Vector3): float64;
+// Return the Euclidean length of `Item` scaled to avoid unnecessary overflow or underflow.
+public function Length3(Item: Vector3): float64;
 begin
-  const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Max(Math.Abs(V.Y), Math.Abs(V.Z)));
-  if Scale = 0.0 then
-    return 0.0;
-  end if;
-
-  const SX: float64 := V.X / Scale;
-  const SY: float64 := V.Y / Scale;
-  const SZ: float64 := V.Z / Scale;
-  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+  return V.Length3(Item);
 end function;
 
 // Return the Euclidean distance between `Left` and `Right`.
 public function Distance3(Left: Vector3; Right: Vector3): float64;
 begin
-  return Length3(Subtract3(Right, Left));
+  return V.Distance3(Left, Right);
 end function;
 
-// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize3(V: Vector3): option of Vector3;
+// Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
+public function Normalize3(Item: Vector3): option of Vector3;
 begin
-  const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Max(Math.Abs(V.Y), Math.Abs(V.Z)));
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const SX: float64 := V.X / Scale;
-  const SY: float64 := V.Y / Scale;
-  const SZ: float64 := V.Z / Scale;
-  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
-  return Some(Vec3(SX / Len, SY / Len, SZ / Len));
+  return V.Normalize3(Item);
 end function;
 
 // Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
 public function Lerp3(Start: Vector3; Finish: Vector3; Weight: float64): Vector3;
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
-  return Vec3(
-    Math.Lerp(Start.X, Finish.X, Weight),
-    Math.Lerp(Start.Y, Finish.Y, Weight),
-    Math.Lerp(Start.Z, Finish.Z, Weight)
-  );
+  return V.Lerp3(Start, Finish, Weight);
 end function;
-
-// Return the 3x3 identity matrix.
-public function Mat3Identity(): Matrix3;
-begin
-  return Matrix3(
-    M00 := 1.0, M01 := 0.0, M02 := 0.0,
-    M10 := 0.0, M11 := 1.0, M12 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0
-  );
-end function;
-
-// Return a 2D homogeneous translation matrix for `Offset`.
-public function Mat3Translation2(Offset: Vector2): Matrix3;
-begin
-  return Matrix3(
-    M00 := 1.0, M01 := 0.0, M02 := Offset.X,
-    M10 := 0.0, M11 := 1.0, M12 := Offset.Y,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0
-  );
-end function;
-
-// Return a 2D counterclockwise rotation matrix for `Angle` in radians.
-public function Mat3Rotation2(Angle: float64): Matrix3;
-begin
-  const C: float64 := Math.Cos(Angle);
-  const S: float64 := Math.Sin(Angle);
-  return Matrix3(
-    M00 := C, M01 := -S, M02 := 0.0,
-    M10 := S, M11 := C, M12 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0
-  );
-end function;
-
-// Return a 2D homogeneous scaling matrix for `Factors`.
-public function Mat3Scale2(Factors: Vector2): Matrix3;
-begin
-  return Matrix3(
-    M00 := Factors.X, M01 := 0.0, M02 := 0.0,
-    M10 := 0.0, M11 := Factors.Y, M12 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0
-  );
-end function;
-
-// Return the transpose of `M`.
-public function Mat3Transpose(M: Matrix3): Matrix3;
-begin
-  return Matrix3(
-    M00 := M.M00, M01 := M.M10, M02 := M.M20,
-    M10 := M.M01, M11 := M.M11, M12 := M.M21,
-    M20 := M.M02, M21 := M.M12, M22 := M.M22
-  );
-end function;
-
-// Return the matrix product `Left * Right`, which applies `Right` before `Left`.
-public function Mat3Multiply(Left: Matrix3; Right: Matrix3): Matrix3;
-begin
-  return Matrix3(
-    M00 := Left.M00 * Right.M00 + Left.M01 * Right.M10 + Left.M02 * Right.M20,
-    M01 := Left.M00 * Right.M01 + Left.M01 * Right.M11 + Left.M02 * Right.M21,
-    M02 := Left.M00 * Right.M02 + Left.M01 * Right.M12 + Left.M02 * Right.M22,
-    M10 := Left.M10 * Right.M00 + Left.M11 * Right.M10 + Left.M12 * Right.M20,
-    M11 := Left.M10 * Right.M01 + Left.M11 * Right.M11 + Left.M12 * Right.M21,
-    M12 := Left.M10 * Right.M02 + Left.M11 * Right.M12 + Left.M12 * Right.M22,
-    M20 := Left.M20 * Right.M00 + Left.M21 * Right.M10 + Left.M22 * Right.M20,
-    M21 := Left.M20 * Right.M01 + Left.M21 * Right.M11 + Left.M22 * Right.M21,
-    M22 := Left.M20 * Right.M02 + Left.M21 * Right.M12 + Left.M22 * Right.M22
-  );
-end function;
-
-// Return the determinant of `M`.
-public function Mat3Determinant(M: Matrix3): float64;
-begin
-  const C00: float64 := M.M11 * M.M22 - M.M12 * M.M21;
-  const C01: float64 := M.M12 * M.M20 - M.M10 * M.M22;
-  const C02: float64 := M.M10 * M.M21 - M.M11 * M.M20;
-  return M.M00 * C00 + M.M01 * C01 + M.M02 * C02;
-end function;
-
-function Mat3MaxAbs(M: Matrix3): float64;
-begin
-  const R0: float64 := Math.Max(Math.Abs(M.M00), Math.Max(Math.Abs(M.M01), Math.Abs(M.M02)));
-  const R1: float64 := Math.Max(Math.Abs(M.M10), Math.Max(Math.Abs(M.M11), Math.Abs(M.M12)));
-  const R2: float64 := Math.Max(Math.Abs(M.M20), Math.Max(Math.Abs(M.M21), Math.Abs(M.M22)));
-  return Math.Max(R0, Math.Max(R1, R2));
-end function;
-
-// Return the inverse of `M`, or `None` when the scaled matrix is singular or ill-conditioned.
-public function Mat3Inverse(M: Matrix3): option of Matrix3;
-begin
-  const Scale: float64 := Mat3MaxAbs(M);
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const S00: float64 := M.M00 / Scale;
-  const S01: float64 := M.M01 / Scale;
-  const S02: float64 := M.M02 / Scale;
-  const S10: float64 := M.M10 / Scale;
-  const S11: float64 := M.M11 / Scale;
-  const S12: float64 := M.M12 / Scale;
-  const S20: float64 := M.M20 / Scale;
-  const S21: float64 := M.M21 / Scale;
-  const S22: float64 := M.M22 / Scale;
-
-  const C00: float64 := S11 * S22 - S12 * S21;
-  const C01: float64 := S12 * S20 - S10 * S22;
-  const C02: float64 := S10 * S21 - S11 * S20;
-  const DetS: float64 := S00 * C00 + S01 * C01 + S02 * C02;
-  if Math.Abs(DetS) <= SingularTolerance then
-    return None;
-  end if;
-
-  const C10: float64 := S02 * S21 - S01 * S22;
-  const C11: float64 := S00 * S22 - S02 * S20;
-  const C12: float64 := S01 * S20 - S00 * S21;
-  const C20: float64 := S01 * S12 - S02 * S11;
-  const C21: float64 := S02 * S10 - S00 * S12;
-  const C22: float64 := S00 * S11 - S01 * S10;
-
-  return Some(
-    Matrix3(
-      M00 := (C00 / DetS) / Scale, M01 := (C10 / DetS) / Scale, M02 := (C20 / DetS) / Scale,
-      M10 := (C01 / DetS) / Scale, M11 := (C11 / DetS) / Scale, M12 := (C21 / DetS) / Scale,
-      M20 := (C02 / DetS) / Scale, M21 := (C12 / DetS) / Scale, M22 := (C22 / DetS) / Scale
-    )
-  );
-end function;
-
-// Multiply `M` by column vector `V`.
-public function Mat3TransformVec3(M: Matrix3; V: Vector3): Vector3;
-begin
-  return Vec3(
-    M.M00 * V.X + M.M01 * V.Y + M.M02 * V.Z,
-    M.M10 * V.X + M.M11 * V.Y + M.M12 * V.Z,
-    M.M20 * V.X + M.M21 * V.Y + M.M22 * V.Z
-  );
-end function;
-
-// Transform 2D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat3TransformPoint2(M: Matrix3; P: Vector2): option of Vector2;
-begin
-  const X: float64 := M.M00 * P.X + M.M01 * P.Y + M.M02;
-  const Y: float64 := M.M10 * P.X + M.M11 * P.Y + M.M12;
-  const W: float64 := M.M20 * P.X + M.M21 * P.Y + M.M22;
-  if W = 0.0 then
-    return None;
-  end if;
-
-  return Some(Vec2(X / W, Y / W));
-end function;
-
-// Transform 2D direction `D` (`W = 0`) using the upper-left 2x2 submatrix of `M`.
-public function Mat3TransformDirection2(M: Matrix3; D: Vector2): Vector2;
-begin
-  return Vec2(
-    M.M00 * D.X + M.M01 * D.Y,
-    M.M10 * D.X + M.M11 * D.Y
-  );
-end function;
-
-// A finite four-dimensional vector or homogeneous 3D coordinate with `float64` components.
-public type Vector4 = record
-  // Component along the X axis.
-  public X: float64;
-  // Component along the Y axis.
-  public Y: float64;
-  // Component along the Z axis.
-  public Z: float64;
-  // Homogeneous or fourth component.
-  public W: float64;
-end record;
-
-// A 4x4 matrix in row-column order (`M<row><col>`) for column vectors.
-public type Matrix4 = record
-  // Row 0, column 0 entry.
-  public M00: float64;
-  // Row 0, column 1 entry.
-  public M01: float64;
-  // Row 0, column 2 entry.
-  public M02: float64;
-  // Row 0, column 3 entry.
-  public M03: float64;
-  // Row 1, column 0 entry.
-  public M10: float64;
-  // Row 1, column 1 entry.
-  public M11: float64;
-  // Row 1, column 2 entry.
-  public M12: float64;
-  // Row 1, column 3 entry.
-  public M13: float64;
-  // Row 2, column 0 entry.
-  public M20: float64;
-  // Row 2, column 1 entry.
-  public M21: float64;
-  // Row 2, column 2 entry.
-  public M22: float64;
-  // Row 2, column 3 entry.
-  public M23: float64;
-  // Row 3, column 0 entry.
-  public M30: float64;
-  // Row 3, column 1 entry.
-  public M31: float64;
-  // Row 3, column 2 entry.
-  public M32: float64;
-  // Row 3, column 3 entry.
-  public M33: float64;
-end record;
-
-// A quaternion representing a 3D rotation with vector part `(X, Y, Z)` and scalar part `W`.
-public type Quaternion = record
-  // X component of the vector part.
-  public X: float64;
-  // Y component of the vector part.
-  public Y: float64;
-  // Z component of the vector part.
-  public Z: float64;
-  // Scalar part.
-  public W: float64;
-end record;
-
-// Dot-product threshold above which `QuatSlerp` falls back to normalized linear interpolation.
-const SlerpLinearThreshold: float64 := 0.999999;
 
 // Construct a `Vector4` from `X`, `Y`, `Z`, and `W`.
 public function Vec4(X: float64; Y: float64; Z: float64; W: float64): Vector4;
 begin
-  return Vector4(X := X, Y := Y, Z := Z, W := W);
+  return V.Vec4(X, Y, Z, W);
 end function;
 
 // Return the zero `Vector4` `(0, 0, 0, 0)`.
 public function Vec4Zero(): Vector4;
 begin
-  return Vec4(0.0, 0.0, 0.0, 0.0);
+  return V.Vec4Zero();
 end function;
 
 // Lift 3D point `P` to homogeneous coordinates with `W = 1`.
 public function Vec4FromPoint3(P: Vector3): Vector4;
 begin
-  return Vec4(P.X, P.Y, P.Z, 1.0);
+  return V.Vec4FromPoint3(P);
 end function;
 
 // Lift 3D direction `D` to homogeneous coordinates with `W = 0`.
 public function Vec4FromDirection3(D: Vector3): Vector4;
 begin
-  return Vec4(D.X, D.Y, D.Z, 0.0);
+  return V.Vec4FromDirection3(D);
 end function;
 
 // Return the component-wise sum of `Left` and `Right`.
 public function Add4(Left: Vector4; Right: Vector4): Vector4;
 begin
-  return Vec4(Left.X + Right.X, Left.Y + Right.Y, Left.Z + Right.Z, Left.W + Right.W);
+  return V.Add4(Left, Right);
 end function;
 
 // Return the component-wise difference `Left - Right`.
 public function Subtract4(Left: Vector4; Right: Vector4): Vector4;
 begin
-  return Vec4(Left.X - Right.X, Left.Y - Right.Y, Left.Z - Right.Z, Left.W - Right.W);
+  return V.Subtract4(Left, Right);
 end function;
 
-// Return `-V`.
-public function Negate4(V: Vector4): Vector4;
+// Return `-Item`.
+public function Negate4(Item: Vector4): Vector4;
 begin
-  return Vec4(-V.X, -V.Y, -V.Z, -V.W);
+  return V.Negate4(Item);
 end function;
 
-// Multiply all components of `V` by `Factor`.
-public function Scale4(V: Vector4; Factor: float64): Vector4;
+// Multiply all components of `Item` by `Factor`.
+public function Scale4(Item: Vector4; Factor: float64): Vector4;
 begin
-  return Vec4(V.X * Factor, V.Y * Factor, V.Z * Factor, V.W * Factor);
+  return V.Scale4(Item, Factor);
 end function;
 
 // Return the dot product of `Left` and `Right`.
 public function Dot4(Left: Vector4; Right: Vector4): float64;
 begin
-  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z + Left.W * Right.W;
+  return V.Dot4(Left, Right);
 end function;
 
-// Return the squared Euclidean length of `V`.
-public function LengthSquared4(V: Vector4): float64;
+// Return the squared Euclidean length of `Item`.
+public function LengthSquared4(Item: Vector4): float64;
 begin
-  return V.X * V.X + V.Y * V.Y + V.Z * V.Z + V.W * V.W;
+  return V.LengthSquared4(Item);
 end function;
 
-function MaxAbs4(X: float64; Y: float64; Z: float64; W: float64): float64;
+// Return the Euclidean length of `Item` scaled to avoid unnecessary overflow or underflow.
+public function Length4(Item: Vector4): float64;
 begin
-  const XY: float64 := Math.Max(Math.Abs(X), Math.Abs(Y));
-  const ZW: float64 := Math.Max(Math.Abs(Z), Math.Abs(W));
-  return Math.Max(XY, ZW);
-end function;
-
-// Return the Euclidean length of `V` scaled to avoid unnecessary overflow or underflow.
-public function Length4(V: Vector4): float64;
-begin
-  const Scale: float64 := MaxAbs4(V.X, V.Y, V.Z, V.W);
-  if Scale = 0.0 then
-    return 0.0;
-  end if;
-
-  const SX: float64 := V.X / Scale;
-  const SY: float64 := V.Y / Scale;
-  const SZ: float64 := V.Z / Scale;
-  const SW: float64 := V.W / Scale;
-  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+  return V.Length4(Item);
 end function;
 
 // Return the Euclidean distance between `Left` and `Right`.
 public function Distance4(Left: Vector4; Right: Vector4): float64;
 begin
-  return Length4(Subtract4(Right, Left));
+  return V.Distance4(Left, Right);
 end function;
 
-// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize4(V: Vector4): option of Vector4;
+// Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
+public function Normalize4(Item: Vector4): option of Vector4;
 begin
-  const Scale: float64 := MaxAbs4(V.X, V.Y, V.Z, V.W);
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const SX: float64 := V.X / Scale;
-  const SY: float64 := V.Y / Scale;
-  const SZ: float64 := V.Z / Scale;
-  const SW: float64 := V.W / Scale;
-  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
-  return Some(Vec4(SX / Len, SY / Len, SZ / Len, SW / Len));
+  return V.Normalize4(Item);
 end function;
 
 // Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
 public function Lerp4(Start: Vector4; Finish: Vector4; Weight: float64): Vector4;
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
-  return Vec4(
-    Math.Lerp(Start.X, Finish.X, Weight),
-    Math.Lerp(Start.Y, Finish.Y, Weight),
-    Math.Lerp(Start.Z, Finish.Z, Weight),
-    Math.Lerp(Start.W, Finish.W, Weight)
-  );
+  return V.Lerp4(Start, Finish, Weight);
+end function;
+
+// Return the 3x3 identity matrix.
+public function Mat3Identity(): Matrix3;
+begin
+  return Mat.Mat3Identity();
+end function;
+
+// Return a 2D homogeneous translation matrix for `Offset`.
+public function Mat3Translation2(Offset: Vector2): Matrix3;
+begin
+  return Mat.Mat3Translation2(Offset);
+end function;
+
+// Return a 2D counterclockwise rotation matrix for `Angle` in radians.
+public function Mat3Rotation2(Angle: float64): Matrix3;
+begin
+  return Mat.Mat3Rotation2(Angle);
+end function;
+
+// Return a 2D homogeneous scaling matrix for `Factors`.
+public function Mat3Scale2(Factors: Vector2): Matrix3;
+begin
+  return Mat.Mat3Scale2(Factors);
+end function;
+
+// Return the transpose of `M`.
+public function Mat3Transpose(M: Matrix3): Matrix3;
+begin
+  return Mat.Mat3Transpose(M);
+end function;
+
+// Return the matrix product `Left * Right`, which applies `Right` before `Left`.
+public function Mat3Multiply(Left: Matrix3; Right: Matrix3): Matrix3;
+begin
+  return Mat.Mat3Multiply(Left, Right);
+end function;
+
+// Return the determinant of `M`.
+public function Mat3Determinant(M: Matrix3): float64;
+begin
+  return Mat.Mat3Determinant(M);
+end function;
+
+// Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
+public function Mat3Inverse(M: Matrix3): option of Matrix3;
+begin
+  return Mat.Mat3Inverse(M);
+end function;
+
+// Multiply `M` by column vector `Vec`.
+public function Mat3TransformVec3(M: Matrix3; Vec: Vector3): Vector3;
+begin
+  return Mat.Mat3TransformVec3(M, Vec);
+end function;
+
+// Transform 2D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
+public function Mat3TransformPoint2(M: Matrix3; P: Vector2): option of Vector2;
+begin
+  return Mat.Mat3TransformPoint2(M, P);
+end function;
+
+// Transform 2D direction `D` (`W = 0`) using the upper-left 2x2 submatrix of `M`.
+public function Mat3TransformDirection2(M: Matrix3; D: Vector2): Vector2;
+begin
+  return Mat.Mat3TransformDirection2(M, D);
+end function;
+
+// Return the 4x4 identity matrix.
+public function Mat4Identity(): Matrix4;
+begin
+  return Mat.Mat4Identity();
+end function;
+
+// Return a 3D homogeneous translation matrix for `Offset`.
+public function Mat4Translation3(Offset: Vector3): Matrix4;
+begin
+  return Mat.Mat4Translation3(Offset);
+end function;
+
+// Return a right-handed 3D rotation matrix around the X axis for `Angle` in radians.
+public function Mat4RotationX(Angle: float64): Matrix4;
+begin
+  return Mat.Mat4RotationX(Angle);
+end function;
+
+// Return a right-handed 3D rotation matrix around the Y axis for `Angle` in radians.
+public function Mat4RotationY(Angle: float64): Matrix4;
+begin
+  return Mat.Mat4RotationY(Angle);
+end function;
+
+// Return a right-handed 3D rotation matrix around the Z axis for `Angle` in radians.
+public function Mat4RotationZ(Angle: float64): Matrix4;
+begin
+  return Mat.Mat4RotationZ(Angle);
+end function;
+
+// Return a right-handed 3D rotation matrix around `Axis` by `Angle` in radians, or `None` if `Axis` is zero.
+public function Mat4RotationAxis(Axis: Vector3; Angle: float64): option of Matrix4;
+begin
+  const Rot: option of Quaternion := Q.QuatFromAxisAngle(Axis, Angle);
+  if Rot is None then
+    return None;
+  end if;
+
+  return Some(Q.QuatToMat4(Rot.Unwrap()));
+end function;
+
+// Return a 3D homogeneous scaling matrix for `Factors`.
+public function Mat4Scale3(Factors: Vector3): Matrix4;
+begin
+  return Mat.Mat4Scale3(Factors);
+end function;
+
+// Return the transpose of `M`.
+public function Mat4Transpose(M: Matrix4): Matrix4;
+begin
+  return Mat.Mat4Transpose(M);
+end function;
+
+// Return the matrix product `Left * Right`, which applies `Right` before `Left`.
+public function Mat4Multiply(Left: Matrix4; Right: Matrix4): Matrix4;
+begin
+  return Mat.Mat4Multiply(Left, Right);
+end function;
+
+// Return the determinant of `M`.
+public function Mat4Determinant(M: Matrix4): float64;
+begin
+  return Mat.Mat4Determinant(M);
+end function;
+
+// Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
+public function Mat4Inverse(M: Matrix4): option of Matrix4;
+begin
+  return Mat.Mat4Inverse(M);
+end function;
+
+// Multiply `M` by column vector `Vec`.
+public function Mat4TransformVec4(M: Matrix4; Vec: Vector4): Vector4;
+begin
+  return Mat.Mat4TransformVec4(M, Vec);
+end function;
+
+// Transform 3D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
+public function Mat4TransformPoint3(M: Matrix4; P: Vector3): option of Vector3;
+begin
+  return Mat.Mat4TransformPoint3(M, P);
+end function;
+
+// Transform 3D direction `D` (`W = 0`) using the upper-left 3x3 submatrix of `M`.
+public function Mat4TransformDirection3(M: Matrix4; D: Vector3): Vector3;
+begin
+  return Mat.Mat4TransformDirection3(M, D);
 end function;
 
 // Construct a quaternion from vector part `(X, Y, Z)` and scalar part `W`.
 public function Quat(X: float64; Y: float64; Z: float64; W: float64): Quaternion;
 begin
-  return Quaternion(X := X, Y := Y, Z := Z, W := W);
+  return Q.Quat(X, Y, Z, W);
 end function;
 
 // Return the identity rotation quaternion `(0, 0, 0, 1)`.
 public function QuatIdentity(): Quaternion;
 begin
-  return Quat(0.0, 0.0, 0.0, 1.0);
+  return Q.QuatIdentity();
 end function;
 
 // Construct a unit rotation quaternion from `Axis` and `Angle` in radians, or `None` if `Axis` is zero.
 public function QuatFromAxisAngle(Axis: Vector3; Angle: float64): option of Quaternion;
 begin
-  const Norm: option of Vector3 := Normalize3(Axis);
-  if Norm is None then
-    return None;
-  end if;
-
-  const U: Vector3 := Norm.Unwrap();
-  const Half: float64 := Angle * 0.5;
-  const S: float64 := Math.Sin(Half);
-  const C: float64 := Math.Cos(Half);
-  return Some(Quat(U.X * S, U.Y * S, U.Z * S, C));
+  return Q.QuatFromAxisAngle(Axis, Angle);
 end function;
 
 // Return the dot product of `Left` and `Right`.
 public function QuatDot(Left: Quaternion; Right: Quaternion): float64;
 begin
-  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z + Left.W * Right.W;
+  return Q.QuatDot(Left, Right);
 end function;
 
-// Return the Euclidean norm of `Q` scaled to avoid unnecessary overflow or underflow.
-public function QuatLength(Q: Quaternion): float64;
+// Return the Euclidean norm of `Item` scaled to avoid unnecessary overflow or underflow.
+public function QuatLength(Item: Quaternion): float64;
 begin
-  const Scale: float64 := MaxAbs4(Q.X, Q.Y, Q.Z, Q.W);
-  if Scale = 0.0 then
-    return 0.0;
-  end if;
-
-  const SX: float64 := Q.X / Scale;
-  const SY: float64 := Q.Y / Scale;
-  const SZ: float64 := Q.Z / Scale;
-  const SW: float64 := Q.W / Scale;
-  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+  return Q.QuatLength(Item);
 end function;
 
-// Return a unit-length quaternion with the same orientation as `Q`, or `None` if `Q` is zero.
-public function QuatNormalize(Q: Quaternion): option of Quaternion;
+// Return a unit-length quaternion with the same orientation as `Item`, or `None` if `Item` is zero.
+public function QuatNormalize(Item: Quaternion): option of Quaternion;
 begin
-  const Scale: float64 := MaxAbs4(Q.X, Q.Y, Q.Z, Q.W);
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const SX: float64 := Q.X / Scale;
-  const SY: float64 := Q.Y / Scale;
-  const SZ: float64 := Q.Z / Scale;
-  const SW: float64 := Q.W / Scale;
-  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
-  return Some(Quat(SX / Len, SY / Len, SZ / Len, SW / Len));
+  return Q.QuatNormalize(Item);
 end function;
 
-// Return the conjugate `(-X, -Y, -Z, W)` of `Q`.
-public function QuatConjugate(Q: Quaternion): Quaternion;
+// Return the conjugate `(-X, -Y, -Z, W)` of `Item`.
+public function QuatConjugate(Item: Quaternion): Quaternion;
 begin
-  return Quat(-Q.X, -Q.Y, -Q.Z, Q.W);
+  return Q.QuatConjugate(Item);
 end function;
 
 // Return the Hamilton product `Left * Right`, which applies `Right` before `Left`.
 public function QuatMultiply(Left: Quaternion; Right: Quaternion): Quaternion;
 begin
-  return Quat(
-    Left.W * Right.X + Left.X * Right.W + Left.Y * Right.Z - Left.Z * Right.Y,
-    Left.W * Right.Y - Left.X * Right.Z + Left.Y * Right.W + Left.Z * Right.X,
-    Left.W * Right.Z + Left.X * Right.Y - Left.Y * Right.X + Left.Z * Right.W,
-    Left.W * Right.W - Left.X * Right.X - Left.Y * Right.Y - Left.Z * Right.Z
-  );
+  return Q.QuatMultiply(Left, Right);
 end function;
 
-// Rotate 3D vector `V` by unit quaternion `Q`.
-public function QuatRotateVec3(Q: Quaternion; V: Vector3): Vector3;
+// Rotate 3D vector `Vec` by unit quaternion `Item`.
+public function QuatRotateVec3(Item: Quaternion; Vec: Vector3): Vector3;
 begin
-  const Qxyz: Vector3 := Vec3(Q.X, Q.Y, Q.Z);
-  const T: Vector3 := Scale3(Cross3(Qxyz, V), 2.0);
-  return Add3(V, Add3(Scale3(T, Q.W), Cross3(Qxyz, T)));
+  return Q.QuatRotateVec3(Item, Vec);
 end function;
 
-// Convert unit quaternion `Q` to an equivalent 4x4 right-handed rotation matrix.
-public function QuatToMat4(Q: Quaternion): Matrix4;
+// Convert unit quaternion `Item` to an equivalent 4x4 right-handed rotation matrix.
+public function QuatToMat4(Item: Quaternion): Matrix4;
 begin
-  const XX: float64 := Q.X * Q.X;
-  const YY: float64 := Q.Y * Q.Y;
-  const ZZ: float64 := Q.Z * Q.Z;
-  const XY: float64 := Q.X * Q.Y;
-  const XZ: float64 := Q.X * Q.Z;
-  const YZ: float64 := Q.Y * Q.Z;
-  const WX: float64 := Q.W * Q.X;
-  const WY: float64 := Q.W * Q.Y;
-  const WZ: float64 := Q.W * Q.Z;
-
-  return Matrix4(
-    M00 := 1.0 - 2.0 * (YY + ZZ), M01 := 2.0 * (XY - WZ), M02 := 2.0 * (XZ + WY), M03 := 0.0,
-    M10 := 2.0 * (XY + WZ), M11 := 1.0 - 2.0 * (XX + ZZ), M12 := 2.0 * (YZ - WX), M13 := 0.0,
-    M20 := 2.0 * (XZ - WY), M21 := 2.0 * (YZ + WX), M22 := 1.0 - 2.0 * (XX + YY), M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
+  return Q.QuatToMat4(Item);
 end function;
 
 // Interpolate along the shortest arc from `Start` to `Finish` for `Weight` in `[0, 1]`.
@@ -722,323 +515,7 @@ public function QuatSlerp(
 ): option of Quaternion;
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
-  const NormA: option of Quaternion := QuatNormalize(Start);
-  const NormB: option of Quaternion := QuatNormalize(Finish);
-  if (NormA is None) or (NormB is None) then
-    return None;
-  end if;
-
-  const A: Quaternion := NormA.Unwrap();
-  var B: Quaternion := NormB.Unwrap();
-  var Dot: float64 := QuatDot(A, B);
-  if Dot < 0.0 then
-    B := Quat(-B.X, -B.Y, -B.Z, -B.W);
-    Dot := -Dot;
-  end if;
-
-  Dot := Math.Min(Dot, 1.0);
-  if Dot > SlerpLinearThreshold then
-    return QuatNormalize(
-      Quat(
-        Math.Lerp(A.X, B.X, Weight),
-        Math.Lerp(A.Y, B.Y, Weight),
-        Math.Lerp(A.Z, B.Z, Weight),
-        Math.Lerp(A.W, B.W, Weight)
-      )
-    );
-  end if;
-
-  const Theta: float64 := Math.Acos(Dot);
-  const SinT: float64 := Math.Sin(Theta);
-  const W0: float64 := Math.Sin((1.0 - Weight) * Theta) / SinT;
-  const W1: float64 := Math.Sin(Weight * Theta) / SinT;
-  return QuatNormalize(
-    Quat(
-      A.X * W0 + B.X * W1,
-      A.Y * W0 + B.Y * W1,
-      A.Z * W0 + B.Z * W1,
-      A.W * W0 + B.W * W1
-    )
-  );
-end function;
-
-// Return the 4x4 identity matrix.
-public function Mat4Identity(): Matrix4;
-begin
-  return Matrix4(
-    M00 := 1.0, M01 := 0.0, M02 := 0.0, M03 := 0.0,
-    M10 := 0.0, M11 := 1.0, M12 := 0.0, M13 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0, M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return a 3D homogeneous translation matrix for `Offset`.
-public function Mat4Translation3(Offset: Vector3): Matrix4;
-begin
-  return Matrix4(
-    M00 := 1.0, M01 := 0.0, M02 := 0.0, M03 := Offset.X,
-    M10 := 0.0, M11 := 1.0, M12 := 0.0, M13 := Offset.Y,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0, M23 := Offset.Z,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return a right-handed 3D rotation matrix around the X axis for `Angle` in radians.
-public function Mat4RotationX(Angle: float64): Matrix4;
-begin
-  const C: float64 := Math.Cos(Angle);
-  const S: float64 := Math.Sin(Angle);
-  return Matrix4(
-    M00 := 1.0, M01 := 0.0, M02 := 0.0, M03 := 0.0,
-    M10 := 0.0, M11 := C, M12 := -S, M13 := 0.0,
-    M20 := 0.0, M21 := S, M22 := C, M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return a right-handed 3D rotation matrix around the Y axis for `Angle` in radians.
-public function Mat4RotationY(Angle: float64): Matrix4;
-begin
-  const C: float64 := Math.Cos(Angle);
-  const S: float64 := Math.Sin(Angle);
-  return Matrix4(
-    M00 := C, M01 := 0.0, M02 := S, M03 := 0.0,
-    M10 := 0.0, M11 := 1.0, M12 := 0.0, M13 := 0.0,
-    M20 := -S, M21 := 0.0, M22 := C, M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return a right-handed 3D rotation matrix around the Z axis for `Angle` in radians.
-public function Mat4RotationZ(Angle: float64): Matrix4;
-begin
-  const C: float64 := Math.Cos(Angle);
-  const S: float64 := Math.Sin(Angle);
-  return Matrix4(
-    M00 := C, M01 := -S, M02 := 0.0, M03 := 0.0,
-    M10 := S, M11 := C, M12 := 0.0, M13 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := 1.0, M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return a right-handed 3D rotation matrix around `Axis` by `Angle` in radians, or `None` if `Axis` is zero.
-public function Mat4RotationAxis(Axis: Vector3; Angle: float64): option of Matrix4;
-begin
-  const Q: option of Quaternion := QuatFromAxisAngle(Axis, Angle);
-  if Q is None then
-    return None;
-  end if;
-
-  return Some(QuatToMat4(Q.Unwrap()));
-end function;
-
-// Return a 3D homogeneous scaling matrix for `Factors`.
-public function Mat4Scale3(Factors: Vector3): Matrix4;
-begin
-  return Matrix4(
-    M00 := Factors.X, M01 := 0.0, M02 := 0.0, M03 := 0.0,
-    M10 := 0.0, M11 := Factors.Y, M12 := 0.0, M13 := 0.0,
-    M20 := 0.0, M21 := 0.0, M22 := Factors.Z, M23 := 0.0,
-    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
-  );
-end function;
-
-// Return the transpose of `M`.
-public function Mat4Transpose(M: Matrix4): Matrix4;
-begin
-  return Matrix4(
-    M00 := M.M00, M01 := M.M10, M02 := M.M20, M03 := M.M30,
-    M10 := M.M01, M11 := M.M11, M12 := M.M21, M13 := M.M31,
-    M20 := M.M02, M21 := M.M12, M22 := M.M22, M23 := M.M32,
-    M30 := M.M03, M31 := M.M13, M32 := M.M23, M33 := M.M33
-  );
-end function;
-
-// Return the matrix product `Left * Right`, which applies `Right` before `Left`.
-public function Mat4Multiply(Left: Matrix4; Right: Matrix4): Matrix4;
-begin
-  return Matrix4(
-    M00 := Left.M00 * Right.M00 + Left.M01 * Right.M10 + Left.M02 * Right.M20 + Left.M03 *
-      Right.M30,
-    M01 := Left.M00 * Right.M01 + Left.M01 * Right.M11 + Left.M02 * Right.M21 + Left.M03 *
-      Right.M31,
-    M02 := Left.M00 * Right.M02 + Left.M01 * Right.M12 + Left.M02 * Right.M22 + Left.M03 *
-      Right.M32,
-    M03 := Left.M00 * Right.M03 + Left.M01 * Right.M13 + Left.M02 * Right.M23 + Left.M03 *
-      Right.M33,
-    M10 := Left.M10 * Right.M00 + Left.M11 * Right.M10 + Left.M12 * Right.M20 + Left.M13 *
-      Right.M30,
-    M11 := Left.M10 * Right.M01 + Left.M11 * Right.M11 + Left.M12 * Right.M21 + Left.M13 *
-      Right.M31,
-    M12 := Left.M10 * Right.M02 + Left.M11 * Right.M12 + Left.M12 * Right.M22 + Left.M13 *
-      Right.M32,
-    M13 := Left.M10 * Right.M03 + Left.M11 * Right.M13 + Left.M12 * Right.M23 + Left.M13 *
-      Right.M33,
-    M20 := Left.M20 * Right.M00 + Left.M21 * Right.M10 + Left.M22 * Right.M20 + Left.M23 *
-      Right.M30,
-    M21 := Left.M20 * Right.M01 + Left.M21 * Right.M11 + Left.M22 * Right.M21 + Left.M23 *
-      Right.M31,
-    M22 := Left.M20 * Right.M02 + Left.M21 * Right.M12 + Left.M22 * Right.M22 + Left.M23 *
-      Right.M32,
-    M23 := Left.M20 * Right.M03 + Left.M21 * Right.M13 + Left.M22 * Right.M23 + Left.M23 *
-      Right.M33,
-    M30 := Left.M30 * Right.M00 + Left.M31 * Right.M10 + Left.M32 * Right.M20 + Left.M33 *
-      Right.M30,
-    M31 := Left.M30 * Right.M01 + Left.M31 * Right.M11 + Left.M32 * Right.M21 + Left.M33 *
-      Right.M31,
-    M32 := Left.M30 * Right.M02 + Left.M31 * Right.M12 + Left.M32 * Right.M22 + Left.M33 *
-      Right.M32,
-    M33 := Left.M30 * Right.M03 + Left.M31 * Right.M13 + Left.M32 * Right.M23 + Left.M33 * Right.M33
-  );
-end function;
-
-// Return the determinant of `M`.
-public function Mat4Determinant(M: Matrix4): float64;
-begin
-  const A0: float64 := M.M00 * M.M11 - M.M01 * M.M10;
-  const A1: float64 := M.M00 * M.M12 - M.M02 * M.M10;
-  const A2: float64 := M.M00 * M.M13 - M.M03 * M.M10;
-  const A3: float64 := M.M01 * M.M12 - M.M02 * M.M11;
-  const A4: float64 := M.M01 * M.M13 - M.M03 * M.M11;
-  const A5: float64 := M.M02 * M.M13 - M.M03 * M.M12;
-  const B0: float64 := M.M20 * M.M31 - M.M21 * M.M30;
-  const B1: float64 := M.M20 * M.M32 - M.M22 * M.M30;
-  const B2: float64 := M.M20 * M.M33 - M.M23 * M.M30;
-  const B3: float64 := M.M21 * M.M32 - M.M22 * M.M31;
-  const B4: float64 := M.M21 * M.M33 - M.M23 * M.M31;
-  const B5: float64 := M.M22 * M.M33 - M.M23 * M.M32;
-  return A0 * B5 - A1 * B4 + A2 * B3 + A3 * B2 - A4 * B1 + A5 * B0;
-end function;
-
-function Mat4MaxAbs(M: Matrix4): float64;
-begin
-  const R0: float64 := MaxAbs4(M.M00, M.M01, M.M02, M.M03);
-  const R1: float64 := MaxAbs4(M.M10, M.M11, M.M12, M.M13);
-  const R2: float64 := MaxAbs4(M.M20, M.M21, M.M22, M.M23);
-  const R3: float64 := MaxAbs4(M.M30, M.M31, M.M32, M.M33);
-  return Math.Max(Math.Max(R0, R1), Math.Max(R2, R3));
-end function;
-
-// Return the inverse of `M`, or `None` when the scaled matrix is singular or ill-conditioned.
-public function Mat4Inverse(M: Matrix4): option of Matrix4;
-begin
-  const Scale: float64 := Mat4MaxAbs(M);
-  if Scale = 0.0 then
-    return None;
-  end if;
-
-  const S00: float64 := M.M00 / Scale;
-  const S01: float64 := M.M01 / Scale;
-  const S02: float64 := M.M02 / Scale;
-  const S03: float64 := M.M03 / Scale;
-  const S10: float64 := M.M10 / Scale;
-  const S11: float64 := M.M11 / Scale;
-  const S12: float64 := M.M12 / Scale;
-  const S13: float64 := M.M13 / Scale;
-  const S20: float64 := M.M20 / Scale;
-  const S21: float64 := M.M21 / Scale;
-  const S22: float64 := M.M22 / Scale;
-  const S23: float64 := M.M23 / Scale;
-  const S30: float64 := M.M30 / Scale;
-  const S31: float64 := M.M31 / Scale;
-  const S32: float64 := M.M32 / Scale;
-  const S33: float64 := M.M33 / Scale;
-
-  const A0: float64 := S00 * S11 - S01 * S10;
-  const A1: float64 := S00 * S12 - S02 * S10;
-  const A2: float64 := S00 * S13 - S03 * S10;
-  const A3: float64 := S01 * S12 - S02 * S11;
-  const A4: float64 := S01 * S13 - S03 * S11;
-  const A5: float64 := S02 * S13 - S03 * S12;
-  const B0: float64 := S20 * S31 - S21 * S30;
-  const B1: float64 := S20 * S32 - S22 * S30;
-  const B2: float64 := S20 * S33 - S23 * S30;
-  const B3: float64 := S21 * S32 - S22 * S31;
-  const B4: float64 := S21 * S33 - S23 * S31;
-  const B5: float64 := S22 * S33 - S23 * S32;
-
-  const DetS: float64 := A0 * B5 - A1 * B4 + A2 * B3 + A3 * B2 - A4 * B1 + A5 * B0;
-  if Math.Abs(DetS) <= SingularTolerance then
-    return None;
-  end if;
-
-  const Adj00: float64 := S11 * B5 - S12 * B4 + S13 * B3;
-  const Adj01: float64 := -S01 * B5 + S02 * B4 - S03 * B3;
-  const Adj02: float64 := S31 * A5 - S32 * A4 + S33 * A3;
-  const Adj03: float64 := -S21 * A5 + S22 * A4 - S23 * A3;
-  const Adj10: float64 := -S10 * B5 + S12 * B2 - S13 * B1;
-  const Adj11: float64 := S00 * B5 - S02 * B2 + S03 * B1;
-  const Adj12: float64 := -S30 * A5 + S32 * A2 - S33 * A1;
-  const Adj13: float64 := S20 * A5 - S22 * A2 + S23 * A1;
-  const Adj20: float64 := S10 * B4 - S11 * B2 + S13 * B0;
-  const Adj21: float64 := -S00 * B4 + S01 * B2 - S03 * B0;
-  const Adj22: float64 := S30 * A4 - S31 * A2 + S33 * A0;
-  const Adj23: float64 := -S20 * A4 + S21 * A2 - S23 * A0;
-  const Adj30: float64 := -S10 * B3 + S11 * B1 - S12 * B0;
-  const Adj31: float64 := S00 * B3 - S01 * B1 + S02 * B0;
-  const Adj32: float64 := -S30 * A3 + S31 * A1 - S32 * A0;
-  const Adj33: float64 := S20 * A3 - S21 * A1 + S22 * A0;
-
-  return Some(
-    Matrix4(
-      M00 := (Adj00 / DetS) / Scale,
-      M01 := (Adj01 / DetS) / Scale,
-      M02 := (Adj02 / DetS) / Scale,
-      M03 := (Adj03 / DetS) / Scale,
-      M10 := (Adj10 / DetS) / Scale,
-      M11 := (Adj11 / DetS) / Scale,
-      M12 := (Adj12 / DetS) /
-        Scale,
-      M13 := (Adj13 / DetS) / Scale,
-      M20 := (Adj20 / DetS) / Scale,
-      M21 := (Adj21 / DetS) / Scale,
-      M22 := (Adj22 / DetS) /
-        Scale,
-      M23 := (Adj23 / DetS) / Scale,
-      M30 := (Adj30 / DetS) / Scale,
-      M31 := (Adj31 / DetS) / Scale,
-      M32 := (Adj32 / DetS) /
-        Scale,
-      M33 := (Adj33 / DetS) / Scale
-    )
-  );
-end function;
-
-// Multiply `M` by column vector `V`.
-public function Mat4TransformVec4(M: Matrix4; V: Vector4): Vector4;
-begin
-  return Vec4(
-    M.M00 * V.X + M.M01 * V.Y + M.M02 * V.Z + M.M03 * V.W,
-    M.M10 * V.X + M.M11 * V.Y + M.M12 * V.Z + M.M13 * V.W,
-    M.M20 * V.X + M.M21 * V.Y + M.M22 * V.Z + M.M23 * V.W,
-    M.M30 * V.X + M.M31 * V.Y + M.M32 * V.Z + M.M33 * V.W
-  );
-end function;
-
-// Transform 3D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat4TransformPoint3(M: Matrix4; P: Vector3): option of Vector3;
-begin
-  const X: float64 := M.M00 * P.X + M.M01 * P.Y + M.M02 * P.Z + M.M03;
-  const Y: float64 := M.M10 * P.X + M.M11 * P.Y + M.M12 * P.Z + M.M13;
-  const Z: float64 := M.M20 * P.X + M.M21 * P.Y + M.M22 * P.Z + M.M23;
-  const W: float64 := M.M30 * P.X + M.M31 * P.Y + M.M32 * P.Z + M.M33;
-  if W = 0.0 then
-    return None;
-  end if;
-
-  return Some(Vec3(X / W, Y / W, Z / W));
-end function;
-
-// Transform 3D direction `D` (`W = 0`) using the upper-left 3x3 submatrix of `M`.
-public function Mat4TransformDirection3(M: Matrix4; D: Vector3): Vector3;
-begin
-  return Vec3(
-    M.M00 * D.X + M.M01 * D.Y + M.M02 * D.Z,
-    M.M10 * D.X + M.M11 * D.Y + M.M12 * D.Z,
-    M.M20 * D.X + M.M21 * D.Y + M.M22 * D.Z
-  );
+  return Q.QuatSlerp(Start, Finish, Weight);
 end function;
 
 end unit;

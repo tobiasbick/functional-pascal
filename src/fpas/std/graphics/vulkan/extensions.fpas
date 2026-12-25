@@ -74,10 +74,10 @@ begin
       break;
     end if;
 
-    var Names: array of string := [];
+    var Names: array of string := array.CreateFilled(cast Count as int64, '');
     for I: int64 := 0 to (cast Count as int64) - 1 do
       const Entry: cpointer of Extension := C.Offset(Values.Address(), I);
-      Names := Names + [C.CopyText(C.Element(Entry.Name, 0))];
+      Names[I] := C.CopyText(C.Element(Entry.Name, 0));
     end for;
 
     return Ok(Names);

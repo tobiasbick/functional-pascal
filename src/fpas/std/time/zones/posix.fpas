@@ -11,18 +11,18 @@ public type ParseError = error
   Invalid = 'Invalid time zone rule string';
 end error;
 
-function Peek(Text: string; Index: int64): string;
+function Peek(Text: string; Index: int64): int64;
 begin
   if Index >= Text.Length() then
-    return '';
+    return -1;
   end if;
 
-  return cast Text[Index] as string;
+  return cast Text[Index] as int64;
 end function;
 
-function Consume(Text: string; var Cursor: int64; Token: string): boolean;
+function Consume(Text: string; var Cursor: int64; Token: char): boolean;
 begin
-  if Peek(Text, Cursor) <> Token then
+  if Peek(Text, Cursor) <> cast Token as int64 then
     return false;
   end if;
 
@@ -30,14 +30,14 @@ begin
   return true;
 end function;
 
-function Letter(Symbol: string): boolean;
+function Letter(Code: int64): boolean;
 begin
-  return ((Symbol >= 'a') and (Symbol <= 'z')) or ((Symbol >= 'A') and (Symbol <= 'Z'));
+  return ((Code >= 97) and (Code <= 122)) or ((Code >= 65) and (Code <= 90));
 end function;
 
-function Digit(Symbol: string): boolean;
+function Digit(Code: int64): boolean;
 begin
-  return (Symbol >= '0') and (Symbol <= '9');
+  return (Code >= 48) and (Code <= 57);
 end function;
 
 function Number(Text: string; var Cursor: int64; Limit: int64): result of (int64, ParseError);
@@ -70,8 +70,8 @@ begin
   const Quoted: boolean := Consume(Text, var Cursor, '<');
   const Start: int64 := Cursor;
   while Cursor < Text.Length() do
-    const Symbol: string := cast Text[Cursor] as string;
-    if not (Letter(Symbol) or (Quoted and (Digit(Symbol) or (Symbol = '+') or (Symbol = '-')))) then
+    const Code: int64 := cast Text[Cursor] as int64;
+    if not (Letter(Code) or (Quoted and (Digit(Code) or (Code = 43) or (Code = 45)))) then
       break;
     end if;
 
@@ -149,12 +149,12 @@ begin
   if Consume(Text, var Cursor, '/') then
     Seconds := try ReadClock(Text, var Cursor, 167);
     case Peek(Text, Cursor) of
-      when 'w':
+      when 119:
         Cursor := Cursor + 1;
-      when 's':
+      when 115:
         Clock := Rules.Basis.Standard;
         Cursor := Cursor + 1;
-      when 'u', 'g', 'z':
+      when 117, 103, 122:
         Clock := Rules.Basis.Universal;
         Cursor := Cursor + 1;
       else
@@ -188,7 +188,7 @@ begin
 
   const SummerName: string := try Abbreviation(Text, var Cursor);
   var SummerOffset: int64 := -West + 3600;
-  if Peek(Text, Cursor) <> ',' then
+  if Peek(Text, Cursor) <> 44 then
     const SummerWest: int64 := try ReadClock(Text, var Cursor, 24);
     SummerOffset := -SummerWest;
   end if;

@@ -2,6 +2,7 @@
 
 unit Std.Collections.Sequences;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Iterators as Iterators;
 
 // An element of type T paired with an element of type U.
@@ -98,11 +99,6 @@ begin
   );
 end function;
 
-procedure Append of T(var Items: array of T; Item: T);
-begin
-  Items := Items + [Item];
-end procedure;
-
 // Group a copy of Source by the Equatable K that KeyOf returns for each T.
 // Return groups in first key order and group members in input order.
 public function GroupBy of (T, K)(
@@ -112,17 +108,24 @@ public function GroupBy of (T, K)(
 where K: Equatable;
 begin
   var Pending: Iterators.Cursor of T := Source;
-  var Groups: dict of K to array of T := [:];
+  var Buffers: dict of K to ArrayList.Buffer of T := [:];
   while true do
     case Iterators.Cursor.Next(var Pending) of
       when Some(const Item: T):
         const Key: K := KeyOf(Item);
-        if Key in Groups then
-          Append(var Groups[Key], Item);
+        if Key in Buffers then
+          ArrayList.Append(var Buffers[Key], Item);
         else
-          Groups[Key] := [Item];
+          var Group: ArrayList.Buffer of T := ArrayList.Empty();
+          ArrayList.Append(var Group, Item);
+          Buffers[Key] := Group;
         end if;
       when None:
+        var Groups: dict of K to array of T := [:];
+        for Key: K in Buffers do
+          Groups[Key] := ArrayList.Finish(Buffers[Key]);
+        end for;
+
         return Groups;
     end case;
   end while;

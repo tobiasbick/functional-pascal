@@ -52,6 +52,7 @@ begin
       return Ok(Client(Protocol := Selected, Pipes := Pipes, Limits := Config, Worker := Worker));
     when Box.Delivery.TimedOut:
       Tasks.Cancel(Worker);
+      discard Tasks.Join(Worker);
       return Error(
         Failure.Transport(Http.HttpError.Timeout(Http.Stage.Headers, Http.Budget.Total))
       );

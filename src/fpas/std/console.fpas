@@ -210,11 +210,17 @@ begin
 
       return Some(Event.TextEntered(InputText := string.FromCodePoint(Code), Held := Held));
     when 3, 4:
-      const Pressed: Button := case Detail of
-        when 1: Button.Left;
-        when 2: Button.Middle;
-        else Button.Right;
-      end case;
+      var Pressed: Button := Button.Left;
+      if Detail = 1 then
+        Pressed := Button.Left;
+      elsif Detail = 2 then
+        Pressed := Button.Middle;
+      elsif Detail = 3 then
+        Pressed := Button.Right;
+      else
+        return None;
+      end if;
+
       return Some(
         if Kind = 3 then
           Event.MouseDown(Pressed, At, Held)

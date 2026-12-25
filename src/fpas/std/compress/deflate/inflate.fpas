@@ -167,22 +167,27 @@ begin
     return;
   end if;
 
+  const MaxAlloc: uint64 := if Limit > 9223372036854775807 then
+    9223372036854775807
+  else
+    Limit
+  end if;
   var NewCap: int64 := if OutBuf.Length() < 256 then
     256
   else
     OutBuf.Length()
   end if;
   while NewCap < Need do
-    if cast NewCap as uint64 >= Limit div 2 then
-      NewCap := cast Limit as int64;
+    if cast NewCap as uint64 >= MaxAlloc div 2 then
+      NewCap := cast MaxAlloc as int64;
       break;
     end if;
 
     NewCap := NewCap * 2;
   end while;
 
-  if (cast NewCap as uint64) > Limit then
-    NewCap := cast Limit as int64;
+  if (cast NewCap as uint64) > MaxAlloc then
+    NewCap := cast MaxAlloc as int64;
   end if;
 
   var Grown: array of uint8 := array.CreateFilled(NewCap, cast 0 as uint8);
@@ -214,22 +219,27 @@ function Decode(
   Limit: uint64
 ): result of (boolean, StepError);
 begin
+  const MaxAlloc: uint64 := if Limit > 9223372036854775807 then
+    9223372036854775807
+  else
+    Limit
+  end if;
   const InputCap: uint64 := cast Input.Length() as uint64;
   const InitEstimate: uint64 := if InputCap > 1073741824 then
-    Limit
+    MaxAlloc
   else
     InputCap * 2
   end if;
-  const InitCap: int64 := if Limit = 0 then
+  const InitCap: int64 := if MaxAlloc = 0 then
     0
   elsif InitEstimate < 256 then
-    if Limit < 256 then
-      cast Limit as int64
+    if MaxAlloc < 256 then
+      cast MaxAlloc as int64
     else
       256
     end if
-  elsif InitEstimate > Limit then
-    cast Limit as int64
+  elsif InitEstimate > MaxAlloc then
+    cast MaxAlloc as int64
   else
     cast InitEstimate as int64
   end if;

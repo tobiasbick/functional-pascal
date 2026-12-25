@@ -144,7 +144,10 @@ end program;
 
 ## Source
 
-[Implementation](../../../../src/fpas/std/math/linear.fpas) ·
-[Tests](../../../../tests/fpas/std/math/linear.fpas) ·
-[Example](../../../../examples/std/math/linear/transforms.fpas) ·
-[Benchmark](../../../../benchmarks/std/math/linear.fpas)
+- [Public facade](../../../../src/fpas/std/math/linear.fpas)
+- [Vectors](../../../../src/fpas/std/math/linear/vectors.fpas)
+- [Matrices](../../../../src/fpas/std/math/linear/matrices.fpas)
+- [Quaternions](../../../../src/fpas/std/math/linear/quaternions.fpas)
+- [Tests](../../../../tests/fpas/std/math/linear.fpas)
+- [Example](../../../../examples/std/math/linear/transforms.fpas)
+- [Benchmark](../../../../benchmarks/std/math/linear.fpas)

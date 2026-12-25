@@ -113,15 +113,24 @@ public type Grid = record
       return [];
     end if;
 
-    var Items: array of Cell := [];
-    for Offset: Cell in Steps(Self.Kind) do
+    const Offsets: array of Cell := Steps(Self.Kind);
+    var Items: array of Cell := array.CreateFilled(Offsets.Length(), Position);
+    var Count: int64 := 0;
+    for Offset: Cell in Offsets do
       const Other: option of Cell := Position.Shift(Offset);
       if (Other is Some(_)) and Self.Contains(Other.Unwrap()) then
-        Items := Items + [Other.Unwrap()];
+        Items[Count] := Other.Unwrap();
+        Count := Count + 1;
       end if;
     end for;
 
-    return Items;
+    if Count = 0 then
+      return [];
+    elsif Count = Items.Length() then
+      return Items;
+    end if;
+
+    return Items[0..Count - 1];
   end function;
 
   // Return the open-grid step count from A to B for the topology of Self.

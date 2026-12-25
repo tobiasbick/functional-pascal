@@ -183,6 +183,10 @@ end function;
 public function UnixSeconds(): result of (uint64, IoError);
 begin
   const Stamp: Instant := try Now();
+  if Stamp.Seconds < 0 then
+    return Error(IoError.Other);
+  end if;
+
   return Ok(cast Stamp.Seconds as uint64);
 end function;
 

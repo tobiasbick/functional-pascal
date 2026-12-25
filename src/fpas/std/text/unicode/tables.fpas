@@ -177,29 +177,51 @@ end function;
 // Encode Points as text. Each point must be a Unicode scalar.
 public function Encode(Codes: array of int64): string;
 begin
-  var Bytes: array of uint8 := [];
-  for Code: int64 in Codes do
-    if Code < 128 then
-      Bytes := Bytes + [cast Code as uint8];
-    else
-      if Code < 2048 then
-        Bytes := Bytes + [cast (192 or (Code shr 6)) as uint8];
-      else
-        if Code < 65536 then
-          Bytes := Bytes + [cast (224 or (Code shr 12)) as uint8];
-        else
-          Bytes := Bytes + [cast (240 or (Code shr 18)) as uint8];
-          Bytes := Bytes + [cast (128 or ((Code shr 12) and 63)) as uint8];
-        end if;
+  const Count: int64 := Codes.Length();
+  if Count = 0 then
+    return '';
+  end if;
 
-        Bytes := Bytes + [cast (128 or ((Code shr 6) and 63)) as uint8];
+  var Cap: int64 := Count;
+  var Bytes: array of uint8 := array.CreateFilled(Cap, cast 0 as uint8);
+  var Len: int64 := 0;
+  for Code: int64 in Codes do
+    if Len + 4 > Cap then
+      Cap := Cap * 2;
+      if Cap < Len + 4 then
+        Cap := Len + 4;
       end if;
 
-      Bytes := Bytes + [cast (128 or (Code and 63)) as uint8];
+      var Grown: array of uint8 := array.CreateFilled(Cap, cast 0 as uint8);
+      for K: int64 := 0 to Len - 1 do
+        Grown[K] := Bytes[K];
+      end for;
+
+      Bytes := Grown;
+    end if;
+
+    if Code < 128 then
+      Bytes[Len] := cast Code as uint8;
+      Len := Len + 1;
+    elsif Code < 2048 then
+      Bytes[Len] := cast (192 or (Code shr 6)) as uint8;
+      Bytes[Len + 1] := cast (128 or (Code and 63)) as uint8;
+      Len := Len + 2;
+    elsif Code < 65536 then
+      Bytes[Len] := cast (224 or (Code shr 12)) as uint8;
+      Bytes[Len + 1] := cast (128 or ((Code shr 6) and 63)) as uint8;
+      Bytes[Len + 2] := cast (128 or (Code and 63)) as uint8;
+      Len := Len + 3;
+    else
+      Bytes[Len] := cast (240 or (Code shr 18)) as uint8;
+      Bytes[Len + 1] := cast (128 or ((Code shr 12) and 63)) as uint8;
+      Bytes[Len + 2] := cast (128 or ((Code shr 6) and 63)) as uint8;
+      Bytes[Len + 3] := cast (128 or (Code and 63)) as uint8;
+      Len := Len + 4;
     end if;
   end for;
 
-  return Utf8.Decode(Bytes).Unwrap();
+  return Utf8.DecodeSlice(Bytes, 0, Len).Unwrap();
 end function;
 
 end unit;

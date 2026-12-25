@@ -41,7 +41,7 @@ begin
   const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
   const Data: array of uint8 := try Ops.Pull(Link.Link, Count, Budget);
   if Data.Length() > 0 then
-    discard Box.Send(Link.Events, Event.Progress(try Transport.Now()));
+    discard Box.Offer(Link.Events, Event.Progress(try Transport.Now()));
   end if;
 
   return Ok(Data);
@@ -55,7 +55,7 @@ function Push(
 begin
   const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
   const Count: uint64 := try Ops.Push(Link.Link, Data, Budget);
-  discard Box.Send(Link.Events, Event.Progress(try Transport.Now()));
+  discard Box.Offer(Link.Events, Event.Progress(try Transport.Now()));
   return Ok(Count);
 end function;
 
@@ -81,6 +81,22 @@ begin
 
   return Error(Model.HttpError.Transport);
 end function;
+
+type PumpGuard = record
+  public Chunks: Box.Mailbox of array of uint8;
+  public OwnedEvents: option of Box.Mailbox of Event;
+
+  release procedure Close(Self: PumpGuard);
+  begin
+    Box.Close(Self.Chunks);
+    case Self.OwnedEvents of
+      when Some(const Queue: Box.Mailbox of Event):
+        Box.Close(Queue);
+      when None:
+        null;
+    end case;
+  end procedure;
+end record;
 
 // Keep both task handles inside the scope. The caller retains the borrowed producer.
 public function Receive of (T, A, B)(
@@ -114,6 +130,14 @@ begin
       when None: OpenEvents();
     end case,
     Chunks := Box.Open(1)
+  );
+  using const Cleanup: PumpGuard := PumpGuard(
+    Chunks := State.Chunks,
+    OwnedEvents := if Events is None then
+      Some(State.Events)
+    else
+      None
+    end if
   );
   const Shared: Transport.Operations of Pump := Transport.Operations(
     Pull := Pull,

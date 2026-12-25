@@ -183,6 +183,7 @@ public type CompiledNode = record
 
   // Core references.
   public RefUri: option of string := None;
+  public ResolvedRef: option of int64 := None;
   public DynamicRefUri: option of string := None;
   public DynamicRefFragment: option of string := None;
 

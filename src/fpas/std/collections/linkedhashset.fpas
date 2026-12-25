@@ -84,10 +84,17 @@ begin
   end if;
 
   var Output: array of T := [];
+  var Pos: int64 := 0;
   for Row: option of LinkedHashMap.Entry of (T, boolean) in Items.Keys.OrderEntries do
     case Row of
       when Some(const Entry: LinkedHashMap.Entry of (T, boolean)):
-        Output := Output + [Entry.Key];
+        if Pos = 0 then
+          Output := array.CreateFilled(Items.Keys.Count, Entry.Key);
+        else
+          Output[Pos] := Entry.Key;
+        end if;
+
+        Pos := Pos + 1;
       when None:
         null;
     end case;
@@ -108,14 +115,30 @@ begin
   return Output;
 end function;
 
+function EmptyLike of T(Source: Set of T): Set of T;
+where T: Equatable;
+begin
+  return case Source.Keys.EqualKey of
+    when Some(const Equal: function(
+      Left: T;
+      Right: T
+    ): boolean): EmptyWithEquality(Source.Keys.HashKey, Equal);
+    when None: Empty(Source.Keys.HashKey);
+  end case;
+end function;
+
 // Return the T values common to Left and Right in Left order.
 public function Intersection of T(Left: Set of T; Right: Set of T): Set of T;
 where T: Equatable;
 begin
-  var Output: Set of T := Left;
+  var Output: Set of T := EmptyLike(Left);
+  if Length(Right) = 0 then
+    return Output;
+  end if;
+
   for Item: T in Left do
-    if not Contains(Right, Item) then
-      discard Remove(var Output, Item);
+    if Contains(Right, Item) then
+      Add(var Output, Item);
     end if;
   end for;
 
@@ -126,6 +149,17 @@ end function;
 public function Difference of T(Left: Set of T; Right: Set of T): Set of T;
 where T: Equatable;
 begin
+  if Length(Left) < Length(Right) then
+    var Output: Set of T := EmptyLike(Left);
+    for Item: T in Left do
+      if not Contains(Right, Item) then
+        Add(var Output, Item);
+      end if;
+    end for;
+
+    return Output;
+  end if;
+
   var Output: Set of T := Left;
   for Item: T in Right do
     discard Remove(var Output, Item);

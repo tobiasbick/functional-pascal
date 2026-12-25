@@ -5,7 +5,6 @@ unit Std.Ui.Gui.Motion.Widgets;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Charts.Visualization.Series as S;
-uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Layout.Native as L;

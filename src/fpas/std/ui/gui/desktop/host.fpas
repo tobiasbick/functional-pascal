@@ -36,11 +36,6 @@ function Placement(
   Target: cpointer of Bounds
 ): boolean external Cui name 'cui_app_placement';
 
-procedure Write(
-  Ui: R.Context;
-  Value: cpointer of C.Char
-) external Cui name 'cui_set_clipboard_text';
-
 function Read(
   Ui: R.Context
 ): option of cpointer of C.Char external Cui name 'cui_get_clipboard_text';
@@ -76,7 +71,7 @@ begin
       end if;
 
       using const Text: C.Block of C.Char := C.TextBlock(Value);
-      Write(R.Ui(Window), Text.Address());
+      R.SetClipboardText(R.Ui(Window), Text.Address());
     when D.Request.Paste:
       const Value: option of cpointer of C.Char := Read(R.Ui(Window));
       if Value is None then

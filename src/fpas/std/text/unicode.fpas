@@ -148,24 +148,66 @@ begin
     []
   end if;
   const Points: array of int64 := Tables.Points(Input);
-  var Output: array of int64 := [];
-  for At: int64 := 0 to Points.Length() - 1 do
+  const PointCount: int64 := Points.Length();
+  if PointCount = 0 then
+    return '';
+  end if;
+
+  var Cap: int64 := PointCount;
+  var Output: array of int64 := array.CreateFilled(Cap, 0);
+  var OutLen: int64 := 0;
+  for At: int64 := 0 to PointCount - 1 do
     const Code: int64 := Points[At];
     if Lowering and (Code = 931) and FinalSigma(Points, At, Cased, Ignorable) then
-      Output := Output + [962];
+      if OutLen = Cap then
+        Cap := Cap * 2;
+        var Grown: array of int64 := array.CreateFilled(Cap, 0);
+        for K: int64 := 0 to OutLen - 1 do
+          Grown[K] := Output[K];
+        end for;
+
+        Output := Grown;
+      end if;
+
+      Output[OutLen] := 962;
+      OutLen := OutLen + 1;
     else
       const Mapped: array of int64 := Tables.Mapping(Index, Replacements, Code);
+      const Add: int64 := if Mapped.Length() = 0 then
+        1
+      else
+        Mapped.Length()
+      end if;
+      if OutLen + Add > Cap then
+        while OutLen + Add > Cap do
+          Cap := Cap * 2;
+        end while;
+
+        var Grown: array of int64 := array.CreateFilled(Cap, 0);
+        for K: int64 := 0 to OutLen - 1 do
+          Grown[K] := Output[K];
+        end for;
+
+        Output := Grown;
+      end if;
+
       if Mapped.Length() = 0 then
-        Output := Output + [Code];
+        Output[OutLen] := Code;
+        OutLen := OutLen + 1;
       else
         for Part: int64 in Mapped do
-          Output := Output + [Part];
+          Output[OutLen] := Part;
+          OutLen := OutLen + 1;
         end for;
       end if;
     end if;
   end for;
 
-  return Tables.Encode(Output);
+  if OutLen = Output.Length() then
+    return Tables.Encode(Output);
+  end if;
+
+  return Tables.Encode(Output[0..OutLen - 1]);
 end function;
 
 // Return the locale-neutral Unicode lowercase form of Input.

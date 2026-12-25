@@ -278,6 +278,10 @@ begin
 
   const Span: uint64 := Cap - Half;
   const Extra: uint64 := cast Math.Floor((cast Span as float64) * JitterUnit) as uint64;
+  if Extra > Span then
+    return Cap;
+  end if;
+
   return Half + Extra;
 end function;
 
@@ -352,7 +356,6 @@ begin
 
       const Remaining: uint64 := Total - Elapsed;
       if Remaining <= DelayMs then
-        SleepBounded(Remaining);
         return Error(Model.HttpError.Timeout(Clock.During, Model.Budget.Total));
       end if;
 

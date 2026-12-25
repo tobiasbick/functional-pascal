@@ -2,6 +2,7 @@
 
 unit Std.Text.Regex.Matcher;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Regex.Charset as Set;
 uses Std.Text.Regex.Model as Model;
 uses Std.Text.Unicode.Data.Casing as Casing;
@@ -38,20 +39,26 @@ begin
   var Offsets: array of int64 := [];
   if Extract then
     Bytes := Input.ToUtf8Bytes();
+    var PointBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var OffsetBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    ArrayList.Reserve(var PointBuf, Bytes.Length());
+    ArrayList.Reserve(var OffsetBuf, Bytes.Length() + 1);
     var At: int64 := 0;
     while At < Bytes.Length() do
-      Offsets := Offsets + [At];
+      ArrayList.Append(var OffsetBuf, At);
       if Bytes[At] < 128 then
-        Points := Points + [cast Bytes[At] as int64];
+        ArrayList.Append(var PointBuf, cast Bytes[At] as int64);
         At := At + 1;
       else
         const Scalar: Utf8.Scalar := Utf8.DecodeAt(Bytes, At).Unwrap();
-        Points := Points + [Scalar.CodePoint];
+        ArrayList.Append(var PointBuf, Scalar.CodePoint);
         At := Scalar.NextOffset;
       end if;
     end while;
 
-    Offsets := Offsets + [At];
+    ArrayList.Append(var OffsetBuf, At);
+    Points := ArrayList.Finish(PointBuf);
+    Offsets := ArrayList.Finish(OffsetBuf);
   else
     Points := Tables.Points(Input);
   end if;

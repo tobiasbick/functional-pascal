@@ -27,14 +27,14 @@ end function;
 public function Filter of T(Items: array of T; Match: function(Item: T): boolean): array of T;
 ensures (Output: array of T): Output.Length() <= Items.Length();
 begin
-  var Output: array of T := [];
+  var Output: ArrayList.Buffer of T := ArrayList.Empty();
   for Item: T in Items do
     if Match(Item) then
-      Output := Output + [Item];
+      ArrayList.Append(var Output, Item);
     end if;
   end for;
 
-  return Output;
+  return ArrayList.Finish(Output);
 end function;
 
 function MatchIndex of T(Items: array of T; Match: function(Item: T): boolean): int64;
@@ -102,17 +102,17 @@ public function FilterMap of (T, U)(
 ): array of U;
 ensures (Output: array of U): Output.Length() <= Items.Length();
 begin
-  var Output: array of U := [];
+  var Output: ArrayList.Buffer of U := ArrayList.Empty();
   for Item: T in Items do
     case Transform(Item) of
       when Some(const Value: U):
-        Output := Output + [Value];
+        ArrayList.Append(var Output, Value);
       when None:
         null;
     end case;
   end for;
 
-  return Output;
+  return ArrayList.Finish(Output);
 end function;
 
 // Apply Transform to each T in Items. Return the resulting U values in order.
@@ -122,12 +122,12 @@ public function FlatMap of (T, U)(
 ): array of U;
 ensures (Output: array of U): (Items.Length() <> 0) or (Output.Length() = 0);
 begin
-  var Chunks: array of array of U := [];
+  var Chunks: ArrayList.Buffer of array of U := ArrayList.Empty();
   var Total: int64 := 0;
   for Item: T in Items do
     const Part: array of U := Transform(Item);
     if Part.Length() > 0 then
-      Chunks := Chunks + [Part];
+      ArrayList.Append(var Chunks, Part);
       Total := Total + Part.Length();
     end if;
   end for;
@@ -136,9 +136,10 @@ begin
     return [];
   end if;
 
-  var Output: array of U := array.CreateFilled(Total, Chunks[0][0]);
+  var Output: array of U := array.CreateFilled(Total, ArrayList.Get(Chunks, 0)[0]);
   var Pos: int64 := 0;
-  for Part: array of U in Chunks do
+  for I: int64 := 0 to Chunks.Count - 1 do
+    const Part: array of U := ArrayList.Get(Chunks, I);
     for Value: U in Part do
       Output[Pos] := Value;
       Pos := Pos + 1;

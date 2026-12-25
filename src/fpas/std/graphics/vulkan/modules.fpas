@@ -2,21 +2,13 @@
 
 unit Std.Graphics.Vulkan.Modules;
 
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Shaders as Shaders;
 uses Std.Graphics.Vulkan.Spirv as S;
 uses Std.Interop.C as C;
-
-@C.Layout
-type ModuleInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Bytes: uint64;
-  Code: option of cpointer of uint32;
-end record;
 
 // Two shader handles held only through graphics pipeline creation.
 public type Pair = record
@@ -49,7 +41,7 @@ begin
   for I: int64 := 0 to Code.Length() - 1 do
     Words.Store(I, Code[I]);
   end for;
-  const Info: ModuleInfo := ModuleInfo(
+  const Info: Abi.ModuleInfo := Abi.ModuleInfo(
     Tag := 16,
     Bytes := cast (Code.Length() * 4) as uint64,
     Code := Some(Words.Address())

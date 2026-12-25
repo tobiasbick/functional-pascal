@@ -59,7 +59,12 @@ begin
     else
       Last
     end if;
-    Heap.Items := Heap.Items + array.CreateFilled(Grow, None);
+    var Grown: array of option of T := array.CreateFilled(Last + Grow, None);
+    for I: int64 := 0 to Last - 1 do
+      Grown[I] := Heap.Items[I];
+    end for;
+
+    Heap.Items := Grown;
   end if;
   var At: int64 := Last;
   while At > 0 do

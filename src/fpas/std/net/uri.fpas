@@ -5,7 +5,6 @@ unit Std.Net.Uri;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Net.Uri.Paths as Paths;
 uses Std.Net.Uri.Syntax as Syntax;
-uses Std.Text.Builder as Builder;
 uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 

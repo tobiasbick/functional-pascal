@@ -224,6 +224,10 @@ begin
     M20 := 0.0, M21 := 0.0, M22 := 1.0
   );
   Assert.IsTrue(L.Mat3Inverse(NearlySingular) is None);
+
+  // Ordinary large translations remain invertible under condition-number check.
+  const LargeTrans2: L.Matrix3 := L.Mat3Translation2(L.Vec2(100000.0, -50000.0));
+  NearMat3(I, L.Mat3Multiply(LargeTrans2, L.Mat3Inverse(LargeTrans2).Unwrap()), 1.0e-10);
 end procedure;
 
 @Test.Fact('Moving 2D points convert to integer pixels once at the boundary')
@@ -414,6 +418,15 @@ begin
 
   const NearlySingular: L.Matrix4 := L.Mat4Scale3(L.Vec3(1.0, 1.0e-13, 1.0));
   Assert.IsTrue(L.Mat4Inverse(NearlySingular) is None);
+
+  // Ordinary large translations and mixed scales remain invertible.
+  const LargeTrans3: L.Matrix4 := L.Mat4Translation3(L.Vec3(10000.0, 0.0, 0.0));
+  NearMat4(I, L.Mat4Multiply(LargeTrans3, L.Mat4Inverse(LargeTrans3).Unwrap()), 1.0e-11);
+  const MixedScale: L.Matrix4 := L.Mat4Multiply(
+    L.Mat4Translation3(L.Vec3(1000.0, 0.0, 0.0)),
+    L.Mat4Scale3(L.Vec3(0.1, 0.1, 0.1))
+  );
+  NearMat4(I, L.Mat4Multiply(MixedScale, L.Mat4Inverse(MixedScale).Unwrap()), 1.0e-11);
 end procedure;
 
 @Test.Fact('Quaternion rotation, matrix equivalence, sign symmetry, slerp and drift')

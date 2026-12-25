@@ -14,11 +14,6 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
-function SizeValid(Value: float32): boolean;
-begin
-  return (Value >= 0.0) and ((Value - Value) = 0.0);
-end function;
-
 procedure Notify of TMsg(
   var Frame: Widgets.FrameState of TMsg;
   Result: int32;
@@ -48,7 +43,7 @@ public procedure Dropzone of TMsg(
   Change: function(E: Cap.Event): TMsg
 );
 begin
-  if not SizeValid(Style.Height) then
+  if not Widgets.ValidSize32(Style.Height) then
     Frame.Failure := Some('Invalid dropzone height.');
     return;
   end if;
@@ -85,7 +80,7 @@ public procedure AvatarUpload of TMsg(
   Change: function(E: Cap.Event): TMsg
 );
 begin
-  if not SizeValid(Style.Size) then
+  if not Widgets.ValidSize32(Style.Size) then
     Frame.Failure := Some('Invalid photo size.');
     return;
   end if;
@@ -139,12 +134,18 @@ begin
     Ends.Address(),
     var Strokes
   ) as int64;
-  if Count = 0 then
+  if (Count <= 0) or (Strokes <= 0) then
     return Cap.Ink();
   end if;
 
-  const Samples: cpointer of Cap.Point := Points.Load(0).Unwrap();
-  const Limits: cpointer of int32 := Ends.Load(0).Unwrap();
+  const RawPoints: option of cpointer of Cap.Point := Points.Load(0);
+  const RawEnds: option of cpointer of int32 := Ends.Load(0);
+  if (RawPoints is None) or (RawEnds is None) then
+    return Cap.Ink();
+  end if;
+
+  const Samples: cpointer of Cap.Point := RawPoints.Unwrap();
+  const Limits: cpointer of int32 := RawEnds.Unwrap();
   var Data: array of Cap.Point := array.CreateFilled(Count, Cap.Point(X := 0.0, Y := 0.0));
   var Indices: array of int64 := array.CreateFilled(cast Strokes as int64, 0);
   for I: int64 := 0 to Count - 1 do
@@ -166,7 +167,7 @@ public procedure SignaturePad of TMsg(
   Change: function(E: Cap.Ink): TMsg
 );
 begin
-  if not SizeValid(Style.Height) then
+  if not Widgets.ValidSize32(Style.Height) then
     Frame.Failure := Some('Invalid signature height.');
     return;
   end if;

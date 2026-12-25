@@ -105,20 +105,20 @@ end procedure;
 public function PreOrder of T(Items: Arena of T; Root: NodeId): array of T;
 requires Exists(Items, Root);
 begin
-  var Pending: array of NodeId := [];
+  var Pending: ArrayList.Buffer of NodeId := ArrayList.Empty();
   var Depth: int64 := 0;
-  var Output: array of T := [];
+  var Output: ArrayList.Buffer of T := ArrayList.Empty();
   var Id: NodeId := Root;
   while true do
     const Current: Node of T := ArrayList.Get(Items.Nodes, Id.Index);
-    Output := Output + [Current.Value];
+    ArrayList.Append(var Output, Current.Value);
     // Only a fork needs a stack entry. Follow single children directly.
     if Current.Left is Some(_) then
       if Current.Right is Some(_) then
-        if Depth = Pending.Length() then
-          Pending := Pending + [Current.Right.Unwrap()];
+        if Depth = Pending.Count then
+          ArrayList.Append(var Pending, Current.Right.Unwrap());
         else
-          Pending[Depth] := Current.Right.Unwrap();
+          ArrayList.Set(var Pending, Depth, Current.Right.Unwrap());
         end if;
 
         Depth := Depth + 1;
@@ -129,9 +129,9 @@ begin
       Id := Current.Right.Unwrap();
     elsif Depth > 0 then
       Depth := Depth - 1;
-      Id := Pending[Depth];
+      Id := ArrayList.Get(Pending, Depth);
     else
-      return Output;
+      return ArrayList.Finish(Output);
     end if;
   end while;
 end function;

@@ -226,15 +226,25 @@ begin
       Grow(var Data, Len, 1);
       Data[Len] := cast Code as uint8;
       return Len + 1;
+    elsif Code < 2048 then
+      Grow(var Data, Len, 2);
+      Data[Len] := cast (192 or (Code shr 6)) as uint8;
+      Data[Len + 1] := cast (128 or (Code and 63)) as uint8;
+      return Len + 2;
+    elsif Code < 65536 then
+      Grow(var Data, Len, 3);
+      Data[Len] := cast (224 or (Code shr 12)) as uint8;
+      Data[Len + 1] := cast (128 or ((Code shr 6) and 63)) as uint8;
+      Data[Len + 2] := cast (128 or (Code and 63)) as uint8;
+      return Len + 3;
+    else
+      Grow(var Data, Len, 4);
+      Data[Len] := cast (240 or (Code shr 18)) as uint8;
+      Data[Len + 1] := cast (128 or ((Code shr 12) and 63)) as uint8;
+      Data[Len + 2] := cast (128 or ((Code shr 6) and 63)) as uint8;
+      Data[Len + 3] := cast (128 or (Code and 63)) as uint8;
+      return Len + 4;
     end if;
-  end if;
-
-  if Text = '▀' then
-    Grow(var Data, Len, 3);
-    Data[Len] := 226;
-    Data[Len + 1] := 150;
-    Data[Len + 2] := 128;
-    return Len + 3;
   end if;
 
   const Raw: array of uint8 := Text.ToUtf8Bytes();
@@ -266,7 +276,7 @@ begin
   var Data: array of uint8 := [];
   var Len: int64 := 0;
   if Full and (Columns > 0) and (Rows > 0) then
-    Data := array.CreateFilled(Columns * Rows * 32, cast 0 as uint8);
+    Data := array.CreateFilled(Int.Min(Columns * Rows * 32, 4194304), cast 0 as uint8);
   end if;
 
   var Appearance: Tui.Style := DefaultStyle;

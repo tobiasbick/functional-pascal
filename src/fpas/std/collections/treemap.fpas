@@ -459,14 +459,15 @@ end procedure;
 public function Entries of (K, V)(Items: Table of (K, V)): array of Entry of (K, V);
 where K: Comparable;
 begin
-  var Output: array of Entry of (K, V) := [];
+  var Output: ArrayList.Buffer of Entry of (K, V) := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Items.Count);
   Visit(
     Items, Items.Root, var Output,
-    procedure(var Buffer: array of Entry of (K, V); Item: Entry of (K, V)) begin
-      Buffer := Buffer + [Item];
+    procedure(var Buffer: ArrayList.Buffer of Entry of (K, V); Item: Entry of (K, V)) begin
+      ArrayList.Append(var Buffer, Item);
     end procedure
   );
-  return Output;
+  return ArrayList.Finish(Output);
 end function;
 
 procedure CollectRange of (K, V)(
@@ -474,7 +475,7 @@ procedure CollectRange of (K, V)(
   Site: int64;
   Low: K;
   High: K;
-  var Output: array of Entry of (K, V)
+  var Output: ArrayList.Buffer of Entry of (K, V)
 );
 where K: Comparable;
 begin
@@ -488,7 +489,7 @@ begin
   end if;
 
   if not (Key < Low) and not (High < Key) then
-    Output := Output + [Current.Pair];
+    ArrayList.Append(var Output, Current.Pair);
   end if;
 
   if Key < High then
@@ -501,12 +502,12 @@ end procedure;
 public function Range of (K, V)(Items: Table of (K, V); Low: K; High: K): array of Entry of (K, V);
 where K: Comparable;
 begin
-  var Output: array of Entry of (K, V) := [];
+  var Output: ArrayList.Buffer of Entry of (K, V) := ArrayList.Empty();
   if not (High < Low) then
     CollectRange(Items, Items.Root, Low, High, var Output);
   end if;
 
-  return Output;
+  return ArrayList.Finish(Output);
 end function;
 
 // Fold the K-to-V entries in ascending key order. Combine updates A, starting at Initial.

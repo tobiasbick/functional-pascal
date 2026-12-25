@@ -2,6 +2,7 @@
 
 unit Std.Game.Scene2D.Placement;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Camera2D as Camera;
 uses Std.Graphics as G;
@@ -114,7 +115,7 @@ begin
 end function;
 
 function Place(
-  var Output: array of Sprite;
+  var Output: ArrayList.Buffer of Sprite;
   Item: Sprite;
   Eye: Camera.Transform;
   Crop: G.Rect;
@@ -175,7 +176,7 @@ begin
     return Ok(false);
   end if;
 
-  if Count > Limit - Output.Length() then
+  if Count > Limit - Output.Count then
     return Error(SceneError.CommandLimit(Limit));
   end if;
 
@@ -187,14 +188,15 @@ begin
         Y := cast (Rows.First + J * Height + Pivot.Y) as int32,
         Width := cast Width as int32, Height := cast Height as int32
       );
-      Output := Output + [
+      ArrayList.Append(
+        var Output,
         Item with
           Destination := Dest;
           Pivot := Pivot;
           RepeatX := false;
           RepeatY := false;
         end with
-      ];
+      );
     end for;
   end for;
 
@@ -204,17 +206,17 @@ end function;
 // Append Items to Output in ground and ID order. Apply Eye and Crop before spending Limit.
 // Keep the original order for a HUD when Overlay is true. Return the number of copies added.
 public function Append(
-  var Output: array of Sprite;
+  var Output: ArrayList.Buffer of Sprite;
   Items: array of Sprite;
   Eye: Camera.Transform;
   Crop: G.Rect;
   Limit: int64;
   Overlay: boolean
 ): result of (int64, SceneError);
-requires Eye.IsValid() and (Limit >= Output.Length()) and (Limit <= 16384);
+requires Eye.IsValid() and (Limit >= Output.Count) and (Limit <= 16384);
 ensures (Value: result of (int64, SceneError)): not Value.IsOk() or (Value.Unwrap() >= 0);
 begin
-  const Start: int64 := Output.Length();
+  const Start: int64 := Output.Count;
   const Ordered: array of Sprite := if Overlay then
     Items
   else
@@ -230,7 +232,7 @@ begin
     discard try Place(var Output, Item, Eye, Crop, Limit);
   end for;
 
-  return Ok(Output.Length() - Start);
+  return Ok(Output.Count - Start);
 end function;
 
 end unit;

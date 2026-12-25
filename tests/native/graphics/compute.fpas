@@ -352,9 +352,35 @@ begin
   return Ok(true);
 end function;
 
+procedure CheckParticleSoa();
+begin
+  const Count: int64 := 128;
+  const Dt: float32 := cast (1.0 / 60.0) as float32;
+  const Gravity: float32 := cast (-9.81) as float32;
+  var Aos: array of Particles.Particle := Particles.Generate(Count, 12345, 400, 400);
+  var Soa: Particles.ParticleSoa := Particles.ToSoa(Aos);
+  for Step: int64 := 1 to 100 do
+    Particles.StepCpu(var Aos, Dt, Gravity);
+    Particles.StepCpuSoa(var Soa, Dt, Gravity);
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    const P: Particles.Particle := Aos[I];
+    Require(Soa.Px[I] = P.Px, 'StepCpuSoa Px diverged from StepCpu');
+    Require(Soa.Py[I] = P.Py, 'StepCpuSoa Py diverged from StepCpu');
+    Require(Soa.Vx[I] = P.Vx, 'StepCpuSoa Vx diverged from StepCpu');
+    Require(Soa.Vy[I] = P.Vy, 'StepCpuSoa Vy diverged from StepCpu');
+    Require(Soa.Life[I] = P.Life, 'StepCpuSoa Life diverged from StepCpu');
+    Require(Soa.R[I] = P.R, 'StepCpuSoa R diverged from StepCpu');
+    Require(Soa.G[I] = P.G, 'StepCpuSoa G diverged from StepCpu');
+    Require(Soa.B[I] = P.B, 'StepCpuSoa B diverged from StepCpu');
+  end for;
+end procedure;
+
 begin
   CheckShaders();
   CheckDispatchLimits();
+  CheckParticleSoa();
   const Ran: result of (boolean, Model.VulkanError) := ComputeDevice.WithDevice(true, CheckDevice);
   case Ran of
     when Ok(_):

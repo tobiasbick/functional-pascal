@@ -143,7 +143,7 @@ begin
   var Used: int64 := 0;
   while At < Text.Length() do
     const Past: int64 := Graphemes.Next(Text, At);
-    const Width: int64 := Tui.Width(Strings.Slice(Text, At, Past - At));
+    const Width: int64 := Cells.WidthSlice(Text, At, Past);
     if Used + Width > Column then
       break;
     end if;
@@ -287,8 +287,9 @@ begin
     // Keep room for the character after the caret when extending a selection to the left.
     const Budget: int64 := Width - 1;
     const Reserve: int64 := Int.Min(Tui.Width(After), Int.Max(2, Budget div 2));
-    const Left: string := Cells.ClipEnd(Before, Budget - Reserve);
-    Offset := S.Caret - Left.Length();
+    const Kept: Cells.ClippedSpan := Cells.ClipEndSpan(Before, Budget - Reserve);
+    const Left: string := Kept.Text;
+    Offset := StartAt + Kept.Start;
     Value := Left + '_' + Tui.Clip(After, Budget - Tui.Width(Left));
   else
     Value := Tui.Clip(Strings.Slice(S.Text, StartAt, Past - StartAt), Width);

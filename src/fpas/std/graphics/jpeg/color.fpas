@@ -93,24 +93,54 @@ begin
     4 * Image.Width * Image.Height,
     cast 255 as uint8
   );
-  for Y: int64 := 0 to Image.Height - 1 do
-    for X: int64 := 0 to Image.Width - 1 do
-      const At: int64 := 4 * (Y * Image.Width + X);
-      const L: uint8 := Data[Y * Luma.Columns * 8 + X];
-      if Gray then
+  const LumaStride: int64 := Luma.Columns * 8;
+  if Gray then
+    for Y: int64 := 0 to Image.Height - 1 do
+      const Row: int64 := Y * LumaStride;
+      const OutRow: int64 := 4 * Y * Image.Width;
+      for X: int64 := 0 to Image.Width - 1 do
+        const At: int64 := OutRow + 4 * X;
+        const L: uint8 := Data[Row + X];
         Pixels[At] := L;
         Pixels[At + 1] := L;
         Pixels[At + 2] := L;
-      else
+      end for;
+    end for;
+  elsif (H = 1) and (VStep = 1) then
+    const CbStride: int64 := Cb.Columns * 8;
+    const CrStride: int64 := Cr.Columns * 8;
+    for Y: int64 := 0 to Image.Height - 1 do
+      const Row: int64 := Y * LumaStride;
+      const CbRow: int64 := Cb.Base + Y * CbStride;
+      const CrRow: int64 := Cr.Base + Y * CrStride;
+      const OutRow: int64 := 4 * Y * Image.Width;
+      for X: int64 := 0 to Image.Width - 1 do
+        const At: int64 := OutRow + 4 * X;
+        const L: int64 := cast Data[Row + X] as int64;
+        const U: int64 := (cast Data[CbRow + X] as int64) - 128;
+        const V: int64 := (cast Data[CrRow + X] as int64) - 128;
+        const Base: int64 := L * 65536 + 32768;
+        Pixels[At] := Clamp((Base + 91881 * V) div 65536);
+        Pixels[At + 1] := Clamp((Base - 22554 * U - 46802 * V) div 65536);
+        Pixels[At + 2] := Clamp((Base + 116130 * U) div 65536);
+      end for;
+    end for;
+  else
+    for Y: int64 := 0 to Image.Height - 1 do
+      const Row: int64 := Y * LumaStride;
+      const OutRow: int64 := 4 * Y * Image.Width;
+      for X: int64 := 0 to Image.Width - 1 do
+        const At: int64 := OutRow + 4 * X;
+        const L: uint8 := Data[Row + X];
         const U: int64 := Chroma(Data, Cb, X, Y, H, VStep);
         const V: int64 := Chroma(Data, Cr, X, Y, H, VStep);
         const Base: int64 := (cast L as int64) * 65536 + 32768;
         Pixels[At] := Clamp((Base + 91881 * V) div 65536);
         Pixels[At + 1] := Clamp((Base - 22554 * U - 46802 * V) div 65536);
         Pixels[At + 2] := Clamp((Base + 116130 * U) div 65536);
-      end if;
+      end for;
     end for;
-  end for;
+  end if;
 
   return G.Image(
     Width := cast Image.Width as int32,

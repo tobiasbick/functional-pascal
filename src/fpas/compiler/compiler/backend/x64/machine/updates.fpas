@@ -189,6 +189,77 @@ begin
   end if;
 end procedure;
 
+procedure EmitFieldFast(F: Frame.Layout; Import: uint64; Offset: uint64);
+begin
+  const State: Mem.Address := F.State;
+  const Base: uint64 := Encoding.Arg0 and cast 7 as uint64;
+  Objects.EmitNullCheck(State, Encoding.Arg0);
+  Code.EmitBytes(State, [$0f, $84]);
+  const NullJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Objects.EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
+  Code.EmitBytes(State, [$0f, $83]);
+  const BoundsJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  // Identity fast path: writing an unchanged scalar field leaves the object intact.
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0, Offset);
+  Encoding.RegisterOp(State, cast $39 as uint64, Encoding.Arg2, Encoding.Rax);
+  Code.EmitBytes(State, [$0f, $84]);
+  const SameJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  // Require exclusive bit set, strong <= 1 or strong - 1 <= drops, and no weak references.
+  Code.EmitBytes(State, [$f6, cast ($80 or Base) as uint8]);
+  Code.Emit32(State, Layout.ObjectExclusive);
+  Code.Emit(State, cast 1 as uint64);
+  Code.EmitBytes(State, [$0f, $84]);
+  const ExclJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Code.EmitBytes(State, [$48, $8b, cast ($80 or Base) as uint8]);
+  Code.Emit32(State, Layout.ObjectStrong);
+  Code.EmitBytes(State, [$48, $83, $f8, 1, $76]);
+  const StrongOkJump: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
+  Code.EmitBytes(State, [$48, $ff, $c8]);
+  Code.EmitBytes(State, [$48, $3b, cast ($80 or Base) as uint8]);
+  Code.Emit32(State, Layout.ObjectDrops);
+  Code.EmitBytes(State, [$0f, $87]);
+  const StrongJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  if not Code.HasFailed(State) then
+    const Skip: int64 := cast Code.Here(State) as int64 - cast StrongOkJump as int64 - 1;
+    Mem.StoreU8(Buffer.Data(Code.Output(State)), StrongOkJump, cast Skip as uint8);
+  end if;
+
+  Code.EmitBytes(State, [$80, cast ($b8 or Base) as uint8]);
+  Code.Emit32(State, Layout.ObjectWeak);
+  Code.Emit(State, cast 0 as uint64);
+  Code.EmitBytes(State, [$0f, $85]);
+  const WeakJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Arg2, Encoding.Arg0, Offset);
+
+  const SameSite: uint64 := Code.Here(State);
+  Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+  Code.Emit(State, cast $e9 as uint64);
+  const DoneJump: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  const SlowSite: uint64 := Code.Here(State);
+  Encoding.CallImport(State, Import);
+
+  const DoneSite: uint64 := Code.Here(State);
+  if not Code.HasFailed(State) then
+    Buffer.Put32(Code.Output(State), NullJump, SlowSite - NullJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), BoundsJump, SlowSite - BoundsJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), SameJump, SameSite - SameJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), ExclJump, SlowSite - ExclJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), StrongJump, SlowSite - StrongJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), WeakJump, SlowSite - WeakJump - cast 4 as uint64);
+    Buffer.Put32(Code.Output(State), DoneJump, DoneSite - DoneJump - cast 4 as uint64);
+  end if;
+end procedure;
+
 // Emit a share, replace, append, or borrowed store operation.
 public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
@@ -232,8 +303,20 @@ begin
   else
     cast 0 as uint64
   end if;
+  const Prog: Program.Module := Code.Program();
+  const FieldFast: boolean := (Step.Kind = Op.ReplaceField)
+    and (Import = Imports.FpnFieldUpdate)
+    and (Code.Get(F.State, Code.ApplicationEntries) = cast 0 as uint64)
+    and (Types.Kind(Prog, Graph.RegisterTypes[Step.Inputs[0]]) = Types.KindRecord)
+    and not Types.Desc(Prog, Graph.RegisterTypes[Step.Inputs[0]]).Owns
+    and not Types.Managed(
+    Prog, Types.Desc(Prog, Graph.RegisterTypes[Step.Inputs[0]]).FieldTypes[cast Step.Aux0 as int64]
+  );
   if Width <> cast 0 as uint64 then
     EmitScalarStore(F, Import, Width);
+  elsif FieldFast then
+    const Offset: uint64 := Layout.ObjectFields + Step.Aux0 * Layout.WordSize;
+    EmitFieldFast(F, Import, Offset);
   else
     Encoding.CallImport(F.State, Import);
   end if;

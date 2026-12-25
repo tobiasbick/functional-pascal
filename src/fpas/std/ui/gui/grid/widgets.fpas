@@ -224,7 +224,7 @@ begin
     Widgets.Focus(var Frame, Scope, Style.Id);
   end if;
 
-  if not Frame.Live then
+  if not Frame.Live and (Frame.Failure is None) then
     const Value: Data.Sort := Sort.Load(0);
     var Next: G.State := Style.Value;
     Next.Sort := D.Sort(Column := Value.Column, Descending := Value.Descending);

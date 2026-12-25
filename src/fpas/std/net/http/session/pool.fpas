@@ -217,7 +217,9 @@ begin
   end if;
 
   for Waiter: WaiterEntry in S.Waiters do
-    if OriginCount(S.OriginCounts, Waiter.Key) < S.Config.MaxConnectionsPerOrigin then
+    if not (Mailboxes.Receive(Waiter.ReplyBox, 0) is Mailboxes.Delivery.Closed)
+      and (OriginCount(S.OriginCounts, Waiter.Key) < S.Config.MaxConnectionsPerOrigin)
+    then
       const Victim: IdleEntry := TakeIdle(var S, 0);
       Mailboxes.Close(Victim.CmdBox);
       return;

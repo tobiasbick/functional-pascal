@@ -2,6 +2,7 @@
 
 unit Std.Game.Scene2D;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Camera2D as Camera;
 uses Std.Game.Scene2D.Acoustics as Acoustics;
@@ -227,7 +228,7 @@ begin
   end for;
 
   var Layers: dict of int64 to Camera.Transform := [:];
-  var Output: array of Sprite := [];
+  var Output: ArrayList.Buffer of Sprite := ArrayList.Empty();
   for Plane: Layer in Arrays.SortBy(Picture.Layers, Before) do
     if Plane.Id in Layers then
       return Error(SceneError.DuplicateLayer(Plane.Id));
@@ -254,7 +255,7 @@ begin
       Mapping := Mapping,
       Clear := Picture.Clear,
       Triangles := Picture.Triangles,
-      Items := Output,
+      Items := ArrayList.Finish(Output),
       WindTime := Picture.WindTime
     )
   );

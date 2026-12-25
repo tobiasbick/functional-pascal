@@ -120,7 +120,9 @@ begin
   if cast Count as int64 > Values.Count() then
     return Error(Model.VulkanError.InvalidReply('vkGetPhysicalDeviceQueueFamilyProperties'));
   end if;
-  var Items: array of Policy.Family := [];
+  var Items: array of Policy.Family := array.CreateFilled(
+    cast Count as int64, Policy.Family(Graphics := false, Present := false)
+  );
   for I: int64 := 0 to (cast Count as int64) - 1 do
     const Queue: QueueInfo := Values.Load(I);
     var Support: uint32 := 0;
@@ -128,12 +130,10 @@ begin
       Session.Data, 'vkGetPhysicalDeviceSurfaceSupportKHR',
       Check(Physical, cast I as uint32, C.Load(Session.Data.Surface), var Support)
     );
-    Items := Items + [
-      Policy.Family(
-        Graphics := (Queue.Count > 0) and ((Queue.Flags and 1) <> 0),
-        Present := (Queue.Count > 0) and (Support <> 0)
-      )
-    ];
+    Items[I] := Policy.Family(
+      Graphics := (Queue.Count > 0) and ((Queue.Flags and 1) <> 0),
+      Present := (Queue.Count > 0) and (Support <> 0)
+    );
   end for;
 
   return Ok(Policy.SelectQueues(Items));

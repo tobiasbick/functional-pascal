@@ -153,12 +153,10 @@ public function Selection(
 ): int32 external Cui name 'cui_selection_bar_ex';
 
 // Draw a glyph in the current row.
-public procedure Icon(
-  Ui: R.Context;
-  Glyph: Text;
-  Size: float32;
-  Color: R.Color
-) external Cui name 'cui_icon';
+public procedure Icon(Ui: R.Context; Glyph: Text; Size: float32; Color: R.Color);
+begin
+  R.Icon(Ui, Glyph, Size, Color);
+end procedure;
 
 // Scope a repeated row.
 public procedure Push(Ui: R.Context; Index: int32) external Cui name 'cui_push_id_int';

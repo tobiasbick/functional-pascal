@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-gui",
+  "kind": "program",
+  "entry": "gui.fpas",
+  "output": "../../../../build/benchmarks/bench-gui"
+}

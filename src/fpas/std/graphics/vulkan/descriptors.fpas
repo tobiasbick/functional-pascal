@@ -2,6 +2,7 @@
 
 unit Std.Graphics.Vulkan.Descriptors;
 
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Memory as Memory;
@@ -47,24 +48,6 @@ type SetInfo = record
   Flags: uint32;
   Count: uint32;
   Bindings: option of cpointer of Binding;
-end record;
-
-@C.Layout
-type PushRange = record
-  Stages: uint32;
-  Offset: uint32;
-  Size: uint32;
-end record;
-
-@C.Layout
-type LayoutInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Sets: option of cpointer of uint64;
-  RangeCount: uint32;
-  Ranges: option of cpointer of PushRange;
 end record;
 
 @C.Layout
@@ -149,10 +132,10 @@ begin
     Data, 'DescriptorSetLayout',
     SetInfo(Tag := 32, Count := 1, Bindings := Some(Bindings.Address())), State.SetLayout
   );
-  using const Ranges: C.Block of PushRange := C.Allocate(1);
-  Ranges.Store(0, PushRange(Stages := $10, Size := 24));
+  using const Ranges: C.Block of Abi.PushRange := C.Allocate(1);
+  Ranges.Store(0, Abi.PushRange(Stages := $10, Size := 24));
   discard try Resources.Create(
-    Data, 'PipelineLayout', LayoutInfo(
+    Data, 'PipelineLayout', Abi.LayoutInfo(
       Tag := 30,
       Count := 1, Sets := Some(State.SetLayout), RangeCount := 1, Ranges := Some(Ranges.Address())
     ), State.Layout

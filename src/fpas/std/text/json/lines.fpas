@@ -36,17 +36,19 @@ end record;
 function RecordValue(var S: Reader): result of (option of Json.JsonDocument, LineError);
 begin
   const Data: array of uint8 := Bytes.Finish(S.Pending);
+  const StartAt: int64 := S.Start;
+  const RowNum: int64 := S.Number;
+  S.Pending := Bytes.Empty();
+  S.Number := S.Number + 1;
+  S.Start := S.Offset;
   if (Data.Length() >= 3) and (Data[0] = 239) and (Data[1] = 187) and (Data[2] = 191) then
-    return Error(LineError.Invalid(S.Number, S.Start, 'Unexpected byte order mark'));
+    return Error(LineError.Invalid(RowNum, StartAt, 'Unexpected byte order mark'));
   end if;
 
   case Json.Parse(Data) of
     when Error(Json.ParseError.Invalid(const At: int64, const Reason: string)):
-      return Error(LineError.Invalid(S.Number, S.Start + At, Reason));
+      return Error(LineError.Invalid(RowNum, StartAt + At, Reason));
     when Ok(const Doc: Json.JsonDocument):
-      S.Pending := Bytes.Empty();
-      S.Number := S.Number + 1;
-      S.Start := S.Offset;
       return Ok(Some(Doc));
   end case;
 end function;

@@ -123,5 +123,24 @@ begin
   Assert.Equal(cast ((Count - 1) mod 251) as int64, cast Output[Count - 1] as int64);
 end procedure;
 
+@Test.Fact
+procedure AppendBytesPreservesReservedCapacityWhenEmpty();
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, 4096);
+  Bytes.AppendBytes(var Data, [1, 2, 3, 4]);
+  const Saved: Bytes.Buffer := Data;
+  for I: int64 := 4 to 4095 do
+    Bytes.Append(var Data, cast (I mod 251) as uint8);
+  end for;
+
+  const Expected: array of uint8 := [1, 2, 3, 4];
+  Assert.Equal(4, Bytes.Length(Saved));
+  Assert.Equal(Expected, Bytes.Finish(Saved));
+  Assert.Equal(4096, Bytes.Length(Data));
+  Assert.Equal(1, cast Bytes.Get(Data, 0) as int64);
+  Assert.Equal(cast (4095 mod 251) as int64, cast Bytes.Get(Data, 4095) as int64);
+end procedure;
+
 end unit;
 

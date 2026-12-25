@@ -104,11 +104,15 @@ begin
     return N + 4;
   end if;
 
-  if N = Digit(62, Style) then
+  if Style = Alphabet.Standard then
+    if N = 43 then
+      return 62;
+    elsif N = 47 then
+      return 63;
+    end if;
+  elsif N = 45 then
     return 62;
-  end if;
-
-  if N = Digit(63, Style) then
+  elsif N = 95 then
     return 63;
   end if;
 

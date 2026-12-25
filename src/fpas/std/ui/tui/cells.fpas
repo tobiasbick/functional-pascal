@@ -97,6 +97,14 @@ begin
   return Measured;
 end function;
 
+// Measure the grapheme span Text[Start..Past - 1] in cells without slicing.
+public function WidthSlice(Text: string; Start: int64; Past: int64): int64;
+requires (Start >= 0) and (Start <= Past) and (Past <= Text.Length());
+ensures (Count: int64): Count >= 0;
+begin
+  return Columns(Text, Start, Past, DefaultRules);
+end function;
+
 // Measure text in cells with narrow ambiguous characters and two-cell wide glyphs.
 public function Width(Text: string): int64;
 ensures (Count: int64): Count >= 0;
@@ -158,26 +166,38 @@ begin
   return Builder.Finish(Output);
 end function;
 
-// Return the longest suffix of Text that fits in Limit cells. Omit invisible clusters.
-public function ClipEnd(Text: string; Limit: int64): string;
-ensures (Suffix: string): (Limit > 0) or (Suffix = '');
+// Suffix text and its starting scalar offset in the source string.
+public type ClippedSpan = record
+  // Kept visible suffix text.
+  public Text: string;
+  // Zero-based scalar offset of the earliest kept cluster in the source string.
+  public Start: int64;
+end record;
+
+// Return the longest suffix of Text that fits in Limit cells and its starting scalar offset.
+// Omit invisible clusters while preserving the exact source start index.
+public function ClipEndSpan(Text: string; Limit: int64): ClippedSpan;
+ensures (Result: ClippedSpan): (Limit > 0) or ((Result.Text = '') and (Result.Start =
+  Text.Length()));
 begin
   if Limit <= 0 then
-    return '';
+    return ClippedSpan(Text := '', Start := Text.Length());
   end if;
 
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
   if IsPrintableAscii(Bytes) then
     if Bytes.Length() <= Limit then
-      return Text;
+      return ClippedSpan(Text := Text, Start := 0);
     end if;
 
-    return Strings.Slice(Text, Bytes.Length() - Limit, Limit);
+    const Offset: int64 := Bytes.Length() - Limit;
+    return ClippedSpan(Text := Strings.Slice(Text, Offset, Limit), Start := Offset);
   end if;
 
   const Positions: array of Breaks.Boundary := Breaks.Boundaries(Text);
   var Remaining: int64 := Limit;
   var Kept: ArrayList.Buffer of string := ArrayList.Empty();
+  var FirstStart: int64 := Text.Length();
   for Index: int64 := Positions.Length() - 2 downto 0 do
     const Start: int64 := Positions[Index].ScalarOffset;
     const Past: int64 := Positions[Index + 1].ScalarOffset;
@@ -188,6 +208,7 @@ begin
 
     if Used > 0 then
       ArrayList.Append(var Kept, ClusterText(Text, Start, Past));
+      FirstStart := Start;
       Remaining := Remaining - Used;
       if Remaining = 0 then
         break;
@@ -200,7 +221,14 @@ begin
     Builder.Append(var Output, ArrayList.Get(Kept, Index));
   end for;
 
-  return Builder.Finish(Output);
+  return ClippedSpan(Text := Builder.Finish(Output), Start := FirstStart);
+end function;
+
+// Return the longest suffix of Text that fits in Limit cells. Omit invisible clusters.
+public function ClipEnd(Text: string; Limit: int64): string;
+ensures (Suffix: string): (Limit > 0) or (Suffix = '');
+begin
+  return ClipEndSpan(Text, Limit).Text;
 end function;
 
 // Decode visible glyphs up to the cell limit and discard control-only clusters.

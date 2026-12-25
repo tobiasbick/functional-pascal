@@ -44,5 +44,6 @@ Use `tests/native/graphics/compute_measure.fpas` to compare steady-state offscre
 - [Fixed SPIR-V 1.0 compute and particle shaders](../../../../../src/fpas/std/graphics/vulkan/compute/shaders.fpas)
 - [Compute pipelines, barriers, timestamps and AddOffset](../../../../../src/fpas/std/graphics/vulkan/compute.fpas)
 - [Offscreen particle simulator and three draw paths](../../../../../src/fpas/std/graphics/vulkan/compute/particles.fpas)
+- [Pure particle state, generator and CPU steppers](../../../../../src/fpas/std/graphics/vulkan/compute/particles/model.fpas)
 - [Vulkan compute conformance probe](../../../../../tests/native/graphics/compute.fpas)
 - [Offscreen particle crossover benchmark](../../../../../tests/native/graphics/compute_measure.fpas)

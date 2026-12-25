@@ -254,9 +254,43 @@ begin
 end function;
 
 // Unicode 17.0 White_Space, expressed as scalar character codes.
-function WhiteSpace(): string;
+function IsWhiteSpace(Code: int64): boolean;
 begin
-  return #9#10#11#12#13' '#133#160#5760#8192#8193#8194#8195#8196#8197#8198#8199#8200#8201#8202#8232#8233#8239#8287#12288;
+  if Code <= 32 then
+    return (Code = 32) or ((Code >= 9) and (Code <= 13));
+  end if;
+
+  if Code < 133 then
+    return false;
+  end if;
+
+  return (Code = 133) or (Code = 160) or (Code = 5760)
+    or ((Code >= 8192) and (Code <= 8202))
+    or (Code = 8232) or (Code = 8233) or (Code = 8239) or (Code = 8287) or (Code = 12288);
+end function;
+
+function TrimWhiteSpace(Text: string; Leading: boolean; Trailing: boolean): string;
+begin
+  if Text = '' then
+    return Text;
+  end if;
+
+  var Start: int64 := 0;
+  var Past: int64 := Text.Length();
+
+  if Leading then
+    while (Start < Past) and IsWhiteSpace(cast Text[Start] as int64) do
+      Start := Start + 1;
+    end while;
+  end if;
+
+  if Trailing then
+    while (Past > Start) and IsWhiteSpace(cast Text[Past - 1] as int64) do
+      Past := Past - 1;
+    end while;
+  end if;
+
+  return Slice(Text, Start, Past - Start);
 end function;
 
 function TrimEdges(Text: string; Characters: string; Leading: boolean; Trailing: boolean): string;
@@ -286,21 +320,21 @@ end function;
 public function Trim(Text: string): string;
 ensures (Output: string): (Text <> '') or (Output = '');
 begin
-  return TrimEdges(Text, WhiteSpace(), true, true);
+  return TrimWhiteSpace(Text, true, true);
 end function;
 
 // Remove leading Unicode whitespace from Text.
 public function TrimStart(Text: string): string;
 ensures (Output: string): (Text <> '') or (Output = '');
 begin
-  return TrimEdges(Text, WhiteSpace(), true, false);
+  return TrimWhiteSpace(Text, true, false);
 end function;
 
 // Remove trailing Unicode whitespace from Text.
 public function TrimEnd(Text: string): string;
 ensures (Output: string): (Text <> '') or (Output = '');
 begin
-  return TrimEdges(Text, WhiteSpace(), false, true);
+  return TrimWhiteSpace(Text, false, true);
 end function;
 
 // Trim scalars from both ends of Text while they occur anywhere in Characters.

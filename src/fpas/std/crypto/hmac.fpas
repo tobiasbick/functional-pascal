@@ -26,33 +26,43 @@ begin
   end case;
 end function;
 
+procedure ZeroBytes(var Data: array of uint8);
+begin
+  for I: int64 := 0 to Data.Length() - 1 do
+    Data[I] := 0;
+  end for;
+end procedure;
+
 function Pad(Key: array of uint8; Mask: uint8): array of uint8;
 begin
-  return array.Generate(
-    64, function(I: int64): uint8 begin
-      return if I < Key.Length() then
-        Key[I] xor Mask
-      else
-        Mask
-      end if;
-    end function
-  );
+  var Out: array of uint8 := array.CreateFilled(64, Mask);
+  for I: int64 := 0 to Key.Length() - 1 do
+    Out[I] := Key[I] xor Mask;
+  end for;
+
+  return Out;
 end function;
 
 // Initialize HMAC-SHA-256 with the exact bytes of Key.
 public function Start(Key: array of uint8): result of (State, Hash.HashError);
 begin
   var Block: array of uint8 := Key;
-  if Key.Length() > 64 then
+  const Hashed: boolean := Key.Length() > 64;
+  if Hashed then
     Block := try Hash.Sha256(Key);
   end if;
 
-  return Ok(
-    State(
-      Inner := try Step(Pad(Block, 54), [], false),
-      Outer := try Step(Pad(Block, 92), [], false)
-    )
-  );
+  var InnerPad: array of uint8 := Pad(Block, 54);
+  var OuterPad: array of uint8 := Pad(Block, 92);
+  if Hashed then
+    ZeroBytes(var Block);
+  end if;
+
+  const InnerRes: result of (array of uint8, Hash.HashError) := Step(InnerPad, [], false);
+  ZeroBytes(var InnerPad);
+  const OuterRes: result of (array of uint8, Hash.HashError) := Step(OuterPad, [], false);
+  ZeroBytes(var OuterPad);
+  return Ok(State(Inner := try InnerRes, Outer := try OuterRes));
 end function;
 
 // Add Data to Current. Return true on success.

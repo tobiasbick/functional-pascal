@@ -108,12 +108,17 @@ begin
     Past
   end if;
   const Collected: uint64 := cast State.Partial.Length() as uint64;
+  const EffectiveCount: int64 := if Found and (Count > 0) and (Data[Past - 1] = 13) then
+    Count - 1
+  else
+    Count
+  end if;
   if not State.Overlong then
-    if (Collected > MaxBytes) or (cast Count as uint64 > MaxBytes - Collected) then
+    if (Collected > MaxBytes) or (cast EffectiveCount as uint64 > MaxBytes - Collected) then
       State.Overlong := true;
       State.Partial := [];
     elsif Found and (Collected = 0) then
-      return DecodeLine(Data, Start, Count, true);
+      return DecodeLine(Data, Start, EffectiveCount, false);
     elsif Count > 0 then
       const Segment: array of uint8 := if Count = Data.Length() then
         Data
@@ -164,7 +169,8 @@ public function ReadPipeLine(
   TimeoutMs: uint64
 ): result of (option of string, Fs.IoError);
 begin
-  const Started: uint64 := try Clock.Clock();
+  var Started: uint64 := 0;
+  var HasStart: boolean := false;
   while true do
     const Ready: result of (option of string, Fs.IoError) := ConsumeBlock(var State, MaxBytes);
     if not (Ready is Ok(None)) then
@@ -172,6 +178,11 @@ begin
     end if;
     var Budget: uint64 := TimeoutMs;
     if TimeoutMs <> 0 then
+      if not HasStart then
+        Started := try Clock.Clock();
+        HasStart := true;
+      end if;
+
       const Elapsed: uint64 := (try Clock.Clock()) - Started;
       if Elapsed >= TimeoutMs then
         return Error(Fs.IoError.Timeout);

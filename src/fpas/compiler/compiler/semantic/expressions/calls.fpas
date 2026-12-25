@@ -363,6 +363,19 @@ begin
       'C.Element needs a C array pointer and an int64 index'
     );
     return Model.Expression();
+  elsif (Callee.BuiltinUnit = Interop.UnitName) and (Callee.BuiltinName = 'SizeOf') then
+    if (Args.Length() <> 1) or (Args[0].Slot <> 0) or Args[0].Borrowed
+      or not Args[0].Value.TypeValue or not Interop.Compatible(State, Args[0].Value.TypeId)
+    then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Called),
+        Codes.NativeOperation,
+        'C.SizeOf needs a C-compatible type'
+      );
+    end if;
+
+    return Model.Expression(TypeId := Builtins.Scalar(var State, 'int64'));
   end if;
 
   Members.RejectPrivateConstruction(var State, var UnitData, Callee, Args);

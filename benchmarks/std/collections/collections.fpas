@@ -352,10 +352,15 @@ begin
   const Original: ArrayList.Buffer of int64 := Items;
   var Sum: int64 := 0;
   for Round: int64 := 1 to Rounds do
-    var History: array of ArrayList.Buffer of int64 := [];
+    var History: array of ArrayList.Buffer of int64 := if Keep then
+      array.CreateFilled(Writes, Items)
+    else
+      []
+    end if;
+
     for I: int64 := 0 to Writes - 1 do
       if Keep then
-        History := History + [Items];
+        History[I] := Items;
       end if;
       const Key: int64 := (I * 173) mod Count;
       ArrayList.Set(var Items, Key, Key + Round);

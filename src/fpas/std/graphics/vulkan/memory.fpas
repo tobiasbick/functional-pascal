@@ -202,7 +202,7 @@ begin
   then
     return Error(Model.VulkanError.InvalidReply('memory requirements'));
   end if;
-  var Flags: array of uint32 := [];
+  var Flags: array of uint32 := array.CreateFilled(cast Count as int64, cast 0 as uint32);
   var Allowed: uint32 := 0;
   for I: int64 := 0 to (cast Count as int64) - 1 do
     const Item: cpointer of MemoryType := C.Element(Values.Types, I);
@@ -216,7 +216,7 @@ begin
       Allowed := Allowed or cast (1 shl I) as uint32;
     end if;
 
-    Flags := Flags + [C.Load(Item.Flags)];
+    Flags[I] := C.Load(Item.Flags);
   end for;
   const Found: option of int64 := if Staging and PreferCached then
     SelectReadback(Flags, Need.Mask and Allowed)

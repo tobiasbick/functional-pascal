@@ -1,0 +1,382 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear.md#source)
+
+unit Std.Math.Linear.Vectors;
+
+uses Std.Math as Math;
+
+// A finite two-dimensional vector or point with `float64` components.
+public type Vector2 = record
+  // Component along the X axis.
+  public X: float64;
+  // Component along the Y axis.
+  public Y: float64;
+end record;
+
+// A finite three-dimensional vector or point with `float64` components.
+public type Vector3 = record
+  // Component along the X axis.
+  public X: float64;
+  // Component along the Y axis.
+  public Y: float64;
+  // Component along the Z axis.
+  public Z: float64;
+end record;
+
+// A finite four-dimensional vector or homogeneous 3D coordinate with `float64` components.
+public type Vector4 = record
+  // Component along the X axis.
+  public X: float64;
+  // Component along the Y axis.
+  public Y: float64;
+  // Component along the Z axis.
+  public Z: float64;
+  // Homogeneous or fourth component.
+  public W: float64;
+end record;
+
+// Return the largest absolute value among four components.
+public function MaxAbs4(X: float64; Y: float64; Z: float64; W: float64): float64;
+begin
+  const XY: float64 := Math.Max(Math.Abs(X), Math.Abs(Y));
+  const ZW: float64 := Math.Max(Math.Abs(Z), Math.Abs(W));
+  return Math.Max(XY, ZW);
+end function;
+
+// Return the scaled Euclidean norm of a 3-component tuple.
+public function Norm3(X: float64; Y: float64; Z: float64): float64;
+begin
+  const Scale: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+  if Scale = 0.0 then
+    return 0.0;
+  end if;
+
+  const SX: float64 := X / Scale;
+  const SY: float64 := Y / Scale;
+  const SZ: float64 := Z / Scale;
+  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+end function;
+
+// Return the scaled Euclidean norm of a 4-component tuple.
+public function Norm4(X: float64; Y: float64; Z: float64; W: float64): float64;
+begin
+  const Scale: float64 := MaxAbs4(X, Y, Z, W);
+  if Scale = 0.0 then
+    return 0.0;
+  end if;
+
+  const SX: float64 := X / Scale;
+  const SY: float64 := Y / Scale;
+  const SZ: float64 := Z / Scale;
+  const SW: float64 := W / Scale;
+  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+end function;
+
+// Construct a `Vector2` from `X` and `Y`.
+public function Vec2(X: float64; Y: float64): Vector2;
+begin
+  return Vector2(X := X, Y := Y);
+end function;
+
+// Return the zero `Vector2` `(0, 0)`.
+public function Vec2Zero(): Vector2;
+begin
+  return Vec2(0.0, 0.0);
+end function;
+
+// Return the unit X basis vector `(1, 0)`.
+public function Vec2UnitX(): Vector2;
+begin
+  return Vec2(1.0, 0.0);
+end function;
+
+// Return the unit Y basis vector `(0, 1)`.
+public function Vec2UnitY(): Vector2;
+begin
+  return Vec2(0.0, 1.0);
+end function;
+
+// Return the component-wise sum of `Left` and `Right`.
+public function Add2(Left: Vector2; Right: Vector2): Vector2;
+begin
+  return Vec2(Left.X + Right.X, Left.Y + Right.Y);
+end function;
+
+// Return the component-wise difference `Left - Right`.
+public function Subtract2(Left: Vector2; Right: Vector2): Vector2;
+begin
+  return Vec2(Left.X - Right.X, Left.Y - Right.Y);
+end function;
+
+// Return `-V`.
+public function Negate2(V: Vector2): Vector2;
+begin
+  return Vec2(-V.X, -V.Y);
+end function;
+
+// Multiply both components of `V` by `Factor`.
+public function Scale2(V: Vector2; Factor: float64): Vector2;
+begin
+  return Vec2(V.X * Factor, V.Y * Factor);
+end function;
+
+// Return the dot product of `Left` and `Right`.
+public function Dot2(Left: Vector2; Right: Vector2): float64;
+begin
+  return Left.X * Right.X + Left.Y * Right.Y;
+end function;
+
+// Return the squared Euclidean length of `V`.
+public function LengthSquared2(V: Vector2): float64;
+begin
+  return V.X * V.X + V.Y * V.Y;
+end function;
+
+// Return the Euclidean length of `V` without unnecessary overflow or underflow.
+public function Length2(V: Vector2): float64;
+begin
+  return Math.Hypot(V.X, V.Y);
+end function;
+
+// Return the Euclidean distance between `Left` and `Right`.
+public function Distance2(Left: Vector2; Right: Vector2): float64;
+begin
+  return Length2(Subtract2(Right, Left));
+end function;
+
+// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
+public function Normalize2(V: Vector2): option of Vector2;
+begin
+  const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Abs(V.Y));
+  if Scale = 0.0 then
+    return None;
+  end if;
+
+  const SX: float64 := V.X / Scale;
+  const SY: float64 := V.Y / Scale;
+  const Len: float64 := Math.Hypot(SX, SY);
+  return Some(Vec2(SX / Len, SY / Len));
+end function;
+
+// Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
+public function Lerp2(Start: Vector2; Finish: Vector2; Weight: float64): Vector2;
+requires (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  return Vec2(Math.Lerp(Start.X, Finish.X, Weight), Math.Lerp(Start.Y, Finish.Y, Weight));
+end function;
+
+// Construct a `Vector3` from `X`, `Y`, and `Z`.
+public function Vec3(X: float64; Y: float64; Z: float64): Vector3;
+begin
+  return Vector3(X := X, Y := Y, Z := Z);
+end function;
+
+// Return the zero `Vector3` `(0, 0, 0)`.
+public function Vec3Zero(): Vector3;
+begin
+  return Vec3(0.0, 0.0, 0.0);
+end function;
+
+// Return the unit X basis vector `(1, 0, 0)`.
+public function Vec3UnitX(): Vector3;
+begin
+  return Vec3(1.0, 0.0, 0.0);
+end function;
+
+// Return the unit Y basis vector `(0, 1, 0)`.
+public function Vec3UnitY(): Vector3;
+begin
+  return Vec3(0.0, 1.0, 0.0);
+end function;
+
+// Return the unit Z basis vector `(0, 0, 1)`.
+public function Vec3UnitZ(): Vector3;
+begin
+  return Vec3(0.0, 0.0, 1.0);
+end function;
+
+// Return the component-wise sum of `Left` and `Right`.
+public function Add3(Left: Vector3; Right: Vector3): Vector3;
+begin
+  return Vec3(Left.X + Right.X, Left.Y + Right.Y, Left.Z + Right.Z);
+end function;
+
+// Return the component-wise difference `Left - Right`.
+public function Subtract3(Left: Vector3; Right: Vector3): Vector3;
+begin
+  return Vec3(Left.X - Right.X, Left.Y - Right.Y, Left.Z - Right.Z);
+end function;
+
+// Return `-V`.
+public function Negate3(V: Vector3): Vector3;
+begin
+  return Vec3(-V.X, -V.Y, -V.Z);
+end function;
+
+// Multiply all components of `V` by `Factor`.
+public function Scale3(V: Vector3; Factor: float64): Vector3;
+begin
+  return Vec3(V.X * Factor, V.Y * Factor, V.Z * Factor);
+end function;
+
+// Return the dot product of `Left` and `Right`.
+public function Dot3(Left: Vector3; Right: Vector3): float64;
+begin
+  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z;
+end function;
+
+// Return the right-handed cross product `Left x Right`.
+public function Cross3(Left: Vector3; Right: Vector3): Vector3;
+begin
+  return Vec3(
+    Left.Y * Right.Z - Left.Z * Right.Y,
+    Left.Z * Right.X - Left.X * Right.Z,
+    Left.X * Right.Y - Left.Y * Right.X
+  );
+end function;
+
+// Return the squared Euclidean length of `V`.
+public function LengthSquared3(V: Vector3): float64;
+begin
+  return V.X * V.X + V.Y * V.Y + V.Z * V.Z;
+end function;
+
+// Return the Euclidean length of `V` scaled to avoid unnecessary overflow or underflow.
+public function Length3(V: Vector3): float64;
+begin
+  return Norm3(V.X, V.Y, V.Z);
+end function;
+
+// Return the Euclidean distance between `Left` and `Right`.
+public function Distance3(Left: Vector3; Right: Vector3): float64;
+begin
+  return Length3(Subtract3(Right, Left));
+end function;
+
+// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
+public function Normalize3(V: Vector3): option of Vector3;
+begin
+  const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Max(Math.Abs(V.Y), Math.Abs(V.Z)));
+  if Scale = 0.0 then
+    return None;
+  end if;
+
+  const SX: float64 := V.X / Scale;
+  const SY: float64 := V.Y / Scale;
+  const SZ: float64 := V.Z / Scale;
+  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+  return Some(Vec3(SX / Len, SY / Len, SZ / Len));
+end function;
+
+// Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
+public function Lerp3(Start: Vector3; Finish: Vector3; Weight: float64): Vector3;
+requires (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  return Vec3(
+    Math.Lerp(Start.X, Finish.X, Weight),
+    Math.Lerp(Start.Y, Finish.Y, Weight),
+    Math.Lerp(Start.Z, Finish.Z, Weight)
+  );
+end function;
+
+// Construct a `Vector4` from `X`, `Y`, `Z`, and `W`.
+public function Vec4(X: float64; Y: float64; Z: float64; W: float64): Vector4;
+begin
+  return Vector4(X := X, Y := Y, Z := Z, W := W);
+end function;
+
+// Return the zero `Vector4` `(0, 0, 0, 0)`.
+public function Vec4Zero(): Vector4;
+begin
+  return Vec4(0.0, 0.0, 0.0, 0.0);
+end function;
+
+// Lift 3D point `P` to homogeneous coordinates with `W = 1`.
+public function Vec4FromPoint3(P: Vector3): Vector4;
+begin
+  return Vec4(P.X, P.Y, P.Z, 1.0);
+end function;
+
+// Lift 3D direction `D` to homogeneous coordinates with `W = 0`.
+public function Vec4FromDirection3(D: Vector3): Vector4;
+begin
+  return Vec4(D.X, D.Y, D.Z, 0.0);
+end function;
+
+// Return the component-wise sum of `Left` and `Right`.
+public function Add4(Left: Vector4; Right: Vector4): Vector4;
+begin
+  return Vec4(Left.X + Right.X, Left.Y + Right.Y, Left.Z + Right.Z, Left.W + Right.W);
+end function;
+
+// Return the component-wise difference `Left - Right`.
+public function Subtract4(Left: Vector4; Right: Vector4): Vector4;
+begin
+  return Vec4(Left.X - Right.X, Left.Y - Right.Y, Left.Z - Right.Z, Left.W - Right.W);
+end function;
+
+// Return `-V`.
+public function Negate4(V: Vector4): Vector4;
+begin
+  return Vec4(-V.X, -V.Y, -V.Z, -V.W);
+end function;
+
+// Multiply all components of `V` by `Factor`.
+public function Scale4(V: Vector4; Factor: float64): Vector4;
+begin
+  return Vec4(V.X * Factor, V.Y * Factor, V.Z * Factor, V.W * Factor);
+end function;
+
+// Return the dot product of `Left` and `Right`.
+public function Dot4(Left: Vector4; Right: Vector4): float64;
+begin
+  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z + Left.W * Right.W;
+end function;
+
+// Return the squared Euclidean length of `V`.
+public function LengthSquared4(V: Vector4): float64;
+begin
+  return V.X * V.X + V.Y * V.Y + V.Z * V.Z + V.W * V.W;
+end function;
+
+// Return the Euclidean length of `V` scaled to avoid unnecessary overflow or underflow.
+public function Length4(V: Vector4): float64;
+begin
+  return Norm4(V.X, V.Y, V.Z, V.W);
+end function;
+
+// Return the Euclidean distance between `Left` and `Right`.
+public function Distance4(Left: Vector4; Right: Vector4): float64;
+begin
+  return Length4(Subtract4(Right, Left));
+end function;
+
+// Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
+public function Normalize4(V: Vector4): option of Vector4;
+begin
+  const Scale: float64 := MaxAbs4(V.X, V.Y, V.Z, V.W);
+  if Scale = 0.0 then
+    return None;
+  end if;
+
+  const SX: float64 := V.X / Scale;
+  const SY: float64 := V.Y / Scale;
+  const SZ: float64 := V.Z / Scale;
+  const SW: float64 := V.W / Scale;
+  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+  return Some(Vec4(SX / Len, SY / Len, SZ / Len, SW / Len));
+end function;
+
+// Linearly interpolate from `Start` to `Finish` for `Weight` in `[0, 1]`.
+public function Lerp4(Start: Vector4; Finish: Vector4; Weight: float64): Vector4;
+requires (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  return Vec4(
+    Math.Lerp(Start.X, Finish.X, Weight),
+    Math.Lerp(Start.Y, Finish.Y, Weight),
+    Math.Lerp(Start.Z, Finish.Z, Weight),
+    Math.Lerp(Start.W, Finish.W, Weight)
+  );
+end function;
+
+end unit;
+

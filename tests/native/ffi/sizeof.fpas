@@ -1,0 +1,55 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program SizeOfCheck;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+
+@C.Layout
+type Padded = record
+  public Tag: uint8;
+  public Value: int32;
+  public Next: uint64;
+end record;
+
+@C.Layout
+@C.Packed(1)
+type Tight = record
+  public Tag: uint8;
+  public Value: uint32;
+  public Half: uint16;
+end record;
+
+@C.Enum
+type Mode = enum
+  Off = 0;
+  On = 1;
+end enum;
+
+procedure Require(Passed: boolean; Reason: string);
+begin
+  if not Passed then
+    panic(Reason);
+  end if;
+end procedure;
+
+begin
+  Require(C.SizeOf(uint8) = 1, 'uint8 size');
+  Require(C.SizeOf(int16) = 2, 'int16 size');
+  Require(C.SizeOf(int32) = 4, 'int32 size');
+  Require(C.SizeOf(int64) = 8, 'int64 size');
+  Require(C.SizeOf(float32) = 4, 'float32 size');
+  Require(C.SizeOf(float64) = 8, 'float64 size');
+  Require(C.SizeOf(boolean) = 1, 'boolean size');
+  Require(C.SizeOf(C.Char) = 1, 'C.Char size');
+  Require(C.SizeOf(C.Size) = 8, 'C.Size size');
+  Require(C.SizeOf(Mode) = 4, 'Mode enum size');
+  Require(C.SizeOf(Tight) = 7, 'Tight packed struct size');
+
+  using const PaddedBlock: C.Block of Padded := C.Allocate(1);
+  Require(C.SizeOf(Padded) = PaddedBlock.ElementSize(), 'Padded matches ElementSize');
+  Console.WriteLn('sizeof-ok');
+end;
+
+end program;
+

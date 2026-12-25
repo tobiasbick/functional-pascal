@@ -260,19 +260,29 @@ begin
   var Valid: boolean := true;
   var Notes: State.Annotations := State.Annotations();
 
-  case Node.RefUri of
-    when Some(const RefText: string):
-      const RefRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.StaticRef(
-        Ctx.Schema, SchemaNodeIdx, RefText
-      );
-      if not ApplyRefResult(
-        var Ctx, RefRes, Node.Location, '$ref', RefText, InstanceIdx, InstancePath, var Notes
-      )
-      then
+  case Node.ResolvedRef of
+    when Some(const TargetIdx: int64):
+      const Sub: State.EvalResult := EvalRef(var Ctx, TargetIdx, InstanceIdx, InstancePath);
+      if Sub.Valid then
+        State.MergeAnnotations(var Notes, Sub.Notes);
+      else
         Valid := false;
       end if;
     when None:
-      null;
+      case Node.RefUri of
+        when Some(const RefText: string):
+          const RefRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.StaticRef(
+            Ctx.Schema, SchemaNodeIdx, RefText
+          );
+          if not ApplyRefResult(
+            var Ctx, RefRes, Node.Location, '$ref', RefText, InstanceIdx, InstancePath, var Notes
+          )
+          then
+            Valid := false;
+          end if;
+        when None:
+          null;
+      end case;
   end case;
 
   case Node.DynamicRefUri of

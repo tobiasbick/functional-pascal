@@ -52,4 +52,5 @@ Retry it explicitly. Read `Info.VSync` after success to report the effective [sw
 ## Source
 
 - [Options, frame status, colors, device information and errors](../../../../src/fpas/std/graphics/vulkan/model.fpas)
+- [Shared Vulkan C struct definitions](../../../../src/fpas/std/graphics/vulkan/abi.fpas)
 - [Scoped presenter and public operations](../../../../src/fpas/std/graphics/vulkan.fpas)

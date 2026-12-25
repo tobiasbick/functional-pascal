@@ -1,0 +1,60 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchIo;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const PathRounds: int64 := if Quick then
+    128
+  else
+    4096
+  end if;
+  const FileRounds: int64 := if Quick then
+    4
+  else
+    32
+  end if;
+
+  const Style: Path.Style := Path.NativeStyle();
+  var Sum: int64 := 0;
+  for I: int64 := 0 to PathRounds - 1 do
+    const Joined: string := Path.Join('src/fpas/std', '../std/io/./fs/file.fpas', Style);
+    const Norm: string := Path.Normalize(Joined, Style);
+    Sum := Sum + Norm.Length() + Path.Name(Norm, Style).Length() +
+      Path.Stem(Norm, Style).Length() + Path.Extension(Norm, Style).Length();
+  end for;
+
+  var Content: string := '';
+  for Line: int64 := 0 to 63 do
+    Content := Content + 'record-line-0123456789-abcdef'#10;
+  end for;
+
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'bench-io-').Unwrap();
+  const TempPath: string := Temp.Path(Scratch).Unwrap();
+  for Round: int64 := 0 to FileRounds - 1 do
+    discard File.WriteText(TempPath, Content).Unwrap();
+    using const Reader: File.Reader := File.OpenRead(TempPath).Unwrap();
+    var Lines: Streams.Lines := Streams.NewLines(256).Unwrap();
+    var Done: boolean := false;
+    while not Done do
+      case Streams.ReadLine(Reader, var Lines, 1024).Unwrap() of
+        when Some(const Text: string):
+          Sum := Sum + Text.Length();
+        when None:
+          Done := true;
+      end case;
+    end while;
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

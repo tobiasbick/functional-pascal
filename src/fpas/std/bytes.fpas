@@ -109,7 +109,7 @@ begin
 
   const At: int64 := Data.Count;
   const Added: int64 := Items.Length();
-  if At = 0 then
+  if (At = 0) and (Added >= Data.Reserved) then
     Data.Storage := Items;
   else
     EnsureCapacity(var Data, At + Added);

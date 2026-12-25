@@ -120,7 +120,10 @@ begin
   const Transfer: array of string := Headers.Values(Fields, 'transfer-encoding');
   const HasLength: boolean := Sizes.Length() > 0;
   const HasTransfer: boolean := Transfer.Length() > 0;
-  if (HasLength and HasTransfer) or ((Line.Status = 204) and (HasLength or HasTransfer)) then
+  const ConnectOk: boolean := (Method = 'CONNECT') and (Line.Status >= 200) and (Line.Status < 300);
+  if (HasLength and HasTransfer) or ((Line.Status = 204) and (HasLength or HasTransfer))
+    or (ConnectOk and (HasLength or HasTransfer))
+  then
     return Error(Model.HttpError.Protocol);
   end if;
 
@@ -130,7 +133,7 @@ begin
     return Error(Model.HttpError.Protocol);
   end if;
   const Count: uint64 := try Length(Sizes);
-  if (Method = 'CONNECT') and (Line.Status >= 200) and (Line.Status < 300) then
+  if ConnectOk then
     return Ok(Framing.NoBody);
   end if;
 

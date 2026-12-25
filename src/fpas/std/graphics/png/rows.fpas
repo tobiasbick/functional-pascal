@@ -5,20 +5,24 @@ unit Std.Graphics.Png.Rows;
 uses Std.Graphics.Model as Graphics;
 uses Std.Graphics.Png.Model as M;
 
-function Distance(Value: int64): int64;
-begin
-  return if Value < 0 then
-    -Value
-  else
-    Value
-  end if;
-end function;
-
 function Paeth(Left: int64; Above: int64; Corner: int64): int64;
 begin
-  const A: int64 := Distance(Above - Corner);
-  const B: int64 := Distance(Left - Corner);
-  const C: int64 := Distance(Left + Above - 2 * Corner);
+  const P: int64 := Left + Above - Corner;
+  var A: int64 := P - Left;
+  if A < 0 then
+    A := -A;
+  end if;
+
+  var B: int64 := P - Above;
+  if B < 0 then
+    B := -B;
+  end if;
+
+  var C: int64 := P - Corner;
+  if C < 0 then
+    C := -C;
+  end if;
+
   if (A <= B) and (A <= C) then
     return Left;
   end if;
@@ -148,6 +152,31 @@ function Expand(
 ): boolean;
 begin
   const Depth: int64 := Source.Depth;
+  const Kind: uint8 := Source.Kind;
+  if (Depth = 8) and (Source.Key < 0) and (Scan.Dx = 1) then
+    var OutFast: int64 := (Y * Source.Width + Scan.X) * 4;
+    var PosFast: int64 := Base;
+    if Kind = 6 then
+      const Bytes: int64 := Scan.Width * 4;
+      for I: int64 := 0 to Bytes - 1 do
+        Pixels[OutFast + I] := Rows[PosFast + I];
+      end for;
+
+      return true;
+    elsif Kind = 2 then
+      for X: int64 := 0 to Scan.Width - 1 do
+        Pixels[OutFast] := Rows[PosFast];
+        Pixels[OutFast + 1] := Rows[PosFast + 1];
+        Pixels[OutFast + 2] := Rows[PosFast + 2];
+        Pixels[OutFast + 3] := 255;
+        OutFast := OutFast + 4;
+        PosFast := PosFast + 3;
+      end for;
+
+      return true;
+    end if;
+  end if;
+
   const Mask: int64 := (1 shl Depth) - 1;
   const Gray: boolean := (Source.Kind = 0) or (Source.Kind = 4);
   var Out: int64 := (Y * Source.Width + Scan.X) * 4;

@@ -100,11 +100,19 @@ public const ReturnVoid: int64 := 253;
 public procedure Emit(var Code: Words; Opcode: int64; Operands: array of int64);
 requires (Opcode > 0) and (Opcode <= 65535) and (Operands.Length() < 65535);
 begin
-  const Header: uint32 := cast (((Operands.Length() + 1) shl 16) or Opcode) as uint32;
-  Code := Code + [Header];
-  for Value: int64 in Operands do
-    Code := Code + [cast Value as uint32];
+  const OldLen: int64 := Code.Length();
+  const Added: int64 := 1 + Operands.Length();
+  var Next: Words := array.CreateFilled(OldLen + Added, cast 0 as uint32);
+  for I: int64 := 0 to OldLen - 1 do
+    Next[I] := Code[I];
   end for;
+
+  Next[OldLen] := cast ((Added shl 16) or Opcode) as uint32;
+  for I: int64 := 0 to Operands.Length() - 1 do
+    Next[OldLen + 1 + I] := cast Operands[I] as uint32;
+  end for;
+
+  Code := Next;
 end procedure;
 
 // d defines an ID, i references an ID, and l is a literal. This grammar is

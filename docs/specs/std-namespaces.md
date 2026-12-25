@@ -204,6 +204,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
+| `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
 | `Std.Net.Http.Direct`, `Std.Net.Http.Duplex`, `Std.Net.Http.Exchange`, `Std.Net.Http.Proxy`, `Std.Net.Http.Retry` | `Std.Net.Http` |
 | `Std.Net.Http.Headers`, `Std.Net.Http.Model`, `Std.Net.Http.Response.Body`, `Std.Net.Http.Response.Head`, `Std.Net.Http.Target`, `Std.Net.Http.Transport`, `Std.Net.Http.Upload`, `Std.Net.Http.Wire` | `Std.Net.Http` |
 | `Std.Net.Http.Session`, `Std.Net.Http.Session.Pool`, `Std.Net.Http.Session.Worker` | `Std.Net.Http` |

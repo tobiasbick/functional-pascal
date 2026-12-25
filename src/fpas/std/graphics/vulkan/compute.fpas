@@ -2,6 +2,7 @@
 
 unit Std.Graphics.Vulkan.Compute;
 
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Compute.Device as ComputeDevice;
 uses Std.Graphics.Vulkan.Compute.Shaders as Shaders;
@@ -64,31 +65,11 @@ public type OffsetReport = record
 end record;
 
 @C.Layout
-type ModuleInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Bytes: uint64;
-  Code: option of cpointer of uint32;
-end record;
-
-@C.Layout
-type StageInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Kind: uint32;
-  Module: uint64;
-  Name: option of cpointer of C.Char;
-  Specialization: uint64;
-end record;
-
-@C.Layout
 type ComputePipelineInfo = record
   Tag: uint32;
   Next: uint64;
   Flags: uint32;
-  Stage: StageInfo;
+  Stage: Abi.StageInfo;
   Layout: uint64;
   BaseHandle: uint64;
   BaseIndex: int32;
@@ -110,24 +91,6 @@ type SetLayoutInfo = record
   Flags: uint32;
   Count: uint32;
   Bindings: option of cpointer of BindingInfo;
-end record;
-
-@C.Layout
-type PushRange = record
-  Stages: uint32;
-  Offset: uint32;
-  Size: uint32;
-end record;
-
-@C.Layout
-type PipelineLayoutInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Sets: option of cpointer of uint64;
-  RangeCount: uint32;
-  Ranges: option of cpointer of PushRange;
 end record;
 
 @C.Layout
@@ -482,12 +445,12 @@ begin
     Handles.SetLayout
   );
 
-  using const Range: C.Block of PushRange := C.Allocate(1);
-  Range.Store(0, PushRange(Stages := $20, Offset := 0, Size := PushBytes));
+  using const Range: C.Block of Abi.PushRange := C.Allocate(1);
+  Range.Store(0, Abi.PushRange(Stages := $20, Offset := 0, Size := PushBytes));
   discard try Resources.Create(
     Data,
     'PipelineLayout',
-    PipelineLayoutInfo(
+    Abi.LayoutInfo(
       Tag := 30,
       Count := 1,
       Sets := Some(Handles.SetLayout),
@@ -550,7 +513,7 @@ begin
   discard try Resources.Create(
     Data,
     'ShaderModule',
-    ModuleInfo(
+    Abi.ModuleInfo(
       Tag := 16,
       Bytes := cast (Code.Length() * 4) as uint64,
       Code := Some(Words.Address())
@@ -561,7 +524,7 @@ begin
   using const EntryName: C.Block of C.Char := C.TextBlock('main');
   var PipeInfo: ComputePipelineInfo := ComputePipelineInfo(
     Tag := 29,
-    Stage := StageInfo(
+    Stage := Abi.StageInfo(
       Tag := 18,
       Kind := $20,
       Module := ModSlot.Load(0),
@@ -700,6 +663,10 @@ public function RunAddOffset(
 ): result of (OffsetReport, Model.VulkanError);
 begin
   const Count: int64 := Input.Length();
+  if (Count < 0) or (Count > (cast DeviceLimits.MaxStorageBufferRange as int64) div 4) then
+    return Error(Model.VulkanError.Unsupported('input buffer exceeds maxStorageBufferRange'));
+  end if;
+
   const DataBytes: int64 := Count * 4;
   const Groups: uint32 := try DispatchGroups(Count, LocalSize, DataBytes, DeviceLimits);
   if Count = 0 then
@@ -717,12 +684,16 @@ begin
   end if;
   const PrefixInts: int64 := (AlignBytes + 3) div 4;
   const SuffixInts: int64 := 64;
+  const MaxRangeInts: int64 := (cast DeviceLimits.MaxStorageBufferRange as int64) div 4;
+  if (PrefixInts > MaxRangeInts - SuffixInts) or (Count > MaxRangeInts - PrefixInts -
+    SuffixInts)
+  then
+    return Error(Model.VulkanError.Unsupported('output buffer exceeds maxStorageBufferRange'));
+  end if;
+
   const OutTotalInts: int64 := PrefixInts + Count + SuffixInts;
   const OutTotalBytes: int64 := OutTotalInts * 4;
   const OutOffsetBytes: uint64 := cast (PrefixInts * 4) as uint64;
-  if cast OutTotalBytes as uint64 > cast DeviceLimits.MaxStorageBufferRange as uint64 then
-    return Error(Model.VulkanError.Unsupported('output buffer exceeds maxStorageBufferRange'));
-  end if;
 
   using const PipeBlock: C.Block of PipelineHandles := C.Allocate(1);
   using const Pipe: Pipeline := Pipeline(

@@ -325,6 +325,9 @@ begin
         end case;
 
         Notify(State.Current, Request);
+        if not State.Open then
+          return;
+        end if;
     end case;
   end for;
 

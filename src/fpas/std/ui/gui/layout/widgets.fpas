@@ -44,9 +44,17 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Raw.BoxOptions := C.Allocate(1);
-  Options.Store(0, Native.Box(Settings, Id));
-  discard Raw.Box(Frame.Ui, Options.Address());
+  const RawOptions: option of cpointer of C.Untyped := Raw.FrameAlloc(
+    Frame.Ui,
+    C.ToSize(C.SizeOf(Raw.BoxOptions))
+  );
+  if RawOptions is None then
+    Widgets.Fail(var Frame, 'Could not allocate GUI layout options.');
+    return;
+  end if;
+  const Options: cpointer of Raw.BoxOptions := C.Assume(RawOptions.Unwrap());
+  C.Store(Options, Native.Box(Settings, Id));
+  discard Raw.Box(Frame.Ui, Options);
   for Child: Views.View of TMsg in Children do
     Draw(var Frame, var Buffers, Scope, Child);
   end for;
@@ -74,13 +82,21 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Raw.ScrollOptions := C.Allocate(1);
-  Options.Store(0, Native.Scroll(Settings, Id));
+  const RawOptions: option of cpointer of C.Untyped := Raw.FrameAlloc(
+    Frame.Ui,
+    C.ToSize(C.SizeOf(Raw.ScrollOptions))
+  );
+  if RawOptions is None then
+    Widgets.Fail(var Frame, 'Could not allocate GUI layout options.');
+    return;
+  end if;
+  const Options: cpointer of Raw.ScrollOptions := C.Assume(RawOptions.Unwrap());
+  C.Store(Options, Native.Scroll(Settings, Id));
   if Frame.Observe and (Id is Some(_)) then
     Widgets.Observe(var Frame, Scope, Settings.Id.Unwrap(), Id, []);
   end if;
 
-  Raw.Scroll(Frame.Ui, Options.Address());
+  Raw.Scroll(Frame.Ui, Options);
   for Child: Views.View of TMsg in Children do
     Draw(var Frame, var Buffers, Scope, Child);
   end for;
@@ -109,9 +125,17 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Raw.CardOptions := C.Allocate(1);
-  Options.Store(0, Native.Card(Settings, Id));
-  const Pressed: boolean := Raw.Card(Frame.Ui, Some(Options.Address()));
+  const RawOptions: option of cpointer of C.Untyped := Raw.FrameAlloc(
+    Frame.Ui,
+    C.ToSize(C.SizeOf(Raw.CardOptions))
+  );
+  if RawOptions is None then
+    Widgets.Fail(var Frame, 'Could not allocate GUI layout options.');
+    return;
+  end if;
+  const Options: cpointer of Raw.CardOptions := C.Assume(RawOptions.Unwrap());
+  C.Store(Options, Native.Card(Settings, Id));
+  const Pressed: boolean := Raw.Card(Frame.Ui, Some(Options));
   if Settings.Hoverable and (Id is Some(_)) then
     Widgets.Focus(var Frame, Scope, Settings.Id.Unwrap());
   end if;
@@ -152,11 +176,23 @@ begin
 
   case Widgets.IdText(var Frame, Id) of
     when Some(const Pointer: cpointer of C.Char):
-      using const Options: C.Block of Raw.SplitOptions := C.Allocate(1);
-      using const Position: C.Block of float32 := C.Allocate(1);
-      Options.Store(0, Native.Split(Settings));
-      Position.Store(0, Ratio);
-      Raw.Split(Frame.Ui, Pointer, Position.Address(), Options.Address());
+      const RawOptions: option of cpointer of C.Untyped := Raw.FrameAlloc(
+        Frame.Ui,
+        C.ToSize(C.SizeOf(Raw.SplitOptions))
+      );
+      const RawPosition: option of cpointer of C.Untyped := Raw.FrameAlloc(
+        Frame.Ui,
+        C.ToSize(C.SizeOf(float32))
+      );
+      if (RawOptions is None) or (RawPosition is None) then
+        Widgets.Fail(var Frame, 'Could not allocate GUI layout options.');
+        return;
+      end if;
+      const Options: cpointer of Raw.SplitOptions := C.Assume(RawOptions.Unwrap());
+      const Position: cpointer of float32 := C.Assume(RawPosition.Unwrap());
+      C.Store(Options, Native.Split(Settings));
+      C.Store(Position, Ratio);
+      Raw.Split(Frame.Ui, Pointer, Position, Options);
       for Child: Views.View of TMsg in First do
         Draw(var Frame, var Buffers, Scope, Child);
       end for;
@@ -167,7 +203,7 @@ begin
       end for;
 
       Raw.EndSplit(Frame.Ui);
-      const Updated: float32 := Position.Load(0);
+      const Updated: float32 := C.Load(Position);
       if not Frame.Live and (Updated <> Ratio) then
         Frame.Messages := Frame.Messages + [Change(Updated)];
       end if;

@@ -79,10 +79,17 @@ end function;
 public function Values of T(Items: List of T): array of T;
 begin
   var Output: array of T := [];
+  var Pos: int64 := 0;
   var Pending: option of Iterators.Link of T := Items.Head;
   while Pending is Some(_) do
     const Current: Iterators.Link of T := Pending.Unwrap();
-    Output := Output + [Current.Item];
+    if Pos = 0 then
+      Output := array.CreateFilled(Items.Count, Current.Item);
+    else
+      Output[Pos] := Current.Item;
+    end if;
+
+    Pos := Pos + 1;
     Pending := Current.Next;
   end while;
 

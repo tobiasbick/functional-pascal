@@ -385,6 +385,18 @@ begin
     const Missing: int64 := Compound.IntegerRegister(0, Wire.AddressType);
     Val.SetResult(Compound.CompareRegisters(Address, Missing, 1), Wire.BooleanType);
     return;
+  elsif Member.Name = 'SizeOf' then
+    const ArgNodeId: int64 := Args.UnwrapLabel(Tree, Arguments[0]).ValueId;
+    const SemTypeId: int64 := Context.Expression(ArgNodeId).TypeId;
+    case Layout.Layout(Context.Workspace(), SemTypeId, Position) of
+      when Some(const Target: int64):
+        const Bytes: int64 := Marshal.SizeOf(Target, Position);
+        Val.SetResult(Compound.IntegerRegister(Bytes, Wire.Int64Type), Wire.Int64Type);
+      when None:
+        Origin.FailAt(Position, 'The C type layout is unavailable');
+    end case;
+
+    return;
   end if;
   var Described: int64 := 0;
   var Base: int64 := 0;

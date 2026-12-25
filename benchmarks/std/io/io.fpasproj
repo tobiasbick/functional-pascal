@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-io",
+  "kind": "program",
+  "entry": "io.fpas",
+  "output": "../../../build/benchmarks/bench-io"
+}

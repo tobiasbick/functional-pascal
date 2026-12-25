@@ -175,7 +175,7 @@ begin
         end if;
 
         if Key = '$defs' then
-          const DefsList: array of Model.PropertyEntry := try CompileObjectMap(
+          discard try CompileObjectMap(
             var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, '$defs', Depth
           );
         elsif Key = 'allOf' then
@@ -288,7 +288,7 @@ function EnsureRefCompiled(
   var State: CState.BuildState;
   FromNodeIndex: int64;
   RefText: string
-): result of (boolean, Model.SchemaError);
+): result of (int64, Model.SchemaError);
 begin
   const FromNode: Model.CompiledNode := State.Nodes[FromNodeIndex];
   var ResolvedUri: string := '';
@@ -317,10 +317,10 @@ begin
   const Res: Model.ResourceEntry := State.Resources[ResIndex];
   case Parts.Fragment of
     when None:
-      return Ok(true);
+      return Ok(Res.RootSchemaNode);
     when Some(const RawFrag: string):
       if RawFrag = '' then
-        return Ok(true);
+        return Ok(Res.RootSchemaNode);
       end if;
 
       var Decoded: string := '';
@@ -342,7 +342,7 @@ begin
             const TargetIdx: int64 := try CompileNode(
               var State, Res.DocIndex, TargetJson, Res.BaseUri, ResIndex, '#' + Decoded, 0
             );
-            return Ok(true);
+            return Ok(TargetIdx);
           when None:
             return Error(
               Model.SchemaError.UnresolvedRef(
@@ -352,8 +352,8 @@ begin
         end case;
       else
         case Resolve.FindAnchor(Res, Decoded) of
-          when Some(_):
-            return Ok(true);
+          when Some(const TargetNode: int64):
+            return Ok(TargetNode);
           when None:
             return Error(
               Model.SchemaError.UnresolvedRef(
@@ -418,14 +418,17 @@ begin
     const Node: Model.CompiledNode := State.Nodes[Index];
     case Node.RefUri of
       when Some(const RefText: string):
-        const RefOk: boolean := try EnsureRefCompiled(var State, Index, RefText);
+        const RefTarget: int64 := try EnsureRefCompiled(var State, Index, RefText);
+        var Updated: Model.CompiledNode := State.Nodes[Index];
+        Updated.ResolvedRef := Some(RefTarget);
+        State.Nodes[Index] := Updated;
       when None:
         null;
     end case;
 
     case Node.DynamicRefUri of
       when Some(const DynText: string):
-        const DynOk: boolean := try EnsureRefCompiled(var State, Index, DynText);
+        discard try EnsureRefCompiled(var State, Index, DynText);
       when None:
         null;
     end case;

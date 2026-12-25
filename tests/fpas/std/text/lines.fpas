@@ -42,6 +42,10 @@ begin
   const Data: array of uint8 := [49, 10, 239, 187, 191, 49, 10];
   discard Lines.Feed(var S, Data, var Cursor).Unwrap();
   Assert.IsTrue(Lines.Feed(var S, Data, var Cursor) is Error(Lines.LineError.Invalid(2, 2, _)));
+  // After an invalid record, the reader clears pending bytes and accepts the next chunk.
+  var NextCursor: int64 := 0;
+  Assert.IsTrue(Lines.Feed(var S, '2'#10.ToUtf8Bytes(), var NextCursor).Unwrap() is Some(_));
+  Assert.IsTrue(Lines.Finish(var S).Unwrap() is None);
   S := Lines.Reader();
   Cursor := 0;
   Assert.IsTrue(Lines.Feed(var S, [34, 255, 34, 10], var Cursor) is Error(_));

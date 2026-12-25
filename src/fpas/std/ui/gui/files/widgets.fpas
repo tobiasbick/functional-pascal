@@ -96,12 +96,13 @@ function Shell of M(
   Prompt: string
 ): option of D.Event;
 begin
-  using const B: C.Block of N.Buffer := C.Allocate(1);
-  using const L: C.Block of N.Line := C.Allocate(1);
-  const Ring: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(B.ElementSize()));
+  const Ring: option of cpointer of C.Untyped := Raw.FrameAlloc(
+    F.Ui,
+    C.ToSize(C.SizeOf(N.Buffer))
+  );
   const Rows: option of cpointer of C.Untyped := Raw.FrameAlloc(
     F.Ui,
-    C.ToSize(L.ElementSize() * 1024)
+    C.ToSize(C.SizeOf(N.Line) * 1024)
   );
   const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(65536));
   if (Ring is None) or (Rows is None) or (Storage is None) or not Editors.ValidText(Output) then

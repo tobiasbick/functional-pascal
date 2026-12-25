@@ -115,8 +115,9 @@ begin
     for I: int64 := 0 to 31 do
       var Value: float64 := 0.0;
       const Start: int64 := (I and 1) * 16;
+      const Row: int64 := I * 16;
       for J: int64 := 0 to 15 do
-        Value := Value + Pair[Start + J] * Tables.Cosine[I * 16 + J];
+        Value := Value + Pair[Start + J] * Tables.Cosine[Row + J];
       end for;
 
       Dct[I] := Value;
@@ -135,9 +136,10 @@ begin
 
     for I: int64 := 0 to 31 do
       var Sample: float64 := 0.0;
+      const Row: int64 := I * 16;
       for J: int64 := 0 to 15 do
         const Offset: int64 := (Base + I + J * 64 + (J and 1) * 32) and 1023;
-        Sample := Sample + Tables.Filter[I * 16 + J] * State.Memory[Offset];
+        Sample := Sample + Tables.Filter[Row + J] * State.Memory[Offset];
       end for;
 
       Output[At + (Slot * 32 + I) * Stride] := cast Sample as float32;

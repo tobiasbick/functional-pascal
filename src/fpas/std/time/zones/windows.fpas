@@ -48,6 +48,12 @@ begin
   const Current: ZoneState := try Read(Seconds);
   var Found: array of int64 := [Current.Active.Offset];
   for Day: int64 in [-86400, 0, 86400] do
+    if ((Day > 0) and (Seconds > 9223372036854775807 - Day))
+      or ((Day < 0) and (Seconds < -9223372036854775807 - 1 - Day))
+    then
+      continue;
+    end if;
+
     case Read(Seconds + Day) of
       when Ok(const State: ZoneState):
         for Offset: int64 in [State.Active.Offset, State.Standard, State.Seasonal] do

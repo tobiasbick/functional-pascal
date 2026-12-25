@@ -13,7 +13,7 @@ uses Std.Ui.Gui.Selection as Selection;
 
 function Finite(V: float32): boolean;
 begin
-  return (V - V) = 0.0;
+  return Widgets.Finite32(V);
 end function;
 
 function ItemTable of TMsg(

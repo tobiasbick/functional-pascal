@@ -97,7 +97,9 @@ begin
   const Labels: int64 := Start + Counts.Types * 6;
   const Past: int64 := Labels + Counts.Labels;
   var Names: dict of int64 to string := [:];
-  var Types: array of Rules.ZoneType := [];
+  var Types: array of Rules.ZoneType := array.CreateFilled(
+    Counts.Types, Rules.ZoneType(Offset := 0, Abbreviation := '', Daylight := false)
+  );
   for Index: int64 := 0 to Counts.Types - 1 do
     const Entry: int64 := Start + Index * 6;
     const Offset: int64 := Number(Bytes, Entry, 4, true);
@@ -140,9 +142,9 @@ begin
       end case;
     end if;
 
-    Types := Types + [
-      Rules.ZoneType(Offset := Offset, Abbreviation := Names[First], Daylight := Daylight = 1)
-    ];
+    Types[Index] := Rules.ZoneType(
+      Offset := Offset, Abbreviation := Names[First], Daylight := Daylight = 1
+    );
   end for;
 
   return Ok(Types);
@@ -157,7 +159,9 @@ function TableChanges(
 begin
   const Indices: int64 := Start + Width * Counts.Times;
   var Previous: int64 := 0;
-  var Changes: array of Rules.Transition := [];
+  var Changes: array of Rules.Transition := array.CreateFilled(
+    Counts.Times, Rules.Transition(At := 0, TypeIndex := 0)
+  );
   for Index: int64 := 0 to Counts.Times - 1 do
     const At: int64 := Number(Bytes, Start + Width * Index, Width, true);
     const Slot: int64 := cast Bytes[Indices + Index] as int64;
@@ -165,7 +169,7 @@ begin
       return Error(DataError.Invalid);
     end if;
 
-    Changes := Changes + [Rules.Transition(At := At, TypeIndex := Slot)];
+    Changes[Index] := Rules.Transition(At := At, TypeIndex := Slot);
     Previous := At;
   end for;
 

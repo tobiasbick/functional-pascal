@@ -2,6 +2,7 @@
 
 unit Std.Process.Child;
 
+uses Std.Bytes as Buf;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 uses Std.Process.Native as Native;
@@ -348,15 +349,17 @@ begin
   using const Child: Native.Handle := try StartWithOptions(ProgramPath, Arguments, Batch);
   var Status: option of ExitStatus := None;
   var OutputClosed: boolean := false;
-  var Out: array of uint8 := [];
-  var Err: array of uint8 := [];
+  var Out: Buf.Buffer := Buf.Empty();
+  var Err: Buf.Buffer := Buf.Empty();
   var RemainingBytes: uint64 := Limits.MaxOutputBytes;
 
   while true do
     if OutputClosed then
       case Status of
         when Some(const FinalStatus: ExitStatus):
-          return Ok(RunOutput(Status := FinalStatus, Stdout := Out, Stderr := Err));
+          return Ok(
+            RunOutput(Status := FinalStatus, Stdout := Buf.Finish(Out), Stderr := Buf.Finish(Err))
+          );
         when None:
           null;
       end case;
@@ -381,7 +384,7 @@ begin
         end if;
 
         RemainingBytes := RemainingBytes - Count;
-        Out := Out + Bytes;
+        Buf.AppendBytes(var Out, Bytes);
       when Some(Event.Stderr(const Bytes: array of uint8)):
         const Count: uint64 := cast Bytes.Length() as uint64;
         if Count > RemainingBytes then
@@ -389,7 +392,7 @@ begin
         end if;
 
         RemainingBytes := RemainingBytes - Count;
-        Err := Err + Bytes;
+        Buf.AppendBytes(var Err, Bytes);
     end case;
   end while;
 end function;

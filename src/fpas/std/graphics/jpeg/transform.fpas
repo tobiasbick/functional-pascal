@@ -73,20 +73,14 @@ const Order: array of int64 := [
   63
 ];
 
-function BuildKernel(): array of float64;
-begin
-  var Basis: array of float64 := array.CreateFilled(64, 0.0);
-  for X: int64 := 0 to 7 do
-    Basis[X * 8] := 0.3535533905932738;
-    for K: int64 := 1 to 7 do
-      Basis[X * 8 + K] := 0.5 * Math.Cos(Math.Pi * (cast ((2 * X + 1) * K) as float64) / 16.0);
-    end for;
-  end for;
-
-  return Basis;
-end function;
-
-const SharedBasis: array of float64 := BuildKernel();
+// Precomputed 1D orthonormal IDCT constants matching 0.5 * cos(pi * k / 16).
+const C0: float64 := 0.3535533905932738;
+const C2: float64 := 0.46193976625564337;
+const S2: float64 := 0.19134171618254492;
+const D1: float64 := 0.49039264020161522;
+const D3: float64 := 0.41573480615127262;
+const D5: float64 := 0.27778511650980114;
+const D7: float64 := 0.09754516100806417;
 
 function Sample(Value: float64): uint8;
 begin
@@ -106,7 +100,6 @@ public function Restore(Image: M.Frame; Values: array of int32): array of uint8;
 requires Image.Size = Values.Length();
 ensures (R: array of uint8): R.Length() = Image.Size;
 begin
-  const Basis: array of float64 := SharedBasis;
   var Samples: array of uint8 := array.CreateFilled(Image.Size, cast 0 as uint8);
   var Natural: array of float64 := array.CreateFilled(64, 0.0);
   var Rows: array of float64 := array.CreateFilled(64, 0.0);
@@ -140,27 +133,80 @@ begin
           ] := (cast Values[Base + I] as float64) * (cast Plane.Quant[I] as float64);
         end for;
 
-        // Two separable eight-point inverse cosine transforms.
+        // Separable fast 1D 8-point orthonormal IDCT across rows.
         for I: int64 := 0 to 7 do
-          for J: int64 := 0 to 7 do
-            var Sum: float64 := 0.0;
-            for K: int64 := 0 to 7 do
-              Sum := Sum + Natural[I * 8 + K] * Basis[J * 8 + K];
-            end for;
+          const Row: int64 := I * 8;
+          const F0: float64 := Natural[Row];
+          const F1: float64 := Natural[Row + 1];
+          const F2: float64 := Natural[Row + 2];
+          const F3: float64 := Natural[Row + 3];
+          const F4: float64 := Natural[Row + 4];
+          const F5: float64 := Natural[Row + 5];
+          const F6: float64 := Natural[Row + 6];
+          const F7: float64 := Natural[Row + 7];
 
-            Rows[I * 8 + J] := Sum;
-          end for;
+          const T0: float64 := C0 * F0;
+          const T2: float64 := C0 * F4;
+          const S0: float64 := T0 + T2;
+          const S1: float64 := T0 - T2;
+          const U0: float64 := C2 * F2 + S2 * F6;
+          const U1: float64 := S2 * F2 - C2 * F6;
+          const E0: float64 := S0 + U0;
+          const E1: float64 := S1 + U1;
+          const E2: float64 := S1 - U1;
+          const E3: float64 := S0 - U0;
+
+          const O0: float64 := D1 * F1 + D3 * F3 + D5 * F5 + D7 * F7;
+          const O1: float64 := D3 * F1 - D7 * F3 - D1 * F5 - D5 * F7;
+          const O2: float64 := D5 * F1 - D1 * F3 + D7 * F5 + D3 * F7;
+          const O3: float64 := D7 * F1 - D5 * F3 + D3 * F5 - D1 * F7;
+
+          Rows[Row] := E0 + O0;
+          Rows[Row + 1] := E1 + O1;
+          Rows[Row + 2] := E2 + O2;
+          Rows[Row + 3] := E3 + O3;
+          Rows[Row + 4] := E3 - O3;
+          Rows[Row + 5] := E2 - O2;
+          Rows[Row + 6] := E1 - O1;
+          Rows[Row + 7] := E0 - O0;
         end for;
 
-        for I: int64 := 0 to 7 do
-          for J: int64 := 0 to 7 do
-            var Total: float64 := 0.0;
-            for K: int64 := 0 to 7 do
-              Total := Total + Rows[K * 8 + J] * Basis[I * 8 + K];
-            end for;
+        // Separable fast 1D 8-point orthonormal IDCT across columns.
+        for J: int64 := 0 to 7 do
+          const F0: float64 := Rows[J];
+          const F1: float64 := Rows[8 + J];
+          const F2: float64 := Rows[16 + J];
+          const F3: float64 := Rows[24 + J];
+          const F4: float64 := Rows[32 + J];
+          const F5: float64 := Rows[40 + J];
+          const F6: float64 := Rows[48 + J];
+          const F7: float64 := Rows[56 + J];
 
-            Samples[Dest + I * Stride + J] := Sample(Total);
-          end for;
+          const T0: float64 := C0 * F0;
+          const T2: float64 := C0 * F4;
+          const S0: float64 := T0 + T2;
+          const S1: float64 := T0 - T2;
+          const U0: float64 := C2 * F2 + S2 * F6;
+          const U1: float64 := S2 * F2 - C2 * F6;
+          const E0: float64 := S0 + U0;
+          const E1: float64 := S1 + U1;
+          const E2: float64 := S1 - U1;
+          const E3: float64 := S0 - U0;
+
+          const O0: float64 := D1 * F1 + D3 * F3 + D5 * F5 + D7 * F7;
+          const O1: float64 := D3 * F1 - D7 * F3 - D1 * F5 - D5 * F7;
+          const O2: float64 := D5 * F1 - D1 * F3 + D7 * F5 + D3 * F7;
+          const O3: float64 := D7 * F1 - D5 * F3 + D3 * F5 - D1 * F7;
+
+          const OutCol: int64 := Dest + J;
+          Samples[OutCol] := Sample(E0 + O0);
+          Samples[OutCol + Stride] := Sample(E1 + O1);
+          Samples[OutCol + 2 * Stride] := Sample(E2 + O2);
+          Samples[OutCol + 3 * Stride] := Sample(E3 + O3);
+          Samples[OutCol + 4 * Stride] := Sample(E3 - O3);
+          Samples[OutCol + 5 * Stride] := Sample(E2 - O2);
+          Samples[OutCol + 6 * Stride] := Sample(E1 - O1);
+          Samples[OutCol + 7 * Stride] := Sample(E0 - O0);
         end for;
       end for;
     end for;

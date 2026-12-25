@@ -377,6 +377,20 @@ public procedure EndSplit(Ui: Context) external Cui name 'cui_split_end';
 // Draw a text label.
 public procedure Label(Ui: Context; Text: cpointer of C.Char) external Cui name 'cui_label';
 
+// Draw an icon glyph at Points in Color.
+public procedure Icon(
+  Ui: Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Tint: Color
+) external Cui name 'cui_icon';
+
+// Write UTF-8 Value to the system clipboard of Ui.
+public procedure SetClipboardText(
+  Ui: Context;
+  Value: cpointer of C.Char
+) external Cui name 'cui_set_clipboard_text';
+
 // Draw a button. Return true on activation.
 public function Button(
   Ui: Context;

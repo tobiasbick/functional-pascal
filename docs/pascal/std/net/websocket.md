@@ -99,5 +99,5 @@ A valid peer close is a message with an optional status and a reason.
 
 ## Tests
 
-- [Local peer and protocol checks](../../../../tests/fpas/std/net/websocket.fpas)
+- [Local peer and protocol checks](../../../../tests/fpas/std/net/websocket.fpas) (uses a pure-FPAS RFC 6455 SHA-1 handshake check across platforms; file descriptor leak check runs on Linux)
 - [Native TLS integration](../../program-structure/runtime/native-tls.md#tests)

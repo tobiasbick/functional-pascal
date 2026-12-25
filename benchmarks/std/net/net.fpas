@@ -3,11 +3,13 @@
 program BenchNet;
 
 uses Std.Console as Console;
+uses Std.Net.Http.Multipart as Multipart;
+uses Std.Net.Http.Sse as Sse;
 uses Std.Net.Uri as Uri;
 uses Std.Process as Process;
 
+function RunUri(Quick: boolean): int64;
 begin
-  const Quick: boolean := '--quick' in Process.Arguments();
   const Rounds: int64 := if Quick then
     64
   else
@@ -31,6 +33,116 @@ begin
     const Decoded: string := Uri.DecodeComponent(Encoded).Unwrap();
     Sum := Sum + Formatted.Length() + Encoded.Length() + Decoded.Length();
   end for;
+
+  return Sum;
+end function;
+
+function RunSse(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    16
+  else
+    512
+  end if;
+  const Payload: array of uint8 := ('id: 42'#10'event: update'#10'data: {"ok":true,"n":1}'#10'data: second line'#10#10
+    'id: 43'#13#10'retry: 2500'#13#10'data: ping'#13#10#13#10
+    ': keep-alive comment'#10'data: final'#10#10).ToUtf8Bytes();
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    var Reader: Sse.Reader := Sse.Reader();
+    var Cursor: int64 := 0;
+    while Cursor < Payload.Length() do
+      case Sse.Feed(var Reader, Payload, var Cursor).Unwrap() of
+        when Some(const Ev: Sse.Event):
+          Sum := Sum + Ev.Name.Length() + Ev.Data.Length() + Ev.Id.Length();
+        when None:
+          null;
+      end case;
+    end while;
+
+    discard Sse.Finish(var Reader).Unwrap();
+  end for;
+
+  return Sum;
+end function;
+
+function RunMultipart(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    16
+  else
+    256
+  end if;
+  const Token: string := '----fpasBenchBoundary123456';
+  const ValueA: array of uint8 := 'alpha-beta-gamma-delta-0123456789'.ToUtf8Bytes();
+  const ValueB: array of uint8 := 'payload-bytes-for-multipart-benchmark-0123456789abcdef'.ToUtf8Bytes();
+  const Parts: array of Multipart.Part := [
+    Multipart.Part(
+      Info := Multipart.Metadata(Name := 'fieldA'),
+      Body := Multipart.Content.Buffer(ValueA)
+    ),
+    Multipart.Part(
+      Info := Multipart.Metadata(
+        Name := 'upload',
+        Filename := Some('sample.bin'),
+        MediaType := 'application/octet-stream'
+      ),
+      Body := Multipart.Content.Buffer(ValueB)
+    )
+  ];
+  const Form: Multipart.Form := Multipart.Prepare(Token, Parts).Unwrap();
+  var Wire: array of uint8 := [];
+  var Offset: uint64 := 0;
+  while true do
+    const Chunk: array of uint8 := Multipart.Produce(Form, Offset, 65536).Unwrap();
+    if Chunk.Length() = 0 then
+      break;
+    end if;
+
+    Wire := Wire + Chunk;
+    Offset := Offset + cast Chunk.Length() as uint64;
+  end while;
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    var Reader: Multipart.Reader := Multipart.Start(Token, Multipart.Limits()).Unwrap();
+    var Cursor: int64 := 0;
+    while Cursor < Wire.Length() do
+      case Multipart.Feed(var Reader, Wire, var Cursor).Unwrap() of
+        when Some(Multipart.Piece.Header(const Info: Multipart.Metadata)):
+          Sum := Sum + Info.Name.Length() + Info.MediaType.Length();
+        when Some(Multipart.Piece.Data(const Bytes: array of uint8)):
+          Sum := Sum + Bytes.Length();
+        when None:
+          null;
+      end case;
+    end while;
+
+    discard Multipart.Finish(var Reader).Unwrap();
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  var Mode: string := 'net';
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      Mode := Arg;
+      break;
+    end if;
+  end for;
+
+  const Sum: int64 := if Mode = 'net-sse' then
+    RunSse(Quick)
+  elsif Mode = 'net-multipart' then
+    RunMultipart(Quick)
+  else
+    RunUri(Quick)
+  end if;
 
   Console.WriteLn($"checksum={Sum}");
 end;

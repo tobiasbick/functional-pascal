@@ -214,11 +214,11 @@ begin
       Data.Length() - Offset
     end if;
     const Written: uint64 := try WriteChunk(Output, Native.SliceBytes(Data, Offset, Count));
-    if Written <> cast Count as uint64 then
+    if (Written = 0) or (Written > cast Count as uint64) then
       return Error(Fs.IoError.Other);
     end if;
 
-    Offset := Offset + Count;
+    Offset := Offset + cast Written as int64;
   end while;
 
   return Ok(cast Offset as uint64);

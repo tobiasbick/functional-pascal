@@ -1,0 +1,62 @@
+// [Documentation](../../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchGui;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Views;
+
+type ChildMsg = enum
+  Pressed(Id: int64);
+  Toggled(Flag: boolean);
+end enum;
+
+type ParentMsg = enum
+  Wrapped(Value: ChildMsg);
+end enum;
+
+function Lift(Value: ChildMsg): ParentMsg;
+begin
+  return ParentMsg.Wrapped(Value);
+end function;
+
+function BuildSubtree(Depth: int64; Seed: int64): Views.View of ChildMsg;
+begin
+  if Depth <= 0 then
+    return Views.View.Button('b' + $"{Seed}", 'Click', ChildMsg.Pressed(Seed), true);
+  end if;
+
+  return Views.View.Container(
+    Layout.BoxOptions(Gap := 4.0),
+    [
+      Views.View.Text('Row'),
+      BuildSubtree(Depth - 1, Seed * 2),
+      BuildSubtree(Depth - 1, Seed * 2 + 1)
+    ]
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    32
+  else
+    512
+  end if;
+  const Child: Views.View of ChildMsg := BuildSubtree(4, 1);
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Mapped: Views.View of ParentMsg := Mapping.MapView(Child, Lift, 'panel');
+    if Mapped is Views.View.Scope(_, _) then
+      Sum := Sum + 1;
+    end if;
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

@@ -110,6 +110,17 @@ begin
   return Counts[Start..Start + 3];
 end function;
 
+const PreEmphasis: array of int64 := [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0
+];
+const GainOffset: int64 := 384;
+const GainTableSize: int64 := 512;
+const GainTable: array of float64 := array.Generate(
+  GainTableSize, function(Index: int64): float64 begin
+    return Math.Exp2((cast (Index - GainOffset) as float64) * 0.25);
+  end function
+);
+
 // Read scale factors from Input for Part and Layout into Values. High selects MPEG-1.
 // Intensity selects the right channel of an intensity pair. Return false on a bit overrun.
 public function Read(
@@ -144,7 +155,7 @@ begin
   if Input.At > Input.Past then
     return false;
   end if;
-  const Pre: array of int64 := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+
   for I: int64 := 0 to Layout.Sizes.Length() - 1 do
     if I >= At then
       Values.Raw[I] := 0;
@@ -154,10 +165,15 @@ begin
     if I >= Layout.Long then
       Power := Power - 8 * Part.Gains[(I - Layout.Long) mod 3];
     elsif Part.Pre and (Part.Block <> 2) then
-      Power := Power - Part.Scale * Pre[I];
+      Power := Power - Part.Scale * PreEmphasis[I];
     end if;
 
-    Values.Gain[I] := Math.Exp2((cast Power as float64) * 0.25);
+    const TableIndex: int64 := Power + GainOffset;
+    Values.Gain[I] := if (TableIndex >= 0) and (TableIndex < GainTableSize) then
+      GainTable[TableIndex]
+    else
+      Math.Exp2((cast Power as float64) * 0.25)
+    end if;
   end for;
 
   return true;

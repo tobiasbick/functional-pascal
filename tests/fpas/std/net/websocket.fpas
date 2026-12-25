@@ -8,12 +8,9 @@ uses Std.Execution.Mailboxes as Box;
 uses Std.Execution.Tasks as Tasks;
 uses Std.Execution.Timers as Timers;
 uses Std.Io.Fs.Directory as Dir;
-uses Std.Io.Fs.File as File;
-uses Std.Io.Fs.Temp as Temp;
 uses Std.Net.Http as Http;
 uses Std.Net.Sockets as Net;
 uses Std.Net.WebSocket as Ws;
-uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Format as Format;
@@ -104,21 +101,72 @@ begin
   );
 end procedure;
 
-#if target.os = 'linux'
-// The peer computes the accept value independently with the OpenSSL command.
+const Sha1Mask: uint64 := $ffffffff;
+
+function RotateLeft32(Value: uint64; Count: uint64): uint64;
+begin
+  return ((Value shl Count) and Sha1Mask) or (Value shr (32 - Count));
+end function;
+
+// Pure-FPAS SHA-1 for the fixed 60-byte RFC 6455 handshake input (no external subprocess).
 function AcceptKey(Key: string): string;
 begin
-  using const Scratch: Temp.Entry := Temp.CreateFile('', 'ws-').Unwrap();
-  const Path: string := Temp.Path(Scratch).Unwrap();
-  discard File.WriteText(Path, Key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').Unwrap();
-  const Digest: Child.RunOutput := Child.Run(
-    'openssl',
-    ['dgst', '-sha1', '-binary', Path],
-    Child.RunLimits(TimeoutMs := 3000)
-  ).Unwrap();
-  Assert.Equal(20, Digest.Stdout.Length());
+  const Data: array of uint8 := (Key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').ToUtf8Bytes();
+  Assert.Equal(60, Data.Length());
+  var Hash: array of uint64 := [$67452301, $efcdab89, $98badcfe, $10325476, $c3d2e1f0];
+  for Block: int64 := 0 to 1 do
+    var Words: array of uint64 := array.CreateFilled(80, cast 0 as uint64);
+    if Block = 0 then
+      for I: int64 := 0 to 59 do
+        Words[I div 4] := Words[I div 4] * 256 + cast Data[I] as uint64;
+      end for;
+
+      Words[15] := $80000000;
+    else
+      Words[15] := 480;
+    end if;
+
+    for I: int64 := 16 to 79 do
+      Words[I] := RotateLeft32(
+        Words[I - 3] xor Words[I - 8] xor Words[I - 14] xor Words[I - 16],
+        1
+      );
+    end for;
+
+    var A: uint64 := Hash[0];
+    var B: uint64 := Hash[1];
+    var C: uint64 := Hash[2];
+    var D: uint64 := Hash[3];
+    var E: uint64 := Hash[4];
+    for I: int64 := 0 to 79 do
+      const Mix: uint64 := if I < 20 then
+        ((B and C) or ((B xor Sha1Mask) and D)) + $5a827999
+      elsif I < 40 then
+        (B xor C xor D) + $6ed9eba1
+      elsif I < 60 then
+        ((B and C) or (B and D) or (C and D)) + $8f1bbcdc
+      else
+        (B xor C xor D) + $ca62c1d6
+      end if;
+      const Next: uint64 := (RotateLeft32(A, 5) + Mix + E + Words[I]) and Sha1Mask;
+      E := D;
+      D := C;
+      C := RotateLeft32(B, 30);
+      B := A;
+      A := Next;
+    end for;
+    const Values: array of uint64 := [A, B, C, D, E];
+    for I: int64 := 0 to 4 do
+      Hash[I] := (Hash[I] + Values[I]) and Sha1Mask;
+    end for;
+  end for;
+  var Digest: array of uint8 := array.CreateFilled(20, cast 0 as uint8);
+  for I: int64 := 0 to 19 do
+    Digest[I] := cast ((Hash[I div 4] shr cast (24 - (I mod 4) * 8) as uint64) and 255) as uint8;
+  end for;
+
   return Utf8.Decode(
-    Base64.Encode(Digest.Stdout, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
+    Base64.Encode(Digest, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
   ).Unwrap();
 end function;
 
@@ -414,6 +462,7 @@ begin
   );
 end procedure;
 
+#if target.os = 'linux'
 @Test.Fact
 procedure RepeatedRejectionsReleaseSockets();
 begin

@@ -100,6 +100,12 @@ public function Draw(
 ): result of (boolean, Console.IoError);
 begin
   const Area: Console.Dimensions := try Console.Size(Session);
+  if (Position.Row < 0) or (Position.Row >= Area.Rows)
+    or (Position.Column < 0) or (Position.Column >= Area.Columns)
+  then
+    return Ok(true);
+  end if;
+
   discard try Console.MoveTo(Session, Position.Column, Position.Row);
   Console.Write(EncodeStyle(Appearance) + Clip(Text, Area.Columns - Position.Column) + #27'[0m');
   return Ok(true);

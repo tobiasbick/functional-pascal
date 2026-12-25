@@ -214,5 +214,31 @@ begin
   Headless.Close(var S);
 end procedure;
 
+@Test.Fact
+procedure HighlightsSelectionAfterInvisiblePrefix();
+  function Picture(S: Editor.State): Frames.Frame of int64;
+  begin
+    const Field: Views.View of int64 := Editor.Field('zwsp', 'Z', S, true, 4, 1, 1);
+    return Frames.Render(Field, Console.Dimensions(Columns := 4, Rows := 2), Some('zwsp')).Unwrap();
+  end function;
+
+begin
+  // Two leading zero-width spaces precede 'abcd'; scrolling right must keep the
+  // selection highlight aligned to the exact visible source indices.
+  var Draft: Editor.State := Editor.Start(#8203#8203'abcd');
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Left, Shift));
+  const Grid: Frames.Frame of int64 := Picture(Draft);
+  Assert.Equal(Some('bc_d'), Frames.Line(Grid, 1));
+  Assert.IsFalse(
+    Frames.CellAt(Grid, Console.Cell(Column := 1, Row := 1)).Unwrap().Appearance.Inverse
+  );
+  Assert.IsFalse(
+    Frames.CellAt(Grid, Console.Cell(Column := 2, Row := 1)).Unwrap().Appearance.Inverse
+  );
+  Assert.IsTrue(
+    Frames.CellAt(Grid, Console.Cell(Column := 3, Row := 1)).Unwrap().Appearance.Inverse
+  );
+end procedure;
+
 end unit;
 

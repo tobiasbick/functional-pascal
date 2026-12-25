@@ -123,6 +123,8 @@ begin
               Model.Failure.Transport(
                 if Cause = Tls.TlsError.Certificate then
                   Http.HttpError.Certificate
+                elsif Cause = Tls.TlsError.InvalidName then
+                  Http.HttpError.InvalidUrl
                 elsif Cause = Tls.TlsError.Timeout then
                   Budget.Failure
                 else

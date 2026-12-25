@@ -105,7 +105,17 @@ public type Clip = record
     const Input: Stream := try Stream.Open(
       cast Data.Length() as uint64,
       function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
-        return Ok(Data[cast At as int64..cast (At + Count - 1) as int64]);
+        const Total: uint64 := cast Data.Length() as uint64;
+        if (Count = 0) or (At >= Total) then
+          return Ok([]);
+        end if;
+
+        const Take: uint64 := if Count > Total - At then
+          Total - At
+        else
+          Count
+        end if;
+        return Ok(Data[cast At as int64..cast (At + Take - 1) as int64]);
       end function
     );
     return Input.Load(Bounds);

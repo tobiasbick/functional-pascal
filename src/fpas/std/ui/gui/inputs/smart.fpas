@@ -14,7 +14,7 @@ uses Std.Ui.Mvu.Composition as Composition;
 
 function ValidSize(Value: float32): boolean;
 begin
-  return (Value >= 0.0) and ((Value - Value) = 0.0);
+  return Widgets.ValidSize32(Value);
 end function;
 
 // Edit Value in place. Style sets the text and capacity. Send Change on commit. Draw Id in Frame under Scope. Keep the draft in Buffers.

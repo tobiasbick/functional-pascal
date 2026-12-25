@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-game",
+  "kind": "program",
+  "entry": "game.fpas",
+  "output": "../../../build/benchmarks/bench-game"
+}

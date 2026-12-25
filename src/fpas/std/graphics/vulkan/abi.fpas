@@ -1,0 +1,230 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan.md#source)
+
+unit Std.Graphics.Vulkan.Abi;
+
+uses Std.Interop.C as C;
+
+// VkShaderModuleCreateInfo.
+@C.Layout
+public type ModuleInfo = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Bytes: uint64;
+  public Code: option of cpointer of uint32;
+end record;
+
+// VkPipelineShaderStageCreateInfo.
+@C.Layout
+public type StageInfo = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Kind: uint32;
+  public Module: uint64;
+  public Name: option of cpointer of C.Char;
+  public Specialization: uint64;
+end record;
+
+// VkVertexInputBindingDescription.
+@C.Layout
+public type VertexBinding = record
+  public Slot: uint32;
+  public Stride: uint32;
+  public Rate: uint32;
+end record;
+
+// VkVertexInputAttributeDescription.
+@C.Layout
+public type VertexAttribute = record
+  public Location: uint32;
+  public Slot: uint32;
+  public Format: uint32;
+  public Offset: uint32;
+end record;
+
+// VkPipelineVertexInputStateCreateInfo.
+@C.Layout
+public type VertexInput = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public BindingCount: uint32;
+  public Bindings: option of cpointer of VertexBinding;
+  public AttributeCount: uint32;
+  public Attributes: option of cpointer of VertexAttribute;
+end record;
+
+// VkPipelineInputAssemblyStateCreateInfo.
+@C.Layout
+public type Assembly = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Topology: uint32;
+  public Restart: uint32;
+end record;
+
+// VkPipelineViewportStateCreateInfo.
+@C.Layout
+public type ViewportState = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public ViewportCount: uint32;
+  public Viewports: uint64;
+  public ScissorCount: uint32;
+  public Scissors: uint64;
+end record;
+
+// VkPipelineRasterizationStateCreateInfo.
+@C.Layout
+public type Rasterization = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public DepthClamp: uint32;
+  public Discard: uint32;
+  public Polygon: uint32;
+  public Cull: uint32;
+  public FrontFace: uint32;
+  public DepthBias: uint32;
+  public ConstantBias: float32;
+  public Clamp: float32;
+  public Slope: float32;
+  public LineWidth: float32;
+end record;
+
+// VkPipelineMultisampleStateCreateInfo.
+@C.Layout
+public type Samples = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Count: uint32;
+  public Shading: uint32;
+  public Minimum: float32;
+  public Mask: uint64;
+  public Coverage: uint32;
+  public AlphaOne: uint32;
+end record;
+
+// VkPipelineColorBlendAttachmentState.
+@C.Layout
+public type Blend = record
+  public Enable: uint32;
+  public SourceColor: uint32;
+  public DestinationColor: uint32;
+  public ColorOp: uint32;
+  public SourceAlpha: uint32;
+  public DestinationAlpha: uint32;
+  public AlphaOp: uint32;
+  public WriteMask: uint32;
+end record;
+
+// VkPipelineColorBlendStateCreateInfo.
+@C.Layout
+public type BlendState = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public LogicEnable: uint32;
+  public Logic: uint32;
+  public Count: uint32;
+  public Attachments: option of cpointer of Blend;
+  public Constants: array of float32 length 4;
+end record;
+
+// VkPipelineDynamicStateCreateInfo.
+@C.Layout
+public type DynamicState = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Count: uint32;
+  public States: option of cpointer of uint32;
+end record;
+
+// VkGraphicsPipelineCreateInfo.
+@C.Layout
+public type PipelineInfo = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Count: uint32;
+  public Stages: option of cpointer of StageInfo;
+  public Vertices: option of cpointer of VertexInput;
+  public Input: option of cpointer of Assembly;
+  public Tessellation: uint64;
+  public Viewport: option of cpointer of ViewportState;
+  public Raster: option of cpointer of Rasterization;
+  public Multisample: option of cpointer of Samples;
+  public DepthStencil: uint64;
+  public Blending: option of cpointer of BlendState;
+  public Dynamic: option of cpointer of DynamicState;
+  public Layout: uint64;
+  public Pass: uint64;
+  public Subpass: uint32;
+  public Parent: uint64;
+  public Index: int32;
+end record;
+
+// VkPushConstantRange.
+@C.Layout
+public type PushRange = record
+  public Stages: uint32;
+  public Offset: uint32;
+  public Size: uint32;
+end record;
+
+// VkPipelineLayoutCreateInfo.
+@C.Layout
+public type LayoutInfo = record
+  public Tag: uint32;
+  public Next: uint64;
+  public Flags: uint32;
+  public Count: uint32;
+  public Sets: option of cpointer of uint64;
+  public RangeCount: uint32;
+  public Ranges: option of cpointer of PushRange;
+end record;
+
+// VkImageMemoryBarrier.
+@C.Layout
+public type ImageBarrier = record
+  public Tag: uint32;
+  public Next: uint64;
+  public SourceAccess: uint32;
+  public DestinationAccess: uint32;
+  public Before: uint32;
+  public After: uint32;
+  public SourceFamily: uint32;
+  public DestinationFamily: uint32;
+  public Image: uint64;
+  public Aspect: uint32;
+  public BaseMip: uint32;
+  public Levels: uint32;
+  public BaseLayer: uint32;
+  public Layers: uint32;
+end record;
+
+// VkBufferImageCopy.
+@C.Layout
+public type ImageCopyRegion = record
+  public Offset: uint64;
+  public RowLength: uint32;
+  public Rows: uint32;
+  public Aspect: uint32;
+  public Level: uint32;
+  public BaseLayer: uint32;
+  public Layers: uint32;
+  public X: int32;
+  public Y: int32;
+  public Z: int32;
+  public Width: uint32;
+  public Height: uint32;
+  public Depth: uint32;
+end record;
+
+end unit;
+

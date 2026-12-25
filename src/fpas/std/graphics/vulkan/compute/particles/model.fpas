@@ -1,0 +1,156 @@
+// [Documentation](../../../../../../../docs/pascal/std/graphics/vulkan/compute.md)
+
+unit Std.Graphics.Vulkan.Compute.Particles.Model;
+
+uses Std.Interop.C as C;
+
+// Structure-of-Arrays particle state for auto-vectorized CPU SIMD comparison.
+public type ParticleSoa = record
+  public Px: array of float32 := [];
+  public Py: array of float32 := [];
+  public Vx: array of float32 := [];
+  public Vy: array of float32 := [];
+  public Life: array of float32 := [];
+  public R: array of float32 := [];
+  public G: array of float32 := [];
+  public B: array of float32 := [];
+end record;
+
+// 32-byte particle state shared by compute simulation and instanced vertex fetch.
+@C.Layout
+public type Particle = record
+  public Px: float32;
+  public Py: float32;
+  public Vx: float32;
+  public Vy: float32;
+  public Life: float32;
+  public R: float32;
+  public G: float32;
+  public B: float32;
+end record;
+
+// Measurements for one complete offscreen simulation and draw step.
+public type StepTiming = record
+  public FrameNanoseconds: int64 := 0;
+  public GpuNanoseconds: float64 := 0.0;
+  public TransferredBytes: int64 := 0;
+  public PeakDeviceBytes: int64 := 0;
+end record;
+
+// Generate Count deterministic particles inside a Width x Height viewport from Seed.
+public function Generate(
+  Count: int64;
+  Seed: uint32;
+  Width: int64;
+  Height: int64
+): array of Particle;
+requires (Count >= 0) and (Width > 8) and (Height > 8);
+begin
+  var Items: array of Particle := array.CreateFilled(Count, Particle());
+  var State: uint32 := if Seed = 0 then
+    cast $12345678 as uint32
+  else
+    Seed
+  end if;
+  const MaxX: float64 := cast (Width - 8) as float64;
+  const MaxY: float64 := cast (Height - 8) as float64;
+  for I: int64 := 0 to Count - 1 do
+    State := State xor (State shl 13);
+    State := State xor (State shr 17);
+    State := State xor (State shl 5);
+    const U0: float64 := (cast (State and $ffff) as float64) / 65536.0;
+    const U1: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
+    State := State xor (State shl 13);
+    State := State xor (State shr 17);
+    State := State xor (State shl 5);
+    const U2: float64 := (cast (State and $ffff) as float64) / 65536.0;
+    const U3: float64 := (cast ((State shr 16) and $ffff) as float64) / 65536.0;
+    Items[I] := Particle(
+      Px := cast (4.0 + U0 * MaxX) as float32,
+      Py := cast (4.0 + U1 * MaxY) as float32,
+      Vx := cast ((U2 - 0.5) * 40.0) as float32,
+      Vy := cast ((U3 - 0.5) * 40.0) as float32,
+      Life := cast (1.0 + U0 * 4.0) as float32,
+      R := cast (0.25 + U0 * 0.75) as float32,
+      G := cast (0.25 + U1 * 0.75) as float32,
+      B := cast (0.25 + U2 * 0.75) as float32
+    );
+  end for;
+
+  return Items;
+end function;
+
+// Convert an AoS particle array to SoA float32 arrays for auto-vectorized CPU SIMD comparison.
+public function ToSoa(Items: array of Particle): ParticleSoa;
+begin
+  const N: int64 := Items.Length();
+  var Px: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Py: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Vx: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Vy: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var Life: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var R: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var G: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var B: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  for I: int64 := 0 to N - 1 do
+    const P: Particle := Items[I];
+    Px[I] := P.Px;
+    Py[I] := P.Py;
+    Vx[I] := P.Vx;
+    Vy[I] := P.Vy;
+    Life[I] := P.Life;
+    R[I] := P.R;
+    G[I] := P.G;
+    B[I] := P.B;
+  end for;
+
+  return ParticleSoa(Px := Px, Py := Py, Vx := Vx, Vy := Vy, Life := Life, R := R, G := G, B := B);
+end function;
+
+// Auto-vectorizable CPU SoA float32 step matching Shaders.ParticleStep identically.
+public procedure StepCpuSoa(var State: ParticleSoa; Dt: float32; Gravity: float32);
+requires (State.Py.Length() = State.Px.Length())
+  and (State.Vx.Length() = State.Px.Length())
+  and (State.Vy.Length() = State.Px.Length())
+  and (State.Life.Length() = State.Px.Length());
+begin
+  const N: int64 := State.Px.Length();
+  const Dv: float32 := Gravity * Dt;
+  for I: int64 := 0 to N - 1 do
+    State.Px[I] := State.Px[I] + State.Vx[I] * Dt;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    State.Py[I] := State.Py[I] + State.Vy[I] * Dt;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    State.Vy[I] := State.Vy[I] + Dv;
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    State.Life[I] := State.Life[I] - Dt;
+  end for;
+end procedure;
+
+// CPU float32 reference step matching Shaders.ParticleStep identically.
+public procedure StepCpu(var Items: array of Particle; Dt: float32; Gravity: float32);
+begin
+  const N: int64 := Items.Length();
+  for I: int64 := 0 to N - 1 do
+    const P: Particle := Items[I];
+    Items[I] := Particle(
+      Px := P.Px + P.Vx * Dt,
+      Py := P.Py + P.Vy * Dt,
+      Vx := P.Vx,
+      Vy := P.Vy + Gravity * Dt,
+      Life := P.Life - Dt,
+      R := P.R,
+      G := P.G,
+      B := P.B
+    );
+  end for;
+end procedure;
+
+end unit;
+

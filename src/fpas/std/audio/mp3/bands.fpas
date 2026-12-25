@@ -51,18 +51,27 @@ begin
     6
   end if;
   const W: array of int64 := Short(Rate);
-  var Sizes: array of int64 := [];
-  if L > 0 then
-    const Wide: array of int64 := Widths(Rate);
-    Sizes := Wide[0..L - 1];
-  end if;
-
-  for I: int64 := (if Part.Mixed then
+  const Start: int64 := if Part.Mixed then
     3
   else
     0
-  end if) to 12 do
-    Sizes := Sizes + [W[I], W[I], W[I]];
+  end if;
+  const Total: int64 := L + (13 - Start) * 3;
+  var Sizes: array of int64 := array.CreateFilled(Total, 0);
+  if L > 0 then
+    const Wide: array of int64 := Widths(Rate);
+    for I: int64 := 0 to L - 1 do
+      Sizes[I] := Wide[I];
+    end for;
+  end if;
+
+  var Pos: int64 := L;
+  for I: int64 := Start to 12 do
+    const Width: int64 := W[I];
+    Sizes[Pos] := Width;
+    Sizes[Pos + 1] := Width;
+    Sizes[Pos + 2] := Width;
+    Pos := Pos + 3;
   end for;
 
   return Layout(Sizes := Sizes, Long := L);

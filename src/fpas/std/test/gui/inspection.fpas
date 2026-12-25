@@ -364,7 +364,7 @@ begin
         end case,
         Area := Node.Clip,
         Id := Node.Id,
-        Focused := Focus = Node.Id,
+        Focused := (Focus <> 0) and (Focus = Node.Id),
         Focusable := Node.Focusable <> 0
       );
       if Path.Surface >= 0 then

@@ -141,7 +141,10 @@ A negative value means the candidate took less time. The win count compares indi
 | `time` | [time.fpasproj](../../../../benchmarks/std/time/time.fpasproj), [time.fpas](../../../../benchmarks/std/time/time.fpas) | Construct, format, parse, and analyze Gregorian calendar dates and ISO weeks |
 | `images` | [images.fpasproj](../../../../benchmarks/std/graphics/images.fpasproj), [images.fpas](../../../../benchmarks/std/graphics/images.fpas) | Decode a 64×64 RGBA PNG and a 17×19 RGB JPEG into `Std.Graphics.Image` |
 | `audio-codecs` | [codecs.fpasproj](../../../../benchmarks/std/audio/codecs.fpasproj), [codecs.fpas](../../../../benchmarks/std/audio/codecs.fpas) | Decode WAV, FLAC, and MP3 payloads with `Std.Audio.Clip.Decode` |
-| `net` | [net.fpasproj](../../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../../benchmarks/std/net/net.fpas) | Parse, resolve, format, and percent-encode URIs offline with `Std.Net.Uri` |
+| `net` | [net.fpasproj](../../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../../benchmarks/std/net/net.fpas) | Parse, resolve, format, and percent-encode URIs (`net`), parse SSE events (`net-sse`), and parse multipart forms (`net-multipart`) offline |
+| `game` | [game.fpasproj](../../../../benchmarks/std/game/game.fpasproj), [game.fpas](../../../../benchmarks/std/game/game.fpas) | Run `Navigation.FindPath`, `Physics2D.World.Step`, `Scene2D.Prepare`, and `Tilemap` on a 32×32 grid |
+| `io` | [io.fpasproj](../../../../benchmarks/std/io/io.fpasproj), [io.fpas](../../../../benchmarks/std/io/io.fpas) | Exercise `Path` normalization, temp `File` writes, and `Streams.ReadLine` without named pipes |
+| `gui` | [gui.fpasproj](../../../../benchmarks/std/ui/gui/gui.fpasproj), [gui.fpas](../../../../benchmarks/std/ui/gui/gui.fpas) | Transform nested `Std.Ui.Gui.Views.View` trees with `Std.Ui.Gui.Mapping.MapView` |
 
 Standalone workloads print one `checksum=<N>` line. The runner verifies that warmup,
 timed, and profiled runs produce the same checksum.
@@ -166,6 +169,11 @@ In quick mode it uses 128 writes and 32,768 elements.
 `unicode-category` looks up character categories across the Unicode code space.
 `dict-versions` checks 64 versions of a dictionary with string keys and values.
 `schema-unique` checks distinct decimals and a duplicate with a different exponent spelling.
+`net-sse` parses SSE comments, IDs, retries, and multi-line events without a socket.
+`net-multipart` prepares and parses a two-part multipart form in memory.
+`game` runs pathfinding across two obstacles, steps a physics body, and prepares 128 sprites per round.
+`io` normalizes paths and reads 64-line temporary files through `Streams.ReadLine`.
+`gui` maps messages across a nested view tree without opening a window.
 The pipe test includes writer startup in elapsed time. Only the reader process records memory use.
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.
 Windows must allow the writer to connect to the local named pipe.

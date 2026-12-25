@@ -259,6 +259,22 @@ begin
   Assert.IsTrue(Gzip.Decompress(Wire, 13) is Error(Gzip.GzipError.OutputLimit));
   Assert.IsTrue(Gzip.Decompress(FixedFixture(), 35) is Error(Gzip.GzipError.OutputLimit));
   Assert.Equal(36, Gzip.Decompress(FixedFixture(), 36).Unwrap().Length());
+
+  // Unlimited streaming decoder must not overflow uint64::MAX to negative int64 capacity.
+  var Unbounded: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := None));
+  var Out: Bytes.Buffer := Bytes.Empty();
+  Bytes.AppendBytes(var Out, Gzip.DecodeChunk(var Unbounded, FixedFixture()).Unwrap());
+  Bytes.AppendBytes(var Out, Gzip.FinishDecoder(var Unbounded).Unwrap());
+  Assert.Equal(36, Bytes.Length(Out));
+
+  // Explicit huge MaxOutputBytes must also avoid signed overflow.
+  var Huge: Gzip.Decoder := Gzip.StartDecoder(
+    Gzip.DecoderOptions(MaxOutputBytes := Some($FFFFFFFFFFFFFFFF))
+  );
+  var HugeOut: Bytes.Buffer := Bytes.Empty();
+  Bytes.AppendBytes(var HugeOut, Gzip.DecodeChunk(var Huge, FixedFixture()).Unwrap());
+  Bytes.AppendBytes(var HugeOut, Gzip.FinishDecoder(var Huge).Unwrap());
+  Assert.Equal(36, Bytes.Length(HugeOut));
 end procedure;
 
 @Test.Fact

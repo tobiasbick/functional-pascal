@@ -1,0 +1,132 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchGame;
+
+uses Std.Console as Console;
+uses Std.Game.Camera2D as Camera;
+uses Std.Game.Navigation as Navigation;
+uses Std.Game.Physics2D as Physics;
+uses Std.Game.Scene2D as Scene2D;
+uses Std.Game.Tilemap as Tilemap;
+uses Std.Graphics as G;
+uses Std.Process as Process;
+
+function IsOpen(Place: Navigation.Location): boolean;
+begin
+  return Place.Tile.Terrain = 0;
+end function;
+
+function MoveCost(Origin: Navigation.Location; Destination: Navigation.Location): option of int32;
+begin
+  if Destination.Tile.Terrain <> 0 then
+    return None;
+  end if;
+
+  return Some(10);
+end function;
+
+function MakeTerrain(Position: Tilemap.Cell): int64;
+begin
+  if (Position.X = 10) and (Position.Y >= 2) and (Position.Y <= 25) then
+    return 1;
+  end if;
+
+  if (Position.X = 20) and (Position.Y >= 6) and (Position.Y <= 29) then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    8
+  else
+    64
+  end if;
+
+  const Grid: Tilemap.Grid := Tilemap.Grid(
+    First := Tilemap.Cell(X := 0, Y := 0),
+    Last := Tilemap.Cell(X := 31, Y := 31),
+    Kind := Tilemap.Topology.Diagonal
+  );
+  const Limits: Tilemap.Settings := Tilemap.Settings(Grid := Grid, Side := 32, Capacity := 4);
+  var Board: Tilemap.Board := Tilemap.Board.Open(Limits).Unwrap();
+  discard Tilemap.Load(var Board, Tilemap.Cell(X := 0, Y := 0), MakeTerrain).Unwrap();
+  const Policy: Navigation.Rules := Navigation.Rules(
+    Passable := IsOpen,
+    Cost := MoveCost,
+    Diagonals := Navigation.Diagonal.BothOpen,
+    MaxCells := 4096
+  );
+
+  const Platforms: array of Physics.Platform := [
+    Physics.Platform(
+      Id := 1,
+      Bounds := Physics.Box(X := 0, Y := 120, Width := 400, Height := 16),
+      Kind := Physics.Surface.Solid
+    ),
+    Physics.Platform(
+      Id := 2,
+      Bounds := Physics.Box(X := 160, Y := 72, Width := 96, Height := 12),
+      Kind := Physics.Surface.OneWay
+    )
+  ];
+  const World: Physics.World := Physics.World.Create(
+    Physics.Settings(Gravity := 2, Platforms := Platforms)
+  ).Unwrap();
+
+  var Sprites: array of Scene2D.Sprite := [];
+  for I: int64 := 0 to 127 do
+    const X: int32 := cast ((I * 19) mod 300) as int32;
+    const Y: int32 := cast ((I * 23) mod 200) as int32;
+    Sprites := Sprites + [
+      Scene2D.Sprite(
+        Id := I + 1,
+        Asset := 'sheet',
+        Source := G.Rect(X := 0, Y := 0, Width := 16, Height := 16),
+        Destination := G.Rect(X := X, Y := Y, Width := 16, Height := 16)
+      )
+    ];
+  end for;
+
+  const Scene: Scene2D.Scene := Scene2D.Scene(
+    Eye := Camera.Camera(X := 0, Y := 0, Zoom := 1),
+    Layers := [Scene2D.Layer(Id := 1, Items := Sprites)]
+  );
+  const View: G.Viewport := G.Viewport(
+    Camera := G.Camera(),
+    Scale := 1,
+    Crop := G.Rect(X := 0, Y := 0, Width := 320, Height := 240),
+    Area := G.Rect(X := 0, Y := 0, Width := 320, Height := 240)
+  );
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Route: Navigation.Route := Navigation.FindPath(
+      Board,
+      Tilemap.Cell(X := 1, Y := 1 + cast (I mod 6) as int32),
+      Tilemap.Cell(X := 30, Y := 28 - cast (I mod 6) as int32),
+      Policy
+    ).Unwrap();
+    Sum := Sum + Route.Steps().Length() + Route.Cost().Unwrap();
+
+    var Actor: Physics.Body := Physics.Body(
+      Bounds := Physics.Box(X := 10 + (I mod 200), Y := 10, Width := 16, Height := 16),
+      Velocity := Physics.Vector(X := 2, Y := 0)
+    );
+    for Tick: int64 := 0 to 15 do
+      Actor := World.Step(Actor).Unwrap().Body;
+    end for;
+
+    Sum := Sum + Actor.Bounds.X + Actor.Bounds.Y;
+    const Batch: Scene2D.Batch := Scene2D.Prepare(Scene, View, 256).Unwrap();
+    Sum := Sum + Batch.Items.Length();
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

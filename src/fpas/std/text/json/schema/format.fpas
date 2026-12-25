@@ -259,34 +259,49 @@ begin
   return true;
 end function;
 
-function CheckHostname(Value: string): boolean;
+function CheckHostnameBytes(Bytes: array of uint8; Start: int64): boolean;
 begin
-  const Bytes: array of uint8 := Value.ToUtf8Bytes();
-  if (Bytes.Length() = 0) or (Bytes.Length() > 253) then
+  const Total: int64 := Bytes.Length() - Start;
+  if (Total <= 0) or (Total > 253) then
     return false;
   end if;
 
-  const Labels: array of string := Strings.Split(Value, '.');
-  for Label: string in Labels do
-    const LBytes: array of uint8 := Label.ToUtf8Bytes();
-    if (LBytes.Length() = 0) or (LBytes.Length() > 63) then
-      return false;
-    end if;
-
-    if (LBytes[0] = 45) or (LBytes[LBytes.Length() - 1] = 45) then
-      return false;
-    end if;
-
-    for B: uint8 in LBytes do
+  var Pos: int64 := Start;
+  while Pos <= Bytes.Length() do
+    var LabelStart: int64 := Pos;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> 46) do
+      const B: uint8 := Bytes[Pos];
       const ValidChar: boolean := ((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122))
         or ((B >= 48) and (B <= 57)) or (B = 45);
       if not ValidChar then
         return false;
       end if;
-    end for;
-  end for;
 
-  return true;
+      Pos := Pos + 1;
+    end while;
+
+    const LabelLen: int64 := Pos - LabelStart;
+    if (LabelLen = 0) or (LabelLen > 63) then
+      return false;
+    end if;
+
+    if (Bytes[LabelStart] = 45) or (Bytes[Pos - 1] = 45) then
+      return false;
+    end if;
+
+    if Pos = Bytes.Length() then
+      return true;
+    end if;
+
+    Pos := Pos + 1;
+  end while;
+
+  return false;
+end function;
+
+function CheckHostname(Value: string): boolean;
+begin
+  return CheckHostnameBytes(Value.ToUtf8Bytes(), 0);
 end function;
 
 function IsEmailAtomByte(B: uint8): boolean;
@@ -297,10 +312,8 @@ begin
     or (Code in [33, 35, 36, 37, 38, 39, 42, 43, 45, 47, 61, 63, 94, 95, 96, 123, 124, 125, 126]);
 end function;
 
-function ValidEmailLocal(Local: string): boolean;
+function ValidEmailLocalBytes(Bytes: array of uint8; Count: int64): boolean;
 begin
-  const Bytes: array of uint8 := Local.ToUtf8Bytes();
-  const Count: int64 := Bytes.Length();
   if (Count = 0) or (Count > 64) then
     return false;
   end if;
@@ -335,7 +348,8 @@ begin
   end if;
 
   var PreviousDot: boolean := false;
-  for B: uint8 in Bytes do
+  for I: int64 := 0 to Count - 1 do
+    const B: uint8 := Bytes[I];
     if B = 46 then
       if PreviousDot then
         return false;
@@ -354,20 +368,48 @@ end function;
 
 function CheckEmail(Value: string): boolean;
 begin
-  case Strings.SplitOnce(Value, '@') of
-    when None:
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  const Count: int64 := Bytes.Length();
+  if Count = 0 then
+    return false;
+  end if;
+
+  var At: int64 := -1;
+  if Bytes[0] = 34 then
+    var I: int64 := 1;
+    while I < Count do
+      const B: uint8 := Bytes[I];
+      if B = 92 then
+        if I + 1 >= Count then
+          return false;
+        end if;
+
+        I := I + 2;
+      elsif B = 34 then
+        At := I + 1;
+        break;
+      else
+        I := I + 1;
+      end if;
+    end while;
+
+    if (At < 0) or (At >= Count) or (Bytes[At] <> 64) then
       return false;
-    when Some(const Parts: Strings.SplitResult):
-      if (Parts.Before = '') or (Parts.After = '') then
-        return false;
+    end if;
+  else
+    for I: int64 := 0 to Count - 1 do
+      if Bytes[I] = 64 then
+        At := I;
+        break;
       end if;
+    end for;
+  end if;
 
-      if Strings.IndexOf(Parts.After, '@') <> None then
-        return false;
-      end if;
+  if (At <= 0) or (At + 1 >= Count) then
+    return false;
+  end if;
 
-      return ValidEmailLocal(Parts.Before) and CheckHostname(Parts.After);
-  end case;
+  return ValidEmailLocalBytes(Bytes, At) and CheckHostnameBytes(Bytes, At + 1);
 end function;
 
 // Evaluate a string against a Draft 2020-12 format name when format assertions are enabled.

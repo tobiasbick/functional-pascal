@@ -117,12 +117,12 @@ begin
           )
         );
       when Ok(Some(const Entry: Directory.Entry)):
+        if Count >= MaxEntries then
+          return Error(Fs.IoError.Limit);
+        end if;
+
         case Fs.Stat(Entry.Path) of
           when Ok(const Info: Fs.EntryInfo):
-            if Count >= MaxEntries then
-              return Error(Fs.IoError.Limit);
-            end if;
-
             Entries[Entry.RelativePath] := Info;
             Count := Count + 1;
           when Error(Fs.IoError.NotFound):
@@ -130,8 +130,6 @@ begin
           when Error(const Cause: Fs.IoError):
             return Error(Cause);
         end case;
-      when Error(Fs.IoError.NotFound):
-        null;
       when Error(const Cause: Fs.IoError):
         return Error(Cause);
     end case;

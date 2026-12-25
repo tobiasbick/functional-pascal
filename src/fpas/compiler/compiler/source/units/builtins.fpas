@@ -276,6 +276,7 @@ begin
       when 'Element': ['Pointer', 'Index'];
       when 'Callback': ['Routine'];
       when 'Available': ['Binding'];
+      when 'SizeOf': ['Type'];
       else [];
     end case;
   end if;

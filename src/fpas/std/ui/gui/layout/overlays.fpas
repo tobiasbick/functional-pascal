@@ -5,7 +5,6 @@ unit Std.Ui.Gui.Layout.Overlays;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Native as Navigation;
 uses Std.Ui.Gui.Navigation.Widgets as NavigationWidgets;

@@ -14,7 +14,7 @@ uses Std.Ui.Gui.Rendering.Widgets as W;
 // Check a chart coordinate X before passing it to CUI.
 public function Finite(X: float32): boolean;
 begin
-  return (X - X) = 0.0;
+  return W.Finite32(X);
 end function;
 
 // Return true for a finite X of at least zero.

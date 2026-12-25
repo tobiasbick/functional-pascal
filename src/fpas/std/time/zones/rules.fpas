@@ -172,6 +172,12 @@ begin
   end while;
 
   if Low = 0 then
+    for Entry: ZoneType in Value.Types do
+      if not Entry.Daylight then
+        return Entry;
+      end if;
+    end for;
+
     return Value.Types[0];
   end if;
 

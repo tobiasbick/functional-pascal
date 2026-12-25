@@ -5,10 +5,14 @@ unit Tests.Fpas.Std.Collections;
 uses Std.Collections.ArrayDeque as ArrayDeque;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.BitSet as BitSet;
 uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Collections.Iterators as Iterators;
 uses Std.Collections.LinkedHashMap as LinkedHashMap;
 uses Std.Collections.LinkedHashSet as LinkedHashSet;
+uses Std.Collections.LinkedList as LinkedList;
 uses Std.Collections.PriorityQueue as PriorityQueue;
+uses Std.Collections.Sequences as Sequences;
 uses Std.Collections.Tree as Tree;
 uses Std.Collections.TreeMap as TreeMap;
 uses Std.Test as Test;
@@ -687,6 +691,70 @@ begin
   for I: int64 := 0 to Values.Length() - 1 do
     Assert.Equal(string.FromCodePoint(65 + I mod 26), Values[I]);
   end for;
+end procedure;
+
+@Test.Fact
+procedure CollectionSequencesBitSetLinkedListAndAsymmetricSetOps();
+begin
+  const Source: array of int64 := [1, 2, 2, 3, 4, 3, 5];
+  var Seen: array of int64 := [];
+  for Item: int64 in Sequences.Distinct(
+    Sequences.Take(Sequences.Skip(Iterators.FromArray(Source), 1), 5)
+  ) do
+    Seen := Seen + [Item];
+  end for;
+
+  Assert.Equal([2, 3, 4], Seen);
+
+  var Pairs: array of int64 := [];
+  for Pair: Sequences.Pair of (int64, string) in Sequences.Zip(
+    Iterators.FromArray([1, 2, 3]), Iterators.FromArray(['a', 'b'])
+  ) do
+    Pairs := Pairs + [Pair.Left];
+  end for;
+
+  Assert.Equal([1, 2], Pairs);
+
+  var Removed: array of int64 := [10, 20, 30, 40];
+  Arrays.RemoveAt(var Removed, 1);
+  Assert.Equal([10, 30, 40], Removed);
+
+  var Bits: BitSet.Set := BitSet.Empty();
+  BitSet.Include(var Bits, 0);
+  BitSet.Include(var Bits, 63);
+  BitSet.Include(var Bits, 128);
+  var BitList: array of int64 := [];
+  for Index: int64 in Bits do
+    BitList := BitList + [Index];
+  end for;
+
+  Assert.Equal([0, 63, 128], BitList);
+
+  var Chain: LinkedList.List of int64 := LinkedList.Empty();
+  LinkedList.AddLast(var Chain, 1);
+  LinkedList.AddLast(var Chain, 2);
+  LinkedList.AddLast(var Chain, 3);
+  var Walked: array of int64 := [];
+  for Item: int64 in Chain do
+    Walked := Walked + [Item];
+  end for;
+
+  Assert.Equal([1, 2, 3], Walked);
+  Assert.IsTrue(LinkedList.RemoveLast(var Chain) is Some(3));
+  Assert.Equal([1, 2], LinkedList.Values(Chain));
+
+  var SmallSet: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
+  LinkedHashSet.Add(var SmallSet, 1);
+  LinkedHashSet.Add(var SmallSet, 50);
+  var LargeSet: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
+  for I: int64 := 0 to 199 do
+    LinkedHashSet.Add(var LargeSet, I);
+  end for;
+
+  Assert.Equal([1, 50], LinkedHashSet.Values(LinkedHashSet.Intersection(SmallSet, LargeSet)));
+  Assert.Equal([], LinkedHashSet.Values(LinkedHashSet.Difference(SmallSet, LargeSet)));
+  LinkedHashSet.Add(var SmallSet, 999);
+  Assert.Equal([999], LinkedHashSet.Values(LinkedHashSet.Difference(SmallSet, LargeSet)));
 end procedure;
 
 end unit;

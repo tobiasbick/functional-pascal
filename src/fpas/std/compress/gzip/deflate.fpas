@@ -2,6 +2,7 @@
 
 unit Std.Compress.Gzip.Deflate;
 
+uses Std.Bytes as Bytes;
 uses Std.Compress.Crc32 as Crc32;
 uses Std.Compress.Deflate.History as History;
 uses Std.Compress.Deflate.Huffman as Huffman;
@@ -26,12 +27,12 @@ begin
   return State();
 end function;
 
-procedure PutBits(var S: State; var Output: array of uint8; Bits: uint64; Count: int64);
+procedure PutBits(var S: State; var Output: Bytes.Buffer; Bits: uint64; Count: int64);
 begin
   var Buffer: uint64 := S.BitBuf or (Bits shl (cast S.BitCount as uint64));
   var Size: int64 := S.BitCount + Count;
   while Size >= 8 do
-    Output := Output + [cast (Buffer and $FF) as uint8];
+    Bytes.Append(var Output, cast (Buffer and $FF) as uint8);
     Buffer := Buffer shr 8;
     Size := Size - 8;
   end while;
@@ -52,7 +53,7 @@ begin
   return Dst;
 end function;
 
-procedure EmitFixedLitLen(var S: State; var Output: array of uint8; Symbol: int64);
+procedure EmitFixedLitLen(var S: State; var Output: Bytes.Buffer; Symbol: int64);
 begin
   if Symbol <= 143 then
     PutBits(var S, var Output, ReverseBits(cast (Symbol + 48) as uint64, 8), 8);
@@ -65,7 +66,7 @@ begin
   end if;
 end procedure;
 
-procedure EmitLength(var S: State; var Output: array of uint8; Length: int64);
+procedure EmitLength(var S: State; var Output: Bytes.Buffer; Length: int64);
 begin
   if Length = 258 then
     EmitFixedLitLen(var S, var Output, 285);
@@ -83,7 +84,7 @@ begin
   end if;
 end procedure;
 
-procedure EmitDistance(var S: State; var Output: array of uint8; Distance: int64);
+procedure EmitDistance(var S: State; var Output: Bytes.Buffer; Distance: int64);
 begin
   var Code: int64 := 0;
   while (Code < 29) and (Huffman.DistBase(Code + 1) <= Distance) do
@@ -103,23 +104,32 @@ begin
   return cast (Mixed and 4095) as int64;
 end function;
 
-procedure EmitHeaderIfNeeded(var S: State; var Output: array of uint8);
+procedure EmitHeaderIfNeeded(var S: State; var Output: Bytes.Buffer);
 begin
   if S.HeaderSent then
     return;
   end if;
 
-  Output := [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF];
+  Bytes.AppendBytes(var Output, [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF]);
   S.HeaderSent := true;
 end procedure;
 
 // Compress one chunk into a non-final Fixed Huffman DEFLATE block.
 public function Write(var S: State; Input: array of uint8): array of uint8;
 begin
-  var Output: array of uint8 := [];
+  var Output: Bytes.Buffer := Bytes.Empty();
+  if Input.Length() > 0 then
+    const Estimate: int64 := if Input.Length() < Bytes.MaxLength - 64 then
+      Input.Length() + 64
+    else
+      Bytes.MaxLength
+    end if;
+    Bytes.Reserve(var Output, Estimate);
+  end if;
+
   EmitHeaderIfNeeded(var S, var Output);
   if Input.Length() = 0 then
-    return Output;
+    return Bytes.Finish(Output);
   end if;
 
   S.Crc := Crc32.Update(S.Crc, Input);
@@ -223,35 +233,35 @@ begin
   S.StreamPos := Base + Input.Length();
   History.Remember(var S.Window, Input);
   EmitFixedLitLen(var S, var Output, 256);
-  return Output;
+  return Bytes.Finish(Output);
 end function;
 
-procedure AppendLe32(var Output: array of uint8; Value: uint32);
+procedure AppendLe32(var Output: Bytes.Buffer; Value: uint32);
 begin
-  Output := Output + [cast (Value and $FF) as uint8];
-  Output := Output + [cast ((Value shr 8) and $FF) as uint8];
-  Output := Output + [cast ((Value shr 16) and $FF) as uint8];
-  Output := Output + [cast ((Value shr 24) and $FF) as uint8];
+  Bytes.Append(var Output, cast (Value and $FF) as uint8);
+  Bytes.Append(var Output, cast ((Value shr 8) and $FF) as uint8);
+  Bytes.Append(var Output, cast ((Value shr 16) and $FF) as uint8);
+  Bytes.Append(var Output, cast ((Value shr 24) and $FF) as uint8);
 end procedure;
 
 // Emit the final DEFLATE block, flush bits, and append the gzip CRC-32 and ISIZE trailer.
 public function Finish(var S: State): array of uint8;
 begin
-  var Output: array of uint8 := [];
+  var Output: Bytes.Buffer := Bytes.Empty();
   EmitHeaderIfNeeded(var S, var Output);
 
   // Final empty Fixed Huffman block (BFINAL=1, BTYPE=01 -> 0b011 = 3), followed by EOB (256).
   PutBits(var S, var Output, 3, 3);
   EmitFixedLitLen(var S, var Output, 256);
   if S.BitCount > 0 then
-    Output := Output + [cast (S.BitBuf and $FF) as uint8];
+    Bytes.Append(var Output, cast (S.BitBuf and $FF) as uint8);
     S.BitBuf := 0;
     S.BitCount := 0;
   end if;
 
   AppendLe32(var Output, S.Crc xor (cast $FFFFFFFF as uint32));
   AppendLe32(var Output, S.InputSize);
-  return Output;
+  return Bytes.Finish(Output);
 end function;
 
 end unit;

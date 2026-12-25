@@ -46,12 +46,14 @@ end record;
 // Add operation and path context to an error without repeating the operation.
 public function Describe(Operation: string; Path: string; Cause: IoError): IoDiagnostic;
 begin
-  const Code: uint64 := Native.ErrorCode(Cause).Unwrap();
-  const NativeCode: option of uint64 := if Code = 0 then
-    None
-  else
-    Some(Code)
-  end if;
+  const NativeCode: option of uint64 := case Native.ErrorCode(Cause) of
+    when Ok(const Code: uint64): if Code = 0 then
+        None
+      else
+        Some(Code)
+      end if;
+    when Error(_): None;
+  end case;
   return IoDiagnostic(
     Operation := Operation,
     Path := Path,

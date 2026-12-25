@@ -26,6 +26,18 @@ begin
   return Node;
 end function;
 
+const Pow43Limit: int64 := 1024;
+const Pow43Table: array of float64 := array.Generate(
+  Pow43Limit, function(Index: int64): float64 begin
+    if Index <= 1 then
+      return cast Index as float64;
+    end if;
+
+    const Value: float64 := cast Index as float64;
+    return Value * Math.Cbrt(Value);
+  end function
+);
+
 function Signed(var Input: B.Cursor; Level: int64; Extra: int64): float64;
 begin
   if Level = 0 then
@@ -35,11 +47,10 @@ begin
   if Level = 15 then
     Magnitude := Magnitude + B.Take(var Input, Extra);
   end if;
-  const X: float64 := cast Magnitude as float64;
-  const Y: float64 := if Magnitude = 1 then
-    1.0
+  const Y: float64 := if Magnitude < Pow43Limit then
+    Pow43Table[Magnitude]
   else
-    X * Math.Cbrt(X)
+    (cast Magnitude as float64) * Math.Cbrt(cast Magnitude as float64)
   end if;
   return if B.Take(var Input, 1) = 0 then
     Y

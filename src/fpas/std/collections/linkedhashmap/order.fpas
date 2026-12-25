@@ -35,10 +35,17 @@ begin
   end if;
 
   var Output: array of T := [];
+  var Pos: int64 := 0;
   for Index: int64 := 0 to Items.Count - 1 do
     case ArrayList.Get(Items, Index) of
       when Some(const Value: T):
-        Output := Output + [Value];
+        if Pos = 0 then
+          Output := array.CreateFilled(Count, Value);
+        else
+          Output[Pos] := Value;
+        end if;
+
+        Pos := Pos + 1;
       when None:
         null;
     end case;

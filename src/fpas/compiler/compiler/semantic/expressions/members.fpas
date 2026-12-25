@@ -194,7 +194,7 @@ begin
     );
   end if;
 
-  if (Node.Name in ['Callback', 'Element', 'Available']) and (Alias in UnitData.Imports)
+  if (Node.Name in ['Callback', 'Element', 'Available', 'SizeOf']) and (Alias in UnitData.Imports)
     and (State.Units[UnitData.Imports[Alias]].Source.Heading.Name = Interop.UnitName)
   then
     if not Invoked then

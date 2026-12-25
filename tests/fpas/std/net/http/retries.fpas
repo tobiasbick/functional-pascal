@@ -108,6 +108,14 @@ begin
     cast 100 as uint64,
     Http.RetryDelayMs(1, WidePolicy, Some('Sunday, 06-Nov-1994 08:49:37 GMT'), 784111770, 0.0)
   );
+  Assert.Equal(
+    cast 7000 as uint64,
+    Http.RetryDelayMs(1, WidePolicy, Some('Sunday, 06-Nov-94 08:49:37 GMT'), 784111770, 0.0)
+  );
+  Assert.Equal(
+    cast 7000 as uint64,
+    Http.RetryDelayMs(1, WidePolicy, Some('Sun Nov  6 08:49:37 1994'), 784111770, 0.0)
+  );
 end procedure;
 
 @Test.Fact

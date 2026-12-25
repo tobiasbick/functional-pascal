@@ -401,7 +401,7 @@ begin
     const MemberId: int64 := Steps[Step];
     const MemberNode: Nodes.Node := Syntax.Read(Tree, MemberId);
     Step := Step + 1;
-    const CMember: boolean := MemberNode.Name in ['Callback', 'Element', 'Available'];
+    const CMember: boolean := MemberNode.Name in ['Callback', 'Element', 'Available', 'SizeOf'];
     if CMember and (UnitSymbols.AliasedUnit(Name) = 'Std.Interop.C') then
       const CallId: int64 := NextCall(Tree, Steps, var Step);
       CIntrinsics.PublicCall(CompileExpression, Tree, MemberNode, CallId);

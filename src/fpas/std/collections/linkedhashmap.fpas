@@ -309,14 +309,15 @@ public function ComputeIfAbsent of (K, V)(
 ): V;
 where K: Equatable;
 begin
-  case TryGet(Items, Key) of
-    when Some(const Value: V):
-      return Value;
-    when None:
-      const Value: V := Compute(Key);
-      Set(var Items, Key, Value);
-      return Value;
-  end case;
+  const Slot: int64 := Locate(Items, Key);
+  if Slot >= 0 then
+    const Index: int64 := ReadSlot(Items.SlotPages, Slot);
+    return ArrayList.Get(Items.OrderEntries, Index).Unwrap().Value;
+  end if;
+
+  const Value: V := Compute(Key);
+  Insert(var Items, Key, Value, not Slot);
+  return Value;
 end function;
 
 // Remove Key of type K and its value of type V from Items. Return true when removed.

@@ -65,6 +65,14 @@ begin
   Other := Mode;
   Other.Index := 3;
   Assert.IsFalse(Output.Supports(Other));
+  Other := Mode;
+  Other.Width := 1280;
+  Assert.IsFalse(Output.Supports(Other));
+  Other := Mode;
+  Other.Height := 720;
+  Assert.IsFalse(Output.Supports(Other));
+  Output.Modes := [];
+  Assert.IsFalse(Output.Supports(Mode));
 end procedure;
 
 end unit;

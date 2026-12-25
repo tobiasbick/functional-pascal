@@ -57,6 +57,9 @@
     "benchmarks/std/audio/playback.fpasproj",
     "benchmarks/std/graphics/sprites.fpasproj",
     "benchmarks/std/math/linear.fpasproj",
+    "benchmarks/std/game/game.fpasproj",
+    "benchmarks/std/io/io.fpasproj",
+    "benchmarks/std/ui/gui/gui.fpasproj",
     "benchmarks/runner/benchmarks.fpasproj"
   ]
 }

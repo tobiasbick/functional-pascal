@@ -1,0 +1,181 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear.md#source)
+
+unit Std.Math.Linear.Quaternions;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Matrices as Mat;
+uses Std.Math.Linear.Vectors as V;
+
+// A quaternion representing a 3D rotation with vector part `(X, Y, Z)` and scalar part `W`.
+public type Quaternion = record
+  // X component of the vector part.
+  public X: float64;
+  // Y component of the vector part.
+  public Y: float64;
+  // Z component of the vector part.
+  public Z: float64;
+  // Scalar part.
+  public W: float64;
+end record;
+
+// Dot-product threshold above which `QuatSlerp` falls back to normalized linear interpolation.
+const SlerpLinearThreshold: float64 := 0.999999;
+
+// Construct a quaternion from vector part `(X, Y, Z)` and scalar part `W`.
+public function Quat(X: float64; Y: float64; Z: float64; W: float64): Quaternion;
+begin
+  return Quaternion(X := X, Y := Y, Z := Z, W := W);
+end function;
+
+// Return the identity rotation quaternion `(0, 0, 0, 1)`.
+public function QuatIdentity(): Quaternion;
+begin
+  return Quat(0.0, 0.0, 0.0, 1.0);
+end function;
+
+// Construct a unit rotation quaternion from `Axis` and `Angle` in radians, or `None` if `Axis` is zero.
+public function QuatFromAxisAngle(Axis: V.Vector3; Angle: float64): option of Quaternion;
+begin
+  const Norm: option of V.Vector3 := V.Normalize3(Axis);
+  if Norm is None then
+    return None;
+  end if;
+
+  const U: V.Vector3 := Norm.Unwrap();
+  const Half: float64 := Angle * 0.5;
+  const S: float64 := Math.Sin(Half);
+  const C: float64 := Math.Cos(Half);
+  return Some(Quat(U.X * S, U.Y * S, U.Z * S, C));
+end function;
+
+// Return the dot product of `Left` and `Right`.
+public function QuatDot(Left: Quaternion; Right: Quaternion): float64;
+begin
+  return Left.X * Right.X + Left.Y * Right.Y + Left.Z * Right.Z + Left.W * Right.W;
+end function;
+
+// Return the Euclidean norm of `Q` scaled to avoid unnecessary overflow or underflow.
+public function QuatLength(Q: Quaternion): float64;
+begin
+  return V.Norm4(Q.X, Q.Y, Q.Z, Q.W);
+end function;
+
+// Return a unit-length quaternion with the same orientation as `Q`, or `None` if `Q` is zero.
+public function QuatNormalize(Q: Quaternion): option of Quaternion;
+begin
+  const Scale: float64 := V.MaxAbs4(Q.X, Q.Y, Q.Z, Q.W);
+  if Scale = 0.0 then
+    return None;
+  end if;
+
+  const SX: float64 := Q.X / Scale;
+  const SY: float64 := Q.Y / Scale;
+  const SZ: float64 := Q.Z / Scale;
+  const SW: float64 := Q.W / Scale;
+  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+  return Some(Quat(SX / Len, SY / Len, SZ / Len, SW / Len));
+end function;
+
+// Return the conjugate `(-X, -Y, -Z, W)` of `Q`.
+public function QuatConjugate(Q: Quaternion): Quaternion;
+begin
+  return Quat(-Q.X, -Q.Y, -Q.Z, Q.W);
+end function;
+
+// Return the Hamilton product `Left * Right`, which applies `Right` before `Left`.
+public function QuatMultiply(Left: Quaternion; Right: Quaternion): Quaternion;
+begin
+  return Quat(
+    Left.W * Right.X + Left.X * Right.W + Left.Y * Right.Z - Left.Z * Right.Y,
+    Left.W * Right.Y - Left.X * Right.Z + Left.Y * Right.W + Left.Z * Right.X,
+    Left.W * Right.Z + Left.X * Right.Y - Left.Y * Right.X + Left.Z * Right.W,
+    Left.W * Right.W - Left.X * Right.X - Left.Y * Right.Y - Left.Z * Right.Z
+  );
+end function;
+
+// Rotate 3D vector `Vec` by unit quaternion `Q`.
+public function QuatRotateVec3(Q: Quaternion; Vec: V.Vector3): V.Vector3;
+begin
+  const Qxyz: V.Vector3 := V.Vec3(Q.X, Q.Y, Q.Z);
+  const T: V.Vector3 := V.Scale3(V.Cross3(Qxyz, Vec), 2.0);
+  return V.Add3(Vec, V.Add3(V.Scale3(T, Q.W), V.Cross3(Qxyz, T)));
+end function;
+
+// Convert unit quaternion `Q` to an equivalent 4x4 right-handed rotation matrix.
+public function QuatToMat4(Q: Quaternion): Mat.Matrix4;
+begin
+  const XX: float64 := Q.X * Q.X;
+  const YY: float64 := Q.Y * Q.Y;
+  const ZZ: float64 := Q.Z * Q.Z;
+  const XY: float64 := Q.X * Q.Y;
+  const XZ: float64 := Q.X * Q.Z;
+  const YZ: float64 := Q.Y * Q.Z;
+  const WX: float64 := Q.W * Q.X;
+  const WY: float64 := Q.W * Q.Y;
+  const WZ: float64 := Q.W * Q.Z;
+
+  return Mat.Matrix4(
+    M00 := 1.0 - 2.0 * (YY + ZZ), M01 := 2.0 * (XY - WZ), M02 := 2.0 * (XZ + WY), M03 := 0.0,
+    M10 := 2.0 * (XY + WZ), M11 := 1.0 - 2.0 * (XX + ZZ), M12 := 2.0 * (YZ - WX), M13 := 0.0,
+    M20 := 2.0 * (XZ - WY), M21 := 2.0 * (YZ + WX), M22 := 1.0 - 2.0 * (XX + YY), M23 := 0.0,
+    M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
+  );
+end function;
+
+// Interpolate along the shortest arc from `Start` to `Finish` for `Weight` in `[0, 1]`.
+// Returns `None` if either input quaternion is zero.
+public function QuatSlerp(
+  Start: Quaternion;
+  Finish: Quaternion;
+  Weight: float64
+): option of Quaternion;
+requires (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  const NormA: option of Quaternion := QuatNormalize(Start);
+  const NormB: option of Quaternion := QuatNormalize(Finish);
+  if (NormA is None) or (NormB is None) then
+    return None;
+  end if;
+
+  if Weight = 0.0 then
+    return NormA;
+  elsif Weight = 1.0 then
+    return NormB;
+  end if;
+
+  const A: Quaternion := NormA.Unwrap();
+  var B: Quaternion := NormB.Unwrap();
+  var Dot: float64 := QuatDot(A, B);
+  if Dot < 0.0 then
+    B := Quat(-B.X, -B.Y, -B.Z, -B.W);
+    Dot := -Dot;
+  end if;
+
+  Dot := Math.Min(Dot, 1.0);
+  if Dot > SlerpLinearThreshold then
+    return QuatNormalize(
+      Quat(
+        Math.Lerp(A.X, B.X, Weight),
+        Math.Lerp(A.Y, B.Y, Weight),
+        Math.Lerp(A.Z, B.Z, Weight),
+        Math.Lerp(A.W, B.W, Weight)
+      )
+    );
+  end if;
+
+  const Theta: float64 := Math.Acos(Dot);
+  const SinT: float64 := Math.Sin(Theta);
+  const W0: float64 := Math.Sin((1.0 - Weight) * Theta) / SinT;
+  const W1: float64 := Math.Sin(Weight * Theta) / SinT;
+  return QuatNormalize(
+    Quat(
+      A.X * W0 + B.X * W1,
+      A.Y * W0 + B.Y * W1,
+      A.Z * W0 + B.Z * W1,
+      A.W * W0 + B.W * W1
+    )
+  );
+end function;
+
+end unit;
+

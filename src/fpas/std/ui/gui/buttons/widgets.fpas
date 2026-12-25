@@ -62,13 +62,6 @@ public procedure ClosePopup(
   Name: cpointer of C.Char
 ) external Cui name 'cui_popover_close';
 
-procedure DrawIcon(
-  Ui: Raw.Context;
-  Glyph: cpointer of C.Char;
-  Points: float32;
-  Color: Raw.Color
-) external Cui name 'cui_icon';
-
 function ListRow(
   Ui: Raw.Context;
   Title: cpointer of C.Char;
@@ -122,7 +115,7 @@ begin
   if (Glyph = '') or not (Points >= 0.0) then
     Frame.Failure := Some('Invalid icon.');
   elsif Value is Some(_) then
-    DrawIcon(Frame.Ui, Value.Unwrap(), Points, LayoutNative.Color(Color));
+    Raw.Icon(Frame.Ui, Value.Unwrap(), Points, LayoutNative.Color(Color));
   end if;
 end procedure;
 

@@ -171,6 +171,42 @@ begin
   end if;
 end procedure;
 
+procedure CheckStopJoinRace(Within: Tasks.Scope);
+begin
+  // Shared placement: Stop immediately after queueing work must always unblock Join with None.
+  for Round: int64 := 1 to 16 do
+    const Actor: ScoreActor := Actors.Spawn(
+      Within, TreeMap.Empty(), Apply, Actors.SpawnOptions(Capacity := 4)
+    );
+    discard Actors.Tell(Actors.Address(Actor), Command.Put('k', Round));
+    Actors.Stop(Actor);
+    if Actors.Join(Actor) <> None then
+      panic('Shared Stop must resolve Join to None');
+    end if;
+  end for;
+
+  // Bound placement: Stop before Pump must resolve Join to None even after Pump runs.
+  const Ui: Dispatchers.Dispatcher := Dispatchers.AttachCurrent(None);
+  const Settings: Actors.SpawnOptions := Actors.SpawnOptions(
+    Capacity := 4, Placement := Actors.Placement.Bound(Ui)
+  );
+  for Round: int64 := 1 to 16 do
+    const Actor: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
+    discard Actors.Tell(Actors.Address(Actor), Command.Put('k', Round));
+    Actors.Stop(Actor);
+    if Actors.Join(Actor) <> None then
+      panic('Bound Stop must resolve Join to None before Pump');
+    end if;
+
+    discard Dispatchers.Pump(Ui);
+    if Actors.Join(Actor) <> None then
+      panic('Bound Stop must remain None after Pump');
+    end if;
+  end for;
+
+  Dispatchers.Close(Ui);
+end procedure;
+
 function Exercise(Within: Tasks.Scope): result of (int64, Fault);
 begin
   const Table: ScoreActor := Actors.Spawn(
@@ -257,6 +293,7 @@ begin
   end case;
   Dispatchers.Close(Ui);
   CheckStopped(Within);
+  CheckStopJoinRace(Within);
   Console.Write(
     'bound=' + (if Woken and (Turns >= 1) and (BoundCount = 1) then
       'ok'

@@ -9,7 +9,6 @@ uses Std.Execution.Tasks as Tasks;
 uses Std.Net.Http.Duplex as Duplex;
 uses Std.Net.Http.Model as Model;
 uses Std.Net.Http.Proxy as Proxy;
-uses Std.Net.Http.Response.Head as Head;
 uses Std.Net.Http.Session.Pool as Pool;
 uses Std.Net.Http.Session.Worker as Worker;
 uses Std.Net.Http.Target as Target;

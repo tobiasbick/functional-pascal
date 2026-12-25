@@ -354,6 +354,7 @@ begin
     Opts
   ).Unwrap();
   Assert.IsTrue(CheckValid(EmailSchema, '"user@example.com"'));
+  Assert.IsTrue(CheckValid(EmailSchema, '"\"a@b\"@example.com"'));
   Assert.IsFalse(CheckValid(EmailSchema, '"a b@example.com"'));
   Assert.IsFalse(CheckValid(EmailSchema, '"..@example.com"'));
 

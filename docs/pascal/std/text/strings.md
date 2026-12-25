@@ -67,8 +67,9 @@ GRüßE
 ## Verification
 
 The [string operation tests](../../../../tests/native/text/stringoperations.fpas)
-check Unicode scalar indices, empty fields, overlapping candidates, and
-embedded zero bytes.
+and [unit tests](../../../../tests/fpas/std/text/strings.fpas)
+check Unicode scalar indices, empty fields, overlapping candidates,
+replacement, trimming, ASCII case conversion, and embedded zero bytes.
 
 ## Source
 

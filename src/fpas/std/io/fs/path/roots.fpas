@@ -197,10 +197,20 @@ begin
     return VolumeSpan(First := 8, Unc := true);
   end if;
 
-  if (Count = 6) and MatchesPrefix(Bytes, '//?/'.ToUtf8Bytes())
-    and IsDriveLetter(Bytes[4]) and (Bytes[5] = cast 58 as uint8)
-  then
-    return VolumeSpan(First := 4);
+  if (Count >= 4) and MatchesPrefix(Bytes, '//./'.ToUtf8Bytes()) then
+    if (Count = 6) and IsDriveLetter(Bytes[4]) and (Bytes[5] = cast 58 as uint8) then
+      return VolumeSpan(First := 4);
+    end if;
+
+    return VolumeSpan(First := 0, Unc := false);
+  end if;
+
+  if (Count >= 4) and MatchesPrefix(Bytes, '//?/'.ToUtf8Bytes()) then
+    if (Count = 6) and IsDriveLetter(Bytes[4]) and (Bytes[5] = cast 58 as uint8) then
+      return VolumeSpan(First := 4);
+    end if;
+
+    return VolumeSpan(First := 0, Unc := false);
   end if;
 
   if (Count >= 2) and (Bytes[0] = cast 47 as uint8) and (Bytes[1] = cast 47 as uint8) then

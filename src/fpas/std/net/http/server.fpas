@@ -366,17 +366,28 @@ begin
   end while;
 
   Boxes.Close(Group.Gate);
-  const Start: uint64 := Transport.Now().Unwrap();
-  for I: int64 := 1 to Group.Policy.Workers do
-    const Age: uint64 := Transport.Now().Unwrap() - Start;
-    if (Age >= Group.Policy.DrainMs) or (Boxes.Receive(
-      Group.Done,
-      Group.Policy.DrainMs - Age
-    ) is Boxes.Delivery.TimedOut)
-    then
-      break;
-    end if;
-  end for;
+  case Transport.Now() of
+    when Ok(const Start: uint64):
+      for I: int64 := 1 to Group.Policy.Workers do
+        var Now: uint64 := Start;
+        case Transport.Now() of
+          when Ok(const Stamp: uint64):
+            Now := Stamp;
+          when Error(_):
+            break;
+        end case;
+        const Age: uint64 := Now - Start;
+        if (Age >= Group.Policy.DrainMs) or (Boxes.Receive(
+          Group.Done,
+          Group.Policy.DrainMs - Age
+        ) is Boxes.Delivery.TimedOut)
+        then
+          break;
+        end if;
+      end for;
+    when Error(_):
+      null;
+  end case;
 
   return Ok(true);
 end function;
@@ -390,7 +401,7 @@ public function Serve(
   Policy: Options
 ): result of (boolean, Net.SocketError);
 requires (Policy.Workers > 0) and (Policy.IdleMs > 0) and (Policy.TotalMs > 0)
-  and (Policy.HandshakeMs > 0);
+  and (Policy.HandshakeMs > 0) and (Policy.MaxHeaderBytes > 0);
 begin
   const Group: Pool := Pool(
     Listener := try Net.ShareListener(Listener), Gate := Boxes.Open(1),

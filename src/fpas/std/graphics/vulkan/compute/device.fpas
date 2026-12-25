@@ -450,58 +450,74 @@ begin
   const EnumDevs: QueryDevices := C.Assume(
     try Driver.Instance(Session, 'vkEnumeratePhysicalDevices')
   );
-  var DevCount: uint32 := 0;
-  discard try Driver.Checked(
-    Session.Data,
-    'vkEnumeratePhysicalDevices',
-    EnumDevs(Inst, var DevCount, None)
-  );
-  if (DevCount = 0) or (DevCount > 1024) then
-    return Error(Model.VulkanError.NoDevice('no Vulkan physical device'));
-  end if;
-
-  using const Devices: C.Block of uint64 := C.Allocate(cast DevCount as int64);
-  discard try Driver.Checked(
-    Session.Data,
-    'vkEnumeratePhysicalDevices',
-    EnumDevs(Inst, var DevCount, Some(Devices.Address()))
-  );
   var PickedPhysical: uint64 := 0;
   var PickedFamily: uint32 := 0;
   var PickedScore: int64 := -1;
+  var Enumerated: boolean := false;
   const ReadProps: ReadProperties := C.Assume(
     try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
   );
   using const Props: C.Block of RawProperties := C.Allocate(1);
-  for I: int64 := 0 to (cast DevCount as int64) - 1 do
-    const Candidate: uint64 := Devices.Load(I);
-    const Found: option of uint32 := try FindQueue(Session, Candidate, RequireGraphics);
-    if Found is None then
+  for Attempt: int64 := 0 to 3 do
+    var DevCount: uint32 := 0;
+    discard try Driver.Checked(
+      Session.Data,
+      'vkEnumeratePhysicalDevices',
+      EnumDevs(Inst, var DevCount, None)
+    );
+    if (DevCount = 0) or (DevCount > 1024) then
+      return Error(Model.VulkanError.NoDevice('no Vulkan physical device'));
+    end if;
+
+    using const Devices: C.Block of uint64 := C.Allocate(cast DevCount as int64);
+    const Status: int32 := EnumDevs(Inst, var DevCount, Some(Devices.Address()));
+    if Status = 5 then
       continue;
     end if;
 
-    ReadProps(Candidate, Props.Address());
-    const Kind: uint32 := C.Load(Props.Address().Kind);
-    // Prefer discrete (2), then integrated (1), then virtual (3), then CPU (4).
-    const Score: int64 := case Kind of
-      when 2: 4;
-      when 1: 3;
-      when 3: 2;
-      when 4: 1;
-      else 0;
-    end case;
-    if Score > PickedScore then
-      PickedScore := Score;
-      PickedPhysical := Candidate;
-      PickedFamily := Found.Unwrap();
+    discard try Driver.Checked(Session.Data, 'vkEnumeratePhysicalDevices', Status);
+    if cast DevCount as int64 > Devices.Count() then
+      break;
     end if;
+
+    for I: int64 := 0 to (cast DevCount as int64) - 1 do
+      const Candidate: uint64 := Devices.Load(I);
+      const Found: option of uint32 := try FindQueue(Session, Candidate, RequireGraphics);
+      if Found is None then
+        continue;
+      end if;
+
+      ReadProps(Candidate, Props.Address());
+      const Kind: uint32 := C.Load(Props.Address().Kind);
+      // Prefer discrete (2), then integrated (1), then virtual (3), then CPU (4).
+      const Score: int64 := case Kind of
+        when 2: 4;
+        when 1: 3;
+        when 3: 2;
+        when 4: 1;
+        else 0;
+      end case;
+      if Score > PickedScore then
+        PickedScore := Score;
+        PickedPhysical := Candidate;
+        PickedFamily := Found.Unwrap();
+      end if;
+    end for;
+
+    Enumerated := true;
+    break;
   end for;
+
+  if not Enumerated then
+    return Error(Model.VulkanError.InvalidReply('vkEnumeratePhysicalDevices'));
+  end if;
 
   if PickedPhysical = 0 then
     return Error(Model.VulkanError.Unsupported('no compute-capable Vulkan queue family'));
   end if;
 
   const MakeDev: CreateDevice := C.Assume(try Driver.Instance(Session, 'vkCreateDevice'));
+  discard try Driver.Instance(Session, 'vkDestroyDevice');
   const GetProc: Driver.Resolver := C.Assume(
     try Driver.Instance(Session, 'vkGetDeviceProcAddr')
   );

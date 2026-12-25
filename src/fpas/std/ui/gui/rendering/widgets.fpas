@@ -66,6 +66,32 @@ public type FrameState of TMsg = record
   public Failure: option of string := None;
 end record;
 
+// Record Message when Frame has not already recorded a failure.
+public procedure Fail of TMsg(var Frame: FrameState of TMsg; Message: string);
+begin
+  if Frame.Failure is None then
+    Frame.Failure := Some(Message);
+  end if;
+end procedure;
+
+// Return true when Value is a finite float32.
+public function Finite32(Value: float32): boolean;
+begin
+  return (Value - Value) = 0.0;
+end function;
+
+// Return true when Value is a finite nonnegative float32 dimension or delay.
+public function ValidSize32(Value: float32): boolean;
+begin
+  return (Value >= 0.0) and ((Value - Value) = 0.0);
+end function;
+
+// Return true when Value is a finite float64.
+public function Finite64(Value: float64): boolean;
+begin
+  return (Value - Value) = 0.0;
+end function;
+
 // Copy NUL-free Value into Frame's arena. Set Frame.Failure if it cannot be copied.
 public function Text of TMsg(
   var Frame: FrameState of TMsg;
@@ -73,13 +99,13 @@ public function Text of TMsg(
 ): option of cpointer of C.Char;
 begin
   if not Editors.ValidText(Value) then
-    Frame.Failure := Some('GUI text cannot contain a NUL character.');
+    Fail(var Frame, 'GUI text cannot contain a NUL character.');
     return None;
   end if;
 
   const Copied: option of cpointer of C.Char := Raw.FrameText(Frame.Ui, Value);
   if Copied is None then
-    Frame.Failure := Some('Could not allocate GUI frame text.');
+    Fail(var Frame, 'Could not allocate GUI frame text.');
   end if;
 
   return Copied;
@@ -88,7 +114,7 @@ end function;
 function ValidId of TMsg(var Frame: FrameState of TMsg; Id: string): boolean;
 begin
   if (Id = '') or ('/' in Id) then
-    Frame.Failure := Some('A GUI ID must be nonempty and cannot contain a slash.');
+    Fail(var Frame, 'A GUI ID must be nonempty and cannot contain a slash.');
     return false;
   end if;
 

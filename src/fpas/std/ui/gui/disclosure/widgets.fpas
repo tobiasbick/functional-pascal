@@ -18,7 +18,7 @@ uses Std.Ui.Mvu.Composition as Composition;
 // Accept finite nonnegative sizes and delays.
 public function Valid(Value: float32): boolean;
 begin
-  return (Value >= 0.0) and ((Value - Value) = 0.0);
+  return Widgets.ValidSize32(Value);
 end function;
 
 // Show an announcement in Frame under Scope. Send Dismiss on close and Activate with Feedback on action.

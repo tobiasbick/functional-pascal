@@ -112,6 +112,11 @@ end procedure;
 function ExecuteTurn of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E); InitialState: S): boolean;
 where E: Error;
 begin
+  if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+    PublishDone(Ctx, None);
+    return false;
+  end if;
+
   var Current: S := InitialState;
   var Processed: int64 := 0;
   while Processed < TurnBudget do
@@ -120,18 +125,26 @@ begin
       when Mailboxes.Delivery.Received(const Item: Envelope of (Q, R, E)):
         if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
           Reject(Item);
+          PublishDone(Ctx, None);
           return false;
         end if;
 
         Deliver(Ctx.Handle, var Current, Item);
         Processed := Processed + 1;
       when Mailboxes.Delivery.Closed:
-        if not (Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed) then
+        if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+          PublishDone(Ctx, None);
+        else
           PublishDone(Ctx, Some(Current));
         end if;
 
         return false;
       when Mailboxes.Delivery.TimedOut:
+        if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+          PublishDone(Ctx, None);
+          return false;
+        end if;
+
         if HasSignal(Ctx.Signal) then
           continue;
         end if;
@@ -141,6 +154,11 @@ begin
         return HasSignal(Ctx.Signal);
     end case;
   end while;
+
+  if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+    PublishDone(Ctx, None);
+    return false;
+  end if;
 
   discard Mailboxes.Offer(Ctx.StateSlot, Current);
   return true;
@@ -152,6 +170,7 @@ begin
   case Mailboxes.Receive(Ctx.StateSlot, 0) of
     when Mailboxes.Delivery.Received(const InitialState: S):
       if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+        PublishDone(Ctx, None);
         return;
       end if;
 
@@ -160,7 +179,9 @@ begin
           const Task: Tasks.Handle of (boolean, TurnError) := Tasks.Start(
             Ctx.Scope,
             function(): result of (boolean, TurnError) begin
-              if ExecuteTurn(Ctx, InitialState) then
+              const More: boolean := ExecuteTurn(Ctx, InitialState);
+              if More then
+                discard Mailboxes.Receive(Ctx.ActiveTask, 0);
                 ScheduleTurn(Ctx);
               end if;
 
@@ -172,6 +193,7 @@ begin
           if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
             Tasks.Cancel(Task);
             discard Mailboxes.Offer(Ctx.CancelledTask, Task);
+            PublishDone(Ctx, None);
           end if;
         when Placement.Bound(const Target: Dispatchers.Dispatcher):
           if not Dispatchers.Enqueue(
@@ -279,15 +301,23 @@ public type Actor of (S, Q, R, E) where E: Error = record
       when Mailboxes.Delivery.Received(_):
         PublishDone(Self.Ctx, None);
       when Mailboxes.Delivery.TimedOut:
-        case Mailboxes.Receive(Self.Ctx.ActiveTask, 0) of
-          when Mailboxes.Delivery.Received(const Task: Tasks.Handle of (boolean, TurnError)):
-            Tasks.Cancel(Task);
-            discard Mailboxes.Offer(Self.Ctx.CancelledTask, Task);
-          when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
-            null;
+        case Self.Ctx.Placement of
+          when Placement.Bound(_):
+            // Bound turns cannot run until the caller pumps the dispatcher, so Stop publishes
+            // Done immediately and rejects queued requests.
+            PublishDone(Self.Ctx, None);
+          when Placement.Shared:
+            // Only publish Done when we hold the task handle to join; otherwise the active turn
+            // observes Stopped closed and publishes Done after it exits.
+            case Mailboxes.Receive(Self.Ctx.ActiveTask, 0) of
+              when Mailboxes.Delivery.Received(const Task: Tasks.Handle of (boolean, TurnError)):
+                Tasks.Cancel(Task);
+                discard Mailboxes.Offer(Self.Ctx.CancelledTask, Task);
+                PublishDone(Self.Ctx, None);
+              when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+                null;
+            end case;
         end case;
-
-        PublishDone(Self.Ctx, None);
       when Mailboxes.Delivery.Closed:
         null;
     end case;

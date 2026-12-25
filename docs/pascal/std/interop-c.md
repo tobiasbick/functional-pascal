@@ -167,6 +167,7 @@ alignment checks. They do not require a `library` declaration.
 | `C.Store(Pointer: cpointer of T; Value: T)` | Copy an FPAS value to the address |
 | `C.Offset(Pointer: cpointer of T; Count: int64): cpointer of T` | Move the address by `Count` elements of `T` |
 | `C.Element(Pointer: cpointer of array of T length N; Index: int64): cpointer of T` | Return the address of an element of a fixed or flexible C array |
+| `C.SizeOf(Type): int64` | Return the C byte size of a C-compatible type at compile time |
 | `C.Erase(Pointer: cpointer of T): cpointer of C.Untyped` | Convert to the `void *` form |
 | `C.Assume(Pointer: cpointer of C.Untyped): cpointer of T` | Convert from the `void *` form to the expected pointer type |
 | `C.CopyText(Text: cpointer of C.Char): string` | Copy NUL-terminated UTF-8 text. Invalid UTF-8 fails with `FP5206` |
@@ -373,7 +374,8 @@ the [callbacks client](../../../tests/native/ffi/callbacks.fpas), the
 [variadic calls client](../../../tests/native/ffi/variadic_calls.fpas),
 [runtime library client](../../../tests/native/ffi/runtime_libraries.fpas),
 [exported data client](../../../tests/native/ffi/library_features.fpas), and
-[pin tests](../../../tests/native/ffi/pins.fpas) on Windows and Linux.
+[pin tests](../../../tests/native/ffi/pins.fpas), and
+[compile-time `C.SizeOf` checks](../../../tests/native/ffi/sizeof.fpas) on Windows and Linux.
 The [binding test](../../../tests/native/ffi/bindings.fpas) checks that imported external data uses
 the library of its declaring unit when a caller declares another library with the same name.
 They also check the compile-time diagnostics.

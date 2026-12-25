@@ -2,6 +2,7 @@
 
 unit Std.Text.Unicode.Graphemes;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Unicode.Data.Graphemes as Data;
 uses Std.Text.Unicode.Tables as Tables;
 
@@ -64,7 +65,12 @@ type Mode = enum
 end enum;
 
 // Count clusters from Start, or stop at the first boundary after Start and return its scalar offset.
-function Scan(Input: string; Start: int64; Action: Mode; var Output: array of Boundary): int64;
+function Scan(
+  Input: string;
+  Start: int64;
+  Action: Mode;
+  var Output: ArrayList.Buffer of Boundary
+): int64;
 begin
   const Categories: array of uint32 := Data.BoundariesWords;
   const Emoji: array of uint32 := Data.PictographicWords;
@@ -104,7 +110,7 @@ begin
 
       Total := Total + 1;
       if Action = Mode.Collect then
-        Output := Output + [Boundary(ByteOffset := Position, ScalarOffset := Index)];
+        ArrayList.Append(var Output, Boundary(ByteOffset := Position, ScalarOffset := Index));
       end if;
     end if;
 
@@ -144,7 +150,7 @@ begin
   end if;
 
   if Action = Mode.Collect then
-    Output := Output + [Boundary(ByteOffset := Position, ScalarOffset := Input.Length())];
+    ArrayList.Append(var Output, Boundary(ByteOffset := Position, ScalarOffset := Input.Length()));
   end if;
 
   return Total;
@@ -166,7 +172,7 @@ begin
     return Second;
   end if;
 
-  var Output: array of Boundary := [];
+  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
   return Scan(Input, Start, Mode.NextBoundary, var Output);
 end function;
 
@@ -174,16 +180,16 @@ end function;
 public function Boundaries(Input: string): array of Boundary;
 ensures (Found: array of Boundary): Found.Length() > 0;
 begin
-  var Output: array of Boundary := [];
+  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
   discard Scan(Input, 0, Mode.Collect, var Output);
-  return Output;
+  return ArrayList.Finish(Output);
 end function;
 
 // Return the number of extended grapheme clusters in Input.
 public function Count(Input: string): int64;
 ensures (Total: int64): (Total >= 0) and (Total <= Input.Length());
 begin
-  var Output: array of Boundary := [];
+  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
   return Scan(Input, 0, Mode.CountOnly, var Output);
 end function;
 

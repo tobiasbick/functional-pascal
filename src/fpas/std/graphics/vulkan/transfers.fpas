@@ -3,47 +3,13 @@
 unit Std.Graphics.Vulkan.Transfers;
 
 uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Interop.C as C;
-
-@C.Layout
-type Barrier = record
-  Tag: uint32;
-  Next: uint64;
-  SourceAccess: uint32;
-  DestinationAccess: uint32;
-  Before: uint32;
-  After: uint32;
-  SourceFamily: uint32;
-  DestinationFamily: uint32;
-  Image: uint64;
-  Aspect: uint32;
-  BaseMip: uint32;
-  Levels: uint32;
-  BaseLayer: uint32;
-  Layers: uint32;
-end record;
-
-@C.Layout
-type Region = record
-  Offset: uint64;
-  RowLength: uint32;
-  Rows: uint32;
-  Aspect: uint32;
-  Level: uint32;
-  BaseLayer: uint32;
-  Layers: uint32;
-  X: int32;
-  Y: int32;
-  Z: int32;
-  Width: uint32;
-  Height: uint32;
-  Depth: uint32;
-end record;
 
 type PipelineBarrier = cpointer of procedure(
   Buffer: uint64;
@@ -55,7 +21,7 @@ type PipelineBarrier = cpointer of procedure(
   BufferCount: uint32;
   BufferBarriers: uint64;
   ImageCount: uint32;
-  var ImageBarrier: Barrier
+  var ImageBarrier: Abi.ImageBarrier
 );
 
 type CopyToImage = cpointer of procedure(
@@ -64,7 +30,7 @@ type CopyToImage = cpointer of procedure(
   Target: uint64;
   Layout: uint32;
   Count: uint32;
-  var Area: Region
+  var Area: Abi.ImageCopyRegion
 );
 
 type Staging = record
@@ -88,12 +54,12 @@ begin
   const Transition: PipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
   const Transfer: CopyToImage := C.Assume(try Driver.Device(Data, 'vkCmdCopyBufferToImage'));
   const CommandsId: uint64 := C.Load(Data.Buffer);
-  var Edge: Barrier := Barrier(
+  var Edge: Abi.ImageBarrier := Abi.ImageBarrier(
     Tag := 45, DestinationAccess := $1000, After := 7,
     SourceFamily := $ffffffff, DestinationFamily := $ffffffff, Image := Image,
     Aspect := 1, Levels := 1, Layers := 1
   );
-  var Area: Region := Region(
+  var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
     Aspect := 1,
     Layers := 1,
     Width := Width,

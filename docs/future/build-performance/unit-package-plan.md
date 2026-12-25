@@ -4,6 +4,24 @@ This proposal describes a step-by-step path toward a Turbo Pascal / Free Pascal 
 Use [Build performance overhaul](README.md) for the measured baseline and blockers.
 Use [Unit objects](../../pascal/program-structure/unit-objects.md), [Runtime archive](../../pascal/program-structure/runtime-archive.md), and [Build caches](../../pascal/program-structure/cache.md) for implemented behavior.
 
+## Current status
+
+Implemented on `main` through Step 6c (`73df17a0a`):
+
+- Removed the shared user-profile object cache (`%LOCALAPPDATA%` / `$XDG_CACHE_HOME` / `FPAS_SHARED_CACHE_DIR`).
+- Replaced local `.unit-1`, `.body-1`, and `objects/*.fpobj` files with one `.fpunit` (`FPASUNT1`) per unit in the project cache.
+- Built `bin/std/std.fplib` (`FPASLIB1`, `28.1 MB`) directly from source and removed `std.index`, `std.units`, and `<target>.fpstd` from `bin/std/`.
+- Added `CodeStamp` so private non-generic body edits keep callers' `SectionCode` reusable.
+- Matched `FlagSerialOnly` and `FlagNoTailCalls` by program parallel mode during lowering and linking, flattened `UnitObject.RoutineObject.Links` to an unboxed `array of int64`, and removed quadratic allocations from interface restore, type interning, discovery, and declaration setup.
+
+| Metric (Windows x86-64, isolated `--cache-dir`) | Step 0 baseline | Current (Step 6c) | Change | Target |
+| --- | ---: | ---: | ---: | ---: |
+| `apps/gui-gallery` warm (`--progress=off`, new exe) | `8,139 ms` | **`3,440 ms`** (no-op `197 ms`) | **`-57.7%`** | `< 2,000 ms` |
+| `apps/gui-gallery` cold to empty cache | `31,064 ms` | **`17,288 ms`** | **`-44.3%`** | `< 8,000 ms` |
+| `fpas.fpasproj` warm (`--progress=off`, new exe) | `8,989 ms` | **`5,091 ms`** (no-op `318 ms`) | **`-43.4%`** | `< 2,000 ms` |
+| `fpas.fpasproj` cold to empty cache | `42,842 ms` | **`30,035 ms`** | **`-29.9%`** | `< 8,000 ms` |
+| `fpas check fpas.workspace` (57 projects, cold) | `54,688 ms` | **`29,703 ms`** | **`-45.7%`** | — |
+
 ## Why evaluate a unified unit format
 
 FPAS already ships prebuilt standard-library files (`std.index`, `std.units`, `<target>.fpstd`, and `runtime/<target>.fpar`).
@@ -341,9 +359,20 @@ Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/
 
 ## Step 5: Re-evaluate frontend and ARC costs
 
-After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):
+After Steps 3 through 6c, compare the remaining warm `--progress=jsonl` breakdown against the targets in [Build performance overhaul](README.md) (`< 2.0 s` warm, `< 8.0 s` cold):
 
-- Warm dev builds under `2.0 s`.
-- Cold dev builds under `8.0 s`.
+| Sub-phase (`jsonl`, warm relink) | `apps/gui-gallery` (`3,699 ms`) | `fpas.fpasproj` (`5,348 ms`) |
+| --- | ---: | ---: |
+| `startup + read + gap` | `687 ms` | `1,125 ms` |
+| `Reuse` (interface restore) | `469 ms` | `734 ms` |
+| `lower_setup` (`Declarations.CompileDeclarations`) | `328 ms` | `657 ms` |
+| `finish` (`Prebuilt` + `Specs` + `Deferred`) | `1,250 ms` | `1,734 ms` |
+| `emit + link + pe_write` | `859 ms` | `984 ms` |
 
-If cold builds remain slow, treat compiler memory allocation (heap-allocated records, arena allocation, or value-type records) and the `16.5 percent` ARC share as a separate project.
+Local bottlenecks are now exhausted.
+Closing the remaining gap to `< 2.0 s` warm and `< 8.0 s` cold requires one or both architectural tracks:
+
+1. **Compact compiler allocation (cold and warm):** Flatten hot compiler record tables (`Syntax.Pool` / `Nodes.Node` and `Ssa.Instruction`) into parallel unboxed scalar arrays, or add value-type records / arena allocation to cut managed allocations and the `16.5 percent` ARC share.
+2. **Unit-level dev linking (warm only):** Skip per-routine `Prebuilt` string verification and `Declarations.CompileDeclarations` for unchanged `.fpunit` packages using direct `(UnitIndex, SlotIndex)` links and cached `SectionSpecs` layouts.
+
+Linux x86-64 verification of the unified `.fpunit` and `std.fplib` flow remains open.

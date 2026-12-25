@@ -11,6 +11,7 @@ uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.Members as Membership;
 uses Compiler.Workspace.ProjectChecks as Checks;
 uses Compiler.Workspace.ProjectModel as Projects;
@@ -215,28 +216,58 @@ begin
     or (LocalRoots.Length() > 0))
   then
     const Capture: boolean := Inputs.CapturesBuild();
-    const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Paths.NativeStyle());
+    const Style: Paths.Style := Paths.NativeStyle();
+    const LibPath: string := Paths.Join(StandardRoot, FpLib.FileName, Style);
+    const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
     var LoadedFromIndex: boolean := false;
-    case Files.Bytes(var Sources, IndexPath, Capture) of
-      when Some(const IndexBytes: array of uint8):
-        case SdkIndex.Decode(StandardRoot, IndexBytes) of
-          when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
-            Loaded,
-            var Sources,
-            Capture
-          ):
-            StandardManifest := IndexPath;
-            StandardRoots := Loaded.Roots;
-            StandardProjects := Loaded.Projects;
-            StandardIndexCache := Some(Loaded.Index);
-            StandardDigest := Loaded.Digest;
-            LoadedFromIndex := true;
-          when Some(_), None:
+    case FpLib.OpenStd(StandardRoot) of
+      when Some(const Lib: FpLib.ArchiveIndex):
+        case FpLib.SliceManifest(Lib) of
+          when Some(const ManifestBytes: array of uint8):
+            case SdkIndex.Decode(StandardRoot, ManifestBytes) of
+              when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
+                Loaded,
+                var Sources,
+                Capture
+              ):
+                StandardManifest := LibPath;
+                StandardRoots := Loaded.Roots;
+                StandardProjects := Loaded.Projects;
+                StandardIndexCache := Some(Loaded.Index);
+                StandardDigest := Loaded.Digest;
+                LoadedFromIndex := true;
+              when Some(_), None:
+                null;
+            end case;
+          when None:
             null;
         end case;
       when None:
         null;
     end case;
+
+    if not LoadedFromIndex then
+      case Files.Bytes(var Sources, IndexPath, Capture) of
+        when Some(const IndexBytes: array of uint8):
+          case SdkIndex.Decode(StandardRoot, IndexBytes) of
+            when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
+              Loaded,
+              var Sources,
+              Capture
+            ):
+              StandardManifest := IndexPath;
+              StandardRoots := Loaded.Roots;
+              StandardProjects := Loaded.Projects;
+              StandardIndexCache := Some(Loaded.Index);
+              StandardDigest := Loaded.Digest;
+              LoadedFromIndex := true;
+            when Some(_), None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    end if;
 
     if not LoadedFromIndex then
       StandardManifest := Paths.Join(StandardRoot, 'std.workspace', Paths.NativeStyle());

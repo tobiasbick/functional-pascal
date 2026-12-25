@@ -1,0 +1,382 @@
+// [Documentation](../../../../../docs/future/build-performance/unit-format.md)
+
+unit Compiler.Workspace.FpLib;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.FpUnit as FpUnit;
+
+// Default archive filename for the prebuilt standard library.
+public const FileName: string := 'std.fplib';
+
+// Filename extension for a bundled library archive.
+public const Extension: string := '.fplib';
+
+// Current wire format version for .fplib archives.
+public const FormatVersion: int64 := 1;
+
+// Required length in bytes for compiler and library digests.
+public const DigestLength: int64 := 40;
+
+const Magic: array of uint8 := 'FPASLIB1'.ToUtf8Bytes();
+const MaxBytes: int64 := 134217728;
+
+// One embedded .fpunit slice supplied to Encode.
+public type UnitEntry = record
+  // Qualified unit name (for example 'Std.Console').
+  public UnitName: string := '';
+  // Normalized POSIX path relative to the library root.
+  public RelPath: string := '';
+  // 40-byte interface digest of the embedded unit.
+  public InterfaceDigest: array of uint8 := [];
+  // 40-byte body digest of the embedded unit.
+  public BodyDigest: array of uint8 := [];
+  // Embedded .fpunit bytes encoded with Embedded = true.
+  public Payload: array of uint8 := [];
+end record;
+
+// Indexed location of one embedded unit inside ArchiveIndex.Raw.
+public type UnitLocation = record
+  // Qualified unit name.
+  public UnitName: string := '';
+  // Normalized POSIX path relative to the library root.
+  public RelPath: string := '';
+  // 40-byte interface digest recorded in the archive index.
+  public InterfaceDigest: array of uint8 := [];
+  // 40-byte body digest recorded in the archive index.
+  public BodyDigest: array of uint8 := [];
+  // Offset in bytes from ArchiveIndex.Base.
+  public Offset: int64 := 0;
+  // Length in bytes of the embedded .fpunit payload.
+  public Length: int64 := 0;
+end record;
+
+// Validated .fplib table of contents backing lazy slicing of manifest and unit payloads.
+public type ArchiveIndex = record
+  // Wire format version read from the header.
+  public Version: int64 := 0;
+  // Target identifier read from the header.
+  public TargetName: string := '';
+  // 40-byte compiler digest read from the header.
+  public CompilerDigest: array of uint8 := [];
+  // 40-byte content digest covering manifests and unit sources.
+  public LibraryDigest: array of uint8 := [];
+  // Byte range of the encoded manifest graph relative to Base.
+  public ManifestOffset: int64 := 0;
+  public ManifestLength: int64 := 0;
+  // Embedded unit locations indexed by qualified unit name.
+  public ByName: dict of string to UnitLocation := [:];
+  // Embedded unit locations indexed by normalized relative POSIX path.
+  public ByPath: dict of string to UnitLocation := [:];
+  // Absolute byte offset of the payload area inside Raw.
+  public Base: int64 := 0;
+  // Backing archive bytes for zero-copy slicing.
+  public Raw: array of uint8 := [];
+end record;
+
+// Encode ManifestBytes and embedded .fpunit Units into a checksummed .fplib archive.
+public function Encode(
+  TargetName: string;
+  CompilerDigest: array of uint8;
+  LibraryDigest: array of uint8;
+  ManifestBytes: array of uint8;
+  Units: array of UnitEntry
+): array of uint8;
+requires (TargetName <> '')
+  and (CompilerDigest.Length() = DigestLength)
+  and (LibraryDigest.Length() = DigestLength);
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Number(var Out, FormatVersion);
+  Stream.Text(var Out, TargetName);
+  Stream.Frame(var Out, CompilerDigest);
+  Stream.Frame(var Out, LibraryDigest);
+  Stream.Number(var Out, 0);
+  Stream.Number(var Out, ManifestBytes.Length());
+  var Cursor: int64 := ManifestBytes.Length();
+  Stream.Number(var Out, Units.Length());
+  for Item: UnitEntry in Units do
+    Stream.Text(var Out, Item.UnitName);
+    Stream.Text(var Out, Item.RelPath);
+    Stream.Frame(var Out, Item.InterfaceDigest);
+    Stream.Frame(var Out, Item.BodyDigest);
+    Stream.Number(var Out, Cursor);
+    Stream.Number(var Out, Item.Payload.Length());
+    Cursor := Cursor + Item.Payload.Length();
+  end for;
+
+  if ManifestBytes.Length() > 0 then
+    Stream.Append(var Out, ManifestBytes);
+  end if;
+
+  for Item: UnitEntry in Units do
+    if Item.Payload.Length() > 0 then
+      Stream.Append(var Out, Item.Payload);
+    end if;
+  end for;
+
+  const Body: array of uint8 := Stream.Finish(Out);
+  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
+  return Stream.Finish(Out);
+end function;
+
+// Validate the header, outer checksum, and unit index of Data without decoding unit payloads.
+public function Open(Data: array of uint8): option of ArchiveIndex;
+begin
+  if (Data.Length() < Magic.Length() + 4) or (Data.Length() > MaxBytes) then
+    return None;
+  end if;
+
+  for I: int64 := 0 to Magic.Length() - 1 do
+    if Data[I] <> Magic[I] then
+      return None;
+    end if;
+  end for;
+
+  const PayloadLimit: int64 := Data.Length() - 4;
+  if RawWire.Checksum(Data, 0, PayloadLimit) <> RawWire.ReadWord(Data, PayloadLimit) then
+    return None;
+  end if;
+
+  var Inp: Stream.Reader := Stream.Reader(
+    Data := Data,
+    Offset := Magic.Length()
+  );
+  const Version: int64 := Stream.ReadNumber(var Inp);
+  const TargetName: string := Stream.ReadText(var Inp);
+  const CompilerDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const LibraryDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const ManifestOffset: int64 := Stream.ReadNumber(var Inp);
+  const ManifestLength: int64 := Stream.ReadNumber(var Inp);
+  const UnitCount: int64 := Stream.Count(var Inp);
+  if not Inp.Valid or (Inp.Offset > PayloadLimit)
+    or (Version <> FormatVersion) or (TargetName = '')
+    or (CompilerDigest.Length() <> DigestLength)
+    or (LibraryDigest.Length() <> DigestLength)
+    or (ManifestOffset <> 0)
+    or (ManifestLength < 0)
+    or (ManifestLength > PayloadLimit)
+  then
+    return None;
+  end if;
+
+  var ByName: dict of string to UnitLocation := [:];
+  var ByPath: dict of string to UnitLocation := [:];
+  var Extent: int64 := ManifestLength;
+  for I: int64 := 0 to UnitCount - 1 do
+    const UnitName: string := Stream.ReadText(var Inp);
+    const RelPath: string := Stream.ReadText(var Inp);
+    const InterfaceDigest: array of uint8 := Stream.ReadFrame(var Inp);
+    const BodyDigest: array of uint8 := Stream.ReadFrame(var Inp);
+    const Offset: int64 := Stream.ReadNumber(var Inp);
+    const Length: int64 := Stream.ReadNumber(var Inp);
+    if not Inp.Valid or (Inp.Offset > PayloadLimit) or (UnitName = '') or (RelPath = '')
+      or (UnitName in ByName) or (RelPath in ByPath)
+      or (InterfaceDigest.Length() <> DigestLength)
+      or (BodyDigest.Length() <> DigestLength)
+      or (Offset <> Extent) or (Length <= 0) or (Length > PayloadLimit - Extent)
+    then
+      return None;
+    end if;
+
+    const Loc: UnitLocation := UnitLocation(
+      UnitName := UnitName,
+      RelPath := RelPath,
+      InterfaceDigest := InterfaceDigest,
+      BodyDigest := BodyDigest,
+      Offset := Offset,
+      Length := Length
+    );
+    ByName[UnitName] := Loc;
+    ByPath[RelPath] := Loc;
+    Extent := Extent + Length;
+  end for;
+
+  if not Inp.Valid or (Extent <> PayloadLimit - Inp.Offset) then
+    return None;
+  end if;
+
+  return Some(
+    ArchiveIndex(
+      Version := Version,
+      TargetName := TargetName,
+      CompilerDigest := CompilerDigest,
+      LibraryDigest := LibraryDigest,
+      ManifestOffset := ManifestOffset,
+      ManifestLength := ManifestLength,
+      ByName := ByName,
+      ByPath := ByPath,
+      Base := Inp.Offset,
+      Raw := Data
+    )
+  );
+end function;
+
+// Return the encoded manifest graph slice, or None when absent.
+public function SliceManifest(Index: ArchiveIndex): option of array of uint8;
+begin
+  if Index.ManifestLength <= 0 then
+    return None;
+  end if;
+
+  const Start: int64 := Index.Base + Index.ManifestOffset;
+  if (Start < 0) or (Index.ManifestLength > Index.Raw.Length() - Start) then
+    return None;
+  end if;
+
+  return Some(Arrays.Slice(Index.Raw, Start, Index.ManifestLength));
+end function;
+
+// Open the embedded .fpunit header for UnitName without decoding its sections.
+public function OpenUnit(Index: ArchiveIndex; UnitName: string): option of FpUnit.PackageHeader;
+begin
+  if not (UnitName in Index.ByName) then
+    return None;
+  end if;
+
+  const Loc: UnitLocation := Index.ByName[UnitName];
+  return FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true);
+end function;
+
+// Open the embedded .fpunit header for RelPosixPath without decoding its sections.
+public function OpenUnitByPath(
+  Index: ArchiveIndex;
+  RelPosixPath: string
+): option of FpUnit.PackageHeader;
+begin
+  if not (RelPosixPath in Index.ByPath) then
+    return None;
+  end if;
+
+  const Loc: UnitLocation := Index.ByPath[RelPosixPath];
+  return FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true);
+end function;
+
+// Interface slice and deferred body range returned by LookupInterfaceByPath.
+public type InterfaceHit = record
+  // Encoded interface payload bytes (Section 0).
+  public InterfaceBytes: array of uint8;
+  // Absolute byte offset of Section 3 (Body) inside ArchiveIndex.Raw, or -1 if absent.
+  public BodyOffset: int64;
+  // Byte length of Section 3 (Body) inside ArchiveIndex.Raw.
+  public BodySize: int64;
+end record;
+
+var CachedStdPath: string := '';
+var CachedStdLoaded: boolean := false;
+var CachedStdIndex: option of ArchiveIndex := None;
+
+// Open and validate StandardRoot/std.fplib once per process.
+public function OpenStd(StandardRoot: string): option of ArchiveIndex;
+begin
+  if StandardRoot = '' then
+    return None;
+  end if;
+
+  const Style: Paths.Style := Paths.NativeStyle();
+  const ArchivePath: string := Paths.Normalize(Paths.Join(StandardRoot, FileName, Style), Style);
+  if CachedStdLoaded and (CachedStdPath = ArchivePath) then
+    return CachedStdIndex;
+  end if;
+
+  CachedStdPath := ArchivePath;
+  CachedStdLoaded := true;
+  CachedStdIndex := None;
+  case Fs.ReadBytes(ArchivePath) of
+    when Ok(const Data: array of uint8):
+      CachedStdIndex := Open(Data);
+    when Error(_):
+      null;
+  end case;
+
+  return CachedStdIndex;
+end function;
+
+// Return the interface slice and deferred body byte range for RelPosixPath when BodyDigest matches.
+public function LookupInterfaceByPath(
+  Index: ArchiveIndex;
+  RelPosixPath: string;
+  BodyDigest: array of uint8
+): option of InterfaceHit;
+begin
+  if not (RelPosixPath in Index.ByPath) then
+    return None;
+  end if;
+
+  const Loc: UnitLocation := Index.ByPath[RelPosixPath];
+  if Loc.BodyDigest <> BodyDigest then
+    return None;
+  end if;
+
+  var Header: FpUnit.PackageHeader := FpUnit.PackageHeader();
+  case FpUnit.OpenRange(
+    Index.Raw,
+    Index.Base + Loc.Offset,
+    Loc.Length,
+    true
+  ) of
+    when Some(const Value: FpUnit.PackageHeader):
+      Header := Value;
+    when None:
+      return None;
+  end case;
+  var IfaceBytes: array of uint8 := [];
+  case FpUnit.SliceSection(Header, FpUnit.SectionInterface) of
+    when Some(const Value: array of uint8):
+      IfaceBytes := Value;
+    when None:
+      return None;
+  end case;
+  const BodyRange: FpUnit.SectionRange := Header.Sections[FpUnit.SectionBody];
+  return Some(
+    InterfaceHit(
+      InterfaceBytes := IfaceBytes,
+      BodyOffset := if BodyRange.Length > 0 then
+        Header.Base + BodyRange.Offset
+      else
+        -1
+      end if,
+      BodySize := BodyRange.Length
+    )
+  );
+end function;
+
+// Slice a previously located byte range from Index.Raw on demand.
+public function SliceRange(
+  Index: ArchiveIndex;
+  Offset: int64;
+  Size: int64
+): option of array of uint8;
+begin
+  if (Offset < 0) or (Size <= 0) or (Offset > Index.Raw.Length() - Size) then
+    return None;
+  end if;
+
+  return Some(Arrays.Slice(Index.Raw, Offset, Size));
+end function;
+
+// Slice one section of the embedded unit UnitName, or None if missing.
+public function SliceUnitSection(
+  Index: ArchiveIndex;
+  UnitName: string;
+  Section: int64
+): option of array of uint8;
+begin
+  var Header: FpUnit.PackageHeader := FpUnit.PackageHeader();
+  case OpenUnit(Index, UnitName) of
+    when Some(const Value: FpUnit.PackageHeader):
+      Header := Value;
+    when None:
+      return None;
+  end case;
+
+  return FpUnit.SliceSection(Header, Section);
+end function;
+
+end unit;
+

@@ -17,10 +17,17 @@ uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Store as Workspace;
 
-procedure NoOpPrepareDev(var World: Model.WorkspaceSemantics; StandardRoot: string);
+procedure NoOpPrepareDev(
+  var World: Model.WorkspaceSemantics;
+  StandardRoot: string;
+  EntryPath: string;
+  Project: option of Workspace.Snapshot
+);
 begin
   discard World;
   discard StandardRoot;
+  discard EntryPath;
+  discard Project;
 end procedure;
 
 procedure NoOpSaveDev(Prog: SsaProgram.Module);
@@ -31,7 +38,9 @@ end procedure;
 // Callback invoked before lowering a dev build to load prebuilt relocatable object bundles.
 public var PrepareDevObjects: procedure(
   var World: Model.WorkspaceSemantics;
-  StandardRoot: string
+  StandardRoot: string;
+  EntryPath: string;
+  Project: option of Workspace.Snapshot
 ) := NoOpPrepareDev;
 
 // Callback invoked after lowering a dev build to persist newly built unit objects.
@@ -80,7 +89,7 @@ begin
   const StandardRoot: string := Analysis.StandardLibraryRoot();
   ObjectLink.Reset();
   if not Optimize and not DebugInfo then
-    PrepareDevObjects(var World, StandardRoot);
+    PrepareDevObjects(var World, StandardRoot, Path, Project);
   end if;
 
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
@@ -144,7 +153,7 @@ begin
   const StandardRoot: string := Analysis.StandardLibraryRoot();
   ObjectLink.Reset();
   if not Optimize and not DebugInfo then
-    PrepareDevObjects(var World, StandardRoot);
+    PrepareDevObjects(var World, StandardRoot, '', Some(Graph));
   end if;
 
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);

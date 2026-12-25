@@ -12,7 +12,8 @@
     "Compiler.Output.Incremental",
     "Compiler.Output.Native",
     "Compiler.Output.RuntimeArchive",
-    "Compiler.Output.StdArchive"
+    "Compiler.Output.StdArchive",
+    "Compiler.Output.StdLib"
   ],
   "references": [
     "compiler-analysis.fpasproj",

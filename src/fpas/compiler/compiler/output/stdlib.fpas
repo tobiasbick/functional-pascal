@@ -1,0 +1,145 @@
+// [Documentation](../../../../../docs/future/build-performance/unit-format.md)
+
+unit Compiler.Output.StdLib;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.FpUnit as FpUnit;
+uses Compiler.Workspace.SdkIndex as SdkIndex;
+uses Compiler.Workspace.StdUnits as StdUnits;
+uses Compiler.Workspace.UnitIndex as UnitIndex;
+
+function ReadFileBytes(Path: string; Label: string): result of (array of uint8, string);
+begin
+  return case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8): Ok(Data);
+    when Error(_): Error('Cannot read ' + Label + ' at ' + Path + '.');
+  end case;
+end function;
+
+function RelativePosix(Root: string; FullPath: string): option of string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return case Paths.RelativeTo(Root, FullPath, Style) of
+    when Some(const Rel: string): Some(Paths.Normalize(Rel, Paths.Style.Posix));
+    when None: None;
+  end case;
+end function;
+
+// Pack std.index, std.units, and <target>.fpstd under StandardRoot into one std.fplib archive.
+// Used by the Step 3 prototype to measure and test the unified container format.
+public function Build(StandardRoot: string): result of (array of uint8, string);
+requires StandardRoot <> '';
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const TargetName: string := Target.HostTarget();
+  const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
+  const UnitsPath: string := Paths.Join(StandardRoot, StdUnits.FileName, Style);
+  const ArchivePath: string := Paths.Join(StandardRoot, TargetName + '.fpstd', Style);
+
+  const IndexBytes: array of uint8 := try ReadFileBytes(IndexPath, 'std.index');
+  const UnitsBytes: array of uint8 := try ReadFileBytes(UnitsPath, 'std.units');
+  const ArchiveBytes: array of uint8 := try ReadFileBytes(ArchivePath, TargetName + '.fpstd');
+
+  var Sdk: SdkIndex.LoadedSdk := SdkIndex.LoadedSdk();
+  case SdkIndex.Decode(StandardRoot, IndexBytes) of
+    when Some(const Value: SdkIndex.LoadedSdk):
+      Sdk := Value;
+    when None:
+      return Error('Cannot decode std.index under ' + StandardRoot + '.');
+  end case;
+
+  var Semantic: StdUnits.BundleIndex := StdUnits.BundleIndex();
+  case StdUnits.Open(UnitsBytes) of
+    when Some(const Value: StdUnits.BundleIndex):
+      Semantic := Value;
+    when None:
+      return Error('Cannot decode std.units under ' + StandardRoot + '.');
+  end case;
+
+  const Native: UnitObject.ArchiveIndex := try UnitObject.OpenArchive(ArchiveBytes);
+  if Semantic.TargetName <> TargetName then
+    return Error('std.units target does not match host target ' + TargetName + '.');
+  end if;
+
+  if Semantic.SdkDigest <> Sdk.Digest then
+    return Error('std.units SDK digest does not match std.index.');
+  end if;
+
+  var Packed: ArrayList.Buffer of FpLib.UnitEntry := ArrayList.Empty();
+  for Row: Maps.Entry of (string, array of UnitIndex.Candidate) in Maps.Entries(
+    Sdk.Index.Units
+  ) do
+    const UnitName: string := Row.Key;
+    if Row.Value.Length() <> 1 then
+      continue;
+    end if;
+
+    var RelPath: string := '';
+    case RelativePosix(StandardRoot, Row.Value[0].Path) of
+      when Some(const Value: string):
+        RelPath := Value;
+      when None:
+        return Error('Unit path lies outside ' + StandardRoot + ': ' + Row.Value[0].Path);
+    end case;
+
+    var SemEntry: StdUnits.RawEntry := StdUnits.RawEntry(
+      SourceDigest := [],
+      InterfaceBytes := [],
+      BodyBytes := []
+    );
+    case StdUnits.LookupRaw(Semantic, RelPath) of
+      when Some(const Value: StdUnits.RawEntry):
+        SemEntry := Value;
+      when None:
+        return Error('Missing std.units entry for ' + RelPath + '.');
+    end case;
+
+    const CodeBytes: array of uint8 := if UnitName in Native.Offsets then
+      Arrays.Slice(Native.Raw, Native.Offsets[UnitName], Native.Lengths[UnitName])
+    else
+      []
+    end if;
+
+    const Package: FpUnit.UnitPackage := FpUnit.UnitPackage(
+      TargetName := TargetName,
+      CompilerDigest := Semantic.CompilerDigest,
+      UnitName := UnitName,
+      InterfaceDigest := SemEntry.SourceDigest,
+      BodyDigest := SemEntry.SourceDigest,
+      Imports := [],
+      Sections := [SemEntry.InterfaceBytes, CodeBytes, [], SemEntry.BodyBytes, []]
+    );
+    const Encoded: array of uint8 := FpUnit.Encode(Package, true);
+    ArrayList.Append(
+      var Packed,
+      FpLib.UnitEntry(
+        UnitName := UnitName,
+        RelPath := RelPath,
+        InterfaceDigest := SemEntry.SourceDigest,
+        BodyDigest := SemEntry.SourceDigest,
+        Payload := Encoded
+      )
+    );
+  end for;
+
+  return Ok(
+    FpLib.Encode(
+      TargetName,
+      Semantic.CompilerDigest,
+      Sdk.Digest,
+      IndexBytes,
+      ArrayList.Finish(Packed)
+    )
+  );
+end function;
+
+end unit;
+

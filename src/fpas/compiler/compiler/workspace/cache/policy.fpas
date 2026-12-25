@@ -321,6 +321,10 @@ begin
   end if;
 
   if IsHexPrefix(Name, 16) and (Name.Length() > 17) and (Name[16] = '.') then
+    if Strings.EndsWith(Name, '.fpunit') then
+      return ArtifactKind.UnitCheck;
+    end if;
+
     if Strings.EndsWith(Name, '.build') then
       return ArtifactKind.Build;
     end if;

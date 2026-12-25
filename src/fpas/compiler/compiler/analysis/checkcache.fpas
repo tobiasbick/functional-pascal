@@ -26,14 +26,13 @@ uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.Cache.Policy as Policy;
 uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.StdUnits as StdUnits;
 uses Compiler.Workspace.Store as Workspace;
 
-// Filename suffix and storage version for one checked source unit interface.
-public const Suffix: string := '.unit-1';
-
-// Filename suffix for the companion deferred body and full syntax payload of a cached unit.
-public const BodySuffix: string := '.body-1';
+// Filename suffix and storage version for one cached source unit package.
+public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
 public const PayloadVersion: string := '17';
@@ -51,6 +50,7 @@ var CachedStdRoot: string := '';
 var CachedStdDigest: array of uint8 := [];
 var CachedCompilerDigest: array of uint8 := [];
 var CachedStdLoaded: boolean := false;
+var CachedStdLib: option of FpLib.ArchiveIndex := None;
 var CachedStdIndex: option of StdUnits.BundleIndex := None;
 
 // Persistent settings and tool identity for this analysis invocation.
@@ -59,6 +59,8 @@ public type Session = record
   public Directory: string := '';
   // Compiler identity, cache format, and runtime context when present.
   public Tool: string := '';
+  // 40-byte compiler executable digest written into local .fpunit headers.
+  CompilerDigest: array of uint8 := [];
   // Filename qualifier for one runtime context, or empty for a project unit cache.
   Qualifier: string := '';
 end record;
@@ -75,7 +77,8 @@ begin
     when Ok(const Digest: array of uint8):
       return Session(
         Directory := Directory,
-        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(Digest)
+        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(Digest),
+        CompilerDigest := Digest
       );
     when Error(_):
       return Session();
@@ -85,11 +88,6 @@ end function;
 function Location(Cache: Session; Path: string): string;
 begin
   return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + Suffix);
-end function;
-
-function BodyLocation(Cache: Session; Path: string): string;
-begin
-  return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + BodySuffix);
 end function;
 
 function RelativeInside(Root: string; Path: string): option of string;
@@ -141,7 +139,21 @@ begin
   CachedStdDigest := StandardDigest;
   CachedCompilerDigest := CompilerDigest;
   CachedStdLoaded := true;
+  CachedStdLib := None;
   CachedStdIndex := None;
+  case FpLib.OpenStd(StandardRoot) of
+    when Some(const Lib: FpLib.ArchiveIndex):
+      if (Lib.TargetName = Target.HostTarget())
+        and (Lib.CompilerDigest = CompilerDigest)
+        and (Lib.LibraryDigest = StandardDigest)
+      then
+        CachedStdLib := Some(Lib);
+        return None;
+      end if;
+    when None:
+      null;
+  end case;
+
   const BundlePath: string := Paths.Join(StandardRoot, StdUnits.FileName, Paths.NativeStyle());
   case Fs.ReadBytes(BundlePath) of
     when Ok(const Data: array of uint8):
@@ -172,6 +184,13 @@ end function;
 function ReadDeferredBodyBytes(Loc: Model.DeferredBody): option of array of uint8;
 begin
   if Loc.BundleOffset >= 0 then
+    case CachedStdLib of
+      when Some(const Lib: FpLib.ArchiveIndex):
+        return FpLib.SliceRange(Lib, Loc.BundleOffset, Loc.BundleSize);
+      when None:
+        null;
+    end case;
+
     case CachedStdIndex of
       when Some(const Bundle: StdUnits.BundleIndex):
         return StdUnits.SliceRange(Bundle, Loc.BundleOffset, Loc.BundleSize);
@@ -184,25 +203,26 @@ begin
     return None;
   end if;
 
-  case Artifacts.Load(Loc.Path) of
-    when Some(const Entry: Artifacts.Entry):
-      if (Entry.Owner <> Loc.Owner) or (Entry.Context <> Loc.Tool)
-        or not (Loc.Owner in Entry.Files)
-      then
-        return None;
-      end if;
+  case Fs.ReadBytes(Loc.Path) of
+    when Ok(const Data: array of uint8):
+      case FpUnit.Open(Data, false) of
+        when Some(const Header: FpUnit.PackageHeader):
+          if (Header.TargetName <> Target.HostTarget())
+            or (Header.BodyDigest <> Loc.SourceDigest)
+          then
+            return None;
+          end if;
 
-      if (Entry.Files[Loc.Owner] <> Loc.SourceDigest) or (Entry.Target <> Loc.Tag) then
-        return None;
-      end if;
-
-      return Some(Entry.Image);
-    when None:
+          return FpUnit.SliceSection(Header, FpUnit.SectionBody);
+        when None:
+          return None;
+      end case;
+    when Error(_):
       return None;
   end case;
 end function;
 
-// Load the lightweight interface payload for an unchanged source from std.units or its .unit-1 file.
+// Load the lightweight interface payload for an unchanged source from std.fplib, std.units, or its .fpunit file.
 function Load(
   Cache: Session;
   StandardRoot: string;
@@ -212,6 +232,34 @@ function Load(
 ): Model.RecordData;
 begin
   const Miss: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
+  case CachedStdLib of
+    when Some(const Lib: FpLib.ArchiveIndex):
+      case RelativeInside(StandardRoot, Path) of
+        when Some(const RelPosix: string):
+          case FpLib.LookupInterfaceByPath(Lib, RelPosix, SourceDigest) of
+            when Some(const Hit: FpLib.InterfaceHit):
+              var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
+                Hit.InterfaceBytes,
+                SourceDigest
+              );
+              if Decoded.InterfaceBytes.Length() > 0 then
+                Decoded.FromStdBundle := true;
+                Decoded.BodyLocation := Model.DeferredBody(
+                  BundleOffset := Hit.BodyOffset,
+                  BundleSize := Hit.BodySize
+                );
+                return Decoded;
+              end if;
+            when None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
   case StdBundle of
     when Some(const Bundle: StdUnits.BundleIndex):
       case RelativeInside(StandardRoot, Path) of
@@ -244,32 +292,42 @@ begin
     return Miss;
   end if;
 
-  case Artifacts.Load(Location(Cache, Path)) of
-    when Some(const Entry: Artifacts.Entry):
-      if (Entry.Owner <> Path) or (Entry.Context <> Cache.Tool) or not (Path in Entry.Files) then
-        return Miss;
-      end if;
+  const PackagePath: string := Location(Cache, Path);
+  case Fs.ReadBytes(PackagePath) of
+    when Ok(const Data: array of uint8):
+      case FpUnit.Open(Data, false) of
+        when Some(const Header: FpUnit.PackageHeader):
+          if (Header.TargetName <> Target.HostTarget())
+            or (Header.CompilerDigest <> Cache.CompilerDigest)
+            or (Header.BodyDigest <> SourceDigest)
+          then
+            return Miss;
+          end if;
 
-      if (Entry.Files[Path] <> SourceDigest) or (Entry.Target <> PayloadTag(Entry.Image)) then
-        return Miss;
-      end if;
+          case FpUnit.SliceSection(Header, FpUnit.SectionInterface) of
+            when Some(const IfaceBytes: array of uint8):
+              var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
+                IfaceBytes,
+                SourceDigest
+              );
+              if Decoded.InterfaceBytes.Length() > 0 then
+                Decoded.BodyLocation := Model.DeferredBody(
+                  Path := PackagePath,
+                  Owner := Path,
+                  Tool := Cache.Tool,
+                  SourceDigest := SourceDigest,
+                  Tag := Decoded.BodyTag
+                );
+              end if;
 
-      var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
-        Entry.Image,
-        SourceDigest
-      );
-      if Decoded.InterfaceBytes.Length() > 0 then
-        Decoded.BodyLocation := Model.DeferredBody(
-          Path := BodyLocation(Cache, Path),
-          Owner := Path,
-          Tool := Cache.Tool,
-          SourceDigest := SourceDigest,
-          Tag := Decoded.BodyTag
-        );
-      end if;
-
-      return Decoded;
-    when None:
+              return Decoded;
+            when None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    when Error(_):
       null;
   end case;
 
@@ -359,7 +417,7 @@ begin
   return SemanticCache.SurfaceDigest(Item.Source);
 end function;
 
-// Write a checked unit interface and companion body through the shared atomic artifact writer.
+// Write a checked unit interface and body into one .fpunit package.
 procedure Save(
   Cache: Session;
   State: Model.WorkspaceSemantics;
@@ -371,33 +429,64 @@ procedure Save(
 begin
   const Path: string := Item.Source.Document.Path;
   const Destination: string := Location(Cache, Path);
-  if not Artifacts.EnsureDirectory(Destination) then
+  if (Cache.CompilerDigest.Length() <> FpUnit.DigestLength)
+    or (Saved.SourceDigest.Length() <> FpUnit.DigestLength)
+    or (Dependencies.Length() <> FpUnit.DigestLength)
+    or not Artifacts.EnsureDirectory(Destination)
+  then
     return;
   end if;
 
   const IncludeSyntax: boolean := true;
+  var BodyPayload: array of uint8 := [];
+  var CodePayload: array of uint8 := [];
   var BodyTag: string := Saved.BodyTag;
   if (Item.Checks > 0) or (BodyTag = '') then
-    const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(
+    BodyPayload := SemanticCache.EncodeBodyPayload(
       State,
       Item,
       Saved,
       IncludeSyntax
     );
     BodyTag := PayloadTag(BodyPayload);
-    const BodyDest: string := BodyLocation(Cache, Path);
-    if not (Artifacts.Save(
-      BodyDest,
-      Artifacts.Entry(
-        Owner := Path,
-        Context := Cache.Tool,
-        Target := BodyTag,
-        Files := [Path: Saved.SourceDigest],
-        Image := BodyPayload
-      )
-    ) is Ok(_))
-    then
-      return;
+  else
+    case Fs.ReadBytes(Destination) of
+      when Ok(const ExistingData: array of uint8):
+        case FpUnit.Open(ExistingData, false) of
+          when Some(const Header: FpUnit.PackageHeader):
+            if (Header.TargetName = Target.HostTarget())
+              and (Header.CompilerDigest = Cache.CompilerDigest)
+              and (Header.BodyDigest = Saved.SourceDigest)
+            then
+              case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
+                when Some(const ExistingBody: array of uint8):
+                  BodyPayload := ExistingBody;
+                when None:
+                  null;
+              end case;
+
+              case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
+                when Some(const ExistingCode: array of uint8):
+                  CodePayload := ExistingCode;
+                when None:
+                  null;
+              end case;
+            end if;
+          when None:
+            null;
+        end case;
+      when Error(_):
+        null;
+    end case;
+
+    if BodyPayload.Length() = 0 then
+      BodyPayload := SemanticCache.EncodeBodyPayload(
+        State,
+        Item,
+        Saved,
+        IncludeSyntax
+      );
+      BodyTag := PayloadTag(BodyPayload);
     end if;
   end if;
 
@@ -410,13 +499,28 @@ begin
     BodyTag,
     IncludeSyntax
   );
-
-  discard Artifacts.Save(
-    Destination, Artifacts.Entry(
-      Owner := Path, Context := Cache.Tool, Target := PayloadTag(Payload),
-      Files := [Path: Saved.SourceDigest], Image := Payload
-    )
+  const UnitName: string := if Item.Source.Heading.Name <> '' then
+    Item.Source.Heading.Name
+  else
+    '$program'
+  end if;
+  const InterfaceDigest: array of uint8 := if Item.ValidationStamp.Length() =
+    FpUnit.DigestLength
+  then
+    Item.ValidationStamp
+  else
+    Dependencies
+  end if;
+  const Package: FpUnit.UnitPackage := FpUnit.UnitPackage(
+    TargetName := Target.HostTarget(),
+    CompilerDigest := Cache.CompilerDigest,
+    UnitName := UnitName,
+    InterfaceDigest := InterfaceDigest,
+    BodyDigest := Saved.SourceDigest,
+    Imports := [],
+    Sections := [Payload, CodePayload, [], BodyPayload, []]
   );
+  discard Artifacts.SaveBytes(Destination, FpUnit.Encode(Package, false));
 end procedure;
 
 function AllFlowValidated(State: Model.WorkspaceSemantics): boolean;
@@ -451,8 +555,9 @@ begin
     StandardRoot,
     Snapshot.StandardDigest
   );
+  const HasStdBundle: boolean := (StdBundle <> None) or (CachedStdLib <> None);
   if not RequireStamps and (ProjectCache.Directory = '') and (RuntimeCache.Directory = '')
-    and (StdBundle = None)
+    and not HasStdBundle
   then
     return Driver.CheckWorkspace(var Snapshot);
   end if;
@@ -468,7 +573,7 @@ begin
     else
       ProjectCache
     end if;
-    if not RequireStamps and (Cache.Directory = '') and (StdBundle = None) then
+    if not RequireStamps and (Cache.Directory = '') and not HasStdBundle then
       return Workspace.Parse(var Input, Path);
     end if;
 

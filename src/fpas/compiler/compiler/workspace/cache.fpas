@@ -195,29 +195,14 @@ begin
   return Ok(true);
 end function;
 
-// Publish Contents at Location atomically without syncing the disk.
+// Publish Contents at Location without syncing the disk or copying DACLs.
 // Use for reconstructable cache entries verified by content checksums.
 public function PublishCache(
   Location: string;
   Contents: array of uint8
 ): result of (boolean, Fs.IoError);
 begin
-  case Fs.Stat(Location) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-      discard try File.ReplaceBytes(Location, Contents);
-    when Error(Fs.IoError.NotFound):
-      case File.CreateBytes(Location, Contents) of
-        when Ok(_):
-          null;
-        when Error(Fs.IoError.AlreadyExists):
-          discard try File.ReplaceBytes(Location, Contents);
-        when Error(const Failure: Fs.IoError):
-          return Error(Failure);
-      end case;
-    when Ok(_), Error(_):
-      return Error(Fs.IoError.Other);
-  end case;
-
+  discard try File.WriteBytes(Location, Contents);
   return Ok(true);
 end function;
 
@@ -229,6 +214,22 @@ begin
   end if;
 
   return PublishCache(Location, Contents);
+end function;
+
+// Publish raw reconstructable bytes at Location when persistent caching is enabled, then trigger throttled GC.
+public function SaveBytes(
+  Location: string;
+  Contents: array of uint8
+): result of (boolean, Fs.IoError);
+begin
+  if Policy.Current().MaxMb = 0 then
+    return Ok(true);
+  end if;
+
+  const Outcome: boolean := try PublishCache(Location, Contents);
+  const Style: Paths.Style := Paths.NativeStyle();
+  Gc.MaybeSweep(Paths.Parent(Location, Style), Paths.Name(Location, Style));
+  return Ok(Outcome);
 end function;
 
 // Publish Saved atomically at Location when persistent caching is enabled, then trigger throttled GC.

@@ -248,6 +248,21 @@ else()
 endif()
 list(APPEND sdk_files "std/${std_archive_name}")
 
+set(std_lib_stamp "${prefix}/.bootstrap/std-lib.stamp")
+stamp_matches("${std_lib_stamp}" "${std_bundle_key}" std_lib_current)
+if(NOT DISTRIBUTION AND FAST_PUBLISH)
+    message(STATUS "Skipping prebuilt standard library archive std.fplib (FAST_PUBLISH=ON)")
+elseif(DISTRIBUTION OR NOT EXISTS "${bin}/std/std.fplib" OR NOT std_lib_current)
+    message(STATUS "Packing std.fplib with the published compiler")
+    execute_process(COMMAND "${OUTPUT}" --std-root "${bin}/std"
+        --progress off runtime std-lib "${bin}/std/std.fplib"
+        COMMAND_ERROR_IS_FATAL ANY)
+    write_stamp("${std_lib_stamp}" "${std_bundle_key}")
+else()
+    message(STATUS "Reusing up-to-date standard library archive std.fplib")
+endif()
+list(APPEND sdk_files "std/std.fplib")
+
 file(GLOB_RECURSE doc_tool_files RELATIVE "${repository}"
     "${repository}/tools/sdk-docs/*.fpas"
     "${repository}/tools/sdk-docs/*.fpasproj")

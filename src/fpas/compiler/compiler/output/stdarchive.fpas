@@ -26,11 +26,14 @@ uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.ProjectModel as ProjectModel;
 uses Compiler.Workspace.Store as Workspace;
 
 var CachedPath: string := '';
 var CachedDigest: string := '';
+var CachedLib: option of FpLib.ArchiveIndex := None;
 var CachedIndex: UnitObject.ArchiveIndex := UnitObject.ArchiveIndex();
 var CachedUnits: dict of string to UnitObject.Bundle := [:];
 var CachedChecked: boolean := false;
@@ -194,10 +197,24 @@ begin
 
   CachedPath := ArchivePath;
   CachedDigest := Digest;
+  CachedLib := None;
   CachedIndex := UnitObject.ArchiveIndex();
   CachedUnits := [:];
   CachedChecked := true;
   CachedValid := false;
+  case FpLib.OpenStd(StandardRoot) of
+    when Some(const Lib: FpLib.ArchiveIndex):
+      if (Lib.TargetName = Target.HostTarget())
+        and (Key(Lib.LibraryDigest, Lib.CompilerDigest) = Digest)
+      then
+        CachedLib := Some(Lib);
+        CachedValid := true;
+        return true;
+      end if;
+    when None:
+      null;
+  end case;
+
   case Fs.ReadBytes(ArchivePath) of
     when Ok(const Data: array of uint8):
       case UnitObject.OpenArchive(Data) of
@@ -227,11 +244,26 @@ begin
   end if;
 
   if not (Prefix in CachedUnits) then
-    case UnitObject.ReadArchiveUnit(CachedIndex, Prefix) of
-      when Ok(Some(const Loaded: UnitObject.Bundle)):
-        CachedUnits[Prefix] := Loaded;
-      when Ok(None), Error(_):
-        return None;
+    case CachedLib of
+      when Some(const Lib: FpLib.ArchiveIndex):
+        case FpLib.SliceUnitSection(Lib, Prefix, FpUnit.SectionCode) of
+          when Some(const CodeBytes: array of uint8):
+            case UnitObject.Decode(CodeBytes) of
+              when Ok(const Loaded: UnitObject.Bundle):
+                CachedUnits[Prefix] := Loaded;
+              when Error(_):
+                return None;
+            end case;
+          when None:
+            return None;
+        end case;
+      when None:
+        case UnitObject.ReadArchiveUnit(CachedIndex, Prefix) of
+          when Ok(Some(const Loaded: UnitObject.Bundle)):
+            CachedUnits[Prefix] := Loaded;
+          when Ok(None), Error(_):
+            return None;
+        end case;
     end case;
   end if;
 

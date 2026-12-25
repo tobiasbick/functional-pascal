@@ -36,6 +36,16 @@ public type InterfaceHit = record
   public BodySize: int64;
 end record;
 
+// Source digest and raw interface/body slices returned by LookupRaw.
+public type RawEntry = record
+  // Length-prefixed SHA-256 digest of the raw source file bytes.
+  public SourceDigest: array of uint8;
+  // Encoded interface payload bytes for this unit.
+  public InterfaceBytes: array of uint8;
+  // Encoded body payload bytes for this unit.
+  public BodyBytes: array of uint8;
+end record;
+
 type Location = record
   public InterfaceOffset: int64;
   public InterfaceSize: int64;
@@ -209,6 +219,31 @@ begin
   end if;
 
   return Some(Arrays.Slice(Index.Raw, Offset, Size));
+end function;
+
+// Return the digest and raw interface/body slices for RelPosixPath when present in Index.
+public function LookupRaw(Index: BundleIndex; RelPosixPath: string): option of RawEntry;
+begin
+  if not (RelPosixPath in Index.Entries) then
+    return None;
+  end if;
+
+  const Item: Location := Index.Entries[RelPosixPath];
+  return Some(
+    RawEntry(
+      SourceDigest := Item.SourceDigest,
+      InterfaceBytes := Arrays.Slice(
+        Index.Raw,
+        Index.Base + Item.InterfaceOffset,
+        Item.InterfaceSize
+      ),
+      BodyBytes := Arrays.Slice(
+        Index.Raw,
+        Index.Base + Item.BodyOffset,
+        Item.BodySize
+      )
+    )
+  );
 end function;
 
 end unit;

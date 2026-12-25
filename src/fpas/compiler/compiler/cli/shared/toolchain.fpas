@@ -19,6 +19,7 @@ uses Compiler.Output.Cache.Objects as ObjectCache;
 uses Compiler.Output.Native as Native;
 uses Compiler.Output.RuntimeArchive as RuntimeArchive;
 uses Compiler.Output.StdArchive as StdArchive;
+uses Compiler.Output.StdLib as StdLib;
 uses Compiler.Project.Manifest as Manifest;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.DiagnosticCodes as Codes;
@@ -80,6 +81,15 @@ begin
         Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for <target>.fpstd.')
       ],
       Examples := ['fpas runtime std-archive std/windows-x86_64.fpstd']
+    ),
+    Cli.Command(
+      Name := 'std-lib',
+      Parent := ['runtime'],
+      Description := '[internal] Pack std.index, std.units, and <target>.fpstd into std.fplib.',
+      Arguments := [
+        Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for std.fplib.')
+      ],
+      Examples := ['fpas runtime std-lib std/std.fplib']
     )
   ];
 end function;
@@ -279,10 +289,41 @@ begin
   if Call.CommandPath in [
     'fpas runtime index',
     'fpas runtime std-units',
-    'fpas runtime std-archive'
+    'fpas runtime std-archive',
+    'fpas runtime std-lib'
   ]
   then
     CheckSdkDestination(Call.Arguments[0], Exe);
+  end if;
+
+  if Call.CommandPath = 'fpas runtime std-lib' then
+    const OutputPath: string := Call.Arguments[0];
+    case StdLib.Build(Sources.StandardRoot) of
+      when Ok(const Data: array of uint8):
+        if Cache.Publish(OutputPath, Data) is Error(_) then
+          Diagnostics.FailOutput(
+            OutputPath,
+            'Cannot publish standard-library archive.',
+            'Choose a writable output path.'
+          );
+        elsif JsonMode then
+          Console.WriteLn(
+            CliDiagnostics.JsonHeader +
+            ',"command":"runtime std-lib","status":"built","output":' +
+            Json.Quote(OutputPath) + ',"diagnostics":[]}'
+          );
+        else
+          Console.WriteLn('Built ' + OutputPath);
+        end if;
+      when Error(const Message: string):
+        Diagnostics.FailOutput(
+          OutputPath,
+          Message,
+          'Ensure std.index, std.units, and <target>.fpstd exist under the selected standard root.'
+        );
+    end case;
+
+    return true;
   end if;
 
   if Call.CommandPath = 'fpas runtime index' then

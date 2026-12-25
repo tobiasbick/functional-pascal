@@ -4,6 +4,7 @@
 > The project author does not like this overall build-performance approach or its results and is looking for a different solution.
 
 This document summarizes the build-performance investigation, implemented changes (phases 1 through 4 plus follow-ups), measured results, and architectural blockers on Windows x86-64.
+For a proposed alternative based on unified unit files (`.fpunit`) and library archives (`.fplib`), see [Unified unit package plan](unit-package-plan.md).
 Use [Unit objects](../../pascal/program-structure/unit-objects.md), [Runtime archive](../../pascal/program-structure/runtime-archive.md), and [Compiler bootstrap](../../pascal/program-structure/bootstrap.md) for the implemented behavior.
 
 ## Goals vs. measured outcome (Windows x86-64)

@@ -214,7 +214,7 @@ begin
   const Artifact: string := Artifacts.LocationFor(
     Root,
     Harness.Join(Work.Directory, 'lib.fpas'),
-    '.unit-1'
+    '.fpunit'
   );
   discard File.ReplaceBytesDurable(Artifact, 'invalid cache'.ToUtf8Bytes()).Unwrap();
   CheckCounts(Check(Work.Directory, true), 1, 0);
@@ -329,7 +329,7 @@ begin
     ['cache', 'show', '--kind', 'unit', '--json', 'scope.workspace'],
     0
   );
-  Assert.ContainsText('.unit-1', Summary.Output);
+  Assert.ContainsText('.fpunit', Summary.Output);
 
   const Environment: dict of string to string := ['FPAS_CACHE_DIR': 'environment-cache'];
   discard Harness.CompilerWithEnv(Home, ['check', 'scope.workspace'], Environment, [], 0);
@@ -360,7 +360,7 @@ begin
     ['cache', 'show', '--cache-dir', 'cli-cache', '--kind', 'unit', 'scope.workspace'],
     0
   );
-  Assert.ContainsText('.unit-1', StillPresent.Output);
+  Assert.ContainsText('.fpunit', StillPresent.Output);
 
   Harness.Write(
     Home,
@@ -525,18 +525,31 @@ begin
     '"cacheDir":"app-cache","references":["units.fpasproj"]}'
   );
 
-  // --cache-max-mb 0 disables persistent object caching.
+  // --cache-max-mb 0 disables persistent unit caching.
   discard Harness.Compiler(
     Home, ['build', '--cache-max-mb', '0', 'app.fpasproj', 'no-cache.exe'], 0
   );
-  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'app-cache/objects')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'app-cache')).Unwrap());
   Harness.Run(Home, 'no-cache.exe', [], 0, 'v=1'#10, []);
 
-  // Building in dev mode populates <cache-dir>/objects with .fpobj unit objects.
+  // Without --cache-dir, dev mode stores .fpunit packages under the project's cache directory.
+  discard Harness.Compiler(Home, ['build', 'app.fpasproj', 'local.exe'], 0);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'app-cache')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'app-cache/objects')).Unwrap());
+  Harness.Run(Home, 'local.exe', [], 0, 'v=1'#10, []);
+
+  // Building in dev mode populates <cache-dir> with .fpunit packages (no objects/ subdirectory).
   discard Harness.Compiler(
     Home, ['build', '--cache-dir', 'obj-cache', 'app.fpasproj', 'first.exe'], 0
   );
-  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'obj-cache/objects')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'obj-cache')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'obj-cache/objects')).Unwrap());
+  const FirstUnits: Harness.Execution := Harness.Compiler(
+    Home,
+    ['cache', 'show', '--cache-dir', 'obj-cache', '--kind', 'unit', '--json', 'app.fpasproj'],
+    0
+  );
+  Assert.ContainsText('.fpunit', FirstUnits.Output);
   Harness.Run(Home, 'first.exe', [], 0, 'v=1'#10, []);
 
   // Rebuilding in dev mode reuses cached relocatable routines.

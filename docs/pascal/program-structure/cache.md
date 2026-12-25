@@ -74,19 +74,20 @@ Run `fpas build --progress=jsonl app.fpasproj` to see which files report
 Writing unit entries costs time on a cold build. For a one-off build,
 `fpas --cache-max-mb 0 build app.fpasproj` disables persistent caching.
 
-## Native unit object cache
+## Native unit packages
 
-The compiler selects the first applicable directory.
+FPAS stores each cached local unit as one `.fpunit` package inside the active project cache directory.
+Each `.fpunit` holds the checked interface, deferred body, and development-mode native code.
+It does not use a global user-profile cache directory or a separate `objects/` subdirectory.
 
-| Setting | Object directory |
+| Setting | Cache directory |
 | --- | --- |
-| `--cache-dir DIR` or `FPAS_CACHE_DIR` | `DIR/objects` |
-| `FPAS_SHARED_CACHE_DIR` | The specified directory |
-| Windows | `%LOCALAPPDATA%/fpas/cache/objects` |
-| Linux | `$XDG_CACHE_HOME/fpas/objects`, or `$HOME/.cache/fpas/objects` if unset |
+| `--cache-dir DIR` or `FPAS_CACHE_DIR` | `DIR` |
+| Manifest `cacheDir` | `<cacheDir>` |
+| Default | `.build` beside the source or manifest |
 
-Use the object directory itself with `cache show --cache-dir DIR --kind unit` or `cache clear --cache-dir DIR --kind unit`.
-Automatic garbage collection applies the size and age limits to each directory separately.
+`fpas cache show --kind unit` and `fpas cache clear --kind unit` inspect and remove `.fpunit` files directly.
+Automatic garbage collection applies the size and age limits to each local cache directory.
 FPAS checks whether a sweep is due at most once per directory in each process.
 
 ## Runtime unit cache

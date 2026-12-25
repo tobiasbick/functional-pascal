@@ -1,0 +1,133 @@
+// [Documentation](../../../../docs/future/build-performance/unit-format.md)
+
+unit Tests.Fpas.Compiler.Unit.FpUnit;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.FpUnit as FpUnit;
+
+function Digest(Seed: uint8): array of uint8;
+begin
+  return array.Generate(
+    FpUnit.DigestLength,
+    function(Index: int64): uint8 begin
+      return cast ((cast Seed as int64 + Index) mod 256) as uint8;
+    end function
+  );
+end function;
+
+function SamplePackage(
+  UnitName: string;
+  Iface: array of uint8;
+  Code: array of uint8
+): FpUnit.UnitPackage;
+begin
+  const Body: array of uint8 := [9, 8, 7];
+  return FpUnit.UnitPackage(
+    TargetName := 'windows-x86_64',
+    CompilerDigest := Digest(1),
+    UnitName := UnitName,
+    InterfaceDigest := Digest(2),
+    BodyDigest := Digest(3),
+    Imports := [
+      FpUnit.ImportEntry(UnitName := 'Std.Text.Strings', InterfaceDigest := Digest(4))
+    ],
+    Sections := [Iface, Code, [], Body, []]
+  );
+end function;
+
+@Test.Fact
+procedure RoundTripsStandalonePackageAndSections();
+begin
+  const Iface: array of uint8 := [1, 2, 3, 4];
+  const Code: array of uint8 := [10, 20, 30];
+  const Body: array of uint8 := [9, 8, 7];
+  const Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Unit', Iface, Code), false);
+  const Opened: option of FpUnit.PackageHeader := FpUnit.Open(Bytes, false);
+  Assert.IsTrue(Opened is Some(_));
+
+  const Header: FpUnit.PackageHeader := Opened.Unwrap();
+  Assert.Equal(FpUnit.FormatVersion, Header.Version);
+  Assert.Equal('windows-x86_64', Header.TargetName);
+  Assert.Equal('Demo.Unit', Header.UnitName);
+  Assert.Equal(1, Header.Imports.Length());
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionInterface).Unwrap() = Iface);
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionCode).Unwrap() = Code);
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionTemplates) is None);
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionBody).Unwrap() = Body);
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionSpecs) is None);
+
+  Assert.IsTrue(FpUnit.ImportsMatch(Header, ['Std.Text.Strings': Digest(4)]));
+  Assert.IsFalse(FpUnit.ImportsMatch(Header, ['Std.Text.Strings': Digest(99)]));
+  Assert.IsFalse(FpUnit.ImportsMatch(Header, [:]));
+end procedure;
+
+@Test.Fact
+procedure RejectsCorruptPackageChecksum();
+begin
+  var Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Bad', [1, 2], [3, 4]), false);
+  Bytes[Bytes.Length() - 1] := Bytes[Bytes.Length() - 1] xor 1;
+  Assert.IsTrue(FpUnit.Open(Bytes, false) is None);
+end procedure;
+
+@Test.Fact
+procedure RoundTripsEmbeddedUnitsInsideFpLib();
+begin
+  const Manifest: array of uint8 := [100, 101, 102, 103];
+  const AlphaIface: array of uint8 := [1, 1];
+  const AlphaCode: array of uint8 := [2, 2, 2];
+  const BetaIface: array of uint8 := [5, 6, 7];
+  const EmbeddedA: array of uint8 := FpUnit.Encode(
+    SamplePackage('Std.Alpha', AlphaIface, AlphaCode),
+    true
+  );
+  const EmbeddedB: array of uint8 := FpUnit.Encode(
+    SamplePackage('Std.Beta', BetaIface, []),
+    true
+  );
+  const ArchiveBytes: array of uint8 := FpLib.Encode(
+    'windows-x86_64',
+    Digest(1),
+    Digest(7),
+    Manifest,
+    [
+      FpLib.UnitEntry(
+        UnitName := 'Std.Alpha',
+        RelPath := 'alpha.fpas',
+        InterfaceDigest := Digest(2),
+        BodyDigest := Digest(3),
+        Payload := EmbeddedA
+      ),
+      FpLib.UnitEntry(
+        UnitName := 'Std.Beta',
+        RelPath := 'beta.fpas',
+        InterfaceDigest := Digest(2),
+        BodyDigest := Digest(3),
+        Payload := EmbeddedB
+      )
+    ]
+  );
+
+  const Opened: option of FpLib.ArchiveIndex := FpLib.Open(ArchiveBytes);
+  Assert.IsTrue(Opened is Some(_));
+  const Index: FpLib.ArchiveIndex := Opened.Unwrap();
+  Assert.IsTrue(FpLib.SliceManifest(Index).Unwrap() = Manifest);
+
+  const Alpha: FpUnit.PackageHeader := FpLib.OpenUnit(Index, 'Std.Alpha').Unwrap();
+  Assert.IsTrue(FpUnit.SliceSection(Alpha, FpUnit.SectionInterface).Unwrap() = AlphaIface);
+  Assert.IsTrue(FpUnit.SliceSection(Alpha, FpUnit.SectionCode).Unwrap() = AlphaCode);
+
+  const Beta: FpUnit.PackageHeader := FpLib.OpenUnitByPath(Index, 'beta.fpas').Unwrap();
+  Assert.IsTrue(FpUnit.SliceSection(Beta, FpUnit.SectionInterface).Unwrap() = BetaIface);
+  Assert.IsTrue(FpUnit.SliceSection(Beta, FpUnit.SectionCode) is None);
+  Assert.IsTrue(FpLib.OpenUnit(Index, 'Std.Missing') is None);
+
+  var Corrupt: array of uint8 := ArchiveBytes;
+  Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor 2;
+  Assert.IsTrue(FpLib.Open(Corrupt) is None);
+end procedure;
+
+end unit;
+

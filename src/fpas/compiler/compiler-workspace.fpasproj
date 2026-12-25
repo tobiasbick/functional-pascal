@@ -15,6 +15,8 @@
     "Compiler.Workspace.Cache.Inventory",
     "Compiler.Workspace.Cache.Policy",
     "Compiler.Workspace.Files",
+    "Compiler.Workspace.FpLib",
+    "Compiler.Workspace.FpUnit",
     "Compiler.Workspace.Members",
     "Compiler.Workspace.ProjectChecks",
     "Compiler.Workspace.ProjectModel",

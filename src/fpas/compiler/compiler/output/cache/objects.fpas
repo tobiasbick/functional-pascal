@@ -15,6 +15,7 @@ uses Compiler.Output.StdArchive as StdArchive;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Syntax.Nodes as Nodes;
@@ -22,11 +23,14 @@ uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Cache.Gc as Gc;
 uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.FpUnit as FpUnit;
+uses Compiler.Workspace.Store as Workspace;
 
 type UnitStamp = record
   public Prefix: string;
   public Key: string;
   public Path: string;
+  public ToolDigest: array of uint8 := [];
 end record;
 
 type IndexedUnit = record
@@ -54,17 +58,25 @@ var IndexedGenerics: dict of string to GenericRoutineRef := [:];
 var AllLocalLoaded: boolean := false;
 var AllStandardLoaded: boolean := false;
 
-function EnvValue(Name: string): string;
+function LocalCacheRoot(EntryPath: string; Project: option of Workspace.Snapshot): string;
 begin
-  case Process.Environment(Name) of
-    when Ok(const Value: string):
-      return Value;
-    when Error(_):
+  case Project of
+    when Some(const Graph: Workspace.Snapshot):
+      if Graph.CacheDir <> '' then
+        return Graph.CacheDir;
+      end if;
+
+      if Graph.Context <> '' then
+        return Cache.DefaultDirectory(Graph.Context);
+      end if;
+
       return '';
+    when None:
+      return Cache.DefaultDirectory(EntryPath);
   end case;
 end function;
 
-function Directory(): string;
+function Directory(EntryPath: string; Project: option of Workspace.Snapshot): string;
 begin
   const Settings: Policy.Settings := Policy.Current();
   if Settings.MaxMb = 0 then
@@ -73,30 +85,14 @@ begin
 
   const Style: Paths.Style := Paths.NativeStyle();
   if Settings.DirOverride <> '' then
-    return Paths.Join(Settings.DirOverride, 'objects', Style);
+    return Paths.Normalize(Settings.DirOverride, Style);
   end if;
 
-  const Shared: string := EnvValue('FPAS_SHARED_CACHE_DIR');
-  if Shared <> '' then
-    return Paths.Normalize(Shared, Style);
+  const CacheRoot: string := LocalCacheRoot(EntryPath, Project);
+  if CacheRoot <> '' then
+    return Paths.Normalize(CacheRoot, Style);
   end if;
 
-#if target.os = 'windows'
-  const LocalAppData: string := EnvValue('LOCALAPPDATA');
-  if LocalAppData <> '' then
-    return Paths.Normalize(Paths.Join(LocalAppData, 'fpas/cache/objects', Style), Style);
-  end if;
-#else
-  const Xdg: string := EnvValue('XDG_CACHE_HOME');
-  if Xdg <> '' then
-    return Paths.Normalize(Paths.Join(Xdg, 'fpas/objects', Style), Style);
-  end if;
-
-  const Home: string := EnvValue('HOME');
-  if Home <> '' then
-    return Paths.Normalize(Paths.Join(Home, '.cache/fpas/objects', Style), Style);
-  end if;
-#endif
   return '';
 end function;
 
@@ -127,15 +123,75 @@ function LoadLocalBundle(Stamp: UnitStamp): option of UnitObject.Bundle;
 begin
   case Fs.ReadBytes(Stamp.Path) of
     when Ok(const Data: array of uint8):
-      case UnitObject.Decode(Data) of
-        when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
-          Gc.TouchOnHit(Stamp.Path);
-          return Some(Bundle);
-        when Ok(_), Error(_):
+      case FpUnit.OpenHeader(Data) of
+        when Some(const Header: FpUnit.PackageHeader):
+          if (Header.TargetName <> Target.HostTarget())
+            or (Header.CompilerDigest <> Stamp.ToolDigest)
+          then
+            return None;
+          end if;
+
+          case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
+            when Some(const CodeBytes: array of uint8):
+              case UnitObject.Decode(CodeBytes) of
+                when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
+                  Gc.TouchOnHit(Stamp.Path);
+                  return Some(Bundle);
+                when Ok(_), Error(_):
+                  return None;
+              end case;
+            when None:
+              return None;
+          end case;
+        when None:
           return None;
       end case;
     when Error(_):
       return None;
+  end case;
+end function;
+
+function WriteCodeSection(Stamp: UnitStamp; CodeBytes: array of uint8): boolean;
+begin
+  case Fs.ReadBytes(Stamp.Path) of
+    when Ok(const Data: array of uint8):
+      case FpUnit.Open(Data, false) of
+        when Some(const Header: FpUnit.PackageHeader):
+          if (Header.TargetName <> Target.HostTarget())
+            or (Header.CompilerDigest <> Stamp.ToolDigest)
+          then
+            return false;
+          end if;
+
+          var Sections: array of array of uint8 := [[], CodeBytes, [], [], []];
+          for I: int64 := 0 to FpUnit.SectionCount - 1 do
+            if I = FpUnit.SectionCode then
+              continue;
+            end if;
+
+            case FpUnit.SliceSection(Header, I) of
+              when Some(const Existing: array of uint8):
+                Sections[I] := Existing;
+              when None:
+                null;
+            end case;
+          end for;
+
+          const Updated: FpUnit.UnitPackage := FpUnit.UnitPackage(
+            TargetName := Header.TargetName,
+            CompilerDigest := Header.CompilerDigest,
+            UnitName := Header.UnitName,
+            InterfaceDigest := Header.InterfaceDigest,
+            BodyDigest := Header.BodyDigest,
+            Imports := Header.Imports,
+            Sections := Sections
+          );
+          return Cache.PublishCache(Stamp.Path, FpUnit.Encode(Updated, false)) is Ok(_);
+        when None:
+          return false;
+      end case;
+    when Error(_):
+      return false;
   end case;
 end function;
 
@@ -333,8 +389,14 @@ begin
 end function;
 
 // Collect the checked unit fingerprints in World for the build with StandardRoot.
+// EntryPath and Project select the local cache directory when no CLI/env override is active.
 // Reading sources again here can associate old code with a new file.
-public procedure PrepareDev(var World: Model.WorkspaceSemantics; StandardRoot: string);
+public procedure PrepareDev(
+  var World: Model.WorkspaceSemantics;
+  StandardRoot: string;
+  EntryPath: string;
+  Project: option of Workspace.Snapshot
+);
 begin
   Active := Candidates();
   PreloadedUnits := [:];
@@ -343,7 +405,7 @@ begin
   AllLocalLoaded := false;
   AllStandardLoaded := false;
   Lower.ClearPrebuilt();
-  const ObjDir: string := Directory();
+  const ObjDir: string := Directory(EntryPath, Project);
   if (Policy.Current().MaxMb = 0) or HasApplicationRuntimeEntry(World) then
     return;
   end if;
@@ -378,8 +440,13 @@ begin
     elsif ObjDir <> '' then
       const Source: string := Identity.Key(Item.Source.Document.Path);
       const Key: string := Fingerprints.Bytes(Tool + Item.ValidationStamp + Source.ToUtf8Bytes());
-      const Path: string := Paths.Join(ObjDir, Key + '.fpobj', Paths.NativeStyle());
-      const Stamp: UnitStamp := UnitStamp(Prefix := Prefix, Key := Key, Path := Path);
+      const Path: string := Cache.LocationFor(ObjDir, Item.Source.Document.Path, FpUnit.Extension);
+      const Stamp: UnitStamp := UnitStamp(
+        Prefix := Prefix,
+        Key := Key,
+        Path := Path,
+        ToolDigest := Tool
+      );
       ArrayList.Append(var Local, Stamp);
       Active.LocalByPrefix[Prefix] := Stamp;
     end if;
@@ -456,7 +523,7 @@ begin
       var LastPublished: string := '';
       for I: int64 := 0 to Todo.Length() - 1 do
         const Bundle: UnitObject.Bundle := Built[I];
-        if Cache.PublishCache(Todo[I].Path, UnitObject.Encode(Bundle)) is Ok(_) then
+        if WriteCodeSection(Todo[I], UnitObject.Encode(Bundle)) then
           LastPublished := Paths.Name(Todo[I].Path, Style);
         end if;
 

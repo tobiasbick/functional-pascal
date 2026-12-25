@@ -1,0 +1,323 @@
+// [Documentation](../../../../../docs/future/build-performance/unit-format.md)
+
+unit Compiler.Workspace.FpUnit;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Stream;
+
+// Filename extension for a single compiled unit package.
+public const Extension: string := '.fpunit';
+
+// Current wire format version for .fpunit packages.
+public const FormatVersion: int64 := 1;
+
+// Required length in bytes for compiler, interface, and body digests.
+public const DigestLength: int64 := 40;
+
+// Section table indices inside a .fpunit package.
+public const SectionInterface: int64 := 0;
+public const SectionCode: int64 := 1;
+public const SectionTemplates: int64 := 2;
+public const SectionBody: int64 := 3;
+public const SectionSpecs: int64 := 4;
+public const SectionCount: int64 := 5;
+
+const Magic: array of uint8 := 'FPASUNT1'.ToUtf8Bytes();
+const MaxBytes: int64 := 67108864;
+
+// Imported unit identity checked eagerly against the active workspace.
+public type ImportEntry = record
+  // Qualified unit name of the imported unit.
+  public UnitName: string := '';
+  // Expected 40-byte interface digest of the imported unit.
+  public InterfaceDigest: array of uint8 := [];
+end record;
+
+// Byte range of one section relative to the start of the payload area.
+public type SectionRange = record
+  // Offset in bytes from the start of the payload area.
+  public Offset: int64 := 0;
+  // Length in bytes of the section payload (0 when absent).
+  public Length: int64 := 0;
+end record;
+
+// Complete payload used to encode a .fpunit package.
+public type UnitPackage = record
+  // Target identifier (for example 'windows-x86_64').
+  public TargetName: string := '';
+  // 40-byte digest of the compiler executable.
+  public CompilerDigest: array of uint8 := [];
+  // Qualified unit name or '$program'.
+  public UnitName: string := '';
+  // 40-byte digest covering exported declarations, type layouts, flow facts, and imported interface digests.
+  public InterfaceDigest: array of uint8 := [];
+  // 40-byte digest covering raw source bytes and compiler/target identity.
+  public BodyDigest: array of uint8 := [];
+  // Imported unit interface digests required for this package to remain valid.
+  public Imports: array of ImportEntry := [];
+  // Encoded section payloads indexed by Section* constants (empty bytes mark absent sections).
+  public Sections: array of array of uint8 := [];
+end record;
+
+// Validated .fpunit header backing lazy per-section slicing.
+public type PackageHeader = record
+  // Wire format version read from the header.
+  public Version: int64 := 0;
+  // Target identifier read from the header.
+  public TargetName: string := '';
+  // 40-byte compiler digest read from the header.
+  public CompilerDigest: array of uint8 := [];
+  // Qualified unit name or '$program'.
+  public UnitName: string := '';
+  // 40-byte interface digest read from the header.
+  public InterfaceDigest: array of uint8 := [];
+  // 40-byte body digest read from the header.
+  public BodyDigest: array of uint8 := [];
+  // Imported unit interface digests read from the header.
+  public Imports: array of ImportEntry := [];
+  // Section byte ranges relative to Base.
+  public Sections: array of SectionRange := [];
+  // Absolute byte offset of the payload area inside Raw.
+  public Base: int64 := 0;
+  // Backing buffer owned by this package or its enclosing .fplib archive.
+  public Raw: array of uint8 := [];
+end record;
+
+// Encode Package into a standalone or archive-embedded .fpunit byte array.
+// When Embedded is true, the 4-byte inner checksum trailer is omitted.
+public function Encode(Package: UnitPackage; Embedded: boolean): array of uint8;
+requires (Package.TargetName <> '')
+  and (Package.UnitName <> '')
+  and (Package.CompilerDigest.Length() = DigestLength)
+  and (Package.InterfaceDigest.Length() = DigestLength)
+  and (Package.BodyDigest.Length() = DigestLength)
+  and (Package.Sections.Length() = SectionCount);
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Number(var Out, FormatVersion);
+  Stream.Text(var Out, Package.TargetName);
+  Stream.Frame(var Out, Package.CompilerDigest);
+  Stream.Text(var Out, Package.UnitName);
+  Stream.Frame(var Out, Package.InterfaceDigest);
+  Stream.Frame(var Out, Package.BodyDigest);
+  Stream.Number(var Out, Package.Imports.Length());
+  for Imp: ImportEntry in Package.Imports do
+    Stream.Text(var Out, Imp.UnitName);
+    Stream.Frame(var Out, Imp.InterfaceDigest);
+  end for;
+
+  var Cursor: int64 := 0;
+  for I: int64 := 0 to SectionCount - 1 do
+    const Size: int64 := Package.Sections[I].Length();
+    if Size = 0 then
+      Stream.Number(var Out, 0);
+      Stream.Number(var Out, 0);
+    else
+      Stream.Number(var Out, Cursor);
+      Stream.Number(var Out, Size);
+      Cursor := Cursor + Size;
+    end if;
+  end for;
+
+  for I: int64 := 0 to SectionCount - 1 do
+    if Package.Sections[I].Length() > 0 then
+      Stream.Append(var Out, Package.Sections[I]);
+    end if;
+  end for;
+
+  const Body: array of uint8 := Stream.Finish(Out);
+  if Embedded then
+    return Body;
+  end if;
+
+  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
+  return Stream.Finish(Out);
+end function;
+
+// Validate a .fpunit header inside Data[Offset .. Offset + Size) without decoding section payloads.
+// When Embedded is true, no trailing 4-byte checksum is expected.
+// When VerifyChecksum is false, callers must validate the integrity of any sliced section they use.
+public function OpenRangeWithMode(
+  Data: array of uint8;
+  Offset: int64;
+  Size: int64;
+  Embedded: boolean;
+  VerifyChecksum: boolean
+): option of PackageHeader;
+begin
+  const TrailerSize: int64 := if Embedded then
+    0
+  else
+    4
+  end if;
+  if (Offset < 0) or (Size < Magic.Length() + TrailerSize)
+    or (Size > MaxBytes) or (Offset > Data.Length() - Size)
+  then
+    return None;
+  end if;
+
+  for I: int64 := 0 to Magic.Length() - 1 do
+    if Data[Offset + I] <> Magic[I] then
+      return None;
+    end if;
+  end for;
+
+  const EndOffset: int64 := Offset + Size;
+  const PayloadLimit: int64 := EndOffset - TrailerSize;
+  if not Embedded and VerifyChecksum then
+    if RawWire.Checksum(
+      Data,
+      Offset,
+      Size - TrailerSize
+    ) <> RawWire.ReadWord(Data, PayloadLimit)
+    then
+      return None;
+    end if;
+  end if;
+
+  var Inp: Stream.Reader := Stream.Reader(
+    Data := Data,
+    Offset := Offset + Magic.Length()
+  );
+  const Version: int64 := Stream.ReadNumber(var Inp);
+  const TargetName: string := Stream.ReadText(var Inp);
+  const CompilerDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const UnitName: string := Stream.ReadText(var Inp);
+  const InterfaceDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const BodyDigest: array of uint8 := Stream.ReadFrame(var Inp);
+  const ImportCount: int64 := Stream.Count(var Inp);
+  if not Inp.Valid or (Inp.Offset > PayloadLimit)
+    or (Version <> FormatVersion) or (TargetName = '') or (UnitName = '')
+    or (CompilerDigest.Length() <> DigestLength)
+    or (InterfaceDigest.Length() <> DigestLength)
+    or (BodyDigest.Length() <> DigestLength)
+  then
+    return None;
+  end if;
+
+  var Imports: array of ImportEntry := array.CreateFilled(ImportCount, ImportEntry());
+  for I: int64 := 0 to ImportCount - 1 do
+    const ImpName: string := Stream.ReadText(var Inp);
+    const ImpDigest: array of uint8 := Stream.ReadFrame(var Inp);
+    if not Inp.Valid or (Inp.Offset > PayloadLimit)
+      or (ImpName = '') or (ImpDigest.Length() <> DigestLength)
+    then
+      return None;
+    end if;
+
+    Imports[I] := ImportEntry(UnitName := ImpName, InterfaceDigest := ImpDigest);
+  end for;
+
+  var Sections: array of SectionRange := array.CreateFilled(SectionCount, SectionRange());
+  var Extent: int64 := 0;
+  for I: int64 := 0 to SectionCount - 1 do
+    const SecOffset: int64 := Stream.ReadNumber(var Inp);
+    const SecLength: int64 := Stream.ReadNumber(var Inp);
+    if not Inp.Valid or (Inp.Offset > PayloadLimit) or (SecOffset < 0) or (SecLength < 0) then
+      return None;
+    end if;
+
+    if SecLength = 0 then
+      if SecOffset <> 0 then
+        return None;
+      end if;
+    else
+      if (SecOffset <> Extent) or (SecLength > PayloadLimit - Extent) then
+        return None;
+      end if;
+
+      Extent := Extent + SecLength;
+    end if;
+
+    Sections[I] := SectionRange(Offset := SecOffset, Length := SecLength);
+  end for;
+
+  if not Inp.Valid or (Extent <> PayloadLimit - Inp.Offset) then
+    return None;
+  end if;
+
+  return Some(
+    PackageHeader(
+      Version := Version,
+      TargetName := TargetName,
+      CompilerDigest := CompilerDigest,
+      UnitName := UnitName,
+      InterfaceDigest := InterfaceDigest,
+      BodyDigest := BodyDigest,
+      Imports := Imports,
+      Sections := Sections,
+      Base := Inp.Offset,
+      Raw := Data
+    )
+  );
+end function;
+
+// Validate a .fpunit header inside Data[Offset .. Offset + Size) without decoding section payloads.
+// When Embedded is true, no trailing 4-byte checksum is expected.
+public function OpenRange(
+  Data: array of uint8;
+  Offset: int64;
+  Size: int64;
+  Embedded: boolean
+): option of PackageHeader;
+begin
+  return OpenRangeWithMode(Data, Offset, Size, Embedded, true);
+end function;
+
+// Validate a standalone or embedded .fpunit byte array and return its header.
+public function Open(Data: array of uint8; Embedded: boolean): option of PackageHeader;
+begin
+  return OpenRangeWithMode(Data, 0, Data.Length(), Embedded, true);
+end function;
+
+// Validate a standalone .fpunit header without re-checksumming untouched sections.
+// Callers must verify the checksum of any sliced section they consume (for example UnitObject.Decode).
+public function OpenHeader(Data: array of uint8): option of PackageHeader;
+begin
+  return OpenRangeWithMode(Data, 0, Data.Length(), false, false);
+end function;
+
+// Return the raw payload bytes for Section, or None if the section is absent or out of range.
+public function SliceSection(Header: PackageHeader; Section: int64): option of array of uint8;
+begin
+  if (Section < 0) or (Section >= Header.Sections.Length()) then
+    return None;
+  end if;
+
+  const Range: SectionRange := Header.Sections[Section];
+  if Range.Length = 0 then
+    return None;
+  end if;
+
+  const Start: int64 := Header.Base + Range.Offset;
+  if (Start < 0) or (Range.Length > Header.Raw.Length() - Start) then
+    return None;
+  end if;
+
+  return Some(Arrays.Slice(Header.Raw, Start, Range.Length));
+end function;
+
+// Return whether every recorded import digest in Header matches ActiveInterfaces.
+public function ImportsMatch(
+  Header: PackageHeader;
+  ActiveInterfaces: dict of string to array of uint8
+): boolean;
+begin
+  for Imp: ImportEntry in Header.Imports do
+    if not (Imp.UnitName in ActiveInterfaces) then
+      return false;
+    end if;
+
+    if ActiveInterfaces[Imp.UnitName] <> Imp.InterfaceDigest then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

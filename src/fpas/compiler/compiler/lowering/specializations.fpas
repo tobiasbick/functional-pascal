@@ -2,6 +2,7 @@
 
 unit Compiler.Lowering.Specializations;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Format as Format;
 
 uses Compiler.Image.Routines as ImageRoutines;
@@ -100,11 +101,11 @@ type PendingRoutine = record
   public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
 end record;
 
-var GenericFunctions: array of PendingRoutine := [];
+var GenericFunctions: ArrayList.Buffer of PendingRoutine := ArrayList.Empty();
 var SpecializedFunctions: dict of string to int64 := [:];
 var NextGenericFunction: int64 := 0;
 
-var GenericRecords: array of PendingRecord := [];
+var GenericRecords: ArrayList.Buffer of PendingRecord := ArrayList.Empty();
 var NextGenericRecord: int64 := 0;
 
 function TypeInstanceKey(Key: string; Arguments: array of int64): string;
@@ -187,13 +188,14 @@ begin
       ImageRoutines.SetObjectUnit(Slots, OwnerUnit, 0);
     end if;
 
-    GenericRecords := GenericRecords + [
+    ArrayList.Append(
+      var GenericRecords,
       PendingRecord(
         Name := Name, Definition := Definition, Slots := Slots, Tree := Template.Tree,
         Declaration := Template.Declaration, OwnerUnit := OwnerUnit,
         Origin := Generics.GenericOrigin(Key := Key, Arguments := Arguments)
       )
-    ];
+    );
   elsif Template.Declaration.Tag = Nodes.Kind.EnumType then
     Variants.PrepareEnum(Template.Tree, Template.Declaration, Instance);
   else
@@ -284,13 +286,14 @@ begin
   end if;
 
   SpecializedFunctions[Key] := Slot;
-  GenericFunctions := GenericFunctions + [
+  ArrayList.Append(
+    var GenericFunctions,
     PendingRoutine(
       Name := Name, Template := Template,
       Definition := Definition, Heading := Heading, Slot := Slot,
       OwnerUnit := OwnerUnit, Origin := RoutineOrigin
     )
-  ];
+  );
   Generics.ActiveOwnerUnit := SavedOwner;
   Generics.RestoreGenericSource(Caller);
   return Slot;
@@ -298,7 +301,7 @@ end function;
 
 procedure CompileNextGenericRecord();
 begin
-  const Pending: PendingRecord := GenericRecords[NextGenericRecord];
+  const Pending: PendingRecord := ArrayList.Get(GenericRecords, NextGenericRecord);
   NextGenericRecord := NextGenericRecord + 1;
   Generics.RestoreGenericSource(Pending.Definition);
   const SavedOwner: string := Generics.ActiveOwnerUnit;
@@ -319,13 +322,13 @@ begin
   const Scope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
   const SavedOwner: string := Generics.ActiveOwnerUnit;
   const SavedOrigin: Generics.GenericOrigin := Generics.ActiveRoutineOrigin;
-  while (NextGenericRecord < GenericRecords.Length()) or (NextGenericFunction <
-    GenericFunctions.Length()) do
+  while (NextGenericRecord < ArrayList.Length(GenericRecords))
+    or (NextGenericFunction < ArrayList.Length(GenericFunctions)) do
     Inputs.OnPulse();
-    if NextGenericRecord < GenericRecords.Length() then
+    if NextGenericRecord < ArrayList.Length(GenericRecords) then
       CompileNextGenericRecord();
     else
-      const Pending: PendingRoutine := GenericFunctions[NextGenericFunction];
+      const Pending: PendingRoutine := ArrayList.Get(GenericFunctions, NextGenericFunction);
       NextGenericFunction := NextGenericFunction + 1;
       Generics.RestoreGenericSource(Pending.Definition);
       Generics.ActiveOwnerUnit := Pending.OwnerUnit;
@@ -370,9 +373,9 @@ begin
   Generics.InstantiateType := InstantiateData;
   Generics.InstantiateRoutine := InstantiateGenericRoutine;
   SpecializedFunctions := [:];
-  GenericFunctions := [];
+  GenericFunctions := ArrayList.Empty();
   NextGenericFunction := 0;
-  GenericRecords := [];
+  GenericRecords := ArrayList.Empty();
   NextGenericRecord := 0;
 end procedure;
 

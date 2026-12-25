@@ -429,11 +429,31 @@ begin
     end case;
   end for;
 
-  var Called: array of string := array.CreateFilled(CalledCount, '');
-  var Globals: array of string := array.CreateFilled(GlobalCount, '');
-  var CImports: array of string := array.CreateFilled(CImportCount, '');
-  var CLibs: array of string := array.CreateFilled(CLibCount, '');
-  var TypeKeys: array of string := array.CreateFilled(TypeCount, '');
+  var Called: array of string := if CalledCount > 0 then
+    array.CreateFilled(CalledCount, '')
+  else
+    []
+  end if;
+  var Globals: array of string := if GlobalCount > 0 then
+    array.CreateFilled(GlobalCount, '')
+  else
+    []
+  end if;
+  var CImports: array of string := if CImportCount > 0 then
+    array.CreateFilled(CImportCount, '')
+  else
+    []
+  end if;
+  var CLibs: array of string := if CLibCount > 0 then
+    array.CreateFilled(CLibCount, '')
+  else
+    []
+  end if;
+  var TypeKeys: array of string := if TypeCount > 0 then
+    array.CreateFilled(TypeCount, '')
+  else
+    []
+  end if;
   var CPos: int64 := 0;
   var GPos: int64 := 0;
   var IPos: int64 := 0;

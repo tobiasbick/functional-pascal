@@ -79,9 +79,8 @@ begin
     ['cache', 'show', '--kind', 'unit', '--json', 'app.fpasproj'] + CacheArgs,
     0
   );
-  Assert.ContainsText('"totalCount":2', Units.Output);
-  Assert.ContainsText('.unit-1', Units.Output);
-  Assert.ContainsText('.body-1', Units.Output);
+  Assert.ContainsText('"totalCount":1', Units.Output);
+  Assert.ContainsText('.fpunit', Units.Output);
   const Indexes: Harness.Execution := Harness.Compiler(
     Folder,
     ['cache', 'show', '--kind', 'index', '--json', 'app.fpasproj'] + CacheArgs,

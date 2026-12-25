@@ -58,6 +58,38 @@ var IndexedUnits: dict of string to IndexedUnit := [:];
 var IndexedGenerics: dict of string to GenericRoutineRef := [:];
 var AllLocalLoaded: boolean := false;
 var AllStandardLoaded: boolean := false;
+var LoadedRoutines: dict of string to GenericRoutineRef := [:];
+var LoadedManifestTypes: dict of string to UnitObject.ManifestType := [:];
+var LoadedManifestGlobals: dict of string to UnitObject.ManifestGlobal := [:];
+var LoadedManifestCLibs: dict of string to boolean := [:];
+var LoadedManifestCImports: dict of string to boolean := [:];
+var VerifiedBundleRoutines: dict of string to boolean := [:];
+var VerifiedManifestTypes: dict of string to boolean := [:];
+var BundleOwnedExpanded: dict of string to boolean := [:];
+var EmittedExternals: dict of string to boolean := [:];
+
+procedure ResetVerified();
+begin
+  VerifiedBundleRoutines := [:];
+  VerifiedManifestTypes := [:];
+  BundleOwnedExpanded := [:];
+  EmittedExternals := [:];
+end procedure;
+
+procedure ResetLookupState();
+begin
+  PreloadedUnits := [:];
+  IndexedUnits := [:];
+  IndexedGenerics := [:];
+  AllLocalLoaded := false;
+  AllStandardLoaded := false;
+  LoadedRoutines := [:];
+  LoadedManifestTypes := [:];
+  LoadedManifestGlobals := [:];
+  LoadedManifestCLibs := [:];
+  LoadedManifestCImports := [:];
+  ResetVerified();
+end procedure;
 
 function LocalCacheRoot(EntryPath: string; Project: option of Workspace.Snapshot): string;
 begin
@@ -124,8 +156,38 @@ begin
       end if;
     elsif Name in Map then
       Map[Name] := -1;
+      LoadedRoutines[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := -1);
     else
       Map[Name] := I;
+      if Name in LoadedRoutines then
+        LoadedRoutines[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := -1);
+      else
+        LoadedRoutines[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := I);
+      end if;
+    end if;
+  end for;
+
+  for Item: UnitObject.ManifestType in Bundle.Manifest.Types do
+    if not (Item.Key in LoadedManifestTypes) then
+      LoadedManifestTypes[Item.Key] := Item;
+    end if;
+  end for;
+
+  for Item: UnitObject.ManifestGlobal in Bundle.Manifest.Globals do
+    if not (Item.Key in LoadedManifestGlobals) then
+      LoadedManifestGlobals[Item.Key] := Item;
+    end if;
+  end for;
+
+  for Item: UnitObject.ManifestCLibrary in Bundle.Manifest.CLibraries do
+    if not (Item.Key in LoadedManifestCLibs) then
+      LoadedManifestCLibs[Item.Key] := true;
+    end if;
+  end for;
+
+  for Item: UnitObject.ManifestCImport in Bundle.Manifest.CImports do
+    if not (Item.Key in LoadedManifestCImports) then
+      LoadedManifestCImports[Item.Key] := true;
     end if;
   end for;
 
@@ -291,10 +353,407 @@ begin
   );
 end function;
 
+type ClosureCheck = record
+  public LocalVisited: dict of string to boolean := [:];
+  public LocalQueue: ArrayList.Buffer of GenericRoutineRef := ArrayList.Empty();
+  public LocalSeenTypes: dict of string to boolean := [:];
+  public LocalOwnedExpanded: dict of string to boolean := [:];
+  public LocalExternalSeen: dict of string to boolean := [:];
+  public LocalExternal: ArrayList.Buffer of string := ArrayList.Empty();
+end record;
+
+function IsPrimitiveKey(Key: string): boolean;
+begin
+  if not Strings.StartsWith(Key, 'p') then
+    return false;
+  end if;
+
+  const Bytes: array of uint8 := Key.ToUtf8Bytes();
+  if Bytes.Length() < 2 then
+    return false;
+  end if;
+
+  var Value: int64 := 0;
+  for I: int64 := 1 to Bytes.Length() - 1 do
+    const Ch: int64 := cast Bytes[I] as int64;
+    if (Ch < 48) or (Ch > 57) then
+      return false;
+    end if;
+
+    Value := Value * 10 + (Ch - 48);
+  end for;
+
+  return Value < cast SsaProgram.FirstDescriptor as int64;
+end function;
+
+function ContainsHash(Name: string): boolean;
+begin
+  return Strings.IndexOf(Name, '#') is Some(_);
+end function;
+
+function FindUnitPrefix(ScopedName: string): string;
+begin
+  const Start: int64 := if Strings.StartsWith(ScopedName, 'g:') then
+    2
+  else
+    0
+  end if;
+  const OpenParen: option of int64 := Strings.IndexOf(ScopedName, '(');
+  const Stop: int64 := case OpenParen of
+    when Some(const At: int64) if At >= Start: At;
+    when Some(_), None: ScopedName.Length();
+  end case;
+  const Prefix: string := Strings.Slice(ScopedName, Start, Stop - Start);
+  const HashPos: option of int64 := Strings.IndexOf(Prefix, '#');
+  const Base: string := case HashPos of
+    when Some(const At: int64): Strings.Slice(Prefix, 0, At);
+    when None: Prefix;
+  end case;
+  var At: int64 := Base.Length() - 1;
+  while At > 0 do
+    if Base[At] = '.' then
+      const Candidate: string := Strings.Slice(Base, 0, At);
+      if (Candidate in Active.LocalByPrefix) or (Candidate in Active.Standard) then
+        return Candidate;
+      end if;
+    end if;
+
+    At := At - 1;
+  end while;
+
+  return '';
+end function;
+
+function LookupLoadedRef(CalleeName: string): option of GenericRoutineRef;
+begin
+  const IsGeneric: boolean := Strings.StartsWith(CalleeName, 'g:');
+  if IsGeneric then
+    if CalleeName in IndexedGenerics then
+      return Some(IndexedGenerics[CalleeName]);
+    end if;
+  elsif CalleeName in LoadedRoutines then
+    return Some(LoadedRoutines[CalleeName]);
+  end if;
+
+  return None;
+end function;
+
+function FindCompatibleRoutine(CalleeName: string): option of GenericRoutineRef;
+begin
+  if Strings.StartsWith(CalleeName, 'g:Std.Collections.Iterators.StoreCursorState(')
+    or Strings.StartsWith(CalleeName, 'g:Std.Collections.Iterators.LoadCursorState(')
+  then
+    return None;
+  end if;
+
+  var Found: option of GenericRoutineRef := LookupLoadedRef(CalleeName);
+  if Found is None then
+    const CandidateUnit: string := FindUnitPrefix(CalleeName);
+    if (CandidateUnit <> '') and not (CandidateUnit in PreloadedUnits) then
+      EnsureUnitLoaded(CandidateUnit);
+      Found := LookupLoadedRef(CalleeName);
+    end if;
+  end if;
+
+  if (Found is None) and Strings.StartsWith(CalleeName, 'g:') then
+    if not AllLocalLoaded then
+      AllLocalLoaded := true;
+      for Stamp: UnitStamp in Active.Local do
+        EnsureUnitLoaded(Stamp.Prefix);
+      end for;
+
+      Found := LookupLoadedRef(CalleeName);
+    end if;
+
+    if (Found is None) and not AllStandardLoaded and MayExistInStdArchive(CalleeName) then
+      AllStandardLoaded := true;
+      for Prefix: string in Active.Standard do
+        EnsureUnitLoaded(Prefix);
+      end for;
+
+      Found := LookupLoadedRef(CalleeName);
+    end if;
+  end if;
+
+  case Found of
+    when Some(const Ref: GenericRoutineRef):
+      if (Ref.RoutineIndex >= 0) and (Ref.UnitName in IndexedUnits) then
+        const Entry: IndexedUnit := IndexedUnits[Ref.UnitName];
+        if (Ref.RoutineIndex < Entry.Bundle.Routines.Length())
+          and ((Entry.Bundle.Routines[Ref.RoutineIndex].Flags and ActiveModeReject()) = 0)
+        then
+          return Some(Ref);
+        end if;
+      end if;
+    when None:
+      null;
+  end case;
+
+  return None;
+end function;
+
+function CheckCallee(var Ctx: ClosureCheck; Name: string): boolean;
+begin
+  if (Name = '') or (Name in VerifiedBundleRoutines) or (Name in Ctx.LocalVisited) then
+    return Name <> '';
+  end if;
+
+  case FindCompatibleRoutine(Name) of
+    when Some(const Found: GenericRoutineRef):
+      Ctx.LocalVisited[Name] := true;
+      ArrayList.Append(var Ctx.LocalQueue, Found);
+      return true;
+    when None:
+      if ContainsHash(Name) then
+        return false;
+      end if;
+
+      if not (Name in EmittedExternals) and not (Name in Ctx.LocalExternalSeen) then
+        Ctx.LocalExternalSeen[Name] := true;
+        ArrayList.Append(var Ctx.LocalExternal, Name);
+      end if;
+
+      return true;
+  end case;
+end function;
+
+function CheckType(var Ctx: ClosureCheck; TypeKey: string): boolean;
+begin
+  if IsPrimitiveKey(TypeKey) or (TypeKey in VerifiedManifestTypes)
+    or (TypeKey in Ctx.LocalSeenTypes)
+  then
+    return true;
+  end if;
+
+  if (TypeKey = '') or not (TypeKey in LoadedManifestTypes) then
+    return false;
+  end if;
+
+  Ctx.LocalSeenTypes[TypeKey] := true;
+  const Mt: UnitObject.ManifestType := LoadedManifestTypes[TypeKey];
+  case Mt.Kind of
+    when SsaProgram.KindArray, SsaProgram.KindOption, SsaProgram.KindCPointer, SsaProgram.KindDistinct:
+      if not CheckType(var Ctx, Mt.FirstKey) then
+        return false;
+      end if;
+    when SsaProgram.KindDictionary, SsaProgram.KindResult:
+      if not CheckType(var Ctx, Mt.FirstKey) or not CheckType(var Ctx, Mt.SecondKey) then
+        return false;
+      end if;
+    when SsaProgram.KindRecord:
+      for FieldKey: string in Mt.FieldTypes do
+        if not CheckType(var Ctx, FieldKey) then
+          return false;
+        end if;
+      end for;
+
+      if (Mt.ReleaseName <> '') and not CheckCallee(var Ctx, Mt.ReleaseName) then
+        return false;
+      end if;
+    when SsaProgram.KindEnum:
+      for Variant: UnitObject.ManifestVariant in Mt.Variants do
+        for FieldKey: string in Variant.FieldTypes do
+          if not CheckType(var Ctx, FieldKey) then
+            return false;
+          end if;
+        end for;
+      end for;
+    when SsaProgram.KindCallable:
+      if not CheckType(var Ctx, Mt.FirstKey) then
+        return false;
+      end if;
+
+      for ParamKey: string in Mt.FieldTypes do
+        if not CheckType(var Ctx, ParamKey) then
+          return false;
+        end if;
+      end for;
+    else
+      null;
+  end case;
+
+  if Mt.GenericTemplate <> '' then
+    for ArgKey: string in Mt.GenericArgs do
+      if not CheckType(var Ctx, ArgKey) then
+        return false;
+      end if;
+    end for;
+  end if;
+
+  return true;
+end function;
+
+function ResolveBundleClosure(
+  RootRef: GenericRoutineRef;
+  SigKey: string
+): option of Lower.PrebuiltHit;
+begin
+  if (RootRef.RoutineIndex < 0) or not (RootRef.UnitName in IndexedUnits) then
+    return None;
+  end if;
+
+  const RootBundle: UnitObject.Bundle := IndexedUnits[RootRef.UnitName].Bundle;
+  if RootRef.RoutineIndex >= RootBundle.Routines.Length() then
+    return None;
+  end if;
+
+  const RootObj: UnitObject.RoutineObject := RootBundle.Routines[RootRef.RoutineIndex];
+  if ((SigKey <> '') and (RootObj.SigKey <> SigKey))
+    or ((RootObj.Flags and ActiveModeReject()) <> 0)
+  then
+    return None;
+  end if;
+
+  if RootObj.Name in VerifiedBundleRoutines then
+    return Some(
+      Lower.PrebuiltHit(
+        Matched := true,
+        DirectManifest := true,
+        SigKey := RootObj.SigKey,
+        CalledRoutines := []
+      )
+    );
+  end if;
+
+  var Ctx: ClosureCheck := ClosureCheck();
+  Ctx.LocalVisited[RootObj.Name] := true;
+  ArrayList.Append(var Ctx.LocalQueue, RootRef);
+
+  var Cursor: int64 := 0;
+  while Cursor < ArrayList.Length(Ctx.LocalQueue) do
+    const CurRef: GenericRoutineRef := ArrayList.Get(Ctx.LocalQueue, Cursor);
+    Cursor := Cursor + 1;
+    const B: UnitObject.Bundle := IndexedUnits[CurRef.UnitName].Bundle;
+    const Obj: UnitObject.RoutineObject := B.Routines[CurRef.RoutineIndex];
+    if (Obj.SignatureKey = '') or not CheckType(var Ctx, Obj.SignatureKey) then
+      return None;
+    end if;
+
+    for ArgKey: string in Obj.GenericArgs do
+      if not CheckType(var Ctx, ArgKey) then
+        return None;
+      end if;
+    end for;
+
+    if not (CurRef.UnitName in BundleOwnedExpanded)
+      and not (CurRef.UnitName in Ctx.LocalOwnedExpanded)
+    then
+      Ctx.LocalOwnedExpanded[CurRef.UnitName] := true;
+      for Mg: UnitObject.ManifestGlobal in B.Manifest.Globals do
+        if Mg.Owned then
+          if not CheckType(var Ctx, Mg.TypeKey) then
+            return None;
+          end if;
+
+          if (Mg.InitializerName <> '') and not ContainsHash(Mg.InitializerName) then
+            discard CheckCallee(var Ctx, Mg.InitializerName);
+          end if;
+        end if;
+      end for;
+    end if;
+
+    var At: int64 := 0;
+    while At + 2 < Obj.Links.Length() do
+      const LinkSite: int64 := Obj.Links[At];
+      const LinkKind: uint64 := cast Obj.Links[At + 1] as uint64;
+      const LinkRef: int64 := Obj.Links[At + 2];
+      At := At + 3;
+      if (LinkSite < 0) or (LinkSite + 4 > Obj.Code.Length()) or (LinkRef < 0) then
+        return None;
+      end if;
+
+      if (LinkKind = ObjectLink.LinkFunction) or (LinkKind = ObjectLink.LinkCallback) then
+        if (LinkRef >= B.Names.Length()) or not CheckCallee(var Ctx, B.Names[LinkRef]) then
+          return None;
+        end if;
+      elsif (LinkKind = ObjectLink.LinkTypeSelector) or (LinkKind = ObjectLink.LinkTypeId32) then
+        if (LinkRef >= B.TypeKeys.Length()) or not CheckType(var Ctx, B.TypeKeys[LinkRef]) then
+          return None;
+        end if;
+      elsif LinkKind = ObjectLink.LinkGlobalData then
+        if LinkRef >= B.Globals.Length() then
+          return None;
+        end if;
+
+        const GKey: string := B.Globals[LinkRef];
+        if not (GKey in LoadedManifestGlobals) then
+          return None;
+        end if;
+
+        const Mg: UnitObject.ManifestGlobal := LoadedManifestGlobals[GKey];
+        if not CheckType(var Ctx, Mg.TypeKey) or (Mg.InitializerName = '')
+          or not CheckCallee(var Ctx, Mg.InitializerName)
+        then
+          return None;
+        end if;
+      elsif LinkKind = ObjectLink.LinkSymbolCache then
+        if (LinkRef >= B.CImports.Length())
+          or not (B.CImports[LinkRef] in LoadedManifestCImports)
+        then
+          return None;
+        end if;
+      elsif LinkKind = ObjectLink.LinkCLibrary then
+        if (LinkRef >= B.CLibraries.Length())
+          or not (B.CLibraries[LinkRef] in LoadedManifestCLibs)
+        then
+          return None;
+        end if;
+      elsif LinkKind = ObjectLink.LinkData then
+        if LinkRef >= Obj.Code.Length() then
+          return None;
+        end if;
+      elsif LinkKind = ObjectLink.LinkString then
+        if LinkRef >= B.Strings.Length() then
+          return None;
+        end if;
+      elsif (LinkKind = ObjectLink.LinkImport) or (LinkKind = ObjectLink.LinkTrap)
+        or (LinkKind = ObjectLink.LinkTypeTable) or (LinkKind = ObjectLink.LinkRuntimeData)
+        or (LinkKind = ObjectLink.LinkExecutionCells)
+      then
+        null;
+      else
+        return None;
+      end if;
+    end while;
+  end while;
+
+  for Name: string in Ctx.LocalVisited do
+    VerifiedBundleRoutines[Name] := true;
+  end for;
+
+  for TypeKey: string in Ctx.LocalSeenTypes do
+    VerifiedManifestTypes[TypeKey] := true;
+  end for;
+
+  for UnitName: string in Ctx.LocalOwnedExpanded do
+    BundleOwnedExpanded[UnitName] := true;
+  end for;
+
+  for Name: string in Ctx.LocalExternalSeen do
+    EmittedExternals[Name] := true;
+  end for;
+
+  return Some(
+    Lower.PrebuiltHit(
+      Matched := true,
+      DirectManifest := true,
+      SigKey := RootObj.SigKey,
+      CalledRoutines := ArrayList.Finish(Ctx.LocalExternal)
+    )
+  );
+end function;
+
 function LookupGenericLoaded(ScopedName: string; SigKey: string): Lower.PrebuiltHit;
 begin
   if ScopedName in IndexedGenerics then
     const Found: GenericRoutineRef := IndexedGenerics[ScopedName];
+    case ResolveBundleClosure(Found, SigKey) of
+      when Some(const DirectHit: Lower.PrebuiltHit):
+        return DirectHit;
+      when None:
+        null;
+    end case;
+
     if Found.UnitName in IndexedUnits then
       const Entry: IndexedUnit := IndexedUnits[Found.UnitName];
       return MatchRoutineObject(
@@ -543,6 +1002,16 @@ begin
       if ScopedName in Entry.ByName then
         const RoutineIdx: int64 := Entry.ByName[ScopedName];
         if RoutineIdx >= 0 then
+          const FoundRef: GenericRoutineRef := GenericRoutineRef(
+            UnitName := UnitName, RoutineIndex := RoutineIdx
+          );
+          case ResolveBundleClosure(FoundRef, SigKey) of
+            when Some(const DirectHit: Lower.PrebuiltHit):
+              return DirectHit;
+            when None:
+              null;
+          end case;
+
           const Hit: Lower.PrebuiltHit := MatchRoutineObject(
             Entry.Bundle,
             Entry.Bundle.Routines[RoutineIdx],
@@ -683,11 +1152,7 @@ public procedure PrepareDev(
 begin
   Active := Candidates();
   ActiveParallel := false;
-  PreloadedUnits := [:];
-  IndexedUnits := [:];
-  IndexedGenerics := [:];
-  AllLocalLoaded := false;
-  AllStandardLoaded := false;
+  ResetLookupState();
   FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   const ObjDir: string := Directory(EntryPath, Project);
@@ -747,6 +1212,7 @@ begin
   Active.Local := ArrayList.Finish(Local);
   if (Active.Standard.Length() > 0) or (Active.Local.Length() > 0) then
     Lower.UsePrebuilt(LookupPrebuilt);
+    Lower.UsePrebuiltReject(ResetVerified);
   end if;
 end procedure;
 
@@ -841,11 +1307,7 @@ begin
   const Preloaded: dict of string to boolean := PreloadedUnits;
   Active := Candidates();
   ActiveParallel := false;
-  PreloadedUnits := [:];
-  IndexedUnits := [:];
-  IndexedGenerics := [:];
-  AllLocalLoaded := false;
-  AllStandardLoaded := false;
+  ResetLookupState();
   FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   if Prog.Optimize or Prog.Debugging or ((Units.Standard.Length() = 0) and (Units.Local.Length() =

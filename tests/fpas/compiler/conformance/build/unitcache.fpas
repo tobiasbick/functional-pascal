@@ -1056,5 +1056,121 @@ begin
   Harness.Run(Home, 'warm.exe', [], 0, '2:1'#10, []);
 end procedure;
 
+@Test.Fact
+procedure SkipsCleanChainLoweringViaBundleManifestAndRelinksDirtyLeaf();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Leaf","Mid"],"exports":["Leaf","Mid"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'leaf.fpas',
+    'unit Leaf;'#10
+    'type Box of T = record'#10
+    '  public Value: T;'#10
+    '  public function Get(Self: Box of T): T; begin return Self.Value; end function;'#10
+    'end record;'#10
+    'function Base(): int64; begin return 10; end function;'#10
+    'public function Compute(Delta: int64): int64;'#10
+    'begin'#10
+    '  const B: Box of int64 := Box(Value := Base() + Delta);'#10
+    '  return B.Get();'#10
+    'end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'mid.fpas',
+    'unit Mid;'#10
+    'uses Leaf as L;'#10
+    'public function Run(Delta: int64): int64;'#10
+    'begin return L.Compute(Delta) * 2; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Std.Console as Console; uses Mid as M;'#10
+    'begin Console.WriteLn($"{M.Run(3)}"); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'cold.exe'], 0
+  );
+  Harness.Run(Home, 'cold.exe', [], 0, '26'#10, []);
+
+  const Warm: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'cache', 'app.fpasproj', 'warm.exe'], 0
+  );
+  Assert.ContainsText(
+    '"native.routine.reused","command":"build","name":"Mid.Run"',
+    Warm.Diagnostic
+  );
+  Assert.ContainsText(
+    '"native.routine.reused","command":"build","name":"Leaf.Compute"',
+    Warm.Diagnostic
+  );
+  Harness.Run(Home, 'warm.exe', [], 0, '26'#10, []);
+
+  const CacheDir: string := Harness.Join(Home, 'cache');
+  const LeafPkgPath: string := Artifacts.LocationFor(
+    CacheDir, Harness.Join(Home, 'leaf.fpas'), FpUnit.Extension
+  );
+  const MidPkgPath: string := Artifacts.LocationFor(
+    CacheDir, Harness.Join(Home, 'mid.fpas'), FpUnit.Extension
+  );
+  const LeafColdDigest: string := UnitObject.Decode(
+    FpUnit.SliceSection(
+      FpUnit.OpenHeader(File.ReadBytes(LeafPkgPath).Unwrap()).Unwrap(), FpUnit.SectionCode
+    ).Unwrap()
+  ).Unwrap().Digest;
+  const MidColdDigest: string := UnitObject.Decode(
+    FpUnit.SliceSection(
+      FpUnit.OpenHeader(File.ReadBytes(MidPkgPath).Unwrap()).Unwrap(), FpUnit.SectionCode
+    ).Unwrap()
+  ).Unwrap().Digest;
+
+  // Edit only Leaf's private helper body: Mid stays clean and reuses its bundle object.
+  Harness.Write(
+    Home, 'leaf.fpas',
+    'unit Leaf;'#10
+    'type Box of T = record'#10
+    '  public Value: T;'#10
+    '  public function Get(Self: Box of T): T; begin return Self.Value; end function;'#10
+    'end record;'#10
+    'function Base(): int64; begin return 20; end function;'#10
+    'public function Compute(Delta: int64): int64;'#10
+    'begin'#10
+    '  const B: Box of int64 := Box(Value := Base() + Delta);'#10
+    '  return B.Get();'#10
+    'end function;'#10
+    'end unit;'#10
+  );
+  const Edited: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'cache', 'app.fpasproj', 'edited.exe'], 0
+  );
+  Assert.ContainsText(
+    '"native.routine.reused","command":"build","name":"Mid.Run"',
+    Edited.Diagnostic
+  );
+  const LeafEditedDigest: string := UnitObject.Decode(
+    FpUnit.SliceSection(
+      FpUnit.OpenHeader(File.ReadBytes(LeafPkgPath).Unwrap()).Unwrap(), FpUnit.SectionCode
+    ).Unwrap()
+  ).Unwrap().Digest;
+  const MidEditedDigest: string := UnitObject.Decode(
+    FpUnit.SliceSection(
+      FpUnit.OpenHeader(File.ReadBytes(MidPkgPath).Unwrap()).Unwrap(), FpUnit.SectionCode
+    ).Unwrap()
+  ).Unwrap().Digest;
+  Assert.IsTrue(LeafEditedDigest <> LeafColdDigest);
+  Assert.Equal(MidColdDigest, MidEditedDigest);
+  Harness.Run(Home, 'edited.exe', [], 0, '46'#10, []);
+end procedure;
+
 end unit;
 

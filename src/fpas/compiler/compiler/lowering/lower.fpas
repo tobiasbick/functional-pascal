@@ -140,6 +140,12 @@ begin
   Prebuilt.Use(Hook);
 end procedure;
 
+// Install a dev-mode callback invoked when a direct-manifest prebuilt hit falls back to lowering.
+public procedure UsePrebuiltReject(Hook: escaping procedure());
+begin
+  Prebuilt.UseReject(Hook);
+end procedure;
+
 // Disable the dev-mode prebuilt routine lookup callback.
 public procedure ClearPrebuilt();
 begin

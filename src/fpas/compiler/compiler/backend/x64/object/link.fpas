@@ -18,6 +18,22 @@ uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Runtime.Memory as Mem;
 
+// Public relocation kind constants mirroring Compiler.Backend.Code.Target*.
+public const LinkFunction: uint64 := Code.TargetFunction;
+public const LinkImport: uint64 := Code.TargetImport;
+public const LinkData: uint64 := Code.TargetData;
+public const LinkCallback: uint64 := Code.TargetCallback;
+public const LinkSymbolCache: uint64 := Code.TargetSymbolCache;
+public const LinkGlobalData: uint64 := Code.TargetGlobalData;
+public const LinkRuntimeData: uint64 := Code.TargetRuntimeData;
+public const LinkTypeTable: uint64 := Code.TargetTypeTable;
+public const LinkTypeSelector: uint64 := Code.TargetTypeSelector;
+public const LinkString: uint64 := Code.TargetString;
+public const LinkExecutionCells: uint64 := Code.TargetExecutionCells;
+public const LinkTypeId32: uint64 := Code.TargetTypeId32;
+public const LinkTrap: uint64 := Code.TargetTrap;
+public const LinkCLibrary: uint64 := Code.TargetCLibrary;
+
 type RoutineRef = record
   public BundleIndex: int64;
   public RoutineIndex: int64;

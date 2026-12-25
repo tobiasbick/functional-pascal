@@ -106,6 +106,28 @@ Done when: a W0 build of both target projects links from manifests and the execu
 
 ## Step A3: Skip lowering of clean units
 
+Status: **Step A3-a done on Windows x86-64** (bundle-first cutoff and lazy manifest strings; Linux x86-64 verification pending). Step A3-b (skip `Declarations.CompileDeclarations` for clean units) remains.
+
+Step A3-a implemented:
+
+- Added `DirectManifest` fast path and `UseReject` fallback hook in [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas) and [lower.fpas](../../../src/fpas/compiler/compiler/lowering/lower.fpas).
+- Added transactional bundle-closure verification (`ResolveBundleClosure`) in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) with public `Link*` constants in [link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas).
+- Made `SeedStrings` lazy in [manifest.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/manifest.fpas) and preserved `Archive.Selected.Texts` as the trailing slice of `Prog.Strings`.
+- Added `SkipsCleanChainLoweringViaBundleManifestAndRelinksDirtyLeaf` in [unitcache.fpas](../../../tests/fpas/compiler/conformance/build/unitcache.fpas).
+
+Verified on Windows x86-64 (`verify.cmd quick` 60/60 in `37,328 ms`, `UnitObjectManifest` 2/2, `FpUnit` 3/3, `UnitCache` 23/23, `Generics` 50/50, `Toolchain.Cache` 6/6, cached standalone `globals.fpas`, `resources.fpas`, `recursive_types.fpas`, `generics.fpas`).
+
+`edit-loop-bench.exe --runs 3` post-A3a vs post-A2:
+
+- `gui-gallery` W0: median wall `4,434 ms` -> `4,050 ms` (`3,779..4,052`), `Finish` `1,562` -> `594 ms` (-62.0%), `Lower` `407` -> `1,375 ms`.
+- `gui-gallery` W1: median wall `6,094 ms` -> `4,654 ms` (`4,034..5,525`), `Finish` `2,922` -> `703 ms` (-75.9%), `Lower` `437` -> `1,047 ms`.
+- `fpas` W0 (531 units): median wall `6,974 ms` -> `6,276 ms` (`5,727..10,230`), `Finish` `1,922` -> `812 ms` (-57.8%), `Lower` `781` -> `1,531 ms`.
+- `fpas` W1 (531 units): median wall `7,544 ms` -> `6,333 ms` (`6,102..8,055`), `Finish` `3,594` -> `1,297 ms` (-63.9%), `Lower` `734` -> `2,094 ms`.
+- `fpas` W2 (531 units): median wall `9,493 ms` -> `7,347 ms` (`6,176..7,484`), `Finish` `4,047` -> `1,735 ms` (-57.1%), `Lower` `797` -> `2,484 ms`.
+- `fpas` W3 (531 units): median wall `8,848 ms` -> `6,887 ms` (`6,423..6,938`), `Finish` `4,578` -> `1,469 ms` (-67.9%), `Lower` `1,422` -> `2,375 ms`.
+
+Remaining work (Step A3-b):
+
 1. Lower only dirty units and `$program`.
 2. Import declarations of clean units on demand from the semantic interface: routine signatures, record layouts, enum variants, and globals.
 3. Start reachability at the entry routine. Follow symbolic links across cached bundles and new routines.

@@ -3,10 +3,12 @@
 unit Compiler.Backend.X64.Object.Manifest;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Backend.Code as Code;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
@@ -30,6 +32,7 @@ type Materializer = record
   public Index: ManifestIndex := ManifestIndex();
   public TypeKeyCache: dict of uint64 to string := [:];
   public StringIds: dict of string to uint64 := [:];
+  public StringsSeeded: boolean := false;
   public TypeByKey: dict of string to uint64 := [:];
   public GlobalByKey: dict of string to uint64 := [:];
   public CLibByKey: dict of string to uint64 := [:];
@@ -216,7 +219,13 @@ end function;
 
 procedure SeedStrings(Prog: Program.Module; var State: Materializer);
 begin
-  for I: int64 := 0 to Prog.Strings.Length() - 1 do
+  if State.StringsSeeded then
+    return;
+  end if;
+
+  State.StringsSeeded := true;
+  const Limit: int64 := cast State.BaseStrings as int64;
+  for I: int64 := 0 to Limit - 1 do
     case Utf8.Decode(Prog.Strings[I]) of
       when Ok(const Text: string):
         if not (Text in State.StringIds) then
@@ -227,15 +236,19 @@ begin
     end case;
   end for;
 
-  if Prog.Strings.Length() = 0 then
+  if Limit = 0 then
     const EmptyBytes: array of uint8 := [];
     ArrayList.Append(var State.NewStrings, EmptyBytes);
     State.StringIds[''] := cast 0 as uint64;
   end if;
 end procedure;
 
-function EnsureString(var State: Materializer; Text: string): uint64;
+function EnsureString(Prog: Program.Module; var State: Materializer; Text: string): uint64;
 begin
+  if not State.StringsSeeded then
+    SeedStrings(Prog, var State);
+  end if;
+
   if Text in State.StringIds then
     return State.StringIds[Text];
   end if;
@@ -246,7 +259,11 @@ begin
   return Id;
 end function;
 
-function EnsureStrings(var State: Materializer; Texts: array of string): array of uint64;
+function EnsureStrings(
+  Prog: Program.Module;
+  var State: Materializer;
+  Texts: array of string
+): array of uint64;
 begin
   if Texts.Length() = 0 then
     return [];
@@ -254,7 +271,7 @@ begin
 
   var Ids: array of uint64 := array.CreateFilled(Texts.Length(), cast 0 as uint64);
   for I: int64 := 0 to Texts.Length() - 1 do
-    Ids[I] := EnsureString(var State, Texts[I]);
+    Ids[I] := EnsureString(Prog, var State, Texts[I]);
   end for;
 
   return Ids;
@@ -325,7 +342,7 @@ begin
   );
   // Register before recursing into signature and generic argument types.
   State.RoutineByKey[Name] := Slot;
-  const NameId: uint64 := EnsureString(var State, Name);
+  const NameId: uint64 := EnsureString(Prog, var State, Name);
   const SigId: uint64 := try EnsureType(var State, var Prog, Obj.SignatureKey);
   const LocalSlot: int64 := cast (Slot - State.BaseRoutines) as int64;
   ArrayList.Set(
@@ -388,9 +405,9 @@ begin
   var Desc: Program.TypeDesc := Program.TypeDesc(
     Kind := Mt.Kind,
     Name := if Mt.Name <> '' then
-      EnsureString(var State, Mt.Name)
+      EnsureString(Prog, var State, Mt.Name)
     else
-      EnsureString(var State, '')
+      EnsureString(Prog, var State, '')
     end if,
     Owns := Mt.Owns
   );
@@ -404,7 +421,7 @@ begin
       Desc.Low := Mt.Low;
       Desc.High := Mt.High;
     when Program.KindRecord:
-      Desc.FieldNames := EnsureStrings(var State, Mt.FieldNames);
+      Desc.FieldNames := EnsureStrings(Prog, var State, Mt.FieldNames);
       var FieldTypes: array of uint64 := if Mt.FieldTypes.Length() > 0 then
         array.CreateFilled(Mt.FieldTypes.Length(), cast 0 as uint64)
       else
@@ -439,9 +456,9 @@ begin
         end for;
 
         Variants[I] := Program.VariantDesc(
-          Name := EnsureString(var State, Mv.Name),
+          Name := EnsureString(Prog, var State, Mv.Name),
           Ordinal := Mv.Ordinal,
-          FieldNames := EnsureStrings(var State, Mv.FieldNames),
+          FieldNames := EnsureStrings(Prog, var State, Mv.FieldNames),
           FieldTypes := VarTypes
         );
       end for;
@@ -534,7 +551,7 @@ begin
 
   const TypeId: uint64 := try EnsureType(var State, var Prog, Mg.TypeKey);
   const InitSlot: uint64 := try EnsureRoutine(var State, var Prog, Mg.InitializerName);
-  const NameId: uint64 := EnsureString(var State, Mg.Name);
+  const NameId: uint64 := EnsureString(Prog, var State, Mg.Name);
   const GlobalIdx: uint64 := State.BaseGlobals + cast ArrayList.Length(State.NewGlobals) as uint64;
   ArrayList.Append(
     var State.NewGlobals,
@@ -549,7 +566,11 @@ begin
   return Ok(GlobalIdx);
 end function;
 
-function EnsureCLibrary(var State: Materializer; Key: string): result of (uint64, string);
+function EnsureCLibrary(
+  Prog: Program.Module;
+  var State: Materializer;
+  Key: string
+): result of (uint64, string);
 begin
   if Key in State.CLibByKey then
     return Ok(State.CLibByKey[Key]);
@@ -560,8 +581,8 @@ begin
   end if;
 
   const Lib: UnitObject.ManifestCLibrary := State.Index.CLibsByKey[Key];
-  const NameId: uint64 := EnsureString(var State, Lib.Name);
-  const FileIds: array of uint64 := EnsureStrings(var State, Lib.Files);
+  const NameId: uint64 := EnsureString(Prog, var State, Lib.Name);
+  const FileIds: array of uint64 := EnsureStrings(Prog, var State, Lib.Files);
   const LibIdx: uint64 := State.BaseCLibs + cast ArrayList.Length(State.NewCLibs) as uint64;
   ArrayList.Append(
     var State.NewCLibs,
@@ -590,9 +611,9 @@ begin
   end if;
 
   const Row: UnitObject.ManifestCImport := State.Index.CImportsByKey[Key];
-  const LibIdx: uint64 := try EnsureCLibrary(var State, Row.LibraryKey);
+  const LibIdx: uint64 := try EnsureCLibrary(Prog, var State, Row.LibraryKey);
   const SigId: uint64 := try EnsureType(var State, var Prog, Row.SignatureKey);
-  const NameId: uint64 := EnsureString(var State, Row.Name);
+  const NameId: uint64 := EnsureString(Prog, var State, Row.Name);
   const ImportIdx: uint64 := State.BaseCImports + cast ArrayList.Length(
     State.NewCImports
   ) as uint64;
@@ -611,7 +632,6 @@ end function;
 
 procedure SeedProgramTables(Prog: Program.Module; var State: Materializer);
 begin
-  SeedStrings(Prog, var State);
   for P: int64 := 0 to cast Program.FirstDescriptor as int64 - 1 do
     State.TypeByKey[
       UnitObject.TypeKeyCached(Prog, cast P as uint64, var State.TypeKeyCache)
@@ -683,11 +703,17 @@ begin
 
   var TypeKeyCache: dict of uint64 to string := [:];
   const Index: ManifestIndex := BuildIndex(Prog, Bundles, var TypeKeyCache);
+  const TailCount: int64 := Archive.Selected.Texts.Length();
+  const AppStringsLen: int64 := if (TailCount > 0) and (TailCount <= Prog.Strings.Length()) then
+    Prog.Strings.Length() - TailCount
+  else
+    Prog.Strings.Length()
+  end if;
   var State: Materializer := Materializer(
     Bundles := Bundles,
     Index := Index,
     TypeKeyCache := TypeKeyCache,
-    BaseStrings := cast Prog.Strings.Length() as uint64,
+    BaseStrings := cast AppStringsLen as uint64,
     BaseTypes := cast Prog.Types.Length() as uint64,
     BaseGlobals := cast Prog.Globals.Length() as uint64,
     BaseCLibs := cast Prog.CLibraries.Length() as uint64,
@@ -782,7 +808,7 @@ begin
             end if;
           when Code.TargetCLibrary:
             if (LinkRef >= 0) and (LinkRef < Bundle.CLibraries.Length()) then
-              case EnsureCLibrary(var State, Bundle.CLibraries[LinkRef]) of
+              case EnsureCLibrary(Prog, var State, Bundle.CLibraries[LinkRef]) of
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
@@ -797,7 +823,15 @@ begin
   end while;
 
   if ArrayList.Length(State.NewStrings) > 0 then
-    Prog.Strings := Prog.Strings + ArrayList.Finish(State.NewStrings);
+    const Added: array of array of uint8 := ArrayList.Finish(State.NewStrings);
+    const SplitAt: int64 := cast State.BaseStrings as int64;
+    // Preserve Archive.Selected.Texts as the trailing slice expected by ArchiveLink.Emit.
+    if SplitAt < Prog.Strings.Length() then
+      Prog.Strings := Arrays.Slice(Prog.Strings, 0, SplitAt) + Added +
+        Arrays.Slice(Prog.Strings, SplitAt, Prog.Strings.Length() - SplitAt);
+    else
+      Prog.Strings := Prog.Strings + Added;
+    end if;
   end if;
 
   if ArrayList.Length(State.NewTypes) > 0 then

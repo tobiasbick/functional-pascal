@@ -23,32 +23,32 @@ Measure each scenario for `apps/gui-gallery/gui-gallery.fpasproj` (294 units) an
 
 ## Measured state
 
-Windows x86-64, published compiler after Step A1, isolated `--cache-dir`, `--runs 3` median (`min..max`):
+Windows x86-64, published compiler after Step A3-a, isolated `--cache-dir`, `--runs 3` median (`min..max`):
 
-| Scenario | `gui-gallery` (294 units) | `fpas.fpasproj` (530 units) |
+| Scenario | `gui-gallery` (294 units) | `fpas.fpasproj` (531 units) |
 | --- | ---: | ---: |
 | No-op with build receipt (pre-A1) | `197 ms` | `318 ms` |
-| W0 | `3,624 ms` (`3,585..3,745`) | `6,356 ms` (`5,484..7,213`) |
-| W1 | `4,898 ms` (`4,830..5,630`) | `7,060 ms` (`6,997..7,677`) |
-| W2 | `16,648 ms` (`16,316..16,982`) | `7,478 ms` (`7,060..10,133`) |
-| W3 | `15,193 ms` (`15,180..16,289`) | `7,450 ms` (`7,201..8,815`) |
-| C0 | `19,640 ms` (`19,559..20,116`) | `39,221 ms` (`36,748..42,361`) |
+| W0 | `4,050 ms` (`3,779..4,052`) | `6,276 ms` (`5,727..10,230`) |
+| W1 | `4,654 ms` (`4,034..5,525`) | `6,333 ms` (`6,102..8,055`) |
+| W2 | `17,189 ms` (`16,858..17,774`) | `7,347 ms` (`6,176..7,484`) |
+| W3 | `15,300 ms` (`15,152..16,282`) | `6,887 ms` (`6,423..6,938`) |
+| C0 | `38,169 ms` (`18,663..39,774`) | `39,558 ms` (`38,851..41,270`) |
 | `fpas check fpas.workspace` (57 projects, cold, pre-A1) | — | `29,703 ms` |
 
 Edit-loop phase breakdown from [edit-loop-bench](../../../tools/edit-loop-bench/main.fpas) (file-redirected `--progress=jsonl` run, `atMs` deltas):
 
 | Target | Scenario | `Startup+read` | `Check+reuse` | `Flow+save` | `Lower` | `Finish` | `Backend` | Units `chk/reuse` | Routines `reuse/total` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gui-gallery` | C0 | `797 ms` | `968 ms` | `4,829 ms` | `421 ms` | `12,016 ms` | `1,000 ms` | `122/172` | `10,402/10,454` |
-| `gui-gallery` | W0 | `735 ms` | `547 ms` | `46 ms` | `375 ms` | `1,500 ms` | `1,188 ms` | `0/294` | `10,402/10,454` |
-| `gui-gallery` | W1 | `656 ms` | `453 ms` | `141 ms` | `296 ms` | `2,672 ms` | `922 ms` | `1/293` | `10,402/10,454` |
-| `gui-gallery` | W2 | `656 ms` | `469 ms` | `4,375 ms` | `406 ms` | `10,313 ms` | `969 ms` | `1/293` | `10,402/10,454` |
-| `gui-gallery` | W3 | `657 ms` | `468 ms` | `3,282 ms` | `343 ms` | `10,922 ms` | `1,297 ms` | `4/290` | `10,402/10,454` |
-| `fpas` | C0 | `2,657 ms` | `5,187 ms` | `11,859 ms` | `563 ms` | `15,797 ms` | `1,094 ms` | `474/56` | `10,492/10,572` |
-| `fpas` | W0 | `1,172 ms` | `672 ms` | `94 ms` | `578 ms` | `1,844 ms` | `1,031 ms` | `0/530` | `10,492/10,572` |
-| `fpas` | W1 | `1,188 ms` | `687 ms` | `234 ms` | `579 ms` | `3,718 ms` | `1,141 ms` | `1/529` | `10,492/10,572` |
-| `fpas` | W2 | `1,172 ms` | `1,203 ms` | `313 ms` | `812 ms` | `4,391 ms` | `1,015 ms` | `1/529` | `10,492/10,572` |
-| `fpas` | W3 | `1,156 ms` | `719 ms` | `281 ms` | `609 ms` | `4,063 ms` | `1,093 ms` | `3/527` | `10,492/10,572` |
+| `gui-gallery` | C0 | `812 ms` | `906 ms` | `6,907 ms` | `687 ms` | `22,531 ms` | `1,532 ms` | `122/172` | `10,402/10,454` |
+| `gui-gallery` | W0 | `657 ms` | `609 ms` | `47 ms` | `1,375 ms` | `594 ms` | `1,093 ms` | `0/294` | `10,402/10,454` |
+| `gui-gallery` | W1 | `641 ms` | `437 ms` | `125 ms` | `1,047 ms` | `703 ms` | `1,235 ms` | `1/293` | `10,402/10,454` |
+| `gui-gallery` | W2 | `641 ms` | `453 ms` | `3,359 ms` | `1,047 ms` | `10,484 ms` | `1,422 ms` | `1/293` | `9,661/10,454` |
+| `gui-gallery` | W3 | `657 ms` | `593 ms` | `3,422 ms` | `875 ms` | `9,235 ms` | `1,281 ms` | `4/290` | `9,661/10,454` |
+| `fpas` | C0 | `2,734 ms` | `4,703 ms` | `10,609 ms` | `469 ms` | `15,516 ms` | `1,297 ms` | `475/56` | `10,739/10,821` |
+| `fpas` | W0 | `1,171 ms` | `735 ms` | `94 ms` | `1,531 ms` | `812 ms` | `1,344 ms` | `0/531` | `10,739/10,821` |
+| `fpas` | W1 | `1,235 ms` | `1,265 ms` | `297 ms` | `2,094 ms` | `1,297 ms` | `1,484 ms` | `1/530` | `10,739/10,821` |
+| `fpas` | W2 | `1,188 ms` | `953 ms` | `250 ms` | `2,484 ms` | `1,735 ms` | `1,953 ms` | `1/530` | `10,738/10,821` |
+| `fpas` | W3 | `1,234 ms` | `1,172 ms` | `359 ms` | `2,375 ms` | `1,469 ms` | `1,453 ms` | `3/528` | `10,738/10,821` |
 
 The backend reuses 99.5 percent (`gui-gallery`) and 99.2 percent (`fpas.fpasproj`) of the routines from cached unit objects.
 `gui-gallery` W2 edits `src/shared/sections.fpas`, which exports generic functions, so importers still re-validate its instantiations.
@@ -83,7 +83,7 @@ Work in this order:
 2. Stop invalidation cascades for body edits: Step A1 with the [semantic boundary](unit-boundary.md) (done on Windows).
 3. Apply the Step 3 type interning and `Generics.Substitute` pass (done on Windows; `gui-gallery` allocations `-5.9%`, `fpas` `activeMs` `-4.6%`).
 4. Fix the exact-mode `fpas profile self` timeout (`FP0002`) (done on Windows; exact top lists recorded in [compiler-memory.md](compiler-memory.md)).
-5. Continue Track A (Steps A2 to A6: unit-level linking) and Track B (Steps B1 to B3: flat tables, wider caller storage, and a value-record proposal if needed).
+5. Continue Track A (Step A2 done, Step A3-a done; Steps A3-b to A6 remain) and Track B (Steps B1 to B3: flat tables, wider caller storage, and a value-record proposal if needed).
 
 After each step, record the new numbers in the plan of the track and in the tables on this page.
 

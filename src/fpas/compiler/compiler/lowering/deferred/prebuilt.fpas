@@ -27,6 +27,8 @@ uses Compiler.Ssa.Program as Program;
 public type PrebuiltHit = record
   // True when a matching prebuilt RoutineObject was found.
   public Matched: boolean := false;
+  // True when the bundle manifest closure was already verified so lowering can skip scalar checks.
+  public DirectManifest: boolean := false;
   // Canonical signature key recorded on the matched RoutineObject.
   public SigKey: string := '';
   // Canonical names of routines referenced by TargetFunction or TargetCallback links.
@@ -49,11 +51,17 @@ begin
   return PrebuiltHit();
 end function;
 
+procedure NoOpReject();
+begin
+  null;
+end procedure;
+
 var LookupHook: function(
   UnitName: string;
   ScopedName: string;
   SigKey: string
 ): PrebuiltHit := NoOpPrebuilt;
+var RejectHook: procedure() := NoOpReject;
 var HookActive: boolean := false;
 
 var LiveTypeKeyCache: dict of int64 to string := [:];
@@ -78,10 +86,17 @@ begin
   HookActive := true;
 end procedure;
 
+// Install a dev-mode callback notified when a direct-manifest hit falls back to SSA lowering.
+public procedure UseReject(Hook: escaping procedure());
+begin
+  RejectHook := Hook;
+end procedure;
+
 // Disable the dev-mode prebuilt routine lookup callback.
 public procedure Clear();
 begin
   LookupHook := NoOpPrebuilt;
+  RejectHook := NoOpReject;
   HookActive := false;
 end procedure;
 
@@ -918,7 +933,37 @@ function VerifyAndFinish(
   Hit: PrebuiltHit
 ): option of array of int64;
 begin
-  if not Hit.Matched or not CheckHitScalars(Hit) then
+  if not Hit.Matched then
+    return None;
+  end if;
+
+  if Hit.DirectManifest then
+    if Hit.CalledRoutines.Length() = 0 then
+      ImageRoutines.FinishPrebuiltAt(Slot, DisplayName.ToUtf8Bytes(), Signature, CaptureCount);
+      return Some([]);
+    end if;
+
+    var DirectCallees: ArrayList.Buffer of int64 := ArrayList.Empty();
+    ArrayList.Reserve(var DirectCallees, Hit.CalledRoutines.Length());
+    for CalleeName: string in Hit.CalledRoutines do
+      if CalleeName = EnclosingKey then
+        continue;
+      end if;
+
+      const CalleeSlot: int64 := EnsureLiveRoutine(CalleeName);
+      if CalleeSlot < 0 then
+        RejectHook();
+        return None;
+      end if;
+
+      ArrayList.Append(var DirectCallees, CalleeSlot);
+    end for;
+
+    ImageRoutines.FinishPrebuiltAt(Slot, DisplayName.ToUtf8Bytes(), Signature, CaptureCount);
+    return Some(ArrayList.Finish(DirectCallees));
+  end if;
+
+  if not CheckHitScalars(Hit) then
     return None;
   end if;
 

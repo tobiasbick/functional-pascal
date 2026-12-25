@@ -12,6 +12,8 @@ uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Trace as Trace;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Runtime.Memory as Mem;
@@ -69,6 +71,57 @@ begin
   ArrayList.Append(var Bundles, Bundle);
 end procedure;
 
+function ProgramUsesParallel(Prog: Program.Module): boolean;
+begin
+  if Prog.Graphs.Length() > 0 then
+    return true;
+  end if;
+
+  for Routine: Program.Routine in Prog.Routines do
+    if Routine.Runtime or Routine.Omitted or Routine.Prebuilt then
+      continue;
+    end if;
+
+    for Body: Ssa.Block in Routine.Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel] then
+          return true;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+procedure BuildBundleIndex(ModeReject: int64);
+begin
+  ByName := [:];
+  for B: int64 := 0 to ArrayList.Length(Bundles) - 1 do
+    const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, B);
+    for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+      const Name: string := Bundle.Routines[I].Name;
+      if Name in ByName then
+        if not Strings.StartsWith(Name, 'g:') then
+          ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
+        else
+          const Prev: RoutineRef := ByName[Name];
+          const PrevFlags: int64 := ArrayList.Get(
+            Bundles, Prev.BundleIndex
+          ).Routines[Prev.RoutineIndex].Flags;
+          if ((PrevFlags and ModeReject) <> 0)
+            and ((Bundle.Routines[I].Flags and ModeReject) = 0)
+          then
+            ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
+          end if;
+        end if;
+      else
+        ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
+      end if;
+    end for;
+  end for;
+end procedure;
+
 // Index the active program's unique routine names before linking.
 // Canonical type, global, C import, and C library keys are indexed lazily on first lookup.
 public procedure IndexProgram(Prog: Program.Module);
@@ -90,20 +143,6 @@ begin
     return;
   end if;
 
-  for B: int64 := 0 to ArrayList.Length(Bundles) - 1 do
-    const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, B);
-    for I: int64 := 0 to Bundle.Routines.Length() - 1 do
-      const Name: string := Bundle.Routines[I].Name;
-      if Name in ByName then
-        if not Strings.StartsWith(Name, 'g:') then
-          ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
-        end if;
-      else
-        ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-      end if;
-    end for;
-  end for;
-
   ProgRoutineNames := array.CreateFilled(Prog.Routines.Length(), '');
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
     const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
@@ -118,6 +157,35 @@ begin
       ProgRoutines[Name] := cast I as uint64;
     end if;
   end for;
+
+  const ParallelProgram: boolean := ProgramUsesParallel(Prog);
+  const FirstReject: int64 := if ParallelProgram then
+    UnitObject.FlagSerialOnly
+  else
+    UnitObject.FlagNoTailCalls
+  end if;
+  BuildBundleIndex(FirstReject);
+  if not ParallelProgram then
+    for I: int64 := 0 to Prog.Routines.Length() - 1 do
+      if not Prog.Routines[I].Prebuilt then
+        continue;
+      end if;
+
+      const Name: string := ProgRoutineNames[I];
+      if (Name <> '') and (Name in ByName) then
+        const Ref: RoutineRef := ByName[Name];
+        if Ref.BundleIndex >= 0 then
+          const Flags: int64 := ArrayList.Get(
+            Bundles, Ref.BundleIndex
+          ).Routines[Ref.RoutineIndex].Flags;
+          if (Flags and UnitObject.FlagNoTailCalls) <> 0 then
+            BuildBundleIndex(UnitObject.FlagSerialOnly);
+            break;
+          end if;
+        end if;
+      end if;
+    end for;
+  end if;
 end procedure;
 
 function ResolveRoutineName(Name: string): uint64;

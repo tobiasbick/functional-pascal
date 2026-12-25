@@ -183,6 +183,10 @@ begin
         Flags := Flags or GlobalPlaces;
       end if;
 
+      if (Info.Flags and UnitObject.FlagNoTailCalls) <> 0 then
+        Flags := Flags or ParallelWork;
+      end if;
+
       if (Info.Flags and UnitObject.FlagHasForeignCall) <> 0 then
         Code.Put(State, Code.ApplicationForeignCalls, cast 1 as uint64);
       end if;

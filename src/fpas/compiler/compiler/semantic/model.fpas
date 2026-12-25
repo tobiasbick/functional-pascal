@@ -285,6 +285,9 @@ public type UnitSemantics = record
   // True when generic instance checks, entry checks, and return-flow validation succeeded for this
   // unit and all of its imports.
   public FlowValidated: boolean := false;
+  // True when this unit contains parallel blocks, array.GenerateParallel, or imports
+  // Std.Execution.Native / Std.Memory.Native. Cached in the interface summary for lazy units.
+  public HasParallel: boolean := false;
   // Local ordinals in Symbols for routines proven able to return or fall through.
   public ReturnFacts: array of int64 := [];
   // Number of interface symbols registered before body checking.

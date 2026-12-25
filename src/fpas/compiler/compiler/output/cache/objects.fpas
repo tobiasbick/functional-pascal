@@ -52,6 +52,7 @@ type Candidates = record
 end record;
 
 var Active: Candidates := Candidates();
+var ActiveParallel: boolean := false;
 var PreloadedUnits: dict of string to boolean := [:];
 var IndexedUnits: dict of string to IndexedUnit := [:];
 var IndexedGenerics: dict of string to GenericRoutineRef := [:];
@@ -96,18 +97,30 @@ begin
   return '';
 end function;
 
+function ActiveModeReject(): int64;
+begin
+  if ActiveParallel then
+    return UnitObject.FlagGlobalPlacesOff or UnitObject.FlagSerialOnly;
+  end if;
+
+  return UnitObject.FlagGlobalPlacesOff or UnitObject.FlagNoTailCalls;
+end function;
+
 function IndexBundle(UnitName: string; Bundle: UnitObject.Bundle): IndexedUnit;
 begin
+  const Reject: int64 := ActiveModeReject();
   var Map: dict of string to int64 := [:];
   for I: int64 := 0 to Bundle.Routines.Length() - 1 do
     const Name: string := Bundle.Routines[I].Name;
     if Strings.StartsWith(Name, 'g:') then
-      if not (Name in Map) then
-        Map[Name] := I;
-      end if;
+      if (Bundle.Routines[I].Flags and Reject) = 0 then
+        if not (Name in Map) then
+          Map[Name] := I;
+        end if;
 
-      if not (Name in IndexedGenerics) then
-        IndexedGenerics[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := I);
+        if not (Name in IndexedGenerics) then
+          IndexedGenerics[Name] := GenericRoutineRef(UnitName := UnitName, RoutineIndex := I);
+        end if;
       end if;
     elsif Name in Map then
       Map[Name] := -1;
@@ -244,8 +257,7 @@ function MatchRoutineObject(
 ): Lower.PrebuiltHit;
 begin
   if ((SigKey <> '') and (Obj.SigKey <> SigKey))
-    or ((Obj.Flags and (UnitObject.FlagGlobalPlacesOff or UnitObject.FlagSerialOnly
-    or UnitObject.FlagNoTailCalls)) <> 0)
+    or ((Obj.Flags and ActiveModeReject()) <> 0)
   then
     return Lower.PrebuiltHit();
   end if;
@@ -388,6 +400,29 @@ begin
   return false;
 end function;
 
+function WorkspaceHasParallel(World: Model.WorkspaceSemantics): boolean;
+begin
+  for Item: Model.UnitSemantics in World.Units do
+    if Item.HasParallel or (Item.ParallelGroups.Length() > 0) then
+      return true;
+    end if;
+
+    for Call: Model.IndirectCall in Item.IndirectCalls do
+      if Call.CpuOnly then
+        return true;
+      end if;
+    end for;
+
+    for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+      if (Use.UnitName = 'Std.Execution.Native') or (Use.UnitName = 'Std.Memory.Native') then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
 // Collect the checked unit fingerprints in World for the build with StandardRoot.
 // EntryPath and Project select the local cache directory when no CLI/env override is active.
 // Reading sources again here can associate old code with a new file.
@@ -399,6 +434,7 @@ public procedure PrepareDev(
 );
 begin
   Active := Candidates();
+  ActiveParallel := false;
   PreloadedUnits := [:];
   IndexedUnits := [:];
   IndexedGenerics := [:];
@@ -414,6 +450,8 @@ begin
   if Tool.Length() = 0 then
     return;
   end if;
+
+  ActiveParallel := WorkspaceHasParallel(World);
 
   Active.StandardRoot := StandardRoot;
   Active.ArchiveKey := StdArchive.Key(World.StandardDigest, Tool);
@@ -483,7 +521,8 @@ procedure SaveMissingUnits(
   Units: array of UnitStamp;
   Live: dict of string to boolean;
   Preloaded: dict of string to boolean;
-  Prog: SsaProgram.Module
+  Prog: SsaProgram.Module;
+  ForceParallel: boolean
 );
 begin
   var Missing: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
@@ -522,7 +561,7 @@ begin
     Prog,
     ArrayList.Finish(Prefixes),
     ArrayList.Finish(Keys),
-    false
+    ForceParallel
   ) of
     when Ok(const Built: array of UnitObject.Bundle):
       var LastPublished: string := '';
@@ -549,8 +588,10 @@ end procedure;
 public procedure SaveDev(Prog: SsaProgram.Module);
 begin
   const Units: Candidates := Active;
+  const ParallelMode: boolean := ActiveParallel;
   const Preloaded: dict of string to boolean := PreloadedUnits;
   Active := Candidates();
+  ActiveParallel := false;
   PreloadedUnits := [:];
   IndexedUnits := [:];
   IndexedGenerics := [:];
@@ -578,7 +619,7 @@ begin
   end for;
 
   StdArchive.LoadForDev(Units.StandardRoot, Units.ArchiveKey, Needed);
-  SaveMissingUnits(Units.Local, Live, Preloaded, Prog);
+  SaveMissingUnits(Units.Local, Live, Preloaded, Prog, ParallelMode);
 end procedure;
 
 end unit;

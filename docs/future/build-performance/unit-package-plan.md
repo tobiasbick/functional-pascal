@@ -272,6 +272,29 @@ Key conclusion:
 - Updated [unit-objects.md](../../pascal/program-structure/unit-objects.md), [bootstrap.md](../../pascal/program-structure/bootstrap.md), [sdkcache.fpas](../../../tests/fpas/compiler/conformance/build/sdkcache.fpas), and [installedsdk.fpas](../../../tests/native/toolchain/installedsdk.fpas).
 - Published `bin/fpas.exe` (SHA-256 `96c0f5337f112407c76118a72a5e23862908463ee56dbca50bb4028ddb2388e5`) via `verify.cmd quick` (`57/57` checked).
 
+### Step 6a status (parallel-mode-aware prebuilt matching in lowering and `ObjectLink`)
+
+Profiling the remaining non-`Prebuilt` time in `finish` showed that `MatchRoutineObject` in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) unconditionally rejected both `FlagSerialOnly` and `FlagNoTailCalls`. Every routine with a cross-routine tail call missed `Prebuilt` lowering, forcing `SectionBody` decoding and SSA lowering before `ObjectLink` reused the cached object anyway (`660` concrete + `659` generic misses in `fpas.fpasproj`; `1,530` generic + `71` concrete misses in `apps/gui-gallery`).
+
+Changes:
+
+- Added `HasParallel` on `Model.UnitSemantics` ([model.fpas](../../../src/fpas/compiler/compiler/semantic/model.fpas)) and cached it in the interface summary ([summary.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache/summary.fpas), `PayloadVersion` `'18'` in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas), populated in [stdunits.fpas](../../../src/fpas/compiler/compiler/analysis/stdunits.fpas)).
+- Matched `FlagSerialOnly` in serial programs and `FlagNoTailCalls` in parallel programs inside `IndexBundle`, `MatchRoutineObject`, and `SaveMissingUnits` in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas).
+- Selected the mode-matching copy of duplicate generic routines (`g:`) inside `ObjectLink.IndexProgram` ([link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas)) and propagated `FlagNoTailCalls` to `ParallelWork` in [reachability.fpas](../../../src/fpas/compiler/compiler/backend/reachability.fpas).
+- Published `bin/fpas.exe` (SHA-256 `ace56d94f34eee2e19199cc6894b6539970e96f04e9dd12c29a0361874ad0a88`) via `verify.cmd quick` (`57/57` checked).
+
+Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed to bypass the build receipt):
+
+| Metric | Step 0 baseline | After Step 4d | After Step 6a | Change vs Step 4d | Change vs Step 0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `apps/gui-gallery` cold to empty cache | `31,064 ms` | `18,691 ms` | **`17,586 ms`** | `-5.9%` | **`-43.4%`** |
+| `apps/gui-gallery` warm (`--progress=off`) | `8,139 ms` | `5,369 ms` | **`3,718 – 3,784 ms`** | **`-30.8%`** | **`-54.3%`** |
+| `apps/gui-gallery` warm `finish` (`jsonl`) | — | `3,156 ms` | **`1,891 ms`** (`10,355/10,407` reused) | **`-40.1%`** | — |
+| `fpas.fpasproj` warm (`--progress=off`) | `8,989 ms` | `8,578 – 8,742 ms` | **`5,611 ms`** | **`-35.8%`** | **`-37.6%`** |
+| `fpas.fpasproj` warm `finish` (`jsonl`) | — | `4,813 ms` | **`2,172 ms`** (`10,260/10,339` reused) | **`-54.9%`** | — |
+
+Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `TaskFailureReportsTheCallAcrossTemporaryRoots` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

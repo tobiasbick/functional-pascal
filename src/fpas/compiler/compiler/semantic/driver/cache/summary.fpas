@@ -5,13 +5,14 @@ unit Compiler.Semantic.Driver.Cache.Summary;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Wire.Stream as Wire;
 
-// Encode the validation stamp and return facts for Item after successful validation.
+// Encode the validation stamp, return facts, and parallel-use flag for Item after validation.
 public function Encode(Item: Model.UnitSemantics): array of uint8;
 begin
   var Output: Wire.Writer := Wire.Writer();
   if Item.FlowValidated then
     Wire.Frame(var Output, Item.ValidationStamp);
     Wire.Numbers(var Output, Item.ReturnFacts);
+    Wire.Flag(var Output, Item.HasParallel);
   else
     Wire.Frame(var Output, []);
   end if;
@@ -19,7 +20,7 @@ begin
   return Wire.Finish(Output);
 end function;
 
-// Restore a unit's flow-validation status and return-fact ordinals from Data.
+// Restore a unit's flow-validation status, return-fact ordinals, and parallel-use flag from Data.
 // Return false without changing Item for missing, stale or invalid summaries.
 public function Restore(Data: array of uint8; var Item: Model.UnitSemantics): boolean;
 begin
@@ -30,6 +31,7 @@ begin
   end if;
 
   const Facts: array of int64 := Wire.ReadNumbers(var Input);
+  const HasParallel: boolean := Wire.ReadFlag(var Input);
   if not Wire.Done(Input) then
     return false;
   end if;
@@ -47,6 +49,7 @@ begin
 
   Item.FlowValidated := true;
   Item.ReturnFacts := Facts;
+  Item.HasParallel := HasParallel;
   return true;
 end function;
 

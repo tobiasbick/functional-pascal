@@ -35,7 +35,7 @@ uses Compiler.Workspace.Store as Workspace;
 public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '17';
+public const PayloadVersion: string := '18';
 
 type PendingSave = record
   public UnitId: int64;
@@ -523,6 +523,28 @@ begin
   discard Artifacts.SaveBytes(Destination, FpUnit.Encode(Package, false));
 end procedure;
 
+// Report whether Item's checked body or imports can emit parallel SSA operations.
+public function UnitHasParallel(Item: Model.UnitSemantics): boolean;
+begin
+  if Item.HasParallel or (Item.ParallelGroups.Length() > 0) then
+    return true;
+  end if;
+
+  for Call: Model.IndirectCall in Item.IndirectCalls do
+    if Call.CpuOnly then
+      return true;
+    end if;
+  end for;
+
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if (Use.UnitName = 'Std.Execution.Native') or (Use.UnitName = 'Std.Memory.Native') then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
 function AllFlowValidated(State: Model.WorkspaceSemantics): boolean;
 begin
   if State.Problems.Length() > 0 then
@@ -731,6 +753,7 @@ begin
     if Restored then
       Item.PendingLocation := Saved.BodyLocation;
       discard SemanticCache.RestoreSummary(Saved.SummaryBytes, var Item);
+      Item.HasParallel := UnitHasParallel(Item);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       if (Item.Source.Heading.Kind = Nodes.FileKind.UnitFile)
@@ -755,6 +778,7 @@ begin
       Inputs.OnActivity('phase.started', 'Check', Path, Position, Total);
       Driver.CheckSignatures(var State, var Item);
       Driver.CheckBody(var State, var Item);
+      Item.HasParallel := UnitHasParallel(Item);
     end if;
 
     if Cacheable and (Cache.Directory <> '') and Item.Checked
@@ -793,6 +817,14 @@ begin
     Driver.FinishValidation(var State);
     SemanticCache.LoadAllBodies(var State);
     Driver.FinishEffects(var State);
+    for Id: int64 := 0 to State.Units.Length() - 1 do
+      if not State.Units[Id].HasParallel and UnitHasParallel(State.Units[Id]) then
+        var ParallelUnit: Model.UnitSemantics := State.Units[Id];
+        ParallelUnit.HasParallel := true;
+        State.Units[Id] := ParallelUnit;
+      end if;
+    end for;
+
     // Instance and effect checks can fail in any unit. Only a clean pass certifies new summaries.
     const Validated: boolean := Driver.Problems(State, 1).Problems.Length() = 0;
     const ToSave: array of PendingSave := ArrayList.Finish(PendingSaves);

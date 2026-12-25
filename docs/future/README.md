@@ -16,5 +16,6 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking and deferred execution features |
 | [Scientific computing](science/README.md) | Physical quantities, conversions, numerics, physics, signals, chemistry and dimensional analysis |
 | [TrueType font renderer](truetype/README.md) | Zero-dependency FPAS TrueType parser, atlas rasterizer, Vulkan SDF/MSDF shader, and game UI fonts |
+| [Typed low-level units](fpasm/README.md) | Standalone `.fpasm` units for byte and integer SIMD, raw memory access, and atomics without C11 bootstrap codegen |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

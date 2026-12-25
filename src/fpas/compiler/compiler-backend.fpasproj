@@ -6,7 +6,8 @@
   "exports": [
     "Compiler.Backend.Executable",
     "Compiler.Backend.X64.Object.Builder",
-    "Compiler.Backend.X64.Object.Link"
+    "Compiler.Backend.X64.Object.Link",
+    "Compiler.Backend.X64.Object.Manifest"
   ],
   "references": [
     "compiler-ssa.fpasproj",

@@ -12,7 +12,8 @@ Release and debugger builds bypass unit objects.
 3. Lowering registers declarations and emits reachable bodies on demand. Each eligible routine records its declaring unit in `ObjectUnit`.
    When a unit already has a valid prebuilt bundle whose signature and outgoing references resolve in the active image, lowering records the prebuilt header and enqueues its callees without constructing SSA.
 4. For a live local unit without a valid object, the compiler generates and saves the eligible routines together.
-5. The backend traverses prebuilt dependencies during reachability, checks the routine key, signature, flags and relocation targets, and emits any missing or incompatible routine from its SSA graph.
+5. Before backend code generation, the linker can materialize missing type descriptors, globals, C libraries, C imports, and prebuilt routine stubs from the bundle link manifests.
+6. The backend traverses prebuilt dependencies during reachability, checks the routine key, signature, flags and relocation targets, and emits any missing or incompatible routine from its SSA graph.
 
 The compiler keeps the selected objects with each target until it writes that executable.
 Non-nested generic specializations, generic record members, closures, nested routines and array factory wrappers carry canonical link keys so both those routines and their callers can reuse cached code.
@@ -22,11 +23,12 @@ A cached unit can contain a subset of its routines. An empty object records that
 
 Local unit packages (`.fpunit`) and the standard-library archive (`std/std.fplib`) wrap these bundles in their `SectionCode` slice. See [unit format](unit-format.md) for the outer package and archive headers.
 
-A code bundle contains a length-prefixed `FPAS OBJ 5 <target>` header, a fingerprint and tables for names, strings, types, globals, C imports and C libraries.
-Each routine stores its canonical key, signature, flags, maximum tail-call argument count, entry offset, x86-64 code and relocation entries.
+A code bundle contains a length-prefixed `FPAS OBJ 6 <target>` header, a fingerprint, tables for names, strings, types, globals, C imports and C libraries, routine entries, and a link manifest.
+Each routine stores its canonical key, structural signature key, declaring unit name, capture count, callable signature type key, optional generic origin, flags, maximum tail-call argument count, entry offset, x86-64 code and relocation entries.
+The link manifest stores key-based entries for types (including layouts, release routine names, generic origins and C aggregates), globals (including initializer routine names, mutability and ownership), C libraries and C imports.
 A checksum covers the bundle.
 
-The lower-level standard-library bundle format starts with a length-prefixed `FPAS STD 5 <target>` header.
+The lower-level standard-library bundle format starts with a length-prefixed `FPAS STD 6 <target>` header.
 Its index maps each unit name to a byte range. The index has its own checksum.
 The compiler reads the bundle into memory and decodes only the requested entries.
 
@@ -50,6 +52,8 @@ The lower-level internal commands (`fpas runtime index`, `fpas runtime std-units
 - [Prebuilt lowering matcher](../../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas)
 - [Relocatable x86-64 object builder](../../../../src/fpas/compiler/compiler/backend/x64/object/builder.fpas)
 - [Unit object linker](../../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas)
+- [Unit object link manifest materializer](../../../../src/fpas/compiler/compiler/backend/x64/object/manifest.fpas)
+- [Unit object manifest tests](../../../../tests/fpas/compiler/unit/unitobjectmanifest.fpas)
 - [Unit object cache and lazy loading](../../../../src/fpas/compiler/compiler/output/cache/objects.fpas)
 - [Unified `.fpunit` codec](../../../../src/fpas/compiler/compiler/workspace/fpunit.fpas) (see [unit format](unit-format.md))
 - [Unified `.fplib` archive codec](../../../../src/fpas/compiler/compiler/workspace/fplib.fpas)

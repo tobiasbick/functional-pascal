@@ -9,6 +9,7 @@ uses Compiler.Backend.Verify.Entries as Entries;
 uses Compiler.Backend.X64.Archive.Builder as ArchiveBuilder;
 uses Compiler.Backend.X64.Generate as Generate;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
 uses Compiler.Ssa.ModuleVerify as ModuleVerify;
@@ -93,6 +94,15 @@ begin
 
   if Invalid <> '' then
     return 'intermediate verification failed: ' + Invalid;
+  end if;
+
+  if not Prog.Optimize and not Prog.Debugging and (ObjectLink.BundleCount() > 0) then
+    const ManifestErr: string := ObjectManifest.Materialize(
+      var Prog, ObjectLink.CurrentBundles()
+    );
+    if ManifestErr <> '' then
+      return ManifestErr;
+    end if;
   end if;
 
   discard Phases.Switch('optimization');

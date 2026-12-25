@@ -1,0 +1,459 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/unit-objects.md)
+
+unit Tests.Fpas.Compiler.Unit.UnitObjectManifest;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.UnitObject as UnitObject;
+
+const TargetFunction: int64 := 0;
+const TargetSymbolCache: int64 := 9;
+const TargetGlobalData: int64 := 10;
+const TargetTypeSelector: int64 := 13;
+const TargetCLibrary: int64 := 19;
+
+function IntKey(): string;
+begin
+  return 'p5';
+end function;
+
+function StringKey(): string;
+begin
+  return 'p17';
+end function;
+
+function SampleManifest(): UnitObject.LinkManifest;
+begin
+  const NodeKey: string := 'n3:Feature.Node';
+  const OptNodeKey: string := 'o(n3:Feature.Node)';
+  const ArrIntKey: string := 'a(p5)';
+  const DictKey: string := 'd(p17,p5)';
+  const ResKey: string := 'r(n3:Feature.Node,p17)';
+  const DistinctKey: string := 'n7:Feature.Token';
+  const SubrangeKey: string := 'n8:Feature.Percent';
+  const OpaqueKey: string := 'n11:Feature.OpaqueBox';
+  const HostKey: string := 'n9:Feature.HostHandle';
+  const CPtrKey: string := 'k(n11:Feature.OpaqueBox)';
+  const EnumKey: string := 'n4:Feature.Event';
+  const CallKey: string := 'f(p5:1:0:n3:Feature.Node,1:p17)';
+  const GenKey: string := 'gFeature.Box(p5,)';
+  const LibKey: string := 'libdemo.dll' + #0;
+  const ImportKey: string := LibKey + '|demo_fn|1|' + CallKey;
+  return UnitObject.LinkManifest(
+    Types := [
+      UnitObject.ManifestType(
+        Key := NodeKey,
+        Kind := Program.KindRecord,
+        Name := 'Feature.Node',
+        ReleaseName := 'Feature.ReleaseNode',
+        FieldNames := ['Value', 'Next'],
+        FieldTypes := [IntKey(), OptNodeKey],
+        Owns := true,
+        HasCAggregate := true,
+        CAggSize := 16,
+        CAggAlign := 8,
+        CAggParts := [cast 2 as uint8, cast 1 as uint8]
+      ),
+      UnitObject.ManifestType(
+        Key := OptNodeKey,
+        Kind := Program.KindOption,
+        FirstKey := NodeKey,
+        Owns := true
+      ),
+      UnitObject.ManifestType(
+        Key := ArrIntKey,
+        Kind := Program.KindArray,
+        FirstKey := IntKey()
+      ),
+      UnitObject.ManifestType(
+        Key := DictKey,
+        Kind := Program.KindDictionary,
+        FirstKey := StringKey(),
+        SecondKey := IntKey(),
+        Owns := true
+      ),
+      UnitObject.ManifestType(
+        Key := ResKey,
+        Kind := Program.KindResult,
+        FirstKey := NodeKey,
+        SecondKey := StringKey(),
+        Owns := true
+      ),
+      UnitObject.ManifestType(
+        Key := DistinctKey,
+        Kind := Program.KindDistinct,
+        Name := 'Feature.Token',
+        FirstKey := IntKey()
+      ),
+      UnitObject.ManifestType(
+        Key := SubrangeKey,
+        Kind := Program.KindSubrange,
+        Name := 'Feature.Percent',
+        Low := cast 0 as uint64,
+        High := cast 100 as uint64
+      ),
+      UnitObject.ManifestType(
+        Key := OpaqueKey,
+        Kind := Program.KindOpaque,
+        Name := 'Feature.OpaqueBox'
+      ),
+      UnitObject.ManifestType(
+        Key := HostKey,
+        Kind := Program.KindHostResource,
+        Name := 'Feature.HostHandle',
+        FlavorOrArity := cast 7 as uint64,
+        Owns := true
+      ),
+      UnitObject.ManifestType(
+        Key := CPtrKey,
+        Kind := Program.KindCPointer,
+        FirstKey := OpaqueKey
+      ),
+      UnitObject.ManifestType(
+        Key := EnumKey,
+        Kind := Program.KindEnum,
+        Name := 'Feature.Event',
+        FlavorOrArity := cast 1 as uint64,
+        Variants := [
+          UnitObject.ManifestVariant(
+            Name := 'Idle',
+            Ordinal := Program.SignedBits(-2)
+          ),
+          UnitObject.ManifestVariant(
+            Name := 'Data',
+            Ordinal := cast 1 as uint64,
+            FieldNames := ['Node'],
+            FieldTypes := [NodeKey]
+          )
+        ],
+        Owns := true
+      ),
+      UnitObject.ManifestType(
+        Key := CallKey,
+        Kind := Program.KindCallable,
+        FirstKey := IntKey(),
+        FlavorOrArity := cast 1 as uint64,
+        FieldTypes := [NodeKey, StringKey()],
+        ParamModes := [cast 0 as uint64, cast 1 as uint64]
+      ),
+      UnitObject.ManifestType(
+        Key := GenKey,
+        Kind := Program.KindRecord,
+        Name := 'Feature.Box#1',
+        FieldNames := ['Item'],
+        FieldTypes := [IntKey()],
+        GenericTemplate := 'Feature.Box',
+        GenericArgs := [IntKey()]
+      )
+    ],
+    Globals := [
+      UnitObject.ManifestGlobal(
+        Key := 'Feature.Count:1:p5',
+        Name := 'Feature.Count',
+        TypeKey := IntKey(),
+        InitializerName := 'Feature.InitCount',
+        Mutable := true,
+        Owned := true
+      )
+    ],
+    CLibraries := [
+      UnitObject.ManifestCLibrary(
+        Key := LibKey,
+        Name := 'DemoLib',
+        OsTags := [Target.LibraryOs],
+        Files := ['libdemo.dll']
+      )
+    ],
+    CImports := [
+      UnitObject.ManifestCImport(
+        Key := ImportKey,
+        LibraryKey := LibKey,
+        Name := 'demo_fn',
+        SignatureKey := CallKey,
+        SaveError := true
+      )
+    ]
+  );
+end function;
+
+function SampleBundle(): UnitObject.Bundle;
+begin
+  const CallKey: string := 'f(p5:1:0:n3:Feature.Node,1:p17)';
+  const VoidSig: string := 'f(p0:0:)';
+  const InitSig: string := 'f(p5:0:)';
+  const NodeKey: string := 'n3:Feature.Node';
+  const EnumKey: string := 'n4:Feature.Event';
+  const GenKey: string := 'gFeature.Box(p5,)';
+  const LibKey: string := 'libdemo.dll' + #0;
+  const ImportKey: string := LibKey + '|demo_fn|1|' + CallKey;
+  var Manifest: UnitObject.LinkManifest := SampleManifest();
+  Manifest.Types := Manifest.Types + [
+    UnitObject.ManifestType(
+      Key := VoidSig,
+      Kind := Program.KindCallable,
+      FirstKey := 'p0'
+    ),
+    UnitObject.ManifestType(
+      Key := InitSig,
+      Kind := Program.KindCallable,
+      FirstKey := IntKey()
+    )
+  ];
+  return UnitObject.Bundle(
+    Digest := 'digest-a2',
+    Strings := ['hello'.ToUtf8Bytes()],
+    Names := ['Feature.ReleaseNode', 'g:Feature.Id(p5,)'],
+    TypeKeys := [
+      NodeKey,
+      EnumKey,
+      GenKey,
+      'd(p17,p5)',
+      'r(n3:Feature.Node,p17)',
+      'n7:Feature.Token',
+      'n8:Feature.Percent',
+      'k(n11:Feature.OpaqueBox)',
+      'n9:Feature.HostHandle',
+      'a(p5)'
+    ],
+    Globals := ['Feature.Count:1:p5'],
+    CImports := [ImportKey],
+    CLibraries := [LibKey],
+    Routines := [
+      UnitObject.RoutineObject(
+        Name := 'Feature.Run',
+        SigKey := 'Feature:0:' + VoidSig,
+        UnitName := 'Feature',
+        Captures := cast 0 as uint64,
+        SignatureKey := VoidSig,
+        Flags := 0,
+        TailWords := 2,
+        EntryOffset := 0,
+        Code := [cast $c3 as uint8, 0, 0, 0],
+        Links := [
+          0, TargetFunction, 0,
+          0, TargetFunction, 1,
+          0, TargetTypeSelector, 0,
+          0, TargetTypeSelector, 1,
+          0, TargetTypeSelector, 2,
+          0, TargetTypeSelector, 3,
+          0, TargetTypeSelector, 4,
+          0, TargetTypeSelector, 5,
+          0, TargetTypeSelector, 6,
+          0, TargetTypeSelector, 7,
+          0, TargetTypeSelector, 8,
+          0, TargetTypeSelector, 9,
+          0, TargetGlobalData, 0,
+          0, TargetSymbolCache, 0,
+          0, TargetCLibrary, 0
+        ]
+      ),
+      UnitObject.RoutineObject(
+        Name := 'Feature.ReleaseNode',
+        SigKey := 'Feature:0:' + VoidSig,
+        UnitName := 'Feature',
+        Captures := cast 0 as uint64,
+        SignatureKey := VoidSig,
+        Flags := 0,
+        TailWords := 0,
+        EntryOffset := 0,
+        Code := [cast $c3 as uint8, 0, 0, 0],
+        Links := []
+      ),
+      UnitObject.RoutineObject(
+        Name := 'Feature.InitCount',
+        SigKey := 'Feature:0:' + InitSig,
+        UnitName := 'Feature',
+        Captures := cast 0 as uint64,
+        SignatureKey := InitSig,
+        Flags := UnitObject.FlagDroppableInit,
+        TailWords := 0,
+        EntryOffset := 0,
+        Code := [cast $c3 as uint8, 0, 0, 0],
+        Links := []
+      ),
+      UnitObject.RoutineObject(
+        Name := 'g:Feature.Id(p5,)',
+        SigKey := 'g:1:' + InitSig,
+        UnitName := 'Feature',
+        Captures := cast 1 as uint64,
+        SignatureKey := InitSig,
+        GenericTemplate := 'Feature.Id',
+        GenericArgs := [IntKey()],
+        Flags := 0,
+        TailWords := 0,
+        EntryOffset := 0,
+        Code := [cast $c3 as uint8, 0, 0, 0],
+        Links := []
+      )
+    ],
+    Manifest := Manifest
+  );
+end function;
+
+function DecodeString(Prog: Program.Module; Index: uint64): string;
+begin
+  case Utf8.Decode(Prog.Strings[cast Index as int64]) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function FindTypeByKey(Prog: Program.Module; TargetKey: string): int64;
+begin
+  var Cache: dict of uint64 to string := [:];
+  for I: int64 := 0 to Prog.Types.Length() - 1 do
+    const Id: uint64 := Program.FirstDescriptor + cast I as uint64;
+    if UnitObject.TypeKeyCached(Prog, Id, var Cache) = TargetKey then
+      return cast Id as int64;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function FindRoutineByKey(Prog: Program.Module; TargetKey: string): int64;
+begin
+  var Cache: dict of uint64 to string := [:];
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if UnitObject.RoutineKeyCached(Prog, cast I as uint64, var Cache) = TargetKey then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+@Test.Fact
+procedure RoundTripsBundleManifestAndRejectsCorruptPayload();
+begin
+  const Original: UnitObject.Bundle := SampleBundle();
+  const Encoded: array of uint8 := UnitObject.Encode(Original);
+  const DecodedResult: result of (UnitObject.Bundle, string) := UnitObject.Decode(Encoded);
+  Assert.IsTrue(DecodedResult is Ok(_));
+  const Decoded: UnitObject.Bundle := DecodedResult.Unwrap();
+  Assert.Equal(Original.Digest, Decoded.Digest);
+  Assert.Equal(Original.Routines.Length(), Decoded.Routines.Length());
+  Assert.Equal(Original.Manifest.Types.Length(), Decoded.Manifest.Types.Length());
+  Assert.Equal(Original.Manifest.Globals.Length(), Decoded.Manifest.Globals.Length());
+  Assert.Equal(Original.Manifest.CLibraries.Length(), Decoded.Manifest.CLibraries.Length());
+  Assert.Equal(Original.Manifest.CImports.Length(), Decoded.Manifest.CImports.Length());
+
+  const GenericRoutine: UnitObject.RoutineObject := Decoded.Routines[3];
+  Assert.Equal('Feature', GenericRoutine.UnitName);
+  Assert.Equal(cast 1 as uint64, GenericRoutine.Captures);
+  Assert.Equal('Feature.Id', GenericRoutine.GenericTemplate);
+  Assert.Equal(['p5'], GenericRoutine.GenericArgs);
+
+  const NodeType: UnitObject.ManifestType := Decoded.Manifest.Types[0];
+  Assert.Equal('Feature.ReleaseNode', NodeType.ReleaseName);
+  Assert.IsTrue(NodeType.HasCAggregate);
+  Assert.Equal(16, NodeType.CAggSize);
+  Assert.Equal(8, NodeType.CAggAlign);
+  Assert.IsTrue(NodeType.CAggParts = [cast 2 as uint8, cast 1 as uint8]);
+
+  const EnumType: UnitObject.ManifestType := Decoded.Manifest.Types[10];
+  Assert.Equal(2, EnumType.Variants.Length());
+  Assert.Equal(Program.SignedBits(-2), EnumType.Variants[0].Ordinal);
+  Assert.Equal(['Node'], EnumType.Variants[1].FieldNames);
+
+  const SubType: UnitObject.ManifestType := Decoded.Manifest.Types[6];
+  Assert.Equal(cast 100 as uint64, SubType.High);
+
+  const CallType: UnitObject.ManifestType := Decoded.Manifest.Types[11];
+  Assert.Equal(cast 1 as uint64, CallType.FlavorOrArity);
+  Assert.Equal([cast 0 as uint64, cast 1 as uint64], CallType.ParamModes);
+
+  const Glob: UnitObject.ManifestGlobal := Decoded.Manifest.Globals[0];
+  Assert.IsTrue(Glob.Mutable);
+  Assert.IsTrue(Glob.Owned);
+  Assert.Equal('Feature.InitCount', Glob.InitializerName);
+
+  const Imp: UnitObject.ManifestCImport := Decoded.Manifest.CImports[0];
+  Assert.IsTrue(Imp.SaveError);
+  Assert.Equal('demo_fn', Imp.Name);
+
+  var Corrupt: array of uint8 := Encoded;
+  Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor cast 1 as uint8;
+  Assert.IsTrue(UnitObject.Decode(Corrupt) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure MaterializesMissingProgramTablesFromBundleManifests();
+begin
+  const Bundle: UnitObject.Bundle := UnitObject.Decode(UnitObject.Encode(SampleBundle())).Unwrap();
+  var Prog: Program.Module := Program.Module(
+    Entry := cast 0 as uint64,
+    Strings := [[], 'Program.Main'.ToUtf8Bytes(), 'Feature.Run'.ToUtf8Bytes()],
+    Routines := [
+      Program.Routine(Name := cast 1 as uint64, Signature := cast 0 as uint64),
+      Program.Routine(
+        Name := cast 2 as uint64,
+        Signature := cast 0 as uint64,
+        ObjectUnit := 'Feature',
+        Prebuilt := true
+      )
+    ]
+  );
+
+  Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
+  Assert.Equal('', ObjectManifest.Materialize(var Prog, [Bundle]));
+
+  const NodeId: int64 := FindTypeByKey(Prog, 'n3:Feature.Node');
+  Assert.IsTrue(NodeId >= cast Program.FirstDescriptor as int64);
+  const NodeDesc: Program.TypeDesc := Prog.Types[NodeId - cast Program.FirstDescriptor as int64];
+  Assert.IsTrue(NodeDesc.Owns);
+  Assert.Equal(2, NodeDesc.FieldTypes.Length());
+  const ReleaseSlot: int64 := FindRoutineByKey(Prog, 'Feature.ReleaseNode');
+  Assert.IsTrue(ReleaseSlot >= 0);
+  Assert.Equal(cast ReleaseSlot as uint64, NodeDesc.Second);
+  Assert.IsTrue(cast NodeId as uint64 in Prog.CAggregates);
+  Assert.Equal(16, Prog.CAggregates[cast NodeId as uint64].Size);
+  Assert.Equal(Program.CEightbyte.Vector, Prog.CAggregates[cast NodeId as uint64].Parts[1]);
+
+  const OptNodeId: int64 := cast NodeDesc.FieldTypes[1] as int64;
+  Assert.Equal(
+    cast NodeId as uint64,
+    Prog.Types[OptNodeId - cast Program.FirstDescriptor as int64].First
+  );
+
+  const BoxId: int64 := FindTypeByKey(Prog, 'gFeature.Box(p5,)');
+  Assert.IsTrue(BoxId >= cast Program.FirstDescriptor as int64);
+  Assert.IsTrue(BoxId in Prog.GenericOrigins);
+  Assert.Equal('Feature.Box', Prog.GenericOrigins[BoxId].Key);
+  Assert.Equal([cast Op.TypeInt64 as int64], Prog.GenericOrigins[BoxId].Arguments);
+
+  const GenSlot: int64 := FindRoutineByKey(Prog, 'g:Feature.Id(p5,)');
+  Assert.IsTrue(GenSlot >= 0);
+  Assert.IsTrue(GenSlot in Prog.RoutineGenericOrigins);
+  Assert.Equal(cast 1 as uint64, Prog.Routines[GenSlot].Captures);
+  Assert.Equal('Feature', Prog.Routines[GenSlot].ObjectUnit);
+  Assert.IsTrue(Prog.Routines[GenSlot].Prebuilt);
+
+  Assert.Equal(1, Prog.Globals.Length());
+  Assert.Equal('Feature.Count', DecodeString(Prog, Prog.Globals[0].Name));
+  Assert.IsTrue(Prog.Globals[0].Mutable);
+  Assert.Equal(
+    cast FindRoutineByKey(Prog, 'Feature.InitCount') as uint64,
+    Prog.Globals[0].Initializer
+  );
+
+  Assert.Equal(1, Prog.CLibraries.Length());
+  Assert.Equal('DemoLib', DecodeString(Prog, Prog.CLibraries[0].Name));
+  Assert.Equal(1, Prog.CImports.Length());
+  Assert.Equal('demo_fn', DecodeString(Prog, Prog.CImports[0].Name));
+  Assert.IsTrue(Prog.CImports[0].SaveError);
+  Assert.Equal(cast 0 as uint64, Prog.CImports[0].Library);
+
+  Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
+end procedure;
+
+end unit;
+

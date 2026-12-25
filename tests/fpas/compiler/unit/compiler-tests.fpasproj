@@ -18,6 +18,7 @@
     "../../../../src/fpas/compiler/compiler-workspace.fpasproj",
     "../../../../src/fpas/compiler/compiler-semantic.fpasproj",
     "../../../../src/fpas/compiler/compiler-ssa.fpasproj",
+    "../../../../src/fpas/compiler/compiler-backend.fpasproj",
     "../../../../src/fpas/compiler/compiler-analysis.fpasproj"
   ]
 }

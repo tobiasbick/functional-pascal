@@ -65,6 +65,22 @@ begin
   return Result;
 end function;
 
+// Return the number of currently loaded relocatable bundles.
+public function BundleCount(): int64;
+begin
+  return ArrayList.Length(Bundles);
+end function;
+
+// Return a snapshot of all currently loaded relocatable bundles without clearing state.
+public function CurrentBundles(): array of UnitObject.Bundle;
+begin
+  if ArrayList.Length(Bundles) = 0 then
+    return [];
+  end if;
+
+  return ArrayList.Finish(Bundles);
+end function;
+
 // Register a decoded relocatable bundle for lookup during dev code generation.
 public procedure AddBundle(Bundle: UnitObject.Bundle);
 begin

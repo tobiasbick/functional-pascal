@@ -79,16 +79,28 @@ Done when:
 
 ## Step A2: Link manifest
 
+Status: **done on Windows x86-64** (Linux x86-64 verification pending).
+
 The linker resolves types, globals, and C imports against the lowered program.
 Without lowering, it must get this data from the packages.
 
-1. Add a link manifest to `SectionCode`:
-   - type descriptors by canonical type key, with layouts and release routine names
-   - globals by key, with type key, mutability, and initializer routine name
-   - C imports and C libraries by key
-   - exported routines by scoped name, with signature keys
-2. Change the unit object format version.
-3. Let the backend build its type, global, and import tables from manifests and lowered routines.
+Implemented in format version `FPAS OBJ 6` / `FPAS STD 6`:
+
+1. Added a link manifest (`LinkManifest`) to `UnitObject.Bundle` (`SectionCode`) with:
+   - type descriptors by canonical type key, including layouts, release routine names, generic origins, and C aggregates
+   - globals by canonical key, with type key, mutability, initializer routine name, and ownership flag
+   - C imports and C libraries by canonical key
+   - routine header metadata (`UnitName`, `Captures`, `SignatureKey`, optional generic origin) on each `RoutineObject`
+2. Bumped unit object and archive format headers to `FPAS OBJ 6` and `FPAS STD 6`.
+3. Added `Compiler.Backend.X64.Object.Manifest` (`Materialize` and `VerifyCoverage`) and wired `Materialize` into `Executable.Prepare` for dev builds with loaded bundles.
+
+Verified on Windows x86-64:
+
+- `verify.cmd quick` rebuilt the compiler and `bin/std/std.fplib` (`28,541,327` -> `30,342,430` bytes, `+1.80 MB` / `+6.3%`) and checked 60/60 `fpas.workspace` projects in `35,188 ms`.
+- Tests passed: `UnitObjectManifest` (2/2), `FpUnit` (3/3), `UnitCache` (22/22, including `WritesVersion6LinkManifestAndReusesCachedObjects`), `Toolchain.Cache` (6/6), and standalone `resources.fpas`, `recursive_types.fpas`, `globals.fpas`, and `generics.fpas`.
+- `edit-loop-bench.exe --runs 3` post-A2 (pre-A3 full lowering still runs):
+  - `gui-gallery` W0: median wall `4,434 ms` (`4098..4943`), JSONL `4,360 ms` (vs `4,391 ms` post-A1).
+  - `fpas` W0 (531 units): median wall `6,974 ms` (`5875..7601`), JSONL `5,984 ms` (vs `5,391 ms` post-A1; transitional `+203 ms` `Lower` decode and `+297 ms` `Backend` `Materialize` overhead until Steps A3 and A5 skip clean-unit lowering and unify bundle indexing).
 
 Done when: a W0 build of both target projects links from manifests and the executables pass the native test suites.
 

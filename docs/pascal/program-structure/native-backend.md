@@ -72,7 +72,7 @@ SDK runtime routines.
 
 The [runtime archive](runtime-archive.md) supplies native code and symbolic references for each SDK runtime routine.
 The linker follows these references as it emits members. Application overrides also apply to calls from archive members.
-Development builds also reuse [unit objects](unit-objects.md) and the prebuilt `std/<target>.fpstd` archive.
+Development builds also reuse [unit objects](unit-objects.md) from local `.fpunit` packages and the prebuilt `std/std.fplib` archive.
 
 ## Code state
 

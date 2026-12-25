@@ -13,6 +13,11 @@ The scripts publish the SDK to `bin/`. They reuse the Release build under
 `.bootstrap/dist/` on later runs. Set `CMAKE_BUILD_PARALLEL_LEVEL` to control
 build parallelism.
 
+Distribution builds are intentionally slow.
+They bootstrap through the unoptimized C11 Stage 1 compiler without a build cache,
+then rebuild the runtime and Release compiler a second time with the cache disabled for byte-for-byte verification.
+For routine local compiler changes, run `.\verify.cmd dev` (`sh ./verify dev`) or `.\verify.cmd quick` (`sh ./verify quick`) instead; see [Compiler bootstrap](bootstrap.md#verify-a-change).
+
 ## Release archives
 
 Distribute the archive for your target. The [packaging step](../../../cmake/package.cmake)

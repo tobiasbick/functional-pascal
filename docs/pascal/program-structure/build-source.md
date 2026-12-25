@@ -19,7 +19,7 @@ See the [native compiler guide](native-compiler.md) for the target and runtime r
 
 ## Compiler and SDK publication
 
-- [cmake/bootstrap.cmake](../../../cmake/bootstrap.cmake) Publishes the compiler, standard units, runtime, SDK guides, CUI shared library, and licenses. Uses content-hash stamps to reuse up-to-date `std.index`, `std.units`, `<target>.fpstd`, and SDK guides outside distribution builds.
+- [cmake/bootstrap.cmake](../../../cmake/bootstrap.cmake) Publishes the compiler, standard units, runtime, SDK guides, CUI shared library, and licenses. Uses content-hash stamps to reuse up-to-date `std.fplib` and SDK guides outside distribution builds.
 - [cmake/package.cmake](../../../cmake/package.cmake) Creates the [release archive](distribution.md#release-archives) from the list of published files.
 
 ### SDK guides

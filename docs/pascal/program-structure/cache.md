@@ -50,7 +50,7 @@ See [cache selection](projects.md#cache-directory) and the [cache command](../..
 output or an input changed, it consults the same [unit cache](compiler-source.md#unit-cache)
 as [`check`](checking.md). Both commands must use the same cache directory.
 When the build mode changes, FPAS rebuilds the executable and replaces its saved record.
-Development builds can reuse [unit objects](unit-objects.md) from the cache or `std/<target>.fpstd`.
+Development builds can reuse [unit objects](unit-objects.md) from local `.fpunit` packages or `std/std.fplib`.
 Release builds (`--release`) optimize across reachable routines.
 
 After a routine body changes, FPAS checks the edited unit and can reuse
@@ -59,8 +59,7 @@ dependent units. A change to a transitive import invalidates saved return facts 
 generic validation results, even if the public interface stays the same.
 FPAS propagates effects across the current program.
 
-FPAS reads the standard-library project graph from `std/std.index` when the manifests match.
-It reads checked units from `std/std.units` when the target, compiler, SDK and source fingerprints match.
+FPAS reads the standard-library project graph, checked interfaces, deferred bodies, and development-mode native code from `std/std.fplib` when the target, compiler, SDK, and source fingerprints match.
 Missing or corrupt entries trigger a fresh check.
 The `.stat-cache` file stores fingerprints for stable files.
 FPAS checks the file identity, size and timestamps before it reuses a fingerprint.

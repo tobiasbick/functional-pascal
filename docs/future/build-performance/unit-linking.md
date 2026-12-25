@@ -145,11 +145,29 @@ Done when: a page edit in `gui-gallery` lowers only specializations that no pack
 
 ## Step A5: Index-based link tables
 
-1. Resolve the `Names`, `TypeKeys`, and `Globals` tables of each bundle to program indices one time per bundle.
-2. Resolve each relocation through these index arrays instead of a dictionary lookup by name.
-3. Remove the per-routine string verification for packages that passed the header checks.
+Status: **implemented on Windows x86-64** (`Backend` target `< 0.5 s` not yet met; Linux x86-64 verification pending).
+
+Implemented:
+
+1. Returned `PreparedIndex` from `ObjectManifest.MaterializeWithIndex` in [manifest.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/manifest.fpas) so `Executable.Prepare` ([executable.fpas](../../../src/fpas/compiler/compiler/backend/executable.fpas)) installs precomputed program and slot tables directly via `ObjectLink.InstallIndex`.
+2. Replaced per-relocation dictionary lookups in [link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas) with `SlotBundle`/`SlotRoutine` arrays and lazily resolved per-bundle `ResolvedBundle` arrays (`Names`, `TypeIds`, `Globals`, `CImports`, `CLibraries`, `StringOffsets`).
+3. Skipped redundant `SignatureKeyCached` string construction in `CanEmit` for `Prebuilt` routines and skipped duplicate `IndexProgram` scanning after `InstallIndex`.
+4. Added `InstallsPreparedIndexForIndexBasedLinkLookups` in [unitobjectmanifest.fpas](../../../tests/fpas/compiler/unit/unitobjectmanifest.fpas).
+
+Verified on Windows x86-64 (`verify.cmd quick` 60/60, `UnitObjectManifest` 3/3, `FpUnit` 3/3, `UnitCache` 24/24, `Generics` 50/50, `Toolchain.Cache` 6/6, cached standalone `globals.fpas`, `resources.fpas`, `recursive_types.fpas`, `generics.fpas`).
+
+`edit-loop-bench.exe --runs 3` post-A5 vs post-A3a:
+
+- `gui-gallery` W0: median wall `4,050` -> `3,776 ms` (`3,584..4,263`), `Backend` `1,093` -> `922 ms` (-15.6%).
+- `gui-gallery` W1: median wall `4,654` -> `3,803 ms` (`3,743..4,313`, -18.3%), `Backend` `1,235` -> `922 ms` (-25.3%).
+- `gui-gallery` W2: median wall `17,189` -> `16,420 ms`, `Backend` `1,422` -> `984 ms` (-30.8%).
+- `fpas` W0 (531 units): median wall `6,276` -> `6,520 ms` (`5,296..8,557`; JSONL `5,875 ms`), `Backend` `1,344` -> `1,078 ms` (-19.8%).
+- `fpas` W1 (531 units): median wall `6,333` -> `5,891 ms` (`5,806..7,068`, -7.0%), `Backend` `1,484` -> `1,078 ms` (-27.4%).
+- `fpas` W2 (531 units): median wall `7,347` -> `5,991 ms` (`5,762..6,496`, -18.5%), `Backend` `1,953` -> `1,032 ms` (-47.2%).
+- `fpas` W3 (531 units): median wall `6,887` -> `6,083 ms` (`6,008..11,668`, -11.7%), `Backend` `1,453` -> `1,125 ms` (-22.6%).
 
 Done when: backend setup and routine emission together take less than `0.5 s` in W0 for both target projects.
+Remaining gap: `~0.9..1.1 s` in `Backend` includes `MaterializeWithIndex`, emitting ~10,400–10,800 routines, fixup application, and PE writing.
 
 ## Step A6: Clean up and verify
 

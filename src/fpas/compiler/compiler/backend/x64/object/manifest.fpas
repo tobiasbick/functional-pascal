@@ -14,6 +14,28 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
 
+// Precomputed program and bundle-slot lookup tables returned by MaterializeWithIndex.
+public type PreparedIndex = record
+  // True when MaterializeWithIndex built valid lookup tables for the active bundles.
+  public Valid: boolean := false;
+  // Bundle index per Program.Routines slot, or -1 when absent or ambiguous.
+  public SlotBundle: array of int64 := [];
+  // Routine index inside SlotBundle[slot] per Program.Routines slot, or -1 when absent.
+  public SlotRoutine: array of int64 := [];
+  // Unique canonical routine keys mapped to Program.Routines indices (or Code.Missing).
+  public ProgRoutines: dict of string to uint64 := [:];
+  // Canonical type keys mapped to Program type IDs.
+  public ProgTypes: dict of string to uint64 := [:];
+  // Unique canonical global keys mapped to Program.Globals indices (or Code.Missing).
+  public ProgGlobals: dict of string to uint64 := [:];
+  // Canonical C import keys mapped to Program.CImports indices.
+  public ProgCImports: dict of string to uint64 := [:];
+  // Canonical C library keys mapped to Program.CLibraries indices.
+  public ProgCLibraries: dict of string to uint64 := [:];
+  // Memoized canonical type keys keyed by Program type ID.
+  public TypeKeyCache: dict of uint64 to string := [:];
+end record;
+
 type RoutineRef = record
   public BundleIndex: int64;
   public RoutineIndex: int64;
@@ -694,11 +716,14 @@ begin
 end procedure;
 
 // Materialize missing types, globals, C libraries, C imports, and prebuilt routine stubs
-// required by reachable prebuilt routines in Prog from loaded bundle link manifests.
-public function Materialize(var Prog: Program.Module; Bundles: array of UnitObject.Bundle): string;
+// required by reachable prebuilt routines in Prog, and return reusable index tables for linking.
+public function MaterializeWithIndex(
+  var Prog: Program.Module;
+  Bundles: array of UnitObject.Bundle
+): result of (PreparedIndex, string);
 begin
   if (Bundles.Length() = 0) or HasApplicationRuntimeEntry(Prog) then
-    return '';
+    return Ok(PreparedIndex());
   end if;
 
   var TypeKeyCache: dict of uint64 to string := [:];
@@ -753,7 +778,7 @@ begin
             when Ok(_):
               null;
             when Error(const Reason: string):
-              return Reason;
+              return Error(Reason);
           end case;
         end if;
       end for;
@@ -776,7 +801,7 @@ begin
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
-                  return Reason;
+                  return Error(Reason);
               end case;
             end if;
           when Code.TargetTypeSelector, Code.TargetTypeId32:
@@ -785,7 +810,7 @@ begin
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
-                  return Reason;
+                  return Error(Reason);
               end case;
             end if;
           when Code.TargetGlobalData:
@@ -794,7 +819,7 @@ begin
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
-                  return Reason;
+                  return Error(Reason);
               end case;
             end if;
           when Code.TargetSymbolCache:
@@ -803,7 +828,7 @@ begin
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
-                  return Reason;
+                  return Error(Reason);
               end case;
             end if;
           when Code.TargetCLibrary:
@@ -812,7 +837,7 @@ begin
                 when Ok(_):
                   null;
                 when Error(const Reason: string):
-                  return Reason;
+                  return Error(Reason);
               end case;
             end if;
           else
@@ -854,7 +879,56 @@ begin
     Prog.Routines := Prog.Routines + ArrayList.Finish(State.NewRoutines);
   end if;
 
-  return '';
+  const RoutineCount: int64 := Prog.Routines.Length();
+  var SlotBundle: array of int64 := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, -1)
+  else
+    []
+  end if;
+  var SlotRoutine: array of int64 := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, -1)
+  else
+    []
+  end if;
+  for Name: string in State.RoutineByKey do
+    const Slot: uint64 := State.RoutineByKey[Name];
+    if (Slot <> Code.Missing) and (cast Slot as int64 < RoutineCount)
+      and (Name in State.Index.ByName)
+    then
+      const Ref: RoutineRef := State.Index.ByName[Name];
+      if Ref.BundleIndex >= 0 then
+        const SlotIdx: int64 := cast Slot as int64;
+        SlotBundle[SlotIdx] := Ref.BundleIndex;
+        SlotRoutine[SlotIdx] := Ref.RoutineIndex;
+      end if;
+    end if;
+  end for;
+
+  return Ok(
+    PreparedIndex(
+      Valid := true,
+      SlotBundle := SlotBundle,
+      SlotRoutine := SlotRoutine,
+      ProgRoutines := State.RoutineByKey,
+      ProgTypes := State.TypeByKey,
+      ProgGlobals := State.GlobalByKey,
+      ProgCImports := State.CImportByKey,
+      ProgCLibraries := State.CLibByKey,
+      TypeKeyCache := State.TypeKeyCache
+    )
+  );
+end function;
+
+// Materialize missing types, globals, C libraries, C imports, and prebuilt routine stubs
+// required by reachable prebuilt routines in Prog from loaded bundle link manifests.
+public function Materialize(var Prog: Program.Module; Bundles: array of UnitObject.Bundle): string;
+begin
+  case MaterializeWithIndex(var Prog, Bundles) of
+    when Ok(_):
+      return '';
+    when Error(const Reason: string):
+      return Reason;
+  end case;
 end function;
 
 // Verify that every prebuilt routine in Prog has complete manifest coverage in Bundles.

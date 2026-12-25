@@ -6,6 +6,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Utf8 as Utf8;
 
+uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Opcodes as Op;
@@ -453,6 +454,54 @@ begin
   Assert.Equal(cast 0 as uint64, Prog.CImports[0].Library);
 
   Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
+end procedure;
+
+@Test.Fact
+procedure InstallsPreparedIndexForIndexBasedLinkLookups();
+begin
+  const Bundle: UnitObject.Bundle := UnitObject.Decode(UnitObject.Encode(SampleBundle())).Unwrap();
+  var Prog: Program.Module := Program.Module(
+    Entry := cast 0 as uint64,
+    Strings := [[], 'Program.Main'.ToUtf8Bytes(), 'Feature.Run'.ToUtf8Bytes()],
+    Routines := [
+      Program.Routine(Name := cast 1 as uint64, Signature := cast 0 as uint64),
+      Program.Routine(
+        Name := cast 2 as uint64,
+        Signature := cast 0 as uint64,
+        ObjectUnit := 'Feature',
+        Prebuilt := true
+      )
+    ]
+  );
+
+  const Prepared: ObjectManifest.PreparedIndex := ObjectManifest.MaterializeWithIndex(
+    var Prog, [Bundle]
+  ).Unwrap();
+  Assert.IsTrue(Prepared.Valid);
+  Assert.Equal(Prog.Routines.Length(), Prepared.SlotBundle.Length());
+  Assert.Equal(0, Prepared.SlotBundle[1]);
+  Assert.Equal(0, Prepared.SlotRoutine[1]);
+
+  ObjectLink.Reset();
+  ObjectLink.AddBundle(Bundle);
+  ObjectLink.InstallIndex(Prepared);
+  ObjectLink.IndexProgram(Prog);
+
+  const Deps: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(Prog, cast 1 as uint64);
+  Assert.IsTrue(Deps.Found);
+  Assert.Equal(2, Deps.Routines.Length());
+  Assert.Equal(1, Deps.Globals.Length());
+  Assert.Equal(cast 0 as uint64, Deps.Globals[0]);
+  Assert.Equal(0, ObjectLink.PrebuiltFlags(Prog, cast 1 as uint64));
+  Assert.Equal(2, ObjectLink.TailWords(Prog, cast 1 as uint64));
+
+  const InitSlot: int64 := FindRoutineByKey(Prog, 'Feature.InitCount');
+  Assert.IsTrue(InitSlot >= 0);
+  Assert.Equal(
+    UnitObject.FlagDroppableInit,
+    ObjectLink.PrebuiltFlags(Prog, cast InitSlot as uint64)
+  );
+  ObjectLink.Reset();
 end procedure;
 
 end unit;

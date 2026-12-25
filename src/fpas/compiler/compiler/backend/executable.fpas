@@ -97,12 +97,12 @@ begin
   end if;
 
   if not Prog.Optimize and not Prog.Debugging and (ObjectLink.BundleCount() > 0) then
-    const ManifestErr: string := ObjectManifest.Materialize(
-      var Prog, ObjectLink.CurrentBundles()
-    );
-    if ManifestErr <> '' then
-      return ManifestErr;
-    end if;
+    case ObjectManifest.MaterializeWithIndex(var Prog, ObjectLink.CurrentBundles()) of
+      when Ok(const Prepared: ObjectManifest.PreparedIndex):
+        ObjectLink.InstallIndex(Prepared);
+      when Error(const ManifestErr: string):
+        return ManifestErr;
+    end case;
   end if;
 
   discard Phases.Switch('optimization');

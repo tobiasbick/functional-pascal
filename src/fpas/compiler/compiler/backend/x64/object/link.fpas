@@ -11,6 +11,7 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Trace as Trace;
 uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -39,10 +40,24 @@ type RoutineRef = record
   public RoutineIndex: int64;
 end record;
 
+type ResolvedBundle = record
+  public Ready: boolean := false;
+  public Names: array of uint64 := [];
+  public TypeIds: array of uint64 := [];
+  public Globals: array of uint64 := [];
+  public CImports: array of uint64 := [];
+  public CLibraries: array of uint64 := [];
+  public StringOffsets: array of uint64 := [];
+end record;
+
 var Bundles: ArrayList.Buffer of UnitObject.Bundle := ArrayList.Empty();
 var ByName: dict of string to RoutineRef := [:];
 var ProgRoutines: dict of string to uint64 := [:];
 var ProgRoutineNames: array of string := [];
+var SlotBundle: array of int64 := [];
+var SlotRoutine: array of int64 := [];
+var BundleTables: array of ResolvedBundle := [];
+var PreparedReady: boolean := false;
 var ProgTypes: dict of string to uint64 := [:];
 var ProgTypesReady: boolean := false;
 var ProgGlobals: dict of string to uint64 := [:];
@@ -61,6 +76,10 @@ begin
   ByName := [:];
   ProgRoutines := [:];
   ProgRoutineNames := [];
+  SlotBundle := [];
+  SlotRoutine := [];
+  BundleTables := [];
+  PreparedReady := false;
   ProgTypes := [:];
   ProgTypesReady := false;
   ProgGlobals := [:];
@@ -71,6 +90,37 @@ begin
   ProgCLibrariesReady := false;
   TypeKeyCache := [:];
   ExtraStrings := [:];
+end procedure;
+
+// Install precomputed lookup tables from ObjectManifest.MaterializeWithIndex so IndexProgram
+// can skip re-indexing Prog and relocations resolve through per-bundle index arrays.
+public procedure InstallIndex(Prepared: ObjectManifest.PreparedIndex);
+begin
+  if not Prepared.Valid then
+    return;
+  end if;
+
+  SlotBundle := Prepared.SlotBundle;
+  SlotRoutine := Prepared.SlotRoutine;
+  ProgRoutines := Prepared.ProgRoutines;
+  ProgRoutineNames := [];
+  ProgTypes := Prepared.ProgTypes;
+  ProgTypesReady := true;
+  ProgGlobals := Prepared.ProgGlobals;
+  ProgGlobalsReady := true;
+  ProgCImports := Prepared.ProgCImports;
+  ProgCImportsReady := true;
+  ProgCLibraries := Prepared.ProgCLibraries;
+  ProgCLibrariesReady := true;
+  TypeKeyCache := Prepared.TypeKeyCache;
+  ExtraStrings := [:];
+  const Count: int64 := ArrayList.Length(Bundles);
+  BundleTables := if Count > 0 then
+    array.CreateFilled(Count, ResolvedBundle())
+  else
+    []
+  end if;
+  PreparedReady := true;
 end procedure;
 
 // Detach all bundles for the pending build and clear the active linker state.
@@ -155,12 +205,20 @@ begin
 end procedure;
 
 // Index the active program's unique routine names before linking.
-// Canonical type, global, C import, and C library keys are indexed lazily on first lookup.
+// When InstallIndex already populated tables from ObjectManifest, skip duplicate scanning.
 public procedure IndexProgram(Prog: Program.Module);
 begin
+  if PreparedReady then
+    PreparedReady := false;
+    return;
+  end if;
+
   ByName := [:];
   ProgRoutines := [:];
   ProgRoutineNames := [];
+  SlotBundle := [];
+  SlotRoutine := [];
+  BundleTables := [];
   ProgTypes := [:];
   ProgTypesReady := false;
   ProgGlobals := [:];
@@ -171,12 +229,14 @@ begin
   ProgCLibrariesReady := false;
   TypeKeyCache := [:];
   ExtraStrings := [:];
-  if ArrayList.Length(Bundles) = 0 then
+  const BCount: int64 := ArrayList.Length(Bundles);
+  if BCount = 0 then
     return;
   end if;
 
-  ProgRoutineNames := array.CreateFilled(Prog.Routines.Length(), '');
-  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+  const RCount: int64 := Prog.Routines.Length();
+  ProgRoutineNames := array.CreateFilled(RCount, '');
+  for I: int64 := 0 to RCount - 1 do
     const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
     if Name = '' then
       continue;
@@ -198,7 +258,7 @@ begin
   end if;
   BuildBundleIndex(FirstReject);
   if not ParallelProgram then
-    for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    for I: int64 := 0 to RCount - 1 do
       if not Prog.Routines[I].Prebuilt then
         continue;
       end if;
@@ -218,6 +278,29 @@ begin
       end if;
     end for;
   end if;
+
+  SlotBundle := if RCount > 0 then
+    array.CreateFilled(RCount, -1)
+  else
+    []
+  end if;
+  SlotRoutine := if RCount > 0 then
+    array.CreateFilled(RCount, -1)
+  else
+    []
+  end if;
+  for I: int64 := 0 to RCount - 1 do
+    const Name: string := ProgRoutineNames[I];
+    if (Name <> '') and (Name in ByName) and (ResolveRoutineName(Name) = cast I as uint64) then
+      const Ref: RoutineRef := ByName[Name];
+      if Ref.BundleIndex >= 0 then
+        SlotBundle[I] := Ref.BundleIndex;
+        SlotRoutine[I] := Ref.RoutineIndex;
+      end if;
+    end if;
+  end for;
+
+  BundleTables := array.CreateFilled(BCount, ResolvedBundle());
 end procedure;
 
 function ResolveRoutineName(Name: string): uint64;
@@ -232,6 +315,12 @@ end function;
 function ResolveTypeKey(Prog: Program.Module; Key: string): uint64;
 begin
   if not ProgTypesReady then
+    for P: int64 := 0 to cast Program.FirstDescriptor as int64 - 1 do
+      ProgTypes[
+        UnitObject.TypeKeyCached(Prog, cast P as uint64, var TypeKeyCache)
+      ] := cast P as uint64;
+    end for;
+
     for I: int64 := 0 to Prog.Types.Length() - 1 do
       const TypeId: uint64 := Program.FirstDescriptor + cast I as uint64;
       const EntryKey: string := UnitObject.TypeKeyCached(Prog, TypeId, var TypeKeyCache);
@@ -341,28 +430,94 @@ begin
   end case;
 end function;
 
+procedure EnsureBundleResolved(Prog: Program.Module; BundleIndex: int64);
+begin
+  if BundleTables[BundleIndex].Ready then
+    return;
+  end if;
+
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, BundleIndex);
+  var Names: array of uint64 := if Bundle.Names.Length() > 0 then
+    array.CreateFilled(Bundle.Names.Length(), Code.Missing)
+  else
+    []
+  end if;
+  for I: int64 := 0 to Bundle.Names.Length() - 1 do
+    Names[I] := ResolveRoutineName(Bundle.Names[I]);
+  end for;
+
+  var TypeIds: array of uint64 := if Bundle.TypeKeys.Length() > 0 then
+    array.CreateFilled(Bundle.TypeKeys.Length(), Code.Missing)
+  else
+    []
+  end if;
+  for I: int64 := 0 to Bundle.TypeKeys.Length() - 1 do
+    TypeIds[I] := ResolveTypeKey(Prog, Bundle.TypeKeys[I]);
+  end for;
+
+  var Globals: array of uint64 := if Bundle.Globals.Length() > 0 then
+    array.CreateFilled(Bundle.Globals.Length(), Code.Missing)
+  else
+    []
+  end if;
+  for I: int64 := 0 to Bundle.Globals.Length() - 1 do
+    Globals[I] := ResolveGlobalKey(Prog, Bundle.Globals[I]);
+  end for;
+
+  var CImports: array of uint64 := if Bundle.CImports.Length() > 0 then
+    array.CreateFilled(Bundle.CImports.Length(), Code.Missing)
+  else
+    []
+  end if;
+  for I: int64 := 0 to Bundle.CImports.Length() - 1 do
+    CImports[I] := ResolveCImportKey(Prog, Bundle.CImports[I]);
+  end for;
+
+  var CLibraries: array of uint64 := if Bundle.CLibraries.Length() > 0 then
+    array.CreateFilled(Bundle.CLibraries.Length(), Code.Missing)
+  else
+    []
+  end if;
+  for I: int64 := 0 to Bundle.CLibraries.Length() - 1 do
+    CLibraries[I] := ResolveCLibraryKey(Prog, Bundle.CLibraries[I]);
+  end for;
+
+  var StringOffsets: array of uint64 := if Bundle.Strings.Length() > 0 then
+    array.CreateFilled(Bundle.Strings.Length(), Code.Missing)
+  else
+    []
+  end if;
+  BundleTables[BundleIndex] := ResolvedBundle(
+    Ready := true,
+    Names := Names,
+    TypeIds := TypeIds,
+    Globals := Globals,
+    CImports := CImports,
+    CLibraries := CLibraries,
+    StringOffsets := StringOffsets
+  );
+end procedure;
+
 // Return whether routine Index in Prog has a compatible prebuilt relocatable object whose
 // referenced symbols, globals, C imports, and types are all present in State and Prog.
 public function CanEmit(State: Mem.Address; Prog: Program.Module; Index: uint64): boolean;
 begin
   const I: int64 := cast Index as int64;
-  if (I < 0) or (I >= ProgRoutineNames.Length()) then
+  if (I < 0) or (I >= SlotBundle.Length()) then
     return false;
   end if;
 
-  const Name: string := ProgRoutineNames[I];
-  if (Name = '') or not (Name in ByName) or (ResolveRoutineName(Name) <> Index) then
+  const BundleIdx: int64 := SlotBundle[I];
+  if BundleIdx < 0 then
     return false;
   end if;
 
-  const Entry: RoutineRef := ByName[Name];
-  if Entry.BundleIndex < 0 then
-    return false;
-  end if;
-
-  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
-  const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
-  if Obj.SigKey <> UnitObject.SignatureKeyCached(Prog, Index, var TypeKeyCache) then
+  const RoutineIdx: int64 := SlotRoutine[I];
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, BundleIdx);
+  const Obj: UnitObject.RoutineObject := Bundle.Routines[RoutineIdx];
+  if not Prog.Routines[I].Prebuilt
+    and (Obj.SigKey <> UnitObject.SignatureKeyCached(Prog, Index, var TypeKeyCache))
+  then
     return false;
   end if;
 
@@ -380,6 +535,8 @@ begin
     return false;
   end if;
 
+  EnsureBundleResolved(Prog, BundleIdx);
+  const Table: ResolvedBundle := BundleTables[BundleIdx];
   var At: int64 := 0;
   while At + 2 < Obj.Links.Length() do
     const LinkSite: int64 := Obj.Links[At];
@@ -396,7 +553,7 @@ begin
           return false;
         end if;
       when Code.TargetString:
-        if (LinkRef < 0) or (LinkRef >= Bundle.Strings.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Table.StringOffsets.Length()) then
           return false;
         end if;
       when Code.TargetTypeTable:
@@ -404,46 +561,38 @@ begin
           return false;
         end if;
       when Code.TargetFunction, Code.TargetCallback:
-        if (LinkRef < 0) or (LinkRef >= Bundle.Names.Length()) then
-          return false;
-        end if;
-
-        if ResolveRoutineName(Bundle.Names[LinkRef]) = Code.Missing then
+        if (LinkRef < 0) or (LinkRef >= Table.Names.Length())
+          or (Table.Names[LinkRef] = Code.Missing)
+        then
           return false;
         end if;
       when Code.TargetTypeSelector, Code.TargetTypeId32:
-        if (LinkRef < 0) or (LinkRef >= Bundle.TypeKeys.Length()) then
-          return false;
-        end if;
-
-        if ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]) = Code.Missing then
+        if (LinkRef < 0) or (LinkRef >= Table.TypeIds.Length())
+          or (Table.TypeIds[LinkRef] = Code.Missing)
+        then
           return false;
         end if;
       when Code.TargetGlobalData:
-        if (LinkRef < 0) or (LinkRef >= Bundle.Globals.Length()) then
+        if (LinkRef < 0) or (LinkRef >= Table.Globals.Length()) then
           return false;
         end if;
 
-        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
+        const GlobalIdx: uint64 := Table.Globals[LinkRef];
         if (GlobalIdx = Code.Missing)
           or (Code.Slot(State, Code.GlobalSlots, GlobalIdx) = Code.Missing)
         then
           return false;
         end if;
       when Code.TargetSymbolCache:
-        if (LinkRef < 0) or (LinkRef >= Bundle.CImports.Length()) then
-          return false;
-        end if;
-
-        if ResolveCImportKey(Prog, Bundle.CImports[LinkRef]) = Code.Missing then
+        if (LinkRef < 0) or (LinkRef >= Table.CImports.Length())
+          or (Table.CImports[LinkRef] = Code.Missing)
+        then
           return false;
         end if;
       when Code.TargetCLibrary:
-        if (LinkRef < 0) or (LinkRef >= Bundle.CLibraries.Length()) then
-          return false;
-        end if;
-
-        if ResolveCLibraryKey(Prog, Bundle.CLibraries[LinkRef]) = Code.Missing then
+        if (LinkRef < 0) or (LinkRef >= Table.CLibraries.Length())
+          or (Table.CLibraries[LinkRef] = Code.Missing)
+        then
           return false;
         end if;
       when Code.TargetImport:
@@ -620,26 +769,24 @@ end record;
 public function PrebuiltDeps(Prog: Program.Module; Index: uint64): PrebuiltInfo;
 begin
   const I: int64 := cast Index as int64;
-  if (I < 0) or (I >= ProgRoutineNames.Length()) then
+  if (I < 0) or (I >= SlotBundle.Length()) then
     return PrebuiltInfo();
   end if;
 
-  const Name: string := ProgRoutineNames[I];
-  if (Name = '') or not (Name in ByName) or (ResolveRoutineName(Name) <> Index) then
+  const BundleIdx: int64 := SlotBundle[I];
+  if BundleIdx < 0 then
     return PrebuiltInfo();
   end if;
 
-  const Entry: RoutineRef := ByName[Name];
-  if Entry.BundleIndex < 0 then
-    return PrebuiltInfo();
-  end if;
-
-  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
-  const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
+  const RoutineIdx: int64 := SlotRoutine[I];
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, BundleIdx);
+  const Obj: UnitObject.RoutineObject := Bundle.Routines[RoutineIdx];
   if Obj.Links.Length() = 0 then
     return PrebuiltInfo(Found := true, Flags := Obj.Flags);
   end if;
 
+  EnsureBundleResolved(Prog, BundleIdx);
+  const Table: ResolvedBundle := BundleTables[BundleIdx];
   var RoutinesOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
   var GlobalsOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
   var At: int64 := 0;
@@ -649,15 +796,15 @@ begin
     At := At + 3;
     case cast LinkKind as uint64 of
       when Code.TargetFunction, Code.TargetCallback:
-        if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length()) then
-          const Callee: uint64 := ResolveRoutineName(Bundle.Names[LinkRef]);
+        if (LinkRef >= 0) and (LinkRef < Table.Names.Length()) then
+          const Callee: uint64 := Table.Names[LinkRef];
           if Callee <> Code.Missing then
             ArrayList.Append(var RoutinesOut, Callee);
           end if;
         end if;
       when Code.TargetGlobalData:
-        if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length()) then
-          const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
+        if (LinkRef >= 0) and (LinkRef < Table.Globals.Length()) then
+          const GlobalIdx: uint64 := Table.Globals[LinkRef];
           if GlobalIdx <> Code.Missing then
             ArrayList.Append(var GlobalsOut, GlobalIdx);
           end if;
@@ -688,21 +835,16 @@ public function PrebuiltFlags(Prog: Program.Module; Index: uint64): int64;
 begin
   discard Prog;
   const I: int64 := cast Index as int64;
-  if (I < 0) or (I >= ProgRoutineNames.Length()) then
+  if (I < 0) or (I >= SlotBundle.Length()) then
     return 0;
   end if;
 
-  const Name: string := ProgRoutineNames[I];
-  if (Name = '') or not (Name in ByName) or (ResolveRoutineName(Name) <> Index) then
+  const BundleIdx: int64 := SlotBundle[I];
+  if BundleIdx < 0 then
     return 0;
   end if;
 
-  const Entry: RoutineRef := ByName[Name];
-  if Entry.BundleIndex < 0 then
-    return 0;
-  end if;
-
-  return ArrayList.Get(Bundles, Entry.BundleIndex).Routines[Entry.RoutineIndex].Flags;
+  return ArrayList.Get(Bundles, BundleIdx).Routines[SlotRoutine[I]].Flags;
 end function;
 
 // Return the maximum outgoing tail-call argument count recorded on prebuilt routine Index.
@@ -710,31 +852,29 @@ public function TailWords(Prog: Program.Module; Index: uint64): int64;
 begin
   discard Prog;
   const I: int64 := cast Index as int64;
-  if (I < 0) or (I >= ProgRoutineNames.Length()) then
+  if (I < 0) or (I >= SlotBundle.Length()) then
     return 0;
   end if;
 
-  const Name: string := ProgRoutineNames[I];
-  if (Name = '') or not (Name in ByName) or (ResolveRoutineName(Name) <> Index) then
+  const BundleIdx: int64 := SlotBundle[I];
+  if BundleIdx < 0 then
     return 0;
   end if;
 
-  const Entry: RoutineRef := ByName[Name];
-  if Entry.BundleIndex < 0 then
-    return 0;
-  end if;
-
-  return ArrayList.Get(Bundles, Entry.BundleIndex).Routines[Entry.RoutineIndex].TailWords;
+  return ArrayList.Get(Bundles, BundleIdx).Routines[SlotRoutine[I]].TailWords;
 end function;
 
 // Copy the prebuilt relocatable object for Routine into State and record its resolved fixups.
 public function Emit(State: Mem.Address; Routine: uint64): string;
 begin
   const Prog: Program.Module := Code.Program();
-  const Name: string := ProgRoutineNames[cast Routine as int64];
-  const Entry: RoutineRef := ByName[Name];
-  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, Entry.BundleIndex);
-  const Obj: UnitObject.RoutineObject := Bundle.Routines[Entry.RoutineIndex];
+  const I: int64 := cast Routine as int64;
+  const BundleIdx: int64 := SlotBundle[I];
+  const RoutineIdx: int64 := SlotRoutine[I];
+  const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, BundleIdx);
+  const Obj: UnitObject.RoutineObject := Bundle.Routines[RoutineIdx];
+  EnsureBundleResolved(Prog, BundleIdx);
+  const Table: ResolvedBundle := BundleTables[BundleIdx];
   const Serial: boolean := Code.Get(State, Code.ParallelFlag) = cast 0 as uint64;
   Buffer.Align(Code.Output(State), cast 8 as uint64);
   const Start: uint64 := Code.Here(State);
@@ -752,12 +892,15 @@ begin
       when Code.TargetData:
         Code.RecordFixup(State, Site, Code.TargetData, Start + cast LinkRef as uint64);
       when Code.TargetFunction, Code.TargetCallback:
-        const TargetSlot: uint64 := Stubs.SelectedRoutine(
-          State, ResolveRoutineName(Bundle.Names[LinkRef])
-        );
+        const TargetSlot: uint64 := Stubs.SelectedRoutine(State, Table.Names[LinkRef]);
         Code.RecordFixup(State, Site, cast LinkKind as uint64, TargetSlot);
       when Code.TargetString:
-        const Offset: uint64 := InternOutputString(State, Bundle.Strings[LinkRef]);
+        var Offset: uint64 := BundleTables[BundleIdx].StringOffsets[LinkRef];
+        if Offset = Code.Missing then
+          Offset := InternOutputString(State, Bundle.Strings[LinkRef]);
+          BundleTables[BundleIdx].StringOffsets[LinkRef] := Offset;
+        end if;
+
         Code.RecordFixup(State, Site, Code.TargetData, Offset);
       when Code.TargetImport:
         Code.RecordFixup(State, Site, Code.TargetImport, cast LinkRef as uint64);
@@ -776,7 +919,7 @@ begin
         Code.Put(State, Code.AssertionLayouts, Code.Missing);
         Code.RecordFixup(State, Site, Code.TargetTypeTable, cast 0 as uint64);
       when Code.TargetTypeSelector:
-        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]);
+        const TypeId: uint64 := Table.TypeIds[LinkRef];
         Code.Put(State, Code.ComparisonDescriptors, Code.Missing);
         Code.RecordFixup(
           State,
@@ -785,11 +928,9 @@ begin
           (TypeId - Program.FirstDescriptor) * cast 8 as uint64
         );
       when Code.TargetTypeId32:
-        const TypeId: uint64 := ResolveTypeKey(Prog, Bundle.TypeKeys[LinkRef]);
-        Code.RecordFixup(State, Site, Code.TargetTypeId32, TypeId);
+        Code.RecordFixup(State, Site, Code.TargetTypeId32, Table.TypeIds[LinkRef]);
       when Code.TargetGlobalData:
-        const GlobalIdx: uint64 := ResolveGlobalKey(Prog, Bundle.Globals[LinkRef]);
-        const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, GlobalIdx);
+        const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, Table.Globals[LinkRef]);
         Code.RecordFixup(
           State,
           Site,
@@ -797,16 +938,14 @@ begin
           Encoding.FrameSize + Slot * cast 8 as uint64
         );
       when Code.TargetSymbolCache:
-        const ImportIdx: uint64 := ResolveCImportKey(Prog, Bundle.CImports[LinkRef]);
         Code.Put(State, Code.SymbolCacheCount, cast Prog.CImports.Length() as uint64);
-        Code.RecordFixup(State, Site, Code.TargetSymbolCache, ImportIdx);
+        Code.RecordFixup(State, Site, Code.TargetSymbolCache, Table.CImports[LinkRef]);
       when Code.TargetCLibrary:
-        const LibIdx: uint64 := ResolveCLibraryKey(Prog, Bundle.CLibraries[LinkRef]);
         Code.RecordFixup(
           State,
           Site,
           Code.TargetData,
-          Code.Slot(State, Code.Libraries, LibIdx)
+          Code.Slot(State, Code.Libraries, Table.CLibraries[LinkRef])
         );
       when Code.TargetRuntimeData, Code.TargetExecutionCells:
         Code.RecordFixup(State, Site, cast LinkKind as uint64, cast LinkRef as uint64);

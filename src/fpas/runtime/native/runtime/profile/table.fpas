@@ -1,25 +1,29 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-profiling.md)
 
 unit Native.Runtime.Profile.Table;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Profile.Platform as Platform;
 uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-// Keep profiler table storage outside the measured native allocator.
-library CRT
-  windows 'ucrtbase.dll';
-  linux 'libc.so.6';
-end library;
-
+// Add Amount to the uint64 at Block + Offset, saturating at the uint64 maximum.
 @Rt.Routine
-function Allocate(Bytes: uint64): Mem.Address external CRT name 'malloc';
-
-@Rt.Routine
-procedure Release(Base: Mem.Address) external CRT name 'free';
+public procedure SaturatingAdd(Block: Mem.Address; Offset: uint64; Amount: uint64);
+begin
+  const Before: uint64 := Mem.LoadU64(Block, Offset);
+  const MaxVal: uint64 := cast 18446744073709551615 as uint64;
+  Mem.StoreU64(
+    Block, Offset, if Amount > MaxVal - Before then
+      MaxVal
+    else
+      Before + Amount
+    end if
+  );
+end procedure;
 
 // Table words hold the row base, capacity, occupied count, and last row address.
 
@@ -58,11 +62,32 @@ begin
   return (Sampler <> cast 0 as uint64) and (ThreadPlatform.Identity() = Sampler);
 end function;
 
-// Install or clear the mutex protecting table growth and disposal against snapshot reads.
+// Initialize the profiler mutex if not already installed. Return false on allocation failure.
 @Rt.Routine
-public procedure SetLock(Gate: Mem.Address);
+public function OpenLock(): boolean;
 begin
+  if Mem.LoadAddress(LockCell(), cast 0 as uint64) <> Mem.NullAddress then
+    return true;
+  end if;
+
+  const Gate: Mem.Address := Sync.Open(cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    return false;
+  end if;
+
   Mem.StoreAddress(LockCell(), cast 0 as uint64, Gate);
+  return true;
+end function;
+
+// Clear and release the profiler mutex installed by OpenLock.
+@Rt.Routine
+public procedure CloseLock();
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(LockCell(), cast 0 as uint64);
+  if Gate <> Mem.NullAddress then
+    Mem.StoreAddress(LockCell(), cast 0 as uint64, Mem.NullAddress);
+    Sync.Close(Gate, cast 0 as uint64);
+  end if;
 end procedure;
 
 // Acquire the profiler snapshot mutex when installed.
@@ -91,7 +116,7 @@ public procedure Dispose(Table: Mem.Address);
 begin
   const Base: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
   if Base <> Mem.NullAddress then
-    Release(Base);
+    Platform.RawFree(Base);
     Mem.StoreAddress(Table, cast 0 as uint64, Mem.NullAddress);
     Mem.StoreU64(Table, cast 8 as uint64, cast 0 as uint64);
     Mem.StoreU64(Table, cast 16 as uint64, cast 0 as uint64);
@@ -149,7 +174,7 @@ begin
   if (Width = cast 0 as uint64) or (Count > (cast 18446744073709551615 as uint64 div Width)) then
     return false;
   end if;
-  const Rows: Mem.Address := Allocate(Count * Width);
+  const Rows: Mem.Address := Platform.RawMalloc(Count * Width);
   if Rows = Mem.NullAddress then
     return false;
   end if;
@@ -175,7 +200,11 @@ begin
     Index := Index + cast 1 as uint64;
   end while;
 
-  Dispose(Table);
+  const OldBase: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
+  if OldBase <> Mem.NullAddress then
+    Platform.RawFree(OldBase);
+  end if;
+
   Mem.StoreAddress(Table, cast 0 as uint64, Rows);
   Mem.StoreU64(Table, cast 8 as uint64, Count);
   Mem.StoreAddress(Table, cast 24 as uint64, Mem.NullAddress);
@@ -209,7 +238,7 @@ begin
     return Mem.NullAddress;
   end if;
 
-  const Count: uint64 := Capacity(Table);
+  var Count: uint64 := Capacity(Table);
   var Entry: Mem.Address := Probe(
     Mem.LoadAddress(Table, cast 0 as uint64),
     Count,
@@ -228,20 +257,23 @@ begin
   end if;
 
   const Taken: uint64 := Mem.LoadU64(Table, cast 16 as uint64);
-  if ((Taken + cast 1 as uint64) * cast 10 as uint64 >= Count * cast 7 as uint64) and Grow(
-    Table,
-    Count,
-    Width
-  )
-  then
-    Entry := Probe(
-      Mem.LoadAddress(Table, cast 0 as uint64),
-      Capacity(Table),
-      Width,
-      Id,
-      Path,
-      Number
-    );
+  if (Taken + cast 1 as uint64) * cast 10 as uint64 >= Count * cast 7 as uint64 then
+    if Grow(Table, Count, Width) then
+      Count := Capacity(Table);
+      Entry := Probe(
+        Mem.LoadAddress(Table, cast 0 as uint64),
+        Count,
+        Width,
+        Id,
+        Path,
+        Number
+      );
+      if Entry = Mem.NullAddress then
+        return Mem.NullAddress;
+      end if;
+    elsif Taken + cast 1 as uint64 >= Count then
+      return Mem.NullAddress;
+    end if;
   end if;
 
   Mem.StoreAddress(Entry, Layout.ProfileRowMetadata, Id);

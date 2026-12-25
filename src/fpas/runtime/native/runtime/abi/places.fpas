@@ -1,15 +1,22 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Places;
 
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Places as Places;
+uses Native.Runtime.Places.Guards as Guards;
+uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Execution as Execution;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 @Rt.Routine
-function fpn_place_root(Root: Mem.Address): uint64;
+function SlowPlaceRoot(Root: Mem.Address): uint64;
 begin
   const Words: Mem.Address := Mem.Stack(8);
   Mem.StoreAddress(Words, cast 0 as uint64, Root);
@@ -17,7 +24,7 @@ begin
 end function;
 
 @Rt.Routine
-function fpn_place_extend(Base: uint64; Selector: uint64; Kind: uint32; Reference: boolean): uint64;
+function SlowPlaceExtend(Base: uint64; Selector: uint64; Kind: uint32; Reference: boolean): uint64;
 begin
   const Words: Mem.Address := Mem.Stack(32);
   Mem.StoreU64(Words, cast 0 as uint64, Base);
@@ -35,7 +42,7 @@ end function;
 
 // A resolved path carries four words. Reserve two words for each of the 256 selectors.
 @Rt.Routine
-function fpn_borrow_begin(Value: uint64; Storage: Mem.Address): uint64;
+function SlowBorrowBegin(Value: uint64; Storage: Mem.Address): uint64;
 begin
   const Path: Mem.Address := Mem.Stack(32);
   const Selectors: Mem.Address := Mem.Stack(4096);
@@ -48,7 +55,51 @@ begin
 end function;
 
 @Rt.Routine
-function fpn_borrow_load(Value: uint64): uint64;
+function BeginRootBorrow(Heap: Mem.Address; Place: Mem.Address; Storage: Mem.Address): uint64;
+begin
+  const Exec: Mem.Address := Execution.Current();
+  const Head: Mem.Address := Addressing.At(Exec, Layout.ExecutionBorrows);
+  const Frame: Mem.Address := Mem.LoadAddress(Exec, Layout.ExecutionFrames);
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Place, Layout.BorrowRoot));
+  const Path: Mem.Address := Mem.Stack(32);
+  Mem.StoreAddress(Path, Layout.BorrowPathRoot, RootSlot);
+  Mem.StoreAddress(Path, Layout.BorrowPathSlots, Mem.NullAddress);
+  Mem.StoreU64(Path, Layout.BorrowPathCount, cast 0 as uint64);
+  Mem.StoreAddress(Path, Layout.BorrowPathAuthority, Mem.NullAddress);
+  const Active: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+  if (Active <> Mem.NullAddress) and Borrows.Conflicts(Active, Path) then
+    Objects.Fail(cast 27 as uint64);
+  end if;
+  var Borrow: Mem.Address := Storage;
+  if Borrow = Mem.NullAddress then
+    Borrow := Objects.Allocate(
+      Layout.KindBorrow,
+      Layout.BorrowSlots,
+      Layout.BorrowSlots * Layout.WordSize
+    );
+  else
+    Mem.StoreU64(Borrow, Layout.ObjectKind, Layout.KindBorrow);
+    Mem.StoreU64(Borrow, Layout.ObjectLength, Layout.BorrowSlots);
+  end if;
+
+  Borrows.RegisterBorrow(Head, Borrow, Path, Frame);
+  return Mem.AddressBits(Borrow);
+end function;
+
+@Rt.Routine
+function ResolveBorrow(
+  Heap: Mem.Address;
+  Active: Mem.Address;
+  Value: uint64;
+  AllowOwner: boolean
+): Mem.Address;
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  return Guards.Borrow(Heap, Active, Value, Path, AllowOwner);
+end function;
+
+@Rt.Routine
+function SlowBorrowLoad(Value: uint64): uint64;
 begin
   const Path: Mem.Address := Mem.Stack(32);
   const Words: Mem.Address := Mem.Stack(16);
@@ -58,27 +109,17 @@ begin
 end function;
 
 @Rt.Routine
-procedure fpn_check_borrow(Value: uint64);
+procedure SlowPlaceAction(Operation: uint64; Value: uint64);
 begin
   const Path: Mem.Address := Mem.Stack(32);
   const Words: Mem.Address := Mem.Stack(16);
   Mem.StoreU64(Words, cast 0 as uint64, Value);
   Mem.StoreAddress(Words, cast 8 as uint64, Path);
-  discard Places.Run(Execution.Heap(), cast 7 as uint64, Words);
+  discard Places.Run(Execution.Heap(), Operation, Words);
 end procedure;
 
 @Rt.Routine
-procedure fpn_borrow_end(Value: uint64);
-begin
-  const Path: Mem.Address := Mem.Stack(32);
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Value);
-  Mem.StoreAddress(Words, cast 8 as uint64, Path);
-  discard Places.Run(Execution.Heap(), cast 8 as uint64, Words);
-end procedure;
-
-@Rt.Routine
-procedure fpn_borrow_store(Value: uint64; Replacement: uint64);
+procedure SlowBorrowStore(Value: uint64; Replacement: uint64);
 begin
   const Path: Mem.Address := Mem.Stack(32);
   const Frame: Mem.Address := Mem.Stack(104);
@@ -94,16 +135,286 @@ begin
 end procedure;
 
 @Rt.Routine
-procedure fpn_check_root(Root: Mem.Address);
+procedure PublishBorrowStore(Heap: Mem.Address; Borrow: Mem.Address; Value: uint64; Count: uint64);
 begin
-  if Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows) = Mem.NullAddress then
-    return;
+  const Frame: Mem.Address := Mem.Stack(104);
+  const RootedCopy: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(RootedCopy, cast 0 as uint64, cast 0 as uint64);
+  Roots.Push(Frame, RootedCopy);
+
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Borrow, Layout.BorrowRoot));
+  var Parent: Mem.Address := Mem.NullAddress;
+  var ParentField: uint64 := cast 0 as uint64;
+  var Current: Mem.Address := Objects.Get(Heap, Mem.LoadU64(RootSlot, cast 0 as uint64));
+  var Index: uint64 := Layout.BorrowSlots;
+  while Objects.Exclusive(Current) do
+    const Field: uint64 := Objects.ReadField(Borrow, Index);
+    if Index + cast 1 as uint64 = Count then
+      if (Objects.Kind(
+        Current
+      ) = Layout.KindArray) and (Objects.Tag(Current) <> cast 0 as uint64)
+      then
+        Aggregates.WritePacked(Current, Field, Objects.Tag(Current), Value);
+      elsif Objects.ReadField(Current, Field) <> Value then
+        Objects.WriteField(Current, Field, Value);
+      end if;
+
+      Roots.Pop(Frame);
+      return;
+    end if;
+
+    Parent := Current;
+    ParentField := Field;
+    Current := Objects.Get(Heap, Objects.ReadField(Current, Field));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(RootedCopy, cast 0 as uint64, Mem.AddressBits(Current));
+  var Slot: Mem.Address := RootedCopy;
+  var Container: Mem.Address := Mem.NullAddress;
+  var Packed: boolean := false;
+  while Index < Count do
+    const Copy: Mem.Address := Aggregates.Clone(
+      Heap,
+      Objects.Get(Heap, Mem.LoadU64(Slot, cast 0 as uint64))
+    );
+    if Parent <> Mem.NullAddress then
+      Objects.SetExclusive(Copy);
+    end if;
+
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreAddress(Slot, cast 0 as uint64, Copy);
+    Container := Copy;
+    if (Objects.Kind(Copy) = Layout.KindArray) and (Objects.Tag(Copy) <> cast 0 as uint64) then
+      Aggregates.WritePacked(
+        Copy,
+        Objects.ReadField(Borrow, Index),
+        Objects.Tag(Copy),
+        Value
+      );
+      Packed := true;
+      break;
+    end if;
+
+    Slot := Addressing.At(Objects.Fields(Copy), Objects.ReadField(Borrow, Index) * Layout.WordSize);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Packed then
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreU64(Slot, cast 0 as uint64, Value);
   end if;
+  const Updated: Mem.Address := Mem.LoadAddress(RootedCopy, cast 0 as uint64);
+  if Parent <> Mem.NullAddress then
+    Objects.WriteField(Parent, ParentField, Mem.AddressBits(Updated));
+  else
+    Mem.StoreAddress(RootSlot, cast 0 as uint64, Updated);
+  end if;
+
+  Roots.Pop(Frame);
+end procedure;
+
+@Rt.Routine
+procedure CheckRootDirect(Active: Mem.Address; Root: Mem.Address);
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  Guards.CheckRoot(Active, Root, Path);
+end procedure;
+
+@Rt.Routine
+procedure SlowCheckRoot(Root: Mem.Address);
+begin
   const Path: Mem.Address := Mem.Stack(32);
   const Words: Mem.Address := Mem.Stack(16);
   Mem.StoreAddress(Words, cast 0 as uint64, Root);
   Mem.StoreAddress(Words, cast 8 as uint64, Path);
   discard Places.Run(Execution.Heap(), cast 6 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+function fpn_place_root(Root: Mem.Address): uint64;
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Place: Mem.Address := Objects.Allocate(
+      Layout.KindPlace,
+      cast 1 as uint64,
+      Layout.WordSize
+    );
+    Objects.WriteField(Place, cast 0 as uint64, Mem.AddressBits(Root));
+    return Mem.AddressBits(Place);
+  end if;
+
+  return SlowPlaceRoot(Root);
+end function;
+
+@Rt.Routine
+function fpn_place_extend(Base: uint64; Selector: uint64; Kind: uint32; Reference: boolean): uint64;
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Place: Mem.Address := Objects.Allocate(
+      Layout.KindPlace,
+      cast 2 as uint64,
+      cast 2 as uint64 * Layout.WordSize
+    );
+    Objects.SetTag(Place, cast Kind as uint64);
+    Mem.StoreU64(
+      Place, Layout.ObjectReferences, if Reference then
+        cast 3 as uint64
+      else
+        cast 1 as uint64
+      end if
+    );
+    Objects.WriteField(Place, cast 0 as uint64, Base);
+    Objects.WriteField(Place, cast 1 as uint64, Selector);
+    return Mem.AddressBits(Place);
+  end if;
+
+  return SlowPlaceExtend(Base, Selector, Kind, Reference);
+end function;
+
+@Rt.Routine
+function fpn_borrow_begin(Value: uint64; Storage: Mem.Address): uint64;
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Place: Mem.Address := Objects.Get(Heap, Value);
+    if (Objects.Kind(Place) = Layout.KindPlace) and (Objects.Tag(Place) = cast 0 as uint64) then
+      return BeginRootBorrow(Heap, Place, Storage);
+    end if;
+  end if;
+
+  return SlowBorrowBegin(Value, Storage);
+end function;
+
+@Rt.Routine
+function fpn_borrow_load(Value: uint64): uint64;
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Active: Mem.Address := Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows);
+    const Borrow: Mem.Address := if (Active <> Mem.NullAddress)
+      and (Mem.AddressBits(Active) = Value)
+    then
+      Active
+    else
+      ResolveBorrow(Heap, Active, Value, false)
+    end if;
+    const RootSlot: Mem.Address := Mem.AddressFromBits(
+      Objects.ReadField(Borrow, Layout.BorrowRoot)
+    );
+    const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+    var Current: uint64 := Mem.LoadU64(RootSlot, cast 0 as uint64);
+    var Index: uint64 := Layout.BorrowSlots;
+    while Index < Count do
+      const Parent: Mem.Address := Objects.Get(Heap, Current);
+      const Field: uint64 := Objects.ReadField(Borrow, Index);
+      Current := Aggregates.Get(Parent, Field);
+      if not Objects.Exclusive(Parent) and Objects.ReferenceField(Parent, Field) then
+        Objects.ClearExclusive(Current);
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    return Current;
+  end if;
+
+  return SlowBorrowLoad(Value);
+end function;
+
+@Rt.Routine
+procedure fpn_check_borrow(Value: uint64);
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Active: Mem.Address := Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows);
+    if (Active <> Mem.NullAddress) and (Mem.AddressBits(Active) = Value) then
+      return;
+    end if;
+
+    discard ResolveBorrow(Execution.Heap(), Active, Value, true);
+    return;
+  end if;
+
+  SlowPlaceAction(cast 7 as uint64, Value);
+end procedure;
+
+@Rt.Routine
+procedure fpn_borrow_end(Value: uint64);
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Head: Mem.Address := Addressing.At(Execution.Current(), Layout.ExecutionBorrows);
+    const Active: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+    const Borrow: Mem.Address := if (Active <> Mem.NullAddress)
+      and (Mem.AddressBits(Active) = Value)
+    then
+      Active
+    else
+      ResolveBorrow(Execution.Heap(), Active, Value, true)
+    end if;
+    if (Borrow <> Mem.NullAddress) and not Borrows.EndBorrow(Head, Borrow) then
+      discard Mem.Service(
+        cast 29 as uint64,
+        cast 0 as uint64,
+        Mem.AddressBits(Mem.Text('Native borrow is out of scope')),
+        cast 0 as uint64
+      );
+    end if;
+
+    return;
+  end if;
+
+  SlowPlaceAction(cast 8 as uint64, Value);
+end procedure;
+
+@Rt.Routine
+procedure fpn_borrow_store(Value: uint64; Replacement: uint64);
+begin
+  if not State.Overrides(cast 22 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Active: Mem.Address := Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows);
+    const Borrow: Mem.Address := if (Active <> Mem.NullAddress)
+      and (Mem.AddressBits(Active) = Value)
+    then
+      Active
+    else
+      ResolveBorrow(Heap, Active, Value, false)
+    end if;
+    const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+    if Count = Layout.BorrowSlots then
+      const RootSlot: Mem.Address := Mem.AddressFromBits(
+        Objects.ReadField(Borrow, Layout.BorrowRoot)
+      );
+      Mem.StoreU64(RootSlot, cast 0 as uint64, Replacement);
+      return;
+    end if;
+
+    PublishBorrowStore(Heap, Borrow, Replacement, Count);
+    return;
+  end if;
+
+  SlowBorrowStore(Value, Replacement);
+end procedure;
+
+@Rt.Routine
+procedure fpn_check_root(Root: Mem.Address);
+begin
+  const Active: Mem.Address := Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows);
+  if Active = Mem.NullAddress then
+    return;
+  end if;
+
+  if not State.Overrides(cast 22 as uint64) then
+    CheckRootDirect(Active, Root);
+    return;
+  end if;
+
+  SlowCheckRoot(Root);
 end procedure;
 
 end unit;

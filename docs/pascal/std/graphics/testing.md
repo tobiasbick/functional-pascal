@@ -1,6 +1,6 @@
 # Verify 2D drawing
 
-Run the checks from the repository root with a [current SDK](../../program-structure/bootstrap.md).
+Run the checks from the repository root with a [current SDK](../../program-structure/build/bootstrap.md).
 On Windows use `bin/fpas.exe`. The default tests require no display or Vulkan loader.
 
 ```sh

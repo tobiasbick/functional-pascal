@@ -120,7 +120,8 @@ Interpolate linearly to the next sample, the loop start or the held final sample
 Mono starts with the same value on both channels. Stereo retains its original channels.
 Positive pan multiplies the left channel by `1 - Pan`. Negative pan multiplies the right channel by `1 + Pan`.
 Apply voice and group gains, accumulate in `float64` and apply master gain.
-For centered stereo voices at equal sample rate, unit playback speed, integral source position and constant gains, the mixer uses a contiguous widening block loop that auto-vectorizes while matching the scalar result bit for bit.
+Centered stereo voices with equal sample rate, unit playback speed, integral source position, and constant gains take a contiguous widening block loop.
+The loop auto-vectorizes and matches the scalar result bit for bit.
 Limit each channel to [-1, 1] before the final `float32` conversion.
 Linear interpolation does not remove frequencies above the output Nyquist limit. See [measurements](benchmark.md).
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/future/build-performance/unit-format.md)
+// [Documentation](../../../../../docs/pascal/program-structure/build/unit-format.md)
 
 unit Compiler.Workspace.FpLib;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+// [Documentation](../../../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-filesystem-mutations)
 
 unit Native.Runtime.Host.Filesystem.Mutations.PosixEntries;
 

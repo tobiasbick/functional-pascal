@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/bootstrap-source.md#pattern-matching) */
+/* [Documentation](../../../../docs/pascal/program-structure/build/bootstrap-source.md#pattern-matching) */
 
 #include "lowering/patterns/pattern.h"
 #include "numeric/integer.h"

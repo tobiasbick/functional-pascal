@@ -1,8 +1,9 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-host-imports)
 
 unit Native.Runtime.Host.Diagnostics;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Text as Text;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -275,12 +276,7 @@ begin
   Mem.Copy(Message, Prefix, Start);
   Mem.Copy(Addressing.At(Message, Start), ImportName, Finish - Start);
   Mem.Copy(Addressing.At(Message, Finish), Suffix, Text.TextLength(Suffix) + cast 1 as uint64);
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
+  Messages.Fail(Message);
 end procedure;
 
 end unit;

@@ -1,4 +1,4 @@
-# [Documentation](docs/pascal/program-structure/distribution.md)
+# [Documentation](docs/pascal/program-structure/build/distribution.md)
 
 $ErrorActionPreference = 'Stop'
 & cmake -P (Join-Path $PSScriptRoot 'cmake/dist.cmake')

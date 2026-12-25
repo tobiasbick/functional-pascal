@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#native-emission) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#native-emission) */
 
 #ifndef FPAS_CODEGEN_PE_WORK_H
 #define FPAS_CODEGEN_PE_WORK_H

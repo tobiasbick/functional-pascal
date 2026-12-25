@@ -1,8 +1,13 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Ownership;
 
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap as Storage;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
 uses Native.Runtime.Scopes as Scopes;
+uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Execution as Execution;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -15,50 +20,230 @@ begin
 end function;
 
 @Rt.Routine
-procedure fpn_push(Slot: Mem.Address);
+procedure StartRelease(FramePtr: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  const ReleaseRoutine: Mem.Address := Owners.StartRelease(FramePtr, ObjectAddress);
+  if ReleaseRoutine <> Mem.NullAddress then
+    const Current: Mem.Address := Execution.Current();
+    const Depth: uint64 := Mem.LoadU64(Current, Layout.ExecutionCleanup);
+    Mem.StoreU64(Current, Layout.ExecutionCleanup, Depth + cast 1 as uint64);
+    discard Mem.Invoke(
+      ReleaseRoutine,
+      Addressing.At(FramePtr, Layout.FrameReleasing),
+      cast 0 as uint64
+    );
+    Mem.StoreU64(Current, Layout.ExecutionCleanup, Depth);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure FinishRelease(FramePtr: Mem.Address);
+begin
+  var Child: Mem.Address := Owners.NextRelease(FramePtr);
+  while Child <> Mem.NullAddress do
+    StartRelease(FramePtr, Child);
+    Child := Owners.NextRelease(FramePtr);
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure ReleaseOwnerDirect(FramePtr: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  Owners.Detach(ObjectAddress);
+  const OwnerState: Mem.Address := Owners.Owner(ObjectAddress);
+  const Slot: Mem.Address := Mem.LoadAddress(OwnerState, Layout.OwnerScopeSlot);
+  if Slot <> Mem.NullAddress then
+    Mem.StoreAddress(
+      FramePtr,
+      Layout.FrameScoped,
+      Mem.LoadAddress(OwnerState, Layout.OwnerScopePrevious)
+    );
+    Mem.StoreAddress(Slot, cast 0 as uint64, Mem.NullAddress);
+    Mem.StoreAddress(OwnerState, Layout.OwnerScopeSlot, Mem.NullAddress);
+    Mem.StoreAddress(OwnerState, Layout.OwnerScopePrevious, Mem.NullAddress);
+  end if;
+
+  StartRelease(FramePtr, ObjectAddress);
+  FinishRelease(FramePtr);
+end procedure;
+
+@Rt.Routine
+procedure SlowScopeOp2(Operation: uint64; FramePtr: Mem.Address; Value: uint64);
 begin
   const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
-  Mem.StoreAddress(Words, cast 8 as uint64, Slot);
-  discard Scopes.Run(Execution.Heap(), cast 3 as uint64, Words);
+  Mem.StoreAddress(Words, cast 0 as uint64, FramePtr);
+  Mem.StoreU64(Words, cast 8 as uint64, Value);
+  discard Scopes.Run(Execution.Heap(), Operation, Words);
+end procedure;
+
+@Rt.Routine
+function SlowScopeOp3(
+  Operation: uint64;
+  FramePtr: Mem.Address;
+  First: uint64;
+  Second: uint64
+): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, FramePtr);
+  Mem.StoreU64(Words, cast 8 as uint64, First);
+  Mem.StoreU64(Words, cast 16 as uint64, Second);
+  return Scopes.Run(Execution.Heap(), Operation, Words);
+end function;
+
+@Rt.Routine
+procedure fpn_push(Slot: Mem.Address);
+begin
+  const FramePtr: Mem.Address := Frame();
+  if not State.Overrides(cast 24 as uint64) then
+    const ObjectAddress: Mem.Address := Objects.Get(
+      Execution.Heap(),
+      Mem.LoadU64(Slot, cast 0 as uint64)
+    );
+    const OwnerState: Mem.Address := Owners.Owner(ObjectAddress);
+    Mem.StoreAddress(
+      OwnerState,
+      Layout.OwnerScopePrevious,
+      Mem.LoadAddress(FramePtr, Layout.FrameScoped)
+    );
+    Mem.StoreAddress(OwnerState, Layout.OwnerScopeSlot, Slot);
+    Mem.StoreAddress(FramePtr, Layout.FrameScoped, ObjectAddress);
+    return;
+  end if;
+
+  SlowScopeOp2(cast 3 as uint64, FramePtr, Mem.AddressBits(Slot));
 end procedure;
 
 @Rt.Routine
 procedure fpn_pop(Count: uint64);
 begin
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
-  Mem.StoreU64(Words, cast 8 as uint64, Count);
-  discard Scopes.Run(Execution.Heap(), cast 4 as uint64, Words);
+  const FramePtr: Mem.Address := Frame();
+  if not State.Overrides(cast 24 as uint64) then
+    var Remaining: uint64 := Count;
+    while Remaining <> cast 0 as uint64 do
+      const ObjectAddress: Mem.Address := Mem.LoadAddress(FramePtr, Layout.FrameScoped);
+      if ObjectAddress = Mem.NullAddress then
+        Objects.Fail(cast 30 as uint64);
+      end if;
+
+      ReleaseOwnerDirect(FramePtr, ObjectAddress);
+      Remaining := Remaining - cast 1 as uint64;
+    end while;
+
+    return;
+  end if;
+
+  SlowScopeOp2(cast 4 as uint64, FramePtr, Count);
 end procedure;
 
 @Rt.Routine
 procedure fpn_drop(Slot: Mem.Address);
 begin
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
-  Mem.StoreAddress(Words, cast 8 as uint64, Slot);
-  discard Scopes.Run(Execution.Heap(), cast 5 as uint64, Words);
+  const FramePtr: Mem.Address := Frame();
+  if not State.Overrides(cast 24 as uint64) then
+    const ObjectAddress: Mem.Address := Objects.Get(
+      Execution.Heap(),
+      Mem.LoadU64(Slot, cast 0 as uint64)
+    );
+    Mem.StoreAddress(Slot, cast 0 as uint64, Mem.NullAddress);
+    ReleaseOwnerDirect(FramePtr, ObjectAddress);
+    return;
+  end if;
+
+  SlowScopeOp2(cast 5 as uint64, FramePtr, Mem.AddressBits(Slot));
 end procedure;
 
 @Rt.Routine
 function fpn_take(Value: uint64; Index: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
-  Mem.StoreU64(Words, cast 8 as uint64, Value);
-  Mem.StoreU64(Words, cast 16 as uint64, Index);
-  return Scopes.Run(Execution.Heap(), cast 6 as uint64, Words);
+  const FramePtr: Mem.Address := Frame();
+  if not State.Overrides(cast 24 as uint64) then
+    const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+    if (Index >= Mem.LoadU64(ObjectAddress, Layout.ObjectLength))
+      or not Owners.OwnsField(ObjectAddress, Owners.Owner(ObjectAddress), Index)
+      or (Objects.ReadField(ObjectAddress, Index) = cast 0 as uint64)
+    then
+      Objects.Fail(cast 31 as uint64);
+    end if;
+    const Child: Mem.Address := Objects.Get(
+      Execution.Heap(),
+      Objects.ReadField(ObjectAddress, Index)
+    );
+    Objects.WriteField(ObjectAddress, Index, cast 0 as uint64);
+    Owners.Attach(FramePtr, Child);
+    return Mem.AddressBits(Child);
+  end if;
+
+  return SlowScopeOp3(cast 6 as uint64, FramePtr, Value, Index);
 end function;
 
 @Rt.Routine
 function fpn_append_owned(Source: Mem.Address; Element: Mem.Address): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
-  Mem.StoreAddress(Words, cast 8 as uint64, Source);
-  Mem.StoreAddress(Words, cast 16 as uint64, Element);
-  return Scopes.Run(Execution.Heap(), cast 7 as uint64, Words);
+  const FramePtr: Mem.Address := Frame();
+  if not State.Overrides(cast 24 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Old: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Source, cast 0 as uint64));
+    const Child: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Element, cast 0 as uint64));
+    const Length: uint64 := Mem.LoadU64(Old, Layout.ObjectLength);
+    if (Objects.Kind(Old) <> Layout.KindReferenceArray) or not Objects.Owned(Old)
+      or (Length >= cast 2305843009213693951 as uint64)
+    then
+      Objects.Fail(cast 32 as uint64);
+    end if;
+    const Count: uint64 := Length + cast 1 as uint64;
+    const MaxCount: uint64 := (cast 18446744073709551615 as uint64 - Layout.ObjectHeader -
+      Layout.OwnerSize) div Layout.WordSize;
+    if Count > MaxCount then
+      Objects.Fail(cast 33 as uint64);
+    end if;
+
+    if Layout.ObjectHeader + Count * Layout.WordSize + Layout.OwnerSize <= Mem.LoadU64(
+      Old,
+      Layout.ObjectBytes
+    )
+    then
+      Objects.WriteField(Old, Length, Mem.AddressBits(Child));
+      Mem.StoreU64(Old, Layout.ObjectLength, Count);
+      Owners.Detach(Old);
+      Owners.Detach(Child);
+      Mem.StoreU64(Source, cast 0 as uint64, cast 0 as uint64);
+      Mem.StoreU64(Element, cast 0 as uint64, cast 0 as uint64);
+      Owners.Attach(FramePtr, Old);
+      return Mem.AddressBits(Old);
+    end if;
+
+    const Extra: uint64 := (Count shr cast 1 as uint64) + cast 7 as uint64;
+    const Capacity: uint64 := if Extra > MaxCount - Count then
+      MaxCount
+    else
+      Count + Extra
+    end if;
+    const Fresh: Mem.Address := Objects.Allocate(
+      Layout.KindReferenceArray,
+      Count,
+      Capacity * Layout.WordSize + Layout.OwnerSize
+    );
+    Mem.StoreU8(Fresh, Layout.ObjectOwned, cast 1 as uint8);
+    Mem.Copy(Objects.Fields(Fresh), Objects.Fields(Old), Length * Layout.WordSize);
+    Storage.Changing(Heap, Old);
+    Mem.Zero(Objects.Fields(Old), Length * Layout.WordSize);
+    Objects.WriteField(Fresh, Length, Mem.AddressBits(Child));
+    Owners.Detach(Old);
+    Owners.Detach(Child);
+    Mem.StoreU8(Old, Layout.ObjectOwned, cast 0 as uint8);
+    Mem.StoreU64(Source, cast 0 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Element, cast 0 as uint64, cast 0 as uint64);
+    Owners.Attach(FramePtr, Fresh);
+    return Mem.AddressBits(Fresh);
+  end if;
+
+  return SlowScopeOp3(
+    cast 7 as uint64,
+    FramePtr,
+    Mem.AddressBits(Source),
+    Mem.AddressBits(Element)
+  );
 end function;
 
 end unit;

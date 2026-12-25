@@ -27,8 +27,7 @@ Use `Nav.TocItem` to link a [table of contents](reader.md) to document headings.
 
 Keep the sheet and palette nodes in the view while they close so the
 host can draw their exit animations. Set `Open` to false after a dismiss
-message. Set it to false after choosing a palette command if the palette
-should close. `Nav.Command.Hint` displays shortcut text. Register the
+message. Set it to false after choosing a palette command to close the palette. `Nav.Command.Hint` displays shortcut text. Register the
 actual shortcut in [window subscriptions](subscriptions.md).
 
 Use `View.Responsive` for layout and `ViewportChanged` to update model

@@ -35,7 +35,7 @@ Windows resolves a relative executable path in the parent directory before it se
 Linux applies the working directory change before it executes the child.
 For a failed process launch, `Unwrap` on `Error(NotFound)` shows the requested executable and working directory.
 An explicit path also shows its resolved location when available. For a bare name, check the executable search path.
-See [test directories](../../program-structure/terminal-testing.md#a-separate-test-directory).
+See [test directories](../../program-structure/cli/terminal-testing.md#a-separate-test-directory).
 
 `InheritEnvironment` defaults to true. `UnsetEnvironment` removes names.
 `Environment` then sets or overrides values, including empty values. Names
@@ -64,7 +64,7 @@ the tree if the child does not cooperate.
 
 On Windows, `Stop` waits for the launched process to exit and for the job to have no active members.
 Windows can take several seconds to release a large address space. `Stop` has no fixed timeout.
-See [native child processes](../../program-structure/native-child-processes.md#streams-and-release).
+See [native child processes](../../program-structure/runtime/native-child-processes.md#streams-and-release).
 
 Bind a handle with `using const`. Exiting its scope releases it and stops any
 remaining processes in its tree. `Stop` leaves the handle usable for reading

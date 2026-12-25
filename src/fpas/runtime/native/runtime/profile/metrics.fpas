@@ -1,23 +1,14 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-profiling.md)
 
 unit Native.Runtime.Profile.Metrics;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Profile.Platform as Platform;
+uses Native.Runtime.Profile.Stacks as FrameStacks;
 uses Native.Runtime.Profile.Table as Table;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-library CRT
-  windows 'ucrtbase.dll';
-  linux 'libc.so.6';
-end library;
-
-@Rt.Routine
-function Malloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
-
-@Rt.Routine
-procedure Free(Base: Mem.Address) external CRT name 'free';
 
 // Named offsets after the 8 KiB source-location cache in the profile state block.
 // Cache occupies [Layout.ProfileSize, Layout.ProfileSize + 8192).
@@ -42,15 +33,7 @@ end procedure;
 @Rt.Routine
 procedure AddWord(Profile: Mem.Address; Slot: uint64; Amount: uint64);
 begin
-  const Before: uint64 := Word(Profile, Slot);
-  const MaxVal: uint64 := cast 18446744073709551615 as uint64;
-  SetWord(
-    Profile, Slot, if Amount > MaxVal - Before then
-      MaxVal
-    else
-      Before + Amount
-    end if
-  );
+  Table.SaturatingAdd(Profile, Base() + Slot * Layout.WordSize, Amount);
 end procedure;
 
 // Scalar slots:
@@ -364,7 +347,7 @@ begin
   return Word(Profile, cast 15 as uint64);
 end function;
 
-// Increment the active profiler update depth so the timer sampler skips torn states.
+// Increment the active profiler update depth under Table.Lock() so the timer sampler skips torn states.
 @Rt.Routine
 public procedure EnterUpdate(Profile: Mem.Address);
 begin
@@ -400,7 +383,7 @@ begin
   else
     From * cast 2 as uint64
   end if;
-  const Rows: Mem.Address := Malloc(Count * cast 16 as uint64);
+  const Rows: Mem.Address := Platform.RawMalloc(Count * cast 16 as uint64);
   if Rows = Mem.NullAddress then
     return false;
   end if;
@@ -431,7 +414,7 @@ begin
   end while;
 
   if Old <> Mem.NullAddress then
-    Free(Old);
+    Platform.RawFree(Old);
   end if;
 
   Mem.StoreAddress(Desc, cast 0 as uint64, Rows);
@@ -541,7 +524,7 @@ begin
   const Desc: Mem.Address := NativeTable(Profile);
   const BasePtr: Mem.Address := Mem.LoadAddress(Desc, cast 0 as uint64);
   if BasePtr <> Mem.NullAddress then
-    Free(BasePtr);
+    Platform.RawFree(BasePtr);
     Mem.StoreAddress(Desc, cast 0 as uint64, Mem.NullAddress);
     Mem.StoreU64(Desc, cast 8 as uint64, cast 0 as uint64);
     Mem.StoreU64(Desc, cast 16 as uint64, cast 0 as uint64);
@@ -557,19 +540,22 @@ begin
     return;
   end if;
 
-  EnterUpdate(Profile);
   Table.Lock();
-  AddWord(Profile, cast 1 as uint64, cast 1 as uint64);
-  AddWord(Profile, cast 2 as uint64, Bytes);
-  AddWord(Profile, cast 9 as uint64, Bytes);
-  const Live: uint64 := Word(Profile, cast 9 as uint64);
-  if Live > Word(Profile, cast 10 as uint64) then
-    SetWord(Profile, cast 10 as uint64, Live);
+  if Finished(Profile) = cast 0 as uint64 then
+    EnterUpdate(Profile);
+    AddWord(Profile, cast 1 as uint64, cast 1 as uint64);
+    AddWord(Profile, cast 2 as uint64, Bytes);
+    AddWord(Profile, cast 9 as uint64, Bytes);
+    const Live: uint64 := Word(Profile, cast 9 as uint64);
+    if Live > Word(Profile, cast 10 as uint64) then
+      SetWord(Profile, cast 10 as uint64, Live);
+    end if;
+
+    TrackNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block), Bytes);
+    LeaveUpdate(Profile);
   end if;
 
-  TrackNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block), Bytes);
   Table.Unlock();
-  LeaveUpdate(Profile);
 end procedure;
 
 // Charge a Bytes-sized native allocation to the active routine in Execution and to Profile.
@@ -583,43 +569,30 @@ begin
     return;
   end if;
 
-  EnterUpdate(Profile);
   Table.Lock();
-  var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
-  while (Frame <> Mem.NullAddress) and (Mem.LoadAddress(
-    Frame,
-    Layout.FrameLayout
-  ) = Mem.NullAddress) do
-    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
-  end while;
-
-  if Frame <> Mem.NullAddress then
-    const Meta: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
-    const Routine: Mem.Address := Table.Find(
-      Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize,
-      Meta, Mem.NullAddress, cast 0 as uint64
+  if Finished(Profile) = cast 0 as uint64 then
+    EnterUpdate(Profile);
+    const Frame: Mem.Address := FrameStacks.Mapped(
+      Mem.LoadAddress(Execution, Layout.ExecutionFrames)
     );
-    if Routine = Mem.NullAddress then
-      IncDroppedRoutines(Profile);
-    else
-      const MaxVal: uint64 := cast 18446744073709551615 as uint64;
-      const CallsBefore: uint64 := Mem.LoadU64(Routine, Layout.ProfileRowNativeAllocations);
-      if CallsBefore < MaxVal then
-        Mem.StoreU64(Routine, Layout.ProfileRowNativeAllocations, CallsBefore + cast 1 as uint64);
-      end if;
-      const BytesBefore: uint64 := Mem.LoadU64(Routine, Layout.ProfileRowNativeBytes);
-      Mem.StoreU64(
-        Routine, Layout.ProfileRowNativeBytes, if Bytes > MaxVal - BytesBefore then
-          MaxVal
-        else
-          BytesBefore + Bytes
-        end if
+    if Frame <> Mem.NullAddress then
+      const Meta: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
+      const Routine: Mem.Address := Table.Find(
+        Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize,
+        Meta, Mem.NullAddress, cast 0 as uint64
       );
+      if Routine = Mem.NullAddress then
+        IncDroppedRoutines(Profile);
+      else
+        Table.SaturatingAdd(Routine, Layout.ProfileRowNativeAllocations, cast 1 as uint64);
+        Table.SaturatingAdd(Routine, Layout.ProfileRowNativeBytes, Bytes);
+      end if;
     end if;
+
+    LeaveUpdate(Profile);
   end if;
 
   Table.Unlock();
-  LeaveUpdate(Profile);
 end procedure;
 
 // Count a native free of Block while Profile is active and deduct its tracked size from live bytes.
@@ -630,23 +603,26 @@ begin
     return;
   end if;
 
-  EnterUpdate(Profile);
   Table.Lock();
-  AddWord(Profile, cast 8 as uint64, cast 1 as uint64);
-  const Bytes: uint64 := TakeNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block));
-  if Bytes <> cast 0 as uint64 then
-    const Live: uint64 := Word(Profile, cast 9 as uint64);
-    SetWord(
-      Profile, cast 9 as uint64, if Bytes > Live then
-        cast 0 as uint64
-      else
-        Live - Bytes
-      end if
-    );
+  if Finished(Profile) = cast 0 as uint64 then
+    EnterUpdate(Profile);
+    AddWord(Profile, cast 8 as uint64, cast 1 as uint64);
+    const Bytes: uint64 := TakeNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block));
+    if Bytes <> cast 0 as uint64 then
+      const Live: uint64 := Word(Profile, cast 9 as uint64);
+      SetWord(
+        Profile, cast 9 as uint64, if Bytes > Live then
+          cast 0 as uint64
+        else
+          Live - Bytes
+        end if
+      );
+    end if;
+
+    LeaveUpdate(Profile);
   end if;
 
   Table.Unlock();
-  LeaveUpdate(Profile);
 end procedure;
 
 // Return true when Profile can skip this event. Vary the interval to avoid loop periods.

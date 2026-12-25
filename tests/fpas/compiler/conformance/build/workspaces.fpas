@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/projects.md#selecting-one-workspace-project)
+// [Documentation](../../../../../docs/pascal/program-structure/projects/projects.md#selecting-one-workspace-project)
 
 unit Tests.Fpas.Compiler.Conformance.Build.Workspaces;
 

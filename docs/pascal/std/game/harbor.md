@@ -7,7 +7,7 @@ The [game controls](ui.md) share the window and renderer with the chart.
 ## Run the example
 
 Copy the complete [example directory](../../../../examples/std/game/harbor) to a working directory.
-Use the [installed SDK](../../program-structure/bootstrap.md) in that directory.
+Use the [installed SDK](../../program-structure/build/bootstrap.md) in that directory.
 
 ```sh
 fpas run main.fpas

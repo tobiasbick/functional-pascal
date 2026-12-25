@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/benchmarks.md#collection-values)
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#collection-values)
 
 program BenchValues;
 

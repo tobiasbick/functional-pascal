@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-tls.md#tests)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-tls.md#tests)
 
 program TlsClientFixture;
 

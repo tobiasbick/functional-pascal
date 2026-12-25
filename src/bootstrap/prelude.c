@@ -1,4 +1,4 @@
-/* [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#entry-and-state) */
+/* [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#entry-and-state) */
 
 #include "compiler.h"
 #include "host/catalog.h"

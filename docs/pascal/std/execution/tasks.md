@@ -46,7 +46,7 @@ The [batch fixture](../../../../tests/fpas/std/execution/bounded-io.fpas) reads 
   once. The body does not count against the limit. A task above the limit
   stays `Pending` in start order.
 - A top-level `Run` scope can run tasks on multiple CPUs within the
-  [default CPU budget](../../program-structure/native-execution.md#native-scheduling).
+  [default CPU budget](../../program-structure/runtime/native-execution.md#native-scheduling).
 - `Running` means that the scope admitted the task. An admitted task that
   is cancelled before its first step runs no code.
 - An expected error of a started task stays in its handle. It does not stop
@@ -86,7 +86,7 @@ A timeout is an operation result. It does not cancel the task.
 - Bytes already read can be lost to the caller. Writes can remain visible even if the task returns no result.
   Check application state before retrying. When a transfer reports partial progress, resume at the reported offset.
 
-See [I/O lifetime](../../program-structure/native-execution.md#io-lifetime) for the platform rules.
+See [I/O lifetime](../../program-structure/runtime/native-execution.md#io-lifetime) for the platform rules.
 
 ## Example
 
@@ -169,5 +169,5 @@ thread identities for nested task scopes and batches when the CPU budget
 permits parallel execution.
 
 Source [Std.Execution.Tasks](../../../../src/fpas/std/execution/tasks.fpas).
-[Native task scopes](../../program-structure/native-execution.md#native-task-scopes)
+[Native task scopes](../../program-structure/runtime/native-execution.md#native-task-scopes)
 describe the runtime.

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/source-queries.md)
 
 unit Compiler.Analysis.Query.Calls;
 

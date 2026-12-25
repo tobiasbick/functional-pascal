@@ -108,4 +108,4 @@ The tests also check that a TCP close without a TLS close notification fails.
 
 [Source](../../../../src/fpas/std/net/tls.fpas) ·
 [Tests](../../../../tests/fpas/std/net/tls.fpas) ·
-[Providers and integration tests](../../program-structure/native-tls.md)
+[Providers and integration tests](../../program-structure/runtime/native-tls.md)

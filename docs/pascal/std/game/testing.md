@@ -1,6 +1,6 @@
 # Verify game sessions and hosts
 
-Run these commands from the repository root with the [published SDK](../../program-structure/bootstrap.md).
+Run these commands from the repository root with the [published SDK](../../program-structure/build/bootstrap.md).
 Use `bin/fpas.exe` on Windows. The default tests need no window, graphics driver or sound device.
 
 ```sh

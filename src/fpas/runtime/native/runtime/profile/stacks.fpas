@@ -1,22 +1,13 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-profiling.md)
 
 unit Native.Runtime.Profile.Stacks;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Profile.Platform as Platform;
+uses Native.Runtime.Profile.Table as ProfileTable;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-library CRT
-  windows 'ucrtbase.dll';
-  linux 'libc.so.6';
-end library;
-
-@Rt.Routine
-function Malloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
-
-@Rt.Routine
-procedure Free(Base: Mem.Address) external CRT name 'free';
 
 // Row layout (224 bytes):
 //   0: Hash (u64)
@@ -26,36 +17,41 @@ procedure Free(Base: Mem.Address) external CRT name 'free';
 //  28: Truncated (u32, 1 if deeper than 24)
 //  32..223: Frames[0..23] (leaf-to-root metadata pointers)
 
+// Return the maximum number of frames captured per stack entry.
 @Rt.Routine
 public function MaxDepth(): uint64;
 begin
   return cast 24 as uint64;
 end function;
 
+// Return the byte width of one row in the stack table.
 @Rt.Routine
 public function RowWidth(): uint64;
 begin
   return cast 224 as uint64;
 end function;
 
+// Return the number of row slots in Table.
 @Rt.Routine
 public function Capacity(Table: Mem.Address): uint64;
 begin
   return Mem.LoadU64(Table, cast 8 as uint64);
 end function;
 
+// Return the address of row Index in Table.
 @Rt.Routine
 public function Row(Table: Mem.Address; Index: uint64): Mem.Address;
 begin
   return Addressing.At(Mem.LoadAddress(Table, cast 0 as uint64), Index * RowWidth());
 end function;
 
+// Release the backing rows owned by Table.
 @Rt.Routine
 public procedure Dispose(Table: Mem.Address);
 begin
   const Base: Mem.Address := Mem.LoadAddress(Table, cast 0 as uint64);
   if Base <> Mem.NullAddress then
-    Free(Base);
+    Platform.RawFree(Base);
     Mem.StoreAddress(Table, cast 0 as uint64, Mem.NullAddress);
     Mem.StoreU64(Table, cast 8 as uint64, cast 0 as uint64);
     Mem.StoreU64(Table, cast 16 as uint64, cast 0 as uint64);
@@ -92,7 +88,7 @@ begin
   else
     From * cast 2 as uint64
   end if;
-  const Rows: Mem.Address := Malloc(Count * RowWidth());
+  const Rows: Mem.Address := Platform.RawMalloc(Count * RowWidth());
   if Rows = Mem.NullAddress then
     return false;
   end if;
@@ -121,7 +117,7 @@ begin
   end while;
 
   if Old <> Mem.NullAddress then
-    Free(Old);
+    Platform.RawFree(Old);
   end if;
 
   Mem.StoreAddress(Table, cast 0 as uint64, Rows);
@@ -129,8 +125,9 @@ begin
   return true;
 end function;
 
+// Return Frame or the nearest enclosing frame that carries layout metadata.
 @Rt.Routine
-function Mapped(Frame: Mem.Address): Mem.Address;
+public function Mapped(Frame: Mem.Address): Mem.Address;
 begin
   var Current: Mem.Address := Frame;
   while (Current <> Mem.NullAddress) and (Mem.LoadAddress(
@@ -209,15 +206,7 @@ begin
       and (ExistingDepth = Depth)
       and SameStack(Entry, Depth, Frames)
     then
-      const BeforeNs: uint64 := Mem.LoadU64(Entry, cast 8 as uint64);
-      const MaxVal: uint64 := cast 18446744073709551615 as uint64;
-      Mem.StoreU64(
-        Entry, cast 8 as uint64, if Delta > MaxVal - BeforeNs then
-          MaxVal
-        else
-          BeforeNs + Delta
-        end if
-      );
+      ProfileTable.SaturatingAdd(Entry, cast 8 as uint64, Delta);
       Mem.StoreU64(
         Entry,
         cast 16 as uint64,

@@ -129,7 +129,7 @@ Run the exchange in a [task](../execution/tasks.md) to cancel it from another ta
 Call `Tasks.Cancel` and then `Tasks.Join`. A cancelled task returns `None` after cleanup.
 A finished task keeps its result. At a pending wait, cancellation takes precedence over readiness.
 The client releases each owned connection when its scope ends.
-A [system lookup](../../program-structure/native-tcp.md#system-resolver) can finish on a worker after cancellation.
+A [system lookup](../../program-structure/runtime/native-tcp.md#system-resolver) can finish on a worker after cancellation.
 
 Callbacks must cooperate with cancellation. Use cancellable waits and bound CPU work.
 The client cannot preempt a callback. It preserves callback errors and explicit consumer stops.
@@ -249,7 +249,7 @@ with a trusted and an untrusted local certificate.
 - [HTTP tests](../../../../tests/fpas/std/net/http.fpas)
 - [Streaming tests](../../../../tests/fpas/std/net/http/streaming.fpas)
 - [Scripted loopback server](../../../../tests/fpas/std/net/http/server.fpas)
-- [TLS and HTTPS integration tests](../../program-structure/native-tls.md#tests)
+- [TLS and HTTPS integration tests](../../program-structure/runtime/native-tls.md#tests)
 
 ## Source
 

@@ -40,9 +40,9 @@ end unit;
 
 ```
 
-Save the [unit project](../program-structure/projects.md) as `shop/prices.fpasproj`.
+Save the [unit project](../program-structure/projects/projects.md) as `shop/prices.fpasproj`.
 Paths in each manifest start at its directory. `root` selects the parent of `shop/`.
-The project owns the [namespace](../program-structure/projects.md#namespaces) `Shop` and exports one unit.
+The project owns the [namespace](../program-structure/projects/projects.md#namespaces) `Shop` and exports one unit.
 
 ```json
 {
@@ -151,12 +151,12 @@ Run `fpas test receipt-tests.fpasproj`. Check that both tests pass.
 fpas debug receipt.fpasproj --json --command "break prices.fpas:13" --command continue --command locals
 ```
 
-4. In the [`locals` event](../program-structure/debugging.md#reading-events), check that `Count` is `"3"` and `Cents` is `"40"`.
+4. In the [`locals` event](../program-structure/cli/debugging.md#reading-events), check that `Count` is `"3"` and `Cents` is `"40"`.
 5. The inputs are correct. Restore multiplication on that line.
 6. Run `fpas test receipt-tests.fpasproj` and `fpas run receipt.fpasproj` again.
 
 The postcondition checks presence. The numerical test also checks the calculation.
 Add a test for zero items. Expect a present value of zero.
 
-See [test projects](../program-structure/testing.md), [debugger commands](../program-structure/debugging.md#commands)
+See [test projects](../program-structure/cli/testing.md), [debugger commands](../program-structure/cli/debugging.md#commands)
 and [more examples](../examples/README.md).

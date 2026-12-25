@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-layout.md) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-layout.md) */
 
 #ifndef FPAS_RUNTIME_ARC_H
 #define FPAS_RUNTIME_ARC_H

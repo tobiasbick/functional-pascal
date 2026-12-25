@@ -39,7 +39,7 @@ end record;
 - Importing units and programs can access only members marked `public`.
   This rule also applies to named constructor arguments and field overrides in `with`.
 - If a private field has no default, provide a public factory to construct the record from another unit.
-  See [visibility](../../program-structure/units.md#visibility-public).
+  See [visibility](../../program-structure/projects/units.md#visibility-public).
 
 ## Static, instance, and `release` methods
 

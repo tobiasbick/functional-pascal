@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-source.md#image)
 
 unit Compiler.Image.HostImports;
 

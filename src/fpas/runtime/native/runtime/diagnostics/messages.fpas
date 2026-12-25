@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-compiler.md#runtime-diagnostics)
 
 unit Native.Runtime.Diagnostics.Messages;
 
@@ -127,6 +127,25 @@ public function ImportPrefix(): Mem.Address;
 begin
   return Mem.Text('FP5203: Could not resolve C import ');
 end function;
+
+// Unwind the active execution with an optional NUL-terminated Prefix and NUL-terminated Message.
+@Rt.Routine
+public procedure FailPrefix(Prefix: Mem.Address; Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    Mem.AddressBits(Prefix),
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Unwind the active execution with the NUL-terminated diagnostic Message.
+@Rt.Routine
+public procedure Fail(Message: Mem.Address);
+begin
+  FailPrefix(Mem.NullAddress, Message);
+end procedure;
 
 end unit;
 

@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/runtime-support.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/runtime/runtime-support.md) */
 
 #ifndef FPAS_PLATFORM_ENTRY_H
 #define FPAS_PLATFORM_ENTRY_H

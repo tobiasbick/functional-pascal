@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/native-ownership.md#runtime-entries)
+# [Documentation](../docs/pascal/program-structure/compiler/native-ownership.md#runtime-entries)
 
 # Use the FPAS contracts in the bootstrap before a native FPAS compiler exists.
 function(fpas_runtime_contracts target)

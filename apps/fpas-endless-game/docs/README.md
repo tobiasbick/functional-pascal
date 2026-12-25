@@ -39,7 +39,10 @@ Missing files fall back cleanly so startup stays reliable.
 ## Controls
 
 - On the start screen, `Neues Spiel` enters the live grass hex island.
-- In game, left-click selects a hex tile, clicking the selected hex again (or a short right-click) moves fog-of-war sight there, right-click drag, `WASD`, or arrow keys pan the camera, the mouse wheel zooms smoothly, `Space` pauses/resumes, and `Escape` opens the draggable pause dialog.
+- Left-click selects a hex tile.
+- Clicking the selected hex again (or a short right-click) moves fog-of-war sight there.
+- Right-click drag, `WASD`, or arrow keys pan the camera. The mouse wheel zooms.
+- `Space` pauses or resumes. `Escape` opens the draggable pause dialog.
 - Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the top-right bar.
 
 [Back to README](../README.md) · [Game concept](concept.md)

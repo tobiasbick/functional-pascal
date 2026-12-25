@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../../docs/pascal/program-structure/native-tls.md#windows)
+// [Documentation](../../../../../../../../docs/pascal/program-structure/runtime/native-tls.md#windows)
 
 unit Native.Runtime.Host.Tls.Windows.Sspi;
 

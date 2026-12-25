@@ -1,8 +1,9 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.Borrows;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
@@ -70,20 +71,62 @@ begin
   Mem.StoreAddress(Head, cast 0 as uint64, Borrow);
 end procedure;
 
-// Report whether Root lies on the current stack in a frame newer than the owner of Borrow.
-// Scratch is stack storage of the caller. Frames grow down, so every older borrow has an
-// owner above Root and cannot refer to it.
 @Rt.Routine
-function PredatesRoot(Borrow: Mem.Address; Root: uint64; Scratch: Mem.Address): boolean;
+function FrameOwnsRoot(Frame: Mem.Address; Root: uint64): boolean;
 begin
-  if Root <= Mem.AddressBits(Scratch) then
+  const Slots: uint64 := Mem.LoadU64(Frame, Layout.FrameSlots);
+  const Count: uint64 := Mem.LoadU64(Frame, Layout.FrameCount) and cast 4294967295 as uint64;
+  return (Slots <> cast 0 as uint64) and (Count <> cast 0 as uint64)
+    and (Root >= Slots) and (Root - Slots < Count * Layout.WordSize);
+end function;
+
+@Rt.Routine
+function FindRootFrame(Head: Mem.Address; Root: uint64): Mem.Address;
+begin
+  var Frame: Mem.Address := Head;
+  var Depth: uint64 := cast 0 as uint64;
+  while (Frame <> Mem.NullAddress) and (Depth < cast 64 as uint64) do
+    if FrameOwnsRoot(Frame, Root) then
+      return Frame;
+    end if;
+
+    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+    Depth := Depth + cast 1 as uint64;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Report whether Borrow's owner frame is strictly older than RootFrame on the
+// execution's frame chain starting at Head.
+@Rt.Routine
+function PredatesRoot(Head: Mem.Address; RootFrame: Mem.Address; Borrow: Mem.Address): boolean;
+begin
+  if RootFrame = Mem.NullAddress then
     return false;
   end if;
   const Owner: Mem.Address := Mem.LoadAddress(
     Borrow,
     Layout.ObjectFields + Layout.BorrowOwnerFrame * Layout.WordSize
   );
-  return (Root < Mem.AddressBits(Owner)) and (Root < Mem.LoadU64(Owner, Layout.FrameSlots));
+  if RootFrame = Head then
+    return Owner <> Head;
+  end if;
+
+  var Frame: Mem.Address := Head;
+  while Frame <> Mem.NullAddress do
+    if Frame = Owner then
+      return false;
+    end if;
+
+    if Frame = RootFrame then
+      return true;
+    end if;
+
+    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+  end while;
+
+  return false;
 end function;
 
 // Check the resolved Path for an overlap in the Active chain. Path must be stack storage of
@@ -97,6 +140,9 @@ begin
   const Slots: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathSlots);
   const Count: uint64 := Mem.LoadU64(Path, Layout.BorrowPathCount);
   const Authority: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathAuthority);
+  var CheckedFrame: boolean := false;
+  var Head: Mem.Address := Mem.NullAddress;
+  var RootFrame: Mem.Address := Mem.NullAddress;
   var Current: Mem.Address := Active;
   while Current <> Mem.NullAddress do
     if Current = Authority then
@@ -111,8 +157,20 @@ begin
       if SharesPrefix(Current, Slots, Count) then
         return true;
       end if;
-    elsif PredatesRoot(Current, Mem.AddressBits(Root), Path) then
-      return false;
+    else
+      if not CheckedFrame then
+        const Execution: Mem.Address := ExecutionState.Current();
+        if Execution <> Mem.NullAddress then
+          Head := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+          RootFrame := FindRootFrame(Head, Mem.AddressBits(Root));
+        end if;
+
+        CheckedFrame := true;
+      end if;
+
+      if PredatesRoot(Head, RootFrame, Current) then
+        return false;
+      end if;
     end if;
 
     Current := Mem.LoadAddress(

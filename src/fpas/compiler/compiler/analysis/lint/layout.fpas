@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/lint.md#rule-engine)
 
 unit Compiler.Analysis.Lint.Layout;
 

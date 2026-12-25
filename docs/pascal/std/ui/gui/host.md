@@ -36,7 +36,7 @@ The host registers a read-only callback with `cui_app_set_live_frame` on the win
 It redraws the committed view without dispatching messages or starting jobs.
 [`View.Responsive`](navigation.md) reads the current viewport during that redraw.
 
-With an [observer](subscriptions.md#observe-a-layout), the host ends layout just before the blocking presentation call.
+With an [observer](subscriptions.md#observe-a-layout), the host ends layout immediately before the blocking presentation call.
 The pinned CUI ignores a second `cui_end_frame` on a closed frame.
 The normal window call still presents the frame and waits for input.
 Check this behavior when updating CUI. Without an observer, CUI ends the frame during presentation.
@@ -75,7 +75,7 @@ On Linux, run this command from the repository root.
 bin/fpas run examples/std/ui/gui/slices.fpas -- docs/README.md
 ```
 
-On Windows, invoke `bin/fpas.exe`. The [run command](../../../program-structure/cli.md#running-a-program)
+On Windows, invoke `bin/fpas.exe`. The [run command](../../../program-structure/cli/cli.md#running-a-program)
 adds the SDK library directory to the child process's search path.
 
 ## Verification

@@ -2,7 +2,7 @@
 
 FPAS is a functional-first Pascal language with selected Ada conventions.
 The self-hosted compiler produces native executables. FPAS manages memory
-and checks resource lifetimes. [Supported targets](program-structure/native-targets.md)
+and checks resource lifetimes. [Supported targets](program-structure/projects/native-targets.md)
 
 ## Start here
 
@@ -16,7 +16,7 @@ Build a [desktop or terminal application](std/ui/README.md) and compare [widget 
 
 ## Find help offline
 
-Use the [SDK guides](program-structure/api-lookup.md#sdk-guides) from a terminal with `fpas` on your path.
+Use the [SDK guides](program-structure/cli/api-lookup.md#sdk-guides) from a terminal with `fpas` on your path.
 
 | Task | Command |
 | --- | --- |
@@ -53,4 +53,4 @@ See [values, effects and type inference](language/semantics.md) and [language an
 
 The source map links implementation topics to their files. Follow the
 `Documentation` comment in a source file to open the corresponding topic.
-[Compiler source map](program-structure/compiler-source.md) · [Tests](program-structure/compiler-tests.md) · [Repository documentation](../README.md)
+[Compiler source map](program-structure/build/compiler-source.md) · [Tests](program-structure/build/compiler-tests.md) · [Repository documentation](../README.md)

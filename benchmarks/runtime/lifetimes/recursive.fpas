@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#recursive-construction)
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmark-lifetimes.md#recursive-construction)
 
 unit Benchmarks.Runtime.Lifetimes.Recursive;
 

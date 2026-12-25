@@ -1,4 +1,4 @@
-# [Documentation](../../docs/pascal/program-structure/cui-build.md#sdl-and-glfw)
+# [Documentation](../../docs/pascal/program-structure/build/cui-build.md#sdl-and-glfw)
 
 string(TOUPPER "${cui_backend}" cui_platform)
 if(cui_backend STREQUAL "glfw")

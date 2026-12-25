@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/cui-build.md)
+# [Documentation](../docs/pascal/program-structure/build/cui-build.md)
 
 # Each SDK ships one CUI window backend. Each window selects a renderer.
 set(FPAS_CUI_BACKEND native CACHE STRING "CUI window backend")

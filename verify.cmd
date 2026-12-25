@@ -1,5 +1,5 @@
 @echo off
-rem [Documentation](docs/pascal/program-structure/bootstrap.md)
+rem [Documentation](docs/pascal/program-structure/build/bootstrap.md)
 setlocal
 pushd "%~dp0" || exit /b 1
 call :verify %*

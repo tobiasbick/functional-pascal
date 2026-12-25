@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+// [Documentation](../../../../../docs/pascal/program-structure/runtime/native-process.md#stack-overflow)
 
 unit Native.Runtime.Overflow;
 
@@ -9,6 +9,7 @@ uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Output as Output;
 uses Native.Runtime.State as RuntimeState;
 uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Text as TextBuffer;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
@@ -57,17 +58,10 @@ end procedure;
 procedure AppendDecimal(Out: Mem.Address; Value: uint64);
 begin
   const Digits: Mem.Address := Mem.Stack(24);
-  var Rest: uint64 := Value;
-  var Count: uint64 := cast 0 as uint64;
-  repeat
-    Mem.StoreU8(Digits, Count, (cast (Rest mod cast 10 as uint64) as uint8) + cast 48 as uint8);
-    Rest := Rest div cast 10 as uint64;
-    Count := Count + cast 1 as uint64;
-  until Rest = cast 0 as uint64;
-
-  while Count > cast 0 as uint64 do
-    Count := Count - cast 1 as uint64;
-    AppendByte(Out, Mem.LoadU8(Digits, Count));
+  var Index: uint64 := TextBuffer.FormatDecimal(Digits, Value);
+  while Index < cast 20 as uint64 do
+    AppendByte(Out, Mem.LoadU8(Digits, Index));
+    Index := Index + cast 1 as uint64;
   end while;
 end procedure;
 

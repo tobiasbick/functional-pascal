@@ -1,5 +1,5 @@
 #!/bin/sh
-# [Documentation](docs/pascal/program-structure/distribution.md)
+# [Documentation](docs/pascal/program-structure/build/distribution.md)
 
 set -eu
 CDPATH= cd -- "$(dirname -- "$0")"

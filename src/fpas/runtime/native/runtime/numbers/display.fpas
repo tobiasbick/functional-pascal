@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-numerics.md)
 
 unit Native.Runtime.Numbers.Display;
 
@@ -39,18 +39,24 @@ end function;
 @Rt.Routine
 function Natural(Output: Mem.Address; Offset: uint64; Value: uint64): uint64;
 begin
-  var Divisor: uint64 := cast 1 as uint64;
-  while (Value div Divisor) >= cast 10 as uint64 do
-    Divisor := Divisor * cast 10 as uint64;
-  end while;
   var Index: uint64 := Offset;
-  while Divisor <> cast 0 as uint64 do
-    Index := Put(
-      Output,
-      Index,
-      cast (cast 48 as uint64 + (Value div Divisor) mod cast 10 as uint64) as uint8
-    );
-    Divisor := Divisor div cast 10 as uint64;
+  var Rest: uint64 := Value;
+  repeat
+    const Quotient: uint64 := Rest div cast 10 as uint64;
+    const Digit: uint64 := Rest - Quotient * cast 10 as uint64;
+    Mem.StoreU8(Output, Index, cast (Digit + cast 48 as uint64) as uint8);
+    Index := Index + cast 1 as uint64;
+    Rest := Quotient;
+  until Rest = cast 0 as uint64;
+
+  var Left: uint64 := Offset;
+  var Right: uint64 := Index - cast 1 as uint64;
+  while Left < Right do
+    const Byte: uint8 := Mem.LoadU8(Output, Left);
+    Mem.StoreU8(Output, Left, Mem.LoadU8(Output, Right));
+    Mem.StoreU8(Output, Right, Byte);
+    Left := Left + cast 1 as uint64;
+    Right := Right - cast 1 as uint64;
   end while;
 
   return Index;
@@ -157,10 +163,31 @@ begin
   return Length;
 end function;
 
-// Render the primitive Format encoded at Pair into the 48-byte Output.
-// Return the byte count without the terminator. Pair is caller scratch.
 @Rt.Routine
-public function Write(Format: uint64; Pair: Mem.Address; Output: Mem.Address): uint64;
+function WriteSmallInteger(Format: uint64; Pair: Mem.Address; Output: Mem.Address): uint64;
+begin
+  const Width: uint64 := Storage.IntegerWidth(Format);
+  const Mask: uint64 := Storage.Mask(Width);
+  const Raw: uint64 := Mem.LoadU64(Pair, cast 0 as uint64) and Mask;
+  const Neg: boolean := (Format < Layout.TypeInt128)
+    and ((Raw shr (Width - cast 1 as uint64)) <> cast 0 as uint64);
+  const Magnitude: uint64 := if Neg then
+    ((not Raw) + cast 1 as uint64) and Mask
+  else
+    Raw
+  end if;
+  const Offset: uint64 := if Neg then
+    Put(Output, cast 0 as uint64, cast 45 as uint8)
+  else
+    cast 0 as uint64
+  end if;
+  const Length: uint64 := Natural(Output, Offset, Magnitude);
+  Mem.StoreU8(Output, Length, cast 0 as uint8);
+  return Length;
+end function;
+
+@Rt.Routine
+function WriteLarge(Format: uint64; Pair: Mem.Address; Output: Mem.Address): uint64;
 begin
   const IsInteger: boolean := Format < Layout.TypeFloat16;
   if IsInteger then
@@ -248,6 +275,20 @@ begin
   end if;
 
   return Length;
+end function;
+
+// Render the primitive Format encoded at Pair into the 48-byte Output.
+// Return the byte count without the terminator. Pair is caller scratch.
+@Rt.Routine
+public function Write(Format: uint64; Pair: Mem.Address; Output: Mem.Address): uint64;
+begin
+  if ((Format >= Layout.TypeInt8) and (Format < Layout.TypeInt128))
+    or ((Format >= Layout.TypeUInt8) and (Format < Layout.TypeUInt128))
+  then
+    return WriteSmallInteger(Format, Pair, Output);
+  end if;
+
+  return WriteLarge(Format, Pair, Output);
 end function;
 
 end unit;

@@ -42,6 +42,6 @@ Keep coordinate conversion to pixels and integer ticks at the [game boundary](..
 - Test perpendicular force and displacement for zero work. Reverse a cross product and check the sign.
 - Reject a position where a velocity is required. Check mixed units and conversions near the precision limit.
 
-Repeat batch measurements with raw and typed components using the [benchmark suite](../../pascal/program-structure/benchmarks.md).
-Report packing time, allocations and numerical error separately. Check loop behavior against [native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md).
+Repeat batch measurements with raw and typed components using the [benchmark suite](../../pascal/program-structure/cli/benchmarks.md).
+Report packing time, allocations and numerical error separately. Check loop behavior against [native SIMD and loop vectorization](../../pascal/program-structure/compiler/native-vector-loops.md).
 Pass the scalar fixtures to [physics](physics.md). Keep later SIMD and GPU choices independent of public quantity types.

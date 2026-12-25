@@ -9,7 +9,7 @@ Choose a [window renderer](renderers.md) or generate images with [OpenGL fragmen
 
 ## Example context
 
-The widget pages use [checked body fragments](../../../program-structure/documentation-examples.md).
+The widget pages use [checked body fragments](../../../program-structure/build/documentation-examples.md).
 Import `Std.Ui.Gui.Views` as `Views`, `Std.Ui.Gui.Layout` as `Layout` and `Std.Ui.Gui.Inputs` as `Inputs`.
 Import `Std.Ui.Gui.Navigation` as `Nav` and `Std.Ui.Gui.Icons` as `Icons`.
 Import `Std.Ui.Gui.Capture` as `Cap` for [file drops and signatures](capture.md).

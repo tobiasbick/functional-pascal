@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/distribution.md#release-archives)
+# [Documentation](../docs/pascal/program-structure/build/distribution.md#release-archives)
 
 # Package only the files published by this build. The working SDK can contain caches and local files.
 function(package_sdk bin destination scratch)

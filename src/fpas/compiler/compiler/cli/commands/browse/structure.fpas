@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+// [Documentation](../../../../../../../docs/pascal/program-structure/cli/browsing.md#source)
 
 unit Compiler.Cli.Commands.Browse.Structure;
 

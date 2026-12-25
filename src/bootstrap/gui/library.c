@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/build-source.md#third-party-builds)
+// [Documentation](../../../docs/pascal/program-structure/build/build-source.md#third-party-builds)
 
 // Keep the window and context internals private to this translation unit.
 #include "cui.c"

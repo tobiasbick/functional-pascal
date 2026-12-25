@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/native-globals.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/native-globals.md) */
 
 #include "codegen/x64/x64.h"
 

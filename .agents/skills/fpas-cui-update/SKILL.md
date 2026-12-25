@@ -60,7 +60,7 @@ A new CUI option does not imply a matching TUI feature.
 Limit widgets and options to the pinned CUI API. Verify changed GUI scenes against the matching
 upstream gallery revision with zero differing RGBA pixels. Report missing comparisons as unverified.
 
-- Follow [bootstrap](../../../docs/pascal/program-structure/bootstrap.md) to rebuild the shared library and republish the SDK.
+- Follow [bootstrap](../../../docs/pascal/program-structure/build/bootstrap.md) to rebuild the shared library and republish the SDK.
   Use native Windows tools and a Linux filesystem checkout for WSL. Verify the loaded library comes from that build.
   Compare expected imports with the built exports using `dumpbin /exports` or `nm -D --defined-only` as appropriate.
 - Test the changed contract with a small behavior or layout regression. Run the native renderer and MVU tests.

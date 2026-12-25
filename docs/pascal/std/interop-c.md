@@ -138,7 +138,7 @@ fails with `FP5206`. A null plain `cpointer` field fails with `FP5206`.
 ## C string fields
 
 Use `cpointer of C.Char` for a `const char *` field in a `@C.Layout` record.
-Use `option of cpointer of C.Char` for a nullable field. `None` writes a C
+Use `option of cpointer of C.Char` for a field that can be null. `None` writes a C
 `NULL` pointer. `Some(Block.Address())` writes the address of the block.
 
 Reject embedded NUL characters with `#0 in Text` before creating the block.
@@ -381,4 +381,4 @@ They also check the compile-time diagnostics.
 ## Sources
 
 - [Std.Interop.C](../../../src/fpas/std/interop/c.fpas)
-- [Native C layout and memory access](../program-structure/native-layout.md#c-layout)
+- [Native C layout and memory access](../program-structure/compiler/native-layout.md#c-layout)

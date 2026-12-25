@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-terminal-sessions)
 
 unit Native.Runtime.Host.Terminal;
 

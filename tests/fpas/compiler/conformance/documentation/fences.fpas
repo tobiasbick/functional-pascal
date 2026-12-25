@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md)
+// [Documentation](../../../../../docs/pascal/program-structure/build/documentation-examples.md)
 
 unit Tests.Fpas.Compiler.Conformance.Documentation.Fences;
 

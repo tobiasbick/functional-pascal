@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/compiler-ir.md) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/compiler-ir.md) */
 
 #ifndef FPAS_PROGRAM_H
 #define FPAS_PROGRAM_H

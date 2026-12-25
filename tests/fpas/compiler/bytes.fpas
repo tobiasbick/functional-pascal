@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+// [Documentation](../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
 
 program Bytes;
 

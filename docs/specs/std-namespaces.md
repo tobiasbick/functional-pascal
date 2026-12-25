@@ -10,7 +10,7 @@ unit. Update this page in the same change when a placement decision changes.
 ## Naming rules
 
 - `Std` is the reserved standard-library root. A third-party library uses its
-  own root. See [units and visibility](../pascal/program-structure/units.md).
+  own root. See [units and visibility](../pascal/program-structure/projects/units.md).
 - Name the domain, then the capability. Examples are `Std.Io.Fs.File` and
   `Std.Text.Utf8`. Add a further segment only when callers use that subdivision
   on its own, as with `Std.Text.Json`.

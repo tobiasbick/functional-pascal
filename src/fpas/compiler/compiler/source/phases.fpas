@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/profiling.md)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/profiling.md)
 
 unit Compiler.Source.Phases;
 

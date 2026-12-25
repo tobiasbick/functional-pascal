@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#worker-pages)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#worker-pages)
 
 unit Native.Runtime.Heap.Local;
 
@@ -21,7 +21,7 @@ uses Runtime.Memory as Mem;
 @Rt.Routine
 function OwnedOffset(ClassId: uint64): uint64;
 begin
-  return cast 320 as uint64 + (ClassId shl cast 3 as uint64);
+  return Pages.AllocatorOwnedHeads() + (ClassId shl cast 3 as uint64);
 end function;
 
 @Rt.Routine
@@ -51,7 +51,7 @@ public function Allocate(
   Payload: uint64
 ): uint64;
 begin
-  if (Payload > cast 4096 as uint64 - Layout.ObjectFields) or not Admits(Heap) then
+  if (Payload > Pages.MaxSmallBytes() - Layout.ObjectFields) or not Admits(Heap) then
     return cast 0 as uint64;
   end if;
   const Bytes: uint64 := Layout.ObjectFields + Payload;
@@ -62,8 +62,8 @@ begin
   end if;
   const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive);
   const Threshold: uint64 := Mem.LoadU64(Heap, Layout.HeapThreshold);
-  const Pending: uint64 := Mem.LoadU64(Page, cast 64 as uint64) -
-    Mem.LoadU64(Page, cast 368 as uint64) + Bytes;
+  const Pending: uint64 := Mem.LoadU64(Page, Pages.PageLiveBytes()) -
+    Mem.LoadU64(Page, Pages.PageClaimBytes()) + Bytes;
   if (Live >= Threshold) or (Pending >= Threshold - Live) then
     return cast 0 as uint64;
   end if;
@@ -76,11 +76,12 @@ begin
   Mem.StoreU64(Block, Layout.ObjectKind, Kind);
   Mem.StoreU64(Block, Layout.ObjectLength, Length);
   Mem.StoreU64(Block, Layout.ObjectBytes, Bytes);
-  if Mem.LoadAddress(Page, cast 72 as uint64) = Mem.NullAddress then
-    Mem.StoreAddress(Page, cast 80 as uint64, Block);
+  const LocalHeadOffset: uint64 := Pages.PageLocalHead();
+  if Mem.LoadAddress(Page, LocalHeadOffset) = Mem.NullAddress then
+    Mem.StoreAddress(Page, Pages.PageLocalTail(), Block);
   end if;
 
-  Counts.Create(Page, cast 72 as uint64, Block);
+  Counts.Create(Page, LocalHeadOffset, Block);
   return Mem.AddressBits(Block);
 end function;
 
@@ -89,35 +90,46 @@ end function;
 @Rt.Routine
 procedure Detach(Heap: Mem.Address; Allocator: Mem.Address; Page: Mem.Address);
 begin
-  const ClassId: uint64 := Mem.LoadU64(Page, cast 16 as uint64);
-  const Owner: Mem.Address := Mem.LoadAddress(Page, cast 360 as uint64);
+  const ClassId: uint64 := Mem.LoadU64(Page, Pages.PageClass());
+  const OwnerOffset: uint64 := Pages.PageOwner();
+  const Owner: Mem.Address := Mem.LoadAddress(Page, OwnerOffset);
   if Owner <> Mem.NullAddress then
     Mem.StoreAddress(Owner, cast 0 as uint64, Mem.NullAddress);
   end if;
 
-  const Head: Mem.Address := Mem.LoadAddress(Page, cast 72 as uint64);
+  const LocalHeadOffset: uint64 := Pages.PageLocalHead();
+  const Head: Mem.Address := Mem.LoadAddress(Page, LocalHeadOffset);
   if Head <> Mem.NullAddress then
-    const Tail: Mem.Address := Mem.LoadAddress(Page, cast 80 as uint64);
+    const LocalTailOffset: uint64 := Pages.PageLocalTail();
+    const Tail: Mem.Address := Mem.LoadAddress(Page, LocalTailOffset);
     Mem.StoreAddress(Tail, Layout.ObjectPending, Mem.LoadAddress(Heap, Layout.HeapPending));
     Mem.StoreAddress(Heap, Layout.HeapPending, Head);
-    Mem.StoreAddress(Page, cast 72 as uint64, Mem.NullAddress);
-    Mem.StoreAddress(Page, cast 80 as uint64, Mem.NullAddress);
+    Mem.StoreAddress(Page, LocalHeadOffset, Mem.NullAddress);
+    Mem.StoreAddress(Page, LocalTailOffset, Mem.NullAddress);
   end if;
 
-  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive) + Mem.LoadU64(Page, cast 64 as uint64) -
-    Mem.LoadU64(Page, cast 368 as uint64);
+  const ClaimBytesOffset: uint64 := Pages.PageClaimBytes();
+  const Live: uint64 := Mem.LoadU64(
+    Heap,
+    Layout.HeapLive
+  ) + Mem.LoadU64(Page, Pages.PageLiveBytes()) -
+    Mem.LoadU64(Page, ClaimBytesOffset);
   Mem.StoreU64(Heap, Layout.HeapLive, Live);
   if Live > Mem.LoadU64(Heap, Layout.HeapPeak) then
     Mem.StoreU64(Heap, Layout.HeapPeak, Live);
   end if;
 
-  Mem.StoreAddress(Page, cast 360 as uint64, Mem.NullAddress);
-  Mem.StoreU64(Page, cast 368 as uint64, cast 0 as uint64);
+  Mem.StoreAddress(Page, OwnerOffset, Mem.NullAddress);
+  Mem.StoreU64(Page, ClaimBytesOffset, cast 0 as uint64);
   PageDir.UnlinkPage(Allocator, OwnedOffset(ClassId), Page);
-  if Mem.LoadU64(Page, cast 56 as uint64) = Mem.LoadU64(Page, cast 32 as uint64) then
-    PageDir.LinkPage(Allocator, cast 128 as uint64 + (ClassId shl cast 3 as uint64), Page);
+  if Mem.LoadU64(Page, Pages.PageLiveCount()) = Mem.LoadU64(Page, Pages.PageCapacity()) then
+    PageDir.LinkPage(Allocator, Pages.AllocatorFullHeads() + (ClassId shl cast 3 as uint64), Page);
   else
-    PageDir.LinkPage(Allocator, ClassId shl cast 3 as uint64, Page);
+    PageDir.LinkPage(
+      Allocator,
+      Pages.AllocatorPartialHeads() + (ClassId shl cast 3 as uint64),
+      Page
+    );
   end if;
 end procedure;
 
@@ -130,8 +142,9 @@ begin
     return;
   end if;
 
+  const Classes: uint64 := Pages.SizeClassCount();
   var ClassId: uint64 := cast 0 as uint64;
-  while ClassId < cast 16 as uint64 do
+  while ClassId < Classes do
     var Page: Mem.Address := Mem.LoadAddress(Allocator, OwnedOffset(ClassId));
     while Page <> Mem.NullAddress do
       Detach(Heap, Allocator, Page);
@@ -146,7 +159,7 @@ end procedure;
 @Rt.Routine
 public procedure Release(Heap: Mem.Address; Worker: Mem.Address; Payload: uint64);
 begin
-  if Payload > cast 4096 as uint64 - Layout.ObjectFields then
+  if Payload > Pages.MaxSmallBytes() - Layout.ObjectFields then
     return;
   end if;
   const ClassId: uint64 := Pages.ClassFor(Layout.ObjectFields + Payload);
@@ -161,7 +174,7 @@ end procedure;
 @Rt.Routine
 public procedure Claim(Heap: Mem.Address; Worker: Mem.Address; Payload: uint64);
 begin
-  if (Payload > cast 4096 as uint64 - Layout.ObjectFields) or not Admits(Heap)
+  if (Payload > Pages.MaxSmallBytes() - Layout.ObjectFields) or not Admits(Heap)
     or (Mem.LoadU64(Heap, Layout.HeapLive) >= Mem.LoadU64(Heap, Layout.HeapThreshold))
   then
     return;
@@ -176,7 +189,7 @@ begin
     return;
   end if;
 
-  const PartialOffset: uint64 := ClassId shl cast 3 as uint64;
+  const PartialOffset: uint64 := Pages.AllocatorPartialHeads() + (ClassId shl cast 3 as uint64);
   const Page: Mem.Address := Pages.PartialPage(Allocator, ClassId);
   if Page = Mem.NullAddress then
     return;
@@ -184,8 +197,8 @@ begin
 
   PageDir.UnlinkPage(Allocator, PartialOffset, Page);
   PageDir.LinkPage(Allocator, OwnedOffset(ClassId), Page);
-  Mem.StoreAddress(Page, cast 360 as uint64, Slot);
-  Mem.StoreU64(Page, cast 368 as uint64, Mem.LoadU64(Page, cast 64 as uint64));
+  Mem.StoreAddress(Page, Pages.PageOwner(), Slot);
+  Mem.StoreU64(Page, Pages.PageClaimBytes(), Mem.LoadU64(Page, Pages.PageLiveBytes()));
   Mem.StoreAddress(Slot, cast 0 as uint64, Page);
 end procedure;
 

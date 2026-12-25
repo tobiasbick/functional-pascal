@@ -24,7 +24,7 @@ subscription. The first request is delivered once.
 Bind the subscription with `using const`. While it is live, FPAS leaves
 the first request to the application. After receiving it, the application
 can finish its work and choose its own exit code. Releasing the
-subscription restores [default termination](../../program-structure/native-process.md#termination-requests)
+subscription restores [default termination](../../program-structure/runtime/native-process.md#termination-requests)
 for any pending request. A second request forces process exit. Windows may
 also end the process when the deadline for a console close, logoff or
 shutdown expires.

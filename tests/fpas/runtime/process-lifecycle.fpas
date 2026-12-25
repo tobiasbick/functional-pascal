@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-process.md)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-process.md)
 
 program ProcessLifecycle;
 

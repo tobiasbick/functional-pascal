@@ -18,7 +18,7 @@ Also copy the [jump units](jump.md#source-files) into `courier/jump`. Both modes
 - [view.fpas](../../../../examples/std/game/courier/courier/view.fpas) builds the scene.
 - [trace.fpas](../../../../examples/std/game/courier/courier/trace.fpas) checks each step without a display.
 
-Put the [SDK](../../program-structure/distribution.md) on your path. Run this command beside `main.fpas`.
+Put the [SDK](../../program-structure/build/distribution.md) on your path. Run this command beside `main.fpas`.
 
 ```sh
 fpas run main.fpas

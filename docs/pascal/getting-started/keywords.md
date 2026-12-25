@@ -29,7 +29,7 @@ These words have a special meaning in specific positions. You can use them as id
   type in `cast Value as Type`.
 - `release` marks a record's cleanup procedure, for example `release procedure Close(Self: T);`.
 - `windows`, `linux` and `macos` select candidate files in a [library declaration](../language/functions/c-imports.md).
-  See [native targets](../program-structure/native-targets.md) for the systems that can build programs.
+  See [native targets](../program-structure/projects/native-targets.md) for the systems that can build programs.
 - `name` introduces the C symbol name in `external Library name 'symbol';`.
 - `annotation` opens and closes an annotation type. `typeinfo` selects a type's
   reflection descriptor. See [Annotations and reflection](../std/reflection.md).

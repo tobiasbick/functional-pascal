@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/runtime-bindings.md#entry-bindings) */
+/* [Documentation](../../../docs/pascal/program-structure/runtime/runtime-bindings.md#entry-bindings) */
 
 #ifndef FPAS_RUNTIME_ENTRIES_H
 #define FPAS_RUNTIME_ENTRIES_H

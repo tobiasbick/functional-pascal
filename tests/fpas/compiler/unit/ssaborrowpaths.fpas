@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#frame-allocation)
+// [Documentation](../../../../docs/pascal/program-structure/compiler/native-backend.md#frame-allocation)
 
 unit Tests.Fpas.Compiler.Unit.SsaBorrowPaths;
 

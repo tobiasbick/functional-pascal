@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-process.md#stack-overflow)
 
 unit Tests.Native.Runtime.StackOverflow;
 

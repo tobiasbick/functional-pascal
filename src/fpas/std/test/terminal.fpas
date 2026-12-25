@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/program-structure/terminal-testing.md)
+// [Documentation](../../../../docs/pascal/program-structure/cli/terminal-testing.md)
 
 unit Std.Test.Terminal;
 

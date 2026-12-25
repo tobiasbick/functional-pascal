@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-numerics.md) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-numerics.md) */
 
 #ifndef FPAS_NATIVE_NUMBERS_H
 #define FPAS_NATIVE_NUMBERS_H

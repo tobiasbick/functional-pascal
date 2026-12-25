@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#generics) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#generics) */
 
 #ifndef FPAS_BOOTSTRAP_INFERENCE_H
 #define FPAS_BOOTSTRAP_INFERENCE_H

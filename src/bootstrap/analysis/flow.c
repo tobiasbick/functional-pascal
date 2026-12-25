@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#analysis) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#analysis) */
 
 #include "analysis/analysis.h"
 #include "diagnostic_codes.h"

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#allocation)
 
 unit Native.Runtime.Heap.Allocation;
 
@@ -52,9 +52,12 @@ begin
   end if;
 
   var Block: Mem.Address := Mem.NullAddress;
-  if Bytes <= cast 4096 as uint64 then
+  if Bytes <= Pages.MaxSmallBytes() then
     const ClassId: uint64 := Pages.ClassFor(Bytes);
-    var Page: Mem.Address := Mem.LoadAddress(Allocator, ClassId shl cast 3 as uint64);
+    var Page: Mem.Address := Mem.LoadAddress(
+      Allocator,
+      Pages.AllocatorPartialHeads() + (ClassId shl cast 3 as uint64)
+    );
     if Page = Mem.NullAddress then
       Page := Pages.PartialPage(Allocator, ClassId);
       if Page = Mem.NullAddress then
@@ -74,10 +77,7 @@ begin
   Mem.StoreU64(Block, Layout.ObjectKind, Kind);
   Mem.StoreU64(Block, Layout.ObjectLength, Length);
   Mem.StoreU64(Block, Layout.ObjectBytes, Bytes);
-  const Bits: uint64 := Mem.AddressBits(Block);
-  const CacheBucket: uint64 := ((Bits shr cast 4 as uint64) xor (Bits shr cast 6 as uint64)
-    xor (Bits shr cast 16 as uint64))
-    and (Layout.HeapCacheSize - cast 1 as uint64);
+  const CacheBucket: uint64 := Index.CacheSlot(Mem.AddressBits(Block));
   Mem.StoreAddress(Heap, Layout.HeapLookupCache + (CacheBucket shl cast 3 as uint64), Block);
   const Live: uint64 := PreviousLive + Bytes;
   Mem.StoreU64(Heap, Layout.HeapLive, Live);
@@ -94,9 +94,7 @@ end function;
 @Rt.Routine
 public procedure Release(Heap: Mem.Address; Block: Mem.Address);
 begin
-  const Bits: uint64 := Mem.AddressBits(Block);
-  const Bucket: uint64 := ((Bits shr cast 4 as uint64) xor (Bits shr cast 6 as uint64)
-    xor (Bits shr cast 16 as uint64)) and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Bucket: uint64 := Index.CacheSlot(Mem.AddressBits(Block));
   const Entry: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
   if Mem.LoadAddress(Heap, Entry) = Block then
     Mem.StoreAddress(Heap, Entry, Mem.NullAddress);
@@ -104,7 +102,7 @@ begin
   const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
   const Bytes: uint64 := Mem.LoadU64(Block, Layout.ObjectBytes);
   Mem.StoreU64(Heap, Layout.HeapLive, Mem.LoadU64(Heap, Layout.HeapLive) - Bytes);
-  if Bytes <= cast 4096 as uint64 then
+  if Bytes <= Pages.MaxSmallBytes() then
     Pages.ReleaseSmall(Allocator, Block, Bytes);
   else
     const Previous: Mem.Address := LargeObjects.Previous(Block);

@@ -130,7 +130,7 @@ and start `.\terminal-screen.exe`. Replace `screen` with `keyboard`, `renderer` 
 in the source and executable names to run the other examples.
 
 The [example tests](../../../tests/native/process/terminalexamples.fpas)
-use [`Std.Test.Terminal`](../program-structure/terminal-testing.md) to send input
+use [`Std.Test.Terminal`](../program-structure/cli/terminal-testing.md) to send input
 and check the screen. See the [MVU terminal timer](ui/mvu.md#terminal-timer)
 for an event loop that runs input and timed work in concurrent tasks.
 

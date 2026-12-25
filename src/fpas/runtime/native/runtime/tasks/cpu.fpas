@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Cpu;
 
@@ -222,11 +222,18 @@ begin
     const Cached: Mem.Address := Mem.LoadAddress(Cache, cast 0 as uint64);
     if Cached <> Mem.NullAddress then
       Mem.StoreAddress(Cache, cast 0 as uint64, Mem.NullAddress);
-      if (Width(Cached) >= Maximum) and (Mem.LoadAddress(
+      const Capacity: uint64 := Mem.LoadU64(Cached, Layout.CpuPoolBudget);
+      const Effective: uint64 := if Capacity <> cast 0 as uint64 then
+        Capacity
+      else
+        Width(Cached)
+      end if;
+      if (Effective >= Maximum) and (Mem.LoadAddress(
         Cached,
         Layout.CpuPoolEntry
       ) = EntryPoint)
       then
+        Mem.StoreU64(Cached, Layout.CpuPoolWidth, Maximum);
         return Cached;
       end if;
 
@@ -265,9 +272,9 @@ begin
   Mem.StoreAddress(Pool, Layout.CpuPoolLock, Lock);
   Mem.StoreAddress(Pool, Layout.CpuPoolEntry, EntryPoint);
   Mem.StoreU64(Pool, Layout.CpuPoolWidth, Maximum);
+  Mem.StoreU64(Pool, Layout.CpuPoolBudget, Maximum);
   if Shared <> Mem.NullAddress then
     Threads.Budget(Shared, Maximum, true);
-    Mem.StoreU64(Pool, Layout.CpuPoolBudget, Maximum);
     Mem.StoreU8(Pool, Layout.CpuPoolBorrowed, cast 1 as uint8);
   end if;
 
@@ -283,26 +290,38 @@ end function;
 @Rt.Routine
 public function Offer(Pool: Mem.Address; Task: Mem.Address): boolean;
 begin
+  const Limit: uint64 := Width(Pool);
   const Lane: uint64 := Objects.ReadU32(Task, Layout.TaskLane);
   var Index: uint64 := cast 0 as uint64;
   if Lane <> cast 0 as uint64 then
     Index := Lane - cast 1 as uint64;
-    if Mem.LoadAddress(Slot(Pool, Index), Layout.CpuWorkerTask) <> Mem.NullAddress then
+    if (Index >= Limit)
+      or (Mem.LoadAddress(Slot(Pool, Index), Layout.CpuWorkerTask) <> Mem.NullAddress)
+    then
       return false;
     end if;
   else
-    while (Index < Started(Pool))
+    const Active: uint64 := if Started(Pool) < Limit then
+      Started(Pool)
+    else
+      Limit
+    end if;
+    while (Index < Active)
       and (Mem.LoadAddress(Slot(Pool, Index), Layout.CpuWorkerTask) <> Mem.NullAddress) do
       Index := Index + cast 1 as uint64;
     end while;
 
-    if Index = Started(Pool) then
-      if Index = Width(Pool) then
-        return false;
-      end if;
+    if Index = Limit then
+      return false;
+    end if;
 
+    if Index = Started(Pool) then
       if not Start(Pool, Index) then
         Mem.StoreU64(Pool, Layout.CpuPoolWidth, Index);
+        if Mem.LoadU8(Pool, Layout.CpuPoolBorrowed) = cast 0 as uint8 then
+          Mem.StoreU64(Pool, Layout.CpuPoolBudget, Index);
+        end if;
+
         return false;
       end if;
     end if;

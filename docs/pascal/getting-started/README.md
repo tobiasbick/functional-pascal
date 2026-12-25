@@ -13,9 +13,9 @@ Start with a working program, then use the [handbook](../README.md) to find a la
 ## Start from a template
 
 With `fpas` on your path, run `fpas init project Hello` and then `fpas run Hello/Hello.fpasproj`.
-Use a new directory name. See [starter projects](../program-structure/cli.md#creating-a-starter-project) for libraries, tests, GUI and TUI applications.
+Use a new directory name. See [starter projects](../program-structure/cli/cli.md#creating-a-starter-project) for libraries, tests, GUI and TUI applications.
 
-Run `fpas doc --topics` to list [offline guides](../program-structure/api-lookup.md#sdk-guides).
+Run `fpas doc --topics` to list [offline guides](../program-structure/cli/api-lookup.md#sdk-guides).
 
 ## See also
 

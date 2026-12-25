@@ -1,5 +1,5 @@
 #!/bin/sh
-# [Documentation](docs/pascal/program-structure/bootstrap.md)
+# [Documentation](docs/pascal/program-structure/build/bootstrap.md)
 set -eu
 cd "$(dirname "$0")"
 cmake -P cmake/verify.cmake -- "$@"

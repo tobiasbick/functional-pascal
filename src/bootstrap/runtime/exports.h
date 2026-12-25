@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/runtime-abi.md) */
+/* [Documentation](../../../docs/pascal/program-structure/runtime/runtime-abi.md) */
 
 #ifndef FPAS_RUNTIME_EXPORTS_H
 #define FPAS_RUNTIME_EXPORTS_H

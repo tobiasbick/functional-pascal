@@ -11,7 +11,7 @@ For a call error, compare `call.provided` and `call.missing` with `call.signatur
 For example, if `Combine(1, Left := 2)` binds `Left` twice, check whether you meant `Combine(1, Right := 2)`.
 Use `and`, `or` and `<>` in place of `&&`, `||` and `!=`. Check the suggested edits.
 
-Use the [diagnostic code table](../program-structure/diagnostics.md#diagnostic-codes) to identify the failed rule.
+Use the [diagnostic code table](../program-structure/cli/diagnostics.md#diagnostic-codes) to identify the failed rule.
 `FP3021` can follow a binding type error. Fix the initializer first and check again.
 For `FP5104`, inspect the failed `requires` or `ensures` clause and the values at the call boundary.
 

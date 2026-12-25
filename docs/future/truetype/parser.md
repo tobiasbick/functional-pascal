@@ -58,7 +58,7 @@ Composite glyphs (`numberOfContours < 0`) assemble multiple sub-glyphs.
 Many Latin fonts build `ä`, `ö`, `ü`, and accented letters as composite glyphs.
 
 - Support component flags for word vs byte arguments, X/Y offsets, uniform scale, separate X/Y scale, and 2×2 affine matrices (`F2Dot14`).
-- Reject point-matching components only if unsupported, or implement index lookup against previously decoded contours.
+- Reject point-matching components only if unsupported, or implement index lookup against already decoded contours.
 - Enforce a strict recursion limit (for example, depth 8) and a maximum output point count per glyph to block cycles and bombs.
 
 ## Safety and validation

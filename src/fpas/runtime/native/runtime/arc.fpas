@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#frame-holds)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-heap.md#frame-holds)
 
 unit Native.Runtime.Arc;
 
@@ -20,9 +20,7 @@ begin
   if Value = cast 0 as uint64 then
     return true;
   end if;
-  const Bucket: uint64 := ((Value shr cast 4 as uint64) xor (Value shr cast 6 as uint64)
-    xor (Value shr cast 16 as uint64))
-    and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Bucket: uint64 := Index.CacheSlot(Value);
   const Offset: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
   var ObjectAddress: Mem.Address := Mem.LoadAddress(State, Offset);
   if Mem.AddressBits(ObjectAddress) <> Value then
@@ -105,11 +103,16 @@ begin
   else
     cast 1 as uint8
   end if;
+  const WordMask: uint64 := if Mask = cast 1 as uint8 then
+    cast $0101010101010101 as uint64
+  else
+    cast $0505050505050505 as uint64
+  end if;
   const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
   var Slot: uint64 := cast 0 as uint64;
   var Traces: uint64 := cast 0 as uint64;
   while Slot + cast 8 as uint64 <= Count do
-    if Mem.LoadU64(Flags, Slot) = cast 0 as uint64 then
+    if (Mem.LoadU64(Flags, Slot) and WordMask) = cast 0 as uint64 then
       Slot := Slot + cast 8 as uint64;
     else
       const Limit: uint64 := Slot + cast 8 as uint64;
@@ -233,14 +236,18 @@ begin
     return false;
   end if;
 
+  Pins.Lock();
   var Pin: Mem.Address := Pins.First();
   while Pin <> Mem.NullAddress do
     if not VisitValue(State, Pins.Root(Pin)) then
+      Pins.Unlock();
       return false;
     end if;
 
     Pin := Pins.After(Pin);
   end while;
+
+  Pins.Unlock();
 
   if Mem.LoadU8(State, Layout.HeapRootMode) = cast 2 as uint8 then
     VisitInterned(State, Interned);
@@ -263,21 +270,40 @@ begin
       const Count: uint64 := Mem.LoadU64(Frame, Layout.FrameCount) and cast $ffffffff as uint64;
       const Flags: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReferences);
       const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
-      var Slot: uint64 := 0;
-      while Slot < Count do
-        if (Slot + cast 8 as uint64 <= Count) and (Mem.LoadU64(Flags, Slot) = cast 0 as uint64) then
+      var Slot: uint64 := cast 0 as uint64;
+      while Slot + cast 8 as uint64 <= Count do
+        if (Mem.LoadU64(Flags, Slot) and cast $0404040404040404 as uint64) = cast 0 as uint64 then
           Slot := Slot + cast 8 as uint64;
         else
-          if (Mem.LoadU8(Flags, Slot) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
-            Visits := Visits + cast 1 as uint64;
-            if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
-              Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
-              return true;
+          const Limit: uint64 := Slot + cast 8 as uint64;
+          while Slot < Limit do
+            if (Mem.LoadU8(
+              Flags,
+              Slot
+            ) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8
+            then
+              Visits := Visits + cast 1 as uint64;
+              if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
+                Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
+                return true;
+              end if;
             end if;
-          end if;
 
-          Slot := Slot + cast 1 as uint64;
+            Slot := Slot + cast 1 as uint64;
+          end while;
         end if;
+      end while;
+
+      while Slot < Count do
+        if (Mem.LoadU8(Flags, Slot) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
+          Visits := Visits + cast 1 as uint64;
+          if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
+            Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
+            return true;
+          end if;
+        end if;
+
+        Slot := Slot + cast 1 as uint64;
       end while;
 
       Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);

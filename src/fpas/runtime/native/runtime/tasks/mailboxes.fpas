@@ -1,7 +1,8 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-mailboxes)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-mailboxes)
 
 unit Native.Runtime.Tasks.Mailboxes;
 
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Frames.Roots as Roots;
 uses Native.Runtime.Heap.Cycles as Cycles;
 uses Native.Runtime.Host.Adapter as Adapter;
@@ -20,17 +21,6 @@ uses Runtime.Memory as Mem;
 // and for a closed mailbox. The ring of queued values starts at field 3.
 
 // Admission codes reported to Std.Execution.Mailboxes: 0 accepted, 1 full, 2 closed.
-
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
 
 @Rt.Routine
 function Counters(Box: Mem.Address): Mem.Address;
@@ -61,7 +51,7 @@ end function;
 public function Open(Capacity: uint64; Replies: uint64): uint64;
 begin
   if (Capacity = cast 0 as uint64) or (Capacity > cast $7fffffff as uint64) then
-    Fail(Mem.Text('Mailbox capacity must be from 1 to 2147483647'));
+    Messages.Fail(Mem.Text('Mailbox capacity must be from 1 to 2147483647'));
   end if;
   const Fields: uint64 := Capacity + cast 3 as uint64;
   const Frame: Mem.Address := Mem.Stack(104);
@@ -225,11 +215,11 @@ begin
 
     // Outside a task no other code can free space.
     if ExecutionState.Active() = Mem.NullAddress then
-      Fail(Mem.Text('Deadlock: Send waits for a full mailbox outside a task'));
+      Messages.Fail(Mem.Text('Deadlock: Send waits for a full mailbox outside a task'));
     end if;
 
     if ExecutionState.TakeDeadlock() then
-      Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
+      Messages.Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
     end if;
 
     ExecutionState.Block();
@@ -243,7 +233,7 @@ function Now(): uint64;
 begin
   const Value: Mem.Address := Mem.Stack(8);
   if not Platform.Clock(Value, false) then
-    Fail(Mem.Text('The monotonic clock is unavailable'));
+    Messages.Fail(Mem.Text('The monotonic clock is unavailable'));
   end if;
 
   return Mem.LoadU64(Value, cast 0 as uint64);

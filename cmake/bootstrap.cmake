@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/build-source.md#compiler-and-sdk-publication)
+# [Documentation](../docs/pascal/program-structure/build/build-source.md#compiler-and-sdk-publication)
 
 # Publish the native compiler and its SDK.
 cmake_minimum_required(VERSION 3.20)

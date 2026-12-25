@@ -1,9 +1,10 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Stack;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Frames.Roots as Roots;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Tasks.Execution as ExecutionState;
@@ -16,17 +17,6 @@ uses Runtime.Memory as Mem;
 #if target.os = 'windows'
 uses Native.Runtime.Overflow.Platform as Overflow;
 #endif
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
-
 // Fill chunk Lane of Width directly in the rooted array. Each lane owns disjoint slots.
 @Rt.Routine
 public procedure GenerateChunk(Group: Mem.Address; Lane: uint64);
@@ -90,7 +80,7 @@ begin
   const ClosureObject: Mem.Address := Objects.Get(Heap, Closure);
   const Code: Mem.Address := Mem.LoadAddress(ClosureObject, Layout.ObjectRoutine);
   if (Objects.Kind(ClosureObject) <> Layout.KindClosure) or (Code = Mem.NullAddress) then
-    Fail(Mem.Text('Expected a task function'));
+    Messages.Fail(Mem.Text('Expected a task function'));
     return cast 0 as uint64;
   end if;
 

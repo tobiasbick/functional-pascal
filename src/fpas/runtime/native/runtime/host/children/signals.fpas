@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-process.md#signal-subscriptions)
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime/native-process.md#signal-subscriptions)
 
 unit Native.Runtime.Host.Children.Signals;
 

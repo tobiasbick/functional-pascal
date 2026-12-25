@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#type-properties) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#type-properties) */
 
 #include "compiler.h"
 

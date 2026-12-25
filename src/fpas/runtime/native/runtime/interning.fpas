@@ -1,7 +1,9 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.Interning;
 
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Frames.Roots as Roots;
 uses Native.Runtime.Heap.Counts as Counts;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.State as RuntimeState;
@@ -57,6 +59,35 @@ begin
 end function;
 
 @Rt.Routine
+function StoreText(Slots: Mem.Address; Offset: uint64; Bytes: Mem.Address; Length: uint64): uint64;
+begin
+  const Current: Mem.Address := Threads.Current();
+  const Fresh: Mem.Address := NewString(Bytes, Length);
+  if Current = Mem.NullAddress then
+    Replace(Slots, Offset, Fresh);
+    return Mem.AddressBits(Fresh);
+  end if;
+
+  const RootFrame: Mem.Address := Mem.Stack(112);
+  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Fresh);
+  Roots.Push(RootFrame, Slot);
+
+  const Worker: Mem.Address := Threads.PauseWorker(Current);
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Mem.LoadU64(Cached, Layout.ObjectLength) <> Length)
+    or (Objects.ByteOrder(Objects.Fields(Cached), Bytes, Length) <> cast 1 as uint64)
+  then
+    Replace(Slots, Offset, Fresh);
+    Cached := Fresh;
+  end if;
+
+  Threads.Resume(Worker);
+  Roots.Pop(RootFrame);
+  return Mem.AddressBits(Cached);
+end function;
+
+@Rt.Routine
 function Text(Spans: Mem.Address; Bytes: Mem.Address; Length: uint64): uint64;
 begin
   if (Spans = Mem.NullAddress) or (Length > cast 64 as uint64) then
@@ -82,7 +113,7 @@ begin
       Length
     ) and (Layout.InternStringCount - cast 1 as uint64)) * Layout.WordSize;
   end if;
-  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  const Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
   // Empty and ASCII strings each have a unique slot. Only hashed slots can collide.
   if Dedicated and (Cached <> Mem.NullAddress) then
     return Mem.AddressBits(Cached);
@@ -94,16 +125,41 @@ begin
     return Mem.AddressBits(Cached);
   end if;
 
-  const Worker: Mem.Address := Threads.Pause();
-  Cached := Mem.LoadAddress(Slots, Offset);
-  if (Cached = Mem.NullAddress) or (Mem.LoadU64(Cached, Layout.ObjectLength) <> Length)
-    or (Objects.ByteOrder(Objects.Fields(Cached), Bytes, Length) <> cast 1 as uint64)
+  return StoreText(Slots, Offset, Bytes, Length);
+end function;
+
+@Rt.Routine
+function StoreEnum(Slots: Mem.Address; Offset: uint64; Tag: uint64; Ordinal: uint64): uint64;
+begin
+  const Current: Mem.Address := Threads.Current();
+  const Fresh: Mem.Address := Objects.Allocate(
+    Layout.KindVariant,
+    cast 1 as uint64,
+    Layout.WordSize
+  );
+  Objects.SetTag(Fresh, Tag);
+  Objects.WriteField(Fresh, cast 0 as uint64, Ordinal);
+  if Current = Mem.NullAddress then
+    Replace(Slots, Offset, Fresh);
+    return Mem.AddressBits(Fresh);
+  end if;
+
+  const RootFrame: Mem.Address := Mem.Stack(112);
+  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Fresh);
+  Roots.Push(RootFrame, Slot);
+
+  const Worker: Mem.Address := Threads.PauseWorker(Current);
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Objects.Tag(Cached) <> Tag)
+    or (Objects.ReadField(Cached, cast 0 as uint64) <> Ordinal)
   then
-    Cached := NewString(Bytes, Length);
-    Replace(Slots, Offset, Cached);
+    Replace(Slots, Offset, Fresh);
+    Cached := Fresh;
   end if;
 
   Threads.Resume(Worker);
+  Roots.Pop(RootFrame);
   return Mem.AddressBits(Cached);
 end function;
 
@@ -127,25 +183,44 @@ begin
     Tag,
     Ordinal
   ) and (Layout.InternEnumCount - cast 1 as uint64)) * Layout.WordSize;
-  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  const Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
   if (Cached <> Mem.NullAddress) and (Objects.Tag(Cached) = Tag)
     and (Objects.ReadField(Cached, cast 0 as uint64) = Ordinal)
   then
     return Mem.AddressBits(Cached);
   end if;
 
-  const Worker: Mem.Address := Threads.Pause();
-  Cached := Mem.LoadAddress(Slots, Offset);
-  if (Cached = Mem.NullAddress) or (Objects.Tag(Cached) <> Tag)
-    or (Objects.ReadField(Cached, cast 0 as uint64) <> Ordinal)
+  return StoreEnum(Slots, Offset, Tag, Ordinal);
+end function;
+
+@Rt.Routine
+function StoreEmpty(Slots: Mem.Address; Offset: uint64; Kind: uint64; Tag: uint64): uint64;
+begin
+  const Current: Mem.Address := Threads.Current();
+  const Fresh: Mem.Address := Objects.Allocate(Kind, cast 0 as uint64, cast 0 as uint64);
+  Objects.SetTag(Fresh, Tag);
+  if Current = Mem.NullAddress then
+    Replace(Slots, Offset, Fresh);
+    return Mem.AddressBits(Fresh);
+  end if;
+
+  const RootFrame: Mem.Address := Mem.Stack(112);
+  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Fresh);
+  Roots.Push(RootFrame, Slot);
+
+  const Worker: Mem.Address := Threads.PauseWorker(Current);
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Objects.Kind(
+    Cached
+  ) <> Kind) or (Objects.Tag(Cached) <> Tag)
   then
-    Cached := Objects.Allocate(Layout.KindVariant, cast 1 as uint64, Layout.WordSize);
-    Objects.SetTag(Cached, Tag);
-    Objects.WriteField(Cached, cast 0 as uint64, Ordinal);
-    Replace(Slots, Offset, Cached);
+    Replace(Slots, Offset, Fresh);
+    Cached := Fresh;
   end if;
 
   Threads.Resume(Worker);
+  Roots.Pop(RootFrame);
   return Mem.AddressBits(Cached);
 end function;
 
@@ -164,26 +239,14 @@ begin
     Kind,
     Tag
   ) and (Layout.InternEmptyCount - cast 1 as uint64)) * Layout.WordSize;
-  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  const Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
   if (Cached <> Mem.NullAddress) and (Objects.Kind(Cached) = Kind)
     and (Objects.Tag(Cached) = Tag)
   then
     return Mem.AddressBits(Cached);
   end if;
 
-  const Worker: Mem.Address := Threads.Pause();
-  Cached := Mem.LoadAddress(Slots, Offset);
-  if (Cached = Mem.NullAddress) or (Objects.Kind(
-    Cached
-  ) <> Kind) or (Objects.Tag(Cached) <> Tag)
-  then
-    Cached := Objects.Allocate(Kind, cast 0 as uint64, cast 0 as uint64);
-    Objects.SetTag(Cached, Tag);
-    Replace(Slots, Offset, Cached);
-  end if;
-
-  Threads.Resume(Worker);
-  return Mem.AddressBits(Cached);
+  return StoreEmpty(Slots, Offset, Kind, Tag);
 end function;
 
 @Rt.Routine

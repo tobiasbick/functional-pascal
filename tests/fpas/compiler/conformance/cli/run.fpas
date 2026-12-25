@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/cli.md#running-a-program)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/cli.md#running-a-program)
 
 unit Tests.Fpas.Compiler.Conformance.Cli.Run;
 

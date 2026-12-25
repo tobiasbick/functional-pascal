@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#borrowed-reads)
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-ownership.md#borrowed-reads)
 
 unit Compiler.Backend.X64.Frames.ReadHolds;
 

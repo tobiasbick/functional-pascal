@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-libraries.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-libraries.md)
 
 unit Native.Runtime.Libraries.Platform;
 
@@ -10,12 +10,7 @@ uses Runtime.Memory as Mem;
 @Rt.Routine
 public procedure Fail(Prefix: Mem.Address; Message: Mem.Address);
 begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    Mem.AddressBits(Prefix),
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
+  Messages.FailPrefix(Prefix, Message);
 end procedure;
 
 #if target.os = 'windows'
@@ -95,21 +90,21 @@ end function;
 @Rt.Routine
 public procedure FailNoCandidate();
 begin
-  Fail(Messages.LibraryPrefix(), Mem.Text('C library has no Windows file'));
+  Messages.FailPrefix(Messages.LibraryPrefix(), Mem.Text('C library has no Windows file'));
 end procedure;
 
 // Report that none of the file candidates could load.
 @Rt.Routine
 public procedure FailOpen();
 begin
-  Fail(Messages.LibraryPrefix(), Mem.Text('Could not load C library'));
+  Messages.FailPrefix(Messages.LibraryPrefix(), Mem.Text('Could not load C library'));
 end procedure;
 
 // Report that the NUL-terminated Symbol could not be resolved.
 @Rt.Routine
 public procedure FailSymbol(Symbol: Mem.Address);
 begin
-  Fail(Messages.ImportPrefix(), Symbol);
+  Messages.FailPrefix(Messages.ImportPrefix(), Symbol);
 end procedure;
 #else
 library LibC
@@ -155,7 +150,7 @@ end function;
 procedure FailWithLoaderError(Fallback: Mem.Address);
 begin
   const Detail: Mem.Address := LastLoaderError();
-  Fail(
+  Messages.FailPrefix(
     Messages.LibraryPrefix(), if Detail = Mem.NullAddress then
       Fallback
     else
@@ -168,7 +163,7 @@ end procedure;
 @Rt.Routine
 public procedure FailNoCandidate();
 begin
-  Fail(Messages.LibraryPrefix(), Mem.Text('C library has no Linux file'));
+  Messages.FailPrefix(Messages.LibraryPrefix(), Mem.Text('C library has no Linux file'));
 end procedure;
 
 // Report the last error that occurred when opening a candidate.

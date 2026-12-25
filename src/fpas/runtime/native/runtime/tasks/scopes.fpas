@@ -1,8 +1,9 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-task-scopes)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-task-scopes)
 
 unit Native.Runtime.Tasks.Scopes;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Process as Process;
 uses Native.Runtime.Tasks.Execution as ExecutionState;
@@ -16,17 +17,6 @@ uses Runtime.Memory as Mem;
 
 // Task states reported to Std.Execution.Tasks: 0 pending, 1 running, 2 finished, 3 cancelled.
 
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
-
 // Return a new scope token. Tokens are never reused while the process runs.
 @Rt.Routine
 public function NextSerial(): uint64;
@@ -34,7 +24,7 @@ begin
   const Counter: Mem.Address := Mem.StaticStorage(8);
   const Serial: uint64 := Mem.LoadU64(Counter, cast 0 as uint64) + cast 1 as uint64;
   if Serial > cast $ffffffff as uint64 then
-    Fail(Mem.Text('Too many task scopes'));
+    Messages.Fail(Mem.Text('Too many task scopes'));
   end if;
 
   Mem.StoreU64(Counter, cast 0 as uint64, Serial);
@@ -95,7 +85,7 @@ begin
     Task := Mem.LoadAddress(Group, Layout.GroupOwner);
   end while;
 
-  Fail(Mem.Text('The task scope has ended or does not enclose this task'));
+  Messages.Fail(Mem.Text('The task scope has ended or does not enclose this task'));
   return Mem.NullAddress;
 end function;
 
@@ -103,7 +93,7 @@ end function;
 function Checked(Group: Mem.Address; Index: uint64): uint64;
 begin
   if Index >= Mem.LoadU64(Group, Layout.GroupCount) then
-    Fail(Mem.Text('Invalid task handle'));
+    Messages.Fail(Mem.Text('Invalid task handle'));
   end if;
 
   return Index;
@@ -161,7 +151,7 @@ begin
   const Group: Mem.Address := Find(Token);
   const Index: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
   if Index >= Layout.TaskNoNode - cast 1 as uint64 then
-    Fail(Mem.Text('Too many tasks in one scope'));
+    Messages.Fail(Mem.Text('Too many tasks in one scope'));
   end if;
 
   Reserve(Group, Index + cast 1 as uint64);
@@ -192,7 +182,7 @@ begin
     Checked(Group, Index) * cast 2 as uint64 + cast 1 as uint64
   );
   if Bits = cast 0 as uint64 then
-    Fail(Mem.Text('The task has no outcome'));
+    Messages.Fail(Mem.Text('The task has no outcome'));
   end if;
 
   return Bits;
@@ -265,7 +255,7 @@ begin
     if (Mem.LoadAddress(Waiter, Layout.TaskGroup) = Group)
       and (Mem.LoadU64(Waiter, Layout.TaskIndex) = Index)
     then
-      Fail(Mem.Text('A task cannot join itself'));
+      Messages.Fail(Mem.Text('A task cannot join itself'));
     end if;
 
     if ExecutionState.Cancelled() then
@@ -273,7 +263,7 @@ begin
     end if;
 
     if ExecutionState.TakeDeadlock() then
-      Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
+      Messages.Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
     end if;
 
     ExecutionState.Block();

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-tests.md#language-rules)
 
 unit Tests.Fpas.Compiler.Conformance.Rules.Expressions;
 

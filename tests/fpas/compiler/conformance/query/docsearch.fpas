@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/api-lookup.md#search-the-sdk)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/api-lookup.md#search-the-sdk)
 
 unit Tests.Fpas.Compiler.Conformance.Query.DocSearch;
 
@@ -186,7 +186,7 @@ procedure HandbookCodesHaveOfflineHelp();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Page: string := File.ReadText(
-    Harness.Join(Harness.Repository(), 'docs/pascal/program-structure/diagnostics.md')
+    Harness.Join(Harness.Repository(), 'docs/pascal/program-structure/cli/diagnostics.md')
   ).Unwrap();
   var Seen: dict of string to boolean := [:];
   for Line: string in Strings.Split(Page, #10) do

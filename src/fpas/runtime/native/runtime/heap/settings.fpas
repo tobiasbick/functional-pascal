@@ -1,22 +1,12 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#heap-settings)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#heap-settings)
 
 unit Native.Runtime.Heap.Settings;
 
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Environment as Environment;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
 
 // Return whether the Length bytes at Text from Start match the ASCII Suffix.
 @Rt.Routine
@@ -47,7 +37,7 @@ begin
   end if;
 
   if Length = cast 32 as uint64 then
-    Fail(Message);
+    Messages.Fail(Message);
   end if;
   const Limit: uint64 := cast 18446744073709551615 as uint64;
   var Value: uint64 := cast 0 as uint64;
@@ -59,7 +49,7 @@ begin
     end if;
     const Next: uint64 := cast (Digit - cast 48 as uint8) as uint64;
     if Value > (Limit - Next) div cast 10 as uint64 then
-      Fail(Message);
+      Messages.Fail(Message);
     end if;
 
     Value := Value * cast 10 as uint64 + Next;
@@ -67,7 +57,7 @@ begin
   end while;
 
   if (Index = cast 0 as uint64) or (Value = cast 0 as uint64) then
-    Fail(Message);
+    Messages.Fail(Message);
   end if;
 
   if Index = Length then
@@ -84,11 +74,11 @@ begin
   elsif SuffixIs(Text, Index, Length, Mem.Text('TiB')) then
     Shift := cast 40 as uint64;
   else
-    Fail(Message);
+    Messages.Fail(Message);
   end if;
 
   if Value > Limit shr Shift then
-    Fail(Message);
+    Messages.Fail(Message);
   end if;
 
   return Value shl Shift;

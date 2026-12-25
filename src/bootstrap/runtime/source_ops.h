@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-bootstrap) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md#native-bootstrap) */
 
 #ifndef FPAS_BOOTSTRAP_SOURCE_OPS_H
 #define FPAS_BOOTSTRAP_SOURCE_OPS_H

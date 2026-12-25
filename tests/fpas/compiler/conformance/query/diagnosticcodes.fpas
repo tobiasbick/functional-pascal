@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
 
 unit Tests.Fpas.Compiler.Conformance.Query.DiagnosticCodes;
 
@@ -96,7 +96,7 @@ end function;
 
 procedure CheckTable(var Data: Catalog; Page: string; Prefix: string);
 begin
-  for Line: string in S.Split(Read('docs/pascal/program-structure/' + Page), #10) do
+  for Line: string in S.Split(Read('docs/pascal/program-structure/cli/' + Page), #10) do
     if S.StartsWith(Line, '| `' + Prefix) then
       const Code: string := S.Split(Line, '`')[1];
       if not (Code in Data.Codes) or (Code in Data.Documented) then

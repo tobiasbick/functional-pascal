@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-host-imports)
 
 unit Native.Runtime.Host.Zone;
 

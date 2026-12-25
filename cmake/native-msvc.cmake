@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/native-compiler.md#native-bootstrap)
+# [Documentation](../docs/pascal/program-structure/compiler/native-compiler.md#native-bootstrap)
 
 # Package the MSVC x64 support objects used by generated native code.
 get_filename_component(msvc_bin "${CMAKE_AR}" DIRECTORY)

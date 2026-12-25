@@ -1,9 +1,8 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Services;
 
 uses Native.Runtime.Abi.Process as Process;
-uses Native.Runtime.Abi.Raw as Raw;
 uses Native.Runtime.Abi.Tasks as Tasks;
 uses Native.Runtime.Abi.Values as Values;
 uses Native.Runtime.Heap.Policy as Policy;
@@ -88,10 +87,6 @@ begin
       return fpn_service_none();
     when 29:
       return fpn_service_failure(First, Second);
-    when 30:
-      return Mem.AddressBits(Raw.fpn_c_allocate(First, Second));
-    when 31:
-      Raw.fpn_c_free(Mem.AddressFromBits(First));
     else
       Process.fpn_fail_prefix(Mem.NullAddress, Mem.Text('Invalid managed runtime operation'));
   end case;

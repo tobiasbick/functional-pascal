@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Threads;
 
@@ -91,7 +91,12 @@ end procedure;
 @Rt.Routine
 public function LockFields(): Mem.Address;
 begin
-  const Worker: Mem.Address := Current();
+  const State: Mem.Address := Key();
+  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const Worker: Mem.Address := Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
   if (Worker = Mem.NullAddress) or (Mem.LoadU64(
     Worker,
     Layout.CpuWorkerExclusive
@@ -133,7 +138,12 @@ end function;
 @Rt.Routine
 public function IndependentGate(): Mem.Address;
 begin
-  const Worker: Mem.Address := Current();
+  const State: Mem.Address := Key();
+  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const Worker: Mem.Address := Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
   if Worker <> Mem.NullAddress then
     const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
     if Mem.LoadU8(Gate, Layout.CpuGateIndependent) <> cast 0 as uint8 then
@@ -254,12 +264,11 @@ begin
   Sync.Unlock(Lock);
 end procedure;
 
-// Pause the other workers before changing shared heap or interning state.
-// Return the calling worker so Resume can release the gate.
+// Pause the other workers on behalf of Worker without repeating a thread-local lookup.
+// Return Worker so Resume can release the gate.
 @Rt.Routine
-public function Pause(): Mem.Address;
+public function PauseWorker(Worker: Mem.Address): Mem.Address;
 begin
-  const Worker: Mem.Address := Current();
   if Worker = Mem.NullAddress then
     return Worker;
   end if;
@@ -284,6 +293,19 @@ begin
   end if;
 
   return Worker;
+end function;
+
+// Pause the other workers before changing shared heap or interning state.
+// Return the calling worker so Resume can release the gate.
+@Rt.Routine
+public function Pause(): Mem.Address;
+begin
+  const State: Mem.Address := Key();
+  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  return PauseWorker(Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32));
 end function;
 
 // Release the exclusive section previously entered by Pause.
@@ -328,7 +350,7 @@ end function;
 public procedure Restore(Worker: Mem.Address; Depth: uint64);
 begin
   if Depth <> cast 0 as uint64 then
-    discard Pause();
+    discard PauseWorker(Worker);
     Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, Depth);
   end if;
 end procedure;

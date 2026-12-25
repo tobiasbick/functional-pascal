@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#c-calls-from-runtime-routines) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#c-calls-from-runtime-routines) */
 
 #include "codegen/pe/imports.h"
 #include "codegen/pe/work.h"

@@ -15,7 +15,7 @@ write `discard Call(...);`.
 
 Named routines are visible across their lexical scope, enabling mutual recursion.
 Nested routines are declared before the enclosing routine's `begin`. Top-level
-routines can also bind to exported C functions via `library` and `external`;
+routines can also bind to exported C functions with `library` and `external`;
 see [C imports](../language/functions/c-imports.md).
 
 Use `cpointer of T` for a pointer to a C-compatible or opaque type. Use

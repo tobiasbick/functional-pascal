@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/runtime-archive.md)
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/runtime-archive.md)
 
 unit Compiler.Backend.X64.Archive.Builder;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/cli.md#inspecting-the-installed-toolchain)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/cli.md#inspecting-the-installed-toolchain)
 
 unit Tests.Fpas.Compiler.Conformance.Cli.SdkRoots;
 

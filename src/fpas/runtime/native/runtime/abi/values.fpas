@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Values;
 
@@ -52,6 +52,197 @@ begin
 end procedure;
 
 @Rt.Routine
+function SlowJoin(Left: uint64; Right: uint64; Operation: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Left);
+  Mem.StoreU64(Words, cast 8 as uint64, Right);
+  return ManagedValues.Run(Execution.Heap(), Operation, Words);
+end function;
+
+@Rt.Routine
+function SlowReplace(Source: uint64; Index: uint64; Value: uint64; Operation: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  return ManagedValues.Run(Execution.Heap(), Operation, Words);
+end function;
+
+@Rt.Routine
+function SlowSlice(Value: uint64; Start: uint64; Count: uint64; Operation: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreU64(Words, cast 8 as uint64, Start);
+  Mem.StoreU64(Words, cast 16 as uint64, Count);
+  return ManagedValues.Run(Execution.Heap(), Operation, Words);
+end function;
+
+@Rt.Routine
+function SlowUtf8Bytes(Value: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  return ManagedValues.Run(Execution.Heap(), cast 12 as uint64, Words);
+end function;
+
+@Rt.Routine
+function Utf8BytesDirect(Source: Mem.Address): uint64;
+begin
+  if Objects.Kind(Source) <> Layout.KindString then
+    Objects.Fail(cast 14 as uint64);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  const ResultObject: Mem.Address := Aggregates.Compact(Count, Layout.TypeUInt8);
+  Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Source), Count);
+  return Mem.AddressBits(ResultObject);
+end function;
+
+@Rt.Routine
+function WrapOptionalString(TextObj: Mem.Address): uint64;
+begin
+  const RootFrame: Mem.Address := Mem.Stack(112);
+  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, TextObj);
+  Roots.Push(RootFrame, Slot);
+  const Variant: Mem.Address := Objects.Allocate(
+    Layout.KindVariant,
+    cast 1 as uint64,
+    Layout.WordSize
+  );
+  Roots.Pop(RootFrame);
+  Objects.SetTag(Variant, cast 1 as uint64);
+  Mem.StoreU64(Variant, Layout.ObjectReferences, cast 1 as uint64);
+  Objects.WriteField(Variant, cast 0 as uint64, Mem.LoadU64(Slot, cast 0 as uint64));
+  return Mem.AddressBits(Variant);
+end function;
+
+@Rt.Routine
+function SlowCompareValues(Left: uint64; Right: uint64; Predicate: uint32; Mode: uint64): boolean;
+begin
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, Left);
+  Mem.StoreU64(Words, cast 8 as uint64, Right);
+  Mem.StoreU64(Words, cast 16 as uint64, cast Predicate as uint64);
+  Mem.StoreU64(Words, cast 24 as uint64, Mode);
+  return ManagedValues.Run(Execution.Heap(), cast 2 as uint64, Words) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function SlowContains(Collection: uint64; Item: uint64): boolean;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Collection);
+  Mem.StoreU64(Words, cast 8 as uint64, Item);
+  return ManagedValues.Run(Execution.Heap(), cast 3 as uint64, Words) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function SlowDictOp2(Operation: uint64; First: uint64; Second: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, First);
+  Mem.StoreU64(Words, cast 8 as uint64, Second);
+  return Dictionaries.Run(Execution.Heap(), Operation, Words);
+end function;
+
+@Rt.Routine
+function StringAtDirect(Source: Mem.Address; Index: uint64): uint64;
+begin
+  if (Objects.Kind(Source) <> Layout.KindString)
+    or (Index >= Mem.LoadU64(Source, Layout.ObjectLength))
+  then
+    Objects.Fail(cast 17 as uint64);
+  end if;
+  const OffsetSlot: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(OffsetSlot, cast 0 as uint64, cast 0 as uint64);
+  const Width: uint64 := Values.ScalarSpan(Source, Index, OffsetSlot);
+  if Width = cast 0 as uint64 then
+    Objects.Fail(cast 17 as uint64);
+  end if;
+  const Offset: uint64 := Mem.LoadU64(OffsetSlot, cast 0 as uint64);
+  const Data: Mem.Address := Objects.Fields(Source);
+  const Lead: uint64 := cast Mem.LoadU8(Data, Offset) as uint64;
+  if Width = cast 1 as uint64 then
+    return Lead;
+  end if;
+
+  var Scalar: uint64 := Lead and (cast 127 as uint64 shr Width);
+  var Part: uint64 := cast 1 as uint64;
+  while Part < Width do
+    const Byte: uint64 := cast Mem.LoadU8(Data, Offset + Part) as uint64;
+    Scalar := (Scalar shl cast 6 as uint64) or (Byte and cast 63 as uint64);
+    Part := Part + cast 1 as uint64;
+  end while;
+
+  return Scalar;
+end function;
+
+@Rt.Routine
+function SlowStringAt(Value: uint64; Index: uint64): uint64;
+begin
+  const Offset: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Offset, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  Mem.StoreAddress(Words, cast 16 as uint64, Offset);
+  return ManagedValues.Run(Execution.Heap(), cast 15 as uint64, Words);
+end function;
+
+@Rt.Routine
+function SlowMake(
+  Kind: uint32;
+  Count: uint64;
+  Fields: Mem.Address;
+  References: uint64;
+  Code: Mem.Address;
+  Shape: uint64;
+  OwnedFields: uint64
+): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(72);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Kind as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, Count);
+  Mem.StoreAddress(Words, cast 16 as uint64, Fields);
+  Mem.StoreU64(Words, cast 24 as uint64, References);
+  Mem.StoreAddress(Words, cast 32 as uint64, Code);
+  Mem.StoreU64(Words, cast 40 as uint64, Shape);
+  Mem.StoreU64(Words, cast 48 as uint64, OwnedFields);
+  Mem.StoreAddress(Words, cast 56 as uint64, Frame());
+  Mem.StoreAddress(Words, cast 64 as uint64, Cache());
+  return ManagedValues.Run(Execution.Heap(), cast 16 as uint64, Words);
+end function;
+
+@Rt.Routine
+function SlowEnumValue(Spans: Mem.Address; Tag: uint32; Ordinal: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Spans);
+  Mem.StoreU64(Words, cast 8 as uint64, cast Tag as uint64);
+  Mem.StoreU64(Words, cast 16 as uint64, Ordinal);
+  return Interning.Run(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+@Rt.Routine
+function FallbackEnumValue(Tag: uint32; Ordinal: uint64): uint64;
+begin
+  const Field: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Field, cast 0 as uint64, Ordinal);
+  return fpn_make(
+    cast Layout.KindVariant as uint32,
+    cast 1 as uint64,
+    Field,
+    cast 0 as uint64,
+    Mem.NullAddress,
+    cast Tag as uint64,
+    cast 0 as uint64
+  );
+end function;
+
+@Rt.Routine
 function fpn_join(Left: uint64; Right: uint64): uint64;
 begin
   if not State.Overrides(cast 20 as uint64) then
@@ -59,10 +250,7 @@ begin
     return ManagedValues.Join(Objects.Get(Heap, Left), Objects.Get(Heap, Right), false);
   end if;
 
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Left);
-  Mem.StoreU64(Words, cast 8 as uint64, Right);
-  return ManagedValues.Run(Execution.Heap(), cast 13 as uint64, Words);
+  return SlowJoin(Left, Right, cast 13 as uint64);
 end function;
 
 @Rt.Routine
@@ -73,10 +261,7 @@ begin
     return ManagedValues.Join(Objects.Get(Heap, Left), Objects.Get(Heap, Right), true);
   end if;
 
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Left);
-  Mem.StoreU64(Words, cast 8 as uint64, Right);
-  return ManagedValues.Run(Execution.Heap(), cast 14 as uint64, Words);
+  return SlowJoin(Left, Right, cast 14 as uint64);
 end function;
 
 @Rt.Routine
@@ -87,11 +272,7 @@ begin
     return Aggregates.Replace(Heap, Objects.Get(Heap, Source), Index, Value, false);
   end if;
 
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreU64(Words, cast 0 as uint64, Source);
-  Mem.StoreU64(Words, cast 8 as uint64, Index);
-  Mem.StoreU64(Words, cast 16 as uint64, Value);
-  return ManagedValues.Run(Execution.Heap(), cast 5 as uint64, Words);
+  return SlowReplace(Source, Index, Value, cast 5 as uint64);
 end function;
 
 @Rt.Routine
@@ -102,11 +283,7 @@ begin
     return Aggregates.Replace(Heap, Objects.Get(Heap, Source), Index, Value, true);
   end if;
 
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreU64(Words, cast 0 as uint64, Source);
-  Mem.StoreU64(Words, cast 8 as uint64, Index);
-  Mem.StoreU64(Words, cast 16 as uint64, Value);
-  return ManagedValues.Run(Execution.Heap(), cast 6 as uint64, Words);
+  return SlowReplace(Source, Index, Value, cast 6 as uint64);
 end function;
 
 // A consuming update can regain uniqueness after its aliases die. The caller has published
@@ -185,29 +362,31 @@ end function;
 @Rt.Routine
 function fpn_bytes_slice(Value: uint64; Start: uint64; Count: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreU64(Words, cast 0 as uint64, Value);
-  Mem.StoreU64(Words, cast 8 as uint64, Start);
-  Mem.StoreU64(Words, cast 16 as uint64, Count);
-  return ManagedValues.Run(Execution.Heap(), cast 11 as uint64, Words);
+  if not State.Overrides(cast 20 as uint64) then
+    return Aggregates.Slice(Objects.Get(Execution.Heap(), Value), Start, Count, true);
+  end if;
+
+  return SlowSlice(Value, Start, Count, cast 11 as uint64);
 end function;
 
 @Rt.Routine
 function fpn_array_slice(Value: uint64; Start: uint64; Count: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreU64(Words, cast 0 as uint64, Value);
-  Mem.StoreU64(Words, cast 8 as uint64, Start);
-  Mem.StoreU64(Words, cast 16 as uint64, Count);
-  return ManagedValues.Run(Execution.Heap(), cast 10 as uint64, Words);
+  if not State.Overrides(cast 20 as uint64) then
+    return Aggregates.Slice(Objects.Get(Execution.Heap(), Value), Start, Count, false);
+  end if;
+
+  return SlowSlice(Value, Start, Count, cast 10 as uint64);
 end function;
 
 @Rt.Routine
 function fpn_utf8_bytes(Value: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(8);
-  Mem.StoreU64(Words, cast 0 as uint64, Value);
-  return ManagedValues.Run(Execution.Heap(), cast 12 as uint64, Words);
+  if not State.Overrides(cast 20 as uint64) then
+    return Utf8BytesDirect(Objects.Get(Execution.Heap(), Value));
+  end if;
+
+  return SlowUtf8Bytes(Value);
 end function;
 
 @Rt.Routine
@@ -249,9 +428,11 @@ begin
   const Scalars: uint64 := Utf8.CountScalars(Addressing.At(Objects.Fields(SrcObj), Start), Count);
   if Scalars > Count then
     if Optional <> cast 0 as uint64 then
-      return Mem.AddressBits(
-        Objects.Allocate(Layout.KindVariant, cast 0 as uint64, cast 0 as uint64)
-      );
+      if not State.Overrides(cast 23 as uint64) then
+        return Interning.Empty(Cache(), Layout.KindVariant, cast 0 as uint64);
+      end if;
+
+      return Mem.Service(cast 26 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
     end if;
 
     Objects.Fail(cast 48 as uint64);
@@ -273,20 +454,7 @@ begin
     return Mem.AddressBits(TextObj);
   end if;
 
-  const RootFrame: Mem.Address := Mem.Stack(112);
-  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
-  Mem.StoreAddress(Slot, cast 0 as uint64, TextObj);
-  Roots.Push(RootFrame, Slot);
-  const Variant: Mem.Address := Objects.Allocate(
-    Layout.KindVariant,
-    cast 1 as uint64,
-    Layout.WordSize
-  );
-  Roots.Pop(RootFrame);
-  Objects.SetTag(Variant, cast 1 as uint64);
-  Mem.StoreU64(Variant, Layout.ObjectReferences, cast 1 as uint64);
-  Objects.WriteField(Variant, cast 0 as uint64, Mem.LoadU64(Slot, cast 0 as uint64));
-  return Mem.AddressBits(Variant);
+  return WrapOptionalString(TextObj);
 end function;
 
 @Rt.Routine
@@ -299,12 +467,8 @@ begin
   if not State.Overrides(cast 20 as uint64) then
     return Comparison.Compare(Execution.Heap(), Left, Right, cast Predicate as uint64, Mode);
   end if;
-  const Words: Mem.Address := Mem.Stack(32);
-  Mem.StoreU64(Words, cast 0 as uint64, Left);
-  Mem.StoreU64(Words, cast 8 as uint64, Right);
-  Mem.StoreU64(Words, cast 16 as uint64, cast Predicate as uint64);
-  Mem.StoreU64(Words, cast 24 as uint64, Mode);
-  return ManagedValues.Run(Execution.Heap(), cast 2 as uint64, Words) <> cast 0 as uint64;
+
+  return SlowCompareValues(Left, Right, Predicate, Mode);
 end function;
 
 @Rt.Routine
@@ -319,28 +483,49 @@ begin
 
     return Comparison.TypedContains(Heap, Source, Item, Mem.AddressFromBits(Selector));
   end if;
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Collection);
-  Mem.StoreU64(Words, cast 8 as uint64, Item);
-  return ManagedValues.Run(Execution.Heap(), cast 3 as uint64, Words) <> cast 0 as uint64;
+
+  if not State.Overrides(cast 20 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Source: Mem.Address := Objects.Get(Heap, Collection);
+    return if Objects.Kind(Source) = Layout.KindDict then
+      Dictionaries.Contains(Heap, Source, Item)
+    else
+      Comparison.Contains(Heap, Source, Item)
+    end if;
+  end if;
+
+  return SlowContains(Collection, Item);
 end function;
 
 @Rt.Routine
 function fpn_dict_get(Source: uint64; Key: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Source);
-  Mem.StoreU64(Words, cast 8 as uint64, Key);
-  return Dictionaries.Run(Execution.Heap(), cast 10 as uint64, Words);
+  if not State.Overrides(cast 21 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Dictionary: Mem.Address := Objects.Get(Heap, Source);
+    return Snapshots.Read(Dictionary, Dictionaries.Slot(Heap, Dictionary, Key));
+  end if;
+
+  return SlowDictOp2(cast 10 as uint64, Source, Key);
 end function;
 
 @Rt.Routine
 function fpn_dict_key(Source: uint64; Index: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Source);
-  Mem.StoreU64(Words, cast 8 as uint64, Index);
-  return Dictionaries.Run(Execution.Heap(), cast 5 as uint64, Words);
+  if not State.Overrides(cast 21 as uint64) then
+    const Dictionary: Mem.Address := Objects.Get(Execution.Heap(), Source);
+    if Objects.Kind(Dictionary) <> Layout.KindDict then
+      Objects.Fail(cast 18 as uint64);
+    end if;
+
+    if Index >= (Mem.LoadU64(Dictionary, Layout.ObjectLength) shr cast 1 as uint64) then
+      Objects.Fail(cast 20 as uint64);
+    end if;
+
+    return Objects.ReadField(Snapshots.Base(Dictionary), Index shl cast 1 as uint64);
+  end if;
+
+  return SlowDictOp2(cast 5 as uint64, Source, Index);
 end function;
 
 @Rt.Routine
@@ -365,10 +550,12 @@ end function;
 @Rt.Routine
 function fpn_dict_remove(Source: uint64; Key: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(16);
-  Mem.StoreU64(Words, cast 0 as uint64, Source);
-  Mem.StoreU64(Words, cast 8 as uint64, Key);
-  return Dictionaries.Run(Execution.Heap(), cast 9 as uint64, Words);
+  if not State.Overrides(cast 21 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    return Dictionaries.Remove(Heap, Objects.Get(Heap, Source), Key, false);
+  end if;
+
+  return SlowDictOp2(cast 9 as uint64, Source, Key);
 end function;
 
 // Copy Length bytes to a managed string.
@@ -406,13 +593,11 @@ end function;
 @Rt.Routine
 function fpn_string_at(Value: uint64; Index: uint64): uint64;
 begin
-  const Offset: Mem.Address := Mem.Stack(8);
-  Mem.StoreU64(Offset, cast 0 as uint64, cast 0 as uint64);
-  const Words: Mem.Address := Mem.Stack(24);
-  Mem.StoreU64(Words, cast 0 as uint64, Value);
-  Mem.StoreU64(Words, cast 8 as uint64, Index);
-  Mem.StoreAddress(Words, cast 16 as uint64, Offset);
-  return ManagedValues.Run(Execution.Heap(), cast 15 as uint64, Words);
+  if not State.Overrides(cast 20 as uint64) then
+    return StringAtDirect(Objects.Get(Execution.Heap(), Value), Index);
+  end if;
+
+  return SlowStringAt(Value, Index);
 end function;
 
 @Rt.Routine
@@ -462,17 +647,7 @@ begin
     return Mem.AddressBits(ResultObject);
   end if;
 
-  const Words: Mem.Address := Mem.Stack(72);
-  Mem.StoreU64(Words, cast 0 as uint64, cast Kind as uint64);
-  Mem.StoreU64(Words, cast 8 as uint64, Count);
-  Mem.StoreAddress(Words, cast 16 as uint64, Fields);
-  Mem.StoreU64(Words, cast 24 as uint64, References);
-  Mem.StoreAddress(Words, cast 32 as uint64, Code);
-  Mem.StoreU64(Words, cast 40 as uint64, Shape);
-  Mem.StoreU64(Words, cast 48 as uint64, OwnedFields);
-  Mem.StoreAddress(Words, cast 56 as uint64, Frame());
-  Mem.StoreAddress(Words, cast 64 as uint64, Cache());
-  return ManagedValues.Run(Execution.Heap(), cast 16 as uint64, Words);
+  return SlowMake(Kind, Count, Fields, References, Code, Shape, OwnedFields);
 end function;
 
 @Rt.Routine
@@ -564,23 +739,10 @@ begin
       return Interning.EnumObject(Spans, cast Tag as uint64, Ordinal);
     end if;
 
-    const Words: Mem.Address := Mem.Stack(24);
-    Mem.StoreAddress(Words, cast 0 as uint64, Spans);
-    Mem.StoreU64(Words, cast 8 as uint64, cast Tag as uint64);
-    Mem.StoreU64(Words, cast 16 as uint64, Ordinal);
-    return Interning.Run(Execution.Heap(), cast 2 as uint64, Words);
+    return SlowEnumValue(Spans, Tag, Ordinal);
   end if;
-  const Field: Mem.Address := Mem.Stack(8);
-  Mem.StoreU64(Field, cast 0 as uint64, Ordinal);
-  return fpn_make(
-    cast Layout.KindVariant as uint32,
-    cast 1 as uint64,
-    Field,
-    cast 0 as uint64,
-    Mem.NullAddress,
-    cast Tag as uint64,
-    cast 0 as uint64
-  );
+
+  return FallbackEnumValue(Tag, Ordinal);
 end function;
 
 @Rt.Routine

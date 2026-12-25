@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/runtime-support.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/runtime/runtime-support.md) */
 
 #define _POSIX_C_SOURCE 200809L
 

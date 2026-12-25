@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#pc-tables)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#pc-tables)
 
 unit Compiler.Backend.X64.PcTable;
 

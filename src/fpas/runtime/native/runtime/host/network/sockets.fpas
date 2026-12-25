@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#platform-bindings)
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime/native-tcp.md#platform-bindings)
 
 unit Native.Runtime.Host.Network.Sockets;
 

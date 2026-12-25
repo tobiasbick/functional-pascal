@@ -123,7 +123,7 @@ function SqliteVersion(): int32 external Sqlite name 'sqlite3_libversion_number'
 ```
 
 Each of `windows`, `linux` and `macos` appears at most once. See
-[native targets](../../program-structure/native-targets.md) for supported builds.
+[native targets](../../program-structure/projects/native-targets.md) for supported builds.
 An omitted system has no library candidates. Calls to its bindings report `FP5203`.
 Use an absolute path to select an exact file. Relative paths and bare filenames
 follow the platform loader's search policy.
@@ -324,7 +324,7 @@ See [resource ownership](../error-handling/resources.md).
 
 ## Runtime behavior
 
-C calls are synchronous. Parallel initializers permit the [SDK scalar math imports](../../program-structure/native-libraries.md#load-time-math-imports).
+C calls are synchronous. Parallel initializers permit the [SDK scalar math imports](../../program-structure/compiler/native-libraries.md#load-time-math-imports).
 Application-declared C imports are forbidden in parallel initializers. The runtime
 loads dynamic libraries on demand and keeps them until shutdown. It caches successful
 symbol lookups. A library without a file for the running system,
@@ -338,8 +338,8 @@ import them.
 
 Native executables use the System V AMD64 calling convention on Linux x86-64
 and the Microsoft x64 calling convention on Windows x86-64.
-See [native code generation](../../program-structure/native-compiler.md).
-See the [dynamic C library loader](../../program-structure/native-libraries.md)
+See [native code generation](../../program-structure/compiler/native-compiler.md).
+See the [dynamic C library loader](../../program-structure/compiler/native-libraries.md)
 for symbol caching, shutdown order, and the SDK math imports that bind at startup.
 
 ## Runtime routines
@@ -348,8 +348,8 @@ Mark an external routine with `@Runtime.Routine` to call C from FPAS runtime
 code. Such a binding passes only `boolean`, `Runtime.Memory.Address`, and
 integers up to 64 bits. The executable binds it when the program starts, so a
 missing library or symbol stops the program before it runs. See
-[C calls from runtime routines](../../program-structure/compiler-ir.md#c-calls-from-runtime-routines).
-Use [callbacks into runtime routines](../../program-structure/compiler-ir.md#callbacks-into-runtime-routines)
+[C calls from runtime routines](../../program-structure/compiler/compiler-ir.md#c-calls-from-runtime-routines).
+Use [callbacks into runtime routines](../../program-structure/compiler/compiler-ir.md#callbacks-into-runtime-routines)
 to pass a runtime routine address to a C function.
 
 The [foreign-call tests](../../../../tests/fpas/compiler/conformance/language/foreign.fpas) check binding declarations.

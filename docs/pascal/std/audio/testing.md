@@ -1,6 +1,6 @@
 # Verify audio
 
-Run these checks from the repository root with a [published SDK](../../program-structure/bootstrap.md).
+Run these checks from the repository root with a [published SDK](../../program-structure/build/bootstrap.md).
 Use `bin/fpas.exe` on Windows. The default checks need no audio endpoint.
 
 ```sh
@@ -70,7 +70,7 @@ Seek twice across a short loop. Check the first new sample, then remove the loop
 Start two file streams, fade one and reuse its slot. Send a command to the old ID and check the rejection.
 
 Fail a read after prefill and check that `Failed` releases the report reservation.
-Place a nonfinite sample just beyond the 8192-frame buffer of a paused stream.
+Place a nonfinite sample directly beyond the 8192-frame buffer of a paused stream.
 Keep a second decoder queued at the thread limit until its opening deadline.
 Close the first stream with the full buffer. Check that the first decoder never reads the invalid sample.
 

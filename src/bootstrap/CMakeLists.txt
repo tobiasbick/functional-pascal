@@ -1,4 +1,4 @@
-# [Documentation](../../docs/pascal/program-structure/build-source.md#build-configuration)
+# [Documentation](../../docs/pascal/program-structure/build/build-source.md#build-configuration)
 
 # Build fpas-bootstrap in FPAS_BOOTSTRAP_DIR with the parent build's file support.
 set(layout_sources

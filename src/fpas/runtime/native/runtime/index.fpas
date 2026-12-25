@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-heap.md#allocation)
 
 unit Native.Runtime.Index;
 
@@ -6,18 +6,99 @@ uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
+@Rt.Routine
+function AllocatorDirBuckets(): uint64;
+begin
+  return cast 264 as uint64;
+end function;
+
+@Rt.Routine
+function AllocatorDirCapacity(): uint64;
+begin
+  return cast 272 as uint64;
+end function;
+
+@Rt.Routine
+function PageSize(): uint64;
+begin
+  return cast 65536 as uint64;
+end function;
+
+@Rt.Routine
+function PageBaseMask(): uint64;
+begin
+  return cast $ffffffffffff0000 as uint64;
+end function;
+
+@Rt.Routine
+function PageAlignmentMask(): uint64;
+begin
+  return cast 15 as uint64;
+end function;
+
+@Rt.Routine
+function PageSlotSize(): uint64;
+begin
+  return cast 24 as uint64;
+end function;
+
+@Rt.Routine
+function PageAllocBitmap(): uint64;
+begin
+  return cast 96 as uint64;
+end function;
+
+@Rt.Routine
+function PageSlotInverse(): uint64;
+begin
+  return cast 376 as uint64;
+end function;
+
+@Rt.Routine
+function PageDataOffset(): uint64;
+begin
+  return cast 384 as uint64;
+end function;
+
+@Rt.Routine
+function InitialIndexCapacity(): uint64;
+begin
+  return cast 64 as uint64;
+end function;
+
+@Rt.Routine
+function MaxIndexCapacity(): uint64;
+begin
+  return cast 1152921504606846975 as uint64;
+end function;
+
+@Rt.Routine
+function RemovedSlot(): uint64;
+begin
+  return cast 1 as uint64;
+end function;
+
 // Zero ends a probe. One marks a removed address and preserves the probe chain.
 // Small objects resolve inline from 64 KiB page metadata without division;
 // the hash table in HeapBuckets indexes only large objects (> 4096 bytes).
+
+// Return the HeapLookupCache bucket index for object address Value.
+@Rt.Routine
+public function CacheSlot(Value: uint64): uint64;
+begin
+  return ((Value shr cast 4 as uint64) xor (Value shr cast 6 as uint64)
+    xor (Value shr cast 16 as uint64))
+    and (Layout.HeapCacheSize - cast 1 as uint64);
+end function;
 
 // Return a bucket's byte offset. Insertions can reuse a removed slot. Lookups must probe past it.
 @Rt.Routine
 function Find(Buckets: Mem.Address; Capacity: uint64; Value: uint64; Insert: boolean): uint64;
 begin
   const Empty: uint64 := if Insert then
-    1
+    RemovedSlot()
   else
-    0
+    cast 0 as uint64
   end if;
   const Mask: uint64 := (Capacity - 1) * Layout.WordSize;
   const Word: uint64 := Value shr cast 4 as uint64;
@@ -37,17 +118,17 @@ end function;
 public function Lookup(Heap: Mem.Address; Value: uint64): Mem.Address;
 begin
   // No heap object lies in the first 64 KiB, which also keeps page base 0 out of the directory.
-  if Value < cast 65536 as uint64 then
+  if Value < PageSize() then
     return Mem.NullAddress;
   end if;
 
-  if (Value and cast 15 as uint64) = cast 0 as uint64 then
+  if (Value and PageAlignmentMask()) = cast 0 as uint64 then
     const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
     if Allocator <> Mem.NullAddress then
-      const DirCapacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+      const DirCapacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
       if DirCapacity <> cast 0 as uint64 then
-        const PageBits: uint64 := Value and cast 18446744073709486080 as uint64;
-        const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+        const PageBits: uint64 := Value and PageBaseMask();
+        const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, AllocatorDirBuckets());
         const DirMask: uint64 := DirCapacity - cast 1 as uint64;
         const PageWord: uint64 := PageBits shr cast 16 as uint64;
         var DirBucket: uint64 := (PageWord xor (PageWord shr cast 16 as uint64)) and DirMask;
@@ -58,22 +139,23 @@ begin
         end while;
 
         if Entry = PageBits then
+          const DataOffset: uint64 := PageDataOffset();
           const Offset: uint64 := Value - PageBits;
-          if Offset < cast 384 as uint64 then
+          if Offset < DataOffset then
             return Mem.NullAddress;
           end if;
 
           const Page: Mem.Address := Mem.AddressFromBits(PageBits);
           const Candidate: Mem.Address := Mem.AddressFromBits(Value);
-          const Slot: uint64 := ((Offset - cast 384 as uint64) * Mem.LoadU64(
+          const Slot: uint64 := ((Offset - DataOffset) * Mem.LoadU64(
             Page,
-            cast 376 as uint64
+            PageSlotInverse()
           )) shr cast 32 as uint64;
-          if Slot * Mem.LoadU64(Page, cast 24 as uint64) <> Offset - cast 384 as uint64 then
+          if Slot * Mem.LoadU64(Page, PageSlotSize()) <> Offset - DataOffset then
             return Mem.NullAddress;
           end if;
 
-          const WordOffset: uint64 := cast 96 as uint64 +
+          const WordOffset: uint64 := PageAllocBitmap() +
             ((Slot shr cast 6 as uint64) shl cast 3 as uint64);
           const Bit: uint64 := cast 1 as uint64 shl (Slot and cast 63 as uint64);
           if (Mem.LoadU64(Page, WordOffset) and Bit) <> cast 0 as uint64 then
@@ -127,7 +209,7 @@ begin
   var Position: uint64 := cast 0 as uint64;
   while Position < Capacity do
     const Value: uint64 := Mem.LoadU64(Previous, Position shl cast 3 as uint64);
-    if Value > cast 1 as uint64 then
+    if Value > RemovedSlot() then
       const Offset: uint64 := Find(Fresh, Next, Value, true);
       Mem.StoreU64(Fresh, Offset, Value);
     end if;
@@ -148,12 +230,12 @@ begin
   const Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
   const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapIndexed);
   var Next: uint64 := if Capacity = cast 0 as uint64 then
-    cast 64 as uint64
+    InitialIndexCapacity()
   else
     Capacity
   end if;
   if Live + cast 1 as uint64 >= (Next shr cast 2 as uint64) then
-    if Next > cast 1152921504606846975 as uint64 then
+    if Next > MaxIndexCapacity() then
       return false;
     end if;
 
@@ -205,7 +287,7 @@ begin
   const Value: uint64 := Mem.AddressBits(ObjectAddress);
   const Offset: uint64 := Find(Buckets, Capacity, Value, false);
   if Mem.LoadU64(Buckets, Offset) = Value then
-    Mem.StoreU64(Buckets, Offset, 1);
+    Mem.StoreU64(Buckets, Offset, RemovedSlot());
     Mem.StoreU64(Heap, Layout.HeapIndexed, Mem.LoadU64(Heap, Layout.HeapIndexed) - 1);
   end if;
 end procedure;

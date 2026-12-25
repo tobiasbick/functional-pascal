@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#output-and-storage) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#output-and-storage) */
 
 #include "output/runtime_source.h"
 #include "output/runtime_internal.h"

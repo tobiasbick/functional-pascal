@@ -1,4 +1,4 @@
-/* [Documentation](../../docs/pascal/program-structure/runtime-support.md#numeric-support) */
+/* [Documentation](../../docs/pascal/program-structure/runtime/runtime-support.md#numeric-support) */
 
 #include "numeric/bignum.h"
 

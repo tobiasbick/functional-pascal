@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/bootstrap-source.md#reflection) */
+/* [Documentation](../../../../docs/pascal/program-structure/build/bootstrap-source.md#reflection) */
 
 #ifndef FPAS_BOOTSTRAP_REFLECTION_H
 #define FPAS_BOOTSTRAP_REFLECTION_H

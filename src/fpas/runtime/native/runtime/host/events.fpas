@@ -1,9 +1,10 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-tcp.md#event-loop)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-tcp.md#event-loop)
 
 unit Native.Runtime.Host.Events;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Synchronization as Sync;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Tasks.Threads as Threads;
 uses Native.Runtime.Tasks.Wakeup as Wakeup;
@@ -79,11 +80,18 @@ function WriteWake(File: int32; Data: Mem.Address; Count: uint64): int64 externa
 @Rt.Routine
 function ClosePoll(Poll: int32): int32 external LibC name 'close';
 #endif
-// Offset 0 holds Queue, 8 holds WaitCount, 16 holds Teardown, 24 holds Linux WakeFd + 1.
+// Offset 0 holds Queue, 8 holds WaitCount, 16 holds Teardown, 24 holds Linux WakeFd + 1,
+// and 32 holds the 48-byte Sync mutex.
 @Rt.Routine
 function Cell(): Mem.Address;
 begin
-  return Mem.StaticStorage(32);
+  return Mem.StaticStorage(80);
+end function;
+
+@Rt.Routine
+function Gate(): Mem.Address;
+begin
+  return Addressing.At(Cell(), cast 32 as uint64);
 end function;
 
 // Return the cell for an optional native teardown callback.
@@ -126,14 +134,18 @@ procedure DrainWake();
 begin
   const Encoded: uint64 := Mem.LoadU64(Cell(), cast 24 as uint64);
   if Encoded <> cast 0 as uint64 then
+    const Fd: int32 := cast (Encoded - cast 1 as uint64) as int32;
     const Buffer: Mem.Address := Mem.Stack(8);
-    discard ReadWake(cast (Encoded - cast 1 as uint64) as int32, Buffer, cast 8 as uint64);
+    while ReadWake(Fd, Buffer, cast 8 as uint64) < cast 0 as int64 do
+      if Faults.Last() <> cast 4 as uint64 then
+        break;
+      end if;
+    end while;
   end if;
 end procedure;
 #endif
-// Return the shared completion queue, opening it and its wake source on first use.
 @Rt.Routine
-public function Open(): Mem.Address;
+function OpenLocked(): Mem.Address;
 begin
   const State: Mem.Address := Cell();
   var Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
@@ -176,6 +188,17 @@ begin
   return Queue;
 end function;
 
+// Return the shared completion queue, opening it and its wake source on first use.
+@Rt.Routine
+public function Open(): Mem.Address;
+begin
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  const Queue: Mem.Address := OpenLocked();
+  Sync.Unlock(Lock);
+  return Queue;
+end function;
+
 #if target.os = 'windows'
 // Associate an overlapped handle with the shared completion port.
 @Rt.Routine
@@ -213,7 +236,10 @@ end function;
 public procedure AddWait();
 begin
   const State: Mem.Address := Cell();
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
   Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) + cast 1 as uint64);
+  Sync.Unlock(Lock);
 end procedure;
 
 // End a previously recorded wait.
@@ -221,16 +247,26 @@ end procedure;
 public procedure RemoveWait();
 begin
   const State: Mem.Address := Cell();
-  Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) - cast 1 as uint64);
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  const Count: uint64 := Mem.LoadU64(State, cast 8 as uint64);
+  if Count <> cast 0 as uint64 then
+    Mem.StoreU64(State, cast 8 as uint64, Count - cast 1 as uint64);
+  end if;
+
+  Sync.Unlock(Lock);
 end procedure;
 
 #if target.os = 'linux'
-// Register level-triggered readiness. A late event must never address a task stack.
+// Register one-shot readiness. A late event must never address a task stack.
 @Rt.Routine
 public function Arm(File: int32; Mask: uint64; Shared: Mem.Address): boolean;
 begin
-  const Queue: Mem.Address := Open();
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  const Queue: Mem.Address := OpenLocked();
   if Queue = Mem.NullAddress then
+    Sync.Unlock(Lock);
     return false;
   end if;
   const Event: Mem.Address := Mem.Stack(16);
@@ -239,7 +275,7 @@ begin
   else
     Mem.LoadU64(Shared, cast 24 as uint64)
   end if;
-  Objects.WriteU32(Event, cast 0 as uint64, Mask or Active);
+  Objects.WriteU32(Event, cast 0 as uint64, Mask or Active or cast $40000000 as uint64);
   Mem.StoreU64(Event, cast 4 as uint64, cast 0 as uint64);
   if Control(
     cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
@@ -252,6 +288,7 @@ begin
     Event
   ) <> cast 0 as int32
   then
+    Sync.Unlock(Lock);
     return false;
   end if;
 
@@ -259,7 +296,9 @@ begin
     Mem.StoreU64(Shared, cast 24 as uint64, Active or Mask);
   end if;
 
-  AddWait();
+  const State: Mem.Address := Cell();
+  Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) + cast 1 as uint64);
+  Sync.Unlock(Lock);
   return true;
 end function;
 
@@ -267,27 +306,47 @@ end function;
 @Rt.Routine
 public procedure Disarm(File: int32; Mask: uint64; Shared: Mem.Address);
 begin
-  const Queue: Mem.Address := Mem.LoadAddress(Cell(), cast 0 as uint64);
+  const State: Mem.Address := Cell();
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  const Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
   const Event: Mem.Address := Mem.Stack(16);
   var Remaining: uint64 := cast 0 as uint64;
   if Shared <> Mem.NullAddress then
-    Remaining := Mem.LoadU64(Shared, cast 24 as uint64) xor Mask;
+    Remaining := Mem.LoadU64(
+      Shared,
+      cast 24 as uint64
+    ) and (Mask xor cast $ffffffffffffffff as uint64);
     Mem.StoreU64(Shared, cast 24 as uint64, Remaining);
   end if;
 
-  Objects.WriteU32(Event, cast 0 as uint64, Remaining);
-  Mem.StoreU64(Event, cast 4 as uint64, cast 0 as uint64);
-  discard Control(
-    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
-    if Remaining = cast 0 as uint64 then
-      cast 2 as int32
-    else
-      cast 3 as int32
-    end if,
-    File,
-    Event
-  );
-  RemoveWait();
+  if Queue <> Mem.NullAddress then
+    Objects.WriteU32(
+      Event, cast 0 as uint64, if Remaining = cast 0 as uint64 then
+        cast 0 as uint64
+      else
+        Remaining or cast $40000000 as uint64
+      end if
+    );
+    Mem.StoreU64(Event, cast 4 as uint64, cast 0 as uint64);
+    discard Control(
+      cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+      if Remaining = cast 0 as uint64 then
+        cast 2 as int32
+      else
+        cast 3 as int32
+      end if,
+      File,
+      Event
+    );
+  end if;
+
+  const Count: uint64 := Mem.LoadU64(State, cast 8 as uint64);
+  if Count <> cast 0 as uint64 then
+    Mem.StoreU64(State, cast 8 as uint64, Count - cast 1 as uint64);
+  end if;
+
+  Sync.Unlock(Lock);
 end procedure;
 #endif
 @Rt.Routine
@@ -334,17 +393,16 @@ begin
   else
     cast Timeout as int32
   end if;
-  if Take(
+  const Ready: int32 := Take(
     cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
     Event,
     cast 1 as int32,
     WaitMs
-  ) > cast 0 as int32
-  then
+  );
+  DrainWake();
+  if Ready > cast 0 as int32 then
     const Tag: uint64 := Mem.LoadU64(Event, cast 4 as uint64);
-    if Tag = cast 1 as uint64 then
-      DrainWake();
-    else
+    if Tag <> cast 1 as uint64 then
       Wakeup.Notify();
     end if;
   end if;
@@ -356,12 +414,17 @@ end procedure;
 public function Drive(Timeout: uint64): boolean;
 begin
   const State: Mem.Address := Cell();
-  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  const Active: boolean := Mem.LoadU64(State, cast 8 as uint64) <> cast 0 as uint64;
+  const Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  Sync.Unlock(Lock);
+  if not Active then
     return false;
   end if;
 
-  if Threads.IndependentGate() = Mem.NullAddress then
-    PollOnce(Mem.LoadAddress(State, cast 0 as uint64), Timeout, false);
+  if (Queue <> Mem.NullAddress) and (Threads.IndependentGate() = Mem.NullAddress) then
+    PollOnce(Queue, Timeout, false);
   end if;
 
   return true;
@@ -398,6 +461,9 @@ public procedure Close();
 begin
   Wakeup.SetSignal(Mem.NullAddress);
   const State: Mem.Address := Cell();
+  const Lock: Mem.Address := Gate();
+  Sync.Lock(Lock);
+  Mem.StoreU64(State, cast 8 as uint64, cast 0 as uint64);
 #if target.os <> 'windows'
   const Encoded: uint64 := Mem.LoadU64(State, cast 24 as uint64);
   if Encoded <> cast 0 as uint64 then
@@ -414,10 +480,15 @@ begin
 #endif
     Mem.StoreAddress(State, cast 0 as uint64, Mem.NullAddress);
   end if;
+
   const Stop: Mem.Address := Mem.LoadAddress(Teardown(), cast 0 as uint64);
   if Stop <> Mem.NullAddress then
-    discard Mem.Invoke(Stop, Mem.NullAddress, cast 0 as uint64);
     Mem.StoreAddress(Teardown(), cast 0 as uint64, Mem.NullAddress);
+  end if;
+
+  Sync.Unlock(Lock);
+  if Stop <> Mem.NullAddress then
+    discard Mem.Invoke(Stop, Mem.NullAddress, cast 0 as uint64);
   end if;
 end procedure;
 

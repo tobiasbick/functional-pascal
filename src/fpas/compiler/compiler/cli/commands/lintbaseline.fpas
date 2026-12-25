@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#baseline)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/lint.md#baseline)
 
 unit Compiler.Cli.Commands.LintBaseline;
 

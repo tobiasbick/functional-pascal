@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-process.md#termination-requests)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-process.md#termination-requests)
 
 unit Tests.Native.Process.TerminationRequests;
 

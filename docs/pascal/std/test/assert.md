@@ -3,7 +3,7 @@
 `Std.Test.Assert` uses the language's structural equality and ordering rules.
 `Equal` and `CloseTo` take the expected value first. Failed assertions stop the
 current case and report the first failure. [`Std.Test`](../test.md) marks the
-routines that the [test runner](../../program-structure/testing.md) executes.
+routines that the [test runner](../../program-structure/cli/testing.md) executes.
 
 | Check | Routines |
 | --- | --- |

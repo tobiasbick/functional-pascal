@@ -1,6 +1,6 @@
 # Draw a pixel art scene
 
-Run the [texture example](../../../../examples/std/graphics/texture.fpas) with a [current SDK](../../program-structure/bootstrap.md).
+Run the [texture example](../../../../examples/std/graphics/texture.fpas) with a [current SDK](../../program-structure/build/bootstrap.md).
 Use an interactive desktop with a Vulkan driver.
 
 ```sh

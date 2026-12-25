@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/benchmarks.md#cpu-time-and-affinity)
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#cpu-time-and-affinity)
 
 unit Benchmarks.Shared.Metrics;
 

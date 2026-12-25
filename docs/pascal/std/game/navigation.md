@@ -6,7 +6,7 @@ Use `StepCost` to charge for one move. All three operations take the same moveme
 
 ## Try a detour
 
-Save this program as `detour.fpas`. Run `fpas run detour.fpas` with the [installed SDK](../../program-structure/bootstrap.md).
+Save this program as `detour.fpas`. Run `fpas run detour.fpas` with the [installed SDK](../../program-structure/build/bootstrap.md).
 
 ```pascal run
 program Detour;
@@ -171,7 +171,7 @@ The range search uses Dijkstra's algorithm. Its estimate is zero, so equal costs
 Both searches accumulate costs in `int64` and ignore superseded queue entries.
 
 Only inspected cells consume the read budget. These include the start, a checked goal, blocked cells and required side cells.
-A range query can inspect a neighbor just outside the movement budget to determine its price.
+A range query can inspect a neighbor one step outside the movement budget to determine its price.
 The query never loads a region or returns a partial answer on failure.
 
 | `NavigationError` | Recovery |

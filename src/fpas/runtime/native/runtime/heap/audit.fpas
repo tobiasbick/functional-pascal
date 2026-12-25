@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#audit)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#audit)
 
 unit Native.Runtime.Heap.Audit;
 
@@ -118,27 +118,33 @@ begin
     return cast 0 as uint64;
   end if;
   var Total: uint64 := 0;
-  var List: uint64 := 0;
-  while List < cast 256 as uint64 do
+  const LargeHead: uint64 := Pages.AllocatorLargeHead();
+  const BumpOffset: uint64 := Pages.PageBump();
+  const SlotSizeOffset: uint64 := Pages.PageSlotSize();
+  const AllocBitmapOffset: uint64 := Pages.PageAllocBitmap();
+  const DataOffset: uint64 := Pages.PageDataOffset();
+  const NextOffset: uint64 := Pages.PageNext();
+  var List: uint64 := Pages.AllocatorPartialHeads();
+  while List < LargeHead do
     var Page: Mem.Address := Mem.LoadAddress(Allocator, List);
     while Page <> Mem.NullAddress do
-      const Bump: uint64 := Mem.LoadU64(Page, cast 40 as uint64);
-      const Width: uint64 := Mem.LoadU64(Page, cast 24 as uint64);
+      const Bump: uint64 := Mem.LoadU64(Page, BumpOffset);
+      const Width: uint64 := Mem.LoadU64(Page, SlotSizeOffset);
       var Slot: uint64 := 0;
       while Slot < Bump do
         const Bits: uint64 := Mem.LoadU64(
           Page,
-          cast 96 as uint64 + (Slot shr cast 6 as uint64) * Layout.WordSize
+          AllocBitmapOffset + (Slot shr cast 6 as uint64) * Layout.WordSize
         );
         if (Bits and (cast 1 as uint64 shl (Slot and cast 63 as uint64))) <> cast 0 as uint64 then
-          const Block: Mem.Address := Addressing.At(Page, cast 384 as uint64 + Slot * Width);
+          const Block: Mem.Address := Addressing.At(Page, DataOffset + Slot * Width);
           Total := Total + Inspect(Heap, Block, Compare);
         end if;
 
         Slot := Slot + cast 1 as uint64;
       end while;
 
-      Page := Mem.LoadAddress(Page, cast 0 as uint64);
+      Page := Mem.LoadAddress(Page, NextOffset);
     end while;
 
     List := List + Layout.WordSize;

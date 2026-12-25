@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/api-lookup.md#sdk-guides)
 
 unit Compiler.Cli.Docs.Requests;
 

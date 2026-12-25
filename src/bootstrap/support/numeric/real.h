@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/runtime-support.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/runtime/runtime-support.md) */
 
 #ifndef FPAS_NUMERIC_REAL_H
 #define FPAS_NUMERIC_REAL_H

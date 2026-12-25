@@ -18,7 +18,7 @@ end program;
 ```
 
 The compiler reports `FP3100` with `expected int64, found string`.
-See [local binding diagnostics](../program-structure/diagnostics.md#check-a-local-binding) for the JSON fields and a missing type example.
+See [local binding diagnostics](../program-structure/cli/diagnostics.md#check-a-local-binding) for the JSON fields and a missing type example.
 The quotes make the literal text. Remove them to supply a number.
 
 ```pascal run
@@ -58,7 +58,7 @@ end;
 end program;
 ```
 
-Both the [source check](../program-structure/checking.md) and the build report `FP3040`
+Both the [source check](../program-structure/cli/checking.md) and the build report `FP3040`
 because the call discards a function result implicitly.
 Use the result in another expression. If only a side effect matters, write `discard` explicitly.
 
@@ -87,4 +87,4 @@ end program;
 Run `fpas run main.fpas` after each correction and compare the output.
 For a program that compiles but returns a wrong value, [inspect a failing test](../getting-started/first-project.md#find-an-incorrect-total).
 
-[Diagnostics](../program-structure/diagnostics.md) · [Tools](README.md)
+[Diagnostics](../program-structure/cli/diagnostics.md) · [Tools](README.md)

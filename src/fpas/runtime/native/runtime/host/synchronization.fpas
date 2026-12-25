@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-io-workers)
 
 unit Native.Runtime.Host.Synchronization;
 

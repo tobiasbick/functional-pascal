@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/runtime-bindings.md#routine-contract)
+// [Documentation](../../../docs/pascal/program-structure/runtime/runtime-bindings.md#routine-contract)
 
 program RawCall;
 

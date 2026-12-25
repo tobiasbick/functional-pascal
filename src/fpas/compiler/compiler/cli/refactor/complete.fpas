@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md#completing-incomplete-source)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/source-queries.md#completing-incomplete-source)
 
 unit Compiler.Cli.Refactor.Complete;
 

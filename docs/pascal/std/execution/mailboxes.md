@@ -128,5 +128,5 @@ The sender can block before or after the thread that waits for it. The
 both fixtures.
 
 Source [Std.Execution.Mailboxes](../../../../src/fpas/std/execution/mailboxes.fpas).
-[Native mailboxes](../../program-structure/native-execution.md#native-mailboxes)
+[Native mailboxes](../../program-structure/runtime/native-execution.md#native-mailboxes)
 describe the runtime.

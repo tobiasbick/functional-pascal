@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#runtime-diagnostics)
 
 unit Native.Runtime.Text;
 
@@ -182,12 +182,12 @@ begin
   AppendBytes(Buffer, Text, TextLength(Text));
 end procedure;
 
-// Append the decimal digits of Value to Buffer.
+// Write the decimal digits of Value into the suffix of the 20-byte Digits buffer and
+// return the starting byte offset. The digit count is 20 - Start.
 @Rt.Routine
-public procedure AppendDecimal(Buffer: Mem.Address; Value: uint64);
+public function FormatDecimal(Digits: Mem.Address; Value: uint64): uint64;
 begin
-  // A uint64 has at most 20 digits. Fill the suffix and append it once.
-  const Digits: Mem.Address := Mem.Stack(24);
+  // A uint64 has at most 20 digits.
   var Start: uint64 := cast 20 as uint64;
   var Rest: uint64 := Value;
   repeat
@@ -198,6 +198,15 @@ begin
     Rest := Quotient;
   until Rest = cast 0 as uint64;
 
+  return Start;
+end function;
+
+// Append the decimal digits of Value to Buffer.
+@Rt.Routine
+public procedure AppendDecimal(Buffer: Mem.Address; Value: uint64);
+begin
+  const Digits: Mem.Address := Mem.Stack(24);
+  const Start: uint64 := FormatDecimal(Digits, Value);
   AppendBytes(Buffer, Addressing.At(Digits, Start), cast 20 as uint64 - Start);
 end procedure;
 

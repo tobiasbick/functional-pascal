@@ -70,7 +70,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 
 | Task | Read |
 | --- | --- |
-| Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects.md) and [testing](../program-structure/testing.md) |
+| Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects/projects.md) and [testing](../program-structure/cli/testing.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
 | Mix PCM, stream WAV, MP3 or FLAC files, or simulate audio output | [`fpas doc Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
 | Advance a simulation or replay a turn | [`fpas doc Std.Game`](../std/game.md) and the [headless replay](../std/game.md#run-the-replay-example) |
@@ -90,7 +90,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Decode a PNG atlas and draw ordered sprites | [`fpas doc Std.Graphics.Png`](../std/graphics/png.md) and the [harbor example](../std/graphics/harbor.md) |
 | Select a desktop renderer or draw a shader image | [Window renderers](../std/ui/gui/renderers.md) and [OpenGL](../std/ui/gui/opengl.md) |
 | Render while waiting for input | [Share terminal output with one task](../std/console.md#render-while-waiting-for-input) |
-| Build and test a terminal application | [First terminal application](../std/ui/tui/first-app.md) and [terminal tests](../program-structure/terminal-testing.md) |
+| Build and test a terminal application | [First terminal application](../std/ui/tui/first-app.md) and [terminal tests](../program-structure/cli/terminal-testing.md) |
 | Validate, transform, save, or process data | [Application patterns](patterns.md) |
 | Diagnose a failed build, process launch, or assertion | [Common errors](common-errors.md) |
 | Declare values, convert numbers, branch, loop, or use collections | [Basics](basics.md) |
@@ -122,7 +122,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Start child processes, redirect streams, or attach a pseudoterminal | [Child processes](../std/process/child.md) |
 | Connect two child processes or start a program that outlives the caller | [Anonymous streams](../std/io/pipes.md#anonymous-streams) and [detached launch](../std/process/child.md#detached-launch) |
 | Handle termination requests | [Process signals](../std/process/signals.md) |
-| Refer to a value without keeping it alive, or configure reference counting | [Weak references](../std/memory.md) and [heap settings](../program-structure/native-heap.md#heap-settings) |
+| Refer to a value without keeping it alive, or configure reference counting | [Weak references](../std/memory.md) and [heap settings](../program-structure/compiler/native-heap.md#heap-settings) |
 | Verify a GUI or TUI control | [Behavior matrix](../std/ui/behavior.md) <!-- repository-only --> |
 | Choose a GUI or TUI control | [UI handbook](../std/ui/README.md) and [widget inventory](../std/ui/inventory.md) <!-- repository-only --> |
 | Create a widget or adapt a control to a terminal | [Widget skill](../../../.agents/skills/fpas-widget/SKILL.md) <!-- repository-only --> |
@@ -132,7 +132,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Draw a desktop view inside a CUI test frame | [`Std.Test.Gui`](../std/ui/gui/host.md#verification) |
 | Step through a real window with direct CUI input | [`Std.Test.Gui.RunWindow`](../std/ui/gui/testing.md#step-through-a-window) |
 | Check OS input and focus changes | [`Std.Test.Gui.Window`](../std/ui/gui/testing.md#os-window-tests) |
-| Send keys, mouse events, or resize a terminal executable | [`Std.Test.Terminal`](../program-structure/terminal-testing.md) |
+| Send keys, mouse events, or resize a terminal executable | [`Std.Test.Terminal`](../program-structure/cli/terminal-testing.md) |
 | Compose terminal menus, tabs, status bars, tables, panels or charts | [View helpers](../std/ui/tui/compositions.md) |
 | Edit one or more lines in a terminal | [Terminal editor](../std/ui/tui/editor.md) |
 | Lay out terminal views or inspect rendered cells | [Layout](../std/ui/tui/layout.md) and [frames](../std/ui/tui/frames.md) |
@@ -150,6 +150,6 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Test an MVU model, layout, or focus in process | [`Std.Ui.Tui.Headless`](../std/ui/tui/host.md#headless-sessions) |
 | Call a shared C library or choose sources by target | [C imports](../language/functions/c-imports.md) and [target directives](../language/basics/target-directives.md) |
 | Pass typed pointers, C structs, or buffers to a C library | [Std.Interop.C](../std/interop-c.md) and [fixed arrays](../language/types/arrays.md#fixed-arrays) |
-| Discover annotations or declare tests | [Reflection](../std/reflection.md) and [testing](../program-structure/testing.md) |
+| Discover annotations or declare tests | [Reflection](../std/reflection.md) and [testing](../program-structure/cli/testing.md) |
 | Build, check, format, test, debug, profile, or inspect source | [Tooling and CLI](tooling.md) |
 | Change documentation or verify examples and links | [Documentation skill](../../../.agents/skills/fpas-docs-ste/SKILL.md) <!-- repository-only --> |

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-support.md#secure-random-bytes)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-support.md#secure-random-bytes)
 
 unit Native.Runtime.Host.Random;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+// [Documentation](../../../docs/pascal/program-structure/cli/terminal-testing.md#screen-model)
 
 program ScreenBoundaries;
 

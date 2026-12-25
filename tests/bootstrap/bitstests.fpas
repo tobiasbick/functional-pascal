@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
 
 unit Tests.Bootstrap.BitsTests;
 

@@ -46,7 +46,7 @@ limit is one task. With eight, the default is seven, and `cpu 50%` allows four.
 The operating system assigns CPU time. Eligible nested blocks in an independent
 task scope share its CPU budget. Read-only host I/O and other initializers that
 cannot enter the CPU worker path use cooperative scheduling.
-See [native scheduling](../../program-structure/native-execution.md#native-scheduling).
+See [native scheduling](../../program-structure/runtime/native-execution.md#native-scheduling).
 
 ## Data-parallel arrays
 

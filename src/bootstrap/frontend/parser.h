@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#frontend) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#frontend) */
 
 #ifndef FPAS_BOOTSTRAP_PARSER_H
 #define FPAS_BOOTSTRAP_PARSER_H

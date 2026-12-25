@@ -1,23 +1,13 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-process.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-process.md)
 
 unit Native.Runtime.Process.Platform;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Utf8 as Utf8;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
 
 #if target.os = 'windows'
 library Kernel32
@@ -129,7 +119,7 @@ begin
   const Wide: Mem.Address := SplitArguments(CommandLine(), ArgCount);
   if Wide = Mem.NullAddress then
     Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
-    Fail(Mem.Text('Could not read native process arguments'));
+    Messages.Fail(Mem.Text('Could not read native process arguments'));
     return;
   end if;
   const Size: uint64 := Mem.LoadU64(ArgCount, cast 0 as uint64) and cast $ffffffff as uint64;
@@ -142,7 +132,7 @@ begin
   const Bytes: Mem.Address := Mem.Allocate((Size - cast 1 as uint64) * Layout.WordSize);
   if Bytes = Mem.NullAddress then
     discard ReleaseArguments(Wide);
-    Fail(Mem.Text('Could not allocate native process arguments'));
+    Messages.Fail(Mem.Text('Could not allocate native process arguments'));
     return;
   end if;
 
@@ -152,7 +142,7 @@ begin
     const Argument: Mem.Address := ToUtf8(Mem.LoadAddress(Wide, Index * Layout.WordSize));
     if Argument = Mem.NullAddress then
       discard ReleaseArguments(Wide);
-      Fail(Mem.Text('Program arguments must be valid UTF-8'));
+      Messages.Fail(Mem.Text('Program arguments must be valid UTF-8'));
       return;
     end if;
 
@@ -234,7 +224,7 @@ begin
   // SIGPIPE is 13. SIG_IGN is the reserved callback address 1.
   const Old: Mem.Address := Signal(cast 13 as int32, Mem.AddressFromBits(cast 1 as uint64));
   if Mem.AddressBits(Old) = cast 18446744073709551615 as uint64 then
-    Fail(Mem.Text('Could not configure binary stream writes'));
+    Messages.Fail(Mem.Text('Could not configure binary stream writes'));
   end if;
 end procedure;
 

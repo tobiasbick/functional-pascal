@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/lint.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/lint.md)
 
 unit Compiler.Cli.Commands.Lint;
 

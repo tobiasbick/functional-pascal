@@ -12,7 +12,7 @@ Use the [agent reference](../../../docs/pascal/agents/README.md) to find native 
 
 Use the [documentation index](../../../docs/README.md) to find the page that owns the subject.
 The [handbook](../../../docs/pascal/README.md) describes language behavior. The [grammar](../../../docs/specs/grammar.ebnf) defines syntax.
-The [native compiler guide](../../../docs/pascal/program-structure/native-compiler.md) describes the implementation.
+The [native compiler guide](../../../docs/pascal/program-structure/compiler/native-compiler.md) describes the implementation.
 Keep agent guides short and link to the owner for details.
 
 ## Write and verify
@@ -23,7 +23,7 @@ Keep agent guides short and link to the owner for details.
    Aim for at most 20 words in procedural sentences and 25 in descriptive sentences.
 4. Use the [project terminology](references/terminology.md). Use `must` for requirements and `can` for optional behavior.
 5. Use `pascal` for FPAS, `sh` for shell commands, `json` for manifests and reports, and `text` for console output.
-   Follow the [documentation test conventions](../../../docs/pascal/program-structure/documentation-examples.md) for fragments and expected output.
+   Follow the [documentation test conventions](../../../docs/pascal/program-structure/build/documentation-examples.md) for fragments and expected output.
    Run the documentation tests after editing an example.
 6. Open each changed relative link and check its heading. A first-party source file links from its first comment to its owning page with the label `Documentation`.
    That page links back to the exact source file. Update both links after moving a file.

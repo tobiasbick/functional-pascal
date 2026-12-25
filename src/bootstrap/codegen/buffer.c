@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-compiler.md#source-and-tests) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md#source-and-tests) */
 
 #include "codegen/buffer.h"
 #include "codegen/target.h"

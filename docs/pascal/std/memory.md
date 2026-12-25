@@ -17,7 +17,7 @@ Weak references to managed values. Import as `uses Std.Memory as Memory;`.
   target as a strong reference, or `None` if the target has expired.
   The runtime applies pending releases before it tries to acquire this reference.
 
-The [native heap](../program-structure/native-heap.md#weak-references)
+The [native heap](../program-structure/compiler/native-heap.md#weak-references)
 describes how ARC clears weak cells.
 
 ## Example

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-tls.md#linux)
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime/native-tls.md#linux)
 
 unit Native.Runtime.Host.Tls.Linux;
 

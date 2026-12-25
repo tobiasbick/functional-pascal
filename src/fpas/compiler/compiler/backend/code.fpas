@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#code-state)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-backend.md#code-state)
 
 unit Compiler.Backend.Code;
 

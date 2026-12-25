@@ -29,4 +29,4 @@ These proposals need project owner approval before implementation.
 - Keep progress and diagnostics in their defined streams.
 
 See the [agent reference](../pascal/agents/README.md) and the
-[CLI and diagnostics guide](../pascal/program-structure/cli.md) for the owning documentation.
+[CLI and diagnostics guide](../pascal/program-structure/cli/cli.md) for the owning documentation.

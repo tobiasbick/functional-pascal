@@ -36,8 +36,7 @@ Use `CompileWith(Source, Options(...))` to set pattern-wide flags.
 - `DotAll` lets dot match a line feed.
 
 The matcher uses ordered Thompson states. Equal states at the same input
-position share work. A single search takes at most a number of state visits
-proportional to the input length times the compiled program size.
+position share work. State visits in one search grow at most with the input length times the compiled program size.
 Unsupported syntax includes backreferences, lookaround, and inline flags.
 Patterns can contain up to 4096 scalars and 128 nested groups. Each explicit
 repetition bound can be at most 1000. The compiled program can have up to

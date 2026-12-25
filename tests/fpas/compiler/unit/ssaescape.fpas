@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#escape-analysis)
+// [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#escape-analysis)
 
 unit Tests.Fpas.Compiler.Unit.SsaEscape;
 

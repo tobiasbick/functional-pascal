@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/native-compiler.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/native-compiler.md) */
 
 #include "codegen/x64/x64.h"
 #include "support/host/catalog.h"

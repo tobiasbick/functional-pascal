@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-resource-slots)
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-resource-slots)
 
 unit Native.Runtime.Host.Resources.Temporary;
 

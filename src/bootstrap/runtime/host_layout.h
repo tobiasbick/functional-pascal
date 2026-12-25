@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-host-imports) */
+/* [Documentation](../../../docs/pascal/program-structure/runtime/native-execution.md#native-host-imports) */
 
 #ifndef FPAS_NATIVE_HOST_LAYOUT_H
 #define FPAS_NATIVE_HOST_LAYOUT_H

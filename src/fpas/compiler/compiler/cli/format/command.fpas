@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/formatting.md#command-line)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/formatting.md#command-line)
 
 unit Compiler.Cli.Format.Command;
 

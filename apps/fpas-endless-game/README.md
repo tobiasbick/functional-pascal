@@ -1,7 +1,8 @@
 # FPas Game (fpas-endless-game)
 
 A cozy endless sandbox game built with native FPAS and `Std.Game`.
-The current release includes the animated title screen, a radius-5 grass hex island with three-state fog of war, GPU vertex-shader wind sway on visible grass tufts, and a storybook parchment-and-terracotta in-game UI (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
+The game includes an animated title screen, a radius-5 grass hex island with three-state fog of war, and GPU wind sway on visible grass tufts.
+It also includes a parchment-and-terracotta in-game UI (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
 Autonomous settlers are planned for the next milestones.
 
 ## Run

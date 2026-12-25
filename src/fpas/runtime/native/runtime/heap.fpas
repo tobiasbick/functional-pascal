@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#reference-counts)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-heap.md#reference-counts)
 
 unit Native.Runtime.Heap;
 

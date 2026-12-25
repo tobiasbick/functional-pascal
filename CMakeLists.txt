@@ -1,4 +1,4 @@
-# [Documentation](docs/pascal/program-structure/build-source.md#build-configuration)
+# [Documentation](docs/pascal/program-structure/build/build-source.md#build-configuration)
 
 # Build the bootstrap chain and register its C tests.
 cmake_minimum_required(VERSION 3.20)
@@ -152,9 +152,9 @@ set(FPAS_DOC_GENERATOR_PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/tools/sdk-docs/gener
 set(FPAS_DOC_GENERATOR "${FPAS_BOOTSTRAP_DIR}/generate-sdk-docs${CMAKE_EXECUTABLE_SUFFIX}")
 set(FPAS_SDK_DOCS "${FPAS_BOOTSTRAP_DIR}/docs")
 set(FPAS_GUIDES
-    projects=program-structure/projects.md
-    testing=program-structure/testing.md
-    terminal-testing=program-structure/terminal-testing.md
+    projects=program-structure/projects/projects.md
+    testing=program-structure/cli/testing.md
+    terminal-testing=program-structure/cli/terminal-testing.md
     gui=std/ui/gui/first-app.md
     gui-testing=std/ui/gui/testing.md
     tui=std/ui/tui/first-app.md

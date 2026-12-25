@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/diagnostics.md#diagnostic-codes)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/diagnostics.md#diagnostic-codes)
 
 unit Compiler.Source.DiagnosticCodes;
 

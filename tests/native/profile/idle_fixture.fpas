@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 program IdleFixture;
 

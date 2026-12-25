@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md)
 
 program NativeCompilerFoundation;
 

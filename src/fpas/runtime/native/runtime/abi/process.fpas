@@ -1,23 +1,27 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Process;
 
 uses Native.Runtime.Abi.Raw as Raw;
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Borrows as Borrows;
 uses Native.Runtime.Frames as Frames;
 uses Native.Runtime.Libraries as Libraries;
 uses Native.Runtime.Libraries.Platform as Loader;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
 uses Native.Runtime.Process as Process;
 uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Scopes as Scopes;
+uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Execution as Execution;
 uses Native.Runtime.Tasks.Threads as Threads;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-// The executable lends its frame and slots until function return.
 @Rt.Routine
-procedure fpn_enter(
+procedure SlowEnter(
   Frame: Mem.Address;
   Slots: Mem.Address;
   Shape: Mem.Address;
@@ -43,23 +47,8 @@ begin
   discard Frames.Run(Execution.Heap(), cast 1 as uint64, Words);
 end procedure;
 
-// Report a frame that generated code linked inline to the profiler, and poll inside a task.
 @Rt.Routine
-procedure fpn_enter_hook();
-begin
-  const Current: Mem.Address := Execution.Current();
-  const Monitor: Mem.Address := Execution.Monitor();
-  if Monitor <> Mem.NullAddress then
-    Profile.Enter(Monitor, Current, Mem.LoadAddress(Current, Layout.ExecutionFrames));
-  end if;
-
-  if Execution.Active() <> Mem.NullAddress then
-    discard Mem.Service(cast 14 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
-  end if;
-end procedure;
-
-@Rt.Routine
-function fpn_leave(Value: uint64; Owned: boolean): uint64;
+function SlowLeave(Value: uint64; Owned: boolean): uint64;
 begin
   const Words: Mem.Address := Mem.Stack(32);
   Mem.StoreAddress(Words, cast 0 as uint64, Execution.Current());
@@ -76,13 +65,169 @@ begin
 end function;
 
 @Rt.Routine
-procedure fpn_global_start(Frame: Mem.Address; Slots: Mem.Address; References: Mem.Address);
+procedure SlowGlobalStart(Frame: Mem.Address; Slots: Mem.Address; References: Mem.Address);
 begin
   const Words: Mem.Address := Mem.Stack(24);
   Mem.StoreAddress(Words, cast 0 as uint64, Frame);
   Mem.StoreAddress(Words, cast 8 as uint64, Slots);
   Mem.StoreAddress(Words, cast 16 as uint64, References);
   discard Frames.Run(Execution.Heap(), cast 9 as uint64, Words);
+end procedure;
+
+// The executable lends its frame and slots until function return.
+@Rt.Routine
+procedure fpn_enter(
+  Frame: Mem.Address;
+  Slots: Mem.Address;
+  Shape: Mem.Address;
+  Arguments: Mem.Address;
+  Closure: uint64
+);
+begin
+  if not State.Overrides(cast 25 as uint64) then
+    const Cells: Mem.Address := Execution.State();
+    const Exec: Mem.Address := Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+    const Mask: uint64 := cast 4294967295 as uint64;
+    const SlotCounts: uint64 := Mem.LoadU64(Shape, Layout.FrameLayoutCount);
+    const Count: uint64 := SlotCounts and Mask;
+    const Captures: uint64 := SlotCounts shr cast 32 as uint64;
+    const ParameterCounts: uint64 := Mem.LoadU64(Shape, Layout.FrameLayoutParameters);
+    const Parameters: uint64 := ParameterCounts and Mask;
+    const TraceCount: uint64 := ParameterCounts shr cast 32 as uint64;
+    const DebugCount: uint64 := Mem.LoadU64(Shape, Layout.FrameLayoutName) shr cast 32 as uint64;
+
+    if Captures <> cast 0 as uint64 then
+      const ClosureObj: Mem.Address := Objects.Get(Execution.Heap(), Closure);
+      if (Objects.Kind(ClosureObj) <> Layout.KindClosure)
+        or (Mem.LoadU64(ClosureObj, Layout.ObjectLength) <> Captures)
+      then
+        Objects.Fail(cast 34 as uint64);
+      end if;
+
+      Mem.Copy(Slots, Objects.Fields(ClosureObj), Captures shl cast 3 as uint64);
+    end if;
+
+    if Parameters <> cast 0 as uint64 then
+      Mem.Copy(
+        Addressing.At(Slots, Captures shl cast 3 as uint64),
+        Arguments,
+        Parameters shl cast 3 as uint64
+      );
+    end if;
+    const Filled: uint64 := Captures + Parameters;
+    if Count > Filled then
+      Mem.Zero(
+        Addressing.At(Slots, Filled shl cast 3 as uint64),
+        (Count - Filled) shl cast 3 as uint64
+      );
+    end if;
+
+    const References: Mem.Address := Addressing.At(
+      Shape, Layout.FrameLayoutSize + TraceCount * Layout.TracePointSize +
+        DebugCount * Layout.DebugBindingSize
+    );
+    Mem.Zero(Frame, Layout.FrameSize);
+    Mem.StoreAddress(Frame, Layout.FramePrevious, Mem.LoadAddress(Exec, Layout.ExecutionFrames));
+    Mem.StoreAddress(Frame, Layout.FrameSlots, Slots);
+    Mem.StoreAddress(Frame, Layout.FrameReferences, References);
+    Mem.StoreU64(Frame, Layout.FrameCount, Count);
+    Mem.StoreAddress(Frame, Layout.FrameLayout, Shape);
+    Mem.StoreAddress(Exec, Layout.ExecutionFrames, Frame);
+    const Monitor: Mem.Address := Execution.Monitor();
+    if Monitor <> Mem.NullAddress then
+      Profile.Enter(Monitor, Exec, Frame);
+    end if;
+
+    if Mem.LoadAddress(Cells, Layout.TaskStateActive) <> Mem.NullAddress then
+      discard Mem.Service(cast 14 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+    end if;
+
+    return;
+  end if;
+
+  SlowEnter(Frame, Slots, Shape, Arguments, Closure);
+end procedure;
+
+// Report a frame that generated code linked inline to the profiler, and poll inside a task.
+@Rt.Routine
+procedure fpn_enter_hook();
+begin
+  const Cells: Mem.Address := Execution.State();
+  const Monitor: Mem.Address := Execution.Monitor();
+  if Monitor <> Mem.NullAddress then
+    const Current: Mem.Address := Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+    Profile.Enter(Monitor, Current, Mem.LoadAddress(Current, Layout.ExecutionFrames));
+  end if;
+
+  if Mem.LoadAddress(Cells, Layout.TaskStateActive) <> Mem.NullAddress then
+    discard Mem.Service(cast 14 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+function fpn_leave(Value: uint64; Owned: boolean): uint64;
+begin
+  if not State.Overrides(cast 25 as uint64) then
+    const Exec: Mem.Address := Execution.Current();
+    const Monitor: Mem.Address := Execution.Monitor();
+    const Frame: Mem.Address := Mem.LoadAddress(Exec, Layout.ExecutionFrames);
+    if not Owned and (Mem.LoadAddress(Exec, Layout.ExecutionBorrows) = Mem.NullAddress)
+      and (Mem.LoadAddress(Frame, Layout.FrameOwners) = Mem.NullAddress)
+      and (Mem.LoadAddress(Frame, Layout.FrameDiscarded) = Mem.NullAddress)
+      and (Mem.LoadAddress(Frame, Layout.FrameReleasing) = Mem.NullAddress)
+    then
+      if Monitor <> Mem.NullAddress then
+        Profile.Leave(Monitor, Frame);
+      end if;
+
+      Mem.StoreAddress(
+        Exec,
+        Layout.ExecutionFrames,
+        Mem.LoadAddress(Frame, Layout.FramePrevious)
+      );
+      return Value;
+    end if;
+
+    if Owned then
+      const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+      Mem.StoreAddress(Frame, Layout.FrameReturning, ObjectAddress);
+      Owners.Detach(ObjectAddress);
+    end if;
+
+    Borrows.UnwindFrame(Exec, Frame);
+    if (Mem.LoadAddress(Frame, Layout.FrameOwners) <> Mem.NullAddress)
+      or (Mem.LoadAddress(Frame, Layout.FrameReleasing) <> Mem.NullAddress)
+      or (Mem.LoadAddress(Frame, Layout.FrameDiscarded) <> Mem.NullAddress)
+    then
+      Scopes.Unwind(Frame, false);
+    end if;
+
+    if Monitor <> Mem.NullAddress then
+      Profile.Leave(Monitor, Frame);
+    end if;
+
+    Mem.StoreAddress(Exec, Layout.ExecutionFrames, Mem.LoadAddress(Frame, Layout.FramePrevious));
+    const Returning: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReturning);
+    if Returning <> Mem.NullAddress then
+      Owners.Attach(Mem.LoadAddress(Exec, Layout.ExecutionFrames), Returning);
+    end if;
+
+    return Value;
+  end if;
+
+  return SlowLeave(Value, Owned);
+end function;
+
+@Rt.Routine
+procedure fpn_global_start(Frame: Mem.Address; Slots: Mem.Address; References: Mem.Address);
+begin
+  if not State.Overrides(cast 25 as uint64) then
+    Mem.StoreAddress(Frame, Layout.FrameSlots, Slots);
+    Mem.StoreAddress(Frame, Layout.FrameReferences, References);
+  else
+    SlowGlobalStart(Frame, Slots, References);
+  end if;
+
   Mem.StoreAddress(Process.State(), Layout.ProcessGlobals, Frame);
 end procedure;
 

@@ -49,5 +49,5 @@ Do not treat a small interval as proof of continuity. Document discontinuities a
 ## 3.5 Acceptance
 
 Apply the [numerical checks](verification.md) to every routine. Record the worst observed error and failing input range.
-Measure small calls and large arrays separately. Preserve the documented reduction order when comparing [CPU SIMD paths](../../pascal/program-structure/native-vector-loops.md).
+Measure small calls and large arrays separately. Preserve the documented reduction order when comparing [CPU SIMD paths](../../pascal/program-structure/compiler/native-vector-loops.md).
 Supply the motion solver to [physics](physics.md) and the exact ratio tests to [chemistry](chemistry.md).

@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#lowering) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#lowering) */
 
 #include "lowering/patterns/pattern.h"
 

@@ -14,6 +14,6 @@ The native dictionary uses a key index for larger allocations.
 The native runtime can update an exclusive dictionary in place.
 Removal moves later entries and adjusts their index positions. The cost can grow with the allocated capacity.
 For a shared dictionary, a consuming update can reuse the storage if the key and value have identical bits.
-See [exclusive values](../../program-structure/native-heap.md#exclusive-values).
+See [exclusive values](../../program-structure/compiler/native-heap.md#exclusive-values).
 
 Source [Std.Collections.Dictionaries](../../../../src/fpas/std/collections/dictionaries.fpas).

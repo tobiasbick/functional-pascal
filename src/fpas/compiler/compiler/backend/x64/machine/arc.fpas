@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#direct-reference-operations)
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-ownership.md#direct-reference-operations)
 
 unit Compiler.Backend.X64.Machine.Arc;
 

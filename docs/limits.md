@@ -17,14 +17,14 @@ The linked references give the full conditions.
 
 ## Compiler and tooling gaps
 
-- Run a build after a [source check](pascal/program-structure/checking.md) to verify machine-code generation and linking.
-- The [native emitter](pascal/program-structure/native-backend.md#scalar-ssa) supports up to 64 fields per record or variant construction and 64 captures per closure.
+- Run a build after a [source check](pascal/program-structure/cli/checking.md) to verify machine-code generation and linking.
+- The [native emitter](pascal/program-structure/compiler/native-backend.md#scalar-ssa) supports up to 64 fields per record or variant construction and 64 captures per closure.
   The limit applies to constructions that remain after optimization. A type declaration alone can pass `fpas check`.
 - Keep recursive generic applications finite. Expanding the type argument at each step can require [unbounded layouts](pascal/language/types/recursive.md#finite-values).
 
 ## Platforms and library boundaries
 
-- Build on [x86-64 Linux or Windows](pascal/program-structure/native-targets.md). Linux executables require glibc.
+- Build on [x86-64 Linux or Windows](pascal/program-structure/projects/native-targets.md). Linux executables require glibc.
   See [runtime gaps](future/runtime-gaps.md#targets) for other targets and static linking.
 - [Detached launches](pascal/std/process/child.md#detached-launch) return only a PID. Windows jobs can deny breakaway.
 - Close local [pipeline endpoints](pascal/std/io/pipes.md#anonymous-streams) after launch so readers can observe EOF.

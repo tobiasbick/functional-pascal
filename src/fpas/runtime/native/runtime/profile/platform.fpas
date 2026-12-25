@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-profiling.md)
 
 unit Native.Runtime.Profile.Platform;
 
@@ -11,9 +11,11 @@ library CRT
   linux 'libc.so.6';
 end library;
 
+// Allocate Bytes of untraced CRT storage outside the measured allocator, or return NullAddress.
 @Rt.Routine
-function RawMalloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
+public function RawMalloc(Bytes: uint64): Mem.Address external CRT name 'malloc';
 
+// Release Base previously allocated by RawMalloc. Accept NullAddress.
 @Rt.Routine
 public procedure RawFree(Base: Mem.Address) external CRT name 'free';
 

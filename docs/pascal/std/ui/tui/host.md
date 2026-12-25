@@ -84,7 +84,7 @@ acknowledge them with `Complete` even after closing the session.
 
 Run `bin/fpas test tests/fpas/std/ui/tui-tests.fpasproj` to verify simulated
 input, focus, resize, mailbox order, job completion, and render errors.
-The [terminal layout script](frames.md#tests) checks the interactive loop.
+The [terminal layout test](frames.md#tests) checks the interactive loop.
 
 [Headless session tests](../../../../../tests/fpas/std/ui/tui/headless.fpas) ·
 [Control tests](../../../../../tests/fpas/std/ui/tui/controls.fpas)

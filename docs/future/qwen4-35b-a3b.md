@@ -12,4 +12,4 @@ These proposals need project owner approval before implementation.
 
 ## Toolchain
 
-- Decide how [projects](../pascal/program-structure/projects.md) acquire reproducible dependencies. Evaluate a registry, version resolution, lockfiles and `fpas add`.
+- Decide how [projects](../pascal/program-structure/projects/projects.md) acquire reproducible dependencies. Evaluate a registry, version resolution, lockfiles and `fpas add`.

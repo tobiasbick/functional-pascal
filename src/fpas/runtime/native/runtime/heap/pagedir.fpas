@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#allocation)
 
 unit Native.Runtime.Heap.PageDir;
 
@@ -38,21 +38,90 @@ function RawAlignedAllocate(
 @Rt.Routine
 procedure RawAlignedFree(Base: Mem.Address) external CRT name 'free';
 #endif
+// Page link layout: 0: PageNext, 8: PagePrev. Page size is 65536 bytes, 64 KiB aligned.
+
+// Return the byte offset of the next-page link in a page header.
+@Rt.Routine
+public function PageNext(): uint64;
+begin
+  return cast 0 as uint64;
+end function;
+
+// Return the byte offset of the previous-page link in a page header.
+@Rt.Routine
+public function PagePrev(): uint64;
+begin
+  return cast 8 as uint64;
+end function;
+
+// Return the byte size and alignment of each small-object page.
+@Rt.Routine
+public function PageSize(): uint64;
+begin
+  return cast 65536 as uint64;
+end function;
+
 // Allocator state layout (448 bytes):
 //   0..127: PartialHeads[16], 128..255: FullHeads[16], 256: LargeHead,
 //   264: DirBuckets, 272: DirCapacity, 280: DirCount, 288: (unused),
 //   296: CacheHead, 304: CacheCount, 320..447: OwnedHeads[16].
-// Page link layout: 0: PageNext, 8: PagePrev. Page size is 65536 bytes, 64 KiB aligned.
+@Rt.Routine
+function AllocatorDirBuckets(): uint64;
+begin
+  return cast 264 as uint64;
+end function;
+
+@Rt.Routine
+function AllocatorDirCapacity(): uint64;
+begin
+  return cast 272 as uint64;
+end function;
+
+@Rt.Routine
+function AllocatorDirCount(): uint64;
+begin
+  return cast 280 as uint64;
+end function;
+
+@Rt.Routine
+function AllocatorCacheHead(): uint64;
+begin
+  return cast 296 as uint64;
+end function;
+
+@Rt.Routine
+function AllocatorCacheCount(): uint64;
+begin
+  return cast 304 as uint64;
+end function;
+
+@Rt.Routine
+function InitialDirectoryCapacity(): uint64;
+begin
+  return cast 64 as uint64;
+end function;
+
+@Rt.Routine
+function MaxDirectoryCapacity(): uint64;
+begin
+  return cast 1152921504606846975 as uint64;
+end function;
+
+@Rt.Routine
+function MaxCachedPages(): uint64;
+begin
+  return cast 128 as uint64;
+end function;
 
 // Allocate one 64 KiB page aligned to 64 KiB, or return NullAddress on failure.
 @Rt.Routine
 public function AllocatePage(): Mem.Address;
 begin
-  const PageSize: uint64 := cast 65536 as uint64;
+  const Size: uint64 := PageSize();
   #if target.os = 'windows'
-  return RawVirtualAlloc(Mem.NullAddress, PageSize, cast 12288 as uint32, cast 4 as uint32);
+  return RawVirtualAlloc(Mem.NullAddress, Size, cast 12288 as uint32, cast 4 as uint32);
   #else
-  return RawAlignedAllocate(PageSize, PageSize);
+  return RawAlignedAllocate(Size, Size);
   #endif
 end function;
 
@@ -105,7 +174,7 @@ end function;
 @Rt.Routine
 function Rebuild(Allocator: Mem.Address; Next: uint64): boolean;
 begin
-  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  const Capacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
   const Bytes: uint64 := Next shl cast 3 as uint64;
   const Fresh: Mem.Address := Mem.Allocate(Bytes);
   if Fresh = Mem.NullAddress then
@@ -113,7 +182,7 @@ begin
   end if;
 
   Mem.Zero(Fresh, Bytes);
-  const Previous: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  const Previous: Mem.Address := Mem.LoadAddress(Allocator, AllocatorDirBuckets());
   var Position: uint64 := cast 0 as uint64;
   while Position < Capacity do
     const Value: uint64 := Mem.LoadU64(Previous, Position shl cast 3 as uint64);
@@ -126,18 +195,18 @@ begin
   end while;
 
   Mem.Free(Previous);
-  Mem.StoreAddress(Allocator, cast 264 as uint64, Fresh);
-  Mem.StoreU64(Allocator, cast 272 as uint64, Next);
+  Mem.StoreAddress(Allocator, AllocatorDirBuckets(), Fresh);
+  Mem.StoreU64(Allocator, AllocatorDirCapacity(), Next);
   return true;
 end function;
 
 @Rt.Routine
 function Reserve(Allocator: Mem.Address): boolean;
 begin
-  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
-  var Next: uint64 := cast 64 as uint64;
+  const Capacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
+  var Next: uint64 := InitialDirectoryCapacity();
   if Capacity <> cast 0 as uint64 then
-    if Capacity > cast 1152921504606846975 as uint64 then
+    if Capacity > MaxDirectoryCapacity() then
       return false;
     end if;
 
@@ -151,8 +220,8 @@ end function;
 @Rt.Routine
 public function Add(Allocator: Mem.Address; Page: Mem.Address): boolean;
 begin
-  var Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
-  const Count: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
+  var Capacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
+  const Count: uint64 := Mem.LoadU64(Allocator, AllocatorDirCount());
   if (Capacity = cast 0 as uint64) or (Count + cast 1 as uint64 >= (Capacity shr
     cast 1 as uint64))
   then
@@ -160,10 +229,10 @@ begin
       return false;
     end if;
 
-    Capacity := Mem.LoadU64(Allocator, cast 272 as uint64);
+    Capacity := Mem.LoadU64(Allocator, AllocatorDirCapacity());
   end if;
 
-  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, AllocatorDirBuckets());
   const Mask: uint64 := Capacity - cast 1 as uint64;
   const Value: uint64 := Mem.AddressBits(Page);
   var Bucket: uint64 := HashPage(Value, Mask);
@@ -174,7 +243,7 @@ begin
   end while;
 
   Mem.StoreU64(Buckets, Bucket shl cast 3 as uint64, Value);
-  Mem.StoreU64(Allocator, cast 280 as uint64, Count + cast 1 as uint64);
+  Mem.StoreU64(Allocator, AllocatorDirCount(), Count + cast 1 as uint64);
   return true;
 end function;
 
@@ -182,12 +251,12 @@ end function;
 @Rt.Routine
 public procedure Remove(Allocator: Mem.Address; Page: Mem.Address);
 begin
-  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  const Capacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
   if Capacity = cast 0 as uint64 then
     return;
   end if;
 
-  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, AllocatorDirBuckets());
   const Mask: uint64 := Capacity - cast 1 as uint64;
   const Value: uint64 := Mem.AddressBits(Page);
   var Bucket: uint64 := HashPage(Value, Mask);
@@ -196,8 +265,8 @@ begin
     if Current = Value then
       Mem.StoreU64(
         Allocator,
-        cast 280 as uint64,
-        Mem.LoadU64(Allocator, cast 280 as uint64) - cast 1 as uint64
+        AllocatorDirCount(),
+        Mem.LoadU64(Allocator, AllocatorDirCount()) - cast 1 as uint64
       );
       var Hole: uint64 := Bucket;
       var Next: uint64 := (Bucket + cast 1 as uint64) and Mask;
@@ -233,10 +302,10 @@ end procedure;
 public procedure LinkPage(Allocator: Mem.Address; HeadOffset: uint64; Page: Mem.Address);
 begin
   const OldHead: Mem.Address := Mem.LoadAddress(Allocator, HeadOffset);
-  Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
-  Mem.StoreAddress(Page, cast 0 as uint64, OldHead);
+  Mem.StoreAddress(Page, PagePrev(), Mem.NullAddress);
+  Mem.StoreAddress(Page, PageNext(), OldHead);
   if OldHead <> Mem.NullAddress then
-    Mem.StoreAddress(OldHead, cast 8 as uint64, Page);
+    Mem.StoreAddress(OldHead, PagePrev(), Page);
   end if;
 
   Mem.StoreAddress(Allocator, HeadOffset, Page);
@@ -246,33 +315,33 @@ end procedure;
 @Rt.Routine
 public procedure UnlinkPage(Allocator: Mem.Address; HeadOffset: uint64; Page: Mem.Address);
 begin
-  const Prev: Mem.Address := Mem.LoadAddress(Page, cast 8 as uint64);
-  const Next: Mem.Address := Mem.LoadAddress(Page, cast 0 as uint64);
+  const Prev: Mem.Address := Mem.LoadAddress(Page, PagePrev());
+  const Next: Mem.Address := Mem.LoadAddress(Page, PageNext());
   if Prev <> Mem.NullAddress then
-    Mem.StoreAddress(Prev, cast 0 as uint64, Next);
+    Mem.StoreAddress(Prev, PageNext(), Next);
   else
     Mem.StoreAddress(Allocator, HeadOffset, Next);
   end if;
 
   if Next <> Mem.NullAddress then
-    Mem.StoreAddress(Next, cast 8 as uint64, Prev);
+    Mem.StoreAddress(Next, PagePrev(), Prev);
   end if;
 
-  Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
-  Mem.StoreAddress(Page, cast 0 as uint64, Mem.NullAddress);
+  Mem.StoreAddress(Page, PagePrev(), Mem.NullAddress);
+  Mem.StoreAddress(Page, PageNext(), Mem.NullAddress);
 end procedure;
 
 // Pop a cached empty page from Allocator, or return NullAddress when the cache is empty.
 @Rt.Routine
 public function PopCachedPage(Allocator: Mem.Address): Mem.Address;
 begin
-  const Cached: Mem.Address := Mem.LoadAddress(Allocator, cast 296 as uint64);
+  const Cached: Mem.Address := Mem.LoadAddress(Allocator, AllocatorCacheHead());
   if Cached <> Mem.NullAddress then
-    Mem.StoreAddress(Allocator, cast 296 as uint64, Mem.LoadAddress(Cached, cast 0 as uint64));
+    Mem.StoreAddress(Allocator, AllocatorCacheHead(), Mem.LoadAddress(Cached, PageNext()));
     Mem.StoreU64(
       Allocator,
-      cast 304 as uint64,
-      Mem.LoadU64(Allocator, cast 304 as uint64) - cast 1 as uint64
+      AllocatorCacheCount(),
+      Mem.LoadU64(Allocator, AllocatorCacheCount()) - cast 1 as uint64
     );
     return Cached;
   end if;
@@ -284,12 +353,12 @@ end function;
 @Rt.Routine
 public procedure ReleasePage(Allocator: Mem.Address; Page: Mem.Address);
 begin
-  const Count: uint64 := Mem.LoadU64(Allocator, cast 304 as uint64);
-  if Count < cast 128 as uint64 then
-    Mem.StoreAddress(Page, cast 0 as uint64, Mem.LoadAddress(Allocator, cast 296 as uint64));
-    Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
-    Mem.StoreAddress(Allocator, cast 296 as uint64, Page);
-    Mem.StoreU64(Allocator, cast 304 as uint64, Count + cast 1 as uint64);
+  const Count: uint64 := Mem.LoadU64(Allocator, AllocatorCacheCount());
+  if Count < MaxCachedPages() then
+    Mem.StoreAddress(Page, PageNext(), Mem.LoadAddress(Allocator, AllocatorCacheHead()));
+    Mem.StoreAddress(Page, PagePrev(), Mem.NullAddress);
+    Mem.StoreAddress(Allocator, AllocatorCacheHead(), Page);
+    Mem.StoreU64(Allocator, AllocatorCacheCount(), Count + cast 1 as uint64);
     return;
   end if;
 
@@ -300,19 +369,19 @@ end procedure;
 @Rt.Routine
 public procedure DisposeDirectory(Allocator: Mem.Address);
 begin
-  var Cached: Mem.Address := Mem.LoadAddress(Allocator, cast 296 as uint64);
+  var Cached: Mem.Address := Mem.LoadAddress(Allocator, AllocatorCacheHead());
   while Cached <> Mem.NullAddress do
-    const Next: Mem.Address := Mem.LoadAddress(Cached, cast 0 as uint64);
+    const Next: Mem.Address := Mem.LoadAddress(Cached, PageNext());
     FreePage(Cached);
     Cached := Next;
   end while;
 
-  Mem.StoreAddress(Allocator, cast 296 as uint64, Mem.NullAddress);
-  Mem.StoreU64(Allocator, cast 304 as uint64, cast 0 as uint64);
-  Mem.Free(Mem.LoadAddress(Allocator, cast 264 as uint64));
-  Mem.StoreAddress(Allocator, cast 264 as uint64, Mem.NullAddress);
-  Mem.StoreU64(Allocator, cast 272 as uint64, cast 0 as uint64);
-  Mem.StoreU64(Allocator, cast 280 as uint64, cast 0 as uint64);
+  Mem.StoreAddress(Allocator, AllocatorCacheHead(), Mem.NullAddress);
+  Mem.StoreU64(Allocator, AllocatorCacheCount(), cast 0 as uint64);
+  Mem.Free(Mem.LoadAddress(Allocator, AllocatorDirBuckets()));
+  Mem.StoreAddress(Allocator, AllocatorDirBuckets(), Mem.NullAddress);
+  Mem.StoreU64(Allocator, AllocatorDirCapacity(), cast 0 as uint64);
+  Mem.StoreU64(Allocator, AllocatorDirCount(), cast 0 as uint64);
 end procedure;
 
 end unit;

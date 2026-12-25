@@ -14,7 +14,7 @@
 `Feed` reads from the supplied byte position and writes into an empty output array.
 It handles stored blocks, fixed Huffman tables and dynamic Huffman tables.
 A partial code preserves its pending bits and the current decode step for the next chunk.
-A match can read bytes that it has just written.
+A match can read bytes that it wrote earlier in the same call.
 Reject a reference beyond available history or beyond the distance limit.
 
 Check the remaining output limit before appending a literal, a stored range or a match.

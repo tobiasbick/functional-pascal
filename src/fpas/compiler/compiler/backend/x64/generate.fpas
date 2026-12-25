@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#x64-lowering)
 
 unit Compiler.Backend.X64.Generate;
 

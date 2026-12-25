@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/diagnostics.md#explain-a-diagnostic)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/diagnostics.md#explain-a-diagnostic)
 
 unit Compiler.Cli.Docs.SemanticDiagnostics;
 

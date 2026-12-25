@@ -1,6 +1,6 @@
 # Standard library
 
-The native SDK supplies the `Std` namespace. Give each unit a [`uses` alias](../program-structure/units.md),
+The native SDK supplies the `Std` namespace. Give each unit a [`uses` alias](../program-structure/projects/units.md),
 such as `uses Std.Console as Console;`. The compiler loads source units from
 `std/` beside `fpas`. Use `--std-root DIR` to select another directory.
 The [namespace policy](../../specs/std-namespaces.md) defines names and placement.
@@ -105,7 +105,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Test.Assert](test/assert.md) | Typed assertions and structured failures |
 | [Std.Test.Gui](ui/gui/testing.md) | Step through a view with or without a window and inspect messages and layout |
 | [Std.Test.Gui.Window](ui/gui/testing.md#os-window-tests) | Check OS input, focus and window events |
-| [Std.Test.Terminal](../program-structure/terminal-testing.md) | Drive a child in a pseudoterminal and assert its screen |
+| [Std.Test.Terminal](../program-structure/cli/terminal-testing.md) | Drive a child in a pseudoterminal and assert its screen |
 | [Std.Text.Builder](text/builder.md) | Incremental string assembly |
 | [Std.Text.Format](text/format.md) | Format indexed messages, integers, binary floats, and decimal values |
 | [Std.Text.Json](text/json.md) | Parse, query, and write UTF-8 JSON |
@@ -155,6 +155,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ui.Gui.Mapping](ui/gui/views.md#embed-a-child-view) | Translate messages and scope the IDs of a child view |
 | [Std.Ui.Gui.Motion](ui/gui/motion.md) | Configure visual effects and playback controls |
 | [Std.Ui.Gui.Navigation](ui/gui/navigation.md) | Set navigation options, themes, accents, and commands |
+| [Std.Ui.Gui.OpenGl](ui/gui/opengl.md) | Render a GLSL fragment shader to RGBA pixels |
 | [Std.Ui.Gui.Pickers](ui/gui/pickers.md) | Select date ranges, times and values on a scale |
 | [Std.Ui.Gui.Planning](ui/gui/planning.md) | Describe boards, schedules and calendars |
 | [Std.Ui.Gui.Selection](ui/gui/selection.md) | Configure checks, radio cards and sliders |
@@ -162,6 +163,6 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ui.Gui.Views](ui/gui/views.md) | Describe desktop views and embed child slices |
 | [Std.Ui.Window](ui/window.md) | Open a native window, process events and control fullscreen modes |
 
-See [Runtime support](../program-structure/runtime-support.md) for the host implementation.
+See [Runtime support](../program-structure/runtime/runtime-support.md) for the host implementation.
 
 [Standard workspace](../../../src/fpas/std/std.workspace) · [Core project](../../../src/fpas/std/core.fpasproj)

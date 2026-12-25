@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#generics) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#generics) */
 
 #include "generics/inference.h"
 

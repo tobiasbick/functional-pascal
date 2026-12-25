@@ -13,7 +13,7 @@ Get explicit approval before changing FPAS syntax or adding a third-party DLL.
 ## Build and test
 
 Install CMake 3.20 or later and a C11 toolchain. Use MSVC on Windows.
-Check the [bootstrap prerequisites](docs/pascal/program-structure/bootstrap.md) for Linux and WSL.
+Check the [bootstrap prerequisites](docs/pascal/program-structure/build/bootstrap.md) for Linux and WSL.
 On WSL, choose any checkout directory on the distribution's Linux filesystem.
 
 Choose a command and run it from the repository root.
@@ -24,7 +24,7 @@ Choose a command and run it from the repository root.
 | Windows PowerShell | `.\verify.cmd quick` | `.\verify.cmd full` |
 
 The build writes to `.bootstrap/` and publishes the SDK to `bin/`.
-Edit the sources under `src/`. See the [compiler source map](docs/pascal/program-structure/compiler-source.md).
+Edit the sources under `src/`. See the [compiler source map](docs/pascal/program-structure/build/compiler-source.md).
 
 ## Prepare a pull request
 
@@ -32,7 +32,7 @@ Edit the sources under `src/`. See the [compiler source map](docs/pascal/program
 - Add a regression test for each fix. Put C bootstrap tests in `tests/bootstrap/`,
   compiler and library tests in `tests/fpas/`, and native integration tests in `tests/native/`.
 - Format changed FPAS files with `fpas fmt`. Verify them with `fpas fmt --check`.
-- Update the handbook when behavior changes. Run the [documentation tests](docs/pascal/program-structure/documentation-examples.md)
+- Update the handbook when behavior changes. Run the [documentation tests](docs/pascal/program-structure/build/documentation-examples.md)
   when you edit handbook examples. For prose changes, check links and run `git diff --check`.
 - Before committing, [review all staged files](AGENTS.md#before-every-commit) for secrets, personal data and machine-specific details.
 - Describe the problem, the resulting behavior and the checks you ran.

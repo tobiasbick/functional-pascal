@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/benchmark-lifetimes.md#serial-control)
+// [Documentation](../../docs/pascal/program-structure/cli/benchmark-lifetimes.md#serial-control)
 
 program BenchLifetimesSerial;
 

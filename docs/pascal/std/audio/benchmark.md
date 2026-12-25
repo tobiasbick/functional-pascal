@@ -86,7 +86,7 @@ Compare `period` and `buffer` with the mixer limit `block` in frames.
 
 ### Check allocation separately
 
-Collect allocation and [heap](../../program-structure/native-heap.md) data in a separate run.
+Collect allocation and [heap](../../program-structure/compiler/native-heap.md) data in a separate run.
 Use `--sample` for the longer device run. The profile includes startup and shutdown.
 Keep the unprofiled run for timing comparisons.
 

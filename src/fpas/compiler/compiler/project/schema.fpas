@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/projects.md#manifest-schemas)
+// [Documentation](../../../../../docs/pascal/program-structure/projects/projects.md#manifest-schemas)
 
 unit Compiler.Project.Schema;
 

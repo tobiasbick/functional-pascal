@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#analysis) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#analysis) */
 
 #ifndef FPAS_BOOTSTRAP_ANALYSIS_H
 #define FPAS_BOOTSTRAP_ANALYSIS_H

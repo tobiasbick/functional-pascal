@@ -45,7 +45,7 @@ stops reading at the last item it processed.
   the rest of the chain with the [linked list](linkedlist.md).
 - Use `Cursor.Start(Initial, ReadNext)` for arbitrary state such as a tree
   traversal stack. `ReadNext(var State)` advances a local copy. The native
-  compiler keeps the reader and [state](../../program-structure/native-layout.md#cursor-state)
+  compiler keeps the reader and [state](../../program-structure/compiler/native-layout.md#cursor-state)
   separate. Each successful step stores a new snapshot without creating another
   reader closure. The bootstrap compiler uses a closure to retain the snapshot.
   Both preserve the same copy semantics.

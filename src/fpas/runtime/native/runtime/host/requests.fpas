@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-host-imports)
 
 unit Native.Runtime.Host.Requests;
 
@@ -64,19 +64,40 @@ begin
 end function;
 
 @Rt.Routine
-function Strings(Heap: Mem.Address; Destination: Mem.Address; Value: uint64): boolean;
+function ValidateStrings(Heap: Mem.Address; Value: uint64): boolean;
 begin
   const Source: Mem.Address := Objects.Get(Heap, Value);
   if Objects.Kind(Source) <> Layout.KindReferenceArray then
     Objects.Fail(cast 9 as uint64);
   end if;
   const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
-  if Count = cast 0 as uint64 then
-    return true;
-  end if;
-
   if Count > cast 1152921504606846975 as uint64 then
     return false;
+  end if;
+
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Element: Mem.Address := Objects.Get(Heap, Objects.ReadField(Source, Index));
+    if Objects.Kind(Element) <> Layout.KindString then
+      Objects.Fail(cast 15 as uint64);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function Strings(Heap: Mem.Address; Destination: Mem.Address; Value: uint64): boolean;
+begin
+  if not ValidateStrings(Heap, Value) then
+    return false;
+  end if;
+  const Source: Mem.Address := Objects.Get(Heap, Value);
+  const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  if Count = cast 0 as uint64 then
+    return true;
   end if;
   const Buffer: Mem.Address := Mem.Allocate(Count shl cast 4 as uint64);
   if Buffer = Mem.NullAddress then
@@ -336,6 +357,12 @@ begin
       );
     end if;
 
+    if not ValidateStrings(Heap, Mem.LoadU64(Args, cast 8 as uint64))
+      or not ValidateStrings(Heap, Mem.LoadU64(Args, cast 24 as uint64))
+    then
+      return false;
+    end if;
+
     return Strings(
       Heap,
       Addressing.At(Request, Layout.HostReqArguments),
@@ -389,14 +416,17 @@ begin
   const EnvironmentBuffer: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
   if BodyBuffer <> Mem.NullAddress then
     Mem.Free(BodyBuffer);
+    Mem.StoreAddress(Request, Layout.HostReqBody, Mem.NullAddress);
   end if;
 
   if ArgumentBuffer <> Mem.NullAddress then
     Mem.Free(ArgumentBuffer);
+    Mem.StoreAddress(Request, Layout.HostReqArguments, Mem.NullAddress);
   end if;
 
   if EnvironmentBuffer <> Mem.NullAddress then
     Mem.Free(EnvironmentBuffer);
+    Mem.StoreAddress(Request, Layout.HostReqEnvironment, Mem.NullAddress);
   end if;
 end procedure;
 

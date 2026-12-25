@@ -1,10 +1,11 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Execution;
 
 uses Native.Runtime.Abi.Raw as Raw;
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Host.Synchronization as Sync;
 uses Native.Runtime.Profile as Profile;
 uses Native.Runtime.State as RuntimeState;
 uses Native.Runtime.Tasks.Context.Platform as Platform;
@@ -32,8 +33,15 @@ end function;
 @Rt.Routine
 public procedure Initialize();
 begin
-  Mem.StoreAddress(State(), Layout.TaskStateCurrent, RuntimeState.Root());
-  Mem.StoreU64(State(), Layout.TaskStateThread, ThreadPlatform.Identity());
+  const StateCell: Mem.Address := State();
+  if (StateCell = Mem.ExecutionCells())
+    and (Mem.LoadAddress(SyncCell(), cast 16 as uint64) = Mem.NullAddress)
+  then
+    Mem.StoreAddress(SyncCell(), cast 16 as uint64, Sync.Open(cast 0 as uint64));
+  end if;
+
+  Mem.StoreAddress(StateCell, Layout.TaskStateCurrent, RuntimeState.Root());
+  Mem.StoreU64(StateCell, Layout.TaskStateThread, ThreadPlatform.Identity());
 end procedure;
 
 // Return whether a managed C callback is on the current thread's stack.
@@ -340,23 +348,48 @@ begin
   return Best;
 end function;
 
+// Offset 0 holds the progress counter, 8 the deadlock flag, and 16 the Sync lock.
 @Rt.Routine
-function ProgressCell(): Mem.Address;
+function SyncCell(): Mem.Address;
 begin
-  return Mem.StaticStorage(8);
+  return Mem.StaticStorage(24);
 end function;
 
 @Rt.Routine
-function DeadlockCell(): Mem.Address;
+function AcquireSync(): Mem.Address;
 begin
-  return Mem.StaticStorage(8);
+  const Lock: Mem.Address := Mem.LoadAddress(SyncCell(), cast 16 as uint64);
+  if Lock <> Mem.NullAddress then
+    Sync.Lock(Lock);
+  end if;
+
+  return Lock;
+end function;
+
+@Rt.Routine
+procedure ReleaseSync(Lock: Mem.Address);
+begin
+  if Lock <> Mem.NullAddress then
+    Sync.Unlock(Lock);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Deadlocked(): boolean;
+begin
+  const Lock: Mem.Address := AcquireSync();
+  const Signalled: boolean := Mem.LoadU64(SyncCell(), cast 8 as uint64) <> cast 0 as uint64;
+  ReleaseSync(Lock);
+  return Signalled;
 end function;
 
 // Report that every task of the top-level group blocks without progress.
 @Rt.Routine
 public procedure SignalDeadlock();
 begin
-  Mem.StoreU64(DeadlockCell(), cast 0 as uint64, cast 1 as uint64);
+  const Lock: Mem.Address := AcquireSync();
+  Mem.StoreU64(SyncCell(), cast 8 as uint64, cast 1 as uint64);
+  ReleaseSync(Lock);
 end procedure;
 
 // Return whether the scheduler signalled a deadlock, and clear the signal. The blocked wait that
@@ -364,9 +397,11 @@ end procedure;
 @Rt.Routine
 public function TakeDeadlock(): boolean;
 begin
-  const Cell: Mem.Address := DeadlockCell();
-  const Signalled: boolean := Mem.LoadU64(Cell, cast 0 as uint64) <> cast 0 as uint64;
-  Mem.StoreU64(Cell, cast 0 as uint64, cast 0 as uint64);
+  const Cell: Mem.Address := SyncCell();
+  const Lock: Mem.Address := AcquireSync();
+  const Signalled: boolean := Mem.LoadU64(Cell, cast 8 as uint64) <> cast 0 as uint64;
+  Mem.StoreU64(Cell, cast 8 as uint64, cast 0 as uint64);
+  ReleaseSync(Lock);
   return Signalled;
 end function;
 
@@ -381,7 +416,7 @@ begin
   if (Worker = Mem.NullAddress) or (Task = Mem.NullAddress)
     or (Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Task)
     or (Mem.LoadU8(Mem.LoadAddress(Task, Layout.TaskGroup), Layout.GroupDynamic) <> cast 2 as uint8)
-    or (Mem.LoadU64(DeadlockCell(), cast 0 as uint64) <> cast 0 as uint64)
+    or Deadlocked()
     or Cancelled()
   then
     return false;
@@ -395,8 +430,10 @@ end function;
 @Rt.Routine
 public procedure RecordProgress();
 begin
-  const Cell: Mem.Address := ProgressCell();
+  const Cell: Mem.Address := SyncCell();
+  const Lock: Mem.Address := AcquireSync();
   Mem.StoreU64(Cell, cast 0 as uint64, Mem.LoadU64(Cell, cast 0 as uint64) + cast 1 as uint64);
+  ReleaseSync(Lock);
 end procedure;
 
 // Record a change that can end a blocked wait, such as a mailbox update or a finished task.
@@ -411,7 +448,10 @@ end procedure;
 @Rt.Routine
 public function Progress(): uint64;
 begin
-  return Mem.LoadU64(ProgressCell(), cast 0 as uint64);
+  const Lock: Mem.Address := AcquireSync();
+  const Count: uint64 := Mem.LoadU64(SyncCell(), cast 0 as uint64);
+  ReleaseSync(Lock);
+  return Count;
 end function;
 
 // Mark the active task as finished and return control to the group for disposal.

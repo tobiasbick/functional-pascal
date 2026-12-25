@@ -1,28 +1,269 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Numbers;
 
+uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Numbers as Numbers;
+uses Native.Runtime.Numbers.Conversion as Casts;
+uses Native.Runtime.Numbers.DecimalCast as DecimalCast;
+uses Native.Runtime.Numbers.Ordering as Ordering;
+uses Native.Runtime.Numbers.Real as Real;
+uses Native.Runtime.Numbers.Representation as Storage;
 uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Execution as Execution;
 uses Native.Runtime.Values as Values;
+uses Native.Runtime.WideBits as Words;
+uses Native.Runtime.WideInteger as Wide;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 @Rt.Routine
-function fpn_number_op(Opcode: uint32; Format: uint32; Left: uint64; Right: uint64): uint64;
+procedure CheckStatus(Status: uint64; Integer: boolean);
 begin
-  const Heap: Mem.Address := Execution.Heap();
+  if Status = cast 3 as uint64 then
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  if Status = cast 2 as uint64 then
+    Objects.Fail(
+      if Integer then
+        cast 39 as uint64
+      else
+        cast 40 as uint64
+      end if
+    );
+  end if;
+
+  Objects.Fail(
+    if Integer then
+      cast 42 as uint64
+    else
+      cast 43 as uint64
+    end if
+  );
+end procedure;
+
+@Rt.Routine
+function Binary32(Opcode: uint64; Left: uint64; Right: uint64): uint64;
+begin
+  if Opcode = cast 16 as uint64 then
+    return Left xor cast 2147483648 as uint64;
+  end if;
+
+  if Opcode = cast 19 as uint64 and (Right and cast 2147483647 as uint64) = cast 0 as uint64 then
+    CheckStatus(cast 2 as uint64, false);
+  end if;
+  const Bits: uint64 := case Opcode of
+    when 2: Mem.Sse32(2, Left, Right);
+    when 17: Mem.Sse32(17, Left, Right);
+    when 18: Mem.Sse32(18, Left, Right);
+    when 19: Mem.Sse32(19, Left, Right);
+    else cast 2139095040 as uint64;
+  end case;
+  if (Bits and cast 2139095040 as uint64) = cast 2139095040 as uint64 then
+    CheckStatus(cast 1 as uint64, false);
+  end if;
+
+  return Bits;
+end function;
+
+@Rt.Routine
+function AddWide(
+  Heap: Mem.Address;
+  Format: uint64;
+  Left: uint64;
+  Right: uint64;
+  Subtract: boolean
+): uint64;
+begin
+  const A: Mem.Address := Storage.Cell(Heap, Format, Left);
+  const B: Mem.Address := Storage.Cell(Heap, Format, Right);
+  const ALow: uint64 := Mem.LoadU64(A, Layout.ObjectFields);
+  const BLow: uint64 := Mem.LoadU64(B, Layout.ObjectFields);
+  const AHigh: uint64 := Mem.LoadU64(A, Layout.ObjectFields + cast 8 as uint64);
+  const BHigh: uint64 := Mem.LoadU64(B, Layout.ObjectFields + cast 8 as uint64);
+  // A one-word offset cannot change the high word or sign without a carry or borrow.
+  if BHigh = 0 then
+    if Subtract and (ALow >= BLow) then
+      return Storage.Box(Format, ALow - BLow, AHigh);
+    elsif not Subtract and (BLow <= cast $ffffffffffffffff as uint64 - ALow) then
+      return Storage.Box(Format, ALow + BLow, AHigh);
+    end if;
+  end if;
+
+  var Low: uint64 := 0;
+  var High: uint64 := 0;
+  var Overflow: boolean := false;
+  if Subtract then
+    Low := Words.SubWord(ALow, BLow);
+    High := Words.SubWord(AHigh, BHigh);
+    Overflow := Words.Less(ALow, AHigh, BLow, BHigh);
+    if ALow < BLow then
+      High := Words.SubWord(High, cast 1 as uint64);
+    end if;
+  else
+    Low := Words.AddWord(ALow, BLow);
+    High := Words.AddWord(AHigh, BHigh);
+    Overflow := High < AHigh;
+    if Low < ALow then
+      High := Words.AddWord(High, cast 1 as uint64);
+      Overflow := Overflow or High = cast 0 as uint64;
+    end if;
+  end if;
+
+  if Format = Layout.TypeInt128 then
+    const DifferentSigns: boolean := ((AHigh xor BHigh) shr cast 63 as uint64) <> cast 0 as uint64;
+    Overflow := (DifferentSigns = Subtract) and (((AHigh xor High) shr cast 63 as uint64) <>
+      cast 0 as uint64);
+  end if;
+
+  if Overflow then
+    Objects.Fail(cast 42 as uint64);
+  end if;
+
+  return Storage.Box(Format, Low, High);
+end function;
+
+@Rt.Routine
+function EvaluateWork(
+  Heap: Mem.Address;
+  Opcode: uint64;
+  Format: uint64;
+  Left: uint64;
+  Right: uint64
+): uint64;
+begin
+  const Integer: boolean := Format < Layout.TypeFloat16;
   // Three pairs hold operands and result. Four arrays of 17 words hold real limbs.
   const Work: Mem.Address := Mem.Stack(592);
-  const Words: Mem.Address := Mem.Stack(40);
-  Mem.StoreU64(Words, cast 0 as uint64, cast Format as uint64);
-  Mem.StoreU64(Words, cast 8 as uint64, cast Opcode as uint64);
-  Mem.StoreU64(Words, cast 16 as uint64, Left);
-  Mem.StoreU64(Words, cast 24 as uint64, Right);
-  Mem.StoreAddress(Words, cast 32 as uint64, Work);
-  return Numbers.Dispatch(Heap, cast 0 as uint64, Words);
+  const Second: Mem.Address := Addressing.At(Work, cast 16 as uint64);
+  Storage.Decode(Heap, Format, Left, Work);
+  // NEG and BIT_NOT have only one operand.
+  if Opcode = cast 16 as uint64 or Opcode = cast 75 as uint64 then
+    Words.Put(Second, cast 0 as uint64, cast 0 as uint64);
+  else
+    Storage.Decode(Heap, Format, Right, Second);
+  end if;
+
+  const Status: uint64 := if Integer then
+    Wide.Evaluate(Opcode, Format = Layout.TypeInt128, Work)
+  else
+    Real.Evaluate(Opcode, Format, Work)
+  end if;
+  if Status <> cast 0 as uint64 then
+    CheckStatus(Status, Integer);
+  end if;
+
+  return Storage.Encode(Format, Addressing.At(Work, cast 32 as uint64));
+end function;
+
+@Rt.Routine
+function SlowNumberOp(Opcode: uint32; Format: uint32; Left: uint64; Right: uint64): uint64;
+begin
+  // Three pairs hold operands and result. Four arrays of 17 words hold real limbs.
+  const Work: Mem.Address := Mem.Stack(592);
+  const Args: Mem.Address := Mem.Stack(40);
+  Mem.StoreU64(Args, cast 0 as uint64, cast Format as uint64);
+  Mem.StoreU64(Args, cast 8 as uint64, cast Opcode as uint64);
+  Mem.StoreU64(Args, cast 16 as uint64, Left);
+  Mem.StoreU64(Args, cast 24 as uint64, Right);
+  Mem.StoreAddress(Args, cast 32 as uint64, Work);
+  return Numbers.Dispatch(Execution.Heap(), cast 0 as uint64, Args);
+end function;
+
+@Rt.Routine
+function ConvertBinaryDirect(
+  Heap: Mem.Address;
+  Source: uint64;
+  Target: uint64;
+  Value: uint64
+): uint64;
+begin
+  const Pair: Mem.Address := Mem.Stack(16);
+  Storage.Decode(Heap, Source, Value, Pair);
+  if not Casts.Convert(Source, Target, Pair) then
+    const BothInteger: boolean := Source < Layout.TypeFloat16 and Target < Layout.TypeFloat16;
+    Objects.Fail(
+      if BothInteger then
+        cast 42 as uint64
+      else
+        cast 44 as uint64
+      end if
+    );
+  end if;
+
+  return Storage.Encode(Target, Pair);
+end function;
+
+@Rt.Routine
+function ConvertDecimalDirect(
+  Heap: Mem.Address;
+  Source: uint64;
+  Target: uint64;
+  Value: uint64
+): uint64;
+begin
+  const Work: Mem.Address := Mem.Stack(592);
+  Storage.Decode(Heap, Source, Value, Work);
+  const Status: uint64 := DecimalCast.Convert(Source, Target, Work);
+  if Status = cast 3 as uint64 then
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  if Status <> cast 0 as uint64 then
+    Objects.Fail(cast 44 as uint64);
+  end if;
+
+  return Storage.Encode(Target, Work);
+end function;
+
+@Rt.Routine
+function SlowNumberConvert(SourceFormat: uint32; TargetFormat: uint32; Value: uint64): uint64;
+begin
+  const Work: Mem.Address := Mem.Stack(592);
+  const Args: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Args, cast 0 as uint64, cast SourceFormat as uint64);
+  Mem.StoreU64(Args, cast 8 as uint64, cast TargetFormat as uint64);
+  Mem.StoreU64(Args, cast 16 as uint64, Value);
+  Mem.StoreAddress(Args, cast 24 as uint64, Work);
+  return Numbers.Dispatch(Execution.Heap(), cast 1 as uint64, Args);
+end function;
+
+@Rt.Routine
+function SlowNumberCompare(Format: uint32; Predicate: uint32; Left: uint64; Right: uint64): uint64;
+begin
+  const Args: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Args, cast 0 as uint64, cast Format as uint64);
+  Mem.StoreU64(Args, cast 8 as uint64, cast Predicate as uint64);
+  Mem.StoreU64(Args, cast 16 as uint64, Left);
+  Mem.StoreU64(Args, cast 24 as uint64, Right);
+  return Numbers.Dispatch(Execution.Heap(), cast 2 as uint64, Args);
+end function;
+
+@Rt.Routine
+function fpn_number_op(Opcode: uint32; Format: uint32; Left: uint64; Right: uint64): uint64;
+begin
+  if not State.Overrides(cast 30 as uint64) then
+    const Op: uint64 := cast Opcode as uint64;
+    const Fmt: uint64 := cast Format as uint64;
+    if Fmt = Layout.TypeFloat32 and (Mem.Sse32(
+      0, cast 0 as uint64, cast 0 as uint64
+    ) and cast 65472 as uint64) = cast 8064 as uint64
+    then
+      return Binary32(Op, Left, Right);
+    end if;
+
+    const Heap: Mem.Address := Execution.Heap();
+    if (Fmt < Layout.TypeFloat16) and ((Op = cast 2 as uint64) or (Op = cast 17 as uint64)) then
+      return AddWide(Heap, Fmt, Left, Right, Op = cast 17 as uint64);
+    end if;
+
+    return EvaluateWork(Heap, Op, Fmt, Left, Right);
+  end if;
+
+  return SlowNumberOp(Opcode, Format, Left, Right);
 end function;
 
 @Rt.Routine
@@ -36,24 +277,57 @@ begin
     return Value;
   end if;
 
-  const Work: Mem.Address := Mem.Stack(592);
-  const Words: Mem.Address := Mem.Stack(32);
-  Mem.StoreU64(Words, cast 0 as uint64, cast SourceFormat as uint64);
-  Mem.StoreU64(Words, cast 8 as uint64, cast TargetFormat as uint64);
-  Mem.StoreU64(Words, cast 16 as uint64, Value);
-  Mem.StoreAddress(Words, cast 24 as uint64, Work);
-  return Numbers.Dispatch(Execution.Heap(), cast 1 as uint64, Words);
+  if not State.Overrides(cast 30 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Source: uint64 := cast SourceFormat as uint64;
+    const Target: uint64 := cast TargetFormat as uint64;
+    if Source = Layout.TypeDecimal or Target = Layout.TypeDecimal then
+      return ConvertDecimalDirect(Heap, Source, Target, Value);
+    end if;
+
+    return ConvertBinaryDirect(Heap, Source, Target, Value);
+  end if;
+
+  return SlowNumberConvert(SourceFormat, TargetFormat, Value);
 end function;
 
 @Rt.Routine
 function fpn_number_compare(Format: uint32; Predicate: uint32; Left: uint64; Right: uint64): uint64;
 begin
-  const Words: Mem.Address := Mem.Stack(32);
-  Mem.StoreU64(Words, cast 0 as uint64, cast Format as uint64);
-  Mem.StoreU64(Words, cast 8 as uint64, cast Predicate as uint64);
-  Mem.StoreU64(Words, cast 16 as uint64, Left);
-  Mem.StoreU64(Words, cast 24 as uint64, Right);
-  return Numbers.Dispatch(Execution.Heap(), cast 2 as uint64, Words);
+  if not State.Overrides(cast 30 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    const Fmt: uint64 := cast Format as uint64;
+    const Relation: uint64 := if Fmt = Layout.TypeFloat16 or Fmt = Layout.TypeFloat32 then
+      Ordering.Narrow(Fmt, Left, Right)
+    else
+      Ordering.Cells(Fmt, Storage.Cell(Heap, Fmt, Left), Storage.Cell(Heap, Fmt, Right))
+    end if;
+    var Matched: boolean := false;
+    case Predicate of
+      when 0:
+        Matched := Relation = cast 1 as uint64;
+      when 1:
+        Matched := Relation <> cast 1 as uint64;
+      when 2:
+        Matched := Relation = cast 0 as uint64;
+      when 3:
+        Matched := Relation <> cast 2 as uint64;
+      when 4:
+        Matched := Relation = cast 2 as uint64;
+      when 5:
+        Matched := Relation <> cast 0 as uint64;
+      else
+        Objects.Fail(cast 4 as uint64);
+    end case;
+
+    return if Matched then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+
+  return SlowNumberCompare(Format, Predicate, Left, Right);
 end function;
 
 end unit;

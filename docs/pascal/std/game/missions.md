@@ -9,7 +9,7 @@ Both games use the [desktop loop](desktop.md) and can [save a mission](missions-
 
 Copy [watch.fpas](../../../../examples/std/game/isles/watch.fpas), [relay.fpas](../../../../examples/std/game/isles/relay.fpas)
 and the [isles subdirectory](../../../../examples/std/game/isles/isles) into one directory.
-Run the commands beside the two programs with the [installed SDK](../../program-structure/distribution.md).
+Run the commands beside the two programs with the [installed SDK](../../program-structure/build/distribution.md).
 
 ```sh
 fpas run watch.fpas

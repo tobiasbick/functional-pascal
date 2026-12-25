@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#transfer-plans)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-ownership.md#transfer-plans)
 
 unit Compiler.Ssa.Ownership.Model;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+// [Documentation](../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
 
 unit Tests.Fpas.Compiler.Unit.SsaCse;
 

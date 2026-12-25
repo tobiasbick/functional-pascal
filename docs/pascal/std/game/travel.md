@@ -6,7 +6,7 @@ The example uses [navigation](navigation.md) for movement and the [tile board](r
 ## Run the example
 
 Copy the [Lantern Isles directory](../../../../examples/std/game/isles) with all its subdirectories.
-From the directory that contains `main.fpas`, run one of these commands with an [installed SDK](../../program-structure/bootstrap.md).
+From the directory that contains `main.fpas`, run one of these commands with an [installed SDK](../../program-structure/build/bootstrap.md).
 
 ```sh
 fpas run main.fpas -- --travel

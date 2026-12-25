@@ -1,7 +1,7 @@
 # Hello world
 
 Put the directory that contains `fpas` on your `PATH`.
-If you [built the SDK from source](../program-structure/bootstrap.md), use the repository's `bin/` directory.
+If you [built the SDK from source](../program-structure/build/bootstrap.md), use the repository's `bin/` directory.
 In an empty directory, save this program as `hello.fpas`.
 
 ```pascal run

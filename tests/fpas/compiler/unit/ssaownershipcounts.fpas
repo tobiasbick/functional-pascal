@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/program-structure/native-ownership.md#count-audit)
+// [Documentation](../../../../docs/pascal/program-structure/compiler/native-ownership.md#count-audit)
 
 unit Tests.Fpas.Compiler.Unit.SsaOwnershipCounts;
 

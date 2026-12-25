@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/native-tcp.md#system-resolver)
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-tcp.md#system-resolver)
 
 unit Tests.Native.Net.Resolver;
 

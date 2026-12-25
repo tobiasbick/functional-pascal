@@ -67,7 +67,7 @@ See [tasks](../../../../docs/pascal/std/execution/tasks.md).
 
 ## Host operations
 
-See the [native compiler guide](../../../../docs/pascal/program-structure/native-compiler.md).
+See the [native compiler guide](../../../../docs/pascal/program-structure/compiler/native-compiler.md).
 
 | Canonical term | Avoid | Usage |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ See the [native compiler guide](../../../../docs/pascal/program-structure/native
 | `ELF` or `PE32+` | `package` | Native executable formats on Linux and Windows, respectively. |
 | `.fpasproj` | `MSBuild project` | JSON project manifest of kind `units`, `program`, or `tests`. |
 | `.workspace` | `solution`, `.slnx` | JSON workspace that lists project paths. |
-| `SDK` | `NuGet package`, `Fpas.NET.Sdk` | Published native toolchain. The [bootstrap guide](../../../../docs/pascal/program-structure/bootstrap.md) lists its files, including `std/` and `runtime/`. |
+| `SDK` | `NuGet package`, `Fpas.NET.Sdk` | Published native toolchain. The [bootstrap guide](../../../../docs/pascal/program-structure/build/bootstrap.md) lists its files, including `std/` and `runtime/`. |
 | `pascal` fence | `fragment`, `snippet` | Markdown fence that contains FPAS accepted by this compiler. |
 
 ## Rewrite examples

@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/distribution.md)
+# [Documentation](../docs/pascal/program-structure/build/distribution.md)
 
 cmake_minimum_required(VERSION 3.20)
 include(ProcessorCount)

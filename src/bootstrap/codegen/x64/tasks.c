@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/native-compiler.md#native-scheduling) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/native-compiler.md#native-scheduling) */
 
 #include "codegen/x64/x64.h"
 #include "runtime/tasks.h"

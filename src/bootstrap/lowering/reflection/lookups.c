@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/bootstrap-source.md#reflection) */
+/* [Documentation](../../../../docs/pascal/program-structure/build/bootstrap-source.md#reflection) */
 
 #include "reflection.h"
 

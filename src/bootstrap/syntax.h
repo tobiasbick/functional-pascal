@@ -1,4 +1,4 @@
-/* [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#entry-and-state) */
+/* [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#entry-and-state) */
 
 #ifndef FPAS_BOOTSTRAP_SYNTAX_H
 #define FPAS_BOOTSTRAP_SYNTAX_H

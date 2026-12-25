@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md) */
 
 #include "verify/places.h"
 #include "verify/layout/types.h"

@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/native-compiler.md)
+# [Documentation](../docs/pascal/program-structure/compiler/native-compiler.md)
 
 set(runtime_source "${CMAKE_CURRENT_BINARY_DIR}/fpas_bootstrap_runtime.c")
 set(runtime_imports "${CMAKE_CURRENT_BINARY_DIR}/fpas_runtime_imports.map")

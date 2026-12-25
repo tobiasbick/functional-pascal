@@ -23,7 +23,7 @@ Both modes use the same executable.
 | [isles/art/objects.fpas](../../../../examples/std/game/isles/isles/art/objects.fpas) | Draw the trees, cottages, beacons and workshop. |
 | [isles/art/captions.fpas](../../../../examples/std/game/isles/isles/art/captions.fpas) | Draw labels for the controls. |
 
-Run these commands with an [installed SDK](../../program-structure/bootstrap.md) in the directory that contains `main.fpas`.
+Run these commands with an [installed SDK](../../program-structure/build/bootstrap.md) in the directory that contains `main.fpas`.
 
 ```sh
 fpas run main.fpas

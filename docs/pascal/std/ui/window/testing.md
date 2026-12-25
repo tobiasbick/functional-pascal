@@ -1,6 +1,6 @@
 # Verify window behavior
 
-Run these tests from the repository root with a [current SDK](../../../program-structure/bootstrap.md).
+Run these tests from the repository root with a [current SDK](../../../program-structure/build/bootstrap.md).
 The portable tests check public contracts. The native tests build the desktop programs and exercise queue and transition logic without opening a display.
 
 ```sh

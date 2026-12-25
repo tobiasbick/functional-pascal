@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+// [Documentation](../../../../../../../docs/pascal/program-structure/cli/editing.md#source)
 
 unit Compiler.Cli.Commands.Editing.Command;
 

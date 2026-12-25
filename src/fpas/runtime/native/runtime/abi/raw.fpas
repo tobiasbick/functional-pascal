@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-abi.md)
 
 unit Native.Runtime.Abi.Raw;
 
@@ -7,6 +7,7 @@ uses Native.Runtime.Output as Output;
 uses Native.Runtime.Profile.Metrics as Metrics;
 uses Native.Runtime.State as State;
 uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
 uses Native.Runtime.Text as Text;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -39,12 +40,16 @@ public procedure Abort() external CRT name 'abort';
 function ActiveExecution(): Mem.Address;
 begin
   const Worker: Mem.Address := Threads.Current();
-  const Cells: Mem.Address := if Worker = Mem.NullAddress then
-    Mem.ExecutionCells()
-  else
-    Worker
+  if Worker <> Mem.NullAddress then
+    return Mem.LoadAddress(Worker, Layout.TaskStateCurrent);
   end if;
-  return Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+
+  const Cells: Mem.Address := Mem.ExecutionCells();
+  if Mem.LoadU64(Cells, Layout.TaskStateThread) = ThreadPlatform.Identity() then
+    return Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+  end if;
+
+  return Mem.NullAddress;
 end function;
 
 // Reserve an aligned, untraced block or return NullAddress on failure.

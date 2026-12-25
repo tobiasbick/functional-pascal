@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#native-emission) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#native-emission) */
 
 #include "codegen/pe/coff.h"
 

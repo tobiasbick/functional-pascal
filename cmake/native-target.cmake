@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/build-source.md#build-configuration)
+# [Documentation](../docs/pascal/program-structure/build/build-source.md#build-configuration)
 
 # Select the native target shared by the build and verification.
 function(fpas_select_native_target system processor)

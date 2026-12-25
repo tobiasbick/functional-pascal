@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+// [Documentation](../../../../../../../docs/pascal/program-structure/cli/transformations.md#source)
 
 unit Compiler.Cli.Commands.Transform.Transaction;
 

@@ -1,0 +1,458 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md#native-tests)
+
+unit Tests.Native.Runtime.Regressions;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function JsonInt(Doc: Json.JsonDocument; Key: string): int64;
+begin
+  return Json.TryToInt64(Doc.GetNode(Json.Field(Doc, Doc.Root, Key).Unwrap()).Value).Unwrap();
+end function;
+
+// Probe 1 & 2 & 5 & 6 & 7 & 8: Runtime ARC stress, weak cells, exclusive dict growth,
+// foreign pins, bounded CPU pools, global/stack borrows, and small-integer/float display.
+@Test.Fact
+public procedure RuntimeStressAndBoundaryRegressions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'runtime_regressions.fpas';
+  Harness.Write(
+    Work.Directory,
+    Source,
+    'program RuntimeRegressions;'#10 +
+    'uses Std.Collections.Dictionaries as Dictionaries;'#10 +
+    'uses Std.Console as Console;'#10 +
+    'uses Std.Execution.Mailboxes as Mailboxes;'#10 +
+    'uses Std.Execution.Tasks as Tasks;'#10 +
+    'uses Std.Execution.Threads as Threads;'#10 +
+    'uses Std.Interop.C as C;'#10 +
+    'uses Std.Memory as Memory;'#10 +
+    'uses Std.Process as Process;'#10 +
+    'type ProbeErr = error Failed; end error;'#10 +
+    'type ManagedRec = record public Name: string; public Items: array of int64; end record;'#10 +
+    'type VisitFn = function(Index: int64): string;'#10 +
+    'var GlobalNum: int64 := 10;'#10 +
+    'var GlobalOther: int64 := 20;'#10 +
+    'var GlobalArr: array of int64 := [1, 2, 3];'#10 +
+    'var GlobalDict: dict of string to int64 := [''a'': 1, ''b'': 2];'#10 +
+    'function MakeWeakTarget(Seed: int64): array of int64;'#10 +
+    'begin return [Seed, Seed + 1, Seed + 2, Seed + 3]; end function;'#10 +
+    'function MakeExpiredWeak(Seed: int64): Memory.Weak of array of int64;'#10 +
+    'begin return Memory.Weaken(MakeWeakTarget(Seed)); end function;'#10 +
+    'procedure CheckWeakPin();'#10 +
+    'begin'#10 +
+    '  const Box: Mailboxes.Mailbox of array of int64 := Mailboxes.Open(4);'#10 +
+    '  discard Mailboxes.Send(Box, [99, 100]);'#10 +
+    '  const W1: Memory.Weak of array of int64 := MakeExpiredWeak(11);'#10 +
+    '  for I: int64 := 1 to 8 do'#10 +
+    '    if not (Memory.Target(W1) is None) then panic(''expired weak survived''); end if;'#10 +
+    '  end for;'#10 +
+    '  var LiveTarget: array of int64 := MakeWeakTarget(77);'#10 +
+    '  const W2: Memory.Weak of array of int64 := Memory.Weaken(LiveTarget);'#10 +
+    '  case Memory.Target(W2) of'#10 +
+    '    when Some(const Got: array of int64):'#10 +
+    '      if (Got[0] <> 77) or (LiveTarget[0] <> 77) then panic(''live weak bad''); end if;'#10 +
+    '    when None: panic(''live weak expired'');'#10 +
+    '  end case;'#10 +
+    '  LiveTarget := [];'#10 +
+    '  if not (Memory.Target(W2) is None) then panic(''dropped weak survived''); end if;'#10 +
+    '  discard Mailboxes.Receive(Box, 0);'#10 +
+    '  Mailboxes.Close(Box);'#10 +
+    '  const SharedLive: array of int64 := MakeWeakTarget(55);'#10 +
+    '  const SharedWeakLive: Memory.Weak of array of int64 := Memory.Weaken(SharedLive);'#10 +
+    '  const SharedWeakDead: Memory.Weak of array of int64 := MakeExpiredWeak(33);'#10 +
+    '  const TaskRes: result of (boolean, ProbeErr) := Tasks.Run('#10 +
+    '    function(Scope: Tasks.Scope): result of (boolean, ProbeErr) begin'#10 +
+    '      var Handles: array of Tasks.Handle of (boolean, ProbeErr) := [];'#10 +
+    '      for W: int64 := 0 to 3 do'#10 +
+    '        Handles := Handles + [Tasks.Start(Scope, function(): result of (boolean, ProbeErr) begin'#10 +
+    '          const LocalDead: Memory.Weak of array of int64 := MakeExpiredWeak(100 + W);'#10 +
+    '          for Iter: int64 := 1 to 15 do'#10 +
+    '            if not (Memory.Target(LocalDead) is None) then return Ok(false); end if;'#10 +
+    '            if not (Memory.Target(SharedWeakDead) is None) then return Ok(false); end if;'#10 +
+    '            case Memory.Target(SharedWeakLive) of'#10 +
+    '              when Some(const A: array of int64): if A[0] <> 55 then return Ok(false); end if;'#10 +
+    '              when None: return Ok(false);'#10 +
+    '            end case;'#10 +
+    '          end for;'#10 +
+    '          return Ok(true);'#10 +
+    '        end function)];'#10 +
+    '      end for;'#10 +
+    '      for H: Tasks.Handle of (boolean, ProbeErr) in Handles do'#10 +
+    '        if Tasks.Join(H) <> Some(Ok(true)) then return Ok(false); end if;'#10 +
+    '      end for;'#10 +
+    '      return Ok(true);'#10 +
+    '    end function, 4);'#10 +
+    '  if (TaskRes <> Ok(true)) or (SharedLive[0] <> 55) then panic(''concurrent weak failed''); end if;'#10 +
+    'end procedure;'#10 +
+    'procedure CheckDictExclusiveGrowth();'#10 +
+    'begin'#10 +
+    '  var DictArr: dict of string to array of string := [:];'#10 +
+    '  var DictRec: dict of string to ManagedRec := [:];'#10 +
+    '  var Snap1: dict of string to array of string := [:];'#10 +
+    '  var Snap2: dict of string to ManagedRec := [:];'#10 +
+    '  for I: int64 := 0 to 120 do'#10 +
+    '    const K: string := $"key-{I}";'#10 +
+    '    DictArr[K] := [$"v-{I}", $"w-{I}"];'#10 +
+    '    DictRec[K] := ManagedRec(Name := $"rec-{I}", Items := [I, I * 2]);'#10 +
+    '    if I = 15 then Snap1 := DictArr; elsif I = 35 then Snap2 := DictRec; end if;'#10 +
+    '  end for;'#10 +
+    '  DictArr[''key-15''] := [''mutated-15''];'#10 +
+    '  DictArr[''extra-growth''] := [''new''];'#10 +
+    '  discard Dictionaries.Remove(var DictArr, ''key-0'');'#10 +
+    '  discard Dictionaries.Remove(var Snap1, ''key-1'');'#10 +
+    '  if (Snap1[''key-15''][0] <> ''v-15'') or (''key-1'' in Snap1) or (DictArr[''key-1''][0] <> ''v-1'') then'#10 +
+    '    panic(''exclusive dict growth corrupted snapshot'');'#10 +
+    '  end if;'#10 +
+    '  DictRec[''key-35''] := ManagedRec(Name := ''changed-35'', Items := [999]);'#10 +
+    '  discard Dictionaries.Remove(var DictRec, ''key-10'');'#10 +
+    '  if (Snap2[''key-35''].Name <> ''rec-35'') or (Snap2[''key-10''].Items[1] <> 20) or (DictRec[''key-35''].Items[0] <> 999) then'#10 +
+    '    panic(''exclusive dict record growth corrupted'');'#10 +
+    '  end if;'#10 +
+    'end procedure;'#10 +
+    'function MakeClosurePin(Id: int64): C.Pinned of VisitFn;'#10 +
+    'begin'#10 +
+    '  const Tag: string := $"pin-{Id}";'#10 +
+    '  const Fn: VisitFn := function(Index: int64): string begin return $"{Tag}:{Index}"; end function;'#10 +
+    '  return C.Pin(Fn);'#10 +
+    'end function;'#10 +
+    'procedure CheckPinList(Handles: array of cpointer of C.Untyped; BaseId: int64);'#10 +
+    'begin'#10 +
+    '  for I: int64 := 0 to Handles.Length() - 1 do'#10 +
+    '    const Recalled: VisitFn := C.Recall(Handles[I]);'#10 +
+    '    if Recalled(I) <> $"{''pin''}-{BaseId + I}:{I}" then panic(''pin recall mismatch''); end if;'#10 +
+    '  end for;'#10 +
+    'end procedure;'#10 +
+    'procedure WithPins(Index: int64; Count: int64; BaseId: int64; var Handles: array of cpointer of C.Untyped; CheckAlso: array of cpointer of C.Untyped; AlsoBase: int64);'#10 +
+    'begin'#10 +
+    '  if Index >= Count then CheckPinList(CheckAlso, AlsoBase); CheckPinList(Handles, BaseId); return; end if;'#10 +
+    '  using const P: C.Pinned of VisitFn := MakeClosurePin(BaseId + Index);'#10 +
+    '  Handles := Handles + [P.Handle()];'#10 +
+    '  WithPins(Index + 1, Count, BaseId, var Handles, CheckAlso, AlsoBase);'#10 +
+    'end procedure;'#10 +
+    'procedure CheckForeignPins();'#10 +
+    '  procedure RunNested(Index: int64; var Odd: array of cpointer of C.Untyped);'#10 +
+    '  begin'#10 +
+    '    if Index >= 24 then'#10 +
+    '      var Even: array of cpointer of C.Untyped := [];'#10 +
+    '      WithPins(0, 24, 200, var Even, Odd, 100);'#10 +
+    '      var Extra: array of cpointer of C.Untyped := [];'#10 +
+    '      WithPins(0, 30, 300, var Extra, Odd, 100);'#10 +
+    '      return;'#10 +
+    '    end if;'#10 +
+    '    using const P: C.Pinned of VisitFn := MakeClosurePin(100 + Index);'#10 +
+    '    Odd := Odd + [P.Handle()];'#10 +
+    '    RunNested(Index + 1, var Odd);'#10 +
+    '  end procedure;'#10 +
+    'begin'#10 +
+    '  var Odd: array of cpointer of C.Untyped := [];'#10 +
+    '  RunNested(0, var Odd);'#10 +
+    '  const ConcRes: result of (boolean, ProbeErr) := Threads.Run('#10 +
+    '    function(Scope: Threads.Scope): result of (boolean, ProbeErr) begin'#10 +
+    '      var Handles: array of Threads.Handle of (boolean, ProbeErr) := [];'#10 +
+    '      for W: int64 := 0 to 3 do'#10 +
+    '        Handles := Handles + [Threads.Start(Scope, function(): result of (boolean, ProbeErr) begin'#10 +
+    '          for Round: int64 := 0 to 15 do'#10 +
+    '            using const P: C.Pinned of VisitFn := MakeClosurePin(W * 1000 + Round);'#10 +
+    '            const Fn: VisitFn := C.Recall(P.Handle());'#10 +
+    '            if Fn(Round) <> $"pin-{W * 1000 + Round}:{Round}" then return Ok(false); end if;'#10 +
+    '          end for;'#10 +
+    '          return Ok(true);'#10 +
+    '        end function, Threads.Options(Name := $"pin-{W}"))];'#10 +
+    '      end for;'#10 +
+    '      for H: Threads.Handle of (boolean, ProbeErr) in Handles do'#10 +
+    '        if Threads.Join(H) <> Some(Ok(true)) then return Ok(false); end if;'#10 +
+    '      end for;'#10 +
+    '      return Ok(true);'#10 +
+    '    end function, 4);'#10 +
+    '  if ConcRes <> Ok(true) then panic(''concurrent pins failed''); end if;'#10 +
+    'end procedure;'#10 +
+    'function CpuBurn(Seed: int64): int64;'#10 +
+    'begin var Acc: int64 := Seed; for I: int64 := 1 to 200 do Acc := Acc + [I, Acc][0]; end for; return Acc; end function;'#10 +
+    'procedure CheckBoundedCpuPool();'#10 +
+    'begin'#10 +
+    '  parallel cpu 100% const A: int64 := CpuBurn(1); const B: int64 := CpuBurn(2); const C1: int64 := CpuBurn(3); const D: int64 := CpuBurn(4); end parallel;'#10 +
+    '  parallel cpu 25% const E: int64 := CpuBurn(5); const F: int64 := CpuBurn(6); const G: int64 := CpuBurn(7); const H: int64 := CpuBurn(8); end parallel;'#10 +
+    '  parallel cpu 1% const J: int64 := CpuBurn(9); const K: int64 := CpuBurn(10); end parallel;'#10 +
+    '  if (A + B + C1 + D + E + F + G + H + J + K) = 0 then panic(''cpu burn zero''); end if;'#10 +
+    'end procedure;'#10 +
+    'procedure MutateBoth(var A: int64; var B: int64); begin A := A + 100; B := B + 200; end procedure;'#10 +
+    'procedure ForwardNested(var G: int64; var L: int64; Depth: int64);'#10 +
+    'begin if Depth > 0 then var Inner: int64 := Depth; MutateBoth(var Inner, var L); ForwardNested(var G, var Inner, Depth - 1); L := L + Inner; else MutateBoth(var G, var L); end if; end procedure;'#10 +
+    'procedure InvokeGlobal(var Target: int64; ReadFn: function(): int64); begin Target := ReadFn(); end procedure;'#10 +
+    'procedure CheckGlobalBorrows();'#10 +
+    'begin'#10 +
+    '  var LocalA: int64 := 5; var LocalB: int64 := 8;'#10 +
+    '  MutateBoth(var GlobalNum, var LocalA);'#10 +
+    '  MutateBoth(var LocalB, var GlobalOther);'#10 +
+    '  ForwardNested(var GlobalNum, var LocalA, 6);'#10 +
+    '  if (GlobalNum <> 210) or (GlobalOther <> 220) or (LocalB <> 108) then panic(''global borrow bad''); end if;'#10 +
+    '  GlobalDict[''c''] := GlobalArr[1];'#10 +
+    'end procedure;'#10 +
+    'procedure CheckNumbersDisplay();'#10 +
+    'begin'#10 +
+    '  const I8Min: int8 := -128; const U8Max: uint8 := 255;'#10 +
+    '  const I16Min: int16 := -32768; const U16Max: uint16 := 65535;'#10 +
+    '  const I32Min: int32 := -2147483648; const U32Max: uint32 := 4294967295;'#10 +
+    '  const I64Zero: int64 := 0; const I64Neg1: int64 := -1;'#10 +
+    '  const I64Min: int64 := -9223372036854775808; const U64Max: uint64 := 18446744073709551615;'#10 +
+    '  const F32Sci: float32 := 1.25e-10; const F64Large: float64 := 1.7976931348623157e308;'#10 +
+    '  if ($"{I8Min}" <> ''-128'') or ($"{U8Max}" <> ''255'') then panic(''8-bit display''); end if;'#10 +
+    '  if ($"{I16Min}" <> ''-32768'') or ($"{U16Max}" <> ''65535'') then panic(''16-bit display''); end if;'#10 +
+    '  if ($"{I32Min}" <> ''-2147483648'') or ($"{U32Max}" <> ''4294967295'') then panic(''32-bit display''); end if;'#10 +
+    '  if ($"{I64Zero}" <> ''0'') or ($"{I64Neg1}" <> ''-1'') or ($"{I64Min}" <> ''-9223372036854775808'') or ($"{U64Max}" <> ''18446744073709551615'') then panic(''64-bit display''); end if;'#10 +
+    '  if ($"{F32Sci}" <> ''1.25e-10'') or ($"{F64Large}" <> ''1.7976931348623157e+308'') then panic(''float display''); end if;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  if ''global-conflict'' in Process.Arguments() then'#10 +
+    '    const ReadGlobal: function(): int64 := function(): int64 begin return GlobalNum; end function;'#10 +
+    '    InvokeGlobal(var GlobalNum, ReadGlobal);'#10 +
+    '    return;'#10 +
+    '  end if;'#10 +
+    '  CheckWeakPin(); CheckDictExclusiveGrowth(); CheckForeignPins();'#10 +
+    '  CheckBoundedCpuPool(); CheckGlobalBorrows(); CheckNumbersDisplay();'#10 +
+    '  Console.WriteLn(''regressions-ok'');'#10 +
+    'end; end program;'#10
+  );
+  Harness.Compile(Work.Directory, Source, 'regressions.exe');
+
+  const StressRun: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory,
+    'regressions.exe',
+    [],
+    [
+      'FPAS_NATIVE_ARC_STRESS': '1',
+      'FPAS_NATIVE_ARC_AUDIT': '1',
+      'FPAS_NATIVE_ARC_STATS': '1'
+    ],
+    [],
+    0,
+    'regressions-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', StressRun.Diagnostic);
+
+  Harness.Run(
+    Work.Directory,
+    'regressions.exe',
+    ['global-conflict'],
+    1,
+    '',
+    ['FP5102: Native borrow conflict']
+  );
+end procedure;
+
+// Probe 4: Concurrent NativeAlloc/NativeFree and EndCommit accounting without sampling.
+@Test.Fact
+public procedure ProfileAccountsConcurrentNativeAllocsAndCommitsWithoutSampling();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'profile_conc.fpas';
+  Harness.Write(
+    Work.Directory,
+    Source,
+    'program ProfileConc;'#10 +
+    'uses Std.Crypto.Random as Random;'#10 +
+    'uses Std.Execution.Threads as Threads;'#10 +
+    'type Err = error Failed; end error;'#10 +
+    'begin'#10 +
+    '  const Res: result of (boolean, Err) := Threads.Run('#10 +
+    '    function(Scope: Threads.Scope): result of (boolean, Err) begin'#10 +
+    '      var Handles: array of Threads.Handle of (boolean, Err) := [];'#10 +
+    '      for W: int64 := 0 to 3 do'#10 +
+    '        Handles := Handles + [Threads.Start(Scope, function(): result of (boolean, Err) begin'#10 +
+    '          for I: int64 := 1 to 150 do'#10 +
+    '            if Random.RandomBytes(64).Unwrap().Length() <> 64 then return Ok(false); end if;'#10 +
+    '          end for;'#10 +
+    '          return Ok(true);'#10 +
+    '        end function, Threads.Options(Name := $"w-{W}"))];'#10 +
+    '      end for;'#10 +
+    '      for H: Threads.Handle of (boolean, Err) in Handles do'#10 +
+    '        if Threads.Join(H) <> Some(Ok(true)) then return Ok(false); end if;'#10 +
+    '      end for;'#10 +
+    '      return Ok(true);'#10 +
+    '    end function, 4);'#10 +
+    '  if Res <> Ok(true) then panic(''profile worker failed''); end if;'#10 +
+    'end; end program;'#10
+  );
+  Harness.Compile(Work.Directory, Source, 'profile_conc.exe');
+
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'profile_conc.exe',
+    [],
+    [
+      'FPAS_PROFILE_OUTPUT': 'report.json',
+      'FPAS_NATIVE_ARC_STRESS': '1',
+      'FPAS_NATIVE_ARC_STATS': '1'
+    ],
+    ['FPAS_PROFILE_SAMPLE'],
+    0,
+    ''
+  );
+
+  const Doc: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Work.Directory, 'report.json')).Unwrap()
+  ).Unwrap();
+  Assert.Equal(0, JsonInt(Doc, 'sampling'));
+  Assert.Equal(0, JsonInt(Doc, 'liveHeapBytes'));
+  Assert.Equal(0, JsonInt(Doc, 'liveNativeBytes'));
+  Assert.Equal(JsonInt(Doc, 'nativeAllocations'), JsonInt(Doc, 'nativeFrees'));
+  Assert.IsTrue(JsonInt(Doc, 'arcCommits') > 0);
+  const WallNs: int64 := JsonInt(Doc, 'wallNs');
+  const ActiveNs: int64 := JsonInt(Doc, 'activeNs');
+  const ArcNs: int64 := JsonInt(Doc, 'arcNs');
+  const HostNs: int64 := JsonInt(Doc, 'hostNs');
+  Assert.IsTrue(
+    (WallNs >= 0) and (ActiveNs >= 0) and (ArcNs >= 0) and (HostNs >= 0)
+    and (ActiveNs + ArcNs + HostNs <= WallNs)
+  );
+end procedure;
+
+// Probe 3 & 6 (direct): Host.Requests malformed element decode and Tasks.Cpu.Open width cap.
+@Test.Fact
+@Test.TimeLimit(120000)
+public procedure HostRequestsAndBoundedCpuPoolDirect();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const RuntimeCopy: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), RuntimeCopy).Unwrap();
+  Harness.Write(
+    RuntimeCopy,
+    'direct_probe.fpas',
+    'program DirectProbe;'#10 +
+    'uses Native.Runtime.Addressing as Addressing;'#10 +
+    'uses Native.Runtime.Frames.Roots as Roots;'#10 +
+    'uses Native.Runtime.Host.Requests as Requests;'#10 +
+    'uses Native.Runtime.Objects as Objects;'#10 +
+    'uses Native.Runtime.Tasks.Cpu as Cpu;'#10 +
+    'uses Native.Runtime.Tasks.Execution as Execution;'#10 +
+    'uses Runtime as Rt;'#10 +
+    'uses Runtime.Layout as Layout;'#10 +
+    'uses Runtime.Memory as Mem;'#10 +
+    'uses Std.Execution.Tasks as Tasks;'#10 +
+    'uses Std.Process as Process;'#10 +
+    'type Err = error Failed; end error;'#10 +
+    '@Rt.Routine function Dummy(Arg: uint64): uint64; begin return Arg; end function;'#10 +
+    '@Rt.Routine function CheckCpu(): uint64;'#10 +
+    'begin'#10 +
+    '  const Entry: Mem.Address := Mem.Callback(Dummy);'#10 +
+    '  const Pool4: Mem.Address := Cpu.Open(cast 4 as uint64, Entry);'#10 +
+    '  if (Pool4 = Mem.NullAddress) or (Cpu.Width(Pool4) <> cast 4 as uint64) then return cast 1 as uint64; end if;'#10 +
+    '  Cpu.Close(Pool4);'#10 +
+    '  const Pool2: Mem.Address := Cpu.Open(cast 2 as uint64, Entry);'#10 +
+    '  if (Pool2 = Mem.NullAddress) or (Cpu.Width(Pool2) <> cast 2 as uint64) then return cast 2 as uint64; end if;'#10 +
+    '  var Accepted: uint64 := cast 0 as uint64;'#10 +
+    '  const T0: Mem.Address := Mem.Allocate(cast 2200 as uint64); Mem.Zero(T0, cast 2200 as uint64);'#10 +
+    '  const T1: Mem.Address := Mem.Allocate(cast 2200 as uint64); Mem.Zero(T1, cast 2200 as uint64);'#10 +
+    '  const T2: Mem.Address := Mem.Allocate(cast 2200 as uint64); Mem.Zero(T2, cast 2200 as uint64);'#10 +
+    '  const T3: Mem.Address := Mem.Allocate(cast 2200 as uint64); Mem.Zero(T3, cast 2200 as uint64);'#10 +
+    '  if Cpu.Offer(Pool2, T0) then Accepted := Accepted + cast 1 as uint64; end if;'#10 +
+    '  if Cpu.Offer(Pool2, T1) then Accepted := Accepted + cast 1 as uint64; end if;'#10 +
+    '  if Cpu.Offer(Pool2, T2) then Accepted := Accepted + cast 1 as uint64; end if;'#10 +
+    '  if Cpu.Offer(Pool2, T3) then Accepted := Accepted + cast 1 as uint64; end if;'#10 +
+    '  discard Cpu.Take(Pool2, cast 0 as uint64); discard Cpu.Take(Pool2, cast 1 as uint64);'#10 +
+    '  Mem.Free(T0); Mem.Free(T1); Mem.Free(T2); Mem.Free(T3);'#10 +
+    '  Cpu.Close(Pool2);'#10 +
+    '  return if Accepted = cast 2 as uint64 then cast 0 as uint64 else cast 3 as uint64 end if;'#10 +
+    'end function;'#10 +
+    '@Rt.Routine procedure BadRequest(BadEnv: boolean);'#10 +
+    'begin'#10 +
+    '  const Heap: Mem.Address := Execution.Heap();'#10 +
+    '  const Call: Mem.Address := Mem.Stack(744);'#10 +
+    '  Mem.Zero(Call, Layout.HostCallReply);'#10 +
+    '  Mem.StoreU64(Call, cast 0 as uint64, Layout.HostOpProcessStart);'#10 +
+    '  Mem.StoreU64(Call, Layout.HostCallReply, Layout.HostStatusOk);'#10 +
+    '  const RF: Mem.Address := Mem.Stack(160);'#10 +
+    '  const Slots: Mem.Address := Addressing.At(RF, Layout.FrameSize);'#10 +
+    '  Mem.Zero(RF, cast 160 as uint64);'#10 +
+    '  const Exec: Mem.Address := Execution.Current();'#10 +
+    '  Mem.StoreAddress(RF, Layout.FramePrevious, Mem.LoadAddress(Exec, Layout.ExecutionFrames));'#10 +
+    '  Mem.StoreAddress(RF, Layout.FrameSlots, Slots);'#10 +
+    '  Mem.StoreAddress(RF, Layout.FrameReferences, Mem.Text(#1#1#1#1#1#1));'#10 +
+    '  Mem.StoreU64(RF, Layout.FrameCount, cast 6 as uint64);'#10 +
+    '  Mem.StoreAddress(Exec, Layout.ExecutionFrames, RF);'#10 +
+    '  const Exe: Mem.Address := Objects.Allocate(Layout.KindString, cast 3 as uint64, cast 4 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 0 as uint64, Exe); Mem.Copy(Objects.Fields(Exe), Mem.Text(''cmd''), cast 4 as uint64);'#10 +
+    '  const Dir: Mem.Address := Objects.Allocate(Layout.KindString, cast 1 as uint64, cast 2 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 8 as uint64, Dir); Mem.Copy(Objects.Fields(Dir), Mem.Text(''.''), cast 2 as uint64);'#10 +
+    '  const S: Mem.Address := Objects.Allocate(Layout.KindString, cast 2 as uint64, cast 3 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 16 as uint64, S); Mem.Copy(Objects.Fields(S), Mem.Text(''ok''), cast 3 as uint64);'#10 +
+    '  const NotStr: Mem.Address := Objects.Allocate(Layout.KindArray, cast 1 as uint64, cast 8 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 24 as uint64, NotStr);'#10 +
+    '  const Good: Mem.Address := Objects.Allocate(Layout.KindReferenceArray, cast 1 as uint64, cast 8 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 32 as uint64, Good); Objects.WriteField(Good, cast 0 as uint64, Mem.LoadU64(Slots, cast 16 as uint64));'#10 +
+    '  const Bad: Mem.Address := Objects.Allocate(Layout.KindReferenceArray, cast 2 as uint64, cast 16 as uint64);'#10 +
+    '  Mem.StoreAddress(Slots, cast 40 as uint64, Bad);'#10 +
+    '  Objects.WriteField(Bad, cast 0 as uint64, Mem.LoadU64(Slots, cast 16 as uint64));'#10 +
+    '  Objects.WriteField(Bad, cast 1 as uint64, Mem.LoadU64(Slots, cast 24 as uint64));'#10 +
+    '  const Args: Mem.Address := Mem.Stack(48); Mem.Zero(Args, cast 48 as uint64);'#10 +
+    '  Mem.StoreU64(Args, cast 0 as uint64, Mem.LoadU64(Slots, cast 0 as uint64));'#10 +
+    '  Mem.StoreU64(Args, cast 16 as uint64, Mem.LoadU64(Slots, cast 8 as uint64));'#10 +
+    '  Mem.StoreU64(Args, cast 32 as uint64, cast 1 as uint64);'#10 +
+    '  Mem.StoreU64(Args, cast 8 as uint64, Mem.LoadU64(Slots, if BadEnv then cast 32 as uint64 else cast 40 as uint64 end if));'#10 +
+    '  Mem.StoreU64(Args, cast 24 as uint64, Mem.LoadU64(Slots, if BadEnv then cast 40 as uint64 else cast 32 as uint64 end if));'#10 +
+    '  discard Requests.Prepare(Heap, Call, Layout.HostOpProcessStart, Args);'#10 +
+    '  Requests.Dispose(Call); Roots.Pop(RF);'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  const Cli: array of string := Process.Arguments();'#10 +
+    '  if (''bad-args'' in Cli) or (''bad-env'' in Cli) then'#10 +
+    '    const EnvFlag: boolean := ''bad-env'' in Cli;'#10 +
+    '    discard Tasks.Run(function(Scope: Tasks.Scope): result of (boolean, Err) begin'#10 +
+    '      discard Tasks.Join(Tasks.Start(Scope, function(): result of (boolean, Err) begin'#10 +
+    '        BadRequest(EnvFlag); return Ok(true);'#10 +
+    '      end function));'#10 +
+    '      return Ok(true);'#10 +
+    '    end function, 1);'#10 +
+    '    return;'#10 +
+    '  end if;'#10 +
+    '  if CheckCpu() <> cast 0 as uint64 then panic(''cpu width exceeded''); end if;'#10 +
+    'end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    RuntimeCopy,
+    [
+      'build', '--runtime-root=.', '--runtime-cache-dir=../rtcache',
+      'direct_probe.fpas', Harness.Join(Work.Directory, 'direct_probe.exe')
+    ],
+    0
+  );
+  Harness.Run(Work.Directory, 'direct_probe.exe', [], 0, '', []);
+
+  for Mode: string in ['bad-args', 'bad-env'] do
+    const ReportName: string := Mode + '.json';
+    const Failed: Harness.Execution := Harness.RunWithEnv(
+      Work.Directory,
+      'direct_probe.exe',
+      [Mode],
+      [
+        'FPAS_PROFILE_OUTPUT': ReportName,
+        'FPAS_NATIVE_ARC_STRESS': '1',
+        'FPAS_NATIVE_ARC_AUDIT': '1',
+        'FPAS_NATIVE_ARC_STATS': '1'
+      ],
+      [],
+      1,
+      ''
+    );
+    Assert.ContainsText('Invalid native string concatenation', Failed.Diagnostic);
+    Assert.ContainsText(' live=0 ', Failed.Diagnostic);
+    const Doc: Json.JsonDocument := Json.Parse(
+      File.ReadBytes(Harness.Join(Work.Directory, ReportName)).Unwrap()
+    ).Unwrap();
+    Assert.Equal(0, JsonInt(Doc, 'liveNativeBytes'));
+    Assert.Equal(0, JsonInt(Doc, 'liveHeapBytes'));
+  end for;
+end procedure;
+
+end unit;
+

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+// [Documentation](../../../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-file-handles)
 
 unit Native.Runtime.Host.Filesystem.Handles.Root;
 

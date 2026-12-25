@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/cli.md#structured-output)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/cli.md#structured-output)
 
 unit Tests.Fpas.Compiler.Conformance.Cli.OutputMode;
 

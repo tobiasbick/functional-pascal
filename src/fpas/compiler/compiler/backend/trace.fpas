@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#native-symbol-trace)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-backend.md#native-symbol-trace)
 
 unit Compiler.Backend.Trace;
 

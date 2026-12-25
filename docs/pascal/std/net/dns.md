@@ -15,7 +15,7 @@ Cancelling a [task](../execution/tasks.md) stops its wait. The worker can finish
 On Linux and Windows, up to 32 system lookups can run at once. A further request returns `DnsError.Limit`.
 A cancelled or expired lookup keeps its slot until the worker finishes. The runtime discards its result.
 File tasks use a separate budget of 32 jobs. Timers and socket readiness can progress while both kinds of work run.
-See [resolver ownership](../../program-structure/native-tcp.md#system-resolver).
+See [resolver ownership](../../program-structure/runtime/native-tcp.md#system-resolver).
 
 | Error | Meaning |
 | --- | --- |
@@ -53,4 +53,4 @@ and use the returned addresses with TCP and UDP.
 [Source](../../../../src/fpas/std/net/dns.fpas) ·
 [Tests](../../../../tests/fpas/std/net/dns.fpas) ·
 [Sockets](sockets.md) ·
-[System resolver](../../program-structure/native-tcp.md#system-resolver)
+[System resolver](../../program-structure/runtime/native-tcp.md#system-resolver)

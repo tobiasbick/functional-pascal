@@ -24,17 +24,17 @@ Report problems in the language, syntax, semantics, compiler, standard library o
 - Keep sample applications in `apps/`, runnable examples in `examples/`, benchmarks in `benchmarks/`, helper tools in `tools/`, CMake modules in `cmake/`, and documentation in `docs/`.
 - Keep each application portable. Its workspace, tests, assets and documentation must work with an installed SDK outside this checkout. Keep application paths out of compiler code, SDK builds, tests and handbook pages.
 - Use `Std.Ui.Mvu` for interactive applications. Group each feature's model, update, view and tests by feature. Keep navigation and shared state in the application shell. Use `Std.Ui.Gui` or `Std.Ui.Tui` for widgets.
-- Use the [compiler source map](docs/pascal/program-structure/compiler-source.md) to find the owner of a compiler change.
+- Use the [compiler source map](docs/pascal/program-structure/build/compiler-source.md) to find the owner of a compiler change.
 
 ## Bootstrapping
 
 - Put all language checks in the shared parser and semantic driver. Record resolved types, calls, argument slots and other decisions there. Pass only a checked target to lowering. Lowering, image generation, SSA and backends must never issue language diagnostics. Report broken lowering invariants as `FP9001`. Test each rule with matching `check` and `build` failures and a successful build. Include cached checks.
 - Build the compiler and runtime from source, keep compiler IR in memory, and build and run native executables.
-- The C compiler serves only to bootstrap FPAS. Its parser must accept the full FPAS syntax, while code generation for non-bootstrap features lives in the FPAS compiler; the FPAS compiler can optimize independently and emit different bytes. See [bootstrap language support](docs/pascal/program-structure/bootstrap-source.md).
-- Build in `.bootstrap/` on x86-64 Linux, WSL, or x86-64 Windows with MSVC. The build publishes the SDK to `bin/` (`fpas` or `fpas.exe`, `std/`, `runtime/`, `docs/`, `cui.dll` or `libcui.so`, and `LICENSE/`). Treat `.bootstrap/` and `bin/` as build outputs. See[Bootstrap](docs/pascal/program-structure/bootstrap.md) for `verify quick`, `verify full`, and CMake commands.
+- The C compiler serves only to bootstrap FPAS. Its parser must accept the full FPAS syntax, while code generation for non-bootstrap features lives in the FPAS compiler; the FPAS compiler can optimize independently and emit different bytes. See [bootstrap language support](docs/pascal/program-structure/build/bootstrap-source.md).
+- Build in `.bootstrap/` on x86-64 Linux, WSL, or x86-64 Windows with MSVC. The build publishes the SDK to `bin/` (`fpas` or `fpas.exe`, `std/`, `runtime/`, `docs/`, `cui.dll` or `libcui.so`, and `LICENSE/`). Treat `.bootstrap/` and `bin/` as build outputs. See[Bootstrap](docs/pascal/program-structure/build/bootstrap.md) for `verify quick`, `verify full`, and CMake commands.
 - On WSL, choose any checkout directory on the distribution's Linux filesystem. Keep `.bootstrap/` on that filesystem and use Linux tools. On Windows, use Windows tools on the Windows filesystem.
 - The published compiler loads its sibling `std/` directory. Override roots with `--std-root DIR` and `--runtime-root DIR`, and inspect both with `fpas env`.
-- Keep frame layout, object layout, and raw memory aligned across the FPAS compiler, IR verifier, emitter, and `src/bootstrap/runtime/` in the same change. Read [Frame and object layout](docs/pascal/program-structure/native-compiler.md#frame-and-object-layout) and [Runtime routines](docs/pascal/program-structure/compiler-ir.md#runtime-routines).
+- Keep frame layout, object layout, and raw memory aligned across the FPAS compiler, IR verifier, emitter, and `src/bootstrap/runtime/` in the same change. Read [Frame and object layout](docs/pascal/program-structure/compiler/native-compiler.md#frame-and-object-layout) and [Runtime routines](docs/pascal/program-structure/compiler/compiler-ir.md#runtime-routines).
 
 ## Third-party DLLs
 
@@ -54,7 +54,7 @@ Report problems in the language, syntax, semantics, compiler, standard library o
 - Write code comments in English. Use `fpas-docs-ste` when creating, editing, or reviewing Markdown files.
 - Put a relative Markdown link labeled `Documentation` in the first comment of each new or changed first-party source file (including examples, tests, and build scripts; keep a required shebang first; in FPAS, leave one blank line before declaration comments), and link each exact source file from its owning Markdown page. Update both links when adding, moving, or repurposing a file.
 - Document each public type, routine, and member in source with its purpose, parameters, type parameters, and return value.
-- Keep the [agent reference](docs/pascal/agents/README.md), [tooling reference](docs/pascal/agents/tooling.md), and [CLI reference](docs/pascal/program-structure/cli.md) current.
+- Keep the [agent reference](docs/pascal/agents/README.md), [tooling reference](docs/pascal/agents/tooling.md), and [CLI reference](docs/pascal/program-structure/cli/cli.md) current.
 
 ### FPas do's
 
@@ -77,4 +77,4 @@ Report problems in the language, syntax, semantics, compiler, standard library o
 
 - Write helper scripts and tests in FPAS. Use Python, JavaScript, or shell only for gaps in [dogfooding gaps](docs/future/dogfooding-gaps.md). See the [Pascal handbook](docs/pascal/README.md) for the language and built-in units.
 - On Linux, run `bin/fpas build source.fpas ./output` and `./output`. On Windows, run `bin/fpas.exe build source.fpas ./output.exe` and `./output.exe`. Diagnostics report `Path:Line:Column:`.
-- Check the workspace with `bin/fpas check fpas.workspace`. Split large programs into units; see [units](docs/pascal/program-structure/units.md) and [projects](docs/pascal/program-structure/projects.md).
+- Check the workspace with `bin/fpas check fpas.workspace`. Split large programs into units; see [units](docs/pascal/program-structure/projects/units.md) and [projects](docs/pascal/program-structure/projects/projects.md).

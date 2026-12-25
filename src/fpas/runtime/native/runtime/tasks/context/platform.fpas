@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Context.Platform;
 
@@ -7,7 +7,9 @@ uses Native.Runtime.Output as Output;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
+#if target.os <> 'windows'
+uses Native.Runtime.Abi.Raw as Raw;
+#endif
 @Rt.Routine
 function Allocate(Bytes: uint64): Mem.Address;
 begin
@@ -173,9 +175,6 @@ function Protect(
 function UnmapMemory(Base: Mem.Address; Bytes: uint64): int32 external LibC name 'munmap';
 
 @Rt.Routine
-procedure Abort() external LibC name 'abort';
-
-@Rt.Routine
 procedure Unmap(Mapping: Mem.Address; Extent: uint64);
 begin
   if UnmapMemory(Mapping, Extent) <> cast 0 as int32 then
@@ -183,7 +182,7 @@ begin
       Mem.Text('fpas-native: could not unmap a native task stack'#10),
       cast 49 as uint64
     );
-    Abort();
+    Raw.Abort();
   end if;
 end procedure;
 
@@ -267,7 +266,7 @@ begin
       Mem.Text('fpas-native: could not switch task context'#10),
       cast 43 as uint64
     );
-    Abort();
+    Raw.Abort();
   end if;
 end procedure;
 

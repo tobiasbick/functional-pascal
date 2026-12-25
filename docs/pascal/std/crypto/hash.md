@@ -40,4 +40,4 @@ a million-byte input. They also check file errors.
 
 [Source](../../../../src/fpas/std/crypto/hash.fpas) ·
 [Tests](../../../../tests/fpas/std/crypto/hash.fpas) ·
-[Runtime digests](../../program-structure/runtime-support.md#content-digests)
+[Runtime digests](../../program-structure/runtime/runtime-support.md#content-digests)

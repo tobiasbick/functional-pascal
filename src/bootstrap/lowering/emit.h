@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#lowering) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#lowering) */
 
 #ifndef FPAS_BOOTSTRAP_EMIT_H
 #define FPAS_BOOTSTRAP_EMIT_H

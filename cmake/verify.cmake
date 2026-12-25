@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/build-source.md#build-configuration)
+# [Documentation](../docs/pascal/program-structure/build/build-source.md#build-configuration)
 
 # Build the bootstrap chain and optionally run its C tests.
 cmake_minimum_required(VERSION 3.20)

@@ -43,4 +43,4 @@ The tests check the length of successful results and invalid counts.
 
 [Source](../../../../src/fpas/std/crypto/random.fpas) ·
 [Tests](../../../../tests/fpas/std/crypto/random.fpas) ·
-[Runtime generator](../../program-structure/runtime-support.md#secure-random-bytes)
+[Runtime generator](../../program-structure/runtime/runtime-support.md#secure-random-bytes)

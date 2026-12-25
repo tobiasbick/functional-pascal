@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-process.md)
+// [Documentation](../../../../../docs/pascal/program-structure/runtime/native-process.md)
 
 unit Native.Runtime.Process;
 
@@ -139,12 +139,7 @@ begin
     const Bytes: Mem.Address := Mem.LoadAddress(Values, Index * Layout.WordSize);
     const Size: uint64 := Text.TextLength(Bytes);
     if not Utf8.Valid(Bytes, Size) then
-      discard Mem.Service(
-        cast 29 as uint64,
-        cast 0 as uint64,
-        Mem.AddressBits(Mem.Text('Program arguments must be valid UTF-8')),
-        cast 0 as uint64
-      );
+      Messages.Fail(Mem.Text('Program arguments must be valid UTF-8'));
     end if;
     const Value: uint64 := Mem.Service(
       cast 4 as uint64,
@@ -349,12 +344,7 @@ begin
       Objects.ReadField(Objects.Get(Heap, Value), cast 0 as uint64)
     end if;
     if Objects.Kind(Objects.Get(Heap, Message)) <> Layout.KindString then
-      discard Mem.Service(
-        cast 29 as uint64,
-        cast 0 as uint64,
-        Mem.AddressBits(Mem.Text('Expected a native failure message')),
-        cast 0 as uint64
-      );
+      Messages.Fail(Mem.Text('Expected a native failure message'));
       return;
     end if;
   end if;

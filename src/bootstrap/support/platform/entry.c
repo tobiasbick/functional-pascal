@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/runtime-support.md) */
+/* [Documentation](../../../../docs/pascal/program-structure/runtime/runtime-support.md) */
 
 #include "platform/entry.h"
 

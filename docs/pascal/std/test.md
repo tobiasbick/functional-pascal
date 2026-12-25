@@ -3,9 +3,9 @@
 Import `uses Std.Test as Test;`. Put annotations on non-generic routines in the
 test project's own units. `Std.Test` discovers private and public tests through
 [`Std.Reflection`](reflection.md). Run the discovered cases with
-[`fpas test`](../program-structure/testing.md). Check values with
+[`fpas test`](../program-structure/cli/testing.md). Check values with
 [`Std.Test.Assert`](test/assert.md). Drive interactive executables with
-[`Std.Test.Terminal`](../program-structure/terminal-testing.md). Use
+[`Std.Test.Terminal`](../program-structure/cli/terminal-testing.md). Use
 [`Std.Test.Gui`](ui/gui/host.md#verification) to draw views inside an active CUI test frame.
 
 ```pascal test

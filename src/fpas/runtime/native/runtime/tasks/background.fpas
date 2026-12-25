@@ -1,8 +1,9 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#independent-task-scopes)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#independent-task-scopes)
 
 unit Native.Runtime.Tasks.Background;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Heap.Local as Local;
 uses Native.Runtime.Heap.Policy as Policy;
 uses Native.Runtime.Host.Events as Events;
@@ -18,17 +19,6 @@ uses Native.Runtime.Tasks.Wakeup as Wakeup;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
 
 @Rt.Routine
 procedure Interrupt(Group: Mem.Address);
@@ -195,19 +185,19 @@ begin
   discard Execution.TakeDeadlock();
   // Publish one completion queue before the body and carriers can both start an I/O wait.
   if not Wakeup.Open() or (Events.Open() = Mem.NullAddress) then
-    Fail(Mem.Text('Could not initialize an independent task scope'));
+    Messages.Fail(Mem.Text('Could not initialize an independent task scope'));
     return;
   end if;
   const Monitor: Mem.Address := Execution.Monitor();
   const Gate: Mem.Address := Threads.Open(Monitor <> Mem.NullAddress, true);
   if Gate = Mem.NullAddress then
-    Fail(Mem.Text('Could not initialize an independent task scope'));
+    Messages.Fail(Mem.Text('Could not initialize an independent task scope'));
     return;
   end if;
   const Startup: Mem.Address := Sync.Open(cast 1 as uint64);
   if Startup = Mem.NullAddress then
     Threads.Close(Gate);
-    Fail(Mem.Text('Could not initialize an independent task scope'));
+    Messages.Fail(Mem.Text('Could not initialize an independent task scope'));
     return;
   end if;
 
@@ -258,7 +248,7 @@ begin
   Threads.Close(Gate);
   Profile.ResumeThread(Monitor, Execution.Root());
   if not Success then
-    Fail(Mem.Text('Could not start an independent task scope'));
+    Messages.Fail(Mem.Text('Could not start an independent task scope'));
   end if;
 end procedure;
 

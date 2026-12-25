@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#source)
 
 unit Compiler.Source.Files.Fingerprints;
 

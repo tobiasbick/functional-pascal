@@ -26,7 +26,7 @@ Use process operations outside [contracts](../language/functions/contracts.md).
 Ctrl+C, `SIGTERM`, and a closed console cancel the program at its next host
 call or task poll. Scoped resources are released before the process exits
 with the termination status. A second request exits at once. See
-[termination requests](../program-structure/native-process.md#termination-requests).
+[termination requests](../program-structure/runtime/native-process.md#termination-requests).
 
 Use [Std.Process.CommandLine](process/commandline.md) to parse the argument list and
 generate command help.

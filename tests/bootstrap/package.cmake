@@ -1,4 +1,4 @@
-# [Documentation](../../docs/pascal/program-structure/distribution.md#release-archives)
+# [Documentation](../../docs/pascal/program-structure/build/distribution.md#release-archives)
 
 cmake_minimum_required(VERSION 3.20)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/package.cmake")

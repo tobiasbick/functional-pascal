@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/cli.md#project-checks)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/cli.md#project-checks)
 
 unit Compiler.Cli.Commands.ProjectCheck;
 

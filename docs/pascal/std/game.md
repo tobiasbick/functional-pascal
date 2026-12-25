@@ -216,7 +216,7 @@ A failed step or timed pass leaves the session unchanged.
 ## Run the replay example
 
 Copy [replay.fpas](../../../examples/std/game/replay.fpas) into an empty directory.
-With the [SDK](../program-structure/distribution.md) on your path, run the example.
+With the [SDK](../program-structure/build/distribution.md) on your path, run the example.
 
 ```sh
 fpas run replay.fpas

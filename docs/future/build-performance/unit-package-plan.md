@@ -2,7 +2,7 @@
 
 This proposal describes a step-by-step path toward a Turbo Pascal / Free Pascal style unit format (`.fpunit`) and library archive (`.fplib`).
 Use [Build performance overhaul](README.md) for the measured baseline and blockers.
-Use [Unit objects](../../pascal/program-structure/unit-objects.md), [Runtime archive](../../pascal/program-structure/runtime-archive.md), and [Build caches](../../pascal/program-structure/cache.md) for implemented behavior.
+Use [Unit format](../../pascal/program-structure/build/unit-format.md), [Unit objects](../../pascal/program-structure/build/unit-objects.md), [Runtime archive](../../pascal/program-structure/build/runtime-archive.md), and [Build caches](../../pascal/program-structure/cli/cache.md) for implemented behavior.
 
 ## Current status
 
@@ -22,10 +22,10 @@ Implemented on `main` through Step 6c (`73df17a0a`):
 | `fpas.fpasproj` cold to empty cache | `42,842 ms` | **`30,035 ms`** | **`-29.9%`** | `< 8,000 ms` |
 | `fpas check fpas.workspace` (57 projects, cold) | `54,688 ms` | **`29,703 ms`** | **`-45.7%`** | — |
 
-## Why evaluate a unified unit format
+## Motivation (before `.fpunit` and `.fplib`)
 
-FPAS already ships prebuilt standard-library files (`std.index`, `std.units`, `<target>.fpstd`, and `runtime/<target>.fpar`).
-Local caching splits each unit across three separate files: `.unit-1`, `.body-1`, and `.fpobj`.
+Before this plan, FPAS shipped separate prebuilt standard-library files (`std.index`, `std.units`, `<target>.fpstd`, and `runtime/<target>.fpar`).
+Local caching split each unit across three separate files: `.unit-1`, `.body-1`, and `.fpobj`.
 
 A unified format can solve two specific problems shown in [Build performance overhaul](README.md):
 
@@ -119,7 +119,7 @@ Define the invalidation contract for development builds before freezing the file
 
 ## Step 2: Design the `.fpunit` format and `.fplib` container
 
-See [Binary format for `.fpunit` and `.fplib`](unit-format.md) for the exact headers, section table, embedded archive layout, validation rules, and file replacement mapping.
+See [Binary format for `.fpunit` and `.fplib`](../../pascal/program-structure/build/unit-format.md) for the implemented headers, section table, embedded archive layout, and validation rules.
 
 Reuse the existing data structures in [stdunits.fpas](../../../src/fpas/compiler/compiler/workspace/stdunits.fpas) and [unitobject.fpas](../../../src/fpas/compiler/compiler/ssa/unitobject.fpas) instead of inventing unrelated encodings.
 
@@ -226,8 +226,8 @@ Next slices: **Step 4b** (write local `.unit-1` + `.body-1` as one `.fpunit` in 
 ### Step 4c status (single `.fpunit` per local unit, `objects/` retired)
 
 - Stored `SectionCode` inside each local unit's `.fpunit` package in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) (preserving existing header and sections on update) and preserved existing `SectionCode` during flow-summary saves in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas).
-- Updated [unitcache.fpas](../../../tests/fpas/compiler/conformance/build/unitcache.fpas) and [cache.md](../../pascal/program-structure/cache.md) to reflect the single-file cache without `objects/`.
-- Published `bin/fpas.exe` (SHA-256 `6b744ec84a132b4e1d23ce50bf337904be4368adc70c591e98c7068993afaa8a`) and `bin/std/std.fplib` via `verify.cmd quick` (`57/57` checked in `29,922 ms`, down from `54,688 ms`).
+- Updated [unitcache.fpas](../../../tests/fpas/compiler/conformance/build/unitcache.fpas) and [cache.md](../../pascal/program-structure/cli/cache.md) to reflect the single-file cache without `objects/`.
+- Published `bin/fpas.exe` (SHA-256 `6b744ec84a132b4e1d23ce50bf337904be4368adc70c591e98c7068993afaa8a`) and `bin/std/std.fplib` with `verify.cmd quick` (`57/57` checked in `29,922 ms`, down from `54,688 ms`).
 
 | Metric | Step 0 baseline | Step 4c (1 `.fpunit` + `std.fplib` + `WriteBytes`) | Change |
 | --- | ---: | ---: | ---: |
@@ -244,7 +244,7 @@ Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`).
 
 - Added `FpUnit.OpenHeader` in [fpunit.fpas](../../../src/fpas/compiler/compiler/workspace/fpunit.fpas) and switched `LoadLocalBundle` in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) to skip re-checksumming untouched `SectionBody` bytes (`UnitObject.Decode` validates `SectionCode`'s own checksum).
 - Skipped empty `array.CreateFilled(0, '')` allocations in `ObjectLink.RoutineDeps` ([link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas)).
-- Published `bin/fpas.exe` (SHA-256 `c050a4afa7a001a4ec119dc583d66dea49abf0140aa65a5d1bd46d77f76ec485`) via `verify.cmd quick` (`57/57` checked).
+- Published `bin/fpas.exe` (SHA-256 `c050a4afa7a001a4ec119dc583d66dea49abf0140aa65a5d1bd46d77f76ec485`) with `verify.cmd quick` (`57/57` checked).
 - Measured with the published compiler:
   - `apps/gui-gallery`: warm **`5,369 ms`** (Step 0 `8,139 ms`, **`-34.0%`**), cold `18,691 ms` (Step 0 `31,064 ms`, **`-39.8%`**).
   - `fpas.fpasproj`: cold **`29,605 ms`** (Step 0 `42,842 ms`, **`-30.9%`**), warm `8,742 ms` (Step 0 `8,989 ms`).
@@ -257,7 +257,7 @@ Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`).
 - Computed `CodeStamp` in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) from `SourceDigest`, `Dependencies`, and imported `ExportCodeDigest` values (`InterfaceHash` when an import exports no generics, `ValidationStamp` when an import exports a generic routine or generic record method).
 - Switched local `.fpunit` `SectionCode` keying in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) from `ValidationStamp` to `CodeStamp` (transitive `Host I/O` and `ContractIo` checks still use `ValidationStamp`).
 - Strengthened `ReusesDevUnitObjectsAndInvalidatesOnBodyEdit` in [unitcache.fpas](../../../tests/fpas/compiler/conformance/build/unitcache.fpas) to assert `"event":"native.routine.reused","command":"build","name":"Consumer.Read"` after editing `Lib`'s private body.
-- Published `bin/fpas.exe` (SHA-256 `f56b1f9aa8ff7d24e746754516b402cb190d3b261743eaa23bfbe172b9f4e09e`) via `verify.cmd quick` (`57/57` checked in `29,906 ms`).
+- Published `bin/fpas.exe` (SHA-256 `f56b1f9aa8ff7d24e746754516b402cb190d3b261743eaa23bfbe172b9f4e09e`) with `verify.cmd quick` (`57/57` checked in `29,906 ms`).
 - Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`, including `UpdatesTransitiveEffectsWithoutCheckingTheConsumerBody`).
 
 ### Step 5b status (warm `Prebuilt` profile breakdown)
@@ -287,8 +287,8 @@ Key conclusion:
 
 - Added `BuildWithDigest` in [stdunits.fpas](../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) and [stdarchive.fpas](../../../src/fpas/compiler/compiler/output/stdarchive.fpas) so [stdlib.fpas](../../../src/fpas/compiler/compiler/output/stdlib.fpas) builds `std.fplib` directly from `std/` sources in one `fpas runtime std-lib` invocation.
 - Updated [bootstrap.cmake](../../../cmake/bootstrap.cmake) to remove `std.index`, `std.units`, and `<target>.fpstd` from `bin/std/` and ship only `std/std.fplib` (`28,143,420` bytes instead of ~`56 MB` across four files).
-- Updated [unit-objects.md](../../pascal/program-structure/unit-objects.md), [bootstrap.md](../../pascal/program-structure/bootstrap.md), [sdkcache.fpas](../../../tests/fpas/compiler/conformance/build/sdkcache.fpas), and [installedsdk.fpas](../../../tests/native/toolchain/installedsdk.fpas).
-- Published `bin/fpas.exe` (SHA-256 `96c0f5337f112407c76118a72a5e23862908463ee56dbca50bb4028ddb2388e5`) via `verify.cmd quick` (`57/57` checked).
+- Updated [unit-objects.md](../../pascal/program-structure/build/unit-objects.md), [bootstrap.md](../../pascal/program-structure/build/bootstrap.md), [sdkcache.fpas](../../../tests/fpas/compiler/conformance/build/sdkcache.fpas), and [installedsdk.fpas](../../../tests/native/toolchain/installedsdk.fpas).
+- Published `bin/fpas.exe` (SHA-256 `96c0f5337f112407c76118a72a5e23862908463ee56dbca50bb4028ddb2388e5`) with `verify.cmd quick` (`57/57` checked).
 
 ### Step 6a status (parallel-mode-aware prebuilt matching in lowering and `ObjectLink`)
 
@@ -299,7 +299,7 @@ Changes:
 - Added `HasParallel` on `Model.UnitSemantics` ([model.fpas](../../../src/fpas/compiler/compiler/semantic/model.fpas)) and cached it in the interface summary ([summary.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache/summary.fpas), `PayloadVersion` `'18'` in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas), populated in [stdunits.fpas](../../../src/fpas/compiler/compiler/analysis/stdunits.fpas)).
 - Matched `FlagSerialOnly` in serial programs and `FlagNoTailCalls` in parallel programs inside `IndexBundle`, `MatchRoutineObject`, and `SaveMissingUnits` in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas).
 - Selected the mode-matching copy of duplicate generic routines (`g:`) inside `ObjectLink.IndexProgram` ([link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas)) and propagated `FlagNoTailCalls` to `ParallelWork` in [reachability.fpas](../../../src/fpas/compiler/compiler/backend/reachability.fpas).
-- Published `bin/fpas.exe` (SHA-256 `ace56d94f34eee2e19199cc6894b6539970e96f04e9dd12c29a0361874ad0a88`) via `verify.cmd quick` (`57/57` checked).
+- Published `bin/fpas.exe` (SHA-256 `ace56d94f34eee2e19199cc6894b6539970e96f04e9dd12c29a0361874ad0a88`) with `verify.cmd quick` (`57/57` checked).
 
 Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed to bypass the build receipt):
 
@@ -318,8 +318,8 @@ Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/
 - Replaced per-relocation heap-allocated `LinkEntry` records on `UnitObject.RoutineObject.Links` with a flat unboxed `array of int64` (`Site`, `Kind`, `Ref` triples) across [unitobject.fpas](../../../src/fpas/compiler/compiler/ssa/unitobject.fpas), [builder.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/builder.fpas), and [link.fpas](../../../src/fpas/compiler/compiler/backend/x64/object/link.fpas) without changing the wire format.
 - Retained verified `SectionCode` slices in memory during `Analysis.CheckNativeTarget` ([fpunit.fpas](../../../src/fpas/compiler/compiler/workspace/fpunit.fpas), [analysis.fpas](../../../src/fpas/compiler/compiler/analysis.fpas), [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas), [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas)) so dev codegen skips a second disk read per local `.fpunit` while `fpas check` retains nothing.
 - Narrowed fallback bundle loading in `LookupPrebuilt` ([objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas)) by skipping uncached iterator cursor helpers, checking the generic's declaring unit first, and skipping `AllStandardLoaded` when a `g:Std.*` specialization references a non-`Std.` type argument.
-- Cached canonical generic routine keys per slot, fast-pathed routines without local helpers or outgoing calls, and resolved `g:array.createfilled` / `g:array.generate` via `ArrayFactories.Wrapper` in [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas).
-- Published `bin/fpas.exe` (SHA-256 `92559c4db9ca5548452695eb380b3c09e6b3792e6d327d14bc9a08aee57aaa5e`) via `verify.cmd quick` (`57/57` checked).
+- Cached canonical generic routine keys per slot, fast-pathed routines without local helpers or outgoing calls, and resolved `g:array.createfilled` / `g:array.generate` through `ArrayFactories.Wrapper` in [prebuilt.fpas](../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas).
+- Published `bin/fpas.exe` (SHA-256 `92559c4db9ca5548452695eb380b3c09e6b3792e6d327d14bc9a08aee57aaa5e`) with `verify.cmd quick` (`57/57` checked).
 
 Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed):
 
@@ -341,7 +341,7 @@ Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/
 - Skipped empty `dict` and `ArrayList` allocations in `Symbols.Read` and `ReadSequence` ([symbols.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache/symbols.fpas)).
 - Added integer-keyed `NominalPlain` and scalar fast paths in `Types.Intern` ([types.fpas](../../../src/fpas/compiler/compiler/semantic/types.fpas)).
 - Replaced quadratic `State.Units := State.Units + [Item]` in [sources.fpas](../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) and `Slots := Slots + ...` in [declarations.fpas](../../../src/fpas/compiler/compiler/lowering/declarations.fpas) with `ArrayList.Buffer`.
-- Published `bin/fpas.exe` (SHA-256 `c4c021f69ce2047e3c2521f482ea16bacc453d3d1f9bd8210775181977da3c85`) via `verify.cmd quick` (`57/57` checked in `29,703 ms`, down from `54,688 ms` Step 0 baseline, `-45.7%`).
+- Published `bin/fpas.exe` (SHA-256 `c4c021f69ce2047e3c2521f482ea16bacc453d3d1f9bd8210775181977da3c85`) with `verify.cmd quick` (`57/57` checked in `29,703 ms`, down from `54,688 ms` Step 0 baseline, `-45.7%`).
 
 Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed):
 
@@ -357,7 +357,7 @@ Measured with the published compiler in isolated `--cache-dir` directories (warm
 
 Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
 
-## Step 5: Re-evaluate frontend and ARC costs
+## Next architectural tracks
 
 After Steps 3 through 6c, compare the remaining warm `--progress=jsonl` breakdown against the targets in [Build performance overhaul](README.md) (`< 2.0 s` warm, `< 8.0 s` cold):
 
@@ -369,7 +369,7 @@ After Steps 3 through 6c, compare the remaining warm `--progress=jsonl` breakdow
 | `finish` (`Prebuilt` + `Specs` + `Deferred`) | `1,250 ms` | `1,734 ms` |
 | `emit + link + pe_write` | `859 ms` | `984 ms` |
 
-Local bottlenecks are now exhausted.
+Local bottlenecks are exhausted.
 Closing the remaining gap to `< 2.0 s` warm and `< 8.0 s` cold requires one or both architectural tracks:
 
 1. **Compact compiler allocation (cold and warm):** Flatten hot compiler record tables (`Syntax.Pool` / `Nodes.Node` and `Ssa.Instruction`) into parallel unboxed scalar arrays, or add value-type records / arena allocation to cut managed allocations and the `16.5 percent` ARC share.

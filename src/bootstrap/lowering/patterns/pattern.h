@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/bootstrap-source.md#pattern-matching) */
+/* [Documentation](../../../../docs/pascal/program-structure/build/bootstrap-source.md#pattern-matching) */
 
 #ifndef FPAS_BOOTSTRAP_PATTERN_H
 #define FPAS_BOOTSTRAP_PATTERN_H

@@ -6,10 +6,10 @@ Start with [Hello world](hello-world.md) to build your first native program.
 ## Core properties
 
 - **Self-hosted compiler** — The [compiler entry point](../../../src/fpas/compiler/fpas.fpas) is written in FPAS.
-  The [bootstrap](../program-structure/bootstrap.md) builds it from source.
+  The [bootstrap](../program-structure/build/bootstrap.md) builds it from source.
 - **Native executable** — The compiler writes ELF on Linux and PE32+ on Windows.
   The embedded runtime checks arithmetic and tracks ownership. It schedules
-  dependency graphs and task batches. [Native targets](../program-structure/native-targets.md)
+  dependency graphs and task batches. [Native targets](../program-structure/projects/native-targets.md)
 - **Values** — Changing a writable binding preserves earlier copies of a non-owning value.
   Pass a [`var` argument](../language/functions/var-parameters.md) to give a routine exclusive write access.
 - **Resources** — A [`using const` binding](../language/error-handling/resources.md) owns a resource.

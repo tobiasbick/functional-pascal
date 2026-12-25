@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-compiler.md) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md) */
 
 #ifndef FPAS_CODEGEN_IMAGE_H
 #define FPAS_CODEGEN_IMAGE_H

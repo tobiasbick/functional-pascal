@@ -1,4 +1,4 @@
-/* [Documentation](../../../../../docs/pascal/program-structure/runtime-support.md) */
+/* [Documentation](../../../../../docs/pascal/program-structure/runtime/runtime-support.md) */
 
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE

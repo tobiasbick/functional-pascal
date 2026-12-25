@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md#widget-coverage)
+// [Documentation](../../../../../docs/pascal/program-structure/build/documentation-examples.md#widget-coverage)
 
 unit Tests.Fpas.Compiler.Conformance.Documentation.Widgets;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-debugger.md)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-debugger.md)
 
 unit Native.Runtime.Debugger;
 
@@ -9,6 +9,7 @@ uses Native.Runtime.Debugger.Commands as Commands;
 uses Native.Runtime.Debugger.Events as Events;
 uses Native.Runtime.Debugger.Stack as Stack;
 uses Native.Runtime.Debugger.Streams as Streams;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Environment as Environment;
 uses Native.Runtime.FrameLocation as Trace;
 uses Native.Runtime.Json as Json;
@@ -80,12 +81,7 @@ begin
   const Frames: Mem.Address := Addressing.At(Session, Layout.DebugStack);
   const Count: uint64 := Stack.Collect(Execution, Frames);
   if Count = cast 0 as uint64 then
-    discard Mem.Service(
-      cast 29 as uint64,
-      cast 0 as uint64,
-      Mem.AddressBits(Mem.Text('No active debugger frame')),
-      cast 0 as uint64
-    );
+    Messages.Fail(Mem.Text('No active debugger frame'));
     return;
   end if;
 
@@ -338,13 +334,7 @@ begin
     Run(ExecutionState.Heap(), cast 1 as uint64, Mem.NullAddress)
   );
   if Session = Mem.NullAddress then
-    const Message: Mem.Address := Mem.Text('Cannot open debugger commands and events');
-    discard Mem.Service(
-      cast 29 as uint64,
-      cast 0 as uint64,
-      Mem.AddressBits(Message),
-      cast 0 as uint64
-    );
+    Messages.Fail(Mem.Text('Cannot open debugger commands and events'));
   end if;
 
   Mem.StoreAddress(SessionCell(), cast 0 as uint64, Session);

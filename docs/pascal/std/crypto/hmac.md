@@ -51,5 +51,5 @@ The consumer defines the signature format, timestamp policy and replay check.
 ## Source and tests
 
 - [Authentication routines](../../../../src/fpas/std/crypto/hmac.fpas)
-- [Incremental SHA-256](../../program-structure/runtime-support.md#content-digests)
+- [Incremental SHA-256](../../program-structure/runtime/runtime-support.md#content-digests)
 - [Vectors and rejection tests](../../../../tests/fpas/std/crypto/hmac.fpas)

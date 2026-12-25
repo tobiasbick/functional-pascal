@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/build-source.md#sdk-guides)
+// [Documentation](../../docs/pascal/program-structure/build/build-source.md#sdk-guides)
 
 program GenerateSdkDocs;
 
@@ -29,7 +29,7 @@ begin
     when 'patterns-errors.md': '#patterns-errors-and-resources';
     when 'parallel.md': '#parallel-blocks';
     when 'tooling.md': '#tooling-and-cli';
-    when '../program-structure/native-heap.md#heap-settings': '#heap-settings';
+    when '../program-structure/compiler/native-heap.md#heap-settings': '#heap-settings';
     when '../language/basics/target-directives.md': '#target-directives';
     when '../language/basics/variables.md#lexical-scopes-and-shadowing': '#types-literals-and-bindings';
     when '../language/types/constraints.md': '#generics-and-domain-types';
@@ -43,23 +43,23 @@ begin
   end if;
 
   const Invocation: string := case Target of
-    when '../program-structure/cache.md', 'cache.md': 'cache show --help';
-    when '../program-structure/api-lookup.md#search-the-sdk': 'doc --help';
-    when '../program-structure/cli.md#compiler-invocation': 'build --help';
-    when '../program-structure/checking.md#applying-diagnostic-corrections', '../program-structure/diagnostics.md': 'check --help';
-    when '../program-structure/cli.md#creating-a-starter-project': 'init --help';
-    when '../program-structure/cli.md#inspecting-the-installed-toolchain': 'env --help';
-    when '../program-structure/debugging.md#commands': 'debug --help';
-    when '../program-structure/formatting.md', '../program-structure/formatting.md#command-line': 'fmt --help';
-    when '../program-structure/lint.md': 'lint --help';
-    when '../program-structure/profiling.md': 'profile --help';
-    when '../program-structure/refactoring.md#previewing-a-rename': 'refactor rename --help';
-    when '../program-structure/runtime-archive.md': 'runtime build --help';
-    when '../program-structure/source-queries.md', '../program-structure/source-queries.md#paging-result-lists': 'query find --help';
-    when '../program-structure/source-queries.md#completing-incomplete-source': 'query complete --help';
-    when '../program-structure/terminal-testing.md', 'terminal-testing.md': 'doc terminal-testing';
-    when '../program-structure/testing.md', '../program-structure/testing.md#running-tests', 'testing.md': 'doc testing';
-    when '../program-structure/projects.md', '../program-structure/projects.md#namespaces', '../program-structure/projects.md#selecting-one-workspace-project', 'projects.md#selecting-one-workspace-project': 'doc projects';
+    when '../program-structure/cli/cache.md', 'cache.md': 'cache show --help';
+    when '../program-structure/cli/api-lookup.md#search-the-sdk': 'doc --help';
+    when '../program-structure/cli/cli.md#compiler-invocation': 'build --help';
+    when '../program-structure/cli/checking.md#applying-diagnostic-corrections', '../program-structure/cli/diagnostics.md': 'check --help';
+    when '../program-structure/cli/cli.md#creating-a-starter-project': 'init --help';
+    when '../program-structure/cli/cli.md#inspecting-the-installed-toolchain': 'env --help';
+    when '../program-structure/cli/debugging.md#commands': 'debug --help';
+    when '../program-structure/cli/formatting.md', '../program-structure/cli/formatting.md#command-line': 'fmt --help';
+    when '../program-structure/cli/lint.md': 'lint --help';
+    when '../program-structure/cli/profiling.md': 'profile --help';
+    when '../program-structure/cli/refactoring.md#previewing-a-rename': 'refactor rename --help';
+    when '../program-structure/build/runtime-archive.md': 'runtime build --help';
+    when '../program-structure/cli/source-queries.md', '../program-structure/cli/source-queries.md#paging-result-lists': 'query find --help';
+    when '../program-structure/cli/source-queries.md#completing-incomplete-source': 'query complete --help';
+    when '../program-structure/cli/terminal-testing.md', 'terminal-testing.md': 'doc terminal-testing';
+    when '../program-structure/cli/testing.md', '../program-structure/cli/testing.md#running-tests', 'testing.md': 'doc testing';
+    when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project', 'projects.md#selecting-one-workspace-project': 'doc projects';
     when 'patterns.md': 'doc patterns';
     when 'common-errors.md': 'doc common-errors';
     when '../std/test.md': 'doc Std.Test';

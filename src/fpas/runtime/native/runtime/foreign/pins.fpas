@@ -1,52 +1,102 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-layout.md#c-layout)
 
 unit Native.Runtime.Foreign.Pins;
 
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Synchronization as Sync;
 uses Native.Runtime.Objects as Objects;
-uses Native.Runtime.Tasks.Threads as Threads;
 uses Runtime as Rt;
-uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
+
+// Table state (88 bytes):
+//   0..47: zero-initialized Sync mutex (SRWLOCK on Windows, pthread_mutex_t on Linux)
+//   48: Base (Mem.Address of slot array)
+//   56: Capacity (allocated slot count)
+//   64: Used (initialized high-water slot count)
+//   72: FreeHead (1-based index of first free slot, or 0)
+//   80: LiveHead (1-based index of first live slot, or 0)
+//
+// Each 48-byte slot in Base holds:
+//   0: Token ((Generation shl 32) or (Index + 1) when live; 0 when free)
+//   8: Type (ItemType when live; NextFree 1-based index when free)
+//   16: Value (Item when live; LastGeneration when free)
+//   24: NextLive (1-based index of next live slot, or 0)
+//   32: PrevLive (1-based index of previous live slot, or 0)
+//   40: Traced (uint8: 1 when traced, 0 otherwise)
 
 @Rt.Routine
 function State(): Mem.Address;
 begin
-  return Mem.StaticStorage(16);
+  return Mem.StaticStorage(88);
 end function;
 
-// Return the first live pin. ARC reads this list under the exclusive gate.
+@Rt.Routine
+function SlotAt(Base: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Base, Index * cast 48 as uint64);
+end function;
+
+// Acquire the dedicated foreign pin registry mutex.
+@Rt.Routine
+public procedure Lock();
+begin
+  Sync.Lock(State());
+end procedure;
+
+// Release the dedicated foreign pin registry mutex.
+@Rt.Routine
+public procedure Unlock();
+begin
+  Sync.Unlock(State());
+end procedure;
+
+// Return the first live pin while the caller holds Lock.
 @Rt.Routine
 public function First(): Mem.Address;
 begin
-  return Mem.LoadAddress(State(), Layout.CPinNext);
+  const Table: Mem.Address := State();
+  const Head: uint64 := Mem.LoadU64(Table, cast 80 as uint64);
+  if Head = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  return SlotAt(Mem.LoadAddress(Table, cast 48 as uint64), Head - cast 1 as uint64);
 end function;
 
-// Return the live pin after Pin.
+// Return the live pin after Pin while the caller holds Lock.
 @Rt.Routine
 public function After(Pin: Mem.Address): Mem.Address;
 begin
-  return Mem.LoadAddress(Pin, Layout.CPinNext);
+  const Next: uint64 := Mem.LoadU64(Pin, cast 24 as uint64);
+  if Next = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  return SlotAt(Mem.LoadAddress(State(), cast 48 as uint64), Next - cast 1 as uint64);
 end function;
 
 // Retire any remaining foreign handles after all callbacks have stopped at process exit.
 @Rt.Routine
 public procedure Close();
 begin
-  var Pin: Mem.Address := First();
-  Mem.StoreAddress(State(), Layout.CPinNext, Mem.NullAddress);
-  while Pin <> Mem.NullAddress do
-    const Next: Mem.Address := After(Pin);
-    Mem.Free(Pin);
-    Pin := Next;
-  end while;
+  Lock();
+  const Table: Mem.Address := State();
+  const Base: Mem.Address := Mem.LoadAddress(Table, cast 48 as uint64);
+  Mem.StoreAddress(Table, cast 48 as uint64, Mem.NullAddress);
+  Mem.StoreU64(Table, cast 56 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Table, cast 64 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Table, cast 72 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Table, cast 80 as uint64, cast 0 as uint64);
+  Unlock();
+  Mem.Free(Base);
 end procedure;
 
 // Return the managed value held by Pin, or zero when it holds a scalar.
 @Rt.Routine
 public function Root(Pin: Mem.Address): uint64;
 begin
-  return if Mem.LoadU8(Pin, Layout.CPinTraced) <> cast 0 as uint8 then
-    Mem.LoadU64(Pin, Layout.CPinValue)
+  return if Mem.LoadU8(Pin, cast 40 as uint64) <> cast 0 as uint8 then
+    Mem.LoadU64(Pin, cast 16 as uint64)
   else
     cast 0 as uint64
   end if;
@@ -59,60 +109,120 @@ begin
 end procedure;
 
 @Rt.Routine
-function fpn_c_pin(Item: uint64; ItemType: uint64; IsTraced: boolean): Mem.Address;
+function Grow(Table: Mem.Address): boolean;
 begin
-  const Worker: Mem.Address := Threads.Pause();
-  const Table: Mem.Address := State();
-  const Previous: uint64 := Mem.LoadU64(Table, Layout.CPinToken);
-  if Previous = cast $ffffffffffffffff as uint64 then
-    Threads.Resume(Worker);
-    Objects.Fail(cast 53 as uint64);
+  const OldCapacity: uint64 := Mem.LoadU64(Table, cast 56 as uint64);
+  const MaxSlots: uint64 := cast $ffffffff as uint64;
+  if OldCapacity >= MaxSlots then
+    return false;
   end if;
-  const Pin: Mem.Address := Mem.Allocate(Layout.CPinSize);
-  if Pin = Mem.NullAddress then
-    Threads.Resume(Worker);
-    Objects.Fail(cast 53 as uint64);
+  const NewCapacity: uint64 := if OldCapacity = cast 0 as uint64 then
+    cast 16 as uint64
+  elsif OldCapacity > MaxSlots div cast 2 as uint64 then
+    MaxSlots
+  else
+    OldCapacity * cast 2 as uint64
+  end if;
+  const SlotBytes: uint64 := cast 48 as uint64;
+  if NewCapacity > (cast 9223372036854775807 as uint64) div SlotBytes then
+    return false;
+  end if;
+  const NewBase: Mem.Address := Mem.Allocate(NewCapacity * SlotBytes);
+  if NewBase = Mem.NullAddress then
+    return false;
+  end if;
+  const OldBase: Mem.Address := Mem.LoadAddress(Table, cast 48 as uint64);
+  const Used: uint64 := Mem.LoadU64(Table, cast 64 as uint64);
+  if (OldBase <> Mem.NullAddress) and (Used <> cast 0 as uint64) then
+    Mem.Copy(NewBase, OldBase, Used * SlotBytes);
   end if;
 
-  const Handle: uint64 := Previous + cast 1 as uint64;
-  Mem.StoreAddress(Pin, Layout.CPinNext, First());
-  Mem.StoreU64(Pin, Layout.CPinToken, Handle);
-  Mem.StoreU64(Pin, Layout.CPinType, ItemType);
-  Mem.StoreU64(Pin, Layout.CPinValue, Item);
+  Mem.Free(OldBase);
+  Mem.StoreAddress(Table, cast 48 as uint64, NewBase);
+  Mem.StoreU64(Table, cast 56 as uint64, NewCapacity);
+  return true;
+end function;
+
+@Rt.Routine
+function fpn_c_pin(Item: uint64; ItemType: uint64; IsTraced: boolean): Mem.Address;
+begin
+  Lock();
+  const Table: Mem.Address := State();
+  var SlotId: uint64 := Mem.LoadU64(Table, cast 72 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  var Generation: uint64 := cast 1 as uint64;
+  var Pin: Mem.Address := Mem.NullAddress;
+  if SlotId <> cast 0 as uint64 then
+    Index := SlotId - cast 1 as uint64;
+    Pin := SlotAt(Mem.LoadAddress(Table, cast 48 as uint64), Index);
+    Mem.StoreU64(Table, cast 72 as uint64, Mem.LoadU64(Pin, cast 8 as uint64));
+    Generation := Mem.LoadU64(Pin, cast 16 as uint64) + cast 1 as uint64;
+    if Generation > cast $ffffffff as uint64 then
+      Generation := cast 1 as uint64;
+    end if;
+  else
+    const Used: uint64 := Mem.LoadU64(Table, cast 64 as uint64);
+    if Used = Mem.LoadU64(Table, cast 56 as uint64) then
+      if not Grow(Table) then
+        Unlock();
+        Objects.Fail(cast 53 as uint64);
+        return Mem.NullAddress;
+      end if;
+    end if;
+
+    Index := Used;
+    SlotId := Index + cast 1 as uint64;
+    Mem.StoreU64(Table, cast 64 as uint64, SlotId);
+    Pin := SlotAt(Mem.LoadAddress(Table, cast 48 as uint64), Index);
+  end if;
+  const Base: Mem.Address := Mem.LoadAddress(Table, cast 48 as uint64);
+  const Handle: uint64 := (Generation shl cast 32 as uint64) or SlotId;
+  const NextLive: uint64 := Mem.LoadU64(Table, cast 80 as uint64);
+  Mem.StoreU64(Pin, cast 0 as uint64, Handle);
+  Mem.StoreU64(Pin, cast 8 as uint64, ItemType);
+  Mem.StoreU64(Pin, cast 16 as uint64, Item);
+  Mem.StoreU64(Pin, cast 24 as uint64, NextLive);
+  Mem.StoreU64(Pin, cast 32 as uint64, cast 0 as uint64);
   Mem.StoreU8(
-    Pin, Layout.CPinTraced, if IsTraced then
+    Pin, cast 40 as uint64, if IsTraced then
       cast 1 as uint8
     else
       cast 0 as uint8
     end if
   );
-  Mem.StoreU64(Table, Layout.CPinToken, Handle);
-  Mem.StoreAddress(Table, Layout.CPinNext, Pin);
-  Threads.Resume(Worker);
+  if NextLive <> cast 0 as uint64 then
+    Mem.StoreU64(SlotAt(Base, NextLive - cast 1 as uint64), cast 32 as uint64, SlotId);
+  end if;
+
+  Mem.StoreU64(Table, cast 80 as uint64, SlotId);
+  Unlock();
   return Mem.AddressFromBits(Handle);
 end function;
 
 @Rt.Routine
 function fpn_c_recall(Handle: Mem.Address; ItemType: uint64): uint64;
 begin
-  const Worker: Mem.Address := Threads.Pause();
   const Tag: uint64 := Mem.AddressBits(Handle);
-  var Pin: Mem.Address := First();
-  while Pin <> Mem.NullAddress do
-    if Mem.LoadU64(Pin, Layout.CPinToken) = Tag then
-      if Mem.LoadU64(Pin, Layout.CPinType) = ItemType then
-        const Item: uint64 := Mem.LoadU64(Pin, Layout.CPinValue);
-        Threads.Resume(Worker);
-        return Item;
-      end if;
-
-      break;
+  const SlotId: uint64 := Tag and cast $ffffffff as uint64;
+  if SlotId = cast 0 as uint64 then
+    InvalidHandle();
+    return cast 0 as uint64;
+  end if;
+  const Index: uint64 := SlotId - cast 1 as uint64;
+  Lock();
+  const Table: Mem.Address := State();
+  if Index < Mem.LoadU64(Table, cast 64 as uint64) then
+    const Pin: Mem.Address := SlotAt(Mem.LoadAddress(Table, cast 48 as uint64), Index);
+    if (Mem.LoadU64(Pin, cast 0 as uint64) = Tag)
+      and (Mem.LoadU64(Pin, cast 8 as uint64) = ItemType)
+    then
+      const Item: uint64 := Mem.LoadU64(Pin, cast 16 as uint64);
+      Unlock();
+      return Item;
     end if;
+  end if;
 
-    Pin := After(Pin);
-  end while;
-
-  Threads.Resume(Worker);
+  Unlock();
   InvalidHandle();
   return cast 0 as uint64;
 end function;
@@ -120,23 +230,42 @@ end function;
 @Rt.Routine
 procedure fpn_c_unpin(Handle: Mem.Address);
 begin
-  const Worker: Mem.Address := Threads.Pause();
   const Tag: uint64 := Mem.AddressBits(Handle);
-  var Previous: Mem.Address := State();
-  var Pin: Mem.Address := First();
-  while Pin <> Mem.NullAddress do
-    if Mem.LoadU64(Pin, Layout.CPinToken) = Tag then
-      Mem.StoreAddress(Previous, Layout.CPinNext, After(Pin));
-      Mem.Free(Pin);
-      Threads.Resume(Worker);
+  const SlotId: uint64 := Tag and cast $ffffffff as uint64;
+  if SlotId = cast 0 as uint64 then
+    InvalidHandle();
+    return;
+  end if;
+  const Index: uint64 := SlotId - cast 1 as uint64;
+  Lock();
+  const Table: Mem.Address := State();
+  if Index < Mem.LoadU64(Table, cast 64 as uint64) then
+    const Base: Mem.Address := Mem.LoadAddress(Table, cast 48 as uint64);
+    const Pin: Mem.Address := SlotAt(Base, Index);
+    if Mem.LoadU64(Pin, cast 0 as uint64) = Tag then
+      const Next: uint64 := Mem.LoadU64(Pin, cast 24 as uint64);
+      const Prev: uint64 := Mem.LoadU64(Pin, cast 32 as uint64);
+      if Prev <> cast 0 as uint64 then
+        Mem.StoreU64(SlotAt(Base, Prev - cast 1 as uint64), cast 24 as uint64, Next);
+      else
+        Mem.StoreU64(Table, cast 80 as uint64, Next);
+      end if;
+
+      if Next <> cast 0 as uint64 then
+        Mem.StoreU64(SlotAt(Base, Next - cast 1 as uint64), cast 32 as uint64, Prev);
+      end if;
+
+      Mem.StoreU64(Pin, cast 0 as uint64, cast 0 as uint64);
+      Mem.StoreU64(Pin, cast 8 as uint64, Mem.LoadU64(Table, cast 72 as uint64));
+      Mem.StoreU64(Pin, cast 16 as uint64, Tag shr cast 32 as uint64);
+      Mem.StoreU8(Pin, cast 40 as uint64, cast 0 as uint8);
+      Mem.StoreU64(Table, cast 72 as uint64, SlotId);
+      Unlock();
       return;
     end if;
+  end if;
 
-    Previous := Pin;
-    Pin := After(Pin);
-  end while;
-
-  Threads.Resume(Worker);
+  Unlock();
   InvalidHandle();
 end procedure;
 

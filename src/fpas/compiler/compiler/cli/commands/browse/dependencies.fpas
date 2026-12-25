@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/affected-tests.md#source)
+// [Documentation](../../../../../../../docs/pascal/program-structure/cli/affected-tests.md#source)
 
 unit Compiler.Cli.Commands.Browse.Dependencies;
 

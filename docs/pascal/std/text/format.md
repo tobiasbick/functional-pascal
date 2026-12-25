@@ -13,7 +13,7 @@ Import `Std.Text.Format` as `Format`. Use `Format.Text('Hello, {0}!', ['Ada'])`
 for a known pattern. It returns `Hello, Ada!` and panics on a formatting error.
 Use `Format.TryText(Pattern, Args)` for input you cannot trust. It returns
 `Ok(string)` or `Error(FormatError.Invalid(Offset, Message))`. The offset counts
-UTF-8 bytes from zero and can point just past the last byte for incomplete input.
+UTF-8 bytes from zero and can point immediately past the last byte for incomplete input.
 
 A field has the form `{index[,width][:code[digits]]}` without spaces.
 Indices start at zero. Repeat or reorder them freely. Write `{{` and `}}`

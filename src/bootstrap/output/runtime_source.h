@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#output-and-storage) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#output-and-storage) */
 
 #ifndef FPAS_BOOTSTRAP_RUNTIME_SOURCE_H
 #define FPAS_BOOTSTRAP_RUNTIME_SOURCE_H

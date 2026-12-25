@@ -47,7 +47,7 @@ borrows it synchronously. You can also pass an owned field directly, as in
 Compile-time checks reject copies, storage in globals
 or dictionary keys, escaping captures, and returns of a `using` binding. A dictionary
 can own resource values. Factories may
-return newly constructed unborrowed resources directly (including via `Ok`, `Some`,
+return newly constructed unborrowed resources directly (including through `Ok`, `Some`,
 or `array.Generate`). Active `using` bindings release in reverse acquisition
 order on normal exit, `return`, `try`, `break`, `continue`, or runtime failure.
 

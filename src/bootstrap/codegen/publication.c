@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/native-compiler.md) */
+/* [Documentation](../../../docs/pascal/program-structure/compiler/native-compiler.md) */
 
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L

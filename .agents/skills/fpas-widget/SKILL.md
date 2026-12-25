@@ -95,7 +95,7 @@ Keep application workflows and their tests in the application project.
 - Use fpas-docs-ste. For each new View constructor add a lowercase page under
   `docs/pascal/std/ui/<host>/widgets/`. Link it from the host README and inventory using the exact constructor name.
   Include purpose, parameters, defaults, typed messages, keyboard and pointer behavior, focus, limits, source and tests.
-  Include a checked [Pascal example](../../../docs/pascal/program-structure/documentation-examples.md#widget-coverage).
+  Include a checked [Pascal example](../../../docs/pascal/program-structure/build/documentation-examples.md#widget-coverage).
   Capture a real widget state into the host's images directory.
   Verify the image at its displayed size. For an invisible layout node, explain the visible effect in context.
 - Use the SDK built from the changed sources. Check `fpas env` before testing. Run applicable suites from the repository root.

@@ -1,10 +1,11 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.Places;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Aggregates as Aggregates;
 uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Dictionaries as Dictionaries;
 uses Native.Runtime.Frames.Roots as Roots;
 uses Native.Runtime.Objects as Objects;
@@ -315,12 +316,7 @@ begin
     Borrow
   )
   then
-    discard Mem.Service(
-      cast 29 as uint64,
-      cast 0 as uint64,
-      Mem.AddressBits(Mem.Text('Native borrow is out of scope')),
-      cast 0 as uint64
-    );
+    Messages.Fail(Mem.Text('Native borrow is out of scope'));
   end if;
 
   return cast 0 as uint64;

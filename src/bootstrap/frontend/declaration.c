@@ -1,4 +1,4 @@
-/* [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#frontend) */
+/* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#frontend) */
 
 #include "frontend/parser.h"
 

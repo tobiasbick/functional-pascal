@@ -48,4 +48,4 @@ For files in the repository, follow the [standard library example instructions](
 | Build a desktop interface | [Desktop slices](../../../examples/std/ui/gui/slices.fpas) with the [desktop host run instructions](../std/ui/gui/host.md#run-the-example) |
 | Navigate a terminal interface | [Terminal layout](../../../examples/std/ui/tui/layout.fpas) |
 
-[Handbook](../README.md) · [Example checks](../program-structure/documentation-examples.md)
+[Handbook](../README.md) · [Example checks](../program-structure/build/documentation-examples.md)

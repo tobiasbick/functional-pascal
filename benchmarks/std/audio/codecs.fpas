@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#workloads)
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
 
 program BenchAudioCodecs;
 

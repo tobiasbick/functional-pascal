@@ -1,4 +1,4 @@
-# [Documentation](../../docs/pascal/program-structure/bootstrap.md)
+# [Documentation](../../docs/pascal/program-structure/build/bootstrap.md)
 
 cmake_minimum_required(VERSION 3.20)
 file(REMOVE "${OUTPUT}")

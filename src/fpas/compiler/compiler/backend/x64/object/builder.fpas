@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/unit-objects.md)
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-objects.md)
 
 unit Compiler.Backend.X64.Object.Builder;
 

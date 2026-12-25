@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#mailbox-traffic)
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmark-lifetimes.md#mailbox-traffic)
 
 unit Benchmarks.Runtime.Lifetimes.Traffic;
 

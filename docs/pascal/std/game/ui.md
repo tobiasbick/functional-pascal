@@ -9,7 +9,7 @@ See the [pause dialog](ui-input.md#pause-with-a-dialog) for a menu that stops th
 
 ## Try a button without a window
 
-Save the program as `chartbutton.fpas` and run `fpas run chartbutton.fpas` with the [installed SDK](../../program-structure/bootstrap.md).
+Save the program as `chartbutton.fpas` and run `fpas run chartbutton.fpas` with the [installed SDK](../../program-structure/build/bootstrap.md).
 The program simulates one successful presentation. It sends a press and a release at drawable pixel (20, 16).
 With a scale of two, this pixel selects grid position (10, 8).
 

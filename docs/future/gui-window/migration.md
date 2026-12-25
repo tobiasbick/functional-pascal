@@ -63,7 +63,7 @@ Changing the definition alone leaves those dependencies in place.
 
 ## Release checks
 
-- Build a fresh SDK on Windows and Linux. Run quick and full [bootstrap verification](../../pascal/program-structure/bootstrap.md).
+- Build a fresh SDK on Windows and Linux. Run quick and full [bootstrap verification](../../pascal/program-structure/build/bootstrap.md).
   Check the workspace and run the reference matrix on Win32, X11 and Wayland.
 - Inspect the published library exports with `dumpbin /exports` on Windows and `nm -D --defined-only` on Linux.
   Require the core frame and software renderer functions.

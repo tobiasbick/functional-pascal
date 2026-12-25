@@ -38,9 +38,9 @@ Keep physical uncertainty separate from numerical error. A round trip alone can 
 1. Follow the [namespace policy](../../specs/std-namespaces.md) and update SDK exports with each public unit.
 2. Add positive and negative tests under `tests/fpas/`. Use `tests/native/` for ABI, runtime and installed SDK checks.
 3. Add a portable example under `examples/std/` and an owning handbook page. Verify source links and documentation examples.
-4. Run the [bootstrap checks](../../pascal/program-structure/bootstrap.md#verify-a-change) on x86-64 Windows and Linux.
+4. Run the [bootstrap checks](../../pascal/program-structure/build/bootstrap.md#verify-a-change) on x86-64 Windows and Linux.
 5. Use native Windows tools on Windows. Use Linux tools and a Linux filesystem on Linux or WSL.
-6. For expensive routines, use paired release measurements under the [benchmark suite](../../pascal/program-structure/benchmarks.md). Save raw results under `.temp-data/`.
+6. For expensive routines, use paired release measurements under the [benchmark suite](../../pascal/program-structure/cli/benchmarks.md). Save raw results under `.temp-data/`.
 7. Record the input range, largest observed error, failed cases, timing, allocations, tested targets and open limitations.
 
 Check optimized CPU paths against the scalar FPAS result under the same arithmetic rules.

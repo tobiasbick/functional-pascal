@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.ManagedValues;
 
@@ -191,20 +191,6 @@ begin
     return Construction.Make(Heap, Arguments);
   end if;
   const First: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
-  if Operation = cast 1 as uint64 then
-    return if Comparison.Equal(
-      Heap,
-      First,
-      Mem.LoadU64(Arguments, cast 8 as uint64),
-      Mem.LoadU64(Arguments, cast 16 as uint64) <> cast 0 as uint64
-    )
-    then
-      cast 1 as uint64
-    else
-      cast 0 as uint64
-    end if;
-  end if;
-
   if Operation = cast 2 as uint64 then
     return if Comparison.Compare(
       Heap,
@@ -220,10 +206,6 @@ begin
     end if;
   end if;
   const Source: Mem.Address := Objects.Get(Heap, First);
-  if Operation = cast 4 as uint64 then
-    return Mem.AddressBits(Aggregates.Clone(Heap, Source));
-  end if;
-
   if Operation = cast 12 as uint64 then
     return Utf8Bytes(Source);
   end if;

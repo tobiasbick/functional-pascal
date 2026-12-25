@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#host-operations)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#host-operations)
 
 unit Compiler.Backend.Bindings.HostOperations;
 

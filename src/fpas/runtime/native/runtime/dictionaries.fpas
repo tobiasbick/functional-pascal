@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.Dictionaries;
 
@@ -341,6 +341,7 @@ begin
     IndexKey(Target, Offset, Probe);
   else
     RebuildIndex(Heap, Target);
+    Objects.ShareChildren(Target);
   end if;
 
   Objects.SetExclusive(Target);

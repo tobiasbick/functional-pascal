@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/cli.md#command-help)
+// [Documentation](../../../../../docs/pascal/program-structure/cli/cli.md#command-help)
 
 unit Tests.Fpas.Compiler.Conformance.Cli.Help;
 

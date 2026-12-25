@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
 
 unit Compiler.Cli.Format.Input;
 

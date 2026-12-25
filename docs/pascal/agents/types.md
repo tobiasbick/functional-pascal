@@ -17,7 +17,7 @@ Declare methods inside `record ... end record`:
   parameter and are called on values (`P.Shift(3)`).
 - **Resource cleanup**: at most one `release procedure Cleanup(Self: T);` per
   record (taking only `Self`, non-static, non-generic). Any record (or aggregate)
-  with a release procedure is a resource managed via `using const`.
+  with a release procedure is a resource managed with `using const`.
 
 ## Enums and error families
 
@@ -91,7 +91,7 @@ The [program](../../../tests/fpas/compiler/record-methods/main.fpas) imports tha
 
 Details: [records](../language/types/records.md), [enums](../language/types/enums.md),
 [generics](../language/types/generics.md), [domain types](../language/types/domain-types.md),
-and [units](../program-structure/units.md).
+and [units](../program-structure/projects/units.md).
 <!-- /repository-only -->
 
 ## Check a record update

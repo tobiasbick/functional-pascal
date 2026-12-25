@@ -15,7 +15,7 @@ original spelling. Use `Format` to write the parsed value.
 The authority holds the port as decimal text to preserve its spelling.
 Convert it to the transport's port type before opening a socket. The
 `IpLiteral` field identifies a bracketed IPv6 or IPvFuture host. `Host`
-contains just the text inside the brackets. A present but empty query,
+contains only the text inside the brackets. A present but empty query,
 fragment, authority, or port is distinct from an absent one.
 
 ## Resolve a relative reference

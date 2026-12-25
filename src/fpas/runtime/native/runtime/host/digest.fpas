@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/runtime-support.md#content-digests)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/runtime-support.md#content-digests)
 
 unit Native.Runtime.Host.Digest;
 

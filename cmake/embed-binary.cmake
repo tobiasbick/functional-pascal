@@ -1,4 +1,4 @@
-# [Documentation](../docs/pascal/program-structure/native-compiler.md#source-and-tests)
+# [Documentation](../docs/pascal/program-structure/compiler/native-compiler.md#source-and-tests)
 
 # Pack the runtime objects and their import map into an x86-64 byte array.
 # RUNTIME names the object file or archive. IMPORTS and EXTRA_IMPORTS name

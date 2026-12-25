@@ -1,4 +1,4 @@
-/* [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#c-calls-from-runtime-routines) */
+/* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#c-calls-from-runtime-routines) */
 
 #ifndef FPAS_CODEGEN_PE_IMPORTS_H
 #define FPAS_CODEGEN_PE_IMPORTS_H

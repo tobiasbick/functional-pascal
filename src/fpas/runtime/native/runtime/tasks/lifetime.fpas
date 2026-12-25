@@ -1,8 +1,9 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-scheduling)
 
 unit Native.Runtime.Tasks.Lifetime;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Profile as Profile;
 uses Native.Runtime.Tasks.Context as Context;
@@ -153,24 +154,13 @@ begin
   Mem.Free(Task);
 end procedure;
 
-@Rt.Routine
-procedure Fail(Message: Mem.Address);
-begin
-  discard Mem.Service(
-    cast 29 as uint64,
-    cast 0 as uint64,
-    Mem.AddressBits(Message),
-    cast 0 as uint64
-  );
-end procedure;
-
 // Prepare Group's dispatcher and graph storage before any task can run.
 @Rt.Routine
 public procedure OpenGroup(Group: Mem.Address);
 begin
   const Dispatch: Mem.Address := Platform.Host();
   if Dispatch = Mem.NullAddress then
-    Fail(Mem.Text('Could not initialize native task scheduler context'));
+    Messages.Fail(Mem.Text('Could not initialize native task scheduler context'));
     return;
   end if;
 
@@ -185,7 +175,7 @@ begin
     const Nodes: Mem.Address := Allocate(Count shl cast 5 as uint64);
     if Nodes = Mem.NullAddress then
       Platform.Dispose(Dispatch);
-      Fail(Mem.Text('Could not allocate native task slots'));
+      Messages.Fail(Mem.Text('Could not allocate native task slots'));
       return;
     end if;
 
@@ -200,7 +190,7 @@ begin
   if Links = Mem.NullAddress then
     Mem.Free(Mem.LoadAddress(Group, Layout.GroupNodes));
     Platform.Dispose(Dispatch);
-    Fail(Mem.Text('Could not allocate native graph dependencies'));
+    Messages.Fail(Mem.Text('Could not allocate native graph dependencies'));
     return;
   end if;
 

@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-compiler.md#runtime-collections)
 
 unit Native.Runtime.Comparison.Equality;
 
@@ -117,7 +117,7 @@ begin
 end function;
 
 @Rt.Routine
-function EqualAt(
+function EqualFields(
   Heap: Mem.Address;
   A: Mem.Address;
   B: Mem.Address;
@@ -125,76 +125,19 @@ function EqualAt(
   Remaining: uint64;
   Branches: uint64;
   Types: Mem.Address;
-  TypeId: uint64
+  TypeId: uint64;
+  Cursor: Mem.Address
 ): boolean;
 begin
   const Shape: uint64 := Mem.LoadU64(A, Layout.ObjectKind);
   const Length: uint64 := Mem.LoadU64(A, Layout.ObjectLength);
-  const Other: uint64 := Mem.LoadU64(B, Layout.ObjectKind);
-  if Shape <> Other or Length <> Mem.LoadU64(B, Layout.ObjectLength) then
-    return false;
-  end if;
   const Kind: uint64 := Shape and cast $ffffffff as uint64;
   const Tag: uint64 := Shape shr 32;
-  if Kind = Layout.KindString then
-    return Data(A, B, Length, false);
-  end if;
-
-  if (Kind = Layout.KindArray) and (Tag <> 0 or Types = Mem.NullAddress) then
-    if Tag = 0 then
-      return Data(A, B, Length * Layout.WordSize, false);
-    end if;
-
-    const Bytes: uint64 := Length * Objects.Stride(Tag);
-    if Tag <> Layout.TypeFloat16 and Tag <> Layout.TypeFloat32 then
-      return Data(A, B, Bytes, false);
-    end if;
-
-    var Offset: uint64 := Layout.ObjectFields;
-    const Limit: uint64 := Offset + Bytes;
-    while Offset + Layout.WordSize <= Limit do
-      if Mem.LoadU64(A, Offset) <> Mem.LoadU64(B, Offset) then
-        break;
-      end if;
-
-      Offset := Offset + Layout.WordSize;
-    end while;
-
-    var Index: uint64 := (Offset - Layout.ObjectFields) div Objects.Stride(Tag);
-    while Index < Length do
-      if ScalarKey(Tag, Objects.Scalar(A, Index)) <> ScalarKey(Tag, Objects.Scalar(B, Index)) then
-        return false;
-      end if;
-
-      Index := Index + 1;
-    end while;
-
-    return true;
-  end if;
-
-  if Kind = Layout.KindNumber then
-    return Numbers.Cells(Tag, A, B) = 1;
-  end if;
-
-  // Remember wide nested containers even on the inline path. One array can appear in many slots.
   const Container: boolean := Kind = Layout.KindReferenceArray or Kind = Layout.KindDict;
-  if Container then
-    if Remaining = 0 then
-      return Deep(Heap, A, B, Work, Types, TypeId);
-    elsif Length > 4 and Branches <> 0 and Mem.LoadU64(Work, 8) = 0 then
-      if Pairs.Add(Work, Mem.AddressBits(A), Mem.AddressBits(B), TypeId) = 0 then
-        return true;
-      end if;
-    end if;
-  end if;
   const KeyFormat: uint64 := if Kind = Layout.KindDict then
     Tag shr Layout.DictKeyShift
   else
     0
-  end if;
-  const Cursor: Mem.Address := Mem.Stack(24);
-  if Types <> Mem.NullAddress then
-    Fields.Fields(Types, TypeId, Tag, Cursor);
   end if;
   // A record with one reference extends a chain. Only branches can multiply the work.
   var Next: uint64 := 0;
@@ -279,6 +222,102 @@ begin
   end while;
 
   return true;
+end function;
+
+@Rt.Routine
+function EqualTyped(
+  Heap: Mem.Address;
+  A: Mem.Address;
+  B: Mem.Address;
+  Work: Mem.Address;
+  Remaining: uint64;
+  Branches: uint64;
+  Types: Mem.Address;
+  TypeId: uint64
+): boolean;
+begin
+  const Cursor: Mem.Address := Mem.Stack(24);
+  Fields.Fields(Types, TypeId, Mem.LoadU64(A, Layout.ObjectKind) shr 32, Cursor);
+  return EqualFields(Heap, A, B, Work, Remaining, Branches, Types, TypeId, Cursor);
+end function;
+
+@Rt.Routine
+function EqualAt(
+  Heap: Mem.Address;
+  A: Mem.Address;
+  B: Mem.Address;
+  Work: Mem.Address;
+  Remaining: uint64;
+  Branches: uint64;
+  Types: Mem.Address;
+  TypeId: uint64
+): boolean;
+begin
+  const Shape: uint64 := Mem.LoadU64(A, Layout.ObjectKind);
+  const Length: uint64 := Mem.LoadU64(A, Layout.ObjectLength);
+  const Other: uint64 := Mem.LoadU64(B, Layout.ObjectKind);
+  if Shape <> Other or Length <> Mem.LoadU64(B, Layout.ObjectLength) then
+    return false;
+  end if;
+  const Kind: uint64 := Shape and cast $ffffffff as uint64;
+  const Tag: uint64 := Shape shr 32;
+  if Kind = Layout.KindString then
+    return Data(A, B, Length, false);
+  end if;
+
+  if (Kind = Layout.KindArray) and (Tag <> 0 or Types = Mem.NullAddress) then
+    if Tag = 0 then
+      return Data(A, B, Length * Layout.WordSize, false);
+    end if;
+
+    const Bytes: uint64 := Length * Objects.Stride(Tag);
+    if Tag <> Layout.TypeFloat16 and Tag <> Layout.TypeFloat32 then
+      return Data(A, B, Bytes, false);
+    end if;
+
+    var Offset: uint64 := Layout.ObjectFields;
+    const Limit: uint64 := Offset + Bytes;
+    while Offset + Layout.WordSize <= Limit do
+      if Mem.LoadU64(A, Offset) <> Mem.LoadU64(B, Offset) then
+        break;
+      end if;
+
+      Offset := Offset + Layout.WordSize;
+    end while;
+
+    var Index: uint64 := (Offset - Layout.ObjectFields) div Objects.Stride(Tag);
+    while Index < Length do
+      if ScalarKey(Tag, Objects.Scalar(A, Index)) <> ScalarKey(Tag, Objects.Scalar(B, Index)) then
+        return false;
+      end if;
+
+      Index := Index + 1;
+    end while;
+
+    return true;
+  end if;
+
+  if Kind = Layout.KindNumber then
+    return Numbers.Cells(Tag, A, B) = 1;
+  end if;
+
+  // Remember wide nested containers even on the inline path. One array can appear in many slots.
+  const Container: boolean := Kind = Layout.KindReferenceArray or Kind = Layout.KindDict;
+  if Container then
+    if Remaining = 0 then
+      return Deep(Heap, A, B, Work, Types, TypeId);
+    elsif Length > 4 and Branches <> 0 and Mem.LoadU64(Work, 8) = 0 then
+      if Pairs.Add(Work, Mem.AddressBits(A), Mem.AddressBits(B), TypeId) = 0 then
+        return true;
+      end if;
+    end if;
+  end if;
+
+  if Types <> Mem.NullAddress then
+    return EqualTyped(Heap, A, B, Work, Remaining, Branches, Types, TypeId);
+  end if;
+
+  return EqualFields(Heap, A, B, Work, Remaining, Branches, Types, TypeId, Mem.NullAddress);
 end function;
 
 // Compare Left and Right in Heap. Types describes nested floating-point fields of TypeId,

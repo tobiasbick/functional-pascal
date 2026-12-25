@@ -8,7 +8,7 @@ The first deliverable is a decision document. Obtain explicit user approval befo
 1. Collect repeated conversions, invalid combinations, confusing diagnostics and missing result types from real examples.
 2. Classify each case as a library gap, a representation cost or a type-system limitation.
 3. Compare named routines, [generic records](../../pascal/language/types/generics.md) and compiler-assisted dimension checking on the same cases.
-4. Send allocation and register costs to [native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md). Measure compilation and execution separately.
+4. Send allocation and register costs to [native SIMD and loop vectorization](../../pascal/program-structure/compiler/native-vector-loops.md). Measure compilation and execution separately.
 5. Continue only if the library cannot express an important rule or callers repeatedly lose a quantity distinction.
 
 ## 8.2 Specify the type rules
@@ -37,18 +37,18 @@ Keep unit symbols in external text separate from the language grammar.
 
 ## 8.3 Map the compiler work
 
-Use the [compiler source map](../../pascal/program-structure/compiler-source.md) to estimate the following changes before implementation.
+Use the [compiler source map](../../pascal/program-structure/build/compiler-source.md) to estimate the following changes before implementation.
 
 - Define type identity, generic inference, argument matching, equality, constant evaluation and public signatures across units.
 - Keep all language checks in the shared parser and semantic driver. Record resolved operations and result types on the checked target.
 - Specify cache keys and invalidation for type rules, unit metadata and imported signatures.
 - Pass checked operations to lowering. Keep language diagnostics out of IR generation, SSA and backends. Use `FP9001` for broken lowering invariants.
 - Check layout, reflection, debugging, C interoperability and array storage before removing compile-time metadata from runtime values.
-- For any approved syntax, include the [bootstrap parser](../../pascal/program-structure/bootstrap-source.md#frontend), formatter, grammar, tooling and handbook in the same design.
+- For any approved syntax, include the [bootstrap parser](../../pascal/program-structure/build/bootstrap-source.md#frontend), formatter, grammar, tooling and handbook in the same design.
 
 ## 8.4 Decide whether to proceed
 
-For each rule, design [compiler tests](../../pascal/program-structure/compiler-tests.md) with matching `check` and `build` failures and a successful build.
+For each rule, design [compiler tests](../../pascal/program-structure/build/compiler-tests.md) with matching `check` and `build` failures and a successful build.
 Include cached checks, cross-unit calls, generic instantiations and exact source locations.
 Compare diagnostics, source complexity, build time, memory, executable size and generated instructions with the library baseline.
 

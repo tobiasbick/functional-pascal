@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
 
 unit Native.Runtime.Objects;
 
@@ -30,9 +30,7 @@ end procedure;
 @Rt.Routine
 public function Get(Heap: Mem.Address; Value: uint64): Mem.Address;
 begin
-  const Bucket: uint64 := ((Value shr cast 4 as uint64) xor (Value shr cast 6 as uint64)
-    xor (Value shr cast 16 as uint64))
-    and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Bucket: uint64 := Index.CacheSlot(Value);
   const Offset: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
   const WorkerCells: Mem.Address := Threads.Current();
   const Worker: boolean := WorkerCells <> Mem.NullAddress;

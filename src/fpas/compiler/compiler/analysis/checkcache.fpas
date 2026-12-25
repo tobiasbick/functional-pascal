@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-source.md#unit-cache)
 
 unit Compiler.Analysis.CheckCache;
 

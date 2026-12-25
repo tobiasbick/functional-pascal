@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-compiler.md#runtime-diagnostics)
 
 unit Native.Runtime.Assertions.Values;
 

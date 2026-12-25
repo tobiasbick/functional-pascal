@@ -200,5 +200,5 @@ rebind the same port and check that timers run during a pending receive.
 [Duplex tests](../../../../tests/fpas/std/net/duplex.fpas) ·
 [Scheduling tests](../../../../tests/fpas/std/net/scheduling.fpas) ·
 [Datagram tests](../../../../tests/fpas/std/net/datagrams.fpas) ·
-[Native network I/O](../../program-structure/native-tcp.md)
+[Native network I/O](../../program-structure/runtime/native-tcp.md)
 

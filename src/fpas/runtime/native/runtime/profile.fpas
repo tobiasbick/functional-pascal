@@ -1,4 +1,4 @@
-// [Documentation](../../../../../docs/pascal/program-structure/native-profiling.md)
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-profiling.md)
 
 unit Native.Runtime.Profile;
 
@@ -8,7 +8,6 @@ uses Native.Runtime.FrameLocation as Trace;
 uses Native.Runtime.MonotonicClock as Monotonic;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Profile.Metrics as Metrics;
-uses Native.Runtime.Profile.Platform as Platform;
 uses Native.Runtime.Profile.Report as Report;
 uses Native.Runtime.Profile.Sampler as Sampler;
 uses Native.Runtime.Profile.Stacks as Stacks;
@@ -16,20 +15,6 @@ uses Native.Runtime.Profile.Table as Table;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-
-@Rt.Routine
-procedure Add(Block: Mem.Address; Offset: uint64; Amount: uint64);
-begin
-  const Before: uint64 := Mem.LoadU64(Block, Offset);
-  const LastValue: uint64 := cast 18446744073709551615 as uint64;
-  Mem.StoreU64(
-    Block, Offset, if Amount > LastValue - Before then
-      LastValue
-    else
-      Before + Amount
-    end if
-  );
-end procedure;
 
 // Start profiling for the configured path or return NullAddress when disabled.
 @Rt.Routine
@@ -53,6 +38,12 @@ begin
   if Mode <> Mem.NullAddress then
     Metrics.SetSampling(Profile, cast 1 as uint64);
     Mem.Free(Mode);
+  end if;
+
+  if not Table.OpenLock() then
+    Mem.Free(Path);
+    Mem.Free(Profile);
+    return Mem.NullAddress;
   end if;
 
   const Clock: Mem.Address := Addressing.At(Profile, Layout.ProfileClock);
@@ -80,27 +71,13 @@ begin
 end function;
 
 @Rt.Routine
-function Mapped(Frame: Mem.Address): Mem.Address;
-begin
-  var Current: Mem.Address := Frame;
-  while (Current <> Mem.NullAddress) and (Mem.LoadAddress(
-    Current,
-    Layout.FrameLayout
-  ) = Mem.NullAddress) do
-    Current := Mem.LoadAddress(Current, Layout.FramePrevious);
-  end while;
-
-  return Current;
-end function;
-
-@Rt.Routine
 function ActiveFrame(Execution: Mem.Address): Mem.Address;
 begin
   if Execution = Mem.NullAddress then
     return Mem.NullAddress;
   end if;
 
-  return Mapped(Mem.LoadAddress(Execution, Layout.ExecutionFrames));
+  return Stacks.Mapped(Mem.LoadAddress(Execution, Layout.ExecutionFrames));
 end function;
 
 @Rt.Routine
@@ -176,10 +153,10 @@ begin
     return;
   end if;
 
-  Add(Row, Layout.ProfileRowSelfTime, Delta);
+  Table.SaturatingAdd(Row, Layout.ProfileRowSelfTime, Delta);
   if Bytes <> cast 0 as uint64 then
-    Add(Row, Layout.ProfileRowAllocations, cast 1 as uint64);
-    Add(Row, Layout.ProfileRowBytes, Bytes);
+    Table.SaturatingAdd(Row, Layout.ProfileRowAllocations, cast 1 as uint64);
+    Table.SaturatingAdd(Row, Layout.ProfileRowBytes, Bytes);
   end if;
 end procedure;
 
@@ -197,7 +174,7 @@ begin
     return Mem.NullAddress;
   end if;
 
-  Add(Profile, Layout.ProfileActive, Delta);
+  Table.SaturatingAdd(Profile, Layout.ProfileActive, Delta);
   const Row: Mem.Address := RoutineFor(Profile, Active);
   ChargeRow(Row, Delta, Bytes);
   var SafeRow: Mem.Address := Row;
@@ -206,7 +183,7 @@ begin
     SafeRow := Mem.NullAddress;
     Metrics.SetSamples(Profile, Metrics.Samples(Profile) + cast 1 as uint64);
     if Row <> Mem.NullAddress then
-      Add(Row, Layout.ProfileRowSamples, cast 1 as uint64);
+      Table.SaturatingAdd(Row, Layout.ProfileRowSamples, cast 1 as uint64);
     end if;
     // Count recursive frames once per sample. No row pointers survive a table growth.
     var Frame: Mem.Address := Active;
@@ -217,18 +194,18 @@ begin
         Layout.ProfileRowEntered
       ) <> Time)
       then
-        Add(Caller, Layout.ProfileRowInclusive, Delta);
+        Table.SaturatingAdd(Caller, Layout.ProfileRowInclusive, Delta);
         Mem.StoreU64(Caller, Layout.ProfileRowEntered, Time);
       end if;
 
-      Frame := Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
+      Frame := Stacks.Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
     end while;
   end if;
 
   const LineRow: Mem.Address := LineFor(Profile, Active);
   ChargeRow(LineRow, Delta, Bytes);
   if IsSample and (LineRow <> Mem.NullAddress) then
-    Add(LineRow, Layout.ProfileRowLineSamples, cast 1 as uint64);
+    Table.SaturatingAdd(LineRow, Layout.ProfileRowLineSamples, cast 1 as uint64);
   end if;
 
   if (Delta > cast 0 as uint64)
@@ -261,7 +238,7 @@ end procedure;
 procedure CloseDepth(Profile: Mem.Address; Routine: Mem.Address);
 begin
   Mem.StoreU64(Routine, Layout.ProfileRowDepth, cast 0 as uint64);
-  Add(
+  Table.SaturatingAdd(
     Routine,
     Layout.ProfileRowInclusive,
     Mem.LoadU64(Profile, Layout.ProfileActive) - Mem.LoadU64(Routine, Layout.ProfileRowEntered)
@@ -308,9 +285,9 @@ begin
     return;
   end if;
 
-  Add(Edge, Layout.ProfileRowAllocations, cast 1 as uint64);
+  Table.SaturatingAdd(Edge, Layout.ProfileRowAllocations, cast 1 as uint64);
   const Calls: uint64 := Mem.LoadU64(Edge, Layout.ProfileRowAllocations);
-  const Best: uint64 := Layout.ProfileRowCallers + cast 8 as uint64;
+  const Best: uint64 := Layout.ProfileRowCallers + Layout.WordSize;
   if Calls > Mem.LoadU64(Routine, Best) then
     Mem.StoreAddress(Routine, Layout.ProfileRowCallers, Id);
     Mem.StoreU64(Routine, Best, Calls);
@@ -320,15 +297,15 @@ end procedure;
 @Rt.Routine
 procedure BeginGuard(Profile: Mem.Address);
 begin
-  Metrics.EnterUpdate(Profile);
   Table.Lock();
+  Metrics.EnterUpdate(Profile);
 end procedure;
 
 @Rt.Routine
 procedure EndGuard(Profile: Mem.Address);
 begin
-  Table.Unlock();
   Metrics.LeaveUpdate(Profile);
+  Table.Unlock();
 end procedure;
 
 // Record entry into Frame on Execution's shadow stack. Profile holds the counters.
@@ -336,14 +313,14 @@ end procedure;
 public procedure Enter(Profile: Mem.Address; Execution: Mem.Address; Frame: Mem.Address);
 begin
   BeginGuard(Profile);
-  Add(Profile, Layout.ProfileCalls, cast 1 as uint64);
+  Table.SaturatingAdd(Profile, Layout.ProfileCalls, cast 1 as uint64);
   if not Metrics.Skip(Profile) then
-    const Previous: Mem.Address := Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
+    const Previous: Mem.Address := Stacks.Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
     Charge(Profile, Previous, Now(Profile), cast 0 as uint64);
     if Metrics.Sampling(Profile) = cast 0 as uint64 then
       const Routine: Mem.Address := RoutineFor(Profile, Frame);
       if Routine <> Mem.NullAddress then
-        Add(Routine, Layout.ProfileRowCalls, cast 1 as uint64);
+        Table.SaturatingAdd(Routine, Layout.ProfileRowCalls, cast 1 as uint64);
         RecordCaller(Profile, Execution, Previous, Routine);
         IncreaseDepth(Profile, Routine);
       end if;
@@ -395,8 +372,8 @@ begin
     Charge(Profile, ActiveFrame(Execution), Now(Profile), cast 0 as uint64);
   end if;
 
-  Add(Profile, Layout.ProfileAllocations, cast 1 as uint64);
-  Add(Profile, Layout.ProfileBytes, Bytes);
+  Table.SaturatingAdd(Profile, Layout.ProfileAllocations, cast 1 as uint64);
+  Table.SaturatingAdd(Profile, Layout.ProfileBytes, Bytes);
   EndGuard(Profile);
 end procedure;
 
@@ -426,17 +403,22 @@ public procedure EndCommit(
 begin
   BeginGuard(Profile);
   const Time: uint64 := Now(Profile);
-  const Pause: uint64 := Time - Mem.LoadU64(Profile, Layout.ProfileArcStart);
-  Add(Profile, Layout.ProfileArcTime, Pause);
-  if LocalHeap = Mem.NullAddress then
-    Add(Profile, Layout.ProfileArcCommits, cast 1 as uint64);
+  const ArcStart: uint64 := Mem.LoadU64(Profile, Layout.ProfileArcStart);
+  const Pause: uint64 := if Time >= ArcStart then
+    Time - ArcStart
   else
-    Add(LocalHeap, Layout.HeapSettleNs, Pause);
+    cast 0 as uint64
+  end if;
+  Table.SaturatingAdd(Profile, Layout.ProfileArcTime, Pause);
+  if LocalHeap = Mem.NullAddress then
+    Table.SaturatingAdd(Profile, Layout.ProfileArcCommits, cast 1 as uint64);
+  else
+    Table.SaturatingAdd(LocalHeap, Layout.HeapSettleNs, Pause);
   end if;
 
-  Add(Profile, Layout.ProfileArcPublished, Published);
-  Add(Profile, Layout.ProfileArcReleased, Released);
-  Add(Profile, Layout.ProfileLast, Pause);
+  Table.SaturatingAdd(Profile, Layout.ProfileArcPublished, Published);
+  Table.SaturatingAdd(Profile, Layout.ProfileArcReleased, Released);
+  Mem.StoreU64(Profile, Layout.ProfileLast, Time);
   EndGuard(Profile);
 end procedure;
 
@@ -444,9 +426,13 @@ end procedure;
 @Rt.Routine
 public procedure Direct(Profile: Mem.Address; Published: uint64; Released: uint64);
 begin
-  if Profile <> Mem.NullAddress then
-    Add(Profile, Layout.ProfileArcPublished, Published);
-    Add(Profile, Layout.ProfileArcReleased, Released);
+  if (Profile <> Mem.NullAddress)
+    and ((Published <> cast 0 as uint64) or (Released <> cast 0 as uint64))
+  then
+    BeginGuard(Profile);
+    Table.SaturatingAdd(Profile, Layout.ProfileArcPublished, Published);
+    Table.SaturatingAdd(Profile, Layout.ProfileArcReleased, Released);
+    EndGuard(Profile);
   end if;
 end procedure;
 
@@ -464,11 +450,11 @@ begin
   const Frame: Mem.Address := ActiveFrame(Execution);
   Charge(Profile, Frame, Time, cast 0 as uint64);
   if Count then
-    Add(Profile, Layout.ProfileHostCalls, cast 1 as uint64);
+    Table.SaturatingAdd(Profile, Layout.ProfileHostCalls, cast 1 as uint64);
     Metrics.AddHostCategoryCall(Profile, Metrics.HostCategory(Operation));
     const Routine: Mem.Address := RoutineFor(Profile, Frame);
     if Routine <> Mem.NullAddress then
-      Add(Routine, Layout.ProfileRowHostCalls, cast 1 as uint64);
+      Table.SaturatingAdd(Routine, Layout.ProfileRowHostCalls, cast 1 as uint64);
     end if;
   end if;
 
@@ -489,11 +475,11 @@ begin
   const Time: uint64 := Now(Profile);
   const Delta: uint64 := Time - Started;
   Mem.StoreU64(Profile, Layout.ProfileLast, Time);
-  Add(Profile, Layout.ProfileHostTime, Delta);
+  Table.SaturatingAdd(Profile, Layout.ProfileHostTime, Delta);
   Metrics.AddHostCategoryNs(Profile, Metrics.HostCategory(Operation), Delta);
   const Routine: Mem.Address := RoutineFor(Profile, ActiveFrame(Execution));
   if Routine <> Mem.NullAddress then
-    Add(Routine, Layout.ProfileRowHostTime, Delta);
+    Table.SaturatingAdd(Routine, Layout.ProfileRowHostTime, Delta);
   end if;
 
   EndGuard(Profile);
@@ -517,7 +503,7 @@ begin
       end if;
     end if;
 
-    Frame := Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
+    Frame := Stacks.Mapped(Mem.LoadAddress(Frame, Layout.FramePrevious));
   end while;
 end procedure;
 
@@ -559,7 +545,7 @@ begin
   if Entering then
     Adjust(Profile, Next, true);
   else
-    Add(Profile, Layout.ProfileTaskYields, cast 1 as uint64);
+    Table.SaturatingAdd(Profile, Layout.ProfileTaskYields, cast 1 as uint64);
     Adjust(Profile, Previous, false);
   end if;
 
@@ -570,19 +556,33 @@ end procedure;
 @Rt.Routine
 public procedure Spawn(Profile: Mem.Address);
 begin
-  Add(Profile, Layout.ProfileTaskSpawns, cast 1 as uint64);
+  if Profile <> Mem.NullAddress then
+    BeginGuard(Profile);
+    Table.SaturatingAdd(Profile, Layout.ProfileTaskSpawns, cast 1 as uint64);
+    EndGuard(Profile);
+  end if;
 end procedure;
 
 // Write the report for Status and the final heap sizes. Release Profile and its tables.
 @Rt.Routine
 public procedure Finish(Profile: Mem.Address; Status: uint64; Live: uint64; Peak: uint64);
 begin
-  if (Profile = Mem.NullAddress) or (Metrics.Finished(Profile) <> cast 0 as uint64) then
+  if Profile = Mem.NullAddress then
     return;
   end if;
 
-  Metrics.EnterUpdate(Profile);
-  Metrics.SetFinished(Profile);
+  Table.Lock();
+  const AlreadyFinished: boolean := Metrics.Finished(Profile) <> cast 0 as uint64;
+  if not AlreadyFinished then
+    Metrics.EnterUpdate(Profile);
+    Metrics.SetFinished(Profile);
+  end if;
+
+  Table.Unlock();
+  if AlreadyFinished then
+    return;
+  end if;
+
   Sampler.Stop();
   const Wall: uint64 := Now(Profile) - Mem.LoadU64(Profile, Layout.ProfileStart);
   const Routines: Mem.Address := Addressing.At(Profile, Layout.ProfileRoutines);
@@ -604,6 +604,7 @@ begin
   Table.Dispose(Addressing.At(Profile, Layout.ProfileLines));
   Mem.Free(Mem.LoadAddress(Profile, Layout.ProfilePath));
   Mem.Free(Profile);
+  Table.CloseLock();
 end procedure;
 
 end unit;

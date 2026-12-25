@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/native-process.md#termination-requests)
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime/native-process.md#termination-requests)
 
 unit Native.Runtime.Termination.Platform;
 
@@ -8,6 +8,7 @@ uses Native.Runtime.Termination as Termination;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 #if target.os = 'windows'
+uses Native.Runtime.Abi.Raw as Raw;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.State as RuntimeState;
 uses Native.Runtime.Tasks.Wakeup as Wakeup;
@@ -18,13 +19,6 @@ uses Runtime.Layout as Layout;
 library Kernel32
   windows 'kernel32.dll';
 end library;
-
-library CRT
-  windows 'ucrtbase.dll';
-end library;
-
-@Rt.Routine
-procedure Exit(Status: int32) external CRT name 'exit';
 
 @Rt.Routine
 function SetHandler(
@@ -245,7 +239,7 @@ end procedure;
 public procedure Conclude();
 begin
   if Termination.DefaultRequested() then
-    Exit(cast -1073741510 as int32);
+    Raw.Exit(cast -1073741510 as int32);
   end if;
 end procedure;
 #else

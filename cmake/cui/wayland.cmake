@@ -1,4 +1,4 @@
-# [Documentation](../../docs/pascal/program-structure/cui-build.md#wayland)
+# [Documentation](../../docs/pascal/program-structure/build/cui-build.md#wayland)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CUI_WL REQUIRED IMPORTED_TARGET wayland-client wayland-egl wayland-cursor xkbcommon)

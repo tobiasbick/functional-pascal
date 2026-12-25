@@ -1,6 +1,6 @@
 # Select a window renderer
 
-The [SDK build](../../../program-structure/cui-build.md) selects the window backend.
+The [SDK build](../../../program-structure/build/cui-build.md) selects the window backend.
 The backend owns the window and handles input. The renderer draws the view.
 For example, the SDL3 backend can draw with OpenGL or software.
 

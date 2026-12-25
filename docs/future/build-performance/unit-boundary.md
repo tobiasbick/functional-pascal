@@ -1,9 +1,12 @@
 # Semantic boundary for `.fpunit`
 
-This document defines the Step 1 invalidation and metadata contract for [Unified unit package plan](unit-package-plan.md).
+This document describes the remaining invalidation and metadata proposal for [Unified unit package plan](unit-package-plan.md).
+See [Binary format for `.fpunit` and `.fplib`](../../pascal/program-structure/build/unit-format.md) for the implemented container layout.
 Every rule maps directly to the compiler code inspected in FPAS.
 
-## Current coupling points
+## Coupling points
+
+`CodeStamp` and `HasParallel` are already implemented; full two-hash invalidation and unit-level `(UnitIndex, SlotIndex)` trust remain open.
 
 | Mechanism | Source | Cross-unit coupling |
 | --- | --- | --- |

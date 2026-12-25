@@ -35,7 +35,7 @@ If a later phase exposes a missing operation, add it to the unit that owns the c
 - Phase 5 reuses complex numbers. Phase 6 uses quantity conversions, exact fractions and versioned data.
 - Phase 7 reuses angles, vectors, numerical solvers and physical constants. Phase 8 evaluates evidence from all earlier phases.
 
-[Native SIMD and loop vectorization](../../pascal/program-structure/native-vector-loops.md) and [internal Vulkan compute](../../pascal/std/graphics/vulkan/compute.md) handle storage optimization, SIMD and GPU execution.
+[Native SIMD and loop vectorization](../../pascal/program-structure/compiler/native-vector-loops.md) and [internal Vulkan compute](../../pascal/std/graphics/vulkan/compute.md) handle storage optimization, SIMD and GPU execution.
 None of these features is a prerequisite for scalar scientific computing.
 Keep phases 1 to 7 within existing FPAS syntax. Obtain explicit user approval before changing syntax or adding a third-party DLL.
 

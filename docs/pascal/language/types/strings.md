@@ -13,7 +13,7 @@
 
 The native runtime caches the scalar count after the first `Length()` call.
 Sequential indexing reuses the last position in either direction. Distant jumps can still scan intervening bytes.
-See the [string header](../../program-structure/native-layout.md#object-kinds).
+See the [string header](../../program-structure/compiler/native-layout.md#object-kinds).
 
 An out-of-range index fails at runtime. `string.FromCodePoint` accepts a Unicode scalar as `int64`.
 Use its name without parentheses where a `function(Code: int64): string` is expected.

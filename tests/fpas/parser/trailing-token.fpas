@@ -1,4 +1,4 @@
-// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+// [Documentation](../../../docs/pascal/program-structure/build/compiler-tests.md#fixture-apis)
 
 program Trailing;
 begin

@@ -8,7 +8,7 @@ Test the full workflow with the keyboard before adding mouse actions.
 
 ## Example context
 
-The [checked fragments](../../../program-structure/documentation-examples.md) import `Std.Ui.Tui` as `Tui` and `Std.Ui.Tui.Views` as `Views`.
+The [checked fragments](../../../program-structure/build/documentation-examples.md) import `Std.Ui.Tui` as `Tui` and `Std.Ui.Tui.Views` as `Views`.
 The test declares `type View = Views.View of string;`. Return `Sample` from a terminal view that sends string messages.
 Use the message type of your application for the final view.
 
@@ -27,7 +27,7 @@ Use the message type of your application for the final view.
 3. For custom keys, return a message from [RunWithInput](host.md#input-and-focus). Return None for the host defaults.
 4. Use [display width](../tui.md#cell-width) for clipping and [layout](layout.md) for sizing.
 5. Check the [rendered frame](frames.md) and drive a [headless session](host.md#headless-sessions).
-6. Send keys and resize the executable with [Std.Test.Terminal](../../../program-structure/terminal-testing.md).
+6. Send keys and resize the executable with [Std.Test.Terminal](../../../program-structure/cli/terminal-testing.md).
 
 ![Selected text in the name field](images/inputs.png)
 

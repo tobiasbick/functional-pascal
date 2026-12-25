@@ -1,4 +1,4 @@
-// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#standard-library-lookup)
+// [Documentation](../../../../../../docs/pascal/program-structure/cli/api-lookup.md#standard-library-lookup)
 
 unit Compiler.Cli.Docs.Command;
 

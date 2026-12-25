@@ -1,6 +1,6 @@
 # Verify presentation
 
-Run the following checks from the repository root with a [current SDK](../../../program-structure/bootstrap.md).
+Run the following checks from the repository root with a [current SDK](../../../program-structure/build/bootstrap.md).
 The portable tests check the public options and color range.
 The native fixture builds the example and probe without opening a display.
 

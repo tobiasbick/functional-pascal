@@ -137,7 +137,7 @@ these limits. A second reader or writer gets `IoError.Busy`. Use `Accept` on
 the listener and share the returned connection.
 
 A pending read parks its task in the event loop. Cancellation completes native
-cleanup before the task ends. See [native channels](../../program-structure/native-execution.md#native-channels).
+cleanup before the task ends. See [native channels](../../program-structure/runtime/native-execution.md#native-channels).
 
 The [scheduling fixture](../../../../tests/fpas/std/io/pipe-scheduling.fpas) checks
 eight waiting clients, a concurrent file operation, and cancellation of accept and read.

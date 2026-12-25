@@ -40,7 +40,7 @@ See [renderer checks](verification.md#choose-a-window-renderer) for commands.
 1. Open the palette and dismiss it with Escape.
 2. Select Inputs from the sidebar at 1240 points or from the drawer at 740 points.
 3. Insert one `x` in the name field and press Tab. Check the email focus and retained name.
-4. Increase the width by 32 points. Check the measured viewport and the model. Both windows now have a sidebar.
+4. Increase the width by 32 points. Check the measured viewport and the model. Both windows have a sidebar.
 5. Inject focus loss and return through CUI. Check the retained edit.
 
 Browse starts at 1080 × 900. Select Browse and Save. Switch to dark mode during Save.
@@ -57,7 +57,7 @@ The [headless cases](../tests/behavior/pages.fpas) use the same assertions as th
 Disclosure (13), Social and media (17), Canvas and bars (28), App chrome (30) and Text and display (32)
 load textures. Run these five in a real window.
 
-To repeat just the grid and the canvas, pass their zero-based [catalog](../src/shared/catalog.fpas) indices.
+To repeat only the grid and the canvas, pass their zero-based [catalog](../src/shared/catalog.fpas) indices.
 
 ```sh
 fpas run tests/window.fpasproj -- 15 28
@@ -120,7 +120,7 @@ The test uses the [page control](../src/pages/pickers/view.fpas) and its [actual
 2. Wait up to five frames or 200 ms of simulated time for `langs`.
 3. Move to the first clear icon. It has no public ID. Use the field origin plus 39 units and the vertical midpoint.
 4. Press and release the left button in separate frames. Each step advances time by 1/60 second.
-5. Expect a single `Picker(SetLanguages(...))` on release. The model now contains Rust and Swift.
+5. Expect a single `Picker(SetLanguages(...))` on release. The model contains Rust and Swift.
    The submitted flags still include C for that frame.
 6. Present the new model. Verify the two remaining chips, no further message, the same page and the same date range.
 

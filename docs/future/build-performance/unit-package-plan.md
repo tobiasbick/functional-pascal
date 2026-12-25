@@ -233,6 +233,15 @@ Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`).
 - Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`).
 - **Conclusion:** Incremental cleanups reached their floor. Crossing `< 2.0 s` warm requires the Step 5 architectural changes (unit-level `(UnitIndex, SlotIndex)` linking without per-routine `Prebuilt` verification, two-hash `InterfaceDigest`/`BodyDigest` invalidation, and arena/value-record allocation in the compiler).
 
+### Step 5a status (`CodeStamp` — private body edits keep callers' native code reusable)
+
+- Added `CodeStamp` on `Model.UnitSemantics` ([model.fpas](../../../src/fpas/compiler/compiler/semantic/model.fpas)).
+- Computed `CodeStamp` in [checkcache.fpas](../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) from `SourceDigest`, `Dependencies`, and imported `ExportCodeDigest` values (`InterfaceHash` when an import exports no generics, `ValidationStamp` when an import exports a generic routine or generic record method).
+- Switched local `.fpunit` `SectionCode` keying in [objects.fpas](../../../src/fpas/compiler/compiler/output/cache/objects.fpas) from `ValidationStamp` to `CodeStamp` (transitive `Host I/O` and `ContractIo` checks still use `ValidationStamp`).
+- Strengthened `ReusesDevUnitObjectsAndInvalidatesOnBodyEdit` in [unitcache.fpas](../../../tests/fpas/compiler/conformance/build/unitcache.fpas) to assert `"event":"native.routine.reused","command":"build","name":"Consumer.Read"` after editing `Lib`'s private body.
+- Published `bin/fpas.exe` (SHA-256 `f56b1f9aa8ff7d24e746754516b402cb190d3b261743eaa23bfbe172b9f4e09e`) via `verify.cmd quick` (`57/57` checked in `29,906 ms`).
+- Verified `FpUnit` (`3 passed, 0 failed`) and `Cache` (`38 passed, 0 failed`, including `UpdatesTransitiveEffectsWithoutCheckingTheConsumerBody`).
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

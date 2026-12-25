@@ -438,8 +438,13 @@ begin
     if Item.Standard then
       Active.Standard[Prefix] := Item.ValidationStamp;
     elsif ObjDir <> '' then
+      const CodeDigest: array of uint8 := if Item.CodeStamp.Length() > 0 then
+        Item.CodeStamp
+      else
+        Item.ValidationStamp
+      end if;
       const Source: string := Identity.Key(Item.Source.Document.Path);
-      const Key: string := Fingerprints.Bytes(Tool + Item.ValidationStamp + Source.ToUtf8Bytes());
+      const Key: string := Fingerprints.Bytes(Tool + CodeDigest + Source.ToUtf8Bytes());
       const Path: string := Cache.LocationFor(ObjDir, Item.Source.Document.Path, FpUnit.Extension);
       const Stamp: UnitStamp := UnitStamp(
         Prefix := Prefix,

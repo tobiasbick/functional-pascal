@@ -559,13 +559,17 @@ begin
   Assert.ContainsText('"native.routine.reused"', Warm.Diagnostic);
   Harness.Run(Home, 'warm.exe', [], 0, 'v=1'#10, []);
 
-  // Editing a unit body invalidates its .fpobj and updates runtime output.
+  // Editing a unit body invalidates its .fpunit code section while keeping callers reusable.
   Harness.Write(
     Home, 'lib.fpas', 'unit Lib; uses Std.Console as Console; '#10
     'public function Value(): int64; begin return 42; end function; end unit;'
   );
-  discard Harness.Compiler(
-    Home, ['build', '--cache-dir', 'obj-cache', 'app.fpasproj', 'second.exe'], 0
+  const AfterEdit: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--progress=jsonl', '--cache-dir', 'obj-cache', 'app.fpasproj', 'second.exe'], 0
+  );
+  Assert.ContainsText(
+    '"event":"native.routine.reused","command":"build","name":"Consumer.Read"',
+    AfterEdit.Diagnostic
   );
   Harness.Run(Home, 'second.exe', [], 0, 'v=42'#10, []);
 end procedure;

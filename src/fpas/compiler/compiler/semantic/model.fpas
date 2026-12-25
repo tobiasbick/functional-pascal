@@ -279,6 +279,9 @@ public type UnitSemantics = record
   // Content fingerprint of this unit, its project flags and all transitive imports.
   // Empty when a source digest is unavailable.
   public ValidationStamp: array of uint8 := [];
+  // Content fingerprint for dev-mode native code: raw source bytes, imported interfaces,
+  // and imported validation stamps only when an import exports a generic declaration.
+  public CodeStamp: array of uint8 := [];
   // True when generic instance checks, entry checks, and return-flow validation succeeded for this
   // unit and all of its imports.
   public FlowValidated: boolean := false;

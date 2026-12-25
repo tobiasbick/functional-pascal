@@ -538,6 +538,68 @@ begin
   return true;
 end function;
 
+function HasGenericExport(Item: Model.UnitSemantics): boolean;
+begin
+  if Item.Source.Root < 0 then
+    return false;
+  end if;
+
+  const Tree: Pool.Pool := Item.Source.Tree;
+  var Child: int64 := Pool.Read(Tree, Item.Source.Root).FirstChild;
+  while Child >= 0 do
+    const Decl: Nodes.Node := Pool.Read(Tree, Child);
+    if Decl.Exported and (Pool.ChildOf(Tree, Decl, Nodes.Kind.TypeParameter) >= 0) then
+      return true;
+    end if;
+
+    if Decl.Exported and (Decl.Tag = Nodes.Kind.RecordType) then
+      var Member: int64 := Decl.FirstChild;
+      while Member >= 0 do
+        const Node: Nodes.Node := Pool.Read(Tree, Member);
+        if (Node.Tag = Nodes.Kind.Method)
+          and (Pool.ChildOf(Tree, Node, Nodes.Kind.TypeParameter) >= 0)
+        then
+          return true;
+        end if;
+
+        Member := Node.NextSibling;
+      end while;
+    end if;
+
+    Child := Decl.NextSibling;
+  end while;
+
+  return false;
+end function;
+
+function ComputeCodeStamp(
+  Item: Model.UnitSemantics;
+  SourceDigest: array of uint8;
+  Dependencies: array of uint8;
+  ExportCodeByUnit: ArrayList.Buffer of array of uint8
+): array of uint8;
+begin
+  if (SourceDigest.Length() <> FpUnit.DigestLength)
+    or (Dependencies.Length() <> FpUnit.DigestLength)
+  then
+    return [];
+  end if;
+
+  var Data: array of uint8 := SourceDigest + Dependencies;
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      const DepDigest: array of uint8 := ArrayList.Get(ExportCodeByUnit, Item.Imports[Use.Alias]);
+      if DepDigest.Length() <> FpUnit.DigestLength then
+        return [];
+      end if;
+
+      Data := Data + DepDigest;
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Data);
+end function;
+
 function CheckUnits(
   var Snapshot: Workspace.Snapshot;
   ProjectCache: Session;
@@ -594,10 +656,12 @@ begin
   end if;
   var NeedRegistry: boolean := false;
   var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var ExportCodeByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const EmptyDigest: array of uint8 := [];
   for Payload: Model.RecordData in Payloads do
     NeedRegistry := NeedRegistry or (Payload.InterfaceBytes.Length() > 0);
     ArrayList.Append(var InterfacesByUnit, EmptyDigest);
+    ArrayList.Append(var ExportCodeByUnit, EmptyDigest);
   end for;
   const Registry: Maps.Table of (string, int64) := if NeedRegistry then
     SemanticCache.BuildRegistry(State)
@@ -628,12 +692,28 @@ begin
       Item,
       InterfacesByUnit
     );
-    ArrayList.Set(var InterfacesByUnit, Id, Fingerprints.ContentDigest(Own + Dependencies));
+    const InterfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
+    ArrayList.Set(var InterfacesByUnit, Id, InterfaceHash);
     Item.ValidationStamp := SemanticCache.ValidationStamp(
       State,
       Item,
       Saved.SourceDigest,
       Dependencies
+    );
+    Item.CodeStamp := ComputeCodeStamp(
+      Item,
+      Saved.SourceDigest,
+      Dependencies,
+      ExportCodeByUnit
+    );
+    ArrayList.Set(
+      var ExportCodeByUnit,
+      Id,
+      if HasGenericExport(Item) then
+        Item.ValidationStamp
+      else
+        InterfaceHash
+      end if
     );
     const Path: string := Item.Source.Document.Path;
     // Cached syntax omits parser diagnostics. Restoring an interface also replaces the

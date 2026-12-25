@@ -2,6 +2,7 @@
 
 unit Compiler.Lowering.Declarations;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 
 uses Compiler.Image.Globals as Globals;
@@ -157,7 +158,7 @@ function Prepare(SourceFile: Syntax.SyntaxFile): array of int64;
 begin
   const Shared: boolean := Archive.SharedUnit(SourceFile.Heading.Name, SourceFile.Document.Path);
   const Tree: Syntax.Pool := SourceFile.Tree;
-  var Slots: array of int64 := [];
+  var Slots: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
   while (Child >= 0) and (Child <> SourceFile.ProgramBody) do
     const NodeId: int64 := Child;
@@ -187,7 +188,9 @@ begin
     if Item.Tag = Nodes.Kind.CLibrary then
       Ffi.LibraryDeclaration(Tree, Item);
     elsif IsType then
-      Slots := Slots + PrepareType(Tree, NodeId, Item, Marks);
+      for Slot: int64 in PrepareType(Tree, NodeId, Item, Marks) do
+        ArrayList.Append(var Slots, Slot);
+      end for;
     elsif IsRoutine then
       const IsFunction: boolean := Item.Modifier = 'function';
       const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
@@ -236,7 +239,7 @@ begin
           EntryBindings.Bind(Index, Marks.Entry, Signature.ResultType, Signature.ParamTypes);
         end if;
 
-        Slots := Slots + [Index];
+        ArrayList.Append(var Slots, Index);
         if (Item.Tag = Nodes.Kind.CImport) and Marks.Present then
           const SaveError: boolean := CTypes.HasSaveError(NodeId);
           const ValidRuntime: boolean := Marks.Runtime and not Marks.EntryPresent
@@ -258,13 +261,13 @@ begin
       const Bound: int64 := ReserveGlobal(Tree, NodeId, Item, Index);
       RoutineSymbols.RecordRoutine(Index, Bound, [], [], []);
       ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Item.Name), Index);
-      Slots := Slots + [Index];
+      ArrayList.Append(var Slots, Index);
     else
       SourceOrigin.FailAt(Item.StartByte, 'Expected a declaration');
     end if;
   end while;
 
-  return Slots;
+  return ArrayList.Finish(Slots);
 end function;
 
 procedure AnnotateRoutine(Tree: Syntax.Pool; Marks: Annotations.Markers; Slot: int64; Name: string);

@@ -37,6 +37,7 @@ type Discovery = record
   public SdkIndexed: boolean := false;
   public LocalStandard: dict of string to boolean := [:];
   public ReadSource: Reader;
+  public Units: ArrayList.Buffer of Model.UnitSemantics := ArrayList.Empty();
   public Saved: ArrayList.Buffer of Model.RecordData := ArrayList.Empty();
 end record;
 
@@ -94,7 +95,7 @@ begin
   // Reuse a shared file when its visibility and every resolved import agree.
   case SharedSource of
     when Some(const Previous: int64) if Previous >= 0:
-      const Existing: Model.UnitSemantics := State.Units[Previous];
+      var Existing: Model.UnitSemantics := ArrayList.Get(Work.Units, Previous);
       if (Runtime or (Existing.InternalOnly = InternalOnly))
         and (Existing.Standard = Project.Standard)
       then
@@ -124,7 +125,8 @@ begin
 
         if Shared then
           if not (Project.Path in Existing.ProjectOwners) then
-            State.Units[Previous].ProjectOwners := Existing.ProjectOwners + [Project.Path];
+            Existing.ProjectOwners := Existing.ProjectOwners + [Project.Path];
+            ArrayList.Set(var Work.Units, Previous, Existing);
           end if;
 
           return Previous;
@@ -153,7 +155,7 @@ begin
 
       return -1;
     when Some(const File: Syntax.SyntaxFile):
-      const Id: int64 := State.Units.Length();
+      const Id: int64 := ArrayList.Length(Work.Units);
       var Item: Model.UnitSemantics := Model.UnitSemantics(
         UnitId := Id,
         Source := File,
@@ -181,7 +183,7 @@ begin
         State.Names[Name] := Existing + [Id];
       end if;
 
-      State.Units := State.Units + [Item];
+      ArrayList.Append(var Work.Units, Item);
       ArrayList.Append(var Work.Saved, Saved);
       Maps.Set(var Work.Seen, Key, Id);
       if not Runtime and (SharedSource is None) then
@@ -189,12 +191,18 @@ begin
       end if;
 
       for Use: Nodes.UsesItem in Heading.UsesItems do
-        if Builtins.IsUnit(Use.UnitName) or (Use.Alias in State.Units[Id].Imports) then
+        if Builtins.IsUnit(Use.UnitName) or (Use.Alias in ArrayList.Get(
+          Work.Units,
+          Id
+        ).Imports)
+        then
           continue;
         end if;
         const Found: int64 := Resolve(var State, var Snapshot, var Work, Project, Use.UnitName, Id);
         if Found >= 0 then
-          State.Units[Id].Imports[Use.Alias] := Found;
+          var Updated: Model.UnitSemantics := ArrayList.Get(Work.Units, Id);
+          Updated.Imports[Use.Alias] := Found;
+          ArrayList.Set(var Work.Units, Id, Updated);
         end if;
       end for;
 
@@ -216,11 +224,11 @@ begin
   const Id: int64 := Discover(
     var State, var Snapshot, var Work, Path, Project, InternalOnly, ExpectedUnit = ''
   );
-  if (Id < 0) or (State.Units[Id].Problems.Length() > 0) then
+  if (Id < 0) or (ArrayList.Get(Work.Units, Id).Problems.Length() > 0) then
     return Id;
   end if;
 
-  var Item: Model.UnitSemantics := State.Units[Id];
+  var Item: Model.UnitSemantics := ArrayList.Get(Work.Units, Id);
   const Heading: Syntax.Header := Item.Source.Heading;
   if ExpectedUnit <> '' then
     if (Heading.Kind = Nodes.FileKind.UnitFile) and (Heading.Name = ExpectedUnit) then
@@ -246,7 +254,7 @@ begin
     return Id;
   end if;
 
-  State.Units[Id] := Item;
+  ArrayList.Set(var Work.Units, Id, Item);
   return Id;
 end function;
 
@@ -285,10 +293,12 @@ begin
       end for;
     end for;
 
-    State.Units[Source].ImportSuggestions[Name] := Suggestions.Closest(
+    var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);
+    SourceUnit.ImportSuggestions[Name] := Suggestions.Closest(
       Name,
       ArrayList.Finish(Choices)
     );
+    ArrayList.Set(var Work.Units, Source, SourceUnit);
   end if;
 
   for Item: Units.Candidate in Entries do
@@ -304,18 +314,19 @@ begin
     end if;
 
     if (Source >= 0) and (Owner.Path in Importer.References) then
-      State.Units[
-        Source
-      ].RejectedImports[Name] := 'Unit ' + Name + ' is internal to project ' + Owner.Name;
+      var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);
+      SourceUnit.RejectedImports[Name] := 'Unit ' + Name + ' is internal to project ' + Owner.Name;
+      ArrayList.Set(var Work.Units, Source, SourceUnit);
     end if;
   end for;
 
   if Sdk and not Importer.Standard and (Source >= 0) and (Entries.Length() > 0)
-    and not (Name in State.Units[Source].RejectedImports)
+    and not (Name in ArrayList.Get(Work.Units, Source).RejectedImports)
   then
-    State.Units[
-      Source
-    ].RejectedImports[Name] := 'Unit ' + Name + ' is internal to the FPAS standard library.';
+    var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);
+    SourceUnit.RejectedImports[Name] := 'Unit ' + Name +
+      ' is internal to the FPAS standard library.';
+    ArrayList.Set(var Work.Units, Source, SourceUnit);
   end if;
 
   return -1;
@@ -359,9 +370,9 @@ begin
 
   if Project.Standard then
     if Source >= 0 then
-      State.Units[
-        Source
-      ].RejectedImports[Name] := 'Standard units may only import other standard units';
+      var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);
+      SourceUnit.RejectedImports[Name] := 'Standard units may only import other standard units';
+      ArrayList.Set(var Work.Units, Source, SourceUnit);
     end if;
 
     return -1;
@@ -371,7 +382,9 @@ begin
     const Path: string := LoosePath(Project.Directory, Name);
     const Found: int64 := Include(var State, var Snapshot, var Work, Path, Project, false, Name);
     if (Source >= 0) and (Found < 0) then
-      State.Units[Source].RejectedImports[Name] := 'Cannot read unit ' + Name + ' at ' + Path;
+      var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);
+      SourceUnit.RejectedImports[Name] := 'Cannot read unit ' + Name + ' at ' + Path;
+      ArrayList.Set(var Work.Units, Source, SourceUnit);
     end if;
 
     return Found;
@@ -488,12 +501,13 @@ begin
       ''
     );
     if Entry >= 0 then
-      var Item: Model.UnitSemantics := State.Units[Entry];
+      var Item: Model.UnitSemantics := ArrayList.Get(Work.Units, Entry);
       CheckRuntimeEntry(var Item);
-      State.Units[Entry] := Item;
+      ArrayList.Set(var Work.Units, Entry, Item);
     end if;
   end if;
 
+  State.Units := ArrayList.Finish(Work.Units);
   return ArrayList.Finish(Work.Saved);
 end function;
 

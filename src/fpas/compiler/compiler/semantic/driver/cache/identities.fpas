@@ -30,21 +30,25 @@ public type Bound = record
   public Shapes: ArrayList.Buffer of int64 := ArrayList.Empty();
 end record;
 
+// Return the cache key prefix shared by every declaration owned by Owner.
+public function UnitKeyPrefix(Owner: Model.UnitSemantics): string;
+begin
+  if Owner.Standard then
+    return 'std:' + Owner.ProjectName + #0 + Owner.Source.Heading.Name + #0;
+  end if;
+
+  return Owner.Project + #0 + Owner.Source.Document.Path + #0;
+end function;
+
 // Return the qualified declaration identity within its source file and project.
 public function Key(State: Model.WorkspaceSemantics; Entity: Model.Symbol): string;
 begin
   const Owner: Model.UnitSemantics := State.Units[Entity.OwnerUnit];
-  var Prefix: string := '';
   if Entity.Kind = Model.SymbolKind.UsesAlias then
-    Prefix := 'alias:';
+    return UnitKeyPrefix(Owner) + 'alias:' + Entity.QualifiedName;
   end if;
 
-  if Owner.Standard then
-    return 'std:' + Owner.ProjectName + #0 + Owner.Source.Heading.Name + #0 + Prefix +
-      Entity.QualifiedName;
-  end if;
-
-  return Owner.Project + #0 + Owner.Source.Document.Path + #0 + Prefix + Entity.QualifiedName;
+  return UnitKeyPrefix(Owner) + Entity.QualifiedName;
 end function;
 
 // Start relocating the first Count symbols owned by Source in their declaration order.
@@ -270,29 +274,45 @@ begin
   const Tag: Types.Kind := Kinds[Wire.Index(var Input, Kinds.Length())];
   const Name: string := Wire.ReadText(var Input);
   const Declaration: int64 := ReadSymbol(var Input, Plan);
-  const Stored: array of int64 := Wire.ReadNumbers(var Input);
-  var Parts: array of int64 := [];
+  const PartCount: int64 := Wire.Count(var Input);
   const ShapeCount: int64 := ArrayList.Length(Plan.Shapes);
-  for Child: int64 in Stored do
-    if (Child < 0) or (Child >= ShapeCount) then
+  var Parts: array of int64 := if PartCount > 0 then
+    array.CreateFilled(PartCount, 0)
+  else
+    []
+  end if;
+  for Slot: int64 := 0 to PartCount - 1 do
+    const Child: int64 := Wire.ReadNumber(var Input);
+    if not Input.Valid or (Child < 0) or (Child >= ShapeCount) then
       Input.Valid := false;
       break;
     end if;
 
-    Parts := Parts + [ArrayList.Get(Plan.Shapes, Child)];
+    Parts[Slot] := ArrayList.Get(Plan.Shapes, Child);
   end for;
+
   const Constraint: Types.Constraint := Constraints[Wire.Index(var Input, Constraints.Length())];
-  var Modes: array of boolean := [];
   const Count: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to Count do
-    Modes := Modes + [Wire.ReadFlag(var Input)];
+  var Modes: array of boolean := if Count > 0 then
+    array.CreateFilled(Count, false)
+  else
+    []
+  end if;
+  for Slot: int64 := 0 to Count - 1 do
+    Modes[Slot] := Wire.ReadFlag(var Input);
   end for;
+
   const Escapes: array of int64 := Wire.ReadNumbers(var Input);
-  var Labels: array of string := [];
   const NameCount: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to NameCount do
-    Labels := Labels + [Wire.ReadText(var Input)];
+  var Labels: array of string := if NameCount > 0 then
+    array.CreateFilled(NameCount, '')
+  else
+    []
+  end if;
+  for Slot: int64 := 0 to NameCount - 1 do
+    Labels[Slot] := Wire.ReadText(var Input);
   end for;
+
   const HasBounds: boolean := Wire.ReadFlag(var Input);
   const Low: int64 := if HasBounds then
     Wire.ReadWide(var Input)
@@ -327,26 +347,33 @@ public function ReadTable(
   Registry: Maps.Table of (string, int64)
 ): Bound;
 begin
-  var Others: ArrayList.Buffer of int64 := ArrayList.Empty();
   const ExternalCount: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to ExternalCount do
+  var Others: array of int64 := if ExternalCount > 0 then
+    array.CreateFilled(ExternalCount, 0)
+  else
+    []
+  end if;
+  for Slot: int64 := 0 to ExternalCount - 1 do
     const Name: string := Wire.ReadText(var Input);
     case Maps.TryGet(Registry, Name) of
       when Some(const Resolved: int64):
-        ArrayList.Append(var Others, Resolved);
+        Others[Slot] := Resolved;
       when None:
         Input.Valid := false;
         return Bound(Local := Local, OtherSymbols := []);
     end case;
   end for;
-  var Plan: Bound := Bound(Local := Local, OtherSymbols := ArrayList.Finish(Others));
-  ArrayList.Append(var Plan.Shapes, Types.Pending);
+
+  var Plan: Bound := Bound(Local := Local, OtherSymbols := Others);
   const TypeCount: int64 := Wire.Count(var Input);
+  ArrayList.Reserve(var Plan.Shapes, TypeCount + 1);
+  ArrayList.Append(var Plan.Shapes, Types.Pending);
   for Slot: int64 := 1 to TypeCount do
     const Shape: Types.TypeInfo := ReadShape(var Input, Plan);
     if not Input.Valid then
       return Plan;
     end if;
+
     const Id: int64 := Model.Intern(var State, Shape);
     ArrayList.Append(var Plan.Shapes, Id);
   end for;

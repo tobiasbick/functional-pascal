@@ -228,10 +228,26 @@ end function;
 // Index all declared symbols in State by their cache identity keys.
 public function BuildRegistry(State: Model.WorkspaceSemantics): Maps.Table of (string, int64);
 begin
+  const UnitCount: int64 := State.Units.Length();
+  var UnitPrefixes: array of string := if UnitCount > 0 then
+    array.CreateFilled(UnitCount, '')
+  else
+    []
+  end if;
+  for UnitId: int64 := 0 to UnitCount - 1 do
+    UnitPrefixes[UnitId] := Ids.UnitKeyPrefix(State.Units[UnitId]);
+  end for;
+
   var Registry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
   for Id: int64 := 0 to State.SymbolCount - 1 do
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    Maps.Set(var Registry, Ids.Key(State, Entry), Id);
+    const Prefix: string := UnitPrefixes[Entry.OwnerUnit];
+    const FullKey: string := if Entry.Kind = Model.SymbolKind.UsesAlias then
+      Prefix + 'alias:' + Entry.QualifiedName
+    else
+      Prefix + Entry.QualifiedName
+    end if;
+    Maps.Set(var Registry, FullKey, Id);
   end for;
 
   return Registry;

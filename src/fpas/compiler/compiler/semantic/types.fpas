@@ -77,7 +77,8 @@ public type Table = record
   public Pages: array of array of TypeInfo := [];
   public Count: int64 := 0;
   public Keys: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
-  // Fast integer-keyed caches for plain one-part and two-part structural shapes.
+  // Fast integer-keyed caches for plain nominal, one-part, and two-part shapes.
+  public NominalPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   public UnaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   public BinaryPlain: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   // Scalar IDs follow first-use order within this table.
@@ -249,33 +250,55 @@ const BlankTypePage: array of TypeInfo := array.CreateFilled(256, UnknownType);
 // Return the existing or newly added ID for Shape in Store.
 public function Intern(var Store: Table; Shape: TypeInfo): int64;
 begin
-  const PlainMeta: boolean := (Shape.Name = '') and (Shape.Declaration < 0)
-    and (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
+  const PlainFlags: boolean := (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
     and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds
     and (Shape.Bound = Constraint.Unconstrained);
   var FastKind: int64 := 0;
   var FastKey: int64 := 0;
-  if PlainMeta then
-    if (Shape.Parts.Length() = 1) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4294967296) then
-      FastKind := 1;
-      FastKey := (TagCode(Shape.Tag) shl 32) or Shape.Parts[0];
-      case Maps.TryGet(Store.UnaryPlain, FastKey) of
-        when Some(const Existing: int64):
-          return Existing;
-        when None:
-          null;
-      end case;
-    elsif (Shape.Parts.Length() = 2) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4194304)
-      and (Shape.Parts[1] >= 0) and (Shape.Parts[1] < 4194304)
-    then
-      FastKind := 2;
-      FastKey := (TagCode(Shape.Tag) shl 44) or (Shape.Parts[0] shl 22) or Shape.Parts[1];
-      case Maps.TryGet(Store.BinaryPlain, FastKey) of
-        when Some(const Existing: int64):
-          return Existing;
-        when None:
-          null;
-      end case;
+  if PlainFlags then
+    if Shape.Parts.Length() = 0 then
+      if (Shape.Declaration >= 0) and (Shape.Declaration < 4294967296) then
+        FastKind := 3;
+        FastKey := (TagCode(Shape.Tag) shl 32) or Shape.Declaration;
+        case Maps.TryGet(Store.NominalPlain, FastKey) of
+          when Some(const Existing: int64):
+            if Store.Pages[Existing shr 8][Existing and 255].Name = Shape.Name then
+              return Existing;
+            end if;
+          when None:
+            null;
+        end case;
+      elsif (Shape.Declaration < 0) and (Shape.Name <> '') then
+        FastKind := 4;
+        if Shape.Name in Store.Scalars then
+          const Existing: int64 := Store.Scalars[Shape.Name];
+          if Store.Pages[Existing shr 8][Existing and 255].Tag = Shape.Tag then
+            return Existing;
+          end if;
+        end if;
+      end if;
+    elsif (Shape.Name = '') and (Shape.Declaration < 0) then
+      if (Shape.Parts.Length() = 1) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4294967296) then
+        FastKind := 1;
+        FastKey := (TagCode(Shape.Tag) shl 32) or Shape.Parts[0];
+        case Maps.TryGet(Store.UnaryPlain, FastKey) of
+          when Some(const Existing: int64):
+            return Existing;
+          when None:
+            null;
+        end case;
+      elsif (Shape.Parts.Length() = 2) and (Shape.Parts[0] >= 0) and (Shape.Parts[0] < 4194304)
+        and (Shape.Parts[1] >= 0) and (Shape.Parts[1] < 4194304)
+      then
+        FastKind := 2;
+        FastKey := (TagCode(Shape.Tag) shl 44) or (Shape.Parts[0] shl 22) or Shape.Parts[1];
+        case Maps.TryGet(Store.BinaryPlain, FastKey) of
+          when Some(const Existing: int64):
+            return Existing;
+          when None:
+            null;
+        end case;
+      end if;
     end if;
   end if;
 
@@ -286,6 +309,10 @@ begin
         Maps.Set(var Store.UnaryPlain, FastKey, Existing);
       elsif FastKind = 2 then
         Maps.Set(var Store.BinaryPlain, FastKey, Existing);
+      elsif FastKind = 3 then
+        Maps.Set(var Store.NominalPlain, FastKey, Existing);
+      elsif (FastKind = 4) and not (Shape.Name in Store.Scalars) then
+        Store.Scalars[Shape.Name] := Existing;
       end if;
 
       return Existing;
@@ -305,6 +332,10 @@ begin
     Maps.Set(var Store.UnaryPlain, FastKey, Id);
   elsif FastKind = 2 then
     Maps.Set(var Store.BinaryPlain, FastKey, Id);
+  elsif FastKind = 3 then
+    Maps.Set(var Store.NominalPlain, FastKey, Id);
+  elsif (FastKind = 4) and not (Shape.Name in Store.Scalars) then
+    Store.Scalars[Shape.Name] := Id;
   end if;
 
   return Id;

@@ -94,12 +94,18 @@ begin
   end for;
 end procedure;
 
+const NoMembers: dict of string to int64 := [:];
+
 // Restore a sequence of required symbol references.
 public function ReadSequence(var Input: Wire.Reader; Plan: Ids.Bound): array of int64;
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
   const Count: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to Count do
+  if Count = 0 then
+    return [];
+  end if;
+
+  var Items: array of int64 := array.CreateFilled(Count, 0);
+  for Slot: int64 := 0 to Count - 1 do
     const Id: int64 := Ids.ReadSymbol(var Input, Plan);
     if Id < 0 then
       Input.Valid := false;
@@ -109,10 +115,10 @@ begin
       return [];
     end if;
 
-    ArrayList.Append(var Items, Id);
+    Items[Slot] := Id;
   end for;
 
-  return ArrayList.Finish(Items);
+  return Items;
 end function;
 
 // Encode one declaration, its members, and its checked type.
@@ -220,26 +226,33 @@ begin
   const Borrowed: boolean := Wire.ReadFlag(var Input);
   const HasCallable: boolean := Wire.ReadFlag(var Input);
   const HasPayload: boolean := Wire.ReadFlag(var Input);
-  var Members: dict of string to int64 := [:];
   const Count: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to Count do
-    const Member: string := Wire.ReadText(var Input);
-    const SymbolId: int64 := Ids.ReadSymbol(var Input, Plan);
-    if (SymbolId < 0) or (Member in Members) then
-      Input.Valid := false;
-      break;
-    end if;
+  var Members: dict of string to int64 := NoMembers;
+  if Count > 0 then
+    Members := [:];
+    for Slot: int64 := 1 to Count do
+      const Member: string := Wire.ReadText(var Input);
+      const SymbolId: int64 := Ids.ReadSymbol(var Input, Plan);
+      if (SymbolId < 0) or (Member in Members) then
+        Input.Valid := false;
+        break;
+      end if;
 
-    Members[Member] := SymbolId;
-  end for;
+      Members[Member] := SymbolId;
+    end for;
+  end if;
+
   const Parameters: array of int64 := ReadSequence(var Input, Plan);
   const TypeParameters: array of int64 := ReadSequence(var Input, Plan);
-  var ConformanceList: ArrayList.Buffer of int64 := ArrayList.Empty();
   const ConformanceCount: int64 := Wire.Count(var Input);
-  for Slot: int64 := 1 to ConformanceCount do
-    ArrayList.Append(var ConformanceList, Ids.ReadLayout(var Input, Plan));
+  var Conformances: array of int64 := if ConformanceCount > 0 then
+    array.CreateFilled(ConformanceCount, 0)
+  else
+    []
+  end if;
+  for Slot: int64 := 0 to ConformanceCount - 1 do
+    Conformances[Slot] := Ids.ReadLayout(var Input, Plan);
   end for;
-  const Conformances: array of int64 := ArrayList.Finish(ConformanceList);
   const Captured: array of Model.CapturedBinding := ReadCaptures(var Input, Plan);
   const Modifier: string := Wire.ReadText(var Input);
   const HasBacking: boolean := Wire.ReadFlag(var Input);

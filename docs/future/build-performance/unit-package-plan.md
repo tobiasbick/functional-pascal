@@ -316,6 +316,29 @@ Measured with the published compiler in isolated `--cache-dir` directories (warm
 
 Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
 
+### Step 6c status (frontend interface restore, symbol registry, and discovery cleanups)
+
+- Replaced quadratic array concatenations (`Parts`, `Modes`, `Labels`) in `ReadShape`, pre-sized `ReadTable`, and factored out `UnitKeyPrefix` in [identities.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache/identities.fpas).
+- Cached one key prefix per unit in `BuildRegistry` ([cache.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache.fpas)).
+- Skipped empty `dict` and `ArrayList` allocations in `Symbols.Read` and `ReadSequence` ([symbols.fpas](../../../src/fpas/compiler/compiler/semantic/driver/cache/symbols.fpas)).
+- Added integer-keyed `NominalPlain` and scalar fast paths in `Types.Intern` ([types.fpas](../../../src/fpas/compiler/compiler/semantic/types.fpas)).
+- Replaced quadratic `State.Units := State.Units + [Item]` in [sources.fpas](../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) and `Slots := Slots + ...` in [declarations.fpas](../../../src/fpas/compiler/compiler/lowering/declarations.fpas) with `ArrayList.Buffer`.
+- Published `bin/fpas.exe` (SHA-256 `c4c021f69ce2047e3c2521f482ea16bacc453d3d1f9bd8210775181977da3c85`) via `verify.cmd quick` (`57/57` checked in `29,703 ms`, down from `54,688 ms` Step 0 baseline, `-45.7%`).
+
+Measured with the published compiler in isolated `--cache-dir` directories (warm relinks with target executable removed):
+
+| Metric | Step 0 baseline | After Step 6b | After Step 6c | Change vs Step 6b | Change vs Step 0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `apps/gui-gallery` cold to empty cache | `31,064 ms` | `17,884 ms` | **`17,288 ms`** | `-3.3%` | **`-44.3%`** |
+| `apps/gui-gallery` warm (`--progress=off`) | `8,139 ms` | `3,518 – 3,562 ms` | **`3,440 ms`** | `-2.2%` | **`-57.7%`** |
+| `apps/gui-gallery` warm `Reuse` (`jsonl`) | — | `562 ms` | **`469 ms`** | **`-16.5%`** | — |
+| `fpas.fpasproj` cold to empty cache | `42,842 ms` | `29,821 ms` | **`30,035 ms`** | `+0.7%` | **`-29.9%`** |
+| `fpas.fpasproj` warm (`--progress=off`) | `8,989 ms` | `5,247 – 5,273 ms` | **`5,091 – 5,098 ms`** | **`-3.0%`** | **`-43.4%`** |
+| `fpas.fpasproj` warm `Reuse` (`jsonl`) | — | `828 ms` | **`734 ms`** | **`-11.4%`** | — |
+| `fpas check fpas.workspace` (57 projects) | `54,688 ms` | — | **`29,703 ms`** | — | **`-45.7%`** |
+
+Verified `FpUnit` (`3/3`), `Cache` (`38/38`), `ExecutesDeepMutualTailCalls` (`1/1`), `InstalledSdk` (`10/10`), and `Parallel` (`40/40`).
+
 ## Step 5: Re-evaluate frontend and ARC costs
 
 After Steps 3 and 4, compare measured times against the targets in [Build performance overhaul](README.md):

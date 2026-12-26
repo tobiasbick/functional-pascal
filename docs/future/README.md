@@ -15,7 +15,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Qwen4-35B-A3B review](qwen4-35b-a3b.md) | Deferred decisions on extension methods, the terminal escape character and reproducible dependencies |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking and deferred execution features |
 | [Scientific computing](science/README.md) | Quantities, performance, linear algebra, numerics, statistics, physics, signals, chemistry, geography, astronomy and dimensional analysis |
-| [TrueType font renderer](truetype/README.md) | Zero-dependency FPAS TrueType parser, atlas rasterizer, Vulkan SDF/MSDF shader, and game UI fonts |
+| [TrueType font renderer](truetype/README.md) | Load local fonts on Windows and Linux, build glyph atlases in FPAS and draw game text without shipping a font |
 | [Typed low-level units](fpasm/README.md) | Standalone `.fpasm` units for byte and integer SIMD, raw memory access, and atomics without C11 bootstrap codegen |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

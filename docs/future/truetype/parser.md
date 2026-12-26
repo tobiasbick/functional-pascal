@@ -1,75 +1,66 @@
 # TrueType parser
 
-This plan defines the pure FPAS parser for `Std.Graphics.TrueType`.
-Return to the [TrueType overview](README.md) for the full phase list.
+Phase 1 of the [TrueType plan](README.md) converts bytes into an immutable `Font`.
+Keep the [loaders](loading.md) separate from table decoding.
+Validate shared tables at load time and decode requested outlines on demand.
+Return `FontError` for invalid input, unsupported features and exhausted limits, including failures during atlas generation.
 
-## Goal
+## Table checks
 
-Decode validated TrueType font bytes into an immutable `Font` record with metrics, code-point lookup, and outline commands.
-Reuse the big-endian decoding style from [Std.Graphics.Png](../../../src/fpas/std/graphics/png.fpas) and [Std.Graphics.Jpeg](../../../src/fpas/std/graphics/jpeg.fpas).
+Keep the public API in `Std.Graphics.TrueType`.
+Split bounded reads, table validation, names, character mapping and glyph decoding into internal units.
+Use big-endian reads and check every range against its immediate container before reading or allocating.
 
-## Module layout
-
-Split the implementation by single concern under `src/fpas/std/graphics/truetype/`:
-
-| Unit | Responsibility |
+| Table | Required checks and results |
 | --- | --- |
-| `Std.Graphics.TrueType` | Public API, `Font` handle or record, `Glyph`, `Outline`, and `FontError`. |
-| `Std.Graphics.TrueType.Reader` | Big-endian integer reads, fixed-point helpers (`F2Dot14`, `Fixed`), and slice bounds checks. |
-| `Std.Graphics.TrueType.Tables` | SFNT offset table, table directory lookup, and parsing for `head`, `maxp`, `hhea`, `hmtx`, `OS/2`, and optional `kern`. |
-| `Std.Graphics.TrueType.Cmap` | Encoding record selection and lookup for format 4 and optional format 12. |
-| `Std.Graphics.TrueType.Glyphs` | `loca` offsets, simple glyph flags and delta coordinates, and recursive composite glyph decoding. |
+| SFNT directory | Check the signature, record count, table ranges and duplicate tags. Reject unsupported containers and outlines. |
+| `head`, `maxp` | Check `unitsPerEm` in 16..16384, `indexToLocFormat` in 0..1 and a positive bounded `numGlyphs`. |
+| `hhea`, `hmtx` | Require `1 <= numberOfHMetrics <= numGlyphs`. Read signed bearings and reuse the last advance for the remaining glyphs. |
+| `OS/2` | Use typographic metrics when the version, size and `USE_TYPO_METRICS` flag permit. Otherwise use `hhea` ascent, descent and line gap. |
+| `name` | Require supported names only for system discovery. Apply the [face selection rules](loading.md#face-selection). |
+| `kern` | Support optional horizontal format 0 pairs by glyph ID. Ignore unsupported subtables after checking their lengths. |
+| [`loca`](https://learn.microsoft.com/en-us/typography/opentype/spec/loca), `glyf` | Read `numGlyphs + 1` offsets. Double short offsets. Require nondecreasing offsets within `glyf`. |
 
-## Required tables
+Equal consecutive offsets describe an empty outline. Keep its advance and read no glyph header.
+A glyph with a header and zero contours can also omit instructions.
 
-| Table | Extracted data |
-| --- | --- |
-| `head` | `unitsPerEm`, global bounding box, `indexToLocFormat` (16-bit vs 32-bit `loca`). |
-| `maxp` | `numGlyphs`, optional max contour and component limits. |
-| `hhea` | `ascent`, `descent`, `lineGap`, and `numberOfHMetrics`. |
-| `hmtx` | Per-glyph `advanceWidth` and `leftSideBearing`. Reuse the last advance width after `numberOfHMetrics`. |
-| `cmap` | Prefer Windows Unicode full (platform 3, encoding 10), then Windows Unicode BMP (3, 1), then Unicode (0, 3/4). |
-| `loca` | Byte offsets into `glyf` for each glyph index plus the sentinel end offset. |
-| `glyf` | Contour point arrays with on-curve flags and composite component records. |
-| `OS/2` (optional) | Typographic ascender, descender, and line gap when `useTypoMetrics` is set. |
-| `kern` (optional) | Format 0 horizontal kerning pairs stored for fast lookup. |
+## Character mapping
 
-Reject fonts that use CFF (`CFF ` or `CFF2`) without a `glyf` table, and return a clear `FontError` variant.
+Choose one supported Unicode [`cmap`](https://learn.microsoft.com/en-us/typography/opentype/spec/cmap) subtable.
+Prefer format 12 over format 4, then Windows Unicode over platform 0 within each format.
+Use format 12 for the entire repertoire when selected.
 
-## Character mapping and outlines
+- Check format 12 group order, disjoint ranges, scalar bounds and the last computed glyph ID.
+- Check format 4 segment arrays, order and sentinel. Derive search bounds from the segment count.
+- For a zero `idRangeOffset`, add `idDelta` to the character code modulo 65536.
+- Otherwise resolve the offset from its own word. Preserve a zero entry and apply the delta only to nonzero entries.
+- Reject out-of-range glyph IDs. Map missing scalars to glyph 0 (`.notdef`).
 
-### `cmap` lookup
+## Outlines
 
-- Format 4 covers the Basic Multilingual Plane (`U+0000` through `U+FFFF`), including ASCII and German umlauts (`äöüÄÖÜß`).
-- Validate segment order, `searchRange`, `idDelta`, and `idRangeOffset` before reading `glyphIdArray`.
-- Format 12 is optional for code points above `U+FFFF`. Map missing scalars to glyph index 0 (`.notdef`).
+Follow the [OpenType glyph format](https://learn.microsoft.com/en-us/typography/opentype/spec/glyf).
+Keep original point indices through composite assembly.
 
-### Simple glyphs
+1. Check increasing contour endpoints. Bound and skip instruction bytes.
+2. Expand repeat flags to exactly the required point count. Decode signed coordinate deltas with checked sums.
+3. Decode composite arguments as signed offsets or unsigned point indices. Check each child ID before descent.
+4. Apply at most one scale or matrix transform. Respect scaled and unscaled offset flags. Reject conflicting flags and default to unscaled offsets.
+5. Align point references after transforming child points. Reject unsupported phantom point references explicitly.
+6. Apply `USE_MY_METRICS` from the designated component. Check and skip trailing composite instructions.
+7. Close each contour cyclically. Insert implied midpoints between adjacent off-curve points, including the last and first.
+8. Preserve half units and transformed fractions. Emit lines and quadratic curves for the [rasterizer](rasterizer.md).
 
-1. Read `numberOfContours`, bounding box, and `endPtsOfContours`.
-2. Skip bytecode instructions after checking their length against the glyph slice.
-3. Expand repeat flags (`0x08`) until every contour point has one flag byte.
-4. Decode signed X and Y deltas into absolute font-unit coordinates.
-5. Insert implied on-curve midpoints between two consecutive off-curve points so every curve segment is an explicit quadratic Bézier curve `(P0, P1, P2)`.
+## Resource limits
 
-### Composite glyphs
+Bound input bytes, tables, glyphs, contours, points, recursion depth and total component visits.
+Track active glyph IDs to reject cycles while allowing reuse in separate branches.
+Charge repeated and empty components against the work budget.
+Cap total expanded geometry across each bake. Check arithmetic before narrowing, indexing or allocating.
+Malformed data must never trigger `panic`.
 
-Composite glyphs (`numberOfContours < 0`) assemble multiple sub-glyphs.
-Many Latin fonts build `ä`, `ö`, `ü`, and accented letters as composite glyphs.
+## Verification
 
-- Support component flags for word vs byte arguments, X/Y offsets, uniform scale, separate X/Y scale, and 2×2 affine matrices (`F2Dot14`).
-- Reject point-matching components only if unsupported, or implement index lookup against already decoded contours.
-- Enforce a strict recursion limit (for example, depth 8) and a maximum output point count per glyph to block cycles and bombs.
-
-## Safety and validation
-
-- Pass `Limits` with `MaxInputBytes`, `MaxGlyphs`, `MaxPoints`, `MaxContours`, and `MaxDepth`.
-- Check every table offset and length with widening integer arithmetic before slicing.
-- Validate `unitsPerEm` (16 through 16384), `endPtsOfContours` monotonicity, and `loca` monotonicity.
-- Return `result of (T, FontError)` for every recoverable failure. Do not call `panic` on untrusted bytes.
-
-## Tests
-
-- Parse a small licensed `.ttf` fixture and check `unitsPerEm`, ascender, descender, and `advanceWidth` for ASCII and umlauts.
-- Compare decoded points for one simple glyph and one composite glyph (`ä` or `ö`) against reference coordinates.
-- Add negative tests for truncated headers, out-of-range table offsets, invalid `cmap` format 4 segments, decreasing `loca` offsets, and cyclic composite glyphs.
+Build synthetic SFNT data from numeric fields in FPAS tests.
+Check exact coordinates, advances, negative bearings, wrapped contours, transformed accents and inherited metrics.
+Test both `loca` widths, empty glyphs, both mapping formats, supplementary scalars and missing characters.
+Reject truncated slices, invalid repeats, bad offsets, cycles, excessive fan-out and invalid point references.

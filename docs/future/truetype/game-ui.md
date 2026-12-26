@@ -1,63 +1,58 @@
 # Game UI integration
 
-This plan covers using proportional TrueType fonts inside `Std.Game.Ui` and [fpas-endless-game](../../../apps/fpas-endless-game/src/main.fpas).
-Return to the [TrueType overview](README.md) or read [Game controls and text](../../pascal/std/game/ui.md) for the implemented layout contract.
+Phase 3 of the [TrueType plan](README.md) connects a [generated atlas](rasterizer.md) to the existing proportional text path.
+[Game controls and text](../../pascal/std/game/ui.md) describes the implemented UI.
 
-## Current coupling points
+## Existing contracts
 
-The implemented UI assumes one fixed 5×7 monospace font across five files:
-
-| File | Fixed assumption |
+| Owner | Behavior to preserve |
 | --- | --- |
-| [font.fpas](../../../src/fpas/std/game/ui/font.fpas) | Hardcoded 96-glyph ASCII table, `5×7` glyph boxes, and `6×8 * Scale` advance. |
-| [model.fpas](../../../src/fpas/std/game/ui/model.fpas) | `Theme.Scale` (`1..8`), `RowHeight >= 8 * Scale`, and no font handle or name. |
-| [geometry.fpas](../../../src/fpas/std/game/ui/geometry.fpas) | `TitleBarHeight` returns `8 * Style.Scale + 8`. |
-| [ink.fpas](../../../src/fpas/std/game/ui/ink.fpas) | Uses `Font.Bitmap.Measure` and emits `5 * Scale` × `7 * Scale` quads. |
-| [desktop.fpas](../../../src/fpas/std/game/desktop.fpas) | Always appends `Ui.Bitmap.Atlas()` under the reserved name `'Std.Game.Ui'`. |
+| [Skin](../../../src/fpas/std/game/ui/skin.fpas) and [Theme](../../../src/fpas/std/game/ui/model.fpas) | `Theme.Typeface` already selects an optional proportional glyph table. |
+| [Geometry](../../../src/fpas/std/game/ui/geometry.fpas) | Title bars already use `LineHeight + 12` with a typeface and `8 * Scale + 8` otherwise. |
+| [Paint](../../../src/fpas/std/game/ui/paint.fpas) and [Ink](../../../src/fpas/std/game/ui/ink.fpas) | Controls and tooltips already measure and draw proportional text. |
+| [Bitmap](../../../src/fpas/std/game/ui/font.fpas) and [Desktop](../../../src/fpas/std/game/desktop.fpas) | The desktop reserves `Std.Game.Ui` for the 5×7 fallback and solid fills when controls are present. |
 
-## Font abstraction
+## Adapt the atlas
 
-Introduce a device-free font metrics record in `Std.Game.Ui.Font` that both the 5×7 bitmap font and TrueType atlases satisfy:
+Extend `Ui.Typeface` and `Ui.Glyph`. Keep a single public proportional text model.
+Put conversion in a game UI adapter that accepts the atlas and an application asset name.
+Return a matching `Scene2D.Asset` and `Ui.Typeface` together.
+Check source rectangles against the actual image dimensions. Reject empty, duplicate or reserved asset names before upload.
 
-- `AssetName: string` (matches the uploaded `S.Asset.Name`).
-- `Solid: G.Rect` (1×1 opaque white texel for solid fills and borders).
-- `LineHeight: int32`, `Ascent: int32`, and `Descent: int32` in logical pixels.
-- `Glyphs: dict of char to GlyphMetric` (with `Source: G.Rect`, `OffsetX: int32`, `OffsetY: int32`, `Width: int32`, `Height: int32`, and `Advance: int32`).
-- `Fallback: GlyphMetric` for unmapped Unicode scalars.
-- Optional `Kerning` lookup keyed by `(Left: char, Right: char)`.
-- `RenderMode` enum (`Bitmap`, `Alpha`, `Sdf`, `Msdf`) for phase 4 routing.
+Keep the desktop bitmap upload and its [name collision test](../../../tests/fpas/std/game/ui/desktop.fpas).
+Use an independent asset name for text. Leave file access and family selection to the application.
+Require `RowHeight >= LineHeight` with a typeface. Keep the bitmap scale check for bitmap rows.
 
-Convert the existing 5×7 bitmap font into the default instance of this record so existing applications such as Harbor Lights keep the same appearance and tests.
+## Shared layout
 
-## Layout and painting updates
+1. Use one layout routine for `Typeface.Measure` and `Ink.WriteWithTypeface`. Define the baseline from the line top and ascent.
+2. Convert the existing line-top `OffsetY` convention to signed baseline offsets. Add signed `OffsetX` and separate logical size from source size.
+3. Resolve missing scalars through glyph 0. If it has no ink, use a visible replacement such as `?` when available.
+4. Allow empty glyphs with advance and visible glyphs with zero advance. Preserve space advances without drawing a quad.
+5. Apply pair adjustments before positioning each glyph. Accumulate fractional positions and round only final coordinates and measured extents.
+6. Reset the pen and previous glyph at `#10`. Measure the widest line. Keep empty text at zero size.
+7. Cull against the actual destination rectangle after offsets. A negative bearing can place ink inside the clip even when the pen lies outside.
 
-1. Add a `FontMetrics` or optional `Font` field to `Ui.Page` or `Ui.Theme` (validate non-empty `AssetName`, positive `LineHeight`, and valid `Solid` rect).
-2. Replace `8 * Style.Scale` in `TitleBarHeight` and `Theme.IsValid` with `Font.LineHeight`.
-3. Update `Measure(Text, Font)` to sum glyph `Advance` values plus optional kerning, track line width across `#10` breaks, and return `LineCount * LineHeight` for height.
-4. Update `Ink.Write` to position each glyph at `(PenX + Glyph.OffsetX, BaselineY + Glyph.OffsetY)` with destination size `(Glyph.Width, Glyph.Height)`.
-5. Clip and cull each quad against `Visible` using the same bounds logic in [ink.fpas](../../../src/fpas/std/game/ui/ink.fpas).
-6. Handle multi-size UI (for example, heading vs body text) either by packing multiple sizes into one atlas or by allowing each control to select a font role.
+Keep the 16,384-sprite overlay limit. Count visible glyphs, nine-slice pieces and other scene commands against the renderer budget.
 
-Keep integer rounding on baseline and pen positions for phase 2 (AA alpha) so glyphs stay sharp on the pixel grid.
+## Pilot application
 
-## Sprite budget
+The [pilot theme](../../../apps/fpas-endless-game/src/endless/theme.fpas) uses a [hand-written glyph table](../../../apps/fpas-endless-game/src/endless/font.fpas)
+and a [PNG atlas](../../../apps/fpas-endless-game/src/endless/assets.fpas).
+The [menu](../../../apps/fpas-endless-game/src/endless/menu/view.fpas) already contains umlauts and `–10`.
 
-[ink.fpas](../../../src/fpas/std/game/ui/ink.fpas) limits each UI overlay to `16384` sprites, emitting one sprite per visible non-space character.
-`apps/fpas-endless-game` sets `MaxCommands := 4096` in [main.fpas](../../../apps/fpas-endless-game/src/main.fpas#L69).
+1. Try an ordered list of local families during setup. Use [system lookup](loading.md) and reuse the result across frames.
+   Start with Arial on Windows and DejaVu Sans on Linux. Neither family is required.
+2. Bake printable ASCII, U+00A0..U+00FF and U+2013. Verify coverage of every visible menu character before accepting a face.
+3. Replace the static font image and glyph table with the generated asset and metrics. Keep the nine-slice skin.
+4. If no suitable face loads, omit the font asset and leave `Theme.Typeface` empty.
+   Use ASCII substitutions only for bitmap display. Preserve the sign in `–10` as `-10`.
+5. Update [asset and menu tests](../../../apps/fpas-endless-game/tests/menu.fpas) for both asset sets. Exercise the [4,096-command budget](../../../apps/fpas-endless-game/src/main.fpas).
 
-- For menus and short HUD text, one sprite per glyph fits inside `4096` commands.
-- For large scrollable logs or dialogs, document the per-glyph command cost or add a raised limit in the game options.
+## Verification
 
-## Desktop upload and fallback
-
-- In [desktop.fpas](../../../src/fpas/std/game/desktop.fpas), upload `Ui.Bitmap.Atlas()` only when no custom UI font asset with the matching name is already supplied in `App.Assets`.
-- Validate that every supplied UI font asset name exists in `App.Assets` before opening the window.
-- Keep `Std.Game.Ui` independent of file I/O so applications can load fonts from disk, embed bytes, or fall back to the bitmap font in headless tests.
-
-## Pilot verification in `fpas-endless-game`
-
-1. Supply one cozy sans-serif or rounded `.ttf` font asset with a verified open license.
-2. Bake ASCII and Latin-1 (`äöüÄÖÜß`) into a single atlas at the UI sizes needed by the start screen.
-3. Replace ASCII substitutions (`waehlen`, `schliessen`, `Ueber`, `Foerster`, `Holzfaeller`, `naechsten`) in [view.fpas](../../../apps/fpas-endless-game/src/endless/menu/view.fpas) with proper German text.
-4. Check alignment, button centering, dialog title bars, tooltips, and list rows at 1280×720 and a resized 1920×1080 window.
-5. Keep `tests/menu.fpas` passing with deterministic layout assertions.
+Extend the [proportional UI tests](../../../tests/fpas/std/game/ui/skin.fpas) with synthetic metrics.
+Check fractional advances across long lines, kerning resets, negative bearings, fallback, clipping and measure-to-sprite agreement.
+Keep [bitmap tests](../../../tests/fpas/std/game/ui/font.fpas) passing.
+Test the pilot at 1280×720 and 1920×1080 with a local face and with empty search roots.
+Verify button centering, title bars, tooltips, list rows and command counts.

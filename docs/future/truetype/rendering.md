@@ -1,74 +1,57 @@
-# Vulkan rendering support
+# Vulkan text rendering
 
-This plan covers the optional Vulkan backend changes needed for phase 4 (linear filtering and SDF/MSDF rendering).
-Return to the [TrueType overview](README.md) or review [Vulkan shaders](../../pascal/std/graphics/vulkan/shaders.md) for the implemented pipeline.
+Phases 4 to 6 of the [TrueType plan](README.md) address scaling.
+First verify [coverage atlases](rasterizer.md) at 1:1 with the existing straight-alpha sprite pipeline.
+Keep the [Vulkan shader guide](../../pascal/std/graphics/vulkan/shaders.md) as the reference for implemented behavior.
 
-## Current constraints
+## Phase 4 linear sampling
 
-- [descriptors.fpas](../../../src/fpas/std/graphics/vulkan/descriptors.fpas) creates one global sampler with nearest filtering (`Mag = 0`, `Min = 0`) and mip level zero.
-- [pipeline.fpas](../../../src/fpas/std/graphics/vulkan/pipeline.fpas) builds four pipelines (`Over` and `Additive` for `Fit` and `Cover`) using straight-alpha blending (`SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA`).
-- [modules.fpas](../../../src/fpas/std/graphics/vulkan/modules.fpas) loads fixed SPIR-V modules generated directly in FPAS by [shaders.fpas](../../../src/fpas/std/graphics/vulkan/shaders.fpas) and validated by [spirv.fpas](../../../src/fpas/std/graphics/vulkan/spirv.fpas).
-- [textures.fpas](../../../src/fpas/std/graphics/vulkan/textures.fpas) supports whole-image uploads and waits on the in-flight fence before reusing a slot.
+Add a per-texture filter choice with nearest sampling as the default.
+Carry it from the [scene asset](../../../src/fpas/std/game/scene2d.fpas) through [upload](../../../src/fpas/std/game/loop/desktop/presentation.fpas)
+to the [texture slot](../../../src/fpas/std/graphics/vulkan/textures.fpas).
 
-Phase 2 (anti-aliased bitmap atlas) works without changing any Vulkan shader or pipeline when rendered at 1:1 logical pixels.
-Scaled windows (such as `ScaleMode.Cover` on 1080p or 4K) benefit from linear filtering.
+- Create and release a linear sampler beside the nearest sampler in [descriptors](../../../src/fpas/std/graphics/vulkan/descriptors.fpas).
+- Keep clamp-to-edge addressing and mip level zero. Bind the selected sampler on upload and slot reuse.
+- Use linear sampling for scaled coverage atlases. Keep pixel art and the built-in bitmap atlas on nearest sampling.
+- Test mixed textures in one frame, slot replacement and shutdown after partial initialization.
+- Verify identical pixel-art output and inspect adjacent glyphs for bleeding at fractional scales.
 
-## Step 1: Sampler filter selection
+## Phase 5 single-channel SDF
 
-Add a texture filter option (`Filter.Nearest`, `Filter.Linear`) to the texture upload or sampler configuration in `Std.Graphics`.
+Bake a signed distance field (SDF) only for text that needs a wider scale range.
+Start with 40 texels per em and a spread of six texels.
+Keep these values configurable and record them with each atlas.
 
-- Keep `Filter.Nearest` as the default so pixel-art sprites and the 5×7 bitmap UI remain crisp.
-- Allocate one additional `VkSampler` with `Mag = 1` (`VK_FILTER_LINEAR`) and `Min = 1` (`VK_FILTER_LINEAR`) in [descriptors.fpas](../../../src/fpas/std/graphics/vulkan/descriptors.fpas).
-- Select the matching sampler when binding a descriptor in `Descriptors.Bind`.
-- Use `CLAMP_TO_EDGE` addressing on both samplers so padded atlas borders do not wrap.
+1. Find the nearest boundary of the filled shape. Exclude internal edges in overlapping contours.
+2. Use positive distances inside. Map `[-Spread, +Spread]` to `[0, 1]` and store the result in alpha.
+3. Include the spread in the source rectangle and adjust offsets and destination size. Keep separate filtering gutters.
+4. Require `Encoding.Linear` and linear sampling for distance data. Reject mismatched uploads.
+5. Select the fragment shader independently of `Blend`. Retain the existing `Over` factors for text.
 
-Check whether `Image.Space` must use `Encoding.Linear` for distance-field textures.
-Do **not** store SDF or MSDF values in an sRGB texture format (`43`), because hardware sRGB decoding warps the linear distance values.
+Carry the shader choice through scene preparation, batching and [pipeline selection](../../../src/fpas/std/graphics/vulkan/pipeline.fpas).
+Include it in batch keys and preserve paint order for both `Fit` and `Cover`.
+Keep solid fills on their bitmap pipeline. Preserve the existing vertex layout and instance stride.
 
-## Step 2: SDF and MSDF SPIR-V fragment shader
-
-Extend [spirv.fpas](../../../src/fpas/std/graphics/vulkan/spirv.fpas) with only the opcodes needed by the text fragment shader, then add a module builder to [shaders.fpas](../../../src/fpas/std/graphics/vulkan/shaders.fpas).
-
-### Single-channel SDF formula
-
-```text
-dist = sample(tex, uv).a - 0.5
-edgeWidth = max(fwidth(dist), 0.0001)
-alpha = clamp(dist / edgeWidth + 0.5, 0.0, 1.0)
-outColor = vec4(tint.rgb, tint.a * alpha)
-```
-
-### Three-channel MSDF formula
+Build the fragment module in [FPAS](../../../src/fpas/std/graphics/vulkan/shaders.fpas).
+Extend [SPIR-V validation](../../../src/fpas/std/graphics/vulkan/spirv.fpas) for the instructions the module emits.
+Test [module creation](../../../src/fpas/std/graphics/vulkan/modules.fpas) and cleanup with Vulkan validation enabled.
 
 ```text
-sampleRgb = sample(tex, uv).rgb
-sd = max(min(sampleRgb.r, sampleRgb.g), min(max(sampleRgb.r, sampleRgb.g), sampleRgb.b)) - 0.5
-edgeWidth = max(fwidth(sd), 0.0001)
-alpha = clamp(sd / edgeWidth + 0.5, 0.0, 1.0)
-outColor = vec4(tint.rgb, tint.a * alpha)
+distance = sample(texture, uv).a - 0.5
+width = max(fwidth(distance), 0.0001)
+coverage = clamp(distance / width + 0.5, 0.0, 1.0)
+outColor = vec4(tint.rgb, tint.a * coverage)
 ```
 
-`OpFwidth` (`209`) requires only the base `Shader` capability in fragment shaders.
-Verify every new opcode (`OpFwidth`, `OpFOrdGreaterThan`, `OpSelect`, and `OpExtInst` for `FClamp`, `FMin`, and `FMax`) in the `Shape` validator inside [spirv.fpas](../../../src/fpas/std/graphics/vulkan/spirv.fpas), then test against Vulkan validation layers.
+Compare coverage and SDF at 0.5×, 1×, 2× and 4× on Windows and Linux.
+Check thin strokes, sharp corners, overlaps and accented text at the same logical sizes.
+Measure release bake time, atlas bytes and frame times on the same scenes.
+Keep coverage as the baseline. Defer outlines and shadows until the scaling tests pass.
 
-## Step 3: Pipeline integration
+## Phase 6 decision
 
-- Add a `Blend.Sdf` or `ShaderMode` variant (keep `Over` and `Additive` unchanged).
-- Build the SDF/MSDF fragment pipeline in [pipeline.fpas](../../../src/fpas/std/graphics/vulkan/pipeline.fpas) with the same straight-alpha blend factors as `Over`.
-- Route solid UI rectangles through the standard `Over` pipeline, or use a reserved SDF region where distance is `1.0`.
-- Keep vertex layout and instance stride unchanged so text quads share the same dynamic instance buffer.
-
-## Optional visual effects
-
-Once the SDF/MSDF fragment shader exists, the same atlas can support:
-
-- **Outlines:** evaluate a second threshold below `0.5` and blend an outline color behind the glyph ink.
-- **Soft drop shadows:** emit a second offset quad with wider edge smoothing and lower alpha.
-- **Crisp zoom:** compute screen-space pixel range with `fwidth` so edges stay sharp regardless of camera zoom.
-
-## Tests
-
-- Run existing Vulkan graphics tests with validation layers enabled to confirm zero new warnings.
-- Render the same glyph at `0.5×`, `1×`, `2×`, and `4×` scale and verify smooth, artifact-free edges.
-- Confirm pixel-art sprites still use `Filter.Nearest` and produce identical output.
-- Confirm distance-field uploads reject or warn on `Encoding.Srgb` when the SDF path is selected.
+Evaluate multi-channel signed distance fields (MSDF) only if a target scene shows unacceptable corner rounding with SDF.
+Record the failing size and glyphs first.
+Compare edge coloring, per-channel distances and median reconstruction against the same phase 5 scenes.
+Adopt MSDF only if it resolves those failures within the application's memory and frame budgets.
+Otherwise stop at phase 5.

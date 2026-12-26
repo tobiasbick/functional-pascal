@@ -1,75 +1,105 @@
 # Discovery, parsing, and semantic verification
 
-This plan covers `.fpasm` unit discovery, syntax representation, semantic checking, and unit-cache persistence.
-Return to the [`.fpasm` overview](README.md) for architectural goals and phase ordering.
+This proposal covers the checked input to lowering.
+Follow the [work order](README.md#work-order) when adding types and operations.
 
 ## Goal
 
-Check every `.fpasm` rule inside `compiler-workspace`, `compiler-syntax`, and `compiler-semantic`.
-`fpas check`, `fpas lint`, and `fpas build` must report identical diagnostics and share the persistent unit cache.
-Lowering and the x86-64 backend never issue language or type diagnostics.
+Resolve and check each `.fpasm` unit in `compiler-workspace`, `compiler-syntax` and `compiler-semantic`.
+`fpas check`, semantic lint and `fpas build` must agree on language diagnostics with a cold or warm cache.
+Pass only checked routines to lowering. Report a broken invariant after checking as `FP9001`.
 
 ## Unit discovery
 
-Update workspace indexing and loose-file resolution so `uses Math.Fast as Fast;` resolves either `math/fast.fpas` or `math/fast.fpasm`.
+For `uses ByteScan.X64 as Scan;`, look for `bytescan/x64.fpas` and `bytescan/x64.fpasm`.
+Reject a conflict before consulting a cached unit. File order must never select the implementation.
 
-| File | Change |
+| Owner | Proposed change |
 | --- | --- |
-| [src/bootstrap/frontend/unit.c](../../../src/bootstrap/frontend/unit.c) | If `.fpas` is absent and `.fpasm` exists, report that `.fpasm` units require the self-hosted FPAS compiler. |
-| `Compiler.Workspace.Files` and `Compiler.Workspace.UnitIndex` | Index `.fpasm` files with `.fpas` files in `units` projects and the SDK `std/` tree. |
-| [src/fpas/compiler/compiler/semantic/driver/sources.fpas](../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) | Resolve `.fpasm` unit paths in `LoosePath` and project discovery. Report a conflict if `name.fpas` and `name.fpasm` both exist. |
+| [C11 unit resolver](../../../src/bootstrap/frontend/unit.c) | If the dependency exists only as `.fpasm`, report that it requires the self-hosted compiler. |
+| [Workspace files](../../../src/fpas/compiler/compiler/workspace/files.fpas) and [unit index](../../../src/fpas/compiler/compiler/workspace/unitindex.fpas) | Index both extensions in `units` projects and the SDK `std/` tree. |
+| [Semantic source resolver](../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) | Apply the same lookup and conflict rules in `LoosePath` and project discovery. |
 
 ## Module layout
 
-Group the new frontend units by concern in `compiler-syntax` and `compiler-semantic`:
+Group the proposed units by responsibility.
 
 | Unit | Responsibility |
 | --- | --- |
-| `Compiler.Syntax.Fpasm.Model` | Immutable syntax tables for routines, annotations, blocks, block parameters, instructions, and terminators with UTF-8 byte spans. |
-| `Compiler.Syntax.Fpasm.Parser` | Preprocess `#if` directives with [directives.fpas](../../../src/fpas/compiler/compiler/source/directives.fpas). Parse the `unit` heading, signatures, annotations, and blocks. Recover at line and block boundaries. |
-| `Compiler.Semantic.Fpasm.Signatures` | Register routine symbols and variant sets in `Model.UnitSemantics`. Reject unsupported boundary types. |
-| `Compiler.Semantic.Fpasm.Catalog` | Describe every mnemonic: operand count, exact operand types, result type, mutability rule, checked or unchecked level, and required feature. |
-| `Compiler.Semantic.Fpasm.Dominance` | Check block reachability, build the dominator tree, and verify single assignment and dominance of every `%reg` use. |
-| `Compiler.Semantic.Fpasm.Verify` | Check block arguments, return types, literal ranges, `const` versus `mut` access, span permissions, and feature rules. |
-| `Compiler.Semantic.Fpasm.Calls` | Check `.fpas` call sites of `.fpasm` routines: the static aliasing rule and the effect rules. |
+| `Compiler.Syntax.Fpasm.Model` | Store immutable syntax tables for declarations, blocks, instructions and terminators with UTF-8 byte spans. |
+| `Compiler.Syntax.Fpasm.Parser` | Process [target directives](../../../src/fpas/compiler/compiler/source/directives.fpas). Parse signatures and blocks. Recover at line and block boundaries. |
+| `Compiler.Semantic.Fpasm.Signatures` | Register checked signatures in [`Model.UnitSemantics`](../../../src/fpas/compiler/compiler/semantic/model.fpas). |
+| `Compiler.Semantic.Fpasm.Catalog` | Give each mnemonic its operand types, result type, access permissions, effects and required CPU features. |
+| `Compiler.Semantic.Fpasm.Dominance` | Check reachability, single assignment and dominance. |
+| `Compiler.Semantic.Fpasm.Verify` | Check operations, arguments, permissions, literals and return values. |
+| `Compiler.Semantic.Fpasm.Calls` | Check call sites, propagate effects and enforce the borrow and contract rules. |
 
 ## Semantic checks
 
-Run these checks during `fpas check` and `fpas build`:
+### Phase 1
 
-1. **Unit header:** The declared `unit` name matches the file path. The unit has no `uses` clauses and no type declarations.
-2. **Boundary types:** Reject each parameter or return type outside the [boundary types](language.md#boundary-types). Reject `var` on non-array parameters.
-3. **CFG integrity:** Require `block entry:` first with zero parameters. Reject duplicate block names, unreachable blocks, and missing terminators. Match every `jump` or `branch` argument list to the parameter types of its target block.
-4. **SSA and dominance:** Reject duplicate `%reg` definitions, `%reg` names that shadow parameters, and each `%reg` read that its definition does not dominate.
-5. **Exact operand types:** Check every instruction against `Compiler.Semantic.Fpasm.Catalog`. Reject implicit widening, narrowing, sign changes, and pointer-to-integer conversions. Reject literals outside the range of their slot type.
-6. **Access permissions:** Reject `span.store` and `span.mut_ptr` on value array parameters. Reject `ptr.store*` and `atomic.*` writes on `ptr<const T>`. Require 32-bit or 64-bit integer element types for `atomic.*` pointers.
-7. **Feature rules:**
-   - A variant set has exactly one baseline routine. All routines in the set have identical signatures and the same visibility.
-   - Reject each feature-gated type or mnemonic in a routine whose feature list does not contain the feature.
-   - Reject `call` from a routine to a routine whose feature list is not a subset of the caller's list.
-   - Reject unknown feature names in `@Target.Features`.
-8. **Static aliasing:** At an `.fpas` call site, reject the same binding in a `var` array argument and another array argument.
-9. **Effects:** Mark routines with `span.store`, `ptr.store*`, or `atomic.*` as impure. Reject calls to them in `requires` and `ensures` contracts of `.fpas` callers.
+1. Match the unit name to its path. Reject `uses` clauses, globals and type declarations.
+2. Enforce the [boundary types](language.md#boundary-types). Reject `var` on scalar parameters.
+3. Require `block entry:` first with no parameters. Reject duplicate names, unreachable blocks and missing or extra terminators.
+4. Match each edge to the target block parameters. Check every return against the routine signature.
+5. Reject duplicate register definitions, shadowed parameters and uses that the definition does not dominate.
+6. Match each operand to the catalog. Reject implicit conversions and out-of-range literals.
+7. Check the [span element type](language.md#spans) and the `uint64` index. Reject writes through read-only parameters.
+8. Check [argument locations](language.md#aliasing) in evaluation order. Record the runtime checks for dynamic overlaps.
+9. Resolve local calls and propagate [effects](#effects) before checking contracts in callers.
+
+### Phase 2
+
+Extend the scalar catalog with the [three byte vector operations](language.md#operation-catalog).
+Allow checked `v16u8` loads and stores only on `array of uint8`.
+Keep vectors inside the routine. Reject vector parameters and results in routine signatures.
+The baseline defines `u32.tzcnt` for every input, including zero. It requires no optional CPU feature.
+
+### Effects
+
+Mark a routine that writes a span as impure.
+Propagate effects through helper calls until the result is stable.
+For a variant set, report the union of the effects of all its bodies.
+Reject impure calls in [contracts](../../pascal/language/functions/contracts.md#restrictions-and-failures), including calls through helpers or callbacks.
+Keep the same restrictions when the caller uses a cached interface.
+
+### Later extensions
+
+Reject unavailable types, annotations and operations during semantic checking.
+Enable each group only with its implementation and tests.
+
+| Extension | Checks to add |
+| --- | --- |
+| [Feature variants](language.md#feature-variants) | Require one baseline and identical signatures and visibility. Normalize feature sets. Reject unknown or duplicate features, duplicate sets and incomparable sets. |
+| Specialized instructions | Check all required features against the body declaration. Resolve calls to the variant set. Forbid direct calls to a specialized body. |
+| [Unchecked pointers](language.md#unchecked-pointers) | Track the source borrow, element type and permissions through derivations and block arguments. Reject escapes, permission changes and C pointer conversions. |
+| [Atomics](language.md#atomic-memory) | Require a live shared cell of the correct width. Reject ordinary spans and pointers. Track ordering and alignment requirements separately from type checks. |
+
+Mark unchecked accesses and atomic operations as impure.
+Propagate unchecked access to the public declaration so callers can find it through `fpas doc`.
 
 ## Unit cache integration
 
-- Serialize checked export signatures, variant sets with their feature lists, effect flags, and leaf-inline eligibility into the existing unit check cache.
-- Warm `.fpas` builds reuse `.fpasm` interfaces without parsing unchanged `.fpasm` files.
+Use the existing [unit package](../../pascal/program-structure/build/unit-format.md#validation-and-loading) checks.
+Store checked signatures, parameter modes, effects and any variant requirements in the interface.
+Keep body dependencies for native code and inlined callers.
+Recheck dependent callers when a changed signature, access mode or effect invalidates their assumptions.
+Reuse a valid interface without parsing the unchanged body.
+CPU features of the machine that ran the checker must never determine the exported variant set.
 
 ## Tests
 
-Every new semantic diagnostic needs matching `fpas check` and `fpas build` failure tests, a cached recheck test, and a passing execution test.
+For each diagnostic, compare the code and location from `fpas check` and `fpas build`.
+Repeat after filling the cache. Include a corrected case that builds and runs.
 
-- **Positive checks:** Valid scalar, checked span, unchecked pointer, atomic, and feature-variant units pass cold and warm `fpas check`.
-- **Negative checks:**
-  - A `.fpas` and `.fpasm` file with the same unit name.
-  - `string`, `array of string`, and `record` in a signature.
-  - `span.store` and `span.mut_ptr` on a value array.
-  - `ptr.store` to `ptr<const float32>`.
-  - A `%reg` use that its definition does not dominate.
-  - Mismatched block arguments and an out-of-range literal.
-  - `v8f32` in a routine without `@Target.Features('avx2')`.
-  - A variant set without a baseline routine, with two baseline routines, and with different signatures.
-  - A `call` from a baseline routine to an `avx2` routine.
-  - The same binding passed to a `var` array parameter and a value array parameter.
-  - A call to an impure `.fpasm` routine in a `requires` contract.
+| Group | Cases |
+| --- | --- |
+| Discovery | Both extensions for one unit, a conflict added after caching and a bootstrap dependency on `.fpasm` |
+| Scalars and blocks | Unsupported results, mismatched edge arguments, duplicate definitions, use before definition and an out-of-range literal |
+| Borrows and effects | Write through a read-only span, overlap with `var` and a helper that gains a write after its caller was cached |
+| SSE2 | A byte vector over the wrong element type, a vector return and a valid baseline byte search |
+| Feature variants | Missing or duplicate baseline, incomparable sets, reordered feature names, mismatched signatures and a missing feature |
+| Pointers | Export a borrowed address, write through a read-only pointer after a merge, or convert an address through a C pointer |
+| Atomics | Use a `var` array in place of shared storage or request an unsupported cell width |
+
+The [backend tests](backend.md#verification-tests) cover dynamic checks and native execution.

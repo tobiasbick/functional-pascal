@@ -1,116 +1,169 @@
 # SSA lowering, register allocation, and x86-64 emission
 
-This plan covers how checked `.fpasm` units lower into `Compiler.Ssa.Program.Module` and compile to x86-64 machine code on Windows and Linux.
-It also covers phase 0, which lowers safe `Std` routines to single instructions.
-Return to the [`.fpasm` overview](README.md) for architectural goals and phase ordering.
+This plan targets x86-64 Windows and Linux.
+The [work order](README.md#work-order) separates safe FPAS intrinsics, checked scalar kernels and the first SSE2 experiment.
 
-## Phase 0: Safe intrinsics in `.fpas`
+## Phase 0 optimizes safe operations in `.fpas`
 
 Phase 0 needs no `.fpasm` support.
-It moves safe bit and wrapping operations to single instructions in ordinary `.fpas` code.
+Keep the FPAS bodies for development builds, the bootstrap compiler and specializations without an intrinsic.
 
-1. Make the routines of [Std.Math.Bits](../../pascal/std/math/bits.md) generic over the unsigned integral types `uint8` through `uint64`, as [Std.Math.Integer](../../pascal/std/math/integer.md) does. SHA-256 needs 32-bit rotates.
-2. Add `Compiler.Ssa.Passes.Intrinsics`. In release builds, it replaces calls to `Std.Math.Bits` routines and to `Integer.WrappingAdd`, `Integer.WrappingSubtract`, and `Integer.WrappingMultiply` with dedicated SSA opcodes.
-3. Encode the opcodes in `Compiler.Backend.X64.Machine.Bits`. Use the [bit operation encodings](#bit-operation-encodings) below.
-4. Keep the `.fpas` bodies of the routines. Debug builds and the bootstrap compiler use them.
-
-Completion check: a SHA-256 benchmark in `benchmarks/std/` shows the gain, and the `Std.Math.Bits` tests pass in debug and release builds.
-
-## Why lower through `Compiler.Ssa.Program.Module`
-
-Lowering `.fpasm` routines into [Compiler.Ssa.Program.Module](../../../src/fpas/compiler/compiler/ssa/program.fpas) gives `.fpasm` four existing backend capabilities:
-
-1. **Leaf inlining:** Small baseline routines inline into `.fpas` callers through [inline.fpas](../../../src/fpas/compiler/compiler/ssa/passes/inline.fpas). Variant sets do not inline, because dispatch happens at run time.
-2. **Unit objects and archives:** Compiled routines store relocatable code in `.fpunit` development caches and `std/std.fplib`.
-3. **PC tables and stack traces:** A `trap`, a failed span check, or a nonfinite float exit emits a cold stub. [pctable.fpas](../../../src/fpas/compiler/compiler/backend/x64/pctable.fpas) maps its code offset to the `.fpasm` file and line.
-4. **Dead-code elimination:** Unreferenced routines drop out during reachability selection.
-
-Report any broken invariant after semantic checking as `FP9001`.
-
-## Array boundary
-
-At an `.fpas` call site to a `.fpasm` routine:
-
-- **Read-only array parameter (`Src: array of T`):** The caller keeps `Src` rooted across the call. The callee does no ARC retain or release. `span.len` and `span.ptr` read the length and payload address from the FPAS array header layout.
-- **Mutable array parameter (`var Dst: array of T`):** The [exclusive-value pass](../../pascal/program-structure/compiler/native-backend.md#exclusive-values) ([exclusive.fpas](../../../src/fpas/compiler/compiler/ssa/passes/exclusive.fpas)) makes `Dst` exclusive before the call. It copies the buffer only if the reference count exceeds one.
-- **Run-time aliasing check:** After the exclusive pass, the caller compares the payload pointer of each `var` argument with every other array argument. On a match, it copies the `var` buffer. The check is omitted when the call has only one array argument.
-- **No shadow frame on leaf kernels:** `.fpasm` routines hold zero managed roots. Call-free routines without cold stubs skip shadow-frame linking. Routines with cold stubs use frame pointers so that PC-table unwinding finds the source line.
-
-## Checked access and float exits
-
-- `span.load<T>` and `span.store<T>` compare `%i + lanes` with the span length, with an overflow check on the addition. A failed check jumps to a cold bounds stub.
-- A float `return` tests the exponent bits of the value. If all exponent bits are set, the value is nonfinite and control jumps to an `FP5101` stub.
-- A float vector store checks all lanes with one compare and one `MOVMSKPS` or `MOVMSKPD`. Reuse the lane check of [vectorloop.fpas](../../../src/fpas/compiler/compiler/backend/x64/machine/vectorloop.fpas).
-
-## Phase 2: Scalars, memory, and atomics
-
-Extend SSA opcodes, [Machine.Model](../../../src/fpas/compiler/compiler/backend/machine/model.fpas), and the x86-64 encoder ([encoding.fpas](../../../src/fpas/compiler/compiler/backend/x64/encoding.fpas), [emit.fpas](../../../src/fpas/compiler/compiler/backend/x64/machine/emit.fpas)) in separate units:
-
-| Unit | Responsibility |
-| --- | --- |
-| `Compiler.Lowering.Fpasm` | Translate checked `Compiler.Syntax.Fpasm.Model` blocks and instructions into `Compiler.Ssa.Program.Routine` graphs. |
-| `Compiler.Backend.X64.Machine.Bits` | Shared with phase 0. Encode wrapping `add`, `sub`, and `imul`, widening `mul` and `imul` (`rdx:rax`), bit operations, and `cmovcc` for `select`. |
-| `Compiler.Backend.X64.Machine.RawMemory` | Encode scaled indexed loads and stores (`[base + index * scale]`) for 8-, 16-, 32-, and 64-bit scalars, and checked span access. |
-| `Compiler.Backend.X64.Machine.Atomics` | Encode plain `mov` for acquire loads and release stores (x86-64 TSO), `mfence`, `pause` (`F3 90`), `lock xchg`, `lock xadd`, and `lock cmpxchg` (`rax` holds the expected value). |
+1. Make [Std.Math.Bits](../../pascal/std/math/bits.md) generic over `uint8`, `uint16`, `uint32` and `uint64`.
+   Specify the result type and rotation distance for each width and test the portable bodies first.
+   The [`Integral` constraint](../../pascal/language/types/generics.md#type-constraints) also accepts signed and 128-bit types.
+   It cannot express this restriction on its own.
+2. In release builds, recognize resolved standard-library declarations and their checked type arguments before inlining.
+   Identify each routine by its declaration so a user routine with the same name stays unchanged.
+3. In `Compiler.Ssa.Passes.Intrinsics`, replace supported calls with typed SSA operations.
+   Include [`WrappingAdd`, `WrappingSubtract` and `WrappingMultiply`](../../pascal/std/math/integer.md#explicit-overflow-handling) for signed and unsigned operands through 64 bits.
+4. Emit the low bits of wrapping operations without an overflow trap.
+   Preserve the source type and the semantics of narrow results.
+5. Check the [`math` workload](tooling.md#measure-safe-intrinsics-in-phase-0) and inspect the generated code for each operation.
 
 ### Bit operation encodings
 
-The semantics of each bit operation are the same in every routine.
-The backend selects the encoding from the feature list of the routine:
+Let `w` be the source width in bits. Phase 0 uses only baseline instructions.
+Zero-extend narrow operands before a wider bit scan. Handle zero before using a scan result.
 
-| Operation | Baseline encoding | Feature encoding |
+| Operation | Baseline result or sequence | Optional encoding |
 | --- | --- | --- |
-| `popcnt` | SWAR sequence (shift, mask, add, multiply) | `POPCNT` with `popcnt` |
-| `lzcnt` | `BSR`, then a zero test that returns the bit width | `LZCNT` with `lzcnt` |
-| `tzcnt` | `BSF`, then a zero test that returns the bit width | `TZCNT` with `bmi1` |
-| `bswap`, `rotl`, `rotr` | `BSWAP`, `ROL`, `ROR` (baseline) | Same |
+| `popcnt` | Count bits in parallel with shifts, masks and additions. | `POPCNT` with `popcnt` |
+| `lzcnt` | For zero, return `w`. Otherwise return `w - 1 - BSR(x)`. | `LZCNT` with `lzcnt` |
+| `tzcnt` | For zero, return `w`. Otherwise return `BSF(x)`. | `TZCNT` with `bmi1` |
+| Byte swap, 8 bits | Keep the input byte. | Same |
+| `u16.bswap` | Rotate the 16-bit operand by 8 bits with `ROL r16, 8`. | Same |
+| `u32.bswap`, `u64.bswap` | Use `BSWAP` at the operand width. | Same |
+| `rotl`, `rotr` | Reduce the distance modulo `w` and use `ROL` or `ROR`. | Same |
 
-Phase 0 intrinsics in `.fpas` code use the baseline encodings.
+[`BSR`](https://cdrdv2-public.intel.com/774492/325383-sdm-vol-2abcd.pdf#page=237) returns a bit index. For `uint32` input `1`, that index is 0 and the leading zero count is 31.
+[`BSWAP`](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=239) has defined results only for 32-bit and 64-bit operands.
+If an optional instruction operates on a wider register, adjust its result to the source width.
+For example, subtract 24 from a 32-bit leading zero count for a zero-extended byte.
 
-## Phase 3: SIMD and feature variants
+## Phase 1 adds scalars and checked spans
 
-### Vector storage and register allocation
+Lower only the [checked frontend result](frontend.md#semantic-checks) to [`Compiler.Ssa.Program.Module`](../../../src/fpas/compiler/compiler/ssa/program.fpas).
+Report a broken invariant as `FP9001`. The backend must never issue a language diagnostic.
 
-Extend [regalloc.fpas](../../../src/fpas/compiler/compiler/ssa/allocation/regalloc.fpas) and frame layout for 128-bit (`xmm0..xmm15`) and 256-bit (`ymm0..ymm15`) values:
+| Proposed unit | Responsibility |
+| --- | --- |
+| `Compiler.Lowering.Fpasm` | Map checked blocks, typed operations and source locations to SSA routines. |
+| `Compiler.Backend.X64.Machine.Bits` | Reuse the phase 0 encodings and emit integer arithmetic and selection. |
+| `Compiler.Backend.X64.Machine.Spans` | Check element ranges and encode loads and stores for each scalar storage width. |
 
-1. **Register class:** Track vector widths (`StorageV128` with 16 bytes, `StorageV256` with 32 bytes) next to general-purpose registers.
-2. **Spill slots:** Align spill slots to 16 bytes for 128-bit vectors. Use unaligned 32-byte spills (`vmovdqu`) for 256-bit vectors.
-3. **Platform ABI:**
-   - On Linux System V AMD64, `xmm0..xmm15` and `ymm0..ymm15` are caller-saved.
-   - On Windows x64, the low 128 bits of `xmm6..xmm15` are callee-saved. If a routine allocates any of these registers, the prologue and epilogue save and restore them.
-4. **AVX-to-SSE transitions:** In an `avx2` variant, emit `vzeroupper` (`C5 F8 77`) before every `ret`, external call, and cold stub transfer.
+Extend the [machine model](../../../src/fpas/compiler/compiler/backend/machine/model.fpas), [encoding](../../../src/fpas/compiler/compiler/backend/x64/encoding.fpas) and [emission](../../../src/fpas/compiler/compiler/backend/x64/machine/emit.fpas) together.
+Reuse [unit objects](../../pascal/program-structure/build/unit-objects.md) and reachability analysis.
+When [inlining](../../../src/fpas/compiler/compiler/ssa/passes/inline.fpas) small baseline routines, preserve source locations, borrows and trap order.
+Keep the caller's roots live across the entire inlined region.
 
-### SIMD encoder
+### Array boundary
 
-[vectorloop.fpas](../../../src/fpas/compiler/compiler/backend/x64/machine/vectorloop.fpas) already contains SSE2 and VEX encodings.
-Move them into a shared `Compiler.Backend.X64.Encoding.Vector` unit in the same change.
-`vectorloop.fpas` and the new `Compiler.Backend.X64.Machine.Simd` unit both use it.
+The caller prepares a payload address and element count for each array.
+The kernel never reads an array header or performs reference counting.
 
-- **128-bit SSE2 baseline:** `movups` and `movdqu`, `movaps` and `movdqa`, `pshufd`, `addps` through `maxps`, `addpd` through `maxpd`, `paddb` through `paddq`, `psubb` through `psubq`, `paddusb`, `pavgb`, `pand`, `por`, `pxor`, `pandn`, `pcmpeqb`, `pcmpeqd`, `pcmpgtd`, `pmovmskb`, and horizontal reductions.
-- **256-bit AVX2 and FMA:** 3-operand VEX encodings (`vaddps`, `vmulps`, `vfmadd231ps`, `vpaddb` through `vpaddq`, `vpcmpeqb`, `vpmovmskb`, `vpshufb`, `vperm2i128`, `vbroadcastss`).
+1. Evaluate arguments once in source order. Resolve each [`var` location](../../pascal/language/functions/var-parameters.md#exclusivity-and-overlap-checks) when evaluating that argument.
+2. Keep value arguments alive and check for conflicting borrows.
+   Fail on a dynamic conflict before copying or entering the kernel.
+3. For each writable argument, apply the [exclusive-value analysis](../../pascal/program-structure/compiler/native-backend.md#exclusive-values) and the [runtime reuse rules](../../pascal/program-structure/compiler/native-heap.md#exclusive-values).
+   A strong count of one alone cannot authorize an in-place write.
+4. If the runtime cannot prove exclusive access, copy the changed path and its array.
+   Install the writable value in the borrowed location. Keep all value arguments intact.
+5. Check that each writable range is disjoint from all other nonempty argument ranges.
+   Use checked size and address arithmetic. Equal base addresses alone cannot detect partial overlap.
+   For distinct locations that still share storage, separate the writable buffer and refresh the affected addresses.
+6. Keep the final owners rooted until the call returns or unwinds. Release the borrows on both paths.
+
+Use the [existing pass](../../../src/fpas/compiler/compiler/ssa/passes/exclusive.fpas) to track possible sharing.
+Follow [`Objects.Exclusive`](../../../src/fpas/runtime/native/runtime/objects.fpas) for the reuse flag, strong holds, deferred drops and weak observations.
+Use the runtime's [uniqueness check](../../../src/fpas/runtime/native/runtime/heap/reuse.fpas) when recovering permission to update.
+A shared parent can require a path copy even when the array itself has only one direct owner.
+A single array argument still needs the ownership check.
+
+### Checked access and float exits
+
+Check [the complete element range](language.md#spans) before computing the byte address.
+Use the [array element width](../../pascal/program-structure/compiler/native-layout.md#object-kinds) and preserve signed extension on loads.
+A failed check must leave every byte of that store untouched.
+
+Permit nonfinite floating-point intermediates.
+Test the exponent bits before a float return or store. Trap with `FP5101` for infinity or NaN.
+A future vector store must check all lanes before the first write.
+
+Emit a cold failure path for each trap and record its location in the [PC table](../../../src/fpas/compiler/compiler/backend/x64/pctable.fpas).
+Preserve enough frame information for unwinding, including functions without managed roots.
+
+## Phase 2 adds SSE2 byte search
+
+Extend [register allocation](../../../src/fpas/compiler/compiler/ssa/allocation/regalloc.fpas) for 128-bit values in `xmm0..xmm15`.
+Use 16-byte aligned spill slots and handle parallel moves on block edges.
+On System V AMD64, the vector registers are caller-saved.
+On Windows x64, save and restore the low 128 bits of each used register in `xmm6..xmm15`.
+
+Reuse the SSE2 encodings from [the loop vectorizer](../../../src/fpas/compiler/compiler/backend/x64/machine/vectorloop.fpas) where possible.
+Implement only the vector operations needed for [`IndexOfByte`](language.md#byte-search) and checked byte vector access.
+
+1. Broadcast the search byte to 16 lanes.
+2. Load a complete group with `MOVDQU` after the range check.
+3. Compare with `PCMPEQB` and extract the mask with `PMOVMSKB`.
+4. For a nonzero mask, add the first matching lane to the group index.
+5. If no complete group remains, finish with checked scalar loads.
+
+Use the baseline `tzcnt` sequence. SSE2 requires no optional feature dispatch on x86-64.
+Compare [the three implementations](tooling.md#compare-byte-searches-in-phase-2) before extending the vector instruction set.
+
+## Optional extensions
 
 ### Variant dispatch
 
-The vectorizer caches CPU features in `TaskStateSimd` (see [Runtime CPU selection](../../pascal/program-structure/compiler/native-vector-loops.md#runtime-cpu-selection)).
-Extend this detection with `FMA` (leaf 1), `POPCNT` (leaf 1), `BMI1` (leaf 7), and `LZCNT` (leaf `0x80000001`).
+A [variant set](language.md#feature-variants) has one entry point with the declared visibility.
+Retain all variants reachable through that entry point. Never inline a specialized body into an unguarded caller.
 
-For each variant set, the compiler emits one dispatch routine with the public name:
+1. Reuse the [runtime CPU probe](../../pascal/program-structure/compiler/native-vector-loops.md#runtime-cpu-selection).
+   Keep the detected feature bits separate from the `TaskStateSimd` mode.
+2. Check that each `CPUID` leaf exists before reading it.
+   Detect `POPCNT` and `FMA` in leaf 1, `AVX2` and `BMI1` in leaf 7 and `LZCNT` in leaf `0x80000001`.
+3. Require AVX and OSXSAVE before `XGETBV(0)`. Enable AVX2 or FMA only if the OS saves both XMM and YMM state.
+4. Apply the [`FPAS_SIMD` setting](../../../src/fpas/runtime/native/runtime/process.fpas) before choosing a variant.
+5. A body is eligible if all its required features remain enabled.
+   Select the eligible body whose feature set contains every other eligible set.
+   The checked chain makes this choice unique. If no specialization qualifies, select the baseline.
+6. Tail-jump to the selected body. Preserve the arguments across the first probe.
 
-1. Read the cached feature bits. On the first call, run the detection.
-2. Select the first variant, in declaration order, whose feature list is a subset of the detected features.
-3. Fall back to the baseline routine.
-4. Tail-jump to the selected routine.
+For a baseline, `avx2` and `avx2,fma`, automatic mode selects `avx2,fma` when both features are available.
+Reversing the declarations must give the same result.
+Both `FPAS_SIMD=sse2` and `FPAS_SIMD=scalar` disable optional variants.
+The latter bypasses automatic vectorization. An explicit baseline kernel can still contain SSE2.
+Call the scalar unit directly to measure scalar FPASM.
 
-`FPAS_SIMD=sse2` and `FPAS_SIMD=scalar` restrict the detected features to the baseline, so tests can force the baseline routine.
+For AVX2, add 32-byte spill slots and unaligned `VMOVDQU` moves.
+Emit `VZEROUPPER` on transitions out of AVX code, including cold exits.
+Preserve the Windows nonvolatile XMM lanes.
+
+### Unchecked memory and atomics
+
+Implement [span-derived pointers](language.md#unchecked-pointers) only after measuring the remaining bounds checks.
+Retain the checked access path for differential tests.
+Never use a derived address after the caller's borrow ends.
+
+[Atomic memory](language.md#atomic-memory) requires a separate shared-storage design.
+Represent ordering and side effects in SSA before selecting instructions.
+Prevent optimization passes from deleting, merging or moving accesses across ordering constraints.
+For aligned cells, consider `MOV` for acquire loads and release stores, `LOCK CMPXCHG` for compare-and-swap and `LOCK XADD` for addition.
+Verify the memory model independently of the encoding.
 
 ## Verification tests
 
-- **Bit encodings:** Compare baseline and feature encodings of `popcnt`, `lzcnt`, and `tzcnt` for 0, 1, the maximum value, and random values.
-- **Checked access:** A `span.load<v16u8>` that reads one element past the end traps with the `.fpasm` line. A load that ends at the last element succeeds.
-- **Float exits:** A routine that returns `f32.div 1.0, 0.0` traps with `FP5101`. A routine with a nonfinite intermediate value and a finite result succeeds.
-- **Aliasing:** Pass two `.fpas` bindings that share one buffer to a `var` and a value array parameter. Verify that the value argument keeps its original elements.
-- **Copy-on-write:** Hold `const Copy := Original;` for a `float32` array, pass `var Modified := Original;` to a mutating routine, and verify that `Copy` keeps the original elements.
-- **ABI torture:** Use all of `xmm0..xmm15` in a `.fpasm` routine called from an `.fpas` float loop on Windows x64. Verify that the caller values in `xmm6..xmm15` stay bit-identical.
-- **Register pressure:** Keep 20 live `v4f32` and `v8f32` values across branches and loops to force vector spills and parallel edge moves.
-- **Dispatch:** Run each variant-set test under unset `FPAS_SIMD` and under `FPAS_SIMD=sse2`. Verify identical results.
-- **Trap locations:** Trigger `trap 'bounds'` in development and `--release` builds. Verify that the diagnostic reports the `.fpasm` path and line.
+Run native tests on both operating systems. Check traps in development and release builds.
+
+| Area | Required cases |
+| --- | --- |
+| Bit operations | For each width compare zero, one, the high bit, all bits set and random inputs with portable results. Check that swapping `0x1234` at 16 bits yields `0x3412`. |
+| Checked access | Test the final valid element, an empty span, a one-lane overrun and the largest `uint64` index. Verify source lines and absence of partial stores. |
+| Float exits | Trap on a nonfinite return or store. Accept a nonfinite intermediate followed by a finite result. |
+| Aliasing | Distinguish dynamic `var` conflicts from two locations sharing a buffer. Verify that every value argument retains its original contents. |
+| Copy-on-write | Exercise one writable argument with a live copy, a shared parent, weak observation and pending drops. Check the original values and the runtime count audit. |
+| SSE2 | Keep more than 16 live vectors across branches. Verify spills, edge moves and Windows register preservation. |
+| Dispatch | Test synthetic feature masks and declaration permutations. Check automatic, `sse2` and `scalar` modes. Verify the selected body and its result. Execute variants only on supported hosts. |
+| Atomic memory | Check publication between workers, both compare-and-swap outcomes and cell lifetime through the last access. |
+
+Run extension tests only when the corresponding feature is available.

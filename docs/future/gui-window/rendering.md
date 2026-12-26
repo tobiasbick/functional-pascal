@@ -4,6 +4,17 @@ Use the drawing commands from `cui_get_draw_data` after `cui_end_frame`.
 The next `cui_begin_frame` invalidates the borrowed data. Copy any data that must outlive the frame.
 Keep each presenter responsible for its own texture storage and synchronization.
 
+## Report presentation to the host
+
+Use the [displayed frame rules](contract.md#track-the-displayed-frame) for desktop windows, live resize and overlays.
+Report the frame number, surface revision and outcome to FPAS.
+
+- On success, publish the matching input geometry. Provide timing feedback for [frame scheduling](host.md#wait-without-polling).
+- On deferral, keep the previous geometry. Retain the drawing data and textures until retry or cancellation.
+  Notify the host when a buffer becomes available or return a retry deadline. Never run a private retry loop.
+- On a surface change, discard obsolete drawing data and rebuild from the committed model without replaying actions.
+- On failure, return the error to the host. Leave window teardown to FPAS.
+
 ## Desktop software rendering
 
 Start with `cui_sw_create`, `cui_sw_iface` and `cui_sw_render`.
@@ -11,7 +22,8 @@ This path provides a reference image and lets a desktop application run without 
 
 1. Allocate a pixel buffer for the confirmed drawable size. Check stride, capacity and size arithmetic before each allocation.
 2. Present through a Win32 bitmap, an X11 image transfer or a Wayland shared memory buffer.
-   Match channel order and stride to the destination. Wait for buffer release before reusing a Wayland buffer.
+   Match channel order and stride to the destination. Reuse a Wayland buffer only after release.
+   If all buffers are busy, defer presentation and let the window loop process release events.
 3. Keep the software thread option. Invalidate retained pixels on resize or scale change.
    Enable incremental rendering only when the buffer still contains its previous image.
 4. Compare text, scrolling, clipping and translucent edges against the reference images.
@@ -39,11 +51,9 @@ The CUI GPU renderer owns presentation. Calling it after the game renderer would
 Keep the [game loop](../../../src/fpas/std/game/desktop.fpas) in control of simulation steps, waits and input delivery.
 Offer the shared GUI frame as an optional layer. Preserve the sprite controls in [Std.Game.Ui](../../pascal/std/game/ui-input.md).
 
-1. Route events to a modal dialog or captured control first, then to sprite controls and finally to the world.
-   Keep press and release with the same owner. Clear capture on focus loss.
+1. Use the [shared routing rules](contract.md#route-each-event-once) for the overlay, sprite controls and game world.
+   Keep pointer routing in FPAS. Use `cui_dispatch_input` only for key, text and focus events.
 2. Resolve pointer targets against the last displayed frame. Keep GUI points independent of camera transforms and scene scaling.
-   Treat `cui_wants_mouse` and `cui_wants_keyboard` as hints. Track modal state and capture explicitly.
-   Evaluate `cui_dispatch_input` with a route callback for this order before writing a separate router.
 3. Translate accepted GUI messages to ordered game commands. Keep CUI state out of simulation snapshots and replays.
    A GUI timer can redraw a paused game without advancing the simulation.
 4. Commit new input geometry only after [successful presentation](../../../src/fpas/std/game/loop/desktop/presentation.fpas).
@@ -76,4 +86,6 @@ Verify that an explicit Vulkan request fails when the loader is absent and that 
 Measure startup, memory use, frame time and idle wakeups for both renderers.
 Compare geometry, text, clips and colors at two scale factors. Document any permitted pixel differences.
 Verify that a game overlay draws in one presentation and a menu click never reaches the world.
+Defer presentation during a DPI change on the desktop and in a game. Check capture, caption hits and widget targets.
+Force a retry and confirm that the host emits each action and platform command once.
 Exercise atlas growth, image replacement, surface recreation and shutdown with work in flight.

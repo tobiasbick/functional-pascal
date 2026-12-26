@@ -15,24 +15,33 @@ Bind the [CUI interfaces](../../../third-party/cui/upstream/cui.h) before the fi
 - Use `cui_set_renderer` for texture creation, updates and destruction.
   Keep graphics resources outside the MVU model.
 - Let headless tests supply a viewport, input and elapsed time without opening a native window.
-  Share the frame code with the desktop host. Keep test inspection outside the application loop.
+  Share the input router and frame code with the desktop host. Keep test inspection outside the application loop.
 
 ## Process one desktop frame
 
-1. Drain a bounded batch of window events and mailbox replies on the owner thread.
-   Preserve input order. Apply close subscriptions before releasing the window.
-2. Read the confirmed geometry. Convert pointer coordinates and the viewport to logical points once.
-   Pass the pixel scale to `cui_set_viewport`. Convert wheel units to lines and map button identifiers explicitly.
-3. Forward key, text, focus, pointer, file hover and file drop events through `cui_input_*` before `cui_begin_frame`.
-   Map window key codes and modifiers to `cui_key` and CUI modifier flags with one explicit table.
-   Send committed text only. Use elapsed monotonic time in seconds. Include the time spent waiting.
-4. Collect shortcuts and due subscriptions. Apply updates and select the view from the committed model.
-   Apply focus and scroll requests once. Submit the view and call `cui_end_frame` once.
-5. Capture layout observations after layout completes. Pass drawing commands to the [presenter](rendering.md).
-   Dispatch collected widget messages after view submission. A presentation retry must never replay user actions.
-6. Apply the [deferred platform commands](#handle-cui-callbacks) in their recorded order.
-7. If widget messages changed the model, schedule the next frame immediately. The view must show an update without new input.
-   Also schedule it if CUI requests a redraw. Otherwise wait for the next event or deadline.
+1. Drain a [bounded batch](contract.md#bound-the-work-per-frame) of events and mailbox replies on the owner thread.
+   Handle window requests and due subscriptions. Stop before opening a frame if the session closes.
+2. Set the logical viewport and scale with `cui_set_viewport` from confirmed geometry.
+   Convert each pointer position once with the scale at receipt. Check its revision against the displayed frame.
+   Convert wheel units to lines. Map buttons, keys and modifiers with explicit tables.
+3. Apply the [routing rules](contract.md#route-each-event-once).
+   Forward only GUI pointer, wheel, hover and drop events through `cui_input_*` before `cui_begin_frame`.
+   Split the batch if this would move a pointer action ahead of an earlier key or text action.
+4. Call `cui_begin_frame` with elapsed monotonic seconds, including the wait.
+   Dispatch key, committed text and focus events with `cui_dispatch_input` before submitting widgets.
+   Never send the same event through both input paths.
+5. Submit the view from the committed model. Apply focus and scroll requests once.
+   After widgets claim their drops, copy unclaimed paths for `FilesDropped` before `cui_end_frame` clears them.
+6. Call `cui_end_frame` once. Capture layout observations and pass drawing commands to the [presenter](rendering.md).
+   Publish hit regions only after [successful presentation](contract.md#track-the-displayed-frame).
+7. Dispatch the recorded messages in order outside CUI. Apply [platform commands](#handle-cui-callbacks) if the session remains open.
+   If the model changes, request a frame without waiting for more input.
+
+The route callback checks the selected shortcuts and the current input owner.
+Return true for a consumed key or text event. Return false to allow CUI defaults, including Tab traversal.
+Focus calls notify the router after CUI updates its state. Keep physical key state accurate even for consumed shortcuts.
+Record actions during dispatch. Never inject input or call MVU from the callback.
+If a shortcut changes the input target, finish that batch before routing more events.
 
 During a native resize callback, redraw only the committed view.
 Prevent nested frame submission. Do not dispatch messages, consume input twice or start jobs in that callback.
@@ -40,15 +49,14 @@ Defer presentation while the drawable is empty. Continue to process close reques
 
 ## Handle CUI callbacks
 
-CUI calls the platform interface during view submission and in `cui_end_frame`.
-The owner thread already runs the frame at that time. A callback must not change the window or the MVU model directly.
+Apply the [callback rules](contract.md#restrict-callbacks) throughout the frame.
 
 | Callback | Behavior |
 | --- | --- |
 | `set_cursor` | Record the last cursor shape. Apply it after the frame. |
 | `set_text_input_rect` | Record the caret rectangle in logical points. Send it to the input method after the frame. |
 | `set_clipboard` | Copy the text. Publish it after the frame. |
-| `get_clipboard` | Return the [cached clipboard text](window.md#read-the-clipboard). Keep the returned string valid until the next call. |
+| `get_clipboard` | Supply only [ready text](window.md#read-the-clipboard) for the current selection. Keep the string valid until the next call. |
 | `window_frame` | Fill the frame from the last confirmed window state. Do not query the native window. |
 | `window_button` | Record the button. After the frame, request minimize, maximize or restore from the window. |
 
@@ -60,11 +68,16 @@ Never release the window from a callback. Discard recorded commands if the sessi
 Use [Window.Wait and Window.Wake](../../../src/fpas/std/ui/window/host.fpas) for the desktop loop.
 After a worker publishes a mailbox reply, signal the window with its wake token.
 Drain the mailbox after a wake because the window can combine several signals.
+If a batch ends with pending work, continue without waiting for another signal.
 
-Check `cui_needs_redraw` before sleeping.
+Treat `cui_needs_redraw` as a request. Combine it with model changes and native redraw requests.
+For animation, use presentation feedback to pace frames.
+If presentation does not block, schedule the next frame at the display refresh rate.
+Use a 60 Hz fallback when the rate is unknown. Keep servicing input between frames.
 Convert a nonnegative `cui_next_wakeup` interval to an absolute monotonic deadline. Round positive fractions of a millisecond up.
-Choose the earliest CUI timer, MVU timer or pending presentation retry.
-Pass `None` if no deadline exists. A hidden surface must not spin on an animation request.
+Choose the earliest frame, CUI timer, MVU timer, clipboard deadline or presentation retry.
+Suppress drawing deadlines while hidden or minimized. Request a fresh frame on restore.
+Pass `None` if no deadline exists. Never poll an idle window.
 
 On exit, stop and join producers before releasing their wake token.
 Release editor resources and destroy the CUI context while texture callbacks remain valid.
@@ -79,4 +92,5 @@ Retire outstanding graphics work before releasing the presenter and window. Appl
 - Close during a pending job and during a resize. Verify one completion per action and no callback after teardown.
 - Click a button that changes the model with no further input. Verify that the next frame shows the change.
 - Press the custom close button, reject the confirmation and accept it next. Verify that a callback never releases the window.
-- Drop a file on a drop zone and outside it. Verify the hover state and the claimed paths.
+- Replay the [phase 0 cases](contract.md#acceptance) through both hosts. Check the recipient and action count for each event.
+- Measure software animation with a nonblocking presenter. Verify pacing, prompt worker delivery and no drawing while minimized.

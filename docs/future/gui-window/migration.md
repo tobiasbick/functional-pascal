@@ -2,7 +2,7 @@
 
 ## Record the reference results
 
-Before phase 1, record the SDK revision, CUI snapshot, backend, renderer, display scale and driver for each run.
+In [phase 0](contract.md), record the SDK revision, CUI snapshot, backend, renderer, display scale and driver for each run.
 Use native Windows tools on Windows. Use Linux tools and a Linux filesystem for Linux builds.
 Keep local logs and comparison images in `.temp-data/`.
 
@@ -14,6 +14,7 @@ Keep local logs and comparison images in `.temp-data/`.
 | [Renderer probe](../../pascal/std/ui/gui/renderer-tests.md) | Requested and active renderer, fallback and unavailable renderer errors. |
 | [Gallery reference](../../../apps/gui-gallery/tests/cui-reference.fpas) | Screenshots and geometry for fixed views, size and scale. |
 | [Game host tests](../../pascal/std/game/testing.md) | Input consumption, step order, pause and replay results. |
+| [Event and frame contract](contract.md#acceptance) | Event recipients, action counts, displayed revisions, deferred operations, animation frequency and idle wakeups. |
 
 Record unsupported combinations separately. A skipped probe gives no evidence about the corresponding desktop.
 Repeat the same checks after each relevant phase. Investigate differences before replacing reference data.
@@ -21,7 +22,10 @@ Repeat the same checks after each relevant phase. Investigate differences before
 ## Phase 4. Switch applications and tests
 
 1. Switch `Gui.Run` and `Gui.RunWithSubscriptions` to the [FPAS host](host.md).
-   Preserve subscription timing, job replies, focus, scroll requests and close confirmation.
+   Preserve timer schedules, job replies, focus, scroll requests and close confirmation.
+   Update the [subscription guide](../../pascal/std/ui/gui/subscriptions.md) and tests for event ordering and shortcut consumption.
+   Move `FilesDropped` after widget submission. Test a drop zone and a global subscription in the same view.
+   Verify that only unclaimed paths reach the subscription.
 2. Move [window commands](../../../src/fpas/std/ui/gui/desktop/host.fpas) and [live resize](../../../src/fpas/std/ui/gui/host/live.fpas) to the window adapter.
    Report the actual backend and renderer in layout observations.
 3. Apply the [renderer selection rules](rendering.md#renderer-selection) to the GUI, gallery and renderer probe.
@@ -36,7 +40,8 @@ Repeat the same checks after each relevant phase. Investigate differences before
 6. Run the gallery and a standalone desktop application with an installed SDK outside the checkout.
    Run a game with and without the overlay. Verify that only one native window opens in each case.
 
-Complete this phase when all supported targets pass the reference checks or have a documented change in behavior.
+Require the [phase 0 scenarios](contract.md#acceptance) to pass on Win32, X11 and Wayland.
+Document and test intentional changes from the reference results before switching.
 Keep the old app implementation out of the active path during these checks.
 
 ## Phase 5. Remove the app layer

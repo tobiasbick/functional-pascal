@@ -1,3 +1,2 @@
-/verify text eol=lf
-/dist.sh text eol=lf
+/build.sh text eol=lf
 *.fpas text eol=lf whitespace=-blank-at-eof

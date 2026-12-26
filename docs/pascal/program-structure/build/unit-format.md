@@ -2,7 +2,7 @@
 
 This page defines the wire format for local unit packages (`.fpunit`) and bundled library archives (`.fplib`).
 See [Unit objects](unit-objects.md) for the `SectionCode` bundle format and [Build caches](../cli/cache.md#native-unit-packages) for cache storage rules.
-See [Semantic boundary proposal](../../../future/build-performance/unit-boundary.md) for proposed invalidation changes.
+See [Incremental builds](../cli/cache.md#incremental-builds) for the checks that determine which units FPAS can reuse.
 
 ## Encoding primitives
 
@@ -25,7 +25,7 @@ Each `.fpunit` file contains a header, five optional section ranges, the section
 | Magic | 8 raw bytes (`FPASUNT1`) | Identifies a single unit package |
 | Format version | `Number` (`1`) | Rejects incompatible layouts |
 | Target | `Text` | Target identifier (for example `windows-x86_64`) |
-| Compiler digest | `Frame` (40 bytes) | Rejects packages built by another compiler binary |
+| Compiler digest | `Frame` (40 bytes) | Identifies the [unit producer](unit-objects.md#prebuilt-standard-library-archive) |
 | Unit name | `Text` | Qualified unit name or `$program` |
 | `InterfaceDigest` | `Frame` (40 bytes) | Interface digest for cross-unit checks |
 | `BodyDigest` | `Frame` (40 bytes) | Body digest for local unit checks |
@@ -51,7 +51,7 @@ A `.fplib` file bundles multiple `.fpunit` payloads and their project metadata i
 | Magic | 8 raw bytes (`FPASLIB1`) | Identifies a library archive |
 | Format version | `Number` (`1`) | Rejects incompatible layouts |
 | Target | `Text` | Target identifier |
-| Compiler digest | `Frame` (40 bytes) | Compiler executable digest |
+| Compiler digest | `Frame` (40 bytes) | Unit producer digest |
 | Library digest | `Frame` (40 bytes) | Content digest of manifests and unit sources |
 | Manifest slice | `(Offset: Number, Length: Number)` | Encoded project graph |
 | Unit index | `Count` + `(UnitName: Text, RelPath: Text, InterfaceDigest: Frame, BodyDigest: Frame, Offset: Number, Length: Number)` | Maps each unit to its `.fpunit` slice |
@@ -63,7 +63,7 @@ An embedded `.fpunit` inside a `.fplib` omits its inner checksum (zero trailer l
 ## Validation and loading
 
 1. Validate magic, format version, target, compiler digest, and outer checksum.
-2. Check `BodyDigest` for editable local units, or the library digest for read-only archives such as `std/std.fplib`.
+2. Check the library digest for an archive and the source digest of each requested unit.
 3. Check every `(UnitName, InterfaceDigest)` entry in the header import table.
 4. Load Section `0` (`Interface`) eagerly, and slice Section `1` (`Code`), Section `2` (`Templates`), Section `3` (`Body`), or Section `4` (`Specs`) on demand.
 5. Discard the cached entry and recompile that unit from source when a check fails or a slice is corrupt.

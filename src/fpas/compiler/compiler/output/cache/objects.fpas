@@ -57,6 +57,8 @@ type Candidates = record
   public LocalByPrefix: dict of string to UnitStamp := [:];
   public LocalTypeHex: dict of string to string := [:];
   public LocalTemplateByPrefix: dict of string to string := [:];
+  // A specialization can refer to a template and argument layouts outside its owner.
+  public SpecContext: string := '';
 end record;
 
 var Active: Candidates := Candidates();
@@ -660,7 +662,7 @@ begin
     when Some(const CachedSpecs: array of uint8):
       case UnitSpecs.Decode(CachedSpecs, true) of
         when Some(const Data: UnitSpecs.Payload):
-          return FilterSpecPayload(Units, Stamp.Key, Data);
+          return FilterSpecPayload(Units, Stamp.Key + Units.SpecContext, Data);
         when None:
           return [];
       end case;
@@ -682,7 +684,7 @@ begin
             when Some(const SpecsBytes: array of uint8):
               case UnitSpecs.Decode(SpecsBytes, false) of
                 when Some(const Decoded: UnitSpecs.Payload):
-                  return FilterSpecPayload(Units, Stamp.Key, Decoded);
+                  return FilterSpecPayload(Units, Stamp.Key + Units.SpecContext, Decoded);
                 when None:
                   return [];
               end case;
@@ -1531,7 +1533,10 @@ begin
     return;
   end if;
 
-  const Tool: array of uint8 := Cache.ToolDigest(Process.ExecutablePath());
+  const Tool: array of uint8 := case Cache.UnitDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8): Digest;
+    when Error(_): [];
+  end case;
   if Tool.Length() = 0 then
     FpUnit.ClearCodeSections();
     return;
@@ -1541,6 +1546,7 @@ begin
 
   Active.StandardRoot := StandardRoot;
   Active.ArchiveKey := StdArchive.Key(World.StandardDigest, Tool);
+  var SpecInputs: TextBuilder.Buffer := TextBuilder.Empty();
   var Local: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
   for Item: Model.UnitSemantics in World.Units do
     const IsProgram: boolean := Item.Source.Heading.Kind = Nodes.FileKind.ProgramFile;
@@ -1562,6 +1568,7 @@ begin
     if Item.Standard then
       Active.Standard[Prefix] := Item.ValidationStamp;
       Active.StdStampHex[Prefix] := Fingerprints.Bytes(Item.ValidationStamp);
+      TextBuilder.Append(var SpecInputs, Prefix + ':' + Active.StdStampHex[Prefix]);
     elsif ObjDir <> '' then
       const CodeDigest: array of uint8 := if Item.CodeStamp.Length() > 0 then
         Item.CodeStamp
@@ -1591,9 +1598,14 @@ begin
       end for;
 
       Active.LocalTemplateByPrefix[Prefix] := Fingerprints.Bytes(TmplBytes);
+      TextBuilder.Append(var SpecInputs, Prefix + ':' + Active.LocalTemplateByPrefix[Prefix]);
+      if Prefix in Active.LocalTypeHex then
+        TextBuilder.Append(var SpecInputs, Active.LocalTypeHex[Prefix]);
+      end if;
     end if;
   end for;
 
+  Active.SpecContext := Fingerprints.Bytes(TextBuilder.Finish(SpecInputs).ToUtf8Bytes());
   Active.Local := ArrayList.Finish(Local);
   if (Active.Standard.Length() > 0) or (Active.Local.Length() > 0) then
     Lower.UsePrebuilt(LookupPrebuilt);
@@ -1783,7 +1795,7 @@ begin
           const Merged: array of UnitSpecs.StampedBundle := MergeSpecBundles(
             Existing,
             Split.Specs,
-            Todo[I].Key,
+            Todo[I].Key + Units.SpecContext,
             Units
           );
           if Merged.Length() > 0 then

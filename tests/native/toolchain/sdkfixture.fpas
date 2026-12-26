@@ -41,6 +41,7 @@ begin
   const Sdk: string := Harness.Join(Root, 'sdk');
   discard Dir.Create(Sdk).Unwrap();
   const Compiler: string := InstallCompiler(Sdk);
+  discard File.Copy(Harness.CompilerPath() + '.units', Compiler + '.units').Unwrap();
   for Folder: string in ['docs', 'std', 'runtime'] do
     discard Dir.CopyTree(Harness.Join(Published, Folder), Harness.Join(Sdk, Folder)).Unwrap();
   end for;

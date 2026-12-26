@@ -1,4 +1,4 @@
-// [Documentation](../../docs/future/build-performance/unit-linking.md#step-a0-edit-loop-benchmark)
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#compiler-edit-benchmark)
 
 program EditLoopBench;
 

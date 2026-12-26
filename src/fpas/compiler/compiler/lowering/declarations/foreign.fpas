@@ -208,6 +208,7 @@ begin
   const Entry: Model.Symbol := Model.SymbolAt(World, DeclarationId);
   const SourceUnit: int64 := Context.UnitId();
   const Position: int64 := Origin.CurrentPosition;
+  Context.EnsureUnit(Entry.OwnerUnit);
   Context.UseUnit(Entry.OwnerUnit);
   const Spec: Binding := ExternalBinding(
     Context.Tree(),

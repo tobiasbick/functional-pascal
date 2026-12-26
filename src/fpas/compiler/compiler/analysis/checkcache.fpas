@@ -79,7 +79,7 @@ begin
   end if;
 
   Fingerprints.LoadStatCache(Directory);
-  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+  case Artifacts.UnitDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8):
       return Session(
         Directory := Directory,
@@ -127,7 +127,7 @@ begin
   end if;
 
   var CompilerDigest: array of uint8 := [];
-  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+  case Artifacts.UnitDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8):
       CompilerDigest := Digest;
     when Error(_):

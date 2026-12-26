@@ -1,0 +1,90 @@
+// [Documentation](../../../docs/pascal/program-structure/build/build-source.md#build-driver)
+
+unit Tests.Native.Toolchain.BuildDriver;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Run(Home: string; Arguments: array of string; Success: boolean): string;
+begin
+  const Captured: Child.RunOutput := Child.RunWithOptions(
+    'cmake',
+    ['-P', Harness.Join(Home, 'cmake/build.cmake'), '--'] + Arguments,
+    Child.StartOptions(WorkingDirectory := Harness.Repository()),
+    Child.RunLimits(TimeoutMs := 15000)
+  ).Unwrap();
+  const Output: string := Utf8.Decode(Captured.Stdout + Captured.Stderr).Unwrap();
+  if (Captured.Status = Child.ExitStatus.Exited(0)) <> Success then
+    Assert.Fail(Output);
+  end if;
+
+  return Output;
+end function;
+
+function Checkout(Parent: string): string;
+begin
+  const Root: string := Harness.Join(Parent, 'build driver');
+  discard Dir.Create(Root).Unwrap();
+  discard Dir.CopyTree(
+    Harness.Join(Harness.Repository(), 'cmake'),
+    Harness.Join(Root, 'cmake')
+  ).Unwrap();
+  return Root;
+end function;
+
+@Test.Fact
+procedure HelpAndInvalidCommandsDoNotConfigureTheCheckout();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Checkout(Work.Directory);
+  Harness.ExpectText(
+    Run(Home, ['--help'], true),
+    ['build.ps1', 'build.sh', 'test --all', 'dist', 'bootstrap', 'clean']
+  );
+  for Arguments: array of string in [
+    ['quick'],
+    ['test', 'full'],
+    ['dist', '--all'],
+    ['test', '--all', 'extra']
+  ] do
+    Assert.ContainsText('Usage:', Run(Home, Arguments, false));
+  end for;
+
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.bootstrap')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CleanPreservesUnmanagedFilesAndRejectsADamagedManifest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Checkout(Work.Directory);
+  const Tree: string := Harness.Join(Home, '.bootstrap/build/' + Process.Platform());
+  const Bin: string := Harness.Join(Home, 'bin');
+  discard Dir.CreateAll(Tree).Unwrap();
+  discard Dir.Create(Bin).Unwrap();
+  Harness.Write(Bin, 'local.txt', 'keep');
+  Harness.Write(Tree, 'unmanaged.txt', 'keep');
+  Assert.ContainsText('unmanaged build tree', Run(Home, ['clean'], false));
+  Assert.ContainsText('unmanaged build tree', Run(Home, [], false));
+  Assert.Equal('keep', File.ReadText(Harness.Join(Tree, 'unmanaged.txt')).Unwrap());
+
+  discard Dir.Create(Harness.Join(Tree, 'state')).Unwrap();
+  Harness.Write(Tree, 'state/managed', Process.Platform() + '-x86_64');
+  Harness.Write(Home, '.bootstrap/sdk-files.txt', 'local.txt');
+  Assert.ContainsText('unverified SDK file list', Run(Home, ['clean'], false));
+  Harness.Write(Home, '.bootstrap/sdk-files.txt', '');
+  discard Run(Home, ['clean'], true);
+  Assert.IsFalse(Fs.Exists(Tree).Unwrap());
+  Assert.Equal('keep', File.ReadText(Harness.Join(Bin, 'local.txt')).Unwrap());
+end procedure;
+
+end unit;
+

@@ -417,6 +417,12 @@ begin
   discard File.WriteText(Path.Join(Original, 'nested/skip.md', Style), 'also copied').Unwrap();
   discard File.WriteText(Path.Join(Original, 'top.txt', Style), 'root file').Unwrap();
 
+  // Set a known timestamp after creating the children. Windows can still
+  // report the parent index entry from before the last child was added.
+  const Nested: string := Path.Join(Original, 'nested', Style);
+  const Modified: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 125000000);
+  Check(Fs.SetTime(Nested, Fs.TimeField.Modified, Modified, false).Unwrap(), 'set directory time');
+  Check(Fs.Stat(Nested).Unwrap().ModifiedAt = Some(Modified), 'directory time round trip');
   CheckEnumeration(Original, Style);
   Check(Dir.CopyTree(Original, CopyPath).Unwrap(), 'copy publishes a new directory');
   Check(

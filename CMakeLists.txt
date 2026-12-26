@@ -31,7 +31,6 @@ target_compile_definitions(fpas_bootstrap_target INTERFACE
     "FPN_TARGET_OS_ID=FPAS_OS_${target_os}")
 
 option(BUILD_TESTING "Register the C bootstrap tests" ON)
-option(FPAS_FAST_PUBLISH "Skip rebuilding std.units and .fpstd during local development publication" OFF)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -144,13 +143,14 @@ set(FPAS_RUNTIME_SOURCE "${FPAS_RUNTIME_ROOT}/runtime.fpas")
 file(GLOB_RECURSE FPAS_RUNTIME_SOURCES CONFIGURE_DEPENDS
     "${FPAS_RUNTIME_ROOT}/*.fpas")
 include(cmake/native.cmake)
+include(cmake/build/imports.cmake)
+fpas_standard_dependencies(FPAS_STAGE1_STD "${FPAS_STAGE1_SOURCE}" ${FPAS_STAGE1_SOURCES})
+fpas_standard_dependencies(FPAS_RUNTIME_STD ${FPAS_RUNTIME_SOURCES})
+fpas_standard_dependencies(FPAS_COMPILER_STD "${FPAS_COMPILER_SOURCE}" ${FPAS_COMPILER_SOURCES})
 
 set(FPAS_STAGE1 "${FPAS_BOOTSTRAP_DIR}/stage1${CMAKE_EXECUTABLE_SUFFIX}")
 set(FPAS_COMPILER_EXECUTABLE "${FPAS_BOOTSTRAP_DIR}/fpas${CMAKE_EXECUTABLE_SUFFIX}")
 set(FPAS_RUNTIME_ARCHIVE "${FPAS_BOOTSTRAP_DIR}/${FPAS_TARGET_OS}-${FPAS_TARGET_ARCH}.fpar")
-set(FPAS_DOC_GENERATOR_PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/tools/sdk-docs/generate.fpasproj")
-set(FPAS_DOC_GENERATOR "${FPAS_BOOTSTRAP_DIR}/generate-sdk-docs${CMAKE_EXECUTABLE_SUFFIX}")
-set(FPAS_SDK_DOCS "${FPAS_BOOTSTRAP_DIR}/docs")
 set(FPAS_GUIDES
     projects=program-structure/projects/projects.md
     testing=program-structure/cli/testing.md
@@ -166,13 +166,13 @@ add_custom_command(OUTPUT "${FPAS_STAGE1}"
     COMMAND "$<TARGET_FILE:fpas-bootstrap>" --std-root "${FPAS_STD_SOURCE}"
         "${FPAS_STAGE1_SOURCE}" "${FPAS_STAGE1}.new"
     COMMAND "${CMAKE_COMMAND}" -E rename "${FPAS_STAGE1}.new" "${FPAS_STAGE1}"
-    DEPENDS fpas-bootstrap "${FPAS_STAGE1_SOURCE}" ${FPAS_STAGE1_SOURCES} ${FPAS_STD_SOURCES}
+    DEPENDS fpas-bootstrap "${FPAS_STAGE1_SOURCE}" ${FPAS_STAGE1_SOURCES} ${FPAS_STAGE1_STD}
     COMMENT "Building the stage 1 compiler with fpas-bootstrap"
     VERBATIM)
 add_custom_command(OUTPUT "${FPAS_RUNTIME_ARCHIVE}"
     COMMAND "${FPAS_STAGE1}" --runtime "${FPAS_RUNTIME_ARCHIVE}.new" "${FPAS_STD_SOURCE}" "${FPAS_RUNTIME_SOURCE}"
     COMMAND "${CMAKE_COMMAND}" -E rename "${FPAS_RUNTIME_ARCHIVE}.new" "${FPAS_RUNTIME_ARCHIVE}"
-    DEPENDS "${FPAS_STAGE1}" ${FPAS_RUNTIME_SOURCES} ${FPAS_STD_SOURCES}
+    DEPENDS "${FPAS_STAGE1}" ${FPAS_RUNTIME_SOURCES} ${FPAS_RUNTIME_STD}
     COMMENT "Compiling the target runtime archive"
     VERBATIM)
 add_custom_command(OUTPUT "${FPAS_COMPILER_EXECUTABLE}"
@@ -181,26 +181,22 @@ add_custom_command(OUTPUT "${FPAS_COMPILER_EXECUTABLE}"
         "${FPAS_COMPILER_PROJECT}" "${FPAS_COMPILER_EXECUTABLE}.new" "${FPAS_STD_SOURCE}" "${FPAS_RUNTIME_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E rename "${FPAS_COMPILER_EXECUTABLE}.new" "${FPAS_COMPILER_EXECUTABLE}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    DEPENDS "${FPAS_STAGE1}" "${FPAS_RUNTIME_ARCHIVE}" "${FPAS_COMPILER_SOURCE}" ${FPAS_COMPILER_PROJECTS} ${FPAS_COMPILER_SOURCES}
+    DEPENDS "${FPAS_STAGE1}" "${FPAS_RUNTIME_ARCHIVE}" "${FPAS_COMPILER_SOURCE}"
+        ${FPAS_COMPILER_PROJECTS} ${FPAS_COMPILER_SOURCES} ${FPAS_COMPILER_STD}
     COMMENT "Building the self-hosted FPAS compiler and CLI"
     VERBATIM)
+add_custom_target(fpas-host DEPENDS cui "${FPAS_COMPILER_EXECUTABLE}")
+file(GENERATE OUTPUT "${FPAS_BOOTSTRAP_DIR}/sdk.cmake" CONTENT
+"set(CUI_LIBRARY [==[$<TARGET_FILE:cui>]==])
+set(THIRD_PARTY_LICENSES [==[${FPAS_THIRD_PARTY_LICENSES}]==])
+set(GUIDES [==[${FPAS_GUIDES}]==])
+")
 add_custom_target(fpas ALL
     COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${FPAS_COMPILER_EXECUTABLE}"
         "-DOUTPUT=${FPAS_COMPILER}"
-        "-DDISTRIBUTION=${FPAS_DIST}"
-        "-DFAST_PUBLISH=$<BOOL:${FPAS_FAST_PUBLISH}>"
-        "-DCOMPILER_PROJECT=${FPAS_COMPILER_PROJECT}"
-        "-DSTANDARD_SOURCES=${FPAS_STD_SOURCE}"
-        "-DRUNTIME_SOURCES=${FPAS_RUNTIME_ROOT}"
         "-DRUNTIME_ARCHIVE=${FPAS_RUNTIME_ARCHIVE}"
-        "-DGUIDES=${FPAS_GUIDES}"
-        "-DDOC_GENERATOR=${FPAS_DOC_GENERATOR}"
-        "-DDOC_PROJECT=${FPAS_DOC_GENERATOR_PROJECT}"
-        "-DDOC_DIR=${FPAS_SDK_DOCS}"
-        "-DCUI_LIBRARY=$<TARGET_FILE:cui>"
-        "-DTHIRD_PARTY_LICENSES=${FPAS_THIRD_PARTY_LICENSES}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bootstrap.cmake"
-    DEPENDS cui "${FPAS_COMPILER_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.md" ${FPAS_THIRD_PARTY_LICENSES}
+    DEPENDS fpas-host "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.md" ${FPAS_THIRD_PARTY_LICENSES}
     COMMENT "Publishing the bootstrapped FPAS compiler"
     VERBATIM)
 
@@ -230,6 +226,10 @@ if(BUILD_TESTING)
     add_library(fpas-ffi-variadic SHARED tests/bootstrap/foreign/fpas-ffi-variadic.c)
     add_library(fpas-ffi-plugin SHARED tests/bootstrap/foreign/fpas-ffi-plugin.c)
     add_library(fpas-ffi-features SHARED tests/bootstrap/foreign/fpas-ffi-features.c)
+    add_custom_target(fpas-test-tools DEPENDS fpas-bootstrap
+        fpas-verifier-metadata-test fpas-bignum-divide-test fpas-runtime-reachability-test
+        fpas-native-fixture fpas-ffi-layout fpas-ffi-stream fpas-ffi-values fpas-ffi-callbacks
+        fpas-ffi-aggregates fpas-ffi-variadic fpas-ffi-plugin fpas-ffi-features)
     if(NOT WIN32)
         find_package(Threads REQUIRED)
         target_link_libraries(fpas-native-fixture PRIVATE Threads::Threads)

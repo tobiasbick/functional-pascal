@@ -344,12 +344,27 @@ begin
   end case;
 end procedure;
 
+// Return the first graph ID after all symbols in State, including locals that
+// generic expansion can restore from deferred unit bodies.
+public function FirstInstanceId(State: Model.WorkspaceSemantics): int64;
+ensures (Id: int64): Id >= State.SymbolCount;
+begin
+  var Id: int64 := State.SymbolCount;
+  for Item: Model.UnitSemantics in State.Units do
+    if Model.HasPendingBody(Item) and (Item.CachedSymbolCount > Item.Symbols.Length()) then
+      Id := Id + (Item.CachedSymbolCount - Item.Symbols.Length());
+    end if;
+  end for;
+
+  return Id;
+end function;
+
 // Find the calls in State that the source does not spell: release procedures, field defaults, and
 // the calls that depend on the type arguments of an instance. State has no diagnostics.
 public function Collect(var State: Model.WorkspaceSemantics): Findings;
 begin
   const Bodies: Sites.Bodies := Sites.Collect(State);
-  var Work: Survey := Survey(Bodies := Bodies, NextNode := State.SymbolCount);
+  var Work: Survey := Survey(Bodies := Bodies, NextNode := FirstInstanceId(State));
   var LoadedGenericUnits: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
     if not State.Units[UnitId].FlowValidated then

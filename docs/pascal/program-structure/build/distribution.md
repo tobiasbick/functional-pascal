@@ -6,17 +6,12 @@ checkout on the Linux file system.
 
 | Target | Command | Release archive |
 | --- | --- | --- |
-| Windows x64 | `.\dist.ps1` | `build/fpas-win-x64.zip` |
-| Linux x64 | `sh ./dist.sh` | `build/fpas-linux-x64.tar.gz` |
+| Windows x64 | `.\build.ps1 dist` | `build/fpas-win-x64.zip` |
+| Linux x64 | `./build.sh dist` | `build/fpas-linux-x64.tar.gz` |
 
-The scripts publish the SDK to `bin/`. They reuse the Release build under
-`.bootstrap/dist/` on later runs. Set `CMAKE_BUILD_PARALLEL_LEVEL` to control
-build parallelism.
-
-Distribution builds are intentionally slow.
-They bootstrap through the unoptimized C11 Stage 1 compiler without a build cache,
-then rebuild the runtime and Release compiler a second time with the cache disabled for byte-for-byte verification.
-For routine local compiler changes, run `.\verify.cmd dev` (`sh ./verify dev`) or `.\verify.cmd quick` (`sh ./verify quick`) instead; see [Compiler bootstrap](bootstrap.md#verify-a-change).
+The driver publishes the verified SDK to `bin/`. It shares the native build tree with
+[local builds](bootstrap.md#verify-a-change). Set `CMAKE_BUILD_PARALLEL_LEVEL` to control native build parallelism.
+Use the default build during development. Request `dist` when you need a release archive.
 
 ## Release archives
 
@@ -30,6 +25,7 @@ The archive contains the following paths at its root. In a source build, these p
 | Path | Contents |
 | --- | --- |
 | `fpas.exe` or `fpas` | Native compiler |
+| `fpas.exe.units` or `fpas.units` | Unit cache identity for this executable |
 | `std/` | Standard units and SDK manifests |
 | `runtime/` | Target runtime archive and its sources with entry `runtime.fpas` |
 | `docs/` | Offline language, project, testing and UI guides for [`fpas doc`](../cli/api-lookup.md#sdk-guides) |
@@ -47,14 +43,16 @@ The archive includes CUI. Install these system libraries separately for the feat
 
 ## Verification
 
-Every distribution run checks the compiler and runtime before publishing files to `bin/`.
-The regular [development build](bootstrap.md) skips the self-build comparisons.
+The driver checks the digests of the source inputs, build rules, toolchain configuration and verified outputs.
+It reuses the result of a successful comparison only if the inputs and both copies of each output still match.
+A forced bootstrap invalidates that result. A change to a guide can update the package independently.
+If the package and its inputs still match, `dist` leaves the archive unchanged.
 
-1. Copy the native compiler and runtime sources into a fresh `self-host/` directory in the Release build tree.
-2. Run `fpas runtime build --force` there. Compare the archive byte for byte with the Stage 1 archive.
-3. Use that compiler and the new archive to build `src/fpas/compiler/fpas.fpasproj` with the build cache disabled.
-4. Compare the executable byte for byte with the Stage 1 output. Publish the rebuilt executable and archive only if both comparisons pass.
-5. Use the published compiler to build the [guide generator](build-source.md#sdk-guides). Run it to generate the guides for `bin/docs/`.
+1. Select the compatible Release host or bootstrap a new one. Build changed compiler sources with Release optimization and the build cache disabled.
+2. Copy the candidate and runtime sources into a fresh `self-host/` directory.
+3. Run `fpas runtime build --force` there and compare the archive byte for byte with the candidate's archive.
+4. Use this archive and the candidate compiler to build `src/fpas/compiler/fpas.fpasproj` in Release mode with the build cache disabled. Compare both executables byte for byte.
+5. Assemble the SDK with the matching standard library and [offline guides](build-source.md#sdk-guides). Package the listed files and publish the SDK.
 
 The build uses the repository standard library and ignores `FPAS_RUNTIME_ROOT`.
 If a rebuild or comparison fails, the installed SDK stays unchanged.
@@ -68,10 +66,11 @@ The [executable footer](../compiler/native-backend.md#executable-output) include
 Different checkout paths change that ID, the checksum and the fingerprint from `fpas --version`.
 
 The [distribution tests](../../../../tests/bootstrap/distribution.cmake) check that each mismatch stops publication and preserves the installed files.
-Run `ctest --test-dir .bootstrap -C Release -R distribution --output-on-failure` after building the development compiler.
+Run `ctest --test-dir .bootstrap/build/linux -C Release -R distribution --output-on-failure` after building on Linux.
+Use `.bootstrap/build/windows` on Windows.
 
 ## Build sources
 
-- [Windows wrapper](../../../../dist.ps1)
-- [Linux wrapper](../../../../dist.sh)
-- [Release build driver](../../../../cmake/dist.cmake)
+- [Windows wrapper](../../../../build.ps1)
+- [Linux wrapper](../../../../build.sh)
+- [Release build driver](../../../../cmake/build/release.cmake)

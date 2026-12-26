@@ -16,6 +16,7 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.FpUnit as FpUnit;
@@ -1222,6 +1223,74 @@ begin
     Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'warm.exe'], 0
   );
   Harness.Run(Home, 'warm.exe', [], 0, 'initA'#10'initB'#10'main:17'#10, []);
+end procedure;
+
+@Test.Fact
+procedure UnitIdentityRequiresAnIntactRecordForTheExactCompiler();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Exe: string := Harness.Join(Home, 'compiler');
+  Harness.Write(Home, 'compiler', 'compiler A');
+  const Tool: array of uint8 := Artifacts.ToolDigest(Exe);
+  Assert.Equal(Tool, Artifacts.UnitDigest(Exe).Unwrap());
+
+  const Key: string := Fingerprints.Text(
+    Fingerprints.ContentDigest('producer'.ToUtf8Bytes())[8..39]
+  );
+  const Header: string := Fingerprints.Text(Tool[8..39]) + Key;
+  const Checksum: array of uint8 := Fingerprints.ContentDigest(Header.ToUtf8Bytes());
+  Harness.Write(Home, 'compiler.units', Header + Fingerprints.Text(Checksum[8..39]));
+  Assert.Equal(Fingerprints.ContentDigest(Key.ToUtf8Bytes()), Artifacts.UnitDigest(Exe).Unwrap());
+  Assert.Equal(Tool, Artifacts.ToolDigest(Exe));
+
+  Harness.Write(Home, 'compiler', 'compiler B');
+  Assert.Equal(Artifacts.ToolDigest(Exe), Artifacts.UnitDigest(Exe).Unwrap());
+  Harness.Write(Home, 'compiler', 'compiler A');
+  Harness.Write(Home, 'compiler.units', Header + Key);
+  Assert.Equal(Tool, Artifacts.UnitDigest(Exe).Unwrap());
+  Harness.Write(Home, 'compiler.units', Header);
+  Assert.Equal(Tool, Artifacts.UnitDigest(Exe).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure InitializesCachedGlobalsBeforeReverseOrderReads();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Names","Client"],"exports":["Names","Client"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'names.fpas',
+    'unit Names;'#10
+    'const First: string := ''hello'';'#10
+    'const Second: string := ''there'';'#10
+    'public const Bytes: array of uint8 := First.ToUtf8Bytes();'#10
+    'public const Other: array of uint8 := Second.ToUtf8Bytes();'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'client.fpas',
+    'unit Client; uses Names as N;'#10
+    'public function Get(): int64; begin return N.Other.Length() + N.Bytes.Length(); end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Client as C; uses Std.Console as Console;'#10
+    'begin Console.WriteLn($"{C.Get()}"); end; end program;'#10
+  );
+
+  for Output: string in ['cold.exe', 'warm.exe'] do
+    discard Harness.Compiler(Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', Output], 0);
+    Harness.Run(Home, Output, [], 0, '10'#10, []);
+  end for;
 end procedure;
 
 @Test.Fact

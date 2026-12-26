@@ -111,6 +111,7 @@ begin
   var Bound: Generics.Arguments := Generics.Receiver(State, Required);
   if Declaration >= 0 then
     Bound.TypesByParameter[OwnType(var State, Declaration)] := Receiver;
+    Bound.BindsSelf := true;
   end if;
 
   return Bound;

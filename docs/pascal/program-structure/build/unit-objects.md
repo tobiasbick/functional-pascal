@@ -36,7 +36,7 @@ The compiler reads the bundle into memory and decodes only the requested entries
 
 ## Prebuilt standard-library archive
 
-The SDK build generates one unified archive in `std/`:
+The SDK build generates one archive in `std/`.
 
 | Command | Output | Contents |
 | --- | --- | --- |
@@ -45,6 +45,20 @@ The SDK build generates one unified archive in `std/`:
 FPAS validates the archive against the compiler, target, and SDK fingerprints.
 If the archive is missing or its checksum fails, FPAS reads the standard library from source.
 It also validates each unit against its source and imports, including edits in a copy selected with `--std-root`.
+
+The [build driver](build-source.md#build-driver) writes `fpas.units` or `fpas.exe.units` next to the executable.
+This file contains three SHA-256 values in lowercase hexadecimal, without separators.
+They identify the executable, the unit producer and the first two fields together.
+The [cache reader](../../../../src/fpas/compiler/compiler/workspace/cache.fpas) checks the executable and the checksum.
+A missing or invalid record selects the exact executable digest.
+Build receipts and test executables always use the exact compiler digest.
+
+An edit to CLI help can retain compatible unit data.
+Changes to compiler semantics, serialization, code generation or the runtime invalidate that data.
+When the SDK manifests, paths and declared unit names still match, a local build can keep the archive as a cache.
+FPAS checks the current source digest and import stamps before it uses an entry.
+It compiles changed units from source when a project needs them.
+The release command requires an archive for the complete current set of sources.
 
 The lower-level internal commands (`fpas runtime index`, `fpas runtime std-units`, and `fpas runtime std-archive`) remain available for isolated index and bundle tests.
 

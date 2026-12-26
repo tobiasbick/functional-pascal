@@ -215,7 +215,7 @@ It reads the initial state, restores the window, enters fullscreen again and res
 Win32 must report fullscreen. A bare Xvfb display has no window manager to apply the request.
 Run it from the repository root. Start the executable without arguments.
 The test checks focus before the first click and again after resizing the window.
-These OS tests run separately from `verify full`.
+These OS tests run separately from the [full test suite](../../../program-structure/build/bootstrap.md#verify-a-change).
 <!-- /repository-only -->
 
 ### Windows

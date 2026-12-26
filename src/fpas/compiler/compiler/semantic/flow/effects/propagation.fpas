@@ -347,7 +347,7 @@ end function;
 public procedure Finish(var State: Model.WorkspaceSemantics);
 begin
   const Implied: Calls.Findings := if HasProblems(State) then
-    Calls.Findings(NextNode := State.SymbolCount)
+    Calls.Findings(NextNode := Calls.FirstInstanceId(State))
   else
     Calls.Collect(var State)
   end if;

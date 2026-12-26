@@ -8,7 +8,20 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 - [CMakeLists.txt](../../../../CMakeLists.txt) Checks the C toolchain, builds the bootstrap chain, and registers the C tests.
 - [cmake/native-target.cmake](../../../../cmake/native-target.cmake) Selects the supported native target for the build and verification.
 - [src/bootstrap/CMakeLists.txt](../../../../src/bootstrap/CMakeLists.txt) Builds the C bootstrap compiler into the parent build’s runtime directory.
-- [cmake/verify.cmake](../../../../cmake/verify.cmake) Configures and builds the bootstrap chain and runs the C tests in full mode.
+
+## Build driver
+
+- [Command selection](../../../../cmake/build.cmake) parses arguments from [PowerShell](../../../../build.ps1) and the [POSIX shell](../../../../build.sh).
+- [State](../../../../cmake/build/state.cmake) checks file contents and records completed steps.
+- [Inputs](../../../../cmake/build/inputs.cmake) identifies compiler, runtime, library and guide changes. [Imports](../../../../cmake/build/imports.cmake) finds the standard units each producer reads.
+- [Host](../../../../cmake/build/host.cmake) builds the native prerequisites and selects the compiler and runtime for this invocation.
+- [SDK assembly](../../../../cmake/build/publish.cmake) stages sources, notices, binaries and guides. [Standard library](../../../../cmake/build/standard.cmake) checks the archive and unit index.
+- [Installation](../../../../cmake/build/install.cmake) replaces changed files and restores the previous SDK after an interrupted update.
+- [Test selection](../../../../cmake/build/selection.cmake) compares inputs with the last successful run.
+  [Leaf unit checks](../../../../cmake/build/leaf.cmake) find examples, fixtures and tests that import the changed unit.
+  The [test driver](../../../../cmake/build/tests.cmake) runs the selected suites.
+- [Release verification](../../../../cmake/build/release.cmake) checks the self-builds and the package.
+- [Driver tests](../../../../tests/native/toolchain/builddriver.fpas) check argument handling and cleanup from another working directory.
 
 ## Third-party builds
 
@@ -19,12 +32,12 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 
 ## Compiler and SDK publication
 
-- [cmake/bootstrap.cmake](../../../../cmake/bootstrap.cmake) Publishes the compiler, standard units, runtime, SDK guides, CUI shared library, and licenses. Uses content-hash stamps to reuse up-to-date `std.fplib` and SDK guides outside distribution builds.
+- [cmake/bootstrap.cmake](../../../../cmake/bootstrap.cmake) publishes the SDK for direct CMake builds and runs the distribution mismatch checks.
 - [cmake/package.cmake](../../../../cmake/package.cmake) Creates the [release archive](distribution.md#release-archives) from the list of published files.
 
 ### SDK guides
 
-After SDK publication, the `fpas` target uses the published compiler to build the [generator](../../../../tools/sdk-docs/generate.fpas).
+Before publication, the driver uses the staged compiler to build the [generator](../../../../tools/sdk-docs/generate.fpas).
 The generator renders up to four source pages concurrently with [Tasks.MapBounded](../../std/execution/tasks.md#bounded-batches).
 It writes the guides after all pages finish and keeps the chapter order from `LanguagePages`.
 The generator combines the [agent reference](../../agents/README.md) into `language.md`.

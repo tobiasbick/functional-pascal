@@ -829,6 +829,46 @@ begin
   end for;
 end procedure;
 
+// A caller can reference the last global in a cached unit first. Keep existing
+// slots fixed and append newly linked globals in their owner's declaration order.
+procedure AppendGlobals(var Prog: Program.Module);
+begin
+  const Added: array of Program.Global := ArrayList.Finish(MNewGlobals);
+  var Pending: dict of string to int64 := [:];
+  var Keys: array of string := array.CreateFilled(Added.Length(), '');
+  for Key: string in MGlobalByKey do
+    const Slot: uint64 := MGlobalByKey[Key];
+    if (Slot <> Code.Missing) and (Slot >= MBaseGlobals) then
+      const Offset: int64 := cast (Slot - MBaseGlobals) as int64;
+      Keys[Offset] := Key;
+      Pending[MGlobalsByKey[Key].InitializerName] := Offset;
+    end if;
+  end for;
+
+  var Ordered: ArrayList.Buffer of Program.Global := ArrayList.Empty();
+  for Bundle: UnitObject.Bundle in MBundles do
+    for Name: string in Bundle.OwnedGlobalInits do
+      if Name in Pending then
+        const Offset: int64 := Pending[Name];
+        if Keys[Offset] <> '' then
+          MGlobalByKey[Keys[Offset]] := MBaseGlobals + cast ArrayList.Length(Ordered) as uint64;
+          ArrayList.Append(var Ordered, Added[Offset]);
+          Keys[Offset] := '';
+        end if;
+      end if;
+    end for;
+  end for;
+
+  for Offset: int64 := 0 to Added.Length() - 1 do
+    if Keys[Offset] <> '' then
+      MGlobalByKey[Keys[Offset]] := MBaseGlobals + cast ArrayList.Length(Ordered) as uint64;
+      ArrayList.Append(var Ordered, Added[Offset]);
+    end if;
+  end for;
+
+  Prog.Globals := Prog.Globals + ArrayList.Finish(Ordered);
+end procedure;
+
 function MaterializeBody(
   var Prog: Program.Module;
   Bundles: array of UnitObject.Bundle
@@ -1024,7 +1064,7 @@ begin
   end if;
 
   if ArrayList.Length(MNewGlobals) > 0 then
-    Prog.Globals := Prog.Globals + ArrayList.Finish(MNewGlobals);
+    AppendGlobals(var Prog);
   end if;
 
   if ArrayList.Length(MNewCLibs) > 0 then

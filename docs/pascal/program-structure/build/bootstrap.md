@@ -13,34 +13,40 @@ porting steps.
 
 ## Verify a change
 
-Run the repository's verification command with CMake 3.20 or later and a C11 toolchain.
-`verify.cmd` runs native Windows verification and `sh ./verify` runs Linux or
-WSL verification.
+Use CMake 3.20 or later and a C11 toolchain. Run the wrapper for the current host.
+Use `--help` to list the commands. Both wrappers accept the same arguments and return a nonzero status on failure.
 
-| Mode | Windows PowerShell | Linux or WSL |
+| Task | Windows PowerShell | Linux or WSL |
 | --- | --- | --- |
-| Incrementally rebuild `bin/fpas` in development mode | `.\verify.cmd dev` | `sh ./verify dev` |
-| Build FPAS and check the workspace | `.\verify.cmd quick` | `sh ./verify quick` |
-| Run the complete verification | `.\verify.cmd full` | `sh ./verify full` |
+| Update the local SDK | `.\build.ps1` | `./build.sh` |
+| Check and test affected code | `.\build.ps1 test` | `./build.sh test` |
+| Check the workspace and run all tests | `.\build.ps1 test --all` | `./build.sh test --all` |
+| Verify and package a [release](distribution.md) | `.\build.ps1 dist` | `./build.sh dist` |
+| Rebuild the compiler from C | `.\build.ps1 bootstrap` | `./build.sh bootstrap` |
+| Remove generated toolchain files | `.\build.ps1 clean` | `./build.sh clean` |
 
-Verification keeps separate Release builds in `.bootstrap/verify/`. Each
-`quick` or `full` run builds and publishes FPAS before using that executable for
-`fpas check` on [fpas.workspace](../../../../fpas.workspace). The output identifies the
-platform, executable and failing step.
+The [driver](build-source.md#build-driver) uses `.bootstrap/build/windows/` or `.bootstrap/build/linux/`.
+It keeps a Release host and its runtime separate from the SDK in `bin/`.
+The first build creates the host from source. Later builds use it to compile edited compiler sources with a persistent development cache.
+The driver checks the resulting executable before publication. A compilation failure stops the build.
+Use `bootstrap` to force the complete chain. The default command skips workspace checks, tests and packaging.
 
-`dev` uses the Release compiler from `.bootstrap/verify/` to rebuild
-`src/fpas/compiler/fpas.fpasproj` incrementally with a persistent cache and updates
-`bin/fpas` and `bin/std/`. It falls back to the full CMake bootstrap if the host
-compiler is missing or if C bootstrap, runtime, or CUI sources changed.
-Use `quick` or `full` to publish a Release compiler and refresh prebuilt standard-library
-bundles (`std.fplib`) and offline guides.
+`test` compares the current inputs with the last successful test run. A build alone never marks an edit as tested.
+The first run, an unknown change or a change to the input inventory requires the full suite.
+The driver reports the selected work. It skips tests when no input changed.
+Use `test --all` to run the full suite even when all inputs match.
 
-In full mode, CTest checks metadata verification, division, runtime reachability and [distribution mismatch handling](distribution.md#verification).
-It then uses the C bootstrap compiler to build and start a small arithmetic program.
-After publication, `fpas test` runs every registered workspace test,
-including tests for the native runtime, SDK, CLI, and debugger.
+The full suite builds the native fixtures. CTest checks metadata, division, runtime reachability,
+[release packaging and mismatch handling](distribution.md#verification), and a bootstrap program.
+FPAS then checks [fpas.workspace](../../../../fpas.workspace) and runs the workspace tests.
+The native and CLI cases use the installed compiler in `bin/`.
+
+`clean` removes the current target's build tree, published SDK files and generated release package.
+It leaves other files in `bin/` and `build/` in place.
 
 ## Build and test commands
+
+Use these commands for a direct CMake build with its own build tree.
 
 ```sh
 cmake -S . -B .bootstrap -DCMAKE_BUILD_TYPE=Release
@@ -56,16 +62,16 @@ compiles those functions into relocatable runtime objects.
 `fpas-bootstrap` compiles `src/fpas/compiler/bootstrap.fpas` to a native
 Stage 1 executable. Stage 1 builds the [target runtime archive](runtime-archive.md) from source.
 It checks the compiler project and links the native compiler against that archive.
-The [distribution scripts](distribution.md#verification) also rebuild and compare both outputs before publication.
+The [release command](distribution.md#verification) verifies both outputs before publication.
 It writes ELF on Linux or PE32+ on Windows. Compiler IR stays in memory.
 
 The C compiler, Stage 1, and native build objects stay in `.bootstrap/`.
 The published `bin/` contains `fpas` (`fpas.exe` on Windows), `std/`, `runtime/`, `docs/`,
-the CUI shared library (`cui.dll` or `libcui.so`), the [FPAS license](../../../../LICENSE.md), and `LICENSE/` with the
+a [unit cache identity](unit-objects.md#prebuilt-standard-library-archive) next to the executable, the CUI shared library (`cui.dll` or `libcui.so`), the [FPAS license](../../../../LICENSE.md), and `LICENSE/` with the
 [third-party license notices](../../../../third-party/README.md).
 The [prebuilt standard library](unit-objects.md#prebuilt-standard-library-archive) adds `std.fplib` to `std/`.
 Keep these items together when you move or distribute the compiler.
-Use the [distribution scripts](distribution.md) to publish the Release SDK.
+Use [the distribution command](distribution.md) to publish the Release SDK.
 The compiler emits native executables directly.
 Configure with `-DBUILD_TESTING=OFF` to omit the CTest tests. The FPAS
 test projects run directly from the published compiler in either configuration.
@@ -86,21 +92,20 @@ See [compiler tests](compiler-tests.md) and [native tests](../compiler/native-co
 for the suites. Record cases that FPAS cannot exercise in
 [dogfooding gaps](../../../future/dogfooding-gaps.md).
 
-Run the bootstrap language tests after building in `.bootstrap` or running
-`verify quick`:
+Run the bootstrap language tests after building in `.bootstrap/` or using the wrapper.
 
 ```sh
 bin/fpas test --filter tests.bootstrap tests/native/native-tests.fpasproj
 ```
 
-`verify full` selects its own bootstrap executable and foreign test fixture library. For a direct test run, set
+The full suite selects its own bootstrap executable and foreign test fixture library. For a direct test run, set
 `FPAS_TEST_BOOTSTRAP` or `FPAS_TEST_FOREIGN_FIXTURE` to an absolute file path, or let the tests select
 the newest build artifact in the standard build directories.
 
 ## Verification entry points
 
-- [Linux and WSL wrapper](../../../../verify)
-- [Windows wrapper](../../../../verify.cmd)
-- [Bootstrap configuration, build, and C tests](../../../../cmake/verify.cmake)
+- [Linux and WSL wrapper](../../../../build.sh)
+- [Windows wrapper](../../../../build.ps1)
+- [Bootstrap configuration, build, and C tests](../../../../cmake/build.cmake)
 - [Smoke test driver](../../../../tests/bootstrap/smoke.cmake) and [bootstrap input program](../../../../tests/bootstrap/smoke.fpas)
 - [Duplicate import test](../../../../tests/bootstrap/duplicate_import.fpas) checks that a second alias cannot import the same unit twice.

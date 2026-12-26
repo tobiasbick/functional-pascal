@@ -28,7 +28,7 @@ add_library(cui SHARED "src/bootstrap/gui/library.c")
 target_include_directories(cui PUBLIC "${cui_upstream}")
 target_compile_definitions(cui PUBLIC CUI_SHARED PRIVATE CUI_BUILDING CUI_TEXT_SHAPING)
 set_target_properties(cui PROPERTIES C_VISIBILITY_PRESET hidden)
-if(FPAS_DIST AND NOT WIN32)
+if(NOT WIN32)
     # Packaged libraries must not refer to dependency paths on the build host.
     set_target_properties(cui PROPERTIES SKIP_BUILD_RPATH ON)
 endif()

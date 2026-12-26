@@ -141,6 +141,38 @@ begin
   end case;
 end function;
 
+// Return the unit producer identity for Exe. Only a checked SDK record for
+// this exact executable can select a shared identity. Build receipts use ToolDigest.
+public function UnitDigest(Exe: string): result of (array of uint8, Fs.IoError);
+requires Exe <> '';
+ensures (Out: result of (array of uint8, Fs.IoError)): case Out of
+  when Ok(const Digest: array of uint8): Digest.Length() = 40;
+  when Error(_): true;
+end case;
+begin
+  const Actual: array of uint8 := try Fingerprints.FileDigest(Exe);
+  const Name: string := Exe + '.units';
+  case Fs.Stat(Name) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile)
+      and (Info.Size = cast 192 as uint64):
+      case Fs.ReadBytes(Name) of
+        when Ok(const Data: array of uint8) if Data.Length() = 192:
+          const Checksum: array of uint8 := Fingerprints.ContentDigest(Data[0..127]);
+          if (Data[0..63] = Fingerprints.Text(Actual[8..39]).ToUtf8Bytes())
+            and (Data[128..191] = Fingerprints.Text(Checksum[8..39]).ToUtf8Bytes())
+          then
+            return Ok(Fingerprints.ContentDigest(Data[64..127]));
+          end if;
+        when Ok(_), Error(_):
+          null;
+      end case;
+    when Ok(_), Error(_):
+      null;
+  end case;
+
+  return Ok(Actual);
+end function;
+
 // Combine captured file digests with the pre-build Tool digest for Exe.
 // An empty tool entry indicates a failed read or conflicting observations.
 public function BuildDigests(

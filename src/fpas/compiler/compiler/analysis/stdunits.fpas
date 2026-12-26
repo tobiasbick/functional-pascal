@@ -17,6 +17,7 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
 uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Files as SourceFiles;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as WorkspaceStdUnits;
@@ -49,7 +50,7 @@ begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Root: string := Paths.Normalize(StandardRoot, Style);
   var CompilerDigest: array of uint8 := [];
-  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+  case Cache.UnitDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8):
       CompilerDigest := Digest;
     when Error(_):

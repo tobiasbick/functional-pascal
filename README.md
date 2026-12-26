@@ -25,10 +25,10 @@ On Windows, use MSVC. For the default Linux and WSL build, install the [X11 and 
 See [CUI build options](docs/pascal/program-structure/build/cui-build.md) for Wayland, SDL2, SDL3, GLFW, Direct3D 12 and Vulkan.
 Run the command for your platform from the repository root.
 
-| Platform | Build and check the workspace | Read the language guide |
+| Platform | Build the SDK | Read the language guide |
 | --- | --- | --- |
-| Linux or WSL | `sh ./verify quick` | `bin/fpas doc language` |
-| Windows PowerShell | `.\verify.cmd quick` | `.\bin\fpas.exe doc language` |
+| Linux or WSL | `./build.sh` | `bin/fpas doc language` |
+| Windows PowerShell | `.\build.ps1` | `.\bin\fpas.exe doc language` |
 
 After the build, add the repository's `bin/` directory to your `PATH`.
 

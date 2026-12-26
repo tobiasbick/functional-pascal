@@ -29,8 +29,8 @@ cmake --build .bootstrap/gpu --config Release --target fpas
 
 The `fpas` target publishes the SDK to `bin/`.
 Use the `cui` target to build only the library in the build directory.
-For a [release archive](distribution.md#release-archives), add `-DFPAS_DIST=ON` to the same configure command and build the `fpas` target.
-The distribution scripts use a separate build directory.
+For a [release archive](distribution.md#release-archives), configure the driver's build directory with the required CUI options.
+Use `.bootstrap/build/linux` on Linux or `.bootstrap/build/windows` on Windows. Run `./build.sh dist` or `.\build.ps1 dist` from the checkout.
 Keep the library and compiler from the same [CUI snapshot](../../../../third-party/cui/UPSTREAM.md).
 Run the [renderer probe](../../std/ui/gui/renderer-tests.md) to check the selected backend and renderer.
 

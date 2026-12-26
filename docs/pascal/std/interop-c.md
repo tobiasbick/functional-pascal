@@ -362,7 +362,7 @@ A 16-bit field after an eight-byte prefix tests alignment and trailing padding.
 The third C record uses the first record's field offset as its prefix length.
 FPAS checks this combined layout with a one-byte tag and an explicitly aligned 16-bit field.
 
-The bootstrap build compiles them next to `fpas-native-fixture`. `verify full`
+The bootstrap build compiles them next to `fpas-native-fixture`. `build.ps1 test --all` or `./build.sh test --all`
 builds them and runs the [interop tests](../../../tests/native/ffi/interop.fpas).
 The tests run the [layout client](../../../tests/native/ffi/layout.fpas),
 the [stream client](../../../tests/native/ffi/stream.fpas), and

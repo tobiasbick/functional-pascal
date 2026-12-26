@@ -32,13 +32,13 @@ The CPU counter reads occur outside this interval.
 ### Stage 1 self-build
 
 The `self-build` group measures the published compiler. To measure the
-bootstrap step on Linux, run the following commands after `./dist.sh`.
+bootstrap step on Linux, run the following commands after `./build.sh bootstrap`.
 GNU Time reports peak resident memory in KiB and elapsed time in seconds.
 The runtime reports managed heap bytes separately.
 
 ```sh
 mkdir -p .temp-data
-r="$PWD/.bootstrap/dist/linux-x64/runtime/Release"
+r="$PWD/.bootstrap/build/linux/runtime/Release"
 FPAS_NATIVE_ARC_STATS=1 /usr/bin/time -f 'max RSS %M KiB, elapsed %e s' \
   "$r/stage1" "src/fpas/compiler/fpas.fpasproj" \
   "$PWD/.temp-data/stage1-self-build" "$PWD/src/fpas/std" "$r/linux-x86_64.fpar"
@@ -48,7 +48,7 @@ cmp "$r/fpas" .temp-data/stage1-self-build
 On Linux with glibc, repeat the measurement with
 `MALLOC_MMAP_THRESHOLD_=65536` before `FPAS_NATIVE_ARC_STATS=1`.
 Compare peak RSS and elapsed time. To use this setting for one distribution
-build, run `MALLOC_MMAP_THRESHOLD_=65536 ./dist.sh`.
+build, run `MALLOC_MMAP_THRESHOLD_=65536 ./build.sh dist`.
 
 ## Options
 
@@ -251,6 +251,33 @@ A zero baseline median gives `null` for the percentage.
 - [Child process timings and output checks](../../../../benchmarks/runner/commands.fpas)
 - [Measurement driver](../../../../benchmarks/runner/measure.fpas)
 - [Text and JSON report formatter](../../../../benchmarks/runner/report.fpas)
+
+## Compiler edit benchmark
+
+The [edit-loop benchmark](../../../../tools/edit-loop-bench/edit-loop-bench.fpasproj) measures one development build with a fixed compiler.
+It excludes SDK publication and test execution.
+Run these commands from the repository root on Linux.
+
+```sh
+bin/fpas build tools/edit-loop-bench/edit-loop-bench.fpasproj .temp-data/edit-loop-bench.exe
+.temp-data/edit-loop-bench.exe --runs 3
+```
+
+On Windows, use `bin\fpas.exe` and start `.\.temp-data\edit-loop-bench.exe`.
+Use `--target fpas` or `--target gui-gallery` to measure one target. The default runs both.
+Use `--compiler PATH` to select another compiler.
+
+| Scenario | Input before each timed build |
+| --- | --- |
+| C0 | Empty project cache |
+| W0 | Warm cache, unchanged sources and no output executable |
+| W1 | Private edit in a unit with few importers |
+| W2 | Private edit in a unit with many importers |
+| W3 | New public routine in a unit with few importers |
+
+The [driver](../../../../tools/edit-loop-bench/main.fpas) reports the median and range for each scenario.
+The [workspace routines](../../../../tools/edit-loop-bench/editloop/workspace.fpas) edit copies under `.temp-data/edit-loop-bench/`.
+The [event reader](../../../../tools/edit-loop-bench/editloop/jsonl.fpas) reports phase times and reuse counts from a separate run with `--progress=jsonl`.
 
 ## Verification
 

@@ -18,11 +18,12 @@ On WSL, choose any checkout directory on the distribution's Linux filesystem.
 
 Choose a command and run it from the repository root.
 
-| Platform | Build and check the workspace | Build, check and run all tests |
+| Platform | Build and test affected code | Build, check and run all tests |
 | --- | --- | --- |
-| Linux or WSL | `sh ./verify quick` | `sh ./verify full` |
-| Windows PowerShell | `.\verify.cmd quick` | `.\verify.cmd full` |
+| Linux or WSL | `./build.sh test` | `./build.sh test --all` |
+| Windows PowerShell | `.\build.ps1 test` | `.\build.ps1 test --all` |
 
+Omit `test` to update only the SDK. The first test run establishes a baseline with the full suite.
 The build writes to `.bootstrap/` and publishes the SDK to `bin/`.
 Edit the sources under `src/`. See the [compiler source map](docs/pascal/program-structure/build/compiler-source.md).
 

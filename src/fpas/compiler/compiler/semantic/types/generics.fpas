@@ -14,6 +14,8 @@ uses Compiler.Syntax.Nodes as Nodes;
 public type Arguments = record
   // Maps each declared parameter type ID to its argument.
   public TypesByParameter: dict of int64 to int64 := [:];
+  // A constraint's Self can be a concrete type inside an otherwise non-generic signature.
+  public BindsSelf: boolean := false;
   // First parameter that received incompatible arguments or violated its constraint.
   public Failure: int64 := -1;
 end record;
@@ -117,7 +119,7 @@ begin
     return Id;
   end if;
 
-  if not Types.Generic(State.TypeTable, Id) then
+  if not Bound.BindsSelf and not Types.Generic(State.TypeTable, Id) then
     return Id;
   end if;
 

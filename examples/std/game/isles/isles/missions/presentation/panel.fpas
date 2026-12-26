@@ -239,7 +239,7 @@ begin
         else
           return U.Reply(Close := Id = 'quit');
       end case;
-    when U.Signal.Drop(_, _, _, _), U.Signal.Choose(_, _):
+    when U.Signal.Drop(_, _, _, _), U.Signal.Choose(_, _), U.Signal.CloseWindow(_):
       return U.Reply();
   end case;
 end function;

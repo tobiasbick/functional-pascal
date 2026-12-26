@@ -158,6 +158,8 @@ begin
       return Activate(Id, Local, Model);
     when U.Signal.Choose(const Id: string, const Row: int64):
       return Choose(Id, Row);
+    when U.Signal.CloseWindow(_):
+      return Reply();
     when U.Signal.Drop(const Source: string, const Target: string, const X: int32, const Y: int32):
       var Dock: int64 := Model.Port;
       if Target <> 'pier' then

@@ -18,8 +18,7 @@ begin
   var Selected: string := '';
   var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
   for Directory: string in [
-    '.bootstrap/verify/' + Platform + '/runtime/Release',
-    '.bootstrap/verify/wsl/runtime/Release',
+    '.bootstrap/build/' + Platform + '/runtime/Release',
     '.bootstrap/runtime/Release', '.bootstrap/runtime/Debug'
   ] do
     const Candidate: string := Harness.Join(Root, Directory + '/' + Name);
@@ -85,11 +84,11 @@ procedure SelectsLatestBootstrapBuild();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Platform: string := Process.Platform();
-  const Verify: string := '.bootstrap/verify/' + Platform + '/runtime/Release';
+  const Driver: string := '.bootstrap/build/' + Platform + '/runtime/Release';
   const Release: string := '.bootstrap/runtime/Release';
   const First: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 0);
   const Later: Fs.FileTime := Fs.FileTime(Seconds := 1600000010, Nanoseconds := 0);
-  for Relative: string in [Verify, Release] do
+  for Relative: string in [Driver, Release] do
     const Directory: string := Harness.Join(Work.Directory, Relative);
     discard Dir.CreateAll(Directory).Unwrap();
     Harness.Write(Directory, 'compiler', '');
@@ -101,7 +100,7 @@ begin
     ).Unwrap();
   end for;
 
-  const Preferred: string := Harness.Join(Work.Directory, Verify + '/compiler');
+  const Preferred: string := Harness.Join(Work.Directory, Driver + '/compiler');
   const Newer: string := Harness.Join(Work.Directory, Release + '/compiler');
   discard Dir.CreateAll(Harness.Join(Work.Directory, '.bootstrap/runtime/Debug/compiler')).Unwrap();
   Assert.Equal(Preferred, LatestBuild(Work.Directory, Platform, 'compiler'));

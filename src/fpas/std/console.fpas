@@ -175,11 +175,38 @@ begin
   return Ok(DecodeSize(Packed));
 end function;
 
-const Keys: array of Key := [
-  Key.Escape, Key.Enter, Key.Tab, Key.Backspace, Key.Insert, Key.Delete, Key.Home, Key.EndKey,
-  Key.PageUp, Key.PageDown, Key.Left, Key.Right, Key.Up, Key.Down, Key.F1, Key.F2, Key.F3, Key.F4,
-  Key.F5, Key.F6, Key.F7, Key.F8, Key.F9, Key.F10, Key.F11, Key.F12
-];
+function DecodeKey(Code: int64; Held: Modifiers): option of Event;
+begin
+  return case Code of
+    when 1: Some(Event.KeyPressed(Key.Escape, Held));
+    when 2: Some(Event.KeyPressed(Key.Enter, Held));
+    when 3: Some(Event.KeyPressed(Key.Tab, Held));
+    when 4: Some(Event.KeyPressed(Key.Backspace, Held));
+    when 5: Some(Event.KeyPressed(Key.Insert, Held));
+    when 6: Some(Event.KeyPressed(Key.Delete, Held));
+    when 7: Some(Event.KeyPressed(Key.Home, Held));
+    when 8: Some(Event.KeyPressed(Key.EndKey, Held));
+    when 9: Some(Event.KeyPressed(Key.PageUp, Held));
+    when 10: Some(Event.KeyPressed(Key.PageDown, Held));
+    when 11: Some(Event.KeyPressed(Key.Left, Held));
+    when 12: Some(Event.KeyPressed(Key.Right, Held));
+    when 13: Some(Event.KeyPressed(Key.Up, Held));
+    when 14: Some(Event.KeyPressed(Key.Down, Held));
+    when 15: Some(Event.KeyPressed(Key.F1, Held));
+    when 16: Some(Event.KeyPressed(Key.F2, Held));
+    when 17: Some(Event.KeyPressed(Key.F3, Held));
+    when 18: Some(Event.KeyPressed(Key.F4, Held));
+    when 19: Some(Event.KeyPressed(Key.F5, Held));
+    when 20: Some(Event.KeyPressed(Key.F6, Held));
+    when 21: Some(Event.KeyPressed(Key.F7, Held));
+    when 22: Some(Event.KeyPressed(Key.F8, Held));
+    when 23: Some(Event.KeyPressed(Key.F9, Held));
+    when 24: Some(Event.KeyPressed(Key.F10, Held));
+    when 25: Some(Event.KeyPressed(Key.F11, Held));
+    when 26: Some(Event.KeyPressed(Key.F12, Held));
+    else None;
+  end case;
+end function;
 
 function DecodeEvent(Packed: uint64): option of Event;
 begin
@@ -198,11 +225,7 @@ begin
 
   case Kind of
     when 1:
-      if (Code < 1) or (Code > Keys.Length()) then
-        return None;
-      end if;
-
-      return Some(Event.KeyPressed(Keys[Code - 1], Held));
+      return DecodeKey(Code, Held);
     when 2:
       if (Code < 0) or (Code > $10ffff) or ((Code >= $d800) and (Code <= $dfff)) then
         return None;

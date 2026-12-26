@@ -470,6 +470,7 @@ begin
     'unicode-category': '19509477',
     'tui': '162',
     'tui-clip': '14',
+    'tui-encode': '675288',
     'regex': '61376',
     'regex-miss': '2048',
     'dict-remove': '537920',
@@ -491,6 +492,7 @@ begin
     'array-sorted': '357912576',
     'array-filter': '67543040',
     'array-same': '2688',
+    'array-parallel': '283070272512',
     'dict-keys': '178954240',
     'dict-values': '196849664',
     'dict-paired': '36992',
@@ -596,7 +598,9 @@ begin
     'wav-decode': '40767',
     'flac-decode': '28800',
     'mp3-decode': '27648',
-    'net': '6168'
+    'net': '6168',
+    'net-sse': '1024',
+    'net-multipart': '1968'
   ];
   Assert.Equal(Expected.Length(), Rows.Length());
   var Index: int64 := 0;

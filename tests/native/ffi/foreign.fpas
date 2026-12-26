@@ -29,8 +29,7 @@ begin
   var Selected: string := '';
   var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
   for Directory: string in [
-    '.bootstrap/verify/' + Platform + '/runtime/Release',
-    '.bootstrap/verify/wsl/runtime/Release',
+    '.bootstrap/build/' + Platform + '/runtime/Release',
     '.bootstrap/runtime/Release',
     '.bootstrap/runtime/Debug'
   ] do

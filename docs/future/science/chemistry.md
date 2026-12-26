@@ -1,9 +1,9 @@
-# Phase 6. Chemistry
+# Phase 9. Chemistry
 
 Use [typed amounts, masses and volumes](units.md). Separate reference data, formula parsing and calculations.
 Keep string parsing and data lookup outside repeated numerical operations.
 
-## 6.1 Elements and isotopes
+## 9.1 Elements and isotopes
 
 1. Propose `Std.Chemistry.Elements` for lookup by atomic number and case-sensitive symbol.
 2. Start with the 118 elements in the [CIAAW standard atomic weights table](https://ciaaw.org/atomic-weights.htm).
@@ -15,7 +15,7 @@ Keep string parsing and data lookup outside repeated numerical operations.
 Keep the mass number separate from the isotope mass. Preserve missing data instead of substituting zero.
 Test elements with no standard atomic weight. For interval abundances, verify that the bounds permit a complete composition.
 
-## 6.2 Parse a formula
+## 9.2 Parse a formula
 
 Propose `Std.Chemistry.Formula` for neutral formulas with element symbols, positive integer counts and nested parentheses.
 Return a composition indexed by element. Keep text order separately if a display routine needs it.
@@ -31,11 +31,11 @@ Set limits for input length, nesting and total counts. Check integer arithmetic 
 
 Reject unsupported charge, hydrate and isotope notation explicitly. Extend the grammar only with separate examples and ambiguity tests.
 
-## 6.3 Molar mass and solutions
+## 9.3 Molar mass and solutions
 
 - Use `Std.Chemistry.MolarMass` to combine counts with a selected composition and data edition.
-- Distinguish dimensionless relative formula mass from molar mass. Use the molar mass constant from [the constants catalogue](physics.md#41-constants).
-- Preserve interval bounds. Define a separate policy for uncertainties and repeated occurrences of the same element.
+- Distinguish dimensionless relative formula mass from molar mass. Use the molar mass constant from [the constants catalogue](physics.md#71-constants).
+- Preserve interval bounds. Apply the [uncertainty rules](statistics.md#63-propagate-measurement-uncertainty) to repeated occurrences of the same element.
 - If an input weight is missing, identify the element and require an explicit source before returning a mass.
 - Use `Std.Chemistry.Solutions` for amount concentration, mass concentration and dilution with a specified final volume.
 - Require positive volumes. Document the conserved quantity and reject incompatible concentration kinds.
@@ -44,14 +44,14 @@ Check 0.5 mol in 2 L against 0.25 mol/L and 250 mol/m³.
 Verify that dilution preserves the amount of solute under the stated model.
 Compare molar mass results with independent calculations from the same data edition.
 
-## 6.4 Stoichiometry
+## 9.4 Stoichiometry
 
 Propose `Std.Chemistry.Stoichiometry` for equations with explicit reactant and product lists.
-Construct an element count matrix. Use [exact fractions](numerics.md#31-exact-fractions) to find conserved integer ratios.
+Construct an element count matrix. Use [exact fractions](numerics.md#51-exact-fractions) to find conserved integer ratios.
 Reduce a unique positive ratio to the smallest whole coefficients. Report impossible, ambiguous and out-of-range cases separately.
 Check every element count on both sides. Defer charged equations until the parser and solver both support charge conservation.
 
-## 6.5 Acceptance
+## 9.5 Acceptance
 
 Verify the catalogue, parser and calculations separately with offline fixtures.
 Test nested groups, count overflow, missing values, interval propagation and an equation with more than one independent solution.

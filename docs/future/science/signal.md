@@ -1,9 +1,9 @@
-# Phase 5. Transforms and signal processing
+# Phase 8. Transforms and signal processing
 
 Use [Std.Math.Complex](../../pascal/std/math/complex.md) for complex reference values.
 Keep mathematical transforms independent of audio devices. Use [Std.Audio](../../pascal/std/audio.md) for integration tests.
 
-## 5.1 Define the Fourier transform
+## 8.1 Define the Fourier transform
 
 1. Propose `Std.Math.Transforms` for direct and fast Fourier transforms.
 2. Use a negative phase for the forward transform. Scale the inverse by the reciprocal of the sample count.
@@ -17,7 +17,7 @@ Check an impulse, a constant sequence, alternating signs and a sinusoid centered
 Test a single sample, zero length, invalid sizes and an inverse round trip.
 Compare energy in both domains with the selected normalization. Measure error as the length increases.
 
-## 5.2 Analyze samples
+## 8.2 Analyze samples
 
 Propose `Std.Signal` for operations on sampled sequences.
 Require an explicit sample rate. Specify channel order, frame count, time origin and partial block behavior.
@@ -29,7 +29,7 @@ Use [frequency and duration](units.md) when a caller relates a bin to a physical
 - At 48000 samples per second and 1024 samples, verify that a 1500 Hz tone occupies bin 32 and its conjugate.
 - Shift the tone between bins. Compare spectral leakage under both windows at the same input amplitude.
 
-## 5.3 Process a stream
+## 8.3 Process a stream
 
 1. Start with finite impulse response convolution. Compare streaming output with direct convolution over the complete input.
 2. Add one second-order recursive filter. Document coefficient order, feedback signs and stability requirements.
@@ -37,7 +37,7 @@ Use [frequency and duration](units.md) when a caller relates a bin to a physical
 4. Test one large block, single frames and irregular partitions of the same input. Compare samples and final state.
 5. Evaluate resampling as a separate task. Use the existing [conversion measurements](../../pascal/std/audio/benchmark.md#measure-conversion-artifacts).
 
-## 5.4 Acceptance
+## 8.4 Acceptance
 
 Measure setup time, throughput, peak scratch space and steady-state allocations independently.
 Prepare plans and buffers before real-time processing. Require no new per-block allocation from the streaming routines.

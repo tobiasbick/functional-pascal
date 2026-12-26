@@ -8,10 +8,13 @@ Start with the [first delivery](README.md#first-delivery) and expand the catalog
 
 Use [nominal records](../../pascal/language/types/records.md) with private storage and public factories.
 Meters and kilometers construct the same `Length` type. Keep the requested display unit outside the value.
-Start with a canonical `float64` value for continuous quantities. Measure storage and temporary allocations before committing to the representation.
+Start with a canonical `float64` value for continuous quantities.
+Run the [million-element comparison](performance.md#31-scalar-quantities-in-phase-1) during the first delivery.
 
 Reuse [Std.Time.Duration](../../pascal/std/time.md) for elapsed time. Preserve its exact nanoseconds for time arithmetic.
-Specify rounding and range checks when converting fractional seconds to nanoseconds.
+Parse decimal seconds directly to integer nanoseconds. Round once to the nearest nanosecond with ties to even.
+Check the result against the duration range. Test both signs at half a nanosecond and at one and a half nanoseconds.
+Preserve `9007199.254740993 s` as exactly `9007199254740993 ns`. A `float64` cannot represent that integer exactly.
 Convert to floating-point seconds only where a calculation requires it. Keep absolute timestamps separate.
 
 Numeric [distinct types](../../pascal/language/types/distinct-types.md) preserve their type in arithmetic.
@@ -24,7 +27,7 @@ Keep the [compiler study](dimensions.md) separate from the library.
 | --- | --- | --- |
 | Length | meter | mm, cm, m, km, international inch, foot and mile |
 | Mass | kilogram | mg, g, kg, metric ton and avoirdupois pound |
-| Duration | second for SI formulas | ns, ms, s, min and h through the time API |
+| Duration | second for SI formulas | ns, ms and s through the time API, min and h through checked scaling |
 | Electric current | ampere | µA, mA and A |
 | Thermodynamic temperature | kelvin | K, °C and °F with separate difference conversions |
 | Amount of substance | mole | µmol, mmol and mol |
@@ -64,9 +67,28 @@ Keep parsing and formatting separate from calculation. Consider `Std.Units.Text`
 Start with a decimal number, one separating space and a case-sensitive symbol from a documented table.
 Specify decimal points, signs, exponents, Unicode symbols and compound forms such as `km/h` and `m²`.
 Distinguish malformed numbers, unknown units, incompatible quantities, ambiguous names and range failures.
-Return the position of the offending input. Use a stable round-trip format and a separate display precision.
+Use [Std.Text.Parse](../../pascal/std/text/parse.md) for floating-point inputs. Report zero-based UTF-8 byte offsets.
+For a range error without a parser offset, report the start of the numeric token.
 
-## 1.6 Acceptance cases
+## 1.6 Define precision and failure behavior
+
+| Operation | Proposed guarantee | Acceptance case |
+| --- | --- | --- |
+| Serialize a continuous quantity | Use [RoundTrip](../../pascal/std/text/format.md) in the canonical unit. Read it back without rescaling. | Recover the same finite value, including the sign of zero where allowed. |
+| Serialize a duration | Write the exact integer nanosecond count with the symbol `ns`. | Recover adjacent counts above 2⁵³ ns. |
+| Convert between units | Apply the [error limits](verification.md#establish-reference-values) to the numeric result before display rounding. | Convert 1001 m to km and back. Allow an absolute error of 2 × 10⁻¹³ m for this case. |
+| Display a value | Apply the requested precision after conversion. | For the trip example, allow 4 × 10⁻¹⁵ km/h absolute error. Display `15.0 km/h` at one decimal place. |
+
+Use zero relative tolerance for these two absolute bounds. Set separate bounds for other scales and operations.
+Keep display text separate from the lossless format. Test canonical serialization and converted display independently.
+
+Return a typed range error when an external value fits the parser but exceeds the canonical range after scaling.
+Reject `1e308 km` and `5e-324 mm`. The latter rounds to zero when converted to meters.
+For distance over elapsed time, reject zero and negative durations. Check the quotient range before division.
+Test a positive duration of 1 ns with a distance large enough to overflow the quotient.
+Follow the [checked arithmetic rules](verification.md#checked-arithmetic) for all conversions.
+
+## 1.7 Acceptance cases
 
 - Verify 1 international mile equals 1609.344 m, 1 cm² equals 0.0001 m² and 1 L equals 0.001 m³.
 - Convert 5 km and 1200 s to 15 km/h. Check zero duration and a fractional-second case.

@@ -1,6 +1,7 @@
 # Verification for scientific libraries
 
 Apply these rules to each [science phase](README.md). Define the expected behavior before implementing an algorithm.
+For the two studies, review the evidence from the library phases and record the decision. The delivery checklist applies to library changes.
 
 ## Define the contract
 
@@ -9,6 +10,16 @@ Apply these rules to each [science phase](README.md). Define the expected behavi
 3. Use distinct parameter types for incompatible quantities. Reserve contracts for obligations under the caller's control.
 4. Return a typed error for invalid external input, unavailable data or failure to converge. Include useful context.
 5. Document which failures follow the language's checked numeric behavior. Test limits before an operation that promises a recoverable error.
+
+## Checked arithmetic
+
+FPAS [arithmetic operators](../../pascal/language/basics/operators.md) report division by zero and overflow to infinity as `FP5101`.
+Some [math routines](../../pascal/std/math.md#input-and-result-rules) report nonfinite results as `FP5206`.
+For each recoverable failure, check the domain and range before evaluating the operation.
+Use scaled intermediates where a direct product or difference can overflow despite a representable result.
+Specify how to handle subnormal results, signed zero and nonzero inputs that round to zero.
+Test values on both sides of each limit. Verify the expected error and the absence of a runtime diagnostic.
+For a callback, specify which inputs the solver supplies and how it reports an error returned by the callback.
 
 ## Establish reference values
 
@@ -23,6 +34,8 @@ Apply these rules to each [science phase](README.md). Define the expected behavi
 For approximate results, set absolute and relative tolerances before running the candidate.
 Accept a value when the absolute error is at most `max(absoluteLimit, relativeLimit * abs(reference))`.
 Express the absolute limit in the output unit. Use a separate bound for vectors or accumulated drift.
+Check the comparison itself for overflow. Scale operands before subtracting opposite extremes or multiplying large bounds.
+For a solver, specify separate limits for the residual and the error in the solution when a reference solution exists.
 Keep physical uncertainty separate from numerical error. A round trip alone can hide a wrong conversion factor.
 
 ## Maintain reference data

@@ -1,8 +1,13 @@
 # Documentation examples
 
-The compiler conformance suite reads Pascal code fences under
+The compiler conformance suite reads Pascal and FPASM code fences under
 `docs/pascal/`. It checks formatting with `fpas fmt --check` and builds each
 program. A failure identifies the Markdown file and example line.
+
+The same checks run on the [FPAS skill](../../../../.agents/skills/fpas/SKILL.md) and the [FPASM skill](../../../../.agents/skills/fpasm/SKILL.md).
+Each `SKILL.md` must fit in 18,000 Unicode scalars, including the front matter and examples. Count each line break as one character.
+Both skills need a runnable program. The FPASM skill also needs a kernel unit.
+Use `--filter DocumentationLanguageSkills` to check only these examples and the size limit.
 
 ```sh
 bin/fpas test --filter Documentation tests/fpas/compiler/unit/compiler-tests.fpasproj
@@ -18,6 +23,7 @@ This lets desktop tests load the CUI library that ships with the compiler.
 | Label | Check |
 | --- | --- |
 | `pascal` | Build a complete program or check a complete unit. |
+| `fpasm` | Format and check a complete kernel unit. A `pascal run` program on the same page can call it. |
 | `pascal fragment=NAME` | Place a fragment in the named context, then format-check and build the program. |
 | `pascal run` | Build and run a complete program. Require exit status zero, empty standard error, and the expected standard output. |
 | `pascal test` | Run an annotated test unit through `fpas test`. |
@@ -35,7 +41,7 @@ Both declare `type View = Views.View of string;`.
 
 Put companion units on the same Markdown page as the program that imports
 them. The test writes a unit to the path derived from its qualified name.
-For example, `App.Math` becomes `app/math.fpas`. See the
+For example, `App.Math` becomes `app/math.fpas`. A kernel named `Search` becomes `search.fpasm`. See the
 [program and unit example](../projects/units.md#programs-and-units).
 
 Use the [native formatter](../cli/formatting.md) for all Pascal fences. Leave one blank

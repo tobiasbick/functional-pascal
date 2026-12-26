@@ -1,0 +1,146 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program BenchCasts;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Casts.Kernel as Kernel;
+uses Timing as Timing;
+
+// The first two inputs round in opposite directions at binary32 precision.
+function Sample(Index: int64): int32;
+begin
+  return case Index mod 4 of
+    when 0: 16777217;
+    when 1: -16777219;
+    when 2: 9;
+    else -2;
+  end case;
+end function;
+
+function Portable(Data: array of int32): float64;
+begin
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Data.Length() - 1 do
+    const Scale: float64 := (cast Data[I] as float64) * 0.125;
+    const Rounded: float32 := cast Scale as float32;
+    Total := Total + (cast Rounded as float64);
+  end for;
+
+  return Total;
+end function;
+
+function SignedBatch(Data: array of int32; Rounds: int64; Native: boolean): int64;
+begin
+  var Total: float64 := 0.0;
+  if Native then
+    for Pass: int64 := 1 to Rounds do
+      Total := Total + Kernel.Sum(Data);
+    end for;
+  else
+    for Pass: int64 := 1 to Rounds do
+      Total := Total + Portable(Data);
+    end for;
+  end if;
+
+  // Each group contributes (16777216 - 16777220 + 9 - 2) / 8 = 3/8.
+  if Total <> (cast Rounds as float64) * 768.0 then
+    panic('Incorrect conversion checksum');
+  end if;
+
+  return cast Total as int64;
+end function;
+
+// Alternate between the lower and upper halves. A step of 2048 is exact even above 2^63.
+function WideSample(Index: int64): uint64;
+begin
+  const Value: uint64 := cast Index as uint64;
+  return (Value shl 11) or ((Value and 1) shl 63);
+end function;
+
+function WidePortable(Data: array of uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for I: int64 := 0 to Data.Length() - 1 do
+    const Encoded: float64 := cast Data[I] as float64;
+    const Decoded: uint64 := cast Encoded as uint64;
+    const Index: uint16 := cast ((Decoded shr 11) and 8191) as uint16;
+    Total := Total + (cast Index as uint64) + (Decoded shr 63);
+  end for;
+
+  return Total;
+end function;
+
+function WideBatch(Data: array of uint64; Rounds: int64; Native: boolean): int64;
+begin
+  var Total: uint64 := 0;
+  if Native then
+    for Pass: int64 := 1 to Rounds do
+      Total := Total + Kernel.WideSum(Data);
+    end for;
+  else
+    for Pass: int64 := 1 to Rounds do
+      Total := Total + WidePortable(Data);
+    end for;
+  end if;
+
+  // The sum of 0 through 8191 and 4096 high bits is 2^25.
+  if Total <> (cast Rounds as uint64) * 33554432 then
+    panic('Incorrect unsigned conversion checksum');
+  end if;
+
+  return cast Total as int64;
+end function;
+
+procedure Compare(Args: array of string; Name: string; Batch: function(Native: boolean): int64);
+begin
+  if '--measure' in Args then
+    Timing.Compare(
+      Name, function(Index: int64): uint64 begin
+        const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+        discard Batch(Index = 1);
+        return Time.MonotonicNanoseconds().Unwrap() - Start;
+      end function
+    );
+  else
+    const Total: int64 := Batch((Name + '-fpasm') in Args);
+    Console.WriteLn($"checksum={Total}");
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Rounds: int64 := if '--quick' in Args then
+    16
+  else
+    512
+  end if;
+  const Signed: boolean := ('casts-fpas' in Args) or ('casts-fpasm' in Args);
+  const Wide: boolean := ('casts-wide-fpas' in Args) or ('casts-wide-fpasm' in Args);
+  if not (Signed or Wide or ('--measure' in Args)) then
+    panic('Select a casts benchmark or --measure');
+  end if;
+
+  if Signed or ('--measure' in Args) then
+    const Data: array of int32 := array.Generate(8192, Sample);
+    Compare(
+      Args, 'casts', function(Native: boolean): int64 begin
+        return SignedBatch(Data, Rounds, Native);
+      end function
+    );
+  end if;
+
+  if Wide or ('--measure' in Args) then
+    const Data: array of uint64 := array.Generate(8192, WideSample);
+    Compare(
+      Args, 'casts-wide', function(Native: boolean): int64 begin
+        return WideBatch(Data, Rounds, Native);
+      end function
+    );
+  end if;
+end;
+
+end program;
+

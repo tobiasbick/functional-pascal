@@ -219,6 +219,10 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3104` | `compile` | Duplicate argument or payload field |
 | `FP3107` | `check` | Argument passing mode mismatch |
 | `FP3108` | `check` | Unknown named argument |
+| `FP3201` | `check` | Invalid [FPASM](../compiler/fpasm.md) declaration or signature |
+| `FP3202` | `check` | Invalid block, control flow or register definition |
+| `FP3203` | `check` | Invalid FPASM instruction, operand, literal or result type |
+| `FP3204` | `check` | Invalid span access, element type or argument mode |
 | `FP3301` | `output` | Could not write or publish an executable |
 | `FP3401` | `fix` | Could not verify or apply the selected corrections |
 | `FP3501` | `format` | Source formatting differs from the checked rules |

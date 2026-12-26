@@ -10,6 +10,7 @@
     X(array_append_one, "uuub") \
     X(field_replace, "uuuu") \
     X(array_replace, "uuuu") \
+    X(array_update, "uuuu") \
     X(bytes_slice, "uuuu") \
     X(array_slice, "uuuu") \
     X(utf8_bytes, "uu") \

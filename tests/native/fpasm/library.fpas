@@ -1,0 +1,61 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Library;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Source(Path: string): string;
+begin
+  return File.ReadText(Harness.Join(Harness.Repository(), Path)).Unwrap();
+end function;
+
+// Compile both internal units with local names. Keep the public SDK unchanged.
+procedure CopyPair(Directory: string; Path: string; Name: string; Prefix: string);
+begin
+  for FileName: string in ['portable.fpas', 'x64.fpasm'] do
+    const Text: string := Source('src/fpas/std/' + Path + '/' + FileName);
+    Harness.Write(
+      Directory, Strings.LowerAscii(Prefix) + FileName,
+      Strings.Replace(Text, 'unit Std.' + Name + '.', 'unit ' + Prefix)
+    );
+  end for;
+end procedure;
+
+procedure Compare(Directory: string; Name: string);
+begin
+  const Entry: string := Name + '.fpas';
+  Harness.Write(Directory, Entry, Source('tests/native/fixtures/fpasm/' + Entry));
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(Directory, ['build'] + Options + [Entry, 'test.exe'], 0);
+    Harness.Run(Directory, 'test.exe', [], 0, Name + ' ok'#10, []);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AllPngFiltersMatchThePortableUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CopyPair(Work.Directory, 'graphics/png', 'Graphics.Png', '');
+  Compare(Work.Directory, 'filters');
+end procedure;
+
+@Test.Fact
+procedure IntegerPcmAndStereoLimiterMatchThePortableUnits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CopyPair(Work.Directory, 'audio/wav', 'Audio.Wav', 'Wav');
+  CopyPair(Work.Directory, 'audio/mixer', 'Audio.Mixer', 'Mix');
+  Compare(Work.Directory, 'audio');
+end procedure;
+
+end unit;
+

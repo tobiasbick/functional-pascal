@@ -1,0 +1,103 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Ranges;
+
+// Probe Items from Start. An index past the end makes unsigned subtraction wrap.
+public function StartAt(Items: array of uint8; Start: uint64): uint32;
+begin
+  block entry:
+    %n: uint64 := span.len Items
+    %remaining: uint64 := u64.sub %n, Start
+    %enough: boolean := u64.uge %remaining, 16
+    branch %enough, read, short
+
+  block read:
+    %chunk: v16u8 := span.load<v16u8> Items, Start
+    %mask: uint32 := v16u8.movemask %chunk
+    return %mask
+
+  block short:
+    return 0
+end function;
+
+// Skip one extra byte after each group of Items. A 16-byte input must trap at index 17.
+public function Skip(Items: array of uint8): uint32;
+begin
+  block entry:
+    %n: uint64 := span.len Items
+    jump test(0, 0)
+
+  block test(%i: uint64, %bits: uint32):
+    %remaining: uint64 := u64.sub %n, %i
+    %enough: boolean := u64.uge %remaining, 16
+    branch %enough, read, finish
+
+  block read:
+    %chunk: v16u8 := span.load<v16u8> Items, %i
+    %mask: uint32 := v16u8.movemask %chunk
+    %total: uint32 := u32.or %mask, %bits
+    %next: uint64 := u64.add %i, 17
+    jump test(%next, %total)
+
+  block finish:
+    return %bits
+end function;
+
+// A scalar guard on Items cannot justify a vector access starting at At.
+public function One(Items: array of uint8; At: uint64): uint32;
+begin
+  block entry:
+    %n: uint64 := span.len Items
+    %ok: boolean := u64.ult At, %n
+    branch %ok, read, finish
+
+  block read:
+    %chunk: v16u8 := span.load<v16u8> Items, At
+    %mask: uint32 := v16u8.movemask %chunk
+    return %mask
+
+  block finish:
+    return 0
+end function;
+
+// Test the length of First but access Second at At. The checked counts are distinct.
+public function Different(First: array of uint8; Second: array of uint8; At: uint64): uint8;
+begin
+  block entry:
+    %n: uint64 := span.len First
+    %ok: boolean := u64.ult At, %n
+    branch %ok, read, finish
+
+  block read:
+    %item: uint8 := span.load<uint8> Second, At
+    return %item
+
+  block finish:
+    return 0
+end function;
+
+// This selects the maximum of Start and the length. It cannot prove a safe lower bound.
+public function Maximum(Items: array of uint8; Start: uint64): uint32;
+begin
+  block entry:
+    %n: uint64 := span.len Items
+    %valid: boolean := u64.ult Start, %n
+    %from: uint64 := select<uint64> %valid, %n, Start
+    jump test(%from)
+
+  block test(%i: uint64):
+    %left: uint64 := u64.sub %n, %i
+    %full: boolean := u64.uge %left, 16
+    branch %full, read, finish
+
+  block read:
+    %chunk: v16u8 := span.load<v16u8> Items, %i
+    %mask: uint32 := v16u8.movemask %chunk
+    return %mask
+
+  block finish:
+    return 0
+end function;
+
+end unit;
+

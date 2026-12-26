@@ -104,6 +104,27 @@ begin
 end procedure;
 
 @Test.Fact
+procedure IntegerPcmPreservesFrameOrderAcrossReadBuffers();
+begin
+  for Width: int64 in [2, 3, 4] do
+    const Stride: int64 := 2 * Width;
+    const Frames: int64 := 65536 div Stride;
+    const Boundary: int64 := Frames * Stride;
+    var Data: array of uint8 := array.CreateFilled(Boundary + Stride, cast 0 as uint8);
+    Data[Boundary - Width - 1] := 128;
+    Data[Boundary - 1] := 64;
+    Data[Boundary + Width - 1] := 32;
+    Data[Boundary + Stride - 1] := 192;
+
+    const Clip: A.Clip := Decode(Wave(Layout(1, 2, Width * 8), Data)).Unwrap();
+    const Samples: array of float32 := Clip.Samples();
+    const Expected: array of float32 := [0.0, 0.0, -1.0, 0.5, 0.25, -0.5];
+    Assert.Equal(Frames + 1, Clip.Frames());
+    Assert.Equal(Expected, Samples[2 * Frames - 4..2 * Frames + 1]);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure PreservesFiniteFloatsAndRejectsNonFiniteBits();
 begin
   const Fields: array of uint8 := Layout(3, 1, 32) + Little(0);

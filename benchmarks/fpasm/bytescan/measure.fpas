@@ -1,0 +1,127 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+unit ByteScan.Measure;
+
+uses Std.Console as Console;
+uses Std.Time as Time;
+
+uses ByteScan.Portable as Portable;
+uses ByteScan.Scalar as Scalar;
+uses ByteScan.X64 as X64;
+uses Timing as Timing;
+
+const Engines: array of string := ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'];
+
+function Batch(Engine: string; Bytes: array of uint8; Count: int64): int64;
+begin
+  var Sum: int64 := 0;
+  case Engine of
+    when 'fpasm-portable':
+      for I: int64 := 1 to Count do
+        Sum := Sum + Portable.IndexOfByte(Bytes, 255);
+      end for;
+    when 'fpasm-scalar':
+      for I: int64 := 1 to Count do
+        Sum := Sum + Scalar.IndexOfByte(Bytes, 255);
+      end for;
+    when 'fpasm-sse2':
+      for I: int64 := 1 to Count do
+        Sum := Sum + X64.IndexOfByte(Bytes, 255);
+      end for;
+    else
+      panic('Unknown FPASM benchmark');
+  end case;
+
+  return Sum;
+end function;
+
+// Run Engine on late hits and misses. Quick reduces the amount of data for the benchmark runner.
+public function Checksum(Engine: string; Quick: boolean): int64;
+requires Engine in Engines;
+begin
+  const Count: int64 := if Quick then
+    128
+  else
+    4096
+  end if;
+  var Bytes: array of uint8 := array.CreateFilled(8193, cast 42 as uint8);
+  const Miss: int64 := Batch(Engine, Bytes, Count);
+  Bytes[8192] := 255;
+  const Late: int64 := Batch(Engine, Bytes, Count);
+  if (Miss <> -Count) or (Late <> 8192 * Count) then
+    panic('Wrong result during search benchmark');
+  end if;
+
+  return Miss + Late;
+end function;
+
+procedure Report(
+  Engine: string;
+  Size: int64;
+  CaseName: string;
+  Count: int64;
+  Times: array of uint64
+);
+begin
+  const Result: Timing.Summary := Timing.Summarize(Times);
+  const Batches: uint64 := cast Count as uint64;
+  const Ps: uint64 := Result.Median * 1000 div Batches;
+  const Spread: uint64 := Result.Mad * 1000 div Batches;
+  const Throughput: uint64 := Batches * (cast Size as uint64) * 1000 div Result.Median;
+  const Rate: string := if CaseName = 'early' then
+    ''
+  else
+    $"{Throughput}"
+  end if;
+  Console.WriteLn($"{Engine},{Size},{CaseName},{Count},{Ps},{Spread},{Rate}");
+end procedure;
+
+procedure Compare(Size: int64; CaseName: string; Expected: int64);
+begin
+  var Bytes: array of uint8 := array.CreateFilled(Size, cast 42 as uint8);
+  if Expected >= 0 then
+    Bytes[Expected] := 255;
+  end if;
+  const Count: int64 := if Expected = 0 then
+    262144
+  else
+    4194304 div Size
+  end if;
+  var Times: array of array of uint64 := [[], [], []];
+
+  // Rotate the starting engine. Discard three complete warmup rounds.
+  for Trial: int64 := 0 to Timing.Trials + 2 do
+    for Offset: int64 := 0 to 2 do
+      const Slot: int64 := (Trial + Offset) mod 3;
+      const Engine: string := Engines[Slot];
+      const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Total: int64 := Batch(Engine, Bytes, Count);
+      const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+      if (Total <> Expected * Count) or (Elapsed = 0) then
+        panic('Invalid search sample');
+      end if;
+
+      if Trial >= 3 then
+        Times[Slot] := Times[Slot] + [Elapsed];
+      end if;
+    end for;
+  end for;
+
+  for I: int64 := 0 to 2 do
+    Report(Engines[I], Size, CaseName, Count, Times[I]);
+  end for;
+end procedure;
+
+// Print median and median absolute deviation in picoseconds per search and full scan MB/s.
+public procedure Run();
+begin
+  Console.WriteLn('engine,bytes,case,searches,median_ps,mad_ps,MB_per_s');
+  for Size: int64 in [8, 17, 256, 1048576] do
+    Compare(Size, 'early', 0);
+    Compare(Size, 'late', Size - 1);
+    Compare(Size, 'miss', -1);
+  end for;
+end procedure;
+
+end unit;
+

@@ -100,17 +100,17 @@ begin
   );
 end function;
 
-// Return the register of the checked place for var argument VarArgId in Tree.
+// Return the register for the checked location Target of argument Id in Tree.
 // CompileExpression reads index values. Wanted is the parameter layout.
-public function ReadVarArgument(
+public function ReadArgument(
   CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
   Tree: Syntax.Pool;
-  VarArgId: int64;
+  Id: int64;
+  Target: Model.Place;
   Wanted: int64
 ): int64;
 begin
-  const Item: Nodes.Node := Syntax.Read(Tree, VarArgId);
-  const Target: Model.Place := Checked.Place(Item.FirstChild);
+  const Item: Nodes.Node := Syntax.Read(Tree, Id);
   const Start: Storage := Root(Target, Item.StartByte);
   var Place: int64 := Start.Slot;
   var Layout: int64 := Start.Layout;
@@ -143,6 +143,27 @@ begin
 
   return Place;
 end function;
+
+// The value and the eventual overlap check must use the same evaluated selectors.
+public type ReadLocation = record
+  // Register that contains the evaluated place.
+  public Place: int64;
+  // Type of the borrowed array.
+  public Layout: int64;
+end record;
+
+// Borrow Source long enough to check it against the current exclusive borrows.
+// Load the snapshot into Register on the first visit. A negative Register checks only.
+public procedure CheckRead(Source: ReadLocation; Register: int64);
+begin
+  const Borrow: int64 := ImageRoutines.AddRegisterRole(Source.Layout, ImageWire.RoleBorrow);
+  discard ImageRoutines.Emit(ImageWire.OpBorrow, Borrow, Source.Place, ImageWire.ModeVar, 0);
+  if Register >= 0 then
+    discard ImageRoutines.Emit(ImageWire.OpLoadBorrow, Register, Borrow, 0, 0);
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpEndBorrow, Borrow, 0, 0, 0);
+end procedure;
 
 end unit;
 

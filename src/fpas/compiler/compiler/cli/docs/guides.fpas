@@ -28,6 +28,7 @@ begin
       Name := 'projects',
       Summary := 'Define project and workspace manifests, paths, and dependencies.'
     ),
+    Topic(Name := 'fpasm', Summary := 'Write a checked kernel and call it from an FPAS program.'),
     Topic(Name := 'testing', Summary := 'Create a test project, run tests, and diagnose failures.'),
     Topic(Name := 'gui', Summary := 'Build a desktop window with controls, layout, and events.'),
     Topic(

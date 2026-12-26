@@ -7,6 +7,12 @@ uses Std.Audio.Mixer.Ramps as Ramps;
 uses Std.Audio.Mixer.Voices as Voices;
 uses Std.Audio.Model as Model;
 
+#if target.arch = 'x86_64'
+uses Std.Audio.Mixer.X64 as Limiter;
+#else
+uses Std.Audio.Mixer.Portable as Limiter;
+#endif
+// Return an empty array for constant gain. Advance an active ramp by Frames.
 function Curve(var Level: Ramps.Ramp; Frames: int64): array of float64;
 begin
   if Level.Left = 0 then
@@ -323,40 +329,8 @@ ensures (Value: Model.Block): (Value.Samples.Length() = 2 * Frames)
 begin
   const FlatMaster: float64 := Master.Target;
   const Gains: array of float64 := Curve(var Master, Frames);
-  const FixedMaster: boolean := Gains.Length() = 0;
   var Data: array of float32 := array.CreateFilled(2 * Frames, cast 0.0 as float32);
-  var Clipped: int64 := 0;
-  for I: int64 := 0 to Frames - 1 do
-    const Gain: float64 := if FixedMaster then
-      FlatMaster
-    else
-      Gains[I]
-    end if;
-    const LeftIdx: int64 := 2 * I;
-    const LeftSample: float64 := Sum[LeftIdx] * Gain;
-    if LeftSample > 1.0 then
-      Data[LeftIdx] := 1.0;
-      Clipped := Clipped + 1;
-    elsif LeftSample < -1.0 then
-      Data[LeftIdx] := -1.0;
-      Clipped := Clipped + 1;
-    else
-      Data[LeftIdx] := cast LeftSample as float32;
-    end if;
-
-    const RightIdx: int64 := LeftIdx + 1;
-    const RightSample: float64 := Sum[RightIdx] * Gain;
-    if RightSample > 1.0 then
-      Data[RightIdx] := 1.0;
-      Clipped := Clipped + 1;
-    elsif RightSample < -1.0 then
-      Data[RightIdx] := -1.0;
-      Clipped := Clipped + 1;
-    else
-      Data[RightIdx] := cast RightSample as float32;
-    end if;
-  end for;
-
+  const Clipped: int64 := Limiter.Limit(Sum, Gains, FlatMaster, var Data);
   return Model.Block(Samples := Data, Clipped := Clipped, Starved := Starved);
 end function;
 

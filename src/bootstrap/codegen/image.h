@@ -49,6 +49,7 @@ typedef struct {
     FpnObjectBytes runtime, map;
     size_t object_offset;
     bool lowering_runtime_routine;
+    bool direct_objects; /* The default runtime owns all managed access and debugging is off. */
     uint32_t runtime_stack;
     bool includes_objects;
     FpnFixup *fixups;

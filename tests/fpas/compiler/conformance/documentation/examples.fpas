@@ -53,7 +53,7 @@ end function;
 
 function IsPascal(LabelText: string): boolean;
 begin
-  return (LabelText = 'pascal') or BeginsWith(LabelText, 'pascal ')
+  return (LabelText in ['pascal', 'fpasm']) or BeginsWith(LabelText, 'pascal ')
     or BeginsWith(LabelText, 'pascal'#9);
 end function;
 
@@ -71,7 +71,7 @@ begin
       when None:
         Assert.Fail(Here + 'Unknown fragment context ' + Name);
     end case;
-  elsif not (LabelText in ['pascal', 'pascal run', 'pascal test']) then
+  elsif not (LabelText in ['pascal', 'pascal run', 'pascal test', 'fpasm']) then
     Assert.Fail(Here + 'Unknown Pascal fence instructions ' + LabelText);
   end if;
 
@@ -82,8 +82,8 @@ begin
     Assert.Fail(Here + 'Expected a complete program, a unit, or a named fragment');
   end if;
   const IsUnit: boolean := Heading.Kind = Nodes.FileKind.UnitFile;
-  if (LabelText = 'pascal test') and not IsUnit then
-    Assert.Fail(Here + 'Test examples must declare a unit');
+  if (LabelText in ['pascal test', 'fpasm']) and not IsUnit then
+    Assert.Fail(Here + 'Test and FPASM examples must declare a unit');
   end if;
 
   if IsUnit and (Output <> None) then
@@ -91,7 +91,12 @@ begin
   end if;
 
   const FileName: string := if IsUnit then
-    Strings.Replace(Strings.LowerAscii(Heading.Name), '.', '/') + '.fpas'
+    Strings.Replace(Strings.LowerAscii(Heading.Name), '.', '/') +
+    (if LabelText = 'fpasm' then
+      '.fpasm'
+    else
+      '.fpas'
+    end if)
   else
     'example-' + Diagnostics.FormatDecimal(Block.Line) + '.fpas'
   end if;
@@ -373,6 +378,27 @@ begin
 
     Assert.Fail(Builder.Finish(Reported));
   end if;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure DocumentationLanguageSkillsStayWithinBudgetAndRun();
+begin
+  for Name: string in ['fpas', 'fpasm'] do
+    const Page: string := '.agents/skills/' + Name + '/SKILL.md';
+    const Source: string := File.ReadText(Harness.Join(Harness.Repository(), Page)).Unwrap();
+    const Markdown: string := Strings.Replace(Source, #13#10, #10);
+    if Markdown.Length() > 18000 then
+      Assert.Fail(Page + ' exceeds 18000 characters');
+    end if;
+
+    Assert.ContainsText('```pascal run'#10, Markdown);
+    if Name = 'fpasm' then
+      Assert.ContainsText('```fpasm'#10, Markdown);
+    end if;
+
+    CheckPages([Page]);
+  end for;
 end procedure;
 
 @Test.Theory('Documentation examples build and use canonical formatting')

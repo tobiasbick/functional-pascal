@@ -136,6 +136,8 @@ between assertions, compound comparisons, and dictionary key hashing.
 
 ### Scalar SSA
 
+The [intrinsic pass](../../../../src/fpas/compiler/compiler/ssa/passes/intrinsics.fpas) recognizes resolved SDK specializations and checks the [word signature](../../../../src/fpas/compiler/compiler/ssa/word.fpas).
+The [FPASM verifier](fpasm.md#compiler-sources) uses the same integer operations and separate span and vector checks.
 The [frontend](../build/compiler-source.md#image) emits typed SSA operations into basic blocks as it visits the checked AST.
 Loop labels and terminators close blocks. Forward branches refer to source sites until the frontend resolves their targets.
 At routine completion, the frontend removes unreachable blocks and assigns frame slots.
@@ -222,8 +224,11 @@ The allocator maps other scalar values to caller-saved and callee-saved general-
 It gives [direct strong references](native-ownership.md#direct-reference-operations) their own frame slots so the unwinder can find each initialized hold.
 Separate spill pools prevent a scalar or an implicit reference from occupying a direct slot.
 The [SSE2 encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) reserves XMM0 as its accumulator and uses XMM1 through XMM5 for block-local floating-point values.
-During `float64` to `int64` conversion, RDX preserves the low 64 bits of XMM1 across range and fraction checks.
-Conversion inputs, excess results and values that cross calls or block boundaries use frame slots. Debug builds use slots for all values.
+Arithmetic and direct numeric conversions can exchange `float64` results in those registers.
+Register copies use `MOVAPS` to replace both lanes. A scalar register copy would read the old upper lane.
+During float-to-integer conversion, RDX preserves the low 64 bits of XMM1 across range and fraction checks.
+Excess results and scalar float values that cross calls or block boundaries use frame slots.
+Debug builds use slots for all values.
 See [native SIMD and loop vectorization](native-vector-loops.md) for inline `float32`/`float64` instructions, paired `float64` arithmetic, automatic SSE2/AVX2 loop vectorization, and `FPAS_SIMD` selection.
 
 The x86-64 machine encoder emits direct object-header reads for fields, tags, enum ordinals, array lengths, and
@@ -366,6 +371,7 @@ builds and the C bootstrap continue to store IR instruction indices in
 
 ## Machine code stage
 
+The [word emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/bits.fpas) implements wrapping arithmetic, counts, rotations and permutations on baseline x86-64.
 The [C memory emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/cmemory.fpas)
 emits typed memory access, address arithmetic, text conversions, raw float bit conversions, and C block operations.
 The [raw foreign call emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/foreignraw.fpas)

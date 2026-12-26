@@ -1,0 +1,133 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+program ArrayUpdate;
+
+uses Std.Process as Process;
+
+type Row = record
+  // Byte values in this row.
+  public Data: array of uint8;
+end record;
+
+function Filled(Count: int64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
+  for I: int64 := 0 to Count - 1 do
+    Data[I] := 255;
+  end for;
+
+  for I: int64 := 0 to Data.Length() - 1 do
+    Data[I] := cast (I mod 251) as uint8;
+  end for;
+
+  return Data;
+end function;
+
+function Store(Index: int64): array of int64;
+begin
+  var Data: array of int64 := [0, 0];
+  Data[Index] := 2;
+  return Data;
+end function;
+
+procedure Write(var Data: array of uint8);
+begin
+  Data[0] := 14;
+end procedure;
+
+function Watch(Data: array of uint8): function(): uint8;
+begin
+  return function(): uint8 begin
+    return Data[0];
+  end function;
+end function;
+
+procedure CheckEscapes();
+begin
+  var Data: array of uint8 := array.CreateFilled(2, cast 42 as uint8);
+  const Old: function(): uint8 := Watch(Data);
+  Data[0] := 99;
+  var Table: dict of int64 to array of uint8 := [:];
+  Table[5] := Data;
+  Write(var Data);
+  Data[1] := 8;
+  if (Old() <> 42) or (Table[5][0] <> 99) or (Table[5][1] <> 42)
+    or (Data[0] <> 14) or (Data[1] <> 8)
+  then
+    panic('Write changed a closure capture or dictionary value');
+  end if;
+end procedure;
+
+procedure CheckAliases();
+begin
+  var Data: array of uint8 := array.CreateFilled(5, cast 1 as uint8);
+  const Before: array of uint8 := Data;
+  Data[0] := 10;
+  var Nested: Row := Row(Data := Data);
+  const OldRow: Row := Nested;
+  Write(var Nested.Data);
+  Nested.Data[1] := 15;
+  if (Before[0] <> 1) or (Data[0] <> 10) or (OldRow.Data[0] <> 10) or (OldRow.Data[1] <> 1)
+    or (Nested.Data[0] <> 14) or (Nested.Data[1] <> 15)
+  then
+    panic('Write changed a retained array or record');
+  end if;
+
+  var Snapshot: array of int64 := [];
+  var Values: array of int64 := array.CreateFilled(3, 0);
+  for I: int64 := 0 to 2 do
+    Values[I] := I + 1;
+    if I = 0 then
+      Snapshot := Values;
+    end if;
+  end for;
+
+  if (Snapshot <> [1, 0, 0]) or (Values <> [1, 2, 3]) then
+    panic('A later loop iteration changed a snapshot');
+  end if;
+
+  var Rows: array of array of uint8 := [Before, Data];
+  const Saved: array of array of uint8 := Rows;
+  Rows[1] := Nested.Data;
+  Rows[0][1] := 255;
+  if (Saved[0][1] <> 1) or (Saved[1][0] <> 10) or (Rows[0][1] <> 255) or (Rows[1][0] <> 14) then
+    panic('Write changed another reference element');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() > 0 then
+    const Index: int64 := if Args[0] = 'below' then
+      -Args.Length()
+    else
+      1 + Args.Length()
+    end if;
+    if Args.Length() > 1 then
+      discard Store(1)[Index];
+    else
+      discard Store(Index);
+    end if;
+
+    panic('Invalid array access did not fail');
+  end if;
+
+  for Count: int64 in [0, 1, 8192] do
+    const Data: array of uint8 := Filled(Count);
+    if Data.Length() <> Count then
+      panic('Incorrect array size');
+    end if;
+
+    for I: int64 := 0 to Count - 1 do
+      if Data[I] <> cast (I mod 251) as uint8 then
+        panic('Incorrect value after repeated writes');
+      end if;
+    end for;
+  end for;
+
+  CheckAliases();
+  CheckEscapes();
+end;
+
+end program;
+

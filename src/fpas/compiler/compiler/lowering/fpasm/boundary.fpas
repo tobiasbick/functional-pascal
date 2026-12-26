@@ -1,0 +1,100 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Lowering.Fpasm.Boundary;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Lowering.Fpasm.Values as Values;
+uses Compiler.Lowering.Symbols.Routines as Symbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as Layout;
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Fpasm.Signatures as Signatures;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+function Argument(var Work: Values.Builder; TypeId: int64; Role: uint64; Traced: boolean): int64;
+begin
+  return Values.Add(var Work, cast TypeId as uint64, Role, Traced);
+end function;
+
+// Prepare the managed entry of Heading, or accept already checked span pairs from an
+// internal call to Entry. Return the prologue block and bind the kernel parameters in Work.
+public function Prepare(
+  var Work: Values.Builder;
+  Entry: Model.Symbol;
+  Heading: Symbols.RoutineHeading;
+  Internal: boolean
+): Ssa.Block;
+begin
+  const State: Model.WorkspaceSemantics := Context.Workspace();
+  var Params: array of int64 := [];
+  var Arrays: array of int64 := [];
+  for I: int64 := 0 to Entry.Parameters.Length() - 1 do
+    const Param: int64 := Entry.Parameters[I];
+    const Name: string := Model.SymbolAt(State, Param).Name;
+    const Shape: Signatures.Slot := Signatures.Parameter(State, Param);
+    if not Shape.Span then
+      const Id: int64 := Argument(var Work, Catalog.Storage(Shape.TypeName), Op.RoleValue, false);
+      Work.Names[Name] := Id;
+      Params := Params + [Id];
+    elsif Internal then
+      const Base: int64 := Argument(var Work, Layout.AddressType, Op.RoleValue, false);
+      const Count: int64 := Argument(var Work, Layout.UInt64Type, Op.RoleValue, false);
+      Work.Spans[Name] := Values.Span(Base := Base, Count := Count);
+      Params := Params + [Base, Count];
+    else
+      const Role: uint64 := if Shape.Writable then
+        Op.RoleBorrow
+      else
+        Op.RoleValue
+      end if;
+      const Id: int64 := Argument(var Work, Heading.ParamTypes[I], Role, true);
+      Params := Params + [Id];
+      Arrays := Arrays + [I];
+    end if;
+  end for;
+
+  // Prepare all writes before extracting addresses. No kernel instruction can detach an array.
+  var Objects: array of int64 := Params;
+  for I: int64 in Arrays do
+    const Source: int64 := Params[I];
+    if Heading.ParamModes[I] = Layout.ModeVar then
+      const Owner: int64 := Argument(var Work, Heading.ParamTypes[I], Op.RoleValue, true);
+      Values.Emit(
+        var Work,
+        Ssa.Instruction(Kind := Op.SpanWritable, Destination := Owner, Inputs := [Source])
+      );
+      Objects[I] := Owner;
+    end if;
+  end for;
+
+  for I: int64 in Arrays do
+    const Owner: int64 := Objects[I];
+    const Base: int64 := Argument(var Work, Layout.AddressType, Op.RoleValue, false);
+    const Count: int64 := Argument(var Work, Layout.UInt64Type, Op.RoleValue, false);
+    Values.Emit(
+      var Work,
+      Ssa.Instruction(Kind := Op.SpanAddress, Destination := Base, Inputs := [Owner])
+    );
+    Values.Emit(
+      var Work,
+      Ssa.Instruction(Kind := Op.SpanLength, Destination := Count, Inputs := [Owner])
+    );
+    Work.Spans[Heading.ParamNames[I]] := Values.Span(Base := Base, Count := Count);
+    Work.Roots := Work.Roots + [Owner];
+  end for;
+
+  const Body: Ssa.Block := Ssa.Block(
+    Parameters := Params,
+    Operations := ArrayList.Finish(Work.Steps),
+    Edges := [Ssa.Edge(Target := 1)],
+    Pc := Work.Pc
+  );
+  Work.Steps := ArrayList.Empty();
+  return Body;
+end function;
+
+end unit;
+

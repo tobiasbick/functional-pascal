@@ -12,6 +12,7 @@ uses Compiler.Cli.Format.Text as Source;
 uses Compiler.Source.Scanner as Scan;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Source.Text as Text;
+uses Compiler.Source.Units.Names as Names;
 
 // Position of a token in the provisional output.
 public type Position = record
@@ -237,9 +238,20 @@ end procedure;
 function SpaceBefore(
   Left: Tokens.Token;
   Right: Tokens.Token;
-  Signs: Maps.Table of (int64, boolean)
+  Signs: Maps.Table of (int64, boolean);
+  Kernel: boolean
 ): boolean;
 begin
+  if Kernel then
+    if (Left.Word in ['%', '<']) or (Right.Word in ['<', '>']) then
+      return false;
+    end if;
+
+    if Right.Word = '%' then
+      return Left.Word <> '(';
+    end if;
+  end if;
+
   if (Right.Word in [
     ';',
     ',',
@@ -276,6 +288,7 @@ public function Render(Input: Source.Source; Layout: Structure.Shape): Output;
 begin
   var State: Writer := Writer();
   Builder.Append(var State.Content, Text.Decode(Input.Document.Text, 0, Input.Prefix));
+  const Kernel: boolean := Names.IsKernel(Input.Document.Path);
   var Depth: int64 := 0;
   for Index: int64 := 0 to Input.Words.Length() - 1 do
     const Word: Tokens.Token := Input.Words[Index];
@@ -299,7 +312,7 @@ begin
     if Word.Tag <> Tokens.Kind.Eof then
       if State.Column = 0 then
         Pad(var State, Indent);
-      elsif (Index > 0) and SpaceBefore(Input.Words[Index - 1], Word, Layout.Signs) then
+      elsif (Index > 0) and SpaceBefore(Input.Words[Index - 1], Word, Layout.Signs, Kernel) then
         Pad(var State, 1);
       end if;
     end if;

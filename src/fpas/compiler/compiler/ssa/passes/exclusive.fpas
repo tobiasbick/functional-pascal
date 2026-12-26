@@ -223,7 +223,11 @@ begin
     else
       Consumes
     end if;
-  elsif (Step.Kind in [Op.MakeAggregate, Op.AllocArray]) and (Step.Destination >= 0)
+  elsif (Step.Kind in [
+    Op.MakeAggregate,
+    Op.AllocArray,
+    Op.SpanWritable
+  ]) and (Step.Destination >= 0)
     and Scratch.GetBool(C.Tracked, Step.Destination)
   then
     Updated.Aux1 := Consumes;

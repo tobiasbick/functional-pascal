@@ -1,0 +1,58 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Xmm;
+
+uses Compiler.Backend.Code as Code;
+uses Runtime.Memory as Mem;
+
+// REX follows the mandatory SSE2 prefix. R and B extend the two ModR/M fields.
+procedure Prefix(State: Mem.Address; Lead: uint64; Reg: uint64; Rm: uint64);
+begin
+  Code.Emit(State, Lead);
+  if (Reg >= 8) or (Rm >= 8) then
+    Code.Emit(State, $40 or ((Reg shr 3) shl 2) or (Rm shr 3));
+  end if;
+
+  Code.Emit(State, $0f);
+end procedure;
+
+// Emit a packed instruction with Opcode and the register fields Reg and Rm into State.
+public procedure Registers(State: Mem.Address; Opcode: uint64; Reg: uint64; Rm: uint64);
+requires (Reg < 16) and (Rm < 16);
+begin
+  Prefix(State, $66, Reg, Rm);
+  Code.Emit(State, Opcode);
+  Code.Emit(State, $c0 or ((Reg and 7) shl 3) or (Rm and 7));
+end procedure;
+
+function MoveOpcode(Store: boolean): uint64;
+begin
+  return if Store then
+    $7f
+  else
+    $6f
+  end if;
+end function;
+
+// Emit an aligned move in State at RBP + Offset. Store writes Reg. A load replaces Reg.
+public procedure FrameMove(State: Mem.Address; Reg: uint64; Offset: int64; Store: boolean);
+requires (Reg < 16) and (Offset mod 16 = 0);
+begin
+  Prefix(State, $66, Reg, 5);
+  Code.Emit(State, MoveOpcode(Store));
+  Code.Emit(State, $85 or ((Reg and 7) shl 3));
+  Code.Emit32(State, Code.Bits(Offset) and $ffffffff);
+end procedure;
+
+// Emit an unaligned move in State at RAX + RCX. Store writes Reg. A load replaces Reg.
+public procedure SpanMove(State: Mem.Address; Reg: uint64; Store: boolean);
+requires Reg < 16;
+begin
+  Prefix(State, $f3, Reg, 4);
+  Code.Emit(State, MoveOpcode(Store));
+  Code.Emit(State, 4 or ((Reg and 7) shl 3));
+  Code.Emit(State, 8);
+end procedure;
+
+end unit;
+

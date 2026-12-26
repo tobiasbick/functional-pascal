@@ -21,6 +21,8 @@ public const Groups: array of string := [
   'gzip',
   'pipes',
   'search',
+  'fpasm',
+  'casts',
   'returns',
   'membership',
   'arrays',
@@ -39,13 +41,14 @@ public const Groups: array of string := [
   'net',
   'game',
   'io',
+  'lines',
   'gui'
 ];
 
 // Return the category (`compiler`, `runtime`, or `std`) owning benchmark group `Name`.
 public function CategoryOf(Name: string): string;
 begin
-  if Name = 'self-build' then
+  if Name in ['self-build', 'fpasm', 'casts'] then
     return 'compiler';
   elsif Name in [
     'arrays', 'dictionary', 'dict-remove', 'heap', 'lifetimes',
@@ -63,6 +66,12 @@ public function ProjectPath(Name: string): string;
 begin
   if Name = 'self-build' then
     return 'src/fpas/compiler/fpas.fpasproj';
+  elsif Name = 'lines' then
+    return 'benchmarks/std/io/lines.fpasproj';
+  elsif Name = 'fpasm' then
+    return 'benchmarks/fpasm/search.fpasproj';
+  elsif Name = 'casts' then
+    return 'benchmarks/fpasm/casts.fpasproj';
   elsif Name = 'collections' then
     return 'benchmarks/std/collections/collections.fpasproj';
   elsif Name = 'gzip' then
@@ -322,6 +331,12 @@ begin
     return ['regex', 'regex-miss'];
   elsif Name = 'gzip' then
     return ['gzip-encode', 'gzip-decode', 'gzip-stream'];
+  elsif Name = 'lines' then
+    return ['lines-short', 'lines-long'];
+  elsif Name = 'fpasm' then
+    return ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'];
+  elsif Name = 'casts' then
+    return ['casts-fpas', 'casts-fpasm', 'casts-wide-fpas', 'casts-wide-fpasm'];
   elsif Name = 'search' then
     return [
       'byte-search',
@@ -349,7 +364,7 @@ begin
   elsif Name = 'lifetimes-serial' then
     return ['serial-read-wide', 'serial-release-wide', 'serial-mvu-headless'];
   elsif Name = 'images' then
-    return ['png-decode', 'jpeg-decode'];
+    return ['png-decode', 'png-none', 'png-up', 'png-average', 'png-paeth', 'jpeg-decode'];
   elsif Name = 'audio-codecs' then
     return ['wav-decode', 'flac-decode', 'mp3-decode'];
   elsif Name = 'net' then

@@ -266,6 +266,36 @@ begin
   end if;
 
   Maps.Set(var Wrappers, Item.LastChild, true);
+  if (Wrapper.FirstChild >= 0) and (Pool.Read(
+    Tree,
+    Wrapper.FirstChild
+  ).Tag = Nodes.Kind.KernelBlock)
+  then
+    const Start: int64 := StartOf(Input, Wrapper);
+    BreakBefore(var Positions, Start, 1);
+    Body(var Positions, Start + 1, BlockEnd(Input, Wrapper));
+    var BlockId: int64 := Wrapper.FirstChild;
+    while BlockId >= 0 do
+      const Block: Nodes.Node := Pool.Read(Tree, BlockId);
+      if BlockId <> Wrapper.FirstChild then
+        BreakBefore(var Positions, StartOf(Input, Block), 2);
+      end if;
+      var Step: int64 := Block.FirstChild;
+      while (Step >= 0) and (Pool.Read(Tree, Step).Tag = Nodes.Kind.KernelRegister) do
+        Step := Pool.Read(Tree, Step).NextSibling;
+      end while;
+
+      if Step >= 0 then
+        Body(var Positions, StartOf(Input, Pool.Read(Tree, Step)), PastItem(Input, Block));
+        Statements(var Positions, Input, Tree, Step);
+      end if;
+
+      BlockId := Block.NextSibling;
+    end while;
+
+    return;
+  end if;
+
   // The wrapper holds local routines followed by the enclosing begin/end block.
   if Wrapper.FirstChild <> Wrapper.LastChild then
     const First: int64 := StartOf(Input, Pool.Read(Tree, Wrapper.FirstChild));
@@ -334,11 +364,11 @@ begin
         Statements(var Layout.Positions, Input, Tree, Item.FirstChild);
       when Nodes.Kind.Update:
         UpdateLayout(var Layout.Positions, Input, Tree, Item);
-      when Nodes.Kind.Unary, Nodes.Kind.LiteralPattern:
+      when Nodes.Kind.Unary, Nodes.Kind.LiteralPattern, Nodes.Kind.KernelLiteral:
         if Input.Document.Tokens[Item.StartByte] = 45 then
           Maps.Set(var Layout.Signs, Item.StartByte, true);
         end if;
-      when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.IfStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Arm, Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Binary, Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.NamedArg, Nodes.Kind.VarArg, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.IfExpr, Nodes.Kind.IsExpr, Nodes.Kind.NamePattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.CastValue, Nodes.Kind.Variadic, Nodes.Kind.Conformance:
+      when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.IfStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Arm, Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Binary, Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.NamedArg, Nodes.Kind.VarArg, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.IfExpr, Nodes.Kind.IsExpr, Nodes.Kind.NamePattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.CastValue, Nodes.Kind.Variadic, Nodes.Kind.Conformance, Nodes.Kind.KernelBlock, Nodes.Kind.KernelRegister, Nodes.Kind.KernelStep, Nodes.Kind.KernelEdge, Nodes.Kind.KernelOperand:
         null;
     end case;
   end for;

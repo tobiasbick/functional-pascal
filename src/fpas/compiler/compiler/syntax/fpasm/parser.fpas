@@ -1,0 +1,228 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Syntax.Fpasm.Parser;
+
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Limit recovery to one instruction. Newlines in hidden target sections remain in the document.
+function More(Input: Cursor.State; Past: int64): boolean;
+begin
+  return (Cursor.First(Input) < Past) and not Cursor.Ended(Input);
+end function;
+
+function Accept(var Input: Cursor.State; Past: int64; Word: string): boolean;
+begin
+  return More(Input, Past) and Cursor.Accept(var Input, Word);
+end function;
+
+procedure Require(var Input: Cursor.State; Past: int64; Word: string);
+begin
+  if not Accept(var Input, Past, Word) then
+    Cursor.Problem(var Input, 'Expected ' + Word + ' on the same line.');
+  end if;
+end procedure;
+
+function Identifier(var Input: Cursor.State; Past: int64): Tokens.Token;
+begin
+  if More(Input, Past) then
+    return Cursor.Name(var Input, false);
+  end if;
+
+  Cursor.Problem(var Input, 'Expected a name on the same line.');
+  return Tokens.Token(Tag := Tokens.Kind.Invalid, At := Past, Past := Past);
+end function;
+
+procedure Finish(var Input: Cursor.State; Parent: int64; Id: int64);
+begin
+  Links.Close(Input.Edges, Id);
+  Links.Attach(Input.Edges, Parent, Id);
+end procedure;
+
+procedure Definition(var Input: Cursor.State; Past: int64; Parent: int64);
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelRegister);
+  Require(var Input, Past, '%');
+  const Name: Tokens.Token := Identifier(var Input, Past);
+  Cursor.LabelNode(var Input, Id, Name, '%' + Name.Word);
+  Require(var Input, Past, ':');
+  const TypeName: Tokens.Token := Identifier(var Input, Past);
+  Cursor.SetModifier(var Input, Id, TypeName.Word);
+  Finish(var Input, Parent, Id);
+end procedure;
+
+procedure Operand(var Input: Cursor.State; Past: int64; Parent: int64; Argument: boolean);
+begin
+  if not More(Input, Past) then
+    Cursor.Problem(var Input, 'Expected an operand on the same line.');
+    return;
+  end if;
+
+  const Start: int64 := Cursor.First(Input);
+  if (Input.Tag in [
+    Tokens.Kind.Text,
+    Tokens.Kind.Number
+  ]) or (Input.Word in ['-', 'true', 'false'])
+  then
+    const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelLiteral);
+    const Token: Tokens.Token := Cursor.Current(Input);
+    if Cursor.Accept(var Input, '-') then
+      if not More(Input, Past) or (Input.Tag <> Tokens.Kind.Number) then
+        Cursor.Problem(var Input, 'Expected digits after the minus sign.');
+        return;
+      end if;
+    end if;
+
+    Cursor.Advance(var Input);
+    const Spelling: string := Text.Decode(Input.Document.Tokens, Start, Cursor.Past(Input));
+    Cursor.LabelNode(var Input, Id, Token, Spelling);
+    Finish(var Input, Parent, Id);
+    return;
+  end if;
+
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelOperand);
+  if Argument and Accept(var Input, Past, 'var') then
+    Cursor.SetModifier(var Input, Id, 'var');
+  end if;
+  const Register: boolean := Accept(var Input, Past, '%');
+  const Name: Tokens.Token := Identifier(var Input, Past);
+  Cursor.LabelNode(
+    var Input, Id, Name, if Register then
+      '%' + Name.Word
+    else
+      Name.Word
+    end if
+  );
+  Finish(var Input, Parent, Id);
+end procedure;
+
+procedure Operands(var Input: Cursor.State; Past: int64; Parent: int64; Argument: boolean);
+begin
+  repeat
+    Operand(var Input, Past, Parent, Argument);
+  until not Accept(var Input, Past, ',');
+end procedure;
+
+procedure Edge(var Input: Cursor.State; Past: int64; Parent: int64);
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelEdge);
+  const Name: Tokens.Token := Identifier(var Input, Past);
+  Cursor.LabelNode(var Input, Id, Name, Name.Word);
+  if Accept(var Input, Past, '(') then
+    Operands(var Input, Past, Id, false);
+    Require(var Input, Past, ')');
+  end if;
+
+  Finish(var Input, Parent, Id);
+end procedure;
+
+procedure Instruction(var Input: Cursor.State; Past: int64; Parent: int64);
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelStep);
+  if Cursor.At(Input, '%') then
+    Definition(var Input, Past, Id);
+    Require(var Input, Past, ':=');
+  end if;
+  const Head: Tokens.Token := Identifier(var Input, Past);
+  var Operation: string := Head.Word;
+  if Accept(var Input, Past, '.') then
+    const Suffix: Tokens.Token := Identifier(var Input, Past);
+    Operation := Operation + '.' + Suffix.Word;
+  end if;
+
+  Cursor.LabelNode(var Input, Id, Head, Operation);
+  if Accept(var Input, Past, '<') then
+    const TypeName: Tokens.Token := Identifier(var Input, Past);
+    Cursor.SetModifier(var Input, Id, TypeName.Word);
+    Require(var Input, Past, '>');
+  end if;
+
+  case Operation of
+    when 'jump':
+      Edge(var Input, Past, Id);
+    when 'branch':
+      Operand(var Input, Past, Id, false);
+      Require(var Input, Past, ',');
+      Edge(var Input, Past, Id);
+      Require(var Input, Past, ',');
+      Edge(var Input, Past, Id);
+    when 'call':
+      const Target: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelOperand);
+      const Name: Tokens.Token := Identifier(var Input, Past);
+      Cursor.LabelNode(var Input, Target, Name, Name.Word);
+      Finish(var Input, Id, Target);
+      Require(var Input, Past, '(');
+      if not Accept(var Input, Past, ')') then
+        Operands(var Input, Past, Id, true);
+        Require(var Input, Past, ')');
+      end if;
+    else
+      if More(Input, Past) then
+        Operands(var Input, Past, Id, false);
+      end if;
+  end case;
+
+  Finish(var Input, Parent, Id);
+end procedure;
+
+function StartBlock(var Input: Cursor.State; Past: int64): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.KernelBlock);
+  Cursor.Advance(var Input);
+  const Label: Tokens.Token := Identifier(var Input, Past);
+  Cursor.LabelNode(var Input, Id, Label, Label.Word);
+  if Accept(var Input, Past, '(') then
+    repeat
+      Definition(var Input, Past, Id);
+    until not Accept(var Input, Past, ',');
+
+    Require(var Input, Past, ')');
+  end if;
+
+  Require(var Input, Past, ':');
+  return Id;
+end function;
+
+// Parse the blocks of the routine in Input through end Closing. Return the body node ID.
+public function Body(var Input: Cursor.State; Closing: string): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Block);
+  Cursor.Expect(var Input, 'begin');
+  var Current: int64 := -1;
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Past: int64 := Text.LinePast(Input.Document.Tokens, Cursor.First(Input));
+    if Cursor.At(Input, 'block') then
+      if Current >= 0 then
+        Finish(var Input, Id, Current);
+      end if;
+
+      Current := StartBlock(var Input, Past);
+    elsif Current < 0 then
+      Cursor.Problem(var Input, 'Expected block entry: before the first instruction.');
+    else
+      Instruction(var Input, Past, Current);
+    end if;
+
+    if More(Input, Past) then
+      Cursor.Problem(var Input, 'Use one block label or instruction per line.');
+      while More(Input, Past) do
+        Cursor.Advance(var Input);
+      end while;
+    end if;
+  end while;
+
+  if Current >= 0 then
+    Finish(var Input, Id, Current);
+  end if;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, Closing);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+end unit;
+

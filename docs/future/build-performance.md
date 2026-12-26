@@ -45,8 +45,7 @@ Find a working comparison before reporting a 10× improvement. Exclude failed bu
 - Compare cached and clean diagnostics after an exported signature change, a deleted unit or an incompatible archive format.
 - Extend [test selection](../../cmake/build/selection.cmake) only when the dependency data identifies all affected suites.
   Compare each selection with `test --all` after introducing a known failure. Use the full suite for unknown changes.
-- In an empty checkout, time C compilation, Stage 1, the runtime archive, the Release compiler, the standard library and publication separately.
-  Use these measurements to select the next bootstrap change.
+- Follow the [bootstrap performance plan](bootstrap-performance.md) to time each step from empty outputs and investigate Stage 1 array copies.
 
 ## 3. Measure compiler builds
 

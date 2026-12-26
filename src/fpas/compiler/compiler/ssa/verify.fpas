@@ -5,12 +5,14 @@ unit Compiler.Ssa.Verify;
 uses Std.Text.Format as Format;
 
 uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.KernelCheck as Kernels;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Check as Ownership;
 uses Compiler.Ssa.Ownership.Model as Arc;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Word as Word;
 uses Runtime.Memory as Mem;
 
 function InBlock(B: int64; Message: string): string;
@@ -106,6 +108,12 @@ begin
     return 'instruction requires a destination value';
   end if;
 
+  if (Step.Destination >= 0) and (Graph.ValueRoles[Step.Destination] = Op.RoleVector)
+    and not (Step.Kind in [Op.ByteSplat, Op.ByteBinary, Op.KernelSelect, Op.SpanLoad])
+  then
+    return 'scalar instruction defines a vector';
+  end if;
+
   if Step.Kind in [
     Op.SlotLoad,
     Op.SlotStore,
@@ -169,12 +177,43 @@ begin
 
   for Id: int64 in Step.Inputs do
     const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Id);
+    if (Failure = '') and (Graph.ValueRoles[Id] = Op.RoleVector)
+      and not (Step.Kind in [Op.ByteBinary, Op.ByteMask, Op.KernelSelect, Op.SpanStore])
+    then
+      return 'vector input escaped the kernel';
+    end if;
+
     if Failure <> '' then
       return Failure;
     end if;
   end for;
 
-  if Step.Kind = Op.InMask then
+  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.KernelConvert) then
+    if not Kernels.Accepts(Graph, Step) then
+      return 'invalid typed kernel operation';
+    end if;
+  elsif Step.Kind = Op.WordIntrinsic then
+    const Count: int64 := Step.Inputs.Length();
+    for Id: int64 in Step.Inputs do
+      if (Graph.ValueRoles[Id] <> Op.RoleValue) or Graph.ValueTraced[Id] then
+        return ValueError(Id, 'expected a machine word');
+      end if;
+    end for;
+
+    if (Count = 0) or (Graph.ValueRoles[Step.Destination] <> Op.RoleValue)
+      or Graph.ValueTraced[Step.Destination] or not Word.Accepts(
+      Step.Aux0, Count, Graph.ValueTypes[Step.Inputs[0]],
+      if Count = 2 then
+        Graph.ValueTypes[Step.Inputs[1]]
+      else
+        Op.TypeVoid
+      end if,
+      Graph.ValueTypes[Step.Destination]
+    )
+    then
+      return ValueError(Step.Destination, 'invalid machine word operation');
+    end if;
+  elsif Step.Kind = Op.InMask then
     const Input: uint64 := Graph.ValueTypes[Step.Inputs[0]];
     if (Graph.ValueTypes[Step.Destination] <> Op.TypeBoolean)
       or not (Op.IsMachineInt(Input) or (Input = Op.TypeChar) or (Input = Op.TypeBoolean))
@@ -234,6 +273,10 @@ begin
         return Failure;
       end if;
 
+      if Graph.ValueRoles[Body.Operand] = Op.RoleVector then
+        return 'vector result escaped the kernel';
+      end if;
+
       if Graph.ValueTypes[Body.Operand] <> Graph.ResultType then
         return ValueError(Body.Operand, 'has the wrong type');
       end if;
@@ -252,6 +295,10 @@ begin
       const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Body.Operand);
       if Failure <> '' then
         return Failure;
+      end if;
+
+      if Graph.ValueRoles[Body.Operand] = Op.RoleVector then
+        return 'vector result escaped the kernel';
       end if;
     else
       return 'invalid terminator kind';
@@ -296,6 +343,9 @@ begin
     return 'invalid SSA function';
   end if;
 
+  if Op.RoleVector in Graph.EntryRoles then
+    return 'vector parameter escaped the kernel';
+  end if;
   const EntryCount: int64 := Graph.EntryTypes.Length();
   if (Graph.CaptureCount < 0) or (Graph.CaptureCount > EntryCount)
     or (Graph.ParameterCount <> EntryCount - Graph.CaptureCount)
@@ -366,6 +416,11 @@ begin
     for Id: int64 := 0 to N - 1 do
       if Scratch.GetIdx(SiteOwner, Id) < 0 then
         Issue := ValueError(Id, 'has no definition');
+        break;
+      elsif (Graph.ValueRoles[Id] = Op.RoleVector)
+        and (Graph.ValueTraced[Id] or (Graph.ValueTypes[Id] <> Op.TypeUInt64))
+      then
+        Issue := ValueError(Id, 'invalid packed byte storage');
         break;
       end if;
     end for;

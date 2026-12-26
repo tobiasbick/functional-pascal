@@ -1,0 +1,56 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Filters;
+
+uses Std.Console as Console;
+
+uses Portable as Reference;
+uses X64 as Kernel;
+
+function Sample(Index: int64): uint8;
+begin
+  return cast ((Index * 131 + Index * Index * 37 + Index div 3 + 255) mod 256) as uint8;
+end function;
+
+procedure Compare(Size: int64; Step: int64; Start: int64);
+begin
+  const Source: array of uint8 := array.Generate(Start + Size + 9, Sample);
+  const Stride: int64 := Size + Step;
+  var Rows: array of uint8 := array.CreateFilled(Stride * 2 + 1, cast 0 as uint8);
+  Rows[Stride * 2] := 173;
+  var Expected: array of uint8 := Rows;
+  var Base: int64 := Step;
+  var Prior: int64 := Stride + Step;
+  for Filter: uint8 in [cast 2 as uint8, 0, 1, 2, 3, 4, 1, 4, 0, 3] do
+    const Snapshot: array of uint8 := Rows;
+    Reference.Reconstruct(Source, Start, var Expected, Base, Prior, Size, Step, Filter);
+    Kernel.Reconstruct(Source, Start, var Rows, Base, Prior, Size, Step, Filter);
+    if Rows <> Expected then
+      panic('A packed PNG row differs from the portable reconstruction.');
+    end if;
+
+    for I: int64 := 0 to Rows.Length() - 1 do
+      if ((I < Base) or (I >= Base + Size)) and (Snapshot[I] <> Rows[I]) then
+        panic('A PNG filter changed a byte outside the row.');
+      end if;
+    end for;
+    const Next: int64 := Prior;
+    Prior := Base;
+    Base := Next;
+  end for;
+end procedure;
+
+begin
+  for Step: int64 in [1, 2, 3, 4, 6, 8] do
+    for N: int64 := 0 to 65 do
+      Compare(N, Step, N mod 16);
+    end for;
+
+    Compare(4097, Step, 7);
+  end for;
+
+  Console.WriteLn('filters ok');
+end;
+
+end program;
+

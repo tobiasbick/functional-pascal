@@ -2,11 +2,11 @@
 
 include("${CMAKE_CURRENT_LIST_DIR}/imports.cmake")
 
-fpas_sources(std_files src/fpas/std/*.fpas src/fpas/std/*.workspace src/fpas/std/*.fpasproj)
+fpas_sources(std_files src/fpas/std/*.fpas src/fpas/std/*.fpasm src/fpas/std/*.workspace src/fpas/std/*.fpasproj)
 set(manifests ${std_files})
-list(FILTER manifests EXCLUDE REGEX "[.]fpas$")
+list(FILTER manifests EXCLUDE REGEX "[.]fpasm?$")
 fpas_sources(runtime_files src/fpas/runtime/*.fpas)
-fpas_sources(compiler_files src/fpas/compiler/*.fpas src/fpas/compiler/*.fpasproj)
+fpas_sources(compiler_files src/fpas/compiler/*.fpas src/fpas/compiler/*.fpasm src/fpas/compiler/*.fpasproj)
 fpas_sources(native_files src/bootstrap/*.c src/bootstrap/*.h src/bootstrap/CMakeLists.txt)
 list(FILTER native_files EXCLUDE REGEX "^src/bootstrap/gui/")
 list(APPEND native_files cmake/native.cmake cmake/native-target.cmake cmake/runtime-contracts.cmake

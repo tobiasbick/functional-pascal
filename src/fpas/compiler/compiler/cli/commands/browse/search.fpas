@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Commands.Browse.Search;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Collections.ArrayList as List;
 uses Std.Text.Json as Json;
 uses Std.Text.Regex as Regex;
@@ -43,7 +44,11 @@ begin
     return Error('Supply nonempty search text on one line.');
   end if;
   const Data: array of uint8 := Needle.ToUtf8Bytes();
-  var Shift: array of int64 := array.CreateFilled(256, Data.Length());
+  var Shift: array of int64 := if (Data.Length() = 1) and (Kind = '') then
+    []
+  else
+    array.CreateFilled(256, Data.Length())
+  end if;
   for I: int64 := 0 to Data.Length() - 2 do
     Shift[cast Data[I] as int64] := Data.Length() - 1 - I;
   end for;
@@ -63,6 +68,15 @@ end function;
 function Locate(Bytes: array of uint8; Query: Request; First: int64; Past: int64): int64;
 begin
   const Size: int64 := Query.Literal.Length();
+  if (Size = 1) and (Past = Bytes.Length()) then
+    const Needle: uint8 := Query.Literal[0];
+    const Found: int64 := Scan.UntilEither(Bytes, cast First as uint64, Needle, Needle);
+    return if Found < Past then
+      Found
+    else
+      -1
+    end if;
+  end if;
   var At: int64 := First;
   while At <= Past - Size do
     var I: int64 := Size - 1;
@@ -110,7 +124,7 @@ begin
       if Kind = 'comment' then
         while At < Token.At do
           if Doc.Tokens[At] = 47 then
-            const Past: int64 := Text.LinePast(Bytes, At);
+            const Past: int64 := Scan.UntilEither(Bytes, cast At as uint64, 13, 10);
             List.Append(var Spans, Nodes.Span(StartByte := At, EndByte := Past));
             At := Past;
           else
@@ -156,7 +170,7 @@ begin
   const Row: string := Text.Decode(
     Bytes,
     Text.LineStart(Bytes, Offset),
-    Text.LinePast(Bytes, Offset)
+    Scan.UntilEither(Bytes, cast Offset as uint64, 13, 10)
   );
   var Plain: string := Path + ':' + Number + ':' + Column + ': ' + Row;
   var Nearby: array of string := [];
@@ -210,9 +224,9 @@ begin
           end if;
 
           Emit(Path, Bytes, Offset, Query.Context, var Previous, var Out);
-          At := Text.LinePast(Bytes, Offset) + 1;
+          At := Scan.UntilEither(Bytes, cast Offset as uint64, 13, 10) + 1;
         when Some(const Compiled: Regex.Pattern):
-          var Past: int64 := Text.LinePast(Bytes, At);
+          var Past: int64 := Scan.UntilEither(Bytes, cast At as uint64, 13, 10);
           if Past > Span.EndByte then
             Past := Span.EndByte;
           end if;

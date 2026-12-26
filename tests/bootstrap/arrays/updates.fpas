@@ -1,0 +1,84 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+unit Tests.Bootstrap.Arrays.Updates;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Build(Directory: string; Relative: string);
+begin
+  const Source: string := Harness.Join(Harness.Repository(), Relative);
+  Bootstrap.Compile(Directory, Source, 0, '');
+  discard Harness.Compiler(Directory, ['build', '--release', Source, 'native.exe'], 0);
+end procedure;
+
+@Test.Fact
+procedure PreservesArrayValuesAndBounds();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Build(Work.Directory, 'tests/bootstrap/arrays/update.fpas');
+
+  for Image: string in ['program.exe', 'native.exe'] do
+    for Input: string in ['below', 'above'] do
+      Harness.Run(Work.Directory, Image, [Input], 1, '', ['Native array index is out of range']);
+      Harness.Run(
+        Work.Directory, Image, [Input, 'read'], 1, '', ['Native aggregate index is out of range']
+      );
+    end for;
+
+    discard Harness.RunWithEnv(
+      Work.Directory, Image, [],
+      [
+        'FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1',
+        'FPAS_PROFILE_OUTPUT': Image + '.json'
+      ], ['FPAS_PROFILE_SAMPLE'], 0, ''
+    );
+    const Doc: Json.JsonDocument := Json.Parse(
+      File.ReadBytes(Harness.Join(Work.Directory, Image + '.json')).Unwrap()
+    ).Unwrap();
+    for Key: string in ['liveHeapBytes', 'liveNativeBytes', 'allocatedBytes'] do
+      const Count: int64 := Json.TryToInt64(
+        Doc.GetNode(Json.Field(Doc, Doc.Root, Key).Unwrap()).Value
+      ).Unwrap();
+      if Key = 'allocatedBytes' then
+        // Two passes that copy the buffer on each write allocate more than 128 MiB.
+        Assert.IsTrue((Count >= 8192) and (Count < 1048576));
+      else
+        Assert.Equal(0, Count);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CallsReplacementOverride();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Build(Work.Directory, 'tests/bootstrap/arrays/override.fpas');
+
+  for Image: string in ['program.exe', 'native.exe'] do
+    Harness.Run(Work.Directory, Image, [], 1, '', ['FP5101: Runtime routine failed']);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('benchmarks/bootstrap/chunks.fpas')
+@Test.InlineData('tests/native/numerics/ssa_bounds_override.fpas')
+@Test.InlineData('tests/bootstrap/arrays/packed.fpas')
+procedure RunsArrayCasesWithBothCompilers(Relative: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Build(Work.Directory, Relative);
+
+  for Image: string in ['program.exe', 'native.exe'] do
+    Harness.Run(Work.Directory, Image, [], 0, '', []);
+  end for;
+end procedure;
+
+end unit;
+

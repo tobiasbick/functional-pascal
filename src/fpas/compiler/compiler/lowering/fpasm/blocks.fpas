@@ -1,0 +1,116 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Lowering.Fpasm.Blocks;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Lowering.Fpasm.Values as Values;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Assign one index per source block, after the entry prologue. Register all definitions
+// in Work before lowering the instructions of Body.
+public procedure Index(var Work: Values.Builder; Body: Nodes.Node);
+begin
+  const Tree: array of Nodes.Node := Context.Tree().Nodes;
+  var Id: int64 := Body.FirstChild;
+  var Block: int64 := 1;
+  while Id >= 0 do
+    const Label: Nodes.Node := Tree[Id];
+    Work.Labels[Label.Name] := Block;
+    Block := Block + 1;
+    var Child: int64 := Label.FirstChild;
+    while Child >= 0 do
+      const Part: Nodes.Node := Tree[Child];
+      if Part.Tag = Nodes.Kind.KernelRegister then
+        Values.Define(var Work, Part);
+      elsif (Part.FirstChild >= 0) and (Tree[Part.FirstChild].Tag = Nodes.Kind.KernelRegister) then
+        Values.Define(var Work, Tree[Part.FirstChild]);
+      end if;
+
+      Child := Part.NextSibling;
+    end while;
+
+    Id := Label.NextSibling;
+  end while;
+end procedure;
+
+function Successor(var Work: Values.Builder; Id: int64): Ssa.Edge;
+begin
+  const Node: Nodes.Node := Context.Tree().Nodes[Id];
+  const Target: int64 := Work.Labels[Node.Name];
+  const Args: array of int64 := Values.Inputs(var Work, Node.FirstChild);
+  return Ssa.Edge(Target := Target, Arguments := Args);
+end function;
+
+// Finish the current Block with Step. Input is the first operand or -1. Number is the
+// current graph index. Keep span owners live through each exit and loop back edge.
+public procedure Terminate(
+  var Work: Values.Builder;
+  var Block: Ssa.Block;
+  Step: Nodes.Node;
+  Input: int64;
+  Number: int64
+);
+begin
+  const Tree: array of Nodes.Node := Context.Tree().Nodes;
+  Block.Pc := Work.Pc;
+  case Step.Name of
+    when 'jump':
+      Block.Terminator := Op.TermJump;
+      Block.Edges := [Successor(var Work, Input)];
+    when 'branch':
+      Block.Terminator := Op.TermBranch;
+      Block.Operand := Values.Read(var Work, Input);
+      const Yes: int64 := Tree[Input].NextSibling;
+      const No: int64 := Tree[Yes].NextSibling;
+      const First: Ssa.Edge := Successor(var Work, Yes);
+      const Second: Ssa.Edge := Successor(var Work, No);
+      Block.Edges := [First, Second];
+    when 'return':
+      if Input < 0 then
+        Block.Terminator := Op.TermReturnVoid;
+      else
+        Block.Terminator := Op.TermReturn;
+        const Value: int64 := Values.Read(var Work, Input);
+        Values.CheckFloat(var Work, Value);
+        Block.Operand := Value;
+      end if;
+    when 'trap':
+      const Text: Lexeme.TextScan := Lexeme.ScanText(
+        Origin.Document().Tokens, Origin.Path(), Tree[Input].StartByte, true
+      );
+      const Id: int64 := Values.Add(var Work, Op.TypeString, Op.RoleValue, true);
+      const Load: Ssa.Instruction := Constants.SsaLoad(
+        Constants.TextConstant(Text.Bytes),
+        Id,
+        Work.Pc
+      );
+      Values.Emit(var Work, Load);
+      Block.Terminator := Op.TermRaise;
+      Block.Aux := cast Wire.PanicCode as uint64;
+      Block.Operand := Id;
+    else
+      Origin.FailAt(Step.StartByte, 'Missing FPASM terminator');
+  end case;
+
+  for Edge: Ssa.Edge in Block.Edges do
+    if Edge.Target <= Number then
+      Block.Backward := true;
+    end if;
+  end for;
+
+  // A loop may have no path to a return or explicit trap. Keep its allocation rooted
+  // across polls and helper calls even when only a checked access can end the loop.
+  if ((Block.Edges.Length() = 0) or Block.Backward) and (Work.Roots.Length() > 0) then
+    const Roots: array of int64 := Work.Roots;
+    Values.Emit(var Work, Ssa.Instruction(Kind := Op.SpanKeep, Inputs := Roots));
+  end if;
+end procedure;
+
+end unit;
+

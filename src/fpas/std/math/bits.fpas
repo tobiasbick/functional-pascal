@@ -2,95 +2,177 @@
 
 unit Std.Math.Bits;
 
-// Select the low half of each bit pair, nibble or byte.
-const LowBits: uint64 := $5555555555555555;
-const LowPairs: uint64 := $3333333333333333;
-const LowNibbles: uint64 := $0F0F0F0F0F0F0F0F;
-
-// Return the number of set bits in the 64-bit Word.
-public function CountOnes(Word: uint64): uint64;
-ensures (Count: uint64): Count <= 64;
+// Each supported width is a power of two. Discard four bits, then double the
+// discarded count on each step. No shift can reach the width of T.
+function Width of T(Word: T): uint64;
+where T: Integral;
 begin
-  // Count each pair, then add counts in successively wider groups.
-  var Counts: uint64 := Word - ((Word shr 1) and LowBits);
-  Counts := (Counts and LowPairs) + ((Counts shr 2) and LowPairs);
-  Counts := (Counts + (Counts shr 4)) and LowNibbles;
-  Counts := Counts + (Counts shr 8);
-  Counts := Counts + (Counts shr 16);
-  return (Counts + (Counts shr 32)) and 127;
+  var Size: uint64 := 4;
+  var Rest: T := (not (Word xor Word)) shr (cast 4 as T);
+  while Rest <> cast 0 as T do
+    Rest := Rest shr (cast Size as T);
+    Size := Size + Size;
+  end while;
+
+  return Size;
 end function;
 
-// Return the number of bits needed to represent Word. Zero needs zero bits.
-public function Length(Word: uint64): uint64;
-ensures (Count: uint64): Count <= 64;
+// Return the trailing zero count for Low, or the bit length otherwise. At each step
+// discard half of the remaining positions. Signed words use logical shifts.
+function Scan of T(Word: T; Size: uint64; Low: boolean): uint64;
+where T: Integral;
 begin
-  // Fill all bits below the most significant one.
-  var Filled: uint64 := Word or (Word shr 1);
-  Filled := Filled or (Filled shr 2);
-  Filled := Filled or (Filled shr 4);
-  Filled := Filled or (Filled shr 8);
-  Filled := Filled or (Filled shr 16);
-  return CountOnes(Filled or (Filled shr 32));
+  if Word = cast 0 as T then
+    return if Low then
+      Size
+    else
+      0
+    end if;
+  end if;
+  var Rest: T := Word;
+  var Count: uint64 := if Low then
+    0
+  else
+    1
+  end if;
+  var Step: uint64 := Size shr 1;
+  while Step > 0 do
+    const Distance: T := cast Step as T;
+    const Upper: T := Rest shr Distance;
+    // The low half is empty exactly when shifting it away preserves all set bits.
+    const Skip: boolean := if Low then
+      (Upper shl Distance) = Rest
+    else
+      Upper <> cast 0 as T
+    end if;
+    if Skip then
+      Rest := Upper;
+      Count := Count + Step;
+    end if;
+
+    Step := Step shr 1;
+  end while;
+
+  return Count;
 end function;
 
-// Count the leading zero bits of Word. Zero has 64 leading zero bits.
-public function LeadingZeros(Word: uint64): uint64;
-ensures (Count: uint64): Count <= 64;
+// Count the significant bits of the bit pattern of Word in integral type T.
+public function Length of T(Word: T): uint64;
+where T: Integral;
+ensures (Count: uint64): Count <= 128;
 begin
-  return 64 - Length(Word);
+  return Scan(Word, Width(Word), false);
 end function;
 
-// Count the trailing zero bits of Word. Zero has 64 trailing zero bits.
-public function TrailingZeros(Word: uint64): uint64;
-ensures (Count: uint64): Count <= 64;
+// Return the number of set bits in Word of integral type T.
+public function CountOnes of T(Word: T): uint64;
+where T: Integral;
+ensures (Count: uint64): Count <= 128;
 begin
-  if Word = 0 then
-    return 64;
+  const One: T := cast 1 as T;
+  var Rest: T := Word;
+  var Count: uint64 := 0;
+  // Clear a set sign bit first. Subtracting one must also work for the signed minimum.
+  if Rest < cast 0 as T then
+    Rest := (Rest shl One) shr One;
+    Count := 1;
   end if;
 
-  if (Word and 1) <> 0 then
+  while Rest <> cast 0 as T do
+    Rest := Rest and (Rest - One);
+    Count := Count + 1;
+  end while;
+
+  return Count;
+end function;
+
+// Count the leading zero bits in Word. For zero return the width of integral type T.
+public function LeadingZeros of T(Word: T): uint64;
+where T: Integral;
+ensures (Count: uint64): Count <= 128;
+begin
+  const Size: uint64 := Width(Word);
+  return Size - Scan(Word, Size, false);
+end function;
+
+// Count the trailing zero bits in Word. For zero return the width of integral type T.
+public function TrailingZeros of T(Word: T): uint64;
+where T: Integral;
+ensures (Count: uint64): Count <= 128;
+begin
+  if (Word and (cast 1 as T)) <> cast 0 as T then
     return 0;
   end if;
 
-  return CountOnes((not Word) and (Word - 1));
+  return Scan(Word, Width(Word), true);
 end function;
 
-// Rotate Word left by Distance modulo 64, wrapping the high bits to the low end.
-public function RotateLeft(Word: uint64; Distance: uint64): uint64;
+function Rotate of T(Word: T; Distance: uint64; Right: boolean): T;
+where T: Integral;
 begin
-  const Shift: uint64 := Distance mod 64;
+  const Size: uint64 := Width(Word);
+  const Shift: uint64 := Distance mod Size;
   if Shift = 0 then
     return Word;
   end if;
 
-  return (Word shl Shift) or (Word shr (64 - Shift));
+  const Left: uint64 := if Right then
+    Size - Shift
+  else
+    Shift
+  end if;
+  return (Word shl (cast Left as T)) or (Word shr (cast (Size - Left) as T));
 end function;
 
-// Rotate Word right by Distance modulo 64, wrapping the low bits to the high end.
-public function RotateRight(Word: uint64; Distance: uint64): uint64;
+// Rotate Word left by Distance modulo the width of integral type T.
+public function RotateLeft of T(Word: T; Distance: uint64): T;
+where T: Integral;
+ensures (Rotated: T): (Distance <> 0) or (Rotated = Word);
 begin
-  return RotateLeft(Word, 64 - Distance mod 64);
+  return Rotate(Word, Distance, false);
 end function;
 
-function Swap(Word: uint64; Mask: uint64; Width: uint64): uint64;
+// Rotate Word right by Distance modulo the width of integral type T.
+public function RotateRight of T(Word: T; Distance: uint64): T;
+where T: Integral;
+ensures (Rotated: T): (Distance <> 0) or (Rotated = Word);
 begin
-  return ((Word and Mask) shl Width) or ((Word shr Width) and Mask);
+  return Rotate(Word, Distance, true);
 end function;
 
-// Reverse the order of the eight bytes in Word.
-public function ReverseBytes(Word: uint64): uint64;
+// Reverse the byte order of Word of integral type T. Keep a single byte unchanged.
+public function ReverseBytes of T(Word: T): T;
+where T: Integral;
 begin
-  const Pairs: uint64 := Swap(Word, $00FF00FF00FF00FF, 8);
-  const Halves: uint64 := Swap(Pairs, $0000FFFF0000FFFF, 16);
-  return (Halves shl 32) or (Halves shr 32);
+  const Size: uint64 := Width(Word);
+  if Size = 8 then
+    return Word;
+  end if;
+  const Shift: T := cast 8 as T;
+  const Mask: T := not ((not (cast 0 as T)) shl Shift);
+  var Rest: T := Word;
+  var Output: T := cast 0 as T;
+  for I: uint64 := 1 to Size div 8 do
+    Output := (Output shl Shift) or (Rest and Mask);
+    Rest := Rest shr Shift;
+  end for;
+
+  return Output;
 end function;
 
-// Reverse the order of all 64 bits in Word.
-public function Reverse(Word: uint64): uint64;
+// Reverse all bits in Word, including the leading zeros of integral type T.
+public function Reverse of T(Word: T): T;
+where T: Integral;
 begin
-  const Pairs: uint64 := Swap(Word, LowBits, 1);
-  const Nibbles: uint64 := Swap(Pairs, LowPairs, 2);
-  return ReverseBytes(Swap(Nibbles, LowNibbles, 4));
+  const One: T := cast 1 as T;
+  var Rest: T := Word;
+  var Output: T := cast 0 as T;
+  for I: uint64 := 1 to Width(Word) do
+    Output := (Output shl One) or (Rest and One);
+    Rest := Rest shr One;
+  end for;
+
+  return Output;
 end function;
 
 end unit;

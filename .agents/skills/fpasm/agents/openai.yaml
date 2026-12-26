@@ -1,0 +1,4 @@
+interface:
+  display_name: "FPASM"
+  short_description: "Write and verify typed FPASM kernels for FPAS"
+  default_prompt: "Use $fpasm to implement a checked kernel and compare it with a portable FPAS function."

@@ -1,0 +1,61 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+unit Casts.Kernel;
+
+// Scale each signed sample from Data by 1/8, round to float32 and return the sum in float64.
+public function Sum(Data: array of int32): float64;
+begin
+  block entry:
+    %length: uint64 := span.len Data
+    jump test(0, 0.0)
+
+  block test(%i: uint64, %total: float64):
+    %more: boolean := u64.ult %i, %length
+    branch %more, sample, done
+
+  block sample:
+    %word: int32 := span.load<int32> Data, %i
+    %wide: float64 := f64.cast_i32 %word
+    %scaled: float64 := f64.mul %wide, 0.125
+    %rounded: float32 := f32.cast_f64 %scaled
+    %value: float64 := f64.cast_f32 %rounded
+    %sum: float64 := f64.add %total, %value
+    %next: uint64 := u64.add %i, 1
+    jump test(%next, %sum)
+
+  block done:
+    return %total
+end function;
+
+// Convert each word of Data to float64 and back. Return the sum of the 13-bit
+// indices in bits 11 through 23 and the high bits of the recovered words.
+public function WideSum(Data: array of uint64): uint64;
+begin
+  block entry:
+    %length: uint64 := span.len Data
+    jump test(0, 0)
+
+  block test(%i: uint64, %total: uint64):
+    %more: boolean := u64.ult %i, %length
+    branch %more, sample, done
+
+  block sample:
+    %word: uint64 := span.load<uint64> Data, %i
+    %encoded: float64 := f64.cast_u64 %word
+    %decoded: uint64 := u64.cast_f64 %encoded
+    %field: uint64 := u64.shr %decoded, 11
+    %bits: uint64 := u64.and %field, 8191
+    %index: uint16 := u16.cast_u64 %bits
+    %value: uint64 := u64.cast_u16 %index
+    %high: uint64 := u64.shr %decoded, 63
+    %low: uint64 := u64.add %total, %value
+    %sum: uint64 := u64.add %low, %high
+    %next: uint64 := u64.add %i, 1
+    jump test(%next, %sum)
+
+  block done:
+    return %total
+end function;
+
+end unit;
+

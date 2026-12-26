@@ -12,6 +12,7 @@ uses Compiler.Backend.X64.Frames.ReadHolds as ReadHolds;
 uses Compiler.Backend.X64.Frames.Registers as Registers;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Backend.X64.Frames.Reuse as Reuse;
+uses Compiler.Backend.X64.Xmm as Xmm;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
 uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
 uses Compiler.Ssa.Model as Ssa;
@@ -50,7 +51,9 @@ public type Layout = record
   public SlotFrame: array of int64;
   public ValueFrame: array of int64;
   public ValueReg: array of int64;
-  // XMM allocation for block-local float64 results.
+  // Value roles distinguish packed byte registers from ordinary word moves at edges.
+  public ValueRoles: array of uint64 := [];
+  // XMM allocation for block-local floats and packed bytes.
   public ValueFloat: array of int64;
   // True for scalar constants without a location. ConstantBits holds their values.
   public Constant: array of boolean;
@@ -60,6 +63,8 @@ public type Layout = record
   public EntryLoadValue: array of int64;
   public EntryLoadFrame: array of int64;
   public UsedCallee: array of int64;
+  // Number of nonvolatile vector registers to save, starting at XMM6 on Windows.
+  public SavedVectors: int64 := 0;
   // Flags for the pinned reference slots and frame object headers.
   public Bitmap: array of uint8;
   // Header slot by SSA value ID, or -1. Empty when this frame has no objects.
@@ -99,6 +104,7 @@ end record;
 function X64Target(State: Mem.Address; Graph: Ssa.Graph): RegAlloc.TargetDesc;
 begin
   var HasRep: boolean := false;
+  const Vectors: boolean := Op.RoleVector in Graph.ValueRoles;
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Kind = Op.ZeroMemory) or (Step.Kind = Op.CopyMemory) then
@@ -126,7 +132,12 @@ begin
     and (Code.Slot(State, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing);
   return RegAlloc.TargetDesc(
     CallerSaved := [10, 11],
-    FloatRegisters := [1, 2, 3, 4, 5],
+    // The scan pops from the end. Use volatile registers first.
+    FloatRegisters := if Vectors then
+      [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
+    else
+      [1, 2, 3, 4, 5]
+    end if,
     CalleeSaved := Callee,
     InlineReads := InlineReads
   );
@@ -171,7 +182,8 @@ begin
       const K: uint64 := Step.Kind;
       const Safe: boolean := (K = Op.ConstBits) or (K = Op.CopyValue) or (K = Op.BoolNot) or (K =
         Op.InMask)
-        or (K = Op.StaticText) or (K = Op.RuntimeCallback) or (K = Op.Share)
+        or (K = Op.StaticText) or (K = Op.RuntimeCallback) or (K = Op.Share) or (K =
+        Op.WordIntrinsic)
         or (K = Op.LoadU8) or (K = Op.LoadU64) or (K = Op.LoadAddress)
         or (K = Op.StoreU8) or (K = Op.StoreU64) or (K = Op.StoreAddress)
         or ((K = Op.LoadConst) and Step.HasBits)
@@ -544,12 +556,36 @@ begin
   else
     cast Encoding.FrameSize as int64
   end if;
+  // RBP is aligned after the prologue. Align the first spill so all even vector slots
+  // are 16-byte aligned, including frames with a result buffer or a reuse token.
+  if (Op.RoleVector in Graph.ValueRoles) and ((Header + (Next - SpillStart) * 8) mod 16 <> 0) then
+    Next := Next + 1;
+  end if;
   const Base: int64 := -Header - Next * 8;
   const WindowBase: int64 := Base - MaxWindow * 8;
   const SaveBase: int64 := WindowBase - cast Graph.RuntimeStackBytes as int64;
   const CalleeBytes: uint64 := cast Alloc.UsedCallee.Length() as uint64 * cast 8 as uint64;
-  const ScratchSize: uint64 := cast MaxWindow as uint64 * cast 8 as uint64 +
+  var ScratchSize: uint64 := cast MaxWindow as uint64 * cast 8 as uint64 +
     Graph.RuntimeStackBytes + CalleeBytes;
+  var SavedVectors: int64 := 0;
+#if target.os = 'windows'
+  if Op.RoleVector in Graph.ValueRoles then
+    // The pool assigns every lower register before a higher one can be used.
+    for Reg: int64 in Alloc.ValueFloat do
+      if Reg > 5 + SavedVectors then
+        SavedVectors := Reg - 5;
+      end if;
+    end for;
+
+    if SavedVectors > 0 then
+      if (Base - cast ScratchSize as int64) mod 16 <> 0 then
+        ScratchSize := ScratchSize + 8;
+      end if;
+
+      ScratchSize := ScratchSize + cast (SavedVectors * 16) as uint64;
+    end if;
+  end if;
+#endif
   return Layout(
     State := State,
     Routine := Routine,
@@ -572,6 +608,7 @@ begin
     ValueFrame := ValueFrame,
     ValueReg := Alloc.ValueReg,
     ValueFloat := Alloc.ValueFloat,
+    ValueRoles := Graph.ValueRoles,
     Constant := Alloc.Constant,
     ConstantBits := Alloc.ConstantBits,
     Boundary := if Recursive and (RegisterEntry <> cast 0 as uint64) then
@@ -582,6 +619,7 @@ begin
     EntryLoadValue := EntryLoadValue,
     EntryLoadFrame := EntryLoadFrame,
     UsedCallee := Alloc.UsedCallee,
+    SavedVectors := SavedVectors,
     Bitmap := Bitmap,
     Objects := Objects,
     Shapes := Shapes,
@@ -714,9 +752,22 @@ begin
   end if;
 end procedure;
 
+// Save the nonvolatile vectors of F at entry if Store is set. Otherwise restore them.
+public procedure PreserveVectors(F: Layout; Store: boolean);
+begin
+  for I: int64 := 0 to F.SavedVectors - 1 do
+    const Offset: int64 := F.Base - cast F.ScratchBytes as int64 + I * 16;
+    Xmm.FrameMove(F.State, cast (6 + I) as uint64, Offset, Store);
+  end for;
+end procedure;
+
 // Restore saved callee-saved registers before leaving the frame. Does not touch RAX.
 public procedure RestoreCallee(F: Layout);
 begin
+  if F.SavedVectors > 0 then
+    PreserveVectors(F, false);
+  end if;
+
   for I: int64 := 0 to F.UsedCallee.Length() - 1 do
     Encoding.FrameOp(
       F.State,

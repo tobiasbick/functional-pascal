@@ -113,6 +113,13 @@ public type Kind = enum
   Variadic;
   ConstraintType;
   Conformance;
+  // Low-level blocks, typed definitions, instructions, successors and their inputs.
+  KernelBlock;
+  KernelRegister;
+  KernelStep;
+  KernelEdge;
+  KernelOperand;
+  KernelLiteral;
 end enum;
 
 // A flat tree node. -1 denotes an absent child or sibling link.
@@ -170,23 +177,93 @@ end function;
 
 // All syntax categories in ordinal order matching KindCode.
 public const Kinds: array of Kind := [
-  Kind.Invalid, Kind.ConstDecl, Kind.VarDecl, Kind.TypeAlias, Kind.DistinctType,
-  Kind.SubrangeType, Kind.OpaqueType, Kind.RecordType, Kind.EnumType, Kind.ErrorType,
-  Kind.AnnotationType, Kind.Routine, Kind.Method, Kind.CLibrary, Kind.LibraryFiles,
-  Kind.CImport, Kind.Field, Kind.Variant, Kind.Parameter, Kind.TypeParameter,
-  Kind.Annotation, Kind.Precondition, Kind.Postcondition, Kind.NamedType, Kind.ArrayType,
-  Kind.DictType, Kind.OptionType, Kind.ResultType, Kind.PointerType, Kind.CallableType,
-  Kind.Block, Kind.ConstStmt, Kind.VarStmt, Kind.UsingStmt, Kind.Assign,
-  Kind.Access, Kind.ReturnStmt, Kind.DiscardStmt, Kind.PanicStmt, Kind.NullStmt,
-  Kind.BreakStmt, Kind.ContinueStmt, Kind.ParallelStmt, Kind.IfStmt, Kind.CaseStmt,
-  Kind.ForStmt, Kind.WhileStmt, Kind.RepeatStmt, Kind.Branch, Kind.Arm,
-  Kind.Name, Kind.Literal, Kind.Group, Kind.Unary, Kind.Binary,
-  Kind.Call, Kind.Member, Kind.Index, Kind.Slice, Kind.NamedArg,
-  Kind.VarArg, Kind.ArrayValue, Kind.DictValue, Kind.Pair, Kind.Update,
-  Kind.FieldInit, Kind.IfExpr, Kind.CaseExpr, Kind.Closure, Kind.IsExpr,
-  Kind.NamePattern, Kind.LiteralPattern, Kind.BindPattern, Kind.IgnorePattern,
-  Kind.ValuePattern, Kind.RangePattern, Kind.FieldPattern, Kind.CastValue,
-  Kind.Variadic, Kind.ConstraintType, Kind.Conformance
+  Kind.Invalid,
+  Kind.ConstDecl,
+  Kind.VarDecl,
+  Kind.TypeAlias,
+  Kind.DistinctType,
+  Kind.SubrangeType,
+  Kind.OpaqueType,
+  Kind.RecordType,
+  Kind.EnumType,
+  Kind.ErrorType,
+  Kind.AnnotationType,
+  Kind.Routine,
+  Kind.Method,
+  Kind.CLibrary,
+  Kind.LibraryFiles,
+  Kind.CImport,
+  Kind.Field,
+  Kind.Variant,
+  Kind.Parameter,
+  Kind.TypeParameter,
+  Kind.Annotation,
+  Kind.Precondition,
+  Kind.Postcondition,
+  Kind.NamedType,
+  Kind.ArrayType,
+  Kind.DictType,
+  Kind.OptionType,
+  Kind.ResultType,
+  Kind.PointerType,
+  Kind.CallableType,
+  Kind.Block,
+  Kind.ConstStmt,
+  Kind.VarStmt,
+  Kind.UsingStmt,
+  Kind.Assign,
+  Kind.Access,
+  Kind.ReturnStmt,
+  Kind.DiscardStmt,
+  Kind.PanicStmt,
+  Kind.NullStmt,
+  Kind.BreakStmt,
+  Kind.ContinueStmt,
+  Kind.ParallelStmt,
+  Kind.IfStmt,
+  Kind.CaseStmt,
+  Kind.ForStmt,
+  Kind.WhileStmt,
+  Kind.RepeatStmt,
+  Kind.Branch,
+  Kind.Arm,
+  Kind.Name,
+  Kind.Literal,
+  Kind.Group,
+  Kind.Unary,
+  Kind.Binary,
+  Kind.Call,
+  Kind.Member,
+  Kind.Index,
+  Kind.Slice,
+  Kind.NamedArg,
+  Kind.VarArg,
+  Kind.ArrayValue,
+  Kind.DictValue,
+  Kind.Pair,
+  Kind.Update,
+  Kind.FieldInit,
+  Kind.IfExpr,
+  Kind.CaseExpr,
+  Kind.Closure,
+  Kind.IsExpr,
+  Kind.NamePattern,
+  Kind.LiteralPattern,
+  Kind.BindPattern,
+  Kind.IgnorePattern,
+  Kind.ValuePattern,
+  Kind.RangePattern,
+  Kind.FieldPattern,
+  Kind.CastValue,
+  Kind.Variadic,
+  Kind.ConstraintType,
+  Kind.Conformance,
+  Kind.KernelBlock,
+  Kind.KernelRegister,
+  Kind.KernelStep,
+  Kind.KernelEdge,
+  Kind.KernelOperand,
+  Kind.KernelLiteral
 ];
 
 // Return the zero-based index of Tag in Kinds.
@@ -274,6 +351,12 @@ begin
     when Kind.Variadic: 78;
     when Kind.ConstraintType: 79;
     when Kind.Conformance: 80;
+    when Kind.KernelBlock: 81;
+    when Kind.KernelRegister: 82;
+    when Kind.KernelStep: 83;
+    when Kind.KernelEdge: 84;
+    when Kind.KernelOperand: 85;
+    when Kind.KernelLiteral: 86;
   end case;
 end function;
 

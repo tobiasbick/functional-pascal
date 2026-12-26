@@ -127,14 +127,17 @@ set(FPAS_STAGE1_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/bootstrap.
 set(FPAS_STD_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/std")
 set(FPAS_THIRD_PARTY_LICENSES ${FPAS_CUI_LICENSES})
 file(GLOB_RECURSE FPAS_COMPILER_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/compiler/*.fpas")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/compiler/*.fpas"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/compiler/*.fpasm")
 set(FPAS_STAGE1_SOURCES ${FPAS_COMPILER_SOURCES})
+list(FILTER FPAS_STAGE1_SOURCES EXCLUDE REGEX "[.]fpasm$")
 list(FILTER FPAS_STAGE1_SOURCES EXCLUDE REGEX
     "/src/fpas/compiler/compiler/(cli/|analysis/|output/(cache/|buildevents\\.fpas$|commands\\.fpas$|incremental\\.fpas$|runtimearchive\\.fpas$|stdarchive\\.fpas$)|semantic/driver/cache(\\.fpas$|/)|workspace/(cache(\\.fpas$|/)|cachedirectory\\.fpas$|stdunits\\.fpas$))")
 file(GLOB FPAS_COMPILER_PROJECTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fpas/compiler/*.fpasproj")
 file(GLOB_RECURSE FPAS_STD_SOURCES CONFIGURE_DEPENDS
     "${FPAS_STD_SOURCE}/*.fpas"
+    "${FPAS_STD_SOURCE}/*.fpasm"
     "${FPAS_STD_SOURCE}/*.fpasproj"
     "${FPAS_STD_SOURCE}/*.workspace")
 set(FPAS_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/bin/fpas${CMAKE_EXECUTABLE_SUFFIX}")
@@ -153,6 +156,7 @@ set(FPAS_COMPILER_EXECUTABLE "${FPAS_BOOTSTRAP_DIR}/fpas${CMAKE_EXECUTABLE_SUFFI
 set(FPAS_RUNTIME_ARCHIVE "${FPAS_BOOTSTRAP_DIR}/${FPAS_TARGET_OS}-${FPAS_TARGET_ARCH}.fpar")
 set(FPAS_GUIDES
     projects=program-structure/projects/projects.md
+    fpasm=agents/fpasm.md
     testing=program-structure/cli/testing.md
     terminal-testing=program-structure/cli/terminal-testing.md
     gui=std/ui/gui/first-app.md

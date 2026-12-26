@@ -33,6 +33,9 @@
     "tests/fpas/std/ui/tui-tests.fpasproj",
     "tests/fpas/std/ui/window-tests.fpasproj",
     "tests/native/native-tests.fpasproj",
+    "benchmarks/bootstrap/chunks.fpasproj",
+    "benchmarks/fpasm/casts.fpasproj",
+    "benchmarks/fpasm/search.fpasproj",
     "benchmarks/std/collections/collections.fpasproj",
     "benchmarks/std/text/strings.fpasproj",
     "benchmarks/runtime/values.fpasproj",
@@ -55,10 +58,13 @@
     "benchmarks/runtime/lifetimes-serial.fpasproj",
     "benchmarks/std/audio/mixer.fpasproj",
     "benchmarks/std/audio/playback.fpasproj",
+    "benchmarks/std/graphics/images.fpasproj",
     "benchmarks/std/graphics/sprites.fpasproj",
+    "benchmarks/std/math/math.fpasproj",
     "benchmarks/std/math/linear.fpasproj",
     "benchmarks/std/game/game.fpasproj",
     "benchmarks/std/io/io.fpasproj",
+    "benchmarks/std/io/lines.fpasproj",
     "benchmarks/std/ui/gui/gui.fpasproj",
     "benchmarks/runner/benchmarks.fpasproj"
   ]

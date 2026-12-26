@@ -1,0 +1,216 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Bits;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+// RAX holds a zero-extended word. Keep the zero flag from BSF or BSR for CMOVZ.
+procedure Scan(State: Mem.Address; Operation: uint64; Width: uint64);
+begin
+  if Operation = Word.TrailingZeros then
+    Code.EmitBytes(State, [$48, $0f, $bc, $c0]);
+    X.Immediate(State, X.Rcx, Width);
+    Code.EmitBytes(State, [$48, $0f, $44, $c1]);
+  else
+    Code.EmitBytes(State, [$48, $0f, $bd, $c0]);
+    X.Immediate(State, X.Rcx, $ffffffffffffffff);
+    Code.EmitBytes(State, [$48, $0f, $44, $c1, $48, $ff, $c0]); // length = index + 1
+    if Operation = Word.LeadingZeros then
+      X.Immediate(State, X.Rcx, Width);
+      Code.EmitBytes(State, [$48, $29, $c1, $48, $89, $c8]);
+    end if;
+  end if;
+end procedure;
+
+// Copy the high half of each bit group in RAX into the corresponding low half in RDX.
+procedure Halves(State: Mem.Address; Mask: uint64; Shift: uint8);
+begin
+  X.Immediate(State, X.Rcx, Mask);
+  X.Move(State, X.Rdx, X.Rax);
+  Code.EmitBytes(State, [$48, $c1, $ea, Shift, $48, $21, $ca]);
+end procedure;
+
+procedure SwapGroups(State: Mem.Address; Mask: uint64; Shift: uint8);
+begin
+  Halves(State, Mask, Shift);
+  Code.EmitBytes(State, [$48, $21, $c8, $48, $c1, $e0, Shift, $48, $09, $d0]);
+end procedure;
+
+procedure Population(State: Mem.Address);
+begin
+  Halves(State, $5555555555555555, 1);
+  Code.EmitBytes(State, [$48, $29, $d0]);
+  Halves(State, $3333333333333333, 2);
+  Code.EmitBytes(State, [$48, $21, $c8, $48, $01, $d0]);
+  X.Move(State, X.Rdx, X.Rax);
+  Code.EmitBytes(State, [$48, $c1, $ea, 4, $48, $01, $d0]);
+  X.Immediate(State, X.Rcx, $0f0f0f0f0f0f0f0f);
+  Code.EmitBytes(State, [$48, $21, $c8]);
+  X.Immediate(State, X.Rcx, $0101010101010101);
+  Code.EmitBytes(State, [$48, $0f, $af, $c1, $48, $c1, $e8, 56]);
+end procedure;
+
+procedure SwapBytes(State: Mem.Address; Width: uint64);
+begin
+  case Width of
+    when 16:
+      Code.EmitBytes(State, [$66, $c1, $c0, 8]);
+    when 32:
+      Code.EmitBytes(State, [$0f, $c8]);
+    when 64:
+      Code.EmitBytes(State, [$48, $0f, $c8]);
+    else
+      null;
+  end case;
+end procedure;
+
+procedure Rotate(F: Frame.Layout; Step: Machine.Instruction; Width: uint64);
+begin
+  const Distance: int64 := Step.Inputs[1];
+  const Fixed: boolean := F.Constant[Distance];
+  if not Fixed then
+    Frame.LoadValue(F, X.Rcx, Distance);
+  end if;
+
+  if Width = 16 then
+    Code.Emit(F.State, $66);
+  elsif Width = 64 then
+    Code.Emit(F.State, $48);
+  end if;
+  const Base: uint64 := if Fixed then
+    $c0
+  else
+    $d2
+  end if;
+  Code.Emit(
+    F.State, if Width = 8 then
+      Base
+    else
+      Base + 1
+    end if
+  );
+  Code.Emit(
+    F.State, if Step.Aux0 = Word.RotateLeft then
+      $c0
+    else
+      $c8
+    end if
+  );
+  if Fixed then
+    Code.Emit(F.State, F.ConstantBits[Distance] and (Width - 1));
+  end if;
+end procedure;
+
+// Shift the complete product by one source width. A narrow product fits in RAX.
+procedure HighProduct(F: Frame.Layout; Step: Machine.Instruction; Width: uint64);
+begin
+  Frame.LoadValue(F, X.Rcx, Step.Inputs[1]);
+  if Width < 64 then
+    Code.EmitBytes(F.State, [$48, $0f, $af, $c1, $48, $c1, $e8]);
+    Code.Emit(F.State, Width);
+  else
+    Code.EmitBytes(F.State, [$48, $f7]);
+    Code.Emit(
+      F.State, if Op.IsSignedInt(Step.InputStorage) then
+        $e9
+      else
+        $e1
+      end if
+    );
+    X.Move(F.State, X.Rax, X.Rdx);
+  end if;
+end procedure;
+
+procedure ShiftWord(F: Frame.Layout; Step: Machine.Instruction; Width: uint64);
+begin
+  const Mode: uint64 := case Step.Aux0 of
+    when Word.ShiftLeft: $e0;
+    when Word.ShiftRight: $e8;
+    else $f8;
+  end case;
+  const Distance: int64 := Step.Inputs[1];
+  if F.Constant[Distance] then
+    Code.EmitBytes(F.State, [$48, $c1]);
+    Code.Emit(F.State, Mode);
+    Code.Emit(F.State, F.ConstantBits[Distance] and (Width - 1));
+  else
+    Frame.LoadValue(F, X.Rcx, Distance);
+    if Width < 64 then
+      Code.EmitBytes(F.State, [$83, $e1]);
+      Code.Emit(F.State, Width - 1);
+    end if;
+
+    Code.EmitBytes(F.State, [$48, $d3]);
+    Code.Emit(F.State, Mode);
+  end if;
+end procedure;
+
+// Emit verified word instruction Step in F. Return false for an unknown operation.
+public function Emit(F: Frame.Layout; Step: Machine.Instruction): boolean;
+requires Step.Inputs.Length() >= 1;
+begin
+  const TypeId: uint64 := Step.InputStorage;
+  const Width: uint64 := Word.Width(TypeId);
+  const Register: uint64 := if (Width = 64) and (Step.Aux0 in [Word.Add, Word.Subtract]) then
+    Operands.BinaryTarget(F, Step)
+  else
+    X.Rax
+  end if;
+  Frame.LoadValue(F, Register, Step.Inputs[0]);
+  const Count: boolean := (Step.Aux0 >= Word.CountOnes) and (Step.Aux0 <= Word.TrailingZeros);
+  if (Count or (Step.Aux0 = Word.ShiftRight)) and Op.IsSignedInt(TypeId) then
+    Integer.Normalize(F.State, Op.TypeUInt8 + (TypeId - Op.TypeInt8));
+  end if;
+
+  case Step.Aux0 of
+    when Word.Add:
+      Operands.Combine(F, Operands.Add, Register, Step.Inputs[1]);
+    when Word.Subtract:
+      Operands.Combine(F, Operands.Subtract, Register, Step.Inputs[1]);
+    when Word.Multiply:
+      Frame.LoadValue(F, X.Rcx, Step.Inputs[1]);
+      Code.EmitBytes(F.State, [$48, $0f, $af, $c1]);
+    when Word.MultiplyHigh:
+      HighProduct(F, Step, Width);
+    when Word.ShiftLeft, Word.ShiftRight, Word.ArithmeticRight:
+      ShiftWord(F, Step, Width);
+    when Word.RotateLeft, Word.RotateRight:
+      Rotate(F, Step, Width);
+    when Word.SwapBytes, Word.Reverse:
+      if Step.Aux0 = Word.Reverse then
+        SwapGroups(F.State, $5555555555555555, 1);
+        SwapGroups(F.State, $3333333333333333, 2);
+        SwapGroups(F.State, $0f0f0f0f0f0f0f0f, 4);
+      end if;
+
+      SwapBytes(F.State, Width);
+    when Word.LeadingZeros, Word.TrailingZeros, Word.BitLength:
+      Scan(F.State, Step.Aux0, Width);
+    when Word.CountOnes:
+      Population(F.State);
+    else
+      return false;
+  end case;
+
+  if Register <> X.Rax then
+    return true;
+  end if;
+
+  if not Count then
+    Integer.Normalize(F.State, TypeId);
+  end if;
+
+  Frame.SaveValue(F, Step.Destination);
+  return true;
+end function;
+
+end unit;
+

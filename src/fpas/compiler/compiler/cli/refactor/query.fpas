@@ -71,7 +71,10 @@ begin
     return true;
   end if;
 
-  return Paths.Extension(Path, Paths.NativeStyle()) in ['.fpas', '.fpasproj', '.workspace'];
+  return Paths.Extension(
+    Path,
+    Paths.NativeStyle()
+  ) in ['.fpas', '.fpasm', '.fpasproj', '.workspace'];
 end function;
 
 function CandidateFields(World: Model.WorkspaceSemantics; Rows: Symbols.NamePage): string;

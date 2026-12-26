@@ -25,6 +25,19 @@ Scale the magnitude by two divided by 4800. A unit sinusoid at that frequency gi
 
 Use the same inputs to compare future filters. Check both the amplitude of the wanted tone and the suppression of the image.
 
+## Measure integer input and saturation
+
+Run `.temp-data/mix --pcm` to time only the three conversion cases.
+The `pcm16=4096` row times `Clip.Decode` with an in-memory mono WAV at 48000 Hz.
+Each group of four signed 16-bit samples decodes to -1, 0.25, 0.75 and -0.25.
+The benchmark checks the sample count and the last group outside the timed interval.
+
+The next two rows use the same clip and time `Render` for 256 stereo frames.
+At gain 1 the mixer clips no samples. At gain 2 it clips 256 samples per block.
+The benchmark checks both channels, the clipping count and starvation after each call.
+All three rows use the same warmup and trial counts as the other mixer cases.
+See the [comparison of PCM decoders and limiters](../../program-structure/compiler/fpasm-benchmarks.md#pcm-conversion-and-clipping).
+
 ## Measure block time
 
 Run 16 warm-up blocks and 301 measured blocks for each row.
@@ -38,7 +51,8 @@ Each block contains 256 output frames at 48000 Hz.
 The effects use 16 playback speeds. The program checks the active count, starvation and clipping for each block.
 It sums the left samples at frame 10 across measured blocks for a repeatability check.
 Compare `median_ns`, `p99_ns` and `max_ns` in nanoseconds.
-`over` counts blocks taking more than 5333333 ns, the duration of one block rounded down.
+`over` counts calls taking more than 5333333 ns, the duration of one render block rounded down.
+The duration of a render block is not a deadline for decoding an entire WAV.
 This count measures offline work. Device underruns require a separate playback test.
 
 ## Measure playback

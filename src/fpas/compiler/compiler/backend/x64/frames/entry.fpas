@@ -375,6 +375,10 @@ begin
     );
   end for;
 
+  if F.SavedVectors > 0 then
+    Frame.PreserveVectors(F, true);
+  end if;
+
   if F.Runtime then
     LoadRuntimeParameters(F, Parameters);
   elsif F.Inline then

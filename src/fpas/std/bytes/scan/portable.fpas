@@ -1,0 +1,27 @@
+// [Documentation](../../../../../docs/pascal/std/bytes/scan.md)
+
+unit Std.Bytes.Scan.Portable;
+
+// Return the first index at or after Start in Data that matches First or Second.
+// Return Data.Length() if no byte matches or Start is past the end.
+public function UntilEither(
+  Data: array of uint8;
+  Start: uint64;
+  First: uint8;
+  Second: uint8
+): int64;
+ensures (Index: int64): (Index >= 0) and (Index <= Data.Length());
+begin
+  if Start < cast Data.Length() as uint64 then
+    for I: int64 := cast Start as int64 to Data.Length() - 1 do
+      if (Data[I] = First) or (Data[I] = Second) then
+        return I;
+      end if;
+    end for;
+  end if;
+
+  return Data.Length();
+end function;
+
+end unit;
+

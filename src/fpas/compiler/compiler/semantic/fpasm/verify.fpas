@@ -1,0 +1,230 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Verify;
+
+uses Compiler.Semantic.Fpasm.Calls as Calls;
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Fpasm.Dominance as Dominance;
+uses Compiler.Semantic.Fpasm.Operands as Operands;
+uses Compiler.Semantic.Fpasm.Signatures as Signatures;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure Edge(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Operands.Site;
+  Id: int64
+);
+begin
+  const Target: Nodes.Node := Model.NodeAt(Item, Id);
+  const Block: int64 := Here.Graph.Blocks[Here.Graph.Labels[Target.Name]];
+  var Formal: int64 := Model.NodeAt(Item, Block).FirstChild;
+  var Arg: int64 := Target.FirstChild;
+  while (Formal >= 0) and (Model.NodeAt(Item, Formal).Tag = Nodes.Kind.KernelRegister) do
+    if Arg < 0 then
+      Operands.Arity(var Item, Target);
+      return;
+    end if;
+    const Param: Nodes.Node := Model.NodeAt(Item, Formal);
+    Operands.Value(var State, var Item, Here, Arg, Param.Modifier);
+    Formal := Param.NextSibling;
+    Arg := Model.NodeAt(Item, Arg).NextSibling;
+  end while;
+
+  if Arg >= 0 then
+    Operands.Arity(var Item, Target);
+  end if;
+end procedure;
+
+procedure Terminator(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Operands.Site;
+  Step: Nodes.Node;
+  Input: int64
+);
+begin
+  Operands.Destination(var Item, Step, '');
+  case Step.Name of
+    when 'return':
+      if ((Input < 0) <> (Here.ResultName = ''))
+        or ((Input >= 0) and (Model.NodeAt(Item, Input).NextSibling >= 0))
+      then
+        Operands.Arity(var Item, Step);
+      elsif Input >= 0 then
+        Operands.Value(var State, var Item, Here, Input, Here.ResultName);
+      end if;
+    when 'trap':
+      if (Input < 0) or (Model.NodeAt(Item, Input).NextSibling >= 0) then
+        Operands.Arity(var Item, Step);
+        return;
+      end if;
+      const Message: Nodes.Node := Model.NodeAt(Item, Input);
+      if (Message.Tag <> Nodes.Kind.KernelLiteral) or (Item.Source.Document.Tokens[
+        Message.StartByte
+      ] <> 39)
+        or not Lexeme.ScanText(
+        Item.Source.Document.Tokens,
+        Item.Source.Document.Path,
+        Message.StartByte,
+        true
+      ).SingleQuoted
+      then
+        Model.Problem(
+          var Item,
+          Model.NameRange(Message),
+          Codes.KernelOperand,
+          'Use one quoted literal after trap.'
+        );
+      end if;
+    when 'jump':
+      Edge(var State, var Item, Here, Input);
+    when 'branch':
+      Operands.Value(var State, var Item, Here, Input, 'boolean');
+      const Yes: int64 := Model.NodeAt(Item, Input).NextSibling;
+      const No: int64 := Model.NodeAt(Item, Yes).NextSibling;
+      Edge(var State, var Item, Here, Yes);
+      Edge(var State, var Item, Here, No);
+    else
+      null;
+  end case;
+end procedure;
+
+procedure Instruction(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Operands.Site
+);
+begin
+  const Step: Nodes.Node := Model.NodeAt(Item, Here.Step);
+  var Input: int64 := Catalog.FirstInput(Item.Source.Tree.Nodes, Step);
+  if Step.Name in ['jump', 'branch', 'return', 'trap', 'call'] then
+    if Step.Modifier <> '' then
+      Model.Problem(
+        var Item,
+        Model.NameRange(Step),
+        Codes.KernelOperand,
+        'Unexpected type argument.'
+      );
+    elsif Step.Name = 'call' then
+      Calls.Check(var State, var Item, Here, Input);
+    else
+      Terminator(var State, var Item, Here, Step, Input);
+    end if;
+
+    return;
+  end if;
+
+  const Spec: Catalog.Signature := Catalog.Lookup(Step);
+  if not Spec.Known then
+    Model.Problem(
+      var Item, Model.NameRange(Step), Codes.KernelOperand,
+      'Unsupported FPASM operation or type argument: ' + Step.Name
+    );
+    return;
+  end if;
+
+  Operands.Destination(var Item, Step, Spec.Output);
+  if Spec.Element <> '' then
+    if Input < 0 then
+      Operands.Arity(var Item, Step);
+      return;
+    end if;
+
+    Operands.Span(State, var Item, Here, Input, Spec.Element, Spec.Writes, false);
+    if Spec.Writes then
+      Item.HostEffects := Item.HostEffects + [
+        Model.EffectUse(
+          Owner := Here.Owner,
+          Site := Model.NameRange(Step),
+          Restriction := 'span store'
+        )
+      ];
+    end if;
+
+    Input := Model.NodeAt(Item, Input).NextSibling;
+  end if;
+
+  for Expected: string in Spec.Inputs do
+    if Input < 0 then
+      Operands.Arity(var Item, Step);
+      return;
+    end if;
+
+    if (Step.Name = 'const') and (Model.NodeAt(Item, Input).Tag <> Nodes.Kind.KernelLiteral) then
+      Model.Problem(var Item, Model.NameRange(Step), Codes.KernelOperand, 'const takes a literal.');
+      return;
+    end if;
+
+    Operands.Value(var State, var Item, Here, Input, Expected);
+    Input := Model.NodeAt(Item, Input).NextSibling;
+  end for;
+
+  if Input >= 0 then
+    Operands.Arity(var Item, Step);
+  end if;
+end procedure;
+
+procedure Routine(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  const Callable: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  const Body: Nodes.Node := Model.NodeAt(Item, Model.NodeAt(Item, Entry.NodeId).LastChild);
+  const Graph: Dominance.Graph := Dominance.Analyze(var Item, Body, Callable.ParameterNames);
+  if Item.Problems.Length() > 0 then
+    return;
+  end if;
+  var Here: Operands.Site := Operands.Site(
+    Owner := Entry.Id, ResultName := Signatures.ResultName(State, Entry), Graph := Graph
+  );
+  for Param: int64 in Entry.Parameters do
+    Here.Params[Model.SymbolAt(State, Param).Name] := Signatures.Parameter(State, Param);
+  end for;
+
+  for Block: int64 := 0 to Graph.Blocks.Length() - 1 do
+    Here.Block := Block;
+    var Id: int64 := Model.NodeAt(Item, Graph.Blocks[Block]).FirstChild;
+    while Id >= 0 do
+      const Step: Nodes.Node := Model.NodeAt(Item, Id);
+      if Step.Tag = Nodes.Kind.KernelStep then
+        Here.Step := Id;
+        Instruction(var State, var Item, Here);
+      end if;
+
+      Id := Step.NextSibling;
+    end while;
+  end for;
+end procedure;
+
+// Verify the complete kernel unit Item in State. Record checked literals, call edges and effects.
+public procedure Check(var State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
+begin
+  if Item.Problems.Length() = 0 then
+    Signatures.Check(State, var Item);
+  end if;
+
+  if Item.Problems.Length() = 0 then
+    const Top: dict of string to int64 := Item.TopLevel;
+    for Name: string in Top do
+      const Entry: Model.Symbol := Model.SymbolAt(State, Top[Name]);
+      Routine(var State, var Item, Entry);
+      if Item.Problems.Length() > 0 then
+        break;
+      end if;
+    end for;
+  end if;
+
+  Model.FlushBuffers(var Item);
+  Item.Checks := Item.Checks + 1;
+  Item.Checked := true;
+end procedure;
+
+end unit;
+

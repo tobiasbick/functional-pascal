@@ -1,0 +1,65 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.X64;
+
+// Write stereo samples from Sum to Data. Use Flat for constant gain or the gain in Gains
+// for each frame. Clamp before rounding to float32. Return the number of clipped channels.
+public function Limit(
+  Sum: array of float64;
+  Gains: array of float64;
+  Flat: float64;
+  var Data: array of float32
+): int64;
+begin
+  block entry:
+    %count: uint64 := span.len Data
+    %levels: uint64 := span.len Gains
+    %fixed: boolean := u64.eq %levels, 0
+    jump test(0, 0)
+
+  block test(%i: uint64, %clips: int64):
+    %more: boolean := u64.ult %i, %count
+    branch %more, gain, done
+
+  block gain:
+    branch %fixed, mix(Flat), ramp
+
+  block ramp:
+    %frame: uint64 := u64.shr %i, 1
+    %level: float64 := span.load<float64> Gains, %frame
+    jump mix(%level)
+
+  block mix(%scale: float64):
+    %value: float64 := span.load<float64> Sum, %i
+    %sample: float64 := f64.mul %value, %scale
+    // The unsigned bit pattern of the magnitude increases with the absolute value.
+    %bits: uint64 := f64.bits_to_u64 %sample
+    %magnitude: uint64 := u64.and %bits, $7FFFFFFFFFFFFFFF
+    %outside: boolean := u64.ugt %magnitude, $3FF0000000000000
+    branch %outside, limit, ordinary
+
+  block limit:
+    %invalid: boolean := u64.uge %magnitude, $7FF0000000000000
+    branch %invalid, ordinary, clip
+
+  block clip:
+    %negative: boolean := u64.uge %bits, $8000000000000000
+    %bound: float32 := select<float32> %negative, -1.0, 1.0
+    %plus: int64 := i64.add %clips, 1
+    jump store(%bound, %plus)
+
+  block ordinary:
+    %rounded: float32 := f32.cast_f64 %sample
+    jump store(%rounded, %clips)
+
+  block store(%result: float32, %total: int64):
+    span.store<float32> Data, %i, %result
+    %next: uint64 := u64.add %i, 1
+    jump test(%next, %total)
+
+  block done:
+    return %clips
+end function;
+
+end unit;
+

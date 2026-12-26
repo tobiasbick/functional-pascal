@@ -1,0 +1,116 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+program Chunks;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+
+uses Timer as Timer;
+
+var Report: string := 'bytes,chunks,trial,ns'#10;
+
+function Part(Offset: int64; Size: int64): array of uint8;
+begin
+  return array.Generate(
+    Size,
+    function(I: int64): uint8 begin
+      return cast ((I + Offset) mod 251) as uint8;
+    end function
+  );
+end function;
+
+function Split(Size: int64; Width: int64): array of array of uint8;
+begin
+  var Parts: array of array of uint8 := [];
+  var Offset: int64 := 0;
+  while Offset < Size do
+    const Count: int64 := if Width < Size - Offset then
+      Width
+    else
+      Size - Offset
+    end if;
+    Parts := Parts + [Part(Offset, Count)];
+    Offset := Offset + Count;
+  end while;
+
+  return Parts;
+end function;
+
+// Match the local buffer and both short paths in Compiler.Source.Wire.Stream.
+function Join(Parts: array of array of uint8): array of uint8;
+begin
+  if Parts.Length() = 0 then
+    return [];
+  end if;
+
+  if Parts.Length() = 1 then
+    return Parts[0];
+  end if;
+
+  var Total: int64 := 0;
+  for Bytes: array of uint8 in Parts do
+    Total := Total + Bytes.Length();
+  end for;
+
+  var Data: array of uint8 := array.CreateFilled(Total, cast 0 as uint8);
+  var Offset: int64 := 0;
+  for Bytes: array of uint8 in Parts do
+    for I: int64 := 0 to Bytes.Length() - 1 do
+      Data[Offset + I] := Bytes[I];
+    end for;
+
+    Offset := Offset + Bytes.Length();
+  end for;
+
+  return Data;
+end function;
+
+procedure Run(Size: int64; Width: int64; Trials: int64);
+begin
+  const Parts: array of array of uint8 := Split(Size, Width);
+  const Reference: array of uint8 := Part(0, Size);
+  // A single chunk can return within one clock tick on Windows.
+  const Batch: int64 := if (Trials > 0) and (Parts.Length() = 1) then
+    1024
+  else
+    1
+  end if;
+  for Trial: int64 := 0 to Trials do
+    const Start: uint64 := Timer.Now();
+    var Data: array of uint8 := Join(Parts);
+    for I: int64 := 2 to Batch do
+      Data := Join(Parts);
+    end for;
+    const Elapsed: uint64 := (Timer.Now() - Start) div cast Batch as uint64;
+    if Data <> Reference then
+      panic('Chunk mismatch');
+    end if;
+
+    if Trial > 0 then
+      Report := Report + $"{Size},{Parts.Length()},{Trial},{Elapsed}" + #10;
+    end if;
+  end for;
+end procedure;
+
+begin
+  Run(0, 1, 0);
+  Run(1, 1, 0);
+  for Size: int64 in [4095, 4096, 4097] do
+    Run(Size, 4096, 0);
+    Run(Size, 127, 0);
+  end for;
+
+  const Args: array of string := Process.Arguments();
+  if Args.Length() > 0 then
+    for Size: int64 in [8192, 16384, 32768, 65536, 131072] do
+      Run(Size, Size, 7);
+      Run(Size, Size div 2 + 1, 7);
+      Run(Size, 257, 7);
+    end for;
+
+    discard Fs.WriteBytes(Args[0], Report.ToUtf8Bytes()).Unwrap();
+  end if;
+end;
+
+end program;
+

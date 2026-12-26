@@ -20,7 +20,9 @@ and `None` on overflow or underflow. For example, with `A: uint8` equal to 255
 and `B: uint8` equal to 1, `Integer.WrappingAdd(A, B)` returns 0 and
 `Integer.CheckedAdd(A, B)` returns `None`. Ordinary `A + B` still fails with `FP5101`.
 
-See the [boundary tests for all ten types](../../../../tests/fpas/compiler/integer_overflow.fpas).
+For widths up to 64 bits, a release build can use a [native word operation](../../program-structure/compiler/native-backend.md#scalar-ssa) for each wrapping routine.
+The portable implementation covers 128-bit values and builds without the optimization.
+See the [boundary tests for all ten types](../../../../tests/fpas/compiler/integer_overflow.fpas) and the [benchmark comparison](../../program-structure/compiler/fpasm-benchmarks.md).
 
 ## Other integer operations
 

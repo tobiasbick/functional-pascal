@@ -410,123 +410,33 @@ begin
   );
 end procedure;
 
-@Test.Fact
-procedure ProfilesRuntimeAndLibraryCasesWithStableChecksums();
+// Keep the build and profile work of each group within the suite's per-test timeout.
+procedure CheckProfiles(Groups: array of string; Expected: dict of string to string; Save: boolean);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Runner: string := BuildRunner(Work.Directory);
-  const Run: Harness.Execution := RunBench(
-    Runner, Harness.Repository(),
-    [
-      '--only',
-      'unicode',
-      '--only',
-      'tui',
-      '--only',
-      'regex',
-      '--only',
-      'dict-remove',
-      '--only',
-      'owned-append',
-      '--only',
-      'gzip',
-      '--only',
-      'pipes',
-      '--only',
-      'search',
-      '--only',
-      'returns',
-      '--only',
-      'membership',
-      '--only',
-      'arrays',
-      '--only',
-      'dictionary',
-      '--only',
-      'schema',
-      '--only',
-      'heap',
-      '--only',
-      'lifetimes',
-      '--only',
-      'lifetimes-serial',
-      '--quick',
-      '--iterations',
-      '1',
-      '--warmup',
-      '0',
-      '--report',
-      'json'
-    ], 0
-  );
+  const SavedDir: string := Harness.Join(Work.Directory, 'profiles');
+  var Args: array of string := [
+    '--quick',
+    '--iterations',
+    '1',
+    '--warmup',
+    '0',
+    '--report',
+    'json'
+  ];
+  for Group: string in Groups do
+    Args := Args + ['--only', Group];
+  end for;
+
+  if Save then
+    Args := Args + ['--save-profiles', SavedDir];
+  end if;
+
+  const Run: Harness.Execution := RunBench(Runner, Harness.Repository(), Args, 0);
   Assert.Equal('', Run.Diagnostic);
   const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
   const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
-  const Expected: dict of string to string := [
-    'unicode-ascii': '1858',
-    'unicode-mixed': '1766',
-    'utf8-ascii': '106496',
-    'utf8-mixed': '98304',
-    'unicode-category': '19509477',
-    'tui': '162',
-    'tui-clip': '14',
-    'tui-encode': '675288',
-    'regex': '61376',
-    'regex-miss': '2048',
-    'dict-remove': '537920',
-    'owned-append': '349504',
-    'gzip-encode': '218',
-    'gzip-decode': '14848',
-    'gzip-stream': '69632',
-    'pipes': '8587720',
-    'byte-search': '262656',
-    'string-search': '8256',
-    'string-index': '126976',
-    'string-periodic': '3',
-    'string-replace': '16384',
-    'string-trim': '4194304',
-    'returns': '962500',
-    'membership-enum': '1700',
-    'membership-int': '1700',
-    'array-sort': '357912576',
-    'array-sorted': '357912576',
-    'array-filter': '67543040',
-    'array-same': '2688',
-    'array-parallel': '283070272512',
-    'dict-keys': '178954240',
-    'dict-values': '196849664',
-    'dict-paired': '36992',
-    'dict-same': '1040',
-    'dict-versions': '15520',
-    'schema': '36',
-    'schema-unique': '16',
-    'heap': '5470896',
-    'unique-local-4k': '2080',
-    'unique-local-8k': '2080',
-    'unique-expired-4k': '2080',
-    'unique-expired-8k': '2080',
-    'unique-live-4k': '2080',
-    'unique-live-8k': '2080',
-    'shared-ancestor': '2080',
-    'reuse-record': '64',
-    'reuse-array': '67',
-    'map-list': '44',
-    'map-tree': '44',
-    'read-wide': '2112',
-    'release-list': '65792',
-    'release-wide': '65792',
-    'release-repeated': '131072',
-    'traffic-shared-1': '2080',
-    'traffic-shared-4': '2080',
-    'traffic-fresh-1': '2080',
-    'traffic-fresh-4': '2080',
-    'queue-cycles': '16',
-    'weak-promotion': '64',
-    'mvu-headless': '2080',
-    'serial-read-wide': '2112',
-    'serial-release-wide': '65792',
-    'serial-mvu-headless': '2080'
-  ];
   Assert.Equal(Expected.Length(), Rows.Length());
   var Index: int64 := 0;
   for Name: string in Expected do
@@ -545,80 +455,160 @@ begin
     Assert.IsTrue(BoolField(Doc, Row, 'profiled'));
     Assert.IsTrue(IntField(Doc, Row, 'peakHeapBytes') > 0);
     Assert.IsTrue(IntField(Doc, Row, 'peakResidentBytes') > 0);
-    Assert.IsTrue(IntField(Doc, Row, 'nativeAllocations') > 0);
-    Assert.IsTrue(IntField(Doc, Row, 'nativeAllocatedBytes') > 0);
+    if Save then
+      Assert.IsTrue(IntField(Doc, Row, 'liveHeapBytes') >= 0);
+      Assert.IsTrue(IntField(Doc, Row, 'nativeFrees') >= 0);
+      Assert.IsTrue(IntField(Doc, Row, 'liveNativeBytes') >= 0);
+      Assert.IsTrue(IntField(Doc, Row, 'peakNativeBytes') >= 0);
+      Assert.IsTrue(Fs.Exists(Harness.Join(SavedDir, Name + '.json')).Unwrap());
+    else
+      Assert.IsTrue(IntField(Doc, Row, 'nativeAllocations') > 0);
+      Assert.IsTrue(IntField(Doc, Row, 'nativeAllocatedBytes') > 0);
+    end if;
+
     Index := Index + 1;
   end for;
 end procedure;
 
 @Test.Fact
+procedure ProfilesTextCollectionsAndPipes();
+begin
+  CheckProfiles(
+    ['unicode', 'tui', 'regex', 'dict-remove', 'owned-append', 'gzip', 'pipes', 'search'],
+    [
+      'unicode-ascii': '1858',
+      'unicode-mixed': '1766',
+      'utf8-ascii': '106496',
+      'utf8-mixed': '98304',
+      'unicode-category': '19509477',
+      'tui': '162',
+      'tui-clip': '14',
+      'tui-encode': '675288',
+      'regex': '61376',
+      'regex-miss': '2048',
+      'dict-remove': '537920',
+      'owned-append': '349504',
+      'gzip-encode': '218',
+      'gzip-decode': '14848',
+      'gzip-stream': '69632',
+      'pipes': '8587720',
+      'byte-search': '262656',
+      'string-search': '8256',
+      'string-index': '126976',
+      'string-periodic': '3',
+      'string-replace': '16384',
+      'string-trim': '4194304'
+    ],
+    false
+  );
+end procedure;
+
+@Test.Fact
+procedure ProfilesRuntimeCasesWithStableChecksums();
+begin
+  CheckProfiles(
+    [
+      'returns',
+      'membership',
+      'arrays',
+      'dictionary',
+      'schema',
+      'heap',
+      'lifetimes',
+      'lifetimes-serial'
+    ],
+    [
+      'returns': '962500',
+      'membership-enum': '1700',
+      'membership-int': '1700',
+      'array-sort': '357912576',
+      'array-sorted': '357912576',
+      'array-filter': '67543040',
+      'array-same': '2688',
+      'array-parallel': '283070272512',
+      'dict-keys': '178954240',
+      'dict-values': '196849664',
+      'dict-paired': '36992',
+      'dict-same': '1040',
+      'dict-versions': '15520',
+      'schema': '36',
+      'schema-unique': '16',
+      'heap': '5470896',
+      'unique-local-4k': '2080',
+      'unique-local-8k': '2080',
+      'unique-expired-4k': '2080',
+      'unique-expired-8k': '2080',
+      'unique-live-4k': '2080',
+      'unique-live-8k': '2080',
+      'shared-ancestor': '2080',
+      'reuse-record': '64',
+      'reuse-array': '67',
+      'map-list': '44',
+      'map-tree': '44',
+      'read-wide': '2112',
+      'release-list': '65792',
+      'release-wide': '65792',
+      'release-repeated': '131072',
+      'traffic-shared-1': '2080',
+      'traffic-shared-4': '2080',
+      'traffic-fresh-1': '2080',
+      'traffic-fresh-4': '2080',
+      'queue-cycles': '16',
+      'weak-promotion': '64',
+      'mvu-headless': '2080',
+      'serial-read-wide': '2112',
+      'serial-release-wide': '65792',
+      'serial-mvu-headless': '2080'
+    ],
+    false
+  );
+end procedure;
+
+@Test.Fact
 procedure ProfilesAddedStdCasesAndSavesProfiles();
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Runner: string := BuildRunner(Work.Directory);
-  const SavedDir: string := Harness.Join(Work.Directory, 'profiles');
-  const Run: Harness.Execution := RunBench(
-    Runner, Harness.Repository(),
+  CheckProfiles(
+    ['crypto', 'encoding', 'math', 'time', 'images', 'audio-codecs', 'net'],
     [
-      '--only',
-      'crypto',
-      '--only',
-      'encoding',
-      '--only',
-      'math',
-      '--only',
-      'time',
-      '--only',
-      'images',
-      '--only',
-      'audio-codecs',
-      '--only',
-      'net',
-      '--quick',
-      '--iterations',
-      '1',
-      '--warmup',
-      '0',
-      '--save-profiles',
-      SavedDir,
-      '--report',
-      'json'
-    ], 0
+      'crypto': '4191',
+      'encoding': '44596',
+      'math': '33760',
+      'time': '570145',
+      'png-decode': '4338',
+      'png-none': '4366',
+      'png-up': '4366',
+      'png-average': '3924',
+      'png-paeth': '4338',
+      'jpeg-decode': '5467',
+      'wav-decode': '40767',
+      'flac-decode': '28800',
+      'mp3-decode': '27648',
+      'net': '6168',
+      'net-sse': '1024',
+      'net-multipart': '1968'
+    ],
+    true
   );
-  Assert.Equal('', Run.Diagnostic);
-  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
-  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
-  const Expected: dict of string to string := [
-    'crypto': '4191',
-    'encoding': '44596',
-    'math': '33760',
-    'time': '570145',
-    'png-decode': '4338',
-    'jpeg-decode': '5467',
-    'wav-decode': '40767',
-    'flac-decode': '28800',
-    'mp3-decode': '27648',
-    'net': '6168',
-    'net-sse': '1024',
-    'net-multipart': '1968'
-  ];
-  Assert.Equal(Expected.Length(), Rows.Length());
-  var Index: int64 := 0;
-  for Name: string in Expected do
-    const Row: int64 := Rows[Index];
-    Assert.Equal(Name, StringField(Doc, Row, 'name'));
-    Assert.Equal(Expected[Name], StringField(Doc, Row, 'checksum'));
-    Assert.IsTrue(BoolField(Doc, Row, 'profiled'));
-    Assert.IsTrue(IntField(Doc, Row, 'peakHeapBytes') > 0);
-    Assert.IsTrue(IntField(Doc, Row, 'liveHeapBytes') >= 0);
-    Assert.IsTrue(IntField(Doc, Row, 'peakResidentBytes') > 0);
-    Assert.IsTrue(IntField(Doc, Row, 'nativeFrees') >= 0);
-    Assert.IsTrue(IntField(Doc, Row, 'liveNativeBytes') >= 0);
-    Assert.IsTrue(IntField(Doc, Row, 'peakNativeBytes') >= 0);
-    const ProfilePath: string := Harness.Join(SavedDir, Name + '.json');
-    Assert.IsTrue(Fs.Exists(ProfilePath).Unwrap());
-    Index := Index + 1;
-  end for;
+end procedure;
+
+@Test.Fact
+procedure ProfilesFpasmAndLineInput();
+begin
+  CheckProfiles(
+    ['fpasm', 'casts', 'lines'],
+    [
+      'fpasm-portable': '1048448',
+      'fpasm-scalar': '1048448',
+      'fpasm-sse2': '1048448',
+      'casts-fpas': '12288',
+      'casts-fpasm': '12288',
+      'casts-wide-fpas': '536870912',
+      'casts-wide-fpasm': '536870912',
+      'lines-short': '245760',
+      'lines-long': '262016'
+    ],
+    true
+  );
 end procedure;
 
 @Test.Fact

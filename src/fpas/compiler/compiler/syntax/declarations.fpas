@@ -3,8 +3,10 @@
 unit Compiler.Syntax.Declarations;
 
 uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Units.Names as Names;
 uses Compiler.Syntax.Cursor as Cursor;
 uses Compiler.Syntax.Expressions as Expr;
+uses Compiler.Syntax.Fpasm.Parser as Kernel;
 uses Compiler.Syntax.Links as Links;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Statements as Statements;
@@ -224,7 +226,11 @@ begin
     const HeaderPast: int64 := Cursor.Past(Input);
     Links.SetSignaturePast(Input.Edges, Id, HeaderPast);
     Contracts(var Input, Id);
-    const Child: int64 := Body(var Input, Form);
+    const Child: int64 := if Names.IsKernel(Input.Document.Path) then
+      Kernel.Body(var Input, Form)
+    else
+      Body(var Input, Form)
+    end if;
     Links.Attach(Input.Edges, Id, Child);
   end if;
 

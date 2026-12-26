@@ -5,7 +5,16 @@ Debug builds keep scalar instructions for every floating-point operation.
 
 ## Inline scalar `float32` and `float64`
 
-The [binary floating-point encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) emits inline SSE2 instructions for `float64` and `float32` arithmetic (`+`, `-`, `*`, `/`, unary negation), comparisons (`UCOMISD`, `UCOMISS`), and integer-to-`float32` conversions (`CVTSI2SS`).
+The [binary floating-point encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) emits inline SSE2 instructions for `float64` and `float32` arithmetic and comparisons.
+The [conversion encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/conversions.fpas) handles integers through 64 bits and both float types.
+It uses `CVTSI2SS` or `CVTSI2SD` to round directly to the target width.
+It clears XMM0 before the conversion so that the upper lanes do not depend on the previous result.
+FPAS and [FPASM](fpasm.md#checked-numeric-conversions) share this path.
+FPASM checks nonfinite arithmetic results at the boundary and uses ordered comparisons for all six predicates.
+For unsigned values above the signed limit, it halves the input and preserves discarded bits for rounding.
+It doubles the rounded result exactly.
+For an integer target, it converts back to binary64 and compares with the input before it checks the target range.
+This rejects fractions, NaN and infinity and accepts the minimum signed 64-bit integer.
 Nonfinite results jump to cold failure stubs that report `FP5101` at the exact source line.
 `Op.FloatSqrt` emits `SQRTSD` and traps nonfinite results through the `FP5206` domain stub. `Op.FloatAbs` clears the sign bit with `BTR`.
 When an executable has no reachable foreign C calls, C callbacks, custom runtime entries, or relocatable object output, the encoder relies on the startup `MXCSR`.
@@ -49,6 +58,9 @@ Set the optional `FPAS_SIMD` environment variable in [process initialization](..
 | Unset (default) | Automatic: AVX2 when CPU and OS support it, otherwise SSE2 |
 | `sse2` | Force 128-bit SSE2 vector loops (2× `float64` or 4× `float32`) |
 | `scalar` | Bypass vectorized loops and execute the scalar loop |
+
+This setting only controls automatic loop vectorization.
+Explicit [FPASM byte vectors](fpasm.md#byte-vectors) use the SSE2 instructions available on both x86-64 targets.
 
 ## Verification
 

@@ -1,0 +1,86 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Conversions;
+
+// Convert binary64 Bits to binary32 with one rounding and return the resulting bits.
+public function Narrow(Bits: uint64): uint32;
+begin
+  block entry:
+    %x: float64 := u64.bits_to_f64 Bits
+    %y: float32 := f32.cast_f64 %x
+    %bits32: uint32 := f32.bits_to_u32 %y
+    return %bits32
+end function;
+
+// Convert binary32 Bits to binary64 and return the resulting bits.
+public function Widen(Bits: uint32): uint64;
+begin
+  block entry:
+    %x: float32 := u32.bits_to_f32 Bits
+    %y: float64 := f64.cast_f32 %x
+    %bits64: uint64 := f64.bits_to_u64 %y
+    return %bits64
+end function;
+
+// Return the binary32 encoding of unsigned Value.
+public function Single(Value: uint64): uint32;
+begin
+  block entry:
+    %x: float32 := f32.cast_u64 Value
+    %bits: uint32 := f32.bits_to_u32 %x
+    return %bits
+end function;
+
+// Return the binary64 encoding of unsigned Value.
+public function Double(Value: uint64): uint64;
+begin
+  block entry:
+    %x: float64 := f64.cast_u64 Value
+    %bits: uint64 := f64.bits_to_u64 %x
+    return %bits
+end function;
+
+// Convert X to an exact signed integer.
+public function Signed(X: float64): int64;
+begin
+  block entry:
+    %value: int64 := i64.cast_f64 X
+    return %value
+end function;
+
+// Convert the binary64 value in Bits to an exact unsigned integer.
+public function Unsigned(Bits: uint64): uint64;
+begin
+  block entry:
+    %x: float64 := u64.bits_to_f64 Bits
+    %value: uint64 := u64.cast_f64 %x
+    return %value
+end function;
+
+// Convert X to a checked signed byte.
+public function Byte(X: float32): int8;
+begin
+  block entry:
+    %value: int8 := i8.cast_f32 X
+    return %value
+end function;
+
+// Convert X to a checked unsigned byte.
+public function Positive(X: int64): uint8;
+begin
+  block entry:
+    %value: uint8 := u8.cast_i64 X
+    return %value
+end function;
+
+// Check that an unused same-width cast of a nonfinite intermediate still fails.
+public procedure Identity(Bits: uint64);
+begin
+  block entry:
+    %x: float64 := u64.bits_to_f64 Bits
+    %unused: float64 := f64.cast_f64 %x
+    return
+end procedure;
+
+end unit;
+

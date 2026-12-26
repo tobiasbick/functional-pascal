@@ -4,6 +4,22 @@ unit Compiler.Source.Units.Names;
 
 uses Std.Text.Strings as Strings;
 
+// Return true for a typed low-level unit path.
+public function IsKernel(Path: string): boolean;
+begin
+  return Strings.EndsWith(Path, '.fpasm');
+end function;
+
+// Return the ordinary unit path that shares a source name with Path.
+public function OrdinaryPath(Path: string): string;
+begin
+  return if IsKernel(Path) then
+    Strings.Slice(Path, 0, Path.Length() - 1)
+  else
+    Path
+  end if;
+end function;
+
 // Report whether Name belongs to the reserved standard-library namespace.
 public function IsStandardUnit(Name: string): boolean;
 begin
@@ -47,7 +63,7 @@ end function;
 // separator or at its start. Accepts `/` and `\` as separators.
 public function MatchesPath(Name: string; Path: string; Standard: boolean): boolean;
 begin
-  const Normal: string := '/' + Strings.Replace(Path, '\', '/');
+  const Normal: string := '/' + Strings.Replace(OrdinaryPath(Path), '\', '/');
   return Strings.EndsWith(Normal, '/' + UnitPath(Name, Standard));
 end function;
 

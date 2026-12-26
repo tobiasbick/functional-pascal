@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-lines",
+  "kind": "program",
+  "entry": "lines.fpas",
+  "output": "../../../build/benchmarks/bench-lines"
+}

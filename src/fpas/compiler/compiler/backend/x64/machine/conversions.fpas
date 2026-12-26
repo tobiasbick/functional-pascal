@@ -1,0 +1,150 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.Conversions;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Floats as Floats;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Memory as Mem;
+
+// RAX holds a normalized integer. Convert directly to the target precision to avoid double rounding.
+procedure FromWord(State: Mem.Address; Source: uint64; Target: uint64);
+begin
+  const Prefix: uint8 := if Target = Op.TypeFloat64 then
+    $f2
+  else
+    $f3
+  end if;
+  Floats.BeginFloatEnvironment(State);
+  // CVTSI2Sx merges the upper lanes. Break the dependency on the previous accumulator.
+  Code.EmitBytes(State, [$0f, $57, $c0]);
+  if Source = Op.TypeUInt64 then
+    // For inputs >= 2^63, round the half with a sticky low bit and double it exactly.
+    // The low two bits can only contribute to the sticky bit in either target format.
+    Code.EmitBytes(State, [$48, $85, $c0, $79, 22]);
+    Code.EmitBytes(State, [$89, $c1, $83, $e1, 1, $48, $d1, $e8, $48, $09, $c8]);
+    Code.EmitBytes(State, [Prefix, $48, $0f, $2a, $c0, Prefix, $0f, $58, $c0, $eb, 5]);
+  end if;
+
+  Code.EmitBytes(State, [Prefix, $48, $0f, $2a, $c0]);
+  Floats.EndFloatEnvironment(State);
+end procedure;
+
+// Keep signed zero and subnormal results. Reject nonfinite results and nonzero inputs rounded to zero.
+procedure Narrow(State: Mem.Address);
+begin
+  X.VectorWord(State, 0, X.Rax, false);
+  Floats.BeginFloatEnvironment(State);
+  Code.EmitBytes(State, [$f2, $0f, $5a, $c0]);
+  Floats.EndFloatEnvironment(State);
+  // Compare twice the result bits to twice the bit pattern for +infinity, ignoring the sign.
+  Code.EmitBytes(State, [$66, $0f, $7e, $c1, $89, $ca, $d1, $e2, $81, $fa, 0, 0, 0, $ff]);
+  PcTable.TrapIf(State, $83, Code.NumericConversion);
+  Code.EmitBytes(State, [$85, $d2, $75, 9, $48, $d1, $e0]);
+  PcTable.TrapIf(State, $85, Code.NumericConversion);
+  Code.EmitBytes(State, [$89, $c8]);
+end procedure;
+
+// Convert the exact value in XMM0 through binary64. A binary32 input widens without rounding.
+// Compare with a round trip to distinguish an invalid CVTTSD2SI result from the valid value -2^63.
+procedure ToWord(State: Mem.Address; Source: uint64; Target: uint64);
+begin
+  const Trap: uint64 := if (Source = Op.TypeFloat64) and (Target = Op.TypeInt64) then
+    Code.FloatConversion
+  else
+    Code.NumericConversion
+  end if;
+  // XMM1 can hold a live scalar across this call-free operation.
+  X.VectorWord(State, 1, X.Rdx, false);
+  Floats.BeginFloatEnvironment(State);
+  if Source = Op.TypeFloat32 then
+    Code.EmitBytes(State, [$f3, $0f, $5a, $c0]);
+  end if;
+
+  if Target = Op.TypeUInt64 then
+    // Subtract 2^63 exactly in the upper half of the unsigned range. Record the high bit in RCX.
+    X.Immediate(State, X.Rcx, $43e0000000000000);
+    X.VectorWord(State, 1, X.Rcx, true);
+    Code.EmitBytes(State, [$31, $c9, $66, $0f, $2e, $c1, $72, 9]);
+    Code.EmitBytes(State, [$f2, $0f, $5c, $c1, $48, $0f, $ba, $e9, 63]);
+  end if;
+
+  Code.EmitBytes(State, [$f2, $48, $0f, $2c, $c0, $f2, $48, $0f, $2a, $c8, $66, $0f, $2e, $c1]);
+  Floats.EndFloatEnvironment(State);
+  X.VectorWord(State, 1, X.Rdx, true);
+  PcTable.TrapIf(State, $8a, Trap);
+  PcTable.TrapIf(State, $85, Trap);
+  if not Op.IsSignedInt(Target) then
+    Code.EmitBytes(State, [$48, $85, $c0]);
+    PcTable.TrapIf(State, $88, Trap);
+  end if;
+
+  if Target = Op.TypeUInt64 then
+    Code.EmitBytes(State, [$48, $09, $c8]);
+  elsif Target <> Op.TypeInt64 then
+    X.Move(State, X.Rcx, X.Rax);
+    Integer.Normalize(State, Target);
+    Code.EmitBytes(State, [$48, $39, $c8]);
+    PcTable.TrapIf(State, $85, Trap);
+  end if;
+end procedure;
+
+// Emit a conversion Step between unboxed numbers in F with at least one float.
+// Store binary64 directly. Leave all word results in RAX for the caller's subrange checks.
+public procedure Emit(F: Frame.Layout; Step: Machine.Instruction);
+requires Step.Form = Machine.Form.NumberConvert;
+requires Op.IsMachineNumber(Step.InputStorage) and Op.IsMachineNumber(Step.Storage);
+begin
+  const Source: uint64 := Step.InputStorage;
+  const Target: uint64 := Step.Storage;
+  const State: Mem.Address := F.State;
+  if Source = Op.TypeFloat64 then
+    Floats.Load64(F, Step.Inputs[0]);
+  else
+    Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+    if Source = Op.TypeFloat32 then
+      Code.EmitBytes(State, [$66, $0f, $6e, $c0]);
+    end if;
+  end if;
+
+  if Op.IsMachineInt(Source) then
+    FromWord(State, Source, Target);
+  elsif Op.IsMachineInt(Target) then
+    ToWord(State, Source, Target);
+    return;
+  elsif (Source = Op.TypeFloat64) and (Target = Op.TypeFloat32) then
+    Narrow(State);
+    return;
+  elsif Source = Op.TypeFloat32 then
+    if Step.Kind = Op.KernelConvert then
+      // An FPASM intermediate may contain NaN or infinity, even on a same-type cast.
+      Floats.CheckFiniteBits(State, false, Code.NumericConversion);
+    end if;
+
+    if Target = Op.TypeFloat64 then
+      Floats.BeginFloatEnvironment(State);
+      Code.EmitBytes(State, [$f3, $0f, $5a, $c0]);
+      Floats.EndFloatEnvironment(State);
+    end if;
+  end if;
+
+  if Target = Op.TypeFloat64 then
+    Floats.Finish64(
+      F, Step.Destination, if Source = Target then
+        Code.NumericConversion
+      else
+        0
+      end if
+    );
+  else
+    Code.EmitBytes(State, [$66, $0f, $7e, $c0]);
+  end if;
+end procedure;
+
+end unit;
+

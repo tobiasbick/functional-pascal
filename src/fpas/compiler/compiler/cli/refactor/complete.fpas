@@ -191,7 +191,7 @@ public procedure Execute(
 );
 begin
   const Extension: string := Paths.Extension(Context, Paths.NativeStyle());
-  const ValidContext: boolean := (Extension in ['.fpas', '.fpasproj', '.workspace'])
+  const ValidContext: boolean := (Extension in ['.fpas', '.fpasm', '.fpasproj', '.workspace'])
     or ((StdinBytes is Some(_)) and (Context = '<stdin>'));
   const HasLineCol: boolean := (Line is Some(_)) or (Column is Some(_));
   const HasOffset: boolean := Offset is Some(_);

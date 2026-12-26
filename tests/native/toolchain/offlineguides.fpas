@@ -4,6 +4,7 @@ unit Tests.Native.Toolchain.OfflineGuides;
 
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
@@ -13,8 +14,17 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Toolchain.SdkFixture as Fixture;
 
 const Topics: array of string := [
-  'language', 'projects', 'testing', 'gui', 'gui-testing', 'tui', 'terminal-testing', 'mvu',
-  'patterns', 'common-errors'
+  'language',
+  'projects',
+  'fpasm',
+  'testing',
+  'gui',
+  'gui-testing',
+  'tui',
+  'terminal-testing',
+  'mvu',
+  'patterns',
+  'common-errors'
 ];
 
 function Folder(Root: string; Name: string): string;
@@ -145,6 +155,12 @@ begin
     Assert.ContainsText('"format":"markdown","content":' + Json.Quote(Guide), Document);
   end for;
 
+  for Name: string in ['fpas', 'fpasm'] do
+    const Page: string := '.agents/skills/' + Name + '/SKILL.md';
+    const Skill: string := File.ReadText(Harness.Join(Harness.Repository(), Page)).Unwrap();
+    CheckLinks(Strings.Replace(Skill, #13#10, #10), var Commands);
+  end for;
+
   for Command: string in Commands do
     const Output: string := Fixture.Run(Compiler, Project, Arguments(Command), 0);
     Assert.IsTrue(Output <> '');
@@ -192,6 +208,26 @@ begin
   discard Fixture.Run(Compiler, Project, ['check', 'app/logic.fpasproj'], 0);
   discard Fixture.Run(Compiler, Project, ['build', 'demo.fpasproj'], 0);
   discard Fixture.Run(Compiler, Project, ['test', 'tests/tests.fpasproj'], 0);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure FpasmGuideBuildsACheckedUnitAndCaller();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'search');
+  const Guide: string := Fixture.Run(Compiler, Project, ['doc', 'fpasm'], 0);
+  Harness.ExpectText(Guide, ['f64.cast_i32', 'f32.cast_f64', 'u64.cast_f32', 'FP5101']);
+  Save(Project, Guide, 'search.fpasm', 'fpasm');
+  Save(Project, Guide, 'example.fpas', 'pascal run');
+  discard Fixture.Run(Compiler, Project, ['fmt', '--check', 'search.fpasm', 'example.fpas'], 0);
+  discard Fixture.Run(Compiler, Project, ['check', 'example.fpas'], 0);
+  discard Fixture.Run(Compiler, Project, ['build', '--release', 'example.fpas', 'example.exe'], 0);
+  Harness.Run(Project, 'example.exe', [], 0, Fixture.Example(Guide, 'text stdout'), []);
+  for Code: string in ['FP3201', 'FP3202', 'FP3203', 'FP3204'] do
+    Assert.ContainsText('## How to fix it', Fixture.Run(Compiler, Project, ['doc', Code], 0));
+  end for;
 end procedure;
 
 @Test.Fact

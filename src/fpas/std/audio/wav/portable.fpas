@@ -1,0 +1,53 @@
+// [Documentation](../../../../../docs/pascal/std/audio/wav.md)
+
+unit Std.Audio.Wav.Portable;
+
+// Unsigned 8-bit PCM is biased. Wider samples use two's complement.
+function IntegerSample(Data: array of uint8; At: int64; Width: int64; Bias: int64): int64;
+begin
+  var Value: int64 := cast Data[At] as int64;
+  if Width = 1 then
+    return Value - 128;
+  end if;
+
+  Value := Value or ((cast Data[At + 1] as int64) shl 8);
+  if Width >= 3 then
+    Value := Value or ((cast Data[At + 2] as int64) shl 16);
+  end if;
+
+  if Width = 4 then
+    Value := Value or ((cast Data[At + 3] as int64) shl 24);
+  end if;
+
+  if Value >= Bias then
+    Value := Value - 2 * Bias;
+  end if;
+
+  return Value;
+end function;
+
+// Decode Data as complete little-endian integer samples of Width bytes.
+// Write each normalized value to Output starting at sample Start.
+public procedure Decode(
+  Data: array of uint8;
+  Width: int64;
+  Start: int64;
+  var Output: array of float32
+);
+requires (Width >= 1) and (Width <= 4) and (Data.Length() mod Width = 0)
+  and (Start >= 0) and (Data.Length() div Width <= Output.Length() - Start);
+begin
+  const Bias: int64 := 1 shl (Width * 8 - 1);
+  const Factor: float64 := 1.0 / (cast Bias as float64);
+  var At: int64 := 0;
+  var Next: int64 := Start;
+  while At < Data.Length() do
+    const Value: int64 := IntegerSample(Data, At, Width, Bias);
+    Output[Next] := cast ((cast Value as float64) * Factor) as float32;
+    At := At + Width;
+    Next := Next + 1;
+  end while;
+end procedure;
+
+end unit;
+

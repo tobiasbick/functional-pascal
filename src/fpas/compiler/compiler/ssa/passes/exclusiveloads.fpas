@@ -32,6 +32,9 @@ end function;
 public function Reads(Step: Ssa.Instruction; Index: int64): boolean;
 begin
   case Step.Kind of
+    // Checked kernels cannot store an address, return a span or retain a managed root.
+    when Op.SpanAddress, Op.SpanLength, Op.SpanKeep:
+      return true;
     when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.Length, Op.ProvenElementRead, Op.DictKeyAt, Op.StringHash, Op.StringFromUtf8, Op.Compare, Op.Contains, Op.GetIndex, Op.DictTryGet, Op.BytesSlice, Op.ArraySlice, Op.Share:
       return true;
     when Op.ReplaceField, Op.ReplaceIndex:
@@ -266,9 +269,46 @@ begin
   return ParentFree and not UsedAfter(Body, Result, Next + 1, LiveOut, Row, LastUse);
 end function;
 
+// A read-only formal can observe a write through another argument of the same call.
+// Retain the snapshot unless the borrow demonstrably starts in a different local slot.
+function MayWriteLocation(
+  Roles: array of uint64;
+  Body: Ssa.Block;
+  DefOp: Mem.Address;
+  Load: Ssa.Instruction;
+  Call: Ssa.Instruction
+): boolean;
+begin
+  if Load.Kind = Op.GlobalGet then
+    return true;
+  end if;
+
+  for Id: int64 in Call.Inputs do
+    if Roles[Id] <> Op.RoleBorrow then
+      continue;
+    end if;
+    const Handle: int64 := Scratch.GetIdx(DefOp, Id);
+    if (Load.Kind <> Op.SlotLoad) or (Handle < 0) or (Body.Operations[
+      Handle
+    ].Kind <> Op.Borrow)
+    then
+      return true;
+    end if;
+    const Place: int64 := Scratch.GetIdx(DefOp, Body.Operations[Handle].Inputs[0]);
+    if (Place < 0) or (Body.Operations[Place].Kind <> Op.LocalPlace)
+      or (Body.Operations[Place].Aux0 = Load.Aux0)
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
 // Return the state of the value that operation At of Body loads.
 function Judge(
   ReadOnly: ArrayList.Buffer of array of boolean;
+  Roles: array of uint64;
   Body: Ssa.Block;
   DefOp: Mem.Address;
   LastUse: Mem.Address;
@@ -315,6 +355,9 @@ begin
   end for;
 
   const Final: Ssa.Instruction := Body.Operations[Last];
+  if (Final.Kind = Op.Call) and MayWriteLocation(Roles, Body, DefOp, Load, Final) then
+    return Shared;
+  end if;
   const CanTake: boolean := (Load.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow])
     or ((Scratch.GetU64(ParentOf, Value) <> cast 0 as uint64)
     and ((Scratch.GetU64(ParentOf, Load.Inputs[0]) = cast 0 as uint64)
@@ -384,7 +427,18 @@ begin
         Mem.StoreU8(
           States,
           cast Id as uint64,
-          Judge(ReadOnly, Body, DefOp, LastUse, At, States, ParentOf, LiveOut, B * Words)
+          Judge(
+            ReadOnly,
+            Graph.ValueRoles,
+            Body,
+            DefOp,
+            LastUse,
+            At,
+            States,
+            ParentOf,
+            LiveOut,
+            B * Words
+          )
         );
       end if;
     end for;

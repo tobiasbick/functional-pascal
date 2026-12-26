@@ -39,6 +39,7 @@ The public catalogue is the `exports` list in
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
 | [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV, MP3 and FLAC files and control native or simulated output |
 | `Std.Bytes` | Grow a packed byte buffer |
+| [`Std.Bytes.Scan`](../pascal/std/bytes/scan.md) | Find a delimiter in a packed byte array |
 | `Std.Collections.ArrayDeque` | Add and remove values at either end of a queue |
 | `Std.Collections.ArrayList` | Grow and edit an indexed sequence |
 | `Std.Collections.Arrays` | Copy slices and apply array algorithms |

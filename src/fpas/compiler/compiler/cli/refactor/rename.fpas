@@ -318,7 +318,7 @@ public procedure Execute(Context: string; Selector: Targets.Target; Name: string
 begin
   const HelpPath: string := 'fpas refactor rename';
   const Style: Paths.Style := Paths.NativeStyle();
-  if not (Paths.Extension(Context, Style) in ['.fpas', '.fpasproj', '.workspace']) then
+  if not (Paths.Extension(Context, Style) in ['.fpas', '.fpasm', '.fpasproj', '.workspace']) then
     UsageError(HelpPath, 'Pass a program source, .fpasproj project, or .workspace as the context.');
     return;
   end if;
@@ -361,7 +361,7 @@ begin
         or not (Paths.Extension(
         Recipe.Context,
         Paths.NativeStyle()
-      ) in ['.fpas', '.fpasproj', '.workspace'])
+      ) in ['.fpas', '.fpasm', '.fpasproj', '.workspace'])
       then
         Status('invalid_plan', 'The plan needs a valid FPAS name and context.', 1);
         return;

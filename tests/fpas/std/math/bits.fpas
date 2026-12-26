@@ -9,17 +9,19 @@ uses Std.Test.Assert as Assert;
 @Test.Fact('Bit counts and zero words')
 procedure Counts();
 begin
+  const All: uint64 := $FFFFFFFFFFFFFFFF;
+  const High: uint64 := $8000000000000000;
   Assert.Equal(0, Bits.CountOnes(0));
-  Assert.Equal(64, Bits.CountOnes($FFFFFFFFFFFFFFFF));
-  Assert.Equal(3, Bits.CountOnes($8000000000000081));
+  Assert.Equal(64, Bits.CountOnes(All));
+  Assert.Equal(3, Bits.CountOnes(High or $81));
   Assert.Equal(0, Bits.Length(0));
   Assert.Equal(8, Bits.Length(128));
-  Assert.Equal(64, Bits.Length($8000000000000000));
+  Assert.Equal(64, Bits.Length(High));
   Assert.Equal(64, Bits.LeadingZeros(0));
   Assert.Equal(56, Bits.LeadingZeros(128));
-  Assert.Equal(0, Bits.LeadingZeros($8000000000000000));
+  Assert.Equal(0, Bits.LeadingZeros(High));
   Assert.Equal(64, Bits.TrailingZeros(0));
-  Assert.Equal(63, Bits.TrailingZeros($8000000000000000));
+  Assert.Equal(63, Bits.TrailingZeros(High));
   Assert.Equal(0, Bits.TrailingZeros(5));
 end procedure;
 
@@ -27,13 +29,15 @@ end procedure;
 procedure Rearrangements();
 begin
   const Word: uint64 := $8123456789ABCDEF;
+  const Ends: uint64 := $8000000000000001;
+  const One: uint64 := 1;
   Assert.Equal(Word, Bits.RotateLeft(Word, 0));
   Assert.Equal(Word, Bits.RotateRight(Word, 64));
-  Assert.Equal(3, Bits.RotateLeft($8000000000000001, 65));
-  Assert.Equal($C000000000000000, Bits.RotateRight($8000000000000001, 1));
+  Assert.Equal(3, Bits.RotateLeft(Ends, 65));
+  Assert.Equal($C000000000000000, Bits.RotateRight(Ends, 1));
   Assert.Equal(Word, Bits.RotateRight(Bits.RotateLeft(Word, 17), 17));
   Assert.Equal($EFCDAB8967452381, Bits.ReverseBytes(Word));
-  Assert.Equal($8000000000000000, Bits.Reverse(1));
+  Assert.Equal($8000000000000000, Bits.Reverse(One));
   Assert.Equal(Word, Bits.Reverse(Bits.Reverse(Word)));
 end procedure;
 
@@ -52,8 +56,58 @@ begin
     Assert.Equal(One shl (Index xor 56), Bits.ReverseBytes(Word));
   end for;
 
-  Assert.Equal(32, Bits.CountOnes($AAAAAAAAAAAAAAAA));
-  Assert.Equal($5555555555555555, Bits.Reverse($AAAAAAAAAAAAAAAA));
+  const Alternating: uint64 := $AAAAAAAAAAAAAAAA;
+  Assert.Equal(32, Bits.CountOnes(Alternating));
+  Assert.Equal($5555555555555555, Bits.Reverse(Alternating));
+end procedure;
+
+@Test.Fact('Counts, rotations and byte swaps use the operand width')
+procedure NarrowWords();
+begin
+  const Byte: uint8 := $81;
+  const Pair: uint16 := $1234;
+  const Quad: uint32 := $80000001;
+  Assert.Equal(8, Bits.LeadingZeros(cast 0 as uint8));
+  Assert.Equal(16, Bits.TrailingZeros(cast 0 as uint16));
+  Assert.Equal(32, Bits.LeadingZeros(cast 0 as uint32));
+  Assert.Equal(0, Bits.Length(cast 0 as uint8));
+  Assert.Equal(2, Bits.CountOnes(Byte));
+  Assert.Equal(3, Bits.RotateLeft(Byte, 9));
+  Assert.Equal($C0, Bits.RotateRight(Byte, 17));
+  Assert.Equal(Byte, Bits.ReverseBytes(Byte));
+  Assert.Equal($3412, Bits.ReverseBytes(Pair));
+  Assert.Equal($2C48, Bits.Reverse(Pair));
+  Assert.Equal($2341, Bits.RotateLeft(Pair, 20));
+  Assert.Equal($01000080, Bits.ReverseBytes(Quad));
+  Assert.Equal(3, Bits.RotateLeft(Quad, 33));
+  Assert.Equal(31, Bits.TrailingZeros(Quad - 1));
+  Assert.Equal(31, Bits.LeadingZeros(Quad and 1));
+end procedure;
+
+@Test.Fact('Signed words preserve their bit pattern and 128-bit words use the portable path')
+procedure IntegralWords();
+begin
+  const Signed: int8 := -128;
+  const Wide: uint128 := (cast 1 as uint128) shl 127;
+  Assert.Equal(1, Bits.CountOnes(Signed));
+  Assert.Equal(8, Bits.Length(Signed));
+  Assert.Equal(8, Bits.CountOnes(cast -1 as int8));
+  Assert.Equal(0, Bits.LeadingZeros(Signed));
+  Assert.Equal(7, Bits.TrailingZeros(Signed));
+  Assert.Equal(1, Bits.RotateLeft(Signed, 1));
+  Assert.Equal(1, Bits.Reverse(Signed));
+  Assert.Equal(128, Bits.LeadingZeros(cast 0 as uint128));
+  Assert.Equal(127, Bits.TrailingZeros(Wide));
+  Assert.Equal(1, Bits.RotateLeft(Wide, 129));
+  Assert.Equal(1, Bits.RotateRight(Wide, $FFFFFFFFFFFFFFFF));
+  Assert.Equal(Wide, Bits.RotateRight(Wide, 128));
+  Assert.Equal(1, Bits.Reverse(Wide));
+  Assert.Equal(128, Bits.ReverseBytes(Wide));
+  const Negative: int128 := (cast 1 as int128) shl 127;
+  Assert.Equal(128, Bits.Length(Negative));
+  Assert.Equal(128, Bits.TrailingZeros(cast 0 as int128));
+  Assert.Equal(1, Bits.CountOnes(Negative));
+  Assert.Equal(1, Bits.RotateRight(Negative, 127));
 end procedure;
 
 end unit;

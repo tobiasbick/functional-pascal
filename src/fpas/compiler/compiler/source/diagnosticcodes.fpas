@@ -119,6 +119,12 @@ public const DuplicateArgument: string := 'FP3104';
 public const PassingMode: string := 'FP3107';
 public const UnknownParameter: string := 'FP3108';
 
+// Typed low-level units
+public const KernelSignature: string := 'FP3201';
+public const KernelFlow: string := 'FP3202';
+public const KernelOperand: string := 'FP3203';
+public const KernelAccess: string := 'FP3204';
+
 // Output and formatting
 public const Output: string := 'FP3301';
 public const Correction: string := 'FP3401';

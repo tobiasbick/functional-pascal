@@ -1,0 +1,193 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Operands;
+
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Fpasm.Dominance as Dominance;
+uses Compiler.Semantic.Fpasm.Signatures as Signatures;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Checked declarations and the instruction under examination.
+public type Site = record
+  // Identity and result of the enclosing routine.
+  public Owner: int64;
+  public ResultName: string;
+  // Formal parameters visible throughout the routine.
+  public Params: dict of string to Signatures.Slot := [:];
+  // Intra-routine definitions and control flow.
+  public Graph: Dominance.Graph;
+  // Current block index and instruction node ID.
+  public Block: int64 := 0;
+  public Step: int64 := -1;
+end record;
+
+// Record a checked call or parameter reference at Id in Item for queries and effect analysis.
+public procedure Reference(
+  var Item: Model.UnitSemantics;
+  Here: Site;
+  Id: int64;
+  Target: Model.Symbol;
+  Call: boolean
+);
+begin
+  const Use: Model.RefRecord := Model.RefRecord(
+    SourceUnit := Item.UnitId, UseSpan := Model.NameRange(Model.NodeAt(Item, Id)),
+    TargetSymbol := Target.Id, EnclosingSymbol := Here.Owner, IsCall := Call
+  );
+  Model.AddReference(var Item, Use);
+  Model.SetExpression(
+    var Item,
+    Id,
+    Model.Expression(TypeId := Target.TypeId, SymbolId := Target.Id)
+  );
+end procedure;
+
+// Check the destination of Step against Output. An empty Output denotes a statement.
+public procedure Destination(var Item: Model.UnitSemantics; Step: Nodes.Node; Output: string);
+begin
+  if (Step.FirstChild >= 0) and (Model.NodeAt(
+    Item,
+    Step.FirstChild
+  ).Tag = Nodes.Kind.KernelRegister)
+  then
+    const Reg: Nodes.Node := Model.NodeAt(Item, Step.FirstChild);
+    if Output = '' then
+      Model.Problem(
+        var Item,
+        Model.NameRange(Reg),
+        Codes.KernelOperand,
+        'This instruction has no result.'
+      );
+    elsif Reg.Modifier <> Output then
+      Model.Problem(
+        var Item,
+        Model.NameRange(Reg),
+        Codes.KernelOperand,
+        'Expected a ' + Output + ' destination.'
+      );
+    end if;
+  elsif Output <> '' then
+    Model.Problem(
+      var Item,
+      Model.NameRange(Step),
+      Codes.KernelOperand,
+      'Assign the ' + Output + ' result to a register.'
+    );
+  end if;
+end procedure;
+
+// Report a missing or extra operand at Node in Item.
+public procedure Arity(var Item: Model.UnitSemantics; Node: Nodes.Node);
+begin
+  Model.Problem(
+    var Item,
+    Model.NameRange(Node),
+    Codes.KernelOperand,
+    'Wrong number of operands for ' + Node.Name
+  );
+end procedure;
+
+// Require a scalar or vector of Expected type at operand Id. Bind its literal or parameter
+// in State and Item, and check its register definition relative to Here.
+public procedure Value(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Site;
+  Id: int64;
+  Expected: string
+);
+requires Id >= 0;
+begin
+  const Node: Nodes.Node := Model.NodeAt(Item, Id);
+  const Name: string := Node.Name;
+  const Where: Nodes.Span := Model.NameRange(Node);
+  if Node.Modifier <> '' then
+    Model.Problem(var Item, Where, Codes.KernelAccess, 'Only a writable span takes var.');
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.KernelLiteral then
+    if Catalog.Encode(Name, Expected) = None then
+      Model.Problem(var Item, Where, Codes.KernelOperand, 'Literal does not fit ' + Expected);
+    else
+      const TypeId: int64 := Builtins.Scalar(var State, Expected);
+      Model.SetExpression(var Item, Id, Model.Expression(TypeId := TypeId));
+    end if;
+
+    return;
+  end if;
+
+  var Actual: string := '';
+  if Name in Here.Params then
+    const Param: Signatures.Slot := Here.Params[Name];
+    if Param.Span then
+      Model.Problem(var Item, Where, Codes.KernelAccess, 'A span cannot be used as a value.');
+      return;
+    end if;
+
+    Reference(var Item, Here, Id, Model.SymbolAt(State, Param.Symbol), false);
+    Actual := Param.TypeName;
+  elsif Name in Here.Graph.Registers then
+    const Def: Dominance.Definition := Here.Graph.Registers[Name];
+    if not Dominance.Visible(Here.Graph, Def, Here.Block, Here.Step) then
+      Model.Problem(
+        var Item,
+        Where,
+        Codes.KernelFlow,
+        'The definition of ' + Name + ' must dominate this use.'
+      );
+      return;
+    end if;
+
+    Actual := Def.TypeName;
+  else
+    Model.Problem(var Item, Where, Codes.KernelOperand, 'Unknown FPASM operand ' + Name);
+    return;
+  end if;
+
+  if Actual <> Expected then
+    Model.Problem(
+      var Item,
+      Where,
+      Codes.KernelOperand,
+      'Expected ' + Expected + ', found ' + Actual
+    );
+  end if;
+end procedure;
+
+// Check the span operand Id in Item against Element and the Write permission. In a helper
+// call, require the caller to spell var for an exclusive borrow.
+public procedure Span(
+  State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Site;
+  Id: int64;
+  Element: string;
+  Write: boolean;
+  Call: boolean
+);
+requires Id >= 0;
+begin
+  const Node: Nodes.Node := Model.NodeAt(Item, Id);
+  const Where: Nodes.Span := Model.NameRange(Node);
+  if not (Node.Name in Here.Params) or not Here.Params[Node.Name].Span then
+    Model.Problem(var Item, Where, Codes.KernelAccess, 'Expected an array parameter.');
+    return;
+  end if;
+  const Actual: Signatures.Slot := Here.Params[Node.Name];
+  if (Element <> '*') and (Actual.TypeName <> Element) then
+    Model.Problem(var Item, Where, Codes.KernelAccess, 'Expected an array of ' + Element);
+  elsif Write and not Actual.Writable then
+    Model.Problem(var Item, Where, Codes.KernelAccess, 'Cannot write through a read-only span.');
+  elsif Call and ((Node.Modifier = 'var') <> Write) then
+    Model.Problem(var Item, Where, Codes.KernelAccess, 'Match the var mode of the span parameter.');
+  else
+    Reference(var Item, Here, Id, Model.SymbolAt(State, Actual.Symbol), false);
+  end if;
+end procedure;
+
+end unit;
+

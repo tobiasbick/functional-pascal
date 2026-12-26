@@ -26,6 +26,7 @@ return `IoError.WrongType`.
 Create one state for each input and reuse it. The state retains unread bytes
 from the last block. Start with a new state after seeking or changing inputs.
 If a pipe read times out, retry with the same state to continue the line.
+The reader uses [Std.Bytes.Scan](../bytes/scan.md) to find LF within each input block.
 A line ends at LF, with a preceding CR removed. An empty line returns
 `Some('')`. The final line can end at EOF without a terminator. The reader
 decodes UTF-8 sequences that cross block boundaries.

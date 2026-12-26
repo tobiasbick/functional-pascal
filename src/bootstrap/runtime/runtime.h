@@ -63,7 +63,7 @@ enum { FPN_DICT_KEY_SHIFT = 2 };
     X(enter) X(leave) X(finish) X(string) X(join) X(make) X(get) X(tag) X(closure) X(enum_value) \
     X(push) X(pop) X(drop) X(raise) X(error) X(cstr) X(symbol) \
     X(start) X(arguments) X(length) X(utf8_bytes) X(bytes_slice) X(take) X(append_owned) X(host_call) \
-    X(array_join) X(array_append_one) X(array_replace) X(global_start) \
+    X(array_join) X(array_append_one) X(array_replace) X(array_update) X(global_start) \
     X(string_chr) X(string_at) X(compare_values) X(contains) X(dict_get) X(dict_key) X(dict_replace) X(field_replace) \
     X(place_root) X(place_extend) X(borrow_begin) X(borrow_load) X(borrow_store) X(borrow_end) \
     X(check_root) X(check_borrow) X(platform) X(executable_path) X(set_exit_code) \

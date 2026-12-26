@@ -47,7 +47,12 @@ bool fpn_assertion_layouts(FpnCode *code, const bool *reachable);
 bool fpn_graph_descriptors(FpnCode *code);
 void fpn_task_instruction(FpnCode *code, const FpasFunction *function, FpasInstruction instruction);
 /* Emit verified process, I/O, and managed value operations. */
-bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction instruction);
+bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction instruction, bool update);
+/* Mark private array writes in verified fn, excluding the first parameters slots.
+ * The caller owns the optional bitmap in updates. Return false on allocation failure. */
+bool fpn_array_updates(const FpnCode *code, const FpasFunction *fn, uint32_t parameters, bool **updates);
+/* Read an array length, tag or element of storage type storage from the ABI arguments into RAX. */
+void fpn_read_object(FpnCode *code, FpnImport op, FpasTypeId storage);
 /* Emit untraced allocation and byte, address, and eight-byte access. */
 bool fpn_raw_memory(FpnCode *code, const FpasFunction *function, FpasInstruction instruction);
 /* Reserve aligned stack bytes and touch each page. Clobber RAX before loading call arguments. */

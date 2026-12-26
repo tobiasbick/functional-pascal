@@ -1,0 +1,57 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.Kernels;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
+uses Compiler.Backend.X64.Machine.Floats as Floats;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Machine.Spans as Spans;
+uses Compiler.Ssa.Opcodes as Op;
+
+// Emit the verified kernel Step using the register types of Graph and the locations in F.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  case Step.Kind of
+    when Op.KernelCast:
+      Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+      Integer.Normalize(F.State, Graph.RegisterTypes[Step.Destination]);
+      Frame.SaveValue(F, Step.Destination);
+      return true;
+    when Op.KernelSelect:
+      if Graph.RegisterRoles[Step.Destination] = Op.RoleVector then
+        return Vectors.Emit(F, Step);
+      end if;
+
+      Frame.LoadValue(F, X.Rdx, Step.Inputs[0]);
+      Frame.LoadValue(F, X.Rax, Step.Inputs[1]);
+      Frame.LoadValue(F, X.Rcx, Step.Inputs[2]);
+      Code.EmitBytes(F.State, [$85, $d2, $48, $0f, $44, $c1]);
+      Frame.SaveValue(F, Step.Destination);
+      return true;
+    when Op.CheckFinite:
+      Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+      Floats.CheckFiniteBits(
+        F.State, Graph.RegisterTypes[Step.Inputs[0]] = Op.TypeFloat64, Code.KernelNonfinite
+      );
+      return true;
+    when Op.KernelFloat:
+      if Graph.RegisterTypes[Step.Inputs[0]] = Op.TypeFloat64 then
+        return Floats.Float64(F, Step);
+      elsif Step.Aux0 = Op.Compare then
+        return Floats.Float32Compare(F, Step);
+      end if;
+
+      return Floats.Float32(F, Step);
+    when Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
+      return Vectors.Emit(F, Step);
+    else
+      return Spans.Emit(F, Graph, Step);
+  end case;
+end function;
+
+end unit;
+

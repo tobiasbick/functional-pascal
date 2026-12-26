@@ -1,0 +1,248 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Storage;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+uses Std.Process as Process;
+
+uses Kernels.Storage as Kernel;
+
+type Row = record
+  // Payload that can also belong to a saved parent record.
+  public Items: array of uint8;
+end record;
+
+var Visits: int64 := 0;
+var Shared: array of uint8 := [0];
+
+// Read the actual destination during failure cleanup, after the var borrow has ended.
+type StoreGuard = record
+  // Byte expected in every slot of Shared.
+  public Fill: uint8;
+
+  release procedure Check(Self: StoreGuard);
+  begin
+    if Shared <> array.CreateFilled(16, Self.Fill) then
+      panic('A failed store changed part of the destination');
+    end if;
+
+    Console.WriteLn('store intact');
+  end procedure;
+end record;
+
+procedure InvalidStore(Vector: boolean);
+begin
+  Shared := array.CreateFilled(16, cast 3 as uint8);
+  using const Check: StoreGuard := StoreGuard(Fill := 3);
+  if Vector then
+    Kernel.Copy(array.CreateFilled(16, cast 2 as uint8), 0, var Shared, 1);
+  else
+    Kernel.SetByte(var Shared, $FFFFFFFFFFFFFFFF, 1);
+  end if;
+end procedure;
+
+function Index(): int64;
+begin
+  Visits := Visits + 1;
+  return 0;
+end function;
+
+procedure Distinct();
+begin
+  var Rows: array of array of uint8 := [[8], [1]];
+  const Read: uint8 := Kernel.Snapshot(Input := (Rows[Index()]), Output := var Rows[1]);
+  if (Visits <> 1) or (Read <> 8) or (Rows[0][0] <> 8) or (Rows[1][0] <> 9) then
+    panic('A dynamic index was evaluated twice or the wrong place changed.');
+  end if;
+end procedure;
+
+// The FPAS caller may take a value snapshot before borrowing the same location.
+function ThroughCaller(Source: array of uint8; var Target: array of uint8): uint8;
+begin
+  return Kernel.Snapshot(Source, var Target);
+end function;
+
+function Ordinary(Source: array of uint8; var Target: array of uint8): uint8;
+begin
+  Target[0] := 72;
+  return Source[0];
+end function;
+
+function GlobalWrite(Source: array of uint8): uint8;
+begin
+  Kernel.SetByte(var Shared, 0, 29);
+  return Source[0];
+end function;
+
+procedure Reborrow(var Data: array of uint8);
+begin
+  Kernel.SetByte(var Data, 0, 5);
+  if (ThroughCaller(Data, var Data) <> 5) or (Data[0] <> 6) then
+    panic('Reborrow changed a value argument.');
+  end if;
+end procedure;
+
+procedure CallerAliases();
+begin
+  var Single: array of uint8 := [3];
+  if (Ordinary(Single, var Single) <> 3) or (Single[0] <> 72) then
+    panic('Ordinary write changed a value argument.');
+  end if;
+
+  Reborrow(var Single);
+  var Nested: array of array of uint8 := [[8], [2]];
+  Kernel.SetByte(var Nested[0], 0, 41);
+  if (ThroughCaller(Nested[0], var Nested[0]) <> 41) or (Nested[0][0] <> 42) then
+    panic('Nested write changed a value argument.');
+  end if;
+
+  Kernel.SetByte(var Shared, 0, 23);
+  if (GlobalWrite(Shared) <> 23) or (Shared[0] <> 29) then
+    panic('Global write changed a value argument.');
+  end if;
+end procedure;
+
+procedure Repeated();
+begin
+  var Data: array of uint8 := array.CreateFilled(262144, cast 123 as uint8);
+  Kernel.SetByte(var Data, 0, 7);
+  const Saved: array of uint8 := Data;
+  for I: int64 := 0 to 127 do
+    Kernel.SetByte(var Data, cast I as uint64, cast I as uint8);
+  end for;
+
+  if (Saved[0] <> 7) or (Saved[127] <> 123) or (Data[127] <> 127) or (Data[128] <> 123) then
+    panic('Repeated write changed a snapshot.');
+  end if;
+
+  if (ThroughCaller(Data, var Data) <> 0) or (Data[0] <> 1) then
+    panic('A value passed through a caller observed a later write.');
+  end if;
+end procedure;
+
+function Choose(Place: int64): int64;
+begin
+  Visits := Visits * 10 + Place + 1;
+  return Place;
+end function;
+
+procedure SeveralOwners();
+begin
+  var Left: array of uint8 := [61, 64];
+  Kernel.SetByte(var Left, 0, 53);
+  var Right: array of uint8 := Left;
+  const Snapshot: array of uint8 := Left;
+  const Prior: uint8 := Kernel.Mark(Snapshot, var Left, var Right);
+  if (Prior <> 53) or (Snapshot[0] <> 53) or (Left[0] <> 17) or (Right[0] <> 39) then
+    panic('Separate writable locations shared a payload.');
+  end if;
+
+  Visits := 0;
+  var Rows: array of Row := [
+    Row(Items := Snapshot),
+    Row(Items := Snapshot),
+    Row(Items := Snapshot)
+  ];
+  const Frozen: array of Row := Rows;
+  const Saved: uint8 := Kernel.Mark(
+    Rows[Choose(2)].Items, var Rows[Choose(0)].Items, var Rows[Choose(1)].Items
+  );
+  if (Visits <> 312) or (Saved <> 53) or (Rows[0].Items[0] <> 17) or (Rows[1].Items[0] <> 39)
+    or (Rows[2].Items[0] <> 53) or (Frozen[0].Items[0] <> 53) or (Frozen[1].Items[0] <> 53)
+  then
+    panic('A nested write used stale storage or evaluated a selector out of order.');
+  end if;
+
+  const Watch: Memory.Weak of array of uint8 := Memory.Weaken(Left);
+  Kernel.SetByte(var Left, 0, 41);
+  const Previous: option of array of uint8 := Memory.Target(Watch);
+  if (Left[0] <> 41) or ((Previous <> None) and (Previous.Unwrap()[0] <> 17)) then
+    panic('A weak reference observed an in-place write.');
+  end if;
+end procedure;
+
+procedure Snapshots();
+begin
+  var Data: array of uint8 := [1, 2, 3];
+  const Saved: array of uint8 := Data;
+  Kernel.SetByte(var Data, 2, 77);
+  if (Kernel.GetByte(Data, 2) <> 77) or (Saved[2] <> 3) then
+    panic('Saved array changed.');
+  end if;
+  var Other: array of uint8 := Data;
+  if (Kernel.Snapshot(Data, var Other) <> 1) or (Other[0] <> 2) or (Data[0] <> 1) then
+    panic('Shared argument changed.');
+  end if;
+
+  var Parent: Row := Row(Items := [7, 8, 9]);
+  const Frozen: Row := Parent;
+  Kernel.SetByte(var Parent.Items, 1, 25);
+  if (Parent.Items[1] <> 25) or (Frozen.Items[1] <> 8) then
+    panic('Shared parent changed.');
+  end if;
+  var Records: array of Row := [Parent, Frozen];
+  Kernel.Exchange(var Records[0].Items, var Records[1].Items);
+  Kernel.SetByte(var Records[0].Items, 0, 55);
+  if (Records[0].Items[0] <> 55) or (Records[1].Items[0] <> 7) or (Parent.Items[0] <> 7) then
+    panic('Nested array write changed another location.');
+  end if;
+
+  var Buffer: array of uint8 := array.Generate(
+    20, function(I: int64): uint8 begin
+      return cast I as uint8;
+    end function
+  );
+  const Original: array of uint8 := Buffer;
+  const Watch: Memory.Weak of array of uint8 := Memory.Weaken(Buffer);
+  Kernel.Copy(Original, 1, var Buffer, 4);
+  const Observed: option of array of uint8 := Memory.Target(Watch);
+  if (Buffer[3] <> 3) or (Buffer[4] <> 1) or (Buffer[19] <> 16)
+    or (Observed <> Some(Original)) or (Original[19] <> 19)
+  then
+    panic('Unaligned vector copy changed a snapshot.');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const CaseName: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    ''
+  end if;
+  var Items: array of array of uint8 := [[8], [9]];
+  const I: int64 := Args.Length() - 1;
+  case CaseName of
+    when 'empty':
+      discard Kernel.GetByte([], 0);
+    when 'huge':
+      InvalidStore(false);
+    when 'load':
+      Kernel.Copy(array.CreateFilled(15, cast 3 as uint8), 0, var Items[0], 0);
+    when 'store':
+      InvalidStore(true);
+    when 'conflict':
+      Kernel.Exchange(var Items[0], var Items[I]);
+    when 'mixed':
+      discard Kernel.Snapshot(Items[0], var Items[I]);
+    when 'last':
+      discard Kernel.Mark(Items[0], var Items[1], var Items[I]);
+    when 'trap':
+      Kernel.Fail();
+    when 'no-exit':
+      Kernel.WalkPast(array.CreateFilled(1024, cast 1 as uint8));
+    when 'repeat':
+      Repeated();
+      Console.WriteLn('repeat ok');
+    else
+      Distinct();
+      Snapshots();
+      CallerAliases();
+      SeveralOwners();
+      Console.WriteLn('storage ok');
+  end case;
+end;
+
+end program;
+

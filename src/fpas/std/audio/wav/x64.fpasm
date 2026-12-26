@@ -1,0 +1,83 @@
+// [Documentation](../../../../../docs/pascal/std/audio/wav.md)
+
+unit Std.Audio.Wav.X64;
+
+// Decode complete little-endian PCM samples in Data. Width is the number of bytes per sample.
+// Write normalized values into Output starting at sample Start.
+public procedure Decode(
+  Data: array of uint8;
+  Width: int64;
+  Start: int64;
+  var Output: array of float32
+);
+begin
+  block entry:
+    %bytes: uint64 := span.len Data
+    %step: uint64 := u64.cast_i64 Width
+    %base: uint64 := u64.cast_i64 Start
+    %one: boolean := i64.eq Width, 1
+    %two: boolean := i64.eq Width, 2
+    %three: boolean := i64.eq Width, 3
+    %last: uint64 := u64.sub %step, 1
+    %valid: boolean := u64.ult %last, 4
+    branch %valid, test(0, %base), invalid
+
+  block invalid:
+    trap 'Unsupported PCM width'
+
+  block test(%at: uint64, %index: uint64):
+    %more: boolean := u64.ult %at, %bytes
+    branch %more, read, done
+
+  block read:
+    %b0: uint8 := span.load<uint8> Data, %at
+    %lo: uint32 := u32.zext_u8 %b0
+    branch %one, biased, second
+
+  block biased:
+    %signed: uint32 := u32.xor %lo, 128
+    %pcm8: uint32 := u32.shl %signed, 24
+    jump scale(%pcm8)
+
+  block second:
+    %at1: uint64 := u64.add %at, 1
+    %b1: uint8 := span.load<uint8> Data, %at1
+    %word1: uint32 := u32.zext_u8 %b1
+    %hi: uint32 := u32.shl %word1, 8
+    %pair: uint32 := u32.or %lo, %hi
+    %pcm16: uint32 := u32.shl %pair, 16
+    branch %two, scale(%pcm16), third
+
+  block third:
+    %at2: uint64 := u64.add %at, 2
+    %b2: uint8 := span.load<uint8> Data, %at2
+    %word2: uint32 := u32.zext_u8 %b2
+    %upper: uint32 := u32.shl %word2, 16
+    %triple: uint32 := u32.or %pair, %upper
+    %pcm24: uint32 := u32.shl %triple, 8
+    branch %three, scale(%pcm24), fourth
+
+  block fourth:
+    %at3: uint64 := u64.add %at, 3
+    %b3: uint8 := span.load<uint8> Data, %at3
+    %word3: uint32 := u32.zext_u8 %b3
+    %top: uint32 := u32.shl %word3, 24
+    %pcm32: uint32 := u32.or %triple, %top
+    jump scale(%pcm32)
+
+    // Each path places the sign in bit 31. Multiplication by 2^-31 is exact.
+  block scale(%bits: uint32):
+    %value: int32 := i32.from_u32 %bits
+    %whole: float32 := f32.cast_i32 %value
+    %sample: float32 := f32.mul %whole, 4.656612873077392578125e-10
+    span.store<float32> Output, %index, %sample
+    %next: uint64 := u64.add %at, %step
+    %out: uint64 := u64.add %index, 1
+    jump test(%next, %out)
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Commands.Browse.Command;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Io.Fs as Fs;
 uses Std.Process.CommandLine as Cli;
 uses Std.Text.Json as Json;
@@ -98,7 +99,7 @@ begin
       var At: int64 := 0;
       var Line: int64 := 1;
       while (At < Bytes.Length()) and (Line <= Selection.Last) do
-        const Past: int64 := Text.LinePast(Bytes, At);
+        const Past: int64 := Scan.UntilEither(Bytes, cast At as uint64, 13, 10);
         if (Line >= Selection.First) and not Report.Wanted(Out) then
           Out.Total := Out.Total + 1;
         elsif Line >= Selection.First then
@@ -201,7 +202,7 @@ begin
       else
         Report.Add(var Out, Path, Json.Quote(Path));
       end if;
-    elsif (Query.Unwrap().Kind = '') or S.EndsWith(Path, '.fpas') then
+    elsif (Query.Unwrap().Kind = '') or S.EndsWith(Path, '.fpas') or S.EndsWith(Path, '.fpasm') then
       case Fs.ReadBytes(Path) of
         when Error(_):
           Report.Issue(var Out, Path, 1, 1, 'io', 'Cannot read file.');

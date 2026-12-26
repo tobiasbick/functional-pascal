@@ -9,6 +9,7 @@
     "Compiler.Ssa.Allocation.RegAlloc",
     "Compiler.Ssa.Allocation.StackMaps",
     "Compiler.Ssa.Build",
+    "Compiler.Ssa.ControlFlow",
     "Compiler.Ssa.Model",
     "Compiler.Ssa.ModuleVerify",
     "Compiler.Ssa.Opcodes",
@@ -28,6 +29,7 @@
     "Compiler.Ssa.Passes.Exclusive",
     "Compiler.Ssa.Passes.GlobalConstants",
     "Compiler.Ssa.Passes.Inline",
+    "Compiler.Ssa.Passes.Intrinsics",
     "Compiler.Ssa.Passes.LoopInline",
     "Compiler.Ssa.Passes.RecursiveInline",
     "Compiler.Ssa.Passes.RuntimeInline",
@@ -43,7 +45,8 @@
     "Compiler.Ssa.Scratch",
     "Compiler.Ssa.UnitObject",
     "Compiler.Ssa.UnitSpecs",
-    "Compiler.Ssa.Verify"
+    "Compiler.Ssa.Verify",
+    "Compiler.Ssa.Word"
   ],
   "references": ["compiler-source.fpasproj"]
 }

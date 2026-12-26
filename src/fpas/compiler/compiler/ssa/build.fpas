@@ -3,6 +3,7 @@
 unit Compiler.Ssa.Build;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Math.Bits as WordBits;
 
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.ControlFlow as ControlFlow;
@@ -84,18 +85,6 @@ type SparseRows = record
   public Vals: Mem.Address;
 end record;
 
-function PopCount64(Value: uint64): int64;
-begin
-  var Bits: uint64 := Value;
-  var Count: int64 := 0;
-  while Bits <> cast 0 as uint64 do
-    Bits := Bits and (Bits - cast 1 as uint64);
-    Count := Count + 1;
-  end while;
-
-  return Count;
-end function;
-
 // Build a compressed sparse row table for registers set in Live (and optional Defined).
 // Keys in each row are sorted ascending, matching bitset scan order. Values start at -1.
 function BuildRows(
@@ -118,7 +107,7 @@ begin
         Bits := Bits or Scratch.GetU64(Defined, Base + W);
       end if;
 
-      Total := Total + PopCount64(Bits);
+      Total := Total + cast WordBits.CountOnes(Bits) as int64;
     end for;
   end for;
 
@@ -134,15 +123,14 @@ begin
         Bits := Bits or Scratch.GetU64(Defined, Base + W);
       end if;
 
-      var R: int64 := W * 64;
       while Bits <> cast 0 as uint64 do
-        if ((Bits and cast 1 as uint64) <> cast 0 as uint64) and (R < RegCount) then
+        const R: int64 := W * 64 + cast WordBits.TrailingZeros(Bits) as int64;
+        if R < RegCount then
           Scratch.SetIdx(Keys, Cursor, R);
           Cursor := Cursor + 1;
         end if;
 
-        Bits := Bits shr cast 1 as uint64;
-        R := R + 1;
+        Bits := Bits and (Bits - cast 1 as uint64);
       end while;
     end for;
   end for;

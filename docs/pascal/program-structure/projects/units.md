@@ -46,13 +46,12 @@ Start `./main`.
 - User units may use dotted qualified names (`App.Math`), but must not start
   with the reserved `Std` prefix.
   [Namespace policy](../../../specs/std-namespaces.md)
-- A unit's path ends with its name: the lowercase name segments, joined by
-  `/`, plus `.fpas`. `unit Example.Math;` belongs in a file whose path ends with
-  `example/math.fpas`, such as `src/example/math.fpas`. The compiler rejects
+- Use the lowercase name segments joined by `/`. Add `.fpas` for an ordinary unit or `.fpasm` for an [FPASM unit](../compiler/fpasm.md).
+  For `unit Example.Math;`, supply exactly one of `example/math.fpas` and `example/math.fpasm`. The compiler rejects
   any other path with `FP3000`. A project also fixes the directory that contains
   the first segment. See [namespaces](projects.md#namespaces).
-- In single-file compilation mode, `uses Example.Math as Math;` resolves to
-  `example/math.fpas` relative to the entry program's directory. In project mode,
+- In single-file compilation mode, `uses Example.Math as Math;` searches both paths
+  relative to the entry program's directory. In project mode,
   user units resolve from the project's [`namespaces`](projects.md#namespaces) and
   its direct `references`.
 - Standard units are available in both modes. The compiler loads the SDK's

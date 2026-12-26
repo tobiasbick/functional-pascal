@@ -3,6 +3,7 @@
 unit Compiler.Semantic.Expressions.Calls.Borrows;
 
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Fpasm.Aliases as Aliases;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Places as Places;
 uses Compiler.Semantic.Types as Types;
@@ -59,17 +60,19 @@ begin
   return Current;
 end function;
 
-// Check the var arguments in Args. Each one needs its own writable place, and no later argument can
+// Check the var arguments in Args for Callee. Each one needs its own writable place, and no later argument can
 // read a binding that an earlier one borrows.
 public procedure Verify(
   State: Model.WorkspaceSemantics;
   var UnitData: Model.UnitSemantics;
+  Callee: Model.Expression;
   Args: array of Binding.Argument
 );
 begin
   var Active: array of Model.Place := [];
   var Roots: array of int64 := [];
-  for Item: Binding.Argument in Args do
+  for Position: int64 := 0 to Args.Length() - 1 do
+    const Item: Binding.Argument := Args[Position];
     if (Roots.Length() > 0)
       and ReportRead(State, var UnitData, Item.NodeId, Roots, Item.Borrowed)
     then
@@ -89,17 +92,18 @@ begin
       when Some(const Target: Model.Place):
         for Previous: Model.Place in Active do
           if Places.Overlap(Previous, Target) then
-            const Position: int64 := Model.NodeAt(UnitData, Designator).StartByte;
+            const At: int64 := Model.NodeAt(UnitData, Designator).StartByte;
             Model.TokenProblem(
               Codes.BorrowConflict,
               var UnitData,
-              Position,
+              At,
               'Statically overlapping exclusive borrows'
             );
-            break;
+            return;
           end if;
         end for;
 
+        Aliases.Check(State, var UnitData, Callee, Args, Position, Target);
         Active := Active + [Target];
         Roots := Roots + [Target.Root];
       when None:

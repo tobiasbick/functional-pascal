@@ -9,6 +9,7 @@ uses Compiler.Semantic.Driver.Sources as Sources;
 uses Compiler.Semantic.Flow.Captures as Captures;
 uses Compiler.Semantic.Flow.Effects.Propagation as Effects;
 uses Compiler.Semantic.Flow.Returns as Flow;
+uses Compiler.Semantic.Fpasm.Verify as Kernel;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Rules as Rules;
 uses Compiler.Semantic.Rules.Entries as Entries;
@@ -22,6 +23,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Source.Units.Names as Names;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Store as Workspace;
@@ -125,6 +127,11 @@ end procedure;
 public procedure CheckBody(var State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
 begin
   if not Checkable(Item) then
+    return;
+  end if;
+
+  if Names.IsKernel(Item.Source.Document.Path) then
+    Kernel.Check(var State, var Item);
     return;
   end if;
   const Frame: Scopes.Frame := Scopes.Frame(Owner := Item.HeaderSymbol);

@@ -47,6 +47,15 @@ The command creates `Hello/Hello.fpasproj` and `Hello/main.fpas`.
 The program prints `Hello from FPAS`.
 To build a standalone executable from a single source file, follow [Hello world](docs/pascal/getting-started/hello-world.md).
 
+## Use a coding agent
+
+Use the [FPAS skill](.agents/skills/fpas/SKILL.md) for programs, libraries and tests.
+Use the [FPASM skill](.agents/skills/fpasm/SKILL.md) for typed kernels and their FPAS callers.
+To use either skill in another project, copy its folder into that project's `.agents/skills/` directory.
+Each skill works independently with the installed SDK. Run `fpas doc --topics` for the offline guides.
+
+## Find a guide
+
 | Task | Start here |
 | --- | --- |
 | Learn the language | [Handbook](docs/pascal/README.md) · [Examples by task](docs/pascal/examples/README.md) |

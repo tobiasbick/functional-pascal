@@ -1,0 +1,34 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Scan;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure DelimitersAtAllOffsets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Reference: string := File.ReadText(
+    Harness.Join(Harness.Repository(), 'src/fpas/std/bytes/scan/portable.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'portable.fpas',
+    Strings.Replace(Reference, 'unit Std.Bytes.Scan.Portable;', 'unit Portable;')
+  );
+  const Caller: string := File.ReadText(
+    Harness.Join(Harness.Repository(), 'tests/native/fixtures/fpasm/delimiters.fpas')
+  ).Unwrap();
+  Harness.Write(Work.Directory, 'delimiters.fpas', Caller);
+
+  for Mode: array of string in [[], ['--release']] do
+    discard Harness.Compiler(Work.Directory, ['build'] + Mode + ['delimiters.fpas', 'scan.exe'], 0);
+    Harness.Run(Work.Directory, 'scan.exe', [], 0, 'delimiters ok'#10, []);
+  end for;
+end procedure;
+
+end unit;
+

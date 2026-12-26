@@ -168,14 +168,20 @@ begin
   return Model.DeclarationAt(Workspace().Units[ActiveUnit], Id);
 end function;
 
-// Return the checked writable place that designator node Id in the active unit names.
-public function Place(Id: int64): Model.Place;
+// Return the location recorded for node Id in the active unit, or None for an ordinary value.
+public function TryPlace(Id: int64): option of Model.Place;
 begin
   if (ActiveUnit >= 0) and Model.HasPendingBody(Checked.Units[ActiveUnit]) then
     EnsureBody(ActiveUnit);
   end if;
 
-  case Maps.TryGet(Workspace().Units[ActiveUnit].Places, Id) of
+  return Maps.TryGet(Workspace().Units[ActiveUnit].Places, Id);
+end function;
+
+// Return the checked writable place that designator node Id in the active unit names.
+public function Place(Id: int64): Model.Place;
+begin
+  case TryPlace(Id) of
     when Some(const Target: Model.Place):
       return Target;
     when None:

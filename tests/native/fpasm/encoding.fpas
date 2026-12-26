@@ -1,0 +1,93 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Encoding;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test.Assert as Assert;
+
+function Contains(Image: array of uint8; Pattern: array of uint8): boolean;
+begin
+  for I: int64 := 0 to Image.Length() - Pattern.Length() do
+    if Image[I] = Pattern[0] then
+      var Count: int64 := 1;
+      while (Count < Pattern.Length()) and (Image[I + Count] = Pattern[Count]) do
+        Count := Count + 1;
+      end while;
+
+      if Count = Pattern.Length() then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Verify word selection in the release build at Path. These baseline operations need no CPUID check.
+public procedure Words(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.IsTrue(Contains(Image, [$48, $0f, $bc, $c0])); // bsf
+  Assert.IsTrue(Contains(Image, [$48, $0f, $bd, $c0])); // bsr
+  Assert.IsTrue(Contains(Image, [$48, $0f, $44, $c1])); // cmovz
+  Assert.IsTrue(Contains(Image, [$48, $d3, $c0])); // rol rax, cl
+  Assert.IsTrue(Contains(Image, [$48, $d3, $c8])); // ror rax, cl
+  Assert.IsTrue(Contains(Image, [$48, $0f, $c8])); // bswap rax
+  Assert.IsTrue(Contains(Image, [$48, $0f, $af, $c1, $48, $c1, $e8, 56])); // population count
+end procedure;
+
+// Check the SSE2 conversion instructions in the release image at Path.
+public procedure Conversions(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.IsTrue(Contains(Image, [$f2, $48, $0f, $2a, $c0])); // cvtsi2sd
+  Assert.IsTrue(Contains(Image, [$f3, $48, $0f, $2a, $c0])); // cvtsi2ss
+  Assert.IsTrue(Contains(Image, [$f2, $48, $0f, $2c, $c0])); // cvttsd2si
+  Assert.IsTrue(Contains(Image, [$f2, $0f, $5a, $c0])); // cvtsd2ss
+  Assert.IsTrue(Contains(Image, [$f3, $0f, $5a, $c0])); // cvtss2sd
+end procedure;
+
+// Collect register operations in the release image at Path and check packed loads and stores.
+// Search selects the comparison loop. The other fixture exercises spills and packed arithmetic.
+public procedure Vectors(Path: string; Search: boolean);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  var Packed: array of uint8 := [];
+  var Unaligned: array of uint8 := [];
+  for I: int64 := 0 to Image.Length() - 5 do
+    if Image[I + 1] = $0f then
+      if (Image[I] = $66) and (Image[I + 3] >= $c0) then
+        Packed := Packed + [Image[I + 2]];
+      elsif (Image[I] = $f3) and ((Image[I + 3] and 7) = 4) and (Image[I + 4] = 8) then
+        Unaligned := Unaligned + [Image[I + 2]];
+      end if;
+    end if;
+  end for;
+
+  Assert.IsTrue($6f in Unaligned);
+  Assert.IsTrue($d7 in Packed);
+  if Search then
+    Assert.IsTrue($74 in Packed);
+    Assert.IsTrue(Contains(Image, [$48, $0f, $bc, $c0]));
+  else
+    Assert.IsTrue($7f in Unaligned);
+    Assert.IsTrue(($eb in Packed) and ($fc in Packed));
+    // The fourteenth live vector occupies XMM15. REX.R extends the load destination.
+    // REX.B extends the mask source. Check the high register on both ABIs.
+    Assert.IsTrue(Contains(Image, [$f3, $44, $0f, $6f, $3c, $08]));
+    Assert.IsTrue(Contains(Image, [$66, $41, $0f, $d7, $c7]));
+#if target.os = 'windows'
+    // Windows preserves XMM6 through XMM15 in aligned frame slots.
+    Assert.IsTrue(Contains(Image, [$66, $0f, $7f, $b5]));
+    Assert.IsTrue(Contains(Image, [$66, $0f, $6f, $b5]));
+    Assert.IsTrue(Contains(Image, [$66, $44, $0f, $7f, $bd]));
+    Assert.IsTrue(Contains(Image, [$66, $44, $0f, $6f, $bd]));
+#endif
+  end if;
+end procedure;
+
+end unit;
+

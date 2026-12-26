@@ -5,6 +5,7 @@ unit Compiler.Semantic.Rules.Instances;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
+uses Compiler.Semantic.Expressions.Collections as Collections;
 uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Interop.Pointers as Pointers;
 uses Compiler.Semantic.Model as Model;
@@ -258,6 +259,8 @@ function CheckEntries(
   Bound: Generics.Arguments
 ): string;
 begin
+  const Formatting: boolean := (Node.Tag = Nodes.Kind.ArrayValue) and (Shape.Parts.Length() = 1)
+    and Collections.FormatElement(State, Shape.Parts[0]);
   var Child: int64 := Node.FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
@@ -272,6 +275,7 @@ begin
       );
       if not Types.Generic(State.TypeTable, Expected) and not Types.Generic(State.TypeTable, Actual)
         and not Types.Compatible(State.TypeTable, Expected, Actual)
+        and not (Formatting and Collections.CanFormat(State, Expected, Actual))
       then
         return 'Literal entries need one type';
       end if;

@@ -219,7 +219,7 @@ public function Resolve(
   OutputType: int64
 ): Model.Expression;
 begin
-  Borrows.Verify(State, var UnitData, Args);
+  Borrows.Verify(State, var UnitData, Target, Args);
   if Target.TypeValue then
     if Target.TypeId = Types.Pending then
       return Model.Expression();

@@ -10,6 +10,9 @@ that matches the task. The `examples` can refer to files outside the current dir
 
 ## Compiling and running FPAS
 
+For a [typed kernel](fpasm.md), run `fpas check search.fpasm` and build the importing program.
+Run `fpas doc fpasm` for a complete example. Use `fpas fmt` and `fpas query` with both file types.
+
 For a single source file, pass an output path to `build`. Start the executable directly.
 Development builds can reuse checked standard units and native code from the SDK.
 Pass `--release` to `build`, `run`, or `test` for whole-program optimization.

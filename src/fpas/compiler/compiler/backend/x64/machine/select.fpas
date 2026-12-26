@@ -4,10 +4,13 @@ unit Compiler.Backend.X64.Machine.Select;
 
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Machine.SpanRanges as Ranges;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
 uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
 
 const EmptyMove: Machine.Move := Machine.Move(Source := -1, Destination := -1);
 const EmptyEdge: Machine.Edge := Machine.Edge(Target := -1, Moves := []);
@@ -95,10 +98,8 @@ begin
     and ((RawTarget = Types.TypeFloat64) or (RawSource = Types.TypeFloat64))
   then
     Machine.Form.Unsupported
-  elsif (RawTarget = Types.TypeFloat64) and (RawSource = Types.TypeInt64) then
-    Machine.Form.IntToFloat
-  elsif (RawTarget = Types.TypeInt64) and (RawSource = Types.TypeFloat64) then
-    Machine.Form.FloatToInt
+  elsif (Step.Kind = Op.KernelConvert) and (RawSource in [Op.TypeFloat32, Op.TypeFloat64]) then
+    Machine.Form.NumberConvert
   elsif (Source = Target) or ((Source = Types.CharType) and (Target = Types.TypeInt64))
     or ((Source = Types.AddressType) and (Target = Types.TypeUInt64))
     or ((Source = Types.TypeUInt64) and (Target = Types.AddressType))
@@ -153,13 +154,20 @@ begin
       return Choice(Form := Machine.Form.Move);
     when Op.InMask:
       return Choice(Form := Machine.Form.InMask);
+    when Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.CheckFinite, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
+      return Choice(Form := Machine.Form.Kernel);
+    when Op.WordIntrinsic:
+      return Choice(
+        Form := Machine.Form.WordIntrinsic,
+        InputStorage := Graph.ValueTypes[Step.Inputs[0]]
+      );
     when Op.BoolNot:
       return Choice(Form := Machine.Form.BooleanNot);
     when Op.Sse32:
       return Choice(Form := Machine.Form.SingleFloat);
     when Op.Compare:
       return Comparison(Prog, Graph, Step);
-    when Op.Convert:
+    when Op.Convert, Op.KernelConvert:
       return Conversion(Prog, Graph, Step);
     when Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.FloatSqrt, Op.FloatAbs, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight:
       return Arithmetic(Prog, Graph, Step);
@@ -187,7 +195,7 @@ begin
   end if;
 
   case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
       return false;
     when Op.LoadConst:
       return not Step.HasBits;
@@ -286,24 +294,33 @@ begin
   return true;
 end function;
 
-function CountUses(Graph: Ssa.Graph): array of int64;
+// Mark every use except a branch that consumes the result of its immediately preceding instruction.
+// Only that use can select a branch directly from the comparison flags.
+function OtherUses(Graph: Ssa.Graph; var Spans: boolean): Mem.Address;
 begin
-  var Uses: array of int64 := array.CreateFilled(Graph.ValueTypes.Length(), 0);
+  const Uses: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
+        Spans := true;
+      end if;
+
       for Id: int64 in Step.Inputs do
-        Uses[Id] := Uses[Id] + 1;
+        Scratch.SetBool(Uses, Id, true);
       end for;
     end for;
 
     for Link: Ssa.Edge in Body.Edges do
       for Id: int64 in Link.Arguments do
-        Uses[Id] := Uses[Id] + 1;
+        Scratch.SetBool(Uses, Id, true);
       end for;
     end for;
 
-    if Body.Operand >= 0 then
-      Uses[Body.Operand] := Uses[Body.Operand] + 1;
+    const Last: int64 := Body.Operations.Length() - 1;
+    if (Body.Operand >= 0) and ((Body.Terminator <> Op.TermBranch) or (Last < 0)
+      or (Body.Operations[Last].Destination <> Body.Operand))
+    then
+      Scratch.SetBool(Uses, Body.Operand, true);
     end if;
   end for;
 
@@ -316,25 +333,26 @@ function FeedsBranch(
   Graph: Ssa.Graph;
   Body: Ssa.Block;
   Step: Machine.Instruction;
-  Uses: array of int64;
+  Uses: Mem.Address;
   Poll: boolean
 ): boolean;
 begin
   return (Step.Form = Machine.Form.WordCompare) and (Body.Terminator = Op.TermBranch)
     and (Step.Destination = Body.Operand)
     and not Graph.Debugging and not (Poll and Body.Backward)
-    and (Uses[Step.Destination] = 1);
+    and not Scratch.GetBool(Uses, Step.Destination);
 end function;
 
 function Block(
   Prog: Program.Module;
   Graph: Ssa.Graph;
   Body: Ssa.Block;
-  Uses: array of int64;
+  Uses: Mem.Address;
   InlineReads: boolean;
   Poll: boolean;
   TailOrigins: array of uint64;
-  HasLocalObjects: boolean
+  HasLocalObjects: boolean;
+  Guard: Ranges.Guard
 ): Machine.Block;
 begin
   const OpCount: int64 := Body.Operations.Length();
@@ -347,7 +365,14 @@ begin
   for Index: int64 := 0 to Last do
     const Step: Ssa.Instruction := Body.Operations[Index];
     var Selected: Machine.Instruction := Instruction(Prog, Graph, Step, InlineReads);
-    if Step.Kind in [
+    if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
+      // Only a proof from the final verified graph may suppress the machine check.
+      Selected.Aux1 := 0;
+      if Ranges.Covers(Graph, Guard, Step) then
+        Selected.Aux1 := 1;
+        Selected.TraceSite := false;
+      end if;
+    elsif Step.Kind in [
       Op.AllocArray,
       Op.InitElement,
       Op.GetIndex,
@@ -426,7 +451,13 @@ begin
   const CanTail: boolean := (TailOrigins.Length() > 0) and not Routine.Runtime
     and not Routine.RuntimeDefault
     and (Routine.Entry = cast 0 as uint64) and not TailCalls.HasFrameObligations(Graph);
-  const Uses: array of int64 := CountUses(Graph);
+  var Spans: boolean := false;
+  const Uses: Mem.Address := OtherUses(Graph, var Spans);
+  const Guards: array of Ranges.Guard := if Spans and not Graph.Debugging then
+    Ranges.Analyze(Graph)
+  else
+    []
+  end if;
   const ActiveTails: array of uint64 := if CanTail then
     TailOrigins
   else
@@ -436,9 +467,16 @@ begin
   var Blocks: array of Machine.Block := array.CreateFilled(BlockCount, EmptyBlock);
   for B: int64 := 0 to BlockCount - 1 do
     Blocks[B] := Block(
-      Prog, Graph, Graph.Blocks[B], Uses, InlineReads, Poll, ActiveTails, HasLocalObjects
+      Prog, Graph, Graph.Blocks[B], Uses, InlineReads, Poll, ActiveTails, HasLocalObjects,
+      if Guards.Length() > 0 then
+        Guards[B]
+      else
+        Ranges.Guard()
+      end if
     );
   end for;
+
+  Scratch.Free(Uses);
   const SlotCount: int64 := Graph.Slots.Length();
   var Slots: array of Machine.Slot := if SlotCount = 0 then
     []

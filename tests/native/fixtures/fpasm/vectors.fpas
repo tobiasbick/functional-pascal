@@ -1,0 +1,102 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Vectors;
+
+uses Std.Console as Console;
+
+uses Kernels.Vectors as Kernel;
+
+function Sample(Index: int64): uint8;
+begin
+  return cast ((Index * 131 + Index div 16) mod 256) as uint8;
+end function;
+
+procedure CheckPressure(Source: array of uint8; FixedEnds: boolean);
+begin
+  var Target: array of uint8 := array.CreateFilled(290, cast 42 as uint8);
+  Kernel.Pressure(Source, FixedEnds, var Target);
+  if (Target[0] <> 42) or (Target[289] <> 42) then
+    panic('Write outside the target');
+  end if;
+
+  for I: int64 := 0 to 287 do
+    const Group: int64 := I div 16;
+    const FromGroup: int64 := if FixedEnds and (Group in [0, 17]) then
+      Group
+    else
+      17 - Group
+    end if;
+    if Target[I + 1] <> Source[FromGroup * 16 + I mod 16] then
+      panic('Lost a live vector');
+    end if;
+  end for;
+end procedure;
+
+begin
+  const Source: array of uint8 := array.Generate(288, Sample);
+  CheckPressure(Source, false);
+  CheckPressure(Source, true);
+
+  var Folded: array of uint8 := Source;
+  const HighBits: uint32 := Kernel.SumGroups(var Folded);
+  for Lane: int64 := 0 to 15 do
+    var Sum: int64 := 0;
+    for Group: int64 := 0 to 17 do
+      Sum := Sum + cast Source[16 * Group + Lane] as int64;
+    end for;
+
+    const Change: int64 := Sum xor (cast Source[13 * 16 + Lane] as int64);
+    if (Folded[Lane] <> cast (Sum and 255) as uint8)
+      or (((HighBits shr cast Lane as uint32) and 1) <> cast ((Change shr 7) and 1) as uint32)
+    then
+      panic('Packed sum or high bit changed with register pressure');
+    end if;
+  end for;
+
+  for N: int64 := 0 to 9 do
+    for Flag: boolean in [true, false] do
+      var Items: array of uint8 := Source;
+      const Mask: uint32 := Kernel.Cycle(var Items, cast N as uint64, Flag);
+      const Start: int64 := ((N + if Flag then
+        0
+      else
+        2
+      end if) mod 3) * 16;
+      var Expected: uint32 := 0;
+      for Lane: int64 := 0 to 15 do
+        if Items[Lane] <> Source[Start + Lane] then
+          panic('Vector cycle');
+        end if;
+
+        if Items[Lane] >= 128 then
+          Expected := Expected or (cast 1 as uint32 shl cast Lane as uint32);
+        end if;
+      end for;
+
+      if Expected <> Mask then
+        panic('Lane order');
+      end if;
+    end for;
+  end for;
+
+  for Flags: uint8 in [cast 0 as uint8, 1, 128, 255] do
+    var Mixed: array of uint8 := Source;
+    Kernel.Mix(var Mixed, Flags);
+    for I: int64 := 0 to Mixed.Length() - 1 do
+      var Expected: uint8 := Source[I];
+      if (I >= 1) and (I <= 16) then
+        const Wide: int64 := cast Source[I] as int64 + cast Source[I + 16] as int64;
+        Expected := (cast (Wide and 255) as uint8) or Flags;
+      end if;
+
+      if Mixed[I] <> Expected then
+        panic('Byte arithmetic');
+      end if;
+    end for;
+  end for;
+
+  Console.WriteLn('vectors ok');
+end;
+
+end program;
+

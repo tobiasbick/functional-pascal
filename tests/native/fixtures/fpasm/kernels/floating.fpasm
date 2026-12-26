@@ -1,0 +1,111 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Floating;
+
+// Return the square root of the squared length of X and Y in single precision.
+public function Magnitude(X: float32; Y: float32): float32;
+begin
+  block entry:
+    %x2: float32 := f32.mul X, X
+    %y2: float32 := f32.mul Y, Y
+    %sum: float32 := f32.add %x2, %y2
+    %size: float32 := f32.sqrt %sum
+    return %size
+end function;
+
+// Return the bit pattern of Value after a round trip through a float register.
+public function Bits(Value: uint32): uint32;
+begin
+  block entry:
+    %single: float32 := u32.bits_to_f32 Value
+    %bits: uint32 := f32.bits_to_u32 %single
+    return %bits
+end function;
+
+// Compare A and B in all six ordered modes. Save the results in Flags.
+public procedure Compare(A: uint64; B: uint64; var Flags: array of boolean);
+begin
+  block entry:
+    %x: float64 := u64.bits_to_f64 A
+    %y: float64 := u64.bits_to_f64 B
+    %equal: boolean := f64.oeq %x, %y
+    %different: boolean := f64.one %x, %y
+    %less: boolean := f64.olt %x, %y
+    %atmost: boolean := f64.ole %x, %y
+    %more: boolean := f64.ogt %x, %y
+    %atleast: boolean := f64.oge %x, %y
+    span.store<boolean> Flags, 0, %equal
+    span.store<boolean> Flags, 1, %different
+    span.store<boolean> Flags, 2, %less
+    span.store<boolean> Flags, 3, %atmost
+    span.store<boolean> Flags, 4, %more
+    span.store<boolean> Flags, 5, %atleast
+    return
+end procedure;
+
+// Return the reciprocal of Denominator, or zero when it is zero.
+public function Reciprocal(Denominator: float64): float64;
+begin
+  block entry:
+    %ratio: float64 := f64.div 1.0, Denominator
+    %zero: boolean := f64.oeq Denominator, 0.0
+    %result: float64 := select<float64> %zero, 0.0, %ratio
+    return %result
+end function;
+
+// Store X minus 0.25 in Values, then return the stored bits.
+public function Store(X: float64; var Values: array of float64): uint64;
+begin
+  block entry:
+    %value: float64 := f64.sub X, 0.25
+    span.store<float64> Values, 1, %value
+    %read: float64 := span.load<float64> Values, 1
+    %bits: uint64 := f64.bits_to_u64 %read
+    return %bits
+end function;
+
+// Return the quotient of X and Y to test the float32 exit check.
+public function Divide(X: float32; Y: float32): float32;
+begin
+  block entry:
+    %result: float32 := f32.div X, Y
+    return %result
+end function;
+
+// Store the square root of Value in Items to test the float64 store check.
+public procedure Root(Value: float64; var Items: array of float64);
+begin
+  block entry:
+    %root: float64 := f64.sqrt Value
+    span.store<float64> Items, 0, %root
+    return
+end procedure;
+
+// Interpret the bits of Value as binary32. If Save is true, store the value in Output first.
+// Both the store and the return must reject nonfinite values at their own source locations.
+public function Publish(Value: uint32; Save: boolean; var Output: array of float32): float32;
+begin
+  block entry:
+    %sample: float32 := u32.bits_to_f32 Value
+    branch Save, put, done
+
+  block put:
+    span.store<float32> Output, 0, %sample
+    jump done
+
+  block done:
+    return %sample
+end function;
+
+// Return whether the two binary32 patterns are ordered and unequal.
+public function Different(A: uint32; B: uint32): boolean;
+begin
+  block entry:
+    %x: float32 := u32.bits_to_f32 A
+    %y: float32 := u32.bits_to_f32 B
+    %ordered: boolean := f32.one %x, %y
+    return %ordered
+end function;
+
+end unit;
+

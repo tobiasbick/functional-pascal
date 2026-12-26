@@ -83,10 +83,11 @@ begin
         continue;
       end if;
 
+      const UnitKey: string := Names.OrdinaryPath(Key);
       if Project.Kind <> Model.ProjectKind.Units then
         ArrayList.Append(var Exported, Path);
-      elsif Maps.Contains(Pending, Key) then
-        discard Maps.Remove(var Pending, Key);
+      elsif Maps.Contains(Pending, UnitKey) then
+        discard Maps.Remove(var Pending, UnitKey);
         ArrayList.Append(var Exported, Path);
       else
         ArrayList.Append(var Private, Path);

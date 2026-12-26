@@ -36,6 +36,62 @@ begin
 end function;
 
 @Test.Fact
+procedure PackedSpillsStartOnEvenUntracedWords();
+begin
+  const W: uint64 := Op.TypeUInt64;
+  var Graph: Ssa.Graph := ScalarGraph(
+    [Op.TypeUInt8], Op.TypeUInt32, [Op.TypeUInt8, Op.TypeUInt8, W, W, W, Op.TypeUInt32],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.ByteSplat, Destination := 2, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.ByteSplat, Destination := 3, Inputs := [0]),
+          Ssa.Instruction(
+            Kind := Op.ByteBinary,
+            Destination := 4,
+            Inputs := [2, 3],
+            Aux0 := Op.Add
+          ),
+          Ssa.Instruction(Kind := Op.ByteMask, Destination := 5, Inputs := [4])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 5
+      )
+    ]
+  );
+  for Id: int64 := 2 to 4 do
+    Graph.ValueRoles[Id] := Op.RoleVector;
+  end for;
+
+  Assert.Equal('', Verify.Check(Graph));
+  const Normal: RegAlloc.Assignment := RegAlloc.Allocate(
+    Program.Module(),
+    Graph,
+    RegAlloc.TargetDesc(),
+    false
+  );
+  const Fast: RegAlloc.Assignment := RegAlloc.AllocateFast(Program.Module(), Graph);
+  Graph.Debugging := true;
+  const Debug: RegAlloc.Assignment := RegAlloc.Allocate(
+    Program.Module(),
+    Graph,
+    RegAlloc.TargetDesc(),
+    false
+  );
+  for Plan: RegAlloc.Assignment in [Normal, Fast, Debug] do
+    Assert.IsTrue(Plan.ValueSpill[2] <> Plan.ValueSpill[3]);
+    for Id: int64 := 2 to 4 do
+      const Slot: int64 := Plan.ValueSpill[Id];
+      Assert.IsTrue((Slot >= 0) and (Slot + 1 < Plan.SpillTraced.Length()));
+      Assert.Equal(0, Slot mod 2);
+      Assert.IsFalse(Plan.SpillTraced[Slot] or Plan.SpillTraced[Slot + 1]);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
 procedure LivenessPropagatesThroughBackEdgesAndParallelEdges();
 begin
   const W: uint64 := Op.TypeInt64;
@@ -193,6 +249,44 @@ begin
 end procedure;
 
 @Test.Fact
+procedure FloatRegistersCarryCastsThroughKernelArithmetic();
+begin
+  const F: uint64 := Op.TypeFloat64;
+  const W: uint64 := Op.TypeInt32;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [W], W, [W, F, F, F, W],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Convert, Destination := 1, Inputs := [0], Pc := 1),
+          Ssa.Instruction(Kind := Op.KernelConvert, Destination := 2, Inputs := [0], Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.KernelFloat,
+            Aux0 := Op.Add,
+            Destination := 3,
+            Inputs := [1, 2],
+            Pc := 3
+          ),
+          Ssa.Instruction(Kind := Op.KernelConvert, Destination := 4, Inputs := [3], Pc := 4)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(FloatRegisters := [1, 2, 3]);
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  for Id: int64 := 1 to 3 do
+    Assert.IsTrue(Plan.ValueFloat[Id] > 0);
+    Assert.Equal(-1, Plan.ValueSpill[Id]);
+  end for;
+
+  Assert.IsTrue(Plan.ValueFloat[1] <> Plan.ValueFloat[2]);
+end procedure;
+
+@Test.Fact
 procedure FloatRegistersRespectPressureCallsAndReturns();
 begin
   const F: uint64 := Op.TypeFloat64;
@@ -325,9 +419,10 @@ begin
   Assert.Equal(-1, Plan.ValueSpill[2]);
   Assert.IsTrue(Plan.Constant[2]);
   Assert.Equal(cast 1 as uint64, Plan.ConstantBits[2]);
-  // Value 3 feeds Convert(Int64 -> Float64), so it must stay in a memory slot.
-  Assert.Equal(-1, Plan.ValueReg[3]);
-  Assert.IsTrue(Plan.ValueSpill[3] >= 0);
+  // The integer crosses a call. The inline conversion reads it from a callee-saved register.
+  Assert.Equal(3, Plan.ValueReg[3]);
+  Assert.IsTrue(Plan.ValueReg[3] in Plan.UsedCallee);
+  Assert.Equal(-1, Plan.ValueSpill[3]);
   // Float64 values 4, 5 and Float64 Compare result 6 must stay in memory slots.
   Assert.Equal(-1, Plan.ValueReg[4]);
   Assert.Equal(-1, Plan.ValueReg[5]);

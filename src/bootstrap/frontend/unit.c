@@ -16,7 +16,7 @@ const Import *find_import(const Unit *unit, Id name)
     return NULL;
 }
 
-static Unit *load(Compiler *c, const char *path, Id expected, unsigned depth);
+static Unit *load(Compiler *c, const char *path, Id expected, unsigned depth, Position origin);
 
 static Id qualified_name(Parser *p)
 {
@@ -104,7 +104,7 @@ static void imports(Parser *p, unsigned depth)
                 file[base + i] = ch == '.' ? '/' : ch;
             }
             memcpy(file + base + count, ".fpas", sizeof(".fpas"));
-            import.unit = load(c, file, name, depth + 1);
+            import.unit = load(c, file, name, depth + 1, pos);
         }
         PUSH(c, p->unit->imports, import);
         if (implicit && strcmp(ns, "Std.Text.Format") == 0) {
@@ -115,15 +115,15 @@ static void imports(Parser *p, unsigned depth)
     }
 }
 
-static Unit *load(Compiler *c, const char *path, Id expected, unsigned depth)
+static Unit *load(Compiler *c, const char *path, Id expected, unsigned depth, Position origin)
 {
     if (depth > 64)
-        fail(c, (Position){0}, "Unit import nesting is too deep");
+        fail(c, origin, "Unit import nesting is too deep");
     for (Id i = 0; i < c->units.count; ++i) {
         Unit *unit = c->units.data[i];
         if (strcmp(unit->path, path) == 0) {
             if (unit->loading)
-                fail(c, (Position){0}, "Circular unit import of %s", path);
+                fail(c, origin, "Circular unit import of %s", path);
             if (unit->import_name != expected)
                 fail(c, (Position){unit, 0}, "Expected unit %s", spelling(c, expected));
             return unit;
@@ -138,9 +138,23 @@ static Unit *load(Compiler *c, const char *path, Id expected, unsigned depth)
     FpasHostBytes file = {(const uint8_t *)path, strlen(path)};
     FpasHostReply reply = fpas_file_read(file, MAX_SOURCE_BYTES, &unit->source, NULL);
     if (reply.status == FPAS_HOST_IO_ERROR && reply.error == FPAS_IO_LIMIT)
-        fail(c, (Position){0}, "File exceeds bootstrap source size or memory limit: %s", path);
-    if (reply.status != FPAS_HOST_OK)
-        fail(c, (Position){0}, "Cannot read FPAS source %s", path);
+        fail(c, origin, "File exceeds bootstrap source size or memory limit: %s", path);
+    if (reply.status != FPAS_HOST_OK) {
+        if (expected != NONE && file.length <= SIZE_MAX - 2) {
+            char *kernel = allocate(c, file.length + 2, 1);
+            memcpy(kernel, path, file.length);
+            memcpy(kernel + file.length, "m", 2);
+            FpasHostBytes candidate = {(const uint8_t *)kernel, file.length + 1};
+            uint8_t *probe = NULL;
+            FpasHostReply found = fpas_file_read(candidate, 1, &probe, NULL);
+            free(probe);
+            if (found.status == FPAS_HOST_OK ||
+                (found.status == FPAS_HOST_IO_ERROR && found.error == FPAS_IO_LIMIT))
+                fail(c, origin, "Unit %s requires the self-hosted compiler (%s)",
+                     spelling(c, expected), kernel);
+        }
+        fail(c, origin, "Cannot read FPAS source %s", path);
+    }
     unit->length = reply.value.bytes.length;
     lex(c, unit);
 
@@ -194,5 +208,5 @@ void parse_program(Compiler *c, const char *path)
     char *directory = allocate(c, base + 1, 1);
     memcpy(directory, path, base);
     c->directory = directory;
-    (void)load(c, path, NONE, 0);
+    (void)load(c, path, NONE, 0, (Position){0});
 }

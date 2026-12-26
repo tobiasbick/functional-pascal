@@ -10,6 +10,7 @@ uses Compiler.Ssa.Build as Build;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Verify as Verify;
+uses Compiler.Ssa.Word as Words;
 
 function NewGraph(
   EntryTypes: array of uint64;
@@ -30,6 +31,78 @@ begin
     Blocks := Blocks
   );
 end function;
+
+@Test.Fact
+procedure RejectsForgedSpanGuardsAndInvalidRoles();
+begin
+  const W: uint64 := Op.TypeUInt64;
+  const Inputs: array of uint64 := [Op.TypeAddress, W, W];
+  var G: Ssa.Graph := NewGraph(
+    Inputs, Op.TypeUInt32, Inputs + [W, Op.TypeUInt32],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SpanLoad, Destination := 3, Inputs := [0, 1, 2]),
+          Ssa.Instruction(Kind := Op.ByteMask, Destination := 4, Inputs := [3])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  G.ValueRoles[3] := Op.RoleVector;
+  Assert.Equal('', Verify.Check(G));
+
+  G.Blocks[0].Operations[0].Aux1 := 1;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G.Blocks[0].Operations[0].Aux1 := 0;
+  G.Blocks[0].Operations[0].Inputs := [0, 1, 0];
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G.Blocks[0].Operations[0].Inputs := [0, 1, 2];
+  G.ValueTraced[3] := true;
+  Assert.ContainsText('invalid packed byte storage', Verify.Check(G));
+  G.ValueTraced[3] := false;
+  G.ValueRoles[3] := Op.RoleValue;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G.ValueRoles[3] := Op.RoleVector;
+  G.Blocks[0].Operations[0] := Ssa.Instruction(Kind := Op.ConstBits, Destination := 3);
+  Assert.ContainsText('scalar instruction defines a vector', Verify.Check(G));
+end procedure;
+
+@Test.Fact
+procedure ChecksWordWidthArityAndOperation();
+begin
+  const W: uint64 := Op.TypeUInt16;
+  var G: Ssa.Graph := NewGraph(
+    [W], W, [W, W],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.WordIntrinsic,
+            Destination := 1,
+            Inputs := [0],
+            Aux0 := Words.SwapBytes
+          )
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 1
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(G));
+  G.Blocks[0].Operations[0].Aux0 := Words.RotateRight;
+  Assert.ContainsText('invalid machine word operation', Verify.Check(G));
+  G.Blocks[0].Operations[0].Inputs := [0, 0];
+  Assert.Equal('', Verify.Check(G));
+  G.ValueTypes[1] := Op.TypeUInt32;
+  Assert.ContainsText('invalid machine word operation', Verify.Check(G));
+  G.ValueTypes[1] := W;
+  G.Blocks[0].Operations[0].Aux0 := 0;
+  Assert.ContainsText('invalid machine word operation', Verify.Check(G));
+end procedure;
 
 @Test.Fact
 procedure ChecksDominatorsForSmallGraphs();

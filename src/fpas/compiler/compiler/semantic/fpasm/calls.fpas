@@ -1,0 +1,67 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Calls;
+
+uses Compiler.Semantic.Fpasm.Operands as Operands;
+uses Compiler.Semantic.Fpasm.Signatures as Signatures;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Resolve the local helper at TargetId in Item. Check arguments in source order using Here
+// and record the call edge in the same graph as ordinary FPAS calls.
+public procedure Check(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Operands.Site;
+  TargetId: int64
+);
+requires TargetId >= 0;
+begin
+  const Target: Nodes.Node := Model.NodeAt(Item, TargetId);
+  if not (Target.Name in Item.TopLevel) then
+    Model.Problem(
+      var Item, Model.NameRange(Target), Codes.KernelSignature,
+      'An FPASM call must name a routine in this unit.'
+    );
+    return;
+  end if;
+  const Callee: Model.Symbol := Model.SymbolAt(State, Item.TopLevel[Target.Name]);
+  const Step: Nodes.Node := Model.NodeAt(Item, Here.Step);
+  Operands.Reference(var Item, Here, TargetId, Callee, true);
+  Operands.Destination(var Item, Step, Signatures.ResultName(State, Callee));
+
+  var Used: dict of string to boolean := [:];
+  var Arg: int64 := Target.NextSibling;
+  for Formal: int64 in Callee.Parameters do
+    if Arg < 0 then
+      Operands.Arity(var Item, Target);
+      return;
+    end if;
+    const Node: Nodes.Node := Model.NodeAt(Item, Arg);
+    const Slot: Signatures.Slot := Signatures.Parameter(State, Formal);
+    if Slot.Span then
+      if (Node.Name in Used) and (Used[Node.Name] or Slot.Writable) then
+        Model.Problem(
+          var Item, Model.NameRange(Node), Codes.BorrowConflict,
+          'An exclusive span cannot also be passed to another parameter.'
+        );
+        return;
+      end if;
+
+      Used[Node.Name] := Slot.Writable;
+      Operands.Span(State, var Item, Here, Arg, Slot.TypeName, Slot.Writable, true);
+    else
+      Operands.Value(var State, var Item, Here, Arg, Slot.TypeName);
+    end if;
+
+    Arg := Node.NextSibling;
+  end for;
+
+  if Arg >= 0 then
+    Operands.Arity(var Item, Target);
+  end if;
+end procedure;
+
+end unit;
+

@@ -123,6 +123,8 @@ Apply voice and group gains, accumulate in `float64` and apply master gain.
 Centered stereo voices with equal sample rate, unit playback speed, integral source position, and constant gains take a contiguous widening block loop.
 The loop auto-vectorizes and matches the scalar result bit for bit.
 Limit each channel to [-1, 1] before the final `float32` conversion.
+Count a channel as clipped only if its absolute value exceeds 1 before rounding.
+Both channels of a frame use the same master gain.
 Linear interpolation does not remove frequencies above the output Nyquist limit. See [measurements](benchmark.md).
 
 ## Source
@@ -132,4 +134,5 @@ Linear interpolation does not remove frequencies above the output Nyquist limit.
 - [Voice slots, IDs and completion reports](../../../../src/fpas/std/audio/mixer/pool.fpas)
 - [Controls and feed storage](../../../../src/fpas/std/audio/mixer/voices.fpas)
 - [Gain ramps](../../../../src/fpas/std/audio/mixer/ramps.fpas)
-- [Resampling, accumulation and limiting](../../../../src/fpas/std/audio/mixer/render.fpas)
+- [Resampling and accumulation](../../../../src/fpas/std/audio/mixer/render.fpas)
+- [Stereo limiter on x86-64](../../../../src/fpas/std/audio/mixer/x64.fpasm) and [portable limiter](../../../../src/fpas/std/audio/mixer/portable.fpas)

@@ -21,13 +21,6 @@ begin
   Code.Emit32(State, Code.Bits(Displacement) and cast $ffffffff as uint64);
 end procedure;
 
-procedure JumpOn(State: Mem.Address; Condition: uint64; Handler: uint64);
-begin
-  Code.Emit(State, cast $0f as uint64);
-  Code.Emit(State, Condition);
-  PcTable.JumpTrap(State, Code.TrapTarget(State, Handler));
-end procedure;
-
 function NeedsFloatEnvironment(State: Mem.Address): boolean;
 begin
   return (Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64)
@@ -36,7 +29,8 @@ begin
     or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64);
 end function;
 
-procedure BeginFloatEnvironment(State: Mem.Address);
+// Establish nearest-even operations with masked exceptions in State after a foreign call.
+public procedure BeginFloatEnvironment(State: Mem.Address);
 begin
   if not NeedsFloatEnvironment(State) then
     return;
@@ -49,7 +43,8 @@ begin
   Code.EmitBytes(State, [$0f, $ae, $54, $24, $04]);
 end procedure;
 
-procedure EndFloatEnvironment(State: Mem.Address);
+// Restore the floating-point environment saved by BeginFloatEnvironment in State.
+public procedure EndFloatEnvironment(State: Mem.Address);
 begin
   if not NeedsFloatEnvironment(State) then
     return;
@@ -109,6 +104,9 @@ begin
   const Reg: int64 := Vector(F, Id);
   if Reg < 0 then
     SseSlot(F.State, Prefix, Opcode, Frame.ValueOffset(F, Id));
+  elsif (Prefix = $f2) and ((Opcode = $10) or (Opcode = $11)) then
+    // MOVAPS copies both lanes between registers. MOVSD would merge a stale high lane.
+    Code.EmitBytes(F.State, [$0f, cast (Opcode + $18) as uint8, cast ($c0 + Reg) as uint8]);
   else
     Code.Emit(F.State, Prefix);
     Code.Emit(F.State, cast $0f as uint64);
@@ -127,25 +125,41 @@ begin
   end if;
 end procedure;
 
-procedure CheckedResultWith(F: Frame.Layout; Target: int64; Trap: uint64);
+// Check the float bits in RAX in State. Wide selects binary64. A nonfinite value branches
+// to Trap. The check consumes RAX and leaves XMM0 intact for a subsequent store.
+public procedure CheckFiniteBits(State: Mem.Address; Wide: boolean; Trap: uint64);
 begin
-  const State: Mem.Address := F.State;
-  Code.EmitBytes(
-    State,
-    [$66, $48, $0f, $7e, $c0, $48, $d1, $e0, $48, $c1, $e8, 53, $3d, $ff, $07, 0, 0]
-  );
-  JumpOn(State, cast $84 as uint64, Trap);
-  Operand(F, cast $f2 as uint64, cast $11 as uint64, Target);
+  if Wide then
+    Code.EmitBytes(State, [$48, $d1, $e0, $48, $c1, $e8, 53, $3d, $ff, $07, 0, 0]);
+    PcTable.TrapIf(State, $84, Trap);
+  else
+    // Discard the sign and compare the remaining bits with twice the encoding of +infinity.
+    Code.EmitBytes(State, [$d1, $e0, $3d, 0, 0, 0, $ff]);
+    PcTable.TrapIf(State, $83, Trap);
+  end if;
 end procedure;
 
-procedure CheckedResult(F: Frame.Layout; Target: int64);
+// Load binary64 value Id from its assigned register or frame slot in F into XMM0.
+public procedure Load64(F: Frame.Layout; Id: int64);
 begin
-  CheckedResultWith(F, Target, Code.FloatOverflow);
+  Operand(F, $f2, $10, Id);
+end procedure;
+
+// Store XMM0 at Target in F. A nonzero Trap rejects a nonfinite binary64 result.
+public procedure Finish64(F: Frame.Layout; Target: int64; Trap: uint64);
+begin
+  const State: Mem.Address := F.State;
+  if Trap <> 0 then
+    Encoding.VectorWord(State, 0, Encoding.Rax, false);
+    CheckFiniteBits(State, true, Trap);
+  end if;
+
+  Operand(F, cast $f2 as uint64, cast $11 as uint64, Target);
 end procedure;
 
 procedure Pack(F: Frame.Layout; Low: int64; High: int64);
 begin
-  Operand(F, cast $f2 as uint64, cast $10 as uint64, Low);
+  Load64(F, Low);
   if Vector(F, High) < 0 then
     // MOVHPD reads only the eight bytes in the second slot.
     SseSlot(F.State, cast $66 as uint64, cast $16 as uint64, Frame.ValueOffset(F, High));
@@ -192,19 +206,52 @@ begin
   Encoding.VectorWord(State, cast Temp as uint64, Encoding.Rax, true);
 
   // Check in source order so the first overflow wins with its own location.
-  CheckedResult(F, First.Destination);
+  Finish64(F, First.Destination, Code.FloatOverflow);
   PcTable.Mark(State, Second.Pc);
   Code.EmitBytes(State, [$66, $0f, $15, $c0]);
-  CheckedResult(F, Second.Destination);
+  Finish64(F, Second.Destination, Code.FloatOverflow);
   return true;
 end function;
 
-// Emit a checked float64 operation or comparison using the assigned operands.
+function ArithmeticOpcode(Kind: uint64): uint8;
+begin
+  return case Kind of
+    when Op.Add: $58;
+    when Op.Sub: $5c;
+    when Op.Mul: $59;
+    when Op.Divide: $5e;
+    else 0;
+  end case;
+end function;
+
+// For < and <=, compare in reverse order. SETA, SETAE and SETNE all reject unordered values.
+// FPASM requires ordered inequality. Ordinary FPAS treats an unordered pair as unequal.
+procedure Relation(State: Mem.Address; Condition: uint64; Kernel: boolean);
+begin
+  const Conditions: array of uint8 := [$94, $95, $97, $93, $97, $93];
+  Code.EmitBytes(State, [$0f, Conditions[cast Condition as int64], $c0, $0f, $b6, $c0]);
+  if Condition = 0 then
+    Code.EmitBytes(State, [$7b, $02, $31, $c0]);
+  elsif (Condition = 1) and not Kernel then
+    Code.EmitBytes(State, [$7b, $05, $b8, 1, 0, 0, 0]);
+  end if;
+end procedure;
+
+// Emit Step with the binary64 operands in F. Kernel intermediates may be nonfinite.
 public function Float64(F: Frame.Layout; Step: Machine.Instruction): boolean;
 begin
   const State: Mem.Address := F.State;
-  const Opcode: uint64 := Step.Kind;
-  const Condition: uint64 := Step.Aux0;
+  const Kernel: boolean := Step.Kind = Op.KernelFloat;
+  const Opcode: uint64 := if Kernel then
+    Step.Aux0
+  else
+    Step.Kind
+  end if;
+  const Condition: uint64 := if Kernel then
+    Step.Aux1
+  else
+    Step.Aux0
+  end if;
   const Left: int64 := Step.Inputs[0];
   const Target: int64 := Step.Destination;
   const Reg: int64 := Vector(F, Target);
@@ -227,102 +274,79 @@ begin
     BeginFloatEnvironment(State);
     Operand(F, cast $f2 as uint64, cast $51 as uint64, Left);
     EndFloatEnvironment(State);
-    CheckedResultWith(F, Target, Code.FloatDomain);
+    Finish64(
+      F, Target, if Kernel then
+        0
+      else
+        Code.FloatDomain
+      end if
+    );
     return true;
   end if;
 
   const Right: int64 := Step.Inputs[1];
-  var Operation: uint64 := cast 0 as uint64;
   if Opcode = Op.Compare then
-    if Condition > cast 5 as uint64 then
+    if Condition > 5 then
       return false;
     end if;
 
-    // ucomisd sets ZF=1, PF=1, CF=1 for unordered (NaN) operands.
-    // For < and <=, swap operands and use seta/setae so NaN yields false.
-    // For = and <>, gate the result with jnp so NaN yields false/true.
-    if (Condition = cast 2 as uint64) or (Condition = cast 3 as uint64) then
-      Operand(F, cast $f2 as uint64, cast $10 as uint64, Right);
-      BeginFloatEnvironment(State);
-      Operand(F, cast $66 as uint64, cast $2e as uint64, Left);
-      EndFloatEnvironment(State);
-      const Swapped: uint8 := if Condition = cast 2 as uint64 then
-        $97
+    const Swap: boolean := (Condition = 2) or (Condition = 3);
+    Load64(
+      F, if Swap then
+        Right
       else
-        $93
-      end if;
-      Code.EmitBytes(State, [$0f, Swapped, $c0, $0f, $b6, $c0]);
-    else
-      Operand(F, cast $f2 as uint64, cast $10 as uint64, Left);
-      const Conditions: array of uint8 := [$94, $95, $92, $96, $97, $93];
-      BeginFloatEnvironment(State);
-      Operand(F, cast $66 as uint64, cast $2e as uint64, Right);
-      EndFloatEnvironment(State);
-      Code.EmitBytes(State, [$0f, Conditions[cast Condition as int64], $c0, $0f, $b6, $c0]);
-      if Condition = cast 0 as uint64 then
-        // jnp +2; xor eax, eax
-        Code.EmitBytes(State, [$7b, $02, $31, $c0]);
-      elsif Condition = cast 1 as uint64 then
-        // jnp +5; mov eax, 1
-        Code.EmitBytes(State, [$7b, $05, $b8, $01, $00, $00, $00]);
-      end if;
-    end if;
-
+        Left
+      end if
+    );
+    BeginFloatEnvironment(State);
+    Operand(
+      F, $66, $2e, if Swap then
+        Left
+      else
+        Right
+      end if
+    );
+    EndFloatEnvironment(State);
+    Relation(State, Condition, Kernel);
     Frame.SaveValue(F, Target);
     return true;
   end if;
 
-  Operand(F, cast $f2 as uint64, cast $10 as uint64, Left);
-  if Opcode = Op.Add then
-    Operation := cast $58 as uint64;
-  elsif Opcode = Op.Sub then
-    Operation := cast $5c as uint64;
-  elsif Opcode = Op.Mul then
-    Operation := cast $59 as uint64;
-  elsif Opcode = Op.Divide then
-    LoadBits(F, Right);
-    Code.EmitBytes(State, [$48, $d1, $e0]);
-    JumpOn(State, cast $84 as uint64, Code.FloatZeroDivisor);
-    Operation := cast $5e as uint64;
-  else
+  const Operation: uint8 := ArithmeticOpcode(Opcode);
+  if Operation = 0 then
     return false;
   end if;
 
+  Load64(F, Left);
+  if (Opcode = Op.Divide) and not Kernel then
+    LoadBits(F, Right);
+    Code.EmitBytes(State, [$48, $d1, $e0]);
+    PcTable.TrapIf(State, $84, Code.FloatZeroDivisor);
+  end if;
+
   BeginFloatEnvironment(State);
-  Operand(F, cast $f2 as uint64, Operation, Right);
+  Operand(F, $f2, cast Operation as uint64, Right);
   EndFloatEnvironment(State);
-  CheckedResult(F, Target);
+  Finish64(
+    F, Target, if Kernel then
+      0
+    else
+      Code.FloatOverflow
+    end if
+  );
   return true;
 end function;
-
-// Convert the Int64 frame slot Source to Float64 in Target.
-public procedure FromInt64(State: Mem.Address; Target: int64; Source: int64);
-begin
-  BeginFloatEnvironment(State);
-  Code.EmitBytes(State, [$f2, $48, $0f, $2a, $85]);
-  Code.Emit32(State, Code.Bits(Source) and cast $ffffffff as uint64);
-  EndFloatEnvironment(State);
-  SseSlot(State, cast $f2 as uint64, cast $11 as uint64, Target);
-end procedure;
-
-// Convert a signed 8..64-bit or unsigned 8..32-bit integer value Source to IEEE binary32 bits in RAX.
-public procedure IntToFloat32(F: Frame.Layout; Source: int64);
-begin
-  const State: Mem.Address := F.State;
-  Frame.LoadValue(F, Encoding.Rax, Source);
-  BeginFloatEnvironment(State);
-  // cvtsi2ss xmm0, rax
-  Code.EmitBytes(State, [$f3, $48, $0f, $2a, $c0]);
-  EndFloatEnvironment(State);
-  // movd eax, xmm0
-  Code.EmitBytes(State, [$66, $0f, $7e, $c0]);
-end procedure;
 
 // Emit a checked scalar float32 operation (+, -, *, /, neg). Fall back to FpnNumberOp on traps.
 public function Float32(F: Frame.Layout; Step: Machine.Instruction): boolean;
 begin
   const State: Mem.Address := F.State;
-  const Opcode: uint64 := Step.Kind;
+  const Kernel: boolean := Step.Kind = Op.KernelFloat;
+  const Opcode: uint64 := if Kernel then
+    Step.Aux0
+  else
+    Step.Kind
+  end if;
   const Left: int64 := Step.Inputs[0];
   const Target: int64 := Step.Destination;
   if Opcode = Op.Neg then
@@ -333,24 +357,26 @@ begin
     return true;
   end if;
 
-  var Operation: uint8 := 0;
-  if Opcode = Op.Add then
-    Operation := $58;
-  elsif Opcode = Op.Sub then
-    Operation := $5c;
-  elsif Opcode = Op.Mul then
-    Operation := $59;
-  elsif Opcode = Op.Divide then
-    Operation := $5e;
-  else
+  Frame.LoadValue(F, Encoding.Rax, Left);
+  if Kernel and (Opcode = Op.FloatSqrt) then
+    Code.EmitBytes(State, [$66, $0f, $6e, $c0]);
+    BeginFloatEnvironment(State);
+    Code.EmitBytes(State, [$f3, $0f, $51, $c0]);
+    EndFloatEnvironment(State);
+    Code.EmitBytes(State, [$66, $0f, $7e, $c0]);
+    Frame.SaveValue(F, Target);
+    return true;
+  end if;
+
+  const Operation: uint8 := ArithmeticOpcode(Opcode);
+  if Operation = 0 then
     return false;
   end if;
 
   const Right: int64 := Step.Inputs[1];
-  Frame.LoadValue(F, Encoding.Rax, Left);
   Frame.LoadValue(F, Encoding.Rcx, Right);
   var ZeroJump: uint64 := 0;
-  if Opcode = Op.Divide then
+  if (Opcode = Op.Divide) and not Kernel then
     // mov edx, ecx; shl edx, 1; je SlowSite
     Code.EmitBytes(State, [$89, $ca, $d1, $e2, $0f, $84]);
     ZeroJump := Code.Here(State);
@@ -367,6 +393,11 @@ begin
   Encoding.VectorWord(State, cast 1 as uint64, Encoding.Rdx, true);
   // movd eax, xmm0
   Code.EmitBytes(State, [$66, $0f, $7e, $c0]);
+  if Kernel then
+    Frame.SaveValue(F, Target);
+    return true;
+  end if;
+
   // Non-finite check: ((eax << 1) >> 24) == 0xff -> SlowSite
   Code.EmitBytes(
     State,
@@ -404,7 +435,12 @@ end function;
 public function Float32Compare(F: Frame.Layout; Step: Machine.Instruction): boolean;
 begin
   const State: Mem.Address := F.State;
-  const Condition: uint64 := Step.Aux0;
+  const Kernel: boolean := Step.Kind = Op.KernelFloat;
+  const Condition: uint64 := if Kernel then
+    Step.Aux1
+  else
+    Step.Aux0
+  end if;
   if Condition > cast 5 as uint64 then
     return false;
   end if;
@@ -414,114 +450,19 @@ begin
   Encoding.VectorWord(State, cast 1 as uint64, Encoding.Rdx, false);
   // movd xmm0, eax; movd xmm1, ecx
   Code.EmitBytes(State, [$66, $0f, $6e, $c0, $66, $0f, $6e, $c9]);
-  if (Condition = cast 2 as uint64) or (Condition = cast 3 as uint64) then
-    BeginFloatEnvironment(State);
-    // ucomiss xmm1, xmm0
-    Code.EmitBytes(State, [$0f, $2e, $c8]);
-    EndFloatEnvironment(State);
-    const Swapped: uint8 := if Condition = cast 2 as uint64 then
-      $97
-    else
-      $93
-    end if;
-    Code.EmitBytes(State, [$0f, Swapped, $c0, $0f, $b6, $c0]);
+  const ModRm: uint8 := if (Condition = 2) or (Condition = 3) then
+    $c8
   else
-    const Conditions: array of uint8 := [$94, $95, $92, $96, $97, $93];
-    BeginFloatEnvironment(State);
-    // ucomiss xmm0, xmm1
-    Code.EmitBytes(State, [$0f, $2e, $c1]);
-    EndFloatEnvironment(State);
-    Code.EmitBytes(State, [$0f, Conditions[cast Condition as int64], $c0, $0f, $b6, $c0]);
-    if Condition = cast 0 as uint64 then
-      Code.EmitBytes(State, [$7b, $02, $31, $c0]);
-    elsif Condition = cast 1 as uint64 then
-      Code.EmitBytes(State, [$7b, $05, $b8, $01, $00, $00, $00]);
-    end if;
+    $c1
   end if;
-
+  BeginFloatEnvironment(State);
+  Code.EmitBytes(State, [$0f, $2e, ModRm]);
+  EndFloatEnvironment(State);
+  Relation(State, Condition, Kernel);
   Encoding.VectorWord(State, cast 1 as uint64, Encoding.Rdx, true);
   Frame.SaveValue(F, Step.Destination);
   return true;
 end function;
-
-// Convert the Float64 value Source to IEEE binary32 bits in RAX.
-// Fall back to FpnNumberConvert on overflow, NaN/Inf, or underflow to zero.
-public procedure Float64ToFloat32(
-  F: Frame.Layout;
-  Source: int64;
-  InputStorage: uint64;
-  Storage: uint64
-);
-begin
-  const State: Mem.Address := F.State;
-  Frame.LoadValue(F, Encoding.Rax, Source);
-  BeginFloatEnvironment(State);
-  // movq xmm0, rax; cvtsd2ss xmm0, xmm0
-  Code.EmitBytes(State, [$66, $48, $0f, $6e, $c0, $f2, $0f, $5a, $c0]);
-  EndFloatEnvironment(State);
-  // movd ecx, xmm0
-  Code.EmitBytes(State, [$66, $0f, $7e, $c1]);
-  // Overflow / Inf / NaN: exponent == 0xFF -> slow path.
-  Code.EmitBytes(
-    State,
-    [$89, $ca, $c1, $ea, 23, $81, $e2, $ff, 0, 0, 0, $81, $fa, $ff, 0, 0, 0, $0f, $84]
-  );
-  const OverflowJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  // Nonzero input that underflowed to zero -> slow path.
-  Code.EmitBytes(State, [$48, $89, $c2, $48, $d1, $e2, $0f, $84]);
-  const ZeroInputJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Code.EmitBytes(State, [$89, $ca, $d1, $e2, $0f, $84]);
-  const UnderflowJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-
-  const OkSite: uint64 := Code.Here(State);
-  Encoding.Move(State, Encoding.Rax, Encoding.Rcx);
-  Code.Emit(State, cast $e9 as uint64);
-  const DoneJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-
-  const SlowSite: uint64 := Code.Here(State);
-  Encoding.Immediate(State, Encoding.Arg0, InputStorage);
-  Encoding.Immediate(State, Encoding.Arg1, Storage);
-  Frame.LoadValue(F, Encoding.Arg2, Source);
-  Encoding.CallImport(State, Imports.FpnNumberConvert);
-
-  const DoneSite: uint64 := Code.Here(State);
-  if not Code.HasFailed(State) then
-    Buffer.Put32(Code.Output(State), OverflowJump, SlowSite - OverflowJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), ZeroInputJump, OkSite - ZeroInputJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), UnderflowJump, SlowSite - UnderflowJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), DoneJump, DoneSite - DoneJump - cast 4 as uint64);
-  end if;
-end procedure;
-
-procedure CompareBound(State: Mem.Address; Bits: uint64; Condition: uint64);
-begin
-  Encoding.Immediate(State, Encoding.Rax, Bits);
-  Code.EmitBytes(State, [$66, $48, $0f, $6e, $c8]);
-  BeginFloatEnvironment(State);
-  Code.EmitBytes(State, [$66, $0f, $2e, $c1]);
-  EndFloatEnvironment(State);
-  JumpOn(State, Condition, Code.FloatConversion);
-end procedure;
-
-// Convert the Float64 frame slot Source to Int64 in Target. Reject fractional and out-of-range values.
-public procedure ToInt64(State: Mem.Address; Target: int64; Source: int64);
-begin
-  // XMM1 can hold a live scalar across this call-free conversion.
-  Encoding.VectorWord(State, cast 1 as uint64, Encoding.Rdx, false);
-  SseSlot(State, cast $f2 as uint64, cast $10 as uint64, Source);
-  CompareBound(State, cast $43e0000000000000 as uint64, cast $83 as uint64);
-  CompareBound(State, cast $c3e0000000000000 as uint64, cast $82 as uint64);
-  BeginFloatEnvironment(State);
-  Code.EmitBytes(State, [$f2, $48, $0f, $2c, $c0, $f2, $48, $0f, $2a, $c8, $66, $0f, $2e, $c1]);
-  EndFloatEnvironment(State);
-  JumpOn(State, cast $85 as uint64, Code.FloatConversion);
-  Encoding.VectorWord(State, cast 1 as uint64, Encoding.Rdx, true);
-  Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Target);
-end procedure;
 
 end unit;
 

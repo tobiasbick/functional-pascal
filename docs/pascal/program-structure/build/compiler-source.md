@@ -1,6 +1,7 @@
 # Compiler source
 
 The self-hosted compiler reads FPAS source, checks semantics, and emits [Compiler IR](../compiler/compiler-ir.md).
+The [FPASM source map](../compiler/fpasm.md#compiler-sources) follows typed kernels through parsing, semantic checks, SSA and x86-64 emission.
 See [Compiler bootstrap](bootstrap.md) for build stages and verification commands.
 
 ## Entry points

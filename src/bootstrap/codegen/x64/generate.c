@@ -69,7 +69,7 @@ static void jump(FpnCode *code, const FpasFunction *function, uint32_t pc)
     fpn_relative(code, FPN_INSTRUCTION, function->first_instruction + pc);
 }
 
-static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction instruction)
+static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction instruction, bool update, bool framed)
 {
     uint32_t a = instruction.a, b = instruction.b, c = instruction.c;
     switch (instruction.opcode) {
@@ -126,7 +126,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
             return false;
         }
         if (!fpn_boxed_type(storage) && fpn_managed_type(code, storage)) {
-            return fpn_system(code, function, instruction);
+            return fpn_system(code, function, instruction, update);
         }
         return fpn_scalar_compare(code, function, instruction);
     }
@@ -163,7 +163,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
         save(code, function, a);
         return true;
     case FPAS_OP_MAKE_AGGREGATE: case FPAS_OP_MAKE_VARIANT: case FPAS_OP_MAKE_CLOSURE:
-        return fpn_system(code, function, instruction);
+        return fpn_system(code, function, instruction, update);
     case FPAS_OP_APPEND_OWNED:
         address(code, function, ARG0, b);
         address(code, function, ARG1, c);
@@ -171,15 +171,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
         save(code, function, a);
         return true;
     case FPAS_OP_GET_FIELD: case FPAS_OP_GET_TAG:
-        load(code, function, ARG0, b);
-        if (instruction.opcode == FPAS_OP_GET_TAG) {
-            fpn_call_import(code, FPN_tag);
-        } else {
-            fpn_imm(code, ARG1, c);
-            fpn_call_import(code, FPN_get);
-        }
-        save(code, function, a);
-        return true;
+        return fpn_system(code, function, instruction, update);
     case FPAS_OP_JUMP:
         jump(code, function, a);
         return true;
@@ -231,7 +223,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
     case FPAS_OP_STRING_CHR:
     case FPAS_OP_TAKE_FIELD:
     case FPAS_OP_ENUM_ORDINAL:
-        return fpn_system(code, function, instruction);
+        return fpn_system(code, function, instruction, update);
     case FPAS_OP_LOCAL_PLACE: case FPAS_OP_GLOBAL_PLACE: case FPAS_OP_FIELD_PLACE:
     case FPAS_OP_INDEX_PLACE: case FPAS_OP_BORROW: case FPAS_OP_LOAD_BORROW:
     case FPAS_OP_STORE_BORROW: case FPAS_OP_END_BORROW:
@@ -241,7 +233,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
         FPN_EMIT(code, 0x0f, 0x0b);
         return true;
     case FPAS_OP_RETURN: case FPAS_OP_RETURN_VOID:
-        if (runtime_routine(function)) {
+        if (!framed) {
             if (instruction.opcode == FPAS_OP_RETURN) {
                 load(code, function, RAX, a);
             } else {
@@ -286,6 +278,44 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
     }
 }
 
+/* A straight-line word calculation has no heap roots, calls or cleanup.
+ * Stop at the first return. The frontend can append a missing-return trap. */
+static bool word_slot(const FpnCode *code, const FpasFunction *fn, uint32_t slot)
+{
+    FpasTypeId id = fpn_storage_type(code, fn->register_types[slot]);
+    return fpas_register_role(fn, slot) == FPAS_ROLE_VALUE &&
+           (fpn_integer_type(id) || id == FPAS_TYPE_BOOLEAN || id == FPAS_TYPE_ADDRESS);
+}
+
+static bool word_leaf(const FpnCode *code, const FpasFunction *fn, uint32_t parameters)
+{
+    if (!code->direct_objects || code->parallel || fn->capture_count)
+        return false;
+    for (uint32_t i = 0; i < parameters; ++i)
+        if (!word_slot(code, fn, i))
+            return false;
+    for (uint32_t i = 0; i < fn->instruction_count; ++i) {
+        const FpasInstruction op = code->program->instructions[fn->first_instruction + i];
+        switch (op.opcode) {
+        case FPAS_OP_RETURN: case FPAS_OP_RETURN_VOID:
+            return true;
+        case FPAS_OP_LOAD_CONST: case FPAS_OP_COPY: case FPAS_OP_CONVERT:
+        case FPAS_OP_COMPARE: case FPAS_OP_BOOL_NOT: case FPAS_OP_NEG:
+        case FPAS_OP_ADD: case FPAS_OP_SUB: case FPAS_OP_MUL:
+        case FPAS_OP_BIT_AND: case FPAS_OP_BIT_OR: case FPAS_OP_BIT_XOR:
+        case FPAS_OP_BIT_NOT: case FPAS_OP_SHL: case FPAS_OP_SHR:
+        case FPAS_OP_LOAD_U8: case FPAS_OP_LOAD_U64: case FPAS_OP_LOAD_ADDRESS:
+        case FPAS_OP_STORE_U8: case FPAS_OP_STORE_U64: case FPAS_OP_STORE_ADDRESS:
+            if (!word_slot(code, fn, op.a))
+                return false;
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 static bool lower_function(FpnCode *code, size_t index, size_t trace_start, uint32_t trace_count)
 {
     const FpasFunction *function = &code->program->functions[index];
@@ -300,27 +330,19 @@ static bool lower_function(FpnCode *code, size_t index, size_t trace_start, uint
                 signature->result_type, (int)name.length, name.bytes);
         return false;
     }
-    bool runtime = runtime_routine(function);
+    const bool runtime = runtime_routine(function);
+    const bool framed = !runtime && (trace_count || !word_leaf(code, function, signature->parameter_count));
     code->lowering_runtime_routine = runtime;
-    size_t layout = 0;
-    if (!runtime) {
-        layout = fpn_frame_layout(code, function, signature->parameter_count, trace_start, trace_count);
-        for (uint32_t i = 0; i < function->register_count; ++i) {
-            FpasRegisterRole role = fpas_register_role(function, i);
-            FpasTypeId id = function->register_types[i];
-            if (!supported_type(code, id)) {
-                fprintf(stderr, "fpas-native: unsupported register type %u in %.*s\n", id, (int)name.length, name.bytes);
-                return false;
-            }
-            FPN_EMIT(code, (fpn_managed_type(code, id) || role == FPAS_ROLE_PLACE || role == FPAS_ROLE_BORROW) ? 1 : 0);
+    size_t layout = framed ? fpn_frame_layout(code, function, signature->parameter_count, trace_start, trace_count) : 0;
+    for (uint32_t i = 0; i < function->register_count; ++i) {
+        FpasTypeId id = function->register_types[i];
+        if (!supported_type(code, id)) {
+            fprintf(stderr, "fpas-native: unsupported register type %u in %.*s\n", id, (int)name.length, name.bytes);
+            return false;
         }
-    } else {
-        for (uint32_t i = 0; i < function->register_count; ++i) {
-            if (!supported_type(code, function->register_types[i])) {
-                fprintf(stderr, "fpas-native: unsupported register type %u in %.*s\n",
-                        function->register_types[i], (int)name.length, name.bytes);
-                return false;
-            }
+        if (framed) {
+            FpasRegisterRole role = fpas_register_role(function, i);
+            FPN_EMIT(code, (fpn_managed_type(code, id) || role == FPAS_ROLE_PLACE || role == FPAS_ROLE_BORROW) ? 1 : 0);
         }
     }
     size_t slots = function->register_count;
@@ -338,10 +360,16 @@ static bool lower_function(FpnCode *code, size_t index, size_t trace_start, uint
             scratch += instruction.b;
         }
     }
+    bool *updates = NULL;
+    if (code->direct_objects && framed &&
+        !fpn_array_updates(code, function, signature->parameter_count + function->capture_count, &updates)) {
+        free(local_places);
+        return false;
+    }
     code->functions[index] = code->file.length;
     FPN_EMIT(code, 0x55, 0x48, 0x89, 0xe5);
     fpn_reserve_frame(code, function, scratch);
-    if (runtime) {
+    if (!framed) {
         fpn_runtime_copy_arguments(code, function, signature->parameter_count);
     } else {
 #ifdef FPN_TARGET_ABI_WIN64
@@ -363,21 +391,23 @@ static bool lower_function(FpnCode *code, size_t index, size_t trace_start, uint
         size_t location = function->first_instruction + pc;
         FpasInstruction instruction = code->program->instructions[location];
         code->instructions[location] = code->file.length;
-        if (!runtime && trace_count != 0) {
+        if (framed && trace_count != 0) {
             fpn_trace_instruction(code, pc);
         }
-        if (!runtime && code->parallel && ((instruction.opcode == FPAS_OP_JUMP && instruction.a <= pc) ||
+        if (framed && code->parallel && ((instruction.opcode == FPAS_OP_JUMP && instruction.a <= pc) ||
             (instruction.opcode == FPAS_OP_BRANCH && (instruction.b <= pc || instruction.c <= pc)))) {
             fpn_call_import(code, FPN_poll);
         }
         fpn_check_access(code, function, instruction, local_places);
-        if (!emit(code, function, instruction)) {
+        if (!emit(code, function, instruction, updates && updates[pc], framed)) {
             fprintf(stderr, "fpas-native: unsupported %s in %.*s at instruction %u\n",
                     fpas_operation_info(instruction.opcode)->name, (int)name.length, name.bytes, pc);
+            free(updates);
             free(local_places);
             return false;
         }
     }
+    free(updates);
     free(local_places);
     code->lowering_runtime_routine = false;
     return !code->file.failed;

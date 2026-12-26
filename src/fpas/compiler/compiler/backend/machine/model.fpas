@@ -16,6 +16,10 @@ public type Form = enum
   // Arithmetic on machine words and native floats.
   WordArithmetic;
   WordBits;
+  // Total integer operations with no overflow or shift trap.
+  WordIntrinsic;
+  // Checked typed kernel operation.
+  Kernel;
   FloatArithmetic;
   SingleFloat;
   // Compare words or floats directly, or use the runtime for managed values.
@@ -28,8 +32,6 @@ public type Form = enum
   // Conversions selected by representation.
   MoveConvert;
   WordConvert;
-  IntToFloat;
-  FloatToInt;
   NumberConvert;
   // Call the runtime for arithmetic on boxed numbers.
   NumberArithmetic;

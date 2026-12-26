@@ -5,9 +5,17 @@ Do not assume Delphi or Free Pascal compatibility. FPAS compiles programs to nat
 Use `fpas` from the SDK on your `PATH`.
 In Windows PowerShell, you can also invoke `fpas.exe` by its full path.
 
-Read `fpas doc language` before writing code. Save the complete reference with `fpas doc language > lang-ref.md`.
+<!-- repository-only -->
+Start with the [FPAS skill](../../../.agents/skills/fpas/SKILL.md) for ordinary programs and units.
+Use the [FPASM skill](../../../.agents/skills/fpasm/SKILL.md) for typed kernels, checked spans and vector instructions.
+Each skill includes a runnable example and works with the SDK outside this checkout.
+<!-- /repository-only -->
+
+Read the complete reference with `fpas doc language` or select a topic with `fpas doc language --section "Declarations and calls"`.
+Save the reference with `fpas doc language > lang-ref.md`.
 Run `fpas doc --topics` to see all offline guides. Read one section with `fpas doc projects --section Namespaces`.
 Use `fpas doc NAME` for an API or diagnostic, for example `fpas doc Std.Ui.Gui.Views.View.Button` or `fpas doc FP1201`.
+Use `fpas doc fpasm` for checked low-level units and byte vector operations.
 Search with `fpas doc --search Button --scope Std.Ui.Gui` or `fpas doc --search "working directory" --scope guides`.
 
 <!-- repository-only -->

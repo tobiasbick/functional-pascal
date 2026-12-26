@@ -1,0 +1,70 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png.Portable;
+
+function Paeth(Left: int64; Above: int64; Corner: int64): int64;
+begin
+  const P: int64 := Left + Above - Corner;
+  const A: int64 := if P < Left then
+    Left - P
+  else
+    P - Left
+  end if;
+  const B: int64 := if P < Above then
+    Above - P
+  else
+    P - Above
+  end if;
+  const C: int64 := if P < Corner then
+    Corner - P
+  else
+    P - Corner
+  end if;
+  if (A <= B) and (A <= C) then
+    return Left;
+  end if;
+
+  return if B <= C then
+    Above
+  else
+    Corner
+  end if;
+end function;
+
+// Reconstruct Size bytes from Plain at At in Rows at Base with Filter.
+// Prior starts the previous row. Each row has Step leading zeros for left predictors.
+public procedure Reconstruct(
+  Plain: array of uint8;
+  At: int64;
+  var Rows: array of uint8;
+  Base: int64;
+  Prior: int64;
+  Size: int64;
+  Step: int64;
+  Filter: uint8
+);
+requires Filter <= 4;
+requires (At >= 0) and (Size >= 0) and (Size <= Plain.Length() - At);
+requires (Base >= 0) and (Size <= Rows.Length() - Base);
+requires (Filter = 0) or ((Step > 0) and (Base >= Step) and (Prior >= Step)
+  and (Size <= Rows.Length() - Prior));
+begin
+  for I: int64 := 0 to Size - 1 do
+    const Prediction: int64 := case Filter of
+      when 0: 0;
+      when 1: cast Rows[Base + I - Step] as int64;
+      when 2: cast Rows[Prior + I] as int64;
+      when 3: ((cast Rows[Base + I - Step] as int64) + (cast Rows[Prior + I] as int64)) div 2;
+      else Paeth(
+        cast Rows[Base + I - Step] as int64,
+        cast Rows[Prior + I] as int64,
+        cast Rows[Prior + I - Step] as int64
+      );
+    end case;
+    const Byte: int64 := cast Plain[At + I] as int64;
+    Rows[Base + I] := cast ((Byte + Prediction) and 255) as uint8;
+  end for;
+end procedure;
+
+end unit;
+

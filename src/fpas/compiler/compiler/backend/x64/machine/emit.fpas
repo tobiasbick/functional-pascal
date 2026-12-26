@@ -16,7 +16,9 @@ uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Frames.TailCalls as TailCalls;
 uses Compiler.Backend.X64.Machine.Arc as Arc;
 uses Compiler.Backend.X64.Machine.Arithmetic as Arithmetic;
+uses Compiler.Backend.X64.Machine.Bits as Bits;
 uses Compiler.Backend.X64.Machine.Floats as Floats;
+uses Compiler.Backend.X64.Machine.Kernels as Kernels;
 uses Compiler.Backend.X64.Machine.Managed as Managed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Machine.RuntimeOps as RuntimeOps;
@@ -37,7 +39,11 @@ function Dispatch(
 ): boolean;
 begin
   case Step.Form of
-    when Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot, Machine.Form.InMask, Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.FloatArithmetic, Machine.Form.SingleFloat, Machine.Form.WordCompare, Machine.Form.FloatCompare, Machine.Form.BoxedCompare, Machine.Form.ManagedCompare, Machine.Form.MoveConvert, Machine.Form.WordConvert, Machine.Form.IntToFloat, Machine.Form.FloatToInt, Machine.Form.NumberConvert, Machine.Form.NumberArithmetic:
+    when Machine.Form.Kernel:
+      return Kernels.Emit(F, Graph, Step);
+    when Machine.Form.WordIntrinsic:
+      return Bits.Emit(F, Step);
+    when Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot, Machine.Form.InMask, Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.FloatArithmetic, Machine.Form.SingleFloat, Machine.Form.WordCompare, Machine.Form.FloatCompare, Machine.Form.BoxedCompare, Machine.Form.ManagedCompare, Machine.Form.MoveConvert, Machine.Form.WordConvert, Machine.Form.NumberConvert, Machine.Form.NumberArithmetic:
       return Arithmetic.Emit(F, Graph, Step);
     when Machine.Form.BranchCompare:
       // The branch at the end of the block emits the comparison.

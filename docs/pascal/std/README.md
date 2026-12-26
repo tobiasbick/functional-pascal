@@ -40,6 +40,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
 | [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
+| [Std.Bytes.Scan](bytes/scan.md) | Find the next occurrence of either of two bytes |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
 | [Std.Console](console.md) | Standard text output and interactive terminal sessions |

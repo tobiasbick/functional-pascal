@@ -6,6 +6,7 @@ uses Std.Audio as A;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Math as Math;
+uses Std.Process as Process;
 uses Std.Time as Time;
 
 const Warmup: int64 := 16;
@@ -63,6 +64,96 @@ begin
   Console.WriteLn($"rate={SampleRate} tone={Hertz} bin={Bin} amplitude={Amplitude}");
 end procedure;
 
+procedure Report(Name: string; Times: array of uint64; Checksum: float64);
+requires Times.Length() = Trials;
+begin
+  const Sorted: array of uint64 := Arrays.Sort(Times);
+  const Median: uint64 := Sorted[Trials div 2];
+  const High: uint64 := Sorted[(Trials * 99 + 99) div 100 - 1];
+  const Peak: uint64 := Sorted[Trials - 1];
+  var Over: int64 := 0;
+  for Duration: uint64 in Times do
+    if Duration > 5333333 then
+      Over := Over + 1;
+    end if;
+  end for;
+
+  Console.WriteLn(
+    $"{Name} median_ns={Median} p99_ns={High} max_ns={Peak} over={Over} check={Checksum}"
+  );
+end procedure;
+
+// Use a complete mono PCM16 WAV. Each four-frame group crosses both clipping limits at gain 2.
+procedure TimeConversion();
+begin
+  const Header: array of uint8 := [
+    82, 73, 70, 70, 36, 32, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32,
+    16, 0, 0, 0, 1, 0, 1, 0, 128, 187, 0, 0, 0, 119, 1, 0, 2, 0, 16, 0,
+    100, 97, 116, 97, 0, 32, 0, 0
+  ];
+  const Pattern: array of uint8 := [0, 128, 0, 32, 0, 96, 0, 224];
+  const Input: array of uint8 := Header + array.Generate(
+    8192, function(I: int64): uint8 begin
+      return Pattern[I mod 8];
+    end function
+  );
+  const Expected: array of float32 := [-1.0, 0.25, 0.75, -0.25];
+  var Times: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+  var Checksum: float64 := 0.0;
+  for I: int64 := 1 to Warmup + Trials do
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Decoded: A.Clip := A.Clip.Decode(Input, A.Limits()).Unwrap();
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+    const Samples: array of float32 := Decoded.Samples();
+    if (Samples.Length() <> 4096) or (Samples[4092..4095] <> Expected) then
+      panic('Unexpected PCM conversion');
+    end if;
+
+    if I > Warmup then
+      Times[I - Warmup - 1] := Elapsed;
+      Checksum := Checksum + (cast Samples[I] as float64);
+    end if;
+  end for;
+
+  Report('pcm16=4096', Times, Checksum);
+
+  const Clip: A.Clip := A.Clip.Decode(Input, A.Limits()).Unwrap();
+  const Range: A.Loop := A.Loop(First := 0, Past := Clip.Frames());
+  for Gain: float64 in [1.0, 2.0] do
+    var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap();
+    discard A.Play(var Mix, Clip, A.Playback(Gain := Gain, Repeat := Some(Range))).Unwrap();
+    const Count: int64 := if Gain > 1.0 then
+      256
+    else
+      0
+    end if;
+    const Output: array of float32 := if Gain > 1.0 then
+      [-1.0, -1.0, 0.5, 0.5, 1.0, 1.0, -0.5, -0.5]
+    else
+      [-1.0, -1.0, 0.25, 0.25, 0.75, 0.75, -0.25, -0.25]
+    end if;
+    Checksum := 0.0;
+    for I: int64 := 1 to Warmup + Trials do
+      const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Block: A.Block := A.Render(var Mix, 256).Unwrap();
+      const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+      if (Block.Clipped <> Count) or (Block.Starved <> 0) or (Block.Samples[
+        504..511
+      ] <> Output)
+      then
+        panic('Unexpected saturation');
+      end if;
+
+      if I > Warmup then
+        Times[I - Warmup - 1] := Elapsed;
+        Checksum := Checksum + (cast Block.Samples[I] as float64);
+      end if;
+    end for;
+
+    Report($"clipped={Count}", Times, Checksum);
+  end for;
+end procedure;
+
 procedure TimeMix(Effects: int64; Streams: int64);
 requires (Effects > 0) and (Streams >= 0) and (Streams <= 2) and (Effects + Streams <= 64);
 begin
@@ -97,7 +188,6 @@ begin
   end for;
 
   var Times: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
-  var Over: int64 := 0;
   var Checksum: float64 := 0.0;
   for I: int64 := 1 to Warmup + Trials do
     for Pipe: A.Feed in Feeds do
@@ -116,29 +206,27 @@ begin
 
     if I > Warmup then
       Times[I - Warmup - 1] := Elapsed;
-      if Elapsed > 5333333 then
-        Over := Over + 1;
-      end if;
-
       Checksum := Checksum + (cast Block.Samples[20] as float64);
     end if;
   end for;
-  const Sorted: array of uint64 := Arrays.Sort(Times);
-  const Median: uint64 := Sorted[Trials div 2];
-  const High: uint64 := Sorted[(Trials * 99 + 99) div 100 - 1];
-  const Peak: uint64 := Sorted[Trials - 1];
-  Console.WriteLn(
-    $"clips={Effects} feeds={Streams} median_ns={Median} p99_ns={High} max_ns={Peak} over={Over} check={Checksum}"
-  );
+
+  Report($"clips={Effects} feeds={Streams}", Times, Checksum);
 end procedure;
 
 begin
-  Spectrum(44100, 12000.0, 12000.0);
-  Spectrum(44100, 12000.0, 15900.0);
-  Spectrum(96000, 30000.0, 18000.0);
-  TimeMix(1, 0);
-  TimeMix(32, 2);
-  TimeMix(64, 0);
+  const OnlyPcm: boolean := '--pcm' in Process.Arguments();
+  if not OnlyPcm then
+    Spectrum(44100, 12000.0, 12000.0);
+    Spectrum(44100, 12000.0, 15900.0);
+    Spectrum(96000, 30000.0, 18000.0);
+  end if;
+
+  TimeConversion();
+  if not OnlyPcm then
+    TimeMix(1, 0);
+    TimeMix(32, 2);
+    TimeMix(64, 0);
+  end if;
 end;
 
 end program;

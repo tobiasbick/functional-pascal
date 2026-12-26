@@ -136,7 +136,7 @@ static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruc
     return true;
 }
 
-bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction instruction)
+bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction instruction, bool update)
 {
     uint32_t a = instruction.a, b = instruction.b, c = instruction.c;
     switch (instruction.opcode) {
@@ -170,7 +170,10 @@ bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction ins
             return false;
         }
         load(code, function, ARG0, b);
-        fpn_call_import(code, FPN_length);
+        if (layout && layout->kind == FPAS_TYPE_KIND_ARRAY)
+            fpn_read_object(code, FPN_length, FPAS_TYPE_UINT64);
+        else
+            fpn_call_import(code, FPN_length);
         break;
     }
     case FPAS_OP_STRING_UTF8_BYTES:
@@ -233,10 +236,14 @@ bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction ins
         FPN_EMIT(code, 0x0f, 0xb6, 0xc0); /* movzx eax, al */
         break;
     }
-    case FPAS_OP_ENUM_ORDINAL:
+    case FPAS_OP_GET_TAG:
         load(code, function, ARG0, b);
-        fpn_imm(code, ARG1, 0);
-        fpn_call_import(code, FPN_get);
+        fpn_read_object(code, FPN_tag, FPAS_TYPE_UINT64);
+        break;
+    case FPAS_OP_ENUM_ORDINAL: case FPAS_OP_GET_FIELD:
+        load(code, function, ARG0, b);
+        fpn_imm(code, ARG1, instruction.opcode == FPAS_OP_GET_FIELD ? c : 0);
+        fpn_read_object(code, FPN_get, FPAS_TYPE_UINT64);
         break;
     case FPAS_OP_CONTAINS: {
         const FpasTypeDescriptor *layout = fpn_type(code, fpn_storage_type(code, function->register_types[b]));
@@ -264,7 +271,7 @@ bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction ins
         if (function->register_types[b] == FPAS_TYPE_STRING && !replace) {
             import = FPN_string_at;
         } else if (layout != NULL && layout->kind == FPAS_TYPE_KIND_ARRAY) {
-            import = replace ? FPN_array_replace : FPN_get;
+            import = !replace ? FPN_get : update ? FPN_array_update : FPN_array_replace;
         } else if (layout != NULL && layout->kind == FPAS_TYPE_KIND_DICTIONARY &&
                    fpn_comparable(code, layout->as.pair.first)) {
             import = replace ? FPN_dict_replace : FPN_dict_get;
@@ -276,7 +283,10 @@ bool fpn_system(FpnCode *code, const FpasFunction *function, FpasInstruction ins
         if (replace) {
             load(code, function, ARG2, instruction.d);
         }
-        fpn_call_import(code, import);
+        if (import == FPN_get)
+            fpn_read_object(code, import, fpn_storage_type(code, layout->as.element));
+        else
+            fpn_call_import(code, import);
         break;
     }
     case FPAS_OP_REPLACE_FIELD:

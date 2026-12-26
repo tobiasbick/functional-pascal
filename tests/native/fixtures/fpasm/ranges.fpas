@@ -1,0 +1,42 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Ranges;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Kernels.Ranges as Kernel;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const CaseName: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    ''
+  end if;
+  const Full: array of uint8 := array.CreateFilled(16, cast 255 as uint8);
+  case CaseName of
+    when 'wrap':
+      discard Kernel.StartAt(Full, 17);
+    when 'skip':
+      discard Kernel.Skip(Full);
+    when 'lane':
+      discard Kernel.One(Full, 1);
+    when 'other':
+      discard Kernel.Different(Full, [], 0);
+    when 'maximum':
+      discard Kernel.Maximum(Full, 17);
+    else
+      if (Kernel.StartAt(Full, 0) <> 65535) or (Kernel.StartAt(Full, 1) <> 0)
+        or (Kernel.One(Full, 0) <> 65535) or (Kernel.Skip(Full + [0]) <> 65535)
+        or (Kernel.Different(Full, Full, 15) <> 255)
+      then
+        panic('Checked range');
+      end if;
+
+      Console.WriteLn('ranges ok');
+  end case;
+end;
+
+end program;
+

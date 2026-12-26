@@ -16,11 +16,12 @@ bin/fpas fmt --check --recursive --exclude '**/invalid/**' .
 bin/fpas fmt --stdin < generated.fpas
 ```
 
-Supply one or more `.fpas` files, directories, `.fpasproj` files, `.workspace`
+Supply one or more `.fpas` or `.fpasm` files, directories, `.fpasproj` files, `.workspace`
 files, or source patterns. The formatter processes each source once in
 normalized path order.
+The [repository attributes](../../../../.gitattributes) select LF line endings for both source types.
 
-- A directory selects its immediate `.fpas` files in write mode. Add
+- A directory selects its immediate `.fpas` and `.fpasm` files in write mode. Add
   `--recursive` to include descendants. Check and preview modes search
   directories recursively. Traversal skips symbolic links and subdirectories
   named `.git`, `.temp-data`, `.bootstrap`, `.build`, `bin`, `obj`, or `node_modules`.
@@ -121,6 +122,12 @@ Invalid arguments or inputs that discover no sources exit with status `2`. Input
 and syntax errors exit with status `1`. If formatting would change the
 source's tokens, comments, or target regions, the formatter reports `FP3502`.
 Use `fpas check` to check names and types.
+
+## FPASM units
+
+The formatter uses the [FPASM grammar](../compiler/fpasm.md) for a `.fpasm` path.
+It indents block labels by two spaces and instructions by four spaces.
+It keeps comments and target directives. Put each instruction on its own line before formatting.
 
 ## Standard input
 

@@ -51,7 +51,7 @@ begin
     return Ok(Options.TextOption(Call, '--file'));
   end if;
   const Context: string := Call.Arguments[0];
-  if S.EndsWith(Context, '.fpas') then
+  if S.EndsWith(Context, '.fpas') or S.EndsWith(Context, '.fpasm') then
     return Ok(Context);
   end if;
 

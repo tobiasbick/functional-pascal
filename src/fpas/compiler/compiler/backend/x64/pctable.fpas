@@ -179,6 +179,16 @@ begin
   Scratch.Push(Mem.LoadAddress(Tbl, OffTrapPaths), cast Mem.LoadU64(Tbl, OffCurPath) as int64);
 end procedure;
 
+// Emit a conditional branch in State to the shared Handler at the current source location.
+// Condition is the second opcode byte of a near conditional jump.
+public procedure TrapIf(State: Mem.Address; Condition: uint64; Handler: uint64);
+requires (Condition >= $80) and (Condition <= $8f);
+begin
+  Code.Emit(State, $0f);
+  Code.Emit(State, Condition);
+  JumpTrap(State, Code.TrapTarget(State, Handler));
+end procedure;
+
 procedure Release(Tbl: Mem.Address);
 begin
   Scratch.FreeList(Mem.LoadAddress(Tbl, OffEntryDeltas));

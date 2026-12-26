@@ -15,6 +15,7 @@ uses Std.Text.Utf8 as Utf8;
 const Marker: string := '*';
 // Listing row for the source beside the folder, such as `demo/api.fpas` for `demo/api/*`.
 const Sibling: string := '..';
+const KernelSibling: string := '..m';
 
 // Return the listing path for the sources in Folder and its subdirectories.
 public function PathFor(Folder: string): string;
@@ -39,7 +40,7 @@ function Scan(
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   for Name: string in try Native.ListDirectory(Folder) do
-    if Strings.LowerAscii(Paths.Extension(Name, Style)) = '.fpas' then
+    if Strings.LowerAscii(Paths.Extension(Name, Style)) in ['.fpas', '.fpasm'] then
       ArrayList.Append(var Rows, Prefix + Name);
     elsif not ('.' in Name) then
       const Child: string := Paths.Join(Folder, Name, Style);
@@ -59,12 +60,12 @@ begin
   return Ok(true);
 end function;
 
-function HasSibling(Folder: string): boolean;
+procedure AddSiblings(Folder: string; var Rows: ArrayList.Buffer of string);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Name: string := Paths.Name(Folder, Style);
   if Name in ['', '.', '..'] then
-    return false;
+    return;
   end if;
 
   const Parent: string := Paths.Parent(Folder, Style);
@@ -83,16 +84,21 @@ begin
   case Native.ListDirectory(Outer) of
     when Ok(const Entries: array of string):
       for Entry: string in Entries do
-        if (Entry = Target) or (Windows and (Strings.LowerAscii(Entry) = Folded)) then
-          return true;
+        const Key: string := if Windows then
+          Strings.LowerAscii(Entry)
+        else
+          Entry
+        end if;
+        if Key = Folded then
+          ArrayList.Append(var Rows, Sibling);
+        elsif Key = Folded + 'm' then
+          ArrayList.Append(var Rows, KernelSibling);
         end if;
       end for;
     when Error(_):
       null;
   end case;
-
-  return false;
-end function;
+end procedure;
 
 // Read the listing at Path from disk. Return None if a directory cannot be read.
 public function Read(Path: string): option of array of uint8;
@@ -104,9 +110,7 @@ begin
     Parent
   end if;
   var Rows: ArrayList.Buffer of string := ArrayList.Empty();
-  if HasSibling(Folder) then
-    ArrayList.Append(var Rows, Sibling);
-  end if;
+  AddSiblings(Folder, var Rows);
 
   case Paths.Canonical(Folder) of
     when Ok(const Actual: string):
@@ -135,6 +139,8 @@ begin
       for Row: string in Strings.Split(Text, #10) do
         if Row = Sibling then
           ArrayList.Append(var Found, Folder + '.fpas');
+        elsif Row = KernelSibling then
+          ArrayList.Append(var Found, Folder + '.fpasm');
         elsif Row <> '' then
           ArrayList.Append(var Found, Paths.Join(Folder, Row, Style));
         end if;

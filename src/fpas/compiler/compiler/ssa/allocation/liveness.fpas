@@ -37,7 +37,8 @@ begin
     Op.StaticText)
     or (K = Op.RuntimeCallback) or (K = Op.RuntimeStack) or (K = Op.LoadU64) or (K = Op.LoadU8)
     or (K = Op.LoadAddress) or (K = Op.StoreU64) or (K = Op.StoreU8) or (K = Op.StoreAddress)
-    or (K = Op.Sse32) or (K = Op.InitElement) or (K = Op.Share)
+    or (K = Op.Sse32) or (K = Op.InitElement) or (K = Op.Share) or (K = Op.WordIntrinsic)
+    or ((K >= Op.KernelCast) and (K <= Op.KernelConvert) and (K <> Op.SpanWritable))
   then
     return true;
   elsif InlineReads and ((K = Op.GetField) or (K = Op.GetTag) or (K = Op.EnumOrdinal)
@@ -66,10 +67,8 @@ begin
   elsif K = Op.Convert then
     const Dst: uint64 := Graph.ValueTypes[Step.Destination];
     const Src: uint64 := Graph.ValueTypes[Step.Inputs[0]];
-    return (Op.IsMachineInt(Dst) and Op.IsMachineInt(Src))
+    return (Op.IsMachineNumber(Dst) and Op.IsMachineNumber(Src))
       or ((Dst = Op.TypeInt64) and (Src = Op.TypeChar))
-      or ((Dst = Op.TypeFloat64) and (Src = Op.TypeInt64))
-      or ((Dst = Op.TypeInt64) and (Src = Op.TypeFloat64))
       or ((Dst = Op.TypeAddress) and (Src = Op.TypeUInt64))
       or ((Dst = Op.TypeUInt64) and (Src = Op.TypeAddress));
   end if;

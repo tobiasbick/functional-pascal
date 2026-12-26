@@ -205,6 +205,24 @@ begin
   end if;
 end function;
 
+// Return true if Element identifies the SDK format argument enum in State.
+public function FormatElement(State: Model.WorkspaceSemantics; Element: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Element);
+  return (Shape.Tag = Types.Kind.EnumValue) and (Shape.Declaration >= 0)
+    and (Model.SymbolAt(State, Shape.Declaration).QualifiedName = 'Std.Text.Format.Argument');
+end function;
+
+// Return true if the formatter can pack Actual as the argument type Expected in State.
+public function CanFormat(State: Model.WorkspaceSemantics; Expected: int64; Actual: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Actual);
+  return (Actual = Expected) or Operators.IsComplex(State, Shape) or (Shape.Tag in [
+    Types.Kind.Unknown, Types.Kind.TextValue, Types.Kind.CharValue, Types.Kind.BoolValue,
+    Types.Kind.IntegerValue, Types.Kind.FractionValue
+  ]);
+end function;
+
 // Check the array or dictionary literal `Node` against the type `Expected` and return its type.
 // `Body` checks the bodies of anonymous routines, and `Nested` checks the elements.
 public function Collection(
@@ -224,10 +242,7 @@ begin
     Types.Pending
   end if;
   const IsDictionary: boolean := Node.Tag = Nodes.Kind.DictValue;
-  const ElementType: Types.TypeInfo := Types.Read(State.TypeTable, FirstType);
-  const Formatting: boolean := not IsDictionary and (ElementType.Tag = Types.Kind.EnumValue)
-    and (ElementType.Declaration >= 0)
-    and (Model.SymbolAt(State, ElementType.Declaration).QualifiedName = 'Std.Text.Format.Argument');
+  const Formatting: boolean := not IsDictionary and FormatElement(State, FirstType);
   var SecondType: int64 := if Wanted.Parts.Length() > 1 then
     Wanted.Parts[1]
   else
@@ -288,15 +303,7 @@ begin
         Body
       );
       if Formatting then
-        const Shape: Types.TypeInfo := Types.Read(State.TypeTable, ValueNode.TypeId);
-        if (ValueNode.TypeId <> FirstType) and not Operators.IsComplex(
-          State,
-          Shape
-        ) and not (Shape.Tag in [
-          Types.Kind.Unknown, Types.Kind.TextValue, Types.Kind.CharValue, Types.Kind.BoolValue,
-          Types.Kind.IntegerValue, Types.Kind.FractionValue
-        ])
-        then
+        if not CanFormat(State, FirstType, ValueNode.TypeId) then
           Model.Problem(
             var UnitData,
             Model.NameRange(Item),

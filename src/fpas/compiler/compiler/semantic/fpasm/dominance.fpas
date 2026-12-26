@@ -1,0 +1,210 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Dominance;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A virtual register becomes available after its definition in Block.
+public type Definition = record
+  // Zero-based declaring block.
+  public Block: int64;
+  // Node ID of the defining instruction or block parameter.
+  public Site: int64;
+  // Declared register type.
+  public TypeName: string;
+end record;
+
+// Definition and control-flow tables for one kernel.
+public type Graph = record
+  // Block syntax node IDs in declaration order.
+  public Blocks: array of int64 := [];
+  // Block number for each local target.
+  public Labels: dict of string to int64 := [:];
+  // Register definitions indexed by name including the leading percent sign.
+  public Registers: dict of string to Definition := [:];
+  // Dominance intervals for the complete reachable graph.
+  public Tree: Flow.Dominators := Flow.Dominators();
+end record;
+
+// Return true if a definition in G is visible at instruction Site in Block.
+public function Visible(G: Graph; Def: Definition; Block: int64; Site: int64): boolean;
+begin
+  if Def.Block = Block then
+    // Each instruction node precedes its operands in the syntax pool.
+    return Def.Site < Site;
+  end if;
+
+  return Flow.Dominates(G.Tree, Def.Block, Block);
+end function;
+
+procedure Define(
+  var Item: Model.UnitSemantics;
+  var G: Graph;
+  Names: array of string;
+  Block: int64;
+  Site: int64;
+  Register: Nodes.Node
+);
+begin
+  if not Catalog.Register(Register.Modifier) then
+    Model.Problem(
+      var Item, Model.NameRange(Register), Codes.KernelOperand,
+      'Unknown FPASM register type ' + Register.Modifier
+    );
+  elsif Register.Name in G.Registers then
+    Model.Problem(
+      var Item, Model.NameRange(Register), Codes.KernelFlow,
+      'Duplicate register ' + Register.Name
+    );
+  elsif Strings.Slice(Register.Name, 1, Register.Name.Length() - 1) in Names then
+    Model.Problem(
+      var Item, Model.NameRange(Register), Codes.KernelFlow,
+      'A register cannot shadow a parameter: ' + Register.Name
+    );
+  else
+    G.Registers[Register.Name] := Definition(
+      Block := Block,
+      Site := Site,
+      TypeName := Register.Modifier
+    );
+  end if;
+end procedure;
+
+function IndexBlock(
+  var Item: Model.UnitSemantics;
+  var G: Graph;
+  Names: array of string;
+  Block: int64
+): Ssa.Block;
+begin
+  const Label: Nodes.Node := Model.NodeAt(Item, G.Blocks[Block]);
+  var Part: int64 := Label.FirstChild;
+  var Done: boolean := false;
+  var Edges: array of Ssa.Edge := [];
+  while Part >= 0 do
+    const Step: Nodes.Node := Model.NodeAt(Item, Part);
+    if Done then
+      Model.TokenProblem(
+        Codes.KernelFlow, var Item, Step.StartByte,
+        'A block must end immediately after its terminator.'
+      );
+      return Ssa.Block();
+    end if;
+
+    if Step.Tag = Nodes.Kind.KernelRegister then
+      if Block = 0 then
+        Model.TokenProblem(
+          Codes.KernelFlow, var Item, Step.StartByte,
+          'The entry block cannot have parameters.'
+        );
+      end if;
+
+      Define(var Item, var G, Names, Block, Part, Step);
+    else
+      Done := Step.Name in ['jump', 'branch', 'return', 'trap'];
+      var Child: int64 := Step.FirstChild;
+      while Child >= 0 do
+        const Value: Nodes.Node := Model.NodeAt(Item, Child);
+        if Value.Tag = Nodes.Kind.KernelEdge then
+          if not (Value.Name in G.Labels) then
+            Model.Problem(
+              var Item, Model.NameRange(Value), Codes.KernelFlow,
+              'Unknown FPASM block ' + Value.Name
+            );
+          else
+            Edges := Edges + [Ssa.Edge(Target := G.Labels[Value.Name])];
+          end if;
+        elsif Value.Tag = Nodes.Kind.KernelRegister then
+          Define(var Item, var G, Names, Block, Part, Value);
+        end if;
+
+        Child := Value.NextSibling;
+      end while;
+    end if;
+
+    Part := Step.NextSibling;
+  end while;
+
+  if not Done then
+    Model.Problem(
+      var Item, Model.NameRange(Label), Codes.KernelFlow,
+      'End the block with jump, branch, return or trap.'
+    );
+  end if;
+
+  return Ssa.Block(Edges := Edges);
+end function;
+
+// Collect the blocks of Body and check single assignment against the routine parameter Names.
+// Report structural errors in Item before passing well-formed edges to the shared dominator code.
+public function Analyze(
+  var Item: Model.UnitSemantics;
+  Body: Nodes.Node;
+  Names: array of string
+): Graph;
+begin
+  var G: Graph := Graph();
+  var Blocks: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Id: int64 := Body.FirstChild;
+  if (Id < 0) or (Model.NodeAt(Item, Id).Name <> 'entry') then
+    Model.TokenProblem(
+      Codes.KernelFlow, var Item, Body.StartByte,
+      'The first block must be block entry:'
+    );
+    return G;
+  end if;
+
+  while Id >= 0 do
+    const Label: Nodes.Node := Model.NodeAt(Item, Id);
+    if Label.Name in G.Labels then
+      Model.Problem(
+        var Item,
+        Model.NameRange(Label),
+        Codes.KernelFlow,
+        'Duplicate block ' + Label.Name
+      );
+      return G;
+    end if;
+
+    G.Labels[Label.Name] := ArrayList.Length(Blocks);
+    ArrayList.Append(var Blocks, Id);
+    Id := Label.NextSibling;
+  end while;
+
+  G.Blocks := ArrayList.Finish(Blocks);
+  var FlowBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  for B: int64 := 0 to G.Blocks.Length() - 1 do
+    const Resolved: Ssa.Block := IndexBlock(var Item, var G, Names, B);
+    if Item.Problems.Length() > 0 then
+      return G;
+    end if;
+
+    ArrayList.Append(var FlowBlocks, Resolved);
+  end for;
+
+  G.Tree := Flow.ComputeDominators(ArrayList.Finish(FlowBlocks));
+  for B: int64 := 0 to G.Blocks.Length() - 1 do
+    if G.Tree.Tin[B] < 0 then
+      const Label: Nodes.Node := Model.NodeAt(Item, G.Blocks[B]);
+      Model.Problem(
+        var Item,
+        Model.NameRange(Label),
+        Codes.KernelFlow,
+        'Unreachable block ' + Label.Name
+      );
+    end if;
+  end for;
+
+  return G;
+end function;
+
+end unit;
+

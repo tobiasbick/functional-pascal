@@ -1,0 +1,63 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+unit ByteScan.Checks;
+
+uses ByteScan.Portable as Portable;
+uses ByteScan.Scalar as Scalar;
+uses ByteScan.X64 as X64;
+
+// Keep the expected value independent of the three implementations.
+procedure Check(Bytes: array of uint8; Value: uint8; Expected: int64; Trial: int64);
+begin
+  const Direct: int64 := Portable.IndexOfByte(Bytes, Value);
+  const Single: int64 := Scalar.IndexOfByte(Bytes, Value);
+  const Packed: int64 := X64.IndexOfByte(Bytes, Value);
+  if (Direct <> Expected) or (Single <> Expected) or (Packed <> Expected) then
+    const Size: int64 := Bytes.Length();
+    panic($"seed=1592594996 trial={Trial} size={Size} byte={Value} expected={Expected} portable={Direct} scalar={Single} sse2={Packed}");
+  end if;
+end procedure;
+
+procedure RandomCases();
+begin
+  var State: uint64 := 1592594996;
+  for Trial: int64 := 1 to 512 do
+    State := (1664525 * State + 1013904223) and $FFFFFFFF;
+    const Size: int64 := cast (State mod 1025) as int64;
+    const Value: uint8 := cast (State shr 24) as uint8;
+    var Expected: int64 := -1;
+    var Bytes: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+    for I: int64 := 0 to Size - 1 do
+      State := (1664525 * State + 1013904223) and $FFFFFFFF;
+      const Next: uint8 := cast (State shr 24) as uint8;
+      Bytes[I] := Next;
+      if (Next = Value) and (Expected < 0) then
+        Expected := I;
+      end if;
+    end for;
+
+    Check(Bytes, Value, Expected, Trial);
+  end for;
+end procedure;
+
+// Test every short lane and tail position, repeated hits, misses and seeded random inputs.
+public procedure Run();
+begin
+  for Size: int64 := 0 to 65 do
+    const Values: array of uint8 := [0, 7, 128, 255];
+    for Value: uint8 in Values do
+      var Bytes: array of uint8 := array.CreateFilled(Size, cast 13 as uint8);
+      Check(Bytes, Value, -1, 0);
+      for I: int64 := Size - 1 downto 0 do
+        Bytes[I] := Value;
+        Check(Bytes, Value, I, 0);
+      end for;
+    end for;
+  end for;
+
+  Check(array.CreateFilled(1048579, cast 128 as uint8), 0, -1, 0);
+  RandomCases();
+end procedure;
+
+end unit;
+

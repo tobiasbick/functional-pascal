@@ -191,7 +191,7 @@ begin
       'default'
     end if;
     return Some(TargetSelection(TargetPath := Dir, DirSource := Origin, Directories := [Dir]));
-  elsif Extension = '.fpas' then
+  elsif Extension in ['.fpas', '.fpasm'] then
     const Dir: string := Cache.Absolute(Cache.DefaultDirectory(Raw));
     return Some(TargetSelection(TargetPath := Dir, DirSource := 'default', Directories := [Dir]));
   end if;
@@ -201,7 +201,7 @@ begin
       Fail(
         CommandName,
         'invalid',
-        'Expected a directory, .fpas source, .fpasproj project, or .workspace file.',
+        'Expected a directory, .fpas or .fpasm source, .fpasproj project, or .workspace file.',
         2,
         JsonMode
       );

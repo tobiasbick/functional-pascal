@@ -1,6 +1,7 @@
 # Std.Bytes
 
 Import with `uses Std.Bytes as Bytes;`.
+To find a delimiter in a byte array, use [Std.Bytes.Scan](bytes/scan.md).
 Create a buffer with `Empty()`. Use `Append` to add one byte and `AppendBytes`
 to add all bytes from an array. `Reserve(var Data, Count)` records the planned
 capacity. The buffer allocates storage as bytes arrive. Pass a capacity from

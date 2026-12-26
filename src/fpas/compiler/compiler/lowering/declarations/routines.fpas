@@ -17,6 +17,7 @@ uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Fpasm as Kernel;
 uses Compiler.Lowering.Statements as Stmt;
 uses Compiler.Lowering.Statements.Loops as Loops;
 uses Compiler.Lowering.Symbols.Generics as Generics;
@@ -27,6 +28,7 @@ uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Units.Names as Names;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
@@ -248,6 +250,10 @@ procedure CompileRoutineBody(
 );
 begin
   Origin.At(Heading.Start);
+  if Names.IsKernel(Origin.Path()) then
+    Kernel.Compile(Heading, Slot);
+    return;
+  end if;
   const Scoped: string := UnitSymbols.ScopedName(FullName);
   if ImageRoutines.FunctionAt(Slot).ObjectUnit <> '' then
     ImageRoutines.RecordSlotName(Scoped, Slot);

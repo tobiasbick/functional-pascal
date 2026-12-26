@@ -1,0 +1,75 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+unit Timing;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+
+// Number of samples per implementation after warmup. Keep it odd for an exact median.
+public const Trials: int64 := 15;
+
+// Location and spread of one batch of timings in nanoseconds.
+public type Summary = record
+  // Middle sample after sorting.
+  public Median: uint64;
+  // Median absolute deviation from the middle sample.
+  public Mad: uint64;
+end record;
+
+// Return the median and median absolute deviation of the Trials elapsed times in Times.
+public function Summarize(Times: array of uint64): Summary;
+requires Times.Length() = Trials;
+begin
+  const Median: uint64 := Arrays.Sort(Times)[Trials div 2];
+  var Differences: array of uint64 := [];
+  for Value: uint64 in Times do
+    Differences := Differences + [
+      if Value < Median then
+        Median - Value
+      else
+        Value - Median
+      end if
+    ];
+  end for;
+
+  return Summary(Median := Median, Mad := Arrays.Sort(Differences)[Trials div 2]);
+end function;
+
+procedure Report(Name: string; Times: array of uint64);
+begin
+  const Result: Summary := Summarize(Times);
+  Console.WriteLn($"{Name} median_ns={Result.Median} mad_ns={Result.Mad}");
+end procedure;
+
+// Measure variant 0 and variant 1 of Name in alternating order. Sample returns elapsed
+// nanoseconds after checking the result. Discard two warmup pairs and report both series.
+public procedure Compare(Name: string; Sample: function(Index: int64): uint64);
+requires Name <> '';
+begin
+  var Times: array of array of uint64 := [[], []];
+  var Wins: int64 := 0;
+  for I: int64 := 0 to Trials + 1 do
+    for Offset: int64 := 0 to 1 do
+      const Index: int64 := (I + Offset) mod 2;
+      const Elapsed: uint64 := Sample(Index);
+      if Elapsed = 0 then
+        panic('Empty timing sample');
+      end if;
+
+      if I >= 2 then
+        Times[Index] := Times[Index] + [Elapsed];
+      end if;
+    end for;
+
+    if (I >= 2) and (Times[1][I - 2] < Times[0][I - 2]) then
+      Wins := Wins + 1;
+    end if;
+  end for;
+
+  Report(Name + ' baseline', Times[0]);
+  Report(Name + ' current', Times[1]);
+  Console.WriteLn($"wins={Wins}/{Trials}");
+end procedure;
+
+end unit;
+

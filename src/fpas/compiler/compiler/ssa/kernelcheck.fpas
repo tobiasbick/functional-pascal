@@ -1,0 +1,124 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Ssa.KernelCheck;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+function FloatType(Id: uint64): boolean;
+begin
+  return Id in [Op.TypeFloat32, Op.TypeFloat64];
+end function;
+
+function Scalar(Id: uint64): boolean;
+begin
+  return (Id = Op.TypeBoolean) or Op.IsMachineNumber(Id);
+end function;
+
+function Plain(G: Ssa.Graph; Id: int64): boolean;
+begin
+  return (G.ValueRoles[Id] = Op.RoleValue) and not G.ValueTraced[Id];
+end function;
+
+function Value(G: Ssa.Graph; Id: int64; TypeId: uint64): boolean;
+begin
+  return Plain(G, Id) and (G.ValueTypes[Id] = TypeId);
+end function;
+
+function Vector(G: Ssa.Graph; Id: int64): boolean;
+begin
+  return (G.ValueRoles[Id] = Op.RoleVector) and (G.ValueTypes[Id] = Op.TypeUInt64)
+    and not G.ValueTraced[Id];
+end function;
+
+function ScalarOrVector(G: Ssa.Graph; Id: int64): boolean;
+begin
+  return Vector(G, Id) or (Plain(G, Id) and Scalar(G.ValueTypes[Id]));
+end function;
+
+// Check the types, vector roles and arity of Step in G after all value IDs have been verified.
+public function Accepts(G: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const D: int64 := Step.Destination;
+  const A: array of int64 := Step.Inputs;
+  const N: int64 := A.Length();
+  case Step.Kind of
+    when Op.KernelConvert:
+      return (N = 1) and Plain(G, D) and Plain(G, A[0])
+        and Op.IsMachineNumber(G.ValueTypes[D]) and Op.IsMachineNumber(G.ValueTypes[A[0]]);
+    when Op.KernelCast:
+      if (N <> 1) or not Plain(G, D) or not Plain(G, A[0]) then
+        return false;
+      end if;
+      const Src: uint64 := G.ValueTypes[A[0]];
+      const Dst: uint64 := G.ValueTypes[D];
+      return (Op.IsMachineInt(Src) and Op.IsMachineInt(Dst))
+        or ((Src = Op.TypeFloat32) and (Dst = Op.TypeUInt32))
+        or ((Src = Op.TypeFloat64) and (Dst = Op.TypeUInt64))
+        or ((Dst = Op.TypeFloat32) and (Src = Op.TypeUInt32))
+        or ((Dst = Op.TypeFloat64) and (Src = Op.TypeUInt64));
+    when Op.KernelSelect:
+      return (N = 3) and Value(G, A[0], Op.TypeBoolean) and ScalarOrVector(G, D)
+        and not G.ValueTraced[A[1]] and not G.ValueTraced[A[2]]
+        and (G.ValueTypes[D] = G.ValueTypes[A[1]]) and (G.ValueTypes[D] = G.ValueTypes[A[2]])
+        and (G.ValueRoles[D] = G.ValueRoles[A[1]]) and (G.ValueRoles[D] = G.ValueRoles[A[2]]);
+    when Op.KernelFloat:
+      if (N = 0) or not FloatType(G.ValueTypes[A[0]]) or not Plain(G, A[0]) then
+        return false;
+      end if;
+      const T: uint64 := G.ValueTypes[A[0]];
+      if Step.Aux0 = Op.FloatSqrt then
+        return (N = 1) and Value(G, D, T);
+      end if;
+
+      return (N = 2) and Value(G, A[1], T)
+        and (((Step.Aux0 = Op.Compare) and (Step.Aux1 <= 5) and Value(G, D, Op.TypeBoolean))
+        or ((Step.Aux0 in [Op.Add, Op.Sub, Op.Mul, Op.Divide]) and Value(G, D, T)));
+    when Op.CheckFinite:
+      return (N = 1) and FloatType(G.ValueTypes[A[0]]) and Plain(G, A[0]);
+    when Op.SpanWritable:
+      return (N = 1) and (G.ValueRoles[A[0]] = Op.RoleBorrow) and G.ValueTraced[D]
+        and (G.ValueRoles[D] = Op.RoleValue) and (G.ValueTypes[D] = G.ValueTypes[A[0]]);
+    when Op.SpanLength, Op.SpanAddress:
+      return (N = 1) and G.ValueTraced[A[0]] and (G.ValueRoles[A[0]] = Op.RoleValue)
+        and Value(
+        G, D, if Step.Kind = Op.SpanLength then
+          Op.TypeUInt64
+        else
+          Op.TypeAddress
+        end if
+      );
+    when Op.SpanLoad, Op.SpanStore:
+      return (N >= 3) and (Step.Aux1 = 0) and Value(
+        G,
+        A[0],
+        Op.TypeAddress
+      ) and Value(G, A[1], Op.TypeUInt64)
+        and Value(G, A[2], Op.TypeUInt64)
+        and (if Step.Kind = Op.SpanLoad then
+        (N = 3) and ScalarOrVector(G, D)
+      else
+        (N = 4) and ScalarOrVector(G, A[3])
+      end if);
+    when Op.SpanKeep:
+      for Id: int64 in A do
+        if not G.ValueTraced[Id] or (G.ValueRoles[Id] <> Op.RoleValue) then
+          return false;
+        end if;
+      end for;
+
+      return N > 0;
+    when Op.ByteSplat:
+      return (N = 1) and Value(G, A[0], Op.TypeUInt8) and Vector(G, D);
+    when Op.ByteBinary:
+      return (N = 2) and (Step.Aux0 in [Op.Compare, Op.BitOr, Op.Add])
+        and Vector(G, A[0]) and Vector(G, A[1]) and Vector(G, D);
+    when Op.ByteMask:
+      return (N = 1) and Vector(G, A[0]) and Value(G, D, Op.TypeUInt32);
+    else
+      return false;
+  end case;
+end function;
+
+end unit;
+

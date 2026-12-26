@@ -1,0 +1,139 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Signatures;
+
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A boundary parameter or the return slot. TypeName names a scalar or the span's element type.
+public type Slot = record
+  // Scalar type, or the empty string for a procedure result.
+  public TypeName: string := '';
+  // True for a borrowed array.
+  public Span: boolean := false;
+  // True for an exclusive array borrow.
+  public Writable: boolean := false;
+  // Resolved formal symbol, or -1 for a result slot.
+  public Symbol: int64 := -1;
+end record;
+
+// Return the input shape of the checked parameter Param in State.
+public function Parameter(State: Model.WorkspaceSemantics; Param: int64): Slot;
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Param);
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  if (Shape.Tag = Types.Kind.ArrayValue) and (Shape.Parts.Length() = 1) and (Shape.Name = '') then
+    const Element: Types.TypeInfo := Types.Read(State.TypeTable, Shape.Parts[0]);
+    return Slot(
+      TypeName := Element.Name,
+      Span := true,
+      Writable := Entry.IsMutable,
+      Symbol := Param
+    );
+  end if;
+
+  return Slot(TypeName := Shape.Name, Writable := Entry.IsMutable, Symbol := Param);
+end function;
+
+// Return the scalar result name of Routine in State, or the empty string for a procedure.
+public function ResultName(State: Model.WorkspaceSemantics; Routine: Model.Symbol): string;
+begin
+  const Callable: Types.TypeInfo := Types.Read(State.TypeTable, Routine.TypeId);
+  if Callable.Parts.Length() = 0 then
+    return '';
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(
+    State.TypeTable,
+    Callable.Parts[Callable.Parts.Length() - 1]
+  );
+  return if Shape.Tag = Types.Kind.VoidValue then
+    ''
+  else
+    Shape.Name
+  end if;
+end function;
+
+procedure CheckRoutine(
+  State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Routine: Model.Symbol
+);
+begin
+  const Decl: Nodes.Node := Model.NodeAt(Item, Routine.NodeId);
+  var Child: int64 := Decl.FirstChild;
+  while Child >= 0 do
+    const Part: Nodes.Node := Model.NodeAt(Item, Child);
+    if not (Part.Tag in [
+      Nodes.Kind.Parameter,
+      Nodes.Kind.Block
+    ]) and not Nodes.IsType(Part.Tag)
+    then
+      Model.TokenProblem(
+        Codes.KernelSignature, var Item, Part.StartByte,
+        'FPASM routines accept only ordinary parameters and a scalar result.'
+      );
+      return;
+    end if;
+
+    Child := Part.NextSibling;
+  end while;
+
+  for Id: int64 in Routine.Parameters do
+    const SlotInfo: Slot := Parameter(State, Id);
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Param: Nodes.Node := Model.NodeAt(Item, Entry.NodeId);
+    if not Catalog.Scalar(SlotInfo.TypeName) or not (Param.Modifier in ['', 'var']) then
+      Model.Problem(
+        var Item, Entry.NameSpan, Codes.KernelSignature,
+        'Use a scalar or a flat array of scalars for an FPASM parameter.'
+      );
+    elsif SlotInfo.Writable and not SlotInfo.Span then
+      Model.Problem(
+        var Item, Entry.NameSpan, Codes.KernelSignature,
+        'Only an array parameter can take var in FPASM.'
+      );
+    end if;
+  end for;
+
+  if (Decl.Modifier = 'function') and not Catalog.Scalar(ResultName(State, Routine)) then
+    Model.Problem(
+      var Item, Routine.NameSpan, Codes.KernelSignature,
+      'An FPASM function must return a scalar.'
+    );
+  end if;
+end procedure;
+
+// Verify the declaration surface of Item after the shared signature resolver has populated State.
+public procedure Check(State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
+begin
+  const Header: Nodes.Span := Item.Source.Heading.Range;
+  if Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
+    Model.Problem(var Item, Header, Codes.KernelSignature, 'An FPASM file must declare a unit.');
+    return;
+  end if;
+  var Id: int64 := Model.NodeAt(Item, Item.Source.Root).FirstChild;
+  if Id < 0 then
+    Model.Problem(var Item, Header, Codes.KernelSignature, 'Declare at least one FPASM routine.');
+  end if;
+
+  while Id >= 0 do
+    const Node: Nodes.Node := Model.NodeAt(Item, Id);
+    if Node.Tag <> Nodes.Kind.Routine then
+      Model.TokenProblem(
+        Codes.KernelSignature, var Item, Node.StartByte,
+        'An FPASM unit can declare only functions and procedures.'
+      );
+    elsif Node.Name in Item.TopLevel then
+      const Routine: Model.Symbol := Model.SymbolAt(State, Item.TopLevel[Node.Name]);
+      CheckRoutine(State, var Item, Routine);
+    end if;
+
+    Id := Node.NextSibling;
+  end while;
+end procedure;
+
+end unit;
+

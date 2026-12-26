@@ -1,0 +1,157 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Execution;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fpasm.Encoding as Encoding;
+
+const Audit: dict of string to string := [
+  'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
+];
+
+procedure Failure(Directory: string; CaseName: string; Code: string; Location: string);
+begin
+  const Output: string := if CaseName in ['store', 'single-store', 'huge'] then
+    'store intact'#10
+  else
+    ''
+  end if;
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Directory, 'kernel.exe', [CaseName], Audit, [], 1, Output
+  );
+  Harness.ExpectText(Run.Diagnostic, [Code, Location]);
+end procedure;
+
+procedure Failures(Directory: string; Fixture: string);
+begin
+  case Fixture of
+    when 'storage':
+      Failure(Directory, 'empty', 'FP5101', 'storage.fpasm:24)');
+      Failure(Directory, 'huge', 'FP5101', 'storage.fpasm:8)');
+      Failure(Directory, 'load', 'FP5101', 'storage.fpasm:37)');
+      Failure(Directory, 'store', 'FP5101', 'storage.fpasm:38)');
+      Failure(Directory, 'conflict', 'FP5102', 'storage.fpas:');
+      Failure(Directory, 'mixed', 'FP5102', 'storage.fpas:');
+      Failure(Directory, 'last', 'FP5102', 'storage.fpas:');
+      Failure(Directory, 'trap', 'FP5103: kernel failure', 'storage.fpasm:68)');
+      Failure(Directory, 'no-exit', 'FP5101', 'storage.fpasm:92)');
+    when 'scalars':
+      Failure(Directory, 'return', 'FP5101', 'floating.fpasm:72)');
+      Failure(Directory, 'store', 'FP5101', 'floating.fpasm:80)');
+      Failure(Directory, 'single-store', 'FP5101', 'floating.fpasm:93)');
+      Failure(Directory, 'single-return', 'FP5101', 'floating.fpasm:97)');
+    when 'conversions':
+      Failure(Directory, 'underflow', 'FP5101', 'conversions.fpasm:10)');
+      Failure(Directory, 'overflow', 'FP5101', 'conversions.fpasm:10)');
+      Failure(Directory, 'infinity', 'FP5101', 'conversions.fpasm:20)');
+      Failure(Directory, 'fraction', 'FP5101', 'conversions.fpasm:47)');
+      Failure(Directory, 'too-large', 'FP5101', 'conversions.fpasm:47)');
+      Failure(Directory, 'too-small', 'FP5101', 'conversions.fpasm:47)');
+      Failure(Directory, 'negative', 'FP5101', 'conversions.fpasm:56)');
+      Failure(Directory, 'past-max', 'FP5101', 'conversions.fpasm:56)');
+      Failure(Directory, 'nan', 'FP5101', 'conversions.fpasm:56)');
+      Failure(Directory, 'byte', 'FP5101', 'conversions.fpasm:64)');
+      Failure(Directory, 'negative-word', 'FP5101', 'conversions.fpasm:72)');
+      Failure(Directory, 'wide-word', 'FP5101', 'conversions.fpasm:72)');
+      Failure(Directory, 'unused', 'FP5101', 'conversions.fpasm:81)');
+    when 'ranges':
+      Failure(Directory, 'wrap', 'FP5101', 'ranges.fpasm:15)');
+      Failure(Directory, 'skip', 'FP5101', 'ranges.fpasm:36)');
+      Failure(Directory, 'lane', 'FP5101', 'ranges.fpasm:55)');
+      Failure(Directory, 'other', 'FP5101', 'ranges.fpasm:72)');
+      Failure(Directory, 'maximum', 'FP5101', 'ranges.fpasm:94)');
+    else
+      null;
+  end case;
+end procedure;
+
+procedure RepeatedWrites(Directory: string; Release: boolean);
+begin
+  var Profile: dict of string to string := Audit;
+  Profile['FPAS_PROFILE_OUTPUT'] := 'repeated.json';
+  discard Harness.RunWithEnv(
+    Directory, 'kernel.exe', ['repeat'], Profile, ['FPAS_PROFILE_SAMPLE'], 0, 'repeat ok'#10
+  );
+  const Doc: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Directory, 'repeated.json')).Unwrap()
+  ).Unwrap();
+  for Key: string in ['liveHeapBytes', 'liveNativeBytes', 'allocatedBytes'] do
+    const Count: int64 := Json.TryToInt64(
+      Doc.GetNode(Json.Field(Doc, Doc.Root, Key).Unwrap()).Value
+    ).Unwrap();
+    if Key <> 'allocatedBytes' then
+      Assert.Equal(0, Count);
+    elsif Release then
+      // Allow several 256 KiB copies. Cloning on each of 128 writes costs over 32 MiB.
+      Assert.IsTrue((Count >= 262144) and (Count < 4194304));
+    end if;
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('storage')
+@Test.InlineData('scalars')
+@Test.InlineData('conversions')
+@Test.InlineData('ranges')
+@Test.InlineData('vectors')
+@Test.InlineData('words')
+procedure KernelBehavior(Fixture: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/fixtures/fpasm/' + Fixture + '.fpas'
+  );
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(Work.Directory, ['build'] + Options + [Path, 'kernel.exe'], 0);
+    const Run: Harness.Execution := Harness.RunWithEnv(
+      Work.Directory, 'kernel.exe', [], Audit, [], 0, Fixture + ' ok'#10
+    );
+    Assert.Equal('', Run.Diagnostic);
+    Failures(Work.Directory, Fixture);
+    if Fixture = 'storage' then
+      RepeatedWrites(Work.Directory, Release);
+    elsif Release and (Fixture = 'words') then
+      Encoding.Words(Harness.Join(Work.Directory, 'kernel.exe'));
+    elsif Release and (Fixture = 'conversions') then
+      Encoding.Conversions(Harness.Join(Work.Directory, 'kernel.exe'));
+    elsif Release and (Fixture = 'vectors') then
+      Encoding.Vectors(Harness.Join(Work.Directory, 'kernel.exe'), false);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ByteSearchAgreesForAllLanesAndSeededInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Input: string := Harness.Join(Harness.Repository(), 'benchmarks/fpasm/search.fpas');
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(Work.Directory, ['build'] + Options + [Input, 'scan.exe'], 0);
+    Harness.Run(Work.Directory, 'scan.exe', ['--check'], 0, 'Byte search passed.'#10, []);
+    if Release then
+      Encoding.Vectors(Harness.Join(Work.Directory, 'scan.exe'), true);
+      for Name: string in ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'] do
+        Harness.Run(Work.Directory, 'scan.exe', [Name, '--quick'], 0, 'checksum=1048448'#10, []);
+      end for;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

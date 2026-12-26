@@ -46,6 +46,13 @@ begin
     Code.FloatDomain,
     Codes.NativeValue + ': C function returned a non-finite floating-point value'
   );
+  PutError(State, Code.SpanBounds, Codes.InvalidValue + ': Span access out of bounds');
+  PutError(State, Code.KernelNonfinite, Codes.InvalidValue + ': Nonfinite FPASM result');
+  PutError(
+    State,
+    Code.NumericConversion,
+    Codes.InvalidValue + ': Numeric value cannot be represented'
+  );
   Code.Put(State, Code.RawFailure, Stubs.RawFailure(State));
   if Code.Get(State, Code.GlobalCount) <> cast 0 as uint64 then
     const Prog: Program.Module := Code.Program();

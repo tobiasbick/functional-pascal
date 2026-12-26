@@ -1,0 +1,68 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Delimiters;
+
+uses Std.Bytes.Scan as Scan;
+uses Std.Console as Console;
+
+uses Portable as Portable;
+
+procedure Compare(Data: array of uint8; Start: int64; First: uint8; Second: uint8);
+begin
+  const Offset: uint64 := cast Start as uint64;
+  const Expected: int64 := Portable.UntilEither(Data, Offset, First, Second);
+  if Expected <> Scan.UntilEither(Data, Offset, First, Second) then
+    panic($"Unexpected delimiter index at offset {Start} in {Data.Length()} bytes");
+  end if;
+end procedure;
+
+procedure DelimitersAtAllOffsets();
+begin
+  for Size: int64 in [0, 1, 15, 16, 17, 31, 32, 33, 65, 129] do
+    var Data: array of uint8 := array.CreateFilled(Size, cast 65 as uint8);
+    for Position: int64 := Size downto 0 do
+      if Position < Size then
+        Data[Position] := if Position mod 2 = 0 then
+          13
+        else
+          10
+        end if;
+      end if;
+
+      for Start: int64 := 0 to Size + 1 do
+        Compare(Data, Start, 13, 10);
+        Compare(Data, Start, 10, 10);
+        Compare(Data, Start, 10, 13);
+      end for;
+    end for;
+
+    if (Size <> Scan.UntilEither(Data, $FFFFFFFFFFFFFFFF, 0, 255))
+      or (Size <> Portable.UntilEither(Data, $FFFFFFFFFFFFFFFF, 0, 255))
+    then
+      panic('Start outside the buffer');
+    end if;
+  end for;
+end procedure;
+
+procedure FirstMatchingLaneWinsAcrossChunks();
+begin
+  var Data: array of uint8 := array.CreateFilled(65536, cast 17 as uint8);
+  Data[4095] := 255;
+  Data[4096] := 0;
+  Data[65535] := 0;
+  for Start: int64 in [0, 1, 15, 16, 17, 4095, 4096, 4097, 65535, 65536] do
+    Compare(Data, Start, 0, 255);
+    Compare(Data, Start, 255, 0);
+    Compare(Data, Start, 0, 0);
+    Compare(Data, Start, 10, 13);
+  end for;
+end procedure;
+
+begin
+  DelimitersAtAllOffsets();
+  FirstMatchingLaneWinsAcrossChunks();
+  Console.WriteLn('delimiters ok');
+end;
+
+end program;
+

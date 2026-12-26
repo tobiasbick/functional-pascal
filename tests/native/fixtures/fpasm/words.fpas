@@ -1,0 +1,139 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Words;
+
+uses Std.Console as Console;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as Integer;
+
+// Construct a signed or unsigned value without converting an out-of-range literal.
+function Pattern of T(Sample: T; Value: uint64; Width: uint64): T;
+where T: Integral;
+begin
+  const One: T := cast 1 as T;
+  const Top: uint64 := cast 1 as uint64 shl (Width - 1);
+  const Low: T := cast (Value and (Top - 1)) as T;
+  if (Value and Top) = 0 then
+    return Low;
+  end if;
+
+  return Low or (One shl (cast (Width - 1) as T));
+end function;
+
+// Compute the expected counts and permutations from individual bits.
+procedure Compare of T(Sample: T; Width: uint64; Input: uint64; Other: uint64);
+where T: Integral;
+begin
+  const One: uint64 := 1;
+  const Mask: uint64 := (not (cast 0 as uint64)) shr (64 - Width);
+  const Word: uint64 := Input and Mask;
+  const Shift: uint64 := Other mod Width;
+  var Length: uint64 := 0;
+  var Trailing: uint64 := Width;
+  var Ones: uint64 := 0;
+  var Left: uint64 := 0;
+  var Right: uint64 := 0;
+  var Reverse: uint64 := 0;
+  var Swapped: uint64 := 0;
+
+  for I: uint64 := 0 to Width - 1 do
+    if (Word and (One shl I)) <> 0 then
+      Length := I + 1;
+      if Ones = 0 then
+        Trailing := I;
+      end if;
+
+      Ones := Ones + 1;
+      Left := Left or (One shl ((I + Shift) mod Width));
+      Right := Right or (One shl ((I + Width - Shift) mod Width));
+      Reverse := Reverse or (One shl (Width - 1 - I));
+      Swapped := Swapped or (One shl (I xor (Width - 8)));
+    end if;
+  end for;
+
+  const A: T := Pattern(Sample, Word, Width);
+  const B: T := Pattern(Sample, Other, Width);
+  if (Bits.CountOnes(A) <> Ones) or (Bits.Length(A) <> Length)
+    or (Bits.TrailingZeros(A) <> Trailing) or (Bits.LeadingZeros(A) <> Width - Length)
+  then
+    panic($"Bit count {Width} {Word} {Other}");
+  end if;
+
+  if (Bits.RotateLeft(A, Other) <> Pattern(Sample, Left, Width))
+    or (Bits.RotateRight(A, Other) <> Pattern(Sample, Right, Width))
+    or (Bits.Reverse(A) <> Pattern(Sample, Reverse, Width))
+    or (Bits.ReverseBytes(A) <> Pattern(Sample, Swapped, Width))
+  then
+    panic($"Permutation {Width} {Word} {Other}");
+  end if;
+
+  // A 128-bit product holds every pair of unsigned 64-bit patterns.
+  const X: uint128 := cast Word as uint128;
+  const Y: uint128 := cast (Other and Mask) as uint128;
+  const Low: uint128 := cast Mask as uint128;
+  const Sum: uint64 := cast ((X + Y) and Low) as uint64;
+  const Difference: uint64 := cast ((X + Low + 1 - Y) and Low) as uint64;
+  const Product: uint64 := cast ((X * Y) and Low) as uint64;
+  if (Integer.WrappingAdd(A, B) <> Pattern(Sample, Sum, Width))
+    or (Integer.WrappingSubtract(A, B) <> Pattern(Sample, Difference, Width))
+    or (Integer.WrappingMultiply(A, B) <> Pattern(Sample, Product, Width))
+  then
+    panic($"Wrapping arithmetic {Width} {Word} {Other}");
+  end if;
+end procedure;
+
+procedure Check of T(Sample: T; Width: uint64);
+where T: Integral;
+begin
+  const All: uint64 := $FFFFFFFFFFFFFFFF;
+  const High: uint64 := cast 1 as uint64 shl (Width - 1);
+  const One: uint64 := 1;
+  const Values: array of uint64 := [cast 0 as uint64, One, High, High - One, All];
+  const Distances: array of uint64 := [
+    cast 0 as uint64, One, cast 7 as uint64, Width - One, Width, Width + One, All
+  ];
+  for Value: uint64 in Values do
+    for Amount: uint64 in Distances do
+      Compare(Sample, Width, Value, Amount);
+    end for;
+  end for;
+
+  var State: uint64 := $E905D3FA4A93B271;
+  for I: int64 := 1 to 256 do
+    const Previous: uint64 := State;
+    State := State xor (State shl 13);
+    State := State xor (State shr 7);
+    State := State xor (State shl 17);
+    Compare(Sample, Width, State, Previous);
+  end for;
+end procedure;
+
+// A user declaration with the same short name must keep its own result.
+function CountOnes of T(Word: T): uint64;
+where T: Integral;
+begin
+  return if Word = cast 0 as T then
+    100
+  else
+    200
+  end if;
+end function;
+
+begin
+  Check(cast 0 as int8, 8);
+  Check(cast 0 as uint8, 8);
+  Check(cast 0 as int16, 16);
+  Check(cast 0 as uint16, 16);
+  Check(cast 0 as int32, 32);
+  Check(cast 0 as uint32, 32);
+  Check(cast 0 as int64, 64);
+  Check(cast 0 as uint64, 64);
+  if CountOnes(cast 1 as uint16) <> 200 then
+    panic('Substituted a user routine.');
+  end if;
+
+  Console.WriteLn('words ok');
+end;
+
+end program;
+

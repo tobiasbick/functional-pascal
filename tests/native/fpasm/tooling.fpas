@@ -1,0 +1,255 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Tooling;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Project: string := '{"version":1,"name":"demo","kind":"program","entry":"demo.fpas",' +
+  '"output":"example.exe","namespaces":["Tiny"]}';
+const Caller: string := 'program Demo;'#10'uses Tiny as K;'#10'begin'#10
+  '  if K.Get() <> 41 then'#10'    panic(''changed'');'#10'  end if;'#10'end;'#10'end program;'#10;
+
+function Source(Value: string): string;
+begin
+  return 'unit Tiny;'#10'// Return a small constant.'#10'public function Get():uint64;'#10 +
+    'begin'#10'block entry:'#10'%a:uint64:=const<uint64> ' + Value + #10'return %a'#10 +
+    'end function;'#10'end unit;'#10;
+end function;
+
+procedure Files(Directory: string);
+begin
+  Harness.Write(Directory, 'tiny.fpasm', Source('41'));
+  Harness.Write(Directory, 'demo.fpas', Caller);
+  Harness.Write(Directory, 'demo.fpasproj', Project);
+  Harness.Write(Directory, 'demo.workspace', '{"version":1,"projects":["demo.fpasproj"]}');
+end procedure;
+
+@Test.Fact
+procedure ResolveBothDirections();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  discard Harness.Compiler(Work.Directory, ['check', 'tiny.fpasm'], 0);
+  discard Harness.Compiler(Work.Directory, ['check', 'demo.workspace'], 0);
+  const Def: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'query', 'definition', 'demo.fpasproj', '--file', 'demo.fpas', '--line', '4', '--column', '8'
+    ], 0
+  );
+  Harness.ExpectText(Def.Output, ['"status":"ok"', 'tiny.fpasm', '"line":3']);
+  const Refs: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'query', 'refs', 'demo.fpasproj', '--symbol', 'Tiny.Get'
+    ], 0
+  );
+  Harness.ExpectText(Refs.Output, ['"status":"ok"', 'demo.fpas', '"totalCount":1']);
+  const Single: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'query', 'definition', 'tiny.fpasm', '--symbol', 'Tiny.Get'
+    ], 0
+  );
+  Harness.ExpectText(Single.Output, ['"status":"ok"', 'tiny.fpasm']);
+  const Build: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'tiny.fpasm', 'bad.exe'],
+    2
+  );
+  Assert.ContainsText('no program entry', Build.Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('tiny.fpasm')
+@Test.InlineData('.')
+@Test.InlineData('demo.fpasproj')
+@Test.InlineData('demo.workspace')
+procedure FormatTwice(Input: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'tiny.fpasm',
+    'unit Tiny;'#10'#if target.os = ''windows'''#10 + Strings.Replace(
+      Strings.Replace(Source('41'), 'unit Tiny;', ''),
+      'end unit;',
+      ''
+    ) + '#else'#10'// Return a signed value.'#10'public function Get():int64;'#10 +
+    'begin'#10'block entry:'#10'%a:int64:=const<int64> -1'#10'jump next(%a)'#10 +
+    'block next(%x:int64):'#10'return %x'#10'end function;'#10'#endif'#10'end unit;'#10
+  );
+  discard Harness.Compiler(Work.Directory, ['fmt', Input], 0);
+  const Path: string := Harness.Join(Work.Directory, 'tiny.fpasm');
+  const Formatted: string := File.ReadText(Path).Unwrap();
+  Harness.ExpectText(
+    Formatted, [
+      '#if target.os = ''windows''', '  block entry:', '    %a: uint64 := const<uint64> 41',
+      '#else', '// Return a signed value.', '    %a: int64 := const<int64> -1',
+      '    jump next(%a)', '  block next(%x: int64):', '    return %x', '#endif'
+    ]
+  );
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'tiny.fpasm'], 0);
+  discard Harness.Compiler(Work.Directory, ['fmt', Input], 0);
+  Assert.Equal(Formatted, File.ReadText(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure PublicKernelIsInTheSdkReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Name: string := 'Std.Bytes.Scan.UntilEither';
+  const Comment: string := 'Return the first index at or after Start';
+  const Lookup: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Name], 0);
+  Harness.ExpectText(Lookup.Output, [Name, 'First: uint8', 'scan.fpasm:', Comment]);
+  const Search: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', '--search', 'UntilEither', '--scope', 'Std.Bytes'], 0
+  );
+  Harness.ExpectText(Search.Output, [Name, Comment]);
+end procedure;
+
+@Test.Fact
+procedure FormatKernelOperationsTwice();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Base: string := 'tests/native/fixtures/fpasm/kernels/';
+  const Names: array of string := [
+    'arithmetic',
+    'conversions',
+    'floating',
+    'ranges',
+    'storage',
+    'vectors'
+  ];
+  for Name: string in Names do
+    const Path: string := Base + Name + '.fpasm';
+    const Original: string := File.ReadText(Harness.Join(Harness.Repository(), Path)).Unwrap();
+    Harness.Write(Work.Directory, Name + '.fpasm', Strings.Replace(Original, ' := ', ':='));
+  end for;
+
+  discard Harness.Compiler(Work.Directory, ['fmt', '.'], 0);
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', '.'], 0);
+  for Name: string in Names do
+    const Path: string := Name + '.fpasm';
+    const Formatted: string := File.ReadText(Harness.Join(Work.Directory, Path)).Unwrap();
+    const Original: string := File.ReadText(
+      Harness.Join(Harness.Repository(), Base + Path)
+    ).Unwrap();
+    Assert.Equal(Strings.Replace(Original, #13, ''), Strings.Replace(Formatted, #13, ''));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SemanticLintAndTheBuildRejectTheSameEdit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  discard Harness.Compiler(Work.Directory, ['check', 'demo.fpasproj'], 0);
+  Harness.Write(Work.Directory, 'tiny.fpasm', Source('18446744073709551616'));
+  Harness.Reject(Work.Directory, 'demo.fpasproj', ['tiny.fpasm:6:', 'FP3203']);
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['lint', 'demo.fpasproj', '--json'], 1
+  );
+  Harness.ExpectText(
+    Report.Output,
+    [
+      '"status":"analysis_failed"',
+      'FP3203',
+      'Literal does not fit uint64',
+      'tiny.fpasm',
+      '"line":6'
+    ]
+  );
+
+  Harness.Write(Work.Directory, 'tiny.fpasm', Source('41'));
+  discard Harness.Compiler(Work.Directory, ['build', 'demo.fpasproj'], 0);
+  Harness.Run(Work.Directory, 'example.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure SignatureChangeInvalidatesTheCaller();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  discard Harness.Compiler(Work.Directory, ['check', 'demo.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['build', 'demo.fpasproj'], 0);
+  Harness.Write(
+    Work.Directory, 'tiny.fpasm',
+    Strings.Replace(Source('41'), 'Get()', 'Get(Offset: uint64)')
+  );
+  Harness.Reject(Work.Directory, 'demo.fpasproj', ['demo.fpas:4:', 'FP3102']);
+
+  Harness.Write(Work.Directory, 'tiny.fpasm', Source('41'));
+  discard Harness.Compiler(Work.Directory, ['build', 'demo.fpasproj'], 0);
+  Harness.Run(Work.Directory, 'example.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure BodyChangeInvalidatesTheExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  for Expected: int64 in [0, 1, 0] do
+    Harness.Write(
+      Work.Directory, 'tiny.fpasm', Source(
+        if Expected = 0 then
+          '41'
+        else
+          '42'
+        end if
+      )
+    );
+    discard Harness.Compiler(Work.Directory, ['check', 'demo.fpasproj'], 0);
+    discard Harness.Compiler(Work.Directory, ['build', '--release', 'demo.fpasproj'], 0);
+    Harness.Run(
+      Work.Directory, 'example.exe', [], Expected, '', if Expected = 0 then
+        []
+      else
+        ['changed']
+      end if
+    );
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(false)
+@Test.InlineData(true)
+procedure TwoFilesCannotSupplyOneUnit(KernelFirst: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Regular: string := 'unit Tiny; public function Get(): uint64; begin return 41; end function; end unit;';
+  Harness.Write(Work.Directory, 'demo.fpas', Caller);
+  Harness.Write(Work.Directory, 'demo.fpasproj', Project);
+  if KernelFirst then
+    Harness.Write(Work.Directory, 'tiny.fpasm', Source('41'));
+  else
+    Harness.Write(Work.Directory, 'tiny.fpas', Regular);
+  end if;
+
+  discard Harness.Compiler(Work.Directory, ['check', 'demo.fpas'], 0);
+  discard Harness.Compiler(Work.Directory, ['check', 'demo.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['build', 'demo.fpasproj'], 0);
+
+  if KernelFirst then
+    Harness.Write(Work.Directory, 'tiny.fpas', Regular);
+  else
+    Harness.Write(Work.Directory, 'tiny.fpasm', Source('41'));
+  end if;
+
+  Harness.Reject(Work.Directory, 'demo.fpas', ['FP3001']);
+  Harness.Reject(Work.Directory, 'demo.fpasproj', ['FP3001', 'Tiny']);
+end procedure;
+
+@Test.Fact
+procedure BootstrapExplainsMissingCompilerSupport();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Files(Work.Directory);
+  Bootstrap.Compile(Work.Directory, 'demo.fpas', 1, 'requires the self-hosted compiler');
+end procedure;
+
+end unit;
+

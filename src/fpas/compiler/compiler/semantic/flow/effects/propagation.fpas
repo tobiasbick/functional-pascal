@@ -307,11 +307,15 @@ begin
   return OriginOf(var State, Entry.OwnerUnit, Defined.LastChild, Seen + [Entry.Id]);
 end function;
 
-procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64);
+procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64; Restriction: string);
 begin
   const Document: Directives.Document := UnitData.Source.Document;
   const Site: Diagnostics.Location := Diagnostics.Locate(Document.Path, Document.Text, Position);
-  const Message: string := 'Host I/O is not allowed in a contract clause';
+  const Message: string := if Restriction = 'span store' then
+    'A contract clause cannot call a routine that writes an FPASM span'
+  else
+    'Host I/O is not allowed in a contract clause'
+  end if;
   for Issue: Diagnostics.Diagnostic in UnitData.Problems do
     if (Issue.Source.Line = Site.Line) and (Issue.Source.Column = Site.Column) and (Issue.Message =
       Message)
@@ -325,10 +329,15 @@ begin
   ];
 end procedure;
 
-procedure RejectContract(var State: Model.WorkspaceSemantics; UnitId: int64; Position: int64);
+procedure RejectContract(
+  var State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  Position: int64;
+  Restriction: string
+);
 begin
   var Item: Model.UnitSemantics := State.Units[UnitId];
-  CheckContract(var Item, Position);
+  CheckContract(var Item, Position, Restriction);
   State.Units[UnitId] := Item;
 end procedure;
 
@@ -630,7 +639,12 @@ begin
   for Slot: int64 := 0 to ArrayList.Length(Implied.Contracts) - 1 do
     const Found: Calls.ContractLink := ArrayList.Get(Implied.Contracts, Slot);
     if not State.Units[Found.UnitId].FlowValidated and Maps.Contains(Host, Found.Callee) then
-      RejectContract(var State, Found.UnitId, Found.ContractAt);
+      RejectContract(
+        var State,
+        Found.UnitId,
+        Found.ContractAt,
+        Graphs.FindRestriction(Found.Callee, Dependencies, Restrictions)
+      );
     end if;
   end for;
 
@@ -645,7 +659,12 @@ begin
       when Some(const Matches: dict of int64 to boolean):
         for TargetId: int64 in Matches do
           if Maps.Contains(Host, TargetId) then
-            RejectContract(var State, Use.UnitId, Use.ContractAt);
+            RejectContract(
+              var State,
+              Use.UnitId,
+              Use.ContractAt,
+              Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
+            );
             Reported := true;
             break;
           end if;
@@ -660,7 +679,12 @@ begin
         when Some(const Matches: array of int64):
           for TargetId: int64 in Matches do
             if Maps.Contains(Host, TargetId) then
-              RejectContract(var State, Use.UnitId, Use.ContractAt);
+              RejectContract(
+                var State,
+                Use.UnitId,
+                Use.ContractAt,
+                Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
+              );
               break;
             end if;
           end for;
@@ -679,7 +703,11 @@ begin
     for Use: Model.EffectUse in ContractCalls do
       if Maps.Contains(Host, Use.Owner) then
         var Item: Model.UnitSemantics := State.Units[Slot];
-        CheckContract(var Item, Use.Site.StartByte);
+        CheckContract(
+          var Item,
+          Use.Site.StartByte,
+          Graphs.FindRestriction(Use.Owner, Dependencies, Restrictions)
+        );
         State.Units[Slot] := Item;
       end if;
     end for;
@@ -728,7 +756,11 @@ begin
           for TargetId: int64 in Matches do
             if Maps.Contains(Host, TargetId) then
               var Item: Model.UnitSemantics := State.Units[Slot];
-              CheckContract(var Item, Use.ContractAt);
+              CheckContract(
+                var Item,
+                Use.ContractAt,
+                Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
+              );
               State.Units[Slot] := Item;
               Reported := true;
               break;
@@ -745,7 +777,11 @@ begin
             for TargetId: int64 in Matches do
               if Maps.Contains(Host, TargetId) then
                 var Item: Model.UnitSemantics := State.Units[Slot];
-                CheckContract(var Item, Use.ContractAt);
+                CheckContract(
+                  var Item,
+                  Use.ContractAt,
+                  Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
+                );
                 State.Units[Slot] := Item;
                 break;
               end if;

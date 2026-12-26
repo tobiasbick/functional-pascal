@@ -26,61 +26,6 @@ begin
   return Current;
 end function;
 
-procedure RewriteUses(var Graph: Ssa.Graph; Alias: Mem.Address);
-begin
-  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
-    var Body: Ssa.Block := Graph.Blocks[B];
-    var Dirty: boolean := false;
-    for I: int64 := 0 to Body.Operations.Length() - 1 do
-      var Step: Ssa.Instruction := Body.Operations[I];
-      var StepDirty: boolean := false;
-      for J: int64 := 0 to Step.Inputs.Length() - 1 do
-        const Cur: int64 := Step.Inputs[J];
-        const Direct: int64 := Scratch.GetIdx(Alias, Cur);
-        if Direct <> Cur then
-          Step.Inputs[J] := Resolve(Alias, Direct);
-          StepDirty := true;
-        end if;
-      end for;
-
-      if StepDirty then
-        Body.Operations[I] := Step;
-        Dirty := true;
-      end if;
-    end for;
-
-    if Body.Operand >= 0 then
-      const Direct: int64 := Scratch.GetIdx(Alias, Body.Operand);
-      if Direct <> Body.Operand then
-        Body.Operand := Resolve(Alias, Direct);
-        Dirty := true;
-      end if;
-    end if;
-
-    for E: int64 := 0 to Body.Edges.Length() - 1 do
-      var Edge: Ssa.Edge := Body.Edges[E];
-      var EdgeDirty: boolean := false;
-      for A: int64 := 0 to Edge.Arguments.Length() - 1 do
-        const Cur: int64 := Edge.Arguments[A];
-        const Direct: int64 := Scratch.GetIdx(Alias, Cur);
-        if Direct <> Cur then
-          Edge.Arguments[A] := Resolve(Alias, Direct);
-          EdgeDirty := true;
-        end if;
-      end for;
-
-      if EdgeDirty then
-        Body.Edges[E] := Edge;
-        Dirty := true;
-      end if;
-    end for;
-
-    if Dirty then
-      Graph.Blocks[B] := Body;
-    end if;
-  end for;
-end procedure;
-
 function Remap(Ids: array of int64; Map: Mem.Address): array of int64;
 begin
   const Len: int64 := Ids.Length();
@@ -124,6 +69,87 @@ begin
     end function
   );
 end function;
+
+function ChangedInputs(Steps: array of Ssa.Instruction; Map: Mem.Address): boolean;
+begin
+  for Step: Ssa.Instruction in Steps do
+    for Id: int64 in Step.Inputs do
+      if Scratch.GetIdx(Map, Id) <> Id then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// Build each changed operation array once. Aliases change uses only. Compaction also remaps
+// definitions and edge targets through the supplied block map.
+function RemapBlock(Input: Ssa.Block; Values: Mem.Address; Blocks: Mem.Address): Ssa.Block;
+begin
+  const CompactIds: boolean := Blocks <> Mem.NullAddress;
+  var Body: Ssa.Block := Input;
+  if CompactIds then
+    Body.Parameters := Remap(Body.Parameters, Values);
+  end if;
+
+  if (Body.Operations.Length() > 0) and (CompactIds or ChangedInputs(Input.Operations, Values)) then
+    const SrcOps: array of Ssa.Instruction := Body.Operations;
+    Body.Operations := array.Generate(
+      SrcOps.Length(),
+      function(J: int64): Ssa.Instruction begin
+        var Step: Ssa.Instruction := SrcOps[J];
+        if CompactIds and (Step.Destination >= 0) then
+          Step.Destination := Scratch.GetIdx(Values, Step.Destination);
+        end if;
+
+        Step.Inputs := Remap(Step.Inputs, Values);
+        return Step;
+      end function
+    );
+  end if;
+
+  if Body.Operand >= 0 then
+    Body.Operand := Scratch.GetIdx(Values, Body.Operand);
+  end if;
+
+  if Body.Edges.Length() > 0 then
+    const SrcEdges: array of Ssa.Edge := Body.Edges;
+    Body.Edges := array.Generate(
+      SrcEdges.Length(),
+      function(E: int64): Ssa.Edge begin
+        return Ssa.Edge(
+          Target := if CompactIds then
+            Scratch.GetIdx(Blocks, SrcEdges[E].Target)
+          else
+            SrcEdges[E].Target
+          end if,
+          Arguments := Remap(SrcEdges[E].Arguments, Values)
+        );
+      end function
+    );
+  end if;
+
+  return Body;
+end function;
+
+procedure RewriteUses(var Graph: Ssa.Graph; Alias: Mem.Address);
+begin
+  for Id: int64 := 0 to Graph.ValueTypes.Length() - 1 do
+    const Direct: int64 := Scratch.GetIdx(Alias, Id);
+    if Direct <> Id then
+      Scratch.SetIdx(Alias, Id, Resolve(Alias, Direct));
+    end if;
+  end for;
+
+  const Original: array of Ssa.Block := Graph.Blocks;
+  Graph.Blocks := array.Generate(
+    Original.Length(),
+    function(B: int64): Ssa.Block begin
+      return RemapBlock(Original[B], Alias, Mem.NullAddress);
+    end function
+  );
+end procedure;
 
 // Remove unreachable blocks and dead value definitions, compacting block and value IDs.
 public function Compact(Graph: Ssa.Graph): Ssa.Graph;
@@ -208,42 +234,7 @@ begin
   Output.Blocks := array.Generate(
     KeptBCount,
     function(I: int64): Ssa.Block begin
-      var Body: Ssa.Block := Graph.Blocks[Scratch.GetIdx(KeepBlocks, I)];
-      Body.Parameters := Remap(Body.Parameters, Values);
-      if Body.Operations.Length() > 0 then
-        const SrcOps: array of Ssa.Instruction := Body.Operations;
-        Body.Operations := array.Generate(
-          SrcOps.Length(),
-          function(J: int64): Ssa.Instruction begin
-            var Step: Ssa.Instruction := SrcOps[J];
-            if Step.Destination >= 0 then
-              Step.Destination := Scratch.GetIdx(Values, Step.Destination);
-            end if;
-
-            Step.Inputs := Remap(Step.Inputs, Values);
-            return Step;
-          end function
-        );
-      end if;
-
-      if Body.Operand >= 0 then
-        Body.Operand := Scratch.GetIdx(Values, Body.Operand);
-      end if;
-
-      if Body.Edges.Length() > 0 then
-        const SrcEdges: array of Ssa.Edge := Body.Edges;
-        Body.Edges := array.Generate(
-          SrcEdges.Length(),
-          function(E: int64): Ssa.Edge begin
-            return Ssa.Edge(
-              Target := Scratch.GetIdx(Blocks, SrcEdges[E].Target),
-              Arguments := Remap(SrcEdges[E].Arguments, Values)
-            );
-          end function
-        );
-      end if;
-
-      return Body;
+      return RemapBlock(Graph.Blocks[Scratch.GetIdx(KeepBlocks, I)], Values, Blocks);
     end function
   );
   return Output;

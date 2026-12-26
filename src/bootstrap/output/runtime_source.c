@@ -182,10 +182,15 @@ static bool routine(const Source *source, uint32_t index, const bool *live, cons
     if (!declaration(source, index, no_return))
         return false;
     fputs("\n{\n", out);
-    if (fn->register_count)
-        fprintf(out, "    uint64_t r[%u];\n    (void)r;\n", fn->register_count);
-    for (uint32_t i = 0; i < sig->parameter_count; ++i)
-        fprintf(out, "    r[%u] = (uint64_t)p%u;\n", i, i);
+    /* Each virtual register has a constant index. Emit scalar locals so the C
+     * optimizer can remove copies and avoid materializing a register array. */
+    for (uint32_t i = 0; i < fn->register_count; ++i) {
+        if (i < sig->parameter_count)
+            fprintf(out, "    uint64_t r%u = (uint64_t)p%u;", i, i);
+        else
+            fprintf(out, "    uint64_t r%u = 0;", i);
+        fprintf(out, " (void)r%u;\n", i);
+    }
     bool *label = calloc(fn->instruction_count, sizeof(*label));
     if (!label)
         return false;

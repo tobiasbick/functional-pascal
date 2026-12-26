@@ -1,0 +1,148 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Intrinsics;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Word as Word;
+
+function Operation(Key: string): uint64;
+begin
+  case Key of
+    when 'Std.Math.Bits.CountOnes':
+      return Word.CountOnes;
+    when 'Std.Math.Bits.Length':
+      return Word.BitLength;
+    when 'Std.Math.Bits.LeadingZeros':
+      return Word.LeadingZeros;
+    when 'Std.Math.Bits.TrailingZeros':
+      return Word.TrailingZeros;
+    when 'Std.Math.Bits.RotateLeft':
+      return Word.RotateLeft;
+    when 'Std.Math.Bits.RotateRight':
+      return Word.RotateRight;
+    when 'Std.Math.Bits.ReverseBytes':
+      return Word.SwapBytes;
+    when 'Std.Math.Bits.Reverse':
+      return Word.Reverse;
+    when 'Std.Math.Integer.WrappingAdd':
+      return Word.Add;
+    when 'Std.Math.Integer.WrappingSubtract':
+      return Word.Subtract;
+    when 'Std.Math.Integer.WrappingMultiply':
+      return Word.Multiply;
+    else
+      return 0;
+  end case;
+end function;
+
+function Supported(Graph: Ssa.Graph; Kind: uint64): boolean;
+begin
+  const Inputs: array of uint64 := Graph.EntryTypes;
+  const N: int64 := Inputs.Length();
+  if (N < 1) or (N > 2) or (Graph.CaptureCount <> 0) or Graph.Runtime or Graph.Debugging
+    or not Word.Accepts(
+    Kind, N, Inputs[0], if N = 2 then
+      Inputs[1]
+    else
+      Op.TypeVoid
+    end if, Graph.ResultType
+  )
+  then
+    return false;
+  end if;
+
+  for Role: uint64 in Graph.EntryRoles do
+    if Role <> Op.RoleValue then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Body(Graph: Ssa.Graph; Kind: uint64): Ssa.Graph;
+begin
+  const Inputs: array of uint64 := Graph.EntryTypes;
+  const N: int64 := Inputs.Length();
+  const Params: array of int64 := if N = 1 then
+    [0]
+  else
+    [0, 1]
+  end if;
+  const Step: Ssa.Instruction := Ssa.Instruction(
+    Kind := Op.WordIntrinsic, Inputs := Params, Destination := N, Aux0 := Kind, Pc := 0
+  );
+  return Ssa.Graph(
+    ParameterCount := N, EntryTypes := Inputs, EntryRoles := Graph.EntryRoles,
+    EntrySlots := array.CreateFilled(N, -1), ResultType := Graph.ResultType,
+    ValueTypes := Inputs + [Graph.ResultType],
+    ValueRoles := array.CreateFilled(N + 1, Op.RoleValue),
+    ValueTraced := array.CreateFilled(N + 1, false),
+    Blocks := [
+      Ssa.Block(
+        Parameters := Params,
+        Operations := [Step],
+        Terminator := Op.TermReturn,
+        Operand := N,
+        Pc := 0
+      )
+    ]
+  );
+end function;
+
+// Direct calls do not need a callee frame, including in the entry routine and in large callers.
+// Keep the original argument IDs, result and PC. Indirect calls can still use the small body.
+procedure LowerCalls(var Graph: Ssa.Graph; Kinds: array of uint64);
+begin
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Steps: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    for I: int64 := 0 to Steps.Length() - 1 do
+      const Step: Ssa.Instruction := Steps[I];
+      if (Step.Kind = Op.Call) and (Step.Destination >= 0)
+        and (Step.Aux0 < cast Kinds.Length() as uint64)
+      then
+        const Kind: uint64 := Kinds[cast Step.Aux0 as int64];
+        if Kind <> 0 then
+          Graph.Blocks[B].Operations[I] := Ssa.Instruction(
+            Kind := Op.WordIntrinsic, Inputs := Step.Inputs, Destination := Step.Destination,
+            Aux0 := Kind, Pc := Step.Pc
+          );
+        end if;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Replace supported SDK specializations in Routines before reachability and inlining.
+// Origins identifies the resolved generic declaration even when the caller uses an alias.
+public procedure Lower(
+  var Routines: array of Program.Routine;
+  Origins: dict of int64 to Program.GenericOrigin
+);
+begin
+  var Kinds: array of uint64 := [];
+  for Slot: int64 in Origins do
+    const Kind: uint64 := Operation(Origins[Slot].Key);
+    if (Kind <> 0) and (Slot >= 0) and (Slot < Routines.Length())
+      and Supported(Routines[Slot].Graph, Kind)
+    then
+      if Kinds.Length() = 0 then
+        Kinds := array.CreateFilled(Routines.Length(), cast 0 as uint64);
+      end if;
+
+      Kinds[Slot] := Kind;
+      Routines[Slot].Graph := Body(Routines[Slot].Graph, Kind);
+    end if;
+  end for;
+
+  if Kinds.Length() > 0 then
+    for Slot: int64 := 0 to Routines.Length() - 1 do
+      LowerCalls(var Routines[Slot].Graph, Kinds);
+    end for;
+  end if;
+end procedure;
+
+end unit;
+

@@ -28,18 +28,48 @@ procedure PassArgument(
   Argument: Args.LabeledArg;
   Register: int64;
   Wanted: int64;
-  Mode: int64
+  Mode: int64;
+  var Reads: array of Places.ReadLocation
 );
 begin
-  const ByVar: boolean := Syntax.Read(Tree, Argument.ValueId).Tag = Nodes.Kind.VarArg;
+  const Item: Nodes.Node := Syntax.Read(Tree, Argument.ValueId);
+  const ByVar: boolean := Item.Tag = Nodes.Kind.VarArg;
   if ByVar <> (Mode = ImageWire.ModeVar) then
     Origin.FailAt(Argument.Start, 'Argument has a different passing mode');
   end if;
 
   if ByVar then
-    const Place: int64 := Places.ReadVarArgument(CompileExpression, Tree, Argument.ValueId, Wanted);
+    const Place: int64 := Places.ReadArgument(
+      CompileExpression,
+      Tree,
+      Argument.ValueId,
+      Checked.Place(Item.FirstChild),
+      Wanted
+    );
     Ownership.Pass(Register, Place, Mode, true);
   else
+    if (Mode = ImageWire.ModeValue) and (ImageTypes.TypePart(Wanted, 0) = ImageWire.KindArray) then
+      case Checked.TryPlace(Argument.ValueId) of
+        when Some(const Target: Model.Place):
+          const Place: int64 := Places.ReadArgument(
+            CompileExpression,
+            Tree,
+            Argument.ValueId,
+            Target,
+            Wanted
+          );
+          const Source: Places.ReadLocation := Places.ReadLocation(
+            Place := Place,
+            Layout := Wanted
+          );
+          Places.CheckRead(Source, Register);
+          Reads := Reads + [Source];
+          return;
+        when None:
+          null;
+      end case;
+    end if;
+
     Args.Typed(CompileExpression, Tree, Argument.ValueId, Wanted, 'Argument has a different type');
     Ownership.Pass(Register, Val.ResultRegister, Mode, Val.ResultBorrowed);
   end if;
@@ -125,6 +155,7 @@ begin
   const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
   var Count: int64 := 0;
   var Next: int64 := Offset;
+  var Reads: array of Places.ReadLocation := [];
   for ArgId: int64 in ArgNodes do
     const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
     const Position: int64 := Unwrapped.Start;
@@ -147,7 +178,8 @@ begin
       Unwrapped,
       Base + Slot,
       Parameters[Slot],
-      ParamModes[Slot]
+      ParamModes[Slot],
+      var Reads
     );
 
     Filled[Slot] := true;
@@ -156,6 +188,10 @@ begin
     end while;
 
     Count := Count + 1;
+  end for;
+
+  for Source: Places.ReadLocation in Reads do
+    Places.CheckRead(Source, -1);
   end for;
 
   if Offset + Count <> Parameters.Length() then
@@ -217,6 +253,7 @@ begin
   const Mark: int64 := Ownership.CleanupCount();
   var Filled: array of boolean := array.CreateFilled(Parameters.Length(), false);
   var Count: int64 := 0;
+  var Reads: array of Places.ReadLocation := [];
   for ArgId: int64 in ArgNodes do
     const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
     const Position: int64 := Unwrapped.Start;
@@ -243,11 +280,16 @@ begin
       Unwrapped,
       Base + Slot,
       Parameters[Slot],
-      ParamModes[Slot]
+      ParamModes[Slot],
+      var Reads
     );
 
     Filled[Slot] := true;
     Count := Count + 1;
+  end for;
+
+  for Source: Places.ReadLocation in Reads do
+    Places.CheckRead(Source, -1);
   end for;
 
   if Count <> Parameters.Length() then

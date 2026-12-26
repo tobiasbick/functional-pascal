@@ -1,0 +1,167 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Lowering.Fpasm.Values;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.SsaLower as Lower;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A span consists of two untraced SSA values. Only the boundary owns roots.
+public type Span = record
+  // Address of element zero and the number of elements.
+  public Base: int64;
+  public Count: int64;
+end record;
+
+// Routine-local buffers. The prepass assigns IDs to all definitions, including block parameters.
+public type Builder = record
+  // Type IDs, storage roles and root bits indexed by SSA value ID.
+  public Types: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  public Roles: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  public Traced: ArrayList.Buffer of boolean := ArrayList.Empty();
+  // SSA values and span pairs by source name.
+  public Names: dict of string to int64 := [:];
+  public Spans: dict of string to Span := [:];
+  // Array references live through every exit.
+  public Roots: array of int64 := [];
+  // Local block names mapped to their SSA block index.
+  public Labels: dict of string to int64 := [:];
+  // Current block operations and routine-wide source sites.
+  public Steps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  public Sites: ArrayList.Buffer of Lower.RawTrace := ArrayList.Empty();
+  public Pc: int64 := 0;
+end record;
+
+// Allocate a value in Work with the given storage TypeId, Role and Traced root bit. Return its ID.
+public function Add(var Work: Builder; TypeId: uint64; Role: uint64; Traced: boolean): int64;
+ensures (Id: int64): Id >= 0;
+begin
+  const Id: int64 := ArrayList.Length(Work.Types);
+  ArrayList.Append(var Work.Types, TypeId);
+  ArrayList.Append(var Work.Roles, Role);
+  ArrayList.Append(var Work.Traced, Traced);
+  return Id;
+end function;
+
+// Emit Step at the current source position of Work.
+public procedure Emit(var Work: Builder; Step: Ssa.Instruction);
+begin
+  const Located: Ssa.Instruction := Step with
+    Pc := Work.Pc;
+  end with;
+  ArrayList.Append(var Work.Steps, Located);
+end procedure;
+
+// Assign a routine-local trace position in Work to the instruction at byte At.
+public procedure Mark(var Work: Builder; At: int64);
+begin
+  const Pc: int64 := ArrayList.Length(Work.Sites);
+  Work.Pc := Pc;
+  ArrayList.Append(
+    var Work.Sites, Lower.RawTrace(
+      Pc := cast Pc as uint64, Path := Origin.Path(), Line := cast Origin.LineAt(At) as uint64
+    )
+  );
+end procedure;
+
+// Allocate a unique location for Definition in Work. Forward uses in dominated blocks
+// may have lower syntax IDs than their definitions.
+public procedure Define(var Work: Builder; Definition: Nodes.Node);
+begin
+  const Vector: boolean := Definition.Modifier = 'v16u8';
+  const Storage: uint64 := if Vector then
+    Op.TypeUInt64
+  else
+    cast Catalog.Storage(Definition.Modifier) as uint64
+  end if;
+  const Id: int64 := Add(
+    var Work, Storage, if Vector then
+      Op.RoleVector
+    else
+      Op.RoleValue
+    end if, false
+  );
+  Work.Names[Definition.Name] := Id;
+end procedure;
+
+// Return the first or only operand value at Id. Materialize a checked literal in Work.
+public function Read(var Work: Builder; Id: int64): int64;
+requires Id >= 0;
+begin
+  const Node: Nodes.Node := Context.Tree().Nodes[Id];
+  if Node.Tag <> Nodes.Kind.KernelLiteral then
+    if not (Node.Name in Work.Names) then
+      Origin.FailAt(Node.StartByte, 'Missing checked FPASM value');
+    end if;
+
+    return Work.Names[Node.Name];
+  end if;
+
+  const Name: string := Types.Read(
+    Context.Workspace().TypeTable,
+    Context.Expression(Id).TypeId
+  ).Name;
+  case Catalog.Encode(Node.Name, Name) of
+    when None:
+      Origin.FailAt(Node.StartByte, 'Missing checked FPASM literal type');
+    when Some(const Bytes: array of uint8):
+      const Storage: uint64 := cast Catalog.Storage(Name) as uint64;
+      var Bits: uint64 := 0;
+      for I: int64 := Bytes.Length() - 1 downto 0 do
+        Bits := (Bits shl 8) or cast Bytes[I] as uint64;
+      end for;
+
+      if Op.IsSignedInt(Storage) and (Bytes.Length() < 8) and (Bytes[
+        Bytes.Length() - 1
+      ] >= 128)
+      then
+        Bits := Bits or ((not (cast 0 as uint64)) shl cast (8 * Bytes.Length()) as uint64);
+      end if;
+      const Output: int64 := Add(var Work, Storage, Op.RoleValue, false);
+      Emit(
+        var Work,
+        Ssa.Instruction(Kind := Op.ConstBits, Destination := Output, Bits := Bits, HasBits := true)
+      );
+      return Output;
+  end case;
+end function;
+
+// Expand the sibling operands starting at First in Work. A span contributes the address
+// and element count in that order. Return the resulting list of SSA IDs.
+public function Inputs(var Work: Builder; First: int64): array of int64;
+begin
+  var Values: array of int64 := [];
+  var Id: int64 := First;
+  while Id >= 0 do
+    const Node: Nodes.Node := Context.Tree().Nodes[Id];
+    if Node.Name in Work.Spans then
+      const Pair: Span := Work.Spans[Node.Name];
+      Values := Values + [Pair.Base, Pair.Count];
+    else
+      Values := Values + [Read(var Work, Id)];
+    end if;
+
+    Id := Node.NextSibling;
+  end while;
+
+  return Values;
+end function;
+
+// Require a finite value at the current store or return site in Work when Id is a float.
+public procedure CheckFloat(var Work: Builder; Id: int64);
+requires Id >= 0;
+begin
+  if ArrayList.Get(Work.Types, Id) in [Op.TypeFloat32, Op.TypeFloat64] then
+    Emit(var Work, Ssa.Instruction(Kind := Op.CheckFinite, Inputs := [Id]));
+  end if;
+end procedure;
+
+end unit;
+

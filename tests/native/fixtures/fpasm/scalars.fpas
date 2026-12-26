@@ -1,0 +1,150 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Scalars;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+uses Kernels.Arithmetic as Integer;
+uses Kernels.Floating as Floating;
+
+var Singles: array of float32 := [17.0];
+var Doubles: array of float64 := [-7.0];
+
+type StoreGuard = record
+  // Expected original value in the single-precision destination.
+  public Expected: float32;
+
+  release procedure Check(Self: StoreGuard);
+  begin
+    if (Singles[0] <> Self.Expected) or (Doubles[0] <> -7.0) then
+      panic('A nonfinite result reached a destination');
+    end if;
+
+    Console.WriteLn('store intact');
+  end procedure;
+end record;
+
+procedure Words();
+begin
+  const Max: uint64 := $FFFFFFFFFFFFFFFF;
+  var Values: array of uint64 := array.CreateFilled(11, cast 0 as uint64);
+  Integer.Unsigned(Max, 2, 65, var Values);
+  const Expected: array of uint64 := [
+    1,
+    Max - 1,
+    1,
+    Max - 1,
+    $0200000000000000,
+    1,
+    62,
+    1,
+    Max - 2,
+    1,
+    2
+  ];
+  if Values <> Expected then
+    panic('Unsigned word results');
+  end if;
+
+  Integer.Unsigned(1, 0, 64, var Values);
+  if (Values[6] <> 64) or (Values[7] <> 64) or (Values[3] <> 1) then
+    panic('Zero scans and shifts');
+  end if;
+
+  if (Integer.SignedHigh(-1, 2) <> -1) or (Integer.SignedHigh(-9223372036854775808, -2) <> 1)
+    or (Integer.SmallHigh(-128, 3) <> -2) or (Integer.SmallHigh(127, 127) <> 63)
+  then
+    panic('Signed high product');
+  end if;
+
+  var Narrow: array of int16 := array.CreateFilled(6, cast 0 as int16);
+  Integer.Shifts(-32768, 17, var Narrow);
+  const Shifted: array of int16 := [-16384, 16384, 1, 128, -256, -32761];
+  if Narrow <> Shifted then
+    panic('Narrow shifts and masks');
+  end if;
+
+  if (Integer.Byte($1234) <> $12) or (Integer.Wrap(127) <> Max - 127) or (Integer.Wrap(
+    -1
+  ) <> 0)
+  then
+    panic('Narrow casts');
+  end if;
+
+  var Flags: array of boolean := [false, false, false];
+  if not Integer.Sign([-1], var Flags) or (Flags <> [false, true, false]) then
+    panic('Boolean array');
+  end if;
+end procedure;
+
+procedure Floats();
+begin
+  var Single: array of float32 := [0.0];
+  for Bits: uint32 in [cast 1 as uint32, $7F7FFFFF, $FF7FFFFF, $80000000] do
+    const Sample: float32 := Floating.Publish(Bits, true, var Single);
+    if (cast C.FromFloat32(Sample) as uint32 <> Bits)
+      or (cast C.FromFloat32(Single[0]) as uint32 <> Bits)
+    then
+      panic('Single precision output changed bits');
+    end if;
+  end for;
+
+  if (Floating.Magnitude(3.0, 4.0) <> 5.0) or (Floating.Bits($7FC00001) <> $7FC00001) then
+    panic('Single precision');
+  end if;
+  var Flags: array of boolean := array.CreateFilled(6, true);
+  const One: uint64 := $3FF0000000000000;
+  Floating.Compare(One, One, var Flags);
+  if Flags <> [true, false, false, true, false, true] then
+    panic('Float equality');
+  end if;
+
+  Floating.Compare(0, One, var Flags);
+  if Flags <> [false, true, true, true, false, false] then
+    panic('Float ordering');
+  end if;
+
+  Floating.Compare($7FF8000000000000, One, var Flags);
+  if Flags <> [false, false, false, false, false, false] then
+    panic('Unordered comparison');
+  end if;
+
+  if Floating.Different($7FC00001, 0) or Floating.Different(0, $80000000)
+    or not Floating.Different(0, $3F800000)
+  then
+    panic('Ordered float32 inequality');
+  end if;
+
+  if (Floating.Reciprocal(2.0) <> 0.5) or (Floating.Reciprocal(0.0) <> 0.0) then
+    panic('Nonfinite intermediate');
+  end if;
+  var Values: array of float64 := [5.0, -1.0, 7.0];
+  if (Floating.Store(1.25, var Values) <> One) or (Values <> [5.0, 1.0, 7.0]) then
+    panic('Double precision');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    Words();
+    Floats();
+    Console.WriteLn('scalars ok');
+  elsif Args[0] = 'return' then
+    discard Floating.Divide(1.0, 0.0);
+  elsif Args[0] = 'single-return' then
+    discard Floating.Publish($FF800000, false, var Singles);
+  else
+    using const Check: StoreGuard := StoreGuard(Expected := 17.0);
+    if Args[0] = 'single-store' then
+      discard Floating.Publish($7FC00001, true, var Singles);
+    else
+      Floating.Root(-1.0, var Doubles);
+    end if;
+  end if;
+end;
+
+end program;
+

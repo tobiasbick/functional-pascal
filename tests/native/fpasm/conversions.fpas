@@ -1,0 +1,167 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Conversions;
+
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Types: array of string := [
+  'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64'
+];
+const Prefix: array of string := [
+  'i8',
+  'i16',
+  'i32',
+  'i64',
+  'u8',
+  'u16',
+  'u32',
+  'u64',
+  'f32',
+  'f64'
+];
+
+// For floats use the significand width. Every integer between these bounds is exact.
+const Bits: array of int64 := [7, 15, 31, 63, 8, 16, 32, 64, 24, 53];
+const High: array of string := [
+  '127', '32767', '2147483647', '9223372036854775807',
+  '255', '65535', '4294967295', '18446744073709551615', '16777215', '9007199254740991'
+];
+const Past: array of string := [
+  '128', '32768', '2147483648', '9223372036854775808',
+  '256', '65536', '4294967296', '18446744073709551616.0', '16777216', '9007199254740992'
+];
+
+function Signed(Index: int64): boolean;
+begin
+  return (Index < 4) or (Index >= 8);
+end function;
+
+procedure Cases(
+  I: int64;
+  J: int64;
+  Name: string;
+  var Checks: array of string;
+  var Traps: dict of string to string
+);
+begin
+  const Common: int64 := if Bits[I] < Bits[J] then
+    I
+  else
+    J
+  end if;
+  const Top: string := High[Common];
+  const Bottom: string := if Signed(I) and Signed(J) then
+    '-' + Past[Common]
+  else
+    '0'
+  end if;
+  Checks := Checks + [
+    $"  if (N.{Name}(42) <> 42) or (N.{Name}(0) <> 0) or (N.{Name}({Top}) <> {Top}) or (N.{Name}({Bottom}) <> {Bottom}) then panic('{Name}'); end if;"
+  ];
+
+  if J >= 8 then
+    return;
+  end if;
+
+  if (I >= 8) or (Bits[I] > Bits[J]) then
+    const Suffix: string := if (I >= 8) and (J <> 7) then
+      '.0'
+    else
+      ''
+    end if;
+    Traps[Name + 'Upper'] := Name + '(' + Past[J] + Suffix + ')';
+  end if;
+
+  if Signed(I) and not Signed(J) then
+    Traps[Name + 'Negative'] := Name + '(-1)';
+  end if;
+
+  if I >= 8 then
+    Traps[Name + 'Fraction'] := Name + '(0.5)';
+  end if;
+end procedure;
+
+procedure Matrix(Directory: string; var Traps: dict of string to string);
+begin
+  var Routines: array of string := ['unit Numbers;'];
+  var Checks: array of string := [];
+  for I: int64 := 0 to Types.Length() - 1 do
+    for J: int64 := 0 to Types.Length() - 1 do
+      const Name: string := 'To' + Prefix[J] + 'From' + Prefix[I];
+      const Operation: string := Prefix[J] + '.cast_' + Prefix[I];
+      Routines := Routines + [
+        $"public function {Name}(X: {Types[I]}): {Types[J]};",
+        'begin', '  block entry:',
+        $"    %y: {Types[J]} := {Operation} X",
+        '    return %y', 'end function;'
+      ];
+      Cases(I, J, Name, var Checks, var Traps);
+    end for;
+  end for;
+
+  var Main: array of string := [
+    'program Matrix;', 'uses Std.Process as Process;', 'uses Numbers as N;', 'begin',
+    '  const Args: array of string := Process.Arguments();',
+    '  if Args.Length() > 0 then', '    case Args[0] of'
+  ];
+  for Key: string in Traps do
+    Main := Main + [$"      when '{Key}': discard N.{Traps[Key]};"];
+  end for;
+
+  Main := Main + ['      else panic(''Unknown cast'');', '    end case;', '  end if;'];
+  Harness.Write(Directory, 'numbers.fpasm', Strings.Join(Routines + ['end unit;', ''], #10));
+  Harness.Write(
+    Directory,
+    'matrix.fpas',
+    Strings.Join(Main + Checks + ['end;', 'end program;', ''], #10)
+  );
+end procedure;
+
+@Test.Fact
+procedure PairedTimingsCheckEveryBatch();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Harness.Repository(), 'benchmarks/fpasm/casts.fpasproj');
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['run', '--release', Project, '--', '--measure', '--quick'], 0
+  );
+  Harness.ExpectText(
+    Run.Output, [
+      'casts baseline median_ns=', 'casts current median_ns=',
+      'casts-wide baseline median_ns=', 'casts-wide current median_ns=', 'mad_ns=', 'wins='
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure EveryNumericSourceAndTargetPair();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var Traps: dict of string to string := [:];
+  Matrix(Work.Directory, var Traps);
+  discard Harness.Compiler(Work.Directory, ['check', 'matrix.fpas'], 0);
+  discard Harness.Compiler(Work.Directory, ['fmt', 'numbers.fpasm'], 0);
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'numbers.fpasm'], 0);
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(
+      Work.Directory,
+      ['build'] + Options + ['matrix.fpas', 'matrix.exe'],
+      0
+    );
+    Harness.Run(Work.Directory, 'matrix.exe', [], 0, '', []);
+    for Key: string in Traps do
+      Harness.Run(Work.Directory, 'matrix.exe', [Key], 1, '', ['FP5101', 'numbers.fpasm:']);
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

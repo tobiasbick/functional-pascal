@@ -207,6 +207,10 @@ Run `fpas doc FP1201` for a short example.
 
 ## Namespaces
 
+Unit discovery includes `.fpas` and [`.fpasm`](../compiler/fpasm.md) files.
+If both files declare the same unit, remove the duplicate or give it a different name and path.
+Keep the program entry in a `.fpas` file.
+
 `namespaces` selects the units of a project. FPAS searches the source tree, so
 the manifest does not list source files.
 

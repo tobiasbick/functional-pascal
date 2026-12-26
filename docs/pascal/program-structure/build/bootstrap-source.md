@@ -7,6 +7,7 @@ It releases each token buffer after it checks the names in that unit.
 It keeps source text for diagnostics and frees all storage on success or failure.
 
 [Build and verify the bootstrap compiler](bootstrap.md)
+[Array access and update analysis](bootstrap-arrays.md)
 [Self-hosted compiler source](compiler-source.md)
 
 ## Entry and state
@@ -21,6 +22,9 @@ It keeps source text for diagnostics and frees all storage on success or failure
 | [syntax.h](../../../../src/bootstrap/syntax.h) | Token, expression, pattern, and statement syntax nodes. |
 
 ## Frontend
+
+The [unit resolver](../../../../src/bootstrap/frontend/unit.c) reports when an import requires the self-hosted [FPASM compiler](../compiler/fpasm.md).
+Keep `.fpasm` out of the sources that the C compiler needs to build Stage 1.
 
 | File | Responsibility |
 | --- | --- |

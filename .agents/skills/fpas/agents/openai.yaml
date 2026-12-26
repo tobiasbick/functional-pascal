@@ -1,0 +1,4 @@
+interface:
+  display_name: "Functional Pascal"
+  short_description: "Write and test native Functional Pascal programs"
+  default_prompt: "Use $fpas to write a Functional Pascal program and check its behavior with the installed SDK."

@@ -1,0 +1,49 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+program PackedReads;
+
+type Code = enum
+  Low;
+  High;
+end enum;
+
+type Packet = record
+  // Signed byte in a full record slot.
+  public Byte: int8;
+  // Enumerated tag in a full record slot.
+  public Tag: Code;
+end record;
+
+begin
+  const I8: array of int8 := [0, -128];
+  const I16: array of int16 := [0, -32768];
+  const I32: array of int32 := [0, -2147483648];
+  const U8: array of uint8 := [0, 255];
+  const U16: array of uint16 := [0, 65535];
+  const U32: array of uint32 := [0, 4294967295];
+  const F16: array of float16 := [0.0, 1.5];
+  const F32: array of float32 := [0.0, 2.5];
+  const F64: array of float64 := [0.0, 3.5];
+  const Flags: array of boolean := [false, true];
+  const Letters: array of char := ['A', '€'];
+  const Wide: array of int128 := [0, $10000000000000000];
+  const Packets: array of Packet := [Packet(Byte := -1, Tag := Code.High)];
+  if (I8[1] <> -128) or (I16[1] <> -32768) or (I32[1] <> -2147483648)
+    or (U8[1] <> 255) or (U16[1] <> 65535) or (U32[1] <> 4294967295)
+  then
+    panic('Wrong packed integer width or extension');
+  end if;
+
+  if (F16[1] <> 1.5) or (F32[1] <> 2.5) or (F64[1] <> 3.5) or not Flags[1]
+    or (Letters[1] <> '€') or (Wide[1] <> $10000000000000000)
+  then
+    panic('Wrong packed scalar or wide element');
+  end if;
+
+  if (Packets.Length() <> 1) or (Packets[0].Byte <> -1) or (Packets[0].Tag <> Code.High) then
+    panic('Wrong record field or enum tag');
+  end if;
+end;
+
+end program;
+

@@ -13,7 +13,7 @@ uses Runtime.Memory as Mem;
 public type TargetDesc = record
   // Caller-saved general-purpose register IDs free across non-call instructions.
   public CallerSaved: array of int64 := [];
-  // Volatile scalar floating-point registers, excluding backend scratch registers.
+  // Volatile scalar and vector registers, excluding backend scratch registers.
   public FloatRegisters: array of int64 := [];
   // Callee-saved general-purpose register IDs preserved across calls and runtime helpers.
   public CalleeSaved: array of int64 := [];
@@ -72,26 +72,66 @@ begin
   return false;
 end function;
 
-// Only arithmetic results consumed by arithmetic or comparisons in the same block
-// can bypass the frame. Calls within their live intervals are checked by the scan.
-function FloatCandidates(Graph: Ssa.Graph; Live: Liveness.Intervals): Mem.Address;
+// A spilled packed byte register occupies two adjacent, untraced words.
+function SpillWords(Graph: Ssa.Graph; Id: int64): int64;
+begin
+  return if Graph.ValueRoles[Id] = Op.RoleVector then
+    2
+  else
+    1
+  end if;
+end function;
+
+// In a packed kernel the XMM pool holds vectors, including block arguments.
+// Scalar code uses a smaller pool for arithmetic confined to one block.
+// The scan excludes calls inside either kind of live interval.
+function FloatCandidates(Graph: Ssa.Graph; Live: Liveness.Intervals; Vectors: boolean): Mem.Address;
 begin
   const Candidates: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
+  if Vectors then
+    for V: int64 := 0 to Graph.ValueRoles.Length() - 1 do
+      Scratch.SetBool(Candidates, V, Graph.ValueRoles[V] = Op.RoleVector);
+    end for;
+
+    return Candidates;
+  end if;
+
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
     for Step: Ssa.Instruction in Body.Operations do
       const Id: int64 := Step.Destination;
+      // Only direct machine-number conversions use XMM operands. Same-type FPAS
+      // conversions can still be simple word moves.
+      const DirectCast: boolean := (Step.Kind in [Op.Convert, Op.KernelConvert])
+        and Op.IsMachineNumber(Graph.ValueTypes[Id])
+        and Op.IsMachineNumber(Graph.ValueTypes[Step.Inputs[0]])
+        and (Graph.ValueTypes[Id] <> Graph.ValueTypes[Step.Inputs[0]]);
       if (Id >= 0) and (Graph.ValueTypes[Id] = Op.TypeFloat64)
-        and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg, Op.FloatSqrt, Op.FloatAbs])
+        and (DirectCast or (Step.Kind in [
+        Op.Add,
+        Op.Sub,
+        Op.Mul,
+        Op.Divide,
+        Op.Neg,
+        Op.FloatSqrt,
+        Op.FloatAbs,
+        Op.KernelFloat
+      ]))
       then
         const Word: uint64 := Live.LiveOut[B * Live.LiveOutWords + (Id shr 6)];
         const Mask: uint64 := cast 1 as uint64 shl cast (Id and 63) as uint64;
         Scratch.SetBool(Candidates, Id, (Word and Mask) = cast 0 as uint64);
-      elsif Step.Kind <> Op.Compare then
+      elsif not DirectCast and not (Step.Kind in [Op.Compare, Op.KernelFloat]) then
         for Input: int64 in Step.Inputs do
           Scratch.SetBool(Candidates, Input, false);
         end for;
       end if;
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        Scratch.SetBool(Candidates, Id, false);
+      end for;
     end for;
 
     if Body.Operand >= 0 then
@@ -104,7 +144,9 @@ end function;
 
 function SpillPoolFor(Graph: Ssa.Graph; Id: int64; Direct: array of boolean): int64;
 begin
-  if not Graph.ValueTraced[Id] then
+  if Graph.ValueRoles[Id] = Op.RoleVector then
+    return 4;
+  elsif not Graph.ValueTraced[Id] then
     return 0;
   elsif Direct.Length() > 0 then
     return if Direct[Id] then
@@ -170,10 +212,14 @@ begin
   return N;
 end function;
 
-// Fast development allocator: skip liveness, interval sorting, and register scanning, placing
-// each non-entry SSA value directly into its own frame slot with permanent bitmap tracking.
-public function AllocateFast(Prog: Program.Module; Graph: Ssa.Graph): Assignment;
-requires Graph.Blocks.Length() > 0;
+// Share register constraints and constant classification across all allocation modes.
+function AllocateGraph(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Target: TargetDesc;
+  Poll: boolean;
+  Fast: boolean
+): Assignment;
 begin
   const N: int64 := Graph.ValueTypes.Length();
   if N = 0 then
@@ -185,12 +231,24 @@ begin
     Scratch.SetBool(IsEntry, Id, true);
   end for;
 
+  const Vectors: boolean := Op.RoleVector in Graph.ValueRoles;
+  // Each alignment gap uses the second word budgeted for a preceding scalar.
+  const Capacity: int64 := if Vectors then
+    2 * N
+  else
+    N
+  end if;
+  var MustMem: Mem.Address := Mem.NullAddress;
   var Constant: array of boolean := array.CreateFilled(N, false);
   var ConstantBits: array of uint64 := array.CreateFilled(N, cast 0 as uint64);
   if not Graph.Debugging then
-    const MustMem: Mem.Address := Scratch.NewBool(N);
+    MustMem := Scratch.NewBool(N);
     for V: int64 := 0 to N - 1 do
-      if Program.TypeStorage(Prog, Graph.ValueTypes[V]) = Op.TypeFloat64 then
+      if (Graph.ValueRoles[
+        V
+      ] = Op.RoleVector) or ((Target.Direct.Length() > 0) and Target.Direct[V])
+        or (Program.TypeStorage(Prog, Graph.ValueTypes[V]) = Op.TypeFloat64)
+      then
         Scratch.SetBool(MustMem, V, true);
       end if;
     end for;
@@ -200,9 +258,6 @@ begin
         if (Step.Kind = Op.Sse32)
           or ((Step.Kind = Op.Compare)
           and (Program.TypeStorage(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Op.TypeFloat64))
-          or ((Step.Kind = Op.Convert)
-          and ((Graph.ValueTypes[Step.Destination] = Op.TypeFloat64)
-          or (Graph.ValueTypes[Step.Inputs[0]] = Op.TypeFloat64)))
         then
           if Step.Destination >= 0 then
             Scratch.SetBool(MustMem, Step.Destination, true);
@@ -225,131 +280,45 @@ begin
         end if;
       end for;
     end for;
-
-    Scratch.Free(MustMem);
   end if;
 
-  const FastSpill: Mem.Address := Scratch.NewIdx(N);
-  const FastTraced: Mem.Address := Scratch.NewBool(N);
-  var SCount: int64 := 0;
-  for V: int64 := 0 to N - 1 do
-    if not Scratch.GetBool(IsEntry, V) and not Constant[V] then
-      Scratch.SetIdx(FastSpill, V, SCount);
-      Scratch.SetBool(FastTraced, SCount, Graph.ValueTraced[V]);
-      SCount := SCount + 1;
+  if Fast or Graph.Debugging then
+    if MustMem <> Mem.NullAddress then
+      Scratch.Free(MustMem);
     end if;
-  end for;
-
-  const Result: Assignment := Assignment(
-    ValueReg := array.CreateFilled(N, -1),
-    ValueSpill := Scratch.IdxToArray(FastSpill, N),
-    Constant := Constant,
-    ConstantBits := ConstantBits,
-    SpillTraced := Scratch.BoolToArray(FastTraced, SCount),
-    UsedCallee := []
-  );
-  Scratch.Free(IsEntry);
-  Scratch.Free(FastSpill);
-  Scratch.Free(FastTraced);
-  return Result;
-end function;
-
-// Allocate registers and spill slots for Graph in Prog with the pools in Target.
-// Poll adds worker poll sites. Return the assignment and live-out sets.
-public function Allocate(
-  Prog: Program.Module;
-  Graph: Ssa.Graph;
-  Target: TargetDesc;
-  Poll: boolean
-): Assignment;
-requires (Graph.Blocks.Length() > 0)
-  and ((Target.NextRegister.Length() = 0) or (Target.NextRegister.Length() =
-  Graph.ValueTypes.Length()));
-begin
-  const N: int64 := Graph.ValueTypes.Length();
-  if N = 0 then
-    return Assignment();
-  end if;
-
-  const IsEntry: Mem.Address := Scratch.NewBool(N);
-  for Id: int64 in Graph.Blocks[0].Parameters do
-    Scratch.SetBool(IsEntry, Id, true);
-  end for;
-
-  if Graph.Debugging then
-    const DbgSpill: Mem.Address := Scratch.NewIdx(N);
-    const DbgTraced: Mem.Address := Scratch.NewBool(N);
+    const FastSpill: Mem.Address := Scratch.NewIdx(N);
+    const FastTraced: Mem.Address := Scratch.NewBool(Capacity);
     var SCount: int64 := 0;
     for V: int64 := 0 to N - 1 do
-      if not Scratch.GetBool(IsEntry, V) then
-        Scratch.SetIdx(DbgSpill, V, SCount);
-        Scratch.SetBool(DbgTraced, SCount, Graph.ValueTraced[V]);
-        SCount := SCount + 1;
+      if not Scratch.GetBool(IsEntry, V) and not Constant[V] then
+        const Words: int64 := SpillWords(Graph, V);
+        const Slot: int64 := SCount + (SCount and (Words - 1));
+        Scratch.SetIdx(FastSpill, V, Slot);
+        Scratch.SetBool(FastTraced, Slot, Graph.ValueTraced[V]);
+        SCount := Slot + Words;
       end if;
     end for;
 
-    const DbgRes: Assignment := Assignment(
+    const Stack: Assignment := Assignment(
       ValueReg := array.CreateFilled(N, -1),
-      ValueSpill := Scratch.IdxToArray(DbgSpill, N),
-      Constant := array.CreateFilled(N, false),
-      ConstantBits := array.CreateFilled(N, cast 0 as uint64),
-      SpillTraced := Scratch.BoolToArray(DbgTraced, SCount),
+      ValueSpill := Scratch.IdxToArray(FastSpill, N),
+      Constant := Constant,
+      ConstantBits := ConstantBits,
+      SpillTraced := Scratch.BoolToArray(FastTraced, SCount),
       UsedCallee := []
     );
     Scratch.Free(IsEntry);
-    Scratch.Free(DbgSpill);
-    Scratch.Free(DbgTraced);
-    return DbgRes;
+    Scratch.Free(FastSpill);
+    Scratch.Free(FastTraced);
+    return Stack;
   end if;
-
-  const MustMem: Mem.Address := Scratch.NewBool(N);
-  for V: int64 := 0 to N - 1 do
-    if ((Target.Direct.Length() > 0) and Target.Direct[V])
-      or (Program.TypeStorage(Prog, Graph.ValueTypes[V]) = Op.TypeFloat64)
-    then
-      Scratch.SetBool(MustMem, V, true);
-    end if;
-  end for;
-
-  for Body: Ssa.Block in Graph.Blocks do
-    for Step: Ssa.Instruction in Body.Operations do
-      if (Step.Kind = Op.Sse32)
-        or ((Step.Kind = Op.Compare)
-        and (Program.TypeStorage(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Op.TypeFloat64))
-        or ((Step.Kind = Op.Convert)
-        and ((Graph.ValueTypes[Step.Destination] = Op.TypeFloat64)
-        or (Graph.ValueTypes[Step.Inputs[0]] = Op.TypeFloat64)))
-      then
-        if Step.Destination >= 0 then
-          Scratch.SetBool(MustMem, Step.Destination, true);
-        end if;
-
-        for Id: int64 in Step.Inputs do
-          Scratch.SetBool(MustMem, Id, true);
-        end for;
-      end if;
-    end for;
-  end for;
-
-  var Constant: array of boolean := array.CreateFilled(N, false);
-  var ConstantBits: array of uint64 := array.CreateFilled(N, cast 0 as uint64);
-  for Body: Ssa.Block in Graph.Blocks do
-    for Step: Ssa.Instruction in Body.Operations do
-      if (Step.Destination >= 0) and not Scratch.GetBool(MustMem, Step.Destination)
-        and IsWordConstant(Prog, Graph, Step)
-      then
-        Constant[Step.Destination] := true;
-        ConstantBits[Step.Destination] := Step.Bits;
-      end if;
-    end for;
-  end for;
 
   const Live: Liveness.Intervals := Liveness.Compute(Prog, Graph, Poll, Target.InlineReads);
   var Candidates: Mem.Address := Mem.NullAddress;
   var FloatRegs: array of int64 := [];
   var FreeFloat: Mem.Address := Mem.NullAddress;
-  if (Target.FloatRegisters.Length() > 0) and (Op.TypeFloat64 in Graph.ValueTypes) then
-    Candidates := FloatCandidates(Graph, Live);
+  if (Target.FloatRegisters.Length() > 0) and ((Op.TypeFloat64 in Graph.ValueTypes) or Vectors) then
+    Candidates := FloatCandidates(Graph, Live, Vectors);
     FloatRegs := array.CreateFilled(N, -1);
     FreeFloat := Scratch.NewList(Target.FloatRegisters.Length());
     for Reg: int64 in Target.FloatRegisters do
@@ -375,7 +344,12 @@ begin
   const FreeSpill0: Mem.Address := Scratch.NewList(16);
   const FreeSpill1: Mem.Address := Scratch.NewList(16);
   const FreeSpill2: Mem.Address := Scratch.NewList(16);
-  const SpillTracedBuf: Mem.Address := Scratch.NewBool(N);
+  const FreeVectors: Mem.Address := if Vectors then
+    Scratch.NewList(8)
+  else
+    Mem.NullAddress
+  end if;
+  const SpillTracedBuf: Mem.Address := Scratch.NewBool(Capacity);
   var SpillCount: int64 := 0;
   const ValueRegBuf: Mem.Address := Scratch.NewIdx(N);
   const ValueSpillBuf: Mem.Address := Scratch.NewIdx(N);
@@ -408,6 +382,8 @@ begin
           Scratch.Push(FreeSpill0, Loc);
         elsif PTag = 3 then
           Scratch.Push(FreeSpill1, Loc);
+        elsif PTag = 6 then
+          Scratch.Push(FreeVectors, Loc);
         elsif PTag = 5 then
           Scratch.Push(FreeFloat, Loc);
         else
@@ -486,10 +462,13 @@ begin
       Slot := Scratch.Pop(FreeSpill1);
     elsif (Pool = 2) and (Scratch.ListCount(FreeSpill2) > 0) then
       Slot := Scratch.Pop(FreeSpill2);
+    elsif (Pool = 4) and (Scratch.ListCount(FreeVectors) > 0) then
+      Slot := Scratch.Pop(FreeVectors);
     else
-      Slot := SpillCount;
+      const Words: int64 := SpillWords(Graph, V);
+      Slot := SpillCount + (SpillCount and (Words - 1));
       Scratch.SetBool(SpillTracedBuf, Slot, Graph.ValueTraced[V]);
-      SpillCount := SpillCount + 1;
+      SpillCount := Slot + Words;
     end if;
 
     Scratch.SetIdx(ValueSpillBuf, V, Slot);
@@ -531,6 +510,10 @@ begin
   Scratch.FreeList(FreeSpill0);
   Scratch.FreeList(FreeSpill1);
   Scratch.FreeList(FreeSpill2);
+  if FreeVectors <> Mem.NullAddress then
+    Scratch.FreeList(FreeVectors);
+  end if;
+
   Scratch.Free(SpillTracedBuf);
   Scratch.Free(ValueRegBuf);
   Scratch.Free(ValueSpillBuf);
@@ -538,6 +521,28 @@ begin
   Scratch.Free(ActiveLoc);
   Scratch.Free(ActivePool);
   return Result;
+end function;
+
+// Return a distinct stack location for each live nonconstant value in Graph of Prog.
+public function AllocateFast(Prog: Program.Module; Graph: Ssa.Graph): Assignment;
+requires Graph.Blocks.Length() > 0;
+begin
+  return AllocateGraph(Prog, Graph, TargetDesc(), false, true);
+end function;
+
+// Allocate registers and spill slots for Graph in Prog with the pools in Target.
+// Poll adds worker poll sites. Return the assignment and live-out sets.
+public function Allocate(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Target: TargetDesc;
+  Poll: boolean
+): Assignment;
+requires (Graph.Blocks.Length() > 0)
+  and ((Target.NextRegister.Length() = 0) or (Target.NextRegister.Length() =
+  Graph.ValueTypes.Length()));
+begin
+  return AllocateGraph(Prog, Graph, Target, Poll, false);
 end function;
 
 end unit;

@@ -1,0 +1,65 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+unit Timer;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// The bootstrap subset can call native clocks before it can build Std.Time.
+#if target.os = 'windows'
+library Clock
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function QueryCounter(Value: Mem.Address): int32 external Clock name 'QueryPerformanceCounter';
+
+@Rt.Routine
+function QueryFrequency(Value: Mem.Address): int32 external Clock name 'QueryPerformanceFrequency';
+#else
+library Clock
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetTime(Kind: int32; Value: Mem.Address): int32 external Clock name 'clock_gettime';
+#endif
+@Rt.Routine
+function Read(): uint64;
+begin
+  const Value: Mem.Address := Mem.Stack(16);
+  const Second: uint64 := cast 1000000000 as uint64;
+#if target.os = 'windows'
+  if QueryFrequency(Value) = cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+  const Rate: uint64 := Mem.LoadU64(Value, cast 0 as uint64);
+  if (Rate = cast 0 as uint64) or (QueryCounter(Value) = cast 0 as int32) then
+    return cast 0 as uint64;
+  end if;
+
+  const Count: uint64 := Mem.LoadU64(Value, cast 0 as uint64);
+  return (Count div Rate) * Second + (Count mod Rate) * Second div Rate;
+#else
+  if GetTime(cast 1 as int32, Value) <> cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Value, cast 0 as uint64) * Second + Mem.LoadU64(Value, cast 8 as uint64);
+#endif
+end function;
+
+// Return a monotonic timestamp in nanoseconds. Stop the benchmark on clock failure.
+public function Now(): uint64;
+ensures (Nanoseconds: uint64): Nanoseconds > 0;
+begin
+  const Stamp: uint64 := Read();
+  if Stamp = 0 then
+    panic('Cannot read the benchmark clock');
+  end if;
+
+  return Stamp;
+end function;
+
+end unit;
+

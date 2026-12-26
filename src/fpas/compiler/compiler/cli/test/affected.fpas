@@ -46,7 +46,7 @@ begin
   var Seeds: array of string := [];
   for Path: string in Changed do
     const Key: string := Identity.Key(Path);
-    if not S.EndsWith(Key, '.fpas') then
+    if not S.EndsWith(Key, '.fpas') and not S.EndsWith(Key, '.fpasm') then
       return Full('project or non-source input ' + Path);
     end if;
 

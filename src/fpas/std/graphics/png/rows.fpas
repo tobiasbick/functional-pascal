@@ -5,143 +5,11 @@ unit Std.Graphics.Png.Rows;
 uses Std.Graphics.Model as Graphics;
 uses Std.Graphics.Png.Model as M;
 
-function Paeth(Left: int64; Above: int64; Corner: int64): int64;
-begin
-  const P: int64 := Left + Above - Corner;
-  var A: int64 := P - Left;
-  if A < 0 then
-    A := -A;
-  end if;
-
-  var B: int64 := P - Above;
-  if B < 0 then
-    B := -B;
-  end if;
-
-  var C: int64 := P - Corner;
-  if C < 0 then
-    C := -C;
-  end if;
-
-  if (A <= B) and (A <= C) then
-    return Left;
-  end if;
-
-  return if B <= C then
-    Above
-  else
-    Corner
-  end if;
-end function;
-
-// Keep two packed rows. The prior row of another pass is never visible.
-procedure Unfilter(
-  Plain: array of uint8;
-  At: int64;
-  var Rows: array of uint8;
-  Base: int64;
-  Prior: int64;
-  Size: int64;
-  Step: int64
-);
-begin
-  const Filter: uint8 := Plain[At];
-  const Src: int64 := At + 1;
-  case Filter of
-    when 0:
-      for I: int64 := 0 to Size - 1 do
-        Rows[Base + I] := Plain[Src + I];
-      end for;
-    when 1:
-      const FirstEnd: int64 := if Step < Size then
-        Step
-      else
-        Size
-      end if;
-      for I: int64 := 0 to FirstEnd - 1 do
-        Rows[Base + I] := Plain[Src + I];
-      end for;
-
-      for I: int64 := Step to Size - 1 do
-        const Value: int64 := (cast Plain[Src + I] as int64) +
-          (cast Rows[Base + I - Step] as int64);
-        Rows[Base + I] := cast (Value and 255) as uint8;
-      end for;
-    when 2:
-      if Prior < 0 then
-        for I: int64 := 0 to Size - 1 do
-          Rows[Base + I] := Plain[Src + I];
-        end for;
-      else
-        for I: int64 := 0 to Size - 1 do
-          const Value: int64 := (cast Plain[Src + I] as int64) + (cast Rows[Prior + I] as int64);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-      end if;
-    when 3:
-      const FirstEnd: int64 := if Step < Size then
-        Step
-      else
-        Size
-      end if;
-      if Prior < 0 then
-        for I: int64 := 0 to FirstEnd - 1 do
-          Rows[Base + I] := Plain[Src + I];
-        end for;
-
-        for I: int64 := Step to Size - 1 do
-          const Left: int64 := cast Rows[Base + I - Step] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + (Left shr 1);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-      else
-        for I: int64 := 0 to FirstEnd - 1 do
-          const Above: int64 := cast Rows[Prior + I] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + (Above shr 1);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-
-        for I: int64 := Step to Size - 1 do
-          const Left: int64 := cast Rows[Base + I - Step] as int64;
-          const Above: int64 := cast Rows[Prior + I] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + ((Left + Above) shr 1);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-      end if;
-    else
-      const FirstEnd: int64 := if Step < Size then
-        Step
-      else
-        Size
-      end if;
-      if Prior < 0 then
-        for I: int64 := 0 to FirstEnd - 1 do
-          Rows[Base + I] := Plain[Src + I];
-        end for;
-
-        for I: int64 := Step to Size - 1 do
-          const Left: int64 := cast Rows[Base + I - Step] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(Left, 0, 0);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-      else
-        for I: int64 := 0 to FirstEnd - 1 do
-          const Above: int64 := cast Rows[Prior + I] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(0, Above, 0);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-
-        for I: int64 := Step to Size - 1 do
-          const Left: int64 := cast Rows[Base + I - Step] as int64;
-          const Above: int64 := cast Rows[Prior + I] as int64;
-          const Corner: int64 := cast Rows[Prior + I - Step] as int64;
-          const Value: int64 := (cast Plain[Src + I] as int64) + Paeth(Left, Above, Corner);
-          Rows[Base + I] := cast (Value and 255) as uint8;
-        end for;
-      end if;
-  end case;
-end procedure;
-
+#if target.arch = 'x86_64'
+uses Std.Graphics.Png.X64 as Filters;
+#else
+uses Std.Graphics.Png.Portable as Filters;
+#endif
 function Expand(
   Source: M.Source;
   Scan: M.Pass;
@@ -157,10 +25,7 @@ begin
     var OutFast: int64 := (Y * Source.Width + Scan.X) * 4;
     var PosFast: int64 := Base;
     if Kind = 6 then
-      const Bytes: int64 := Scan.Width * 4;
-      for I: int64 := 0 to Bytes - 1 do
-        Pixels[OutFast + I] := Rows[PosFast + I];
-      end for;
+      Filters.Reconstruct(Rows, PosFast, var Pixels, OutFast, 0, Scan.Width * 4, 0, 0);
 
       return true;
     elsif Kind = 2 then
@@ -256,12 +121,7 @@ begin
   const Scans: array of M.Pass := Source.Passes();
   const Step: int64 := (Source.Depth * Source.Channels + 7) div 8;
   var Pos: int64 := 0;
-  var Size: int64 := 0;
   for Scan: M.Pass in Scans do
-    if Size < Scan.RowBytes then
-      Size := Scan.RowBytes;
-    end if;
-
     for Y: int64 := 0 to Scan.Height - 1 do
       if Plain[Pos] > 4 then
         return Error(M.PngError.InvalidFilter);
@@ -275,19 +135,22 @@ begin
     Source.Width * Source.Height * 4,
     cast 0 as uint8
   );
-  var Rows: array of uint8 := array.CreateFilled(2 * Size, cast 0 as uint8);
   Pos := 0;
   for Scan: M.Pass in Scans do
-    var Prior: int64 := -1;
-    var Base: int64 := 0;
+    // Each pass starts with a zero row. A zero pixel before each row supplies missing neighbors.
+    const Stride: int64 := Step + Scan.RowBytes;
+    var Rows: array of uint8 := array.CreateFilled(2 * Stride, cast 0 as uint8);
+    var Base: int64 := Step;
+    var Prior: int64 := Stride + Step;
     for Y: int64 := 0 to Scan.Height - 1 do
-      Unfilter(Plain, Pos, var Rows, Base, Prior, Scan.RowBytes, Step);
+      Filters.Reconstruct(Plain, Pos + 1, var Rows, Base, Prior, Scan.RowBytes, Step, Plain[Pos]);
       if not Expand(Source, Scan, Scan.Y + Y * Scan.Dy, Rows, Base, var Pixels) then
         return Error(M.PngError.InvalidPaletteIndex);
       end if;
 
+      const Next: int64 := Prior;
       Prior := Base;
-      Base := Size - Base;
+      Base := Next;
       Pos := Pos + 1 + Scan.RowBytes;
     end for;
   end for;

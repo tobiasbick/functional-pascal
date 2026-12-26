@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-casts",
+  "kind": "program",
+  "entry": "casts.fpas",
+  "output": "../../build/benchmarks/bench-casts",
+  "namespaces": ["Casts", "Timing"]
+}

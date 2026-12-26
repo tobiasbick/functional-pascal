@@ -82,3 +82,8 @@ Other channel mappings, compressed WAV, RIFX and RF64 are outside this profile.
 - [Little-endian fields](../../../../src/fpas/std/audio/wav/source.fpas)
 - [Container and format checks](../../../../src/fpas/std/audio/wav/header.fpas)
 - [Sample conversion](../../../../src/fpas/std/audio/wav/samples.fpas)
+- [Integer PCM on x86-64](../../../../src/fpas/std/audio/wav/x64.fpasm) moves the sign bit to bit 31.
+  For unsigned 8-bit data, it first toggles bit 7 to remove the bias.
+  It converts the signed word to `float32` and scales by 2⁻³¹.
+- The [portable decoder](../../../../src/fpas/std/audio/wav/portable.fpas) scales each integer by the range for its sample width.
+  The [comparison tests](../../program-structure/compiler/fpasm-tests.md#compare-sdk-routines) run both decoders on each host.

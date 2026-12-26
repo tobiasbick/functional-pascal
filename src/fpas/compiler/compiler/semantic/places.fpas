@@ -149,6 +149,22 @@ begin
   return Follow(State, UnitData, Id, Node, Base.Place, Use);
 end function;
 
+// Return the location of a value argument Id if it designates mutable storage in UnitData.
+// Use State to resolve its binding. Temporary expressions have no location to check.
+public function ArgumentLocation(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Model.Place;
+begin
+  const Found: Outcome := Locate(State, UnitData, Id, Usage.Argument);
+  if Found.Message <> '' then
+    return None;
+  end if;
+
+  return Some(Found.Place);
+end function;
+
 // Check that the checked designator Id names writable storage for Use and record its place. Report
 // the first rule that it breaks. Return the place, or None after a problem.
 public function Check(

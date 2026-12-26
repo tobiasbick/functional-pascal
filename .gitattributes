@@ -1,2 +1,5 @@
+# [Documentation](docs/pascal/program-structure/cli/formatting.md)
+
 /build.sh text eol=lf
 *.fpas text eol=lf whitespace=-blank-at-eof
+*.fpasm text eol=lf whitespace=-blank-at-eof

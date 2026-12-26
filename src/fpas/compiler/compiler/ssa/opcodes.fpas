@@ -30,6 +30,8 @@ public const RoleValue: uint64 := 0;
 public const RoleOwner: uint64 := 1;
 public const RolePlace: uint64 := 2;
 public const RoleBorrow: uint64 := 3;
+// Untraced 16-byte body-local register. It cannot appear in a callable signature.
+public const RoleVector: uint64 := 4;
 
 // Block terminator kinds.
 public const TermJump: uint64 := 1;
@@ -162,6 +164,30 @@ public const InMask: uint64 := 130;
 public const FloatSqrt: uint64 := 131;
 // Clear the sign bit of a finite float64 value (both zeroes map to +0.0).
 public const FloatAbs: uint64 := 132;
+// Total machine-word operations. Aux0 selects the operation in Compiler.Ssa.Word.
+public const WordIntrinsic: uint64 := 133;
+// Bit-preserving conversion and a typed three-input conditional move.
+public const KernelCast: uint64 := 134;
+public const KernelSelect: uint64 := 135;
+// IEEE operations permit nonfinite temporaries. Check each published result separately.
+public const KernelFloat: uint64 := 136;
+public const CheckFinite: uint64 := 137;
+// Establish a writable array and split a rooted array into its payload address and element count.
+public const SpanWritable: uint64 := 138;
+public const SpanAddress: uint64 := 139;
+public const SpanLength: uint64 := 140;
+// The checked range is [index, index + lanes). Store takes a fourth input.
+public const SpanLoad: uint64 := 141;
+public const SpanStore: uint64 := 142;
+// Keep the owners of the payload addresses live at a loop back edge or exit.
+public const SpanKeep: uint64 := 143;
+// Packed byte operations on a single 128-bit register.
+public const ByteSplat: uint64 := 144;
+// Aux0 selects equal bytes, bitwise OR, or wrapping lane addition.
+public const ByteBinary: uint64 := 145;
+public const ByteMask: uint64 := 146;
+// Checked numeric conversion between unboxed FPASM number types. Keep its failure site.
+public const KernelConvert: uint64 := 147;
 
 // Uniform opcode effect flags.
 public const FlagPure: uint64 := 1;
@@ -189,6 +215,12 @@ begin
     cast 0 as uint64);
 end function;
 
+// Report whether Id is a machine integer, float32 or float64.
+public function IsMachineNumber(Id: uint64): boolean;
+begin
+  return IsMachineInt(Id) or (Id = TypeFloat32) or (Id = TypeFloat64);
+end function;
+
 // Report whether Id is an unboxed primitive scalar (machine int, boolean, float64, or address).
 public function IsUnboxedScalar(Id: uint64): boolean;
 begin
@@ -204,7 +236,21 @@ begin
       return FlagPure;
     when BitAnd, BitOr, BitXor:
       return FlagPure or FlagCommutative;
-    when BitNot:
+    when KernelConvert:
+      return FlagMayTrap;
+    when CheckFinite:
+      return FlagMayTrap or FlagNoDest;
+    when SpanWritable:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint;
+    when SpanAddress, SpanLength:
+      return FlagReadsMemory;
+    when SpanLoad:
+      return FlagMayTrap or FlagReadsMemory;
+    when SpanStore:
+      return FlagMayTrap or FlagWritesMemory or FlagNoDest;
+    when SpanKeep:
+      return FlagReadsMemory or FlagNoDest;
+    when BitNot, WordIntrinsic, KernelCast, KernelSelect, KernelFloat, ByteSplat, ByteBinary, ByteMask:
       return FlagPure;
     when LoadConst:
       return FlagSafepoint;

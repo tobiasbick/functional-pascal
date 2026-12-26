@@ -1,0 +1,114 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Calls;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Write: string := 'procedure Fill(var A: array of uint8);'#10'begin'#10'block entry:'#10
+  'span.store<uint8> A, 0, 7'#10'return'#10'end procedure;'#10;
+const Pair: string := 'public function Pair(B: array of uint8; var A: array of uint8): boolean;'#10
+  'begin'#10'block entry:'#10'call Fill(var A)'#10'return true'#10'end function;'#10;
+const Prefix: string := 'program Example; uses Tiny as K;'#10;
+const EndProgram: string := #10'end;'#10'end program;'#10;
+
+procedure Sources(Directory: string; Routines: string; Caller: string);
+begin
+  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Routines + 'end unit;'#10);
+  Harness.Write(Directory, 'example.fpas', Prefix + Caller + EndProgram);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('K.Pair(A, var A)')
+@Test.InlineData('K.Pair(B := A, A := var A)')
+@Test.InlineData('K.Pair((Rows[0]), var Rows[0])')
+@Test.InlineData('K.Pair(A := var A, B := A)')
+procedure ConflictingPlaces(Call: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Sources(
+    Work.Directory, Write + Pair,
+    'begin var A: array of uint8 := [1]; var Rows: array of array of uint8 := [[2]]; discard ' +
+    Call + ';'
+  );
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3062']);
+end procedure;
+
+@Test.Fact
+procedure HelperCannotGetTwoOverlappingSpans();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Bad: string := 'procedure Bad(var A: array of uint8);'#10'begin'#10'block entry:'#10
+    '%flag: boolean := call Pair(A, var A)'#10'return'#10'end procedure;'#10;
+  Sources(Work.Directory, Write + Pair + Bad, 'begin null;');
+  Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', 'FP3062']);
+end procedure;
+
+@Test.Fact
+procedure HelperCannotUpgradeAccess();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Bad: string := 'procedure Bad(A: array of uint8);'#10'begin'#10'block entry:'#10
+    'call Fill(var A)'#10'return'#10'end procedure;'#10;
+  Sources(Work.Directory, Write + Bad, 'begin null;');
+  Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', 'FP3204']);
+end procedure;
+
+@Test.Fact
+procedure CallerTracksChangedWritePermission();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ReadOnly: string := 'public function Pair(B: array of uint8; A: array of uint8): boolean;'#10
+    'begin'#10'block entry:'#10'return true'#10'end function;'#10;
+  Sources(
+    Work.Directory, ReadOnly,
+    'begin var Data: array of uint8 := [1]; discard K.Pair([2], Data);'
+  );
+  discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
+  Harness.Compile(Work.Directory, 'example.fpas', 'reader.exe');
+  Harness.Write(Work.Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Write + Pair + 'end unit;'#10);
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3107']);
+
+  Harness.Write(
+    Work.Directory, 'example.fpas',
+    Prefix + 'begin var Data: array of uint8 := [1]; discard K.Pair([2], var Data);' +
+    'if Data[0] <> 7 then panic(''write lost''); end if;' + EndProgram
+  );
+  Harness.Compile(Work.Directory, 'example.fpas', 'writer.exe');
+  Harness.Run(Work.Directory, 'writer.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ContractDetectsTransitiveWritesWhenTheBodyChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Pure: string := 'procedure Fill(var A: array of uint8);'#10'begin'#10'block entry:'#10'return'#10'end procedure;'#10;
+  const Caller: string := 'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;'#10
+    'procedure Run(); requires Effect(); begin null; end procedure;'#10'begin Run();';
+  Sources(Work.Directory, Pure + Pair, Caller);
+  discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
+  Harness.Compile(Work.Directory, 'example.fpas', 'pure.exe');
+  Harness.Run(Work.Directory, 'pure.exe', [], 0, '', []);
+
+  Sources(Work.Directory, Write + Pair, Caller);
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
+  Sources(Work.Directory, Pure + Pair, Caller);
+  discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
+end procedure;
+
+@Test.Fact
+procedure ContractRejectsAWriteThroughACallback();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Sources(
+    Work.Directory, Write + Pair,
+    'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;'#10
+    'function Apply(F: function(): boolean): boolean; begin return F(); end function;'#10
+    'procedure Run(); requires Apply(Effect); begin null; end procedure;'#10'begin Run();'
+  );
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
+end procedure;
+
+end unit;
+

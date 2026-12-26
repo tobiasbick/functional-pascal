@@ -4,6 +4,10 @@ Queries share the [compiler cache](../projects/projects.md#cache-directory) used
 `check` and semantic lint. Edits evaluated in memory do not persist analysis
 for the proposed source.
 
+Use `query definition` to follow an FPAS call into an [FPASM unit](../compiler/fpasm.md).
+Use `query refs` with the qualified name to find callers in the checked project.
+The source locations include the `.fpasm` suffix.
+
 ## Completing incomplete source
 
 ```sh

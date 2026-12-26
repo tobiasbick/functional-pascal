@@ -264,7 +264,7 @@ begin
       const Extension: string := Strings.LowerAscii(
         Paths.Extension(TargetPath, Paths.NativeStyle())
       );
-      if (Extension in ['.fpas', '.fpasproj', '.workspace', '.fpar'])
+      if (Extension in ['.fpas', '.fpasm', '.fpasproj', '.workspace', '.fpar'])
         or (Identity.Key(TargetPath) = Identity.Key(Exe))
       then
         Diagnostics.FailOutput(

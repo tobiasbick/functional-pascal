@@ -1,0 +1,82 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Conversions;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Kernels.Conversions as K;
+
+procedure Rounding();
+begin
+  if (K.Narrow($8000000000000000) <> $80000000) or (K.Widen($80000000) <> $8000000000000000)
+    or (K.Narrow($36A0000000000000) <> 1) or (K.Widen(1) <> $36A0000000000000)
+    or (K.Narrow($3FF0000010000000) <> $3F800000) or (K.Narrow($3FF0000030000000) <> $3F800002)
+  then
+    panic('Signed zero, gradual underflow or nearest-even rounding');
+  end if;
+
+  if (K.Single(16777217) <> $4B800000) or (K.Single(16777219) <> $4B800002)
+    or (K.Single($8000008000000000) <> $5F000000) or (K.Single($8000008000000001) <> $5F000001)
+    or (K.Double($8000000000000400) <> $43E0000000000000)
+    or (K.Double($8000000000000401) <> $43E0000000000001)
+    or (K.Double($FFFFFFFFFFFFFFFF) <> $43F0000000000000)
+  then
+    panic('Unsigned rounding at a half-way boundary');
+  end if;
+end procedure;
+
+procedure Bounds();
+begin
+  if (K.Signed(-9223372036854775808.0) <> -9223372036854775808)
+    or (K.Signed(9223372036854774784.0) <> 9223372036854774784)
+    or (K.Unsigned($8000000000000000) <> 0) or (K.Unsigned($43E0000000000000) <> $8000000000000000)
+    or (K.Unsigned($43EFFFFFFFFFFFFF) <> $FFFFFFFFFFFFF800)
+    or (K.Byte(-128.0) <> -128) or (K.Byte(127.0) <> 127) or (K.Positive(255) <> 255)
+  then
+    panic('Exact integer boundary');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    Rounding();
+    Bounds();
+    Console.WriteLn('conversions ok');
+  else
+    case Args[0] of
+      when 'underflow':
+        discard K.Narrow($3690000000000000);
+      when 'overflow':
+        discard K.Narrow($7FEFFFFFFFFFFFFF);
+      when 'infinity':
+        discard K.Widen($FF800000);
+      when 'fraction':
+        discard K.Signed(-1.5);
+      when 'too-large':
+        discard K.Signed(9223372036854775808.0);
+      when 'too-small':
+        discard K.Signed(-9223372036854777856.0);
+      when 'negative':
+        discard K.Unsigned($BFF0000000000000);
+      when 'past-max':
+        discard K.Unsigned($43F0000000000000);
+      when 'nan':
+        discard K.Unsigned($7FF8000000000001);
+      when 'byte':
+        discard K.Byte(-129.0);
+      when 'negative-word':
+        discard K.Positive(-1);
+      when 'wide-word':
+        discard K.Positive(256);
+      when 'unused':
+        K.Identity($7FF0000000000000);
+      else
+        panic('Unknown test');
+    end case;
+  end if;
+end;
+
+end program;
+

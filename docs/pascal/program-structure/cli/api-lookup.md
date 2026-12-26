@@ -5,6 +5,8 @@
 ```sh
 fpas doc --topics
 fpas doc language
+fpas doc fpasm
+fpas doc Std.Bytes.Scan.UntilEither
 fpas doc projects --section Namespaces
 fpas doc projects --json
 fpas doc terminal-testing
@@ -18,6 +20,7 @@ Names are case-sensitive. The text output is Markdown.
 | Name | Read this guide to |
 | --- | --- |
 | `language` | Read the complete [agent reference](../../agents/README.md) in one call. |
+| `fpasm` | [Write a checked kernel](../../agents/fpasm.md) and call it from FPAS. |
 | `projects` | Define [projects and workspaces](../projects/projects.md). The full JSON response also includes `schemas.project` and `schemas.workspace`. |
 | `testing` | [Create, run, and debug tests](testing.md). |
 | `gui` | [Create a desktop window](../../std/ui/gui/first-app.md). |
@@ -44,6 +47,7 @@ The [command options](../../../../src/fpas/compiler/compiler/cli/docs/requests.f
 [SDK publication](../build/build-source.md#sdk-guides). See the [guide and member tests](../../../../tests/fpas/compiler/conformance/query/docguides.fpas).
 The [relocated SDK fixture](../../../../tests/native/toolchain/sdkfixture.fpas) copies only the compiler and its runtime dependencies, standard units, and guides.
 The [offline guide tests](../../../../tests/native/toolchain/offlineguides.fpas) resolve guide links and run examples from this copy.
+They also run the `fpas doc` lookups from the [FPAS skill](../../../../.agents/skills/fpas/SKILL.md) and the [FPASM skill](../../../../.agents/skills/fpasm/SKILL.md).
 The [installed SDK tests](../../../../tests/native/toolchain/installedsdk.fpas) verify terminal paths and runtime deployment.
 
 ## Standard-library lookup

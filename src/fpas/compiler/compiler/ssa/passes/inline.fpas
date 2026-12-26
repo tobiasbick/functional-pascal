@@ -56,7 +56,8 @@ begin
   var OpCount: int64 := 0;
   var HasReturn: boolean := false;
   for Body: Ssa.Block in Callee.Blocks do
-    if Body.Backward or (Body.Terminator = Op.TermRawAbort) then
+    // The splice assigns the caller's PC to each operation. Preserve the faulting source line.
+    if Body.Backward or (Body.Terminator in [Op.TermRawAbort, Op.TermRaise]) then
       return false;
     end if;
 
@@ -97,7 +98,8 @@ begin
       elsif Step.Kind in [
         Op.RunGraph, Op.CleanupPush, Op.CleanupPop, Op.DropOwner,
         Op.MoveOwned, Op.AppendOwned, Op.MakeOwnedObject, Op.RuntimeStack,
-        Op.CallC, Op.CallCPointer, Op.RuntimeService
+        Op.CallC, Op.CallCPointer, Op.RuntimeService,
+        Op.SpanLoad, Op.SpanStore, Op.CheckFinite, Op.KernelConvert
       ]
         or ((Step.Kind = Op.RuntimeImage) and not (Step.Aux0 in SharedImages))
       then

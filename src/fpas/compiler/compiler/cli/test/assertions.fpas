@@ -52,7 +52,7 @@ begin
   Sources := [:];
   Digests := Verified;
   for Path: string in Files do
-    if Paths.Extension(Path, Paths.NativeStyle()) = '.fpas' then
+    if Paths.Extension(Path, Paths.NativeStyle()) in ['.fpas', '.fpasm'] then
       Sources[Path] := Files[Path];
     end if;
   end for;
@@ -83,7 +83,11 @@ end function;
 function SourceLine(Key: string; Number: int64): option of string;
 begin
   if not (Key in Sources) then
-    if not (Key in Digests) or (Paths.Extension(Key, Paths.NativeStyle()) <> '.fpas') then
+    if not (Key in Digests) or not (Paths.Extension(
+      Key,
+      Paths.NativeStyle()
+    ) in ['.fpas', '.fpasm'])
+    then
       return None;
     end if;
 

@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.Spans;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
+uses Compiler.Backend.X64.Machine.Objects as Objects;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Layout as Layout;
+
+// Test the full range before computing an address. Subtracting the width first avoids
+// overflow even if the caller supplied the largest uint64 as the element index.
+procedure Address(F: Frame.Layout; Step: Machine.Instruction; Vector: boolean);
+begin
+  Frame.LoadValue(F, X.Rcx, Step.Inputs[2]);
+  if Step.Aux1 = 1 then
+    Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+    return;
+  end if;
+
+  Frame.LoadValue(F, X.Rdx, Step.Inputs[1]);
+  if Vector then
+    Code.EmitBytes(F.State, [$48, $83, $ea, 16]);
+    PcTable.TrapIf(F.State, $82, Code.SpanBounds);
+  end if;
+
+  Code.EmitBytes(F.State, [$48, $39, $d1]);
+  PcTable.TrapIf(
+    F.State, if Vector then
+      $87
+    else
+      $83
+    end if, Code.SpanBounds
+  );
+  Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+end procedure;
+
+// Emit checked memory Step in F using the verified register roles and storage widths of Graph.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  case Step.Kind of
+    when Op.SpanWritable:
+      Frame.LoadValue(F, X.Arg0, Step.Inputs[0]);
+      X.CallImport(F.State, Imports.FpnSpanWritable);
+      Objects.ClaimArray(F.State, Step.Aux1);
+    when Op.SpanAddress, Op.SpanLength:
+      Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+      if Step.Kind = Op.SpanLength then
+        Code.EmitBytes(F.State, [$48, $8b, $40, cast Layout.ObjectLength as uint8]);
+      else
+        Code.EmitBytes(F.State, [$48, $8d, $40, cast Layout.ObjectFields as uint8]);
+      end if;
+    when Op.SpanLoad:
+      const Vector: boolean := Graph.RegisterRoles[Step.Destination] = Op.RoleVector;
+      Address(F, Step, Vector);
+      if Vector then
+        Vectors.Access(F, Step.Destination, false);
+        return true;
+      end if;
+
+      Objects.EmitIndexedLoad(F.State, X.Rax, X.Rcx, Graph.RegisterTypes[Step.Destination], 0);
+    when Op.SpanStore:
+      const Value: int64 := Step.Inputs[3];
+      const Vector: boolean := Graph.RegisterRoles[Value] = Op.RoleVector;
+      Address(F, Step, Vector);
+      if Vector then
+        Vectors.Access(F, Value, true);
+      else
+        Frame.LoadValue(F, X.Rdx, Value);
+        Objects.EmitIndexedStore(
+          F.State,
+          X.Rax,
+          X.Rcx,
+          X.Rdx,
+          Types.ElementWidth(Graph.RegisterTypes[Value]),
+          0
+        );
+      end if;
+
+      return true;
+    when Op.SpanKeep:
+      // The ownership and stack-map passes see the final uses of these roots.
+      return true;
+    else
+      return false;
+  end case;
+
+  Frame.SaveValue(F, Step.Destination);
+  return true;
+end function;
+
+end unit;
+

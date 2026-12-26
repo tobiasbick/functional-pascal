@@ -171,8 +171,11 @@ bool fpn_emit_runtime_entries(FpnCode *code)
 
 bool fpn_bind_runtime_hooks(FpnCode *code)
 {
+    code->direct_objects = !code->program->debug;
     for (size_t index = 0; index < code->program->function_count; ++index) {
         uint32_t entry = fpas_function_entry(code->program->functions[index].flags);
+        if (entry != 0)
+            code->direct_objects = false;
         if (entry >= FPAS_RUNTIME_ENTRY_OWNER_ATTACH) {
             fpn_imm(code, ARG0, entry);
             fpn_address(code, ARG1, FPN_RUNTIME_HOOK, entry);

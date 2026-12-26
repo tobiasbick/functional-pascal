@@ -19,7 +19,7 @@ set(FPAS_NATIVE_CORE_SOURCES
 if(FPAS_TARGET_ARCH STREQUAL "x86_64")
     set(FPAS_NATIVE_ARCH_SOURCES
         src/bootstrap/codegen/x64/encode.c src/bootstrap/codegen/x64/generate.c src/bootstrap/codegen/x64/globals.c src/bootstrap/codegen/x64/integer.c src/bootstrap/codegen/x64/memory.c
-        src/bootstrap/codegen/x64/runtime.c
+        src/bootstrap/codegen/x64/runtime.c src/bootstrap/codegen/x64/array_updates.c src/bootstrap/codegen/x64/object_reads.c
         src/bootstrap/codegen/x64/floats.c src/bootstrap/codegen/x64/places.c src/bootstrap/codegen/x64/foreign.c src/bootstrap/codegen/x64/raw_call.c
         src/bootstrap/codegen/x64/system.c src/bootstrap/codegen/x64/comparison.c src/bootstrap/codegen/x64/tasks.c src/bootstrap/codegen/x64/assertions.c
         src/bootstrap/codegen/x64/bootstrap_fixups.c)
@@ -97,3 +97,10 @@ else()
     message(FATAL_ERROR "Unsupported native loader for ${FPAS_TARGET_CRT}")
 endif()
 target_link_libraries(fpas-bootstrap PRIVATE fpas_bootstrap_codegen)
+
+# The Visual Studio driver serializes projects. Compile independent C files together.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio" AND NOT DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+    foreach(target IN ITEMS fpas_compiler_ir fpas_bootstrap_frontend fpas_bootstrap_codegen)
+        target_compile_options(${target} PRIVATE /MP)
+    endforeach()
+endif()

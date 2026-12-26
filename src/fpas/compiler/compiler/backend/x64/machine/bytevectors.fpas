@@ -1,0 +1,180 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.ByteVectors;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Xmm as Xmm;
+uses Compiler.Ssa.Opcodes as Op;
+
+function Register(F: Frame.Layout; Id: int64): int64;
+begin
+  return if F.ValueFloat.Length() = 0 then
+    -1
+  else
+    F.ValueFloat[Id]
+  end if;
+end function;
+
+// XMM0 and XMM1 are temporaries. XMM2..15 can hold allocated vectors.
+// Frame spills use aligned MOVDQA. Borrowed byte spans use unaligned MOVDQU.
+procedure Move(F: Frame.Layout; Id: int64; Temp: uint64; Store: boolean);
+begin
+  const Reg: int64 := Register(F, Id);
+  if Reg >= 0 then
+    if Store then
+      Xmm.Registers(F.State, $6f, cast Reg as uint64, Temp);
+    else
+      Xmm.Registers(F.State, $6f, Temp, cast Reg as uint64);
+    end if;
+  else
+    Xmm.FrameMove(F.State, Temp, Frame.ValueOffset(F, Id), Store);
+  end if;
+end procedure;
+
+// Load the entire vector Id in F into XMM0.
+public procedure Load(F: Frame.Layout; Id: int64);
+requires Id >= 0;
+begin
+  Move(F, Id, 0, false);
+end procedure;
+
+// Save XMM0 to the register or spill of Id in F.
+public procedure Save(F: Frame.Layout; Id: int64);
+requires Id >= 0;
+begin
+  Move(F, Id, 0, true);
+end procedure;
+
+// Save a parallel move source Id in XMM1 until the edge cycle in F closes.
+public procedure BreakCycle(F: Frame.Layout; Id: int64);
+requires Id >= 0;
+begin
+  Move(F, Id, 1, false);
+end procedure;
+
+// Copy a vector on an edge in F. A negative Source selects the saved cycle value in XMM1.
+public procedure Transfer(F: Frame.Layout; Source: int64; Destination: int64);
+requires Destination >= 0;
+begin
+  if Source < 0 then
+    Move(F, Destination, 1, true);
+  elsif Register(F, Destination) >= 0 then
+    Move(F, Source, cast Register(F, Destination) as uint64, false);
+  elsif Register(F, Source) >= 0 then
+    Move(F, Destination, cast Register(F, Source) as uint64, true);
+  else
+    Load(F, Source);
+    Save(F, Destination);
+  end if;
+end procedure;
+
+// Load or store Id through the unaligned address in RAX + RCX in F.
+// Use the assigned register directly, reserving XMM0 for spilled values.
+public procedure Access(F: Frame.Layout; Id: int64; Store: boolean);
+begin
+  const Reg: int64 := Register(F, Id);
+  if Store and (Reg < 0) then
+    Load(F, Id);
+  end if;
+
+  Xmm.SpanMove(
+    F.State, if Reg < 0 then
+      0
+    else
+      cast Reg as uint64
+    end if, Store
+  );
+  if not Store and (Reg < 0) then
+    Save(F, Id);
+  end if;
+end procedure;
+
+// Emit one verified packed byte instruction Step in F. Return false for an unknown operation.
+public function Emit(F: Frame.Layout; Step: Machine.Instruction): boolean;
+requires Step.Inputs.Length() > 0;
+begin
+  case Step.Kind of
+    when Op.ByteSplat:
+      Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+      Code.EmitBytes(
+        F.State, [
+          $66, $0f, $6e, $c0, $66, $0f, $60, $c0,
+          $66, $0f, $61, $c0, $66, $0f, $70, $c0, 0
+        ]
+      );
+    when Op.ByteBinary:
+      const Output: int64 := Register(F, Step.Destination);
+      const Acc: uint64 := if Output < 0 then
+        0
+      else
+        cast Output as uint64
+      end if;
+      // These operations commute. Keep a live right input if it shares the destination.
+      const First: int64 := if (Output >= 0) and (Register(F, Step.Inputs[1]) = Output) then
+        1
+      else
+        0
+      end if;
+      const Left: int64 := Step.Inputs[First];
+      const Right: int64 := Step.Inputs[1 - First];
+      if (Output < 0) or (Register(F, Left) <> Output) then
+        Move(F, Left, Acc, false);
+      end if;
+      const Reg: int64 := Register(F, Right);
+      if Reg < 0 then
+        Move(F, Right, 1, false);
+      end if;
+
+      const Opcode: uint64 := case Step.Aux0 of
+        when Op.Compare: $74;
+        when Op.BitOr: $eb;
+        when Op.Add: $fc;
+        else 0;
+      end case;
+      if Opcode = 0 then
+        return false;
+      end if;
+
+      Xmm.Registers(
+        F.State, Opcode, Acc, if Reg < 0 then
+          1
+        else
+          cast Reg as uint64
+        end if
+      );
+      if Output >= 0 then
+        return true;
+      end if;
+    when Op.ByteMask:
+      const Reg: int64 := Register(F, Step.Inputs[0]);
+      if Reg < 0 then
+        Load(F, Step.Inputs[0]);
+      end if;
+
+      Xmm.Registers(
+        F.State, $d7, 0, if Reg < 0 then
+          0
+        else
+          cast Reg as uint64
+        end if
+      );
+      Frame.SaveValue(F, Step.Destination);
+      return true;
+    when Op.KernelSelect:
+      Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+      Load(F, Step.Inputs[2]);
+      Move(F, Step.Inputs[1], 1, false);
+      Code.EmitBytes(F.State, [$85, $c0, $74, 4, $66, $0f, $6f, $c1]);
+    else
+      return false;
+  end case;
+
+  Save(F, Step.Destination);
+  return true;
+end function;
+
+end unit;
+

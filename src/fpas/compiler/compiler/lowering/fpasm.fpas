@@ -1,0 +1,174 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Lowering.Fpasm;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Fpasm.Blocks as Blocks;
+uses Compiler.Lowering.Fpasm.Boundary as Boundary;
+uses Compiler.Lowering.Fpasm.Operations as Operations;
+uses Compiler.Lowering.Fpasm.Values as Values;
+uses Compiler.Lowering.Symbols.Routines as Symbols;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Semantic.Fpasm.Signatures as Signatures;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function ResultType(Entry: Model.Symbol): int64;
+begin
+  const Name: string := Signatures.ResultName(Context.Workspace(), Entry);
+  return if Name = '' then
+    0
+  else
+    Catalog.Storage(Name)
+  end if;
+end function;
+
+// A local call passes untraced span pairs. Reserve the private entry before following
+// calls so that recursive helpers resolve the same slot.
+function Helper(TargetId: int64; Owner: string): int64;
+begin
+  const Target: int64 := Context.Expression(TargetId).SymbolId;
+  if Target < 0 then
+    Origin.Fail('FPASM helper has no checked target');
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(Context.Workspace(), Target);
+  const Name: string := Units.ScopedName(Entry.Name) + '#span';
+  const Existing: int64 := Routines.LookupSlot(Name);
+  if Existing >= 0 then
+    return Existing;
+  end if;
+  const Slot: int64 := Routines.ReserveFunction();
+  Routines.RecordSlotName(Name, Slot);
+  Routines.SetObjectUnit([Slot], Owner, 0);
+  const Heading: Symbols.RoutineHeading := Symbols.RoutineHeading(
+    Name := Entry.Name, Start := Entry.NameSpan.StartByte,
+    ParamNames := [], ParamStarts := [], ParamTypes := [], ResultType := ResultType(Entry)
+  );
+  Build(Entry, Heading, Name, Slot, true);
+  return Slot;
+end function;
+
+function LowerBlock(
+  var Work: Values.Builder;
+  Label: Nodes.Node;
+  Number: int64;
+  Owner: string
+): Ssa.Block;
+begin
+  const Tree: array of Nodes.Node := Context.Tree().Nodes;
+  var Block: Ssa.Block := Ssa.Block();
+  var Id: int64 := Label.FirstChild;
+  while Id >= 0 do
+    const Step: Nodes.Node := Tree[Id];
+    Id := Step.NextSibling;
+    if Step.Tag = Nodes.Kind.KernelRegister then
+      Block.Parameters := Block.Parameters + [Work.Names[Step.Name]];
+      continue;
+    end if;
+
+    Values.Mark(var Work, Step.StartByte);
+    const Input: int64 := Catalog.FirstInput(Tree, Step);
+    if Step.Name in ['jump', 'branch', 'return', 'trap'] then
+      Blocks.Terminate(var Work, var Block, Step, Input, Number);
+    elsif Step.Name = 'call' then
+      const Slot: int64 := Helper(Input, Owner);
+      const Args: array of int64 := Values.Inputs(var Work, Tree[Input].NextSibling);
+      const Dest: int64 := Operations.Destination(Work, Step);
+      Values.Emit(
+        var Work, Ssa.Instruction(
+          Kind := Op.Call, Destination := Dest,
+          Inputs := Args, Aux0 := cast Slot as uint64
+        )
+      );
+    else
+      Operations.Emit(var Work, Step, Input);
+    end if;
+  end while;
+
+  Block.Operations := ArrayList.Finish(Work.Steps);
+  Work.Steps := ArrayList.Empty();
+  return Block;
+end function;
+
+procedure Build(
+  Entry: Model.Symbol;
+  Heading: Symbols.RoutineHeading;
+  Name: string;
+  Slot: int64;
+  Internal: boolean
+);
+begin
+  const Owner: string := Routines.FunctionAt(Slot).ObjectUnit;
+  const Tree: array of Nodes.Node := Context.Tree().Nodes;
+  const Body: Nodes.Node := Tree[Tree[Entry.NodeId].LastChild];
+  var Work: Values.Builder := Values.Builder();
+  Values.Mark(var Work, Heading.Start);
+  const Prologue: Ssa.Block := Boundary.Prepare(var Work, Entry, Heading, Internal);
+  const N: int64 := Prologue.Parameters.Length();
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := N,
+    EntrySlots := array.CreateFilled(N, -1),
+    ResultType := cast Heading.ResultType as uint64
+  );
+  var ParamTypes: array of int64 := [];
+  for Id: int64 in Prologue.Parameters do
+    const Storage: uint64 := ArrayList.Get(Work.Types, Id);
+    Graph.EntryTypes := Graph.EntryTypes + [Storage];
+    Graph.EntryRoles := Graph.EntryRoles + [ArrayList.Get(Work.Roles, Id)];
+    ParamTypes := ParamTypes + [cast Storage as int64];
+  end for;
+  const Signature: int64 := if Internal then
+    ImageTypes.SignatureType(Heading.ResultType, ParamTypes)
+  else
+    ImageTypes.SignatureWithModes(Heading.ResultType, Heading.ParamTypes, Heading.ParamModes)
+  end if;
+
+  Blocks.Index(var Work, Body);
+  var Output: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  ArrayList.Append(var Output, Prologue);
+  var Id: int64 := Body.FirstChild;
+  while Id >= 0 do
+    const Label: Nodes.Node := Tree[Id];
+    const Block: Ssa.Block := LowerBlock(var Work, Label, ArrayList.Length(Output), Owner);
+    ArrayList.Append(var Output, Block);
+    Id := Label.NextSibling;
+  end while;
+
+  Graph.Blocks := ArrayList.Finish(Output);
+  Graph.ValueTypes := ArrayList.Finish(Work.Types);
+  Graph.ValueRoles := ArrayList.Finish(Work.Roles);
+  Graph.ValueTraced := ArrayList.Finish(Work.Traced);
+  Routines.StoreFunction(
+    Slot, Routines.CompiledFunction(
+      NameIndex := Constants.AddString(Name.ToUtf8Bytes()),
+      Signature := Signature,
+      ObjectUnit := Owner,
+      Graph := Graph,
+      Traces := ArrayList.Finish(Work.Sites)
+    )
+  );
+end procedure;
+
+// Compile the checked kernel identified by Heading into its reserved image Slot.
+public procedure Compile(Heading: Symbols.RoutineHeading; Slot: int64);
+requires Slot >= 0;
+begin
+  const State: Model.WorkspaceSemantics := Context.Workspace();
+  const UnitData: Model.UnitSemantics := State.Units[Context.UnitId()];
+  const Entry: Model.Symbol := Model.SymbolAt(State, UnitData.TopLevel[Heading.Name]);
+  const Name: string := Units.ScopedName(Heading.Name);
+  Routines.RecordSlotName(Name, Slot);
+  Build(Entry, Heading, Name, Slot, false);
+end procedure;
+
+end unit;
+

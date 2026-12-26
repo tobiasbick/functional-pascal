@@ -269,6 +269,15 @@ begin
   else
     None
   end if;
+  if Extension = '.fpasm' then
+    Options.UsageError(
+      Call.CommandPath,
+      'A .fpasm unit has no program entry. Use fpas check or build a .fpas caller.',
+      JsonMode
+    );
+    return;
+  end if;
+
   if Extension = '.elf' then
     Options.UsageError(
       Call.CommandPath,

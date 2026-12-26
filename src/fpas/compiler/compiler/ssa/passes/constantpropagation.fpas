@@ -327,6 +327,39 @@ begin
   Scratch.FreeList(State.WorkPos);
 end procedure;
 
+function Foldable(State: Analysis; Types: array of uint64; Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Destination >= 0) and (Step.Kind <> Op.ConstBits)
+    and Op.IsUnboxedScalar(Types[Step.Destination])
+    and (GetFact(State.FactKind, State.FactBits, Step.Destination).Kind = Evaluation.FactKnown);
+end function;
+
+// A block can have many known values. Build a single replacement array after the first hit.
+function FoldOperations(
+  State: Analysis;
+  Types: array of uint64;
+  Steps: array of Ssa.Instruction
+): array of Ssa.Instruction;
+begin
+  return array.Generate(
+    Steps.Length(),
+    function(I: int64): Ssa.Instruction begin
+      const Step: Ssa.Instruction := Steps[I];
+      if not Foldable(State, Types, Step) then
+        return Step;
+      end if;
+
+      return Ssa.Instruction(
+        Kind := Op.ConstBits,
+        Destination := Step.Destination,
+        Bits := Scratch.GetU64(State.FactBits, Step.Destination),
+        HasBits := true,
+        Pc := Step.Pc
+      );
+    end function
+  );
+end function;
+
 // Propagate scalar constants along executable edges of a verified Graph, reporting whether any
 // block changed. Preserves observable traps, trace positions, and scheduler polls.
 public function OptimizeTracked(Graph: Ssa.Graph; var Modified: boolean): Ssa.Graph;
@@ -340,23 +373,11 @@ begin
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     var Body: Ssa.Block := Graph.Blocks[B];
     var Changed: boolean := false;
-    for I: int64 := 0 to Body.Operations.Length() - 1 do
-      const Step: Ssa.Instruction := Body.Operations[I];
-      if Step.Destination < 0 then
-        continue;
-      end if;
-      const Value: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Step.Destination);
-      if (Step.Kind <> Op.ConstBits) and (Value.Kind = Evaluation.FactKnown)
-        and Op.IsUnboxedScalar(Graph.ValueTypes[Step.Destination])
-      then
-        Body.Operations[I] := Ssa.Instruction(
-          Kind := Op.ConstBits,
-          Destination := Step.Destination,
-          Bits := Value.Bits,
-          HasBits := true,
-          Pc := Step.Pc
-        );
+    for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
+      if Foldable(State, Graph.ValueTypes, Step) then
+        Body.Operations := FoldOperations(State, Graph.ValueTypes, Body.Operations);
         Changed := true;
+        break;
       end if;
     end for;
 

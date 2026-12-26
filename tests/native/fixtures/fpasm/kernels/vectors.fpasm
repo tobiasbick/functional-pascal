@@ -1,0 +1,153 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Vectors;
+
+// Exercise the vector registers inside a checked helper while the caller has live vectors.
+// The first source byte is zero. Its comparison contributes one to the low bit.
+function FirstOffset(Source: array of uint8): uint64;
+begin
+  block entry:
+    %bytes: v16u8 := span.load<v16u8> Source, 0
+    %zero: v16u8 := v16u8.splat 0
+    %matches: v16u8 := v16u8.eq %bytes, %zero
+    %mask: uint32 := v16u8.movemask %matches
+    %bit: uint32 := u32.and %mask, 1
+    %at: uint64 := u64.zext_u32 %bit
+    return %at
+end function;
+
+// Reverse 18 groups from Source into Target. If FixedEnds is true, keep the first and last groups
+// in place. All 18 values must survive a branch and the call on one path.
+public procedure Pressure(Source: array of uint8; FixedEnds: boolean; var Target: array of uint8);
+begin
+  block entry:
+    %v0: v16u8 := span.load<v16u8> Source, 0
+    %v1: v16u8 := span.load<v16u8> Source, 16
+    %v2: v16u8 := span.load<v16u8> Source, 32
+    %v3: v16u8 := span.load<v16u8> Source, 48
+    %v4: v16u8 := span.load<v16u8> Source, 64
+    %v5: v16u8 := span.load<v16u8> Source, 80
+    %v6: v16u8 := span.load<v16u8> Source, 96
+    %v7: v16u8 := span.load<v16u8> Source, 112
+    %v8: v16u8 := span.load<v16u8> Source, 128
+    %v9: v16u8 := span.load<v16u8> Source, 144
+    %v10: v16u8 := span.load<v16u8> Source, 160
+    %v11: v16u8 := span.load<v16u8> Source, 176
+    %v12: v16u8 := span.load<v16u8> Source, 192
+    %v13: v16u8 := span.load<v16u8> Source, 208
+    %v14: v16u8 := span.load<v16u8> Source, 224
+    %v15: v16u8 := span.load<v16u8> Source, 240
+    %v16: v16u8 := span.load<v16u8> Source, 256
+    %v17: v16u8 := span.load<v16u8> Source, 272
+    branch FixedEnds, fixed, write(1, %v17, %v0)
+
+  block fixed:
+    %start: uint64 := call FirstOffset(Source)
+    jump write(%start, %v0, %v17)
+
+  block write(%at: uint64, %first: v16u8, %last: v16u8):
+    span.store<v16u8> Target, %at, %first
+    span.store<v16u8> Target, 17, %v16
+    span.store<v16u8> Target, 33, %v15
+    span.store<v16u8> Target, 49, %v14
+    span.store<v16u8> Target, 65, %v13
+    span.store<v16u8> Target, 81, %v12
+    span.store<v16u8> Target, 97, %v11
+    span.store<v16u8> Target, 113, %v10
+    span.store<v16u8> Target, 129, %v9
+    span.store<v16u8> Target, 145, %v8
+    span.store<v16u8> Target, 161, %v7
+    span.store<v16u8> Target, 177, %v6
+    span.store<v16u8> Target, 193, %v5
+    span.store<v16u8> Target, 209, %v4
+    span.store<v16u8> Target, 225, %v3
+    span.store<v16u8> Target, 241, %v2
+    span.store<v16u8> Target, 257, %v1
+    span.store<v16u8> Target, 273, %last
+    return
+end procedure;
+
+// Keep 18 groups live without a call. Sum them lane by lane with byte wraparound.
+// Write the result at the start of Bytes. Return the high bits that differ from group 13.
+public function SumGroups(var Bytes: array of uint8): uint32;
+begin
+  block entry:
+    %v0: v16u8 := span.load<v16u8> Bytes, 0
+    %v1: v16u8 := span.load<v16u8> Bytes, 16
+    %v2: v16u8 := span.load<v16u8> Bytes, 32
+    %v3: v16u8 := span.load<v16u8> Bytes, 48
+    %v4: v16u8 := span.load<v16u8> Bytes, 64
+    %v5: v16u8 := span.load<v16u8> Bytes, 80
+    %v6: v16u8 := span.load<v16u8> Bytes, 96
+    %v7: v16u8 := span.load<v16u8> Bytes, 112
+    %v8: v16u8 := span.load<v16u8> Bytes, 128
+    %v9: v16u8 := span.load<v16u8> Bytes, 144
+    %v10: v16u8 := span.load<v16u8> Bytes, 160
+    %v11: v16u8 := span.load<v16u8> Bytes, 176
+    %v12: v16u8 := span.load<v16u8> Bytes, 192
+    %v13: v16u8 := span.load<v16u8> Bytes, 208
+    %v14: v16u8 := span.load<v16u8> Bytes, 224
+    %v15: v16u8 := span.load<v16u8> Bytes, 240
+    %v16: v16u8 := span.load<v16u8> Bytes, 256
+    %v17: v16u8 := span.load<v16u8> Bytes, 272
+    %prior: uint32 := v16u8.movemask %v13
+    %s16: v16u8 := v16u8.add %v17, %v16
+    %s15: v16u8 := v16u8.add %s16, %v15
+    %s14: v16u8 := v16u8.add %s15, %v14
+    %s13: v16u8 := v16u8.add %s14, %v13
+    %s12: v16u8 := v16u8.add %s13, %v12
+    %s11: v16u8 := v16u8.add %s12, %v11
+    %s10: v16u8 := v16u8.add %s11, %v10
+    %s9: v16u8 := v16u8.add %s10, %v9
+    %s8: v16u8 := v16u8.add %s9, %v8
+    %s7: v16u8 := v16u8.add %s8, %v7
+    %s6: v16u8 := v16u8.add %s7, %v6
+    %s5: v16u8 := v16u8.add %s6, %v5
+    %s4: v16u8 := v16u8.add %s5, %v4
+    %s3: v16u8 := v16u8.add %s4, %v3
+    %s2: v16u8 := v16u8.add %s3, %v2
+    %s1: v16u8 := v16u8.add %s2, %v1
+    %s0: v16u8 := v16u8.add %s1, %v0
+    span.store<v16u8> Bytes, 0, %s0
+    %mask: uint32 := v16u8.movemask %s0
+    %delta: uint32 := u32.xor %prior, %mask
+    return %delta
+end function;
+
+// Rotate the first three groups of Items Steps times. Save the selected group in Items.
+// Return a mask of the high bits of the selected group. PickFirst selects the first or last group.
+public function Cycle(var Items: array of uint8; Steps: uint64; PickFirst: boolean): uint32;
+begin
+  block entry:
+    %a: v16u8 := span.load<v16u8> Items, 0
+    %b: v16u8 := span.load<v16u8> Items, 16
+    %c: v16u8 := span.load<v16u8> Items, 32
+    jump loop(%a, %b, %c, Steps)
+
+  block loop(%x: v16u8, %y: v16u8, %z: v16u8, %left: uint64):
+    %done: boolean := u64.eq %left, 0
+    %less: uint64 := u64.sub %left, 1
+    branch %done, finish, loop(%y, %z, %x, %less)
+
+  block finish:
+    %selected: v16u8 := select<v16u8> PickFirst, %x, %z
+    %mask: uint32 := v16u8.movemask %selected
+    span.store<v16u8> Items, 0, %selected
+    return %mask
+end function;
+
+// Add two unaligned groups in Bytes and set selected bits of each result with Flags.
+public procedure Mix(var Bytes: array of uint8; Flags: uint8);
+begin
+  block entry:
+    %a: v16u8 := span.load<v16u8> Bytes, 1
+    %b: v16u8 := span.load<v16u8> Bytes, 17
+    %value: v16u8 := v16u8.add %a, %b
+    %mask: v16u8 := v16u8.splat Flags
+    %combined: v16u8 := v16u8.or %value, %mask
+    span.store<v16u8> Bytes, 1, %combined
+    return
+end procedure;
+
+end unit;
+

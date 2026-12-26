@@ -1,0 +1,78 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Audio;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+
+uses MixPortable as PortableMix;
+uses MixX64 as NativeMix;
+uses WavPortable as PortablePcm;
+uses WavX64 as NativePcm;
+
+function ByteAt(I: int64): uint8;
+begin
+  return cast ((I * 73 + I div 256 * 117 + I div 257) mod 256) as uint8;
+end function;
+
+procedure ComparePcm(Width: int64; Count: int64);
+begin
+  const Data: array of uint8 := array.Generate(Width * Count, ByteAt);
+  const Initial: array of float32 := array.CreateFilled(2 * Count + 5, cast 3.0 as float32);
+  var Actual: array of float32 := Initial;
+  var Expected: array of float32 := Initial;
+  for Start: int64 in [2, Count + 2] do
+    PortablePcm.Decode(Data, Width, Start, var Expected);
+    NativePcm.Decode(Data, Width, Start, var Actual);
+    if Actual <> Expected then
+      panic('PCM conversion changed a sample or a guard value.');
+    end if;
+  end for;
+
+  for Value: float32 in Initial do
+    if Value <> 3.0 then
+      panic('PCM conversion changed a shared array.');
+    end if;
+  end for;
+end procedure;
+
+procedure CompareMix(Sum: array of float64; Gains: array of float64; Flat: float64; Size: int64);
+begin
+  const Initial: array of float32 := array.CreateFilled(Size, cast 7.0 as float32);
+  var Actual: array of float32 := Initial;
+  var Expected: array of float32 := Initial;
+  const Clips: int64 := PortableMix.Limit(Sum, Gains, Flat, var Expected);
+  const Count: int64 := NativeMix.Limit(Sum, Gains, Flat, var Actual);
+  if Count <> Clips then
+    panic('The limiter changed the number of clipped channels.');
+  end if;
+
+  for I: int64 := 0 to Size - 1 do
+    if (C.FromFloat32(Actual[I]) <> C.FromFloat32(Expected[I])) or (Initial[I] <> 7.0) then
+      panic('The limiter changed the value, sign bit or shared snapshot.');
+    end if;
+  end for;
+end procedure;
+
+begin
+  for Width: int64 := 1 to 4 do
+    for Count: int64 in [0, 1, 15, 16, 17, 256, 4097] do
+      ComparePcm(Width, Count);
+    end for;
+  end for;
+
+  const Values: array of float64 := [
+    -0.0, 0.0, -1.0, 1.0, -1.0000000000000002, 1.0000000000000002,
+    -0.9999999999999999, 0.9999999999999999, 0.125, -0.375, -1.0e120, 1.0e120, 99.0
+  ];
+  CompareMix([], [], 1.0, 0);
+  for Gain: float64 in [0.0, 0.5, 1.0, 2.0] do
+    CompareMix(Values, [], Gain, 12);
+  end for;
+
+  CompareMix(Values, [1.0, 0.5, 1.0, 2.0, 0.25, 0.0], 9.0, 12);
+  Console.WriteLn('audio ok');
+end;
+
+end program;
+

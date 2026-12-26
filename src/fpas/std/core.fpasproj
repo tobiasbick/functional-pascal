@@ -8,6 +8,7 @@
     "Std.Ai.OpenAi",
     "Std.Audio",
     "Std.Bytes",
+    "Std.Bytes.Scan",
     "Std.Collections.ArrayDeque",
     "Std.Collections.ArrayList",
     "Std.Collections.ArrayView",

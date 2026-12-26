@@ -1,0 +1,108 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Arithmetic;
+
+// Fill OutValues with the results of unsigned word operations on A, B and Amount.
+public procedure Unsigned(A: uint64; B: uint64; Amount: uint64; var OutValues: array of uint64);
+begin
+  block entry:
+    %sum: uint64 := u64.add A, B
+    %product: uint64 := u64.mul A, B
+    %high: uint64 := u64.mul_hi A, B
+    %shift: uint64 := u64.shl A, Amount
+    %reverse: uint64 := u64.bswap B
+    %count: uint64 := u64.popcnt B
+    %leading: uint64 := u64.lzcnt B
+    %trailing: uint64 := u64.tzcnt B
+    %diff: uint64 := u64.sub A, B
+    %rotated: uint64 := u64.rotr B, Amount
+    %less: boolean := u64.ult A, B
+    %min: uint64 := select<uint64> %less, A, B
+    span.store<uint64> OutValues, 0, %sum
+    span.store<uint64> OutValues, 1, %product
+    span.store<uint64> OutValues, 2, %high
+    span.store<uint64> OutValues, 3, %shift
+    span.store<uint64> OutValues, 4, %reverse
+    span.store<uint64> OutValues, 5, %count
+    span.store<uint64> OutValues, 6, %leading
+    span.store<uint64> OutValues, 7, %trailing
+    span.store<uint64> OutValues, 8, %diff
+    span.store<uint64> OutValues, 9, %rotated
+    span.store<uint64> OutValues, 10, %min
+    return
+end procedure;
+
+// Return the signed upper half of the product of Left and Right.
+public function SignedHigh(Left: int64; Right: int64): int64;
+begin
+  block entry:
+    %high: int64 := i64.mul_hi Left, Right
+    return %high
+end function;
+
+// Return the signed high byte of A times B, sign extended to int32.
+public function SmallHigh(A: int8; B: int8): int32;
+begin
+  block entry:
+    %high: int8 := i8.mul_hi A, B
+    %wide: int32 := i32.sext_i8 %high
+    return %wide
+end function;
+
+// Write the results of the two right shifts on Value by Amount into Words.
+public procedure Shifts(Value: int16; Amount: int16; var Words: array of int16);
+begin
+  block entry:
+    %signed: int16 := i16.sar Value, Amount
+    %unsigned: int16 := i16.shr Value, Amount
+    %rotated: int16 := i16.rotl Value, 17
+    %bytes: int16 := i16.bswap Value
+    %mask: int16 := i16.and Value, 255
+    %flipped: int16 := i16.not %mask
+    %bits: int16 := i16.xor %flipped, 255
+    %either: int16 := i16.or Value, 7
+    span.store<int16> Words, 0, %signed
+    span.store<int16> Words, 1, %unsigned
+    span.store<int16> Words, 2, %rotated
+    span.store<int16> Words, 3, %bytes
+    span.store<int16> Words, 4, %bits
+    span.store<int16> Words, 5, %either
+    return
+end procedure;
+
+// Return the low byte of Input after an unsigned 16-bit byte swap.
+public function Byte(Input: uint16): uint8;
+begin
+  block entry:
+    %swap: uint16 := u16.bswap Input
+    %low: uint8 := u8.trunc_u16 %swap
+    return %low
+end function;
+
+// Return the difference between signed and unsigned wrapping at the limits of Input.
+public function Wrap(Input: int8): uint64;
+begin
+  block entry:
+    %one: int8 := const<int8> 1
+    %next: int8 := i8.add Input, %one
+    %bits: uint8 := u8.from_i8 %next
+    %negative: boolean := i8.slt %next, 0
+    %lo: uint64 := u64.zext_u8 %bits
+    %hi: uint64 := u64.sext_i8 %next
+    %total: uint64 := select<uint64> %negative, %hi, %lo
+    return %total
+end function;
+
+// Read the first signed value in Numbers and write its negative flag to Flags.
+public function Sign(Numbers: array of int32; var Flags: array of boolean): boolean;
+begin
+  block entry:
+    %value: int32 := span.load<int32> Numbers, 0
+    %neg: boolean := i32.slt %value, 0
+    span.store<boolean> Flags, 1, %neg
+    %flag: boolean := span.load<boolean> Flags, 1
+    return %flag
+end function;
+
+end unit;
+

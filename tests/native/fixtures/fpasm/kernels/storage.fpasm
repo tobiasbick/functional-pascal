@@ -1,0 +1,100 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Storage;
+
+procedure Put(var Bytes: array of uint8; At: uint64; Value: uint8);
+begin
+  block entry:
+    span.store<uint8> Bytes, At, Value
+    return
+end procedure;
+
+// Write Value at At in Bytes through a local helper.
+public procedure SetByte(var Bytes: array of uint8; At: uint64; Value: uint8);
+begin
+  block entry:
+    call Put(var Bytes, At, Value)
+    return
+end procedure;
+
+// Return the byte at At in Bytes.
+public function GetByte(Bytes: array of uint8; At: uint64): uint8;
+begin
+  block entry:
+    %item: uint8 := span.load<uint8> Bytes, At
+    return %item
+end function;
+
+// Copy one unaligned group from Source at Offset to Target at Start.
+public procedure Copy(
+  Source: array of uint8;
+  Offset: uint64;
+  var Target: array of uint8;
+  Start: uint64
+);
+begin
+  block entry:
+    %chunk: v16u8 := span.load<v16u8> Source, Offset
+    span.store<v16u8> Target, Start, %chunk
+    return
+end procedure;
+
+// Exchange the first bytes of Left and Right.
+public procedure Exchange(var Left: array of uint8; var Right: array of uint8);
+begin
+  block entry:
+    %a: uint8 := span.load<uint8> Left, 0
+    %b: uint8 := span.load<uint8> Right, 0
+    span.store<uint8> Left, 0, %b
+    span.store<uint8> Right, 0, %a
+    return
+end procedure;
+
+// Copy the first byte of Input to Output and return the original byte of Input.
+public function Snapshot(Input: array of uint8; var Output: array of uint8): uint8;
+begin
+  block entry:
+    %prior: uint8 := span.load<uint8> Input, 0
+    %changed: uint8 := u8.add %prior, 1
+    call Put(var Output, 0, %changed)
+    %saved: uint8 := span.load<uint8> Input, 0
+    return %saved
+end function;
+
+// Fail at a kernel instruction to test the source trace.
+public procedure Fail();
+begin
+  block entry:
+    trap 'kernel failure'
+end procedure;
+
+// Set distinct markers in Left and Right. Read Input after both writes.
+public function Mark(
+  Input: array of uint8;
+  var Left: array of uint8;
+  var Right: array of uint8
+): uint8;
+begin
+  block entry:
+    span.store<uint8> Left, 0, 17
+    span.store<uint8> Right, 0, 39
+    %prior: uint8 := span.load<uint8> Input, 0
+    return %prior
+end function;
+
+// Walk a temporary array Data until a checked access fails. The loop has no return edge.
+public procedure WalkPast(Data: array of uint8);
+begin
+  block entry:
+    jump read(0)
+
+  block read(%i: uint64):
+    %byte: uint8 := span.load<uint8> Data, %i
+    %delta: uint64 := u64.zext_u8 %byte
+    %next: uint64 := u64.add %i, %delta
+    %step: uint64 := u64.add %next, 1
+    jump read(%step)
+end procedure;
+
+end unit;
+

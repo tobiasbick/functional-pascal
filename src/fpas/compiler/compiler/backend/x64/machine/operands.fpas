@@ -20,6 +20,19 @@ public const BitXor: uint64 := 6;
 // Subtraction that only sets the CPU flags.
 public const Compare: uint64 := 7;
 
+// Return the assigned register for a binary Step in F, or RAX if the right operand needs it.
+// The caller must handle any width and subrange checks before it uses a destination directly.
+public function BinaryTarget(F: Frame.Layout; Step: Machine.Instruction): uint64;
+requires (Step.Destination >= 0) and (Step.Inputs.Length() = 2);
+begin
+  const Target: int64 := F.ValueReg[Step.Destination];
+  return if (Target >= 0) and (Target <> F.ValueReg[Step.Inputs[1]]) then
+    cast Target as uint64
+  else
+    Encoding.Rax
+  end if;
+end function;
+
 // Combine Register with SSA value Right in place. Read Right from its register, frame slot,
 // or constant bits. Large constants use RCX unless it holds the destination.
 public procedure Combine(F: Frame.Layout; Operation: uint64; Register: uint64; Right: int64);

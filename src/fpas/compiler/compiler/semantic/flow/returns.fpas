@@ -10,6 +10,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Units.Names as Names;
 uses Compiler.Syntax.Nodes as Nodes;
 
 const PathNone: int64 := 0;
@@ -282,6 +283,10 @@ begin
     return -1;
   end if;
   const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+  // Every checked FPASM block has an explicit terminator.
+  if Names.IsKernel(UnitData.Source.Document.Path) then
+    return -1;
+  end if;
   const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
   if Node.LastChild < 0 then
     return -1;

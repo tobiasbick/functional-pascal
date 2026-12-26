@@ -1,0 +1,59 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program BenchLines;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+
+function Input(Width: int64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(65536, cast 65 as uint8);
+  for Row: int64 := 1 to 65536 div Width do
+    Data[Row * Width - 2] := 13;
+    Data[Row * Width - 1] := 10;
+  end for;
+
+  return Data;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Width: int64 := if 'lines-short' in Args then
+    32
+  else
+    4096
+  end if;
+  const Rounds: int64 := if '--quick' in Args then
+    4
+  else
+    128
+  end if;
+  const Data: array of uint8 := Input(Width);
+  // A complete block in each pass avoids a read from the empty file. A missed LF still reaches EOF.
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'lines-').Unwrap();
+  using const Reader: File.Reader := File.OpenRead(Temp.Path(Scratch).Unwrap()).Unwrap();
+  var Total: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    var Buffer: Streams.Lines := Streams.Lines(Data := Data);
+    for Line: int64 := 1 to Data.Length() div Width do
+      const Text: string := Streams.ReadLine(Reader, var Buffer, 65536).Unwrap().Unwrap();
+      Total := Total + Text.Length();
+    end for;
+
+    if Buffer.Offset <> Data.Length() then
+      panic('Incomplete block');
+    end if;
+  end for;
+
+  if Total <> (Data.Length() div Width) * (Width - 2) * Rounds then
+    panic('Unexpected decoded length');
+  end if;
+
+  Console.WriteLn($"checksum={Total}");
+end;
+
+end program;
+

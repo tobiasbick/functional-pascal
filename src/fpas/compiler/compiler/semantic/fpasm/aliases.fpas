@@ -1,0 +1,138 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Aliases;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Places as Places;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function MayCallKernel(State: Model.WorkspaceSemantics; Target: Model.Expression): boolean;
+begin
+  if Target.SymbolId < 0 then
+    return Target.BuiltinName = '';
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target.SymbolId);
+  if Entry.Kind = Model.SymbolKind.Routine then
+    return (Entry.OwnerUnit >= 0) and Names.IsKernel(
+      State.Units[Entry.OwnerUnit].Source.Document.Path
+    );
+  end if;
+
+  // A callable parameter can receive a kernel with the same signature.
+  return Entry.Kind in [
+    Model.SymbolKind.Parameter, Model.SymbolKind.LocalBinding,
+    Model.SymbolKind.GlobalVar, Model.SymbolKind.RecordField, Model.SymbolKind.Constant
+  ];
+end function;
+
+function Index(UnitData: Model.UnitSemantics; Step: Model.PlaceStep): option of int64;
+begin
+  return Constants.Ordinal(UnitData, Model.NodeAt(UnitData, Step.NodeId).LastChild);
+end function;
+
+// Return None only when the selector values at run time decide whether the locations overlap.
+function Overlap(
+  UnitData: Model.UnitSemantics;
+  Left: Model.Place;
+  Right: Model.Place
+): option of boolean;
+begin
+  if Left.Root <> Right.Root then
+    return Some(false);
+  end if;
+
+  var Dynamic: boolean := false;
+  for I: int64 := 0 to Left.Steps.Length() - 1 do
+    if I = Right.Steps.Length() then
+      break;
+    end if;
+    const A: Model.PlaceStep := Left.Steps[I];
+    const B: Model.PlaceStep := Right.Steps[I];
+    if A.Kind = Model.PlaceKind.FieldStep then
+      if A.Name <> B.Name then
+        return Some(false);
+      end if;
+    else
+      const First: option of int64 := Index(UnitData, A);
+      const Second: option of int64 := Index(UnitData, B);
+      if (First = None) or (Second = None) then
+        Dynamic := true;
+      elsif First <> Second then
+        return Some(false);
+      end if;
+    end if;
+  end for;
+
+  if Dynamic then
+    return None;
+  end if;
+
+  return Some(true);
+end function;
+
+// Check Write against the earlier array locations in Args up to Position. Record unresolved reads
+// in UnitData for lowering. State supplies the types and the declaration of Callee.
+public procedure Check(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Callee: Model.Expression;
+  Args: array of Binding.Argument;
+  Position: int64;
+  Write: Model.Place
+);
+begin
+  if (Position = 0) or (Types.Read(State.TypeTable, Write.TypeId).Tag <> Types.Kind.ArrayValue)
+    or not MayCallKernel(State, Callee)
+  then
+    return;
+  end if;
+
+  for I: int64 := 0 to Position - 1 do
+    const Arg: Binding.Argument := Args[I];
+    var Id: int64 := Arg.ValueNodeId;
+    while Model.NodeAt(UnitData, Id).Tag in [
+      Nodes.Kind.VarArg,
+      Nodes.Kind.Group,
+      Nodes.Kind.NamedArg
+    ] do
+      Id := Model.NodeAt(UnitData, Id).FirstChild;
+    end while;
+
+    if Types.Read(
+      State.TypeTable,
+      Model.ExpressionAt(UnitData, Id).TypeId
+    ).Tag <> Types.Kind.ArrayValue
+    then
+      continue;
+    end if;
+
+    case Places.ArgumentLocation(State, UnitData, Id) of
+      when Some(const Earlier: Model.Place):
+        case Overlap(UnitData, Earlier, Write) of
+          when Some(true):
+            const At: int64 := Model.NodeAt(UnitData, Args[Position].NodeId).StartByte;
+            Model.TokenProblem(
+              Codes.BorrowConflict, var UnitData, At,
+              'A writable span overlaps another array argument'
+            );
+            return;
+          when Some(false):
+            null;
+          when None:
+            if not Arg.Borrowed then
+              Model.SetPlace(var UnitData, Arg.ValueNodeId, Earlier);
+            end if;
+        end case;
+      when None:
+        null;
+    end case;
+  end for;
+end procedure;
+
+end unit;
+

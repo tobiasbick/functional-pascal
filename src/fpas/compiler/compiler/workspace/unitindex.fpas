@@ -46,7 +46,8 @@ begin
     return 'Unit ' + Name + ' is outside the namespaces of project ' + Project.Name;
   end if;
   const Expected: string := Members.UnitFile(Project, Name);
-  return if (Expected = Path) or (Identity.Key(Expected) = Identity.Key(Path)) then
+  const Actual: string := Names.OrdinaryPath(Path);
+  return if (Expected = Actual) or (Identity.Key(Expected) = Identity.Key(Actual)) then
     ''
   else
     'Unit ' + Name + ' must be in ' + Expected
@@ -94,6 +95,19 @@ begin
             when Some(const FoundList: array of Candidate): FoundList;
             when None: [];
           end case;
+          for Other: Candidate in Previous do
+            if (Other.Project = ProjectId) and (Other.Path <> Path) then
+              Catalog.Problems := Catalog.Problems + [
+                Diagnostics.Diagnostic(
+                  Code := Codes.NameConflict, Phase := 'project',
+                  Source := Diagnostics.Location(FilePath := Path),
+                  Message := 'Unit ' + Name + ' has two sources: ' + Other.Path + ' and ' + Path
+                )
+              ];
+              break;
+            end if;
+          end for;
+
           Maps.Set(
             var Catalog.Units, Name, Previous + [
               Candidate(

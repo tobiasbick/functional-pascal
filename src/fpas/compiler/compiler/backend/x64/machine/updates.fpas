@@ -169,7 +169,14 @@ begin
   const WeakJump: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
 
-  Objects.EmitIndexedStore(State, Encoding.Arg0, Encoding.Arg1, Encoding.Arg2, Width);
+  Objects.EmitIndexedStore(
+    State,
+    Encoding.Arg0,
+    Encoding.Arg1,
+    Encoding.Arg2,
+    Width,
+    Layout.ObjectFields
+  );
   Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
   Code.Emit(State, cast $e9 as uint64);
   const DoneJump: uint64 := Code.Here(State);

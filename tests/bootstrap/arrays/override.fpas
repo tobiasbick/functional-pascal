@@ -1,0 +1,33 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-arrays.md)
+
+program ArrayOverride;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// The constructor returns an empty handle. Only indexed replacement traps.
+// The test never reads the handle as a real array.
+@Rt.Entry('managed_value')
+@Rt.Routine
+function Hook(Heap: Mem.Address; Operation: uint64; Args: Mem.Address): uint64;
+begin
+  if Operation = cast 6 as uint64 then
+    return Operation + cast 18446744073709551615 as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+function Changed(): array of int64;
+begin
+  var Data: array of int64 := [0];
+  Data[0] := 42;
+  return Data;
+end function;
+
+begin
+  discard Changed();
+end;
+
+end program;
+

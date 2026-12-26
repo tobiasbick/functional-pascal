@@ -401,6 +401,31 @@ begin
   SlowBorrowStore(Value, Replacement);
 end procedure;
 
+// Resolve the complete borrow path before selecting storage. Loading through a shared
+// ancestor revokes the leaf's exclusive flag. A strong count alone cannot grant access.
+@Rt.Routine
+function fpn_span_writable(Borrow: uint64): uint64;
+begin
+  const Value: uint64 := fpn_borrow_load(Borrow);
+  const Heap: Mem.Address := Execution.Heap();
+  const Original: Mem.Address := Objects.Get(Heap, Value);
+  // Exclusive discounts construction holds and deferred drops, as for scalar array updates.
+  if Objects.Exclusive(Original) then
+    return Value;
+  end if;
+
+  // Publishing a nested location can allocate new parents. Root the copy across that work.
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Slot: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Slot, cast 0 as uint64, cast 0 as uint64);
+  Roots.Push(Frame, Slot);
+  const Copy: Mem.Address := Aggregates.Clone(Heap, Original);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Copy);
+  fpn_borrow_store(Borrow, Mem.AddressBits(Copy));
+  Roots.Pop(Frame);
+  return Mem.AddressBits(Copy);
+end function;
+
 @Rt.Routine
 procedure fpn_check_root(Root: Mem.Address);
 begin

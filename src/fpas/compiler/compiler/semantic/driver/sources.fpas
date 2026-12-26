@@ -44,25 +44,7 @@ end record;
 function LoosePath(Base: string; Name: string): string;
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  var Folder: string := Base;
-  var Part: string := '';
-  for Byte: uint8 in Name.ToUtf8Bytes() do
-    const Code: int64 := cast Byte as int64;
-    if Code = 46 then
-      Folder := Paths.Join(Folder, Part, Style);
-      Part := '';
-    else
-      Part := Part + string.FromCodePoint(
-        if (Code >= 65) and (Code <= 90) then
-          Code + 32
-        else
-          Code
-        end if
-      );
-    end if;
-  end for;
-
-  return Paths.Join(Folder, Part + '.fpas', Style);
+  return Paths.Join(Base, Names.UnitPath(Name, false), Style);
 end function;
 
 function Discover(
@@ -190,6 +172,15 @@ begin
         Maps.Set(var Work.Seen, Physical, Id);
       end if;
 
+      if (Heading.UsesItems.Length() > 0) and Names.IsKernel(Path) then
+        Model.Problem(
+          var Item, Heading.UsesItems[0].Range, Codes.KernelSignature,
+          'An FPASM unit cannot import other units.'
+        );
+        ArrayList.Set(var Work.Units, Id, Item);
+        return Id;
+      end if;
+
       for Use: Nodes.UsesItem in Heading.UsesItems do
         if Builtins.IsUnit(Use.UnitName) or (Use.Alias in ArrayList.Get(
           Work.Units,
@@ -244,6 +235,21 @@ begin
       'Expected unit ' + ExpectedUnit + ', found ' + Heading.Name
     end if;
     Model.Problem(var Item, Where, Codes.Compile, Message);
+  elsif Snapshot.Standalone and Names.IsKernel(Path) then
+    const Name: string := Heading.Name;
+    if not Names.MatchesPath(Name, Path, Names.IsStandardUnit(Name)) then
+      Model.Problem(
+        var Item, Heading.Range, Codes.Compile,
+        'Expected the FPASM unit at ' + Names.UnitPath(Name, Names.IsStandardUnit(Name)) + 'm'
+      );
+    elsif Files.Bytes(var Snapshot.Sources, Names.OrdinaryPath(Path), true) <> None then
+      Model.Problem(
+        var Item, Heading.Range, Codes.NameConflict,
+        'Unit ' + Name + ' has both .fpas and .fpasm sources.'
+      );
+    else
+      return Id;
+    end if;
   elsif ((Path = Project.Entry) or (Path in Project.Entries)) and (Heading.Kind <>
     Nodes.FileKind.ProgramFile)
   then
@@ -379,7 +385,25 @@ begin
   end if;
 
   if Snapshot.Standalone or (Project.Path = Snapshot.RuntimeSource) then
-    const Path: string := LoosePath(Project.Directory, Name);
+    const Ordinary: string := LoosePath(Project.Directory, Name);
+    const Kernel: string := Ordinary + 'm';
+    var Path: string := Ordinary;
+    if Snapshot.Standalone and (Project.Path <> Snapshot.RuntimeSource)
+      and (Files.Bytes(var Snapshot.Sources, Kernel, true) <> None)
+    then
+      if Files.Bytes(var Snapshot.Sources, Ordinary, true) <> None then
+        State.Problems := State.Problems + [
+          Diagnostics.Diagnostic(
+            Code := Codes.NameConflict, Phase := 'project',
+            Source := Diagnostics.Location(FilePath := Kernel),
+            Message := 'Unit ' + Name + ' has two sources: ' + Ordinary + ' and ' + Kernel
+          )
+        ];
+        return -1;
+      end if;
+
+      Path := Kernel;
+    end if;
     const Found: int64 := Include(var State, var Snapshot, var Work, Path, Project, false, Name);
     if (Source >= 0) and (Found < 0) then
       var SourceUnit: Model.UnitSemantics := ArrayList.Get(Work.Units, Source);

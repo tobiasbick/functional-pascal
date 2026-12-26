@@ -61,6 +61,7 @@ begin
     when '../program-structure/cli/testing.md', '../program-structure/cli/testing.md#running-tests', 'testing.md': 'doc testing';
     when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project', 'projects.md#selecting-one-workspace-project': 'doc projects';
     when 'patterns.md': 'doc patterns';
+    when 'fpasm.md', '../program-structure/compiler/fpasm.md': 'doc fpasm';
     when 'common-errors.md': 'doc common-errors';
     when '../std/test.md': 'doc Std.Test';
     when '../std/test/assert.md': 'doc Std.Test.Assert';

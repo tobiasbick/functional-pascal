@@ -1,0 +1,75 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Word;
+
+uses Compiler.Ssa.Opcodes as Op;
+
+// Wrapping arithmetic keeps the low bits of the result.
+public const Add: uint64 := 1;
+public const Subtract: uint64 := 2;
+public const Multiply: uint64 := 3;
+// Rotations reduce the distance modulo the operand width.
+public const RotateLeft: uint64 := 4;
+public const RotateRight: uint64 := 5;
+// Permutations preserve the operand width.
+public const SwapBytes: uint64 := 6;
+public const Reverse: uint64 := 7;
+// Counts return the width of the logical word for either zero scan.
+public const CountOnes: uint64 := 8;
+public const BitLength: uint64 := 9;
+public const LeadingZeros: uint64 := 10;
+public const TrailingZeros: uint64 := 11;
+// High half of a signed or unsigned full-width product.
+public const MultiplyHigh: uint64 := 12;
+// Logical shifts mask the count. ArithmeticRight extends the sign bit.
+public const ShiftLeft: uint64 := 13;
+public const ShiftRight: uint64 := 14;
+public const ArithmeticRight: uint64 := 15;
+
+// Return the number of bits in a signed or unsigned machine integer TypeId.
+public function Width(TypeId: uint64): uint64;
+requires Op.IsMachineInt(TypeId);
+ensures (Bits: uint64): (Bits >= 8) and (Bits <= 64);
+begin
+  const Base: uint64 := if Op.IsSignedInt(TypeId) then
+    Op.TypeInt8
+  else
+    Op.TypeUInt8
+  end if;
+  return cast 8 as uint64 shl (TypeId - Base);
+end function;
+
+// Check the exact input and output types of Operation. Count is the input arity.
+// Right is ignored for unary operations.
+public function Accepts(
+  Operation: uint64;
+  Count: int64;
+  Left: uint64;
+  Right: uint64;
+  Output: uint64
+): boolean;
+begin
+  if not Op.IsMachineInt(Left) then
+    return false;
+  end if;
+
+  case Operation of
+    when ArithmeticRight:
+      return Op.IsSignedInt(Left) and (Count = 2) and (Left = Right) and (Output = Left);
+    when Add, Subtract, Multiply, MultiplyHigh, ShiftLeft, ShiftRight:
+      return (Count = 2) and (Left = Right) and (Output = Left);
+    when RotateLeft, RotateRight:
+      return (Count = 2) and (Right in [Left, Op.TypeUInt64]) and (Output = Left);
+    when SwapBytes, Reverse:
+      return (Count = 1) and (Output = Left);
+    when CountOnes, BitLength, LeadingZeros, TrailingZeros:
+      return (Count = 1) and ((Output = Op.TypeUInt64) or ((Output = Left) and not Op.IsSignedInt(
+        Left
+      )));
+    else
+      return false;
+  end case;
+end function;
+
+end unit;
+

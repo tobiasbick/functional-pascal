@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-bootstrap-chunks",
+  "kind": "program",
+  "entry": "chunks.fpas",
+  "namespaces": ["Timer"],
+  "output": "../../build/benchmarks/bench-bootstrap-chunks"
+}

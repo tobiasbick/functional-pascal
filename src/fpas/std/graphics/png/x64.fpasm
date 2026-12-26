@@ -1,0 +1,128 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/png.md)
+
+unit Std.Graphics.Png.X64;
+
+// Preserve the PNG tie order of left, above and upper left.
+function Paeth(Left: uint8; Above: uint8; Corner: uint8): uint8;
+begin
+  block entry:
+    %l: int32 := i32.zext_u8 Left
+    %a: int32 := i32.zext_u8 Above
+    %c: int32 := i32.zext_u8 Corner
+    %da: int32 := i32.sub %a, %c
+    %db: int32 := i32.sub %l, %c
+    %dc: int32 := i32.add %da, %db
+    %na: int32 := i32.sub 0, %da
+    %nb: int32 := i32.sub 0, %db
+    %nc: int32 := i32.sub 0, %dc
+    %sa: boolean := i32.slt %da, 0
+    %sb: boolean := i32.slt %db, 0
+    %sc: boolean := i32.slt %dc, 0
+    %pa: int32 := select<int32> %sa, %na, %da
+    %pb: int32 := select<int32> %sb, %nb, %db
+    %pc: int32 := select<int32> %sc, %nc, %dc
+    %aboveFirst: boolean := i32.sle %pb, %pc
+    %other: uint8 := select<uint8> %aboveFirst, Above, Corner
+    %distance: int32 := select<int32> %aboveFirst, %pb, %pc
+    %leftFirst: boolean := i32.sle %pa, %distance
+    %result: uint8 := select<uint8> %leftFirst, Left, %other
+    return %result
+end function;
+
+// Reconstruct Size bytes from Plain at At in Rows at Base with Filter.
+// Prior starts the previous row. Each row has Step leading zeros for left predictors.
+public procedure Reconstruct(
+  Plain: array of uint8;
+  At: int64;
+  var Rows: array of uint8;
+  Base: int64;
+  Prior: int64;
+  Size: int64;
+  Step: int64;
+  Filter: uint8
+);
+begin
+  block entry:
+    %src: uint64 := u64.from_i64 At
+    %dst: uint64 := u64.from_i64 Base
+    %prev: uint64 := u64.from_i64 Prior
+    %n: uint64 := u64.from_i64 Size
+    %step: uint64 := u64.from_i64 Step
+    %copy: boolean := u8.eq Filter, 0
+    %up: boolean := u8.eq Filter, 2
+    %sub: boolean := u8.eq Filter, 1
+    %avg: boolean := u8.eq Filter, 3
+    %parallel: boolean := select<boolean> %copy, true, %up
+    branch %parallel, groups(0), scalar(0)
+
+  block groups(%i: uint64):
+    %remaining: uint64 := u64.sub %n, %i
+    %full: boolean := u64.uge %remaining, 16
+    branch %full, read, scalar(%i)
+
+  block read:
+    %input: uint64 := u64.add %src, %i
+    %bytes: v16u8 := span.load<v16u8> Plain, %input
+    branch %copy, write(%bytes), addAbove
+
+  block addAbove:
+    %aboveAt: uint64 := u64.add %prev, %i
+    %upper: v16u8 := span.load<v16u8> Rows, %aboveAt
+    %sum: v16u8 := v16u8.add %bytes, %upper
+    jump write(%sum)
+
+  block write(%group: v16u8):
+    %output: uint64 := u64.add %dst, %i
+    span.store<v16u8> Rows, %output, %group
+    %next: uint64 := u64.add %i, 16
+    jump groups(%next)
+
+  block scalar(%j: uint64):
+    %more: boolean := u64.ult %j, %n
+    branch %more, one, finish
+
+  block one:
+    %in: uint64 := u64.add %src, %j
+    %out: uint64 := u64.add %dst, %j
+    %byte: uint8 := span.load<uint8> Plain, %in
+    %prior: uint64 := u64.add %prev, %j
+    branch %copy, store(0), predict
+
+  block predict:
+    %above: uint8 := span.load<uint8> Rows, %prior
+    branch %up, store(%above), horizontal
+
+  block horizontal:
+    %back: uint64 := u64.sub %out, %step
+    %left: uint8 := span.load<uint8> Rows, %back
+    branch %sub, store(%left), mixed
+
+  block mixed:
+    branch %avg, average, adaptive
+
+  block average:
+    %x: uint16 := u16.zext_u8 %left
+    %y: uint16 := u16.zext_u8 %above
+    %total: uint16 := u16.add %x, %y
+    %half: uint16 := u16.shr %total, 1
+    %mean: uint8 := u8.trunc_u16 %half
+    jump store(%mean)
+
+  block adaptive:
+    %cornerAt: uint64 := u64.sub %prior, %step
+    %corner: uint8 := span.load<uint8> Rows, %cornerAt
+    %prediction: uint8 := call Paeth(%left, %above, %corner)
+    jump store(%prediction)
+
+  block store(%value: uint8):
+    %result: uint8 := u8.add %byte, %value
+    span.store<uint8> Rows, %out, %result
+    %inc: uint64 := u64.add %j, 1
+    jump scalar(%inc)
+
+  block finish:
+    return
+end procedure;
+
+end unit;
+

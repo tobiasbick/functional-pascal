@@ -1,0 +1,60 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program Browse;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Time as Time;
+
+uses Timing as Timing;
+
+function Sample(Compiler: string; Args: array of string; Output: array of uint8): uint64;
+begin
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Compiler, Args, Child.StartOptions(), Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+  if (Report.Status <> Child.ExitStatus.Exited(
+    0
+  )) or (Report.Stderr.Length() <> 0) or (Report.Stdout <> Output)
+  then
+    panic('Unexpected compiler output');
+  end if;
+
+  return Elapsed;
+end function;
+
+procedure Compare(Compilers: array of string; Args: array of string; Expected: string);
+begin
+  const Output: array of uint8 := Expected.ToUtf8Bytes();
+  Timing.Compare(
+    Args[0], function(Index: int64): uint64 begin
+      return Sample(Compilers[Index], Args, Output);
+    end function
+  );
+end procedure;
+
+begin
+  const Compilers: array of string := Process.Arguments();
+  if Compilers.Length() <> 2 then
+    panic('Supply the baseline and candidate compiler paths');
+  end if;
+
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'browse-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  var Data: array of uint8 := array.CreateFilled(16777216, cast 65 as uint8);
+  for Line: int64 := 1 to 4096 do
+    Data[Line * 4096 - 2] := 13;
+    Data[Line * 4096 - 1] := 10;
+  end for;
+
+  discard File.WriteBytes(Path, Data + [90, 10]).Unwrap();
+  Compare(Compilers, ['search', '~', '--path', Path], '');
+  Compare(Compilers, ['read', Path, '--lines', '4097:4097'], '4097 | Z'#10);
+end;
+
+end program;
+

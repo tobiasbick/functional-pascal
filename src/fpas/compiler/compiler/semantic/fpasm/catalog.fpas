@@ -1,0 +1,264 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Catalog;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Metadata.Encoding as Layout;
+uses Compiler.Numerics.BinaryFloat as BinaryFloat;
+uses Compiler.Numerics.Integer as Integer;
+uses Compiler.Semantic.Rules.Literals as Literals;
+uses Compiler.Source.Numerics.Literal as Numbers;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Operand and result slots of one instruction. Only memory operations have a span input.
+public type Signature = record
+  // True when the mnemonic and its type arguments match the catalog.
+  public Known: boolean := true;
+  // Value types in source order, excluding the span.
+  public Inputs: array of string := [];
+  // Result type, or the empty string for a statement.
+  public Output: string := '';
+  // Required span element type, * for any scalar, or empty for a register operation.
+  public Element: string := '';
+  // True for a store through an exclusive span.
+  public Writes: boolean := false;
+end record;
+
+const Short: dict of string to string := [
+  'u8': 'uint8', 'u16': 'uint16', 'u32': 'uint32', 'u64': 'uint64',
+  'i8': 'int8', 'i16': 'int16', 'i32': 'int32', 'i64': 'int64',
+  'f32': 'float32', 'f64': 'float64'
+];
+
+// Return true if Name is a scalar that can cross a kernel boundary.
+public function Scalar(Name: string): boolean;
+begin
+  return Name in [
+    'boolean', 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64',
+    'float32', 'float64'
+  ];
+end function;
+
+// Return true if Name is a legal register type inside a kernel.
+public function Register(Name: string): boolean;
+begin
+  return Scalar(Name) or (Name = 'v16u8');
+end function;
+
+// Return the native scalar storage ID of Name.
+public function Storage(Name: string): int64;
+requires Scalar(Name);
+begin
+  return if Name = 'boolean' then
+    Layout.BooleanType
+  else
+    Literals.NumberLayout(Name)
+  end if;
+end function;
+
+// Return the scalar encoding of Spelling in the required TypeName, or None for an invalid literal.
+public function Encode(Spelling: string; TypeName: string): option of array of uint8;
+begin
+  if not Scalar(TypeName) or (Spelling = '') then
+    return None;
+  end if;
+
+  if TypeName = 'boolean' then
+    if Spelling = 'true' then
+      return Some([cast 1 as uint8]);
+    elsif Spelling = 'false' then
+      return Some([cast 0 as uint8]);
+    end if;
+
+    return None;
+  end if;
+  const Bytes: array of uint8 := Spelling.ToUtf8Bytes();
+  const Negative: boolean := Bytes[0] = 45;
+  var At: int64 := if Negative then
+    1
+  else
+    0
+  end if;
+  while (At < Bytes.Length()) and ((Bytes[At] = 9) or (Bytes[At] = 32)) do
+    At := At + 1;
+  end while;
+
+  if (At = Bytes.Length()) or ((Bytes[At] <> 36) and ((Bytes[At] < 48) or (Bytes[At] > 57))) then
+    return None;
+  end if;
+  const Number: Lexeme.NumberScan := if Bytes[At] = 36 then
+    Lexeme.ScanNumber(Bytes, '', At + 1, 16, At, true)
+  else
+    Lexeme.ScanNumber(Bytes, '', At, 10, At, true)
+  end if;
+  if (Number.Failure <> None) or (Number.Past <> Bytes.Length()) then
+    return None;
+  end if;
+  const Literal: Numbers.LiteralSpec := Numbers.MakeLiteral(
+    Number.Digits, Number.Exponent, Number.Hex, Number.Fraction, Negative
+  );
+  if TypeName in ['float32', 'float64'] then
+    if Number.Hex then
+      return None;
+    end if;
+
+    return BinaryFloat.EncodeBinaryFloat(Literal, Storage(TypeName));
+  end if;
+
+  return Integer.EncodeInteger(Literal, Storage(TypeName), false);
+end function;
+
+// Return the suffix of a scalar or vector mnemonic, or its complete name if it has no dot.
+public function Operation(Name: string): string;
+begin
+  return case Strings.SplitOnce(Name, '.') of
+    when Some(const Parts: Strings.SplitResult): Parts.After;
+    when None: Name;
+  end case;
+end function;
+
+function WidthOf(Name: string): int64;
+begin
+  if Name = 'float32' then
+    return 32;
+  elsif Name = 'float64' then
+    return 64;
+  end if;
+
+  return Integer.BitWidth(Storage(Name));
+end function;
+
+// Checked casts and integer bit operations name the result first. A bits_to operation
+// names the source first because it extracts or supplies the representation of a float.
+function Conversion(Prefix: string; Action: string): Signature;
+begin
+  const Parts: array of string := Strings.Split(Action, '_');
+  if (Parts.Length() < 2) or not (Parts[Parts.Length() - 1] in Short) then
+    return Signature(Known := false);
+  end if;
+  const Suffix: string := Parts[Parts.Length() - 1];
+  const Left: string := Short[Prefix];
+  const Right: string := Short[Suffix];
+  if Action = 'cast_' + Suffix then
+    return Signature(Inputs := [Right], Output := Left);
+  end if;
+
+  const A: int64 := WidthOf(Left);
+  const B: int64 := WidthOf(Right);
+  if Action = 'bits_to_' + Suffix then
+    if (A = B) and (((Prefix[0] = 'f') and (Suffix[0] = 'u'))
+      or ((Prefix[0] = 'u') and (Suffix[0] = 'f')))
+    then
+      return Signature(Inputs := [Left], Output := Right);
+    end if;
+  elsif (Prefix[0] <> 'f') and (Suffix[0] <> 'f') then
+    if ((A = B) and (Prefix <> Suffix) and (Action = 'from_' + Suffix))
+      or ((A < B) and (Action = 'trunc_' + Suffix))
+      or ((A > B) and (Suffix[0] = 'u') and (Action = 'zext_' + Suffix))
+      or ((A > B) and (Suffix[0] = 'i') and (Action = 'sext_' + Suffix))
+    then
+      return Signature(Inputs := [Right], Output := Left);
+    end if;
+  end if;
+
+  return Signature(Known := false);
+end function;
+
+function ScalarOperation(Prefix: string; Action: string): Signature;
+begin
+  const T: string := Short[Prefix];
+  const Float: boolean := Prefix[0] = 'f';
+  const Signed: boolean := Prefix[0] = 'i';
+  if (Action in ['add', 'sub', 'mul']) or (Float and (Action = 'div'))
+    or (Signed and (Action = 'sar'))
+    or (not Float and (Action in ['mul_hi', 'and', 'or', 'xor', 'shl', 'shr', 'rotl', 'rotr']))
+  then
+    return Signature(Inputs := [T, T], Output := T);
+  end if;
+
+  if (Float and (Action = 'sqrt')) or (not Float and (Action in ['not', 'bswap']))
+    or ((Prefix[0] = 'u') and (Action in ['tzcnt', 'lzcnt', 'popcnt']))
+  then
+    return Signature(Inputs := [T], Output := T);
+  end if;
+
+  if (Float and (Action in ['oeq', 'one', 'olt', 'ole', 'ogt', 'oge']))
+    or (not Float and (Action in ['eq', 'ne']))
+    or (Signed and (Action in ['slt', 'sle', 'sgt', 'sge']))
+    or ((Prefix[0] = 'u') and (Action in ['ult', 'ule', 'ugt', 'uge']))
+  then
+    return Signature(Inputs := [T, T], Output := 'boolean');
+  end if;
+
+  return Conversion(Prefix, Action);
+end function;
+
+// Resolve the complete mnemonic and optional type argument on Step. Control flow and calls
+// take their signatures from the block or routine declaration.
+public function Lookup(Step: Nodes.Node): Signature;
+begin
+  const Name: string := Step.Name;
+  const T: string := Step.Modifier;
+  if T <> '' then
+    if Register(T) then
+      const Lane: string := if T = 'v16u8' then
+        'uint8'
+      else
+        T
+      end if;
+      case Name of
+        when 'const':
+          if Scalar(T) then
+            return Signature(Inputs := [T], Output := T);
+          end if;
+        when 'select':
+          return Signature(Inputs := ['boolean', T, T], Output := T);
+        when 'span.load':
+          return Signature(Element := Lane, Inputs := ['uint64'], Output := T);
+        when 'span.store':
+          return Signature(Element := Lane, Inputs := ['uint64', T], Writes := true);
+        else
+          null;
+      end case;
+    end if;
+
+    return Signature(Known := false);
+  end if;
+
+  case Name of
+    when 'span.len':
+      return Signature(Element := '*', Output := 'uint64');
+    when 'v16u8.splat':
+      return Signature(Inputs := ['uint8'], Output := 'v16u8');
+    when 'v16u8.eq', 'v16u8.or', 'v16u8.add':
+      return Signature(Inputs := ['v16u8', 'v16u8'], Output := 'v16u8');
+    when 'v16u8.movemask':
+      return Signature(Inputs := ['v16u8'], Output := 'uint32');
+    else
+      null;
+  end case;
+
+  return case Strings.SplitOnce(Name, '.') of
+    when Some(const Parts: Strings.SplitResult) if Parts.Before in Short: ScalarOperation(
+      Parts.Before,
+      Parts.After
+    );
+    when Some(_), None: Signature(Known := false);
+  end case;
+end function;
+
+// Return the ID of the first input after a possible destination, or -1 for no inputs.
+public function FirstInput(Tree: array of Nodes.Node; Step: Nodes.Node): int64;
+begin
+  const First: int64 := Step.FirstChild;
+  return if (First >= 0) and (Tree[First].Tag = Nodes.Kind.KernelRegister) then
+    Tree[First].NextSibling
+  else
+    First
+  end if;
+end function;
+
+end unit;
+

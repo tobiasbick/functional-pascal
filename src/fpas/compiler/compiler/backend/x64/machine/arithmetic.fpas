@@ -10,6 +10,7 @@ uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Assertions as Layouts;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Conversions as Conversions;
 uses Compiler.Backend.X64.Machine.Floats as Floats;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
@@ -257,33 +258,14 @@ function EmitConvert(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Inst
 begin
   const DestId: int64 := Step.Destination;
   const SrcId: int64 := Step.Inputs[0];
-  if Step.Form = Machine.Form.IntToFloat then
-    Floats.FromInt64(F.State, Frame.ValueOffset(F, DestId), Frame.ValueOffset(F, SrcId));
-    return true;
-  elsif Step.Form = Machine.Form.FloatToInt then
-    Floats.ToInt64(F.State, Frame.ValueOffset(F, DestId), Frame.ValueOffset(F, SrcId));
-    return true;
-  elsif Step.Form = Machine.Form.MoveConvert then
+  if Step.Form = Machine.Form.MoveConvert then
     Frame.LoadValue(F, Encoding.Rax, SrcId);
   elsif Step.Form = Machine.Form.NumberConvert then
-    if (Step.InputStorage = Types.TypeFloat32) and (Step.Storage = Types.TypeFloat64) then
-      Frame.LoadValue(F, Encoding.Rax, SrcId);
-      // movd xmm0, eax; cvtss2sd xmm0, xmm0; movq rax, xmm0
-      Code.EmitBytes(F.State, [$66, $0f, $6e, $c0, $f3, $0f, $5a, $c0, $66, $48, $0f, $7e, $c0]);
-    elsif (Step.InputStorage = Types.TypeFloat64) and (Step.Storage = Types.TypeFloat32) then
-      Floats.Float64ToFloat32(F, SrcId, Step.InputStorage, Step.Storage);
-    elsif (Step.Storage = Types.TypeFloat32)
-      and (Step.InputStorage in [
-      Types.TypeInt8,
-      Types.TypeInt16,
-      Types.TypeInt32,
-      Types.TypeInt64,
-      Types.TypeUInt8,
-      Types.TypeUInt16,
-      Types.TypeUInt32
-    ])
-    then
-      Floats.IntToFloat32(F, SrcId);
+    if Op.IsMachineNumber(Step.InputStorage) and Op.IsMachineNumber(Step.Storage) then
+      Conversions.Emit(F, Step);
+      if Step.Storage = Op.TypeFloat64 then
+        return true;
+      end if;
     else
       Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
       Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
@@ -315,12 +297,8 @@ begin
   then
     return Encoding.Rax;
   end if;
-  const Target: int64 := F.ValueReg[Step.Destination];
-  return if (Target >= 0) and (Target <> F.ValueReg[Step.Inputs[1]]) then
-    cast Target as uint64
-  else
-    Encoding.Rax
-  end if;
+
+  return Operands.BinaryTarget(F, Step);
 end function;
 
 function EmitBits(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
@@ -435,8 +413,6 @@ begin
   elsif Step.Form in [
     Machine.Form.MoveConvert,
     Machine.Form.WordConvert,
-    Machine.Form.IntToFloat,
-    Machine.Form.FloatToInt,
     Machine.Form.NumberConvert
   ]
   then

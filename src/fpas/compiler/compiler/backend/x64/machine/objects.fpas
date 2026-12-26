@@ -65,7 +65,14 @@ begin
   end case;
 end function;
 
-procedure EmitIndexedLoad(State: Mem.Address; BaseReg: uint64; IndexReg: uint64; Id: uint64);
+// Load one scalar Id into RAX from BaseReg plus IndexReg scaled by its width and Offset.
+public procedure EmitIndexedLoad(
+  State: Mem.Address;
+  BaseReg: uint64;
+  IndexReg: uint64;
+  Id: uint64;
+  Offset: uint64
+);
 begin
   const Base: uint64 := BaseReg and cast 7 as uint64;
   const Index: uint64 := IndexReg and cast 7 as uint64;
@@ -88,7 +95,7 @@ begin
 
   Code.Emit(State, cast $44 as uint64);
   Code.Emit(State, Scale(Types.ElementWidth(Id)) or (Index shl cast 3 as uint64) or Base);
-  Code.Emit(State, Layout.ObjectFields);
+  Code.Emit(State, Offset);
 end procedure;
 
 public procedure EmitBoundsCompare(State: Mem.Address; BaseReg: uint64; IndexReg: uint64);
@@ -108,12 +115,14 @@ begin
   end if;
 end procedure;
 
+// Store Bytes from ValReg at BaseReg plus the scaled IndexReg and Offset.
 public procedure EmitIndexedStore(
   State: Mem.Address;
   BaseReg: uint64;
   IndexReg: uint64;
   ValReg: uint64;
-  Bytes: uint64
+  Bytes: uint64;
+  Offset: uint64
 );
 begin
   const Rex: uint64 := cast $48 as uint64
@@ -144,7 +153,21 @@ begin
   );
   Code.Emit(State, ModRm);
   Code.Emit(State, Sib);
-  Code.Emit(State, Layout.ObjectFields);
+  Code.Emit(State, Offset);
+end procedure;
+
+// Mark the array in RAX when Mode proves the caller can transfer the only reference.
+// Skip interned empty arrays and keep the counted-field flag in State's generated code.
+public procedure ClaimArray(State: Mem.Address; Mode: uint64);
+begin
+  if Mode = Exclusive.Consumes then
+    Code.EmitBytes(
+      State, [
+        $48, $83, $78, cast Layout.ObjectLength as uint8, 0, $74, 4,
+        $80, $48, cast Layout.ObjectExclusive as uint8, 1
+      ]
+    );
+  end if;
 end procedure;
 
 function EmitAllocArray(
@@ -196,16 +219,7 @@ begin
   Encoding.CallImport(State, Maker);
   Code.EmitBytes(State, [$48, $83, $c4, $10]);
 #endif
-  if Step.Aux1 = Exclusive.Consumes then
-    // Skip interned empty arrays and keep the counted-field flag.
-    Code.EmitBytes(
-      State, [
-        $48, $83, $78, cast Layout.ObjectLength as uint8, 0, $74, 4,
-        $80, $48, cast Layout.ObjectExclusive as uint8, 1
-      ]
-    );
-  end if;
-
+  ClaimArray(State, Step.Aux1);
   Frame.SaveValue(F, Step.Destination);
   return true;
 end function;
@@ -289,7 +303,14 @@ begin
       );
     else
       Encoding.Immediate(State, Encoding.Arg0, cast Index as uint64);
-      EmitIndexedStore(State, Encoding.Arg1, Encoding.Arg0, Encoding.Rax, Width);
+      EmitIndexedStore(
+        State,
+        Encoding.Arg1,
+        Encoding.Arg0,
+        Encoding.Rax,
+        Width,
+        Layout.ObjectFields
+      );
     end if;
   end for;
 
@@ -394,7 +415,8 @@ begin
       Encoding.Arg0,
       Encoding.Arg1,
       Encoding.Arg2,
-      Types.ElementWidth(Step.Storage)
+      Types.ElementWidth(Step.Storage),
+      Layout.ObjectFields
     );
     return true;
   elsif Step.Kind = Op.AllocArray then
@@ -430,7 +452,7 @@ begin
     when Op.Length:
       EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectLength);
     when Op.GetIndex, Op.ProvenElementRead:
-      EmitIndexedLoad(State, Encoding.Arg0, Encoding.Arg1, Step.Storage);
+      EmitIndexedLoad(State, Encoding.Arg0, Encoding.Arg1, Step.Storage, Layout.ObjectFields);
     else
       return false;
   end case;

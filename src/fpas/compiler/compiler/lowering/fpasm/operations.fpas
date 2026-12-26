@@ -1,0 +1,163 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Lowering.Fpasm.Operations;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Lowering.Fpasm.Values as Values;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Fpasm.Catalog as Catalog;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Comparison(Action: string): uint64;
+begin
+  return case Action of
+    when 'eq', 'oeq': 0;
+    when 'ne', 'one': 1;
+    when 'ult', 'slt', 'olt': 2;
+    when 'ule', 'sle', 'ole': 3;
+    when 'ugt', 'sgt', 'ogt': 4;
+    when 'uge', 'sge', 'oge': 5;
+    else 6;
+  end case;
+end function;
+
+function WordOperation(Action: string): uint64;
+begin
+  return case Action of
+    when 'add': Word.Add;
+    when 'sub': Word.Subtract;
+    when 'mul': Word.Multiply;
+    when 'mul_hi': Word.MultiplyHigh;
+    when 'shl': Word.ShiftLeft;
+    when 'shr': Word.ShiftRight;
+    when 'sar': Word.ArithmeticRight;
+    when 'rotl': Word.RotateLeft;
+    when 'rotr': Word.RotateRight;
+    when 'bswap': Word.SwapBytes;
+    when 'tzcnt': Word.TrailingZeros;
+    when 'lzcnt': Word.LeadingZeros;
+    when 'popcnt': Word.CountOnes;
+    else 0;
+  end case;
+end function;
+
+function Simple(Name: string): uint64;
+begin
+  return case Name of
+    when 'v16u8.splat': Op.ByteSplat;
+    when 'v16u8.movemask': Op.ByteMask;
+    when 'const': Op.CopyValue;
+    when 'select': Op.KernelSelect;
+    when 'span.load': Op.SpanLoad;
+    when 'span.store': Op.SpanStore;
+    else 0;
+  end case;
+end function;
+
+function Instruction(Step: Nodes.Node): Ssa.Instruction;
+begin
+  case Step.Name of
+    when 'v16u8.eq':
+      return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.Compare);
+    when 'v16u8.or':
+      return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.BitOr);
+    when 'v16u8.add':
+      return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.Add);
+    else
+      null;
+  end case;
+  const Direct: uint64 := Simple(Step.Name);
+  if Direct <> 0 then
+    return Ssa.Instruction(Kind := Direct);
+  end if;
+  const Action: string := Catalog.Operation(Step.Name);
+  if Strings.StartsWith(Action, 'cast_') then
+    return Ssa.Instruction(Kind := Op.KernelConvert);
+  end if;
+
+  if '_' in Action and (Action <> 'mul_hi') then
+    return Ssa.Instruction(Kind := Op.KernelCast);
+  end if;
+  const Mode: uint64 := Comparison(Action);
+  if Strings.StartsWith(Step.Name, 'f') then
+    if Mode < 6 then
+      return Ssa.Instruction(Kind := Op.KernelFloat, Aux0 := Op.Compare, Aux1 := Mode);
+    end if;
+    const Kind: uint64 := case Action of
+      when 'add': Op.Add;
+      when 'sub': Op.Sub;
+      when 'mul': Op.Mul;
+      when 'div': Op.Divide;
+      when 'sqrt': Op.FloatSqrt;
+      else 0;
+    end case;
+    return Ssa.Instruction(Kind := Op.KernelFloat, Aux0 := Kind);
+  end if;
+
+  if Mode < 6 then
+    return Ssa.Instruction(Kind := Op.Compare, Aux0 := Mode);
+  end if;
+  const Sub: uint64 := WordOperation(Action);
+  if Sub <> 0 then
+    return Ssa.Instruction(Kind := Op.WordIntrinsic, Aux0 := Sub);
+  end if;
+
+  const Kind: uint64 := case Action of
+    when 'and': Op.BitAnd;
+    when 'or': Op.BitOr;
+    when 'xor': Op.BitXor;
+    when 'not': Op.BitNot;
+    else 0;
+  end case;
+  if Kind = 0 then
+    Origin.FailAt(Step.StartByte, 'Unmapped FPASM operation');
+  end if;
+
+  return Ssa.Instruction(Kind := Kind);
+end function;
+
+// Return the result register of Step in Work, or -1 for a statement.
+public function Destination(Work: Values.Builder; Step: Nodes.Node): int64;
+begin
+  if Step.FirstChild >= 0 then
+    const First: Nodes.Node := Context.Tree().Nodes[Step.FirstChild];
+    if First.Tag = Nodes.Kind.KernelRegister then
+      return Work.Names[First.Name];
+    end if;
+  end if;
+
+  return -1;
+end function;
+
+// Append the checked non-control instruction Step and the inputs starting at First to Work.
+public procedure Emit(var Work: Values.Builder; Step: Nodes.Node; First: int64);
+begin
+  const Output: int64 := Destination(Work, Step);
+  const Args: array of int64 := Values.Inputs(var Work, First);
+  if Step.Name = 'span.len' then
+    Values.Emit(
+      var Work,
+      Ssa.Instruction(Kind := Op.CopyValue, Destination := Output, Inputs := [Args[1]])
+    );
+    return;
+  end if;
+
+  if Step.Name = 'span.store' then
+    Values.CheckFloat(var Work, Args[3]);
+  end if;
+  const Operation: Ssa.Instruction := Instruction(Step);
+  Values.Emit(
+    var Work, Operation with
+      Destination := Output;
+      Inputs := Args;
+    end with
+  );
+end procedure;
+
+end unit;
+

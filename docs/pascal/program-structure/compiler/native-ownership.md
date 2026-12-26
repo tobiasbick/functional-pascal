@@ -49,6 +49,10 @@ Global initialization precedes these routines and increments its counts inline.
 A null value or a frame object needs no heap count. A possible heap return still needs a check.
 The final drop jumps to a shared stub that preserves the live registers.
 
+An [FPASM span](fpasm.md#checked-spans) holds the array root until the last use of its data.
+Reading its address or length and keeping the root alive at a loop edge do not publish a reference.
+These operations preserve the reference count proof.
+
 The [instruction emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/emit.fpas) applies each transfer at its instruction.
 A moved copy changes the location of one hold. Reading a field acquires a hold before its parent can die.
 On a branch, the [edge emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/transfers.fpas) retains duplicate arguments before the parallel assignment.

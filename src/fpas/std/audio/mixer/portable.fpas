@@ -1,0 +1,41 @@
+// [Documentation](../../../../../docs/pascal/std/audio/mixer.md)
+
+unit Std.Audio.Mixer.Portable;
+
+// Scale stereo samples from Sum with one Flat gain or with Gains per frame.
+// Write the limited values to Data and return the number of clipped channels.
+public function Limit(
+  Sum: array of float64;
+  Gains: array of float64;
+  Flat: float64;
+  var Data: array of float32
+): int64;
+requires (Sum.Length() >= Data.Length()) and (Data.Length() mod 2 = 0)
+  and ((Gains.Length() = 0) or (Gains.Length() = Data.Length() div 2));
+ensures (Count: int64): (Count >= 0) and (Count <= Data.Length());
+begin
+  const Fixed: boolean := Gains.Length() = 0;
+  var Clipped: int64 := 0;
+  for I: int64 := 0 to Data.Length() - 1 do
+    const Gain: float64 := if Fixed then
+      Flat
+    else
+      Gains[I div 2]
+    end if;
+    const Sample: float64 := Sum[I] * Gain;
+    if Sample > 1.0 then
+      Data[I] := 1.0;
+      Clipped := Clipped + 1;
+    elsif Sample < -1.0 then
+      Data[I] := -1.0;
+      Clipped := Clipped + 1;
+    else
+      Data[I] := cast Sample as float32;
+    end if;
+  end for;
+
+  return Clipped;
+end function;
+
+end unit;
+

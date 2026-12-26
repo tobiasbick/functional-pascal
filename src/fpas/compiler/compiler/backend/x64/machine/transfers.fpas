@@ -8,7 +8,9 @@ uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Ownership;
 uses Runtime.Memory as Mem;
 
@@ -22,13 +24,17 @@ public type Jump = record
   public Target: int64;
 end record;
 
-// Move source that a broken cycle keeps in RCX.
+// Move source that a broken cycle keeps in RCX or XMM1.
 const SavedSource: int64 := -1;
 
 function SameLocation(F: Frame.Layout; A: int64; B: int64): boolean;
 begin
   if (A = SavedSource) or F.Constant[A] or (F.ValueReg[A] <> F.ValueReg[B]) then
     return false;
+  end if;
+
+  if (F.ValueFloat.Length() > 0) and ((F.ValueFloat[A] >= 0) or (F.ValueFloat[B] >= 0)) then
+    return F.ValueFloat[A] = F.ValueFloat[B];
   end if;
 
   return (F.ValueReg[A] >= 0) or (F.ValueFrame[A] = F.ValueFrame[B]);
@@ -48,6 +54,10 @@ end function;
 
 procedure Copy(F: Frame.Layout; Item: Machine.Move);
 begin
+  if F.ValueRoles[Item.Destination] = Op.RoleVector then
+    Vectors.Transfer(F, Item.Source, Item.Destination);
+    return;
+  end if;
   const Target: int64 := F.ValueReg[Item.Destination];
   if Target >= 0 then
     if Item.Source = SavedSource then
@@ -120,7 +130,12 @@ begin
       First := First + 1;
     end while;
     const Source: int64 := Pending[First].Source;
-    Frame.LoadValue(F, Encoding.Rcx, Source);
+    if F.ValueRoles[Source] = Op.RoleVector then
+      Vectors.BreakCycle(F, Source);
+    else
+      Frame.LoadValue(F, Encoding.Rcx, Source);
+    end if;
+
     for I: int64 := First to Pending.Length() - 1 do
       if not Done[I] and (Pending[I].Source <> SavedSource)
         and ((Pending[I].Source = Source) or SameLocation(F, Pending[I].Source, Source))

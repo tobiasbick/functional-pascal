@@ -8,30 +8,11 @@ uses Std.Audio.Wav.Header as Header;
 uses Std.Audio.Wav.Source as Source;
 uses Std.Interop.C as C;
 
-// Unsigned 8-bit PCM is biased. Wider samples use two's complement.
-function IntegerSample(Data: array of uint8; At: int64; Width: int64; Bias: int64): int64;
-begin
-  var Value: int64 := cast Data[At] as int64;
-  if Width = 1 then
-    return Value - 128;
-  end if;
-
-  Value := Value or ((cast Data[At + 1] as int64) shl 8);
-  if Width >= 3 then
-    Value := Value or ((cast Data[At + 2] as int64) shl 16);
-  end if;
-
-  if Width = 4 then
-    Value := Value or ((cast Data[At + 3] as int64) shl 24);
-  end if;
-
-  if Value >= Bias then
-    Value := Value - 2 * Bias;
-  end if;
-
-  return Value;
-end function;
-
+#if target.arch = 'x86_64'
+uses Std.Audio.Wav.X64 as IntegerPcm;
+#else
+uses Std.Audio.Wav.Portable as IntegerPcm;
+#endif
 // Decode Count complete frames from First in Info through ReadAt. Return complete interleaved samples.
 public function Read(
   Info: Header.Info;
@@ -47,10 +28,6 @@ begin
   const Step: int64 := Info.Stride();
   const Capacity: int64 := 65536 div Step;
   const Width: int64 := Info.Width;
-  const Bias: int64 := 1 shl (Width * 8 - 1);
-  const Factor: float64 := 1.0 / (cast Bias as float64);
-
-  // Keep the output local so that each indexed write takes constant time.
   var Output: array of float32 := array.CreateFilled(
     Count * Info.Layout.Channels,
     cast 0.0 as float32
@@ -66,9 +43,9 @@ begin
     const Data: array of uint8 := try IO.Exact(
       ReadAt, Info.Start + (First + Done) * Step, Frames * Step
     );
-    var At: int64 := 0;
-    while At < Data.Length() do
-      if Info.Floating then
+    if Info.Floating then
+      var At: int64 := 0;
+      while At < Data.Length() do
         const Bits: uint32 := cast Source.U32(Data, At) as uint32;
         const Sample: option of float32 := C.ToFloat32(cast Bits as C.Float32Bits);
         if Sample is None then
@@ -76,14 +53,13 @@ begin
         end if;
 
         Output[Next] := Sample.Unwrap();
-      else
-        const Value: int64 := IntegerSample(Data, At, Width, Bias);
-        Output[Next] := cast ((cast Value as float64) * Factor) as float32;
-      end if;
-
-      At := At + Width;
-      Next := Next + 1;
-    end while;
+        At := At + Width;
+        Next := Next + 1;
+      end while;
+    else
+      IntegerPcm.Decode(Data, Width, Next, var Output);
+      Next := Next + Frames * Info.Layout.Channels;
+    end if;
 
     Done := Done + Frames;
   end while;

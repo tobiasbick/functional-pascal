@@ -45,7 +45,8 @@ Grayscale images cannot include a palette. Images with an alpha channel cannot i
 `Limits.IsValid()` checks the settings. Each axis is limited to 16384 pixels. A file can contain at most 65536 chunks.
 The decoder checks the dimensions before multiplication. It requires `4 * width * height` bytes of output budget.
 The caller owns the input. The decoder also stores the joined compressed data, the exact expanded stream and decoder state.
-Two scratch rows use at most 262144 bytes together. The palette and alpha table use at most 1024 payload bytes.
+The two scratch rows use at most 262160 bytes together, including one zero pixel before each row.
+The palette and alpha table use at most 1024 payload bytes.
 The output limit does not include these temporary allocations.
 These bounds are independent of the renderer texture budget.
 
@@ -63,6 +64,9 @@ Require the expanded length to match the sum over all passes.
 Reverse None, Sub, Up, Average or Paeth on packed bytes with modulo-256 addition.
 Use the pixel size rounded up to whole bytes for the left neighbor.
 Reset the previous row at each pass. Use zero for neighbors outside that pass.
+On x86-64, the decoder copies unfiltered bytes and adds the previous row for `Up` in groups of 16 bytes.
+`Sub`, `Average` and `Paeth` read reconstructed bytes from the same row and keep their original order.
+The [filter comparison](../../program-structure/compiler/fpasm-benchmarks.md) measures each case separately.
 Select the left, upper or upper-left neighbor in that order for Paeth ties.
 Read packed samples from the most significant bits first. Ignore unused bits at the end of each row.
 Place each pixel at its final position in the output.
@@ -86,6 +90,7 @@ Return an image only after all checks succeed.
 - [Limits, errors and image metadata](../../../../src/fpas/std/graphics/png/model.fpas)
 - [Chunk parser](../../../../src/fpas/std/graphics/png/chunks.fpas)
 - [Row reconstruction](../../../../src/fpas/std/graphics/png/rows.fpas)
+- [Checked x86-64 filters](../../../../src/fpas/std/graphics/png/x64.fpasm) and [portable filters](../../../../src/fpas/std/graphics/png/portable.fpas)
 - [Portable decoder tests](../../../../tests/fpas/std/graphics/png.fpas)
 - [Test file builder](../../../../tests/fpas/std/graphics/png/files.fpas)
 - [Color profiles and scan orders](../../../../tests/fpas/std/graphics/png/profiles.fpas)

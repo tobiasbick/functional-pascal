@@ -51,13 +51,13 @@ begin
   return [$78, $01] + Wire[10..Wire.Length() - 9] + WordBE(B * 65536 + A);
 end function;
 
-function MakePng(Width: int64; Height: int64): array of uint8;
+function MakePng(Width: int64; Height: int64; Filter: uint8): array of uint8;
 begin
   const Stride: int64 := 1 + Width * 4;
   var Rows: array of uint8 := array.CreateFilled(Height * Stride, cast 0 as uint8);
   for Y: int64 := 0 to Height - 1 do
     const RowStart: int64 := Y * Stride;
-    Rows[RowStart] := 1; // Sub filter
+    Rows[RowStart] := Filter;
     for X: int64 := 0 to Width - 1 do
       const At: int64 := RowStart + 1 + X * 4;
       Rows[At] := cast ((X * 7 + Y * 3) mod 256) as uint8;
@@ -96,14 +96,14 @@ begin
   ).Unwrap();
 end function;
 
-function RunPng(Quick: boolean): uint64;
+function RunPng(Quick: boolean; Filter: uint8): uint64;
 begin
   const Rounds: int64 := if Quick then
     16
   else
     512
   end if;
-  const Data: array of uint8 := MakePng(64, 64);
+  const Data: array of uint8 := MakePng(64, 64, Filter);
   const Limit: Png.Limits := Png.Limits();
   var Sum: uint64 := 0;
   for I: int64 := 0 to Rounds - 1 do
@@ -137,15 +137,18 @@ end function;
 begin
   const Args: array of string := Process.Arguments();
   const Quick: boolean := '--quick' in Args;
-  const Mode: string := if 'jpeg-decode' in Args then
-    'jpeg-decode'
-  else
-    'png-decode'
-  end if;
-  const Checksum: uint64 := if Mode = 'jpeg-decode' then
+  const Checksum: uint64 := if 'jpeg-decode' in Args then
     RunJpeg(Quick)
+  elsif 'png-none' in Args then
+    RunPng(Quick, 0)
+  elsif 'png-up' in Args then
+    RunPng(Quick, 2)
+  elsif 'png-average' in Args then
+    RunPng(Quick, 3)
+  elsif 'png-paeth' in Args then
+    RunPng(Quick, 4)
   else
-    RunPng(Quick)
+    RunPng(Quick, 1)
   end if;
 
   Console.WriteLn($"checksum={Checksum}");

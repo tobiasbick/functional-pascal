@@ -179,9 +179,11 @@ public const FpnArcMake: uint64 := 146;
 public const FpnArcSplit: uint64 := 147;
 // Remove a key from a consumed dictionary, preserving insertion order.
 public const FpnDictErase: uint64 := 148;
+// Establish exclusive access to a flat array at a kernel boundary.
+public const FpnSpanWritable: uint64 := 149;
 
 // Number of runtime ABI adapters.
-public const Count: uint64 := 149;
+public const Count: uint64 := 150;
 
 // Return the native handler for a built-in host operation or the general host dispatcher.
 public function HostHandler(Id: uint64): uint64;
@@ -409,7 +411,8 @@ begin
     Entry(Name := 'fpn_arc_retire', Shape := 'va'),
     Entry(Name := 'fpn_arc_make', Shape := 'uduauauu'),
     Entry(Name := 'fpn_arc_split', Shape := 'aa'),
-    Entry(Name := 'fpn_dict_erase', Shape := 'uuu')
+    Entry(Name := 'fpn_dict_erase', Shape := 'uuu'),
+    Entry(Name := 'fpn_span_writable', Shape := 'uu')
   ];
 end function;
 

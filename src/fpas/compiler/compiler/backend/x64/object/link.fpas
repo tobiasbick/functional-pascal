@@ -186,16 +186,8 @@ begin
       if Name in ByName then
         if not Strings.StartsWith(Name, 'g:') then
           ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
-        else
-          const Prev: RoutineRef := ByName[Name];
-          const PrevFlags: int64 := ArrayList.Get(
-            Bundles, Prev.BundleIndex
-          ).Routines[Prev.RoutineIndex].Flags;
-          if ((PrevFlags and ModeReject) <> 0)
-            and ((Bundle.Routines[I].Flags and ModeReject) = 0)
-          then
-            ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-          end if;
+        elsif (Bundle.Routines[I].Flags and ModeReject) = 0 then
+          ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
         end if;
       else
         ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);

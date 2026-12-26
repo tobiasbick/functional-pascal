@@ -23,12 +23,14 @@ A cached unit can contain a subset of its routines. An empty object records that
 
 Local unit packages (`.fpunit`) and the standard-library archive (`std/std.fplib`) wrap these bundles in their `SectionCode` slice. See [unit format](unit-format.md) for the outer package and archive headers.
 
-A code bundle contains a length-prefixed `FPAS OBJ 6 <target>` header, a fingerprint, tables for names, strings, types, globals, C imports and C libraries, routine entries, and a link manifest.
+A code bundle contains a length-prefixed `FPAS OBJ 7 <target>` header, a fingerprint, tables for names, strings, types, globals, global initializer keys, owned global initializer keys, record release routine keys, C imports and C libraries, routine entries, and a framed link manifest payload.
 Each routine stores its canonical key, structural signature key, declaring unit name, capture count, callable signature type key, optional generic origin, flags, maximum tail-call argument count, entry offset, x86-64 code and relocation entries.
-The link manifest stores key-based entries for types (including layouts, release routine names, generic origins and C aggregates), globals (including initializer routine names, mutability and ownership), C libraries and C imports.
+The link manifest payload starts with a local string table and stores length-framed type entries (including layouts, release routine names, generic origins and C aggregates), globals (including initializer routine names, mutability and ownership), C libraries and C imports.
+Decoders can skip already-known type entries in constant time without parsing their bodies or decoding their strings.
 A checksum covers the bundle.
+When the outer package or archive already verified its checksum, the loader calls `DecodeTrusted` to skip a second checksum pass.
 
-The lower-level standard-library bundle format starts with a length-prefixed `FPAS STD 6 <target>` header.
+The lower-level standard-library bundle format starts with a length-prefixed `FPAS STD 7 <target>` header.
 Its index maps each unit name to a byte range. The index has its own checksum.
 The compiler reads the bundle into memory and decodes only the requested entries.
 

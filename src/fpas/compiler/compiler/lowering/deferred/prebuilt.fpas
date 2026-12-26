@@ -19,6 +19,7 @@ uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Expressions.Intrinsics.ArrayFactories as ArrayFactories;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Program as Program;
@@ -99,6 +100,12 @@ begin
   RejectHook := NoOpReject;
   HookActive := false;
 end procedure;
+
+// Return whether a dev-mode prebuilt routine lookup callback is installed.
+public function IsActive(): boolean;
+begin
+  return HookActive;
+end function;
 
 // Clear cached live-program tables between builds.
 public procedure Reset();
@@ -315,6 +322,7 @@ begin
     end if;
 
     Pos := Pos + 1;
+    const NameStart: int64 := Pos;
     while Pos < Bytes.Length() do
       const Ch: uint8 := Bytes[Pos];
       if (Ch = cast 58 as uint8) or (Ch = cast 44 as uint8) or (Ch = cast 41 as uint8) then
@@ -328,6 +336,15 @@ begin
     SyncLiveTypes();
     if Key in LiveTypesByKey then
       return LiveTypesByKey[Key];
+    end if;
+
+    const TypeName: string := DecodeSlice(Bytes, NameStart, Pos);
+    if TypeName <> '' then
+      Context.EnsureUnitByScopedName(TypeName);
+      SyncLiveTypes();
+      if Key in LiveTypesByKey then
+        return LiveTypesByKey[Key];
+      end if;
     end if;
 
     return -1;
@@ -460,6 +477,10 @@ begin
     end if;
 
     const ArgList: array of int64 := ArrayList.Finish(Args);
+    if not (TemplateKey in Generics.GenericTypes) then
+      Context.EnsureUnitByScopedName(TemplateKey);
+    end if;
+
     if not (TemplateKey in Generics.GenericTypes)
       or (Generics.GenericTypes[TemplateKey].Parameters.Length() <> ArgList.Length())
     then
@@ -615,7 +636,8 @@ begin
   end if;
 
   if not Strings.StartsWith(Name, 'g:') then
-    return -1;
+    Context.EnsureUnitByScopedName(Name);
+    return ImageRoutines.LookupSlot(Name);
   end if;
 
   if LiveGenericsIndexed < ArrayList.Length(Generics.RoutineGenericOrder) then
@@ -670,6 +692,10 @@ begin
     end if;
   end if;
 
+  if not (TemplateKey in Generics.GenericRoutineByKey) then
+    Context.EnsureUnitByScopedName(TemplateKey);
+  end if;
+
   if TemplateKey in Generics.GenericRoutineByKey then
     const TemplateIndex: int64 := Generics.GenericRoutineByKey[TemplateKey];
     const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - TemplateIndex - 1];
@@ -681,6 +707,10 @@ begin
   end if;
 
   const OwnerKey: string := SplitOwnerRecord(TemplateKey);
+  if (OwnerKey <> '') and not (OwnerKey in Generics.GenericTypes) then
+    Context.EnsureUnitByScopedName(OwnerKey);
+  end if;
+
   if (OwnerKey <> '') and (OwnerKey in Generics.GenericTypes) then
     const Owner: Generics.GenericData := Generics.GenericTypes[OwnerKey];
     if Owner.Parameters.Length() = ArgList.Length() then

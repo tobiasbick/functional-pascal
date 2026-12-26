@@ -241,7 +241,8 @@ public function NativeProgram(
   WithLocations: boolean;
   Optimize: boolean;
   GenericOrigins: dict of int64 to Program.GenericOrigin;
-  RoutineGenericOrigins: dict of int64 to Program.GenericOrigin
+  RoutineGenericOrigins: dict of int64 to Program.GenericOrigin;
+  UnitOrder: array of string
 ): Program.Module;
 begin
   if OwnerId.Length() <> 8 then
@@ -275,7 +276,8 @@ begin
     CLibraries := BuildCLibraries(),
     CImports := BuildCImports(),
     CAggregates := CLayout.CallLayouts(Strings),
-    Routines := Routines
+    Routines := Routines,
+    UnitOrder := UnitOrder
   );
 end function;
 

@@ -36,7 +36,14 @@ begin
   CheckDeclaration(Name, At);
   const Key: string := UnitSymbols.ScopedName(Name);
   Sym.StoreSymbol(Key, Entry);
-  ArrayList.Append(var Sym.Declared, Key);
+  const IsLocal: boolean := case Entry of
+    when Sym.Symbol.Binding(_, _, false, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _): true;
+    when Sym.Symbol.Binding(_, _, true, _), Sym.Symbol.Hidden, Sym.Symbol.Routine(_): false;
+  end case;
+  if IsLocal then
+    ArrayList.Append(var Sym.Declared, Key);
+  end if;
+
   if Debug.Enabled then
     case Entry of
       when Sym.Symbol.Binding(const Slot: int64, _, false, _), Sym.Symbol.Borrow(const Slot: int64, _), Sym.Symbol.Owner(const Slot: int64, _), Sym.Symbol.ResourceBorrow(const Slot: int64, _):
@@ -53,6 +60,15 @@ end function;
 public procedure Declare(Name: string; At: int64; Entry: Sym.Symbol);
 begin
   discard Install(Name, At, Entry);
+end procedure;
+
+// Install a nested routine at Name and byte At in the frame-local routine table.
+public procedure DeclareLocalRoutine(Name: string; At: int64; Slot: int64);
+begin
+  CheckDeclaration(Name, At);
+  const Key: string := UnitSymbols.ScopedName(Name);
+  Sym.StoreLocalRoutine(Key, Sym.Symbol.Routine(Slot));
+  ArrayList.Append(var Sym.Declared, Key);
 end procedure;
 
 // Install capture Cap in Register at byte At.
@@ -113,6 +129,11 @@ begin
   then
     return None;
   end if;
+
+  if (Entry.OwnerUnit > 0) and (Entry.OwnerUnit <> Context.UnitId()) then
+    Context.EnsureUnit(Entry.OwnerUnit);
+  end if;
+
   const Key: string := if Entry.OwnerUnit = Context.UnitId() then
     UnitSymbols.ScopedName(Entry.Name)
   else

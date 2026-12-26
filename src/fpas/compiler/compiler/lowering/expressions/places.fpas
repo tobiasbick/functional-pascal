@@ -44,6 +44,10 @@ begin
   const World: Model.WorkspaceSemantics := Checked.Workspace();
   const Entry: Model.Symbol := Model.SymbolAt(World, Target.Root);
   Origin.At(Position);
+  if (Entry.OwnerUnit > 0) and (Entry.OwnerUnit <> Checked.UnitId()) then
+    Checked.EnsureUnit(Entry.OwnerUnit);
+  end if;
+
   const Found: Sym.Symbol := if Entry.OwnerUnit = Checked.UnitId() then
     Bindings.Lookup(Entry.Name)
   else

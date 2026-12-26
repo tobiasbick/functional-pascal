@@ -12,6 +12,7 @@ uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Ssa.UnitSpecs as UnitSpecs;
 
 const TargetFunction: int64 := 0;
 const TargetSymbolCache: int64 := 9;
@@ -223,6 +224,9 @@ begin
       'a(p5)'
     ],
     Globals := ['Feature.Count:1:p5'],
+    GlobalInits := ['Feature.InitCount'],
+    OwnedGlobalInits := ['Feature.InitCount'],
+    ReleaseRoutines := ['Feature.ReleaseNode'],
     CImports := [ImportKey],
     CLibraries := [LibKey],
     Routines := [
@@ -342,10 +346,39 @@ begin
   const Decoded: UnitObject.Bundle := DecodedResult.Unwrap();
   Assert.Equal(Original.Digest, Decoded.Digest);
   Assert.Equal(Original.Routines.Length(), Decoded.Routines.Length());
-  Assert.Equal(Original.Manifest.Types.Length(), Decoded.Manifest.Types.Length());
-  Assert.Equal(Original.Manifest.Globals.Length(), Decoded.Manifest.Globals.Length());
-  Assert.Equal(Original.Manifest.CLibraries.Length(), Decoded.Manifest.CLibraries.Length());
-  Assert.Equal(Original.Manifest.CImports.Length(), Decoded.Manifest.CImports.Length());
+  Assert.Equal(Original.GlobalInits, Decoded.GlobalInits);
+  Assert.Equal(Original.OwnedGlobalInits, Decoded.OwnedGlobalInits);
+  Assert.Equal(Original.ReleaseRoutines, Decoded.ReleaseRoutines);
+  Assert.IsTrue(Decoded.ManifestBytes.Length() > 0);
+  const DecodedManifestResult: result of (UnitObject.LinkManifest, string) := UnitObject.ReadBundleManifest(
+    Decoded
+  );
+  Assert.IsTrue(DecodedManifestResult is Ok(_));
+  const DecodedManifest: UnitObject.LinkManifest := DecodedManifestResult.Unwrap();
+  Assert.Equal(Original.Manifest.Types.Length(), DecodedManifest.Types.Length());
+  Assert.Equal(Original.Manifest.Globals.Length(), DecodedManifest.Globals.Length());
+  Assert.Equal(Original.Manifest.CLibraries.Length(), DecodedManifest.CLibraries.Length());
+  Assert.Equal(Original.Manifest.CImports.Length(), DecodedManifest.CImports.Length());
+
+  var Skip: dict of string to uint64 := [:];
+  Skip['n3:Feature.Node'] := cast 100 as uint64;
+  var FilteredTypes: dict of string to UnitObject.ManifestType := [:];
+  var FilteredGlobals: dict of string to UnitObject.ManifestGlobal := [:];
+  var FilteredCLibs: dict of string to UnitObject.ManifestCLibrary := [:];
+  var FilteredCImports: dict of string to UnitObject.ManifestCImport := [:];
+  Assert.IsTrue(
+    UnitObject.DecodeManifestInto(
+      Decoded.ManifestBytes,
+      Skip,
+      var FilteredTypes,
+      var FilteredGlobals,
+      var FilteredCLibs,
+      var FilteredCImports
+    ) is Ok(_)
+  );
+  Assert.IsTrue(not ('n3:Feature.Node' in FilteredTypes));
+  Assert.Equal(Original.Manifest.Types.Length() - 1, FilteredTypes.Length());
+  Assert.Equal(Original.Manifest.Globals.Length(), FilteredGlobals.Length());
 
   const GenericRoutine: UnitObject.RoutineObject := Decoded.Routines[3];
   Assert.Equal('Feature', GenericRoutine.UnitName);
@@ -353,31 +386,31 @@ begin
   Assert.Equal('Feature.Id', GenericRoutine.GenericTemplate);
   Assert.Equal(['p5'], GenericRoutine.GenericArgs);
 
-  const NodeType: UnitObject.ManifestType := Decoded.Manifest.Types[0];
+  const NodeType: UnitObject.ManifestType := DecodedManifest.Types[0];
   Assert.Equal('Feature.ReleaseNode', NodeType.ReleaseName);
   Assert.IsTrue(NodeType.HasCAggregate);
   Assert.Equal(16, NodeType.CAggSize);
   Assert.Equal(8, NodeType.CAggAlign);
   Assert.IsTrue(NodeType.CAggParts = [cast 2 as uint8, cast 1 as uint8]);
 
-  const EnumType: UnitObject.ManifestType := Decoded.Manifest.Types[10];
+  const EnumType: UnitObject.ManifestType := DecodedManifest.Types[10];
   Assert.Equal(2, EnumType.Variants.Length());
   Assert.Equal(Program.SignedBits(-2), EnumType.Variants[0].Ordinal);
   Assert.Equal(['Node'], EnumType.Variants[1].FieldNames);
 
-  const SubType: UnitObject.ManifestType := Decoded.Manifest.Types[6];
+  const SubType: UnitObject.ManifestType := DecodedManifest.Types[6];
   Assert.Equal(cast 100 as uint64, SubType.High);
 
-  const CallType: UnitObject.ManifestType := Decoded.Manifest.Types[11];
+  const CallType: UnitObject.ManifestType := DecodedManifest.Types[11];
   Assert.Equal(cast 1 as uint64, CallType.FlavorOrArity);
   Assert.Equal([cast 0 as uint64, cast 1 as uint64], CallType.ParamModes);
 
-  const Glob: UnitObject.ManifestGlobal := Decoded.Manifest.Globals[0];
+  const Glob: UnitObject.ManifestGlobal := DecodedManifest.Globals[0];
   Assert.IsTrue(Glob.Mutable);
   Assert.IsTrue(Glob.Owned);
   Assert.Equal('Feature.InitCount', Glob.InitializerName);
 
-  const Imp: UnitObject.ManifestCImport := Decoded.Manifest.CImports[0];
+  const Imp: UnitObject.ManifestCImport := DecodedManifest.CImports[0];
   Assert.IsTrue(Imp.SaveError);
   Assert.Equal('demo_fn', Imp.Name);
 
@@ -502,6 +535,42 @@ begin
     ObjectLink.PrebuiltFlags(Prog, cast InitSlot as uint64)
   );
   ObjectLink.Reset();
+end procedure;
+
+@Test.Fact
+procedure RoundTripsUnitSpecsPayloadAndRejectsCorruptData();
+begin
+  Assert.IsTrue(UnitSpecs.IsGenericSpecName('g:Feature.Id(p5,)'));
+  Assert.IsTrue(UnitSpecs.IsGenericSpecName('g:Feature.Id#c12(p5,)'));
+  Assert.IsFalse(UnitSpecs.IsGenericSpecName('g:Feature#c12()'));
+  Assert.IsFalse(UnitSpecs.IsGenericSpecName('Feature.Compute'));
+
+  const Sample: UnitObject.Bundle := SampleBundle();
+  const Stamps: array of string := array.CreateFilled(Sample.Routines.Length(), 'stamp-1');
+  const Payload: UnitSpecs.Payload := UnitSpecs.Payload(
+    Bundles := [
+      UnitSpecs.StampedBundle(
+        OwnerKey := 'owner-key-1',
+        RoutineStamps := Stamps,
+        Bundle := Sample
+      )
+    ]
+  );
+  const Encoded: array of uint8 := UnitSpecs.Encode(Payload);
+  const DecodedOpt: option of UnitSpecs.Payload := UnitSpecs.Decode(Encoded, false);
+  Assert.IsTrue(DecodedOpt is Some(_));
+  const Decoded: UnitSpecs.Payload := DecodedOpt.Unwrap();
+  Assert.Equal(1, Decoded.Bundles.Length());
+  Assert.Equal('owner-key-1', Decoded.Bundles[0].OwnerKey);
+  Assert.Equal(Stamps, Decoded.Bundles[0].RoutineStamps);
+  Assert.Equal(Sample.Routines.Length(), Decoded.Bundles[0].Bundle.Routines.Length());
+
+  const TrustedOpt: option of UnitSpecs.Payload := UnitSpecs.Decode(Encoded, true);
+  Assert.IsTrue(TrustedOpt is Some(_));
+
+  var Corrupt: array of uint8 := Encoded;
+  Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor cast 1 as uint8;
+  Assert.IsTrue(UnitSpecs.Decode(Corrupt, false) is None);
 end procedure;
 
 end unit;

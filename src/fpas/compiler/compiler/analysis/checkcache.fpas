@@ -35,7 +35,7 @@ uses Compiler.Workspace.Store as Workspace;
 public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '19';
+public const PayloadVersion: string := '21';
 
 type UnitMeta = record
   public Cache: Session := Session();
@@ -47,6 +47,7 @@ type UnitMeta = record
   public Restored: boolean := false;
   public WasDirty: boolean := false;
   public GenericExport: boolean := false;
+  public PreviouslyValidated: boolean := false;
   public BodyProblemCount: int64 := 0;
   public DecodedSummary: option of Model.FlowSummary := None;
 end record;
@@ -304,8 +305,18 @@ begin
         when Some(const Header: FpUnit.PackageHeader):
           if (Header.TargetName <> Target.HostTarget())
             or (Header.CompilerDigest <> Cache.CompilerDigest)
-            or (Header.BodyDigest <> SourceDigest)
           then
+            return Miss;
+          end if;
+
+          case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
+            when Some(const SpecsBytes: array of uint8):
+              FpUnit.RememberSpecsSection(PackagePath, Cache.CompilerDigest, SpecsBytes);
+            when None:
+              null;
+          end case;
+
+          if Header.BodyDigest <> SourceDigest then
             return Miss;
           end if;
 
@@ -451,6 +462,7 @@ begin
   const IncludeSyntax: boolean := true;
   var BodyPayload: array of uint8 := [];
   var CodePayload: array of uint8 := [];
+  var SpecsPayload: array of uint8 := FpUnit.PeekSpecsSection(Destination, Cache.CompilerDigest);
   var BodyTag: string := Saved.BodyTag;
   if (Item.Checks > 0) or (BodyTag = '') then
     BodyPayload := SemanticCache.EncodeBodyPayload(
@@ -460,6 +472,28 @@ begin
       IncludeSyntax
     );
     BodyTag := PayloadTag(BodyPayload);
+    if SpecsPayload.Length() = 0 then
+      case Fs.ReadBytes(Destination) of
+        when Ok(const ExistingData: array of uint8):
+          case FpUnit.Open(ExistingData, false) of
+            when Some(const Header: FpUnit.PackageHeader):
+              if (Header.TargetName = Target.HostTarget())
+                and (Header.CompilerDigest = Cache.CompilerDigest)
+              then
+                case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
+                  when Some(const ExistingSpecs: array of uint8):
+                    SpecsPayload := ExistingSpecs;
+                  when None:
+                    null;
+                end case;
+              end if;
+            when None:
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+    end if;
   else
     case Fs.ReadBytes(Destination) of
       when Ok(const ExistingData: array of uint8):
@@ -467,21 +501,31 @@ begin
           when Some(const Header: FpUnit.PackageHeader):
             if (Header.TargetName = Target.HostTarget())
               and (Header.CompilerDigest = Cache.CompilerDigest)
-              and (Header.BodyDigest = Saved.SourceDigest)
             then
-              case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
-                when Some(const ExistingBody: array of uint8):
-                  BodyPayload := ExistingBody;
-                when None:
-                  null;
-              end case;
+              if SpecsPayload.Length() = 0 then
+                case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
+                  when Some(const ExistingSpecs: array of uint8):
+                    SpecsPayload := ExistingSpecs;
+                  when None:
+                    null;
+                end case;
+              end if;
 
-              case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
-                when Some(const ExistingCode: array of uint8):
-                  CodePayload := ExistingCode;
-                when None:
-                  null;
-              end case;
+              if Header.BodyDigest = Saved.SourceDigest then
+                case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
+                  when Some(const ExistingBody: array of uint8):
+                    BodyPayload := ExistingBody;
+                  when None:
+                    null;
+                end case;
+
+                case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
+                  when Some(const ExistingCode: array of uint8):
+                    CodePayload := ExistingCode;
+                  when None:
+                    null;
+                end case;
+              end if;
             end if;
           when None:
             null;
@@ -529,7 +573,7 @@ begin
     InterfaceDigest := InterfaceDigest,
     BodyDigest := Saved.SourceDigest,
     Imports := [],
-    Sections := [Payload, CodePayload, [], BodyPayload, []]
+    Sections := [Payload, CodePayload, [], BodyPayload, SpecsPayload]
   );
   discard Artifacts.SaveBytes(Destination, FpUnit.Encode(Package, false));
 end procedure;
@@ -552,6 +596,274 @@ begin
       return true;
     end if;
   end for;
+
+  return false;
+end function;
+
+function UsesUnitName(Heading: Pool.Header; Alias: string): string;
+begin
+  for Use: Nodes.UsesItem in Heading.UsesItems do
+    if Use.Alias = Alias then
+      return Use.UnitName;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function FirstFieldTypeNode(Tree: Pool.Pool; Field: Nodes.Node): int64;
+begin
+  var Child: int64 := Field.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Pool.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function IsPureStartupInit(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  LocalRecords: dict of string to int64;
+  NodeId: int64;
+  Depth: int64
+): boolean;
+begin
+  const File: Pool.SyntaxFile := Item.Source;
+  if (Depth > 16) or (NodeId < 0) or (NodeId >= File.Tree.Count) then
+    return false;
+  end if;
+
+  const Init: Nodes.Node := Pool.Read(File.Tree, NodeId);
+  if Init.Tag in [Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure] then
+    return true;
+  end if;
+
+  if Init.Tag in [Nodes.Kind.Group, Nodes.Kind.Member, Nodes.Kind.CastValue] then
+    return IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.NamedArg then
+    return IsPureStartupInit(State, Item, LocalRecords, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Unary then
+    return (Init.Name in ['-', '+', 'not'])
+      and IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Binary then
+    return not (Init.Name in ['/', 'div', 'mod'])
+      and IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1)
+      and IsPureStartupInit(State, Item, LocalRecords, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.ArrayValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      if not IsPureStartupInit(State, Item, LocalRecords, Child, Depth + 1) then
+        return false;
+      end if;
+
+      Child := Pool.Read(File.Tree, Child).NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if Init.Tag = Nodes.Kind.DictValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      const Pair: Nodes.Node := Pool.Read(File.Tree, Child);
+      if (Pair.Tag <> Nodes.Kind.Pair)
+        or not IsPureStartupInit(State, Item, LocalRecords, Pair.FirstChild, Depth + 1)
+        or not IsPureStartupInit(State, Item, LocalRecords, Pair.LastChild, Depth + 1)
+      then
+        return false;
+      end if;
+
+      Child := Pair.NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if (Init.Tag = Nodes.Kind.Call) and (Init.FirstChild >= 0) then
+    const Callee: Nodes.Node := Pool.Read(File.Tree, Init.FirstChild);
+    var ProvidedFields: dict of string to boolean := [:];
+    var Arg: int64 := Callee.NextSibling;
+    while Arg >= 0 do
+      const ArgNode: Nodes.Node := Pool.Read(File.Tree, Arg);
+      if (ArgNode.Tag = Nodes.Kind.NamedArg) and (ArgNode.Name <> '') then
+        ProvidedFields[ArgNode.Name] := true;
+      end if;
+
+      if not IsPureStartupInit(State, Item, LocalRecords, Arg, Depth + 1) then
+        return false;
+      end if;
+
+      Arg := ArgNode.NextSibling;
+    end while;
+
+    const ExprInfo: Model.Expression := Model.ExpressionAt(Item, NodeId);
+    if ExprInfo.SymbolId >= 0 then
+      const TargetSym: Model.Symbol := Model.SymbolAt(State, ExprInfo.SymbolId);
+      if TargetSym.Kind = Model.SymbolKind.EnumVariant then
+        return true;
+      end if;
+
+      if (TargetSym.Kind = Model.SymbolKind.TypeName)
+        and (TargetSym.TypeParameters.Length() = 0)
+        and (TargetSym.OwnerUnit >= 0)
+        and (TargetSym.OwnerUnit < State.Units.Length())
+      then
+        const OwnerUnit: Model.UnitSemantics := State.Units[TargetSym.OwnerUnit];
+        const OwnerTree: Pool.Pool := OwnerUnit.Source.Tree;
+        if (TargetSym.NodeId >= 0) and (TargetSym.NodeId < OwnerTree.Count) then
+          const RecNode: Nodes.Node := Pool.Read(OwnerTree, TargetSym.NodeId);
+          if RecNode.Tag in [Nodes.Kind.DistinctType, Nodes.Kind.TypeAlias] then
+            return true;
+          end if;
+
+          if RecNode.Tag = Nodes.Kind.RecordType then
+            var Member: int64 := RecNode.FirstChild;
+            var AllFieldsPure: boolean := true;
+            while Member >= 0 do
+              const Field: Nodes.Node := Pool.Read(OwnerTree, Member);
+              if (Field.Tag = Nodes.Kind.Field) and not (Field.Name in ProvidedFields) then
+                const TypeNode: int64 := FirstFieldTypeNode(OwnerTree, Field);
+                if TypeNode < 0 then
+                  AllFieldsPure := false;
+                  break;
+                elsif TypeNode <> Field.LastChild then
+                  if TargetSym.OwnerUnit = Item.UnitId then
+                    if not IsPureStartupInit(
+                      State, Item, LocalRecords, Field.LastChild, Depth + 1
+                    )
+                    then
+                      AllFieldsPure := false;
+                      break;
+                    end if;
+                  else
+                    const DefNode: Nodes.Node := Pool.Read(OwnerTree, Field.LastChild);
+                    const AtomDefault: boolean := DefNode.Tag in [
+                      Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure
+                    ];
+                    const EmptyContainer: boolean := (DefNode.Tag in [
+                      Nodes.Kind.ArrayValue, Nodes.Kind.DictValue
+                    ]) and (DefNode.FirstChild < 0);
+                    if not AtomDefault and not EmptyContainer then
+                      AllFieldsPure := false;
+                      break;
+                    end if;
+                  end if;
+                end if;
+              end if;
+
+              Member := Field.NextSibling;
+            end while;
+
+            if AllFieldsPure then
+              return true;
+            end if;
+          end if;
+        end if;
+      end if;
+    end if;
+
+    if Callee.Tag = Nodes.Kind.Member then
+      if (Callee.Name = 'ToUtf8Bytes') and (Callee.NextSibling < 0) then
+        return IsPureStartupInit(State, Item, LocalRecords, Callee.FirstChild, Depth + 1);
+      end if;
+
+      if (Callee.Name = 'Empty') and (Callee.FirstChild >= 0) then
+        const Recv: Nodes.Node := Pool.Read(File.Tree, Callee.FirstChild);
+        if Recv.Tag = Nodes.Kind.Name then
+          const TargetUnit: string := UsesUnitName(File.Heading, Recv.Name);
+          return ((TargetUnit = 'Std.Collections.ArrayList') and (Callee.NextSibling < 0))
+            or (TargetUnit = 'Std.Collections.LinkedHashMap');
+        end if;
+      end if;
+
+      return false;
+    end if;
+
+    if Callee.Tag = Nodes.Kind.Name then
+      if Callee.Name = 'Some' then
+        return true;
+      end if;
+
+      if Callee.Name in LocalRecords then
+        const RecNode: Nodes.Node := Pool.Read(File.Tree, LocalRecords[Callee.Name]);
+        if Pool.ChildOf(File.Tree, RecNode, Nodes.Kind.TypeParameter) >= 0 then
+          return false;
+        end if;
+
+        var Member: int64 := RecNode.FirstChild;
+        while Member >= 0 do
+          const Field: Nodes.Node := Pool.Read(File.Tree, Member);
+          if (Field.Tag = Nodes.Kind.Field) and not (Field.Name in ProvidedFields) then
+            const TypeNode: int64 := FirstFieldTypeNode(File.Tree, Field);
+            if (TypeNode < 0)
+              or ((TypeNode <> Field.LastChild)
+              and not IsPureStartupInit(State, Item, LocalRecords, Field.LastChild, Depth + 1))
+            then
+              return false;
+            end if;
+          end if;
+
+          Member := Field.NextSibling;
+        end while;
+
+        return true;
+      end if;
+    end if;
+  end if;
+
+  return false;
+end function;
+
+// Report whether any top-level global initializer in Item may have observable startup effects.
+public function UnitHasStartupGlobal(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics
+): boolean;
+begin
+  const File: Pool.SyntaxFile := Item.Source;
+  if (File.Heading.Kind <> Nodes.FileKind.UnitFile)
+    or (File.Root < 0)
+    or (File.Root >= File.Tree.Count)
+  then
+    return false;
+  end if;
+
+  var LocalRecords: dict of string to int64 := [:];
+  var Scan: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Scan >= 0) and (Scan <> File.ProgramBody) do
+    const Decl: Nodes.Node := Pool.Read(File.Tree, Scan);
+    if (Decl.Tag = Nodes.Kind.RecordType) and (Decl.Name <> '') then
+      LocalRecords[Decl.Name] := Scan;
+    end if;
+
+    Scan := Decl.NextSibling;
+  end while;
+
+  var Child: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Child >= 0) and (Child <> File.ProgramBody) do
+    const Decl: Nodes.Node := Pool.Read(File.Tree, Child);
+    Child := Decl.NextSibling;
+    if (Decl.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl])
+      and (Decl.Modifier <> 'external')
+      and not IsPureStartupInit(State, Item, LocalRecords, Decl.LastChild, 0)
+    then
+      return true;
+    end if;
+  end while;
 
   return false;
 end function;
@@ -809,8 +1121,12 @@ begin
       Driver.CheckSignatures(var State, var Item);
       Driver.CheckBody(var State, var Item);
       Item.HasParallel := UnitHasParallel(Item);
+      Item.HasStartupGlobal := UnitHasStartupGlobal(State, Item);
     end if;
 
+    const PrevValidated: boolean := Saved.FromStdBundle
+      or ((Saved.BodyTag <> '') and SemanticCache.SummaryWasValidated(Saved.SummaryBytes));
+    Item.SourceValidatedClean := PrevValidated;
     var Retained: Model.RecordData := Saved;
     Retained.SummaryBytes := [];
     if Item.Checks > 0 then
@@ -828,6 +1144,7 @@ begin
       Restored := Restored,
       WasDirty := not Restored,
       GenericExport := HasGenericExport(Item),
+      PreviouslyValidated := PrevValidated,
       BodyProblemCount := Item.Problems.Length(),
       DecodedSummary := DecodedSummary
     );
@@ -839,10 +1156,25 @@ begin
   for Id: int64 in State.UnitOrder do
     var Item: Model.UnitSemantics := State.Units[Id];
     const Meta: UnitMeta := Metas[Id];
+    var AllImportsSpecClean: boolean := true;
+    if Meta.GenericExport then
+      for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+        if Use.Alias in Item.Imports then
+          if not State.Units[Item.Imports[Use.Alias]].SpecClean then
+            AllImportsSpecClean := false;
+            break;
+          end if;
+        end if;
+      end for;
+    end if;
+
+    Item.SpecClean := Meta.Saved.FromStdBundle
+      or (Meta.Restored and Meta.PreviouslyValidated and AllImportsSpecClean);
     if not Meta.Restored or (Item.Problems.Length() > 0)
       or (Meta.Saved.SourceDigest.Length() <> FpUnit.DigestLength)
     then
       Metas[Id].WasDirty := true;
+      State.Units[Id] := Item;
       continue;
     end if;
 
@@ -863,9 +1195,16 @@ begin
               Meta.SurfaceHash,
               Sum.ExportFlowDigest
             );
+            Item.GenericDigest := SemanticCache.GenericDigest(
+              State,
+              Item,
+              Meta.Saved.SourceDigest,
+              Meta.GenericExport
+            );
             State.Units[Id] := Item;
           else
             Metas[Id].WasDirty := true;
+            State.Units[Id] := Item;
           end if;
         else
           SemanticCache.ApplySummary(var State, var Item, Sum);
@@ -873,6 +1212,7 @@ begin
         end if;
       when None:
         Metas[Id].WasDirty := true;
+        State.Units[Id] := Item;
     end case;
   end for;
 
@@ -911,6 +1251,8 @@ begin
           DirtyUnit.HasParallel := true;
         end if;
 
+        DirtyUnit.HasStartupGlobal := UnitHasStartupGlobal(State, DirtyUnit);
+
         for Cal: Model.CallableEffect in DirtyUnit.CallableTargets do
           if Cal.Bits <> 0 then
             DirtyCallableSigs[Cal.SigKey] := true;
@@ -926,16 +1268,18 @@ begin
         const Meta: UnitMeta := Metas[Id];
         if not Item.FlowValidated then
           Metas[Id].WasDirty := true;
-          Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(
-            Item,
-            Meta.Saved.SourceDigest,
-            Meta.GenericExport
-          );
+          Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
           Item.InterfaceDigest := SemanticCache.InterfaceDigest(
             State,
             Item,
             Meta.SurfaceHash,
             Item.ExportFlowDigest
+          );
+          Item.GenericDigest := SemanticCache.GenericDigest(
+            State,
+            Item,
+            Meta.Saved.SourceDigest,
+            Meta.GenericExport
           );
           Item.FlowStamp := SemanticCache.FlowStamp(
             State,
@@ -945,29 +1289,51 @@ begin
           );
           State.Units[Id] := Item;
         else
-          const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
-            State,
-            Item,
-            Meta.Saved.SourceDigest,
-            Meta.Dependencies
-          );
-          const StampMismatch: boolean := (ExpectedFlow.Length() <> FpUnit.DigestLength)
-            or (ExpectedFlow <> Item.FlowStamp);
           const IndirectMismatch: boolean := HasAnyIndirectCheckHit(Item, DirtyCallableSigs);
-          if StampMismatch or IndirectMismatch then
+          if IndirectMismatch then
             Item.FlowValidated := false;
             Item.InterfaceDigest := [];
+            Item.GenericDigest := [];
+            Item.SpecClean := false;
             Metas[Id].WasDirty := true;
             State.Units[Id] := Item;
             NewlyDirty := true;
+          elsif not AllImportsHaveInterface(State, Item) then
+            Item.InterfaceDigest := [];
+            Item.GenericDigest := [];
+            State.Units[Id] := Item;
           else
-            Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+            const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
               State,
               Item,
-              Meta.SurfaceHash,
-              Item.ExportFlowDigest
+              Meta.Saved.SourceDigest,
+              Meta.Dependencies
             );
-            State.Units[Id] := Item;
+            const StampMismatch: boolean := (ExpectedFlow.Length() <> FpUnit.DigestLength)
+              or (ExpectedFlow <> Item.FlowStamp);
+            if StampMismatch then
+              Item.FlowValidated := false;
+              Item.InterfaceDigest := [];
+              Item.GenericDigest := [];
+              Item.SpecClean := false;
+              Metas[Id].WasDirty := true;
+              State.Units[Id] := Item;
+              NewlyDirty := true;
+            else
+              Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+                State,
+                Item,
+                Meta.SurfaceHash,
+                Item.ExportFlowDigest
+              );
+              Item.GenericDigest := SemanticCache.GenericDigest(
+                State,
+                Item,
+                Meta.Saved.SourceDigest,
+                Meta.GenericExport
+              );
+              State.Units[Id] := Item;
+            end if;
           end if;
         end if;
       end for;

@@ -48,6 +48,18 @@ public type FrameState = record
   public ParallelInitializer: boolean;
 end record;
 
+// Complete expression-result and frame state saved across re-entrant global emission.
+public type ValueSnapshot = record
+  public Frame: FrameState;
+  public ResultRegister: int64;
+  public ResultType: int64;
+  public ResultBorrowed: boolean;
+  public Expected: int64;
+  public ResultLiteral: boolean;
+  public LiteralData: NumLiteral.LiteralSpec;
+  public LiteralPosition: int64;
+end record;
+
 // Reset contract, ownership and parallel-initializer state for a new frame.
 public procedure ResetFrameState();
 begin
@@ -73,6 +85,34 @@ begin
   Contracts.Resume(Saved.ContractFrame);
   Ownership.Resume(Saved.OwnershipFrame);
   InParallel := Saved.ParallelInitializer;
+end procedure;
+
+// Save both frame state and the active expression result state before re-entrant emission.
+public function SuspendAll(): ValueSnapshot;
+begin
+  return ValueSnapshot(
+    Frame := SuspendFrame(),
+    ResultRegister := ResultRegister,
+    ResultType := ResultType,
+    ResultBorrowed := ResultBorrowed,
+    Expected := Expected,
+    ResultLiteral := ResultLiteral,
+    LiteralData := LiteralData,
+    LiteralPosition := LiteralPosition
+  );
+end function;
+
+// Restore both frame state and the active expression result state from Saved.
+public procedure ResumeAll(Saved: ValueSnapshot);
+begin
+  ResumeFrame(Saved.Frame);
+  ResultRegister := Saved.ResultRegister;
+  ResultType := Saved.ResultType;
+  ResultBorrowed := Saved.ResultBorrowed;
+  Expected := Saved.Expected;
+  ResultLiteral := Saved.ResultLiteral;
+  LiteralData := Saved.LiteralData;
+  LiteralPosition := Saved.LiteralPosition;
 end procedure;
 
 // Clear the current expression result and reset compilation frame state.

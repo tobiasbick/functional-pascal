@@ -137,17 +137,21 @@ begin
     const SourceDigest: array of uint8 := Fingerprints.ContentDigest(RawBytes);
     Item.ValidationStamp := SemanticCache.ValidationStamp(State, Item, SourceDigest, Dependencies);
     Item.HasParallel := CheckCache.UnitHasParallel(Item);
-    Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(
-      Item,
-      SourceDigest,
-      CheckCache.HasGenericExport(Item)
-    );
+    Item.HasStartupGlobal := CheckCache.UnitHasStartupGlobal(State, Item);
+    Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
     Item.InterfaceDigest := SemanticCache.InterfaceDigest(
       State,
       Item,
       SurfaceHash,
       Item.ExportFlowDigest
     );
+    Item.GenericDigest := SemanticCache.GenericDigest(
+      State,
+      Item,
+      SourceDigest,
+      CheckCache.HasGenericExport(Item)
+    );
+    State.Units[Id] := Item;
     Item.FlowStamp := SemanticCache.FlowStamp(State, Item, SourceDigest, Dependencies);
     Item.FlowValidated := true;
     State.Units[Id] := Item;

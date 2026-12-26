@@ -19,6 +19,7 @@ uses Compiler.Syntax.Pool as Syntax;
 type PendingKind = enum
   Routine;
   FieldDefault;
+  GlobalInit;
 end enum;
 
 type PendingEntry = record
@@ -29,6 +30,9 @@ type PendingEntry = record
   public Slot: int64;
   public SaveError: boolean;
   public FromRuntime: boolean;
+  public Mutable: boolean := false;
+  public OwnerUnit: string := '';
+  public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
 end record;
 
 procedure UnsetRoutine(
@@ -54,6 +58,21 @@ begin
   Origin.FailAt(Item.StartByte, 'Deferred field default compiler is not initialized');
 end procedure;
 
+procedure UnsetGlobal(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Mutable: boolean;
+  Slot: int64
+);
+begin
+  discard Tree;
+  discard NodeId;
+  discard Mutable;
+  discard Slot;
+  Origin.FailAt(Item.StartByte, 'Deferred global initializer compiler is not initialized');
+end procedure;
+
 // Callback to emit a deferred non-generic routine or C import into its reserved Slot.
 public var CompileRoutine: procedure(
   Tree: Syntax.Pool;
@@ -70,6 +89,15 @@ public var CompileFieldDefault: procedure(
   Name: string;
   Slot: int64
 ) := UnsetFieldDefault;
+
+// Callback to emit a deferred global initializer into its reserved Slot.
+public var CompileGlobal: procedure(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Mutable: boolean;
+  Slot: int64
+) := UnsetGlobal;
 
 // When true, declarations emit immediately instead of deferring to the reachability worklist.
 public var EagerAll: boolean := false;
@@ -108,7 +136,10 @@ end function;
 public procedure RegisterRoutine(NodeId: int64; Qualifier: string; Slot: int64; SaveError: boolean);
 begin
   const Item: Nodes.Node := Syntax.Read(Context.Tree(), NodeId);
-  ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Qualifier + Item.Name), Slot);
+  if not (Slot in Generics.RoutineGenericOrigins) then
+    ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Qualifier + Item.Name), Slot);
+  end if;
+
   Register(
     Slot,
     PendingEntry(
@@ -118,7 +149,9 @@ begin
       Qualifier := Qualifier,
       Slot := Slot,
       SaveError := SaveError,
-      FromRuntime := Entries.FromRuntime
+      FromRuntime := Entries.FromRuntime,
+      OwnerUnit := Generics.ActiveOwnerUnit,
+      Origin := Generics.ActiveRoutineOrigin
     )
   );
 end procedure;
@@ -127,7 +160,10 @@ end procedure;
 public procedure RegisterFieldDefault(NodeId: int64; Name: string; Slot: int64);
 begin
   const Item: Nodes.Node := Syntax.Read(Context.Tree(), NodeId);
-  ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Name + '.' + Item.Name), Slot);
+  if not (Slot in Generics.RoutineGenericOrigins) then
+    ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Name + '.' + Item.Name), Slot);
+  end if;
+
   Register(
     Slot,
     PendingEntry(
@@ -137,7 +173,29 @@ begin
       Qualifier := Name,
       Slot := Slot,
       SaveError := false,
-      FromRuntime := Entries.FromRuntime
+      FromRuntime := Entries.FromRuntime,
+      OwnerUnit := Generics.ActiveOwnerUnit,
+      Origin := Generics.ActiveRoutineOrigin
+    )
+  );
+end procedure;
+
+// Defer emitting the global initializer at NodeId into reserved Slot.
+public procedure RegisterGlobal(NodeId: int64; Slot: int64; Mutable: boolean);
+begin
+  const Item: Nodes.Node := Syntax.Read(Context.Tree(), NodeId);
+  ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Item.Name), Slot);
+  Register(
+    Slot,
+    PendingEntry(
+      Kind := PendingKind.GlobalInit,
+      Source := Generics.SaveGenericSource(),
+      NodeId := NodeId,
+      Qualifier := '',
+      Slot := Slot,
+      SaveError := false,
+      FromRuntime := Entries.FromRuntime,
+      Mutable := Mutable
     )
   );
 end procedure;
@@ -179,12 +237,16 @@ begin
   const Caller: Generics.GenericSource := Generics.SaveGenericSource();
   const Scope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
   const SavedFromRuntime: boolean := Entries.FromRuntime;
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  const SavedOrigin: Generics.GenericOrigin := Generics.ActiveRoutineOrigin;
   while NextQueued < ArrayList.Length(Queue) do
     Inputs.OnPulse();
     const Entry: PendingEntry := Pending[ArrayList.Get(Queue, NextQueued)];
     NextQueued := NextQueued + 1;
     Generics.RestoreGenericSource(Entry.Source);
     Entries.FromRuntime := Entry.FromRuntime;
+    Generics.ActiveOwnerUnit := Entry.OwnerUnit;
+    Generics.ActiveRoutineOrigin := Entry.Origin;
     const Tree: Syntax.Pool := Context.Tree();
     const Item: Nodes.Node := Syntax.Read(Tree, Entry.NodeId);
     case Entry.Kind of
@@ -193,7 +255,14 @@ begin
           CompileRoutine(Tree, Item, Entry.Qualifier, Entry.Slot, Entry.SaveError);
         else
           const ScopedName: string := UnitSymbols.ScopedName(Entry.Qualifier + Item.Name);
-          case Prebuilt.TrySkipConcrete(Entry.Slot, ScopedName, Entry.FromRuntime, EagerAll) of
+          const Skipped: option of array of int64 := if Entry.Slot in
+            Generics.RoutineGenericOrigins
+          then
+            Prebuilt.TrySkipGeneric(Entry.Slot, Entry.OwnerUnit, ScopedName, 0, EagerAll)
+          else
+            Prebuilt.TrySkipConcrete(Entry.Slot, ScopedName, Entry.FromRuntime, EagerAll)
+          end if;
+          case Skipped of
             when Some(const Callees: array of int64):
               EnqueueAll(Callees);
             when None:
@@ -203,16 +272,34 @@ begin
         end if;
       when PendingKind.FieldDefault:
         const FieldName: string := UnitSymbols.ScopedName(Entry.Qualifier + '.' + Item.Name);
-        case Prebuilt.TrySkipConcrete(Entry.Slot, FieldName, Entry.FromRuntime, EagerAll) of
+        const SkippedField: option of array of int64 := if Entry.Slot in
+          Generics.RoutineGenericOrigins
+        then
+          Prebuilt.TrySkipGeneric(Entry.Slot, Entry.OwnerUnit, FieldName, 0, EagerAll)
+        else
+          Prebuilt.TrySkipConcrete(Entry.Slot, FieldName, Entry.FromRuntime, EagerAll)
+        end if;
+        case SkippedField of
           when Some(const Callees: array of int64):
             EnqueueAll(Callees);
           when None:
             Context.EnsureBody(Context.UnitId());
             CompileFieldDefault(Context.Tree(), Item, Entry.Qualifier, Entry.Slot);
         end case;
+      when PendingKind.GlobalInit:
+        const GlobalName: string := UnitSymbols.ScopedName(Item.Name);
+        case Prebuilt.TrySkipConcrete(Entry.Slot, GlobalName, Entry.FromRuntime, EagerAll) of
+          when Some(const Callees: array of int64):
+            EnqueueAll(Callees);
+          when None:
+            Context.EnsureBody(Context.UnitId());
+            CompileGlobal(Context.Tree(), Entry.NodeId, Item, Entry.Mutable, Entry.Slot);
+        end case;
     end case;
   end while;
 
+  Generics.ActiveRoutineOrigin := SavedOrigin;
+  Generics.ActiveOwnerUnit := SavedOwner;
   Entries.FromRuntime := SavedFromRuntime;
   Sym.ResumeFrameScope(Scope);
   Generics.RestoreGenericSource(Caller);

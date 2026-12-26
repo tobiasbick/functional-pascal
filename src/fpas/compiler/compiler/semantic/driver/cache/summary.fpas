@@ -39,11 +39,24 @@ begin
     end for;
 
     Wire.Flag(var Output, Item.HasParallel);
+    Wire.Flag(var Output, Item.HasStartupGlobal);
   else
     Wire.Frame(var Output, []);
   end if;
 
   return Wire.Finish(Output);
+end function;
+
+// Report whether Data begins with a valid 40-byte flow-validated stamp.
+public function HasValidatedStamp(Data: array of uint8): boolean;
+begin
+  if Data.Length() = 0 then
+    return false;
+  end if;
+
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const FlowStamp: array of uint8 := Wire.ReadFrame(var Input);
+  return Input.Valid and (FlowStamp.Length() = 40);
 end function;
 
 // Decode a unit's cached flow-validation summary without mutating Item.
@@ -147,6 +160,7 @@ begin
   end for;
 
   const HasParallel: boolean := Wire.ReadFlag(var Input);
+  const HasStartupGlobal: boolean := Wire.ReadFlag(var Input);
   if not Wire.Done(Input) then
     return None;
   end if;
@@ -160,7 +174,8 @@ begin
       ExportIndirects := ExportIndirects,
       CallableTargets := CallableTargets,
       IndirectCheckSigs := IndirectCheckSigs,
-      HasParallel := HasParallel
+      HasParallel := HasParallel,
+      HasStartupGlobal := HasStartupGlobal
     )
   );
 end function;
@@ -181,6 +196,7 @@ begin
   Item.CallableTargets := Data.CallableTargets;
   Item.IndirectCheckSigs := Data.IndirectCheckSigs;
   Item.HasParallel := Data.HasParallel;
+  Item.HasStartupGlobal := Data.HasStartupGlobal;
   for Eff: Model.SymbolEffect in Data.ExportEffects do
     if (Eff.Slot < 0) or (Eff.Slot >= Item.Symbols.Length()) then
       continue;

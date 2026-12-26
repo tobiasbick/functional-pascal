@@ -25,34 +25,76 @@ uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Ssa.UnitSpecs as UnitSpecs;
 uses Compiler.Ssa.Verify as SsaVerify;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-type Tables = record
-  public StringIds: dict of string to int64 := [:];
-  public Strings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
-  public LinkNameIds: dict of string to int64 := [:];
-  public LinkNames: ArrayList.Buffer of string := ArrayList.Empty();
-  public TypeIds: dict of string to int64 := [:];
-  public TypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
-  public GlobalIds: dict of string to int64 := [:];
-  public Globals: ArrayList.Buffer of string := ArrayList.Empty();
-  public CImportIds: dict of string to int64 := [:];
-  public CImports: ArrayList.Buffer of string := ArrayList.Empty();
-  public CLibIds: dict of string to int64 := [:];
-  public CLibraries: ArrayList.Buffer of string := ArrayList.Empty();
-  public NameCounts: dict of string to int64 := [:];
-  public RoutineNames: array of string := [];
-  public SeenTypes: dict of string to boolean := [:];
-  public ManifestTypes: ArrayList.Buffer of UnitObject.ManifestType := ArrayList.Empty();
-  public SeenGlobals: dict of string to boolean := [:];
-  public ManifestGlobals: ArrayList.Buffer of UnitObject.ManifestGlobal := ArrayList.Empty();
-  public SeenCLibs: dict of string to boolean := [:];
-  public ManifestCLibs: ArrayList.Buffer of UnitObject.ManifestCLibrary := ArrayList.Empty();
-  public SeenCImports: dict of string to boolean := [:];
-  public ManifestCImports: ArrayList.Buffer of UnitObject.ManifestCImport := ArrayList.Empty();
-end record;
+// Standalone module-private globals keep each container an independent exclusive root so
+// mutating one table never shares sibling containers through a borrowed record field.
+var BNameCounts: dict of string to int64 := [:];
+var BRoutineNames: array of string := [];
+var BTypeKeyCache: dict of uint64 to string := [:];
+var BStringIds: dict of string to int64 := [:];
+var BStrings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+var BLinkNameIds: dict of string to int64 := [:];
+var BLinkNames: ArrayList.Buffer of string := ArrayList.Empty();
+var BTypeIds: dict of string to int64 := [:];
+var BTypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+var BGlobalIds: dict of string to int64 := [:];
+var BGlobals: ArrayList.Buffer of string := ArrayList.Empty();
+var BGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
+var BOwnedGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
+var BSeenReleases: dict of string to boolean := [:];
+var BReleaseRoutines: ArrayList.Buffer of string := ArrayList.Empty();
+var BCImportIds: dict of string to int64 := [:];
+var BCImports: ArrayList.Buffer of string := ArrayList.Empty();
+var BCLibIds: dict of string to int64 := [:];
+var BCLibraries: ArrayList.Buffer of string := ArrayList.Empty();
+var BSeenTypes: dict of string to boolean := [:];
+var BManifestTypes: ArrayList.Buffer of UnitObject.ManifestType := ArrayList.Empty();
+var BSeenGlobals: dict of string to boolean := [:];
+var BManifestGlobals: ArrayList.Buffer of UnitObject.ManifestGlobal := ArrayList.Empty();
+var BSeenCLibs: dict of string to boolean := [:];
+var BManifestCLibs: ArrayList.Buffer of UnitObject.ManifestCLibrary := ArrayList.Empty();
+var BSeenCImports: dict of string to boolean := [:];
+var BManifestCImports: ArrayList.Buffer of UnitObject.ManifestCImport := ArrayList.Empty();
+
+procedure ResetUnitTables();
+begin
+  BStringIds := [:];
+  BStrings := ArrayList.Empty();
+  BLinkNameIds := [:];
+  BLinkNames := ArrayList.Empty();
+  BTypeIds := [:];
+  BTypeKeys := ArrayList.Empty();
+  BGlobalIds := [:];
+  BGlobals := ArrayList.Empty();
+  BGlobalInits := ArrayList.Empty();
+  BOwnedGlobalInits := ArrayList.Empty();
+  BSeenReleases := [:];
+  BReleaseRoutines := ArrayList.Empty();
+  BCImportIds := [:];
+  BCImports := ArrayList.Empty();
+  BCLibIds := [:];
+  BCLibraries := ArrayList.Empty();
+  BSeenTypes := [:];
+  BManifestTypes := ArrayList.Empty();
+  BSeenGlobals := [:];
+  BManifestGlobals := ArrayList.Empty();
+  BSeenCLibs := [:];
+  BManifestCLibs := ArrayList.Empty();
+  BSeenCImports := [:];
+  BManifestCImports := ArrayList.Empty();
+end procedure;
+
+procedure ResetBuilder();
+begin
+  BNameCounts := [:];
+  BRoutineNames := [];
+  BTypeKeyCache := [:];
+  ResetUnitTables();
+end procedure;
 
 function DecodeProgString(Prog: Program.Module; Index: uint64): string;
 begin
@@ -82,26 +124,21 @@ begin
   return Out;
 end function;
 
-function CollectType(
-  var State: Tables;
-  Prog: Program.Module;
-  TypeId: uint64;
-  var TypeKeyCache: dict of uint64 to string
-): string;
+function CollectType(Prog: Program.Module; TypeId: uint64): string;
 begin
-  const Key: string := UnitObject.TypeKeyCached(Prog, TypeId, var TypeKeyCache);
+  const Key: string := UnitObject.TypeKeyCached(Prog, TypeId, var BTypeKeyCache);
   if (TypeId < Program.FirstDescriptor)
     or (TypeId - Program.FirstDescriptor >= cast Prog.Types.Length() as uint64)
   then
     return Key;
   end if;
 
-  if Key in State.SeenTypes then
+  if Key in BSeenTypes then
     return Key;
   end if;
 
   // Mark before recursing so cyclic record/enum definitions terminate.
-  State.SeenTypes[Key] := true;
+  BSeenTypes[Key] := true;
   const Desc: Program.TypeDesc := Prog.Types[cast (TypeId - Program.FirstDescriptor) as int64];
   var Item: UnitObject.ManifestType := UnitObject.ManifestType(
     Key := Key,
@@ -111,10 +148,10 @@ begin
   );
   case Desc.Kind of
     when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindDistinct:
-      Item.FirstKey := CollectType(var State, Prog, Desc.First, var TypeKeyCache);
+      Item.FirstKey := CollectType(Prog, Desc.First);
     when Program.KindDictionary, Program.KindResult:
-      Item.FirstKey := CollectType(var State, Prog, Desc.First, var TypeKeyCache);
-      Item.SecondKey := CollectType(var State, Prog, Desc.Second, var TypeKeyCache);
+      Item.FirstKey := CollectType(Prog, Desc.First);
+      Item.SecondKey := CollectType(Prog, Desc.Second);
     when Program.KindSubrange:
       Item.Low := Desc.Low;
       Item.High := Desc.High;
@@ -126,18 +163,22 @@ begin
         []
       end if;
       for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
-        FieldKeys[I] := CollectType(var State, Prog, Desc.FieldTypes[I], var TypeKeyCache);
+        FieldKeys[I] := CollectType(Prog, Desc.FieldTypes[I]);
       end for;
 
       Item.FieldTypes := FieldKeys;
       if Desc.Second <> Program.Absent then
         const RelIdx: int64 := cast Desc.Second as int64;
-        if (RelIdx >= 0) and (RelIdx < State.RoutineNames.Length()) then
-          const RelName: string := State.RoutineNames[RelIdx];
-          if (RelName <> '') and (RelName in State.NameCounts)
-            and (State.NameCounts[RelName] = 1)
+        if (RelIdx >= 0) and (RelIdx < BRoutineNames.Length()) then
+          const RelName: string := BRoutineNames[RelIdx];
+          if (RelName <> '') and (RelName in BNameCounts)
+            and (BNameCounts[RelName] = 1)
           then
             Item.ReleaseName := RelName;
+            if not (RelName in BSeenReleases) then
+              BSeenReleases[RelName] := true;
+              ArrayList.Append(var BReleaseRoutines, RelName);
+            end if;
           end if;
         end if;
       end if;
@@ -156,7 +197,7 @@ begin
           []
         end if;
         for J: int64 := 0 to VarDesc.FieldTypes.Length() - 1 do
-          VarTypes[J] := CollectType(var State, Prog, VarDesc.FieldTypes[J], var TypeKeyCache);
+          VarTypes[J] := CollectType(Prog, VarDesc.FieldTypes[J]);
         end for;
 
         Variants[I] := UnitObject.ManifestVariant(
@@ -169,7 +210,7 @@ begin
 
       Item.Variants := Variants;
     when Program.KindCallable:
-      Item.FirstKey := CollectType(var State, Prog, Desc.First, var TypeKeyCache);
+      Item.FirstKey := CollectType(Prog, Desc.First);
       Item.FlavorOrArity := Desc.Second;
       var ParamKeys: array of string := if Desc.FieldTypes.Length() > 0 then
         array.CreateFilled(Desc.FieldTypes.Length(), '')
@@ -177,7 +218,7 @@ begin
         []
       end if;
       for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
-        ParamKeys[I] := CollectType(var State, Prog, Desc.FieldTypes[I], var TypeKeyCache);
+        ParamKeys[I] := CollectType(Prog, Desc.FieldTypes[I]);
       end for;
 
       Item.FieldTypes := ParamKeys;
@@ -198,9 +239,7 @@ begin
       []
     end if;
     for I: int64 := 0 to Origin.Arguments.Length() - 1 do
-      ArgKeys[I] := CollectType(
-        var State, Prog, cast Origin.Arguments[I] as uint64, var TypeKeyCache
-      );
+      ArgKeys[I] := CollectType(Prog, cast Origin.Arguments[I] as uint64);
     end for;
 
     Item.GenericArgs := ArgKeys;
@@ -227,34 +266,32 @@ begin
     Item.CAggParts := Parts;
   end if;
 
-  ArrayList.Append(var State.ManifestTypes, Item);
+  ArrayList.Append(var BManifestTypes, Item);
   return Key;
 end function;
 
-procedure CollectGlobal(
-  var State: Tables;
-  Prog: Program.Module;
-  GlobalId: uint64;
-  Owned: boolean;
-  var TypeKeyCache: dict of uint64 to string
-);
+procedure CollectGlobal(Prog: Program.Module; GlobalId: uint64; Owned: boolean);
 begin
-  const Key: string := UnitObject.GlobalKeyCached(Prog, GlobalId, var TypeKeyCache);
-  if (Key = '') or (Key in State.SeenGlobals) then
+  const Key: string := UnitObject.GlobalKeyCached(Prog, GlobalId, var BTypeKeyCache);
+  if (Key = '') or (Key in BSeenGlobals) then
     return;
   end if;
 
-  State.SeenGlobals[Key] := true;
+  BSeenGlobals[Key] := true;
   const Item: Program.Global := Prog.Globals[cast GlobalId as int64];
-  const TypeKey: string := CollectType(var State, Prog, Item.TypeId, var TypeKeyCache);
+  const TypeKey: string := CollectType(Prog, Item.TypeId);
   const InitIdx: int64 := cast Item.Initializer as int64;
-  const InitName: string := if (InitIdx >= 0) and (InitIdx < State.RoutineNames.Length()) then
-    State.RoutineNames[InitIdx]
+  const InitName: string := if (InitIdx >= 0) and (InitIdx < BRoutineNames.Length()) then
+    BRoutineNames[InitIdx]
   else
     ''
   end if;
+  if Owned and (InitName <> '') then
+    ArrayList.Append(var BOwnedGlobalInits, InitName);
+  end if;
+
   ArrayList.Append(
-    var State.ManifestGlobals,
+    var BManifestGlobals,
     UnitObject.ManifestGlobal(
       Key := Key,
       Name := DecodeProgString(Prog, Item.Name),
@@ -266,17 +303,17 @@ begin
   );
 end procedure;
 
-function CollectCLibrary(var State: Tables; Prog: Program.Module; LibId: uint64): string;
+function CollectCLibrary(Prog: Program.Module; LibId: uint64): string;
 begin
   const Key: string := UnitObject.CLibraryKey(Prog, LibId);
-  if (LibId >= cast Prog.CLibraries.Length() as uint64) or (Key in State.SeenCLibs) then
+  if (LibId >= cast Prog.CLibraries.Length() as uint64) or (Key in BSeenCLibs) then
     return Key;
   end if;
 
-  State.SeenCLibs[Key] := true;
+  BSeenCLibs[Key] := true;
   const Lib: Program.CLibrary := Prog.CLibraries[cast LibId as int64];
   ArrayList.Append(
-    var State.ManifestCLibs,
+    var BManifestCLibs,
     UnitObject.ManifestCLibrary(
       Key := Key,
       Name := DecodeProgString(Prog, Lib.Name),
@@ -287,24 +324,19 @@ begin
   return Key;
 end function;
 
-procedure CollectCImport(
-  var State: Tables;
-  Prog: Program.Module;
-  ImportId: uint64;
-  var TypeKeyCache: dict of uint64 to string
-);
+procedure CollectCImport(Prog: Program.Module; ImportId: uint64);
 begin
-  const Key: string := UnitObject.CImportKeyCached(Prog, ImportId, var TypeKeyCache);
-  if (Key = '') or (Key in State.SeenCImports) then
+  const Key: string := UnitObject.CImportKeyCached(Prog, ImportId, var BTypeKeyCache);
+  if (Key = '') or (Key in BSeenCImports) then
     return;
   end if;
 
-  State.SeenCImports[Key] := true;
+  BSeenCImports[Key] := true;
   const Row: Program.CImport := Prog.CImports[cast ImportId as int64];
-  const LibKey: string := CollectCLibrary(var State, Prog, Row.Library);
-  const SigKey: string := CollectType(var State, Prog, Row.Signature, var TypeKeyCache);
+  const LibKey: string := CollectCLibrary(Prog, Row.Library);
+  const SigKey: string := CollectType(Prog, Row.Signature);
   ArrayList.Append(
-    var State.ManifestCImports,
+    var BManifestCImports,
     UnitObject.ManifestCImport(
       Key := Key,
       LibraryKey := LibKey,
@@ -325,146 +357,136 @@ begin
   return Data;
 end function;
 
-function InternString(var State: Tables; Data: array of uint8): result of (int64, string);
+function InternString(Data: array of uint8): result of (int64, string);
 begin
   case Utf8.Decode(Data) of
     when Ok(const Key: string):
-      if Key in State.StringIds then
-        return Ok(State.StringIds[Key]);
+      if Key in BStringIds then
+        return Ok(BStringIds[Key]);
       end if;
 
-      const Id: int64 := ArrayList.Length(State.Strings);
-      State.StringIds[Key] := Id;
-      ArrayList.Append(var State.Strings, Data);
+      const Id: int64 := ArrayList.Length(BStrings);
+      BStringIds[Key] := Id;
+      ArrayList.Append(var BStrings, Data);
       return Ok(Id);
     when Error(_):
       return Error('non-UTF-8 string literal');
   end case;
 end function;
 
-function InternLinkName(var State: Tables; Name: string): int64;
+function InternLinkName(Name: string): int64;
 begin
-  if Name in State.LinkNameIds then
-    return State.LinkNameIds[Name];
+  if Name in BLinkNameIds then
+    return BLinkNameIds[Name];
   end if;
 
-  const Id: int64 := ArrayList.Length(State.LinkNames);
-  State.LinkNameIds[Name] := Id;
-  ArrayList.Append(var State.LinkNames, Name);
+  const Id: int64 := ArrayList.Length(BLinkNames);
+  BLinkNameIds[Name] := Id;
+  ArrayList.Append(var BLinkNames, Name);
   return Id;
 end function;
 
-function InternType(
-  var State: Tables;
-  Prog: Program.Module;
-  TypeId: uint64;
-  var TypeKeyCache: dict of uint64 to string
-): int64;
+function InternType(Prog: Program.Module; TypeId: uint64): int64;
 begin
-  const Key: string := CollectType(var State, Prog, TypeId, var TypeKeyCache);
-  if Key in State.TypeIds then
-    return State.TypeIds[Key];
+  const Key: string := CollectType(Prog, TypeId);
+  if Key in BTypeIds then
+    return BTypeIds[Key];
   end if;
 
-  const Id: int64 := ArrayList.Length(State.TypeKeys);
-  State.TypeIds[Key] := Id;
-  ArrayList.Append(var State.TypeKeys, Key);
+  const Id: int64 := ArrayList.Length(BTypeKeys);
+  BTypeIds[Key] := Id;
+  ArrayList.Append(var BTypeKeys, Key);
   return Id;
 end function;
 
-function InternGlobal(
-  var State: Tables;
-  Prog: Program.Module;
-  GlobalId: uint64;
-  var TypeKeyCache: dict of uint64 to string
-): option of int64;
+function InternGlobal(Prog: Program.Module; GlobalId: uint64): option of int64;
 begin
-  const Key: string := UnitObject.GlobalKeyCached(Prog, GlobalId, var TypeKeyCache);
+  const Key: string := UnitObject.GlobalKeyCached(Prog, GlobalId, var BTypeKeyCache);
   if Key = '' then
     return None;
   end if;
 
-  CollectGlobal(var State, Prog, GlobalId, false, var TypeKeyCache);
-  if Key in State.GlobalIds then
-    return Some(State.GlobalIds[Key]);
+  CollectGlobal(Prog, GlobalId, false);
+  if Key in BGlobalIds then
+    return Some(BGlobalIds[Key]);
   end if;
 
-  const Id: int64 := ArrayList.Length(State.Globals);
-  State.GlobalIds[Key] := Id;
-  ArrayList.Append(var State.Globals, Key);
+  const Id: int64 := ArrayList.Length(BGlobals);
+  BGlobalIds[Key] := Id;
+  ArrayList.Append(var BGlobals, Key);
+  const Item: Program.Global := Prog.Globals[cast GlobalId as int64];
+  const InitIdx: int64 := cast Item.Initializer as int64;
+  const InitName: string := if (InitIdx >= 0) and (InitIdx < BRoutineNames.Length()) then
+    BRoutineNames[InitIdx]
+  else
+    ''
+  end if;
+  ArrayList.Append(var BGlobalInits, InitName);
   return Some(Id);
 end function;
 
-function InternCImport(
-  var State: Tables;
-  Prog: Program.Module;
-  ImportId: uint64;
-  var TypeKeyCache: dict of uint64 to string
-): option of int64;
+function InternCImport(Prog: Program.Module; ImportId: uint64): option of int64;
 begin
-  const Key: string := UnitObject.CImportKeyCached(Prog, ImportId, var TypeKeyCache);
+  const Key: string := UnitObject.CImportKeyCached(Prog, ImportId, var BTypeKeyCache);
   if Key = '' then
     return None;
   end if;
 
-  CollectCImport(var State, Prog, ImportId, var TypeKeyCache);
-  if Key in State.CImportIds then
-    return Some(State.CImportIds[Key]);
+  CollectCImport(Prog, ImportId);
+  if Key in BCImportIds then
+    return Some(BCImportIds[Key]);
   end if;
 
-  const Id: int64 := ArrayList.Length(State.CImports);
-  State.CImportIds[Key] := Id;
-  ArrayList.Append(var State.CImports, Key);
+  const Id: int64 := ArrayList.Length(BCImports);
+  BCImportIds[Key] := Id;
+  ArrayList.Append(var BCImports, Key);
   return Some(Id);
 end function;
 
-function InternCLibrary(var State: Tables; Prog: Program.Module; LibId: uint64): int64;
+function InternCLibrary(Prog: Program.Module; LibId: uint64): int64;
 begin
-  const Key: string := CollectCLibrary(var State, Prog, LibId);
-  if Key in State.CLibIds then
-    return State.CLibIds[Key];
+  const Key: string := CollectCLibrary(Prog, LibId);
+  if Key in BCLibIds then
+    return BCLibIds[Key];
   end if;
 
-  const Id: int64 := ArrayList.Length(State.CLibraries);
-  State.CLibIds[Key] := Id;
-  ArrayList.Append(var State.CLibraries, Key);
+  const Id: int64 := ArrayList.Length(BCLibraries);
+  BCLibIds[Key] := Id;
+  ArrayList.Append(var BCLibraries, Key);
   return Id;
 end function;
 
-function BuildNames(Prog: Program.Module; var TypeKeyCache: dict of uint64 to string): Tables;
+procedure BuildNames(Prog: Program.Module);
 begin
-  var Out: Tables := Tables();
   var Names: ArrayList.Buffer of string := ArrayList.Empty();
   ArrayList.Reserve(var Names, Prog.Routines.Length());
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
+    const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var BTypeKeyCache);
     ArrayList.Append(var Names, Name);
     if Name <> '' then
-      if Name in Out.NameCounts then
-        Out.NameCounts[Name] := Out.NameCounts[Name] + 1;
+      if Name in BNameCounts then
+        BNameCounts[Name] := BNameCounts[Name] + 1;
       else
-        Out.NameCounts[Name] := 1;
+        BNameCounts[Name] := 1;
       end if;
     end if;
   end for;
 
-  Out.RoutineNames := ArrayList.Finish(Names);
-  return Out;
-end function;
+  BRoutineNames := ArrayList.Finish(Names);
+end procedure;
 
-function UniqueTarget(State: Tables; Prog: Program.Module; Target: uint64): boolean;
+function UniqueTarget(Prog: Program.Module; Target: uint64): boolean;
 begin
   if Target >= cast Prog.Routines.Length() as uint64 then
     return false;
   end if;
 
   const I: int64 := cast Target as int64;
-  const Name: string := State.RoutineNames[I];
-  return (Name <> '') and (State.NameCounts[Name] = 1);
+  const Name: string := BRoutineNames[I];
+  return (Name <> '') and (BNameCounts[Name] = 1);
 end function;
 
 function Eligible(
-  State: Tables;
   Prog: Program.Module;
   Index: uint64;
   GlobalPlacesOn: boolean;
@@ -478,8 +500,8 @@ begin
     return false;
   end if;
 
-  const Name: string := State.RoutineNames[I];
-  if (Name = '') or (State.NameCounts[Name] <> 1)
+  const Name: string := BRoutineNames[I];
+  if (Name = '') or (BNameCounts[Name] <> 1)
     or Strings.StartsWith(Name, 'g:Std.Collections.Iterators.StoreCursorState(')
     or Strings.StartsWith(Name, 'g:Std.Collections.Iterators.LoadCursorState(')
   then
@@ -533,11 +555,11 @@ begin
       elsif (Step.Kind = Op.Call) or (Step.Kind = Op.MakeClosure)
         or (Step.Kind = Op.RuntimeCallback)
       then
-        if not UniqueTarget(State, Prog, Step.Aux0) then
+        if not UniqueTarget(Prog, Step.Aux0) then
           return false;
         end if;
       elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
-        if not UniqueTarget(State, Prog, Step.Aux1) then
+        if not UniqueTarget(Prog, Step.Aux1) then
           return false;
         end if;
       elsif (Step.Kind = Op.MakeAggregate)
@@ -545,7 +567,7 @@ begin
       then
         const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
         if (Release <> cast 0 as uint64) and not UniqueTarget(
-          State, Prog, Release - cast 1 as uint64
+          Prog, Release - cast 1 as uint64
         )
         then
           return false;
@@ -587,8 +609,6 @@ end function;
 // Return Ok(Some(Obj)) when captured, Ok(None) when skipped as ineligible.
 function CaptureRoutineCached(
   CodeState: Mem.Address;
-  var State: Tables;
-  var TypeKeyCache: dict of uint64 to string;
   TailOrigins: array of uint64;
   DroppableInits: dict of int64 to boolean;
   Index: uint64;
@@ -598,7 +618,7 @@ function CaptureRoutineCached(
 begin
   const Prog: Program.Module := Code.Program();
   var RoutineFlags: int64 := 0;
-  if not Eligible(State, Prog, Index, GlobalPlacesOn, var RoutineFlags) then
+  if not Eligible(Prog, Index, GlobalPlacesOn, var RoutineFlags) then
     return Ok(None);
   end if;
 
@@ -703,39 +723,39 @@ begin
     var MappedRef: int64 := cast Ref as int64;
     case Kind of
       when Code.TargetFunction, Code.TargetCallback:
-        if not UniqueTarget(State, Prog, Ref) then
+        if not UniqueTarget(Prog, Ref) then
           return Ok(None);
         end if;
 
-        const TargetName: string := State.RoutineNames[cast Ref as int64];
-        MappedRef := InternLinkName(var State, TargetName);
+        const TargetName: string := BRoutineNames[cast Ref as int64];
+        MappedRef := InternLinkName(TargetName);
       when Code.TargetString:
         if Ref >= cast Prog.Strings.Length() as uint64 then
           return Ok(None);
         end if;
 
-        MappedRef := try InternString(var State, Prog.Strings[cast Ref as int64]);
+        MappedRef := try InternString(Prog.Strings[cast Ref as int64]);
       when Code.TargetTypeSelector:
         const LocalType: uint64 := (Ref div cast 8 as uint64) + Program.FirstDescriptor;
-        MappedRef := InternType(var State, Prog, LocalType, var TypeKeyCache);
+        MappedRef := InternType(Prog, LocalType);
       when Code.TargetTypeId32:
-        MappedRef := InternType(var State, Prog, Ref, var TypeKeyCache);
+        MappedRef := InternType(Prog, Ref);
       when Code.TargetGlobalData:
-        case InternGlobal(var State, Prog, Ref, var TypeKeyCache) of
+        case InternGlobal(Prog, Ref) of
           when Some(const GlobalRef: int64):
             MappedRef := GlobalRef;
           when None:
             return Ok(None);
         end case;
       when Code.TargetSymbolCache:
-        case InternCImport(var State, Prog, Ref, var TypeKeyCache) of
+        case InternCImport(Prog, Ref) of
           when Some(const ImportRef: int64):
             MappedRef := ImportRef;
           when None:
             return Ok(None);
         end case;
       when Code.TargetCLibrary:
-        MappedRef := InternCLibrary(var State, Prog, Ref);
+        MappedRef := InternCLibrary(Prog, Ref);
       when Code.TargetData, Code.TargetImport, Code.TargetTrap, Code.TargetTypeTable, Code.TargetRuntimeData, Code.TargetExecutionCells:
         null;
       else
@@ -749,7 +769,7 @@ begin
 
   const EntryOffset: uint64 := Code.Slot(CodeState, Code.FunctionOffsets, Index);
   const Routine: Program.Routine := Prog.Routines[cast Index as int64];
-  const SignatureKey: string := CollectType(var State, Prog, Routine.Signature, var TypeKeyCache);
+  const SignatureKey: string := CollectType(Prog, Routine.Signature);
   var GenericTemplate: string := '';
   var GenericArgs: array of string := [];
   const SignedIndex: int64 := cast Index as int64;
@@ -759,9 +779,7 @@ begin
     if Origin.Arguments.Length() > 0 then
       GenericArgs := array.CreateFilled(Origin.Arguments.Length(), '');
       for G: int64 := 0 to Origin.Arguments.Length() - 1 do
-        GenericArgs[G] := CollectType(
-          var State, Prog, cast Origin.Arguments[G] as uint64, var TypeKeyCache
-        );
+        GenericArgs[G] := CollectType(Prog, cast Origin.Arguments[G] as uint64);
       end for;
     end if;
   end if;
@@ -769,8 +787,8 @@ begin
   return Ok(
     Some(
       UnitObject.RoutineObject(
-        Name := State.RoutineNames[SignedIndex],
-        SigKey := UnitObject.SignatureKeyCached(Prog, Index, var TypeKeyCache),
+        Name := BRoutineNames[SignedIndex],
+        SigKey := UnitObject.SignatureKeyCached(Prog, Index, var BTypeKeyCache),
         UnitName := Routine.ObjectUnit,
         Captures := Routine.Captures,
         SignatureKey := SignatureKey,
@@ -841,13 +859,13 @@ begin
   Code.Put(CodeState, Code.ParallelFlag, cast 1 as uint64);
   Code.Put(CodeState, Code.GlobalPlaces, cast 1 as uint64);
 
+  ResetBuilder();
   var PrefixMap: dict of string to int64 := [:];
   for I: int64 := 0 to Prefixes.Length() - 1 do
     PrefixMap[Prefixes[I]] := I;
   end for;
 
-  var TypeKeyCache: dict of uint64 to string := [:];
-  const SharedNames: Tables := BuildNames(Prog, var TypeKeyCache);
+  BuildNames(Prog);
   const TailOrigins: array of uint64 := array.Generate(
     Prog.Routines.Length(), function(At: int64): uint64 begin
       return cast At as uint64;
@@ -859,31 +877,43 @@ begin
       DroppableInits[cast GlobalItem.Initializer as int64] := true;
     end if;
   end for;
-  var Buckets: array of Tables := array.CreateFilled(Prefixes.Length(), Tables());
-  var RoutineBuckets: array of ArrayList.Buffer of UnitObject.RoutineObject := array.CreateFilled(
-    Prefixes.Length(), ArrayList.Empty()
-  );
-  for I: int64 := 0 to Prefixes.Length() - 1 do
-    Buckets[I] := Tables(
-      NameCounts := SharedNames.NameCounts,
-      RoutineNames := SharedNames.RoutineNames
-    );
-  end for;
 
-  for G: int64 := 0 to Prog.Globals.Length() - 1 do
+  const PrefixCount: int64 := Prefixes.Length();
+  const GlobalCount: int64 := Prog.Globals.Length();
+  var GlobalHead: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var GlobalTail: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var GlobalNext: array of int64 := if GlobalCount > 0 then
+    array.CreateFilled(GlobalCount, -1)
+  else
+    []
+  end if;
+  for G: int64 := 0 to GlobalCount - 1 do
     const InitIdx: int64 := cast Prog.Globals[G].Initializer as int64;
     if (InitIdx >= 0) and (InitIdx < Prog.Routines.Length()) then
       const Owner: string := Prog.Routines[InitIdx].ObjectUnit;
       if (Owner <> '') and (Owner in PrefixMap) then
-        CollectGlobal(
-          var Buckets[PrefixMap[Owner]], Prog, cast G as uint64, true, var TypeKeyCache
-        );
+        const Bucket: int64 := PrefixMap[Owner];
+        if GlobalHead[Bucket] < 0 then
+          GlobalHead[Bucket] := G;
+        else
+          GlobalNext[GlobalTail[Bucket]] := G;
+        end if;
+
+        GlobalTail[Bucket] := G;
       end if;
     end if;
   end for;
 
-  for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    if Prog.Routines[I].Prebuilt then
+  const RoutineCount: int64 := Prog.Routines.Length();
+  var RoutineHead: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var RoutineTail: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var RoutineNext: array of int64 := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, -1)
+  else
+    []
+  end if;
+  for I: int64 := 0 to RoutineCount - 1 do
+    if Prog.Routines[I].Prebuilt or Prog.Routines[I].Omitted or Prog.Routines[I].Runtime then
       continue;
     end if;
 
@@ -893,45 +923,329 @@ begin
     end if;
 
     const Bucket: int64 := PrefixMap[Owner];
-    const Captured: result of (option of UnitObject.RoutineObject, string) := CaptureRoutineCached(
-      CodeState, var Buckets[Bucket], var TypeKeyCache, TailOrigins, DroppableInits,
-      cast I as uint64, GlobalPlacesOn, ProgramParallel
-    );
-    case Captured of
-      when Ok(Some(const Obj: UnitObject.RoutineObject)):
-        ArrayList.Append(var RoutineBuckets[Bucket], Obj);
-      when Ok(None):
-        null;
-      when Error(const Reason: string):
-        Code.Release(CodeState);
-        return Error(Reason);
-    end case;
+    if RoutineHead[Bucket] < 0 then
+      RoutineHead[Bucket] := I;
+    else
+      RoutineNext[RoutineTail[Bucket]] := I;
+    end if;
+
+    RoutineTail[Bucket] := I;
   end for;
 
-  Code.Release(CodeState);
   var Results: ArrayList.Buffer of UnitObject.Bundle := ArrayList.Empty();
-  for I: int64 := 0 to Prefixes.Length() - 1 do
+  ArrayList.Reserve(var Results, PrefixCount);
+  for I: int64 := 0 to PrefixCount - 1 do
+    ResetUnitTables();
+    var G: int64 := GlobalHead[I];
+    while G >= 0 do
+      CollectGlobal(Prog, cast G as uint64, true);
+      G := GlobalNext[G];
+    end while;
+
+    var UnitRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+    var RoutineIdx: int64 := RoutineHead[I];
+    while RoutineIdx >= 0 do
+      const Captured: result of (option of UnitObject.RoutineObject, string) := CaptureRoutineCached(
+        CodeState, TailOrigins, DroppableInits,
+        cast RoutineIdx as uint64, GlobalPlacesOn, ProgramParallel
+      );
+      case Captured of
+        when Ok(Some(const Obj: UnitObject.RoutineObject)):
+          ArrayList.Append(var UnitRoutines, Obj);
+        when Ok(None):
+          null;
+        when Error(const Reason: string):
+          Code.Release(CodeState);
+          ResetBuilder();
+          return Error(Reason);
+      end case;
+
+      RoutineIdx := RoutineNext[RoutineIdx];
+    end while;
+
     ArrayList.Append(
       var Results,
       UnitObject.Bundle(
         Digest := Digests[I],
-        Strings := ArrayList.Finish(Buckets[I].Strings),
-        Names := ArrayList.Finish(Buckets[I].LinkNames),
-        TypeKeys := ArrayList.Finish(Buckets[I].TypeKeys),
-        Globals := ArrayList.Finish(Buckets[I].Globals),
-        CImports := ArrayList.Finish(Buckets[I].CImports),
-        CLibraries := ArrayList.Finish(Buckets[I].CLibraries),
-        Routines := ArrayList.Finish(RoutineBuckets[I]),
+        Strings := ArrayList.Finish(BStrings),
+        Names := ArrayList.Finish(BLinkNames),
+        TypeKeys := ArrayList.Finish(BTypeKeys),
+        Globals := ArrayList.Finish(BGlobals),
+        GlobalInits := ArrayList.Finish(BGlobalInits),
+        OwnedGlobalInits := ArrayList.Finish(BOwnedGlobalInits),
+        ReleaseRoutines := ArrayList.Finish(BReleaseRoutines),
+        CImports := ArrayList.Finish(BCImports),
+        CLibraries := ArrayList.Finish(BCLibraries),
+        Routines := ArrayList.Finish(UnitRoutines),
         Manifest := UnitObject.LinkManifest(
-          Types := ArrayList.Finish(Buckets[I].ManifestTypes),
-          Globals := ArrayList.Finish(Buckets[I].ManifestGlobals),
-          CLibraries := ArrayList.Finish(Buckets[I].ManifestCLibs),
-          CImports := ArrayList.Finish(Buckets[I].ManifestCImports)
+          Types := ArrayList.Finish(BManifestTypes),
+          Globals := ArrayList.Finish(BManifestGlobals),
+          CLibraries := ArrayList.Finish(BManifestCLibs),
+          CImports := ArrayList.Finish(BManifestCImports)
         )
       )
     );
   end for;
 
+  Code.Release(CodeState);
+  ResetBuilder();
+  return Ok(ArrayList.Finish(Results));
+end function;
+
+// Separate concrete and generic specialization bundles built for one source unit.
+public type SplitUnitBundles = record
+  // Relocatable concrete routines and owned globals for SectionCode.
+  public Concrete: UnitObject.Bundle := UnitObject.Bundle();
+  // Relocatable generic specialization routines for SectionSpecs.
+  public Specs: UnitObject.Bundle := UnitObject.Bundle();
+end record;
+
+// Build relocatable object bundles for all Prefixes in one shared setup pass, splitting
+// concrete routines (when ConcreteDigests[I] <> '') from generic specializations (for SectionSpecs).
+public function BuildManySplit(
+  Prog: Program.Module;
+  Prefixes: array of string;
+  ConcreteDigests: array of string;
+  ForceParallel: boolean
+): result of (array of SplitUnitBundles, string);
+requires Prefixes.Length() = ConcreteDigests.Length();
+begin
+  if Prefixes.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  const CodeState: Mem.Address := Code.Create(Prog);
+  if (CodeState = Mem.NullAddress) or Code.HasFailed(CodeState) then
+    Code.Release(CodeState);
+    return Error('cannot allocate unit-object code state');
+  end if;
+
+  const BindFailure: string := Bindings.SelectRuntime(CodeState);
+  if BindFailure <> '' then
+    Code.Release(CodeState);
+    return Error(BindFailure);
+  end if;
+
+  const GlobalPlacesOn: boolean := true;
+  const ProgramParallel: boolean := ForceParallel or ProgramHasParallel(Prog);
+  Code.Put(CodeState, Code.ParallelFlag, cast 1 as uint64);
+  Code.Put(CodeState, Code.GlobalPlaces, cast 1 as uint64);
+
+  ResetBuilder();
+  var PrefixMap: dict of string to int64 := [:];
+  for I: int64 := 0 to Prefixes.Length() - 1 do
+    PrefixMap[Prefixes[I]] := I;
+  end for;
+
+  BuildNames(Prog);
+  const TailOrigins: array of uint64 := array.Generate(
+    Prog.Routines.Length(), function(At: int64): uint64 begin
+      return cast At as uint64;
+    end function
+  );
+  var DroppableInits: dict of int64 to boolean := [:];
+  for GlobalItem: Program.Global in Prog.Globals do
+    if IsDroppableInit(Prog, GlobalItem) then
+      DroppableInits[cast GlobalItem.Initializer as int64] := true;
+    end if;
+  end for;
+
+  const PrefixCount: int64 := Prefixes.Length();
+  const GlobalCount: int64 := Prog.Globals.Length();
+  var GlobalHead: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var GlobalTail: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var GlobalNext: array of int64 := if GlobalCount > 0 then
+    array.CreateFilled(GlobalCount, -1)
+  else
+    []
+  end if;
+  for G: int64 := 0 to GlobalCount - 1 do
+    const InitIdx: int64 := cast Prog.Globals[G].Initializer as int64;
+    if (InitIdx >= 0) and (InitIdx < Prog.Routines.Length()) then
+      const Owner: string := Prog.Routines[InitIdx].ObjectUnit;
+      if (Owner <> '') and (Owner in PrefixMap) then
+        const Bucket: int64 := PrefixMap[Owner];
+        if ConcreteDigests[Bucket] <> '' then
+          if GlobalHead[Bucket] < 0 then
+            GlobalHead[Bucket] := G;
+          else
+            GlobalNext[GlobalTail[Bucket]] := G;
+          end if;
+
+          GlobalTail[Bucket] := G;
+        end if;
+      end if;
+    end if;
+  end for;
+
+  const RoutineCount: int64 := Prog.Routines.Length();
+  var ConcreteHead: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var ConcreteTail: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var ConcreteNext: array of int64 := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, -1)
+  else
+    []
+  end if;
+  var SpecHead: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var SpecTail: array of int64 := array.CreateFilled(PrefixCount, -1);
+  var SpecNext: array of int64 := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, -1)
+  else
+    []
+  end if;
+  const HasProgramBucket: boolean := '$program' in PrefixMap;
+  const ProgramBucket: int64 := if HasProgramBucket then
+    PrefixMap['$program']
+  else
+    -1
+  end if;
+  for I: int64 := 0 to RoutineCount - 1 do
+    if Prog.Routines[I].Prebuilt or Prog.Routines[I].Omitted or Prog.Routines[I].Runtime then
+      continue;
+    end if;
+
+    const Owner: string := Prog.Routines[I].ObjectUnit;
+    const IsSpec: boolean := UnitSpecs.IsGenericSpecName(BRoutineNames[I]);
+    if IsSpec then
+      const Bucket: int64 := if (Owner <> '') and (Owner in PrefixMap) then
+        PrefixMap[Owner]
+      elsif HasProgramBucket then
+        ProgramBucket
+      else
+        -1
+      end if;
+      if Bucket >= 0 then
+        if SpecHead[Bucket] < 0 then
+          SpecHead[Bucket] := I;
+        else
+          SpecNext[SpecTail[Bucket]] := I;
+        end if;
+
+        SpecTail[Bucket] := I;
+      end if;
+    elsif (Owner <> '') and (Owner in PrefixMap) then
+      const Bucket: int64 := PrefixMap[Owner];
+      if ConcreteDigests[Bucket] <> '' then
+        if ConcreteHead[Bucket] < 0 then
+          ConcreteHead[Bucket] := I;
+        else
+          ConcreteNext[ConcreteTail[Bucket]] := I;
+        end if;
+
+        ConcreteTail[Bucket] := I;
+      end if;
+    end if;
+  end for;
+
+  var Results: ArrayList.Buffer of SplitUnitBundles := ArrayList.Empty();
+  ArrayList.Reserve(var Results, PrefixCount);
+  for I: int64 := 0 to PrefixCount - 1 do
+    var ConcreteBundle: UnitObject.Bundle := UnitObject.Bundle();
+    if ConcreteDigests[I] <> '' then
+      ResetUnitTables();
+      var G: int64 := GlobalHead[I];
+      while G >= 0 do
+        CollectGlobal(Prog, cast G as uint64, true);
+        G := GlobalNext[G];
+      end while;
+
+      var UnitRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+      var RoutineIdx: int64 := ConcreteHead[I];
+      while RoutineIdx >= 0 do
+        const Captured: result of (option of UnitObject.RoutineObject, string) := CaptureRoutineCached(
+          CodeState, TailOrigins, DroppableInits,
+          cast RoutineIdx as uint64, GlobalPlacesOn, ProgramParallel
+        );
+        case Captured of
+          when Ok(Some(const Obj: UnitObject.RoutineObject)):
+            ArrayList.Append(var UnitRoutines, Obj);
+          when Ok(None):
+            null;
+          when Error(const Reason: string):
+            Code.Release(CodeState);
+            ResetBuilder();
+            return Error(Reason);
+        end case;
+
+        RoutineIdx := ConcreteNext[RoutineIdx];
+      end while;
+
+      ConcreteBundle := UnitObject.Bundle(
+        Digest := ConcreteDigests[I],
+        Strings := ArrayList.Finish(BStrings),
+        Names := ArrayList.Finish(BLinkNames),
+        TypeKeys := ArrayList.Finish(BTypeKeys),
+        Globals := ArrayList.Finish(BGlobals),
+        GlobalInits := ArrayList.Finish(BGlobalInits),
+        OwnedGlobalInits := ArrayList.Finish(BOwnedGlobalInits),
+        ReleaseRoutines := ArrayList.Finish(BReleaseRoutines),
+        CImports := ArrayList.Finish(BCImports),
+        CLibraries := ArrayList.Finish(BCLibraries),
+        Routines := ArrayList.Finish(UnitRoutines),
+        Manifest := UnitObject.LinkManifest(
+          Types := ArrayList.Finish(BManifestTypes),
+          Globals := ArrayList.Finish(BManifestGlobals),
+          CLibraries := ArrayList.Finish(BManifestCLibs),
+          CImports := ArrayList.Finish(BManifestCImports)
+        )
+      );
+    end if;
+
+    var SpecsBundle: UnitObject.Bundle := UnitObject.Bundle();
+    if SpecHead[I] >= 0 then
+      ResetUnitTables();
+      var SpecRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+      var RoutineIdx: int64 := SpecHead[I];
+      while RoutineIdx >= 0 do
+        const Captured: result of (option of UnitObject.RoutineObject, string) := CaptureRoutineCached(
+          CodeState, TailOrigins, DroppableInits,
+          cast RoutineIdx as uint64, GlobalPlacesOn, ProgramParallel
+        );
+        case Captured of
+          when Ok(Some(const Obj: UnitObject.RoutineObject)):
+            ArrayList.Append(var SpecRoutines, Obj);
+          when Ok(None):
+            null;
+          when Error(const Reason: string):
+            Code.Release(CodeState);
+            ResetBuilder();
+            return Error(Reason);
+        end case;
+
+        RoutineIdx := SpecNext[RoutineIdx];
+      end while;
+
+      if ArrayList.Length(SpecRoutines) > 0 then
+        SpecsBundle := UnitObject.Bundle(
+          Digest := 'specs',
+          Strings := ArrayList.Finish(BStrings),
+          Names := ArrayList.Finish(BLinkNames),
+          TypeKeys := ArrayList.Finish(BTypeKeys),
+          Globals := ArrayList.Finish(BGlobals),
+          GlobalInits := ArrayList.Finish(BGlobalInits),
+          OwnedGlobalInits := ArrayList.Finish(BOwnedGlobalInits),
+          ReleaseRoutines := ArrayList.Finish(BReleaseRoutines),
+          CImports := ArrayList.Finish(BCImports),
+          CLibraries := ArrayList.Finish(BCLibraries),
+          Routines := ArrayList.Finish(SpecRoutines),
+          Manifest := UnitObject.LinkManifest(
+            Types := ArrayList.Finish(BManifestTypes),
+            Globals := ArrayList.Finish(BManifestGlobals),
+            CLibraries := ArrayList.Finish(BManifestCLibs),
+            CImports := ArrayList.Finish(BManifestCImports)
+          )
+        );
+      end if;
+    end if;
+
+    ArrayList.Append(
+      var Results,
+      SplitUnitBundles(Concrete := ConcreteBundle, Specs := SpecsBundle)
+    );
+  end for;
+
+  Code.Release(CodeState);
+  ResetBuilder();
   return Ok(ArrayList.Finish(Results));
 end function;
 

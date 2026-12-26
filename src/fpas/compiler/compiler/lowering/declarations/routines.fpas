@@ -127,7 +127,7 @@ begin
       Generics.GenericRoutines[Index] := Generics.GenericRoutines[Index] with
         IsNested := true;
       end with;
-      Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Routine(Slot));
+      Bindings.DeclareLocalRoutine(Item.Name, Item.NameStart, Slot);
       GenericSlots := GenericSlots + [Index];
       GenericNodes := GenericNodes + [NodeId];
       GenericStarts := GenericStarts + [Item.StartByte];
@@ -163,7 +163,7 @@ begin
       ImageRoutines.SetObjectUnit([Slot], Generics.ActiveOwnerUnit, 0);
     end if;
 
-    Bindings.Declare(Heading.Name, Heading.Start, Sym.Symbol.Routine(Slot));
+    Bindings.DeclareLocalRoutine(Heading.Name, Heading.Start, Slot);
     RoutineSymbols.RecordRoutine(
       Slot,
       Heading.ResultType,

@@ -15,6 +15,23 @@ var ActiveTree: Syntax.Pool := Syntax.Pool();
 var ActiveExpressions: array of array of Model.Expression := [];
 var ActiveExpressionsFlushed: boolean := false;
 
+procedure NoOpEnsureUnit(Id: int64);
+begin
+  discard Id;
+end procedure;
+
+procedure NoOpEnsureUnitKey(Key: string);
+begin
+  discard Key;
+end procedure;
+
+// Callback invoked to register declarations for checked unit Id on demand.
+public var EnsureUnitHook: procedure(Id: int64) := NoOpEnsureUnit;
+// Callback invoked to register declarations for a unit identified by its image key.
+public var EnsureUnitByKeyHook: procedure(Key: string) := NoOpEnsureUnitKey;
+// Callback invoked to register declarations for the unit owning a scoped symbol name.
+public var EnsureUnitByScopedNameHook: procedure(ScopedName: string) := NoOpEnsureUnitKey;
+
 // Return the image key of Source in World. Distinguish units that share a source name.
 public function UnitKey(World: Model.WorkspaceSemantics; Source: Model.UnitSemantics): string;
 begin
@@ -41,6 +58,27 @@ begin
   ActiveTree := Syntax.Pool();
   ActiveExpressions := [];
   ActiveExpressionsFlushed := false;
+  EnsureUnitHook := NoOpEnsureUnit;
+  EnsureUnitByKeyHook := NoOpEnsureUnitKey;
+  EnsureUnitByScopedNameHook := NoOpEnsureUnitKey;
+end procedure;
+
+// Register declarations for checked unit Id if lazy unit lowering deferred it.
+public procedure EnsureUnit(Id: int64);
+begin
+  EnsureUnitHook(Id);
+end procedure;
+
+// Register declarations for the unit with image key Key if lazy unit lowering deferred it.
+public procedure EnsureUnitByKey(Key: string);
+begin
+  EnsureUnitByKeyHook(Key);
+end procedure;
+
+// Register declarations for the unit owning ScopedName if lazy unit lowering deferred it.
+public procedure EnsureUnitByScopedName(ScopedName: string);
+begin
+  EnsureUnitByScopedNameHook(ScopedName);
 end procedure;
 
 // Return the checked workspace of the active native target.

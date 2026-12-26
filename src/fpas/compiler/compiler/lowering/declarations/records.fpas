@@ -184,6 +184,7 @@ begin
         Signature.ParamTypes,
         Signature.ParamModes
       );
+      ImageRoutines.RecordSlotName(UnitSymbols.ScopedName(Name + '.' + Signature.Name), Index);
       Slots := Slots + [Index];
     else
       const Member: string := Item.Name;

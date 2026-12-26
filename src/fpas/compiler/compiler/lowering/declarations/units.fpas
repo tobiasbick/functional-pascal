@@ -2,10 +2,15 @@
 
 unit Compiler.Lowering.Declarations.Units;
 
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines.Entries as Entries;
 uses Compiler.Lowering.Declarations as Declarations;
 uses Compiler.Lowering.Deferred as Deferred;
+uses Compiler.Lowering.Deferred.Prebuilt as Prebuilt;
 uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Semantic.Model as Model;
@@ -13,6 +18,22 @@ uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
+
+var LazyMode: boolean := false;
+var UnitCompiled: array of boolean := [];
+var UnitByKey: dict of string to int64 := [:];
+var TotalUnits: int64 := 0;
+var CompiledUnits: int64 := 0;
+
+// Reset lazy unit-emission tracking before starting a new compilation.
+public procedure Reset();
+begin
+  LazyMode := false;
+  UnitCompiled := [];
+  UnitByKey := [:];
+  TotalUnits := 0;
+  CompiledUnits := 0;
+end procedure;
 
 function IntrinsicTag(Name: string): int64;
 begin
@@ -112,41 +133,344 @@ begin
   return Context.Workspace().UnitOrder;
 end function;
 
-// Emit dependencies first. Retain checked bodies for templates and deferred declarations.
-public procedure Emit();
+function CanUseLazyUnits(World: Model.WorkspaceSemantics): boolean;
 begin
-  const Total: int64 := UnitCount();
-  const Order: array of int64 := UnitOrder();
-  var Position: int64 := 0;
-  for Id: int64 in Order do
-    const Source: Model.UnitSemantics := Context.Workspace().Units[Id];
-    const File: Pool.SyntaxFile := Source.Source;
-    if File.Heading.Kind <> Nodes.FileKind.UnitFile then
+  if not Prebuilt.IsActive() or Deferred.EagerAll or Debug.Enabled
+    or (World.RuntimeSource <> '') or (World.Units.Length() = 0)
+    or (World.Units[0].Source.Heading.Kind <> Nodes.FileKind.ProgramFile)
+  then
+    return false;
+  end if;
+
+  for Source: Model.UnitSemantics in World.Units do
+    const UnitName: string := Source.Source.Heading.Name;
+    if (UnitName = 'Std.Interop.C') or (UnitName = 'Std.Reflection') then
       continue;
     end if;
 
-    Position := Position + 1;
-    Inputs.OnActivity('phase.started', 'Lower', File.Document.Path, Position, Total);
-    const Saved: UnitSymbols.UnitContext := UnitSymbols.EnterUnit(
-      Context.UnitKey(Context.Workspace(), Source),
-      Source.Project
-    );
-    Context.UseUnit(Source.UnitId);
-    Origin.Use(File.Document);
-    BindUses(Context.Workspace(), Source);
-    const RuntimeSource: string := Context.Workspace().RuntimeSource;
-    Entries.FromRuntime := (RuntimeSource <> '') and (RuntimeSource in
-      Source.ProjectOwners);
-    const Types: int64 := Generics.GenericTypes.Length();
-    const Routines: int64 := Generics.GenericRoutines.Length();
-    const DeferredBefore: int64 := Deferred.Count();
-    Declarations.CompileDeclarations(Source);
-    Entries.FromRuntime := false;
-    UnitSymbols.LeaveUnit(Saved);
-    if (Types = Generics.GenericTypes.Length()) and (Routines =
-      Generics.GenericRoutines.Length()) and (DeferredBefore = Deferred.Count())
+    for Use: Nodes.UsesItem in Source.Source.Heading.UsesItems do
+      if (Use.UnitName = 'Std.Reflection') or (Use.UnitName = 'Std.Reflection.Native') then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function UsesUnitName(Heading: Pool.Header; Alias: string): string;
+begin
+  for Use: Nodes.UsesItem in Heading.UsesItems do
+    if Use.Alias = Alias then
+      return Use.UnitName;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function FirstFieldTypeNode(Tree: Pool.Pool; Field: Nodes.Node): int64;
+begin
+  var Child: int64 := Field.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Pool.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function IsTrivialGlobalInit(
+  File: Pool.SyntaxFile;
+  LocalRecords: dict of string to int64;
+  NodeId: int64;
+  Depth: int64
+): boolean;
+begin
+  if (Depth > 16) or (NodeId < 0) or (NodeId >= File.Tree.Count) then
+    return false;
+  end if;
+
+  const Init: Nodes.Node := Pool.Read(File.Tree, NodeId);
+  if Init.Tag in [Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure] then
+    return true;
+  end if;
+
+  if Init.Tag in [Nodes.Kind.Group, Nodes.Kind.Member, Nodes.Kind.CastValue] then
+    return IsTrivialGlobalInit(File, LocalRecords, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.NamedArg then
+    return IsTrivialGlobalInit(File, LocalRecords, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Unary then
+    return (Init.Name in ['-', '+', 'not'])
+      and IsTrivialGlobalInit(File, LocalRecords, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Binary then
+    return not (Init.Name in ['/', 'div', 'mod'])
+      and IsTrivialGlobalInit(File, LocalRecords, Init.FirstChild, Depth + 1)
+      and IsTrivialGlobalInit(File, LocalRecords, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.ArrayValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      if not IsTrivialGlobalInit(File, LocalRecords, Child, Depth + 1) then
+        return false;
+      end if;
+
+      Child := Pool.Read(File.Tree, Child).NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if Init.Tag = Nodes.Kind.DictValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      const Pair: Nodes.Node := Pool.Read(File.Tree, Child);
+      if (Pair.Tag <> Nodes.Kind.Pair)
+        or not IsTrivialGlobalInit(File, LocalRecords, Pair.FirstChild, Depth + 1)
+        or not IsTrivialGlobalInit(File, LocalRecords, Pair.LastChild, Depth + 1)
+      then
+        return false;
+      end if;
+
+      Child := Pair.NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if (Init.Tag = Nodes.Kind.Call) and (Init.FirstChild >= 0) then
+    const Callee: Nodes.Node := Pool.Read(File.Tree, Init.FirstChild);
+    var Arg: int64 := Callee.NextSibling;
+    while Arg >= 0 do
+      if not IsTrivialGlobalInit(File, LocalRecords, Arg, Depth + 1) then
+        return false;
+      end if;
+
+      Arg := Pool.Read(File.Tree, Arg).NextSibling;
+    end while;
+
+    if Callee.Tag = Nodes.Kind.Member then
+      if (Callee.Name = 'ToUtf8Bytes') and (Callee.NextSibling < 0) then
+        return IsTrivialGlobalInit(File, LocalRecords, Callee.FirstChild, Depth + 1);
+      end if;
+
+      if (Callee.Name = 'Empty') and (Callee.FirstChild >= 0) then
+        const Recv: Nodes.Node := Pool.Read(File.Tree, Callee.FirstChild);
+        if Recv.Tag = Nodes.Kind.Name then
+          const TargetUnit: string := UsesUnitName(File.Heading, Recv.Name);
+          return ((TargetUnit = 'Std.Collections.ArrayList') and (Callee.NextSibling < 0))
+            or (TargetUnit = 'Std.Collections.LinkedHashMap');
+        end if;
+      end if;
+
+      return false;
+    end if;
+
+    if Callee.Tag = Nodes.Kind.Name then
+      if Callee.Name = 'Some' then
+        return true;
+      end if;
+
+      if Callee.Name in LocalRecords then
+        const RecNode: Nodes.Node := Pool.Read(File.Tree, LocalRecords[Callee.Name]);
+        if Pool.ChildOf(File.Tree, RecNode, Nodes.Kind.TypeParameter) >= 0 then
+          return false;
+        end if;
+
+        var Member: int64 := RecNode.FirstChild;
+        while Member >= 0 do
+          const Field: Nodes.Node := Pool.Read(File.Tree, Member);
+          if Field.Tag = Nodes.Kind.Field then
+            const TypeNode: int64 := FirstFieldTypeNode(File.Tree, Field);
+            if (TypeNode < 0)
+              or ((TypeNode <> Field.LastChild)
+              and not IsTrivialGlobalInit(File, LocalRecords, Field.LastChild, Depth + 1))
+            then
+              return false;
+            end if;
+          end if;
+
+          Member := Field.NextSibling;
+        end while;
+
+        return true;
+      end if;
+    end if;
+  end if;
+
+  return false;
+end function;
+
+function HasStartupGlobal(Source: Model.UnitSemantics): boolean;
+begin
+  const File: Pool.SyntaxFile := Source.Source;
+  if (File.Root < 0) or (File.Root >= File.Tree.Count) then
+    return false;
+  end if;
+
+  var LocalRecords: dict of string to int64 := [:];
+  var Scan: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Scan >= 0) and (Scan <> File.ProgramBody) do
+    const Decl: Nodes.Node := Pool.Read(File.Tree, Scan);
+    if (Decl.Tag = Nodes.Kind.RecordType) and (Decl.Name <> '') then
+      LocalRecords[Decl.Name] := Scan;
+    end if;
+
+    Scan := Decl.NextSibling;
+  end while;
+
+  var Child: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Child >= 0) and (Child <> File.ProgramBody) do
+    const Item: Nodes.Node := Pool.Read(File.Tree, Child);
+    Child := Item.NextSibling;
+    if (Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl])
+      and (Item.Modifier <> 'external')
+      and not IsTrivialGlobalInit(File, LocalRecords, Item.LastChild, 0)
     then
-      Context.Retire(Remaining(Source));
+      return true;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+procedure EmitOneUnit(Source: Model.UnitSemantics);
+begin
+  const File: Pool.SyntaxFile := Source.Source;
+  CompiledUnits := CompiledUnits + 1;
+  Inputs.OnActivity('phase.started', 'Lower', File.Document.Path, CompiledUnits, TotalUnits);
+  const Saved: UnitSymbols.UnitContext := UnitSymbols.EnterUnit(
+    Context.UnitKey(Context.Workspace(), Source),
+    Source.Project
+  );
+  Context.UseUnit(Source.UnitId);
+  Origin.Use(File.Document);
+  BindUses(Context.Workspace(), Source);
+  const RuntimeSource: string := Context.Workspace().RuntimeSource;
+  Entries.FromRuntime := (RuntimeSource <> '') and (RuntimeSource in
+    Source.ProjectOwners);
+  const Types: int64 := Generics.GenericTypes.Length();
+  const Routines: int64 := Generics.GenericRoutines.Length();
+  const DeferredBefore: int64 := Deferred.Count();
+  Declarations.CompileDeclarations(Source);
+  Entries.FromRuntime := false;
+  UnitSymbols.LeaveUnit(Saved);
+  if (Types = Generics.GenericTypes.Length()) and (Routines =
+    Generics.GenericRoutines.Length()) and (DeferredBefore = Deferred.Count())
+  then
+    Context.Retire(Remaining(Source));
+  end if;
+end procedure;
+
+// Register declarations for checked unit Id on demand when lazy unit lowering is active.
+public procedure EnsureUnit(Id: int64);
+begin
+  if not LazyMode or (Id <= 0) or (Id >= UnitCompiled.Length()) or UnitCompiled[Id] then
+    return;
+  end if;
+
+  UnitCompiled[Id] := true;
+  const Source: Model.UnitSemantics := Context.Workspace().Units[Id];
+  if Source.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
+    return;
+  end if;
+
+  const SavedSource: Generics.GenericSource := Generics.SaveGenericSource();
+  const SavedLocal: Sym.LocalScopeSnapshot := Sym.SuspendLocalFrame();
+  const SavedFromRuntime: boolean := Entries.FromRuntime;
+  const SavedOwner: string := Generics.ActiveOwnerUnit;
+  const SavedOrigin: Generics.GenericOrigin := Generics.ActiveRoutineOrigin;
+  Generics.TypeBindings := [:];
+  Generics.ActiveOwnerUnit := '';
+  Generics.ActiveRoutineOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
+  EmitOneUnit(Source);
+  Generics.ActiveRoutineOrigin := SavedOrigin;
+  Generics.ActiveOwnerUnit := SavedOwner;
+  Entries.FromRuntime := SavedFromRuntime;
+  Sym.ResumeLocalFrame(SavedLocal);
+  Generics.RestoreGenericSource(SavedSource);
+end procedure;
+
+// Register declarations for the unit identified by UnitKey when lazy unit lowering is active.
+public procedure EnsureUnitByKey(UnitKey: string);
+begin
+  if not LazyMode or not (UnitKey in UnitByKey) then
+    return;
+  end if;
+
+  EnsureUnit(UnitByKey[UnitKey]);
+end procedure;
+
+// Register declarations for the unit owning ScopedName when lazy unit lowering is active.
+public procedure EnsureUnitByScopedName(ScopedName: string);
+begin
+  if not LazyMode or (ScopedName = '') then
+    return;
+  end if;
+
+  var At: int64 := ScopedName.Length() - 1;
+  while At > 0 do
+    if ScopedName[At] = '.' then
+      const Prefix: string := Strings.Slice(ScopedName, 0, At);
+      if Prefix in UnitByKey then
+        EnsureUnit(UnitByKey[Prefix]);
+        return;
+      end if;
+    end if;
+
+    At := At - 1;
+  end while;
+end procedure;
+
+// Emit dependencies first. Retain checked bodies for templates and deferred declarations.
+public procedure Emit();
+begin
+  Reset();
+  TotalUnits := UnitCount();
+  const Order: array of int64 := UnitOrder();
+  if not CanUseLazyUnits(Context.Workspace()) then
+    for Id: int64 in Order do
+      const Source: Model.UnitSemantics := Context.Workspace().Units[Id];
+      if Source.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
+        continue;
+      end if;
+
+      EmitOneUnit(Source);
+    end for;
+
+    return;
+  end if;
+
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  LazyMode := true;
+  UnitCompiled := array.CreateFilled(World.Units.Length(), false);
+  for Id: int64 in Order do
+    const Source: Model.UnitSemantics := World.Units[Id];
+    if Source.Source.Heading.Kind = Nodes.FileKind.UnitFile then
+      UnitByKey[Context.UnitKey(World, Source)] := Id;
+    end if;
+  end for;
+
+  for Id: int64 in Order do
+    const Source: Model.UnitSemantics := Context.Workspace().Units[Id];
+    const NeedsStartup: boolean := if Source.FlowValidated then
+      Source.HasStartupGlobal
+    else
+      HasStartupGlobal(Source)
+    end if;
+    if (Source.Source.Heading.Kind = Nodes.FileKind.UnitFile) and NeedsStartup then
+      EnsureUnit(Id);
     end if;
   end for;
 end procedure;

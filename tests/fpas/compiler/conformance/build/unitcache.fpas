@@ -1031,14 +1031,15 @@ begin
   const Header: FpUnit.PackageHeader := FpUnit.OpenHeader(PkgBytes).Unwrap();
   const CodeBytes: array of uint8 := FpUnit.SliceSection(Header, FpUnit.SectionCode).Unwrap();
   const Bundle: UnitObject.Bundle := UnitObject.Decode(CodeBytes).Unwrap();
-  Assert.IsTrue(Bundle.Manifest.Types.Length() > 0);
-  Assert.IsTrue(Bundle.Manifest.Globals.Length() > 0);
-  Assert.IsTrue(Bundle.Manifest.CImports.Length() > 0);
-  Assert.IsTrue(Bundle.Manifest.CLibraries.Length() > 0);
+  const LinkMeta: UnitObject.LinkManifest := UnitObject.ReadBundleManifest(Bundle).Unwrap();
+  Assert.IsTrue(LinkMeta.Types.Length() > 0);
+  Assert.IsTrue(LinkMeta.Globals.Length() > 0);
+  Assert.IsTrue(LinkMeta.CImports.Length() > 0);
+  Assert.IsTrue(LinkMeta.CLibraries.Length() > 0);
 
   var SawNode: boolean := false;
   var SawRelease: boolean := false;
-  for Mt: UnitObject.ManifestType in Bundle.Manifest.Types do
+  for Mt: UnitObject.ManifestType in LinkMeta.Types do
     if Mt.Name = 'Feature.Node' then
       SawNode := true;
       SawRelease := Mt.ReleaseName <> '';
@@ -1170,6 +1171,286 @@ begin
   Assert.IsTrue(LeafEditedDigest <> LeafColdDigest);
   Assert.Equal(MidColdDigest, MidEditedDigest);
   Harness.Run(Home, 'edited.exe', [], 0, '46'#10, []);
+end procedure;
+
+@Test.Fact
+procedure PreservesGlobalInitializationOrderAcrossSkippedCleanUnits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["UnitA","UnitB"],"exports":["UnitA","UnitB"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'unita.fpas',
+    'unit UnitA;'#10
+    'uses Std.Console as Console;'#10
+    'function ComputeA(): int64;'#10
+    'begin Console.WriteLn(''initA''); return 7; end function;'#10
+    'var AVal: int64 := ComputeA();'#10
+    'public function GetA(): int64; begin return AVal; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'unitb.fpas',
+    'unit UnitB;'#10
+    'uses Std.Console as Console;'#10
+    'uses UnitA as A;'#10
+    'function ComputeB(): int64;'#10
+    'begin Console.WriteLn(''initB''); return A.GetA() + 10; end function;'#10
+    'var BVal: int64 := ComputeB();'#10
+    'public function GetB(): int64; begin return BVal; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Std.Console as Console; uses UnitB as B;'#10
+    'begin Console.WriteLn($"main:{B.GetB()}"); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'cold.exe'], 0
+  );
+  Harness.Run(Home, 'cold.exe', [], 0, 'initA'#10'initB'#10'main:17'#10, []);
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'warm.exe'], 0
+  );
+  Harness.Run(Home, 'warm.exe', [], 0, 'initA'#10'initB'#10'main:17'#10, []);
+end procedure;
+
+@Test.Fact
+procedure RunsStartupGlobalInUnreferencedCleanUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["SideEffect"],"exports":["SideEffect"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'sideeffect.fpas',
+    'unit SideEffect;'#10
+    'uses Std.Console as Console;'#10
+    'function PrintBoot(): int64;'#10
+    'begin Console.WriteLn(''boot''); return 1; end function;'#10
+    'const Boot: int64 := PrintBoot();'#10
+    'public function Unused(): int64; begin return Boot; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Std.Console as Console; uses SideEffect as S;'#10
+    'begin Console.WriteLn(''main''); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'cold.exe'], 0
+  );
+  Harness.Run(Home, 'cold.exe', [], 0, 'boot'#10'main'#10, []);
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'warm.exe'], 0
+  );
+  Harness.Run(Home, 'warm.exe', [], 0, 'boot'#10'main'#10, []);
+end procedure;
+
+@Test.Fact
+procedure LowersDirtyIndirectUnitOnDemand();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Hidden","Bridge"],"exports":["Hidden","Bridge"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'hidden.fpas',
+    'unit Hidden;'#10
+    'public function Value(): int64; begin return 5; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'bridge.fpas',
+    'unit Bridge;'#10
+    'uses Hidden as H;'#10
+    'public function Call(): int64; begin return H.Value() + 1; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Std.Console as Console; uses Bridge as B;'#10
+    'begin Console.WriteLn($"{B.Call()}"); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'cold.exe'], 0
+  );
+  Harness.Run(Home, 'cold.exe', [], 0, '6'#10, []);
+
+  Harness.Write(
+    Home, 'hidden.fpas',
+    'unit Hidden;'#10
+    'public function Value(): int64; begin return 41; end function;'#10
+    'end unit;'#10
+  );
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'edited.exe'], 0
+  );
+  Harness.Run(Home, 'edited.exe', [], 0, '42'#10, []);
+end procedure;
+
+@Test.Fact
+procedure RecompilesEditedGenericExportAndReusesUnchangedSpecsAcrossImporterEdits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["StableGen","EditedGen","Middle"],"exports":["StableGen","EditedGen","Middle"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'stablegen.fpas',
+    'unit StableGen;'#10
+    'public function Tag of T(Value: T; Code: int64): int64;'#10
+    'begin discard Value; return Code; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'editedgen.fpas',
+    'unit EditedGen;'#10
+    'public function Scale of T(Value: T; N: int64): int64;'#10
+    'begin discard Value; return N * 2; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'middle.fpas',
+    'unit Middle;'#10
+    'uses StableGen as S;'#10
+    'uses EditedGen as E;'#10
+    'public function Compute(): int64;'#10
+    'begin return S.Tag(''ok'', 100) + E.Scale(''ok'', 10); end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Std.Console as Console; uses Middle as M;'#10
+    'begin Console.WriteLn($"{M.Compute()}"); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'cold.exe'], 0
+  );
+  Harness.Run(Home, 'cold.exe', [], 0, '120'#10, []);
+
+  // Edit the private body of an exported generic routine without changing its signature.
+  Harness.Write(
+    Home, 'editedgen.fpas',
+    'unit EditedGen;'#10
+    'public function Scale of T(Value: T; N: int64): int64;'#10
+    'begin discard Value; return N * 3; end function;'#10
+    'end unit;'#10
+  );
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'genedit.exe'], 0
+  );
+  Harness.Run(Home, 'genedit.exe', [], 0, '130'#10, []);
+
+  // Edit the importer's own exports and verify its SectionSpecs cache is preserved.
+  Harness.Write(
+    Home, 'middle.fpas',
+    'unit Middle;'#10
+    'uses StableGen as S;'#10
+    'uses EditedGen as E;'#10
+    'public function Compute(): int64;'#10
+    'begin return S.Tag(''ok'', 100) + E.Scale(''ok'', 10); end function;'#10
+    'public function Extra(): int64; begin return 7; end function;'#10
+    'end unit;'#10
+  );
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'imp_edit.exe'], 0
+  );
+  Harness.Run(Home, 'imp_edit.exe', [], 0, '130'#10, []);
+
+  const MiddleUnitPath: string := Artifacts.LocationFor(
+    Home + '/cache',
+    Home + '/middle.fpas',
+    FpUnit.Extension
+  );
+  const MiddleBytes: array of uint8 := Fs.ReadBytes(MiddleUnitPath).Unwrap();
+  const Header: FpUnit.PackageHeader := FpUnit.Open(MiddleBytes, false).Unwrap();
+  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionSpecs) is Some(_));
+end procedure;
+
+@Test.Fact
+procedure PropagatesContractIoDiagnosticAfterGenericExportBodyAddsIo();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["GenUnit","CallerUnit"],"exports":["GenUnit","CallerUnit"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Home, 'genunit.fpas',
+    'unit GenUnit;'#10
+    'uses Std.Console as Console;'#10
+    'public function Id of T(X: T): T;'#10
+    'begin return X; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'callerunit.fpas',
+    'unit CallerUnit;'#10
+    'uses GenUnit as Gen;'#10
+    'public function Positive(N: int64): int64;'#10
+    'requires Gen.Id(N) > 0;'#10
+    'begin return N; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses CallerUnit as C;'#10
+    'begin discard C.Positive(1); end; end program;'#10
+  );
+
+  discard Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'clean.exe'], 0
+  );
+
+  Harness.Write(
+    Home, 'genunit.fpas',
+    'unit GenUnit;'#10
+    'uses Std.Console as Console;'#10
+    'public function Id of T(X: T): T;'#10
+    'begin Console.WriteLn(''io''); return X; end function;'#10
+    'end unit;'#10
+  );
+  const Failed: Harness.Execution := Harness.Compiler(
+    Home, ['build', '--cache-dir', 'cache', 'app.fpasproj', 'broken.exe'], 1
+  );
+  Assert.ContainsText('FP30', Failed.Diagnostic);
 end procedure;
 
 end unit;

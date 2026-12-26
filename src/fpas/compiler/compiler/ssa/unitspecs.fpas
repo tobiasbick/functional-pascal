@@ -1,0 +1,133 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/unit-format.md)
+
+unit Compiler.Ssa.UnitSpecs;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Ssa.UnitObject as UnitObject;
+
+// Wire format header identifying an encoded SectionSpecs payload inside a .fpunit package.
+public const FormatMagic: string := 'FPASSPEC2';
+
+// Relocatable generic specialization bundle paired with one validity stamp per routine.
+public type StampedBundle = record
+  // Stamp.Key of the owner unit when these routines were last verified.
+  public OwnerKey: string := '';
+  // Per-routine specialization stamp parallel to Bundle.Routines.
+  public RoutineStamps: array of string := [];
+  // Relocatable generic specialization objects and their link manifest.
+  public Bundle: UnitObject.Bundle := UnitObject.Bundle();
+end record;
+
+// Encoded contents of SectionSpecs (Section 4) for one cached unit package.
+public type Payload = record
+  // Stamped generic specialization bundles stored for this unit.
+  public Bundles: array of StampedBundle := [];
+end record;
+
+// Report whether canonical routine Name identifies a generic specialization (with type arguments)
+// rather than a concrete routine or concrete closure (which ends with '()').
+public function IsGenericSpecName(Name: string): boolean;
+begin
+  return Strings.StartsWith(Name, 'g:') and not Strings.EndsWith(Name, '()');
+end function;
+
+// Encode Data into the wire payload stored in SectionSpecs of a .fpunit package.
+public function Encode(Data: Payload): array of uint8;
+ensures (Out: array of uint8): Out.Length() > 0;
+begin
+  var Out: Wire.Writer := Wire.Writer();
+  Wire.Text(var Out, FormatMagic);
+  Wire.Number(var Out, Data.Bundles.Length());
+  for Item: StampedBundle in Data.Bundles do
+    Wire.Text(var Out, Item.OwnerKey);
+    Wire.Number(var Out, Item.RoutineStamps.Length());
+    for Stamp: string in Item.RoutineStamps do
+      Wire.Text(var Out, Stamp);
+    end for;
+
+    Wire.Frame(var Out, UnitObject.Encode(Item.Bundle));
+  end for;
+
+  return Wire.Finish(Out);
+end function;
+
+// Decode Raw bytes from SectionSpecs into a Payload. When Trusted is true, skip inner bundle
+// CRC verification because the outer package checksum was already checked.
+public function Decode(Raw: array of uint8; Trusted: boolean): option of Payload;
+begin
+  if Raw.Length() = 0 then
+    return None;
+  end if;
+
+  var Input: Wire.Reader := Wire.Reader(Data := Raw);
+  if (Wire.ReadText(var Input) <> FormatMagic) or not Input.Valid then
+    return None;
+  end if;
+
+  const BundleCount: int64 := Wire.Count(var Input);
+  if not Input.Valid then
+    return None;
+  end if;
+
+  var Bundles: ArrayList.Buffer of StampedBundle := ArrayList.Empty();
+  ArrayList.Reserve(var Bundles, BundleCount);
+  for B: int64 := 0 to BundleCount - 1 do
+    const OwnerKey: string := Wire.ReadText(var Input);
+    if not Input.Valid then
+      return None;
+    end if;
+
+    const StampCount: int64 := Wire.Count(var Input);
+    if not Input.Valid then
+      return None;
+    end if;
+
+    var Stamps: array of string := if StampCount > 0 then
+      array.CreateFilled(StampCount, '')
+    else
+      []
+    end if;
+    for S: int64 := 0 to StampCount - 1 do
+      Stamps[S] := Wire.ReadText(var Input);
+      if not Input.Valid then
+        return None;
+      end if;
+    end for;
+
+    const Frame: array of uint8 := Wire.ReadFrame(var Input);
+    if not Input.Valid or (Frame.Length() = 0) then
+      return None;
+    end if;
+
+    const Decoded: result of (UnitObject.Bundle, string) := if Trusted then
+      UnitObject.DecodeTrusted(Frame)
+    else
+      UnitObject.Decode(Frame)
+    end if;
+    case Decoded of
+      when Ok(const Bundle: UnitObject.Bundle):
+        if Stamps.Length() <> Bundle.Routines.Length() then
+          return None;
+        end if;
+
+        ArrayList.Append(
+          var Bundles,
+          StampedBundle(OwnerKey := OwnerKey, RoutineStamps := Stamps, Bundle := Bundle)
+        );
+      when Error(_):
+        return None;
+    end case;
+  end for;
+
+  if not Wire.Done(Input) then
+    return None;
+  end if;
+
+  return Some(Payload(Bundles := ArrayList.Finish(Bundles)));
+end function;
+
+end unit;
+

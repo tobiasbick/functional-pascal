@@ -252,6 +252,7 @@ public type FlowSummary = record
   public CallableTargets: array of CallableEffect := [];
   public IndirectCheckSigs: array of string := [];
   public HasParallel: boolean := false;
+  public HasStartupGlobal: boolean := false;
 end record;
 
 // Public declarations of a unit, keyed by their local names.
@@ -334,16 +335,23 @@ public type UnitSemantics = record
   // True when generic instance checks, entry checks, and return-flow validation succeeded for this
   // unit and its imported interfaces.
   public FlowValidated: boolean := false;
-  // Digest of exported declarations, type layouts, exported flow facts, exported generic bodies,
-  // and imported InterfaceDigest values.
+  // Digest of exported declarations, type layouts, exported flow facts, and imported InterfaceDigest values.
   public InterfaceDigest: array of uint8 := [];
-  // Digest of this unit's source bytes, project flags, and imported InterfaceDigest values.
+  // Fingerprint of exported generic declaration bodies and transitive generic imports.
+  public GenericDigest: array of uint8 := [];
+  // True when public declarations, layouts, and exported generic bodies match a validated cache.
+  public SpecClean: boolean := false;
+  // True when this unit's own source bytes matched a previously flow-validated package.
+  public SourceValidatedClean: boolean := false;
+  // Digest of this unit's source bytes, project flags, and imported InterfaceDigest and GenericDigest values.
   public FlowStamp: array of uint8 := [];
-  // Digest of this unit's exported flow facts (and source bytes if it exports generics).
+  // Digest of this unit's exported flow facts.
   public ExportFlowDigest: array of uint8 := [];
   // True when this unit contains parallel blocks, array.GenerateParallel, or imports
   // Std.Execution.Native / Std.Memory.Native. Cached in the interface summary for lazy units.
   public HasParallel: boolean := false;
+  // True when a top-level global initializer in this unit may have observable startup effects.
+  public HasStartupGlobal: boolean := false;
   // Local ordinals in Symbols (within InterfaceSymbols) for routines proven unable to return.
   public NoReturnFacts: array of int64 := [];
   // Exported per-symbol transitive effect summaries cached for lazy cross-unit propagation.

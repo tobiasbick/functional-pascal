@@ -3,10 +3,14 @@
 unit Compiler.Output.Cache.Objects;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
+uses Std.Text.Builder as TextBuilder;
+uses Std.Text.Format as Format;
 uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Backend.X64.Object.Builder as ObjectBuilder;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
@@ -18,6 +22,7 @@ uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Ssa.UnitSpecs as UnitSpecs;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Cache as Cache;
@@ -47,31 +52,47 @@ type Candidates = record
   public StandardRoot: string := '';
   public ArchiveKey: string := '';
   public Standard: dict of string to array of uint8 := [:];
+  public StdStampHex: dict of string to string := [:];
   public Local: array of UnitStamp := [];
   public LocalByPrefix: dict of string to UnitStamp := [:];
+  public LocalTypeHex: dict of string to string := [:];
+  public LocalTemplateByPrefix: dict of string to string := [:];
 end record;
 
 var Active: Candidates := Candidates();
 var ActiveParallel: boolean := false;
 var PreloadedUnits: dict of string to boolean := [:];
+var PreloadedSpecs: dict of string to boolean := [:];
+var LoadedValidSpecs: dict of string to array of UnitSpecs.StampedBundle := [:];
+var NextSpecBundleId: int64 := 0;
+var TypeUnitCache: dict of string to string := [:];
+var SpecStampCache: dict of string to string := [:];
 var IndexedUnits: dict of string to IndexedUnit := [:];
 var IndexedGenerics: dict of string to GenericRoutineRef := [:];
 var AllLocalLoaded: boolean := false;
 var AllStandardLoaded: boolean := false;
 var LoadedRoutines: dict of string to GenericRoutineRef := [:];
-var LoadedManifestTypes: dict of string to UnitObject.ManifestType := [:];
-var LoadedManifestGlobals: dict of string to UnitObject.ManifestGlobal := [:];
-var LoadedManifestCLibs: dict of string to boolean := [:];
-var LoadedManifestCImports: dict of string to boolean := [:];
 var VerifiedBundleRoutines: dict of string to boolean := [:];
-var VerifiedManifestTypes: dict of string to boolean := [:];
 var BundleOwnedExpanded: dict of string to boolean := [:];
 var EmittedExternals: dict of string to boolean := [:];
+var CLocalVisited: dict of string to boolean := [:];
+var CLocalQueue: ArrayList.Buffer of GenericRoutineRef := ArrayList.Empty();
+var CLocalOwnedExpanded: dict of string to boolean := [:];
+var CLocalExternalSeen: dict of string to boolean := [:];
+var CLocalExternal: ArrayList.Buffer of string := ArrayList.Empty();
+
+procedure ResetClosureState();
+begin
+  CLocalVisited := [:];
+  CLocalQueue := ArrayList.Empty();
+  CLocalOwnedExpanded := [:];
+  CLocalExternalSeen := [:];
+  CLocalExternal := ArrayList.Empty();
+end procedure;
 
 procedure ResetVerified();
 begin
   VerifiedBundleRoutines := [:];
-  VerifiedManifestTypes := [:];
   BundleOwnedExpanded := [:];
   EmittedExternals := [:];
 end procedure;
@@ -79,16 +100,18 @@ end procedure;
 procedure ResetLookupState();
 begin
   PreloadedUnits := [:];
+  PreloadedSpecs := [:];
+  LoadedValidSpecs := [:];
+  NextSpecBundleId := 0;
+  TypeUnitCache := [:];
+  SpecStampCache := [:];
   IndexedUnits := [:];
   IndexedGenerics := [:];
   AllLocalLoaded := false;
   AllStandardLoaded := false;
   LoadedRoutines := [:];
-  LoadedManifestTypes := [:];
-  LoadedManifestGlobals := [:];
-  LoadedManifestCLibs := [:];
-  LoadedManifestCImports := [:];
   ResetVerified();
+  ResetClosureState();
 end procedure;
 
 function LocalCacheRoot(EntryPath: string; Project: option of Workspace.Snapshot): string;
@@ -167,30 +190,6 @@ begin
     end if;
   end for;
 
-  for Item: UnitObject.ManifestType in Bundle.Manifest.Types do
-    if not (Item.Key in LoadedManifestTypes) then
-      LoadedManifestTypes[Item.Key] := Item;
-    end if;
-  end for;
-
-  for Item: UnitObject.ManifestGlobal in Bundle.Manifest.Globals do
-    if not (Item.Key in LoadedManifestGlobals) then
-      LoadedManifestGlobals[Item.Key] := Item;
-    end if;
-  end for;
-
-  for Item: UnitObject.ManifestCLibrary in Bundle.Manifest.CLibraries do
-    if not (Item.Key in LoadedManifestCLibs) then
-      LoadedManifestCLibs[Item.Key] := true;
-    end if;
-  end for;
-
-  for Item: UnitObject.ManifestCImport in Bundle.Manifest.CImports do
-    if not (Item.Key in LoadedManifestCImports) then
-      LoadedManifestCImports[Item.Key] := true;
-    end if;
-  end for;
-
   return IndexedUnit(Bundle := Bundle, ByName := Map);
 end function;
 
@@ -198,9 +197,8 @@ function LoadLocalBundle(Stamp: UnitStamp): option of UnitObject.Bundle;
 begin
   case FpUnit.TakeCodeSection(Stamp.Path, Stamp.ToolDigest) of
     when Some(const CachedCode: array of uint8):
-      case UnitObject.Decode(CachedCode) of
+      case UnitObject.DecodeTrusted(CachedCode) of
         when Ok(const Bundle: UnitObject.Bundle) if Bundle.Digest = Stamp.Key:
-          Gc.TouchOnHit(Stamp.Path);
           return Some(Bundle);
         when Ok(_), Error(_):
           return None;
@@ -239,8 +237,16 @@ begin
   end case;
 end function;
 
-function WriteCodeSection(Stamp: UnitStamp; CodeBytes: array of uint8): boolean;
+function WriteUnitSections(
+  Stamp: UnitStamp;
+  CodeBytes: option of array of uint8;
+  SpecsBytes: option of array of uint8
+): boolean;
 begin
+  if (CodeBytes is None) and (SpecsBytes is None) then
+    return false;
+  end if;
+
   case Fs.ReadBytes(Stamp.Path) of
     when Ok(const Data: array of uint8):
       case FpUnit.Open(Data, false) of
@@ -251,12 +257,8 @@ begin
             return false;
           end if;
 
-          var Sections: array of array of uint8 := [[], CodeBytes, [], [], []];
+          var Sections: array of array of uint8 := [[], [], [], [], []];
           for I: int64 := 0 to FpUnit.SectionCount - 1 do
-            if I = FpUnit.SectionCode then
-              continue;
-            end if;
-
             case FpUnit.SliceSection(Header, I) of
               when Some(const Existing: array of uint8):
                 Sections[I] := Existing;
@@ -264,6 +266,20 @@ begin
                 null;
             end case;
           end for;
+
+          case CodeBytes of
+            when Some(const NewCode: array of uint8):
+              Sections[FpUnit.SectionCode] := NewCode;
+            when None:
+              null;
+          end case;
+
+          case SpecsBytes of
+            when Some(const NewSpecs: array of uint8):
+              Sections[FpUnit.SectionSpecs] := NewSpecs;
+            when None:
+              null;
+          end case;
 
           const Updated: FpUnit.UnitPackage := FpUnit.UnitPackage(
             TargetName := Header.TargetName,
@@ -282,6 +298,423 @@ begin
       return false;
   end case;
 end function;
+
+function DecodeSlice(Bytes: array of uint8; StartPos: int64; EndPos: int64): string;
+begin
+  if (StartPos < 0) or (EndPos <= StartPos) or (EndPos > Bytes.Length()) then
+    return '';
+  end if;
+
+  case Utf8.Decode(Arrays.Slice(Bytes, StartPos, EndPos - StartPos)) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function UnitPrefixForScoped(Units: Candidates; ScopedName: string): string;
+begin
+  if ScopedName in TypeUnitCache then
+    return TypeUnitCache[ScopedName];
+  end if;
+
+  var At: int64 := ScopedName.Length() - 1;
+  while At > 0 do
+    if ScopedName[At] = '.' then
+      const Candidate: string := Strings.Slice(ScopedName, 0, At);
+      if (Candidate in Units.LocalByPrefix) or (Candidate in Units.Standard) then
+        TypeUnitCache[ScopedName] := Candidate;
+        return Candidate;
+      end if;
+    end if;
+
+    At := At - 1;
+  end while;
+
+  TypeUnitCache[ScopedName] := '';
+  return '';
+end function;
+
+function AppendTypeUnitStamp(
+  Units: Candidates;
+  TypeName: string;
+  var Out: TextBuilder.Buffer
+): boolean;
+begin
+  if TypeName = '' then
+    return false;
+  end if;
+
+  const TypeUnit: string := UnitPrefixForScoped(Units, TypeName);
+  if TypeUnit in Units.StdStampHex then
+    TextBuilder.Append(var Out, ';s:' + TypeUnit + ':' + Units.StdStampHex[TypeUnit]);
+    return true;
+  elsif TypeUnit in Units.LocalTypeHex then
+    TextBuilder.Append(var Out, ';l:' + TypeUnit + ':' + Units.LocalTypeHex[TypeUnit]);
+    return true;
+  elsif (TypeUnit = '') and ('$program' in Units.LocalByPrefix) then
+    TextBuilder.Append(var Out, ';p:' + TypeName + ':' + Units.LocalByPrefix['$program'].Key);
+    return true;
+  end if;
+
+  return false;
+end function;
+
+function CollectTypeKeyStamps(
+  Units: Candidates;
+  Bytes: array of uint8;
+  var Pos: int64;
+  var Out: TextBuilder.Buffer
+): boolean;
+begin
+  if Pos >= Bytes.Length() then
+    return false;
+  end if;
+
+  const Tag: int64 := cast Bytes[Pos] as int64;
+  Pos := Pos + 1;
+  if (Tag = 112) or (Tag = 99) or (Tag = 120) then // 'p', 'c', 'x'
+    while (Pos < Bytes.Length()) and (Bytes[Pos] >= cast 48 as uint8)
+      and (Bytes[Pos] <= cast 57 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    return true;
+  elsif Tag = 110 then // 'n<kind>:<name>'
+    while (Pos < Bytes.Length()) and (Bytes[Pos] >= cast 48 as uint8)
+      and (Bytes[Pos] <= cast 57 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    const NameStart: int64 := Pos;
+    while Pos < Bytes.Length() do
+      const Ch: uint8 := Bytes[Pos];
+      if (Ch = cast 58 as uint8) or (Ch = cast 44 as uint8) or (Ch = cast 41 as uint8) then
+        break;
+      end if;
+
+      Pos := Pos + 1;
+    end while;
+
+    return AppendTypeUnitStamp(Units, DecodeSlice(Bytes, NameStart, Pos), var Out);
+  elsif Tag = 103 then // 'g<template>(<args>)'
+    const NameStart: int64 := Pos;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 40 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return false;
+    end if;
+
+    if not AppendTypeUnitStamp(Units, DecodeSlice(Bytes, NameStart, Pos), var Out) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+        return false;
+      end if;
+
+      if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+        Pos := Pos + 1;
+      end if;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    return true;
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+      return false;
+    end if;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    return true;
+  elsif (Tag = 100) or (Tag = 114) then // 'd', 'r'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+      return false;
+    end if;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+      return false;
+    end if;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    return true;
+  elsif Tag = 102 then // 'f(<ret>:<cc>:<mode>:<param>,...)'
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+      return false;
+    end if;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 58 as uint8) do
+      Pos := Pos + 1;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+      while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 58 as uint8) do
+        Pos := Pos + 1;
+      end while;
+
+      if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
+        return false;
+      end if;
+
+      Pos := Pos + 1;
+      if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+        return false;
+      end if;
+
+      if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+        Pos := Pos + 1;
+      end if;
+    end while;
+
+    if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) then
+      return false;
+    end if;
+
+    Pos := Pos + 1;
+    return true;
+  end if;
+
+  return false;
+end function;
+
+function ComputeSpecStamp(Units: Candidates; ScopedName: string): string;
+begin
+  if ScopedName in SpecStampCache then
+    return SpecStampCache[ScopedName];
+  end if;
+
+  if not UnitSpecs.IsGenericSpecName(ScopedName) then
+    SpecStampCache[ScopedName] := '';
+    return '';
+  end if;
+
+  const Bytes: array of uint8 := ScopedName.ToUtf8Bytes();
+  var OpenPos: int64 := 2;
+  while (OpenPos < Bytes.Length()) and (Bytes[OpenPos] <> cast 40 as uint8) do
+    OpenPos := OpenPos + 1;
+  end while;
+
+  if (OpenPos <= 2) or (OpenPos >= Bytes.Length()) then
+    SpecStampCache[ScopedName] := '';
+    return '';
+  end if;
+
+  var Out: TextBuilder.Buffer := TextBuilder.Empty();
+  if Strings.StartsWith(ScopedName, 'g:array.createfilled(')
+    or Strings.StartsWith(ScopedName, 'g:array.generate(')
+  then
+    TextBuilder.Append(var Out, 'builtin');
+  else
+    const RawTemplate: string := DecodeSlice(Bytes, 2, OpenPos);
+    const HashPos: option of int64 := Strings.IndexOf(RawTemplate, '#');
+    const BaseTemplate: string := case HashPos of
+      when Some(const At: int64): Strings.Slice(RawTemplate, 0, At);
+      when None: RawTemplate;
+    end case;
+    const DeclUnit: string := UnitPrefixForScoped(Units, BaseTemplate);
+    if DeclUnit in Units.StdStampHex then
+      TextBuilder.Append(var Out, 's:' + DeclUnit + ':' + Units.StdStampHex[DeclUnit]);
+    elsif DeclUnit in Units.LocalTemplateByPrefix then
+      TextBuilder.Append(
+        var Out,
+        'l:' + DeclUnit + ':' + Units.LocalTemplateByPrefix[DeclUnit]
+      );
+    elsif (DeclUnit = '') and ('$program' in Units.LocalByPrefix) then
+      TextBuilder.Append(var Out, 'p:' + Units.LocalByPrefix['$program'].Key);
+    else
+      SpecStampCache[ScopedName] := '';
+      return '';
+    end if;
+  end if;
+
+  var Pos: int64 := OpenPos + 1;
+  while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
+    if not CollectTypeKeyStamps(Units, Bytes, var Pos, var Out) then
+      SpecStampCache[ScopedName] := '';
+      return '';
+    end if;
+
+    if (Pos < Bytes.Length()) and (Bytes[Pos] = cast 44 as uint8) then
+      Pos := Pos + 1;
+    end if;
+  end while;
+
+  if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 41 as uint8) or (Pos + 1 <> Bytes.Length()) then
+    SpecStampCache[ScopedName] := '';
+    return '';
+  end if;
+
+  const Digest: string := Fingerprints.Bytes(TextBuilder.Finish(Out).ToUtf8Bytes());
+  SpecStampCache[ScopedName] := Digest;
+  return Digest;
+end function;
+
+function FilterSpecPayload(
+  Units: Candidates;
+  OwnerKey: string;
+  Data: UnitSpecs.Payload
+): array of UnitSpecs.StampedBundle;
+begin
+  var Valid: ArrayList.Buffer of UnitSpecs.StampedBundle := ArrayList.Empty();
+  for Item: UnitSpecs.StampedBundle in Data.Bundles do
+    if (OwnerKey <> '') and (Item.OwnerKey = OwnerKey) and (Item.Bundle.Routines.Length() > 0) then
+      ArrayList.Append(var Valid, Item);
+      continue;
+    end if;
+
+    var KeptRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+    var KeptStamps: ArrayList.Buffer of string := ArrayList.Empty();
+    var AllKept: boolean := true;
+    for I: int64 := 0 to Item.Bundle.Routines.Length() - 1 do
+      const Obj: UnitObject.RoutineObject := Item.Bundle.Routines[I];
+      const Stamp: string := Item.RoutineStamps[I];
+      if (Stamp <> '') and (Stamp = ComputeSpecStamp(Units, Obj.Name)) then
+        ArrayList.Append(var KeptRoutines, Obj);
+        ArrayList.Append(var KeptStamps, Stamp);
+      else
+        AllKept := false;
+      end if;
+    end for;
+
+    if AllKept and (Item.Bundle.Routines.Length() > 0) then
+      ArrayList.Append(
+        var Valid,
+        UnitSpecs.StampedBundle(
+          OwnerKey := OwnerKey,
+          RoutineStamps := Item.RoutineStamps,
+          Bundle := Item.Bundle
+        )
+      );
+    elsif ArrayList.Length(KeptRoutines) > 0 then
+      var Filtered: UnitObject.Bundle := Item.Bundle;
+      Filtered.Routines := ArrayList.Finish(KeptRoutines);
+      ArrayList.Append(
+        var Valid,
+        UnitSpecs.StampedBundle(
+          OwnerKey := OwnerKey,
+          RoutineStamps := ArrayList.Finish(KeptStamps),
+          Bundle := Filtered
+        )
+      );
+    end if;
+  end for;
+
+  return ArrayList.Finish(Valid);
+end function;
+
+function LoadValidSpecs(Units: Candidates; Stamp: UnitStamp): array of UnitSpecs.StampedBundle;
+begin
+  case FpUnit.TakeSpecsSection(Stamp.Path, Stamp.ToolDigest) of
+    when Some(const CachedSpecs: array of uint8):
+      case UnitSpecs.Decode(CachedSpecs, true) of
+        when Some(const Data: UnitSpecs.Payload):
+          return FilterSpecPayload(Units, Stamp.Key, Data);
+        when None:
+          return [];
+      end case;
+    when None:
+      null;
+  end case;
+
+  case Fs.ReadBytes(Stamp.Path) of
+    when Ok(const Data: array of uint8):
+      case FpUnit.OpenHeader(Data) of
+        when Some(const Header: FpUnit.PackageHeader):
+          if (Header.TargetName <> Target.HostTarget())
+            or (Header.CompilerDigest <> Stamp.ToolDigest)
+          then
+            return [];
+          end if;
+
+          case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
+            when Some(const SpecsBytes: array of uint8):
+              case UnitSpecs.Decode(SpecsBytes, false) of
+                when Some(const Decoded: UnitSpecs.Payload):
+                  return FilterSpecPayload(Units, Stamp.Key, Decoded);
+                when None:
+                  return [];
+              end case;
+            when None:
+              return [];
+          end case;
+        when None:
+          return [];
+      end case;
+    when Error(_):
+      return [];
+  end case;
+end function;
+
+procedure EnsureSpecsLoaded(Stamp: UnitStamp);
+begin
+  if Stamp.Prefix in PreloadedSpecs then
+    return;
+  end if;
+
+  PreloadedSpecs[Stamp.Prefix] := true;
+  const Valid: array of UnitSpecs.StampedBundle := LoadValidSpecs(Active, Stamp);
+  LoadedValidSpecs[Stamp.Prefix] := Valid;
+  for Item: UnitSpecs.StampedBundle in Valid do
+    const SpecKey: string := '#spec:' + Stamp.Prefix + ':' + Format.Int64(
+      NextSpecBundleId, Format.Radix.Decimal
+    );
+    NextSpecBundleId := NextSpecBundleId + 1;
+    ObjectLink.AddBundle(Item.Bundle);
+    IndexedUnits[SpecKey] := IndexBundle(SpecKey, Item.Bundle);
+  end for;
+end procedure;
 
 procedure EnsureUnitLoaded(UnitName: string);
 begin
@@ -311,8 +744,9 @@ begin
   end if;
 
   if UnitName in Active.LocalByPrefix then
+    const Stamp: UnitStamp := Active.LocalByPrefix[UnitName];
     PreloadedUnits[UnitName] := false;
-    case LoadLocalBundle(Active.LocalByPrefix[UnitName]) of
+    case LoadLocalBundle(Stamp) of
       when Some(const Bundle: UnitObject.Bundle):
         PreloadedUnits[UnitName] := true;
         if Bundle.Routines.Length() > 0 then
@@ -322,6 +756,8 @@ begin
       when None:
         null;
     end case;
+
+    EnsureSpecsLoaded(Stamp);
   end if;
 end procedure;
 
@@ -351,39 +787,6 @@ begin
     CLibKeys := Deps.CLibKeys,
     TypeKeys := Deps.TypeKeys
   );
-end function;
-
-type ClosureCheck = record
-  public LocalVisited: dict of string to boolean := [:];
-  public LocalQueue: ArrayList.Buffer of GenericRoutineRef := ArrayList.Empty();
-  public LocalSeenTypes: dict of string to boolean := [:];
-  public LocalOwnedExpanded: dict of string to boolean := [:];
-  public LocalExternalSeen: dict of string to boolean := [:];
-  public LocalExternal: ArrayList.Buffer of string := ArrayList.Empty();
-end record;
-
-function IsPrimitiveKey(Key: string): boolean;
-begin
-  if not Strings.StartsWith(Key, 'p') then
-    return false;
-  end if;
-
-  const Bytes: array of uint8 := Key.ToUtf8Bytes();
-  if Bytes.Length() < 2 then
-    return false;
-  end if;
-
-  var Value: int64 := 0;
-  for I: int64 := 1 to Bytes.Length() - 1 do
-    const Ch: int64 := cast Bytes[I] as int64;
-    if (Ch < 48) or (Ch > 57) then
-      return false;
-    end if;
-
-    Value := Value * 10 + (Ch - 48);
-  end for;
-
-  return Value < cast SsaProgram.FirstDescriptor as int64;
 end function;
 
 function ContainsHash(Name: string): boolean;
@@ -438,7 +841,7 @@ begin
   return None;
 end function;
 
-function FindCompatibleRoutine(CalleeName: string): option of GenericRoutineRef;
+function FindCompatibleRoutine(CallerUnit: string; CalleeName: string): option of GenericRoutineRef;
 begin
   if Strings.StartsWith(CalleeName, 'g:Std.Collections.Iterators.StoreCursorState(')
     or Strings.StartsWith(CalleeName, 'g:Std.Collections.Iterators.LoadCursorState(')
@@ -456,19 +859,20 @@ begin
   end if;
 
   if (Found is None) and Strings.StartsWith(CalleeName, 'g:') then
-    if not AllLocalLoaded then
-      AllLocalLoaded := true;
-      for Stamp: UnitStamp in Active.Local do
-        EnsureUnitLoaded(Stamp.Prefix);
+    const StdOnly: boolean := MayExistInStdArchive(CalleeName);
+    if StdOnly and not AllStandardLoaded then
+      AllStandardLoaded := true;
+      for Prefix: string in Active.Standard do
+        EnsureUnitLoaded(Prefix);
       end for;
 
       Found := LookupLoadedRef(CalleeName);
     end if;
 
-    if (Found is None) and not AllStandardLoaded and MayExistInStdArchive(CalleeName) then
-      AllStandardLoaded := true;
-      for Prefix: string in Active.Standard do
-        EnsureUnitLoaded(Prefix);
+    if (Found is None) and not AllLocalLoaded and not Strings.StartsWith(CallerUnit, 'Std.') then
+      AllLocalLoaded := true;
+      for Stamp: UnitStamp in Active.Local do
+        EnsureUnitLoaded(Stamp.Prefix);
       end for;
 
       Found := LookupLoadedRef(CalleeName);
@@ -492,95 +896,29 @@ begin
   return None;
 end function;
 
-function CheckCallee(var Ctx: ClosureCheck; Name: string): boolean;
+function CheckCallee(CallerUnit: string; Name: string): boolean;
 begin
-  if (Name = '') or (Name in VerifiedBundleRoutines) or (Name in Ctx.LocalVisited) then
+  if (Name = '') or (Name in VerifiedBundleRoutines) or (Name in CLocalVisited) then
     return Name <> '';
   end if;
 
-  case FindCompatibleRoutine(Name) of
+  case FindCompatibleRoutine(CallerUnit, Name) of
     when Some(const Found: GenericRoutineRef):
-      Ctx.LocalVisited[Name] := true;
-      ArrayList.Append(var Ctx.LocalQueue, Found);
+      CLocalVisited[Name] := true;
+      ArrayList.Append(var CLocalQueue, Found);
       return true;
     when None:
       if ContainsHash(Name) then
         return false;
       end if;
 
-      if not (Name in EmittedExternals) and not (Name in Ctx.LocalExternalSeen) then
-        Ctx.LocalExternalSeen[Name] := true;
-        ArrayList.Append(var Ctx.LocalExternal, Name);
+      if not (Name in EmittedExternals) and not (Name in CLocalExternalSeen) then
+        CLocalExternalSeen[Name] := true;
+        ArrayList.Append(var CLocalExternal, Name);
       end if;
 
       return true;
   end case;
-end function;
-
-function CheckType(var Ctx: ClosureCheck; TypeKey: string): boolean;
-begin
-  if IsPrimitiveKey(TypeKey) or (TypeKey in VerifiedManifestTypes)
-    or (TypeKey in Ctx.LocalSeenTypes)
-  then
-    return true;
-  end if;
-
-  if (TypeKey = '') or not (TypeKey in LoadedManifestTypes) then
-    return false;
-  end if;
-
-  Ctx.LocalSeenTypes[TypeKey] := true;
-  const Mt: UnitObject.ManifestType := LoadedManifestTypes[TypeKey];
-  case Mt.Kind of
-    when SsaProgram.KindArray, SsaProgram.KindOption, SsaProgram.KindCPointer, SsaProgram.KindDistinct:
-      if not CheckType(var Ctx, Mt.FirstKey) then
-        return false;
-      end if;
-    when SsaProgram.KindDictionary, SsaProgram.KindResult:
-      if not CheckType(var Ctx, Mt.FirstKey) or not CheckType(var Ctx, Mt.SecondKey) then
-        return false;
-      end if;
-    when SsaProgram.KindRecord:
-      for FieldKey: string in Mt.FieldTypes do
-        if not CheckType(var Ctx, FieldKey) then
-          return false;
-        end if;
-      end for;
-
-      if (Mt.ReleaseName <> '') and not CheckCallee(var Ctx, Mt.ReleaseName) then
-        return false;
-      end if;
-    when SsaProgram.KindEnum:
-      for Variant: UnitObject.ManifestVariant in Mt.Variants do
-        for FieldKey: string in Variant.FieldTypes do
-          if not CheckType(var Ctx, FieldKey) then
-            return false;
-          end if;
-        end for;
-      end for;
-    when SsaProgram.KindCallable:
-      if not CheckType(var Ctx, Mt.FirstKey) then
-        return false;
-      end if;
-
-      for ParamKey: string in Mt.FieldTypes do
-        if not CheckType(var Ctx, ParamKey) then
-          return false;
-        end if;
-      end for;
-    else
-      null;
-  end case;
-
-  if Mt.GenericTemplate <> '' then
-    for ArgKey: string in Mt.GenericArgs do
-      if not CheckType(var Ctx, ArgKey) then
-        return false;
-      end if;
-    end for;
-  end if;
-
-  return true;
 end function;
 
 function ResolveBundleClosure(
@@ -615,39 +953,38 @@ begin
     );
   end if;
 
-  var Ctx: ClosureCheck := ClosureCheck();
-  Ctx.LocalVisited[RootObj.Name] := true;
-  ArrayList.Append(var Ctx.LocalQueue, RootRef);
+  ResetClosureState();
+  CLocalVisited[RootObj.Name] := true;
+  ArrayList.Append(var CLocalQueue, RootRef);
 
   var Cursor: int64 := 0;
-  while Cursor < ArrayList.Length(Ctx.LocalQueue) do
-    const CurRef: GenericRoutineRef := ArrayList.Get(Ctx.LocalQueue, Cursor);
+  while Cursor < ArrayList.Length(CLocalQueue) do
+    const CurRef: GenericRoutineRef := ArrayList.Get(CLocalQueue, Cursor);
     Cursor := Cursor + 1;
     const B: UnitObject.Bundle := IndexedUnits[CurRef.UnitName].Bundle;
     const Obj: UnitObject.RoutineObject := B.Routines[CurRef.RoutineIndex];
-    if (Obj.SignatureKey = '') or not CheckType(var Ctx, Obj.SignatureKey) then
+    if (Obj.SignatureKey = '')
+      or ((B.ManifestBytes.Length() = 0) and (B.Manifest.Types.Length() = 0))
+      or (B.GlobalInits.Length() <> B.Globals.Length())
+    then
+      ResetClosureState();
       return None;
     end if;
 
-    for ArgKey: string in Obj.GenericArgs do
-      if not CheckType(var Ctx, ArgKey) then
-        return None;
-      end if;
-    end for;
-
     if not (CurRef.UnitName in BundleOwnedExpanded)
-      and not (CurRef.UnitName in Ctx.LocalOwnedExpanded)
+      and not (CurRef.UnitName in CLocalOwnedExpanded)
     then
-      Ctx.LocalOwnedExpanded[CurRef.UnitName] := true;
-      for Mg: UnitObject.ManifestGlobal in B.Manifest.Globals do
-        if Mg.Owned then
-          if not CheckType(var Ctx, Mg.TypeKey) then
-            return None;
-          end if;
+      CLocalOwnedExpanded[CurRef.UnitName] := true;
+      for InitName: string in B.OwnedGlobalInits do
+        if (InitName <> '') and not ContainsHash(InitName) then
+          discard CheckCallee(CurRef.UnitName, InitName);
+        end if;
+      end for;
 
-          if (Mg.InitializerName <> '') and not ContainsHash(Mg.InitializerName) then
-            discard CheckCallee(var Ctx, Mg.InitializerName);
-          end if;
+      for RelName: string in B.ReleaseRoutines do
+        if (RelName <> '') and not CheckCallee(CurRef.UnitName, RelName) then
+          ResetClosureState();
+          return None;
         end if;
       end for;
     end if;
@@ -659,51 +996,47 @@ begin
       const LinkRef: int64 := Obj.Links[At + 2];
       At := At + 3;
       if (LinkSite < 0) or (LinkSite + 4 > Obj.Code.Length()) or (LinkRef < 0) then
+        ResetClosureState();
         return None;
       end if;
 
       if (LinkKind = ObjectLink.LinkFunction) or (LinkKind = ObjectLink.LinkCallback) then
-        if (LinkRef >= B.Names.Length()) or not CheckCallee(var Ctx, B.Names[LinkRef]) then
+        if (LinkRef >= B.Names.Length())
+          or not CheckCallee(CurRef.UnitName, B.Names[LinkRef])
+        then
+          ResetClosureState();
           return None;
         end if;
       elsif (LinkKind = ObjectLink.LinkTypeSelector) or (LinkKind = ObjectLink.LinkTypeId32) then
-        if (LinkRef >= B.TypeKeys.Length()) or not CheckType(var Ctx, B.TypeKeys[LinkRef]) then
+        if LinkRef >= B.TypeKeys.Length() then
+          ResetClosureState();
           return None;
         end if;
       elsif LinkKind = ObjectLink.LinkGlobalData then
-        if LinkRef >= B.Globals.Length() then
-          return None;
-        end if;
-
-        const GKey: string := B.Globals[LinkRef];
-        if not (GKey in LoadedManifestGlobals) then
-          return None;
-        end if;
-
-        const Mg: UnitObject.ManifestGlobal := LoadedManifestGlobals[GKey];
-        if not CheckType(var Ctx, Mg.TypeKey) or (Mg.InitializerName = '')
-          or not CheckCallee(var Ctx, Mg.InitializerName)
+        if (LinkRef >= B.Globals.Length()) or (B.GlobalInits[LinkRef] = '')
+          or not CheckCallee(CurRef.UnitName, B.GlobalInits[LinkRef])
         then
+          ResetClosureState();
           return None;
         end if;
       elsif LinkKind = ObjectLink.LinkSymbolCache then
-        if (LinkRef >= B.CImports.Length())
-          or not (B.CImports[LinkRef] in LoadedManifestCImports)
-        then
+        if LinkRef >= B.CImports.Length() then
+          ResetClosureState();
           return None;
         end if;
       elsif LinkKind = ObjectLink.LinkCLibrary then
-        if (LinkRef >= B.CLibraries.Length())
-          or not (B.CLibraries[LinkRef] in LoadedManifestCLibs)
-        then
+        if LinkRef >= B.CLibraries.Length() then
+          ResetClosureState();
           return None;
         end if;
       elsif LinkKind = ObjectLink.LinkData then
         if LinkRef >= Obj.Code.Length() then
+          ResetClosureState();
           return None;
         end if;
       elsif LinkKind = ObjectLink.LinkString then
         if LinkRef >= B.Strings.Length() then
+          ResetClosureState();
           return None;
         end if;
       elsif (LinkKind = ObjectLink.LinkImport) or (LinkKind = ObjectLink.LinkTrap)
@@ -712,33 +1045,32 @@ begin
       then
         null;
       else
+        ResetClosureState();
         return None;
       end if;
     end while;
   end while;
 
-  for Name: string in Ctx.LocalVisited do
+  for Name: string in CLocalVisited do
     VerifiedBundleRoutines[Name] := true;
   end for;
 
-  for TypeKey: string in Ctx.LocalSeenTypes do
-    VerifiedManifestTypes[TypeKey] := true;
-  end for;
-
-  for UnitName: string in Ctx.LocalOwnedExpanded do
+  for UnitName: string in CLocalOwnedExpanded do
     BundleOwnedExpanded[UnitName] := true;
   end for;
 
-  for Name: string in Ctx.LocalExternalSeen do
+  for Name: string in CLocalExternalSeen do
     EmittedExternals[Name] := true;
   end for;
 
+  const ExternalList: array of string := ArrayList.Finish(CLocalExternal);
+  ResetClosureState();
   return Some(
     Lower.PrebuiltHit(
       Matched := true,
       DirectManifest := true,
       SigKey := RootObj.SigKey,
-      CalledRoutines := ArrayList.Finish(Ctx.LocalExternal)
+      CalledRoutines := ExternalList
     )
   );
 end function;
@@ -959,7 +1291,10 @@ end function;
 
 function MayExistInStdArchive(ScopedName: string): boolean;
 begin
-  if not Strings.StartsWith(ScopedName, 'g:Std.') then
+  if not Strings.StartsWith(ScopedName, 'g:Std.')
+    and not Strings.StartsWith(ScopedName, 'g:array.createfilled(')
+    and not Strings.StartsWith(ScopedName, 'g:array.generate(')
+  then
     return false;
   end if;
 
@@ -1040,19 +1375,8 @@ begin
       end if;
     end if;
 
-    if not AllLocalLoaded then
-      AllLocalLoaded := true;
-      for Stamp: UnitStamp in Active.Local do
-        EnsureUnitLoaded(Stamp.Prefix);
-      end for;
-
-      const FromLocal: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
-      if FromLocal.Matched then
-        return FromLocal;
-      end if;
-    end if;
-
-    if not AllStandardLoaded and MayExistInStdArchive(ScopedName) then
+    const StdOnly: boolean := MayExistInStdArchive(ScopedName);
+    if StdOnly and not AllStandardLoaded then
       AllStandardLoaded := true;
       for Prefix: string in Active.Standard do
         EnsureUnitLoaded(Prefix);
@@ -1061,6 +1385,18 @@ begin
       const FromStd: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
       if FromStd.Matched then
         return FromStd;
+      end if;
+    end if;
+
+    if not AllLocalLoaded and not Strings.StartsWith(UnitName, 'Std.') then
+      AllLocalLoaded := true;
+      for Stamp: UnitStamp in Active.Local do
+        EnsureUnitLoaded(Stamp.Prefix);
+      end for;
+
+      const FromLocal: Lower.PrebuiltHit := LookupGenericLoaded(ScopedName, SigKey);
+      if FromLocal.Matched then
+        return FromLocal;
       end if;
     end if;
   end if;
@@ -1140,6 +1476,41 @@ begin
   return false;
 end function;
 
+function LocalTypeLayoutDigest(Item: Model.UnitSemantics): array of uint8;
+requires Item.InterfaceDigest.Length() = FpUnit.DigestLength;
+begin
+  const Tree: Syntax.Pool := Item.Source.Tree;
+  const Text: array of uint8 := Item.Source.Document.Text;
+  if (Item.Source.Root < 0) or (Item.Source.Root >= Tree.Count) or (Text.Length() = 0) then
+    return Item.InterfaceDigest;
+  end if;
+
+  var Extra: array of uint8 := [];
+  var Child: int64 := Syntax.Read(Tree, Item.Source.Root).FirstChild;
+  while Child >= 0 do
+    const Decl: Nodes.Node := Syntax.Read(Tree, Child);
+    if not Decl.Exported
+      and (Decl.Tag in [
+      Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType,
+      Nodes.Kind.OpaqueType, Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType
+    ])
+      and (Decl.StartByte >= 0)
+      and (Decl.EndByte > Decl.StartByte)
+      and (Decl.EndByte <= Text.Length())
+    then
+      Extra := Extra + Arrays.Slice(Text, Decl.StartByte, Decl.EndByte - Decl.StartByte);
+    end if;
+
+    Child := Decl.NextSibling;
+  end while;
+
+  if Extra.Length() = 0 then
+    return Item.InterfaceDigest;
+  end if;
+
+  return Fingerprints.ContentDigest(Item.InterfaceDigest + Extra);
+end function;
+
 // Collect the checked unit fingerprints in World for the build with StandardRoot.
 // EntryPath and Project select the local cache directory when no CLI/env override is active.
 // Reading sources again here can associate old code with a new file.
@@ -1153,15 +1524,16 @@ begin
   Active := Candidates();
   ActiveParallel := false;
   ResetLookupState();
-  FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   const ObjDir: string := Directory(EntryPath, Project);
   if (Policy.Current().MaxMb = 0) or HasApplicationRuntimeEntry(World) then
+    FpUnit.ClearCodeSections();
     return;
   end if;
 
   const Tool: array of uint8 := Cache.ToolDigest(Process.ExecutablePath());
   if Tool.Length() = 0 then
+    FpUnit.ClearCodeSections();
     return;
   end if;
 
@@ -1189,6 +1561,7 @@ begin
 
     if Item.Standard then
       Active.Standard[Prefix] := Item.ValidationStamp;
+      Active.StdStampHex[Prefix] := Fingerprints.Bytes(Item.ValidationStamp);
     elsif ObjDir <> '' then
       const CodeDigest: array of uint8 := if Item.CodeStamp.Length() > 0 then
         Item.CodeStamp
@@ -1206,6 +1579,18 @@ begin
       );
       ArrayList.Append(var Local, Stamp);
       Active.LocalByPrefix[Prefix] := Stamp;
+      if Item.InterfaceDigest.Length() = FpUnit.DigestLength then
+        Active.LocalTypeHex[Prefix] := Fingerprints.Bytes(LocalTypeLayoutDigest(Item));
+      end if;
+
+      var TmplBytes: array of uint8 := Tool + CodeDigest + Item.GenericDigest;
+      for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+        if Use.Alias in Item.Imports then
+          TmplBytes := TmplBytes + World.Units[Item.Imports[Use.Alias]].GenericDigest;
+        end if;
+      end for;
+
+      Active.LocalTemplateByPrefix[Prefix] := Fingerprints.Bytes(TmplBytes);
     end if;
   end for;
 
@@ -1230,35 +1615,127 @@ begin
   end case;
 end function;
 
-// Build and persist .fpobj bundles for any uncached unit stamps in a single pass,
-// and register them in ObjectLink so Generate reuses them without compiling twice.
+function MergeSpecBundles(
+  Existing: array of UnitSpecs.StampedBundle;
+  NewBundle: UnitObject.Bundle;
+  OwnerKey: string;
+  Units: Candidates
+): array of UnitSpecs.StampedBundle;
+begin
+  var NewNames: dict of string to boolean := [:];
+  var CacheableRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+  var CacheableStamps: ArrayList.Buffer of string := ArrayList.Empty();
+  for Obj: UnitObject.RoutineObject in NewBundle.Routines do
+    NewNames[Obj.Name] := true;
+    const Stamp: string := ComputeSpecStamp(Units, Obj.Name);
+    if Stamp <> '' then
+      ArrayList.Append(var CacheableRoutines, Obj);
+      ArrayList.Append(var CacheableStamps, Stamp);
+    end if;
+  end for;
+
+  var Merged: ArrayList.Buffer of UnitSpecs.StampedBundle := ArrayList.Empty();
+  for Prev: UnitSpecs.StampedBundle in Existing do
+    var KeptRoutines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+    var KeptStamps: ArrayList.Buffer of string := ArrayList.Empty();
+    var AllKept: boolean := true;
+    for I: int64 := 0 to Prev.Bundle.Routines.Length() - 1 do
+      const Obj: UnitObject.RoutineObject := Prev.Bundle.Routines[I];
+      if not (Obj.Name in NewNames) then
+        ArrayList.Append(var KeptRoutines, Obj);
+        ArrayList.Append(var KeptStamps, Prev.RoutineStamps[I]);
+      else
+        AllKept := false;
+      end if;
+    end for;
+
+    if AllKept and (Prev.Bundle.Routines.Length() > 0) then
+      ArrayList.Append(
+        var Merged,
+        UnitSpecs.StampedBundle(
+          OwnerKey := OwnerKey,
+          RoutineStamps := Prev.RoutineStamps,
+          Bundle := Prev.Bundle
+        )
+      );
+    elsif ArrayList.Length(KeptRoutines) > 0 then
+      var Trimmed: UnitObject.Bundle := Prev.Bundle;
+      Trimmed.Routines := ArrayList.Finish(KeptRoutines);
+      ArrayList.Append(
+        var Merged,
+        UnitSpecs.StampedBundle(
+          OwnerKey := OwnerKey,
+          RoutineStamps := ArrayList.Finish(KeptStamps),
+          Bundle := Trimmed
+        )
+      );
+    end if;
+  end for;
+
+  if ArrayList.Length(CacheableRoutines) > 0 then
+    var SaveBundle: UnitObject.Bundle := NewBundle;
+    SaveBundle.Routines := ArrayList.Finish(CacheableRoutines);
+    ArrayList.Append(
+      var Merged,
+      UnitSpecs.StampedBundle(
+        OwnerKey := OwnerKey,
+        RoutineStamps := ArrayList.Finish(CacheableStamps),
+        Bundle := SaveBundle
+      )
+    );
+  end if;
+
+  return ArrayList.Finish(Merged);
+end function;
+
+// Build and persist concrete SectionCode and generic SectionSpecs bundles for any dirty or
+// uncached local units in one pass, and register them in ObjectLink so Generate reuses them.
 procedure SaveMissingUnits(
-  Units: array of UnitStamp;
+  Units: Candidates;
   Live: dict of string to boolean;
+  DirtyConcrete: dict of string to boolean;
+  DirtySpecs: dict of string to boolean;
   Preloaded: dict of string to boolean;
+  PreloadedSpecsSnap: dict of string to boolean;
+  var ValidSpecsSnap: dict of string to array of UnitSpecs.StampedBundle;
   Prog: SsaProgram.Module;
   ForceParallel: boolean
 );
 begin
   var Missing: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
   var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
-  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
-  for Stamp: UnitStamp in Units do
-    if not (Stamp.Prefix in Live) then
-      continue;
+  var ConcreteDigests: ArrayList.Buffer of string := ArrayList.Empty();
+  for Stamp: UnitStamp in Units.Local do
+    var NeedConcrete: boolean := false;
+    if Stamp.Prefix in DirtyConcrete then
+      NeedConcrete := true;
+    elsif Stamp.Prefix in Live then
+      if Stamp.Prefix in Preloaded then
+        NeedConcrete := not Preloaded[Stamp.Prefix];
+      else
+        NeedConcrete := not LoadUnit(Stamp);
+      end if;
     end if;
 
-    if Stamp.Prefix in Preloaded then
-      if Preloaded[Stamp.Prefix] then
-        continue;
-      end if;
-    elsif LoadUnit(Stamp) then
+    const NeedSpecs: boolean := Stamp.Prefix in DirtySpecs;
+    if NeedSpecs and not (Stamp.Prefix in PreloadedSpecsSnap) then
+      ValidSpecsSnap[Stamp.Prefix] := LoadValidSpecs(Units, Stamp);
+    end if;
+
+    if not NeedConcrete and not NeedSpecs then
       continue;
     end if;
 
     ArrayList.Append(var Missing, Stamp);
     ArrayList.Append(var Prefixes, Stamp.Prefix);
-    ArrayList.Append(var Keys, Stamp.Key);
+    ArrayList.Append(
+      var ConcreteDigests,
+      if NeedConcrete then
+        Stamp.Key
+      else
+        ''
+      end if
+    );
   end for;
 
   const Todo: array of UnitStamp := ArrayList.Finish(Missing);
@@ -1272,22 +1749,50 @@ begin
     return;
   end if;
 
-  case ObjectBuilder.BuildMany(
+  const DigestList: array of string := ArrayList.Finish(ConcreteDigests);
+  case ObjectBuilder.BuildManySplit(
     Prog,
     ArrayList.Finish(Prefixes),
-    ArrayList.Finish(Keys),
+    DigestList,
     ForceParallel
   ) of
-    when Ok(const Built: array of UnitObject.Bundle):
+    when Ok(const Built: array of ObjectBuilder.SplitUnitBundles):
       var LastPublished: string := '';
       for I: int64 := 0 to Todo.Length() - 1 do
-        const Bundle: UnitObject.Bundle := Built[I];
-        if WriteCodeSection(Todo[I], UnitObject.Encode(Bundle)) then
-          LastPublished := Paths.Name(Todo[I].Path, Style);
+        const Split: ObjectBuilder.SplitUnitBundles := Built[I];
+        const NewCode: option of array of uint8 := if DigestList[I] <> '' then
+          Some(UnitObject.Encode(Split.Concrete))
+        else
+          None
+        end if;
+        if (DigestList[I] <> '') and (Split.Concrete.Routines.Length() > 0) then
+          ObjectLink.AddBundle(Split.Concrete);
         end if;
 
-        if Bundle.Routines.Length() > 0 then
-          ObjectLink.AddBundle(Bundle);
+        var NewSpecs: option of array of uint8 := None;
+        if Split.Specs.Routines.Length() > 0 then
+          ObjectLink.AddBundle(Split.Specs);
+          const Existing: array of UnitSpecs.StampedBundle := if Todo[
+            I
+          ].Prefix in ValidSpecsSnap
+          then
+            ValidSpecsSnap[Todo[I].Prefix]
+          else
+            []
+          end if;
+          const Merged: array of UnitSpecs.StampedBundle := MergeSpecBundles(
+            Existing,
+            Split.Specs,
+            Todo[I].Key,
+            Units
+          );
+          if Merged.Length() > 0 then
+            NewSpecs := Some(UnitSpecs.Encode(UnitSpecs.Payload(Bundles := Merged)));
+          end if;
+        end if;
+
+        if WriteUnitSections(Todo[I], NewCode, NewSpecs) then
+          LastPublished := Paths.Name(Todo[I].Path, Style);
         end if;
       end for;
 
@@ -1299,39 +1804,81 @@ begin
   end case;
 end procedure;
 
-// Load objects only for live source declarations in Prog. Emit missing local units together.
+// Load objects only for live source declarations in Prog. Emit missing local concrete and spec bundles.
 public procedure SaveDev(Prog: SsaProgram.Module);
 begin
   const Units: Candidates := Active;
   const ParallelMode: boolean := ActiveParallel;
   const Preloaded: dict of string to boolean := PreloadedUnits;
+  const PreloadedSpecsSnap: dict of string to boolean := PreloadedSpecs;
+  var ValidSpecsSnap: dict of string to array of UnitSpecs.StampedBundle := LoadedValidSpecs;
   Active := Candidates();
   ActiveParallel := false;
   ResetLookupState();
-  FpUnit.ClearCodeSections();
   Lower.ClearPrebuilt();
   if Prog.Optimize or Prog.Debugging or ((Units.Standard.Length() = 0) and (Units.Local.Length() =
     0))
   then
+    FpUnit.ClearCodeSections();
     return;
   end if;
 
   var Live: dict of string to boolean := [:];
+  var DirtyConcrete: dict of string to boolean := [:];
+  var DirtySpecs: dict of string to boolean := [:];
   var Needed: dict of string to array of uint8 := [:];
-  for Routine: SsaProgram.Routine in Prog.Routines do
-    const Prefix: string := Routine.ObjectUnit;
-    if Routine.Runtime or Routine.Omitted or (Prefix = '') or (Prefix in Live) then
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    const Routine: SsaProgram.Routine := Prog.Routines[I];
+    if Routine.Runtime or Routine.Omitted then
       continue;
     end if;
 
-    Live[Prefix] := true;
-    if (Prefix in Units.Standard) and not (Prefix in Preloaded) then
-      Needed[Prefix] := Units.Standard[Prefix];
+    const Prefix: string := Routine.ObjectUnit;
+    if Routine.Prebuilt then
+      if (Prefix = '') or (Prefix in Live) then
+        continue;
+      end if;
+
+      Live[Prefix] := true;
+      if (Prefix in Units.Standard) and not (Prefix in Preloaded) then
+        Needed[Prefix] := Units.Standard[Prefix];
+      end if;
+    elsif (I in Prog.RoutineGenericOrigins)
+      and (Prog.RoutineGenericOrigins[I].Arguments.Length() > 0)
+    then
+      const SpecOwner: string := if Prefix in Units.LocalByPrefix then
+        Prefix
+      elsif '$program' in Units.LocalByPrefix then
+        '$program'
+      else
+        ''
+      end if;
+      if SpecOwner <> '' then
+        DirtySpecs[SpecOwner] := true;
+      end if;
+    elsif Prefix <> '' then
+      Live[Prefix] := true;
+      if Prefix in Units.LocalByPrefix then
+        DirtyConcrete[Prefix] := true;
+      elsif (Prefix in Units.Standard) and not (Prefix in Preloaded) then
+        Needed[Prefix] := Units.Standard[Prefix];
+      end if;
     end if;
   end for;
 
   StdArchive.LoadForDev(Units.StandardRoot, Units.ArchiveKey, Needed);
-  SaveMissingUnits(Units.Local, Live, Preloaded, Prog, ParallelMode);
+  SaveMissingUnits(
+    Units,
+    Live,
+    DirtyConcrete,
+    DirtySpecs,
+    Preloaded,
+    PreloadedSpecsSnap,
+    var ValidSpecsSnap,
+    Prog,
+    ParallelMode
+  );
+  FpUnit.ClearCodeSections();
 end procedure;
 
 end unit;

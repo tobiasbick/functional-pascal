@@ -136,6 +136,11 @@ begin
     return Symbols.NumericTypeByName(Shape.Name);
   elsif Tag <> Types.Kind.Instance then
     if Shape.Declaration >= 0 then
+      const Owner: int64 := Model.SymbolAt(World, Shape.Declaration).OwnerUnit;
+      if Owner > 0 then
+        Context.EnsureUnit(Owner);
+      end if;
+
       return Symbols.LookupNamedType(Key(World, Shape.Declaration));
     end if;
 
@@ -155,6 +160,11 @@ begin
   end for;
 
   if (Tag = Types.Kind.Instance) and (Shape.Declaration >= 0) then
+    const Owner: int64 := Model.SymbolAt(World, Shape.Declaration).OwnerUnit;
+    if Owner > 0 then
+      Context.EnsureUnit(Owner);
+    end if;
+
     const Template: string := Key(World, Shape.Declaration);
     if not (Template in Generics.GenericTypes) then
       return None;

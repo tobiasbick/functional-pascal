@@ -143,19 +143,88 @@ end function;
 
 procedure NumberGlobals(State: Mem.Address);
 begin
-  const Count: uint64 := cast Code.Program().Globals.Length() as uint64;
-  var Index: uint64 := cast 0 as uint64;
-  var Slot: uint64 := cast 0 as uint64;
-  while Index < Count do
-    if Code.Slot(State, Code.GlobalSlots, Index) <> Code.Missing then
-      Code.SetSlot(State, Code.GlobalSlots, Index, Slot);
-      Slot := Slot + cast 1 as uint64;
+  const Prog: Program.Module := Code.Program();
+  const Count: int64 := Prog.Globals.Length();
+  if Prog.UnitOrder.Length() = 0 then
+    var Index: uint64 := cast 0 as uint64;
+    var Slot: uint64 := cast 0 as uint64;
+    while Index < cast Count as uint64 do
+      if Code.Slot(State, Code.GlobalSlots, Index) <> Code.Missing then
+        Code.SetSlot(State, Code.GlobalSlots, Index, Slot);
+        Slot := Slot + cast 1 as uint64;
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    Code.Put(State, Code.GlobalCount, Slot);
+    return;
+  end if;
+
+  const FallbackRank: int64 := Prog.UnitOrder.Length();
+  const RankCount: int64 := FallbackRank + 1;
+  var RankByUnit: dict of string to int64 := [:];
+  for I: int64 := 0 to FallbackRank - 1 do
+    RankByUnit[Prog.UnitOrder[I]] := I;
+  end for;
+
+  var Counts: array of int64 := array.CreateFilled(RankCount, 0);
+  var GlobalRanks: array of int64 := if Count > 0 then
+    array.CreateFilled(Count, -1)
+  else
+    []
+  end if;
+  var ActiveCount: int64 := 0;
+  const RoutineCount: int64 := Prog.Routines.Length();
+  for Index: int64 := 0 to Count - 1 do
+    if Code.Slot(State, Code.GlobalSlots, cast Index as uint64) = Code.Missing then
+      continue;
     end if;
 
-    Index := Index + cast 1 as uint64;
-  end while;
+    const InitIdx: int64 := cast Prog.Globals[Index].Initializer as int64;
+    const UnitKey: string := if (InitIdx >= 0) and (InitIdx < RoutineCount) then
+      Prog.Routines[InitIdx].ObjectUnit
+    else
+      ''
+    end if;
+    const Rank: int64 := if (UnitKey <> '') and (UnitKey in RankByUnit) then
+      RankByUnit[UnitKey]
+    else
+      FallbackRank
+    end if;
+    GlobalRanks[Index] := Rank;
+    Counts[Rank] := Counts[Rank] + 1;
+    ActiveCount := ActiveCount + 1;
+  end for;
 
-  Code.Put(State, Code.GlobalCount, Slot);
+  var Offsets: array of int64 := array.CreateFilled(RankCount, 0);
+  var Cursor: int64 := 0;
+  for Rank: int64 := 0 to RankCount - 1 do
+    Offsets[Rank] := Cursor;
+    Cursor := Cursor + Counts[Rank];
+  end for;
+
+  var Ordered: array of int64 := if ActiveCount > 0 then
+    array.CreateFilled(ActiveCount, 0)
+  else
+    []
+  end if;
+  for Index: int64 := 0 to Count - 1 do
+    const Rank: int64 := GlobalRanks[Index];
+    if Rank < 0 then
+      continue;
+    end if;
+
+    const Pos: int64 := Offsets[Rank];
+    Ordered[Pos] := Index;
+    Offsets[Rank] := Pos + 1;
+  end for;
+
+  for SlotIdx: int64 := 0 to ActiveCount - 1 do
+    Code.SetSlot(State, Code.GlobalSlots, cast Ordered[SlotIdx] as uint64, cast SlotIdx as uint64);
+  end for;
+
+  Code.Put(State, Code.GlobalCount, cast ActiveCount as uint64);
 end procedure;
 
 // Mark reachable routines in Marks, one byte per routine. Record graph selection and the dense

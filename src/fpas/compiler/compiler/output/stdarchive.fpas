@@ -266,7 +266,7 @@ begin
       when Some(const Lib: FpLib.ArchiveIndex):
         case FpLib.SliceUnitSection(Lib, Prefix, FpUnit.SectionCode) of
           when Some(const CodeBytes: array of uint8):
-            case UnitObject.Decode(CodeBytes) of
+            case UnitObject.DecodeTrusted(CodeBytes) of
               when Ok(const Loaded: UnitObject.Bundle):
                 CachedUnits[Prefix] := Loaded;
               when Error(_):

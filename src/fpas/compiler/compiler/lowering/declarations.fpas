@@ -26,6 +26,7 @@ uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Reflection.Annotations as Annotations;
 uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Statements.Loops as Loops;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Lowering.Symbols.Scope as Sym;
@@ -143,6 +144,10 @@ function ReserveGlobal(
 begin
   const Mutable: boolean := Item.Tag = Nodes.Kind.VarDecl;
   const Bound: int64 := TypeSyntax.DeclarationType(NodeId, FirstNonAnnotation(Tree, Item), false);
+  if ImageTypes.TypeOwns(Bound) then
+    SourceOrigin.FailAt(Item.NameStart, 'Globals cannot hold resource values');
+  end if;
+
   const Slot: int64 := Globals.Reserve(
     UnitSymbols.ScopedName(Item.Name).ToUtf8Bytes(),
     Bound,
@@ -381,8 +386,50 @@ begin
         Deferred.EnqueueAll(Callees);
       when None:
         Context.EnsureBody(Context.UnitId());
+        const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+        const SavedVal: Val.ValueSnapshot := Val.SuspendAll();
+        const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
         EmitFieldDefault(Context.Tree(), Item, Name, Slot);
+        Loops.ResumeLoops(SavedLoops);
+        Val.ResumeAll(SavedVal);
+        ImageRoutines.ResumeFunction(SavedFn);
     end case;
+  end if;
+end procedure;
+
+// Emit the initializer expression for global Item into reserved slot Initializer.
+public procedure EmitGlobalDeclaration(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Mutable: boolean;
+  Initializer: int64
+);
+begin
+  const GlobalKey: string := UnitSymbols.ScopedName(Item.Name);
+  const TypeId: int64 := FirstNonAnnotation(Tree, Item);
+  const Bound: int64 := TypeSyntax.DeclarationType(NodeId, TypeId, false);
+  if ImageTypes.TypeOwns(Bound) then
+    SourceOrigin.FailAt(Item.NameStart, 'Globals cannot hold resource values');
+  end if;
+
+  Context.EnsureBody(Context.UnitId());
+  const FullTree: Syntax.Pool := Context.Tree();
+  Val.ResetFrameState();
+  ImageRoutines.CurrentResult := Bound;
+  Val.Expected := Bound;
+
+  Expr.Emit(FullTree, Item.LastChild);
+
+  Val.CoerceSubrange(Bound);
+  Val.ExpectType(Bound, 'Initializer has a different type');
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Val.ResultRegister, 0, 0, 0);
+
+  const Signature: int64 := ImageTypes.SignatureType(Bound, []);
+  const Origin: int64 := ImageRoutines.CallableOrigin(Val.ResultRegister);
+  ImageRoutines.FinishFunctionAt(Initializer, GlobalKey.ToUtf8Bytes(), Signature, 0);
+  if not Mutable then
+    Globals.RecordOrigin(Initializer, Origin);
   end if;
 end procedure;
 
@@ -419,24 +466,7 @@ begin
     end case;
   end if;
 
-  Context.EnsureBody(Context.UnitId());
-  const FullTree: Syntax.Pool := Context.Tree();
-  Val.ResetFrameState();
-  ImageRoutines.CurrentResult := Bound;
-  Val.Expected := Bound;
-
-  Expr.Emit(FullTree, Item.LastChild);
-
-  Val.CoerceSubrange(Bound);
-  Val.ExpectType(Bound, 'Initializer has a different type');
-  discard ImageRoutines.Emit(ImageWire.OpReturn, Val.ResultRegister, 0, 0, 0);
-
-  const Signature: int64 := ImageTypes.SignatureType(Bound, []);
-  const Origin: int64 := ImageRoutines.CallableOrigin(Val.ResultRegister);
-  ImageRoutines.FinishFunctionAt(Initializer, GlobalKey.ToUtf8Bytes(), Signature, 0);
-  if not Mutable then
-    Globals.RecordOrigin(Initializer, Origin);
-  end if;
+  EmitGlobalDeclaration(Tree, NodeId, Item, Mutable, Initializer);
 end procedure;
 
 procedure RecordMembers(
@@ -477,7 +507,13 @@ begin
             Deferred.EnqueueAll(Callees);
           when None:
             Context.EnsureBody(Context.UnitId());
+            const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+            const SavedVal: Val.ValueSnapshot := Val.SuspendAll();
+            const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
             Routines.EmitDeclaration(Context.Tree(), Item, Name + '.', Slot, false);
+            Loops.ResumeLoops(SavedLoops);
+            Val.ResumeAll(SavedVal);
+            ImageRoutines.ResumeFunction(SavedFn);
         end case;
       end if;
     end if;
@@ -493,7 +529,7 @@ public procedure RecordDeclaration(
   var SlotCursor: int64
 );
 begin
-  RecordMembers(Tree, RecordNode, Name, Slots, var SlotCursor, false);
+  RecordMembers(Tree, RecordNode, Name, Slots, var SlotCursor, not Deferred.EagerAll);
 end procedure;
 
 // Compile Source's declarations in syntax order.
@@ -537,10 +573,17 @@ begin
         then
           Context.EnsureBody(Context.UnitId());
           const FullTree: Syntax.Pool := Context.Tree();
+          const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+          const SavedVal: Val.ValueSnapshot := Val.SuspendAll();
+          const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
           Routines.EmitDeclaration(FullTree, Item, '', Slot, SaveError);
           if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
             AnnotateRoutine(FullTree, Markers, Slot, Item.Name);
           end if;
+
+          Loops.ResumeLoops(SavedLoops);
+          Val.ResumeAll(SavedVal);
+          ImageRoutines.ResumeFunction(SavedFn);
         else
           Deferred.RegisterRoutine(NodeId, '', Slot, SaveError);
         end if;
@@ -550,7 +593,22 @@ begin
     elsif Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl] then
       const Slot: int64 := Slots[SlotCursor];
       SlotCursor := SlotCursor + 1;
-      GlobalDeclaration(Tree, NodeId, Item, Item.Tag = Nodes.Kind.VarDecl, Slot);
+      const IsMutable: boolean := Item.Tag = Nodes.Kind.VarDecl;
+      const Bound: int64 := RoutineSymbols.RoutineOf(Slot).ResultType;
+      if Deferred.EagerAll then
+        GlobalDeclaration(Tree, NodeId, Item, IsMutable, Slot);
+      elsif not IsMutable and (ImageTypes.TypePart(Bound, 0) = ImageWire.KindCallable) then
+        const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+        const SavedVal: Val.ValueSnapshot := Val.SuspendAll();
+        const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
+        EmitGlobalDeclaration(Tree, NodeId, Item, false, Slot);
+        Loops.ResumeLoops(SavedLoops);
+        Val.ResumeAll(SavedVal);
+        ImageRoutines.ResumeFunction(SavedFn);
+      else
+        Deferred.RegisterGlobal(NodeId, Slot, IsMutable);
+        Deferred.Enqueue(Slot);
+      end if;
     elsif Item.Tag = Nodes.Kind.RecordType then
       if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
         RecordMembers(Tree, Item, Item.Name, Slots, var SlotCursor, not Deferred.EagerAll);

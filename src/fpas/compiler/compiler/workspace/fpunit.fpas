@@ -33,14 +33,16 @@ type CachedCodeEntry = record
 end record;
 
 var VerifiedCodeSections: dict of string to CachedCodeEntry := [:];
+var VerifiedSpecsSections: dict of string to CachedCodeEntry := [:];
 
-// When true, validated .fpunit loads retain their SectionCode slice for native codegen reuse.
+// When true, validated .fpunit loads retain their SectionCode and SectionSpecs slices for native codegen reuse.
 public var RetainCodeSections: boolean := false;
 
-// Clear any in-process SectionCode slices retained from recent validated .fpunit loads.
+// Clear any in-process SectionCode and SectionSpecs slices retained from recent validated .fpunit loads.
 public procedure ClearCodeSections();
 begin
   VerifiedCodeSections := [:];
+  VerifiedSpecsSections := [:];
 end procedure;
 
 // Retain a validated SectionCode slice for Path so native codegen avoids a second disk read.
@@ -74,6 +76,59 @@ begin
 
   const Entry: CachedCodeEntry := VerifiedCodeSections[Path];
   VerifiedCodeSections[Path] := CachedCodeEntry();
+  if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
+    return None;
+  end if;
+
+  return Some(Entry.CodeBytes);
+end function;
+
+// Retain a validated SectionSpecs slice for Path so cache saves and native codegen reuse it without rereading disk.
+public procedure RememberSpecsSection(
+  Path: string;
+  CompilerDigest: array of uint8;
+  SpecsBytes: array of uint8
+);
+begin
+  if not RetainCodeSections or (Path = '') or (CompilerDigest.Length() <> DigestLength)
+    or (SpecsBytes.Length() = 0)
+  then
+    return;
+  end if;
+
+  VerifiedSpecsSections[Path] := CachedCodeEntry(
+    CompilerDigest := CompilerDigest,
+    CodeBytes := SpecsBytes
+  );
+end procedure;
+
+// Return a previously retained SectionSpecs slice for Path and CompilerDigest without removing it, or empty bytes.
+public function PeekSpecsSection(Path: string; CompilerDigest: array of uint8): array of uint8;
+begin
+  if not (Path in VerifiedSpecsSections) then
+    return [];
+  end if;
+
+  const Entry: CachedCodeEntry := VerifiedSpecsSections[Path];
+  if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
+    return [];
+  end if;
+
+  return Entry.CodeBytes;
+end function;
+
+// Take a previously retained SectionSpecs slice for Path and CompilerDigest when present.
+public function TakeSpecsSection(
+  Path: string;
+  CompilerDigest: array of uint8
+): option of array of uint8;
+begin
+  if not (Path in VerifiedSpecsSections) then
+    return None;
+  end if;
+
+  const Entry: CachedCodeEntry := VerifiedSpecsSections[Path];
+  VerifiedSpecsSections[Path] := CachedCodeEntry();
   if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
     return None;
   end if;

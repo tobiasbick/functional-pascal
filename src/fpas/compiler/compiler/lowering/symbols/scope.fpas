@@ -25,8 +25,8 @@ end enum;
 
 // Lexical symbols and query state saved before switching frames.
 public type ScopeSnapshot = record
-  // Global and routine symbol table at the point of suspension.
-  public SavedSymbols: Maps.Table of (string, Symbol);
+  // Active nested routine symbols visible in enclosing and child frames.
+  public SavedLocalRoutines: dict of string to Symbol;
   // Active frame local symbol table at the point of suspension.
   public SavedLocalSymbols: dict of string to Symbol;
   // Ordered name list used to close scopes.
@@ -37,8 +37,23 @@ public type ScopeSnapshot = record
   public SavedDeferredNames: dict of string to boolean;
 end record;
 
+// Frame-local lexical state saved across re-entrant unit declaration loading.
+public type LocalScopeSnapshot = record
+  // Active nested routine symbols at the point of suspension.
+  public SavedLocalRoutines: dict of string to Symbol;
+  // Active frame local symbol table at the point of suspension.
+  public SavedLocalSymbols: dict of string to Symbol;
+  // Active local keys in the suspended frame.
+  public SavedLocals: ArrayList.Buffer of string;
+  // Binding keys that need lazy resolution.
+  public SavedDeferredNames: dict of string to boolean;
+end record;
+
 // Active global and routine bindings keyed by scoped name.
 var Symbols: Maps.Table of (string, Symbol) := Maps.Empty(Maps.HashText);
+
+// Nested local routines visible within the current routine and its children.
+var LocalRoutines: dict of string to Symbol := [:];
 
 // Active non-global local bindings in the current routine frame keyed by scoped name.
 var LocalSymbols: dict of string to Symbol := [:];
@@ -62,6 +77,13 @@ begin
     end if;
   end if;
 
+  if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
+    const LocalFn: Symbol := LocalRoutines[Key];
+    if LocalFn <> Symbol.Hidden then
+      return Some(LocalFn);
+    end if;
+  end if;
+
   case Maps.TryGet(Symbols, Key) of
     when Some(const Global: Symbol):
       return Some(Global);
@@ -69,7 +91,9 @@ begin
       null;
   end case;
 
-  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
+  if ((LocalSymbols.Length() > 0) and (Key in LocalSymbols))
+    or ((LocalRoutines.Length() > 0) and (Key in LocalRoutines))
+  then
     return Some(Symbol.Hidden);
   end if;
 
@@ -83,6 +107,13 @@ begin
     const Local: Symbol := LocalSymbols[Key];
     if Local <> Symbol.Hidden then
       return Local;
+    end if;
+  end if;
+
+  if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
+    const LocalFn: Symbol := LocalRoutines[Key];
+    if LocalFn <> Symbol.Hidden then
+      return LocalFn;
     end if;
   end if;
 
@@ -109,13 +140,25 @@ begin
         LocalSymbols[Key] := Symbol.Hidden;
       end if;
 
-      if Maps.Contains(Symbols, Key) then
-        Maps.Set(var Symbols, Key, Symbol.Hidden);
+      if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
+        LocalRoutines[Key] := Symbol.Hidden;
       end if;
     when Symbol.Binding(_, _, true, _), Symbol.Routine(_):
       Maps.Set(var Symbols, Key, Entry);
   end case;
 end procedure;
+
+// Install nested routine Entry at Key in LocalRoutines without modifying global Symbols.
+public procedure StoreLocalRoutine(Key: string; Entry: Symbol);
+begin
+  LocalRoutines[Key] := Entry;
+end procedure;
+
+// Return the nested local routine entries visible in the current scope.
+public function LocalRoutineEntries(): dict of string to Symbol;
+begin
+  return LocalRoutines;
+end function;
 
 function UnsetDeferredBinding(Key: string; Position: int64): Symbol;
 begin
@@ -152,7 +195,7 @@ end function;
 public function SuspendFrameScope(): ScopeSnapshot;
 begin
   const Saved: ScopeSnapshot := ScopeSnapshot(
-    SavedSymbols := Symbols,
+    SavedLocalRoutines := LocalRoutines,
     SavedLocalSymbols := LocalSymbols,
     SavedDeclared := Declared,
     SavedLocals := ActiveLocals,
@@ -167,9 +210,34 @@ end function;
 // Restore the state in Saved when leaving a nested frame.
 public procedure ResumeFrameScope(Saved: ScopeSnapshot);
 begin
-  Symbols := Saved.SavedSymbols;
+  LocalRoutines := Saved.SavedLocalRoutines;
   LocalSymbols := Saved.SavedLocalSymbols;
   Declared := Saved.SavedDeclared;
+  ActiveLocals := Saved.SavedLocals;
+  DeferredNames := Saved.SavedDeferredNames;
+end procedure;
+
+// Save only frame-local bindings and nested routines so global symbols stay visible.
+public function SuspendLocalFrame(): LocalScopeSnapshot;
+begin
+  const Saved: LocalScopeSnapshot := LocalScopeSnapshot(
+    SavedLocalRoutines := LocalRoutines,
+    SavedLocalSymbols := LocalSymbols,
+    SavedLocals := ActiveLocals,
+    SavedDeferredNames := DeferredNames
+  );
+  LocalRoutines := [:];
+  LocalSymbols := [:];
+  DeferredNames := [:];
+  ActiveLocals := ArrayList.Empty();
+  return Saved;
+end function;
+
+// Restore the frame-local state in Saved without discarding newly added global symbols.
+public procedure ResumeLocalFrame(Saved: LocalScopeSnapshot);
+begin
+  LocalRoutines := Saved.SavedLocalRoutines;
+  LocalSymbols := Saved.SavedLocalSymbols;
   ActiveLocals := Saved.SavedLocals;
   DeferredNames := Saved.SavedDeferredNames;
 end procedure;
@@ -178,6 +246,7 @@ end procedure;
 public procedure Reset();
 begin
   Symbols := Maps.Empty(Maps.HashText);
+  LocalRoutines := [:];
   LocalSymbols := [:];
   Declared := ArrayList.Empty();
   ActiveLocals := ArrayList.Empty();

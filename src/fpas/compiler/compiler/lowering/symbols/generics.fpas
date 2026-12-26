@@ -3,7 +3,6 @@
 unit Compiler.Lowering.Symbols.Generics;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Lowering.Symbols.Scope as Sym;
@@ -181,8 +180,9 @@ end procedure;
 public function SnapshotLocalRoutines(): dict of string to int64;
 begin
   var LocalRoutines: dict of string to int64 := [:];
-  for Entry: Maps.Entry of (string, Sym.Symbol) in Sym.AllSymbols() do
-    case Entry.Value of
+  const Entries: dict of string to Sym.Symbol := Sym.LocalRoutineEntries();
+  for Key: string in Entries do
+    case Entries[Key] of
       when Sym.Symbol.Routine(const Slot: int64):
         const Nested: boolean := if Slot < 0 then
           GenericRoutines[0 - Slot - 1].IsNested
@@ -190,7 +190,7 @@ begin
           RoutineSymbols.RoutineOf(Slot).IsNested
         end if;
         if Nested then
-          LocalRoutines[Entry.Key] := Slot;
+          LocalRoutines[Key] := Slot;
         end if;
       when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
         null;
@@ -204,7 +204,7 @@ end function;
 public procedure InstallLocalRoutines(LocalRoutines: dict of string to int64);
 begin
   for Key: string in LocalRoutines do
-    Sym.StoreSymbol(Key, Sym.Symbol.Routine(LocalRoutines[Key]));
+    Sym.StoreLocalRoutine(Key, Sym.Symbol.Routine(LocalRoutines[Key]));
   end for;
 end procedure;
 

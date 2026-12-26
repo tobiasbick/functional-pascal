@@ -261,6 +261,8 @@ public type Module = record
   public CAggregates: dict of uint64 to CAggregate := [:];
   // All program and runtime routines in slot order.
   public Routines: array of Routine := [];
+  // Topological unit keys defining global initialization order before '$program'.
+  public UnitOrder: array of string := [];
 end record;
 
 // Report whether Id refers to a valid primitive or descriptor type in Prog.

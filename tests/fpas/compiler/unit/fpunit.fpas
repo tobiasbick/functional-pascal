@@ -129,5 +129,25 @@ begin
   Assert.IsTrue(FpLib.Open(Corrupt) is None);
 end procedure;
 
+@Test.Fact
+procedure RetainsAndTakesInMemorySpecsSections();
+begin
+  const Tool: array of uint8 := Digest(5);
+  const Specs: array of uint8 := [11, 22, 33, 44];
+  FpUnit.ClearCodeSections();
+  FpUnit.RetainCodeSections := true;
+  FpUnit.RememberSpecsSection('demo/unit.fpunit', Tool, Specs);
+
+  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Tool) = Specs);
+  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Digest(6)).Length() = 0);
+  Assert.IsTrue(FpUnit.TakeSpecsSection('demo/unit.fpunit', Tool).Unwrap() = Specs);
+  Assert.IsTrue(FpUnit.TakeSpecsSection('demo/unit.fpunit', Tool) is None);
+
+  FpUnit.RememberSpecsSection('demo/unit.fpunit', Tool, Specs);
+  FpUnit.ClearCodeSections();
+  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Tool).Length() = 0);
+  FpUnit.RetainCodeSections := false;
+end procedure;
+
 end unit;
 

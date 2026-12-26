@@ -40,7 +40,7 @@ Each `.fpunit` file contains a header, five optional section ranges, the section
 | `1` | `Code` | Lazy | Relocatable machine code bundle encoded by [unitobject.fpas](../../../../src/fpas/compiler/compiler/ssa/unitobject.fpas) |
 | `2` | `Templates` | On demand | Compact ASTs and capture metadata for generic declarations |
 | `3` | `Body` | On demand | Checked body and full syntax tree for diagnostics, `fpas query`, `fpas lint`, and refactoring |
-| `4` | `Specs` | Lazy | Reserved section slot for cached generic specializations |
+| `4` | `Specs` | Lazy | Cached generic specialization bundles encoded by [unitspecs.fpas](../../../../src/fpas/compiler/compiler/ssa/unitspecs.fpas) |
 
 ## `.fplib` layout (library or standard library archive)
 
@@ -65,7 +65,7 @@ An embedded `.fpunit` inside a `.fplib` omits its inner checksum (zero trailer l
 1. Validate magic, format version, target, compiler digest, and outer checksum.
 2. Check `BodyDigest` for editable local units, or the library digest for read-only archives such as `std/std.fplib`.
 3. Check every `(UnitName, InterfaceDigest)` entry in the header import table.
-4. Load Section `0` (`Interface`) eagerly, and slice Section `1` (`Code`), Section `2` (`Templates`), or Section `3` (`Body`) on demand.
+4. Load Section `0` (`Interface`) eagerly, and slice Section `1` (`Code`), Section `2` (`Templates`), Section `3` (`Body`), or Section `4` (`Specs`) on demand.
 5. Discard the cached entry and recompile that unit from source when a check fails or a slice is corrupt.
 
 `runtime/<target>.fpar` remains separate as the static, demand-linked [runtime archive](runtime-archive.md).
@@ -73,6 +73,7 @@ An embedded `.fpunit` inside a `.fplib` omits its inner checksum (zero trailer l
 ## Source
 
 - [Unified `.fpunit` codec](../../../../src/fpas/compiler/compiler/workspace/fpunit.fpas)
+- [Generic specialization section codec](../../../../src/fpas/compiler/compiler/ssa/unitspecs.fpas)
 - [Unified `.fplib` archive codec](../../../../src/fpas/compiler/compiler/workspace/fplib.fpas)
 - [Standard-library archive builder](../../../../src/fpas/compiler/compiler/output/stdlib.fpas)
 - [Unit package tests](../../../../tests/fpas/compiler/unit/fpunit.fpas)

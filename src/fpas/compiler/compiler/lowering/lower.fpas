@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Lower;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Assembler as Bc;
 uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as ImageRoutines;
@@ -49,6 +51,11 @@ begin
   RoutineSymbols.Reset();
   Sym.Reset();
   Context.Reset();
+  SourceUnits.Reset();
+  Context.EnsureUnitHook := SourceUnits.EnsureUnit;
+  Context.EnsureUnitByKeyHook := SourceUnits.EnsureUnitByKey;
+  Context.EnsureUnitByScopedNameHook := SourceUnits.EnsureUnitByScopedName;
+  UnitSymbols.OnLookupUnit := SourceUnits.EnsureUnitByKey;
   Val.Reset();
   Loops.Reset();
   Ffi.Reset();
@@ -61,6 +68,7 @@ begin
   Specs.Reset();
   Deferred.CompileRoutine := Routines.EmitDeclaration;
   Deferred.CompileFieldDefault := Declarations.EmitFieldDefault;
+  Deferred.CompileGlobal := Declarations.EmitGlobalDeclaration;
   Deferred.Reset();
   if not Deferred.EagerAll then
     ImageRoutines.OnReference := Deferred.Enqueue;
@@ -82,9 +90,13 @@ begin
   end while;
 
   Reflection.Finish();
-  while Deferred.HasWork() do
-    Deferred.Drain();
+  while true do
     Specs.CompileAll();
+    if not Deferred.HasWork() then
+      break;
+    end if;
+
+    Deferred.Drain();
   end while;
 
   Context.Reset();
@@ -97,6 +109,20 @@ begin
   UnitSymbols.UseRootProject(World.Units[0].Project);
   Context.Take(var World);
 end procedure;
+
+function UnitOrderKeys(): array of string;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  for Id: int64 in World.UnitOrder do
+    const Item: Model.UnitSemantics := World.Units[Id];
+    if Item.Source.Heading.Kind = Nodes.FileKind.UnitFile then
+      ArrayList.Append(var Keys, Context.UnitKey(World, Item));
+    end if;
+  end for;
+
+  return ArrayList.Finish(Keys);
+end function;
 
 function LowerProgramEntry(): int64;
 begin
@@ -177,6 +203,7 @@ begin
   end if;
 
   BeginProgram(var Target);
+  const OrderKeys: array of string := UnitOrderKeys();
   const Entry: int64 := LowerProgramEntry();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
   const Built: SsaProgram.Module := Bc.NativeProgram(
@@ -186,7 +213,8 @@ begin
     true,
     Optimize,
     Generics.GenericOrigins,
-    Generics.RoutineGenericOrigins
+    Generics.RoutineGenericOrigins,
+    OrderKeys
   );
   ResetCompiler();
   Debug.Enabled := false;
@@ -230,6 +258,7 @@ begin
   end if;
 
   Deferred.Enqueue(Entry);
+  const OrderKeys: array of string := UnitOrderKeys();
   FinishEmission();
   const OwnerId: array of uint8 := Identity.PathId(Owner);
   const Built: SsaProgram.Module := Bc.NativeProgram(
@@ -239,7 +268,8 @@ begin
     true,
     Optimize,
     Generics.GenericOrigins,
-    Generics.RoutineGenericOrigins
+    Generics.RoutineGenericOrigins,
+    OrderKeys
   );
   ResetCompiler();
   Debug.Enabled := false;

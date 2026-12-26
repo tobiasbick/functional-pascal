@@ -63,6 +63,14 @@ var CurrentUnit: string := '';
 var CurrentProject: string := '';
 var EntryProject: string := '';
 
+procedure NoOpLookupUnit(UnitKey: string);
+begin
+  discard UnitKey;
+end procedure;
+
+// Callback invoked before resolving an exported member of UnitKey under lazy unit lowering.
+public var OnLookupUnit: procedure(UnitKey: string) := NoOpLookupUnit;
+
 // Clear visible exports, aliases, and the active context.
 public procedure Reset();
 begin
@@ -72,6 +80,7 @@ begin
   CurrentUnit := '';
   CurrentProject := '';
   EntryProject := '';
+  OnLookupUnit := NoOpLookupUnit;
 end procedure;
 
 // Set Path as the root project's manifest and initial source context.
@@ -223,6 +232,7 @@ end function;
 public function ExportedKey(Alias: string; Member: string; Position: int64): string;
 begin
   const UnitName: string := UserUnits[Alias];
+  OnLookupUnit(UnitName);
   const Key: string := UnitName + '.' + Member;
   if not Maps.Contains(UnitExports, Key) then
     Origin.FailAt(Position, 'Unit does not export ' + Member);

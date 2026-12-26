@@ -31,6 +31,9 @@ type Survey = record
   public Edges: array of Edge := [];
   public Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
   public SeenTypes: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  public CleanTypes: dict of int64 to boolean := [:];
+  public VisitingTypes: dict of int64 to boolean := [:];
+  public VisitingDepth: int64 := 0;
 end record;
 
 function IsInstance(State: Model.WorkspaceSemantics; Info: Model.Expression): boolean;
@@ -350,9 +353,103 @@ begin
   end for;
 end procedure;
 
+function TypeIsSpecClean(State: Model.WorkspaceSemantics; TypeId: int64; var Work: Survey): boolean;
+begin
+  if TypeId = Types.Pending then
+    return false;
+  end if;
+
+  if TypeId in Work.CleanTypes then
+    return Work.CleanTypes[TypeId];
+  end if;
+
+  if (TypeId in Work.VisitingTypes) and Work.VisitingTypes[TypeId] then
+    return true;
+  end if;
+
+  Work.VisitingTypes[TypeId] := true;
+  Work.VisitingDepth := Work.VisitingDepth + 1;
+  var Clean: boolean := true;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  if Shape.Declaration >= 0 then
+    const Sym: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    const Owner: int64 := Sym.OwnerUnit;
+    if (Owner < 0) or (Owner >= State.Units.Length()) then
+      Clean := false;
+    elsif not State.Units[Owner].SpecClean then
+      if (Shape.Tag = Types.Kind.Instance) or not State.Units[Owner].SourceValidatedClean then
+        Clean := false;
+      else
+        for MemberName: string in Sym.Members do
+          const Member: Model.Symbol := Model.SymbolAt(State, Sym.Members[MemberName]);
+          if Member.Kind = Model.SymbolKind.RecordField then
+            if not TypeIsSpecClean(State, Member.TypeId, var Work) then
+              Clean := false;
+              break;
+            end if;
+          elsif Member.Kind = Model.SymbolKind.EnumVariant then
+            for ParamId: int64 in Member.Parameters do
+              if not TypeIsSpecClean(State, Model.SymbolAt(State, ParamId).TypeId, var Work) then
+                Clean := false;
+                break;
+              end if;
+            end for;
+
+            if not Clean then
+              break;
+            end if;
+          end if;
+        end for;
+      end if;
+    end if;
+  end if;
+
+  if Clean then
+    for Part: int64 in Shape.Parts do
+      if not TypeIsSpecClean(State, Part, var Work) then
+        Clean := false;
+        break;
+      end if;
+    end for;
+  end if;
+
+  Work.VisitingTypes[TypeId] := false;
+  Work.VisitingDepth := Work.VisitingDepth - 1;
+  if not Clean or (Work.VisitingDepth = 0) then
+    Work.CleanTypes[TypeId] := Clean;
+  end if;
+
+  return Clean;
+end function;
+
+function InstanceIsSpecClean(
+  State: Model.WorkspaceSemantics;
+  Info: Model.Expression;
+  var Work: Survey
+): boolean;
+begin
+  if Info.SymbolId < 0 then
+    return false;
+  end if;
+
+  const Owner: int64 := Model.SymbolAt(State, Info.SymbolId).OwnerUnit;
+  if (Owner < 0) or (Owner >= State.Units.Length()) or not State.Units[Owner].SpecClean then
+    return false;
+  end if;
+
+  for Item: Model.TypeSubstitution in Info.Substitutions do
+    if not TypeIsSpecClean(State, Item.ArgumentType, var Work) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 procedure CheckUnit(var State: Model.WorkspaceSemantics; UnitId: int64; var Work: Survey);
 begin
   const UnitData: Model.UnitSemantics := State.Units[UnitId];
+  const SkipClean: boolean := UnitData.SourceValidatedClean;
   for Page: int64 := 0 to UnitData.Expressions.Length() - 1 do
     const Items: array of Model.Expression := UnitData.Expressions[Page];
     for Slot: int64 := 0 to Items.Length() - 1 do
@@ -364,11 +461,15 @@ begin
 
       var Message: string := '';
       if HasSubs and IsInstance(State, Info) then
-        Message := Inspect(var State, var Work, Info, Generics.Arguments());
+        if not (SkipClean and InstanceIsSpecClean(State, Info, var Work)) then
+          Message := Inspect(var State, var Work, Info, Generics.Arguments());
+        end if;
       elsif (Info.TypeId <> Types.Pending)
         and (Types.Read(State.TypeTable, Info.TypeId).Tag = Types.Kind.Instance)
       then
-        Message := InspectRecord(var State, var Work, Info.TypeId);
+        if not (SkipClean and TypeIsSpecClean(State, Info.TypeId, var Work)) then
+          Message := InspectRecord(var State, var Work, Info.TypeId);
+        end if;
       end if;
 
       if Message <> '' then

@@ -1,0 +1,600 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Std.Units.Geometry;
+
+uses Std.Math as Math;
+uses Std.Units.Base as Base;
+uses Std.Units.Scale as Scale;
+
+// Supported units of area.
+public type AreaUnit = enum
+  // Square millimeter (`mm²`), equal to 1/1000000 square meter.
+  SquareMillimeter;
+  // Square centimeter (`cm²`), equal to 1/10000 square meter.
+  SquareCentimeter;
+  // Canonical SI square meter (`m²`).
+  SquareMeter;
+  // Square kilometer (`km²`), equal to 1000000 square meters.
+  SquareKilometer;
+end enum;
+
+// Supported units of volume.
+public type VolumeUnit = enum
+  // Cubic millimeter (`mm³`), equal to 1/1000000000 cubic meter.
+  CubicMillimeter;
+  // Milliliter (`mL`), equal to 1/1000000 cubic meter.
+  Milliliter;
+  // Cubic centimeter (`cm³`), equal to 1/1000000 cubic meter.
+  CubicCentimeter;
+  // Liter (`L`), equal to 1/1000 cubic meter.
+  Liter;
+  // Canonical SI cubic meter (`m³`).
+  CubicMeter;
+end enum;
+
+// Supported units of plane angle.
+public type AngleUnit = enum
+  // Canonical SI radian (`rad`).
+  Radian;
+  // Degree (`°`), equal to pi/180 radian.
+  Degree;
+  // Full revolution turn (`turn`), equal to 2*pi radians.
+  Turn;
+end enum;
+
+// Supported units of cycle count.
+public type CyclesUnit = enum
+  // Canonical cycle count (`cycle`).
+  Cycle;
+end enum;
+
+function AreaFactor(Unit: AreaUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when AreaUnit.SquareMillimeter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
+    when AreaUnit.SquareCentimeter: Scale.RationalFactor(Numerator := 1, Denominator := 10000);
+    when AreaUnit.SquareMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when AreaUnit.SquareKilometer: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+  end case;
+end function;
+
+function VolumeFactor(Unit: VolumeUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when VolumeUnit.CubicMillimeter: Scale.RationalFactor(
+      Numerator := 1,
+      Denominator := 1000000000
+    );
+    when VolumeUnit.Milliliter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
+    when VolumeUnit.CubicCentimeter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
+    when VolumeUnit.Liter: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when VolumeUnit.CubicMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+  end case;
+end function;
+
+// Signed physical area stored canonically in square meters.
+public type Area = record
+  SquareMetersValue: float64;
+
+  // Return a zero area.
+  public static function Zero(): Area;
+  ensures (Result: Area): Result.ToSquareMeters() = 0.0;
+  begin
+    return Area(SquareMetersValue := 0.0);
+  end function;
+
+  // Construct an area directly from SquareMeters without rescaling. Preserves signed zero.
+  public static function FromSquareMeters(SquareMeters: float64): Area;
+  begin
+    return Area(SquareMetersValue := SquareMeters);
+  end function;
+
+  // Construct an area from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: AreaUnit
+  ): result of (Area, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := AreaFactor(Unit);
+    const SquareMeters: float64 := try Scale.ScaleRational(
+      Value,
+      Factor.Numerator,
+      Factor.Denominator
+    );
+    return Ok(Area(SquareMetersValue := SquareMeters));
+  end function;
+
+  // Construct an area from SquareMillimeters, or return OutOfRange.
+  public static function FromSquareMillimeters(
+    SquareMillimeters: float64
+  ): result of (Area, Scale.UnitError);
+  begin
+    return Area.FromUnit(SquareMillimeters, AreaUnit.SquareMillimeter);
+  end function;
+
+  // Construct an area from SquareCentimeters, or return OutOfRange.
+  public static function FromSquareCentimeters(
+    SquareCentimeters: float64
+  ): result of (Area, Scale.UnitError);
+  begin
+    return Area.FromUnit(SquareCentimeters, AreaUnit.SquareCentimeter);
+  end function;
+
+  // Construct an area from SquareKilometers, or return OutOfRange.
+  public static function FromSquareKilometers(
+    SquareKilometers: float64
+  ): result of (Area, Scale.UnitError);
+  begin
+    return Area.FromUnit(SquareKilometers, AreaUnit.SquareKilometer);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Area; Right: Area): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.SquareMetersValue, Right.SquareMetersValue);
+  end function;
+
+  // Return the canonical area value of Self in square meters.
+  public function ToSquareMeters(Self: Area): float64;
+  begin
+    return Self.SquareMetersValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Area; Unit: AreaUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := AreaFactor(Unit);
+    return Scale.ScaleRational(Self.SquareMetersValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into square millimeters, or return OutOfRange.
+  public function ToSquareMillimeters(Self: Area): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(AreaUnit.SquareMillimeter);
+  end function;
+
+  // Convert Self into square centimeters, or return OutOfRange.
+  public function ToSquareCentimeters(Self: Area): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(AreaUnit.SquareCentimeter);
+  end function;
+
+  // Convert Self into square kilometers, or return OutOfRange.
+  public function ToSquareKilometers(Self: Area): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(AreaUnit.SquareKilometer);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Area; Other: Area): Area;
+  begin
+    return Area(SquareMetersValue := Self.SquareMetersValue + Other.SquareMetersValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Area; Other: Area): Area;
+  begin
+    return Area(SquareMetersValue := Self.SquareMetersValue - Other.SquareMetersValue);
+  end function;
+
+  // Return the negated area of Self.
+  public function Negate(Self: Area): Area;
+  begin
+    return Area(SquareMetersValue := -Self.SquareMetersValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Area): Area;
+  ensures (Magnitude: Area): Magnitude.ToSquareMeters() >= 0.0;
+  begin
+    return Area(SquareMetersValue := Math.Abs(Self.SquareMetersValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Area; Factor: float64): Area;
+  begin
+    return Area(SquareMetersValue := Self.SquareMetersValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Area; Divisor: Area): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.SquareMetersValue, Divisor.SquareMetersValue);
+  end function;
+end record;
+
+// Signed physical volume stored canonically in cubic meters.
+public type Volume = record
+  CubicMetersValue: float64;
+
+  // Return a zero volume.
+  public static function Zero(): Volume;
+  ensures (Result: Volume): Result.ToCubicMeters() = 0.0;
+  begin
+    return Volume(CubicMetersValue := 0.0);
+  end function;
+
+  // Construct a volume directly from CubicMeters without rescaling. Preserves signed zero.
+  public static function FromCubicMeters(CubicMeters: float64): Volume;
+  begin
+    return Volume(CubicMetersValue := CubicMeters);
+  end function;
+
+  // Construct a volume from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: VolumeUnit
+  ): result of (Volume, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := VolumeFactor(Unit);
+    const CubicMeters: float64 := try Scale.ScaleRational(
+      Value,
+      Factor.Numerator,
+      Factor.Denominator
+    );
+    return Ok(Volume(CubicMetersValue := CubicMeters));
+  end function;
+
+  // Construct a volume from CubicMillimeters, or return OutOfRange.
+  public static function FromCubicMillimeters(
+    CubicMillimeters: float64
+  ): result of (Volume, Scale.UnitError);
+  begin
+    return Volume.FromUnit(CubicMillimeters, VolumeUnit.CubicMillimeter);
+  end function;
+
+  // Construct a volume from Milliliters, or return OutOfRange.
+  public static function FromMilliliters(Milliliters: float64): result of (Volume, Scale.UnitError);
+  begin
+    return Volume.FromUnit(Milliliters, VolumeUnit.Milliliter);
+  end function;
+
+  // Construct a volume from CubicCentimeters, or return OutOfRange.
+  public static function FromCubicCentimeters(
+    CubicCentimeters: float64
+  ): result of (Volume, Scale.UnitError);
+  begin
+    return Volume.FromUnit(CubicCentimeters, VolumeUnit.CubicCentimeter);
+  end function;
+
+  // Construct a volume from Liters, or return OutOfRange.
+  public static function FromLiters(Liters: float64): result of (Volume, Scale.UnitError);
+  begin
+    return Volume.FromUnit(Liters, VolumeUnit.Liter);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Volume; Right: Volume): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.CubicMetersValue, Right.CubicMetersValue);
+  end function;
+
+  // Return the canonical volume value of Self in cubic meters.
+  public function ToCubicMeters(Self: Volume): float64;
+  begin
+    return Self.CubicMetersValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Volume; Unit: VolumeUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := VolumeFactor(Unit);
+    return Scale.ScaleRational(Self.CubicMetersValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into cubic millimeters, or return OutOfRange.
+  public function ToCubicMillimeters(Self: Volume): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(VolumeUnit.CubicMillimeter);
+  end function;
+
+  // Convert Self into milliliters, or return OutOfRange.
+  public function ToMilliliters(Self: Volume): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(VolumeUnit.Milliliter);
+  end function;
+
+  // Convert Self into cubic centimeters, or return OutOfRange.
+  public function ToCubicCentimeters(Self: Volume): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(VolumeUnit.CubicCentimeter);
+  end function;
+
+  // Convert Self into liters, or return OutOfRange.
+  public function ToLiters(Self: Volume): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(VolumeUnit.Liter);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Volume; Other: Volume): Volume;
+  begin
+    return Volume(CubicMetersValue := Self.CubicMetersValue + Other.CubicMetersValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Volume; Other: Volume): Volume;
+  begin
+    return Volume(CubicMetersValue := Self.CubicMetersValue - Other.CubicMetersValue);
+  end function;
+
+  // Return the negated volume of Self.
+  public function Negate(Self: Volume): Volume;
+  begin
+    return Volume(CubicMetersValue := -Self.CubicMetersValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Volume): Volume;
+  ensures (Magnitude: Volume): Magnitude.ToCubicMeters() >= 0.0;
+  begin
+    return Volume(CubicMetersValue := Math.Abs(Self.CubicMetersValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Volume; Factor: float64): Volume;
+  begin
+    return Volume(CubicMetersValue := Self.CubicMetersValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Volume; Divisor: Volume): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.CubicMetersValue, Divisor.CubicMetersValue);
+  end function;
+end record;
+
+// Signed plane angle stored canonically in radians.
+public type Angle = record
+  RadiansValue: float64;
+
+  // Return a zero angle.
+  public static function Zero(): Angle;
+  ensures (Result: Angle): Result.ToRadians() = 0.0;
+  begin
+    return Angle(RadiansValue := 0.0);
+  end function;
+
+  // Construct an angle directly from Radians without rescaling. Preserves signed zero.
+  public static function FromRadians(Radians: float64): Angle;
+  begin
+    return Angle(RadiansValue := Radians);
+  end function;
+
+  // Construct an angle from Degrees, or return OutOfRange.
+  public static function FromDegrees(Degrees: float64): result of (Angle, Scale.UnitError);
+  begin
+    const Radians: float64 := try Scale.ScaleIrrational(Degrees, Scale.Pi128, 180.0);
+    return Ok(Angle(RadiansValue := Radians));
+  end function;
+
+  // Construct an angle from Turns, or return OutOfRange.
+  public static function FromTurns(Turns: float64): result of (Angle, Scale.UnitError);
+  begin
+    const Radians: float64 := try Scale.ScaleIrrational(Turns, 2.0 * Scale.Pi128, 1.0);
+    return Ok(Angle(RadiansValue := Radians));
+  end function;
+
+  // Construct an angle from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: AngleUnit
+  ): result of (Angle, Scale.UnitError);
+  begin
+    return case Unit of
+      when AngleUnit.Radian: Ok(Angle.FromRadians(Value));
+      when AngleUnit.Degree: Angle.FromDegrees(Value);
+      when AngleUnit.Turn: Angle.FromTurns(Value);
+    end case;
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Angle; Right: Angle): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.RadiansValue, Right.RadiansValue);
+  end function;
+
+  // Return the canonical angle value of Self in radians.
+  public function ToRadians(Self: Angle): float64;
+  begin
+    return Self.RadiansValue;
+  end function;
+
+  // Convert Self into degrees, or return OutOfRange.
+  public function ToDegrees(Self: Angle): result of (float64, Scale.UnitError);
+  begin
+    return Scale.ScaleIrrational(Self.RadiansValue, 180.0, Scale.Pi128);
+  end function;
+
+  // Convert Self into turns, or return OutOfRange.
+  public function ToTurns(Self: Angle): result of (float64, Scale.UnitError);
+  begin
+    return Scale.ScaleIrrational(Self.RadiansValue, 1.0, 2.0 * Scale.Pi128);
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Angle; Unit: AngleUnit): result of (float64, Scale.UnitError);
+  begin
+    return case Unit of
+      when AngleUnit.Radian: Ok(Self.RadiansValue);
+      when AngleUnit.Degree: Self.ToDegrees();
+      when AngleUnit.Turn: Self.ToTurns();
+    end case;
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Angle; Other: Angle): Angle;
+  begin
+    return Angle(RadiansValue := Self.RadiansValue + Other.RadiansValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Angle; Other: Angle): Angle;
+  begin
+    return Angle(RadiansValue := Self.RadiansValue - Other.RadiansValue);
+  end function;
+
+  // Return the negated angle of Self.
+  public function Negate(Self: Angle): Angle;
+  begin
+    return Angle(RadiansValue := -Self.RadiansValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Angle): Angle;
+  ensures (Magnitude: Angle): Magnitude.ToRadians() >= 0.0;
+  begin
+    return Angle(RadiansValue := Math.Abs(Self.RadiansValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Angle; Factor: float64): Angle;
+  begin
+    return Angle(RadiansValue := Self.RadiansValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Angle; Divisor: Angle): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.RadiansValue, Divisor.RadiansValue);
+  end function;
+end record;
+
+// Nonnegative cycle count stored canonically in cycles.
+public type Cycles = record
+  CyclesValue: float64;
+
+  // Return a zero cycle count.
+  public static function Zero(): Cycles;
+  ensures (Result: Cycles): Result.ToCycles() = 0.0;
+  begin
+    return Cycles(CyclesValue := 0.0);
+  end function;
+
+  // Construct a cycle count from nonnegative Count. Normalizes negative zero to positive zero.
+  public static function FromCycles(Count: float64): Cycles;
+  requires Count >= 0.0;
+  ensures (Result: Cycles): Result.ToCycles() >= 0.0;
+  begin
+    return Cycles(CyclesValue := Scale.NormalizeNonnegative(Count));
+  end function;
+
+  // Construct a cycle count from Count, or return NegativeValue when Count is negative.
+  public static function TryFromCycles(Count: float64): result of (Cycles, Scale.UnitError);
+  begin
+    if Count < 0.0 then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(Cycles(CyclesValue := Scale.NormalizeNonnegative(Count)));
+  end function;
+
+  // Construct a cycle count from Value expressed in Unit, or return NegativeValue.
+  public static function FromUnit(
+    Value: float64;
+    Unit: CyclesUnit
+  ): result of (Cycles, Scale.UnitError);
+  begin
+    return case Unit of
+      when CyclesUnit.Cycle: Cycles.TryFromCycles(Value);
+    end case;
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Cycles; Right: Cycles): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.CyclesValue, Right.CyclesValue);
+  end function;
+
+  // Return the canonical nonnegative cycle count of Self in cycles.
+  public function ToCycles(Self: Cycles): float64;
+  ensures (Count: float64): Count >= 0.0;
+  begin
+    return Self.CyclesValue;
+  end function;
+
+  // Convert Self into Unit.
+  public function ToUnit(Self: Cycles; Unit: CyclesUnit): result of (float64, Scale.UnitError);
+  begin
+    return case Unit of
+      when CyclesUnit.Cycle: Ok(Self.CyclesValue);
+    end case;
+  end function;
+
+  // Convert Self into an equivalent plane angle in radians, or return OutOfRange.
+  public function ToAngle(Self: Cycles): result of (Angle, Scale.UnitError);
+  begin
+    const Radians: float64 := try Scale.ScaleIrrational(Self.CyclesValue, 2.0 * Scale.Pi128, 1.0);
+    return Ok(Angle.FromRadians(Radians));
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Cycles; Other: Cycles): Cycles;
+  ensures (Total: Cycles): Total.ToCycles() >= 0.0;
+  begin
+    return Cycles(CyclesValue := Scale.NormalizeNonnegative(Self.CyclesValue + Other.CyclesValue));
+  end function;
+
+  // Return Self minus Other, or NegativeValue if Other exceeds Self.
+  public function TrySubtract(Self: Cycles; Other: Cycles): result of (Cycles, Scale.UnitError);
+  begin
+    if Other.CyclesValue > Self.CyclesValue then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(
+      Cycles(CyclesValue := Scale.NormalizeNonnegative(Self.CyclesValue - Other.CyclesValue))
+    );
+  end function;
+
+  // Return Self multiplied by nonnegative scalar Factor.
+  public function Scale(Self: Cycles; Factor: float64): Cycles;
+  requires Factor >= 0.0;
+  ensures (Scaled: Cycles): Scaled.ToCycles() >= 0.0;
+  begin
+    return Cycles(CyclesValue := Scale.NormalizeNonnegative(Self.CyclesValue * Factor));
+  end function;
+
+  // Return Self multiplied by scalar Factor, or NegativeValue if Factor is negative.
+  public function TryScale(Self: Cycles; Factor: float64): result of (Cycles, Scale.UnitError);
+  begin
+    if Factor < 0.0 then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(Self.Scale(Factor));
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Cycles; Divisor: Cycles): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.CyclesValue, Divisor.CyclesValue);
+  end function;
+end record;
+
+// Compute signed area from the product of First and Second lengths, or return OutOfRange.
+public function AreaFromLengths(
+  First: Base.Length;
+  Second: Base.Length
+): result of (Area, Scale.UnitError);
+begin
+  const SquareMeters: float64 := try Scale.Product(First.ToMeters(), Second.ToMeters());
+  return Ok(Area.FromSquareMeters(SquareMeters));
+end function;
+
+// Compute signed volume from the product of Surface area and Height length, or return OutOfRange.
+public function VolumeFromAreaAndLength(
+  Surface: Area;
+  Height: Base.Length
+): result of (Volume, Scale.UnitError);
+begin
+  const CubicMeters: float64 := try Scale.Product(Surface.ToSquareMeters(), Height.ToMeters());
+  return Ok(Volume.FromCubicMeters(CubicMeters));
+end function;
+
+end unit;
+

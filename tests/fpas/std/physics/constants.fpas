@@ -1,0 +1,113 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Tests.Fpas.Std.Physics.Constants;
+
+uses Std.Physics.Constants as Constants;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+procedure AssertConstantEqual(
+  Expected: Constants.PhysicalConstant;
+  Actual: Constants.PhysicalConstant
+);
+begin
+  Assert.Equal(Expected.Name, Actual.Name);
+  Assert.Equal(Expected.Symbol, Actual.Symbol);
+  Assert.Equal(Expected.UnitText, Actual.UnitText);
+  Assert.Equal(Expected.Edition, Actual.Edition);
+  Assert.Equal(Expected.ExactDecimal, Actual.ExactDecimal);
+  Assert.Equal(Expected.Value, Actual.Value);
+  Assert.Equal(Expected.StandardUncertainty, Actual.StandardUncertainty);
+  Assert.Equal(Expected.Kind, Actual.Kind);
+  Assert.Equal(Expected.IsExactInFloat64, Actual.IsExactInFloat64);
+end procedure;
+
+@Test.Fact
+procedure EditionSourceUrlAndCatalogueMatchAccessors();
+begin
+  Assert.Equal('CODATA 2022', Constants.Edition);
+  Assert.Equal('https://physics.nist.gov/cuu/Constants/', Constants.SourceUrl);
+
+  const Entries: array of Constants.PhysicalConstant := Constants.Catalogue();
+  Assert.Equal(7, Entries.Length());
+
+  const Expected: array of Constants.PhysicalConstant := [
+    Constants.SpeedOfLightInfo(),
+    Constants.PlanckConstantInfo(),
+    Constants.BoltzmannConstantInfo(),
+    Constants.AvogadroConstantInfo(),
+    Constants.MolarGasConstantInfo(),
+    Constants.GravitationalConstantInfo(),
+    Constants.MolarMassConstantInfo()
+  ];
+
+  for I: int64 := 0 to Expected.Length() - 1 do
+    AssertConstantEqual(Expected[I], Entries[I]);
+    Assert.Equal('CODATA 2022', Entries[I].Edition);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ExactDefiningConstantsHaveZeroUncertaintyAndExpectedFloat64Exactness();
+begin
+  const Light: Constants.PhysicalConstant := Constants.SpeedOfLightInfo();
+  const Planck: Constants.PhysicalConstant := Constants.PlanckConstantInfo();
+  const Boltzmann: Constants.PhysicalConstant := Constants.BoltzmannConstantInfo();
+  const Avogadro: Constants.PhysicalConstant := Constants.AvogadroConstantInfo();
+  const Gas: Constants.PhysicalConstant := Constants.MolarGasConstantInfo();
+
+  Assert.Equal(Constants.ConstantKind.ExactDefining, Light.Kind);
+  Assert.Equal(0.0, Light.StandardUncertainty);
+  Assert.IsTrue(Light.IsExactInFloat64);
+  Assert.Equal(299792458.0, Constants.SpeedOfLight().ToMetersPerSecond());
+  Assert.Equal(Light.Value, Constants.SpeedOfLight().ToMetersPerSecond());
+
+  Assert.Equal(Constants.ConstantKind.ExactDefining, Planck.Kind);
+  Assert.Equal(0.0, Planck.StandardUncertainty);
+  Assert.IsFalse(Planck.IsExactInFloat64);
+  Assert.Equal(Planck.Value, Constants.PlanckConstant());
+
+  Assert.Equal(Constants.ConstantKind.ExactDefining, Boltzmann.Kind);
+  Assert.Equal(0.0, Boltzmann.StandardUncertainty);
+  Assert.IsFalse(Boltzmann.IsExactInFloat64);
+  Assert.Equal(Boltzmann.Value, Constants.BoltzmannConstant());
+
+  Assert.Equal(Constants.ConstantKind.ExactDefining, Avogadro.Kind);
+  Assert.Equal(0.0, Avogadro.StandardUncertainty);
+  Assert.IsFalse(Avogadro.IsExactInFloat64);
+  Assert.Equal(Avogadro.Value, Constants.AvogadroConstant());
+
+  Assert.Equal(Constants.ConstantKind.ExactDefining, Gas.Kind);
+  Assert.Equal(0.0, Gas.StandardUncertainty);
+  Assert.IsFalse(Gas.IsExactInFloat64);
+  Assert.Equal(Gas.Value, Constants.MolarGasConstant());
+end procedure;
+
+@Test.Fact
+procedure MeasuredConstantsHavePositiveUncertainty();
+begin
+  const Grav: Constants.PhysicalConstant := Constants.GravitationalConstantInfo();
+  const Molar: Constants.PhysicalConstant := Constants.MolarMassConstantInfo();
+
+  Assert.Equal(Constants.ConstantKind.Measured, Grav.Kind);
+  Assert.IsTrue(Grav.StandardUncertainty > 0.0);
+  Assert.IsFalse(Grav.IsExactInFloat64);
+  Assert.Equal(Grav.Value, Constants.GravitationalConstant());
+
+  Assert.Equal(Constants.ConstantKind.Measured, Molar.Kind);
+  Assert.IsTrue(Molar.StandardUncertainty > 0.0);
+  Assert.IsFalse(Molar.IsExactInFloat64);
+  const MolarValue: Units.MolarMass := Constants.MolarMassConstant();
+  Assert.Equal(Molar.Value, MolarValue.ToKilogramsPerMole());
+end procedure;
+
+@Test.Fact
+procedure MolarGasConstantMatchesAvogadroTimesBoltzmann();
+begin
+  const Product: float64 := Constants.AvogadroConstant() * Constants.BoltzmannConstant();
+  Assert.CloseTo(Constants.MolarGasConstant(), Product, 1.0e-14);
+end procedure;
+
+end unit;
+

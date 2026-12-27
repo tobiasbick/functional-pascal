@@ -1,0 +1,359 @@
+// [Documentation](../../../../../docs/pascal/std/math/statistics.md#source)
+
+unit Std.Math.Statistics.Regression;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Statistics.Descriptive as Descriptive;
+uses Std.Math.Statistics.Model as Model;
+
+// Compute the compensated two-pass centered cross-product sum for equal-length nonempty `X` and `Y`.
+function CenteredCrossProduct(X: array of float64; Y: array of float64): float64;
+requires (X.Length() = Y.Length()) and (X.Length() > 0);
+begin
+  const N: int64 := X.Length();
+  const NFloat: float64 := cast N as float64;
+  const MeanX: float64 := Descriptive.ShiftedMean(X);
+  const MeanY: float64 := Descriptive.ShiftedMean(Y);
+
+  var SumDxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SumDyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SxyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    const Dx: float64 := X[I] - MeanX;
+    const Dy: float64 := Y[I] - MeanY;
+    SumDxAcc := SumDxAcc.Add(Dx);
+    SumDyAcc := SumDyAcc.Add(Dy);
+    SxyAcc := SxyAcc.Add(Dx * Dy);
+  end for;
+
+  return SxyAcc.Total() - (SumDxAcc.Total() * SumDyAcc.Total()) / NFloat;
+end function;
+
+// Map a dense QR factorization or solve error onto the statistics error enum.
+function MapQrError(Cause: Dense.DenseError): Model.StatsError;
+begin
+  case Cause of
+    when Dense.DenseError.EmptyInput:
+      return Model.StatsError.EmptyInput;
+    when Dense.DenseError.Underdetermined(const Rows: int64, const Columns: int64):
+      return Model.StatsError.InsufficientSamples(Columns, Rows);
+    when Dense.DenseError.LengthMismatch(const Expected: int64, const Actual: int64):
+      return Model.StatsError.LengthMismatch(Expected, Actual);
+    when Dense.DenseError.DimensionMismatch(const LeftRows: int64, const LeftColumns: int64, const RightRows: int64, const RightColumns: int64):
+      discard LeftColumns;
+      discard RightColumns;
+      return Model.StatsError.LengthMismatch(LeftRows, RightRows);
+    when Dense.DenseError.NotSquare(const Rows: int64, const Columns: int64):
+      return Model.StatsError.NotSquare(Rows, Columns);
+    when Dense.DenseError.InvalidShape(const Rows: int64, const Columns: int64):
+      discard Rows;
+      return Model.StatsError.InvalidBound(0.0, cast Columns as float64);
+    when Dense.DenseError.Asymmetric(const Row: int64, const Column: int64):
+      return Model.StatsError.AsymmetricCovariance(Row, Column);
+    when Dense.DenseError.NotPositiveDefinite(const Index: int64):
+      return Model.StatsError.NotPositiveSemidefinite(Index);
+    when Dense.DenseError.Singular(const Step: int64):
+      discard Step;
+      return Model.StatsError.SingularFit;
+    when Dense.DenseError.RankDeficient(const Column: int64):
+      discard Column;
+      return Model.StatsError.SingularFit;
+  end case;
+end function;
+
+// Compute the population covariance of paired samples `X` and `Y` using compensated two-pass summation.
+// Return `LengthMismatch` if lengths differ or `EmptyInput` if both arrays are empty.
+public function PopulationCovariance(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, Model.StatsError);
+begin
+  if X.Length() <> Y.Length() then
+    return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
+  end if;
+
+  const N: int64 := X.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  return Ok(CenteredCrossProduct(X, Y) / (cast N as float64));
+end function;
+
+// Compute the sample covariance (denominator `N - 1`) of paired samples `X` and `Y`.
+// Return `LengthMismatch`, `EmptyInput`, or `InsufficientSamples(2, N)` for invalid inputs.
+public function SampleCovariance(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, Model.StatsError);
+begin
+  if X.Length() <> Y.Length() then
+    return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
+  end if;
+
+  const N: int64 := X.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  if N < 2 then
+    return Error(Model.StatsError.InsufficientSamples(2, N));
+  end if;
+
+  return Ok(CenteredCrossProduct(X, Y) / (cast (N - 1) as float64));
+end function;
+
+// Compute the Pearson product-moment correlation coefficient of paired samples `X` and `Y`.
+// Uses shifted means, scaling, and Neumaier compensation, and clamps the result to `[-1.0, 1.0]`.
+// Return `LengthMismatch`, `EmptyInput`, `InsufficientSamples(2, N)`, or `ConstantInput` on failure.
+public function PearsonCorrelation(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, Model.StatsError);
+ensures (Output: result of (float64, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap() >= -1.0) and (Output.Unwrap() <= 1.0));
+begin
+  if X.Length() <> Y.Length() then
+    return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
+  end if;
+
+  const N: int64 := X.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  if N < 2 then
+    return Error(Model.StatsError.InsufficientSamples(2, N));
+  end if;
+
+  const MeanX: float64 := Descriptive.ShiftedMean(X);
+  const MeanY: float64 := Descriptive.ShiftedMean(Y);
+  var MaxDx: float64 := 0.0;
+  var MaxDy: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const AbsDx: float64 := Math.Abs(X[I] - MeanX);
+    const AbsDy: float64 := Math.Abs(Y[I] - MeanY);
+    if AbsDx > MaxDx then
+      MaxDx := AbsDx;
+    end if;
+
+    if AbsDy > MaxDy then
+      MaxDy := AbsDy;
+    end if;
+  end for;
+
+  if (MaxDx = 0.0) or (MaxDy = 0.0) then
+    return Error(Model.StatsError.ConstantInput);
+  end if;
+
+  const NFloat: float64 := cast N as float64;
+  var SumDxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SumDyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SxxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SyyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SxyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    const Dx: float64 := (X[I] - MeanX) / MaxDx;
+    const Dy: float64 := (Y[I] - MeanY) / MaxDy;
+    SumDxAcc := SumDxAcc.Add(Dx);
+    SumDyAcc := SumDyAcc.Add(Dy);
+    SxxAcc := SxxAcc.Add(Dx * Dx);
+    SyyAcc := SyyAcc.Add(Dy * Dy);
+    SxyAcc := SxyAcc.Add(Dx * Dy);
+  end for;
+
+  const SumDx: float64 := SumDxAcc.Total();
+  const SumDy: float64 := SumDyAcc.Total();
+  const Sxx: float64 := SxxAcc.Total() - (SumDx * SumDx) / NFloat;
+  const Syy: float64 := SyyAcc.Total() - (SumDy * SumDy) / NFloat;
+  const Sxy: float64 := SxyAcc.Total() - (SumDx * SumDy) / NFloat;
+  if (Sxx <= 0.0) or (Syy <= 0.0) then
+    return Error(Model.StatsError.ConstantInput);
+  end if;
+
+  const Denominator: float64 := Math.Sqrt(Sxx) * Math.Sqrt(Syy);
+  if Denominator <= 0.0 then
+    return Error(Model.StatsError.ConstantInput);
+  end if;
+
+  return Ok(Math.Clamp(Sxy / Denominator, -1.0, 1.0));
+end function;
+
+// Fit an ordinary least-squares line `Y = Intercept + Slope * X` using shifted compensated sums.
+// Return `LengthMismatch`, `EmptyInput`, `InsufficientSamples(2, N)`, or `SingularFit` if `X` is constant or degenerate.
+public function SimpleLinearRegression(
+  X: array of float64;
+  Y: array of float64
+): result of (Model.RegressionResult, Model.StatsError);
+ensures (Output: result of (Model.RegressionResult, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Count = X.Length())
+  and (Output.Unwrap().Residuals.Length() = X.Length())
+  and (Output.Unwrap().ResidualSumOfSquares >= 0.0)
+  and (Output.Unwrap().RSquared >= 0.0)
+  and (Output.Unwrap().RSquared <= 1.0));
+begin
+  if X.Length() <> Y.Length() then
+    return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
+  end if;
+
+  const N: int64 := X.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  if N < 2 then
+    return Error(Model.StatsError.InsufficientSamples(2, N));
+  end if;
+
+  const NFloat: float64 := cast N as float64;
+  const MeanX: float64 := Descriptive.ShiftedMean(X);
+  const MeanY: float64 := Descriptive.ShiftedMean(Y);
+
+  var MaxAbsDx: float64 := 0.0;
+  var SumDxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SumDyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SxxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SyyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var SxyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    const Dx: float64 := X[I] - MeanX;
+    const Dy: float64 := Y[I] - MeanY;
+    const AbsDx: float64 := Math.Abs(Dx);
+    if AbsDx > MaxAbsDx then
+      MaxAbsDx := AbsDx;
+    end if;
+
+    SumDxAcc := SumDxAcc.Add(Dx);
+    SumDyAcc := SumDyAcc.Add(Dy);
+    SxxAcc := SxxAcc.Add(Dx * Dx);
+    SyyAcc := SyyAcc.Add(Dy * Dy);
+    SxyAcc := SxyAcc.Add(Dx * Dy);
+  end for;
+
+  const SumDx: float64 := SumDxAcc.Total();
+  const SumDy: float64 := SumDyAcc.Total();
+  const Sxx: float64 := SxxAcc.Total() - (SumDx * SumDx) / NFloat;
+  const Syy: float64 := SyyAcc.Total() - (SumDy * SumDy) / NFloat;
+  const Sxy: float64 := SxyAcc.Total() - (SumDx * SumDy) / NFloat;
+  if (MaxAbsDx = 0.0) or (Sxx <= NFloat * Dense.Float64Epsilon * MaxAbsDx * MaxAbsDx) then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  const Slope: float64 := Sxy / Sxx;
+  const Intercept: float64 := MeanY - Slope * MeanX;
+
+  var Residuals: array of float64 := array.CreateFilled(N, 0.0);
+  var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    // Center both axes so a large common offset in X does not cancel precision in the intercept.
+    const Residual: float64 := (Y[I] - MeanY) - Slope * (X[I] - MeanX);
+    Residuals[I] := Residual;
+    RssAcc := RssAcc.Add(Residual * Residual);
+  end for;
+
+  const RawRss: float64 := RssAcc.Total();
+  const Rss: float64 := if RawRss < 0.0 then
+    0.0
+  else
+    RawRss
+  end if;
+
+  const RSquared: float64 := if Syy <= 0.0 then
+    if Rss = 0.0 then
+      1.0
+    else
+      0.0
+    end if
+  else
+    Math.Clamp(1.0 - Rss / Syy, 0.0, 1.0)
+  end if;
+
+  const ResidualStdError: option of float64 := if N > 2 then
+    Some(Math.Sqrt(Rss / (cast (N - 2) as float64)))
+  else
+    None
+  end if;
+
+  return Ok(
+    Model.RegressionResult(
+      Count := N,
+      Intercept := Intercept,
+      Slope := Slope,
+      Residuals := Residuals,
+      ResidualSumOfSquares := Rss,
+      RSquared := RSquared,
+      ResidualStdError := ResidualStdError
+    )
+  );
+end function;
+
+// Fit a multiple linear regression model `min ||Design * Coefficients - Response||_2` using Householder QR.
+// Return `EmptyInput`, `LengthMismatch`, `InsufficientSamples`, or `SingularFit` on invalid or rank-deficient inputs.
+public function MultipleLinearRegressionQr(
+  Design: Dense.Matrix;
+  Response: Dense.Vector
+): result of (Model.MultipleRegressionResult, Model.StatsError);
+ensures (Output: result of (Model.MultipleRegressionResult, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Coefficients.Length() = Design.Columns())
+  and (Output.Unwrap().Residuals.Length() = Design.Rows())
+  and (Output.Unwrap().ResidualSumOfSquares >= 0.0));
+begin
+  if Design.IsEmpty() then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  const M: int64 := Design.Rows();
+  const N: int64 := Design.Columns();
+  if M <> Response.Length() then
+    return Error(Model.StatsError.LengthMismatch(M, Response.Length()));
+  end if;
+
+  if M < N then
+    return Error(Model.StatsError.InsufficientSamples(N, M));
+  end if;
+
+  case Dense.FactorQr(Design) of
+    when Error(const Cause: Dense.DenseError):
+      return Error(MapQrError(Cause));
+    when Ok(const QrFactor: Dense.QrFactorization):
+      case QrFactor.SolveLeastSquares(Response) of
+        when Error(const SolveCause: Dense.DenseError):
+          return Error(MapQrError(SolveCause));
+        when Ok(const Coefficients: Dense.Vector):
+          const Fitted: Dense.Vector := Dense.MultiplyVector(Design, Coefficients).Unwrap();
+          const Residuals: Dense.Vector := Dense.VectorSubtract(Response, Fitted).Unwrap();
+          var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+          for I: int64 := 0 to Residuals.Length() - 1 do
+            const Residual: float64 := Residuals.Get(I);
+            RssAcc := RssAcc.Add(Residual * Residual);
+          end for;
+
+          const RawRss: float64 := RssAcc.Total();
+          const Rss: float64 := if RawRss < 0.0 then
+            0.0
+          else
+            RawRss
+          end if;
+
+          const ResidualStdError: option of float64 := if M > N then
+            Some(Math.Sqrt(Rss / (cast (M - N) as float64)))
+          else
+            None
+          end if;
+
+          return Ok(
+            Model.MultipleRegressionResult(
+              Coefficients := Coefficients,
+              Residuals := Residuals,
+              ResidualSumOfSquares := Rss,
+              ResidualStdError := ResidualStdError
+            )
+          );
+      end case;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,490 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Tests.Fpas.Std.Physics.Mechanics;
+
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Physics.Mechanics as Mechanics;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+function ConstantAccelDerivative(
+  T: float64;
+  Y: array of float64
+): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([Y[1], 2.0]);
+end function;
+
+procedure ExpectPhysicsError of T(
+  Expected: Mechanics.PhysicsError;
+  Actual: result of (T, Mechanics.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected mechanics physics error');
+    when Error(const Cause: Mechanics.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectNegativeLength(Actual: result of (Units.Length, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeSpeed(Actual: result of (Units.Speed, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativePosition3(Actual: result of (Vec.Position3, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeVelocity3(Actual: result of (Vec.Velocity3, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeMomentum(Actual: result of (Mechanics.Momentum, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeMomentum3(Actual: result of (Mechanics.Momentum3, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNonPositivePower(Actual: result of (Units.Power, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NonPositiveDuration, Actual);
+end procedure;
+
+procedure ExpectNegativeForce(Actual: result of (Units.Force, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeForce3(Actual: result of (Vec.Force3, Mechanics.PhysicsError));
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+procedure ExpectNegativeStaticFriction(
+  Actual: result of (Mechanics.StaticFrictionResult, Mechanics.PhysicsError)
+);
+begin
+  ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
+end procedure;
+
+@Test.Fact
+procedure ConstantAccelerationFromRestReachesSixMetersPerSecondAndNineMeters();
+begin
+  const ThreeSeconds: Units.Duration := Units.DurationFromSeconds(3);
+  const Accel1D: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(2.0);
+  const Vel1D: Units.Speed := Mechanics.ConstantAccelerationVelocity1D(
+    Units.Speed.Zero(),
+    Accel1D,
+    ThreeSeconds
+  ).Unwrap();
+  const Disp1D: Units.Length := Mechanics.ConstantAccelerationDisplacement1D(
+    Units.Speed.Zero(),
+    Accel1D,
+    ThreeSeconds
+  ).Unwrap();
+  const Pos1D: Units.Length := Mechanics.ConstantAccelerationPosition1D(
+    Units.Length.FromMeters(1.0),
+    Units.Speed.Zero(),
+    Accel1D,
+    ThreeSeconds
+  ).Unwrap();
+
+  Assert.CloseTo(6.0, Vel1D.ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(9.0, Disp1D.ToMeters(), 1.0e-14);
+  Assert.CloseTo(10.0, Pos1D.ToMeters(), 1.0e-14);
+
+  const Accel3D: Vec.Acceleration3 := Vec.Acceleration3.FromMetersPerSecondSquared(2.0, 0.0, -2.0);
+  const Vel3D: Vec.Velocity3 := Mechanics.ConstantAccelerationVelocity3D(
+    Vec.Velocity3.Zero(),
+    Accel3D,
+    ThreeSeconds
+  ).Unwrap();
+  const Pos3D: Vec.Position3 := Mechanics.ConstantAccelerationPosition3D(
+    Vec.Position3.FromMeters(1.0, 2.0, 3.0),
+    Vec.Velocity3.Zero(),
+    Accel3D,
+    ThreeSeconds
+  ).Unwrap();
+
+  Assert.CloseTo(6.0, Vel3D.X().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(0.0, Vel3D.Y().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(-6.0, Vel3D.Z().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(10.0, Pos3D.X().ToMeters(), 1.0e-14);
+  Assert.CloseTo(2.0, Pos3D.Y().ToMeters(), 1.0e-14);
+  Assert.CloseTo(-6.0, Pos3D.Z().ToMeters(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure ConstantVelocityMatchesLinearMotionIn1DAnd3D();
+begin
+  const FourSeconds: Units.Duration := Units.DurationFromSeconds(4);
+  const Pos1D: Units.Length := Mechanics.ConstantVelocityPosition1D(
+    Units.Length.FromMeters(2.0),
+    Units.Speed.FromMetersPerSecond(3.5),
+    FourSeconds
+  ).Unwrap();
+  Assert.CloseTo(16.0, Pos1D.ToMeters(), 1.0e-14);
+
+  const Pos3D: Vec.Position3 := Mechanics.ConstantVelocityPosition3D(
+    Vec.Position3.FromMeters(1.0, -2.0, 3.0),
+    Vec.Velocity3.FromMetersPerSecond(2.0, 0.5, -1.0),
+    FourSeconds
+  ).Unwrap();
+  Assert.CloseTo(9.0, Pos3D.X().ToMeters(), 1.0e-14);
+  Assert.CloseTo(0.0, Pos3D.Y().ToMeters(), 1.0e-14);
+  Assert.CloseTo(-1.0, Pos3D.Z().ToMeters(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure MomentumValueOperationsWorkIn1DAnd3D();
+begin
+  const Zero1: Mechanics.Momentum := Mechanics.Momentum.Zero();
+  const A1: Mechanics.Momentum := Mechanics.Momentum.FromKilogramMetersPerSecond(3.0);
+  const B1: Mechanics.Momentum := Mechanics.Momentum.FromKilogramMetersPerSecond(-1.5);
+  Assert.Equal(0.0, Zero1.ToKilogramMetersPerSecond());
+  Assert.CloseTo(1.5, A1.Add(B1).ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(4.5, A1.Subtract(B1).ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(-3.0, A1.Negate().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(7.5, A1.Scale(2.5).ToKilogramMetersPerSecond(), 1.0e-14);
+
+  const Zero3: Mechanics.Momentum3 := Mechanics.Momentum3.Zero();
+  Assert.Equal(0.0, Zero3.Magnitude().ToKilogramMetersPerSecond());
+  const A3: Mechanics.Momentum3 := Mechanics.Momentum3.FromComponents(3.0, 4.0, 0.0);
+  const B3: Mechanics.Momentum3 := Mechanics.Momentum3.FromComponents(1.0, -2.0, 2.0);
+  Assert.CloseTo(5.0, A3.Magnitude().ToKilogramMetersPerSecond(), 1.0e-14);
+  const Sum3: Mechanics.Momentum3 := A3.Add(B3);
+  Assert.CloseTo(4.0, Sum3.X().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(2.0, Sum3.Y().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(2.0, Sum3.Z().ToKilogramMetersPerSecond(), 1.0e-14);
+  const Diff3: Mechanics.Momentum3 := A3.Subtract(B3);
+  Assert.CloseTo(2.0, Diff3.X().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(6.0, Diff3.Y().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(-2.0, Diff3.Z().ToKilogramMetersPerSecond(), 1.0e-14);
+  const Neg3: Mechanics.Momentum3 := A3.Negate();
+  Assert.CloseTo(-3.0, Neg3.X().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(-4.0, Neg3.Y().ToKilogramMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(0.0, Neg3.Z().ToKilogramMetersPerSecond(), 1.0e-14);
+  const Scaled3: Mechanics.Momentum3 := A3.Scale(2.0);
+  Assert.CloseTo(10.0, Scaled3.Magnitude().ToKilogramMetersPerSecond(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure ForceImpulseWorkEnergyPowerAndTorqueAreConsistent();
+begin
+  const BodyMass: Units.Mass := Units.Mass.FromKilograms(4.0);
+  const Elapsed: Units.Duration := Units.DurationFromSeconds(3);
+  const Accel1D: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(2.0);
+  const Force1D: Units.Force := Mechanics.Force1D(BodyMass, Accel1D).Unwrap();
+  Assert.CloseTo(8.0, Force1D.ToNewtons(), 1.0e-14);
+
+  const FinalVel1D: Units.Speed := Mechanics.ConstantAccelerationVelocity1D(
+    Units.Speed.Zero(),
+    Accel1D,
+    Elapsed
+  ).Unwrap();
+  const Disp1D: Units.Length := Mechanics.ConstantAccelerationDisplacement1D(
+    Units.Speed.Zero(),
+    Accel1D,
+    Elapsed
+  ).Unwrap();
+  const DeltaP1D: Mechanics.Momentum := Mechanics.Momentum1D(BodyMass, FinalVel1D).Unwrap();
+  const Impulse1D: Mechanics.Momentum := Mechanics.Impulse1D(Force1D, Elapsed).Unwrap();
+  Assert.CloseTo(
+    DeltaP1D.ToKilogramMetersPerSecond(),
+    Impulse1D.ToKilogramMetersPerSecond(),
+    1.0e-14
+  );
+
+  const Work1D: Units.Energy := Mechanics.Work1D(Force1D, Disp1D).Unwrap();
+  const Kinetic1D: Units.Energy := Mechanics.KineticEnergy1D(BodyMass, FinalVel1D).Unwrap();
+  Assert.CloseTo(72.0, Work1D.ToJoules(), 1.0e-13);
+  Assert.CloseTo(Work1D.ToJoules(), Kinetic1D.ToJoules(), 1.0e-13);
+
+  const AvgPower: Units.Power := Mechanics.PowerFromWorkAndDuration(Work1D, Elapsed).Unwrap();
+  Assert.CloseTo(24.0, AvgPower.ToWatts(), 1.0e-14);
+
+  const Accel3D: Vec.Acceleration3 := Vec.Acceleration3.FromMetersPerSecondSquared(2.0, -1.0, 0.5);
+  const Force3D: Vec.Force3 := Mechanics.Force3D(BodyMass, Accel3D).Unwrap();
+  const Vel3D: Vec.Velocity3 := Mechanics.ConstantAccelerationVelocity3D(
+    Vec.Velocity3.Zero(),
+    Accel3D,
+    Elapsed
+  ).Unwrap();
+  const Pos3D: Vec.Position3 := Mechanics.ConstantAccelerationPosition3D(
+    Vec.Position3.Origin(),
+    Vec.Velocity3.Zero(),
+    Accel3D,
+    Elapsed
+  ).Unwrap();
+  const Disp3D: Vec.Displacement3 := Pos3D.Subtract(Vec.Position3.Origin());
+  const DeltaP3D: Mechanics.Momentum3 := Mechanics.MomentumFromVelocity3D(BodyMass, Vel3D).Unwrap();
+  const Impulse3D: Mechanics.Momentum3 := Mechanics.Impulse3D(Force3D, Elapsed).Unwrap();
+  Assert.CloseTo(
+    DeltaP3D.X().ToKilogramMetersPerSecond(),
+    Impulse3D.X().ToKilogramMetersPerSecond(),
+    1.0e-13
+  );
+  Assert.CloseTo(
+    DeltaP3D.Y().ToKilogramMetersPerSecond(),
+    Impulse3D.Y().ToKilogramMetersPerSecond(),
+    1.0e-13
+  );
+  Assert.CloseTo(
+    DeltaP3D.Z().ToKilogramMetersPerSecond(),
+    Impulse3D.Z().ToKilogramMetersPerSecond(),
+    1.0e-13
+  );
+
+  const Work3D: Units.Energy := Mechanics.Work3D(Force3D, Disp3D).Unwrap();
+  const Kinetic3D: Units.Energy := Mechanics.KineticEnergy3D(BodyMass, Vel3D).Unwrap();
+  Assert.CloseTo(Work3D.ToJoules(), Kinetic3D.ToJoules(), 1.0e-12);
+
+  const InstPower: Units.Power := Mechanics.InstantaneousPower3D(Force3D, Vel3D).Unwrap();
+  Assert.CloseTo(
+    AvgPower.ToWatts() * 2.0,
+    InstPower.ToWatts() - (Force3D.Y().ToNewtons() * Vel3D.Y().ToMetersPerSecond() +
+      Force3D.Z().ToNewtons() * Vel3D.Z().ToMetersPerSecond()),
+    1.0e-13
+  );
+
+  const Torque1D: Units.Torque := Mechanics.Torque1D(
+    Units.Length.FromMeters(2.0),
+    Units.Force.FromNewtons(5.0)
+  ).Unwrap();
+  Assert.CloseTo(10.0, Torque1D.ToNewtonMeters(), 1.0e-14);
+
+  const Torque3D: Vec.Torque3 := Mechanics.Torque3D(
+    Vec.Displacement3.FromMeters(1.0, 2.0, 3.0),
+    Vec.Force3.FromNewtons(4.0, -5.0, 6.0)
+  ).Unwrap();
+  Assert.CloseTo(27.0, Torque3D.X().ToNewtonMeters(), 1.0e-14);
+  Assert.CloseTo(6.0, Torque3D.Y().ToNewtonMeters(), 1.0e-14);
+  Assert.CloseTo(-13.0, Torque3D.Z().ToNewtonMeters(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure StaticAndSlidingFrictionRespectThresholdsAndContactNormal();
+begin
+  const Normal: Vec.Direction3 := Vec.Direction3.UnitZ();
+  const NormalForce: Units.Force := Units.Force.FromNewtons(100.0);
+
+  const MaxStatic: Units.Force := Mechanics.MaxStaticFriction(NormalForce, 0.5).Unwrap();
+  Assert.CloseTo(50.0, MaxStatic.ToNewtons(), 1.0e-14);
+
+  const Hold: Mechanics.StaticFrictionResult := Mechanics.StaticFriction3D(
+    Normal,
+    NormalForce,
+    Vec.Force3.FromNewtons(30.0, 0.0, 25.0),
+    0.5
+  ).Unwrap();
+  Assert.IsFalse(Hold.Slips);
+  Assert.CloseTo(-30.0, Hold.Force.X().ToNewtons(), 1.0e-14);
+  Assert.CloseTo(0.0, Hold.Force.Y().ToNewtons(), 1.0e-14);
+  Assert.CloseTo(0.0, Hold.Force.Z().ToNewtons(), 1.0e-14);
+
+  const Slip: Mechanics.StaticFrictionResult := Mechanics.StaticFriction3D(
+    Normal,
+    NormalForce,
+    Vec.Force3.FromNewtons(60.0, 80.0, -40.0),
+    0.5
+  ).Unwrap();
+  Assert.IsTrue(Slip.Slips);
+  Assert.CloseTo(-30.0, Slip.Force.X().ToNewtons(), 1.0e-13);
+  Assert.CloseTo(-40.0, Slip.Force.Y().ToNewtons(), 1.0e-13);
+  Assert.CloseTo(0.0, Slip.Force.Z().ToNewtons(), 1.0e-14);
+
+  const Stopped: Vec.Force3 := Mechanics.SlidingFriction3D(
+    Normal,
+    NormalForce,
+    Vec.Velocity3.FromMetersPerSecond(0.0, 0.0, 5.0),
+    0.3
+  ).Unwrap();
+  Assert.Equal(0.0, Stopped.X().ToNewtons());
+  Assert.Equal(0.0, Stopped.Y().ToNewtons());
+  Assert.Equal(0.0, Stopped.Z().ToNewtons());
+
+  const Sliding: Vec.Force3 := Mechanics.SlidingFriction3D(
+    Normal,
+    NormalForce,
+    Vec.Velocity3.FromMetersPerSecond(3.0, 4.0, -2.0),
+    0.3
+  ).Unwrap();
+  Assert.CloseTo(-18.0, Sliding.X().ToNewtons(), 1.0e-13);
+  Assert.CloseTo(-24.0, Sliding.Y().ToNewtons(), 1.0e-13);
+  Assert.CloseTo(0.0, Sliding.Z().ToNewtons(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure RejectsNegativeDurationsNonPositivePowerDurationAndNegativeFrictionInputs();
+begin
+  const NegDuration: Units.Duration := Units.DurationFromSeconds(-1);
+  const ZeroDuration: Units.Duration := Units.DurationFromSeconds(0);
+  const Normal: Vec.Direction3 := Vec.Direction3.UnitZ();
+
+  ExpectNegativeLength(
+    Mechanics.ConstantVelocityPosition1D(Units.Length.Zero(), Units.Speed.Zero(), NegDuration)
+  );
+  ExpectNegativeSpeed(
+    Mechanics.ConstantAccelerationVelocity1D(
+      Units.Speed.Zero(),
+      Units.Acceleration.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativeLength(
+    Mechanics.ConstantAccelerationDisplacement1D(
+      Units.Speed.Zero(),
+      Units.Acceleration.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativeLength(
+    Mechanics.ConstantAccelerationPosition1D(
+      Units.Length.Zero(),
+      Units.Speed.Zero(),
+      Units.Acceleration.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativePosition3(
+    Mechanics.ConstantVelocityPosition3D(
+      Vec.Position3.Origin(),
+      Vec.Velocity3.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativeVelocity3(
+    Mechanics.ConstantAccelerationVelocity3D(
+      Vec.Velocity3.Zero(),
+      Vec.Acceleration3.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativePosition3(
+    Mechanics.ConstantAccelerationPosition3D(
+      Vec.Position3.Origin(),
+      Vec.Velocity3.Zero(),
+      Vec.Acceleration3.Zero(),
+      NegDuration
+    )
+  );
+  ExpectNegativeMomentum(Mechanics.Impulse1D(Units.Force.FromNewtons(5.0), NegDuration));
+  ExpectNegativeMomentum3(Mechanics.Impulse3D(Vec.Force3.FromNewtons(1.0, 0.0, 0.0), NegDuration));
+
+  ExpectNonPositivePower(
+    Mechanics.PowerFromWorkAndDuration(Units.Energy.FromJoules(10.0), ZeroDuration)
+  );
+  ExpectNonPositivePower(
+    Mechanics.PowerFromWorkAndDuration(Units.Energy.FromJoules(10.0), NegDuration)
+  );
+
+  ExpectNegativeForce(Mechanics.MaxStaticFriction(Units.Force.FromNewtons(-1.0), 0.5));
+  ExpectNegativeForce(Mechanics.MaxStaticFriction(Units.Force.FromNewtons(10.0), -0.1));
+  ExpectNegativeStaticFriction(
+    Mechanics.StaticFriction3D(
+      Normal,
+      Units.Force.FromNewtons(-1.0),
+      Vec.Force3.Zero(),
+      0.5
+    )
+  );
+  ExpectNegativeStaticFriction(
+    Mechanics.StaticFriction3D(
+      Normal,
+      Units.Force.FromNewtons(10.0),
+      Vec.Force3.Zero(),
+      -0.1
+    )
+  );
+  ExpectNegativeForce3(
+    Mechanics.SlidingFriction3D(
+      Normal,
+      Units.Force.FromNewtons(-1.0),
+      Vec.Velocity3.FromMetersPerSecond(1.0, 0.0, 0.0),
+      0.3
+    )
+  );
+  ExpectNegativeForce3(
+    Mechanics.SlidingFriction3D(
+      Normal,
+      Units.Force.FromNewtons(10.0),
+      Vec.Velocity3.FromMetersPerSecond(1.0, 0.0, 0.0),
+      -0.2
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure ClosedFormConstantAccelerationAgreesWithOdeSolvers();
+begin
+  const ThreeSeconds: Units.Duration := Units.DurationFromSeconds(3);
+  const Accel: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(2.0);
+  const ExactVel: float64 := Mechanics.ConstantAccelerationVelocity1D(
+    Units.Speed.Zero(),
+    Accel,
+    ThreeSeconds
+  ).Unwrap().ToMetersPerSecond();
+  const ExactPos: float64 := Mechanics.ConstantAccelerationPosition1D(
+    Units.Length.Zero(),
+    Units.Speed.Zero(),
+    Accel,
+    ThreeSeconds
+  ).Unwrap().ToMeters();
+
+  const StepSize: float64 := 0.1;
+  const Euler: Ode.OdeResult := Ode.SolveEuler(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := StepSize),
+    ConstantAccelDerivative
+  ).Unwrap();
+  // For x'' = a with step h over [0, T], explicit Euler position error is -0.5 * a * T * h.
+  Assert.CloseTo(ExactVel, Euler.FinalState[1], 1.0e-12);
+  Assert.CloseTo(ExactPos - 0.5 * 2.0 * 3.0 * StepSize, Euler.FinalState[0], 1.0e-12);
+
+  const Rk4: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := StepSize),
+    ConstantAccelDerivative
+  ).Unwrap();
+  Assert.CloseTo(ExactVel, Rk4.FinalState[1], 1.0e-11);
+  Assert.CloseTo(ExactPos, Rk4.FinalState[0], 1.0e-11);
+
+  const Rk45: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.25,
+      MinStep := 1.0e-9,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-12],
+      RelativeTolerance := 1.0e-12
+    ),
+    ConstantAccelDerivative
+  ).Unwrap();
+  Assert.CloseTo(ExactVel, Rk45.FinalState[1], 1.0e-11);
+  Assert.CloseTo(ExactPos, Rk45.FinalState[0], 1.0e-11);
+end procedure;
+
+end unit;
+

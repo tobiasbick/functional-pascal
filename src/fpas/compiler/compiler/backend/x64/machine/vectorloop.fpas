@@ -29,6 +29,7 @@ const SlotBases: uint64 := 16;
 const SlotSimdMode: uint64 := 72;
 const SlotMxcsr: uint64 := 80;
 const SlotDag: uint64 := 96;
+const SlotExpMask: uint64 := 864;
 
 const NodeBroadcast: uint64 := 1;
 const NodeLoad: uint64 := 2;
@@ -1186,6 +1187,75 @@ begin
   end if;
 end procedure;
 
+type BinaryScratch = record
+  Target: int64 := 4;
+  LoadLeftReg: int64 := -1;
+  LoadRightReg: int64 := -1;
+  SaveRightReg: int64 := -1;
+  LReg: int64 := -1;
+  RReg: int64 := -1;
+  UsesScratch5: boolean := false;
+end record;
+
+function PlanBinary(Avx: boolean; Node: DagNode; LeftReg: int64; RightReg: int64): BinaryScratch;
+begin
+  const Target: int64 := if Node.Reg >= 0 then
+    Node.Reg
+  else
+    4
+  end if;
+  var LoadLeftReg: int64 := -1;
+  var LoadRightReg: int64 := -1;
+  var SaveRightReg: int64 := -1;
+  var LReg: int64 := LeftReg;
+  var RReg: int64 := RightReg;
+  if LReg < 0 then
+    const LoadL: int64 := if Target <> RReg then
+      Target
+    else
+      4
+    end if;
+    LoadLeftReg := LoadL;
+    LReg := LoadL;
+  end if;
+
+  if RReg < 0 then
+    if Node.Left = Node.Right then
+      RReg := LReg;
+    else
+      const LoadR: int64 := if (LReg = 4) or (not Avx and (Target = 4) and (Target <> LReg)) then
+        5
+      else
+        4
+      end if;
+      LoadRightReg := LoadR;
+      RReg := LoadR;
+    end if;
+  end if;
+
+  // In SSE2 (2-address), EmitVecBinary moves LReg into Target before the op,
+  // so preserve RReg in a free scratch register whenever Target == RReg != LReg.
+  if not Avx and (Target = RReg) and (Target <> LReg) then
+    const SaveR: int64 := if LReg <> 4 then
+      4
+    else
+      5
+    end if;
+    SaveRightReg := SaveR;
+    RReg := SaveR;
+  end if;
+
+  return BinaryScratch(
+    Target := Target,
+    LoadLeftReg := LoadLeftReg,
+    LoadRightReg := LoadRightReg,
+    SaveRightReg := SaveRightReg,
+    LReg := LReg,
+    RReg := RReg,
+    UsesScratch5 := (LoadLeftReg = 5) or (LoadRightReg = 5) or (SaveRightReg = 5)
+  );
+end function;
+
 procedure EmitVectorKernel(
   F: Frame.Layout;
   Plan: LoopPlan;
@@ -1209,6 +1279,21 @@ begin
     end if
   end if;
 
+  // Check whether any binary node needs XMM5/YMM5 as a second spill scratch register.
+  var NeedsScratch5: boolean := false;
+  for I: int64 := 0 to Plan.Nodes.Length() - 1 do
+    const Node: DagNode := Plan.Nodes[I];
+    if (Node.Kind <> NodeBroadcast) and (Node.Kind <> NodeLoad) then
+      const StepPlan: BinaryScratch := PlanBinary(
+        Avx, Node, Plan.Nodes[Node.Left].Reg, Plan.Nodes[Node.Right].Reg
+      );
+      if StepPlan.UsesScratch5 then
+        NeedsScratch5 := true;
+        break;
+      end if;
+    end if;
+  end for;
+
   // RDX = (Count div Lanes) * Lanes
   EmitStackLoad64(State, Encoding.Rdx, SlotCount);
   Encoding.ImmediateOp(State, 4, Encoding.Rdx, not (Lanes - cast 1 as uint64));
@@ -1223,6 +1308,9 @@ begin
       end if
     );
     EmitBroadcastRax(State, Avx, IsF64, 5);
+    if NeedsScratch5 then
+      EmitVecSpillStore(State, Avx, 5, SlotExpMask);
+    end if;
   end if;
 
   for I: int64 := 0 to Plan.Nodes.Length() - 1 do
@@ -1278,23 +1366,29 @@ begin
 
       EmitVecLoadIndexed(State, Avx, IsF64, Plan.Sources[SIdx].Width, BaseReg, Target);
     else
-      const LeftNode: DagNode := Plan.Nodes[Node.Left];
-      const RightNode: DagNode := Plan.Nodes[Node.Right];
-      var LReg: int64 := LeftNode.Reg;
-      var RReg: int64 := RightNode.Reg;
-      if LReg < 0 then
+      const StepPlan: BinaryScratch := PlanBinary(
+        Avx, Node, Plan.Nodes[Node.Left].Reg, Plan.Nodes[Node.Right].Reg
+      );
+      if StepPlan.LoadLeftReg >= 0 then
         EmitVecSpillLoad(
           State,
           Avx,
-          Target,
+          StepPlan.LoadLeftReg,
           SlotDag + cast Node.Left as uint64 * cast 32 as uint64
         );
-        LReg := Target;
       end if;
 
-      if RReg < 0 then
-        EmitVecSpillLoad(State, Avx, 4, SlotDag + cast Node.Right as uint64 * cast 32 as uint64);
-        RReg := 4;
+      if StepPlan.LoadRightReg >= 0 then
+        EmitVecSpillLoad(
+          State,
+          Avx,
+          StepPlan.LoadRightReg,
+          SlotDag + cast Node.Right as uint64 * cast 32 as uint64
+        );
+      end if;
+
+      if StepPlan.SaveRightReg >= 0 then
+        EmitVecMove(State, false, StepPlan.SaveRightReg, StepPlan.Target);
       end if;
 
       const OpByte: uint8 := if Node.Kind = NodeAdd then
@@ -1308,13 +1402,7 @@ begin
       else
         $54
       end if;
-      // In SSE2 (2-address), if Target == RReg and Target != LReg, copy RReg to scratch 4 first.
-      if not Avx and (Target = RReg) and (Target <> LReg) then
-        EmitVecMove(State, false, 4, RReg);
-        RReg := 4;
-      end if;
-
-      EmitVecBinary(State, Avx, IsF64, OpByte, Target, LReg, RReg);
+      EmitVecBinary(State, Avx, IsF64, OpByte, StepPlan.Target, StepPlan.LReg, StepPlan.RReg);
     end if;
 
     if Node.Reg < 0 then
@@ -1323,16 +1411,22 @@ begin
   end for;
 
   // Materialize result register for finite check and store.
+  // Register 3 never holds a persistent broadcast (BroadcastRegs <= 2) and stays
+  // disjoint from scratch 4 and exponent mask 5.
   var ResReg: int64 := Plan.Nodes[Plan.ResultNode].Reg;
   if ResReg < 0 then
     EmitVecSpillLoad(
-      State, Avx, 0, SlotDag + cast Plan.ResultNode as uint64 * cast 32 as uint64
+      State, Avx, 3, SlotDag + cast Plan.ResultNode as uint64 * cast 32 as uint64
     );
-    ResReg := 0;
+    ResReg := 3;
   end if;
 
   var ReplayJump: uint64 := 0;
   if Plan.HasTrapping then
+    if NeedsScratch5 then
+      EmitVecSpillLoad(State, Avx, 5, SlotExpMask);
+    end if;
+
     // Check exponent bits == all ones in any lane before writing Dst.
     if Avx then
       EmitVecBinary(State, true, IsF64, $54, 4, ResReg, 5);

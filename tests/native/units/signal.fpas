@@ -1,0 +1,138 @@
+// [Documentation](../../../docs/pascal/std/signal.md#source)
+
+unit Tests.Native.Units.Signal;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+@Test.Fact('Internal Transforms and Signal units cannot be imported outside the standard library')
+procedure RejectsInternalTransformAndSignalUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadTransformsModel;'#10
+    'uses Std.Math.Transforms.Model as Model;'#10
+    'begin'#10
+    '  discard Model.IsPowerOfTwo(8);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadTransformsFft;'#10
+    'uses Std.Math.Transforms.Fft as Fft;'#10
+    'begin'#10
+    '  discard Fft.FftPlan.Create(8);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSignalModel;'#10
+    'uses Std.Signal.Model as Model;'#10
+    'begin'#10
+    '  discard Model.IsFiniteFloat64(1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSignalAnalysis;'#10
+    'uses Std.Signal.Analysis as Analysis;'#10
+    'begin'#10
+    '  discard Analysis.WindowCoherentGain(Analysis.WindowKind.Hann, 8);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSignalFir;'#10
+    'uses Std.Signal.Fir as Fir;'#10
+    'begin'#10
+    '  discard Fir.FirFilter.Create([1.0], 1);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSignalBiquad;'#10
+    'uses Std.Signal.Biquad as Biquad;'#10
+    'begin'#10
+    '  discard Biquad.BiquadCoefficients.FromNormalized(1.0, 0.0, 0.0, 0.0, 0.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact(
+  'Installed SDK debug and release builds run Transforms, Signal, Acoustics, and Audio identically'
+)
+procedure InstalledSdkDebugAndReleaseExecuteSignalPipelineIdentically();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'signal_check.fpas',
+    'program SignalCheck;'#10
+    'uses Std.Audio as Audio;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math.Transforms as Transforms;'#10
+    'uses Std.Physics.Acoustics as Acoustics;'#10
+    'uses Std.Signal as Signal;'#10
+    'uses Std.Units as Units;'#10
+    'begin'#10
+    '  const RateHz: float64 := cast Audio.MixRate as float64;'#10
+    '  const Rate: Units.Frequency := Units.Frequency.FromHertz(RateHz);'#10
+    '  const Tone: Audio.Clip := Audio.Clip.Tone(1500.0, 1024).Unwrap();'#10
+    '  var Mix: Audio.Mixer := Audio.Mixer.Create(Audio.Options(BlockFrames := 1024)).Unwrap();'#10
+    '  discard Audio.Play(var Mix, Tone, Audio.Playback()).Unwrap();'#10
+    '  var Rendered: Audio.Block := Audio.Render(var Mix, 1024).Unwrap();'#10
+    '  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass('#10
+    '    Units.Frequency.FromHertz(6000.0), Rate, 0.7071067811865476'#10
+    '  ).Unwrap();'#10
+    '  var Filter: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, 2).Unwrap();'#10
+    '  discard Signal.BiquadFilter.ProcessInterleaved32('#10
+    '    var Filter, Rendered.Samples, 1024, var Rendered.Samples'#10
+    '  ).Unwrap();'#10
+    '  var Mono: array of float64 := array.CreateFilled(1024, 0.0);'#10
+    '  discard Signal.ExtractAudioChannel32(Rendered.Samples, 2, 0, 1024, var Mono).Unwrap();'#10
+    '  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(1024).Unwrap();'#10
+    '  var Spectrum: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(1024).Unwrap();'#10
+    '  discard Transforms.ExecuteReal(Plan, Mono, var Spectrum).Unwrap();'#10
+    '  const Bin: Signal.SpectralMetrics := Signal.MeasureBin('#10
+    '    Spectrum, 32, Rate, Signal.WindowKind.Rectangular'#10
+    '  ).Unwrap();'#10
+    '  const Wave: Units.Length := Acoustics.Wavelength('#10
+    '    Units.Speed.FromMetersPerSecond(343.0), Bin.Frequency'#10
+    '  ).Unwrap();'#10
+    '  Console.WriteLn($"bin={Bin.Bin} hz={Bin.Frequency.ToHertz():F0} wave={Wave.ToMeters():F4}");'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(Compiler, Project, ['build', 'signal_check.fpas', 'signal-debug.exe'], 0);
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'signal_check.fpas', 'signal-release.exe'],
+    0
+  );
+  const Expected: string := 'bin=32 hz=1500 wave=0.2287'#10;
+  Harness.Run(Project, 'signal-debug.exe', [], 0, Expected, []);
+  Harness.Run(Project, 'signal-release.exe', [], 0, Expected, []);
+end procedure;
+
+end unit;
+

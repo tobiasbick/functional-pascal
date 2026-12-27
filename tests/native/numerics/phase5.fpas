@@ -1,0 +1,308 @@
+// [Documentation](../../../docs/pascal/std/math/numerics.md#source)
+
+unit Tests.Native.Numerics.Phase5;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+function RunPhase5Binary(WorkDir: string; Exe: string; Simd: string): Harness.Execution;
+begin
+  const Env: dict of string to string := if Simd = '' then
+    [:]
+  else
+    ['FPAS_SIMD': Simd]
+  end if;
+  const Unset: array of string := if Simd = '' then
+    ['FPAS_SIMD']
+  else
+    []
+  end if;
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir, Environment := Env, UnsetEnvironment := Unset),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+procedure RejectsInternalNumericsUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadModelImport;'#10
+    'uses Std.Math.Numerics.Model as Model;'#10
+    'begin'#10
+    '  discard Model.CheckTolerances(Model.Tolerances());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSummationImport;'#10
+    'uses Std.Math.Numerics.Summation as Summation;'#10
+    'begin'#10
+    '  discard Summation.SumNeumaier([1.0, 2.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadCalculusImport;'#10
+    'uses Std.Math.Numerics.Calculus as Calculus;'#10
+    'uses Std.Math.Numerics as Numerics;'#10
+    'function F(X: float64): result of (float64, string);'#10
+    'begin'#10
+    '  return Ok(X);'#10
+    'end function;'#10
+    'begin'#10
+    '  discard Calculus.CenteredDerivative(1.0, 1.0e-3, F);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadOptimizeImport;'#10
+    'uses Std.Math.Numerics.Optimize as Optimize;'#10
+    'uses Std.Math.Numerics as Numerics;'#10
+    'function F(X: float64): result of (float64, string);'#10
+    'begin'#10
+    '  return Ok(X * X);'#10
+    'end function;'#10
+    'begin'#10
+    '  discard Optimize.MinimizeGoldenSection(0.0, 1.0, Numerics.Tolerances(), 50, F);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivatePhase5FieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadFractionRead;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  const F: Rational.Fraction := Rational.Fraction.One();'#10
+    '  discard F.Num;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Num']
+  );
+
+  Harness.RejectSource(
+    'program BadFractionConstruct;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  discard Rational.Fraction(Num := 1, Den := 2);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Num']
+  );
+
+  Harness.RejectSource(
+    'program BadNeumaierRead;'#10
+    'uses Std.Math.Numerics as Numerics;'#10
+    'begin'#10
+    '  const Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();'#10
+    '  discard Acc.SumValue;'#10
+    'end;'#10
+    'end program;'#10,
+    ['SumValue']
+  );
+
+  Harness.RejectSource(
+    'program BadNeumaierConstruct;'#10
+    'uses Std.Math.Numerics as Numerics;'#10
+    'begin'#10
+    '  discard Numerics.NeumaierAccumulator(SumValue := 0.0, Compensation := 0.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['SumValue']
+  );
+
+  Harness.RejectSource(
+    'program BadPiecewiseLinearRead;'#10
+    'uses Std.Math.Interpolation as Interp;'#10
+    'begin'#10
+    '  const Lin: Interp.PiecewiseLinear := Interp.PiecewiseLinear.Create([0.0, 1.0], [0.0, 1.0]).Unwrap();'#10
+    '  discard Lin.Knots;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Knots']
+  );
+
+  Harness.RejectSource(
+    'program BadPiecewiseLinearConstruct;'#10
+    'uses Std.Math.Interpolation as Interp;'#10
+    'begin'#10
+    '  discard Interp.PiecewiseLinear(Knots := [0.0, 1.0], Values := [0.0, 1.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Knots']
+  );
+
+  Harness.RejectSource(
+    'program BadCubicSplineRead;'#10
+    'uses Std.Math.Interpolation as Interp;'#10
+    'begin'#10
+    '  const Spl: Interp.CubicSpline := Interp.CubicSpline.Create([0.0, 1.0], [0.0, 1.0], Interp.SplineBoundary.Natural).Unwrap();'#10
+    '  discard Spl.A;'#10
+    'end;'#10
+    'end program;'#10,
+    ['A']
+  );
+
+  Harness.RejectSource(
+    'program BadCubicSplineConstruct;'#10
+    'uses Std.Math.Interpolation as Interp;'#10
+    'begin'#10
+    '  discard Interp.CubicSpline(Knots := [0.0, 1.0], A := [0.0], B := [0.0], C := [0.0], D := [0.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Knots']
+  );
+end procedure;
+
+@Test.Fact
+procedure InstalledSdkPhase5MatchesAcrossDebugReleaseAndScalarSimd();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'phase5_check.fpas',
+    'program Phase5Check;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math as Math;'#10
+    'uses Std.Math.DifferentialEquations as Ode;'#10
+    'uses Std.Math.Interpolation as Interp;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'uses Std.Math.Numerics as Numerics;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'function RootFn(X: float64): result of (float64, string);'#10
+    'begin'#10
+    '  return Ok(X * X - 2.0);'#10
+    'end function;'#10
+    'function QuarticFn(X: float64): result of (float64, string);'#10
+    'begin'#10
+    '  const S: float64 := X * X;'#10
+    '  return Ok(S * S);'#10
+    'end function;'#10
+    'function ParabolaFn(X: float64): result of (float64, string);'#10
+    'begin'#10
+    '  const D: float64 := X - 2.0;'#10
+    '  return Ok(D * D);'#10
+    'end function;'#10
+    'function SysResidual(X: Dense.Vector): result of (Dense.Vector, string);'#10
+    'begin'#10
+    '  const A: float64 := X.Get(0);'#10
+    '  const B: float64 := X.Get(1);'#10
+    '  return Ok(Dense.Vector.FromArray([A * A + B * B - 5.0, A - B - 1.0]).Unwrap());'#10
+    'end function;'#10
+    'function SysJacobian(X: Dense.Vector): result of (Dense.Matrix, string);'#10
+    'begin'#10
+    '  const A: float64 := X.Get(0);'#10
+    '  const B: float64 := X.Get(1);'#10
+    '  return Ok(Dense.Matrix.FromRows([[2.0 * A, 2.0 * B], [1.0, -1.0]]).Unwrap());'#10
+    'end function;'#10
+    'function DecayFn(T: float64; Y: array of float64): result of (array of float64, string);'#10
+    'begin'#10
+    '  discard T;'#10
+    '  return Ok([-Y[0]]);'#10
+    'end function;'#10
+    'begin'#10
+    '  const LG: float64 := Math.LogGamma(200.0);'#10
+    '  const Frac: Rational.Fraction := Rational.Fraction.Create(3000000000, 7).Unwrap()'#10
+    '    .Multiply(Rational.Fraction.Create(7, 3000000000).Unwrap()).Unwrap();'#10
+    '  const RatF: float64 := Rational.Fraction.Create(3, 4).Unwrap().ToFloat64();'#10
+    '  const Sum: float64 := Numerics.SumNeumaier([1.0e16, 1.0, -1.0e16]);'#10
+    '  const Root: Numerics.ScalarResult := Numerics.BisectRoot('#10
+    '    1.0, 2.0, Numerics.Tolerances(Absolute := 1.0e-12, Relative := 0.0), 100, RootFn'#10
+    '  ).Unwrap();'#10
+    '  const Integral: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson('#10
+    '    0.0, 1.0, Numerics.Tolerances(Absolute := 1.0e-8, Relative := 0.0), 1000, QuarticFn'#10
+    '  ).Unwrap();'#10
+    '  const MinRes: Numerics.MinimumResult := Numerics.MinimizeGoldenSection('#10
+    '    0.0, 5.0, Numerics.Tolerances(Absolute := 1.0e-8, Relative := 0.0), 200, ParabolaFn'#10
+    '  ).Unwrap();'#10
+    '  const Newton: Numerics.NonlinearResult := Numerics.SolveNonlinearNewton('#10
+    '    Dense.Vector.FromArray([1.5, 0.5]).Unwrap(),'#10
+    '    Numerics.NewtonOptions(ResidualTolerance := 1.0e-12),'#10
+    '    SysResidual,'#10
+    '    SysJacobian'#10
+    '  ).Unwrap();'#10
+    '  const Spline: Interp.CubicSpline := Interp.CubicSpline.Create('#10
+    '    [0.0, 1.0, 2.0], [0.0, 1.0, 8.0], Interp.SplineBoundary.Clamped(0.0, 12.0)'#10
+    '  ).Unwrap();'#10
+    '  const SplVal: float64 := Spline.Evaluate(1.5, Interp.ExtrapolationPolicy.Reject).Unwrap();'#10
+    '  const BezVal: float64 := Interp.CubicBezier1D(0.0, 1.0, 2.0, 3.0, 0.5);'#10
+    '  const OdeRes: Ode.OdeResult := Ode.SolveRk45('#10
+    '    0.0, 1.0, [1.0],'#10
+    '    Ode.AdaptiveOptions(InitialStep := 0.2, MinStep := 1.0e-8, MaxStep := 0.5),'#10
+    '    DecayFn'#10
+    '  ).Unwrap();'#10
+    '  if (Frac.Numerator() <> 1) or (Frac.Denominator() <> 1) or (RatF <> 0.75) or (Sum <> 1.0) then'#10
+    '    panic(''Unexpected rational or summation result'');'#10
+    '  end if;'#10
+    '  if (Math.Abs(Root.Value - Math.Sqrt2) > 1.0e-12)'#10
+    '    or (Math.Abs(Integral.Value - 0.2) > 1.0e-8)'#10
+    '    or (Math.Abs(MinRes.Point - 2.0) > 1.0e-7)'#10
+    '    or (Math.Abs(Newton.Point.Get(0) - 2.0) > 1.0e-11)'#10
+    '    or (Math.Abs(Newton.Point.Get(1) - 1.0) > 1.0e-11)'#10
+    '    or (Math.Abs(SplVal - 3.375) > 1.0e-12)'#10
+    '    or (Math.Abs(BezVal - 1.5) > 1.0e-14)'#10
+    '    or (Math.Abs(OdeRes.FinalState[0] - Math.Exp(-1.0)) > 1.0e-7)'#10
+    '  then'#10
+    '    panic(''Unexpected numerical result'');'#10
+    '  end if;'#10
+    '  Console.WriteLn('#10
+    '    $"ok lg={LG:F6} sum={Sum:F1} root={Root.Value:F8} int={Integral.Value:F8} min={MinRes.Point:F6} newton=({Newton.Point.Get(0):F6},{Newton.Point.Get(1):F6}) spl={SplVal:F6} ode={OdeRes.FinalState[0]:F8}"'#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(Compiler, Project, ['build', 'phase5_check.fpas', 'phase5-debug.exe'], 0);
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'phase5_check.fpas', 'phase5-release.exe'],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunPhase5Binary(Project, 'phase5-debug.exe', '');
+  const ReleaseAutoOut: Harness.Execution := RunPhase5Binary(Project, 'phase5-release.exe', '');
+  const ReleaseScalarOut: Harness.Execution := RunPhase5Binary(
+    Project,
+    'phase5-release.exe',
+    'scalar'
+  );
+  Assert.IsTrue(Strings.StartsWith(DebugOut.Output, 'ok lg=857.933670 sum=1.0 '));
+  Assert.Equal(DebugOut.Output, ReleaseAutoOut.Output);
+  Assert.Equal(DebugOut.Output, ReleaseScalarOut.Output);
+end procedure;
+
+end unit;
+

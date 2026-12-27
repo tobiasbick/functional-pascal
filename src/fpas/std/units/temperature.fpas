@@ -1,0 +1,286 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Std.Units.Temperature;
+
+uses Std.Math as Math;
+uses Std.Units.Scale as Scale;
+
+// Supported units of thermodynamic temperature and temperature intervals.
+public type TemperatureUnit = enum
+  // Canonical SI kelvin (`K`).
+  Kelvin;
+  // Degree Celsius (`°C`), offset by 273.15 K for points and 1 K per interval degree.
+  Celsius;
+  // Degree Fahrenheit (`°F`), offset by 459.67 °F for points and 5/9 K per interval degree.
+  Fahrenheit;
+end enum;
+
+function TemperatureDifferenceFactor(Unit: TemperatureUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when TemperatureUnit.Kelvin: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when TemperatureUnit.Celsius: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when TemperatureUnit.Fahrenheit: Scale.RationalFactor(Numerator := 5, Denominator := 9);
+  end case;
+end function;
+
+// Signed temperature interval stored canonically in kelvin.
+public type TemperatureDifference = record
+  KelvinValue: float64;
+
+  // Return a zero temperature difference.
+  public static function Zero(): TemperatureDifference;
+  ensures (Result: TemperatureDifference): Result.ToKelvin() = 0.0;
+  begin
+    return TemperatureDifference(KelvinValue := 0.0);
+  end function;
+
+  // Construct a temperature difference directly from Kelvin without rescaling. Preserves signed zero.
+  public static function FromKelvin(Kelvin: float64): TemperatureDifference;
+  begin
+    return TemperatureDifference(KelvinValue := Kelvin);
+  end function;
+
+  // Construct a temperature difference from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: TemperatureUnit
+  ): result of (TemperatureDifference, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := TemperatureDifferenceFactor(Unit);
+    const Kelvin: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+    return Ok(TemperatureDifference(KelvinValue := Kelvin));
+  end function;
+
+  // Construct a temperature difference from Celsius interval degrees, or return OutOfRange.
+  public static function FromCelsius(
+    Celsius: float64
+  ): result of (TemperatureDifference, Scale.UnitError);
+  begin
+    return TemperatureDifference.FromUnit(Celsius, TemperatureUnit.Celsius);
+  end function;
+
+  // Construct a temperature difference from Fahrenheit interval degrees, or return OutOfRange.
+  public static function FromFahrenheit(
+    Fahrenheit: float64
+  ): result of (TemperatureDifference, Scale.UnitError);
+  begin
+    return TemperatureDifference.FromUnit(Fahrenheit, TemperatureUnit.Fahrenheit);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: TemperatureDifference; Right: TemperatureDifference): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.KelvinValue, Right.KelvinValue);
+  end function;
+
+  // Return the canonical temperature difference value of Self in kelvin.
+  public function ToKelvin(Self: TemperatureDifference): float64;
+  begin
+    return Self.KelvinValue;
+  end function;
+
+  // Convert Self into interval degrees of Unit, or return OutOfRange.
+  public function ToUnit(
+    Self: TemperatureDifference;
+    Unit: TemperatureUnit
+  ): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := TemperatureDifferenceFactor(Unit);
+    return Scale.ScaleRational(Self.KelvinValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into Celsius interval degrees, or return OutOfRange.
+  public function ToCelsius(Self: TemperatureDifference): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(TemperatureUnit.Celsius);
+  end function;
+
+  // Convert Self into Fahrenheit interval degrees, or return OutOfRange.
+  public function ToFahrenheit(Self: TemperatureDifference): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(TemperatureUnit.Fahrenheit);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(
+    Self: TemperatureDifference;
+    Other: TemperatureDifference
+  ): TemperatureDifference;
+  begin
+    return TemperatureDifference(KelvinValue := Self.KelvinValue + Other.KelvinValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(
+    Self: TemperatureDifference;
+    Other: TemperatureDifference
+  ): TemperatureDifference;
+  begin
+    return TemperatureDifference(KelvinValue := Self.KelvinValue - Other.KelvinValue);
+  end function;
+
+  // Return the negated temperature difference of Self.
+  public function Negate(Self: TemperatureDifference): TemperatureDifference;
+  begin
+    return TemperatureDifference(KelvinValue := -Self.KelvinValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: TemperatureDifference): TemperatureDifference;
+  ensures (Magnitude: TemperatureDifference): Magnitude.ToKelvin() >= 0.0;
+  begin
+    return TemperatureDifference(KelvinValue := Math.Abs(Self.KelvinValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: TemperatureDifference; Factor: float64): TemperatureDifference;
+  begin
+    return TemperatureDifference(KelvinValue := Self.KelvinValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(
+    Self: TemperatureDifference;
+    Divisor: TemperatureDifference
+  ): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.KelvinValue, Divisor.KelvinValue);
+  end function;
+end record;
+
+// Absolute thermodynamic temperature point stored canonically in nonnegative kelvin.
+public type Temperature = record
+  KelvinValue: float64;
+
+  // Return absolute zero (0 K).
+  public static function AbsoluteZero(): Temperature;
+  ensures (Result: Temperature): Result.ToKelvin() = 0.0;
+  begin
+    return Temperature(KelvinValue := 0.0);
+  end function;
+
+  // Construct an absolute temperature from nonnegative Kelvin. Normalizes negative zero to positive zero.
+  public static function FromKelvin(Kelvin: float64): Temperature;
+  requires Kelvin >= 0.0;
+  ensures (Result: Temperature): Result.ToKelvin() >= 0.0;
+  begin
+    return Temperature(KelvinValue := Scale.NormalizeNonnegative(Kelvin));
+  end function;
+
+  // Construct an absolute temperature from Kelvin, or return BelowAbsoluteZero when Kelvin is negative.
+  public static function TryFromKelvin(Kelvin: float64): result of (Temperature, Scale.UnitError);
+  begin
+    if Kelvin < 0.0 then
+      return Error(Scale.UnitError.BelowAbsoluteZero);
+    end if;
+
+    return Ok(Temperature(KelvinValue := Scale.NormalizeNonnegative(Kelvin)));
+  end function;
+
+  // Construct an absolute temperature from Celsius, or return BelowAbsoluteZero / OutOfRange.
+  public static function FromCelsius(Celsius: float64): result of (Temperature, Scale.UnitError);
+  begin
+    const Kelvin: float64 := try Scale.CelsiusToKelvin(Celsius);
+    return Ok(Temperature(KelvinValue := Scale.NormalizeNonnegative(Kelvin)));
+  end function;
+
+  // Construct an absolute temperature from Fahrenheit, or return BelowAbsoluteZero / OutOfRange.
+  public static function FromFahrenheit(
+    Fahrenheit: float64
+  ): result of (Temperature, Scale.UnitError);
+  begin
+    const Kelvin: float64 := try Scale.FahrenheitToKelvin(Fahrenheit);
+    return Ok(Temperature(KelvinValue := Scale.NormalizeNonnegative(Kelvin)));
+  end function;
+
+  // Construct an absolute temperature from Value expressed in Unit, or return BelowAbsoluteZero / OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: TemperatureUnit
+  ): result of (Temperature, Scale.UnitError);
+  begin
+    return case Unit of
+      when TemperatureUnit.Kelvin: Temperature.TryFromKelvin(Value);
+      when TemperatureUnit.Celsius: Temperature.FromCelsius(Value);
+      when TemperatureUnit.Fahrenheit: Temperature.FromFahrenheit(Value);
+    end case;
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Temperature; Right: Temperature): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.KelvinValue, Right.KelvinValue);
+  end function;
+
+  // Return the canonical nonnegative absolute temperature value of Self in kelvin.
+  public function ToKelvin(Self: Temperature): float64;
+  ensures (Kelvin: float64): Kelvin >= 0.0;
+  begin
+    return Self.KelvinValue;
+  end function;
+
+  // Convert Self into degrees Celsius, or return OutOfRange.
+  public function ToCelsius(Self: Temperature): result of (float64, Scale.UnitError);
+  begin
+    return Scale.KelvinToCelsius(Self.KelvinValue);
+  end function;
+
+  // Convert Self into degrees Fahrenheit, or return OutOfRange.
+  public function ToFahrenheit(Self: Temperature): result of (float64, Scale.UnitError);
+  begin
+    return Scale.KelvinToFahrenheit(Self.KelvinValue);
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(
+    Self: Temperature;
+    Unit: TemperatureUnit
+  ): result of (float64, Scale.UnitError);
+  begin
+    return case Unit of
+      when TemperatureUnit.Kelvin: Ok(Self.KelvinValue);
+      when TemperatureUnit.Celsius: Self.ToCelsius();
+      when TemperatureUnit.Fahrenheit: Self.ToFahrenheit();
+    end case;
+  end function;
+
+  // Return the signed temperature difference Self minus Reference.
+  public function Difference(Self: Temperature; Reference: Temperature): TemperatureDifference;
+  begin
+    return TemperatureDifference.FromKelvin(Self.KelvinValue - Reference.KelvinValue);
+  end function;
+
+  // Shift Self by Delta, or return BelowAbsoluteZero / OutOfRange.
+  public function AddDifference(
+    Self: Temperature;
+    Delta: TemperatureDifference
+  ): result of (Temperature, Scale.UnitError);
+  begin
+    const Shifted: float64 := try Scale.ShiftKelvin(Self.KelvinValue, Delta.ToKelvin());
+    return Ok(Temperature(KelvinValue := Scale.NormalizeNonnegative(Shifted)));
+  end function;
+
+  // Shift Self by the negation of Delta, or return BelowAbsoluteZero / OutOfRange.
+  public function SubtractDifference(
+    Self: Temperature;
+    Delta: TemperatureDifference
+  ): result of (Temperature, Scale.UnitError);
+  begin
+    return Self.AddDifference(Delta.Negate());
+  end function;
+
+  // Return the dimensionless kelvin ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(
+    Self: Temperature;
+    Divisor: Temperature
+  ): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.KelvinValue, Divisor.KelvinValue);
+  end function;
+end record;
+
+end unit;
+

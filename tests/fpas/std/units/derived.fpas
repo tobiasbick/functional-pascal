@@ -1,0 +1,648 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Tests.Fpas.Std.Units.Derived;
+
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+procedure ExpectUnitError of T(Expected: Units.UnitError; Actual: result of (T, Units.UnitError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a UnitError');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure GeometryUnitsConversionsAndRelations();
+begin
+  // Area
+  Assert.Equal(0.0001, Units.Area.FromSquareCentimeters(1.0).Unwrap().ToSquareMeters());
+  Assert.Equal(1.0e-6, Units.Area.FromSquareMillimeters(1.0).Unwrap().ToSquareMeters());
+  Assert.Equal(1.0e6, Units.Area.FromSquareKilometers(1.0).Unwrap().ToSquareMeters());
+  Assert.Equal(10000.0, Units.Area.FromSquareMeters(1.0).ToSquareCentimeters().Unwrap());
+  Assert.Equal(1.0e6, Units.Area.FromSquareMeters(1.0).ToSquareMillimeters().Unwrap());
+  Assert.Equal(1.0, Units.Area.FromSquareMeters(1.0e6).ToSquareKilometers().Unwrap());
+  Assert.Equal(
+    0.0001,
+    Units.Area.FromUnit(1.0, Units.AreaUnit.SquareCentimeter).Unwrap().ToSquareMeters()
+  );
+  Assert.Equal(
+    1.0,
+    Units.Area.FromSquareMeters(0.0001).ToUnit(Units.AreaUnit.SquareCentimeter).Unwrap()
+  );
+  Assert.Equal(0.0, Units.Area.Zero().ToSquareMeters());
+  Assert.IsTrue(Math.SignBit(Units.Area.FromSquareMeters(-0.0).ToSquareMeters()));
+  Assert.Equal(
+    15.0,
+    Units.Area.FromSquareMeters(6.0).Add(Units.Area.FromSquareMeters(9.0)).ToSquareMeters()
+  );
+  Assert.Equal(
+    -3.0,
+    Units.Area.FromSquareMeters(6.0).Subtract(Units.Area.FromSquareMeters(9.0)).ToSquareMeters()
+  );
+  Assert.Equal(6.0, Units.Area.FromSquareMeters(-6.0).Abs().ToSquareMeters());
+  Assert.Equal(-12.0, Units.Area.FromSquareMeters(6.0).Negate().Scale(2.0).ToSquareMeters());
+  Assert.Equal(
+    -1,
+    Units.Area.Compare(Units.Area.FromSquareMeters(2.0), Units.Area.FromSquareMeters(5.0))
+  );
+  Assert.Equal(
+    2.5,
+    Units.Area.FromSquareMeters(5.0).Ratio(Units.Area.FromSquareMeters(2.0)).Unwrap()
+  );
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.Area.FromSquareMeters(5.0).Ratio(Units.Area.Zero())
+  );
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Area.FromSquareKilometers(1.0e303));
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Area.FromSquareMillimeters(5.0e-324));
+
+  // Volume
+  Assert.Equal(0.001, Units.Volume.FromLiters(1.0).Unwrap().ToCubicMeters());
+  Assert.Equal(1.0e-6, Units.Volume.FromMilliliters(1.0).Unwrap().ToCubicMeters());
+  Assert.Equal(1.0e-6, Units.Volume.FromCubicCentimeters(1.0).Unwrap().ToCubicMeters());
+  Assert.Equal(
+    Units.Volume.FromMilliliters(1.0).Unwrap().ToCubicMeters(),
+    Units.Volume.FromCubicCentimeters(1.0).Unwrap().ToCubicMeters()
+  );
+  Assert.Equal(1.0e-9, Units.Volume.FromCubicMillimeters(1.0).Unwrap().ToCubicMeters());
+  Assert.Equal(1000.0, Units.Volume.FromCubicMeters(1.0).ToLiters().Unwrap());
+  Assert.Equal(1.0e6, Units.Volume.FromCubicMeters(1.0).ToMilliliters().Unwrap());
+  Assert.Equal(1.0e6, Units.Volume.FromCubicMeters(1.0).ToCubicCentimeters().Unwrap());
+  Assert.Equal(1.0e9, Units.Volume.FromCubicMeters(1.0).ToCubicMillimeters().Unwrap());
+  Assert.Equal(0.001, Units.Volume.FromUnit(1.0, Units.VolumeUnit.Liter).Unwrap().ToCubicMeters());
+  Assert.Equal(1.0, Units.Volume.FromCubicMeters(0.001).ToUnit(Units.VolumeUnit.Liter).Unwrap());
+  Assert.IsTrue(Math.SignBit(Units.Volume.FromCubicMeters(-0.0).ToCubicMeters()));
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.Volume.FromCubicMeters(1.0e300).ToCubicMillimeters()
+  );
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Volume.FromCubicMillimeters(5.0e-324));
+
+  // Angle and Cycles
+  const HalfTurnDeg: Units.Angle := Units.Angle.FromDegrees(180.0).Unwrap();
+  Assert.CloseTo(Math.Pi, HalfTurnDeg.ToRadians(), Math.Ulp(Math.Pi));
+  Assert.CloseTo(180.0, HalfTurnDeg.ToDegrees().Unwrap(), Math.Ulp(180.0));
+
+  const RightAngleDeg: Units.Angle := Units.Angle.FromDegrees(90.0).Unwrap();
+  Assert.CloseTo(Math.Pi / 2.0, RightAngleDeg.ToRadians(), Math.Ulp(Math.Pi / 2.0));
+
+  const QuarterTurn: Units.Angle := Units.Angle.FromTurns(0.25).Unwrap();
+  Assert.CloseTo(Math.Pi / 2.0, QuarterTurn.ToRadians(), Math.Ulp(Math.Pi / 2.0));
+  Assert.CloseTo(0.25, QuarterTurn.ToTurns().Unwrap(), Math.Ulp(0.25));
+  Assert.IsTrue(Math.SignBit(Units.Angle.FromRadians(-0.0).ToRadians()));
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Angle.FromTurns(1.0e308));
+
+  const OneCycle: Units.Cycles := Units.Cycles.FromCycles(1.0);
+  Assert.CloseTo(Math.Tau, OneCycle.ToAngle().Unwrap().ToRadians(), Math.Ulp(Math.Tau));
+  Assert.IsFalse(Math.SignBit(Units.Cycles.FromCycles(-0.0).ToCycles()));
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Cycles.TryFromCycles(-1.0));
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Cycles.FromCycles(1.0e308).ToAngle());
+
+  // Cross-quantity geometric constructors
+  const Surface: Units.Area := Units.AreaFromLengths(
+    Units.Length.FromMeters(3.0),
+    Units.Length.FromMeters(4.0)
+  ).Unwrap();
+  Assert.Equal(12.0, Surface.ToSquareMeters());
+  const NegZeroArea: Units.Area := Units.AreaFromLengths(
+    Units.Length.FromMeters(-0.0),
+    Units.Length.FromMeters(2.0)
+  ).Unwrap();
+  Assert.IsTrue(Math.SignBit(NegZeroArea.ToSquareMeters()));
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.AreaFromLengths(Units.Length.FromMeters(1.0e200), Units.Length.FromMeters(1.0e200))
+  );
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.AreaFromLengths(Units.Length.FromMeters(1.0e-200), Units.Length.FromMeters(1.0e-200))
+  );
+
+  const Box: Units.Volume := Units.VolumeFromAreaAndLength(
+    Surface,
+    Units.Length.FromMeters(2.0)
+  ).Unwrap();
+  Assert.Equal(24.0, Box.ToCubicMeters());
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.VolumeFromAreaAndLength(
+      Units.Area.FromSquareMeters(1.0e200),
+      Units.Length.FromMeters(1.0e200)
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure MotionUnitsConversionsAndRelations();
+begin
+  const TwoSeconds: Units.Duration := Units.DurationFromSeconds(2);
+  const Accel: Units.Acceleration := Units.AccelerationFromSpeedChange(
+    Units.Speed.FromMetersPerSecond(10.0),
+    TwoSeconds
+  ).Unwrap();
+  Assert.Equal(5.0, Accel.ToMetersPerSecondSquared());
+  Assert.Equal(
+    5.0,
+    Units.Acceleration.FromUnit(
+      5.0,
+      Units.AccelerationUnit.MetersPerSecondSquared
+    ).Unwrap().ToMetersPerSecondSquared()
+  );
+  Assert.IsTrue(
+    Math.SignBit(Units.Acceleration.FromMetersPerSecondSquared(-0.0).ToMetersPerSecondSquared())
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.AccelerationFromSpeedChange(
+      Units.Speed.FromMetersPerSecond(10.0),
+      Units.DurationFromSeconds(0)
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.AccelerationFromSpeedChange(
+      Units.Speed.FromMetersPerSecond(10.0),
+      Units.DurationFromSeconds(-2)
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.AccelerationFromSpeedChange(
+      Units.Speed.FromMetersPerSecond(1.0e300),
+      Units.DurationFromNanoseconds(1).Unwrap()
+    )
+  );
+
+  const DeltaV: Units.Speed := Units.SpeedChangeFromAcceleration(Accel, TwoSeconds).Unwrap();
+  Assert.Equal(10.0, DeltaV.ToMetersPerSecond());
+  Assert.Equal(
+    0.0,
+    Units.SpeedChangeFromAcceleration(
+      Accel,
+      Units.DurationFromSeconds(0)
+    ).Unwrap().ToMetersPerSecond()
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.SpeedChangeFromAcceleration(Accel, Units.DurationFromSeconds(-1))
+  );
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.SpeedChangeFromAcceleration(
+      Units.Acceleration.FromMetersPerSecondSquared(1.0e305),
+      Units.DurationFromSeconds(10000)
+    )
+  );
+
+  // Frequency
+  Assert.Equal(1000.0, Units.Frequency.FromKilohertz(1.0).Unwrap().ToHertz());
+  Assert.Equal(1.0e6, Units.Frequency.FromMegahertz(1.0).Unwrap().ToHertz());
+  Assert.Equal(1.0e9, Units.Frequency.FromGigahertz(1.0).Unwrap().ToHertz());
+  Assert.Equal(1.5, Units.Frequency.FromHertz(1500.0).ToKilohertz().Unwrap());
+  Assert.Equal(2.5, Units.Frequency.FromHertz(2.5e6).ToMegahertz().Unwrap());
+  Assert.Equal(1.0, Units.Frequency.FromHertz(1.0e9).ToGigahertz().Unwrap());
+  Assert.IsFalse(Math.SignBit(Units.Frequency.FromHertz(-0.0).ToHertz()));
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Frequency.TryFromHertz(-1.0));
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Frequency.FromKilohertz(-1.0));
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Frequency.FromGigahertz(1.0e300));
+
+  const Mains: Units.Frequency := Units.FrequencyFromCycles(
+    Units.Cycles.FromCycles(60.0),
+    Units.DurationFromSeconds(1)
+  ).Unwrap();
+  Assert.Equal(60.0, Mains.ToHertz());
+
+  const AudioTone: Units.Frequency := Units.FrequencyFromCycles(
+    Units.Cycles.FromCycles(1500.0),
+    Units.DurationFromSeconds(1)
+  ).Unwrap();
+  Assert.Equal(1.5, AudioTone.ToKilohertz().Unwrap());
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.FrequencyFromCycles(Units.Cycles.FromCycles(60.0), Units.DurationFromSeconds(0))
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.FrequencyFromCycles(Units.Cycles.FromCycles(60.0), Units.DurationFromSeconds(-1))
+  );
+
+  const OneKhz: Units.Frequency := Units.FrequencyFromPeriod(
+    Units.DurationFromMilliseconds(1)
+  ).Unwrap();
+  Assert.Equal(1000.0, OneKhz.ToHertz());
+
+  const OneGhz: Units.Frequency := Units.FrequencyFromPeriod(
+    Units.DurationFromNanoseconds(1).Unwrap()
+  ).Unwrap();
+  Assert.Equal(1.0e9, OneGhz.ToHertz());
+  Assert.Equal(1.0, OneGhz.ToGigahertz().Unwrap());
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.FrequencyFromPeriod(Units.DurationFromSeconds(0))
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.FrequencyFromPeriod(Units.DurationFromMilliseconds(-1))
+  );
+end procedure;
+
+@Test.Fact
+procedure MechanicsUnitsConversionsAndRelations();
+begin
+  // Density
+  const WaterDensity: Units.Density := Units.DensityFromMassAndVolume(
+    Units.Mass.FromKilograms(1000.0),
+    Units.Volume.FromCubicMeters(1.0)
+  ).Unwrap();
+  Assert.Equal(1000.0, WaterDensity.ToKilogramsPerCubicMeter());
+  Assert.Equal(1.0, WaterDensity.ToGramsPerCubicCentimeter().Unwrap());
+  Assert.Equal(1000.0, WaterDensity.ToGramsPerLiter().Unwrap());
+  Assert.Equal(
+    1000.0,
+    Units.Density.FromGramsPerCubicCentimeter(1.0).Unwrap().ToKilogramsPerCubicMeter()
+  );
+  Assert.Equal(1000.0, Units.Density.FromGramsPerLiter(1000.0).Unwrap().ToKilogramsPerCubicMeter());
+  Assert.IsFalse(
+    Math.SignBit(Units.Density.FromKilogramsPerCubicMeter(-0.0).ToKilogramsPerCubicMeter())
+  );
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Density.TryFromKilogramsPerCubicMeter(-1.0));
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.DensityFromMassAndVolume(Units.Mass.FromKilograms(1.0), Units.Volume.Zero())
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.DensityFromMassAndVolume(
+      Units.Mass.FromKilograms(1.0),
+      Units.Volume.FromCubicMeters(-1.0)
+    )
+  );
+
+  // Force
+  const Push: Units.Force := Units.ForceFromMassAndAcceleration(
+    Units.Mass.FromKilograms(2.0),
+    Units.Acceleration.FromMetersPerSecondSquared(3.0)
+  ).Unwrap();
+  Assert.Equal(6.0, Push.ToNewtons());
+  Assert.Equal(6000.0, Push.ToMillinewtons().Unwrap());
+  Assert.Equal(0.006, Push.ToKilonewtons().Unwrap());
+  Assert.Equal(1000.0, Units.Force.FromKilonewtons(1.0).Unwrap().ToNewtons());
+  Assert.Equal(0.001, Units.Force.FromMillinewtons(1.0).Unwrap().ToNewtons());
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.ForceFromMassAndAcceleration(
+      Units.Mass.FromKilograms(1.0e200),
+      Units.Acceleration.FromMetersPerSecondSquared(1.0e200)
+    )
+  );
+
+  // Pressure
+  const SeaLevel: Units.Pressure := Units.PressureFromForceAndArea(
+    Units.Force.FromNewtons(101325.0),
+    Units.Area.FromSquareMeters(1.0)
+  ).Unwrap();
+  Assert.Equal(101325.0, SeaLevel.ToPascals());
+  Assert.Equal(1.0, SeaLevel.ToStandardAtmospheres().Unwrap());
+  Assert.Equal(101325.0, Units.Pressure.FromStandardAtmospheres(1.0).Unwrap().ToPascals());
+  const OneBar: Units.Pressure := Units.Pressure.FromKilopascals(100.0).Unwrap();
+  Assert.Equal(1.0, OneBar.ToBars().Unwrap());
+  Assert.Equal(100000.0, Units.Pressure.FromBars(1.0).Unwrap().ToPascals());
+  Assert.Equal(10.0, Units.Pressure.FromMegapascals(1.0).Unwrap().ToBars().Unwrap());
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.PressureFromForceAndArea(Units.Force.FromNewtons(10.0), Units.Area.Zero())
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.PressureFromForceAndArea(Units.Force.FromNewtons(10.0), Units.Area.FromSquareMeters(-1.0))
+  );
+
+  // Energy and Torque
+  const Work: Units.Energy := Units.WorkFromForceAndDistance(
+    Units.Force.FromNewtons(10.0),
+    Units.Length.FromMeters(5.0)
+  ).Unwrap();
+  Assert.Equal(50.0, Work.ToJoules());
+  Assert.Equal(0.001, Units.Energy.FromMillijoules(1.0).Unwrap().ToJoules());
+  Assert.Equal(1000.0, Units.Energy.FromKilojoules(1.0).Unwrap().ToJoules());
+  Assert.Equal(1.0e6, Units.Energy.FromMegajoules(1.0).Unwrap().ToJoules());
+  Assert.Equal(3600.0, Units.Energy.FromWattHours(1.0).Unwrap().ToJoules());
+  const OneKwh: Units.Energy := Units.Energy.FromKilowattHours(1.0).Unwrap();
+  Assert.Equal(3.6, OneKwh.ToMegajoules().Unwrap());
+  Assert.Equal(3.6e6, OneKwh.ToJoules());
+
+  const Twist: Units.Torque := Units.TorqueFromLeverAndForce(
+    Units.Length.FromMeters(0.5),
+    Units.Force.FromNewtons(20.0)
+  ).Unwrap();
+  Assert.Equal(10.0, Twist.ToNewtonMeters());
+  Assert.Equal(
+    10.0,
+    Units.Torque.FromUnit(10.0, Units.TorqueUnit.NewtonMeter).Unwrap().ToNewtonMeters()
+  );
+  Assert.IsTrue(Math.SignBit(Units.Torque.FromNewtonMeters(-0.0).ToNewtonMeters()));
+
+  // Power
+  const OneHour: Units.Duration := Units.DurationFromHours(1).Unwrap();
+  const OneWatt: Units.Power := Units.PowerFromEnergyAndDuration(
+    Units.Energy.FromJoules(3600.0),
+    OneHour
+  ).Unwrap();
+  Assert.Equal(1.0, OneWatt.ToWatts());
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.PowerFromEnergyAndDuration(Units.Energy.FromJoules(10.0), Units.DurationFromSeconds(0))
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.PowerFromEnergyAndDuration(Units.Energy.FromJoules(10.0), Units.DurationFromSeconds(-5))
+  );
+
+  const OneKwHour: Units.Energy := Units.EnergyFromPowerAndDuration(
+    Units.Power.FromKilowatts(1.0).Unwrap(),
+    OneHour
+  ).Unwrap();
+  Assert.Equal(1.0, OneKwHour.ToKilowattHours().Unwrap());
+  Assert.Equal(3.6, OneKwHour.ToMegajoules().Unwrap());
+  Assert.Equal(
+    0.0,
+    Units.EnergyFromPowerAndDuration(OneWatt, Units.DurationFromSeconds(0)).Unwrap().ToJoules()
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.EnergyFromPowerAndDuration(OneWatt, Units.DurationFromSeconds(-1))
+  );
+
+  Assert.Equal(0.005, Units.Power.FromMilliwatts(5.0).Unwrap().ToWatts());
+  Assert.Equal(5.0e6, Units.Power.FromMegawatts(5.0).Unwrap().ToWatts());
+  Assert.Equal(5.0, Units.Power.FromWatts(0.005).ToMilliwatts().Unwrap());
+  Assert.Equal(5.0, Units.Power.FromWatts(5.0e6).ToMegawatts().Unwrap());
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Power.FromMegawatts(1.0e303));
+end procedure;
+
+@Test.Fact
+procedure ElectricityUnitsConversionsAndRelations();
+begin
+  // Charge and Current
+  const Charge: Units.ElectricCharge := Units.ChargeFromCurrentAndDuration(
+    Units.ElectricCurrent.FromAmperes(2.0),
+    Units.DurationFromSeconds(3)
+  ).Unwrap();
+  Assert.Equal(6.0, Charge.ToCoulombs());
+  Assert.Equal(0.001, Units.ElectricCharge.FromMillicoulombs(1.0).Unwrap().ToCoulombs());
+  Assert.Equal(1.0e-6, Units.ElectricCharge.FromMicrocoulombs(1.0).Unwrap().ToCoulombs());
+  Assert.Equal(
+    1000.0,
+    Units.ElectricCharge.FromMillicoulombs(1.0).Unwrap().ToMicrocoulombs().Unwrap()
+  );
+  Assert.Equal(
+    0.0,
+    Units.ChargeFromCurrentAndDuration(
+      Units.ElectricCurrent.FromAmperes(2.0),
+      Units.DurationFromSeconds(0)
+    ).Unwrap().ToCoulombs()
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.ChargeFromCurrentAndDuration(
+      Units.ElectricCurrent.FromAmperes(2.0),
+      Units.DurationFromSeconds(-1)
+    )
+  );
+
+  const DerivedCurrent: Units.ElectricCurrent := Units.CurrentFromChargeAndDuration(
+    Charge,
+    Units.DurationFromSeconds(3)
+  ).Unwrap();
+  Assert.Equal(2.0, DerivedCurrent.ToAmperes());
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.CurrentFromChargeAndDuration(Charge, Units.DurationFromSeconds(0))
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Units.CurrentFromChargeAndDuration(Charge, Units.DurationFromSeconds(-2))
+  );
+
+  // Voltage and Resistance
+  const Drop: Units.Voltage := Units.VoltageFromCurrentAndResistance(
+    Units.ElectricCurrent.FromAmperes(0.5),
+    Units.Resistance.FromOhms(10.0)
+  ).Unwrap();
+  Assert.Equal(5.0, Drop.ToVolts());
+  Assert.Equal(5000.0, Drop.ToMillivolts().Unwrap());
+  Assert.Equal(0.005, Drop.ToKilovolts().Unwrap());
+  Assert.Equal(0.001, Units.Voltage.FromMillivolts(1.0).Unwrap().ToVolts());
+  Assert.Equal(1000.0, Units.Voltage.FromKilovolts(1.0).Unwrap().ToVolts());
+
+  const Load: Units.Resistance := Units.ResistanceFromVoltageAndCurrent(
+    Units.Voltage.FromVolts(12.0),
+    Units.ElectricCurrent.FromAmperes(2.0)
+  ).Unwrap();
+  Assert.Equal(6.0, Load.ToOhms());
+  Assert.Equal(
+    6.0,
+    Units.ResistanceFromVoltageAndCurrent(
+      Units.Voltage.FromVolts(-12.0),
+      Units.ElectricCurrent.FromAmperes(-2.0)
+    ).Unwrap().ToOhms()
+  );
+  Assert.Equal(0.001, Units.Resistance.FromMilliohms(1.0).Unwrap().ToOhms());
+  Assert.Equal(1000.0, Units.Resistance.FromKiloohms(1.0).Unwrap().ToOhms());
+  Assert.Equal(1.0e6, Units.Resistance.FromMegaohms(1.0).Unwrap().ToOhms());
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Resistance.TryFromOhms(-1.0));
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.ResistanceFromVoltageAndCurrent(
+      Units.Voltage.FromVolts(12.0),
+      Units.ElectricCurrent.Zero()
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.ResistanceFromVoltageAndCurrent(
+      Units.Voltage.FromVolts(12.0),
+      Units.ElectricCurrent.FromAmperes(-2.0)
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.ResistanceFromVoltageAndCurrent(
+      Units.Voltage.FromVolts(-12.0),
+      Units.ElectricCurrent.FromAmperes(2.0)
+    )
+  );
+
+  // Capacitance
+  const Cap: Units.Capacitance := Units.CapacitanceFromChargeAndVoltage(
+    Units.ElectricCharge.FromMicrocoulombs(10.0).Unwrap(),
+    Units.Voltage.FromVolts(5.0)
+  ).Unwrap();
+  Assert.CloseTo(2.0, Cap.ToMicrofarads().Unwrap(), Math.Ulp(2.0));
+  Assert.CloseTo(
+    2.0,
+    Units.CapacitanceFromChargeAndVoltage(
+      Units.ElectricCharge.FromMicrocoulombs(-10.0).Unwrap(),
+      Units.Voltage.FromVolts(-5.0)
+    ).Unwrap().ToMicrofarads().Unwrap(),
+    Math.Ulp(2.0)
+  );
+  Assert.Equal(1.0e-12, Units.Capacitance.FromPicofarads(1.0).Unwrap().ToFarads());
+  Assert.Equal(1.0e-9, Units.Capacitance.FromNanofarads(1.0).Unwrap().ToFarads());
+  Assert.Equal(1.0e-6, Units.Capacitance.FromMicrofarads(1.0).Unwrap().ToFarads());
+  Assert.Equal(1.0e-3, Units.Capacitance.FromMillifarads(1.0).Unwrap().ToFarads());
+  Assert.CloseTo(
+    1000.0,
+    Units.Capacitance.FromNanofarads(1.0).Unwrap().ToPicofarads().Unwrap(),
+    Math.Ulp(1000.0)
+  );
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.Capacitance.TryFromFarads(-1.0));
+  ExpectUnitError(Units.UnitError.OutOfRange, Units.Capacitance.FromPicofarads(5.0e-324));
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.CapacitanceFromChargeAndVoltage(
+      Units.ElectricCharge.FromMicrocoulombs(10.0).Unwrap(),
+      Units.Voltage.Zero()
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.CapacitanceFromChargeAndVoltage(
+      Units.ElectricCharge.FromMicrocoulombs(10.0).Unwrap(),
+      Units.Voltage.FromVolts(-5.0)
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.CapacitanceFromChargeAndVoltage(
+      Units.ElectricCharge.FromMicrocoulombs(-10.0).Unwrap(),
+      Units.Voltage.FromVolts(5.0)
+    )
+  );
+
+  // ElectricPower
+  const SmallPower: Units.Power := Units.ElectricPower(
+    Units.Voltage.FromVolts(5.0),
+    Units.ElectricCurrent.FromMilliamperes(2.0).Unwrap()
+  ).Unwrap();
+  Assert.Equal(10.0, SmallPower.ToMilliwatts().Unwrap());
+  Assert.Equal(0.01, SmallPower.ToWatts());
+
+  const GridPower: Units.Power := Units.ElectricPower(
+    Units.Voltage.FromVolts(1000.0),
+    Units.ElectricCurrent.FromAmperes(2000.0)
+  ).Unwrap();
+  Assert.Equal(2.0, GridPower.ToMegawatts().Unwrap());
+  Assert.Equal(2.0e6, GridPower.ToWatts());
+
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Units.ElectricPower(
+      Units.Voltage.FromVolts(1.0e200),
+      Units.ElectricCurrent.FromAmperes(1.0e200)
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure ChemistryUnitsConversionsAndRelations();
+begin
+  // MolarMass
+  const WaterMolarMass: Units.MolarMass := Units.MolarMassFromMassAndAmount(
+    Units.Mass.FromGrams(18.015).Unwrap(),
+    Units.AmountOfSubstance.FromMoles(1.0)
+  ).Unwrap();
+  Assert.Equal(0.018015, WaterMolarMass.ToKilogramsPerMole());
+  Assert.Equal(18.015, WaterMolarMass.ToGramsPerMole().Unwrap());
+  Assert.Equal(0.018015, Units.MolarMass.FromGramsPerMole(18.015).Unwrap().ToKilogramsPerMole());
+  Assert.IsFalse(Math.SignBit(Units.MolarMass.FromKilogramsPerMole(-0.0).ToKilogramsPerMole()));
+  ExpectUnitError(Units.UnitError.NegativeValue, Units.MolarMass.TryFromKilogramsPerMole(-1.0));
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.MolarMassFromMassAndAmount(
+      Units.Mass.FromGrams(18.015).Unwrap(),
+      Units.AmountOfSubstance.Zero()
+    )
+  );
+
+  // AmountConcentration
+  const Molarity: Units.AmountConcentration := Units.AmountConcentrationFromAmountAndVolume(
+    Units.AmountOfSubstance.FromMoles(0.5),
+    Units.Volume.FromLiters(2.0).Unwrap()
+  ).Unwrap();
+  Assert.Equal(250.0, Molarity.ToMolesPerCubicMeter());
+  Assert.Equal(0.25, Molarity.ToMolesPerLiter().Unwrap());
+  Assert.Equal(250.0, Molarity.ToMillimolesPerLiter().Unwrap());
+  Assert.Equal(
+    250.0,
+    Units.AmountConcentration.FromMolesPerLiter(0.25).Unwrap().ToMolesPerCubicMeter()
+  );
+  Assert.Equal(
+    250.0,
+    Units.AmountConcentration.FromMillimolesPerLiter(250.0).Unwrap().ToMolesPerCubicMeter()
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.AmountConcentration.TryFromMolesPerCubicMeter(-1.0)
+  );
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.AmountConcentrationFromAmountAndVolume(
+      Units.AmountOfSubstance.FromMoles(0.5),
+      Units.Volume.Zero()
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.AmountConcentrationFromAmountAndVolume(
+      Units.AmountOfSubstance.FromMoles(0.5),
+      Units.Volume.FromLiters(-2.0).Unwrap()
+    )
+  );
+
+  // MassConcentration
+  const Solution: Units.MassConcentration := Units.MassConcentrationFromMassAndVolume(
+    Units.Mass.FromGrams(5.0).Unwrap(),
+    Units.Volume.FromLiters(2.0).Unwrap()
+  ).Unwrap();
+  Assert.Equal(2.5, Solution.ToKilogramsPerCubicMeter());
+  Assert.Equal(2.5, Solution.ToGramsPerLiter().Unwrap());
+  Assert.Equal(2500.0, Solution.ToMilligramsPerLiter().Unwrap());
+  Assert.Equal(
+    2.5,
+    Units.MassConcentration.FromGramsPerLiter(2.5).Unwrap().ToKilogramsPerCubicMeter()
+  );
+  Assert.Equal(
+    2.5,
+    Units.MassConcentration.FromMilligramsPerLiter(2500.0).Unwrap().ToKilogramsPerCubicMeter()
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.MassConcentration.TryFromKilogramsPerCubicMeter(-1.0)
+  );
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.MassConcentrationFromMassAndVolume(
+      Units.Mass.FromGrams(5.0).Unwrap(),
+      Units.Volume.Zero()
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.MassConcentrationFromMassAndVolume(
+      Units.Mass.FromGrams(5.0).Unwrap(),
+      Units.Volume.FromLiters(-2.0).Unwrap()
+    )
+  );
+end procedure;
+
+end unit;
+

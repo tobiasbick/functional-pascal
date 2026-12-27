@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-math-numerics",
+  "kind": "program",
+  "entry": "numerics.fpas",
+  "output": "../../../build/benchmarks/bench-math-numerics"
+}

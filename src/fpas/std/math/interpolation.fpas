@@ -1,0 +1,505 @@
+// [Documentation](../../../../docs/pascal/std/math/interpolation.md#source)
+
+unit Std.Math.Interpolation;
+
+uses Std.Math as Math;
+uses Std.Math.Linear as Linear;
+
+// Recoverable domain and knot validation errors for interpolation routines.
+public type InterpolationError = error
+  // Knot and value arrays have different lengths.
+  LengthMismatch(Expected: int64; Actual: int64);
+  // Input did not provide enough knots or control points.
+  InsufficientSamples(Required: int64; Actual: int64);
+  // Knot at Index was not strictly greater than the preceding knot.
+  UnsortedOrDuplicateKnot(Index: int64);
+  // Query X fell outside [Lower, Upper] under ExtrapolationPolicy.Reject.
+  OutOfDomain(X: float64; Lower: float64; Upper: float64);
+  // Curve parameter T fell outside [0, 1].
+  InvalidParameter(T: float64);
+end error;
+
+// How interpolation handles query points outside the knot interval.
+public type ExtrapolationPolicy = enum
+  // Return InterpolationError.OutOfDomain outside [LowerBound, UpperBound].
+  Reject;
+  // Clamp outside queries to the nearest endpoint value (zero derivative outside).
+  Clamp;
+  // Extend linearly beyond the endpoints using the boundary slope.
+  Linear;
+end enum;
+
+// Boundary conditions for cubic spline construction.
+public type SplineBoundary = enum
+  // Natural spline with zero second derivative at both endpoints.
+  Natural;
+  // Clamped spline with prescribed first derivatives at both endpoints.
+  Clamped(StartSlope: float64; EndSlope: float64);
+end enum;
+
+function ValidateSamples(
+  Knots: array of float64;
+  Values: array of float64
+): result of (int64, InterpolationError);
+begin
+  const KnotCount: int64 := Knots.Length();
+  const ValueCount: int64 := Values.Length();
+  if KnotCount <> ValueCount then
+    return Error(InterpolationError.LengthMismatch(KnotCount, ValueCount));
+  end if;
+
+  if KnotCount < 2 then
+    return Error(InterpolationError.InsufficientSamples(2, KnotCount));
+  end if;
+
+  for I: int64 := 1 to KnotCount - 1 do
+    if not (Knots[I] > Knots[I - 1]) then
+      return Error(InterpolationError.UnsortedOrDuplicateKnot(I));
+    end if;
+  end for;
+
+  return Ok(KnotCount);
+end function;
+
+function FindInterval(Knots: array of float64; X: float64): int64;
+requires (Knots.Length() >= 2) and (X >= Knots[0]) and (X <= Knots[Knots.Length() - 1]);
+ensures (Index: int64): (Index >= 0) and (Index <= Knots.Length() - 2);
+begin
+  const LastInterval: int64 := Knots.Length() - 2;
+  if X >= Knots[LastInterval] then
+    return LastInterval;
+  end if;
+
+  var Low: int64 := 0;
+  var High: int64 := LastInterval;
+  while Low < High do
+    const Mid: int64 := Low + ((High - Low + 1) div 2);
+    if Knots[Mid] <= X then
+      Low := Mid;
+    else
+      High := Mid - 1;
+    end if;
+  end while;
+
+  return Low;
+end function;
+
+// Piecewise linear interpolant defined over strictly increasing knots.
+public type PiecewiseLinear = record
+  Knots: array of float64;
+  Values: array of float64;
+
+  // Construct a piecewise linear interpolant from strictly increasing `Knots` and matching
+  // `Values`. Requires at least two samples.
+  public static function Create(
+    Knots: array of float64;
+    Values: array of float64
+  ): result of (PiecewiseLinear, InterpolationError);
+  ensures (Result: result of (PiecewiseLinear, InterpolationError)): not Result.IsOk()
+    or (Result.Unwrap().SampleCount() = Knots.Length());
+  begin
+    const Count: int64 := try ValidateSamples(Knots, Values);
+    return Ok(
+      PiecewiseLinear(Knots := Knots[0..Count - 1], Values := Values[0..Count - 1])
+    );
+  end function;
+
+  // Return the number of sample knots in `Self`.
+  public function SampleCount(Self: PiecewiseLinear): int64;
+  ensures (Count: int64): Count >= 2;
+  begin
+    return Self.Knots.Length();
+  end function;
+
+  // Return the smallest knot coordinate in `Self`.
+  public function LowerBound(Self: PiecewiseLinear): float64;
+  begin
+    return Self.Knots[0];
+  end function;
+
+  // Return the largest knot coordinate in `Self`.
+  public function UpperBound(Self: PiecewiseLinear): float64;
+  begin
+    return Self.Knots[Self.Knots.Length() - 1];
+  end function;
+
+  // Evaluate `Self` at `X`, applying `Policy` when `X` falls outside `[LowerBound, UpperBound]`.
+  public function Evaluate(
+    Self: PiecewiseLinear;
+    X: float64;
+    Policy: ExtrapolationPolicy
+  ): result of (float64, InterpolationError);
+  begin
+    const Count: int64 := Self.Knots.Length();
+    const Lower: float64 := Self.Knots[0];
+    const Upper: float64 := Self.Knots[Count - 1];
+
+    if X < Lower then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(Self.Values[0]);
+        when ExtrapolationPolicy.Linear:
+          const Slope: float64 := (Self.Values[1] - Self.Values[0]) /
+            (Self.Knots[1] - Self.Knots[0]);
+          return Ok(Self.Values[0] + Slope * (X - Lower));
+      end case;
+    end if;
+
+    if X > Upper then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(Self.Values[Count - 1]);
+        when ExtrapolationPolicy.Linear:
+          const Last: int64 := Count - 1;
+          const Slope: float64 := (Self.Values[Last] - Self.Values[Last - 1]) /
+            (Self.Knots[Last] - Self.Knots[Last - 1]);
+          return Ok(Self.Values[Last] + Slope * (X - Upper));
+      end case;
+    end if;
+
+    if not ((X >= Lower) and (X <= Upper)) then
+      return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+    end if;
+
+    const Idx: int64 := FindInterval(Self.Knots, X);
+    const Width: float64 := Self.Knots[Idx + 1] - Self.Knots[Idx];
+    const Weight: float64 := Math.Clamp((X - Self.Knots[Idx]) / Width, 0.0, 1.0);
+    return Ok(Math.Lerp(Self.Values[Idx], Self.Values[Idx + 1], Weight));
+  end function;
+end record;
+
+// C2-continuous piecewise cubic spline defined over strictly increasing knots.
+public type CubicSpline = record
+  Knots: array of float64;
+  A: array of float64;
+  B: array of float64;
+  C: array of float64;
+  D: array of float64;
+
+  // Construct a cubic spline through strictly increasing `Knots` and matching `Values` under
+  // `Boundary`. Requires at least two samples.
+  public static function Create(
+    Knots: array of float64;
+    Values: array of float64;
+    Boundary: SplineBoundary
+  ): result of (CubicSpline, InterpolationError);
+  ensures (Result: result of (CubicSpline, InterpolationError)): not Result.IsOk()
+    or (Result.Unwrap().SampleCount() = Knots.Length());
+  begin
+    const Count: int64 := try ValidateSamples(Knots, Values);
+    const IntervalCount: int64 := Count - 1;
+
+    var Steps: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    var Slopes: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    for I: int64 := 0 to IntervalCount - 1 do
+      const Step: float64 := Knots[I + 1] - Knots[I];
+      Steps[I] := Step;
+      Slopes[I] := (Values[I + 1] - Values[I]) / Step;
+    end for;
+
+    var LowerDiag: array of float64 := array.CreateFilled(Count, 0.0);
+    var MainDiag: array of float64 := array.CreateFilled(Count, 0.0);
+    var UpperDiag: array of float64 := array.CreateFilled(Count, 0.0);
+    var Rhs: array of float64 := array.CreateFilled(Count, 0.0);
+
+    case Boundary of
+      when SplineBoundary.Natural:
+        MainDiag[0] := 1.0;
+        UpperDiag[0] := 0.0;
+        Rhs[0] := 0.0;
+        LowerDiag[Count - 1] := 0.0;
+        MainDiag[Count - 1] := 1.0;
+        Rhs[Count - 1] := 0.0;
+      when SplineBoundary.Clamped(const StartSlope: float64, const EndSlope: float64):
+        MainDiag[0] := 2.0 * Steps[0];
+        UpperDiag[0] := Steps[0];
+        Rhs[0] := 6.0 * (Slopes[0] - StartSlope);
+        LowerDiag[Count - 1] := Steps[IntervalCount - 1];
+        MainDiag[Count - 1] := 2.0 * Steps[IntervalCount - 1];
+        Rhs[Count - 1] := 6.0 * (EndSlope - Slopes[IntervalCount - 1]);
+    end case;
+
+    for I: int64 := 1 to Count - 2 do
+      LowerDiag[I] := Steps[I - 1];
+      MainDiag[I] := 2.0 * (Steps[I - 1] + Steps[I]);
+      UpperDiag[I] := Steps[I];
+      Rhs[I] := 6.0 * (Slopes[I] - Slopes[I - 1]);
+    end for;
+
+    // Solve the strictly diagonally dominant tridiagonal system with the Thomas algorithm.
+    for I: int64 := 1 to Count - 1 do
+      const Factor: float64 := LowerDiag[I] / MainDiag[I - 1];
+      MainDiag[I] := MainDiag[I] - Factor * UpperDiag[I - 1];
+      Rhs[I] := Rhs[I] - Factor * Rhs[I - 1];
+    end for;
+
+    var Moments: array of float64 := array.CreateFilled(Count, 0.0);
+    Moments[Count - 1] := Rhs[Count - 1] / MainDiag[Count - 1];
+    for I: int64 := Count - 2 downto 0 do
+      Moments[I] := (Rhs[I] - UpperDiag[I] * Moments[I + 1]) / MainDiag[I];
+    end for;
+
+    var CoeffA: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    var CoeffB: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    var CoeffC: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    var CoeffD: array of float64 := array.CreateFilled(IntervalCount, 0.0);
+    for I: int64 := 0 to IntervalCount - 1 do
+      const Step: float64 := Steps[I];
+      CoeffA[I] := Values[I];
+      CoeffB[I] := Slopes[I] - Step * (2.0 * Moments[I] + Moments[I + 1]) / 6.0;
+      CoeffC[I] := 0.5 * Moments[I];
+      CoeffD[I] := (Moments[I + 1] - Moments[I]) / (6.0 * Step);
+    end for;
+
+    return Ok(
+      CubicSpline(
+        Knots := Knots[0..Count - 1],
+        A := CoeffA,
+        B := CoeffB,
+        C := CoeffC,
+        D := CoeffD
+      )
+    );
+  end function;
+
+  // Return the number of sample knots in `Self`.
+  public function SampleCount(Self: CubicSpline): int64;
+  ensures (Count: int64): Count >= 2;
+  begin
+    return Self.Knots.Length();
+  end function;
+
+  // Return the smallest knot coordinate in `Self`.
+  public function LowerBound(Self: CubicSpline): float64;
+  begin
+    return Self.Knots[0];
+  end function;
+
+  // Return the largest knot coordinate in `Self`.
+  public function UpperBound(Self: CubicSpline): float64;
+  begin
+    return Self.Knots[Self.Knots.Length() - 1];
+  end function;
+
+  // Evaluate `Self` at `X`, applying `Policy` when `X` falls outside `[LowerBound, UpperBound]`.
+  public function Evaluate(
+    Self: CubicSpline;
+    X: float64;
+    Policy: ExtrapolationPolicy
+  ): result of (float64, InterpolationError);
+  begin
+    const Count: int64 := Self.Knots.Length();
+    const Lower: float64 := Self.Knots[0];
+    const Upper: float64 := Self.Knots[Count - 1];
+
+    if X < Lower then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(Self.A[0]);
+        when ExtrapolationPolicy.Linear:
+          return Ok(Self.A[0] + Self.B[0] * (X - Lower));
+      end case;
+    end if;
+
+    if X > Upper then
+      const LastIdx: int64 := Count - 2;
+      const LastH: float64 := Upper - Self.Knots[LastIdx];
+      const EndVal: float64 := Self.A[LastIdx] +
+        LastH * (Self.B[LastIdx] + LastH * (Self.C[LastIdx] + LastH * Self.D[LastIdx]));
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(EndVal);
+        when ExtrapolationPolicy.Linear:
+          const EndSlope: float64 := Self.B[LastIdx] +
+            LastH * (2.0 * Self.C[LastIdx] + 3.0 * Self.D[LastIdx] * LastH);
+          return Ok(EndVal + EndSlope * (X - Upper));
+      end case;
+    end if;
+
+    if not ((X >= Lower) and (X <= Upper)) then
+      return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+    end if;
+
+    const Idx: int64 := FindInterval(Self.Knots, X);
+    const Dx: float64 := X - Self.Knots[Idx];
+    return Ok(Self.A[Idx] + Dx * (Self.B[Idx] + Dx * (Self.C[Idx] + Dx * Self.D[Idx])));
+  end function;
+
+  // Evaluate the first derivative of `Self` at `X`, applying `Policy` outside
+  // `[LowerBound, UpperBound]`. `Clamp` yields `0.0`; `Linear` yields the boundary slope.
+  public function Derivative(
+    Self: CubicSpline;
+    X: float64;
+    Policy: ExtrapolationPolicy
+  ): result of (float64, InterpolationError);
+  begin
+    const Count: int64 := Self.Knots.Length();
+    const Lower: float64 := Self.Knots[0];
+    const Upper: float64 := Self.Knots[Count - 1];
+
+    if X < Lower then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(0.0);
+        when ExtrapolationPolicy.Linear:
+          return Ok(Self.B[0]);
+      end case;
+    end if;
+
+    if X > Upper then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp:
+          return Ok(0.0);
+        when ExtrapolationPolicy.Linear:
+          const LastIdx: int64 := Count - 2;
+          const LastH: float64 := Upper - Self.Knots[LastIdx];
+          const EndSlope: float64 := Self.B[LastIdx] +
+            LastH * (2.0 * Self.C[LastIdx] + 3.0 * Self.D[LastIdx] * LastH);
+          return Ok(EndSlope);
+      end case;
+    end if;
+
+    if not ((X >= Lower) and (X <= Upper)) then
+      return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+    end if;
+
+    const Idx: int64 := FindInterval(Self.Knots, X);
+    const Dx: float64 := X - Self.Knots[Idx];
+    return Ok(Self.B[Idx] + Dx * (2.0 * Self.C[Idx] + 3.0 * Self.D[Idx] * Dx));
+  end function;
+
+  // Evaluate the second derivative of `Self` at `X`, applying `Policy` outside
+  // `[LowerBound, UpperBound]`. Both `Clamp` and `Linear` yield `0.0` outside the domain.
+  public function SecondDerivative(
+    Self: CubicSpline;
+    X: float64;
+    Policy: ExtrapolationPolicy
+  ): result of (float64, InterpolationError);
+  begin
+    const Count: int64 := Self.Knots.Length();
+    const Lower: float64 := Self.Knots[0];
+    const Upper: float64 := Self.Knots[Count - 1];
+
+    if (X < Lower) or (X > Upper) then
+      case Policy of
+        when ExtrapolationPolicy.Reject:
+          return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+        when ExtrapolationPolicy.Clamp, ExtrapolationPolicy.Linear:
+          return Ok(0.0);
+      end case;
+    end if;
+
+    if not ((X >= Lower) and (X <= Upper)) then
+      return Error(InterpolationError.OutOfDomain(X, Lower, Upper));
+    end if;
+
+    const Idx: int64 := FindInterval(Self.Knots, X);
+    const Dx: float64 := X - Self.Knots[Idx];
+    return Ok(2.0 * Self.C[Idx] + 6.0 * Self.D[Idx] * Dx);
+  end function;
+end record;
+
+// Evaluate a 1D Bézier curve defined by `ControlPoints` at parameter `T` in `[0, 1]` using
+// De Casteljau's algorithm. Requires at least two control points.
+public function Bezier1D(
+  ControlPoints: array of float64;
+  T: float64
+): result of (float64, InterpolationError);
+begin
+  const Count: int64 := ControlPoints.Length();
+  if Count < 2 then
+    return Error(InterpolationError.InsufficientSamples(2, Count));
+  end if;
+
+  if not ((T >= 0.0) and (T <= 1.0)) then
+    return Error(InterpolationError.InvalidParameter(T));
+  end if;
+
+  var Work: array of float64 := ControlPoints[0..Count - 1];
+  for Level: int64 := Count - 1 downto 1 do
+    for I: int64 := 0 to Level - 1 do
+      Work[I] := Math.Lerp(Work[I], Work[I + 1], T);
+    end for;
+  end for;
+
+  return Ok(Work[0]);
+end function;
+
+// Evaluate a 2D Bézier curve defined by `ControlPoints` at parameter `T` in `[0, 1]` using
+// De Casteljau's algorithm. Requires at least two control points.
+public function Bezier2D(
+  ControlPoints: array of Linear.Vector2;
+  T: float64
+): result of (Linear.Vector2, InterpolationError);
+begin
+  const Count: int64 := ControlPoints.Length();
+  if Count < 2 then
+    return Error(InterpolationError.InsufficientSamples(2, Count));
+  end if;
+
+  if not ((T >= 0.0) and (T <= 1.0)) then
+    return Error(InterpolationError.InvalidParameter(T));
+  end if;
+
+  var Work: array of Linear.Vector2 := ControlPoints[0..Count - 1];
+  for Level: int64 := Count - 1 downto 1 do
+    for I: int64 := 0 to Level - 1 do
+      Work[I] := Linear.Lerp2(Work[I], Work[I + 1], T);
+    end for;
+  end for;
+
+  return Ok(Work[0]);
+end function;
+
+// Evaluate a 1D cubic Bézier curve through control points `P0`, `P1`, `P2`, and `P3` at `T` in
+// `[0, 1]` using zero-allocation De Casteljau interpolation.
+public function CubicBezier1D(
+  P0: float64;
+  P1: float64;
+  P2: float64;
+  P3: float64;
+  T: float64
+): float64;
+requires (T >= 0.0) and (T <= 1.0);
+begin
+  const Q0: float64 := Math.Lerp(P0, P1, T);
+  const Q1: float64 := Math.Lerp(P1, P2, T);
+  const Q2: float64 := Math.Lerp(P2, P3, T);
+  const R0: float64 := Math.Lerp(Q0, Q1, T);
+  const R1: float64 := Math.Lerp(Q1, Q2, T);
+  return Math.Lerp(R0, R1, T);
+end function;
+
+// Evaluate a 2D cubic Bézier curve through control points `P0`, `P1`, `P2`, and `P3` at `T` in
+// `[0, 1]` using zero-allocation De Casteljau interpolation.
+public function CubicBezier2D(
+  P0: Linear.Vector2;
+  P1: Linear.Vector2;
+  P2: Linear.Vector2;
+  P3: Linear.Vector2;
+  T: float64
+): Linear.Vector2;
+requires (T >= 0.0) and (T <= 1.0);
+begin
+  const Q0: Linear.Vector2 := Linear.Lerp2(P0, P1, T);
+  const Q1: Linear.Vector2 := Linear.Lerp2(P1, P2, T);
+  const Q2: Linear.Vector2 := Linear.Lerp2(P2, P3, T);
+  const R0: Linear.Vector2 := Linear.Lerp2(Q0, Q1, T);
+  const R1: Linear.Vector2 := Linear.Lerp2(Q1, Q2, T);
+  return Linear.Lerp2(R0, R1, T);
+end function;
+
+end unit;
+

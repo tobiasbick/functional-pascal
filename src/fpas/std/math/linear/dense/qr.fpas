@@ -1,0 +1,364 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense.Qr;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Ops as Ops;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+procedure ApplyReflectorVector(
+  Householder: array of float64;
+  RowN: int64;
+  ColN: int64;
+  K: int64;
+  var Work: array of float64
+);
+begin
+  var DotVal: float64 := 0.0;
+  for I: int64 := K to RowN - 1 do
+    DotVal := DotVal + Householder[I * ColN + K] * Work[I];
+  end for;
+
+  const Scale: float64 := 2.0 * DotVal;
+  if Scale <> 0.0 then
+    for I: int64 := K to RowN - 1 do
+      Work[I] := Work[I] - Scale * Householder[I * ColN + K];
+    end for;
+  end if;
+end procedure;
+
+function BuildQ(
+  Householder: array of float64;
+  RowN: int64;
+  ColN: int64;
+  OutCols: int64
+): Storage.Matrix;
+begin
+  var QData: array of float64 := array.CreateFilled(RowN * OutCols, 0.0);
+  for J: int64 := 0 to OutCols - 1 do
+    QData[J * OutCols + J] := 1.0;
+  end for;
+
+  for Step: int64 := 0 to ColN - 1 do
+    const K: int64 := ColN - 1 - Step;
+    for J: int64 := K to OutCols - 1 do
+      var DotVal: float64 := 0.0;
+      for I: int64 := K to RowN - 1 do
+        DotVal := DotVal + Householder[I * ColN + K] * QData[I * OutCols + J];
+      end for;
+
+      const Scale: float64 := 2.0 * DotVal;
+      if Scale <> 0.0 then
+        for I: int64 := K to RowN - 1 do
+          QData[I * OutCols + J] := QData[I * OutCols + J] - Scale * Householder[I * ColN + K];
+        end for;
+      end if;
+    end for;
+  end for;
+
+  return Storage.WrapMatrix(RowN, OutCols, QData);
+end function;
+
+// Householder QR factorization `A = Q * R` of a full-column-rank tall or square dense matrix.
+public type QrFactorization = record
+  RowCount: int64;
+  ColumnCount: int64;
+  Householder: array of float64;
+  RDiag: array of float64;
+  Ratio: float64;
+
+  // Return the row count `M` of the factored matrix.
+  public function Rows(Self: QrFactorization): int64;
+  ensures (Result: int64): Result > 0;
+  begin
+    return Self.RowCount;
+  end function;
+
+  // Return the column count `N` of the factored matrix, satisfying `0 < N <= M`.
+  public function Columns(Self: QrFactorization): int64;
+  ensures (Result: int64): (Result > 0) and (Result <= Self.Rows());
+  begin
+    return Self.ColumnCount;
+  end function;
+
+  // Return the ratio of the smallest to largest `|R[k, k]|` diagonal magnitude in `(0, 1]`.
+  public function DiagonalRatio(Self: QrFactorization): float64;
+  ensures (Result: float64): (Result > 0.0) and (Result <= 1.0);
+  begin
+    return Self.Ratio;
+  end function;
+
+  // Return the `N x N` upper-triangular factor `R`.
+  public function UpperR(Self: QrFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Columns())
+    and (Result.Columns() = Self.Columns());
+  begin
+    const ColN: int64 := Self.ColumnCount;
+    var Data: array of float64 := array.CreateFilled(ColN * ColN, 0.0);
+    for Row: int64 := 0 to ColN - 1 do
+      const RowBase: int64 := Row * ColN;
+      Data[RowBase + Row] := Self.RDiag[Row];
+      for Col: int64 := Row + 1 to ColN - 1 do
+        Data[RowBase + Col] := Self.Householder[RowBase + Col];
+      end for;
+    end for;
+
+    return Storage.WrapMatrix(ColN, ColN, Data);
+  end function;
+
+  // Apply `Q^T` to `Input` using stored Householder reflectors without forming `Q`.
+  public function ApplyQT(
+    Self: QrFactorization;
+    Input: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Rows());
+  begin
+    const RowN: int64 := Self.RowCount;
+    const ColN: int64 := Self.ColumnCount;
+    if Input.Length() <> RowN then
+      return Error(Storage.DenseError.DimensionMismatch(RowN, 1, Input.Length(), 1));
+    end if;
+
+    var Work: array of float64 := Storage.VectorBuffer(Input);
+    for K: int64 := 0 to ColN - 1 do
+      ApplyReflectorVector(Self.Householder, RowN, ColN, K, var Work);
+    end for;
+
+    return Ok(Storage.WrapVector(RowN, Work));
+  end function;
+
+  // Apply `Q` to `Input` using stored Householder reflectors without forming `Q`.
+  public function ApplyQ(
+    Self: QrFactorization;
+    Input: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Rows());
+  begin
+    const RowN: int64 := Self.RowCount;
+    const ColN: int64 := Self.ColumnCount;
+    if Input.Length() <> RowN then
+      return Error(Storage.DenseError.DimensionMismatch(RowN, 1, Input.Length(), 1));
+    end if;
+
+    var Work: array of float64 := Storage.VectorBuffer(Input);
+    for Step: int64 := 0 to ColN - 1 do
+      const K: int64 := ColN - 1 - Step;
+      ApplyReflectorVector(Self.Householder, RowN, ColN, K, var Work);
+    end for;
+
+    return Ok(Storage.WrapVector(RowN, Work));
+  end function;
+
+  // Materialize the `M x N` thin orthogonal factor `Q` with orthonormal columns.
+  public function ThinQ(Self: QrFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Rows())
+    and (Result.Columns() = Self.Columns());
+  begin
+    return BuildQ(Self.Householder, Self.RowCount, Self.ColumnCount, Self.ColumnCount);
+  end function;
+
+  // Materialize the `M x M` full orthogonal factor `Q`.
+  // Prefer `ApplyQ`, `ApplyQT`, or `ThinQ` when `M` is large.
+  public function FullQ(Self: QrFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Rows())
+    and (Result.Columns() = Self.Rows());
+  begin
+    return BuildQ(Self.Householder, Self.RowCount, Self.ColumnCount, Self.RowCount);
+  end function;
+
+  // Solve the linear least-squares problem `min ||A * X - RightHandSide||_2` and return `X`.
+  public function SolveLeastSquares(
+    Self: QrFactorization;
+    RightHandSide: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Columns());
+  begin
+    const QtBVector: Storage.Vector := try Self.ApplyQT(RightHandSide);
+    const QtB: array of float64 := Storage.VectorBuffer(QtBVector);
+    const ColN: int64 := Self.ColumnCount;
+    var Solution: array of float64 := array.CreateFilled(ColN, 0.0);
+    for Step: int64 := 0 to ColN - 1 do
+      const I: int64 := ColN - 1 - Step;
+      const RowBase: int64 := I * ColN;
+      var Sum: float64 := QtB[I];
+      for J: int64 := I + 1 to ColN - 1 do
+        Sum := Sum - Self.Householder[RowBase + J] * Solution[J];
+      end for;
+
+      Solution[I] := Sum / Self.RDiag[I];
+    end for;
+
+    return Ok(Storage.WrapVector(ColN, Solution));
+  end function;
+end record;
+
+// Compute a Householder QR factorization of `System` (`M >= N > 0`) with `RelativeRankTolerance`.
+public function FactorQrWithTolerance(
+  System: Storage.Matrix;
+  RelativeRankTolerance: float64
+): result of (QrFactorization, Storage.DenseError);
+requires RelativeRankTolerance >= 0.0;
+ensures (Output: result of (QrFactorization, Storage.DenseError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
+begin
+  if System.IsEmpty() then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  const RowN: int64 := System.Rows();
+  const ColN: int64 := System.Columns();
+  if RowN < ColN then
+    return Error(Storage.DenseError.Underdetermined(RowN, ColN));
+  end if;
+
+  const MaxEntry: float64 := Ops.MatrixNormMaxAbs(System);
+  if MaxEntry = 0.0 then
+    return Error(Storage.DenseError.RankDeficient(0));
+  end if;
+
+  const Cutoff: float64 := RelativeRankTolerance * MaxEntry;
+  var Work: array of float64 := Storage.MatrixBuffer(System);
+  var DiagValues: array of float64 := array.CreateFilled(ColN, 0.0);
+  var MinDiagAbs: float64 := 0.0;
+  var MaxDiagAbs: float64 := 0.0;
+  for K: int64 := 0 to ColN - 1 do
+    var MaxCol: float64 := 0.0;
+    for I: int64 := K to RowN - 1 do
+      const EntryAbs: float64 := Math.Abs(Work[I * ColN + K]);
+      if EntryAbs > MaxCol then
+        MaxCol := EntryAbs;
+      end if;
+    end for;
+
+    if MaxCol = 0.0 then
+      return Error(Storage.DenseError.RankDeficient(K));
+    end if;
+
+    var ScaledSumSq: float64 := 0.0;
+    for I: int64 := K to RowN - 1 do
+      const Scaled: float64 := Work[I * ColN + K] / MaxCol;
+      ScaledSumSq := ScaledSumSq + Scaled * Scaled;
+    end for;
+
+    const SigmaScaled: float64 := Math.Sqrt(ScaledSumSq);
+    const Sigma: float64 := MaxCol * SigmaScaled;
+    if (Sigma = 0.0) or (Sigma <= Cutoff) then
+      return Error(Storage.DenseError.RankDeficient(K));
+    end if;
+
+    const X0Scaled: float64 := Work[K * ColN + K] / MaxCol;
+    const AlphaScaled: float64 := if X0Scaled >= 0.0 then
+      -SigmaScaled
+    else
+      SigmaScaled
+    end if;
+
+    DiagValues[K] := MaxCol * AlphaScaled;
+    const V0Scaled: float64 := X0Scaled - AlphaScaled;
+    var VSumSq: float64 := V0Scaled * V0Scaled;
+    for I: int64 := K + 1 to RowN - 1 do
+      const ScaledVi: float64 := Work[I * ColN + K] / MaxCol;
+      VSumSq := VSumSq + ScaledVi * ScaledVi;
+    end for;
+
+    const VNormScaled: float64 := Math.Sqrt(VSumSq);
+    Work[K * ColN + K] := V0Scaled / VNormScaled;
+    for I: int64 := K + 1 to RowN - 1 do
+      Work[I * ColN + K] := (Work[I * ColN + K] / MaxCol) / VNormScaled;
+    end for;
+
+    if K = 0 then
+      MinDiagAbs := Sigma;
+      MaxDiagAbs := Sigma;
+    else
+      if Sigma < MinDiagAbs then
+        MinDiagAbs := Sigma;
+      end if;
+
+      if Sigma > MaxDiagAbs then
+        MaxDiagAbs := Sigma;
+      end if;
+    end if;
+
+    for J: int64 := K + 1 to ColN - 1 do
+      var DotVal: float64 := 0.0;
+      for I: int64 := K to RowN - 1 do
+        DotVal := DotVal + Work[I * ColN + K] * Work[I * ColN + J];
+      end for;
+
+      const Scale: float64 := 2.0 * DotVal;
+      if Scale <> 0.0 then
+        for I: int64 := K to RowN - 1 do
+          Work[I * ColN + J] := Work[I * ColN + J] - Scale * Work[I * ColN + K];
+        end for;
+      end if;
+    end for;
+  end for;
+
+  const RawRatio: float64 := MinDiagAbs / MaxDiagAbs;
+  const RatioValue: float64 := if RawRatio <= 0.0 then
+    Math.MinPositive
+  elsif RawRatio > 1.0 then
+    1.0
+  else
+    RawRatio
+  end if;
+
+  return Ok(
+    QrFactorization(
+      RowCount := RowN,
+      ColumnCount := ColN,
+      Householder := Work,
+      RDiag := DiagValues,
+      Ratio := RatioValue
+    )
+  );
+end function;
+
+// Compute a Householder QR factorization of `System` (`M >= N > 0`) with the default rank tolerance.
+public function FactorQr(System: Storage.Matrix): result of (QrFactorization, Storage.DenseError);
+ensures (Output: result of (QrFactorization, Storage.DenseError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
+begin
+  if System.IsEmpty() then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  if System.Rows() < System.Columns() then
+    return Error(Storage.DenseError.Underdetermined(System.Rows(), System.Columns()));
+  end if;
+
+  return FactorQrWithTolerance(System, (cast System.Rows() as float64) * Storage.Float64Epsilon);
+end function;
+
+// Solve the linear least-squares problem `min ||System * X - RightHandSide||_2` via Householder QR.
+public function SolveLeastSquaresQr(
+  System: Storage.Matrix;
+  RightHandSide: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Columns());
+begin
+  if System.IsEmpty() then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  const RowN: int64 := System.Rows();
+  const ColN: int64 := System.Columns();
+  if RowN < ColN then
+    return Error(Storage.DenseError.Underdetermined(RowN, ColN));
+  end if;
+
+  if RightHandSide.Length() <> RowN then
+    return Error(Storage.DenseError.DimensionMismatch(RowN, 1, RightHandSide.Length(), 1));
+  end if;
+
+  const Factorization: QrFactorization := try FactorQr(System);
+  return Factorization.SolveLeastSquares(RightHandSide);
+end function;
+
+end unit;
+

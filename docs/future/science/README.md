@@ -1,6 +1,18 @@
 # Scientific computing in FPAS
 
-This proposal covers twelve phases. All phases are open. Names for new units and types are provisional.
+This proposal covers twelve phases.
+Phase 1 (Sections 1.1 to 1.7) is implemented in [Std.Units](../../pascal/std/units.md) and [Std.Units.Text](../../pascal/std/units/text.md).
+It covers SI base units, absolute temperatures and temperature differences, geometry, motion, mechanics, electricity, chemistry, and canonical unit text.
+Phase 2 is implemented in [Std.Units.Vectors](../../pascal/std/units/vectors.md).
+It covers typed 2D and 3D positions, free vectors, unit directions, rotations, and rigid frame transforms.
+The Windows x86-64 [Phase 3.1 scalar comparison](performance.md#35-phase-31-scalar-findings-windows-x86-64) and [Phase 3.2 physical vector comparison](performance.md#36-phase-32-physical-vector-findings-windows-x86-64) are implemented and measured in [performance.md](performance.md).
+Phase 4 ([Std.Math.Linear.Dense](../../pascal/std/math/linear/dense.md)) implements dense storage and operations, partial-pivoting LU, Householder QR, and Cholesky, with Windows x86-64 measurements in [algebra.md](algebra.md#45-measurements-and-verification-windows-x86-64).
+Phase 5 is implemented in [Std.Math.Rational](../../pascal/std/math/rational.md), [Std.Math.Numerics](../../pascal/std/math/numerics.md), [Std.Math.Interpolation](../../pascal/std/math/interpolation.md), [Std.Math.DifferentialEquations](../../pascal/std/math/differentialequations.md), and `Std.Math.LogGamma` ([Std.Math](../../pascal/std/math.md)), with Windows x86-64 measurements in [numerics.md](numerics.md#57-measurements-and-verification-windows-x86-64).
+Phase 6 is implemented in [Std.Math.Statistics](../../pascal/std/math/statistics.md) and [Std.Math.Statistics.Distributions](../../pascal/std/math/statistics/distributions.md), with Windows x86-64 measurements in [statistics.md](statistics.md#64-measurements-and-verification-windows-x86-64).
+Phase 7 is implemented in `Std.Physics.Constants`, `Std.Physics.Mechanics`, `Std.Physics.Gravity`, `Std.Physics.Thermodynamics`, `Std.Physics.Electricity`, `Std.Physics.Fluids`, `Std.Physics.Optics`, and `Std.Physics.Acoustics` ([physics.md](../../pascal/std/physics.md), [domains.md](../../pascal/std/physics/domains.md)), with Windows x86-64 measurements in [physics.md](physics.md#75-measurements-and-verification-windows-x86-64).
+Phase 8 is implemented in [Std.Math.Transforms](../../pascal/std/math/transforms.md) and [Std.Signal](../../pascal/std/signal.md), with Windows x86-64 measurements in [signal.md](signal.md#85-measurements-and-verification-windows-x86-64).
+Linux paired measurements, remaining Phase 4 extensions (iterative symmetric eigensolver, SVD, and `Std.Math.Linear.Sparse`), and Phases 9 to 12 remain open.
+Names for open units and types are provisional.
 See the [standard library handbook](../../pascal/std/README.md) for available features.
 
 ## Goals

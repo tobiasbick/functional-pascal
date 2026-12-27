@@ -66,6 +66,15 @@ begin
     when '../std/test.md': 'doc Std.Test';
     when '../std/test/assert.md': 'doc Std.Test.Assert';
     when '../std/math.md': 'doc Std.Math';
+    when '../std/math/differentialequations.md': 'doc Std.Math.DifferentialEquations';
+    when '../std/math/interpolation.md': 'doc Std.Math.Interpolation';
+    when '../std/math/linear.md': 'doc Std.Math.Linear';
+    when '../std/math/linear/dense.md': 'doc Std.Math.Linear.Dense';
+    when '../std/math/numerics.md': 'doc Std.Math.Numerics';
+    when '../std/math/rational.md': 'doc Std.Math.Rational';
+    when '../std/math/statistics.md': 'doc Std.Math.Statistics';
+    when '../std/math/statistics/distributions.md': 'doc Std.Math.Statistics.Distributions';
+    when '../std/math/transforms.md': 'doc Std.Math.Transforms';
     when '../std/README.md': 'doc Std.Text';
     when '../std/ai/openai.md': 'doc Std.Ai.OpenAi';
     when '../std/collections/arrays.md': 'doc Std.Collections.Arrays';
@@ -95,11 +104,14 @@ begin
     when '../std/net/tls.md#duplex-transfers': 'doc Std.Net.Tls.Share';
     when '../std/net/uri.md': 'doc Std.Net.Uri';
     when '../std/net/websocket.md': 'doc Std.Net.WebSocket';
+    when '../std/physics.md': 'doc Std.Physics';
+    when '../std/physics/domains.md': 'doc Std.Physics.Thermodynamics';
     when '../std/process/child.md', '../std/process/child.md#pseudoterminals': 'doc Std.Process.Child';
     when '../std/process/child.md#detached-launch': 'doc Std.Process.Child.StartDetached';
     when '../std/process/child.md#independent-streams': 'doc Std.Process.Child.Share';
     when '../std/process/signals.md': 'doc Std.Process.Signals';
     when '../std/reflection.md': 'doc Std.Reflection';
+    when '../std/signal.md': 'doc Std.Signal';
     when '../std/text/strings.md': 'doc Std.Text.Strings';
     when '../std/ui/mvu.md': 'doc mvu';
     when '../std/ui/mvu/runner.md', 'mvu/runner.md': 'doc Std.Ui.Mvu.Runner';
@@ -126,6 +138,9 @@ begin
     when '../std/ui/tui/host.md': 'doc Std.Ui.Tui.Host';
     when '../std/ui/tui/host.md#headless-sessions': 'doc Std.Ui.Tui.Headless';
     when '../std/ui/tui/layout.md': 'doc Std.Ui.Tui.Views';
+    when '../std/units.md': 'doc Std.Units';
+    when '../std/units/text.md': 'doc Std.Units.Text';
+    when '../std/units/vectors.md': 'doc Std.Units.Vectors';
     else '';
   end case;
   if Invocation <> '' then

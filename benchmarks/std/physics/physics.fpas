@@ -1,0 +1,683 @@
+// [Documentation](../../../docs/pascal/std/physics.md#source)
+
+program BenchPhysics;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Physics.Acoustics as Acoustics;
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Electricity as Electricity;
+uses Std.Physics.Fluids as Fluids;
+uses Std.Physics.Gravity as Gravity;
+uses Std.Physics.Mechanics as Mechanics;
+uses Std.Physics.Optics as Optics;
+uses Std.Physics.Thermodynamics as Thermodynamics;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Earth mass in kilograms for the circular LEO Kepler orbit workload.
+const EarthMassKg: float64 := 5.972168e24;
+// Circular low-Earth orbit radius in meters (~400 km altitude).
+const LeoRadiusMeters: float64 := 6.771e6;
+// Number of fixed RK4 steps per orbit integration call.
+const KeplerStepCount: int64 := 1000;
+
+// Deterministic checksum and timing output for one benchmark workload.
+type SectionSummary = record
+  // Deterministic checksum contribution for the workload.
+  Checksum: int64;
+  // Elapsed wall time of the timed workload loop in nanoseconds.
+  ElapsedNs: uint64;
+end record;
+
+// Result of the circular Kepler orbit workload including energy conservation metrics.
+type OrbitSummary = record
+  // Deterministic checksum contribution for the workload.
+  Checksum: int64;
+  // Elapsed wall time of the RK4 timed loop in nanoseconds.
+  Rk4ElapsedNs: uint64;
+  // Elapsed wall time of the RK45 timed loop in nanoseconds.
+  Rk45ElapsedNs: uint64;
+  // Relative specific orbital energy drift for RK4.
+  Rk4EnergyDrift: float64;
+  // Relative specific orbital energy drift for RK45.
+  Rk45EnergyDrift: float64;
+  // Number of accepted steps reported by RK4.
+  Rk4Steps: int64;
+  // Number of accepted steps reported by RK45.
+  Rk45Steps: int64;
+  // Number of derivative evaluations reported by RK4.
+  Rk4Evals: int64;
+  // Number of derivative evaluations reported by RK45.
+  Rk45Evals: int64;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+procedure ReportPhase(Name: string; Iters: int64; ElapsedNs: uint64; Detail: boolean);
+requires Iters > 0;
+begin
+  if Detail then
+    const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
+    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+  end if;
+end procedure;
+
+procedure ReportError(Name: string; Value: float64; Detail: boolean);
+begin
+  if Detail then
+    const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+    Console.WriteLn($"error={Name} max={Formatted}");
+  end if;
+end procedure;
+
+function KeplerDerivative(
+  TimeVal: float64;
+  State: array of float64
+): result of (array of float64, string);
+begin
+  discard TimeVal;
+  const Origin: Vec.Position3 := Vec.Position3.Origin();
+  const CentralMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const Pos: Vec.Position3 := Vec.Position3.FromMeters(State[0], State[1], State[2]);
+  case Gravity.GravitationalAcceleration3D(Origin, CentralMass, Pos) of
+    when Ok(const Accel: Vec.Acceleration3):
+      return Ok(
+        [
+          State[3],
+          State[4],
+          State[5],
+          Accel.X().ToMetersPerSecondSquared(),
+          Accel.Y().ToMetersPerSecondSquared(),
+          Accel.Z().ToMetersPerSecondSquared()
+        ]
+      );
+    when Error(_):
+      return Error('gravitational acceleration evaluation failed');
+  end case;
+end function;
+
+function RunMechanicsGravityWorkload(Quick: boolean): SectionSummary;
+begin
+  const ItemCount: int64 := if Quick then
+    128
+  else
+    1024
+  end if;
+  const BodyCount: int64 := if Quick then
+    16
+  else
+    48
+  end if;
+  const Repeats: int64 := if Quick then
+    1
+  else
+    24
+  end if;
+
+  const Positions: array of Vec.Position3 := array.Generate(
+    ItemCount, function(Index: int64): Vec.Position3 begin
+      const F: float64 := cast (Index + 1) as float64;
+      return Vec.Position3.FromMeters(
+        10.0 + F * 0.75,
+        -5.0 + F * 0.5,
+        2.0 + (cast ((Index * 13) mod 29) as float64) * 0.25
+      );
+    end function
+  );
+  const Velocities: array of Vec.Velocity3 := array.Generate(
+    ItemCount, function(Index: int64): Vec.Velocity3 begin
+      const F: float64 := cast ((Index mod 37) + 1) as float64;
+      return Vec.Velocity3.FromMetersPerSecond(
+        1.5 + F * 0.2,
+        -0.8 + F * 0.15,
+        0.3 + (cast ((Index * 7) mod 17) as float64) * 0.05
+      );
+    end function
+  );
+  const Accels: array of Vec.Acceleration3 := array.Generate(
+    ItemCount, function(Index: int64): Vec.Acceleration3 begin
+      const F: float64 := cast ((Index mod 19) + 1) as float64;
+      return Vec.Acceleration3.FromMetersPerSecondSquared(
+        0.25 * F,
+        -0.1 * F,
+        -9.81
+      );
+    end function
+  );
+  const AppliedForces: array of Vec.Force3 := array.Generate(
+    ItemCount, function(Index: int64): Vec.Force3 begin
+      const F: float64 := cast ((Index mod 41) + 1) as float64;
+      return Vec.Force3.FromNewtons(
+        8.0 + F * 2.5,
+        -4.0 + F * 1.25,
+        15.0 + (cast ((Index * 5) mod 11) as float64) * 3.0
+      );
+    end function
+  );
+  const BodyPositions: array of Vec.Position3 := array.Generate(
+    BodyCount, function(Index: int64): Vec.Position3 begin
+      const Angle: float64 := Math.Tau * (cast Index as float64) / (cast BodyCount as float64);
+      const Radius: float64 := 1.0e5 + (cast (Index mod 7) as float64) * 2.5e4;
+      return Vec.Position3.FromMeters(
+        Radius * Math.Cos(Angle),
+        Radius * Math.Sin(Angle),
+        (cast ((Index mod 5) - 2) as float64) * 1.5e4
+      );
+    end function
+  );
+  const BodyMasses: array of Units.Mass := array.Generate(
+    BodyCount, function(Index: int64): Units.Mass begin
+      return Units.Mass.FromKilograms(1.0e15 + (cast ((Index * 11) mod 23) as float64) * 5.0e14);
+    end function
+  );
+
+  const ContactNormal: Vec.Direction3 := Vec.Direction3.FromComponents(0.0, 0.0, 1.0).Unwrap();
+  const NormalForce: Units.Force := Units.Force.FromNewtons(150.0);
+  const Elapsed: Units.Duration := Time.FromMilliseconds(250);
+
+  var PosSumX: float64 := 0.0;
+  var VelSumY: float64 := 0.0;
+  var StaticSum: float64 := 0.0;
+  var SlipCount: int64 := 0;
+  var SlideSum: float64 := 0.0;
+  var GravSum: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to ItemCount - 1 do
+      const NewPos: Vec.Position3 := Mechanics.ConstantAccelerationPosition3D(
+        Positions[I],
+        Velocities[I],
+        Accels[I],
+        Elapsed
+      ).Unwrap();
+      const NewVel: Vec.Velocity3 := Mechanics.ConstantAccelerationVelocity3D(
+        Velocities[I],
+        Accels[I],
+        Elapsed
+      ).Unwrap();
+      const StaticRes: Mechanics.StaticFrictionResult := Mechanics.StaticFriction3D(
+        ContactNormal,
+        NormalForce,
+        AppliedForces[I],
+        0.55
+      ).Unwrap();
+      const SlideForce: Vec.Force3 := Mechanics.SlidingFriction3D(
+        ContactNormal,
+        NormalForce,
+        Velocities[I],
+        0.35
+      ).Unwrap();
+
+      PosSumX := PosSumX + NewPos.X().ToMeters();
+      VelSumY := VelSumY + NewVel.Y().ToMetersPerSecond();
+      StaticSum := StaticSum + StaticRes.Force.X().ToNewtons() + StaticRes.Force.Y().ToNewtons();
+      if StaticRes.Slips then
+        SlipCount := SlipCount + 1;
+      end if;
+
+      SlideSum := SlideSum + SlideForce.X().ToNewtons() + SlideForce.Y().ToNewtons();
+    end for;
+
+    for I: int64 := 0 to BodyCount - 2 do
+      for J: int64 := I + 1 to BodyCount - 1 do
+        const F: Vec.Force3 := Gravity.PointMassForce3D(
+          BodyPositions[I],
+          BodyMasses[I],
+          BodyPositions[J],
+          BodyMasses[J]
+        ).Unwrap();
+        GravSum := GravSum + F.X().ToNewtons() + F.Y().ToNewtons() + F.Z().ToNewtons();
+      end for;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify Newton's third-law symmetry outside the timed region.
+  const F01: Vec.Force3 := Gravity.PointMassForce3D(
+    BodyPositions[0],
+    BodyMasses[0],
+    BodyPositions[1],
+    BodyMasses[1]
+  ).Unwrap();
+  const F10: Vec.Force3 := Gravity.PointMassForce3D(
+    BodyPositions[1],
+    BodyMasses[1],
+    BodyPositions[0],
+    BodyMasses[0]
+  ).Unwrap();
+  const SymErr: float64 := Math.Abs(F01.X().ToNewtons() + F10.X().ToNewtons()) +
+    Math.Abs(F01.Y().ToNewtons() + F10.Y().ToNewtons()) +
+    Math.Abs(F01.Z().ToNewtons() + F10.Z().ToNewtons());
+  if SymErr > 1.0e-6 then
+    panic($"PointMassForce3D Newton third-law symmetry error: {SymErr}");
+  end if;
+
+  const InvScale: float64 := 1.0 / (cast (Repeats * ItemCount) as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, PosSumX * InvScale, 1000.0);
+  Check := AddChecksumFloat(Check, VelSumY * InvScale, 10000.0);
+  Check := AddChecksumFloat(Check, StaticSum * InvScale, 1000.0);
+  Check := AddChecksumFloat(Check, SlideSum * InvScale, 1000.0);
+  Check := AddChecksumFloat(Check, GravSum / (cast Repeats as float64), 1.0e-5);
+  Check := AddChecksumInt(Check, SlipCount);
+  return SectionSummary(Checksum := Check, ElapsedNs := T1 - T0);
+end function;
+
+function RunKeplerOrbitWorkload(Quick: boolean): OrbitSummary;
+begin
+  const Repeats: int64 := if Quick then
+    1
+  else
+    18
+  end if;
+
+  const CentralMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const OrbitRadius: Units.Length := Units.Length.FromMeters(LeoRadiusMeters);
+  const CircularSpeed: float64 := Gravity.CircularOrbitSpeed(
+    CentralMass,
+    OrbitRadius
+  ).Unwrap().ToMetersPerSecond();
+  const Period: float64 := Math.Tau * LeoRadiusMeters / CircularSpeed;
+  const StepSize: float64 := Period / (cast KeplerStepCount as float64);
+  const EndTime: float64 := StepSize * (cast KeplerStepCount as float64);
+
+  const InitPos: Vec.Position3 := Vec.Position3.FromMeters(LeoRadiusMeters, 0.0, 0.0);
+  const InitVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(0.0, CircularSpeed, 0.0);
+  const InitialEnergy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    InitPos,
+    InitVel
+  ).Unwrap();
+
+  const InitialState: array of float64 := [LeoRadiusMeters, 0.0, 0.0, 0.0, CircularSpeed, 0.0];
+  const Rk4Options: Ode.FixedStepOptions := Ode.FixedStepOptions(
+    StepSize := StepSize,
+    MaxSteps := 2000
+  );
+  const Rk45Options: Ode.AdaptiveOptions := Ode.AdaptiveOptions(
+    InitialStep := Period / 200.0,
+    MinStep := 1.0e-6,
+    MaxStep := Period / 10.0,
+    AbsoluteTolerances := [1.0e-4, 1.0e-4, 1.0e-4, 1.0e-7, 1.0e-7, 1.0e-7],
+    RelativeTolerance := 1.0e-10,
+    MaxSteps := 20000,
+    MaxRejectedSteps := 2000
+  );
+
+  const EmptyResult: Ode.OdeResult := Ode.OdeResult(
+    FinalTime := 0.0,
+    FinalState := [],
+    AcceptedSteps := 0,
+    RejectedSteps := 0,
+    Evaluations := 0,
+    HadPartialFinalStep := false
+  );
+  var Rk4Last: Ode.OdeResult := EmptyResult;
+  var Rk4PosAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    Rk4Last := Ode.SolveRk4(
+      0.0,
+      EndTime,
+      InitialState,
+      Rk4Options,
+      KeplerDerivative
+    ).Unwrap();
+    Rk4PosAcc := Rk4PosAcc + Rk4Last.FinalState[0] + Rk4Last.FinalState[1];
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var Rk45Last: Ode.OdeResult := EmptyResult;
+  var Rk45PosAcc: float64 := 0.0;
+
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    Rk45Last := Ode.SolveRk45(
+      0.0,
+      EndTime,
+      InitialState,
+      Rk45Options,
+      KeplerDerivative
+    ).Unwrap();
+    Rk45PosAcc := Rk45PosAcc + Rk45Last.FinalState[0] + Rk45Last.FinalState[1];
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  if Rk4Last.AcceptedSteps <> KeplerStepCount then
+    panic($"Kepler RK4 accepted steps mismatch: expected {KeplerStepCount}, got {Rk4Last.AcceptedSteps}");
+  end if;
+
+  const Rk4FinalPos: Vec.Position3 := Vec.Position3.FromMeters(
+    Rk4Last.FinalState[0],
+    Rk4Last.FinalState[1],
+    Rk4Last.FinalState[2]
+  );
+  const Rk4FinalVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    Rk4Last.FinalState[3],
+    Rk4Last.FinalState[4],
+    Rk4Last.FinalState[5]
+  );
+  const Rk4Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    Rk4FinalPos,
+    Rk4FinalVel
+  ).Unwrap();
+  const Rk4Drift: float64 := Math.Abs(Rk4Energy - InitialEnergy) / Math.Abs(InitialEnergy);
+
+  const Rk45FinalPos: Vec.Position3 := Vec.Position3.FromMeters(
+    Rk45Last.FinalState[0],
+    Rk45Last.FinalState[1],
+    Rk45Last.FinalState[2]
+  );
+  const Rk45FinalVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    Rk45Last.FinalState[3],
+    Rk45Last.FinalState[4],
+    Rk45Last.FinalState[5]
+  );
+  const Rk45Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    Rk45FinalPos,
+    Rk45FinalVel
+  ).Unwrap();
+  const Rk45Drift: float64 := Math.Abs(Rk45Energy - InitialEnergy) / Math.Abs(InitialEnergy);
+
+  if (Rk4Drift > 1.0e-6) or (Rk45Drift > 1.0e-6) then
+    panic($"Kepler orbital energy drift exceeded 1e-6: rk4={Rk4Drift} rk45={Rk45Drift}");
+  end if;
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, Rk4Last.FinalState[0], 1.0);
+  Check := AddChecksumFloat(Check, Rk4Last.FinalState[1], 1.0);
+  Check := AddChecksumFloat(Check, Rk45Last.FinalState[0], 1.0);
+  Check := AddChecksumFloat(Check, Rk45Last.FinalState[1], 1.0);
+  Check := AddChecksumFloat(Check, Rk4PosAcc / (cast Repeats as float64), 1.0);
+  Check := AddChecksumFloat(Check, Rk45PosAcc / (cast Repeats as float64), 1.0);
+  Check := AddChecksumFloat(Check, Rk4Drift, 1.0e14);
+  Check := AddChecksumFloat(Check, Rk45Drift, 1.0e14);
+  Check := AddChecksumInt(Check, Rk4Last.AcceptedSteps);
+  Check := AddChecksumInt(Check, Rk45Last.AcceptedSteps);
+  Check := AddChecksumInt(Check, Rk45Last.Evaluations);
+  return OrbitSummary(
+    Checksum := Check,
+    Rk4ElapsedNs := T1 - T0,
+    Rk45ElapsedNs := T3 - T2,
+    Rk4EnergyDrift := Rk4Drift,
+    Rk45EnergyDrift := Rk45Drift,
+    Rk4Steps := Rk4Last.AcceptedSteps,
+    Rk45Steps := Rk45Last.AcceptedSteps,
+    Rk4Evals := Rk4Last.Evaluations,
+    Rk45Evals := Rk45Last.Evaluations
+  );
+end function;
+
+function RunDomainsBatchWorkload(Quick: boolean): SectionSummary;
+begin
+  const ItemCount: int64 := if Quick then
+    128
+  else
+    1024
+  end if;
+  const Repeats: int64 := if Quick then
+    1
+  else
+    12
+  end if;
+
+  // Thermodynamics inputs.
+  const Amounts: array of Units.AmountOfSubstance := array.Generate(
+    ItemCount, function(Index: int64): Units.AmountOfSubstance begin
+      return Units.AmountOfSubstance.FromMoles(1.0 + (cast (Index mod 25) as float64) * 0.2);
+    end function
+  );
+  const Temps: array of Units.Temperature := array.Generate(
+    ItemCount, function(Index: int64): Units.Temperature begin
+      return Units.Temperature.FromKelvin(273.15 + (cast (Index mod 80) as float64) * 1.5);
+    end function
+  );
+  const Volumes: array of Units.Volume := array.Generate(
+    ItemCount, function(Index: int64): Units.Volume begin
+      return Units.Volume.FromCubicMeters(0.02 + (cast (Index mod 19) as float64) * 0.005);
+    end function
+  );
+  const Areas: array of Units.Area := array.Generate(
+    ItemCount, function(Index: int64): Units.Area begin
+      return Units.Area.FromSquareMeters(0.5 + (cast (Index mod 17) as float64) * 0.125);
+    end function
+  );
+  const TempDrops: array of Units.TemperatureDifference := array.Generate(
+    ItemCount, function(Index: int64): Units.TemperatureDifference begin
+      return Units.TemperatureDifference.FromKelvin(5.0 + (cast (Index mod 30) as float64) * 1.0);
+    end function
+  );
+  const Thicknesses: array of Units.Length := array.Generate(
+    ItemCount, function(Index: int64): Units.Length begin
+      return Units.Length.FromMeters(0.02 + (cast (Index mod 11) as float64) * 0.01);
+    end function
+  );
+
+  // Electricity inputs.
+  const Currents: array of Units.ElectricCurrent := array.Generate(
+    ItemCount, function(Index: int64): Units.ElectricCurrent begin
+      return Units.ElectricCurrent.FromAmperes(0.25 + (cast (Index mod 15) as float64) * 0.1);
+    end function
+  );
+  const Voltages: array of Units.Voltage := array.Generate(
+    ItemCount, function(Index: int64): Units.Voltage begin
+      return Units.Voltage.FromVolts(5.0 + (cast (Index mod 24) as float64) * 0.5);
+    end function
+  );
+  const ResistorsA: array of Units.Resistance := array.Generate(
+    ItemCount, function(Index: int64): Units.Resistance begin
+      return Units.Resistance.FromOhms(100.0 + (cast (Index mod 20) as float64) * 25.0);
+    end function
+  );
+  const ResistorsB: array of Units.Resistance := array.Generate(
+    ItemCount, function(Index: int64): Units.Resistance begin
+      return Units.Resistance.FromOhms(220.0 + (cast (Index mod 15) as float64) * 30.0);
+    end function
+  );
+  const ResistorsC: array of Units.Resistance := array.Generate(
+    ItemCount, function(Index: int64): Units.Resistance begin
+      return Units.Resistance.FromOhms(330.0 + (cast (Index mod 13) as float64) * 40.0);
+    end function
+  );
+
+  // Fluids inputs.
+  const SurfacePressure: Units.Pressure := Units.Pressure.FromPascals(101325.0);
+  const WaterDensity: Units.Density := Units.Density.FromKilogramsPerCubicMeter(1025.0);
+  const EarthGravity: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(9.80665);
+  const Depths: array of Units.Length := array.Generate(
+    ItemCount, function(Index: int64): Units.Length begin
+      return Units.Length.FromMeters(1.0 + (cast (Index mod 50) as float64) * 2.0);
+    end function
+  );
+  const FlowSpeeds: array of Units.Speed := array.Generate(
+    ItemCount, function(Index: int64): Units.Speed begin
+      return Units.Speed.FromMetersPerSecond(0.5 + (cast (Index mod 12) as float64) * 0.25);
+    end function
+  );
+
+  // Optics inputs.
+  const IncidentAngles: array of Units.Angle := array.Generate(
+    ItemCount, function(Index: int64): Units.Angle begin
+      return Units.Angle.FromDegrees(5.0 + (cast (Index mod 55) as float64) * 1.25).Unwrap();
+    end function
+  );
+  const FocalLengths: array of Units.Length := array.Generate(
+    ItemCount, function(Index: int64): Units.Length begin
+      return Units.Length.FromMeters(0.05 + (cast (Index mod 10) as float64) * 0.01);
+    end function
+  );
+  const ObjectDistances: array of Units.Length := array.Generate(
+    ItemCount, function(Index: int64): Units.Length begin
+      return Units.Length.FromMeters(0.35 + (cast (Index mod 16) as float64) * 0.05);
+    end function
+  );
+
+  // Acoustics inputs.
+  const AirMolarMass: Units.MolarMass := Units.MolarMass.FromKilogramsPerMole(0.0289652);
+  const EmittedFreq: Units.Frequency := Units.Frequency.FromHertz(440.0);
+  const ObserverSpeeds: array of Units.Speed := array.Generate(
+    ItemCount, function(Index: int64): Units.Speed begin
+      return Units.Speed.FromMetersPerSecond((cast ((Index mod 21) - 10) as float64) * 1.5);
+    end function
+  );
+  const SourceSpeeds: array of Units.Speed := array.Generate(
+    ItemCount, function(Index: int64): Units.Speed begin
+      return Units.Speed.FromMetersPerSecond((cast ((Index mod 25) - 12) as float64) * 2.0);
+    end function
+  );
+
+  var ThermoSum: float64 := 0.0;
+  var ElecSum: float64 := 0.0;
+  var FluidSum: float64 := 0.0;
+  var OpticsSum: float64 := 0.0;
+  var TirCount: int64 := 0;
+  var AcousticSum: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to ItemCount - 1 do
+      // Thermodynamics.
+      const GasP: Units.Pressure := Thermodynamics.IdealGasPressure(
+        Amounts[I],
+        Temps[I],
+        Volumes[I]
+      ).Unwrap();
+      const HeatRate: Units.Power := Thermodynamics.SteadyConductionHeatRate(
+        0.8,
+        Areas[I],
+        TempDrops[I],
+        Thicknesses[I]
+      ).Unwrap();
+      ThermoSum := ThermoSum + GasP.ToPascals() * 1.0e-5 + HeatRate.ToWatts() * 1.0e-3;
+
+      // Electricity.
+      const VOhm: Units.Voltage := Electricity.OhmVoltage(Currents[I], ResistorsA[I]).Unwrap();
+      const RPar: Units.Resistance := Electricity.ParallelResistance(
+        [ResistorsA[I], ResistorsB[I], ResistorsC[I]]
+      ).Unwrap();
+      const VDiv: Units.Voltage := Electricity.VoltageDivider(
+        Voltages[I],
+        ResistorsA[I],
+        ResistorsB[I]
+      ).Unwrap();
+      ElecSum := ElecSum + VOhm.ToVolts() + RPar.ToOhms() + VDiv.ToVolts();
+
+      // Fluids.
+      const HydroP: Units.Pressure := Fluids.HydrostaticAbsolutePressure(
+        SurfacePressure,
+        WaterDensity,
+        EarthGravity,
+        Depths[I]
+      ).Unwrap();
+      const VCont: Units.Speed := Fluids.ContinuitySpeed(
+        Areas[I],
+        FlowSpeeds[I],
+        Areas[(I + 5) mod ItemCount]
+      ).Unwrap();
+      FluidSum := FluidSum + HydroP.ToPascals() * 1.0e-5 + VCont.ToMetersPerSecond();
+
+      // Optics (crown glass -> air exercises both refraction and total internal reflection).
+      const Snell: Optics.RefractionResult := Optics.SnellRefraction(
+        IncidentAngles[I],
+        1.52,
+        1.0
+      ).Unwrap();
+      case Snell of
+        when Optics.RefractionResult.Refracted(const Angle: Units.Angle):
+          OpticsSum := OpticsSum + Angle.ToRadians();
+        when Optics.RefractionResult.TotalInternalReflection:
+          TirCount := TirCount + 1;
+      end case;
+
+      const ImgDist: Units.Length := Optics.ThinLensImageDistance(
+        FocalLengths[I],
+        ObjectDistances[I]
+      ).Unwrap();
+      OpticsSum := OpticsSum + ImgDist.ToMeters();
+
+      // Acoustics.
+      const SoundSpeed: Units.Speed := Acoustics.IdealGasSoundSpeed(
+        1.4,
+        AirMolarMass,
+        Temps[I]
+      ).Unwrap();
+      const ObsFreq: Units.Frequency := Acoustics.DopplerObservedFrequency(
+        EmittedFreq,
+        SoundSpeed,
+        ObserverSpeeds[I],
+        SourceSpeeds[I]
+      ).Unwrap();
+      AcousticSum := AcousticSum + SoundSpeed.ToMetersPerSecond() + ObsFreq.ToHertz();
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify CODATA constant sanity and optics branch coverage outside timed region.
+  if (Constants.SpeedOfLight().ToMetersPerSecond() <> 299792458.0) or (TirCount = 0) then
+    panic($"domains_batch sanity check failed: tir={TirCount}");
+  end if;
+
+  const InvScale: float64 := 1.0 / (cast (Repeats * ItemCount) as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, ThermoSum * InvScale, 10000.0);
+  Check := AddChecksumFloat(Check, ElecSum * InvScale, 1000.0);
+  Check := AddChecksumFloat(Check, FluidSum * InvScale, 10000.0);
+  Check := AddChecksumFloat(Check, OpticsSum * InvScale, 100000.0);
+  Check := AddChecksumFloat(Check, AcousticSum * InvScale, 100.0);
+  Check := AddChecksumInt(Check, TirCount);
+  return SectionSummary(Checksum := Check, ElapsedNs := T1 - T0);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  const MechRes: SectionSummary := RunMechanicsGravityWorkload(Quick);
+  const OrbitRes: OrbitSummary := RunKeplerOrbitWorkload(Quick);
+  const DomRes: SectionSummary := RunDomainsBatchWorkload(Quick);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, MechRes.Checksum);
+  Check := AddChecksumInt(Check, OrbitRes.Checksum);
+  Check := AddChecksumInt(Check, DomRes.Checksum);
+  Console.WriteLn($"checksum={Check}");
+
+  if Detail then
+    const TotalNs: uint64 := MechRes.ElapsedNs + OrbitRes.Rk4ElapsedNs +
+      OrbitRes.Rk45ElapsedNs + DomRes.ElapsedNs;
+    const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
+    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    ReportPhase('mechanics_gravity_batch', 1, MechRes.ElapsedNs, Detail);
+    ReportPhase('kepler_orbit_rk4_1000_steps', OrbitRes.Rk4Steps, OrbitRes.Rk4ElapsedNs, Detail);
+    ReportPhase('kepler_orbit_rk45', OrbitRes.Rk45Steps, OrbitRes.Rk45ElapsedNs, Detail);
+    ReportPhase('domains_batch', 1, DomRes.ElapsedNs, Detail);
+    ReportError('orbit_energy_drift_rk4', OrbitRes.Rk4EnergyDrift, Detail);
+    ReportError('orbit_energy_drift_rk45', OrbitRes.Rk45EnergyDrift, Detail);
+    Console.WriteLn($"orbit_rk4_steps={OrbitRes.Rk4Steps} orbit_rk4_evals={OrbitRes.Rk4Evals}");
+    Console.WriteLn($"orbit_rk45_steps={OrbitRes.Rk45Steps} orbit_rk45_evals={OrbitRes.Rk45Evals}");
+  end if;
+end;
+
+end program;
+

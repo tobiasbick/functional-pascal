@@ -1,0 +1,429 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense.Lu;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Ops as Ops;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Packed partial-pivoting LU factorization `P * A = L * U` of a square dense matrix.
+public type LuFactorization = record
+  Size: int64;
+  Factors: array of float64;
+  Perm: array of int64;
+  Swaps: int64;
+  Ratio: float64;
+
+  // Return the row and column dimension of the factored square matrix.
+  public function Dimension(Self: LuFactorization): int64;
+  ensures (Result: int64): Result > 0;
+  begin
+    return Self.Size;
+  end function;
+
+  // Return the number of row exchanges performed during partial pivoting.
+  public function RowExchangeCount(Self: LuFactorization): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.Swaps;
+  end function;
+
+  // Return the row permutation indices `Perm` where row `I` of `P * A` is row `Perm[I]` of `A`.
+  public function Permutation(Self: LuFactorization): array of int64;
+  ensures (Result: array of int64): Result.Length() = Self.Dimension();
+  begin
+    return Self.Perm;
+  end function;
+
+  // Return the ratio of the smallest to largest pivot magnitude in `(0, 1]`.
+  public function PivotRatio(Self: LuFactorization): float64;
+  ensures (Result: float64): (Result > 0.0) and (Result <= 1.0);
+  begin
+    return Self.Ratio;
+  end function;
+
+  // Return the determinant of the factored matrix using the pivot diagonal and row swap parity.
+  public function Determinant(Self: LuFactorization): float64;
+  begin
+    const Dim: int64 := Self.Size;
+    var Product: float64 := if (Self.Swaps mod 2) = 1 then
+      -1.0
+    else
+      1.0
+    end if;
+
+    for K: int64 := 0 to Dim - 1 do
+      Product := Product * Self.Factors[K * Dim + K];
+    end for;
+
+    return Product;
+  end function;
+
+  // Return the unit lower-triangular factor `L` with ones on the main diagonal.
+  public function Lower(Self: LuFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Dimension())
+    and (Result.Columns() = Self.Dimension());
+  begin
+    const Dim: int64 := Self.Size;
+    var Data: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+    for Row: int64 := 0 to Dim - 1 do
+      const RowBase: int64 := Row * Dim;
+      for Col: int64 := 0 to Row - 1 do
+        Data[RowBase + Col] := Self.Factors[RowBase + Col];
+      end for;
+
+      Data[RowBase + Row] := 1.0;
+    end for;
+
+    return Storage.WrapMatrix(Dim, Dim, Data);
+  end function;
+
+  // Return the upper-triangular factor `U`.
+  public function Upper(Self: LuFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Dimension())
+    and (Result.Columns() = Self.Dimension());
+  begin
+    const Dim: int64 := Self.Size;
+    var Data: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+    for Row: int64 := 0 to Dim - 1 do
+      const RowBase: int64 := Row * Dim;
+      for Col: int64 := Row to Dim - 1 do
+        Data[RowBase + Col] := Self.Factors[RowBase + Col];
+      end for;
+    end for;
+
+    return Storage.WrapMatrix(Dim, Dim, Data);
+  end function;
+
+  // Apply the row permutation `P` to `Input`, returning `P * Input` or a dimension error.
+  public function PermuteVector(
+    Self: LuFactorization;
+    Input: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Dimension());
+  begin
+    const Dim: int64 := Self.Size;
+    if Input.Length() <> Dim then
+      return Error(Storage.DenseError.DimensionMismatch(Dim, 1, Input.Length(), 1));
+    end if;
+
+    const Source: array of float64 := Storage.VectorBuffer(Input);
+    var Permuted: array of float64 := array.CreateFilled(Dim, 0.0);
+    for Row: int64 := 0 to Dim - 1 do
+      Permuted[Row] := Source[Self.Perm[Row]];
+    end for;
+
+    return Ok(Storage.WrapVector(Dim, Permuted));
+  end function;
+
+  // Apply the row permutation `P` to `Input`, returning `P * Input` or a dimension error.
+  public function PermuteMatrix(
+    Self: LuFactorization;
+    Input: Storage.Matrix
+  ): result of (Storage.Matrix, Storage.DenseError);
+  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+    or ((Output.Unwrap().Rows() = Self.Dimension()) and (Output.Unwrap().Columns() =
+    Input.Columns()));
+  begin
+    const Dim: int64 := Self.Size;
+    if Input.Rows() <> Dim then
+      return Error(Storage.DenseError.DimensionMismatch(Dim, Dim, Input.Rows(), Input.Columns()));
+    end if;
+
+    const Cols: int64 := Input.Columns();
+    if Cols = 0 then
+      return Ok(Storage.WrapMatrix(Dim, 0, []));
+    end if;
+
+    const Source: array of float64 := Storage.MatrixBuffer(Input);
+    var Permuted: array of float64 := array.CreateFilled(Dim * Cols, 0.0);
+    for Row: int64 := 0 to Dim - 1 do
+      const SrcBase: int64 := Self.Perm[Row] * Cols;
+      const DstBase: int64 := Row * Cols;
+      for Col: int64 := 0 to Cols - 1 do
+        Permuted[DstBase + Col] := Source[SrcBase + Col];
+      end for;
+    end for;
+
+    return Ok(Storage.WrapMatrix(Dim, Cols, Permuted));
+  end function;
+
+  // Solve `A * X = RightHandSide` using this factorization and return `X` or a dimension error.
+  public function Solve(
+    Self: LuFactorization;
+    RightHandSide: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Dimension());
+  begin
+    const Dim: int64 := Self.Size;
+    if RightHandSide.Length() <> Dim then
+      return Error(Storage.DenseError.DimensionMismatch(Dim, 1, RightHandSide.Length(), 1));
+    end if;
+
+    const RhsData: array of float64 := Storage.VectorBuffer(RightHandSide);
+    var Work: array of float64 := array.CreateFilled(Dim, 0.0);
+    for I: int64 := 0 to Dim - 1 do
+      Work[I] := RhsData[Self.Perm[I]];
+    end for;
+
+    for I: int64 := 1 to Dim - 1 do
+      const RowBase: int64 := I * Dim;
+      var Sum: float64 := Work[I];
+      for J: int64 := 0 to I - 1 do
+        Sum := Sum - Self.Factors[RowBase + J] * Work[J];
+      end for;
+
+      Work[I] := Sum;
+    end for;
+
+    for Step: int64 := 0 to Dim - 1 do
+      const I: int64 := Dim - 1 - Step;
+      const RowBase: int64 := I * Dim;
+      var Sum: float64 := Work[I];
+      for J: int64 := I + 1 to Dim - 1 do
+        Sum := Sum - Self.Factors[RowBase + J] * Work[J];
+      end for;
+
+      Work[I] := Sum / Self.Factors[RowBase + I];
+    end for;
+
+    return Ok(Storage.WrapVector(Dim, Work));
+  end function;
+
+  // Solve `A * X = RightHandSides` for multiple right-hand side columns and return `X`.
+  public function SolveMatrix(
+    Self: LuFactorization;
+    RightHandSides: Storage.Matrix
+  ): result of (Storage.Matrix, Storage.DenseError);
+  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+    or ((Output.Unwrap().Rows() = Self.Dimension())
+    and (Output.Unwrap().Columns() = RightHandSides.Columns()));
+  begin
+    const Dim: int64 := Self.Size;
+    if RightHandSides.Rows() <> Dim then
+      return Error(
+        Storage.DenseError.DimensionMismatch(
+          Dim,
+          Dim,
+          RightHandSides.Rows(),
+          RightHandSides.Columns()
+        )
+      );
+    end if;
+
+    const RhsCols: int64 := RightHandSides.Columns();
+    if RhsCols = 0 then
+      return Ok(Storage.WrapMatrix(Dim, 0, []));
+    end if;
+
+    const RhsData: array of float64 := Storage.MatrixBuffer(RightHandSides);
+    var Work: array of float64 := array.CreateFilled(Dim * RhsCols, 0.0);
+    for I: int64 := 0 to Dim - 1 do
+      const SrcBase: int64 := Self.Perm[I] * RhsCols;
+      const DstBase: int64 := I * RhsCols;
+      for Col: int64 := 0 to RhsCols - 1 do
+        Work[DstBase + Col] := RhsData[SrcBase + Col];
+      end for;
+    end for;
+
+    for I: int64 := 1 to Dim - 1 do
+      const FactorRow: int64 := I * Dim;
+      const DstBase: int64 := I * RhsCols;
+      for K: int64 := 0 to I - 1 do
+        const Multiplier: float64 := Self.Factors[FactorRow + K];
+        if Multiplier <> 0.0 then
+          const SrcBase: int64 := K * RhsCols;
+          for Col: int64 := 0 to RhsCols - 1 do
+            Work[DstBase + Col] := Work[DstBase + Col] - Multiplier * Work[SrcBase + Col];
+          end for;
+        end if;
+      end for;
+    end for;
+
+    for Step: int64 := 0 to Dim - 1 do
+      const I: int64 := Dim - 1 - Step;
+      const FactorRow: int64 := I * Dim;
+      const DstBase: int64 := I * RhsCols;
+      for K: int64 := I + 1 to Dim - 1 do
+        const UpperVal: float64 := Self.Factors[FactorRow + K];
+        if UpperVal <> 0.0 then
+          const SrcBase: int64 := K * RhsCols;
+          for Col: int64 := 0 to RhsCols - 1 do
+            Work[DstBase + Col] := Work[DstBase + Col] - UpperVal * Work[SrcBase + Col];
+          end for;
+        end if;
+      end for;
+
+      const Pivot: float64 := Self.Factors[FactorRow + I];
+      for Col: int64 := 0 to RhsCols - 1 do
+        Work[DstBase + Col] := Work[DstBase + Col] / Pivot;
+      end for;
+    end for;
+
+    return Ok(Storage.WrapMatrix(Dim, RhsCols, Work));
+  end function;
+end record;
+
+// Return the default relative pivot tolerance `Dimension * Float64Epsilon` for a positive size.
+public function DefaultPivotTolerance(Dimension: int64): float64;
+requires Dimension > 0;
+ensures (Tol: float64): Tol > 0.0;
+begin
+  return (cast Dimension as float64) * Storage.Float64Epsilon;
+end function;
+
+// Compute a partial-pivoting LU factorization of square `System` with `RelativePivotTolerance`.
+public function FactorLuWithTolerance(
+  System: Storage.Matrix;
+  RelativePivotTolerance: float64
+): result of (LuFactorization, Storage.DenseError);
+requires RelativePivotTolerance >= 0.0;
+ensures (Output: result of (LuFactorization, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  if not System.IsSquare() then
+    return Error(Storage.DenseError.NotSquare(System.Rows(), System.Columns()));
+  end if;
+
+  const Dim: int64 := System.Rows();
+  if Dim = 0 then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  const MaxEntry: float64 := Ops.MatrixNormMaxAbs(System);
+  if MaxEntry = 0.0 then
+    return Error(Storage.DenseError.Singular(0));
+  end if;
+
+  const Cutoff: float64 := RelativePivotTolerance * MaxEntry;
+  var Data: array of float64 := Storage.MatrixBuffer(System);
+  var PermIndices: array of int64 := array.CreateFilled(Dim, 0);
+  for I: int64 := 0 to Dim - 1 do
+    PermIndices[I] := I;
+  end for;
+
+  var SwapCount: int64 := 0;
+  var MinPivotAbs: float64 := 0.0;
+  var MaxPivotAbs: float64 := 0.0;
+  for K: int64 := 0 to Dim - 1 do
+    var PivotRow: int64 := K;
+    var BestAbs: float64 := Math.Abs(Data[K * Dim + K]);
+    for Row: int64 := K + 1 to Dim - 1 do
+      const CandidateAbs: float64 := Math.Abs(Data[Row * Dim + K]);
+      if CandidateAbs > BestAbs then
+        BestAbs := CandidateAbs;
+        PivotRow := Row;
+      end if;
+    end for;
+
+    if (BestAbs = 0.0) or (BestAbs <= Cutoff) then
+      return Error(Storage.DenseError.Singular(K));
+    end if;
+
+    if PivotRow <> K then
+      const BaseK: int64 := K * Dim;
+      const BasePivot: int64 := PivotRow * Dim;
+      for Col: int64 := 0 to Dim - 1 do
+        const Saved: float64 := Data[BaseK + Col];
+        Data[BaseK + Col] := Data[BasePivot + Col];
+        Data[BasePivot + Col] := Saved;
+      end for;
+
+      const SavedIndex: int64 := PermIndices[K];
+      PermIndices[K] := PermIndices[PivotRow];
+      PermIndices[PivotRow] := SavedIndex;
+      SwapCount := SwapCount + 1;
+    end if;
+
+    if K = 0 then
+      MinPivotAbs := BestAbs;
+      MaxPivotAbs := BestAbs;
+    else
+      if BestAbs < MinPivotAbs then
+        MinPivotAbs := BestAbs;
+      end if;
+
+      if BestAbs > MaxPivotAbs then
+        MaxPivotAbs := BestAbs;
+      end if;
+    end if;
+
+    const RowK: int64 := K * Dim;
+    const Pivot: float64 := Data[RowK + K];
+    for I: int64 := K + 1 to Dim - 1 do
+      const RowI: int64 := I * Dim;
+      const Factor: float64 := Data[RowI + K] / Pivot;
+      Data[RowI + K] := Factor;
+      if Factor <> 0.0 then
+        for J: int64 := K + 1 to Dim - 1 do
+          Data[RowI + J] := Data[RowI + J] - Factor * Data[RowK + J];
+        end for;
+      end if;
+    end for;
+  end for;
+
+  const RawRatio: float64 := MinPivotAbs / MaxPivotAbs;
+  const RatioValue: float64 := if RawRatio <= 0.0 then
+    Math.MinPositive
+  elsif RawRatio > 1.0 then
+    1.0
+  else
+    RawRatio
+  end if;
+
+  return Ok(
+    LuFactorization(
+      Size := Dim,
+      Factors := Data,
+      Perm := PermIndices,
+      Swaps := SwapCount,
+      Ratio := RatioValue
+    )
+  );
+end function;
+
+// Compute a partial-pivoting LU factorization of square `System` with the default pivot tolerance.
+public function FactorLu(System: Storage.Matrix): result of (LuFactorization, Storage.DenseError);
+ensures (Output: result of (LuFactorization, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  if not System.IsSquare() then
+    return Error(Storage.DenseError.NotSquare(System.Rows(), System.Columns()));
+  end if;
+
+  if System.Rows() = 0 then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  return FactorLuWithTolerance(System, DefaultPivotTolerance(System.Rows()));
+end function;
+
+// Solve the square linear system `System * X = RightHandSide` via partial-pivoting LU.
+public function SolveLu(
+  System: Storage.Matrix;
+  RightHandSide: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Rows());
+begin
+  if not System.IsSquare() then
+    return Error(Storage.DenseError.NotSquare(System.Rows(), System.Columns()));
+  end if;
+
+  const Dim: int64 := System.Rows();
+  if Dim = 0 then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  if RightHandSide.Length() <> Dim then
+    return Error(Storage.DenseError.DimensionMismatch(Dim, 1, RightHandSide.Length(), 1));
+  end if;
+
+  const Factorization: LuFactorization := try FactorLu(System);
+  return Factorization.Solve(RightHandSide);
+end function;
+
+end unit;
+

@@ -23,6 +23,7 @@
     "Tests.Native.Runtime",
     "Tests.Native.Text",
     "Tests.Native.Toolchain",
+    "Tests.Native.Units",
     "Tests.Native.Window"
   ]
 }

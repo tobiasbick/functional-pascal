@@ -1,0 +1,627 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Std.Signal.Analysis;
+
+uses Std.Math as Math;
+uses Std.Math.Integer as Integer;
+uses Std.Math.Transforms as Transforms;
+uses Std.Signal.Model as Model;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+// First float64 above int64 maximum (2^63), exact in IEEE 754 binary64.
+const Int64UpperLimit: float64 := 9223372036854775808.0;
+
+// Return the sample rate in hertz when finite and strictly positive, or InvalidSampleRate.
+function ValidSampleRateHertz(SampleRate: Units.Frequency): result of (float64, Model.SignalError);
+begin
+  const RateHz: float64 := SampleRate.ToHertz();
+  if (not Model.IsFiniteFloat64(RateHz)) or (RateHz <= 0.0) then
+    return Error(Model.SignalError.InvalidSampleRate);
+  end if;
+
+  return Ok(RateHz);
+end function;
+
+// Canonicalize signed negative zero to positive zero.
+function CanonicalZero(Value: float64): float64;
+begin
+  return if Value = 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
+// Validate channel extraction dimensions and bounds without overflow.
+// Returns the validated FrameCount on success.
+function ValidateChannelExtraction(
+  InterleavedLen: int64;
+  OutputLen: int64;
+  Channels: int64;
+  ChannelIndex: int64;
+  FrameCount: int64
+): result of (int64, Model.SignalError);
+begin
+  if Channels < 1 then
+    return Error(Model.SignalError.InvalidChannelCount);
+  end if;
+
+  if (ChannelIndex < 0) or (ChannelIndex >= Channels) then
+    return Error(
+      Model.SignalError.InvalidChannelIndex(Channel := ChannelIndex, Channels := Channels)
+    );
+  end if;
+
+  if FrameCount < 0 then
+    return Error(Model.SignalError.InvalidFrameCount);
+  end if;
+
+  var RequiredSamples: int64 := 0;
+  case Integer.CheckedMultiply(FrameCount, Channels) of
+    when Some(const Product: int64):
+      RequiredSamples := Product;
+    when None:
+      return Error(Model.SignalError.OutOfRange);
+  end case;
+
+  if InterleavedLen < RequiredSamples then
+    return Error(
+      Model.SignalError.LengthMismatch(Expected := RequiredSamples, Actual := InterleavedLen)
+    );
+  end if;
+
+  if OutputLen < FrameCount then
+    return Error(Model.SignalError.LengthMismatch(Expected := FrameCount, Actual := OutputLen));
+  end if;
+
+  return Ok(FrameCount);
+end function;
+
+// Return the weight of window Kind at sample Index for a window of length Length.
+// Returns InvalidWindowLength if Length < 1, or OutOfRange if Index is outside 0..Length-1.
+public function WindowSample(
+  Kind: Model.WindowKind;
+  Index: int64;
+  Length: int64
+): result of (float64, Model.SignalError);
+begin
+  if Length < 1 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  if (Index < 0) or (Index >= Length) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  case Kind of
+    when Model.WindowKind.Rectangular:
+      return Ok(1.0);
+    when Model.WindowKind.Hann:
+      if Length = 1 then
+        return Ok(1.0);
+      end if;
+
+      return Ok(
+        0.5 * (1.0 - Math.Cos(Math.Tau * (cast Index as float64) / (cast Length as float64)))
+      );
+  end case;
+end function;
+
+// Fill Weights in place with the coefficients of window Kind without allocating.
+// Returns InvalidWindowLength when Weights is empty.
+public function FillWindow(
+  Kind: Model.WindowKind;
+  var Weights: array of float64
+): result of (boolean, Model.SignalError);
+begin
+  const Length: int64 := Weights.Length();
+  if Length < 1 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  case Kind of
+    when Model.WindowKind.Rectangular:
+      for I: int64 := 0 to Length - 1 do
+        Weights[I] := 1.0;
+      end for;
+    when Model.WindowKind.Hann:
+      if Length = 1 then
+        Weights[0] := 1.0;
+      else
+        const LengthF: float64 := cast Length as float64;
+        for I: int64 := 0 to Length - 1 do
+          Weights[I] := 0.5 * (1.0 - Math.Cos(Math.Tau * (cast I as float64) / LengthF));
+        end for;
+      end if;
+  end case;
+
+  return Ok(true);
+end function;
+
+// Return the exact coherent gain (mean window weight) of window Kind for Length samples.
+// Returns InvalidWindowLength when Length <= 0.
+public function WindowCoherentGain(
+  Kind: Model.WindowKind;
+  Length: int64
+): result of (float64, Model.SignalError);
+begin
+  if Length <= 0 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  case Kind of
+    when Model.WindowKind.Rectangular:
+      return Ok(1.0);
+    when Model.WindowKind.Hann:
+      return Ok(
+        if Length = 1 then
+          1.0
+        else
+          0.5
+        end if
+      );
+  end case;
+end function;
+
+// Return the exact noise power gain (mean squared window weight) of window Kind for Length samples.
+// For periodic Hann, returns 1.0 for Length = 1, 0.5 for Length = 2, and 0.375 for Length >= 3.
+// Returns InvalidWindowLength when Length <= 0.
+public function WindowNoisePowerGain(
+  Kind: Model.WindowKind;
+  Length: int64
+): result of (float64, Model.SignalError);
+begin
+  if Length <= 0 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  case Kind of
+    when Model.WindowKind.Rectangular:
+      return Ok(1.0);
+    when Model.WindowKind.Hann:
+      if Length = 1 then
+        return Ok(1.0);
+      elsif Length = 2 then
+        return Ok(0.5);
+      end if;
+
+      return Ok(0.375);
+  end case;
+end function;
+
+// Multiply Input elementwise by Weights and store the result in Output without allocating.
+// Returns InvalidWindowLength if Input is empty, or LengthMismatch if the three lengths differ.
+public function ApplyWindow(
+  Input: array of float64;
+  Weights: array of float64;
+  var Output: array of float64
+): result of (boolean, Model.SignalError);
+begin
+  const Count: int64 := Input.Length();
+  if Count <= 0 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  const WeightsLen: int64 := Weights.Length();
+  if WeightsLen <> Count then
+    return Error(Model.SignalError.LengthMismatch(Expected := Count, Actual := WeightsLen));
+  end if;
+
+  const OutputLen: int64 := Output.Length();
+  if OutputLen <> Count then
+    return Error(Model.SignalError.LengthMismatch(Expected := Count, Actual := OutputLen));
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    Output[I] := Input[I] * Weights[I];
+  end for;
+
+  return Ok(true);
+end function;
+
+// Return the signed frequency in hertz corresponding to transform Bin of a Length-point spectrum
+// sampled at SampleRate. Bins above Nyquist map to negative frequencies.
+public function BinSignedFrequencyHertz(
+  Bin: int64;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (float64, Model.SignalError);
+begin
+  const RateHz: float64 := try ValidSampleRateHertz(SampleRate);
+  if Length < 1 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  if (Bin < 0) or (Bin >= Length) then
+    return Error(Model.SignalError.InvalidBin(Bin := Bin, Length := Length));
+  end if;
+
+  var Ratio: float64 := 0.0;
+  case Transforms.BinFrequencyRatio(Bin, Length) of
+    when Ok(const Value: float64):
+      Ratio := Value;
+    when Error(const Cause: Transforms.TransformError):
+      return Error(Model.SignalError.TransformFailed(Cause := Cause));
+  end case;
+
+  const SignedHz: float64 := Ratio * RateHz;
+  if not Model.IsFiniteFloat64(SignedHz) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  return Ok(CanonicalZero(SignedHz));
+end function;
+
+// Return the nonnegative physical frequency corresponding to transform Bin of a Length-point
+// spectrum sampled at SampleRate.
+public function BinFrequency(
+  Bin: int64;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (Units.Frequency, Model.SignalError);
+begin
+  const SignedHz: float64 := try BinSignedFrequencyHertz(Bin, Length, SampleRate);
+  return Ok(Units.Frequency.FromHertz(Math.Abs(SignedHz)));
+end function;
+
+// Return the nearest nonnegative bin index in 0..(Length div 2) for Target frequency
+// in a Length-point spectrum sampled at SampleRate.
+// Returns InvalidWindowLength if Length < 1, InvalidSampleRate if SampleRate is invalid,
+// or OutOfRange if Target is non-finite, negative, or exceeds SampleRate / 2.
+public function NearestBin(
+  Target: Units.Frequency;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (int64, Model.SignalError);
+begin
+  if Length < 1 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  const RateHz: float64 := try ValidSampleRateHertz(SampleRate);
+  const TargetHz: float64 := Target.ToHertz();
+  if (not Model.IsFiniteFloat64(TargetHz)) or (TargetHz < 0.0) or (TargetHz > (RateHz * 0.5)) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const LengthF: float64 := cast Length as float64;
+  const Scaled: float64 := TargetHz * LengthF;
+  const ExactBin: float64 := if Model.IsFiniteFloat64(Scaled) then
+    Scaled / RateHz
+  else
+    (TargetHz / RateHz) * LengthF
+  end if;
+  const Rounded: float64 := Math.Round(ExactBin);
+  if (not Model.IsFiniteFloat64(Rounded)) or (Rounded < 0.0) or (Rounded >= Int64UpperLimit) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const MaxBin: int64 := Length div 2;
+  const Candidate: int64 := cast Rounded as int64;
+  if Candidate > MaxBin then
+    return Ok(MaxBin);
+  end if;
+
+  return Ok(Candidate);
+end function;
+
+// Convert a nonnegative FrameCount at SampleRate into an exact nanosecond-rounded Duration.
+// Returns InvalidFrameCount if FrameCount < 0, InvalidSampleRate if SampleRate is invalid,
+// or OutOfRange if the rounded duration exceeds int64 nanoseconds.
+public function BlockDuration(
+  FrameCount: int64;
+  SampleRate: Units.Frequency
+): result of (Units.Duration, Model.SignalError);
+begin
+  if FrameCount < 0 then
+    return Error(Model.SignalError.InvalidFrameCount);
+  end if;
+
+  const RateHz: float64 := try ValidSampleRateHertz(SampleRate);
+  if FrameCount = 0 then
+    return Ok(Time.FromSeconds(0));
+  end if;
+
+  const Seconds: float64 := (cast FrameCount as float64) / RateHz;
+  if not Model.IsFiniteFloat64(Seconds) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const Rounded: float64 := Math.Round(Seconds * 1.0e9);
+  if (not Model.IsFiniteFloat64(Rounded)) or (Rounded < 0.0) or (Rounded >= Int64UpperLimit) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const Nanos: int128 := cast (cast Rounded as int64) as int128;
+  case Time.FromNanoseconds(Nanos) of
+    when Ok(const Elapsed: Time.Duration):
+      return Ok(Elapsed);
+    when Error(_):
+      return Error(Model.SignalError.OutOfRange);
+  end case;
+end function;
+
+// Return the timestamp of FrameIndex relative to Layout.TimeOrigin.
+// Validates Layout and requires FrameIndex >= 0.
+public function FrameTime(
+  FrameIndex: int64;
+  Layout: Model.SampleLayout
+): result of (Units.Duration, Model.SignalError);
+begin
+  const RateHz: float64 := Layout.SampleRate.ToHertz();
+  if (not Model.IsFiniteFloat64(RateHz)) or (RateHz <= 0.0) then
+    return Error(Model.SignalError.InvalidSampleRate);
+  end if;
+
+  if Layout.Channels < 1 then
+    return Error(Model.SignalError.InvalidChannelCount);
+  end if;
+
+  if FrameIndex < 0 then
+    return Error(Model.SignalError.InvalidFrameCount);
+  end if;
+
+  const Offset: Units.Duration := try BlockDuration(FrameIndex, Layout.SampleRate);
+  case Time.AddDuration(Layout.TimeOrigin, Offset) of
+    when Ok(const Timestamp: Time.Duration):
+      return Ok(Timestamp);
+    when Error(_):
+      return Error(Model.SignalError.OutOfRange);
+  end case;
+end function;
+
+// Convert a nonnegative Amplitude relative to a strictly positive Reference into decibels (20 * log10).
+// Returns ZeroAmplitude when Amplitude is zero, or OutOfRange for negative, zero-reference, or non-finite inputs.
+public function AmplitudeToDecibels(
+  Amplitude: float64;
+  Reference: float64
+): result of (Model.DecibelValue, Model.SignalError);
+begin
+  if (not Model.IsFiniteFloat64(Amplitude))
+    or (Amplitude < 0.0)
+    or (not Model.IsFiniteFloat64(Reference))
+    or (Reference <= 0.0)
+  then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  if Amplitude = 0.0 then
+    return Ok(Model.DecibelValue.ZeroAmplitude);
+  end if;
+
+  const Ratio: float64 := Amplitude / Reference;
+  const Decibels: float64 := if Model.IsFiniteFloat64(Ratio) and (Ratio > 0.0) then
+    20.0 * Math.Log10(Ratio)
+  else
+    20.0 * (Math.Log10(Amplitude) - Math.Log10(Reference))
+  end if;
+  if not Model.IsFiniteFloat64(Decibels) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  return Ok(Model.DecibelValue.Finite(Decibels := CanonicalZero(Decibels)));
+end function;
+
+// Convert a nonnegative Power relative to a strictly positive Reference into decibels (10 * log10).
+// Returns ZeroAmplitude when Power is zero, or OutOfRange for negative, zero-reference, or non-finite inputs.
+public function PowerToDecibels(
+  Power: float64;
+  Reference: float64
+): result of (Model.DecibelValue, Model.SignalError);
+begin
+  if (not Model.IsFiniteFloat64(Power))
+    or (Power < 0.0)
+    or (not Model.IsFiniteFloat64(Reference))
+    or (Reference <= 0.0)
+  then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  if Power = 0.0 then
+    return Ok(Model.DecibelValue.ZeroAmplitude);
+  end if;
+
+  const Ratio: float64 := Power / Reference;
+  const Decibels: float64 := if Model.IsFiniteFloat64(Ratio) and (Ratio > 0.0) then
+    10.0 * Math.Log10(Ratio)
+  else
+    10.0 * (Math.Log10(Power) - Math.Log10(Reference))
+  end if;
+  if not Model.IsFiniteFloat64(Decibels) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  return Ok(Model.DecibelValue.Finite(Decibels := CanonicalZero(Decibels)));
+end function;
+
+// Measure peak amplitude, RMS amplitude, mean power, and full-scale dBFS levels of Samples in one pass.
+// Uses running peak scaling to avoid squaring overflow and underflow.
+// Returns EmptyInput when Samples is empty, or OutOfRange if any sample or mean power is non-finite.
+public function MeasureAmplitude(
+  Samples: array of float64
+): result of (Model.AmplitudeMetrics, Model.SignalError);
+begin
+  const Count: int64 := Samples.Length();
+  if Count <= 0 then
+    return Error(Model.SignalError.EmptyInput);
+  end if;
+
+  var Peak: float64 := 0.0;
+  var ScaledSumSq: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Sample: float64 := Samples[I];
+    if not Model.IsFiniteFloat64(Sample) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const AbsSample: float64 := Math.Abs(Sample);
+    if AbsSample > Peak then
+      const Ratio: float64 := Peak / AbsSample;
+      ScaledSumSq := ScaledSumSq * Ratio * Ratio + 1.0;
+      Peak := AbsSample;
+    elsif Peak > 0.0 then
+      const Ratio: float64 := AbsSample / Peak;
+      ScaledSumSq := ScaledSumSq + Ratio * Ratio;
+    end if;
+  end for;
+
+  if Peak = 0.0 then
+    return Ok(
+      Model.AmplitudeMetrics(
+        SampleCount := Count,
+        PeakAmplitude := 0.0,
+        RmsAmplitude := 0.0,
+        MeanPower := 0.0,
+        PeakDbFs := Model.DecibelValue.ZeroAmplitude,
+        RmsDbFs := Model.DecibelValue.ZeroAmplitude
+      )
+    );
+  end if;
+
+  const MeanScaled: float64 := ScaledSumSq / (cast Count as float64);
+  const Rms: float64 := Peak * Math.Sqrt(MeanScaled);
+  const MeanPower: float64 := (Peak * Peak) * MeanScaled;
+  if (not Model.IsFiniteFloat64(Rms)) or (not Model.IsFiniteFloat64(MeanPower)) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const PeakDbFs: Model.DecibelValue := try AmplitudeToDecibels(Peak, 1.0);
+  const RmsDbFs: Model.DecibelValue := try AmplitudeToDecibels(Rms, 1.0);
+  return Ok(
+    Model.AmplitudeMetrics(
+      SampleCount := Count,
+      PeakAmplitude := Peak,
+      RmsAmplitude := Rms,
+      MeanPower := MeanPower,
+      PeakDbFs := PeakDbFs,
+      RmsDbFs := RmsDbFs
+    )
+  );
+end function;
+
+// Compute window-corrected spectral metrics for Bin of Spectrum sampled at SampleRate
+// using Window gain corrections.
+public function MeasureBin(
+  Spectrum: Transforms.ComplexBuffer;
+  Bin: int64;
+  SampleRate: Units.Frequency;
+  Window: Model.WindowKind
+): result of (Model.SpectralMetrics, Model.SignalError);
+begin
+  if not Spectrum.IsValid() then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  const Length: int64 := Spectrum.Length();
+  if Length <= 0 then
+    return Error(Model.SignalError.InvalidWindowLength);
+  end if;
+
+  if (Bin < 0) or (Bin >= Length) then
+    return Error(Model.SignalError.InvalidBin(Bin := Bin, Length := Length));
+  end if;
+
+  const RateHz: float64 := try ValidSampleRateHertz(SampleRate);
+  const SignedHz: float64 := try BinSignedFrequencyHertz(Bin, Length, SampleRate);
+  const Re: float64 := Spectrum.Real[Bin];
+  const Im: float64 := Spectrum.Imaginary[Bin];
+  if (not Model.IsFiniteFloat64(Re)) or (not Model.IsFiniteFloat64(Im)) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const Magnitude: float64 := Math.Hypot(Re, Im);
+  if not Model.IsFiniteFloat64(Magnitude) then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const CoherentGain: float64 := try WindowCoherentGain(Window, Length);
+  const NoisePowerGain: float64 := try WindowNoisePowerGain(Window, Length);
+  const LengthF: float64 := cast Length as float64;
+  const Amplitude: float64 := Magnitude / (LengthF * CoherentGain);
+  const ScaledMag: float64 := Magnitude / LengthF;
+  const Power: float64 := (ScaledMag * ScaledMag) / NoisePowerGain;
+  const Psd: float64 := (ScaledMag / RateHz) * (Magnitude / NoisePowerGain);
+  if (not Model.IsFiniteFloat64(Amplitude))
+    or (not Model.IsFiniteFloat64(Power))
+    or (not Model.IsFiniteFloat64(Psd))
+  then
+    return Error(Model.SignalError.OutOfRange);
+  end if;
+
+  const MagnitudeDb: Model.DecibelValue := try AmplitudeToDecibels(Amplitude, 1.0);
+  const PowerDb: Model.DecibelValue := try PowerToDecibels(Power, 1.0);
+  return Ok(
+    Model.SpectralMetrics(
+      Bin := Bin,
+      SignedFrequencyHertz := SignedHz,
+      Frequency := Units.Frequency.FromHertz(Math.Abs(SignedHz)),
+      IsNegativeFrequency := Transforms.IsNegativeBin(Bin, Length),
+      IsNyquist := Transforms.IsNyquistBin(Bin, Length),
+      Magnitude := Magnitude,
+      Amplitude := Amplitude,
+      Power := Power,
+      PowerSpectralDensity := Psd,
+      MagnitudeDb := MagnitudeDb,
+      PowerDb := PowerDb
+    )
+  );
+end function;
+
+// Copy FrameCount samples of ChannelIndex from frame-major Interleaved float64 data into Output
+// without allocating. Returns FrameCount on success.
+public function ExtractChannel(
+  Interleaved: array of float64;
+  Channels: int64;
+  ChannelIndex: int64;
+  FrameCount: int64;
+  var Output: array of float64
+): result of (int64, Model.SignalError);
+begin
+  const InterleavedLen: int64 := Interleaved.Length();
+  const OutputLen: int64 := Output.Length();
+  const Count: int64 := try ValidateChannelExtraction(
+    InterleavedLen,
+    OutputLen,
+    Channels,
+    ChannelIndex,
+    FrameCount
+  );
+
+  for Frame: int64 := 0 to Count - 1 do
+    Output[Frame] := Interleaved[Frame * Channels + ChannelIndex];
+  end for;
+
+  return Ok(Count);
+end function;
+
+// Copy FrameCount samples of ChannelIndex from frame-major Interleaved float32 audio data
+// (such as Std.Audio.Block.Samples) into Output widened to float64 without allocating.
+// Returns FrameCount on success.
+public function ExtractAudioChannel32(
+  Interleaved: array of float32;
+  Channels: int64;
+  ChannelIndex: int64;
+  FrameCount: int64;
+  var Output: array of float64
+): result of (int64, Model.SignalError);
+begin
+  const InterleavedLen: int64 := Interleaved.Length();
+  const OutputLen: int64 := Output.Length();
+  const Count: int64 := try ValidateChannelExtraction(
+    InterleavedLen,
+    OutputLen,
+    Channels,
+    ChannelIndex,
+    FrameCount
+  );
+
+  for Frame: int64 := 0 to Count - 1 do
+    Output[Frame] := cast Interleaved[Frame * Channels + ChannelIndex] as float64;
+  end for;
+
+  return Ok(Count);
+end function;
+
+end unit;
+

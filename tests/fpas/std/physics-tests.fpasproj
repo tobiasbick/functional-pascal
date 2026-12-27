@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-physics-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-physics-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Physics"]
+}

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-units-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-units-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Units"]
+}

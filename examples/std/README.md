@@ -104,11 +104,18 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Feature flags](math/bits/flags.fpas). Count enabled flags in a mask with `Bits`.
 - [Reduce a ratio](math/integer/ratio.fpas). Use `Integer.Gcd` to reduce screen dimensions to an aspect ratio.
 - [Linear transforms](math/linear/transforms.fpas). Compose 2D transforms, separate points from directions, and normalize 3D vectors with `Std.Math.Linear`.
+- [Dense linear algebra](math/linear/dense.fpas). Solve systems with partial-pivoting LU, reuse factorizations across right-hand sides, check scaled residuals, and solve least-squares fits with `Std.Math.Linear.Dense`.
+- [Numerical methods](math/numerics.fpas). Compute exact fractions, compensated sums, adaptive integrals, nonlinear roots, cubic splines, Bézier curves, and ODE solutions with `Std.Math.Rational`, `Std.Math.Numerics`, `Std.Math.Interpolation`, and `Std.Math.DifferentialEquations`.
+- [Statistics and distributions](math/statistics.fpas). Compute compensated summaries, running statistics, linear regression, uncertainty propagation, tail probabilities, and seeded samples with `Std.Math.Statistics` and `Std.Math.Statistics.Distributions`.
 - [Seeded dice](math/random/dice.fpas). Roll dice with a reproducible `Random` generator.
 
 ## Memory
 
 - [Weak reference](memory/weak-reference.fpas). Try to recover a weakly referenced value with `Std.Memory`.
+
+## Physics
+
+- [Motion and orbits](physics/motion.fpas). Compare closed-form constant-acceleration motion and a circular Kepler orbit against `Std.Math.DifferentialEquations` (`SolveRk4`, `SolveRk45`), and convert SI values to pixels and fixed ticks at the game boundary.
 
 ## Process
 
@@ -123,6 +130,10 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 ## Reflection
 
 - [Routes](reflection/routes.fpas). Read a method's route annotation with `Std.Reflection`.
+
+## Signal
+
+- [Spectrum and filter](signal/spectrum_filter.fpas). Recover a 1500 Hz tone and its acoustic wavelength, compare Rectangular and periodic Hann sidelobe leakage, and verify streaming stereo `BiquadFilter` and `FirFilter` chunking equivalence with `Std.Math.Transforms`, `Std.Signal`, and `Std.Physics.Acoustics`.
 
 ## Test
 
@@ -165,3 +176,10 @@ bin/fpas test examples/std/test/addition.fpasproj
 - [Terminal timer](ui/mvu/terminal.fpas). Start and cancel deferred work in an `Mvu` session.
 - [Mapped job](ui/mvu/composition/load.fpas). Turn a result into an MVU message
   and map the child command into a parent namespace with `Mvu.Composition`.
+
+## Units
+
+- [Trip speed](units/trip.fpas). Parse length and duration text, compute travel speed,
+  serialize exact nanoseconds, and recover from an incompatible unit with `Std.Units` and `Std.Units.Text`.
+- [Physical vectors](units/vectors.fpas). Compute 2D speed, quarter-turn rotations, perpendicular work,
+  3D torque, and rigid frame transforms with `Std.Units.Vectors`.

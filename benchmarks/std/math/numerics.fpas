@@ -1,0 +1,701 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchMathNumerics;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Math.Interpolation as Interp;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Rational as Rational;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Prebuilt mixed-scale summation input with its exact integer-derived analytic sum.
+type SummationInput = record
+  // Deterministic mixed-scale float64 array of length divisible by 8.
+  Values: array of float64;
+  // Exact sum of `Values` computed independently via integer arithmetic in units of 1/32.
+  ExactSum: float64;
+end record;
+
+// Result of a benchmark section carrying its checksum contribution and worst observed errors.
+type SectionSummary = record
+  // Deterministic checksum contribution for the section.
+  Checksum: int64;
+  // Primary worst observed error against the analytic or exact reference.
+  PrimaryError: float64;
+  // Secondary worst observed error against an auxiliary reference or invariant.
+  SecondaryError: float64;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+procedure ReportPhase(Name: string; Iters: int64; ElapsedNs: uint64; Detail: boolean);
+requires Iters > 0;
+begin
+  if Detail then
+    const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
+    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+  end if;
+end procedure;
+
+procedure ReportError(Name: string; Value: float64; Detail: boolean);
+begin
+  if Detail then
+    const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+    Console.WriteLn($"error={Name} max={Formatted}");
+  end if;
+end procedure;
+
+function BuildSummationInput(Length: int64): SummationInput;
+requires (Length >= 8) and ((Length mod 8) = 0);
+ensures (Output: SummationInput): Output.Values.Length() = Length;
+begin
+  const BlockCount: int64 := Length div 8;
+  var Values: array of float64 := array.CreateFilled(Length, 0.0);
+  var ExactUnits32: int64 := 0;
+
+  for B: int64 := 0 to BlockCount - 1 do
+    const Base: int64 := B * 8;
+    const A: int64 := (B mod 15) + 1;
+    const M: int64 := (B mod 7) + 1;
+
+    // Each 8-element block pairs cancelling large scales (1e16, 1e10) with exact dyadic terms.
+    Values[Base] := 1.0e16;
+    Values[Base + 1] := 1.0;
+    Values[Base + 2] := (cast A as float64) * 0.0625;
+    Values[Base + 3] := -1.0e16;
+    Values[Base + 4] := 1.0e10;
+    Values[Base + 5] := - ((cast M as float64) * 0.03125);
+    Values[Base + 6] := 0.5;
+    Values[Base + 7] := -1.0e10;
+
+    ExactUnits32 := ExactUnits32 + 32 + 2 * A - M + 16;
+  end for;
+
+  const ExactSum: float64 := (cast ExactUnits32 as float64) / 32.0;
+  return SummationInput(Values := Values, ExactSum := ExactSum);
+end function;
+
+function RunSummationWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Length: int64 := if Quick then
+    16384
+  else
+    262144
+  end if;
+  const Repeats: int64 := if Quick then
+    2
+  else
+    16
+  end if;
+
+  const Input: SummationInput := BuildSummationInput(Length);
+
+  var NaiveLast: float64 := 0.0;
+  var NaiveAcc: float64 := 0.0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    NaiveLast := Numerics.SumLeftToRight(Input.Values);
+    NaiveAcc := NaiveAcc + NaiveLast;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('sum_naive_large', Repeats, T1 - T0, Detail);
+
+  var NeumaierLast: float64 := 0.0;
+  var NeumaierAcc: float64 := 0.0;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    NeumaierLast := Numerics.SumNeumaier(Input.Values);
+    NeumaierAcc := NeumaierAcc + NeumaierLast;
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('sum_neumaier_large', Repeats, T3 - T2, Detail);
+
+  // Verify against independent exact integer-derived sum outside timed regions.
+  const NaiveErr: float64 := Math.Abs(NaiveLast - Input.ExactSum);
+  const NeumaierErr: float64 := Math.Abs(NeumaierLast - Input.ExactSum);
+  if NeumaierErr > 1.0e-9 then
+    panic($"Neumaier summation error exceeded limit: {NeumaierErr}");
+  end if;
+
+  if NaiveErr <= 100.0 then
+    panic($"Naive summation did not exhibit expected cancellation: {NaiveErr}");
+  end if;
+
+  ReportError('sum_naive', NaiveErr, Detail);
+  ReportError('sum_neumaier', NeumaierErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, NaiveLast, 32.0);
+  Check := AddChecksumFloat(Check, NeumaierLast, 32.0);
+  Check := AddChecksumFloat(Check, NaiveAcc / (cast Repeats as float64), 32.0);
+  Check := AddChecksumFloat(Check, NeumaierAcc / (cast Repeats as float64), 32.0);
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := NeumaierErr,
+    SecondaryError := NaiveErr
+  );
+end function;
+
+function RunRationalWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    512
+  else
+    4096
+  end if;
+
+  // Exact stoichiometry ratios (2 C8H18 + 25 O2 -> 16 CO2 + 18 H2O) and exact SI conversions.
+  const O2PerFuel: Rational.Fraction := Rational.Fraction.Create(25, 2).Unwrap();
+  const Co2PerFuel: Rational.Fraction := Rational.Fraction.FromInt(8);
+  const H2oPerFuel: Rational.Fraction := Rational.Fraction.FromInt(9);
+  const Two: Rational.Fraction := Rational.Fraction.FromInt(2);
+  const AtmPerBar: Rational.Fraction := Rational.Fraction.Create(100000, 101325).Unwrap();
+  const JoulePerCal: Rational.Fraction := Rational.Fraction.Create(4184, 1000).Unwrap();
+  const CmPerInch: Rational.Fraction := Rational.Fraction.Create(254, 100).Unwrap();
+
+  var LastFuel: Rational.Fraction := Rational.Fraction.Zero();
+  var LastO2: Rational.Fraction := Rational.Fraction.Zero();
+  var LastConverted: Rational.Fraction := Rational.Fraction.Zero();
+  var LastRestored: Rational.Fraction := Rational.Fraction.Zero();
+  var LastAtomBalance: Rational.Fraction := Rational.Fraction.One();
+  var AccCheck: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    const Num: int64 := 1 + (Iter mod 13);
+    const Den: int64 := 2 + (Iter mod 7);
+    const Fuel: Rational.Fraction := Rational.Fraction.Create(Num, Den).Unwrap();
+    const O2: Rational.Fraction := Fuel.Multiply(O2PerFuel).Unwrap();
+    const Co2: Rational.Fraction := Fuel.Multiply(Co2PerFuel).Unwrap();
+    const H2o: Rational.Fraction := Fuel.Multiply(H2oPerFuel).Unwrap();
+
+    const ReactantO: Rational.Fraction := Two.Multiply(O2).Unwrap();
+    const ProductO: Rational.Fraction := Two.Multiply(Co2).Unwrap().Add(H2o).Unwrap();
+    const Balance: Rational.Fraction := ReactantO.Subtract(ProductO).Unwrap();
+
+    const Step1: Rational.Fraction := O2.Multiply(AtmPerBar).Unwrap();
+    const Step2: Rational.Fraction := Step1.Multiply(JoulePerCal).Unwrap();
+    const Converted: Rational.Fraction := Step2.Divide(CmPerInch).Unwrap();
+
+    const Back1: Rational.Fraction := Converted.Multiply(CmPerInch).Unwrap();
+    const Back2: Rational.Fraction := Back1.Divide(JoulePerCal).Unwrap();
+    const Restored: Rational.Fraction := Back2.Divide(AtmPerBar).Unwrap();
+
+    AccCheck := AddChecksumInt(AccCheck, Converted.Numerator());
+    AccCheck := AddChecksumInt(AccCheck, Converted.Denominator());
+    AccCheck := AddChecksumInt(AccCheck, Balance.Numerator());
+
+    LastFuel := Fuel;
+    LastO2 := O2;
+    LastConverted := Converted;
+    LastRestored := Restored;
+    LastAtomBalance := Balance;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('rational_small', Repeats, T1 - T0, Detail);
+
+  // Verify exact stoichiometry conservation and conversion round-trip outside timed region.
+  const LastIter: int64 := Repeats - 1;
+  const ExpectedO2: Rational.Fraction := Rational.Fraction.Create(
+    25 * (1 + (LastIter mod 13)),
+    2 * (2 + (LastIter mod 7))
+  ).Unwrap();
+  if not LastAtomBalance.IsZero() then
+    panic('rational stoichiometry oxygen balance was nonzero');
+  end if;
+
+  if not LastO2.Equals(ExpectedO2) then
+    panic('rational stoichiometry O2 quantity mismatch');
+  end if;
+
+  if not LastRestored.Equals(LastO2) then
+    panic('rational SI conversion round-trip mismatch');
+  end if;
+
+  if not LastFuel.Multiply(O2PerFuel).Unwrap().Equals(LastO2) then
+    panic('rational fuel-to-O2 identity mismatch');
+  end if;
+
+  const ExactDiff: float64 := Math.Abs(LastRestored.Subtract(ExpectedO2).Unwrap().ToFloat64());
+  if ExactDiff <> 0.0 then
+    panic($"rational exact discrepancy was nonzero: {ExactDiff}");
+  end if;
+
+  ReportError('rational_exact', ExactDiff, Detail);
+
+  var Check: int64 := AccCheck;
+  Check := AddChecksumInt(Check, LastConverted.Numerator());
+  Check := AddChecksumInt(Check, LastConverted.Denominator());
+  Check := AddChecksumInt(Check, LastRestored.Numerator());
+  Check := AddChecksumInt(Check, LastRestored.Denominator());
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := ExactDiff,
+    SecondaryError := 0.0
+  );
+end function;
+
+function QuarticIntegrand(X: float64): result of (float64, string);
+begin
+  const X2: float64 := X * X;
+  return Ok(X2 * X2);
+end function;
+
+function ExpIntegrand(X: float64): result of (float64, string);
+begin
+  return Ok(Math.Exp(X));
+end function;
+
+function RunSimpsonWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    256
+  else
+    2048
+  end if;
+
+  const Tol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-8, Relative := 0.0);
+  const MaxEvals: int64 := 1024;
+
+  var QuarticLast: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.0,
+    1.0,
+    Tol,
+    MaxEvals,
+    QuarticIntegrand
+  ).Unwrap();
+  var ExpLast: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.0,
+    1.0,
+    Tol,
+    MaxEvals,
+    ExpIntegrand
+  ).Unwrap();
+  var QuarticAcc: float64 := 0.0;
+  var ExpAcc: float64 := 0.0;
+  var TotalEvals: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    QuarticLast := Numerics.IntegrateAdaptiveSimpson(
+      0.0,
+      1.0,
+      Tol,
+      MaxEvals,
+      QuarticIntegrand
+    ).Unwrap();
+    ExpLast := Numerics.IntegrateAdaptiveSimpson(0.0, 1.0, Tol, MaxEvals, ExpIntegrand).Unwrap();
+    QuarticAcc := QuarticAcc + QuarticLast.Value;
+    ExpAcc := ExpAcc + ExpLast.Value;
+    TotalEvals := TotalEvals + QuarticLast.Evaluations + ExpLast.Evaluations;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('simpson_small', Repeats, T1 - T0, Detail);
+
+  // Verify against exact analytic integrals outside timed region.
+  const QuarticExact: float64 := 0.2;
+  const ExpExact: float64 := Math.Expm1(1.0);
+  const QuarticErr: float64 := Math.Abs(QuarticLast.Value - QuarticExact);
+  const ExpErr: float64 := Math.Abs(ExpLast.Value - ExpExact);
+
+  if QuarticLast.Evaluations <= 5 then
+    panic($"adaptive Simpson on x^4 did not refine past 5 evaluations: {QuarticLast.Evaluations}");
+  end if;
+
+  if QuarticErr > 1.0e-8 then
+    panic($"adaptive Simpson quartic error exceeded tolerance: {QuarticErr}");
+  end if;
+
+  if ExpErr > 1.0e-8 then
+    panic($"adaptive Simpson exp error exceeded tolerance: {ExpErr}");
+  end if;
+
+  ReportError('simpson_quartic', QuarticErr, Detail);
+  ReportError('simpson_exp', ExpErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, QuarticLast.Value, 100000000.0);
+  Check := AddChecksumFloat(Check, ExpLast.Value, 100000000.0);
+  Check := AddChecksumFloat(Check, QuarticAcc / (cast Repeats as float64), 1000000.0);
+  Check := AddChecksumFloat(Check, ExpAcc / (cast Repeats as float64), 1000000.0);
+  Check := AddChecksumInt(Check, TotalEvals);
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := QuarticErr,
+    SecondaryError := ExpErr
+  );
+end function;
+
+function CircleLineResidual(Point: Dense.Vector): result of (Dense.Vector, string);
+begin
+  const X: float64 := Point.Get(0);
+  const Y: float64 := Point.Get(1);
+  return Ok(Dense.Vector.FromArray([X * X + Y * Y - 5.0, X - Y - 1.0]).Unwrap());
+end function;
+
+function CircleLineJacobian(Point: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  const X: float64 := Point.Get(0);
+  const Y: float64 := Point.Get(1);
+  return Ok(Dense.Matrix.FromRowMajor(2, 2, [2.0 * X, 2.0 * Y, 1.0, -1.0]).Unwrap());
+end function;
+
+function RunNewtonWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    128
+  else
+    1024
+  end if;
+
+  const InitialGuess: Dense.Vector := Dense.Vector.FromArray([1.5, 0.5]).Unwrap();
+  const Options: Numerics.NewtonOptions := Numerics.NewtonOptions(
+    ResidualTolerance := 1.0e-12,
+    StepTolerance := 1.0e-14,
+    MaxIterations := 50,
+    MaxEvaluations := 200,
+    MaxBacktracks := 20,
+    VariableScales := []
+  );
+
+  var LastSol: Numerics.NonlinearResult := Numerics.SolveNonlinearNewton(
+    InitialGuess,
+    Options,
+    CircleLineResidual,
+    CircleLineJacobian
+  ).Unwrap();
+  var PointAcc: float64 := 0.0;
+  var TotalIters: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastSol := Numerics.SolveNonlinearNewton(
+      InitialGuess,
+      Options,
+      CircleLineResidual,
+      CircleLineJacobian
+    ).Unwrap();
+    PointAcc := PointAcc + LastSol.Point.Get(0) + LastSol.Point.Get(1);
+    TotalIters := TotalIters + LastSol.Iterations;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('newton_small', Repeats, T1 - T0, Detail);
+
+  // Verify against exact analytic root (2, 1) and direct residuals outside timed region.
+  const SolX: float64 := LastSol.Point.Get(0);
+  const SolY: float64 := LastSol.Point.Get(1);
+  const PointErr: float64 := Math.Max(Math.Abs(SolX - 2.0), Math.Abs(SolY - 1.0));
+  const DirectRes0: float64 := Math.Abs(SolX * SolX + SolY * SolY - 5.0);
+  const DirectRes1: float64 := Math.Abs(SolX - SolY - 1.0);
+  const DirectRes: float64 := Math.Max(DirectRes0, DirectRes1);
+  const ResidualErr: float64 := Math.Max(LastSol.ResidualNorm, DirectRes);
+
+  if PointErr > 1.0e-11 then
+    panic($"damped Newton root error exceeded limit: {PointErr}");
+  end if;
+
+  if ResidualErr > 1.0e-12 then
+    panic($"damped Newton residual exceeded limit: {ResidualErr}");
+  end if;
+
+  ReportError('newton_point', PointErr, Detail);
+  ReportError('newton_residual', ResidualErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, SolX, 100000000.0);
+  Check := AddChecksumFloat(Check, SolY, 100000000.0);
+  Check := AddChecksumFloat(Check, PointAcc / (cast Repeats as float64), 1000000.0);
+  Check := AddChecksumInt(Check, TotalIters);
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := PointErr,
+    SecondaryError := ResidualErr
+  );
+end function;
+
+function SplineTargetValue(X: float64): float64;
+begin
+  return Math.Sin(X) + 0.5 * Math.Cos(2.0 * X);
+end function;
+
+function RunSplineWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const KnotCount: int64 := if Quick then
+    128
+  else
+    1024
+  end if;
+  const QueryCount: int64 := if Quick then
+    2048
+  else
+    16384
+  end if;
+  const DomainMax: float64 := Math.Tau;
+
+  // Prepare ordered knots, exact values, and query coordinates outside timed region.
+  var Knots: array of float64 := array.CreateFilled(KnotCount, 0.0);
+  var Values: array of float64 := array.CreateFilled(KnotCount, 0.0);
+  const KnotDenom: float64 := cast (KnotCount - 1) as float64;
+  for I: int64 := 0 to KnotCount - 1 do
+    const X: float64 := DomainMax * ((cast I as float64) / KnotDenom);
+    Knots[I] := X;
+    Values[I] := SplineTargetValue(X);
+  end for;
+
+  var Queries: array of float64 := array.CreateFilled(QueryCount, 0.0);
+  const QueryDenom: float64 := cast QueryCount as float64;
+  for I: int64 := 0 to QueryCount - 1 do
+    const Frac: float64 := ((cast I as float64) + 0.37) / QueryDenom;
+    Queries[I] := Math.Clamp(DomainMax * Frac, 0.0, DomainMax);
+  end for;
+
+  // Exact endpoint first derivatives of sin(x) + 0.5*cos(2x): f'(0) = 1.0, f'(2*pi) = 1.0.
+  const Boundary: Interp.SplineBoundary := Interp.SplineBoundary.Clamped(1.0, 1.0);
+  var Results: array of float64 := array.CreateFilled(QueryCount, 0.0);
+  var EvalSum: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Spline: Interp.CubicSpline := Interp.CubicSpline.Create(Knots, Values, Boundary).Unwrap();
+  for I: int64 := 0 to QueryCount - 1 do
+    const Val: float64 := Spline.Evaluate(Queries[I], Interp.ExtrapolationPolicy.Reject).Unwrap();
+    Results[I] := Val;
+    EvalSum := EvalSum + Val;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('spline_build_eval', QueryCount, T1 - T0, Detail);
+
+  // Verify spline accuracy against exact analytic function and knot interpolation outside timed region.
+  var MaxEvalErr: float64 := 0.0;
+  for I: int64 := 0 to QueryCount - 1 do
+    const Err: float64 := Math.Abs(Results[I] - SplineTargetValue(Queries[I]));
+    if Err > MaxEvalErr then
+      MaxEvalErr := Err;
+    end if;
+  end for;
+
+  var MaxKnotErr: float64 := 0.0;
+  for I: int64 := 0 to KnotCount - 1 do
+    const KnotVal: float64 := Spline.Evaluate(Knots[I], Interp.ExtrapolationPolicy.Reject).Unwrap();
+    const Err: float64 := Math.Abs(KnotVal - Values[I]);
+    if Err > MaxKnotErr then
+      MaxKnotErr := Err;
+    end if;
+  end for;
+
+  const EvalLimit: float64 := if Quick then
+    1.0e-5
+  else
+    1.0e-8
+  end if;
+  if MaxEvalErr > EvalLimit then
+    panic($"cubic spline query error exceeded limit: {MaxEvalErr}");
+  end if;
+
+  if MaxKnotErr > 1.0e-13 then
+    panic($"cubic spline knot interpolation error exceeded limit: {MaxKnotErr}");
+  end if;
+
+  ReportError('spline_eval', MaxEvalErr, Detail);
+  ReportError('spline_knots', MaxKnotErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, EvalSum / (cast QueryCount as float64), 10000000.0);
+  Check := AddChecksumFloat(
+    Check,
+    Results[0] + Results[QueryCount div 2] + Results[QueryCount - 1],
+    10000000.0
+  );
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := MaxEvalErr,
+    SecondaryError := MaxKnotErr
+  );
+end function;
+
+function HarmonicOscillatorDerivative(
+  TimeVal: float64;
+  State: array of float64
+): result of (array of float64, string);
+begin
+  discard TimeVal;
+  return Ok([State[1], -State[0]]);
+end function;
+
+function RunOdeWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    4
+  else
+    32
+  end if;
+  const Rk4Step: float64 := if Quick then
+    0.05
+  else
+    0.01
+  end if;
+  const ExpectedRk4Steps: int64 := if Quick then
+    200
+  else
+    1000
+  end if;
+
+  const InitialState: array of float64 := [1.0, 0.0];
+  const Rk4Options: Ode.FixedStepOptions := Ode.FixedStepOptions(
+    StepSize := Rk4Step,
+    MaxSteps := 2000
+  );
+  const Rk45Options: Ode.AdaptiveOptions := Ode.AdaptiveOptions(
+    InitialStep := 0.1,
+    MinStep := 1.0e-12,
+    MaxStep := 1.0,
+    AbsoluteTolerances := [1.0e-10],
+    RelativeTolerance := 1.0e-10,
+    MaxSteps := 10000,
+    MaxRejectedSteps := 1000
+  );
+
+  var Rk4Last: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    10.0,
+    InitialState,
+    Rk4Options,
+    HarmonicOscillatorDerivative
+  ).Unwrap();
+  var Rk4Acc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    Rk4Last := Ode.SolveRk4(
+      0.0,
+      10.0,
+      InitialState,
+      Rk4Options,
+      HarmonicOscillatorDerivative
+    ).Unwrap();
+    Rk4Acc := Rk4Acc + Rk4Last.FinalState[0] + Rk4Last.FinalState[1];
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('ode_rk4_fixed', Repeats, T1 - T0, Detail);
+
+  var Rk45Last: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    10.0,
+    InitialState,
+    Rk45Options,
+    HarmonicOscillatorDerivative
+  ).Unwrap();
+  var Rk45Acc: float64 := 0.0;
+
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    Rk45Last := Ode.SolveRk45(
+      0.0,
+      10.0,
+      InitialState,
+      Rk45Options,
+      HarmonicOscillatorDerivative
+    ).Unwrap();
+    Rk45Acc := Rk45Acc + Rk45Last.FinalState[0] + Rk45Last.FinalState[1];
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('ode_rk45_adaptive', Repeats, T3 - T2, Detail);
+
+  // Verify final states and energy invariants against analytic [cos(10), -sin(10)] outside timed region.
+  const ExactPos: float64 := Math.Cos(10.0);
+  const ExactVel: float64 := -Math.Sin(10.0);
+
+  if Rk4Last.AcceptedSteps <> ExpectedRk4Steps then
+    panic($"RK4 accepted steps mismatch: expected {ExpectedRk4Steps}, got {Rk4Last.AcceptedSteps}");
+  end if;
+
+  const Rk4Pos: float64 := Rk4Last.FinalState[0];
+  const Rk4Vel: float64 := Rk4Last.FinalState[1];
+  const Rk4StateErr: float64 := Math.Max(
+    Math.Abs(Rk4Pos - ExactPos),
+    Math.Abs(Rk4Vel - ExactVel)
+  );
+  const Rk4EnergyErr: float64 := Math.Abs((Rk4Pos * Rk4Pos + Rk4Vel * Rk4Vel) - 1.0);
+
+  const Rk45Pos: float64 := Rk45Last.FinalState[0];
+  const Rk45Vel: float64 := Rk45Last.FinalState[1];
+  const Rk45StateErr: float64 := Math.Max(
+    Math.Abs(Rk45Pos - ExactPos),
+    Math.Abs(Rk45Vel - ExactVel)
+  );
+  const Rk45EnergyErr: float64 := Math.Abs((Rk45Pos * Rk45Pos + Rk45Vel * Rk45Vel) - 1.0);
+
+  const Rk4Limit: float64 := if Quick then
+    1.0e-5
+  else
+    1.0e-7
+  end if;
+  if Rk4StateErr > Rk4Limit then
+    panic($"RK4 harmonic oscillator state error exceeded limit: {Rk4StateErr}");
+  end if;
+
+  if Rk45StateErr > 1.0e-8 then
+    panic($"RK45 harmonic oscillator state error exceeded limit: {Rk45StateErr}");
+  end if;
+
+  ReportError('ode_rk4_state', Rk4StateErr, Detail);
+  ReportError('ode_rk4_energy', Rk4EnergyErr, Detail);
+  ReportError('ode_rk45_state', Rk45StateErr, Detail);
+  ReportError('ode_rk45_energy', Rk45EnergyErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, Rk4Pos, 100000000.0);
+  Check := AddChecksumFloat(Check, Rk4Vel, 100000000.0);
+  Check := AddChecksumFloat(Check, Rk45Pos, 100000000.0);
+  Check := AddChecksumFloat(Check, Rk45Vel, 100000000.0);
+  Check := AddChecksumFloat(Check, Rk4Acc / (cast Repeats as float64), 1000000.0);
+  Check := AddChecksumFloat(Check, Rk45Acc / (cast Repeats as float64), 1000000.0);
+  Check := AddChecksumInt(Check, Rk4Last.AcceptedSteps);
+  Check := AddChecksumInt(Check, Rk45Last.AcceptedSteps);
+  Check := AddChecksumInt(Check, Rk45Last.Evaluations);
+  return SectionSummary(
+    Checksum := Check,
+    PrimaryError := Rk4StateErr,
+    SecondaryError := Rk45StateErr
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  const SumRes: SectionSummary := RunSummationWorkload(Quick, Detail);
+  const RatRes: SectionSummary := RunRationalWorkload(Quick, Detail);
+  const SimpRes: SectionSummary := RunSimpsonWorkload(Quick, Detail);
+  const NewtRes: SectionSummary := RunNewtonWorkload(Quick, Detail);
+  const SplineRes: SectionSummary := RunSplineWorkload(Quick, Detail);
+  const OdeRes: SectionSummary := RunOdeWorkload(Quick, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, SumRes.Checksum);
+  Check := AddChecksumInt(Check, RatRes.Checksum);
+  Check := AddChecksumInt(Check, SimpRes.Checksum);
+  Check := AddChecksumInt(Check, NewtRes.Checksum);
+  Check := AddChecksumInt(Check, SplineRes.Checksum);
+  Check := AddChecksumInt(Check, OdeRes.Checksum);
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

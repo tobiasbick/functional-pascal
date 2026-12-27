@@ -1,0 +1,244 @@
+// [Documentation](../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Tests.Native.Numerics.Dense;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+function RunDenseBinary(WorkDir: string; Exe: string; Simd: string): Harness.Execution;
+begin
+  const Env: dict of string to string := if Simd = '' then
+    [:]
+  else
+    ['FPAS_SIMD': Simd]
+  end if;
+  const Unset: array of string := if Simd = '' then
+    ['FPAS_SIMD']
+  else
+    []
+  end if;
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir, Environment := Env, UnsetEnvironment := Unset),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+procedure RejectsInternalDenseUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadStorageImport;'#10
+    'uses Std.Math.Linear.Dense.Storage as Storage;'#10
+    'begin'#10
+    '  discard Storage.Vector.Empty();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadOpsImport;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'uses Std.Math.Linear.Dense.Ops as Ops;'#10
+    'begin'#10
+    '  discard Ops.VectorNorm1(Dense.Vector.Empty());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadLuImport;'#10
+    'uses Std.Math.Linear.Dense.Lu as Lu;'#10
+    'begin'#10
+    '  discard Lu.DefaultPivotTolerance(2);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadQrImport;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'uses Std.Math.Linear.Dense.Qr as Qr;'#10
+    'begin'#10
+    '  discard Qr.FactorQr(Dense.Matrix.Empty());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadCholeskyImport;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'uses Std.Math.Linear.Dense.Cholesky as Cholesky;'#10
+    'begin'#10
+    '  discard Cholesky.FactorCholesky(Dense.Matrix.Empty());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivateDenseFieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadVectorItemsRead;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'begin'#10
+    '  const V: Dense.Vector := Dense.Vector.Zeros(2).Unwrap();'#10
+    '  discard V.Items;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Items']
+  );
+
+  Harness.RejectSource(
+    'program BadMatrixRowCountRead;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'begin'#10
+    '  const M: Dense.Matrix := Dense.Matrix.Identity(2).Unwrap();'#10
+    '  discard M.RowCount;'#10
+    'end;'#10
+    'end program;'#10,
+    ['RowCount']
+  );
+
+  Harness.RejectSource(
+    'program BadMatrixConstruct;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'begin'#10
+    '  discard Dense.Matrix(RowCount := 1, ColumnCount := 1, Items := [1.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['RowCount']
+  );
+
+  Harness.RejectSource(
+    'program BadVectorConstruct;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'begin'#10
+    '  discard Dense.Vector(Count := 1, Items := [1.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Count']
+  );
+end procedure;
+
+@Test.Fact
+procedure InstalledSdkMatchesAcrossDebugReleaseAndScalarSimd();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'dense_check.fpas',
+    'program DenseCheck;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math as Math;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'begin'#10
+    '  const Left: Dense.Matrix := Dense.Matrix.FromRows(['#10
+    '    [1.0, 2.0, 3.0],'#10
+    '    [4.0, 5.0, 6.0]'#10
+    '  ]).Unwrap();'#10
+    '  const Right: Dense.Matrix := Dense.Matrix.FromRows(['#10
+    '    [7.0, 8.0],'#10
+    '    [9.0, 10.0],'#10
+    '    [11.0, 12.0]'#10
+    '  ]).Unwrap();'#10
+    '  const Prod: Dense.Matrix := Dense.Multiply(Left, Right).Unwrap();'#10
+    '  if (Prod.Get(0, 0) <> 58.0) or (Prod.Get(1, 1) <> 154.0) then'#10
+    '    panic(''Unexpected rectangular matrix product'');'#10
+    '  end if;'#10
+    '  const A: Dense.Matrix := Dense.Matrix.FromRows(['#10
+    '    [0.0, 2.0],'#10
+    '    [1.0, 3.0]'#10
+    '  ]).Unwrap();'#10
+    '  const B1: Dense.Vector := Dense.Vector.FromArray([4.0, 7.0]).Unwrap();'#10
+    '  const B2: Dense.Vector := Dense.Vector.FromArray([2.0, 2.0]).Unwrap();'#10
+    '  const Lu: Dense.LuFactorization := Dense.FactorLu(A).Unwrap();'#10
+    '  const X1: Dense.Vector := Lu.Solve(B1).Unwrap();'#10
+    '  const X2: Dense.Vector := Lu.Solve(B2).Unwrap();'#10
+    '  const Res1: float64 := Dense.ScaledResidualInfinityNorm(A, X1, B1).Unwrap();'#10
+    '  const Res2: float64 := Dense.ScaledResidualInfinityNorm(A, X2, B2).Unwrap();'#10
+    '  if (Math.Abs(X1.Get(0) - 1.0) > 1.0e-14) or (Math.Abs(X1.Get(1) - 2.0) > 1.0e-14)'#10
+    '    or (Math.Abs(X2.Get(0) + 1.0) > 1.0e-14) or (Math.Abs(X2.Get(1) - 1.0) > 1.0e-14)'#10
+    '    or (Res1 > 1.0e-14) or (Res2 > 1.0e-14)'#10
+    '  then'#10
+    '    panic(''Unexpected LU solution or residual'');'#10
+    '  end if;'#10
+    '  const QrA: Dense.Matrix := Dense.Matrix.FromRows(['#10
+    '    [1.0, 0.0],'#10
+    '    [1.0, 1.0],'#10
+    '    [1.0, 2.0],'#10
+    '    [1.0, 3.0]'#10
+    '  ]).Unwrap();'#10
+    '  const QrB: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0, 2.0, 4.0]).Unwrap();'#10
+    '  const QrX: Dense.Vector := Dense.SolveLeastSquaresQr(QrA, QrB).Unwrap();'#10
+    '  if (Math.Abs(QrX.Get(0) - 0.9) > 1.0e-14) or (Math.Abs(QrX.Get(1) - 0.9) > 1.0e-14) then'#10
+    '    panic(''Unexpected QR least-squares solution'');'#10
+    '  end if;'#10
+    '  const Spd: Dense.Matrix := Dense.Matrix.FromRows(['#10
+    '    [4.0, 12.0, -16.0],'#10
+    '    [12.0, 37.0, -43.0],'#10
+    '    [-16.0, -43.0, 98.0]'#10
+    '  ]).Unwrap();'#10
+    '  const SpdB: Dense.Vector := Dense.Vector.FromArray([-68.0, -191.0, 364.0]).Unwrap();'#10
+    '  const CholX: Dense.Vector := Dense.SolveCholesky(Spd, SpdB).Unwrap();'#10
+    '  if (Math.Abs(CholX.Get(0) - 1.0) > 1.0e-13)'#10
+    '    or (Math.Abs(CholX.Get(1) + 2.0) > 1.0e-13)'#10
+    '    or (Math.Abs(CholX.Get(2) - 3.0) > 1.0e-13)'#10
+    '  then'#10
+    '    panic(''Unexpected Cholesky solution'');'#10
+    '  end if;'#10
+    '  Console.WriteLn('#10
+    '    $"ok prod=({Prod.Get(0, 0):F1},{Prod.Get(1, 1):F1}) lu1=({X1.Get(0):F6},{X1.Get(1):F6}) lu2=({X2.Get(0):F6},{X2.Get(1):F6}) qr=({QrX.Get(0):F6},{QrX.Get(1):F6}) chol=({CholX.Get(0):F6},{CholX.Get(1):F6},{CholX.Get(2):F6})"'#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(Compiler, Project, ['build', 'dense_check.fpas', 'dense-debug.exe'], 0);
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'dense_check.fpas', 'dense-release.exe'],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunDenseBinary(Project, 'dense-debug.exe', '');
+  const ReleaseAutoOut: Harness.Execution := RunDenseBinary(Project, 'dense-release.exe', '');
+  const ReleaseScalarOut: Harness.Execution := RunDenseBinary(
+    Project,
+    'dense-release.exe',
+    'scalar'
+  );
+  Assert.IsTrue(Strings.StartsWith(DebugOut.Output, 'ok prod=(58.0,154.0) '));
+  Assert.Equal(DebugOut.Output, ReleaseAutoOut.Output);
+  Assert.Equal(DebugOut.Output, ReleaseScalarOut.Output);
+end procedure;
+
+end unit;
+

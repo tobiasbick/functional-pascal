@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-units",
+  "kind": "program",
+  "entry": "units.fpas",
+  "output": "../../../build/benchmarks/bench-units"
+}

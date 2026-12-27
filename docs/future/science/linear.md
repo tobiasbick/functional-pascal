@@ -1,5 +1,8 @@
 # Phase 2. Physical vectors
 
+Status: Phase 2 is implemented in [Std.Units.Vectors](../../pascal/std/units/vectors.md).
+Windows x86-64 Phase 3.2 physical vector measurements are recorded in [performance.md](performance.md).
+
 Start with [physical quantities](units.md) and the scalar interface in [Std.Math.Linear](../../pascal/std/math/linear.md).
 `Std.Math.Linear` owns vectors, matrices, quaternions and their algorithms.
 This phase owns the meaning of the components and the units of the results.

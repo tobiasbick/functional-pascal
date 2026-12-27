@@ -1,0 +1,143 @@
+// [Documentation](../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Std.Math.Numerics;
+
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics.Calculus as Calculus;
+uses Std.Math.Numerics.Model as Model;
+uses Std.Math.Numerics.Optimize as Optimize;
+uses Std.Math.Numerics.Summation as Summation;
+
+// Recoverable domain, convergence, and budget errors for numerical methods.
+public type NumericsError = Model.NumericsError;
+
+// Absolute and relative stopping tolerances for iterative numerical approximations.
+public type Tolerances = Model.Tolerances;
+
+// Why a convergent numerical routine stopped.
+public type TerminationReason = Model.TerminationReason;
+
+// Result of a scalar root-finding, differentiation, or integration routine.
+public type ScalarResult = Model.ScalarResult;
+
+// Result of bounded scalar minimization.
+public type MinimumResult = Model.MinimumResult;
+
+// Result of damped Newton solution for a square nonlinear system F(X) = 0.
+public type NonlinearResult = Model.NonlinearResult;
+
+// Compensated floating-point accumulator using Neumaier summation.
+public type NeumaierAccumulator = Summation.NeumaierAccumulator;
+
+// Configuration for damped Newton iteration on a square nonlinear system `F(X) = 0`.
+public type NewtonOptions = Optimize.NewtonOptions;
+
+// Sum `Values` sequentially from index `0` to `Values.Length() - 1` using plain left-to-right addition.
+// Return `0.0` when `Values` is empty.
+public function SumLeftToRight(Values: array of float64): float64;
+begin
+  return Summation.SumLeftToRight(Values);
+end function;
+
+// Sum `Values` from index `0` to `Values.Length() - 1` using Neumaier compensated summation.
+// Return `0.0` when `Values` is empty.
+public function SumNeumaier(Values: array of float64): float64;
+begin
+  return Summation.SumNeumaier(Values);
+end function;
+
+// Compute the natural logarithm of the gamma function for strictly positive `Value`.
+// Return `NumericsError.DomainError(Value)` when `Value <= 0.0`.
+public function CheckedLogGamma(Value: float64): result of (float64, NumericsError);
+begin
+  return Summation.CheckedLogGamma(Value);
+end function;
+
+// Find a root of a continuous scalar function `Func` bracketed on `[Lower, Upper]` by bisection.
+// Return the root estimate, final bracket half-width, evaluation count, and termination reason, or a `NumericsError`.
+public function BisectRoot(
+  Lower: float64;
+  Upper: float64;
+  Tol: Tolerances;
+  MaxEvaluations: int64;
+  Func: function(X: float64): result of (float64, string)
+): result of (ScalarResult, NumericsError);
+ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  return Calculus.BisectRoot(Lower, Upper, Tol, MaxEvaluations, Func);
+end function;
+
+// Approximate the first derivative of `Func` at `Point` using centered finite differences at `Step` and `Step / 2`.
+// Return the derivative estimate and error bound after 4 evaluations, or a `NumericsError`.
+public function CenteredDerivative(
+  Point: float64;
+  Step: float64;
+  Func: function(X: float64): result of (float64, string)
+): result of (ScalarResult, NumericsError);
+ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0) and (Output.Unwrap().Evaluations = 4));
+begin
+  return Calculus.CenteredDerivative(Point, Step, Func);
+end function;
+
+// Approximate the definite integral of `Func` from `Lower` to `Upper` using adaptive Simpson quadrature.
+// Return the integral estimate, error estimate, evaluation count, and termination reason, or a `NumericsError`.
+public function IntegrateAdaptiveSimpson(
+  Lower: float64;
+  Upper: float64;
+  Tol: Tolerances;
+  MaxEvaluations: int64;
+  Func: function(X: float64): result of (float64, string)
+): result of (ScalarResult, NumericsError);
+ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0)
+  and (Output.Unwrap().Evaluations >= 0)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  return Calculus.IntegrateAdaptiveSimpson(Lower, Upper, Tol, MaxEvaluations, Func);
+end function;
+
+// Minimize a scalar unimodal `Objective` over the closed interval `[Lower, Upper]` using golden-section search.
+// Return the best point, its objective value, final bracket half-width, evaluation count, and termination reason, or a `NumericsError`.
+public function MinimizeGoldenSection(
+  Lower: float64;
+  Upper: float64;
+  Tol: Tolerances;
+  MaxEvaluations: int64;
+  Objective: function(X: float64): result of (float64, string)
+): result of (MinimumResult, NumericsError);
+ensures (Output: result of (MinimumResult, NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().Point >= Lower)
+  and (Output.Unwrap().Point <= Upper)
+  and (Output.Unwrap().BracketError >= 0.0)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  return Optimize.MinimizeGoldenSection(Lower, Upper, Tol, MaxEvaluations, Objective);
+end function;
+
+// Solve a square nonlinear system `F(X) = 0` from `InitialGuess` using damped Newton iteration with a supplied `JacobianFn`.
+// Return the final point, residual vector, residual infinity norm, iteration and evaluation counts, and termination reason, or a `NumericsError`.
+public function SolveNonlinearNewton(
+  InitialGuess: Dense.Vector;
+  Options: NewtonOptions;
+  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
+  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string)
+): result of (NonlinearResult, NumericsError);
+ensures (Output: result of (NonlinearResult, NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().Point.Length() = InitialGuess.Length())
+  and (Output.Unwrap().Residual.Length() = InitialGuess.Length())
+  and (Output.Unwrap().ResidualNorm >= 0.0)
+  and (Output.Unwrap().Iterations >= 0)
+  and (Output.Unwrap().Iterations <= Options.MaxIterations)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= Options.MaxEvaluations));
+begin
+  return Optimize.SolveNonlinearNewton(InitialGuess, Options, ResidualFn, JacobianFn);
+end function;
+
+end unit;
+

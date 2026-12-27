@@ -1,0 +1,755 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchMathDense;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const LuResidualLimit: float64 := 1.0e-13;
+const CholeskyResidualLimit: float64 := 1.0e-13;
+const QrResidualLimit: float64 := 1.0e-12;
+const ChecksumMod: int64 := 1000000007;
+
+// Summary returned by each benchmark tier with its checksum contribution and worst observed residuals.
+type TierSummary = record
+  // Deterministic checksum contribution for the tier.
+  Checksum: int64;
+  // Largest scaled LU residual observed during verification.
+  MaxLuResidual: float64;
+  // Largest scaled QR normal-equation residual observed during verification.
+  MaxQrResidual: float64;
+  // Largest scaled Cholesky residual observed during verification.
+  MaxCholeskyResidual: float64;
+end record;
+
+function MaxFloat(Left: float64; Right: float64): float64;
+begin
+  if Left >= Right then
+    return Left;
+  end if;
+
+  return Right;
+end function;
+
+function AddChecksum(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  const Term: int64 := Rounded mod ChecksumMod;
+  return (Base + Term + ChecksumMod) mod ChecksumMod;
+end function;
+
+procedure ReportPhase(Name: string; Iters: int64; ElapsedNs: uint64; Detail: boolean);
+requires Iters > 0;
+begin
+  if Detail then
+    const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
+    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+  end if;
+end procedure;
+
+procedure ReportResidual(Name: string; Value: float64; Detail: boolean);
+begin
+  if Detail then
+    const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+    Console.WriteLn($"residual={Name} max={Formatted}");
+  end if;
+end procedure;
+
+function SwapMatrixEntry(Row: int64; Col: int64; Dim: int64): float64;
+requires (Row >= 0) and (Col >= 0) and (Dim > 0) and (Row < Dim) and (Col < Dim);
+begin
+  const SourceRow: int64 := (Row + 1) mod Dim;
+  if SourceRow = Col then
+    return 4.0 + 0.5 * (cast (SourceRow mod 7) as float64);
+  end if;
+
+  const Raw: int64 := ((SourceRow * 13 + Col * 7 + 5) mod 17) - 8;
+  const Signed: int64 := if Raw >= 0 then
+    Raw + 1
+  else
+    Raw
+  end if;
+
+  const Scale: float64 := 1.0 / (cast (Dim + 4) as float64);
+  return (cast Signed as float64) * 0.2 * Scale;
+end function;
+
+function GeneralMatrixEntry(Row: int64; Col: int64; Dim: int64): float64;
+requires (Row >= 0) and (Col >= 0) and (Dim > 0) and (Row < Dim) and (Col < Dim);
+begin
+  const Raw: int64 := ((Row * 11 + Col * 17 + 3) mod 23) - 11;
+  const Signed: int64 := if Raw >= 0 then
+    Raw + 1
+  else
+    Raw
+  end if;
+
+  const Offset: int64 := ((Row - Col + Dim) mod 3) - 1;
+  return (cast Signed as float64) * 0.125 + (cast Offset as float64) * 0.03125;
+end function;
+
+function SpdFactorEntry(Row: int64; Col: int64): float64;
+requires (Row >= 0) and (Col >= 0);
+begin
+  const Raw: int64 := ((Row * 7 + Col * 13 + 1) mod 19) - 9;
+  const Signed: int64 := if Raw >= 0 then
+    Raw + 1
+  else
+    Raw
+  end if;
+
+  return (cast Signed as float64) * 0.125;
+end function;
+
+function TallMatrixEntry(Row: int64; Col: int64; Cols: int64): float64;
+requires (Row >= 0) and (Col >= 0) and (Cols > 0) and (Col < Cols);
+begin
+  const Raw: int64 := ((Row * 19 + Col * 11 + 7) mod 23) - 11;
+  const Signed: int64 := if Raw >= 0 then
+    Raw + 1
+  else
+    Raw
+  end if;
+
+  const Base: float64 := (cast Signed as float64) / (cast (Cols * 12) as float64);
+  if (Row mod Cols) = Col then
+    return Base + 1.5 + 0.125 * (cast (Col mod 5) as float64);
+  end if;
+
+  return Base;
+end function;
+
+function MakeVector(Length: int64; Seed: int64): Dense.Vector;
+requires Length > 0;
+ensures (Result: Dense.Vector): Result.Length() = Length;
+begin
+  return Dense.Vector.Generate(
+    Length,
+    function(I: int64): float64 begin
+      const Raw: int64 := ((I * 17 + Seed * 31 + 5) mod 29) - 14;
+      const Signed: int64 := if Raw >= 0 then
+        Raw + 1
+      else
+        Raw
+      end if;
+
+      return (cast Signed as float64) * 0.125;
+    end function
+  ).Unwrap();
+end function;
+
+function MakeSwapMatrix(Dim: int64): Dense.Matrix;
+requires Dim > 0;
+ensures (Result: Dense.Matrix): (Result.Rows() = Dim) and (Result.Columns() = Dim);
+begin
+  return Dense.Matrix.Generate(
+    Dim,
+    Dim,
+    function(R: int64; C: int64): float64 begin
+      return SwapMatrixEntry(R, C, Dim);
+    end function
+  ).Unwrap();
+end function;
+
+function MakeGeneralMatrix(Dim: int64): Dense.Matrix;
+requires Dim > 0;
+ensures (Result: Dense.Matrix): (Result.Rows() = Dim) and (Result.Columns() = Dim);
+begin
+  var Data: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+  for R: int64 := 0 to Dim - 1 do
+    const RowBase: int64 := R * Dim;
+    for C: int64 := 0 to Dim - 1 do
+      Data[RowBase + C] := GeneralMatrixEntry(R, C, Dim);
+    end for;
+  end for;
+
+  return Dense.Matrix.FromRowMajor(Dim, Dim, Data).Unwrap();
+end function;
+
+function MakeSpdMatrix(Dim: int64; ScaleByDim: boolean; DiagShift: float64): Dense.Matrix;
+requires (Dim > 0) and (DiagShift > 0.0);
+ensures (Result: Dense.Matrix): (Result.Rows() = Dim) and (Result.Columns() = Dim);
+begin
+  const Factor: Dense.Matrix := Dense.Matrix.Generate(
+    Dim,
+    Dim,
+    function(R: int64; C: int64): float64 begin
+      return SpdFactorEntry(R, C);
+    end function
+  ).Unwrap();
+
+  const Gram: Dense.Matrix := Dense.Multiply(Factor.Transpose(), Factor).Unwrap();
+  const InvScale: float64 := if ScaleByDim then
+    1.0 / (cast Dim as float64)
+  else
+    1.0
+  end if;
+
+  var Data: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+  for R: int64 := 0 to Dim - 1 do
+    const RowBase: int64 := R * Dim;
+    for C: int64 := 0 to R - 1 do
+      const SymVal: float64 := 0.5 * (Gram.Get(R, C) + Gram.Get(C, R)) * InvScale;
+      Data[RowBase + C] := SymVal;
+      Data[C * Dim + R] := SymVal;
+    end for;
+
+    Data[RowBase + R] := Gram.Get(R, R) * InvScale + DiagShift;
+  end for;
+
+  return Dense.Matrix.FromRowMajor(Dim, Dim, Data).Unwrap();
+end function;
+
+function MakeTallMatrix(Rows: int64; Cols: int64): Dense.Matrix;
+requires (Rows >= Cols) and (Cols > 0);
+ensures (Result: Dense.Matrix): (Result.Rows() = Rows) and (Result.Columns() = Cols);
+begin
+  return Dense.Matrix.Generate(
+    Rows,
+    Cols,
+    function(R: int64; C: int64): float64 begin
+      return TallMatrixEntry(R, C, Cols);
+    end function
+  ).Unwrap();
+end function;
+
+function MakeRhsMatrix4(
+  C0: Dense.Vector;
+  C1: Dense.Vector;
+  C2: Dense.Vector;
+  C3: Dense.Vector
+): Dense.Matrix;
+requires (C0.Length() > 0)
+  and (C0.Length() = C1.Length())
+  and (C0.Length() = C2.Length())
+  and (C0.Length() = C3.Length());
+ensures (Result: Dense.Matrix): (Result.Rows() = C0.Length()) and (Result.Columns() = 4);
+begin
+  const Rows: int64 := C0.Length();
+  var Data: array of float64 := array.CreateFilled(Rows * 4, 0.0);
+  for R: int64 := 0 to Rows - 1 do
+    const Base: int64 := R * 4;
+    Data[Base] := C0.Get(R);
+    Data[Base + 1] := C1.Get(R);
+    Data[Base + 2] := C2.Get(R);
+    Data[Base + 3] := C3.Get(R);
+  end for;
+
+  return Dense.Matrix.FromRowMajor(Rows, 4, Data).Unwrap();
+end function;
+
+function QrNormalResidual(
+  Tall: Dense.Matrix;
+  Candidate: Dense.Vector;
+  RightHandSide: Dense.Vector
+): float64;
+requires (Tall.Rows() >= Tall.Columns())
+  and (Tall.Columns() = Candidate.Length())
+  and (Tall.Rows() = RightHandSide.Length());
+ensures (Result: float64): Result >= 0.0;
+begin
+  const ResVec: Dense.Vector := Dense.Residual(Tall, Candidate, RightHandSide).Unwrap();
+  const NormalVec: Dense.Vector := Dense.MultiplyTransposeVector(Tall, ResVec).Unwrap();
+  const Num: float64 := Dense.VectorNormInfinity(NormalVec);
+  const NormA: float64 := Dense.MatrixNormInfinity(Tall);
+  const NormX: float64 := Dense.VectorNormInfinity(Candidate);
+  const NormB: float64 := Dense.VectorNormInfinity(RightHandSide);
+  const NormA128: float128 := cast NormA as float128;
+  const Denom128: float128 := NormA128 * NormA128 * (cast NormX as float128) +
+    NormA128 * (cast NormB as float128);
+  if Denom128 = 0.0 then
+    return Num;
+  end if;
+
+  return cast ((cast Num as float128) / Denom128) as float64;
+end function;
+
+function VectorTrace(Item: Dense.Vector): float64;
+begin
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Item.Length() - 1 do
+    const Weight: float64 := cast (((I mod 7) + 1)) as float64;
+    Total := Total + Item.Get(I) * Weight * 0.125;
+  end for;
+
+  return Total;
+end function;
+
+function MatrixTrace(Item: Dense.Matrix): float64;
+begin
+  const Limit: int64 := if Item.Rows() < Item.Columns() then
+    Item.Rows()
+  else
+    Item.Columns()
+  end if;
+
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Limit - 1 do
+    Total := Total + Item.Get(I, I);
+  end for;
+
+  if (Item.Rows() > 1) and (Item.Columns() > 1) then
+    Total := Total + Item.Get(0, Item.Columns() - 1) + Item.Get(Item.Rows() - 1, 0);
+  end if;
+
+  return Total;
+end function;
+
+function RunSmallWorkload(Quick: boolean; Detail: boolean): TierSummary;
+begin
+  const Dim: int64 := 8;
+  const Repeats: int64 := if Quick then
+    256
+  else
+    2048
+  end if;
+
+  // Prepare small deterministic inputs outside timed regions.
+  const BaseA: Dense.Matrix := MakeSwapMatrix(Dim);
+  const BaseB: Dense.Matrix := MakeGeneralMatrix(Dim);
+  const Spd: Dense.Matrix := MakeSpdMatrix(Dim, false, cast Dim as float64);
+  const Tall: Dense.Matrix := MakeTallMatrix(Dim * 2, Dim);
+  const Rhs1: Dense.Vector := MakeVector(Dim, 1);
+  const Rhs2: Dense.Vector := MakeVector(Dim, 2);
+  const TallRhs: Dense.Vector := MakeVector(Dim * 2, 3);
+  const SpdRhs: Dense.Vector := MakeVector(Dim, 4);
+
+  var ConstructAcc: float64 := 0.0;
+  var LastA: Dense.Matrix := BaseA;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastA := Dense.Matrix.Generate(
+      Dim,
+      Dim,
+      function(R: int64; C: int64): float64 begin
+        return SwapMatrixEntry(R, C, Dim);
+      end function
+    ).Unwrap();
+    ConstructAcc := ConstructAcc + LastA.Get(Iter mod Dim, (Iter + 3) mod Dim);
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_construct', Repeats, T1 - T0, Detail);
+
+  var TransposeAcc: float64 := 0.0;
+  var LastAt: Dense.Matrix := BaseA;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastAt := BaseA.Transpose();
+    TransposeAcc := TransposeAcc + LastAt.Get((Iter + 1) mod Dim, Iter mod Dim);
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_transpose', Repeats, T3 - T2, Detail);
+
+  var MatMulAcc: float64 := 0.0;
+  var LastProd: Dense.Matrix := BaseA;
+  const T4: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastProd := Dense.Multiply(BaseA, BaseB).Unwrap();
+    MatMulAcc := MatMulAcc + LastProd.Get(Iter mod Dim, (Iter + 2) mod Dim);
+  end for;
+  const T5: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_matmul', Repeats, T5 - T4, Detail);
+
+  var LuFactorAcc: float64 := 0.0;
+  var LuFactorOpt: option of Dense.LuFactorization := None;
+  const T6: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    const CurLu: Dense.LuFactorization := Dense.FactorLu(BaseA).Unwrap();
+    LuFactorAcc := LuFactorAcc + CurLu.PivotRatio();
+    LuFactorOpt := Some(CurLu);
+  end for;
+  const T7: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_lu_factor', Repeats, T7 - T6, Detail);
+
+  const LuFactor: Dense.LuFactorization := LuFactorOpt.Unwrap();
+
+  var LuSolveAcc: float64 := 0.0;
+  var Sol1: Dense.Vector := Rhs1;
+  var Sol2: Dense.Vector := Rhs2;
+  const T8: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    Sol1 := LuFactor.Solve(Rhs1).Unwrap();
+    Sol2 := LuFactor.Solve(Rhs2).Unwrap();
+    LuSolveAcc := LuSolveAcc + Sol1.Get(Iter mod Dim) + Sol2.Get((Iter + 1) mod Dim);
+  end for;
+  const T9: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_lu_solve', Repeats, T9 - T8, Detail);
+
+  var QrAcc: float64 := 0.0;
+  var QrSol: Dense.Vector := Rhs1;
+  const T10: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    QrSol := Dense.SolveLeastSquaresQr(Tall, TallRhs).Unwrap();
+    QrAcc := QrAcc + QrSol.Get(Iter mod Dim);
+  end for;
+  const T11: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_qr', Repeats, T11 - T10, Detail);
+
+  var CholAcc: float64 := 0.0;
+  var CholSol: Dense.Vector := Rhs1;
+  const T12: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    CholSol := Dense.SolveCholesky(Spd, SpdRhs).Unwrap();
+    CholAcc := CholAcc + CholSol.Get(Iter mod Dim);
+  end for;
+  const T13: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('small_cholesky', Repeats, T13 - T12, Detail);
+
+  // Verify numerical accuracy outside timed regions.
+  if LuFactor.RowExchangeCount() = 0 then
+    panic('small LU did not perform any row exchange');
+  end if;
+
+  if Math.Abs(LastAt.Get(2, 5) - BaseA.Get(5, 2)) > 0.0 then
+    panic('small transpose entry mismatch');
+  end if;
+
+  const LuRes1: float64 := Dense.ScaledResidualInfinityNorm(BaseA, Sol1, Rhs1).Unwrap();
+  const LuRes2: float64 := Dense.ScaledResidualInfinityNorm(BaseA, Sol2, Rhs2).Unwrap();
+  const MaxLuRes: float64 := MaxFloat(LuRes1, LuRes2);
+  if MaxLuRes > LuResidualLimit then
+    panic($"small LU scaled residual exceeded limit: {MaxLuRes}");
+  end if;
+
+  const QrRes: float64 := QrNormalResidual(Tall, QrSol, TallRhs);
+  if QrRes > QrResidualLimit then
+    panic($"small QR normal residual exceeded limit: {QrRes}");
+  end if;
+
+  const CholRes: float64 := Dense.ScaledResidualInfinityNorm(Spd, CholSol, SpdRhs).Unwrap();
+  if CholRes > CholeskyResidualLimit then
+    panic($"small Cholesky scaled residual exceeded limit: {CholRes}");
+  end if;
+
+  ReportResidual('small_lu', MaxLuRes, Detail);
+  ReportResidual('small_qr', QrRes, Detail);
+  ReportResidual('small_cholesky', CholRes, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksum(Check, MatrixTrace(LastA) + MatrixTrace(LastAt), 1000.0);
+  Check := AddChecksum(Check, MatrixTrace(LastProd), 1000.0);
+  Check := AddChecksum(Check, VectorTrace(Sol1) + VectorTrace(Sol2), 1000.0);
+  Check := AddChecksum(Check, VectorTrace(QrSol) + VectorTrace(CholSol), 1000.0);
+  Check := AddChecksum(
+    Check,
+    (ConstructAcc + TransposeAcc + MatMulAcc + LuFactorAcc + LuSolveAcc + QrAcc + CholAcc) /
+    (cast Repeats as float64),
+    100.0
+  );
+
+  return TierSummary(
+    Checksum := Check,
+    MaxLuResidual := MaxLuRes,
+    MaxQrResidual := QrRes,
+    MaxCholeskyResidual := CholRes
+  );
+end function;
+
+function RunLargeWorkload(Quick: boolean; Detail: boolean): TierSummary;
+begin
+  const Dim: int64 := if Quick then
+    64
+  else
+    256
+  end if;
+
+  const TallRows: int64 := Dim * 2;
+  const TallCols: int64 := if Quick then
+    16
+  else
+    32
+  end if;
+
+  const ConstructIters: int64 := if Quick then
+    2
+  else
+    8
+  end if;
+
+  const TransposeIters: int64 := if Quick then
+    4
+  else
+    16
+  end if;
+
+  const VecIters: int64 := if Quick then
+    8
+  else
+    64
+  end if;
+
+  const MatVecIters: int64 := if Quick then
+    8
+  else
+    64
+  end if;
+
+  const MatMulIters: int64 := if Quick then
+    1
+  else
+    4
+  end if;
+
+  const LuFactorIters: int64 := if Quick then
+    1
+  else
+    4
+  end if;
+
+  const LuSolveIters: int64 := if Quick then
+    4
+  else
+    16
+  end if;
+
+  const QrIters: int64 := if Quick then
+    4
+  else
+    16
+  end if;
+
+  const CholIters: int64 := if Quick then
+    1
+  else
+    4
+  end if;
+
+  // Prepare deterministic well-conditioned large inputs outside timed regions.
+  const BaseA: Dense.Matrix := MakeSwapMatrix(Dim);
+  const BaseB: Dense.Matrix := MakeGeneralMatrix(Dim);
+  const Spd: Dense.Matrix := MakeSpdMatrix(Dim, true, 4.0);
+  const Tall: Dense.Matrix := MakeTallMatrix(TallRows, TallCols);
+  const VecX: Dense.Vector := MakeVector(Dim, 11);
+  const LongX: Dense.Vector := MakeVector(Dim * Dim, 13);
+  const LongY: Dense.Vector := MakeVector(Dim * Dim, 17);
+  const Rhs1: Dense.Vector := MakeVector(Dim, 19);
+  const Rhs2: Dense.Vector := MakeVector(Dim, 23);
+  const Rhs3: Dense.Vector := MakeVector(Dim, 29);
+  const Rhs4: Dense.Vector := MakeVector(Dim, 31);
+  const RhsMat4: Dense.Matrix := MakeRhsMatrix4(Rhs1, Rhs2, Rhs3, Rhs4);
+  const TallRhs: Dense.Vector := MakeVector(TallRows, 37);
+  const SpdRhs: Dense.Vector := MakeVector(Dim, 41);
+
+  var ConstructAcc: float64 := 0.0;
+  var LastA: Dense.Matrix := BaseA;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to ConstructIters - 1 do
+    LastA := Dense.Matrix.Generate(
+      Dim,
+      Dim,
+      function(R: int64; C: int64): float64 begin
+        return SwapMatrixEntry(R, C, Dim);
+      end function
+    ).Unwrap();
+    ConstructAcc := ConstructAcc + LastA.Get(Iter mod Dim, (Iter + 7) mod Dim);
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_construct', ConstructIters, T1 - T0, Detail);
+
+  var TransposeAcc: float64 := 0.0;
+  var LastAt: Dense.Matrix := BaseA;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to TransposeIters - 1 do
+    LastAt := BaseA.Transpose();
+    TransposeAcc := TransposeAcc + LastAt.Get((Iter + 5) mod Dim, Iter mod Dim);
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_transpose', TransposeIters, T3 - T2, Detail);
+
+  var VecAcc: float64 := 0.0;
+  var LastAxpy: Dense.Vector := LongY;
+  const T4: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to VecIters - 1 do
+    const Alpha: float64 := 0.25 + 0.0625 * (cast (Iter mod 5) as float64);
+    LastAxpy := Dense.VectorAxpy(Alpha, LongX, LongY).Unwrap();
+    const DotVal: float64 := Dense.Dot(LastAxpy, LongX).Unwrap();
+    VecAcc := VecAcc + DotVal / (cast (Dim * Dim) as float64);
+  end for;
+  const T5: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_vec_axpy_dot', VecIters, T5 - T4, Detail);
+
+  var MatVecAcc: float64 := 0.0;
+  var LastMv: Dense.Vector := VecX;
+  var LastMtv: Dense.Vector := VecX;
+  const T6: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to MatVecIters - 1 do
+    LastMv := Dense.MultiplyVector(BaseA, VecX).Unwrap();
+    LastMtv := Dense.MultiplyTransposeVector(BaseA, VecX).Unwrap();
+    MatVecAcc := MatVecAcc + LastMv.Get(Iter mod Dim) + LastMtv.Get((Iter + 3) mod Dim);
+  end for;
+  const T7: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_matvec', MatVecIters, T7 - T6, Detail);
+
+  var MatMulAcc: float64 := 0.0;
+  var LastProd: Dense.Matrix := BaseA;
+  const T8: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to MatMulIters - 1 do
+    LastProd := Dense.Multiply(BaseA, BaseB).Unwrap();
+    MatMulAcc := MatMulAcc + LastProd.Get(Iter mod Dim, (Iter + 11) mod Dim);
+  end for;
+  const T9: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_matmul', MatMulIters, T9 - T8, Detail);
+
+  var LuFactorAcc: float64 := 0.0;
+  var LuFactorOpt: option of Dense.LuFactorization := None;
+  const T10: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to LuFactorIters - 1 do
+    const CurLu: Dense.LuFactorization := Dense.FactorLu(BaseA).Unwrap();
+    LuFactorAcc := LuFactorAcc + CurLu.PivotRatio();
+    LuFactorOpt := Some(CurLu);
+  end for;
+  const T11: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_lu_factor', LuFactorIters, T11 - T10, Detail);
+
+  const LuFactor: Dense.LuFactorization := LuFactorOpt.Unwrap();
+
+  var LuSolveAcc: float64 := 0.0;
+  var Sol1: Dense.Vector := Rhs1;
+  var Sol2: Dense.Vector := Rhs2;
+  var Sol3: Dense.Vector := Rhs3;
+  var Sol4: Dense.Vector := Rhs4;
+  var SolMat4: Dense.Matrix := RhsMat4;
+  const T12: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to LuSolveIters - 1 do
+    Sol1 := LuFactor.Solve(Rhs1).Unwrap();
+    Sol2 := LuFactor.Solve(Rhs2).Unwrap();
+    Sol3 := LuFactor.Solve(Rhs3).Unwrap();
+    Sol4 := LuFactor.Solve(Rhs4).Unwrap();
+    SolMat4 := LuFactor.SolveMatrix(RhsMat4).Unwrap();
+    const Idx: int64 := Iter mod Dim;
+    LuSolveAcc := LuSolveAcc + Sol1.Get(Idx) + Sol2.Get(Idx) + Sol3.Get(Idx) + Sol4.Get(Idx) +
+      SolMat4.Get(Idx, Iter mod 4);
+  end for;
+  const T13: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_lu_solve4', LuSolveIters, T13 - T12, Detail);
+
+  var QrAcc: float64 := 0.0;
+  var QrSol: Dense.Vector := MakeVector(TallCols, 1);
+  const T14: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to QrIters - 1 do
+    const QrFactor: Dense.QrFactorization := Dense.FactorQr(Tall).Unwrap();
+    QrSol := QrFactor.SolveLeastSquares(TallRhs).Unwrap();
+    QrAcc := QrAcc + QrSol.Get(Iter mod TallCols);
+  end for;
+  const T15: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_qr', QrIters, T15 - T14, Detail);
+
+  var CholAcc: float64 := 0.0;
+  var CholSol: Dense.Vector := SpdRhs;
+  const T16: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to CholIters - 1 do
+    const CholFactor: Dense.CholeskyFactorization := Dense.FactorCholesky(Spd).Unwrap();
+    CholSol := CholFactor.Solve(SpdRhs).Unwrap();
+    CholAcc := CholAcc + CholSol.Get(Iter mod Dim);
+  end for;
+  const T17: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('large_cholesky', CholIters, T17 - T16, Detail);
+
+  // Verify numerical accuracy outside timed regions.
+  if LuFactor.RowExchangeCount() = 0 then
+    panic('large LU did not perform any row exchange');
+  end if;
+
+  if Math.Abs(LastAt.Get(3, Dim - 2) - BaseA.Get(Dim - 2, 3)) > 0.0 then
+    panic('large transpose entry mismatch');
+  end if;
+
+  const AdjointLeft: float64 := Dense.Dot(Rhs1, LastMv).Unwrap();
+  const AdjointRight: float64 := Dense.Dot(
+    Dense.MultiplyTransposeVector(BaseA, Rhs1).Unwrap(),
+    VecX
+  ).Unwrap();
+  if Math.Abs(AdjointLeft - AdjointRight) > 1.0e-10 * (Math.Abs(AdjointLeft) + 1.0) then
+    panic('large matvec adjoint identity mismatch');
+  end if;
+
+  var MaxLuRes: float64 := Dense.ScaledResidualInfinityNorm(BaseA, Sol1, Rhs1).Unwrap();
+  MaxLuRes := MaxFloat(MaxLuRes, Dense.ScaledResidualInfinityNorm(BaseA, Sol2, Rhs2).Unwrap());
+  MaxLuRes := MaxFloat(MaxLuRes, Dense.ScaledResidualInfinityNorm(BaseA, Sol3, Rhs3).Unwrap());
+  MaxLuRes := MaxFloat(MaxLuRes, Dense.ScaledResidualInfinityNorm(BaseA, Sol4, Rhs4).Unwrap());
+  for Col: int64 := 0 to 3 do
+    const ColRes: float64 := Dense.ScaledResidualInfinityNorm(
+      BaseA,
+      SolMat4.Column(Col),
+      RhsMat4.Column(Col)
+    ).Unwrap();
+    MaxLuRes := MaxFloat(MaxLuRes, ColRes);
+  end for;
+
+  if MaxLuRes > LuResidualLimit then
+    panic($"large LU scaled residual exceeded limit: {MaxLuRes}");
+  end if;
+
+  const QrRes: float64 := QrNormalResidual(Tall, QrSol, TallRhs);
+  if QrRes > QrResidualLimit then
+    panic($"large QR normal residual exceeded limit: {QrRes}");
+  end if;
+
+  const CholRes: float64 := Dense.ScaledResidualInfinityNorm(Spd, CholSol, SpdRhs).Unwrap();
+  if CholRes > CholeskyResidualLimit then
+    panic($"large Cholesky scaled residual exceeded limit: {CholRes}");
+  end if;
+
+  ReportResidual('large_lu', MaxLuRes, Detail);
+  ReportResidual('large_qr', QrRes, Detail);
+  ReportResidual('large_cholesky', CholRes, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksum(Check, MatrixTrace(LastA) + MatrixTrace(LastAt), 1000.0);
+  Check := AddChecksum(Check, VectorTrace(LastMv) + VectorTrace(LastMtv), 1000.0);
+  Check := AddChecksum(Check, MatrixTrace(LastProd), 1000.0);
+  Check := AddChecksum(
+    Check,
+    VectorTrace(Sol1) + VectorTrace(Sol2) + VectorTrace(Sol3) + VectorTrace(Sol4),
+    1000.0
+  );
+  Check := AddChecksum(
+    Check,
+    VectorTrace(SolMat4.Column(0)) + VectorTrace(SolMat4.Column(3)),
+    1000.0
+  );
+  Check := AddChecksum(Check, VectorTrace(QrSol) + VectorTrace(CholSol), 1000.0);
+  Check := AddChecksum(Check, VecAcc / (cast VecIters as float64), 1000.0);
+  Check := AddChecksum(Check, LastAxpy.Get(0) + LastAxpy.Get(Dim * Dim - 1), 1000.0);
+  Check := AddChecksum(
+    Check,
+    ConstructAcc + TransposeAcc + MatVecAcc + MatMulAcc + LuFactorAcc + LuSolveAcc + QrAcc +
+    CholAcc,
+    100.0
+  );
+
+  return TierSummary(
+    Checksum := Check,
+    MaxLuResidual := MaxLuRes,
+    MaxQrResidual := QrRes,
+    MaxCholeskyResidual := CholRes
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  const Small: TierSummary := RunSmallWorkload(Quick, Detail);
+  const Large: TierSummary := RunLargeWorkload(Quick, Detail);
+
+  if Detail then
+    ReportResidual('overall_lu', MaxFloat(Small.MaxLuResidual, Large.MaxLuResidual), true);
+    ReportResidual('overall_qr', MaxFloat(Small.MaxQrResidual, Large.MaxQrResidual), true);
+    ReportResidual(
+      'overall_cholesky',
+      MaxFloat(Small.MaxCholeskyResidual, Large.MaxCholeskyResidual),
+      true
+    );
+  end if;
+
+  const Check: int64 := (Small.Checksum + Large.Checksum) mod ChecksumMod;
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

@@ -1,0 +1,353 @@
+// [Documentation](../../../../../docs/pascal/std/math/statistics.md#source)
+
+unit Std.Math.Statistics.Uncertainty;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Statistics.Model as Model;
+
+// Verify that symmetric `Dim`-by-`Dim` row-major buffer `Sym` is positive semidefinite
+// via complete-diagonal pivoting Cholesky elimination within `SemidefiniteTolerance * MaxEntry`.
+function CheckPositiveSemidefinite(
+  Sym: array of float64;
+  Dim: int64;
+  MaxEntry: float64;
+  SemidefiniteTolerance: float64
+): result of (boolean, Model.StatsError);
+requires (Dim > 0) and (Sym.Length() = Dim * Dim) and (MaxEntry >= 0.0)
+  and (SemidefiniteTolerance >= 0.0);
+begin
+  if MaxEntry = 0.0 then
+    return Ok(true);
+  end if;
+
+  const PsdTol: float64 := SemidefiniteTolerance * MaxEntry;
+  var Work: array of float64 := Sym;
+  for K: int64 := 0 to Dim - 1 do
+    var Pivot: int64 := K;
+    var BestDiag: float64 := Work[K * Dim + K];
+    for P: int64 := K + 1 to Dim - 1 do
+      const CandidateDiag: float64 := Work[P * Dim + P];
+      if CandidateDiag > BestDiag then
+        Pivot := P;
+        BestDiag := CandidateDiag;
+      end if;
+    end for;
+
+    if BestDiag < -PsdTol then
+      return Error(Model.StatsError.NotPositiveSemidefinite(K));
+    end if;
+
+    if BestDiag <= PsdTol then
+      for I: int64 := K to Dim - 1 do
+        const RowBase: int64 := I * Dim;
+        for J: int64 := K to Dim - 1 do
+          if Math.Abs(Work[RowBase + J]) > PsdTol then
+            return Error(Model.StatsError.NotPositiveSemidefinite(K));
+          end if;
+        end for;
+      end for;
+
+      return Ok(true);
+    end if;
+
+    if Pivot <> K then
+      for Col: int64 := K to Dim - 1 do
+        const TmpRow: float64 := Work[K * Dim + Col];
+        Work[K * Dim + Col] := Work[Pivot * Dim + Col];
+        Work[Pivot * Dim + Col] := TmpRow;
+      end for;
+
+      for Row: int64 := K to Dim - 1 do
+        const TmpCol: float64 := Work[Row * Dim + K];
+        Work[Row * Dim + K] := Work[Row * Dim + Pivot];
+        Work[Row * Dim + Pivot] := TmpCol;
+      end for;
+    end if;
+
+    for I: int64 := K + 1 to Dim - 1 do
+      const RowI: int64 := I * Dim;
+      const Scale: float64 := Work[RowI + K] / BestDiag;
+      for J: int64 := I to Dim - 1 do
+        const Updated: float64 := Work[RowI + J] - Scale * Work[J * Dim + K];
+        Work[RowI + J] := Updated;
+        Work[J * Dim + I] := Updated;
+      end for;
+    end for;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Construct a diagonal covariance matrix from nonnegative `StandardUncertainties`,
+// making the independence assumption explicit.
+// Return `EmptyInput` if empty or `InvalidBound(0.0, U)` if any uncertainty is negative.
+public function IndependentCovariance(
+  StandardUncertainties: array of float64
+): result of (Dense.Matrix, Model.StatsError);
+ensures (Output: result of (Dense.Matrix, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
+  and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
+begin
+  const N: int64 := StandardUncertainties.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  for I: int64 := 0 to N - 1 do
+    const U: float64 := StandardUncertainties[I];
+    if U < 0.0 then
+      return Error(Model.StatsError.InvalidBound(0.0, U));
+    end if;
+  end for;
+
+  var Data: array of float64 := array.CreateFilled(N * N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    const U: float64 := StandardUncertainties[I];
+    Data[I * N + I] := U * U;
+  end for;
+
+  return Ok(Dense.Matrix.FromRowMajor(N, N, Data).Unwrap());
+end function;
+
+// Build a validated positive-semidefinite covariance matrix `C[i, j] = u_i * u_j * r_ij`
+// from nonnegative `StandardUncertainties` and a symmetric unit-diagonal `CorrelationMatrix`.
+// Return `EmptyInput`, `InvalidBound`, `NotSquare`, `LengthMismatch`, `AsymmetricCovariance`,
+// or `NotPositiveSemidefinite` when validation fails.
+public function CovarianceFromCorrelations(
+  StandardUncertainties: array of float64;
+  CorrelationMatrix: Dense.Matrix;
+  SymmetryTolerance: float64;
+  SemidefiniteTolerance: float64
+): result of (Dense.Matrix, Model.StatsError);
+ensures (Output: result of (Dense.Matrix, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
+  and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
+begin
+  const N: int64 := StandardUncertainties.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  if SymmetryTolerance < 0.0 then
+    return Error(Model.StatsError.InvalidBound(0.0, SymmetryTolerance));
+  end if;
+
+  if SemidefiniteTolerance < 0.0 then
+    return Error(Model.StatsError.InvalidBound(0.0, SemidefiniteTolerance));
+  end if;
+
+  for I: int64 := 0 to N - 1 do
+    const U: float64 := StandardUncertainties[I];
+    if U < 0.0 then
+      return Error(Model.StatsError.InvalidBound(0.0, U));
+    end if;
+  end for;
+
+  if not CorrelationMatrix.IsSquare() then
+    return Error(Model.StatsError.NotSquare(CorrelationMatrix.Rows(), CorrelationMatrix.Columns()));
+  end if;
+
+  if CorrelationMatrix.Rows() <> N then
+    return Error(Model.StatsError.LengthMismatch(N, CorrelationMatrix.Rows()));
+  end if;
+
+  for I: int64 := 0 to N - 1 do
+    if StandardUncertainties[I] > 0.0 then
+      const Diag: float64 := CorrelationMatrix.Get(I, I);
+      if Math.Abs(Diag - 1.0) > SymmetryTolerance then
+        return Error(Model.StatsError.InvalidBound(1.0, Diag));
+      end if;
+    end if;
+  end for;
+
+  var Cov: array of float64 := array.CreateFilled(N * N, 0.0);
+  var MaxEntry: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const Ui: float64 := StandardUncertainties[I];
+    const RowI: int64 := I * N;
+    const DiagCov: float64 := Ui * Ui * CorrelationMatrix.Get(I, I);
+    Cov[RowI + I] := DiagCov;
+    const AbsDiag: float64 := Math.Abs(DiagCov);
+    if AbsDiag > MaxEntry then
+      MaxEntry := AbsDiag;
+    end if;
+
+    for J: int64 := 0 to I - 1 do
+      const Rij: float64 := CorrelationMatrix.Get(I, J);
+      const Rji: float64 := CorrelationMatrix.Get(J, I);
+      if Math.Abs(Rij - Rji) > SymmetryTolerance then
+        return Error(Model.StatsError.AsymmetricCovariance(I, J));
+      end if;
+
+      const SymR: float64 := if SymmetryTolerance = 0.0 then
+        Rij
+      else
+        0.5 * (Rij + Rji)
+      end if;
+
+      if Math.Abs(SymR) > 1.0 + SymmetryTolerance then
+        return Error(Model.StatsError.InvalidBound(1.0, Math.Abs(SymR)));
+      end if;
+
+      const CovEntry: float64 := Ui * StandardUncertainties[J] * SymR;
+      Cov[RowI + J] := CovEntry;
+      Cov[J * N + I] := CovEntry;
+      const AbsEntry: float64 := Math.Abs(CovEntry);
+      if AbsEntry > MaxEntry then
+        MaxEntry := AbsEntry;
+      end if;
+    end for;
+  end for;
+
+  discard try CheckPositiveSemidefinite(Cov, N, MaxEntry, SemidefiniteTolerance);
+  return Ok(Dense.Matrix.FromRowMajor(N, N, Cov).Unwrap());
+end function;
+
+// Propagate independent input uncertainties using the scaled Euclidean norm of `Sensitivities[i] * StandardUncertainties[i]`.
+// Return `LengthMismatch`, `EmptyInput`, or `InvalidBound(0.0, U)` if any uncertainty is negative.
+public function PropagateIndependentUncertainty(
+  Sensitivities: array of float64;
+  StandardUncertainties: array of float64
+): result of (Model.UncertaintyResult, Model.StatsError);
+ensures (Output: result of (Model.UncertaintyResult, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
+begin
+  if Sensitivities.Length() <> StandardUncertainties.Length() then
+    return Error(
+      Model.StatsError.LengthMismatch(Sensitivities.Length(), StandardUncertainties.Length())
+    );
+  end if;
+
+  const N: int64 := Sensitivities.Length();
+  if N = 0 then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  var MaxScale: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const U: float64 := StandardUncertainties[I];
+    if U < 0.0 then
+      return Error(Model.StatsError.InvalidBound(0.0, U));
+    end if;
+
+    const TermAbs: float64 := Math.Abs(Sensitivities[I] * U);
+    if TermAbs > MaxScale then
+      MaxScale := TermAbs;
+    end if;
+  end for;
+
+  if MaxScale = 0.0 then
+    return Ok(Model.UncertaintyResult(Variance := 0.0, StandardUncertainty := 0.0));
+  end if;
+
+  var SumSqAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    const Scaled: float64 := (Sensitivities[I] * StandardUncertainties[I]) / MaxScale;
+    SumSqAcc := SumSqAcc.Add(Scaled * Scaled);
+  end for;
+
+  const StdUncertainty: float64 := MaxScale * Math.Sqrt(SumSqAcc.Total());
+  return Ok(
+    Model.UncertaintyResult(
+      Variance := StdUncertainty * StdUncertainty,
+      StandardUncertainty := StdUncertainty
+    )
+  );
+end function;
+
+// Propagate correlated input uncertainty `s^T * Covariance * s` after validating symmetry
+// and positive semidefiniteness via pivoted Cholesky elimination.
+// Return `InvalidBound`, `NotSquare`, `EmptyInput`, `LengthMismatch`, `AsymmetricCovariance`,
+// or `NotPositiveSemidefinite` when validation fails.
+public function PropagateUncertainty(
+  Sensitivities: Dense.Vector;
+  Covariance: Dense.Matrix;
+  SymmetryTolerance: float64;
+  SemidefiniteTolerance: float64
+): result of (Model.UncertaintyResult, Model.StatsError);
+ensures (Output: result of (Model.UncertaintyResult, Model.StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
+begin
+  if SymmetryTolerance < 0.0 then
+    return Error(Model.StatsError.InvalidBound(0.0, SymmetryTolerance));
+  end if;
+
+  if SemidefiniteTolerance < 0.0 then
+    return Error(Model.StatsError.InvalidBound(0.0, SemidefiniteTolerance));
+  end if;
+
+  if not Covariance.IsSquare() then
+    return Error(Model.StatsError.NotSquare(Covariance.Rows(), Covariance.Columns()));
+  end if;
+
+  const N: int64 := Covariance.Rows();
+  if (N = 0) or (Sensitivities.Length() = 0) then
+    return Error(Model.StatsError.EmptyInput);
+  end if;
+
+  if Sensitivities.Length() <> N then
+    return Error(Model.StatsError.LengthMismatch(N, Sensitivities.Length()));
+  end if;
+
+  const MaxEntry: float64 := Dense.MatrixNormMaxAbs(Covariance);
+  const SymLimit: float64 := SymmetryTolerance * MaxEntry;
+  var Sym: array of float64 := array.CreateFilled(N * N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    const RowI: int64 := I * N;
+    Sym[RowI + I] := Covariance.Get(I, I);
+    for J: int64 := 0 to I - 1 do
+      const Cij: float64 := Covariance.Get(I, J);
+      const Cji: float64 := Covariance.Get(J, I);
+      if Math.Abs(Cij - Cji) > SymLimit then
+        return Error(Model.StatsError.AsymmetricCovariance(I, J));
+      end if;
+
+      const SymEntry: float64 := if SymmetryTolerance = 0.0 then
+        Cij
+      else
+        0.5 * (Cij + Cji)
+      end if;
+
+      Sym[RowI + J] := SymEntry;
+      Sym[J * N + I] := SymEntry;
+    end for;
+  end for;
+
+  discard try CheckPositiveSemidefinite(Sym, N, MaxEntry, SemidefiniteTolerance);
+
+  var VarAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  var AbsAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to N - 1 do
+    const Si: float64 := Sensitivities.Get(I);
+    const RowI: int64 := I * N;
+    for J: int64 := 0 to N - 1 do
+      const Term: float64 := Si * Sym[RowI + J] * Sensitivities.Get(J);
+      VarAcc := VarAcc.Add(Term);
+      AbsAcc := AbsAcc.Add(Math.Abs(Term));
+    end for;
+  end for;
+
+  const RawVar: float64 := VarAcc.Total();
+  const AbsTermSum: float64 := AbsAcc.Total();
+  if RawVar < -SemidefiniteTolerance * AbsTermSum then
+    return Error(Model.StatsError.NotPositiveSemidefinite(0));
+  end if;
+
+  const Variance: float64 := if RawVar < 0.0 then
+    0.0
+  else
+    RawVar
+  end if;
+
+  return Ok(
+    Model.UncertaintyResult(
+      Variance := Variance,
+      StandardUncertainty := Math.Sqrt(Variance)
+    )
+  );
+end function;
+
+end unit;
+

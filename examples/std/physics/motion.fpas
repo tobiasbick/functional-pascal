@@ -1,0 +1,224 @@
+// [Documentation](../../../docs/pascal/std/physics.md#source)
+
+program PhysicsMotionDemo;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Gravity as Gravity;
+uses Std.Physics.Mechanics as Mechanics;
+uses Std.Text.Format as Format;
+uses Std.Units as Units;
+uses Std.Units.Text as UnitText;
+uses Std.Units.Vectors as Vec;
+
+const ConstAccelMps2: float64 := 2.0;
+const EarthMassKg: float64 := 5.972e24;
+const OrbitRadiusM: float64 := 7.0e6;
+
+// State is [x, v] in canonical SI units (m, m/s).
+function ConstAccelDerivative(
+  T: float64;
+  State: array of float64
+): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([State[1], ConstAccelMps2]);
+end function;
+
+// State is [x, y, vx, vy] in canonical SI units (m, m/s) around a central mass at the origin.
+function OrbitDerivative(T: float64; State: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  const Origin: Vec.Position3 := Vec.Position3.Origin();
+  const SourceMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const BodyPos: Vec.Position3 := Vec.Position3.FromMeters(State[0], State[1], 0.0);
+  case Gravity.GravitationalAcceleration3D(Origin, SourceMass, BodyPos) of
+    when Ok(const Accel: Vec.Acceleration3):
+      return Ok(
+        [
+          State[2],
+          State[3],
+          Accel.X().ToMetersPerSecondSquared(),
+          Accel.Y().ToMetersPerSecondSquared()
+        ]
+      );
+    when Error(_):
+      return Error('singular gravitational separation');
+  end case;
+end function;
+
+// Convert continuous physical length to game-space pixels at an explicit scale boundary.
+function MetersToPixels(Value: Units.Length; PixelsPerMeter: float64): float64;
+requires PixelsPerMeter > 0.0;
+begin
+  return Value.ToMeters() * PixelsPerMeter;
+end function;
+
+// Convert physical duration to discrete game ticks at an explicit tick-rate boundary.
+function DurationToTicks(Elapsed: Units.Duration; TicksPerSecond: float64): float64;
+requires TicksPerSecond > 0.0;
+begin
+  return Units.DurationToSeconds(Elapsed) * TicksPerSecond;
+end function;
+
+begin
+  // 1. Constant-acceleration 1D motion: a = 2 m/s^2, t = 3 s from rest at the origin.
+  const StartPos: Units.Length := Units.Length.Zero();
+  const StartVel: Units.Speed := Units.Speed.Zero();
+  const Accel: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(ConstAccelMps2);
+  const Elapsed: Units.Duration := Units.DurationFromSeconds(3);
+  const ClosedPos: Units.Length := Mechanics.ConstantAccelerationPosition1D(
+    StartPos,
+    StartVel,
+    Accel,
+    Elapsed
+  ).Unwrap();
+  const ClosedVel: Units.Speed := Mechanics.ConstantAccelerationVelocity1D(
+    StartVel,
+    Accel,
+    Elapsed
+  ).Unwrap();
+
+  const LinearRk4: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    Units.DurationToSeconds(Elapsed),
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.25),
+    ConstAccelDerivative
+  ).Unwrap();
+  const LinearRk45: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    Units.DurationToSeconds(Elapsed),
+    [0.0, 0.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.5,
+      MinStep := 1.0e-6,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-12, 1.0e-12],
+      RelativeTolerance := 1.0e-10
+    ),
+    ConstAccelDerivative
+  ).Unwrap();
+  const Rk4PosErr: float64 := Math.Abs(LinearRk4.FinalState[0] - ClosedPos.ToMeters());
+  const Rk45PosErr: float64 := Math.Abs(LinearRk45.FinalState[0] - ClosedPos.ToMeters());
+
+  // 2. Circular Kepler orbit around Earth-mass body using Gravity and SolveRk4 / SolveRk45.
+  const CentralMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const OrbitRadius: Units.Length := Units.Length.FromMeters(OrbitRadiusM);
+  const OrbitSpeed: Units.Speed := Gravity.CircularOrbitSpeed(CentralMass, OrbitRadius).Unwrap();
+  const PeriodSec: float64 := (2.0 * Math.Pi * OrbitRadiusM) / OrbitSpeed.ToMetersPerSecond();
+  const InitialPos: Vec.Position3 := Vec.Position3.FromMeters(OrbitRadiusM, 0.0, 0.0);
+  const InitialVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    0.0,
+    OrbitSpeed.ToMetersPerSecond(),
+    0.0
+  );
+  const InitialEnergy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    InitialPos,
+    InitialVel
+  ).Unwrap();
+
+  const OrbitState0: array of float64 := [
+    OrbitRadiusM,
+    0.0,
+    0.0,
+    OrbitSpeed.ToMetersPerSecond()
+  ];
+  const OrbitRk4: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    PeriodSec,
+    OrbitState0,
+    Ode.FixedStepOptions(StepSize := PeriodSec / 256.0),
+    OrbitDerivative
+  ).Unwrap();
+  const OrbitRk45: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    PeriodSec,
+    OrbitState0,
+    Ode.AdaptiveOptions(
+      InitialStep := PeriodSec / 32.0,
+      MinStep := 1.0e-3,
+      MaxStep := PeriodSec / 8.0,
+      AbsoluteTolerances := [1.0e-3, 1.0e-3, 1.0e-6, 1.0e-6],
+      RelativeTolerance := 1.0e-10
+    ),
+    OrbitDerivative
+  ).Unwrap();
+
+  const Rk4EndPos: Vec.Position3 := Vec.Position3.FromMeters(
+    OrbitRk4.FinalState[0],
+    OrbitRk4.FinalState[1],
+    0.0
+  );
+  const Rk4EndVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    OrbitRk4.FinalState[2],
+    OrbitRk4.FinalState[3],
+    0.0
+  );
+  const Rk4Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    Rk4EndPos,
+    Rk4EndVel
+  ).Unwrap();
+  const Rk4OrbitErr: float64 := Rk4EndPos.Subtract(InitialPos).Magnitude().ToMeters();
+  const Rk4EnergyErr: float64 := Math.Abs((Rk4Energy - InitialEnergy) / InitialEnergy);
+
+  const Rk45EndPos: Vec.Position3 := Vec.Position3.FromMeters(
+    OrbitRk45.FinalState[0],
+    OrbitRk45.FinalState[1],
+    0.0
+  );
+  const Rk45EndVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    OrbitRk45.FinalState[2],
+    OrbitRk45.FinalState[3],
+    0.0
+  );
+  const Rk45Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    CentralMass,
+    Rk45EndPos,
+    Rk45EndVel
+  ).Unwrap();
+  const Rk45OrbitErr: float64 := Rk45EndPos.Subtract(InitialPos).Magnitude().ToMeters();
+  const Rk45EnergyErr: float64 := Math.Abs((Rk45Energy - InitialEnergy) / InitialEnergy);
+
+  // 3. Explicit game-boundary conversion (continuous SI values -> pixels and fixed ticks).
+  const Pixels: float64 := MetersToPixels(ClosedPos, 32.0);
+  const Ticks: float64 := DurationToTicks(Elapsed, 60.0);
+
+  const PosText: string := UnitText.FormatLength(
+    ClosedPos,
+    Units.LengthUnit.Meter,
+    Format.RealStyle.Fixed(2)
+  ).Unwrap();
+  const VelText: string := UnitText.FormatSpeed(
+    ClosedVel,
+    Units.SpeedUnit.MetersPerSecond,
+    Format.RealStyle.Fixed(2)
+  ).Unwrap();
+  const OrbitSpeedText: string := UnitText.FormatSpeed(
+    OrbitSpeed,
+    Units.SpeedUnit.MetersPerSecond,
+    Format.RealStyle.Fixed(2)
+  ).Unwrap();
+
+  Console.WriteLn($"constants: edition={Constants.Edition}");
+  Console.WriteLn(
+    $"linear: x={PosText} v={VelText} rk4_err={Rk4PosErr:E2} rk45_err={Rk45PosErr:E2}"
+  );
+  Console.WriteLn(
+    $"orbit: v={OrbitSpeedText} period={PeriodSec:F2} s energy={InitialEnergy:E6} J/kg"
+  );
+  Console.WriteLn(
+    $"orbit rk4: steps={OrbitRk4.AcceptedSteps} pos_err={Rk4OrbitErr:E2} m rel_energy_err={Rk4EnergyErr:E2}"
+  );
+  Console.WriteLn(
+    $"orbit rk45: steps={OrbitRk45.AcceptedSteps} rejected={OrbitRk45.RejectedSteps} pos_err={Rk45OrbitErr:E2} m rel_energy_err={Rk45EnergyErr:E2}"
+  );
+  Console.WriteLn($"game boundary: {Pixels:F1} px at 32 px/m, {Ticks:F1} ticks at 60 ticks/s");
+end;
+
+end program;
+

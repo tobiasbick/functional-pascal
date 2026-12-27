@@ -1,0 +1,579 @@
+// [Documentation](../../../../docs/pascal/std/math/transforms.md#source)
+
+unit Tests.Fpas.Std.Math.Transforms;
+
+uses Std.Math as Math;
+uses Std.Math.Complex as Complex;
+uses Std.Math.Transforms as Transforms;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+procedure AssertComplexNear(
+  ExpectedReal: float64;
+  ExpectedImag: float64;
+  Actual: Transforms.ComplexBuffer;
+  Index: int64;
+  Tolerance: float64
+);
+begin
+  Assert.CloseTo(ExpectedReal, Actual.Real[Index], Tolerance);
+  Assert.CloseTo(ExpectedImag, Actual.Imaginary[Index], Tolerance);
+end procedure;
+
+procedure AssertBuffersNear(
+  Expected: Transforms.ComplexBuffer;
+  Actual: Transforms.ComplexBuffer;
+  Tolerance: float64
+);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.CloseTo(Expected.Real[I], Actual.Real[I], Tolerance);
+    Assert.CloseTo(Expected.Imaginary[I], Actual.Imaginary[I], Tolerance);
+  end for;
+end procedure;
+
+function MakeTestSignal(Length: int64): Transforms.ComplexBuffer;
+begin
+  var Buf: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Length).Unwrap();
+  for N: int64 := 0 to Length - 1 do
+    const T: float64 := cast N as float64;
+    Buf.Real[N] := 0.7 * Math.Sin(0.37 * T) + 0.3 * Math.Cos(1.13 * T) - 0.15;
+    Buf.Imaginary[N] := -0.4 * Math.Cos(0.51 * T) + 0.25 * Math.Sin(0.89 * T);
+  end for;
+
+  return Buf;
+end function;
+
+function MakeRealTestSignal(Length: int64): array of float64;
+begin
+  var Samples: array of float64 := array.CreateFilled(Length, 0.0);
+  for N: int64 := 0 to Length - 1 do
+    const T: float64 := cast N as float64;
+    Samples[N] := 0.6 * Math.Sin(0.41 * T) - 0.25 * Math.Cos(0.97 * T) + 0.1;
+  end for;
+
+  return Samples;
+end function;
+
+function ExpectTransformError of T(
+  Outcome: result of (T, Transforms.TransformError)
+): Transforms.TransformError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected transform error');
+      return Transforms.TransformError.OutOfRange;
+    when Error(const Cause: Transforms.TransformError):
+      return Cause;
+  end case;
+end function;
+
+function IsEmptyInput(Outcome: Transforms.TransformError): boolean;
+begin
+  case Outcome of
+    when Transforms.TransformError.EmptyInput:
+      return true;
+    when Transforms.TransformError.NonPowerOfTwo(_):
+      return false;
+    when Transforms.TransformError.LengthMismatch(_, _):
+      return false;
+    when Transforms.TransformError.InvalidBin(_, _):
+      return false;
+    when Transforms.TransformError.OutOfRange:
+      return false;
+  end case;
+end function;
+
+function IsNonPowerOfTwo(Outcome: Transforms.TransformError; ExpectedLen: int64): boolean;
+begin
+  case Outcome of
+    when Transforms.TransformError.EmptyInput:
+      return false;
+    when Transforms.TransformError.NonPowerOfTwo(const Actual: int64):
+      return Actual = ExpectedLen;
+    when Transforms.TransformError.LengthMismatch(_, _):
+      return false;
+    when Transforms.TransformError.InvalidBin(_, _):
+      return false;
+    when Transforms.TransformError.OutOfRange:
+      return false;
+  end case;
+end function;
+
+function IsLengthMismatch(
+  Outcome: Transforms.TransformError;
+  Expected: int64;
+  Actual: int64
+): boolean;
+begin
+  case Outcome of
+    when Transforms.TransformError.EmptyInput:
+      return false;
+    when Transforms.TransformError.NonPowerOfTwo(_):
+      return false;
+    when Transforms.TransformError.LengthMismatch(const ExpLen: int64, const ActLen: int64):
+      return (ExpLen = Expected) and (ActLen = Actual);
+    when Transforms.TransformError.InvalidBin(_, _):
+      return false;
+    when Transforms.TransformError.OutOfRange:
+      return false;
+  end case;
+end function;
+
+function IsInvalidBin(
+  Outcome: Transforms.TransformError;
+  ExpectedBin: int64;
+  ExpectedLen: int64
+): boolean;
+begin
+  case Outcome of
+    when Transforms.TransformError.EmptyInput:
+      return false;
+    when Transforms.TransformError.NonPowerOfTwo(_):
+      return false;
+    when Transforms.TransformError.LengthMismatch(_, _):
+      return false;
+    when Transforms.TransformError.InvalidBin(const Bin: int64, const Len: int64):
+      return (Bin = ExpectedBin) and (Len = ExpectedLen);
+    when Transforms.TransformError.OutOfRange:
+      return false;
+  end case;
+end function;
+
+function IsOutOfRange(Outcome: Transforms.TransformError): boolean;
+begin
+  case Outcome of
+    when Transforms.TransformError.EmptyInput:
+      return false;
+    when Transforms.TransformError.NonPowerOfTwo(_):
+      return false;
+    when Transforms.TransformError.LengthMismatch(_, _):
+      return false;
+    when Transforms.TransformError.InvalidBin(_, _):
+      return false;
+    when Transforms.TransformError.OutOfRange:
+      return true;
+  end case;
+end function;
+
+@Test.Fact('Analytic impulse, constant, alternating, and negative-phase sinusoid DFT/FFT')
+procedure AnalyticPairsAndPhaseConvention();
+begin
+  const N: int64 := 16;
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+  Assert.Equal(N, Plan.Length());
+  Assert.Equal(N * 16, Plan.ScratchBytes());
+
+  // Unit impulse [1, 0, ..., 0] transforms to all 1 + 0i.
+  var Impulse: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  Transforms.ComplexBuffer.Set(var Impulse, 0, Complex.Create(1.0, 0.0));
+  const ImpulseSpec: Transforms.ComplexBuffer := Transforms.ExecuteAlloc(
+    Plan,
+    Transforms.Direction.Forward,
+    Impulse
+  ).Unwrap();
+  const ImpulseDft: Transforms.ComplexBuffer := Transforms.DirectComplexAlloc(
+    Impulse,
+    Transforms.Direction.Forward
+  ).Unwrap();
+  for K: int64 := 0 to N - 1 do
+    AssertComplexNear(1.0, 0.0, ImpulseSpec, K, 1.0e-14);
+    AssertComplexNear(1.0, 0.0, ImpulseDft, K, 1.0e-14);
+  end for;
+
+  // Constant sequence [c, c, ...] concentrates all energy at DC bin 0.
+  const C: float64 := 2.5;
+  const ConstSamples: array of float64 := array.CreateFilled(N, C);
+  const ConstSpec: Transforms.ComplexBuffer := Transforms.ExecuteRealAlloc(
+    Plan,
+    ConstSamples
+  ).Unwrap();
+  AssertComplexNear(C * (cast N as float64), 0.0, ConstSpec, 0, 1.0e-13);
+  for K: int64 := 1 to N - 1 do
+    AssertComplexNear(0.0, 0.0, ConstSpec, K, 1.0e-13);
+  end for;
+
+  // Alternating sequence [1, -1, 1, -1, ...] concentrates all energy at Nyquist bin N div 2.
+  var AltSamples: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    AltSamples[I] := if (I mod 2) = 0 then
+      1.0
+    else
+      -1.0
+    end if;
+  end for;
+  const AltSpec: Transforms.ComplexBuffer := Transforms.ExecuteRealAlloc(Plan, AltSamples).Unwrap();
+  const Nyquist: int64 := N div 2;
+  for K: int64 := 0 to N - 1 do
+    if K = Nyquist then
+      AssertComplexNear(cast N as float64, 0.0, AltSpec, K, 1.0e-13);
+    else
+      AssertComplexNear(0.0, 0.0, AltSpec, K, 1.0e-13);
+    end if;
+  end for;
+
+  // Negative forward phase convention: exp(-i * 2 * pi * k * n / N).
+  // sin(2 * pi * k * n / N) -> -i * N / 2 at bin k and +i * N / 2 at bin N - k.
+  const BinK: int64 := 3;
+  const HalfN: float64 := (cast N as float64) * 0.5;
+  var SineSamples: array of float64 := array.CreateFilled(N, 0.0);
+  var CosineSamples: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    const Angle: float64 := Math.Tau * (cast (BinK * I) as float64) / (cast N as float64);
+    SineSamples[I] := Math.Sin(Angle);
+    CosineSamples[I] := Math.Cos(Angle);
+  end for;
+
+  const SineSpec: Transforms.ComplexBuffer := Transforms.ExecuteRealAlloc(
+    Plan,
+    SineSamples
+  ).Unwrap();
+  const CosineSpec: Transforms.ComplexBuffer := Transforms.ExecuteRealAlloc(
+    Plan,
+    CosineSamples
+  ).Unwrap();
+  for K: int64 := 0 to N - 1 do
+    if K = BinK then
+      AssertComplexNear(0.0, -HalfN, SineSpec, K, 1.0e-13);
+      AssertComplexNear(HalfN, 0.0, CosineSpec, K, 1.0e-13);
+    elsif K = (N - BinK) then
+      AssertComplexNear(0.0, HalfN, SineSpec, K, 1.0e-13);
+      AssertComplexNear(HalfN, 0.0, CosineSpec, K, 1.0e-13);
+    else
+      AssertComplexNear(0.0, 0.0, SineSpec, K, 1.0e-13);
+      AssertComplexNear(0.0, 0.0, CosineSpec, K, 1.0e-13);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact('Length-one transform is an exact identity in both directions')
+procedure LengthOneIdentity();
+begin
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(1).Unwrap();
+  var Input: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromValues(
+    [Complex.Create(3.25, -1.75)]
+  ).Unwrap();
+  var Out: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(1).Unwrap();
+
+  Assert.IsTrue(Transforms.Execute(Plan, Transforms.Direction.Forward, Input, var Out).Unwrap());
+  AssertComplexNear(3.25, -1.75, Out, 0, 0.0);
+
+  Assert.IsTrue(Transforms.Execute(Plan, Transforms.Direction.Inverse, Input, var Out).Unwrap());
+  AssertComplexNear(3.25, -1.75, Out, 0, 0.0);
+
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, [4.5], var Out).Unwrap());
+  AssertComplexNear(4.5, 0.0, Out, 0, 0.0);
+
+  Assert.IsTrue(Transforms.DirectReal([4.5], var Out).Unwrap());
+  AssertComplexNear(4.5, 0.0, Out, 0, 0.0);
+
+  Assert.IsTrue(
+    Transforms.DirectComplex(Input, Transforms.Direction.Inverse, var Out).Unwrap()
+  );
+  AssertComplexNear(3.25, -1.75, Out, 0, 0.0);
+
+  Assert.Equal(0.0, Transforms.BinFrequencyRatio(0, 1).Unwrap());
+  Assert.IsFalse(Transforms.IsNyquistBin(0, 1));
+  Assert.IsFalse(Transforms.IsNegativeBin(0, 1));
+end procedure;
+
+@Test.Fact('Validation rejects empty, non-power-of-two, mismatched, and out-of-range inputs')
+procedure ValidationAndErrorCases();
+begin
+  Assert.IsTrue(Transforms.IsPowerOfTwo(1));
+  Assert.IsTrue(Transforms.IsPowerOfTwo(2));
+  Assert.IsTrue(Transforms.IsPowerOfTwo(4096));
+  Assert.IsFalse(Transforms.IsPowerOfTwo(0));
+  Assert.IsFalse(Transforms.IsPowerOfTwo(-8));
+  Assert.IsFalse(Transforms.IsPowerOfTwo(3));
+  Assert.IsFalse(Transforms.IsPowerOfTwo(12));
+
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.ComplexBuffer.Zero(0))));
+  Assert.IsTrue(IsOutOfRange(ExpectTransformError(Transforms.ComplexBuffer.Zero(-2))));
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.ComplexBuffer.FromReal([]))));
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.ComplexBuffer.FromValues([]))));
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.ComplexBuffer.FromArrays([], []))));
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(Transforms.ComplexBuffer.FromArrays([1.0, 2.0], [1.0])),
+      2,
+      1
+    )
+  );
+
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.FftPlan.Create(0))));
+  Assert.IsTrue(IsNonPowerOfTwo(ExpectTransformError(Transforms.FftPlan.Create(-4)), -4));
+  Assert.IsTrue(IsNonPowerOfTwo(ExpectTransformError(Transforms.FftPlan.Create(3)), 3));
+  Assert.IsTrue(IsNonPowerOfTwo(ExpectTransformError(Transforms.FftPlan.Create(6)), 6));
+  Assert.IsTrue(IsNonPowerOfTwo(ExpectTransformError(Transforms.FftPlan.Create(12)), 12));
+
+  const EmptyBuf: Transforms.ComplexBuffer := Transforms.ComplexBuffer(Real := [], Imaginary := []);
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.EnergyTime(EmptyBuf))));
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.EnergyFrequency(EmptyBuf))));
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.DirectRealAlloc([]))));
+
+  var Buf8: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(8).Unwrap();
+  var Buf4: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(4).Unwrap();
+  const Plan8: Transforms.FftPlan := Transforms.FftPlan.Create(8).Unwrap();
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.Execute(Plan8, Transforms.Direction.Forward, Buf4, var Buf8)
+      ),
+      8,
+      4
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.Execute(Plan8, Transforms.Direction.Forward, Buf8, var Buf4)
+      ),
+      8,
+      4
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.ExecuteInPlace(Plan8, Transforms.Direction.Forward, var Buf4)
+      ),
+      8,
+      4
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(Transforms.ExecuteReal(Plan8, [1.0, 2.0], var Buf8)),
+      8,
+      2
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(Transforms.ExecuteRealAlloc(Plan8, [1.0, 2.0, 3.0])),
+      8,
+      3
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.FftValues(Plan8, Transforms.Direction.Forward, [Complex.Create(1.0, 0.0)])
+      ),
+      8,
+      1
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.DirectComplex(Buf8, Transforms.Direction.Forward, var Buf4)
+      ),
+      8,
+      4
+    )
+  );
+  Assert.IsTrue(
+    IsLengthMismatch(
+      ExpectTransformError(
+        Transforms.DirectComplexInPlace(Transforms.Direction.Forward, var Buf8, var Buf4)
+      ),
+      8,
+      4
+    )
+  );
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.DirectReal([], var Buf8))));
+  Assert.IsTrue(
+    IsLengthMismatch(ExpectTransformError(Transforms.DirectReal([1.0, 2.0], var Buf4)), 2, 4)
+  );
+
+  Assert.IsTrue(IsEmptyInput(ExpectTransformError(Transforms.BinFrequencyRatio(0, 0))));
+  Assert.IsTrue(IsOutOfRange(ExpectTransformError(Transforms.BinFrequencyRatio(0, -4))));
+  Assert.IsTrue(IsInvalidBin(ExpectTransformError(Transforms.BinFrequencyRatio(-1, 8)), -1, 8));
+  Assert.IsTrue(IsInvalidBin(ExpectTransformError(Transforms.BinFrequencyRatio(8, 8)), 8, 8));
+end procedure;
+
+@Test.Fact('Non-power-of-two direct DFT round-trips and ComplexBuffer helpers')
+procedure DirectDftAndBufferOperations();
+begin
+  // Check ComplexBuffer.FromValues, Get, Set, ToValues, IsValid, Clear.
+  const InitialValues: array of Complex.Value := [
+    Complex.Create(1.0, -2.0),
+    Complex.Create(3.5, 4.0),
+    Complex.Create(-0.5, 1.25)
+  ];
+  var Buf: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromValues(InitialValues).Unwrap();
+  Assert.IsTrue(Buf.IsValid());
+  Assert.Equal(3, Buf.Length());
+  Assert.Equal(InitialValues[1], Buf.Get(1));
+  Transforms.ComplexBuffer.Set(var Buf, 1, Complex.Create(7.0, -8.0));
+  Assert.Equal(Complex.Create(7.0, -8.0), Buf.Get(1));
+  const Snapshot: array of Complex.Value := Buf.ToValues();
+  Assert.Equal(3, Snapshot.Length());
+  Assert.Equal(Complex.Create(7.0, -8.0), Snapshot[1]);
+  Transforms.ComplexBuffer.Clear(var Buf);
+  for I: int64 := 0 to Buf.Length() - 1 do
+    AssertComplexNear(0.0, 0.0, Buf, I, 0.0);
+  end for;
+
+  // Forward + inverse round-trip for non-power-of-two lengths N = 7 and N = 12.
+  for Length: int64 in [7, 12] do
+    const Input: Transforms.ComplexBuffer := MakeTestSignal(Length);
+    var Spectrum: Transforms.ComplexBuffer := Transforms.DirectComplexAlloc(
+      Input,
+      Transforms.Direction.Forward
+    ).Unwrap();
+    const Restored: Transforms.ComplexBuffer := Transforms.DirectComplexAlloc(
+      Spectrum,
+      Transforms.Direction.Inverse
+    ).Unwrap();
+    AssertBuffersNear(Input, Restored, 1.0e-12);
+
+    const TimeEnergy: float64 := Transforms.EnergyTime(Input).Unwrap();
+    const FreqEnergy: float64 := Transforms.EnergyFrequency(Spectrum).Unwrap();
+    Assert.CloseTo(TimeEnergy, FreqEnergy, 1.0e-12);
+
+    // DirectComplexInPlace forward and inverse round-trip.
+    var Work: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromArrays(
+      Input.Real,
+      Input.Imaginary
+    ).Unwrap();
+    var Scratch: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Length).Unwrap();
+    Assert.IsTrue(
+      Transforms.DirectComplexInPlace(
+        Transforms.Direction.Forward,
+        var Work,
+        var Scratch
+      ).Unwrap()
+    );
+    AssertBuffersNear(Spectrum, Work, 1.0e-13);
+    Assert.IsTrue(
+      Transforms.DirectComplexInPlace(
+        Transforms.Direction.Inverse,
+        var Work,
+        var Scratch
+      ).Unwrap()
+    );
+    AssertBuffersNear(Input, Work, 1.0e-12);
+  end for;
+end procedure;
+
+@Test.Fact('Real-input DFT and FFT paths match complex reference within 1e-13')
+procedure RealPathsMatchComplexReference();
+begin
+  const N: int64 := 64;
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+  const Samples: array of float64 := MakeRealTestSignal(N);
+  const AsComplex: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromReal(Samples).Unwrap();
+
+  const ComplexFft: Transforms.ComplexBuffer := Transforms.ExecuteAlloc(
+    Plan,
+    Transforms.Direction.Forward,
+    AsComplex
+  ).Unwrap();
+  var RealFft: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, Samples, var RealFft).Unwrap());
+  AssertBuffersNear(ComplexFft, RealFft, 1.0e-13);
+
+  const RealFftAlloc: Transforms.ComplexBuffer := Transforms.ExecuteRealAlloc(
+    Plan,
+    Samples
+  ).Unwrap();
+  AssertBuffersNear(ComplexFft, RealFftAlloc, 1.0e-13);
+
+  var ComplexDft: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  var RealDft: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  Assert.IsTrue(
+    Transforms.DirectComplex(AsComplex, Transforms.Direction.Forward, var ComplexDft).Unwrap()
+  );
+  Assert.IsTrue(Transforms.DirectReal(Samples, var RealDft).Unwrap());
+  AssertBuffersNear(ComplexDft, RealDft, 1.0e-13);
+  AssertBuffersNear(ComplexDft, ComplexFft, 1.0e-11);
+
+  const RealDftAlloc: Transforms.ComplexBuffer := Transforms.DirectRealAlloc(Samples).Unwrap();
+  AssertBuffersNear(ComplexDft, RealDftAlloc, 1.0e-13);
+
+  const ValuesOut: array of Complex.Value := Transforms.FftValues(
+    Plan,
+    Transforms.Direction.Forward,
+    AsComplex.ToValues()
+  ).Unwrap();
+  const ValuesBuf: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromValues(
+    ValuesOut
+  ).Unwrap();
+  AssertBuffersNear(ComplexFft, ValuesBuf, 1.0e-13);
+end procedure;
+
+@Test.Fact('Round-trip and Parseval energy hold across growing lengths up to 4096')
+procedure RoundTripAndParsevalAcrossLengths();
+begin
+  for Length: int64 in [8, 64, 512, 4096] do
+    const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(Length).Unwrap();
+    const Input: Transforms.ComplexBuffer := MakeTestSignal(Length);
+    var Spectrum: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Length).Unwrap();
+    var Restored: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Length).Unwrap();
+
+    Assert.IsTrue(
+      Transforms.Execute(Plan, Transforms.Direction.Forward, Input, var Spectrum).Unwrap()
+    );
+
+    const TimeEnergy: float64 := Transforms.EnergyTime(Input).Unwrap();
+    const FreqEnergy: float64 := Transforms.EnergyFrequency(Spectrum).Unwrap();
+    Assert.CloseTo(TimeEnergy, FreqEnergy, 1.0e-11);
+
+    Assert.IsTrue(
+      Transforms.Execute(Plan, Transforms.Direction.Inverse, Spectrum, var Restored).Unwrap()
+    );
+    AssertBuffersNear(Input, Restored, 1.0e-11);
+
+    var InPlace: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromArrays(
+      Input.Real,
+      Input.Imaginary
+    ).Unwrap();
+    Assert.IsTrue(
+      Transforms.ExecuteInPlace(Plan, Transforms.Direction.Forward, var InPlace).Unwrap()
+    );
+    AssertBuffersNear(Spectrum, InPlace, 1.0e-12);
+    Assert.IsTrue(
+      Transforms.ExecuteInPlace(Plan, Transforms.Direction.Inverse, var InPlace).Unwrap()
+    );
+    AssertBuffersNear(Input, InPlace, 1.0e-11);
+  end for;
+end procedure;
+
+@Test.Fact('Bin order helpers report DC, positive, Nyquist, and negative frequencies')
+procedure BinOrderHelpers();
+begin
+  // Even length N = 8: 0=DC, 1..3 positive, 4=Nyquist (0.5), 5..7 negative (-3/8 .. -1/8).
+  Assert.CloseTo(0.0, Transforms.BinFrequencyRatio(0, 8).Unwrap(), 0.0);
+  Assert.CloseTo(0.125, Transforms.BinFrequencyRatio(1, 8).Unwrap(), 0.0);
+  Assert.CloseTo(0.375, Transforms.BinFrequencyRatio(3, 8).Unwrap(), 0.0);
+  Assert.CloseTo(0.5, Transforms.BinFrequencyRatio(4, 8).Unwrap(), 0.0);
+  Assert.CloseTo(-0.375, Transforms.BinFrequencyRatio(5, 8).Unwrap(), 0.0);
+  Assert.CloseTo(-0.125, Transforms.BinFrequencyRatio(7, 8).Unwrap(), 0.0);
+
+  Assert.IsFalse(Transforms.IsNyquistBin(0, 8));
+  Assert.IsFalse(Transforms.IsNyquistBin(3, 8));
+  Assert.IsTrue(Transforms.IsNyquistBin(4, 8));
+  Assert.IsFalse(Transforms.IsNyquistBin(5, 8));
+
+  Assert.IsFalse(Transforms.IsNegativeBin(0, 8));
+  Assert.IsFalse(Transforms.IsNegativeBin(3, 8));
+  Assert.IsFalse(Transforms.IsNegativeBin(4, 8));
+  Assert.IsTrue(Transforms.IsNegativeBin(5, 8));
+  Assert.IsTrue(Transforms.IsNegativeBin(7, 8));
+  Assert.IsFalse(Transforms.IsNegativeBin(8, 8));
+
+  // Odd length N = 7 has no Nyquist bin: 0=DC, 1..3 positive, 4..6 negative.
+  Assert.IsFalse(Transforms.IsNyquistBin(3, 7));
+  Assert.IsFalse(Transforms.IsNyquistBin(4, 7));
+  Assert.IsFalse(Transforms.IsNegativeBin(3, 7));
+  Assert.IsTrue(Transforms.IsNegativeBin(4, 7));
+  Assert.CloseTo(3.0 / 7.0, Transforms.BinFrequencyRatio(3, 7).Unwrap(), 1.0e-15);
+  Assert.CloseTo(-3.0 / 7.0, Transforms.BinFrequencyRatio(4, 7).Unwrap(), 1.0e-15);
+end procedure;
+
+end unit;
+

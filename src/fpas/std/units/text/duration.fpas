@@ -1,0 +1,212 @@
+// [Documentation](../../../../../docs/pascal/std/units/text.md#source)
+
+unit Std.Units.Text.Duration;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse.Input as Input;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+const MaxPositiveNanos: uint128 := 9223372036854775807999999999;
+const MaxNegativeNanos: uint128 := 9223372036854775808000000000;
+const MaxDurationDigits: int64 := 28;
+
+type DecimalScale = record
+  Multiplier: int64;
+  Shift: int64;
+end record;
+
+function UnitScale(Unit: Units.DurationUnit): DecimalScale;
+begin
+  return case Unit of
+    when Units.DurationUnit.Nanosecond: DecimalScale(Multiplier := 1, Shift := 0);
+    when Units.DurationUnit.Millisecond: DecimalScale(Multiplier := 1, Shift := 6);
+    when Units.DurationUnit.Second: DecimalScale(Multiplier := 1, Shift := 9);
+    when Units.DurationUnit.Minute: DecimalScale(Multiplier := 6, Shift := 10);
+    when Units.DurationUnit.Hour: DecimalScale(Multiplier := 36, Shift := 11);
+  end case;
+end function;
+
+function MultiplyDigits(Digits: array of uint8; Multiplier: int64): array of uint8;
+begin
+  var Reversed: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Carry: int64 := 0;
+  for Index: int64 := Digits.Length() - 1 downto 0 do
+    const Product: int64 := (cast Digits[Index] as int64 - 48) * Multiplier + Carry;
+    ArrayList.Append(var Reversed, cast (Product mod 10) as uint8);
+    Carry := Product div 10;
+  end for;
+
+  while Carry > 0 do
+    ArrayList.Append(var Reversed, cast (Carry mod 10) as uint8);
+    Carry := Carry div 10;
+  end while;
+
+  const Raw: array of uint8 := ArrayList.Finish(Reversed);
+  const Count: int64 := Raw.Length();
+  return array.Generate(
+    Count, function(Index: int64): uint8 begin
+      return Raw[Count - 1 - Index];
+    end function
+  );
+end function;
+
+function ParseDigitsBounded(
+  Digits: array of uint8;
+  Count: int64;
+  Bound: uint128
+): option of uint128;
+begin
+  const Quotient: uint128 := Bound div 10;
+  const Remainder: uint128 := Bound mod 10;
+  var Whole: uint128 := 0;
+  for Index: int64 := 0 to Count - 1 do
+    const Digit: uint128 := cast Digits[Index] as uint128;
+    if (Whole > Quotient) or ((Whole = Quotient) and (Digit > Remainder)) then
+      return None;
+    end if;
+
+    Whole := Whole * 10 + Digit;
+  end for;
+
+  return Some(Whole);
+end function;
+
+function FinishDuration(
+  Negative: boolean;
+  Whole: uint128
+): result of (Units.Duration, Units.UnitError);
+begin
+  var Nanos: int128 := 0;
+  if Whole <> 0 then
+    if Negative then
+      Nanos := - (cast (Whole - 1) as int128) - 1;
+    else
+      Nanos := cast Whole as int128;
+    end if;
+  end if;
+
+  case Time.FromNanoseconds(Nanos) of
+    when Ok(const Elapsed: Units.Duration):
+      return Ok(Elapsed);
+    when Error(_):
+      return Error(Units.UnitError.OutOfRange);
+  end case;
+end function;
+
+// Parse a decimal Spelling in Unit directly to integer nanoseconds with ties-to-even rounding.
+// Return OutOfRange when the rounded nanosecond count exceeds Std.Time.Duration bounds.
+public function Parse(
+  Scanned: Input.Spelling;
+  Unit: Units.DurationUnit
+): result of (Units.Duration, Units.UnitError);
+begin
+  if Scanned.Digits.Length() = 0 then
+    return Ok(Time.FromSeconds(0));
+  end if;
+
+  const Factors: DecimalScale := UnitScale(Unit);
+  const Scaled: array of uint8 := MultiplyDigits(Scanned.Digits, Factors.Multiplier);
+  const DigitCount: int64 := Scaled.Length();
+  const Power: int64 := Scanned.Exponent + Factors.Shift;
+  const Bound: uint128 := if Scanned.Negative then
+    MaxNegativeNanos
+  else
+    MaxPositiveNanos
+  end if;
+
+  if Power >= 0 then
+    if DigitCount + Power > MaxDurationDigits then
+      return Error(Units.UnitError.OutOfRange);
+    end if;
+
+    var Whole: uint128 := 0;
+    case ParseDigitsBounded(Scaled, DigitCount, Bound) of
+      when Some(const Parsed: uint128):
+        Whole := Parsed;
+      when None:
+        return Error(Units.UnitError.OutOfRange);
+    end case;
+
+    const Quotient: uint128 := Bound div 10;
+    for Step: int64 := 1 to Power do
+      if Whole > Quotient then
+        return Error(Units.UnitError.OutOfRange);
+      end if;
+
+      Whole := Whole * 10;
+    end for;
+
+    return FinishDuration(Scanned.Negative, Whole);
+  end if;
+
+  const FractionalDigits: int64 := -Power;
+  const WholeDigits: int64 := DigitCount - FractionalDigits;
+  if WholeDigits > MaxDurationDigits then
+    return Error(Units.UnitError.OutOfRange);
+  end if;
+
+  if WholeDigits < 0 then
+    return Ok(Time.FromSeconds(0));
+  end if;
+
+  var Whole: uint128 := 0;
+  if WholeDigits > 0 then
+    case ParseDigitsBounded(Scaled, WholeDigits, Bound) of
+      when Some(const Parsed: uint128):
+        Whole := Parsed;
+      when None:
+        return Error(Units.UnitError.OutOfRange);
+    end case;
+  end if;
+
+  const Tenths: uint8 := Scaled[WholeDigits];
+  var HasRemainder: boolean := false;
+  for Index: int64 := WholeDigits + 1 to DigitCount - 1 do
+    if Scaled[Index] <> 0 then
+      HasRemainder := true;
+      break;
+    end if;
+  end for;
+
+  const RoundUp: boolean := (Tenths > 5)
+    or ((Tenths = 5) and (HasRemainder or ((Whole mod 2) = 1)));
+  if RoundUp then
+    if Whole >= Bound then
+      return Error(Units.UnitError.OutOfRange);
+    end if;
+
+    Whole := Whole + 1;
+  end if;
+
+  return FinishDuration(Scanned.Negative, Whole);
+end function;
+
+// Serialize Value canonically as exact signed integer nanoseconds followed by ` ns`.
+public function Serialize(Value: Units.Duration): string;
+ensures (Output: string): Output <> '';
+begin
+  return Format.Int128(Time.TotalNanoseconds(Value), Format.Radix.Decimal) + ' ns';
+end function;
+
+// Format Value in Unit with Style and trailing Symbol.
+// Keeps exact integer nanoseconds when Unit is Nanosecond and Style is RoundTrip.
+public function FormatDuration(
+  Value: Units.Duration;
+  Unit: Units.DurationUnit;
+  Style: Format.RealStyle;
+  Symbol: string
+): string;
+requires Symbol <> '';
+ensures (Output: string): Output <> '';
+begin
+  if (Unit = Units.DurationUnit.Nanosecond) and (Style is Format.RealStyle.RoundTrip) then
+    return Format.Int128(Time.TotalNanoseconds(Value), Format.Radix.Decimal) + ' ' + Symbol;
+  end if;
+
+  return Format.Float64(Units.DurationToUnit(Value, Unit), Style) + ' ' + Symbol;
+end function;
+
+end unit;
+

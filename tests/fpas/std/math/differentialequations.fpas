@@ -1,0 +1,574 @@
+// [Documentation](../../../../docs/pascal/std/math/differentialequations.md#source)
+
+unit Tests.Fpas.Std.Math.DifferentialEquations;
+
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function ConstantAcceleration(
+  T: float64;
+  Y: array of float64
+): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([Y[1], 2.0]);
+end function;
+
+function ExponentialDecay(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([-Y[0]]);
+end function;
+
+function DecayRate5(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([-5.0 * Y[0]]);
+end function;
+
+function DecayRate20(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([-20.0 * Y[0]]);
+end function;
+
+function DecayRate50(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([-50.0 * Y[0]]);
+end function;
+
+function HarmonicOscillator(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  return Ok([Y[1], -Y[0]]);
+end function;
+
+function UnitVelocity(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  discard Y;
+  return Ok([1.0]);
+end function;
+
+function PanicDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  discard Y;
+  panic('derivative callback must not be invoked on zero-width interval');
+end function;
+
+function WrongLengthDerivative(
+  T: float64;
+  Y: array of float64
+): result of (array of float64, string);
+begin
+  discard T;
+  discard Y;
+  return Ok([1.0, 2.0]);
+end function;
+
+function FailingDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  discard Y;
+  return Error('derivative singularity');
+end function;
+
+@Test.Fact('Constant acceleration is exact for RK4 and RK45 and O(h) for Euler')
+procedure ConstantAccelerationMotion();
+begin
+  // y0' = y1, y1' = 2.0, y(0) = [0, 0] -> y(3) = [9.0, 6.0].
+  const Rk4Res: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.5),
+    ConstantAcceleration
+  ).Unwrap();
+  Assert.Equal(3.0, Rk4Res.FinalTime);
+  Assert.Equal(6, Rk4Res.AcceptedSteps);
+  Assert.Equal(24, Rk4Res.Evaluations);
+  Assert.IsFalse(Rk4Res.HadPartialFinalStep);
+  Assert.CloseTo(9.0, Rk4Res.FinalState[0], 1.0e-13);
+  Assert.CloseTo(6.0, Rk4Res.FinalState[1], 1.0e-13);
+
+  const Rk45Res: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.AdaptiveOptions(InitialStep := 0.5, MinStep := 1.0e-6, MaxStep := 2.0),
+    ConstantAcceleration
+  ).Unwrap();
+  Assert.Equal(3.0, Rk45Res.FinalTime);
+  Assert.CloseTo(9.0, Rk45Res.FinalState[0], 1.0e-13);
+  Assert.CloseTo(6.0, Rk45Res.FinalState[1], 1.0e-13);
+
+  const E1: Ode.OdeResult := Ode.SolveEuler(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.1),
+    ConstantAcceleration
+  ).Unwrap();
+  const E2: Ode.OdeResult := Ode.SolveEuler(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.05),
+    ConstantAcceleration
+  ).Unwrap();
+  const E3: Ode.OdeResult := Ode.SolveEuler(
+    0.0,
+    3.0,
+    [0.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.025),
+    ConstantAcceleration
+  ).Unwrap();
+
+  Assert.CloseTo(6.0, E1.FinalState[1], 1.0e-12);
+  const Err1: float64 := Math.Abs(E1.FinalState[0] - 9.0);
+  const Err2: float64 := Math.Abs(E2.FinalState[0] - 9.0);
+  const Err3: float64 := Math.Abs(E3.FinalState[0] - 9.0);
+  Assert.CloseTo(2.0, Err1 / Err2, 1.0e-10);
+  Assert.CloseTo(2.0, Err2 / Err3, 1.0e-10);
+end procedure;
+
+@Test.Fact('Exponential decay confirms 1st-order Euler and 4th-order RK4 convergence')
+procedure ExponentialDecayConvergenceOrder();
+begin
+  const Exact: float64 := Math.Exp(-1.0);
+
+  const Euler1: float64 := Math.Abs(
+    Ode.SolveEuler(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.1),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const Euler2: float64 := Math.Abs(
+    Ode.SolveEuler(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.05),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const Euler3: float64 := Math.Abs(
+    Ode.SolveEuler(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.025),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const EulerRatio1: float64 := Euler1 / Euler2;
+  const EulerRatio2: float64 := Euler2 / Euler3;
+  Assert.IsTrue((EulerRatio1 > 1.9) and (EulerRatio1 < 2.2));
+  Assert.IsTrue((EulerRatio2 > 1.9) and (EulerRatio2 < 2.1));
+
+  const Rk1: float64 := Math.Abs(
+    Ode.SolveRk4(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.1),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const Rk2: float64 := Math.Abs(
+    Ode.SolveRk4(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.05),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const Rk3: float64 := Math.Abs(
+    Ode.SolveRk4(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.025),
+      ExponentialDecay
+    ).Unwrap().FinalState[0] - Exact
+  );
+  const RkRatio1: float64 := Rk1 / Rk2;
+  const RkRatio2: float64 := Rk2 / Rk3;
+  Assert.IsTrue((RkRatio1 > 15.0) and (RkRatio1 < 17.0));
+  Assert.IsTrue((RkRatio2 > 15.5) and (RkRatio2 < 16.5));
+  Assert.IsTrue(Rk3 < 1.0e-8);
+end procedure;
+
+@Test.Fact('Fixed-step partial final step, zero-width interval and backward integration')
+procedure PartialFinalStepZeroWidthAndBackward();
+begin
+  const PartialOpts: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.3);
+  const EulerPartial: Ode.OdeResult := Ode.SolveEuler(
+    0.0,
+    1.0,
+    [1.0],
+    PartialOpts,
+    ExponentialDecay
+  ).Unwrap();
+  Assert.IsTrue(EulerPartial.HadPartialFinalStep);
+  Assert.Equal(1.0, EulerPartial.FinalTime);
+  Assert.Equal(4, EulerPartial.AcceptedSteps);
+  Assert.Equal(4, EulerPartial.Evaluations);
+
+  const Rk4Partial: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    1.0,
+    [1.0],
+    PartialOpts,
+    ExponentialDecay
+  ).Unwrap();
+  Assert.IsTrue(Rk4Partial.HadPartialFinalStep);
+  Assert.Equal(1.0, Rk4Partial.FinalTime);
+  Assert.Equal(4, Rk4Partial.AcceptedSteps);
+  Assert.Equal(16, Rk4Partial.Evaluations);
+  Assert.CloseTo(Math.Exp(-1.0), Rk4Partial.FinalState[0], 1.0e-4);
+
+  // Zero-width intervals perform zero steps and never call the derivative.
+  const ZeroEuler: Ode.OdeResult := Ode.SolveEuler(
+    2.5,
+    2.5,
+    [3.0],
+    PartialOpts,
+    PanicDerivative
+  ).Unwrap();
+  Assert.Equal(0, ZeroEuler.AcceptedSteps);
+  Assert.Equal(0, ZeroEuler.Evaluations);
+  Assert.IsFalse(ZeroEuler.HadPartialFinalStep);
+  Assert.Equal(3.0, ZeroEuler.FinalState[0]);
+
+  const ZeroRk4: Ode.OdeResult := Ode.SolveRk4(
+    2.5,
+    2.5,
+    [3.0],
+    PartialOpts,
+    PanicDerivative
+  ).Unwrap();
+  Assert.Equal(0, ZeroRk4.AcceptedSteps);
+  Assert.Equal(0, ZeroRk4.Evaluations);
+
+  const ZeroRk45: Ode.OdeResult := Ode.SolveRk45(
+    2.5,
+    2.5,
+    [3.0],
+    Ode.AdaptiveOptions(InitialStep := 0.1, MinStep := 1.0e-6, MaxStep := 1.0),
+    PanicDerivative
+  ).Unwrap();
+  Assert.Equal(0, ZeroRk45.AcceptedSteps);
+  Assert.Equal(0, ZeroRk45.Evaluations);
+
+  // Backward integration from t = 1 to t = 0 recovers y(0) = 1.0.
+  const StartAtOne: array of float64 := [Math.Exp(-1.0)];
+  const BackRk4: Ode.OdeResult := Ode.SolveRk4(
+    1.0,
+    0.0,
+    StartAtOne,
+    Ode.FixedStepOptions(StepSize := 0.05),
+    ExponentialDecay
+  ).Unwrap();
+  Assert.Equal(0.0, BackRk4.FinalTime);
+  Assert.CloseTo(1.0, BackRk4.FinalState[0], 1.0e-7);
+
+  const BackRk45: Ode.OdeResult := Ode.SolveRk45(
+    1.0,
+    0.0,
+    StartAtOne,
+    Ode.AdaptiveOptions(
+      InitialStep := 0.2,
+      MinStep := 1.0e-8,
+      MaxStep := 0.5,
+      AbsoluteTolerances := [1.0e-10],
+      RelativeTolerance := 1.0e-9
+    ),
+    ExponentialDecay
+  ).Unwrap();
+  Assert.Equal(0.0, BackRk45.FinalTime);
+  Assert.CloseTo(1.0, BackRk45.FinalState[0], 1.0e-8);
+end procedure;
+
+@Test.Fact('SolveRk45 matches analytic and RK4 reference on harmonic oscillator and fast transient')
+procedure AdaptiveRk45Accuracy();
+begin
+  // Harmonic oscillator over one full period 2*pi: analytic [1, 0].
+  const OscRk4: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    Math.Tau,
+    [1.0, 0.0],
+    Ode.FixedStepOptions(StepSize := 0.01),
+    HarmonicOscillator
+  ).Unwrap();
+  const OscRk45: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    Math.Tau,
+    [1.0, 0.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.2,
+      MinStep := 1.0e-8,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-10, 1.0e-10],
+      RelativeTolerance := 1.0e-9
+    ),
+    HarmonicOscillator
+  ).Unwrap();
+
+  Assert.CloseTo(1.0, OscRk45.FinalState[0], 1.0e-7);
+  Assert.CloseTo(0.0, OscRk45.FinalState[1], 1.0e-7);
+  Assert.CloseTo(OscRk4.FinalState[0], OscRk45.FinalState[0], 1.0e-6);
+  Assert.CloseTo(OscRk4.FinalState[1], OscRk45.FinalState[1], 1.0e-6);
+  const Energy: float64 := OscRk45.FinalState[0] * OscRk45.FinalState[0] +
+    OscRk45.FinalState[1] * OscRk45.FinalState[1];
+  Assert.CloseTo(1.0, Energy, 1.0e-7);
+
+  // Fast transient y' = -20*y on [0, 1]: analytic exp(-20).
+  const FastRef: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.FixedStepOptions(StepSize := 0.002),
+    DecayRate20
+  ).Unwrap();
+  const FastAdaptive: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.1,
+      MinStep := 1.0e-8,
+      MaxStep := 0.5,
+      AbsoluteTolerances := [1.0e-10],
+      RelativeTolerance := 1.0e-8
+    ),
+    DecayRate20
+  ).Unwrap();
+  Assert.CloseTo(Math.Exp(-20.0), FastAdaptive.FinalState[0], 1.0e-8);
+  Assert.CloseTo(FastRef.FinalState[0], FastAdaptive.FinalState[0], 1.0e-8);
+end procedure;
+
+@Test.Fact(
+  'SolveRk45 handles rejected steps without corrupting state and marks partial final steps'
+)
+procedure AdaptiveRk45RejectionAndPartialFinalStep();
+begin
+  // Large initial step on y' = -5*y with tight tolerances forces step rejection before recovery.
+  const RejectedRes: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 1.0,
+      MinStep := 1.0e-8,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-9],
+      RelativeTolerance := 1.0e-9
+    ),
+    DecayRate5
+  ).Unwrap();
+  Assert.IsTrue(RejectedRes.RejectedSteps > 0);
+  Assert.Equal(1.0, RejectedRes.FinalTime);
+  Assert.CloseTo(Math.Exp(-5.0), RejectedRes.FinalState[0], 1.0e-8);
+
+  // Fixed max step 0.4 on [0, 1] forces a shortened final partial step of 0.2.
+  const PartialAdaptive: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    1.0,
+    [0.0],
+    Ode.AdaptiveOptions(InitialStep := 0.4, MinStep := 1.0e-6, MaxStep := 0.4),
+    UnitVelocity
+  ).Unwrap();
+  Assert.IsTrue(PartialAdaptive.HadPartialFinalStep);
+  Assert.Equal(1.0, PartialAdaptive.FinalTime);
+  Assert.Equal(3, PartialAdaptive.AcceptedSteps);
+  Assert.CloseTo(1.0, PartialAdaptive.FinalState[0], 1.0e-14);
+end procedure;
+
+@Test.Fact('ODE solvers report underflow, budget, dimension, callback and input errors')
+procedure OdeErrorHandling();
+begin
+  // StepSizeTooSmall: stiff decay with MinStep too large for tight tolerance.
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.5,
+      MinStep := 0.5,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-12],
+      RelativeTolerance := 1.0e-12
+    ),
+    DecayRate50
+  ) of
+    when Error(Ode.OdeError.StepSizeTooSmall(const H: float64, _)):
+      Assert.IsTrue(H < 0.5);
+    when Ok(_):
+      Assert.Fail('Expected StepSizeTooSmall');
+    when Error(_):
+      Assert.Fail('Expected StepSizeTooSmall');
+  end case;
+
+  // MaxStepsExceeded on fixed and adaptive solvers.
+  case Ode.SolveRk4(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.FixedStepOptions(StepSize := 0.1, MaxSteps := 3),
+    ExponentialDecay
+  ) of
+    when Error(Ode.OdeError.MaxStepsExceeded(const Steps: int64, _)):
+      Assert.Equal(3, Steps);
+    when Ok(_):
+      Assert.Fail('Expected MaxStepsExceeded(3) for SolveRk4');
+    when Error(_):
+      Assert.Fail('Expected MaxStepsExceeded(3) for SolveRk4');
+  end case;
+
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(InitialStep := 0.2, MinStep := 1.0e-6, MaxStep := 0.2, MaxSteps := 2),
+    UnitVelocity
+  ) of
+    when Error(Ode.OdeError.MaxStepsExceeded(const Steps: int64, _)):
+      Assert.Equal(2, Steps);
+    when Ok(_):
+      Assert.Fail('Expected MaxStepsExceeded(2) for SolveRk45');
+    when Error(_):
+      Assert.Fail('Expected MaxStepsExceeded(2) for SolveRk45');
+  end case;
+
+  // MaxRejectionsExceeded when zero rejections are allowed on an oversized initial step.
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 1.0,
+      MinStep := 1.0e-8,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-12],
+      RelativeTolerance := 1.0e-12,
+      MaxRejectedSteps := 0
+    ),
+    DecayRate5
+  ) of
+    when Error(Ode.OdeError.MaxRejectionsExceeded(const Rej: int64, _)):
+      Assert.Equal(1, Rej);
+    when Ok(_):
+      Assert.Fail('Expected MaxRejectionsExceeded(1)');
+    when Error(_):
+      Assert.Fail('Expected MaxRejectionsExceeded(1)');
+  end case;
+
+  // StateLengthMismatch.
+  case Ode.SolveEuler(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.FixedStepOptions(StepSize := 0.5),
+    WrongLengthDerivative
+  ) of
+    when Error(Ode.OdeError.StateLengthMismatch(const Exp: int64, const Act: int64)):
+      Assert.Equal(1, Exp);
+      Assert.Equal(2, Act);
+    when Ok(_):
+      Assert.Fail('Expected StateLengthMismatch(1, 2)');
+    when Error(_):
+      Assert.Fail('Expected StateLengthMismatch(1, 2)');
+  end case;
+
+  // CallbackFailed.
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(InitialStep := 0.1, MinStep := 1.0e-6, MaxStep := 1.0),
+    FailingDerivative
+  ) of
+    when Error(Ode.OdeError.CallbackFailed(_, const Msg: string)):
+      Assert.Equal('derivative singularity', Msg);
+    when Ok(_):
+      Assert.Fail('Expected CallbackFailed');
+    when Error(_):
+      Assert.Fail('Expected CallbackFailed');
+  end case;
+
+  // EmptyState.
+  const Empty: array of float64 := [];
+  case Ode.SolveEuler(0.0, 1.0, Empty, Ode.FixedStepOptions(StepSize := 0.1), ExponentialDecay) of
+    when Error(Ode.OdeError.EmptyState):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected EmptyState');
+    when Error(_):
+      Assert.Fail('Expected EmptyState');
+  end case;
+
+  // InvalidTolerance (both zero, and wrong broadcast length).
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.1,
+      MinStep := 1.0e-6,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [0.0],
+      RelativeTolerance := 0.0
+    ),
+    ExponentialDecay
+  ) of
+    when Error(Ode.OdeError.InvalidTolerance):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidTolerance for zero tolerances');
+    when Error(_):
+      Assert.Fail('Expected InvalidTolerance for zero tolerances');
+  end case;
+
+  case Ode.SolveRk45(
+    0.0,
+    1.0,
+    [1.0],
+    Ode.AdaptiveOptions(
+      InitialStep := 0.1,
+      MinStep := 1.0e-6,
+      MaxStep := 1.0,
+      AbsoluteTolerances := [1.0e-6, 1.0e-6],
+      RelativeTolerance := 1.0e-6
+    ),
+    ExponentialDecay
+  ) of
+    when Error(Ode.OdeError.InvalidTolerance):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidTolerance for mismatched AbsoluteTolerances length');
+    when Error(_):
+      Assert.Fail('Expected InvalidTolerance for mismatched AbsoluteTolerances length');
+  end case;
+
+  // InvalidStepSize.
+  case Ode.SolveRk4(0.0, 1.0, [1.0], Ode.FixedStepOptions(StepSize := 0.0), ExponentialDecay) of
+    when Error(Ode.OdeError.InvalidStepSize(_)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidStepSize');
+    when Error(_):
+      Assert.Fail('Expected InvalidStepSize');
+  end case;
+end procedure;
+
+end unit;
+

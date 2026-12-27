@@ -1,0 +1,157 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Std.Signal.Model;
+
+uses Std.Math as Math;
+uses Std.Math.Transforms as Transforms;
+uses Std.Units as Units;
+
+// Reasons for rejecting a signal layout, analysis, filtering, or conversion operation.
+public type SignalError = error
+  // A required sample buffer was empty.
+  EmptyInput;
+  // A sample rate was nonpositive or non-finite.
+  InvalidSampleRate;
+  // A channel count was less than one.
+  InvalidChannelCount;
+  // A frame count or frame index was negative.
+  InvalidFrameCount;
+  // A buffer length did not match the required Expected count.
+  LengthMismatch(Expected: int64; Actual: int64);
+  // A window or spectrum length was less than one or internally inconsistent.
+  InvalidWindowLength;
+  // A Channel index was outside 0..Channels-1.
+  InvalidChannelIndex(Channel: int64; Channels: int64);
+  // A frequency Bin index was outside 0..Length-1.
+  InvalidBin(Bin: int64; Length: int64);
+  // Filter coefficients did not represent a stable causal filter.
+  UnstableFilter;
+  // An underlying transform operation failed with Cause.
+  TransformFailed(Cause: Transforms.TransformError);
+  // A numeric input, index, or computed result fell outside valid finite bounds.
+  OutOfRange;
+end error;
+
+// Memory ordering for multi-channel sample buffers.
+// Interleaved uses frame-major layout where (Frame, Channel) sits at Data[Frame * Channels + Channel].
+public type ChannelOrder = enum
+  // Frame-major interleaved samples: sample (Frame, Channel) is at Data[Frame * Channels + Channel].
+  Interleaved;
+end enum;
+
+// Window function families used for spectral analysis.
+// Hann uses the periodic convention w[n] = 0.5 * (1 - cos(2*pi*n / N)) for N >= 2, and 1.0 for N = 1.
+public type WindowKind = enum
+  // Unit weight on every sample: w[n] = 1.0.
+  Rectangular;
+  // Periodic Hann window: w[n] = 0.5 * (1 - cos(2*pi*n / N)) for N >= 2, and 1.0 for N = 1.
+  Hann;
+end enum;
+
+// Total finite decibel representation that maps zero amplitude or power to ZeroAmplitude
+// without requiring non-finite -Infinity or NaN.
+public type DecibelValue = enum
+  // A finite decibel value.
+  Finite(Decibels: float64);
+  // Zero amplitude or zero power.
+  ZeroAmplitude;
+end enum;
+
+// Time-domain amplitude and power summary metrics for a sample buffer.
+public type AmplitudeMetrics = record
+  // Number of samples measured.
+  public SampleCount: int64;
+  // Maximum absolute sample amplitude.
+  public PeakAmplitude: float64;
+  // Root-mean-square sample amplitude.
+  public RmsAmplitude: float64;
+  // Mean squared sample amplitude (average power into a unit load).
+  public MeanPower: float64;
+  // Peak amplitude in decibels relative to full scale (1.0).
+  public PeakDbFs: DecibelValue;
+  // Root-mean-square amplitude in decibels relative to full scale (1.0).
+  public RmsDbFs: DecibelValue;
+end record;
+
+// Window-corrected spectral measurements for a single discrete Fourier transform bin.
+public type SpectralMetrics = record
+  // Zero-based bin index in the transform buffer.
+  public Bin: int64;
+  // Signed frequency in hertz; negative for bins above Nyquist.
+  public SignedFrequencyHertz: float64;
+  // Nonnegative physical frequency |SignedFrequencyHertz|, compatible with Std.Physics.Acoustics.
+  public Frequency: Units.Frequency;
+  // True when the bin represents a negative frequency component.
+  public IsNegativeFrequency: boolean;
+  // True when the bin lies exactly at the Nyquist frequency.
+  public IsNyquist: boolean;
+  // Raw complex magnitude |X[k]|.
+  public Magnitude: float64;
+  // Double-sided window-corrected component amplitude |X[k]| / (N * CoherentGain).
+  public Amplitude: float64;
+  // Window-corrected bin power |X[k]|^2 / (N^2 * NoisePowerGain).
+  public Power: float64;
+  // Power spectral density |X[k]|^2 / (N * SampleRate * NoisePowerGain) in amplitude^2 / Hz.
+  public PowerSpectralDensity: float64;
+  // Component amplitude in decibels relative to 1.0, or ZeroAmplitude.
+  public MagnitudeDb: DecibelValue;
+  // Bin power in decibels relative to 1.0, or ZeroAmplitude.
+  public PowerDb: DecibelValue;
+end record;
+
+// Return true when Value is finite (neither NaN nor infinite).
+public function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+end function;
+
+// Sample rate, channel count, memory ordering, and time origin for a sampled signal.
+public type SampleLayout = record
+  // Sampling rate as a positive finite frequency.
+  public SampleRate: Units.Frequency;
+  // Number of interleaved channels (at least one).
+  public Channels: int64;
+  // Storage order of samples across frames and channels.
+  public Order: ChannelOrder;
+  // Timestamp offset assigned to frame zero.
+  public TimeOrigin: Units.Duration;
+
+  // Return true when SampleRate is finite and strictly positive and Channels is at least one.
+  public function IsValid(Self: SampleLayout): boolean;
+  begin
+    const RateHz: float64 := Self.SampleRate.ToHertz();
+    return IsFiniteFloat64(RateHz) and (RateHz > 0.0) and (Self.Channels >= 1);
+  end function;
+
+  // Construct an interleaved SampleLayout with the given SampleRate, Channels, and TimeOrigin.
+  // Returns InvalidSampleRate if SampleRate is nonpositive or non-finite, or InvalidChannelCount if Channels < 1.
+  public static function Create(
+    SampleRate: Units.Frequency;
+    Channels: int64;
+    TimeOrigin: Units.Duration
+  ): result of (SampleLayout, SignalError);
+  ensures (Outcome: result of (SampleLayout, SignalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().IsValid();
+  begin
+    const RateHz: float64 := SampleRate.ToHertz();
+    if (not IsFiniteFloat64(RateHz)) or (RateHz <= 0.0) then
+      return Error(SignalError.InvalidSampleRate);
+    end if;
+
+    if Channels < 1 then
+      return Error(SignalError.InvalidChannelCount);
+    end if;
+
+    return Ok(
+      SampleLayout(
+        SampleRate := SampleRate,
+        Channels := Channels,
+        Order := ChannelOrder.Interleaved,
+        TimeOrigin := TimeOrigin
+      )
+    );
+  end function;
+end record;
+
+end unit;
+

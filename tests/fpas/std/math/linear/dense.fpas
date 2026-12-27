@@ -1,0 +1,981 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Tests.Fpas.Std.Math.Linear.Dense;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+procedure ExpectDenseError of T(
+  Expected: Dense.DenseError;
+  Actual: result of (T, Dense.DenseError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected DenseError but got Ok');
+    when Error(const Cause: Dense.DenseError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertVectorClose(Expected: array of float64; Actual: Dense.Vector; Tol: float64);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.CloseTo(Expected[I], Actual.Get(I), Tol);
+  end for;
+end procedure;
+
+procedure AssertMatrixClose(Expected: Dense.Matrix; Actual: Dense.Matrix; Tol: float64);
+begin
+  Assert.Equal(Expected.Rows(), Actual.Rows());
+  Assert.Equal(Expected.Columns(), Actual.Columns());
+  for R: int64 := 0 to Expected.Rows() - 1 do
+    for C: int64 := 0 to Expected.Columns() - 1 do
+      Assert.CloseTo(Expected.Get(R, C), Actual.Get(R, C), Tol);
+    end for;
+  end for;
+end procedure;
+
+function VecIndexFormula(Index: int64): float64;
+begin
+  return (cast Index as float64) * 2.5 - 1.0;
+end function;
+
+function MatIndexFormula(Row: int64; Column: int64): float64;
+begin
+  return (cast Row as float64) * 10.0 + (cast Column as float64) + 1.0;
+end function;
+
+function HilbertEntry(Row: int64; Column: int64): float64;
+begin
+  return 1.0 / (cast (Row + Column + 1) as float64);
+end function;
+
+@Test.Fact('Shape validation rejects negative sizes, overflows, and jagged or mismatched buffers')
+procedure ShapeOverflowAndBufferValidation();
+begin
+  ExpectDenseError(Dense.DenseError.InvalidShape(-1, 1), Dense.Vector.Zeros(-1));
+  ExpectDenseError(Dense.DenseError.InvalidShape(-2, 1), Dense.Vector.Filled(-2, 1.0));
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(-3, 1),
+    Dense.Vector.Generate(-3, VecIndexFormula)
+  );
+  ExpectDenseError(Dense.DenseError.InvalidShape(-1, 3), Dense.Matrix.Zeros(-1, 3));
+  ExpectDenseError(Dense.DenseError.InvalidShape(2, -1), Dense.Matrix.Zeros(2, -1));
+  ExpectDenseError(Dense.DenseError.InvalidShape(-1, 2), Dense.Matrix.Filled(-1, 2, 1.0));
+  ExpectDenseError(Dense.DenseError.InvalidShape(-1, -1), Dense.Matrix.Identity(-1));
+  ExpectDenseError(Dense.DenseError.InvalidShape(-1, 2), Dense.Matrix.FromRowMajor(-1, 2, []));
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(2, -1),
+    Dense.Matrix.Generate(2, -1, MatIndexFormula)
+  );
+
+  // Exceeding MaxElements or int64 multiplication range fails before any allocation.
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(Dense.MaxElements + 1, 1),
+    Dense.Vector.Zeros(Dense.MaxElements + 1)
+  );
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(100000, 100000),
+    Dense.Matrix.Zeros(100000, 100000)
+  );
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(100000, 100000),
+    Dense.Matrix.Identity(100000)
+  );
+  ExpectDenseError(
+    Dense.DenseError.InvalidShape(10000000000, 10000000000),
+    Dense.Matrix.Zeros(10000000000, 10000000000)
+  );
+
+  // Jagged rows and wrong flat buffer lengths fail with LengthMismatch.
+  ExpectDenseError(
+    Dense.DenseError.LengthMismatch(2, 1),
+    Dense.Matrix.FromRows([[1.0, 2.0], [3.0]])
+  );
+  ExpectDenseError(
+    Dense.DenseError.LengthMismatch(2, 3),
+    Dense.Matrix.FromRows([[1.0, 2.0], [3.0, 4.0, 5.0]])
+  );
+  ExpectDenseError(
+    Dense.DenseError.LengthMismatch(6, 4),
+    Dense.Matrix.FromRowMajor(2, 3, [1.0, 2.0, 3.0, 4.0])
+  );
+  ExpectDenseError(
+    Dense.DenseError.LengthMismatch(0, 1),
+    Dense.Matrix.FromRowMajor(0, 3, [1.0])
+  );
+end procedure;
+
+@Test.Fact('Empty vectors and zero-sized matrices preserve shape and algebraic identities')
+procedure EmptyInputsAndZeroDimensions();
+begin
+  const EmptyVec: Dense.Vector := Dense.Vector.Empty();
+  Assert.Equal(0, EmptyVec.Length());
+  Assert.IsTrue(EmptyVec.IsEmpty());
+  Assert.Empty(EmptyVec.ToArray());
+  Assert.Equal(EmptyVec, Dense.Vector.Zeros(0).Unwrap());
+  Assert.Equal(EmptyVec, Dense.Vector.Filled(0, 5.0).Unwrap());
+  Assert.Equal(EmptyVec, Dense.Vector.FromArray([]).Unwrap());
+  Assert.Equal(EmptyVec, Dense.Vector.Generate(0, VecIndexFormula).Unwrap());
+
+  Assert.Equal(0.0, Dense.Dot(EmptyVec, EmptyVec).Unwrap());
+  Assert.Equal(0.0, Dense.VectorNorm1(EmptyVec));
+  Assert.Equal(0.0, Dense.VectorNorm2(EmptyVec));
+  Assert.Equal(0.0, Dense.VectorNormInfinity(EmptyVec));
+  Assert.Equal(0.0, Dense.VectorDistance2(EmptyVec, EmptyVec).Unwrap());
+  Assert.Equal(EmptyVec, Dense.VectorAdd(EmptyVec, EmptyVec).Unwrap());
+  Assert.Equal(EmptyVec, Dense.VectorSubtract(EmptyVec, EmptyVec).Unwrap());
+  Assert.Equal(EmptyVec, Dense.VectorNegate(EmptyVec));
+  Assert.Equal(EmptyVec, Dense.VectorScale(EmptyVec, 3.0));
+  Assert.Equal(EmptyVec, Dense.VectorAxpy(2.0, EmptyVec, EmptyVec).Unwrap());
+
+  const EmptyMat: Dense.Matrix := Dense.Matrix.Empty();
+  Assert.Equal(0, EmptyMat.Rows());
+  Assert.Equal(0, EmptyMat.Columns());
+  Assert.Equal(0, EmptyMat.ElementCount());
+  Assert.IsTrue(EmptyMat.IsEmpty());
+  Assert.IsTrue(EmptyMat.IsSquare());
+  Assert.Equal(EmptyMat, Dense.Matrix.Identity(0).Unwrap());
+  Assert.Equal(EmptyMat, Dense.Matrix.FromRows([]).Unwrap());
+
+  const ZeroByThree: Dense.Matrix := Dense.Matrix.Zeros(0, 3).Unwrap();
+  const ThreeByZero: Dense.Matrix := Dense.Matrix.Zeros(3, 0).Unwrap();
+  const TwoByZero: Dense.Matrix := Dense.Matrix.FromRows([[], []]).Unwrap();
+  Assert.Equal(0, ZeroByThree.Rows());
+  Assert.Equal(3, ZeroByThree.Columns());
+  Assert.IsTrue(ZeroByThree.IsEmpty());
+  Assert.IsFalse(ZeroByThree.IsSquare());
+  Assert.Equal(2, TwoByZero.Rows());
+  Assert.Equal(0, TwoByZero.Columns());
+
+  const Transposed03: Dense.Matrix := ZeroByThree.Transpose();
+  Assert.Equal(3, Transposed03.Rows());
+  Assert.Equal(0, Transposed03.Columns());
+  Assert.Equal(ZeroByThree, Dense.MatrixTranspose(ThreeByZero));
+
+  // (2 x 0) * (0 x 3) = (2 x 3) zero matrix.
+  const Product23: Dense.Matrix := Dense.Multiply(TwoByZero, ZeroByThree).Unwrap();
+  Assert.Equal(Dense.Matrix.Zeros(2, 3).Unwrap(), Product23);
+
+  // Empty matrix-vector products follow dimension conventions.
+  const Vec3: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0, 3.0]).Unwrap();
+  Assert.Equal(EmptyVec, Dense.MultiplyVector(ZeroByThree, Vec3).Unwrap());
+  Assert.Equal(Dense.Vector.Zeros(2).Unwrap(), Dense.MultiplyVector(TwoByZero, EmptyVec).Unwrap());
+  Assert.Equal(
+    Dense.Vector.Zeros(3).Unwrap(),
+    Dense.MultiplyTransposeVector(ZeroByThree, EmptyVec).Unwrap()
+  );
+  Assert.Equal(
+    EmptyVec,
+    Dense.MultiplyTransposeVector(TwoByZero, Dense.Vector.Zeros(2).Unwrap()).Unwrap()
+  );
+
+  // Empty matrix norms are all zero.
+  for Item: Dense.Matrix in [EmptyMat, ZeroByThree, ThreeByZero] do
+    Assert.Equal(0.0, Dense.MatrixNorm1(Item));
+    Assert.Equal(0.0, Dense.MatrixNormInfinity(Item));
+    Assert.Equal(0.0, Dense.MatrixNormMaxAbs(Item));
+    Assert.Equal(0.0, Dense.MatrixNormFrobenius(Item));
+  end for;
+
+  Assert.Equal(ZeroByThree, Dense.MatrixAdd(ZeroByThree, ZeroByThree).Unwrap());
+  Assert.Equal(ZeroByThree, Dense.MatrixSubtract(ZeroByThree, ZeroByThree).Unwrap());
+  Assert.Equal(ZeroByThree, Dense.MatrixNegate(ZeroByThree));
+  Assert.Equal(ZeroByThree, Dense.MatrixScale(ZeroByThree, 4.0));
+end procedure;
+
+@Test.Fact('Ownership isolation, transpose copies, row/column views, and generators')
+procedure OwnershipTransposeViewsAndGenerators();
+begin
+  // Vector ownership and copy-on-write isolation.
+  var RawVec: array of float64 := [1.0, 2.0, 3.0];
+  const V: Dense.Vector := Dense.Vector.FromArray(RawVec).Unwrap();
+  RawVec[0] := 999.0;
+  Assert.Equal(1.0, V.Get(0));
+
+  var SnapVec: array of float64 := V.ToArray();
+  SnapVec[1] := -888.0;
+  Assert.Equal(2.0, V.Get(1));
+
+  const V2: Dense.Vector := V.WithAt(2, 30.0);
+  Assert.Equal(3.0, V.Get(2));
+  Assert.Equal(30.0, V2.Get(2));
+  Assert.Equal([1.0, 2.0, 30.0], V2.ToArray());
+
+  // Matrix ownership, copy-on-write isolation, and independent transpose copy.
+  var RawMat: array of float64 := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+  const A: Dense.Matrix := Dense.Matrix.FromRowMajor(2, 3, RawMat).Unwrap();
+  RawMat[0] := 555.0;
+  Assert.Equal(1.0, A.Get(0, 0));
+
+  var SnapMat: array of float64 := A.ToRowMajorArray();
+  SnapMat[5] := -777.0;
+  Assert.Equal(6.0, A.Get(1, 2));
+
+  const AMod: Dense.Matrix := A.WithAt(0, 2, 33.0);
+  Assert.Equal(3.0, A.Get(0, 2));
+  Assert.Equal(33.0, AMod.Get(0, 2));
+
+  const AT: Dense.Matrix := A.Transpose();
+  Assert.Equal(3, AT.Rows());
+  Assert.Equal(2, AT.Columns());
+  Assert.Equal(A, AT.Transpose());
+
+  const ATMod: Dense.Matrix := AT.WithAt(1, 0, -42.0);
+  Assert.Equal(2.0, A.Get(0, 1));
+  Assert.Equal(2.0, AT.Get(1, 0));
+  Assert.Equal(-42.0, ATMod.Get(1, 0));
+
+  // Row, Column, FromColumnVector, FromRowVector, Filled, and Generate.
+  Assert.Equal([1.0, 2.0, 3.0], A.Row(0).ToArray());
+  Assert.Equal([4.0, 5.0, 6.0], A.Row(1).ToArray());
+  Assert.Equal([1.0, 4.0], A.Column(0).ToArray());
+  Assert.Equal([2.0, 5.0], A.Column(1).ToArray());
+  Assert.Equal([3.0, 6.0], A.Column(2).ToArray());
+
+  const ColMat: Dense.Matrix := Dense.Matrix.FromColumnVector(V);
+  Assert.Equal(3, ColMat.Rows());
+  Assert.Equal(1, ColMat.Columns());
+  Assert.Equal(V, ColMat.Column(0));
+
+  const RowMat: Dense.Matrix := Dense.Matrix.FromRowVector(V);
+  Assert.Equal(1, RowMat.Rows());
+  Assert.Equal(3, RowMat.Columns());
+  Assert.Equal(V, RowMat.Row(0));
+
+  const GenVec: Dense.Vector := Dense.Vector.Generate(4, VecIndexFormula).Unwrap();
+  Assert.Equal([-1.0, 1.5, 4.0, 6.5], GenVec.ToArray());
+
+  const GenMat: Dense.Matrix := Dense.Matrix.Generate(2, 3, MatIndexFormula).Unwrap();
+  Assert.Equal([1.0, 2.0, 3.0, 11.0, 12.0, 13.0], GenMat.ToRowMajorArray());
+
+  const FilledVec: Dense.Vector := Dense.Vector.Filled(3, -2.5).Unwrap();
+  Assert.Equal([-2.5, -2.5, -2.5], FilledVec.ToArray());
+
+  const FilledMat: Dense.Matrix := Dense.Matrix.Filled(2, 2, 7.0).Unwrap();
+  Assert.Equal([7.0, 7.0, 7.0, 7.0], FilledMat.ToRowMajorArray());
+end procedure;
+
+@Test.Fact('Vector arithmetic and scaled norms stay accurate across extreme magnitudes')
+procedure VectorArithmeticAndScaledNorms();
+begin
+  const X: Dense.Vector := Dense.Vector.FromArray([3.0, -4.0, 12.0]).Unwrap();
+  const Y: Dense.Vector := Dense.Vector.FromArray([-1.0, 2.0, 5.0]).Unwrap();
+
+  AssertVectorClose([2.0, -2.0, 17.0], Dense.VectorAdd(X, Y).Unwrap(), 1.0e-14);
+  AssertVectorClose([4.0, -6.0, 7.0], Dense.VectorSubtract(X, Y).Unwrap(), 1.0e-14);
+  AssertVectorClose([-3.0, 4.0, -12.0], Dense.VectorNegate(X), 1.0e-14);
+  AssertVectorClose([6.0, -8.0, 24.0], Dense.VectorScale(X, 2.0), 1.0e-14);
+  AssertVectorClose([5.0, -6.0, 29.0], Dense.VectorAxpy(2.0, X, Y).Unwrap(), 1.0e-14);
+
+  Assert.Equal(49.0, Dense.Dot(X, Y).Unwrap());
+  Assert.Equal(19.0, Dense.VectorNorm1(X));
+  Assert.CloseTo(13.0, Dense.VectorNorm2(X), 1.0e-14);
+  Assert.Equal(12.0, Dense.VectorNormInfinity(X));
+  Assert.CloseTo(Math.Sqrt(101.0), Dense.VectorDistance2(X, Y).Unwrap(), 1.0e-14);
+
+  // Zero vector norms.
+  const ZeroVec: Dense.Vector := Dense.Vector.Zeros(4).Unwrap();
+  Assert.Equal(0.0, Dense.VectorNorm1(ZeroVec));
+  Assert.Equal(0.0, Dense.VectorNorm2(ZeroVec));
+  Assert.Equal(0.0, Dense.VectorNormInfinity(ZeroVec));
+  Assert.Equal(0.0, Dense.VectorDistance2(X, X).Unwrap());
+
+  // Extreme scales verify overflow and underflow safety of scaled L2 norms and distances.
+  for Scale: float64 in [1.0e300, 1.0e-300] do
+    const ExtremeA: Dense.Vector := Dense.Vector.FromArray([3.0 * Scale, 4.0 * Scale]).Unwrap();
+    const ExtremeB: Dense.Vector := Dense.Vector.FromArray([0.0, 4.0 * Scale]).Unwrap();
+    const ExtremeC: Dense.Vector := Dense.Vector.FromArray([3.0 * Scale, 0.0]).Unwrap();
+    Assert.CloseTo(5.0 * Scale, Dense.VectorNorm2(ExtremeA), Scale * 1.0e-13);
+    Assert.CloseTo(
+      5.0 * Scale,
+      Dense.VectorDistance2(ExtremeB, ExtremeC).Unwrap(),
+      Scale * 1.0e-13
+    );
+  end for;
+
+  const MixedScale: Dense.Vector := Dense.Vector.FromArray([1.0e-300, 1.0e300, -1.0e-300]).Unwrap();
+  Assert.CloseTo(1.0e300, Dense.VectorNorm2(MixedScale), 1.0e286);
+end procedure;
+
+@Test.Fact('Matrix arithmetic, norms, rectangular products, and transpose matvec')
+procedure MatrixArithmeticNormsAndProducts();
+begin
+  const A: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, -2.0, 3.0],
+      [-4.0, 5.0, -6.0]
+    ]
+  ).Unwrap();
+  const B: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.0, 0.0, -1.0],
+      [3.0, -5.0, 4.0]
+    ]
+  ).Unwrap();
+
+  const SumAB: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [3.0, -2.0, 2.0],
+      [-1.0, 0.0, -2.0]
+    ]
+  ).Unwrap();
+  const DiffAB: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [-1.0, -2.0, 4.0],
+      [-7.0, 10.0, -10.0]
+    ]
+  ).Unwrap();
+  const NegA: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [-1.0, 2.0, -3.0],
+      [4.0, -5.0, 6.0]
+    ]
+  ).Unwrap();
+  const ScaledA: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.5, -5.0, 7.5],
+      [-10.0, 12.5, -15.0]
+    ]
+  ).Unwrap();
+
+  AssertMatrixClose(SumAB, Dense.MatrixAdd(A, B).Unwrap(), 1.0e-14);
+  AssertMatrixClose(DiffAB, Dense.MatrixSubtract(A, B).Unwrap(), 1.0e-14);
+  AssertMatrixClose(NegA, Dense.MatrixNegate(A), 1.0e-14);
+  AssertMatrixClose(ScaledA, Dense.MatrixScale(A, 2.5), 1.0e-14);
+
+  // Induced 1-norm = max col sum = max(5, 7, 9) = 9.
+  // Induced inf-norm = max row sum = max(6, 15) = 15.
+  // MaxAbs = 6, Frobenius = sqrt(1 + 4 + 9 + 16 + 25 + 36) = sqrt(91).
+  Assert.Equal(9.0, Dense.MatrixNorm1(A));
+  Assert.Equal(15.0, Dense.MatrixNormInfinity(A));
+  Assert.Equal(6.0, Dense.MatrixNormMaxAbs(A));
+  Assert.CloseTo(Math.Sqrt(91.0), Dense.MatrixNormFrobenius(A), 1.0e-14);
+
+  // Scaled Frobenius norm avoids overflow and underflow at extreme scales.
+  for Scale: float64 in [1.0e300, 1.0e-300] do
+    const ExtremeM: Dense.Matrix := Dense.Matrix.Filled(2, 2, Scale).Unwrap();
+    Assert.CloseTo(2.0 * Scale, Dense.MatrixNormFrobenius(ExtremeM), Scale * 1.0e-13);
+  end for;
+
+  // Hand-checked 2x3 * 3x2 product.
+  const Left23: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0, 3.0],
+      [4.0, 5.0, 6.0]
+    ]
+  ).Unwrap();
+  const Right32: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [7.0, 8.0],
+      [9.0, 10.0],
+      [11.0, 12.0]
+    ]
+  ).Unwrap();
+  const Expected22: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [58.0, 64.0],
+      [139.0, 154.0]
+    ]
+  ).Unwrap();
+  AssertMatrixClose(Expected22, Dense.Multiply(Left23, Right32).Unwrap(), 1.0e-14);
+
+  // 1x4 * 4x1 equals 1x1 scalar dot product.
+  const U4: Dense.Vector := Dense.Vector.FromArray([1.0, -2.0, 3.0, 4.0]).Unwrap();
+  const V4: Dense.Vector := Dense.Vector.FromArray([5.0, 6.0, -7.0, 8.0]).Unwrap();
+  const ScalarMat: Dense.Matrix := Dense.Multiply(
+    Dense.Matrix.FromRowVector(U4),
+    Dense.Matrix.FromColumnVector(V4)
+  ).Unwrap();
+  Assert.Equal(1, ScalarMat.Rows());
+  Assert.Equal(1, ScalarMat.Columns());
+  Assert.Equal(Dense.Dot(U4, V4).Unwrap(), ScalarMat.Get(0, 0));
+
+  // 3x1 * 1x3 outer product.
+  const Col3: Dense.Vector := Dense.Vector.FromArray([2.0, -3.0, 5.0]).Unwrap();
+  const Row3: Dense.Vector := Dense.Vector.FromArray([4.0, 7.0, -1.0]).Unwrap();
+  const OuterExpected: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [8.0, 14.0, -2.0],
+      [-12.0, -21.0, 3.0],
+      [20.0, 35.0, -5.0]
+    ]
+  ).Unwrap();
+  AssertMatrixClose(
+    OuterExpected,
+    Dense.Multiply(Dense.Matrix.FromColumnVector(Col3), Dense.Matrix.FromRowVector(Row3)).Unwrap(),
+    1.0e-14
+  );
+
+  // Identity left and right multiplication on rectangular matrix.
+  const Id2: Dense.Matrix := Dense.Matrix.Identity(2).Unwrap();
+  const Id3: Dense.Matrix := Dense.Matrix.Identity(3).Unwrap();
+  Assert.Equal(Left23, Dense.Multiply(Id2, Left23).Unwrap());
+  Assert.Equal(Left23, Dense.Multiply(Left23, Id3).Unwrap());
+
+  // MultiplyVector and MultiplyTransposeVector match explicit transpose multiplication.
+  const Vec3: Dense.Vector := Dense.Vector.FromArray([2.0, -1.0, 4.0]).Unwrap();
+  const Vec2: Dense.Vector := Dense.Vector.FromArray([3.0, -2.0]).Unwrap();
+  AssertVectorClose([12.0, 27.0], Dense.MultiplyVector(Left23, Vec3).Unwrap(), 1.0e-14);
+  AssertVectorClose(
+    [-5.0, -4.0, -3.0],
+    Dense.MultiplyTransposeVector(Left23, Vec2).Unwrap(),
+    1.0e-14
+  );
+  Assert.Equal(
+    Dense.MultiplyVector(Left23.Transpose(), Vec2).Unwrap(),
+    Dense.MultiplyTransposeVector(Left23, Vec2).Unwrap()
+  );
+end procedure;
+
+@Test.Fact('Dimension mismatches are rejected across all vector, matrix, and residual ops')
+procedure DimensionMismatchRejections();
+begin
+  const V2: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0]).Unwrap();
+  const V3: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0, 3.0]).Unwrap();
+  const M23: Dense.Matrix := Dense.Matrix.Zeros(2, 3).Unwrap();
+  const M32: Dense.Matrix := Dense.Matrix.Zeros(3, 2).Unwrap();
+  const M22: Dense.Matrix := Dense.Matrix.Zeros(2, 2).Unwrap();
+
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.VectorAdd(V2, V3));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.VectorSubtract(V2, V3));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.VectorAxpy(2.0, V2, V3));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.Dot(V2, V3));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.VectorDistance2(V2, V3));
+
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 3, 3, 2), Dense.MatrixAdd(M23, M32));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 3, 2, 2), Dense.MatrixSubtract(M23, M22));
+
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 3, 2, 1),
+    Dense.MultiplyVector(M23, V2)
+  );
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(3, 2, 3, 1),
+    Dense.MultiplyTransposeVector(M23, V3)
+  );
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 3, 2, 2),
+    Dense.Multiply(M23, M22)
+  );
+
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 3, 2, 1),
+    Dense.Residual(M23, V2, V2)
+  );
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 1, 3, 1),
+    Dense.Residual(M23, V3, V3)
+  );
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 3, 2, 1),
+    Dense.ScaledResidualInfinityNorm(M23, V2, V2)
+  );
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(2, 1, 3, 1),
+    Dense.ScaledResidualInfinityNorm(M23, V3, V3)
+  );
+end procedure;
+
+@Test.Fact('LU partial pivoting solves, reuses factorizations, and verifies P * A = L * U')
+procedure LuPartialPivotingReuseAndVerification();
+begin
+  const A: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [0.0, 2.0],
+      [1.0, 3.0]
+    ]
+  ).Unwrap();
+  const ASnapshot: Dense.Matrix := A;
+  const B1: Dense.Vector := Dense.Vector.FromArray([4.0, 7.0]).Unwrap();
+  const B1Snapshot: Dense.Vector := B1;
+  const B2: Dense.Vector := Dense.Vector.FromArray([2.0, 2.0]).Unwrap();
+
+  const Lu: Dense.LuFactorization := Dense.FactorLu(A).Unwrap();
+  Assert.Equal(2, Lu.Dimension());
+  Assert.Equal(1, Lu.RowExchangeCount());
+  Assert.Equal([1, 0], Lu.Permutation());
+  Assert.CloseTo(-2.0, Lu.Determinant(), 1.0e-14);
+  Assert.InRange(Lu.PivotRatio(), 0.0, 1.0);
+
+  const X1: Dense.Vector := Lu.Solve(B1).Unwrap();
+  AssertVectorClose([1.0, 2.0], X1, 1.0e-14);
+  Assert.LessThan(Dense.ScaledResidualInfinityNorm(A, X1, B1).Unwrap(), 1.0e-14);
+
+  // Reuse the same factorization for a second right-hand side.
+  const X2: Dense.Vector := Lu.Solve(B2).Unwrap();
+  AssertVectorClose([-1.0, 1.0], X2, 1.0e-14);
+  Assert.LessThan(Dense.ScaledResidualInfinityNorm(A, X2, B2).Unwrap(), 1.0e-14);
+
+  // SolveMatrix solves both columns together, and SolveLu solves one-shot.
+  const RhsMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [4.0, 2.0],
+      [7.0, 2.0]
+    ]
+  ).Unwrap();
+  const ExpectedXMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, -1.0],
+      [2.0, 1.0]
+    ]
+  ).Unwrap();
+  AssertMatrixClose(ExpectedXMat, Lu.SolveMatrix(RhsMat).Unwrap(), 1.0e-14);
+  Assert.Equal(
+    Dense.Matrix.Zeros(2, 0).Unwrap(),
+    Lu.SolveMatrix(Dense.Matrix.Zeros(2, 0).Unwrap()).Unwrap()
+  );
+  AssertVectorClose([1.0, 2.0], Dense.SolveLu(A, B1).Unwrap(), 1.0e-14);
+
+  // Check P * A = L * U and verify original inputs A and B1 are preserved unmodified.
+  const PA: Dense.Matrix := Lu.PermuteMatrix(A).Unwrap();
+  const L: Dense.Matrix := Lu.Lower();
+  const U: Dense.Matrix := Lu.Upper();
+  AssertMatrixClose(PA, Dense.Multiply(L, U).Unwrap(), 1.0e-14);
+  Assert.Equal(1.0, L.Get(0, 0));
+  Assert.Equal(0.0, L.Get(0, 1));
+  Assert.Equal(1.0, L.Get(1, 1));
+  Assert.Equal(0.0, U.Get(1, 0));
+  AssertVectorClose([7.0, 4.0], Lu.PermuteVector(B1).Unwrap(), 1.0e-14);
+  Assert.Equal(ASnapshot, A);
+  Assert.Equal(B1Snapshot, B1);
+
+  // Also check 3x3 partial pivoting reconstruction P * A = L * U and determinant (-1.0).
+  const M3: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [0.0, 1.0, 2.0],
+      [1.0, 2.0, 1.0],
+      [2.0, 7.0, 9.0]
+    ]
+  ).Unwrap();
+  const Lu3: Dense.LuFactorization := Dense.FactorLu(M3).Unwrap();
+  const PM3: Dense.Matrix := Lu3.PermuteMatrix(M3).Unwrap();
+  const LU3: Dense.Matrix := Dense.Multiply(Lu3.Lower(), Lu3.Upper()).Unwrap();
+  AssertMatrixClose(PM3, LU3, 1.0e-14);
+  Assert.CloseTo(-1.0, Lu3.Determinant(), 1.0e-14);
+  Assert.GreaterThan(Lu3.RowExchangeCount(), 0);
+end procedure;
+
+@Test.Fact('LU rejects singular, non-square, empty, and mismatched inputs; handles perturbations')
+procedure LuSingularityPerturbationAndConditioning();
+begin
+  // Exact singular and zero matrices.
+  const Singular: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 4.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.Singular(1), Dense.FactorLu(Singular));
+  ExpectDenseError(
+    Dense.DenseError.Singular(1),
+    Dense.SolveLu(Singular, Dense.Vector.FromArray([1.0, 2.0]).Unwrap())
+  );
+
+  const ZeroMat: Dense.Matrix := Dense.Matrix.Zeros(2, 2).Unwrap();
+  ExpectDenseError(Dense.DenseError.Singular(0), Dense.FactorLu(ZeroMat));
+
+  // Non-square and empty inputs.
+  const Rect: Dense.Matrix := Dense.Matrix.Zeros(2, 3).Unwrap();
+  ExpectDenseError(Dense.DenseError.NotSquare(2, 3), Dense.FactorLu(Rect));
+  ExpectDenseError(
+    Dense.DenseError.NotSquare(2, 3),
+    Dense.SolveLu(Rect, Dense.Vector.Zeros(2).Unwrap())
+  );
+  ExpectDenseError(Dense.DenseError.EmptyInput, Dense.FactorLu(Dense.Matrix.Empty()));
+  ExpectDenseError(
+    Dense.DenseError.EmptyInput,
+    Dense.SolveLu(Dense.Matrix.Empty(), Dense.Vector.Empty())
+  );
+
+  // Dimension mismatch on Solve, SolveMatrix, PermuteVector, PermuteMatrix, and SolveLu.
+  const Id2: Dense.Matrix := Dense.Matrix.Identity(2).Unwrap();
+  const LuId: Dense.LuFactorization := Dense.FactorLu(Id2).Unwrap();
+  const BadVec: Dense.Vector := Dense.Vector.Zeros(3).Unwrap();
+  const BadMat: Dense.Matrix := Dense.Matrix.Zeros(3, 2).Unwrap();
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), LuId.Solve(BadVec));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 2, 3, 2), LuId.SolveMatrix(BadMat));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), LuId.PermuteVector(BadVec));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 2, 3, 2), LuId.PermuteMatrix(BadMat));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(2, 1, 3, 1), Dense.SolveLu(Id2, BadVec));
+
+  // Small perturbation is distinct from singular and solves cleanly with small PivotRatio.
+  const Perturbed: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 4.0 + 1.0e-10]
+    ]
+  ).Unwrap();
+  const PertRhs: Dense.Vector := Dense.Vector.FromArray([3.0, 6.0 + 1.0e-10]).Unwrap();
+  const LuPert: Dense.LuFactorization := Dense.FactorLu(Perturbed).Unwrap();
+  const XPert: Dense.Vector := LuPert.Solve(PertRhs).Unwrap();
+  AssertVectorClose([1.0, 1.0], XPert, 1.0e-5);
+  Assert.LessThan(Dense.ScaledResidualInfinityNorm(Perturbed, XPert, PertRhs).Unwrap(), 1.0e-14);
+  Assert.LessThan(LuPert.PivotRatio(), 1.0e-9);
+
+  // Tighter custom pivot tolerance rejects the small pivot explicitly.
+  ExpectDenseError(
+    Dense.DenseError.Singular(1),
+    Dense.FactorLuWithTolerance(Perturbed, 1.0e-8)
+  );
+
+  // Poorly conditioned 2x2 system: tiny residual hides huge forward error under 1e-12 RHS perturbation.
+  const IllCond: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 1.0],
+      [1.0, 1.0 + 1.0e-12]
+    ]
+  ).Unwrap();
+  const XTrue: Dense.Vector := Dense.Vector.FromArray([1.0, 1.0]).Unwrap();
+  const BExact: Dense.Vector := Dense.MultiplyVector(IllCond, XTrue).Unwrap();
+  const BPert: Dense.Vector := BExact.WithAt(1, BExact.Get(1) + 1.0e-12);
+  const LuIll: Dense.LuFactorization := Dense.FactorLu(IllCond).Unwrap();
+  const XIll: Dense.Vector := LuIll.Solve(BPert).Unwrap();
+  const ScaledResPert: float64 := Dense.ScaledResidualInfinityNorm(IllCond, XIll, BPert).Unwrap();
+  const ScaledResExact: float64 := Dense.ScaledResidualInfinityNorm(IllCond, XIll, BExact).Unwrap();
+  const ForwardErr: float64 := Dense.VectorNormInfinity(
+    Dense.VectorSubtract(XIll, XTrue).Unwrap()
+  );
+  Assert.LessThan(ScaledResPert, 1.0e-14);
+  Assert.LessThan(ScaledResExact, 1.0e-12);
+  Assert.GreaterThan(ForwardErr, 0.5);
+  Assert.LessThan(LuIll.PivotRatio(), 1.0e-11);
+
+  // Poorly conditioned 5x5 Hilbert matrix also exhibits tiny residual vs amplified forward error.
+  const Hilbert5: Dense.Matrix := Dense.Matrix.Generate(5, 5, HilbertEntry).Unwrap();
+  const Ones5: Dense.Vector := Dense.Vector.Filled(5, 1.0).Unwrap();
+  const HilbertRhs: Dense.Vector := Dense.MultiplyVector(Hilbert5, Ones5).Unwrap();
+  const HilbertPertRhs: Dense.Vector := HilbertRhs.WithAt(4, HilbertRhs.Get(4) + 1.0e-12);
+  const LuHilbert: Dense.LuFactorization := Dense.FactorLu(Hilbert5).Unwrap();
+  const XHilbert: Dense.Vector := LuHilbert.Solve(HilbertPertRhs).Unwrap();
+  const HilbertScaledRes: float64 := Dense.ScaledResidualInfinityNorm(
+    Hilbert5,
+    XHilbert,
+    HilbertPertRhs
+  ).Unwrap();
+  const HilbertForwardErr: float64 := Dense.VectorNormInfinity(
+    Dense.VectorSubtract(XHilbert, Ones5).Unwrap()
+  );
+  Assert.LessThan(HilbertScaledRes, 1.0e-14);
+  Assert.GreaterThan(HilbertForwardErr, 1.0e-8);
+  Assert.LessThan(LuHilbert.PivotRatio(), 1.0e-3);
+end procedure;
+
+@Test.Fact('Scaled residual handles zero denominators and large scales without overflow')
+procedure ResidualConventionsAndLargeScale();
+begin
+  const ZeroMat: Dense.Matrix := Dense.Matrix.Zeros(2, 2).Unwrap();
+  const ZeroVec: Dense.Vector := Dense.Vector.Zeros(2).Unwrap();
+  const NonZeroMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.0, -1.0],
+      [1.0, 3.0]
+    ]
+  ).Unwrap();
+
+  Assert.Equal(0.0, Dense.ScaledResidualInfinityNorm(ZeroMat, ZeroVec, ZeroVec).Unwrap());
+  Assert.Equal(0.0, Dense.ScaledResidualInfinityNorm(NonZeroMat, ZeroVec, ZeroVec).Unwrap());
+
+  // Large-scale case where ||A||_inf * ||x||_inf = 1e400 exceeds float64 max without overflowing.
+  const HugeA: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0e200, 0.0],
+      [0.0, 1.0]
+    ]
+  ).Unwrap();
+  const HugeX: Dense.Vector := Dense.Vector.FromArray([0.0, 1.0e200]).Unwrap();
+  const HugeB: Dense.Vector := Dense.Vector.FromArray([0.0, 1.0e200]).Unwrap();
+  Assert.Equal(0.0, Dense.ScaledResidualInfinityNorm(HugeA, HugeX, HugeB).Unwrap());
+
+  const HugeBPert: Dense.Vector := Dense.Vector.FromArray([1.0e190, 1.0e200]).Unwrap();
+  const HugeRes: float64 := Dense.ScaledResidualInfinityNorm(HugeA, HugeX, HugeBPert).Unwrap();
+  Assert.CloseTo(1.0e-210, HugeRes, 1.0e-223);
+end procedure;
+
+@Test.Fact('Householder QR solves overdetermined least squares and preserves orthogonality')
+procedure QrLeastSquaresOrthogonalityAndRejections();
+begin
+  // Overdetermined 4x2 linear regression with exact normal-equation solution [0.9, 0.9].
+  const A: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 0.0],
+      [1.0, 1.0],
+      [1.0, 2.0],
+      [1.0, 3.0]
+    ]
+  ).Unwrap();
+  const B: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0, 2.0, 4.0]).Unwrap();
+
+  const Qr: Dense.QrFactorization := Dense.FactorQr(A).Unwrap();
+  Assert.Equal(4, Qr.Rows());
+  Assert.Equal(2, Qr.Columns());
+  Assert.InRange(Qr.DiagonalRatio(), 0.0, 1.0);
+
+  const ThinQ: Dense.Matrix := Qr.ThinQ();
+  const FullQ: Dense.Matrix := Qr.FullQ();
+  const R: Dense.Matrix := Qr.UpperR();
+  Assert.Equal(0.0, R.Get(1, 0));
+
+  // Reconstruction: ||ThinQ * R - A||_F <= 1e-14.
+  const ReconDiff: Dense.Matrix := Dense.MatrixSubtract(
+    Dense.Multiply(ThinQ, R).Unwrap(),
+    A
+  ).Unwrap();
+  Assert.LessThan(Dense.MatrixNormFrobenius(ReconDiff), 1.0e-14);
+
+  // Orthogonality of ThinQ and FullQ.
+  const ThinOrthDiff: Dense.Matrix := Dense.MatrixSubtract(
+    Dense.Multiply(ThinQ.Transpose(), ThinQ).Unwrap(),
+    Dense.Matrix.Identity(2).Unwrap()
+  ).Unwrap();
+  Assert.LessThan(Dense.MatrixNormInfinity(ThinOrthDiff), 1.0e-14);
+
+  const FullOrthDiff: Dense.Matrix := Dense.MatrixSubtract(
+    Dense.Multiply(FullQ.Transpose(), FullQ).Unwrap(),
+    Dense.Matrix.Identity(4).Unwrap()
+  ).Unwrap();
+  Assert.LessThan(Dense.MatrixNormInfinity(FullOrthDiff), 1.0e-14);
+
+  // Least-squares solution and residual orthogonality A^T * (A * x - b) = 0.
+  const X: Dense.Vector := Qr.SolveLeastSquares(B).Unwrap();
+  AssertVectorClose([0.9, 0.9], X, 1.0e-14);
+  AssertVectorClose([0.9, 0.9], Dense.SolveLeastSquaresQr(A, B).Unwrap(), 1.0e-14);
+
+  const Res: Dense.Vector := Dense.Residual(A, X, B).Unwrap();
+  const NormalGrad: Dense.Vector := Dense.MultiplyTransposeVector(A, Res).Unwrap();
+  Assert.LessThan(Dense.VectorNormInfinity(NormalGrad), 1.0e-13);
+
+  // ApplyQT and ApplyQ round-trip and agree with FullQ multiplication.
+  const Probe: Dense.Vector := Dense.Vector.FromArray([1.5, -2.25, 3.75, -0.5]).Unwrap();
+  const QtProbe: Dense.Vector := Qr.ApplyQT(Probe).Unwrap();
+  const RoundTrip: Dense.Vector := Qr.ApplyQ(QtProbe).Unwrap();
+  AssertVectorClose(Probe.ToArray(), RoundTrip, 1.0e-14);
+  AssertVectorClose(
+    Dense.MultiplyVector(FullQ, Probe).Unwrap().ToArray(),
+    Qr.ApplyQ(Probe).Unwrap(),
+    1.0e-14
+  );
+  AssertVectorClose(
+    Dense.MultiplyTransposeVector(FullQ, Probe).Unwrap().ToArray(),
+    QtProbe,
+    1.0e-14
+  );
+
+  // Square full-rank system matches LU solution.
+  const Sq: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.0, -1.0, 0.0],
+      [-1.0, 2.0, -1.0],
+      [0.0, -1.0, 2.0]
+    ]
+  ).Unwrap();
+  const SqRhs: Dense.Vector := Dense.Vector.FromArray([1.0, 0.0, 3.0]).Unwrap();
+  const XLu: Dense.Vector := Dense.SolveLu(Sq, SqRhs).Unwrap();
+  const XQr: Dense.Vector := Dense.SolveLeastSquaresQr(Sq, SqRhs).Unwrap();
+  AssertVectorClose(XLu.ToArray(), XQr, 1.0e-13);
+
+  // Extreme-scale stability (1e200 and 1e-200) without overflow or underflow.
+  for Scale: float64 in [1.0e200, 1.0e-200] do
+    const ScaledA: Dense.Matrix := Dense.MatrixScale(A, Scale);
+    const ScaledB: Dense.Vector := Dense.VectorScale(B, Scale);
+    const ScaledX: Dense.Vector := Dense.SolveLeastSquaresQr(ScaledA, ScaledB).Unwrap();
+    AssertVectorClose([0.9, 0.9], ScaledX, 1.0e-13);
+  end for;
+
+  // Dependent columns, zero matrix, underdetermined, empty, and mismatched inputs are rejected.
+  const Dependent: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 4.0],
+      [3.0, 6.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.RankDeficient(1), Dense.FactorQr(Dependent));
+  ExpectDenseError(
+    Dense.DenseError.RankDeficient(0),
+    Dense.FactorQr(Dense.Matrix.Zeros(3, 2).Unwrap())
+  );
+
+  const Wide: Dense.Matrix := Dense.Matrix.Zeros(2, 3).Unwrap();
+  ExpectDenseError(Dense.DenseError.Underdetermined(2, 3), Dense.FactorQr(Wide));
+  ExpectDenseError(
+    Dense.DenseError.Underdetermined(2, 3),
+    Dense.SolveLeastSquaresQr(Wide, Dense.Vector.Zeros(2).Unwrap())
+  );
+
+  ExpectDenseError(Dense.DenseError.EmptyInput, Dense.FactorQr(Dense.Matrix.Empty()));
+  ExpectDenseError(Dense.DenseError.EmptyInput, Dense.FactorQr(Dense.Matrix.Zeros(0, 2).Unwrap()));
+  ExpectDenseError(Dense.DenseError.EmptyInput, Dense.FactorQr(Dense.Matrix.Zeros(2, 0).Unwrap()));
+  ExpectDenseError(
+    Dense.DenseError.EmptyInput,
+    Dense.SolveLeastSquaresQr(Dense.Matrix.Empty(), Dense.Vector.Empty())
+  );
+
+  const BadRhs: Dense.Vector := Dense.Vector.Zeros(3).Unwrap();
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(4, 1, 3, 1), Qr.ApplyQT(BadRhs));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(4, 1, 3, 1), Qr.ApplyQ(BadRhs));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(4, 1, 3, 1), Qr.SolveLeastSquares(BadRhs));
+  ExpectDenseError(
+    Dense.DenseError.DimensionMismatch(4, 1, 3, 1),
+    Dense.SolveLeastSquaresQr(A, BadRhs)
+  );
+end procedure;
+
+@Test.Fact('Cholesky factors SPD matrices, solves single and multi-RHS, and rejects invalid inputs')
+procedure CholeskySpdAndRejections();
+begin
+  const A: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [4.0, 12.0, -16.0],
+      [12.0, 37.0, -43.0],
+      [-16.0, -43.0, 98.0]
+    ]
+  ).Unwrap();
+  const ExpectedL: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.0, 0.0, 0.0],
+      [6.0, 1.0, 0.0],
+      [-8.0, 5.0, 3.0]
+    ]
+  ).Unwrap();
+
+  const Chol: Dense.CholeskyFactorization := Dense.FactorCholesky(A).Unwrap();
+  Assert.Equal(3, Chol.Dimension());
+  const L: Dense.Matrix := Chol.Lower();
+  AssertMatrixClose(ExpectedL, L, 1.0e-14);
+
+  // Reconstruction ||L * L^T - A||_F <= 1e-13.
+  const ReconDiff: Dense.Matrix := Dense.MatrixSubtract(
+    Dense.Multiply(L, L.Transpose()).Unwrap(),
+    A
+  ).Unwrap();
+  Assert.LessThan(Dense.MatrixNormFrobenius(ReconDiff), 1.0e-13);
+
+  // LogDeterminant = 2 * ln(2 * 1 * 3) = 2 * ln(6).
+  Assert.CloseTo(2.0 * Math.Log(6.0), Chol.LogDeterminant(), 1.0e-13);
+
+  // Solve single RHS, multi-RHS matrix, and one-shot SolveCholesky.
+  const X1True: Dense.Vector := Dense.Vector.FromArray([1.0, -2.0, 3.0]).Unwrap();
+  const X2True: Dense.Vector := Dense.Vector.FromArray([-1.5, 0.5, 2.0]).Unwrap();
+  const B1: Dense.Vector := Dense.MultiplyVector(A, X1True).Unwrap();
+  const B2: Dense.Vector := Dense.MultiplyVector(A, X2True).Unwrap();
+
+  const X1: Dense.Vector := Chol.Solve(B1).Unwrap();
+  AssertVectorClose(X1True.ToArray(), X1, 1.0e-13);
+  Assert.LessThan(Dense.ScaledResidualInfinityNorm(A, X1, B1).Unwrap(), 1.0e-14);
+  AssertVectorClose(X1True.ToArray(), Dense.SolveCholesky(A, B1).Unwrap(), 1.0e-13);
+
+  const RhsMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [B1.Get(0), B2.Get(0)],
+      [B1.Get(1), B2.Get(1)],
+      [B1.Get(2), B2.Get(2)]
+    ]
+  ).Unwrap();
+  const ExpectedXMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [X1True.Get(0), X2True.Get(0)],
+      [X1True.Get(1), X2True.Get(1)],
+      [X1True.Get(2), X2True.Get(2)]
+    ]
+  ).Unwrap();
+  AssertMatrixClose(ExpectedXMat, Chol.SolveMatrix(RhsMat).Unwrap(), 1.0e-13);
+  Assert.Equal(
+    Dense.Matrix.Zeros(3, 0).Unwrap(),
+    Chol.SolveMatrix(Dense.Matrix.Zeros(3, 0).Unwrap()).Unwrap()
+  );
+
+  // Multi-scale diagonal SPD diag(1.0, 1.0e-20) factors and solves cleanly.
+  const MultiScale: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 0.0],
+      [0.0, 1.0e-20]
+    ]
+  ).Unwrap();
+  const CholScale: Dense.CholeskyFactorization := Dense.FactorCholesky(MultiScale).Unwrap();
+  Assert.CloseTo(1.0, CholScale.Lower().Get(0, 0), 1.0e-15);
+  Assert.CloseTo(1.0e-10, CholScale.Lower().Get(1, 1), 1.0e-24);
+  AssertVectorClose(
+    [3.0, 5.0],
+    CholScale.Solve(Dense.Vector.FromArray([3.0, 5.0e-20]).Unwrap()).Unwrap(),
+    1.0e-13
+  );
+
+  // Reject asymmetric strictly, while FactorCholeskyWithTolerance accepts small asymmetry.
+  const Asymmetric: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [2.0, 1.0],
+      [0.0, 2.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.Asymmetric(1, 0), Dense.FactorCholesky(Asymmetric));
+
+  const NearlySym: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [4.0, 1.0],
+      [1.0 + 1.0e-12, 4.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.Asymmetric(1, 0), Dense.FactorCholesky(NearlySym));
+  const CholTol: Dense.CholeskyFactorization := Dense.FactorCholeskyWithTolerance(
+    NearlySym,
+    1.0e-11
+  ).Unwrap();
+  Assert.Equal(2, CholTol.Dimension());
+  AssertVectorClose(
+    [1.0, 2.0],
+    CholTol.Solve(Dense.Vector.FromArray([6.0, 9.0]).Unwrap()).Unwrap(),
+    1.0e-11
+  );
+
+  // Reject indefinite, negative-diagonal, and singular positive-semidefinite matrices.
+  const Indefinite: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 1.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.NotPositiveDefinite(1), Dense.FactorCholesky(Indefinite));
+
+  const NegDiag: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [-1.0, 0.0],
+      [0.0, 1.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.NotPositiveDefinite(0), Dense.FactorCholesky(NegDiag));
+
+  const SemiDef: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 4.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(Dense.DenseError.NotPositiveDefinite(1), Dense.FactorCholesky(SemiDef));
+
+  // Reject non-square, empty, and mismatched RHS dimensions.
+  const Rect: Dense.Matrix := Dense.Matrix.Zeros(2, 3).Unwrap();
+  ExpectDenseError(Dense.DenseError.NotSquare(2, 3), Dense.FactorCholesky(Rect));
+  ExpectDenseError(
+    Dense.DenseError.NotSquare(2, 3),
+    Dense.SolveCholesky(Rect, Dense.Vector.Zeros(2).Unwrap())
+  );
+  ExpectDenseError(Dense.DenseError.EmptyInput, Dense.FactorCholesky(Dense.Matrix.Empty()));
+  ExpectDenseError(
+    Dense.DenseError.EmptyInput,
+    Dense.SolveCholesky(Dense.Matrix.Empty(), Dense.Vector.Empty())
+  );
+
+  const BadVec: Dense.Vector := Dense.Vector.Zeros(2).Unwrap();
+  const BadMat: Dense.Matrix := Dense.Matrix.Zeros(2, 2).Unwrap();
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(3, 1, 2, 1), Chol.Solve(BadVec));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(3, 3, 2, 2), Chol.SolveMatrix(BadMat));
+  ExpectDenseError(Dense.DenseError.DimensionMismatch(3, 1, 2, 1), Dense.SolveCholesky(A, BadVec));
+end procedure;
+
+end unit;
+

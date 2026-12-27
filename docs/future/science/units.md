@@ -1,8 +1,9 @@
 # Phase 1. Physical quantities and conversions
 
-Propose `Std.Units` for typed quantities and named conversions.
+All Phase 1 quantities and text conversions (Sections 1.1 to 1.7) are implemented in [Std.Units](../../pascal/std/units.md) and [Std.Units.Text](../../pascal/std/units/text.md).
+The implementation covers SI base units, absolute temperatures and temperature differences, geometry, motion, mechanics, electricity, chemistry, exact decimal duration parsing, and canonical serialization.
+Linux paired measurements for [Phase 3.1](performance.md#31-scalar-quantities-in-phase-1) and Phases 2 to 12 remain open.
 Use the [SI base units](https://www.bipm.org/en/measurement-units/si-base-units) as the reference for dimensions.
-Start with the [first delivery](README.md#first-delivery) and expand the catalogue in groups.
 
 ## 1.1 Model one type per quantity
 

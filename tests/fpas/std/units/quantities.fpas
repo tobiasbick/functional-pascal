@@ -1,0 +1,703 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Tests.Fpas.Std.Units.Quantities;
+
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+procedure ExpectLengthError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.Length, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a Length error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectMassError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.Mass, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a Mass error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectSpeedError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.Speed, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a Speed error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of (float64, Units.UnitError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a float64 unit error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectDurationError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.Duration, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a Duration error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectElectricCurrentError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.ElectricCurrent, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected an ElectricCurrent error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectAmountError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.AmountOfSubstance, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected an AmountOfSubstance error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectLuminousError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.LuminousIntensity, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a LuminousIntensity error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+function RuntimeValue(Input: float64): float64;
+begin
+  var Copy: float64 := Input;
+  if Copy = -999999.0 then
+    Copy := Copy + 1.0;
+  end if;
+
+  return Copy;
+end function;
+
+@Test.Fact
+procedure ExactNistAndSiDefinitions();
+begin
+  Assert.Equal(1609.344, Units.Length.FromMiles(1.0).Unwrap().ToMeters());
+  Assert.Equal(0.3048, Units.Length.FromFeet(1.0).Unwrap().ToMeters());
+  Assert.Equal(0.0254, Units.Length.FromInches(1.0).Unwrap().ToMeters());
+  Assert.Equal(1000.0, Units.Length.FromKilometers(1.0).Unwrap().ToMeters());
+  Assert.Equal(0.01, Units.Length.FromCentimeters(1.0).Unwrap().ToMeters());
+  Assert.Equal(0.001, Units.Length.FromMillimeters(1.0).Unwrap().ToMeters());
+  Assert.Equal(
+    1.0,
+    Units.Length.FromUnit(1.0, Units.LengthUnit.Meter).Unwrap().ToMeters()
+  );
+
+  Assert.Equal(1000.0, Units.Mass.FromMetricTons(1.0).Unwrap().ToKilograms());
+  Assert.Equal(0.001, Units.Mass.FromGrams(1.0).Unwrap().ToKilograms());
+  Assert.Equal(1.0e-6, Units.Mass.FromMilligrams(1.0).Unwrap().ToKilograms());
+  Assert.Equal(0.45359237, Units.Mass.FromPounds(1.0).Unwrap().ToKilograms());
+  Assert.Equal(
+    1.0,
+    Units.Mass.FromUnit(1.0, Units.MassUnit.Kilogram).Unwrap().ToKilograms()
+  );
+
+  Assert.Equal(5.0, Units.Speed.FromKilometersPerHour(18.0).Unwrap().ToMetersPerSecond());
+  Assert.Equal(
+    5.0,
+    Units.Speed.FromUnit(5.0, Units.SpeedUnit.MetersPerSecond).Unwrap().ToMetersPerSecond()
+  );
+
+  Assert.Equal(1.0, Units.Length.FromMeters(1609.344).ToMiles().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(0.3048).ToFeet().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(0.0254).ToInches().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(1000.0).ToKilometers().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(0.01).ToCentimeters().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(0.001).ToMillimeters().Unwrap());
+  Assert.Equal(1.0, Units.Length.FromMeters(1.0).ToUnit(Units.LengthUnit.Meter).Unwrap());
+
+  Assert.Equal(1.0, Units.Mass.FromKilograms(0.45359237).ToPounds().Unwrap());
+  Assert.Equal(1.0, Units.Mass.FromKilograms(1000.0).ToMetricTons().Unwrap());
+  Assert.Equal(1.0, Units.Mass.FromKilograms(0.001).ToGrams().Unwrap());
+  Assert.Equal(1.0, Units.Mass.FromKilograms(1.0e-6).ToMilligrams().Unwrap());
+  Assert.Equal(1.0, Units.Mass.FromKilograms(1.0).ToUnit(Units.MassUnit.Kilogram).Unwrap());
+
+  Assert.Equal(18.0, Units.Speed.FromMetersPerSecond(5.0).ToKilometersPerHour().Unwrap());
+  Assert.Equal(
+    5.0,
+    Units.Speed.FromMetersPerSecond(5.0).ToUnit(Units.SpeedUnit.MetersPerSecond).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure TripAcceptanceAndTravelCalculations();
+begin
+  const FiveKm: Units.Length := Units.Length.FromKilometers(5.0).Unwrap();
+  const TwentyMinutes: Units.Duration := Units.DurationFromSeconds(1200);
+  const TripSpeed: Units.Speed := Units.TravelSpeed(FiveKm, TwentyMinutes).Unwrap();
+  const Kmh: float64 := TripSpeed.ToKilometersPerHour().Unwrap();
+  Assert.IsTrue(Math.Abs(Kmh - 15.0) <= 4.0e-15);
+
+  const FromTravelSpeed: Units.Speed := Units.Speed.FromTravel(FiveKm, TwentyMinutes).Unwrap();
+  Assert.Equal(TripSpeed.ToMetersPerSecond(), FromTravelSpeed.ToMetersPerSecond());
+
+  const FractionalElapsed: Units.Duration := Units.DurationFromMilliseconds(1500);
+  const FastSpeed: Units.Speed := Units.TravelSpeed(
+    Units.Length.FromMeters(1500.0),
+    FractionalElapsed
+  ).Unwrap();
+  Assert.Equal(1000.0, FastSpeed.ToMetersPerSecond());
+  Assert.Equal(3600.0, FastSpeed.ToKilometersPerHour().Unwrap());
+
+  const TripRoundTrip: Units.Length := Units.TravelDistance(TripSpeed, TwentyMinutes).Unwrap();
+  Assert.IsTrue(Math.Abs(TripRoundTrip.ToMeters() - 5000.0) <= 2.0e-12);
+
+  const FastRoundTrip: Units.Length := Units.TravelDistance(FastSpeed, FractionalElapsed).Unwrap();
+  Assert.Equal(1500.0, FastRoundTrip.ToMeters());
+
+  ExpectLengthError(
+    Units.UnitError.NegativeValue,
+    Units.TravelDistance(TripSpeed, Units.DurationFromSeconds(-1))
+  );
+  ExpectLengthError(
+    Units.UnitError.NegativeValue,
+    Units.TravelDistance(TripSpeed, Units.DurationFromNanoseconds(-1).Unwrap())
+  );
+
+  const ZeroDistance: Units.Length := Units.TravelDistance(
+    TripSpeed,
+    Units.DurationFromSeconds(0)
+  ).Unwrap();
+  Assert.Equal(Units.Length.Zero().ToMeters(), ZeroDistance.ToMeters());
+  Assert.IsFalse(Math.SignBit(ZeroDistance.ToMeters()));
+
+  ExpectLengthError(
+    Units.UnitError.OutOfRange,
+    Units.TravelDistance(
+      Units.Speed.FromMetersPerSecond(1.0e305),
+      Units.DurationFromSeconds(10000)
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure MeterKilometerRoundTrip();
+begin
+  const Original: Units.Length := Units.Length.FromMeters(1001.0);
+  const Kilometers: float64 := Original.ToKilometers().Unwrap();
+  const RoundTripped: float64 := Units.Length.FromKilometers(Kilometers).Unwrap().ToMeters();
+  Assert.IsTrue(Math.Abs(RoundTripped - 1001.0) <= 2.0e-13);
+end procedure;
+
+@Test.Fact
+procedure ArithmeticOrderingAndRatios();
+begin
+  const Short: Units.Length := Units.Length.FromMeters(4.0);
+  const Long: Units.Length := Units.Length.FromMeters(10.0);
+  Assert.Equal(14.0, Short.Add(Long).ToMeters());
+  Assert.Equal(-6.0, Short.Subtract(Long).ToMeters());
+  Assert.Equal(-4.0, Short.Negate().ToMeters());
+  Assert.Equal(4.0, Short.Negate().Abs().ToMeters());
+  Assert.Equal(12.0, Short.Scale(3.0).ToMeters());
+  Assert.Equal(-1, Units.Length.Compare(Short, Long));
+  Assert.Equal(0, Units.Length.Compare(Short, Units.Length.FromMeters(4.0)));
+  Assert.Equal(1, Units.Length.Compare(Long, Short));
+
+  Assert.Equal(2.5, Long.Ratio(Short).Unwrap());
+  Assert.Equal(-2.5, Long.Negate().Ratio(Short).Unwrap());
+  const NegZeroLen: float64 := Units.Length.FromMeters(-0.0).Ratio(Short).Unwrap();
+  Assert.Equal(0.0, NegZeroLen);
+  Assert.IsTrue(Math.SignBit(NegZeroLen));
+  const PosZeroLen: float64 := Units.Length.FromMeters(-0.0).Ratio(Short.Negate()).Unwrap();
+  Assert.Equal(0.0, PosZeroLen);
+  Assert.IsFalse(Math.SignBit(PosZeroLen));
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Long.Ratio(Units.Length.Zero()));
+
+  const Light: Units.Mass := Units.Mass.FromKilograms(2.0);
+  const Heavy: Units.Mass := Units.Mass.FromKilograms(5.0);
+  Assert.Equal(7.0, Light.Add(Heavy).ToKilograms());
+  Assert.Equal(3.0, Heavy.TrySubtract(Light).Unwrap().ToKilograms());
+  Assert.Equal(0.0, Light.TrySubtract(Light).Unwrap().ToKilograms());
+  Assert.Equal(6.0, Light.Scale(3.0).ToKilograms());
+  Assert.Equal(6.0, Light.TryScale(3.0).Unwrap().ToKilograms());
+  Assert.Equal(-1, Units.Mass.Compare(Light, Heavy));
+  Assert.Equal(0, Units.Mass.Compare(Light, Units.Mass.FromKilograms(2.0)));
+  Assert.Equal(1, Units.Mass.Compare(Heavy, Light));
+  Assert.Equal(2.5, Heavy.Ratio(Light).Unwrap());
+  Assert.Equal(0.0, Units.Mass.Zero().Ratio(Light).Unwrap());
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Heavy.Ratio(Units.Mass.Zero()));
+
+  const Slow: Units.Speed := Units.Speed.FromMetersPerSecond(4.0);
+  const Fast: Units.Speed := Units.Speed.FromMetersPerSecond(10.0);
+  Assert.Equal(14.0, Slow.Add(Fast).ToMetersPerSecond());
+  Assert.Equal(-6.0, Slow.Subtract(Fast).ToMetersPerSecond());
+  Assert.Equal(-4.0, Slow.Negate().ToMetersPerSecond());
+  Assert.Equal(4.0, Slow.Negate().Abs().ToMetersPerSecond());
+  Assert.Equal(12.0, Slow.Scale(3.0).ToMetersPerSecond());
+  Assert.Equal(-1, Units.Speed.Compare(Slow, Fast));
+  Assert.Equal(0, Units.Speed.Compare(Slow, Units.Speed.FromMetersPerSecond(4.0)));
+  Assert.Equal(1, Units.Speed.Compare(Fast, Slow));
+  Assert.Equal(2.5, Fast.Ratio(Slow).Unwrap());
+  Assert.Equal(-2.5, Fast.Negate().Ratio(Slow).Unwrap());
+  const NegZeroSpeed: float64 := Units.Speed.FromMetersPerSecond(-0.0).Ratio(Slow).Unwrap();
+  Assert.Equal(0.0, NegZeroSpeed);
+  Assert.IsTrue(Math.SignBit(NegZeroSpeed));
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Fast.Ratio(Units.Speed.Zero()));
+end procedure;
+
+@Test.Fact
+procedure SignedZeroPreservationOnLengthAndSpeed();
+begin
+  const NegZeroMeters: Units.Length := Units.Length.FromMeters(-0.0);
+  Assert.Equal(0.0, NegZeroMeters.ToMeters());
+  Assert.IsTrue(Math.SignBit(NegZeroMeters.ToMeters()));
+  Assert.IsFalse(Math.SignBit(Units.Length.FromMeters(0.0).ToMeters()));
+
+  const NegZeroKm: Units.Length := Units.Length.FromKilometers(-0.0).Unwrap();
+  Assert.Equal(0.0, NegZeroKm.ToMeters());
+  Assert.IsTrue(Math.SignBit(NegZeroKm.ToMeters()));
+  Assert.IsTrue(Math.SignBit(NegZeroMeters.ToKilometers().Unwrap()));
+  Assert.IsTrue(Math.SignBit(Units.Length.Zero().Negate().ToMeters()));
+  Assert.IsFalse(Math.SignBit(NegZeroMeters.Abs().ToMeters()));
+
+  const NegZeroMps: Units.Speed := Units.Speed.FromMetersPerSecond(-0.0);
+  Assert.Equal(0.0, NegZeroMps.ToMetersPerSecond());
+  Assert.IsTrue(Math.SignBit(NegZeroMps.ToMetersPerSecond()));
+  Assert.IsTrue(
+    Math.SignBit(Units.Speed.FromKilometersPerHour(-0.0).Unwrap().ToMetersPerSecond())
+  );
+  Assert.IsTrue(Math.SignBit(NegZeroMps.ToKilometersPerHour().Unwrap()));
+
+  const NegZeroTravel: Units.Speed := Units.TravelSpeed(
+    NegZeroMeters,
+    Units.DurationFromSeconds(10)
+  ).Unwrap();
+  Assert.Equal(0.0, NegZeroTravel.ToMetersPerSecond());
+  Assert.IsTrue(Math.SignBit(NegZeroTravel.ToMetersPerSecond()));
+
+  const NegZeroDistance: Units.Length := Units.TravelDistance(
+    NegZeroMps,
+    Units.DurationFromSeconds(10)
+  ).Unwrap();
+  Assert.Equal(0.0, NegZeroDistance.ToMeters());
+  Assert.IsTrue(Math.SignBit(NegZeroDistance.ToMeters()));
+end procedure;
+
+@Test.Fact
+procedure NonnegativeMassRules();
+begin
+  Assert.Equal(0.0, Units.Mass.FromKilograms(-0.0).ToKilograms());
+  Assert.IsFalse(Math.SignBit(Units.Mass.FromKilograms(-0.0).ToKilograms()));
+  Assert.IsFalse(Math.SignBit(Units.Mass.TryFromKilograms(-0.0).Unwrap().ToKilograms()));
+  Assert.IsFalse(Math.SignBit(Units.Mass.FromGrams(-0.0).Unwrap().ToKilograms()));
+  Assert.IsFalse(Math.SignBit(Units.Mass.FromPounds(-0.0).Unwrap().ToKilograms()));
+  Assert.IsFalse(Math.SignBit(Units.Mass.Zero().ToKilograms()));
+  Assert.IsFalse(Math.SignBit(Units.Mass.FromKilograms(2.0).Scale(-0.0).ToKilograms()));
+
+  ExpectMassError(Units.UnitError.NegativeValue, Units.Mass.TryFromKilograms(-1.0));
+  ExpectMassError(Units.UnitError.NegativeValue, Units.Mass.FromGrams(-0.1));
+  ExpectMassError(Units.UnitError.NegativeValue, Units.Mass.FromMilligrams(-1.0));
+  ExpectMassError(Units.UnitError.NegativeValue, Units.Mass.FromMetricTons(-1.0));
+  ExpectMassError(Units.UnitError.NegativeValue, Units.Mass.FromPounds(-1.0));
+
+  const Small: Units.Mass := Units.Mass.FromKilograms(2.0);
+  const Large: Units.Mass := Units.Mass.FromKilograms(5.0);
+  ExpectMassError(Units.UnitError.NegativeValue, Small.TrySubtract(Large));
+  ExpectMassError(Units.UnitError.NegativeValue, Small.TryScale(-0.5));
+end procedure;
+
+@Test.Fact
+procedure ConversionAndTravelBoundariesWithoutTrap();
+begin
+  ExpectLengthError(Units.UnitError.OutOfRange, Units.Length.FromKilometers(1.0e308));
+  const NearMaxMeters: Units.Length := Units.Length.FromKilometers(1.79e305).Unwrap();
+  Assert.CloseTo(1.79e308, NearMaxMeters.ToMeters(), Math.Ulp(1.79e308));
+  ExpectLengthError(Units.UnitError.OutOfRange, Units.Length.FromKilometers(1.80e305));
+
+  ExpectLengthError(Units.UnitError.OutOfRange, Units.Length.FromMillimeters(5.0e-324));
+  const MinSubnormalMeters: Units.Length := Units.Length.FromMillimeters(
+    4.9406564584124654e-321
+  ).Unwrap();
+  Assert.Equal(Math.MinPositive, MinSubnormalMeters.ToMeters());
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.Speed.FromMetersPerSecond(1.0e308).ToKilometersPerHour()
+  );
+  Assert.IsOk(Units.Speed.FromMetersPerSecond(4.9e307).ToKilometersPerHour());
+
+  const OneMeter: Units.Length := Units.Length.FromMeters(1.0);
+  ExpectSpeedError(
+    Units.UnitError.NonPositiveDuration,
+    Units.TravelSpeed(OneMeter, Units.DurationFromSeconds(0))
+  );
+  ExpectSpeedError(
+    Units.UnitError.NonPositiveDuration,
+    Units.TravelSpeed(OneMeter, Units.DurationFromSeconds(-5))
+  );
+
+  const OneNanosecond: Units.Duration := Units.DurationFromNanoseconds(1).Unwrap();
+  ExpectSpeedError(
+    Units.UnitError.OutOfRange,
+    Units.TravelSpeed(Units.Length.FromMeters(1.0e300), OneNanosecond)
+  );
+  const NearMaxSpeed: Units.Speed := Units.TravelSpeed(
+    Units.Length.FromMeters(1.7e299),
+    OneNanosecond
+  ).Unwrap();
+  Assert.IsTrue(NearMaxSpeed.ToMetersPerSecond() > 1.6e308);
+end procedure;
+
+@Test.Fact
+procedure DurationBoundariesAndUnitConversions();
+begin
+  const MaxSecond: int64 := 9223372036854775807;
+  const MinSecond: int64 := -9223372036854775807 - 1;
+  const MaxMinutes: int64 := MaxSecond div 60;
+  const MinMinutes: int64 := MinSecond div 60;
+  const MaxHours: int64 := MaxSecond div 3600;
+  const MinHours: int64 := MinSecond div 3600;
+
+  Assert.Equal(
+    (cast MaxMinutes as int128) * 60000000000,
+    Units.DurationToNanoseconds(Units.DurationFromMinutes(MaxMinutes).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromMinutes(MaxMinutes + 1));
+
+  Assert.Equal(
+    (cast MinMinutes as int128) * 60000000000,
+    Units.DurationToNanoseconds(Units.DurationFromMinutes(MinMinutes).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromMinutes(MinMinutes - 1));
+
+  Assert.Equal(
+    (cast MaxHours as int128) * 3600000000000,
+    Units.DurationToNanoseconds(Units.DurationFromHours(MaxHours).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromHours(MaxHours + 1));
+
+  Assert.Equal(
+    (cast MinHours as int128) * 3600000000000,
+    Units.DurationToNanoseconds(Units.DurationFromHours(MinHours).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromHours(MinHours - 1));
+
+  const MaxNanos: int128 := 9223372036854775807999999999;
+  const MinNanos: int128 := -9223372036854775808000000000;
+  Assert.Equal(
+    MaxNanos,
+    Units.DurationToNanoseconds(Units.DurationFromNanoseconds(MaxNanos).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromNanoseconds(MaxNanos + 1));
+  Assert.Equal(
+    MinNanos,
+    Units.DurationToNanoseconds(Units.DurationFromNanoseconds(MinNanos).Unwrap())
+  );
+  ExpectDurationError(Units.UnitError.OutOfRange, Units.DurationFromNanoseconds(MinNanos - 1));
+
+  const ZeroDuration: Units.Duration := Units.DurationFromSeconds(0);
+  Assert.Equal(0.0, Units.DurationToSeconds(ZeroDuration));
+  Assert.Equal(0.0, Units.DurationToUnit(ZeroDuration, Units.DurationUnit.Hour));
+
+  const NinetyMinutes: Units.Duration := Units.DurationFromSeconds(5400);
+  Assert.Equal(5400.0, Units.DurationToSeconds(NinetyMinutes));
+  Assert.Equal(5400000000000.0, Units.DurationToUnit(NinetyMinutes, Units.DurationUnit.Nanosecond));
+  Assert.Equal(5400000.0, Units.DurationToUnit(NinetyMinutes, Units.DurationUnit.Millisecond));
+  Assert.Equal(5400.0, Units.DurationToUnit(NinetyMinutes, Units.DurationUnit.Second));
+  Assert.Equal(90.0, Units.DurationToUnit(NinetyMinutes, Units.DurationUnit.Minute));
+  Assert.Equal(1.5, Units.DurationToUnit(NinetyMinutes, Units.DurationUnit.Hour));
+end procedure;
+
+@Test.Fact
+procedure ConstantExpressionAndRuntimeParity();
+begin
+  const CompileTimeMileMeters: float64 := 1.0 * 1609.344;
+  const RuntimeMileMeters: float64 := Units.Length.FromMiles(
+    RuntimeValue(1.0)
+  ).Unwrap().ToMeters();
+  Assert.Equal(CompileTimeMileMeters, RuntimeMileMeters);
+
+  const CompileTimePoundKilograms: float64 := 1.0 * 0.45359237;
+  const RuntimePoundKilograms: float64 := Units.Mass.FromPounds(
+    RuntimeValue(1.0)
+  ).Unwrap().ToKilograms();
+  Assert.Equal(CompileTimePoundKilograms, RuntimePoundKilograms);
+
+  const CompileTimeSpeedMps: float64 := (18.0 * 5.0) / 18.0;
+  const RuntimeSpeedMps: float64 := Units.Speed.FromKilometersPerHour(
+    RuntimeValue(18.0)
+  ).Unwrap().ToMetersPerSecond();
+  Assert.Equal(CompileTimeSpeedMps, RuntimeSpeedMps);
+end procedure;
+
+@Test.Fact
+procedure ElectricCurrentUnitsArithmeticSignedZeroAndBoundaries();
+begin
+  const FromMicro: Units.ElectricCurrent := Units.ElectricCurrent.FromMicroamperes(1000.0).Unwrap();
+  const FromMilli: Units.ElectricCurrent := Units.ElectricCurrent.FromMilliamperes(1.0).Unwrap();
+  const FromAmp: Units.ElectricCurrent := Units.ElectricCurrent.FromAmperes(0.001);
+  Assert.Equal(0.001, FromMicro.ToAmperes());
+  Assert.Equal(0.001, FromMilli.ToAmperes());
+  Assert.Equal(FromMilli.ToAmperes(), FromMicro.ToAmperes());
+  Assert.Equal(FromAmp.ToAmperes(), FromMilli.ToAmperes());
+  Assert.Equal(1000.0, FromAmp.ToMicroamperes().Unwrap());
+  Assert.Equal(1.0, FromAmp.ToMilliamperes().Unwrap());
+  Assert.Equal(
+    0.001,
+    Units.ElectricCurrent.FromUnit(
+      1.0,
+      Units.ElectricCurrentUnit.Milliampere
+    ).Unwrap().ToAmperes()
+  );
+  Assert.Equal(
+    1000.0,
+    FromAmp.ToUnit(Units.ElectricCurrentUnit.Microampere).Unwrap()
+  );
+  Assert.Equal(0.0, Units.ElectricCurrent.Zero().ToAmperes());
+  Assert.IsFalse(Math.SignBit(Units.ElectricCurrent.Zero().ToAmperes()));
+
+  const Low: Units.ElectricCurrent := Units.ElectricCurrent.FromAmperes(4.0);
+  const High: Units.ElectricCurrent := Units.ElectricCurrent.FromAmperes(10.0);
+  Assert.Equal(14.0, Low.Add(High).ToAmperes());
+  Assert.Equal(-6.0, Low.Subtract(High).ToAmperes());
+  Assert.Equal(-4.0, Low.Negate().ToAmperes());
+  Assert.Equal(4.0, Low.Negate().Abs().ToAmperes());
+  Assert.Equal(12.0, Low.Scale(3.0).ToAmperes());
+  Assert.Equal(-1, Units.ElectricCurrent.Compare(Low, High));
+  Assert.Equal(0, Units.ElectricCurrent.Compare(Low, Units.ElectricCurrent.FromAmperes(4.0)));
+  Assert.Equal(1, Units.ElectricCurrent.Compare(High, Low));
+  Assert.Equal(2.5, High.Ratio(Low).Unwrap());
+  Assert.Equal(-2.5, High.Negate().Ratio(Low).Unwrap());
+  ExpectFloatError(Units.UnitError.ZeroDivisor, High.Ratio(Units.ElectricCurrent.Zero()));
+
+  const NegZeroAmp: Units.ElectricCurrent := Units.ElectricCurrent.FromAmperes(-0.0);
+  Assert.Equal(0.0, NegZeroAmp.ToAmperes());
+  Assert.IsTrue(Math.SignBit(NegZeroAmp.ToAmperes()));
+  Assert.IsTrue(Math.SignBit(Units.ElectricCurrent.FromMilliamperes(-0.0).Unwrap().ToAmperes()));
+  Assert.IsTrue(Math.SignBit(Units.ElectricCurrent.FromMicroamperes(-0.0).Unwrap().ToAmperes()));
+  Assert.IsTrue(Math.SignBit(NegZeroAmp.ToMilliamperes().Unwrap()));
+  Assert.IsTrue(Math.SignBit(NegZeroAmp.ToMicroamperes().Unwrap()));
+  Assert.IsTrue(Math.SignBit(Units.ElectricCurrent.Zero().Negate().ToAmperes()));
+  Assert.IsFalse(Math.SignBit(NegZeroAmp.Abs().ToAmperes()));
+  const NegZeroRatio: float64 := NegZeroAmp.Ratio(Low).Unwrap();
+  Assert.Equal(0.0, NegZeroRatio);
+  Assert.IsTrue(Math.SignBit(NegZeroRatio));
+  const PosZeroRatio: float64 := NegZeroAmp.Ratio(Low.Negate()).Unwrap();
+  Assert.Equal(0.0, PosZeroRatio);
+  Assert.IsFalse(Math.SignBit(PosZeroRatio));
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.ElectricCurrent.FromAmperes(1.0e308).ToMilliamperes()
+  );
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.ElectricCurrent.FromAmperes(1.0e308).ToMicroamperes()
+  );
+  Assert.CloseTo(
+    1.0e308,
+    Units.ElectricCurrent.FromAmperes(1.0e305).ToMilliamperes().Unwrap(),
+    Math.Ulp(1.0e308)
+  );
+  ExpectElectricCurrentError(
+    Units.UnitError.OutOfRange,
+    Units.ElectricCurrent.FromMicroamperes(5.0e-324)
+  );
+  ExpectElectricCurrentError(
+    Units.UnitError.OutOfRange,
+    Units.ElectricCurrent.FromMilliamperes(5.0e-324)
+  );
+  const MinSubnormalCurrent: Units.ElectricCurrent := Units.ElectricCurrent.FromMicroamperes(
+    4.9406564584124654e-318
+  ).Unwrap();
+  Assert.Equal(Math.MinPositive, MinSubnormalCurrent.ToAmperes());
+end procedure;
+
+@Test.Fact
+procedure AmountOfSubstanceUnitsRulesAndBoundaries();
+begin
+  const FromMicro: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMicromoles(
+    1000.0
+  ).Unwrap();
+  const FromMilli: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMillimoles(1.0).Unwrap();
+  const FromMole: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(0.001);
+  Assert.Equal(0.001, FromMicro.ToMoles());
+  Assert.Equal(0.001, FromMilli.ToMoles());
+  Assert.Equal(FromMole.ToMoles(), FromMilli.ToMoles());
+  Assert.Equal(1000.0, FromMole.ToMicromoles().Unwrap());
+  Assert.Equal(1.0, FromMole.ToMillimoles().Unwrap());
+  Assert.Equal(
+    1.0,
+    Units.AmountOfSubstance.FromUnit(1.0, Units.AmountOfSubstanceUnit.Mole).Unwrap().ToMoles()
+  );
+  Assert.Equal(
+    1000.0,
+    Units.AmountOfSubstance.FromMoles(1.0).ToUnit(
+      Units.AmountOfSubstanceUnit.Millimole
+    ).Unwrap()
+  );
+
+  Assert.Equal(0.0, Units.AmountOfSubstance.FromMoles(-0.0).ToMoles());
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.FromMoles(-0.0).ToMoles()));
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.TryFromMoles(-0.0).Unwrap().ToMoles()));
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.FromMillimoles(-0.0).Unwrap().ToMoles()));
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.FromMicromoles(-0.0).Unwrap().ToMoles()));
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.Zero().ToMoles()));
+  Assert.IsFalse(Math.SignBit(Units.AmountOfSubstance.FromMoles(2.0).Scale(-0.0).ToMoles()));
+
+  ExpectAmountError(
+    Units.UnitError.NegativeValue,
+    Units.AmountOfSubstance.TryFromMoles(-1.0)
+  );
+  ExpectAmountError(
+    Units.UnitError.NegativeValue,
+    Units.AmountOfSubstance.FromMillimoles(-0.1)
+  );
+  ExpectAmountError(
+    Units.UnitError.NegativeValue,
+    Units.AmountOfSubstance.FromMicromoles(-1.0)
+  );
+
+  const Small: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(2.0);
+  const Large: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(5.0);
+  Assert.Equal(7.0, Small.Add(Large).ToMoles());
+  Assert.Equal(3.0, Large.TrySubtract(Small).Unwrap().ToMoles());
+  Assert.Equal(0.0, Small.TrySubtract(Small).Unwrap().ToMoles());
+  Assert.IsFalse(Math.SignBit(Small.TrySubtract(Small).Unwrap().ToMoles()));
+  ExpectAmountError(Units.UnitError.NegativeValue, Small.TrySubtract(Large));
+  Assert.Equal(6.0, Small.Scale(3.0).ToMoles());
+  Assert.Equal(6.0, Small.TryScale(3.0).Unwrap().ToMoles());
+  ExpectAmountError(Units.UnitError.NegativeValue, Small.TryScale(-0.5));
+  Assert.Equal(-1, Units.AmountOfSubstance.Compare(Small, Large));
+  Assert.Equal(0, Units.AmountOfSubstance.Compare(Small, Units.AmountOfSubstance.FromMoles(2.0)));
+  Assert.Equal(1, Units.AmountOfSubstance.Compare(Large, Small));
+  Assert.Equal(2.5, Large.Ratio(Small).Unwrap());
+  Assert.Equal(0.0, Units.AmountOfSubstance.Zero().Ratio(Small).Unwrap());
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Large.Ratio(Units.AmountOfSubstance.Zero()));
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.AmountOfSubstance.FromMoles(1.0e308).ToMillimoles()
+  );
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.AmountOfSubstance.FromMoles(1.0e308).ToMicromoles()
+  );
+  ExpectAmountError(
+    Units.UnitError.OutOfRange,
+    Units.AmountOfSubstance.FromMicromoles(5.0e-324)
+  );
+  ExpectAmountError(
+    Units.UnitError.OutOfRange,
+    Units.AmountOfSubstance.FromMillimoles(5.0e-324)
+  );
+end procedure;
+
+@Test.Fact
+procedure LuminousIntensityUnitsRulesAndBoundaries();
+begin
+  const FromMilli: Units.LuminousIntensity := Units.LuminousIntensity.FromMillicandelas(
+    1000.0
+  ).Unwrap();
+  const OneCandela: Units.LuminousIntensity := Units.LuminousIntensity.FromCandelas(1.0);
+  Assert.Equal(1.0, FromMilli.ToCandelas());
+  Assert.Equal(1000.0, OneCandela.ToMillicandelas().Unwrap());
+  Assert.Equal(
+    0.25,
+    Units.LuminousIntensity.FromMillicandelas(250.0).Unwrap().ToCandelas()
+  );
+  Assert.Equal(
+    1.0,
+    Units.LuminousIntensity.FromUnit(1.0, Units.LuminousIntensityUnit.Candela).Unwrap().ToCandelas()
+  );
+  Assert.Equal(
+    1000.0,
+    OneCandela.ToUnit(Units.LuminousIntensityUnit.Millicandela).Unwrap()
+  );
+
+  Assert.Equal(0.0, Units.LuminousIntensity.FromCandelas(-0.0).ToCandelas());
+  Assert.IsFalse(Math.SignBit(Units.LuminousIntensity.FromCandelas(-0.0).ToCandelas()));
+  Assert.IsFalse(Math.SignBit(Units.LuminousIntensity.TryFromCandelas(-0.0).Unwrap().ToCandelas()));
+  Assert.IsFalse(
+    Math.SignBit(Units.LuminousIntensity.FromMillicandelas(-0.0).Unwrap().ToCandelas())
+  );
+  Assert.IsFalse(Math.SignBit(Units.LuminousIntensity.Zero().ToCandelas()));
+  Assert.IsFalse(Math.SignBit(OneCandela.Scale(-0.0).ToCandelas()));
+
+  ExpectLuminousError(
+    Units.UnitError.NegativeValue,
+    Units.LuminousIntensity.TryFromCandelas(-1.0)
+  );
+  ExpectLuminousError(
+    Units.UnitError.NegativeValue,
+    Units.LuminousIntensity.FromMillicandelas(-0.1)
+  );
+
+  const Dim: Units.LuminousIntensity := Units.LuminousIntensity.FromCandelas(2.0);
+  const Bright: Units.LuminousIntensity := Units.LuminousIntensity.FromCandelas(5.0);
+  Assert.Equal(7.0, Dim.Add(Bright).ToCandelas());
+  Assert.Equal(3.0, Bright.TrySubtract(Dim).Unwrap().ToCandelas());
+  Assert.Equal(0.0, Dim.TrySubtract(Dim).Unwrap().ToCandelas());
+  Assert.IsFalse(Math.SignBit(Dim.TrySubtract(Dim).Unwrap().ToCandelas()));
+  ExpectLuminousError(Units.UnitError.NegativeValue, Dim.TrySubtract(Bright));
+  Assert.Equal(6.0, Dim.Scale(3.0).ToCandelas());
+  Assert.Equal(6.0, Dim.TryScale(3.0).Unwrap().ToCandelas());
+  ExpectLuminousError(Units.UnitError.NegativeValue, Dim.TryScale(-0.5));
+  Assert.Equal(-1, Units.LuminousIntensity.Compare(Dim, Bright));
+  Assert.Equal(0, Units.LuminousIntensity.Compare(Dim, Units.LuminousIntensity.FromCandelas(2.0)));
+  Assert.Equal(1, Units.LuminousIntensity.Compare(Bright, Dim));
+  Assert.Equal(2.5, Bright.Ratio(Dim).Unwrap());
+  Assert.Equal(0.0, Units.LuminousIntensity.Zero().Ratio(Dim).Unwrap());
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Bright.Ratio(Units.LuminousIntensity.Zero()));
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.LuminousIntensity.FromCandelas(1.0e308).ToMillicandelas()
+  );
+  ExpectLuminousError(
+    Units.UnitError.OutOfRange,
+    Units.LuminousIntensity.FromMillicandelas(5.0e-324)
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,992 @@
+// [Documentation](../../../../../docs/pascal/std/units/vectors.md#source)
+
+unit Std.Units.Vectors.Planar;
+
+uses Std.Math as Math;
+uses Std.Math.Linear as Linear;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Scale as Scale;
+
+function NormalizedDirection2(RX: float64; RY: float64): Direction2;
+begin
+  const MaxComp: float64 := Math.Max(Math.Abs(RX), Math.Abs(RY));
+  if MaxComp = 0.0 then
+    return Direction2(XValue := RX, YValue := RY);
+  end if;
+
+  const SX: float64 := RX / MaxComp;
+  const SY: float64 := RY / MaxComp;
+  const Len: float64 := Math.Hypot(SX, SY);
+  return Direction2(XValue := SX / Len, YValue := SY / Len);
+end function;
+
+// Dimensionless unit-length two-dimensional direction vector.
+public type Direction2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the positive X unit direction `(1, 0)`.
+  public static function UnitX(): Direction2;
+  ensures (Result: Direction2): (Result.X() = 1.0) and (Result.Y() = 0.0);
+  begin
+    return Direction2(XValue := 1.0, YValue := 0.0);
+  end function;
+
+  // Return the positive Y unit direction `(0, 1)`.
+  public static function UnitY(): Direction2;
+  ensures (Result: Direction2): (Result.X() = 0.0) and (Result.Y() = 1.0);
+  begin
+    return Direction2(XValue := 0.0, YValue := 1.0);
+  end function;
+
+  // Construct a unit direction from `(X, Y)`, or return `None` when the input is zero.
+  public static function FromComponents(X: float64; Y: float64): option of Direction2;
+  begin
+    const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Abs(Y));
+    if MaxComp = 0.0 then
+      return None;
+    end if;
+
+    const SX: float64 := X / MaxComp;
+    const SY: float64 := Y / MaxComp;
+    const Len: float64 := Math.Hypot(SX, SY);
+    return Some(Direction2(XValue := SX / Len, YValue := SY / Len));
+  end function;
+
+  // Construct a unit direction from `Raw`, or return `None` when `Raw` is zero.
+  public static function FromVector(Raw: Linear.Vector2): option of Direction2;
+  begin
+    return Direction2.FromComponents(Raw.X, Raw.Y);
+  end function;
+
+  // Return the dimensionless X component of `Self`.
+  public function X(Self: Direction2): float64;
+  begin
+    return Self.XValue;
+  end function;
+
+  // Return the dimensionless Y component of `Self`.
+  public function Y(Self: Direction2): float64;
+  begin
+    return Self.YValue;
+  end function;
+
+  // Convert `Self` to a dimensionless `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Direction2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the opposite unit direction `-Self`.
+  public function Negate(Self: Direction2): Direction2;
+  begin
+    return Direction2(XValue := -Self.XValue, YValue := -Self.YValue);
+  end function;
+
+  // Return the dimensionless dot product (cosine of angle) between `Self` and `Other`.
+  public function Dot(Self: Direction2; Other: Direction2): float64;
+  begin
+    return Self.XValue * Other.XValue + Self.YValue * Other.YValue;
+  end function;
+
+  // Return `Self` rotated counterclockwise by `Rotation`.
+  public function Rotate(Self: Direction2; Rotation: Rotation2): Direction2;
+  begin
+    return Rotation.ApplyDirection(Self);
+  end function;
+end record;
+
+// Two-dimensional counterclockwise rotation with precomputed cosine and sine.
+public type Rotation2 = record
+  AngleValue: float64;
+  CosValue: float64;
+  SinValue: float64;
+
+  // Return the identity rotation of zero radians.
+  public static function Identity(): Rotation2;
+  ensures (Result: Rotation2): Result.Angle().ToRadians() = 0.0;
+  begin
+    return Rotation2(AngleValue := 0.0, CosValue := 1.0, SinValue := 0.0);
+  end function;
+
+  // Construct a counterclockwise rotation from `Angle`, precomputing cosine and sine once.
+  public static function FromAngle(Angle: Units.Angle): Rotation2;
+  begin
+    const Radians: float64 := Angle.ToRadians();
+    return Rotation2(
+      AngleValue := Radians,
+      CosValue := Math.Cos(Radians),
+      SinValue := Math.Sin(Radians)
+    );
+  end function;
+
+  // Compose `Left` and `Right` so that `Right` is applied before `Left`.
+  // Normalizes the combined cosine and sine pair to prevent drift across repeated compositions.
+  public static function Compose(Left: Rotation2; Right: Rotation2): Rotation2;
+  begin
+    const CombinedAngle: float64 := Left.AngleValue + Right.AngleValue;
+    const RawCos: float64 := Left.CosValue * Right.CosValue - Left.SinValue * Right.SinValue;
+    const RawSin: float64 := Left.SinValue * Right.CosValue + Left.CosValue * Right.SinValue;
+    const MaxComp: float64 := Math.Max(Math.Abs(RawCos), Math.Abs(RawSin));
+    if MaxComp = 0.0 then
+      return Rotation2.FromAngle(Units.Angle.FromRadians(CombinedAngle));
+    end if;
+
+    const SC: float64 := RawCos / MaxComp;
+    const SS: float64 := RawSin / MaxComp;
+    const Len: float64 := Math.Hypot(SC, SS);
+    return Rotation2(
+      AngleValue := CombinedAngle,
+      CosValue := SC / Len,
+      SinValue := SS / Len
+    );
+  end function;
+
+  // Return the rotation angle of `Self`.
+  public function Angle(Self: Rotation2): Units.Angle;
+  begin
+    return Units.Angle.FromRadians(Self.AngleValue);
+  end function;
+
+  // Return the inverse (clockwise) rotation of `Self`.
+  public function Inverse(Self: Rotation2): Rotation2;
+  begin
+    return Rotation2(
+      AngleValue := -Self.AngleValue,
+      CosValue := Self.CosValue,
+      SinValue := -Self.SinValue
+    );
+  end function;
+
+  // Convert `Self` to a 3x3 homogeneous 2D rotation matrix.
+  public function ToMatrix3(Self: Rotation2): Linear.Matrix3;
+  begin
+    return Linear.Matrix3(
+      M00 := Self.CosValue, M01 := -Self.SinValue, M02 := 0.0,
+      M10 := Self.SinValue, M11 := Self.CosValue, M12 := 0.0,
+      M20 := 0.0, M21 := 0.0, M22 := 1.0
+    );
+  end function;
+
+  // Rotate unit direction `Value` counterclockwise by `Self`, preserving unit length.
+  public function ApplyDirection(Self: Rotation2; Value: Direction2): Direction2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return NormalizedDirection2(NewX, NewY);
+  end function;
+
+  // Rotate position `Value` counterclockwise around the frame origin by `Self`.
+  public function ApplyPosition(Self: Rotation2; Value: Position2): Position2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return Position2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Rotate displacement `Value` counterclockwise by `Self`.
+  public function ApplyDisplacement(Self: Rotation2; Value: Displacement2): Displacement2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return Displacement2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Rotate velocity `Value` counterclockwise by `Self`.
+  public function ApplyVelocity(Self: Rotation2; Value: Velocity2): Velocity2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return Velocity2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Rotate acceleration `Value` counterclockwise by `Self`.
+  public function ApplyAcceleration(Self: Rotation2; Value: Acceleration2): Acceleration2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return Acceleration2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Rotate force `Value` counterclockwise by `Self`.
+  public function ApplyForce(Self: Rotation2; Value: Force2): Force2;
+  begin
+    const NewX: float64 := Self.CosValue * Value.XValue - Self.SinValue * Value.YValue;
+    const NewY: float64 := Self.SinValue * Value.XValue + Self.CosValue * Value.YValue;
+    return Force2(XValue := NewX, YValue := NewY);
+  end function;
+end record;
+
+// Two-dimensional affine position stored canonically in meters.
+// Does not support point addition, scaling, or magnitude; use `Displacement2` for free vectors.
+public type Position2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the frame origin `(0 m, 0 m)`.
+  public static function Origin(): Position2;
+  ensures (Result: Position2): (Result.X().ToMeters() = 0.0) and (Result.Y().ToMeters() = 0.0);
+  begin
+    return Position2(XValue := 0.0, YValue := 0.0);
+  end function;
+
+  // Construct a 2D position directly from canonical `X` and `Y` coordinates in meters.
+  public static function FromMeters(X: float64; Y: float64): Position2;
+  begin
+    return Position2(XValue := X, YValue := Y);
+  end function;
+
+  // Construct a 2D position from typed `X` and `Y` lengths.
+  public static function FromLengths(X: Units.Length; Y: Units.Length): Position2;
+  begin
+    return Position2(XValue := X.ToMeters(), YValue := Y.ToMeters());
+  end function;
+
+  // Construct a 2D position from `Raw` coordinates interpreted as meters.
+  public static function FromVector(Raw: Linear.Vector2): Position2;
+  begin
+    return Position2(XValue := Raw.X, YValue := Raw.Y);
+  end function;
+
+  // Return the X coordinate of `Self` as a length.
+  public function X(Self: Position2): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.XValue);
+  end function;
+
+  // Return the Y coordinate of `Self` as a length.
+  public function Y(Self: Position2): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.YValue);
+  end function;
+
+  // Return the canonical meter coordinates of `Self` as a `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Position2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the displacement from `Reference` to `Self` (`Self - Reference`).
+  public function Subtract(Self: Position2; Reference: Position2): Displacement2;
+  begin
+    return Displacement2(
+      XValue := Self.XValue - Reference.XValue,
+      YValue := Self.YValue - Reference.YValue
+    );
+  end function;
+
+  // Return `Self` translated by `Offset`.
+  public function Translate(Self: Position2; Offset: Displacement2): Position2;
+  begin
+    return Position2(XValue := Self.XValue + Offset.XValue, YValue := Self.YValue + Offset.YValue);
+  end function;
+
+  // Return the nonnegative Euclidean distance between `Self` and `Other`.
+  public function DistanceTo(Self: Position2; Other: Position2): Units.Length;
+  ensures (Distance: Units.Length): Distance.ToMeters() >= 0.0;
+  begin
+    return Units.Length.FromMeters(
+      Math.Hypot(Other.XValue - Self.XValue, Other.YValue - Self.YValue)
+    );
+  end function;
+
+  // Return `Self` rotated counterclockwise around the frame origin by `Rotation`.
+  public function RotateAroundOrigin(Self: Position2; Rotation: Rotation2): Position2;
+  begin
+    return Rotation.ApplyPosition(Self);
+  end function;
+end record;
+
+// Two-dimensional free displacement vector stored canonically in meters.
+public type Displacement2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the zero displacement `(0 m, 0 m)`.
+  public static function Zero(): Displacement2;
+  ensures (Result: Displacement2): (Result.X().ToMeters() = 0.0) and (Result.Y().ToMeters() = 0.0);
+  begin
+    return Displacement2(XValue := 0.0, YValue := 0.0);
+  end function;
+
+  // Construct a 2D displacement directly from canonical `X` and `Y` components in meters.
+  public static function FromMeters(X: float64; Y: float64): Displacement2;
+  begin
+    return Displacement2(XValue := X, YValue := Y);
+  end function;
+
+  // Construct a 2D displacement from typed `X` and `Y` lengths.
+  public static function FromLengths(X: Units.Length; Y: Units.Length): Displacement2;
+  begin
+    return Displacement2(XValue := X.ToMeters(), YValue := Y.ToMeters());
+  end function;
+
+  // Construct a 2D displacement from `Raw` components interpreted as meters.
+  public static function FromVector(Raw: Linear.Vector2): Displacement2;
+  begin
+    return Displacement2(XValue := Raw.X, YValue := Raw.Y);
+  end function;
+
+  // Return the X component of `Self` as a length.
+  public function X(Self: Displacement2): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a length.
+  public function Y(Self: Displacement2): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.YValue);
+  end function;
+
+  // Return the canonical meter components of `Self` as a `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Displacement2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the component-wise sum `Self + Other`.
+  public function Add(Self: Displacement2; Other: Displacement2): Displacement2;
+  begin
+    return Displacement2(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Displacement2; Other: Displacement2): Displacement2;
+  begin
+    return Displacement2(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue
+    );
+  end function;
+
+  // Return the negated displacement `-Self`.
+  public function Negate(Self: Displacement2): Displacement2;
+  begin
+    return Displacement2(XValue := -Self.XValue, YValue := -Self.YValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Displacement2; Factor: float64): Displacement2;
+  begin
+    return Displacement2(XValue := Self.XValue * Factor, YValue := Self.YValue * Factor);
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Displacement2): Units.Length;
+  ensures (Result: Units.Length): Result.ToMeters() >= 0.0;
+  begin
+    return Units.Length.FromMeters(Math.Hypot(Self.XValue, Self.YValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` when `Self` is zero.
+  public function Direction(Self: Displacement2): option of Direction2;
+  begin
+    return Direction2.FromComponents(Self.XValue, Self.YValue);
+  end function;
+
+  // Return `Self` rotated counterclockwise by `Rotation`.
+  public function Rotate(Self: Displacement2; Rotation: Rotation2): Displacement2;
+  begin
+    return Rotation.ApplyDisplacement(Self);
+  end function;
+end record;
+
+// Two-dimensional velocity vector stored canonically in meters per second.
+public type Velocity2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the zero velocity `(0 m/s, 0 m/s)`.
+  public static function Zero(): Velocity2;
+  ensures (Result: Velocity2): (Result.X().ToMetersPerSecond() = 0.0)
+    and (Result.Y().ToMetersPerSecond() = 0.0);
+  begin
+    return Velocity2(XValue := 0.0, YValue := 0.0);
+  end function;
+
+  // Construct a 2D velocity directly from canonical `X` and `Y` components in meters per second.
+  public static function FromMetersPerSecond(X: float64; Y: float64): Velocity2;
+  begin
+    return Velocity2(XValue := X, YValue := Y);
+  end function;
+
+  // Construct a 2D velocity from typed `X` and `Y` speeds.
+  public static function FromSpeeds(X: Units.Speed; Y: Units.Speed): Velocity2;
+  begin
+    return Velocity2(XValue := X.ToMetersPerSecond(), YValue := Y.ToMetersPerSecond());
+  end function;
+
+  // Construct a 2D velocity from `Raw` components interpreted as meters per second.
+  public static function FromVector(Raw: Linear.Vector2): Velocity2;
+  begin
+    return Velocity2(XValue := Raw.X, YValue := Raw.Y);
+  end function;
+
+  // Return the X component of `Self` as a speed.
+  public function X(Self: Velocity2): Units.Speed;
+  begin
+    return Units.Speed.FromMetersPerSecond(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a speed.
+  public function Y(Self: Velocity2): Units.Speed;
+  begin
+    return Units.Speed.FromMetersPerSecond(Self.YValue);
+  end function;
+
+  // Return the canonical meters-per-second components of `Self` as a `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Velocity2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the component-wise sum `Self + Other`.
+  public function Add(Self: Velocity2; Other: Velocity2): Velocity2;
+  begin
+    return Velocity2(XValue := Self.XValue + Other.XValue, YValue := Self.YValue + Other.YValue);
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Velocity2; Other: Velocity2): Velocity2;
+  begin
+    return Velocity2(XValue := Self.XValue - Other.XValue, YValue := Self.YValue - Other.YValue);
+  end function;
+
+  // Return the negated velocity `-Self`.
+  public function Negate(Self: Velocity2): Velocity2;
+  begin
+    return Velocity2(XValue := -Self.XValue, YValue := -Self.YValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Velocity2; Factor: float64): Velocity2;
+  begin
+    return Velocity2(XValue := Self.XValue * Factor, YValue := Self.YValue * Factor);
+  end function;
+
+  // Return the nonnegative Euclidean speed (magnitude) of `Self`.
+  public function Speed(Self: Velocity2): Units.Speed;
+  ensures (Result: Units.Speed): Result.ToMetersPerSecond() >= 0.0;
+  begin
+    return Units.Speed.FromMetersPerSecond(Math.Hypot(Self.XValue, Self.YValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` when `Self` is zero.
+  public function Direction(Self: Velocity2): option of Direction2;
+  begin
+    return Direction2.FromComponents(Self.XValue, Self.YValue);
+  end function;
+
+  // Return `Self` rotated counterclockwise by `Rotation`.
+  public function Rotate(Self: Velocity2; Rotation: Rotation2): Velocity2;
+  begin
+    return Rotation.ApplyVelocity(Self);
+  end function;
+end record;
+
+// Two-dimensional linear acceleration vector stored canonically in meters per second squared.
+public type Acceleration2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the zero acceleration `(0 m/s^2, 0 m/s^2)`.
+  public static function Zero(): Acceleration2;
+  ensures (Result: Acceleration2): (Result.X().ToMetersPerSecondSquared() = 0.0)
+    and (Result.Y().ToMetersPerSecondSquared() = 0.0);
+  begin
+    return Acceleration2(XValue := 0.0, YValue := 0.0);
+  end function;
+
+  // Construct a 2D acceleration directly from canonical `X` and `Y` components in meters per second squared.
+  public static function FromMetersPerSecondSquared(X: float64; Y: float64): Acceleration2;
+  begin
+    return Acceleration2(XValue := X, YValue := Y);
+  end function;
+
+  // Construct a 2D acceleration from typed `X` and `Y` accelerations.
+  public static function FromAccelerations(
+    X: Units.Acceleration;
+    Y: Units.Acceleration
+  ): Acceleration2;
+  begin
+    return Acceleration2(
+      XValue := X.ToMetersPerSecondSquared(),
+      YValue := Y.ToMetersPerSecondSquared()
+    );
+  end function;
+
+  // Construct a 2D acceleration from `Raw` components interpreted as meters per second squared.
+  public static function FromVector(Raw: Linear.Vector2): Acceleration2;
+  begin
+    return Acceleration2(XValue := Raw.X, YValue := Raw.Y);
+  end function;
+
+  // Return the X component of `Self` as an acceleration.
+  public function X(Self: Acceleration2): Units.Acceleration;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as an acceleration.
+  public function Y(Self: Acceleration2): Units.Acceleration;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Self.YValue);
+  end function;
+
+  // Return the canonical meters-per-second-squared components of `Self` as a `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Acceleration2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the component-wise sum `Self + Other`.
+  public function Add(Self: Acceleration2; Other: Acceleration2): Acceleration2;
+  begin
+    return Acceleration2(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Acceleration2; Other: Acceleration2): Acceleration2;
+  begin
+    return Acceleration2(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue
+    );
+  end function;
+
+  // Return the negated acceleration `-Self`.
+  public function Negate(Self: Acceleration2): Acceleration2;
+  begin
+    return Acceleration2(XValue := -Self.XValue, YValue := -Self.YValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Acceleration2; Factor: float64): Acceleration2;
+  begin
+    return Acceleration2(XValue := Self.XValue * Factor, YValue := Self.YValue * Factor);
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Acceleration2): Units.Acceleration;
+  ensures (Result: Units.Acceleration): Result.ToMetersPerSecondSquared() >= 0.0;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Math.Hypot(Self.XValue, Self.YValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` when `Self` is zero.
+  public function Direction(Self: Acceleration2): option of Direction2;
+  begin
+    return Direction2.FromComponents(Self.XValue, Self.YValue);
+  end function;
+
+  // Return `Self` rotated counterclockwise by `Rotation`.
+  public function Rotate(Self: Acceleration2; Rotation: Rotation2): Acceleration2;
+  begin
+    return Rotation.ApplyAcceleration(Self);
+  end function;
+end record;
+
+// Two-dimensional force vector stored canonically in newtons.
+public type Force2 = record
+  XValue: float64;
+  YValue: float64;
+
+  // Return the zero force `(0 N, 0 N)`.
+  public static function Zero(): Force2;
+  ensures (Result: Force2): (Result.X().ToNewtons() = 0.0) and (Result.Y().ToNewtons() = 0.0);
+  begin
+    return Force2(XValue := 0.0, YValue := 0.0);
+  end function;
+
+  // Construct a 2D force directly from canonical `X` and `Y` components in newtons.
+  public static function FromNewtons(X: float64; Y: float64): Force2;
+  begin
+    return Force2(XValue := X, YValue := Y);
+  end function;
+
+  // Construct a 2D force from typed `X` and `Y` forces.
+  public static function FromForces(X: Units.Force; Y: Units.Force): Force2;
+  begin
+    return Force2(XValue := X.ToNewtons(), YValue := Y.ToNewtons());
+  end function;
+
+  // Construct a 2D force from `Raw` components interpreted as newtons.
+  public static function FromVector(Raw: Linear.Vector2): Force2;
+  begin
+    return Force2(XValue := Raw.X, YValue := Raw.Y);
+  end function;
+
+  // Return the X component of `Self` as a force.
+  public function X(Self: Force2): Units.Force;
+  begin
+    return Units.Force.FromNewtons(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a force.
+  public function Y(Self: Force2): Units.Force;
+  begin
+    return Units.Force.FromNewtons(Self.YValue);
+  end function;
+
+  // Return the canonical newton components of `Self` as a `Std.Math.Linear.Vector2`.
+  public function ToVector(Self: Force2): Linear.Vector2;
+  begin
+    return Linear.Vec2(Self.XValue, Self.YValue);
+  end function;
+
+  // Return the component-wise sum `Self + Other`.
+  public function Add(Self: Force2; Other: Force2): Force2;
+  begin
+    return Force2(XValue := Self.XValue + Other.XValue, YValue := Self.YValue + Other.YValue);
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Force2; Other: Force2): Force2;
+  begin
+    return Force2(XValue := Self.XValue - Other.XValue, YValue := Self.YValue - Other.YValue);
+  end function;
+
+  // Return the negated force `-Self`.
+  public function Negate(Self: Force2): Force2;
+  begin
+    return Force2(XValue := -Self.XValue, YValue := -Self.YValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Force2; Factor: float64): Force2;
+  begin
+    return Force2(XValue := Self.XValue * Factor, YValue := Self.YValue * Factor);
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Force2): Units.Force;
+  ensures (Result: Units.Force): Result.ToNewtons() >= 0.0;
+  begin
+    return Units.Force.FromNewtons(Math.Hypot(Self.XValue, Self.YValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` when `Self` is zero.
+  public function Direction(Self: Force2): option of Direction2;
+  begin
+    return Direction2.FromComponents(Self.XValue, Self.YValue);
+  end function;
+
+  // Return `Self` rotated counterclockwise by `Rotation`.
+  public function Rotate(Self: Force2; Rotation: Rotation2): Force2;
+  begin
+    return Rotation.ApplyForce(Self);
+  end function;
+end record;
+
+// Two-dimensional rigid frame transformation combining rotation and origin offset.
+// Applies rotation followed by translation to `Position2`, and rotation only to free vectors and directions.
+public type FrameTransform2 = record
+  OffsetX: float64;
+  OffsetY: float64;
+  AngleValue: float64;
+  CosValue: float64;
+  SinValue: float64;
+
+  // Return the identity rigid transform with zero offset and zero rotation.
+  public static function Identity(): FrameTransform2;
+  ensures (Result: FrameTransform2): (Result.OriginOffset().X().ToMeters() = 0.0)
+    and (Result.OriginOffset().Y().ToMeters() = 0.0)
+    and (Result.Orientation().Angle().ToRadians() = 0.0);
+  begin
+    return FrameTransform2(
+      OffsetX := 0.0,
+      OffsetY := 0.0,
+      AngleValue := 0.0,
+      CosValue := 1.0,
+      SinValue := 0.0
+    );
+  end function;
+
+  // Construct a pure translation rigid transform by `Offset`.
+  public static function Translation(Offset: Displacement2): FrameTransform2;
+  begin
+    return FrameTransform2(
+      OffsetX := Offset.XValue,
+      OffsetY := Offset.YValue,
+      AngleValue := 0.0,
+      CosValue := 1.0,
+      SinValue := 0.0
+    );
+  end function;
+
+  // Construct a pure rotation rigid transform with orientation `Orientation`.
+  public static function Rotation(Orientation: Rotation2): FrameTransform2;
+  begin
+    return FrameTransform2(
+      OffsetX := 0.0,
+      OffsetY := 0.0,
+      AngleValue := Orientation.AngleValue,
+      CosValue := Orientation.CosValue,
+      SinValue := Orientation.SinValue
+    );
+  end function;
+
+  // Construct a rigid transform with origin offset `OriginOffset` and rotation `Orientation`.
+  public static function Create(
+    OriginOffset: Displacement2;
+    Orientation: Rotation2
+  ): FrameTransform2;
+  begin
+    return FrameTransform2(
+      OffsetX := OriginOffset.XValue,
+      OffsetY := OriginOffset.YValue,
+      AngleValue := Orientation.AngleValue,
+      CosValue := Orientation.CosValue,
+      SinValue := Orientation.SinValue
+    );
+  end function;
+
+  // Compose `Left` and `Right` so that `Right` is applied before `Left`.
+  public static function Compose(Left: FrameTransform2; Right: FrameTransform2): FrameTransform2;
+  begin
+    const CombinedAngle: float64 := Left.AngleValue + Right.AngleValue;
+    const RawCos: float64 := Left.CosValue * Right.CosValue - Left.SinValue * Right.SinValue;
+    const RawSin: float64 := Left.SinValue * Right.CosValue + Left.CosValue * Right.SinValue;
+    const RotX: float64 := Left.CosValue * Right.OffsetX - Left.SinValue * Right.OffsetY;
+    const RotY: float64 := Left.SinValue * Right.OffsetX + Left.CosValue * Right.OffsetY;
+    const MaxComp: float64 := Math.Max(Math.Abs(RawCos), Math.Abs(RawSin));
+    if MaxComp = 0.0 then
+      return FrameTransform2(
+        OffsetX := Left.OffsetX + RotX,
+        OffsetY := Left.OffsetY + RotY,
+        AngleValue := CombinedAngle,
+        CosValue := Math.Cos(CombinedAngle),
+        SinValue := Math.Sin(CombinedAngle)
+      );
+    end if;
+
+    const SC: float64 := RawCos / MaxComp;
+    const SS: float64 := RawSin / MaxComp;
+    const Len: float64 := Math.Hypot(SC, SS);
+    return FrameTransform2(
+      OffsetX := Left.OffsetX + RotX,
+      OffsetY := Left.OffsetY + RotY,
+      AngleValue := CombinedAngle,
+      CosValue := SC / Len,
+      SinValue := SS / Len
+    );
+  end function;
+
+  // Return the origin translation offset of `Self`.
+  public function OriginOffset(Self: FrameTransform2): Displacement2;
+  begin
+    return Displacement2(XValue := Self.OffsetX, YValue := Self.OffsetY);
+  end function;
+
+  // Return the rotational orientation of `Self`.
+  public function Orientation(Self: FrameTransform2): Rotation2;
+  begin
+    return Rotation2(
+      AngleValue := Self.AngleValue,
+      CosValue := Self.CosValue,
+      SinValue := Self.SinValue
+    );
+  end function;
+
+  // Return the inverse rigid transform of `Self`.
+  public function Inverse(Self: FrameTransform2): FrameTransform2;
+  begin
+    const InvSin: float64 := -Self.SinValue;
+    const NegX: float64 := -Self.OffsetX;
+    const NegY: float64 := -Self.OffsetY;
+    return FrameTransform2(
+      OffsetX := Self.CosValue * NegX - InvSin * NegY,
+      OffsetY := InvSin * NegX + Self.CosValue * NegY,
+      AngleValue := -Self.AngleValue,
+      CosValue := Self.CosValue,
+      SinValue := InvSin
+    );
+  end function;
+
+  // Convert `Self` to a 3x3 homogeneous rigid transformation matrix (`T * R`).
+  public function ToMatrix3(Self: FrameTransform2): Linear.Matrix3;
+  begin
+    return Linear.Matrix3(
+      M00 := Self.CosValue, M01 := -Self.SinValue, M02 := Self.OffsetX,
+      M10 := Self.SinValue, M11 := Self.CosValue, M12 := Self.OffsetY,
+      M20 := 0.0, M21 := 0.0, M22 := 1.0
+    );
+  end function;
+
+  // Transform position `Point` by rotating with `Self.Orientation()` and translating by `Self.OriginOffset()`.
+  public function ApplyPosition(Self: FrameTransform2; Point: Position2): Position2;
+  begin
+    const NewX: float64 := Self.CosValue * Point.XValue - Self.SinValue * Point.YValue;
+    const NewY: float64 := Self.SinValue * Point.XValue + Self.CosValue * Point.YValue;
+    return Position2(XValue := NewX + Self.OffsetX, YValue := NewY + Self.OffsetY);
+  end function;
+
+  // Transform free displacement `Delta` by rotation only, ignoring origin offset.
+  public function ApplyDisplacement(Self: FrameTransform2; Delta: Displacement2): Displacement2;
+  begin
+    const NewX: float64 := Self.CosValue * Delta.XValue - Self.SinValue * Delta.YValue;
+    const NewY: float64 := Self.SinValue * Delta.XValue + Self.CosValue * Delta.YValue;
+    return Displacement2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Transform free velocity `Rate` by rotation only, ignoring origin offset.
+  public function ApplyVelocity(Self: FrameTransform2; Rate: Velocity2): Velocity2;
+  begin
+    const NewX: float64 := Self.CosValue * Rate.XValue - Self.SinValue * Rate.YValue;
+    const NewY: float64 := Self.SinValue * Rate.XValue + Self.CosValue * Rate.YValue;
+    return Velocity2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Transform free acceleration `Rate` by rotation only, ignoring origin offset.
+  public function ApplyAcceleration(Self: FrameTransform2; Rate: Acceleration2): Acceleration2;
+  begin
+    const NewX: float64 := Self.CosValue * Rate.XValue - Self.SinValue * Rate.YValue;
+    const NewY: float64 := Self.SinValue * Rate.XValue + Self.CosValue * Rate.YValue;
+    return Acceleration2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Transform free force `Load` by rotation only, ignoring origin offset.
+  public function ApplyForce(Self: FrameTransform2; Load: Force2): Force2;
+  begin
+    const NewX: float64 := Self.CosValue * Load.XValue - Self.SinValue * Load.YValue;
+    const NewY: float64 := Self.SinValue * Load.XValue + Self.CosValue * Load.YValue;
+    return Force2(XValue := NewX, YValue := NewY);
+  end function;
+
+  // Transform unit direction `Axis` by rotation only, ignoring origin offset.
+  public function ApplyDirection(Self: FrameTransform2; Axis: Direction2): Direction2;
+  begin
+    const NewX: float64 := Self.CosValue * Axis.XValue - Self.SinValue * Axis.YValue;
+    const NewY: float64 := Self.SinValue * Axis.XValue + Self.CosValue * Axis.YValue;
+    return NormalizedDirection2(NewX, NewY);
+  end function;
+end record;
+
+// Return the displacement from `Reference` to `Target` (`Target - Reference`).
+public function DisplacementBetween2(Target: Position2; Reference: Position2): Displacement2;
+begin
+  return Target.Subtract(Reference);
+end function;
+
+// Return `Point` translated by `Offset`.
+public function TranslatePosition2(Point: Position2; Offset: Displacement2): Position2;
+begin
+  return Point.Translate(Offset);
+end function;
+
+// Compute 2D velocity from `Delta` displacement over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function VelocityFromDisplacement2(
+  Delta: Displacement2;
+  Elapsed: Units.Duration
+): result of (Velocity2, Units.UnitError);
+begin
+  const Vx: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
+  const Vy: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
+  return Ok(Velocity2.FromMetersPerSecond(Vx, Vy));
+end function;
+
+// Compute 2D displacement traveled at `Rate` velocity over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Displacement2.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function DisplacementFromVelocity2(
+  Rate: Velocity2;
+  Elapsed: Units.Duration
+): result of (Displacement2, Units.UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(Scale.UnitError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(Displacement2.Zero());
+  end if;
+
+  const Dx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
+  const Dy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
+  return Ok(Displacement2.FromMeters(Dx, Dy));
+end function;
+
+// Compute 2D linear acceleration from velocity change `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function AccelerationFromVelocityChange2(
+  Delta: Velocity2;
+  Elapsed: Units.Duration
+): result of (Acceleration2, Units.UnitError);
+begin
+  const Ax: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
+  const Ay: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
+  return Ok(Acceleration2.FromMetersPerSecondSquared(Ax, Ay));
+end function;
+
+// Compute 2D velocity change at acceleration `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Velocity2.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function VelocityChangeFromAcceleration2(
+  Rate: Acceleration2;
+  Elapsed: Units.Duration
+): result of (Velocity2, Units.UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(Scale.UnitError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(Velocity2.Zero());
+  end if;
+
+  const Vx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
+  const Vy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
+  return Ok(Velocity2.FromMetersPerSecond(Vx, Vy));
+end function;
+
+// Compute 2D force from `Matter` mass and acceleration `Rate`, or return `OutOfRange` on bounds failure.
+public function ForceFromMassAndAcceleration2(
+  Matter: Units.Mass;
+  Rate: Acceleration2
+): result of (Force2, Units.UnitError);
+begin
+  const MassKg: float64 := Matter.ToKilograms();
+  const Fx: float64 := try Scale.Product(MassKg, Rate.XValue);
+  const Fy: float64 := try Scale.Product(MassKg, Rate.YValue);
+  return Ok(Force2.FromNewtons(Fx, Fy));
+end function;
+
+// Compute scalar mechanical work (`Applied · Delta`) in `float128` precision.
+// Return `Ok(Units.Energy.Zero())` on exact cancellation, or `OutOfRange` on float64 overflow.
+public function Work2(
+  Applied: Force2;
+  Delta: Displacement2
+): result of (Units.Energy, Units.UnitError);
+begin
+  const TermX: float128 := (cast Applied.XValue as float128) * (cast Delta.XValue as float128);
+  const TermY: float128 := (cast Applied.YValue as float128) * (cast Delta.YValue as float128);
+  const Joules: float64 := try Scale.RoundSumToFloat64(TermX + TermY);
+  return Ok(Units.Energy.FromJoules(Joules));
+end function;
+
+// Compute out-of-plane Z torque (`LeverArm x Applied = Rx*Fy - Ry*Fx`) in `float128` precision.
+// Return `Ok(Units.Torque.Zero())` on collinear vectors, or `OutOfRange` on float64 overflow.
+public function TorqueZ2(
+  LeverArm: Displacement2;
+  Applied: Force2
+): result of (Units.Torque, Units.UnitError);
+begin
+  const TermX: float128 := (cast LeverArm.XValue as float128) * (cast Applied.YValue as float128);
+  const TermY: float128 := (cast LeverArm.YValue as float128) * (cast Applied.XValue as float128);
+  const NewtonMeters: float64 := try Scale.RoundSumToFloat64(TermX - TermY);
+  return Ok(Units.Torque.FromNewtonMeters(NewtonMeters));
+end function;
+
+end unit;
+

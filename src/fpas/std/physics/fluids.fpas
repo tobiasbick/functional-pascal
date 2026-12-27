@@ -1,0 +1,132 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Std.Physics.Fluids;
+
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+
+// Reasons for rejecting a physical calculation.
+public type PhysicsError = Model.PhysicsError;
+
+// Compute hydrostatic gauge pressure `P_gauge = rho * g * h` relative to the free surface.
+// Reject negative `Gravity` or `Depth` with `NegativeValue`.
+// Return exact `0 Pa` when `Depth` is zero, or `OutOfRange` on bounds failure.
+public function HydrostaticGaugePressure(
+  FluidDensity: Units.Density;
+  Gravity: Units.Acceleration;
+  Depth: Units.Length
+): result of (Units.Pressure, PhysicsError);
+begin
+  const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
+  const DepthM: float64 := Depth.ToMeters();
+  if (GravityMps2 < 0.0) or (DepthM < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const DensityKgPerM3: float64 := FluidDensity.ToKilogramsPerCubicMeter();
+  if (DepthM = 0.0) or (GravityMps2 = 0.0) or (DensityKgPerM3 = 0.0) then
+    return Ok(Units.Pressure.Zero());
+  end if;
+
+  const Pascals: float64 := try Model.CheckedFloat64((DensityKgPerM3 * GravityMps2) * DepthM);
+  return Ok(Units.Pressure.FromPascals(Pascals));
+end function;
+
+// Compute absolute hydrostatic pressure `P_abs = P_surface + rho * g * h`.
+// Reject negative `Gravity` or `Depth` with `NegativeValue`.
+// Return exact `SurfacePressure` when `Depth` is zero, or `OutOfRange` on bounds failure.
+public function HydrostaticAbsolutePressure(
+  SurfacePressure: Units.Pressure;
+  FluidDensity: Units.Density;
+  Gravity: Units.Acceleration;
+  Depth: Units.Length
+): result of (Units.Pressure, PhysicsError);
+begin
+  const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
+  const DepthM: float64 := Depth.ToMeters();
+  if (GravityMps2 < 0.0) or (DepthM < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const DensityKgPerM3: float64 := FluidDensity.ToKilogramsPerCubicMeter();
+  if (DepthM = 0.0) or (GravityMps2 = 0.0) or (DensityKgPerM3 = 0.0) then
+    return Ok(SurfacePressure);
+  end if;
+
+  const GaugePascals: float64 := (DensityKgPerM3 * GravityMps2) * DepthM;
+  const TotalPascals: float64 := try Model.CheckedFloat64(
+    SurfacePressure.ToPascals() + GaugePascals
+  );
+  return Ok(Units.Pressure.FromPascals(TotalPascals));
+end function;
+
+// Compute buoyant force magnitude `F_b = rho * V * g` using explicit gravitational acceleration.
+// Reject negative `DisplacedVolume` or `Gravity` with `NegativeValue`.
+// Return exact `0 N` when `DisplacedVolume` is zero, or `OutOfRange` on bounds failure.
+public function BuoyantForce(
+  FluidDensity: Units.Density;
+  DisplacedVolume: Units.Volume;
+  Gravity: Units.Acceleration
+): result of (Units.Force, PhysicsError);
+begin
+  const VolumeM3: float64 := DisplacedVolume.ToCubicMeters();
+  const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
+  if (VolumeM3 < 0.0) or (GravityMps2 < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const DensityKgPerM3: float64 := FluidDensity.ToKilogramsPerCubicMeter();
+  if (VolumeM3 = 0.0) or (GravityMps2 = 0.0) or (DensityKgPerM3 = 0.0) then
+    return Ok(Units.Force.Zero());
+  end if;
+
+  const Newtons: float64 := try Model.CheckedFloat64((DensityKgPerM3 * VolumeM3) * GravityMps2);
+  return Ok(Units.Force.FromNewtons(Newtons));
+end function;
+
+// Compute volumetric flow rate `Q = A * v` in cubic meters per second.
+// Reject `CrossSection <= 0` with `NonPositiveValue`, or return `OutOfRange` on bounds failure.
+public function VolumeFlowRateCubicMetersPerSecond(
+  CrossSection: Units.Area;
+  FlowSpeed: Units.Speed
+): result of (float64, PhysicsError);
+begin
+  const AreaM2: float64 := CrossSection.ToSquareMeters();
+  if AreaM2 <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const SpeedMps: float64 := FlowSpeed.ToMetersPerSecond();
+  if SpeedMps = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return Model.CheckedFloat64(AreaM2 * SpeedMps);
+end function;
+
+// Compute incompressible steady continuity speed `v2 = v1 * A1 / A2`.
+// Reject `FirstArea <= 0` or `SecondArea <= 0` with `NonPositiveValue`,
+// or return `OutOfRange` on bounds failure.
+public function ContinuitySpeed(
+  FirstArea: Units.Area;
+  FirstSpeed: Units.Speed;
+  SecondArea: Units.Area
+): result of (Units.Speed, PhysicsError);
+begin
+  const Area1M2: float64 := FirstArea.ToSquareMeters();
+  const Area2M2: float64 := SecondArea.ToSquareMeters();
+  if (Area1M2 <= 0.0) or (Area2M2 <= 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Speed1Mps: float64 := FirstSpeed.ToMetersPerSecond();
+  if Speed1Mps = 0.0 then
+    return Ok(Units.Speed.Zero());
+  end if;
+
+  const Speed2Mps: float64 := try Model.CheckedFloat64((Speed1Mps * Area1M2) / Area2M2);
+  return Ok(Units.Speed.FromMetersPerSecond(Speed2Mps));
+end function;
+
+end unit;
+

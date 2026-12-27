@@ -1,0 +1,155 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Std.Physics.Acoustics;
+
+uses Std.Math as Math;
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+
+// Re-export of the shared physics error type.
+public type PhysicsError = Model.PhysicsError;
+
+// Compute wavelength lambda = c / f for positive Speed and nonzero Frequency.
+// Returns NonPositiveValue when Speed is not positive (or Frequency is negative),
+// ZeroDivisor when Frequency is zero, or OutOfRange on float64 bounds failure.
+public function Wavelength(
+  Speed: Units.Speed;
+  Frequency: Units.Frequency
+): result of (Units.Length, PhysicsError);
+begin
+  const SpeedValue: float64 := Speed.ToMetersPerSecond();
+  const FrequencyValue: float64 := Frequency.ToHertz();
+  if not (SpeedValue > 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  if FrequencyValue = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  if not (FrequencyValue > 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Meters: float64 := try Model.CheckedFloat64(SpeedValue / FrequencyValue);
+  return Ok(Units.Length.FromMeters(Meters));
+end function;
+
+// Compute frequency f = c / lambda for positive Speed and positive Length.
+// Returns NonPositiveValue when Speed is not positive or Length is negative,
+// ZeroDivisor when Length is zero, or OutOfRange on float64 bounds failure.
+public function WaveFrequency(
+  Speed: Units.Speed;
+  Length: Units.Length
+): result of (Units.Frequency, PhysicsError);
+begin
+  const SpeedValue: float64 := Speed.ToMetersPerSecond();
+  const LengthValue: float64 := Length.ToMeters();
+  if not (SpeedValue > 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  if LengthValue = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  if not (LengthValue > 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Hertz: float64 := try Model.CheckedFloat64(SpeedValue / LengthValue);
+  return Ok(Units.Frequency.FromHertz(Hertz));
+end function;
+
+// Compute wave speed c = f * lambda for nonnegative Frequency and Length.
+// Returns NegativeValue when Frequency or Length is negative,
+// or OutOfRange on float64 bounds failure.
+public function WaveSpeed(
+  Frequency: Units.Frequency;
+  Length: Units.Length
+): result of (Units.Speed, PhysicsError);
+begin
+  const FrequencyValue: float64 := Frequency.ToHertz();
+  const LengthValue: float64 := Length.ToMeters();
+  if (not (FrequencyValue >= 0.0)) or (not (LengthValue >= 0.0)) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if (FrequencyValue = 0.0) or (LengthValue = 0.0) then
+    return Ok(Units.Speed.Zero());
+  end if;
+
+  const MetersPerSecond: float64 := try Model.CheckedFloat64(FrequencyValue * LengthValue);
+  return Ok(Units.Speed.FromMetersPerSecond(MetersPerSecond));
+end function;
+
+// Compute ideal-gas speed of sound c = sqrt(gamma * R * T / M).
+// Returns NonPositiveValue when AdiabaticIndex, MolarMass, or AbsoluteTemperature is not positive,
+// or OutOfRange on float64 bounds failure.
+public function IdealGasSoundSpeed(
+  AdiabaticIndex: float64;
+  MolarMass: Units.MolarMass;
+  AbsoluteTemperature: Units.Temperature
+): result of (Units.Speed, PhysicsError);
+begin
+  const KilogramsPerMole: float64 := MolarMass.ToKilogramsPerMole();
+  const Kelvin: float64 := AbsoluteTemperature.ToKelvin();
+  if (not (AdiabaticIndex > 0.0)) or (not (KilogramsPerMole > 0.0)) or (not (Kelvin > 0.0)) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Radicand: float64 := try Model.CheckedFloat64(
+    (AdiabaticIndex * Constants.MolarGasConstant() * Kelvin) / KilogramsPerMole
+  );
+  return Ok(Units.Speed.FromMetersPerSecond(Math.Sqrt(Radicand)));
+end function;
+
+// Compute classical Doppler-shifted frequency f_obs = f_emit * (c + v_obs) / (c - v_src).
+// Positive ObserverTowardSource means the observer moves toward the source;
+// positive SourceTowardObserver means the source moves toward the observer.
+// Returns EmittedFrequency unchanged when both velocities are zero.
+// Returns NonPositiveValue when EmittedFrequency or SoundSpeed is not positive,
+// OutOfDomain when SourceTowardObserver >= SoundSpeed or SoundSpeed + ObserverTowardSource <= 0,
+// or OutOfRange on float64 bounds failure.
+public function DopplerObservedFrequency(
+  EmittedFrequency: Units.Frequency;
+  SoundSpeed: Units.Speed;
+  ObserverTowardSource: Units.Speed;
+  SourceTowardObserver: Units.Speed
+): result of (Units.Frequency, PhysicsError);
+begin
+  const Emitted: float64 := EmittedFrequency.ToHertz();
+  const MediumSpeed: float64 := SoundSpeed.ToMetersPerSecond();
+  const ObserverSpeed: float64 := ObserverTowardSource.ToMetersPerSecond();
+  const SourceSpeed: float64 := SourceTowardObserver.ToMetersPerSecond();
+  if (not (Emitted > 0.0)) or (not (MediumSpeed > 0.0)) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const NumeratorSpeed: float64 := MediumSpeed + ObserverSpeed;
+  const DenominatorSpeed: float64 := MediumSpeed - SourceSpeed;
+  if not (DenominatorSpeed > 0.0) then
+    return Error(
+      PhysicsError.OutOfDomain('source speed toward observer must be below sound speed')
+    );
+  end if;
+
+  if not (NumeratorSpeed > 0.0) then
+    return Error(
+      PhysicsError.OutOfDomain('observer receding at or above sound speed receives no wave')
+    );
+  end if;
+
+  if (ObserverSpeed = 0.0) and (SourceSpeed = 0.0) then
+    return Ok(EmittedFrequency);
+  end if;
+
+  const Observed: float64 := try Model.CheckedFloat64(
+    (Emitted * NumeratorSpeed) / DenominatorSpeed
+  );
+  return Ok(Units.Frequency.FromHertz(Observed));
+end function;
+
+end unit;
+

@@ -6,7 +6,14 @@ Use `Std.Math` for `float64` calculations. Import the unit with
 
 For complex arithmetic, see [Std.Math.Complex](math/complex.md).
 For exact integer arithmetic, see [Std.Math.Integer](math/integer.md).
+For exact rational fractions, see [Std.Math.Rational](math/rational.md).
 For vectors, matrices, and quaternions, see [Std.Math.Linear](math/linear.md).
+For runtime-sized dense matrices and direct solvers, see [Std.Math.Linear.Dense](math/linear/dense.md).
+For compensated summation, quadrature, roots, and nonlinear solvers, see [Std.Math.Numerics](math/numerics.md).
+For splines and Bézier curves, see [Std.Math.Interpolation](math/interpolation.md).
+For initial-value ODE solvers, see [Std.Math.DifferentialEquations](math/differentialequations.md).
+For descriptive statistics, linear regression, and uncertainty propagation, see [Std.Math.Statistics](math/statistics.md).
+For probability distributions and seeded sampling, see [Std.Math.Statistics.Distributions](math/statistics/distributions.md).
 For word operations, see [Std.Math.Bits](math/bits.md).
 For seeded samples, see [Std.Math.Random](math/random.md).
 
@@ -25,7 +32,7 @@ For seeded samples, see [Std.Math.Random](math/random.md).
 | Signs and bounds | `Abs(Value)`, `Sign(Value)`, `SignBit(Value)`, `CopySign(Magnitude, SignSource)`, `Min(Left, Right)`, `Max(Left, Right)`, `Clamp(Value, Low, High)` |
 | Interpolation and arithmetic | `Lerp(Start, Finish, Weight)`, `FusedMultiplyAdd(Left, Right, Addend)` |
 | Binary representation | `BinaryExponent(Value)`, `Decompose(Value)`, `ScaleByPowerOfTwo(Value, Exponent)`, `NextAfter(Value, Toward)`, `Ulp(Value)`, `IsNormal(Value)`, `IsSubnormal(Value)` |
-| Special functions | `Erf(Value)`, `Erfc(Value)`, `Gamma(Value)` |
+| Special functions | `Erf(Value)`, `Erfc(Value)`, `Gamma(Value)`, `LogGamma(Value)` |
 
 Constants are `Pi`, `Tau`, `E`, `Ln2`, `Ln10`, `Sqrt2`, `MaxFinite`,
 `MinNormal`, and `MinPositive`. `MinPositive` is the smallest positive
@@ -41,6 +48,7 @@ subnormal value. `MaxFinite` is the largest finite value.
 - Supply values in `[-1, 1]` to `Asin` and `Acos`. Supply values in
   `(-1, 1)` to `Atanh` and values at least one to `Acosh`.
   `Gamma` has poles at zero and the negative integers.
+  `LogGamma` requires positive input and remains finite past the overflow limit of `Gamma`.
 - The rounding routines, including `Floor` and `Round`, return `float64`.
   A cast to an integer type requires an exact whole number within the target
   type's range. An invalid dynamic cast reports `FP5101`.

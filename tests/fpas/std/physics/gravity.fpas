@@ -1,0 +1,338 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Tests.Fpas.Std.Physics.Gravity;
+
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Gravity as Gravity;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const EarthMassKg: float64 := 5.9722e24;
+const OrbitRadiusM: float64 := 7.0e6;
+
+function KeplerDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+begin
+  discard T;
+  const CentralMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const Pos: Vec.Position3 := Vec.Position3.FromMeters(Y[0], Y[1], Y[2]);
+  case Gravity.GravitationalAcceleration3D(Vec.Position3.Origin(), CentralMass, Pos) of
+    when Ok(const Accel: Vec.Acceleration3):
+      return Ok(
+        [
+          Y[3],
+          Y[4],
+          Y[5],
+          Accel.X().ToMetersPerSecondSquared(),
+          Accel.Y().ToMetersPerSecondSquared(),
+          Accel.Z().ToMetersPerSecondSquared()
+        ]
+      );
+    when Error(_):
+      return Error('gravitational singularity');
+  end case;
+end function;
+
+procedure ExpectForceError(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (Units.Force, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected gravitational force error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectForce3Error(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (Vec.Force3, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected 3D gravitational force error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectAccel3Error(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (Vec.Acceleration3, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected gravitational acceleration error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectEnergyError(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (Units.Energy, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected gravitational energy error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectSpeedError(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (Units.Speed, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected orbital speed error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectFloatError(
+  Expected: Gravity.PhysicsError;
+  Actual: result of (float64, Gravity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected specific orbital energy error');
+    when Error(const Cause: Gravity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure TwoPointMassesExperienceEqualAndOppositeInverseSquareForces();
+begin
+  const PosA: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);
+  const PosB: Vec.Position3 := Vec.Position3.FromMeters(4.0, 6.0, 3.0);
+  const MassA: Units.Mass := Units.Mass.FromKilograms(2.0e6);
+  const MassB: Units.Mass := Units.Mass.FromKilograms(5.0e6);
+  const Separation: Units.Length := Units.Length.FromMeters(5.0);
+
+  const ForceOnB: Vec.Force3 := Gravity.PointMassForce3D(PosA, MassA, PosB, MassB).Unwrap();
+  const ForceOnA: Vec.Force3 := Gravity.PointMassForce3D(PosB, MassB, PosA, MassA).Unwrap();
+
+  Assert.Equal(-ForceOnB.X().ToNewtons(), ForceOnA.X().ToNewtons());
+  Assert.Equal(-ForceOnB.Y().ToNewtons(), ForceOnA.Y().ToNewtons());
+  Assert.Equal(-ForceOnB.Z().ToNewtons(), ForceOnA.Z().ToNewtons());
+
+  const ExpectedMag: Units.Force := Gravity.PointMassForceMagnitude(
+    MassA,
+    MassB,
+    Separation
+  ).Unwrap();
+  const ActualMag: float64 := Math.Sqrt(
+    ForceOnB.X().ToNewtons() * ForceOnB.X().ToNewtons() +
+    ForceOnB.Y().ToNewtons() * ForceOnB.Y().ToNewtons() +
+    ForceOnB.Z().ToNewtons() * ForceOnB.Z().ToNewtons()
+  );
+  Assert.CloseTo(ExpectedMag.ToNewtons(), ActualMag, 1.0e-15 * ExpectedMag.ToNewtons());
+
+  const DoubleSepMag: Units.Force := Gravity.PointMassForceMagnitude(
+    MassA,
+    MassB,
+    Units.Length.FromMeters(10.0)
+  ).Unwrap();
+  Assert.CloseTo(
+    ExpectedMag.ToNewtons() * 0.25,
+    DoubleSepMag.ToNewtons(),
+    1.0e-15 * ExpectedMag.ToNewtons()
+  );
+
+  const AccelOnB: Vec.Acceleration3 := Gravity.GravitationalAcceleration3D(
+    PosA,
+    MassA,
+    PosB
+  ).Unwrap();
+  Assert.CloseTo(
+    ForceOnB.X().ToNewtons() / MassB.ToKilograms(),
+    AccelOnB.X().ToMetersPerSecondSquared(),
+    1.0e-15
+  );
+  Assert.CloseTo(
+    ForceOnB.Y().ToNewtons() / MassB.ToKilograms(),
+    AccelOnB.Y().ToMetersPerSecondSquared(),
+    1.0e-15
+  );
+  Assert.Equal(0.0, AccelOnB.Z().ToMetersPerSecondSquared());
+
+  const Potential: Units.Energy := Gravity.GravitationalPotentialEnergy(
+    MassA,
+    MassB,
+    Separation
+  ).Unwrap();
+  const ExpectedPotential: float64 := -Constants.GravitationalConstant() *
+    MassA.ToKilograms() * MassB.ToKilograms() / Separation.ToMeters();
+  Assert.IsTrue(Potential.ToJoules() < 0.0);
+  Assert.CloseTo(
+    ExpectedPotential,
+    Potential.ToJoules(),
+    1.0e-15 * Math.Abs(ExpectedPotential)
+  );
+end procedure;
+
+@Test.Fact
+procedure EscapeSpeedEqualsSqrtTwoTimesCircularOrbitSpeed();
+begin
+  const Earth: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const Radius: Units.Length := Units.Length.FromMeters(6.371e6);
+
+  const Circular: Units.Speed := Gravity.CircularOrbitSpeed(Earth, Radius).Unwrap();
+  const Escape: Units.Speed := Gravity.EscapeSpeed(Earth, Radius).Unwrap();
+
+  Assert.CloseTo(7909.0, Circular.ToMetersPerSecond(), 5.0);
+  Assert.CloseTo(
+    Math.Sqrt(2.0) * Circular.ToMetersPerSecond(),
+    Escape.ToMetersPerSecond(),
+    1.0e-11
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsSingularSeparationNegativeRadiusAndNonPositiveMass();
+begin
+  const UnitMass: Units.Mass := Units.Mass.FromKilograms(10.0);
+  const Origin: Vec.Position3 := Vec.Position3.Origin();
+
+  ExpectForceError(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.PointMassForceMagnitude(UnitMass, UnitMass, Units.Length.Zero())
+  );
+  ExpectForceError(
+    Gravity.PhysicsError.NegativeValue,
+    Gravity.PointMassForceMagnitude(UnitMass, UnitMass, Units.Length.FromMeters(-1.0))
+  );
+  ExpectForce3Error(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.PointMassForce3D(Origin, UnitMass, Origin, UnitMass)
+  );
+  ExpectAccel3Error(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.GravitationalAcceleration3D(Origin, UnitMass, Origin)
+  );
+  ExpectEnergyError(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.GravitationalPotentialEnergy(UnitMass, UnitMass, Units.Length.Zero())
+  );
+  ExpectEnergyError(
+    Gravity.PhysicsError.NegativeValue,
+    Gravity.GravitationalPotentialEnergy(UnitMass, UnitMass, Units.Length.FromMeters(-2.0))
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.NonPositiveValue,
+    Gravity.CircularOrbitSpeed(Units.Mass.Zero(), Units.Length.FromMeters(10.0))
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.NegativeValue,
+    Gravity.CircularOrbitSpeed(UnitMass, Units.Length.FromMeters(-10.0))
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.CircularOrbitSpeed(UnitMass, Units.Length.Zero())
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.NonPositiveValue,
+    Gravity.EscapeSpeed(Units.Mass.Zero(), Units.Length.FromMeters(10.0))
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.NegativeValue,
+    Gravity.EscapeSpeed(UnitMass, Units.Length.FromMeters(-10.0))
+  );
+  ExpectSpeedError(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.EscapeSpeed(UnitMass, Units.Length.Zero())
+  );
+  ExpectFloatError(
+    Gravity.PhysicsError.NonPositiveValue,
+    Gravity.SpecificOrbitalEnergy(Units.Mass.Zero(), Origin, Vec.Velocity3.Zero())
+  );
+  ExpectFloatError(
+    Gravity.PhysicsError.SingularSeparation,
+    Gravity.SpecificOrbitalEnergy(UnitMass, Origin, Vec.Velocity3.Zero())
+  );
+end procedure;
+
+@Test.Fact
+procedure KeplerCircularOrbitConservesRadiusAndSpecificEnergy();
+begin
+  const Earth: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
+  const OrbitRadius: Units.Length := Units.Length.FromMeters(OrbitRadiusM);
+  const VCirc: float64 := Gravity.CircularOrbitSpeed(
+    Earth,
+    OrbitRadius
+  ).Unwrap().ToMetersPerSecond();
+  const ExactEnergy: float64 := -Constants.GravitationalConstant() * EarthMassKg /
+    (2.0 * OrbitRadiusM);
+  const Period: float64 := 2.0 * Math.Pi * OrbitRadiusM / VCirc;
+  const InitialState: array of float64 := [OrbitRadiusM, 0.0, 0.0, 0.0, VCirc, 0.0];
+
+  const InitialEnergy: float64 := Gravity.SpecificOrbitalEnergy(
+    Earth,
+    Vec.Position3.FromMeters(InitialState[0], InitialState[1], InitialState[2]),
+    Vec.Velocity3.FromMetersPerSecond(InitialState[3], InitialState[4], InitialState[5])
+  ).Unwrap();
+  Assert.CloseTo(ExactEnergy, InitialEnergy, 1.0e-14 * Math.Abs(ExactEnergy));
+
+  const Rk4: Ode.OdeResult := Ode.SolveRk4(
+    0.0,
+    Period,
+    InitialState,
+    Ode.FixedStepOptions(StepSize := 10.0),
+    KeplerDerivative
+  ).Unwrap();
+  const Rk4Radius: float64 := Math.Sqrt(
+    Rk4.FinalState[0] * Rk4.FinalState[0] +
+    Rk4.FinalState[1] * Rk4.FinalState[1] +
+    Rk4.FinalState[2] * Rk4.FinalState[2]
+  );
+  const Rk4Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    Earth,
+    Vec.Position3.FromMeters(Rk4.FinalState[0], Rk4.FinalState[1], Rk4.FinalState[2]),
+    Vec.Velocity3.FromMetersPerSecond(Rk4.FinalState[3], Rk4.FinalState[4], Rk4.FinalState[5])
+  ).Unwrap();
+  Assert.CloseTo(OrbitRadiusM, Rk4Radius, 1.0e-6 * OrbitRadiusM);
+  Assert.CloseTo(ExactEnergy, Rk4Energy, 1.0e-7 * Math.Abs(ExactEnergy));
+
+  const Rk45: Ode.OdeResult := Ode.SolveRk45(
+    0.0,
+    Period,
+    InitialState,
+    Ode.AdaptiveOptions(
+      InitialStep := 20.0,
+      MinStep := 1.0e-6,
+      MaxStep := 200.0,
+      AbsoluteTolerances := [1.0e-4, 1.0e-4, 1.0e-4, 1.0e-7, 1.0e-7, 1.0e-7],
+      RelativeTolerance := 1.0e-10
+    ),
+    KeplerDerivative
+  ).Unwrap();
+  const Rk45Radius: float64 := Math.Sqrt(
+    Rk45.FinalState[0] * Rk45.FinalState[0] +
+    Rk45.FinalState[1] * Rk45.FinalState[1] +
+    Rk45.FinalState[2] * Rk45.FinalState[2]
+  );
+  const Rk45Energy: float64 := Gravity.SpecificOrbitalEnergy(
+    Earth,
+    Vec.Position3.FromMeters(Rk45.FinalState[0], Rk45.FinalState[1], Rk45.FinalState[2]),
+    Vec.Velocity3.FromMetersPerSecond(Rk45.FinalState[3], Rk45.FinalState[4], Rk45.FinalState[5])
+  ).Unwrap();
+  Assert.CloseTo(OrbitRadiusM, Rk45Radius, 1.0e-6 * OrbitRadiusM);
+  Assert.CloseTo(ExactEnergy, Rk45Energy, 1.0e-7 * Math.Abs(ExactEnergy));
+end procedure;
+
+end unit;
+

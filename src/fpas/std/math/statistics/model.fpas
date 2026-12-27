@@ -1,0 +1,189 @@
+// [Documentation](../../../../../docs/pascal/std/math/statistics.md#source)
+
+unit Std.Math.Statistics.Model;
+
+uses Std.Math.Linear.Dense as Dense;
+
+// Recoverable domain, shape, and numerical errors for descriptive statistics, regression, and uncertainty propagation.
+public type StatsError = error
+  // Input sample array or sensitivity vector was empty.
+  EmptyInput;
+  // Operation requires at least Required observations, but received Actual.
+  InsufficientSamples(Required: int64; Actual: int64);
+  // Paired input arrays or sensitivity/covariance dimensions did not match.
+  LengthMismatch(Expected: int64; Actual: int64);
+  // Quantile probability fell outside [0, 1].
+  InvalidProbability(Probability: float64);
+  // Interval endpoints satisfied Lower > Upper, or a standard uncertainty or tolerance was negative.
+  InvalidBound(Lower: float64; Upper: float64);
+  // Correlation or regression received a constant (zero-variance) input series.
+  ConstantInput;
+  // Linear regression design matrix was singular or rank-deficient.
+  SingularFit;
+  // Covariance or correlation matrix was not square.
+  NotSquare(Rows: int64; Columns: int64);
+  // Covariance or correlation matrix failed symmetry check at (Row, Column).
+  AsymmetricCovariance(Row: int64; Column: int64);
+  // Covariance matrix failed positive-semidefiniteness check at pivot Step.
+  NotPositiveSemidefinite(Step: int64);
+end error;
+
+// Descriptive summary of a nonempty finite float64 sample.
+public type Summary = record
+  // Number of observations (always >= 1).
+  public Count: int64;
+  // Compensated arithmetic mean.
+  public Mean: float64;
+  // Minimum observation.
+  public Minimum: float64;
+  // Maximum observation.
+  public Maximum: float64;
+  // Population variance divided by Count (nonnegative).
+  public PopulationVariance: float64;
+  // Sample variance divided by Count - 1, or None when Count = 1.
+  public SampleVariance: option of float64;
+end record;
+
+// Result of ordinary least-squares simple linear regression y = Intercept + Slope * x.
+public type RegressionResult = record
+  // Number of paired observations (always >= 2).
+  public Count: int64;
+  // Fitted y-intercept.
+  public Intercept: float64;
+  // Fitted slope.
+  public Slope: float64;
+  // Residuals y_i - (Intercept + Slope * x_i) in input order.
+  public Residuals: array of float64;
+  // Sum of squared residuals (nonnegative).
+  public ResidualSumOfSquares: float64;
+  // Coefficient of determination R^2 in [0, 1] (1.0 when y is constant and fit is exact).
+  public RSquared: float64;
+  // Unbiased residual standard error sqrt(RSS / (Count - 2)), or None when Count = 2.
+  public ResidualStdError: option of float64;
+end record;
+
+// Result of multiple linear regression y = Design * Coefficients solved via Householder QR.
+public type MultipleRegressionResult = record
+  // Fitted coefficient vector of length Design.Columns().
+  public Coefficients: Dense.Vector;
+  // Residual vector y - Design * Coefficients of length Design.Rows().
+  public Residuals: Dense.Vector;
+  // Sum of squared residuals (nonnegative).
+  public ResidualSumOfSquares: float64;
+  // Unbiased residual standard error sqrt(RSS / (M - N)), or None when M = N.
+  public ResidualStdError: option of float64;
+end record;
+
+// Closed measurement interval [Lower, Upper] preserved separately from probability distributions.
+public type MeasurementInterval = record
+  LowerValue: float64;
+  UpperValue: float64;
+
+  // Construct a closed measurement interval [Lower, Upper], rejecting Lower > Upper.
+  public static function Create(
+    Lower: float64;
+    Upper: float64
+  ): result of (MeasurementInterval, StatsError);
+  begin
+    if Lower > Upper then
+      return Error(StatsError.InvalidBound(Lower, Upper));
+    end if;
+
+    return Ok(MeasurementInterval(LowerValue := Lower, UpperValue := Upper));
+  end function;
+
+  // Construct a symmetric interval [Center - HalfWidth, Center + HalfWidth] for nonnegative HalfWidth.
+  public static function FromCenterHalfWidth(
+    Center: float64;
+    HalfWidth: float64
+  ): result of (MeasurementInterval, StatsError);
+  begin
+    if HalfWidth < 0.0 then
+      return Error(StatsError.InvalidBound(0.0, HalfWidth));
+    end if;
+
+    return Ok(
+      MeasurementInterval(LowerValue := Center - HalfWidth, UpperValue := Center + HalfWidth)
+    );
+  end function;
+
+  // Return the lower endpoint.
+  public function Lower(Self: MeasurementInterval): float64;
+  begin
+    return Self.LowerValue;
+  end function;
+
+  // Return the upper endpoint.
+  public function Upper(Self: MeasurementInterval): float64;
+  begin
+    return Self.UpperValue;
+  end function;
+
+  // Return the midpoint (Lower + Upper) / 2 without overflow when bounds have opposite signs.
+  public function Midpoint(Self: MeasurementInterval): float64;
+  begin
+    return Self.LowerValue + 0.5 * (Self.UpperValue - Self.LowerValue);
+  end function;
+
+  // Return the interval width Upper - Lower (nonnegative).
+  public function Width(Self: MeasurementInterval): float64;
+  ensures (Result: float64): Result >= 0.0;
+  begin
+    return Self.UpperValue - Self.LowerValue;
+  end function;
+
+  // Return the half-width (Upper - Lower) / 2 (nonnegative).
+  public function HalfWidth(Self: MeasurementInterval): float64;
+  ensures (Result: float64): Result >= 0.0;
+  begin
+    return 0.5 * (Self.UpperValue - Self.LowerValue);
+  end function;
+
+  // Return the interval sum [Lower + Other.Lower, Upper + Other.Upper].
+  public function Add(Self: MeasurementInterval; Other: MeasurementInterval): MeasurementInterval;
+  begin
+    return MeasurementInterval(
+      LowerValue := Self.LowerValue + Other.LowerValue,
+      UpperValue := Self.UpperValue + Other.UpperValue
+    );
+  end function;
+
+  // Return the interval difference [Lower - Other.Upper, Upper - Other.Lower].
+  public function Subtract(
+    Self: MeasurementInterval;
+    Other: MeasurementInterval
+  ): MeasurementInterval;
+  begin
+    return MeasurementInterval(
+      LowerValue := Self.LowerValue - Other.UpperValue,
+      UpperValue := Self.UpperValue - Other.LowerValue
+    );
+  end function;
+
+  // Return the scaled interval Factor * Self, flipping endpoints when Factor < 0.
+  public function Scale(Self: MeasurementInterval; Factor: float64): MeasurementInterval;
+  begin
+    if Factor < 0.0 then
+      return MeasurementInterval(
+        LowerValue := Factor * Self.UpperValue,
+        UpperValue := Factor * Self.LowerValue
+      );
+    end if;
+
+    return MeasurementInterval(
+      LowerValue := Factor * Self.LowerValue,
+      UpperValue := Factor * Self.UpperValue
+    );
+  end function;
+end record;
+
+// Result of first-order linear measurement uncertainty propagation.
+public type UncertaintyResult = record
+  // Combined variance s^T * Covariance * s (nonnegative).
+  public Variance: float64;
+  // Combined standard uncertainty sqrt(Variance) (nonnegative).
+  public StandardUncertainty: float64;
+end record;
+
+end unit;
+

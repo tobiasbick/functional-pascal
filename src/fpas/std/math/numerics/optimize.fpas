@@ -1,0 +1,507 @@
+// [Documentation](../../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Std.Math.Numerics.Optimize;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics.Model as Model;
+
+// Inverse golden ratio `(Sqrt(5) - 1) / 2`.
+const InvPhi: float64 := 0.6180339887498949;
+// Squared inverse golden ratio `(3 - Sqrt(5)) / 2`.
+const InvPhi2: float64 := 0.3819660112501051;
+
+// Configuration for damped Newton iteration on a square nonlinear system `F(X) = 0`.
+public type NewtonOptions = record
+  // Positive stopping bound on the residual infinity norm `||F(X)||_inf`.
+  public ResidualTolerance: float64 := 1.0e-10;
+  // Nonnegative scaled step threshold below which stalled progress is reported when the residual stays large.
+  public StepTolerance: float64 := 1.0e-12;
+  // Maximum number of Newton iterations permitted (must be positive).
+  public MaxIterations: int64 := 50;
+  // Maximum number of residual callback evaluations permitted (must be positive).
+  public MaxEvaluations: int64 := 200;
+  // Maximum number of step halvings allowed in each backtracking line search (nonnegative).
+  public MaxBacktracks: int64 := 20;
+  // Optional positive variable scales for step-size checking; empty uses `1.0` for every component.
+  public VariableScales: array of float64 := [];
+end record;
+
+// Accepted backtracking step produced during one damped Newton iteration.
+type LineSearchResult = record
+  Point: Dense.Vector;
+  Residual: Dense.Vector;
+  ResidualNorm: float64;
+  Alpha: float64;
+end record;
+
+function CallScalar(
+  Func: function(X: float64): result of (float64, string);
+  Point: float64
+): result of (float64, Model.NumericsError);
+begin
+  case Func(Point) of
+    when Ok(const Value: float64):
+      return Ok(Value);
+    when Error(const Message: string):
+      return Error(Model.NumericsError.CallbackFailed(Message));
+  end case;
+end function;
+
+function SafeHalfWidth(Left: float64; Right: float64): float64;
+begin
+  if (Left < 0.0) and (Right > 0.0) then
+    return (0.5 * Right) - (0.5 * Left);
+  end if;
+
+  return 0.5 * (Right - Left);
+end function;
+
+function SafeMidpoint(Left: float64; Right: float64): float64;
+begin
+  if (Left < 0.0) and (Right > 0.0) then
+    return (0.5 * Left) + (0.5 * Right);
+  end if;
+
+  return Left + 0.5 * (Right - Left);
+end function;
+
+function CallResidual(
+  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
+  Point: Dense.Vector;
+  Dim: int64
+): result of (Dense.Vector, Model.NumericsError);
+begin
+  case ResidualFn(Point) of
+    when Ok(const Value: Dense.Vector):
+      if Value.Length() <> Dim then
+        return Error(Model.NumericsError.DimensionMismatch(Dim, Value.Length()));
+      end if;
+
+      return Ok(Value);
+    when Error(const Message: string):
+      return Error(Model.NumericsError.CallbackFailed(Message));
+  end case;
+end function;
+
+function CallJacobian(
+  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string);
+  Point: Dense.Vector;
+  Dim: int64
+): result of (Dense.Matrix, Model.NumericsError);
+begin
+  case JacobianFn(Point) of
+    when Ok(const Value: Dense.Matrix):
+      if Value.Rows() <> Dim then
+        return Error(Model.NumericsError.DimensionMismatch(Dim, Value.Rows()));
+      end if;
+
+      if Value.Columns() <> Dim then
+        return Error(Model.NumericsError.DimensionMismatch(Dim, Value.Columns()));
+      end if;
+
+      return Ok(Value);
+    when Error(const Message: string):
+      return Error(Model.NumericsError.CallbackFailed(Message));
+  end case;
+end function;
+
+function FactorJacobian(
+  Jacobian: Dense.Matrix;
+  Iteration: int64
+): result of (Dense.LuFactorization, Model.NumericsError);
+begin
+  case Dense.FactorLu(Jacobian) of
+    when Ok(const Factor: Dense.LuFactorization):
+      return Ok(Factor);
+    when Error(Dense.DenseError.Singular(_)):
+      return Error(Model.NumericsError.SingularJacobian(Iteration));
+    when Error(_):
+      return Error(Model.NumericsError.SingularJacobian(Iteration));
+  end case;
+end function;
+
+function SolveNewtonStep(
+  Factor: Dense.LuFactorization;
+  RightHandSide: Dense.Vector;
+  Dim: int64
+): result of (Dense.Vector, Model.NumericsError);
+begin
+  case Factor.Solve(RightHandSide) of
+    when Ok(const Step: Dense.Vector):
+      return Ok(Step);
+    when Error(_):
+      return Error(Model.NumericsError.DimensionMismatch(Dim, RightHandSide.Length()));
+  end case;
+end function;
+
+function MaxScaledStep(Alpha: float64; Delta: Dense.Vector; Scales: array of float64): float64;
+begin
+  const UseScales: boolean := Scales.Length() > 0;
+  var Best: float64 := 0.0;
+  for I: int64 := 0 to Delta.Length() - 1 do
+    const Scale: float64 := if UseScales then
+      Scales[I]
+    else
+      1.0
+    end if;
+    const Component: float64 := Math.Abs(Alpha * Delta.Get(I)) / Scale;
+    if Component > Best then
+      Best := Component;
+    end if;
+  end for;
+
+  return Best;
+end function;
+
+function BacktrackStep(
+  CurrentX: Dense.Vector;
+  Delta: Dense.Vector;
+  ResNorm: float64;
+  Options: NewtonOptions;
+  var Evals: int64;
+  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string)
+): result of (LineSearchResult, Model.NumericsError);
+begin
+  const Dim: int64 := CurrentX.Length();
+  var Alpha: float64 := 1.0;
+  var AllCallbackFailed: boolean := true;
+  var LastCallbackMessage: string := '';
+
+  for Backtrack: int64 := 0 to Options.MaxBacktracks do
+    if Evals >= Options.MaxEvaluations then
+      return Error(Model.NumericsError.BudgetExceeded(Evals));
+    end if;
+
+    const TrialX: Dense.Vector := Dense.VectorAxpy(Alpha, Delta, CurrentX).Unwrap();
+    Evals := Evals + 1;
+    case ResidualFn(TrialX) of
+      when Ok(const TrialF: Dense.Vector):
+        if TrialF.Length() <> Dim then
+          return Error(Model.NumericsError.DimensionMismatch(Dim, TrialF.Length()));
+        end if;
+
+        AllCallbackFailed := false;
+        const TrialNorm: float64 := Dense.VectorNormInfinity(TrialF);
+        if (TrialNorm < (1.0 - 1.0e-4 * Alpha) * ResNorm)
+          or (TrialNorm <= Options.ResidualTolerance)
+        then
+          return Ok(
+            LineSearchResult(
+              Point := TrialX,
+              Residual := TrialF,
+              ResidualNorm := TrialNorm,
+              Alpha := Alpha
+            )
+          );
+        end if;
+      when Error(const Message: string):
+        LastCallbackMessage := Message;
+    end case;
+
+    Alpha := Alpha * 0.5;
+  end for;
+
+  if AllCallbackFailed then
+    return Error(Model.NumericsError.CallbackFailed(LastCallbackMessage));
+  end if;
+
+  return Error(Model.NumericsError.LossOfProgress(Evals, ResNorm));
+end function;
+
+// Minimize a scalar unimodal `Objective` over the closed interval `[Lower, Upper]` using golden-section search.
+// Requires valid `Tol`, positive `MaxEvaluations`, and `Lower <= Upper`.
+// Return the best point, its objective value, final bracket half-width, evaluation count, and termination reason, or a `NumericsError`.
+public function MinimizeGoldenSection(
+  Lower: float64;
+  Upper: float64;
+  Tol: Model.Tolerances;
+  MaxEvaluations: int64;
+  Objective: function(X: float64): result of (float64, string)
+): result of (Model.MinimumResult, Model.NumericsError);
+ensures (Output: result of (Model.MinimumResult, Model.NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().Point >= Lower)
+  and (Output.Unwrap().Point <= Upper)
+  and (Output.Unwrap().BracketError >= 0.0)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  discard try Model.CheckTolerances(Tol);
+  if MaxEvaluations <= 0 then
+    return Error(Model.NumericsError.InvalidBudget(MaxEvaluations));
+  end if;
+
+  if Lower > Upper then
+    return Error(Model.NumericsError.InvalidInterval(Lower, Upper));
+  end if;
+
+  if Lower = Upper then
+    const ValueAtPoint: float64 := try CallScalar(Objective, Lower);
+    return Ok(
+      Model.MinimumResult(
+        Point := Lower,
+        Objective := ValueAtPoint,
+        BracketError := 0.0,
+        Evaluations := 1,
+        Reason := Model.TerminationReason.ExactHit
+      )
+    );
+  end if;
+
+  var Left: float64 := Lower;
+  var Right: float64 := Upper;
+  const InitHalf: float64 := SafeHalfWidth(Left, Right);
+  const InitMid: float64 := SafeMidpoint(Left, Right);
+  var C: float64 := Right - InvPhi * (Right - Left);
+  var D: float64 := Left + InvPhi * (Right - Left);
+
+  if (C <= Left) or (D >= Right) or (C >= D) then
+    const InitLimit: float64 := Math.Max(Tol.Absolute, Tol.Relative * Math.Abs(InitMid));
+    if InitHalf <= InitLimit then
+      const FInitMid: float64 := try CallScalar(Objective, InitMid);
+      return Ok(
+        Model.MinimumResult(
+          Point := InitMid,
+          Objective := FInitMid,
+          BracketError := InitHalf,
+          Evaluations := 1,
+          Reason := Model.TerminationReason.BracketConverged
+        )
+      );
+    end if;
+
+    return Error(Model.NumericsError.LossOfProgress(0, InitHalf));
+  end if;
+
+  if MaxEvaluations < 2 then
+    return Error(Model.NumericsError.BudgetExceeded(0));
+  end if;
+
+  var FC: float64 := try CallScalar(Objective, C);
+  var FD: float64 := try CallScalar(Objective, D);
+  var Evals: int64 := 2;
+
+  while Evals <= MaxEvaluations do
+    const HalfWidth: float64 := SafeHalfWidth(Left, Right);
+    const Mid: float64 := SafeMidpoint(Left, Right);
+    const Limit: float64 := Math.Max(Tol.Absolute, Tol.Relative * Math.Abs(Mid));
+    if HalfWidth <= Limit then
+      var BestX: float64 := if FC <= FD then
+        C
+      else
+        D
+      end if;
+      var BestF: float64 := if FC <= FD then
+        FC
+      else
+        FD
+      end if;
+
+      if (Left = Lower) and (Evals < MaxEvaluations) then
+        const FLower: float64 := try CallScalar(Objective, Lower);
+        Evals := Evals + 1;
+        if FLower < BestF then
+          BestX := Lower;
+          BestF := FLower;
+        end if;
+      elsif (Right = Upper) and (Evals < MaxEvaluations) then
+        const FUpper: float64 := try CallScalar(Objective, Upper);
+        Evals := Evals + 1;
+        if FUpper < BestF then
+          BestX := Upper;
+          BestF := FUpper;
+        end if;
+      elsif (Mid <> BestX) and (Evals < MaxEvaluations) then
+        const FMid: float64 := try CallScalar(Objective, Mid);
+        Evals := Evals + 1;
+        if FMid < BestF then
+          BestX := Mid;
+          BestF := FMid;
+        end if;
+      end if;
+
+      return Ok(
+        Model.MinimumResult(
+          Point := BestX,
+          Objective := BestF,
+          BracketError := HalfWidth,
+          Evaluations := Evals,
+          Reason := Model.TerminationReason.BracketConverged
+        )
+      );
+    end if;
+
+    if FC <= FD then
+      Right := D;
+      D := C;
+      FD := FC;
+      const NextC: float64 := Left + InvPhi2 * (Right - Left);
+      if (NextC <= Left) or (NextC >= D) then
+        return Error(Model.NumericsError.LossOfProgress(Evals, HalfWidth));
+      end if;
+
+      if Evals >= MaxEvaluations then
+        return Error(Model.NumericsError.BudgetExceeded(Evals));
+      end if;
+
+      C := NextC;
+      FC := try CallScalar(Objective, C);
+      Evals := Evals + 1;
+    else
+      Left := C;
+      C := D;
+      FC := FD;
+      const NextD: float64 := Left + InvPhi * (Right - Left);
+      if (NextD <= C) or (NextD >= Right) then
+        return Error(Model.NumericsError.LossOfProgress(Evals, HalfWidth));
+      end if;
+
+      if Evals >= MaxEvaluations then
+        return Error(Model.NumericsError.BudgetExceeded(Evals));
+      end if;
+
+      D := NextD;
+      FD := try CallScalar(Objective, D);
+      Evals := Evals + 1;
+    end if;
+  end while;
+
+  return Error(Model.NumericsError.BudgetExceeded(Evals));
+end function;
+
+// Solve a square nonlinear system `F(X) = 0` from `InitialGuess` using damped Newton iteration with a supplied `JacobianFn`.
+// Validates input dimensions, tolerances, budgets, and optional positive `VariableScales`; solves linear steps via dense LU factorization and uses backtracking line search to decrease `||F(X)||_inf`.
+// Return the final point, residual vector, residual infinity norm, iteration and evaluation counts, and termination reason, or a `NumericsError`.
+public function SolveNonlinearNewton(
+  InitialGuess: Dense.Vector;
+  Options: NewtonOptions;
+  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
+  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string)
+): result of (Model.NonlinearResult, Model.NumericsError);
+ensures (Output: result of (Model.NonlinearResult, Model.NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().Point.Length() = InitialGuess.Length())
+  and (Output.Unwrap().Residual.Length() = InitialGuess.Length())
+  and (Output.Unwrap().ResidualNorm >= 0.0)
+  and (Output.Unwrap().Iterations >= 0)
+  and (Output.Unwrap().Iterations <= Options.MaxIterations)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= Options.MaxEvaluations));
+begin
+  const Dim: int64 := InitialGuess.Length();
+  if Dim = 0 then
+    return Error(Model.NumericsError.EmptyInput);
+  end if;
+
+  if (Options.ResidualTolerance <= 0.0) or (Options.StepTolerance < 0.0) then
+    return Error(Model.NumericsError.InvalidTolerance);
+  end if;
+
+  if Options.MaxIterations <= 0 then
+    return Error(Model.NumericsError.InvalidBudget(Options.MaxIterations));
+  end if;
+
+  if Options.MaxEvaluations <= 0 then
+    return Error(Model.NumericsError.InvalidBudget(Options.MaxEvaluations));
+  end if;
+
+  if Options.MaxBacktracks < 0 then
+    return Error(Model.NumericsError.InvalidBudget(Options.MaxBacktracks));
+  end if;
+
+  if Options.VariableScales.Length() > 0 then
+    if Options.VariableScales.Length() <> Dim then
+      return Error(Model.NumericsError.DimensionMismatch(Dim, Options.VariableScales.Length()));
+    end if;
+
+    for I: int64 := 0 to Dim - 1 do
+      if Options.VariableScales[I] <= 0.0 then
+        return Error(Model.NumericsError.DomainError(Options.VariableScales[I]));
+      end if;
+    end for;
+  end if;
+
+  var CurrentX: Dense.Vector := InitialGuess;
+  var CurrentF: Dense.Vector := try CallResidual(ResidualFn, CurrentX, Dim);
+  var Evals: int64 := 1;
+  var ResNorm: float64 := Dense.VectorNormInfinity(CurrentF);
+  if ResNorm = 0.0 then
+    return Ok(
+      Model.NonlinearResult(
+        Point := CurrentX,
+        Residual := CurrentF,
+        ResidualNorm := 0.0,
+        Iterations := 0,
+        Evaluations := Evals,
+        Reason := Model.TerminationReason.ExactHit
+      )
+    );
+  end if;
+
+  if ResNorm <= Options.ResidualTolerance then
+    return Ok(
+      Model.NonlinearResult(
+        Point := CurrentX,
+        Residual := CurrentF,
+        ResidualNorm := ResNorm,
+        Iterations := 0,
+        Evaluations := Evals,
+        Reason := Model.TerminationReason.ToleranceMet
+      )
+    );
+  end if;
+
+  for Iter: int64 := 1 to Options.MaxIterations do
+    const Jacobian: Dense.Matrix := try CallJacobian(JacobianFn, CurrentX, Dim);
+    const Factor: Dense.LuFactorization := try FactorJacobian(Jacobian, Iter);
+    const NegResidual: Dense.Vector := Dense.VectorNegate(CurrentF);
+    const Delta: Dense.Vector := try SolveNewtonStep(Factor, NegResidual, Dim);
+
+    const Accepted: LineSearchResult := try BacktrackStep(
+      CurrentX,
+      Delta,
+      ResNorm,
+      Options,
+      var Evals,
+      ResidualFn
+    );
+    CurrentX := Accepted.Point;
+    CurrentF := Accepted.Residual;
+    ResNorm := Accepted.ResidualNorm;
+
+    if ResNorm = 0.0 then
+      return Ok(
+        Model.NonlinearResult(
+          Point := CurrentX,
+          Residual := CurrentF,
+          ResidualNorm := 0.0,
+          Iterations := Iter,
+          Evaluations := Evals,
+          Reason := Model.TerminationReason.ExactHit
+        )
+      );
+    end if;
+
+    if ResNorm <= Options.ResidualTolerance then
+      return Ok(
+        Model.NonlinearResult(
+          Point := CurrentX,
+          Residual := CurrentF,
+          ResidualNorm := ResNorm,
+          Iterations := Iter,
+          Evaluations := Evals,
+          Reason := Model.TerminationReason.ToleranceMet
+        )
+      );
+    end if;
+
+    const ScaledStep: float64 := MaxScaledStep(Accepted.Alpha, Delta, Options.VariableScales);
+    if (Options.StepTolerance > 0.0) and (ScaledStep <= Options.StepTolerance) then
+      return Error(Model.NumericsError.LossOfProgress(Evals, ResNorm));
+    end if;
+  end for;
+
+  return Error(Model.NumericsError.BudgetExceeded(Evals));
+end function;
+
+end unit;
+

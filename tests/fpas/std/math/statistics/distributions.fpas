@@ -1,0 +1,267 @@
+// [Documentation](../../../../../docs/pascal/std/math/statistics/distributions.md#source)
+
+unit Tests.Fpas.Std.Math.Statistics.Distributions;
+
+uses Std.Math as Math;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Random as Random;
+uses Std.Math.Statistics.Distributions as Dist;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function StandardNormalPdf(X: float64): result of (float64, string);
+begin
+  return Ok(Dist.Normal.Standard().Pdf(X));
+end function;
+
+procedure AssertInvalidBounds(Outcome: result of (Dist.Uniform, Dist.DistributionError));
+begin
+  case Outcome of
+    when Error(Dist.DistributionError.InvalidBounds(const Lower: float64, const Upper: float64)):
+      discard Lower;
+      discard Upper;
+    when Error(const Other: Dist.DistributionError):
+      discard Other;
+      Assert.Fail('Expected InvalidBounds, got a different DistributionError');
+    when Ok(const Value: Dist.Uniform):
+      discard Value;
+      Assert.Fail('Expected InvalidBounds error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertNonPositiveScale(Outcome: result of (Dist.Normal, Dist.DistributionError));
+begin
+  case Outcome of
+    when Error(Dist.DistributionError.NonPositiveScale(const Scale: float64)):
+      discard Scale;
+    when Error(const Other: Dist.DistributionError):
+      discard Other;
+      Assert.Fail('Expected NonPositiveScale, got a different DistributionError');
+    when Ok(const Value: Dist.Normal):
+      discard Value;
+      Assert.Fail('Expected NonPositiveScale error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertInvalidTrials(Outcome: result of (Dist.Binomial, Dist.DistributionError));
+begin
+  case Outcome of
+    when Error(Dist.DistributionError.InvalidTrials(const Trials: int64)):
+      discard Trials;
+    when Error(const Other: Dist.DistributionError):
+      discard Other;
+      Assert.Fail('Expected InvalidTrials, got a different DistributionError');
+    when Ok(const Value: Dist.Binomial):
+      discard Value;
+      Assert.Fail('Expected InvalidTrials error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertInvalidProbability(Outcome: result of (Dist.Binomial, Dist.DistributionError));
+begin
+  case Outcome of
+    when Error(Dist.DistributionError.InvalidProbability(const Prob: float64)):
+      discard Prob;
+    when Error(const Other: Dist.DistributionError):
+      discard Other;
+      Assert.Fail('Expected InvalidProbability, got a different DistributionError');
+    when Ok(const Value: Dist.Binomial):
+      discard Value;
+      Assert.Fail('Expected InvalidProbability error, got Ok');
+  end case;
+end procedure;
+
+function ExactFairBinomialUpperTail(Trials: int64; Successes: int64): float64;
+begin
+  var Coeff: float64 := 1.0;
+  for J: int64 := 1 to Successes + 1 do
+    Coeff := Coeff * (cast (Trials - J + 1) as float64) / (cast J as float64);
+  end for;
+
+  var Sum: float64 := Coeff;
+  for J: int64 := Successes + 2 to Trials do
+    Coeff := Coeff * (cast (Trials - J + 1) as float64) / (cast J as float64);
+    Sum := Sum + Coeff;
+  end for;
+
+  return Sum * Math.Pow(0.5, cast Trials as float64);
+end function;
+
+@Test.Fact
+procedure UniformReferenceBoundariesAndSampling();
+begin
+  const U: Dist.Uniform := Dist.Uniform.Create(2.0, 10.0).Unwrap();
+  Assert.Equal(2.0, U.Lower());
+  Assert.Equal(10.0, U.Upper());
+  Assert.CloseTo(6.0, U.Mean(), 1.0e-15);
+  Assert.CloseTo(64.0 / 12.0, U.Variance(), 1.0e-14);
+  Assert.Equal(0.0, U.Pdf(1.9));
+  Assert.CloseTo(0.125, U.Pdf(5.0), 1.0e-15);
+  Assert.Equal(0.0, U.Pdf(10.1));
+
+  Assert.CloseTo(0.5, U.Cdf(8.0) - U.Cdf(4.0), 1.0e-15);
+  Assert.Equal(0.0, U.Cdf(1.0));
+  Assert.Equal(1.0, U.Cdf(12.0));
+  Assert.Equal(1.0, U.UpperTail(1.0));
+  Assert.Equal(0.0, U.UpperTail(12.0));
+  Assert.CloseTo(1.0, U.Cdf(3.5) + U.UpperTail(3.5), 1.0e-15);
+  Assert.CloseTo(1.0, U.Cdf(9.99) + U.UpperTail(9.99), 1.0e-15);
+
+  const UnitU: Dist.Uniform := Dist.Uniform.Create(0.0, 1.0).Unwrap();
+  const NearEdge: float64 := 1.0 - 1.0e-12;
+  const DirectTail: float64 := UnitU.UpperTail(NearEdge);
+  Assert.IsTrue(DirectTail > 0.0);
+  Assert.IsTrue(Math.Abs(DirectTail - 1.0e-12) / 1.0e-12 < 1.0e-3);
+
+  AssertInvalidBounds(Dist.Uniform.Create(5.0, 5.0));
+  AssertInvalidBounds(Dist.Uniform.Create(6.0, 4.0));
+
+  var RngA: Random.Generator := Random.Seed(20260401);
+  var RngB: Random.Generator := Random.Seed(20260401);
+  for I: int64 := 1 to 64 do
+    const SampleA: float64 := U.Sample(var RngA);
+    const SampleB: float64 := U.Sample(var RngB);
+    Assert.Equal(SampleA, SampleB);
+    Assert.IsTrue((SampleA >= 2.0) and (SampleA < 10.0));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure NormalSymmetryExtremeTailAndSampling();
+begin
+  const Z0: Dist.Normal := Dist.Normal.Standard();
+  Assert.Equal(0.0, Z0.Mean());
+  Assert.Equal(1.0, Z0.StdDev());
+  Assert.Equal(1.0, Z0.Variance());
+  Assert.Equal(0.5, Z0.Cdf(0.0));
+  Assert.Equal(0.5, Z0.UpperTail(0.0));
+
+  const Points: array of float64 := [0.5, 1.5, 3.0, 5.0];
+  for I: int64 := 0 to Points.Length() - 1 do
+    const Z: float64 := Points[I];
+    Assert.CloseTo(Z0.Pdf(Z), Z0.Pdf(-Z), 1.0e-15);
+    Assert.CloseTo(Z0.LogPdf(Z), Z0.LogPdf(-Z), 1.0e-14);
+    Assert.CloseTo(Z0.UpperTail(Z), Z0.Cdf(-Z), 1.0e-15);
+    Assert.CloseTo(1.0, Z0.Cdf(Z) + Z0.UpperTail(Z), 1.0e-15);
+  end for;
+
+  const Shifted: Dist.Normal := Dist.Normal.Create(10.0, 2.0).Unwrap();
+  Assert.Equal(10.0, Shifted.Mean());
+  Assert.Equal(2.0, Shifted.StdDev());
+  Assert.Equal(4.0, Shifted.Variance());
+  Assert.Equal(0.5, Shifted.Cdf(10.0));
+  Assert.CloseTo(Z0.Cdf(1.0), Shifted.Cdf(12.0), 1.0e-15);
+  Assert.CloseTo(Z0.Pdf(0.0) / 2.0, Shifted.Pdf(10.0), 1.0e-15);
+  Assert.CloseTo(Math.Log(Shifted.Pdf(10.0)), Shifted.LogPdf(10.0), 1.0e-14);
+
+  AssertNonPositiveScale(Dist.Normal.Create(0.0, 0.0));
+  AssertNonPositiveScale(Dist.Normal.Create(0.0, -1.5));
+
+  const CertifiedTail8: float64 := 6.220960574271785e-16;
+  const Tail8: float64 := Z0.UpperTail(8.0);
+  Assert.IsTrue(Tail8 > 0.0);
+  Assert.IsTrue(Math.Abs(Tail8 - CertifiedTail8) / CertifiedTail8 < 1.0e-12);
+  Assert.IsTrue(Math.Abs(Z0.Cdf(-8.0) - CertifiedTail8) / CertifiedTail8 < 1.0e-12);
+
+  const QuadTail: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    8.0,
+    12.0,
+    Numerics.Tolerances(Absolute := 1.0e-22, Relative := 1.0e-10),
+    20000,
+    StandardNormalPdf
+  ).Unwrap();
+  // With AbsTol=1e-22 and RelTol=1e-10, adaptive Simpson agrees within ~1.4e-8 relative.
+  Assert.IsTrue(Math.Abs(Tail8 - QuadTail.Value) / CertifiedTail8 < 1.0e-7);
+
+  var RngA: Random.Generator := Random.Seed(987654);
+  var RngB: Random.Generator := Random.Seed(987654);
+  const SampleCount: int64 := 4000;
+  var Sum: float64 := 0.0;
+  var SumSq: float64 := 0.0;
+  for I: int64 := 1 to SampleCount do
+    const SampleA: float64 := Shifted.Sample(var RngA);
+    const SampleB: float64 := Shifted.Sample(var RngB);
+    Assert.Equal(SampleA, SampleB);
+    Sum := Sum + SampleA;
+    SumSq := SumSq + SampleA * SampleA;
+  end for;
+
+  const EmpMean: float64 := Sum / (cast SampleCount as float64);
+  const EmpVar: float64 := SumSq / (cast SampleCount as float64) - EmpMean * EmpMean;
+  Assert.CloseTo(10.0, EmpMean, 0.15);
+  Assert.CloseTo(4.0, EmpVar, 0.5);
+end procedure;
+
+@Test.Fact
+procedure BinomialReferenceBoundariesTailAndSampling();
+begin
+  const B: Dist.Binomial := Dist.Binomial.Create(4, 0.5).Unwrap();
+  Assert.Equal(4, B.Trials());
+  Assert.Equal(0.5, B.Probability());
+  Assert.CloseTo(2.0, B.Mean(), 1.0e-15);
+  Assert.CloseTo(1.0, B.Variance(), 1.0e-15);
+  Assert.CloseTo(6.0 / 16.0, B.Pmf(2), 1.0e-15);
+  Assert.CloseTo(11.0 / 16.0, B.Cdf(2), 1.0e-15);
+  Assert.CloseTo(5.0 / 16.0, B.UpperTail(2), 1.0e-15);
+  Assert.CloseTo(B.Pmf(2), Math.Exp(B.LogPmf(2).Unwrap()), 1.0e-15);
+  Assert.Equal(0.0, B.Pmf(-1));
+  Assert.Equal(0.0, B.Pmf(5));
+  Assert.IsTrue(B.LogPmf(-1) is None);
+  Assert.IsTrue(B.LogPmf(5) is None);
+
+  for K: int64 := -1 to 5 do
+    Assert.CloseTo(1.0, B.Cdf(K) + B.UpperTail(K), 1.0e-15);
+  end for;
+
+  var RngZero: Random.Generator := Random.Seed(42);
+  const ZeroTrials: Dist.Binomial := Dist.Binomial.Create(0, 0.3).Unwrap();
+  Assert.Equal(1.0, ZeroTrials.Pmf(0));
+  Assert.Equal(0.0, ZeroTrials.LogPmf(0).Unwrap());
+  Assert.Equal(1.0, ZeroTrials.Cdf(0));
+  Assert.Equal(0.0, ZeroTrials.UpperTail(0));
+  Assert.Equal(0.0, ZeroTrials.Cdf(-1));
+  Assert.Equal(1.0, ZeroTrials.UpperTail(-1));
+  Assert.Equal(0, ZeroTrials.Sample(var RngZero));
+
+  const ProbZero: Dist.Binomial := Dist.Binomial.Create(5, 0.0).Unwrap();
+  Assert.Equal(1.0, ProbZero.Pmf(0));
+  Assert.Equal(0.0, ProbZero.Pmf(1));
+  Assert.Equal(0.0, ProbZero.LogPmf(0).Unwrap());
+  Assert.IsTrue(ProbZero.LogPmf(1) is None);
+  Assert.Equal(1.0, ProbZero.Cdf(0));
+  Assert.Equal(0.0, ProbZero.UpperTail(0));
+  Assert.Equal(0, ProbZero.Sample(var RngZero));
+
+  const ProbOne: Dist.Binomial := Dist.Binomial.Create(5, 1.0).Unwrap();
+  Assert.Equal(1.0, ProbOne.Pmf(5));
+  Assert.Equal(0.0, ProbOne.Pmf(4));
+  Assert.Equal(0.0, ProbOne.LogPmf(5).Unwrap());
+  Assert.IsTrue(ProbOne.LogPmf(4) is None);
+  Assert.Equal(0.0, ProbOne.Cdf(4));
+  Assert.Equal(1.0, ProbOne.Cdf(5));
+  Assert.Equal(1.0, ProbOne.UpperTail(4));
+  Assert.Equal(0.0, ProbOne.UpperTail(5));
+  Assert.Equal(5, ProbOne.Sample(var RngZero));
+
+  const Large: Dist.Binomial := Dist.Binomial.Create(100, 0.5).Unwrap();
+  const ExactTail: float64 := ExactFairBinomialUpperTail(100, 80);
+  const GotTail: float64 := Large.UpperTail(80);
+  Assert.IsTrue(GotTail > 0.0);
+  Assert.IsTrue(Math.Abs(GotTail - ExactTail) / ExactTail < 1.0e-12);
+
+  AssertInvalidTrials(Dist.Binomial.Create(-1, 0.5));
+  AssertInvalidProbability(Dist.Binomial.Create(5, -0.01));
+  AssertInvalidProbability(Dist.Binomial.Create(5, 1.01));
+
+  var RngA: Random.Generator := Random.Seed(12345);
+  var RngB: Random.Generator := Random.Seed(12345);
+  for I: int64 := 1 to 64 do
+    const SampleA: int64 := B.Sample(var RngA);
+    const SampleB: int64 := B.Sample(var RngB);
+    Assert.Equal(SampleA, SampleB);
+    Assert.InRange(SampleA, 0, 4);
+  end for;
+end procedure;
+
+end unit;
+

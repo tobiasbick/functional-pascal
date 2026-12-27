@@ -96,9 +96,17 @@ The public catalogue is the `exports` list in
 | `Std.Math` | Trigonometry, logarithms, powers, and other floating-point functions |
 | `Std.Math.Bits` | Bit counts, rotations, and reversal on unsigned words |
 | `Std.Math.Complex` | Complex arithmetic, polar coordinates and elementary functions |
+| [`Std.Math.DifferentialEquations`](../pascal/std/math/differentialequations.md) | Explicit Euler, classical RK4, and adaptive Dormand–Prince RK45 initial-value ODE solvers |
 | `Std.Math.Integer` | Exact integer roots, divisibility, and combinatorics |
+| [`Std.Math.Interpolation`](../pascal/std/math/interpolation.md) | Piecewise linear interpolation, natural and clamped cubic splines, and 1D and 2D Bézier curves |
 | `Std.Math.Linear` | 2D, 3D, and 4D `float64` vectors, 3x3 and 4x4 matrices, and quaternions |
+| [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, and direct LU, QR, and Cholesky solvers |
+| [`Std.Math.Numerics`](../pascal/std/math/numerics.md) | Compensated summation, checked `LogGamma`, root finding, differentiation, adaptive quadrature, minimization, and damped Newton solvers |
 | `Std.Math.Random` | Reproducible pseudorandom numbers with explicit state |
+| [`Std.Math.Rational`](../pascal/std/math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediate arithmetic |
+| [`Std.Math.Statistics`](../pascal/std/math/statistics.md) | Compensated descriptive statistics, streaming variance, quantiles, correlation, linear regression, and uncertainty propagation |
+| [`Std.Math.Statistics.Distributions`](../pascal/std/math/statistics/distributions.md) | Uniform, normal, and binomial probability distributions with direct tails and seeded sampling |
+| [`Std.Math.Transforms`](../pascal/std/math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |
 | `Std.Memory` | Weak references to managed values |
 | `Std.Net.Dns` | System name resolution with optional time limits |
 | `Std.Net.Http` | Buffered and streaming HTTP and HTTPS clients with deadlines and task cancellation |
@@ -111,11 +119,20 @@ The public catalogue is the `exports` list in
 | `Std.Net.Uri` | URI parsing, resolution, and percent encoding |
 | `Std.Net.Uri.Paths` | Merge URI paths and remove dot segments |
 | `Std.Net.Uri.Syntax` | Check URI characters, components, schemes and IP literals |
+| [`Std.Physics.Acoustics`](../pascal/std/physics/domains.md#stdphysicsacoustics) | Wave relations, ideal-gas sound speed, and non-relativistic Doppler shift |
+| [`Std.Physics.Constants`](../pascal/std/physics.md#stdphysicsconstants) | Pinned NIST CODATA 2022 constants with defining versus measured metadata |
+| [`Std.Physics.Electricity`](../pascal/std/physics/domains.md#stdphysicselectricity) | DC Ohm's law, electric power, series/parallel resistance, and voltage dividers |
+| [`Std.Physics.Fluids`](../pascal/std/physics/domains.md#stdphysicsfluids) | Hydrostatic gauge and absolute pressure, buoyancy, flow rate, and continuity |
+| [`Std.Physics.Gravity`](../pascal/std/physics.md#stdphysicsgravity) | Two-body Newtonian gravity, potential energy, orbital speed, escape speed, and specific energy |
+| [`Std.Physics.Mechanics`](../pascal/std/physics.md#stdphysicsmechanics) | 1D/3D kinematics, dynamics, momentum, impulse, work, energy, power, torque, and friction |
+| [`Std.Physics.Optics`](../pascal/std/physics/domains.md#stdphysicsoptics) | Reflection, Snell's law, total internal reflection, critical angle, and thin lenses |
+| [`Std.Physics.Thermodynamics`](../pascal/std/physics/domains.md#stdphysicsthermodynamics) | Sensible heat, ideal-gas relations, pressure ratio, and steady 1D conduction |
 | `Std.Process` | Arguments, environment variables, platform, executable path, and exit status |
 | `Std.Process.Child` | Start, stop, observe, and collect child processes |
 | `Std.Process.CommandLine` | Parse a command line and generate help |
 | `Std.Process.Signals` | Subscribe to the current process's termination requests |
 | `Std.Reflection` | Type and member descriptors, annotation policies, and lookup |
+| [`Std.Signal`](../pascal/std/signal.md) | Sample layouts, windows, spectral metrics, linear convolution, and streaming FIR and biquad filters |
 | `Std.Test` | Test annotations, typed cases, and discovery |
 | `Std.Test.Assert` | Typed assertions and structured failures |
 | `Std.Test.Gui` | Step through a view with direct CUI input and capture each layout, with or without a window |
@@ -177,6 +194,9 @@ The public catalogue is the `exports` list in
 | `Std.Ui.Gui.Layout` | CUI container, scroll area, card, and split pane options |
 | `Std.Ui.Gui.Navigation` | Navigation options, themes, accents, and command descriptors |
 | `Std.Ui.Gui.Views` | Declarative desktop views |
+| [`Std.Units`](../pascal/std/units.md) | Strongly typed SI base, temperature, and derived physical quantities with exact conversions and cross-quantity relations |
+| [`Std.Units.Text`](../pascal/std/units/text.md) | Parse, format, and canonically serialize physical quantities in `<number> <symbol>` text |
+| [`Std.Units.Vectors`](../pascal/std/units/vectors.md) | Typed 2D and 3D physical positions, free vectors, unit directions, rotations, and rigid frame transforms |
 
 Diagnostics, generated declarations, and editor lookup must use these paths.
 
@@ -207,13 +227,19 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
 | `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
+| `Std.Math.Linear.Dense.Cholesky`, `Std.Math.Linear.Dense.Lu`, `Std.Math.Linear.Dense.Ops`, `Std.Math.Linear.Dense.Qr`, `Std.Math.Linear.Dense.Storage` | `Std.Math.Linear.Dense` |
+| `Std.Math.Numerics.Calculus`, `Std.Math.Numerics.Model`, `Std.Math.Numerics.Optimize`, `Std.Math.Numerics.Summation` | `Std.Math.Numerics` |
+| `Std.Math.Statistics.Descriptive`, `Std.Math.Statistics.Model`, `Std.Math.Statistics.Regression`, `Std.Math.Statistics.Uncertainty` | `Std.Math.Statistics` |
+| `Std.Math.Transforms.Model`, `Std.Math.Transforms.Fft` | `Std.Math.Transforms` |
 | `Std.Net.Http.Direct`, `Std.Net.Http.Duplex`, `Std.Net.Http.Exchange`, `Std.Net.Http.Proxy`, `Std.Net.Http.Retry` | `Std.Net.Http` |
 | `Std.Net.Http.Headers`, `Std.Net.Http.Model`, `Std.Net.Http.Response.Body`, `Std.Net.Http.Response.Head`, `Std.Net.Http.Target`, `Std.Net.Http.Transport`, `Std.Net.Http.Upload`, `Std.Net.Http.Wire` | `Std.Net.Http` |
 | `Std.Net.Http.Session`, `Std.Net.Http.Session.Pool`, `Std.Net.Http.Session.Worker` | `Std.Net.Http` |
 | `Std.Net.Http.Multipart.Fields`, `Std.Net.Http.Multipart.Reader` | `Std.Net.Http.Multipart` |
 | `Std.Net.WebSocket.Challenge`, `Std.Net.WebSocket.Connection`, `Std.Net.WebSocket.Duplex`, `Std.Net.WebSocket.Frames`, `Std.Net.WebSocket.Model`, `Std.Net.WebSocket.Upgrade` | `Std.Net.WebSocket` |
+| `Std.Physics.Model` | `Std.Physics.*` |
 | `Std.Process.CommandLine.Help` | `Std.Process.CommandLine` |
 | `Std.Process.CommandLine.Model` | `Std.Process.CommandLine` |
+| `Std.Signal.Model`, `Std.Signal.Analysis`, `Std.Signal.Fir`, `Std.Signal.Biquad` | `Std.Signal` |
 | `Std.Test.Gui.Inspection` | `Std.Test.Gui` |
 | `Std.Test.Gui.Desktop`, `Std.Test.Gui.Platform` | `Std.Test.Gui.Window` |
 | `Std.Test.Terminal.Ansi`, `Std.Test.Terminal.Input`, `Std.Test.Terminal.Screen`, `Std.Test.Terminal.Style` | `Std.Test.Terminal` |
@@ -255,6 +281,9 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Ui.Mvu.Jobs`, `Std.Ui.Mvu.Types` | `Std.Ui.Mvu` |
 | `Std.Ui.Tui.Cells`, `Std.Ui.Tui.Layout` | `Std.Ui.Tui` |
 | `Std.Ui.Window.*` | `Std.Ui.Window` |
+| `Std.Units.Base`, `Std.Units.Chemistry`, `Std.Units.Electricity`, `Std.Units.Geometry`, `Std.Units.Mechanics`, `Std.Units.Motion`, `Std.Units.Scale`, `Std.Units.Temperature` | `Std.Units` |
+| `Std.Units.Text.Duration`, `Std.Units.Text.Symbols` | `Std.Units.Text` |
+| `Std.Units.Vectors.Planar`, `Std.Units.Vectors.Spatial` | `Std.Units.Vectors` |
 | `Std.Time.Arithmetic`, `Std.Time.Iso` | `Std.Time` |
 | `Std.Time.Zones.Posix`, `Std.Time.Zones.Rules`, `Std.Time.Zones.Tzif`, `Std.Time.Zones.Windows` | `Std.Time.Zones` |
 | `Std.Text.Unicode.Data.*`, `Std.Text.Unicode.Graphemes`, `Std.Text.Unicode.Normalize`, `Std.Text.Unicode.Tables` | `Std.Text.Unicode` |
@@ -289,6 +318,23 @@ Moving a directory does not rename an API.
 - [`Std.Time`](../pascal/std/time.md) owns clocks and elapsed durations.
   `Std.Time.Calendar` owns civil date and time formats. `Std.Time.Zones`
   owns timestamp formats that carry an offset.
+- [`Std.Math.Linear`](../pascal/std/math/linear.md) owns fixed-size 2D, 3D, and 4D geometry and quaternions.
+  [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) owns runtime-sized dense vectors, rectangular matrices, and direct solvers, independent of `Std.Units` and `Std.Text.*`.
+- [`Std.Math.Rational`](../pascal/std/math/rational.md) owns exact canonical `int64` fractions.
+  [`Std.Math.Numerics`](../pascal/std/math/numerics.md) owns scalar summation, calculus, minimization, and damped Newton solvers.
+  [`Std.Math.Interpolation`](../pascal/std/math/interpolation.md) owns piecewise linear, cubic spline, and Bézier evaluation.
+  [`Std.Math.DifferentialEquations`](../pascal/std/math/differentialequations.md) owns explicit initial-value ODE solvers.
+  All four stay independent of `Std.Units` and `Std.Text.*`.
+- [`Std.Math.Statistics`](../pascal/std/math/statistics.md) and [`Std.Math.Statistics.Distributions`](../pascal/std/math/statistics/distributions.md) operate on dimensionless numbers and reuse `Std.Math.Numerics`, `Std.Math.Linear.Dense`, and `Std.Math.Random`, keeping physical scales and units in the calling domain.
+- [`Std.Math.Transforms`](../pascal/std/math/transforms.md) owns direct DFT and radix-2 FFT routines over split-component complex buffers.
+  [`Std.Signal`](../pascal/std/signal.md) owns sample layouts, windows, spectral metrics, convolution, and streaming FIR and biquad filters.
+  Both units stay independent of audio devices; `Std.Signal` interoperates with `Std.Audio` through `float32` buffers and uses `Std.Units` for physical frequencies and durations.
+- [`Std.Units`](../pascal/std/units.md) owns typed SI base, temperature, and derived physical quantities, exact conversions, and cross-quantity relations.
+  It reuses [`Std.Time.Duration`](../pascal/std/time.md) directly instead of defining a separate duration type.
+  [`Std.Units.Text`](../pascal/std/units/text.md) owns canonical `<number> <symbol>` parsing, formatting, and serialization.
+  [`Std.Units.Vectors`](../pascal/std/units/vectors.md) owns typed 2D and 3D physical vectors, rotations, and rigid frame transforms; it imports `Std.Math.Linear` and `Std.Units` one way while `Std.Math.Linear` stays independent.
+- [`Std.Physics`](../pascal/std/physics.md) (`Constants`, `Mechanics`, `Gravity`) and its [domain units](../pascal/std/physics/domains.md) (`Thermodynamics`, `Electricity`, `Fluids`, `Optics`, `Acoustics`) provide continuous SI formulas over `Std.Units` and `Std.Units.Vectors`.
+  Keep `Std.Physics.*` independent of `Std.Game` and convert SI lengths and durations to pixels and fixed ticks at the application boundary.
 - `Std.Crypto` groups units by cryptographic capability. `Std.Crypto.Hash` owns
   cryptographic digests. `Std.Crypto.Hmac` uses SHA-256 for keyed authentication. `Std.Crypto.Random` owns secure randomness.
   `Std.Math.Random` owns reproducible random sequences.

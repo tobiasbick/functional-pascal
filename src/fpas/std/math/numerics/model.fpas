@@ -1,0 +1,110 @@
+// [Documentation](../../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Std.Math.Numerics.Model;
+
+uses Std.Math.Linear.Dense as Dense;
+
+// Recoverable domain, convergence, and budget errors for numerical methods.
+public type NumericsError = error
+  // Absolute or relative tolerance was negative, or both were zero where positive error control is required.
+  InvalidTolerance;
+  // Evaluation or iteration budget was not positive.
+  InvalidBudget(Limit: int64);
+  // Interval endpoints or step size violated the routine's domain requirements.
+  InvalidInterval(Lower: float64; Upper: float64);
+  // Bisection requires opposite endpoint signs when neither endpoint is already a root.
+  MissingBracket(LowerValue: float64; UpperValue: float64);
+  // Finite-difference step was too small to change the evaluation point in float64.
+  StepTooSmall(Point: float64; Step: float64);
+  // Algorithm reached its evaluation or iteration budget before satisfying tolerances.
+  BudgetExceeded(Evaluations: int64);
+  // Subinterval collapsed or line search could not reduce the residual further.
+  LossOfProgress(Evaluations: int64; LastError: float64);
+  // Newton solver encountered a singular or rank-deficient Jacobian at Iteration.
+  SingularJacobian(Iteration: int64);
+  // Vector or Jacobian dimension did not match the problem size.
+  DimensionMismatch(Expected: int64; Actual: int64);
+  // Input vector or system was empty.
+  EmptyInput;
+  // Domain requirement failed (for example nonpositive input to LogGamma).
+  DomainError(Value: float64);
+  // User callback reported an error or out-of-domain point.
+  CallbackFailed(Message: string);
+end error;
+
+// Absolute and relative stopping tolerances for iterative numerical approximations.
+public type Tolerances = record
+  // Nonnegative absolute error tolerance in the output scale.
+  public Absolute: float64 := 1.0e-10;
+  // Nonnegative relative error tolerance scaled by the current estimate magnitude.
+  public Relative: float64 := 1.0e-10;
+end record;
+
+// Why a convergent numerical routine stopped.
+public type TerminationReason = enum
+  // Exact solution found (for example zero residual at a bracket endpoint or zero-width integral).
+  ExactHit;
+  // Stopping tolerance satisfied on residual or error estimate.
+  ToleranceMet;
+  // Bracket width collapsed to the tolerance bound.
+  BracketConverged;
+end enum;
+
+// Result of a scalar root-finding, differentiation, or integration routine.
+public type ScalarResult = record
+  // Computed numerical approximation.
+  public Value: float64;
+  // Estimated error bound or final bracket half-width (nonnegative).
+  public ErrorEstimate: float64;
+  // Total number of user callback evaluations performed.
+  public Evaluations: int64;
+  // Reason the routine terminated successfully.
+  public Reason: TerminationReason;
+end record;
+
+// Result of bounded scalar minimization.
+public type MinimumResult = record
+  // Minimizer location within the search interval.
+  public Point: float64;
+  // Objective function value at Point.
+  public Objective: float64;
+  // Final bracket half-width (nonnegative).
+  public BracketError: float64;
+  // Total number of objective evaluations performed.
+  public Evaluations: int64;
+  // Reason the routine terminated successfully.
+  public Reason: TerminationReason;
+end record;
+
+// Result of damped Newton solution for a square nonlinear system F(X) = 0.
+public type NonlinearResult = record
+  // Final solution vector X.
+  public Point: Dense.Vector;
+  // Final residual vector F(X).
+  public Residual: Dense.Vector;
+  // Infinity norm ||F(X)||_inf of the final residual.
+  public ResidualNorm: float64;
+  // Number of Newton iterations completed.
+  public Iterations: int64;
+  // Total number of residual callback evaluations performed.
+  public Evaluations: int64;
+  // Reason the solver terminated successfully.
+  public Reason: TerminationReason;
+end record;
+
+// Validate that `Tol` has nonnegative absolute and relative components with at least one positive.
+// Return `Ok(true)` when valid, or `NumericsError.InvalidTolerance` otherwise.
+public function CheckTolerances(Tol: Tolerances): result of (boolean, NumericsError);
+ensures (Checked: result of (boolean, NumericsError)): not Checked.IsOk() or Checked.Unwrap();
+begin
+  if (Tol.Absolute < 0.0) or (Tol.Relative < 0.0)
+    or ((Tol.Absolute = 0.0) and (Tol.Relative = 0.0))
+  then
+    return Error(NumericsError.InvalidTolerance);
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

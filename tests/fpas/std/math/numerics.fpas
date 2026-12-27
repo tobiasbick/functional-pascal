@@ -1,0 +1,630 @@
+// [Documentation](../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Tests.Fpas.Std.Math.Numerics;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics as Numerics;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function SquareMinusTwo(X: float64): result of (float64, string);
+begin
+  return Ok(X * X - 2.0);
+end function;
+
+function LinearShiftOne(X: float64): result of (float64, string);
+begin
+  return Ok(X - 1.0);
+end function;
+
+function LinearShiftTwo(X: float64): result of (float64, string);
+begin
+  return Ok(X - 2.0);
+end function;
+
+function PositiveQuadratic(X: float64): result of (float64, string);
+begin
+  return Ok(X * X + 1.0);
+end function;
+
+function FailingScalar(X: float64): result of (float64, string);
+begin
+  discard X;
+  return Error('scalar domain error');
+end function;
+
+function CubicPoly(X: float64): result of (float64, string);
+begin
+  return Ok(X * X * X - 2.0 * X + 5.0);
+end function;
+
+function PanicScalar(X: float64): result of (float64, string);
+begin
+  discard X;
+  panic('callback must not be invoked');
+end function;
+
+function SquareFn(X: float64): result of (float64, string);
+begin
+  return Ok(X * X);
+end function;
+
+function QuarticFn(X: float64): result of (float64, string);
+begin
+  const Sq: float64 := X * X;
+  return Ok(Sq * Sq);
+end function;
+
+function QuarticGuardFirstFive(X: float64): result of (float64, string);
+begin
+  if (X <> 0.0) and (X <> 0.25) and (X <> 0.5) and (X <> 0.75) and (X <> 1.0) then
+    panic('adaptive Simpson invoked callback past the initial five sample points');
+  end if;
+
+  const Sq: float64 := X * X;
+  return Ok(Sq * Sq);
+end function;
+
+function ExpFn(X: float64): result of (float64, string);
+begin
+  return Ok(Math.Exp(X));
+end function;
+
+function ShiftedParabola(X: float64): result of (float64, string);
+begin
+  const D: float64 := X - 2.0;
+  return Ok(D * D);
+end function;
+
+function IdentityScalar(X: float64): result of (float64, string);
+begin
+  return Ok(X);
+end function;
+
+function NegIdentityScalar(X: float64): result of (float64, string);
+begin
+  return Ok(-X);
+end function;
+
+function FlatSeven(X: float64): result of (float64, string);
+begin
+  discard X;
+  return Ok(7.0);
+end function;
+
+function CircleLineResidual(X: Dense.Vector): result of (Dense.Vector, string);
+begin
+  const A: float64 := X.Get(0);
+  const B: float64 := X.Get(1);
+  return Ok(Dense.Vector.FromArray([A * A + B * B - 5.0, A - B - 1.0]).Unwrap());
+end function;
+
+function CircleLineJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  const A: float64 := X.Get(0);
+  const B: float64 := X.Get(1);
+  return Ok(Dense.Matrix.FromRows([[2.0 * A, 2.0 * B], [1.0, -1.0]]).Unwrap());
+end function;
+
+function SingularSystemResidual(X: Dense.Vector): result of (Dense.Vector, string);
+begin
+  const A: float64 := X.Get(0);
+  const B: float64 := X.Get(1);
+  return Ok(Dense.Vector.FromArray([A + B - 1.0, 2.0 * A + 2.0 * B - 3.0]).Unwrap());
+end function;
+
+function SingularSystemJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  discard X;
+  return Ok(Dense.Matrix.FromRows([[1.0, 1.0], [2.0, 2.0]]).Unwrap());
+end function;
+
+function LogResidual(X: Dense.Vector): result of (Dense.Vector, string);
+begin
+  const V: float64 := X.Get(0);
+  if V <= 0.0 then
+    return Error('argument must be positive');
+  end if;
+
+  return Ok(Dense.Vector.FromArray([Math.Log(V)]).Unwrap());
+end function;
+
+function LogJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  const V: float64 := X.Get(0);
+  if V <= 0.0 then
+    return Error('argument must be positive');
+  end if;
+
+  return Ok(Dense.Matrix.FromRows([[1.0 / V]]).Unwrap());
+end function;
+
+function NoRootResidual(X: Dense.Vector): result of (Dense.Vector, string);
+begin
+  const V: float64 := X.Get(0);
+  return Ok(Dense.Vector.FromArray([V * V + 1.0]).Unwrap());
+end function;
+
+function NoRootJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  const V: float64 := X.Get(0);
+  return Ok(Dense.Matrix.FromRows([[2.0 * V]]).Unwrap());
+end function;
+
+function ScaledLinearResidual(X: Dense.Vector): result of (Dense.Vector, string);
+begin
+  return Ok(Dense.Vector.FromArray([1.0e-6 * X.Get(0) - 1.0, 1.0e6 * X.Get(1) - 1.0]).Unwrap());
+end function;
+
+function ScaledLinearJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+begin
+  discard X;
+  return Ok(Dense.Matrix.FromRows([[1.0e-6, 0.0], [0.0, 1.0e6]]).Unwrap());
+end function;
+
+@Test.Fact('BisectRoot finds Sqrt(2), handles endpoint roots and reports errors')
+procedure BisectRootBehavior();
+begin
+  const Tol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-12, Relative := 0.0);
+  const Root: Numerics.ScalarResult := Numerics.BisectRoot(
+    1.0,
+    2.0,
+    Tol,
+    100,
+    SquareMinusTwo
+  ).Unwrap();
+  Assert.CloseTo(Math.Sqrt2, Root.Value, 1.0e-12);
+  Assert.IsTrue(Root.ErrorEstimate <= 1.0e-12);
+  Assert.IsTrue((Root.Evaluations >= 3) and (Root.Evaluations <= 100));
+  Assert.Equal(Numerics.TerminationReason.BracketConverged, Root.Reason);
+
+  const LowerHit: Numerics.ScalarResult := Numerics.BisectRoot(
+    1.0,
+    2.0,
+    Tol,
+    20,
+    LinearShiftOne
+  ).Unwrap();
+  Assert.Equal(1.0, LowerHit.Value);
+  Assert.Equal(0.0, LowerHit.ErrorEstimate);
+  Assert.Equal(1, LowerHit.Evaluations);
+  Assert.Equal(Numerics.TerminationReason.ExactHit, LowerHit.Reason);
+
+  const UpperHit: Numerics.ScalarResult := Numerics.BisectRoot(
+    1.0,
+    2.0,
+    Tol,
+    20,
+    LinearShiftTwo
+  ).Unwrap();
+  Assert.Equal(2.0, UpperHit.Value);
+  Assert.Equal(0.0, UpperHit.ErrorEstimate);
+  Assert.Equal(2, UpperHit.Evaluations);
+  Assert.Equal(Numerics.TerminationReason.ExactHit, UpperHit.Reason);
+
+  case Numerics.BisectRoot(0.0, 2.0, Tol, 50, PositiveQuadratic) of
+    when Error(Numerics.NumericsError.MissingBracket(_, _)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected MissingBracket');
+    when Error(_):
+      Assert.Fail('Expected MissingBracket');
+  end case;
+
+  const ZeroTol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 0.0, Relative := 0.0);
+  case Numerics.BisectRoot(1.0, 2.0, ZeroTol, 50, SquareMinusTwo) of
+    when Error(Numerics.NumericsError.InvalidTolerance):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidTolerance for zero tolerances');
+    when Error(_):
+      Assert.Fail('Expected InvalidTolerance for zero tolerances');
+  end case;
+
+  const NegTol: Numerics.Tolerances := Numerics.Tolerances(Absolute := -1.0e-6, Relative := 1.0e-6);
+  case Numerics.BisectRoot(1.0, 2.0, NegTol, 50, SquareMinusTwo) of
+    when Error(Numerics.NumericsError.InvalidTolerance):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidTolerance for negative tolerance');
+    when Error(_):
+      Assert.Fail('Expected InvalidTolerance for negative tolerance');
+  end case;
+
+  case Numerics.BisectRoot(1.0, 2.0, Tol, 5, SquareMinusTwo) of
+    when Error(Numerics.NumericsError.BudgetExceeded(const Used: int64)):
+      Assert.Equal(5, Used);
+    when Ok(_):
+      Assert.Fail('Expected BudgetExceeded(5)');
+    when Error(_):
+      Assert.Fail('Expected BudgetExceeded(5)');
+  end case;
+
+  case Numerics.BisectRoot(1.0, 2.0, Tol, 20, FailingScalar) of
+    when Error(Numerics.NumericsError.CallbackFailed(const Msg: string)):
+      Assert.Equal('scalar domain error', Msg);
+    when Ok(_):
+      Assert.Fail('Expected CallbackFailed');
+    when Error(_):
+      Assert.Fail('Expected CallbackFailed');
+  end case;
+end procedure;
+
+@Test.Fact('CenteredDerivative matches analytic cubic derivative and detects tiny steps')
+procedure CenteredDerivativeBehavior();
+begin
+  // For f(x) = x^3 - 2x + 5, f'(x) = 3x^2 - 2 and D(h) = f'(x) + h^2.
+  // Thus |D(h/2) - D(h)| / 3 = h^2 / 4 equals the actual truncation error |D(h/2) - f'(x)|.
+  const Step: float64 := 1.0e-3;
+  const Res: Numerics.ScalarResult := Numerics.CenteredDerivative(2.0, Step, CubicPoly).Unwrap();
+  const Analytic: float64 := 10.0;
+  Assert.Equal(4, Res.Evaluations);
+  Assert.Equal(Numerics.TerminationReason.ToleranceMet, Res.Reason);
+  Assert.CloseTo(Analytic, Res.Value, 1.0e-6);
+  const ActualError: float64 := Math.Abs(Res.Value - Analytic);
+  Assert.CloseTo(0.25 * Step * Step, ActualError, 1.0e-10);
+  Assert.CloseTo(ActualError, Res.ErrorEstimate, 1.0e-10);
+
+  const Fine: Numerics.ScalarResult := Numerics.CenteredDerivative(
+    -1.5,
+    1.0e-4,
+    CubicPoly
+  ).Unwrap();
+  Assert.Equal(4, Fine.Evaluations);
+  Assert.CloseTo(4.75, Fine.Value, 1.0e-7);
+
+  // Step too small to perturb Point must fail before invoking the callback.
+  case Numerics.CenteredDerivative(1.0, 1.0e-20, PanicScalar) of
+    when Error(Numerics.NumericsError.StepTooSmall(const Pt: float64, const H: float64)):
+      Assert.Equal(1.0, Pt);
+      Assert.Equal(1.0e-20, H);
+    when Ok(_):
+      Assert.Fail('Expected StepTooSmall without calling callback');
+    when Error(_):
+      Assert.Fail('Expected StepTooSmall without calling callback');
+  end case;
+
+  case Numerics.CenteredDerivative(1.0, 0.0, CubicPoly) of
+    when Error(Numerics.NumericsError.InvalidInterval(_, _)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected InvalidInterval for zero step');
+    when Error(_):
+      Assert.Fail('Expected InvalidInterval for zero step');
+  end case;
+end procedure;
+
+@Test.Fact('IntegrateAdaptiveSimpson verifies quadratic, quartic refinement, budget and exp')
+procedure IntegrateAdaptiveSimpsonBehavior();
+begin
+  // Step 1: Integrate x^2 on [0, 1] and reversed [1, 0].
+  const QuadTol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-12, Relative := 0.0);
+  const QuadFwd: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.0,
+    1.0,
+    QuadTol,
+    100,
+    SquareFn
+  ).Unwrap();
+  Assert.CloseTo(1.0 / 3.0, QuadFwd.Value, 1.0e-14);
+  Assert.Equal(5, QuadFwd.Evaluations);
+
+  const QuadRev: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    1.0,
+    0.0,
+    QuadTol,
+    100,
+    SquareFn
+  ).Unwrap();
+  Assert.CloseTo(-1.0 / 3.0, QuadRev.Value, 1.0e-14);
+
+  // Steps 2-4: Integrate x^4 on [0, 1] with AbsTol = 1e-8, RelTol = 0.0.
+  // One panel gives 5/24 vs exact 1/5, so |S2 - S1| / 15 exceeds 1e-8 and forces subdivision.
+  const QuarticTol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-8, Relative := 0.0);
+  const QuarticRes: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.0,
+    1.0,
+    QuarticTol,
+    1000,
+    QuarticFn
+  ).Unwrap();
+  Assert.IsTrue(QuarticRes.Evaluations > 5);
+  Assert.Equal(0, (QuarticRes.Evaluations - 3) mod 2);
+  Assert.CloseTo(0.2, QuarticRes.Value, 1.0e-8);
+  Assert.IsTrue(QuarticRes.ErrorEstimate <= 1.0e-8);
+  Assert.Equal(Numerics.TerminationReason.ToleranceMet, QuarticRes.Reason);
+
+  // Step 5: Limiting the same x^4 run to 5 evaluations must return BudgetExceeded(5)
+  // before any 6th sample point is evaluated.
+  case Numerics.IntegrateAdaptiveSimpson(0.0, 1.0, QuarticTol, 5, QuarticGuardFirstFive) of
+    when Error(Numerics.NumericsError.BudgetExceeded(const Used: int64)):
+      Assert.Equal(5, Used);
+    when Ok(_):
+      Assert.Fail('Expected BudgetExceeded(5) before 6th evaluation');
+    when Error(_):
+      Assert.Fail('Expected BudgetExceeded(5) before 6th evaluation');
+  end case;
+
+  // Step 6: Zero-width interval returns 0.0 with 0 evaluations and never invokes callback.
+  const ZeroWidth: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.5,
+    0.5,
+    QuarticTol,
+    10,
+    PanicScalar
+  ).Unwrap();
+  Assert.Equal(0.0, ZeroWidth.Value);
+  Assert.Equal(0.0, ZeroWidth.ErrorEstimate);
+  Assert.Equal(0, ZeroWidth.Evaluations);
+  Assert.Equal(Numerics.TerminationReason.ExactHit, ZeroWidth.Reason);
+
+  // Step 7: Smooth function with varying curvature, exp(x) on [0, 1] -> e - 1.
+  const ExpTol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-12, Relative := 0.0);
+  const ExpRes: Numerics.ScalarResult := Numerics.IntegrateAdaptiveSimpson(
+    0.0,
+    1.0,
+    ExpTol,
+    1000,
+    ExpFn
+  ).Unwrap();
+  Assert.CloseTo(Math.E - 1.0, ExpRes.Value, 1.0e-12);
+end procedure;
+
+@Test.Fact('Compensated summation preserves small terms and LogGamma matches references')
+procedure SummationAndLogGamma();
+begin
+  const CancelTerms: array of float64 := [1.0e16, 1.0, -1.0e16];
+  Assert.Equal(0.0, Numerics.SumLeftToRight(CancelTerms));
+  Assert.Equal(1.0, Numerics.SumNeumaier(CancelTerms));
+
+  var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  Assert.Equal(0.0, Acc.Total());
+  Acc := Acc.Add(1.0e16).Add(1.0).Add(-1.0e16);
+  Assert.Equal(1.0, Acc.Total());
+
+  // Empty array returns 0.0.
+  const Empty: array of float64 := [];
+  Assert.Equal(0.0, Numerics.SumLeftToRight(Empty));
+  Assert.Equal(0.0, Numerics.SumNeumaier(Empty));
+
+  // Mixed signs and 10,000 repeated small terms around a large offset: 1e10 + 10000*1e-6 - 1e10 = 0.01.
+  var Repeated: array of float64 := array.CreateFilled(10002, 1.0e-6);
+  Repeated[0] := 1.0e10;
+  Repeated[10001] := -1.0e10;
+  Assert.CloseTo(0.01, Numerics.SumNeumaier(Repeated), 1.0e-14);
+
+  var StreamAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to Repeated.Length() - 1 do
+    StreamAcc := StreamAcc.Add(Repeated[I]);
+  end for;
+
+  Assert.Equal(Numerics.SumNeumaier(Repeated), StreamAcc.Total());
+
+  const Mixed: array of float64 := [1.0e15, 0.5, -1.0e15, 0.25, 1.0e15, -0.75, -1.0e15];
+  Assert.Equal(0.0, Numerics.SumNeumaier(Mixed));
+
+  // LogGamma near zero, near one, at integers, and beyond Gamma overflow.
+  const NearZero: float64 := Math.LogGamma(0.001);
+  Assert.CloseTo(6.907178885383583, NearZero, 1.0e-11);
+  Assert.CloseTo(Math.LogGamma(1.001) - Math.Log(0.001), NearZero, 1.0e-12);
+  Assert.CloseTo(NearZero, Numerics.CheckedLogGamma(0.001).Unwrap(), 1.0e-15);
+
+  Assert.CloseTo(0.0, Math.LogGamma(1.0), 1.0e-14);
+  Assert.CloseTo(0.0, Math.LogGamma(2.0), 1.0e-14);
+  Assert.CloseTo(0.5 * Math.Log(Math.Pi), Math.LogGamma(0.5), 1.0e-14);
+  Assert.CloseTo(Math.Log(24.0), Math.LogGamma(5.0), 1.0e-14);
+
+  // Large arguments beyond tgamma(172) float64 overflow.
+  Assert.CloseTo(857.9336698258572, Math.LogGamma(200.0), 1.0e-10);
+  Assert.CloseTo(5905.220423209181, Math.LogGamma(1000.0), 1.0e-9);
+  Assert.CloseTo(857.9336698258572, Numerics.CheckedLogGamma(200.0).Unwrap(), 1.0e-10);
+  Assert.CloseTo(5905.220423209181, Numerics.CheckedLogGamma(1000.0).Unwrap(), 1.0e-9);
+  Assert.CloseTo(Math.Log(200.0), Math.LogGamma(201.0) - Math.LogGamma(200.0), 1.0e-11);
+
+  case Numerics.CheckedLogGamma(0.0) of
+    when Error(Numerics.NumericsError.DomainError(const Bad: float64)):
+      Assert.Equal(0.0, Bad);
+    when Ok(_):
+      Assert.Fail('Expected DomainError(0.0)');
+    when Error(_):
+      Assert.Fail('Expected DomainError(0.0)');
+  end case;
+
+  case Numerics.CheckedLogGamma(-2.5) of
+    when Error(Numerics.NumericsError.DomainError(const Bad: float64)):
+      Assert.Equal(-2.5, Bad);
+    when Ok(_):
+      Assert.Fail('Expected DomainError(-2.5)');
+    when Error(_):
+      Assert.Fail('Expected DomainError(-2.5)');
+  end case;
+end procedure;
+
+@Test.Fact('MinimizeGoldenSection handles interior, boundary and flat objectives')
+procedure MinimizeGoldenSectionBehavior();
+begin
+  const Tol: Numerics.Tolerances := Numerics.Tolerances(Absolute := 1.0e-8, Relative := 0.0);
+
+  const Interior: Numerics.MinimumResult := Numerics.MinimizeGoldenSection(
+    0.0,
+    5.0,
+    Tol,
+    200,
+    ShiftedParabola
+  ).Unwrap();
+  Assert.CloseTo(2.0, Interior.Point, 1.0e-7);
+  Assert.CloseTo(0.0, Interior.Objective, 1.0e-13);
+  Assert.Equal(Numerics.TerminationReason.BracketConverged, Interior.Reason);
+
+  const LeftBoundary: Numerics.MinimumResult := Numerics.MinimizeGoldenSection(
+    0.0,
+    5.0,
+    Tol,
+    200,
+    IdentityScalar
+  ).Unwrap();
+  Assert.CloseTo(0.0, LeftBoundary.Point, 1.0e-7);
+  Assert.CloseTo(0.0, LeftBoundary.Objective, 1.0e-7);
+  Assert.Equal(Numerics.TerminationReason.BracketConverged, LeftBoundary.Reason);
+
+  const RightBoundary: Numerics.MinimumResult := Numerics.MinimizeGoldenSection(
+    0.0,
+    5.0,
+    Tol,
+    200,
+    NegIdentityScalar
+  ).Unwrap();
+  Assert.CloseTo(5.0, RightBoundary.Point, 1.0e-7);
+  Assert.CloseTo(-5.0, RightBoundary.Objective, 1.0e-7);
+  Assert.Equal(Numerics.TerminationReason.BracketConverged, RightBoundary.Reason);
+
+  const Flat: Numerics.MinimumResult := Numerics.MinimizeGoldenSection(
+    0.0,
+    5.0,
+    Tol,
+    200,
+    FlatSeven
+  ).Unwrap();
+  Assert.Equal(7.0, Flat.Objective);
+  Assert.IsTrue((Flat.Point >= 0.0) and (Flat.Point <= 5.0));
+  Assert.Equal(Numerics.TerminationReason.BracketConverged, Flat.Reason);
+end procedure;
+
+@Test.Fact(
+  'SolveNonlinearNewton solves coupled system and reports singular, domain and stall errors'
+)
+procedure SolveNonlinearNewtonBehavior();
+begin
+  // Acceptance case: x^2 + y^2 - 5 = 0, x - y - 1 = 0 from [1.5, 0.5] -> [2.0, 1.0].
+  const Guess: Dense.Vector := Dense.Vector.FromArray([1.5, 0.5]).Unwrap();
+  const Opts: Numerics.NewtonOptions := Numerics.NewtonOptions(ResidualTolerance := 1.0e-12);
+  const Sol: Numerics.NonlinearResult := Numerics.SolveNonlinearNewton(
+    Guess,
+    Opts,
+    CircleLineResidual,
+    CircleLineJacobian
+  ).Unwrap();
+  Assert.CloseTo(2.0, Sol.Point.Get(0), 1.0e-11);
+  Assert.CloseTo(1.0, Sol.Point.Get(1), 1.0e-11);
+  Assert.IsTrue(Math.Abs(Sol.Residual.Get(0)) <= 1.0e-11);
+  Assert.IsTrue(Math.Abs(Sol.Residual.Get(1)) <= 1.0e-11);
+  Assert.IsTrue(Sol.ResidualNorm <= 1.0e-11);
+  Assert.IsTrue(Sol.Iterations >= 1);
+
+  // Singular Jacobian.
+  const SingGuess: Dense.Vector := Dense.Vector.FromArray([0.0, 0.0]).Unwrap();
+  case Numerics.SolveNonlinearNewton(
+    SingGuess,
+    Opts,
+    SingularSystemResidual,
+    SingularSystemJacobian
+  ) of
+    when Error(Numerics.NumericsError.SingularJacobian(const Iter: int64)):
+      Assert.Equal(1, Iter);
+    when Ok(_):
+      Assert.Fail('Expected SingularJacobian(1)');
+    when Error(_):
+      Assert.Fail('Expected SingularJacobian(1)');
+  end case;
+
+  // Step outside callback domain: at x = 3.0, full Newton step for ln(x) = 0 lands at
+  // 3 - 3*ln(3) < 0; backtracking halves the step back into x > 0 and converges to 1.0.
+  const LogStart: Dense.Vector := Dense.Vector.FromArray([3.0]).Unwrap();
+  const LogSol: Numerics.NonlinearResult := Numerics.SolveNonlinearNewton(
+    LogStart,
+    Opts,
+    LogResidual,
+    LogJacobian
+  ).Unwrap();
+  Assert.CloseTo(1.0, LogSol.Point.Get(0), 1.0e-11);
+  Assert.IsTrue(LogSol.ResidualNorm <= 1.0e-11);
+
+  // Initial point outside callback domain fails immediately with CallbackFailed.
+  const BadStart: Dense.Vector := Dense.Vector.FromArray([-1.0]).Unwrap();
+  case Numerics.SolveNonlinearNewton(BadStart, Opts, LogResidual, LogJacobian) of
+    when Error(Numerics.NumericsError.CallbackFailed(const Msg: string)):
+      Assert.Equal('argument must be positive', Msg);
+    when Ok(_):
+      Assert.Fail('Expected CallbackFailed on out-of-domain initial point');
+    when Error(_):
+      Assert.Fail('Expected CallbackFailed on out-of-domain initial point');
+  end case;
+
+  // When backtracking is disallowed (MaxBacktracks = 0), the out-of-domain step fails with CallbackFailed.
+  const NoBacktrackOpts: Numerics.NewtonOptions := Numerics.NewtonOptions(
+    ResidualTolerance := 1.0e-12,
+    MaxBacktracks := 0
+  );
+  case Numerics.SolveNonlinearNewton(LogStart, NoBacktrackOpts, LogResidual, LogJacobian) of
+    when Error(Numerics.NumericsError.CallbackFailed(const Msg: string)):
+      Assert.Equal('argument must be positive', Msg);
+    when Ok(_):
+      Assert.Fail('Expected CallbackFailed when all backtracks leave domain');
+    when Error(_):
+      Assert.Fail('Expected CallbackFailed when all backtracks leave domain');
+  end case;
+
+  // Stalled progress with large residual: x^2 + 1 = 0 has no real root.
+  const StallStart: Dense.Vector := Dense.Vector.FromArray([1.0e-6]).Unwrap();
+  case Numerics.SolveNonlinearNewton(StallStart, Opts, NoRootResidual, NoRootJacobian) of
+    when Error(Numerics.NumericsError.LossOfProgress(_, const LastErr: float64)):
+      Assert.IsTrue(LastErr >= 1.0);
+    when Ok(_):
+      Assert.Fail('Expected LossOfProgress on x^2 + 1 = 0');
+    when Error(_):
+      Assert.Fail('Expected LossOfProgress on x^2 + 1 = 0');
+  end case;
+
+  // Variable scaling with widely different component magnitudes.
+  const ScaledGuess: Dense.Vector := Dense.Vector.FromArray([5.0e5, 5.0e-7]).Unwrap();
+  const ScaledOpts: Numerics.NewtonOptions := Numerics.NewtonOptions(
+    ResidualTolerance := 1.0e-12,
+    VariableScales := [1.0e6, 1.0e-6]
+  );
+  const ScaledSol: Numerics.NonlinearResult := Numerics.SolveNonlinearNewton(
+    ScaledGuess,
+    ScaledOpts,
+    ScaledLinearResidual,
+    ScaledLinearJacobian
+  ).Unwrap();
+  Assert.CloseTo(1.0e6, ScaledSol.Point.Get(0), 1.0e-6);
+  Assert.CloseTo(1.0e-6, ScaledSol.Point.Get(1), 1.0e-18);
+
+  // Invalid variable scales fail validation.
+  const BadScaleLen: Numerics.NewtonOptions := Numerics.NewtonOptions(VariableScales := [1.0]);
+  case Numerics.SolveNonlinearNewton(
+    ScaledGuess,
+    BadScaleLen,
+    ScaledLinearResidual,
+    ScaledLinearJacobian
+  ) of
+    when Error(Numerics.NumericsError.DimensionMismatch(const Exp: int64, const Act: int64)):
+      Assert.Equal(2, Exp);
+      Assert.Equal(1, Act);
+    when Ok(_):
+      Assert.Fail('Expected DimensionMismatch for VariableScales');
+    when Error(_):
+      Assert.Fail('Expected DimensionMismatch for VariableScales');
+  end case;
+
+  const BadScaleVal: Numerics.NewtonOptions := Numerics.NewtonOptions(
+    VariableScales := [1.0, 0.0]
+  );
+  case Numerics.SolveNonlinearNewton(
+    ScaledGuess,
+    BadScaleVal,
+    ScaledLinearResidual,
+    ScaledLinearJacobian
+  ) of
+    when Error(Numerics.NumericsError.DomainError(const Bad: float64)):
+      Assert.Equal(0.0, Bad);
+    when Ok(_):
+      Assert.Fail('Expected DomainError for nonpositive variable scale');
+    when Error(_):
+      Assert.Fail('Expected DomainError for nonpositive variable scale');
+  end case;
+end procedure;
+
+end unit;
+

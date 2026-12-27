@@ -1,0 +1,254 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense.Cholesky;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Ops as Ops;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Cholesky factorization `A = L * L^T` of a symmetric positive-definite dense matrix.
+public type CholeskyFactorization = record
+  Size: int64;
+  LowerData: array of float64;
+
+  // Return the row and column dimension of the factored square matrix.
+  public function Dimension(Self: CholeskyFactorization): int64;
+  ensures (Result: int64): Result > 0;
+  begin
+    return Self.Size;
+  end function;
+
+  // Return the lower-triangular Cholesky factor `L`.
+  public function Lower(Self: CholeskyFactorization): Storage.Matrix;
+  ensures (Result: Storage.Matrix): (Result.Rows() = Self.Dimension())
+    and (Result.Columns() = Self.Dimension());
+  begin
+    return Storage.WrapMatrix(Self.Size, Self.Size, Self.LowerData);
+  end function;
+
+  // Return the natural logarithm of the determinant `ln(det(A)) = 2 * sum(ln(L[i, i]))`.
+  public function LogDeterminant(Self: CholeskyFactorization): float64;
+  begin
+    const Dim: int64 := Self.Size;
+    var SumLog: float64 := 0.0;
+    for I: int64 := 0 to Dim - 1 do
+      SumLog := SumLog + Math.Log(Self.LowerData[I * Dim + I]);
+    end for;
+
+    return 2.0 * SumLog;
+  end function;
+
+  // Solve `A * X = RightHandSide` using forward and back substitution with `L` and `L^T`.
+  public function Solve(
+    Self: CholeskyFactorization;
+    RightHandSide: Storage.Vector
+  ): result of (Storage.Vector, Storage.DenseError);
+  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.Dimension());
+  begin
+    const Dim: int64 := Self.Size;
+    if RightHandSide.Length() <> Dim then
+      return Error(Storage.DenseError.DimensionMismatch(Dim, 1, RightHandSide.Length(), 1));
+    end if;
+
+    var Work: array of float64 := Storage.VectorBuffer(RightHandSide);
+    for I: int64 := 0 to Dim - 1 do
+      const RowBase: int64 := I * Dim;
+      var Sum: float64 := Work[I];
+      for J: int64 := 0 to I - 1 do
+        Sum := Sum - Self.LowerData[RowBase + J] * Work[J];
+      end for;
+
+      Work[I] := Sum / Self.LowerData[RowBase + I];
+    end for;
+
+    for Step: int64 := 0 to Dim - 1 do
+      const I: int64 := Dim - 1 - Step;
+      var Sum: float64 := Work[I];
+      for J: int64 := I + 1 to Dim - 1 do
+        Sum := Sum - Self.LowerData[J * Dim + I] * Work[J];
+      end for;
+
+      Work[I] := Sum / Self.LowerData[I * Dim + I];
+    end for;
+
+    return Ok(Storage.WrapVector(Dim, Work));
+  end function;
+
+  // Solve `A * X = RightHandSides` for multiple right-hand side columns and return `X`.
+  public function SolveMatrix(
+    Self: CholeskyFactorization;
+    RightHandSides: Storage.Matrix
+  ): result of (Storage.Matrix, Storage.DenseError);
+  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+    or ((Output.Unwrap().Rows() = Self.Dimension())
+    and (Output.Unwrap().Columns() = RightHandSides.Columns()));
+  begin
+    const Dim: int64 := Self.Size;
+    if RightHandSides.Rows() <> Dim then
+      return Error(
+        Storage.DenseError.DimensionMismatch(
+          Dim,
+          Dim,
+          RightHandSides.Rows(),
+          RightHandSides.Columns()
+        )
+      );
+    end if;
+
+    const RhsCols: int64 := RightHandSides.Columns();
+    if RhsCols = 0 then
+      return Ok(Storage.WrapMatrix(Dim, 0, []));
+    end if;
+
+    var Work: array of float64 := Storage.MatrixBuffer(RightHandSides);
+    for I: int64 := 0 to Dim - 1 do
+      const LowerRow: int64 := I * Dim;
+      const DstBase: int64 := I * RhsCols;
+      for K: int64 := 0 to I - 1 do
+        const Factor: float64 := Self.LowerData[LowerRow + K];
+        if Factor <> 0.0 then
+          const SrcBase: int64 := K * RhsCols;
+          for Col: int64 := 0 to RhsCols - 1 do
+            Work[DstBase + Col] := Work[DstBase + Col] - Factor * Work[SrcBase + Col];
+          end for;
+        end if;
+      end for;
+
+      const Diag: float64 := Self.LowerData[LowerRow + I];
+      for Col: int64 := 0 to RhsCols - 1 do
+        Work[DstBase + Col] := Work[DstBase + Col] / Diag;
+      end for;
+    end for;
+
+    for Step: int64 := 0 to Dim - 1 do
+      const I: int64 := Dim - 1 - Step;
+      const DstBase: int64 := I * RhsCols;
+      for K: int64 := I + 1 to Dim - 1 do
+        const Factor: float64 := Self.LowerData[K * Dim + I];
+        if Factor <> 0.0 then
+          const SrcBase: int64 := K * RhsCols;
+          for Col: int64 := 0 to RhsCols - 1 do
+            Work[DstBase + Col] := Work[DstBase + Col] - Factor * Work[SrcBase + Col];
+          end for;
+        end if;
+      end for;
+
+      const Diag: float64 := Self.LowerData[I * Dim + I];
+      for Col: int64 := 0 to RhsCols - 1 do
+        Work[DstBase + Col] := Work[DstBase + Col] / Diag;
+      end for;
+    end for;
+
+    return Ok(Storage.WrapMatrix(Dim, RhsCols, Work));
+  end function;
+end record;
+
+// Compute the Cholesky factorization `A = L * L^T` of `System` with `RelativeSymmetryTolerance`.
+public function FactorCholeskyWithTolerance(
+  System: Storage.Matrix;
+  RelativeSymmetryTolerance: float64
+): result of (CholeskyFactorization, Storage.DenseError);
+requires RelativeSymmetryTolerance >= 0.0;
+ensures (Output: result of (CholeskyFactorization, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  if not System.IsSquare() then
+    return Error(Storage.DenseError.NotSquare(System.Rows(), System.Columns()));
+  end if;
+
+  const Dim: int64 := System.Rows();
+  if Dim = 0 then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  const Source: array of float64 := Storage.MatrixBuffer(System);
+  const MaxEntry: float64 := Ops.MatrixNormMaxAbs(System);
+  const SymLimit: float64 := RelativeSymmetryTolerance * MaxEntry;
+  for I: int64 := 1 to Dim - 1 do
+    for J: int64 := 0 to I - 1 do
+      if Math.Abs(Source[I * Dim + J] - Source[J * Dim + I]) > SymLimit then
+        return Error(Storage.DenseError.Asymmetric(I, J));
+      end if;
+    end for;
+  end for;
+
+  var LowerFactors: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+  const DimFloat: float64 := cast Dim as float64;
+  for I: int64 := 0 to Dim - 1 do
+    const RowI: int64 := I * Dim;
+    for J: int64 := 0 to I - 1 do
+      const RowJ: int64 := J * Dim;
+      const Entry: float64 := if RelativeSymmetryTolerance = 0.0 then
+        Source[RowI + J]
+      else
+        0.5 * (Source[RowI + J] + Source[RowJ + I])
+      end if;
+
+      var Sum: float64 := 0.0;
+      for K: int64 := 0 to J - 1 do
+        Sum := Sum + LowerFactors[RowI + K] * LowerFactors[RowJ + K];
+      end for;
+
+      LowerFactors[RowI + J] := (Entry - Sum) / LowerFactors[RowJ + J];
+    end for;
+
+    const Aii: float64 := Source[RowI + I];
+    if Aii <= 0.0 then
+      return Error(Storage.DenseError.NotPositiveDefinite(I));
+    end if;
+
+    var SumSq: float64 := 0.0;
+    for K: int64 := 0 to I - 1 do
+      const Entry: float64 := LowerFactors[RowI + K];
+      SumSq := SumSq + Entry * Entry;
+    end for;
+
+    const Diag: float64 := Aii - SumSq;
+    if Diag <= DimFloat * Storage.Float64Epsilon * Aii then
+      return Error(Storage.DenseError.NotPositiveDefinite(I));
+    end if;
+
+    LowerFactors[RowI + I] := Math.Sqrt(Diag);
+  end for;
+
+  return Ok(CholeskyFactorization(Size := Dim, LowerData := LowerFactors));
+end function;
+
+// Compute the Cholesky factorization `A = L * L^T` of strictly symmetric positive-definite `System`.
+public function FactorCholesky(
+  System: Storage.Matrix
+): result of (CholeskyFactorization, Storage.DenseError);
+ensures (Output: result of (CholeskyFactorization, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  return FactorCholeskyWithTolerance(System, 0.0);
+end function;
+
+// Solve the symmetric positive-definite system `System * X = RightHandSide` via Cholesky.
+public function SolveCholesky(
+  System: Storage.Matrix;
+  RightHandSide: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Rows());
+begin
+  if not System.IsSquare() then
+    return Error(Storage.DenseError.NotSquare(System.Rows(), System.Columns()));
+  end if;
+
+  const Dim: int64 := System.Rows();
+  if Dim = 0 then
+    return Error(Storage.DenseError.EmptyInput);
+  end if;
+
+  if RightHandSide.Length() <> Dim then
+    return Error(Storage.DenseError.DimensionMismatch(Dim, 1, RightHandSide.Length(), 1));
+  end if;
+
+  const Factorization: CholeskyFactorization := try FactorCholesky(System);
+  return Factorization.Solve(RightHandSide);
+end function;
+
+end unit;
+

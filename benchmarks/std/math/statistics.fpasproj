@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-math-statistics",
+  "kind": "program",
+  "entry": "statistics.fpas",
+  "output": "../../../build/benchmarks/bench-math-statistics"
+}

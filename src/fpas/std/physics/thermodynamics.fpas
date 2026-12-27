@@ -1,0 +1,162 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Std.Physics.Thermodynamics;
+
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+
+// Reasons for rejecting a physical calculation.
+public type PhysicsError = Model.PhysicsError;
+
+// Compute sensible heat transfer `Q = m * c * dT`.
+// Reject `SpecificHeatJPerKgK <= 0.0` with `NonPositiveValue`, or return `OutOfRange` on bounds failure.
+public function SensibleHeat(
+  SampleMass: Units.Mass;
+  SpecificHeatJPerKgK: float64;
+  DeltaTemperature: Units.TemperatureDifference
+): result of (Units.Energy, PhysicsError);
+begin
+  if SpecificHeatJPerKgK <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const MassKg: float64 := SampleMass.ToKilograms();
+  const DeltaK: float64 := DeltaTemperature.ToKelvin();
+  if (MassKg = 0.0) or (DeltaK = 0.0) then
+    return Ok(Units.Energy.Zero());
+  end if;
+
+  const Joules: float64 := try Model.CheckedFloat64((MassKg * SpecificHeatJPerKgK) * DeltaK);
+  return Ok(Units.Energy.FromJoules(Joules));
+end function;
+
+// Compute ideal-gas pressure `P = n * R * T / V` using absolute kelvin temperature.
+// Reject `ContainerVolume <= 0` with `NonPositiveValue`, or return `OutOfRange` on bounds failure.
+public function IdealGasPressure(
+  Amount: Units.AmountOfSubstance;
+  AbsoluteTemperature: Units.Temperature;
+  ContainerVolume: Units.Volume
+): result of (Units.Pressure, PhysicsError);
+begin
+  const VolumeM3: float64 := ContainerVolume.ToCubicMeters();
+  if VolumeM3 <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Moles: float64 := Amount.ToMoles();
+  const Kelvin: float64 := AbsoluteTemperature.ToKelvin();
+  if (Moles = 0.0) or (Kelvin = 0.0) then
+    return Ok(Units.Pressure.Zero());
+  end if;
+
+  const Pascals: float64 := try Model.CheckedFloat64(
+    ((Moles * Constants.MolarGasConstant()) * Kelvin) / VolumeM3
+  );
+  return Ok(Units.Pressure.FromPascals(Pascals));
+end function;
+
+// Compute ideal-gas volume `V = n * R * T / P` using absolute kelvin temperature.
+// Reject `GasPressure <= 0` with `NonPositiveValue`, or return `OutOfRange` on bounds failure.
+public function IdealGasVolume(
+  Amount: Units.AmountOfSubstance;
+  AbsoluteTemperature: Units.Temperature;
+  GasPressure: Units.Pressure
+): result of (Units.Volume, PhysicsError);
+begin
+  const Pascals: float64 := GasPressure.ToPascals();
+  if Pascals <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Moles: float64 := Amount.ToMoles();
+  const Kelvin: float64 := AbsoluteTemperature.ToKelvin();
+  if (Moles = 0.0) or (Kelvin = 0.0) then
+    return Ok(Units.Volume.Zero());
+  end if;
+
+  const CubicMeters: float64 := try Model.CheckedFloat64(
+    ((Moles * Constants.MolarGasConstant()) * Kelvin) / Pascals
+  );
+  return Ok(Units.Volume.FromCubicMeters(CubicMeters));
+end function;
+
+// Compute absolute ideal-gas temperature `T = P * V / (n * R)`.
+// Reject negative `GasPressure` or `ContainerVolume` with `NegativeValue`,
+// `Amount <= 0` with `NonPositiveValue`, or return `OutOfRange` on bounds failure.
+public function IdealGasTemperature(
+  GasPressure: Units.Pressure;
+  ContainerVolume: Units.Volume;
+  Amount: Units.AmountOfSubstance
+): result of (Units.Temperature, PhysicsError);
+begin
+  const Pascals: float64 := GasPressure.ToPascals();
+  const VolumeM3: float64 := ContainerVolume.ToCubicMeters();
+  if (Pascals < 0.0) or (VolumeM3 < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const Moles: float64 := Amount.ToMoles();
+  if Moles <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  if (Pascals = 0.0) or (VolumeM3 = 0.0) then
+    return Ok(Units.Temperature.AbsoluteZero());
+  end if;
+
+  const Kelvin: float64 := try Model.CheckedFloat64(
+    (Pascals * VolumeM3) / (Moles * Constants.MolarGasConstant())
+  );
+  return Ok(Units.Temperature.FromKelvin(Kelvin));
+end function;
+
+// Compute Gay-Lussac's constant-volume pressure ratio `P2 / P1 = T2 / T1` for fixed amount and volume.
+// Reject `InitialTemperature = 0 K` with `ZeroDivisor`, or return `OutOfRange` on bounds failure.
+public function ConstantVolumePressureRatio(
+  InitialTemperature: Units.Temperature;
+  FinalTemperature: Units.Temperature
+): result of (float64, PhysicsError);
+begin
+  const InitialK: float64 := InitialTemperature.ToKelvin();
+  if InitialK = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  const FinalK: float64 := FinalTemperature.ToKelvin();
+  if FinalK = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return Model.CheckedFloat64(FinalK / InitialK);
+end function;
+
+// Compute steady one-dimensional heat conduction rate `P = k * A * dT / L` (Fourier's law).
+// Reject `ThermalConductivityWPerMK <= 0`, `CrossSection <= 0`, or `Thickness <= 0` with `NonPositiveValue`,
+// or return `OutOfRange` on bounds failure.
+public function SteadyConductionHeatRate(
+  ThermalConductivityWPerMK: float64;
+  CrossSection: Units.Area;
+  TemperatureDrop: Units.TemperatureDifference;
+  Thickness: Units.Length
+): result of (Units.Power, PhysicsError);
+begin
+  const AreaM2: float64 := CrossSection.ToSquareMeters();
+  const ThicknessM: float64 := Thickness.ToMeters();
+  if (ThermalConductivityWPerMK <= 0.0) or (AreaM2 <= 0.0) or (ThicknessM <= 0.0) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const DropK: float64 := TemperatureDrop.ToKelvin();
+  if DropK = 0.0 then
+    return Ok(Units.Power.Zero());
+  end if;
+
+  const Watts: float64 := try Model.CheckedFloat64(
+    ((ThermalConductivityWPerMK * AreaM2) * DropK) / ThicknessM
+  );
+  return Ok(Units.Power.FromWatts(Watts));
+end function;
+
+end unit;
+

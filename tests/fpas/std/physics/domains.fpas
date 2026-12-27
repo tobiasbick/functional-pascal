@@ -1,0 +1,526 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Tests.Fpas.Std.Physics.Domains;
+
+uses Std.Math as Math;
+uses Std.Physics.Acoustics as Acoustics;
+uses Std.Physics.Electricity as Electricity;
+uses Std.Physics.Fluids as Fluids;
+uses Std.Physics.Optics as Optics;
+uses Std.Physics.Thermodynamics as Thermo;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+procedure AssertIsOutOfDomain of T(Actual: result of (T, Thermo.PhysicsError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain error');
+    when Error(const Cause: Thermo.PhysicsError):
+      case Cause of
+        when Thermo.PhysicsError.OutOfDomain(_):
+          null;
+        when Thermo.PhysicsError.ZeroDivisor, Thermo.PhysicsError.SingularSeparation, Thermo.PhysicsError.NonPositiveValue, Thermo.PhysicsError.NegativeValue, Thermo.PhysicsError.NonPositiveDuration, Thermo.PhysicsError.EmptyInput, Thermo.PhysicsError.OutOfRange:
+          Assert.Fail('Expected OutOfDomain error');
+      end case;
+  end case;
+end procedure;
+
+procedure AssertThermoError of T(
+  Expected: Thermo.PhysicsError;
+  Actual: result of (T, Thermo.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected thermodynamics error');
+    when Error(const Cause: Thermo.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertElecError of T(
+  Expected: Electricity.PhysicsError;
+  Actual: result of (T, Electricity.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected electricity error');
+    when Error(const Cause: Electricity.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertFluidsError of T(
+  Expected: Fluids.PhysicsError;
+  Actual: result of (T, Fluids.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected fluids error');
+    when Error(const Cause: Fluids.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertOpticsError of T(
+  Expected: Optics.PhysicsError;
+  Actual: result of (T, Optics.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected optics error');
+    when Error(const Cause: Optics.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertAcousticsError of T(
+  Expected: Acoustics.PhysicsError;
+  Actual: result of (T, Acoustics.PhysicsError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected acoustics error');
+    when Error(const Cause: Acoustics.PhysicsError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure ThermodynamicsCoversHeatIdealGasConductionLimitsAndRejections();
+begin
+  const Heat: Units.Energy := Thermo.SensibleHeat(
+    Units.Mass.FromKilograms(1.0),
+    4184.0,
+    Units.TemperatureDifference.FromKelvin(10.0)
+  ).Unwrap();
+  Assert.CloseTo(41840.0, Heat.ToJoules(), 1.0e-12);
+
+  const ZeroHeat: Units.Energy := Thermo.SensibleHeat(
+    Units.Mass.FromKilograms(1.0),
+    4184.0,
+    Units.TemperatureDifference.Zero()
+  ).Unwrap();
+  Assert.Equal(0.0, ZeroHeat.ToJoules());
+
+  const OneMole: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(1.0);
+  const StpTemp: Units.Temperature := Units.Temperature.FromKelvin(273.15);
+  const StpVol: Units.Volume := Units.Volume.FromCubicMeters(0.02241396954);
+  const Pressure: Units.Pressure := Thermo.IdealGasPressure(OneMole, StpTemp, StpVol).Unwrap();
+  Assert.CloseTo(101325.0, Pressure.ToPascals(), 1.0);
+
+  const RoundTripVol: Units.Volume := Thermo.IdealGasVolume(OneMole, StpTemp, Pressure).Unwrap();
+  Assert.CloseTo(StpVol.ToCubicMeters(), RoundTripVol.ToCubicMeters(), 1.0e-15);
+
+  const RoundTripTemp: Units.Temperature := Thermo.IdealGasTemperature(
+    Pressure,
+    StpVol,
+    OneMole
+  ).Unwrap();
+  Assert.CloseTo(StpTemp.ToKelvin(), RoundTripTemp.ToKelvin(), 1.0e-12);
+
+  const ZeroPressure: Units.Pressure := Thermo.IdealGasPressure(
+    Units.AmountOfSubstance.Zero(),
+    StpTemp,
+    StpVol
+  ).Unwrap();
+  Assert.Equal(0.0, ZeroPressure.ToPascals());
+
+  const Ratio: float64 := Thermo.ConstantVolumePressureRatio(
+    Units.Temperature.FromKelvin(300.0),
+    Units.Temperature.FromKelvin(600.0)
+  ).Unwrap();
+  Assert.CloseTo(2.0, Ratio, 1.0e-14);
+
+  const CelsiusT1: Units.Temperature := Units.Temperature.FromCelsius(26.85).Unwrap();
+  const CelsiusT2: Units.Temperature := Units.Temperature.FromCelsius(326.85).Unwrap();
+  const RatioFromCelsius: float64 := Thermo.ConstantVolumePressureRatio(
+    CelsiusT1,
+    CelsiusT2
+  ).Unwrap();
+  Assert.CloseTo(2.0, RatioFromCelsius, 1.0e-14);
+
+  const Conduction: Units.Power := Thermo.SteadyConductionHeatRate(
+    0.8,
+    Units.Area.FromSquareMeters(2.0),
+    Units.TemperatureDifference.FromKelvin(25.0),
+    Units.Length.FromMeters(0.2)
+  ).Unwrap();
+  Assert.CloseTo(200.0, Conduction.ToWatts(), 1.0e-12);
+
+  AssertThermoError(
+    Thermo.PhysicsError.NonPositiveValue,
+    Thermo.SensibleHeat(
+      Units.Mass.FromKilograms(1.0),
+      0.0,
+      Units.TemperatureDifference.FromKelvin(1.0)
+    )
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.NonPositiveValue,
+    Thermo.IdealGasPressure(OneMole, StpTemp, Units.Volume.Zero())
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.NonPositiveValue,
+    Thermo.IdealGasVolume(OneMole, StpTemp, Units.Pressure.Zero())
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.NegativeValue,
+    Thermo.IdealGasTemperature(Units.Pressure.FromPascals(-1.0), StpVol, OneMole)
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.NonPositiveValue,
+    Thermo.IdealGasTemperature(Pressure, StpVol, Units.AmountOfSubstance.Zero())
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.ZeroDivisor,
+    Thermo.ConstantVolumePressureRatio(Units.Temperature.AbsoluteZero(), StpTemp)
+  );
+  AssertThermoError(
+    Thermo.PhysicsError.NonPositiveValue,
+    Thermo.SteadyConductionHeatRate(
+      0.8,
+      Units.Area.FromSquareMeters(1.0),
+      Units.TemperatureDifference.FromKelvin(10.0),
+      Units.Length.Zero()
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure ElectricityCoversOhmPowerNetworksDividerAndRejections();
+begin
+  const Potential: Units.Voltage := Units.Voltage.FromVolts(12.0);
+  const Load: Units.Resistance := Units.Resistance.FromOhms(4.0);
+  const Current: Units.ElectricCurrent := Units.ElectricCurrent.FromAmperes(3.0);
+
+  Assert.CloseTo(12.0, Electricity.OhmVoltage(Current, Load).Unwrap().ToVolts(), 1.0e-14);
+  Assert.CloseTo(3.0, Electricity.OhmCurrent(Potential, Load).Unwrap().ToAmperes(), 1.0e-14);
+  Assert.CloseTo(4.0, Electricity.OhmResistance(Potential, Current).Unwrap().ToOhms(), 1.0e-14);
+
+  Assert.CloseTo(
+    36.0,
+    Electricity.PowerFromVoltageAndCurrent(Potential, Current).Unwrap().ToWatts(),
+    1.0e-14
+  );
+  Assert.CloseTo(
+    36.0,
+    Electricity.PowerFromCurrentAndResistance(Current, Load).Unwrap().ToWatts(),
+    1.0e-14
+  );
+  Assert.CloseTo(
+    36.0,
+    Electricity.PowerFromVoltageAndResistance(Potential, Load).Unwrap().ToWatts(),
+    1.0e-14
+  );
+
+  const Series: Units.Resistance := Electricity.SeriesResistance(
+    [
+      Units.Resistance.FromOhms(10.0),
+      Units.Resistance.FromOhms(20.0),
+      Units.Resistance.FromOhms(30.0)
+    ]
+  ).Unwrap();
+  Assert.CloseTo(60.0, Series.ToOhms(), 1.0e-14);
+
+  const Parallel: Units.Resistance := Electricity.ParallelResistance(
+    [
+      Units.Resistance.FromOhms(6.0),
+      Units.Resistance.FromOhms(3.0)
+    ]
+  ).Unwrap();
+  Assert.CloseTo(2.0, Parallel.ToOhms(), 1.0e-14);
+
+  const Shorted: Units.Resistance := Electricity.ParallelResistance(
+    [
+      Units.Resistance.Zero(),
+      Units.Resistance.FromOhms(10.0)
+    ]
+  ).Unwrap();
+  Assert.Equal(0.0, Shorted.ToOhms());
+
+  const Divider: Units.Voltage := Electricity.VoltageDivider(
+    Potential,
+    Units.Resistance.FromOhms(1000.0),
+    Units.Resistance.FromOhms(3000.0)
+  ).Unwrap();
+  Assert.CloseTo(9.0, Divider.ToVolts(), 1.0e-14);
+
+  const EmptyResistors: array of Units.Resistance := [];
+  AssertElecError(
+    Electricity.PhysicsError.EmptyInput,
+    Electricity.SeriesResistance(EmptyResistors)
+  );
+  AssertElecError(
+    Electricity.PhysicsError.EmptyInput,
+    Electricity.ParallelResistance(EmptyResistors)
+  );
+  AssertElecError(
+    Electricity.PhysicsError.ZeroDivisor,
+    Electricity.OhmCurrent(Potential, Units.Resistance.Zero())
+  );
+  AssertElecError(
+    Electricity.PhysicsError.ZeroDivisor,
+    Electricity.PowerFromVoltageAndResistance(Potential, Units.Resistance.Zero())
+  );
+  AssertElecError(
+    Electricity.PhysicsError.ZeroDivisor,
+    Electricity.VoltageDivider(Potential, Units.Resistance.Zero(), Units.Resistance.Zero())
+  );
+end procedure;
+
+@Test.Fact
+procedure FluidsCoversHydrostaticPressureBuoyancyFlowAndRejections();
+begin
+  const Water: Units.Density := Units.Density.FromKilogramsPerCubicMeter(1000.0);
+  const Gravity: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(9.80665);
+  const Depth: Units.Length := Units.Length.FromMeters(10.0);
+  const Surface: Units.Pressure := Units.Pressure.FromPascals(101325.0);
+
+  const Gauge: Units.Pressure := Fluids.HydrostaticGaugePressure(Water, Gravity, Depth).Unwrap();
+  const Absolute: Units.Pressure := Fluids.HydrostaticAbsolutePressure(
+    Surface,
+    Water,
+    Gravity,
+    Depth
+  ).Unwrap();
+  Assert.CloseTo(98066.5, Gauge.ToPascals(), 1.0e-10);
+  Assert.CloseTo(199391.5, Absolute.ToPascals(), 1.0e-10);
+
+  Assert.Equal(
+    0.0,
+    Fluids.HydrostaticGaugePressure(Water, Gravity, Units.Length.Zero()).Unwrap().ToPascals()
+  );
+  Assert.Equal(
+    Surface.ToPascals(),
+    Fluids.HydrostaticAbsolutePressure(
+      Surface,
+      Water,
+      Gravity,
+      Units.Length.Zero()
+    ).Unwrap().ToPascals()
+  );
+
+  Assert.Equal(
+    0.0,
+    Fluids.BuoyantForce(Water, Units.Volume.Zero(), Gravity).Unwrap().ToNewtons()
+  );
+  const Buoyancy: Units.Force := Fluids.BuoyantForce(
+    Water,
+    Units.Volume.FromCubicMeters(0.5),
+    Gravity
+  ).Unwrap();
+  Assert.CloseTo(4903.325, Buoyancy.ToNewtons(), 1.0e-11);
+
+  const FlowRate: float64 := Fluids.VolumeFlowRateCubicMetersPerSecond(
+    Units.Area.FromSquareMeters(2.0),
+    Units.Speed.FromMetersPerSecond(3.0)
+  ).Unwrap();
+  Assert.CloseTo(6.0, FlowRate, 1.0e-14);
+
+  const NarrowSpeed: Units.Speed := Fluids.ContinuitySpeed(
+    Units.Area.FromSquareMeters(2.0),
+    Units.Speed.FromMetersPerSecond(3.0),
+    Units.Area.FromSquareMeters(0.5)
+  ).Unwrap();
+  Assert.CloseTo(12.0, NarrowSpeed.ToMetersPerSecond(), 1.0e-14);
+
+  AssertFluidsError(
+    Fluids.PhysicsError.NegativeValue,
+    Fluids.HydrostaticGaugePressure(Water, Gravity, Units.Length.FromMeters(-1.0))
+  );
+  AssertFluidsError(
+    Fluids.PhysicsError.NegativeValue,
+    Fluids.HydrostaticAbsolutePressure(Surface, Water, Gravity, Units.Length.FromMeters(-1.0))
+  );
+  AssertFluidsError(
+    Fluids.PhysicsError.NegativeValue,
+    Fluids.BuoyantForce(Water, Units.Volume.FromCubicMeters(-0.1), Gravity)
+  );
+  AssertFluidsError(
+    Fluids.PhysicsError.NonPositiveValue,
+    Fluids.VolumeFlowRateCubicMetersPerSecond(
+      Units.Area.Zero(),
+      Units.Speed.FromMetersPerSecond(1.0)
+    )
+  );
+  AssertFluidsError(
+    Fluids.PhysicsError.NonPositiveValue,
+    Fluids.ContinuitySpeed(
+      Units.Area.FromSquareMeters(2.0),
+      Units.Speed.FromMetersPerSecond(3.0),
+      Units.Area.Zero()
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure OpticsCoversReflectionSnellCriticalAngleThinLensAndRejections();
+begin
+  const ThirtyDeg: Units.Angle := Units.Angle.FromDegrees(30.0).Unwrap();
+  Assert.Equal(0.0, Optics.ReflectedAngle(Units.Angle.Zero()).Unwrap().ToRadians());
+  Assert.CloseTo(
+    ThirtyDeg.ToRadians(),
+    Optics.ReflectedAngle(ThirtyDeg).Unwrap().ToRadians(),
+    1.0e-14
+  );
+  AssertIsOutOfDomain(Optics.ReflectedAngle(Units.Angle.FromDegrees(95.0).Unwrap()));
+
+  case Optics.SnellRefraction(Units.Angle.Zero(), 1.0, 1.5).Unwrap() of
+    when Optics.RefractionResult.Refracted(const NormalAngle: Units.Angle):
+      Assert.Equal(0.0, NormalAngle.ToRadians());
+    when Optics.RefractionResult.TotalInternalReflection:
+      Assert.Fail('Expected normal incidence refraction');
+  end case;
+
+  case Optics.SnellRefraction(ThirtyDeg, 1.0, 1.5).Unwrap() of
+    when Optics.RefractionResult.Refracted(const AngleOut: Units.Angle):
+      Assert.CloseTo(Math.Asin((1.0 / 1.5) * 0.5), AngleOut.ToRadians(), 1.0e-14);
+    when Optics.RefractionResult.TotalInternalReflection:
+      Assert.Fail('Expected refraction from air into glass');
+  end case;
+
+  case Optics.CriticalAngle(1.5, 1.0).Unwrap() of
+    when Some(const Crit: Units.Angle):
+      Assert.CloseTo(Math.Asin(2.0 / 3.0), Crit.ToRadians(), 1.0e-14);
+    when None:
+      Assert.Fail('Expected critical angle from glass into air');
+  end case;
+
+  case Optics.CriticalAngle(1.0, 1.5).Unwrap() of
+    when Some(_):
+      Assert.Fail('Expected no critical angle from air into glass');
+    when None:
+      null;
+  end case;
+
+  case Optics.SnellRefraction(Units.Angle.FromDegrees(50.0).Unwrap(), 1.5, 1.0).Unwrap() of
+    when Optics.RefractionResult.Refracted(_):
+      Assert.Fail('Expected total internal reflection above critical angle');
+    when Optics.RefractionResult.TotalInternalReflection:
+      null;
+  end case;
+
+  const Focal: Units.Length := Units.Length.FromMeters(0.1);
+  const RealObject: Units.Length := Units.Length.FromMeters(0.3);
+  const RealImage: Units.Length := Optics.ThinLensImageDistance(Focal, RealObject).Unwrap();
+  Assert.CloseTo(0.15, RealImage.ToMeters(), 1.0e-14);
+  Assert.CloseTo(
+    -0.5,
+    Optics.ThinLensMagnification(RealObject, RealImage).Unwrap(),
+    1.0e-14
+  );
+
+  const VirtualObject: Units.Length := Units.Length.FromMeters(0.05);
+  const VirtualImage: Units.Length := Optics.ThinLensImageDistance(Focal, VirtualObject).Unwrap();
+  Assert.CloseTo(-0.1, VirtualImage.ToMeters(), 1.0e-14);
+  Assert.CloseTo(
+    2.0,
+    Optics.ThinLensMagnification(VirtualObject, VirtualImage).Unwrap(),
+    1.0e-14
+  );
+
+  // At do = f, ThinLensImageDistance returns OutOfDomain (image at infinity); do = 0 or f = 0 returns ZeroDivisor.
+  AssertIsOutOfDomain(Optics.ThinLensImageDistance(Focal, Focal));
+  AssertOpticsError(
+    Optics.PhysicsError.ZeroDivisor,
+    Optics.ThinLensImageDistance(Focal, Units.Length.Zero())
+  );
+  AssertOpticsError(
+    Optics.PhysicsError.ZeroDivisor,
+    Optics.ThinLensMagnification(Units.Length.Zero(), RealImage)
+  );
+  AssertOpticsError(
+    Optics.PhysicsError.NonPositiveValue,
+    Optics.SnellRefraction(ThirtyDeg, 0.0, 1.5)
+  );
+  AssertOpticsError(Optics.PhysicsError.NonPositiveValue, Optics.CriticalAngle(1.5, -1.0));
+end procedure;
+
+@Test.Fact
+procedure AcousticsCoversWaveRelationsIdealGasSoundSpeedDopplerAndRejections();
+begin
+  const Speed: Units.Speed := Units.Speed.FromMetersPerSecond(343.0);
+  const Freq: Units.Frequency := Units.Frequency.FromHertz(440.0);
+
+  const WaveLen: Units.Length := Acoustics.Wavelength(Speed, Freq).Unwrap();
+  Assert.CloseTo(343.0 / 440.0, WaveLen.ToMeters(), 1.0e-14);
+  Assert.CloseTo(
+    440.0,
+    Acoustics.WaveFrequency(Speed, WaveLen).Unwrap().ToHertz(),
+    1.0e-12
+  );
+  Assert.CloseTo(
+    343.0,
+    Acoustics.WaveSpeed(Freq, WaveLen).Unwrap().ToMetersPerSecond(),
+    1.0e-12
+  );
+
+  const AirSpeed: Units.Speed := Acoustics.IdealGasSoundSpeed(
+    1.4,
+    Units.MolarMass.FromKilogramsPerMole(0.0289647),
+    Units.Temperature.FromKelvin(293.15)
+  ).Unwrap();
+  Assert.CloseTo(343.2, AirSpeed.ToMetersPerSecond(), 0.2);
+
+  const Stationary: Units.Frequency := Acoustics.DopplerObservedFrequency(
+    Freq,
+    Speed,
+    Units.Speed.Zero(),
+    Units.Speed.Zero()
+  ).Unwrap();
+  Assert.Equal(Freq.ToHertz(), Stationary.ToHertz());
+
+  const Approaching: Units.Frequency := Acoustics.DopplerObservedFrequency(
+    Freq,
+    Speed,
+    Units.Speed.Zero(),
+    Units.Speed.FromMetersPerSecond(34.3)
+  ).Unwrap();
+  Assert.IsTrue(Approaching.ToHertz() > Freq.ToHertz());
+
+  const Receding: Units.Frequency := Acoustics.DopplerObservedFrequency(
+    Freq,
+    Speed,
+    Units.Speed.Zero(),
+    Units.Speed.FromMetersPerSecond(-34.3)
+  ).Unwrap();
+  Assert.IsTrue(Receding.ToHertz() < Freq.ToHertz());
+
+  AssertIsOutOfDomain(
+    Acoustics.DopplerObservedFrequency(Freq, Speed, Units.Speed.Zero(), Speed)
+  );
+  AssertIsOutOfDomain(
+    Acoustics.DopplerObservedFrequency(
+      Freq,
+      Speed,
+      Units.Speed.Zero(),
+      Units.Speed.FromMetersPerSecond(400.0)
+    )
+  );
+  AssertAcousticsError(
+    Acoustics.PhysicsError.ZeroDivisor,
+    Acoustics.Wavelength(Speed, Units.Frequency.Zero())
+  );
+  AssertAcousticsError(
+    Acoustics.PhysicsError.ZeroDivisor,
+    Acoustics.WaveFrequency(Speed, Units.Length.Zero())
+  );
+  AssertAcousticsError(
+    Acoustics.PhysicsError.NonPositiveValue,
+    Acoustics.IdealGasSoundSpeed(
+      0.0,
+      Units.MolarMass.FromKilogramsPerMole(0.0289647),
+      Units.Temperature.FromKelvin(293.15)
+    )
+  );
+end procedure;
+
+end unit;
+

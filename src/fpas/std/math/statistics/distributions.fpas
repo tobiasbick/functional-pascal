@@ -1,0 +1,443 @@
+// [Documentation](../../../../../docs/pascal/std/math/statistics/distributions.md#source)
+
+unit Std.Math.Statistics.Distributions;
+
+uses Std.Math as Math;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Random as Random;
+
+// Recoverable parameter validation errors for probability distributions.
+public type DistributionError = error
+  // Continuous uniform bounds violated Lower < Upper.
+  InvalidBounds(Lower: float64; Upper: float64);
+  // Distribution scale or standard deviation was not strictly positive.
+  NonPositiveScale(Scale: float64);
+  // Binomial trial count was negative.
+  InvalidTrials(Trials: int64);
+  // Event probability fell outside [0, 1].
+  InvalidProbability(Probability: float64);
+end error;
+
+// Continuous uniform probability distribution on the closed interval [Lower, Upper].
+public type Uniform = record
+  LowerBound: float64;
+  UpperBound: float64;
+
+  // Construct a continuous uniform distribution on [Lower, Upper].
+  // Return DistributionError.InvalidBounds(Lower, Upper) when Lower < Upper does not hold.
+  public static function Create(
+    Lower: float64;
+    Upper: float64
+  ): result of (Uniform, DistributionError);
+  ensures (Created: result of (Uniform, DistributionError)): not Created.IsOk()
+    or (Created.Unwrap().Lower() < Created.Unwrap().Upper());
+  begin
+    if not (Lower < Upper) then
+      return Error(DistributionError.InvalidBounds(Lower, Upper));
+    end if;
+
+    return Ok(Uniform(LowerBound := Lower, UpperBound := Upper));
+  end function;
+
+  // Return the lower endpoint of Self.
+  public function Lower(Self: Uniform): float64;
+  begin
+    return Self.LowerBound;
+  end function;
+
+  // Return the upper endpoint of Self.
+  public function Upper(Self: Uniform): float64;
+  begin
+    return Self.UpperBound;
+  end function;
+
+  // Return the mean of Self.
+  public function Mean(Self: Uniform): float64;
+  begin
+    return Self.LowerBound + 0.5 * (Self.UpperBound - Self.LowerBound);
+  end function;
+
+  // Return the variance of Self.
+  public function Variance(Self: Uniform): float64;
+  begin
+    const Width: float64 := Self.UpperBound - Self.LowerBound;
+    return (Width * Width) / 12.0;
+  end function;
+
+  // Evaluate the probability density function of Self at X.
+  public function Pdf(Self: Uniform; X: float64): float64;
+  begin
+    if (X < Self.LowerBound) or (X > Self.UpperBound) then
+      return 0.0;
+    end if;
+
+    return 1.0 / (Self.UpperBound - Self.LowerBound);
+  end function;
+
+  // Evaluate the cumulative distribution function P(V <= X) of Self.
+  public function Cdf(Self: Uniform; X: float64): float64;
+  begin
+    if X <= Self.LowerBound then
+      return 0.0;
+    end if;
+
+    if X >= Self.UpperBound then
+      return 1.0;
+    end if;
+
+    return (X - Self.LowerBound) / (Self.UpperBound - Self.LowerBound);
+  end function;
+
+  // Evaluate the upper-tail probability P(V > X) of Self directly without subtracting from 1.
+  public function UpperTail(Self: Uniform; X: float64): float64;
+  begin
+    if X <= Self.LowerBound then
+      return 1.0;
+    end if;
+
+    if X >= Self.UpperBound then
+      return 0.0;
+    end if;
+
+    return (Self.UpperBound - X) / (Self.UpperBound - Self.LowerBound);
+  end function;
+
+  // Draw one deterministic sample from Self using Rng.
+  public function Sample(Self: Uniform; var Rng: Random.Generator): float64;
+  begin
+    return Self.LowerBound + Random.NextFloat64(var Rng) * (Self.UpperBound - Self.LowerBound);
+  end function;
+end record;
+
+// Normal (Gaussian) probability distribution parameterized by mean and positive standard deviation.
+public type Normal = record
+  MeanValue: float64;
+  StdDevValue: float64;
+
+  // Return the standard normal distribution with mean 0.0 and standard deviation 1.0.
+  public static function Standard(): Normal;
+  ensures (Result: Normal): (Result.Mean() = 0.0) and (Result.StdDev() = 1.0);
+  begin
+    return Normal(MeanValue := 0.0, StdDevValue := 1.0);
+  end function;
+
+  // Construct a normal distribution with the given Mean and strictly positive StdDev.
+  // Return DistributionError.NonPositiveScale(StdDev) when StdDev > 0.0 does not hold.
+  public static function Create(
+    Mean: float64;
+    StdDev: float64
+  ): result of (Normal, DistributionError);
+  ensures (Created: result of (Normal, DistributionError)): not Created.IsOk()
+    or (Created.Unwrap().StdDev() > 0.0);
+  begin
+    if not (StdDev > 0.0) then
+      return Error(DistributionError.NonPositiveScale(StdDev));
+    end if;
+
+    return Ok(Normal(MeanValue := Mean, StdDevValue := StdDev));
+  end function;
+
+  // Return the mean of Self.
+  public function Mean(Self: Normal): float64;
+  begin
+    return Self.MeanValue;
+  end function;
+
+  // Return the strictly positive standard deviation of Self.
+  public function StdDev(Self: Normal): float64;
+  ensures (Result: float64): Result > 0.0;
+  begin
+    return Self.StdDevValue;
+  end function;
+
+  // Return the variance of Self.
+  public function Variance(Self: Normal): float64;
+  begin
+    return Self.StdDevValue * Self.StdDevValue;
+  end function;
+
+  // Evaluate the natural logarithm of the probability density function of Self at X.
+  public function LogPdf(Self: Normal; X: float64): float64;
+  begin
+    const Z: float64 := (X - Self.MeanValue) / Self.StdDevValue;
+    return -0.5 * Z * Z - Math.Log(Self.StdDevValue) - 0.5 * Math.Log(Math.Tau);
+  end function;
+
+  // Evaluate the probability density function of Self at X.
+  public function Pdf(Self: Normal; X: float64): float64;
+  begin
+    const Z: float64 := (X - Self.MeanValue) / Self.StdDevValue;
+    if Math.Abs(Z) > 38.0 then
+      return 0.0;
+    end if;
+
+    return Math.Exp(-0.5 * Z * Z) / (Self.StdDevValue * Math.Sqrt(Math.Tau));
+  end function;
+
+  // Evaluate the cumulative distribution function P(V <= X) of Self.
+  // Uses Erfc directly in the lower tail to avoid cancellation.
+  public function Cdf(Self: Normal; X: float64): float64;
+  begin
+    const Z: float64 := (X - Self.MeanValue) / Self.StdDevValue;
+    if Z = 0.0 then
+      return 0.5;
+    end if;
+
+    if Z < 0.0 then
+      return 0.5 * Math.Erfc(-Z / Math.Sqrt2);
+    end if;
+
+    return 1.0 - 0.5 * Math.Erfc(Z / Math.Sqrt2);
+  end function;
+
+  // Evaluate the upper-tail probability P(V > X) of Self.
+  // Uses Erfc directly in the upper tail to avoid cancellation.
+  public function UpperTail(Self: Normal; X: float64): float64;
+  begin
+    const Z: float64 := (X - Self.MeanValue) / Self.StdDevValue;
+    if Z = 0.0 then
+      return 0.5;
+    end if;
+
+    if Z > 0.0 then
+      return 0.5 * Math.Erfc(Z / Math.Sqrt2);
+    end if;
+
+    return 1.0 - 0.5 * Math.Erfc(-Z / Math.Sqrt2);
+  end function;
+
+  // Draw one deterministic sample from Self using the Box-Muller transform and Rng.
+  public function Sample(Self: Normal; var Rng: Random.Generator): float64;
+  begin
+    const U1: float64 := 1.0 - Random.NextFloat64(var Rng);
+    const U2: float64 := Random.NextFloat64(var Rng);
+    const Z: float64 := Math.Sqrt(-2.0 * Math.Log(U1)) * Math.Cos(Math.Tau * U2);
+    return Self.MeanValue + Self.StdDevValue * Z;
+  end function;
+end record;
+
+// Discrete binomial distribution for the number of successes in independent Bernoulli trials.
+public type Binomial = record
+  TrialCount: int64;
+  Prob: float64;
+
+  // Construct a binomial distribution with nonnegative Trials and Probability in [0, 1].
+  // Return DistributionError.InvalidTrials or DistributionError.InvalidProbability on invalid input.
+  public static function Create(
+    Trials: int64;
+    Probability: float64
+  ): result of (Binomial, DistributionError);
+  ensures (Created: result of (Binomial, DistributionError)): not Created.IsOk()
+    or (Created.Unwrap().Trials() >= 0);
+  begin
+    if Trials < 0 then
+      return Error(DistributionError.InvalidTrials(Trials));
+    end if;
+
+    if not ((Probability >= 0.0) and (Probability <= 1.0)) then
+      return Error(DistributionError.InvalidProbability(Probability));
+    end if;
+
+    return Ok(Binomial(TrialCount := Trials, Prob := Probability));
+  end function;
+
+  // Return the nonnegative number of independent trials in Self.
+  public function Trials(Self: Binomial): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.TrialCount;
+  end function;
+
+  // Return the per-trial success probability of Self in [0, 1].
+  public function Probability(Self: Binomial): float64;
+  begin
+    return Self.Prob;
+  end function;
+
+  // Return the mean number of successes in Self.
+  public function Mean(Self: Binomial): float64;
+  begin
+    return (cast Self.TrialCount as float64) * Self.Prob;
+  end function;
+
+  // Return the variance of the number of successes in Self.
+  public function Variance(Self: Binomial): float64;
+  begin
+    return (cast Self.TrialCount as float64) * Self.Prob * (1.0 - Self.Prob);
+  end function;
+
+  // Evaluate the natural logarithm of the probability mass P(V = Successes) of Self.
+  // Return None when Successes is outside the support of Self.
+  public function LogPmf(Self: Binomial; Successes: int64): option of float64;
+  begin
+    if (Successes < 0) or (Successes > Self.TrialCount) then
+      return None;
+    end if;
+
+    if Self.TrialCount = 0 then
+      return Some(0.0);
+    end if;
+
+    if Self.Prob = 0.0 then
+      return if Successes = 0 then
+        Some(0.0)
+      else
+        None
+      end if;
+    end if;
+
+    if Self.Prob = 1.0 then
+      return if Successes = Self.TrialCount then
+        Some(0.0)
+      else
+        None
+      end if;
+    end if;
+
+    const N: float64 := cast Self.TrialCount as float64;
+    const K: float64 := cast Successes as float64;
+    const LogCoeff: float64 := Math.LogGamma(N + 1.0) - Math.LogGamma(K + 1.0) -
+      Math.LogGamma(N - K + 1.0);
+    const LogP: float64 := LogCoeff + K * Math.Log(Self.Prob) +
+      (N - K) * Math.Log1p(-Self.Prob);
+    return Some(LogP);
+  end function;
+
+  // Evaluate the probability mass P(V = Successes) of Self.
+  public function Pmf(Self: Binomial; Successes: int64): float64;
+  begin
+    if (Successes < 0) or (Successes > Self.TrialCount) then
+      return 0.0;
+    end if;
+
+    if Self.TrialCount = 0 then
+      return 1.0;
+    end if;
+
+    if Self.Prob = 0.0 then
+      return if Successes = 0 then
+        1.0
+      else
+        0.0
+      end if;
+    end if;
+
+    if Self.Prob = 1.0 then
+      return if Successes = Self.TrialCount then
+        1.0
+      else
+        0.0
+      end if;
+    end if;
+
+    case Self.LogPmf(Successes) of
+      when Some(const LogP: float64):
+        if LogP < -745.0 then
+          return 0.0;
+        end if;
+
+        return Math.Exp(LogP);
+      when None:
+        return 0.0;
+    end case;
+  end function;
+
+  function DirectCdf(Self: Binomial; Successes: int64): float64;
+  begin
+    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+    for J: int64 := 0 to Successes do
+      Acc := Acc.Add(Self.Pmf(J));
+    end for;
+
+    return Math.Clamp(Acc.Total(), 0.0, 1.0);
+  end function;
+
+  function DirectUpperTail(Self: Binomial; Successes: int64): float64;
+  begin
+    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+    for J: int64 := Successes + 1 to Self.TrialCount do
+      Acc := Acc.Add(Self.Pmf(J));
+    end for;
+
+    return Math.Clamp(Acc.Total(), 0.0, 1.0);
+  end function;
+
+  // Evaluate the cumulative distribution function P(V <= Successes) of Self.
+  // Sums the smaller tail with Neumaier compensation to reduce cancellation.
+  public function Cdf(Self: Binomial; Successes: int64): float64;
+  begin
+    if Successes < 0 then
+      return 0.0;
+    end if;
+
+    if Successes >= Self.TrialCount then
+      return 1.0;
+    end if;
+
+    if Self.Prob = 0.0 then
+      return 1.0;
+    end if;
+
+    if Self.Prob = 1.0 then
+      return 0.0;
+    end if;
+
+    if (cast Successes as float64) <= (cast Self.TrialCount as float64) * Self.Prob then
+      return Self.DirectCdf(Successes);
+    end if;
+
+    return Math.Clamp(1.0 - Self.DirectUpperTail(Successes), 0.0, 1.0);
+  end function;
+
+  // Evaluate the upper-tail probability P(V > Successes) of Self.
+  // Sums the smaller tail with Neumaier compensation to reduce cancellation.
+  public function UpperTail(Self: Binomial; Successes: int64): float64;
+  begin
+    if Successes < 0 then
+      return 1.0;
+    end if;
+
+    if Successes >= Self.TrialCount then
+      return 0.0;
+    end if;
+
+    if Self.Prob = 0.0 then
+      return 0.0;
+    end if;
+
+    if Self.Prob = 1.0 then
+      return 1.0;
+    end if;
+
+    if (cast Successes as float64) >= (cast Self.TrialCount as float64) * Self.Prob then
+      return Self.DirectUpperTail(Successes);
+    end if;
+
+    return Math.Clamp(1.0 - Self.DirectCdf(Successes), 0.0, 1.0);
+  end function;
+
+  // Draw one deterministic success count from Self using independent Bernoulli draws from Rng.
+  public function Sample(Self: Binomial; var Rng: Random.Generator): int64;
+  ensures (Count: int64): (Count >= 0) and (Count <= Self.Trials());
+  begin
+    if (Self.TrialCount = 0) or (Self.Prob = 0.0) then
+      return 0;
+    end if;
+
+    if Self.Prob = 1.0 then
+      return Self.TrialCount;
+    end if;
+
+    var Count: int64 := 0;
+    for I: int64 := 1 to Self.TrialCount do
+      if Random.NextFloat64(var Rng) < Self.Prob then
+        Count := Count + 1;
+      end if;
+    end for;
+
+    return Count;
+  end function;
+end record;
+
+end unit;
+

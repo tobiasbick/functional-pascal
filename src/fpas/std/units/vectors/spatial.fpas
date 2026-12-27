@@ -1,0 +1,1423 @@
+// [Documentation](../../../../../docs/pascal/std/units/vectors.md#source)
+
+unit Std.Units.Vectors.Spatial;
+
+uses Std.Math as Math;
+uses Std.Math.Linear as Linear;
+uses Std.Math.Linear.Vectors as LinearVec;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Scale as Scale;
+
+function NormalizedDirection3(RX: float64; RY: float64; RZ: float64): Direction3;
+begin
+  const MaxComp: float64 := Math.Max(Math.Abs(RX), Math.Max(Math.Abs(RY), Math.Abs(RZ)));
+  if MaxComp = 0.0 then
+    return Direction3(XValue := RX, YValue := RY, ZValue := RZ);
+  end if;
+
+  const SX: float64 := RX / MaxComp;
+  const SY: float64 := RY / MaxComp;
+  const SZ: float64 := RZ / MaxComp;
+  const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+  return Direction3(XValue := SX / Len, YValue := SY / Len, ZValue := SZ / Len);
+end function;
+
+// Dimensionless unit-length 3D direction stored as canonical `float64` components.
+public type Direction3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the unit direction `(1, 0, 0)` along the positive X axis.
+  public static function UnitX(): Direction3;
+  ensures (Result: Direction3): (Result.X() = 1.0) and (Result.Y() = 0.0) and (Result.Z() = 0.0);
+  begin
+    return Direction3(XValue := 1.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Return the unit direction `(0, 1, 0)` along the positive Y axis.
+  public static function UnitY(): Direction3;
+  ensures (Result: Direction3): (Result.X() = 0.0) and (Result.Y() = 1.0) and (Result.Z() = 0.0);
+  begin
+    return Direction3(XValue := 0.0, YValue := 1.0, ZValue := 0.0);
+  end function;
+
+  // Return the unit direction `(0, 0, 1)` along the positive Z axis.
+  public static function UnitZ(): Direction3;
+  ensures (Result: Direction3): (Result.X() = 0.0) and (Result.Y() = 0.0) and (Result.Z() = 1.0);
+  begin
+    return Direction3(XValue := 0.0, YValue := 0.0, ZValue := 1.0);
+  end function;
+
+  // Normalize components `(X, Y, Z)` into a unit `Direction3`, or return `None` if zero.
+  public static function FromComponents(X: float64; Y: float64; Z: float64): option of Direction3;
+  begin
+    const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+    if MaxComp = 0.0 then
+      return None;
+    end if;
+
+    const SX: float64 := X / MaxComp;
+    const SY: float64 := Y / MaxComp;
+    const SZ: float64 := Z / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+    return Some(Direction3(XValue := SX / Len, YValue := SY / Len, ZValue := SZ / Len));
+  end function;
+
+  // Normalize `Raw` into a unit `Direction3`, or return `None` if `Raw` is zero.
+  public static function FromVector(Raw: Linear.Vector3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Raw.X, Raw.Y, Raw.Z);
+  end function;
+
+  // Return the dimensionless X component of `Self`.
+  public function X(Self: Direction3): float64;
+  begin
+    return Self.XValue;
+  end function;
+
+  // Return the dimensionless Y component of `Self`.
+  public function Y(Self: Direction3): float64;
+  begin
+    return Self.YValue;
+  end function;
+
+  // Return the dimensionless Z component of `Self`.
+  public function Z(Self: Direction3): float64;
+  begin
+    return Self.ZValue;
+  end function;
+
+  // Convert `Self` to a dimensionless `Linear.Vector3`.
+  public function ToVector(Self: Direction3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the opposite unit direction `-Self`.
+  public function Negate(Self: Direction3): Direction3;
+  begin
+    return Direction3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return the dimensionless dot product of `Self` and `Other`.
+  public function Dot(Self: Direction3; Other: Direction3): float64;
+  begin
+    return Self.XValue * Other.XValue + Self.YValue * Other.YValue + Self.ZValue * Other.ZValue;
+  end function;
+
+  // Return `Self` rotated by `Rotation` and renormalized to unit length.
+  public function Rotate(Self: Direction3; Rotation: Rotation3): Direction3;
+  begin
+    return Rotation.ApplyDirection(Self);
+  end function;
+end record;
+
+// Right-handed 3D unit rotation stored as flat unit quaternion components `(QX, QY, QZ, QW)`.
+public type Rotation3 = record
+  QX: float64;
+  QY: float64;
+  QZ: float64;
+  QW: float64;
+
+  // Return the identity 3D rotation `(0, 0, 0, 1)`.
+  public static function Identity(): Rotation3;
+  ensures (Result: Rotation3): (Result.ToQuaternion().X = 0.0)
+    and (Result.ToQuaternion().Y = 0.0)
+    and (Result.ToQuaternion().Z = 0.0)
+    and (Result.ToQuaternion().W = 1.0);
+  begin
+    return Rotation3(QX := 0.0, QY := 0.0, QZ := 0.0, QW := 1.0);
+  end function;
+
+  // Construct a right-handed rotation around unit `Axis` by `Angle`.
+  public static function FromAxisAngle(Axis: Direction3; Angle: Units.Angle): Rotation3;
+  begin
+    const MaxComp: float64 := Math.Max(
+      Math.Abs(Axis.XValue),
+      Math.Max(Math.Abs(Axis.YValue), Math.Abs(Axis.ZValue))
+    );
+    const SX: float64 := Axis.XValue / MaxComp;
+    const SY: float64 := Axis.YValue / MaxComp;
+    const SZ: float64 := Axis.ZValue / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+    const UX: float64 := SX / Len;
+    const UY: float64 := SY / Len;
+    const UZ: float64 := SZ / Len;
+    const Half: float64 := Angle.ToRadians() * 0.5;
+    const SinHalf: float64 := Math.Sin(Half);
+    const CosHalf: float64 := Math.Cos(Half);
+    return Rotation3(QX := UX * SinHalf, QY := UY * SinHalf, QZ := UZ * SinHalf, QW := CosHalf);
+  end function;
+
+  // Construct a right-handed rotation around the positive X axis by `Angle`.
+  public static function FromAxisX(Angle: Units.Angle): Rotation3;
+  begin
+    const Half: float64 := Angle.ToRadians() * 0.5;
+    return Rotation3(QX := Math.Sin(Half), QY := 0.0, QZ := 0.0, QW := Math.Cos(Half));
+  end function;
+
+  // Construct a right-handed rotation around the positive Y axis by `Angle`.
+  public static function FromAxisY(Angle: Units.Angle): Rotation3;
+  begin
+    const Half: float64 := Angle.ToRadians() * 0.5;
+    return Rotation3(QX := 0.0, QY := Math.Sin(Half), QZ := 0.0, QW := Math.Cos(Half));
+  end function;
+
+  // Construct a right-handed rotation around the positive Z axis by `Angle`.
+  public static function FromAxisZ(Angle: Units.Angle): Rotation3;
+  begin
+    const Half: float64 := Angle.ToRadians() * 0.5;
+    return Rotation3(QX := 0.0, QY := 0.0, QZ := Math.Sin(Half), QW := Math.Cos(Half));
+  end function;
+
+  // Normalize `Raw` into a unit `Rotation3`, or return `None` if `Raw` is zero.
+  public static function FromQuaternion(Raw: Linear.Quaternion): option of Rotation3;
+  begin
+    const MaxComp: float64 := LinearVec.MaxAbs4(Raw.X, Raw.Y, Raw.Z, Raw.W);
+    if MaxComp = 0.0 then
+      return None;
+    end if;
+
+    const SX: float64 := Raw.X / MaxComp;
+    const SY: float64 := Raw.Y / MaxComp;
+    const SZ: float64 := Raw.Z / MaxComp;
+    const SW: float64 := Raw.W / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+    return Some(Rotation3(QX := SX / Len, QY := SY / Len, QZ := SZ / Len, QW := SW / Len));
+  end function;
+
+  // Compose `Left` and `Right` so `Right` applies before `Left`, renormalizing to bound drift.
+  public static function Compose(Left: Rotation3; Right: Rotation3): Rotation3;
+  begin
+    const CX: float64 := Left.QW * Right.QX + Left.QX * Right.QW + Left.QY * Right.QZ -
+      Left.QZ * Right.QY;
+    const CY: float64 := Left.QW * Right.QY - Left.QX * Right.QZ + Left.QY * Right.QW +
+      Left.QZ * Right.QX;
+    const CZ: float64 := Left.QW * Right.QZ + Left.QX * Right.QY - Left.QY * Right.QX +
+      Left.QZ * Right.QW;
+    const CW: float64 := Left.QW * Right.QW - Left.QX * Right.QX - Left.QY * Right.QY -
+      Left.QZ * Right.QZ;
+    const MaxComp: float64 := LinearVec.MaxAbs4(CX, CY, CZ, CW);
+    const SX: float64 := CX / MaxComp;
+    const SY: float64 := CY / MaxComp;
+    const SZ: float64 := CZ / MaxComp;
+    const SW: float64 := CW / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+    return Rotation3(QX := SX / Len, QY := SY / Len, QZ := SZ / Len, QW := SW / Len);
+  end function;
+
+  // Convert `Self` to a `Linear.Quaternion`.
+  public function ToQuaternion(Self: Rotation3): Linear.Quaternion;
+  begin
+    return Linear.Quat(Self.QX, Self.QY, Self.QZ, Self.QW);
+  end function;
+
+  // Convert `Self` to an equivalent 4x4 right-handed rotation matrix.
+  public function ToMatrix4(Self: Rotation3): Linear.Matrix4;
+  begin
+    const XX: float64 := Self.QX * Self.QX;
+    const YY: float64 := Self.QY * Self.QY;
+    const ZZ: float64 := Self.QZ * Self.QZ;
+    const XY: float64 := Self.QX * Self.QY;
+    const XZ: float64 := Self.QX * Self.QZ;
+    const YZ: float64 := Self.QY * Self.QZ;
+    const WX: float64 := Self.QW * Self.QX;
+    const WY: float64 := Self.QW * Self.QY;
+    const WZ: float64 := Self.QW * Self.QZ;
+    return Linear.Matrix4(
+      M00 := 1.0 - 2.0 * (YY + ZZ), M01 := 2.0 * (XY - WZ), M02 := 2.0 * (XZ + WY), M03 := 0.0,
+      M10 := 2.0 * (XY + WZ), M11 := 1.0 - 2.0 * (XX + ZZ), M12 := 2.0 * (YZ - WX), M13 := 0.0,
+      M20 := 2.0 * (XZ - WY), M21 := 2.0 * (YZ + WX), M22 := 1.0 - 2.0 * (XX + YY), M23 := 0.0,
+      M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
+    );
+  end function;
+
+  // Return the inverse rotation of `Self` as the unit quaternion conjugate.
+  public function Inverse(Self: Rotation3): Rotation3;
+  begin
+    return Rotation3(QX := -Self.QX, QY := -Self.QY, QZ := -Self.QZ, QW := Self.QW);
+  end function;
+
+  // Return `Self` renormalized to unit quaternion length.
+  public function Normalize(Self: Rotation3): Rotation3;
+  begin
+    const MaxComp: float64 := LinearVec.MaxAbs4(Self.QX, Self.QY, Self.QZ, Self.QW);
+    const SX: float64 := Self.QX / MaxComp;
+    const SY: float64 := Self.QY / MaxComp;
+    const SZ: float64 := Self.QZ / MaxComp;
+    const SW: float64 := Self.QW / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+    return Rotation3(QX := SX / Len, QY := SY / Len, QZ := SZ / Len, QW := SW / Len);
+  end function;
+
+  // Rotate unit direction `Value` by `Self` and renormalize to unit length.
+  public function ApplyDirection(Self: Rotation3; Value: Direction3): Direction3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return NormalizedDirection3(RX, RY, RZ);
+  end function;
+
+  // Rotate position `Value` around the origin by `Self`.
+  public function ApplyPosition(Self: Rotation3; Value: Position3): Position3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Position3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Rotate displacement `Value` by `Self`.
+  public function ApplyDisplacement(Self: Rotation3; Value: Displacement3): Displacement3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Displacement3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Rotate velocity `Value` by `Self`.
+  public function ApplyVelocity(Self: Rotation3; Value: Velocity3): Velocity3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Velocity3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Rotate acceleration `Value` by `Self`.
+  public function ApplyAcceleration(Self: Rotation3; Value: Acceleration3): Acceleration3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Acceleration3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Rotate force `Value` by `Self`.
+  public function ApplyForce(Self: Rotation3; Value: Force3): Force3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Force3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Rotate torque `Value` by `Self`.
+  public function ApplyTorque(Self: Rotation3; Value: Torque3): Torque3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Torque3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+end record;
+
+// 3D affine position stored canonically in meters.
+public type Position3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the frame origin `(0 m, 0 m, 0 m)`.
+  public static function Origin(): Position3;
+  ensures (Result: Position3): (Result.X().ToMeters() = 0.0)
+    and (Result.Y().ToMeters() = 0.0)
+    and (Result.Z().ToMeters() = 0.0);
+  begin
+    return Position3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D position directly from canonical meter coordinates `(X, Y, Z)`.
+  public static function FromMeters(X: float64; Y: float64; Z: float64): Position3;
+  begin
+    return Position3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D position from typed length coordinates `(X, Y, Z)`.
+  public static function FromLengths(X: Units.Length; Y: Units.Length; Z: Units.Length): Position3;
+  begin
+    return Position3(XValue := X.ToMeters(), YValue := Y.ToMeters(), ZValue := Z.ToMeters());
+  end function;
+
+  // Construct a 3D position from canonical meter components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Position3;
+  begin
+    return Position3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X coordinate of `Self` as a `Units.Length`.
+  public function X(Self: Position3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.XValue);
+  end function;
+
+  // Return the Y coordinate of `Self` as a `Units.Length`.
+  public function Y(Self: Position3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.YValue);
+  end function;
+
+  // Return the Z coordinate of `Self` as a `Units.Length`.
+  public function Z(Self: Position3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical meter coordinates.
+  public function ToVector(Self: Position3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the displacement from `Reference` to `Self` (`Self - Reference`).
+  public function Subtract(Self: Position3; Reference: Position3): Displacement3;
+  begin
+    return Displacement3(
+      XValue := Self.XValue - Reference.XValue,
+      YValue := Self.YValue - Reference.YValue,
+      ZValue := Self.ZValue - Reference.ZValue
+    );
+  end function;
+
+  // Return `Self` translated by displacement `Offset`.
+  public function Translate(Self: Position3; Offset: Displacement3): Position3;
+  begin
+    return Position3(
+      XValue := Self.XValue + Offset.XValue,
+      YValue := Self.YValue + Offset.YValue,
+      ZValue := Self.ZValue + Offset.ZValue
+    );
+  end function;
+
+  // Return the nonnegative Euclidean distance between `Self` and `Other`.
+  public function DistanceTo(Self: Position3; Other: Position3): Units.Length;
+  ensures (Distance: Units.Length): Distance.ToMeters() >= 0.0;
+  begin
+    return Units.Length.FromMeters(
+      LinearVec.Norm3(
+        Other.XValue - Self.XValue,
+        Other.YValue - Self.YValue,
+        Other.ZValue - Self.ZValue
+      )
+    );
+  end function;
+
+  // Return `Self` rotated around the frame origin by `Rotation`.
+  public function RotateAroundOrigin(Self: Position3; Rotation: Rotation3): Position3;
+  begin
+    return Rotation.ApplyPosition(Self);
+  end function;
+end record;
+
+// 3D free displacement vector stored canonically in meters.
+public type Displacement3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D displacement `(0 m, 0 m, 0 m)`.
+  public static function Zero(): Displacement3;
+  ensures (Result: Displacement3): (Result.X().ToMeters() = 0.0)
+    and (Result.Y().ToMeters() = 0.0)
+    and (Result.Z().ToMeters() = 0.0);
+  begin
+    return Displacement3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D displacement directly from canonical meter components `(X, Y, Z)`.
+  public static function FromMeters(X: float64; Y: float64; Z: float64): Displacement3;
+  begin
+    return Displacement3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D displacement from typed length components `(X, Y, Z)`.
+  public static function FromLengths(
+    X: Units.Length;
+    Y: Units.Length;
+    Z: Units.Length
+  ): Displacement3;
+  begin
+    return Displacement3(XValue := X.ToMeters(), YValue := Y.ToMeters(), ZValue := Z.ToMeters());
+  end function;
+
+  // Construct a 3D displacement from canonical meter components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Displacement3;
+  begin
+    return Displacement3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X component of `Self` as a `Units.Length`.
+  public function X(Self: Displacement3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a `Units.Length`.
+  public function Y(Self: Displacement3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.YValue);
+  end function;
+
+  // Return the Z component of `Self` as a `Units.Length`.
+  public function Z(Self: Displacement3): Units.Length;
+  begin
+    return Units.Length.FromMeters(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical meter components.
+  public function ToVector(Self: Displacement3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the component-wise sum of `Self` and `Other`.
+  public function Add(Self: Displacement3; Other: Displacement3): Displacement3;
+  begin
+    return Displacement3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Displacement3; Other: Displacement3): Displacement3;
+  begin
+    return Displacement3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated displacement `-Self`.
+  public function Negate(Self: Displacement3): Displacement3;
+  begin
+    return Displacement3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Displacement3; Factor: float64): Displacement3;
+  begin
+    return Displacement3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean length of `Self`.
+  public function Magnitude(Self: Displacement3): Units.Length;
+  ensures (Length: Units.Length): Length.ToMeters() >= 0.0;
+  begin
+    return Units.Length.FromMeters(LinearVec.Norm3(Self.XValue, Self.YValue, Self.ZValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` if `Self` is zero.
+  public function Direction(Self: Displacement3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return `Self` rotated by `Rotation`.
+  public function Rotate(Self: Displacement3; Rotation: Rotation3): Displacement3;
+  begin
+    return Rotation.ApplyDisplacement(Self);
+  end function;
+end record;
+
+// 3D velocity vector stored canonically in meters per second.
+public type Velocity3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D velocity `(0 m/s, 0 m/s, 0 m/s)`.
+  public static function Zero(): Velocity3;
+  ensures (Result: Velocity3): (Result.X().ToMetersPerSecond() = 0.0)
+    and (Result.Y().ToMetersPerSecond() = 0.0)
+    and (Result.Z().ToMetersPerSecond() = 0.0);
+  begin
+    return Velocity3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D velocity directly from canonical `m/s` components `(X, Y, Z)`.
+  public static function FromMetersPerSecond(X: float64; Y: float64; Z: float64): Velocity3;
+  begin
+    return Velocity3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D velocity from typed speed components `(X, Y, Z)`.
+  public static function FromSpeeds(X: Units.Speed; Y: Units.Speed; Z: Units.Speed): Velocity3;
+  begin
+    return Velocity3(
+      XValue := X.ToMetersPerSecond(),
+      YValue := Y.ToMetersPerSecond(),
+      ZValue := Z.ToMetersPerSecond()
+    );
+  end function;
+
+  // Construct a 3D velocity from canonical `m/s` components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Velocity3;
+  begin
+    return Velocity3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X component of `Self` as a `Units.Speed`.
+  public function X(Self: Velocity3): Units.Speed;
+  begin
+    return Units.Speed.FromMetersPerSecond(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a `Units.Speed`.
+  public function Y(Self: Velocity3): Units.Speed;
+  begin
+    return Units.Speed.FromMetersPerSecond(Self.YValue);
+  end function;
+
+  // Return the Z component of `Self` as a `Units.Speed`.
+  public function Z(Self: Velocity3): Units.Speed;
+  begin
+    return Units.Speed.FromMetersPerSecond(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical `m/s` components.
+  public function ToVector(Self: Velocity3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the component-wise sum of `Self` and `Other`.
+  public function Add(Self: Velocity3; Other: Velocity3): Velocity3;
+  begin
+    return Velocity3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Velocity3; Other: Velocity3): Velocity3;
+  begin
+    return Velocity3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated velocity `-Self`.
+  public function Negate(Self: Velocity3): Velocity3;
+  begin
+    return Velocity3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Velocity3; Factor: float64): Velocity3;
+  begin
+    return Velocity3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean speed magnitude of `Self`.
+  public function Speed(Self: Velocity3): Units.Speed;
+  ensures (Magnitude: Units.Speed): Magnitude.ToMetersPerSecond() >= 0.0;
+  begin
+    return Units.Speed.FromMetersPerSecond(LinearVec.Norm3(Self.XValue, Self.YValue, Self.ZValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` if `Self` is zero.
+  public function Direction(Self: Velocity3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return `Self` rotated by `Rotation`.
+  public function Rotate(Self: Velocity3; Rotation: Rotation3): Velocity3;
+  begin
+    return Rotation.ApplyVelocity(Self);
+  end function;
+end record;
+
+// 3D acceleration vector stored canonically in meters per second squared.
+public type Acceleration3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D acceleration `(0 m/s², 0 m/s², 0 m/s²)`.
+  public static function Zero(): Acceleration3;
+  ensures (Result: Acceleration3): (Result.X().ToMetersPerSecondSquared() = 0.0)
+    and (Result.Y().ToMetersPerSecondSquared() = 0.0)
+    and (Result.Z().ToMetersPerSecondSquared() = 0.0);
+  begin
+    return Acceleration3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D acceleration directly from canonical `m/s²` components `(X, Y, Z)`.
+  public static function FromMetersPerSecondSquared(
+    X: float64;
+    Y: float64;
+    Z: float64
+  ): Acceleration3;
+  begin
+    return Acceleration3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D acceleration from typed acceleration components `(X, Y, Z)`.
+  public static function FromAccelerations(
+    X: Units.Acceleration;
+    Y: Units.Acceleration;
+    Z: Units.Acceleration
+  ): Acceleration3;
+  begin
+    return Acceleration3(
+      XValue := X.ToMetersPerSecondSquared(),
+      YValue := Y.ToMetersPerSecondSquared(),
+      ZValue := Z.ToMetersPerSecondSquared()
+    );
+  end function;
+
+  // Construct a 3D acceleration from canonical `m/s²` components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Acceleration3;
+  begin
+    return Acceleration3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X component of `Self` as a `Units.Acceleration`.
+  public function X(Self: Acceleration3): Units.Acceleration;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a `Units.Acceleration`.
+  public function Y(Self: Acceleration3): Units.Acceleration;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Self.YValue);
+  end function;
+
+  // Return the Z component of `Self` as a `Units.Acceleration`.
+  public function Z(Self: Acceleration3): Units.Acceleration;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical `m/s²` components.
+  public function ToVector(Self: Acceleration3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the component-wise sum of `Self` and `Other`.
+  public function Add(Self: Acceleration3; Other: Acceleration3): Acceleration3;
+  begin
+    return Acceleration3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Acceleration3; Other: Acceleration3): Acceleration3;
+  begin
+    return Acceleration3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated acceleration `-Self`.
+  public function Negate(Self: Acceleration3): Acceleration3;
+  begin
+    return Acceleration3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Acceleration3; Factor: float64): Acceleration3;
+  begin
+    return Acceleration3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Acceleration3): Units.Acceleration;
+  ensures (Result: Units.Acceleration): Result.ToMetersPerSecondSquared() >= 0.0;
+  begin
+    return Units.Acceleration.FromMetersPerSecondSquared(
+      LinearVec.Norm3(Self.XValue, Self.YValue, Self.ZValue)
+    );
+  end function;
+
+  // Return the unit direction of `Self`, or `None` if `Self` is zero.
+  public function Direction(Self: Acceleration3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return `Self` rotated by `Rotation`.
+  public function Rotate(Self: Acceleration3; Rotation: Rotation3): Acceleration3;
+  begin
+    return Rotation.ApplyAcceleration(Self);
+  end function;
+end record;
+
+// 3D force vector stored canonically in newtons.
+public type Force3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D force `(0 N, 0 N, 0 N)`.
+  public static function Zero(): Force3;
+  ensures (Result: Force3): (Result.X().ToNewtons() = 0.0)
+    and (Result.Y().ToNewtons() = 0.0)
+    and (Result.Z().ToNewtons() = 0.0);
+  begin
+    return Force3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D force directly from canonical newton components `(X, Y, Z)`.
+  public static function FromNewtons(X: float64; Y: float64; Z: float64): Force3;
+  begin
+    return Force3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D force from typed force components `(X, Y, Z)`.
+  public static function FromForces(X: Units.Force; Y: Units.Force; Z: Units.Force): Force3;
+  begin
+    return Force3(XValue := X.ToNewtons(), YValue := Y.ToNewtons(), ZValue := Z.ToNewtons());
+  end function;
+
+  // Construct a 3D force from canonical newton components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Force3;
+  begin
+    return Force3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X component of `Self` as a `Units.Force`.
+  public function X(Self: Force3): Units.Force;
+  begin
+    return Units.Force.FromNewtons(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a `Units.Force`.
+  public function Y(Self: Force3): Units.Force;
+  begin
+    return Units.Force.FromNewtons(Self.YValue);
+  end function;
+
+  // Return the Z component of `Self` as a `Units.Force`.
+  public function Z(Self: Force3): Units.Force;
+  begin
+    return Units.Force.FromNewtons(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical newton components.
+  public function ToVector(Self: Force3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the component-wise sum of `Self` and `Other`.
+  public function Add(Self: Force3; Other: Force3): Force3;
+  begin
+    return Force3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Force3; Other: Force3): Force3;
+  begin
+    return Force3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated force `-Self`.
+  public function Negate(Self: Force3): Force3;
+  begin
+    return Force3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Force3; Factor: float64): Force3;
+  begin
+    return Force3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Force3): Units.Force;
+  ensures (Result: Units.Force): Result.ToNewtons() >= 0.0;
+  begin
+    return Units.Force.FromNewtons(LinearVec.Norm3(Self.XValue, Self.YValue, Self.ZValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` if `Self` is zero.
+  public function Direction(Self: Force3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return `Self` rotated by `Rotation`.
+  public function Rotate(Self: Force3; Rotation: Rotation3): Force3;
+  begin
+    return Rotation.ApplyForce(Self);
+  end function;
+end record;
+
+// 3D torque vector stored canonically in newton-meters, distinct from `Units.Energy`.
+public type Torque3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D torque `(0 N·m, 0 N·m, 0 N·m)`.
+  public static function Zero(): Torque3;
+  ensures (Result: Torque3): (Result.X().ToNewtonMeters() = 0.0)
+    and (Result.Y().ToNewtonMeters() = 0.0)
+    and (Result.Z().ToNewtonMeters() = 0.0);
+  begin
+    return Torque3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D torque directly from canonical newton-meter components `(X, Y, Z)`.
+  public static function FromNewtonMeters(X: float64; Y: float64; Z: float64): Torque3;
+  begin
+    return Torque3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Construct a 3D torque from typed torque components `(X, Y, Z)`.
+  public static function FromTorques(X: Units.Torque; Y: Units.Torque; Z: Units.Torque): Torque3;
+  begin
+    return Torque3(
+      XValue := X.ToNewtonMeters(),
+      YValue := Y.ToNewtonMeters(),
+      ZValue := Z.ToNewtonMeters()
+    );
+  end function;
+
+  // Construct a 3D torque from canonical newton-meter components in `Raw`.
+  public static function FromVector(Raw: Linear.Vector3): Torque3;
+  begin
+    return Torque3(XValue := Raw.X, YValue := Raw.Y, ZValue := Raw.Z);
+  end function;
+
+  // Return the X component of `Self` as a `Units.Torque`.
+  public function X(Self: Torque3): Units.Torque;
+  begin
+    return Units.Torque.FromNewtonMeters(Self.XValue);
+  end function;
+
+  // Return the Y component of `Self` as a `Units.Torque`.
+  public function Y(Self: Torque3): Units.Torque;
+  begin
+    return Units.Torque.FromNewtonMeters(Self.YValue);
+  end function;
+
+  // Return the Z component of `Self` as a `Units.Torque`.
+  public function Z(Self: Torque3): Units.Torque;
+  begin
+    return Units.Torque.FromNewtonMeters(Self.ZValue);
+  end function;
+
+  // Convert `Self` to a `Linear.Vector3` of canonical newton-meter components.
+  public function ToVector(Self: Torque3): Linear.Vector3;
+  begin
+    return Linear.Vec3(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return the component-wise sum of `Self` and `Other`.
+  public function Add(Self: Torque3; Other: Torque3): Torque3;
+  begin
+    return Torque3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference `Self - Other`.
+  public function Subtract(Self: Torque3; Other: Torque3): Torque3;
+  begin
+    return Torque3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated torque `-Self`.
+  public function Negate(Self: Torque3): Torque3;
+  begin
+    return Torque3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return `Self` multiplied by dimensionless scalar `Factor`.
+  public function Scale(Self: Torque3; Factor: float64): Torque3;
+  begin
+    return Torque3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of `Self`.
+  public function Magnitude(Self: Torque3): Units.Torque;
+  ensures (Result: Units.Torque): Result.ToNewtonMeters() >= 0.0;
+  begin
+    return Units.Torque.FromNewtonMeters(LinearVec.Norm3(Self.XValue, Self.YValue, Self.ZValue));
+  end function;
+
+  // Return the unit direction of `Self`, or `None` if `Self` is zero.
+  public function Direction(Self: Torque3): option of Direction3;
+  begin
+    return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
+  end function;
+
+  // Return `Self` rotated by `Rotation`.
+  public function Rotate(Self: Torque3; Rotation: Rotation3): Torque3;
+  begin
+    return Rotation.ApplyTorque(Self);
+  end function;
+end record;
+
+// 3D rigid frame transform combining a unit rotation and an origin translation in meters.
+// Translation applies only to `Position3`; free vectors and directions receive rotation only.
+public type FrameTransform3 = record
+  OffsetX: float64;
+  OffsetY: float64;
+  OffsetZ: float64;
+  QX: float64;
+  QY: float64;
+  QZ: float64;
+  QW: float64;
+
+  // Return the identity 3D rigid frame transform with zero offset and identity rotation.
+  public static function Identity(): FrameTransform3;
+  ensures (Result: FrameTransform3): (Result.OriginOffset().X().ToMeters() = 0.0)
+    and (Result.OriginOffset().Y().ToMeters() = 0.0)
+    and (Result.OriginOffset().Z().ToMeters() = 0.0);
+  begin
+    return FrameTransform3(
+      OffsetX := 0.0,
+      OffsetY := 0.0,
+      OffsetZ := 0.0,
+      QX := 0.0,
+      QY := 0.0,
+      QZ := 0.0,
+      QW := 1.0
+    );
+  end function;
+
+  // Construct a pure translation frame transform shifted by `Offset`.
+  public static function Translation(Offset: Displacement3): FrameTransform3;
+  begin
+    return FrameTransform3(
+      OffsetX := Offset.XValue,
+      OffsetY := Offset.YValue,
+      OffsetZ := Offset.ZValue,
+      QX := 0.0,
+      QY := 0.0,
+      QZ := 0.0,
+      QW := 1.0
+    );
+  end function;
+
+  // Construct a pure rotation frame transform with orientation `Orientation`.
+  public static function Rotation(Orientation: Rotation3): FrameTransform3;
+  begin
+    return FrameTransform3(
+      OffsetX := 0.0,
+      OffsetY := 0.0,
+      OffsetZ := 0.0,
+      QX := Orientation.QX,
+      QY := Orientation.QY,
+      QZ := Orientation.QZ,
+      QW := Orientation.QW
+    );
+  end function;
+
+  // Construct a rigid frame transform that rotates by `Orientation` then translates by `OriginOffset`.
+  public static function Create(
+    OriginOffset: Displacement3;
+    Orientation: Rotation3
+  ): FrameTransform3;
+  begin
+    return FrameTransform3(
+      OffsetX := OriginOffset.XValue,
+      OffsetY := OriginOffset.YValue,
+      OffsetZ := OriginOffset.ZValue,
+      QX := Orientation.QX,
+      QY := Orientation.QY,
+      QZ := Orientation.QZ,
+      QW := Orientation.QW
+    );
+  end function;
+
+  // Compose `Left` and `Right` so `Right` applies before `Left`.
+  public static function Compose(Left: FrameTransform3; Right: FrameTransform3): FrameTransform3;
+  begin
+    const CX: float64 := Left.QW * Right.QX + Left.QX * Right.QW + Left.QY * Right.QZ -
+      Left.QZ * Right.QY;
+    const CY: float64 := Left.QW * Right.QY - Left.QX * Right.QZ + Left.QY * Right.QW +
+      Left.QZ * Right.QX;
+    const CZ: float64 := Left.QW * Right.QZ + Left.QX * Right.QY - Left.QY * Right.QX +
+      Left.QZ * Right.QW;
+    const CW: float64 := Left.QW * Right.QW - Left.QX * Right.QX - Left.QY * Right.QY -
+      Left.QZ * Right.QZ;
+    const MaxComp: float64 := LinearVec.MaxAbs4(CX, CY, CZ, CW);
+    const SX: float64 := CX / MaxComp;
+    const SY: float64 := CY / MaxComp;
+    const SZ: float64 := CZ / MaxComp;
+    const SW: float64 := CW / MaxComp;
+    const Len: float64 := Math.Sqrt(SX * SX + SY * SY + SZ * SZ + SW * SW);
+
+    const TX: float64 := (Left.QY * Right.OffsetZ - Left.QZ * Right.OffsetY) * 2.0;
+    const TY: float64 := (Left.QZ * Right.OffsetX - Left.QX * Right.OffsetZ) * 2.0;
+    const TZ: float64 := (Left.QX * Right.OffsetY - Left.QY * Right.OffsetX) * 2.0;
+    const RX: float64 := Right.OffsetX + (TX * Left.QW + (Left.QY * TZ - Left.QZ * TY));
+    const RY: float64 := Right.OffsetY + (TY * Left.QW + (Left.QZ * TX - Left.QX * TZ));
+    const RZ: float64 := Right.OffsetZ + (TZ * Left.QW + (Left.QX * TY - Left.QY * TX));
+
+    return FrameTransform3(
+      OffsetX := Left.OffsetX + RX,
+      OffsetY := Left.OffsetY + RY,
+      OffsetZ := Left.OffsetZ + RZ,
+      QX := SX / Len,
+      QY := SY / Len,
+      QZ := SZ / Len,
+      QW := SW / Len
+    );
+  end function;
+
+  // Return the origin translation offset of `Self`.
+  public function OriginOffset(Self: FrameTransform3): Displacement3;
+  begin
+    return Displacement3(XValue := Self.OffsetX, YValue := Self.OffsetY, ZValue := Self.OffsetZ);
+  end function;
+
+  // Return the rotation orientation of `Self`.
+  public function Orientation(Self: FrameTransform3): Rotation3;
+  begin
+    return Rotation3(QX := Self.QX, QY := Self.QY, QZ := Self.QZ, QW := Self.QW);
+  end function;
+
+  // Return the inverse rigid frame transform of `Self`.
+  public function Inverse(Self: FrameTransform3): FrameTransform3;
+  begin
+    const IQX: float64 := -Self.QX;
+    const IQY: float64 := -Self.QY;
+    const IQZ: float64 := -Self.QZ;
+    const IQW: float64 := Self.QW;
+    const TX: float64 := (IQY * Self.OffsetZ - IQZ * Self.OffsetY) * 2.0;
+    const TY: float64 := (IQZ * Self.OffsetX - IQX * Self.OffsetZ) * 2.0;
+    const TZ: float64 := (IQX * Self.OffsetY - IQY * Self.OffsetX) * 2.0;
+    const RX: float64 := Self.OffsetX + (TX * IQW + (IQY * TZ - IQZ * TY));
+    const RY: float64 := Self.OffsetY + (TY * IQW + (IQZ * TX - IQX * TZ));
+    const RZ: float64 := Self.OffsetZ + (TZ * IQW + (IQX * TY - IQY * TX));
+    return FrameTransform3(
+      OffsetX := -RX,
+      OffsetY := -RY,
+      OffsetZ := -RZ,
+      QX := IQX,
+      QY := IQY,
+      QZ := IQZ,
+      QW := IQW
+    );
+  end function;
+
+  // Convert `Self` to a 4x4 homogeneous transform matrix matching `ApplyPosition` and free-vector rotation.
+  public function ToMatrix4(Self: FrameTransform3): Linear.Matrix4;
+  begin
+    const XX: float64 := Self.QX * Self.QX;
+    const YY: float64 := Self.QY * Self.QY;
+    const ZZ: float64 := Self.QZ * Self.QZ;
+    const XY: float64 := Self.QX * Self.QY;
+    const XZ: float64 := Self.QX * Self.QZ;
+    const YZ: float64 := Self.QY * Self.QZ;
+    const WX: float64 := Self.QW * Self.QX;
+    const WY: float64 := Self.QW * Self.QY;
+    const WZ: float64 := Self.QW * Self.QZ;
+    return Linear.Matrix4(
+      M00 := 1.0 - 2.0 * (YY + ZZ), M01 := 2.0 * (XY - WZ), M02 := 2.0 * (XZ + WY),
+      M03 := Self.OffsetX,
+      M10 := 2.0 * (XY + WZ), M11 := 1.0 - 2.0 * (XX + ZZ), M12 := 2.0 * (YZ - WX),
+      M13 := Self.OffsetY,
+      M20 := 2.0 * (XZ - WY), M21 := 2.0 * (YZ + WX), M22 := 1.0 - 2.0 * (XX + YY),
+      M23 := Self.OffsetZ,
+      M30 := 0.0, M31 := 0.0, M32 := 0.0, M33 := 1.0
+    );
+  end function;
+
+  // Transform affine position `Point` by rotating with `Self` then translating by `OriginOffset`.
+  public function ApplyPosition(Self: FrameTransform3; Point: Position3): Position3;
+  begin
+    const TX: float64 := (Self.QY * Point.ZValue - Self.QZ * Point.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Point.XValue - Self.QX * Point.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Point.YValue - Self.QY * Point.XValue) * 2.0;
+    const RX: float64 := Point.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Point.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Point.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Position3(
+      XValue := RX + Self.OffsetX,
+      YValue := RY + Self.OffsetY,
+      ZValue := RZ + Self.OffsetZ
+    );
+  end function;
+
+  // Transform free displacement `Value` by applying only the rotation of `Self`.
+  public function ApplyDisplacement(Self: FrameTransform3; Value: Displacement3): Displacement3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Displacement3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Transform free velocity `Value` by applying only the rotation of `Self`.
+  public function ApplyVelocity(Self: FrameTransform3; Value: Velocity3): Velocity3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Velocity3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Transform free acceleration `Value` by applying only the rotation of `Self`.
+  public function ApplyAcceleration(Self: FrameTransform3; Value: Acceleration3): Acceleration3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Acceleration3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Transform free force `Value` by applying only the rotation of `Self`.
+  public function ApplyForce(Self: FrameTransform3; Value: Force3): Force3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Force3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Transform free torque `Value` by applying only the rotation of `Self`.
+  public function ApplyTorque(Self: FrameTransform3; Value: Torque3): Torque3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return Torque3(XValue := RX, YValue := RY, ZValue := RZ);
+  end function;
+
+  // Transform unit direction `Value` by applying only the rotation of `Self`.
+  public function ApplyDirection(Self: FrameTransform3; Value: Direction3): Direction3;
+  begin
+    const TX: float64 := (Self.QY * Value.ZValue - Self.QZ * Value.YValue) * 2.0;
+    const TY: float64 := (Self.QZ * Value.XValue - Self.QX * Value.ZValue) * 2.0;
+    const TZ: float64 := (Self.QX * Value.YValue - Self.QY * Value.XValue) * 2.0;
+    const RX: float64 := Value.XValue + (TX * Self.QW + (Self.QY * TZ - Self.QZ * TY));
+    const RY: float64 := Value.YValue + (TY * Self.QW + (Self.QZ * TX - Self.QX * TZ));
+    const RZ: float64 := Value.ZValue + (TZ * Self.QW + (Self.QX * TY - Self.QY * TX));
+    return NormalizedDirection3(RX, RY, RZ);
+  end function;
+end record;
+
+// Return the 3D displacement from `Reference` to `Target` (`Target - Reference`).
+public function DisplacementBetween3(Target: Position3; Reference: Position3): Displacement3;
+begin
+  return Displacement3(
+    XValue := Target.XValue - Reference.XValue,
+    YValue := Target.YValue - Reference.YValue,
+    ZValue := Target.ZValue - Reference.ZValue
+  );
+end function;
+
+// Return `Point` translated by 3D displacement `Offset`.
+public function TranslatePosition3(Point: Position3; Offset: Displacement3): Position3;
+begin
+  return Position3(
+    XValue := Point.XValue + Offset.XValue,
+    YValue := Point.YValue + Offset.YValue,
+    ZValue := Point.ZValue + Offset.ZValue
+  );
+end function;
+
+// Compute 3D velocity from displacement `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is not positive, or `OutOfRange` on bounds failure.
+public function VelocityFromDisplacement3(
+  Delta: Displacement3;
+  Elapsed: Units.Duration
+): result of (Velocity3, Units.UnitError);
+begin
+  const VX: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
+  const VY: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
+  const VZ: float64 := try Scale.DivideByPositiveDuration(Delta.ZValue, Elapsed);
+  return Ok(Velocity3(XValue := VX, YValue := VY, ZValue := VZ));
+end function;
+
+// Compute 3D displacement traveled at velocity `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, or `OutOfRange` on bounds failure.
+public function DisplacementFromVelocity3(
+  Rate: Velocity3;
+  Elapsed: Units.Duration
+): result of (Displacement3, Units.UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(Units.UnitError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(Displacement3.Zero());
+  end if;
+
+  const DX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
+  const DY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
+  const DZ: float64 := try Scale.MultiplyByDuration(Rate.ZValue, Elapsed);
+  return Ok(Displacement3(XValue := DX, YValue := DY, ZValue := DZ));
+end function;
+
+// Compute 3D acceleration from velocity change `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is not positive, or `OutOfRange` on bounds failure.
+public function AccelerationFromVelocityChange3(
+  Delta: Velocity3;
+  Elapsed: Units.Duration
+): result of (Acceleration3, Units.UnitError);
+begin
+  const AX: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
+  const AY: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
+  const AZ: float64 := try Scale.DivideByPositiveDuration(Delta.ZValue, Elapsed);
+  return Ok(Acceleration3(XValue := AX, YValue := AY, ZValue := AZ));
+end function;
+
+// Compute 3D velocity change at acceleration `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, or `OutOfRange` on bounds failure.
+public function VelocityChangeFromAcceleration3(
+  Rate: Acceleration3;
+  Elapsed: Units.Duration
+): result of (Velocity3, Units.UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(Units.UnitError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(Velocity3.Zero());
+  end if;
+
+  const VX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
+  const VY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
+  const VZ: float64 := try Scale.MultiplyByDuration(Rate.ZValue, Elapsed);
+  return Ok(Velocity3(XValue := VX, YValue := VY, ZValue := VZ));
+end function;
+
+// Compute 3D force from mass `Matter` and acceleration `Rate`, or return `OutOfRange` on bounds failure.
+public function ForceFromMassAndAcceleration3(
+  Matter: Units.Mass;
+  Rate: Acceleration3
+): result of (Force3, Units.UnitError);
+begin
+  const Kilograms: float64 := Matter.ToKilograms();
+  const FX: float64 := try Scale.Product(Kilograms, Rate.XValue);
+  const FY: float64 := try Scale.Product(Kilograms, Rate.YValue);
+  const FZ: float64 := try Scale.Product(Kilograms, Rate.ZValue);
+  return Ok(Force3(XValue := FX, YValue := FY, ZValue := FZ));
+end function;
+
+// Compute mechanical work as the dot product of `Applied` force and `Delta` displacement in `float128`.
+// Exact cancellation returns `Ok(Units.Energy.Zero())`; returns `OutOfRange` on float64 bounds failure.
+public function Work3(
+  Applied: Force3;
+  Delta: Displacement3
+): result of (Units.Energy, Units.UnitError);
+begin
+  const Total: float128 := (cast Applied.XValue as float128) * (cast Delta.XValue as float128) +
+    (cast Applied.YValue as float128) * (cast Delta.YValue as float128) +
+    (cast Applied.ZValue as float128) * (cast Delta.ZValue as float128);
+  const Joules: float64 := try Scale.RoundSumToFloat64(Total);
+  return Ok(Units.Energy.FromJoules(Joules));
+end function;
+
+// Compute right-handed 3D torque `LeverArm x Applied` in `float128`, distinct from `Units.Energy`.
+// Exact cancellation yields `0.0` per component; returns `OutOfRange` on float64 bounds failure.
+public function Torque3FromLeverAndForce(
+  LeverArm: Displacement3;
+  Applied: Force3
+): result of (Torque3, Units.UnitError);
+begin
+  const RX: float128 := cast LeverArm.XValue as float128;
+  const RY: float128 := cast LeverArm.YValue as float128;
+  const RZ: float128 := cast LeverArm.ZValue as float128;
+  const FX: float128 := cast Applied.XValue as float128;
+  const FY: float128 := cast Applied.YValue as float128;
+  const FZ: float128 := cast Applied.ZValue as float128;
+
+  const TX: float64 := try Scale.RoundSumToFloat64(RY * FZ - RZ * FY);
+  const TY: float64 := try Scale.RoundSumToFloat64(RZ * FX - RX * FZ);
+  const TZ: float64 := try Scale.RoundSumToFloat64(RX * FY - RY * FX);
+  return Ok(Torque3(XValue := TX, YValue := TY, ZValue := TZ));
+end function;
+
+end unit;
+

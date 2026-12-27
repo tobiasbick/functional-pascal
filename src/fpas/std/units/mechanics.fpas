@@ -1,0 +1,1037 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Std.Units.Mechanics;
+
+uses Std.Math as Math;
+uses Std.Time as Time;
+uses Std.Units.Base as Base;
+uses Std.Units.Geometry as Geometry;
+uses Std.Units.Motion as Motion;
+uses Std.Units.Scale as Scale;
+
+// Supported units of mass density.
+public type DensityUnit = enum
+  // Canonical SI kilograms per cubic meter (`kg/m^3`).
+  KilogramsPerCubicMeter;
+  // Grams per cubic centimeter (`g/cm^3`), equal to 1000 kilograms per cubic meter.
+  GramsPerCubicCentimeter;
+  // Grams per liter (`g/L`), equal to 1 kilogram per cubic meter.
+  GramsPerLiter;
+end enum;
+
+// Supported units of force.
+public type ForceUnit = enum
+  // Millinewton (`mN`), equal to 1/1000 newton.
+  Millinewton;
+  // Canonical SI newton (`N`).
+  Newton;
+  // Kilonewton (`kN`), equal to 1000 newtons.
+  Kilonewton;
+end enum;
+
+// Supported units of pressure.
+public type PressureUnit = enum
+  // Canonical SI pascal (`Pa`).
+  Pascal;
+  // Kilopascal (`kPa`), equal to 1000 pascals.
+  Kilopascal;
+  // Megapascal (`MPa`), equal to 1000000 pascals.
+  Megapascal;
+  // Bar (`bar`), equal to 100000 pascals.
+  Bar;
+  // Standard atmosphere (`atm`), equal to 101325 pascals.
+  StandardAtmosphere;
+end enum;
+
+// Supported units of energy and work.
+public type EnergyUnit = enum
+  // Millijoule (`mJ`), equal to 1/1000 joule.
+  Millijoule;
+  // Canonical SI joule (`J`).
+  Joule;
+  // Kilojoule (`kJ`), equal to 1000 joules.
+  Kilojoule;
+  // Megajoule (`MJ`), equal to 1000000 joules.
+  Megajoule;
+  // Watt-hour (`Wh`), equal to 3600 joules.
+  WattHour;
+  // Kilowatt-hour (`kWh`), equal to 3600000 joules.
+  KilowattHour;
+end enum;
+
+// Supported units of torque.
+public type TorqueUnit = enum
+  // Canonical SI newton-meter (`N*m`).
+  NewtonMeter;
+end enum;
+
+// Supported units of power.
+public type PowerUnit = enum
+  // Milliwatt (`mW`), equal to 1/1000 watt.
+  Milliwatt;
+  // Canonical SI watt (`W`).
+  Watt;
+  // Kilowatt (`kW`), equal to 1000 watts.
+  Kilowatt;
+  // Megawatt (`MW`), equal to 1000000 watts.
+  Megawatt;
+end enum;
+
+function DensityFactor(Unit: DensityUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when DensityUnit.KilogramsPerCubicMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when DensityUnit.GramsPerCubicCentimeter: Scale.RationalFactor(
+      Numerator := 1000,
+      Denominator := 1
+    );
+    when DensityUnit.GramsPerLiter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+  end case;
+end function;
+
+function ForceFactor(Unit: ForceUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when ForceUnit.Millinewton: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when ForceUnit.Newton: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when ForceUnit.Kilonewton: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+  end case;
+end function;
+
+function PressureFactor(Unit: PressureUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when PressureUnit.Pascal: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when PressureUnit.Kilopascal: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when PressureUnit.Megapascal: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+    when PressureUnit.Bar: Scale.RationalFactor(Numerator := 100000, Denominator := 1);
+    when PressureUnit.StandardAtmosphere: Scale.RationalFactor(
+      Numerator := 101325,
+      Denominator := 1
+    );
+  end case;
+end function;
+
+function EnergyFactor(Unit: EnergyUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when EnergyUnit.Millijoule: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when EnergyUnit.Joule: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when EnergyUnit.Kilojoule: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when EnergyUnit.Megajoule: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+    when EnergyUnit.WattHour: Scale.RationalFactor(Numerator := 3600, Denominator := 1);
+    when EnergyUnit.KilowattHour: Scale.RationalFactor(Numerator := 3600000, Denominator := 1);
+  end case;
+end function;
+
+function TorqueFactor(Unit: TorqueUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when TorqueUnit.NewtonMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+  end case;
+end function;
+
+function PowerFactor(Unit: PowerUnit): Scale.RationalFactor;
+begin
+  return case Unit of
+    when PowerUnit.Milliwatt: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when PowerUnit.Watt: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when PowerUnit.Kilowatt: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when PowerUnit.Megawatt: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+  end case;
+end function;
+
+// Nonnegative mass density stored canonically in kilograms per cubic meter.
+public type Density = record
+  KilogramsPerCubicMeterValue: float64;
+
+  // Return a zero density.
+  public static function Zero(): Density;
+  ensures (Result: Density): Result.ToKilogramsPerCubicMeter() = 0.0;
+  begin
+    return Density(KilogramsPerCubicMeterValue := 0.0);
+  end function;
+
+  // Construct a density from nonnegative KilogramsPerCubicMeter. Normalizes negative zero to positive zero.
+  public static function FromKilogramsPerCubicMeter(KilogramsPerCubicMeter: float64): Density;
+  requires KilogramsPerCubicMeter >= 0.0;
+  ensures (Result: Density): Result.ToKilogramsPerCubicMeter() >= 0.0;
+  begin
+    return Density(
+      KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(KilogramsPerCubicMeter)
+    );
+  end function;
+
+  // Construct a density from KilogramsPerCubicMeter, or return NegativeValue when negative.
+  public static function TryFromKilogramsPerCubicMeter(
+    KilogramsPerCubicMeter: float64
+  ): result of (Density, Scale.UnitError);
+  begin
+    if KilogramsPerCubicMeter < 0.0 then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(
+      Density(KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(KilogramsPerCubicMeter))
+    );
+  end function;
+
+  // Construct a density from Value expressed in Unit, or return NegativeValue / OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: DensityUnit
+  ): result of (Density, Scale.UnitError);
+  begin
+    if Value < 0.0 then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    if Value = 0.0 then
+      return Ok(Density(KilogramsPerCubicMeterValue := 0.0));
+    end if;
+
+    const Factor: Scale.RationalFactor := DensityFactor(Unit);
+    const KilogramsPerCubicMeter: float64 := try Scale.ScaleRational(
+      Value,
+      Factor.Numerator,
+      Factor.Denominator
+    );
+    return Ok(
+      Density(KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(KilogramsPerCubicMeter))
+    );
+  end function;
+
+  // Construct a density from GramsPerCubicCentimeter, or return NegativeValue / OutOfRange.
+  public static function FromGramsPerCubicCentimeter(
+    GramsPerCubicCentimeter: float64
+  ): result of (Density, Scale.UnitError);
+  begin
+    return Density.FromUnit(GramsPerCubicCentimeter, DensityUnit.GramsPerCubicCentimeter);
+  end function;
+
+  // Construct a density from GramsPerLiter, or return NegativeValue / OutOfRange.
+  public static function FromGramsPerLiter(
+    GramsPerLiter: float64
+  ): result of (Density, Scale.UnitError);
+  begin
+    return Density.FromUnit(GramsPerLiter, DensityUnit.GramsPerLiter);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Density; Right: Density): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.KilogramsPerCubicMeterValue, Right.KilogramsPerCubicMeterValue);
+  end function;
+
+  // Return the canonical nonnegative density value of Self in kilograms per cubic meter.
+  public function ToKilogramsPerCubicMeter(Self: Density): float64;
+  ensures (KilogramsPerCubicMeter: float64): KilogramsPerCubicMeter >= 0.0;
+  begin
+    return Self.KilogramsPerCubicMeterValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Density; Unit: DensityUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := DensityFactor(Unit);
+    return Scale.ScaleRational(
+      Self.KilogramsPerCubicMeterValue,
+      Factor.Denominator,
+      Factor.Numerator
+    );
+  end function;
+
+  // Convert Self into grams per cubic centimeter, or return OutOfRange.
+  public function ToGramsPerCubicCentimeter(Self: Density): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(DensityUnit.GramsPerCubicCentimeter);
+  end function;
+
+  // Convert Self into grams per liter, or return OutOfRange.
+  public function ToGramsPerLiter(Self: Density): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(DensityUnit.GramsPerLiter);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Density; Other: Density): Density;
+  ensures (Total: Density): Total.ToKilogramsPerCubicMeter() >= 0.0;
+  begin
+    return Density(
+      KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(
+        Self.KilogramsPerCubicMeterValue + Other.KilogramsPerCubicMeterValue
+      )
+    );
+  end function;
+
+  // Return Self minus Other, or NegativeValue if Other exceeds Self.
+  public function TrySubtract(Self: Density; Other: Density): result of (Density, Scale.UnitError);
+  begin
+    if Other.KilogramsPerCubicMeterValue > Self.KilogramsPerCubicMeterValue then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(
+      Density(
+        KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(
+          Self.KilogramsPerCubicMeterValue - Other.KilogramsPerCubicMeterValue
+        )
+      )
+    );
+  end function;
+
+  // Return Self multiplied by nonnegative scalar Factor.
+  public function Scale(Self: Density; Factor: float64): Density;
+  requires Factor >= 0.0;
+  ensures (Scaled: Density): Scaled.ToKilogramsPerCubicMeter() >= 0.0;
+  begin
+    return Density(
+      KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(
+        Self.KilogramsPerCubicMeterValue * Factor
+      )
+    );
+  end function;
+
+  // Return Self multiplied by scalar Factor, or NegativeValue if Factor is negative.
+  public function TryScale(Self: Density; Factor: float64): result of (Density, Scale.UnitError);
+  begin
+    if Factor < 0.0 then
+      return Error(Scale.UnitError.NegativeValue);
+    end if;
+
+    return Ok(Self.Scale(Factor));
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Density; Divisor: Density): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.KilogramsPerCubicMeterValue, Divisor.KilogramsPerCubicMeterValue);
+  end function;
+end record;
+
+// Signed physical force stored canonically in newtons.
+public type Force = record
+  NewtonsValue: float64;
+
+  // Return a zero force.
+  public static function Zero(): Force;
+  ensures (Result: Force): Result.ToNewtons() = 0.0;
+  begin
+    return Force(NewtonsValue := 0.0);
+  end function;
+
+  // Construct a force directly from Newtons without rescaling. Preserves signed zero.
+  public static function FromNewtons(Newtons: float64): Force;
+  begin
+    return Force(NewtonsValue := Newtons);
+  end function;
+
+  // Construct a force from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: ForceUnit
+  ): result of (Force, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := ForceFactor(Unit);
+    const Newtons: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+    return Ok(Force(NewtonsValue := Newtons));
+  end function;
+
+  // Construct a force from Millinewtons, or return OutOfRange.
+  public static function FromMillinewtons(
+    Millinewtons: float64
+  ): result of (Force, Scale.UnitError);
+  begin
+    return Force.FromUnit(Millinewtons, ForceUnit.Millinewton);
+  end function;
+
+  // Construct a force from Kilonewtons, or return OutOfRange.
+  public static function FromKilonewtons(Kilonewtons: float64): result of (Force, Scale.UnitError);
+  begin
+    return Force.FromUnit(Kilonewtons, ForceUnit.Kilonewton);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Force; Right: Force): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.NewtonsValue, Right.NewtonsValue);
+  end function;
+
+  // Return the canonical force value of Self in newtons.
+  public function ToNewtons(Self: Force): float64;
+  begin
+    return Self.NewtonsValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Force; Unit: ForceUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := ForceFactor(Unit);
+    return Scale.ScaleRational(Self.NewtonsValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into millinewtons, or return OutOfRange.
+  public function ToMillinewtons(Self: Force): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(ForceUnit.Millinewton);
+  end function;
+
+  // Convert Self into kilonewtons, or return OutOfRange.
+  public function ToKilonewtons(Self: Force): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(ForceUnit.Kilonewton);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Force; Other: Force): Force;
+  begin
+    return Force(NewtonsValue := Self.NewtonsValue + Other.NewtonsValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Force; Other: Force): Force;
+  begin
+    return Force(NewtonsValue := Self.NewtonsValue - Other.NewtonsValue);
+  end function;
+
+  // Return the negated force of Self.
+  public function Negate(Self: Force): Force;
+  begin
+    return Force(NewtonsValue := -Self.NewtonsValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Force): Force;
+  ensures (Magnitude: Force): Magnitude.ToNewtons() >= 0.0;
+  begin
+    return Force(NewtonsValue := Math.Abs(Self.NewtonsValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Force; Factor: float64): Force;
+  begin
+    return Force(NewtonsValue := Self.NewtonsValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Force; Divisor: Force): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.NewtonsValue, Divisor.NewtonsValue);
+  end function;
+end record;
+
+// Signed physical pressure stored canonically in pascals.
+public type Pressure = record
+  PascalsValue: float64;
+
+  // Return a zero pressure.
+  public static function Zero(): Pressure;
+  ensures (Result: Pressure): Result.ToPascals() = 0.0;
+  begin
+    return Pressure(PascalsValue := 0.0);
+  end function;
+
+  // Construct a pressure directly from Pascals without rescaling. Preserves signed zero.
+  public static function FromPascals(Pascals: float64): Pressure;
+  begin
+    return Pressure(PascalsValue := Pascals);
+  end function;
+
+  // Construct a pressure from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: PressureUnit
+  ): result of (Pressure, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := PressureFactor(Unit);
+    const Pascals: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+    return Ok(Pressure(PascalsValue := Pascals));
+  end function;
+
+  // Construct a pressure from Kilopascals, or return OutOfRange.
+  public static function FromKilopascals(
+    Kilopascals: float64
+  ): result of (Pressure, Scale.UnitError);
+  begin
+    return Pressure.FromUnit(Kilopascals, PressureUnit.Kilopascal);
+  end function;
+
+  // Construct a pressure from Megapascals, or return OutOfRange.
+  public static function FromMegapascals(
+    Megapascals: float64
+  ): result of (Pressure, Scale.UnitError);
+  begin
+    return Pressure.FromUnit(Megapascals, PressureUnit.Megapascal);
+  end function;
+
+  // Construct a pressure from Bars, or return OutOfRange.
+  public static function FromBars(Bars: float64): result of (Pressure, Scale.UnitError);
+  begin
+    return Pressure.FromUnit(Bars, PressureUnit.Bar);
+  end function;
+
+  // Construct a pressure from StandardAtmospheres, or return OutOfRange.
+  public static function FromStandardAtmospheres(
+    StandardAtmospheres: float64
+  ): result of (Pressure, Scale.UnitError);
+  begin
+    return Pressure.FromUnit(StandardAtmospheres, PressureUnit.StandardAtmosphere);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Pressure; Right: Pressure): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.PascalsValue, Right.PascalsValue);
+  end function;
+
+  // Return the canonical pressure value of Self in pascals.
+  public function ToPascals(Self: Pressure): float64;
+  begin
+    return Self.PascalsValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Pressure; Unit: PressureUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := PressureFactor(Unit);
+    return Scale.ScaleRational(Self.PascalsValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into kilopascals, or return OutOfRange.
+  public function ToKilopascals(Self: Pressure): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PressureUnit.Kilopascal);
+  end function;
+
+  // Convert Self into megapascals, or return OutOfRange.
+  public function ToMegapascals(Self: Pressure): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PressureUnit.Megapascal);
+  end function;
+
+  // Convert Self into bars, or return OutOfRange.
+  public function ToBars(Self: Pressure): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PressureUnit.Bar);
+  end function;
+
+  // Convert Self into standard atmospheres, or return OutOfRange.
+  public function ToStandardAtmospheres(Self: Pressure): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PressureUnit.StandardAtmosphere);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Pressure; Other: Pressure): Pressure;
+  begin
+    return Pressure(PascalsValue := Self.PascalsValue + Other.PascalsValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Pressure; Other: Pressure): Pressure;
+  begin
+    return Pressure(PascalsValue := Self.PascalsValue - Other.PascalsValue);
+  end function;
+
+  // Return the negated pressure of Self.
+  public function Negate(Self: Pressure): Pressure;
+  begin
+    return Pressure(PascalsValue := -Self.PascalsValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Pressure): Pressure;
+  ensures (Magnitude: Pressure): Magnitude.ToPascals() >= 0.0;
+  begin
+    return Pressure(PascalsValue := Math.Abs(Self.PascalsValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Pressure; Factor: float64): Pressure;
+  begin
+    return Pressure(PascalsValue := Self.PascalsValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Pressure; Divisor: Pressure): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.PascalsValue, Divisor.PascalsValue);
+  end function;
+end record;
+
+// Signed physical energy stored canonically in joules.
+public type Energy = record
+  JoulesValue: float64;
+
+  // Return a zero energy.
+  public static function Zero(): Energy;
+  ensures (Result: Energy): Result.ToJoules() = 0.0;
+  begin
+    return Energy(JoulesValue := 0.0);
+  end function;
+
+  // Construct an energy directly from Joules without rescaling. Preserves signed zero.
+  public static function FromJoules(Joules: float64): Energy;
+  begin
+    return Energy(JoulesValue := Joules);
+  end function;
+
+  // Construct an energy from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: EnergyUnit
+  ): result of (Energy, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := EnergyFactor(Unit);
+    const Joules: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+    return Ok(Energy(JoulesValue := Joules));
+  end function;
+
+  // Construct an energy from Millijoules, or return OutOfRange.
+  public static function FromMillijoules(Millijoules: float64): result of (Energy, Scale.UnitError);
+  begin
+    return Energy.FromUnit(Millijoules, EnergyUnit.Millijoule);
+  end function;
+
+  // Construct an energy from Kilojoules, or return OutOfRange.
+  public static function FromKilojoules(Kilojoules: float64): result of (Energy, Scale.UnitError);
+  begin
+    return Energy.FromUnit(Kilojoules, EnergyUnit.Kilojoule);
+  end function;
+
+  // Construct an energy from Megajoules, or return OutOfRange.
+  public static function FromMegajoules(Megajoules: float64): result of (Energy, Scale.UnitError);
+  begin
+    return Energy.FromUnit(Megajoules, EnergyUnit.Megajoule);
+  end function;
+
+  // Construct an energy from WattHours, or return OutOfRange.
+  public static function FromWattHours(WattHours: float64): result of (Energy, Scale.UnitError);
+  begin
+    return Energy.FromUnit(WattHours, EnergyUnit.WattHour);
+  end function;
+
+  // Construct an energy from KilowattHours, or return OutOfRange.
+  public static function FromKilowattHours(
+    KilowattHours: float64
+  ): result of (Energy, Scale.UnitError);
+  begin
+    return Energy.FromUnit(KilowattHours, EnergyUnit.KilowattHour);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Energy; Right: Energy): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.JoulesValue, Right.JoulesValue);
+  end function;
+
+  // Return the canonical energy value of Self in joules.
+  public function ToJoules(Self: Energy): float64;
+  begin
+    return Self.JoulesValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Energy; Unit: EnergyUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := EnergyFactor(Unit);
+    return Scale.ScaleRational(Self.JoulesValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into millijoules, or return OutOfRange.
+  public function ToMillijoules(Self: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(EnergyUnit.Millijoule);
+  end function;
+
+  // Convert Self into kilojoules, or return OutOfRange.
+  public function ToKilojoules(Self: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(EnergyUnit.Kilojoule);
+  end function;
+
+  // Convert Self into megajoules, or return OutOfRange.
+  public function ToMegajoules(Self: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(EnergyUnit.Megajoule);
+  end function;
+
+  // Convert Self into watt-hours, or return OutOfRange.
+  public function ToWattHours(Self: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(EnergyUnit.WattHour);
+  end function;
+
+  // Convert Self into kilowatt-hours, or return OutOfRange.
+  public function ToKilowattHours(Self: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(EnergyUnit.KilowattHour);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Energy; Other: Energy): Energy;
+  begin
+    return Energy(JoulesValue := Self.JoulesValue + Other.JoulesValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Energy; Other: Energy): Energy;
+  begin
+    return Energy(JoulesValue := Self.JoulesValue - Other.JoulesValue);
+  end function;
+
+  // Return the negated energy of Self.
+  public function Negate(Self: Energy): Energy;
+  begin
+    return Energy(JoulesValue := -Self.JoulesValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Energy): Energy;
+  ensures (Magnitude: Energy): Magnitude.ToJoules() >= 0.0;
+  begin
+    return Energy(JoulesValue := Math.Abs(Self.JoulesValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Energy; Factor: float64): Energy;
+  begin
+    return Energy(JoulesValue := Self.JoulesValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Energy; Divisor: Energy): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.JoulesValue, Divisor.JoulesValue);
+  end function;
+end record;
+
+// Signed physical torque stored canonically in newton-meters, distinct from Energy.
+public type Torque = record
+  NewtonMetersValue: float64;
+
+  // Return a zero torque.
+  public static function Zero(): Torque;
+  ensures (Result: Torque): Result.ToNewtonMeters() = 0.0;
+  begin
+    return Torque(NewtonMetersValue := 0.0);
+  end function;
+
+  // Construct a torque directly from NewtonMeters without rescaling. Preserves signed zero.
+  public static function FromNewtonMeters(NewtonMeters: float64): Torque;
+  begin
+    return Torque(NewtonMetersValue := NewtonMeters);
+  end function;
+
+  // Construct a torque from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: TorqueUnit
+  ): result of (Torque, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := TorqueFactor(Unit);
+    const NewtonMeters: float64 := try Scale.ScaleRational(
+      Value,
+      Factor.Numerator,
+      Factor.Denominator
+    );
+    return Ok(Torque(NewtonMetersValue := NewtonMeters));
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Torque; Right: Torque): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.NewtonMetersValue, Right.NewtonMetersValue);
+  end function;
+
+  // Return the canonical torque value of Self in newton-meters.
+  public function ToNewtonMeters(Self: Torque): float64;
+  begin
+    return Self.NewtonMetersValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Torque; Unit: TorqueUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := TorqueFactor(Unit);
+    return Scale.ScaleRational(Self.NewtonMetersValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Torque; Other: Torque): Torque;
+  begin
+    return Torque(NewtonMetersValue := Self.NewtonMetersValue + Other.NewtonMetersValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Torque; Other: Torque): Torque;
+  begin
+    return Torque(NewtonMetersValue := Self.NewtonMetersValue - Other.NewtonMetersValue);
+  end function;
+
+  // Return the negated torque of Self.
+  public function Negate(Self: Torque): Torque;
+  begin
+    return Torque(NewtonMetersValue := -Self.NewtonMetersValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Torque): Torque;
+  ensures (Magnitude: Torque): Magnitude.ToNewtonMeters() >= 0.0;
+  begin
+    return Torque(NewtonMetersValue := Math.Abs(Self.NewtonMetersValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Torque; Factor: float64): Torque;
+  begin
+    return Torque(NewtonMetersValue := Self.NewtonMetersValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Torque; Divisor: Torque): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.NewtonMetersValue, Divisor.NewtonMetersValue);
+  end function;
+end record;
+
+// Signed physical power stored canonically in watts.
+public type Power = record
+  WattsValue: float64;
+
+  // Return a zero power.
+  public static function Zero(): Power;
+  ensures (Result: Power): Result.ToWatts() = 0.0;
+  begin
+    return Power(WattsValue := 0.0);
+  end function;
+
+  // Construct a power directly from Watts without rescaling. Preserves signed zero.
+  public static function FromWatts(Watts: float64): Power;
+  begin
+    return Power(WattsValue := Watts);
+  end function;
+
+  // Construct a power from Value expressed in Unit, or return OutOfRange.
+  public static function FromUnit(
+    Value: float64;
+    Unit: PowerUnit
+  ): result of (Power, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := PowerFactor(Unit);
+    const Watts: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+    return Ok(Power(WattsValue := Watts));
+  end function;
+
+  // Construct a power from Milliwatts, or return OutOfRange.
+  public static function FromMilliwatts(Milliwatts: float64): result of (Power, Scale.UnitError);
+  begin
+    return Power.FromUnit(Milliwatts, PowerUnit.Milliwatt);
+  end function;
+
+  // Construct a power from Kilowatts, or return OutOfRange.
+  public static function FromKilowatts(Kilowatts: float64): result of (Power, Scale.UnitError);
+  begin
+    return Power.FromUnit(Kilowatts, PowerUnit.Kilowatt);
+  end function;
+
+  // Construct a power from Megawatts, or return OutOfRange.
+  public static function FromMegawatts(Megawatts: float64): result of (Power, Scale.UnitError);
+  begin
+    return Power.FromUnit(Megawatts, PowerUnit.Megawatt);
+  end function;
+
+  // Compare Left and Right in ascending order. Return -1, 0, or 1.
+  public static function Compare(Left: Power; Right: Power): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Scale.CompareFloat(Left.WattsValue, Right.WattsValue);
+  end function;
+
+  // Return the canonical power value of Self in watts.
+  public function ToWatts(Self: Power): float64;
+  begin
+    return Self.WattsValue;
+  end function;
+
+  // Convert Self into Unit, or return OutOfRange.
+  public function ToUnit(Self: Power; Unit: PowerUnit): result of (float64, Scale.UnitError);
+  begin
+    const Factor: Scale.RationalFactor := PowerFactor(Unit);
+    return Scale.ScaleRational(Self.WattsValue, Factor.Denominator, Factor.Numerator);
+  end function;
+
+  // Convert Self into milliwatts, or return OutOfRange.
+  public function ToMilliwatts(Self: Power): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PowerUnit.Milliwatt);
+  end function;
+
+  // Convert Self into kilowatts, or return OutOfRange.
+  public function ToKilowatts(Self: Power): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PowerUnit.Kilowatt);
+  end function;
+
+  // Convert Self into megawatts, or return OutOfRange.
+  public function ToMegawatts(Self: Power): result of (float64, Scale.UnitError);
+  begin
+    return Self.ToUnit(PowerUnit.Megawatt);
+  end function;
+
+  // Return the sum of Self and Other.
+  public function Add(Self: Power; Other: Power): Power;
+  begin
+    return Power(WattsValue := Self.WattsValue + Other.WattsValue);
+  end function;
+
+  // Return the difference Self minus Other.
+  public function Subtract(Self: Power; Other: Power): Power;
+  begin
+    return Power(WattsValue := Self.WattsValue - Other.WattsValue);
+  end function;
+
+  // Return the negated power of Self.
+  public function Negate(Self: Power): Power;
+  begin
+    return Power(WattsValue := -Self.WattsValue);
+  end function;
+
+  // Return the nonnegative magnitude of Self.
+  public function Abs(Self: Power): Power;
+  ensures (Magnitude: Power): Magnitude.ToWatts() >= 0.0;
+  begin
+    return Power(WattsValue := Math.Abs(Self.WattsValue));
+  end function;
+
+  // Return Self multiplied by the dimensionless scalar Factor.
+  public function Scale(Self: Power; Factor: float64): Power;
+  begin
+    return Power(WattsValue := Self.WattsValue * Factor);
+  end function;
+
+  // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
+  public function Ratio(Self: Power; Divisor: Power): result of (float64, Scale.UnitError);
+  begin
+    return Scale.Ratio(Self.WattsValue, Divisor.WattsValue);
+  end function;
+end record;
+
+// Compute mass density from Matter and Space volume.
+// Return ZeroDivisor if Space is zero, NegativeValue if Space is negative,
+// or OutOfRange on float64 bounds failure.
+public function DensityFromMassAndVolume(
+  Matter: Base.Mass;
+  Space: Geometry.Volume
+): result of (Density, Scale.UnitError);
+begin
+  const CubicMeters: float64 := Space.ToCubicMeters();
+  if CubicMeters = 0.0 then
+    return Error(Scale.UnitError.ZeroDivisor);
+  end if;
+
+  if CubicMeters < 0.0 then
+    return Error(Scale.UnitError.NegativeValue);
+  end if;
+
+  const KilogramsPerCubicMeter: float64 := try Scale.Ratio(Matter.ToKilograms(), CubicMeters);
+  return Ok(Density.FromKilogramsPerCubicMeter(KilogramsPerCubicMeter));
+end function;
+
+// Compute force from Matter mass and acceleration Rate, or return OutOfRange on bounds failure.
+public function ForceFromMassAndAcceleration(
+  Matter: Base.Mass;
+  Rate: Motion.Acceleration
+): result of (Force, Scale.UnitError);
+begin
+  const Newtons: float64 := try Scale.Product(
+    Matter.ToKilograms(),
+    Rate.ToMetersPerSecondSquared()
+  );
+  return Ok(Force.FromNewtons(Newtons));
+end function;
+
+// Compute pressure from Load force and Surface area.
+// Return ZeroDivisor if Surface is zero, NegativeValue if Surface is negative,
+// or OutOfRange on float64 bounds failure.
+public function PressureFromForceAndArea(
+  Load: Force;
+  Surface: Geometry.Area
+): result of (Pressure, Scale.UnitError);
+begin
+  const SquareMeters: float64 := Surface.ToSquareMeters();
+  if SquareMeters = 0.0 then
+    return Error(Scale.UnitError.ZeroDivisor);
+  end if;
+
+  if SquareMeters < 0.0 then
+    return Error(Scale.UnitError.NegativeValue);
+  end if;
+
+  const Pascals: float64 := try Scale.Ratio(Load.ToNewtons(), SquareMeters);
+  return Ok(Pressure.FromPascals(Pascals));
+end function;
+
+// Compute mechanical work from Applied force and Displacement length,
+// or return OutOfRange on float64 bounds failure.
+public function WorkFromForceAndDistance(
+  Applied: Force;
+  Displacement: Base.Length
+): result of (Energy, Scale.UnitError);
+begin
+  const Joules: float64 := try Scale.Product(Applied.ToNewtons(), Displacement.ToMeters());
+  return Ok(Energy.FromJoules(Joules));
+end function;
+
+// Compute torque from LeverArm length and PerpendicularForce,
+// or return OutOfRange on float64 bounds failure.
+public function TorqueFromLeverAndForce(
+  LeverArm: Base.Length;
+  PerpendicularForce: Force
+): result of (Torque, Scale.UnitError);
+begin
+  const NewtonMeters: float64 := try Scale.Product(
+    LeverArm.ToMeters(),
+    PerpendicularForce.ToNewtons()
+  );
+  return Ok(Torque.FromNewtonMeters(NewtonMeters));
+end function;
+
+// Compute power from Transferred energy over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function PowerFromEnergyAndDuration(
+  Transferred: Energy;
+  Elapsed: Base.Duration
+): result of (Power, Scale.UnitError);
+begin
+  const Watts: float64 := try Scale.DivideByPositiveDuration(Transferred.ToJoules(), Elapsed);
+  return Ok(Power.FromWatts(Watts));
+end function;
+
+// Compute energy transferred at power Rate over nonnegative Elapsed duration.
+// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function EnergyFromPowerAndDuration(
+  Rate: Power;
+  Elapsed: Base.Duration
+): result of (Energy, Scale.UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(Scale.UnitError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(Energy.Zero());
+  end if;
+
+  const Joules: float64 := try Scale.MultiplyByDuration(Rate.ToWatts(), Elapsed);
+  return Ok(Energy.FromJoules(Joules));
+end function;
+
+end unit;
+

@@ -1,0 +1,286 @@
+// [Documentation](../../../docs/pascal/std/math/statistics.md#source)
+
+unit Tests.Native.Numerics.Phase6;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+function RunPhase6Binary(WorkDir: string; Exe: string; Simd: string): Harness.Execution;
+begin
+  const Env: dict of string to string := if Simd = '' then
+    [:]
+  else
+    ['FPAS_SIMD': Simd]
+  end if;
+  const Unset: array of string := if Simd = '' then
+    ['FPAS_SIMD']
+  else
+    []
+  end if;
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir, Environment := Env, UnsetEnvironment := Unset),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+procedure RejectsInternalStatisticsUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadStatsModelImport;'#10
+    'uses Std.Math.Statistics.Model as Model;'#10
+    'begin'#10
+    '  discard Model.MeasurementInterval.Create(0.0, 1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadStatsDescriptiveImport;'#10
+    'uses Std.Math.Statistics.Descriptive as Descriptive;'#10
+    'begin'#10
+    '  discard Descriptive.Mean([1.0, 2.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadStatsRegressionImport;'#10
+    'uses Std.Math.Statistics.Regression as Regression;'#10
+    'begin'#10
+    '  discard Regression.PearsonCorrelation([1.0, 2.0], [2.0, 4.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadStatsUncertaintyImport;'#10
+    'uses Std.Math.Statistics.Uncertainty as Uncertainty;'#10
+    'begin'#10
+    '  discard Uncertainty.IndependentCovariance([1.0, 2.0]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivatePhase6FieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadRunningStatsRead;'#10
+    'uses Std.Math.Statistics as Stats;'#10
+    'begin'#10
+    '  const Acc: Stats.RunningStats := Stats.RunningStats.Empty();'#10
+    '  discard Acc.SampleCount;'#10
+    'end;'#10
+    'end program;'#10,
+    ['SampleCount']
+  );
+
+  Harness.RejectSource(
+    'program BadRunningStatsConstruct;'#10
+    'uses Std.Math.Statistics as Stats;'#10
+    'begin'#10
+    '  discard Stats.RunningStats(SampleCount := 0, MeanValue := 0.0, M2Value := 0.0, MinValue := 0.0, MaxValue := 0.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['SampleCount']
+  );
+
+  Harness.RejectSource(
+    'program BadIntervalRead;'#10
+    'uses Std.Math.Statistics as Stats;'#10
+    'begin'#10
+    '  const Iv: Stats.MeasurementInterval := Stats.MeasurementInterval.Create(0.0, 1.0).Unwrap();'#10
+    '  discard Iv.LowerValue;'#10
+    'end;'#10
+    'end program;'#10,
+    ['LowerValue']
+  );
+
+  Harness.RejectSource(
+    'program BadIntervalConstruct;'#10
+    'uses Std.Math.Statistics as Stats;'#10
+    'begin'#10
+    '  discard Stats.MeasurementInterval(LowerValue := 0.0, UpperValue := 1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['LowerValue']
+  );
+
+  Harness.RejectSource(
+    'program BadUniformRead;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  const U: Dist.Uniform := Dist.Uniform.Create(0.0, 1.0).Unwrap();'#10
+    '  discard U.LowerBound;'#10
+    'end;'#10
+    'end program;'#10,
+    ['LowerBound']
+  );
+
+  Harness.RejectSource(
+    'program BadUniformConstruct;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  discard Dist.Uniform(LowerBound := 0.0, UpperBound := 1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['LowerBound']
+  );
+
+  Harness.RejectSource(
+    'program BadNormalRead;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  const N: Dist.Normal := Dist.Normal.Standard();'#10
+    '  discard N.MeanValue;'#10
+    'end;'#10
+    'end program;'#10,
+    ['MeanValue']
+  );
+
+  Harness.RejectSource(
+    'program BadNormalConstruct;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  discard Dist.Normal(MeanValue := 0.0, StdDevValue := 1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['MeanValue']
+  );
+
+  Harness.RejectSource(
+    'program BadBinomialRead;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  const B: Dist.Binomial := Dist.Binomial.Create(4, 0.5).Unwrap();'#10
+    '  discard B.TrialCount;'#10
+    'end;'#10
+    'end program;'#10,
+    ['TrialCount']
+  );
+
+  Harness.RejectSource(
+    'program BadBinomialConstruct;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  discard Dist.Binomial(TrialCount := 4, Prob := 0.5);'#10
+    'end;'#10
+    'end program;'#10,
+    ['TrialCount']
+  );
+end procedure;
+
+@Test.Fact
+procedure InstalledSdkPhase6MatchesAcrossDebugReleaseAndScalarSimd();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'phase6_check.fpas',
+    'program Phase6Check;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math as Math;'#10
+    'uses Std.Math.Linear.Dense as Dense;'#10
+    'uses Std.Math.Random as Random;'#10
+    'uses Std.Math.Statistics as Stats;'#10
+    'uses Std.Math.Statistics.Distributions as Dist;'#10
+    'begin'#10
+    '  const Offset: float64 := 1.0e12;'#10
+    '  const Shifted: array of float64 := [Offset + 1.0, Offset + 2.0, Offset + 3.0, Offset + 4.0];'#10
+    '  const MeanVal: float64 := Stats.Mean(Shifted).Unwrap();'#10
+    '  const PopVar: float64 := Stats.PopulationVariance(Shifted).Unwrap();'#10
+    '  const SampVar: float64 := Stats.SampleVariance(Shifted).Unwrap();'#10
+    '  var Acc: Stats.RunningStats := Stats.RunningStats.Empty();'#10
+    '  for I: int64 := 0 to Shifted.Length() - 1 do'#10
+    '    Acc := Acc.Push(Shifted[I]);'#10
+    '  end for;'#10
+    '  const X: array of float64 := [1.0, 2.0, 3.0, 4.0, 5.0];'#10
+    '  const Y: array of float64 := [2.2, 3.9, 6.1, 8.2, 9.8];'#10
+    '  const Simple: Stats.RegressionResult := Stats.SimpleLinearRegression(X, Y).Unwrap();'#10
+    '  const Design: Dense.Matrix := Dense.Matrix.FromRows('#10
+    '    [[1.0, 1.0], [1.0, 2.0], [1.0, 3.0], [1.0, 4.0], [1.0, 5.0]]'#10
+    '  ).Unwrap();'#10
+    '  const Qr: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr('#10
+    '    Design, Dense.Vector.FromArray(Y).Unwrap()'#10
+    '  ).Unwrap();'#10
+    '  const Indep: Stats.UncertaintyResult := Stats.PropagateIndependentUncertainty([1.0, 1.0], [3.0, 4.0]).Unwrap();'#10
+    '  const SameCov: Dense.Matrix := Dense.Matrix.FromRows([[9.0, 9.0], [9.0, 9.0]]).Unwrap();'#10
+    '  const SelfSub: Stats.UncertaintyResult := Stats.PropagateUncertainty('#10
+    '    Dense.Vector.FromArray([1.0, -1.0]).Unwrap(), SameCov, 1.0e-12, 1.0e-12'#10
+    '  ).Unwrap();'#10
+    '  const NormalRef: float64 := 6.220960574271785e-16;'#10
+    '  const Tail8: float64 := Dist.Normal.Standard().UpperTail(8.0);'#10
+    '  const BinomPmf: float64 := Dist.Binomial.Create(4, 0.5).Unwrap().Pmf(2);'#10
+    '  var Rng: Random.Generator := Random.Seed(2026);'#10
+    '  const Us: float64 := Dist.Uniform.Create(2.0, 10.0).Unwrap().Sample(var Rng);'#10
+    '  const Ns: float64 := Dist.Normal.Standard().Sample(var Rng);'#10
+    '  const Bs: int64 := Dist.Binomial.Create(4, 0.5).Unwrap().Sample(var Rng);'#10
+    '  if (Math.Abs(MeanVal - (Offset + 2.5)) > 0.0)'#10
+    '    or (Math.Abs(PopVar - 1.25) > 1.0e-14)'#10
+    '    or (Math.Abs(SampVar - 5.0 / 3.0) > 1.0e-14)'#10
+    '    or (Math.Abs(Acc.SampleVariance().Unwrap() - SampVar) > 1.0e-14)'#10
+    '    or (Math.Abs(Simple.Intercept - Qr.Coefficients.Get(0)) > 1.0e-11)'#10
+    '    or (Math.Abs(Simple.Slope - Qr.Coefficients.Get(1)) > 1.0e-11)'#10
+    '    or (Math.Abs(Indep.StandardUncertainty - 5.0) > 1.0e-14)'#10
+    '    or (Math.Abs(SelfSub.StandardUncertainty) > 1.0e-14)'#10
+    '    or (Math.Abs(Tail8 - NormalRef) / NormalRef >= 1.0e-12)'#10
+    '    or (Math.Abs(BinomPmf - 0.375) > 1.0e-15)'#10
+    '  then'#10
+    '    panic(''Unexpected phase 6 result'');'#10
+    '  end if;'#10
+    '  Console.WriteLn('#10
+    '    $"ok pv={PopVar:F6} sv={SampVar:F6} m={Simple.Slope:F6} u={Indep.StandardUncertainty:F1} sub={SelfSub.StandardUncertainty:F1} t8={Tail8:E6} bp={BinomPmf:F6} rng=({Us:F6},{Ns:F6},{Bs})" '#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(Compiler, Project, ['build', 'phase6_check.fpas', 'phase6-debug.exe'], 0);
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'phase6_check.fpas', 'phase6-release.exe'],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunPhase6Binary(Project, 'phase6-debug.exe', '');
+  const ReleaseAutoOut: Harness.Execution := RunPhase6Binary(Project, 'phase6-release.exe', '');
+  const ReleaseScalarOut: Harness.Execution := RunPhase6Binary(
+    Project,
+    'phase6-release.exe',
+    'scalar'
+  );
+  Assert.IsTrue(Strings.StartsWith(DebugOut.Output, 'ok pv=1.250000 sv=1.666667 '));
+  Assert.Equal(DebugOut.Output, ReleaseAutoOut.Output);
+  Assert.Equal(DebugOut.Output, ReleaseScalarOut.Output);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,460 @@
+// [Documentation](../../../docs/pascal/std/units.md)
+
+unit Std.Units;
+
+uses Std.Units.Base as Base;
+uses Std.Units.Chemistry as Chemistry;
+uses Std.Units.Electricity as Electricity;
+uses Std.Units.Geometry as Geometry;
+uses Std.Units.Mechanics as Mechanics;
+uses Std.Units.Motion as Motion;
+uses Std.Units.Scale as Scale;
+uses Std.Units.Temperature as Temperatures;
+
+// Reasons for rejecting a physical quantity operation or conversion.
+public type UnitError = Scale.UnitError;
+
+// Signed elapsed time with exact nanosecond precision, aliased from Std.Time.Duration.
+public type Duration = Base.Duration;
+
+// Supported units of length.
+public type LengthUnit = Base.LengthUnit;
+
+// Supported units of mass.
+public type MassUnit = Base.MassUnit;
+
+// Supported units of elapsed duration.
+public type DurationUnit = Base.DurationUnit;
+
+// Supported units of electric current.
+public type ElectricCurrentUnit = Base.ElectricCurrentUnit;
+
+// Supported units of thermodynamic temperature and temperature intervals.
+public type TemperatureUnit = Temperatures.TemperatureUnit;
+
+// Supported units of amount of substance.
+public type AmountOfSubstanceUnit = Base.AmountOfSubstanceUnit;
+
+// Supported units of luminous intensity.
+public type LuminousIntensityUnit = Base.LuminousIntensityUnit;
+
+// Supported units of area.
+public type AreaUnit = Geometry.AreaUnit;
+
+// Supported units of volume.
+public type VolumeUnit = Geometry.VolumeUnit;
+
+// Supported units of plane angle.
+public type AngleUnit = Geometry.AngleUnit;
+
+// Supported units of cycle count.
+public type CyclesUnit = Geometry.CyclesUnit;
+
+// Supported units of speed.
+public type SpeedUnit = Motion.SpeedUnit;
+
+// Supported units of linear acceleration.
+public type AccelerationUnit = Motion.AccelerationUnit;
+
+// Supported units of frequency.
+public type FrequencyUnit = Motion.FrequencyUnit;
+
+// Supported units of mass density.
+public type DensityUnit = Mechanics.DensityUnit;
+
+// Supported units of force.
+public type ForceUnit = Mechanics.ForceUnit;
+
+// Supported units of pressure.
+public type PressureUnit = Mechanics.PressureUnit;
+
+// Supported units of energy and work.
+public type EnergyUnit = Mechanics.EnergyUnit;
+
+// Supported units of torque.
+public type TorqueUnit = Mechanics.TorqueUnit;
+
+// Supported units of power.
+public type PowerUnit = Mechanics.PowerUnit;
+
+// Supported units of electric charge.
+public type ElectricChargeUnit = Electricity.ElectricChargeUnit;
+
+// Supported units of electric potential difference (voltage).
+public type VoltageUnit = Electricity.VoltageUnit;
+
+// Supported units of electrical resistance.
+public type ResistanceUnit = Electricity.ResistanceUnit;
+
+// Supported units of electrical capacitance.
+public type CapacitanceUnit = Electricity.CapacitanceUnit;
+
+// Supported units of molar mass.
+public type MolarMassUnit = Chemistry.MolarMassUnit;
+
+// Supported units of amount-of-substance concentration (molarity).
+public type AmountConcentrationUnit = Chemistry.AmountConcentrationUnit;
+
+// Supported units of mass concentration.
+public type MassConcentrationUnit = Chemistry.MassConcentrationUnit;
+
+// Signed physical length stored canonically in meters.
+public type Length = Base.Length;
+
+// Nonnegative physical mass stored canonically in kilograms.
+public type Mass = Base.Mass;
+
+// Signed physical electric current stored canonically in amperes.
+public type ElectricCurrent = Base.ElectricCurrent;
+
+// Absolute thermodynamic temperature point stored canonically in nonnegative kelvin.
+public type Temperature = Temperatures.Temperature;
+
+// Signed temperature interval stored canonically in kelvin.
+public type TemperatureDifference = Temperatures.TemperatureDifference;
+
+// Nonnegative amount of substance stored canonically in moles.
+public type AmountOfSubstance = Base.AmountOfSubstance;
+
+// Nonnegative luminous intensity stored canonically in candelas.
+public type LuminousIntensity = Base.LuminousIntensity;
+
+// Signed physical area stored canonically in square meters.
+public type Area = Geometry.Area;
+
+// Signed physical volume stored canonically in cubic meters.
+public type Volume = Geometry.Volume;
+
+// Signed plane angle stored canonically in radians.
+public type Angle = Geometry.Angle;
+
+// Nonnegative cycle count stored canonically in cycles.
+public type Cycles = Geometry.Cycles;
+
+// Signed physical speed stored canonically in meters per second.
+public type Speed = Motion.Speed;
+
+// Signed linear acceleration stored canonically in meters per second squared.
+public type Acceleration = Motion.Acceleration;
+
+// Nonnegative frequency stored canonically in hertz.
+public type Frequency = Motion.Frequency;
+
+// Nonnegative mass density stored canonically in kilograms per cubic meter.
+public type Density = Mechanics.Density;
+
+// Signed physical force stored canonically in newtons.
+public type Force = Mechanics.Force;
+
+// Signed physical pressure stored canonically in pascals.
+public type Pressure = Mechanics.Pressure;
+
+// Signed physical energy stored canonically in joules.
+public type Energy = Mechanics.Energy;
+
+// Signed physical torque stored canonically in newton-meters, distinct from Energy.
+public type Torque = Mechanics.Torque;
+
+// Signed physical power stored canonically in watts.
+public type Power = Mechanics.Power;
+
+// Signed electric charge stored canonically in coulombs.
+public type ElectricCharge = Electricity.ElectricCharge;
+
+// Signed electric potential difference stored canonically in volts.
+public type Voltage = Electricity.Voltage;
+
+// Nonnegative electrical resistance stored canonically in ohms.
+public type Resistance = Electricity.Resistance;
+
+// Nonnegative electrical capacitance stored canonically in farads.
+public type Capacitance = Electricity.Capacitance;
+
+// Nonnegative molar mass stored canonically in kilograms per mole.
+public type MolarMass = Chemistry.MolarMass;
+
+// Nonnegative amount concentration stored canonically in moles per cubic meter.
+public type AmountConcentration = Chemistry.AmountConcentration;
+
+// Nonnegative mass concentration stored canonically in kilograms per cubic meter.
+public type MassConcentration = Chemistry.MassConcentration;
+
+// Construct an exact duration from signed Nanoseconds, or return OutOfRange.
+public function DurationFromNanoseconds(Nanoseconds: int128): result of (Duration, UnitError);
+begin
+  return Base.DurationFromNanoseconds(Nanoseconds);
+end function;
+
+// Construct an exact duration from signed whole Milliseconds.
+public function DurationFromMilliseconds(Milliseconds: int64): Duration;
+begin
+  return Base.DurationFromMilliseconds(Milliseconds);
+end function;
+
+// Construct an exact duration from signed whole Seconds.
+public function DurationFromSeconds(Seconds: int64): Duration;
+begin
+  return Base.DurationFromSeconds(Seconds);
+end function;
+
+// Construct an exact duration from signed whole Minutes, or return OutOfRange.
+public function DurationFromMinutes(Minutes: int64): result of (Duration, UnitError);
+begin
+  return Base.DurationFromMinutes(Minutes);
+end function;
+
+// Construct an exact duration from signed whole Hours, or return OutOfRange.
+public function DurationFromHours(Hours: int64): result of (Duration, UnitError);
+begin
+  return Base.DurationFromHours(Hours);
+end function;
+
+// Return the exact signed nanosecond count of Elapsed.
+public function DurationToNanoseconds(Elapsed: Duration): int128;
+begin
+  return Base.DurationToNanoseconds(Elapsed);
+end function;
+
+// Convert Elapsed to float64 seconds.
+public function DurationToSeconds(Elapsed: Duration): float64;
+begin
+  return Base.DurationToSeconds(Elapsed);
+end function;
+
+// Convert Elapsed to float64 expressed in Unit.
+public function DurationToUnit(Elapsed: Duration; Unit: DurationUnit): float64;
+begin
+  return Base.DurationToUnit(Elapsed, Unit);
+end function;
+
+// Compute signed area from the product of First and Second lengths, or return OutOfRange.
+public function AreaFromLengths(First: Length; Second: Length): result of (Area, UnitError);
+begin
+  return Geometry.AreaFromLengths(First, Second);
+end function;
+
+// Compute signed volume from the product of Surface area and Height length, or return OutOfRange.
+public function VolumeFromAreaAndLength(
+  Surface: Area;
+  Height: Length
+): result of (Volume, UnitError);
+begin
+  return Geometry.VolumeFromAreaAndLength(Surface, Height);
+end function;
+
+// Compute speed from signed Distance and strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function TravelSpeed(Distance: Length; Elapsed: Duration): result of (Speed, UnitError);
+begin
+  return Motion.TravelSpeed(Distance, Elapsed);
+end function;
+
+// Compute signed distance traveled at Rate over nonnegative Elapsed duration.
+// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function TravelDistance(Rate: Speed; Elapsed: Duration): result of (Length, UnitError);
+begin
+  return Motion.TravelDistance(Rate, Elapsed);
+end function;
+
+// Compute linear acceleration from signed DeltaSpeed over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function AccelerationFromSpeedChange(
+  DeltaSpeed: Speed;
+  Elapsed: Duration
+): result of (Acceleration, UnitError);
+begin
+  return Motion.AccelerationFromSpeedChange(DeltaSpeed, Elapsed);
+end function;
+
+// Compute signed speed change at acceleration Rate over nonnegative Elapsed duration.
+// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function SpeedChangeFromAcceleration(
+  Rate: Acceleration;
+  Elapsed: Duration
+): result of (Speed, UnitError);
+begin
+  return Motion.SpeedChangeFromAcceleration(Rate, Elapsed);
+end function;
+
+// Compute frequency from cycle Count over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function FrequencyFromCycles(
+  Count: Cycles;
+  Elapsed: Duration
+): result of (Frequency, UnitError);
+begin
+  return Motion.FrequencyFromCycles(Count, Elapsed);
+end function;
+
+// Compute frequency as the reciprocal of strictly positive Period.
+// Return NonPositiveDuration if Period is not positive, or OutOfRange on bounds failure.
+public function FrequencyFromPeriod(Period: Duration): result of (Frequency, UnitError);
+begin
+  return Motion.FrequencyFromPeriod(Period);
+end function;
+
+// Compute mass density from Matter and Space volume.
+// Return ZeroDivisor if Space is zero, NegativeValue if Space is negative,
+// or OutOfRange on float64 bounds failure.
+public function DensityFromMassAndVolume(
+  Matter: Mass;
+  Space: Volume
+): result of (Density, UnitError);
+begin
+  return Mechanics.DensityFromMassAndVolume(Matter, Space);
+end function;
+
+// Compute force from Matter mass and acceleration Rate, or return OutOfRange on bounds failure.
+public function ForceFromMassAndAcceleration(
+  Matter: Mass;
+  Rate: Acceleration
+): result of (Force, UnitError);
+begin
+  return Mechanics.ForceFromMassAndAcceleration(Matter, Rate);
+end function;
+
+// Compute pressure from Load force and Surface area.
+// Return ZeroDivisor if Surface is zero, NegativeValue if Surface is negative,
+// or OutOfRange on float64 bounds failure.
+public function PressureFromForceAndArea(
+  Load: Force;
+  Surface: Area
+): result of (Pressure, UnitError);
+begin
+  return Mechanics.PressureFromForceAndArea(Load, Surface);
+end function;
+
+// Compute mechanical work from Applied force and Displacement length,
+// or return OutOfRange on float64 bounds failure.
+public function WorkFromForceAndDistance(
+  Applied: Force;
+  Displacement: Length
+): result of (Energy, UnitError);
+begin
+  return Mechanics.WorkFromForceAndDistance(Applied, Displacement);
+end function;
+
+// Compute torque from LeverArm length and PerpendicularForce,
+// or return OutOfRange on float64 bounds failure.
+public function TorqueFromLeverAndForce(
+  LeverArm: Length;
+  PerpendicularForce: Force
+): result of (Torque, UnitError);
+begin
+  return Mechanics.TorqueFromLeverAndForce(LeverArm, PerpendicularForce);
+end function;
+
+// Compute power from Transferred energy over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function PowerFromEnergyAndDuration(
+  Transferred: Energy;
+  Elapsed: Duration
+): result of (Power, UnitError);
+begin
+  return Mechanics.PowerFromEnergyAndDuration(Transferred, Elapsed);
+end function;
+
+// Compute energy transferred at power Rate over nonnegative Elapsed duration.
+// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function EnergyFromPowerAndDuration(
+  Rate: Power;
+  Elapsed: Duration
+): result of (Energy, UnitError);
+begin
+  return Mechanics.EnergyFromPowerAndDuration(Rate, Elapsed);
+end function;
+
+// Compute electric charge transferred by Current over nonnegative Elapsed duration.
+// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ChargeFromCurrentAndDuration(
+  Current: ElectricCurrent;
+  Elapsed: Duration
+): result of (ElectricCharge, UnitError);
+begin
+  return Electricity.ChargeFromCurrentAndDuration(Current, Elapsed);
+end function;
+
+// Compute electric current from Stored charge over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
+public function CurrentFromChargeAndDuration(
+  Stored: ElectricCharge;
+  Elapsed: Duration
+): result of (ElectricCurrent, UnitError);
+begin
+  return Electricity.CurrentFromChargeAndDuration(Stored, Elapsed);
+end function;
+
+// Compute voltage across Load resistance carrying Current, or return OutOfRange on bounds failure.
+public function VoltageFromCurrentAndResistance(
+  Current: ElectricCurrent;
+  Load: Resistance
+): result of (Voltage, UnitError);
+begin
+  return Electricity.VoltageFromCurrentAndResistance(Current, Load);
+end function;
+
+// Compute nonnegative resistance from Potential voltage and Current.
+// Return ZeroDivisor if Current is zero, NegativeValue if Potential and Current have opposite signs,
+// or OutOfRange on float64 bounds failure.
+public function ResistanceFromVoltageAndCurrent(
+  Potential: Voltage;
+  Current: ElectricCurrent
+): result of (Resistance, UnitError);
+begin
+  return Electricity.ResistanceFromVoltageAndCurrent(Potential, Current);
+end function;
+
+// Compute nonnegative capacitance from Stored charge and Potential voltage.
+// Return ZeroDivisor if Potential is zero, NegativeValue if Stored and Potential have opposite signs,
+// or OutOfRange on float64 bounds failure.
+public function CapacitanceFromChargeAndVoltage(
+  Stored: ElectricCharge;
+  Potential: Voltage
+): result of (Capacitance, UnitError);
+begin
+  return Electricity.CapacitanceFromChargeAndVoltage(Stored, Potential);
+end function;
+
+// Compute electric power from Potential voltage and Current, or return OutOfRange on bounds failure.
+public function ElectricPower(
+  Potential: Voltage;
+  Current: ElectricCurrent
+): result of (Power, UnitError);
+begin
+  return Electricity.ElectricPower(Potential, Current);
+end function;
+
+// Compute molar mass from SampleMass and Amount of substance.
+// Return ZeroDivisor if Amount is zero, or OutOfRange on float64 bounds failure.
+public function MolarMassFromMassAndAmount(
+  SampleMass: Mass;
+  Amount: AmountOfSubstance
+): result of (MolarMass, UnitError);
+begin
+  return Chemistry.MolarMassFromMassAndAmount(SampleMass, Amount);
+end function;
+
+// Compute amount concentration from Solute amount and SolutionVolume.
+// Return ZeroDivisor if SolutionVolume is zero, NegativeValue if SolutionVolume is negative,
+// or OutOfRange on float64 bounds failure.
+public function AmountConcentrationFromAmountAndVolume(
+  Solute: AmountOfSubstance;
+  SolutionVolume: Volume
+): result of (AmountConcentration, UnitError);
+begin
+  return Chemistry.AmountConcentrationFromAmountAndVolume(Solute, SolutionVolume);
+end function;
+
+// Compute mass concentration from SoluteMass and SolutionVolume.
+// Return ZeroDivisor if SolutionVolume is zero, NegativeValue if SolutionVolume is negative,
+// or OutOfRange on float64 bounds failure.
+public function MassConcentrationFromMassAndVolume(
+  SoluteMass: Mass;
+  SolutionVolume: Volume
+): result of (MassConcentration, UnitError);
+begin
+  return Chemistry.MassConcentrationFromMassAndVolume(SoluteMass, SolutionVolume);
+end function;
+
+end unit;
+

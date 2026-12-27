@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-physics",
+  "kind": "program",
+  "entry": "physics.fpas",
+  "output": "../../../build/benchmarks/bench-physics"
+}

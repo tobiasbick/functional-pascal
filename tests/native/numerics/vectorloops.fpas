@@ -70,7 +70,7 @@ begin
   // Exact overflow diagnostic and first failing source line across every lane and mode.
   const FailModes: array of string := [
     'f64-0', 'f64-1', 'f64-2', 'f64-3', 'f64-5', 'f64-mid',
-    'f32-0', 'f32-3', 'f32-7', 'f32-9', 'oob'
+    'f32-0', 'f32-3', 'f32-7', 'f32-9', 'dual-spill-2', 'dual-spill-5', 'oob'
   ];
   for Mode: string in FailModes do
     const ScalarErr: Harness.Execution := RunMode(
@@ -81,6 +81,38 @@ begin
     Assert.Equal(ScalarErr.Diagnostic, Sse2Err.Diagnostic);
     Assert.Equal(ScalarErr.Diagnostic, AutoErr.Diagnostic);
   end for;
+end procedure;
+
+@Test.Fact
+procedure DualSpillQuaternionAndNonCommutativeMatchAcrossModes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/numerics/vector_loops_program.fpas'
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'vec_rel.exe'], 0
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', Source, 'vec_dbg.exe'], 0
+  );
+
+  const ScalarOut: Harness.Execution := RunMode(
+    Work.Directory, 'vec_rel.exe', ['dual-spill'], 'scalar', 0
+  );
+  const Sse2Out: Harness.Execution := RunMode(
+    Work.Directory, 'vec_rel.exe', ['dual-spill'], 'sse2', 0
+  );
+  const AutoOut: Harness.Execution := RunMode(
+    Work.Directory, 'vec_rel.exe', ['dual-spill'], '', 0
+  );
+  const DebugOut: Harness.Execution := RunMode(
+    Work.Directory, 'vec_dbg.exe', ['dual-spill'], '', 0
+  );
+  Assert.IsTrue(Strings.StartsWith(ScalarOut.Output, 'dual-spill '));
+  Assert.Equal(ScalarOut.Output, Sse2Out.Output);
+  Assert.Equal(ScalarOut.Output, AutoOut.Output);
+  Assert.Equal(ScalarOut.Output, DebugOut.Output);
 end procedure;
 
 end unit;

@@ -36,7 +36,14 @@ public const Groups: array of string := [
   'encoding',
   'math',
   'math-linear',
+  'math-dense',
+  'math-numerics',
+  'math-statistics',
+  'physics',
+  'signal',
   'time',
+  'units',
+  'units-vectors',
   'images',
   'audio-codecs',
   'net',
@@ -88,10 +95,24 @@ begin
     return 'benchmarks/std/math/math.fpasproj';
   elsif Name = 'math-linear' then
     return 'benchmarks/std/math/linear.fpasproj';
+  elsif Name = 'math-dense' then
+    return 'benchmarks/std/math/dense.fpasproj';
+  elsif Name = 'math-numerics' then
+    return 'benchmarks/std/math/numerics.fpasproj';
+  elsif Name = 'math-statistics' then
+    return 'benchmarks/std/math/statistics.fpasproj';
+  elsif Name = 'physics' then
+    return 'benchmarks/std/physics/physics.fpasproj';
+  elsif Name = 'signal' then
+    return 'benchmarks/std/signal/signal.fpasproj';
   elsif Name in ['regex', 'schema', 'search', 'strings', 'unicode'] then
     return 'benchmarks/std/text/' + Name + '.fpasproj';
   elsif Name = 'time' then
     return 'benchmarks/std/time/time.fpasproj';
+  elsif Name = 'units' then
+    return 'benchmarks/std/units/units.fpasproj';
+  elsif Name = 'units-vectors' then
+    return 'benchmarks/std/units/vectors.fpasproj';
   elsif Name = 'images' then
     return 'benchmarks/std/graphics/images.fpasproj';
   elsif Name = 'audio-codecs' then

@@ -1,0 +1,737 @@
+// [Documentation](../../../../docs/pascal/std/math/statistics.md#source)
+
+unit Tests.Fpas.Std.Math.Statistics;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Statistics as Stats;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Math.Statistics.Fixtures as Fixtures;
+
+procedure AssertEmptyInput of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.EmptyInput):
+      null;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected EmptyInput, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected EmptyInput error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertInsufficientSamples of T(
+  Outcome: result of (T, Stats.StatsError);
+  ExpectedRequired: int64;
+  ExpectedActual: int64
+);
+begin
+  case Outcome of
+    when Error(Stats.StatsError.InsufficientSamples(const Required: int64, const Actual: int64)):
+      Assert.Equal(ExpectedRequired, Required);
+      Assert.Equal(ExpectedActual, Actual);
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected InsufficientSamples, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected InsufficientSamples error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertInvalidProbability of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.InvalidProbability(const Prob: float64)):
+      discard Prob;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected InvalidProbability, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected InvalidProbability error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertLengthMismatch of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.LengthMismatch(const Expected: int64, const Actual: int64)):
+      discard Expected;
+      discard Actual;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected LengthMismatch, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected LengthMismatch error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertConstantInput of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.ConstantInput):
+      null;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected ConstantInput, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected ConstantInput error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertSingularFit of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.SingularFit):
+      null;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected SingularFit, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected SingularFit error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertNotSquare of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.NotSquare(const Rows: int64, const Columns: int64)):
+      discard Rows;
+      discard Columns;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected NotSquare, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected NotSquare error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertAsymmetric of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.AsymmetricCovariance(const Row: int64, const Column: int64)):
+      discard Row;
+      discard Column;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected AsymmetricCovariance, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected AsymmetricCovariance error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertNotPsd of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.NotPositiveSemidefinite(const Step: int64)):
+      discard Step;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected NotPositiveSemidefinite, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected NotPositiveSemidefinite error, got Ok');
+  end case;
+end procedure;
+
+procedure AssertInvalidBound of T(Outcome: result of (T, Stats.StatsError));
+begin
+  case Outcome of
+    when Error(Stats.StatsError.InvalidBound(const Lower: float64, const Upper: float64)):
+      discard Lower;
+      discard Upper;
+    when Error(const Other: Stats.StatsError):
+      discard Other;
+      Assert.Fail('Expected InvalidBound, got a different StatsError');
+    when Ok(const Value: T):
+      discard Value;
+      Assert.Fail('Expected InvalidBound error, got Ok');
+  end case;
+end procedure;
+
+function PushRange(Values: array of float64; StartIdx: int64; EndIdx: int64): Stats.RunningStats;
+begin
+  var Acc: Stats.RunningStats := Stats.RunningStats.Empty();
+  for I: int64 := StartIdx to EndIdx do
+    Acc := Acc.Push(Values[I]);
+  end for;
+
+  return Acc;
+end function;
+
+function BuildDesignMatrix(X: array of float64): Dense.Matrix;
+begin
+  const Rows: array of array of float64 := array.Generate(
+    X.Length(), function(I: int64): array of float64 begin
+      return [1.0, X[I]];
+    end function
+  );
+  return Dense.Matrix.FromRows(Rows).Unwrap();
+end function;
+
+@Test.Fact
+procedure DescriptiveReferenceValuesMatchOneTwoThreeFour();
+begin
+  const Data: array of float64 := [1.0, 2.0, 3.0, 4.0];
+  Assert.CloseTo(2.5, Stats.Mean(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(2.5, Stats.Median(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(1.25, Stats.PopulationVariance(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(5.0 / 3.0, Stats.SampleVariance(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(Math.Sqrt(1.25), Stats.PopulationStdDev(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(Math.Sqrt(5.0 / 3.0), Stats.SampleStdDev(Data).Unwrap(), 1.0e-15);
+  Assert.Equal(1.0, Stats.Minimum(Data).Unwrap());
+  Assert.Equal(4.0, Stats.Maximum(Data).Unwrap());
+  Assert.CloseTo(1.75, Stats.Quantile(Data, 0.25).Unwrap(), 1.0e-15);
+  Assert.CloseTo(3.25, Stats.Quantile(Data, 0.75).Unwrap(), 1.0e-15);
+  Assert.CloseTo(2.5, Stats.MedianFromSorted(Data).Unwrap(), 1.0e-15);
+  Assert.CloseTo(1.75, Stats.QuantileFromSorted(Data, 0.25).Unwrap(), 1.0e-15);
+  Assert.CloseTo(3.25, Stats.QuantileFromSorted(Data, 0.75).Unwrap(), 1.0e-15);
+
+  const Qs: array of float64 := Stats.Quantiles(Data, [0.0, 0.25, 0.5, 0.75, 1.0]).Unwrap();
+  Assert.Equal(5, Qs.Length());
+  Assert.CloseTo(1.0, Qs[0], 1.0e-15);
+  Assert.CloseTo(1.75, Qs[1], 1.0e-15);
+  Assert.CloseTo(2.5, Qs[2], 1.0e-15);
+  Assert.CloseTo(3.25, Qs[3], 1.0e-15);
+  Assert.CloseTo(4.0, Qs[4], 1.0e-15);
+  Assert.Empty(Stats.Quantiles(Data, []).Unwrap());
+
+  const Summary: Stats.Summary := Stats.Summarize(Data).Unwrap();
+  Assert.Equal(4, Summary.Count);
+  Assert.CloseTo(2.5, Summary.Mean, 1.0e-15);
+  Assert.Equal(1.0, Summary.Minimum);
+  Assert.Equal(4.0, Summary.Maximum);
+  Assert.CloseTo(1.25, Summary.PopulationVariance, 1.0e-15);
+  Assert.CloseTo(5.0 / 3.0, Summary.SampleVariance.Unwrap(), 1.0e-15);
+end procedure;
+
+@Test.Fact
+procedure DescriptiveEmptyAndSingleObservationRules();
+begin
+  const Empty: array of float64 := [];
+  AssertEmptyInput(Stats.Mean(Empty));
+  AssertEmptyInput(Stats.Minimum(Empty));
+  AssertEmptyInput(Stats.Maximum(Empty));
+  AssertEmptyInput(Stats.PopulationVariance(Empty));
+  AssertEmptyInput(Stats.SampleVariance(Empty));
+  AssertEmptyInput(Stats.PopulationStdDev(Empty));
+  AssertEmptyInput(Stats.SampleStdDev(Empty));
+  AssertEmptyInput(Stats.Summarize(Empty));
+  AssertEmptyInput(Stats.Median(Empty));
+  AssertEmptyInput(Stats.MedianFromSorted(Empty));
+  AssertEmptyInput(Stats.Quantile(Empty, 0.5));
+  AssertEmptyInput(Stats.QuantileFromSorted(Empty, 0.5));
+  AssertEmptyInput(Stats.Quantiles(Empty, [0.5]));
+
+  const EmptyAcc: Stats.RunningStats := Stats.RunningStats.Empty();
+  Assert.Equal(0, EmptyAcc.Count());
+  AssertEmptyInput(EmptyAcc.Mean());
+  AssertEmptyInput(EmptyAcc.Minimum());
+  AssertEmptyInput(EmptyAcc.Maximum());
+  AssertEmptyInput(EmptyAcc.PopulationVariance());
+  AssertEmptyInput(EmptyAcc.SampleVariance());
+  AssertEmptyInput(EmptyAcc.PopulationStdDev());
+  AssertEmptyInput(EmptyAcc.SampleStdDev());
+  AssertEmptyInput(EmptyAcc.ToSummary());
+
+  const Single: array of float64 := [42.0];
+  Assert.Equal(42.0, Stats.Mean(Single).Unwrap());
+  Assert.Equal(42.0, Stats.Median(Single).Unwrap());
+  Assert.Equal(42.0, Stats.Minimum(Single).Unwrap());
+  Assert.Equal(42.0, Stats.Maximum(Single).Unwrap());
+  Assert.Equal(0.0, Stats.PopulationVariance(Single).Unwrap());
+  Assert.Equal(0.0, Stats.PopulationStdDev(Single).Unwrap());
+  Assert.Equal(42.0, Stats.Quantile(Single, 0.0).Unwrap());
+  Assert.Equal(42.0, Stats.Quantile(Single, 0.5).Unwrap());
+  Assert.Equal(42.0, Stats.Quantile(Single, 1.0).Unwrap());
+  const SingleQs: array of float64 := Stats.Quantiles(Single, [0.25, 0.75]).Unwrap();
+  Assert.Equal(42.0, SingleQs[0]);
+  Assert.Equal(42.0, SingleQs[1]);
+  const SingleSummary: Stats.Summary := Stats.Summarize(Single).Unwrap();
+  Assert.Equal(1, SingleSummary.Count);
+  Assert.Equal(0.0, SingleSummary.PopulationVariance);
+  Assert.IsTrue(SingleSummary.SampleVariance is None);
+  AssertInsufficientSamples(Stats.SampleVariance(Single), 2, 1);
+  AssertInsufficientSamples(Stats.SampleStdDev(Single), 2, 1);
+
+  const SingleAcc: Stats.RunningStats := EmptyAcc.Push(42.0);
+  Assert.Equal(1, SingleAcc.Count());
+  Assert.Equal(42.0, SingleAcc.Mean().Unwrap());
+  Assert.Equal(0.0, SingleAcc.PopulationVariance().Unwrap());
+  Assert.IsTrue(SingleAcc.ToSummary().Unwrap().SampleVariance is None);
+  AssertInsufficientSamples(SingleAcc.SampleVariance(), 2, 1);
+end procedure;
+
+@Test.Fact
+procedure QuantilesDoNotMutateInputAndRejectInvalidProbabilities();
+begin
+  const Unsorted: array of float64 := [30.0, 10.0, 40.0, 20.0];
+  Assert.CloseTo(25.0, Stats.Median(Unsorted).Unwrap(), 1.0e-15);
+  Assert.CloseTo(17.5, Stats.Quantile(Unsorted, 0.25).Unwrap(), 1.0e-15);
+  const Qs: array of float64 := Stats.Quantiles(Unsorted, [0.0, 0.25, 0.5, 0.75, 1.0]).Unwrap();
+  Assert.CloseTo(10.0, Qs[0], 1.0e-15);
+  Assert.CloseTo(17.5, Qs[1], 1.0e-15);
+  Assert.CloseTo(25.0, Qs[2], 1.0e-15);
+  Assert.CloseTo(32.5, Qs[3], 1.0e-15);
+  Assert.CloseTo(40.0, Qs[4], 1.0e-15);
+
+  Assert.Equal(30.0, Unsorted[0]);
+  Assert.Equal(10.0, Unsorted[1]);
+  Assert.Equal(40.0, Unsorted[2]);
+  Assert.Equal(20.0, Unsorted[3]);
+
+  AssertInvalidProbability(Stats.Quantile(Unsorted, -0.01));
+  AssertInvalidProbability(Stats.Quantile(Unsorted, 1.01));
+  AssertInvalidProbability(Stats.QuantileFromSorted([1.0, 2.0, 3.0], -0.1));
+  AssertInvalidProbability(Stats.QuantileFromSorted([1.0, 2.0, 3.0], 1.5));
+  AssertInvalidProbability(Stats.Quantiles(Unsorted, [0.2, -0.01]));
+  AssertInvalidProbability(Stats.Quantiles(Unsorted, [0.5, 1.1]));
+end procedure;
+
+@Test.Fact
+procedure StreamingAndMergeMatchCompensatedTwoPassWithLargeOffset();
+begin
+  const Offsets: array of float64 := [0.0, 1.0e12];
+  for I: int64 := 0 to Offsets.Length() - 1 do
+    const Offset: float64 := Offsets[I];
+    const Values: array of float64 := [
+      Offset + 1.0,
+      Offset + 2.0,
+      Offset + 3.0,
+      Offset + 4.0
+    ];
+    const ExpectedMean: float64 := Offset + 2.5;
+    const Summary: Stats.Summary := Stats.Summarize(Values).Unwrap();
+    Assert.CloseTo(ExpectedMean, Summary.Mean, 0.0);
+    Assert.CloseTo(1.25, Summary.PopulationVariance, 1.0e-15);
+    Assert.CloseTo(5.0 / 3.0, Summary.SampleVariance.Unwrap(), 1.0e-15);
+    Assert.Equal(Offset + 1.0, Summary.Minimum);
+    Assert.Equal(Offset + 4.0, Summary.Maximum);
+
+    const Stream: Stats.RunningStats := PushRange(Values, 0, Values.Length() - 1);
+    Assert.Equal(4, Stream.Count());
+    Assert.CloseTo(Summary.Mean, Stream.Mean().Unwrap(), 0.0);
+    Assert.CloseTo(Summary.PopulationVariance, Stream.PopulationVariance().Unwrap(), 1.0e-14);
+    Assert.CloseTo(Summary.SampleVariance.Unwrap(), Stream.SampleVariance().Unwrap(), 1.0e-14);
+    Assert.Equal(Summary.Minimum, Stream.Minimum().Unwrap());
+    Assert.Equal(Summary.Maximum, Stream.Maximum().Unwrap());
+
+    const Left: Stats.RunningStats := PushRange(Values, 0, 1);
+    const Right: Stats.RunningStats := PushRange(Values, 2, 3);
+    const Merged: Stats.RunningStats := Left.Merge(Stats.RunningStats.Empty()).Merge(Right);
+    const EmptyLeft: Stats.RunningStats := Stats.RunningStats.Empty().Merge(Merged);
+    Assert.Equal(4, EmptyLeft.Count());
+    Assert.CloseTo(Summary.Mean, EmptyLeft.Mean().Unwrap(), 0.0);
+    Assert.CloseTo(Summary.PopulationVariance, EmptyLeft.PopulationVariance().Unwrap(), 1.0e-14);
+    Assert.CloseTo(Summary.SampleVariance.Unwrap(), EmptyLeft.SampleVariance().Unwrap(), 1.0e-14);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ReproducesOfflineNistStrdDatasets();
+begin
+  Assert.Equal('NIST-StRD-Univariate-v1', Fixtures.DatasetEdition);
+  Assert.IsTrue(Fixtures.Publisher.Length() > 0);
+  Assert.IsTrue(Fixtures.SourceUrl.Length() > 0);
+  Assert.IsTrue(Fixtures.License.Length() > 0);
+
+  const Cases: array of Fixtures.NistUnivariateCase := Fixtures.NistUnivariateDatasets();
+  Assert.Equal(4, Cases.Length());
+  for I: int64 := 0 to Cases.Length() - 1 do
+    const Item: Fixtures.NistUnivariateCase := Cases[I];
+    const MeanTol: float64 := if Item.Name = 'NumAcc4' then
+      2.0e-9
+    elsif Item.Name = 'NumAcc1' then
+      0.0
+    else
+      1.0e-12
+    end if;
+    const StdTol: float64 := if Item.Name = 'NumAcc4' then
+      1.0e-9
+    elsif Item.Name = 'NumAcc3' then
+      // Binary64 literals 1000000.1, 1000000.2, 1000000.3 have exact float64 sample stddev 0.1000000000349246.
+      1.0e-10
+    elsif Item.Name = 'NumAcc1' then
+      0.0
+    else
+      1.0e-12
+    end if;
+
+    const TwoPassMean: float64 := Stats.Mean(Item.Values).Unwrap();
+    const TwoPassStdDev: float64 := Stats.SampleStdDev(Item.Values).Unwrap();
+    Assert.CloseTo(Item.CertifiedMean, TwoPassMean, MeanTol);
+    Assert.CloseTo(Item.CertifiedSampleStdDev, TwoPassStdDev, StdTol);
+
+    const Stream: Stats.RunningStats := PushRange(Item.Values, 0, Item.Values.Length() - 1);
+    Assert.Equal(Item.Values.Length(), Stream.Count());
+    Assert.CloseTo(Item.CertifiedMean, Stream.Mean().Unwrap(), MeanTol);
+    Assert.CloseTo(Item.CertifiedSampleStdDev, Stream.SampleStdDev().Unwrap(), StdTol);
+    Assert.CloseTo(TwoPassStdDev, Stream.SampleStdDev().Unwrap(), 1.0e-11);
+
+    const Mid: int64 := Item.Values.Length() div 2;
+    const SplitMerged: Stats.RunningStats := PushRange(Item.Values, 0, Mid - 1).Merge(
+      PushRange(Item.Values, Mid, Item.Values.Length() - 1)
+    );
+    Assert.CloseTo(Item.CertifiedMean, SplitMerged.Mean().Unwrap(), MeanTol);
+    Assert.CloseTo(Item.CertifiedSampleStdDev, SplitMerged.SampleStdDev().Unwrap(), StdTol);
+    Assert.CloseTo(TwoPassStdDev, SplitMerged.SampleStdDev().Unwrap(), 1.0e-11);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CovarianceAndPearsonCorrelationBehaviorAndRejections();
+begin
+  const XPos: array of float64 := [1.0, 2.0, 3.0, 4.0];
+  const YPos: array of float64 := [2.0, 4.0, 6.0, 8.0];
+  Assert.CloseTo(2.5, Stats.PopulationCovariance(XPos, YPos).Unwrap(), 1.0e-15);
+  Assert.CloseTo(10.0 / 3.0, Stats.SampleCovariance(XPos, YPos).Unwrap(), 1.0e-15);
+  Assert.CloseTo(1.0, Stats.PearsonCorrelation(XPos, YPos).Unwrap(), 1.0e-15);
+
+  const YNeg: array of float64 := [8.0, 6.0, 4.0, 2.0];
+  Assert.CloseTo(-1.0, Stats.PearsonCorrelation(XPos, YNeg).Unwrap(), 1.0e-15);
+
+  const XOrth: array of float64 := [-1.0, 0.0, 1.0, 0.0];
+  const YOrth: array of float64 := [0.0, 1.0, 0.0, -1.0];
+  Assert.CloseTo(0.0, Stats.PopulationCovariance(XOrth, YOrth).Unwrap(), 1.0e-15);
+  Assert.CloseTo(0.0, Stats.PearsonCorrelation(XOrth, YOrth).Unwrap(), 1.0e-15);
+
+  const XNoisy: array of float64 := [1.0, 2.0, 3.0, 4.0, 5.0];
+  const YNoisy: array of float64 := [2.1, 3.9, 6.2, 7.8, 10.1];
+  const R: float64 := Stats.PearsonCorrelation(XNoisy, YNoisy).Unwrap();
+  Assert.InRange(R, 0.99, 1.0);
+
+  AssertLengthMismatch(Stats.PopulationCovariance([1.0, 2.0], [1.0]));
+  AssertLengthMismatch(Stats.SampleCovariance([1.0, 2.0], [1.0]));
+  AssertLengthMismatch(Stats.PearsonCorrelation([1.0, 2.0], [1.0]));
+  AssertLengthMismatch(Stats.SimpleLinearRegression([1.0, 2.0], [1.0]));
+
+  AssertEmptyInput(Stats.PopulationCovariance([], []));
+  AssertEmptyInput(Stats.SampleCovariance([], []));
+  AssertEmptyInput(Stats.PearsonCorrelation([], []));
+  AssertEmptyInput(Stats.SimpleLinearRegression([], []));
+
+  AssertInsufficientSamples(Stats.SampleCovariance([1.0], [2.0]), 2, 1);
+  AssertInsufficientSamples(Stats.PearsonCorrelation([1.0], [2.0]), 2, 1);
+  AssertInsufficientSamples(Stats.SimpleLinearRegression([1.0], [2.0]), 2, 1);
+
+  AssertConstantInput(Stats.PearsonCorrelation([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]));
+  AssertConstantInput(Stats.PearsonCorrelation([1.0, 2.0, 3.0], [7.0, 7.0, 7.0]));
+  AssertSingularFit(Stats.SimpleLinearRegression([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]));
+end procedure;
+
+@Test.Fact
+procedure SimpleLinearRegressionMatchesQrAndOrthogonality();
+begin
+  const XBase: array of float64 := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+  const YBase: array of float64 := [2.3, 3.8, 6.4, 8.1, 10.5, 11.7];
+
+  const SimpleBase: Stats.RegressionResult := Stats.SimpleLinearRegression(XBase, YBase).Unwrap();
+  const DesignBase: Dense.Matrix := BuildDesignMatrix(XBase);
+  const QrBase: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr(
+    DesignBase,
+    Dense.Vector.FromArray(YBase).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(SimpleBase.Intercept, QrBase.Coefficients.Get(0), 1.0e-11);
+  Assert.CloseTo(SimpleBase.Slope, QrBase.Coefficients.Get(1), 1.0e-11);
+  Assert.CloseTo(SimpleBase.ResidualSumOfSquares, QrBase.ResidualSumOfSquares, 1.0e-11);
+  Assert.CloseTo(
+    SimpleBase.ResidualStdError.Unwrap(),
+    QrBase.ResidualStdError.Unwrap(),
+    1.0e-11
+  );
+
+  var SumR: float64 := 0.0;
+  var SumXr: float64 := 0.0;
+  for I: int64 := 0 to XBase.Length() - 1 do
+    Assert.CloseTo(SimpleBase.Residuals[I], QrBase.Residuals.Get(I), 1.0e-11);
+    SumR := SumR + SimpleBase.Residuals[I];
+    SumXr := SumXr + XBase[I] * SimpleBase.Residuals[I];
+  end for;
+
+  Assert.CloseTo(0.0, SumR, 1.0e-11);
+  Assert.CloseTo(0.0, SumXr, 1.0e-11);
+
+  const Shift: float64 := 1.0e9;
+  const XShifted: array of float64 := array.Generate(
+    XBase.Length(), function(I: int64): float64 begin
+      return Shift + XBase[I];
+    end function
+  );
+  const SimpleShift: Stats.RegressionResult := Stats.SimpleLinearRegression(
+    XShifted,
+    YBase
+  ).Unwrap();
+  const QrShift: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr(
+    BuildDesignMatrix(XShifted),
+    Dense.Vector.FromArray(YBase).Unwrap()
+  ).Unwrap();
+  const MeanXShift: float64 := Stats.Mean(XShifted).Unwrap();
+  const XCentered: array of float64 := array.Generate(
+    XShifted.Length(), function(I: int64): float64 begin
+      return XShifted[I] - MeanXShift;
+    end function
+  );
+  const QrCentered: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr(
+    BuildDesignMatrix(XCentered),
+    Dense.Vector.FromArray(YBase).Unwrap()
+  ).Unwrap();
+  const CenteredIntercept: float64 := QrCentered.Coefficients.Get(0) -
+    QrCentered.Coefficients.Get(1) * MeanXShift;
+  Assert.CloseTo(SimpleBase.Slope, SimpleShift.Slope, 1.0e-12);
+  Assert.CloseTo(SimpleShift.Slope, QrCentered.Coefficients.Get(1), 1.0e-12);
+  Assert.CloseTo(SimpleBase.ResidualSumOfSquares, SimpleShift.ResidualSumOfSquares, 1.0e-11);
+  Assert.CloseTo(SimpleShift.ResidualSumOfSquares, QrCentered.ResidualSumOfSquares, 1.0e-11);
+  Assert.CloseTo(
+    SimpleBase.ResidualStdError.Unwrap(),
+    SimpleShift.ResidualStdError.Unwrap(),
+    1.0e-11
+  );
+  Assert.CloseTo(
+    SimpleShift.ResidualStdError.Unwrap(),
+    QrCentered.ResidualStdError.Unwrap(),
+    1.0e-11
+  );
+  // 1 ULP at -1.96e9 is ~2.38e-7.
+  Assert.CloseTo(SimpleShift.Intercept, CenteredIntercept, 1.0e-6);
+
+  // Raw uncentered QR on [1, 1e9 + x] has condition number ~1e9 (~1.6e-8 relative error in intercept)
+  // and computes uncentered residuals with ~2.38e-7 ULP cancellation.
+  Assert.IsTrue(
+    Math.Abs(SimpleShift.Intercept - QrShift.Coefficients.Get(0)) /
+    Math.Abs(SimpleShift.Intercept) < 1.0e-7
+  );
+  Assert.CloseTo(SimpleShift.Slope, QrShift.Coefficients.Get(1), 1.0e-7);
+  Assert.CloseTo(SimpleShift.ResidualSumOfSquares, QrShift.ResidualSumOfSquares, 1.0e-6);
+  Assert.CloseTo(
+    SimpleShift.ResidualStdError.Unwrap(),
+    QrShift.ResidualStdError.Unwrap(),
+    1.0e-6
+  );
+
+  // Centered residuals avoid ULP cancellation from the large Intercept at X ~ 1e9.
+  var SumRShift: float64 := 0.0;
+  var SumCenteredXRShift: float64 := 0.0;
+  var SumRCtr: float64 := 0.0;
+  var SumXrCtr: float64 := 0.0;
+  for I: int64 := 0 to XShifted.Length() - 1 do
+    Assert.CloseTo(SimpleBase.Residuals[I], SimpleShift.Residuals[I], 1.0e-11);
+    Assert.CloseTo(SimpleShift.Residuals[I], QrCentered.Residuals.Get(I), 1.0e-11);
+    Assert.CloseTo(SimpleShift.Residuals[I], QrShift.Residuals.Get(I), 1.0e-6);
+    SumRShift := SumRShift + SimpleShift.Residuals[I];
+    SumCenteredXRShift := SumCenteredXRShift + XCentered[I] * SimpleShift.Residuals[I];
+    SumRCtr := SumRCtr + QrCentered.Residuals.Get(I);
+    SumXrCtr := SumXrCtr + XCentered[I] * QrCentered.Residuals.Get(I);
+  end for;
+
+  Assert.CloseTo(0.0, SumRShift, 1.0e-11);
+  Assert.CloseTo(0.0, SumCenteredXRShift, 1.0e-11);
+  Assert.CloseTo(0.0, SumRCtr, 1.0e-11);
+  Assert.CloseTo(0.0, SumXrCtr, 1.0e-11);
+
+  const TwoPtSimple: Stats.RegressionResult := Stats.SimpleLinearRegression(
+    [0.0, 2.0],
+    [1.0, 5.0]
+  ).Unwrap();
+  Assert.IsTrue(TwoPtSimple.ResidualStdError is None);
+  Assert.CloseTo(1.0, TwoPtSimple.Intercept, 1.0e-14);
+  Assert.CloseTo(2.0, TwoPtSimple.Slope, 1.0e-14);
+  const TwoPtQr: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr(
+    BuildDesignMatrix([0.0, 2.0]),
+    Dense.Vector.FromArray([1.0, 5.0]).Unwrap()
+  ).Unwrap();
+  Assert.IsTrue(TwoPtQr.ResidualStdError is None);
+
+  const EmptyMat: Dense.Matrix := Dense.Matrix.Zeros(0, 0).Unwrap();
+  AssertEmptyInput(Stats.MultipleLinearRegressionQr(EmptyMat, Dense.Vector.FromArray([]).Unwrap()));
+
+  const UnderMat: Dense.Matrix := Dense.Matrix.FromRows(
+    [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+  ).Unwrap();
+  AssertInsufficientSamples(
+    Stats.MultipleLinearRegressionQr(UnderMat, Dense.Vector.FromArray([1.0, 2.0]).Unwrap()),
+    3,
+    2
+  );
+
+  AssertLengthMismatch(
+    Stats.MultipleLinearRegressionQr(DesignBase, Dense.Vector.FromArray([1.0, 2.0]).Unwrap())
+  );
+
+  const RankDef: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [1.0, 2.0],
+      [1.0, 2.0]
+    ]
+  ).Unwrap();
+  AssertSingularFit(
+    Stats.MultipleLinearRegressionQr(RankDef, Dense.Vector.FromArray([1.0, 2.0, 3.0]).Unwrap())
+  );
+end procedure;
+
+@Test.Fact
+procedure PropagatesIndependentAndCorrelatedUncertainty();
+begin
+  const IndepCov: Dense.Matrix := Stats.IndependentCovariance([3.0, 4.0]).Unwrap();
+  const Ones: Dense.Vector := Dense.Vector.FromArray([1.0, 1.0]).Unwrap();
+  const Diff: Dense.Vector := Dense.Vector.FromArray([1.0, -1.0]).Unwrap();
+
+  const IndepViaCov: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Ones,
+    IndepCov,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  const IndepDirect: Stats.UncertaintyResult := Stats.PropagateIndependentUncertainty(
+    [1.0, 1.0],
+    [3.0, 4.0]
+  ).Unwrap();
+  Assert.CloseTo(25.0, IndepViaCov.Variance, 1.0e-14);
+  Assert.CloseTo(5.0, IndepViaCov.StandardUncertainty, 1.0e-14);
+  Assert.CloseTo(25.0, IndepDirect.Variance, 1.0e-14);
+  Assert.CloseTo(5.0, IndepDirect.StandardUncertainty, 1.0e-14);
+
+  const PerfectPos: Dense.Matrix := Dense.Matrix.FromRows([[9.0, 9.0], [9.0, 9.0]]).Unwrap();
+  const TwiceSame: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Ones,
+    PerfectPos,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  Assert.CloseTo(36.0, TwiceSame.Variance, 1.0e-14);
+  Assert.CloseTo(6.0, TwiceSame.StandardUncertainty, 1.0e-14);
+
+  const SelfSubtract: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Diff,
+    PerfectPos,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  Assert.CloseTo(0.0, SelfSubtract.Variance, 1.0e-14);
+  Assert.CloseTo(0.0, SelfSubtract.StandardUncertainty, 1.0e-14);
+
+  const PerfectNeg: Dense.Matrix := Dense.Matrix.FromRows([[9.0, -9.0], [-9.0, 9.0]]).Unwrap();
+  const NegAdd: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Ones,
+    PerfectNeg,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  const NegSub: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Diff,
+    PerfectNeg,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  Assert.CloseTo(0.0, NegAdd.StandardUncertainty, 1.0e-14);
+  Assert.CloseTo(6.0, NegSub.StandardUncertainty, 1.0e-14);
+
+  const CorrMat: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 1.0], [1.0, 1.0]]).Unwrap();
+  const BuiltCov: Dense.Matrix := Stats.CovarianceFromCorrelations(
+    [3.0, 3.0],
+    CorrMat,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  Assert.CloseTo(9.0, BuiltCov.Get(0, 1), 1.0e-14);
+
+  AssertInvalidBound(
+    Stats.CovarianceFromCorrelations(
+      [1.0, 1.0],
+      Dense.Matrix.FromRows([[1.0, 1.5], [1.5, 1.0]]).Unwrap(),
+      1.0e-12,
+      1.0e-12
+    )
+  );
+  AssertInvalidBound(Stats.IndependentCovariance([-1.0, 2.0]));
+  AssertEmptyInput(Stats.IndependentCovariance([]));
+  AssertLengthMismatch(Stats.PropagateIndependentUncertainty([1.0], [1.0, 2.0]));
+  AssertEmptyInput(Stats.PropagateIndependentUncertainty([], []));
+  AssertInvalidBound(Stats.PropagateIndependentUncertainty([1.0], [-0.5]));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidCovarianceMatrices();
+begin
+  const Ones: Dense.Vector := Dense.Vector.FromArray([1.0, 1.0]).Unwrap();
+  const Rect: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]).Unwrap();
+  AssertNotSquare(Stats.PropagateUncertainty(Ones, Rect, 1.0e-12, 1.0e-12));
+
+  const EmptyMat: Dense.Matrix := Dense.Matrix.Zeros(0, 0).Unwrap();
+  AssertEmptyInput(
+    Stats.PropagateUncertainty(Dense.Vector.FromArray([]).Unwrap(), EmptyMat, 1.0e-12, 1.0e-12)
+  );
+
+  const Valid2: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 0.0], [0.0, 1.0]]).Unwrap();
+  AssertLengthMismatch(
+    Stats.PropagateUncertainty(Dense.Vector.FromArray([1.0]).Unwrap(), Valid2, 1.0e-12, 1.0e-12)
+  );
+
+  const Asym: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 0.2], [0.1, 1.0]]).Unwrap();
+  AssertAsymmetric(Stats.PropagateUncertainty(Ones, Asym, 1.0e-12, 1.0e-12));
+
+  const ZeroDiagIndef: Dense.Matrix := Dense.Matrix.FromRows([[0.0, 1.0], [1.0, 0.0]]).Unwrap();
+  AssertNotPsd(Stats.PropagateUncertainty(Ones, ZeroDiagIndef, 1.0e-12, 1.0e-12));
+
+  const ImpossibleCorr: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 2.0], [2.0, 1.0]]).Unwrap();
+  AssertNotPsd(Stats.PropagateUncertainty(Ones, ImpossibleCorr, 1.0e-12, 1.0e-12));
+
+  const NegDiag: Dense.Matrix := Dense.Matrix.FromRows([[-1.0, 0.0], [0.0, 1.0]]).Unwrap();
+  AssertNotPsd(Stats.PropagateUncertainty(Ones, NegDiag, 1.0e-12, 1.0e-12));
+
+  AssertInvalidBound(Stats.PropagateUncertainty(Ones, Valid2, -1.0e-12, 1.0e-12));
+  AssertInvalidBound(Stats.PropagateUncertainty(Ones, Valid2, 1.0e-12, -1.0e-12));
+end procedure;
+
+@Test.Fact
+procedure MeasurementIntervalArithmeticAndValidation();
+begin
+  const A: Stats.MeasurementInterval := Stats.MeasurementInterval.Create(2.0, 6.0).Unwrap();
+  Assert.Equal(2.0, A.Lower());
+  Assert.Equal(6.0, A.Upper());
+  Assert.Equal(4.0, A.Midpoint());
+  Assert.Equal(4.0, A.Width());
+  Assert.Equal(2.0, A.HalfWidth());
+
+  const B: Stats.MeasurementInterval := Stats.MeasurementInterval.FromCenterHalfWidth(
+    10.0,
+    1.5
+  ).Unwrap();
+  Assert.Equal(8.5, B.Lower());
+  Assert.Equal(11.5, B.Upper());
+  Assert.Equal(10.0, B.Midpoint());
+  Assert.Equal(3.0, B.Width());
+  Assert.Equal(1.5, B.HalfWidth());
+
+  const Sum: Stats.MeasurementInterval := A.Add(B);
+  Assert.Equal(10.5, Sum.Lower());
+  Assert.Equal(17.5, Sum.Upper());
+
+  const Diff: Stats.MeasurementInterval := B.Subtract(A);
+  Assert.Equal(2.5, Diff.Lower());
+  Assert.Equal(9.5, Diff.Upper());
+
+  const PosScaled: Stats.MeasurementInterval := A.Scale(2.0);
+  Assert.Equal(4.0, PosScaled.Lower());
+  Assert.Equal(12.0, PosScaled.Upper());
+
+  const NegScaled: Stats.MeasurementInterval := A.Scale(-2.0);
+  Assert.Equal(-12.0, NegScaled.Lower());
+  Assert.Equal(-4.0, NegScaled.Upper());
+
+  AssertInvalidBound(Stats.MeasurementInterval.Create(5.0, 4.0));
+  AssertInvalidBound(Stats.MeasurementInterval.FromCenterHalfWidth(1.0, -0.5));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,769 @@
+// [Documentation](../../../../docs/pascal/std/units/text.md#source)
+
+unit Tests.Fpas.Std.Units.Text;
+
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Units as Units;
+uses Std.Units.Text as UnitsText;
+
+function UnwrapParseError of T(
+  Actual: result of (T, UnitsText.UnitParseError)
+): UnitsText.UnitParseError;
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a UnitParseError');
+      return UnitsText.UnitParseError.OutOfRange(0);
+    when Error(const Cause: UnitsText.UnitParseError):
+      return Cause;
+  end case;
+end function;
+
+procedure ExpectMalformed(ExpectedOffset: int64; Actual: UnitsText.UnitParseError);
+begin
+  case Actual of
+    when UnitsText.UnitParseError.MalformedNumber(const Offset: int64, const Message: string):
+      Assert.Equal(ExpectedOffset, Offset);
+      Assert.NotEmptyText(Message);
+    when UnitsText.UnitParseError.UnknownUnit(_, _), UnitsText.UnitParseError.IncompatibleQuantity(_, _, _, _), UnitsText.UnitParseError.AmbiguousUnit(_, _), UnitsText.UnitParseError.OutOfRange(_):
+      Assert.Fail('Expected MalformedNumber');
+  end case;
+end procedure;
+
+procedure ExpectUnknownUnit(
+  ExpectedOffset: int64;
+  ExpectedSymbol: string;
+  Actual: UnitsText.UnitParseError
+);
+begin
+  case Actual of
+    when UnitsText.UnitParseError.UnknownUnit(const Offset: int64, const Symbol: string):
+      Assert.Equal(ExpectedOffset, Offset);
+      Assert.Equal(ExpectedSymbol, Symbol);
+    when UnitsText.UnitParseError.MalformedNumber(_, _), UnitsText.UnitParseError.IncompatibleQuantity(_, _, _, _), UnitsText.UnitParseError.AmbiguousUnit(_, _), UnitsText.UnitParseError.OutOfRange(_):
+      Assert.Fail('Expected UnknownUnit');
+  end case;
+end procedure;
+
+procedure ExpectIncompatible(
+  ExpectedOffset: int64;
+  ExpectedSymbol: string;
+  ExpectedKind: string;
+  ActualKind: string;
+  Actual: UnitsText.UnitParseError
+);
+begin
+  case Actual of
+    when UnitsText.UnitParseError.IncompatibleQuantity(const Offset: int64, const Symbol: string, const Expected: string, const Got: string):
+      Assert.Equal(ExpectedOffset, Offset);
+      Assert.Equal(ExpectedSymbol, Symbol);
+      Assert.Equal(ExpectedKind, Expected);
+      Assert.Equal(ActualKind, Got);
+    when UnitsText.UnitParseError.MalformedNumber(_, _), UnitsText.UnitParseError.UnknownUnit(_, _), UnitsText.UnitParseError.AmbiguousUnit(_, _), UnitsText.UnitParseError.OutOfRange(_):
+      Assert.Fail('Expected IncompatibleQuantity');
+  end case;
+end procedure;
+
+procedure ExpectAmbiguous(
+  ExpectedOffset: int64;
+  ExpectedSymbol: string;
+  Actual: UnitsText.UnitParseError
+);
+begin
+  case Actual of
+    when UnitsText.UnitParseError.AmbiguousUnit(const Offset: int64, const Symbol: string):
+      Assert.Equal(ExpectedOffset, Offset);
+      Assert.Equal(ExpectedSymbol, Symbol);
+    when UnitsText.UnitParseError.MalformedNumber(_, _), UnitsText.UnitParseError.UnknownUnit(_, _), UnitsText.UnitParseError.IncompatibleQuantity(_, _, _, _), UnitsText.UnitParseError.OutOfRange(_):
+      Assert.Fail('Expected AmbiguousUnit');
+  end case;
+end procedure;
+
+procedure ExpectOutOfRange(ExpectedOffset: int64; Actual: UnitsText.UnitParseError);
+begin
+  case Actual of
+    when UnitsText.UnitParseError.OutOfRange(const Offset: int64):
+      Assert.Equal(ExpectedOffset, Offset);
+    when UnitsText.UnitParseError.MalformedNumber(_, _), UnitsText.UnitParseError.UnknownUnit(_, _), UnitsText.UnitParseError.IncompatibleQuantity(_, _, _, _), UnitsText.UnitParseError.AmbiguousUnit(_, _):
+      Assert.Fail('Expected OutOfRange');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure LosslessLengthAndSpeedRoundTrip();
+begin
+  const Samples: array of float64 := [
+    0.0,
+    -0.0,
+    Math.MinPositive,
+    Math.MinNormal,
+    1001.0,
+    -42.125,
+    Math.MaxFinite
+  ];
+
+  for Value: float64 in Samples do
+    const LengthSerialized: string := UnitsText.SerializeLength(Units.Length.FromMeters(Value));
+    const LengthParsed: float64 := UnitsText.ParseLength(LengthSerialized).Unwrap().ToMeters();
+    Assert.Equal(Value, LengthParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(LengthParsed));
+
+    const SpeedSerialized: string := UnitsText.SerializeSpeed(
+      Units.Speed.FromMetersPerSecond(Value)
+    );
+    const SpeedParsed: float64 := UnitsText.ParseSpeed(
+      SpeedSerialized
+    ).Unwrap().ToMetersPerSecond();
+    Assert.Equal(Value, SpeedParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(SpeedParsed));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure LosslessMassRoundTripAndNegativeRejection();
+begin
+  const Samples: array of float64 := [0.0, Math.MinPositive, 0.45359237, Math.MaxFinite];
+
+  for Value: float64 in Samples do
+    const Serialized: string := UnitsText.SerializeMass(Units.Mass.FromKilograms(Value));
+    const Parsed: float64 := UnitsText.ParseMass(Serialized).Unwrap().ToKilograms();
+    Assert.Equal(Value, Parsed);
+    Assert.IsFalse(Math.SignBit(Parsed));
+  end for;
+
+  const NegZeroMass: float64 := UnitsText.ParseMass('-0 kg').Unwrap().ToKilograms();
+  Assert.Equal(0.0, NegZeroMass);
+  Assert.IsFalse(Math.SignBit(NegZeroMass));
+
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMass('-1 kg')));
+end procedure;
+
+@Test.Fact
+procedure LosslessDurationRoundTrip();
+begin
+  const Samples: array of int128 := [
+    9007199254740992,
+    9007199254740993,
+    9007199254740994,
+    -9223372036854775808000000000,
+    9223372036854775807999999999
+  ];
+
+  for Nanos: int128 in Samples do
+    const Original: Units.Duration := Units.DurationFromNanoseconds(Nanos).Unwrap();
+    const Serialized: string := UnitsText.SerializeDuration(Original);
+    const Parsed: Units.Duration := UnitsText.ParseDuration(Serialized).Unwrap();
+    Assert.Equal(Nanos, Units.DurationToNanoseconds(Parsed));
+  end for;
+
+  Assert.Equal(
+    '9007199254740993 ns',
+    UnitsText.SerializeDuration(Units.DurationFromNanoseconds(9007199254740993).Unwrap())
+  );
+  Assert.Equal(
+    '-9223372036854775808000000000 ns',
+    UnitsText.SerializeDuration(
+      Units.DurationFromNanoseconds(-9223372036854775808000000000).Unwrap()
+    )
+  );
+  Assert.Equal(
+    '9223372036854775807999999999 ns',
+    UnitsText.SerializeDuration(
+      Units.DurationFromNanoseconds(9223372036854775807999999999).Unwrap()
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure ExactDecimalDurationParsingAndTiesToEven();
+begin
+  Assert.Equal(
+    cast 9007199254740993 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('9007199.254740993 s').Unwrap())
+  );
+
+  Assert.Equal(
+    cast 0 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('0.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast 0 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('-0.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast 2 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('1.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast -2 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('-1.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast 0 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('0.0000000005 s').Unwrap())
+  );
+  Assert.Equal(
+    cast 0 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('-0.0000000005 s').Unwrap())
+  );
+  Assert.Equal(
+    cast 2 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('0.0000000015 s').Unwrap())
+  );
+  Assert.Equal(
+    cast -2 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('-0.0000000015 s').Unwrap())
+  );
+  Assert.Equal(
+    cast 1 as int128,
+    Units.DurationToNanoseconds(
+      UnitsText.ParseDuration('0.00000000050000000000000001 s').Unwrap()
+    )
+  );
+  Assert.Equal(
+    cast 2 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('2.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast 4 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('3.5 ns').Unwrap())
+  );
+  Assert.Equal(
+    cast 30000000000 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('0.5 min').Unwrap())
+  );
+  Assert.Equal(
+    cast 900000000000 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('0.25 h').Unwrap())
+  );
+  Assert.Equal(
+    cast 1200000000000 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('1.2e3 s').Unwrap())
+  );
+
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseDuration('9223372036854775808 s')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseDuration('-9223372036854775809 s')));
+  ExpectOutOfRange(
+    0,
+    UnwrapParseError(UnitsText.ParseDuration('9223372036854775807.9999999996 s'))
+  );
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseDuration('1e30 s')));
+end procedure;
+
+@Test.Fact
+procedure DisplayFormattingAndSymbols();
+begin
+  const FiveKm: Units.Length := Units.Length.FromKilometers(5.0).Unwrap();
+  const TripSpeed: Units.Speed := Units.TravelSpeed(
+    FiveKm,
+    Units.DurationFromSeconds(1200)
+  ).Unwrap();
+
+  Assert.Equal(
+    '15.0 km/h',
+    UnitsText.FormatSpeed(
+      TripSpeed,
+      Units.SpeedUnit.KilometersPerHour,
+      Format.RealStyle.Fixed(1)
+    ).Unwrap()
+  );
+  Assert.Equal(
+    '3.107 mi',
+    UnitsText.FormatLength(FiveKm, Units.LengthUnit.Mile, Format.RealStyle.Fixed(3)).Unwrap()
+  );
+  Assert.Equal(
+    '1.00 lb',
+    UnitsText.FormatMass(
+      Units.Mass.FromKilograms(0.45359237),
+      Units.MassUnit.Pound,
+      Format.RealStyle.Fixed(2)
+    ).Unwrap()
+  );
+  Assert.Equal(
+    '9007199254740993 ns',
+    UnitsText.FormatDuration(
+      Units.DurationFromNanoseconds(9007199254740993).Unwrap(),
+      Units.DurationUnit.Nanosecond,
+      Format.RealStyle.RoundTrip
+    )
+  );
+
+  Assert.Equal('m', UnitsText.LengthSymbol(Units.LengthUnit.Meter));
+  Assert.Equal('mi', UnitsText.LengthSymbol(Units.LengthUnit.Mile));
+  Assert.Equal('kg', UnitsText.MassSymbol(Units.MassUnit.Kilogram));
+  Assert.Equal('lb', UnitsText.MassSymbol(Units.MassUnit.Pound));
+  Assert.Equal('ns', UnitsText.DurationSymbol(Units.DurationUnit.Nanosecond));
+  Assert.Equal('min', UnitsText.DurationSymbol(Units.DurationUnit.Minute));
+  Assert.Equal('m/s', UnitsText.SpeedSymbol(Units.SpeedUnit.MetersPerSecond));
+  Assert.Equal('km/h', UnitsText.SpeedSymbol(Units.SpeedUnit.KilometersPerHour));
+end procedure;
+
+@Test.Fact
+procedure ParseErrorVariantsAndByteOffsets();
+begin
+  ExpectMalformed(0, UnwrapParseError(UnitsText.ParseLength('')));
+  ExpectMalformed(0, UnwrapParseError(UnitsText.ParseLength(' km')));
+  ExpectMalformed(3, UnwrapParseError(UnitsText.ParseLength('12..3 m')));
+  ExpectMalformed(3, UnwrapParseError(UnitsText.ParseLength('1e+ m')));
+  ExpectMalformed(2, UnwrapParseError(UnitsText.ParseLength('15')));
+  ExpectMalformed(2, UnwrapParseError(UnitsText.ParseLength('15km')));
+
+  ExpectIncompatible(
+    2,
+    'kg',
+    'length',
+    'mass',
+    UnwrapParseError(UnitsText.ParseLength('5 kg'))
+  );
+  ExpectIncompatible(
+    3,
+    'm',
+    'mass',
+    'length',
+    UnwrapParseError(UnitsText.ParseMass('10 m'))
+  );
+  ExpectIncompatible(
+    3,
+    'km',
+    'speed',
+    'length',
+    UnwrapParseError(UnitsText.ParseSpeed('10 km'))
+  );
+  ExpectIncompatible(
+    3,
+    's',
+    'length',
+    'duration',
+    UnwrapParseError(UnitsText.ParseLength('10 s'))
+  );
+  ExpectIncompatible(
+    2,
+    'm/s',
+    'duration',
+    'speed',
+    UnwrapParseError(UnitsText.ParseDuration('5 m/s'))
+  );
+
+  ExpectUnknownUnit(2, 'KM', UnwrapParseError(UnitsText.ParseLength('5 KM')));
+  ExpectUnknownUnit(2, 'Km', UnwrapParseError(UnitsText.ParseLength('5 Km')));
+  ExpectIncompatible(
+    2,
+    'mW',
+    'length',
+    'power',
+    UnwrapParseError(UnitsText.ParseLength('5 mW'))
+  );
+  ExpectIncompatible(
+    2,
+    'MW',
+    'length',
+    'power',
+    UnwrapParseError(UnitsText.ParseLength('5 MW'))
+  );
+  ExpectUnknownUnit(2, 'mph', UnwrapParseError(UnitsText.ParseSpeed('5 mph')));
+  ExpectUnknownUnit(2, 'sec', UnwrapParseError(UnitsText.ParseDuration('5 sec')));
+  ExpectUnknownUnit(2, ' km', UnwrapParseError(UnitsText.ParseLength('5  km')));
+  ExpectUnknownUnit(2, '', UnwrapParseError(UnitsText.ParseLength('5 ')));
+
+  ExpectAmbiguous(2, 'ton', UnwrapParseError(UnitsText.ParseMass('5 ton')));
+  ExpectAmbiguous(2, 'mile', UnwrapParseError(UnitsText.ParseLength('5 mile')));
+  ExpectAmbiguous(2, 'pound', UnwrapParseError(UnitsText.ParseMass('5 pound')));
+  ExpectAmbiguous(2, 'oz', UnwrapParseError(UnitsText.ParseMass('5 oz')));
+  ExpectAmbiguous(2, 'gal', UnwrapParseError(UnitsText.ParseLength('5 gal')));
+  ExpectAmbiguous(2, 'year', UnwrapParseError(UnitsText.ParseDuration('1 year')));
+
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseLength('1e308 km')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseLength('5e-324 mm')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseLength('1e500 m')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMass('-5 kg')));
+end procedure;
+
+@Test.Fact
+procedure LosslessSignedQuantitiesRoundTrip();
+begin
+  const Samples: array of float64 := [
+    0.0,
+    -0.0,
+    Math.MinPositive,
+    Math.MinNormal,
+    1001.0,
+    -42.125,
+    Math.MaxFinite
+  ];
+
+  for Value: float64 in Samples do
+    const CurrentParsed: float64 := UnitsText.ParseElectricCurrent(
+      UnitsText.SerializeElectricCurrent(Units.ElectricCurrent.FromAmperes(Value))
+    ).Unwrap().ToAmperes();
+    Assert.Equal(Value, CurrentParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(CurrentParsed));
+
+    const TempDiffParsed: float64 := UnitsText.ParseTemperatureDifference(
+      UnitsText.SerializeTemperatureDifference(Units.TemperatureDifference.FromKelvin(Value))
+    ).Unwrap().ToKelvin();
+    Assert.Equal(Value, TempDiffParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(TempDiffParsed));
+
+    const AreaParsed: float64 := UnitsText.ParseArea(
+      UnitsText.SerializeArea(Units.Area.FromSquareMeters(Value))
+    ).Unwrap().ToSquareMeters();
+    Assert.Equal(Value, AreaParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(AreaParsed));
+
+    const VolumeParsed: float64 := UnitsText.ParseVolume(
+      UnitsText.SerializeVolume(Units.Volume.FromCubicMeters(Value))
+    ).Unwrap().ToCubicMeters();
+    Assert.Equal(Value, VolumeParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(VolumeParsed));
+
+    const AngleParsed: float64 := UnitsText.ParseAngle(
+      UnitsText.SerializeAngle(Units.Angle.FromRadians(Value))
+    ).Unwrap().ToRadians();
+    Assert.Equal(Value, AngleParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(AngleParsed));
+
+    const AccelParsed: float64 := UnitsText.ParseAcceleration(
+      UnitsText.SerializeAcceleration(Units.Acceleration.FromMetersPerSecondSquared(Value))
+    ).Unwrap().ToMetersPerSecondSquared();
+    Assert.Equal(Value, AccelParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(AccelParsed));
+
+    const ForceParsed: float64 := UnitsText.ParseForce(
+      UnitsText.SerializeForce(Units.Force.FromNewtons(Value))
+    ).Unwrap().ToNewtons();
+    Assert.Equal(Value, ForceParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(ForceParsed));
+
+    const PressureParsed: float64 := UnitsText.ParsePressure(
+      UnitsText.SerializePressure(Units.Pressure.FromPascals(Value))
+    ).Unwrap().ToPascals();
+    Assert.Equal(Value, PressureParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(PressureParsed));
+
+    const EnergyParsed: float64 := UnitsText.ParseEnergy(
+      UnitsText.SerializeEnergy(Units.Energy.FromJoules(Value))
+    ).Unwrap().ToJoules();
+    Assert.Equal(Value, EnergyParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(EnergyParsed));
+
+    const TorqueParsed: float64 := UnitsText.ParseTorque(
+      UnitsText.SerializeTorque(Units.Torque.FromNewtonMeters(Value))
+    ).Unwrap().ToNewtonMeters();
+    Assert.Equal(Value, TorqueParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(TorqueParsed));
+
+    const PowerParsed: float64 := UnitsText.ParsePower(
+      UnitsText.SerializePower(Units.Power.FromWatts(Value))
+    ).Unwrap().ToWatts();
+    Assert.Equal(Value, PowerParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(PowerParsed));
+
+    const ChargeParsed: float64 := UnitsText.ParseElectricCharge(
+      UnitsText.SerializeElectricCharge(Units.ElectricCharge.FromCoulombs(Value))
+    ).Unwrap().ToCoulombs();
+    Assert.Equal(Value, ChargeParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(ChargeParsed));
+
+    const VoltageParsed: float64 := UnitsText.ParseVoltage(
+      UnitsText.SerializeVoltage(Units.Voltage.FromVolts(Value))
+    ).Unwrap().ToVolts();
+    Assert.Equal(Value, VoltageParsed);
+    Assert.Equal(Math.SignBit(Value), Math.SignBit(VoltageParsed));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure LosslessNonnegativeQuantitiesRoundTripAndNegativeRejection();
+begin
+  const Samples: array of float64 := [0.0, Math.MinPositive, 18.015, Math.MaxFinite];
+
+  for Value: float64 in Samples do
+    const TempParsed: float64 := UnitsText.ParseTemperature(
+      UnitsText.SerializeTemperature(Units.Temperature.FromKelvin(Value))
+    ).Unwrap().ToKelvin();
+    Assert.Equal(Value, TempParsed);
+    Assert.IsFalse(Math.SignBit(TempParsed));
+
+    const AmountParsed: float64 := UnitsText.ParseAmountOfSubstance(
+      UnitsText.SerializeAmountOfSubstance(Units.AmountOfSubstance.FromMoles(Value))
+    ).Unwrap().ToMoles();
+    Assert.Equal(Value, AmountParsed);
+    Assert.IsFalse(Math.SignBit(AmountParsed));
+
+    const LuminousParsed: float64 := UnitsText.ParseLuminousIntensity(
+      UnitsText.SerializeLuminousIntensity(Units.LuminousIntensity.FromCandelas(Value))
+    ).Unwrap().ToCandelas();
+    Assert.Equal(Value, LuminousParsed);
+    Assert.IsFalse(Math.SignBit(LuminousParsed));
+
+    const CyclesParsed: float64 := UnitsText.ParseCycles(
+      UnitsText.SerializeCycles(Units.Cycles.FromCycles(Value))
+    ).Unwrap().ToCycles();
+    Assert.Equal(Value, CyclesParsed);
+    Assert.IsFalse(Math.SignBit(CyclesParsed));
+
+    const FreqParsed: float64 := UnitsText.ParseFrequency(
+      UnitsText.SerializeFrequency(Units.Frequency.FromHertz(Value))
+    ).Unwrap().ToHertz();
+    Assert.Equal(Value, FreqParsed);
+    Assert.IsFalse(Math.SignBit(FreqParsed));
+
+    const DensityParsed: float64 := UnitsText.ParseDensity(
+      UnitsText.SerializeDensity(Units.Density.FromKilogramsPerCubicMeter(Value))
+    ).Unwrap().ToKilogramsPerCubicMeter();
+    Assert.Equal(Value, DensityParsed);
+    Assert.IsFalse(Math.SignBit(DensityParsed));
+
+    const ResistanceParsed: float64 := UnitsText.ParseResistance(
+      UnitsText.SerializeResistance(Units.Resistance.FromOhms(Value))
+    ).Unwrap().ToOhms();
+    Assert.Equal(Value, ResistanceParsed);
+    Assert.IsFalse(Math.SignBit(ResistanceParsed));
+
+    const CapacitanceParsed: float64 := UnitsText.ParseCapacitance(
+      UnitsText.SerializeCapacitance(Units.Capacitance.FromFarads(Value))
+    ).Unwrap().ToFarads();
+    Assert.Equal(Value, CapacitanceParsed);
+    Assert.IsFalse(Math.SignBit(CapacitanceParsed));
+
+    const MolarMassParsed: float64 := UnitsText.ParseMolarMass(
+      UnitsText.SerializeMolarMass(Units.MolarMass.FromKilogramsPerMole(Value))
+    ).Unwrap().ToKilogramsPerMole();
+    Assert.Equal(Value, MolarMassParsed);
+    Assert.IsFalse(Math.SignBit(MolarMassParsed));
+
+    const AmountConcParsed: float64 := UnitsText.ParseAmountConcentration(
+      UnitsText.SerializeAmountConcentration(
+        Units.AmountConcentration.FromMolesPerCubicMeter(Value)
+      )
+    ).Unwrap().ToMolesPerCubicMeter();
+    Assert.Equal(Value, AmountConcParsed);
+    Assert.IsFalse(Math.SignBit(AmountConcParsed));
+
+    const MassConcParsed: float64 := UnitsText.ParseMassConcentration(
+      UnitsText.SerializeMassConcentration(
+        Units.MassConcentration.FromKilogramsPerCubicMeter(Value)
+      )
+    ).Unwrap().ToKilogramsPerCubicMeter();
+    Assert.Equal(Value, MassConcParsed);
+    Assert.IsFalse(Math.SignBit(MassConcParsed));
+  end for;
+
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseTemperature('-0 K').Unwrap().ToKelvin()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseAmountOfSubstance('-0 mol').Unwrap().ToMoles()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseLuminousIntensity('-0 cd').Unwrap().ToCandelas()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseCycles('-0 cycle').Unwrap().ToCycles()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseFrequency('-0 Hz').Unwrap().ToHertz()));
+  Assert.IsFalse(
+    Math.SignBit(UnitsText.ParseDensity('-0 kg/m³').Unwrap().ToKilogramsPerCubicMeter())
+  );
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseResistance('-0 Ω').Unwrap().ToOhms()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseCapacitance('-0 F').Unwrap().ToFarads()));
+  Assert.IsFalse(Math.SignBit(UnitsText.ParseMolarMass('-0 kg/mol').Unwrap().ToKilogramsPerMole()));
+  Assert.IsFalse(
+    Math.SignBit(UnitsText.ParseAmountConcentration('-0 mol/m³').Unwrap().ToMolesPerCubicMeter())
+  );
+  Assert.IsFalse(
+    Math.SignBit(UnitsText.ParseMassConcentration('-0 kg/m³').Unwrap().ToKilogramsPerCubicMeter())
+  );
+
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-1 K')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-273.16 °C')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-459.68 °F')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseAmountOfSubstance('-1 mol')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseLuminousIntensity('-1 cd')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseCycles('-1 cycle')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseFrequency('-1 Hz')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseDensity('-1 kg/m³')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseResistance('-1 Ω')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseCapacitance('-1 F')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMolarMass('-1 kg/mol')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseAmountConcentration('-1 mol/m³')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMassConcentration('-1 kg/m³')));
+end procedure;
+
+@Test.Fact
+procedure UnicodeCompoundAndCaseSensitiveUnitParsingAndFormatting();
+begin
+  Assert.Equal(250.0, UnitsText.ParseElectricCurrent('250 µA').Unwrap().ToMicroamperes().Unwrap());
+  Assert.Equal(50.0, UnitsText.ParseAmountOfSubstance('50 µmol').Unwrap().ToMicromoles().Unwrap());
+  Assert.Equal(0.5, UnitsText.ParseLuminousIntensity('500 mcd').Unwrap().ToCandelas());
+
+  Assert.Equal(273.15, UnitsText.ParseTemperature('0 °C').Unwrap().ToKelvin());
+  Assert.Equal(10.0, UnitsText.ParseTemperatureDifference('10 °C').Unwrap().ToKelvin());
+  Assert.Equal(273.15, UnitsText.ParseTemperature('32 °F').Unwrap().ToKelvin());
+  Assert.Equal(10.0, UnitsText.ParseTemperatureDifference('18 °F').Unwrap().ToKelvin());
+
+  Assert.Equal(0.0025, UnitsText.ParseArea('25 cm²').Unwrap().ToSquareMeters());
+  Assert.Equal(0.002, UnitsText.ParseVolume('2 L').Unwrap().ToCubicMeters());
+  Assert.Equal(0.0005, UnitsText.ParseVolume('500 mL').Unwrap().ToCubicMeters());
+  Assert.Equal(0.0005, UnitsText.ParseVolume('500 cm³').Unwrap().ToCubicMeters());
+
+  const NinetyDeg: Units.Angle := UnitsText.ParseAngle('90 deg').Unwrap();
+  const NinetySym: Units.Angle := UnitsText.ParseAngle('90 °').Unwrap();
+  const QuarterTurn: Units.Angle := UnitsText.ParseAngle('0.25 turn').Unwrap();
+  Assert.CloseTo(Math.Pi / 2.0, NinetyDeg.ToRadians(), Math.Ulp(Math.Pi / 2.0));
+  Assert.Equal(NinetyDeg.ToRadians(), NinetySym.ToRadians());
+  Assert.CloseTo(Math.Pi / 2.0, QuarterTurn.ToRadians(), Math.Ulp(Math.Pi / 2.0));
+
+  Assert.Equal(60.0, UnitsText.ParseCycles('60 cycle').Unwrap().ToCycles());
+  Assert.Equal(9.81, UnitsText.ParseAcceleration('9.81 m/s²').Unwrap().ToMetersPerSecondSquared());
+  Assert.Equal(1500.0, UnitsText.ParseFrequency('1.5 kHz').Unwrap().ToHertz());
+  Assert.Equal(1000.0, UnitsText.ParseDensity('1000 kg/m³').Unwrap().ToKilogramsPerCubicMeter());
+  Assert.Equal(1000.0, UnitsText.ParseDensity('1 g/cm³').Unwrap().ToKilogramsPerCubicMeter());
+  Assert.Equal(12.0, UnitsText.ParseTorque('12 N·m').Unwrap().ToNewtonMeters());
+
+  // Case-sensitive power symbols: mW vs MW
+  Assert.Equal(0.005, UnitsText.ParsePower('5 mW').Unwrap().ToWatts());
+  Assert.Equal(5000000.0, UnitsText.ParsePower('5 MW').Unwrap().ToWatts());
+
+  Assert.Equal(10.0, UnitsText.ParseElectricCharge('10 µC').Unwrap().ToMicrocoulombs().Unwrap());
+  Assert.Equal(4700.0, UnitsText.ParseResistance('4.7 kΩ').Unwrap().ToOhms());
+  Assert.Equal(100.0, UnitsText.ParseCapacitance('100 pF').Unwrap().ToPicofarads().Unwrap());
+  Assert.Equal(100.0, UnitsText.ParseCapacitance('100 µF').Unwrap().ToMicrofarads().Unwrap());
+  Assert.Equal(0.018015, UnitsText.ParseMolarMass('18.015 g/mol').Unwrap().ToKilogramsPerMole());
+  Assert.Equal(
+    250.0,
+    UnitsText.ParseAmountConcentration('0.25 mol/L').Unwrap().ToMolesPerCubicMeter()
+  );
+  Assert.Equal(
+    2.5,
+    UnitsText.ParseMassConcentration('2500 mg/L').Unwrap().ToKilogramsPerCubicMeter()
+  );
+
+  Assert.Equal(
+    '25.0 °C',
+    UnitsText.FormatTemperature(
+      Units.Temperature.FromCelsius(25.0).Unwrap(),
+      Units.TemperatureUnit.Celsius,
+      Format.RealStyle.Fixed(1)
+    ).Unwrap()
+  );
+  Assert.Equal(
+    '18.0 °F',
+    UnitsText.FormatTemperatureDifference(
+      Units.TemperatureDifference.FromCelsius(10.0).Unwrap(),
+      Units.TemperatureUnit.Fahrenheit,
+      Format.RealStyle.Fixed(1)
+    ).Unwrap()
+  );
+  Assert.Equal(
+    '4.7 kΩ',
+    UnitsText.FormatResistance(
+      Units.Resistance.FromOhms(4700.0),
+      Units.ResistanceUnit.Kiloohm,
+      Format.RealStyle.Fixed(1)
+    ).Unwrap()
+  );
+  Assert.Equal(
+    '12.0 N·m',
+    UnitsText.FormatTorque(
+      Units.Torque.FromNewtonMeters(12.0),
+      Units.TorqueUnit.NewtonMeter,
+      Format.RealStyle.Fixed(1)
+    ).Unwrap()
+  );
+  Assert.Equal('µA', UnitsText.ElectricCurrentSymbol(Units.ElectricCurrentUnit.Microampere));
+  Assert.Equal('°C', UnitsText.TemperatureSymbol(Units.TemperatureUnit.Celsius));
+  Assert.Equal('N·m', UnitsText.TorqueSymbol(Units.TorqueUnit.NewtonMeter));
+  Assert.Equal('kΩ', UnitsText.ResistanceSymbol(Units.ResistanceUnit.Kiloohm));
+  Assert.Equal(
+    'mol/L',
+    UnitsText.AmountConcentrationSymbol(Units.AmountConcentrationUnit.MolesPerLiter)
+  );
+  Assert.Equal(
+    'mg/L',
+    UnitsText.MassConcentrationSymbol(Units.MassConcentrationUnit.MilligramsPerLiter)
+  );
+end procedure;
+
+@Test.Fact
+procedure SharedSymbolDisambiguationMismatchesAmbiguityAndUtf8Offsets();
+begin
+  // Shared-symbol disambiguation
+  Assert.Equal(273.15, UnitsText.ParseTemperature('0 °C').Unwrap().ToKelvin());
+  Assert.Equal(0.0, UnitsText.ParseTemperatureDifference('0 °C').Unwrap().ToKelvin());
+  Assert.Equal(10.0, UnitsText.ParseTemperatureDifference('10 °C').Unwrap().ToKelvin());
+  Assert.Equal(1000.0, UnitsText.ParseDensity('1000 kg/m³').Unwrap().ToKilogramsPerCubicMeter());
+  Assert.Equal(
+    1000.0,
+    UnitsText.ParseMassConcentration('1000 kg/m³').Unwrap().ToKilogramsPerCubicMeter()
+  );
+  Assert.Equal(5.0, UnitsText.ParseDensity('5 g/L').Unwrap().ToKilogramsPerCubicMeter());
+  Assert.Equal(5.0, UnitsText.ParseMassConcentration('5 g/L').Unwrap().ToKilogramsPerCubicMeter());
+
+  // Cross-quantity incompatibilities
+  ExpectIncompatible(
+    2,
+    'J',
+    'torque',
+    'energy',
+    UnwrapParseError(UnitsText.ParseTorque('5 J'))
+  );
+  ExpectIncompatible(
+    2,
+    'N·m',
+    'energy',
+    'torque',
+    UnwrapParseError(UnitsText.ParseEnergy('5 N·m'))
+  );
+  ExpectIncompatible(
+    2,
+    'rad',
+    'cycles',
+    'angle',
+    UnwrapParseError(UnitsText.ParseCycles('5 rad'))
+  );
+  ExpectIncompatible(
+    2,
+    'cycle',
+    'angle',
+    'cycles',
+    UnwrapParseError(UnitsText.ParseAngle('5 cycle'))
+  );
+  ExpectIncompatible(
+    2,
+    'g/cm³',
+    'mass concentration',
+    'density',
+    UnwrapParseError(UnitsText.ParseMassConcentration('1 g/cm³'))
+  );
+
+  // Ambiguous symbols
+  ExpectAmbiguous(2, 'cal', UnwrapParseError(UnitsText.ParseEnergy('5 cal')));
+  ExpectAmbiguous(2, 'calorie', UnwrapParseError(UnitsText.ParseEnergy('5 calorie')));
+  ExpectAmbiguous(2, 'btu', UnwrapParseError(UnitsText.ParseEnergy('5 btu')));
+  ExpectAmbiguous(2, 'BTU', UnwrapParseError(UnitsText.ParseEnergy('5 BTU')));
+  ExpectAmbiguous(2, 'hp', UnwrapParseError(UnitsText.ParsePower('5 hp')));
+  ExpectAmbiguous(2, 'horsepower', UnwrapParseError(UnitsText.ParsePower('5 horsepower')));
+
+  // Exact zero-based UTF-8 byte offsets with multi-byte symbols following the space
+  ExpectIncompatible(
+    7,
+    'N·m',
+    'energy',
+    'torque',
+    UnwrapParseError(UnitsText.ParseEnergy('1234.5 N·m'))
+  );
+  ExpectIncompatible(
+    4,
+    '°C',
+    'length',
+    'temperature',
+    UnwrapParseError(UnitsText.ParseLength('100 °C'))
+  );
+  ExpectIncompatible(
+    4,
+    'µA',
+    'voltage',
+    'electric current',
+    UnwrapParseError(UnitsText.ParseVoltage('250 µA'))
+  );
+  ExpectUnknownUnit(5, 'µΩ', UnwrapParseError(UnitsText.ParseResistance('12.5 µΩ')));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,369 @@
+// [Documentation](../../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Std.Math.Numerics.Calculus;
+
+uses Std.Math as Math;
+uses Std.Math.Numerics.Model as Model;
+
+// Maximum recursion depth allowed for adaptive Simpson subdivision.
+const MaxSimpsonDepth: int64 := 50;
+
+// Internal estimate and error pair returned by adaptive Simpson recursion.
+type SimpsonEstimate = record
+  Value: float64;
+  ErrorEstimate: float64;
+end record;
+
+function CallScalar(
+  Func: function(X: float64): result of (float64, string);
+  Point: float64
+): result of (float64, Model.NumericsError);
+begin
+  case Func(Point) of
+    when Ok(const Value: float64):
+      return Ok(Value);
+    when Error(const Message: string):
+      return Error(Model.NumericsError.CallbackFailed(Message));
+  end case;
+end function;
+
+function SafeHalfWidth(Left: float64; Right: float64): float64;
+begin
+  if (Left < 0.0) and (Right > 0.0) then
+    return (0.5 * Right) - (0.5 * Left);
+  end if;
+
+  return 0.5 * (Right - Left);
+end function;
+
+function SafeMidpoint(Left: float64; Right: float64): float64;
+begin
+  if (Left < 0.0) and (Right > 0.0) then
+    return (0.5 * Left) + (0.5 * Right);
+  end if;
+
+  return Left + 0.5 * (Right - Left);
+end function;
+
+function SimpsonStep(
+  Left: float64;
+  Right: float64;
+  FLeft: float64;
+  FMid: float64;
+  FRight: float64;
+  Whole: float64;
+  LocalAbsTol: float64;
+  RelTol: float64;
+  Depth: int64;
+  LastError: float64;
+  var Evals: int64;
+  MaxEvals: int64;
+  Func: function(X: float64): result of (float64, string)
+): result of (SimpsonEstimate, Model.NumericsError);
+begin
+  const Mid: float64 := SafeMidpoint(Left, Right);
+  const LeftMid: float64 := SafeMidpoint(Left, Mid);
+  const RightMid: float64 := SafeMidpoint(Mid, Right);
+  if (LeftMid = Left) or (LeftMid = Mid) or (RightMid = Mid) or (RightMid = Right)
+    or (Depth > MaxSimpsonDepth)
+  then
+    return Error(Model.NumericsError.LossOfProgress(Evals, LastError));
+  end if;
+
+  if Evals + 2 > MaxEvals then
+    return Error(Model.NumericsError.BudgetExceeded(Evals));
+  end if;
+
+  const FLeftMid: float64 := try CallScalar(Func, LeftMid);
+  const FRightMid: float64 := try CallScalar(Func, RightMid);
+  Evals := Evals + 2;
+
+  const SLeft: float64 := ((Mid - Left) / 6.0) * (FLeft + 4.0 * FLeftMid + FMid);
+  const SRight: float64 := ((Right - Mid) / 6.0) * (FMid + 4.0 * FRightMid + FRight);
+  const Combined: float64 := SLeft + SRight;
+  const Diff: float64 := Combined - Whole;
+  const ErrorEst: float64 := Math.Abs(Diff) / 15.0;
+  const Budget: float64 := Math.Max(LocalAbsTol, RelTol * Math.Abs(Combined));
+  if ErrorEst <= Budget then
+    return Ok(SimpsonEstimate(Value := Combined + Diff / 15.0, ErrorEstimate := ErrorEst));
+  end if;
+
+  const HalfAbsTol: float64 := LocalAbsTol * 0.5;
+  const LeftResult: SimpsonEstimate := try SimpsonStep(
+    Left,
+    Mid,
+    FLeft,
+    FLeftMid,
+    FMid,
+    SLeft,
+    HalfAbsTol,
+    RelTol,
+    Depth + 1,
+    ErrorEst,
+    var Evals,
+    MaxEvals,
+    Func
+  );
+  const RightResult: SimpsonEstimate := try SimpsonStep(
+    Mid,
+    Right,
+    FMid,
+    FRightMid,
+    FRight,
+    SRight,
+    HalfAbsTol,
+    RelTol,
+    Depth + 1,
+    ErrorEst,
+    var Evals,
+    MaxEvals,
+    Func
+  );
+  return Ok(
+    SimpsonEstimate(
+      Value := LeftResult.Value + RightResult.Value,
+      ErrorEstimate := LeftResult.ErrorEstimate + RightResult.ErrorEstimate
+    )
+  );
+end function;
+
+// Find a root of a continuous scalar function `Func` bracketed on `[Lower, Upper]` by bisection.
+// Requires valid `Tol`, positive `MaxEvaluations`, `Lower <= Upper`, and opposite endpoint signs unless an endpoint is already a root.
+// Return the root estimate, final bracket half-width, evaluation count, and termination reason, or a `NumericsError`.
+public function BisectRoot(
+  Lower: float64;
+  Upper: float64;
+  Tol: Model.Tolerances;
+  MaxEvaluations: int64;
+  Func: function(X: float64): result of (float64, string)
+): result of (Model.ScalarResult, Model.NumericsError);
+ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0)
+  and (Output.Unwrap().Evaluations >= 1)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  discard try Model.CheckTolerances(Tol);
+  if MaxEvaluations <= 0 then
+    return Error(Model.NumericsError.InvalidBudget(MaxEvaluations));
+  end if;
+
+  if Lower > Upper then
+    return Error(Model.NumericsError.InvalidInterval(Lower, Upper));
+  end if;
+
+  var Left: float64 := Lower;
+  var Right: float64 := Upper;
+  var FLower: float64 := try CallScalar(Func, Left);
+  var Evals: int64 := 1;
+  if FLower = 0.0 then
+    return Ok(
+      Model.ScalarResult(
+        Value := Left,
+        ErrorEstimate := 0.0,
+        Evaluations := Evals,
+        Reason := Model.TerminationReason.ExactHit
+      )
+    );
+  end if;
+
+  if Left = Right then
+    return Error(Model.NumericsError.MissingBracket(FLower, FLower));
+  end if;
+
+  if MaxEvaluations < 2 then
+    return Error(Model.NumericsError.BudgetExceeded(Evals));
+  end if;
+
+  const FUpper: float64 := try CallScalar(Func, Right);
+  Evals := 2;
+  if FUpper = 0.0 then
+    return Ok(
+      Model.ScalarResult(
+        Value := Right,
+        ErrorEstimate := 0.0,
+        Evaluations := Evals,
+        Reason := Model.TerminationReason.ExactHit
+      )
+    );
+  end if;
+
+  if (FLower > 0.0) = (FUpper > 0.0) then
+    return Error(Model.NumericsError.MissingBracket(FLower, FUpper));
+  end if;
+
+  while Evals <= MaxEvaluations do
+    const HalfWidth: float64 := SafeHalfWidth(Left, Right);
+    const Mid: float64 := SafeMidpoint(Left, Right);
+    const Limit: float64 := Math.Max(Tol.Absolute, Tol.Relative * Math.Abs(Mid));
+    if HalfWidth <= Limit then
+      return Ok(
+        Model.ScalarResult(
+          Value := Mid,
+          ErrorEstimate := HalfWidth,
+          Evaluations := Evals,
+          Reason := Model.TerminationReason.BracketConverged
+        )
+      );
+    end if;
+
+    if (Mid = Left) or (Mid = Right) then
+      return Error(Model.NumericsError.LossOfProgress(Evals, HalfWidth));
+    end if;
+
+    if Evals >= MaxEvaluations then
+      return Error(Model.NumericsError.BudgetExceeded(Evals));
+    end if;
+
+    const FMid: float64 := try CallScalar(Func, Mid);
+    Evals := Evals + 1;
+    if FMid = 0.0 then
+      return Ok(
+        Model.ScalarResult(
+          Value := Mid,
+          ErrorEstimate := 0.0,
+          Evaluations := Evals,
+          Reason := Model.TerminationReason.ExactHit
+        )
+      );
+    end if;
+
+    if (FLower < 0.0) = (FMid < 0.0) then
+      Left := Mid;
+      FLower := FMid;
+    else
+      Right := Mid;
+    end if;
+  end while;
+
+  return Error(Model.NumericsError.BudgetExceeded(Evals));
+end function;
+
+// Approximate the first derivative of `Func` at `Point` using centered finite differences at `Step` and `Step / 2`.
+// Requires positive `Step` large enough to perturb `Point` in `float64`; performs 4 callback evaluations and estimates error as `|D(h/2) - D(h)| / 3`.
+// Return the derivative estimate and error bound, or a `NumericsError`.
+public function CenteredDerivative(
+  Point: float64;
+  Step: float64;
+  Func: function(X: float64): result of (float64, string)
+): result of (Model.ScalarResult, Model.NumericsError);
+ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0) and (Output.Unwrap().Evaluations = 4));
+begin
+  if Step <= 0.0 then
+    return Error(Model.NumericsError.InvalidInterval(Point, Step));
+  end if;
+
+  const HalfStep: float64 := Step * 0.5;
+  const PlusStep: float64 := Point + Step;
+  const MinusStep: float64 := Point - Step;
+  const PlusHalf: float64 := Point + HalfStep;
+  const MinusHalf: float64 := Point - HalfStep;
+  if (PlusStep = Point) or (MinusStep = Point) or (PlusHalf = Point) or (MinusHalf = Point) then
+    return Error(Model.NumericsError.StepTooSmall(Point, Step));
+  end if;
+
+  const FPlusH: float64 := try CallScalar(Func, PlusStep);
+  const FMinusH: float64 := try CallScalar(Func, MinusStep);
+  const FPlusHalf: float64 := try CallScalar(Func, PlusHalf);
+  const FMinusHalf: float64 := try CallScalar(Func, MinusHalf);
+
+  const Coarse: float64 := (FPlusH - FMinusH) / (2.0 * Step);
+  const Fine: float64 := (FPlusHalf - FMinusHalf) / (2.0 * HalfStep);
+  const ErrorEst: float64 := Math.Abs(Fine - Coarse) / 3.0;
+  return Ok(
+    Model.ScalarResult(
+      Value := Fine,
+      ErrorEstimate := ErrorEst,
+      Evaluations := 4,
+      Reason := Model.TerminationReason.ToleranceMet
+    )
+  );
+end function;
+
+// Approximate the definite integral of `Func` from `Lower` to `Upper` using adaptive Simpson quadrature.
+// Supports zero-width and reversed bounds (`Lower > Upper` negates the integral over `[Upper, Lower]`) and checks evaluation budget before each refinement step.
+// Return the integral estimate, summed Richardson error estimate, evaluation count, and termination reason, or a `NumericsError`.
+public function IntegrateAdaptiveSimpson(
+  Lower: float64;
+  Upper: float64;
+  Tol: Model.Tolerances;
+  MaxEvaluations: int64;
+  Func: function(X: float64): result of (float64, string)
+): result of (Model.ScalarResult, Model.NumericsError);
+ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  or ((Output.Unwrap().ErrorEstimate >= 0.0)
+  and (Output.Unwrap().Evaluations >= 0)
+  and (Output.Unwrap().Evaluations <= MaxEvaluations));
+begin
+  discard try Model.CheckTolerances(Tol);
+  if MaxEvaluations <= 0 then
+    return Error(Model.NumericsError.InvalidBudget(MaxEvaluations));
+  end if;
+
+  if Lower = Upper then
+    return Ok(
+      Model.ScalarResult(
+        Value := 0.0,
+        ErrorEstimate := 0.0,
+        Evaluations := 0,
+        Reason := Model.TerminationReason.ExactHit
+      )
+    );
+  end if;
+
+  if MaxEvaluations < 3 then
+    return Error(Model.NumericsError.BudgetExceeded(0));
+  end if;
+
+  const Reversed: boolean := Lower > Upper;
+  const Start: float64 := if Reversed then
+    Upper
+  else
+    Lower
+  end if;
+  const Finish: float64 := if Reversed then
+    Lower
+  else
+    Upper
+  end if;
+
+  const Mid: float64 := SafeMidpoint(Start, Finish);
+  const FStart: float64 := try CallScalar(Func, Start);
+  const FMid: float64 := try CallScalar(Func, Mid);
+  const FFinish: float64 := try CallScalar(Func, Finish);
+  var Evals: int64 := 3;
+  const Whole: float64 := ((Finish - Start) / 6.0) * (FStart + 4.0 * FMid + FFinish);
+
+  const Estimate: SimpsonEstimate := try SimpsonStep(
+    Start,
+    Finish,
+    FStart,
+    FMid,
+    FFinish,
+    Whole,
+    Tol.Absolute,
+    Tol.Relative,
+    0,
+    Math.Abs(Whole),
+    var Evals,
+    MaxEvaluations,
+    Func
+  );
+
+  const FinalValue: float64 := if Reversed then
+    -Estimate.Value
+  else
+    Estimate.Value
+  end if;
+  return Ok(
+    Model.ScalarResult(
+      Value := FinalValue,
+      ErrorEstimate := Estimate.ErrorEstimate,
+      Evaluations := Evals,
+      Reason := Model.TerminationReason.ToleranceMet
+    )
+  );
+end function;
+
+end unit;
+

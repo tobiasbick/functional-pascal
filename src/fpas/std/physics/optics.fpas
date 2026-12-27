@@ -1,0 +1,140 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Std.Physics.Optics;
+
+uses Std.Math as Math;
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+
+// Re-export of the shared physics error type.
+public type PhysicsError = Model.PhysicsError;
+
+// Outcome of applying Snell's law at a dielectric interface.
+public type RefractionResult = enum
+  // Transmitted ray refracts at Angle from the surface normal.
+  Refracted(Angle: Units.Angle);
+  // Incident angle exceeded the critical angle; no transmitted ray exists.
+  TotalInternalReflection;
+end enum;
+
+const HalfPi: float64 := Math.Pi * 0.5;
+
+function IsValidNormalAngle(Radians: float64): boolean;
+begin
+  return (Radians >= 0.0) and (Radians <= HalfPi);
+end function;
+
+// Compute the reflection angle measured from the surface normal for IncidentAngle in [0, pi/2].
+// Returns OutOfDomain when IncidentAngle is outside [0, pi/2].
+public function ReflectedAngle(IncidentAngle: Units.Angle): result of (Units.Angle, PhysicsError);
+begin
+  const Radians: float64 := IncidentAngle.ToRadians();
+  if not IsValidNormalAngle(Radians) then
+    return Error(PhysicsError.OutOfDomain('incident angle must be in [0, pi/2]'));
+  end if;
+
+  if Radians = 0.0 then
+    return Ok(Units.Angle.Zero());
+  end if;
+
+  return Ok(IncidentAngle);
+end function;
+
+// Apply Snell's law at a dielectric interface from FirstIndex into SecondIndex.
+// Angles are measured from the surface normal in [0, pi/2].
+// Returns NonPositiveValue when either refractive index is not positive,
+// or OutOfDomain when IncidentAngle is outside [0, pi/2].
+public function SnellRefraction(
+  IncidentAngle: Units.Angle;
+  FirstIndex: float64;
+  SecondIndex: float64
+): result of (RefractionResult, PhysicsError);
+begin
+  if (not (FirstIndex > 0.0)) or (not (SecondIndex > 0.0)) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Radians: float64 := IncidentAngle.ToRadians();
+  if not IsValidNormalAngle(Radians) then
+    return Error(PhysicsError.OutOfDomain('incident angle must be in [0, pi/2]'));
+  end if;
+
+  if Radians = 0.0 then
+    return Ok(RefractionResult.Refracted(Units.Angle.Zero()));
+  end if;
+
+  const SinOut: float64 := (FirstIndex / SecondIndex) * Math.Sin(Radians);
+  if SinOut > 1.0 then
+    return Ok(RefractionResult.TotalInternalReflection);
+  end if;
+
+  return Ok(RefractionResult.Refracted(Units.Angle.FromRadians(Math.Asin(SinOut))));
+end function;
+
+// Compute the critical angle from the surface normal for total internal reflection
+// from FirstIndex into SecondIndex. Returns None when FirstIndex <= SecondIndex,
+// or NonPositiveValue when either refractive index is not positive.
+public function CriticalAngle(
+  FirstIndex: float64;
+  SecondIndex: float64
+): result of (option of Units.Angle, PhysicsError);
+begin
+  if (not (FirstIndex > 0.0)) or (not (SecondIndex > 0.0)) then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  if FirstIndex <= SecondIndex then
+    return Ok(None);
+  end if;
+
+  return Ok(Some(Units.Angle.FromRadians(Math.Asin(SecondIndex / FirstIndex))));
+end function;
+
+// Compute image distance using the Gaussian real-is-positive thin-lens equation:
+// 1 / f = 1 / d_o + 1 / d_i.
+// Returns ZeroDivisor when FocalLength or ObjectDistance is zero,
+// OutOfDomain when ObjectDistance equals FocalLength (image at infinity),
+// or OutOfRange when the result is outside finite float64 bounds.
+public function ThinLensImageDistance(
+  FocalLength: Units.Length;
+  ObjectDistance: Units.Length
+): result of (Units.Length, PhysicsError);
+begin
+  const FocalMeters: float64 := FocalLength.ToMeters();
+  const ObjectMeters: float64 := ObjectDistance.ToMeters();
+  if (FocalMeters = 0.0) or (ObjectMeters = 0.0) then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  if ObjectMeters = FocalMeters then
+    return Error(PhysicsError.OutOfDomain('object at focal point forms image at infinity'));
+  end if;
+
+  const ImageMeters: float64 := try Model.CheckedFloat64(
+    (FocalMeters * ObjectMeters) / (ObjectMeters - FocalMeters)
+  );
+  return Ok(Units.Length.FromMeters(ImageMeters));
+end function;
+
+// Compute lateral magnification m = -d_i / d_o under the Gaussian thin-lens convention.
+// Returns ZeroDivisor when ObjectDistance is zero, or OutOfRange on float64 bounds failure.
+public function ThinLensMagnification(
+  ObjectDistance: Units.Length;
+  ImageDistance: Units.Length
+): result of (float64, PhysicsError);
+begin
+  const ObjectMeters: float64 := ObjectDistance.ToMeters();
+  const ImageMeters: float64 := ImageDistance.ToMeters();
+  if ObjectMeters = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  if ImageMeters = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return Model.CheckedFloat64(-ImageMeters / ObjectMeters);
+end function;
+
+end unit;
+

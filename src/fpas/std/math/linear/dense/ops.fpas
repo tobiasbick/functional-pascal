@@ -1,0 +1,594 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense.Ops;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Return the element-wise sum `Left + Right`, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorAdd(
+  Left: Storage.Vector;
+  Right: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  const Count: int64 := Left.Length();
+  if Count <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Count, 1, Right.Length(), 1));
+  end if;
+
+  if Count = 0 then
+    return Ok(Storage.Vector.Empty());
+  end if;
+
+  const LeftData: array of float64 := Storage.VectorBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  var Out: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := LeftData[I] + RightData[I];
+  end for;
+
+  return Ok(Storage.WrapVector(Count, Out));
+end function;
+
+// Return the element-wise difference `Left - Right`, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorSubtract(
+  Left: Storage.Vector;
+  Right: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  const Count: int64 := Left.Length();
+  if Count <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Count, 1, Right.Length(), 1));
+  end if;
+
+  if Count = 0 then
+    return Ok(Storage.Vector.Empty());
+  end if;
+
+  const LeftData: array of float64 := Storage.VectorBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  var Out: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := LeftData[I] - RightData[I];
+  end for;
+
+  return Ok(Storage.WrapVector(Count, Out));
+end function;
+
+// Return the negated vector `-Item`.
+public function VectorNegate(Item: Storage.Vector): Storage.Vector;
+ensures (Result: Storage.Vector): Result.Length() = Item.Length();
+begin
+  const Count: int64 := Item.Length();
+  if Count = 0 then
+    return Storage.Vector.Empty();
+  end if;
+
+  const Data: array of float64 := Storage.VectorBuffer(Item);
+  var Out: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := -Data[I];
+  end for;
+
+  return Storage.WrapVector(Count, Out);
+end function;
+
+// Return `Item` with every element multiplied by `Factor`.
+public function VectorScale(Item: Storage.Vector; Factor: float64): Storage.Vector;
+ensures (Result: Storage.Vector): Result.Length() = Item.Length();
+begin
+  const Count: int64 := Item.Length();
+  if Count = 0 then
+    return Storage.Vector.Empty();
+  end if;
+
+  const Data: array of float64 := Storage.VectorBuffer(Item);
+  var Out: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := Data[I] * Factor;
+  end for;
+
+  return Storage.WrapVector(Count, Out);
+end function;
+
+// Return `Alpha * X + Y` in a single pass, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorAxpy(
+  Alpha: float64;
+  X: Storage.Vector;
+  Y: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  const Count: int64 := X.Length();
+  if Count <> Y.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Count, 1, Y.Length(), 1));
+  end if;
+
+  if Count = 0 then
+    return Ok(Storage.Vector.Empty());
+  end if;
+
+  const XData: array of float64 := Storage.VectorBuffer(X);
+  const YData: array of float64 := Storage.VectorBuffer(Y);
+  var Out: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := Alpha * XData[I] + YData[I];
+  end for;
+
+  return Ok(Storage.WrapVector(Count, Out));
+end function;
+
+// Return the inner product of `Left` and `Right`, accumulated left-to-right, or `DenseError.DimensionMismatch`.
+public function Dot(
+  Left: Storage.Vector;
+  Right: Storage.Vector
+): result of (float64, Storage.DenseError);
+begin
+  const Count: int64 := Left.Length();
+  if Count <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Count, 1, Right.Length(), 1));
+  end if;
+
+  const LeftData: array of float64 := Storage.VectorBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    Total := Total + LeftData[I] * RightData[I];
+  end for;
+
+  return Ok(Total);
+end function;
+
+// Return the L1 norm (sum of absolute values) of `Item`, accumulated left-to-right.
+public function VectorNorm1(Item: Storage.Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  const Data: array of float64 := Storage.VectorBuffer(Item);
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Item.Length() - 1 do
+    Total := Total + Math.Abs(Data[I]);
+  end for;
+
+  return Total;
+end function;
+
+// Return the L-infinity norm (maximum absolute element) of `Item`.
+public function VectorNormInfinity(Item: Storage.Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  const Data: array of float64 := Storage.VectorBuffer(Item);
+  var Peak: float64 := 0.0;
+  for I: int64 := 0 to Item.Length() - 1 do
+    const Mag: float64 := Math.Abs(Data[I]);
+    if Mag > Peak then
+      Peak := Mag;
+    end if;
+  end for;
+
+  return Peak;
+end function;
+
+// Return the scaled Euclidean (L2) norm of `Item` without unnecessary overflow or underflow.
+public function VectorNorm2(Item: Storage.Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  const Scale: float64 := VectorNormInfinity(Item);
+  if Scale = 0.0 then
+    return 0.0;
+  end if;
+
+  const Data: array of float64 := Storage.VectorBuffer(Item);
+  var SumSquares: float64 := 0.0;
+  for I: int64 := 0 to Item.Length() - 1 do
+    const Scaled: float64 := Data[I] / Scale;
+    SumSquares := SumSquares + Scaled * Scaled;
+  end for;
+
+  return Scale * Math.Sqrt(SumSquares);
+end function;
+
+// Return the scaled Euclidean distance between `Left` and `Right`, or `DenseError.DimensionMismatch`.
+public function VectorDistance2(
+  Left: Storage.Vector;
+  Right: Storage.Vector
+): result of (float64, Storage.DenseError);
+ensures (Distance: result of (float64, Storage.DenseError)): not Distance.IsOk()
+  or (Distance.Unwrap() >= 0.0);
+begin
+  const Count: int64 := Left.Length();
+  if Count <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Count, 1, Right.Length(), 1));
+  end if;
+
+  const LeftData: array of float64 := Storage.VectorBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  var Scale: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Mag: float64 := Math.Abs(LeftData[I] - RightData[I]);
+    if Mag > Scale then
+      Scale := Mag;
+    end if;
+  end for;
+
+  if Scale = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  var SumSquares: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Scaled: float64 := (LeftData[I] - RightData[I]) / Scale;
+    SumSquares := SumSquares + Scaled * Scaled;
+  end for;
+
+  return Ok(Scale * Math.Sqrt(SumSquares));
+end function;
+
+// Return the element-wise matrix sum `Left + Right`, or `DenseError.DimensionMismatch` if shapes differ.
+public function MatrixAdd(
+  Left: Storage.Matrix;
+  Right: Storage.Matrix
+): result of (Storage.Matrix, Storage.DenseError);
+begin
+  if (Left.Rows() <> Right.Rows()) or (Left.Columns() <> Right.Columns()) then
+    return Error(
+      Storage.DenseError.DimensionMismatch(
+        Left.Rows(),
+        Left.Columns(),
+        Right.Rows(),
+        Right.Columns()
+      )
+    );
+  end if;
+
+  const Total: int64 := Left.ElementCount();
+  if Total = 0 then
+    return Ok(Storage.WrapMatrix(Left.Rows(), Left.Columns(), []));
+  end if;
+
+  const LeftData: array of float64 := Storage.MatrixBuffer(Left);
+  const RightData: array of float64 := Storage.MatrixBuffer(Right);
+  var Out: array of float64 := array.CreateFilled(Total, 0.0);
+  for I: int64 := 0 to Total - 1 do
+    Out[I] := LeftData[I] + RightData[I];
+  end for;
+
+  return Ok(Storage.WrapMatrix(Left.Rows(), Left.Columns(), Out));
+end function;
+
+// Return the element-wise matrix difference `Left - Right`, or `DenseError.DimensionMismatch` if shapes differ.
+public function MatrixSubtract(
+  Left: Storage.Matrix;
+  Right: Storage.Matrix
+): result of (Storage.Matrix, Storage.DenseError);
+begin
+  if (Left.Rows() <> Right.Rows()) or (Left.Columns() <> Right.Columns()) then
+    return Error(
+      Storage.DenseError.DimensionMismatch(
+        Left.Rows(),
+        Left.Columns(),
+        Right.Rows(),
+        Right.Columns()
+      )
+    );
+  end if;
+
+  const Total: int64 := Left.ElementCount();
+  if Total = 0 then
+    return Ok(Storage.WrapMatrix(Left.Rows(), Left.Columns(), []));
+  end if;
+
+  const LeftData: array of float64 := Storage.MatrixBuffer(Left);
+  const RightData: array of float64 := Storage.MatrixBuffer(Right);
+  var Out: array of float64 := array.CreateFilled(Total, 0.0);
+  for I: int64 := 0 to Total - 1 do
+    Out[I] := LeftData[I] - RightData[I];
+  end for;
+
+  return Ok(Storage.WrapMatrix(Left.Rows(), Left.Columns(), Out));
+end function;
+
+// Return the negated matrix `-Item`.
+public function MatrixNegate(Item: Storage.Matrix): Storage.Matrix;
+ensures (Result: Storage.Matrix): (Result.Rows() = Item.Rows())
+  and (Result.Columns() = Item.Columns());
+begin
+  const Total: int64 := Item.ElementCount();
+  if Total = 0 then
+    return Storage.WrapMatrix(Item.Rows(), Item.Columns(), []);
+  end if;
+
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var Out: array of float64 := array.CreateFilled(Total, 0.0);
+  for I: int64 := 0 to Total - 1 do
+    Out[I] := -Data[I];
+  end for;
+
+  return Storage.WrapMatrix(Item.Rows(), Item.Columns(), Out);
+end function;
+
+// Return `Item` with every entry multiplied by `Factor`.
+public function MatrixScale(Item: Storage.Matrix; Factor: float64): Storage.Matrix;
+ensures (Result: Storage.Matrix): (Result.Rows() = Item.Rows())
+  and (Result.Columns() = Item.Columns());
+begin
+  const Total: int64 := Item.ElementCount();
+  if Total = 0 then
+    return Storage.WrapMatrix(Item.Rows(), Item.Columns(), []);
+  end if;
+
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var Out: array of float64 := array.CreateFilled(Total, 0.0);
+  for I: int64 := 0 to Total - 1 do
+    Out[I] := Data[I] * Factor;
+  end for;
+
+  return Storage.WrapMatrix(Item.Rows(), Item.Columns(), Out);
+end function;
+
+// Return the transpose of `Item`.
+public function MatrixTranspose(Item: Storage.Matrix): Storage.Matrix;
+ensures (Result: Storage.Matrix): (Result.Rows() = Item.Columns())
+  and (Result.Columns() = Item.Rows());
+begin
+  return Item.Transpose();
+end function;
+
+// Return the induced 1-norm (maximum absolute column sum) of `Item`.
+public function MatrixNorm1(Item: Storage.Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  if Item.IsEmpty() then
+    return 0.0;
+  end if;
+
+  const Rows: int64 := Item.Rows();
+  const Cols: int64 := Item.Columns();
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var ColSums: array of float64 := array.CreateFilled(Cols, 0.0);
+  for R: int64 := 0 to Rows - 1 do
+    const RowBase: int64 := R * Cols;
+    for C: int64 := 0 to Cols - 1 do
+      ColSums[C] := ColSums[C] + Math.Abs(Data[RowBase + C]);
+    end for;
+  end for;
+
+  var Peak: float64 := 0.0;
+  for C: int64 := 0 to Cols - 1 do
+    if ColSums[C] > Peak then
+      Peak := ColSums[C];
+    end if;
+  end for;
+
+  return Peak;
+end function;
+
+// Return the induced infinity-norm (maximum absolute row sum) of `Item`.
+public function MatrixNormInfinity(Item: Storage.Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  if Item.IsEmpty() then
+    return 0.0;
+  end if;
+
+  const Rows: int64 := Item.Rows();
+  const Cols: int64 := Item.Columns();
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var Peak: float64 := 0.0;
+  for R: int64 := 0 to Rows - 1 do
+    const RowBase: int64 := R * Cols;
+    var RowSum: float64 := 0.0;
+    for C: int64 := 0 to Cols - 1 do
+      RowSum := RowSum + Math.Abs(Data[RowBase + C]);
+    end for;
+
+    if RowSum > Peak then
+      Peak := RowSum;
+    end if;
+  end for;
+
+  return Peak;
+end function;
+
+// Return the maximum absolute entry of `Item`.
+public function MatrixNormMaxAbs(Item: Storage.Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var Peak: float64 := 0.0;
+  for I: int64 := 0 to Item.ElementCount() - 1 do
+    const Mag: float64 := Math.Abs(Data[I]);
+    if Mag > Peak then
+      Peak := Mag;
+    end if;
+  end for;
+
+  return Peak;
+end function;
+
+// Return the scaled Frobenius norm of `Item` without unnecessary overflow or underflow.
+public function MatrixNormFrobenius(Item: Storage.Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  const Scale: float64 := MatrixNormMaxAbs(Item);
+  if Scale = 0.0 then
+    return 0.0;
+  end if;
+
+  const Data: array of float64 := Storage.MatrixBuffer(Item);
+  var SumSquares: float64 := 0.0;
+  for I: int64 := 0 to Item.ElementCount() - 1 do
+    const Scaled: float64 := Data[I] / Scale;
+    SumSquares := SumSquares + Scaled * Scaled;
+  end for;
+
+  return Scale * Math.Sqrt(SumSquares);
+end function;
+
+// Return the matrix-vector product `Left * Right`, or `DenseError.DimensionMismatch`.
+public function MultiplyVector(
+  Left: Storage.Matrix;
+  Right: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  const Rows: int64 := Left.Rows();
+  const Cols: int64 := Left.Columns();
+  if Cols <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Rows, Cols, Right.Length(), 1));
+  end if;
+
+  if Rows = 0 then
+    return Ok(Storage.Vector.Empty());
+  end if;
+
+  var Out: array of float64 := array.CreateFilled(Rows, 0.0);
+  if Cols = 0 then
+    return Ok(Storage.WrapVector(Rows, Out));
+  end if;
+
+  const LeftData: array of float64 := Storage.MatrixBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  for R: int64 := 0 to Rows - 1 do
+    const RowBase: int64 := R * Cols;
+    var Sum: float64 := 0.0;
+    for J: int64 := 0 to Cols - 1 do
+      Sum := Sum + LeftData[RowBase + J] * RightData[J];
+    end for;
+
+    Out[R] := Sum;
+  end for;
+
+  return Ok(Storage.WrapVector(Rows, Out));
+end function;
+
+// Return the transposed matrix-vector product `Left^T * Right` without transposing `Left`,
+// or `DenseError.DimensionMismatch`.
+public function MultiplyTransposeVector(
+  Left: Storage.Matrix;
+  Right: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  const Rows: int64 := Left.Rows();
+  const Cols: int64 := Left.Columns();
+  if Rows <> Right.Length() then
+    return Error(Storage.DenseError.DimensionMismatch(Cols, Rows, Right.Length(), 1));
+  end if;
+
+  if Cols = 0 then
+    return Ok(Storage.Vector.Empty());
+  end if;
+
+  var Out: array of float64 := array.CreateFilled(Cols, 0.0);
+  if Rows = 0 then
+    return Ok(Storage.WrapVector(Cols, Out));
+  end if;
+
+  const LeftData: array of float64 := Storage.MatrixBuffer(Left);
+  const RightData: array of float64 := Storage.VectorBuffer(Right);
+  for I: int64 := 0 to Rows - 1 do
+    const Scale: float64 := RightData[I];
+    if Scale <> 0.0 then
+      const RowBase: int64 := I * Cols;
+      for J: int64 := 0 to Cols - 1 do
+        Out[J] := Out[J] + Scale * LeftData[RowBase + J];
+      end for;
+    end if;
+  end for;
+
+  return Ok(Storage.WrapVector(Cols, Out));
+end function;
+
+// Return the matrix product `Left * Right`, or `DenseError.DimensionMismatch` / `DenseError.InvalidShape`.
+public function Multiply(
+  Left: Storage.Matrix;
+  Right: Storage.Matrix
+): result of (Storage.Matrix, Storage.DenseError);
+begin
+  const M: int64 := Left.Rows();
+  const K: int64 := Left.Columns();
+  const N: int64 := Right.Columns();
+  if K <> Right.Rows() then
+    return Error(Storage.DenseError.DimensionMismatch(M, K, Right.Rows(), N));
+  end if;
+
+  const Total: int64 := try Storage.CheckMatrixShape(M, N);
+  if Total = 0 then
+    return Ok(Storage.WrapMatrix(M, N, []));
+  end if;
+
+  var Out: array of float64 := array.CreateFilled(Total, 0.0);
+  if K = 0 then
+    return Ok(Storage.WrapMatrix(M, N, Out));
+  end if;
+
+  const LeftData: array of float64 := Storage.MatrixBuffer(Left);
+  const RightData: array of float64 := Storage.MatrixBuffer(Right);
+  for I: int64 := 0 to M - 1 do
+    const LeftBase: int64 := I * K;
+    const OutBase: int64 := I * N;
+    for P: int64 := 0 to K - 1 do
+      const Factor: float64 := LeftData[LeftBase + P];
+      if Factor <> 0.0 then
+        const RightBase: int64 := P * N;
+        for J: int64 := 0 to N - 1 do
+          Out[OutBase + J] := Out[OutBase + J] + Factor * RightData[RightBase + J];
+        end for;
+      end if;
+    end for;
+  end for;
+
+  return Ok(Storage.WrapMatrix(M, N, Out));
+end function;
+
+// Return the residual vector `System * Candidate - RightHandSide`, or `DenseError.DimensionMismatch`.
+public function Residual(
+  System: Storage.Matrix;
+  Candidate: Storage.Vector;
+  RightHandSide: Storage.Vector
+): result of (Storage.Vector, Storage.DenseError);
+begin
+  if System.Columns() <> Candidate.Length() then
+    return Error(
+      Storage.DenseError.DimensionMismatch(System.Rows(), System.Columns(), Candidate.Length(), 1)
+    );
+  end if;
+
+  if System.Rows() <> RightHandSide.Length() then
+    return Error(
+      Storage.DenseError.DimensionMismatch(System.Rows(), 1, RightHandSide.Length(), 1)
+    );
+  end if;
+
+  const Product: Storage.Vector := try MultiplyVector(System, Candidate);
+  return VectorSubtract(Product, RightHandSide);
+end function;
+
+// Return the scaled infinity-norm residual `||System * Candidate - RightHandSide||_inf / (||System||_inf * ||Candidate||_inf + ||RightHandSide||_inf)`.
+public function ScaledResidualInfinityNorm(
+  System: Storage.Matrix;
+  Candidate: Storage.Vector;
+  RightHandSide: Storage.Vector
+): result of (float64, Storage.DenseError);
+ensures (Scaled: result of (float64, Storage.DenseError)): not Scaled.IsOk()
+  or (Scaled.Unwrap() >= 0.0);
+begin
+  const Res: Storage.Vector := try Residual(System, Candidate, RightHandSide);
+  const ResNorm: float64 := VectorNormInfinity(Res);
+  const NormA: float64 := MatrixNormInfinity(System);
+  const NormX: float64 := VectorNormInfinity(Candidate);
+  const NormB: float64 := VectorNormInfinity(RightHandSide);
+  const Denom128: float128 := (cast NormA as float128) * (cast NormX as float128) +
+    (cast NormB as float128);
+  if Denom128 = 0.0 then
+    return Ok(
+      if ResNorm = 0.0 then
+        0.0
+      else
+        ResNorm
+      end if
+    );
+  end if;
+
+  return Ok(cast ((cast ResNorm as float128) / Denom128) as float64);
+end function;
+
+end unit;
+

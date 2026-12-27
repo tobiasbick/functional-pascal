@@ -1,5 +1,6 @@
 # Phase 5. Numerical methods
 
+Sections 5.1 through 5.5 are implemented in [Std.Math.Rational](../../pascal/std/math/rational.md), [Std.Math.Numerics](../../pascal/std/math/numerics.md), [Std.Math.Interpolation](../../pascal/std/math/interpolation.md), [Std.Math.DifferentialEquations](../../pascal/std/math/differentialequations.md), and [Std.Math.LogGamma](../../pascal/std/math.md).
 Build on [Std.Math](../../pascal/std/math.md), [integer routines](../../pascal/std/math/integer.md) and [general linear algebra](algebra.md).
 Use scalar numbers in reusable algorithms. Let callers choose a physical scale and restore the result quantity.
 
@@ -75,3 +76,36 @@ Document the assumptions needed for convergence. Report the final point, objecti
 Apply the [numerical checks](verification.md) to every routine. Record the worst observed error and failing input range.
 Measure small calls and large arrays separately. Preserve the documented reduction order when comparing [CPU SIMD paths](../../pascal/program-structure/compiler/native-vector-loops.md).
 Supply the motion solver to [physics](physics.md) and the exact ratio tests to [chemistry](chemistry.md).
+
+## 5.7 Measurements and verification (Windows x86-64)
+
+Measured with [numerics.fpas](../../../benchmarks/std/math/numerics.fpas) on `windows-x86_64`.
+The uncached `--release --cache-max-mb 0` build took `2486.45 ms` and produced a `933,396`-byte executable.
+The `--quick` checksum is `337108119`, and the full checksum is `135158425`.
+Timings report medians from `5` alternating paired SIMD and `FPAS_SIMD=scalar` runs after warm-up.
+Both paths preserve the bit-identical reduction order (`0.99x..1.00x` ratio).
+End-to-end process medians were `455.82 ms` (SIMD) vs `454.63 ms` (scalar).
+
+### Workload timings and observed errors
+
+| Operation | Workload | SIMD median (ms) | Worst observed error |
+| --- | --- | --- | --- |
+| `sum_naive_large` | `262,144 x 16` | `16.726` | `6.14e+4` (demonstrates cancellation) |
+| `sum_neumaier_large` | `262,144 x 16` | `17.863` | `0.00e+0` (`+6.8%` cost vs naive) |
+| `rational_small` | `4,096x` | `162.118` | `0.00e+0` |
+| `simpson_small` | `2,048x` | `110.674` | `x^4`: `2.78e-17`; `exp(x)`: `1.74e-12` |
+| `newton_small` | `1,024x` | `25.289` | `0.00e+0` (point and residual) |
+| `spline_build_eval` | `1,024` knots + `16,384` queries | `3.775` | knot: `0.00e+0`; eval: `3.32e-11` |
+| `ode_rk4_fixed` | `[0, 10]`, `h = 0.01`, `32x` | `71.189` | state: `7.03e-10`; energy drift: `1.39e-11` |
+| `ode_rk45_adaptive` | `tol = 1e-10`, `32x` | `27.154` | state: `3.56e-10`; energy drift: `8.11e-10` (`2.62x` faster than fixed RK4) |
+
+### Profile and memory (`profile.json`)
+
+The profiled full run took `1781.15 ms` wall time.
+ARC accounted for `3.74%` (`66.59 ms`).
+The runtime recorded `3,365,568` managed allocations (`307.44 MiB` cumulative, `6.02 MiB` peak managed heap, `0` live at exit) and `13.06 MiB` peak RSS.
+
+### Open limitations
+
+- Paired Linux measurements remain open.
+- Stiff ODE systems require implicit solvers beyond explicit Euler, RK4, and RK45.

@@ -1,0 +1,368 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Std.Units.Scale;
+
+uses Std.Math as Math;
+uses Std.Math.Integer as Integer;
+uses Std.Time as Time;
+
+// Reasons for rejecting a physical quantity operation or conversion.
+public type UnitError = error
+  // The value exceeds the finite canonical range or underflows nonzero to zero.
+  OutOfRange = 'Quantity value is outside the representable canonical range';
+  // A nonnegative quantity received a negative value or elapsed duration.
+  NegativeValue = 'Quantity does not permit negative values';
+  // An absolute temperature calculation produced a value below zero kelvin.
+  BelowAbsoluteZero = 'Absolute temperature cannot be below zero kelvin';
+  // A ratio or quotient operation received a zero divisor.
+  ZeroDivisor = 'Divisor quantity must be nonzero';
+  // A rate calculation requires a strictly positive elapsed duration.
+  NonPositiveDuration = 'Elapsed duration must be positive';
+end error;
+
+// Exact positive rational conversion factor Numerator / Denominator.
+public type RationalFactor = record
+  // Exact positive numerator of the conversion factor.
+  public Numerator: int64;
+  // Exact positive denominator of the conversion factor.
+  public Denominator: int64;
+end record;
+
+// High-precision pi constant in float128 for angular conversions.
+public const Pi128: float128 := 3.14159265358979323846264338327950288;
+
+function Abs128(Value: float128): float128;
+begin
+  return if Value = 0.0 then
+    0.0
+  elsif Value < 0.0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+function ToFloat64(Candidate: float128): result of (float64, UnitError);
+begin
+  if Candidate = 0.0 then
+    return Ok(cast Candidate as float64);
+  end if;
+
+  const OverflowLimit: float128 := (cast Math.MaxFinite as float128) +
+    (cast Math.Ulp(Math.MaxFinite) as float128) * 0.5;
+  const UnderflowLimit: float128 := (cast Math.MinPositive as float128) * 0.5;
+  const Magnitude: float128 := Abs128(Candidate);
+  if (Magnitude >= OverflowLimit) or (Magnitude <= UnderflowLimit) then
+    return Error(UnitError.OutOfRange);
+  end if;
+
+  return Ok(cast Candidate as float64);
+end function;
+
+// Round finite float128 sum or difference Candidate to float64.
+// Map exact zero and subnormal cancellation below 0.5 * MinPositive to positive 0.0,
+// and return OutOfRange on float64 overflow.
+public function RoundSumToFloat64(Candidate: float128): result of (float64, UnitError);
+begin
+  if Candidate = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  const OverflowLimit: float128 := (cast Math.MaxFinite as float128) +
+    (cast Math.Ulp(Math.MaxFinite) as float128) * 0.5;
+  const UnderflowLimit: float128 := (cast Math.MinPositive as float128) * 0.5;
+  const Magnitude: float128 := Abs128(Candidate);
+  if Magnitude >= OverflowLimit then
+    return Error(UnitError.OutOfRange);
+  end if;
+
+  if Magnitude <= UnderflowLimit then
+    return Ok(0.0);
+  end if;
+
+  return Ok(cast Candidate as float64);
+end function;
+
+// Compare finite float64 values Left and Right in ascending order. Return -1, 0, or 1.
+public function CompareFloat(Left: float64; Right: float64): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  if Left < Right then
+    return -1;
+  elsif Left > Right then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+// Normalize a nonnegative float64 Value so negative zero maps to positive zero.
+public function NormalizeNonnegative(Value: float64): float64;
+requires Value >= 0.0;
+ensures (Normalized: float64): Normalized >= 0.0;
+begin
+  return if Value = 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
+// Scale Value by the exact positive rational Numerator / Denominator in float128.
+// Preserve signed zero and return OutOfRange on float64 overflow or nonzero underflow.
+public function ScaleRational(
+  Value: float64;
+  Numerator: int64;
+  Denominator: int64
+): result of (float64, UnitError);
+requires (Numerator > 0) and (Denominator > 0);
+begin
+  if Numerator = Denominator then
+    return Ok(Value);
+  end if;
+
+  if Value = 0.0 then
+    return Ok(Value);
+  end if;
+
+  const Scaled: float128 := ((cast Value as float128) * (cast Numerator as float128)) /
+    (cast Denominator as float128);
+  return ToFloat64(Scaled);
+end function;
+
+// Scale Value by the positive float128 ratio Numerator / Denominator in float128.
+// Preserve signed zero and return OutOfRange on float64 overflow or nonzero underflow.
+public function ScaleIrrational(
+  Value: float64;
+  Numerator: float128;
+  Denominator: float128
+): result of (float64, UnitError);
+requires (Numerator > 0.0) and (Denominator > 0.0);
+begin
+  if Value = 0.0 then
+    return Ok(Value);
+  end if;
+
+  const Scaled: float128 := ((cast Value as float128) * Numerator) / Denominator;
+  return ToFloat64(Scaled);
+end function;
+
+// Multiply Left and Right in float128 and round to float64.
+// Preserve signed-zero parity and return OutOfRange on float64 overflow or nonzero underflow.
+public function Product(Left: float64; Right: float64): result of (float64, UnitError);
+begin
+  if (Left = 0.0) or (Right = 0.0) then
+    return Ok(
+      if Math.SignBit(Left) xor Math.SignBit(Right) then
+        -0.0
+      else
+        0.0
+      end if
+    );
+  end if;
+
+  return ToFloat64((cast Left as float128) * (cast Right as float128));
+end function;
+
+// Compute the dimensionless ratio Numerator / Denominator in float128.
+// Return ZeroDivisor when Denominator is zero, or OutOfRange on float64 overflow or underflow.
+public function Ratio(Numerator: float64; Denominator: float64): result of (float64, UnitError);
+begin
+  if Denominator = 0.0 then
+    return Error(UnitError.ZeroDivisor);
+  end if;
+
+  if Numerator = 0.0 then
+    return Ok(
+      if Math.SignBit(Numerator) xor Math.SignBit(Denominator) then
+        -0.0
+      else
+        0.0
+      end if
+    );
+  end if;
+
+  return ToFloat64((cast Numerator as float128) / (cast Denominator as float128));
+end function;
+
+// Divide signed Amount by strictly positive Elapsed duration in seconds.
+// Return NonPositiveDuration when Elapsed is zero or negative, or OutOfRange on bounds failure.
+public function DivideByPositiveDuration(
+  Amount: float64;
+  Elapsed: Time.Duration
+): result of (float64, UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos <= 0 then
+    return Error(UnitError.NonPositiveDuration);
+  end if;
+
+  if Amount = 0.0 then
+    return Ok(Amount);
+  end if;
+
+  const Quotient: float128 := ((cast Amount as float128) * 1000000000.0) /
+    (cast Nanos as float128);
+  return ToFloat64(Quotient);
+end function;
+
+// Multiply signed Rate per second by Elapsed duration in seconds.
+// Preserve signed-zero parity and return OutOfRange on float64 overflow or nonzero underflow.
+public function MultiplyByDuration(
+  Rate: float64;
+  Elapsed: Time.Duration
+): result of (float64, UnitError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if (Rate = 0.0) or (Nanos = 0) then
+    return Ok(
+      if Math.SignBit(Rate) xor (Nanos < 0) then
+        -0.0
+      else
+        0.0
+      end if
+    );
+  end if;
+
+  const ScaledProduct: float128 := ((cast Rate as float128) * (cast Nanos as float128)) /
+    1000000000.0;
+  return ToFloat64(ScaledProduct);
+end function;
+
+// Construct an exact duration from whole Count units of SecondsPerUnit seconds each.
+// Return OutOfRange if the nanosecond count overflows Std.Time.Duration.
+public function DurationFromWholeSecondsScaled(
+  Count: int64;
+  SecondsPerUnit: int64
+): result of (Time.Duration, UnitError);
+requires SecondsPerUnit > 0;
+begin
+  const NanosPerUnit: int128 := (cast SecondsPerUnit as int128) * 1000000000;
+  case Integer.CheckedMultiply(cast Count as int128, NanosPerUnit) of
+    when None:
+      return Error(UnitError.OutOfRange);
+    when Some(const Total: int128):
+      case Time.FromNanoseconds(Total) of
+        when Ok(const Elapsed: Time.Duration):
+          return Ok(Elapsed);
+        when Error(_):
+          return Error(UnitError.OutOfRange);
+      end case;
+  end case;
+end function;
+
+// Convert Elapsed to float64 seconds using float128 division to avoid intermediate overflow.
+public function DurationToSeconds(Elapsed: Time.Duration): float64;
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos = 0 then
+    return 0.0;
+  end if;
+
+  return cast ((cast Nanos as float128) / 1000000000.0) as float64;
+end function;
+
+// Convert Elapsed to float64 units of NanosecondsPerUnit nanoseconds each.
+public function DurationToScaled(Elapsed: Time.Duration; NanosecondsPerUnit: int64): float64;
+requires NanosecondsPerUnit > 0;
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos = 0 then
+    return 0.0;
+  end if;
+
+  return cast ((cast Nanos as float128) / (cast NanosecondsPerUnit as float128)) as float64;
+end function;
+
+// Convert an absolute temperature in Celsius to kelvin using exact float128 arithmetic.
+// Return BelowAbsoluteZero when Celsius is below -273.15, or OutOfRange on float64 bounds failure.
+public function CelsiusToKelvin(Celsius: float64): result of (float64, UnitError);
+begin
+  if Celsius < -273.15 then
+    return Error(UnitError.BelowAbsoluteZero);
+  end if;
+
+  if Celsius = -273.15 then
+    return Ok(0.0);
+  end if;
+
+  const K128: float128 := ((cast Celsius as float128) * 20.0 + 5463.0) / 20.0;
+  if K128 = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return ToFloat64(K128);
+end function;
+
+// Convert an absolute temperature in Fahrenheit to kelvin using exact float128 arithmetic.
+// Return BelowAbsoluteZero when Fahrenheit is below -459.67, or OutOfRange on float64 bounds failure.
+public function FahrenheitToKelvin(Fahrenheit: float64): result of (float64, UnitError);
+begin
+  if Fahrenheit < -459.67 then
+    return Error(UnitError.BelowAbsoluteZero);
+  end if;
+
+  if Fahrenheit = -459.67 then
+    return Ok(0.0);
+  end if;
+
+  const K128: float128 := ((cast Fahrenheit as float128) * 100.0 + 45967.0) / 180.0;
+  if K128 = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return ToFloat64(K128);
+end function;
+
+// Convert a nonnegative absolute temperature in Kelvin to Celsius using exact float128 arithmetic.
+// Return OutOfRange on float64 bounds failure.
+public function KelvinToCelsius(Kelvin: float64): result of (float64, UnitError);
+requires Kelvin >= 0.0;
+begin
+  const C128: float128 := ((cast Kelvin as float128) * 20.0 - 5463.0) / 20.0;
+  if C128 = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return ToFloat64(C128);
+end function;
+
+// Convert a nonnegative absolute temperature in Kelvin to Fahrenheit using exact float128 arithmetic.
+// Return OutOfRange on float64 bounds failure.
+public function KelvinToFahrenheit(Kelvin: float64): result of (float64, UnitError);
+requires Kelvin >= 0.0;
+begin
+  if Kelvin = 0.0 then
+    return Ok(-459.67);
+  end if;
+
+  const F128: float128 := ((cast Kelvin as float128) * 180.0 - 45967.0) / 100.0;
+  if F128 = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return ToFloat64(F128);
+end function;
+
+// Shift a nonnegative BaseKelvin temperature by signed DeltaKelvin in float128.
+// Return BelowAbsoluteZero if the shifted temperature is negative, or OutOfRange on bounds failure.
+public function ShiftKelvin(
+  BaseKelvin: float64;
+  DeltaKelvin: float64
+): result of (float64, UnitError);
+requires BaseKelvin >= 0.0;
+begin
+  const Sum128: float128 := (cast BaseKelvin as float128) + (cast DeltaKelvin as float128);
+  if Sum128 < 0.0 then
+    return Error(UnitError.BelowAbsoluteZero);
+  end if;
+
+  if Sum128 = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return ToFloat64(Sum128);
+end function;
+
+end unit;
+

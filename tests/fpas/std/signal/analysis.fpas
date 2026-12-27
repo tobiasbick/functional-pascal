@@ -1,0 +1,493 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Tests.Fpas.Std.Signal.Analysis;
+
+uses Std.Math as Math;
+uses Std.Math.Transforms as Transforms;
+uses Std.Physics.Acoustics as Acoustics;
+uses Std.Signal as Signal;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+function ExpectSignalError of T(Outcome: result of (T, Signal.SignalError)): Signal.SignalError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected signal error');
+      return Signal.SignalError.OutOfRange;
+    when Error(const Cause: Signal.SignalError):
+      return Cause;
+  end case;
+end function;
+
+function IsSignalErrorKind(Actual: Signal.SignalError; Expected: Signal.SignalError): boolean;
+begin
+  case Actual of
+    when Signal.SignalError.EmptyInput:
+      return Expected is Signal.SignalError.EmptyInput;
+    when Signal.SignalError.InvalidSampleRate:
+      return Expected is Signal.SignalError.InvalidSampleRate;
+    when Signal.SignalError.InvalidChannelCount:
+      return Expected is Signal.SignalError.InvalidChannelCount;
+    when Signal.SignalError.InvalidFrameCount:
+      return Expected is Signal.SignalError.InvalidFrameCount;
+    when Signal.SignalError.LengthMismatch(_, _):
+      return Expected is Signal.SignalError.LengthMismatch(_, _);
+    when Signal.SignalError.InvalidWindowLength:
+      return Expected is Signal.SignalError.InvalidWindowLength;
+    when Signal.SignalError.InvalidChannelIndex(_, _):
+      return Expected is Signal.SignalError.InvalidChannelIndex(_, _);
+    when Signal.SignalError.InvalidBin(_, _):
+      return Expected is Signal.SignalError.InvalidBin(_, _);
+    when Signal.SignalError.UnstableFilter:
+      return Expected is Signal.SignalError.UnstableFilter;
+    when Signal.SignalError.TransformFailed(_):
+      return Expected is Signal.SignalError.TransformFailed(_);
+    when Signal.SignalError.OutOfRange:
+      return Expected is Signal.SignalError.OutOfRange;
+  end case;
+end function;
+
+function ExpectFiniteDb(Value: Signal.DecibelValue): float64;
+begin
+  case Value of
+    when Signal.DecibelValue.Finite(const Decibels: float64):
+      return Decibels;
+    when Signal.DecibelValue.ZeroAmplitude:
+      Assert.Fail('Expected finite decibel value, got ZeroAmplitude');
+      return 0.0;
+  end case;
+end function;
+
+function IsZeroAmplitude(Value: Signal.DecibelValue): boolean;
+begin
+  case Value of
+    when Signal.DecibelValue.Finite(_):
+      return false;
+    when Signal.DecibelValue.ZeroAmplitude:
+      return true;
+  end case;
+end function;
+
+function GenerateTone(
+  FrequencyHz: float64;
+  SampleRateHz: float64;
+  Length: int64;
+  Amplitude: float64
+): array of float64;
+begin
+  var Samples: array of float64 := array.CreateFilled(Length, 0.0);
+  const Step: float64 := Math.Tau * FrequencyHz / SampleRateHz;
+  for N: int64 := 0 to Length - 1 do
+    Samples[N] := Amplitude * Math.Sin(Step * (cast N as float64));
+  end for;
+
+  return Samples;
+end function;
+
+@Test.Fact(
+  '48 kHz 1024-pt 1500 Hz tone maps to bins 32 and 992 and connects to Acoustics.Wavelength'
+)
+procedure BinCenteredToneAndAcousticsBridge();
+begin
+  const N: int64 := 1024;
+  const RateHz: float64 := 48000.0;
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(RateHz);
+  const ToneHz: float64 := 1500.0;
+  const Amplitude: float64 := 0.8;
+
+  const Samples: array of float64 := GenerateTone(ToneHz, RateHz, N, Amplitude);
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+  var Spectrum: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, Samples, var Spectrum).Unwrap());
+
+  // Positive bin 32: +1500 Hz.
+  Assert.Equal(32, Signal.NearestBin(Units.Frequency.FromHertz(ToneHz), N, Rate).Unwrap());
+  Assert.CloseTo(ToneHz, Signal.BinSignedFrequencyHertz(32, N, Rate).Unwrap(), 1.0e-12);
+  Assert.CloseTo(ToneHz, Signal.BinFrequency(32, N, Rate).Unwrap().ToHertz(), 1.0e-12);
+
+  const PosMetrics: Signal.SpectralMetrics := Signal.MeasureBin(
+    Spectrum,
+    32,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  Assert.Equal(32, PosMetrics.Bin);
+  Assert.CloseTo(1500.0, PosMetrics.SignedFrequencyHertz, 1.0e-12);
+  Assert.CloseTo(1500.0, PosMetrics.Frequency.ToHertz(), 1.0e-12);
+  Assert.IsFalse(PosMetrics.IsNegativeFrequency);
+  Assert.IsFalse(PosMetrics.IsNyquist);
+  Assert.CloseTo(Amplitude * 0.5, PosMetrics.Amplitude, 1.0e-12);
+  Assert.CloseTo((Amplitude * 0.5) * (Amplitude * 0.5), PosMetrics.Power, 1.0e-12);
+  Assert.CloseTo(
+    PosMetrics.Power * (cast N as float64) / RateHz,
+    PosMetrics.PowerSpectralDensity,
+    1.0e-12
+  );
+  Assert.CloseTo(
+    20.0 * Math.Log10(Amplitude * 0.5),
+    ExpectFiniteDb(PosMetrics.MagnitudeDb),
+    1.0e-12
+  );
+  Assert.CloseTo(
+    10.0 * Math.Log10((Amplitude * 0.5) * (Amplitude * 0.5)),
+    ExpectFiniteDb(PosMetrics.PowerDb),
+    1.0e-12
+  );
+
+  // Conjugate negative bin 992: -1500 Hz signed, +1500 Hz physical.
+  const NegMetrics: Signal.SpectralMetrics := Signal.MeasureBin(
+    Spectrum,
+    992,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  Assert.Equal(992, NegMetrics.Bin);
+  Assert.CloseTo(-1500.0, NegMetrics.SignedFrequencyHertz, 1.0e-12);
+  Assert.CloseTo(1500.0, NegMetrics.Frequency.ToHertz(), 1.0e-12);
+  Assert.IsTrue(NegMetrics.IsNegativeFrequency);
+  Assert.IsFalse(NegMetrics.IsNyquist);
+  Assert.CloseTo(PosMetrics.Amplitude, NegMetrics.Amplitude, 1.0e-12);
+
+  // Nyquist bin 512: 24000 Hz.
+  const NyqMetrics: Signal.SpectralMetrics := Signal.MeasureBin(
+    Spectrum,
+    512,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  Assert.IsTrue(NyqMetrics.IsNyquist);
+  Assert.IsFalse(NyqMetrics.IsNegativeFrequency);
+  Assert.CloseTo(24000.0, NyqMetrics.Frequency.ToHertz(), 1.0e-12);
+
+  // Connect spectral bin frequency directly to Phase 7 Std.Physics.Acoustics.Wavelength.
+  const SpeedOfSound: Units.Speed := Units.Speed.FromMetersPerSecond(343.0);
+  const Wavelength: Units.Length := Acoustics.Wavelength(
+    SpeedOfSound,
+    PosMetrics.Frequency
+  ).Unwrap();
+  Assert.CloseTo(343.0 / 1500.0, Wavelength.ToMeters(), 1.0e-12);
+end procedure;
+
+@Test.Fact('Off-bin tone at bin 32.5 shows Hann suppresses sidelobe leakage vs Rectangular')
+procedure OffBinSpectralLeakageComparison();
+begin
+  const N: int64 := 1024;
+  const RateHz: float64 := 48000.0;
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(RateHz);
+  const OffBinHz: float64 := 32.5 * RateHz / (cast N as float64);
+  const Amplitude: float64 := 1.0;
+
+  const Raw: array of float64 := GenerateTone(OffBinHz, RateHz, N, Amplitude);
+  var HannWeights: array of float64 := array.CreateFilled(N, 0.0);
+  var HannSignal: array of float64 := array.CreateFilled(N, 0.0);
+  Assert.IsTrue(Signal.FillWindow(Signal.WindowKind.Hann, var HannWeights).Unwrap());
+  Assert.IsTrue(Signal.ApplyWindow(Raw, HannWeights, var HannSignal).Unwrap());
+
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+  var RectSpec: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  var HannSpec: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(N).Unwrap();
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, Raw, var RectSpec).Unwrap());
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, HannSignal, var HannSpec).Unwrap());
+
+  // Distant bins must show orders-of-magnitude lower leakage under Hann than Rectangular.
+  for Bin: int64 in [40, 50, 64] do
+    const RectBin: Signal.SpectralMetrics := Signal.MeasureBin(
+      RectSpec,
+      Bin,
+      Rate,
+      Signal.WindowKind.Rectangular
+    ).Unwrap();
+    const HannBin: Signal.SpectralMetrics := Signal.MeasureBin(
+      HannSpec,
+      Bin,
+      Rate,
+      Signal.WindowKind.Hann
+    ).Unwrap();
+    Assert.GreaterThan(RectBin.Amplitude, 0.0);
+    Assert.LessThan(HannBin.Amplitude / RectBin.Amplitude, 0.05);
+  end for;
+
+  // Corrected mainlobe peak amplitude on bin 32 remains accurate under Hann.
+  const RectPeak: Signal.SpectralMetrics := Signal.MeasureBin(
+    RectSpec,
+    32,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  const HannPeak: Signal.SpectralMetrics := Signal.MeasureBin(
+    HannSpec,
+    32,
+    Rate,
+    Signal.WindowKind.Hann
+  ).Unwrap();
+  Assert.GreaterThan(HannPeak.Amplitude, RectPeak.Amplitude);
+  Assert.CloseTo(0.424413, HannPeak.Amplitude, 0.005);
+
+  // On a bin-centered 1500 Hz tone, Hann coherent gain correction matches Rectangular exactly.
+  const Centered: array of float64 := GenerateTone(1500.0, RateHz, N, 0.6);
+  var CenteredHann: array of float64 := array.CreateFilled(N, 0.0);
+  Assert.IsTrue(Signal.ApplyWindow(Centered, HannWeights, var CenteredHann).Unwrap());
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, Centered, var RectSpec).Unwrap());
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, CenteredHann, var HannSpec).Unwrap());
+  const RectCentered: Signal.SpectralMetrics := Signal.MeasureBin(
+    RectSpec,
+    32,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  const HannCentered: Signal.SpectralMetrics := Signal.MeasureBin(
+    HannSpec,
+    32,
+    Rate,
+    Signal.WindowKind.Hann
+  ).Unwrap();
+  Assert.CloseTo(0.3, RectCentered.Amplitude, 1.0e-12);
+  Assert.CloseTo(0.3, HannCentered.Amplitude, 1.0e-12);
+end procedure;
+
+@Test.Fact('Window weights, coherent/noise power gains, Length=1 edge case, and error paths')
+procedure WindowFunctionsAndValidation();
+begin
+  // Rectangular gains.
+  Assert.Equal(1.0, Signal.WindowCoherentGain(Signal.WindowKind.Rectangular, 1).Unwrap());
+  Assert.Equal(1.0, Signal.WindowCoherentGain(Signal.WindowKind.Rectangular, 16).Unwrap());
+  Assert.Equal(1.0, Signal.WindowNoisePowerGain(Signal.WindowKind.Rectangular, 1).Unwrap());
+  Assert.Equal(1.0, Signal.WindowNoisePowerGain(Signal.WindowKind.Rectangular, 16).Unwrap());
+
+  // Periodic Hann gains.
+  Assert.Equal(1.0, Signal.WindowCoherentGain(Signal.WindowKind.Hann, 1).Unwrap());
+  Assert.Equal(0.5, Signal.WindowCoherentGain(Signal.WindowKind.Hann, 16).Unwrap());
+  Assert.Equal(1.0, Signal.WindowNoisePowerGain(Signal.WindowKind.Hann, 1).Unwrap());
+  Assert.Equal(0.5, Signal.WindowNoisePowerGain(Signal.WindowKind.Hann, 2).Unwrap());
+  Assert.Equal(0.375, Signal.WindowNoisePowerGain(Signal.WindowKind.Hann, 3).Unwrap());
+  Assert.Equal(0.375, Signal.WindowNoisePowerGain(Signal.WindowKind.Hann, 16).Unwrap());
+
+  // Length = 1 edge case.
+  Assert.Equal(1.0, Signal.WindowSample(Signal.WindowKind.Hann, 0, 1).Unwrap());
+  var One: array of float64 := [0.0];
+  Assert.IsTrue(Signal.FillWindow(Signal.WindowKind.Hann, var One).Unwrap());
+  Assert.Equal(1.0, One[0]);
+
+  // FillWindow matches WindowSample for N = 8.
+  var Weights: array of float64 := array.CreateFilled(8, 0.0);
+  Assert.IsTrue(Signal.FillWindow(Signal.WindowKind.Hann, var Weights).Unwrap());
+  Assert.CloseTo(0.0, Weights[0], 1.0e-15);
+  Assert.CloseTo(1.0, Weights[4], 1.0e-15);
+  for I: int64 := 0 to 7 do
+    Assert.CloseTo(
+      Signal.WindowSample(Signal.WindowKind.Hann, I, 8).Unwrap(),
+      Weights[I],
+      1.0e-15
+    );
+  end for;
+
+  // Rejections.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.WindowSample(Signal.WindowKind.Hann, 0, 0)),
+      Signal.SignalError.InvalidWindowLength
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.WindowSample(Signal.WindowKind.Hann, 8, 8)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  var Empty: array of float64 := [];
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FillWindow(Signal.WindowKind.Rectangular, var Empty)),
+      Signal.SignalError.InvalidWindowLength
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.WindowCoherentGain(Signal.WindowKind.Hann, -1)),
+      Signal.SignalError.InvalidWindowLength
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.WindowNoisePowerGain(Signal.WindowKind.Hann, 0)),
+      Signal.SignalError.InvalidWindowLength
+    )
+  );
+  var Output: array of float64 := array.CreateFilled(4, 0.0);
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.ApplyWindow([1.0, 2.0, 3.0, 4.0], Weights, var Output)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+end procedure;
+
+@Test.Fact('SampleLayout, BlockDuration, FrameTime, and validation errors')
+procedure SampleLayoutAndTiming();
+begin
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(48000.0);
+  const Origin: Units.Duration := Time.FromMilliseconds(10);
+  const Layout: Signal.SampleLayout := Signal.SampleLayout.Create(Rate, 2, Origin).Unwrap();
+  Assert.IsTrue(Layout.IsValid());
+  Assert.Equal(2, Layout.Channels);
+
+  // 480 frames at 48000 Hz = 10 ms.
+  Assert.Equal(Time.FromMilliseconds(10), Signal.BlockDuration(480, Rate).Unwrap());
+  Assert.Equal(Time.FromSeconds(0), Signal.BlockDuration(0, Rate).Unwrap());
+  Assert.Equal(Time.FromMilliseconds(20), Signal.FrameTime(480, Layout).Unwrap());
+
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.SampleLayout.Create(Units.Frequency.FromHertz(0.0), 2, Origin)),
+      Signal.SignalError.InvalidSampleRate
+    )
+  );
+  Assert.IsError(Units.Frequency.TryFromHertz(-48000.0));
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BlockDuration(480, Units.Frequency.FromHertz(0.0))),
+      Signal.SignalError.InvalidSampleRate
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.SampleLayout.Create(Rate, 0, Origin)),
+      Signal.SignalError.InvalidChannelCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BlockDuration(-1, Rate)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FrameTime(-5, Layout)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+end procedure;
+
+@Test.Fact('Amplitude, power, decibels, and ZeroAmplitude remain strictly finite')
+procedure AmplitudePowerAndDecibels();
+begin
+  const Metrics: Signal.AmplitudeMetrics := Signal.MeasureAmplitude(
+    [0.5, 0.0, -0.5, 0.0]
+  ).Unwrap();
+  Assert.Equal(4, Metrics.SampleCount);
+  Assert.CloseTo(0.5, Metrics.PeakAmplitude, 1.0e-15);
+  Assert.CloseTo(0.125, Metrics.MeanPower, 1.0e-15);
+  Assert.CloseTo(Math.Sqrt(0.125), Metrics.RmsAmplitude, 1.0e-15);
+  Assert.CloseTo(20.0 * Math.Log10(0.5), ExpectFiniteDb(Metrics.PeakDbFs), 1.0e-12);
+  Assert.CloseTo(10.0 * Math.Log10(0.125), ExpectFiniteDb(Metrics.RmsDbFs), 1.0e-12);
+
+  // Zero amplitude / power map to DecibelValue.ZeroAmplitude rather than -Infinity.
+  const Silence: Signal.AmplitudeMetrics := Signal.MeasureAmplitude([0.0, 0.0, 0.0]).Unwrap();
+  Assert.Equal(0.0, Silence.PeakAmplitude);
+  Assert.Equal(0.0, Silence.RmsAmplitude);
+  Assert.Equal(0.0, Silence.MeanPower);
+  Assert.IsTrue(IsZeroAmplitude(Silence.PeakDbFs));
+  Assert.IsTrue(IsZeroAmplitude(Silence.RmsDbFs));
+  Assert.IsTrue(IsZeroAmplitude(Signal.AmplitudeToDecibels(0.0, 1.0).Unwrap()));
+  Assert.IsTrue(IsZeroAmplitude(Signal.PowerToDecibels(0.0, 1.0).Unwrap()));
+
+  Assert.CloseTo(0.0, ExpectFiniteDb(Signal.AmplitudeToDecibels(1.0, 1.0).Unwrap()), 0.0);
+  Assert.CloseTo(
+    -6.020599913279624,
+    ExpectFiniteDb(Signal.AmplitudeToDecibels(0.5, 1.0).Unwrap()),
+    1.0e-12
+  );
+  Assert.CloseTo(
+    -3.010299956639812,
+    ExpectFiniteDb(Signal.PowerToDecibels(0.5, 1.0).Unwrap()),
+    1.0e-12
+  );
+
+  // Rejections.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.MeasureAmplitude([])),
+      Signal.SignalError.EmptyInput
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.AmplitudeToDecibels(-0.1, 1.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.AmplitudeToDecibels(1.0, 0.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.PowerToDecibels(-0.5, 1.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.PowerToDecibels(1.0, -1.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+end procedure;
+
+@Test.Fact('ExtractChannel and ExtractAudioChannel32 handle stereo, partial blocks, and errors')
+procedure ChannelExtractionAndErrors();
+begin
+  const Stereo64: array of float64 := [1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 4.0, 40.0];
+  var Out: array of float64 := array.CreateFilled(4, -99.0);
+
+  // Extract partial 3 frames of channel 1.
+  Assert.Equal(3, Signal.ExtractChannel(Stereo64, 2, 1, 3, var Out).Unwrap());
+  Assert.Equal(10.0, Out[0]);
+  Assert.Equal(20.0, Out[1]);
+  Assert.Equal(30.0, Out[2]);
+  Assert.Equal(-99.0, Out[3]);
+
+  const Stereo32: array of float32 := [
+    cast 0.25 as float32, cast -0.5 as float32,
+    cast 0.75 as float32, cast -1.0 as float32,
+    cast 0.5 as float32, cast -0.25 as float32
+  ];
+  Assert.Equal(2, Signal.ExtractAudioChannel32(Stereo32, 2, 0, 2, var Out).Unwrap());
+  Assert.Equal(0.25, Out[0]);
+  Assert.Equal(0.75, Out[1]);
+
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.ExtractChannel(Stereo64, 2, 2, 2, var Out)),
+      Signal.SignalError.InvalidChannelIndex(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.ExtractAudioChannel32(Stereo32, 2, -1, 2, var Out)),
+      Signal.SignalError.InvalidChannelIndex(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.ExtractChannel(Stereo64, 2, 0, 5, var Out)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  var SmallOut: array of float64 := array.CreateFilled(1, 0.0);
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.ExtractAudioChannel32(Stereo32, 2, 0, 2, var SmallOut)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+end procedure;
+
+end unit;
+

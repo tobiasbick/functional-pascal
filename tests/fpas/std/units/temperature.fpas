@@ -1,0 +1,269 @@
+// [Documentation](../../../../docs/pascal/std/units.md#source)
+
+unit Tests.Fpas.Std.Units.Temperature;
+
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+procedure ExpectTemperatureError(
+  Expected: Units.UnitError;
+  Actual: result of (Units.Temperature, Units.UnitError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a Temperature error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of (float64, Units.UnitError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a float64 unit error');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure CelsiusFahrenheitAndKelvinReferencePoints();
+begin
+  const FreezingC: Units.Temperature := Units.Temperature.FromCelsius(0.0).Unwrap();
+  Assert.Equal(273.15, FreezingC.ToKelvin());
+  Assert.IsTrue(Math.Abs(FreezingC.ToCelsius().Unwrap() - 0.0) <= 1.0e-13);
+  const FreezingF: float64 := FreezingC.ToFahrenheit().Unwrap();
+  Assert.IsTrue(Math.Abs(FreezingF - 32.0) <= 1.0e-13);
+
+  const FreezingFromF: Units.Temperature := Units.Temperature.FromFahrenheit(32.0).Unwrap();
+  Assert.Equal(273.15, FreezingFromF.ToKelvin());
+  Assert.IsTrue(Math.Abs(FreezingFromF.ToCelsius().Unwrap() - 0.0) <= 1.0e-13);
+
+  const BoilingC: Units.Temperature := Units.Temperature.FromCelsius(100.0).Unwrap();
+  Assert.Equal(373.15, BoilingC.ToKelvin());
+  Assert.IsTrue(Math.Abs(BoilingC.ToCelsius().Unwrap() - 100.0) <= 1.0e-12);
+  const BoilingF: float64 := BoilingC.ToFahrenheit().Unwrap();
+  Assert.IsTrue(Math.Abs(BoilingF - 212.0) <= 1.0e-12);
+  Assert.Equal(373.15, Units.Temperature.FromFahrenheit(212.0).Unwrap().ToKelvin());
+
+  const CrossoverC: Units.Temperature := Units.Temperature.FromCelsius(-40.0).Unwrap();
+  const CrossoverF: Units.Temperature := Units.Temperature.FromFahrenheit(-40.0).Unwrap();
+  Assert.Equal(233.15, CrossoverC.ToKelvin());
+  Assert.Equal(233.15, CrossoverF.ToKelvin());
+  Assert.IsTrue(Math.Abs(CrossoverF.ToCelsius().Unwrap() - (-40.0)) <= 1.0e-12);
+  Assert.IsTrue(Math.Abs(CrossoverC.ToFahrenheit().Unwrap() - (-40.0)) <= 1.0e-12);
+
+  Assert.Equal(
+    273.15,
+    Units.Temperature.FromUnit(0.0, Units.TemperatureUnit.Celsius).Unwrap().ToKelvin()
+  );
+  Assert.Equal(
+    273.15,
+    Units.Temperature.FromUnit(32.0, Units.TemperatureUnit.Fahrenheit).Unwrap().ToKelvin()
+  );
+  Assert.Equal(
+    300.0,
+    Units.Temperature.FromUnit(300.0, Units.TemperatureUnit.Kelvin).Unwrap().ToKelvin()
+  );
+  Assert.Equal(
+    300.0,
+    Units.Temperature.FromKelvin(300.0).ToUnit(Units.TemperatureUnit.Kelvin).Unwrap()
+  );
+  Assert.IsTrue(
+    Math.Abs(FreezingC.ToUnit(Units.TemperatureUnit.Celsius).Unwrap() - 0.0) <= 1.0e-13
+  );
+  Assert.IsTrue(
+    Math.Abs(FreezingC.ToUnit(Units.TemperatureUnit.Fahrenheit).Unwrap() - 32.0) <= 1.0e-13
+  );
+
+  Assert.Equal(-1, Units.Temperature.Compare(CrossoverC, FreezingC));
+  Assert.Equal(0, Units.Temperature.Compare(FreezingC, FreezingFromF));
+  Assert.Equal(1, Units.Temperature.Compare(BoilingC, FreezingC));
+end procedure;
+
+@Test.Fact
+procedure AbsoluteZeroAndBelowAbsoluteZeroBoundaries();
+begin
+  const AbsZero: Units.Temperature := Units.Temperature.AbsoluteZero();
+  Assert.Equal(0.0, AbsZero.ToKelvin());
+  Assert.IsFalse(Math.SignBit(AbsZero.ToKelvin()));
+  Assert.Equal(-273.15, AbsZero.ToCelsius().Unwrap());
+  Assert.Equal(-459.67, AbsZero.ToFahrenheit().Unwrap());
+
+  const ZeroFromC: Units.Temperature := Units.Temperature.FromCelsius(-273.15).Unwrap();
+  Assert.Equal(0.0, ZeroFromC.ToKelvin());
+  Assert.IsFalse(Math.SignBit(ZeroFromC.ToKelvin()));
+
+  const ZeroFromF: Units.Temperature := Units.Temperature.FromFahrenheit(-459.67).Unwrap();
+  Assert.Equal(0.0, ZeroFromF.ToKelvin());
+  Assert.IsFalse(Math.SignBit(ZeroFromF.ToKelvin()));
+
+  const NegZeroK: Units.Temperature := Units.Temperature.FromKelvin(-0.0);
+  Assert.Equal(0.0, NegZeroK.ToKelvin());
+  Assert.IsFalse(Math.SignBit(NegZeroK.ToKelvin()));
+  Assert.IsFalse(Math.SignBit(Units.Temperature.TryFromKelvin(-0.0).Unwrap().ToKelvin()));
+
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.TryFromKelvin(-1.0)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.TryFromKelvin(-Math.MinPositive)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.FromCelsius(-273.16)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.FromFahrenheit(-459.68)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.FromUnit(-0.5, Units.TemperatureUnit.Kelvin)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.FromUnit(-274.0, Units.TemperatureUnit.Celsius)
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.FromUnit(-460.0, Units.TemperatureUnit.Fahrenheit)
+  );
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.Temperature.FromKelvin(1.0e308).ToFahrenheit()
+  );
+end procedure;
+
+@Test.Fact
+procedure TemperatureDifferenceScalingArithmeticAndSignedZero();
+begin
+  const WarmByTen: Units.TemperatureDifference := Units.TemperatureDifference.FromCelsius(
+    10.0
+  ).Unwrap();
+  Assert.Equal(10.0, WarmByTen.ToKelvin());
+  Assert.Equal(10.0, WarmByTen.ToCelsius().Unwrap());
+  Assert.Equal(18.0, WarmByTen.ToFahrenheit().Unwrap());
+
+  const CoolByTen: Units.TemperatureDifference := Units.TemperatureDifference.FromCelsius(
+    -10.0
+  ).Unwrap();
+  Assert.Equal(-10.0, CoolByTen.ToKelvin());
+  Assert.Equal(-10.0, CoolByTen.ToCelsius().Unwrap());
+  Assert.Equal(-18.0, CoolByTen.ToFahrenheit().Unwrap());
+
+  Assert.Equal(10.0, Units.TemperatureDifference.FromFahrenheit(18.0).Unwrap().ToKelvin());
+  Assert.Equal(-10.0, Units.TemperatureDifference.FromFahrenheit(-18.0).Unwrap().ToKelvin());
+  Assert.Equal(0.0, Units.TemperatureDifference.FromCelsius(0.0).Unwrap().ToKelvin());
+  Assert.Equal(0.0, Units.TemperatureDifference.FromFahrenheit(0.0).Unwrap().ToKelvin());
+  Assert.Equal(
+    10.0,
+    Units.TemperatureDifference.FromUnit(18.0, Units.TemperatureUnit.Fahrenheit).Unwrap().ToKelvin()
+  );
+  Assert.Equal(
+    18.0,
+    WarmByTen.ToUnit(Units.TemperatureUnit.Fahrenheit).Unwrap()
+  );
+
+  const NegZeroDiff: Units.TemperatureDifference := Units.TemperatureDifference.FromKelvin(-0.0);
+  Assert.Equal(0.0, NegZeroDiff.ToKelvin());
+  Assert.IsTrue(Math.SignBit(NegZeroDiff.ToKelvin()));
+  Assert.IsTrue(Math.SignBit(Units.TemperatureDifference.FromCelsius(-0.0).Unwrap().ToKelvin()));
+  Assert.IsTrue(Math.SignBit(Units.TemperatureDifference.FromFahrenheit(-0.0).Unwrap().ToKelvin()));
+  Assert.IsTrue(Math.SignBit(NegZeroDiff.ToCelsius().Unwrap()));
+  Assert.IsTrue(Math.SignBit(NegZeroDiff.ToFahrenheit().Unwrap()));
+  Assert.IsTrue(Math.SignBit(Units.TemperatureDifference.Zero().Negate().ToKelvin()));
+  Assert.IsFalse(Math.SignBit(NegZeroDiff.Abs().ToKelvin()));
+
+  const SmallDiff: Units.TemperatureDifference := Units.TemperatureDifference.FromKelvin(4.0);
+  const LargeDiff: Units.TemperatureDifference := Units.TemperatureDifference.FromKelvin(10.0);
+  Assert.Equal(14.0, SmallDiff.Add(LargeDiff).ToKelvin());
+  Assert.Equal(-6.0, SmallDiff.Subtract(LargeDiff).ToKelvin());
+  Assert.Equal(-4.0, SmallDiff.Negate().ToKelvin());
+  Assert.Equal(4.0, SmallDiff.Negate().Abs().ToKelvin());
+  Assert.Equal(12.0, SmallDiff.Scale(3.0).ToKelvin());
+  Assert.Equal(-1, Units.TemperatureDifference.Compare(SmallDiff, LargeDiff));
+  Assert.Equal(
+    0,
+    Units.TemperatureDifference.Compare(SmallDiff, Units.TemperatureDifference.FromKelvin(4.0))
+  );
+  Assert.Equal(1, Units.TemperatureDifference.Compare(LargeDiff, SmallDiff));
+  Assert.Equal(2.5, LargeDiff.Ratio(SmallDiff).Unwrap());
+  Assert.Equal(-2.5, LargeDiff.Negate().Ratio(SmallDiff).Unwrap());
+  ExpectFloatError(
+    Units.UnitError.ZeroDivisor,
+    LargeDiff.Ratio(Units.TemperatureDifference.Zero())
+  );
+
+  ExpectFloatError(
+    Units.UnitError.OutOfRange,
+    Units.TemperatureDifference.FromKelvin(1.0e308).ToFahrenheit()
+  );
+  Assert.IsOk(Units.TemperatureDifference.FromKelvin(9.0e307).ToFahrenheit());
+end procedure;
+
+@Test.Fact
+procedure PointIntervalAffineOperationsAndThermodynamicRatios();
+begin
+  const Freezing: Units.Temperature := Units.Temperature.FromCelsius(0.0).Unwrap();
+  const Boiling: Units.Temperature := Units.Temperature.FromCelsius(100.0).Unwrap();
+  const Delta10: Units.TemperatureDifference := Units.TemperatureDifference.FromCelsius(
+    10.0
+  ).Unwrap();
+
+  const Span: Units.TemperatureDifference := Boiling.Difference(Freezing);
+  Assert.Equal(100.0, Span.ToKelvin());
+  Assert.Equal(-100.0, Freezing.Difference(Boiling).ToKelvin());
+  Assert.Equal(0.0, Freezing.Difference(Freezing).ToKelvin());
+
+  const TenCelsius: Units.Temperature := Freezing.AddDifference(Delta10).Unwrap();
+  Assert.Equal(283.15, TenCelsius.ToKelvin());
+  Assert.IsTrue(Math.Abs(TenCelsius.ToCelsius().Unwrap() - 10.0) <= 1.0e-12);
+
+  const MinusTenCelsius: Units.Temperature := Freezing.SubtractDifference(Delta10).Unwrap();
+  Assert.Equal(263.15, MinusTenCelsius.ToKelvin());
+  Assert.IsTrue(Math.Abs(MinusTenCelsius.ToCelsius().Unwrap() - (-10.0)) <= 1.0e-12);
+
+  const TenKelvin: Units.Temperature := Units.Temperature.FromKelvin(10.0);
+  const ReachedZero: Units.Temperature := TenKelvin.SubtractDifference(Delta10).Unwrap();
+  Assert.Equal(0.0, ReachedZero.ToKelvin());
+  Assert.IsFalse(Math.SignBit(ReachedZero.ToKelvin()));
+
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    TenKelvin.AddDifference(Units.TemperatureDifference.FromKelvin(-11.0))
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    TenKelvin.SubtractDifference(Units.TemperatureDifference.FromKelvin(11.0))
+  );
+  ExpectTemperatureError(
+    Units.UnitError.BelowAbsoluteZero,
+    Units.Temperature.AbsoluteZero().SubtractDifference(
+      Units.TemperatureDifference.FromKelvin(1.0)
+    )
+  );
+  ExpectTemperatureError(
+    Units.UnitError.OutOfRange,
+    Units.Temperature.FromKelvin(1.0e308).AddDifference(
+      Units.TemperatureDifference.FromKelvin(1.0e308)
+    )
+  );
+
+  const Hot: Units.Temperature := Units.Temperature.FromKelvin(300.0);
+  const Cold: Units.Temperature := Units.Temperature.FromKelvin(150.0);
+  Assert.Equal(2.0, Hot.Ratio(Cold).Unwrap());
+  Assert.Equal(0.0, Units.Temperature.AbsoluteZero().Ratio(Cold).Unwrap());
+  Assert.IsFalse(Math.SignBit(Units.Temperature.AbsoluteZero().Ratio(Cold).Unwrap()));
+  ExpectFloatError(Units.UnitError.ZeroDivisor, Hot.Ratio(Units.Temperature.AbsoluteZero()));
+end procedure;
+
+end unit;
+

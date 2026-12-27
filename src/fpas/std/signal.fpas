@@ -1,0 +1,250 @@
+// [Documentation](../../../docs/pascal/std/signal.md#source)
+
+unit Std.Signal;
+
+uses Std.Math.Transforms as Transforms;
+uses Std.Signal.Analysis as Analysis;
+uses Std.Signal.Biquad as Biquad;
+uses Std.Signal.Fir as Fir;
+uses Std.Signal.Model as Model;
+uses Std.Units as Units;
+
+// Reasons for rejecting a signal layout, analysis, filtering, or conversion operation.
+public type SignalError = Model.SignalError;
+
+// Memory ordering for multi-channel sample buffers.
+public type ChannelOrder = Model.ChannelOrder;
+
+// Sample rate, channel count, memory ordering, and time origin for a sampled signal.
+public type SampleLayout = Model.SampleLayout;
+
+// Window function families used for spectral analysis.
+public type WindowKind = Model.WindowKind;
+
+// Total finite decibel representation mapping zero amplitude or power to `ZeroAmplitude`.
+public type DecibelValue = Model.DecibelValue;
+
+// Time-domain amplitude and power summary metrics for a sample buffer.
+public type AmplitudeMetrics = Model.AmplitudeMetrics;
+
+// Window-corrected spectral measurements for a single discrete Fourier transform bin.
+public type SpectralMetrics = Model.SpectralMetrics;
+
+// Stateful multi-channel causal finite impulse response (FIR) filter.
+public type FirFilter = Fir.FirFilter;
+
+// Per-channel Transposed Direct Form II delay registers for a biquad filter.
+public type BiquadState = Biquad.BiquadState;
+
+// Normalized second-order IIR filter coefficients (`a0 = 1`).
+public type BiquadCoefficients = Biquad.BiquadCoefficients;
+
+// Stateful multi-channel second-order recursive (biquad) filter.
+public type BiquadFilter = Biquad.BiquadFilter;
+
+// Return the weight of window `Kind` at sample `Index` for a window of length `Length`.
+// Returns `InvalidWindowLength` if `Length < 1`, or `OutOfRange` if `Index` is outside `0..Length-1`.
+public function WindowSample(
+  Kind: WindowKind;
+  Index: int64;
+  Length: int64
+): result of (float64, SignalError);
+begin
+  return Analysis.WindowSample(Kind, Index, Length);
+end function;
+
+// Fill `Weights` in place with the coefficients of window `Kind` without allocating.
+// Returns `InvalidWindowLength` when `Weights` is empty.
+public function FillWindow(
+  Kind: WindowKind;
+  var Weights: array of float64
+): result of (boolean, SignalError);
+begin
+  return Analysis.FillWindow(Kind, var Weights);
+end function;
+
+// Return the exact coherent gain (mean window weight) of window `Kind` for `Length` samples.
+// Returns `InvalidWindowLength` when `Length <= 0`.
+public function WindowCoherentGain(
+  Kind: WindowKind;
+  Length: int64
+): result of (float64, SignalError);
+begin
+  return Analysis.WindowCoherentGain(Kind, Length);
+end function;
+
+// Return the exact noise power gain (mean squared window weight) of window `Kind` for `Length` samples.
+// For periodic Hann, returns `1.0` for `Length = 1`, `0.5` for `Length = 2`, and `0.375` for `Length >= 3`.
+// Returns `InvalidWindowLength` when `Length <= 0`.
+public function WindowNoisePowerGain(
+  Kind: WindowKind;
+  Length: int64
+): result of (float64, SignalError);
+begin
+  return Analysis.WindowNoisePowerGain(Kind, Length);
+end function;
+
+// Multiply `Input` elementwise by `Weights` and store the result in `Output` without allocating.
+// Returns `InvalidWindowLength` if `Input` is empty, or `LengthMismatch` if the three lengths differ.
+public function ApplyWindow(
+  Input: array of float64;
+  Weights: array of float64;
+  var Output: array of float64
+): result of (boolean, SignalError);
+begin
+  return Analysis.ApplyWindow(Input, Weights, var Output);
+end function;
+
+// Return the signed frequency in hertz corresponding to transform `Bin` of a `Length`-point spectrum
+// sampled at `SampleRate`. Bins above Nyquist map to negative frequencies.
+public function BinSignedFrequencyHertz(
+  Bin: int64;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (float64, SignalError);
+begin
+  return Analysis.BinSignedFrequencyHertz(Bin, Length, SampleRate);
+end function;
+
+// Return the nonnegative physical frequency corresponding to transform `Bin` of a `Length`-point
+// spectrum sampled at `SampleRate`.
+public function BinFrequency(
+  Bin: int64;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (Units.Frequency, SignalError);
+begin
+  return Analysis.BinFrequency(Bin, Length, SampleRate);
+end function;
+
+// Return the nearest nonnegative bin index in `0..(Length div 2)` for `Target` frequency
+// in a `Length`-point spectrum sampled at `SampleRate`.
+// Returns `InvalidWindowLength` if `Length < 1`, `InvalidSampleRate` if `SampleRate` is invalid,
+// or `OutOfRange` if `Target` is non-finite, negative, or exceeds `SampleRate / 2`.
+public function NearestBin(
+  Target: Units.Frequency;
+  Length: int64;
+  SampleRate: Units.Frequency
+): result of (int64, SignalError);
+begin
+  return Analysis.NearestBin(Target, Length, SampleRate);
+end function;
+
+// Convert a nonnegative `FrameCount` at `SampleRate` into an exact nanosecond-rounded `Duration`.
+// Returns `InvalidFrameCount` if `FrameCount < 0`, `InvalidSampleRate` if `SampleRate` is invalid,
+// or `OutOfRange` if the rounded duration exceeds `int64` nanoseconds.
+public function BlockDuration(
+  FrameCount: int64;
+  SampleRate: Units.Frequency
+): result of (Units.Duration, SignalError);
+begin
+  return Analysis.BlockDuration(FrameCount, SampleRate);
+end function;
+
+// Return the timestamp of `FrameIndex` relative to `Layout.TimeOrigin`.
+// Validates `Layout` and requires `FrameIndex >= 0`.
+public function FrameTime(
+  FrameIndex: int64;
+  Layout: SampleLayout
+): result of (Units.Duration, SignalError);
+begin
+  return Analysis.FrameTime(FrameIndex, Layout);
+end function;
+
+// Convert a nonnegative `Amplitude` relative to a strictly positive `Reference` into decibels (`20 * log10`).
+// Returns `ZeroAmplitude` when `Amplitude` is zero, or `OutOfRange` for negative, zero-reference, or non-finite inputs.
+public function AmplitudeToDecibels(
+  Amplitude: float64;
+  Reference: float64
+): result of (DecibelValue, SignalError);
+begin
+  return Analysis.AmplitudeToDecibels(Amplitude, Reference);
+end function;
+
+// Convert a nonnegative `Power` relative to a strictly positive `Reference` into decibels (`10 * log10`).
+// Returns `ZeroAmplitude` when `Power` is zero, or `OutOfRange` for negative, zero-reference, or non-finite inputs.
+public function PowerToDecibels(
+  Power: float64;
+  Reference: float64
+): result of (DecibelValue, SignalError);
+begin
+  return Analysis.PowerToDecibels(Power, Reference);
+end function;
+
+// Measure peak amplitude, RMS amplitude, mean power, and full-scale dBFS levels of `Samples` in one pass.
+// Returns `EmptyInput` when `Samples` is empty, or `OutOfRange` if any sample or mean power is non-finite.
+public function MeasureAmplitude(
+  Samples: array of float64
+): result of (AmplitudeMetrics, SignalError);
+begin
+  return Analysis.MeasureAmplitude(Samples);
+end function;
+
+// Compute window-corrected spectral metrics for `Bin` of `Spectrum` sampled at `SampleRate`
+// using `Window` gain corrections.
+public function MeasureBin(
+  Spectrum: Transforms.ComplexBuffer;
+  Bin: int64;
+  SampleRate: Units.Frequency;
+  Window: WindowKind
+): result of (SpectralMetrics, SignalError);
+begin
+  return Analysis.MeasureBin(Spectrum, Bin, SampleRate, Window);
+end function;
+
+// Copy `FrameCount` samples of `ChannelIndex` from frame-major `Interleaved` `float64` data into `Output`
+// without allocating. Returns `FrameCount` on success.
+public function ExtractChannel(
+  Interleaved: array of float64;
+  Channels: int64;
+  ChannelIndex: int64;
+  FrameCount: int64;
+  var Output: array of float64
+): result of (int64, SignalError);
+begin
+  return Analysis.ExtractChannel(Interleaved, Channels, ChannelIndex, FrameCount, var Output);
+end function;
+
+// Copy `FrameCount` samples of `ChannelIndex` from frame-major `Interleaved` `float32` audio data
+// into `Output` widened to `float64` without allocating. Returns `FrameCount` on success.
+public function ExtractAudioChannel32(
+  Interleaved: array of float32;
+  Channels: int64;
+  ChannelIndex: int64;
+  FrameCount: int64;
+  var Output: array of float64
+): result of (int64, SignalError);
+begin
+  return Analysis.ExtractAudioChannel32(
+    Interleaved,
+    Channels,
+    ChannelIndex,
+    FrameCount,
+    var Output
+  );
+end function;
+
+// Compute the exact linear convolution `Input * Kernel` into the caller-provided `Output`.
+// Writes `Input.Length() + Kernel.Length() - 1` samples to `Output[0 .. OutLen - 1]` and returns `OutLen`.
+public function DirectConvolve(
+  Input: array of float64;
+  Kernel: array of float64;
+  var Output: array of float64
+): result of (int64, SignalError);
+ensures (Outcome: result of (int64, SignalError)): not Outcome.IsOk() or (Outcome.Unwrap() >= 1);
+begin
+  return Fir.DirectConvolve(Input, Kernel, var Output);
+end function;
+
+// Compute the exact linear convolution `Input * Kernel` and return a newly allocated output array
+// of length `Input.Length() + Kernel.Length() - 1`.
+public function DirectConvolveAlloc(
+  Input: array of float64;
+  Kernel: array of float64
+): result of (array of float64, SignalError);
+begin
+  return Fir.DirectConvolveAlloc(Input, Kernel);
+end function;
+
+end unit;
+

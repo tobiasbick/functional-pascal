@@ -1,0 +1,762 @@
+// [Documentation](../../../../docs/pascal/std/units/vectors.md#source)
+
+unit Tests.Fpas.Std.Units.Vectors;
+
+uses Std.Math as Math;
+uses Std.Math.Linear as Linear;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+procedure ExpectUnitError of T(Expected: Units.UnitError; Actual: result of (T, Units.UnitError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected a UnitError');
+    when Error(const Cause: Units.UnitError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure AssertCloseVec2(
+  ExpectedX: float64;
+  ExpectedY: float64;
+  Actual: Linear.Vector2;
+  Tolerance: float64
+);
+begin
+  Assert.CloseTo(ExpectedX, Actual.X, Tolerance);
+  Assert.CloseTo(ExpectedY, Actual.Y, Tolerance);
+end procedure;
+
+procedure AssertCloseVec3(
+  ExpectedX: float64;
+  ExpectedY: float64;
+  ExpectedZ: float64;
+  Actual: Linear.Vector3;
+  Tolerance: float64
+);
+begin
+  Assert.CloseTo(ExpectedX, Actual.X, Tolerance);
+  Assert.CloseTo(ExpectedY, Actual.Y, Tolerance);
+  Assert.CloseTo(ExpectedZ, Actual.Z, Tolerance);
+end procedure;
+
+@Test.Fact
+procedure DisplacementVelocityAndSpeedBoundary();
+begin
+  // 2D boundary: (3 m, 4 m) over 2 s -> (1.5 m/s, 2.0 m/s), speed = 2.5 m/s (9.0 km/h)
+  const Start2: Vec.Position2 := Vec.Position2.FromMeters(10.0, -2.0);
+  const Delta2: Vec.Displacement2 := Vec.Displacement2.FromMeters(3.0, 4.0);
+  const Finish2: Vec.Position2 := Vec.TranslatePosition2(Start2, Delta2);
+  Assert.Equal(13.0, Finish2.X().ToMeters());
+  Assert.Equal(2.0, Finish2.Y().ToMeters());
+  Assert.Equal(5.0, Start2.DistanceTo(Finish2).ToMeters());
+
+  const Measured2: Vec.Displacement2 := Vec.DisplacementBetween2(Finish2, Start2);
+  Assert.Equal(3.0, Measured2.X().ToMeters());
+  Assert.Equal(4.0, Measured2.Y().ToMeters());
+  Assert.Equal(5.0, Measured2.Magnitude().ToMeters());
+
+  const TwoSeconds: Units.Duration := Units.DurationFromSeconds(2);
+  const Vel2: Vec.Velocity2 := Vec.VelocityFromDisplacement2(Measured2, TwoSeconds).Unwrap();
+  Assert.Equal(1.5, Vel2.X().ToMetersPerSecond());
+  Assert.Equal(2.0, Vel2.Y().ToMetersPerSecond());
+  Assert.Equal(2.5, Vel2.Speed().ToMetersPerSecond());
+  Assert.CloseTo(9.0, Vel2.Speed().ToKilometersPerHour().Unwrap(), 1.0e-14);
+
+  const Recovered2: Vec.Displacement2 := Vec.DisplacementFromVelocity2(Vel2, TwoSeconds).Unwrap();
+  Assert.Equal(3.0, Recovered2.X().ToMeters());
+  Assert.Equal(4.0, Recovered2.Y().ToMeters());
+
+  const ZeroDuration: Units.Duration := Units.DurationFromSeconds(0);
+  const NegDuration: Units.Duration := Units.DurationFromSeconds(-2);
+  const ZeroStep2: Vec.Displacement2 := Vec.DisplacementFromVelocity2(Vel2, ZeroDuration).Unwrap();
+  Assert.Equal(0.0, ZeroStep2.X().ToMeters());
+  Assert.Equal(0.0, ZeroStep2.Y().ToMeters());
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.VelocityFromDisplacement2(Delta2, ZeroDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.VelocityFromDisplacement2(Delta2, NegDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Vec.DisplacementFromVelocity2(Vel2, NegDuration)
+  );
+
+  // Overflow boundary: 1 ns and 1e300 m must return OutOfRange without FP5101
+  const OneNano: Units.Duration := Units.DurationFromNanoseconds(1).Unwrap();
+  const HugeDisp2: Vec.Displacement2 := Vec.Displacement2.FromMeters(1.0e300, 0.0);
+  ExpectUnitError(Units.UnitError.OutOfRange, Vec.VelocityFromDisplacement2(HugeDisp2, OneNano));
+
+  const HugeVel2: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(1.0e300, 0.0);
+  const LongTime: Units.Duration := Units.DurationFromSeconds(1000000000);
+  ExpectUnitError(Units.UnitError.OutOfRange, Vec.DisplacementFromVelocity2(HugeVel2, LongTime));
+
+  // 3D boundary: (3 m, 4 m, 12 m) over 2 s -> (1.5, 2.0, 6.0) m/s, speed = 6.5 m/s
+  const Start3: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);
+  const Delta3: Vec.Displacement3 := Vec.Displacement3.FromMeters(3.0, 4.0, 12.0);
+  const Finish3: Vec.Position3 := Vec.TranslatePosition3(Start3, Delta3);
+  Assert.Equal(13.0, Start3.DistanceTo(Finish3).ToMeters());
+
+  const Measured3: Vec.Displacement3 := Vec.DisplacementBetween3(Finish3, Start3);
+  const Vel3: Vec.Velocity3 := Vec.VelocityFromDisplacement3(Measured3, TwoSeconds).Unwrap();
+  Assert.Equal(1.5, Vel3.X().ToMetersPerSecond());
+  Assert.Equal(2.0, Vel3.Y().ToMetersPerSecond());
+  Assert.Equal(6.0, Vel3.Z().ToMetersPerSecond());
+  Assert.Equal(6.5, Vel3.Speed().ToMetersPerSecond());
+
+  const Recovered3: Vec.Displacement3 := Vec.DisplacementFromVelocity3(Vel3, TwoSeconds).Unwrap();
+  Assert.Equal(3.0, Recovered3.X().ToMeters());
+  Assert.Equal(4.0, Recovered3.Y().ToMeters());
+  Assert.Equal(12.0, Recovered3.Z().ToMeters());
+
+  const ZeroStep3: Vec.Displacement3 := Vec.DisplacementFromVelocity3(Vel3, ZeroDuration).Unwrap();
+  Assert.Equal(0.0, ZeroStep3.Magnitude().ToMeters());
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.VelocityFromDisplacement3(Delta3, ZeroDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.VelocityFromDisplacement3(Delta3, NegDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Vec.DisplacementFromVelocity3(Vel3, NegDuration)
+  );
+
+  const HugeDisp3: Vec.Displacement3 := Vec.Displacement3.FromMeters(0.0, 0.0, 1.0e300);
+  ExpectUnitError(Units.UnitError.OutOfRange, Vec.VelocityFromDisplacement3(HugeDisp3, OneNano));
+
+  const HugeVel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(0.0, 1.0e300, 0.0);
+  ExpectUnitError(Units.UnitError.OutOfRange, Vec.DisplacementFromVelocity3(HugeVel3, LongTime));
+end procedure;
+
+@Test.Fact
+procedure QuarterTurnVelocityRotationChecksDirectionAndMagnitudeIndependently();
+begin
+  // 2D quarter turn: 90 deg and 0.25 turn agree
+  const Initial2: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(3.0, 4.0);
+  const OrigDir2: Vec.Direction2 := Initial2.Direction().Unwrap();
+  const ExpectedDir2: Vec.Direction2 := Vec.Direction2.FromComponents(-0.8, 0.6).Unwrap();
+
+  const Rot90Deg: Vec.Rotation2 := Vec.Rotation2.FromAngle(Units.Angle.FromDegrees(90.0).Unwrap());
+  const RotQuarterTurn: Vec.Rotation2 := Vec.Rotation2.FromAngle(
+    Units.Angle.FromTurns(0.25).Unwrap()
+  );
+
+  const Rotated2Deg: Vec.Velocity2 := Initial2.Rotate(Rot90Deg);
+  const Rotated2Turn: Vec.Velocity2 := RotQuarterTurn.ApplyVelocity(Initial2);
+  AssertCloseVec2(-4.0, 3.0, Rotated2Deg.ToVector(), 1.0e-14);
+  AssertCloseVec2(-4.0, 3.0, Rotated2Turn.ToVector(), 1.0e-14);
+
+  // Verify 2D direction independently
+  const RotDir2Deg: Vec.Direction2 := Rotated2Deg.Direction().Unwrap();
+  const RotDir2Turn: Vec.Direction2 := Rotated2Turn.Direction().Unwrap();
+  Assert.CloseTo(0.0, RotDir2Deg.Dot(OrigDir2), 1.0e-14);
+  Assert.CloseTo(1.0, RotDir2Deg.Dot(ExpectedDir2), 1.0e-14);
+  Assert.CloseTo(0.0, RotDir2Turn.Dot(OrigDir2), 1.0e-14);
+  Assert.CloseTo(1.0, RotDir2Turn.Dot(ExpectedDir2), 1.0e-14);
+  Assert.CloseTo(-0.8, RotDir2Deg.X(), 1.0e-14);
+  Assert.CloseTo(0.6, RotDir2Deg.Y(), 1.0e-14);
+
+  // Verify 2D magnitude independently
+  Assert.CloseTo(5.0, Rotated2Deg.Speed().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(5.0, Rotated2Turn.Speed().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(
+    Initial2.Speed().ToMetersPerSecond(),
+    Rotated2Deg.Speed().ToMetersPerSecond(),
+    1.0e-14
+  );
+
+  // Inverse 2D rotation restores original velocity
+  const Restored2: Vec.Velocity2 := Rot90Deg.Inverse().ApplyVelocity(Rotated2Deg);
+  AssertCloseVec2(3.0, 4.0, Restored2.ToVector(), 1.0e-14);
+
+  // 3D quarter turn around Z: (3, 4, 5) -> (-4, 3, 5)
+  const Initial3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(3.0, 4.0, 5.0);
+  const OrigDir3: Vec.Direction3 := Initial3.Direction().Unwrap();
+  const ExpectedDir3: Vec.Direction3 := Vec.Direction3.FromComponents(-4.0, 3.0, 5.0).Unwrap();
+  const RotZ90: Vec.Rotation3 := Vec.Rotation3.FromAxisZ(Units.Angle.FromDegrees(90.0).Unwrap());
+  const Rotated3: Vec.Velocity3 := Initial3.Rotate(RotZ90);
+  AssertCloseVec3(-4.0, 3.0, 5.0, Rotated3.ToVector(), 1.0e-14);
+
+  // Verify 3D direction independently
+  const RotDir3: Vec.Direction3 := Rotated3.Direction().Unwrap();
+  Assert.CloseTo(1.0, RotDir3.Dot(ExpectedDir3), 1.0e-14);
+  Assert.CloseTo(0.0, RotDir3.X() * OrigDir3.X() + RotDir3.Y() * OrigDir3.Y(), 1.0e-14);
+  Assert.CloseTo(OrigDir3.Z(), RotDir3.Z(), 1.0e-14);
+  Assert.CloseTo(0.5, RotDir3.Dot(OrigDir3), 1.0e-14);
+
+  // Verify 3D magnitude independently
+  const ExpectedSpeed3: float64 := Math.Sqrt(50.0);
+  Assert.CloseTo(ExpectedSpeed3, Rotated3.Speed().ToMetersPerSecond(), 1.0e-14);
+  Assert.CloseTo(
+    Initial3.Speed().ToMetersPerSecond(),
+    Rotated3.Speed().ToMetersPerSecond(),
+    1.0e-14
+  );
+
+  // Inverse 3D rotation restores original velocity
+  const Restored3: Vec.Velocity3 := RotZ90.Inverse().ApplyVelocity(Rotated3);
+  AssertCloseVec3(3.0, 4.0, 5.0, Restored3.ToVector(), 1.0e-14);
+
+  // Check X and Y axis rotations for right-handed convention
+  const RotX90: Vec.Rotation3 := Vec.Rotation3.FromAxisX(Units.Angle.FromDegrees(90.0).Unwrap());
+  const RotY90: Vec.Rotation3 := Vec.Rotation3.FromAxisY(Units.Angle.FromDegrees(90.0).Unwrap());
+  AssertCloseVec3(0.0, 0.0, 1.0, RotX90.ApplyDirection(Vec.Direction3.UnitY()).ToVector(), 1.0e-14);
+  AssertCloseVec3(1.0, 0.0, 0.0, RotY90.ApplyDirection(Vec.Direction3.UnitZ()).ToVector(), 1.0e-14);
+end procedure;
+
+@Test.Fact
+procedure OriginTranslationInvarianceAndRigidFrameTransforms();
+begin
+  // 2D pure translation invariance
+  const Shift2: Vec.FrameTransform2 := Vec.FrameTransform2.Translation(
+    Vec.Displacement2.FromMeters(1000.0, -500.0)
+  );
+  const P1: Vec.Position2 := Vec.Position2.FromMeters(1.5, 2.5);
+  const P2: Vec.Position2 := Vec.Position2.FromMeters(4.5, 6.5);
+  const P1Shifted: Vec.Position2 := Shift2.ApplyPosition(P1);
+  const P2Shifted: Vec.Position2 := Shift2.ApplyPosition(P2);
+
+  Assert.Equal(1001.5, P1Shifted.X().ToMeters());
+  Assert.Equal(-497.5, P1Shifted.Y().ToMeters());
+  Assert.Equal(1004.5, P2Shifted.X().ToMeters());
+  Assert.Equal(-493.5, P2Shifted.Y().ToMeters());
+
+  const Disp2Orig: Vec.Displacement2 := Vec.DisplacementBetween2(P2, P1);
+  const Disp2Shifted: Vec.Displacement2 := Vec.DisplacementBetween2(P2Shifted, P1Shifted);
+  Assert.Equal(Disp2Orig.X().ToMeters(), Disp2Shifted.X().ToMeters());
+  Assert.Equal(Disp2Orig.Y().ToMeters(), Disp2Shifted.Y().ToMeters());
+
+  // Free vectors are bit-for-bit unchanged under pure translation
+  const Vel2: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(3.25, -1.75);
+  const Vel2Shifted: Vec.Velocity2 := Shift2.ApplyVelocity(Vel2);
+  Assert.Equal(Vel2.X().ToMetersPerSecond(), Vel2Shifted.X().ToMetersPerSecond());
+  Assert.Equal(Vel2.Y().ToMetersPerSecond(), Vel2Shifted.Y().ToMetersPerSecond());
+
+  const Acc2: Vec.Acceleration2 := Vec.Acceleration2.FromMetersPerSecondSquared(-0.5, 9.81);
+  const Acc2Shifted: Vec.Acceleration2 := Shift2.ApplyAcceleration(Acc2);
+  Assert.Equal(Acc2.X().ToMetersPerSecondSquared(), Acc2Shifted.X().ToMetersPerSecondSquared());
+  Assert.Equal(Acc2.Y().ToMetersPerSecondSquared(), Acc2Shifted.Y().ToMetersPerSecondSquared());
+
+  const Force2Val: Vec.Force2 := Vec.Force2.FromNewtons(12.0, -4.5);
+  const Force2Shifted: Vec.Force2 := Shift2.ApplyForce(Force2Val);
+  Assert.Equal(Force2Val.X().ToNewtons(), Force2Shifted.X().ToNewtons());
+  Assert.Equal(Force2Val.Y().ToNewtons(), Force2Shifted.Y().ToNewtons());
+
+  // Combined rigid FrameTransform2 (rotation + translation) and Inverse round-trip
+  const Rigid2: Vec.FrameTransform2 := Vec.FrameTransform2.Create(
+    Vec.Displacement2.FromMeters(25.0, -40.0),
+    Vec.Rotation2.FromAngle(Units.Angle.FromDegrees(37.0).Unwrap())
+  );
+  const Rigid2Inv: Vec.FrameTransform2 := Rigid2.Inverse();
+
+  const P1Rigid: Vec.Position2 := Rigid2.ApplyPosition(P1);
+  const P2Rigid: Vec.Position2 := Rigid2.ApplyPosition(P2);
+  AssertCloseVec2(
+    Rigid2.ApplyDisplacement(Disp2Orig).ToVector().X,
+    Rigid2.ApplyDisplacement(Disp2Orig).ToVector().Y,
+    Vec.DisplacementBetween2(P2Rigid, P1Rigid).ToVector(),
+    1.0e-12
+  );
+  AssertCloseVec2(
+    P1.X().ToMeters(),
+    P1.Y().ToMeters(),
+    Rigid2Inv.ApplyPosition(P1Rigid).ToVector(),
+    1.0e-12
+  );
+  AssertCloseVec2(
+    Vel2.X().ToMetersPerSecond(),
+    Vel2.Y().ToMetersPerSecond(),
+    Rigid2Inv.ApplyVelocity(Rigid2.ApplyVelocity(Vel2)).ToVector(),
+    1.0e-12
+  );
+
+  const Composed2: Vec.FrameTransform2 := Vec.FrameTransform2.Compose(Rigid2Inv, Rigid2);
+  AssertCloseVec2(0.0, 0.0, Composed2.OriginOffset().ToVector(), 1.0e-12);
+  AssertCloseVec2(
+    P2.X().ToMeters(),
+    P2.Y().ToMeters(),
+    Composed2.ApplyPosition(P2).ToVector(),
+    1.0e-12
+  );
+
+  const Mat2Point: Linear.Vector2 := Linear.Mat3TransformPoint2(
+    Rigid2.ToMatrix3(),
+    P1.ToVector()
+  ).Unwrap();
+  AssertCloseVec2(P1Rigid.X().ToMeters(), P1Rigid.Y().ToMeters(), Mat2Point, 1.0e-12);
+
+  // 3D pure translation invariance
+  const Shift3: Vec.FrameTransform3 := Vec.FrameTransform3.Translation(
+    Vec.Displacement3.FromMeters(1000.0, -500.0, 250.0)
+  );
+  const Q1: Vec.Position3 := Vec.Position3.FromMeters(1.25, -2.5, 4.75);
+  const Q2: Vec.Position3 := Vec.Position3.FromMeters(4.25, 1.5, 16.75);
+  const Q1Shifted: Vec.Position3 := Shift3.ApplyPosition(Q1);
+  const Q2Shifted: Vec.Position3 := Shift3.ApplyPosition(Q2);
+
+  Assert.Equal(1001.25, Q1Shifted.X().ToMeters());
+  Assert.Equal(-502.5, Q1Shifted.Y().ToMeters());
+  Assert.Equal(254.75, Q1Shifted.Z().ToMeters());
+
+  const Disp3Orig: Vec.Displacement3 := Vec.DisplacementBetween3(Q2, Q1);
+  const Disp3Shifted: Vec.Displacement3 := Vec.DisplacementBetween3(Q2Shifted, Q1Shifted);
+  Assert.Equal(Disp3Orig.X().ToMeters(), Disp3Shifted.X().ToMeters());
+  Assert.Equal(Disp3Orig.Y().ToMeters(), Disp3Shifted.Y().ToMeters());
+  Assert.Equal(Disp3Orig.Z().ToMeters(), Disp3Shifted.Z().ToMeters());
+
+  const Vel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(-2.5, 7.125, 3.5);
+  const Vel3Shifted: Vec.Velocity3 := Shift3.ApplyVelocity(Vel3);
+  Assert.Equal(Vel3.X().ToMetersPerSecond(), Vel3Shifted.X().ToMetersPerSecond());
+  Assert.Equal(Vel3.Y().ToMetersPerSecond(), Vel3Shifted.Y().ToMetersPerSecond());
+  Assert.Equal(Vel3.Z().ToMetersPerSecond(), Vel3Shifted.Z().ToMetersPerSecond());
+
+  const Torque3Val: Vec.Torque3 := Vec.Torque3.FromNewtonMeters(2.0, -3.0, 4.0);
+  const Torque3Shifted: Vec.Torque3 := Shift3.ApplyTorque(Torque3Val);
+  Assert.Equal(Torque3Val.X().ToNewtonMeters(), Torque3Shifted.X().ToNewtonMeters());
+  Assert.Equal(Torque3Val.Y().ToNewtonMeters(), Torque3Shifted.Y().ToNewtonMeters());
+  Assert.Equal(Torque3Val.Z().ToNewtonMeters(), Torque3Shifted.Z().ToNewtonMeters());
+
+  // Combined rigid FrameTransform3 (rotation + translation) and Inverse round-trip
+  const Axis3: Vec.Direction3 := Vec.Direction3.FromComponents(1.0, -2.0, 3.0).Unwrap();
+  const Rigid3: Vec.FrameTransform3 := Vec.FrameTransform3.Create(
+    Vec.Displacement3.FromMeters(-12.5, 8.0, 19.25),
+    Vec.Rotation3.FromAxisAngle(Axis3, Units.Angle.FromDegrees(63.0).Unwrap())
+  );
+  const Rigid3Inv: Vec.FrameTransform3 := Rigid3.Inverse();
+
+  const Q1Rigid: Vec.Position3 := Rigid3.ApplyPosition(Q1);
+  const Q2Rigid: Vec.Position3 := Rigid3.ApplyPosition(Q2);
+  const RotatedDisp3: Vec.Displacement3 := Rigid3.ApplyDisplacement(Disp3Orig);
+  AssertCloseVec3(
+    RotatedDisp3.X().ToMeters(),
+    RotatedDisp3.Y().ToMeters(),
+    RotatedDisp3.Z().ToMeters(),
+    Vec.DisplacementBetween3(Q2Rigid, Q1Rigid).ToVector(),
+    1.0e-12
+  );
+  AssertCloseVec3(
+    Q1.X().ToMeters(),
+    Q1.Y().ToMeters(),
+    Q1.Z().ToMeters(),
+    Rigid3Inv.ApplyPosition(Q1Rigid).ToVector(),
+    1.0e-12
+  );
+  AssertCloseVec3(
+    Vel3.X().ToMetersPerSecond(),
+    Vel3.Y().ToMetersPerSecond(),
+    Vel3.Z().ToMetersPerSecond(),
+    Rigid3Inv.ApplyVelocity(Rigid3.ApplyVelocity(Vel3)).ToVector(),
+    1.0e-12
+  );
+  AssertCloseVec3(
+    Torque3Val.X().ToNewtonMeters(),
+    Torque3Val.Y().ToNewtonMeters(),
+    Torque3Val.Z().ToNewtonMeters(),
+    Rigid3Inv.ApplyTorque(Rigid3.ApplyTorque(Torque3Val)).ToVector(),
+    1.0e-12
+  );
+
+  const Composed3: Vec.FrameTransform3 := Vec.FrameTransform3.Compose(Rigid3Inv, Rigid3);
+  AssertCloseVec3(0.0, 0.0, 0.0, Composed3.OriginOffset().ToVector(), 1.0e-12);
+  AssertCloseVec3(
+    Q2.X().ToMeters(),
+    Q2.Y().ToMeters(),
+    Q2.Z().ToMeters(),
+    Composed3.ApplyPosition(Q2).ToVector(),
+    1.0e-12
+  );
+
+  const Mat3Point: Linear.Vector3 := Linear.Mat4TransformPoint3(
+    Rigid3.ToMatrix4(),
+    Q1.ToVector()
+  ).Unwrap();
+  AssertCloseVec3(
+    Q1Rigid.X().ToMeters(),
+    Q1Rigid.Y().ToMeters(),
+    Q1Rigid.Z().ToMeters(),
+    Mat3Point,
+    1.0e-12
+  );
+end procedure;
+
+@Test.Fact
+procedure AccelerationForceWorkAndTorqueIn2DAnd3D();
+begin
+  const FourSeconds: Units.Duration := Units.DurationFromSeconds(4);
+  const ZeroDuration: Units.Duration := Units.DurationFromSeconds(0);
+  const NegDuration: Units.Duration := Units.DurationFromSeconds(-1);
+  const MassVal: Units.Mass := Units.Mass.FromKilograms(2.5);
+
+  // 2D acceleration, velocity change, force
+  const DeltaVel2: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(8.0, -12.0);
+  const Acc2: Vec.Acceleration2 := Vec.AccelerationFromVelocityChange2(
+    DeltaVel2,
+    FourSeconds
+  ).Unwrap();
+  Assert.Equal(2.0, Acc2.X().ToMetersPerSecondSquared());
+  Assert.Equal(-3.0, Acc2.Y().ToMetersPerSecondSquared());
+
+  const RecoveredDeltaVel2: Vec.Velocity2 := Vec.VelocityChangeFromAcceleration2(
+    Acc2,
+    FourSeconds
+  ).Unwrap();
+  Assert.Equal(8.0, RecoveredDeltaVel2.X().ToMetersPerSecond());
+  Assert.Equal(-12.0, RecoveredDeltaVel2.Y().ToMetersPerSecond());
+  Assert.Equal(
+    0.0,
+    Vec.VelocityChangeFromAcceleration2(Acc2, ZeroDuration).Unwrap().Speed().ToMetersPerSecond()
+  );
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.AccelerationFromVelocityChange2(DeltaVel2, ZeroDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.AccelerationFromVelocityChange2(DeltaVel2, NegDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Vec.VelocityChangeFromAcceleration2(Acc2, NegDuration)
+  );
+
+  const Force2Val: Vec.Force2 := Vec.ForceFromMassAndAcceleration2(MassVal, Acc2).Unwrap();
+  Assert.Equal(5.0, Force2Val.X().ToNewtons());
+  Assert.Equal(-7.5, Force2Val.Y().ToNewtons());
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.ForceFromMassAndAcceleration2(
+      Units.Mass.FromKilograms(1.0e200),
+      Vec.Acceleration2.FromMetersPerSecondSquared(1.0e200, 0.0)
+    )
+  );
+
+  // 2D work (dot product): perpendicular = 0, parallel = +F*d, opposite = -F*d, overflow = OutOfRange
+  const PerpWork2: Units.Energy := Vec.Work2(
+    Vec.Force2.FromNewtons(3.0, 4.0),
+    Vec.Displacement2.FromMeters(-4.0, 3.0)
+  ).Unwrap();
+  Assert.Equal(0.0, PerpWork2.ToJoules());
+
+  const ParallelWork2: Units.Energy := Vec.Work2(
+    Vec.Force2.FromNewtons(3.0, 4.0),
+    Vec.Displacement2.FromMeters(6.0, 8.0)
+  ).Unwrap();
+  Assert.Equal(50.0, ParallelWork2.ToJoules());
+
+  const OppositeWork2: Units.Energy := Vec.Work2(
+    Vec.Force2.FromNewtons(3.0, 4.0),
+    Vec.Displacement2.FromMeters(-6.0, -8.0)
+  ).Unwrap();
+  Assert.Equal(-50.0, OppositeWork2.ToJoules());
+
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.Work2(
+      Vec.Force2.FromNewtons(1.0e200, 0.0),
+      Vec.Displacement2.FromMeters(1.0e200, 0.0)
+    )
+  );
+
+  // 2D out-of-plane Z torque
+  const Torque2Pos: Units.Torque := Vec.TorqueZ2(
+    Vec.Displacement2.FromMeters(2.0, 0.0),
+    Vec.Force2.FromNewtons(0.0, 5.0)
+  ).Unwrap();
+  Assert.Equal(10.0, Torque2Pos.ToNewtonMeters());
+
+  const Torque2Rev: Units.Torque := Vec.TorqueZ2(
+    Vec.Displacement2.FromMeters(0.0, 5.0),
+    Vec.Force2.FromNewtons(2.0, 0.0)
+  ).Unwrap();
+  Assert.Equal(-10.0, Torque2Rev.ToNewtonMeters());
+
+  const Torque2Collinear: Units.Torque := Vec.TorqueZ2(
+    Vec.Displacement2.FromMeters(2.0, 4.0),
+    Vec.Force2.FromNewtons(3.0, 6.0)
+  ).Unwrap();
+  Assert.Equal(0.0, Torque2Collinear.ToNewtonMeters());
+
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.TorqueZ2(
+      Vec.Displacement2.FromMeters(1.0e200, 0.0),
+      Vec.Force2.FromNewtons(0.0, 1.0e200)
+    )
+  );
+
+  // 3D acceleration, velocity change, force
+  const DeltaVel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(4.0, -8.0, 16.0);
+  const Acc3: Vec.Acceleration3 := Vec.AccelerationFromVelocityChange3(
+    DeltaVel3,
+    FourSeconds
+  ).Unwrap();
+  Assert.Equal(1.0, Acc3.X().ToMetersPerSecondSquared());
+  Assert.Equal(-2.0, Acc3.Y().ToMetersPerSecondSquared());
+  Assert.Equal(4.0, Acc3.Z().ToMetersPerSecondSquared());
+
+  const RecoveredDeltaVel3: Vec.Velocity3 := Vec.VelocityChangeFromAcceleration3(
+    Acc3,
+    FourSeconds
+  ).Unwrap();
+  Assert.Equal(4.0, RecoveredDeltaVel3.X().ToMetersPerSecond());
+  Assert.Equal(-8.0, RecoveredDeltaVel3.Y().ToMetersPerSecond());
+  Assert.Equal(16.0, RecoveredDeltaVel3.Z().ToMetersPerSecond());
+  Assert.Equal(
+    0.0,
+    Vec.VelocityChangeFromAcceleration3(Acc3, ZeroDuration).Unwrap().Speed().ToMetersPerSecond()
+  );
+
+  ExpectUnitError(
+    Units.UnitError.NonPositiveDuration,
+    Vec.AccelerationFromVelocityChange3(DeltaVel3, ZeroDuration)
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Vec.VelocityChangeFromAcceleration3(Acc3, NegDuration)
+  );
+
+  const Force3Val: Vec.Force3 := Vec.ForceFromMassAndAcceleration3(MassVal, Acc3).Unwrap();
+  Assert.Equal(2.5, Force3Val.X().ToNewtons());
+  Assert.Equal(-5.0, Force3Val.Y().ToNewtons());
+  Assert.Equal(10.0, Force3Val.Z().ToNewtons());
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.ForceFromMassAndAcceleration3(
+      Units.Mass.FromKilograms(1.0e200),
+      Vec.Acceleration3.FromMetersPerSecondSquared(0.0, 0.0, 1.0e200)
+    )
+  );
+
+  // 3D work (dot product)
+  const PerpWork3: Units.Energy := Vec.Work3(
+    Vec.Force3.FromNewtons(1.0, 2.0, 3.0),
+    Vec.Displacement3.FromMeters(3.0, -6.0, 3.0)
+  ).Unwrap();
+  Assert.Equal(0.0, PerpWork3.ToJoules());
+
+  const ParallelWork3: Units.Energy := Vec.Work3(
+    Vec.Force3.FromNewtons(2.0, 3.0, 6.0),
+    Vec.Displacement3.FromMeters(4.0, 6.0, 12.0)
+  ).Unwrap();
+  Assert.Equal(98.0, ParallelWork3.ToJoules());
+
+  const OppositeWork3: Units.Energy := Vec.Work3(
+    Vec.Force3.FromNewtons(2.0, 3.0, 6.0),
+    Vec.Displacement3.FromMeters(-4.0, -6.0, -12.0)
+  ).Unwrap();
+  Assert.Equal(-98.0, OppositeWork3.ToJoules());
+
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.Work3(
+      Vec.Force3.FromNewtons(1.0e200, 0.0, 0.0),
+      Vec.Displacement3.FromMeters(1.0e200, 0.0, 0.0)
+    )
+  );
+
+  // 3D torque (cross product): basis, general, anti-symmetry, collinear, overflow
+  const BasisTorque: Vec.Torque3 := Vec.Torque3FromLeverAndForce(
+    Vec.Displacement3.FromMeters(1.0, 0.0, 0.0),
+    Vec.Force3.FromNewtons(0.0, 1.0, 0.0)
+  ).Unwrap();
+  Assert.Equal(0.0, BasisTorque.X().ToNewtonMeters());
+  Assert.Equal(0.0, BasisTorque.Y().ToNewtonMeters());
+  Assert.Equal(1.0, BasisTorque.Z().ToNewtonMeters());
+
+  const GeneralTorque: Vec.Torque3 := Vec.Torque3FromLeverAndForce(
+    Vec.Displacement3.FromMeters(1.0, 2.0, 3.0),
+    Vec.Force3.FromNewtons(4.0, -5.0, 6.0)
+  ).Unwrap();
+  Assert.Equal(27.0, GeneralTorque.X().ToNewtonMeters());
+  Assert.Equal(6.0, GeneralTorque.Y().ToNewtonMeters());
+  Assert.Equal(-13.0, GeneralTorque.Z().ToNewtonMeters());
+
+  const ReversedTorque: Vec.Torque3 := Vec.Torque3FromLeverAndForce(
+    Vec.Displacement3.FromMeters(4.0, -5.0, 6.0),
+    Vec.Force3.FromNewtons(1.0, 2.0, 3.0)
+  ).Unwrap();
+  Assert.Equal(-27.0, ReversedTorque.X().ToNewtonMeters());
+  Assert.Equal(-6.0, ReversedTorque.Y().ToNewtonMeters());
+  Assert.Equal(13.0, ReversedTorque.Z().ToNewtonMeters());
+
+  const CollinearTorque: Vec.Torque3 := Vec.Torque3FromLeverAndForce(
+    Vec.Displacement3.FromMeters(1.0, 2.0, 3.0),
+    Vec.Force3.FromNewtons(-2.0, -4.0, -6.0)
+  ).Unwrap();
+  Assert.Equal(0.0, CollinearTorque.X().ToNewtonMeters());
+  Assert.Equal(0.0, CollinearTorque.Y().ToNewtonMeters());
+  Assert.Equal(0.0, CollinearTorque.Z().ToNewtonMeters());
+
+  ExpectUnitError(
+    Units.UnitError.OutOfRange,
+    Vec.Torque3FromLeverAndForce(
+      Vec.Displacement3.FromMeters(1.0e200, 0.0, 0.0),
+      Vec.Force3.FromNewtons(0.0, 1.0e200, 0.0)
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure NormalizationZeroVectorsAndExtremeScales();
+begin
+  // Zero vectors return None
+  Assert.IsTrue(Vec.Direction2.FromComponents(0.0, 0.0) is None);
+  Assert.IsTrue(Vec.Direction2.FromComponents(-0.0, -0.0) is None);
+  Assert.IsTrue(Vec.Displacement2.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Velocity2.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Acceleration2.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Force2.Zero().Direction() is None);
+
+  Assert.IsTrue(Vec.Direction3.FromComponents(-0.0, 0.0, -0.0) is None);
+  Assert.IsTrue(Vec.Displacement3.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Velocity3.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Acceleration3.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Force3.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Torque3.Zero().Direction() is None);
+  Assert.IsTrue(Vec.Rotation3.FromQuaternion(Linear.Quat(0.0, 0.0, 0.0, 0.0)) is None);
+
+  // Extreme scales normalize cleanly without overflow or underflow
+  const HugeDir2: Vec.Direction2 := Vec.Direction2.FromComponents(3.0e300, 4.0e300).Unwrap();
+  AssertCloseVec2(0.6, 0.8, HugeDir2.ToVector(), 1.0e-15);
+
+  const TinyDir2: Vec.Direction2 := Vec.Direction2.FromComponents(3.0e-300, 4.0e-300).Unwrap();
+  AssertCloseVec2(0.6, 0.8, TinyDir2.ToVector(), 1.0e-15);
+
+  const HugeDir3: Vec.Direction3 := Vec.Direction3.FromComponents(
+    3.0e300,
+    4.0e300,
+    12.0e300
+  ).Unwrap();
+  AssertCloseVec3(3.0 / 13.0, 4.0 / 13.0, 12.0 / 13.0, HugeDir3.ToVector(), 1.0e-15);
+
+  const TinyDir3: Vec.Direction3 := Vec.Direction3.FromComponents(
+    3.0e-300,
+    4.0e-300,
+    12.0e-300
+  ).Unwrap();
+  AssertCloseVec3(3.0 / 13.0, 4.0 / 13.0, 12.0 / 13.0, TinyDir3.ToVector(), 1.0e-15);
+end procedure;
+
+@Test.Fact
+procedure DriftOverRepeatedRotationsLargeCoordinateOffsetsAndMixedUnits();
+begin
+  // 1000 repeated Rotation2 compositions stay unit-length and preserve speed
+  const StepAngle: Units.Angle := Units.Angle.FromDegrees(0.36).Unwrap();
+  const StepRot2: Vec.Rotation2 := Vec.Rotation2.FromAngle(StepAngle);
+  var AccRot2: Vec.Rotation2 := Vec.Rotation2.Identity();
+  var SteppedVel2: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(3.0, 4.0);
+  for Step: int64 := 1 to 1000 do
+    AccRot2 := Vec.Rotation2.Compose(AccRot2, StepRot2);
+    SteppedVel2 := StepRot2.ApplyVelocity(SteppedVel2);
+  end for;
+
+  const Mat2: Linear.Matrix3 := AccRot2.ToMatrix3();
+  const Rot2Len: float64 := Linear.Length2(Linear.Vec2(Mat2.M00, Mat2.M10));
+  Assert.IsTrue(Math.Abs(Rot2Len - 1.0) <= 1.0e-13);
+
+  const ComposedVel2: Vec.Velocity2 := AccRot2.ApplyVelocity(
+    Vec.Velocity2.FromMetersPerSecond(3.0, 4.0)
+  );
+  Assert.IsTrue(Math.Abs(ComposedVel2.Speed().ToMetersPerSecond() - 5.0) <= 1.0e-11);
+  Assert.IsTrue(Math.Abs(SteppedVel2.Speed().ToMetersPerSecond() - 5.0) <= 1.0e-11);
+  AssertCloseVec2(3.0, 4.0, ComposedVel2.ToVector(), 1.0e-10);
+
+  // 1000 repeated Rotation3 compositions around (1, 2, -1) stay unit-length and preserve speed
+  const Axis3: Vec.Direction3 := Vec.Direction3.FromComponents(1.0, 2.0, -1.0).Unwrap();
+  const StepRot3: Vec.Rotation3 := Vec.Rotation3.FromAxisAngle(Axis3, StepAngle);
+  var AccRot3: Vec.Rotation3 := Vec.Rotation3.Identity();
+  const OrigVel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(3.0, 4.0, 5.0);
+  const OrigSpeed3: float64 := OrigVel3.Speed().ToMetersPerSecond();
+  var SteppedVel3: Vec.Velocity3 := OrigVel3;
+  for Step: int64 := 1 to 1000 do
+    AccRot3 := Vec.Rotation3.Compose(AccRot3, StepRot3);
+    SteppedVel3 := StepRot3.ApplyVelocity(SteppedVel3);
+  end for;
+
+  const Rot3Len: float64 := Linear.QuatLength(AccRot3.ToQuaternion());
+  Assert.IsTrue(Math.Abs(Rot3Len - 1.0) <= 1.0e-13);
+
+  const ComposedVel3: Vec.Velocity3 := AccRot3.ApplyVelocity(OrigVel3);
+  Assert.IsTrue(Math.Abs(ComposedVel3.Speed().ToMetersPerSecond() - OrigSpeed3) <= 1.0e-11);
+  Assert.IsTrue(Math.Abs(SteppedVel3.Speed().ToMetersPerSecond() - OrigSpeed3) <= 1.0e-11);
+  AssertCloseVec3(3.0, 4.0, 5.0, ComposedVel3.ToVector(), 1.0e-10);
+
+  // Long translation drift: 1000 rigid translation steps
+  const LongShift: Vec.FrameTransform3 := Vec.FrameTransform3.Translation(
+    Vec.Displacement3.FromMeters(12.5, -6.25, 3.125)
+  );
+  var LongPos: Vec.Position3 := Vec.Position3.Origin();
+  var LongVel: Vec.Velocity3 := OrigVel3;
+  for Step: int64 := 1 to 1000 do
+    LongPos := LongShift.ApplyPosition(LongPos);
+    LongVel := LongShift.ApplyVelocity(LongVel);
+  end for;
+
+  Assert.Equal(12500.0, LongPos.X().ToMeters());
+  Assert.Equal(-6250.0, LongPos.Y().ToMeters());
+  Assert.Equal(3125.0, LongPos.Z().ToMeters());
+  Assert.Equal(OrigVel3.X().ToMetersPerSecond(), LongVel.X().ToMetersPerSecond());
+  Assert.Equal(OrigVel3.Y().ToMetersPerSecond(), LongVel.Y().ToMetersPerSecond());
+  Assert.Equal(OrigVel3.Z().ToMetersPerSecond(), LongVel.Z().ToMetersPerSecond());
+
+  // Small displacement at large coordinate offset (1e9 m): Ulp(1e9) ~= 1.19e-7 m
+  const UlpAtBillion: float64 := Math.Ulp(1.0e9);
+  Assert.IsTrue((UlpAtBillion > 1.0e-7) and (UlpAtBillion < 2.0e-7));
+
+  const LargeOffset: Vec.Position3 := Vec.Position3.FromMeters(1.0e9, -2.0e9, 3.0e9);
+  const SmallExact: Vec.Displacement3 := Vec.Displacement3.FromMeters(0.125, -0.25, 0.5);
+  const MovedExact: Vec.Position3 := Vec.TranslatePosition3(LargeOffset, SmallExact);
+  const RecoveredExact: Vec.Displacement3 := Vec.DisplacementBetween3(MovedExact, LargeOffset);
+  AssertCloseVec3(0.125, -0.25, 0.5, RecoveredExact.ToVector(), 1.0e-6);
+
+  const SmallDecimal: Vec.Displacement3 := Vec.Displacement3.FromMeters(0.1, -0.2, 0.3);
+  const MovedDecimal: Vec.Position3 := Vec.TranslatePosition3(LargeOffset, SmallDecimal);
+  const RecoveredDecimal: Vec.Displacement3 := Vec.DisplacementBetween3(MovedDecimal, LargeOffset);
+  AssertCloseVec3(0.1, -0.2, 0.3, RecoveredDecimal.ToVector(), 1.0e-6);
+
+  // Mixed-unit inputs convert cleanly at the boundary and agree with canonical values
+  const MixedPos2: Vec.Position2 := Vec.Position2.FromLengths(
+    Units.Length.FromKilometers(1.5).Unwrap(),
+    Units.Length.FromCentimeters(-250.0).Unwrap()
+  );
+  Assert.Equal(1500.0, MixedPos2.X().ToMeters());
+  Assert.Equal(-2.5, MixedPos2.Y().ToMeters());
+
+  const MixedVel2: Vec.Velocity2 := Vec.Velocity2.FromSpeeds(
+    Units.Speed.FromKilometersPerHour(36.0).Unwrap(),
+    Units.Speed.FromKilometersPerHour(54.0).Unwrap()
+  );
+  AssertCloseVec2(10.0, 15.0, MixedVel2.ToVector(), 1.0e-14);
+
+  const MixedMass: Units.Mass := Units.Mass.FromGrams(500.0).Unwrap();
+  const MixedForce3: Vec.Force3 := Vec.ForceFromMassAndAcceleration3(
+    MixedMass,
+    Vec.Acceleration3.FromMetersPerSecondSquared(4.0, -6.0, 10.0)
+  ).Unwrap();
+  Assert.Equal(2.0, MixedForce3.X().ToNewtons());
+  Assert.Equal(-3.0, MixedForce3.Y().ToNewtons());
+  Assert.Equal(5.0, MixedForce3.Z().ToNewtons());
+
+  const MixedRot2: Vec.Rotation2 := Vec.Rotation2.FromAngle(
+    Units.Angle.FromDegrees(180.0).Unwrap()
+  );
+  const MixedFlipped: Vec.Velocity2 := MixedRot2.ApplyVelocity(
+    Vec.Velocity2.FromMetersPerSecond(10.0, 15.0)
+  );
+  AssertCloseVec2(-10.0, -15.0, MixedFlipped.ToVector(), 1.0e-13);
+end procedure;
+
+end unit;
+

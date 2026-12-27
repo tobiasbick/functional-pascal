@@ -1,0 +1,478 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Std.Signal.Biquad;
+
+uses Std.Math as Math;
+uses Std.Signal.Model as Model;
+uses Std.Units as Units;
+
+const HighInt64: int64 := 9223372036854775807;
+
+function BiquadIsInitialized(Filter: BiquadFilter): boolean;
+begin
+  return (Filter.ChannelCount >= 1) and (Filter.State1.Length() = Filter.ChannelCount)
+    and (Filter.State2.Length() = Filter.ChannelCount);
+end function;
+
+// Per-channel Transposed Direct Form II delay registers for a second-order recursive filter.
+public type BiquadState = record
+  // First delay register holding `B1*x[n-1] - A1*y[n-1] + S2`.
+  public S1: float64;
+  // Second delay register holding `B2*x[n-2] - A2*y[n-2]`.
+  public S2: float64;
+end record;
+
+// Normalized second-order IIR filter coefficients (`a0 = 1`) for the canonical difference equation:
+// `y[n] = B0*x[n] + B1*x[n-1] + B2*x[n-2] - A1*y[n-1] - A2*y[n-2]`.
+public type BiquadCoefficients = record
+  // Feedforward gain applied to `x[n]`.
+  public B0: float64;
+  // Feedforward gain applied to `x[n-1]`.
+  public B1: float64;
+  // Feedforward gain applied to `x[n-2]`.
+  public B2: float64;
+  // Feedback coefficient subtracted with `y[n-1]`.
+  public A1: float64;
+  // Feedback coefficient subtracted with `y[n-2]`.
+  public A2: float64;
+
+  // Return true when all five coefficients are finite and both poles lie strictly inside the unit circle
+  // according to the Jury stability criterion.
+  public function IsStable(Self: BiquadCoefficients): boolean;
+  begin
+    if (not Model.IsFiniteFloat64(Self.B0)) or (not Model.IsFiniteFloat64(Self.B1))
+      or (not Model.IsFiniteFloat64(Self.B2)) or (not Model.IsFiniteFloat64(Self.A1))
+      or (not Model.IsFiniteFloat64(Self.A2))
+    then
+      return false;
+    end if;
+
+    return (Math.Abs(Self.A2) < 1.0) and ((1.0 + Self.A1 + Self.A2) > 0.0)
+      and ((1.0 - Self.A1 + Self.A2) > 0.0);
+  end function;
+
+  // Construct validated normalized coefficients (`a0 = 1`).
+  // Fails with `OutOfRange` if any coefficient is non-finite, or `UnstableFilter` if poles are not strictly stable.
+  public static function FromNormalized(
+    B0: float64;
+    B1: float64;
+    B2: float64;
+    A1: float64;
+    A2: float64
+  ): result of (BiquadCoefficients, Model.SignalError);
+  begin
+    if (not Model.IsFiniteFloat64(B0)) or (not Model.IsFiniteFloat64(B1))
+      or (not Model.IsFiniteFloat64(B2)) or (not Model.IsFiniteFloat64(A1))
+      or (not Model.IsFiniteFloat64(A2))
+    then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const Coeffs: BiquadCoefficients := BiquadCoefficients(
+      B0 := B0,
+      B1 := B1,
+      B2 := B2,
+      A1 := A1,
+      A2 := A2
+    );
+    if not Coeffs.IsStable() then
+      return Error(Model.SignalError.UnstableFilter);
+    end if;
+
+    return Ok(Coeffs);
+  end function;
+
+  // Design a second-order RBJ Audio EQ Cookbook low-pass filter for `Cutoff`, `SampleRate`, and `Quality` (`Q`).
+  // Requires finite `SampleRate > 0`, `0 < Cutoff < SampleRate / 2`, and `Quality > 0`.
+  public static function LowPass(
+    Cutoff: Units.Frequency;
+    SampleRate: Units.Frequency;
+    Quality: float64
+  ): result of (BiquadCoefficients, Model.SignalError);
+  begin
+    const Fs: float64 := SampleRate.ToHertz();
+    const Fc: float64 := Cutoff.ToHertz();
+    if (not Model.IsFiniteFloat64(Fs)) or (Fs <= 0.0) then
+      return Error(Model.SignalError.InvalidSampleRate);
+    end if;
+
+    if (not Model.IsFiniteFloat64(Fc)) or (Fc <= 0.0) or (Fc >= Fs * 0.5)
+      or (not Model.IsFiniteFloat64(Quality)) or (Quality <= 0.0)
+    then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const Omega: float64 := Math.Tau * Fc / Fs;
+    const Cs: float64 := Math.Cos(Omega);
+    const Alpha: float64 := Math.Sin(Omega) / (2.0 * Quality);
+    const A0: float64 := 1.0 + Alpha;
+    if (not Model.IsFiniteFloat64(A0)) or (A0 = 0.0) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const InvA0: float64 := 1.0 / A0;
+    const OneMinusCs: float64 := 1.0 - Cs;
+    return BiquadCoefficients.FromNormalized(
+      (OneMinusCs * 0.5) * InvA0,
+      OneMinusCs * InvA0,
+      (OneMinusCs * 0.5) * InvA0,
+      (-2.0 * Cs) * InvA0,
+      (1.0 - Alpha) * InvA0
+    );
+  end function;
+
+  // Design a second-order RBJ Audio EQ Cookbook high-pass filter for `Cutoff`, `SampleRate`, and `Quality` (`Q`).
+  // Requires finite `SampleRate > 0`, `0 < Cutoff < SampleRate / 2`, and `Quality > 0`.
+  public static function HighPass(
+    Cutoff: Units.Frequency;
+    SampleRate: Units.Frequency;
+    Quality: float64
+  ): result of (BiquadCoefficients, Model.SignalError);
+  begin
+    const Fs: float64 := SampleRate.ToHertz();
+    const Fc: float64 := Cutoff.ToHertz();
+    if (not Model.IsFiniteFloat64(Fs)) or (Fs <= 0.0) then
+      return Error(Model.SignalError.InvalidSampleRate);
+    end if;
+
+    if (not Model.IsFiniteFloat64(Fc)) or (Fc <= 0.0) or (Fc >= Fs * 0.5)
+      or (not Model.IsFiniteFloat64(Quality)) or (Quality <= 0.0)
+    then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const Omega: float64 := Math.Tau * Fc / Fs;
+    const Cs: float64 := Math.Cos(Omega);
+    const Alpha: float64 := Math.Sin(Omega) / (2.0 * Quality);
+    const A0: float64 := 1.0 + Alpha;
+    if (not Model.IsFiniteFloat64(A0)) or (A0 = 0.0) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const InvA0: float64 := 1.0 / A0;
+    const OnePlusCs: float64 := 1.0 + Cs;
+    return BiquadCoefficients.FromNormalized(
+      (OnePlusCs * 0.5) * InvA0,
+      -OnePlusCs * InvA0,
+      (OnePlusCs * 0.5) * InvA0,
+      (-2.0 * Cs) * InvA0,
+      (1.0 - Alpha) * InvA0
+    );
+  end function;
+end record;
+
+// Stateful multi-channel second-order recursive (biquad) filter using Transposed Direct Form II:
+// `Y := B0 * X + S1; S1 := B1 * X - A1 * Y + S2; S2 := B2 * X - A2 * Y;`.
+// Implements the normalized difference equation `y[n] = B0*x[n] + B1*x[n-1] + B2*x[n-2] - A1*y[n-1] - A2*y[n-2]`.
+// Streaming methods (`ProcessInterleaved`, `ProcessInterleaved32`, `FlushInterleaved`, and `Reset`)
+// perform zero heap allocations per block.
+public type BiquadFilter = record
+  ChannelCount: int64;
+  Coeffs: BiquadCoefficients;
+  State1: array of float64;
+  State2: array of float64;
+
+  // Create a multi-channel biquad filter with validated `Coeffs` and zeroed delay state.
+  // Fails with `InvalidChannelCount` if `Channels < 1` or `UnstableFilter` if `Coeffs` is not stable.
+  public static function Create(
+    Coeffs: BiquadCoefficients;
+    Channels: int64
+  ): result of (BiquadFilter, Model.SignalError);
+  begin
+    if Channels < 1 then
+      return Error(Model.SignalError.InvalidChannelCount);
+    end if;
+
+    if not Coeffs.IsStable() then
+      return Error(Model.SignalError.UnstableFilter);
+    end if;
+
+    return Ok(
+      BiquadFilter(
+        ChannelCount := Channels,
+        Coeffs := Coeffs,
+        State1 := array.CreateFilled(Channels, 0.0),
+        State2 := array.CreateFilled(Channels, 0.0)
+      )
+    );
+  end function;
+
+  // Return the number of interleaved channels processed by `Self`.
+  public function Channels(Self: BiquadFilter): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.ChannelCount;
+  end function;
+
+  // Return the causal buffering delay of `Self` in frames. Always returns `0`.
+  public function LatencyFrames(Self: BiquadFilter): int64;
+  ensures (Count: int64): Count = 0;
+  begin
+    discard Self;
+    return 0;
+  end function;
+
+  // Return the normalized filter coefficients stored by `Self`.
+  public function Coefficients(Self: BiquadFilter): BiquadCoefficients;
+  begin
+    return Self.Coeffs;
+  end function;
+
+  // Clear both delay registers for every channel of `Filter` without allocating memory.
+  // Declared static because FPAS forbids `var Self` on instance methods.
+  public static procedure Reset(var Filter: BiquadFilter);
+  begin
+    var S1Arr: array of float64 := Filter.State1;
+    Filter.State1 := [];
+    var S2Arr: array of float64 := Filter.State2;
+    Filter.State2 := [];
+    for Ch: int64 := 0 to S1Arr.Length() - 1 do
+      S1Arr[Ch] := 0.0;
+    end for;
+
+    for Ch: int64 := 0 to S2Arr.Length() - 1 do
+      S2Arr[Ch] := 0.0;
+    end for;
+
+    Filter.State1 := S1Arr;
+    Filter.State2 := S2Arr;
+  end procedure;
+
+  // Filter `FrameCount` interleaved `float64` frames from `Input` into `Output` with zero heap allocations.
+  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
+  // Returns `FrameCount` on success.
+  // Declared static because FPAS forbids `var Self` on instance methods.
+  public static function ProcessInterleaved(
+    var Filter: BiquadFilter;
+    Input: array of float64;
+    FrameCount: int64;
+    var Output: array of float64
+  ): result of (int64, Model.SignalError);
+  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+    or (Outcome.Unwrap() = FrameCount);
+  begin
+    if not BiquadIsInitialized(Filter) then
+      return Error(Model.SignalError.InvalidChannelCount);
+    end if;
+
+    if FrameCount < 0 then
+      return Error(Model.SignalError.InvalidFrameCount);
+    end if;
+
+    const ChCount: int64 := Filter.ChannelCount;
+    if FrameCount > (HighInt64 div ChCount) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const SampleCount: int64 := FrameCount * ChCount;
+    if Input.Length() < SampleCount then
+      return Error(
+        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
+      );
+    end if;
+
+    if Output.Length() < SampleCount then
+      return Error(
+        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
+      );
+    end if;
+
+    if FrameCount = 0 then
+      return Ok(0);
+    end if;
+
+    const B0: float64 := Filter.Coeffs.B0;
+    const B1: float64 := Filter.Coeffs.B1;
+    const B2: float64 := Filter.Coeffs.B2;
+    const A1: float64 := Filter.Coeffs.A1;
+    const A2: float64 := Filter.Coeffs.A2;
+    var S1Arr: array of float64 := Filter.State1;
+    Filter.State1 := [];
+    var S2Arr: array of float64 := Filter.State2;
+    Filter.State2 := [];
+    for Ch: int64 := 0 to ChCount - 1 do
+      var S1: float64 := S1Arr[Ch];
+      var S2: float64 := S2Arr[Ch];
+      var Idx: int64 := Ch;
+      for F: int64 := 0 to FrameCount - 1 do
+        const X: float64 := Input[Idx];
+        const Y: float64 := B0 * X + S1;
+        S1 := B1 * X - A1 * Y + S2;
+        S2 := B2 * X - A2 * Y;
+        Output[Idx] := Y;
+        Idx := Idx + ChCount;
+      end for;
+
+      S1Arr[Ch] := S1;
+      S2Arr[Ch] := S2;
+    end for;
+
+    Filter.State1 := S1Arr;
+    Filter.State2 := S2Arr;
+    return Ok(FrameCount);
+  end function;
+
+  // Filter `FrameCount` interleaved `float32` audio frames using `float64` accumulation
+  // with zero heap allocations.
+  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
+  // Returns `FrameCount` on success.
+  // Declared static because FPAS forbids `var Self` on instance methods.
+  public static function ProcessInterleaved32(
+    var Filter: BiquadFilter;
+    Input: array of float32;
+    FrameCount: int64;
+    var Output: array of float32
+  ): result of (int64, Model.SignalError);
+  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+    or (Outcome.Unwrap() = FrameCount);
+  begin
+    if not BiquadIsInitialized(Filter) then
+      return Error(Model.SignalError.InvalidChannelCount);
+    end if;
+
+    if FrameCount < 0 then
+      return Error(Model.SignalError.InvalidFrameCount);
+    end if;
+
+    const ChCount: int64 := Filter.ChannelCount;
+    if FrameCount > (HighInt64 div ChCount) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const SampleCount: int64 := FrameCount * ChCount;
+    if Input.Length() < SampleCount then
+      return Error(
+        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
+      );
+    end if;
+
+    if Output.Length() < SampleCount then
+      return Error(
+        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
+      );
+    end if;
+
+    if FrameCount = 0 then
+      return Ok(0);
+    end if;
+
+    const B0: float64 := Filter.Coeffs.B0;
+    const B1: float64 := Filter.Coeffs.B1;
+    const B2: float64 := Filter.Coeffs.B2;
+    const A1: float64 := Filter.Coeffs.A1;
+    const A2: float64 := Filter.Coeffs.A2;
+    var S1Arr: array of float64 := Filter.State1;
+    Filter.State1 := [];
+    var S2Arr: array of float64 := Filter.State2;
+    Filter.State2 := [];
+    for Ch: int64 := 0 to ChCount - 1 do
+      var S1: float64 := S1Arr[Ch];
+      var S2: float64 := S2Arr[Ch];
+      var Idx: int64 := Ch;
+      for F: int64 := 0 to FrameCount - 1 do
+        const X: float64 := cast Input[Idx] as float64;
+        const Y: float64 := B0 * X + S1;
+        S1 := B1 * X - A1 * Y + S2;
+        S2 := B2 * X - A2 * Y;
+        Output[Idx] := cast Y as float32;
+        Idx := Idx + ChCount;
+      end for;
+
+      S1Arr[Ch] := S1;
+      S2Arr[Ch] := S2;
+    end for;
+
+    Filter.State1 := S1Arr;
+    Filter.State2 := S2Arr;
+    return Ok(FrameCount);
+  end function;
+
+  // Feed `FrameCount` zero frames through `Filter` to drain the IIR decay tail into `Output`
+  // with zero heap allocations.
+  // Returns `FrameCount` on success.
+  // Declared static because FPAS forbids `var Self` on instance methods.
+  public static function FlushInterleaved(
+    var Filter: BiquadFilter;
+    FrameCount: int64;
+    var Output: array of float64
+  ): result of (int64, Model.SignalError);
+  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+    or (Outcome.Unwrap() = FrameCount);
+  begin
+    if not BiquadIsInitialized(Filter) then
+      return Error(Model.SignalError.InvalidChannelCount);
+    end if;
+
+    if FrameCount < 0 then
+      return Error(Model.SignalError.InvalidFrameCount);
+    end if;
+
+    const ChCount: int64 := Filter.ChannelCount;
+    if FrameCount > (HighInt64 div ChCount) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    const SampleCount: int64 := FrameCount * ChCount;
+    if Output.Length() < SampleCount then
+      return Error(
+        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
+      );
+    end if;
+
+    if FrameCount = 0 then
+      return Ok(0);
+    end if;
+
+    const A1: float64 := Filter.Coeffs.A1;
+    const A2: float64 := Filter.Coeffs.A2;
+    var S1Arr: array of float64 := Filter.State1;
+    Filter.State1 := [];
+    var S2Arr: array of float64 := Filter.State2;
+    Filter.State2 := [];
+    for Ch: int64 := 0 to ChCount - 1 do
+      var S1: float64 := S1Arr[Ch];
+      var S2: float64 := S2Arr[Ch];
+      var Idx: int64 := Ch;
+      for F: int64 := 0 to FrameCount - 1 do
+        const Y: float64 := S1;
+        S1 := S2 - A1 * Y;
+        S2 := -A2 * Y;
+        Output[Idx] := Y;
+        Idx := Idx + ChCount;
+      end for;
+
+      S1Arr[Ch] := S1;
+      S2Arr[Ch] := S2;
+    end for;
+
+    Filter.State1 := S1Arr;
+    Filter.State2 := S2Arr;
+    return Ok(FrameCount);
+  end function;
+
+  // Return a copy of the Transposed Direct Form II registers (`S1`, `S2`) for `ChannelIndex`.
+  // Fails with `InvalidChannelCount` if uninitialized or `InvalidChannelIndex` if out of range.
+  public function StateSnapshot(
+    Self: BiquadFilter;
+    ChannelIndex: int64
+  ): result of (BiquadState, Model.SignalError);
+  begin
+    if not BiquadIsInitialized(Self) then
+      return Error(Model.SignalError.InvalidChannelCount);
+    end if;
+
+    if (ChannelIndex < 0) or (ChannelIndex >= Self.ChannelCount) then
+      return Error(
+        Model.SignalError.InvalidChannelIndex(
+          Channel := ChannelIndex,
+          Channels := Self.ChannelCount
+        )
+      );
+    end if;
+
+    return Ok(BiquadState(S1 := Self.State1[ChannelIndex], S2 := Self.State2[ChannelIndex]));
+  end function;
+end record;
+
+end unit;
+

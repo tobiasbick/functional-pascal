@@ -1,0 +1,224 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Std.Physics.Gravity;
+
+uses Std.Math as Math;
+uses Std.Physics.Constants as Constants;
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Shared domain, singularity, and range errors for gravitational calculations.
+public type PhysicsError = Model.PhysicsError;
+
+// Compute the magnitude of Newtonian gravitational attraction G * m1 * m2 / r^2 between two point masses.
+// Return NegativeValue if Separation is negative, SingularSeparation if zero, or OutOfRange on bounds failure.
+public function PointMassForceMagnitude(
+  FirstMass: Units.Mass;
+  SecondMass: Units.Mass;
+  Separation: Units.Length
+): result of (Units.Force, PhysicsError);
+ensures (Result: result of (Units.Force, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToNewtons() >= 0.0);
+begin
+  const Radius: float64 := Separation.ToMeters();
+  if Radius < 0.0 then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if Radius = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const LowMass: float64 := Math.Min(FirstMass.ToKilograms(), SecondMass.ToKilograms());
+  const HighMass: float64 := Math.Max(FirstMass.ToKilograms(), SecondMass.ToKilograms());
+  const ForceMag: float64 := (Constants.GravitationalConstant() * (LowMass / Radius)) *
+    (HighMass / Radius);
+  const Newtons: float64 := try Model.CheckedFloat64(ForceMag);
+  return Ok(Units.Force.FromNewtons(Model.NormalizeNonnegative(Newtons)));
+end function;
+
+// Compute the attractive gravitational force vector acting on Target toward Source.
+// Swapping Source and Target produces the exact negated vector.
+// Return SingularSeparation if SourcePosition and TargetPosition coincide, or OutOfRange on bounds failure.
+public function PointMassForce3D(
+  SourcePosition: Vec.Position3;
+  SourceMass: Units.Mass;
+  TargetPosition: Vec.Position3;
+  TargetMass: Units.Mass
+): result of (Vec.Force3, PhysicsError);
+begin
+  const Delta: Vec.Displacement3 := SourcePosition.Subtract(TargetPosition);
+  const DX: float64 := Delta.X().ToMeters();
+  const DY: float64 := Delta.Y().ToMeters();
+  const DZ: float64 := Delta.Z().ToMeters();
+  const Distance: float64 := Model.Norm3(DX, DY, DZ);
+  if Distance = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const LowMass: float64 := Math.Min(SourceMass.ToKilograms(), TargetMass.ToKilograms());
+  const HighMass: float64 := Math.Max(SourceMass.ToKilograms(), TargetMass.ToKilograms());
+  const ForceMag: float64 := (Constants.GravitationalConstant() * (LowMass / Distance)) *
+    (HighMass / Distance);
+  const FX: float64 := try Model.CheckedFloat64(ForceMag * (DX / Distance));
+  const FY: float64 := try Model.CheckedFloat64(ForceMag * (DY / Distance));
+  const FZ: float64 := try Model.CheckedFloat64(ForceMag * (DZ / Distance));
+  return Ok(Vec.Force3.FromNewtons(FX, FY, FZ));
+end function;
+
+// Compute the gravitational field acceleration at TargetPosition directed toward SourcePosition.
+// Return SingularSeparation if SourcePosition and TargetPosition coincide, or OutOfRange on bounds failure.
+public function GravitationalAcceleration3D(
+  SourcePosition: Vec.Position3;
+  SourceMass: Units.Mass;
+  TargetPosition: Vec.Position3
+): result of (Vec.Acceleration3, PhysicsError);
+begin
+  const Delta: Vec.Displacement3 := SourcePosition.Subtract(TargetPosition);
+  const DX: float64 := Delta.X().ToMeters();
+  const DY: float64 := Delta.Y().ToMeters();
+  const DZ: float64 := Delta.Z().ToMeters();
+  const Distance: float64 := Model.Norm3(DX, DY, DZ);
+  if Distance = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const AccelMag: float64 := (Constants.GravitationalConstant() *
+    (SourceMass.ToKilograms() / Distance)) / Distance;
+  const AX: float64 := try Model.CheckedFloat64(AccelMag * (DX / Distance));
+  const AY: float64 := try Model.CheckedFloat64(AccelMag * (DY / Distance));
+  const AZ: float64 := try Model.CheckedFloat64(AccelMag * (DZ / Distance));
+  return Ok(Vec.Acceleration3.FromMetersPerSecondSquared(AX, AY, AZ));
+end function;
+
+// Compute the Newtonian gravitational potential energy -G * m1 * m2 / r between two point masses.
+// Return NegativeValue if Separation is negative, SingularSeparation if zero, or OutOfRange on bounds failure.
+public function GravitationalPotentialEnergy(
+  FirstMass: Units.Mass;
+  SecondMass: Units.Mass;
+  Separation: Units.Length
+): result of (Units.Energy, PhysicsError);
+ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToJoules() <= 0.0);
+begin
+  const Radius: float64 := Separation.ToMeters();
+  if Radius < 0.0 then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if Radius = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const EnergyValue: float64 := -Constants.GravitationalConstant() *
+    (FirstMass.ToKilograms() / Radius) *
+    SecondMass.ToKilograms();
+  const Joules: float64 := try Model.CheckedFloat64(EnergyValue);
+  return Ok(
+    Units.Energy.FromJoules(
+      if Joules = 0.0 then
+        0.0
+      else
+        Joules
+      end if
+    )
+  );
+end function;
+
+// Compute the circular orbital speed sqrt(G * M / r) around a CentralMass at OrbitalRadius.
+// Return NonPositiveValue if CentralMass is not positive, NegativeValue if OrbitalRadius is negative,
+// SingularSeparation if OrbitalRadius is zero, or OutOfRange on bounds failure.
+public function CircularOrbitSpeed(
+  CentralMass: Units.Mass;
+  OrbitalRadius: Units.Length
+): result of (Units.Speed, PhysicsError);
+ensures (Result: result of (Units.Speed, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToMetersPerSecond() >= 0.0);
+begin
+  const MassKg: float64 := CentralMass.ToKilograms();
+  if MassKg <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Radius: float64 := OrbitalRadius.ToMeters();
+  if Radius < 0.0 then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if Radius = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const SpeedSquared: float64 := try Model.CheckedFloat64(
+    (Constants.GravitationalConstant() * MassKg) / Radius
+  );
+  return Ok(Units.Speed.FromMetersPerSecond(Math.Sqrt(Model.NormalizeNonnegative(SpeedSquared))));
+end function;
+
+// Compute the escape speed sqrt(2 * G * M / r) from a CentralMass at Radius.
+// Return NonPositiveValue if CentralMass is not positive, NegativeValue if Radius is negative,
+// SingularSeparation if Radius is zero, or OutOfRange on bounds failure.
+public function EscapeSpeed(
+  CentralMass: Units.Mass;
+  Radius: Units.Length
+): result of (Units.Speed, PhysicsError);
+ensures (Result: result of (Units.Speed, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToMetersPerSecond() >= 0.0);
+begin
+  const MassKg: float64 := CentralMass.ToKilograms();
+  if MassKg <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Distance: float64 := Radius.ToMeters();
+  if Distance < 0.0 then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if Distance = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const SpeedSquared: float64 := try Model.CheckedFloat64(
+    (2.0 * Constants.GravitationalConstant() * MassKg) / Distance
+  );
+  return Ok(Units.Speed.FromMetersPerSecond(Math.Sqrt(Model.NormalizeNonnegative(SpeedSquared))));
+end function;
+
+// Compute specific orbital mechanical energy 0.5 * |v|^2 - G * M / |r| in J/kg
+// relative to a CentralMass located at the coordinate origin.
+// Return NonPositiveValue if CentralMass is not positive, SingularSeparation if |r| is zero,
+// or OutOfRange on bounds failure.
+public function SpecificOrbitalEnergy(
+  CentralMass: Units.Mass;
+  Position: Vec.Position3;
+  Velocity: Vec.Velocity3
+): result of (float64, PhysicsError);
+begin
+  const MassKg: float64 := CentralMass.ToKilograms();
+  if MassKg <= 0.0 then
+    return Error(PhysicsError.NonPositiveValue);
+  end if;
+
+  const Radius: float64 := Model.Norm3(
+    Position.X().ToMeters(),
+    Position.Y().ToMeters(),
+    Position.Z().ToMeters()
+  );
+  if Radius = 0.0 then
+    return Error(PhysicsError.SingularSeparation);
+  end if;
+
+  const Speed: float64 := Model.Norm3(
+    Velocity.X().ToMetersPerSecond(),
+    Velocity.Y().ToMetersPerSecond(),
+    Velocity.Z().ToMetersPerSecond()
+  );
+  const Kinetic: float64 := 0.5 * Speed * Speed;
+  const Potential: float64 := - (Constants.GravitationalConstant() * (MassKg / Radius));
+  return Model.CheckedFloat64(Kinetic + Potential);
+end function;
+
+end unit;
+

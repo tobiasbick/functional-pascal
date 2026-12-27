@@ -471,6 +471,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(120000)
 procedure ProfilesTextCollectionsAndPipes();
 begin
   CheckProfiles(
@@ -504,6 +505,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(120000)
 procedure ProfilesRuntimeCasesWithStableChecksums();
 begin
   CheckProfiles(
@@ -565,15 +567,17 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(120000)
 procedure ProfilesAddedStdCasesAndSavesProfiles();
 begin
   CheckProfiles(
-    ['crypto', 'encoding', 'math', 'time', 'images', 'audio-codecs', 'net'],
+    ['crypto', 'encoding', 'math', 'time', 'units', 'images', 'audio-codecs', 'net'],
     [
       'crypto': '4191',
       'encoding': '44596',
       'math': '33760',
       'time': '570145',
+      'units': '267496',
       'png-decode': '4338',
       'png-none': '4366',
       'png-up': '4366',
@@ -592,6 +596,25 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(120000)
+procedure ProfilesScienceCasesAndSavesProfiles();
+begin
+  CheckProfiles(
+    ['math-dense', 'math-numerics', 'math-statistics', 'physics', 'signal', 'units-vectors'],
+    [
+      'math-dense': '81765',
+      'math-numerics': '337108119',
+      'math-statistics': '10494897',
+      'physics': '72810529',
+      'signal': '539479',
+      'units-vectors': '13416'
+    ],
+    true
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
 procedure ProfilesFpasmAndLineInput();
 begin
   CheckProfiles(

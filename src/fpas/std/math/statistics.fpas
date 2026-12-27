@@ -1,0 +1,262 @@
+// [Documentation](../../../../docs/pascal/std/math/statistics.md#source)
+
+unit Std.Math.Statistics;
+
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Statistics.Descriptive as Descriptive;
+uses Std.Math.Statistics.Model as Model;
+uses Std.Math.Statistics.Regression as Regression;
+uses Std.Math.Statistics.Uncertainty as Uncertainty;
+
+// Recoverable domain, shape, and numerical errors for descriptive statistics, regression, and uncertainty propagation.
+public type StatsError = Model.StatsError;
+
+// Descriptive summary of a nonempty finite float64 sample.
+public type Summary = Model.Summary;
+
+// Result of ordinary least-squares simple linear regression y = Intercept + Slope * x.
+public type RegressionResult = Model.RegressionResult;
+
+// Result of multiple linear regression y = Design * Coefficients solved via Householder QR.
+public type MultipleRegressionResult = Model.MultipleRegressionResult;
+
+// Closed measurement interval [Lower, Upper] preserved separately from probability distributions.
+public type MeasurementInterval = Model.MeasurementInterval;
+
+// Result of first-order linear measurement uncertainty propagation.
+public type UncertaintyResult = Model.UncertaintyResult;
+
+// Streaming accumulator computing mean, extrema, and variance via Welford updates and Chan parallel merge.
+public type RunningStats = Descriptive.RunningStats;
+
+// Return the shifted Neumaier-compensated arithmetic mean of `Values`, or `StatsError.EmptyInput`.
+public function Mean(Values: array of float64): result of (float64, StatsError);
+begin
+  return Descriptive.Mean(Values);
+end function;
+
+// Return the minimum observation in `Values`, or `StatsError.EmptyInput`.
+public function Minimum(Values: array of float64): result of (float64, StatsError);
+begin
+  return Descriptive.Minimum(Values);
+end function;
+
+// Return the maximum observation in `Values`, or `StatsError.EmptyInput`.
+public function Maximum(Values: array of float64): result of (float64, StatsError);
+begin
+  return Descriptive.Maximum(Values);
+end function;
+
+// Return the compensated two-pass population variance divided by `Count`, or `StatsError.EmptyInput`.
+public function PopulationVariance(Values: array of float64): result of (float64, StatsError);
+ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+  or (Result.Unwrap() >= 0.0);
+begin
+  return Descriptive.PopulationVariance(Values);
+end function;
+
+// Return the compensated two-pass sample variance divided by `Count - 1`, or `EmptyInput` / `InsufficientSamples(2, 1)`.
+public function SampleVariance(Values: array of float64): result of (float64, StatsError);
+ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+  or (Result.Unwrap() >= 0.0);
+begin
+  return Descriptive.SampleVariance(Values);
+end function;
+
+// Return the compensated two-pass population standard deviation, or `StatsError.EmptyInput`.
+public function PopulationStdDev(Values: array of float64): result of (float64, StatsError);
+ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+  or (Result.Unwrap() >= 0.0);
+begin
+  return Descriptive.PopulationStdDev(Values);
+end function;
+
+// Return the compensated two-pass sample standard deviation, or `EmptyInput` / `InsufficientSamples(2, 1)`.
+public function SampleStdDev(Values: array of float64): result of (float64, StatsError);
+ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+  or (Result.Unwrap() >= 0.0);
+begin
+  return Descriptive.SampleStdDev(Values);
+end function;
+
+// Return a descriptive `Summary` of `Values` using compensated two-pass mean and variance, or `StatsError.EmptyInput`.
+public function Summarize(Values: array of float64): result of (Summary, StatsError);
+begin
+  return Descriptive.Summarize(Values);
+end function;
+
+// Return the Type-7 quantile at `Probability` in `[0, 1]` from an already ascending `Sorted` array.
+// Does not modify `Sorted`. Return `EmptyInput` or `InvalidProbability` on invalid inputs.
+public function QuantileFromSorted(
+  Sorted: array of float64;
+  Probability: float64
+): result of (float64, StatsError);
+begin
+  return Descriptive.QuantileFromSorted(Sorted, Probability);
+end function;
+
+// Return the median (0.5 Type-7 quantile) from an already ascending `Sorted` array, or `EmptyInput`.
+public function MedianFromSorted(Sorted: array of float64): result of (float64, StatsError);
+begin
+  return Descriptive.MedianFromSorted(Sorted);
+end function;
+
+// Return the Type-7 quantile at `Probability` in `[0, 1]` without reordering `Values`.
+// Validate `Values` and `Probability` before sorting a copy.
+public function Quantile(
+  Values: array of float64;
+  Probability: float64
+): result of (float64, StatsError);
+begin
+  return Descriptive.Quantile(Values, Probability);
+end function;
+
+// Return Type-7 quantiles for all `Probabilities` in `[0, 1]` without reordering `Values`.
+// Validate `Values` and every probability before sorting a single copy of `Values`.
+public function Quantiles(
+  Values: array of float64;
+  Probabilities: array of float64
+): result of (array of float64, StatsError);
+begin
+  return Descriptive.Quantiles(Values, Probabilities);
+end function;
+
+// Return the median (0.5 Type-7 quantile) of `Values` without reordering `Values`, or `EmptyInput`.
+public function Median(Values: array of float64): result of (float64, StatsError);
+begin
+  return Descriptive.Median(Values);
+end function;
+
+// Compute the population covariance of paired samples `X` and `Y` using compensated two-pass summation.
+// Return `LengthMismatch` if lengths differ or `EmptyInput` if both arrays are empty.
+public function PopulationCovariance(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, StatsError);
+begin
+  return Regression.PopulationCovariance(X, Y);
+end function;
+
+// Compute the sample covariance (denominator `N - 1`) of paired samples `X` and `Y`.
+// Return `LengthMismatch`, `EmptyInput`, or `InsufficientSamples(2, N)` for invalid inputs.
+public function SampleCovariance(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, StatsError);
+begin
+  return Regression.SampleCovariance(X, Y);
+end function;
+
+// Compute the Pearson product-moment correlation coefficient of paired samples `X` and `Y`.
+// Uses shifted means, scaling, and Neumaier compensation, and clamps the result to `[-1.0, 1.0]`.
+// Return `LengthMismatch`, `EmptyInput`, `InsufficientSamples(2, N)`, or `ConstantInput` on failure.
+public function PearsonCorrelation(
+  X: array of float64;
+  Y: array of float64
+): result of (float64, StatsError);
+ensures (Output: result of (float64, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap() >= -1.0) and (Output.Unwrap() <= 1.0));
+begin
+  return Regression.PearsonCorrelation(X, Y);
+end function;
+
+// Fit an ordinary least-squares line `Y = Intercept + Slope * X` using shifted compensated sums.
+// Return `LengthMismatch`, `EmptyInput`, `InsufficientSamples(2, N)`, or `SingularFit` if `X` is constant or degenerate.
+public function SimpleLinearRegression(
+  X: array of float64;
+  Y: array of float64
+): result of (RegressionResult, StatsError);
+ensures (Output: result of (RegressionResult, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Count = X.Length())
+  and (Output.Unwrap().Residuals.Length() = X.Length())
+  and (Output.Unwrap().ResidualSumOfSquares >= 0.0)
+  and (Output.Unwrap().RSquared >= 0.0)
+  and (Output.Unwrap().RSquared <= 1.0));
+begin
+  return Regression.SimpleLinearRegression(X, Y);
+end function;
+
+// Fit a multiple linear regression model `min ||Design * Coefficients - Response||_2` using Householder QR.
+// Return `EmptyInput`, `LengthMismatch`, `InsufficientSamples`, or `SingularFit` on invalid or rank-deficient inputs.
+public function MultipleLinearRegressionQr(
+  Design: Dense.Matrix;
+  Response: Dense.Vector
+): result of (MultipleRegressionResult, StatsError);
+ensures (Output: result of (MultipleRegressionResult, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Coefficients.Length() = Design.Columns())
+  and (Output.Unwrap().Residuals.Length() = Design.Rows())
+  and (Output.Unwrap().ResidualSumOfSquares >= 0.0));
+begin
+  return Regression.MultipleLinearRegressionQr(Design, Response);
+end function;
+
+// Construct a diagonal covariance matrix from nonnegative `StandardUncertainties`,
+// making the independence assumption explicit.
+// Return `EmptyInput` if empty or `InvalidBound(0.0, U)` if any uncertainty is negative.
+public function IndependentCovariance(
+  StandardUncertainties: array of float64
+): result of (Dense.Matrix, StatsError);
+ensures (Output: result of (Dense.Matrix, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
+  and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
+begin
+  return Uncertainty.IndependentCovariance(StandardUncertainties);
+end function;
+
+// Build a validated positive-semidefinite covariance matrix `C[i, j] = u_i * u_j * r_ij`
+// from nonnegative `StandardUncertainties` and a symmetric unit-diagonal `CorrelationMatrix`.
+// Return `EmptyInput`, `InvalidBound`, `NotSquare`, `LengthMismatch`, `AsymmetricCovariance`,
+// or `NotPositiveSemidefinite` when validation fails.
+public function CovarianceFromCorrelations(
+  StandardUncertainties: array of float64;
+  CorrelationMatrix: Dense.Matrix;
+  SymmetryTolerance: float64;
+  SemidefiniteTolerance: float64
+): result of (Dense.Matrix, StatsError);
+ensures (Output: result of (Dense.Matrix, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
+  and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
+begin
+  return Uncertainty.CovarianceFromCorrelations(
+    StandardUncertainties,
+    CorrelationMatrix,
+    SymmetryTolerance,
+    SemidefiniteTolerance
+  );
+end function;
+
+// Propagate independent input uncertainties using the scaled Euclidean norm of `Sensitivities[i] * StandardUncertainties[i]`.
+// Return `LengthMismatch`, `EmptyInput`, or `InvalidBound(0.0, U)` if any uncertainty is negative.
+public function PropagateIndependentUncertainty(
+  Sensitivities: array of float64;
+  StandardUncertainties: array of float64
+): result of (UncertaintyResult, StatsError);
+ensures (Output: result of (UncertaintyResult, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
+begin
+  return Uncertainty.PropagateIndependentUncertainty(Sensitivities, StandardUncertainties);
+end function;
+
+// Propagate correlated input uncertainty `s^T * Covariance * s` after validating symmetry
+// and positive semidefiniteness via pivoted Cholesky elimination.
+// Return `InvalidBound`, `NotSquare`, `EmptyInput`, `LengthMismatch`, `AsymmetricCovariance`,
+// or `NotPositiveSemidefinite` when validation fails.
+public function PropagateUncertainty(
+  Sensitivities: Dense.Vector;
+  Covariance: Dense.Matrix;
+  SymmetryTolerance: float64;
+  SemidefiniteTolerance: float64
+): result of (UncertaintyResult, StatsError);
+ensures (Output: result of (UncertaintyResult, StatsError)): not Output.IsOk()
+  or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
+begin
+  return Uncertainty.PropagateUncertainty(
+    Sensitivities,
+    Covariance,
+    SymmetryTolerance,
+    SemidefiniteTolerance
+  );
+end function;
+
+end unit;
+

@@ -177,6 +177,16 @@ public function Erfc(Value: float64): float64 external PlatformMath name 'erfc';
 // Return the gamma function at Value. Zero and negative integers are poles.
 public function Gamma(Value: float64): float64 external PlatformMath name 'tgamma';
 
+function PlatformLogGamma(Value: float64): float64 external PlatformMath name 'lgamma';
+
+// Return the natural logarithm of Gamma(Value) for positive Value.
+// Defined beyond the overflow range of Gamma.
+public function LogGamma(Value: float64): float64;
+requires Value > 0.0;
+begin
+  return PlatformLogGamma(Value);
+end function;
+
 // Return the magnitude of Value. Both signed zeroes return positive zero.
 public function Abs(Value: float64): float64;
 ensures (Magnitude: float64): Magnitude >= 0.0;

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-signal",
+  "kind": "program",
+  "entry": "signal.fpas",
+  "output": "../../../build/benchmarks/bench-signal"
+}

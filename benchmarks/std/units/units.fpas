@@ -1,0 +1,337 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchUnits;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+const ScaleFactor: float64 := 1.609344;
+
+procedure ReportPhase(Name: string; Count: int64; ElapsedNs: uint64; Detail: boolean);
+requires Count > 0;
+begin
+  if Detail then
+    const NsPerElem: float64 := (cast ElapsedNs as float64) / (cast Count as float64);
+    Console.WriteLn($"phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}");
+  end if;
+end procedure;
+
+function SampleMeterA(I: int64): float64;
+requires I >= 0;
+begin
+  const Bucket: int64 := I mod 12;
+  const Group: int64 := I div 12;
+  const Step: float64 := cast (Group mod 997) as float64;
+  const UnitFrac: float64 := (Step + 1.0) / 997.0;
+  const Sign: float64 := if (Group mod 2) = 0 then
+    1.0
+  else
+    -1.0
+  end if;
+
+  return case Bucket of
+    when 0: 0.0;
+    when 1: -0.0;
+    when 2: 1.0e-12 * (1.0 + Step * 0.01);
+    when 3: -1.0e-12 * (1.0 + Step * 0.01);
+    when 4: 1.0e-3 + UnitFrac * 0.999;
+    when 5: - (1.0e-3 + UnitFrac * 0.999);
+    when 6: 1.0 + UnitFrac * 999.0;
+    when 7: - (1.0 + UnitFrac * 999.0);
+    when 8: 1.0e6 + UnitFrac * 9.99e8;
+    when 9: - (1.0e6 + UnitFrac * 9.99e8);
+    when 10: Sign * (0.125 + Step * 0.75);
+    else Sign * (2.5e-3 + UnitFrac * 250.0);
+  end case;
+end function;
+
+function SampleMeterB(I: int64): float64;
+requires I >= 0;
+begin
+  const Bucket: int64 := I mod 12;
+  const Group: int64 := I div 12;
+  const Step: float64 := cast ((Group * 7 + 3) mod 991) as float64;
+  const UnitFrac: float64 := (Step + 1.0) / 991.0;
+  const Sign: float64 := if ((Group + 1) mod 2) = 0 then
+    1.0
+  else
+    -1.0
+  end if;
+
+  return case Bucket of
+    when 0: 0.0;
+    when 1: if (Group mod 2) = 0 then
+        -0.0
+      else
+        0.0
+      end if;
+    when 2: 2.0e-12 * (1.0 + Step * 0.005);
+    when 3: -1.5e-12 * (1.0 + Step * 0.005);
+    when 4: 2.0e-3 + UnitFrac * 0.5;
+    when 5: - (2.0e-3 + UnitFrac * 0.5);
+    when 6: 2.5 + UnitFrac * 500.0;
+    when 7: - (2.5 + UnitFrac * 500.0);
+    when 8: 2.0e6 + UnitFrac * 5.0e8;
+    when 9: - (2.0e6 + UnitFrac * 5.0e8);
+    when 10: Sign * (0.25 + Step * 0.5);
+    else Sign * (5.0e-3 + UnitFrac * 125.0);
+  end case;
+end function;
+
+function MakeBaseA(Count: int64): array of float64;
+requires Count > 0;
+ensures (Values: array of float64): Values.Length() = Count;
+begin
+  var Values: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Values[I] := SampleMeterA(I);
+  end for;
+
+  return Values;
+end function;
+
+function MakeBaseB(Count: int64): array of float64;
+requires Count > 0;
+ensures (Values: array of float64): Values.Length() = Count;
+begin
+  var Values: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Values[I] := SampleMeterB(I);
+  end for;
+
+  return Values;
+end function;
+
+procedure VerifyExact(
+  Label: string;
+  RawValues: array of float64;
+  TypedValues: array of Units.Length
+);
+requires RawValues.Length() = TypedValues.Length();
+begin
+  for I: int64 := 0 to RawValues.Length() - 1 do
+    const Expected: float64 := RawValues[I];
+    const Actual: float64 := TypedValues[I].ToMeters();
+    if Actual <> Expected then
+      panic($"mismatch in {Label} at {I}: expected={Expected} actual={Actual}");
+    end if;
+
+    if (Expected = 0.0) and (Math.SignBit(Actual) <> Math.SignBit(Expected)) then
+      panic($"signed-zero mismatch in {Label} at {I}");
+    end if;
+  end for;
+end procedure;
+
+function ComputeChecksum(
+  SinglePass: array of Units.Length;
+  RepeatedDirect: array of Units.Length;
+  RepeatedUnpacked: array of Units.Length
+): int64;
+requires (SinglePass.Length() = RepeatedDirect.Length())
+  and (SinglePass.Length() = RepeatedUnpacked.Length());
+begin
+  var TinySum: float64 := 0.0;
+  var SmallSum: float64 := 0.0;
+  var MediumSum: float64 := 0.0;
+  var LargeSum: float64 := 0.0;
+  var NegZeroCount: int64 := 0;
+
+  for I: int64 := 0 to SinglePass.Length() - 1 do
+    const V1: float64 := SinglePass[I].ToMeters();
+    const V2: float64 := RepeatedDirect[I].ToMeters();
+    const V3: float64 := RepeatedUnpacked[I].ToMeters();
+    const Combined: float64 := V1 + V2 + V3;
+
+    if (V1 = 0.0) and Math.SignBit(V1) then
+      NegZeroCount := NegZeroCount + 1;
+    end if;
+
+    if (V2 = 0.0) and Math.SignBit(V2) then
+      NegZeroCount := NegZeroCount + 1;
+    end if;
+
+    const Bucket: int64 := I mod 12;
+    if (Bucket = 2) or (Bucket = 3) then
+      TinySum := TinySum + Combined;
+    elsif (Bucket = 4) or (Bucket = 5) then
+      SmallSum := SmallSum + Combined;
+    elsif (Bucket = 8) or (Bucket = 9) then
+      LargeSum := LargeSum + Combined;
+    else
+      MediumSum := MediumSum + Combined;
+    end if;
+  end for;
+
+  const TinyTerm: int64 := cast Math.Round(TinySum * 1.0e12) as int64;
+  const SmallTerm: int64 := cast Math.Round(SmallSum * 1000.0) as int64;
+  const MediumTerm: int64 := cast Math.Round(MediumSum * 10.0) as int64;
+  const LargeTerm: int64 := cast Math.Round(LargeSum * 0.001) as int64;
+  return (TinyTerm mod 1000000007) +
+    (SmallTerm mod 1000000007) +
+    (MediumTerm mod 1000000007) +
+    (LargeTerm mod 1000000007) +
+    NegZeroCount;
+end function;
+
+function RunWorkload(Count: int64; Detail: boolean): int64;
+requires Count > 0;
+begin
+  // Prepare deterministic source inputs and secondary arrays outside timed regions.
+  const BaseA: array of float64 := MakeBaseA(Count);
+  const BaseB: array of float64 := MakeBaseB(Count);
+
+  var RawB: array of float64 := array.CreateFilled(Count, 0.0);
+  var TypedB: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  for I: int64 := 0 to Count - 1 do
+    RawB[I] := BaseB[I];
+    TypedB[I] := Units.Length.FromMeters(BaseB[I]);
+  end for;
+
+  // 1. Construction: array of float64 vs array of Units.Length.
+  const TRawConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var RawA: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    RawA[I] := BaseA[I];
+  end for;
+  const TRawConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TTypedConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var TypedA: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  for I: int64 := 0 to Count - 1 do
+    TypedA[I] := Units.Length.FromMeters(BaseA[I]);
+  end for;
+  const TTypedConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Preallocate output buffers outside timed arithmetic loops.
+  var RawScaled: array of float64 := array.CreateFilled(Count, 0.0);
+  var RawAdded: array of float64 := array.CreateFilled(Count, 0.0);
+  var TypedScaled: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  var TypedAdded: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+
+  // 2 & 3. Single pass: scale then add in separate passes.
+  const TRawScaleStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    RawScaled[I] := RawA[I] * ScaleFactor;
+  end for;
+  const TRawScaleEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRawAddStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    RawAdded[I] := RawScaled[I] + RawB[I];
+  end for;
+  const TRawAddEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TTypedScaleStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    TypedScaled[I] := TypedA[I].Scale(ScaleFactor);
+  end for;
+  const TTypedScaleEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TTypedAddStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    TypedAdded[I] := TypedScaled[I].Add(TypedB[I]);
+  end for;
+  const TTypedAddEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Preallocate buffers for packed 4-pass vs direct typed 4-pass comparison.
+  var PackedCur: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackedWork: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackedB: array of float64 := array.CreateFilled(Count, 0.0);
+  var UnpackedTyped: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  var TypedCur: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  var TypedWork: array of Units.Length := array.CreateFilled(Count, Units.Length.Zero());
+  for I: int64 := 0 to Count - 1 do
+    PackedB[I] := TypedB[I].ToMeters();
+    TypedCur[I] := TypedA[I];
+  end for;
+
+  // 5. Pack to contiguous float64, run 4 scale+add passes, and unpack back to Units.Length.
+  const TPackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    PackedCur[I] := TypedA[I].ToMeters();
+  end for;
+  const TPackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRawRepStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pass: int64 := 0 to 3 do
+    for I: int64 := 0 to Count - 1 do
+      PackedWork[I] := PackedCur[I] * ScaleFactor;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackedCur[I] := PackedWork[I] + PackedB[I];
+    end for;
+  end for;
+  const TRawRepEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TUnpackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    UnpackedTyped[I] := Units.Length.FromMeters(PackedCur[I]);
+  end for;
+  const TUnpackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Same 4 scale+add passes directly on array of Units.Length.
+  const TTypedRepStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pass: int64 := 0 to 3 do
+    for I: int64 := 0 to Count - 1 do
+      TypedWork[I] := TypedCur[I].Scale(ScaleFactor);
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      TypedCur[I] := TypedWork[I].Add(TypedB[I]);
+    end for;
+  end for;
+  const TTypedRepEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify every element outside timed regions before reporting.
+  VerifyExact('single_pass', RawAdded, TypedAdded);
+  VerifyExact('repeated_4_direct', PackedCur, TypedCur);
+  VerifyExact('repeated_4_unpacked', PackedCur, UnpackedTyped);
+
+  const RawConstructNs: uint64 := TRawConstructEnd - TRawConstructStart;
+  const TypedConstructNs: uint64 := TTypedConstructEnd - TTypedConstructStart;
+  const RawScaleNs: uint64 := TRawScaleEnd - TRawScaleStart;
+  const TypedScaleNs: uint64 := TTypedScaleEnd - TTypedScaleStart;
+  const RawAddNs: uint64 := TRawAddEnd - TRawAddStart;
+  const TypedAddNs: uint64 := TTypedAddEnd - TTypedAddStart;
+  const RawSinglePassNs: uint64 := RawScaleNs + RawAddNs;
+  const TypedSinglePassNs: uint64 := TypedScaleNs + TypedAddNs;
+  const PackNs: uint64 := TPackEnd - TPackStart;
+  const RawRepNs: uint64 := TRawRepEnd - TRawRepStart;
+  const UnpackNs: uint64 := TUnpackEnd - TUnpackStart;
+  const TypedRepNs: uint64 := TTypedRepEnd - TTypedRepStart;
+
+  ReportPhase('raw_construct', Count, RawConstructNs, Detail);
+  ReportPhase('typed_construct', Count, TypedConstructNs, Detail);
+  ReportPhase('raw_scale', Count, RawScaleNs, Detail);
+  ReportPhase('typed_scale', Count, TypedScaleNs, Detail);
+  ReportPhase('raw_add', Count, RawAddNs, Detail);
+  ReportPhase('typed_add', Count, TypedAddNs, Detail);
+  ReportPhase('raw_single_pass', Count, RawSinglePassNs, Detail);
+  ReportPhase('typed_single_pass', Count, TypedSinglePassNs, Detail);
+  ReportPhase('pack_to_raw', Count, PackNs, Detail);
+  ReportPhase('raw_repeated_4', Count, RawRepNs, Detail);
+  ReportPhase('unpack_to_typed', Count, UnpackNs, Detail);
+  ReportPhase('typed_repeated_4', Count, TypedRepNs, Detail);
+
+  return ComputeChecksum(TypedAdded, TypedCur, UnpackedTyped);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+  const Count: int64 := if Quick then
+    65536
+  else
+    1000000
+  end if;
+
+  const Check: int64 := RunWorkload(Count, Detail);
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

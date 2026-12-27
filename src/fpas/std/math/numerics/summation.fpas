@@ -1,0 +1,76 @@
+// [Documentation](../../../../../docs/pascal/std/math/numerics.md#source)
+
+unit Std.Math.Numerics.Summation;
+
+uses Std.Math as Math;
+uses Std.Math.Numerics.Model as Model;
+
+// Compensated floating-point accumulator using Neumaier summation.
+// Tracks both a running sum and a low-order compensation term to reduce cancellation and rounding loss.
+public type NeumaierAccumulator = record
+  SumValue: float64;
+  Compensation: float64;
+
+  // Return an empty accumulator with zero sum and zero compensation.
+  public static function Zero(): NeumaierAccumulator;
+  ensures (Result: NeumaierAccumulator): Result.Total() = 0.0;
+  begin
+    return NeumaierAccumulator(SumValue := 0.0, Compensation := 0.0);
+  end function;
+
+  // Return a new accumulator incorporating `Term` using Neumaier compensated addition.
+  public function Add(Self: NeumaierAccumulator; Term: float64): NeumaierAccumulator;
+  begin
+    const Next: float64 := Self.SumValue + Term;
+    const Delta: float64 := if Math.Abs(Self.SumValue) >= Math.Abs(Term) then
+      (Self.SumValue - Next) + Term
+    else
+      (Term - Next) + Self.SumValue
+    end if;
+    return NeumaierAccumulator(SumValue := Next, Compensation := Self.Compensation + Delta);
+  end function;
+
+  // Return the compensated total `SumValue + Compensation` held in `Self`.
+  public function Total(Self: NeumaierAccumulator): float64;
+  begin
+    return Self.SumValue + Self.Compensation;
+  end function;
+end record;
+
+// Sum `Values` sequentially from index `0` to `Values.Length() - 1` using plain left-to-right addition.
+// Return `0.0` when `Values` is empty.
+public function SumLeftToRight(Values: array of float64): float64;
+begin
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Values.Length() - 1 do
+    Total := Total + Values[I];
+  end for;
+
+  return Total;
+end function;
+
+// Sum `Values` from index `0` to `Values.Length() - 1` using Neumaier compensated summation.
+// Return `0.0` when `Values` is empty.
+public function SumNeumaier(Values: array of float64): float64;
+begin
+  var Acc: NeumaierAccumulator := NeumaierAccumulator.Zero();
+  for I: int64 := 0 to Values.Length() - 1 do
+    Acc := Acc.Add(Values[I]);
+  end for;
+
+  return Acc.Total();
+end function;
+
+// Compute the natural logarithm of the gamma function for strictly positive `Value`.
+// Return `NumericsError.DomainError(Value)` when `Value <= 0.0`.
+public function CheckedLogGamma(Value: float64): result of (float64, Model.NumericsError);
+begin
+  if Value <= 0.0 then
+    return Error(Model.NumericsError.DomainError(Value));
+  end if;
+
+  return Ok(Math.LogGamma(Value));
+end function;
+
+end unit;
+

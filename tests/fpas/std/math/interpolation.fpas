@@ -1,0 +1,468 @@
+// [Documentation](../../../../docs/pascal/std/math/interpolation.md#source)
+
+unit Tests.Fpas.Std.Math.Interpolation;
+
+uses Std.Math as Math;
+uses Std.Math.Interpolation as Interp;
+uses Std.Math.Linear as Linear;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function CubicPoly(X: float64): float64;
+begin
+  return X * X * X - 2.0 * X * X + X - 5.0;
+end function;
+
+function CubicPolyDeriv(X: float64): float64;
+begin
+  return 3.0 * X * X - 4.0 * X + 1.0;
+end function;
+
+function CubicPolySecondDeriv(X: float64): float64;
+begin
+  return 6.0 * X - 4.0;
+end function;
+
+@Test.Fact('Rejects mismatched lengths, insufficient samples, duplicate and unsorted knots')
+procedure RejectsInvalidSamplesAndKnots();
+begin
+  case Interp.PiecewiseLinear.Create([0.0, 1.0, 2.0], [0.0, 1.0]) of
+    when Error(Interp.InterpolationError.LengthMismatch(const Exp: int64, const Act: int64)):
+      Assert.Equal(3, Exp);
+      Assert.Equal(2, Act);
+    when Ok(_):
+      Assert.Fail('Expected LengthMismatch for PiecewiseLinear');
+    when Error(_):
+      Assert.Fail('Expected LengthMismatch for PiecewiseLinear');
+  end case;
+
+  case Interp.CubicSpline.Create([0.0, 1.0, 2.0], [0.0, 1.0], Interp.SplineBoundary.Natural) of
+    when Error(Interp.InterpolationError.LengthMismatch(const Exp: int64, const Act: int64)):
+      Assert.Equal(3, Exp);
+      Assert.Equal(2, Act);
+    when Ok(_):
+      Assert.Fail('Expected LengthMismatch for CubicSpline');
+    when Error(_):
+      Assert.Fail('Expected LengthMismatch for CubicSpline');
+  end case;
+
+  const Empty: array of float64 := [];
+  case Interp.PiecewiseLinear.Create(Empty, Empty) of
+    when Error(Interp.InterpolationError.InsufficientSamples(const Req: int64, const Act: int64)):
+      Assert.Equal(2, Req);
+      Assert.Equal(0, Act);
+    when Ok(_):
+      Assert.Fail('Expected InsufficientSamples(2, 0)');
+    when Error(_):
+      Assert.Fail('Expected InsufficientSamples(2, 0)');
+  end case;
+
+  case Interp.CubicSpline.Create([1.0], [2.0], Interp.SplineBoundary.Natural) of
+    when Error(Interp.InterpolationError.InsufficientSamples(const Req: int64, const Act: int64)):
+      Assert.Equal(2, Req);
+      Assert.Equal(1, Act);
+    when Ok(_):
+      Assert.Fail('Expected InsufficientSamples(2, 1)');
+    when Error(_):
+      Assert.Fail('Expected InsufficientSamples(2, 1)');
+  end case;
+
+  case Interp.PiecewiseLinear.Create([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 1.0, 2.0]) of
+    when Error(Interp.InterpolationError.UnsortedOrDuplicateKnot(const Idx: int64)):
+      Assert.Equal(2, Idx);
+    when Ok(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for duplicate knots');
+    when Error(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for duplicate knots');
+  end case;
+
+  case Interp.CubicSpline.Create(
+    [0.0, 1.0, 1.0, 2.0],
+    [0.0, 1.0, 1.0, 2.0],
+    Interp.SplineBoundary.Natural
+  ) of
+    when Error(Interp.InterpolationError.UnsortedOrDuplicateKnot(const Idx: int64)):
+      Assert.Equal(2, Idx);
+    when Ok(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for duplicate spline knots');
+    when Error(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for duplicate spline knots');
+  end case;
+
+  case Interp.PiecewiseLinear.Create([0.0, 2.0, 1.0], [0.0, 2.0, 1.0]) of
+    when Error(Interp.InterpolationError.UnsortedOrDuplicateKnot(const Idx: int64)):
+      Assert.Equal(2, Idx);
+    when Ok(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for unsorted knots');
+    when Error(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for unsorted knots');
+  end case;
+
+  case Interp.CubicSpline.Create([0.0, 2.0, 1.0], [0.0, 2.0, 1.0], Interp.SplineBoundary.Natural) of
+    when Error(Interp.InterpolationError.UnsortedOrDuplicateKnot(const Idx: int64)):
+      Assert.Equal(2, Idx);
+    when Ok(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for unsorted spline knots');
+    when Error(_):
+      Assert.Fail('Expected UnsortedOrDuplicateKnot(2) for unsorted spline knots');
+  end case;
+end procedure;
+
+@Test.Fact('PiecewiseLinear and CubicSpline reproduce known straight lines to 1e-14')
+procedure ReproducesStraightLines();
+begin
+  const Knots: array of float64 := [-2.0, -0.5, 0.0, 1.25, 4.0];
+  const Values: array of float64 := [-8.0, -3.5, -2.0, 1.75, 10.0];
+
+  const LinearInterp: Interp.PiecewiseLinear := Interp.PiecewiseLinear.Create(
+    Knots,
+    Values
+  ).Unwrap();
+  const NaturalSpline: Interp.CubicSpline := Interp.CubicSpline.Create(
+    Knots,
+    Values,
+    Interp.SplineBoundary.Natural
+  ).Unwrap();
+  const ClampedSpline: Interp.CubicSpline := Interp.CubicSpline.Create(
+    Knots,
+    Values,
+    Interp.SplineBoundary.Clamped(3.0, 3.0)
+  ).Unwrap();
+
+  Assert.Equal(5, LinearInterp.SampleCount());
+  Assert.Equal(-2.0, LinearInterp.LowerBound());
+  Assert.Equal(4.0, LinearInterp.UpperBound());
+  Assert.Equal(5, NaturalSpline.SampleCount());
+  Assert.Equal(-2.0, NaturalSpline.LowerBound());
+  Assert.Equal(4.0, NaturalSpline.UpperBound());
+
+  const Queries: array of float64 := [-2.0, -1.25, -0.5, -0.2, 0.0, 0.5, 1.25, 2.75, 4.0];
+  for X: float64 in Queries do
+    const Expected: float64 := 3.0 * X - 2.0;
+    Assert.CloseTo(
+      Expected,
+      LinearInterp.Evaluate(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-14
+    );
+    Assert.CloseTo(
+      Expected,
+      NaturalSpline.Evaluate(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-14
+    );
+    Assert.CloseTo(
+      Expected,
+      ClampedSpline.Evaluate(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-14
+    );
+    Assert.CloseTo(
+      3.0,
+      NaturalSpline.Derivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-13
+    );
+    Assert.CloseTo(
+      0.0,
+      NaturalSpline.SecondDerivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-13
+    );
+    Assert.CloseTo(
+      3.0,
+      ClampedSpline.Derivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-13
+    );
+    Assert.CloseTo(
+      0.0,
+      ClampedSpline.SecondDerivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-13
+    );
+  end for;
+end procedure;
+
+@Test.Fact('CubicSpline reproduces cubics under Clamped and preserves C0/C1/C2 continuity')
+procedure CubicSplineAccuracyAndContinuity();
+begin
+  const Knots: array of float64 := [-1.0, 0.0, 1.5, 3.0, 4.0];
+  var Values: array of float64 := array.CreateFilled(Knots.Length(), 0.0);
+  for I: int64 := 0 to Knots.Length() - 1 do
+    Values[I] := CubicPoly(Knots[I]);
+  end for;
+
+  const Clamped: Interp.CubicSpline := Interp.CubicSpline.Create(
+    Knots,
+    Values,
+    Interp.SplineBoundary.Clamped(CubicPolyDeriv(-1.0), CubicPolyDeriv(4.0))
+  ).Unwrap();
+
+  for X: float64 in [-1.0, -0.5, 0.0, 0.75, 1.5, 2.25, 3.0, 3.6, 4.0] do
+    Assert.CloseTo(
+      CubicPoly(X),
+      Clamped.Evaluate(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-12
+    );
+    Assert.CloseTo(
+      CubicPolyDeriv(X),
+      Clamped.Derivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-12
+    );
+    Assert.CloseTo(
+      CubicPolySecondDeriv(X),
+      Clamped.SecondDerivative(X, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-11
+    );
+  end for;
+
+  // Natural spline on non-cubic data: check endpoint matching, zero endpoint curvature, and C0/C1/C2 continuity.
+  const SinKnots: array of float64 := [0.0, 0.7, 1.5, 2.4, 3.0];
+  var SinValues: array of float64 := array.CreateFilled(SinKnots.Length(), 0.0);
+  for I: int64 := 0 to SinKnots.Length() - 1 do
+    SinValues[I] := Math.Sin(SinKnots[I]);
+  end for;
+
+  const Natural: Interp.CubicSpline := Interp.CubicSpline.Create(
+    SinKnots,
+    SinValues,
+    Interp.SplineBoundary.Natural
+  ).Unwrap();
+
+  for I: int64 := 0 to SinKnots.Length() - 1 do
+    Assert.CloseTo(
+      SinValues[I],
+      Natural.Evaluate(SinKnots[I], Interp.ExtrapolationPolicy.Reject).Unwrap(),
+      1.0e-14
+    );
+  end for;
+
+  Assert.CloseTo(
+    0.0,
+    Natural.SecondDerivative(0.0, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+    1.0e-13
+  );
+  Assert.CloseTo(
+    0.0,
+    Natural.SecondDerivative(3.0, Interp.ExtrapolationPolicy.Reject).Unwrap(),
+    1.0e-13
+  );
+
+  const Eps: float64 := 1.0e-7;
+  for I: int64 := 1 to SinKnots.Length() - 2 do
+    const K: float64 := SinKnots[I];
+    const LeftV: float64 := Natural.Evaluate(K - Eps, Interp.ExtrapolationPolicy.Reject).Unwrap();
+    const RightV: float64 := Natural.Evaluate(K + Eps, Interp.ExtrapolationPolicy.Reject).Unwrap();
+    const MidV: float64 := Natural.Evaluate(K, Interp.ExtrapolationPolicy.Reject).Unwrap();
+    Assert.CloseTo(MidV, LeftV, 1.0e-6);
+    Assert.CloseTo(MidV, RightV, 1.0e-6);
+
+    const LeftD1: float64 := Natural.Derivative(
+      K - Eps,
+      Interp.ExtrapolationPolicy.Reject
+    ).Unwrap();
+    const RightD1: float64 := Natural.Derivative(
+      K + Eps,
+      Interp.ExtrapolationPolicy.Reject
+    ).Unwrap();
+    const MidD1: float64 := Natural.Derivative(K, Interp.ExtrapolationPolicy.Reject).Unwrap();
+    Assert.CloseTo(MidD1, LeftD1, 1.0e-5);
+    Assert.CloseTo(MidD1, RightD1, 1.0e-5);
+
+    const LeftD2: float64 := Natural.SecondDerivative(
+      K - Eps,
+      Interp.ExtrapolationPolicy.Reject
+    ).Unwrap();
+    const RightD2: float64 := Natural.SecondDerivative(
+      K + Eps,
+      Interp.ExtrapolationPolicy.Reject
+    ).Unwrap();
+    const MidD2: float64 := Natural.SecondDerivative(K, Interp.ExtrapolationPolicy.Reject).Unwrap();
+    Assert.CloseTo(MidD2, LeftD2, 1.0e-5);
+    Assert.CloseTo(MidD2, RightD2, 1.0e-5);
+  end for;
+end procedure;
+
+@Test.Fact(
+  'Reject, Clamp and Linear extrapolation policies work on PiecewiseLinear and CubicSpline'
+)
+procedure ExtrapolationPolicies();
+begin
+  const Lin: Interp.PiecewiseLinear := Interp.PiecewiseLinear.Create(
+    [1.0, 2.0, 4.0],
+    [2.0, 5.0, 7.0]
+  ).Unwrap();
+
+  case Lin.Evaluate(0.0, Interp.ExtrapolationPolicy.Reject) of
+    when Error(Interp.InterpolationError.OutOfDomain(const X: float64, const Low: float64, const High: float64)):
+      Assert.Equal(0.0, X);
+      Assert.Equal(1.0, Low);
+      Assert.Equal(4.0, High);
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain below PiecewiseLinear lower bound');
+    when Error(_):
+      Assert.Fail('Expected OutOfDomain below PiecewiseLinear lower bound');
+  end case;
+
+  case Lin.Evaluate(6.0, Interp.ExtrapolationPolicy.Reject) of
+    when Error(Interp.InterpolationError.OutOfDomain(const X: float64, _, _)):
+      Assert.Equal(6.0, X);
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain above PiecewiseLinear upper bound');
+    when Error(_):
+      Assert.Fail('Expected OutOfDomain above PiecewiseLinear upper bound');
+  end case;
+
+  Assert.CloseTo(2.0, Lin.Evaluate(0.0, Interp.ExtrapolationPolicy.Clamp).Unwrap(), 1.0e-14);
+  Assert.CloseTo(7.0, Lin.Evaluate(6.0, Interp.ExtrapolationPolicy.Clamp).Unwrap(), 1.0e-14);
+  Assert.CloseTo(-1.0, Lin.Evaluate(0.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-14);
+  Assert.CloseTo(9.0, Lin.Evaluate(6.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-14);
+
+  const Spl: Interp.CubicSpline := Interp.CubicSpline.Create(
+    [0.0, 1.0, 3.0],
+    [1.0, 4.0, 2.0],
+    Interp.SplineBoundary.Clamped(2.0, -1.5)
+  ).Unwrap();
+
+  case Spl.Evaluate(-2.0, Interp.ExtrapolationPolicy.Reject) of
+    when Error(Interp.InterpolationError.OutOfDomain(_, _, _)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain below CubicSpline lower bound');
+    when Error(_):
+      Assert.Fail('Expected OutOfDomain below CubicSpline lower bound');
+  end case;
+
+  case Spl.Derivative(5.0, Interp.ExtrapolationPolicy.Reject) of
+    when Error(Interp.InterpolationError.OutOfDomain(_, _, _)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain for CubicSpline.Derivative');
+    when Error(_):
+      Assert.Fail('Expected OutOfDomain for CubicSpline.Derivative');
+  end case;
+
+  case Spl.SecondDerivative(5.0, Interp.ExtrapolationPolicy.Reject) of
+    when Error(Interp.InterpolationError.OutOfDomain(_, _, _)):
+      null;
+    when Ok(_):
+      Assert.Fail('Expected OutOfDomain for CubicSpline.SecondDerivative');
+    when Error(_):
+      Assert.Fail('Expected OutOfDomain for CubicSpline.SecondDerivative');
+  end case;
+
+  Assert.CloseTo(1.0, Spl.Evaluate(-2.0, Interp.ExtrapolationPolicy.Clamp).Unwrap(), 1.0e-14);
+  Assert.CloseTo(-3.0, Spl.Evaluate(-2.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-13);
+  Assert.CloseTo(2.0, Spl.Evaluate(5.0, Interp.ExtrapolationPolicy.Clamp).Unwrap(), 1.0e-14);
+  Assert.CloseTo(-1.0, Spl.Evaluate(5.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-13);
+
+  Assert.Equal(0.0, Spl.Derivative(-2.0, Interp.ExtrapolationPolicy.Clamp).Unwrap());
+  Assert.CloseTo(2.0, Spl.Derivative(-2.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-13);
+  Assert.Equal(0.0, Spl.Derivative(5.0, Interp.ExtrapolationPolicy.Clamp).Unwrap());
+  Assert.CloseTo(-1.5, Spl.Derivative(5.0, Interp.ExtrapolationPolicy.Linear).Unwrap(), 1.0e-13);
+
+  Assert.Equal(0.0, Spl.SecondDerivative(-2.0, Interp.ExtrapolationPolicy.Clamp).Unwrap());
+  Assert.Equal(0.0, Spl.SecondDerivative(-2.0, Interp.ExtrapolationPolicy.Linear).Unwrap());
+  Assert.Equal(0.0, Spl.SecondDerivative(5.0, Interp.ExtrapolationPolicy.Clamp).Unwrap());
+  Assert.Equal(0.0, Spl.SecondDerivative(5.0, Interp.ExtrapolationPolicy.Linear).Unwrap());
+end procedure;
+
+@Test.Fact(
+  'Bezier1D, Bezier2D, CubicBezier1D and CubicBezier2D match analytic formulas and reject bad inputs'
+)
+procedure BezierCurvesAndValidation();
+begin
+  // Collinear 1D points reproduce a straight line.
+  const Line1D: array of float64 := [2.0, 4.0, 6.0, 8.0];
+  for T: float64 in [0.0, 0.25, 0.5, 0.75, 1.0] do
+    Assert.CloseTo(2.0 + 6.0 * T, Interp.Bezier1D(Line1D, T).Unwrap(), 1.0e-14);
+    Assert.CloseTo(2.0 + 6.0 * T, Interp.CubicBezier1D(2.0, 4.0, 6.0, 8.0, T), 1.0e-14);
+  end for;
+
+  // Quadratic 1D curve vs analytical Bernstein formula.
+  const Quad1D: array of float64 := [1.0, 5.0, 3.0];
+  for T: float64 in [0.0, 0.25, 0.5, 0.75, 1.0] do
+    const U: float64 := 1.0 - T;
+    const Expected: float64 := U * U * 1.0 + 2.0 * U * T * 5.0 + T * T * 3.0;
+    Assert.CloseTo(Expected, Interp.Bezier1D(Quad1D, T).Unwrap(), 1.0e-14);
+  end for;
+
+  // Cubic 1D parity between general Bezier1D, CubicBezier1D, and analytical formula.
+  const Cubic1D: array of float64 := [0.0, 3.0, -1.0, 4.0];
+  for T: float64 in [0.0, 0.2, 0.5, 0.8, 1.0] do
+    const U: float64 := 1.0 - T;
+    const Expected: float64 := U * U * U * 0.0 +
+      3.0 * U * U * T * 3.0 +
+      3.0 * U * T * T * (-1.0) +
+      T * T * T * 4.0;
+    Assert.CloseTo(Expected, Interp.Bezier1D(Cubic1D, T).Unwrap(), 1.0e-14);
+    Assert.CloseTo(Expected, Interp.CubicBezier1D(0.0, 3.0, -1.0, 4.0, T), 1.0e-14);
+  end for;
+
+  // 2D collinear points and general cubic parity.
+  const P0: Linear.Vector2 := Linear.Vec2(0.0, 1.0);
+  const P1: Linear.Vector2 := Linear.Vec2(2.0, 2.0);
+  const P2: Linear.Vector2 := Linear.Vec2(4.0, 3.0);
+  const P3: Linear.Vector2 := Linear.Vec2(6.0, 4.0);
+  const MidLine2D: Linear.Vector2 := Interp.Bezier2D([P0, P1, P2, P3], 0.5).Unwrap();
+  Assert.CloseTo(3.0, MidLine2D.X, 1.0e-14);
+  Assert.CloseTo(2.5, MidLine2D.Y, 1.0e-14);
+
+  const C0: Linear.Vector2 := Linear.Vec2(0.0, 0.0);
+  const C1: Linear.Vector2 := Linear.Vec2(1.0, 3.0);
+  const C2: Linear.Vector2 := Linear.Vec2(3.0, -1.0);
+  const C3: Linear.Vector2 := Linear.Vec2(4.0, 2.0);
+  for T: float64 in [0.0, 0.25, 0.5, 0.75, 1.0] do
+    const U: float64 := 1.0 - T;
+    const ExpX: float64 := U * U * U * C0.X +
+      3.0 * U * U * T * C1.X +
+      3.0 * U * T * T * C2.X +
+      T * T * T * C3.X;
+    const ExpY: float64 := U * U * U * C0.Y +
+      3.0 * U * U * T * C1.Y +
+      3.0 * U * T * T * C2.Y +
+      T * T * T * C3.Y;
+    const General: Linear.Vector2 := Interp.Bezier2D([C0, C1, C2, C3], T).Unwrap();
+    const Fast: Linear.Vector2 := Interp.CubicBezier2D(C0, C1, C2, C3, T);
+    Assert.CloseTo(ExpX, General.X, 1.0e-14);
+    Assert.CloseTo(ExpY, General.Y, 1.0e-14);
+    Assert.CloseTo(ExpX, Fast.X, 1.0e-14);
+    Assert.CloseTo(ExpY, Fast.Y, 1.0e-14);
+  end for;
+
+  // Parameter and control-point validation errors.
+  case Interp.Bezier1D(Cubic1D, -0.01) of
+    when Error(Interp.InterpolationError.InvalidParameter(const T: float64)):
+      Assert.Equal(-0.01, T);
+    when Ok(_):
+      Assert.Fail('Expected InvalidParameter for t < 0');
+    when Error(_):
+      Assert.Fail('Expected InvalidParameter for t < 0');
+  end case;
+
+  case Interp.Bezier2D([C0, C1, C2, C3], 1.01) of
+    when Error(Interp.InterpolationError.InvalidParameter(const T: float64)):
+      Assert.Equal(1.01, T);
+    when Ok(_):
+      Assert.Fail('Expected InvalidParameter for t > 1');
+    when Error(_):
+      Assert.Fail('Expected InvalidParameter for t > 1');
+  end case;
+
+  case Interp.Bezier1D([1.0], 0.5) of
+    when Error(Interp.InterpolationError.InsufficientSamples(const Req: int64, const Act: int64)):
+      Assert.Equal(2, Req);
+      Assert.Equal(1, Act);
+    when Ok(_):
+      Assert.Fail('Expected InsufficientSamples for Bezier1D');
+    when Error(_):
+      Assert.Fail('Expected InsufficientSamples for Bezier1D');
+  end case;
+
+  case Interp.Bezier2D([C0], 0.5) of
+    when Error(Interp.InterpolationError.InsufficientSamples(const Req: int64, const Act: int64)):
+      Assert.Equal(2, Req);
+      Assert.Equal(1, Act);
+    when Ok(_):
+      Assert.Fail('Expected InsufficientSamples for Bezier2D');
+    when Error(_):
+      Assert.Fail('Expected InsufficientSamples for Bezier2D');
+  end case;
+end procedure;
+
+end unit;
+

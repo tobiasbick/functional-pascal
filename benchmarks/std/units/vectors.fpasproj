@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-units-vectors",
+  "kind": "program",
+  "entry": "vectors.fpas",
+  "output": "../../../build/benchmarks/bench-units-vectors"
+}

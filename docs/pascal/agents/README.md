@@ -104,6 +104,13 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Diagnose a failed build, process launch, or assertion | [Common errors](common-errors.md) |
 | Declare values, convert numbers, branch, loop, or use collections | [Basics](basics.md) |
 | Calculate roots, logarithms, or trigonometry, or draw reproducible samples | [Math](../std/math.md) |
+| Solve dense linear systems, least-squares problems, or runtime-sized matrix operations | [`fpas doc Std.Math.Linear.Dense`](../std/math/linear/dense.md) |
+| Integrate, differentiate, find roots, interpolate, solve ODEs, or compute exact fractions | [`fpas doc Std.Math.Numerics`](../std/math/numerics.md), [`fpas doc Std.Math.Rational`](../std/math/rational.md), [`fpas doc Std.Math.Interpolation`](../std/math/interpolation.md) and [`fpas doc Std.Math.DifferentialEquations`](../std/math/differentialequations.md) |
+| Compute descriptive statistics, linear regression, uncertainty propagation, or probability distributions | [`fpas doc Std.Math.Statistics`](../std/math/statistics.md) and [`fpas doc Std.Math.Statistics.Distributions`](../std/math/statistics/distributions.md) |
+| Compute DFTs, radix-2 FFTs, spectral windows, decibel metrics, or streaming FIR and biquad filters | [`fpas doc Std.Math.Transforms`](../std/math/transforms.md) and [`fpas doc Std.Signal`](../std/signal.md) |
+| Convert physical quantities or parse and format values with units | [`fpas doc Std.Units`](../std/units.md) and [`fpas doc Std.Units.Text`](../std/units/text.md) |
+| Rotate or transform 2D and 3D physical vectors with units | [`fpas doc Std.Units.Vectors`](../std/units/vectors.md) |
+| Compute classical physics with typed SI units | [Constants, mechanics, and gravity](../std/physics.md): `fpas doc Std.Physics.Constants`, `fpas doc Std.Physics.Mechanics`, `fpas doc Std.Physics.Gravity`; [domain physics](../std/physics/domains.md): `fpas doc Std.Physics.Thermodynamics`, `fpas doc Std.Physics.Electricity`, `fpas doc Std.Physics.Fluids`, `fpas doc Std.Physics.Optics`, `fpas doc Std.Physics.Acoustics` |
 | Parse numbers or JSON, normalize Unicode, or match a pattern | [Text units](../std/README.md) |
 | Write routines, borrow with `var`, capture values, or add contracts | [Functions](functions.md) |
 | Define types, including recursive types, or organize them in units | [Types and units](types.md) |

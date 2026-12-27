@@ -1,0 +1,227 @@
+// [Documentation](../../../../docs/pascal/std/units/vectors.md)
+
+unit Std.Units.Vectors;
+
+uses Std.Units as Units;
+uses Std.Units.Vectors.Planar as Planar;
+uses Std.Units.Vectors.Spatial as Spatial;
+
+// Dimensionless unit-length two-dimensional direction vector.
+public type Direction2 = Planar.Direction2;
+
+// Two-dimensional counterclockwise rotation with precomputed cosine and sine.
+public type Rotation2 = Planar.Rotation2;
+
+// Two-dimensional affine position stored canonically in meters.
+public type Position2 = Planar.Position2;
+
+// Two-dimensional free displacement vector stored canonically in meters.
+public type Displacement2 = Planar.Displacement2;
+
+// Two-dimensional velocity vector stored canonically in meters per second.
+public type Velocity2 = Planar.Velocity2;
+
+// Two-dimensional linear acceleration vector stored canonically in meters per second squared.
+public type Acceleration2 = Planar.Acceleration2;
+
+// Two-dimensional force vector stored canonically in newtons.
+public type Force2 = Planar.Force2;
+
+// Two-dimensional rigid frame transformation combining rotation and origin offset.
+public type FrameTransform2 = Planar.FrameTransform2;
+
+// Dimensionless unit-length three-dimensional direction vector.
+public type Direction3 = Spatial.Direction3;
+
+// Right-handed three-dimensional unit rotation stored as unit quaternion components.
+public type Rotation3 = Spatial.Rotation3;
+
+// Three-dimensional affine position stored canonically in meters.
+public type Position3 = Spatial.Position3;
+
+// Three-dimensional free displacement vector stored canonically in meters.
+public type Displacement3 = Spatial.Displacement3;
+
+// Three-dimensional velocity vector stored canonically in meters per second.
+public type Velocity3 = Spatial.Velocity3;
+
+// Three-dimensional linear acceleration vector stored canonically in meters per second squared.
+public type Acceleration3 = Spatial.Acceleration3;
+
+// Three-dimensional force vector stored canonically in newtons.
+public type Force3 = Spatial.Force3;
+
+// Three-dimensional torque vector stored canonically in newton-meters, distinct from `Units.Energy`.
+public type Torque3 = Spatial.Torque3;
+
+// Three-dimensional rigid frame transformation combining rotation and origin offset.
+public type FrameTransform3 = Spatial.FrameTransform3;
+
+// Return the 2D displacement from `Reference` to `Target` (`Target - Reference`).
+public function DisplacementBetween2(Target: Position2; Reference: Position2): Displacement2;
+begin
+  return Planar.DisplacementBetween2(Target, Reference);
+end function;
+
+// Return 2D `Point` translated by displacement `Offset`.
+public function TranslatePosition2(Point: Position2; Offset: Displacement2): Position2;
+begin
+  return Planar.TranslatePosition2(Point, Offset);
+end function;
+
+// Compute 2D velocity from displacement `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function VelocityFromDisplacement2(
+  Delta: Displacement2;
+  Elapsed: Units.Duration
+): result of (Velocity2, Units.UnitError);
+begin
+  return Planar.VelocityFromDisplacement2(Delta, Elapsed);
+end function;
+
+// Compute 2D displacement traveled at velocity `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Displacement2.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function DisplacementFromVelocity2(
+  Rate: Velocity2;
+  Elapsed: Units.Duration
+): result of (Displacement2, Units.UnitError);
+begin
+  return Planar.DisplacementFromVelocity2(Rate, Elapsed);
+end function;
+
+// Compute 2D linear acceleration from velocity change `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function AccelerationFromVelocityChange2(
+  Delta: Velocity2;
+  Elapsed: Units.Duration
+): result of (Acceleration2, Units.UnitError);
+begin
+  return Planar.AccelerationFromVelocityChange2(Delta, Elapsed);
+end function;
+
+// Compute 2D velocity change at acceleration `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Velocity2.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function VelocityChangeFromAcceleration2(
+  Rate: Acceleration2;
+  Elapsed: Units.Duration
+): result of (Velocity2, Units.UnitError);
+begin
+  return Planar.VelocityChangeFromAcceleration2(Rate, Elapsed);
+end function;
+
+// Compute 2D force from `Matter` mass and acceleration `Rate`, or return `OutOfRange` on bounds failure.
+public function ForceFromMassAndAcceleration2(
+  Matter: Units.Mass;
+  Rate: Acceleration2
+): result of (Force2, Units.UnitError);
+begin
+  return Planar.ForceFromMassAndAcceleration2(Matter, Rate);
+end function;
+
+// Compute scalar mechanical work from 2D `Applied` force and `Delta` displacement.
+// Return `Ok(Units.Energy.Zero())` on exact cancellation, or `OutOfRange` on float64 bounds failure.
+public function Work2(
+  Applied: Force2;
+  Delta: Displacement2
+): result of (Units.Energy, Units.UnitError);
+begin
+  return Planar.Work2(Applied, Delta);
+end function;
+
+// Compute out-of-plane Z torque from 2D `LeverArm` displacement and `Applied` force.
+// Return `Ok(Units.Torque.Zero())` on collinear vectors, or `OutOfRange` on float64 bounds failure.
+public function TorqueZ2(
+  LeverArm: Displacement2;
+  Applied: Force2
+): result of (Units.Torque, Units.UnitError);
+begin
+  return Planar.TorqueZ2(LeverArm, Applied);
+end function;
+
+// Return the 3D displacement from `Reference` to `Target` (`Target - Reference`).
+public function DisplacementBetween3(Target: Position3; Reference: Position3): Displacement3;
+begin
+  return Spatial.DisplacementBetween3(Target, Reference);
+end function;
+
+// Return 3D `Point` translated by displacement `Offset`.
+public function TranslatePosition3(Point: Position3; Offset: Displacement3): Position3;
+begin
+  return Spatial.TranslatePosition3(Point, Offset);
+end function;
+
+// Compute 3D velocity from displacement `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function VelocityFromDisplacement3(
+  Delta: Displacement3;
+  Elapsed: Units.Duration
+): result of (Velocity3, Units.UnitError);
+begin
+  return Spatial.VelocityFromDisplacement3(Delta, Elapsed);
+end function;
+
+// Compute 3D displacement traveled at velocity `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Displacement3.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function DisplacementFromVelocity3(
+  Rate: Velocity3;
+  Elapsed: Units.Duration
+): result of (Displacement3, Units.UnitError);
+begin
+  return Spatial.DisplacementFromVelocity3(Rate, Elapsed);
+end function;
+
+// Compute 3D linear acceleration from velocity change `Delta` over strictly positive `Elapsed` duration.
+// Return `NonPositiveDuration` if `Elapsed` is zero or negative, or `OutOfRange` on bounds failure.
+public function AccelerationFromVelocityChange3(
+  Delta: Velocity3;
+  Elapsed: Units.Duration
+): result of (Acceleration3, Units.UnitError);
+begin
+  return Spatial.AccelerationFromVelocityChange3(Delta, Elapsed);
+end function;
+
+// Compute 3D velocity change at acceleration `Rate` over nonnegative `Elapsed` duration.
+// Return `NegativeValue` if `Elapsed` is negative, `Velocity3.Zero()` when `Elapsed` is zero,
+// or `OutOfRange` on bounds failure.
+public function VelocityChangeFromAcceleration3(
+  Rate: Acceleration3;
+  Elapsed: Units.Duration
+): result of (Velocity3, Units.UnitError);
+begin
+  return Spatial.VelocityChangeFromAcceleration3(Rate, Elapsed);
+end function;
+
+// Compute 3D force from `Matter` mass and acceleration `Rate`, or return `OutOfRange` on bounds failure.
+public function ForceFromMassAndAcceleration3(
+  Matter: Units.Mass;
+  Rate: Acceleration3
+): result of (Force3, Units.UnitError);
+begin
+  return Spatial.ForceFromMassAndAcceleration3(Matter, Rate);
+end function;
+
+// Compute scalar mechanical work from 3D `Applied` force and `Delta` displacement.
+// Return `Ok(Units.Energy.Zero())` on exact cancellation, or `OutOfRange` on float64 bounds failure.
+public function Work3(
+  Applied: Force3;
+  Delta: Displacement3
+): result of (Units.Energy, Units.UnitError);
+begin
+  return Spatial.Work3(Applied, Delta);
+end function;
+
+// Compute right-handed 3D torque from `LeverArm` displacement and `Applied` force.
+// Return `Ok(Torque3.Zero())` on exact cancellation, or `OutOfRange` on float64 bounds failure.
+public function Torque3FromLeverAndForce(
+  LeverArm: Displacement3;
+  Applied: Force3
+): result of (Torque3, Units.UnitError);
+begin
+  return Spatial.Torque3FromLeverAndForce(LeverArm, Applied);
+end function;
+
+end unit;
+

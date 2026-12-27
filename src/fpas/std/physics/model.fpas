@@ -1,0 +1,80 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Std.Physics.Model;
+
+uses Std.Math as Math;
+uses Std.Units as Units;
+
+// Recoverable domain, singularity, and range errors shared across Std.Physics units.
+public type PhysicsError = error
+  // Division by a zero physical quantity (such as zero resistance, frequency, focal length, or area).
+  ZeroDivisor;
+  // Two gravitating point masses coincided at zero separation.
+  SingularSeparation;
+  // A strictly positive physical parameter received zero or a negative value.
+  NonPositiveValue;
+  // A nonnegative physical parameter received a negative value.
+  NegativeValue;
+  // A rate or motion calculation received a nonpositive or negative elapsed duration where prohibited.
+  NonPositiveDuration;
+  // An array input (such as a resistor network) was empty.
+  EmptyInput;
+  // Input fell outside the stated model validity domain (such as supersonic Doppler source or angle outside [0, pi/2]).
+  OutOfDomain(Detail: string);
+  // Intermediate or output value exceeded representable float64 bounds.
+  OutOfRange;
+end error;
+
+// Map a Std.Units error Cause onto the corresponding PhysicsError variant.
+public function MapUnitError(Cause: Units.UnitError): PhysicsError;
+begin
+  return case Cause of
+    when Units.UnitError.OutOfRange: PhysicsError.OutOfRange;
+    when Units.UnitError.NegativeValue: PhysicsError.NegativeValue;
+    when Units.UnitError.BelowAbsoluteZero: PhysicsError.OutOfDomain('below absolute zero');
+    when Units.UnitError.ZeroDivisor: PhysicsError.ZeroDivisor;
+    when Units.UnitError.NonPositiveDuration: PhysicsError.NonPositiveDuration;
+  end case;
+end function;
+
+// Validate that a float64 Candidate is finite and canonicalize negative zero to 0.0.
+// Return OutOfRange when Candidate is NaN or infinite.
+public function CheckedFloat64(Candidate: float64): result of (float64, PhysicsError);
+begin
+  if not ((Candidate >= -Math.MaxFinite) and (Candidate <= Math.MaxFinite)) then
+    return Error(PhysicsError.OutOfRange);
+  end if;
+
+  if Candidate = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  return Ok(Candidate);
+end function;
+
+// Canonicalize zero, negative zero, and negative values to positive 0.0.
+public function NormalizeNonnegative(Value: float64): float64;
+begin
+  return if Value <= 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
+// Compute the Euclidean norm sqrt(X^2 + Y^2 + Z^2) using max-component scaling to avoid overflow.
+public function Norm3(X: float64; Y: float64; Z: float64): float64;
+begin
+  const Scale: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+  if Scale = 0.0 then
+    return 0.0;
+  end if;
+
+  const SX: float64 := X / Scale;
+  const SY: float64 := Y / Scale;
+  const SZ: float64 := Z / Scale;
+  return Scale * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+end function;
+
+end unit;
+

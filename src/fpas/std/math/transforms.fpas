@@ -1,0 +1,166 @@
+// [Documentation](../../../../docs/pascal/std/math/transforms.md#source)
+
+unit Std.Math.Transforms;
+
+uses Std.Math.Complex as Complex;
+uses Std.Math.Transforms.Fft as Fft;
+uses Std.Math.Transforms.Model as Model;
+
+// Recoverable input, shape, and range errors for discrete transforms.
+public type TransformError = Model.TransformError;
+
+// Discrete Fourier transform direction and normalization convention.
+public type Direction = Model.Direction;
+
+// Contiguous split-component complex sequence buffer for zero-boxing in-place transforms.
+public type ComplexBuffer = Model.ComplexBuffer;
+
+// Precomputed radix-2 Cooley-Tukey FFT plan for a fixed positive power-of-two length.
+public type FftPlan = Fft.FftPlan;
+
+// Return true when Length is a positive integer power of two.
+public function IsPowerOfTwo(Length: int64): boolean;
+begin
+  return Model.IsPowerOfTwo(Length);
+end function;
+
+// Return the normalized signed frequency ratio in [-0.5, 0.5] for Bin of a transform of Length.
+public function BinFrequencyRatio(Bin: int64; Length: int64): result of (float64, TransformError);
+begin
+  return Model.BinFrequencyRatio(Bin, Length);
+end function;
+
+// Return true when Length is positive and even and Bin is the Nyquist bin (Length div 2).
+public function IsNyquistBin(Bin: int64; Length: int64): boolean;
+begin
+  return Model.IsNyquistBin(Bin, Length);
+end function;
+
+// Return true when Bin corresponds to a negative frequency in a DFT of Length.
+public function IsNegativeBin(Bin: int64; Length: int64): boolean;
+begin
+  return Model.IsNegativeBin(Bin, Length);
+end function;
+
+// Return the time-domain signal energy sum(r^2 + i^2) of non-empty Data.
+public function EnergyTime(Data: ComplexBuffer): result of (float64, TransformError);
+ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+  or (Energy.Unwrap() >= 0.0);
+begin
+  return Model.EnergyTime(Data);
+end function;
+
+// Return the frequency-domain signal energy (1 / N) * sum(r^2 + i^2), the Parseval partner of EnergyTime.
+public function EnergyFrequency(Spectrum: ComplexBuffer): result of (float64, TransformError);
+ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+  or (Energy.Unwrap() >= 0.0);
+begin
+  return Model.EnergyFrequency(Spectrum);
+end function;
+
+// Compute the exact direct discrete Fourier transform of Input into a distinct pre-allocated Output buffer.
+public function DirectComplex(
+  Input: ComplexBuffer;
+  Dir: Direction;
+  var Output: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.DirectComplex(Input, Dir, var Output);
+end function;
+
+// Compute the exact direct discrete Fourier transform of Data in place using a pre-allocated Scratch buffer.
+public function DirectComplexInPlace(
+  Dir: Direction;
+  var Data: ComplexBuffer;
+  var Scratch: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.DirectComplexInPlace(Dir, var Data, var Scratch);
+end function;
+
+// Compute the exact forward direct DFT of real Input samples into a pre-allocated Output buffer.
+public function DirectReal(
+  Input: array of float64;
+  var Output: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.DirectReal(Input, var Output);
+end function;
+
+// Allocate a result buffer and compute the exact direct DFT of Input.
+public function DirectComplexAlloc(
+  Input: ComplexBuffer;
+  Dir: Direction
+): result of (ComplexBuffer, TransformError);
+begin
+  return Fft.DirectComplexAlloc(Input, Dir);
+end function;
+
+// Allocate a result buffer and compute the exact forward direct DFT of real Input samples.
+public function DirectRealAlloc(Input: array of float64): result of (ComplexBuffer, TransformError);
+begin
+  return Fft.DirectRealAlloc(Input);
+end function;
+
+// Execute a radix-2 FFT in place on Data using Plan with zero heap allocations.
+public function ExecuteInPlace(
+  Plan: FftPlan;
+  Dir: Direction;
+  var Data: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.ExecuteInPlace(Plan, Dir, var Data);
+end function;
+
+// Execute a radix-2 FFT from Input into a distinct pre-allocated Output buffer with zero heap allocations.
+public function Execute(
+  Plan: FftPlan;
+  Dir: Direction;
+  Input: ComplexBuffer;
+  var Output: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.Execute(Plan, Dir, Input, var Output);
+end function;
+
+// Execute a forward radix-2 FFT on real Input samples into a pre-allocated Output buffer with zero heap allocations.
+public function ExecuteReal(
+  Plan: FftPlan;
+  Input: array of float64;
+  var Output: ComplexBuffer
+): result of (boolean, TransformError);
+begin
+  return Fft.ExecuteReal(Plan, Input, var Output);
+end function;
+
+// Allocate a result buffer and execute a radix-2 FFT of Input using Plan.
+public function ExecuteAlloc(
+  Plan: FftPlan;
+  Dir: Direction;
+  Input: ComplexBuffer
+): result of (ComplexBuffer, TransformError);
+begin
+  return Fft.ExecuteAlloc(Plan, Dir, Input);
+end function;
+
+// Allocate a result buffer and execute a forward radix-2 FFT of real Input samples using Plan.
+public function ExecuteRealAlloc(
+  Plan: FftPlan;
+  Input: array of float64
+): result of (ComplexBuffer, TransformError);
+begin
+  return Fft.ExecuteRealAlloc(Plan, Input);
+end function;
+
+// Execute a radix-2 FFT on an array of Complex.Value elements and return the transformed values.
+public function FftValues(
+  Plan: FftPlan;
+  Dir: Direction;
+  Values: array of Complex.Value
+): result of (array of Complex.Value, TransformError);
+begin
+  return Fft.FftValues(Plan, Dir, Values);
+end function;
+
+end unit;
+

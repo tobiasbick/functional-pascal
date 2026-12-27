@@ -1,0 +1,302 @@
+// [Documentation](../../../../../docs/pascal/std/math/transforms.md#source)
+
+unit Std.Math.Transforms.Model;
+
+uses Std.Math as Math;
+uses Std.Math.Complex as Complex;
+
+// Maximum number of complex elements allowed in one ComplexBuffer (2^28 elements = 4 GiB total).
+const MaxBufferLength: int64 := 268435456;
+
+// Recoverable input, shape, and range errors for discrete transforms.
+public type TransformError = error
+  // Input buffer or requested transform length was zero.
+  EmptyInput;
+  // Radix-2 FFT length was negative or not a positive power of two.
+  NonPowerOfTwo(Length: int64);
+  // Provided buffer length did not match the expected transform length.
+  LengthMismatch(Expected: int64; Actual: int64);
+  // Requested frequency bin index fell outside 0 .. Length - 1.
+  InvalidBin(Bin: int64; Length: int64);
+  // Requested length was negative or exceeded limits, or input contained non-finite values.
+  OutOfRange;
+end error;
+
+// Discrete Fourier transform direction and normalization convention.
+public type Direction = enum
+  // Forward transform using phase exp(-i * 2 * pi * k * n / N) with unit scaling.
+  Forward;
+  // Inverse transform using phase exp(+i * 2 * pi * k * n / N) scaled by 1 / N.
+  Inverse;
+end enum;
+
+// Return true when Length is a positive integer power of two.
+public function IsPowerOfTwo(Length: int64): boolean;
+begin
+  if Length <= 0 then
+    return false;
+  end if;
+
+  return (Length and (Length - 1)) = 0;
+end function;
+
+// Return true when Value is a finite IEEE-754 float64 (neither NaN nor infinity).
+public function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+end function;
+
+function CheckAllFinite(Values: array of float64): boolean;
+begin
+  for I: int64 := 0 to Values.Length() - 1 do
+    if not IsFiniteFloat64(Values[I]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Contiguous split-component complex sequence buffer for zero-boxing in-place transforms.
+public type ComplexBuffer = record
+  // Real component array matching Imaginary in length.
+  public Real: array of float64;
+  // Imaginary component array matching Real in length.
+  public Imaginary: array of float64;
+
+  // Allocate a zero-filled ComplexBuffer of positive Length.
+  // Return EmptyInput for zero, or OutOfRange for negative or oversized Length.
+  public static function Zero(Length: int64): result of (ComplexBuffer, TransformError);
+  begin
+    if Length = 0 then
+      return Error(TransformError.EmptyInput);
+    end if;
+
+    if (Length < 0) or (Length > MaxBufferLength) then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    return Ok(
+      ComplexBuffer(
+        Real := array.CreateFilled(Length, 0.0),
+        Imaginary := array.CreateFilled(Length, 0.0)
+      )
+    );
+  end function;
+
+  // Construct a ComplexBuffer from matching non-empty finite Real and Imaginary arrays.
+  public static function FromArrays(
+    Real: array of float64;
+    Imaginary: array of float64
+  ): result of (ComplexBuffer, TransformError);
+  begin
+    if Real.Length() <> Imaginary.Length() then
+      return Error(TransformError.LengthMismatch(Real.Length(), Imaginary.Length()));
+    end if;
+
+    if Real.Length() = 0 then
+      return Error(TransformError.EmptyInput);
+    end if;
+
+    if Real.Length() > MaxBufferLength then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    if not CheckAllFinite(Real) or not CheckAllFinite(Imaginary) then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    return Ok(ComplexBuffer(Real := Real, Imaginary := Imaginary));
+  end function;
+
+  // Construct a ComplexBuffer from non-empty finite real Samples with a zero imaginary array.
+  public static function FromReal(
+    Samples: array of float64
+  ): result of (ComplexBuffer, TransformError);
+  begin
+    if Samples.Length() = 0 then
+      return Error(TransformError.EmptyInput);
+    end if;
+
+    if Samples.Length() > MaxBufferLength then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    if not CheckAllFinite(Samples) then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    return Ok(
+      ComplexBuffer(Real := Samples, Imaginary := array.CreateFilled(Samples.Length(), 0.0))
+    );
+  end function;
+
+  // Construct a ComplexBuffer from a non-empty array of finite Complex.Value elements.
+  public static function FromValues(
+    Values: array of Complex.Value
+  ): result of (ComplexBuffer, TransformError);
+  begin
+    const Count: int64 := Values.Length();
+    if Count = 0 then
+      return Error(TransformError.EmptyInput);
+    end if;
+
+    if Count > MaxBufferLength then
+      return Error(TransformError.OutOfRange);
+    end if;
+
+    var RealPart: array of float64 := array.CreateFilled(Count, 0.0);
+    var ImagPart: array of float64 := array.CreateFilled(Count, 0.0);
+    for I: int64 := 0 to Count - 1 do
+      const Item: Complex.Value := Values[I];
+      if not IsFiniteFloat64(Item.Real) or not IsFiniteFloat64(Item.Imaginary) then
+        return Error(TransformError.OutOfRange);
+      end if;
+
+      RealPart[I] := Item.Real;
+      ImagPart[I] := Item.Imaginary;
+    end for;
+
+    return Ok(ComplexBuffer(Real := RealPart, Imaginary := ImagPart));
+  end function;
+
+  // Return the length of Self based on its Real component array.
+  public function Length(Self: ComplexBuffer): int64;
+  ensures (Size: int64): Size >= 0;
+  begin
+    return Self.Real.Length();
+  end function;
+
+  // Return true when Self is non-empty and its Real and Imaginary arrays have equal length.
+  public function IsValid(Self: ComplexBuffer): boolean;
+  begin
+    return (Self.Real.Length() > 0) and (Self.Real.Length() = Self.Imaginary.Length());
+  end function;
+
+  // Return the complex element at zero-based Index.
+  public function Get(Self: ComplexBuffer; Index: int64): Complex.Value;
+  requires (Index >= 0) and (Index < Self.Real.Length())
+    and (Self.Real.Length() = Self.Imaginary.Length());
+  begin
+    return Complex.Create(Self.Real[Index], Self.Imaginary[Index]);
+  end function;
+
+  // Replace the complex element at zero-based Index in Target with Item.
+  // Declared static because FPAS forbids var Self on instance methods.
+  public static procedure Set(var Target: ComplexBuffer; Index: int64; Item: Complex.Value);
+  requires (Index >= 0) and (Index < Target.Real.Length())
+    and (Target.Real.Length() = Target.Imaginary.Length());
+  begin
+    Target.Real[Index] := Item.Real;
+    Target.Imaginary[Index] := Item.Imaginary;
+  end procedure;
+
+  // Zero both component arrays of Target in place without heap allocation.
+  // Declared static because FPAS forbids var Self on instance methods.
+  public static procedure Clear(var Target: ComplexBuffer);
+  requires Target.Real.Length() = Target.Imaginary.Length();
+  begin
+    for I: int64 := 0 to Target.Real.Length() - 1 do
+      Target.Real[I] := 0.0;
+      Target.Imaginary[I] := 0.0;
+    end for;
+  end procedure;
+
+  // Return a snapshot array of Complex.Value elements copied from Self.
+  public function ToValues(Self: ComplexBuffer): array of Complex.Value;
+  requires Self.Real.Length() = Self.Imaginary.Length();
+  ensures (Values: array of Complex.Value): Values.Length() = Self.Real.Length();
+  begin
+    const Count: int64 := Self.Real.Length();
+    if Count = 0 then
+      return [];
+    end if;
+
+    var Result: array of Complex.Value := array.CreateFilled(Count, Complex.Create(0.0, 0.0));
+    for I: int64 := 0 to Count - 1 do
+      Result[I] := Complex.Create(Self.Real[I], Self.Imaginary[I]);
+    end for;
+
+    return Result;
+  end function;
+end record;
+
+// Return the normalized signed frequency ratio in [-0.5, 0.5] for Bin of a transform of Length.
+// Uses standard DFT order: 0 is DC, positive bins precede Nyquist (0.5 for even Length), then negative bins.
+public function BinFrequencyRatio(Bin: int64; Length: int64): result of (float64, TransformError);
+begin
+  if Length = 0 then
+    return Error(TransformError.EmptyInput);
+  end if;
+
+  if Length < 0 then
+    return Error(TransformError.OutOfRange);
+  end if;
+
+  if (Bin < 0) or (Bin >= Length) then
+    return Error(TransformError.InvalidBin(Bin, Length));
+  end if;
+
+  if Bin = 0 then
+    return Ok(0.0);
+  end if;
+
+  const Half: int64 := Length div 2;
+  if ((Length mod 2) = 0) and (Bin = Half) then
+    return Ok(0.5);
+  end if;
+
+  if Bin <= Half then
+    return Ok((cast Bin as float64) / (cast Length as float64));
+  end if;
+
+  return Ok((cast (Bin - Length) as float64) / (cast Length as float64));
+end function;
+
+// Return true when Length is positive and even and Bin is the Nyquist bin (Length div 2).
+public function IsNyquistBin(Bin: int64; Length: int64): boolean;
+begin
+  return (Length > 0) and ((Length mod 2) = 0) and (Bin = (Length div 2));
+end function;
+
+// Return true when Bin corresponds to a negative frequency in a DFT of Length.
+public function IsNegativeBin(Bin: int64; Length: int64): boolean;
+begin
+  return (Length > 1) and (Bin > (Length div 2)) and (Bin < Length);
+end function;
+
+// Return the time-domain signal energy sum(r^2 + i^2) of non-empty Data.
+public function EnergyTime(Data: ComplexBuffer): result of (float64, TransformError);
+ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+  or (Energy.Unwrap() >= 0.0);
+begin
+  if Data.Real.Length() <> Data.Imaginary.Length() then
+    return Error(TransformError.LengthMismatch(Data.Real.Length(), Data.Imaginary.Length()));
+  end if;
+
+  const Count: int64 := Data.Real.Length();
+  if Count = 0 then
+    return Error(TransformError.EmptyInput);
+  end if;
+
+  var Total: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const R: float64 := Data.Real[I];
+    const Im: float64 := Data.Imaginary[I];
+    Total := Total + R * R + Im * Im;
+  end for;
+
+  return Ok(Total);
+end function;
+
+// Return the frequency-domain signal energy (1 / N) * sum(r^2 + i^2), the Parseval partner of EnergyTime.
+public function EnergyFrequency(Spectrum: ComplexBuffer): result of (float64, TransformError);
+ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+  or (Energy.Unwrap() >= 0.0);
+begin
+  const Total: float64 := try EnergyTime(Spectrum);
+  return Ok(Total / (cast Spectrum.Real.Length() as float64));
+end function;
+
+end unit;
+

@@ -356,6 +356,283 @@ begin
   Console.WriteLn($"{Dst[0]}");
 end procedure;
 
+function CheckDualSpillQuaternion64(N: int64): float64;
+begin
+  // 1. Exact cyclic rotation with unit quaternion q = (0.5, 0.5, 0.5, 0.5):
+  //    (vx, vy, vz) -> (vz, vx, vy) with zero rounding error on dyadic inputs.
+  const VelX: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 17 - 8) as float64 * 0.25 + 0.125;
+    end function
+  );
+  const VelY: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 13 - 6) as float64 * 0.5 - 0.25;
+    end function
+  );
+  const VelZ: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 11 - 5) as float64 * 0.125 + 0.75;
+    end function
+  );
+  var TmpX: array of float64 := array.CreateFilled(N, 0.0);
+  var TmpY: array of float64 := array.CreateFilled(N, 0.0);
+  var TmpZ: array of float64 := array.CreateFilled(N, 0.0);
+  var OutVelX: array of float64 := array.CreateFilled(N, 0.0);
+  var OutVelY: array of float64 := array.CreateFilled(N, 0.0);
+  var OutVelZ: array of float64 := array.CreateFilled(N, 0.0);
+
+  const Cw: float64 := 0.5;
+  const Cx: float64 := 0.5;
+  const Cy: float64 := 0.5;
+  const Cz: float64 := 0.5;
+  for I: int64 := 0 to N - 1 do
+    TmpX[I] := 2.0 * (Cy * VelZ[I] - Cz * VelY[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpY[I] := 2.0 * (Cz * VelX[I] - Cx * VelZ[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpZ[I] := 2.0 * (Cx * VelY[I] - Cy * VelX[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelX[I] := VelX[I] + (TmpX[I] * Cw + (Cy * TmpZ[I] - Cz * TmpY[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelY[I] := VelY[I] + (TmpY[I] * Cw + (Cz * TmpX[I] - Cx * TmpZ[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelZ[I] := VelZ[I] + (TmpZ[I] * Cw + (Cx * TmpY[I] - Cy * TmpX[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    if (OutVelX[I] <> VelZ[I]) or (OutVelY[I] <> VelX[I]) or (OutVelZ[I] <> VelY[I]) then
+      panic('Dual-spill cyclic quaternion rotation disagreed with exact analytical result');
+    end if;
+  end for;
+
+  // 2. General unit quaternion with four distinct components: (1, 4, 8, 12) / 15.
+  const Qw: float64 := 1.0 / 15.0;
+  const Qx: float64 := 4.0 / 15.0;
+  const Qy: float64 := 8.0 / 15.0;
+  const Qz: float64 := 12.0 / 15.0;
+  for I: int64 := 0 to N - 1 do
+    TmpX[I] := 2.0 * (Qy * VelZ[I] - Qz * VelY[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpY[I] := 2.0 * (Qz * VelX[I] - Qx * VelZ[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpZ[I] := 2.0 * (Qx * VelY[I] - Qy * VelX[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelX[I] := VelX[I] + (TmpX[I] * Qw + (Qy * TmpZ[I] - Qz * TmpY[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelY[I] := VelY[I] + (TmpY[I] * Qw + (Qz * TmpX[I] - Qx * TmpZ[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelZ[I] := VelZ[I] + (TmpZ[I] * Qw + (Qx * TmpY[I] - Qy * TmpX[I]));
+  end for;
+
+  // Verify against the exact 3x3 rotation matrix R(q) * v.
+  const R00: float64 := 1.0 - 2.0 * (Qy * Qy + Qz * Qz);
+  const R01: float64 := 2.0 * (Qx * Qy - Qz * Qw);
+  const R02: float64 := 2.0 * (Qx * Qz + Qy * Qw);
+  const R10: float64 := 2.0 * (Qx * Qy + Qz * Qw);
+  const R11: float64 := 1.0 - 2.0 * (Qx * Qx + Qz * Qz);
+  const R12: float64 := 2.0 * (Qy * Qz - Qx * Qw);
+  const R20: float64 := 2.0 * (Qx * Qz - Qy * Qw);
+  const R21: float64 := 2.0 * (Qy * Qz + Qx * Qw);
+  const R22: float64 := 1.0 - 2.0 * (Qx * Qx + Qy * Qy);
+  var Sum: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const ExpX: float64 := R00 * VelX[I] + R01 * VelY[I] + R02 * VelZ[I];
+    const ExpY: float64 := R10 * VelX[I] + R11 * VelY[I] + R12 * VelZ[I];
+    const ExpZ: float64 := R20 * VelX[I] + R21 * VelY[I] + R22 * VelZ[I];
+    if (Math.Abs(OutVelX[I] - ExpX) > 1.0e-12) or (Math.Abs(OutVelY[I] - ExpY) > 1.0e-12)
+      or (Math.Abs(OutVelZ[I] - ExpZ) > 1.0e-12)
+    then
+      panic('Dual-spill quaternion rotation disagreed with analytical rotation matrix');
+    end if;
+
+    Sum := Sum + (OutVelX[I] * 1.25 + OutVelY[I] * 0.75 - OutVelZ[I] * 0.5) *
+      cast (I + 1) as float64;
+  end for;
+
+  return Sum;
+end function;
+
+function CheckDualSpillQuaternion32(N: int64): float64;
+begin
+  const VelX: array of float32 := array.Generate(
+    N, function(I: int64): float32 begin
+      return cast (cast (I mod 17 - 8) as float64 * 0.25 + 0.125) as float32;
+    end function
+  );
+  const VelY: array of float32 := array.Generate(
+    N, function(I: int64): float32 begin
+      return cast (cast (I mod 13 - 6) as float64 * 0.5 - 0.25) as float32;
+    end function
+  );
+  const VelZ: array of float32 := array.Generate(
+    N, function(I: int64): float32 begin
+      return cast (cast (I mod 11 - 5) as float64 * 0.125 + 0.75) as float32;
+    end function
+  );
+  var TmpX: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var TmpY: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var TmpZ: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var OutVelX: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var OutVelY: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  var OutVelZ: array of float32 := array.CreateFilled(N, cast 0.0 as float32);
+  const Qw: float32 := cast 0.5 as float32;
+  const Qx: float32 := cast 0.5 as float32;
+  const Qy: float32 := cast 0.5 as float32;
+  const Qz: float32 := cast 0.5 as float32;
+  const Two: float32 := cast 2.0 as float32;
+  for I: int64 := 0 to N - 1 do
+    TmpX[I] := Two * (Qy * VelZ[I] - Qz * VelY[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpY[I] := Two * (Qz * VelX[I] - Qx * VelZ[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    TmpZ[I] := Two * (Qx * VelY[I] - Qy * VelX[I]);
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelX[I] := VelX[I] + (TmpX[I] * Qw + (Qy * TmpZ[I] - Qz * TmpY[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelY[I] := VelY[I] + (TmpY[I] * Qw + (Qz * TmpX[I] - Qx * TmpZ[I]));
+  end for;
+
+  for I: int64 := 0 to N - 1 do
+    OutVelZ[I] := VelZ[I] + (TmpZ[I] * Qw + (Qx * TmpY[I] - Qy * TmpX[I]));
+  end for;
+
+  var Sum: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    if (OutVelX[I] <> VelZ[I]) or (OutVelY[I] <> VelX[I]) or (OutVelZ[I] <> VelY[I]) then
+      panic('Dual-spill float32 quaternion rotation disagreed with exact analytical result');
+    end if;
+
+    Sum := Sum + (cast OutVelX[I] as float64 + cast OutVelY[I] as float64 +
+      cast OutVelZ[I] as float64) * cast (I + 1) as float64;
+  end for;
+
+  return Sum;
+end function;
+
+function CheckDualSpillNonCommutative(N: int64): float64;
+begin
+  const A: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 19 - 9) as float64 * 0.5 + 1.25;
+    end function
+  );
+  const B: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 13 - 6) as float64 * 0.25 - 0.75;
+    end function
+  );
+  const C: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 11 - 5) as float64 * 0.75 + 2.5;
+    end function
+  );
+  const D: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return cast (I mod 7 - 3) as float64 * 0.125 - 1.5;
+    end function
+  );
+  const S1: float64 := 1.25;
+  const S2: float64 := 0.75;
+  const S3: float64 := 2.5;
+  const S4: float64 := 1.5;
+
+  // Triggers dual-spill Sub/Mul (both operands spilled) and SSE2 asymmetric spill Sub
+  // (Left in register, Right spilled, Result spilled) inside one vectorized loop.
+  var OutSub: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    OutSub[I] := (A[I] * S1 - B[I] * S2) - ((C[I] - S3) - (D[I] * S4)) - (D[I] * S1 - C[I] * S2);
+  end for;
+
+  // Triggers dual-spill Abs, Neg, and Sub when 2 broadcasts occupy XMM0/XMM1 so masks spill.
+  var OutUnary: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    OutUnary[I] := (A[I] * S1 + B[I] * S2) + (Math.Abs(C[I] - D[I]) - (-D[I]) - C[I]);
+  end for;
+
+  // Non-commutative division loop with nested differences (non-zero denominator).
+  var OutDiv: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    OutDiv[I] := ((A[I] - B[I]) - (C[I] - D[I])) / ((C[I] + 10.0) - (D[I] * 0.5));
+  end for;
+
+  // Verify each element against scalar analytical evaluation.
+  var Sum: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const Av: float64 := A[I];
+    const Bv: float64 := B[I];
+    const Cv: float64 := C[I];
+    const Dv: float64 := D[I];
+    const ExpSub: float64 := (Av * S1 - Bv * S2) - ((Cv - S3) - (Dv * S4)) - (Dv * S1 - Cv * S2);
+    const ExpUnary: float64 := (Av * S1 + Bv * S2) + (Math.Abs(Cv - Dv) - (-Dv) - Cv);
+    const ExpDiv: float64 := ((Av - Bv) - (Cv - Dv)) / ((Cv + 10.0) - (Dv * 0.5));
+    if (Math.Abs(OutSub[I] - ExpSub) > 1.0e-12) or (Math.Abs(OutUnary[I] - ExpUnary) > 1.0e-12)
+      or (Math.Abs(OutDiv[I] - ExpDiv) > 1.0e-12)
+    then
+      panic('Dual-spill non-commutative expression disagreed with analytical value');
+    end if;
+
+    Sum := Sum + (OutSub[I] + OutUnary[I] + OutDiv[I]) * cast (I + 1) as float64;
+  end for;
+
+  return Sum;
+end function;
+
+procedure FailDualSpillQuaternion(Lane: int64);
+begin
+  const N: int64 := 16;
+  const Huge: float64 := 1.0e308;
+  const VelX: array of float64 := array.CreateFilled(N, 1.0);
+  const TmpX: array of float64 := array.CreateFilled(N, 2.0);
+  const TmpY: array of float64 := array.Generate(
+    N, function(I: int64): float64 begin
+      return if I = Lane then
+        Huge
+      else
+        0.5
+      end if;
+    end function
+  );
+  const TmpZ: array of float64 := array.CreateFilled(N, 0.25);
+  var OutVelX: array of float64 := array.CreateFilled(N, 0.0);
+  const Qw: float64 := 0.5;
+  const Qy: float64 := 0.5;
+  const Qz: float64 := 2.0;
+  for I: int64 := 0 to N - 1 do
+    OutVelX[I] := VelX[I] + (TmpX[I] * Qw + (Qy * TmpZ[I] - Qz * TmpY[I]));
+  end for;
+
+  Console.WriteLn($"{OutVelX[0]}");
+end procedure;
+
 procedure FailOutOfBounds();
 begin
   var Dst: array of float64 := array.CreateFilled(16, 1.0);
@@ -391,6 +668,22 @@ begin
       FailFloat32Add(7);
     elsif Mode = 'f32-9' then
       FailFloat32Add(9);
+    elsif Mode = 'dual-spill-2' then
+      FailDualSpillQuaternion(2);
+    elsif Mode = 'dual-spill-5' then
+      FailDualSpillQuaternion(5);
+    elsif Mode = 'dual-spill' then
+      const DualLengths: array of int64 := [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 65];
+      var Quat64: float64 := 0.0;
+      var Quat32: float64 := 0.0;
+      var NonComm: float64 := 0.0;
+      for N: int64 in DualLengths do
+        Quat64 := Quat64 + CheckDualSpillQuaternion64(N);
+        Quat32 := Quat32 + CheckDualSpillQuaternion32(N);
+        NonComm := NonComm + CheckDualSpillNonCommutative(N);
+      end for;
+
+      Console.WriteLn($"dual-spill q64={Quat64} q32={Quat32} noncomm={NonComm}");
     elsif Mode = 'oob' then
       FailOutOfBounds();
     else
@@ -405,16 +698,21 @@ begin
   var Total32: float64 := 0.0;
   var TotalWhile: float64 := 0.0;
   var TotalMix: float64 := 0.0;
+  var TotalDual: float64 := 0.0;
   for N: int64 in Lengths do
     Total64 := Total64 + CheckSaxpy64(N);
     Total32 := Total32 + CheckSaxpy32(N);
     TotalWhile := TotalWhile + CheckWhileLoop(N);
     TotalMix := TotalMix + CheckWideningMix(N);
+    TotalDual := TotalDual + CheckDualSpillQuaternion64(N) + CheckDualSpillQuaternion32(N) +
+      CheckDualSpillNonCommutative(N);
   end for;
 
   CheckSignedZerosAndSubnormals();
   CheckMemoryEdgeCases();
-  Console.WriteLn($"ok f64={Total64} f32={Total32} while={TotalWhile} mix={TotalMix}");
+  Console.WriteLn(
+    $"ok f64={Total64} f32={Total32} while={TotalWhile} mix={TotalMix} dual={TotalDual}"
+  );
 end;
 
 end program;

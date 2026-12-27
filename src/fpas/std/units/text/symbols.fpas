@@ -1,0 +1,850 @@
+// [Documentation](../../../../../docs/pascal/std/units/text.md#source)
+
+unit Std.Units.Text.Symbols;
+
+uses Std.Text.Parse.Input as Input;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Units as Units;
+
+// Reasons for rejecting textual physical quantity input.
+public type UnitParseError = error
+  // Invalid numeric syntax at the zero-based byte Offset.
+  MalformedNumber(Offset: int64; Message: string);
+  // An unrecognized or malformed unit Symbol at the zero-based byte Offset.
+  UnknownUnit(Offset: int64; Symbol: string);
+  // A recognized unit Symbol for Actual quantity when Expected quantity was requested.
+  IncompatibleQuantity(Offset: int64; Symbol: string; Expected: string; Actual: string);
+  // An ambiguous unit name Symbol at the zero-based byte Offset.
+  AmbiguousUnit(Offset: int64; Symbol: string);
+  // A parsed quantity value outside the valid or representable range at Offset.
+  OutOfRange(Offset: int64);
+end error;
+
+// Split numeric and unit tokens extracted from `<number> <symbol>` input text.
+public type SplitTokens = record
+  // Raw numeric prefix text before the separating space.
+  public NumberText: string;
+  // Parsed decimal spelling produced by Std.Text.Parse.Input.Real.
+  public Scanned: Input.Spelling;
+  // Unit symbol substring after the separating space.
+  public SymbolText: string;
+  // Zero-based byte offset of SymbolText within the original input string.
+  public UnitOffset: int64;
+end record;
+
+function HasForbiddenWhitespace(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  for Byte: uint8 in Bytes do
+    if (Byte = 32) or (Byte = 9) or (Byte = 10) or (Byte = 13) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function IsAmbiguousSymbol(Symbol: string): boolean;
+begin
+  return case Symbol of
+    when 'ton': true;
+    when 'pound': true;
+    when 'oz': true;
+    when 'ounce': true;
+    when 'gal': true;
+    when 'gallon': true;
+    when 'mile': true;
+    when 'yr': true;
+    when 'year': true;
+    when 'mo': true;
+    when 'month': true;
+    when 'cal': true;
+    when 'calorie': true;
+    when 'btu': true;
+    when 'BTU': true;
+    when 'hp': true;
+    when 'horsepower': true;
+    else false;
+  end case;
+end function;
+
+// Split Text on the first ASCII space into numeric prefix and unit symbol, validating the number,
+// checking forbidden whitespace, and rejecting ambiguous unit names.
+public function SplitAndCheckNumber(Text: string): result of (SplitTokens, UnitParseError);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const ByteLength: int64 := Bytes.Length();
+  if ByteLength = 0 then
+    return Error(UnitParseError.MalformedNumber(0, 'Expected a decimal digit'));
+  end if;
+
+  var SpaceAt: int64 := -1;
+  for Index: int64 := 0 to ByteLength - 1 do
+    if Bytes[Index] = 32 then
+      SpaceAt := Index;
+      break;
+    end if;
+  end for;
+
+  if SpaceAt = 0 then
+    return Error(UnitParseError.MalformedNumber(0, 'Unexpected leading space before number'));
+  end if;
+
+  if SpaceAt < 0 then
+    case Input.Real(Text) of
+      when Ok(_):
+        return Error(
+          UnitParseError.MalformedNumber(
+            ByteLength,
+            'Expected one separating space and a unit symbol'
+          )
+        );
+      when Error(Input.ParseError.Invalid(const Offset: int64, const Message: string)):
+        return Error(UnitParseError.MalformedNumber(Offset, Message));
+      when Error(Input.ParseError.Limit):
+        return Error(UnitParseError.MalformedNumber(0, 'Number exceeds maximum digit limit'));
+      when Error(Input.ParseError.Range):
+        return Error(UnitParseError.OutOfRange(0));
+    end case;
+  end if;
+
+  const UnitOffset: int64 := SpaceAt + 1;
+  const NumberText: string := Utf8.DecodeSlice(Bytes, 0, SpaceAt).Unwrap();
+  const SymbolText: string := Utf8.DecodeSlice(
+    Bytes,
+    UnitOffset,
+    ByteLength - UnitOffset
+  ).Unwrap();
+
+  var Scanned: Input.Spelling := Input.Spelling(Digits := [], Exponent := 0, Negative := false);
+  case Input.Real(NumberText) of
+    when Ok(const Parsed: Input.Spelling):
+      Scanned := Parsed;
+    when Error(Input.ParseError.Invalid(const Offset: int64, const Message: string)):
+      return Error(UnitParseError.MalformedNumber(Offset, Message));
+    when Error(Input.ParseError.Limit):
+      return Error(UnitParseError.MalformedNumber(0, 'Number exceeds maximum digit limit'));
+    when Error(Input.ParseError.Range):
+      return Error(UnitParseError.OutOfRange(0));
+  end case;
+
+  if (SymbolText = '') or HasForbiddenWhitespace(SymbolText) then
+    return Error(UnitParseError.UnknownUnit(UnitOffset, SymbolText));
+  end if;
+
+  if IsAmbiguousSymbol(SymbolText) then
+    return Error(UnitParseError.AmbiguousUnit(UnitOffset, SymbolText));
+  end if;
+
+  return Ok(
+    SplitTokens(
+      NumberText := NumberText,
+      Scanned := Scanned,
+      SymbolText := SymbolText,
+      UnitOffset := UnitOffset
+    )
+  );
+end function;
+
+// Return the canonical unit symbol for length Unit.
+public function LengthSymbol(Unit: Units.LengthUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.LengthUnit.Millimeter: 'mm';
+    when Units.LengthUnit.Centimeter: 'cm';
+    when Units.LengthUnit.Meter: 'm';
+    when Units.LengthUnit.Kilometer: 'km';
+    when Units.LengthUnit.Inch: 'in';
+    when Units.LengthUnit.Foot: 'ft';
+    when Units.LengthUnit.Mile: 'mi';
+  end case;
+end function;
+
+// Return the canonical unit symbol for mass Unit.
+public function MassSymbol(Unit: Units.MassUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.MassUnit.Milligram: 'mg';
+    when Units.MassUnit.Gram: 'g';
+    when Units.MassUnit.Kilogram: 'kg';
+    when Units.MassUnit.MetricTon: 't';
+    when Units.MassUnit.Pound: 'lb';
+  end case;
+end function;
+
+// Return the canonical unit symbol for duration Unit.
+public function DurationSymbol(Unit: Units.DurationUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.DurationUnit.Nanosecond: 'ns';
+    when Units.DurationUnit.Millisecond: 'ms';
+    when Units.DurationUnit.Second: 's';
+    when Units.DurationUnit.Minute: 'min';
+    when Units.DurationUnit.Hour: 'h';
+  end case;
+end function;
+
+// Return the canonical unit symbol for electric current Unit.
+public function ElectricCurrentSymbol(Unit: Units.ElectricCurrentUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.ElectricCurrentUnit.Microampere: 'µA';
+    when Units.ElectricCurrentUnit.Milliampere: 'mA';
+    when Units.ElectricCurrentUnit.Ampere: 'A';
+  end case;
+end function;
+
+// Return the canonical unit symbol for temperature or temperature-difference Unit.
+public function TemperatureSymbol(Unit: Units.TemperatureUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.TemperatureUnit.Kelvin: 'K';
+    when Units.TemperatureUnit.Celsius: '°C';
+    when Units.TemperatureUnit.Fahrenheit: '°F';
+  end case;
+end function;
+
+// Return the canonical unit symbol for amount-of-substance Unit.
+public function AmountOfSubstanceSymbol(Unit: Units.AmountOfSubstanceUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.AmountOfSubstanceUnit.Micromole: 'µmol';
+    when Units.AmountOfSubstanceUnit.Millimole: 'mmol';
+    when Units.AmountOfSubstanceUnit.Mole: 'mol';
+  end case;
+end function;
+
+// Return the canonical unit symbol for luminous-intensity Unit.
+public function LuminousIntensitySymbol(Unit: Units.LuminousIntensityUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.LuminousIntensityUnit.Millicandela: 'mcd';
+    when Units.LuminousIntensityUnit.Candela: 'cd';
+  end case;
+end function;
+
+// Return the canonical unit symbol for area Unit.
+public function AreaSymbol(Unit: Units.AreaUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.AreaUnit.SquareMillimeter: 'mm²';
+    when Units.AreaUnit.SquareCentimeter: 'cm²';
+    when Units.AreaUnit.SquareMeter: 'm²';
+    when Units.AreaUnit.SquareKilometer: 'km²';
+  end case;
+end function;
+
+// Return the canonical unit symbol for volume Unit.
+public function VolumeSymbol(Unit: Units.VolumeUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.VolumeUnit.CubicMillimeter: 'mm³';
+    when Units.VolumeUnit.Milliliter: 'mL';
+    when Units.VolumeUnit.CubicCentimeter: 'cm³';
+    when Units.VolumeUnit.Liter: 'L';
+    when Units.VolumeUnit.CubicMeter: 'm³';
+  end case;
+end function;
+
+// Return the canonical unit symbol for plane-angle Unit.
+public function AngleSymbol(Unit: Units.AngleUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.AngleUnit.Radian: 'rad';
+    when Units.AngleUnit.Degree: 'deg';
+    when Units.AngleUnit.Turn: 'turn';
+  end case;
+end function;
+
+// Return the canonical unit symbol for cycle-count Unit.
+public function CyclesSymbol(Unit: Units.CyclesUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.CyclesUnit.Cycle: 'cycle';
+  end case;
+end function;
+
+// Return the canonical unit symbol for speed Unit.
+public function SpeedSymbol(Unit: Units.SpeedUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.SpeedUnit.MetersPerSecond: 'm/s';
+    when Units.SpeedUnit.KilometersPerHour: 'km/h';
+  end case;
+end function;
+
+// Return the canonical unit symbol for acceleration Unit.
+public function AccelerationSymbol(Unit: Units.AccelerationUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.AccelerationUnit.MetersPerSecondSquared: 'm/s²';
+  end case;
+end function;
+
+// Return the canonical unit symbol for frequency Unit.
+public function FrequencySymbol(Unit: Units.FrequencyUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.FrequencyUnit.Hertz: 'Hz';
+    when Units.FrequencyUnit.Kilohertz: 'kHz';
+    when Units.FrequencyUnit.Megahertz: 'MHz';
+    when Units.FrequencyUnit.Gigahertz: 'GHz';
+  end case;
+end function;
+
+// Return the canonical unit symbol for mass-density Unit.
+public function DensitySymbol(Unit: Units.DensityUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.DensityUnit.KilogramsPerCubicMeter: 'kg/m³';
+    when Units.DensityUnit.GramsPerCubicCentimeter: 'g/cm³';
+    when Units.DensityUnit.GramsPerLiter: 'g/L';
+  end case;
+end function;
+
+// Return the canonical unit symbol for force Unit.
+public function ForceSymbol(Unit: Units.ForceUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.ForceUnit.Millinewton: 'mN';
+    when Units.ForceUnit.Newton: 'N';
+    when Units.ForceUnit.Kilonewton: 'kN';
+  end case;
+end function;
+
+// Return the canonical unit symbol for pressure Unit.
+public function PressureSymbol(Unit: Units.PressureUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.PressureUnit.Pascal: 'Pa';
+    when Units.PressureUnit.Kilopascal: 'kPa';
+    when Units.PressureUnit.Megapascal: 'MPa';
+    when Units.PressureUnit.Bar: 'bar';
+    when Units.PressureUnit.StandardAtmosphere: 'atm';
+  end case;
+end function;
+
+// Return the canonical unit symbol for energy Unit.
+public function EnergySymbol(Unit: Units.EnergyUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.EnergyUnit.Millijoule: 'mJ';
+    when Units.EnergyUnit.Joule: 'J';
+    when Units.EnergyUnit.Kilojoule: 'kJ';
+    when Units.EnergyUnit.Megajoule: 'MJ';
+    when Units.EnergyUnit.WattHour: 'Wh';
+    when Units.EnergyUnit.KilowattHour: 'kWh';
+  end case;
+end function;
+
+// Return the canonical unit symbol for torque Unit.
+public function TorqueSymbol(Unit: Units.TorqueUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.TorqueUnit.NewtonMeter: 'N·m';
+  end case;
+end function;
+
+// Return the canonical unit symbol for power Unit.
+public function PowerSymbol(Unit: Units.PowerUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.PowerUnit.Milliwatt: 'mW';
+    when Units.PowerUnit.Watt: 'W';
+    when Units.PowerUnit.Kilowatt: 'kW';
+    when Units.PowerUnit.Megawatt: 'MW';
+  end case;
+end function;
+
+// Return the canonical unit symbol for electric-charge Unit.
+public function ElectricChargeSymbol(Unit: Units.ElectricChargeUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.ElectricChargeUnit.Microcoulomb: 'µC';
+    when Units.ElectricChargeUnit.Millicoulomb: 'mC';
+    when Units.ElectricChargeUnit.Coulomb: 'C';
+  end case;
+end function;
+
+// Return the canonical unit symbol for voltage Unit.
+public function VoltageSymbol(Unit: Units.VoltageUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.VoltageUnit.Millivolt: 'mV';
+    when Units.VoltageUnit.Volt: 'V';
+    when Units.VoltageUnit.Kilovolt: 'kV';
+  end case;
+end function;
+
+// Return the canonical unit symbol for resistance Unit.
+public function ResistanceSymbol(Unit: Units.ResistanceUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.ResistanceUnit.Milliohm: 'mΩ';
+    when Units.ResistanceUnit.Ohm: 'Ω';
+    when Units.ResistanceUnit.Kiloohm: 'kΩ';
+    when Units.ResistanceUnit.Megaohm: 'MΩ';
+  end case;
+end function;
+
+// Return the canonical unit symbol for capacitance Unit.
+public function CapacitanceSymbol(Unit: Units.CapacitanceUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.CapacitanceUnit.Picofarad: 'pF';
+    when Units.CapacitanceUnit.Nanofarad: 'nF';
+    when Units.CapacitanceUnit.Microfarad: 'µF';
+    when Units.CapacitanceUnit.Millifarad: 'mF';
+    when Units.CapacitanceUnit.Farad: 'F';
+  end case;
+end function;
+
+// Return the canonical unit symbol for molar-mass Unit.
+public function MolarMassSymbol(Unit: Units.MolarMassUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.MolarMassUnit.KilogramsPerMole: 'kg/mol';
+    when Units.MolarMassUnit.GramsPerMole: 'g/mol';
+  end case;
+end function;
+
+// Return the canonical unit symbol for amount-concentration Unit.
+public function AmountConcentrationSymbol(Unit: Units.AmountConcentrationUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.AmountConcentrationUnit.MolesPerCubicMeter: 'mol/m³';
+    when Units.AmountConcentrationUnit.MolesPerLiter: 'mol/L';
+    when Units.AmountConcentrationUnit.MillimolesPerLiter: 'mmol/L';
+  end case;
+end function;
+
+// Return the canonical unit symbol for mass-concentration Unit.
+public function MassConcentrationSymbol(Unit: Units.MassConcentrationUnit): string;
+ensures (Symbol: string): Symbol <> '';
+begin
+  return case Unit of
+    when Units.MassConcentrationUnit.KilogramsPerCubicMeter: 'kg/m³';
+    when Units.MassConcentrationUnit.GramsPerLiter: 'g/L';
+    when Units.MassConcentrationUnit.MilligramsPerLiter: 'mg/L';
+  end case;
+end function;
+
+// Match Symbol to a length unit, or return None if unrecognized for length.
+public function MatchLengthUnit(Symbol: string): option of Units.LengthUnit;
+begin
+  return case Symbol of
+    when 'mm': Some(Units.LengthUnit.Millimeter);
+    when 'cm': Some(Units.LengthUnit.Centimeter);
+    when 'm': Some(Units.LengthUnit.Meter);
+    when 'km': Some(Units.LengthUnit.Kilometer);
+    when 'in': Some(Units.LengthUnit.Inch);
+    when 'ft': Some(Units.LengthUnit.Foot);
+    when 'mi': Some(Units.LengthUnit.Mile);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a mass unit, or return None if unrecognized for mass.
+public function MatchMassUnit(Symbol: string): option of Units.MassUnit;
+begin
+  return case Symbol of
+    when 'mg': Some(Units.MassUnit.Milligram);
+    when 'g': Some(Units.MassUnit.Gram);
+    when 'kg': Some(Units.MassUnit.Kilogram);
+    when 't': Some(Units.MassUnit.MetricTon);
+    when 'lb': Some(Units.MassUnit.Pound);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a duration unit, or return None if unrecognized for duration.
+public function MatchDurationUnit(Symbol: string): option of Units.DurationUnit;
+begin
+  return case Symbol of
+    when 'ns': Some(Units.DurationUnit.Nanosecond);
+    when 'ms': Some(Units.DurationUnit.Millisecond);
+    when 's': Some(Units.DurationUnit.Second);
+    when 'min': Some(Units.DurationUnit.Minute);
+    when 'h': Some(Units.DurationUnit.Hour);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an electric-current unit, or return None if unrecognized for electric current.
+public function MatchElectricCurrentUnit(Symbol: string): option of Units.ElectricCurrentUnit;
+begin
+  return case Symbol of
+    when 'µA': Some(Units.ElectricCurrentUnit.Microampere);
+    when 'mA': Some(Units.ElectricCurrentUnit.Milliampere);
+    when 'A': Some(Units.ElectricCurrentUnit.Ampere);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a temperature unit, or return None if unrecognized for temperature.
+public function MatchTemperatureUnit(Symbol: string): option of Units.TemperatureUnit;
+begin
+  return case Symbol of
+    when 'K': Some(Units.TemperatureUnit.Kelvin);
+    when '°C': Some(Units.TemperatureUnit.Celsius);
+    when '°F': Some(Units.TemperatureUnit.Fahrenheit);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an amount-of-substance unit, or return None if unrecognized.
+public function MatchAmountOfSubstanceUnit(Symbol: string): option of Units.AmountOfSubstanceUnit;
+begin
+  return case Symbol of
+    when 'µmol': Some(Units.AmountOfSubstanceUnit.Micromole);
+    when 'mmol': Some(Units.AmountOfSubstanceUnit.Millimole);
+    when 'mol': Some(Units.AmountOfSubstanceUnit.Mole);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a luminous-intensity unit, or return None if unrecognized.
+public function MatchLuminousIntensityUnit(Symbol: string): option of Units.LuminousIntensityUnit;
+begin
+  return case Symbol of
+    when 'mcd': Some(Units.LuminousIntensityUnit.Millicandela);
+    when 'cd': Some(Units.LuminousIntensityUnit.Candela);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an area unit, or return None if unrecognized for area.
+public function MatchAreaUnit(Symbol: string): option of Units.AreaUnit;
+begin
+  return case Symbol of
+    when 'mm²': Some(Units.AreaUnit.SquareMillimeter);
+    when 'cm²': Some(Units.AreaUnit.SquareCentimeter);
+    when 'm²': Some(Units.AreaUnit.SquareMeter);
+    when 'km²': Some(Units.AreaUnit.SquareKilometer);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a volume unit, or return None if unrecognized for volume.
+public function MatchVolumeUnit(Symbol: string): option of Units.VolumeUnit;
+begin
+  return case Symbol of
+    when 'mm³': Some(Units.VolumeUnit.CubicMillimeter);
+    when 'mL': Some(Units.VolumeUnit.Milliliter);
+    when 'cm³': Some(Units.VolumeUnit.CubicCentimeter);
+    when 'L': Some(Units.VolumeUnit.Liter);
+    when 'm³': Some(Units.VolumeUnit.CubicMeter);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an angle unit (accepting both `deg` and `°` for degrees), or return None.
+public function MatchAngleUnit(Symbol: string): option of Units.AngleUnit;
+begin
+  return case Symbol of
+    when 'rad': Some(Units.AngleUnit.Radian);
+    when 'deg': Some(Units.AngleUnit.Degree);
+    when '°': Some(Units.AngleUnit.Degree);
+    when 'turn': Some(Units.AngleUnit.Turn);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a cycle-count unit, or return None if unrecognized for cycles.
+public function MatchCyclesUnit(Symbol: string): option of Units.CyclesUnit;
+begin
+  return case Symbol of
+    when 'cycle': Some(Units.CyclesUnit.Cycle);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a speed unit, or return None if unrecognized for speed.
+public function MatchSpeedUnit(Symbol: string): option of Units.SpeedUnit;
+begin
+  return case Symbol of
+    when 'm/s': Some(Units.SpeedUnit.MetersPerSecond);
+    when 'km/h': Some(Units.SpeedUnit.KilometersPerHour);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an acceleration unit, or return None if unrecognized for acceleration.
+public function MatchAccelerationUnit(Symbol: string): option of Units.AccelerationUnit;
+begin
+  return case Symbol of
+    when 'm/s²': Some(Units.AccelerationUnit.MetersPerSecondSquared);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a frequency unit, or return None if unrecognized for frequency.
+public function MatchFrequencyUnit(Symbol: string): option of Units.FrequencyUnit;
+begin
+  return case Symbol of
+    when 'Hz': Some(Units.FrequencyUnit.Hertz);
+    when 'kHz': Some(Units.FrequencyUnit.Kilohertz);
+    when 'MHz': Some(Units.FrequencyUnit.Megahertz);
+    when 'GHz': Some(Units.FrequencyUnit.Gigahertz);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a mass-density unit, or return None if unrecognized for density.
+public function MatchDensityUnit(Symbol: string): option of Units.DensityUnit;
+begin
+  return case Symbol of
+    when 'kg/m³': Some(Units.DensityUnit.KilogramsPerCubicMeter);
+    when 'g/cm³': Some(Units.DensityUnit.GramsPerCubicCentimeter);
+    when 'g/L': Some(Units.DensityUnit.GramsPerLiter);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a force unit, or return None if unrecognized for force.
+public function MatchForceUnit(Symbol: string): option of Units.ForceUnit;
+begin
+  return case Symbol of
+    when 'mN': Some(Units.ForceUnit.Millinewton);
+    when 'N': Some(Units.ForceUnit.Newton);
+    when 'kN': Some(Units.ForceUnit.Kilonewton);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a pressure unit, or return None if unrecognized for pressure.
+public function MatchPressureUnit(Symbol: string): option of Units.PressureUnit;
+begin
+  return case Symbol of
+    when 'Pa': Some(Units.PressureUnit.Pascal);
+    when 'kPa': Some(Units.PressureUnit.Kilopascal);
+    when 'MPa': Some(Units.PressureUnit.Megapascal);
+    when 'bar': Some(Units.PressureUnit.Bar);
+    when 'atm': Some(Units.PressureUnit.StandardAtmosphere);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an energy unit, or return None if unrecognized for energy.
+public function MatchEnergyUnit(Symbol: string): option of Units.EnergyUnit;
+begin
+  return case Symbol of
+    when 'mJ': Some(Units.EnergyUnit.Millijoule);
+    when 'J': Some(Units.EnergyUnit.Joule);
+    when 'kJ': Some(Units.EnergyUnit.Kilojoule);
+    when 'MJ': Some(Units.EnergyUnit.Megajoule);
+    when 'Wh': Some(Units.EnergyUnit.WattHour);
+    when 'kWh': Some(Units.EnergyUnit.KilowattHour);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a torque unit, or return None if unrecognized for torque.
+public function MatchTorqueUnit(Symbol: string): option of Units.TorqueUnit;
+begin
+  return case Symbol of
+    when 'N·m': Some(Units.TorqueUnit.NewtonMeter);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a power unit, or return None if unrecognized for power.
+public function MatchPowerUnit(Symbol: string): option of Units.PowerUnit;
+begin
+  return case Symbol of
+    when 'mW': Some(Units.PowerUnit.Milliwatt);
+    when 'W': Some(Units.PowerUnit.Watt);
+    when 'kW': Some(Units.PowerUnit.Kilowatt);
+    when 'MW': Some(Units.PowerUnit.Megawatt);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an electric-charge unit, or return None if unrecognized for electric charge.
+public function MatchElectricChargeUnit(Symbol: string): option of Units.ElectricChargeUnit;
+begin
+  return case Symbol of
+    when 'µC': Some(Units.ElectricChargeUnit.Microcoulomb);
+    when 'mC': Some(Units.ElectricChargeUnit.Millicoulomb);
+    when 'C': Some(Units.ElectricChargeUnit.Coulomb);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a voltage unit, or return None if unrecognized for voltage.
+public function MatchVoltageUnit(Symbol: string): option of Units.VoltageUnit;
+begin
+  return case Symbol of
+    when 'mV': Some(Units.VoltageUnit.Millivolt);
+    when 'V': Some(Units.VoltageUnit.Volt);
+    when 'kV': Some(Units.VoltageUnit.Kilovolt);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a resistance unit, or return None if unrecognized for resistance.
+public function MatchResistanceUnit(Symbol: string): option of Units.ResistanceUnit;
+begin
+  return case Symbol of
+    when 'mΩ': Some(Units.ResistanceUnit.Milliohm);
+    when 'Ω': Some(Units.ResistanceUnit.Ohm);
+    when 'kΩ': Some(Units.ResistanceUnit.Kiloohm);
+    when 'MΩ': Some(Units.ResistanceUnit.Megaohm);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a capacitance unit, or return None if unrecognized for capacitance.
+public function MatchCapacitanceUnit(Symbol: string): option of Units.CapacitanceUnit;
+begin
+  return case Symbol of
+    when 'pF': Some(Units.CapacitanceUnit.Picofarad);
+    when 'nF': Some(Units.CapacitanceUnit.Nanofarad);
+    when 'µF': Some(Units.CapacitanceUnit.Microfarad);
+    when 'mF': Some(Units.CapacitanceUnit.Millifarad);
+    when 'F': Some(Units.CapacitanceUnit.Farad);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a molar-mass unit, or return None if unrecognized for molar mass.
+public function MatchMolarMassUnit(Symbol: string): option of Units.MolarMassUnit;
+begin
+  return case Symbol of
+    when 'kg/mol': Some(Units.MolarMassUnit.KilogramsPerMole);
+    when 'g/mol': Some(Units.MolarMassUnit.GramsPerMole);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to an amount-concentration unit, or return None if unrecognized.
+public function MatchAmountConcentrationUnit(
+  Symbol: string
+): option of Units.AmountConcentrationUnit;
+begin
+  return case Symbol of
+    when 'mol/m³': Some(Units.AmountConcentrationUnit.MolesPerCubicMeter);
+    when 'mol/L': Some(Units.AmountConcentrationUnit.MolesPerLiter);
+    when 'mmol/L': Some(Units.AmountConcentrationUnit.MillimolesPerLiter);
+    else None;
+  end case;
+end function;
+
+// Match Symbol to a mass-concentration unit, or return None if unrecognized.
+public function MatchMassConcentrationUnit(Symbol: string): option of Units.MassConcentrationUnit;
+begin
+  return case Symbol of
+    when 'kg/m³': Some(Units.MassConcentrationUnit.KilogramsPerCubicMeter);
+    when 'g/L': Some(Units.MassConcentrationUnit.GramsPerLiter);
+    when 'mg/L': Some(Units.MassConcentrationUnit.MilligramsPerLiter);
+    else None;
+  end case;
+end function;
+
+// Return the human-readable quantity name owning Symbol, or None if Symbol is unknown.
+public function DescribeKnownQuantity(Symbol: string): option of string;
+begin
+  if MatchLengthUnit(Symbol) is Some(_) then
+    return Some('length');
+  elsif MatchMassUnit(Symbol) is Some(_) then
+    return Some('mass');
+  elsif MatchDurationUnit(Symbol) is Some(_) then
+    return Some('duration');
+  elsif MatchElectricCurrentUnit(Symbol) is Some(_) then
+    return Some('electric current');
+  elsif MatchTemperatureUnit(Symbol) is Some(_) then
+    return Some('temperature');
+  elsif MatchAmountOfSubstanceUnit(Symbol) is Some(_) then
+    return Some('amount of substance');
+  elsif MatchLuminousIntensityUnit(Symbol) is Some(_) then
+    return Some('luminous intensity');
+  elsif MatchAreaUnit(Symbol) is Some(_) then
+    return Some('area');
+  elsif MatchVolumeUnit(Symbol) is Some(_) then
+    return Some('volume');
+  elsif MatchAngleUnit(Symbol) is Some(_) then
+    return Some('angle');
+  elsif MatchCyclesUnit(Symbol) is Some(_) then
+    return Some('cycles');
+  elsif MatchSpeedUnit(Symbol) is Some(_) then
+    return Some('speed');
+  elsif MatchAccelerationUnit(Symbol) is Some(_) then
+    return Some('acceleration');
+  elsif MatchFrequencyUnit(Symbol) is Some(_) then
+    return Some('frequency');
+  elsif MatchDensityUnit(Symbol) is Some(_) then
+    return Some('density');
+  elsif MatchForceUnit(Symbol) is Some(_) then
+    return Some('force');
+  elsif MatchPressureUnit(Symbol) is Some(_) then
+    return Some('pressure');
+  elsif MatchEnergyUnit(Symbol) is Some(_) then
+    return Some('energy');
+  elsif MatchTorqueUnit(Symbol) is Some(_) then
+    return Some('torque');
+  elsif MatchPowerUnit(Symbol) is Some(_) then
+    return Some('power');
+  elsif MatchElectricChargeUnit(Symbol) is Some(_) then
+    return Some('electric charge');
+  elsif MatchVoltageUnit(Symbol) is Some(_) then
+    return Some('voltage');
+  elsif MatchResistanceUnit(Symbol) is Some(_) then
+    return Some('resistance');
+  elsif MatchCapacitanceUnit(Symbol) is Some(_) then
+    return Some('capacitance');
+  elsif MatchMolarMassUnit(Symbol) is Some(_) then
+    return Some('molar mass');
+  elsif MatchAmountConcentrationUnit(Symbol) is Some(_) then
+    return Some('amount concentration');
+  elsif MatchMassConcentrationUnit(Symbol) is Some(_) then
+    return Some('mass concentration');
+  end if;
+
+  return None;
+end function;
+
+// Classify a non-matching Symbol at Offset when ExpectedQuantity was requested.
+// Return IncompatibleQuantity if Symbol belongs to another supported quantity, otherwise UnknownUnit.
+public function ClassifyMismatch(
+  Offset: int64;
+  Symbol: string;
+  ExpectedQuantity: string
+): UnitParseError;
+requires (Offset >= 0) and (ExpectedQuantity <> '');
+begin
+  case DescribeKnownQuantity(Symbol) of
+    when Some(const Actual: string):
+      return UnitParseError.IncompatibleQuantity(Offset, Symbol, ExpectedQuantity, Actual);
+    when None:
+      return UnitParseError.UnknownUnit(Offset, Symbol);
+  end case;
+end function;
+
+end unit;
+

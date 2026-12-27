@@ -1,0 +1,582 @@
+// [Documentation](../../../../../docs/pascal/std/math/transforms.md#source)
+
+unit Std.Math.Transforms.Fft;
+
+uses Std.Math as Math;
+uses Std.Math.Complex as Complex;
+uses Std.Math.Transforms.Model as Model;
+
+// Maximum power-of-two FFT plan length (2^28 elements = 4 GiB ComplexBuffer storage).
+const MaxPlanLength: int64 := 268435456;
+
+// Compute the exact direct discrete Fourier transform of Input into a distinct pre-allocated Output buffer.
+// Supports any positive length N >= 1 including non-powers-of-two with zero heap allocations.
+public function DirectComplex(
+  Input: Model.ComplexBuffer;
+  Dir: Model.Direction;
+  var Output: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Input.Real.Length();
+  if N <> Input.Imaginary.Length() then
+    return Error(Model.TransformError.LengthMismatch(N, Input.Imaginary.Length()));
+  end if;
+
+  if N = 0 then
+    return Error(Model.TransformError.EmptyInput);
+  end if;
+
+  if Output.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
+  end if;
+
+  if Output.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
+  end if;
+
+  const IsInverse: boolean := Dir = Model.Direction.Inverse;
+  const BaseAngle: float64 := (if IsInverse then
+    Math.Tau
+  else
+    -Math.Tau
+  end if) / (cast N as float64);
+  const Scale: float64 := if IsInverse then
+    1.0 / (cast N as float64)
+  else
+    1.0
+  end if;
+
+  const InRe: array of float64 := Input.Real;
+  const InIm: array of float64 := Input.Imaginary;
+  var OutRe: array of float64 := Output.Real;
+  Output.Real := [];
+  var OutIm: array of float64 := Output.Imaginary;
+  Output.Imaginary := [];
+
+  for K: int64 := 0 to N - 1 do
+    var SumR: float64 := 0.0;
+    var SumI: float64 := 0.0;
+    var Phase: int64 := 0;
+    for M: int64 := 0 to N - 1 do
+      const Angle: float64 := BaseAngle * (cast Phase as float64);
+      const C: float64 := Math.Cos(Angle);
+      const S: float64 := Math.Sin(Angle);
+      const Xr: float64 := InRe[M];
+      const Xi: float64 := InIm[M];
+      SumR := SumR + Xr * C - Xi * S;
+      SumI := SumI + Xr * S + Xi * C;
+      Phase := Phase + K;
+      if Phase >= N then
+        Phase := Phase - N;
+      end if;
+    end for;
+
+    OutRe[K] := SumR * Scale;
+    OutIm[K] := SumI * Scale;
+  end for;
+
+  Output.Real := OutRe;
+  Output.Imaginary := OutIm;
+  return Ok(true);
+end function;
+
+// Compute the exact direct discrete Fourier transform of Data in place using a pre-allocated Scratch buffer.
+// Supports any positive length N >= 1 with zero heap allocations.
+public function DirectComplexInPlace(
+  Dir: Model.Direction;
+  var Data: Model.ComplexBuffer;
+  var Scratch: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Data.Real.Length();
+  if N <> Data.Imaginary.Length() then
+    return Error(Model.TransformError.LengthMismatch(N, Data.Imaginary.Length()));
+  end if;
+
+  if N = 0 then
+    return Error(Model.TransformError.EmptyInput);
+  end if;
+
+  if Scratch.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Scratch.Real.Length()));
+  end if;
+
+  if Scratch.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Scratch.Imaginary.Length()));
+  end if;
+
+  discard try DirectComplex(Data, Dir, var Scratch);
+
+  const ScratchRe: array of float64 := Scratch.Real;
+  const ScratchIm: array of float64 := Scratch.Imaginary;
+  var DataRe: array of float64 := Data.Real;
+  Data.Real := [];
+  var DataIm: array of float64 := Data.Imaginary;
+  Data.Imaginary := [];
+
+  for I: int64 := 0 to N - 1 do
+    DataRe[I] := ScratchRe[I];
+    DataIm[I] := ScratchIm[I];
+  end for;
+
+  Data.Real := DataRe;
+  Data.Imaginary := DataIm;
+  return Ok(true);
+end function;
+
+// Compute the exact forward direct DFT of real Input samples into a pre-allocated Output buffer.
+// Supports any positive length N >= 1 with zero heap allocations.
+public function DirectReal(
+  Input: array of float64;
+  var Output: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Input.Length();
+  if N = 0 then
+    return Error(Model.TransformError.EmptyInput);
+  end if;
+
+  if Output.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
+  end if;
+
+  if Output.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
+  end if;
+
+  var OutRe: array of float64 := Output.Real;
+  Output.Real := [];
+  var OutIm: array of float64 := Output.Imaginary;
+  Output.Imaginary := [];
+
+  const BaseAngle: float64 := -Math.Tau / (cast N as float64);
+  for K: int64 := 0 to N - 1 do
+    var SumR: float64 := 0.0;
+    var SumI: float64 := 0.0;
+    var Phase: int64 := 0;
+    for M: int64 := 0 to N - 1 do
+      const Angle: float64 := BaseAngle * (cast Phase as float64);
+      const X: float64 := Input[M];
+      SumR := SumR + X * Math.Cos(Angle);
+      SumI := SumI + X * Math.Sin(Angle);
+      Phase := Phase + K;
+      if Phase >= N then
+        Phase := Phase - N;
+      end if;
+    end for;
+
+    OutRe[K] := SumR;
+    OutIm[K] := SumI;
+  end for;
+
+  Output.Real := OutRe;
+  Output.Imaginary := OutIm;
+  return Ok(true);
+end function;
+
+// Allocate a result buffer and compute the exact direct DFT of Input.
+public function DirectComplexAlloc(
+  Input: Model.ComplexBuffer;
+  Dir: Model.Direction
+): result of (Model.ComplexBuffer, Model.TransformError);
+begin
+  const N: int64 := Input.Real.Length();
+  if N <> Input.Imaginary.Length() then
+    return Error(Model.TransformError.LengthMismatch(N, Input.Imaginary.Length()));
+  end if;
+
+  if N = 0 then
+    return Error(Model.TransformError.EmptyInput);
+  end if;
+
+  var Output: Model.ComplexBuffer := try Model.ComplexBuffer.Zero(N);
+  discard try DirectComplex(Input, Dir, var Output);
+  return Ok(Output);
+end function;
+
+// Allocate a result buffer and compute the exact forward direct DFT of real Input samples.
+public function DirectRealAlloc(
+  Input: array of float64
+): result of (Model.ComplexBuffer, Model.TransformError);
+begin
+  const N: int64 := Input.Length();
+  if N = 0 then
+    return Error(Model.TransformError.EmptyInput);
+  end if;
+
+  var Output: Model.ComplexBuffer := try Model.ComplexBuffer.Zero(N);
+  discard try DirectReal(Input, var Output);
+  return Ok(Output);
+end function;
+
+// Precomputed radix-2 Cooley-Tukey FFT plan for a fixed positive power-of-two length.
+// Stores bit-reversal indices and half-length forward twiddle tables for zero-allocation execution.
+public type FftPlan = record
+  PlanLength: int64;
+  BitReverse: array of int64;
+  TwiddleCos: array of float64;
+  TwiddleSin: array of float64;
+
+  // Build an FFT plan for a positive power-of-two Length.
+  // Return EmptyInput for 0, NonPowerOfTwo for negative or non-power-of-two values, or OutOfRange if oversized.
+  public static function Create(Length: int64): result of (FftPlan, Model.TransformError);
+  begin
+    if Length = 0 then
+      return Error(Model.TransformError.EmptyInput);
+    end if;
+
+    if (Length < 0) or not Model.IsPowerOfTwo(Length) then
+      return Error(Model.TransformError.NonPowerOfTwo(Length));
+    end if;
+
+    if Length > MaxPlanLength then
+      return Error(Model.TransformError.OutOfRange);
+    end if;
+
+    var Log2N: int64 := 0;
+    var Remaining: int64 := Length;
+    while Remaining > 1 do
+      Log2N := Log2N + 1;
+      Remaining := Remaining div 2;
+    end while;
+
+    var BitRev: array of int64 := array.CreateFilled(Length, 0);
+    for I: int64 := 1 to Length - 1 do
+      BitRev[I] := (BitRev[I shr 1] shr 1) or ((I and 1) shl (Log2N - 1));
+    end for;
+
+    const Half: int64 := Length div 2;
+    var TwCos: array of float64 := array.CreateFilled(Half, 0.0);
+    var TwSin: array of float64 := array.CreateFilled(Half, 0.0);
+    if Half > 0 then
+      const BaseAngle: float64 := -Math.Tau / (cast Length as float64);
+      for J: int64 := 0 to Half - 1 do
+        const Angle: float64 := BaseAngle * (cast J as float64);
+        TwCos[J] := Math.Cos(Angle);
+        TwSin[J] := Math.Sin(Angle);
+      end for;
+    end if;
+
+    return Ok(
+      FftPlan(
+        PlanLength := Length,
+        BitReverse := BitRev,
+        TwiddleCos := TwCos,
+        TwiddleSin := TwSin
+      )
+    );
+  end function;
+
+  // Return the transform length for which Self was built.
+  public function Length(Self: FftPlan): int64;
+  ensures (Size: int64): Size >= 1;
+  begin
+    return Self.PlanLength;
+  end function;
+
+  // Return the minimum reusable ComplexBuffer payload size in bytes (Length * 16).
+  public function ScratchBytes(Self: FftPlan): int64;
+  ensures (Bytes: int64): Bytes >= 16;
+  begin
+    return Self.PlanLength * 16;
+  end function;
+end record;
+
+// Execute a radix-2 FFT in place on Data using Plan with zero heap allocations.
+public function ExecuteInPlace(
+  Plan: FftPlan;
+  Dir: Model.Direction;
+  var Data: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Plan.PlanLength;
+  if Data.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Data.Real.Length()));
+  end if;
+
+  if Data.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Data.Imaginary.Length()));
+  end if;
+
+  const BitRev: array of int64 := Plan.BitReverse;
+  const TwCos: array of float64 := Plan.TwiddleCos;
+  const TwSin: array of float64 := Plan.TwiddleSin;
+  var Re: array of float64 := Data.Real;
+  Data.Real := [];
+  var Im: array of float64 := Data.Imaginary;
+  Data.Imaginary := [];
+
+  for I: int64 := 0 to N - 1 do
+    const Rev: int64 := BitRev[I];
+    if I < Rev then
+      const TempR: float64 := Re[I];
+      const TempI: float64 := Im[I];
+      Re[I] := Re[Rev];
+      Im[I] := Im[Rev];
+      Re[Rev] := TempR;
+      Im[Rev] := TempI;
+    end if;
+  end for;
+
+  if N > 1 then
+    const IsInverse: boolean := Dir = Model.Direction.Inverse;
+    const TwiddleSign: float64 := if IsInverse then
+      -1.0
+    else
+      1.0
+    end if;
+
+    var Size: int64 := 2;
+    while Size <= N do
+      const Half: int64 := Size div 2;
+      const Stride: int64 := N div Size;
+      var Base: int64 := 0;
+      while Base < N do
+        for J: int64 := 0 to Half - 1 do
+          const Even: int64 := Base + J;
+          const Odd: int64 := Even + Half;
+          const TwiddleIdx: int64 := J * Stride;
+          const Wr: float64 := TwCos[TwiddleIdx];
+          const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
+          const OddR: float64 := Re[Odd];
+          const OddI: float64 := Im[Odd];
+          const Tr: float64 := Wr * OddR - Wi * OddI;
+          const Ti: float64 := Wr * OddI + Wi * OddR;
+          const EvenR: float64 := Re[Even];
+          const EvenI: float64 := Im[Even];
+          Re[Even] := EvenR + Tr;
+          Im[Even] := EvenI + Ti;
+          Re[Odd] := EvenR - Tr;
+          Im[Odd] := EvenI - Ti;
+        end for;
+
+        Base := Base + Size;
+      end while;
+
+      Size := Size * 2;
+    end while;
+
+    if IsInverse then
+      const Scale: float64 := 1.0 / (cast N as float64);
+      for I: int64 := 0 to N - 1 do
+        Re[I] := Re[I] * Scale;
+        Im[I] := Im[I] * Scale;
+      end for;
+    end if;
+  end if;
+
+  Data.Real := Re;
+  Data.Imaginary := Im;
+  return Ok(true);
+end function;
+
+// Execute a radix-2 FFT from Input into a distinct pre-allocated Output buffer with zero heap allocations.
+// Use ExecuteInPlace when transforming a buffer in place.
+public function Execute(
+  Plan: FftPlan;
+  Dir: Model.Direction;
+  Input: Model.ComplexBuffer;
+  var Output: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Plan.PlanLength;
+  if Input.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Input.Real.Length()));
+  end if;
+
+  if Input.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Input.Imaginary.Length()));
+  end if;
+
+  if Output.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
+  end if;
+
+  if Output.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
+  end if;
+
+  const BitRev: array of int64 := Plan.BitReverse;
+  const TwCos: array of float64 := Plan.TwiddleCos;
+  const TwSin: array of float64 := Plan.TwiddleSin;
+  const InRe: array of float64 := Input.Real;
+  const InIm: array of float64 := Input.Imaginary;
+  var OutRe: array of float64 := Output.Real;
+  Output.Real := [];
+  var OutIm: array of float64 := Output.Imaginary;
+  Output.Imaginary := [];
+
+  for I: int64 := 0 to N - 1 do
+    const Rev: int64 := BitRev[I];
+    OutRe[I] := InRe[Rev];
+    OutIm[I] := InIm[Rev];
+  end for;
+
+  if N > 1 then
+    const IsInverse: boolean := Dir = Model.Direction.Inverse;
+    const TwiddleSign: float64 := if IsInverse then
+      -1.0
+    else
+      1.0
+    end if;
+
+    var Size: int64 := 2;
+    while Size <= N do
+      const Half: int64 := Size div 2;
+      const Stride: int64 := N div Size;
+      var Base: int64 := 0;
+      while Base < N do
+        for J: int64 := 0 to Half - 1 do
+          const Even: int64 := Base + J;
+          const Odd: int64 := Even + Half;
+          const TwiddleIdx: int64 := J * Stride;
+          const Wr: float64 := TwCos[TwiddleIdx];
+          const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
+          const OddR: float64 := OutRe[Odd];
+          const OddI: float64 := OutIm[Odd];
+          const Tr: float64 := Wr * OddR - Wi * OddI;
+          const Ti: float64 := Wr * OddI + Wi * OddR;
+          const EvenR: float64 := OutRe[Even];
+          const EvenI: float64 := OutIm[Even];
+          OutRe[Even] := EvenR + Tr;
+          OutIm[Even] := EvenI + Ti;
+          OutRe[Odd] := EvenR - Tr;
+          OutIm[Odd] := EvenI - Ti;
+        end for;
+
+        Base := Base + Size;
+      end while;
+
+      Size := Size * 2;
+    end while;
+
+    if IsInverse then
+      const Scale: float64 := 1.0 / (cast N as float64);
+      for I: int64 := 0 to N - 1 do
+        OutRe[I] := OutRe[I] * Scale;
+        OutIm[I] := OutIm[I] * Scale;
+      end for;
+    end if;
+  end if;
+
+  Output.Real := OutRe;
+  Output.Imaginary := OutIm;
+  return Ok(true);
+end function;
+
+// Execute a forward radix-2 FFT on real Input samples into a pre-allocated Output buffer with zero heap allocations.
+public function ExecuteReal(
+  Plan: FftPlan;
+  Input: array of float64;
+  var Output: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Plan.PlanLength;
+  if Input.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Input.Length()));
+  end if;
+
+  if Output.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
+  end if;
+
+  if Output.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
+  end if;
+
+  const BitRev: array of int64 := Plan.BitReverse;
+  const TwCos: array of float64 := Plan.TwiddleCos;
+  const TwSin: array of float64 := Plan.TwiddleSin;
+  var OutRe: array of float64 := Output.Real;
+  Output.Real := [];
+  var OutIm: array of float64 := Output.Imaginary;
+  Output.Imaginary := [];
+
+  for I: int64 := 0 to N - 1 do
+    const Rev: int64 := BitRev[I];
+    OutRe[I] := Input[Rev];
+    OutIm[I] := 0.0;
+  end for;
+
+  if N > 1 then
+    var Size: int64 := 2;
+    while Size <= N do
+      const Half: int64 := Size div 2;
+      const Stride: int64 := N div Size;
+      var Base: int64 := 0;
+      while Base < N do
+        for J: int64 := 0 to Half - 1 do
+          const Even: int64 := Base + J;
+          const Odd: int64 := Even + Half;
+          const TwiddleIdx: int64 := J * Stride;
+          const Wr: float64 := TwCos[TwiddleIdx];
+          const Wi: float64 := TwSin[TwiddleIdx];
+          const OddR: float64 := OutRe[Odd];
+          const OddI: float64 := OutIm[Odd];
+          const Tr: float64 := Wr * OddR - Wi * OddI;
+          const Ti: float64 := Wr * OddI + Wi * OddR;
+          const EvenR: float64 := OutRe[Even];
+          const EvenI: float64 := OutIm[Even];
+          OutRe[Even] := EvenR + Tr;
+          OutIm[Even] := EvenI + Ti;
+          OutRe[Odd] := EvenR - Tr;
+          OutIm[Odd] := EvenI - Ti;
+        end for;
+
+        Base := Base + Size;
+      end while;
+
+      Size := Size * 2;
+    end while;
+  end if;
+
+  Output.Real := OutRe;
+  Output.Imaginary := OutIm;
+  return Ok(true);
+end function;
+
+// Allocate a result buffer and execute a radix-2 FFT of Input using Plan.
+public function ExecuteAlloc(
+  Plan: FftPlan;
+  Dir: Model.Direction;
+  Input: Model.ComplexBuffer
+): result of (Model.ComplexBuffer, Model.TransformError);
+begin
+  var Output: Model.ComplexBuffer := try Model.ComplexBuffer.Zero(Plan.PlanLength);
+  discard try Execute(Plan, Dir, Input, var Output);
+  return Ok(Output);
+end function;
+
+// Allocate a result buffer and execute a forward radix-2 FFT of real Input samples using Plan.
+public function ExecuteRealAlloc(
+  Plan: FftPlan;
+  Input: array of float64
+): result of (Model.ComplexBuffer, Model.TransformError);
+begin
+  if Input.Length() <> Plan.PlanLength then
+    return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Input.Length()));
+  end if;
+
+  var Output: Model.ComplexBuffer := try Model.ComplexBuffer.Zero(Plan.PlanLength);
+  discard try ExecuteReal(Plan, Input, var Output);
+  return Ok(Output);
+end function;
+
+// Execute a radix-2 FFT on an array of Complex.Value elements and return the transformed values.
+public function FftValues(
+  Plan: FftPlan;
+  Dir: Model.Direction;
+  Values: array of Complex.Value
+): result of (array of Complex.Value, Model.TransformError);
+begin
+  if Values.Length() <> Plan.PlanLength then
+    return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Values.Length()));
+  end if;
+
+  var Buffer: Model.ComplexBuffer := try Model.ComplexBuffer.FromValues(Values);
+  discard try ExecuteInPlace(Plan, Dir, var Buffer);
+  return Ok(Buffer.ToValues());
+end function;
+
+end unit;
+

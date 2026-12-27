@@ -1,0 +1,551 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Tests.Fpas.Std.Signal.Filters;
+
+uses Std.Audio as Audio;
+uses Std.Math as Math;
+uses Std.Math.Transforms as Transforms;
+uses Std.Signal as Signal;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+function ExpectSignalError of T(Outcome: result of (T, Signal.SignalError)): Signal.SignalError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected signal error');
+      return Signal.SignalError.OutOfRange;
+    when Error(const Cause: Signal.SignalError):
+      return Cause;
+  end case;
+end function;
+
+function IsSignalErrorKind(Actual: Signal.SignalError; Expected: Signal.SignalError): boolean;
+begin
+  case Actual of
+    when Signal.SignalError.EmptyInput:
+      return Expected is Signal.SignalError.EmptyInput;
+    when Signal.SignalError.InvalidSampleRate:
+      return Expected is Signal.SignalError.InvalidSampleRate;
+    when Signal.SignalError.InvalidChannelCount:
+      return Expected is Signal.SignalError.InvalidChannelCount;
+    when Signal.SignalError.InvalidFrameCount:
+      return Expected is Signal.SignalError.InvalidFrameCount;
+    when Signal.SignalError.LengthMismatch(_, _):
+      return Expected is Signal.SignalError.LengthMismatch(_, _);
+    when Signal.SignalError.InvalidWindowLength:
+      return Expected is Signal.SignalError.InvalidWindowLength;
+    when Signal.SignalError.InvalidChannelIndex(_, _):
+      return Expected is Signal.SignalError.InvalidChannelIndex(_, _);
+    when Signal.SignalError.InvalidBin(_, _):
+      return Expected is Signal.SignalError.InvalidBin(_, _);
+    when Signal.SignalError.UnstableFilter:
+      return Expected is Signal.SignalError.UnstableFilter;
+    when Signal.SignalError.TransformFailed(_):
+      return Expected is Signal.SignalError.TransformFailed(_);
+    when Signal.SignalError.OutOfRange:
+      return Expected is Signal.SignalError.OutOfRange;
+  end case;
+end function;
+
+procedure AssertArrayNear(Expected: array of float64; Actual: array of float64; Tolerance: float64);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.CloseTo(Expected[I], Actual[I], Tolerance);
+  end for;
+end procedure;
+
+procedure AssertArray32Near(
+  Expected: array of float64;
+  Actual: array of float32;
+  Tolerance: float64
+);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.CloseTo(Expected[I], cast Actual[I] as float64, Tolerance);
+  end for;
+end procedure;
+
+function BuildStereoInput(Frames: int64): array of float64;
+begin
+  var Data: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  for F: int64 := 0 to Frames - 1 do
+    const T: float64 := cast F as float64;
+    Data[F * 2] := 0.8 * Math.Sin(0.29 * T) + 0.15 * Math.Cos(0.73 * T);
+    Data[F * 2 + 1] := -0.6 * Math.Cos(0.17 * T) + 0.25 * Math.Sin(1.11 * T);
+  end for;
+
+  return Data;
+end function;
+
+procedure RunFirPartitioned(
+  var Filter: Signal.FirFilter;
+  Input: array of float64;
+  TotalFrames: int64;
+  PartitionSizes: array of int64;
+  var Output: array of float64
+);
+begin
+  var Offset: int64 := 0;
+  var PartIdx: int64 := 0;
+  while Offset < TotalFrames do
+    const Requested: int64 := PartitionSizes[PartIdx mod PartitionSizes.Length()];
+    const Take: int64 := if (Offset + Requested) > TotalFrames then
+      TotalFrames - Offset
+    else
+      Requested
+    end if;
+
+    var InSlice: array of float64 := if Take = 0 then
+      []
+    else
+      Input[Offset * 2..(Offset + Take) * 2 - 1]
+    end if;
+    var OutSlice: array of float64 := array.CreateFilled(Take * 2, 0.0);
+    Assert.Equal(
+      Take,
+      Signal.FirFilter.ProcessInterleaved(var Filter, InSlice, Take, var OutSlice).Unwrap()
+    );
+    for I: int64 := 0 to (Take * 2) - 1 do
+      Output[Offset * 2 + I] := OutSlice[I];
+    end for;
+
+    Offset := Offset + Take;
+    PartIdx := PartIdx + 1;
+  end while;
+end procedure;
+
+procedure RunBiquadPartitioned(
+  var Filter: Signal.BiquadFilter;
+  Input: array of float64;
+  TotalFrames: int64;
+  PartitionSizes: array of int64;
+  var Output: array of float64
+);
+begin
+  var Offset: int64 := 0;
+  var PartIdx: int64 := 0;
+  while Offset < TotalFrames do
+    const Requested: int64 := PartitionSizes[PartIdx mod PartitionSizes.Length()];
+    const Take: int64 := if (Offset + Requested) > TotalFrames then
+      TotalFrames - Offset
+    else
+      Requested
+    end if;
+
+    var InSlice: array of float64 := if Take = 0 then
+      []
+    else
+      Input[Offset * 2..(Offset + Take) * 2 - 1]
+    end if;
+    var OutSlice: array of float64 := array.CreateFilled(Take * 2, 0.0);
+    Assert.Equal(
+      Take,
+      Signal.BiquadFilter.ProcessInterleaved(var Filter, InSlice, Take, var OutSlice).Unwrap()
+    );
+    for I: int64 := 0 to (Take * 2) - 1 do
+      Output[Offset * 2 + I] := OutSlice[I];
+    end for;
+
+    Offset := Offset + Take;
+    PartIdx := PartIdx + 1;
+  end while;
+end procedure;
+
+@Test.Fact('FIR streaming and flush match DirectConvolve sample-for-sample')
+procedure FirDirectMatchesStreaming();
+begin
+  const Kernel: array of float64 := [0.25, -0.5, 0.75, 0.125, -0.375];
+  const Input: array of float64 := [1.0, -0.5, 0.25, 0.75, -1.25, 0.5, 0.3, -0.8, 1.1];
+  const ExpectedLen: int64 := Input.Length() + Kernel.Length() - 1;
+
+  const RefAlloc: array of float64 := Signal.DirectConvolveAlloc(Input, Kernel).Unwrap();
+  Assert.Equal(ExpectedLen, RefAlloc.Length());
+
+  var RefInPlace: array of float64 := array.CreateFilled(ExpectedLen, 0.0);
+  Assert.Equal(ExpectedLen, Signal.DirectConvolve(Input, Kernel, var RefInPlace).Unwrap());
+  AssertArrayNear(RefAlloc, RefInPlace, 0.0);
+
+  var Filter: Signal.FirFilter := Signal.FirFilter.Create(Kernel, 1).Unwrap();
+  Assert.Equal(Kernel.Length(), Filter.KernelLength());
+  Assert.Equal(1, Filter.Channels());
+  Assert.Equal(0, Filter.LatencyFrames());
+  Assert.Equal(Kernel.Length() - 1, Filter.TailFrames());
+
+  var Body: array of float64 := array.CreateFilled(Input.Length(), 0.0);
+  Assert.Equal(
+    Input.Length(),
+    Signal.FirFilter.ProcessInterleaved(var Filter, Input, Input.Length(), var Body).Unwrap()
+  );
+  var Tail: array of float64 := array.CreateFilled(Filter.TailFrames(), 0.0);
+  Assert.Equal(
+    Filter.TailFrames(),
+    Signal.FirFilter.FlushInterleaved(var Filter, var Tail).Unwrap()
+  );
+
+  for I: int64 := 0 to Input.Length() - 1 do
+    Assert.CloseTo(RefAlloc[I], Body[I], 1.0e-13);
+  end for;
+
+  for I: int64 := 0 to Filter.TailFrames() - 1 do
+    Assert.CloseTo(RefAlloc[Input.Length() + I], Tail[I], 1.0e-13);
+  end for;
+
+  // Rejections.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.DirectConvolveAlloc([], Kernel)),
+      Signal.SignalError.EmptyInput
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.DirectConvolveAlloc(Input, [])),
+      Signal.SignalError.EmptyInput
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.Create([], 1)),
+      Signal.SignalError.EmptyInput
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.Create(Kernel, 0)),
+      Signal.SignalError.InvalidChannelCount
+    )
+  );
+  var TooShort: array of float64 := array.CreateFilled(2, 0.0);
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.DirectConvolve(Input, Kernel, var TooShort)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+end procedure;
+
+@Test.Fact(
+  'FIR preserves channel isolation, partitioning invariance, snapshots, reset, and in-place processing'
+)
+procedure FirPartitioningAndIsolation();
+begin
+  const Kernel: array of float64 := [0.2, 0.4, -0.1, 0.3, 0.05, -0.15];
+  const Frames: int64 := 31;
+  const Input: array of float64 := BuildStereoInput(Frames);
+
+  // Extract each channel and verify no cross-talk against mono DirectConvolveAlloc.
+  var Ch0In: array of float64 := array.CreateFilled(Frames, 0.0);
+  var Ch1In: array of float64 := array.CreateFilled(Frames, 0.0);
+  Assert.Equal(Frames, Signal.ExtractChannel(Input, 2, 0, Frames, var Ch0In).Unwrap());
+  Assert.Equal(Frames, Signal.ExtractChannel(Input, 2, 1, Frames, var Ch1In).Unwrap());
+  const MonoRef0: array of float64 := Signal.DirectConvolveAlloc(Ch0In, Kernel).Unwrap();
+  const MonoRef1: array of float64 := Signal.DirectConvolveAlloc(Ch1In, Kernel).Unwrap();
+
+  var Whole: Signal.FirFilter := Signal.FirFilter.Create(Kernel, 2).Unwrap();
+  var WholeOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  Assert.Equal(
+    Frames,
+    Signal.FirFilter.ProcessInterleaved(var Whole, Input, Frames, var WholeOut).Unwrap()
+  );
+  for F: int64 := 0 to Frames - 1 do
+    Assert.CloseTo(MonoRef0[F], WholeOut[F * 2], 1.0e-13);
+    Assert.CloseTo(MonoRef1[F], WholeOut[F * 2 + 1], 1.0e-13);
+  end for;
+
+  // Single-frame blocks must match output and DelaySnapshot identically.
+  var Single: Signal.FirFilter := Signal.FirFilter.Create(Kernel, 2).Unwrap();
+  var SingleOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  RunFirPartitioned(var Single, Input, Frames, [1], var SingleOut);
+  AssertArrayNear(WholeOut, SingleOut, 1.0e-14);
+  AssertArrayNear(Whole.DelaySnapshot(0).Unwrap(), Single.DelaySnapshot(0).Unwrap(), 1.0e-14);
+  AssertArrayNear(Whole.DelaySnapshot(1).Unwrap(), Single.DelaySnapshot(1).Unwrap(), 1.0e-14);
+
+  // Irregular block partitions including 0-frame calls must match output and DelaySnapshot identically.
+  var Irregular: Signal.FirFilter := Signal.FirFilter.Create(Kernel, 2).Unwrap();
+  var IrregularOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  RunFirPartitioned(var Irregular, Input, Frames, [0, 1, 3, 2, 7, 5, 0, 4], var IrregularOut);
+  AssertArrayNear(WholeOut, IrregularOut, 1.0e-14);
+  AssertArrayNear(Whole.DelaySnapshot(0).Unwrap(), Irregular.DelaySnapshot(0).Unwrap(), 1.0e-14);
+  AssertArrayNear(Whole.DelaySnapshot(1).Unwrap(), Irregular.DelaySnapshot(1).Unwrap(), 1.0e-14);
+
+  // Invalid channel index on DelaySnapshot.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Whole.DelaySnapshot(2)),
+      Signal.SignalError.InvalidChannelIndex(0, 0)
+    )
+  );
+
+  // Reset restores zero delay state and produces identical output on replay.
+  Signal.FirFilter.Reset(var Whole);
+  AssertArrayNear(
+    array.CreateFilled(Kernel.Length() - 1, 0.0),
+    Whole.DelaySnapshot(0).Unwrap(),
+    0.0
+  );
+  AssertArrayNear(
+    array.CreateFilled(Kernel.Length() - 1, 0.0),
+    Whole.DelaySnapshot(1).Unwrap(),
+    0.0
+  );
+
+  // In-place float64 and float32 processing match out-of-place.
+  var InPlace64: array of float64 := Input;
+  Assert.Equal(
+    Frames,
+    Signal.FirFilter.ProcessInterleaved(var Whole, InPlace64, Frames, var InPlace64).Unwrap()
+  );
+  AssertArrayNear(WholeOut, InPlace64, 1.0e-14);
+
+  Signal.FirFilter.Reset(var Whole);
+  var InPlace32: array of float32 := array.CreateFilled(Frames * 2, cast 0.0 as float32);
+  for I: int64 := 0 to (Frames * 2) - 1 do
+    InPlace32[I] := cast Input[I] as float32;
+  end for;
+
+  Assert.Equal(
+    Frames,
+    Signal.FirFilter.ProcessInterleaved32(var Whole, InPlace32, Frames, var InPlace32).Unwrap()
+  );
+  AssertArray32Near(WholeOut, InPlace32, 1.0e-6);
+end procedure;
+
+@Test.Fact(
+  'Biquad enforces Jury stability, LP/HP response, isolation, partitioning, flush, and reset'
+)
+procedure BiquadStabilityResponseAndPartitioning();
+begin
+  // Jury stability rejections.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.FromNormalized(1.0, 0.0, 0.0, 0.0, 1.0)),
+      Signal.SignalError.UnstableFilter
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.FromNormalized(1.0, 0.0, 0.0, 2.0, 1.0)),
+      Signal.SignalError.UnstableFilter
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.FromNormalized(1.0, 0.0, 0.0, -2.5, 1.0)),
+      Signal.SignalError.UnstableFilter
+    )
+  );
+
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(48000.0);
+  const Q: float64 := 0.7071067811865476;
+  const LpCoeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
+    Units.Frequency.FromHertz(1000.0),
+    Rate,
+    Q
+  ).Unwrap();
+  const HpCoeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.HighPass(
+    Units.Frequency.FromHertz(4000.0),
+    Rate,
+    Q
+  ).Unwrap();
+  Assert.IsTrue(LpCoeffs.IsStable());
+  Assert.IsTrue(HpCoeffs.IsStable());
+
+  // DC and near-Nyquist steady-state responses.
+  const SettleFrames: int64 := 512;
+  const DcIn: array of float64 := array.CreateFilled(SettleFrames, 1.0);
+  var NyqIn: array of float64 := array.CreateFilled(SettleFrames, 0.0);
+  for I: int64 := 0 to SettleFrames - 1 do
+    NyqIn[I] := if (I mod 2) = 0 then
+      1.0
+    else
+      -1.0
+    end if;
+  end for;
+
+  var LpMono: Signal.BiquadFilter := Signal.BiquadFilter.Create(LpCoeffs, 1).Unwrap();
+  var LpOut: array of float64 := array.CreateFilled(SettleFrames, 0.0);
+  Assert.Equal(
+    SettleFrames,
+    Signal.BiquadFilter.ProcessInterleaved(var LpMono, DcIn, SettleFrames, var LpOut).Unwrap()
+  );
+  Assert.CloseTo(1.0, LpOut[SettleFrames - 1], 1.0e-4);
+  Signal.BiquadFilter.Reset(var LpMono);
+  Assert.Equal(
+    SettleFrames,
+    Signal.BiquadFilter.ProcessInterleaved(var LpMono, NyqIn, SettleFrames, var LpOut).Unwrap()
+  );
+  Assert.LessThan(Math.Abs(LpOut[SettleFrames - 1]), 1.0e-3);
+
+  var HpMono: Signal.BiquadFilter := Signal.BiquadFilter.Create(HpCoeffs, 1).Unwrap();
+  var HpOut: array of float64 := array.CreateFilled(SettleFrames, 0.0);
+  Assert.Equal(
+    SettleFrames,
+    Signal.BiquadFilter.ProcessInterleaved(var HpMono, DcIn, SettleFrames, var HpOut).Unwrap()
+  );
+  Assert.LessThan(Math.Abs(HpOut[SettleFrames - 1]), 1.0e-4);
+  Signal.BiquadFilter.Reset(var HpMono);
+  Assert.Equal(
+    SettleFrames,
+    Signal.BiquadFilter.ProcessInterleaved(var HpMono, NyqIn, SettleFrames, var HpOut).Unwrap()
+  );
+  Assert.CloseTo(1.0, Math.Abs(HpOut[SettleFrames - 1]), 1.0e-2);
+
+  // Two-channel isolation and partitioning invariance (output + StateSnapshot).
+  const Frames: int64 := 47;
+  const Input: array of float64 := BuildStereoInput(Frames);
+  var Whole: Signal.BiquadFilter := Signal.BiquadFilter.Create(LpCoeffs, 2).Unwrap();
+  var WholeOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  Assert.Equal(
+    Frames,
+    Signal.BiquadFilter.ProcessInterleaved(var Whole, Input, Frames, var WholeOut).Unwrap()
+  );
+  Assert.Equal(0, Whole.LatencyFrames());
+  Assert.Equal(2, Whole.Channels());
+
+  var Ch0In: array of float64 := array.CreateFilled(Frames, 0.0);
+  Assert.Equal(Frames, Signal.ExtractChannel(Input, 2, 0, Frames, var Ch0In).Unwrap());
+  var MonoCheck: Signal.BiquadFilter := Signal.BiquadFilter.Create(LpCoeffs, 1).Unwrap();
+  var MonoOut: array of float64 := array.CreateFilled(Frames, 0.0);
+  Assert.Equal(
+    Frames,
+    Signal.BiquadFilter.ProcessInterleaved(var MonoCheck, Ch0In, Frames, var MonoOut).Unwrap()
+  );
+  for F: int64 := 0 to Frames - 1 do
+    Assert.CloseTo(MonoOut[F], WholeOut[F * 2], 1.0e-14);
+  end for;
+
+  var Single: Signal.BiquadFilter := Signal.BiquadFilter.Create(LpCoeffs, 2).Unwrap();
+  var SingleOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  RunBiquadPartitioned(var Single, Input, Frames, [1], var SingleOut);
+  AssertArrayNear(WholeOut, SingleOut, 1.0e-14);
+  Assert.Equal(Whole.StateSnapshot(0).Unwrap(), Single.StateSnapshot(0).Unwrap());
+  Assert.Equal(Whole.StateSnapshot(1).Unwrap(), Single.StateSnapshot(1).Unwrap());
+
+  var Irregular: Signal.BiquadFilter := Signal.BiquadFilter.Create(LpCoeffs, 2).Unwrap();
+  var IrregularOut: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  RunBiquadPartitioned(var Irregular, Input, Frames, [0, 1, 3, 2, 7, 5, 0, 4], var IrregularOut);
+  AssertArrayNear(WholeOut, IrregularOut, 1.0e-14);
+  Assert.Equal(Whole.StateSnapshot(0).Unwrap(), Irregular.StateSnapshot(0).Unwrap());
+  Assert.Equal(Whole.StateSnapshot(1).Unwrap(), Irregular.StateSnapshot(1).Unwrap());
+
+  // FlushInterleaved produces matching decay tail across Whole and Irregular.
+  var WholeFlush: array of float64 := array.CreateFilled(16 * 2, 0.0);
+  var IrregularFlush: array of float64 := array.CreateFilled(16 * 2, 0.0);
+  Assert.Equal(16, Signal.BiquadFilter.FlushInterleaved(var Whole, 16, var WholeFlush).Unwrap());
+  Assert.Equal(
+    16,
+    Signal.BiquadFilter.FlushInterleaved(var Irregular, 16, var IrregularFlush).Unwrap()
+  );
+  AssertArrayNear(WholeFlush, IrregularFlush, 1.0e-14);
+
+  // Invalid channel index rejection.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Whole.StateSnapshot(2)),
+      Signal.SignalError.InvalidChannelIndex(0, 0)
+    )
+  );
+
+  // Reset and in-place float64 / float32 processing.
+  Signal.BiquadFilter.Reset(var Whole);
+  Assert.Equal(Signal.BiquadState(S1 := 0.0, S2 := 0.0), Whole.StateSnapshot(0).Unwrap());
+  var InPlace64: array of float64 := Input;
+  Assert.Equal(
+    Frames,
+    Signal.BiquadFilter.ProcessInterleaved(var Whole, InPlace64, Frames, var InPlace64).Unwrap()
+  );
+  AssertArrayNear(WholeOut, InPlace64, 1.0e-14);
+
+  Signal.BiquadFilter.Reset(var Whole);
+  var InPlace32: array of float32 := array.CreateFilled(Frames * 2, cast 0.0 as float32);
+  for I: int64 := 0 to (Frames * 2) - 1 do
+    InPlace32[I] := cast Input[I] as float32;
+  end for;
+
+  Assert.Equal(
+    Frames,
+    Signal.BiquadFilter.ProcessInterleaved32(var Whole, InPlace32, Frames, var InPlace32).Unwrap()
+  );
+  AssertArray32Near(WholeOut, InPlace32, 1.0e-6);
+end procedure;
+
+function MeasureToneBinThroughMixer(CutoffHz: float64): float64;
+begin
+  const RateHz: float64 := cast Audio.MixRate as float64;
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(RateHz);
+  const BlockFrames: int64 := 256;
+  const TotalBlocks: int64 := 6;
+  const TotalFrames: int64 := BlockFrames * TotalBlocks; // 1536 frames
+  const FftLen: int64 := 1024;
+  const SkipFrames: int64 := TotalFrames - FftLen; // 512 frames settling
+
+  const Tone: Audio.Clip := Audio.Clip.Tone(1500.0, TotalFrames).Unwrap();
+  var Mix: Audio.Mixer := Audio.Mixer.Create(Audio.Options(BlockFrames := BlockFrames)).Unwrap();
+  discard Audio.Play(var Mix, Tone, Audio.Playback()).Unwrap();
+
+  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
+    Units.Frequency.FromHertz(CutoffHz),
+    Rate,
+    0.7071067811865476
+  ).Unwrap();
+  var Filter: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, 2).Unwrap();
+
+  var LeftWindow: array of float64 := array.CreateFilled(FftLen, 0.0);
+  var BlockMono: array of float64 := array.CreateFilled(BlockFrames, 0.0);
+  var FramesSeen: int64 := 0;
+  for B: int64 := 0 to TotalBlocks - 1 do
+    var Rendered: Audio.Block := Audio.Render(var Mix, BlockFrames).Unwrap();
+    Assert.Equal(
+      BlockFrames,
+      Signal.BiquadFilter.ProcessInterleaved32(
+        var Filter,
+        Rendered.Samples,
+        BlockFrames,
+        var Rendered.Samples
+      ).Unwrap()
+    );
+    Assert.Equal(
+      BlockFrames,
+      Signal.ExtractAudioChannel32(Rendered.Samples, 2, 0, BlockFrames, var BlockMono).Unwrap()
+    );
+    if FramesSeen >= SkipFrames then
+      const DestOffset: int64 := FramesSeen - SkipFrames;
+      for I: int64 := 0 to BlockFrames - 1 do
+        LeftWindow[DestOffset + I] := BlockMono[I];
+      end for;
+    end if;
+
+    FramesSeen := FramesSeen + BlockFrames;
+  end for;
+
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(FftLen).Unwrap();
+  var Spectrum: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(FftLen).Unwrap();
+  Assert.IsTrue(Transforms.ExecuteReal(Plan, LeftWindow, var Spectrum).Unwrap());
+  const Bin32: Signal.SpectralMetrics := Signal.MeasureBin(
+    Spectrum,
+    32,
+    Rate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  return Bin32.Amplitude;
+end function;
+
+@Test.Fact(
+  'Std.Audio tone mixed in 256-frame stereo blocks filters cleanly through Biquad and FFT bin 32'
+)
+procedure AudioMixerBiquadFftIntegration();
+begin
+  const PassbandAmp: float64 := MeasureToneBinThroughMixer(6000.0);
+  const StopbandAmp: float64 := MeasureToneBinThroughMixer(300.0);
+
+  // Passband preserves the 1500 Hz tone; 300 Hz 2nd-order LP attenuates by > 24 dB.
+  Assert.GreaterThan(PassbandAmp, 0.25);
+  Assert.LessThan(StopbandAmp / PassbandAmp, 0.06);
+end procedure;
+
+end unit;
+

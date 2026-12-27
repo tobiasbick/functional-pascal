@@ -1,0 +1,454 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense.Storage;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Math.Integer as Integer;
+
+// Maximum number of float64 elements permitted in one dense vector or matrix (2^30 = 8 GiB payload).
+public const MaxElements: int64 := 1073741824;
+
+// Machine epsilon for IEEE-754 binary64 (2^-52).
+public const Float64Epsilon: float64 := 2.2204460492503131e-16;
+
+// Recoverable shape, domain, and numerical errors for dense linear algebra.
+public type DenseError = error
+  // Dimension is negative or exceeds representable element/byte limits.
+  InvalidShape(Rows: int64; Columns: int64);
+  // Provided element or row buffer length does not match the declared shape.
+  LengthMismatch(Expected: int64; Actual: int64);
+  // Vector lengths or matrix dimensions are incompatible for the operation.
+  DimensionMismatch(LeftRows: int64; LeftColumns: int64; RightRows: int64; RightColumns: int64);
+  // Operation requires a nonempty vector or matrix.
+  EmptyInput;
+  // Factorization or solver requires a square matrix (Rows = Columns).
+  NotSquare(Rows: int64; Columns: int64);
+  // Tall Householder QR least-squares requires Rows >= Columns.
+  Underdetermined(Rows: int64; Columns: int64);
+  // Matrix failed the symmetry check at (Row, Column).
+  Asymmetric(Row: int64; Column: int64);
+  // Cholesky encountered a nonpositive diagonal pivot at Index.
+  NotPositiveDefinite(Index: int64);
+  // LU encountered a zero or below-threshold pivot at Step.
+  Singular(Step: int64);
+  // QR encountered a zero or below-threshold R diagonal at Column.
+  RankDeficient(Column: int64);
+end error;
+
+// Validate matrix dimensions `Rows` by `Columns` against element and byte limits.
+// Return the checked element count, or `DenseError.InvalidShape`.
+public function CheckMatrixShape(Rows: int64; Columns: int64): result of (int64, DenseError);
+ensures (Checked: result of (int64, DenseError)): not Checked.IsOk()
+  or ((Checked.Unwrap() >= 0) and (Checked.Unwrap() <= MaxElements));
+begin
+  if (Rows < 0) or (Columns < 0) then
+    return Error(DenseError.InvalidShape(Rows, Columns));
+  end if;
+
+  case Integer.CheckedMultiply(Rows, Columns) of
+    when Some(const Count: int64):
+      if Count > MaxElements then
+        return Error(DenseError.InvalidShape(Rows, Columns));
+      end if;
+
+      case Integer.CheckedMultiply(Count, 8) of
+        when Some(_):
+          return Ok(Count);
+        when None:
+          return Error(DenseError.InvalidShape(Rows, Columns));
+      end case;
+    when None:
+      return Error(DenseError.InvalidShape(Rows, Columns));
+  end case;
+end function;
+
+// Validate vector length `Count` against element limits.
+// Return `Count`, or `DenseError.InvalidShape(Count, 1)`.
+public function CheckVectorLength(Count: int64): result of (int64, DenseError);
+ensures (Checked: result of (int64, DenseError)): not Checked.IsOk()
+  or ((Checked.Unwrap() >= 0) and (Checked.Unwrap() <= MaxElements));
+begin
+  if (Count < 0) or (Count > MaxElements) then
+    return Error(DenseError.InvalidShape(Count, 1));
+  end if;
+
+  return Ok(Count);
+end function;
+
+// An immutable dense column vector of `float64` values backed by a contiguous array.
+public type Vector = record
+  Count: int64;
+  Items: array of float64;
+
+  // Return the empty zero-length vector.
+  public static function Empty(): Vector;
+  ensures (Result: Vector): Result.Length() = 0;
+  begin
+    return Vector(Count := 0, Items := []);
+  end function;
+
+  // Return a zero-filled vector of length `Count`, or `DenseError.InvalidShape`.
+  public static function Zeros(Count: int64): result of (Vector, DenseError);
+  begin
+    const CheckedCount: int64 := try CheckVectorLength(Count);
+    if CheckedCount = 0 then
+      return Ok(Vector.Empty());
+    end if;
+
+    return Ok(Vector(Count := CheckedCount, Items := array.CreateFilled(CheckedCount, 0.0)));
+  end function;
+
+  // Return a vector of length `Count` with every element set to `Value`, or `DenseError.InvalidShape`.
+  public static function Filled(Count: int64; Value: float64): result of (Vector, DenseError);
+  begin
+    const CheckedCount: int64 := try CheckVectorLength(Count);
+    if CheckedCount = 0 then
+      return Ok(Vector.Empty());
+    end if;
+
+    return Ok(Vector(Count := CheckedCount, Items := array.CreateFilled(CheckedCount, Value)));
+  end function;
+
+  // Construct a vector from `Values`, or return `DenseError.InvalidShape` if `Values` exceeds `MaxElements`.
+  public static function FromArray(Values: array of float64): result of (Vector, DenseError);
+  begin
+    const CheckedCount: int64 := try CheckVectorLength(Values.Length());
+    return Ok(Vector(Count := CheckedCount, Items := Values));
+  end function;
+
+  // Construct a vector of length `Count` by evaluating `ElementAt` at each zero-based index.
+  public static function Generate(
+    Count: int64;
+    ElementAt: function(Index: int64): float64
+  ): result of (Vector, DenseError);
+  begin
+    const CheckedCount: int64 := try CheckVectorLength(Count);
+    if CheckedCount = 0 then
+      return Ok(Vector.Empty());
+    end if;
+
+    return Ok(Vector(Count := CheckedCount, Items := array.Generate(CheckedCount, ElementAt)));
+  end function;
+
+  // Return the number of elements in `Self`.
+  public function Length(Self: Vector): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.Count;
+  end function;
+
+  // Return true when `Self` has zero elements.
+  public function IsEmpty(Self: Vector): boolean;
+  begin
+    return Self.Count = 0;
+  end function;
+
+  // Return the element at zero-based `Index` in `Self`.
+  public function Get(Self: Vector; Index: int64): float64;
+  requires (Index >= 0) and (Index < Self.Length());
+  begin
+    return Self.Items[Index];
+  end function;
+
+  // Return a copy of `Self` with the element at zero-based `Index` replaced by `Value`.
+  public function WithAt(Self: Vector; Index: int64; Value: float64): Vector;
+  requires (Index >= 0) and (Index < Self.Length());
+  ensures (Result: Vector): Result.Length() = Self.Length();
+  begin
+    var Updated: array of float64 := Self.Items;
+    Updated[Index] := Value;
+    return Vector(Count := Self.Count, Items := Updated);
+  end function;
+
+  // Return a value snapshot of the elements in `Self`.
+  public function ToArray(Self: Vector): array of float64;
+  ensures (Result: array of float64): Result.Length() = Self.Length();
+  begin
+    return Self.Items;
+  end function;
+end record;
+
+// An immutable dense row-major matrix of `float64` values backed by a contiguous array.
+public type Matrix = record
+  RowCount: int64;
+  ColumnCount: int64;
+  Items: array of float64;
+
+  // Return the empty 0-by-0 matrix.
+  public static function Empty(): Matrix;
+  ensures (Result: Matrix): (Result.Rows() = 0) and (Result.Columns() = 0);
+  begin
+    return Matrix(RowCount := 0, ColumnCount := 0, Items := []);
+  end function;
+
+  // Return a `Rows`-by-`Columns` matrix filled with `0.0`, or `DenseError.InvalidShape`.
+  public static function Zeros(Rows: int64; Columns: int64): result of (Matrix, DenseError);
+  begin
+    const Total: int64 := try CheckMatrixShape(Rows, Columns);
+    if Total = 0 then
+      return Ok(Matrix(RowCount := Rows, ColumnCount := Columns, Items := []));
+    end if;
+
+    return Ok(
+      Matrix(RowCount := Rows, ColumnCount := Columns, Items := array.CreateFilled(Total, 0.0))
+    );
+  end function;
+
+  // Return a `Rows`-by-`Columns` matrix with every entry set to `Value`, or `DenseError.InvalidShape`.
+  public static function Filled(
+    Rows: int64;
+    Columns: int64;
+    Value: float64
+  ): result of (Matrix, DenseError);
+  begin
+    const Total: int64 := try CheckMatrixShape(Rows, Columns);
+    if Total = 0 then
+      return Ok(Matrix(RowCount := Rows, ColumnCount := Columns, Items := []));
+    end if;
+
+    return Ok(
+      Matrix(RowCount := Rows, ColumnCount := Columns, Items := array.CreateFilled(Total, Value))
+    );
+  end function;
+
+  // Return the `Dimension`-by-`Dimension` identity matrix, or `DenseError.InvalidShape`.
+  public static function Identity(Dimension: int64): result of (Matrix, DenseError);
+  begin
+    const Total: int64 := try CheckMatrixShape(Dimension, Dimension);
+    if Total = 0 then
+      return Ok(Matrix.Empty());
+    end if;
+
+    var Data: array of float64 := array.CreateFilled(Total, 0.0);
+    for I: int64 := 0 to Dimension - 1 do
+      Data[I * Dimension + I] := 1.0;
+    end for;
+
+    return Ok(Matrix(RowCount := Dimension, ColumnCount := Dimension, Items := Data));
+  end function;
+
+  // Construct a `Rows`-by-`Columns` matrix from row-major `Values`.
+  // Return `DenseError.InvalidShape` for invalid dimensions or `DenseError.LengthMismatch` if lengths differ.
+  public static function FromRowMajor(
+    Rows: int64;
+    Columns: int64;
+    Values: array of float64
+  ): result of (Matrix, DenseError);
+  begin
+    const Total: int64 := try CheckMatrixShape(Rows, Columns);
+    if Values.Length() <> Total then
+      return Error(DenseError.LengthMismatch(Total, Values.Length()));
+    end if;
+
+    return Ok(Matrix(RowCount := Rows, ColumnCount := Columns, Items := Values));
+  end function;
+
+  // Construct a matrix from nested row arrays `RowValues`.
+  // Return `DenseError.InvalidShape` for invalid dimensions or `DenseError.LengthMismatch` for ragged rows.
+  public static function FromRows(
+    RowValues: array of array of float64
+  ): result of (Matrix, DenseError);
+  begin
+    const Rows: int64 := RowValues.Length();
+    if Rows = 0 then
+      return Ok(Matrix.Empty());
+    end if;
+
+    const Cols: int64 := RowValues[0].Length();
+    const Total: int64 := try CheckMatrixShape(Rows, Cols);
+    for R: int64 := 0 to Rows - 1 do
+      if RowValues[R].Length() <> Cols then
+        return Error(DenseError.LengthMismatch(Cols, RowValues[R].Length()));
+      end if;
+    end for;
+
+    if Total = 0 then
+      return Ok(Matrix(RowCount := Rows, ColumnCount := Cols, Items := []));
+    end if;
+
+    var Data: array of float64 := array.CreateFilled(Total, 0.0);
+    for R: int64 := 0 to Rows - 1 do
+      const RowItems: array of float64 := RowValues[R];
+      const RowBase: int64 := R * Cols;
+      for C: int64 := 0 to Cols - 1 do
+        Data[RowBase + C] := RowItems[C];
+      end for;
+    end for;
+
+    return Ok(Matrix(RowCount := Rows, ColumnCount := Cols, Items := Data));
+  end function;
+
+  // Construct a `Rows`-by-`Columns` matrix by evaluating `EntryAt` at each `(Row, Column)` in row-major order.
+  public static function Generate(
+    Rows: int64;
+    Columns: int64;
+    EntryAt: function(Row: int64; Column: int64): float64
+  ): result of (Matrix, DenseError);
+  begin
+    const Total: int64 := try CheckMatrixShape(Rows, Columns);
+    if Total = 0 then
+      return Ok(Matrix(RowCount := Rows, ColumnCount := Columns, Items := []));
+    end if;
+
+    var Data: array of float64 := array.CreateFilled(Total, 0.0);
+    for R: int64 := 0 to Rows - 1 do
+      const RowBase: int64 := R * Columns;
+      for C: int64 := 0 to Columns - 1 do
+        Data[RowBase + C] := EntryAt(R, C);
+      end for;
+    end for;
+
+    return Ok(Matrix(RowCount := Rows, ColumnCount := Columns, Items := Data));
+  end function;
+
+  // View `Column` as a `Column.Length()`-by-1 column matrix.
+  public static function FromColumnVector(Column: Vector): Matrix;
+  ensures (Result: Matrix): (Result.Rows() = Column.Length()) and (Result.Columns() = 1);
+  begin
+    return Matrix(RowCount := Column.Count, ColumnCount := 1, Items := Column.Items);
+  end function;
+
+  // View `Row` as a 1-by-`Row.Length()` row matrix.
+  public static function FromRowVector(Row: Vector): Matrix;
+  ensures (Result: Matrix): (Result.Rows() = 1) and (Result.Columns() = Row.Length());
+  begin
+    return Matrix(RowCount := 1, ColumnCount := Row.Count, Items := Row.Items);
+  end function;
+
+  // Return the number of rows in `Self`.
+  public function Rows(Self: Matrix): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.RowCount;
+  end function;
+
+  // Return the number of columns in `Self`.
+  public function Columns(Self: Matrix): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.ColumnCount;
+  end function;
+
+  // Return the total number of stored entries (`Rows * Columns`) in `Self`.
+  public function ElementCount(Self: Matrix): int64;
+  ensures (Result: int64): Result >= 0;
+  begin
+    return Self.Items.Length();
+  end function;
+
+  // Return true when `Self` has zero rows or zero columns.
+  public function IsEmpty(Self: Matrix): boolean;
+  begin
+    return (Self.RowCount = 0) or (Self.ColumnCount = 0);
+  end function;
+
+  // Return true when `Self` has equal row and column counts.
+  public function IsSquare(Self: Matrix): boolean;
+  begin
+    return Self.RowCount = Self.ColumnCount;
+  end function;
+
+  // Return the entry at zero-based `(Row, Column)` in `Self`.
+  public function Get(Self: Matrix; Row: int64; Column: int64): float64;
+  requires (Row >= 0) and (Row < Self.Rows()) and (Column >= 0) and (Column < Self.Columns());
+  begin
+    return Self.Items[Row * Self.ColumnCount + Column];
+  end function;
+
+  // Return a copy of `Self` with entry `(Row, Column)` replaced by `Value`.
+  public function WithAt(Self: Matrix; Row: int64; Column: int64; Value: float64): Matrix;
+  requires (Row >= 0) and (Row < Self.Rows()) and (Column >= 0) and (Column < Self.Columns());
+  ensures (Result: Matrix): (Result.Rows() = Self.Rows()) and (Result.Columns() = Self.Columns());
+  begin
+    var Updated: array of float64 := Self.Items;
+    Updated[Row * Self.ColumnCount + Column] := Value;
+    return Matrix(RowCount := Self.RowCount, ColumnCount := Self.ColumnCount, Items := Updated);
+  end function;
+
+  // Extract zero-based row `RowIndex` of `Self` as a `Vector`.
+  public function Row(Self: Matrix; RowIndex: int64): Vector;
+  requires (RowIndex >= 0) and (RowIndex < Self.Rows());
+  ensures (Result: Vector): Result.Length() = Self.Columns();
+  begin
+    return Vector(
+      Count := Self.ColumnCount,
+      Items := Arrays.Slice(Self.Items, RowIndex * Self.ColumnCount, Self.ColumnCount)
+    );
+  end function;
+
+  // Extract zero-based column `ColumnIndex` of `Self` as a `Vector`.
+  public function Column(Self: Matrix; ColumnIndex: int64): Vector;
+  requires (ColumnIndex >= 0) and (ColumnIndex < Self.Columns());
+  ensures (Result: Vector): Result.Length() = Self.Rows();
+  begin
+    if Self.RowCount = 0 then
+      return Vector.Empty();
+    end if;
+
+    var Data: array of float64 := array.CreateFilled(Self.RowCount, 0.0);
+    for R: int64 := 0 to Self.RowCount - 1 do
+      Data[R] := Self.Items[R * Self.ColumnCount + ColumnIndex];
+    end for;
+
+    return Vector(Count := Self.RowCount, Items := Data);
+  end function;
+
+  // Return a value snapshot of the row-major backing array of `Self`.
+  public function ToRowMajorArray(Self: Matrix): array of float64;
+  ensures (Result: array of float64): Result.Length() = Self.ElementCount();
+  begin
+    return Self.Items;
+  end function;
+
+  // Return the transpose of `Self` as a contiguous row-major matrix.
+  public function Transpose(Self: Matrix): Matrix;
+  ensures (Result: Matrix): (Result.Rows() = Self.Columns()) and (Result.Columns() = Self.Rows());
+  begin
+    if Self.IsEmpty() then
+      return Matrix(RowCount := Self.ColumnCount, ColumnCount := Self.RowCount, Items := []);
+    end if;
+
+    var Data: array of float64 := array.CreateFilled(Self.Items.Length(), 0.0);
+    for R: int64 := 0 to Self.RowCount - 1 do
+      const RowBase: int64 := R * Self.ColumnCount;
+      for C: int64 := 0 to Self.ColumnCount - 1 do
+        Data[C * Self.RowCount + R] := Self.Items[RowBase + C];
+      end for;
+    end for;
+
+    return Matrix(RowCount := Self.ColumnCount, ColumnCount := Self.RowCount, Items := Data);
+  end function;
+end record;
+
+// Return the contiguous backing array of `Item` in O(1) for package-internal kernels.
+public function VectorBuffer(Item: Vector): array of float64;
+ensures (Result: array of float64): Result.Length() = Item.Length();
+begin
+  return Item.Items;
+end function;
+
+// Return the contiguous row-major backing array of `Item` in O(1) for package-internal kernels.
+public function MatrixBuffer(Item: Matrix): array of float64;
+ensures (Result: array of float64): Result.Length() = Item.ElementCount();
+begin
+  return Item.Items;
+end function;
+
+// Wrap a validated backing array `Data` of length `Count` into a `Vector` in O(1).
+public function WrapVector(Count: int64; Data: array of float64): Vector;
+requires (Count >= 0) and (Count <= MaxElements) and (Data.Length() = Count);
+ensures (Result: Vector): Result.Length() = Count;
+begin
+  return Vector(Count := Count, Items := Data);
+end function;
+
+// Wrap a validated row-major backing array `Data` of shape `Rows` by `Columns` into a `Matrix` in O(1).
+public function WrapMatrix(Rows: int64; Columns: int64; Data: array of float64): Matrix;
+requires (Rows >= 0) and (Columns >= 0) and (Data.Length() = Rows * Columns);
+ensures (Result: Matrix): (Result.Rows() = Rows) and (Result.Columns() = Columns);
+begin
+  return Matrix(RowCount := Rows, ColumnCount := Columns, Items := Data);
+end function;
+
+end unit;
+

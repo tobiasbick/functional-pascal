@@ -1,0 +1,80 @@
+// [Documentation](../../../docs/pascal/std/units.md)
+
+program TripSpeed;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Units as Units;
+uses Std.Units.Text as Text;
+
+begin
+  const Distance: Units.Length := Text.ParseLength('5 km').Unwrap();
+  const Elapsed: Units.Duration := Text.ParseDuration('1200 s').Unwrap();
+  const Speed: Units.Speed := Units.TravelSpeed(Distance, Elapsed).Unwrap();
+  const SpeedLabel: string := Text.FormatSpeed(
+    Speed,
+    Units.SpeedUnit.KilometersPerHour,
+    Format.RealStyle.Fixed(1)
+  ).Unwrap();
+  const MilesLabel: string := Text.FormatLength(
+    Distance,
+    Units.LengthUnit.Mile,
+    Format.RealStyle.Fixed(2)
+  ).Unwrap();
+
+  const Freezing: Units.Temperature := Text.ParseTemperature('0 °C').Unwrap();
+  const Warmup: Units.TemperatureDifference := Text.ParseTemperatureDifference('10 °C').Unwrap();
+  const Warmed: Units.Temperature := Freezing.AddDifference(Warmup).Unwrap();
+  const WarmedKelvin: string := Text.SerializeTemperature(Warmed);
+  const WarmedFahrenheit: string := Text.FormatTemperature(
+    Warmed,
+    Units.TemperatureUnit.Fahrenheit,
+    Format.RealStyle.Fixed(1)
+  ).Unwrap();
+
+  const LowPower: Units.Power := Text.ParsePower('5 mW').Unwrap();
+  const HighPower: Units.Power := Text.ParsePower('5 MW').Unwrap();
+
+  const Solute: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(0.5);
+  const Solution: Units.Volume := Units.Volume.FromLiters(2.0).Unwrap();
+  const Molarity: Units.AmountConcentration := Units.AmountConcentrationFromAmountAndVolume(
+    Solute,
+    Solution
+  ).Unwrap();
+  const MolarityLiter: string := Text.FormatAmountConcentration(
+    Molarity,
+    Units.AmountConcentrationUnit.MolesPerLiter,
+    Format.RealStyle.Fixed(2)
+  ).Unwrap();
+  const MolarityCanonical: string := Text.SerializeAmountConcentration(Molarity);
+
+  const Precise: Units.Duration := Text.ParseDuration('9007199.254740993 s').Unwrap();
+  const Canonical: string := Text.SerializeDuration(Precise);
+
+  Console.WriteLn($"speed = {SpeedLabel}");
+  Console.WriteLn($"distance = {MilesLabel}");
+  Console.WriteLn($"temperature = {WarmedKelvin} ({WarmedFahrenheit})");
+  Console.WriteLn($"power = {Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}");
+  Console.WriteLn($"concentration = {MolarityLiter} ({MolarityCanonical})");
+  Console.WriteLn($"duration = {Canonical}");
+
+  case Text.ParseLength('5 kg') of
+    when Ok(const Parsed: Units.Length):
+      Console.WriteLn(Text.SerializeLength(Parsed));
+    when Error(Text.UnitParseError.IncompatibleQuantity(const Offset: int64, const Symbol: string, const Expected: string, const Actual: string)):
+      Console.WriteLn(
+        $"rejected '{Symbol}' at byte {Offset}: expected {Expected}, got {Actual}"
+      );
+    when Error(Text.UnitParseError.MalformedNumber(const Offset: int64, const Message: string)):
+      Console.WriteLn($"malformed at byte {Offset}: {Message}");
+    when Error(Text.UnitParseError.UnknownUnit(const Offset: int64, const Symbol: string)):
+      Console.WriteLn($"unknown unit '{Symbol}' at byte {Offset}");
+    when Error(Text.UnitParseError.AmbiguousUnit(const Offset: int64, const Symbol: string)):
+      Console.WriteLn($"ambiguous unit '{Symbol}' at byte {Offset}");
+    when Error(Text.UnitParseError.OutOfRange(const Offset: int64)):
+      Console.WriteLn($"out of range at byte {Offset}");
+  end case;
+end;
+
+end program;
+

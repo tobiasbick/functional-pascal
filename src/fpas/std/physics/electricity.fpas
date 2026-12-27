@@ -1,0 +1,220 @@
+// [Documentation](../../../../docs/pascal/std/physics/domains.md#source)
+
+unit Std.Physics.Electricity;
+
+uses Std.Math as Math;
+uses Std.Physics.Model as Model;
+uses Std.Units as Units;
+
+// Reasons for rejecting a physical calculation.
+public type PhysicsError = Model.PhysicsError;
+
+// Compute voltage `V = I * R` across `Load` carrying `Current`.
+// Map `Units.UnitError` through `Model.MapUnitError`.
+public function OhmVoltage(
+  Current: Units.ElectricCurrent;
+  Load: Units.Resistance
+): result of (Units.Voltage, PhysicsError);
+begin
+  case Units.VoltageFromCurrentAndResistance(Current, Load) of
+    when Ok(const Potential: Units.Voltage):
+      return Ok(Potential);
+    when Error(const Cause: Units.UnitError):
+      return Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute electric current `I = V / R`.
+// Reject `Load = 0 Ohm` with `ZeroDivisor`, or return `OutOfRange` on bounds failure.
+public function OhmCurrent(
+  Potential: Units.Voltage;
+  Load: Units.Resistance
+): result of (Units.ElectricCurrent, PhysicsError);
+begin
+  const Ohms: float64 := Load.ToOhms();
+  if Ohms = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  const Volts: float64 := Potential.ToVolts();
+  if Volts = 0.0 then
+    return Ok(Units.ElectricCurrent.Zero());
+  end if;
+
+  const Amperes: float64 := try Model.CheckedFloat64(Volts / Ohms);
+  return Ok(Units.ElectricCurrent.FromAmperes(Amperes));
+end function;
+
+// Compute nonnegative resistance `R = V / I` using `Units.ResistanceFromVoltageAndCurrent`.
+// Map `Units.UnitError` through `Model.MapUnitError`.
+public function OhmResistance(
+  Potential: Units.Voltage;
+  Current: Units.ElectricCurrent
+): result of (Units.Resistance, PhysicsError);
+begin
+  case Units.ResistanceFromVoltageAndCurrent(Potential, Current) of
+    when Ok(const Load: Units.Resistance):
+      return Ok(Load);
+    when Error(const Cause: Units.UnitError):
+      return Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute electric power `P = V * I`.
+// Map `Units.UnitError` through `Model.MapUnitError`.
+public function PowerFromVoltageAndCurrent(
+  Potential: Units.Voltage;
+  Current: Units.ElectricCurrent
+): result of (Units.Power, PhysicsError);
+begin
+  case Units.ElectricPower(Potential, Current) of
+    when Ok(const Rate: Units.Power):
+      return Ok(Rate);
+    when Error(const Cause: Units.UnitError):
+      return Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute electric power `P = I^2 * R`.
+// Return `OutOfRange` on float64 bounds failure.
+public function PowerFromCurrentAndResistance(
+  Current: Units.ElectricCurrent;
+  Load: Units.Resistance
+): result of (Units.Power, PhysicsError);
+begin
+  const Amperes: float64 := Current.ToAmperes();
+  const Ohms: float64 := Load.ToOhms();
+  if (Amperes = 0.0) or (Ohms = 0.0) then
+    return Ok(Units.Power.Zero());
+  end if;
+
+  const Watts: float64 := try Model.CheckedFloat64((Amperes * Amperes) * Ohms);
+  return Ok(Units.Power.FromWatts(Watts));
+end function;
+
+// Compute electric power `P = V^2 / R`.
+// Reject `Load = 0 Ohm` with `ZeroDivisor`, or return `OutOfRange` on bounds failure.
+public function PowerFromVoltageAndResistance(
+  Potential: Units.Voltage;
+  Load: Units.Resistance
+): result of (Units.Power, PhysicsError);
+begin
+  const Ohms: float64 := Load.ToOhms();
+  if Ohms = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  const Volts: float64 := Potential.ToVolts();
+  if Volts = 0.0 then
+    return Ok(Units.Power.Zero());
+  end if;
+
+  const Watts: float64 := try Model.CheckedFloat64((Volts * Volts) / Ohms);
+  return Ok(Units.Power.FromWatts(Watts));
+end function;
+
+// Compute equivalent resistance of `Resistors` connected in series using Neumaier compensated summation.
+// Reject an empty array with `EmptyInput`, or return `OutOfRange` on bounds failure.
+public function SeriesResistance(
+  Resistors: array of Units.Resistance
+): result of (Units.Resistance, PhysicsError);
+begin
+  if Resistors.Length() = 0 then
+    return Error(PhysicsError.EmptyInput);
+  end if;
+
+  var Sum: float64 := 0.0;
+  var Compensation: float64 := 0.0;
+  for I: int64 := 0 to Resistors.Length() - 1 do
+    const Term: float64 := Resistors[I].ToOhms();
+    const Next: float64 := Sum + Term;
+    if not ((Next >= -Math.MaxFinite) and (Next <= Math.MaxFinite)) then
+      return Error(PhysicsError.OutOfRange);
+    end if;
+
+    if Math.Abs(Sum) >= Math.Abs(Term) then
+      Compensation := Compensation + ((Sum - Next) + Term);
+    else
+      Compensation := Compensation + ((Term - Next) + Sum);
+    end if;
+
+    Sum := Next;
+  end for;
+
+  const TotalOhms: float64 := try Model.CheckedFloat64(Sum + Compensation);
+  return Ok(Units.Resistance.FromOhms(TotalOhms));
+end function;
+
+// Compute equivalent resistance of `Resistors` connected in parallel by Neumaier compensated conductance summation.
+// Reject an empty array with `EmptyInput`.
+// If any branch has `0 Ohm` resistance (ideal short circuit), return `Ok(Units.Resistance.Zero())`.
+// Otherwise return `1 / sum(1 / R_i)` or `OutOfRange` on bounds failure.
+public function ParallelResistance(
+  Resistors: array of Units.Resistance
+): result of (Units.Resistance, PhysicsError);
+begin
+  if Resistors.Length() = 0 then
+    return Error(PhysicsError.EmptyInput);
+  end if;
+
+  var Conductance: float64 := 0.0;
+  var Compensation: float64 := 0.0;
+  for I: int64 := 0 to Resistors.Length() - 1 do
+    const Ohms: float64 := Resistors[I].ToOhms();
+    if Ohms = 0.0 then
+      return Ok(Units.Resistance.Zero());
+    end if;
+
+    const Term: float64 := 1.0 / Ohms;
+    const Next: float64 := Conductance + Term;
+    if not ((Next >= -Math.MaxFinite) and (Next <= Math.MaxFinite)) then
+      return Error(PhysicsError.OutOfRange);
+    end if;
+
+    if Math.Abs(Conductance) >= Math.Abs(Term) then
+      Compensation := Compensation + ((Conductance - Next) + Term);
+    else
+      Compensation := Compensation + ((Term - Next) + Conductance);
+    end if;
+
+    Conductance := Next;
+  end for;
+
+  const EquivalentOhms: float64 := try Model.CheckedFloat64(1.0 / (Conductance + Compensation));
+  return Ok(Units.Resistance.FromOhms(EquivalentOhms));
+end function;
+
+// Compute unloaded resistive voltage divider output `V_out = V_in * Lower / (Upper + Lower)`.
+// Uses max-component scaling so `Upper + Lower` cannot overflow.
+// Reject `Upper + Lower = 0 Ohm` with `ZeroDivisor`, or return `OutOfRange` on bounds failure.
+public function VoltageDivider(
+  Source: Units.Voltage;
+  Upper: Units.Resistance;
+  Lower: Units.Resistance
+): result of (Units.Voltage, PhysicsError);
+begin
+  const UpperOhms: float64 := Upper.ToOhms();
+  const LowerOhms: float64 := Lower.ToOhms();
+  const Scale: float64 := Math.Max(Math.Abs(UpperOhms), Math.Abs(LowerOhms));
+  if Scale = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  const ScaledTotal: float64 := (UpperOhms / Scale) + (LowerOhms / Scale);
+  if ScaledTotal = 0.0 then
+    return Error(PhysicsError.ZeroDivisor);
+  end if;
+
+  const SourceVolts: float64 := Source.ToVolts();
+  if (SourceVolts = 0.0) or (LowerOhms = 0.0) then
+    return Ok(Units.Voltage.Zero());
+  end if;
+
+  const OutputVolts: float64 := try Model.CheckedFloat64(
+    SourceVolts * ((LowerOhms / Scale) / ScaledTotal)
+  );
+  return Ok(Units.Voltage.FromVolts(OutputVolts));
+end function;
+
+end unit;
+

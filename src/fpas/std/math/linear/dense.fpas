@@ -1,0 +1,306 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear/dense.md#source)
+
+unit Std.Math.Linear.Dense;
+
+uses Std.Math.Linear.Dense.Cholesky as Cholesky;
+uses Std.Math.Linear.Dense.Lu as Lu;
+uses Std.Math.Linear.Dense.Ops as Ops;
+uses Std.Math.Linear.Dense.Qr as Qr;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Maximum number of float64 elements permitted in one dense vector or matrix (2^30 = 8 GiB payload).
+public const MaxElements: int64 := Storage.MaxElements;
+
+// Machine epsilon for IEEE-754 binary64 (2^-52).
+public const Float64Epsilon: float64 := Storage.Float64Epsilon;
+
+// Recoverable shape, domain, and numerical errors for dense linear algebra.
+public type DenseError = Storage.DenseError;
+
+// An immutable dense column vector of `float64` values backed by a contiguous array.
+public type Vector = Storage.Vector;
+
+// An immutable dense row-major matrix of `float64` values backed by a contiguous array.
+public type Matrix = Storage.Matrix;
+
+// Packed partial-pivoting LU factorization `P * A = L * U` of a square dense matrix.
+public type LuFactorization = Lu.LuFactorization;
+
+// Householder QR factorization `A = Q * R` of a full-column-rank tall or square dense matrix.
+public type QrFactorization = Qr.QrFactorization;
+
+// Cholesky factorization `A = L * L^T` of a symmetric positive-definite dense matrix.
+public type CholeskyFactorization = Cholesky.CholeskyFactorization;
+
+// Return the element-wise sum `Left + Right`, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorAdd(Left: Vector; Right: Vector): result of (Vector, DenseError);
+begin
+  return Ops.VectorAdd(Left, Right);
+end function;
+
+// Return the element-wise difference `Left - Right`, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorSubtract(Left: Vector; Right: Vector): result of (Vector, DenseError);
+begin
+  return Ops.VectorSubtract(Left, Right);
+end function;
+
+// Return the negated vector `-Item`.
+public function VectorNegate(Item: Vector): Vector;
+ensures (Result: Vector): Result.Length() = Item.Length();
+begin
+  return Ops.VectorNegate(Item);
+end function;
+
+// Return `Item` with every element multiplied by `Factor`.
+public function VectorScale(Item: Vector; Factor: float64): Vector;
+ensures (Result: Vector): Result.Length() = Item.Length();
+begin
+  return Ops.VectorScale(Item, Factor);
+end function;
+
+// Return `Alpha * X + Y` in a single pass, or `DenseError.DimensionMismatch` if lengths differ.
+public function VectorAxpy(Alpha: float64; X: Vector; Y: Vector): result of (Vector, DenseError);
+begin
+  return Ops.VectorAxpy(Alpha, X, Y);
+end function;
+
+// Return the inner product of `Left` and `Right`, accumulated left-to-right, or `DenseError.DimensionMismatch`.
+public function Dot(Left: Vector; Right: Vector): result of (float64, DenseError);
+begin
+  return Ops.Dot(Left, Right);
+end function;
+
+// Return the L1 norm (sum of absolute values) of `Item`, accumulated left-to-right.
+public function VectorNorm1(Item: Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.VectorNorm1(Item);
+end function;
+
+// Return the scaled Euclidean (L2) norm of `Item` without unnecessary overflow or underflow.
+public function VectorNorm2(Item: Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.VectorNorm2(Item);
+end function;
+
+// Return the L-infinity norm (maximum absolute element) of `Item`.
+public function VectorNormInfinity(Item: Vector): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.VectorNormInfinity(Item);
+end function;
+
+// Return the scaled Euclidean distance between `Left` and `Right`, or `DenseError.DimensionMismatch`.
+public function VectorDistance2(Left: Vector; Right: Vector): result of (float64, DenseError);
+ensures (Distance: result of (float64, DenseError)): not Distance.IsOk()
+  or (Distance.Unwrap() >= 0.0);
+begin
+  return Ops.VectorDistance2(Left, Right);
+end function;
+
+// Return the element-wise matrix sum `Left + Right`, or `DenseError.DimensionMismatch` if shapes differ.
+public function MatrixAdd(Left: Matrix; Right: Matrix): result of (Matrix, DenseError);
+begin
+  return Ops.MatrixAdd(Left, Right);
+end function;
+
+// Return the element-wise matrix difference `Left - Right`, or `DenseError.DimensionMismatch` if shapes differ.
+public function MatrixSubtract(Left: Matrix; Right: Matrix): result of (Matrix, DenseError);
+begin
+  return Ops.MatrixSubtract(Left, Right);
+end function;
+
+// Return the negated matrix `-Item`.
+public function MatrixNegate(Item: Matrix): Matrix;
+ensures (Result: Matrix): (Result.Rows() = Item.Rows()) and (Result.Columns() = Item.Columns());
+begin
+  return Ops.MatrixNegate(Item);
+end function;
+
+// Return `Item` with every entry multiplied by `Factor`.
+public function MatrixScale(Item: Matrix; Factor: float64): Matrix;
+ensures (Result: Matrix): (Result.Rows() = Item.Rows()) and (Result.Columns() = Item.Columns());
+begin
+  return Ops.MatrixScale(Item, Factor);
+end function;
+
+// Return the transpose of `Item`.
+public function MatrixTranspose(Item: Matrix): Matrix;
+ensures (Result: Matrix): (Result.Rows() = Item.Columns()) and (Result.Columns() = Item.Rows());
+begin
+  return Ops.MatrixTranspose(Item);
+end function;
+
+// Return the induced 1-norm (maximum absolute column sum) of `Item`.
+public function MatrixNorm1(Item: Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.MatrixNorm1(Item);
+end function;
+
+// Return the induced infinity-norm (maximum absolute row sum) of `Item`.
+public function MatrixNormInfinity(Item: Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.MatrixNormInfinity(Item);
+end function;
+
+// Return the maximum absolute entry of `Item`.
+public function MatrixNormMaxAbs(Item: Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.MatrixNormMaxAbs(Item);
+end function;
+
+// Return the scaled Frobenius norm of `Item` without unnecessary overflow or underflow.
+public function MatrixNormFrobenius(Item: Matrix): float64;
+ensures (Norm: float64): Norm >= 0.0;
+begin
+  return Ops.MatrixNormFrobenius(Item);
+end function;
+
+// Return the matrix-vector product `Left * Right`, or `DenseError.DimensionMismatch`.
+public function MultiplyVector(Left: Matrix; Right: Vector): result of (Vector, DenseError);
+begin
+  return Ops.MultiplyVector(Left, Right);
+end function;
+
+// Return the transposed matrix-vector product `Left^T * Right` without transposing `Left`,
+// or `DenseError.DimensionMismatch`.
+public function MultiplyTransposeVector(
+  Left: Matrix;
+  Right: Vector
+): result of (Vector, DenseError);
+begin
+  return Ops.MultiplyTransposeVector(Left, Right);
+end function;
+
+// Return the matrix product `Left * Right`, or `DenseError.DimensionMismatch` / `DenseError.InvalidShape`.
+public function Multiply(Left: Matrix; Right: Matrix): result of (Matrix, DenseError);
+begin
+  return Ops.Multiply(Left, Right);
+end function;
+
+// Return the residual vector `System * Candidate - RightHandSide`, or `DenseError.DimensionMismatch`.
+public function Residual(
+  System: Matrix;
+  Candidate: Vector;
+  RightHandSide: Vector
+): result of (Vector, DenseError);
+begin
+  return Ops.Residual(System, Candidate, RightHandSide);
+end function;
+
+// Return the scaled infinity-norm residual `||System * Candidate - RightHandSide||_inf / (||System||_inf * ||Candidate||_inf + ||RightHandSide||_inf)`.
+public function ScaledResidualInfinityNorm(
+  System: Matrix;
+  Candidate: Vector;
+  RightHandSide: Vector
+): result of (float64, DenseError);
+ensures (Scaled: result of (float64, DenseError)): not Scaled.IsOk()
+  or (Scaled.Unwrap() >= 0.0);
+begin
+  return Ops.ScaledResidualInfinityNorm(System, Candidate, RightHandSide);
+end function;
+
+// Return the default relative pivot tolerance `Dimension * Float64Epsilon` for a positive size.
+public function DefaultPivotTolerance(Dimension: int64): float64;
+requires Dimension > 0;
+ensures (Tol: float64): Tol > 0.0;
+begin
+  return Lu.DefaultPivotTolerance(Dimension);
+end function;
+
+// Compute a partial-pivoting LU factorization of square `System` with the default pivot tolerance.
+public function FactorLu(System: Matrix): result of (LuFactorization, DenseError);
+ensures (Output: result of (LuFactorization, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  return Lu.FactorLu(System);
+end function;
+
+// Compute a partial-pivoting LU factorization of square `System` with `RelativePivotTolerance`.
+public function FactorLuWithTolerance(
+  System: Matrix;
+  RelativePivotTolerance: float64
+): result of (LuFactorization, DenseError);
+requires RelativePivotTolerance >= 0.0;
+ensures (Output: result of (LuFactorization, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  return Lu.FactorLuWithTolerance(System, RelativePivotTolerance);
+end function;
+
+// Solve the square linear system `System * X = RightHandSide` via partial-pivoting LU.
+public function SolveLu(System: Matrix; RightHandSide: Vector): result of (Vector, DenseError);
+ensures (Output: result of (Vector, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Rows());
+begin
+  return Lu.SolveLu(System, RightHandSide);
+end function;
+
+// Compute a Householder QR factorization of `System` (`M >= N > 0`) with the default rank tolerance.
+public function FactorQr(System: Matrix): result of (QrFactorization, DenseError);
+ensures (Output: result of (QrFactorization, DenseError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
+begin
+  return Qr.FactorQr(System);
+end function;
+
+// Compute a Householder QR factorization of `System` (`M >= N > 0`) with `RelativeRankTolerance`.
+public function FactorQrWithTolerance(
+  System: Matrix;
+  RelativeRankTolerance: float64
+): result of (QrFactorization, DenseError);
+requires RelativeRankTolerance >= 0.0;
+ensures (Output: result of (QrFactorization, DenseError)): not Output.IsOk()
+  or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
+begin
+  return Qr.FactorQrWithTolerance(System, RelativeRankTolerance);
+end function;
+
+// Solve the linear least-squares problem `min ||System * X - RightHandSide||_2` via Householder QR.
+public function SolveLeastSquaresQr(
+  System: Matrix;
+  RightHandSide: Vector
+): result of (Vector, DenseError);
+ensures (Output: result of (Vector, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Columns());
+begin
+  return Qr.SolveLeastSquaresQr(System, RightHandSide);
+end function;
+
+// Compute the Cholesky factorization `A = L * L^T` of strictly symmetric positive-definite `System`.
+public function FactorCholesky(System: Matrix): result of (CholeskyFactorization, DenseError);
+ensures (Output: result of (CholeskyFactorization, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  return Cholesky.FactorCholesky(System);
+end function;
+
+// Compute the Cholesky factorization `A = L * L^T` of `System` with `RelativeSymmetryTolerance`.
+public function FactorCholeskyWithTolerance(
+  System: Matrix;
+  RelativeSymmetryTolerance: float64
+): result of (CholeskyFactorization, DenseError);
+requires RelativeSymmetryTolerance >= 0.0;
+ensures (Output: result of (CholeskyFactorization, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Dimension() = System.Rows());
+begin
+  return Cholesky.FactorCholeskyWithTolerance(System, RelativeSymmetryTolerance);
+end function;
+
+// Solve the symmetric positive-definite system `System * X = RightHandSide` via Cholesky.
+public function SolveCholesky(
+  System: Matrix;
+  RightHandSide: Vector
+): result of (Vector, DenseError);
+ensures (Output: result of (Vector, DenseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = System.Rows());
+begin
+  return Cholesky.SolveCholesky(System, RightHandSide);
+end function;
+
+end unit;
+

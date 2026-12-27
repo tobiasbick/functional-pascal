@@ -1,0 +1,250 @@
+// [Documentation](../../../docs/pascal/std/signal.md#source)
+
+program SpectrumFilterDemo;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Transforms as Transforms;
+uses Std.Physics.Acoustics as Acoustics;
+uses Std.Signal as Signal;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+const SampleRateHz: float64 := 48000.0;
+const FftSize: int64 := 1024;
+const OnBinHz: float64 := 1500.0;
+const OffBinHz: float64 := 1523.4375;
+const AirGamma: float64 := 1.4;
+const DryAirMolarMassKgPerMol: float64 := 0.0289647;
+const RoomTempKelvin: float64 := 293.15;
+
+function MakeTone(FreqHz: float64; RateHz: float64; Count: int64): array of float64;
+requires (RateHz > 0.0) and (Count > 0);
+begin
+  var Samples: array of float64 := array.CreateFilled(Count, 0.0);
+  const PhaseStep: float64 := (Math.Tau * FreqHz) / RateHz;
+  for N: int64 := 0 to Count - 1 do
+    Samples[N] := Math.Cos(PhaseStep * (cast N as float64));
+  end for;
+
+  return Samples;
+end function;
+
+function MaxSidelobeRatioDb(
+  Spectrum: Transforms.ComplexBuffer;
+  CenterBin: int64;
+  ExclusionRadius: int64
+): float64;
+requires Spectrum.IsValid() and (CenterBin >= 0) and (ExclusionRadius >= 0);
+begin
+  const PeakMag: float64 := Math.Hypot(Spectrum.Real[CenterBin], Spectrum.Imaginary[CenterBin]);
+  const Half: int64 := Spectrum.Length() div 2;
+  var MaxSide: float64 := 0.0;
+  for Bin: int64 := 0 to Half do
+    if Math.Abs(cast (Bin - CenterBin) as float64) >= (cast ExclusionRadius as float64) then
+      const Mag: float64 := Math.Hypot(Spectrum.Real[Bin], Spectrum.Imaginary[Bin]);
+      if Mag > MaxSide then
+        MaxSide := Mag;
+      end if;
+    end if;
+  end for;
+
+  case Signal.AmplitudeToDecibels(MaxSide, PeakMag).Unwrap() of
+    when Signal.DecibelValue.Finite(const Db: float64):
+      return Db;
+    when Signal.DecibelValue.ZeroAmplitude:
+      return 0.0;
+  end case;
+end function;
+
+function MakeStereoInput(Frames: int64): array of float64;
+requires Frames > 0;
+begin
+  var Samples: array of float64 := array.CreateFilled(Frames * 2, 0.0);
+  for F: int64 := 0 to Frames - 1 do
+    const T: float64 := cast F as float64;
+    Samples[F * 2] := 0.8 * Math.Sin((Math.Tau * 1000.0 * T) / SampleRateHz) +
+      0.3 * Math.Sin((Math.Tau * 9000.0 * T) / SampleRateHz);
+    Samples[F * 2 + 1] := 0.6 * Math.Cos((Math.Tau * 600.0 * T) / SampleRateHz) +
+      0.4 * Math.Cos((Math.Tau * 12000.0 * T) / SampleRateHz);
+  end for;
+
+  return Samples;
+end function;
+
+function SliceStereo(
+  Source: array of float64;
+  StartFrame: int64;
+  FrameCount: int64
+): array of float64;
+requires (StartFrame >= 0) and (FrameCount >= 0);
+begin
+  var Chunk: array of float64 := array.CreateFilled(FrameCount * 2, 0.0);
+  for I: int64 := 0 to (FrameCount * 2) - 1 do
+    Chunk[I] := Source[(StartFrame * 2) + I];
+  end for;
+
+  return Chunk;
+end function;
+
+begin
+  const SampleRate: Units.Frequency := Units.Frequency.FromHertz(SampleRateHz);
+  const Layout: Signal.SampleLayout := Signal.SampleLayout.Create(
+    SampleRate,
+    1,
+    Time.FromSeconds(0)
+  ).Unwrap();
+  const BlockTimeMs: float64 := Units.DurationToSeconds(
+    Signal.BlockDuration(FftSize, Layout.SampleRate).Unwrap()
+  ) * 1000.0;
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(FftSize).Unwrap();
+
+  // 1. Recover an on-bin 1500 Hz tone, verify its conjugate bin, Parseval energy, and wavelength.
+  const OnBinSamples: array of float64 := MakeTone(OnBinHz, SampleRateHz, FftSize);
+  const OnBinTime: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromReal(
+    OnBinSamples
+  ).Unwrap();
+  var OnBinSpec: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(FftSize).Unwrap();
+  discard Transforms.ExecuteReal(Plan, OnBinSamples, var OnBinSpec).Unwrap();
+
+  const TargetFreq: Units.Frequency := Units.Frequency.FromHertz(OnBinHz);
+  const PosBin: int64 := Signal.NearestBin(TargetFreq, FftSize, SampleRate).Unwrap();
+  const ConjBin: int64 := FftSize - PosBin;
+  const PosMetrics: Signal.SpectralMetrics := Signal.MeasureBin(
+    OnBinSpec,
+    PosBin,
+    SampleRate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+  const ConjMetrics: Signal.SpectralMetrics := Signal.MeasureBin(
+    OnBinSpec,
+    ConjBin,
+    SampleRate,
+    Signal.WindowKind.Rectangular
+  ).Unwrap();
+
+  const EnergyTime: float64 := Transforms.EnergyTime(OnBinTime).Unwrap();
+  const EnergyFreq: float64 := Transforms.EnergyFrequency(OnBinSpec).Unwrap();
+  const ParsevalDiff: float64 := Math.Abs(EnergyTime - EnergyFreq);
+
+  const SoundSpeed: Units.Speed := Acoustics.IdealGasSoundSpeed(
+    AirGamma,
+    Units.MolarMass.FromKilogramsPerMole(DryAirMolarMassKgPerMol),
+    Units.Temperature.FromKelvin(RoomTempKelvin)
+  ).Unwrap();
+  const Wavelength: Units.Length := Acoustics.Wavelength(SoundSpeed, PosMetrics.Frequency).Unwrap();
+
+  Console.WriteLn($"block: {FftSize} frames at {SampleRateHz:F0} Hz ({BlockTimeMs:F3} ms)");
+  Console.WriteLn(
+    $"tone: bin={PosBin} f={PosMetrics.Frequency.ToHertz():F1} Hz amp={PosMetrics.Amplitude:F3} conj_bin={ConjBin} conj_f={ConjMetrics.SignedFrequencyHertz:F1} Hz conj_neg={ConjMetrics.IsNegativeFrequency}"
+  );
+  Console.WriteLn(
+    $"parseval: time={EnergyTime:F2} freq={EnergyFreq:F2} diff={ParsevalDiff:E2}"
+  );
+  Console.WriteLn(
+    $"acoustics: c={SoundSpeed.ToMetersPerSecond():F2} m/s wavelength={Wavelength.ToMeters():F4} m"
+  );
+
+  // 2. Compare Rectangular and periodic Hann sidelobe leakage on an off-bin 1523.4375 Hz tone.
+  const OffBinSamples: array of float64 := MakeTone(OffBinHz, SampleRateHz, FftSize);
+  var RectSpec: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(FftSize).Unwrap();
+  discard Transforms.ExecuteReal(Plan, OffBinSamples, var RectSpec).Unwrap();
+
+  var HannWeights: array of float64 := array.CreateFilled(FftSize, 0.0);
+  var Windowed: array of float64 := array.CreateFilled(FftSize, 0.0);
+  discard Signal.FillWindow(Signal.WindowKind.Hann, var HannWeights).Unwrap();
+  discard Signal.ApplyWindow(OffBinSamples, HannWeights, var Windowed).Unwrap();
+  var HannSpec: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(FftSize).Unwrap();
+  discard Transforms.ExecuteReal(Plan, Windowed, var HannSpec).Unwrap();
+
+  const RectSideDb: float64 := MaxSidelobeRatioDb(RectSpec, 32, 8);
+  const HannSideDb: float64 := MaxSidelobeRatioDb(HannSpec, 32, 8);
+  Console.WriteLn(
+    $"leakage ({OffBinHz:F4} Hz, |bin-32|>=8): rect={RectSideDb:F2} dB hann={HannSideDb:F2} dB"
+  );
+
+  // 3. Verify streaming stereo BiquadFilter + FirFilter equivalence across irregular chunks.
+  const TotalFrames: int64 := 64;
+  const FirTaps: array of float64 := [0.1, 0.2, 0.4, 0.2, 0.1];
+  const StereoInput: array of float64 := MakeStereoInput(TotalFrames);
+  const BiquadCoeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
+    Units.Frequency.FromHertz(2000.0),
+    SampleRate,
+    1.0 / Math.Sqrt(2.0)
+  ).Unwrap();
+
+  var FullBiquad: Signal.BiquadFilter := Signal.BiquadFilter.Create(BiquadCoeffs, 2).Unwrap();
+  var FullFir: Signal.FirFilter := Signal.FirFilter.Create(FirTaps, 2).Unwrap();
+  const TailFrames: int64 := FullFir.TailFrames();
+  const OutFrames: int64 := TotalFrames + TailFrames;
+  var FullMid: array of float64 := array.CreateFilled(TotalFrames * 2, 0.0);
+  var FullOut: array of float64 := array.CreateFilled(OutFrames * 2, 0.0);
+  var FullTail: array of float64 := array.CreateFilled(TailFrames * 2, 0.0);
+  discard Signal.BiquadFilter.ProcessInterleaved(
+    var FullBiquad,
+    StereoInput,
+    TotalFrames,
+    var FullMid
+  ).Unwrap();
+  discard Signal.FirFilter.ProcessInterleaved(
+    var FullFir,
+    FullMid,
+    TotalFrames,
+    var FullOut
+  ).Unwrap();
+  discard Signal.FirFilter.FlushInterleaved(var FullFir, var FullTail).Unwrap();
+  for I: int64 := 0 to (TailFrames * 2) - 1 do
+    FullOut[(TotalFrames * 2) + I] := FullTail[I];
+  end for;
+
+  var ChunkBiquad: Signal.BiquadFilter := Signal.BiquadFilter.Create(BiquadCoeffs, 2).Unwrap();
+  var ChunkFir: Signal.FirFilter := Signal.FirFilter.Create(FirTaps, 2).Unwrap();
+  Signal.BiquadFilter.Reset(var ChunkBiquad);
+  Signal.FirFilter.Reset(var ChunkFir);
+  const Partitions: array of int64 := [0, 1, 7, 13, 19, 24];
+  var ChunkOut: array of float64 := array.CreateFilled(OutFrames * 2, 0.0);
+  var FrameCursor: int64 := 0;
+  for PartFrames: int64 in Partitions do
+    const InChunk: array of float64 := SliceStereo(StereoInput, FrameCursor, PartFrames);
+    var MidChunk: array of float64 := array.CreateFilled(PartFrames * 2, 0.0);
+    var OutChunk: array of float64 := array.CreateFilled(PartFrames * 2, 0.0);
+    discard Signal.BiquadFilter.ProcessInterleaved(
+      var ChunkBiquad,
+      InChunk,
+      PartFrames,
+      var MidChunk
+    ).Unwrap();
+    discard Signal.FirFilter.ProcessInterleaved(
+      var ChunkFir,
+      MidChunk,
+      PartFrames,
+      var OutChunk
+    ).Unwrap();
+    for I: int64 := 0 to (PartFrames * 2) - 1 do
+      ChunkOut[(FrameCursor * 2) + I] := OutChunk[I];
+    end for;
+
+    FrameCursor := FrameCursor + PartFrames;
+  end for;
+
+  var ChunkTail: array of float64 := array.CreateFilled(TailFrames * 2, 0.0);
+  discard Signal.FirFilter.FlushInterleaved(var ChunkFir, var ChunkTail).Unwrap();
+  for I: int64 := 0 to (TailFrames * 2) - 1 do
+    ChunkOut[(TotalFrames * 2) + I] := ChunkTail[I];
+  end for;
+
+  var MaxDiff: float64 := 0.0;
+  for I: int64 := 0 to (OutFrames * 2) - 1 do
+    const Diff: float64 := Math.Abs(FullOut[I] - ChunkOut[I]);
+    if Diff > MaxDiff then
+      MaxDiff := Diff;
+    end if;
+  end for;
+
+  Console.WriteLn(
+    $"streaming stereo: frames={TotalFrames} tail={TailFrames} max_diff={MaxDiff:F1}"
+  );
+end;
+
+end program;
+

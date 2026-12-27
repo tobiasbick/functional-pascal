@@ -58,3 +58,25 @@ Label estimates separately from measurements.
 Recommend compiler support only if it resolves documented gaps while preserving quantity kinds and checked arithmetic.
 If the library meets the requirements, finish with the library design and record the evidence.
 Any language extension requires its own approved design. Obtain explicit user approval before changing FPAS syntax.
+
+## 12.5 Collected evidence from phases 1 to 8
+
+Phases 1 through 8 collected the following compiler, runtime, and representation evidence on Windows x86-64.
+
+1. **Quantity kinds and library expressiveness (phases 1, 2, 7, 8):** Named opaque record types enforced `Length` versus `Mass`, `Energy` versus `Torque`, `Temperature` versus `TemperatureDifference`, `Position` versus `Displacement` versus `Direction`, and `Momentum` versus `Energy` at compile time (`FP3008`/`FP3010`) with no syntax changes.
+2. **Flat value layouts (phases 2 to 3):** Flattening nested `FrameTransform2`/`FrameTransform3` and computing directly on `float64` components sped up 3D physical vector transforms by `3.23x` to `4.15x` ([performance.md](performance.md#36-phase-32-physical-vector-findings-windows-x86-64)).
+3. **Boxed 128-bit numeric intermediates (phases 6 to 7):**
+   - Replacing boxed `uint128` arithmetic and record re-allocation in `Std.Math.Random.NextUInt64` cut `13` to `0` allocations per call (`6.67x` faster distribution sampling and `37.2x` fewer total allocations; [statistics.md](statistics.md#64-measurements-and-verification-windows-x86-64)).
+   - Replacing boxed `float128` intermediates and per-call `Math.Ulp` in `Std.Physics.*` with hardware `float64` gave a `13.6x` speedup and `6.06x` fewer allocations (`260.4 MB` to `42.34 MB`; [physics.md](physics.md#75-measurements-and-verification-windows-x86-64)).
+   - `Std.Units.Scale.ToFloat64` still retains `float128` scaling cost.
+4. **Boxed `result of (T, E)` returns (phases 7 to 8):** Checked helpers and streaming calls (`Model.CheckedFloat64`, `CheckedSampleCount`, `ExecuteReal`, `FirFilter.ProcessInterleaved`, and `BiquadFilter.ProcessInterleaved32`) allocate an `88 B` heap wrapper per `result` return.
+   Unboxed or stack `result` lowering would remove per-block allocations without changing unit syntax.
+5. **Fast array indexing limited to local `var` arrays (phase 8):** Controlled probes in [signal.md](signal.md#85-measurements-and-verification-windows-x86-64) showed local `var` arrays run `26.9x` faster than `var` array parameters (`4.12 ms` vs `110.56 ms`) and `16.8x` faster than record-field arrays (`69.18 ms`).
+   Hoisting `Taps` and moving `Delay` to a local `var` sped up 64-tap stereo FIR by `22.15x` (`80.19 ms` to `3.62 ms`).
+   Extending fast indexing to `var` array parameters and record fields would remove manual inlining and move-out workarounds.
+6. **CoW array cloning on record move-out (phase 8):** Moving an array out of a `var` record (`var Re := Data.Real; Data.Real := []; ... Data.Real := Re;`) triggers a copy-on-write clone on calls `2` through `N` (`29/30` in single-array probes and `25/25` in FIR delay).
+   This blocks strict zero-allocation streaming when state lives in a record.
+7. **Automatic SIMD vector loops (phases 2, 4, 8):** Fixing three x64 `VectorLoop` register-clobber bugs (`Tests.Native.Numerics.VectorLoops`) enabled a `15.92x` AVX2 speedup on `256x256` dense `Multiply` ([algebra.md](algebra.md#45-measurements-and-verification-windows-x86-64)).
+   Scalar-dominated physics and signal loops stay near `1.0x` SIMD versus scalar ([numerics.md](numerics.md#57-measurements-and-verification-windows-x86-64), [physics.md](physics.md#75-measurements-and-verification-windows-x86-64), [signal.md](signal.md#85-measurements-and-verification-windows-x86-64)).
+8. **Library ergonomics notes (phases 1 to 8):** Instance methods disallow `var Self`, so mutators use `static` routines taking `var Target` or `var Filter`.
+   Exhaustive `enum` and `error` `case` statements forbid `else` (`FP3053`).

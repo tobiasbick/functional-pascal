@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-signal-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-signal-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Signal"]
+}

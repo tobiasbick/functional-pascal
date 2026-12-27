@@ -2,6 +2,7 @@
 
 Import `Std.Math.Linear` as `L`. The unit provides `float64` vectors, 3x3 and 4x4 matrices, and quaternions for 2D and 3D transforms.
 Angles use radians. 3D coordinates are right-handed. Matrices and quaternions apply the right operand before the left operand.
+Use [Std.Math.Linear.Dense](linear/dense.md) for runtime-sized vectors, rectangular matrices, and dense linear solvers.
 
 ```pascal run
 program LinearDemo;

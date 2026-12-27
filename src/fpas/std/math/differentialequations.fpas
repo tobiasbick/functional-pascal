@@ -1,0 +1,739 @@
+// [Documentation](../../../../docs/pascal/std/math/differentialequations.md#source)
+
+unit Std.Math.DifferentialEquations;
+
+uses Std.Math as Math;
+
+// Recoverable errors for initial-value ordinary differential equation solvers.
+public type OdeError = error
+  // Initial state vector was empty.
+  EmptyState;
+  // Step size or step bounds were nonpositive or inconsistent.
+  InvalidStepSize(StepSize: float64);
+  // Step or rejection budget was invalid.
+  InvalidBudget(Limit: int64);
+  // Absolute or relative tolerance configuration was invalid.
+  InvalidTolerance;
+  // Derivative callback returned a slope whose length did not match the state size.
+  StateLengthMismatch(Expected: int64; Actual: int64);
+  // Solver reached MaxSteps before completing the integration interval.
+  MaxStepsExceeded(StepsTaken: int64; CurrentTime: float64);
+  // Adaptive solver reached MaxRejectedSteps before completing the interval.
+  MaxRejectionsExceeded(Rejections: int64; CurrentTime: float64);
+  // Adaptive step size shrank below MinStep before reaching EndTime.
+  StepSizeTooSmall(StepSize: float64; CurrentTime: float64);
+  // Derivative callback reported an error at Time.
+  CallbackFailed(Time: float64; Message: string);
+end error;
+
+// Configuration for fixed-step initial-value solvers (Euler and RK4).
+public type FixedStepOptions = record
+  // Positive step magnitude. A final partial step lands exactly on EndTime.
+  public StepSize: float64;
+  // Maximum number of steps permitted (including any final partial step).
+  public MaxSteps: int64 := 100000;
+end record;
+
+// Configuration for the adaptive embedded Dormand-Prince RK45 solver.
+public type AdaptiveOptions = record
+  // Initial positive step magnitude.
+  public InitialStep: float64;
+  // Minimum allowed step magnitude for interior steps (final partial step may be smaller).
+  public MinStep: float64;
+  // Maximum allowed step magnitude.
+  public MaxStep: float64;
+  // Per-component nonnegative absolute tolerances (length 1 broadcasts to all components, or length StateSize).
+  public AbsoluteTolerances: array of float64 := [1.0e-8];
+  // Nonnegative relative tolerance. For every component, AbsTol + RelTol must be positive.
+  public RelativeTolerance: float64 := 1.0e-6;
+  // Maximum number of accepted steps permitted.
+  public MaxSteps: int64 := 100000;
+  // Maximum number of rejected steps permitted.
+  public MaxRejectedSteps: int64 := 1000;
+end record;
+
+// Result of integrating an initial-value problem from StartTime to EndTime.
+public type OdeResult = record
+  // Reached time (equals EndTime on success).
+  public FinalTime: float64;
+  // State vector at FinalTime.
+  public FinalState: array of float64;
+  // Number of accepted steps taken.
+  public AcceptedSteps: int64;
+  // Number of rejected trial steps (always 0 for fixed-step solvers).
+  public RejectedSteps: int64;
+  // Total number of derivative callback evaluations performed.
+  public Evaluations: int64;
+  // True when the final step was shortened to land exactly on EndTime.
+  public HadPartialFinalStep: boolean;
+end record;
+
+// Relative tolerance used to distinguish a true partial final step from rounding noise.
+const PartialStepTolerance: float64 := 1.0e-12;
+// Safe upper bound on per-component scaled error ratios to avoid squaring overflow.
+const MaxErrorRatio: float64 := 1.0e12;
+
+// Dormand-Prince 5(4) (DOPRI5) Butcher tableau coefficients.
+const DopriC2: float64 := 1.0 / 5.0;
+const DopriC3: float64 := 3.0 / 10.0;
+const DopriC4: float64 := 4.0 / 5.0;
+const DopriC5: float64 := 8.0 / 9.0;
+
+const DopriA21: float64 := 1.0 / 5.0;
+
+const DopriA31: float64 := 3.0 / 40.0;
+const DopriA32: float64 := 9.0 / 40.0;
+
+const DopriA41: float64 := 44.0 / 45.0;
+const DopriA42: float64 := -56.0 / 15.0;
+const DopriA43: float64 := 32.0 / 9.0;
+
+const DopriA51: float64 := 19372.0 / 6561.0;
+const DopriA52: float64 := -25360.0 / 2187.0;
+const DopriA53: float64 := 64448.0 / 6561.0;
+const DopriA54: float64 := -212.0 / 729.0;
+
+const DopriA61: float64 := 9017.0 / 3168.0;
+const DopriA62: float64 := -355.0 / 33.0;
+const DopriA63: float64 := 46732.0 / 5247.0;
+const DopriA64: float64 := 49.0 / 176.0;
+const DopriA65: float64 := -5103.0 / 18656.0;
+
+const DopriB1: float64 := 35.0 / 384.0;
+const DopriB3: float64 := 500.0 / 1113.0;
+const DopriB4: float64 := 125.0 / 192.0;
+const DopriB5: float64 := -2187.0 / 6784.0;
+const DopriB6: float64 := 11.0 / 84.0;
+
+const DopriE1: float64 := 71.0 / 57600.0;
+const DopriE3: float64 := -71.0 / 16695.0;
+const DopriE4: float64 := 71.0 / 1920.0;
+const DopriE5: float64 := -17253.0 / 339200.0;
+const DopriE6: float64 := 22.0 / 525.0;
+const DopriE7: float64 := -1.0 / 40.0;
+
+function ValidateFixedStep(
+  InitialState: array of float64;
+  Options: FixedStepOptions
+): option of OdeError;
+begin
+  if InitialState.Length() = 0 then
+    return Some(OdeError.EmptyState);
+  end if;
+
+  if Options.StepSize <= 0.0 then
+    return Some(OdeError.InvalidStepSize(Options.StepSize));
+  end if;
+
+  if Options.MaxSteps <= 0 then
+    return Some(OdeError.InvalidBudget(Options.MaxSteps));
+  end if;
+
+  return None;
+end function;
+
+function ValidateAdaptive(
+  InitialState: array of float64;
+  Options: AdaptiveOptions
+): option of OdeError;
+begin
+  const StateSize: int64 := InitialState.Length();
+  if StateSize = 0 then
+    return Some(OdeError.EmptyState);
+  end if;
+
+  if Options.InitialStep <= 0.0 then
+    return Some(OdeError.InvalidStepSize(Options.InitialStep));
+  end if;
+
+  if Options.MinStep <= 0.0 then
+    return Some(OdeError.InvalidStepSize(Options.MinStep));
+  end if;
+
+  if Options.MinStep > Options.InitialStep then
+    return Some(OdeError.InvalidStepSize(Options.MinStep));
+  end if;
+
+  if Options.MaxStep < Options.InitialStep then
+    return Some(OdeError.InvalidStepSize(Options.MaxStep));
+  end if;
+
+  if Options.MaxSteps <= 0 then
+    return Some(OdeError.InvalidBudget(Options.MaxSteps));
+  end if;
+
+  if Options.MaxRejectedSteps < 0 then
+    return Some(OdeError.InvalidBudget(Options.MaxRejectedSteps));
+  end if;
+
+  if Options.RelativeTolerance < 0.0 then
+    return Some(OdeError.InvalidTolerance);
+  end if;
+
+  const ToleranceCount: int64 := Options.AbsoluteTolerances.Length();
+  if (ToleranceCount <> 1) and (ToleranceCount <> StateSize) then
+    return Some(OdeError.InvalidTolerance);
+  end if;
+
+  for I: int64 := 0 to ToleranceCount - 1 do
+    const AbsTol: float64 := Options.AbsoluteTolerances[I];
+    if (AbsTol < 0.0) or ((AbsTol = 0.0) and (Options.RelativeTolerance = 0.0)) then
+      return Some(OdeError.InvalidTolerance);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function EvaluateDerivative(
+  Time: float64;
+  State: array of float64;
+  ExpectedLength: int64;
+  var Evaluations: int64;
+  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
+): result of (array of float64, OdeError);
+begin
+  Evaluations := Evaluations + 1;
+  case Derivative(Time, State) of
+    when Ok(const Slope: array of float64):
+      if Slope.Length() <> ExpectedLength then
+        return Error(OdeError.StateLengthMismatch(ExpectedLength, Slope.Length()));
+      end if;
+
+      return Ok(Slope);
+    when Error(const Message: string):
+      return Error(OdeError.CallbackFailed(Time, Message));
+  end case;
+end function;
+
+function ScaledErrorRatio(AbsErr: float64; Scale: float64): float64;
+requires (AbsErr >= 0.0) and (Scale >= 0.0);
+ensures (Ratio: float64): (Ratio >= 0.0) and (Ratio <= MaxErrorRatio);
+begin
+  if AbsErr = 0.0 then
+    return 0.0;
+  end if;
+
+  if Scale = 0.0 then
+    return MaxErrorRatio;
+  end if;
+
+  if (Scale < 1.0) and (AbsErr >= Scale * MaxErrorRatio) then
+    return MaxErrorRatio;
+  end if;
+
+  return Math.Min(AbsErr / Scale, MaxErrorRatio);
+end function;
+
+// Integrate `dy/dt = Derivative(t, y)` from `StartTime` to `EndTime` with the explicit Euler method.
+// Supports forward (`EndTime >= StartTime`) and backward (`EndTime < StartTime`) integration.
+// Parameters:
+// - `StartTime`: Initial time `t_0`.
+// - `EndTime`: Target time `t_f`. Returns immediately with zero steps and evaluations when equal to `StartTime`.
+// - `InitialState`: Nonempty state vector at `StartTime`.
+// - `Options`: Positive fixed step size and maximum step budget.
+// - `Derivative`: Callback returning `dy/dt` with the same length as `InitialState`, or an error message.
+// Returns `Ok(OdeResult)` upon reaching `EndTime`, or `Error(OdeError)` on invalid inputs, budget exhaustion, or callback failure.
+public function SolveEuler(
+  StartTime: float64;
+  EndTime: float64;
+  InitialState: array of float64;
+  Options: FixedStepOptions;
+  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
+): result of (OdeResult, OdeError);
+ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  or ((Output.Unwrap().FinalTime = EndTime)
+  and (Output.Unwrap().FinalState.Length() = InitialState.Length())
+  and (Output.Unwrap().AcceptedSteps >= 0)
+  and (Output.Unwrap().RejectedSteps = 0)
+  and (Output.Unwrap().Evaluations = Output.Unwrap().AcceptedSteps));
+begin
+  case ValidateFixedStep(InitialState, Options) of
+    when Some(const Problem: OdeError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  if StartTime = EndTime then
+    return Ok(
+      OdeResult(
+        FinalTime := EndTime,
+        FinalState := InitialState,
+        AcceptedSteps := 0,
+        RejectedSteps := 0,
+        Evaluations := 0,
+        HadPartialFinalStep := false
+      )
+    );
+  end if;
+
+  const StateSize: int64 := InitialState.Length();
+  const Direction: float64 := if EndTime > StartTime then
+    1.0
+  else
+    -1.0
+  end if;
+  const Step: float64 := Options.StepSize;
+  var CurrentTime: float64 := StartTime;
+  var State: array of float64 := InitialState;
+  var AcceptedSteps: int64 := 0;
+  var Evaluations: int64 := 0;
+  var HadPartialFinalStep: boolean := false;
+  var Done: boolean := false;
+
+  while not Done do
+    if AcceptedSteps >= Options.MaxSteps then
+      return Error(OdeError.MaxStepsExceeded(AcceptedSteps, CurrentTime));
+    end if;
+
+    const Remaining: float64 := Math.Abs(EndTime - CurrentTime);
+    const CandidateTime: float64 := StartTime +
+      Direction * (cast (AcceptedSteps + 1) as float64) * Step;
+    const IsFinal: boolean := (Remaining <= Step * (1.0 + PartialStepTolerance))
+      or ((Direction > 0.0) and (CandidateTime >= EndTime))
+      or ((Direction < 0.0) and (CandidateTime <= EndTime));
+    const H: float64 := if IsFinal then
+      EndTime - CurrentTime
+    else
+      Direction * Step
+    end if;
+    const NextTime: float64 := if IsFinal then
+      EndTime
+    else
+      CandidateTime
+    end if;
+
+    const Slope: array of float64 := try EvaluateDerivative(
+      CurrentTime,
+      State,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+    for I: int64 := 0 to StateSize - 1 do
+      State[I] := State[I] + H * Slope[I];
+    end for;
+
+    CurrentTime := NextTime;
+    AcceptedSteps := AcceptedSteps + 1;
+    if IsFinal then
+      HadPartialFinalStep := Remaining < Step * (1.0 - PartialStepTolerance);
+      Done := true;
+    end if;
+  end while;
+
+  return Ok(
+    OdeResult(
+      FinalTime := CurrentTime,
+      FinalState := State,
+      AcceptedSteps := AcceptedSteps,
+      RejectedSteps := 0,
+      Evaluations := Evaluations,
+      HadPartialFinalStep := HadPartialFinalStep
+    )
+  );
+end function;
+
+// Integrate `dy/dt = Derivative(t, y)` from `StartTime` to `EndTime` with the classical 4th-order Runge-Kutta method.
+// Supports forward (`EndTime >= StartTime`) and backward (`EndTime < StartTime`) integration.
+// Parameters:
+// - `StartTime`: Initial time `t_0`.
+// - `EndTime`: Target time `t_f`. Returns immediately with zero steps and evaluations when equal to `StartTime`.
+// - `InitialState`: Nonempty state vector at `StartTime`.
+// - `Options`: Positive fixed step size and maximum step budget.
+// - `Derivative`: Callback returning `dy/dt` with the same length as `InitialState`, or an error message.
+// Returns `Ok(OdeResult)` upon reaching `EndTime`, or `Error(OdeError)` on invalid inputs, budget exhaustion, or callback failure.
+public function SolveRk4(
+  StartTime: float64;
+  EndTime: float64;
+  InitialState: array of float64;
+  Options: FixedStepOptions;
+  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
+): result of (OdeResult, OdeError);
+ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  or ((Output.Unwrap().FinalTime = EndTime)
+  and (Output.Unwrap().FinalState.Length() = InitialState.Length())
+  and (Output.Unwrap().AcceptedSteps >= 0)
+  and (Output.Unwrap().RejectedSteps = 0)
+  and (Output.Unwrap().Evaluations = Output.Unwrap().AcceptedSteps * 4));
+begin
+  case ValidateFixedStep(InitialState, Options) of
+    when Some(const Problem: OdeError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  if StartTime = EndTime then
+    return Ok(
+      OdeResult(
+        FinalTime := EndTime,
+        FinalState := InitialState,
+        AcceptedSteps := 0,
+        RejectedSteps := 0,
+        Evaluations := 0,
+        HadPartialFinalStep := false
+      )
+    );
+  end if;
+
+  const StateSize: int64 := InitialState.Length();
+  const Direction: float64 := if EndTime > StartTime then
+    1.0
+  else
+    -1.0
+  end if;
+  const Step: float64 := Options.StepSize;
+  var CurrentTime: float64 := StartTime;
+  var State: array of float64 := InitialState;
+  var Trial: array of float64 := array.CreateFilled(StateSize, 0.0);
+  var AcceptedSteps: int64 := 0;
+  var Evaluations: int64 := 0;
+  var HadPartialFinalStep: boolean := false;
+  var Done: boolean := false;
+
+  while not Done do
+    if AcceptedSteps >= Options.MaxSteps then
+      return Error(OdeError.MaxStepsExceeded(AcceptedSteps, CurrentTime));
+    end if;
+
+    const Remaining: float64 := Math.Abs(EndTime - CurrentTime);
+    const CandidateTime: float64 := StartTime +
+      Direction * (cast (AcceptedSteps + 1) as float64) * Step;
+    const IsFinal: boolean := (Remaining <= Step * (1.0 + PartialStepTolerance))
+      or ((Direction > 0.0) and (CandidateTime >= EndTime))
+      or ((Direction < 0.0) and (CandidateTime <= EndTime));
+    const H: float64 := if IsFinal then
+      EndTime - CurrentTime
+    else
+      Direction * Step
+    end if;
+    const NextTime: float64 := if IsFinal then
+      EndTime
+    else
+      CandidateTime
+    end if;
+    const HalfH: float64 := 0.5 * H;
+    const MidTime: float64 := CurrentTime + HalfH;
+
+    const K1: array of float64 := try EvaluateDerivative(
+      CurrentTime,
+      State,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + HalfH * K1[I];
+    end for;
+
+    const K2: array of float64 := try EvaluateDerivative(
+      MidTime,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + HalfH * K2[I];
+    end for;
+
+    const K3: array of float64 := try EvaluateDerivative(
+      MidTime,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + H * K3[I];
+    end for;
+
+    const K4: array of float64 := try EvaluateDerivative(
+      NextTime,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    const SixthH: float64 := H / 6.0;
+    for I: int64 := 0 to StateSize - 1 do
+      State[I] := State[I] + SixthH * (K1[I] + 2.0 * K2[I] + 2.0 * K3[I] + K4[I]);
+    end for;
+
+    CurrentTime := NextTime;
+    AcceptedSteps := AcceptedSteps + 1;
+    if IsFinal then
+      HadPartialFinalStep := Remaining < Step * (1.0 - PartialStepTolerance);
+      Done := true;
+    end if;
+  end while;
+
+  return Ok(
+    OdeResult(
+      FinalTime := CurrentTime,
+      FinalState := State,
+      AcceptedSteps := AcceptedSteps,
+      RejectedSteps := 0,
+      Evaluations := Evaluations,
+      HadPartialFinalStep := HadPartialFinalStep
+    )
+  );
+end function;
+
+// Integrate `dy/dt = Derivative(t, y)` from `StartTime` to `EndTime` with the adaptive embedded Dormand-Prince RK45 method (FSAL).
+// Supports forward (`EndTime >= StartTime`) and backward (`EndTime < StartTime`) integration.
+// Parameters:
+// - `StartTime`: Initial time `t_0`.
+// - `EndTime`: Target time `t_f`. Returns immediately with zero steps and evaluations when equal to `StartTime`.
+// - `InitialState`: Nonempty state vector at `StartTime`.
+// - `Options`: Step bounds, error tolerances, and accepted/rejected step budgets.
+// - `Derivative`: Callback returning `dy/dt` with the same length as `InitialState`, or an error message.
+// Returns `Ok(OdeResult)` upon reaching `EndTime`, or `Error(OdeError)` on invalid inputs, budget exhaustion, underflow, or callback failure.
+public function SolveRk45(
+  StartTime: float64;
+  EndTime: float64;
+  InitialState: array of float64;
+  Options: AdaptiveOptions;
+  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
+): result of (OdeResult, OdeError);
+ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  or ((Output.Unwrap().FinalTime = EndTime)
+  and (Output.Unwrap().FinalState.Length() = InitialState.Length())
+  and (Output.Unwrap().AcceptedSteps >= 0)
+  and (Output.Unwrap().RejectedSteps >= 0)
+  and (Output.Unwrap().Evaluations >= Output.Unwrap().AcceptedSteps));
+begin
+  case ValidateAdaptive(InitialState, Options) of
+    when Some(const Problem: OdeError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  if StartTime = EndTime then
+    return Ok(
+      OdeResult(
+        FinalTime := EndTime,
+        FinalState := InitialState,
+        AcceptedSteps := 0,
+        RejectedSteps := 0,
+        Evaluations := 0,
+        HadPartialFinalStep := false
+      )
+    );
+  end if;
+
+  const StateSize: int64 := InitialState.Length();
+  const BroadcastAbsTol: boolean := Options.AbsoluteTolerances.Length() = 1;
+  const Direction: float64 := if EndTime > StartTime then
+    1.0
+  else
+    -1.0
+  end if;
+  var CurrentTime: float64 := StartTime;
+  var State: array of float64 := InitialState;
+  var Trial: array of float64 := array.CreateFilled(StateSize, 0.0);
+  var NextState: array of float64 := array.CreateFilled(StateSize, 0.0);
+  var Step: float64 := Options.InitialStep;
+  var AcceptedSteps: int64 := 0;
+  var RejectedSteps: int64 := 0;
+  var Evaluations: int64 := 0;
+  var HadPartialFinalStep: boolean := false;
+  var Done: boolean := false;
+
+  var K1: array of float64 := try EvaluateDerivative(
+    CurrentTime,
+    State,
+    StateSize,
+    var Evaluations,
+    Derivative
+  );
+
+  while not Done do
+    if AcceptedSteps >= Options.MaxSteps then
+      return Error(OdeError.MaxStepsExceeded(AcceptedSteps, CurrentTime));
+    end if;
+
+    const Remaining: float64 := Math.Abs(EndTime - CurrentTime);
+    const CandidateTime: float64 := CurrentTime + Direction * Step;
+    const IsFinal: boolean := (Remaining <= Step * (1.0 + PartialStepTolerance))
+      or ((Direction > 0.0) and (CandidateTime >= EndTime))
+      or ((Direction < 0.0) and (CandidateTime <= EndTime));
+    const H: float64 := if IsFinal then
+      EndTime - CurrentTime
+    else
+      Direction * Step
+    end if;
+    const NextTime: float64 := if IsFinal then
+      EndTime
+    else
+      CandidateTime
+    end if;
+
+    if (not IsFinal) and (NextTime = CurrentTime) then
+      return Error(OdeError.StepSizeTooSmall(Step, CurrentTime));
+    end if;
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + H * (DopriA21 * K1[I]);
+    end for;
+
+    const K2: array of float64 := try EvaluateDerivative(
+      CurrentTime + DopriC2 * H,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + H * (DopriA31 * K1[I] + DopriA32 * K2[I]);
+    end for;
+
+    const K3: array of float64 := try EvaluateDerivative(
+      CurrentTime + DopriC3 * H,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] + H * (DopriA41 * K1[I] + DopriA42 * K2[I] + DopriA43 * K3[I]);
+    end for;
+
+    const K4: array of float64 := try EvaluateDerivative(
+      CurrentTime + DopriC4 * H,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] +
+        H * (DopriA51 * K1[I] + DopriA52 * K2[I] + DopriA53 * K3[I] + DopriA54 * K4[I]);
+    end for;
+
+    const K5: array of float64 := try EvaluateDerivative(
+      CurrentTime + DopriC5 * H,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      Trial[I] := State[I] +
+        H * (DopriA61 * K1[I] +
+        DopriA62 * K2[I] +
+        DopriA63 * K3[I] +
+        DopriA64 * K4[I] +
+        DopriA65 * K5[I]);
+    end for;
+
+    const K6: array of float64 := try EvaluateDerivative(
+      NextTime,
+      Trial,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    for I: int64 := 0 to StateSize - 1 do
+      NextState[I] := State[I] +
+        H * (DopriB1 * K1[I] +
+        DopriB3 * K3[I] +
+        DopriB4 * K4[I] +
+        DopriB5 * K5[I] +
+        DopriB6 * K6[I]);
+    end for;
+
+    const K7: array of float64 := try EvaluateDerivative(
+      NextTime,
+      NextState,
+      StateSize,
+      var Evaluations,
+      Derivative
+    );
+
+    var SumSquaredError: float64 := 0.0;
+    for I: int64 := 0 to StateSize - 1 do
+      const AbsTol: float64 := if BroadcastAbsTol then
+        Options.AbsoluteTolerances[0]
+      else
+        Options.AbsoluteTolerances[I]
+      end if;
+      const Scale: float64 := AbsTol +
+        Options.RelativeTolerance * Math.Max(Math.Abs(State[I]), Math.Abs(NextState[I]));
+      const Err: float64 := H * (DopriE1 * K1[I] +
+        DopriE3 * K3[I] +
+        DopriE4 * K4[I] +
+        DopriE5 * K5[I] +
+        DopriE6 * K6[I] +
+        DopriE7 * K7[I]);
+      const Ratio: float64 := ScaledErrorRatio(Math.Abs(Err), Scale);
+      SumSquaredError := SumSquaredError + Ratio * Ratio;
+    end for;
+
+    const ErrNorm: float64 := Math.Sqrt(SumSquaredError / (cast StateSize as float64));
+    if ErrNorm <= 1.0 then
+      CurrentTime := NextTime;
+      for I: int64 := 0 to StateSize - 1 do
+        State[I] := NextState[I];
+      end for;
+
+      K1 := K7;
+      AcceptedSteps := AcceptedSteps + 1;
+      if IsFinal then
+        HadPartialFinalStep := Remaining < Step * (1.0 - PartialStepTolerance);
+        Done := true;
+      else
+        const GrowFactor: float64 := if ErrNorm = 0.0 then
+          5.0
+        else
+          Math.Clamp(0.9 * Math.Pow(ErrNorm, -0.2), 0.2, 5.0)
+        end if;
+        if (GrowFactor > 1.0) and (Step > Options.MaxStep / GrowFactor) then
+          Step := Options.MaxStep;
+        else
+          Step := Math.Clamp(Step * GrowFactor, Options.MinStep, Options.MaxStep);
+        end if;
+      end if;
+    else
+      RejectedSteps := RejectedSteps + 1;
+      if RejectedSteps > Options.MaxRejectedSteps then
+        return Error(OdeError.MaxRejectionsExceeded(RejectedSteps, CurrentTime));
+      end if;
+
+      const ActualStep: float64 := Math.Abs(H);
+      const ShrinkFactor: float64 := Math.Clamp(0.9 * Math.Pow(ErrNorm, -0.25), 0.1, 0.5);
+      const NextStep: float64 := ActualStep * ShrinkFactor;
+      if (NextStep < Options.MinStep) or ((CurrentTime + Direction * NextStep) = CurrentTime) then
+        return Error(OdeError.StepSizeTooSmall(NextStep, CurrentTime));
+      end if;
+
+      Step := NextStep;
+    end if;
+  end while;
+
+  return Ok(
+    OdeResult(
+      FinalTime := CurrentTime,
+      FinalState := State,
+      AcceptedSteps := AcceptedSteps,
+      RejectedSteps := RejectedSteps,
+      Evaluations := Evaluations,
+      HadPartialFinalStep := HadPartialFinalStep
+    )
+  );
+end function;
+
+end unit;
+

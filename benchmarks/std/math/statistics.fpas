@@ -1,0 +1,661 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchMathStatistics;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Numerics as Numerics;
+uses Std.Math.Random as Random;
+uses Std.Math.Statistics as Stats;
+uses Std.Math.Statistics.Distributions as Dist;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Deterministic 1e12-offset unsorted dataset with exact integer-derived mean and variance.
+type OffsetDataset = record
+  // Shuffled float64 observations equal to 1e12 + delta, exact in IEEE 754 float64.
+  Values: array of float64;
+  // Exact arithmetic mean (1e12 - 0.5).
+  ExactMean: float64;
+  // Exact population variance ((256^2 - 1) / 12 = 5461.25).
+  ExactPopVariance: float64;
+  // Exact minimum observation (1e12 - 128).
+  ExactMin: float64;
+  // Exact maximum observation (1e12 + 127).
+  ExactMax: float64;
+end record;
+
+// Result of a benchmark section carrying its deterministic checksum contribution.
+type SectionSummary = record
+  // Deterministic checksum contribution for the section.
+  Checksum: int64;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+procedure ReportPhase(Name: string; Iters: int64; ElapsedNs: uint64; Detail: boolean);
+requires Iters > 0;
+begin
+  if Detail then
+    const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
+    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+  end if;
+end procedure;
+
+procedure ReportError(Name: string; Value: float64; Detail: boolean);
+begin
+  if Detail then
+    const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+    Console.WriteLn($"error={Name} max={Formatted}");
+  end if;
+end procedure;
+
+// Build an unsorted 1e12-offset dataset whose blocks of 256 permute [-128..127].
+// Because 1e12 occupies 40 integer bits, every value 1e12 + delta is exact in float64.
+function BuildOffsetDataset(Length: int64): OffsetDataset;
+requires (Length >= 256) and ((Length mod 256) = 0);
+ensures (Output: OffsetDataset): Output.Values.Length() = Length;
+begin
+  const Offset: float64 := 1.0e12;
+  const Values: array of float64 := array.Generate(
+    Length, function(Index: int64): float64 begin
+      const Delta: int64 := ((Index * 37 + 13) mod 256) - 128;
+      return Offset + (cast Delta as float64);
+    end function
+  );
+  return OffsetDataset(
+    Values := Values,
+    ExactMean := Offset - 0.5,
+    ExactPopVariance := 5461.25,
+    ExactMin := Offset - 128.0,
+    ExactMax := Offset + 127.0
+  );
+end function;
+
+// Build the NIST StRD NumAcc4 dataset: 10000000.2 followed by 500 pairs of (10000000.1, 10000000.3).
+// Certified exact mean = 10000000.2, certified exact sample standard deviation = 0.1.
+function BuildNumAcc4(): array of float64;
+ensures (Output: array of float64): Output.Length() = 1001;
+begin
+  var Values: array of float64 := array.CreateFilled(1001, 10000000.2);
+  for Pair: int64 := 0 to 499 do
+    Values[1 + Pair * 2] := 10000000.1;
+    Values[2 + Pair * 2] := 10000000.3;
+  end for;
+
+  return Values;
+end function;
+
+// Evaluate 0.5 * erfc(Z / sqrt(2)) independently using Laplace's continued fraction for Z > 0.
+function NormalUpperTailReference(Z: float64): float64;
+requires Z > 0.0;
+begin
+  const X: float64 := Z / Math.Sqrt2;
+  var Tail: float64 := 0.0;
+  for Step: int64 := 0 to 59 do
+    const K: int64 := 60 - Step;
+    Tail := (0.5 * (cast K as float64)) / (X + Tail);
+  end for;
+
+  const ErfcVal: float64 := Math.Exp(- (X * X)) / (Math.Sqrt(Math.Pi) * (X + Tail));
+  return 0.5 * ErfcVal;
+end function;
+
+// Evaluate P(Binomial(100, 0.5) > 80) = sum_{k=81}^{100} C(100, k) / 2^100 using exact uint128 counts.
+function Binomial100HalfTail80Reference(): float64;
+begin
+  const WordMask: uint128 := $FFFFFFFFFFFFFFFF;
+  var Coeff: uint128 := 1;
+  var SumCount: uint128 := Coeff;
+  for M: int64 := 1 to 19 do
+    Coeff := (Coeff * (cast (101 - M) as uint128)) div (cast M as uint128);
+    SumCount := SumCount + Coeff;
+  end for;
+
+  const High: uint64 := cast (SumCount shr 64) as uint64;
+  const Low: uint64 := cast (SumCount and WordMask) as uint64;
+  const NumFloat: float64 := (cast High as float64) * 18446744073709551616.0 +
+    (cast Low as float64);
+  return NumFloat * Math.Exp2(-100.0);
+end function;
+
+// Verify exact IEEE 754 float64 equality between two arrays of equal length.
+function ArraysBitEqual(Left: array of float64; Right: array of float64): boolean;
+begin
+  if Left.Length() <> Right.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Left.Length() - 1 do
+    if Left[I] <> Right[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function RunDescriptiveWorkload(
+  Data: OffsetDataset;
+  Quick: boolean;
+  Detail: boolean
+): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    8
+  end if;
+  const Values: array of float64 := Data.Values;
+  const Length: int64 := Values.Length();
+
+  var StreamLast: Stats.RunningStats := Stats.RunningStats.Empty();
+  var StreamMeanAcc: float64 := 0.0;
+  var StreamVarAcc: float64 := 0.0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    var Acc: Stats.RunningStats := Stats.RunningStats.Empty();
+    for I: int64 := 0 to Length - 1 do
+      Acc := Acc.Push(Values[I]);
+    end for;
+
+    StreamLast := Acc;
+    StreamMeanAcc := StreamMeanAcc + (Acc.Mean().Unwrap() - Data.ExactMean);
+    StreamVarAcc := StreamVarAcc + Acc.PopulationVariance().Unwrap();
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('one_pass_streaming', Repeats, T1 - T0, Detail);
+
+  var TwoPassLast: Stats.Summary := Stats.Summarize(Values).Unwrap();
+  var TwoPassMeanAcc: float64 := 0.0;
+  var TwoPassVarAcc: float64 := 0.0;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    TwoPassLast := Stats.Summarize(Values).Unwrap();
+    TwoPassMeanAcc := TwoPassMeanAcc + (TwoPassLast.Mean - Data.ExactMean);
+    TwoPassVarAcc := TwoPassVarAcc + TwoPassLast.PopulationVariance;
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('two_pass_compensated', Repeats, T3 - T2, Detail);
+
+  // Verify 1e12-offset accuracy against exact analytic values outside timed regions.
+  const StreamMeanErr: float64 := Math.Abs(StreamLast.Mean().Unwrap() - Data.ExactMean);
+  const StreamVarErr: float64 := Math.Abs(
+    StreamLast.PopulationVariance().Unwrap() - Data.ExactPopVariance
+  );
+  const TwoPassMeanErr: float64 := Math.Abs(TwoPassLast.Mean - Data.ExactMean);
+  const TwoPassVarErr: float64 := Math.Abs(
+    TwoPassLast.PopulationVariance - Data.ExactPopVariance
+  );
+
+  if (StreamMeanErr > 1.0e-3) or (StreamVarErr > 1.0e-2) then
+    panic($"RunningStats 1e12 error exceeded limit: mean={StreamMeanErr} var={StreamVarErr}");
+  end if;
+
+  if (TwoPassMeanErr > 1.0e-6) or (TwoPassVarErr > 1.0e-9) then
+    panic($"Summarize 1e12 error exceeded limit: mean={TwoPassMeanErr} var={TwoPassVarErr}");
+  end if;
+
+  if (TwoPassLast.Minimum <> Data.ExactMin) or (TwoPassLast.Maximum <> Data.ExactMax) then
+    panic('Summarize 1e12 extrema mismatch');
+  end if;
+
+  // Verify NIST StRD NumAcc4 outside timed regions (float64 input rounding induces ~1e-8 std dev error).
+  const NumAcc4: array of float64 := BuildNumAcc4();
+  var NistStream: Stats.RunningStats := Stats.RunningStats.Empty();
+  for I: int64 := 0 to NumAcc4.Length() - 1 do
+    NistStream := NistStream.Push(NumAcc4[I]);
+  end for;
+
+  const NistSummary: Stats.Summary := Stats.Summarize(NumAcc4).Unwrap();
+  const NistMeanCert: float64 := 10000000.2;
+  const NistStdDevCert: float64 := 0.1;
+  const NistStreamMeanRel: float64 := Math.Abs(NistStream.Mean().Unwrap() - NistMeanCert) /
+    NistMeanCert;
+  const NistStreamSdRel: float64 := Math.Abs(NistStream.SampleStdDev().Unwrap() - NistStdDevCert) /
+    NistStdDevCert;
+  const NistTwoPassMeanRel: float64 := Math.Abs(NistSummary.Mean - NistMeanCert) / NistMeanCert;
+  const NistTwoPassSd: float64 := Math.Sqrt(NistSummary.SampleVariance.Unwrap());
+  const NistTwoPassSdRel: float64 := Math.Abs(NistTwoPassSd - NistStdDevCert) / NistStdDevCert;
+
+  if (NistStreamMeanRel > 1.0e-12) or (NistTwoPassMeanRel > 1.0e-12) then
+    panic($"NIST NumAcc4 mean rel error exceeded limit: stream={NistStreamMeanRel} two={NistTwoPassMeanRel}");
+  end if;
+
+  if (NistStreamSdRel > 1.0e-5) or (NistTwoPassSdRel > 1.0e-5) then
+    panic($"NIST NumAcc4 stddev rel error exceeded limit: stream={NistStreamSdRel} two={NistTwoPassSdRel}");
+  end if;
+
+  ReportError('offset1e12_stream_mean', StreamMeanErr, Detail);
+  ReportError('offset1e12_stream_var', StreamVarErr, Detail);
+  ReportError('offset1e12_twopass_mean', TwoPassMeanErr, Detail);
+  ReportError('offset1e12_twopass_var', TwoPassVarErr, Detail);
+  ReportError('nist_numacc4_stream_sd_rel', NistStreamSdRel, Detail);
+  ReportError('nist_numacc4_twopass_sd_rel', NistTwoPassSdRel, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, StreamLast.Mean().Unwrap() - Data.ExactMean, 1000.0);
+  Check := AddChecksumFloat(Check, StreamLast.PopulationVariance().Unwrap(), 100.0);
+  Check := AddChecksumFloat(Check, TwoPassLast.Mean - Data.ExactMean, 1000.0);
+  Check := AddChecksumFloat(Check, TwoPassLast.PopulationVariance, 100.0);
+  Check := AddChecksumFloat(Check, StreamVarAcc / (cast Repeats as float64), 100.0);
+  Check := AddChecksumFloat(Check, TwoPassVarAcc / (cast Repeats as float64), 100.0);
+  Check := AddChecksumFloat(Check, StreamMeanAcc, 1000.0);
+  Check := AddChecksumFloat(Check, TwoPassMeanAcc, 1000.0);
+  Check := AddChecksumFloat(Check, NistTwoPassSd, 100000.0);
+  return SectionSummary(Checksum := Check);
+end function;
+
+function RunQuantilesWorkload(Data: OffsetDataset; Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    4
+  else
+    16
+  end if;
+  const Probs: array of float64 := [0.05, 0.25, 0.5, 0.75, 0.95];
+  const Values: array of float64 := Data.Values;
+  // Save an independent copy outside timed regions to verify input is not reordered.
+  const Snapshot: array of float64 := Values[0..Values.Length() - 1];
+
+  var UnsortedLast: array of float64 := [];
+  var UnsortedAcc: float64 := 0.0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    UnsortedLast := Stats.Quantiles(Values, Probs).Unwrap();
+    for J: int64 := 0 to UnsortedLast.Length() - 1 do
+      UnsortedAcc := UnsortedAcc + (UnsortedLast[J] - Data.ExactMean);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('quantiles_unsorted', Repeats, T1 - T0, Detail);
+
+  // Sort once outside the timed region for QuantileFromSorted.
+  const Sorted: array of float64 := Arrays.Sort(Values);
+
+  var SortedLast: array of float64 := array.CreateFilled(Probs.Length(), 0.0);
+  var SortedAcc: float64 := 0.0;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for J: int64 := 0 to Probs.Length() - 1 do
+      const Q: float64 := Stats.QuantileFromSorted(Sorted, Probs[J]).Unwrap();
+      SortedLast[J] := Q;
+      SortedAcc := SortedAcc + (Q - Data.ExactMean);
+    end for;
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('quantiles_sorted', Repeats, T3 - T2, Detail);
+
+  // Verify original unsorted input was NOT reordered.
+  if not ArraysBitEqual(Values, Snapshot) then
+    panic('Statistics.Quantiles reordered its input array');
+  end if;
+
+  // Verify unsorted Quantiles and pre-sorted QuantileFromSorted agree exactly.
+  var MaxDiff: float64 := 0.0;
+  for J: int64 := 0 to Probs.Length() - 1 do
+    const Diff: float64 := Math.Abs(UnsortedLast[J] - SortedLast[J]);
+    if Diff > MaxDiff then
+      MaxDiff := Diff;
+    end if;
+  end for;
+
+  if MaxDiff <> 0.0 then
+    panic($"Quantiles vs QuantileFromSorted mismatch: {MaxDiff}");
+  end if;
+
+  // Median of symmetric permutation of [-128..127] around 1e12 is exactly 1e12 - 0.5.
+  const MedianErr: float64 := Math.Abs(UnsortedLast[2] - Data.ExactMean);
+  if MedianErr <> 0.0 then
+    panic($"Median mismatch on 1e12-offset dataset: {MedianErr}");
+  end if;
+
+  ReportError('quantiles_sort_diff', MaxDiff, Detail);
+
+  var Check: int64 := 0;
+  for J: int64 := 0 to UnsortedLast.Length() - 1 do
+    Check := AddChecksumFloat(Check, UnsortedLast[J] - Data.ExactMean, 100.0);
+  end for;
+
+  Check := AddChecksumFloat(Check, UnsortedAcc, 100.0);
+  Check := AddChecksumFloat(Check, SortedAcc, 100.0);
+  return SectionSummary(Checksum := Check);
+end function;
+
+function RunRegressionWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Count: int64 := if Quick then
+    512
+  else
+    4096
+  end if;
+  const Repeats: int64 := if Quick then
+    4
+  else
+    16
+  end if;
+
+  const Half: int64 := Count div 2;
+  const X: array of float64 := array.Generate(
+    Count, function(Index: int64): float64 begin
+      return (cast (Index - Half) as float64) * 0.01 +
+        (cast ((Index * 19) mod 11) as float64) * 0.001;
+    end function
+  );
+  const Y: array of float64 := array.Generate(
+    Count, function(Index: int64): float64 begin
+      const Noise: float64 := (cast (((Index * 23) mod 17) - 8) as float64) * 0.002;
+      return 3.25 - 1.75 * X[Index] + Noise;
+    end function
+  );
+
+  var DesignData: array of float64 := array.CreateFilled(Count * 2, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    DesignData[I * 2] := 1.0;
+    DesignData[I * 2 + 1] := X[I];
+  end for;
+
+  const Design: Dense.Matrix := Dense.Matrix.FromRowMajor(Count, 2, DesignData).Unwrap();
+  const Response: Dense.Vector := Dense.Vector.FromArray(Y).Unwrap();
+
+  var SimpleLast: Stats.RegressionResult := Stats.SimpleLinearRegression(X, Y).Unwrap();
+  var SimpleAcc: float64 := 0.0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    SimpleLast := Stats.SimpleLinearRegression(X, Y).Unwrap();
+    SimpleAcc := SimpleAcc + SimpleLast.Intercept + SimpleLast.Slope +
+      SimpleLast.ResidualSumOfSquares;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('regression_simple', Repeats, T1 - T0, Detail);
+
+  var QrLast: Stats.MultipleRegressionResult := Stats.MultipleLinearRegressionQr(
+    Design,
+    Response
+  ).Unwrap();
+  var QrAcc: float64 := 0.0;
+  const T2: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    QrLast := Stats.MultipleLinearRegressionQr(Design, Response).Unwrap();
+    QrAcc := QrAcc + QrLast.Coefficients.Get(0) + QrLast.Coefficients.Get(1) +
+      QrLast.ResidualSumOfSquares;
+  end for;
+  const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('regression_qr', Repeats, T3 - T2, Detail);
+
+  // Verify SimpleLinearRegression vs Householder QR agreement outside timed regions.
+  const InterceptDiff: float64 := Math.Abs(SimpleLast.Intercept - QrLast.Coefficients.Get(0));
+  const SlopeDiff: float64 := Math.Abs(SimpleLast.Slope - QrLast.Coefficients.Get(1));
+  const RssDiff: float64 := Math.Abs(
+    SimpleLast.ResidualSumOfSquares - QrLast.ResidualSumOfSquares
+  );
+  var MaxResidualDiff: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Diff: float64 := Math.Abs(SimpleLast.Residuals[I] - QrLast.Residuals.Get(I));
+    if Diff > MaxResidualDiff then
+      MaxResidualDiff := Diff;
+    end if;
+  end for;
+
+  const MaxRegDiff: float64 := Math.Max(
+    Math.Max(InterceptDiff, SlopeDiff),
+    Math.Max(RssDiff, MaxResidualDiff)
+  );
+  if MaxRegDiff > 1.0e-11 then
+    panic($"SimpleLinearRegression vs QR mismatch: {MaxRegDiff}");
+  end if;
+
+  ReportError('regression_vs_qr', MaxRegDiff, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, SimpleLast.Intercept, 1000000.0);
+  Check := AddChecksumFloat(Check, SimpleLast.Slope, 1000000.0);
+  Check := AddChecksumFloat(Check, SimpleLast.ResidualSumOfSquares, 1000000.0);
+  Check := AddChecksumFloat(Check, QrLast.Coefficients.Get(0), 1000000.0);
+  Check := AddChecksumFloat(Check, QrLast.Coefficients.Get(1), 1000000.0);
+  Check := AddChecksumFloat(Check, SimpleAcc, 10000.0);
+  Check := AddChecksumFloat(Check, QrAcc, 10000.0);
+  return SectionSummary(Checksum := Check);
+end function;
+
+function RunDistributionsWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    4
+  end if;
+  const SampleCount: int64 := if Quick then
+    2048
+  else
+    16384
+  end if;
+
+  const Unif: Dist.Uniform := Dist.Uniform.Create(-2.0, 6.0).Unwrap();
+  const Norm: Dist.Normal := Dist.Normal.Standard();
+  const BinomTail: Dist.Binomial := Dist.Binomial.Create(100, 0.5).Unwrap();
+  const BinomSample: Dist.Binomial := Dist.Binomial.Create(20, 0.3).Unwrap();
+
+  var LastNormalTail: float64 := 0.0;
+  var LastBinomTail: float64 := 0.0;
+  var UnifAcc: float64 := 0.0;
+  var NormAcc: float64 := 0.0;
+  var BinomAcc: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastNormalTail := Norm.UpperTail(8.0);
+    LastBinomTail := BinomTail.UpperTail(80);
+    var Rng: Random.Generator := Random.Seed(cast (123456789 + Iter) as uint64);
+    for I: int64 := 0 to SampleCount - 1 do
+      UnifAcc := UnifAcc + Unif.Sample(var Rng);
+      NormAcc := NormAcc + Norm.Sample(var Rng);
+      BinomAcc := BinomAcc + BinomSample.Sample(var Rng);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('distributions_tails_sample', Repeats, T1 - T0, Detail);
+
+  // Verify analytic tail and boundary references outside timed regions.
+  const NormalTailRef: float64 := NormalUpperTailReference(8.0);
+  const NormalTailRelErr: float64 := Math.Abs(LastNormalTail - NormalTailRef) / NormalTailRef;
+  if NormalTailRelErr > 1.0e-12 then
+    panic($"Normal.UpperTail(8.0) relative error exceeded 1e-12: {NormalTailRelErr}");
+  end if;
+
+  const BinomTailRef: float64 := Binomial100HalfTail80Reference();
+  const BinomTailRelErr: float64 := Math.Abs(LastBinomTail - BinomTailRef) / BinomTailRef;
+  if BinomTailRelErr > 1.0e-12 then
+    panic($"Binomial(100, 0.5).UpperTail(80) relative error exceeded 1e-12: {BinomTailRelErr}");
+  end if;
+
+  if Norm.Cdf(0.0) <> 0.5 then
+    panic('Standard normal CDF at zero was not 0.5');
+  end if;
+
+  const Binom4: Dist.Binomial := Dist.Binomial.Create(4, 0.5).Unwrap();
+  const Binom4Err: float64 := Math.Abs(Binom4.Pmf(2) - 0.375);
+  if Binom4Err > 1.0e-14 then
+    panic($"Binomial(4, 0.5).Pmf(2) error exceeded limit: {Binom4Err}");
+  end if;
+
+  const UnifMidErr: float64 := Math.Abs((Unif.Cdf(4.0) - Unif.Cdf(0.0)) - 0.5);
+  if UnifMidErr > 1.0e-15 then
+    panic($"Uniform middle-half probability error exceeded limit: {UnifMidErr}");
+  end if;
+
+  ReportError('normal_tail8_rel', NormalTailRelErr, Detail);
+  ReportError('binomial_tail80_rel', BinomTailRelErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, LastNormalTail, 1.0e20);
+  Check := AddChecksumFloat(Check, LastBinomTail, 1.0e14);
+  Check := AddChecksumFloat(Check, UnifAcc / (cast (Repeats * SampleCount) as float64), 100000.0);
+  Check := AddChecksumFloat(Check, NormAcc / (cast (Repeats * SampleCount) as float64), 100000.0);
+  Check := AddChecksumInt(Check, BinomAcc);
+  return SectionSummary(Checksum := Check);
+end function;
+
+function RunUncertaintyWorkload(Quick: boolean; Detail: boolean): SectionSummary;
+begin
+  const Dim: int64 := if Quick then
+    8
+  else
+    16
+  end if;
+  const Repeats: int64 := if Quick then
+    64
+  else
+    512
+  end if;
+
+  const StdUnc: array of float64 := array.Generate(
+    Dim, function(Index: int64): float64 begin
+      return 0.5 + 0.1 * (cast (Index mod 5) as float64);
+    end function
+  );
+  var CorrData: array of float64 := array.CreateFilled(Dim * Dim, 0.0);
+  for I: int64 := 0 to Dim - 1 do
+    for J: int64 := 0 to Dim - 1 do
+      const DistIdx: int64 := if I >= J then
+        I - J
+      else
+        J - I
+      end if;
+      CorrData[I * Dim + J] := Math.Pow(0.6, cast DistIdx as float64);
+    end for;
+  end for;
+
+  const CorrMat: Dense.Matrix := Dense.Matrix.FromRowMajor(Dim, Dim, CorrData).Unwrap();
+  const Cov: Dense.Matrix := Stats.CovarianceFromCorrelations(
+    StdUnc,
+    CorrMat,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  const SensArr: array of float64 := array.Generate(
+    Dim, function(Index: int64): float64 begin
+      return if (Index mod 2) = 0 then
+        1.25
+      else
+        -0.75
+      end if;
+    end function
+  );
+  const Sens: Dense.Vector := Dense.Vector.FromArray(SensArr).Unwrap();
+
+  var LastRes: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Sens,
+    Cov,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  var StdAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    LastRes := Stats.PropagateUncertainty(Sens, Cov, 1.0e-12, 1.0e-12).Unwrap();
+    StdAcc := StdAcc + LastRes.StandardUncertainty;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase('uncertainty_propagate', Repeats, T1 - T0, Detail);
+
+  // Verify s^T * Cov * s independently outside timed regions.
+  var RefVarAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+  for I: int64 := 0 to Dim - 1 do
+    const Si: float64 := Sens.Get(I);
+    for J: int64 := 0 to Dim - 1 do
+      RefVarAcc := RefVarAcc.Add(Si * Cov.Get(I, J) * Sens.Get(J));
+    end for;
+  end for;
+
+  const RefVar: float64 := RefVarAcc.Total();
+  const UncErr: float64 := Math.Abs(LastRes.Variance - RefVar) / RefVar;
+  if UncErr > 1.0e-12 then
+    panic($"PropagateUncertainty relative error exceeded 1e-12: {UncErr}");
+  end if;
+
+  // Verify Section 6.3 reference identities outside timed regions.
+  const Indep34: Stats.UncertaintyResult := Stats.PropagateIndependentUncertainty(
+    [1.0, 1.0],
+    [3.0, 4.0]
+  ).Unwrap();
+  if Math.Abs(Indep34.StandardUncertainty - 5.0) > 1.0e-14 then
+    panic('Independent 3-4-5 uncertainty identity failed');
+  end if;
+
+  const PerfectCov: Dense.Matrix := Dense.Matrix.FromRowMajor(
+    2,
+    2,
+    [9.0, 9.0, 9.0, 9.0]
+  ).Unwrap();
+  const AddSame: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Dense.Vector.FromArray([1.0, 1.0]).Unwrap(),
+    PerfectCov,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  const SubSame: Stats.UncertaintyResult := Stats.PropagateUncertainty(
+    Dense.Vector.FromArray([1.0, -1.0]).Unwrap(),
+    PerfectCov,
+    1.0e-12,
+    1.0e-12
+  ).Unwrap();
+  if (Math.Abs(AddSame.StandardUncertainty - 6.0) > 1.0e-14)
+    or (SubSame.StandardUncertainty > 1.0e-14)
+  then
+    panic('Perfect-correlation uncertainty identity failed');
+  end if;
+
+  ReportError('uncertainty_ref_rel', UncErr, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, LastRes.Variance, 1000000.0);
+  Check := AddChecksumFloat(Check, LastRes.StandardUncertainty, 1000000.0);
+  Check := AddChecksumFloat(Check, StdAcc / (cast Repeats as float64), 1000000.0);
+  return SectionSummary(Checksum := Check);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  const ObsLength: int64 := if Quick then
+    8192
+  else
+    65536
+  end if;
+  const Data: OffsetDataset := BuildOffsetDataset(ObsLength);
+
+  const DescRes: SectionSummary := RunDescriptiveWorkload(Data, Quick, Detail);
+  const QuantRes: SectionSummary := RunQuantilesWorkload(Data, Quick, Detail);
+  const RegRes: SectionSummary := RunRegressionWorkload(Quick, Detail);
+  const DistRes: SectionSummary := RunDistributionsWorkload(Quick, Detail);
+  const UncRes: SectionSummary := RunUncertaintyWorkload(Quick, Detail);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, DescRes.Checksum);
+  Check := AddChecksumInt(Check, QuantRes.Checksum);
+  Check := AddChecksumInt(Check, RegRes.Checksum);
+  Check := AddChecksumInt(Check, DistRes.Checksum);
+  Check := AddChecksumInt(Check, UncRes.Checksum);
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

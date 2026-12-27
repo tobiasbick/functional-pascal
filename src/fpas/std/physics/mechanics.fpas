@@ -1,0 +1,707 @@
+// [Documentation](../../../../docs/pascal/std/physics.md#source)
+
+unit Std.Physics.Mechanics;
+
+uses Std.Physics.Model as Model;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Shared domain, singularity, and range errors for classical mechanics calculations.
+public type PhysicsError = Model.PhysicsError;
+
+// Signed scalar linear momentum stored canonically in kilogram-meters per second (kg*m/s).
+// Kept distinct from Units.Force and Units.Energy to prevent dimensional mixing.
+public type Momentum = record
+  KilogramMetersPerSecondValue: float64;
+
+  // Return the zero scalar momentum (0 kg*m/s).
+  public static function Zero(): Momentum;
+  ensures (Result: Momentum): Result.ToKilogramMetersPerSecond() = 0.0;
+  begin
+    return Momentum(KilogramMetersPerSecondValue := 0.0);
+  end function;
+
+  // Construct a scalar momentum directly from canonical Value in kg*m/s.
+  public static function FromKilogramMetersPerSecond(Value: float64): Momentum;
+  begin
+    return Momentum(KilogramMetersPerSecondValue := Value);
+  end function;
+
+  // Return the canonical scalar momentum value of Self in kg*m/s.
+  public function ToKilogramMetersPerSecond(Self: Momentum): float64;
+  begin
+    return Self.KilogramMetersPerSecondValue;
+  end function;
+
+  // Return the sum Self + Other.
+  public function Add(Self: Momentum; Other: Momentum): Momentum;
+  begin
+    return Momentum(
+      KilogramMetersPerSecondValue := Self.KilogramMetersPerSecondValue +
+        Other.KilogramMetersPerSecondValue
+    );
+  end function;
+
+  // Return the difference Self - Other.
+  public function Subtract(Self: Momentum; Other: Momentum): Momentum;
+  begin
+    return Momentum(
+      KilogramMetersPerSecondValue := Self.KilogramMetersPerSecondValue -
+        Other.KilogramMetersPerSecondValue
+    );
+  end function;
+
+  // Return the negated momentum -Self.
+  public function Negate(Self: Momentum): Momentum;
+  begin
+    return Momentum(KilogramMetersPerSecondValue := -Self.KilogramMetersPerSecondValue);
+  end function;
+
+  // Return Self multiplied by dimensionless scalar Factor.
+  public function Scale(Self: Momentum; Factor: float64): Momentum;
+  begin
+    return Momentum(KilogramMetersPerSecondValue := Self.KilogramMetersPerSecondValue * Factor);
+  end function;
+end record;
+
+// Three-dimensional linear momentum vector stored canonically in kg*m/s.
+public type Momentum3 = record
+  XValue: float64;
+  YValue: float64;
+  ZValue: float64;
+
+  // Return the zero 3D momentum vector (0, 0, 0) kg*m/s.
+  public static function Zero(): Momentum3;
+  ensures (Result: Momentum3): (Result.X().ToKilogramMetersPerSecond() = 0.0)
+    and (Result.Y().ToKilogramMetersPerSecond() = 0.0)
+    and (Result.Z().ToKilogramMetersPerSecond() = 0.0);
+  begin
+    return Momentum3(XValue := 0.0, YValue := 0.0, ZValue := 0.0);
+  end function;
+
+  // Construct a 3D momentum vector from canonical kg*m/s components (X, Y, Z).
+  public static function FromComponents(X: float64; Y: float64; Z: float64): Momentum3;
+  begin
+    return Momentum3(XValue := X, YValue := Y, ZValue := Z);
+  end function;
+
+  // Return the X component of Self as a typed Momentum.
+  public function X(Self: Momentum3): Momentum;
+  begin
+    return Momentum.FromKilogramMetersPerSecond(Self.XValue);
+  end function;
+
+  // Return the Y component of Self as a typed Momentum.
+  public function Y(Self: Momentum3): Momentum;
+  begin
+    return Momentum.FromKilogramMetersPerSecond(Self.YValue);
+  end function;
+
+  // Return the Z component of Self as a typed Momentum.
+  public function Z(Self: Momentum3): Momentum;
+  begin
+    return Momentum.FromKilogramMetersPerSecond(Self.ZValue);
+  end function;
+
+  // Return the component-wise sum Self + Other.
+  public function Add(Self: Momentum3; Other: Momentum3): Momentum3;
+  begin
+    return Momentum3(
+      XValue := Self.XValue + Other.XValue,
+      YValue := Self.YValue + Other.YValue,
+      ZValue := Self.ZValue + Other.ZValue
+    );
+  end function;
+
+  // Return the component-wise difference Self - Other.
+  public function Subtract(Self: Momentum3; Other: Momentum3): Momentum3;
+  begin
+    return Momentum3(
+      XValue := Self.XValue - Other.XValue,
+      YValue := Self.YValue - Other.YValue,
+      ZValue := Self.ZValue - Other.ZValue
+    );
+  end function;
+
+  // Return the negated momentum vector -Self.
+  public function Negate(Self: Momentum3): Momentum3;
+  begin
+    return Momentum3(XValue := -Self.XValue, YValue := -Self.YValue, ZValue := -Self.ZValue);
+  end function;
+
+  // Return Self multiplied by dimensionless scalar Factor.
+  public function Scale(Self: Momentum3; Factor: float64): Momentum3;
+  begin
+    return Momentum3(
+      XValue := Self.XValue * Factor,
+      YValue := Self.YValue * Factor,
+      ZValue := Self.ZValue * Factor
+    );
+  end function;
+
+  // Return the nonnegative Euclidean magnitude of Self as a typed Momentum.
+  public function Magnitude(Self: Momentum3): Momentum;
+  ensures (Result: Momentum): Result.ToKilogramMetersPerSecond() >= 0.0;
+  begin
+    return Momentum.FromKilogramMetersPerSecond(
+      Model.Norm3(Self.XValue, Self.YValue, Self.ZValue)
+    );
+  end function;
+end record;
+
+// Result of evaluating static friction against an applied force on a contact plane.
+public type StaticFrictionResult = record
+  // Resulting tangential friction force opposing the applied tangential load.
+  public Force: Vec.Force3;
+  // True when the applied tangential force exceeds the maximum static friction threshold.
+  public Slips: boolean;
+end record;
+
+function DurationSeconds(Elapsed: Units.Duration): result of (float64, PhysicsError);
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
+  if Nanos < 0 then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  if Nanos = 0 then
+    return Ok(0.0);
+  end if;
+
+  return Ok((cast Nanos as float64) / 1.0e9);
+end function;
+
+function ConstantVelocityPosScalar(
+  X0: float64;
+  V: float64;
+  Seconds: float64
+): result of (float64, PhysicsError);
+begin
+  return Model.CheckedFloat64(X0 + V * Seconds);
+end function;
+
+function ConstantAccelerationVelScalar(
+  V0: float64;
+  A: float64;
+  Seconds: float64
+): result of (float64, PhysicsError);
+begin
+  return Model.CheckedFloat64(V0 + A * Seconds);
+end function;
+
+function ConstantAccelerationPosScalar(
+  X0: float64;
+  V0: float64;
+  A: float64;
+  Seconds: float64
+): result of (float64, PhysicsError);
+begin
+  const Displacement: float64 := V0 * Seconds + 0.5 * A * Seconds * Seconds;
+  return Model.CheckedFloat64(X0 + Displacement);
+end function;
+
+// Compute 1D position x0 + v * t under constant Velocity over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantVelocityPosition1D(
+  InitialPosition: Units.Length;
+  Velocity: Units.Speed;
+  Elapsed: Units.Duration
+): result of (Units.Length, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialPosition);
+  end if;
+
+  const Meters: float64 := try ConstantVelocityPosScalar(
+    InitialPosition.ToMeters(),
+    Velocity.ToMetersPerSecond(),
+    Seconds
+  );
+  return Ok(Units.Length.FromMeters(Meters));
+end function;
+
+// Compute 1D velocity v0 + a * t under constant acceleration Rate over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantAccelerationVelocity1D(
+  InitialVelocity: Units.Speed;
+  Rate: Units.Acceleration;
+  Elapsed: Units.Duration
+): result of (Units.Speed, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialVelocity);
+  end if;
+
+  const MetersPerSecond: float64 := try ConstantAccelerationVelScalar(
+    InitialVelocity.ToMetersPerSecond(),
+    Rate.ToMetersPerSecondSquared(),
+    Seconds
+  );
+  return Ok(Units.Speed.FromMetersPerSecond(MetersPerSecond));
+end function;
+
+// Compute 1D displacement v0 * t + 0.5 * a * t^2 under constant acceleration over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantAccelerationDisplacement1D(
+  InitialVelocity: Units.Speed;
+  Rate: Units.Acceleration;
+  Elapsed: Units.Duration
+): result of (Units.Length, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(Units.Length.Zero());
+  end if;
+
+  const Displacement: float64 := InitialVelocity.ToMetersPerSecond() * Seconds +
+    0.5 * Rate.ToMetersPerSecondSquared() * Seconds * Seconds;
+  const Meters: float64 := try Model.CheckedFloat64(Displacement);
+  return Ok(Units.Length.FromMeters(Meters));
+end function;
+
+// Compute 1D position x0 + v0 * t + 0.5 * a * t^2 under constant acceleration over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantAccelerationPosition1D(
+  InitialPosition: Units.Length;
+  InitialVelocity: Units.Speed;
+  Rate: Units.Acceleration;
+  Elapsed: Units.Duration
+): result of (Units.Length, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialPosition);
+  end if;
+
+  const Meters: float64 := try ConstantAccelerationPosScalar(
+    InitialPosition.ToMeters(),
+    InitialVelocity.ToMetersPerSecond(),
+    Rate.ToMetersPerSecondSquared(),
+    Seconds
+  );
+  return Ok(Units.Length.FromMeters(Meters));
+end function;
+
+// Compute 3D position p0 + v * t under constant Velocity over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantVelocityPosition3D(
+  InitialPosition: Vec.Position3;
+  Velocity: Vec.Velocity3;
+  Elapsed: Units.Duration
+): result of (Vec.Position3, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialPosition);
+  end if;
+
+  const X: float64 := try ConstantVelocityPosScalar(
+    InitialPosition.X().ToMeters(),
+    Velocity.X().ToMetersPerSecond(),
+    Seconds
+  );
+  const Y: float64 := try ConstantVelocityPosScalar(
+    InitialPosition.Y().ToMeters(),
+    Velocity.Y().ToMetersPerSecond(),
+    Seconds
+  );
+  const Z: float64 := try ConstantVelocityPosScalar(
+    InitialPosition.Z().ToMeters(),
+    Velocity.Z().ToMetersPerSecond(),
+    Seconds
+  );
+  return Ok(Vec.Position3.FromMeters(X, Y, Z));
+end function;
+
+// Compute 3D velocity v0 + a * t under constant acceleration Rate over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantAccelerationVelocity3D(
+  InitialVelocity: Vec.Velocity3;
+  Rate: Vec.Acceleration3;
+  Elapsed: Units.Duration
+): result of (Vec.Velocity3, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialVelocity);
+  end if;
+
+  const VX: float64 := try ConstantAccelerationVelScalar(
+    InitialVelocity.X().ToMetersPerSecond(),
+    Rate.X().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  const VY: float64 := try ConstantAccelerationVelScalar(
+    InitialVelocity.Y().ToMetersPerSecond(),
+    Rate.Y().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  const VZ: float64 := try ConstantAccelerationVelScalar(
+    InitialVelocity.Z().ToMetersPerSecond(),
+    Rate.Z().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  return Ok(Vec.Velocity3.FromMetersPerSecond(VX, VY, VZ));
+end function;
+
+// Compute 3D position p0 + v0 * t + 0.5 * a * t^2 under constant acceleration over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function ConstantAccelerationPosition3D(
+  InitialPosition: Vec.Position3;
+  InitialVelocity: Vec.Velocity3;
+  Rate: Vec.Acceleration3;
+  Elapsed: Units.Duration
+): result of (Vec.Position3, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(InitialPosition);
+  end if;
+
+  const X: float64 := try ConstantAccelerationPosScalar(
+    InitialPosition.X().ToMeters(),
+    InitialVelocity.X().ToMetersPerSecond(),
+    Rate.X().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  const Y: float64 := try ConstantAccelerationPosScalar(
+    InitialPosition.Y().ToMeters(),
+    InitialVelocity.Y().ToMetersPerSecond(),
+    Rate.Y().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  const Z: float64 := try ConstantAccelerationPosScalar(
+    InitialPosition.Z().ToMeters(),
+    InitialVelocity.Z().ToMetersPerSecond(),
+    Rate.Z().ToMetersPerSecondSquared(),
+    Seconds
+  );
+  return Ok(Vec.Position3.FromMeters(X, Y, Z));
+end function;
+
+// Compute 1D force F = m * a from Matter mass and acceleration Rate.
+// Return OutOfRange on float64 bounds failure.
+public function Force1D(
+  Matter: Units.Mass;
+  Rate: Units.Acceleration
+): result of (Units.Force, PhysicsError);
+begin
+  return case Units.ForceFromMassAndAcceleration(Matter, Rate) of
+    when Ok(const ForceValue: Units.Force): Ok(ForceValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute 3D force F = m * a from Matter mass and acceleration vector Rate.
+// Return OutOfRange on float64 bounds failure.
+public function Force3D(
+  Matter: Units.Mass;
+  Rate: Vec.Acceleration3
+): result of (Vec.Force3, PhysicsError);
+begin
+  return case Vec.ForceFromMassAndAcceleration3(Matter, Rate) of
+    when Ok(const ForceValue: Vec.Force3): Ok(ForceValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute 1D linear momentum p = m * v from Matter mass and scalar Velocity.
+// Return OutOfRange on float64 bounds failure.
+public function Momentum1D(
+  Matter: Units.Mass;
+  Velocity: Units.Speed
+): result of (Momentum, PhysicsError);
+begin
+  const Value: float64 := try Model.CheckedFloat64(
+    Matter.ToKilograms() * Velocity.ToMetersPerSecond()
+  );
+  return Ok(Momentum.FromKilogramMetersPerSecond(Value));
+end function;
+
+// Compute 3D linear momentum p = m * v from Matter mass and Velocity vector.
+// Return OutOfRange on float64 bounds failure.
+public function MomentumFromVelocity3D(
+  Matter: Units.Mass;
+  Velocity: Vec.Velocity3
+): result of (Momentum3, PhysicsError);
+begin
+  const MassKg: float64 := Matter.ToKilograms();
+  const PX: float64 := try Model.CheckedFloat64(MassKg * Velocity.X().ToMetersPerSecond());
+  const PY: float64 := try Model.CheckedFloat64(MassKg * Velocity.Y().ToMetersPerSecond());
+  const PZ: float64 := try Model.CheckedFloat64(MassKg * Velocity.Z().ToMetersPerSecond());
+  return Ok(Momentum3.FromComponents(PX, PY, PZ));
+end function;
+
+// Compute 1D impulse J = F * dt from Applied force over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function Impulse1D(
+  Applied: Units.Force;
+  Elapsed: Units.Duration
+): result of (Momentum, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(Momentum.Zero());
+  end if;
+
+  const Value: float64 := try Model.CheckedFloat64(Applied.ToNewtons() * Seconds);
+  return Ok(Momentum.FromKilogramMetersPerSecond(Value));
+end function;
+
+// Compute 3D impulse J = F * dt from Applied force vector over nonnegative Elapsed duration.
+// Return NegativeValue if Elapsed is negative, or OutOfRange on float64 bounds failure.
+public function Impulse3D(
+  Applied: Vec.Force3;
+  Elapsed: Units.Duration
+): result of (Momentum3, PhysicsError);
+begin
+  const Seconds: float64 := try DurationSeconds(Elapsed);
+  if Seconds = 0.0 then
+    return Ok(Momentum3.Zero());
+  end if;
+
+  const JX: float64 := try Model.CheckedFloat64(Applied.X().ToNewtons() * Seconds);
+  const JY: float64 := try Model.CheckedFloat64(Applied.Y().ToNewtons() * Seconds);
+  const JZ: float64 := try Model.CheckedFloat64(Applied.Z().ToNewtons() * Seconds);
+  return Ok(Momentum3.FromComponents(JX, JY, JZ));
+end function;
+
+// Compute 1D mechanical work W = F * d from Applied force and Displacement length.
+// Return OutOfRange on float64 bounds failure.
+public function Work1D(
+  Applied: Units.Force;
+  Displacement: Units.Length
+): result of (Units.Energy, PhysicsError);
+begin
+  return case Units.WorkFromForceAndDistance(Applied, Displacement) of
+    when Ok(const EnergyValue: Units.Energy): Ok(EnergyValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute 3D mechanical work W = F . d from Applied force and Displacement vector.
+// Return OutOfRange on float64 bounds failure.
+public function Work3D(
+  Applied: Vec.Force3;
+  Displacement: Vec.Displacement3
+): result of (Units.Energy, PhysicsError);
+begin
+  return case Vec.Work3(Applied, Displacement) of
+    when Ok(const EnergyValue: Units.Energy): Ok(EnergyValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute nonnegative 1D kinetic energy K = 0.5 * m * v^2.
+// Return OutOfRange on float64 bounds failure.
+public function KineticEnergy1D(
+  Matter: Units.Mass;
+  Velocity: Units.Speed
+): result of (Units.Energy, PhysicsError);
+ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToJoules() >= 0.0);
+begin
+  const Speed: float64 := Velocity.ToMetersPerSecond();
+  const Joules: float64 := try Model.CheckedFloat64(0.5 * Matter.ToKilograms() * Speed * Speed);
+  return Ok(Units.Energy.FromJoules(Model.NormalizeNonnegative(Joules)));
+end function;
+
+// Compute nonnegative 3D kinetic energy K = 0.5 * m * |v|^2.
+// Return OutOfRange on float64 bounds failure.
+public function KineticEnergy3D(
+  Matter: Units.Mass;
+  Velocity: Vec.Velocity3
+): result of (Units.Energy, PhysicsError);
+ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToJoules() >= 0.0);
+begin
+  const Speed: float64 := Model.Norm3(
+    Velocity.X().ToMetersPerSecond(),
+    Velocity.Y().ToMetersPerSecond(),
+    Velocity.Z().ToMetersPerSecond()
+  );
+  const Joules: float64 := try Model.CheckedFloat64(0.5 * Matter.ToKilograms() * Speed * Speed);
+  return Ok(Units.Energy.FromJoules(Model.NormalizeNonnegative(Joules)));
+end function;
+
+// Compute average power P = W / dt from WorkDone over strictly positive Elapsed duration.
+// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on float64 bounds failure.
+public function PowerFromWorkAndDuration(
+  WorkDone: Units.Energy;
+  Elapsed: Units.Duration
+): result of (Units.Power, PhysicsError);
+begin
+  return case Units.PowerFromEnergyAndDuration(WorkDone, Elapsed) of
+    when Ok(const PowerValue: Units.Power): Ok(PowerValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute instantaneous mechanical power P = F . v from Applied force and Velocity.
+// Return OutOfRange on float64 bounds failure.
+public function InstantaneousPower3D(
+  Applied: Vec.Force3;
+  Velocity: Vec.Velocity3
+): result of (Units.Power, PhysicsError);
+begin
+  const Total: float64 := Applied.X().ToNewtons() * Velocity.X().ToMetersPerSecond() +
+    Applied.Y().ToNewtons() * Velocity.Y().ToMetersPerSecond() +
+    Applied.Z().ToNewtons() * Velocity.Z().ToMetersPerSecond();
+  const Watts: float64 := try Model.CheckedFloat64(Total);
+  return Ok(Units.Power.FromWatts(Watts));
+end function;
+
+// Compute 1D torque tau = r * F from LeverArm length and PerpendicularForce.
+// Return OutOfRange on float64 bounds failure.
+public function Torque1D(
+  LeverArm: Units.Length;
+  PerpendicularForce: Units.Force
+): result of (Units.Torque, PhysicsError);
+begin
+  return case Units.TorqueFromLeverAndForce(LeverArm, PerpendicularForce) of
+    when Ok(const TorqueValue: Units.Torque): Ok(TorqueValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute right-handed 3D torque tau = r x F from LeverArm displacement and Applied force.
+// Return OutOfRange on float64 bounds failure.
+public function Torque3D(
+  LeverArm: Vec.Displacement3;
+  Applied: Vec.Force3
+): result of (Vec.Torque3, PhysicsError);
+begin
+  return case Vec.Torque3FromLeverAndForce(LeverArm, Applied) of
+    when Ok(const TorqueValue: Vec.Torque3): Ok(TorqueValue);
+    when Error(const Cause: Units.UnitError): Error(Model.MapUnitError(Cause));
+  end case;
+end function;
+
+// Compute maximum static friction magnitude mu_s * N for nonnegative NormalForce and StaticCoefficient.
+// Return NegativeValue if NormalForce or StaticCoefficient is negative, or OutOfRange on bounds failure.
+public function MaxStaticFriction(
+  NormalForce: Units.Force;
+  StaticCoefficient: float64
+): result of (Units.Force, PhysicsError);
+ensures (Result: result of (Units.Force, PhysicsError)): not Result.IsOk()
+  or (Result.Unwrap().ToNewtons() >= 0.0);
+begin
+  const NormalNewtons: float64 := NormalForce.ToNewtons();
+  if (NormalNewtons < 0.0) or (StaticCoefficient < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const MaxNewtons: float64 := try Model.CheckedFloat64(StaticCoefficient * NormalNewtons);
+  return Ok(Units.Force.FromNewtons(Model.NormalizeNonnegative(MaxNewtons)));
+end function;
+
+// Compute static friction force opposing the tangent-plane component of AppliedForce.
+// Reject negative NormalForce or StaticCoefficient with NegativeValue.
+// Returns Slips = false and exact -Ft when |Ft| <= mu_s * N; otherwise returns Slips = true
+// with magnitude mu_s * N opposing Ft.
+public function StaticFriction3D(
+  ContactNormal: Vec.Direction3;
+  NormalForce: Units.Force;
+  AppliedForce: Vec.Force3;
+  StaticCoefficient: float64
+): result of (StaticFrictionResult, PhysicsError);
+begin
+  const NormalNewtons: float64 := NormalForce.ToNewtons();
+  if (NormalNewtons < 0.0) or (StaticCoefficient < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const MaxMag: float64 := Model.NormalizeNonnegative(
+    try Model.CheckedFloat64(StaticCoefficient * NormalNewtons)
+  );
+
+  const NX: float64 := ContactNormal.X();
+  const NY: float64 := ContactNormal.Y();
+  const NZ: float64 := ContactNormal.Z();
+  const FX: float64 := AppliedForce.X().ToNewtons();
+  const FY: float64 := AppliedForce.Y().ToNewtons();
+  const FZ: float64 := AppliedForce.Z().ToNewtons();
+  const NormalDot: float64 := FX * NX + FY * NY + FZ * NZ;
+
+  const TX: float64 := try Model.CheckedFloat64(FX - NormalDot * NX);
+  const TY: float64 := try Model.CheckedFloat64(FY - NormalDot * NY);
+  const TZ: float64 := try Model.CheckedFloat64(FZ - NormalDot * NZ);
+  const TangentMag: float64 := Model.Norm3(TX, TY, TZ);
+
+  if TangentMag <= MaxMag then
+    const Rx: float64 := if TX = 0.0 then
+      0.0
+    else
+      -TX
+    end if;
+    const Ry: float64 := if TY = 0.0 then
+      0.0
+    else
+      -TY
+    end if;
+    const Rz: float64 := if TZ = 0.0 then
+      0.0
+    else
+      -TZ
+    end if;
+    return Ok(StaticFrictionResult(Force := Vec.Force3.FromNewtons(Rx, Ry, Rz), Slips := false));
+  end if;
+
+  const Factor: float64 := -MaxMag / TangentMag;
+  const SX: float64 := try Model.CheckedFloat64(Factor * TX);
+  const SY: float64 := try Model.CheckedFloat64(Factor * TY);
+  const SZ: float64 := try Model.CheckedFloat64(Factor * TZ);
+  return Ok(StaticFrictionResult(Force := Vec.Force3.FromNewtons(SX, SY, SZ), Slips := true));
+end function;
+
+// Compute kinetic sliding friction force of magnitude mu_k * N opposing tangential RelativeVelocity.
+// Reject negative NormalForce or KineticCoefficient with NegativeValue.
+// Returns Vec.Force3.Zero() when the tangential velocity component is zero.
+public function SlidingFriction3D(
+  ContactNormal: Vec.Direction3;
+  NormalForce: Units.Force;
+  RelativeVelocity: Vec.Velocity3;
+  KineticCoefficient: float64
+): result of (Vec.Force3, PhysicsError);
+begin
+  const NormalNewtons: float64 := NormalForce.ToNewtons();
+  if (NormalNewtons < 0.0) or (KineticCoefficient < 0.0) then
+    return Error(PhysicsError.NegativeValue);
+  end if;
+
+  const NX: float64 := ContactNormal.X();
+  const NY: float64 := ContactNormal.Y();
+  const NZ: float64 := ContactNormal.Z();
+  const VX: float64 := RelativeVelocity.X().ToMetersPerSecond();
+  const VY: float64 := RelativeVelocity.Y().ToMetersPerSecond();
+  const VZ: float64 := RelativeVelocity.Z().ToMetersPerSecond();
+  const NormalDot: float64 := VX * NX + VY * NY + VZ * NZ;
+
+  const VTX: float64 := try Model.CheckedFloat64(VX - NormalDot * NX);
+  const VTY: float64 := try Model.CheckedFloat64(VY - NormalDot * NY);
+  const VTZ: float64 := try Model.CheckedFloat64(VZ - NormalDot * NZ);
+  const TangentSpeed: float64 := Model.Norm3(VTX, VTY, VTZ);
+
+  if TangentSpeed = 0.0 then
+    return Ok(Vec.Force3.Zero());
+  end if;
+
+  const FrictionMag: float64 := Model.NormalizeNonnegative(
+    try Model.CheckedFloat64(KineticCoefficient * NormalNewtons)
+  );
+  if FrictionMag = 0.0 then
+    return Ok(Vec.Force3.Zero());
+  end if;
+
+  const Factor: float64 := -FrictionMag / TangentSpeed;
+  const FX: float64 := try Model.CheckedFloat64(Factor * VTX);
+  const FY: float64 := try Model.CheckedFloat64(Factor * VTY);
+  const FZ: float64 := try Model.CheckedFloat64(Factor * VTZ);
+  return Ok(Vec.Force3.FromNewtons(FX, FY, FZ));
+end function;
+
+end unit;
+

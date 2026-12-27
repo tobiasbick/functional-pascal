@@ -18,7 +18,13 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Chat with a local model or embed text | [OpenAI-compatible client](ai/openai.md) |
 | Coordinate workers and isolate shared state | [Tasks](execution/tasks.md), [mailboxes](execution/mailboxes.md), [atomic cells](execution/atomics.md), [actors](execution/actors.md) |
 | Choose a random generator | [Reproducible samples](math/random.md), [secure bytes](crypto/random.md) |
+| Solve dense linear systems or least-squares problems | [Std.Math.Linear.Dense](math/linear/dense.md) |
+| Integrate, find roots, interpolate, solve ODEs, or compute exact fractions | [Std.Math.Numerics](math/numerics.md), [Std.Math.Rational](math/rational.md), [Std.Math.Interpolation](math/interpolation.md), [Std.Math.DifferentialEquations](math/differentialequations.md) |
+| Compute summary statistics, regression, uncertainty propagation, or probability distributions | [Std.Math.Statistics](math/statistics.md), [Std.Math.Statistics.Distributions](math/statistics/distributions.md) |
+| Compute DFTs, radix-2 FFTs, spectral windows, decibel metrics, or streaming FIR and biquad filters | [Std.Math.Transforms](math/transforms.md), [Std.Signal](signal.md) |
 | Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
+| Convert physical quantities, parse unit text, or transform physical vectors | [Physical quantities](units.md), [unit text](units/text.md), [Std.Units.Vectors](units/vectors.md) |
+| Compute classical physics, orbits, thermodynamics, circuits, fluids, optics, or acoustics | [Constants, mechanics, and gravity](physics.md), [domain physics](physics/domains.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
 | Draw a pixel art scene and select a tile | [Texture example](graphics/texture.md), [pixel coordinates](graphics/coordinates.md) |
@@ -83,9 +89,17 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Math](math.md) | Calculate with real numbers |
 | [Std.Math.Bits](math/bits.md) | Count, rotate and reverse bits in a 64-bit word |
 | [Std.Math.Complex](math/complex.md) | Complex arithmetic, polar coordinates, powers and trigonometry |
+| [Std.Math.DifferentialEquations](math/differentialequations.md) | Explicit Euler, RK4, and adaptive Dormand–Prince RK45 initial-value ODE solvers |
 | [Std.Math.Integer](math/integer.md) | Choose checked or wrapping integer arithmetic |
+| [Std.Math.Interpolation](math/interpolation.md) | Piecewise linear interpolation, cubic splines, and 1D and 2D Bézier curves |
 | [Std.Math.Linear](math/linear.md) | 2D/3D/4D `float64` vectors, 3x3/4x4 matrices, and quaternions |
+| [Std.Math.Linear.Dense](math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, and direct LU, QR, and Cholesky solvers |
+| [Std.Math.Numerics](math/numerics.md) | Compensated summation, checked `LogGamma`, calculus, minimization, and damped Newton solvers |
 | [Std.Math.Random](math/random.md) | Generate reproducible samples from a seed |
+| [Std.Math.Rational](math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediates |
+| [Std.Math.Statistics](math/statistics.md) | Descriptive statistics, streaming variance, quantiles, correlation, linear regression, and uncertainty propagation |
+| [Std.Math.Statistics.Distributions](math/statistics/distributions.md) | Uniform, normal, and binomial distributions with direct tail evaluation and seeded sampling |
+| [Std.Math.Transforms](math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |
 | [Std.Memory](memory.md) | Weak references that do not keep their targets alive |
 | [Std.Net.Dns](net/dns.md) | Resolve host names to IP addresses with the system resolver |
 | [Std.Net.Http](net/http.md) | Send HTTP and HTTPS requests with bounded buffering or streaming |
@@ -98,11 +112,20 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Net.Uri](net/uri.md) | Parse URI references and resolve relative links |
 | [Std.Net.Uri.Paths](net/uri.md#resolve-a-relative-reference) | Merge URI paths and remove dot segments |
 | [Std.Net.Uri.Syntax](net/uri.md#check-a-component) | Validate URI components, schemes and IP literals |
+| [Std.Physics.Acoustics](physics/domains.md#stdphysicsacoustics) | Wave relations, ideal-gas sound speed, and non-relativistic Doppler shift |
+| [Std.Physics.Constants](physics.md#stdphysicsconstants) | Pinned NIST CODATA 2022 constants and metadata |
+| [Std.Physics.Electricity](physics/domains.md#stdphysicselectricity) | DC Ohm's law, power, series/parallel resistance, and voltage dividers |
+| [Std.Physics.Fluids](physics/domains.md#stdphysicsfluids) | Hydrostatic pressure, buoyancy, volumetric flow rate, and continuity |
+| [Std.Physics.Gravity](physics.md#stdphysicsgravity) | Two-body Newtonian gravity, potential energy, orbital speed, escape speed, and specific energy |
+| [Std.Physics.Mechanics](physics.md#stdphysicsmechanics) | 1D/3D kinematics, dynamics, momentum, impulse, work, energy, power, torque, and friction |
+| [Std.Physics.Optics](physics/domains.md#stdphysicsoptics) | Reflection, Snell's law, total internal reflection, critical angle, and thin lenses |
+| [Std.Physics.Thermodynamics](physics/domains.md#stdphysicsthermodynamics) | Sensible heat, ideal-gas relations, pressure ratio, and steady 1D conduction |
 | [Std.Process](process.md) | Arguments, environment variables, platform, executable path, and exit status |
 | [Std.Process.Child](process/child.md) | Start, stop, observe, and collect child processes |
 | [Std.Process.CommandLine](process/commandline.md) | Command-line parsing and generated help |
 | [Std.Process.Signals](process/signals.md) | Subscribe to the current process's termination requests |
 | [Std.Reflection](reflection.md) | Type and member descriptors, annotation policies and lookup |
+| [Std.Signal](signal.md) | Sample layouts, windows, spectral metrics, linear convolution, and streaming FIR and biquad filters |
 | [Std.Test](test.md) | Test annotations, typed cases, and discovery |
 | [Std.Test.Assert](test/assert.md) | Typed assertions and structured failures |
 | [Std.Test.Gui](ui/gui/testing.md) | Step through a view with or without a window and inspect messages and layout |
@@ -164,6 +187,9 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ui.Gui.Social](ui/gui/social.md) | Display chats, comments and media |
 | [Std.Ui.Gui.Views](ui/gui/views.md) | Describe desktop views and embed child slices |
 | [Std.Ui.Window](ui/window.md) | Open a native window, process events and control fullscreen modes |
+| [Std.Units](units.md) | Strongly typed SI base, temperature, and derived physical quantities with exact conversions and relations |
+| [Std.Units.Text](units/text.md) | Parse, format, and serialize physical quantities in `<number> <symbol>` text |
+| [Std.Units.Vectors](units/vectors.md) | Typed 2D and 3D physical positions, free vectors, unit directions, rotations, and rigid frame transforms |
 
 See [Runtime support](../program-structure/runtime/runtime-support.md) for the host implementation.
 

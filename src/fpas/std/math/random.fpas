@@ -8,11 +8,28 @@ public type Generator = record
   public Counter: uint64;
 end record;
 
-const WordMask: uint128 := $FFFFFFFFFFFFFFFF;
-
-function LowWord(Value: uint128): uint64;
+// Return (Left + Right) mod 2^64 without overflowing checked uint64 arithmetic.
+function Add64Wrap(Left: uint64; Right: uint64): uint64;
 begin
-  return cast (Value and WordMask) as uint64;
+  const Low: uint64 := $7FFFFFFFFFFFFFFF;
+  const High: uint64 := $8000000000000000;
+  const Parity: uint64 := (Left xor Right) and High;
+  return ((Left and Low) + (Right and Low)) xor Parity;
+end function;
+
+// Return (Left * Right) mod 2^64 without overflowing checked uint64 arithmetic.
+function Mul64Wrap(Left: uint64; Right: uint64): uint64;
+begin
+  const Mask32: uint64 := $FFFFFFFF;
+  const LeftLow: uint64 := Left and Mask32;
+  const LeftHigh: uint64 := Left shr 32;
+  const RightLow: uint64 := Right and Mask32;
+  const RightHigh: uint64 := Right shr 32;
+  const LowProd: uint64 := LeftLow * RightLow;
+  const Mid1: uint64 := (LeftLow * RightHigh) and Mask32;
+  const Mid2: uint64 := (LeftHigh * RightLow) and Mask32;
+  const HighPart: uint64 := ((LowProd shr 32) + Mid1 + Mid2) and Mask32;
+  return (LowProd and Mask32) or (HighPart shl 32);
 end function;
 
 // Start a new sequence from SeedValue. Equal seeds give equal sequences.
@@ -25,10 +42,10 @@ end function;
 // Advance State and return a pseudorandom value across the full uint64 range.
 public function NextUInt64(var State: Generator): uint64;
 begin
-  State := Generator(Counter := LowWord((cast State.Counter as uint128) + $9E3779B97F4A7C15));
+  State.Counter := Add64Wrap(State.Counter, $9E3779B97F4A7C15);
   var Mixed: uint64 := State.Counter;
-  Mixed := LowWord((cast (Mixed xor (Mixed shr 30)) as uint128) * $BF58476D1CE4E5B9);
-  Mixed := LowWord((cast (Mixed xor (Mixed shr 27)) as uint128) * $94D049BB133111EB);
+  Mixed := Mul64Wrap(Mixed xor (Mixed shr 30), $BF58476D1CE4E5B9);
+  Mixed := Mul64Wrap(Mixed xor (Mixed shr 27), $94D049BB133111EB);
   return Mixed xor (Mixed shr 31);
 end function;
 

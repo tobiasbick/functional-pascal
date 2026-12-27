@@ -1,0 +1,1373 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchUnitsVectors;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as V;
+
+const Off2X: float64 := 125.5;
+const Off2Y: float64 := -72.25;
+const Off3X: float64 := 125.5;
+const Off3Y: float64 := -72.25;
+const Off3Z: float64 := 48.0;
+const VerifyTol: float64 := 1.0e-12;
+
+// 2D position stored as typed component records.
+type CompPos2 = record
+  // X coordinate as a typed length.
+  public X: Units.Length;
+  // Y coordinate as a typed length.
+  public Y: Units.Length;
+end record;
+
+// 2D velocity stored as typed component records.
+type CompVel2 = record
+  // X component as a typed speed.
+  public X: Units.Speed;
+  // Y component as a typed speed.
+  public Y: Units.Speed;
+end record;
+
+// 3D position stored as typed component records.
+type CompPos3 = record
+  // X coordinate as a typed length.
+  public X: Units.Length;
+  // Y coordinate as a typed length.
+  public Y: Units.Length;
+  // Z coordinate as a typed length.
+  public Z: Units.Length;
+end record;
+
+// 3D velocity stored as typed component records.
+type CompVel3 = record
+  // X component as a typed speed.
+  public X: Units.Speed;
+  // Y component as a typed speed.
+  public Y: Units.Speed;
+  // Z component as a typed speed.
+  public Z: Units.Speed;
+end record;
+
+// 2D position wrapper around `Std.Math.Linear.Vector2`.
+type WrapPos2 = record
+  // Canonical meter coordinates.
+  public Raw: L.Vector2;
+end record;
+
+// 2D velocity wrapper around `Std.Math.Linear.Vector2`.
+type WrapVel2 = record
+  // Canonical meters-per-second components.
+  public Raw: L.Vector2;
+end record;
+
+// 3D position wrapper around `Std.Math.Linear.Vector3`.
+type WrapPos3 = record
+  // Canonical meter coordinates.
+  public Raw: L.Vector3;
+end record;
+
+// 3D velocity wrapper around `Std.Math.Linear.Vector3`.
+type WrapVel3 = record
+  // Canonical meters-per-second components.
+  public Raw: L.Vector3;
+end record;
+
+// Reference SoA 2D dataset and single-pass outputs.
+type Ref2D = record
+  // Input X positions in meters.
+  public InPosX: array of float64;
+  // Input Y positions in meters.
+  public InPosY: array of float64;
+  // Input X velocities in meters per second.
+  public InVelX: array of float64;
+  // Input Y velocities in meters per second.
+  public InVelY: array of float64;
+  // Translated X positions in meters.
+  public OutPosX: array of float64;
+  // Translated Y positions in meters.
+  public OutPosY: array of float64;
+  // Rotated X velocities in meters per second.
+  public OutVelX: array of float64;
+  // Rotated Y velocities in meters per second.
+  public OutVelY: array of float64;
+end record;
+
+// Reference SoA 3D dataset and single-pass outputs.
+type Ref3D = record
+  // Input X positions in meters.
+  public InPosX: array of float64;
+  // Input Y positions in meters.
+  public InPosY: array of float64;
+  // Input Z positions in meters.
+  public InPosZ: array of float64;
+  // Input X velocities in meters per second.
+  public InVelX: array of float64;
+  // Input Y velocities in meters per second.
+  public InVelY: array of float64;
+  // Input Z velocities in meters per second.
+  public InVelZ: array of float64;
+  // Translated X positions in meters.
+  public OutPosX: array of float64;
+  // Translated Y positions in meters.
+  public OutPosY: array of float64;
+  // Translated Z positions in meters.
+  public OutPosZ: array of float64;
+  // Rotated X velocities in meters per second.
+  public OutVelX: array of float64;
+  // Rotated Y velocities in meters per second.
+  public OutVelY: array of float64;
+  // Rotated Z velocities in meters per second.
+  public OutVelZ: array of float64;
+end record;
+
+procedure ReportPhase(Name: string; Count: int64; ElapsedNs: uint64; Detail: boolean);
+requires Count > 0;
+begin
+  if Detail then
+    const NsPerElem: float64 := (cast ElapsedNs as float64) / (cast Count as float64);
+    Console.WriteLn($"phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}");
+  end if;
+end procedure;
+
+function SamplePosCoord(I: int64; Axis: int64): float64;
+requires (I >= 0) and (Axis >= 0);
+begin
+  const Bucket: int64 := (I + Axis * 3) mod 10;
+  const Group: int64 := (I + Axis * 17) div 10;
+  const Step: float64 := cast ((Group * (Axis + 3) + 5) mod 997) as float64;
+  const UnitFrac: float64 := (Step + 1.0) / 997.0;
+  const Sign: float64 := if ((Group + Axis) mod 2) = 0 then
+    1.0
+  else
+    -1.0
+  end if;
+
+  return case Bucket of
+    when 0: 0.0;
+    when 1: Sign * (1.0e-6 * (1.0 + Step * 0.01));
+    when 2: Sign * (0.01 + UnitFrac * 0.99);
+    when 3: Sign * (1.0 + UnitFrac * 49.0);
+    when 4: Sign * (50.0 + UnitFrac * 450.0);
+    when 5: Sign * (500.0 + UnitFrac * 4500.0);
+    when 6: Sign * (5000.0 + UnitFrac * 45000.0);
+    when 7: Sign * (0.25 + Step * 0.375);
+    when 8: Sign * (12.5 + UnitFrac * 187.5);
+    else Sign * (2.5 + UnitFrac * 97.5);
+  end case;
+end function;
+
+function SampleVelCoord(I: int64; Axis: int64): float64;
+requires (I >= 0) and (Axis >= 0);
+begin
+  const Bucket: int64 := (I + Axis * 5) mod 10;
+  const Group: int64 := (I + Axis * 13) div 10;
+  const Step: float64 := cast ((Group * (Axis + 5) + 7) mod 991) as float64;
+  const UnitFrac: float64 := (Step + 1.0) / 991.0;
+  const Sign: float64 := if ((Group + Axis) mod 2) = 0 then
+    1.0
+  else
+    -1.0
+  end if;
+
+  return case Bucket of
+    when 0: Sign * (0.002 + UnitFrac * 0.018);
+    when 1: Sign * (0.05 + UnitFrac * 0.45);
+    when 2: Sign * (0.5 + UnitFrac * 4.5);
+    when 3: Sign * (5.0 + UnitFrac * 20.0);
+    when 4: Sign * (25.0 + UnitFrac * 75.0);
+    when 5: Sign * (100.0 + UnitFrac * 100.0);
+    when 6: Sign * (0.125 + Step * 0.0625);
+    when 7: Sign * (1.25 + UnitFrac * 18.75);
+    when 8: Sign * (0.01 + UnitFrac * 0.09);
+    else Sign * (12.5 + UnitFrac * 87.5);
+  end case;
+end function;
+
+function MakePosArray(Count: int64; Axis: int64): array of float64;
+requires (Count > 0) and (Axis >= 0);
+ensures (Values: array of float64): Values.Length() = Count;
+begin
+  var Values: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Values[I] := SamplePosCoord(I, Axis);
+  end for;
+
+  return Values;
+end function;
+
+function MakeVelArray(Count: int64; Axis: int64): array of float64;
+requires (Count > 0) and (Axis >= 0);
+ensures (Values: array of float64): Values.Length() = Count;
+begin
+  var Values: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    Values[I] := SampleVelCoord(I, Axis);
+  end for;
+
+  return Values;
+end function;
+
+procedure VerifyPos2Elem(
+  Label: string;
+  I: int64;
+  RefX: float64;
+  RefY: float64;
+  ActX: float64;
+  ActY: float64
+);
+begin
+  if (Math.Abs(ActX - RefX) > VerifyTol) or (Math.Abs(ActY - RefY) > VerifyTol) then
+    panic($"pos2 mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})");
+  end if;
+end procedure;
+
+procedure VerifyVel2Elem(
+  Label: string;
+  I: int64;
+  RefX: float64;
+  RefY: float64;
+  ActX: float64;
+  ActY: float64
+);
+begin
+  if (Math.Abs(ActX - RefX) > VerifyTol) or (Math.Abs(ActY - RefY) > VerifyTol) then
+    panic($"vel2 component mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})");
+  end if;
+
+  const RefMag: float64 := Math.Hypot(RefX, RefY);
+  const ActMag: float64 := Math.Hypot(ActX, ActY);
+  if Math.Abs(ActMag - RefMag) > VerifyTol then
+    panic($"vel2 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}");
+  end if;
+
+  if RefMag > 0.0 then
+    const RefDirX: float64 := RefX / RefMag;
+    const RefDirY: float64 := RefY / RefMag;
+    const ActDirX: float64 := ActX / ActMag;
+    const ActDirY: float64 := ActY / ActMag;
+    if (Math.Abs(ActDirX - RefDirX) > VerifyTol) or (Math.Abs(ActDirY - RefDirY) > VerifyTol) then
+      panic($"vel2 direction mismatch in {Label} at {I}");
+    end if;
+  end if;
+end procedure;
+
+procedure VerifyVel2Drift1(
+  OrigX: array of float64;
+  OrigY: array of float64;
+  RotX: array of float64;
+  RotY: array of float64
+);
+requires (OrigX.Length() = OrigY.Length())
+  and (OrigX.Length() = RotX.Length())
+  and (OrigX.Length() = RotY.Length());
+begin
+  for I: int64 := 0 to OrigX.Length() - 1 do
+    const Ox: float64 := OrigX[I];
+    const Oy: float64 := OrigY[I];
+    const Rx: float64 := RotX[I];
+    const Ry: float64 := RotY[I];
+    const OrigMag: float64 := Math.Hypot(Ox, Oy);
+    const RotMag: float64 := Math.Hypot(Rx, Ry);
+    if Math.Abs(RotMag - OrigMag) > VerifyTol then
+      panic($"vel2 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+    end if;
+
+    const Odx: float64 := Ox / OrigMag;
+    const Ody: float64 := Oy / OrigMag;
+    const Rdx: float64 := Rx / RotMag;
+    const Rdy: float64 := Ry / RotMag;
+    const DotVal: float64 := Odx * Rdx + Ody * Rdy;
+    const CrossVal: float64 := Odx * Rdy - Ody * Rdx;
+    if (Math.Abs(DotVal) > VerifyTol) or (Math.Abs(CrossVal - 1.0) > VerifyTol) then
+      panic($"vel2 90-deg direction drift at {I}: dot={DotVal} cross={CrossVal}");
+    end if;
+  end for;
+end procedure;
+
+procedure VerifyVel2Drift4(
+  OrigX: array of float64;
+  OrigY: array of float64;
+  RotX: array of float64;
+  RotY: array of float64
+);
+requires (OrigX.Length() = OrigY.Length())
+  and (OrigX.Length() = RotX.Length())
+  and (OrigX.Length() = RotY.Length());
+begin
+  for I: int64 := 0 to OrigX.Length() - 1 do
+    VerifyVel2Elem('vel2_4rot_drift', I, OrigX[I], OrigY[I], RotX[I], RotY[I]);
+  end for;
+end procedure;
+
+procedure VerifyPos3Elem(
+  Label: string;
+  I: int64;
+  RefX: float64;
+  RefY: float64;
+  RefZ: float64;
+  ActX: float64;
+  ActY: float64;
+  ActZ: float64
+);
+begin
+  if (Math.Abs(ActX - RefX) > VerifyTol)
+    or (Math.Abs(ActY - RefY) > VerifyTol)
+    or (Math.Abs(ActZ - RefZ) > VerifyTol)
+  then
+    panic($"pos3 mismatch in {Label} at {I}");
+  end if;
+end procedure;
+
+procedure VerifyVel3Elem(
+  Label: string;
+  I: int64;
+  RefX: float64;
+  RefY: float64;
+  RefZ: float64;
+  ActX: float64;
+  ActY: float64;
+  ActZ: float64
+);
+begin
+  if (Math.Abs(ActX - RefX) > VerifyTol)
+    or (Math.Abs(ActY - RefY) > VerifyTol)
+    or (Math.Abs(ActZ - RefZ) > VerifyTol)
+  then
+    panic($"vel3 component mismatch in {Label} at {I}");
+  end if;
+
+  const RefMag: float64 := Math.Sqrt(RefX * RefX + RefY * RefY + RefZ * RefZ);
+  const ActMag: float64 := Math.Sqrt(ActX * ActX + ActY * ActY + ActZ * ActZ);
+  if Math.Abs(ActMag - RefMag) > VerifyTol then
+    panic($"vel3 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}");
+  end if;
+
+  if RefMag > 0.0 then
+    const RefDirX: float64 := RefX / RefMag;
+    const RefDirY: float64 := RefY / RefMag;
+    const RefDirZ: float64 := RefZ / RefMag;
+    const ActDirX: float64 := ActX / ActMag;
+    const ActDirY: float64 := ActY / ActMag;
+    const ActDirZ: float64 := ActZ / ActMag;
+    if (Math.Abs(ActDirX - RefDirX) > VerifyTol)
+      or (Math.Abs(ActDirY - RefDirY) > VerifyTol)
+      or (Math.Abs(ActDirZ - RefDirZ) > VerifyTol)
+    then
+      panic($"vel3 direction mismatch in {Label} at {I}");
+    end if;
+  end if;
+end procedure;
+
+procedure VerifyVel3Drift1(
+  OrigX: array of float64;
+  OrigY: array of float64;
+  OrigZ: array of float64;
+  RotX: array of float64;
+  RotY: array of float64;
+  RotZ: array of float64;
+  Axis: V.Direction3;
+  CosAngle: float64
+);
+requires (OrigX.Length() = OrigY.Length())
+  and (OrigX.Length() = OrigZ.Length())
+  and (OrigX.Length() = RotX.Length())
+  and (OrigX.Length() = RotY.Length())
+  and (OrigX.Length() = RotZ.Length());
+begin
+  const Ax: float64 := Axis.X();
+  const Ay: float64 := Axis.Y();
+  const Az: float64 := Axis.Z();
+  for I: int64 := 0 to OrigX.Length() - 1 do
+    const Ox: float64 := OrigX[I];
+    const Oy: float64 := OrigY[I];
+    const Oz: float64 := OrigZ[I];
+    const Rx: float64 := RotX[I];
+    const Ry: float64 := RotY[I];
+    const Rz: float64 := RotZ[I];
+
+    const OrigMag: float64 := Math.Sqrt(Ox * Ox + Oy * Oy + Oz * Oz);
+    const RotMag: float64 := Math.Sqrt(Rx * Rx + Ry * Ry + Rz * Rz);
+    if Math.Abs(RotMag - OrigMag) > VerifyTol then
+      panic($"vel3 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+    end if;
+
+    const OrigProj: float64 := Ox * Ax + Oy * Ay + Oz * Az;
+    const RotProj: float64 := Rx * Ax + Ry * Ay + Rz * Az;
+    if Math.Abs(RotProj - OrigProj) > VerifyTol then
+      panic($"vel3 1-rot axis-projection drift at {I}");
+    end if;
+
+    const Opx: float64 := Ox - OrigProj * Ax;
+    const Opy: float64 := Oy - OrigProj * Ay;
+    const Opz: float64 := Oz - OrigProj * Az;
+    const Rpx: float64 := Rx - RotProj * Ax;
+    const Rpy: float64 := Ry - RotProj * Ay;
+    const Rpz: float64 := Rz - RotProj * Az;
+    const OpMag: float64 := Math.Sqrt(Opx * Opx + Opy * Opy + Opz * Opz);
+    const RpMag: float64 := Math.Sqrt(Rpx * Rpx + Rpy * Rpy + Rpz * Rpz);
+    if OpMag > 1.0e-6 then
+      const CosMeasured: float64 := (Opx * Rpx + Opy * Rpy + Opz * Rpz) / (OpMag * RpMag);
+      if Math.Abs(CosMeasured - CosAngle) > VerifyTol then
+        panic($"vel3 30-deg direction drift at {I}: expected={CosAngle} actual={CosMeasured}");
+      end if;
+    end if;
+  end for;
+end procedure;
+
+procedure VerifyVel3Drift4(
+  OrigX: array of float64;
+  OrigY: array of float64;
+  OrigZ: array of float64;
+  RotX: array of float64;
+  RotY: array of float64;
+  RotZ: array of float64;
+  Rot120: V.Rotation3
+);
+requires (OrigX.Length() = OrigY.Length())
+  and (OrigX.Length() = OrigZ.Length())
+  and (OrigX.Length() = RotX.Length())
+  and (OrigX.Length() = RotY.Length())
+  and (OrigX.Length() = RotZ.Length());
+begin
+  const Q: L.Quaternion := Rot120.ToQuaternion();
+  const Qx: float64 := Q.X;
+  const Qy: float64 := Q.Y;
+  const Qz: float64 := Q.Z;
+  const Qw: float64 := Q.W;
+  for I: int64 := 0 to OrigX.Length() - 1 do
+    const Ox: float64 := OrigX[I];
+    const Oy: float64 := OrigY[I];
+    const Oz: float64 := OrigZ[I];
+    const Tx: float64 := (Qy * Oz - Qz * Oy) * 2.0;
+    const Ty: float64 := (Qz * Ox - Qx * Oz) * 2.0;
+    const Tz: float64 := (Qx * Oy - Qy * Ox) * 2.0;
+    const ExpX: float64 := Ox + (Tx * Qw + (Qy * Tz - Qz * Ty));
+    const ExpY: float64 := Oy + (Ty * Qw + (Qz * Tx - Qx * Tz));
+    const ExpZ: float64 := Oz + (Tz * Qw + (Qx * Ty - Qy * Tx));
+    VerifyVel3Elem('vel3_4rot_drift', I, ExpX, ExpY, ExpZ, RotX[I], RotY[I], RotZ[I]);
+
+    const OrigMag: float64 := Math.Sqrt(Ox * Ox + Oy * Oy + Oz * Oz);
+    const RotMag: float64 := Math.Sqrt(RotX[I] * RotX[I] + RotY[I] * RotY[I] + RotZ[I] * RotZ[I]);
+    if Math.Abs(RotMag - OrigMag) > VerifyTol then
+      panic($"vel3 4-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+    end if;
+  end for;
+end procedure;
+
+function BenchSoa2D(Count: int64; Cos2: float64; Sin2: float64; Detail: boolean): Ref2D;
+requires Count > 0;
+begin
+  const BasePosX: array of float64 := MakePosArray(Count, 0);
+  const BasePosY: array of float64 := MakePosArray(Count, 1);
+  const BaseVelX: array of float64 := MakeVelArray(Count, 0);
+  const BaseVelY: array of float64 := MakeVelArray(Count, 1);
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var PosX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PosY: array of float64 := array.CreateFilled(Count, 0.0);
+  var VelX: array of float64 := array.CreateFilled(Count, 0.0);
+  var VelY: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    PosX[I] := BasePosX[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    PosY[I] := BasePosY[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    VelX[I] := BaseVelX[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    VelY[I] := BaseVelY[I];
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPosX: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutPosY: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutVelX: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutVelY: array of float64 := array.CreateFilled(Count, 0.0);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPosX[I] := PosX[I] + Off2X;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutPosY[I] := PosY[I] + Off2Y;
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutVelX[I] := VelX[I] * Cos2 - VelY[I] * Sin2;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutVelY[I] := VelX[I] * Sin2 + VelY[I] * Cos2;
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  VerifyVel2Drift1(VelX, VelY, OutVelX, OutVelY);
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('soa_construct_2d', Count, ConstructNs, Detail);
+  ReportPhase('soa_trans2', Count, TransNs, Detail);
+  ReportPhase('soa_rot2_1', Count, RotNs, Detail);
+  ReportPhase('soa_pass2', Count, TransNs + RotNs, Detail);
+
+  return Ref2D(
+    InPosX := PosX,
+    InPosY := PosY,
+    InVelX := VelX,
+    InVelY := VelY,
+    OutPosX := OutPosX,
+    OutPosY := OutPosY,
+    OutVelX := OutVelX,
+    OutVelY := OutVelY
+  );
+end function;
+
+procedure BenchComp2D(Ref: Ref2D; Cos2: float64; Sin2: float64; Detail: boolean);
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const ZeroLen: Units.Length := Units.Length.Zero();
+  const ZeroSpd: Units.Speed := Units.Speed.Zero();
+  const ZeroPos: CompPos2 := CompPos2(X := ZeroLen, Y := ZeroLen);
+  const ZeroVel: CompVel2 := CompVel2(X := ZeroSpd, Y := ZeroSpd);
+  const OffX: Units.Length := Units.Length.FromMeters(Off2X);
+  const OffY: Units.Length := Units.Length.FromMeters(Off2Y);
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of CompPos2 := array.CreateFilled(Count, ZeroPos);
+  var Velocities: array of CompVel2 := array.CreateFilled(Count, ZeroVel);
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := CompPos2(
+      X := Units.Length.FromMeters(Ref.InPosX[I]),
+      Y := Units.Length.FromMeters(Ref.InPosY[I])
+    );
+    Velocities[I] := CompVel2(
+      X := Units.Speed.FromMetersPerSecond(Ref.InVelX[I]),
+      Y := Units.Speed.FromMetersPerSecond(Ref.InVelY[I])
+    );
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of CompPos2 := array.CreateFilled(Count, ZeroPos);
+  var OutVel: array of CompVel2 := array.CreateFilled(Count, ZeroVel);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const P: CompPos2 := Positions[I];
+    OutPos[I] := CompPos2(X := P.X.Add(OffX), Y := P.Y.Add(OffY));
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const Vel: CompVel2 := Velocities[I];
+    OutVel[I] := CompVel2(
+      X := Vel.X.Scale(Cos2).Subtract(Vel.Y.Scale(Sin2)),
+      Y := Vel.X.Scale(Sin2).Add(Vel.Y.Scale(Cos2))
+    );
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  for I: int64 := 0 to Count - 1 do
+    VerifyPos2Elem(
+      'comp_trans2',
+      I,
+      Ref.OutPosX[I],
+      Ref.OutPosY[I],
+      OutPos[I].X.ToMeters(),
+      OutPos[I].Y.ToMeters()
+    );
+    VerifyVel2Elem(
+      'comp_rot2',
+      I,
+      Ref.OutVelX[I],
+      Ref.OutVelY[I],
+      OutVel[I].X.ToMetersPerSecond(),
+      OutVel[I].Y.ToMetersPerSecond()
+    );
+  end for;
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('comp_construct_2d', Count, ConstructNs, Detail);
+  ReportPhase('comp_trans2', Count, TransNs, Detail);
+  ReportPhase('comp_rot2', Count, RotNs, Detail);
+  ReportPhase('comp_pass2', Count, TransNs + RotNs, Detail);
+end procedure;
+
+procedure BenchWrap2D(Ref: Ref2D; Cos2: float64; Sin2: float64; Detail: boolean);
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const ZeroVec: L.Vector2 := L.Vec2Zero();
+  const ZeroPos: WrapPos2 := WrapPos2(Raw := ZeroVec);
+  const ZeroVel: WrapVel2 := WrapVel2(Raw := ZeroVec);
+  const OffVec: L.Vector2 := L.Vec2(Off2X, Off2Y);
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of WrapPos2 := array.CreateFilled(Count, ZeroPos);
+  var Velocities: array of WrapVel2 := array.CreateFilled(Count, ZeroVel);
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := WrapPos2(Raw := L.Vec2(Ref.InPosX[I], Ref.InPosY[I]));
+    Velocities[I] := WrapVel2(Raw := L.Vec2(Ref.InVelX[I], Ref.InVelY[I]));
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of WrapPos2 := array.CreateFilled(Count, ZeroPos);
+  var OutVel: array of WrapVel2 := array.CreateFilled(Count, ZeroVel);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPos[I] := WrapPos2(Raw := L.Add2(Positions[I].Raw, OffVec));
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const Raw: L.Vector2 := Velocities[I].Raw;
+    OutVel[I] := WrapVel2(
+      Raw := L.Vec2(Cos2 * Raw.X - Sin2 * Raw.Y, Sin2 * Raw.X + Cos2 * Raw.Y)
+    );
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  for I: int64 := 0 to Count - 1 do
+    VerifyPos2Elem(
+      'wrap_trans2',
+      I,
+      Ref.OutPosX[I],
+      Ref.OutPosY[I],
+      OutPos[I].Raw.X,
+      OutPos[I].Raw.Y
+    );
+    VerifyVel2Elem(
+      'wrap_rot2',
+      I,
+      Ref.OutVelX[I],
+      Ref.OutVelY[I],
+      OutVel[I].Raw.X,
+      OutVel[I].Raw.Y
+    );
+  end for;
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('wrap_construct_2d', Count, ConstructNs, Detail);
+  ReportPhase('wrap_trans2', Count, TransNs, Detail);
+  ReportPhase('wrap_rot2', Count, RotNs, Detail);
+  ReportPhase('wrap_pass2', Count, TransNs + RotNs, Detail);
+end procedure;
+
+function BenchFlatAndPack2D(
+  Ref: Ref2D;
+  Rot2: V.Rotation2;
+  Cos2: float64;
+  Sin2: float64;
+  Detail: boolean
+): int64;
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const OffDisp: V.Displacement2 := V.Displacement2.FromMeters(Off2X, Off2Y);
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of V.Position2 := array.CreateFilled(Count, V.Position2.Origin());
+  var Velocities: array of V.Velocity2 := array.CreateFilled(Count, V.Velocity2.Zero());
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := V.Position2.FromMeters(Ref.InPosX[I], Ref.InPosY[I]);
+    Velocities[I] := V.Velocity2.FromMetersPerSecond(Ref.InVelX[I], Ref.InVelY[I]);
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of V.Position2 := array.CreateFilled(Count, V.Position2.Origin());
+  var OutVel: array of V.Velocity2 := array.CreateFilled(Count, V.Velocity2.Zero());
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPos[I] := Positions[I].Translate(OffDisp);
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutVel[I] := Velocities[I].Rotate(Rot2);
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Preallocate reusable SoA buffers and flat work buffers for pack/unpack and 4-rotation comparison.
+  var PackAX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackAY: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackBX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackBY: array of float64 := array.CreateFilled(Count, 0.0);
+  var Unpacked4: array of V.Velocity2 := array.CreateFilled(Count, V.Velocity2.Zero());
+  var FlatCur: array of V.Velocity2 := array.CreateFilled(Count, V.Velocity2.Zero());
+  var FlatWork: array of V.Velocity2 := array.CreateFilled(Count, V.Velocity2.Zero());
+  for I: int64 := 0 to Count - 1 do
+    FlatCur[I] := Velocities[I];
+  end for;
+
+  const TPackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const Raw: L.Vector2 := Velocities[I].ToVector();
+    PackAX[I] := Raw.X;
+    PackAY[I] := Raw.Y;
+  end for;
+  const TPackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TSoaRot4Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pair: int64 := 0 to 1 do
+    for I: int64 := 0 to Count - 1 do
+      PackBX[I] := PackAX[I] * Cos2 - PackAY[I] * Sin2;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackBY[I] := PackAX[I] * Sin2 + PackAY[I] * Cos2;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackAX[I] := PackBX[I] * Cos2 - PackBY[I] * Sin2;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackAY[I] := PackBX[I] * Sin2 + PackBY[I] * Cos2;
+    end for;
+  end for;
+  const TSoaRot4End: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TUnpackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    Unpacked4[I] := V.Velocity2.FromMetersPerSecond(PackAX[I], PackAY[I]);
+  end for;
+  const TUnpackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TFlatRot4Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pair: int64 := 0 to 1 do
+    for I: int64 := 0 to Count - 1 do
+      FlatWork[I] := FlatCur[I].Rotate(Rot2);
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      FlatCur[I] := FlatWork[I].Rotate(Rot2);
+    end for;
+  end for;
+  const TFlatRot4End: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify every element outside timed regions.
+  for I: int64 := 0 to Count - 1 do
+    const PVec: L.Vector2 := OutPos[I].ToVector();
+    VerifyPos2Elem('flat_trans2', I, Ref.OutPosX[I], Ref.OutPosY[I], PVec.X, PVec.Y);
+
+    const VVec: L.Vector2 := OutVel[I].ToVector();
+    VerifyVel2Elem('flat_rot2', I, Ref.OutVelX[I], Ref.OutVelY[I], VVec.X, VVec.Y);
+
+    const Flat4Vec: L.Vector2 := FlatCur[I].ToVector();
+    VerifyVel2Elem('flat_rot2_4', I, PackAX[I], PackAY[I], Flat4Vec.X, Flat4Vec.Y);
+
+    const Unpack4Vec: L.Vector2 := Unpacked4[I].ToVector();
+    VerifyVel2Elem('unpack_rot2_4', I, PackAX[I], PackAY[I], Unpack4Vec.X, Unpack4Vec.Y);
+  end for;
+
+  VerifyVel2Drift4(Ref.InVelX, Ref.InVelY, PackAX, PackAY);
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  const PackNs: uint64 := TPackEnd - TPackStart;
+  const SoaRot4Ns: uint64 := TSoaRot4End - TSoaRot4Start;
+  const UnpackNs: uint64 := TUnpackEnd - TUnpackStart;
+  const FlatRot4Ns: uint64 := TFlatRot4End - TFlatRot4Start;
+  ReportPhase('flat_construct_2d', Count, ConstructNs, Detail);
+  ReportPhase('flat_trans2', Count, TransNs, Detail);
+  ReportPhase('flat_rot2', Count, RotNs, Detail);
+  ReportPhase('flat_pass2', Count, TransNs + RotNs, Detail);
+  ReportPhase('pack2', Count, PackNs, Detail);
+  ReportPhase('soa_rot2_4', Count, SoaRot4Ns, Detail);
+  ReportPhase('unpack2', Count, UnpackNs, Detail);
+  ReportPhase('flat_rot2_4', Count, FlatRot4Ns, Detail);
+
+  var PosSum: float64 := 0.0;
+  var Vel1Sum: float64 := 0.0;
+  var Vel4Sum: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const P: L.Vector2 := OutPos[I].ToVector();
+    const V1: L.Vector2 := OutVel[I].ToVector();
+    const V4: L.Vector2 := Unpacked4[I].ToVector();
+    PosSum := PosSum + (P.X * 0.001 + P.Y * 0.001);
+    Vel1Sum := Vel1Sum + (V1.X + V1.Y);
+    Vel4Sum := Vel4Sum + (V4.X + V4.Y);
+  end for;
+
+  const T1: int64 := cast Math.Round(PosSum) as int64;
+  const T2: int64 := cast Math.Round(Vel1Sum * 10.0) as int64;
+  const T3: int64 := cast Math.Round(Vel4Sum * 10.0) as int64;
+  return (T1 mod 1000000007) + (T2 mod 1000000007) + (T3 mod 1000000007);
+end function;
+
+function RunWorkload2D(Count: int64; Detail: boolean): int64;
+requires Count > 0;
+begin
+  const Rot2: V.Rotation2 := V.Rotation2.FromAngle(Units.Angle.FromDegrees(90.0).Unwrap());
+  const Mat2: L.Matrix3 := Rot2.ToMatrix3();
+  const Cos2: float64 := Mat2.M00;
+  const Sin2: float64 := Mat2.M10;
+
+  const Ref: Ref2D := BenchSoa2D(Count, Cos2, Sin2, Detail);
+  BenchComp2D(Ref, Cos2, Sin2, Detail);
+  BenchWrap2D(Ref, Cos2, Sin2, Detail);
+  return BenchFlatAndPack2D(Ref, Rot2, Cos2, Sin2, Detail);
+end function;
+
+function BenchSoa3D(
+  Count: int64;
+  Axis: V.Direction3;
+  Quat: L.Quaternion;
+  CosAngle: float64;
+  Detail: boolean
+): Ref3D;
+requires Count > 0;
+begin
+  const BasePosX: array of float64 := MakePosArray(Count, 0);
+  const BasePosY: array of float64 := MakePosArray(Count, 1);
+  const BasePosZ: array of float64 := MakePosArray(Count, 2);
+  const BaseVelX: array of float64 := MakeVelArray(Count, 0);
+  const BaseVelY: array of float64 := MakeVelArray(Count, 1);
+  const BaseVelZ: array of float64 := MakeVelArray(Count, 2);
+
+  const Qx: float64 := Quat.X;
+  const Qy: float64 := Quat.Y;
+  const Qz: float64 := Quat.Z;
+  const Qw: float64 := Quat.W;
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var PosX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PosY: array of float64 := array.CreateFilled(Count, 0.0);
+  var PosZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var VelX: array of float64 := array.CreateFilled(Count, 0.0);
+  var VelY: array of float64 := array.CreateFilled(Count, 0.0);
+  var VelZ: array of float64 := array.CreateFilled(Count, 0.0);
+  for I: int64 := 0 to Count - 1 do
+    PosX[I] := BasePosX[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    PosY[I] := BasePosY[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    PosZ[I] := BasePosZ[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    VelX[I] := BaseVelX[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    VelY[I] := BaseVelY[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    VelZ[I] := BaseVelZ[I];
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPosX: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutPosY: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutPosZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutVelX: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutVelY: array of float64 := array.CreateFilled(Count, 0.0);
+  var OutVelZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpX: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpY: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpZ: array of float64 := array.CreateFilled(Count, 0.0);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPosX[I] := PosX[I] + Off3X;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutPosY[I] := PosY[I] + Off3Y;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutPosZ[I] := PosZ[I] + Off3Z;
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    TmpX[I] := (VelZ[I] * Qy - VelY[I] * Qz) * 2.0;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    TmpY[I] := (VelX[I] * Qz - VelZ[I] * Qx) * 2.0;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    TmpZ[I] := (VelY[I] * Qx - VelX[I] * Qy) * 2.0;
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutVelX[I] := ((TmpZ[I] * Qy - TmpY[I] * Qz) + TmpX[I] * Qw) + VelX[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutVelY[I] := ((TmpX[I] * Qz - TmpZ[I] * Qx) + TmpY[I] * Qw) + VelY[I];
+  end for;
+
+  for I: int64 := 0 to Count - 1 do
+    OutVelZ[I] := ((TmpY[I] * Qx - TmpX[I] * Qy) + TmpZ[I] * Qw) + VelZ[I];
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  VerifyVel3Drift1(VelX, VelY, VelZ, OutVelX, OutVelY, OutVelZ, Axis, CosAngle);
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('soa_construct_3d', Count, ConstructNs, Detail);
+  ReportPhase('soa_trans3', Count, TransNs, Detail);
+  ReportPhase('soa_rot3_1', Count, RotNs, Detail);
+  ReportPhase('soa_pass3', Count, TransNs + RotNs, Detail);
+
+  return Ref3D(
+    InPosX := PosX,
+    InPosY := PosY,
+    InPosZ := PosZ,
+    InVelX := VelX,
+    InVelY := VelY,
+    InVelZ := VelZ,
+    OutPosX := OutPosX,
+    OutPosY := OutPosY,
+    OutPosZ := OutPosZ,
+    OutVelX := OutVelX,
+    OutVelY := OutVelY,
+    OutVelZ := OutVelZ
+  );
+end function;
+
+procedure BenchComp3D(Ref: Ref3D; Quat: L.Quaternion; Detail: boolean);
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const ZeroLen: Units.Length := Units.Length.Zero();
+  const ZeroSpd: Units.Speed := Units.Speed.Zero();
+  const ZeroPos: CompPos3 := CompPos3(X := ZeroLen, Y := ZeroLen, Z := ZeroLen);
+  const ZeroVel: CompVel3 := CompVel3(X := ZeroSpd, Y := ZeroSpd, Z := ZeroSpd);
+  const OffX: Units.Length := Units.Length.FromMeters(Off3X);
+  const OffY: Units.Length := Units.Length.FromMeters(Off3Y);
+  const OffZ: Units.Length := Units.Length.FromMeters(Off3Z);
+  const Qx: float64 := Quat.X;
+  const Qy: float64 := Quat.Y;
+  const Qz: float64 := Quat.Z;
+  const Qw: float64 := Quat.W;
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of CompPos3 := array.CreateFilled(Count, ZeroPos);
+  var Velocities: array of CompVel3 := array.CreateFilled(Count, ZeroVel);
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := CompPos3(
+      X := Units.Length.FromMeters(Ref.InPosX[I]),
+      Y := Units.Length.FromMeters(Ref.InPosY[I]),
+      Z := Units.Length.FromMeters(Ref.InPosZ[I])
+    );
+    Velocities[I] := CompVel3(
+      X := Units.Speed.FromMetersPerSecond(Ref.InVelX[I]),
+      Y := Units.Speed.FromMetersPerSecond(Ref.InVelY[I]),
+      Z := Units.Speed.FromMetersPerSecond(Ref.InVelZ[I])
+    );
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of CompPos3 := array.CreateFilled(Count, ZeroPos);
+  var OutVel: array of CompVel3 := array.CreateFilled(Count, ZeroVel);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const P: CompPos3 := Positions[I];
+    OutPos[I] := CompPos3(X := P.X.Add(OffX), Y := P.Y.Add(OffY), Z := P.Z.Add(OffZ));
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const Vel: CompVel3 := Velocities[I];
+    const Tx: Units.Speed := Vel.Z.Scale(Qy).Subtract(Vel.Y.Scale(Qz)).Scale(2.0);
+    const Ty: Units.Speed := Vel.X.Scale(Qz).Subtract(Vel.Z.Scale(Qx)).Scale(2.0);
+    const Tz: Units.Speed := Vel.Y.Scale(Qx).Subtract(Vel.X.Scale(Qy)).Scale(2.0);
+    OutVel[I] := CompVel3(
+      X := Vel.X.Add(Tx.Scale(Qw).Add(Tz.Scale(Qy).Subtract(Ty.Scale(Qz)))),
+      Y := Vel.Y.Add(Ty.Scale(Qw).Add(Tx.Scale(Qz).Subtract(Tz.Scale(Qx)))),
+      Z := Vel.Z.Add(Tz.Scale(Qw).Add(Ty.Scale(Qx).Subtract(Tx.Scale(Qy))))
+    );
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  for I: int64 := 0 to Count - 1 do
+    VerifyPos3Elem(
+      'comp_trans3',
+      I,
+      Ref.OutPosX[I],
+      Ref.OutPosY[I],
+      Ref.OutPosZ[I],
+      OutPos[I].X.ToMeters(),
+      OutPos[I].Y.ToMeters(),
+      OutPos[I].Z.ToMeters()
+    );
+    VerifyVel3Elem(
+      'comp_rot3',
+      I,
+      Ref.OutVelX[I],
+      Ref.OutVelY[I],
+      Ref.OutVelZ[I],
+      OutVel[I].X.ToMetersPerSecond(),
+      OutVel[I].Y.ToMetersPerSecond(),
+      OutVel[I].Z.ToMetersPerSecond()
+    );
+  end for;
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('comp_construct_3d', Count, ConstructNs, Detail);
+  ReportPhase('comp_trans3', Count, TransNs, Detail);
+  ReportPhase('comp_rot3', Count, RotNs, Detail);
+  ReportPhase('comp_pass3', Count, TransNs + RotNs, Detail);
+end procedure;
+
+procedure BenchWrap3D(Ref: Ref3D; Quat: L.Quaternion; Detail: boolean);
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const ZeroVec: L.Vector3 := L.Vec3Zero();
+  const ZeroPos: WrapPos3 := WrapPos3(Raw := ZeroVec);
+  const ZeroVel: WrapVel3 := WrapVel3(Raw := ZeroVec);
+  const OffVec: L.Vector3 := L.Vec3(Off3X, Off3Y, Off3Z);
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of WrapPos3 := array.CreateFilled(Count, ZeroPos);
+  var Velocities: array of WrapVel3 := array.CreateFilled(Count, ZeroVel);
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := WrapPos3(Raw := L.Vec3(Ref.InPosX[I], Ref.InPosY[I], Ref.InPosZ[I]));
+    Velocities[I] := WrapVel3(Raw := L.Vec3(Ref.InVelX[I], Ref.InVelY[I], Ref.InVelZ[I]));
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of WrapPos3 := array.CreateFilled(Count, ZeroPos);
+  var OutVel: array of WrapVel3 := array.CreateFilled(Count, ZeroVel);
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPos[I] := WrapPos3(Raw := L.Add3(Positions[I].Raw, OffVec));
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutVel[I] := WrapVel3(Raw := L.QuatRotateVec3(Quat, Velocities[I].Raw));
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  for I: int64 := 0 to Count - 1 do
+    VerifyPos3Elem(
+      'wrap_trans3',
+      I,
+      Ref.OutPosX[I],
+      Ref.OutPosY[I],
+      Ref.OutPosZ[I],
+      OutPos[I].Raw.X,
+      OutPos[I].Raw.Y,
+      OutPos[I].Raw.Z
+    );
+    VerifyVel3Elem(
+      'wrap_rot3',
+      I,
+      Ref.OutVelX[I],
+      Ref.OutVelY[I],
+      Ref.OutVelZ[I],
+      OutVel[I].Raw.X,
+      OutVel[I].Raw.Y,
+      OutVel[I].Raw.Z
+    );
+  end for;
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  ReportPhase('wrap_construct_3d', Count, ConstructNs, Detail);
+  ReportPhase('wrap_trans3', Count, TransNs, Detail);
+  ReportPhase('wrap_rot3', Count, RotNs, Detail);
+  ReportPhase('wrap_pass3', Count, TransNs + RotNs, Detail);
+end procedure;
+
+function BenchFlatAndPack3D(
+  Ref: Ref3D;
+  Rot3: V.Rotation3;
+  Rot120: V.Rotation3;
+  Quat: L.Quaternion;
+  Detail: boolean
+): int64;
+begin
+  const Count: int64 := Ref.InPosX.Length();
+  const OffDisp: V.Displacement3 := V.Displacement3.FromMeters(Off3X, Off3Y, Off3Z);
+  const Qx: float64 := Quat.X;
+  const Qy: float64 := Quat.Y;
+  const Qz: float64 := Quat.Z;
+  const Qw: float64 := Quat.W;
+
+  const TConstructStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  var Positions: array of V.Position3 := array.CreateFilled(Count, V.Position3.Origin());
+  var Velocities: array of V.Velocity3 := array.CreateFilled(Count, V.Velocity3.Zero());
+  for I: int64 := 0 to Count - 1 do
+    Positions[I] := V.Position3.FromMeters(Ref.InPosX[I], Ref.InPosY[I], Ref.InPosZ[I]);
+    Velocities[I] := V.Velocity3.FromMetersPerSecond(Ref.InVelX[I], Ref.InVelY[I], Ref.InVelZ[I]);
+  end for;
+  const TConstructEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var OutPos: array of V.Position3 := array.CreateFilled(Count, V.Position3.Origin());
+  var OutVel: array of V.Velocity3 := array.CreateFilled(Count, V.Velocity3.Zero());
+
+  const TTransStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutPos[I] := Positions[I].Translate(OffDisp);
+  end for;
+  const TTransEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TRotStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    OutVel[I] := Velocities[I].Rotate(Rot3);
+  end for;
+  const TRotEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Preallocate reusable SoA buffers and flat work buffers for pack/unpack and 4-rotation comparison.
+  var PackAX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackAY: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackAZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackBX: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackBY: array of float64 := array.CreateFilled(Count, 0.0);
+  var PackBZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpX: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpY: array of float64 := array.CreateFilled(Count, 0.0);
+  var TmpZ: array of float64 := array.CreateFilled(Count, 0.0);
+  var Unpacked4: array of V.Velocity3 := array.CreateFilled(Count, V.Velocity3.Zero());
+  var FlatCur: array of V.Velocity3 := array.CreateFilled(Count, V.Velocity3.Zero());
+  var FlatWork: array of V.Velocity3 := array.CreateFilled(Count, V.Velocity3.Zero());
+  for I: int64 := 0 to Count - 1 do
+    FlatCur[I] := Velocities[I];
+  end for;
+
+  const TPackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    const Raw: L.Vector3 := Velocities[I].ToVector();
+    PackAX[I] := Raw.X;
+    PackAY[I] := Raw.Y;
+    PackAZ[I] := Raw.Z;
+  end for;
+  const TPackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TSoaRot4Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pair: int64 := 0 to 1 do
+    // Rotation A -> B
+    for I: int64 := 0 to Count - 1 do
+      TmpX[I] := (PackAZ[I] * Qy - PackAY[I] * Qz) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      TmpY[I] := (PackAX[I] * Qz - PackAZ[I] * Qx) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      TmpZ[I] := (PackAY[I] * Qx - PackAX[I] * Qy) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackBX[I] := ((TmpZ[I] * Qy - TmpY[I] * Qz) + TmpX[I] * Qw) + PackAX[I];
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackBY[I] := ((TmpX[I] * Qz - TmpZ[I] * Qx) + TmpY[I] * Qw) + PackAY[I];
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackBZ[I] := ((TmpY[I] * Qx - TmpX[I] * Qy) + TmpZ[I] * Qw) + PackAZ[I];
+    end for;
+
+    // Rotation B -> A
+    for I: int64 := 0 to Count - 1 do
+      TmpX[I] := (PackBZ[I] * Qy - PackBY[I] * Qz) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      TmpY[I] := (PackBX[I] * Qz - PackBZ[I] * Qx) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      TmpZ[I] := (PackBY[I] * Qx - PackBX[I] * Qy) * 2.0;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackAX[I] := ((TmpZ[I] * Qy - TmpY[I] * Qz) + TmpX[I] * Qw) + PackBX[I];
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackAY[I] := ((TmpX[I] * Qz - TmpZ[I] * Qx) + TmpY[I] * Qw) + PackBY[I];
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      PackAZ[I] := ((TmpY[I] * Qx - TmpX[I] * Qy) + TmpZ[I] * Qw) + PackBZ[I];
+    end for;
+  end for;
+  const TSoaRot4End: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TUnpackStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    Unpacked4[I] := V.Velocity3.FromMetersPerSecond(PackAX[I], PackAY[I], PackAZ[I]);
+  end for;
+  const TUnpackEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const TFlatRot4Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Pair: int64 := 0 to 1 do
+    for I: int64 := 0 to Count - 1 do
+      FlatWork[I] := FlatCur[I].Rotate(Rot3);
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      FlatCur[I] := FlatWork[I].Rotate(Rot3);
+    end for;
+  end for;
+  const TFlatRot4End: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify every element outside timed regions.
+  for I: int64 := 0 to Count - 1 do
+    const PVec: L.Vector3 := OutPos[I].ToVector();
+    VerifyPos3Elem(
+      'flat_trans3',
+      I,
+      Ref.OutPosX[I],
+      Ref.OutPosY[I],
+      Ref.OutPosZ[I],
+      PVec.X,
+      PVec.Y,
+      PVec.Z
+    );
+
+    const VVec: L.Vector3 := OutVel[I].ToVector();
+    VerifyVel3Elem(
+      'flat_rot3',
+      I,
+      Ref.OutVelX[I],
+      Ref.OutVelY[I],
+      Ref.OutVelZ[I],
+      VVec.X,
+      VVec.Y,
+      VVec.Z
+    );
+
+    const Flat4Vec: L.Vector3 := FlatCur[I].ToVector();
+    VerifyVel3Elem(
+      'flat_rot3_4',
+      I,
+      PackAX[I],
+      PackAY[I],
+      PackAZ[I],
+      Flat4Vec.X,
+      Flat4Vec.Y,
+      Flat4Vec.Z
+    );
+
+    const Unpack4Vec: L.Vector3 := Unpacked4[I].ToVector();
+    VerifyVel3Elem(
+      'unpack_rot3_4',
+      I,
+      PackAX[I],
+      PackAY[I],
+      PackAZ[I],
+      Unpack4Vec.X,
+      Unpack4Vec.Y,
+      Unpack4Vec.Z
+    );
+  end for;
+
+  VerifyVel3Drift4(Ref.InVelX, Ref.InVelY, Ref.InVelZ, PackAX, PackAY, PackAZ, Rot120);
+
+  const ConstructNs: uint64 := TConstructEnd - TConstructStart;
+  const TransNs: uint64 := TTransEnd - TTransStart;
+  const RotNs: uint64 := TRotEnd - TRotStart;
+  const PackNs: uint64 := TPackEnd - TPackStart;
+  const SoaRot4Ns: uint64 := TSoaRot4End - TSoaRot4Start;
+  const UnpackNs: uint64 := TUnpackEnd - TUnpackStart;
+  const FlatRot4Ns: uint64 := TFlatRot4End - TFlatRot4Start;
+  ReportPhase('flat_construct_3d', Count, ConstructNs, Detail);
+  ReportPhase('flat_trans3', Count, TransNs, Detail);
+  ReportPhase('flat_rot3', Count, RotNs, Detail);
+  ReportPhase('flat_pass3', Count, TransNs + RotNs, Detail);
+  ReportPhase('pack3', Count, PackNs, Detail);
+  ReportPhase('soa_rot3_4', Count, SoaRot4Ns, Detail);
+  ReportPhase('unpack3', Count, UnpackNs, Detail);
+  ReportPhase('flat_rot3_4', Count, FlatRot4Ns, Detail);
+
+  var PosSum: float64 := 0.0;
+  var Vel1Sum: float64 := 0.0;
+  var Vel4Sum: float64 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const P: L.Vector3 := OutPos[I].ToVector();
+    const V1: L.Vector3 := OutVel[I].ToVector();
+    const V4: L.Vector3 := Unpacked4[I].ToVector();
+    PosSum := PosSum + (P.X * 0.001 + P.Y * 0.001 + P.Z * 0.001);
+    Vel1Sum := Vel1Sum + (V1.X + V1.Y + V1.Z);
+    Vel4Sum := Vel4Sum + (V4.X + V4.Y + V4.Z);
+  end for;
+
+  const T1: int64 := cast Math.Round(PosSum) as int64;
+  const T2: int64 := cast Math.Round(Vel1Sum * 10.0) as int64;
+  const T3: int64 := cast Math.Round(Vel4Sum * 10.0) as int64;
+  return (T1 mod 1000000007) + (T2 mod 1000000007) + (T3 mod 1000000007);
+end function;
+
+function RunWorkload3D(Count: int64; Detail: boolean): int64;
+requires Count > 0;
+begin
+  const Axis: V.Direction3 := V.Direction3.FromComponents(1.0, 2.0, -1.0).Unwrap();
+  const Angle30: Units.Angle := Units.Angle.FromDegrees(30.0).Unwrap();
+  const Rot3: V.Rotation3 := V.Rotation3.FromAxisAngle(Axis, Angle30);
+  const Rot120: V.Rotation3 := V.Rotation3.FromAxisAngle(
+    Axis,
+    Units.Angle.FromDegrees(120.0).Unwrap()
+  );
+  const Quat: L.Quaternion := Rot3.ToQuaternion();
+  const CosAngle: float64 := Math.Cos(Angle30.ToRadians());
+
+  const Ref: Ref3D := BenchSoa3D(Count, Axis, Quat, CosAngle, Detail);
+  BenchComp3D(Ref, Quat, Detail);
+  BenchWrap3D(Ref, Quat, Detail);
+  return BenchFlatAndPack3D(Ref, Rot3, Rot120, Quat, Detail);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+  const Count: int64 := if Quick then
+    65536
+  else
+    1000000
+  end if;
+
+  const Check2D: int64 := RunWorkload2D(Count, Detail);
+  const Check3D: int64 := RunWorkload3D(Count, Detail);
+  const Check: int64 := (Check2D + Check3D) mod 1000000007;
+  Console.WriteLn($"checksum={Check}");
+end;
+
+end program;
+

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-math-dense",
+  "kind": "program",
+  "entry": "dense.fpas",
+  "output": "../../../build/benchmarks/bench-math-dense"
+}

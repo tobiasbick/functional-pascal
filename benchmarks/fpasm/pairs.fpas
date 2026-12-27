@@ -1,0 +1,117 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+unit Pairs;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Timing as Timing;
+
+function Measure(Path: string; Mode: string; Rows: int64): array of uint64;
+begin
+  const Options: Child.StartOptions := if Mode = 'auto' then
+    Child.StartOptions(UnsetEnvironment := ['FPAS_SIMD'])
+  else
+    Child.StartOptions(
+      Environment := [
+        'FPAS_SIMD': if Mode = 'portable' then
+          'scalar'
+        else
+          Mode
+        end if
+      ]
+    )
+  end if;
+  const Request: string := if Mode = 'portable' then
+    '--portable'
+  else
+    '--sample'
+  end if;
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Path, [Request], Options, Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  if (Report.Status <> Child.ExitStatus.Exited(0)) or (Report.Stderr.Length() <> 0) then
+    panic('Benchmark child failed');
+  end if;
+  var Values: array of uint64 := [];
+  const Text: string := Strings.Trim(Utf8.Decode(Report.Stdout).Unwrap());
+  for Line: string in Strings.Split(Text, #10) do
+    Values := Values + [Parse.UInt64(Strings.Trim(Line), Format.Radix.Decimal).Unwrap()];
+  end for;
+
+  if Values.Length() <> Rows then
+    panic('Missing timing data');
+  end if;
+
+  return Values;
+end function;
+
+procedure Compare(Args: array of string; Header: string; Labels: array of string);
+begin
+  var Trials: array of array of array of uint64 := [[], []];
+  for I: int64 := 0 to Timing.Trials + 1 do
+    for Offset: int64 := 0 to 1 do
+      const Side: int64 := (I + Offset) mod 2;
+      const Row: array of uint64 := Measure(Args[2 * Side], Args[2 * Side + 1], Labels.Length());
+      if I >= 2 then
+        Trials[Side] := Trials[Side] + [Row];
+      end if;
+    end for;
+  end for;
+
+  Console.WriteLn(
+    Header + ',base_ns,base_mad_ns,current_ns,current_mad_ns,wins'
+  );
+  for K: int64 := 0 to Labels.Length() - 1 do
+    var Base: array of uint64 := [];
+    var Current: array of uint64 := [];
+    var Wins: int64 := 0;
+    for I: int64 := 0 to Timing.Trials - 1 do
+      Base := Base + [Trials[0][I][K]];
+      Current := Current + [Trials[1][I][K]];
+      if Current[I] < Base[I] then
+        Wins := Wins + 1;
+      end if;
+    end for;
+    const A: Timing.Summary := Timing.Summarize(Base);
+    const B: Timing.Summary := Timing.Summarize(Current);
+    Console.WriteLn(
+      $"{Labels[K]},{A.Median},{A.Mad},{B.Median},{B.Mad},{Wins}"
+    );
+  end for;
+end procedure;
+
+// Run Batch for each row in Labels or compare two executable and mode pairs.
+// Batch takes the row index and a portable flag. Header names the CSV label columns.
+public procedure Run(
+  Header: string;
+  Labels: array of string;
+  Batch: function(Index: int64; Reference: boolean): uint64
+);
+requires (Header <> '') and (Labels.Length() > 0);
+begin
+  const Args: array of string := Process.Arguments();
+  const Modes: array of string := ['portable', 'scalar', 'sse2', 'auto'];
+  if (Args = ['--sample']) or (Args = ['--portable']) then
+    for Index: int64 := 0 to Labels.Length() - 1 do
+      const Elapsed: uint64 := Batch(Index, Args[0] = '--portable');
+      if Elapsed = 0 then
+        panic('Empty timing sample');
+      end if;
+
+      Console.WriteLn($"{Elapsed}");
+    end for;
+  elsif (Args.Length() = 4) and (Args[1] in Modes) and (Args[3] in Modes) then
+    Compare(Args, Header, Labels);
+  else
+    panic('Supply baseline path, mode, candidate path and mode. Use portable, scalar, sse2 or auto.');
+  end if;
+end procedure;
+
+end unit;
+

@@ -9,6 +9,7 @@ uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Builtins as Builtins;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Syntax.Fpasm.Variants as Bodies;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 
@@ -226,7 +227,11 @@ begin
   var Child: int64 := Root.FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
-    if (Item.Tag <> Nodes.Kind.Block) and (Item.Name <> '') then
+    if (Item.Tag <> Nodes.Kind.Block) and (Item.Name <> '') and not Bodies.Marked(
+      UnitData.Source,
+      Item
+    )
+    then
       if Item.Name in UnitData.TopLevel then
         const Where: Nodes.Span := Model.NameRange(Item);
         const Kind: string := if Item.Tag = Nodes.Kind.CLibrary then

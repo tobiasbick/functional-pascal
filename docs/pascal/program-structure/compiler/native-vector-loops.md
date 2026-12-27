@@ -48,19 +48,26 @@ Unaligned loads and stores handle arbitrary slice offsets. Trailing elements run
 ## Runtime CPU selection
 
 Startup never executes AVX or AVX2 instructions.
-Before the first vectorized loop runs, the generated guard queries `CPUID` (leaf 1 `OSXSAVE` and `AVX`, leaf 7 `AVX2`) and `XGETBV(0)` (operating system XMM and YMM state) and caches the result in `TaskStateSimd` in the [task state](native-layout.md#heap-and-task-state).
+The first automatic loop or [FPASM variant](fpasm.md#cpu-variants) that needs optional features runs the shared [CPU probe](../../../../src/fpas/compiler/compiler/backend/x64/machine/cpu.fpas).
+The probe preserves live arguments. It caches the result in `TaskStateSimd` in the [task state](native-layout.md#heap-and-task-state).
+
+The probe checks `CPUID` leaf 1 for `POPCNT`, `XSAVE`, `OSXSAVE`, `AVX` and `FMA`.
+It runs `XGETBV(0)` only when all three of `XSAVE`, `OSXSAVE` and `AVX` are present.
+Both AVX2 and FMA require enabled XMM and YMM state.
+The probe checks the maximum leaf before reading AVX2 and BMI1 from leaf 7 or LZCNT from extended leaf `0x80000001`.
 AVX2 loops execute `VZEROUPPER` on every exit edge.
 
-Set the optional `FPAS_SIMD` environment variable in [process initialization](../../../../src/fpas/runtime/native/runtime/process.fpas) to restrict feature selection for testing:
+[Process initialization](../../../../src/fpas/runtime/native/runtime/process.fpas) reads `FPAS_SIMD` once.
+Set it before you start the program to restrict selection for testing.
 
-| Value | Behavior |
-| --- | --- |
-| Unset (default) | Automatic: AVX2 when CPU and OS support it, otherwise SSE2 |
-| `sse2` | Force 128-bit SSE2 vector loops (2× `float64` or 4× `float32`) |
-| `scalar` | Bypass vectorized loops and execute the scalar loop |
+| Value | Automatic loops | FPASM |
+| --- | --- | --- |
+| Unset | AVX2 when available, otherwise SSE2 | Most specific supported body |
+| `sse2` | SSE2 with two `float64` or four `float32` lanes | Baseline body |
+| `scalar` | Scalar loop | Baseline body |
 
-This setting only controls automatic loop vectorization.
-Explicit [FPASM byte vectors](fpasm.md#byte-vectors) use the SSE2 instructions available on both x86-64 targets.
+The two forced modes skip the probe. An explicit baseline can still use [16-byte vectors](fpasm.md#byte-vectors).
+No mode enables an instruction the CPU or OS cannot support.
 
 ## Verification
 

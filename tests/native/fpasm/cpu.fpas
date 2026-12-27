@@ -1,0 +1,79 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Cpu;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fpasm.Encoding as Encoding;
+
+procedure Run(Directory: string; Name: string; Mode: string);
+begin
+  const Args: array of string := if (Name = 'dispatch') and (Mode <> 'auto') then
+    ['forced']
+  else
+    []
+  end if;
+  const Env: dict of string to string := [
+    'FPAS_SIMD': Mode, 'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
+  ];
+  const Success: Harness.Execution := Harness.RunWithEnv(
+    Directory, 'kernel.exe', Args,
+    Env, [], 0, Name + ' ok'#10
+  );
+  Assert.Equal('', Success.Diagnostic);
+  if Name = 'wide' then
+    for Input: string in ['short', 'load', 'store', 'huge'] do
+      const Failure: Harness.Execution := Harness.RunWithEnv(
+        Directory, 'kernel.exe', [Input],
+        Env, [], 1, 'intact'#10
+      );
+      Harness.ExpectText(Failure.Diagnostic, ['FP5101', 'Kernels.Wide.Checked', 'wide.fpasm:']);
+      const At: string := if Input in ['short', 'load'] then
+        '213'
+      else
+        '219'
+      end if;
+      const Base: string := if Input = 'huge' then
+        '194'
+      else
+        '196'
+      end if;
+      Assert.IsTrue(
+        (('wide.fpasm:' + Base + ')') in Failure.Diagnostic)
+        or ((Mode = 'auto') and (('wide.fpasm:' + At + ')') in Failure.Diagnostic))
+      );
+    end for;
+  end if;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('dispatch')
+@Test.InlineData('wide')
+procedure GuardedBodiesAndForcedFallbacks(Name: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/fixtures/fpasm/' + Name + '.fpas'
+  );
+  for Options: array of string in [[], ['--release']] do
+    discard Harness.Compiler(Work.Directory, ['build'] + Options + [Path, 'kernel.exe'], 0);
+    for Mode: string in ['scalar', 'sse2', 'auto'] do
+      Run(Work.Directory, Name, Mode);
+    end for;
+
+    if '--release' in Options then
+      const Output: string := Harness.Join(Work.Directory, 'kernel.exe');
+      if Name = 'dispatch' then
+        Encoding.Dispatch(Output);
+      else
+        Encoding.Wide(Output);
+      end if;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

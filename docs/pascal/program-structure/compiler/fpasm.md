@@ -11,8 +11,9 @@ Save the unit in a file with the `.fpasm` suffix.
 Use the [unit path](../projects/units.md) for its qualified name.
 For example, `ByteScan.X64` uses `bytescan/x64.fpasm`.
 If both `bytescan/x64.fpas` and `bytescan/x64.fpasm` exist, the compiler reports a name conflict.
-Use different names for portable and x86-64 implementations.
-You can select an import with [target directives](../../language/basics/target-directives.md).
+Use different unit names for portable FPAS and FPASM implementations.
+Use [target directives](../../language/basics/target-directives.md) to select an import at compile time.
+For CPU selection at run time, declare [variants](#cpu-variants) in one FPASM unit.
 
 The file starts with a unit heading and ends with `end unit;`.
 Declare at least one function or procedure. Omit `public` for a helper that only this unit can call.
@@ -27,6 +28,38 @@ Keep imports, globals, user types, generic parameters, contracts and external de
 | `float32`, `float64` | Value | Yes | Yes |
 | `array of T` for a scalar above | Read-only or `var` span | No | No |
 | `v16u8` | No | No | Yes |
+| `v32u8` | No | No | Only in a body that requires `avx2` |
+
+## CPU variants
+
+Declare one baseline body without an annotation.
+To add a variant, repeat the heading and put `@Target.Features('avx2')` before it.
+Use the same visibility, parameter names, modes, types and result in each declaration.
+A private helper can also have variants.
+Each body has its own entry block, labels and registers.
+
+Write one single-quoted list of lowercase names. Separate names with a comma without spaces.
+Each list must add at least one feature to the next smaller set.
+For example, `'avx2'` and `'avx2,fma'` form a valid chain. The sets `'avx2'` and `'popcnt'` do not.
+Declaration order and the order of names in a list have no effect.
+The checker rejects empty lists, unknown names, repeated names and duplicate sets.
+
+| Feature | Effect in this body |
+| --- | --- |
+| `avx2` | Permit 32-byte vectors. Require OS support for XMM and YMM state. |
+| `fma` | Require FMA and OS support for AVX state. Multiply and add still round separately. |
+| `popcnt` | Use `POPCNT` for population counts. |
+| `bmi1` | Use `TZCNT` for trailing zeros. |
+| `lzcnt` | Use `LZCNT` for leading zeros. |
+
+Each call enters one routine. The [runtime CPU check](native-vector-loops.md#runtime-cpu-selection) selects the most specific supported set.
+If no set matches, the call runs the baseline. Both `FPAS_SIMD=scalar` and `FPAS_SIMD=sse2` select the baseline.
+The baseline can use `v16u8` on both x86-64 targets.
+Call helpers by name. A call cannot bypass the feature check or request a particular body.
+
+The compiler checks all bodies on every host and combines their effects, including calls to helpers.
+The author must preserve results, rounding, writes and errors across bodies.
+Compare the same inputs in all modes. See [the search kernel](../../../../src/fpas/std/bytes/scan.fpasm) for a complete example.
 
 ## Blocks and control flow
 
@@ -140,7 +173,7 @@ The code cannot store the span itself or return it.
 | `span.store<T> Data, %i, %x` | Write to a `var` span. The value has type `T`. |
 
 The scalar or lane type must match the element type.
-A scalar needs one element. A vector needs 16 bytes.
+A scalar needs one element. A vector needs 16 or 32 bytes.
 The length must cover all lanes and the index must be at most the length minus the lane count.
 This rule also covers an empty span and the largest unsigned index.
 A failed access raises `FP5101` before it reads or writes a lane.
@@ -167,34 +200,43 @@ This keeps temporary arrays alive in a loop that can end only when a checked ope
 
 ### Byte vectors
 
-`v16u8` contains 16 lanes of type `uint8`. Lane 0 corresponds to the lowest address.
-A vector load or store accepts an unaligned address.
+`v16u8` contains 16 lanes of type `uint8`. `v32u8` contains 32 lanes and requires `avx2`.
+Lane 0 corresponds to the lowest address. A vector load or store accepts an unaligned address.
+Use the same vector type for both operands and the result of a binary vector operation.
 
-| Mnemonic | Result |
-| --- | --- |
-| `v16u8.splat` | Repeat one byte in all lanes. |
-| `v16u8.eq` | Set each lane to 255 for equal bytes or 0 for different bytes. |
-| `v16u8.or` | Combine the bits of corresponding lanes. |
-| `v16u8.add` | Add corresponding bytes modulo 256. |
-| `v16u8.movemask` | Copy bit 7 of lane `i` to bit `i` of a `uint32`. Bits 16 to 31 are zero. |
+| SSE2 | AVX2 | Result |
+| --- | --- | --- |
+| `v16u8.splat` | `v32u8.splat` | Repeat one byte in all lanes. |
+| `v16u8.eq` | `v32u8.eq` | Set each lane to 255 for equal bytes or 0 for different bytes. |
+| `v16u8.or` | `v32u8.or` | Combine the bits of corresponding lanes. |
+| `v16u8.add` | `v32u8.add` | Add corresponding bytes modulo 256. |
+| `v16u8.movemask` | `v32u8.movemask` | Copy bit 7 of lane `i` to bit `i` of a `uint32`. |
 
+For a 16-byte vector, mask bits 16 to 31 are zero. The 32-byte form uses all 32 bits.
 Use `u32.tzcnt` on a nonzero mask to find the first matching lane.
 See the [SSE2 search](../../../../benchmarks/fpasm/bytescan/x64.fpasm) for a complete loop with a scalar tail.
 
 ### Native code
 
-Both x86-64 targets support SSE2. Explicit vectors use XMM2 through XMM15.
-The encoder reserves XMM0 and XMM1 for temporary values and register moves.
-On Windows the function saves each used register from XMM6 through XMM15 at entry and restores it at exit.
-On Linux all XMM registers are caller-saved. A value that must survive a call uses a spill slot on either target.
-Each spill uses two adjacent untraced stack words with 16-byte alignment.
-The encoder uses `MOVDQA` for these slots and `MOVDQU` for span accesses.
-Byte comparisons and mask extraction use `PCMPEQB` and `PMOVMSKB`.
+All variants share a call boundary and a single SSA graph.
+The verifier requires a successful AVX2 check on every path to each 32-byte operation and block argument.
+At a join it keeps only features that all incoming paths guarantee.
+
+The allocator shares registers 2 through 15 between XMM and YMM values. It reserves registers 0 and 1 for temporaries.
+On Windows the function saves and restores the lower 128 bits of each used register from XMM6 through XMM15.
+On Linux all vector registers are caller-saved. Values that must survive a call spill on either target.
+A spill uses two untraced stack words for XMM or four for YMM.
+The baseline uses `MOVDQA` for aligned XMM slots.
+On paths that use YMM registers, the encoder uses VEX for both vector widths and `VMOVDQU` for spills.
+The encoder reads the source byte of `splat` and writes the result of `movemask` directly in the assigned registers.
+For a spilled operand it uses a temporary register.
+On paths with YMM registers it emits `VZEROUPPER` before calls, traps and returns.
 
 The backend tests the index before it computes an element address.
 It can remove a redundant test on the true edge of `index < length`.
-For `length - index >= 16` it also proves that the subtraction cannot wrap.
-For example, the loop can start at zero and increment by 16 only on the edge that has room for a full group.
+For `length - index >= width` it also proves that the subtraction cannot wrap.
+The width must cover the access. A 16-byte test cannot justify a 32-byte access.
+For example, start at zero and increment by the group width only on the edge that has room for that group.
 The proof uses the final SSA values of both the count and the index.
 
 ## Checking and tools
@@ -202,12 +244,13 @@ The proof uses the final SSA values of both the count and the index.
 Run `fpas check search.fpasm` for a single unit. Build a program or project that imports it.
 Use `fpas fmt` for both file types. Run `fpas doc fpasm` for the installed guide.
 Use `fpas query definition` or `fpas query refs` to follow calls between files.
+For a routine with variants, `fpas doc` and [source queries](../cli/source-queries.md) show one symbol and its feature sets.
 
 | Diagnostic | Check |
 | --- | --- |
-| `FP3201` | Unit declarations, signatures and local call targets |
+| `FP3201` | Unit declarations, signatures, feature lists, variant headings and local call targets |
 | `FP3202` | Entry, reachability, terminators, branch targets and register definitions |
-| `FP3203` | Mnemonics, operand types, literal ranges and argument counts |
+| `FP3203` | Mnemonics, required features, operand types, literal ranges and argument counts |
 | `FP3204` | Span access, element types and write permission |
 
 The self-hosted compiler checks and emits FPASM.
@@ -217,11 +260,16 @@ Use the [test matrix](fpasm-tests.md) and the [benchmark results](fpasm-benchmar
 ## Compiler sources
 
 - The [parser](../../../../src/fpas/compiler/compiler/syntax/fpasm/parser.fpas) reads each instruction into the shared syntax tree.
+- The [annotation reader](../../../../src/fpas/compiler/compiler/syntax/fpasm/variants.fpas) uses the [feature names](../../../../src/fpas/compiler/compiler/source/target/features.fpas).
+  The [variant checker](../../../../src/fpas/compiler/compiler/semantic/fpasm/variants.fpas) groups declarations before the compiler restores cached analysis.
 - The semantic driver checks [signatures](../../../../src/fpas/compiler/compiler/semantic/fpasm/signatures.fpas), [control flow](../../../../src/fpas/compiler/compiler/semantic/fpasm/dominance.fpas), [instructions](../../../../src/fpas/compiler/compiler/semantic/fpasm/verify.fpas), [operand types](../../../../src/fpas/compiler/compiler/semantic/fpasm/operands.fpas) and the [operation catalog](../../../../src/fpas/compiler/compiler/semantic/fpasm/catalog.fpas).
 - [Helper calls](../../../../src/fpas/compiler/compiler/semantic/fpasm/calls.fpas) and [caller locations](../../../../src/fpas/compiler/compiler/semantic/fpasm/aliases.fpas) use the ordinary call and borrow checks.
 - [Lowering](../../../../src/fpas/compiler/compiler/lowering/fpasm.fpas) builds the graph from [block edges](../../../../src/fpas/compiler/compiler/lowering/fpasm/blocks.fpas), [values](../../../../src/fpas/compiler/compiler/lowering/fpasm/values.fpas) and [operations](../../../../src/fpas/compiler/compiler/lowering/fpasm/operations.fpas).
 - The [call boundary](../../../../src/fpas/compiler/compiler/lowering/fpasm/boundary.fpas) keeps the roots live and passes the address and count to helpers. The [SSA verifier](../../../../src/fpas/compiler/compiler/ssa/kernelcheck.fpas) checks the internal types.
-- The x86-64 backend emits [scalar operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/kernels.fpas), [checked spans](../../../../src/fpas/compiler/compiler/backend/x64/machine/spans.fpas) and [SSE2 byte vectors](../../../../src/fpas/compiler/compiler/backend/x64/machine/bytevectors.fpas).
+  [Feature analysis](../../../../src/fpas/compiler/compiler/ssa/featureguards.fpas) tracks successful checks through branches and loops.
+- The [CPU probe](../../../../src/fpas/compiler/compiler/backend/x64/machine/cpu.fpas) supplies the cached mask for variants and automatic loops.
+  The [VEX encoder](../../../../src/fpas/compiler/compiler/backend/x64/vex.fpas) handles optional vector instructions.
+- The x86-64 backend emits [scalar operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/kernels.fpas), [checked spans](../../../../src/fpas/compiler/compiler/backend/x64/machine/spans.fpas) and [SSE2 and AVX2 byte vectors](../../../../src/fpas/compiler/compiler/backend/x64/machine/bytevectors.fpas).
   The [range analysis](../../../../src/fpas/compiler/compiler/backend/x64/machine/spanranges.fpas) removes a redundant bounds check only when the controlling branch proves the full access fits.
 - The [XMM encoder](../../../../src/fpas/compiler/compiler/backend/x64/xmm.fpas) selects register, frame and span operands.
 - FPAS and FPASM share the [numeric conversion encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/conversions.fpas).

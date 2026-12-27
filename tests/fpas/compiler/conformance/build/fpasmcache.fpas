@@ -1,0 +1,111 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md#check-the-source)
+
+unit Tests.Fpas.Compiler.Conformance.Build.FpasmCache;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Analysis.CheckCache as Cache;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Workspace.Store as Store;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Heading: string := 'public function TestByte(var Data: array of uint8): boolean;'#10
+  'begin'#10'block entry:'#10;
+const Tail: string := 'return true'#10'end function;'#10;
+const Prefix: string := 'unit Tiny;'#10 + Heading + Tail + '@Target.Features(''avx2'')'#10 +
+  Heading;
+const Suffix: string := Tail + 'end unit;'#10;
+
+var Passes: int64 := 0;
+
+procedure Count(Kind: string; LabelText: string; Path: string; Index: int64; Total: int64);
+begin
+  if (Kind = 'phase.started') and (LabelText = 'Flow') then
+    Passes := Passes + 1;
+  end if;
+end procedure;
+
+function Check(Home: string): Model.WorkspaceSemantics;
+begin
+  const Readers: Store.ManifestReaders := Store.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+  var Snapshot: Store.Snapshot := Store.Open(
+    Harness.Join(Home, 'units.fpasproj'), Harness.Join(Harness.Repository(), 'bin/std'), Readers
+  );
+  const Previous: procedure(
+    Kind: string;
+    LabelText: string;
+    Path: string;
+    Index: int64;
+    Total: int64
+  ) := Inputs.OnActivity;
+  Passes := 0;
+  Inputs.OnActivity := Count;
+  const State: Model.WorkspaceSemantics := Cache.CheckForBuild(var Snapshot);
+  Inputs.OnActivity := Previous;
+  return State;
+end function;
+
+@Test.Fact
+procedure SpecializationWritesInvalidateTheWholeImportChainTogether();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(Home, 'tiny.fpasm', Prefix + Suffix);
+  Harness.Write(
+    Home, 'reader.fpas',
+    'unit Reader; uses Tiny as K; public function Read(): boolean;'#10
+    'begin var Data: array of uint8 := [0]; return K.TestByte(var Data); end function; end unit;'#10
+  );
+  Harness.Write(
+    Home, 'api.fpas',
+    'unit Api; uses Reader as R; public function Read(): boolean;'#10
+    'begin return R.Read(); end function; end unit;'#10
+  );
+  Harness.Write(
+    Home, 'consumer.fpas',
+    'unit Consumer; uses Api as A; public procedure Run(); requires A.Read();'#10
+    'begin null; end procedure; end unit;'#10
+  );
+  Harness.Write(
+    Home,
+    'other.fpas',
+    'unit Other; public procedure Run(); begin null; end procedure; end unit;'#10
+  );
+  Harness.Write(
+    Home, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","cacheDir":"cache",' +
+    '"namespaces":["Tiny","Reader","Api","Consumer","Other"],' +
+    '"exports":["Tiny","Reader","Api","Consumer","Other"]}'
+  );
+
+  Assert.Equal(0, Driver.Problems(Check(Home), 0).Problems.Length());
+  Assert.Equal(0, Driver.Problems(Check(Home), 0).Problems.Length());
+  Assert.Equal(0, Passes);
+
+  Harness.Write(Home, 'tiny.fpasm', Prefix + 'span.store<uint8> Data, 0, 7'#10 + Suffix);
+  const Edited: Model.WorkspaceSemantics := Check(Home);
+  const Report: Driver.Report := Driver.Problems(Edited, 0);
+  Assert.Equal(1, Report.Problems.Length());
+  Assert.Equal('FP3073', Report.Problems[0].Code);
+  Assert.Equal(2, Passes);
+  var UnrelatedPending: boolean := false;
+  for Item: Model.UnitSemantics in Edited.Units do
+    if Item.Source.Heading.Name = 'Other' then
+      UnrelatedPending := Model.HasPendingBody(Item);
+    end if;
+  end for;
+
+  Assert.IsTrue(UnrelatedPending);
+  Harness.Write(Home, 'tiny.fpasm', Prefix + Suffix);
+  Assert.Equal(0, Driver.Problems(Check(Home), 0).Problems.Length());
+end procedure;
+
+end unit;
+

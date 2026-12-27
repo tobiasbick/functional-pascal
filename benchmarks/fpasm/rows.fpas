@@ -1,0 +1,77 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program Rows;
+
+uses Std.Time as Time;
+
+uses Pairs as Pairs;
+uses Portable as Portable;
+uses X64 as X64;
+
+const Sizes: array of int64 := [31, 32, 128, 255, 256, 257, 8192, 65535];
+
+function Count(Size: int64): int64;
+begin
+  return 2097152 div Size;
+end function;
+
+function Pattern(I: int64): uint8;
+begin
+  return cast ((I * 131 + I div 3 + 17) and 255) as uint8;
+end function;
+
+function Batch(Index: int64; Reference: boolean): uint64;
+begin
+  const Size: int64 := Sizes[Index mod Sizes.Length()];
+  const Filter: uint8 := if Index < Sizes.Length() then
+    0
+  else
+    2
+  end if;
+  const Repeats: int64 := Count(Size);
+  const Prior: int64 := Size + 8;
+  const Plain: array of uint8 := array.Generate(Size + 1, Pattern);
+  var Rows: array of uint8 := array.Generate(Prior + Size + 1, Pattern);
+  for I: int64 := 0 to 3 do
+    Rows[I] := 0;
+    Rows[Prior - I - 1] := 0;
+  end for;
+  var Expected: array of uint8 := Rows;
+  Portable.Reconstruct(Plain, 1, var Expected, 4, Prior, Size, 4, Filter);
+  X64.Reconstruct(Plain, 1, var Rows, 4, Prior, Size, 4, Filter);
+  if Rows <> Expected then
+    panic('Wrong PNG row before timing');
+  end if;
+
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Reference then
+    for I: int64 := 1 to Repeats do
+      Portable.Reconstruct(Plain, 1, var Rows, 4, Prior, Size, 4, Filter);
+    end for;
+  else
+    for I: int64 := 1 to Repeats do
+      X64.Reconstruct(Plain, 1, var Rows, 4, Prior, Size, 4, Filter);
+    end for;
+  end if;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  if Rows <> Expected then
+    panic('Wrong PNG row after timing');
+  end if;
+
+  return Elapsed;
+end function;
+
+begin
+  var Labels: array of string := [];
+  for Filter: string in ['none', 'up'] do
+    for Size: int64 in Sizes do
+      Labels := Labels + [$"{Filter},{Size},{Count(Size)}"];
+    end for;
+  end for;
+
+  Pairs.Run('filter,size,count', Labels, Batch);
+end;
+
+end program;
+

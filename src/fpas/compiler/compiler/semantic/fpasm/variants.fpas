@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Semantic.Fpasm.Variants;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target.Features as Cpu;
+uses Compiler.Syntax.Fpasm.Variants as Bodies;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Compare the parameter names, modes and type subtrees. Stop at the body.
+function SameHeading(Tree: Pool.Pool; Left: int64; Right: int64): boolean;
+begin
+  var A: int64 := Left;
+  var B: int64 := Right;
+  while (A >= 0) and (B >= 0) do
+    const First: Nodes.Node := Pool.Read(Tree, A);
+    const Second: Nodes.Node := Pool.Read(Tree, B);
+    if (First.Tag <> Second.Tag) or (First.Name <> Second.Name)
+      or (First.Modifier <> Second.Modifier)
+    then
+      return false;
+    end if;
+
+    if First.Tag = Nodes.Kind.Block then
+      return true;
+    end if;
+
+    if not SameHeading(Tree, First.FirstChild, Second.FirstChild) then
+      return false;
+    end if;
+
+    A := First.NextSibling;
+    B := Second.NextSibling;
+  end while;
+
+  return A = B;
+end function;
+
+procedure IncludeBody(
+  State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Id: int64;
+  Decl: Nodes.Node
+);
+begin
+  const Note: Nodes.Node := Model.NodeAt(Item, Decl.FirstChild);
+  var Required: uint64 := 0;
+  case Bodies.Read(Item.Source, Note) of
+    when Ok(const Flags: uint64):
+      Required := Flags;
+    when Error(const Problem: string):
+      Model.Problem(var Item, Model.NameRange(Note), Codes.KernelSignature, Problem);
+      return;
+  end case;
+
+  if (Note.NextSibling >= 0) and (Model.NodeAt(
+    Item,
+    Note.NextSibling
+  ).Tag = Nodes.Kind.Annotation)
+  then
+    Model.Problem(
+      var Item, Model.NameRange(Note), Codes.KernelSignature,
+      'Use one Target.Features annotation per body.'
+    );
+    return;
+  end if;
+
+  if not (Decl.Name in Item.TopLevel) then
+    Model.Problem(
+      var Item, Model.NameRange(Decl), Codes.KernelSignature,
+      'Declare one baseline body without Target.Features for ' + Decl.Name + '.'
+    );
+    return;
+  end if;
+  const Routine: Model.Symbol := Model.SymbolAt(State, Item.TopLevel[Decl.Name]);
+  const Base: Nodes.Node := Model.NodeAt(Item, Routine.NodeId);
+  if (Base.Tag <> Nodes.Kind.Routine) or (Base.Modifier <> Decl.Modifier)
+    or (Base.Exported <> Decl.Exported)
+    or not SameHeading(Item.Source.Tree, Base.FirstChild, Note.NextSibling)
+  then
+    Model.Problem(
+      var Item, Model.NameRange(Decl), Codes.KernelSignature,
+      'The visibility, parameters and result must match the baseline of ' + Decl.Name + '.'
+    );
+    return;
+  end if;
+
+  const Chain: array of Model.KernelVariant := if Decl.Name in Item.KernelVariants then
+    Item.KernelVariants[Decl.Name]
+  else
+    []
+  end if;
+  var Sorted: array of Model.KernelVariant := [];
+  const Body: Model.KernelVariant := Model.KernelVariant(NodeId := Id, Features := Required);
+  var Added: boolean := false;
+  for Other: Model.KernelVariant in Chain do
+    if Required = Other.Features then
+      Model.Problem(
+        var Item, Model.NameRange(Note), Codes.KernelSignature,
+        'Duplicate feature set for ' + Decl.Name + '.'
+      );
+      return;
+    elsif Cpu.Supports(Required, Other.Features) then
+      if not Added then
+        Sorted := Sorted + [Body];
+        Added := true;
+      end if;
+    elsif not Cpu.Supports(Other.Features, Required) then
+      Model.Problem(
+        var Item, Model.NameRange(Note), Codes.KernelSignature,
+        'The feature sets of ' + Decl.Name + ' must form a strict subset chain.'
+      );
+      return;
+    end if;
+
+    Sorted := Sorted + [Other];
+  end for;
+
+  if not Added then
+    Sorted := Sorted + [Body];
+  end if;
+
+  Item.KernelVariants[Decl.Name] := Sorted;
+end procedure;
+
+// Register all feature bodies in Item against baseline symbols in State before cache lookup.
+public procedure Group(State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
+requires Item.Source.Root >= 0;
+begin
+  var Id: int64 := Model.NodeAt(Item, Item.Source.Root).FirstChild;
+  while Id >= 0 do
+    const Decl: Nodes.Node := Model.NodeAt(Item, Id);
+    if Bodies.Marked(Item.Source, Decl) then
+      IncludeBody(State, var Item, Id, Decl);
+    end if;
+
+    Id := Decl.NextSibling;
+  end while;
+end procedure;
+
+end unit;
+

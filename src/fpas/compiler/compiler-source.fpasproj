@@ -30,6 +30,7 @@
     "Compiler.Source.Scanner.LineIndex",
     "Compiler.Source.Scanner.Tokens",
     "Compiler.Source.Target",
+    "Compiler.Source.Target.Features",
     "Compiler.Source.Target.Layout",
     "Compiler.Source.Text",
     "Compiler.Source.Units.Builtins",

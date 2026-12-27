@@ -1,0 +1,55 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Source.Target.Features;
+
+uses Std.Text.Strings as Strings;
+
+// Bits 0 and 1 of the task SIMD word select forced scalar or baseline SSE2.
+// Bit 2 permits 256-bit integer operations after the OS enables YMM state.
+public const Avx2: uint64 := 4;
+// Permit a fused multiply and add after the OS enables AVX state.
+public const Fma: uint64 := 8;
+// Permit native population count.
+public const Popcnt: uint64 := 16;
+// Permit native trailing-zero count.
+public const Bmi1: uint64 := 32;
+// Permit native leading-zero count.
+public const Lzcnt: uint64 := 64;
+// Mask of all optional features understood by the compiler and CPU probe.
+public const All: uint64 := Avx2 or Fma or Popcnt or Bmi1 or Lzcnt;
+
+// Return true when Available contains every bit in Required.
+public function Supports(Available: uint64; Required: uint64): boolean;
+begin
+  return (Available and Required) = Required;
+end function;
+
+// Return the feature bit named by Name, or zero for an unknown spelling.
+public function Bit(Name: string): uint64;
+begin
+  return case Name of
+    when 'avx2': Avx2;
+    when 'fma': Fma;
+    when 'popcnt': Popcnt;
+    when 'bmi1': Bmi1;
+    when 'lzcnt': Lzcnt;
+    else 0;
+  end case;
+end function;
+
+// Return the canonical comma-separated spelling for Mask. The baseline has no name.
+public function Names(Mask: uint64): string;
+requires Supports(All, Mask);
+begin
+  var Parts: array of string := [];
+  for Name: string in ['avx2', 'fma', 'popcnt', 'bmi1', 'lzcnt'] do
+    if Supports(Mask, Bit(Name)) then
+      Parts := Parts + [Name];
+    end if;
+  end for;
+
+  return Strings.Join(Parts, ',');
+end function;
+
+end unit;
+

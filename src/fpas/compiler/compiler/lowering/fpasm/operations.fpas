@@ -49,8 +49,8 @@ end function;
 function Simple(Name: string): uint64;
 begin
   return case Name of
-    when 'v16u8.splat': Op.ByteSplat;
-    when 'v16u8.movemask': Op.ByteMask;
+    when 'v16u8.splat', 'v32u8.splat': Op.ByteSplat;
+    when 'v16u8.movemask', 'v32u8.movemask': Op.ByteMask;
     when 'const': Op.CopyValue;
     when 'select': Op.KernelSelect;
     when 'span.load': Op.SpanLoad;
@@ -62,11 +62,11 @@ end function;
 function Instruction(Step: Nodes.Node): Ssa.Instruction;
 begin
   case Step.Name of
-    when 'v16u8.eq':
+    when 'v16u8.eq', 'v32u8.eq':
       return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.Compare);
-    when 'v16u8.or':
+    when 'v16u8.or', 'v32u8.or':
       return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.BitOr);
-    when 'v16u8.add':
+    when 'v16u8.add', 'v32u8.add':
       return Ssa.Instruction(Kind := Op.ByteBinary, Aux0 := Op.Add);
     else
       null;

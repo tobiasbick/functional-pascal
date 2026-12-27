@@ -5,9 +5,9 @@ unit Tests.Native.Fpasm.Encoding;
 uses Std.Io.Fs.File as File;
 uses Std.Test.Assert as Assert;
 
-function Contains(Image: array of uint8; Pattern: array of uint8): boolean;
+function Find(Image: array of uint8; Pattern: array of uint8; Start: int64): int64;
 begin
-  for I: int64 := 0 to Image.Length() - Pattern.Length() do
+  for I: int64 := Start to Image.Length() - Pattern.Length() do
     if Image[I] = Pattern[0] then
       var Count: int64 := 1;
       while (Count < Pattern.Length()) and (Image[I + Count] = Pattern[Count]) do
@@ -15,12 +15,17 @@ begin
       end while;
 
       if Count = Pattern.Length() then
-        return true;
+        return I;
       end if;
     end if;
   end for;
 
-  return false;
+  return -1;
+end function;
+
+function Contains(Image: array of uint8; Pattern: array of uint8): boolean;
+begin
+  return Find(Image, Pattern, 0) >= 0;
 end function;
 
 // Verify word selection in the release build at Path. These baseline operations need no CPUID check.
@@ -49,6 +54,14 @@ begin
   Assert.IsTrue(Contains(Image, [$f3, $0f, $5a, $c0])); // cvtss2sd
 end procedure;
 
+// The search has enough low vector registers for a two-byte VEX prefix.
+// Accept any register assignment. Check the packed 256-bit form and a register source.
+function Ymm(Image: array of uint8; At: int64; Opcode: uint8): boolean;
+begin
+  return (At + 3 < Image.Length()) and (Image[At] = $c5) and ((Image[At + 1] and 7) = 5)
+    and (Image[At + 2] = Opcode) and (Image[At + 3] >= $c0);
+end function;
+
 // Collect register operations in the release image at Path and check packed loads and stores.
 // Search selects the comparison loop. The other fixture exercises spills and packed arithmetic.
 public procedure Vectors(Path: string; Search: boolean);
@@ -57,13 +70,34 @@ begin
   const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
   var Packed: array of uint8 := [];
   var Unaligned: array of uint8 := [];
+  var HighMask: boolean := false;
+  var Single: boolean := false;
+  var Pair: boolean := false;
   for I: int64 := 0 to Image.Length() - 5 do
-    if Image[I + 1] = $0f then
-      if (Image[I] = $66) and (Image[I + 3] >= $c0) then
-        Packed := Packed + [Image[I + 2]];
-      elsif (Image[I] = $f3) and ((Image[I + 3] and 7) = 4) and (Image[I + 4] = 8) then
-        Unaligned := Unaligned + [Image[I + 2]];
+    if Image[I] = $66 then
+      const Rex: boolean := (Image[I + 1] and $f0) = $40;
+      const Escape: int64 := if Rex then
+        I + 2
+      else
+        I + 1
       end if;
+      const ModRm: uint8 := Image[Escape + 2];
+      if (Image[Escape] = $0f) and (ModRm >= $c0) then
+        const Code: uint8 := Image[Escape + 1];
+        Packed := Packed + [Code];
+        if (Code = $d7) and Rex and ((Image[I + 1] and 1) <> 0) and ((ModRm and 7) = 7) then
+          HighMask := true;
+        end if;
+      end if;
+    elsif (Image[I] = $f3) and (Image[I + 1] = $0f)
+      and ((Image[I + 3] and 7) = 4) and (Image[I + 4] = 8)
+    then
+      Unaligned := Unaligned + [Image[I + 2]];
+    elsif Search and (Image[I] = $c5) and Ymm(Image, I, $74) then
+      // Equal bytes go from one comparison directly to the mask. Only a pair needs VPOR.
+      Single := Single or Ymm(Image, I + 4, $d7);
+      Pair := Pair or (Ymm(Image, I + 4, $74) and Ymm(Image, I + 8, $eb)
+        and Ymm(Image, I + 12, $d7));
     end if;
   end for;
 
@@ -71,6 +105,11 @@ begin
   Assert.IsTrue($d7 in Packed);
   if Search then
     Assert.IsTrue($74 in Packed);
+    // The automatic search uses VEX for the 32-byte group and the 16-byte remainder.
+    Assert.IsTrue(Contains(Image, [$c4, $e2, $7d, $78]));
+    Assert.IsTrue(Contains(Image, [$c4, $e2, $79, $78]));
+    Assert.IsTrue(Single and Pair);
+    Assert.IsTrue(Contains(Image, [$c5, $f9, $d7]) or Contains(Image, [$c5, $79, $d7]));
     Assert.IsTrue(Contains(Image, [$48, $0f, $bc, $c0]));
   else
     Assert.IsTrue($7f in Unaligned);
@@ -78,7 +117,7 @@ begin
     // The fourteenth live vector occupies XMM15. REX.R extends the load destination.
     // REX.B extends the mask source. Check the high register on both ABIs.
     Assert.IsTrue(Contains(Image, [$f3, $44, $0f, $6f, $3c, $08]));
-    Assert.IsTrue(Contains(Image, [$66, $41, $0f, $d7, $c7]));
+    Assert.IsTrue(HighMask);
 #if target.os = 'windows'
     // Windows preserves XMM6 through XMM15 in aligned frame slots.
     Assert.IsTrue(Contains(Image, [$66, $0f, $7f, $b5]));
@@ -87,6 +126,51 @@ begin
     Assert.IsTrue(Contains(Image, [$66, $44, $0f, $6f, $bd]));
 #endif
   end if;
+end procedure;
+
+// Inspect the release image at Path without executing any optional instructions.
+public procedure Dispatch(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  // Save RBX, R8 and R9 before CPUID. Only XGETBV can establish OS support.
+  Assert.IsTrue(Contains(Image, [$53, $41, $50, $41, $51, $41, $b8, 2]));
+  Assert.IsTrue(Contains(Image, [$31, $c0, $0f, $a2, $41, $89, $c1]));
+  Assert.IsTrue(Contains(Image, [$25, 0, 0, 0, $1c, $3d, 0, 0, 0, $1c, $0f, $85]));
+  Assert.IsTrue(Contains(Image, [$0f, $01, $d0, $59, $83, $e0, 6, $83, $f8, 6]));
+  Assert.IsTrue(Contains(Image, [$41, $83, $f9, 7, $0f, $82]));
+  Assert.IsTrue(Contains(Image, [$44, $89, $c0, $41, $59, $41, $58, $5b]));
+  // The full set comes before the weaker masks. Only the first check needs CPUID.
+  const Full: int64 := Find(Image, [$24, 124, $3c, 124, $0f, $85], 0);
+  Assert.IsTrue(Full >= 0);
+  const Fused: int64 := Find(Image, [$24, 12, $3c, 12, $0f, $85], Full + 6);
+  Assert.IsTrue(Fused > Full);
+  const Avx: int64 := Find(Image, [$a8, 4, $0f, $84], Fused + 6);
+  Assert.IsTrue(Avx > Fused);
+  const Probe: int64 := Find(Image, [$0f, $a2], Full);
+  Assert.IsTrue((Probe < 0) or (Probe > Avx));
+  Assert.IsTrue(Contains(Image, [$f3, $48, $0f, $b8, $c0])); // popcnt
+  Assert.IsTrue(Contains(Image, [$f3, $48, $0f, $bd, $c0])); // lzcnt
+  Assert.IsTrue(Contains(Image, [$f3, $48, $0f, $bc, $c0])); // tzcnt
+  Assert.IsTrue(Contains(Image, [$0f, $ba, $e8, 8, $f3, $0f, $bc, $c0])); // narrow zero
+end procedure;
+
+// Verify VEX operands, spills and exits in the native image at Path.
+public procedure Wide(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.IsTrue(Contains(Image, [$c4, $e2, $7d, $78])); // vpbroadcastb
+  Assert.IsTrue(Contains(Image, [$c5, $7e, $6f, $3c, 8])); // vmovdqu ymm15,[rax+rcx]
+  Assert.IsTrue(Contains(Image, [$c5, $fe, $7f, $85])); // spill ymm0
+  Assert.IsTrue(Contains(Image, [$c5, $fe, $6f, $8d])); // reload ymm1
+  Assert.IsTrue(Contains(Image, [$c5, $fd, $d7]) or Contains(Image, [$c5, $7d, $d7])); // vpmovmskb
+  Assert.IsTrue(Contains(Image, [$c5, $f8, $77])); // vzeroupper
+  Assert.IsTrue(Contains(Image, [$c5, $f8, $77, $e8])); // cold trap call
+#if target.os = 'windows'
+  Assert.IsTrue(Contains(Image, [$66, $44, $0f, $7f, $bd])); // preserve XMM15
+  Assert.IsTrue(Contains(Image, [$66, $44, $0f, $6f, $bd]));
+#endif
 end procedure;
 
 end unit;

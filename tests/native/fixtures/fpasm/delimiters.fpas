@@ -18,7 +18,7 @@ end procedure;
 
 procedure DelimitersAtAllOffsets();
 begin
-  for Size: int64 in [0, 1, 15, 16, 17, 31, 32, 33, 65, 129] do
+  for Size: int64 in [0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97, 129] do
     var Data: array of uint8 := array.CreateFilled(Size, cast 65 as uint8);
     for Position: int64 := Size downto 0 do
       if Position < Size then
@@ -32,6 +32,7 @@ begin
       for Start: int64 := 0 to Size + 1 do
         Compare(Data, Start, 13, 10);
         Compare(Data, Start, 10, 10);
+        Compare(Data, Start, 13, 13);
         Compare(Data, Start, 10, 13);
       end for;
     end for;
@@ -50,10 +51,12 @@ begin
   Data[4095] := 255;
   Data[4096] := 0;
   Data[65535] := 0;
-  for Start: int64 in [0, 1, 15, 16, 17, 4095, 4096, 4097, 65535, 65536] do
+  for Start: int64 in [0, 1, 15, 16, 17, 31, 32, 33, 4064, 4095, 4096, 4097, 65535, 65536] do
     Compare(Data, Start, 0, 255);
     Compare(Data, Start, 255, 0);
     Compare(Data, Start, 0, 0);
+    Compare(Data, Start, 255, 255);
+    Compare(Data, Start, 10, 10);
     Compare(Data, Start, 10, 13);
   end for;
 end procedure;

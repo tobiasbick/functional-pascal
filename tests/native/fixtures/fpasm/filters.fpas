@@ -43,10 +43,12 @@ end procedure;
 begin
   for Step: int64 in [1, 2, 3, 4, 6, 8] do
     for N: int64 := 0 to 65 do
-      Compare(N, Step, N mod 16);
+      Compare(N, Step, N mod 32);
     end for;
 
-    Compare(4097, Step, 7);
+    for N: int64 in [127, 128, 255, 256, 257, 271, 272, 287, 288, 289, 4097] do
+      Compare(N, Step, (N + 7) mod 32);
+    end for;
   end for;
 
   Console.WriteLn('filters ok');

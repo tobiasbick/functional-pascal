@@ -41,6 +41,7 @@ uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Fpasm.Variants as Bodies;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
@@ -169,6 +170,9 @@ begin
     const NodeId: int64 := Child;
     const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
     Child := Item.NextSibling;
+    if Bodies.Marked(SourceFile, Item) then
+      continue;
+    end if;
     const Marks: Annotations.Markers := Annotations.Read(Tree, Item);
     if Item.Exported and (UnitSymbols.ActiveUnit() <> '') and (Item.Tag = Nodes.Kind.CLibrary) then
       SourceOrigin.FailAt(
@@ -552,6 +556,9 @@ begin
     const NodeId: int64 := Child;
     const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
     Child := Item.NextSibling;
+    if Bodies.Marked(SourceFile, Item) then
+      continue;
+    end if;
     const Markers: Annotations.Markers := Annotations.Read(Tree, Item);
     if Item.Exported and (UnitSymbols.ActiveUnit() <> '') then
       UnitSymbols.ExportName(Item.Name);

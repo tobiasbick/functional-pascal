@@ -4,6 +4,7 @@
   "kind": "units",
   "namespaces": ["Compiler.Syntax"],
   "exports": [
+    "Compiler.Syntax.Fpasm.Variants",
     "Compiler.Syntax.Nodes",
     "Compiler.Syntax.Parser",
     "Compiler.Syntax.Pool"

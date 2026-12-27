@@ -99,6 +99,64 @@ begin
   return Block;
 end function;
 
+// Dispatch after the shared borrow and argument setup. A specialized entry is only
+// reachable through the success edge of its own feature test.
+procedure AppendBodies(
+  var Work: Values.Builder;
+  var Output: ArrayList.Buffer of Ssa.Block;
+  Entry: Model.Symbol;
+  Owner: string
+);
+begin
+  const Tree: array of Nodes.Node := Context.Tree().Nodes;
+  const UnitData: Model.UnitSemantics := Context.Workspace().Units[Context.UnitId()];
+  const Params: dict of string to int64 := Work.Names;
+  var Cases: array of Model.KernelVariant := [];
+  if Entry.Name in UnitData.KernelVariants then
+    Cases := UnitData.KernelVariants[Entry.Name];
+  end if;
+
+  Cases := Cases + [Model.KernelVariant(NodeId := Entry.NodeId, Features := 0)];
+
+  var Probed: uint64 := 0;
+  for Variant: Model.KernelVariant in Cases do
+    const Decl: Nodes.Node := Tree[Variant.NodeId];
+    const Body: Nodes.Node := Tree[Decl.LastChild];
+    Work.Names := Params;
+    Work.Labels := [:];
+    const Guarded: boolean := Variant.Features <> 0;
+    const First: int64 := ArrayList.Length(Output) + (if Guarded then
+      1
+    else
+      0
+    end if);
+    const Past: int64 := Blocks.Index(var Work, Body, First);
+    if Guarded then
+      Values.Mark(var Work, Decl.StartByte);
+      const Flag: int64 := Values.Add(var Work, Op.TypeBoolean, Op.RoleValue, false);
+      const Test: Ssa.Instruction := Ssa.Instruction(
+        Kind := Op.FeatureTest, Destination := Flag, Aux0 := Variant.Features,
+        Aux1 := Probed, Pc := Work.Pc
+      );
+      Probed := 1;
+      ArrayList.Append(
+        var Output, Ssa.Block(
+          Operations := [Test], Terminator := Op.TermBranch, Operand := Flag, Pc := Work.Pc,
+          Edges := [Ssa.Edge(Target := First), Ssa.Edge(Target := Past)]
+        )
+      );
+    end if;
+
+    var Id: int64 := Body.FirstChild;
+    while Id >= 0 do
+      const Label: Nodes.Node := Tree[Id];
+      const Block: Ssa.Block := LowerBlock(var Work, Label, ArrayList.Length(Output), Owner);
+      ArrayList.Append(var Output, Block);
+      Id := Label.NextSibling;
+    end while;
+  end for;
+end procedure;
+
 procedure Build(
   Entry: Model.Symbol;
   Heading: Symbols.RoutineHeading;
@@ -108,8 +166,6 @@ procedure Build(
 );
 begin
   const Owner: string := Routines.FunctionAt(Slot).ObjectUnit;
-  const Tree: array of Nodes.Node := Context.Tree().Nodes;
-  const Body: Nodes.Node := Tree[Tree[Entry.NodeId].LastChild];
   var Work: Values.Builder := Values.Builder();
   Values.Mark(var Work, Heading.Start);
   const Prologue: Ssa.Block := Boundary.Prepare(var Work, Entry, Heading, Internal);
@@ -132,16 +188,9 @@ begin
     ImageTypes.SignatureWithModes(Heading.ResultType, Heading.ParamTypes, Heading.ParamModes)
   end if;
 
-  Blocks.Index(var Work, Body);
   var Output: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
   ArrayList.Append(var Output, Prologue);
-  var Id: int64 := Body.FirstChild;
-  while Id >= 0 do
-    const Label: Nodes.Node := Tree[Id];
-    const Block: Ssa.Block := LowerBlock(var Work, Label, ArrayList.Length(Output), Owner);
-    ArrayList.Append(var Output, Block);
-    Id := Label.NextSibling;
-  end while;
+  AppendBodies(var Work, var Output, Entry, Owner);
 
   Graph.Blocks := ArrayList.Finish(Output);
   Graph.ValueTypes := ArrayList.Finish(Work.Types);

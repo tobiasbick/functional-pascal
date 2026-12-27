@@ -8,6 +8,7 @@ uses Std.Text.Strings as Strings;
 uses Compiler.Semantic.Fpasm.Catalog as Catalog;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Syntax.Nodes as Nodes;
@@ -24,6 +25,8 @@ end record;
 
 // Definition and control-flow tables for one kernel.
 public type Graph = record
+  // Required features that guard every entry to this body.
+  public Features: uint64 := 0;
   // Block syntax node IDs in declaration order.
   public Blocks: array of int64 := [];
   // Block number for each local target.
@@ -58,6 +61,11 @@ begin
     Model.Problem(
       var Item, Model.NameRange(Register), Codes.KernelOperand,
       'Unknown FPASM register type ' + Register.Modifier
+    );
+  elsif (Register.Modifier = 'v32u8') and not Cpu.Supports(G.Features, Cpu.Avx2) then
+    Model.Problem(
+      var Item, Model.NameRange(Register), Codes.KernelOperand,
+      'v32u8 requires avx2 on this body.'
     );
   elsif Register.Name in G.Registers then
     Model.Problem(
@@ -144,14 +152,15 @@ begin
 end function;
 
 // Collect the blocks of Body and check single assignment against the routine parameter Names.
-// Report structural errors in Item before passing well-formed edges to the shared dominator code.
+// Check Body in Item with parameter Names and CPU Features. Return its dominance graph.
 public function Analyze(
   var Item: Model.UnitSemantics;
   Body: Nodes.Node;
-  Names: array of string
+  Names: array of string;
+  Features: uint64
 ): Graph;
 begin
-  var G: Graph := Graph();
+  var G: Graph := Graph(Features := Features);
   var Blocks: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Id: int64 := Body.FirstChild;
   if (Id < 0) or (Model.NodeAt(Item, Id).Name <> 'entry') then

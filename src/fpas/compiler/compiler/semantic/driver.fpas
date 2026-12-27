@@ -9,6 +9,7 @@ uses Compiler.Semantic.Driver.Sources as Sources;
 uses Compiler.Semantic.Flow.Captures as Captures;
 uses Compiler.Semantic.Flow.Effects.Propagation as Effects;
 uses Compiler.Semantic.Flow.Returns as Flow;
+uses Compiler.Semantic.Fpasm.Variants as Variants;
 uses Compiler.Semantic.Fpasm.Verify as Kernel;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Rules as Rules;
@@ -71,6 +72,10 @@ begin
   for Id: int64 := 0 to State.Units.Length() - 1 do
     var Item: Model.UnitSemantics := State.Units[Id];
     Interfaces.Register(var State, var Item);
+    if Names.IsKernel(Item.Source.Document.Path) and (Item.Problems.Length() = 0) then
+      Variants.Group(State, var Item);
+    end if;
+
     State.Units[Id] := Item;
   end for;
 

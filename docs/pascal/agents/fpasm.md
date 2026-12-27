@@ -8,17 +8,18 @@ The compiler checks the complete unit and generates native code for x86-64 on Wi
 
 Start in an empty directory with the SDK on your `PATH`.
 Save this unit as `search.fpasm`.
-The loop passes the index to the next block. The test precedes the load, so empty input returns -1.
+The baseline calls a scalar helper. The AVX2 variant tests 32 bytes at a time and calls the same helper for the tail.
+Both versions check the remaining length before a load. An empty input returns -1.
 
 ```fpasm
 unit Search;
 
-// Return the first index of Value in Bytes. Return -1 if no byte matches.
-public function IndexOfByte(Bytes: array of uint8; Value: uint8): int64;
+// Search Bytes for Value from Start through the end.
+function Tail(Bytes: array of uint8; Value: uint8; Start: uint64): int64;
 begin
   block entry:
     %n: uint64 := span.len Bytes
-    jump test(0)
+    jump test(Start)
 
   block test(%i: uint64):
     %more: boolean := u64.ult %i, %n
@@ -39,6 +40,50 @@ begin
 
   block missing:
     return -1
+end function;
+
+// Return the first index of Value in Bytes. Return -1 if no byte matches.
+public function IndexOfByte(Bytes: array of uint8; Value: uint8): int64;
+begin
+  block entry:
+    %result: int64 := call Tail(Bytes, Value, 0)
+    return %result
+end function;
+
+@Target.Features('avx2')
+public function IndexOfByte(Bytes: array of uint8; Value: uint8): int64;
+begin
+  block entry:
+    %n: uint64 := span.len Bytes
+    %needle: v32u8 := v32u8.splat Value
+    jump test(0)
+
+  block test(%i: uint64):
+    %remaining: uint64 := u64.sub %n, %i
+    %full: boolean := u64.uge %remaining, 32
+    branch %full, read, last
+
+  block read:
+    %group: v32u8 := span.load<v32u8> Bytes, %i
+    %equal: v32u8 := v32u8.eq %group, %needle
+    %mask: uint32 := v32u8.movemask %equal
+    %hit: boolean := u32.ne %mask, 0
+    branch %hit, found, advance
+
+  block advance:
+    %next: uint64 := u64.add %i, 32
+    jump test(%next)
+
+  block found:
+    %lane: uint32 := u32.tzcnt %mask
+    %offset: uint64 := u64.zext_u32 %lane
+    %index: uint64 := u64.add %i, %offset
+    %result: int64 := i64.from_u64 %index
+    return %result
+
+  block last:
+    %tail: int64 := call Tail(Bytes, Value, %i)
+    return %tail
 end function;
 
 end unit;
@@ -73,6 +118,14 @@ begin
     panic('Byte search failed');
   end if;
 
+  var Long: array of uint8 := array.CreateFilled(65, cast 3 as uint8);
+  for At: int64 in [64, 32, 31] do
+    Long[At] := 7;
+    if Search.IndexOfByte(Long, 7) <> Portable(Long, 7) then
+      panic('Wrong lane or tail');
+    end if;
+  end for;
+
   Console.WriteLn($"first={Found} empty={Missing}");
 end;
 
@@ -93,13 +146,26 @@ fpas build --release example.fpas ./example.exe
 ./example.exe
 ```
 
-## Process 16 bytes at a time
+## Select a CPU variant
 
-Use `v16u8.splat` to broadcast the search byte.
-When 16 bytes remain, use `span.load<v16u8>` to load a group.
-Use `v16u8.eq` and `v16u8.movemask` to get one bit for each matching lane.
-For a nonzero mask, `u32.tzcnt` gives the first matching lane. Add that lane to the group index.
-Use the scalar loop for the last 0 to 15 bytes.
+Keep one unannotated baseline. Repeat its exact heading under `@Target.Features('avx2')`.
+The compiler checks both bodies and the caller sees one routine.
+Use `fpas doc Std.Bytes.Scan.UntilEither` to see the variants of the SDK search.
+
+Use one comma-separated list per body. The names are `avx2`, `fma`, `popcnt`, `bmi1` and `lzcnt`.
+Each larger set must contain all features of every smaller set.
+For example, you can add `'avx2,popcnt'` after `'avx2'`.
+The order of the declarations does not affect selection.
+Keep results, rounding, writes and errors identical.
+
+The runtime picks the most specific set that the CPU and operating system support.
+Set `FPAS_SIMD` to `sse2` or `scalar` before starting the executable to test the baseline.
+Leave it unset for automatic selection.
+
+Use `v16u8` for 16-byte groups on either target.
+Use `v32u8` only in a body that requires `avx2`.
+The lowest address gives bit 0 of the mask. For a nonzero mask, `u32.tzcnt` gives the first matching lane.
+Advance by the group width only after a full group. Check the remaining bytes with a smaller group or a scalar loop.
 
 ## Convert numbers
 

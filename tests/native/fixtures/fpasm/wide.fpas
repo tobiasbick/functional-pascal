@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Wide;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Kernels.Wide as Kernel;
+
+var Target: array of uint8 := [];
+
+type Guard = record
+  // Number of bytes which must survive an out-of-range write.
+  public Size: int64;
+
+  release procedure Check(Self: Guard);
+  begin
+    if Target <> array.CreateFilled(Self.Size, cast 42 as uint8) then
+      panic('A failed store changed the destination');
+    end if;
+
+    Console.WriteLn('intact');
+  end procedure;
+end record;
+
+function Sample(Index: int64): uint8;
+begin
+  return cast ((Index * 131 + Index div 32 + 17) mod 256) as uint8;
+end function;
+
+procedure CheckPressure(At: int64);
+begin
+  const Data: array of uint8 := array.Generate(At + 18 * 32 + 1, Sample);
+  var Actual: array of uint8 := Data;
+  const Mask: uint32 := Kernel.Fold(var Actual, cast At as uint64);
+  var Expected: array of uint8 := Data;
+  var Bits: uint32 := 0;
+  for I: int64 := 0 to 31 do
+    var Sum: int64 := 0;
+    for K: int64 := 0 to 17 do
+      Sum := Sum + cast Data[At + K * 32 + I] as int64;
+    end for;
+
+    Expected[At + I] := cast (Sum and 255) as uint8;
+    if Expected[At + I] >= 128 then
+      Bits := Bits or (cast 1 as uint32 shl cast I as uint32);
+    end if;
+  end for;
+
+  if (Mask <> Bits) or (Actual <> Expected) or (Data <> array.Generate(Data.Length(), Sample)) then
+    panic('Lost a packed byte, a mask bit or a retained array');
+  end if;
+end procedure;
+
+procedure CheckCycles();
+begin
+  const Input: array of uint8 := array.Generate(96, Sample);
+  for At: int64 := 0 to 31 do
+    for Last: boolean in [true, false] do
+      const Steps: int64 := At mod 8;
+      const X: uint8 := cast (255 - At) as uint8;
+      const Flags: uint8 := cast (At * 3) as uint8;
+      var Output: array of uint8 := array.CreateFilled(64, cast 42 as uint8);
+      var Expected: array of uint8 := Output;
+      const Group: int64 := (Steps + (if Last then
+        2
+      else
+        0
+      end if)) mod 3;
+      for Lane: int64 := 0 to 31 do
+        const Sum: int64 := (cast Input[Group * 32 + Lane] as int64) + (cast X as int64) + 17;
+        Expected[At + Lane] := (cast (Sum and 255) as uint8) or Flags;
+      end for;
+
+      Kernel.Cycle(Input, var Output, cast Steps as uint64, Last, cast At as uint64, X, Flags);
+      if Output <> Expected then
+        panic('A call or a cyclic transfer changed a live vector or an argument');
+      end if;
+    end for;
+  end for;
+end procedure;
+
+procedure Failure(Name: string);
+begin
+  const Size: int64 := if Name = 'short' then
+    16
+  elsif Name = 'load' then
+    31
+  elsif Name = 'huge' then
+    64
+  else
+    15
+  end if;
+  Target := array.CreateFilled(Size, cast 42 as uint8);
+  using const Check: Guard := Guard(Size := Size);
+  const Offset: uint64 := if Name = 'huge' then
+    $FFFFFFFFFFFFFFFF
+  else
+    0
+  end if;
+  Kernel.Checked(var Target, Offset);
+  panic('Unchecked vector access');
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() > 0 then
+    Failure(Args[0]);
+  else
+    for I: int64 := 0 to 31 do
+      CheckPressure(I);
+    end for;
+
+    CheckCycles();
+    Console.WriteLn('wide ok');
+  end if;
+end;
+
+end program;
+

@@ -11,6 +11,7 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Syntax.Nodes as Nodes;
 
 procedure Edge(
@@ -128,6 +129,16 @@ begin
     return;
   end if;
 
+  if ((Spec.Output = 'v32u8') or ('v32u8' in Spec.Inputs))
+    and not Cpu.Supports(Here.Graph.Features, Cpu.Avx2)
+  then
+    Model.Problem(
+      var Item, Model.NameRange(Step), Codes.KernelOperand,
+      'This instruction requires avx2 on this body.'
+    );
+    return;
+  end if;
+
   Operands.Destination(var Item, Step, Spec.Output);
   if Spec.Element <> '' then
     if Input < 0 then
@@ -172,12 +183,19 @@ end procedure;
 procedure Routine(
   var State: Model.WorkspaceSemantics;
   var Item: Model.UnitSemantics;
-  Entry: Model.Symbol
+  Entry: Model.Symbol;
+  Variant: Model.KernelVariant
 );
 begin
   const Callable: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
-  const Body: Nodes.Node := Model.NodeAt(Item, Model.NodeAt(Item, Entry.NodeId).LastChild);
-  const Graph: Dominance.Graph := Dominance.Analyze(var Item, Body, Callable.ParameterNames);
+  const Decl: Nodes.Node := Model.NodeAt(Item, Variant.NodeId);
+  const Body: Nodes.Node := Model.NodeAt(Item, Decl.LastChild);
+  const Graph: Dominance.Graph := Dominance.Analyze(
+    var Item,
+    Body,
+    Callable.ParameterNames,
+    Variant.Features
+  );
   if Item.Problems.Length() > 0 then
     return;
   end if;
@@ -187,6 +205,15 @@ begin
   for Param: int64 in Entry.Parameters do
     Here.Params[Model.SymbolAt(State, Param).Name] := Signatures.Parameter(State, Param);
   end for;
+
+  if Variant.NodeId <> Entry.NodeId then
+    Operands.Reference(var Item, Here, Variant.NodeId, Entry, false);
+    var ParamId: int64 := Model.NodeAt(Item, Decl.FirstChild).NextSibling;
+    for Param: int64 in Entry.Parameters do
+      Operands.Reference(var Item, Here, ParamId, Model.SymbolAt(State, Param), false);
+      ParamId := Model.NodeAt(Item, ParamId).NextSibling;
+    end for;
+  end if;
 
   for Block: int64 := 0 to Graph.Blocks.Length() - 1 do
     Here.Block := Block;
@@ -214,7 +241,21 @@ begin
     const Top: dict of string to int64 := Item.TopLevel;
     for Name: string in Top do
       const Entry: Model.Symbol := Model.SymbolAt(State, Top[Name]);
-      Routine(var State, var Item, Entry);
+      Routine(
+        var State,
+        var Item,
+        Entry,
+        Model.KernelVariant(NodeId := Entry.NodeId, Features := 0)
+      );
+      if (Name in Item.KernelVariants) and (Item.Problems.Length() = 0) then
+        for Variant: Model.KernelVariant in Item.KernelVariants[Name] do
+          Routine(var State, var Item, Entry, Variant);
+          if Item.Problems.Length() > 0 then
+            break;
+          end if;
+        end for;
+      end if;
+
       if Item.Problems.Length() > 0 then
         break;
       end if;

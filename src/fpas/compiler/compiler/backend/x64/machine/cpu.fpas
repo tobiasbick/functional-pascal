@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.Cpu;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Source.Target.Features as Flags;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+function Branch(State: Mem.Address; Condition: uint8): uint64;
+begin
+  Code.EmitBytes(State, [$0f, Condition]);
+  const Site: uint64 := Code.Here(State);
+  Code.Emit32(State, 0);
+  return Site;
+end function;
+
+procedure Join(State: Mem.Address; Site: uint64);
+begin
+  if not Code.HasFailed(State) then
+    Buffer.Put32(Code.Output(State), Site, Code.Here(State) - Site - 4);
+  end if;
+end procedure;
+
+// R8D accumulates optional bits. R9D holds the largest basic CPUID leaf.
+// Save RBX and both temporaries. RAX, RCX and RDX are reserved scratch registers.
+procedure Probe(State: Mem.Address);
+begin
+  Code.EmitBytes(State, [$53, $41, $50, $41, $51]); // push rbx, r8, r9
+  Code.EmitBytes(State, [$41, $b8, 2, 0, 0, 0]); // SSE2 is always available on x86-64.
+  Code.EmitBytes(State, [$31, $c0, $0f, $a2, $41, $89, $c1]); // cpuid(0)
+  Code.EmitBytes(State, [$b8, 1, 0, 0, 0, $0f, $a2]); // cpuid(1)
+  Code.EmitBytes(State, [$0f, $ba, $e1, 23, $73, 4, $41, $83, $c8, cast Flags.Popcnt as uint8]);
+
+  // Require XSAVE, OSXSAVE and AVX before XGETBV. Keep leaf 1 ECX for FMA.
+  Code.EmitBytes(State, [$89, $c8, $25, 0, 0, 0, $1c, $3d, 0, 0, 0, $1c]);
+  const NoAvx: uint64 := Branch(State, $85);
+  Code.EmitBytes(State, [$51, $31, $c9, $0f, $01, $d0, $59, $83, $e0, 6, $83, $f8, 6]);
+  const NoYmm: uint64 := Branch(State, $85);
+  Code.EmitBytes(State, [$0f, $ba, $e1, 12, $73, 4, $41, $83, $c8, cast Flags.Fma as uint8]);
+  // The AVX2 bit is provisional until leaf 7 confirms it.
+  Code.EmitBytes(State, [$41, $83, $c8, cast Flags.Avx2 as uint8]);
+
+  Join(State, NoAvx);
+  Join(State, NoYmm);
+  Code.EmitBytes(State, [$41, $83, $f9, 7]); // cmp r9d,7
+  const NoLeaf7: uint64 := Branch(State, $82);
+  Code.EmitBytes(State, [$b8, 7, 0, 0, 0, $31, $c9, $0f, $a2]);
+  Code.EmitBytes(State, [$f6, $c3, 8, $74, 4, $41, $83, $c8, cast Flags.Bmi1 as uint8]);
+  Code.EmitBytes(State, [$f6, $c3, $20, $75, 4]); // AVX2
+  Join(State, NoLeaf7);
+  Code.EmitBytes(State, [$41, $83, $e0, cast (cast $ff as uint64 xor Flags.Avx2) as uint8]);
+
+  // Check extended CPUID support before reading the LZCNT bit.
+  Code.EmitBytes(State, [$b8, 0, 0, 0, $80, $0f, $a2, $3d, 1, 0, 0, $80]);
+  const NoExtended: uint64 := Branch(State, $82);
+  Code.EmitBytes(State, [$b8, 1, 0, 0, $80, $0f, $a2]);
+  Code.EmitBytes(State, [$f6, $c1, $20, $74, 4, $41, $83, $c8, cast Flags.Lzcnt as uint8]);
+  Join(State, NoExtended);
+  Code.EmitBytes(State, [$44, $89, $c0, $41, $59, $41, $58, $5b]); // eax = r8d, restore
+  X.Address(State, X.Rcx, Code.TargetExecutionCells, 0);
+  X.IndirectOp(State, $89, X.Rax, X.Rcx, Layout.TaskStateSimd);
+end procedure;
+
+// Emit a load of the process SIMD word into RAX. The first test probes on zero.
+// Forced scalar and SSE2 modes are nonzero and contain no optional feature bits.
+public procedure Load(State: Mem.Address; First: boolean);
+requires State <> Mem.NullAddress;
+begin
+  X.Address(State, X.Rax, Code.TargetExecutionCells, 0);
+  X.IndirectOp(State, $8b, X.Rax, X.Rax, Layout.TaskStateSimd);
+  if First then
+    Code.EmitBytes(State, [$85, $c0]);
+    const Ready: uint64 := Branch(State, $85);
+    Probe(State);
+    Join(State, Ready);
+  end if;
+end procedure;
+
+// Emit a test of Required in State. First selects lazy initialization.
+// Return the near branch opcode for a successful test.
+public function Test(State: Mem.Address; Required: uint64; First: boolean): uint64;
+requires (Required <> 0) and Flags.Supports(Flags.All, Required);
+begin
+  Load(State, First);
+  const Mask: uint8 := cast Required as uint8;
+  if (Required and (Required - 1)) = 0 then
+    Code.EmitBytes(State, [$a8, Mask]); // test al,mask
+    return $85;
+  end if;
+
+  Code.EmitBytes(State, [$24, Mask, $3c, Mask]); // and al,mask then cmp al,mask
+  return $84;
+end function;
+
+end unit;
+

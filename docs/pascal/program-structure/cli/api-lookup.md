@@ -111,6 +111,11 @@ the command arguments.
 | `hint` | Next step for a failed lookup |
 | `document` | Present on successful guide lookups. Contains `format` (`markdown`) and `content` (the complete text) |
 
+For a routine with [CPU variants](../compiler/fpasm.md#cpu-variants), `doc` shows one declaration and a `CPU variants` line.
+The JSON declaration includes `variants` in order of increasing requirements.
+For example, `fpas doc Std.Bytes.Scan.UntilEither --json` reports `["baseline","avx2"]`.
+The list describes the unit on every host. It does not report the active CPU.
+
 The lookup reads the SDK from any working directory.
 The exit status is `0` for `ok`, `2` for `invalid`, and `1` for other lookup results.
 Invalid command options exit with status `2` and use the shared

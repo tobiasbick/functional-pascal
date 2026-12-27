@@ -17,9 +17,10 @@ begin
   return case Code of
     when Codes.KernelSignature: Describe(
       'Invalid FPASM unit or signature',
-      'The unit or routine uses a declaration outside the FPASM boundary.',
+      'A declaration, signature or CPU feature set violates the FPASM rules.',
       'A function accepts a string or returns an array.',
-      'Use scalar results and scalar or flat array parameters. See fpas doc fpasm.'
+      'Use scalar results and scalar or flat array parameters. For CPU variants, keep one baseline, ' +
+      'identical headings and a strict chain of feature sets. See fpas doc fpasm.'
     );
     when Codes.KernelFlow: Describe(
       'Invalid FPASM control flow',
@@ -31,7 +32,8 @@ begin
       'Invalid FPASM instruction or operand',
       'The operation, argument list, literal or register type does not match the instruction.',
       'The instruction u8.add has the literal operand 256.',
-      'Check the operation, type, range and operand order. Use an explicit conversion when required.'
+      'Check the operation, type, range and operand order. Use an explicit conversion when required. ' +
+      'Use v32u8 only in a body with avx2 in its Target.Features list.'
     );
     when Codes.KernelAccess: Describe(
       'Invalid FPASM span access',

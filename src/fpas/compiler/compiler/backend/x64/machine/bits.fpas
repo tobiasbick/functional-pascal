@@ -8,6 +8,7 @@ uses Compiler.Backend.X64.Encoding as X;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Word as Word;
 uses Runtime.Memory as Mem;
@@ -153,8 +154,39 @@ begin
   end if;
 end procedure;
 
-// Emit verified word instruction Step in F. Return false for an unknown operation.
-public function Emit(F: Frame.Layout; Step: Machine.Instruction): boolean;
+// Use a native count only where the matching CPU feature dominates the operation.
+procedure CountBits(State: Mem.Address; Operation: uint64; Width: uint64; Features: uint64);
+begin
+  if Operation = Word.CountOnes then
+    if Cpu.Supports(Features, Cpu.Popcnt) then
+      Code.EmitBytes(State, [$f3, $48, $0f, $b8, $c0]);
+    else
+      Population(State);
+    end if;
+  elsif (Operation = Word.LeadingZeros) and Cpu.Supports(Features, Cpu.Lzcnt) then
+    Code.EmitBytes(State, [$f3, $48, $0f, $bd, $c0]);
+    if Width < 64 then
+      Code.EmitBytes(State, [$83, $e8, cast (64 - Width) as uint8]);
+    end if;
+  elsif (Operation = Word.TrailingZeros) and Cpu.Supports(Features, Cpu.Bmi1) then
+    if Width < 32 then
+      // Set a sentinel so a zero input returns the narrow width.
+      Code.EmitBytes(State, [$0f, $ba, $e8, cast Width as uint8]);
+    end if;
+
+    if Width = 64 then
+      Code.EmitBytes(State, [$f3, $48, $0f, $bc, $c0]);
+    else
+      Code.EmitBytes(State, [$f3, $0f, $bc, $c0]);
+    end if;
+  else
+    Scan(State, Operation, Width);
+  end if;
+end procedure;
+
+// Emit verified word instruction Step in F with the guaranteed CPU Features.
+// Return false for an unknown operation.
+public function Emit(F: Frame.Layout; Step: Machine.Instruction; Features: uint64): boolean;
 requires Step.Inputs.Length() >= 1;
 begin
   const TypeId: uint64 := Step.InputStorage;
@@ -192,10 +224,8 @@ begin
       end if;
 
       SwapBytes(F.State, Width);
-    when Word.LeadingZeros, Word.TrailingZeros, Word.BitLength:
-      Scan(F.State, Step.Aux0, Width);
-    when Word.CountOnes:
-      Population(F.State);
+    when Word.LeadingZeros, Word.TrailingZeros, Word.BitLength, Word.CountOnes:
+      CountBits(F.State, Step.Aux0, Width, Features);
     else
       return false;
   end case;

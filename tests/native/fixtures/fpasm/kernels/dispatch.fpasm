@@ -1,0 +1,114 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Dispatch;
+
+// Instrument selection only in this test. Each body reports its rank in the chain.
+@Target.Features('fma,avx2')
+function Level(): uint64;
+begin
+  block entry:
+    return 2
+end function;
+
+function Level(): uint64;
+begin
+  block entry:
+    return 0
+end function;
+
+@Target.Features('avx2,fma,popcnt,bmi1,lzcnt')
+function Level(): uint64;
+begin
+  block entry:
+    return 3
+end function;
+
+@Target.Features('avx2')
+function Level(): uint64;
+begin
+  block entry:
+    return 1
+end function;
+
+// Test a private dispatch with live scalar arguments on both sides of the call.
+public function Identify(A: uint64; B: uint64; C: uint64; D: uint64; E: uint64; F: uint64): uint64;
+begin
+  block entry:
+    %rank: uint64 := call Level()
+    %ab: uint64 := u64.add A, B
+    %cd: uint64 := u64.add C, D
+    %ef: uint64 := u64.add E, F
+    %left: uint64 := u64.add %ab, %cd
+    %right: uint64 := u64.add %ef, %rank
+    %sum: uint64 := u64.add %left, %right
+    return %sum
+end function;
+
+// Return the total of population and leading and trailing zero counts of A, B, C and D.
+@Target.Features('popcnt,bmi1,lzcnt')
+public function Counts(A: uint8; B: uint16; C: uint32; D: uint64): uint64;
+begin
+  block entry:
+    %p8: uint8 := u8.popcnt A
+    %l8: uint8 := u8.lzcnt A
+    %t8: uint8 := u8.tzcnt A
+    %pl8: uint8 := u8.add %p8, %l8
+    %total8: uint8 := u8.add %pl8, %t8
+    %wide8: uint64 := u64.zext_u8 %total8
+    %p16: uint16 := u16.popcnt B
+    %l16: uint16 := u16.lzcnt B
+    %t16: uint16 := u16.tzcnt B
+    %pl16: uint16 := u16.add %p16, %l16
+    %total16: uint16 := u16.add %pl16, %t16
+    %wide16: uint64 := u64.zext_u16 %total16
+    %p32: uint32 := u32.popcnt C
+    %l32: uint32 := u32.lzcnt C
+    %t32: uint32 := u32.tzcnt C
+    %pl32: uint32 := u32.add %p32, %l32
+    %total32: uint32 := u32.add %pl32, %t32
+    %wide32: uint64 := u64.zext_u32 %total32
+    %p64: uint64 := u64.popcnt D
+    %l64: uint64 := u64.lzcnt D
+    %t64: uint64 := u64.tzcnt D
+    %pl64: uint64 := u64.add %p64, %l64
+    %total64: uint64 := u64.add %pl64, %t64
+    %low: uint64 := u64.add %wide8, %wide16
+    %high: uint64 := u64.add %wide32, %total64
+    %sum: uint64 := u64.add %low, %high
+    return %sum
+end function;
+
+public function Counts(A: uint8; B: uint16; C: uint32; D: uint64): uint64;
+begin
+  block entry:
+    %p8: uint8 := u8.popcnt A
+    %l8: uint8 := u8.lzcnt A
+    %t8: uint8 := u8.tzcnt A
+    %pl8: uint8 := u8.add %p8, %l8
+    %total8: uint8 := u8.add %pl8, %t8
+    %wide8: uint64 := u64.zext_u8 %total8
+    %p16: uint16 := u16.popcnt B
+    %l16: uint16 := u16.lzcnt B
+    %t16: uint16 := u16.tzcnt B
+    %pl16: uint16 := u16.add %p16, %l16
+    %total16: uint16 := u16.add %pl16, %t16
+    %wide16: uint64 := u64.zext_u16 %total16
+    %p32: uint32 := u32.popcnt C
+    %l32: uint32 := u32.lzcnt C
+    %t32: uint32 := u32.tzcnt C
+    %pl32: uint32 := u32.add %p32, %l32
+    %total32: uint32 := u32.add %pl32, %t32
+    %wide32: uint64 := u64.zext_u32 %total32
+    %p64: uint64 := u64.popcnt D
+    %l64: uint64 := u64.lzcnt D
+    %t64: uint64 := u64.tzcnt D
+    %pl64: uint64 := u64.add %p64, %l64
+    %total64: uint64 := u64.add %pl64, %t64
+    %low: uint64 := u64.add %wide8, %wide16
+    %high: uint64 := u64.add %wide32, %total64
+    %sum: uint64 := u64.add %low, %high
+    return %sum
+end function;
+
+end unit;
+

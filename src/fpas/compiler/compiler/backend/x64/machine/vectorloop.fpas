@@ -11,6 +11,9 @@ uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.Cpu as Cpu;
+uses Compiler.Backend.X64.Vex as Vex;
+uses Compiler.Source.Target.Features as Flags;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
@@ -977,37 +980,11 @@ begin
   Code.Emit32(State, Offset);
 end procedure;
 
-procedure EmitVex(
-  State: Mem.Address;
-  Map: uint64;
-  BaseHigh: boolean;
-  Vvvv: int64;
-  L256: boolean;
-  Pp: uint64;
-  Opcode: uint8
-);
-begin
-  const B1: uint8 := cast (cast $c0 as uint64 or (if BaseHigh then
-    cast 0 as uint64
-  else
-    cast $20 as uint64
-  end if) or (Map and cast 31 as uint64)) as uint8;
-  const V: uint64 := (not cast Vvvv as uint64) and cast 15 as uint64;
-  const B2: uint8 := cast ((V shl cast 3 as uint64)
-    or (if L256 then
-    cast 4 as uint64
-  else
-    cast 0 as uint64
-  end if)
-    or (Pp and cast 3 as uint64)) as uint8;
-  Code.EmitBytes(State, [$c4, B1, B2, Opcode]);
-end procedure;
-
 procedure EmitVecSpillStore(State: Mem.Address; Avx: boolean; Reg: int64; SlotOffset: uint64);
 begin
   if Avx then
     // vmovdqu [rsp + disp32], ymm_reg
-    EmitVex(State, 1, false, 0, true, 2, $7f);
+    Vex.Prefix(State, 1, false, false, 0, true, 2, $7f);
   else
     // movdqu [rsp + disp32], xmm_reg
     Code.EmitBytes(State, [$f3, $0f, $7f]);
@@ -1021,7 +998,7 @@ procedure EmitVecSpillLoad(State: Mem.Address; Avx: boolean; Reg: int64; SlotOff
 begin
   if Avx then
     // vmovdqu ymm_reg, [rsp + disp32]
-    EmitVex(State, 1, false, 0, true, 2, $6f);
+    Vex.Prefix(State, 1, false, false, 0, true, 2, $6f);
   else
     // movdqu xmm_reg, [rsp + disp32]
     Code.EmitBytes(State, [$f3, $0f, $6f]);
@@ -1039,14 +1016,14 @@ begin
       // vmovq xmm_reg, rax (VEX.128.66.0F.W1 6E /r)
       Code.EmitBytes(State, [$c4, $e1, $f9, $6e, cast ($c0 or (Reg shl 3)) as uint8]);
       // vbroadcastsd ymm_reg, xmm_reg (VEX.256.66.0F38.W0 19 /r)
-      EmitVex(State, 2, false, 0, true, 1, $19);
+      Vex.Prefix(State, 2, false, false, 0, true, 1, $19);
       Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
     else
       // vmovd xmm_reg, eax (VEX.128.66.0F.W0 6E /r)
-      EmitVex(State, 1, false, 0, false, 1, $6e);
+      Vex.Prefix(State, 1, false, false, 0, false, 1, $6e);
       Code.Emit(State, cast ($c0 or (Reg shl 3)) as uint64);
       // vbroadcastss ymm_reg, xmm_reg (VEX.256.66.0F38.W0 18 /r)
-      EmitVex(State, 2, false, 0, true, 1, $18);
+      Vex.Prefix(State, 2, false, false, 0, true, 1, $18);
       Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
     end if;
   else
@@ -1083,9 +1060,9 @@ begin
   if IsF64 and (SrcWidth = cast 4 as uint64) then
     if Avx then
       // vmovups xmm_reg, [base + rax*4]; vcvtps2pd ymm_reg, xmm_reg
-      EmitVex(State, 1, BaseHigh, 0, false, 0, $10);
+      Vex.Prefix(State, 1, false, BaseHigh, 0, false, 0, $10);
       Code.EmitBytes(State, [ModRm, Sib]);
-      EmitVex(State, 1, false, 0, true, 0, $5a);
+      Vex.Prefix(State, 1, false, false, 0, true, 0, $5a);
       Code.Emit(State, cast ($c0 or (Reg shl 3) or Reg) as uint64);
     else
       // movq xmm_reg, [base + rax*4]; cvtps2pd xmm_reg, xmm_reg
@@ -1102,8 +1079,8 @@ begin
   end if;
 
   if Avx then
-    EmitVex(
-      State, 1, BaseHigh, 0, true, if IsF64 then
+    Vex.Prefix(
+      State, 1, false, BaseHigh, 0, true, if IsF64 then
         cast 1 as uint64
       else
         cast 0 as uint64
@@ -1140,8 +1117,8 @@ begin
   const Sib: uint8 := cast (ScaleBits or (BaseReg and cast 7 as uint64)) as uint8;
   const BaseHigh: boolean := BaseReg >= cast 8 as uint64;
   if Avx then
-    EmitVex(
-      State, 1, BaseHigh, 0, true, if IsF64 then
+    Vex.Prefix(
+      State, 1, false, BaseHigh, 0, true, if IsF64 then
         cast 1 as uint64
       else
         cast 0 as uint64
@@ -1169,7 +1146,7 @@ begin
 
   if Avx then
     // vmovapd ymm_dst, ymm_src
-    EmitVex(State, 1, false, 0, true, 1, $28);
+    Vex.Prefix(State, 1, false, false, 0, true, 1, $28);
     Code.Emit(State, cast ($c0 or (Dst shl 3) or Src) as uint64);
   else
     // movapd xmm_dst, xmm_src
@@ -1188,8 +1165,8 @@ procedure EmitVecBinary(
 );
 begin
   if Avx then
-    EmitVex(
-      State, 1, false, Left, true, if IsF64 then
+    Vex.Prefix(
+      State, 1, false, false, Left, true, if IsF64 then
         cast 1 as uint64
       else
         cast 0 as uint64
@@ -1207,40 +1184,6 @@ begin
 
     Code.EmitBytes(State, [$0f, OpByte, cast ($c0 or (Dst shl 3) or Right) as uint8]);
   end if;
-end procedure;
-
-// Emit the runtime CPUID + XGETBV probe. Input: none. Output in RAX: 2 = SSE2, 3 = AVX2.
-procedure EmitCpuProbe(State: Mem.Address);
-begin
-  // push rbx
-  Code.Emit(State, cast $53 as uint64);
-  // mov eax, 1; cpuid
-  Code.EmitBytes(State, [$b8, $01, $00, $00, $00, $0f, $a2]);
-  // and ecx, 0x18000000 (OSXSAVE | AVX); cmp ecx, 0x18000000; jne sse2
-  Code.EmitBytes(
-    State,
-    [$81, $e1, $00, $00, $00, $18, $81, $f9, $00, $00, $00, $18, $0f, $85]
-  );
-  const NoAvx: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  // xor ecx, ecx; xgetbv; and eax, 6; cmp eax, 6; jne sse2
-  Code.EmitBytes(State, [$31, $c9, $0f, $01, $d0, $83, $e0, $06, $83, $f8, $06, $0f, $85]);
-  const NoOsState: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  // mov eax, 7; xor ecx, ecx; cpuid; test ebx, 0x20 (AVX2); jz sse2
-  Code.EmitBytes(State, [$b8, $07, $00, $00, $00, $31, $c9, $0f, $a2, $f6, $c3, $20, $0f, $84]);
-  const NoAvx2: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  // mov eax, 3 (AVX2); jmp done
-  Code.EmitBytes(State, [$b8, $03, $00, $00, $00, $eb, $05]);
-  const SseSite: uint64 := Code.Here(State);
-  // mov eax, 2 (SSE2)
-  Code.EmitBytes(State, [$b8, $02, $00, $00, $00]);
-  // pop rbx
-  Code.Emit(State, cast $5b as uint64);
-  Patch32(State, NoAvx, SseSite);
-  Patch32(State, NoOsState, SseSite);
-  Patch32(State, NoAvx2, SseSite);
 end procedure;
 
 procedure EmitVectorKernel(
@@ -1393,16 +1336,16 @@ begin
     // Check exponent bits == all ones in any lane before writing Dst.
     if Avx then
       EmitVecBinary(State, true, IsF64, $54, 4, ResReg, 5);
-      EmitVex(
-        State, 1, false, 4, true, if IsF64 then
+      Vex.Prefix(
+        State, 1, false, false, 4, true, if IsF64 then
           cast 1 as uint64
         else
           cast 0 as uint64
         end if, $c2
       );
       Code.EmitBytes(State, [cast ($c0 or (4 shl 3) or 5) as uint8, $00]);
-      EmitVex(
-        State, 1, false, 0, true, if IsF64 then
+      Vex.Prefix(
+        State, 1, false, false, 0, true, if IsF64 then
           cast 1 as uint64
         else
           cast 0 as uint64
@@ -1439,7 +1382,7 @@ begin
 
   if Avx then
     // vzeroupper before returning to SSE2/scalar code.
-    Code.EmitBytes(State, [$c5, $f8, $77]);
+    Vex.ClearUpper(State);
   end if;
 
   Code.Emit(State, cast $e9 as uint64);
@@ -1465,9 +1408,8 @@ begin
   end if;
   const MinAvxLanes: uint64 := MinSseLanes * cast 2 as uint64;
 
-  // Fast scalar bypass before allocating scratch space: load TaskStateSimd.
-  Encoding.Address(State, Encoding.Rax, Code.TargetExecutionCells, cast 0 as uint64);
-  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Rax, Layout.TaskStateSimd);
+  // Bypass the loop before reserving scratch space when scalar mode is forced.
+  Cpu.Load(State, true);
   Code.EmitBytes(State, [$48, $83, $f8, $01, $0f, $84]);
   const ScalarBypass: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
@@ -1475,14 +1417,6 @@ begin
   EmitSubRsp(State, ScratchBytes);
   var BailFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
 
-  // Lazy CPUID + XGETBV probe when TaskStateSimd == 0.
-  Code.EmitBytes(State, [$48, $85, $c0, $0f, $85]);
-  const HaveSimd: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  EmitCpuProbe(State);
-  Encoding.Address(State, Encoding.Rcx, Code.TargetExecutionCells, cast 0 as uint64);
-  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, Encoding.Rcx, Layout.TaskStateSimd);
-  Patch32(State, HaveSimd, Code.Here(State));
   EmitStackStore64(State, Encoding.Rax, SlotSimdMode);
 
   // Verify default MXCSR rounding/FTZ/DAZ when foreign code can alter MXCSR.
@@ -1607,9 +1541,9 @@ begin
 
   var ExitFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
 
-  // Select AVX2 when SimdMode == 3 and Count >= MinAvxLanes.
+  // Require the AVX2 bit, including OS support for YMM state, and a full group.
   EmitStackLoad64(State, Encoding.Rax, SlotSimdMode);
-  Code.EmitBytes(State, [$48, $83, $f8, $03, $0f, $85]);
+  Code.EmitBytes(State, [$a8, cast Flags.Avx2 as uint8, $0f, $84]);
   const NotAvxMode: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
   EmitStackLoad64(State, Encoding.Rcx, SlotCount);

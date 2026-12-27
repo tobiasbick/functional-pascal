@@ -218,6 +218,7 @@ begin
   const Compiler: string := Fixture.Install(Work.Directory);
   const Project: string := Folder(Work.Directory, 'search');
   const Guide: string := Fixture.Run(Compiler, Project, ['doc', 'fpasm'], 0);
+  Harness.ExpectText(Guide, ['@Target.Features(''avx2'')', 'v32u8.movemask', 'FPAS_SIMD']);
   Harness.ExpectText(Guide, ['f64.cast_i32', 'f32.cast_f64', 'u64.cast_f32', 'FP5101']);
   Save(Project, Guide, 'search.fpasm', 'fpasm');
   Save(Project, Guide, 'example.fpas', 'pascal run');
@@ -225,7 +226,9 @@ begin
   discard Fixture.Run(Compiler, Project, ['check', 'example.fpas'], 0);
   discard Fixture.Run(Compiler, Project, ['build', '--release', 'example.fpas', 'example.exe'], 0);
   Harness.Run(Project, 'example.exe', [], 0, Fixture.Example(Guide, 'text stdout'), []);
-  for Code: string in ['FP3201', 'FP3202', 'FP3203', 'FP3204'] do
+  Assert.ContainsText('one baseline', Fixture.Run(Compiler, Project, ['doc', 'FP3201'], 0));
+  Assert.ContainsText('avx2', Fixture.Run(Compiler, Project, ['doc', 'FP3203'], 0));
+  for Code: string in ['FP3202', 'FP3204'] do
     Assert.ContainsText('## How to fix it', Fixture.Run(Compiler, Project, ['doc', Code], 0));
   end for;
 end procedure;

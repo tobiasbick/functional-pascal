@@ -32,8 +32,14 @@ end program;
 1 2 4
 ```
 
-The [x86-64 kernel](../../../../src/fpas/std/bytes/scan.fpasm) tests 16 bytes at a time.
-It combines the two comparison masks and selects the lowest set bit.
+The [x86-64 kernel](../../../../src/fpas/std/bytes/scan.fpasm) tests 32 bytes at a time with AVX2 and 16 bytes with SSE2.
+The [CPU check](../../program-structure/compiler/fpasm.md#cpu-variants) selects the implementation at run time.
+The kernel compares the two search bytes once before the loop.
+For equal bytes it makes one comparison per group or scalar byte.
+For different bytes it combines two comparison vectors.
+The lowest set bit in the mask gives the first matching lane.
+The scalar tail tests the second byte only if the first test fails.
+If 16 to 31 bytes remain after the AVX2 loop, the kernel checks one 16-byte group.
 The last group of 0 to 15 bytes uses scalar reads.
-The [portable implementation](../../../../src/fpas/std/bytes/scan/portable.fpas) provides the same result with a byte loop.
+The [portable implementation](../../../../src/fpas/std/bytes/scan/portable.fpas) reads each byte once and compares that value with both search bytes.
 See [FPASM](../../program-structure/compiler/fpasm.md), [line input](../io/streams.md) and the [benchmark results](../../program-structure/compiler/fpasm-benchmarks.md).

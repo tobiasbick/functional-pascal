@@ -19,6 +19,7 @@ binding by `--symbol` (with optional `--file`), by `--file`, `--line`, and
 at one. The command returns one JSON object and leaves the source files
 untouched.
 
+A rename of an [FPASM routine](../compiler/fpasm.md#cpu-variants) updates the baseline, every variant heading and the calls together.
 The compiler checks the context before and after the proposed edits in memory.
 It compares the resolved references across both checks and verifies that the
 original inputs still match the files on disk. A successful result contains

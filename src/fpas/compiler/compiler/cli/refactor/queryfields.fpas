@@ -103,7 +103,7 @@ public function DefinitionFields(World: Model.WorkspaceSemantics; Hit: Symbols.M
 begin
   return ',"range":' + Output.RangeJson(Hit.Site) + ',"definition":' + Output.RangeJson(
     Locations.Declaration(World, Hit.Symbol)
-  );
+  ) + Output.VariantFields(World, Model.SymbolAt(World, Hit.Symbol));
 end function;
 
 end unit;

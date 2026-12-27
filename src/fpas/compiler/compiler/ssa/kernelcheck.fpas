@@ -2,6 +2,7 @@
 
 unit Compiler.Ssa.KernelCheck;
 
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 
@@ -27,7 +28,7 @@ end function;
 
 function Vector(G: Ssa.Graph; Id: int64): boolean;
 begin
-  return (G.ValueRoles[Id] = Op.RoleVector) and (G.ValueTypes[Id] = Op.TypeUInt64)
+  return Op.IsVector(G.ValueRoles[Id]) and (G.ValueTypes[Id] = Op.TypeUInt64)
     and not G.ValueTraced[Id];
 end function;
 
@@ -43,6 +44,9 @@ begin
   const A: array of int64 := Step.Inputs;
   const N: int64 := A.Length();
   case Step.Kind of
+    when Op.FeatureTest:
+      return (N = 0) and (Step.Aux1 <= 1) and (Step.Aux0 <> 0) and Cpu.Supports(Cpu.All, Step.Aux0)
+        and Value(G, D, Op.TypeBoolean);
     when Op.KernelConvert:
       return (N = 1) and Plain(G, D) and Plain(G, A[0])
         and Op.IsMachineNumber(G.ValueTypes[D]) and Op.IsMachineNumber(G.ValueTypes[A[0]]);
@@ -112,7 +116,8 @@ begin
       return (N = 1) and Value(G, A[0], Op.TypeUInt8) and Vector(G, D);
     when Op.ByteBinary:
       return (N = 2) and (Step.Aux0 in [Op.Compare, Op.BitOr, Op.Add])
-        and Vector(G, A[0]) and Vector(G, A[1]) and Vector(G, D);
+        and Vector(G, A[0]) and Vector(G, A[1]) and Vector(G, D)
+        and (G.ValueRoles[A[0]] = G.ValueRoles[D]) and (G.ValueRoles[A[1]] = G.ValueRoles[D]);
     when Op.ByteMask:
       return (N = 1) and Vector(G, A[0]) and Value(G, D, Op.TypeUInt32);
     else

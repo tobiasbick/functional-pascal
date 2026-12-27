@@ -29,6 +29,84 @@ begin
     return %result
 end function;
 
+// Process Count bytes for None or Up. Count is a positive multiple of 32.
+procedure Groups(
+  Plain: array of uint8;
+  var Rows: array of uint8;
+  Source: uint64;
+  Target: uint64;
+  Previous: uint64;
+  Count: uint64;
+  Copy: boolean
+);
+begin
+  block entry:
+    branch Copy, copyGroup(0), addGroup(0)
+
+  block copyGroup(%c: uint64):
+    %from: uint64 := u64.add Source, %c
+    %plain: v16u8 := span.load<v16u8> Plain, %from
+    %to: uint64 := u64.add Target, %c
+    span.store<v16u8> Rows, %to, %plain
+    %nextCopy: uint64 := u64.add %c, 16
+    %copyMore: boolean := u64.ult %nextCopy, Count
+    branch %copyMore, copyGroup(%nextCopy), done
+
+  block addGroup(%i: uint64):
+    %input: uint64 := u64.add Source, %i
+    %bytes: v16u8 := span.load<v16u8> Plain, %input
+    %aboveAt: uint64 := u64.add Previous, %i
+    %upper: v16u8 := span.load<v16u8> Rows, %aboveAt
+    %sum: v16u8 := v16u8.add %bytes, %upper
+    %output: uint64 := u64.add Target, %i
+    span.store<v16u8> Rows, %output, %sum
+    %next: uint64 := u64.add %i, 16
+    %more: boolean := u64.ult %next, Count
+    branch %more, addGroup(%next), done
+
+  block done:
+    return
+end procedure;
+
+@Target.Features('avx2')
+procedure Groups(
+  Plain: array of uint8;
+  var Rows: array of uint8;
+  Source: uint64;
+  Target: uint64;
+  Previous: uint64;
+  Count: uint64;
+  Copy: boolean
+);
+begin
+  block entry:
+    branch Copy, copyGroup(0), addGroup(0)
+
+  block copyGroup(%c: uint64):
+    %from: uint64 := u64.add Source, %c
+    %plain: v32u8 := span.load<v32u8> Plain, %from
+    %to: uint64 := u64.add Target, %c
+    span.store<v32u8> Rows, %to, %plain
+    %nextCopy: uint64 := u64.add %c, 32
+    %copyMore: boolean := u64.ult %nextCopy, Count
+    branch %copyMore, copyGroup(%nextCopy), done
+
+  block addGroup(%i: uint64):
+    %input: uint64 := u64.add Source, %i
+    %bytes: v32u8 := span.load<v32u8> Plain, %input
+    %aboveAt: uint64 := u64.add Previous, %i
+    %upper: v32u8 := span.load<v32u8> Rows, %aboveAt
+    %sum: v32u8 := v32u8.add %bytes, %upper
+    %output: uint64 := u64.add Target, %i
+    span.store<v32u8> Rows, %output, %sum
+    %next: uint64 := u64.add %i, 32
+    %more: boolean := u64.ult %next, Count
+    branch %more, addGroup(%next), done
+
+  block done:
+    return
+end procedure;
+
 // Reconstruct Size bytes from Plain at At in Rows at Base with Filter.
 // Prior starts the previous row. Each row has Step leading zeros for left predictors.
 public procedure Reconstruct(
@@ -53,7 +131,18 @@ begin
     %sub: boolean := u8.eq Filter, 1
     %avg: boolean := u8.eq Filter, 3
     %parallel: boolean := select<boolean> %copy, true, %up
-    branch %parallel, groups(0), scalar(0)
+    branch %parallel, choose, scalar(0)
+
+    // Keep short rows and the final 0 to 31 bytes in the local loop.
+  block choose:
+    %large: boolean := u64.uge %n, 256
+    branch %large, bulk, groups(0)
+
+  block bulk:
+    %tail: uint64 := u64.and %n, 31
+    %count: uint64 := u64.sub %n, %tail
+    call Groups(Plain, var Rows, %src, %dst, %prev, %count, %copy)
+    jump groups(%count)
 
   block groups(%i: uint64):
     %remaining: uint64 := u64.sub %n, %i

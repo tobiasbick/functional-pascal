@@ -99,7 +99,7 @@ begin
         Op.RunGraph, Op.CleanupPush, Op.CleanupPop, Op.DropOwner,
         Op.MoveOwned, Op.AppendOwned, Op.MakeOwnedObject, Op.RuntimeStack,
         Op.CallC, Op.CallCPointer, Op.RuntimeService,
-        Op.SpanLoad, Op.SpanStore, Op.CheckFinite, Op.KernelConvert
+        Op.SpanLoad, Op.SpanStore, Op.CheckFinite, Op.KernelConvert, Op.FeatureTest
       ]
         or ((Step.Kind = Op.RuntimeImage) and not (Step.Aux0 in SharedImages))
       then

@@ -1,0 +1,111 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Vex;
+
+uses Compiler.Backend.Code as Code;
+uses Runtime.Memory as Mem;
+
+// Emit a W0 instruction into State. Map selects the opcode map, RegHigh and BaseHigh
+// extend the ModR/M fields, Vvvv names the first source or zero, Wide sets L,
+// and Pp encodes the mandatory prefix for Opcode. The caller emits ModR/M.
+public procedure Prefix(
+  State: Mem.Address;
+  Map: uint64;
+  RegHigh: boolean;
+  BaseHigh: boolean;
+  Vvvv: int64;
+  Wide: boolean;
+  Pp: uint64;
+  Opcode: uint8
+);
+requires (Map >= 1) and (Map <= 3) and (Vvvv >= 0) and (Vvvv < 16) and (Pp < 4);
+begin
+  const R: uint64 := if RegHigh then
+    0
+  else
+    $80
+  end if;
+  const B: uint64 := if BaseHigh then
+    0
+  else
+    $20
+  end if;
+  const L: uint64 := if Wide then
+    4
+  else
+    0
+  end if;
+  const Last: uint64 := ((15 - cast Vvvv as uint64) shl 3) or L or Pp;
+  if (Map = 1) and not BaseHigh then
+    Code.EmitBytes(State, [$c5, cast (R or Last) as uint8, Opcode]);
+  else
+    Code.EmitBytes(State, [$c4, cast (R or $40 or B or Map) as uint8, cast Last as uint8, Opcode]);
+  end if;
+end procedure;
+
+// Emit a register operation in State. Wide selects YMM instead of XMM.
+// Reg is the destination. Left is the
+// non-destructive first source or zero. Right occupies r/m. Map selects the escape.
+public procedure Registers(
+  State: Mem.Address;
+  Map: uint64;
+  Opcode: uint8;
+  Reg: uint64;
+  Left: uint64;
+  Right: uint64;
+  Wide: boolean
+);
+requires (Map in [
+  cast 1 as uint64,
+  cast 2 as uint64
+]) and (Reg < 16) and (Left < 16) and (Right < 16);
+begin
+  Prefix(State, Map, Reg >= 8, Right >= 8, cast Left as int64, Wide, 1, Opcode);
+  Code.Emit(State, $c0 or ((Reg and 7) shl 3) or (Right and 7));
+end procedure;
+
+// Move Reg through RBP + Offset in State. Store writes it. Wide selects YMM instead of XMM.
+public procedure FrameMove(
+  State: Mem.Address;
+  Reg: uint64;
+  Offset: int64;
+  Store: boolean;
+  Wide: boolean
+);
+requires Reg < 16;
+begin
+  Prefix(
+    State, 1, Reg >= 8, false, 0, Wide, 2, if Store then
+      $7f
+    else
+      $6f
+    end if
+  );
+  Code.Emit(State, $85 or ((Reg and 7) shl 3));
+  Code.Emit32(State, Code.Bits(Offset) and $ffffffff);
+end procedure;
+
+// Move Reg through RAX + RCX in State. Store writes it. Wide selects YMM instead of XMM.
+public procedure SpanMove(State: Mem.Address; Reg: uint64; Store: boolean; Wide: boolean);
+requires Reg < 16;
+begin
+  Prefix(
+    State, 1, Reg >= 8, false, 0, Wide, 2, if Store then
+      $7f
+    else
+      $6f
+    end if
+  );
+  Code.Emit(State, 4 or ((Reg and 7) shl 3));
+  Code.Emit(State, 8);
+end procedure;
+
+// Clear volatile upper lanes in State at an AVX exit or before a call.
+public procedure ClearUpper(State: Mem.Address);
+requires State <> Mem.NullAddress;
+begin
+  Code.EmitBytes(State, [$c5, $f8, $77]);
+end procedure;
+
+end unit;
+

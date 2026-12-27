@@ -1266,76 +1266,32 @@ begin
       for Id: int64 in State.UnitOrder do
         var Item: Model.UnitSemantics := State.Units[Id];
         const Meta: UnitMeta := Metas[Id];
+        const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
+          State, Item, Meta.Saved.SourceDigest, Meta.Dependencies
+        );
         if not Item.FlowValidated then
           Metas[Id].WasDirty := true;
           Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
-          Item.InterfaceDigest := SemanticCache.InterfaceDigest(
-            State,
-            Item,
-            Meta.SurfaceHash,
-            Item.ExportFlowDigest
-          );
-          Item.GenericDigest := SemanticCache.GenericDigest(
-            State,
-            Item,
-            Meta.Saved.SourceDigest,
-            Meta.GenericExport
-          );
-          Item.FlowStamp := SemanticCache.FlowStamp(
-            State,
-            Item,
-            Meta.Saved.SourceDigest,
-            Meta.Dependencies
-          );
-          State.Units[Id] := Item;
-        else
-          const IndirectMismatch: boolean := HasAnyIndirectCheckHit(Item, DirtyCallableSigs);
-          if IndirectMismatch then
-            Item.FlowValidated := false;
-            Item.InterfaceDigest := [];
-            Item.GenericDigest := [];
-            Item.SpecClean := false;
-            Metas[Id].WasDirty := true;
-            State.Units[Id] := Item;
-            NewlyDirty := true;
-          elsif not AllImportsHaveInterface(State, Item) then
-            Item.InterfaceDigest := [];
-            Item.GenericDigest := [];
-            State.Units[Id] := Item;
-          else
-            const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
-              State,
-              Item,
-              Meta.Saved.SourceDigest,
-              Meta.Dependencies
-            );
-            const StampMismatch: boolean := (ExpectedFlow.Length() <> FpUnit.DigestLength)
-              or (ExpectedFlow <> Item.FlowStamp);
-            if StampMismatch then
-              Item.FlowValidated := false;
-              Item.InterfaceDigest := [];
-              Item.GenericDigest := [];
-              Item.SpecClean := false;
-              Metas[Id].WasDirty := true;
-              State.Units[Id] := Item;
-              NewlyDirty := true;
-            else
-              Item.InterfaceDigest := SemanticCache.InterfaceDigest(
-                State,
-                Item,
-                Meta.SurfaceHash,
-                Item.ExportFlowDigest
-              );
-              Item.GenericDigest := SemanticCache.GenericDigest(
-                State,
-                Item,
-                Meta.Saved.SourceDigest,
-                Meta.GenericExport
-              );
-              State.Units[Id] := Item;
-            end if;
-          end if;
+          Item.FlowStamp := ExpectedFlow;
+        elsif (ExpectedFlow.Length() <> FpUnit.DigestLength) or (ExpectedFlow <> Item.FlowStamp)
+          or HasAnyIndirectCheckHit(Item, DirtyCallableSigs)
+        then
+          Item.FlowValidated := false;
+          Item.SpecClean := false;
+          Metas[Id].WasDirty := true;
+          NewlyDirty := true;
         end if;
+
+        // Carry changed import digests through the whole chain in dependency order.
+        // A newly dirty unit keeps its last export facts only until the next pass.
+        // That pass checks its body and compares all cached callers again before saving.
+        Item.InterfaceDigest := SemanticCache.InterfaceDigest(
+          State, Item, Meta.SurfaceHash, Item.ExportFlowDigest
+        );
+        Item.GenericDigest := SemanticCache.GenericDigest(
+          State, Item, Meta.Saved.SourceDigest, Meta.GenericExport
+        );
+        State.Units[Id] := Item;
       end for;
 
       if not NewlyDirty then

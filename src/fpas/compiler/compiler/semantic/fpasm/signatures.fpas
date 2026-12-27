@@ -128,7 +128,9 @@ begin
       );
     elsif Node.Name in Item.TopLevel then
       const Routine: Model.Symbol := Model.SymbolAt(State, Item.TopLevel[Node.Name]);
-      CheckRoutine(State, var Item, Routine);
+      if Routine.NodeId = Id then
+        CheckRoutine(State, var Item, Routine);
+      end if;
     end if;
 
     Id := Node.NextSibling;

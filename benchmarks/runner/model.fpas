@@ -334,7 +334,7 @@ begin
   elsif Name = 'lines' then
     return ['lines-short', 'lines-long'];
   elsif Name = 'fpasm' then
-    return ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'];
+    return ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2', 'fpasm-single', 'fpasm-pair'];
   elsif Name = 'casts' then
     return ['casts-fpas', 'casts-fpasm', 'casts-wide-fpas', 'casts-wide-fpasm'];
   elsif Name = 'search' then

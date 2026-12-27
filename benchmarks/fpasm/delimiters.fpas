@@ -1,0 +1,97 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program Delimiters;
+
+uses Std.Bytes.Scan as Scan;
+uses Std.Time as Time;
+
+uses Pairs as Pairs;
+
+// Describe a batch of delimiter searches.
+type Input = record
+  // Number of bytes in the buffer.
+  public Size: int64;
+  // First position to search.
+  public Start: uint64 := 0;
+  // Position of the matching byte or -1 for a miss.
+  public Hit: int64 := -1;
+  // Number of searches per timed sample.
+  public Count: int64 := 131072;
+end record;
+
+const Cases: array of Input := [
+  Input(Size := 8), Input(Size := 17, Hit := 16), Input(Size := 31),
+  Input(Size := 32, Hit := 31), Input(Size := 65, Start := 1, Hit := 32),
+  Input(Size := 8192, Hit := 0), Input(Size := 8192, Hit := 8191, Count := 1024),
+  Input(Size := 8193, Start := 1, Count := 1024), Input(Size := 1048576, Count := 8)
+];
+
+function Direct(Data: array of uint8; Start: uint64; First: uint8; Second: uint8): int64;
+begin
+  for I: int64 := cast Start as int64 to Data.Length() - 1 do
+    const Byte: uint8 := Data[I];
+    if (Byte = First) or (Byte = Second) then
+      return I;
+    end if;
+  end for;
+
+  return Data.Length();
+end function;
+
+function Batch(Index: int64; Reference: boolean): uint64;
+begin
+  const C: Input := Cases[Index mod Cases.Length()];
+  const One: boolean := Index < Cases.Length();
+  var Data: array of uint8 := array.CreateFilled(C.Size, cast 42 as uint8);
+  const First: uint8 := if One then
+    255
+  else
+    254
+  end if;
+  if C.Hit >= 0 then
+    Data[C.Hit] := 255;
+  end if;
+  const Expected: int64 := if C.Hit < 0 then
+    C.Size
+  else
+    C.Hit
+  end if;
+  if (Scan.UntilEither(Data, C.Start, First, 255) <> Expected)
+    or (Direct(Data, C.Start, First, 255) <> Expected)
+  then
+    panic('Wrong delimiter index before timing');
+  end if;
+
+  var Total: int64 := 0;
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Reference then
+    for I: int64 := 1 to C.Count do
+      Total := Total + Direct(Data, C.Start, First, 255);
+    end for;
+  else
+    for I: int64 := 1 to C.Count do
+      Total := Total + Scan.UntilEither(Data, C.Start, First, 255);
+    end for;
+  end if;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  if Total <> Expected * C.Count then
+    panic('Invalid delimiter timing sample');
+  end if;
+
+  return Elapsed;
+end function;
+
+begin
+  var Labels: array of string := [];
+  for Needles: int64 := 1 to 2 do
+    for C: Input in Cases do
+      Labels := Labels + [$"{Needles},{C.Size},{C.Start},{C.Hit},{C.Count}"];
+    end for;
+  end for;
+
+  Pairs.Run('needles,size,start,hit,count', Labels, Batch);
+end;
+
+end program;
+

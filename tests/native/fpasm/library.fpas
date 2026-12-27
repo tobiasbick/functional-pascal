@@ -36,7 +36,22 @@ begin
       []
     end if;
     discard Harness.Compiler(Directory, ['build'] + Options + [Entry, 'test.exe'], 0);
-    Harness.Run(Directory, 'test.exe', [], 0, Name + ' ok'#10, []);
+    const Modes: array of string := if Name = 'filters' then
+      ['auto', 'sse2', 'scalar']
+    else
+      ['auto']
+    end if;
+    for Mode: string in Modes do
+      discard Harness.RunWithEnv(
+        Directory,
+        'test.exe',
+        [],
+        ['FPAS_SIMD': Mode],
+        [],
+        0,
+        Name + ' ok'#10
+      );
+    end for;
   end for;
 end procedure;
 

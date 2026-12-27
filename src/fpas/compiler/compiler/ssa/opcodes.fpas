@@ -32,6 +32,8 @@ public const RolePlace: uint64 := 2;
 public const RoleBorrow: uint64 := 3;
 // Untraced 16-byte body-local register. It cannot appear in a callable signature.
 public const RoleVector: uint64 := 4;
+// Untraced 32-byte body-local register, valid only behind an AVX2 guard.
+public const RoleWideVector: uint64 := 5;
 
 // Block terminator kinds.
 public const TermJump: uint64 := 1;
@@ -181,13 +183,15 @@ public const SpanLoad: uint64 := 141;
 public const SpanStore: uint64 := 142;
 // Keep the owners of the payload addresses live at a loop back edge or exit.
 public const SpanKeep: uint64 := 143;
-// Packed byte operations on a single 128-bit register.
+// Packed byte operations on one XMM or YMM register.
 public const ByteSplat: uint64 := 144;
 // Aux0 selects equal bytes, bitwise OR, or wrapping lane addition.
 public const ByteBinary: uint64 := 145;
 public const ByteMask: uint64 := 146;
 // Checked numeric conversion between unboxed FPASM number types. Keep its failure site.
 public const KernelConvert: uint64 := 147;
+// Test the optional CPU and OS mask in Aux0. Aux1 skips initialization on later tests.
+public const FeatureTest: uint64 := 148;
 
 // Uniform opcode effect flags.
 public const FlagPure: uint64 := 1;
@@ -198,6 +202,28 @@ public const FlagSafepoint: uint64 := 16;
 public const FlagOptionalDest: uint64 := 32;
 public const FlagNoDest: uint64 := 64;
 public const FlagCommutative: uint64 := 128;
+
+// Return true for a packed byte register role.
+public function IsVector(Role: uint64): boolean;
+begin
+  return (Role = RoleVector) or (Role = RoleWideVector);
+end function;
+
+// Return true if any storage role in Roles needs the vector register bank.
+public function HasVectors(Roles: array of uint64): boolean;
+begin
+  return (RoleVector in Roles) or (RoleWideVector in Roles);
+end function;
+
+// Return the number of byte lanes for Role, or one for a scalar.
+public function Lanes(Role: uint64): int64;
+begin
+  return case Role of
+    when RoleWideVector: 32;
+    when RoleVector: 16;
+    else 1;
+  end case;
+end function;
 
 // Report whether Id is a signed machine integer type (int8..int64).
 public function IsSignedInt(Id: uint64): boolean;
@@ -238,6 +264,8 @@ begin
       return FlagPure or FlagCommutative;
     when KernelConvert:
       return FlagMayTrap;
+    when FeatureTest:
+      return FlagReadsMemory or FlagWritesMemory;
     when CheckFinite:
       return FlagMayTrap or FlagNoDest;
     when SpanWritable:

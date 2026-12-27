@@ -221,7 +221,10 @@ incoming borrows permit the access. [Global initialization and task checks](nati
 
 The linear-scan allocator assigns no location to a word constant. The encoder writes the constant at each use.
 The allocator maps other scalar values to caller-saved and callee-saved general-purpose registers.
-It gives [direct strong references](native-ownership.md#direct-reference-operations) their own frame slots so the unwinder can find each initialized hold.
+Each instruction has two positions in a live interval. A byte vector operation with two inputs can write its result at the second position, after both reads.
+The result can reuse the register of an input that has no further uses.
+The allocator can assign a scalar result to a reserved argument register only if the next instruction consumes it for the last time.
+The allocator gives [direct strong references](native-ownership.md#direct-reference-operations) their own frame slots so the unwinder can find each initialized hold.
 Separate spill pools prevent a scalar or an implicit reference from occupying a direct slot.
 The [SSE2 encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) reserves XMM0 as its accumulator and uses XMM1 through XMM5 for block-local floating-point values.
 Arithmetic and direct numeric conversions can exchange `float64` results in those registers.
@@ -229,6 +232,8 @@ Register copies use `MOVAPS` to replace both lanes. A scalar register copy would
 During float-to-integer conversion, RDX preserves the low 64 bits of XMM1 across range and fraction checks.
 Excess results and scalar float values that cross calls or block boundaries use frame slots.
 Debug builds use slots for all values.
+[FPASM variants](fpasm.md#cpu-variants) share the CPU probe with automatic loops.
+The [vector allocator](fpasm.md#native-code) assigns XMM and YMM values to one register bank and separate spill slots.
 See [native SIMD and loop vectorization](native-vector-loops.md) for inline `float32`/`float64` instructions, paired `float64` arithmetic, automatic SSE2/AVX2 loop vectorization, and `FPAS_SIMD` selection.
 
 The x86-64 machine encoder emits direct object-header reads for fields, tags, enum ordinals, array lengths, and

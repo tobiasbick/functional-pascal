@@ -9,6 +9,7 @@ uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Arc as Arc;
 uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
+uses Compiler.Backend.X64.Machine.Cpu as Cpu;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Ownership;
@@ -54,7 +55,7 @@ end function;
 
 procedure Copy(F: Frame.Layout; Item: Machine.Move);
 begin
-  if F.ValueRoles[Item.Destination] = Op.RoleVector then
+  if Op.IsVector(F.ValueRoles[Item.Destination]) then
     Vectors.Transfer(F, Item.Source, Item.Destination);
     return;
   end if;
@@ -130,7 +131,7 @@ begin
       First := First + 1;
     end while;
     const Source: int64 := Pending[First].Source;
-    if F.ValueRoles[Source] = Op.RoleVector then
+    if Op.IsVector(F.ValueRoles[Source]) then
       Vectors.BreakCycle(F, Source);
     else
       Frame.LoadValue(F, Encoding.Rcx, Source);
@@ -213,7 +214,12 @@ function Test(F: Frame.Layout; Body: Machine.Block): uint64;
 begin
   const Last: int64 := Body.Operations.Length() - 1;
   if (Last >= 0) and (Body.Operations[Last].Form = Machine.Form.BranchCompare) then
-    return Operands.CompareWords(F, Body.Operations[Last]);
+    const Step: Machine.Instruction := Body.Operations[Last];
+    if Step.Kind = Op.FeatureTest then
+      return Cpu.Test(F.State, Step.Aux0, Step.Aux1 = 0);
+    end if;
+
+    return Operands.CompareWords(F, Step);
   end if;
   var Register: uint64 := Encoding.Rax;
   if F.ValueReg[Body.Operand] >= 0 then

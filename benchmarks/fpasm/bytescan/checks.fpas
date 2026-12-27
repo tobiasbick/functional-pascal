@@ -2,19 +2,27 @@
 
 unit ByteScan.Checks;
 
+uses Std.Bytes.Scan as Scan;
+
 uses ByteScan.Portable as Portable;
 uses ByteScan.Scalar as Scalar;
 uses ByteScan.X64 as X64;
 
-// Keep the expected value independent of the three implementations.
+// Keep the expected value independent of all implementations.
 procedure Check(Bytes: array of uint8; Value: uint8; Expected: int64; Trial: int64);
 begin
   const Direct: int64 := Portable.IndexOfByte(Bytes, Value);
   const Single: int64 := Scalar.IndexOfByte(Bytes, Value);
   const Packed: int64 := X64.IndexOfByte(Bytes, Value);
-  if (Direct <> Expected) or (Single <> Expected) or (Packed <> Expected) then
-    const Size: int64 := Bytes.Length();
-    panic($"seed=1592594996 trial={Trial} size={Size} byte={Value} expected={Expected} portable={Direct} scalar={Single} sse2={Packed}");
+  const Size: int64 := Bytes.Length();
+  const Found: int64 := Scan.UntilEither(Bytes, 0, Value, Value);
+  const Limit: int64 := if Expected < 0 then
+    Size
+  else
+    Expected
+  end if;
+  if (Direct <> Expected) or (Single <> Expected) or (Packed <> Expected) or (Found <> Limit) then
+    panic($"seed=1592594996 trial={Trial} size={Size} byte={Value} expected={Expected} portable={Direct} scalar={Single} sse2={Packed} untilEither={Found}");
   end if;
 end procedure;
 

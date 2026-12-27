@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Benchmarks;
+
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fpasm.Encoding as Encoding;
+
+@Test.Fact
+procedure ByteSearchAgreesForAllLanesAndSeededInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Input: string := Harness.Join(Harness.Repository(), 'benchmarks/fpasm/search.fpas');
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(Work.Directory, ['build'] + Options + [Input, 'scan.exe'], 0);
+    Harness.Run(Work.Directory, 'scan.exe', ['--check'], 0, 'Byte search passed.'#10, []);
+    if Release then
+      Encoding.Vectors(Harness.Join(Work.Directory, 'scan.exe'), true);
+      for Name: string in [
+        'fpasm-portable',
+        'fpasm-scalar',
+        'fpasm-sse2',
+        'fpasm-single',
+        'fpasm-pair'
+      ] do
+        Harness.Run(Work.Directory, 'scan.exe', [Name, '--quick'], 0, 'checksum=1048448'#10, []);
+      end for;
+    end if;
+  end for;
+end procedure;
+
+procedure RunSamples(Directory: string; Input: string; Count: int64);
+begin
+  const Path: string := Harness.Join(Directory, 'sample.exe');
+  discard Harness.Compiler(Directory, ['build', '--release', Input, Path], 0);
+  for Arg: string in ['--sample', '--portable'] do
+    const Report: Child.RunOutput := Child.RunWithOptions(
+      Path, [Arg], Child.StartOptions(), Child.RunLimits(TimeoutMs := 30000)
+    ).Unwrap();
+    Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
+    Assert.Equal(0, Report.Stderr.Length());
+    const Lines: string := Strings.Trim(Utf8.Decode(Report.Stdout).Unwrap());
+    Assert.Equal(Count, Strings.Split(Lines, #10).Length());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DelimiterBenchmarkChecksEarlyLateAndMissingBytes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  RunSamples(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'benchmarks/fpasm/delimiters.fpas'),
+    18
+  );
+end procedure;
+
+@Test.Fact
+procedure RowBenchmarkStagesTheInternalLibraryAndChecksBothFilters();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Source: string := Harness.Join(Root, 'benchmarks/fpasm/prepare.fpas');
+  const Path: string := Harness.Join(Work.Directory, 'prepare.exe');
+  const Folder: string := Harness.Join(Work.Directory, 'rows');
+  Harness.Compile(Work.Directory, Source, Path);
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Path, ['src/fpas/std', Folder], Child.StartOptions(WorkingDirectory := Root),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
+  Assert.Equal(0, Report.Stderr.Length());
+  RunSamples(Work.Directory, Harness.Join(Folder, 'rows.fpas'), 16);
+end procedure;
+
+end unit;
+

@@ -5,6 +5,7 @@ unit Compiler.Ssa.Verify;
 uses Std.Text.Format as Format;
 
 uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.FeatureGuards as Features;
 uses Compiler.Ssa.KernelCheck as Kernels;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -108,7 +109,7 @@ begin
     return 'instruction requires a destination value';
   end if;
 
-  if (Step.Destination >= 0) and (Graph.ValueRoles[Step.Destination] = Op.RoleVector)
+  if (Step.Destination >= 0) and Op.IsVector(Graph.ValueRoles[Step.Destination])
     and not (Step.Kind in [Op.ByteSplat, Op.ByteBinary, Op.KernelSelect, Op.SpanLoad])
   then
     return 'scalar instruction defines a vector';
@@ -177,7 +178,7 @@ begin
 
   for Id: int64 in Step.Inputs do
     const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Id);
-    if (Failure = '') and (Graph.ValueRoles[Id] = Op.RoleVector)
+    if (Failure = '') and Op.IsVector(Graph.ValueRoles[Id])
       and not (Step.Kind in [Op.ByteBinary, Op.ByteMask, Op.KernelSelect, Op.SpanStore])
     then
       return 'vector input escaped the kernel';
@@ -188,7 +189,7 @@ begin
     end if;
   end for;
 
-  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.KernelConvert) then
+  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.FeatureTest) then
     if not Kernels.Accepts(Graph, Step) then
       return 'invalid typed kernel operation';
     end if;
@@ -273,7 +274,7 @@ begin
         return Failure;
       end if;
 
-      if Graph.ValueRoles[Body.Operand] = Op.RoleVector then
+      if Op.IsVector(Graph.ValueRoles[Body.Operand]) then
         return 'vector result escaped the kernel';
       end if;
 
@@ -297,7 +298,7 @@ begin
         return Failure;
       end if;
 
-      if Graph.ValueRoles[Body.Operand] = Op.RoleVector then
+      if Op.IsVector(Graph.ValueRoles[Body.Operand]) then
         return 'vector result escaped the kernel';
       end if;
     else
@@ -343,7 +344,7 @@ begin
     return 'invalid SSA function';
   end if;
 
-  if Op.RoleVector in Graph.EntryRoles then
+  if Op.HasVectors(Graph.EntryRoles) then
     return 'vector parameter escaped the kernel';
   end if;
   const EntryCount: int64 := Graph.EntryTypes.Length();
@@ -417,7 +418,7 @@ begin
       if Scratch.GetIdx(SiteOwner, Id) < 0 then
         Issue := ValueError(Id, 'has no definition');
         break;
-      elsif (Graph.ValueRoles[Id] = Op.RoleVector)
+      elsif Op.IsVector(Graph.ValueRoles[Id])
         and (Graph.ValueTraced[Id] or (Graph.ValueTypes[Id] <> Op.TypeUInt64))
       then
         Issue := ValueError(Id, 'invalid packed byte storage');
@@ -495,6 +496,13 @@ begin
         break;
       end if;
     end for;
+  end if;
+
+  if Issue = '' then
+    const UnsafeBlock: int64 := Features.Unguarded(Graph);
+    if UnsafeBlock >= 0 then
+      Issue := InBlock(UnsafeBlock, '256-bit vector requires a dominating AVX2 guard');
+    end if;
   end if;
 
   Scratch.Free(SiteOwner);

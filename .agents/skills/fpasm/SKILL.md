@@ -1,6 +1,6 @@
 ---
 name: fpasm
-description: Write, review, test and optimize typed FPASM kernels in .fpasm units for Functional Pascal. Use for block arguments, checked spans, scalar instructions, v16u8 SIMD, FPAS kernel calls or diagnostics FP3201 through FP3204. Use fpas for ordinary .fpas programs.
+description: Write, review, test and optimize typed FPASM kernels in .fpasm units for Functional Pascal. Use for block arguments, checked spans, scalar instructions, CPU variants, v16u8 and v32u8 SIMD, FPAS kernel calls or diagnostics FP3201 through FP3204. Use fpas for ordinary .fpas programs.
 ---
 
 # FPASM kernels
@@ -22,7 +22,7 @@ Use the `fpas` skill for the calling program. Both file types use the same SDK.
 ## Write a unit
 
 Use `unit Image.Rows;` in `image/rows.fpasm` and close with `end unit;`.
-A unit name has one source file across both suffixes. Give portable and specialized implementations different unit names.
+A unit name has one source file across both suffixes. Use different unit names for portable FPAS and FPASM. Keep CPU variants of an FPASM routine in the same unit.
 An FPAS caller imports the unit with `uses Image.Rows as Rows;`. Mark exported routines `public`.
 
 | Position | Form | Constraint |
@@ -38,7 +38,7 @@ An FPAS caller imports the unit with `uses Image.Rows as Rows;`. Mark exported r
 Write one label or instruction per line. End headings and closing declarations with semicolons.
 Leave instruction lines without semicolons. Use `//` comments.
 
-Define each register once in the entire routine. Its definition must run on every path to each use.
+Define each register once in each body. Its definition must run on every path to each use.
 A value defined in just one branch cannot be read after the merge. Pass the selected value as a block argument on each edge.
 End every block with one terminator. All blocks must be reachable.
 
@@ -193,6 +193,17 @@ Literal values must fit the expected type. Use `const<uint8> 255` to bind a type
 - Use `i64.from_u64` to change signedness at the same width. For a float bit pattern, use `f32.bits_to_u32` or `u32.bits_to_f32`.
   The same forms exist at 64 bits.
 
+### Add a CPU variant
+
+- Keep one unannotated baseline. Repeat its exact heading after `@Target.Features('avx2')`.
+  Use a single comma-separated list drawn from `avx2`, `fma`, `popcnt`, `bmi1` and `lzcnt`.
+  Each larger set must include every smaller set.
+- Use `v32u8` only in an `avx2` body. It has the same five operations as `v16u8`.
+  Check all 32 bytes before a load or store. The mask includes bit 31.
+- Preserve results, rounding, writes and errors. The caller uses the same name for all bodies.
+  Compare automatic selection with `FPAS_SIMD=sse2` and `FPAS_SIMD=scalar`. Both settings select the baseline.
+  Use `fpas doc fpasm` for a complete example.
+
 ### Find a byte in a vector
 
 1. Broadcast the byte once with `v16u8.splat`.
@@ -215,6 +226,6 @@ Literal values must fit the expected type. Use `const<uint8> 255` to bind a type
 
 Format both sources with `fpas fmt offset.fpasm main.fpas` after edits.
 Check the unit independently, then build the importing program.
-Compare the same inputs in development and release builds. For a search, include misses, duplicate hits and matches in lanes 0 and 15.
+Compare the same inputs in development and release builds. For a search, include misses, duplicate hits and matches in lanes 0, 15, 16 and 31.
 For writes, check untouched regions and any original array that must stay unchanged.
 Time the portable and specialized routines on the same data in release mode. Include the real caller before claiming a speedup.

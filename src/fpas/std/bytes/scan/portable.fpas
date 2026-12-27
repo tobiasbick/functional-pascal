@@ -14,7 +14,8 @@ ensures (Index: int64): (Index >= 0) and (Index <= Data.Length());
 begin
   if Start < cast Data.Length() as uint64 then
     for I: int64 := cast Start as int64 to Data.Length() - 1 do
-      if (Data[I] = First) or (Data[I] = Second) then
+      const Byte: uint8 := Data[I];
+      if (Byte = First) or (Byte = Second) then
         return I;
       end if;
     end for;

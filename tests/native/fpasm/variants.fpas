@@ -1,0 +1,184 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Variants;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Header: string := 'public function Pick(A: array of uint8; X: uint64): uint64;'#10'begin'#10'block entry:'#10;
+const Footer: string := 'return X'#10'end function;'#10;
+const Base: string := Header + Footer;
+const Avx: string := '@Target.Features(''avx2'')'#10;
+const Both: string := '@Target.Features(''fma,avx2'')'#10;
+const Caller: string := 'program Example; uses Tiny as K; begin if K.Pick([1], 7) <> 7 then panic(''result''); end if; end; end program;';
+
+procedure Write(Directory: string; Bodies: string);
+begin
+  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Bodies + 'end unit;'#10);
+  Harness.Write(Directory, 'example.fpas', Caller);
+  Harness.Write(
+    Directory, 'example.fpasproj',
+    '{"version":1,"name":"example","kind":"program","entry":"example.fpas","output":"pick.exe","namespaces":["Tiny"]}'
+  );
+end procedure;
+
+procedure Reject(Bodies: string; Code: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Write(Work.Directory, Bodies);
+  Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', Code, Message]);
+  for Pass: int64 := 1 to 2 do
+    const Lint: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['lint', 'example.fpasproj', '--json'],
+      1
+    );
+    Harness.ExpectText(Lint.Output, ['"status":"analysis_failed"', Code, Message, 'tiny.fpasm']);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 'nonempty')
+@Test.InlineData('('''')', 'nonempty')
+@Test.InlineData('(0)', 'nonempty')
+@Test.InlineData('(''avx2'',''fma'')', 'nonempty')
+@Test.InlineData('(''avx512'')', 'Unknown CPU feature')
+@Test.InlineData('(''AVX2'')', 'Unknown CPU feature')
+@Test.InlineData('(''avx2,'')', 'Unknown CPU feature')
+@Test.InlineData('(''avx2, fma'')', 'Unknown CPU feature')
+@Test.InlineData('(''bmi1,bmi1'')', 'Duplicate CPU feature')
+procedure InvalidList(Args: string; Detail: string);
+begin
+  Reject(Base + '@Target.Features' + Args + #10 + Base, 'FP3201', Detail);
+end procedure;
+
+@Test.Fact
+procedure RequireOneBaselineAndAStrictChain();
+begin
+  Reject(Avx + Base, 'FP3201', 'baseline body');
+  Reject(Base + Base + Avx + Base, 'FP3001', 'Duplicate name');
+  Reject(Base + Avx + Both + Base, 'FP3201', 'one Target.Features');
+  Reject(
+    Both + Base + Base + '@Target.Features(''avx2,fma'')'#10 + Base,
+    'FP3201', 'Duplicate feature set'
+  );
+  Reject(Avx + Base + Base + '@Target.Features(''popcnt'')'#10 + Base, 'FP3201', 'strict subset');
+  Reject(
+    Base + '@Target.Features(''avx2,bmi1'')'#10 + Base + Both + Base,
+    'FP3201', 'strict subset'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('public ', '')
+@Test.InlineData('A:', 'Bytes:')
+@Test.InlineData('A:', 'var A:')
+@Test.InlineData('uint8', 'int8')
+@Test.InlineData('X: uint64', 'X: uint32')
+@Test.InlineData('): uint64', '): int64')
+procedure RejectDifferentHeading(Original: string; Replacement: string);
+begin
+  Reject(Avx + Strings.Replace(Base, Original, Replacement) + Base, 'FP3201', 'match the baseline');
+end procedure;
+
+@Test.Fact
+procedure FeatureListsAreLocalToFpasm();
+begin
+  Harness.RejectSource(
+    'program Example;'#10 + Avx +
+    'procedure Only(); begin end procedure;'#10'begin end; end program;',
+    ['FP3085', 'Unknown annotation']
+  );
+end procedure;
+
+@Test.Fact
+procedure CheckEveryBodyWithItsOwnFeatures();
+begin
+  const Load: string := '%wide: v32u8 := span.load<v32u8> A, 0'#10;
+  Reject(Header + Load + Footer + Avx + Base, 'FP3203', 'requires avx2');
+  Reject(
+    Both + Base + Base + '@Target.Features(''fma'')'#10 + Header + Load + Footer,
+    'FP3203', 'requires avx2'
+  );
+  Reject(
+    Avx + Base + Header + 'jump next(0)'#10'block next(%x: v32u8):'#10 + Footer,
+    'FP3203', 'requires avx2'
+  );
+  Reject(
+    Avx + Header + Load + 'span.store<v32u8> A, 0, %wide'#10 + Footer + Base,
+    'FP3204', 'read-only'
+  );
+  Reject(
+    Avx + Header + Load + '%mask: uint32 := v16u8.movemask %wide'#10 + Footer + Base,
+    'FP3203', 'Expected v16u8'
+  );
+  Reject(
+    Base + Both + Header + '%bad: v32u8 := v32u8.add %missing, %missing'#10 + Footer,
+    'FP3203', 'Unknown FPASM operand'
+  );
+end procedure;
+
+@Test.Fact
+procedure DeclarationOrderAndCacheDoNotChangeThePublicSymbol();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const All: string := '"variants":["baseline","avx2","avx2,fma"]';
+  for Bodies: string in [
+    Both + Base + Base + Avx + Base, Base + Avx + Base + Both + Base,
+    Avx + Base + Both + Base + Base
+  ] do
+    Write(Work.Directory, Bodies);
+    discard Harness.Compiler(Work.Directory, ['fmt', 'tiny.fpasm'], 0);
+    const Path: string := Harness.Join(Work.Directory, 'tiny.fpasm');
+    const Text: string := File.ReadText(Path).Unwrap();
+    discard Harness.Compiler(Work.Directory, ['fmt', 'tiny.fpasm'], 0);
+    Assert.Equal(Text, File.ReadText(Path).Unwrap());
+    discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'tiny.fpasm'], 0);
+    discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
+    discard Harness.Compiler(Work.Directory, ['lint', 'example.fpasproj', '--json'], 0);
+    Harness.Compile(Work.Directory, 'example.fpas', 'pick.exe');
+    Harness.Run(Work.Directory, 'pick.exe', [], 0, '', []);
+    const Found: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['query', 'find', 'example.fpas', '--name', 'Pick'], 0
+    );
+    Harness.ExpectText(Found.Output, [All, '"variantDefinitions":[', '"totalCount":1']);
+    for Command: string in ['definition', 'inspect', 'refs'] do
+      const Hit: Harness.Execution := Harness.Compiler(
+        Work.Directory,
+        ['query', Command, 'example.fpas', '--symbol', 'Tiny.Pick'], 0
+      );
+      Harness.ExpectText(Hit.Output, ['"status":"ok"', 'tiny.fpasm', All]);
+    end for;
+  end for;
+
+  const Rename: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['refactor', 'rename', 'example.fpasproj', '--symbol', 'Tiny.Pick', '--new-name', 'Choose'], 0
+  );
+  Harness.ExpectText(Rename.Output, ['"status":"ok"', '"rechecked":true']);
+  // One baseline, two additional headings and the caller.
+  const Preview: Json.JsonDocument := Json.Parse(Rename.Output.ToUtf8Bytes()).Unwrap();
+  const Edits: int64 := Json.Field(Preview, Preview.Root, 'edits').Unwrap();
+  Assert.IsTrue(Json.Item(Preview, Edits, 3) is Some(_));
+  Assert.IsTrue(Json.Item(Preview, Edits, 4) is None);
+
+  Write(Work.Directory, Base + Avx + Header + 'return %bad'#10'end function;'#10);
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3203']);
+  Write(Work.Directory, Base);
+  const Single: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['query', 'definition', 'example.fpas', '--symbol', 'Tiny.Pick'], 0
+  );
+  Assert.IsFalse('"variants"' in Single.Output);
+  Harness.Compile(Work.Directory, 'example.fpas', 'pick.exe');
+  Harness.Run(Work.Directory, 'pick.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

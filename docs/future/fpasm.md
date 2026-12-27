@@ -2,25 +2,8 @@
 
 The [FPASM reference](../pascal/program-structure/compiler/fpasm.md) defines the supported language.
 Evaluate each proposal separately against the [measured baseline](../pascal/program-structure/compiler/fpasm-benchmarks.md).
-The compiler does not accept the proposed annotations, pointer types or atomic instructions.
-
-## Feature variants
-
-Start with a kernel that benefits from wider vectors or optional CPU instructions.
-For contiguous float loops, compare it with [automatic vectorization](../pascal/program-structure/compiler/native-vector-loops.md#automatic-loop-vectorization).
-
-- Give each routine one baseline body. Specialized bodies must have the same signature, visibility and results, including rounding.
-- Require a strict chain of feature sets, such as the baseline, `avx2` and `avx2,fma`.
-  Reject unknown or duplicate features, duplicate sets and incomparable sets.
-- Check every instruction against the features of its body. Expose one entry point and the combined effects of all bodies.
-  Keep the exported set independent of the CPU that checks the unit.
-- Use the [runtime CPU probe](../pascal/program-structure/compiler/native-vector-loops.md#runtime-cpu-selection) to select the most specific eligible body.
-  Check CPU and OS support for the required register state. Both `FPAS_SIMD=sse2` and `FPAS_SIMD=scalar` must select the baseline.
-- Preserve arguments during dispatch. Prevent direct calls and unguarded inlining of specialized bodies.
-  For AVX2, provide 32-byte spills, preserve Windows nonvolatile registers and emit `VZEROUPPER` on exit.
-
-Test declaration order, synthetic feature masks and all three SIMD modes. Run specialized code only on supported hardware.
-Show all variants under one routine in `fpas doc` and `fpas query`.
+The compiler does not accept the proposed pointer types or atomic instructions.
+For CPU selection, see [CPU variants](../pascal/program-structure/compiler/fpasm.md#cpu-variants).
 
 ## Unchecked pointers
 

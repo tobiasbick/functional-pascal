@@ -4,6 +4,7 @@ unit Compiler.Backend.X64.PcTable;
 
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.X64.Vex as Vex;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Layout as Layout;
@@ -23,7 +24,11 @@ const OffTrapLines: uint64 := 80;
 const OffTrapPaths: uint64 := 88;
 const OffLastPc: uint64 := 96;
 const OffLastIdx: uint64 := 104;
-const TableBytes: int64 := 112;
+const OffTrapsOnly: uint64 := 112;
+const OffWide: uint64 := 120;
+const TableBytes: int64 := 128;
+// Trap offsets and IDs fit in 32 bits. Include the exit encoding in the stub key.
+const ClearUpper: uint64 := $4000000000000000;
 const NoLastPc: uint64 := $ffffffffffffffff;
 
 procedure ResolvePc(
@@ -98,13 +103,20 @@ begin
   Scratch.Push(Paths, Path);
 end procedure;
 
-// Begin collecting code-offset PC entries and cold trap stubs for release Routine.
-public procedure Start(State: Mem.Address; Metadata: uint64; CodeStart: uint64; Routine: uint64);
+// Collect cold trap stubs for Routine in State. Unless TrapsOnly is set, also
+// record PC entries relative to CodeStart and publish the table in Metadata.
+public procedure Start(
+  State: Mem.Address;
+  Metadata: uint64;
+  CodeStart: uint64;
+  Routine: uint64;
+  TrapsOnly: boolean
+);
 begin
   const Traces: array of Program.TracePoint := Code.Program().Routines[
     cast Routine as int64
   ].Traces;
-  if Traces.Length() = 0 then
+  if not TrapsOnly and (Traces.Length() = 0) then
     return;
   end if;
 
@@ -120,6 +132,11 @@ begin
   Mem.StoreAddress(Tbl, OffTrapLines, Scratch.NewList(8));
   Mem.StoreAddress(Tbl, OffTrapPaths, Scratch.NewList(8));
 
+  if TrapsOnly then
+    Mem.StoreU64(Tbl, OffTrapsOnly, 1);
+    Code.Put(State, Code.PcTableState, Mem.AddressBits(Tbl));
+    return;
+  end if;
   const First: Program.TracePoint := Traces[0];
   Mem.StoreU64(Tbl, OffCurLine, First.Line);
   Mem.StoreU64(Tbl, OffCurPath, First.Path);
@@ -156,6 +173,20 @@ begin
   Record(Tbl, Delta, cast Line as int64, cast Path as int64);
 end procedure;
 
+// Mark following trap edges in State as AVX exits when Wide is true.
+public procedure WideExits(State: Mem.Address; Wide: boolean);
+requires State <> Mem.NullAddress;
+begin
+  const Tbl: Mem.Address := Mem.AddressFromBits(Code.Get(State, Code.PcTableState));
+  Mem.StoreU64(
+    Tbl, OffWide, if Wide then
+      ClearUpper
+    else
+      0
+    end if
+  );
+end procedure;
+
 // Emit a 32-bit displacement to shared ErrorStub Target, routed through a cold call stub when active.
 public procedure JumpTrap(State: Mem.Address; Target: uint64);
 begin
@@ -174,7 +205,8 @@ begin
   const Site: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
   Scratch.Push(Mem.LoadAddress(Tbl, OffTrapSites), cast Site as int64);
-  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapTargets), cast Target as int64);
+  const Key: uint64 := Target or Mem.LoadU64(Tbl, OffWide);
+  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapTargets), cast Key as int64);
   Scratch.Push(Mem.LoadAddress(Tbl, OffTrapLines), cast Mem.LoadU64(Tbl, OffCurLine) as int64);
   Scratch.Push(Mem.LoadAddress(Tbl, OffTrapPaths), cast Mem.LoadU64(Tbl, OffCurPath) as int64);
 end procedure;
@@ -224,6 +256,7 @@ begin
   const Metadata: uint64 := Mem.LoadU64(Tbl, OffMetadata);
   const CodeStart: uint64 := Mem.LoadU64(Tbl, OffCodeStart);
 
+  const TrapsOnly: boolean := Mem.LoadU64(Tbl, OffTrapsOnly) <> 0;
   const TrapSites: Mem.Address := Mem.LoadAddress(Tbl, OffTrapSites);
   const TrapCount: int64 := Scratch.ListCount(TrapSites);
   if TrapCount > 0 then
@@ -278,12 +311,25 @@ begin
       if StubOff < 0 then
         const Here: uint64 := Code.Here(State);
         StubOff := cast Here as int64;
-        Record(Tbl, cast (Here - CodeStart) as int64, Line, Path);
-        Code.Emit(State, cast $e8 as uint64);
+        if not TrapsOnly then
+          Record(Tbl, cast (Here - CodeStart) as int64, Line, Path);
+        end if;
+
+        if (UT and ClearUpper) <> 0 then
+          Vex.ClearUpper(State);
+        end if;
+        const Handler: uint64 := UT and not ClearUpper;
+        Code.Emit(
+          State, if TrapsOnly then
+            $e9
+          else
+            $e8
+          end if
+        );
         if Code.Get(State, Code.RelocatableFlag) <> cast 0 as uint64 then
-          Code.Relative(State, Code.TargetTrap, cast Target as uint64);
+          Code.Relative(State, Code.TargetTrap, Handler);
         else
-          Code.Relative(State, Code.TargetData, cast Target as uint64);
+          Code.Relative(State, Code.TargetData, Handler);
         end if;
 
         const NewEntry: int64 := Scratch.ListCount(StubTargets);
@@ -308,6 +354,11 @@ begin
     Scratch.FreeList(StubLines);
     Scratch.FreeList(StubPaths);
     Scratch.FreeList(StubOffsets);
+  end if;
+
+  if TrapsOnly then
+    Release(Tbl);
+    return;
   end if;
 
   Buffer.Align(Code.Output(State), cast 4 as uint64);

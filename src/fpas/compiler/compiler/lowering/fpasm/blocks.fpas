@@ -12,13 +12,14 @@ uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Syntax.Nodes as Nodes;
 
-// Assign one index per source block, after the entry prologue. Register all definitions
-// in Work before lowering the instructions of Body.
-public procedure Index(var Work: Values.Builder; Body: Nodes.Node);
+// Register definitions in Work for Body at First. Return the index past the last block.
+public function Index(var Work: Values.Builder; Body: Nodes.Node; First: int64): int64;
+requires First > 0;
+ensures (Past: int64): Past > First;
 begin
   const Tree: array of Nodes.Node := Context.Tree().Nodes;
   var Id: int64 := Body.FirstChild;
-  var Block: int64 := 1;
+  var Block: int64 := First;
   while Id >= 0 do
     const Label: Nodes.Node := Tree[Id];
     Work.Labels[Label.Name] := Block;
@@ -37,7 +38,9 @@ begin
 
     Id := Label.NextSibling;
   end while;
-end procedure;
+
+  return Block;
+end function;
 
 function Successor(var Work: Values.Builder; Id: int64): Ssa.Edge;
 begin

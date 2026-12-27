@@ -23,16 +23,16 @@ begin
     %hit: boolean := u32.ne %mask, 0
     branch %hit, chunk_found, chunk_next
 
+  block chunk_next:
+    %next: uint64 := u64.add %i, 16
+    jump chunk_test(%next)
+
   block chunk_found:
     %lane32: uint32 := u32.tzcnt %mask
     %lane: uint64 := u64.zext_u32 %lane32
     %at: uint64 := u64.add %i, %lane
     %result: int64 := i64.from_u64 %at
     return %result
-
-  block chunk_next:
-    %next: uint64 := u64.add %i, 16
-    jump chunk_test(%next)
 
   block tail_test(%j: uint64):
     %more: boolean := u64.ult %j, %n
@@ -43,13 +43,13 @@ begin
     %same: boolean := u8.eq %b, Value
     branch %same, tail_found, tail_next
 
-  block tail_found:
-    %index: int64 := i64.from_u64 %j
-    return %index
-
   block tail_next:
     %step: uint64 := u64.add %j, 1
     jump tail_test(%step)
+
+  block tail_found:
+    %index: int64 := i64.from_u64 %j
+    return %index
 
   block missing:
     return -1

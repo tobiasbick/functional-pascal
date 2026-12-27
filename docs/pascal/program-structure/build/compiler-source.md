@@ -453,7 +453,11 @@ The node table header stores the previous token's end and the current token's st
 Entries store source and dependency fingerprints, semantic tables, and checked bodies (parsed from source if omitted).
 Return facts and generic validation results reuse only when transitive fingerprints match.
 Effects propagate across restored and checked units.
-Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache); Stage 1 checks runtime sources directly.
+The checker visits imports before their callers so that a changed interface digest reaches the full import chain in one pass.
+It uses the last export facts of each affected caller until it checks that caller again.
+It repeats the comparison with the updated facts before it saves any new summary.
+An edit that leaves all public facts and generic dependencies unchanged can keep caller bodies unloaded.
+Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 checks runtime sources directly.
 
 - [checkcache.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) Loads and publishes `.fpunit` entries and reads `std.fplib`.
 - [stdunits.fpas](../../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) Builds the standard-library semantic bundle from `std.workspace`.

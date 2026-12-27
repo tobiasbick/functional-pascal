@@ -81,11 +81,19 @@ begin
   end case;
 end function;
 
+procedure PrintVariants(Item: Catalog.Entry; Indent: string);
+begin
+  if Item.Variants.Length() > 0 then
+    Console.WriteLn(Indent + 'CPU variants: ' + Strings.Join(Item.Variants, ' | '));
+  end if;
+end procedure;
+
 procedure PrintEntry(Item: Catalog.Entry);
 begin
   Console.WriteLn(Item.QualifiedName);
   Console.WriteLn('Import: ' + Item.ImportClause);
   Console.WriteLn('Signature: ' + Item.Signature);
+  PrintVariants(Item, '');
   Console.WriteLn('Source: ' + Origin(Item));
   if Item.Comment <> '' then
     Console.WriteLn('');
@@ -109,6 +117,7 @@ begin
         Catalog.FirstLine(Item.Signature)
       end if;
       Console.WriteLn('  ' + Compact(Heading));
+      PrintVariants(Item, '      ');
       if Item.Comment <> '' then
         Console.WriteLn('      ' + Catalog.FirstLine(Item.Comment));
       end if;
@@ -197,7 +206,12 @@ begin
   end case;
   return '{"name":' + Json.Quote(Item.QualifiedName) + ',"kind":' + Json.Quote(Item.Kind) +
     ',"import":' + Json.Quote(Item.ImportClause) + ',"signature":' + Json.Quote(Item.Signature) +
-    ',"documentation":' + Json.Quote(Item.Comment) + ',"source":' + Source + '}';
+    ',"documentation":' + Json.Quote(Item.Comment) + ',"source":' + Source +
+    (if Item.Variants.Length() > 0 then
+    ',"variants":' + Reports.JsonArray(Item.Variants)
+  else
+    ''
+  end if) + '}';
 end function;
 
 function UnitJson(Item: UnitRef): string;
@@ -294,6 +308,7 @@ begin
         Item.Signature
       end if;
       Console.WriteLn(Item.QualifiedName + '  ' + Compact(Signature));
+      PrintVariants(Item, '  ');
       if Item.Comment <> '' then
         Console.WriteLn('  ' + Catalog.FirstLine(Item.Comment));
       end if;

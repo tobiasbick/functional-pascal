@@ -5,6 +5,7 @@ unit Compiler.Backend.X64.Machine.Select;
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Machine.SpanRanges as Ranges;
+uses Compiler.Ssa.FeatureGuards as FeatureGuards;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
@@ -154,7 +155,7 @@ begin
       return Choice(Form := Machine.Form.Move);
     when Op.InMask:
       return Choice(Form := Machine.Form.InMask);
-    when Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.CheckFinite, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
+    when Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.CheckFinite, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest:
       return Choice(Form := Machine.Form.Kernel);
     when Op.WordIntrinsic:
       return Choice(
@@ -195,7 +196,7 @@ begin
   end if;
 
   case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
       return false;
     when Op.LoadConst:
       return not Step.HasBits;
@@ -296,13 +297,15 @@ end function;
 
 // Mark every use except a branch that consumes the result of its immediately preceding instruction.
 // Only that use can select a branch directly from the comparison flags.
-function OtherUses(Graph: Ssa.Graph; var Spans: boolean): Mem.Address;
+function OtherUses(Graph: Ssa.Graph; var Spans: boolean; var Dispatch: boolean): Mem.Address;
 begin
   const Uses: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
         Spans := true;
+      elsif Step.Kind = Op.FeatureTest then
+        Dispatch := true;
       end if;
 
       for Id: int64 in Step.Inputs do
@@ -337,7 +340,8 @@ function FeedsBranch(
   Poll: boolean
 ): boolean;
 begin
-  return (Step.Form = Machine.Form.WordCompare) and (Body.Terminator = Op.TermBranch)
+  return ((Step.Form = Machine.Form.WordCompare) or (Step.Kind = Op.FeatureTest))
+    and (Body.Terminator = Op.TermBranch)
     and (Step.Destination = Body.Operand)
     and not Graph.Debugging and not (Poll and Body.Backward)
     and not Scratch.GetBool(Uses, Step.Destination);
@@ -452,7 +456,13 @@ begin
     and not Routine.RuntimeDefault
     and (Routine.Entry = cast 0 as uint64) and not TailCalls.HasFrameObligations(Graph);
   var Spans: boolean := false;
-  const Uses: Mem.Address := OtherUses(Graph, var Spans);
+  var Dispatch: boolean := false;
+  const Uses: Mem.Address := OtherUses(Graph, var Spans, var Dispatch);
+  const Masks: array of uint64 := if Dispatch then
+    FeatureGuards.Analyze(Graph)
+  else
+    []
+  end if;
   const Guards: array of Ranges.Guard := if Spans and not Graph.Debugging then
     Ranges.Analyze(Graph)
   else
@@ -474,6 +484,9 @@ begin
         Ranges.Guard()
       end if
     );
+    if Dispatch then
+      Blocks[B].Features := Masks[B];
+    end if;
   end for;
 
   Scratch.Free(Uses);

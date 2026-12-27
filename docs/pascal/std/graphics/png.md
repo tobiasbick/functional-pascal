@@ -64,7 +64,9 @@ Require the expanded length to match the sum over all passes.
 Reverse None, Sub, Up, Average or Paeth on packed bytes with modulo-256 addition.
 Use the pixel size rounded up to whole bytes for the left neighbor.
 Reset the previous row at each pass. Use zero for neighbors outside that pass.
-On x86-64, the decoder copies unfiltered bytes and adds the previous row for `Up` in groups of 16 bytes.
+On x86-64, for rows of at least 256 bytes, `Groups` copies unfiltered bytes or adds the previous row for `Up`.
+The helper processes a multiple of 32 bytes. It uses 32-byte groups with [AVX2](../../program-structure/compiler/fpasm.md#cpu-variants) and 16-byte groups with SSE2.
+Shorter rows and the last 0 to 31 bytes use a local 16-byte loop and scalar reads.
 `Sub`, `Average` and `Paeth` read reconstructed bytes from the same row and keep their original order.
 The [filter comparison](../../program-structure/compiler/fpasm-benchmarks.md) measures each case separately.
 Select the left, upper or upper-left neighbor in that order for Paeth ties.

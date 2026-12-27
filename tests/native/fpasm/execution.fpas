@@ -131,27 +131,5 @@ begin
   end for;
 end procedure;
 
-@Test.Fact
-procedure ByteSearchAgreesForAllLanesAndSeededInputs();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Input: string := Harness.Join(Harness.Repository(), 'benchmarks/fpasm/search.fpas');
-  for Release: boolean in [false, true] do
-    const Options: array of string := if Release then
-      ['--release']
-    else
-      []
-    end if;
-    discard Harness.Compiler(Work.Directory, ['build'] + Options + [Input, 'scan.exe'], 0);
-    Harness.Run(Work.Directory, 'scan.exe', ['--check'], 0, 'Byte search passed.'#10, []);
-    if Release then
-      Encoding.Vectors(Harness.Join(Work.Directory, 'scan.exe'), true);
-      for Name: string in ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'] do
-        Harness.Run(Work.Directory, 'scan.exe', [Name, '--quick'], 0, 'checksum=1048448'#10, []);
-      end for;
-    end if;
-  end for;
-end procedure;
-
 end unit;
 

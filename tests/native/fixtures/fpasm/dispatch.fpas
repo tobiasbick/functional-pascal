@@ -1,0 +1,54 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Dispatch;
+
+uses Std.Console as Console;
+uses Std.Math.Bits as Bits;
+uses Std.Process as Process;
+
+uses Kernels.Dispatch as Kernel;
+
+function Total of T(Value: T): uint64;
+where T: Integral;
+begin
+  return Bits.CountOnes(Value) + Bits.LeadingZeros(Value) + Bits.TrailingZeros(Value);
+end function;
+
+procedure Check(Value: uint64);
+begin
+  const A: uint8 := cast (Value and 255) as uint8;
+  const B: uint16 := cast (Value and 65535) as uint16;
+  const C: uint32 := cast (Value and $FFFFFFFF) as uint32;
+  const Expected: uint64 := Total(A) + Total(B) + Total(C) + Total(Value);
+  if Expected <> Kernel.Counts(A, B, C, Value) then
+    panic($"Wrong counts for {Value}");
+  end if;
+end procedure;
+
+begin
+  const First: uint64 := Kernel.Identify(1, 10, 100, 1000, 10000, 100000);
+  const Level: uint64 := First - 111111;
+  if (Level > 3) or (Kernel.Identify(123, 456, 789, 0, 1, 2) <> Level + 1371) then
+    panic('The probe changed the arguments or returned an unstable rank');
+  end if;
+
+  if ('forced' in Process.Arguments()) and (Level <> 0) then
+    panic('A forced mode selected optional instructions');
+  end if;
+
+  for I: uint64 in [
+    cast 0 as uint64, 1, 2, 128, 255, 256, $8000, $FFFF, $10000,
+    $80000000, $FFFFFFFF, $100000000, $8000000000000000, $FFFFFFFFFFFFFFFF
+  ] do
+    Check(I);
+  end for;
+
+  if 'rank' in Process.Arguments() then
+    Console.WriteLn($"{Level}");
+  end if;
+
+  Console.WriteLn('dispatch ok');
+end;
+
+end program;
+

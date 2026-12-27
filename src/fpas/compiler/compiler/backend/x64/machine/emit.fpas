@@ -27,6 +27,8 @@ uses Compiler.Backend.X64.Machine.Updates as Updates;
 uses Compiler.Backend.X64.Machine.VectorLoop as VectorLoop;
 uses Compiler.Backend.X64.PcTable as PcTable;
 uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Backend.X64.Vex as Vex;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Ssa.Opcodes as Op;
 uses Runtime.Memory as Mem;
 
@@ -42,7 +44,7 @@ begin
     when Machine.Form.Kernel:
       return Kernels.Emit(F, Graph, Step);
     when Machine.Form.WordIntrinsic:
-      return Bits.Emit(F, Step);
+      return Bits.Emit(F, Step, Graph.Blocks[B].Features);
     when Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot, Machine.Form.InMask, Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.FloatArithmetic, Machine.Form.SingleFloat, Machine.Form.WordCompare, Machine.Form.FloatCompare, Machine.Form.BoxedCompare, Machine.Form.ManagedCompare, Machine.Form.MoveConvert, Machine.Form.WordConvert, Machine.Form.NumberConvert, Machine.Form.NumberArithmetic:
       return Arithmetic.Emit(F, Graph, Step);
     when Machine.Form.BranchCompare:
@@ -103,12 +105,13 @@ begin
   const UsePcTable: boolean := not Graph.Runtime and not Graph.Debugging and HasTraces;
   var Jumps: array of Transfers.Jump := [];
   const Metadata: uint64 := SsaEntry.Enter(var F, Graph, not UsePcTable and HasTraces, var Jumps);
-  if UsePcTable then
+  const HasWide: boolean := Op.RoleWideVector in Graph.RegisterRoles;
+  if UsePcTable or HasWide then
     PcTable.Start(
       State,
       Metadata,
       Code.Slot(State, Code.FunctionOffsets, F.Routine),
-      MetadataRoutine
+      MetadataRoutine, not UsePcTable
     );
   end if;
 
@@ -119,6 +122,11 @@ begin
   var VectorBodyOf: array of int64 := array.CreateFilled(Graph.Blocks.Length(), -1);
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Machine.Block := Graph.Blocks[B];
+    const Wide: boolean := HasWide and Cpu.Supports(Body.Features, Cpu.Avx2);
+    if HasWide then
+      F.UseVex := Wide;
+      PcTable.WideExits(State, Wide);
+    end if;
     const NextBlock: int64 := if B + 1 < Graph.Blocks.Length() then
       B + 1
     else
@@ -171,6 +179,16 @@ begin
       then
         Paired := true;
         continue;
+      end if;
+
+      // Values that cross calls live in spills. Clear only the guarded path.
+      if Wide and (Step.Form in [
+        Machine.Form.DirectCall, Machine.Form.TailCall,
+        Machine.Form.IndirectCall, Machine.Form.ForeignCall, Machine.Form.HostCall,
+        Machine.Form.Constant
+      ])
+      then
+        Vex.ClearUpper(State);
       end if;
 
       Arc.Before(F, Graph, Step, B, I);
@@ -272,6 +290,10 @@ begin
 
     if F.Mapped and (F.Points.Terminators[B] >= 0) and (F.Points.Terminators[B] <> Stored) then
       SsaEntry.Safepoint(State, F.Points.Terminators[B]);
+    end if;
+
+    if Wide and (Body.Poll or (Body.Edges.Length() = 0)) then
+      Vex.ClearUpper(State);
     end if;
 
     if Body.Poll then

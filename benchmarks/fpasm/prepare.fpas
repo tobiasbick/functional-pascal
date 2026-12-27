@@ -1,0 +1,31 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-benchmarks.md)
+
+program PrepareRows;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+
+// Stage internal PNG units with local names so the benchmark needs no SDK API changes.
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 2) or (Args[0] = '') or (Args[1] = '') then
+    panic('Supply the standard library source directory and a new destination directory.');
+  end if;
+  const Png: string := Args[0] + '/graphics/png/';
+  const Output: string := Args[1] + '/';
+  discard Dir.Create(Args[1]).Unwrap();
+  for Name: string in ['portable.fpas', 'x64.fpasm'] do
+    const Source: string := File.ReadText(Png + Name).Unwrap();
+    const Local: string := Strings.Replace(Source, 'unit Std.Graphics.Png.', 'unit ');
+    discard File.WriteText(Output + Name, Local).Unwrap();
+  end for;
+
+  for Name: string in ['pairs.fpas', 'timing.fpas', 'rows.fpas'] do
+    discard File.Copy('benchmarks/fpasm/' + Name, Output + Name).Unwrap();
+  end for;
+end;
+
+end program;
+

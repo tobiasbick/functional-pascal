@@ -127,7 +127,7 @@ Use `fpas check` to check names and types.
 
 The formatter uses the [FPASM grammar](../compiler/fpasm.md) for a `.fpasm` path.
 It indents block labels by two spaces and instructions by four spaces.
-It keeps comments and target directives. Put each instruction on its own line before formatting.
+It keeps comments, target directives and the order of CPU variants. Put each instruction on its own line before formatting.
 
 ## Standard input
 

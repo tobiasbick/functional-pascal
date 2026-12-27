@@ -3,7 +3,9 @@
 Build the SDK in the repository. Run the native tests on x86-64 Windows and Linux.
 
 ```sh
+bin/fpas test --filter Fpasm tests/fpas/compiler/unit/compiler-tests.fpasproj
 bin/fpas test --filter Fpasm tests/native/native-tests.fpasproj
+bin/fpas test --filter VectorLoops tests/native/native-tests.fpasproj
 ```
 
 The [test project](../../../../tests/native/native-tests.fpasproj) runs the compiled programs and checks their output.
@@ -15,6 +17,8 @@ The [installed guide test](../../../../tests/native/toolchain/offlineguides.fpas
 | --- | --- |
 | [Diagnostics](../../../../tests/native/fpasm/diagnostics.fpas) | Invalid units, signatures, control flow, registers, literals, operations and span access |
 | [Calls](../../../../tests/native/fpasm/calls.fpas) | Overlapping arguments, helper calls, contracts and changes to a cached callee |
+| [Cached import chain](../../../../tests/fpas/compiler/conformance/build/fpasmcache.fpas) | A change to the AVX2 body alone invalidates a contract three imports away. The checker processes the chain in two passes and leaves unrelated bodies unloaded. |
+| [CPU variants](../../../../tests/native/fpasm/variants.fpas) | Missing baseline, feature lists, signature and visibility mismatches, declaration order, instruction requirements, caches and one symbol per routine |
 | [Tools](../../../../tests/native/fpasm/tooling.fpas) | Source selection, warm caches, semantic lint, duplicate units, source queries, API documentation, formatting and the C bootstrap diagnostic |
 
 The [conformance harness](../../../../tests/fpas/compiler/conformance/harness.fpas) checks diagnostics on the same input for `check` and `build`.
@@ -23,6 +27,8 @@ They change the parameter count, write permission, effects and body separately.
 They also add a conflicting source after caching each of the two file types.
 Use [FPASM diagnostics](fpasm.md#checking-and-tools) to identify the failed check.
 
+The [CPU guard tests](../../../../tests/fpas/compiler/unit/fpasmfeatures.fpas) exercise synthetic masks, branch direction, joins, back edges and mixed vector widths.
+They check four-word spills in each allocation mode and exclude all four words from root tracing.
 The [SSA tests](../../../../tests/fpas/compiler/unit/scalarssa.fpas) reject incorrect machine word types, invalid vector roles and attempts to bypass bounds checks.
 The [register allocation tests](../../../../tests/fpas/compiler/unit/ssaregalloc.fpas) check spill alignment and stack maps in all allocation modes.
 They also check that a conversion and a subsequent arithmetic operation can share binary64 values in XMM registers.
@@ -37,6 +43,8 @@ They run the caller with reference-count auditing and stress checks.
 They also verify the code and source location for failing operations.
 The [encoding tests](../../../../tests/native/fpasm/encoding.fpas) check the machine instructions in the release images.
 They check the register extension bits for XMM15 and the saves and restores for XMM6 and XMM15 on Windows.
+For `UntilEither` they check both AVX2 loops. One comparison leads directly to the mask for equal search bytes.
+Two comparisons and a bitwise OR precede the mask for different bytes.
 
 | Caller | Kernel and checks |
 | --- | --- |
@@ -45,11 +53,18 @@ They check the register extension bits for XMM15 and the saves and restores for 
 | [Conversions](../../../../tests/native/fixtures/fpasm/conversions.fpas) | Check [numeric casts](../../../../tests/native/fixtures/fpasm/kernels/conversions.fpasm) at the integer limits, halfway values, signed zero and subnormal values. Reject invalid conversions at the cast. |
 | [Storage](../../../../tests/native/fixtures/fpasm/storage.fpas) | Call [local helpers](../../../../tests/native/fixtures/fpasm/kernels/storage.fpasm), retain snapshots and check direct and indirect calls. Test unaligned access, invalid indices, overlapping arguments and explicit traps. |
 | [Ranges](../../../../tests/native/fixtures/fpasm/ranges.fpas) | Check [loop guards](../../../../tests/native/fixtures/fpasm/kernels/ranges.fpasm), including a short vector tail, an unsigned subtraction that wraps and the largest index. |
+| [Dispatch](../../../../tests/native/fixtures/fpasm/dispatch.fpas) | Compare [feature selection and bit counts](../../../../tests/native/fixtures/fpasm/kernels/dispatch.fpasm) with the baseline. Check live arguments and zero for every width. |
+| [Wide vectors](../../../../tests/native/fixtures/fpasm/wide.fpas) | Stress [YMM spills, cyclic moves and calls](../../../../tests/native/fixtures/fpasm/kernels/wide.fpasm) with 18 live vectors. Check all 32 offsets, mask bit 31 and partial writes. |
 | [Vectors](../../../../tests/native/fixtures/fpasm/vectors.fpas) | Keep 18 [packed values](../../../../tests/native/fixtures/fpasm/kernels/vectors.fpasm) live across a branch and a helper that also uses vector registers. Check spills, cyclic block arguments, selection and packed byte operations. |
 
 After a rejected scalar, vector or float store, a release procedure inspects the destination.
 It reads the original binding after the borrow ends and reports success only if all values are intact.
-The vector test leaves room for 15 of the 16 bytes.
+The tests include 15 of 16 bytes, 16 or 31 of 32 bytes, and the largest unsigned index.
+
+The [CPU driver](../../../../tests/native/fpasm/cpu.fpas) runs the fixtures in development and release builds.
+It compares automatic selection with `FPAS_SIMD=scalar` and `FPAS_SIMD=sse2`. Both forced modes require the baseline.
+The release checks inspect the probe, instruction encodings, high registers, spills and `VZEROUPPER` without forcing unsupported instructions.
+The automatic loop test checks the same probe with floating-point arithmetic and overflow diagnostics.
 
 The storage test passes a temporary array to a loop without a return edge.
 The first out-of-range load must report its source line with the runtime count audit active.
@@ -58,14 +73,45 @@ It checks that managed and native live bytes return to zero.
 For release code, it also checks that the writes allocate less than 4 MiB in total.
 A full copy at each call would need more than 32 MiB.
 
+### Check the CPU probe under emulation
+
+On Linux with `qemu-x86_64`, run the same release executable with different CPU features.
+The `dispatch` fixture prints the selected rank when you pass `rank`. It also checks the arguments and bit counts.
+Use `auto` to exercise the probe. The forced modes must give rank 0 even on `max`.
+
+```sh
+bin/fpas build --release tests/native/fixtures/fpasm/dispatch.fpas .temp-data/dispatch
+FPAS_SIMD=auto qemu-x86_64 -cpu SandyBridge .temp-data/dispatch rank
+FPAS_SIMD=auto qemu-x86_64 -cpu max,-xsave .temp-data/dispatch rank
+FPAS_SIMD=auto qemu-x86_64 -cpu max,-fma .temp-data/dispatch rank
+FPAS_SIMD=auto qemu-x86_64 -cpu max,-popcnt .temp-data/dispatch rank
+FPAS_SIMD=auto qemu-x86_64 -cpu max .temp-data/dispatch rank
+FPAS_SIMD=sse2 qemu-x86_64 -cpu max .temp-data/dispatch forced rank
+FPAS_SIMD=scalar qemu-x86_64 -cpu max .temp-data/dispatch forced rank
+```
+
+| Expected rank | CPU model with QEMU 10.2.1 |
+| ---: | --- |
+| 0 | `Conroe`, `Nehalem`, `SandyBridge`, `max,-xsave`, `max,-avx`, `max,-avx2` |
+| 1 | `max,-fma` |
+| 2 | `max,-popcnt`, `max,-abm`, `max,-bmi1,-bmi2` |
+| 3 | `max` |
+
+The Linux system library can select instructions that fail with `max,-bmi1` and BMI2 enabled.
+For that combination, use `GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2` for the test process.
+This setting limits the system library only. The FPASM probe still selects rank 2.
+
 ## Compare SDK routines
 
-- The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM and SSE2.
+- The [benchmark tests](../../../../tests/native/fpasm/benchmarks.fpas) check all five runner checksums.
+  They build the paired search and PNG programs and validate the sample count for both the portable and SDK paths.
+- The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM, SSE2 and the SDK search with identical bytes.
   They cover every position for lengths 0 to 65, repeated matches, a large miss and 512 random inputs with seed `1592594996`.
 - The [delimiter test](../../../../tests/native/fpasm/scan.fpas) runs the [same caller](../../../../tests/native/fixtures/fpasm/delimiters.fpas) against the portable unit and [Std.Bytes.Scan](../../std/bytes/scan.md).
-  The inputs include repeated delimiters, identical search bytes and starts outside the buffer.
+  The inputs include repeated delimiters, identical search bytes and starts outside the buffer. Each mode must agree.
 - The [library tests](../../../../tests/native/fpasm/library.fpas) compile each pair of internal units with local names.
   The [PNG caller](../../../../tests/native/fixtures/fpasm/filters.fpas) compares all five filters and checks that bytes outside the row stay unchanged.
+  It covers both sides of the 16-byte, 32-byte and 256-byte boundaries.
   The [audio caller](../../../../tests/native/fixtures/fpasm/audio.fpas) checks four PCM widths, shared output arrays, signed zero, gain changes and the clipping count.
 
 See [FPASM benchmarks](fpasm-benchmarks.md) to measure the same workloads.

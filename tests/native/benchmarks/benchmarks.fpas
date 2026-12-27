@@ -600,6 +600,8 @@ begin
       'fpasm-portable': '1048448',
       'fpasm-scalar': '1048448',
       'fpasm-sse2': '1048448',
+      'fpasm-single': '1048448',
+      'fpasm-pair': '1048448',
       'casts-fpas': '12288',
       'casts-fpasm': '12288',
       'casts-wide-fpas': '536870912',

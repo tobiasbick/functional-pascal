@@ -26,7 +26,12 @@ begin
 
   for Mode: array of string in [[], ['--release']] do
     discard Harness.Compiler(Work.Directory, ['build'] + Mode + ['delimiters.fpas', 'scan.exe'], 0);
-    Harness.Run(Work.Directory, 'scan.exe', [], 0, 'delimiters ok'#10, []);
+    for Simd: string in ['auto', 'sse2', 'scalar'] do
+      discard Harness.RunWithEnv(
+        Work.Directory, 'scan.exe', [], ['FPAS_SIMD': Simd], [],
+        0, 'delimiters ok'#10
+      );
+    end for;
   end for;
 end procedure;
 

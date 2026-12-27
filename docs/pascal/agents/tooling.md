@@ -11,7 +11,8 @@ that matches the task. The `examples` can refer to files outside the current dir
 ## Compiling and running FPAS
 
 For a [typed kernel](fpasm.md), run `fpas check search.fpasm` and build the importing program.
-Run `fpas doc fpasm` for a complete example. Use `fpas fmt` and `fpas query` with both file types.
+Run `fpas doc fpasm` for an AVX2 search with a baseline. Use `fpas fmt` and `fpas query` with both file types.
+Run `fpas doc Std.Bytes.Scan.UntilEither` to list the SDK search variants.
 
 For a single source file, pass an output path to `build`. Start the executable directly.
 Development builds can reuse checked standard units and native code from the SDK.

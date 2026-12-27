@@ -10,6 +10,7 @@
     "Compiler.Ssa.Allocation.StackMaps",
     "Compiler.Ssa.Build",
     "Compiler.Ssa.ControlFlow",
+    "Compiler.Ssa.FeatureGuards",
     "Compiler.Ssa.Model",
     "Compiler.Ssa.ModuleVerify",
     "Compiler.Ssa.Opcodes",

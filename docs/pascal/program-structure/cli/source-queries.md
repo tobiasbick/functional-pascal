@@ -7,6 +7,10 @@ for the proposed source.
 Use `query definition` to follow an FPAS call into an [FPASM unit](../compiler/fpasm.md).
 Use `query refs` with the qualified name to find callers in the checked project.
 The source locations include the `.fpasm` suffix.
+For [CPU variants](../compiler/fpasm.md#cpu-variants), `find` returns one symbol and `definition` points to the baseline.
+The `variants` array starts with `"baseline"` and lists the other sets in order of increasing requirements.
+The `variantDefinitions` array gives the corresponding name ranges in the same order.
+Routines without variants omit both fields.
 
 ## Completing incomplete source
 

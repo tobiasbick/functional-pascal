@@ -7,6 +7,7 @@ uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as X;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
+uses Compiler.Backend.X64.Machine.Cpu as Cpu;
 uses Compiler.Backend.X64.Machine.Floats as Floats;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Machine.Spans as Spans;
@@ -16,13 +17,18 @@ uses Compiler.Ssa.Opcodes as Op;
 public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
   case Step.Kind of
+    when Op.FeatureTest:
+      const Condition: uint64 := Cpu.Test(F.State, Step.Aux0, Step.Aux1 = 0);
+      Code.EmitBytes(F.State, [$0f, cast (Condition + 16) as uint8, $c0, $0f, $b6, $c0]);
+      Frame.SaveValue(F, Step.Destination);
+      return true;
     when Op.KernelCast:
       Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
       Integer.Normalize(F.State, Graph.RegisterTypes[Step.Destination]);
       Frame.SaveValue(F, Step.Destination);
       return true;
     when Op.KernelSelect:
-      if Graph.RegisterRoles[Step.Destination] = Op.RoleVector then
+      if Op.IsVector(Graph.RegisterRoles[Step.Destination]) then
         return Vectors.Emit(F, Step);
       end if;
 

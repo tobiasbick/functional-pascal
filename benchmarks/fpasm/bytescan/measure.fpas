@@ -2,6 +2,7 @@
 
 unit ByteScan.Measure;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Console as Console;
 uses Std.Time as Time;
 
@@ -10,7 +11,13 @@ uses ByteScan.Scalar as Scalar;
 uses ByteScan.X64 as X64;
 uses Timing as Timing;
 
-const Engines: array of string := ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2'];
+const Engines: array of string := [
+  'fpasm-portable',
+  'fpasm-scalar',
+  'fpasm-sse2',
+  'fpasm-single',
+  'fpasm-pair'
+];
 
 function Batch(Engine: string; Bytes: array of uint8; Count: int64): int64;
 begin
@@ -28,9 +35,22 @@ begin
       for I: int64 := 1 to Count do
         Sum := Sum + X64.IndexOfByte(Bytes, 255);
       end for;
+    when 'fpasm-single':
+      for I: int64 := 1 to Count do
+        Sum := Sum + Scan.UntilEither(Bytes, 0, 255, 255);
+      end for;
+    when 'fpasm-pair':
+      for I: int64 := 1 to Count do
+        Sum := Sum + Scan.UntilEither(Bytes, 0, 254, 255);
+      end for;
     else
       panic('Unknown FPASM benchmark');
   end case;
+
+  // UntilEither returns the length on a miss. Normalize once per batch.
+  if (Engine in ['fpasm-single', 'fpasm-pair']) and (Sum = Count * Bytes.Length()) then
+    return -Count;
+  end if;
 
   return Sum;
 end function;
@@ -87,12 +107,12 @@ begin
   else
     4194304 div Size
   end if;
-  var Times: array of array of uint64 := [[], [], []];
+  var Times: array of array of uint64 := array.CreateFilled(Engines.Length(), []);
 
   // Rotate the starting engine. Discard three complete warmup rounds.
   for Trial: int64 := 0 to Timing.Trials + 2 do
-    for Offset: int64 := 0 to 2 do
-      const Slot: int64 := (Trial + Offset) mod 3;
+    for Offset: int64 := 0 to Engines.Length() - 1 do
+      const Slot: int64 := (Trial + Offset) mod Engines.Length();
       const Engine: string := Engines[Slot];
       const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
       const Total: int64 := Batch(Engine, Bytes, Count);
@@ -107,7 +127,7 @@ begin
     end for;
   end for;
 
-  for I: int64 := 0 to 2 do
+  for I: int64 := 0 to Engines.Length() - 1 do
     Report(Engines[I], Size, CaseName, Count, Times[I]);
   end for;
 end procedure;

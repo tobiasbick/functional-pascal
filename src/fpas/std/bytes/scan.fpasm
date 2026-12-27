@@ -16,44 +16,206 @@ begin
     %valid: boolean := u64.ult Start, %n
     %from: uint64 := select<uint64> %valid, Start, %n
     %left: v16u8 := v16u8.splat First
+    %equal: boolean := u8.eq First, Second
+    branch %equal, single(%from), preparePair
+
+  block preparePair:
     %right: v16u8 := v16u8.splat Second
-    jump test(%from)
+    jump pair(%from)
 
-  block test(%i: uint64):
-    %remaining: uint64 := u64.sub %n, %i
-    %full: boolean := u64.uge %remaining, 16
-    branch %full, group, tail(%i)
+  block pair(%pIndex: uint64):
+    %pRemaining: uint64 := u64.sub %n, %pIndex
+    %pFull: boolean := u64.uge %pRemaining, 16
+    branch %pFull, pairGroup, pairTail(%pIndex)
 
-  block group:
-    %bytes: v16u8 := span.load<v16u8> Data, %i
-    %a: v16u8 := v16u8.eq %bytes, %left
-    %b: v16u8 := v16u8.eq %bytes, %right
-    %both: v16u8 := v16u8.or %a, %b
-    %mask: uint32 := v16u8.movemask %both
-    %hit: boolean := u32.ne %mask, 0
-    branch %hit, found, advance
+  block pairGroup:
+    %pBytes: v16u8 := span.load<v16u8> Data, %pIndex
+    %pA: v16u8 := v16u8.eq %pBytes, %left
+    %pB: v16u8 := v16u8.eq %pBytes, %right
+    %both: v16u8 := v16u8.or %pA, %pB
+    %pMask: uint32 := v16u8.movemask %both
+    %pHit: boolean := u32.ne %pMask, 0
+    branch %pHit, found(%pIndex, %pMask), pairAdvance
 
-  block found:
+  block pairAdvance:
+    %pNext: uint64 := u64.add %pIndex, 16
+    jump pair(%pNext)
+
+  block single(%sIndex: uint64):
+    %sRemaining: uint64 := u64.sub %n, %sIndex
+    %sFull: boolean := u64.uge %sRemaining, 16
+    branch %sFull, singleGroup, singleTail(%sIndex)
+
+  block singleGroup:
+    %sBytes: v16u8 := span.load<v16u8> Data, %sIndex
+    %sA: v16u8 := v16u8.eq %sBytes, %left
+    %sMask: uint32 := v16u8.movemask %sA
+    %sHit: boolean := u32.ne %sMask, 0
+    branch %sHit, found(%sIndex, %sMask), singleAdvance
+
+  block singleAdvance:
+    %sNext: uint64 := u64.add %sIndex, 16
+    jump single(%sNext)
+
+  block found(%i: uint64, %mask: uint32):
     %lane: uint32 := u32.tzcnt %mask
     %delta: uint64 := u64.zext_u32 %lane
     %index: uint64 := u64.add %i, %delta
     jump finish(%index)
 
-  block advance:
-    %next: uint64 := u64.add %i, 16
-    jump test(%next)
+  block pairTail(%pTail: uint64):
+    %pMore: boolean := u64.ult %pTail, %n
+    branch %pMore, pairRead, finish(%n)
 
-  block tail(%j: uint64):
-    %more: boolean := u64.ult %j, %n
-    branch %more, read, finish(%j)
+  block pairRead:
+    %pByte: uint8 := span.load<uint8> Data, %pTail
+    %pFirst: boolean := u8.eq %pByte, First
+    branch %pFirst, finish(%pTail), otherByte
 
-  block read:
-    %byte: uint8 := span.load<uint8> Data, %j
-    %one: boolean := u8.eq %byte, First
-    %two: boolean := u8.eq %byte, Second
-    %same: boolean := select<boolean> %one, true, %two
-    %step: uint64 := u64.add %j, 1
-    branch %same, finish(%j), tail(%step)
+  block otherByte:
+    %pSecond: boolean := u8.eq %pByte, Second
+    branch %pSecond, finish(%pTail), pairNext
+
+  block pairNext:
+    %pStep: uint64 := u64.add %pTail, 1
+    jump pairTail(%pStep)
+
+  block singleTail(%sTail: uint64):
+    %sMore: boolean := u64.ult %sTail, %n
+    branch %sMore, singleRead, finish(%n)
+
+  block singleRead:
+    %sByte: uint8 := span.load<uint8> Data, %sTail
+    %sFirst: boolean := u8.eq %sByte, First
+    branch %sFirst, finish(%sTail), nextByte
+
+  block nextByte:
+    %sStep: uint64 := u64.add %sTail, 1
+    jump singleTail(%sStep)
+
+  block finish(%endIndex: uint64):
+    %result: int64 := i64.from_u64 %endIndex
+    return %result
+end function;
+
+@Target.Features('avx2')
+public function UntilEither(
+  Data: array of uint8;
+  Start: uint64;
+  First: uint8;
+  Second: uint8
+): int64;
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %valid: boolean := u64.ult Start, %n
+    %from: uint64 := select<uint64> %valid, Start, %n
+    %left: v32u8 := v32u8.splat First
+    %equal: boolean := u8.eq First, Second
+    branch %equal, single(%from), preparePair
+
+  block preparePair:
+    %right: v32u8 := v32u8.splat Second
+    jump pair(%from)
+
+  block pair(%pIndex: uint64):
+    %pRemaining: uint64 := u64.sub %n, %pIndex
+    %pFull: boolean := u64.uge %pRemaining, 32
+    branch %pFull, pairGroup, pairNarrow
+
+  block pairGroup:
+    %pBytes: v32u8 := span.load<v32u8> Data, %pIndex
+    %pA: v32u8 := v32u8.eq %pBytes, %left
+    %pB: v32u8 := v32u8.eq %pBytes, %right
+    %both: v32u8 := v32u8.or %pA, %pB
+    %pMask: uint32 := v32u8.movemask %both
+    %pHit: boolean := u32.ne %pMask, 0
+    branch %pHit, found(%pIndex, %pMask), pairAdvance
+
+  block pairAdvance:
+    %pNext: uint64 := u64.add %pIndex, 32
+    jump pair(%pNext)
+
+  block pairNarrow:
+    %pHalf: boolean := u64.uge %pRemaining, 16
+    branch %pHalf, pairHalf, pairTail(%pIndex)
+
+  block pairHalf:
+    %pData: v16u8 := span.load<v16u8> Data, %pIndex
+    %pLow: v16u8 := v16u8.splat First
+    %pMatch: v16u8 := v16u8.eq %pData, %pLow
+    %pHigh: v16u8 := v16u8.splat Second
+    %pMatch2: v16u8 := v16u8.eq %pData, %pHigh
+    %pBoth: v16u8 := v16u8.or %pMatch, %pMatch2
+    %pBits: uint32 := v16u8.movemask %pBoth
+    %pFound: boolean := u32.ne %pBits, 0
+    %pAfter: uint64 := u64.add %pIndex, 16
+    branch %pFound, found(%pIndex, %pBits), pairTail(%pAfter)
+
+  block single(%sIndex: uint64):
+    %sRemaining: uint64 := u64.sub %n, %sIndex
+    %sFull: boolean := u64.uge %sRemaining, 32
+    branch %sFull, singleGroup, singleNarrow
+
+  block singleGroup:
+    %sBytes: v32u8 := span.load<v32u8> Data, %sIndex
+    %sA: v32u8 := v32u8.eq %sBytes, %left
+    %sMask: uint32 := v32u8.movemask %sA
+    %sHit: boolean := u32.ne %sMask, 0
+    branch %sHit, found(%sIndex, %sMask), singleAdvance
+
+  block singleAdvance:
+    %sNext: uint64 := u64.add %sIndex, 32
+    jump single(%sNext)
+
+  block singleNarrow:
+    %sHalf: boolean := u64.uge %sRemaining, 16
+    branch %sHalf, singleHalf, singleTail(%sIndex)
+
+  block singleHalf:
+    %sData: v16u8 := span.load<v16u8> Data, %sIndex
+    %sLow: v16u8 := v16u8.splat First
+    %sMatch: v16u8 := v16u8.eq %sData, %sLow
+    %sBits: uint32 := v16u8.movemask %sMatch
+    %sFound: boolean := u32.ne %sBits, 0
+    %sAfter: uint64 := u64.add %sIndex, 16
+    branch %sFound, found(%sIndex, %sBits), singleTail(%sAfter)
+
+  block found(%i: uint64, %mask: uint32):
+    %lane: uint32 := u32.tzcnt %mask
+    %delta: uint64 := u64.zext_u32 %lane
+    %index: uint64 := u64.add %i, %delta
+    jump finish(%index)
+
+  block pairTail(%pTail: uint64):
+    %pMore: boolean := u64.ult %pTail, %n
+    branch %pMore, pairRead, finish(%n)
+
+  block pairRead:
+    %pByte: uint8 := span.load<uint8> Data, %pTail
+    %pFirst: boolean := u8.eq %pByte, First
+    branch %pFirst, finish(%pTail), otherByte
+
+  block otherByte:
+    %pSecond: boolean := u8.eq %pByte, Second
+    branch %pSecond, finish(%pTail), pairNext
+
+  block pairNext:
+    %pStep: uint64 := u64.add %pTail, 1
+    jump pairTail(%pStep)
+
+  block singleTail(%sTail: uint64):
+    %sMore: boolean := u64.ult %sTail, %n
+    branch %sMore, singleRead, finish(%n)
+
+  block singleRead:
+    %sByte: uint8 := span.load<uint8> Data, %sTail
+    %sFirst: boolean := u8.eq %sByte, First
+    branch %sFirst, finish(%sTail), nextByte
+
+  block nextByte:
+    %sStep: uint64 := u64.add %sTail, 1
+    jump singleTail(%sStep)
 
   block finish(%endIndex: uint64):
     %result: int64 := i64.from_u64 %endIndex

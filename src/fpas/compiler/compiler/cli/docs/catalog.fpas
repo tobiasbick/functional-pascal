@@ -9,8 +9,11 @@ uses Std.Text.Strings as Strings;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Scanner as Scan;
 uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Source.Text as Text;
 uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Fpasm.Variants as Bodies;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Store as Workspace;
@@ -27,6 +30,8 @@ public type Entry = record
   public ImportClause: string;
   // Declaration source without `public`. Types and constants include their full definition.
   public Signature: string;
+  // Baseline and optional CPU feature sets, in increasing order of specificity.
+  public Variants: array of string := [];
   // Consecutive `//` documentation lines above the declaration.
   public Comment: string;
   // Fully qualified target of a named type alias. Empty for other declarations.
@@ -199,6 +204,44 @@ begin
   end while;
 end procedure;
 
+function Variants(File: Syntax.SyntaxFile): dict of string to array of string;
+begin
+  var Result: dict of string to array of string := [:];
+  if not Names.IsKernel(File.Document.Path) then
+    return Result;
+  end if;
+  var Masks: dict of string to array of uint64 := [:];
+  var Id: int64 := Syntax.Read(File.Tree, File.Root).FirstChild;
+  while Id >= 0 do
+    const Decl: Nodes.Node := Syntax.Read(File.Tree, Id);
+    if Decl.Exported and Bodies.Marked(File, Decl) then
+      case Bodies.Read(File, Syntax.Read(File.Tree, Decl.FirstChild)) of
+        when Ok(const Mask: uint64):
+          if Decl.Name in Masks then
+            Masks[Decl.Name] := Masks[Decl.Name] + [Mask];
+          else
+            Masks[Decl.Name] := [Mask];
+          end if;
+        when Error(_):
+          null;
+      end case;
+    end if;
+
+    Id := Decl.NextSibling;
+  end while;
+
+  for Name: string in Masks do
+    var Labels: array of string := ['baseline'];
+    for Mask: uint64 in Arrays.Sort(Masks[Name]) do
+      Labels := Labels + [Cpu.Names(Mask)];
+    end for;
+
+    Result[Name] := Labels;
+  end for;
+
+  return Result;
+end function;
+
 function ReadEntries(
   Listing: UnitListing;
   Source: Syntax.SyntaxFile;
@@ -208,11 +251,14 @@ begin
   var Entries: array of Entry := [];
   var Members: List.Buffer of Entry := List.Empty();
   const Tree: Syntax.Pool := Source.Tree;
+  const Features: dict of string to array of string := Variants(Source);
   var Child: int64 := Syntax.Read(Tree, Source.Root).FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Syntax.Read(Tree, Child);
     Child := Item.NextSibling;
-    if not Item.Exported or (Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.CLibrary]) then
+    if not Item.Exported or (Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.CLibrary])
+      or Bodies.Marked(Source, Item)
+    then
       continue;
     end if;
 
@@ -242,6 +288,11 @@ begin
     const Current: Entry := Entry(
       QualifiedName := Listing.Name + '.' + Member, Name := Member, Kind := Heading.Word,
       ImportClause := Listing.ImportClause, Signature := Signature,
+      Variants := if Member in Features then
+        Features[Member]
+      else
+        []
+      end if,
       Comment := Text.AttachedComment(Scan.Source, Item.StartByte, Scan.Source.Length()).Value,
       AliasTarget := Target, Place := Some(Scan.PositionAt(Heading.At))
     );

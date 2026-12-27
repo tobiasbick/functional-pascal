@@ -1,0 +1,224 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Wide;
+
+// Sum eighteen adjacent 32-byte groups in Data starting at At. Store the low bytes
+// in the first group and return their sign bits in address order.
+public function Fold(var Data: array of uint8; At: uint64): uint32;
+begin
+  block entry:
+    jump lane(0, 0)
+
+  block lane(%i: uint64, %mask: uint32):
+    %out: uint64 := u64.add At, %i
+    jump group(%out, 0, 0)
+
+  block group(%address: uint64, %count: uint64, %total: uint8):
+    %byte: uint8 := span.load<uint8> Data, %address
+    %sum: uint8 := u8.add %total, %byte
+    %advance: uint64 := u64.add %address, 32
+    %next: uint64 := u64.add %count, 1
+    %more: boolean := u64.ult %next, 18
+    branch %more, group(%advance, %next, %sum), store
+
+  block store:
+    span.store<uint8> Data, %out, %sum
+    %top: uint8 := u8.shr %sum, 7
+    %word: uint32 := u32.zext_u8 %top
+    %index: uint32 := u32.trunc_u64 %i
+    %bit: uint32 := u32.shl %word, %index
+    %bits: uint32 := u32.or %mask, %bit
+    %step: uint64 := u64.add %i, 1
+    %again: boolean := u64.ult %step, 32
+    branch %again, lane(%step, %bits), done
+
+  block done:
+    return %bits
+end function;
+
+// Keep eighteen YMM values live to exercise high registers and four-word spills.
+@Target.Features('avx2')
+public function Fold(var Data: array of uint8; At: uint64): uint32;
+begin
+  block entry:
+    %v0: v32u8 := span.load<v32u8> Data, At
+    %i1: uint64 := u64.add At, 32
+    %v1: v32u8 := span.load<v32u8> Data, %i1
+    %i2: uint64 := u64.add At, 64
+    %v2: v32u8 := span.load<v32u8> Data, %i2
+    %i3: uint64 := u64.add At, 96
+    %v3: v32u8 := span.load<v32u8> Data, %i3
+    %i4: uint64 := u64.add At, 128
+    %v4: v32u8 := span.load<v32u8> Data, %i4
+    %i5: uint64 := u64.add At, 160
+    %v5: v32u8 := span.load<v32u8> Data, %i5
+    %i6: uint64 := u64.add At, 192
+    %v6: v32u8 := span.load<v32u8> Data, %i6
+    %i7: uint64 := u64.add At, 224
+    %v7: v32u8 := span.load<v32u8> Data, %i7
+    %i8: uint64 := u64.add At, 256
+    %v8: v32u8 := span.load<v32u8> Data, %i8
+    %i9: uint64 := u64.add At, 288
+    %v9: v32u8 := span.load<v32u8> Data, %i9
+    %i10: uint64 := u64.add At, 320
+    %v10: v32u8 := span.load<v32u8> Data, %i10
+    %i11: uint64 := u64.add At, 352
+    %v11: v32u8 := span.load<v32u8> Data, %i11
+    %i12: uint64 := u64.add At, 384
+    %v12: v32u8 := span.load<v32u8> Data, %i12
+    %i13: uint64 := u64.add At, 416
+    %v13: v32u8 := span.load<v32u8> Data, %i13
+    %i14: uint64 := u64.add At, 448
+    %v14: v32u8 := span.load<v32u8> Data, %i14
+    %i15: uint64 := u64.add At, 480
+    %v15: v32u8 := span.load<v32u8> Data, %i15
+    %i16: uint64 := u64.add At, 512
+    %v16: v32u8 := span.load<v32u8> Data, %i16
+    %i17: uint64 := u64.add At, 544
+    %v17: v32u8 := span.load<v32u8> Data, %i17
+    %sum1: v32u8 := v32u8.add %v0, %v1
+    %sum2: v32u8 := v32u8.add %sum1, %v2
+    %sum3: v32u8 := v32u8.add %sum2, %v3
+    %sum4: v32u8 := v32u8.add %sum3, %v4
+    %sum5: v32u8 := v32u8.add %sum4, %v5
+    %sum6: v32u8 := v32u8.add %sum5, %v6
+    %sum7: v32u8 := v32u8.add %sum6, %v7
+    %sum8: v32u8 := v32u8.add %sum7, %v8
+    %sum9: v32u8 := v32u8.add %sum8, %v9
+    %sum10: v32u8 := v32u8.add %sum9, %v10
+    %sum11: v32u8 := v32u8.add %sum10, %v11
+    %sum12: v32u8 := v32u8.add %sum11, %v12
+    %sum13: v32u8 := v32u8.add %sum12, %v13
+    %sum14: v32u8 := v32u8.add %sum13, %v14
+    %sum15: v32u8 := v32u8.add %sum14, %v15
+    %sum16: v32u8 := v32u8.add %sum15, %v16
+    %sum17: v32u8 := v32u8.add %sum16, %v17
+    span.store<v32u8> Data, At, %sum17
+    %mask: uint32 := v32u8.movemask %sum17
+    return %mask
+end function;
+
+function Bias(X: uint8): uint8;
+begin
+  block entry:
+    %value: uint8 := u8.add X, 17
+    return %value
+end function;
+
+// A second dispatch keeps the call boundary observable during optimization.
+@Target.Features('bmi1')
+function Bias(X: uint8): uint8;
+begin
+  block entry:
+    %value: uint8 := u8.add X, 17
+    return %value
+end function;
+
+// Move a selected group to a disjoint output span. Add the bias and set bits from Flags.
+public procedure Cycle(
+  Source: array of uint8;
+  var Output: array of uint8;
+  Steps: uint64;
+  Last: boolean;
+  Offset: uint64;
+  X: uint8;
+  Flags: uint8
+);
+begin
+  block entry:
+    %bias: uint8 := call Bias(X)
+    jump rotate(0, 32, 64, Steps)
+
+  block rotate(%a: uint64, %b: uint64, %c: uint64, %left: uint64):
+    %again: boolean := u64.ne %left, 0
+    %next: uint64 := u64.sub %left, 1
+    branch %again, rotate(%b, %c, %a, %next), ready
+
+  block ready:
+    %start: uint64 := select<uint64> Last, %c, %a
+    jump copy(0)
+
+  block copy(%i: uint64):
+    %in: uint64 := u64.add %start, %i
+    %out: uint64 := u64.add Offset, %i
+    %byte: uint8 := span.load<uint8> Source, %in
+    %sum: uint8 := u8.add %byte, %bias
+    %result: uint8 := u8.or %sum, Flags
+    span.store<uint8> Output, %out, %result
+    %after: uint64 := u64.add %i, 1
+    %more: boolean := u64.ult %after, 32
+    branch %more, copy(%after), done
+
+  block done:
+    return
+end procedure;
+
+@Target.Features('avx2')
+public procedure Cycle(
+  Source: array of uint8;
+  var Output: array of uint8;
+  Steps: uint64;
+  Last: boolean;
+  Offset: uint64;
+  X: uint8;
+  Flags: uint8
+);
+begin
+  block entry:
+    %first: v32u8 := span.load<v32u8> Source, 0
+    %second: v32u8 := span.load<v32u8> Source, 32
+    %third: v32u8 := span.load<v32u8> Source, 64
+    %bias: uint8 := call Bias(X)
+    jump rotate(%first, %second, %third, Steps)
+
+  block rotate(%a: v32u8, %b: v32u8, %c: v32u8, %left: uint64):
+    %again: boolean := u64.ne %left, 0
+    %next: uint64 := u64.sub %left, 1
+    branch %again, rotate(%b, %c, %a, %next), ready
+
+  block ready:
+    %data: v32u8 := select<v32u8> Last, %c, %a
+    %delta: v32u8 := v32u8.splat %bias
+    %sum: v32u8 := v32u8.add %data, %delta
+    %mask: v32u8 := v32u8.splat Flags
+    %result: v32u8 := v32u8.or %sum, %mask
+    span.store<v32u8> Output, Offset, %result
+    return
+end procedure;
+
+// Test a vector access with a deliberately insufficient guard. Both bodies
+// must reject a 16-byte input before writing anything.
+public procedure Checked(var Data: array of uint8; Start: uint64);
+begin
+  block entry:
+    %first: uint8 := span.load<uint8> Data, Start
+    %last: uint64 := u64.add Start, 31
+    %byte: uint8 := span.load<uint8> Data, %last
+    span.store<uint8> Data, %last, %byte
+    return
+end procedure;
+
+@Target.Features('avx2')
+public procedure Checked(var Data: array of uint8; Start: uint64);
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %valid: boolean := u64.ult Start, %n
+    %from: uint64 := select<uint64> %valid, Start, %n
+    %remaining: uint64 := u64.sub %n, %from
+    %some: boolean := u64.uge %remaining, 16
+    branch %some, short, other
+
+  block short:
+    %data: v32u8 := span.load<v32u8> Data, %from
+    span.store<v32u8> Data, %from, %data
+    return
+
+  block other:
+    %zero: v32u8 := v32u8.splat 0
+    span.store<v32u8> Data, Start, %zero
+    return
+end procedure;
+
+end unit;
+

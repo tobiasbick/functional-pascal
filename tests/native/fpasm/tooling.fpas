@@ -104,11 +104,17 @@ begin
   const Name: string := 'Std.Bytes.Scan.UntilEither';
   const Comment: string := 'Return the first index at or after Start';
   const Lookup: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Name], 0);
-  Harness.ExpectText(Lookup.Output, [Name, 'First: uint8', 'scan.fpasm:', Comment]);
+  Harness.ExpectText(
+    Lookup.Output,
+    [Name, 'First: uint8', 'baseline | avx2', 'scan.fpasm:', Comment]
+  );
   const Search: Harness.Execution := Harness.Compiler(
     Work.Directory, ['doc', '--search', 'UntilEither', '--scope', 'Std.Bytes'], 0
   );
-  Harness.ExpectText(Search.Output, [Name, Comment]);
+  Harness.ExpectText(Search.Output, [Name, 'baseline | avx2', Comment]);
+  const Json: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', Name, '--json'], 0);
+  Harness.ExpectText(Json.Output, ['"variants":["baseline","avx2"]']);
+  Assert.Equal(2, Strings.Split(Search.Output, Name).Length());
 end procedure;
 
 @Test.Fact
@@ -122,7 +128,7 @@ begin
     'floating',
     'ranges',
     'storage',
-    'vectors'
+    'vectors', 'dispatch', 'wide'
   ];
   for Name: string in Names do
     const Path: string := Base + Name + '.fpasm';

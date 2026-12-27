@@ -13,6 +13,7 @@ uses Compiler.Cli.Shared.Paging as Paging;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Query as Query;
+uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Source.Text as SourceText;
 
 const InspectionLimit: int64 := 4096;
@@ -60,6 +61,33 @@ begin
   return '{"scope":"loaded_sources","files":' + Reports.JsonArray(
     ArrayList.Finish(Files)
   ) + CheckedFields + Details + '}';
+end function;
+
+// Return optional JSON fields for all checked bodies of routine Decl in World.
+// The order matches fpas doc, starting with the baseline entry point.
+public function VariantFields(World: Model.WorkspaceSemantics; Decl: Model.Symbol): string;
+begin
+  if Decl.Kind <> Model.SymbolKind.Routine then
+    return '';
+  end if;
+  const UnitData: Model.UnitSemantics := World.Units[Decl.OwnerUnit];
+  if not (Decl.Name in UnitData.KernelVariants) or (UnitData.TopLevel[Decl.Name] <> Decl.Id) then
+    return '';
+  end if;
+  const Bodies: array of Model.KernelVariant := UnitData.KernelVariants[Decl.Name];
+  var Names: array of string := ['baseline'];
+  var Sites: string := RangeJson(Locations.Declaration(World, Decl.Id));
+  for I: int64 := Bodies.Length() - 1 downto 0 do
+    const Body: Model.KernelVariant := Bodies[I];
+    Names := Names + [Cpu.Names(Body.Features)];
+    const Region: Query.Span := Locations.Range(
+      UnitData,
+      Model.NameRange(Model.NodeAt(UnitData, Body.NodeId))
+    );
+    Sites := Sites + ',' + RangeJson(Region);
+  end for;
+
+  return ',"variants":' + Reports.JsonArray(Names) + ',"variantDefinitions":[' + Sites + ']';
 end function;
 
 // Encode the bounded source, signature, and comments for Target.
@@ -141,7 +169,7 @@ begin
       ) + ',"name":' + Reports.JsonString(Spelling) +
       ',"qualifiedName":' + Reports.JsonString(
         Symbols.Qualified(World, Hit)
-      ) + ',"range":' + RangeJson(Site) + '}'
+      ) + ',"range":' + RangeJson(Site) + VariantFields(World, Hit) + '}'
     );
   end for;
 

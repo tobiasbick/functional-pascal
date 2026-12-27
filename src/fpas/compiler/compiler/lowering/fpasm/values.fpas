@@ -75,19 +75,17 @@ end procedure;
 // may have lower syntax IDs than their definitions.
 public procedure Define(var Work: Builder; Definition: Nodes.Node);
 begin
-  const Vector: boolean := Definition.Modifier = 'v16u8';
-  const Storage: uint64 := if Vector then
+  const Role: uint64 := case Definition.Modifier of
+    when 'v16u8': Op.RoleVector;
+    when 'v32u8': Op.RoleWideVector;
+    else Op.RoleValue;
+  end case;
+  const Storage: uint64 := if Op.IsVector(Role) then
     Op.TypeUInt64
   else
     cast Catalog.Storage(Definition.Modifier) as uint64
   end if;
-  const Id: int64 := Add(
-    var Work, Storage, if Vector then
-      Op.RoleVector
-    else
-      Op.RoleValue
-    end if, false
-  );
+  const Id: int64 := Add(var Work, Storage, Role, false);
   Work.Names[Definition.Name] := Id;
 end procedure;
 

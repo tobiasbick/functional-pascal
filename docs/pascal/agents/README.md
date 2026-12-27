@@ -15,7 +15,7 @@ Read the complete reference with `fpas doc language` or select a topic with `fpa
 Save the reference with `fpas doc language > lang-ref.md`.
 Run `fpas doc --topics` to see all offline guides. Read one section with `fpas doc projects --section Namespaces`.
 Use `fpas doc NAME` for an API or diagnostic, for example `fpas doc Std.Ui.Gui.Views.View.Button` or `fpas doc FP1201`.
-Use `fpas doc fpasm` for checked low-level units and byte vector operations.
+Use `fpas doc fpasm` for checked low-level units, CPU variants and 16-byte or 32-byte vectors.
 Search with `fpas doc --search Button --scope Std.Ui.Gui` or `fpas doc --search "working directory" --scope guides`.
 
 <!-- repository-only -->

@@ -72,14 +72,14 @@ begin
   return false;
 end function;
 
-// A spilled packed byte register occupies two adjacent, untraced words.
+// Packed spill slots never share a free list with a different width.
 function SpillWords(Graph: Ssa.Graph; Id: int64): int64;
 begin
-  return if Graph.ValueRoles[Id] = Op.RoleVector then
-    2
-  else
-    1
-  end if;
+  return case Graph.ValueRoles[Id] of
+    when Op.RoleWideVector: 4;
+    when Op.RoleVector: 2;
+    else 1;
+  end case;
 end function;
 
 // In a packed kernel the XMM pool holds vectors, including block arguments.
@@ -90,7 +90,7 @@ begin
   const Candidates: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
   if Vectors then
     for V: int64 := 0 to Graph.ValueRoles.Length() - 1 do
-      Scratch.SetBool(Candidates, V, Graph.ValueRoles[V] = Op.RoleVector);
+      Scratch.SetBool(Candidates, V, Op.IsVector(Graph.ValueRoles[V]));
     end for;
 
     return Candidates;
@@ -144,7 +144,9 @@ end function;
 
 function SpillPoolFor(Graph: Ssa.Graph; Id: int64; Direct: array of boolean): int64;
 begin
-  if Graph.ValueRoles[Id] = Op.RoleVector then
+  if Graph.ValueRoles[Id] = Op.RoleWideVector then
+    return 5;
+  elsif Graph.ValueRoles[Id] = Op.RoleVector then
     return 4;
   elsif not Graph.ValueTraced[Id] then
     return 0;
@@ -231,9 +233,12 @@ begin
     Scratch.SetBool(IsEntry, Id, true);
   end for;
 
-  const Vectors: boolean := Op.RoleVector in Graph.ValueRoles;
-  // Each alignment gap uses the second word budgeted for a preceding scalar.
-  const Capacity: int64 := if Vectors then
+  const Wide: boolean := Op.RoleWideVector in Graph.ValueRoles;
+  const Vectors: boolean := Wide or (Op.RoleVector in Graph.ValueRoles);
+  // Reserve at most the largest spill width per value, including any alignment gaps.
+  const Capacity: int64 := if Wide then
+    4 * N
+  elsif Vectors then
     2 * N
   else
     N
@@ -244,9 +249,7 @@ begin
   if not Graph.Debugging then
     MustMem := Scratch.NewBool(N);
     for V: int64 := 0 to N - 1 do
-      if (Graph.ValueRoles[
-        V
-      ] = Op.RoleVector) or ((Target.Direct.Length() > 0) and Target.Direct[V])
+      if Op.IsVector(Graph.ValueRoles[V]) or ((Target.Direct.Length() > 0) and Target.Direct[V])
         or (Program.TypeStorage(Prog, Graph.ValueTypes[V]) = Op.TypeFloat64)
       then
         Scratch.SetBool(MustMem, V, true);
@@ -292,7 +295,7 @@ begin
     for V: int64 := 0 to N - 1 do
       if not Scratch.GetBool(IsEntry, V) and not Constant[V] then
         const Words: int64 := SpillWords(Graph, V);
-        const Slot: int64 := SCount + (SCount and (Words - 1));
+        const Slot: int64 := (SCount + Words - 1) and (-Words);
         Scratch.SetIdx(FastSpill, V, Slot);
         Scratch.SetBool(FastTraced, Slot, Graph.ValueTraced[V]);
         SCount := Slot + Words;
@@ -349,6 +352,11 @@ begin
   else
     Mem.NullAddress
   end if;
+  const FreeWide: Mem.Address := if Wide then
+    Scratch.NewList(8)
+  else
+    Mem.NullAddress
+  end if;
   const SpillTracedBuf: Mem.Address := Scratch.NewBool(Capacity);
   var SpillCount: int64 := 0;
   const ValueRegBuf: Mem.Address := Scratch.NewIdx(N);
@@ -382,6 +390,8 @@ begin
           Scratch.Push(FreeSpill0, Loc);
         elsif PTag = 3 then
           Scratch.Push(FreeSpill1, Loc);
+        elsif PTag = 7 then
+          Scratch.Push(FreeWide, Loc);
         elsif PTag = 6 then
           Scratch.Push(FreeVectors, Loc);
         elsif PTag = 5 then
@@ -417,7 +427,7 @@ begin
     if not Scratch.GetBool(MustMem, V) then
       // Only bind the producer when its last use is the adjacent consumer.
       if (Target.NextRegister.Length() > 0) and (Target.NextRegister[V] >= 0)
-        and (E = S + 1) and not Graph.ValueTraced[V]
+        and (E = S + Liveness.InstructionStride) and not Graph.ValueTraced[V]
       then
         Scratch.SetIdx(ValueRegBuf, V, Target.NextRegister[V]);
         continue;
@@ -464,9 +474,11 @@ begin
       Slot := Scratch.Pop(FreeSpill2);
     elsif (Pool = 4) and (Scratch.ListCount(FreeVectors) > 0) then
       Slot := Scratch.Pop(FreeVectors);
+    elsif (Pool = 5) and (Scratch.ListCount(FreeWide) > 0) then
+      Slot := Scratch.Pop(FreeWide);
     else
       const Words: int64 := SpillWords(Graph, V);
-      Slot := SpillCount + (SpillCount and (Words - 1));
+      Slot := (SpillCount + Words - 1) and (-Words);
       Scratch.SetBool(SpillTracedBuf, Slot, Graph.ValueTraced[V]);
       SpillCount := Slot + Words;
     end if;
@@ -512,6 +524,10 @@ begin
   Scratch.FreeList(FreeSpill2);
   if FreeVectors <> Mem.NullAddress then
     Scratch.FreeList(FreeVectors);
+  end if;
+
+  if FreeWide <> Mem.NullAddress then
+    Scratch.FreeList(FreeWide);
   end if;
 
   Scratch.Free(SpillTracedBuf);

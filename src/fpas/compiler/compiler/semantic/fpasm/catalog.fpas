@@ -44,7 +44,7 @@ end function;
 // Return true if Name is a legal register type inside a kernel.
 public function Register(Name: string): boolean;
 begin
-  return Scalar(Name) or (Name = 'v16u8');
+  return Scalar(Name) or (Name in ['v16u8', 'v32u8']);
 end function;
 
 // Return the native scalar storage ID of Name.
@@ -203,7 +203,7 @@ begin
   const T: string := Step.Modifier;
   if T <> '' then
     if Register(T) then
-      const Lane: string := if T = 'v16u8' then
+      const Lane: string := if T in ['v16u8', 'v32u8'] then
         'uint8'
       else
         T
@@ -227,20 +227,22 @@ begin
     return Signature(Known := false);
   end if;
 
-  case Name of
-    when 'span.len':
-      return Signature(Element := '*', Output := 'uint64');
-    when 'v16u8.splat':
-      return Signature(Inputs := ['uint8'], Output := 'v16u8');
-    when 'v16u8.eq', 'v16u8.or', 'v16u8.add':
-      return Signature(Inputs := ['v16u8', 'v16u8'], Output := 'v16u8');
-    when 'v16u8.movemask':
-      return Signature(Inputs := ['v16u8'], Output := 'uint32');
-    else
-      null;
-  end case;
+  if Name = 'span.len' then
+    return Signature(Element := '*', Output := 'uint64');
+  end if;
 
   return case Strings.SplitOnce(Name, '.') of
+    when Some(const Vector: Strings.SplitResult) if Vector.Before in [
+      'v16u8',
+      'v32u8'
+    ]: case Vector.After of
+      when 'splat': Signature(Inputs := ['uint8'], Output := Vector.Before);
+      when 'eq', 'or', 'add': Signature(
+        Inputs := [Vector.Before, Vector.Before], Output := Vector.Before
+      );
+      when 'movemask': Signature(Inputs := [Vector.Before], Output := 'uint32');
+      else Signature(Known := false);
+    end case;
     when Some(const Parts: Strings.SplitResult) if Parts.Before in Short: ScalarOperation(
       Parts.Before,
       Parts.After

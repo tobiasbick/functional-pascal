@@ -16,7 +16,7 @@ uses Runtime.Layout as Layout;
 
 // Test the full range before computing an address. Subtracting the width first avoids
 // overflow even if the caller supplied the largest uint64 as the element index.
-procedure Address(F: Frame.Layout; Step: Machine.Instruction; Vector: boolean);
+procedure Address(F: Frame.Layout; Step: Machine.Instruction; Lanes: int64);
 begin
   Frame.LoadValue(F, X.Rcx, Step.Inputs[2]);
   if Step.Aux1 = 1 then
@@ -25,14 +25,14 @@ begin
   end if;
 
   Frame.LoadValue(F, X.Rdx, Step.Inputs[1]);
-  if Vector then
-    Code.EmitBytes(F.State, [$48, $83, $ea, 16]);
+  if Lanes > 1 then
+    Code.EmitBytes(F.State, [$48, $83, $ea, cast Lanes as uint8]);
     PcTable.TrapIf(F.State, $82, Code.SpanBounds);
   end if;
 
   Code.EmitBytes(F.State, [$48, $39, $d1]);
   PcTable.TrapIf(
-    F.State, if Vector then
+    F.State, if Lanes > 1 then
       $87
     else
       $83
@@ -57,9 +57,9 @@ begin
         Code.EmitBytes(F.State, [$48, $8d, $40, cast Layout.ObjectFields as uint8]);
       end if;
     when Op.SpanLoad:
-      const Vector: boolean := Graph.RegisterRoles[Step.Destination] = Op.RoleVector;
-      Address(F, Step, Vector);
-      if Vector then
+      const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Step.Destination]);
+      Address(F, Step, Lanes);
+      if Lanes > 1 then
         Vectors.Access(F, Step.Destination, false);
         return true;
       end if;
@@ -67,9 +67,9 @@ begin
       Objects.EmitIndexedLoad(F.State, X.Rax, X.Rcx, Graph.RegisterTypes[Step.Destination], 0);
     when Op.SpanStore:
       const Value: int64 := Step.Inputs[3];
-      const Vector: boolean := Graph.RegisterRoles[Value] = Op.RoleVector;
-      Address(F, Step, Vector);
-      if Vector then
+      const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Value]);
+      Address(F, Step, Lanes);
+      if Lanes > 1 then
         Vectors.Access(F, Value, true);
       else
         Frame.LoadValue(F, X.Rdx, Value);

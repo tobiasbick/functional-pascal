@@ -9,6 +9,9 @@ uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
+// The first point holds input reads. The second permits a result to reuse a dead input.
+public const InstructionStride: int64 := 2;
+
 // Closed live intervals and sorted call program points for linear-scan register allocation.
 public type Intervals = record
   // First program point where each SSA value is live.
@@ -38,7 +41,7 @@ begin
     or (K = Op.RuntimeCallback) or (K = Op.RuntimeStack) or (K = Op.LoadU64) or (K = Op.LoadU8)
     or (K = Op.LoadAddress) or (K = Op.StoreU64) or (K = Op.StoreU8) or (K = Op.StoreAddress)
     or (K = Op.Sse32) or (K = Op.InitElement) or (K = Op.Share) or (K = Op.WordIntrinsic)
-    or ((K >= Op.KernelCast) and (K <= Op.KernelConvert) and (K <> Op.SpanWritable))
+    or ((K >= Op.KernelCast) and (K <= Op.FeatureTest) and (K <> Op.SpanWritable))
   then
     return true;
   elsif InlineReads and ((K = Op.GetField) or (K = Op.GetTag) or (K = Op.EnumOrdinal)
@@ -272,7 +275,7 @@ begin
         Scratch.Push(CallsList, Pos);
       end if;
 
-      Pos := Pos + 1;
+      Pos := Pos + InstructionStride;
     end for;
 
     Scratch.SetIdx(BlockEnd, B, Pos);
@@ -326,10 +329,16 @@ begin
     end for;
 
     for I: int64 := 0 to Body.Operations.Length() - 1 do
-      const P: int64 := S + 1 + I;
+      const P: int64 := S + 1 + InstructionStride * I;
       const Step: Ssa.Instruction := Body.Operations[I];
       if Step.Destination >= 0 then
-        Extend(Starts, Ends, Step.Destination, P);
+        // Packed binary operations can overwrite either source after both have been read.
+        const Write: int64 := if Step.Kind = Op.ByteBinary then
+          P + 1
+        else
+          P
+        end if;
+        Extend(Starts, Ends, Step.Destination, Write);
       end if;
 
       for Id: int64 in Step.Inputs do

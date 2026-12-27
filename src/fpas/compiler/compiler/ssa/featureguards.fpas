@@ -1,0 +1,105 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Ssa.FeatureGuards;
+
+uses Compiler.Source.Target.Features as Cpu;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+function Success(Body: Ssa.Block): uint64;
+begin
+  const Last: int64 := Body.Operations.Length() - 1;
+  if (Body.Terminator = Op.TermBranch) and (Last >= 0) then
+    const Test: Ssa.Instruction := Body.Operations[Last];
+    if (Test.Kind = Op.FeatureTest) and (Test.Destination = Body.Operand) then
+      return Test.Aux0;
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+// Return the CPU features guaranteed on every incoming path to each block of Graph.
+// Only the true edge of a matching feature test introduces facts. Intersect at joins
+// and iterate until back edges no longer change the result.
+public function Analyze(Graph: Ssa.Graph): array of uint64;
+requires Graph.Blocks.Length() > 0;
+ensures (Facts: array of uint64): Facts.Length() = Graph.Blocks.Length();
+begin
+  var Masks: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), Cpu.All);
+  Masks[0] := 0;
+  var Changed: boolean := false;
+  repeat
+    Changed := false;
+    for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+      const Body: Ssa.Block := Graph.Blocks[B];
+      const Extra: uint64 := Success(Body);
+      for E: int64 := 0 to Body.Edges.Length() - 1 do
+        const Target: int64 := Body.Edges[E].Target;
+        const Incoming: uint64 := if E = 0 then
+          Masks[B] or Extra
+        else
+          Masks[B]
+        end if;
+        const Both: uint64 := Masks[Target] and Incoming;
+        if Masks[Target] <> Both then
+          Masks[Target] := Both;
+          Changed := true;
+        end if;
+      end for;
+    end for;
+  until not Changed;
+
+  return Masks;
+end function;
+
+function Wide(Roles: array of uint64; Ids: array of int64): boolean;
+begin
+  for Id: int64 in Ids do
+    if Roles[Id] = Op.RoleWideVector then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return the first block in the structurally valid Graph that uses a YMM value
+// without an AVX2 guard. Return -1 if every such use is guarded.
+public function Unguarded(Graph: Ssa.Graph): int64;
+requires Graph.Blocks.Length() > 0;
+begin
+  const Roles: array of uint64 := Graph.ValueRoles;
+  if not (Op.RoleWideVector in Roles) then
+    return -1;
+  end if;
+  const Masks: array of uint64 := Analyze(Graph);
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    if Cpu.Supports(Masks[B], Cpu.Avx2) then
+      continue;
+    end if;
+    const Body: Ssa.Block := Graph.Blocks[B];
+    if Wide(Roles, Body.Parameters) then
+      return B;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if ((Step.Destination >= 0) and (Roles[Step.Destination] = Op.RoleWideVector))
+        or Wide(Roles, Step.Inputs)
+      then
+        return B;
+      end if;
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Wide(Roles, Edge.Arguments) then
+        return B;
+      end if;
+    end for;
+  end for;
+
+  return -1;
+end function;
+
+end unit;
+

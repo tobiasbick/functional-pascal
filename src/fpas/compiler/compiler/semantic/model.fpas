@@ -275,6 +275,14 @@ public type DeferredBody = record
   public BundleSize: int64 := 0;
 end record;
 
+// One specialized FPASM body. The baseline owns the routine symbol.
+public type KernelVariant = record
+  // Syntax node of the complete annotated routine.
+  public NodeId: int64;
+  // Checked feature mask required to enter the body.
+  public Features: uint64;
+end record;
+
 // The source and results of analysis for one unit or program.
 public type UnitSemantics = record
   // Stable unit ID and the source document and tree.
@@ -293,6 +301,8 @@ public type UnitSemantics = record
   // All declaration IDs, top-level names, and lookup from declaration syntax nodes.
   public Symbols: array of int64 := [];
   public TopLevel: dict of string to int64 := [:];
+  // Specialized FPASM bodies by baseline name, most specific first.
+  public KernelVariants: dict of string to array of KernelVariant := [:];
   public Declarations: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   // Alias names mapped to source unit IDs or intrinsic catalog names.
   public Imports: dict of string to int64 := [:];

@@ -65,6 +65,8 @@ public type Layout = record
   public UsedCallee: array of int64;
   // Number of nonvolatile vector registers to save, starting at XMM6 on Windows.
   public SavedVectors: int64 := 0;
+  // Encode both XMM and YMM byte operations with VEX in an AVX2 region.
+  public UseVex: boolean := false;
   // Flags for the pinned reference slots and frame object headers.
   public Bitmap: array of uint8;
   // Header slot by SSA value ID, or -1. Empty when this frame has no objects.
@@ -104,7 +106,7 @@ end record;
 function X64Target(State: Mem.Address; Graph: Ssa.Graph): RegAlloc.TargetDesc;
 begin
   var HasRep: boolean := false;
-  const Vectors: boolean := Op.RoleVector in Graph.ValueRoles;
+  const Vectors: boolean := Op.HasVectors(Graph.ValueRoles);
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Kind = Op.ZeroMemory) or (Step.Kind = Op.CopyMemory) then
@@ -558,7 +560,7 @@ begin
   end if;
   // RBP is aligned after the prologue. Align the first spill so all even vector slots
   // are 16-byte aligned, including frames with a result buffer or a reuse token.
-  if (Op.RoleVector in Graph.ValueRoles) and ((Header + (Next - SpillStart) * 8) mod 16 <> 0) then
+  if (Op.HasVectors(Graph.ValueRoles)) and ((Header + (Next - SpillStart) * 8) mod 16 <> 0) then
     Next := Next + 1;
   end if;
   const Base: int64 := -Header - Next * 8;
@@ -569,7 +571,7 @@ begin
     Graph.RuntimeStackBytes + CalleeBytes;
   var SavedVectors: int64 := 0;
 #if target.os = 'windows'
-  if Op.RoleVector in Graph.ValueRoles then
+  if Op.HasVectors(Graph.ValueRoles) then
     // The pool assigns every lower register before a higher one can be used.
     for Reg: int64 in Alloc.ValueFloat do
       if Reg > 5 + SavedVectors then

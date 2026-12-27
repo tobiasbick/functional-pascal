@@ -1,0 +1,76 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Syntax.Fpasm.Variants;
+
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Target.Features as Cpu;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Return true for a feature body of an FPASM routine in File. Only its baseline
+// declares a symbol or reserves a callable slot.
+public function Marked(File: Pool.SyntaxFile; Item: Nodes.Node): boolean;
+begin
+  if (Item.Tag <> Nodes.Kind.Routine) or (Item.FirstChild < 0) then
+    return false;
+  end if;
+  const First: Nodes.Node := Pool.Read(File.Tree, Item.FirstChild);
+  return (First.Tag = Nodes.Kind.Annotation) and (First.Name = 'Target.Features')
+    and Names.IsKernel(File.Document.Path);
+end function;
+
+function Argument(File: Pool.SyntaxFile; Note: Nodes.Node): string;
+begin
+  if (Note.FirstChild < 0) or (Note.FirstChild <> Note.LastChild) then
+    return '';
+  end if;
+
+  const Arg: Nodes.Node := Pool.Read(File.Tree, Note.FirstChild);
+  if (Arg.Tag <> Nodes.Kind.Literal) or (Arg.StartByte >= File.Document.Tokens.Length())
+    or (File.Document.Tokens[Arg.StartByte] <> 39)
+  then
+    return '';
+  end if;
+  const Text: Lexeme.TextScan := Lexeme.ScanText(
+    File.Document.Tokens, File.Document.Path, Arg.StartByte, true
+  );
+  if not Text.SingleQuoted then
+    return '';
+  end if;
+
+  return case Utf8.Decode(Text.Bytes) of
+    when Ok(const Value: string): Value;
+    when Error(_): '';
+  end case;
+end function;
+
+// Decode the feature list of Note in File. Return a mask or a diagnostic for the checker.
+// Documentation reads the same spelling without running the native CPU probe.
+public function Read(File: Pool.SyntaxFile; Note: Nodes.Node): result of (uint64, string);
+begin
+  const Value: string := Argument(File, Note);
+  if Value = '' then
+    return Error('Target.Features requires one nonempty quoted feature list.');
+  end if;
+
+  var Required: uint64 := 0;
+  for Name: string in Strings.Split(Value, ',') do
+    const Flag: uint64 := Cpu.Bit(Name);
+    if Flag = 0 then
+      return Error('Unknown CPU feature: ' + Name);
+    elsif Cpu.Supports(Required, Flag) then
+      return Error('Duplicate CPU feature: ' + Name);
+    end if;
+
+    Required := Required or Flag;
+  end for;
+
+  return Ok(Required);
+end function;
+
+end unit;
+

@@ -16,7 +16,8 @@ bin/fpas check source.fpas
 
 A program build produces a native executable. A source build requires an output path.
 For an [FPASM unit](../compiler/fpasm.md), check the `.fpasm` file and build the program that imports it.
-Run `fpas doc fpasm` for a caller and a checked search loop.
+Run `fpas doc fpasm` for a caller and a checked search with [CPU variants](../compiler/fpasm.md#cpu-variants).
+Use `fpas doc Std.Bytes.Scan.UntilEither --json` to list the supported sets for a standard routine.
 By default, `build`, `run` and `test` use development mode and can reuse [unit objects](../build/unit-objects.md).
 Pass `--release` to enable whole-program optimization. Use this mode to measure program performance.
 For a single program source, `--exe` makes the default executable output explicit.

@@ -795,7 +795,12 @@ qualified_id        = identifier { '.' identifier } ;
 
 kernel_file         = unit_heading kernel_routine { kernel_routine }
                       'end' 'unit' ';' ? end of input ? ;
-kernel_routine      = [ public_modifier ]
+(* A routine has one unannotated baseline. Additional feature sets form a
+   strict inclusion chain. Each name occurs at most once in a set. *)
+kernel_features     = '@' 'Target' '.' 'Features' '('
+                      "'" kernel_feature { ',' kernel_feature } "'" ')' ;
+kernel_feature      = 'avx2' | 'fma' | 'popcnt' | 'bmi1' | 'lzcnt' ;
+kernel_routine      = [ kernel_features ] [ public_modifier ]
                       ( 'function' kernel_heading ':' kernel_scalar ';'
                         kernel_body 'end' 'function' ';'
                       | 'procedure' kernel_heading ';'
@@ -806,7 +811,7 @@ kernel_param        = identifier ':' kernel_scalar
 kernel_scalar       = 'boolean' | 'int8' | 'int16' | 'int32' | 'int64'
                     | 'uint8' | 'uint16' | 'uint32' | 'uint64'
                     | 'float32' | 'float64' ;
-kernel_type         = kernel_scalar | 'v16u8' ;
+kernel_type         = kernel_scalar | 'v16u8' | 'v32u8' ;
 kernel_body         = 'begin' 'block' 'entry' ':' kernel_steps
                       { 'block' identifier [ '(' kernel_definition
                         { ',' kernel_definition } ')' ] ':' kernel_steps } ;

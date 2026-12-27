@@ -10,7 +10,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
-| [FPASM extensions](fpasm.md) | CPU feature variants, unchecked pointers derived from spans and shared atomic cells |
+| [FPASM extensions](fpasm.md) | Unchecked pointers derived from spans and shared atomic cells |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
 | [GUI window migration](gui-window/README.md) | Use Std.Ui.Window for desktop applications and games and remove the CUI app layer from the SDK |
 | [Muse Glimmer agent review](muse-glimmer.md) | Agent-friendly language, CLI, documentation and dependency proposals |

@@ -91,6 +91,9 @@ begin
   Harness.Compile(Work.Directory, 'example.fpas', 'pure.exe');
   Harness.Run(Work.Directory, 'pure.exe', [], 0, '', []);
 
+  // A specialization changes the checked effect even when the host never selects it.
+  Sources(Work.Directory, Pure + Pair + '@Target.Features(''avx2,fma'')'#10 + Write, Caller);
+  Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
   Sources(Work.Directory, Write + Pair, Caller);
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
   Sources(Work.Directory, Pure + Pair, Caller);

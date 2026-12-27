@@ -126,6 +126,8 @@ public type Block = record
   public TraceSite: boolean;
   // True when this transfer must poll for task cancellation.
   public Poll: boolean;
+  // Optional instructions allowed on every path to this block.
+  public Features: uint64 := 0;
 end record;
 
 // A pinned frame slot used by a runtime operation.

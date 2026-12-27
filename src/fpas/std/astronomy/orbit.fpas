@@ -1,0 +1,931 @@
+// [Documentation](../../../../docs/pascal/std/astronomy.md#source)
+
+unit Std.Astronomy.Orbit;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Astronomy.TimeScales as TimeScales;
+uses Std.Math as Math;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Convergence tolerance for Kepler's equation solver (radians).
+const KeplerTolerance: float64 := 1.0e-14;
+
+// Maximum iteration count for Kepler's equation solver.
+const MaxKeplerIterations: int64 := 64;
+
+// Eccentricity threshold below which an orbit is classified as circular.
+const CircularTolerance: float64 := 1.0e-12;
+
+// Relative node magnitude threshold below which an orbit is classified as equatorial.
+const EquatorialTolerance: float64 := 1.0e-12;
+
+// Relative angular momentum threshold below which motion is classified as rectilinear/singular.
+const SingularMomentumTolerance: float64 := 1.0e-15;
+
+// Return the scaled Euclidean norm of (X, Y, Z) to avoid intermediate squaring overflow.
+function ScaledNorm3(X: float64; Y: float64; Z: float64): float64;
+begin
+  const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+  if MaxComp = 0.0 then
+    return 0.0;
+  end if;
+
+  const SX: float64 := X / MaxComp;
+  const SY: float64 := Y / MaxComp;
+  const SZ: float64 := Z / MaxComp;
+  return MaxComp * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+end function;
+
+// Normalize a finite angle in radians into the half-open interval [0, Tau).
+// Canonicalizes Tau and -0.0 to 0.0.
+function NormalizeAngleRadians(Radians: float64): float64;
+requires Model.IsFiniteFloat64(Radians);
+ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < Math.Tau);
+begin
+  var Wrapped: float64 := Math.Modulo(Radians, Math.Tau);
+  if Wrapped < 0.0 then
+    Wrapped := Wrapped + Math.Tau;
+  end if;
+
+  if (Wrapped = 0.0) or (Wrapped >= Math.Tau) then
+    return 0.0;
+  end if;
+
+  return Wrapped;
+end function;
+
+// Return the dot product of two 3-component tuples.
+function Dot3(
+  AX: float64;
+  AY: float64;
+  AZ: float64;
+  BX: float64;
+  BY: float64;
+  BZ: float64
+): float64;
+begin
+  return AX * BX + AY * BY + AZ * BZ;
+end function;
+
+// Convert elliptic true anomaly in radians to mean anomaly in [0, Tau).
+function TrueToMeanAnomaly(TrueAnomaly: float64; Eccentricity: float64): float64;
+begin
+  if Eccentricity = 0.0 then
+    return NormalizeAngleRadians(TrueAnomaly);
+  end if;
+
+  const SinNu: float64 := Math.Sin(TrueAnomaly);
+  const CosNu: float64 := Math.Cos(TrueAnomaly);
+  const EccAnom: float64 := Math.Atan2(
+    Math.Sqrt(1.0 - Eccentricity * Eccentricity) * SinNu,
+    Eccentricity + CosNu
+  );
+  return NormalizeAngleRadians(EccAnom - Eccentricity * Math.Sin(EccAnom));
+end function;
+
+// Evaluate two-body state derivative [vx, vy, vz, ax, ay, az] with overflow-safe scaling.
+function TwoBodyDerivative(
+  GravitationalParameter: float64;
+  Y: array of float64
+): result of (array of float64, string);
+begin
+  const RX: float64 := Y[0];
+  const RY: float64 := Y[1];
+  const RZ: float64 := Y[2];
+  const VX: float64 := Y[3];
+  const VY: float64 := Y[4];
+  const VZ: float64 := Y[5];
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(RZ))
+    or (not Model.IsFiniteFloat64(VX))
+    or (not Model.IsFiniteFloat64(VY))
+    or (not Model.IsFiniteFloat64(VZ))
+  then
+    return Error('non-finite state component');
+  end if;
+
+  const R2: float64 := RX * RX + RY * RY + RZ * RZ;
+  if (R2 > 1.0e-200) and (R2 < 1.0e200) then
+    const R: float64 := Math.Sqrt(R2);
+    const AccelFactor: float64 := - (GravitationalParameter / R) / R2;
+    if not Model.IsFiniteFloat64(AccelFactor) then
+      return Error('gravitational acceleration overflow');
+    end if;
+
+    return Ok([VX, VY, VZ, AccelFactor * RX, AccelFactor * RY, AccelFactor * RZ]);
+  end if;
+
+  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  if (not Model.IsFiniteFloat64(R)) or (R = 0.0) then
+    return Error('position at central body origin or non-finite');
+  end if;
+
+  const InvR: float64 := 1.0 / R;
+  const AccelMag: float64 := - (GravitationalParameter * InvR) * InvR;
+  if not Model.IsFiniteFloat64(AccelMag) then
+    return Error('gravitational acceleration overflow');
+  end if;
+
+  const UX: float64 := RX * InvR;
+  const UY: float64 := RY * InvR;
+  const UZ: float64 := RZ * InvR;
+  return Ok([VX, VY, VZ, AccelMag * UX, AccelMag * UY, AccelMag * UZ]);
+end function;
+
+// Map a recoverable ODE solver error onto an astronomy error code.
+function MapOdeError(Cause: Ode.OdeError): Model.AstronomyError;
+begin
+  return case Cause of
+    when Ode.OdeError.EmptyState: Model.AstronomyError.OutOfRange;
+    when Ode.OdeError.InvalidStepSize(_): Model.AstronomyError.OutOfRange;
+    when Ode.OdeError.InvalidBudget(_): Model.AstronomyError.NonPositiveStepCount;
+    when Ode.OdeError.InvalidTolerance: Model.AstronomyError.InvalidTolerance;
+    when Ode.OdeError.StateLengthMismatch(_, _): Model.AstronomyError.OutOfRange;
+    when Ode.OdeError.MaxStepsExceeded(_, _): Model.AstronomyError.ConvergenceFailed;
+    when Ode.OdeError.MaxRejectionsExceeded(_, _): Model.AstronomyError.ConvergenceFailed;
+    when Ode.OdeError.StepSizeTooSmall(_, _): Model.AstronomyError.ConvergenceFailed;
+    when Ode.OdeError.CallbackFailed(_, _): Model.AstronomyError.ConvergenceFailed;
+  end case;
+end function;
+
+// Compute relative energy drift with respect to the initial specific orbital energy.
+function ComputeRelativeEnergyDrift(InitialEnergy: float64; FinalEnergy: float64): float64;
+begin
+  const AbsDiff: float64 := Math.Abs(FinalEnergy - InitialEnergy);
+  if InitialEnergy = 0.0 then
+    return AbsDiff;
+  end if;
+
+  return AbsDiff / Math.Abs(InitialEnergy);
+end function;
+
+// Validate dynamical time scale, gravitational parameter, elapsed time, and initial position.
+function ValidatePropagationInputs(
+  Initial: Model.CartesianState;
+  ElapsedSeconds: float64;
+  GravitationalParameter: float64
+): option of Model.AstronomyError;
+begin
+  if Initial.AtEpoch.Scale <> Model.TimeScale.Tt then
+    return Some(
+      Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Tt, Initial.AtEpoch.Scale)
+    );
+  end if;
+
+  if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
+    return Some(Model.AstronomyError.InvalidGravitationalParameter);
+  end if;
+
+  if not Model.IsFiniteFloat64(ElapsedSeconds) then
+    return Some(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const RX: float64 := Initial.Position.X().ToMeters();
+  const RY: float64 := Initial.Position.Y().ToMeters();
+  const RZ: float64 := Initial.Position.Z().ToMeters();
+  const VX: float64 := Initial.Velocity.X().ToMetersPerSecond();
+  const VY: float64 := Initial.Velocity.Y().ToMetersPerSecond();
+  const VZ: float64 := Initial.Velocity.Z().ToMetersPerSecond();
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(RZ))
+    or (not Model.IsFiniteFloat64(VX))
+    or (not Model.IsFiniteFloat64(VY))
+    or (not Model.IsFiniteFloat64(VZ))
+  then
+    return Some(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  if not Model.IsFiniteFloat64(R) then
+    return Some(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if R = 0.0 then
+    return Some(Model.AstronomyError.SingularOrbit('position at central body origin'));
+  end if;
+
+  return None;
+end function;
+
+// Compute the two-body orbital period in seconds for an elliptic orbit with semi-major axis `a`.
+// Computes `Tau * a * sqrt(a / mu)` to avoid overflowing `a^3`.
+// Parameters:
+// - `SemiMajorAxis`: Strictly positive semi-major axis length.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// Returns `Ok(PeriodSeconds)`, or `Error(InvalidGravitationalParameter)`, `Error(SingularOrbit)`,
+// or `Error(OutOfRange)`.
+public function OrbitalPeriodSeconds(
+  SemiMajorAxis: Units.Length;
+  GravitationalParameter: float64
+): result of (float64, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
+    return Error(Model.AstronomyError.InvalidGravitationalParameter);
+  end if;
+
+  const A: float64 := SemiMajorAxis.ToMeters();
+  if (not Model.IsFiniteFloat64(A)) or (A <= 0.0) then
+    return Error(Model.AstronomyError.SingularOrbit('semi-major axis must be strictly positive'));
+  end if;
+
+  const Period: float64 := Math.Tau * A * Math.Sqrt(A / GravitationalParameter);
+  if not Model.IsFiniteFloat64(Period) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Period);
+end function;
+
+// Compute the specific mechanical orbital energy `0.5 * v^2 - mu / r` in `J/kg` (`m^2/s^2`).
+// Parameters:
+// - `State`: Cartesian position and velocity state vector.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// Returns `Ok(Energy)`, or `Error(InvalidGravitationalParameter)`, `Error(SingularOrbit)` when at
+// the origin, or `Error(OutOfRange)` on non-finite values.
+public function SpecificOrbitalEnergy(
+  State: Model.CartesianState;
+  GravitationalParameter: float64
+): result of (float64, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
+    return Error(Model.AstronomyError.InvalidGravitationalParameter);
+  end if;
+
+  const RX: float64 := State.Position.X().ToMeters();
+  const RY: float64 := State.Position.Y().ToMeters();
+  const RZ: float64 := State.Position.Z().ToMeters();
+  const VX: float64 := State.Velocity.X().ToMetersPerSecond();
+  const VY: float64 := State.Velocity.Y().ToMetersPerSecond();
+  const VZ: float64 := State.Velocity.Z().ToMetersPerSecond();
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(RZ))
+    or (not Model.IsFiniteFloat64(VX))
+    or (not Model.IsFiniteFloat64(VY))
+    or (not Model.IsFiniteFloat64(VZ))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  if not Model.IsFiniteFloat64(R) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if R = 0.0 then
+    return Error(Model.AstronomyError.SingularOrbit('position at central body origin'));
+  end if;
+
+  const V: float64 := ScaledNorm3(VX, VY, VZ);
+  if not Model.IsFiniteFloat64(V) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const Energy: float64 := 0.5 * V * V - GravitationalParameter / R;
+  if not Model.IsFiniteFloat64(Energy) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Energy);
+end function;
+
+// Solve the elliptic Kepler equation `M = E - e * sin(E)` for eccentric anomaly `E` in `[0, Tau)`.
+// Uses bracketed Danby/Newton-Raphson iteration for guaranteed convergence across `0 <= e < 1`.
+// Parameters:
+// - `MeanAnomalyRadians`: Finite mean anomaly `M` in radians.
+// - `Eccentricity`: Elliptic orbital eccentricity in `[0, 1)`.
+// Returns `Ok(EccentricAnomalyRadians)` in `[0, Tau)`, `Error(UnboundOrbit)` when `e >= 1`,
+// `Error(OutOfRange)` for negative or non-finite inputs, or `Error(ConvergenceFailed)`.
+public function SolveKeplerEquation(
+  MeanAnomalyRadians: float64;
+  Eccentricity: float64
+): result of (float64, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(MeanAnomalyRadians))
+    or (not Model.IsFiniteFloat64(Eccentricity))
+    or (Eccentricity < 0.0)
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if Eccentricity >= 1.0 then
+    return Error(Model.AstronomyError.UnboundOrbit(Eccentricity));
+  end if;
+
+  var M: float64 := Math.Remainder(MeanAnomalyRadians, Math.Tau);
+  if M = 0.0 then
+    return Ok(0.0);
+  end if;
+
+  if Eccentricity = 0.0 then
+    return Ok(NormalizeAngleRadians(M));
+  end if;
+
+  // Since f(E) = E - e*sin(E) - M is strictly increasing with f(-pi) <= 0 <= f(pi),
+  // the unique root is strictly bracketed by [-pi, pi].
+  var Low: float64 := -Math.Pi;
+  var High: float64 := Math.Pi;
+  var E: float64 := if M >= 0.0 then
+    Math.Clamp(M + 0.85 * Eccentricity, Low, High)
+  else
+    Math.Clamp(M - 0.85 * Eccentricity, Low, High)
+  end if;
+  if Eccentricity <= 0.8 then
+    E := Math.Clamp(M + Eccentricity * Math.Sin(M), Low, High);
+  end if;
+
+  for Iter: int64 := 0 to MaxKeplerIterations - 1 do
+    discard Iter;
+    const SinE: float64 := Math.Sin(E);
+    const CosE: float64 := Math.Cos(E);
+    const F: float64 := E - Eccentricity * SinE - M;
+    if Math.Abs(F) <= KeplerTolerance then
+      return Ok(NormalizeAngleRadians(E));
+    end if;
+
+    if F < 0.0 then
+      Low := E;
+    else
+      High := E;
+    end if;
+
+    const F1: float64 := 1.0 - Eccentricity * CosE;
+    const F2: float64 := Eccentricity * SinE;
+    const F3: float64 := Eccentricity * CosE;
+    var NextE: float64 := 0.5 * (Low + High);
+    if F1 > 0.0 then
+      const D1: float64 := -F / F1;
+      const Denom2: float64 := F1 + 0.5 * D1 * F2;
+      const D2: float64 := if Denom2 <> 0.0 then
+        -F / Denom2
+      else
+        D1
+      end if;
+      const Denom3: float64 := F1 + 0.5 * D2 * F2 + (D2 * D2 * F3) / 6.0;
+      const D3: float64 := if Denom3 <> 0.0 then
+        -F / Denom3
+      else
+        D2
+      end if;
+      const Candidate: float64 := E + D3;
+      if (Candidate > Low) and (Candidate < High) then
+        NextE := Candidate;
+      end if;
+    end if;
+
+    const Delta: float64 := Math.Abs(NextE - E);
+    E := NextE;
+    if (Delta <= KeplerTolerance * (1.0 + Math.Abs(E))) or ((High - Low) <= KeplerTolerance) then
+      return Ok(NormalizeAngleRadians(E));
+    end if;
+  end for;
+
+  return Error(Model.AstronomyError.ConvergenceFailed);
+end function;
+
+// Convert elliptic classical Keplerian elements into a Cartesian state vector in `Frame` at `AtEpoch`.
+// Parameters:
+// - `Elements`: Classical elliptic Keplerian elements.
+// - `AtEpoch`: Epoch attached to the resulting Cartesian state.
+// - `Frame`: Celestial reference frame attached to the resulting state.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// Returns `Ok(CartesianState)`, or `Error(InvalidGravitationalParameter)`, `Error(SingularOrbit)`,
+// `Error(UnboundOrbit)`, `Error(ConvergenceFailed)`, or `Error(OutOfRange)`.
+public function StateFromElements(
+  Elements: Model.KeplerElements;
+  AtEpoch: Model.Epoch;
+  Frame: Model.CelestialFrame;
+  GravitationalParameter: float64
+): result of (Model.CartesianState, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
+    return Error(Model.AstronomyError.InvalidGravitationalParameter);
+  end if;
+
+  const A: float64 := Elements.SemiMajorAxis.ToMeters();
+  const E: float64 := Elements.Eccentricity;
+  const Inc: float64 := Elements.Inclination.ToRadians();
+  const Raan: float64 := Elements.AscendingNode.ToRadians();
+  const ArgP: float64 := Elements.ArgumentOfPeriapsis.ToRadians();
+  const MeanAnom: float64 := Elements.MeanAnomaly.ToRadians();
+  if (not Model.IsFiniteFloat64(A))
+    or (not Model.IsFiniteFloat64(E))
+    or (not Model.IsFiniteFloat64(Inc))
+    or (not Model.IsFiniteFloat64(Raan))
+    or (not Model.IsFiniteFloat64(ArgP))
+    or (not Model.IsFiniteFloat64(MeanAnom))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if A <= 0.0 then
+    return Error(Model.AstronomyError.SingularOrbit('semi-major axis must be strictly positive'));
+  end if;
+
+  if E < 0.0 then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if E >= 1.0 then
+    return Error(Model.AstronomyError.UnboundOrbit(E));
+  end if;
+
+  const EccAnom: float64 := try SolveKeplerEquation(MeanAnom, E);
+  const CosE: float64 := Math.Cos(EccAnom);
+  const SinE: float64 := Math.Sin(EccAnom);
+  const SqrtOneMinusE2: float64 := Math.Sqrt(1.0 - E * E);
+
+  // Perifocal coordinates and velocities (overflow-safe speed factor avoids mu * a).
+  const XP: float64 := A * (CosE - E);
+  const YP: float64 := A * SqrtOneMinusE2 * SinE;
+  const OneMinusECosE: float64 := 1.0 - E * CosE;
+  const SpeedFactor: float64 := Math.Sqrt(GravitationalParameter / A) / OneMinusECosE;
+  const VXP: float64 := -SpeedFactor * SinE;
+  const VYP: float64 := SpeedFactor * SqrtOneMinusE2 * CosE;
+
+  // 3-1-3 Euler rotation basis vectors P and Q from perifocal frame to inertial frame.
+  const CosO: float64 := Math.Cos(Raan);
+  const SinO: float64 := Math.Sin(Raan);
+  const CosW: float64 := Math.Cos(ArgP);
+  const SinW: float64 := Math.Sin(ArgP);
+  const CosI: float64 := Math.Cos(Inc);
+  const SinI: float64 := Math.Sin(Inc);
+
+  const PX: float64 := CosO * CosW - SinO * SinW * CosI;
+  const PY: float64 := SinO * CosW + CosO * SinW * CosI;
+  const PZ: float64 := SinW * SinI;
+
+  const QX: float64 := -CosO * SinW - SinO * CosW * CosI;
+  const QY: float64 := -SinO * SinW + CosO * CosW * CosI;
+  const QZ: float64 := CosW * SinI;
+
+  const RX: float64 := XP * PX + YP * QX;
+  const RY: float64 := XP * PY + YP * QY;
+  const RZ: float64 := XP * PZ + YP * QZ;
+  const VX: float64 := VXP * PX + VYP * QX;
+  const VY: float64 := VXP * PY + VYP * QY;
+  const VZ: float64 := VXP * PZ + VYP * QZ;
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(RZ))
+    or (not Model.IsFiniteFloat64(VX))
+    or (not Model.IsFiniteFloat64(VY))
+    or (not Model.IsFiniteFloat64(VZ))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(
+    Model.CartesianState(
+      Position := Vec.Position3.FromMeters(RX, RY, RZ),
+      Velocity := Vec.Velocity3.FromMetersPerSecond(VX, VY, VZ),
+      Frame := Frame,
+      AtEpoch := AtEpoch
+    )
+  );
+end function;
+
+// Convert a bound elliptic Cartesian state vector into classical Keplerian elements.
+// Handles circular (`e < 1e-12`) and equatorial (`sin(i) < 1e-12`, prograde and retrograde) orbits
+// without division by zero.
+// Parameters:
+// - `State`: Cartesian position and velocity state vector.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// Returns `Ok(KeplerElements)`, or `Error(InvalidGravitationalParameter)`, `Error(SingularOrbit)`,
+// `Error(UnboundOrbit)`, or `Error(OutOfRange)`.
+public function ElementsFromState(
+  State: Model.CartesianState;
+  GravitationalParameter: float64
+): result of (Model.KeplerElements, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
+    return Error(Model.AstronomyError.InvalidGravitationalParameter);
+  end if;
+
+  const RX: float64 := State.Position.X().ToMeters();
+  const RY: float64 := State.Position.Y().ToMeters();
+  const RZ: float64 := State.Position.Z().ToMeters();
+  const VX: float64 := State.Velocity.X().ToMetersPerSecond();
+  const VY: float64 := State.Velocity.Y().ToMetersPerSecond();
+  const VZ: float64 := State.Velocity.Z().ToMetersPerSecond();
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(RZ))
+    or (not Model.IsFiniteFloat64(VX))
+    or (not Model.IsFiniteFloat64(VY))
+    or (not Model.IsFiniteFloat64(VZ))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  const V: float64 := ScaledNorm3(VX, VY, VZ);
+  if (not Model.IsFiniteFloat64(R)) or (not Model.IsFiniteFloat64(V)) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if R = 0.0 then
+    return Error(Model.AstronomyError.SingularOrbit('position at central body origin'));
+  end if;
+
+  // Specific angular momentum h = r x v.
+  const HX: float64 := RY * VZ - RZ * VY;
+  const HY: float64 := RZ * VX - RX * VZ;
+  const HZ: float64 := RX * VY - RY * VX;
+  const H: float64 := ScaledNorm3(HX, HY, HZ);
+  if not Model.IsFiniteFloat64(H) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if (H = 0.0) or (H <= SingularMomentumTolerance * R * V) then
+    return Error(Model.AstronomyError.SingularOrbit('zero specific angular momentum'));
+  end if;
+
+  // Specific orbital energy and eccentricity vector e = (v x h) / mu - r / |r|.
+  const Energy: float64 := 0.5 * V * V - GravitationalParameter / R;
+  const VXHX: float64 := VY * HZ - VZ * HY;
+  const VXHY: float64 := VZ * HX - VX * HZ;
+  const VXHZ: float64 := VX * HY - VY * HX;
+  const EX: float64 := VXHX / GravitationalParameter - RX / R;
+  const EY: float64 := VXHY / GravitationalParameter - RY / R;
+  const EZ: float64 := VXHZ / GravitationalParameter - RZ / R;
+  const Ecc: float64 := ScaledNorm3(EX, EY, EZ);
+  if (not Model.IsFiniteFloat64(Energy)) or (not Model.IsFiniteFloat64(Ecc)) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if (Energy >= 0.0) or (Ecc >= 1.0) then
+    return Error(Model.AstronomyError.UnboundOrbit(Ecc));
+  end if;
+
+  const A: float64 := -GravitationalParameter / (2.0 * Energy);
+  if (not Model.IsFiniteFloat64(A)) or (A <= 0.0) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const CosI: float64 := Math.Clamp(HZ / H, -1.0, 1.0);
+  const Inc: float64 := Math.Acos(CosI);
+  const NodeNorm: float64 := Math.Hypot(HX, HY);
+  const IsEquatorial: boolean := NodeNorm <= EquatorialTolerance * H;
+  const IsCircular: boolean := Ecc < CircularTolerance;
+
+  var Raan: float64 := 0.0;
+  var ArgP: float64 := 0.0;
+  var MeanAnom: float64 := 0.0;
+
+  if IsEquatorial and IsCircular then
+    Raan := 0.0;
+    ArgP := 0.0;
+    MeanAnom := NormalizeAngleRadians(
+      if HZ >= 0.0 then
+        Math.Atan2(RY, RX)
+      else
+        Math.Atan2(-RY, RX)
+      end if
+    );
+  elsif IsEquatorial then
+    Raan := 0.0;
+    ArgP := NormalizeAngleRadians(
+      if HZ >= 0.0 then
+        Math.Atan2(EY, EX)
+      else
+        Math.Atan2(-EY, EX)
+      end if
+    );
+    const EHatX: float64 := EX / Ecc;
+    const EHatY: float64 := EY / Ecc;
+    const EHatZ: float64 := EZ / Ecc;
+    const HHatX: float64 := HX / H;
+    const HHatY: float64 := HY / H;
+    const HHatZ: float64 := HZ / H;
+    const QHatX: float64 := HHatY * EHatZ - HHatZ * EHatY;
+    const QHatY: float64 := HHatZ * EHatX - HHatX * EHatZ;
+    const QHatZ: float64 := HHatX * EHatY - HHatY * EHatX;
+    const TrueAnom: float64 := Math.Atan2(
+      Dot3(RX, RY, RZ, QHatX, QHatY, QHatZ),
+      Dot3(RX, RY, RZ, EHatX, EHatY, EHatZ)
+    );
+    MeanAnom := TrueToMeanAnomaly(TrueAnom, Ecc);
+  elsif IsCircular then
+    // Ascending node direction n = k x h = (-HY, HX, 0).
+    Raan := NormalizeAngleRadians(Math.Atan2(HX, -HY));
+    ArgP := 0.0;
+    const NHatX: float64 := -HY / NodeNorm;
+    const NHatY: float64 := HX / NodeNorm;
+    const HHatX: float64 := HX / H;
+    const HHatY: float64 := HY / H;
+    const HHatZ: float64 := HZ / H;
+    const PHatX: float64 := -HHatZ * NHatY;
+    const PHatY: float64 := HHatZ * NHatX;
+    const PHatZ: float64 := HHatX * NHatY - HHatY * NHatX;
+    MeanAnom := NormalizeAngleRadians(
+      Math.Atan2(Dot3(RX, RY, RZ, PHatX, PHatY, PHatZ), Dot3(RX, RY, RZ, NHatX, NHatY, 0.0))
+    );
+  else
+    // General inclined, eccentric elliptic orbit.
+    Raan := NormalizeAngleRadians(Math.Atan2(HX, -HY));
+    const NHatX: float64 := -HY / NodeNorm;
+    const NHatY: float64 := HX / NodeNorm;
+    const HHatX: float64 := HX / H;
+    const HHatY: float64 := HY / H;
+    const HHatZ: float64 := HZ / H;
+    const PHatX: float64 := -HHatZ * NHatY;
+    const PHatY: float64 := HHatZ * NHatX;
+    const PHatZ: float64 := HHatX * NHatY - HHatY * NHatX;
+    ArgP := NormalizeAngleRadians(
+      Math.Atan2(Dot3(EX, EY, EZ, PHatX, PHatY, PHatZ), Dot3(EX, EY, EZ, NHatX, NHatY, 0.0))
+    );
+    const EHatX: float64 := EX / Ecc;
+    const EHatY: float64 := EY / Ecc;
+    const EHatZ: float64 := EZ / Ecc;
+    const QHatX: float64 := HHatY * EHatZ - HHatZ * EHatY;
+    const QHatY: float64 := HHatZ * EHatX - HHatX * EHatZ;
+    const QHatZ: float64 := HHatX * EHatY - HHatY * EHatX;
+    const TrueAnom: float64 := Math.Atan2(
+      Dot3(RX, RY, RZ, QHatX, QHatY, QHatZ),
+      Dot3(RX, RY, RZ, EHatX, EHatY, EHatZ)
+    );
+    MeanAnom := TrueToMeanAnomaly(TrueAnom, Ecc);
+  end if;
+
+  return Ok(
+    Model.KeplerElements(
+      SemiMajorAxis := Units.Length.FromMeters(A),
+      Eccentricity := Ecc,
+      Inclination := Units.Angle.FromRadians(Inc),
+      AscendingNode := Units.Angle.FromRadians(Raan),
+      ArgumentOfPeriapsis := Units.Angle.FromRadians(ArgP),
+      MeanAnomaly := Units.Angle.FromRadians(MeanAnom)
+    )
+  );
+end function;
+
+// Propagate an elliptic two-body Cartesian state analytically via Kepler's equation.
+// Enforces dynamical time scale `TimeScale.Tt` on `Initial.AtEpoch`.
+// Parameters:
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `ElapsedSeconds`: Signed propagation interval in TT seconds.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// Returns `Ok(CartesianState)` at the advanced TT epoch in `Initial.Frame`, or
+// `Error(IncompatibleTimeScale)`, `Error(InvalidGravitationalParameter)`, `Error(SingularOrbit)`,
+// `Error(UnboundOrbit)`, `Error(ConvergenceFailed)`, or `Error(OutOfRange)`.
+public function PropagateKepler(
+  Initial: Model.CartesianState;
+  ElapsedSeconds: float64;
+  GravitationalParameter: float64
+): result of (Model.CartesianState, Model.AstronomyError);
+begin
+  case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
+    when Some(const Problem: Model.AstronomyError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  const Elements: Model.KeplerElements := try ElementsFromState(Initial, GravitationalParameter);
+  const A: float64 := Elements.SemiMajorAxis.ToMeters();
+  const MeanMotion: float64 := Math.Sqrt(GravitationalParameter / A) / A;
+  const NextMeanAnom: float64 := NormalizeAngleRadians(
+    Elements.MeanAnomaly.ToRadians() + MeanMotion * ElapsedSeconds
+  );
+  if not Model.IsFiniteFloat64(NextMeanAnom) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const NextEpoch: Model.Epoch := try TimeScales.AdvanceSeconds(Initial.AtEpoch, ElapsedSeconds);
+  const NextElements: Model.KeplerElements := Elements with
+    MeanAnomaly := Units.Angle.FromRadians(NextMeanAnom);
+  end with;
+  return StateFromElements(NextElements, NextEpoch, Initial.Frame, GravitationalParameter);
+end function;
+
+// Propagate a two-body Cartesian state numerically with fixed-step classical RK4.
+// Reuses `Std.Math.DifferentialEquations.SolveRk4` and enforces `TimeScale.Tt`.
+// Parameters:
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `ElapsedSeconds`: Signed propagation interval in TT seconds.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// - `Steps`: Strictly positive number of fixed RK4 steps.
+// Returns `Ok(PropagationResult)` with final state, energy diagnostics, step count, and evaluations.
+public function PropagateRk4(
+  Initial: Model.CartesianState;
+  ElapsedSeconds: float64;
+  GravitationalParameter: float64;
+  Steps: int64
+): result of (Model.PropagationResult, Model.AstronomyError);
+begin
+  case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
+    when Some(const Problem: Model.AstronomyError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  if Steps < 1 then
+    return Error(Model.AstronomyError.NonPositiveStepCount);
+  end if;
+
+  const InitialEnergy: float64 := try SpecificOrbitalEnergy(Initial, GravitationalParameter);
+  const NextEpoch: Model.Epoch := try TimeScales.AdvanceSeconds(Initial.AtEpoch, ElapsedSeconds);
+  if ElapsedSeconds = 0.0 then
+    return Ok(
+      Model.PropagationResult(
+        FinalState := Initial,
+        InitialSpecificEnergy := InitialEnergy,
+        FinalSpecificEnergy := InitialEnergy,
+        RelativeEnergyDrift := 0.0,
+        Steps := 0,
+        Evaluations := 0
+      )
+    );
+  end if;
+
+  const StepSize: float64 := Math.Abs(ElapsedSeconds) / (cast Steps as float64);
+  if (not Model.IsFiniteFloat64(StepSize)) or (StepSize <= 0.0) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const StartState: array of float64 := [
+    Initial.Position.X().ToMeters(),
+    Initial.Position.Y().ToMeters(),
+    Initial.Position.Z().ToMeters(),
+    Initial.Velocity.X().ToMetersPerSecond(),
+    Initial.Velocity.Y().ToMetersPerSecond(),
+    Initial.Velocity.Z().ToMetersPerSecond()
+  ];
+  const MaxAllowedSteps: int64 := if Steps < 9223372036854775807 then
+    Steps + 1
+  else
+    Steps
+  end if;
+  const OdeOutcome: result of (Ode.OdeResult, Ode.OdeError) := Ode.SolveRk4(
+    0.0,
+    ElapsedSeconds,
+    StartState,
+    Ode.FixedStepOptions(StepSize := StepSize, MaxSteps := MaxAllowedSteps),
+    function(T: float64; Y: array of float64): result of (array of float64, string) begin
+      discard T;
+      return TwoBodyDerivative(GravitationalParameter, Y);
+    end function
+  );
+  case OdeOutcome of
+    when Ok(const OdeResult: Ode.OdeResult):
+      const FinalState: Model.CartesianState := Model.CartesianState(
+        Position := Vec.Position3.FromMeters(
+          OdeResult.FinalState[0],
+          OdeResult.FinalState[1],
+          OdeResult.FinalState[2]
+        ),
+        Velocity := Vec.Velocity3.FromMetersPerSecond(
+          OdeResult.FinalState[3],
+          OdeResult.FinalState[4],
+          OdeResult.FinalState[5]
+        ),
+        Frame := Initial.Frame,
+        AtEpoch := NextEpoch
+      );
+      const FinalEnergy: float64 := try SpecificOrbitalEnergy(FinalState, GravitationalParameter);
+      return Ok(
+        Model.PropagationResult(
+          FinalState := FinalState,
+          InitialSpecificEnergy := InitialEnergy,
+          FinalSpecificEnergy := FinalEnergy,
+          RelativeEnergyDrift := ComputeRelativeEnergyDrift(InitialEnergy, FinalEnergy),
+          Steps := OdeResult.AcceptedSteps,
+          Evaluations := OdeResult.Evaluations
+        )
+      );
+    when Error(const Cause: Ode.OdeError):
+      return Error(MapOdeError(Cause));
+  end case;
+end function;
+
+// Propagate a two-body Cartesian state numerically with adaptive Dormand-Prince RK45.
+// Reuses `Std.Math.DifferentialEquations.SolveRk45` and enforces `TimeScale.Tt`.
+// Parameters:
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `ElapsedSeconds`: Signed propagation interval in TT seconds.
+// - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
+// - `RelativeTolerance`: Strictly positive relative error tolerance.
+// - `AbsoluteTolerance`: Strictly positive absolute error tolerance.
+// - `MaxSteps`: Strictly positive maximum accepted step budget.
+// Returns `Ok(PropagationResult)` with final state, energy diagnostics, step count, and evaluations.
+public function PropagateRk45(
+  Initial: Model.CartesianState;
+  ElapsedSeconds: float64;
+  GravitationalParameter: float64;
+  RelativeTolerance: float64;
+  AbsoluteTolerance: float64;
+  MaxSteps: int64
+): result of (Model.PropagationResult, Model.AstronomyError);
+begin
+  case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
+    when Some(const Problem: Model.AstronomyError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  if (not Model.IsFiniteFloat64(RelativeTolerance))
+    or (RelativeTolerance <= 0.0)
+    or (not Model.IsFiniteFloat64(AbsoluteTolerance))
+    or (AbsoluteTolerance <= 0.0)
+  then
+    return Error(Model.AstronomyError.InvalidTolerance);
+  end if;
+
+  if MaxSteps < 1 then
+    return Error(Model.AstronomyError.NonPositiveStepCount);
+  end if;
+
+  const InitialEnergy: float64 := try SpecificOrbitalEnergy(Initial, GravitationalParameter);
+  const NextEpoch: Model.Epoch := try TimeScales.AdvanceSeconds(Initial.AtEpoch, ElapsedSeconds);
+  if ElapsedSeconds = 0.0 then
+    return Ok(
+      Model.PropagationResult(
+        FinalState := Initial,
+        InitialSpecificEnergy := InitialEnergy,
+        FinalSpecificEnergy := InitialEnergy,
+        RelativeEnergyDrift := 0.0,
+        Steps := 0,
+        Evaluations := 0
+      )
+    );
+  end if;
+
+  const Span: float64 := Math.Abs(ElapsedSeconds);
+  const InitialStep: float64 := Span / 64.0;
+  if (not Model.IsFiniteFloat64(InitialStep)) or (InitialStep <= 0.0) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const MinStep: float64 := Math.Max(Math.MinNormal, Math.Min(InitialStep * 0.5, Span * 1.0e-12));
+  const MaxRejected: int64 := if MaxSteps > 1000 then
+    MaxSteps
+  else
+    1000
+  end if;
+  const StartState: array of float64 := [
+    Initial.Position.X().ToMeters(),
+    Initial.Position.Y().ToMeters(),
+    Initial.Position.Z().ToMeters(),
+    Initial.Velocity.X().ToMetersPerSecond(),
+    Initial.Velocity.Y().ToMetersPerSecond(),
+    Initial.Velocity.Z().ToMetersPerSecond()
+  ];
+  const OdeOutcome: result of (Ode.OdeResult, Ode.OdeError) := Ode.SolveRk45(
+    0.0,
+    ElapsedSeconds,
+    StartState,
+    Ode.AdaptiveOptions(
+      InitialStep := InitialStep,
+      MinStep := MinStep,
+      MaxStep := Span,
+      AbsoluteTolerances := [AbsoluteTolerance],
+      RelativeTolerance := RelativeTolerance,
+      MaxSteps := MaxSteps,
+      MaxRejectedSteps := MaxRejected
+    ),
+    function(T: float64; Y: array of float64): result of (array of float64, string) begin
+      discard T;
+      return TwoBodyDerivative(GravitationalParameter, Y);
+    end function
+  );
+  case OdeOutcome of
+    when Ok(const OdeResult: Ode.OdeResult):
+      const FinalState: Model.CartesianState := Model.CartesianState(
+        Position := Vec.Position3.FromMeters(
+          OdeResult.FinalState[0],
+          OdeResult.FinalState[1],
+          OdeResult.FinalState[2]
+        ),
+        Velocity := Vec.Velocity3.FromMetersPerSecond(
+          OdeResult.FinalState[3],
+          OdeResult.FinalState[4],
+          OdeResult.FinalState[5]
+        ),
+        Frame := Initial.Frame,
+        AtEpoch := NextEpoch
+      );
+      const FinalEnergy: float64 := try SpecificOrbitalEnergy(FinalState, GravitationalParameter);
+      return Ok(
+        Model.PropagationResult(
+          FinalState := FinalState,
+          InitialSpecificEnergy := InitialEnergy,
+          FinalSpecificEnergy := FinalEnergy,
+          RelativeEnergyDrift := ComputeRelativeEnergyDrift(InitialEnergy, FinalEnergy),
+          Steps := OdeResult.AcceptedSteps,
+          Evaluations := OdeResult.Evaluations
+        )
+      );
+    when Error(const Cause: Ode.OdeError):
+      return Error(MapOdeError(Cause));
+  end case;
+end function;
+
+end unit;
+

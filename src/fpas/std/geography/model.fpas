@@ -1,0 +1,571 @@
+// [Documentation](../../../../docs/pascal/std/geography.md#source)
+
+unit Std.Geography.Model;
+
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Equatorial semi-major axis of the WGS 84 and GRS 80 reference ellipsoids, in meters.
+public const Wgs84SemiMajorAxisMeters: float64 := 6378137.0;
+
+// Reciprocal flattening (1/f) of the WGS 84 reference ellipsoid.
+public const Wgs84InverseFlattening: float64 := 298.257223563;
+
+// Reciprocal flattening (1/f) of the GRS 80 reference ellipsoid.
+public const Grs80InverseFlattening: float64 := 298.257222101;
+
+// IUGG mean radius of Earth, in meters.
+public const MeanEarthRadiusMeters: float64 := 6371008.7714;
+
+// Geographic pole latitude tolerance in degrees used by IsPole.
+const PoleLatitudeToleranceDegrees: float64 := 1.0e-12;
+
+// Supported horizontal coordinate reference systems and reference surfaces.
+public type CoordinateReferenceSystem = enum
+  // World Geodetic System 1984 ellipsoid (a = 6378137 m, 1/f = 298.257223563).
+  Wgs84;
+  // Geodetic Reference System 1980 ellipsoid (a = 6378137 m, 1/f = 298.257222101).
+  Grs80;
+  // Exact sphere with the specified positive radius in meters.
+  Sphere(
+    // Positive finite sphere radius in meters.
+    RadiusMeters: float64
+  );
+end enum;
+
+// Vertical datum reference for the height component of a geographic coordinate.
+public type HeightReference = enum
+  // Height above the reference ellipsoid surface along the ellipsoidal normal.
+  Ellipsoidal;
+  // Height above the reference sphere surface along the radial direction.
+  SphericalSurface;
+  // No vertical reference datum was specified.
+  Unspecified;
+end enum;
+
+// Recoverable validation, frame, convergence, and range errors shared across Std.Geography units.
+public type GeographyError = error
+  // Latitude in degrees was non-finite or outside [-90, 90].
+  InvalidLatitude(
+    // Rejected latitude value in degrees.
+    Degrees: float64
+  );
+  // Longitude in degrees was non-finite.
+  InvalidLongitude(
+    // Rejected longitude value in degrees.
+    Degrees: float64
+  );
+  // A sphere or reference radius was non-finite or not strictly positive.
+  InvalidRadius;
+  // Ellipsoid parameters were non-finite, nonpositive, or geometrically invalid.
+  InvalidEllipsoid(
+    // Description of the rejected ellipsoid parameter.
+    Detail: string
+  );
+  // A distance input was negative.
+  NegativeDistance;
+  // Two coordinates referenced incompatible coordinate reference systems.
+  FrameMismatch(
+    // Coordinate reference system of the first coordinate.
+    First: CoordinateReferenceSystem;
+    // Coordinate reference system of the second coordinate.
+    Second: CoordinateReferenceSystem
+  );
+  // No conversion is defined between the requested coordinate reference systems.
+  UnsupportedFrameConversion(
+    // Source coordinate reference system.
+    From: CoordinateReferenceSystem;
+    // Requested target coordinate reference system.
+    To: CoordinateReferenceSystem
+  );
+  // An iterative geodetic solver failed to converge within its iteration budget.
+  ConvergenceFailed;
+  // A numeric input or computed result was non-finite or outside the valid range.
+  OutOfRange;
+end error;
+
+// Return true when Value is a finite IEEE 754 binary64 number (neither NaN nor infinite).
+public function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+end function;
+
+// Normalize a finite longitude angle in degrees into the half-open interval (-180, 180].
+// Maps -180.0 to 180.0 and -0.0 to 0.0.
+public function NormalizeLongitudeDegrees(Degrees: float64): float64;
+requires IsFiniteFloat64(Degrees);
+ensures (Normalized: float64): (Normalized > -180.0) and (Normalized <= 180.0);
+begin
+  var Wrapped: float64 := Math.Remainder(Degrees, 360.0);
+  if Wrapped <= -180.0 then
+    Wrapped := Wrapped + 360.0;
+  elsif Wrapped > 180.0 then
+    Wrapped := Wrapped - 360.0;
+  end if;
+
+  if Wrapped = 0.0 then
+    return 0.0;
+  end if;
+
+  return Wrapped;
+end function;
+
+// Normalize a finite azimuth angle in degrees into the half-open interval [0, 360).
+// Maps 360.0 and -0.0 to 0.0.
+public function NormalizeAzimuthDegrees(Degrees: float64): float64;
+requires IsFiniteFloat64(Degrees);
+ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < 360.0);
+begin
+  var Wrapped: float64 := Math.Modulo(Degrees, 360.0);
+  if Wrapped < 0.0 then
+    Wrapped := Wrapped + 360.0;
+  end if;
+
+  if (Wrapped = 0.0) or (Wrapped >= 360.0) then
+    return 0.0;
+  end if;
+
+  return Wrapped;
+end function;
+
+function CanonicalZero(Value: float64): float64;
+begin
+  return if Value = 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
+function ValidateSystem(System: CoordinateReferenceSystem): result of (boolean, GeographyError);
+begin
+  case System of
+    when CoordinateReferenceSystem.Wgs84:
+      return Ok(true);
+    when CoordinateReferenceSystem.Grs80:
+      return Ok(true);
+    when CoordinateReferenceSystem.Sphere(const RadiusMeters: float64):
+      if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+        return Error(GeographyError.InvalidRadius);
+      end if;
+
+      return Ok(true);
+  end case;
+end function;
+
+// Reference oblate ellipsoid of revolution or exact sphere used for geodetic calculations.
+public type Ellipsoid = record
+  // Human-readable name of the reference model.
+  public Name: string;
+  // Equatorial semi-major axis length (a).
+  public SemiMajorAxis: Units.Length;
+  // Reciprocal flattening (1/f), or 0.0 for an exact sphere.
+  public InverseFlattening: float64;
+  // Flattening factor f = (a - b) / a, or 0.0 for an exact sphere.
+  public Flattening: float64;
+  // Polar semi-minor axis length (b = a * (1 - f)).
+  public SemiMinorAxis: Units.Length;
+
+  // Return the WGS 84 reference ellipsoid.
+  public static function Wgs84(): Ellipsoid;
+  begin
+    const Flattening: float64 := 1.0 / Wgs84InverseFlattening;
+    const SemiMinorMeters: float64 := Wgs84SemiMajorAxisMeters * (1.0 - Flattening);
+    return Ellipsoid(
+      Name := 'WGS84',
+      SemiMajorAxis := Units.Length.FromMeters(Wgs84SemiMajorAxisMeters),
+      InverseFlattening := Wgs84InverseFlattening,
+      Flattening := Flattening,
+      SemiMinorAxis := Units.Length.FromMeters(SemiMinorMeters)
+    );
+  end function;
+
+  // Return the GRS 80 reference ellipsoid.
+  public static function Grs80(): Ellipsoid;
+  begin
+    const Flattening: float64 := 1.0 / Grs80InverseFlattening;
+    const SemiMinorMeters: float64 := Wgs84SemiMajorAxisMeters * (1.0 - Flattening);
+    return Ellipsoid(
+      Name := 'GRS80',
+      SemiMajorAxis := Units.Length.FromMeters(Wgs84SemiMajorAxisMeters),
+      InverseFlattening := Grs80InverseFlattening,
+      Flattening := Flattening,
+      SemiMinorAxis := Units.Length.FromMeters(SemiMinorMeters)
+    );
+  end function;
+
+  // Construct an exact spherical reference model with positive finite Radius.
+  public static function Sphere(Radius: Units.Length): result of (Ellipsoid, GeographyError);
+  begin
+    const RadiusMeters: float64 := Radius.ToMeters();
+    if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+      return Error(GeographyError.InvalidRadius);
+    end if;
+
+    const CanonicalRadius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+    return Ok(
+      Ellipsoid(
+        Name := 'Sphere',
+        SemiMajorAxis := CanonicalRadius,
+        InverseFlattening := 0.0,
+        Flattening := 0.0,
+        SemiMinorAxis := CanonicalRadius
+      )
+    );
+  end function;
+
+  // Construct a reference ellipsoid from Name, positive SemiMajorAxis, and InverseFlattening.
+  // Pass InverseFlattening = 0.0 for an exact sphere; otherwise InverseFlattening must exceed 1.0.
+  public static function Create(
+    Name: string;
+    SemiMajorAxis: Units.Length;
+    InverseFlattening: float64
+  ): result of (Ellipsoid, GeographyError);
+  begin
+    const AxisMeters: float64 := SemiMajorAxis.ToMeters();
+    if (not IsFiniteFloat64(AxisMeters)) or (AxisMeters <= 0.0) then
+      return Error(
+        GeographyError.InvalidEllipsoid(Detail := 'semi-major axis must be finite and positive')
+      );
+    end if;
+
+    if not IsFiniteFloat64(InverseFlattening) then
+      return Error(
+        GeographyError.InvalidEllipsoid(Detail := 'inverse flattening must be finite')
+      );
+    end if;
+
+    if InverseFlattening = 0.0 then
+      const Radius: Units.Length := Units.Length.FromMeters(AxisMeters);
+      return Ok(
+        Ellipsoid(
+          Name := Name,
+          SemiMajorAxis := Radius,
+          InverseFlattening := 0.0,
+          Flattening := 0.0,
+          SemiMinorAxis := Radius
+        )
+      );
+    end if;
+
+    if InverseFlattening <= 1.0 then
+      return Error(
+        GeographyError.InvalidEllipsoid(
+          Detail := 'inverse flattening must be 0 for a sphere or greater than 1'
+        )
+      );
+    end if;
+
+    const Flattening: float64 := 1.0 / InverseFlattening;
+    const SemiMinorMeters: float64 := AxisMeters * (1.0 - Flattening);
+    return Ok(
+      Ellipsoid(
+        Name := Name,
+        SemiMajorAxis := Units.Length.FromMeters(AxisMeters),
+        InverseFlattening := InverseFlattening,
+        Flattening := Flattening,
+        SemiMinorAxis := Units.Length.FromMeters(SemiMinorMeters)
+      )
+    );
+  end function;
+end record;
+
+// Geodetic or spherical coordinate with explicit units, height reference, and CRS.
+public type GeographicCoordinate = record
+  // Geodetic or spherical latitude in [-90, 90] degrees.
+  public Latitude: Units.Angle;
+  // Geodetic or spherical longitude normalized into (-180, 180] degrees.
+  public Longitude: Units.Angle;
+  // Height relative to HeightRef.
+  public Height: Units.Length;
+  // Vertical datum reference for Height.
+  public HeightRef: HeightReference;
+  // Horizontal coordinate reference system.
+  public System: CoordinateReferenceSystem;
+
+  // Validate and construct a geographic coordinate from typed angles, height, HeightRef, and System.
+  // Normalizes Longitude into (-180, 180] degrees and canonicalizes -0.0 latitude and height to 0.0.
+  public static function Create(
+    Latitude: Units.Angle;
+    Longitude: Units.Angle;
+    Height: Units.Length;
+    HeightRef: HeightReference;
+    System: CoordinateReferenceSystem
+  ): result of (GeographicCoordinate, GeographyError);
+  begin
+    const LatRad: float64 := Latitude.ToRadians();
+    const LatDeg: float64 := Math.Degrees(LatRad);
+    if (not IsFiniteFloat64(
+      LatRad
+    )) or (not IsFiniteFloat64(LatDeg)) or (LatDeg < -90.0) or (LatDeg > 90.0)
+    then
+      return Error(GeographyError.InvalidLatitude(Degrees := LatDeg));
+    end if;
+
+    const LonRad: float64 := Longitude.ToRadians();
+    const LonDeg: float64 := Math.Degrees(LonRad);
+    if (not IsFiniteFloat64(LonRad)) or (not IsFiniteFloat64(LonDeg)) then
+      return Error(GeographyError.InvalidLongitude(Degrees := LonDeg));
+    end if;
+
+    const HeightMeters: float64 := Height.ToMeters();
+    if not IsFiniteFloat64(HeightMeters) then
+      return Error(GeographyError.OutOfRange);
+    end if;
+
+    discard try ValidateSystem(System);
+
+    const CanonicalLatRad: float64 := if LatDeg = 0.0 then
+      0.0
+    else
+      LatRad
+    end if;
+    const CanonicalLonDeg: float64 := NormalizeLongitudeDegrees(LonDeg);
+    const CanonicalLonRad: float64 := if CanonicalLonDeg = 0.0 then
+      0.0
+    else
+      Math.Radians(CanonicalLonDeg)
+    end if;
+    return Ok(
+      GeographicCoordinate(
+        Latitude := Units.Angle.FromRadians(CanonicalLatRad),
+        Longitude := Units.Angle.FromRadians(CanonicalLonRad),
+        Height := Units.Length.FromMeters(CanonicalZero(HeightMeters)),
+        HeightRef := HeightRef,
+        System := System
+      )
+    );
+  end function;
+
+  // Validate and construct a WGS 84 coordinate from degree angles and ellipsoidal height in meters.
+  public static function Wgs84Degrees(
+    LatitudeDegrees: float64;
+    LongitudeDegrees: float64;
+    EllipsoidalHeightMeters: float64
+  ): result of (GeographicCoordinate, GeographyError);
+  begin
+    if (not IsFiniteFloat64(
+      LatitudeDegrees
+    )) or (LatitudeDegrees < -90.0) or (LatitudeDegrees > 90.0)
+    then
+      return Error(GeographyError.InvalidLatitude(Degrees := LatitudeDegrees));
+    end if;
+
+    if not IsFiniteFloat64(LongitudeDegrees) then
+      return Error(GeographyError.InvalidLongitude(Degrees := LongitudeDegrees));
+    end if;
+
+    if not IsFiniteFloat64(EllipsoidalHeightMeters) then
+      return Error(GeographyError.OutOfRange);
+    end if;
+
+    const CanonicalLatDeg: float64 := CanonicalZero(LatitudeDegrees);
+    const CanonicalLonDeg: float64 := NormalizeLongitudeDegrees(LongitudeDegrees);
+    return Ok(
+      GeographicCoordinate(
+        Latitude := Units.Angle.FromRadians(Math.Radians(CanonicalLatDeg)),
+        Longitude := Units.Angle.FromRadians(Math.Radians(CanonicalLonDeg)),
+        Height := Units.Length.FromMeters(CanonicalZero(EllipsoidalHeightMeters)),
+        HeightRef := HeightReference.Ellipsoidal,
+        System := CoordinateReferenceSystem.Wgs84
+      )
+    );
+  end function;
+
+  // Validate and construct a surface coordinate on an exact sphere of positive Radius.
+  public static function SphereDegrees(
+    LatitudeDegrees: float64;
+    LongitudeDegrees: float64;
+    Radius: Units.Length
+  ): result of (GeographicCoordinate, GeographyError);
+  begin
+    const RadiusMeters: float64 := Radius.ToMeters();
+    if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+      return Error(GeographyError.InvalidRadius);
+    end if;
+
+    if (not IsFiniteFloat64(
+      LatitudeDegrees
+    )) or (LatitudeDegrees < -90.0) or (LatitudeDegrees > 90.0)
+    then
+      return Error(GeographyError.InvalidLatitude(Degrees := LatitudeDegrees));
+    end if;
+
+    if not IsFiniteFloat64(LongitudeDegrees) then
+      return Error(GeographyError.InvalidLongitude(Degrees := LongitudeDegrees));
+    end if;
+
+    const CanonicalLatDeg: float64 := CanonicalZero(LatitudeDegrees);
+    const CanonicalLonDeg: float64 := NormalizeLongitudeDegrees(LongitudeDegrees);
+    return Ok(
+      GeographicCoordinate(
+        Latitude := Units.Angle.FromRadians(Math.Radians(CanonicalLatDeg)),
+        Longitude := Units.Angle.FromRadians(Math.Radians(CanonicalLonDeg)),
+        Height := Units.Length.Zero(),
+        HeightRef := HeightReference.SphericalSurface,
+        System := CoordinateReferenceSystem.Sphere(RadiusMeters := RadiusMeters)
+      )
+    );
+  end function;
+
+  // Return the latitude of Self in degrees.
+  public function LatitudeDegrees(Self: GeographicCoordinate): float64;
+  begin
+    return CanonicalZero(Math.Degrees(Self.Latitude.ToRadians()));
+  end function;
+
+  // Return the longitude of Self in degrees.
+  public function LongitudeDegrees(Self: GeographicCoordinate): float64;
+  begin
+    return CanonicalZero(Math.Degrees(Self.Longitude.ToRadians()));
+  end function;
+
+  // Return true when Self lies at or within 1e-12 degrees of either geographic pole.
+  public function IsPole(Self: GeographicCoordinate): boolean;
+  begin
+    return Math.Abs(Self.LatitudeDegrees()) >= 90.0 - PoleLatitudeToleranceDegrees;
+  end function;
+end record;
+
+// Compass azimuth measured clockwise from true north, or a reason it is undefined.
+public type BearingResult = enum
+  // Defined forward azimuth in [0, 360) degrees.
+  Defined(
+    // Forward azimuth angle measured clockwise from true north.
+    Azimuth: Units.Angle
+  );
+  // Azimuth is geometrically undefined (for example, at a pole or between coincident points).
+  Undefined(
+    // Explanation of why the azimuth is undefined.
+    Reason: string
+  );
+end enum;
+
+// Solution of the inverse geodesic or great-circle problem between two points.
+public type DistanceResult = record
+  // Surface distance between the start and destination points.
+  public Distance: Units.Length;
+  // Initial forward azimuth departing the start point.
+  public InitialBearing: BearingResult;
+  // Final forward azimuth arriving at the destination point.
+  public FinalBearing: BearingResult;
+  // Name of the earth model used to compute the result.
+  public ModelName: string;
+end record;
+
+// Solution of the direct geodesic or great-circle problem from a start point, bearing, and distance.
+public type DirectResult = record
+  // Computed destination coordinate.
+  public Destination: GeographicCoordinate;
+  // Final forward azimuth arriving at the destination point.
+  public FinalBearing: BearingResult;
+  // Name of the earth model used to compute the result.
+  public ModelName: string;
+end record;
+
+// Return true when First and Second represent the same coordinate reference system.
+public function SameSystem(
+  First: CoordinateReferenceSystem;
+  Second: CoordinateReferenceSystem
+): boolean;
+begin
+  return case First of
+    when CoordinateReferenceSystem.Wgs84: case Second of
+      when CoordinateReferenceSystem.Wgs84: true;
+      when CoordinateReferenceSystem.Grs80: false;
+      when CoordinateReferenceSystem.Sphere(_): false;
+    end case;
+    when CoordinateReferenceSystem.Grs80: case Second of
+      when CoordinateReferenceSystem.Wgs84: false;
+      when CoordinateReferenceSystem.Grs80: true;
+      when CoordinateReferenceSystem.Sphere(_): false;
+    end case;
+    when CoordinateReferenceSystem.Sphere(const FirstRadius: float64): case Second of
+      when CoordinateReferenceSystem.Wgs84: false;
+      when CoordinateReferenceSystem.Grs80: false;
+      when CoordinateReferenceSystem.Sphere(const SecondRadius: float64): FirstRadius =
+        SecondRadius;
+    end case;
+  end case;
+end function;
+
+// Return the reference Ellipsoid matching System, or InvalidRadius for an invalid sphere radius.
+public function EllipsoidForSystem(
+  System: CoordinateReferenceSystem
+): result of (Ellipsoid, GeographyError);
+begin
+  return case System of
+    when CoordinateReferenceSystem.Wgs84: Ok(Ellipsoid.Wgs84());
+    when CoordinateReferenceSystem.Grs80: Ok(Ellipsoid.Grs80());
+    when CoordinateReferenceSystem.Sphere(const RadiusMeters: float64): Ellipsoid.Sphere(
+      Units.Length.FromMeters(RadiusMeters)
+    );
+  end case;
+end function;
+
+// Convert Point into Target coordinate reference system.
+// Returns Point unchanged when systems match; otherwise returns UnsupportedFrameConversion.
+public function ConvertSystem(
+  Point: GeographicCoordinate;
+  Target: CoordinateReferenceSystem
+): result of (GeographicCoordinate, GeographyError);
+begin
+  if SameSystem(Point.System, Target) then
+    return Ok(Point);
+  end if;
+
+  return Error(GeographyError.UnsupportedFrameConversion(From := Point.System, To := Target));
+end function;
+
+// Convert geodetic or spherical coordinate Point into ECEF Cartesian Position3 in meters.
+public function ToEcefPosition(
+  Point: GeographicCoordinate
+): result of (Vec.Position3, GeographyError);
+begin
+  var SemiMajor: float64 := 0.0;
+  var Flattening: float64 := 0.0;
+  case Point.System of
+    when CoordinateReferenceSystem.Wgs84:
+      SemiMajor := Wgs84SemiMajorAxisMeters;
+      Flattening := 1.0 / Wgs84InverseFlattening;
+    when CoordinateReferenceSystem.Grs80:
+      SemiMajor := Wgs84SemiMajorAxisMeters;
+      Flattening := 1.0 / Grs80InverseFlattening;
+    when CoordinateReferenceSystem.Sphere(const RadiusMeters: float64):
+      if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+        return Error(GeographyError.InvalidRadius);
+      end if;
+
+      SemiMajor := RadiusMeters;
+      Flattening := 0.0;
+  end case;
+
+  const Lat: float64 := Point.Latitude.ToRadians();
+  const Lon: float64 := Point.Longitude.ToRadians();
+  const HeightMeters: float64 := Point.Height.ToMeters();
+  if (not IsFiniteFloat64(
+    Lat
+  )) or (not IsFiniteFloat64(Lon)) or (not IsFiniteFloat64(HeightMeters))
+  then
+    return Error(GeographyError.OutOfRange);
+  end if;
+
+  const SinLat: float64 := Math.Sin(Lat);
+  const CosLat: float64 := Math.Cos(Lat);
+  const SinLon: float64 := Math.Sin(Lon);
+  const CosLon: float64 := Math.Cos(Lon);
+  const EccentricitySq: float64 := Flattening * (2.0 - Flattening);
+  const PrimeVertical: float64 := SemiMajor / Math.Sqrt(1.0 - EccentricitySq * SinLat * SinLat);
+  const X: float64 := (PrimeVertical + HeightMeters) * CosLat * CosLon;
+  const Y: float64 := (PrimeVertical + HeightMeters) * CosLat * SinLon;
+  const Z: float64 := (PrimeVertical * (1.0 - EccentricitySq) + HeightMeters) * SinLat;
+  if (not IsFiniteFloat64(X)) or (not IsFiniteFloat64(Y)) or (not IsFiniteFloat64(Z)) then
+    return Error(GeographyError.OutOfRange);
+  end if;
+
+  return Ok(Vec.Position3.FromMeters(X, Y, Z));
+end function;
+
+end unit;
+

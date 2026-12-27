@@ -1,0 +1,296 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.Solutions;
+
+uses Std.Chemistry.Model as Model;
+uses Std.Units as Units;
+
+// Recoverable chemistry errors re-exported from Std.Chemistry.Model.
+public type ChemistryError = Model.ChemistryError;
+
+function RequirePositiveVolume(Volume: Units.Volume): result of (float64, ChemistryError);
+begin
+  const CubicMeters: float64 := Volume.ToCubicMeters();
+  if not Model.IsFiniteFloat64(CubicMeters) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if CubicMeters <= 0.0 then
+    return Error(Model.ChemistryError.NonPositiveVolume);
+  end if;
+
+  return Ok(CubicMeters);
+end function;
+
+function RequireNonnegative(Value: float64): result of (float64, ChemistryError);
+begin
+  if not Model.IsFiniteFloat64(Value) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if Value < 0.0 then
+    return Error(Model.ChemistryError.NegativeValue);
+  end if;
+
+  return Ok(Value);
+end function;
+
+function RequirePositive(Value: float64): result of (float64, ChemistryError);
+begin
+  if not Model.IsFiniteFloat64(Value) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if Value <= 0.0 then
+    return Error(Model.ChemistryError.NonPositiveValue);
+  end if;
+
+  return Ok(Value);
+end function;
+
+function RequirePositiveDivisor(Value: float64): result of (float64, ChemistryError);
+begin
+  if not Model.IsFiniteFloat64(Value) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if Value < 0.0 then
+    return Error(Model.ChemistryError.NegativeValue);
+  end if;
+
+  if Value = 0.0 then
+    return Error(Model.ChemistryError.ZeroDivisor);
+  end if;
+
+  return Ok(Value);
+end function;
+
+function CheckProduct(Left: float64; Right: float64): result of (float64, ChemistryError);
+begin
+  const Product: float64 := Left * Right;
+  if not Model.IsFiniteFloat64(Product) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if (Left > 0.0) and (Right > 0.0) and (Product = 0.0) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  return Ok(Product);
+end function;
+
+function CheckQuotient(
+  Numerator: float64;
+  Denominator: float64
+): result of (float64, ChemistryError);
+begin
+  const Quotient: float64 := Numerator / Denominator;
+  if not Model.IsFiniteFloat64(Quotient) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if (Numerator > 0.0) and (Quotient = 0.0) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  return Ok(Quotient);
+end function;
+
+// Compute amount concentration c = n / V from Solute amount and SolutionVolume.
+// Return NonPositiveVolume if SolutionVolume <= 0, NegativeValue if Solute < 0,
+// or OutOfRange on non-finite input, overflow, or nonzero underflow.
+public function AmountConcentration(
+  Solute: Units.AmountOfSubstance;
+  SolutionVolume: Units.Volume
+): result of (Units.AmountConcentration, ChemistryError);
+ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
+begin
+  const Moles: float64 := try RequireNonnegative(Solute.ToMoles());
+  const VolumeM3: float64 := try RequirePositiveVolume(SolutionVolume);
+  const Concentration: float64 := try CheckQuotient(Moles, VolumeM3);
+  return Ok(Units.AmountConcentration.FromMolesPerCubicMeter(Concentration));
+end function;
+
+// Compute solute amount n = c * V from amount Concentration and SolutionVolume.
+// Return NonPositiveVolume if SolutionVolume <= 0, NegativeValue if Concentration < 0,
+// or OutOfRange on non-finite input, overflow, or nonzero underflow.
+public function SoluteAmount(
+  Concentration: Units.AmountConcentration;
+  SolutionVolume: Units.Volume
+): result of (Units.AmountOfSubstance, ChemistryError);
+ensures (Output: result of (Units.AmountOfSubstance, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToMoles() >= 0.0);
+begin
+  const Molarity: float64 := try RequireNonnegative(Concentration.ToMolesPerCubicMeter());
+  const VolumeM3: float64 := try RequirePositiveVolume(SolutionVolume);
+  const Moles: float64 := try CheckProduct(Molarity, VolumeM3);
+  return Ok(Units.AmountOfSubstance.FromMoles(Moles));
+end function;
+
+// Compute mass concentration rho = m / V from Solute mass and SolutionVolume.
+// Return NonPositiveVolume if SolutionVolume <= 0, NegativeValue if Solute < 0,
+// or OutOfRange on non-finite input, overflow, or nonzero underflow.
+public function MassConcentration(
+  Solute: Units.Mass;
+  SolutionVolume: Units.Volume
+): result of (Units.MassConcentration, ChemistryError);
+ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
+begin
+  const Kilograms: float64 := try RequireNonnegative(Solute.ToKilograms());
+  const VolumeM3: float64 := try RequirePositiveVolume(SolutionVolume);
+  const Concentration: float64 := try CheckQuotient(Kilograms, VolumeM3);
+  return Ok(Units.MassConcentration.FromKilogramsPerCubicMeter(Concentration));
+end function;
+
+// Compute solute mass m = rho * V from mass Concentration and SolutionVolume.
+// Return NonPositiveVolume if SolutionVolume <= 0, NegativeValue if Concentration < 0,
+// or OutOfRange on non-finite input, overflow, or nonzero underflow.
+public function SoluteMass(
+  Concentration: Units.MassConcentration;
+  SolutionVolume: Units.Volume
+): result of (Units.Mass, ChemistryError);
+ensures (Output: result of (Units.Mass, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToKilograms() >= 0.0);
+begin
+  const Density: float64 := try RequireNonnegative(Concentration.ToKilogramsPerCubicMeter());
+  const VolumeM3: float64 := try RequirePositiveVolume(SolutionVolume);
+  const Kilograms: float64 := try CheckProduct(Density, VolumeM3);
+  return Ok(Units.Mass.FromKilograms(Kilograms));
+end function;
+
+// Convert amount Concentration to mass concentration rho = c * M using MolarMass.
+// Return NegativeValue if Concentration or MolarMass is negative, or OutOfRange on
+// non-finite input, overflow, or nonzero underflow.
+public function MassConcentrationFromAmount(
+  Concentration: Units.AmountConcentration;
+  MolarMass: Units.MolarMass
+): result of (Units.MassConcentration, ChemistryError);
+ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
+begin
+  const Molarity: float64 := try RequireNonnegative(Concentration.ToMolesPerCubicMeter());
+  const MassPerMol: float64 := try RequireNonnegative(MolarMass.ToKilogramsPerMole());
+  const Density: float64 := try CheckProduct(Molarity, MassPerMol);
+  return Ok(Units.MassConcentration.FromKilogramsPerCubicMeter(Density));
+end function;
+
+// Convert mass Concentration to amount concentration c = rho / M using positive MolarMass.
+// Return NonPositiveValue if MolarMass <= 0, NegativeValue if Concentration < 0,
+// or OutOfRange on non-finite input, overflow, or nonzero underflow.
+public function AmountConcentrationFromMass(
+  Concentration: Units.MassConcentration;
+  MolarMass: Units.MolarMass
+): result of (Units.AmountConcentration, ChemistryError);
+ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
+begin
+  const Density: float64 := try RequireNonnegative(Concentration.ToKilogramsPerCubicMeter());
+  const MassPerMol: float64 := try RequirePositive(MolarMass.ToKilogramsPerMole());
+  const Molarity: float64 := try CheckQuotient(Density, MassPerMol);
+  return Ok(Units.AmountConcentration.FromMolesPerCubicMeter(Molarity));
+end function;
+
+// Compute the diluted amount concentration c2 = c1 * (V1 / V2) under an ideal dilution
+// model conserving solute amount (c1 * V1 = c2 * V2).
+// Return NonPositiveVolume if either volume <= 0, NegativeValue if InitialConcentration < 0,
+// or OutOfRange if FinalVolume < InitialVolume or on non-finite input, overflow, or underflow.
+public function DiluteAmount(
+  InitialConcentration: Units.AmountConcentration;
+  InitialVolume: Units.Volume;
+  FinalVolume: Units.Volume
+): result of (Units.AmountConcentration, ChemistryError);
+ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
+begin
+  const C1: float64 := try RequireNonnegative(InitialConcentration.ToMolesPerCubicMeter());
+  const V1: float64 := try RequirePositiveVolume(InitialVolume);
+  const V2: float64 := try RequirePositiveVolume(FinalVolume);
+  if V2 < V1 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const Factor: float64 := try CheckQuotient(V1, V2);
+  const C2: float64 := try CheckProduct(C1, Factor);
+  return Ok(Units.AmountConcentration.FromMolesPerCubicMeter(C2));
+end function;
+
+// Compute the diluted mass concentration rho2 = rho1 * (V1 / V2) under an ideal dilution
+// model conserving solute mass (rho1 * V1 = rho2 * V2).
+// Return NonPositiveVolume if either volume <= 0, NegativeValue if InitialConcentration < 0,
+// or OutOfRange if FinalVolume < InitialVolume or on non-finite input, overflow, or underflow.
+public function DiluteMass(
+  InitialConcentration: Units.MassConcentration;
+  InitialVolume: Units.Volume;
+  FinalVolume: Units.Volume
+): result of (Units.MassConcentration, ChemistryError);
+ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
+begin
+  const Rho1: float64 := try RequireNonnegative(InitialConcentration.ToKilogramsPerCubicMeter());
+  const V1: float64 := try RequirePositiveVolume(InitialVolume);
+  const V2: float64 := try RequirePositiveVolume(FinalVolume);
+  if V2 < V1 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const Factor: float64 := try CheckQuotient(V1, V2);
+  const Rho2: float64 := try CheckProduct(Rho1, Factor);
+  return Ok(Units.MassConcentration.FromKilogramsPerCubicMeter(Rho2));
+end function;
+
+// Compute the stock solution volume V1 = (c2 / c1) * V2 required to prepare FinalVolume
+// at TargetConcentration by ideal dilution from InitialConcentration.
+// Return ZeroDivisor if InitialConcentration = 0, NegativeValue if either concentration < 0,
+// NonPositiveVolume if FinalVolume <= 0, or OutOfRange if TargetConcentration exceeds
+// InitialConcentration or on non-finite input, overflow, or nonzero underflow.
+public function RequiredInitialVolumeForAmount(
+  InitialConcentration: Units.AmountConcentration;
+  TargetConcentration: Units.AmountConcentration;
+  FinalVolume: Units.Volume
+): result of (Units.Volume, ChemistryError);
+ensures (Output: result of (Units.Volume, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToCubicMeters() >= 0.0);
+begin
+  const C1: float64 := try RequirePositiveDivisor(InitialConcentration.ToMolesPerCubicMeter());
+  const C2: float64 := try RequireNonnegative(TargetConcentration.ToMolesPerCubicMeter());
+  if C2 > C1 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const V2: float64 := try RequirePositiveVolume(FinalVolume);
+  const Factor: float64 := try CheckQuotient(C2, C1);
+  const V1: float64 := try CheckProduct(Factor, V2);
+  return Ok(Units.Volume.FromCubicMeters(V1));
+end function;
+
+// Compute the stock solution volume V1 = (rho2 / rho1) * V2 required to prepare FinalVolume
+// at TargetConcentration by ideal dilution from InitialConcentration.
+// Return ZeroDivisor if InitialConcentration = 0, NegativeValue if either concentration < 0,
+// NonPositiveVolume if FinalVolume <= 0, or OutOfRange if TargetConcentration exceeds
+// InitialConcentration or on non-finite input, overflow, or nonzero underflow.
+public function RequiredInitialVolumeForMass(
+  InitialConcentration: Units.MassConcentration;
+  TargetConcentration: Units.MassConcentration;
+  FinalVolume: Units.Volume
+): result of (Units.Volume, ChemistryError);
+ensures (Output: result of (Units.Volume, ChemistryError)): not Output.IsOk()
+  or (Output.Unwrap().ToCubicMeters() >= 0.0);
+begin
+  const Rho1: float64 := try RequirePositiveDivisor(
+    InitialConcentration.ToKilogramsPerCubicMeter()
+  );
+  const Rho2: float64 := try RequireNonnegative(TargetConcentration.ToKilogramsPerCubicMeter());
+  if Rho2 > Rho1 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const V2: float64 := try RequirePositiveVolume(FinalVolume);
+  const Factor: float64 := try CheckQuotient(Rho2, Rho1);
+  const V1: float64 := try CheckProduct(Factor, V2);
+  return Ok(Units.Volume.FromCubicMeters(V1));
+end function;
+
+end unit;
+

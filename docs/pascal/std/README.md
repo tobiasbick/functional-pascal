@@ -25,6 +25,9 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
 | Convert physical quantities, parse unit text, or transform physical vectors | [Physical quantities](units.md), [unit text](units/text.md), [Std.Units.Vectors](units/vectors.md) |
 | Compute classical physics, orbits, thermodynamics, circuits, fluids, optics, or acoustics | [Constants, mechanics, and gravity](physics.md), [domain physics](physics/domains.md) |
+| Look up elements or isotopes, parse formulas, calculate molar mass or dilutions, or balance equations | [Std.Chemistry](chemistry.md), [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) |
+| Compute spherical great-circle or ellipsoidal geodesic distances, bearings, and ECEF positions | [Std.Geography](geography.md) |
+| Convert astronomical time scales, rotate celestial frames, or propagate two-body orbits | [Std.Astronomy](astronomy.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
 | Draw a pixel art scene and select a tile | [Texture example](graphics/texture.md), [pixel coordinates](graphics/coordinates.md) |
@@ -44,9 +47,16 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | Unit | Purpose |
 | --- | --- |
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
+| [Std.Astronomy](astronomy.md) | Astronomical time scales, Julian Dates, celestial frames, spherical directions, and two-body orbit propagation |
 | [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
 | [Std.Bytes.Scan](bytes/scan.md) | Find the next occurrence of either of two bytes |
+| [Std.Chemistry.Elements](chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2021 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
+| [Std.Chemistry.Formula](chemistry.md#stdchemistryformula) | Parse neutral, non-hydrated chemical formulas with nested groups and safety limits |
+| [Std.Chemistry.Isotopes](chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2021 abundances and AME2020 masses |
+| [Std.Chemistry.MolarMass](chemistry.md#stdchemistrymolarmass) | Relative formula mass and typed molar mass with interval bounds, uncertainty propagation, and isotope mode |
+| [Std.Chemistry.Solutions](chemistry.md#stdchemistrysolutions) | Typed amount and mass concentrations, conversions, and ideal dilutions |
+| [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral chemical equations with conservation checks |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
 | [Std.Console](console.md) | Standard text output and interactive terminal sessions |
@@ -71,6 +81,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Scene2D](game/scene2d.md) | Place sprites, repeat layers, pick HUD regions and [adjust sound](game/sound.md) |
 | [Std.Game.Tilemap](game/tilemap.md) | Project square and hexagonal grids, store cell layers and manage [resident regions](game/regions.md) |
 | [Std.Game.Ui](game/ui.md) | Draw game controls and route input through the displayed layout before the world |
+| [Std.Geography](geography.md) | Geographic coordinates, spherical great-circle solvers, Karney (2013) geodesics, and ECEF positions |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Jpeg](graphics/jpeg.md) | Decode baseline and progressive JPEG files into opaque RGBA8 images |
 | [Std.Graphics.Png](graphics/png.md) | Decode sequential and Adam7 static PNG files into bounded RGBA8 images |

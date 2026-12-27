@@ -1,0 +1,576 @@
+// [Documentation](../../../../docs/pascal/std/astronomy.md#source)
+
+unit Std.Astronomy.TimeScales;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Math as Math;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+uses Std.Units as Units;
+
+// Julian Date of the Modified Julian Date (MJD) origin (1858-11-17T00:00:00).
+const MjdOriginJd: float64 := 2400000.5;
+
+// Maximum absolute UT1 - UTC offset permitted by the IERS UTC definition, in seconds.
+const MaxUt1MinusUtcSeconds: float64 := 0.9;
+
+// Nanoseconds in one SI second.
+const NanosecondsPerSecond: float64 := 1.0e9;
+
+// Maximum safe whole-day offset from the Unix epoch that avoids int64 overflow in seconds.
+const MaxSafeUnixDays: float64 := 1.0e14;
+
+// IAU 2000 Earth Rotation Angle constant term at J2000.0, in turns.
+const Era00ConstantTurns: float64 := 0.7790572732640;
+
+// IAU 2000 Earth Rotation Angle linear rate per UT1 day, in turns.
+const Era00RateTurnsPerDay: float64 := 0.00273781191135448;
+
+// Normalized two-part Julian Date with integer Whole and Frac in [0, 1).
+type EpochParts = record
+  Whole: float64;
+  Frac: float64;
+end record;
+
+// Single entry of the IERS Bulletin C cumulative leap-second table.
+type LeapSecondEntry = record
+  // Whole Julian Day (UtcStartJd - 0.5, corresponding to 00:00:00 UTC) when LeapSeconds takes effect.
+  UtcStartWholeJd: float64;
+  // Cumulative TAI - UTC offset in integer SI seconds.
+  LeapSeconds: int64;
+end record;
+
+// Complete 28-entry IERS Bulletin C leap-second history (1972-01-01 through 2017-01-01 UTC).
+const LeapSecondTable: array of LeapSecondEntry := [
+  LeapSecondEntry(UtcStartWholeJd := 2441317.0, LeapSeconds := 10), // 1972-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2441499.0, LeapSeconds := 11), // 1972-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2441683.0, LeapSeconds := 12), // 1973-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2442048.0, LeapSeconds := 13), // 1974-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2442413.0, LeapSeconds := 14), // 1975-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2442778.0, LeapSeconds := 15), // 1976-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2443144.0, LeapSeconds := 16), // 1977-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2443509.0, LeapSeconds := 17), // 1978-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2443874.0, LeapSeconds := 18), // 1979-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2444239.0, LeapSeconds := 19), // 1980-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2444786.0, LeapSeconds := 20), // 1981-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2445151.0, LeapSeconds := 21), // 1982-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2445516.0, LeapSeconds := 22), // 1983-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2446247.0, LeapSeconds := 23), // 1985-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2447161.0, LeapSeconds := 24), // 1988-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2447892.0, LeapSeconds := 25), // 1990-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2448257.0, LeapSeconds := 26), // 1991-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2448804.0, LeapSeconds := 27), // 1992-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2449169.0, LeapSeconds := 28), // 1993-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2449534.0, LeapSeconds := 29), // 1994-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2450083.0, LeapSeconds := 30), // 1996-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2450630.0, LeapSeconds := 31), // 1997-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2451179.0, LeapSeconds := 32), // 1999-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2453736.0, LeapSeconds := 33), // 2006-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2454832.0, LeapSeconds := 34), // 2009-01-01
+  LeapSecondEntry(UtcStartWholeJd := 2456109.0, LeapSeconds := 35), // 2012-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2457204.0, LeapSeconds := 36), // 2015-07-01
+  LeapSecondEntry(UtcStartWholeJd := 2457754.0, LeapSeconds := 37) // 2017-01-01
+];
+
+// Whole Julian Day (UtcStartJd - 0.5) of the inclusive lower validity bound (1972-01-01T00:00:00 UTC).
+const LeapSecondValidStartWholeJd: float64 := Model.LeapSecondValidStartJd - 0.5;
+
+// Whole Julian Day (UtcStartJd - 0.5) of the exclusive upper validity bound (2027-06-28T00:00:00 UTC).
+const LeapSecondValidEndWholeJd: float64 := Model.LeapSecondValidEndJd - 0.5;
+
+// Whole Julian Day (UtcStartJd - 0.5) of the final table entry (2017-01-01T00:00:00 UTC).
+const LastLeapSecondWholeJd: float64 := 2457754.0;
+
+// Rounding tolerance in seconds when comparing TAI epochs against leap-second transition boundaries.
+const TaiToleranceSeconds: float64 := 1.0e-9;
+
+// Initial cumulative TAI - UTC offset at LeapSecondValidStartJd, in seconds.
+const InitialLeapSeconds: int64 := 10;
+
+// Final cumulative TAI - UTC offset valid through LeapSecondValidEndJd, in seconds.
+const FinalLeapSeconds: int64 := 37;
+
+function NormalizeParts(AtEpoch: Model.Epoch): EpochParts;
+begin
+  const Whole1: float64 := Math.Truncate(AtEpoch.Jd1);
+  const Frac1: float64 := AtEpoch.Jd1 - Whole1;
+  const Whole2: float64 := Math.Truncate(AtEpoch.Jd2);
+  const Frac2: float64 := AtEpoch.Jd2 - Whole2;
+  var Whole: float64 := Whole1 + Whole2;
+  var Frac: float64 := Frac1 + Frac2;
+  if Frac >= 1.0 then
+    Whole := Whole + 1.0;
+    Frac := Frac - 1.0;
+  elsif Frac < 0.0 then
+    Whole := Whole - 1.0;
+    Frac := Frac + 1.0;
+    if Frac >= 1.0 then
+      Whole := Whole + 1.0;
+      Frac := 0.0;
+    end if;
+  end if;
+
+  return EpochParts(Whole := Whole, Frac := Frac);
+end function;
+
+function IsAtOrAfterHalfJd(Parts: EpochParts; TargetWholeJd: float64): boolean;
+begin
+  return (Parts.Whole > TargetWholeJd) or ((Parts.Whole = TargetWholeJd) and (Parts.Frac >= 0.5));
+end function;
+
+function IsAtOrAfterTaiThreshold(
+  Parts: EpochParts;
+  TargetWholeJd: float64;
+  LeapSeconds: int64
+): boolean;
+begin
+  const DayDiff: float64 := Parts.Whole - TargetWholeJd;
+  if DayDiff > 1.0 then
+    return true;
+  elsif DayDiff < -1.0 then
+    return false;
+  end if;
+
+  const SecondsPast: float64 := (DayDiff + (Parts.Frac - 0.5)) * Model.JulianDaySeconds -
+    cast LeapSeconds as float64;
+  return SecondsPast >= -TaiToleranceSeconds;
+end function;
+
+function ValidateEpochFinite(AtEpoch: Model.Epoch): result of (boolean, Model.AstronomyError);
+begin
+  if (not Model.IsFiniteFloat64(AtEpoch.Jd1)) or (not Model.IsFiniteFloat64(AtEpoch.Jd2))
+    or (not Model.IsFiniteFloat64(AtEpoch.Jd1 + AtEpoch.Jd2))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(true);
+end function;
+
+function ShiftEpochSeconds(
+  AtEpoch: Model.Epoch;
+  DeltaSeconds: float64;
+  TargetScale: Model.TimeScale
+): result of (Model.Epoch, Model.AstronomyError);
+begin
+  if not Model.IsFiniteFloat64(DeltaSeconds) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  discard try ValidateEpochFinite(AtEpoch);
+
+  const BaseWhole: float64 := Math.Truncate(AtEpoch.Jd2);
+  const BaseFrac: float64 := AtEpoch.Jd2 - BaseWhole;
+  const DeltaDays: float64 := DeltaSeconds / Model.JulianDaySeconds;
+  const DeltaWhole: float64 := Math.Truncate(DeltaDays);
+  const DeltaFrac: float64 := DeltaDays - DeltaWhole;
+  const SumFrac: float64 := BaseFrac + DeltaFrac;
+  const CarryDays: float64 := Math.Truncate(SumFrac);
+  const NewJd1: float64 := AtEpoch.Jd1 + BaseWhole + DeltaWhole + CarryDays;
+  const NewJd2: float64 := SumFrac - CarryDays;
+  if (not Model.IsFiniteFloat64(NewJd1)) or (not Model.IsFiniteFloat64(NewJd2))
+    or (not Model.IsFiniteFloat64(NewJd1 + NewJd2))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Model.Epoch(Jd1 := NewJd1, Jd2 := NewJd2, Scale := TargetScale));
+end function;
+
+// Convert a Gregorian calendar date and clock time on Scale into a two-part Julian Date Epoch.
+// Uses the Fliegel-Van Flandern / SOFA iauCal2jd split (Jd1 := 2400000.5, Jd2 := MJD + fraction).
+// Validates Year in 1..9999, calendar Month/Day via Std.Time.Calendar.DaysInMonth,
+// Hour in 0..23, Minute in 0..59, and finite Second in [0.0, 60.0).
+public function FromGregorian(
+  Year: int64;
+  Month: int64;
+  Day: int64;
+  Hour: int64;
+  Minute: int64;
+  Second: float64;
+  Scale: Model.TimeScale
+): result of (Model.Epoch, Model.AstronomyError);
+begin
+  var MaxDay: int64 := 0;
+  case Calendar.DaysInMonth(Year, Month) of
+    when Ok(const Count: int64):
+      MaxDay := Count;
+    when Error(_):
+      return Error(Model.AstronomyError.InvalidDate);
+  end case;
+
+  if (Day < 1) or (Day > MaxDay) then
+    return Error(Model.AstronomyError.InvalidDate);
+  end if;
+
+  if (Hour < 0) or (Hour > 23) or (Minute < 0) or (Minute > 59) then
+    return Error(Model.AstronomyError.InvalidDate);
+  end if;
+
+  if (not Model.IsFiniteFloat64(Second)) or (Second < 0.0) or (Second >= 60.0) then
+    return Error(Model.AstronomyError.InvalidDate);
+  end if;
+
+  const MonthAdjust: int64 := if Month <= 2 then
+    -1
+  else
+    0
+  end if;
+  const AdjustedYear: int64 := Year + 4800 + MonthAdjust;
+  const Jdn: int64 := (1461 * AdjustedYear) div 4 +
+    (367 * (Month - 2 - 12 * MonthAdjust)) div 12 -
+    (3 * ((AdjustedYear + 100) div 100)) div 4 +
+    Day -
+    32075;
+  const MjdIntegerDay: int64 := Jdn - 2400001;
+  const DayFraction: float64 := (cast (Hour * 3600 + Minute * 60) as float64 + Second) /
+    Model.JulianDaySeconds;
+  return Ok(
+    Model.Epoch(
+      Jd1 := MjdOriginJd,
+      Jd2 := cast MjdIntegerDay as float64 + DayFraction,
+      Scale := Scale
+    )
+  );
+end function;
+
+// Convert a host Unix UTC Time.Instant into an Epoch on Model.TimeScale.Utc.
+// Keeps host Unix timestamps strictly separate from dynamical TT.
+public function FromUnixInstant(
+  Instant: Time.Instant
+): result of (Model.Epoch, Model.AstronomyError);
+begin
+  const Parts: Time.UnixParts := Time.ToUnix(Instant);
+  if (Parts.Nanosecond < 0) or (Parts.Nanosecond >= 1000000000) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  var WholeDays: int64 := Parts.Seconds div 86400;
+  var RemSeconds: int64 := Parts.Seconds mod 86400;
+  if RemSeconds < 0 then
+    WholeDays := WholeDays - 1;
+    RemSeconds := RemSeconds + 86400;
+  end if;
+
+  const DayFraction: float64 := (cast RemSeconds as float64 + cast Parts.Nanosecond as float64 /
+    NanosecondsPerSecond) / Model.JulianDaySeconds;
+  const Jd1: float64 := Model.UnixEpochJulianDate + cast WholeDays as float64;
+  if (not Model.IsFiniteFloat64(Jd1)) or (not Model.IsFiniteFloat64(Jd1 + DayFraction)) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Model.Epoch(Jd1 := Jd1, Jd2 := DayFraction, Scale := Model.TimeScale.Utc));
+end function;
+
+// Convert a UTC Epoch into a host Unix Time.Instant.
+// Requires AtEpoch.Scale = Model.TimeScale.Utc; returns IncompatibleTimeScale otherwise.
+public function ToUnixInstant(AtEpoch: Model.Epoch): result of (Time.Instant, Model.AstronomyError);
+begin
+  if AtEpoch.Scale <> Model.TimeScale.Utc then
+    return Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := AtEpoch.Scale
+      )
+    );
+  end if;
+
+  discard try ValidateEpochFinite(AtEpoch);
+
+  const Parts: EpochParts := NormalizeParts(AtEpoch);
+  const UnixWhole: float64 := Math.Floor(Model.UnixEpochJulianDate);
+  const UnixFrac: float64 := Model.UnixEpochJulianDate - UnixWhole;
+  var DaysWhole: float64 := Parts.Whole - UnixWhole;
+  var DaysFrac: float64 := Parts.Frac - UnixFrac;
+  if DaysFrac < 0.0 then
+    DaysWhole := DaysWhole - 1.0;
+    DaysFrac := DaysFrac + 1.0;
+  end if;
+
+  if (DaysWhole < -MaxSafeUnixDays) or (DaysWhole > MaxSafeUnixDays) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const FracSeconds: float64 := DaysFrac * Model.JulianDaySeconds;
+  var WholeSecondsInDay: int64 := cast Math.Floor(FracSeconds) as int64;
+  var Nanoseconds: int64 := cast Math.Round(
+    (FracSeconds - cast WholeSecondsInDay as float64) * NanosecondsPerSecond
+  ) as int64;
+  if Nanoseconds >= 1000000000 then
+    Nanoseconds := Nanoseconds - 1000000000;
+    WholeSecondsInDay := WholeSecondsInDay + 1;
+  elsif Nanoseconds < 0 then
+    Nanoseconds := Nanoseconds + 1000000000;
+    WholeSecondsInDay := WholeSecondsInDay - 1;
+  end if;
+
+  const TotalSeconds: int64 := (cast DaysWhole as int64) * 86400 + WholeSecondsInDay;
+  return case Time.FromUnix(TotalSeconds, Nanoseconds) of
+    when Ok(const Instant: Time.Instant): Ok(Instant);
+    when Error(_): Error(Model.AstronomyError.OutOfRange);
+  end case;
+end function;
+
+// Return the cumulative TAI - UTC leap-second offset in seconds at UtcEpoch.
+// Requires UtcEpoch.Scale = Model.TimeScale.Utc and validity within [1972-01-01, 2027-06-28) UTC.
+public function LeapSecondsAtUtc(UtcEpoch: Model.Epoch): result of (int64, Model.AstronomyError);
+begin
+  if UtcEpoch.Scale <> Model.TimeScale.Utc then
+    return Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := UtcEpoch.Scale
+      )
+    );
+  end if;
+
+  discard try ValidateEpochFinite(UtcEpoch);
+
+  const Parts: EpochParts := NormalizeParts(UtcEpoch);
+  if not IsAtOrAfterHalfJd(Parts, LeapSecondValidStartWholeJd) then
+    return Error(
+      Model.AstronomyError.EpochBeforeValidityRange(JulianDate := UtcEpoch.JulianDate())
+    );
+  end if;
+
+  if IsAtOrAfterHalfJd(Parts, LeapSecondValidEndWholeJd) then
+    return Error(Model.AstronomyError.LeapSecondTableExpired(JulianDate := UtcEpoch.JulianDate()));
+  end if;
+
+  if IsAtOrAfterHalfJd(Parts, LastLeapSecondWholeJd) then
+    return Ok(FinalLeapSeconds);
+  end if;
+
+  var Low: int64 := 0;
+  var High: int64 := LeapSecondTable.Length() - 1;
+  while Low < High do
+    const Mid: int64 := Low + (High - Low + 1) div 2;
+    if IsAtOrAfterHalfJd(Parts, LeapSecondTable[Mid].UtcStartWholeJd) then
+      Low := Mid;
+    else
+      High := Mid - 1;
+    end if;
+  end while;
+
+  return Ok(LeapSecondTable[Low].LeapSeconds);
+end function;
+
+// Convert AtEpoch to International Atomic Time (TAI).
+// Rejects UT1 because converting UT1 to TAI requires an explicit UT1 - UTC offset.
+public function ToTai(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+begin
+  return case AtEpoch.Scale of
+    when Model.TimeScale.Tai: Ok(AtEpoch);
+    when Model.TimeScale.Tt: ShiftEpochSeconds(
+      AtEpoch,
+      -Model.TtMinusTaiSeconds,
+      Model.TimeScale.Tai
+    );
+    when Model.TimeScale.Utc: case LeapSecondsAtUtc(AtEpoch) of
+      when Ok(const LeapSeconds: int64): ShiftEpochSeconds(
+        AtEpoch,
+        cast LeapSeconds as float64,
+        Model.TimeScale.Tai
+      );
+      when Error(const Cause: Model.AstronomyError): Error(Cause);
+    end case;
+    when Model.TimeScale.Ut1: Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := Model.TimeScale.Ut1
+      )
+    );
+  end case;
+end function;
+
+// Convert AtEpoch to Terrestrial Time (TT).
+// Rejects UT1 because converting UT1 to TT requires an explicit UT1 - UTC offset.
+public function ToTt(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+begin
+  return case AtEpoch.Scale of
+    when Model.TimeScale.Tt: Ok(AtEpoch);
+    when Model.TimeScale.Tai: ShiftEpochSeconds(
+      AtEpoch,
+      Model.TtMinusTaiSeconds,
+      Model.TimeScale.Tt
+    );
+    when Model.TimeScale.Utc: case ToTai(AtEpoch) of
+      when Ok(const TaiEpoch: Model.Epoch): ShiftEpochSeconds(
+        TaiEpoch,
+        Model.TtMinusTaiSeconds,
+        Model.TimeScale.Tt
+      );
+      when Error(const Cause: Model.AstronomyError): Error(Cause);
+    end case;
+    when Model.TimeScale.Ut1: Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := Model.TimeScale.Ut1
+      )
+    );
+  end case;
+end function;
+
+function TaiToUtc(TaiEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+begin
+  discard try ValidateEpochFinite(TaiEpoch);
+
+  const Parts: EpochParts := NormalizeParts(TaiEpoch);
+  if not IsAtOrAfterTaiThreshold(Parts, LeapSecondValidStartWholeJd, InitialLeapSeconds) then
+    return Error(
+      Model.AstronomyError.EpochBeforeValidityRange(JulianDate := TaiEpoch.JulianDate())
+    );
+  end if;
+
+  if IsAtOrAfterTaiThreshold(Parts, LeapSecondValidEndWholeJd, FinalLeapSeconds) then
+    return Error(Model.AstronomyError.LeapSecondTableExpired(JulianDate := TaiEpoch.JulianDate()));
+  end if;
+
+  var Selected: int64 := FinalLeapSeconds;
+  if not IsAtOrAfterTaiThreshold(Parts, LastLeapSecondWholeJd, FinalLeapSeconds) then
+    var Low: int64 := 0;
+    var High: int64 := LeapSecondTable.Length() - 1;
+    while Low < High do
+      const Mid: int64 := Low + (High - Low + 1) div 2;
+      const Entry: LeapSecondEntry := LeapSecondTable[Mid];
+      if IsAtOrAfterTaiThreshold(Parts, Entry.UtcStartWholeJd, Entry.LeapSeconds) then
+        Low := Mid;
+      else
+        High := Mid - 1;
+      end if;
+    end while;
+
+    Selected := LeapSecondTable[Low].LeapSeconds;
+  end if;
+
+  return ShiftEpochSeconds(TaiEpoch, -cast Selected as float64, Model.TimeScale.Utc);
+end function;
+
+// Convert AtEpoch to Coordinated Universal Time (UTC) using the IERS Bulletin C leap-second table.
+// Rejects UT1 and rejects TAI/TT epochs outside the table's validity window.
+public function ToUtc(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+begin
+  return case AtEpoch.Scale of
+    when Model.TimeScale.Utc: Ok(AtEpoch);
+    when Model.TimeScale.Tai: TaiToUtc(AtEpoch);
+    when Model.TimeScale.Tt: case ToTai(AtEpoch) of
+      when Ok(const TaiEpoch: Model.Epoch): TaiToUtc(TaiEpoch);
+      when Error(const Cause: Model.AstronomyError): Error(Cause);
+    end case;
+    when Model.TimeScale.Ut1: Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := Model.TimeScale.Ut1
+      )
+    );
+  end case;
+end function;
+
+// Convert a UTC Epoch to UT1 by applying an explicit Ut1MinusUtcSeconds offset.
+// Validates that Ut1MinusUtcSeconds is finite and satisfies |Ut1MinusUtcSeconds| <= 0.9 s.
+public function ToUt1(
+  UtcEpoch: Model.Epoch;
+  Ut1MinusUtcSeconds: float64
+): result of (Model.Epoch, Model.AstronomyError);
+begin
+  if UtcEpoch.Scale <> Model.TimeScale.Utc then
+    return Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Utc,
+        Actual := UtcEpoch.Scale
+      )
+    );
+  end if;
+
+  if (not Model.IsFiniteFloat64(Ut1MinusUtcSeconds))
+    or (Math.Abs(Ut1MinusUtcSeconds) > MaxUt1MinusUtcSeconds)
+  then
+    return Error(Model.AstronomyError.InvalidUt1Offset(Seconds := Ut1MinusUtcSeconds));
+  end if;
+
+  return ShiftEpochSeconds(UtcEpoch, Ut1MinusUtcSeconds, Model.TimeScale.Ut1);
+end function;
+
+// Advance AtEpoch by DeltaSeconds on its existing time scale while keeping Jd2 bounded.
+public function AdvanceSeconds(
+  AtEpoch: Model.Epoch;
+  DeltaSeconds: float64
+): result of (Model.Epoch, Model.AstronomyError);
+begin
+  return ShiftEpochSeconds(AtEpoch, DeltaSeconds, AtEpoch.Scale);
+end function;
+
+// Return the signed elapsed time (Later - Earlier) in seconds.
+// Requires both epochs to share the same time scale; returns IncompatibleTimeScale otherwise.
+public function DifferenceSeconds(
+  Later: Model.Epoch;
+  Earlier: Model.Epoch
+): result of (float64, Model.AstronomyError);
+begin
+  if Later.Scale <> Earlier.Scale then
+    return Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Earlier.Scale,
+        Actual := Later.Scale
+      )
+    );
+  end if;
+
+  discard try ValidateEpochFinite(Later);
+  discard try ValidateEpochFinite(Earlier);
+
+  const LaterParts: EpochParts := NormalizeParts(Later);
+  const EarlierParts: EpochParts := NormalizeParts(Earlier);
+  const Seconds: float64 := ((LaterParts.Whole - EarlierParts.Whole) + (LaterParts.Frac -
+    EarlierParts.Frac)) * Model.JulianDaySeconds;
+  if not Model.IsFiniteFloat64(Seconds) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Seconds);
+end function;
+
+// Compute the IAU 2000 Earth Rotation Angle (iauEra00) in [0, 2*pi) radians for a UT1 Epoch.
+// Requires Ut1Epoch.Scale = Model.TimeScale.Ut1; returns IncompatibleTimeScale otherwise.
+public function EarthRotationAngle(
+  Ut1Epoch: Model.Epoch
+): result of (Units.Angle, Model.AstronomyError);
+begin
+  if Ut1Epoch.Scale <> Model.TimeScale.Ut1 then
+    return Error(
+      Model.AstronomyError.IncompatibleTimeScale(
+        Expected := Model.TimeScale.Ut1,
+        Actual := Ut1Epoch.Scale
+      )
+    );
+  end if;
+
+  discard try ValidateEpochFinite(Ut1Epoch);
+
+  const FirstSmaller: boolean := Math.Abs(Ut1Epoch.Jd1) < Math.Abs(Ut1Epoch.Jd2);
+  const D1: float64 := if FirstSmaller then
+    Ut1Epoch.Jd1
+  else
+    Ut1Epoch.Jd2
+  end if;
+  const D2: float64 := if FirstSmaller then
+    Ut1Epoch.Jd2
+  else
+    Ut1Epoch.Jd1
+  end if;
+  const T: float64 := D1 + (D2 - Model.J2000JulianDate);
+  const F: float64 := (D1 - Math.Truncate(D1)) + (D2 - Math.Truncate(D2));
+  var Turns: float64 := Math.Modulo(F + Era00ConstantTurns + Era00RateTurnsPerDay * T, 1.0);
+  if Turns < 0.0 then
+    Turns := Turns + 1.0;
+  end if;
+
+  if (Turns = 0.0) or (Turns >= 1.0) then
+    Turns := 0.0;
+  end if;
+
+  return Ok(Units.Angle.FromRadians(Turns * Math.Tau));
+end function;
+
+end unit;
+

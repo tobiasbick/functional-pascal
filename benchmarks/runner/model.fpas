@@ -41,6 +41,9 @@ public const Groups: array of string := [
   'math-statistics',
   'physics',
   'signal',
+  'chemistry',
+  'geography',
+  'astronomy',
   'time',
   'units',
   'units-vectors',
@@ -105,6 +108,12 @@ begin
     return 'benchmarks/std/physics/physics.fpasproj';
   elsif Name = 'signal' then
     return 'benchmarks/std/signal/signal.fpasproj';
+  elsif Name = 'chemistry' then
+    return 'benchmarks/std/chemistry/chemistry.fpasproj';
+  elsif Name = 'geography' then
+    return 'benchmarks/std/geography/geography.fpasproj';
+  elsif Name = 'astronomy' then
+    return 'benchmarks/std/astronomy/astronomy.fpasproj';
   elsif Name in ['regex', 'schema', 'search', 'strings', 'unicode'] then
     return 'benchmarks/std/text/' + Name + '.fpasproj';
   elsif Name = 'time' then

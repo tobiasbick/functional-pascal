@@ -1,0 +1,359 @@
+// [Documentation](../../../../docs/pascal/std/geography.md#source)
+
+unit Tests.Fpas.Std.Geography.Geodesic;
+
+uses Std.Geography as Geo;
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+
+function Deg(Degrees: float64): Units.Angle;
+begin
+  return Units.Angle.FromRadians(Math.Radians(Degrees));
+end function;
+
+function Wgs(LatDeg: float64; LonDeg: float64): Geo.GeographicCoordinate;
+begin
+  return Geo.GeographicCoordinate.Wgs84Degrees(LatDeg, LonDeg, 0.0).Unwrap();
+end function;
+
+function BearingDifferenceDegrees(First: float64; Second: float64): float64;
+begin
+  const Delta: float64 := Math.Abs(
+    Geo.NormalizeAzimuthDegrees(First) - Geo.NormalizeAzimuthDegrees(Second)
+  );
+  return if Delta > 180.0 then
+    360.0 - Delta
+  else
+    Delta
+  end if;
+end function;
+
+function ExtractDefinedAzimuthDegrees(Bearing: Geo.BearingResult): float64;
+begin
+  case Bearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+      return Geo.NormalizeAzimuthDegrees(Math.Degrees(Azimuth.ToRadians()));
+    when Geo.BearingResult.Undefined(const Reason: string):
+      Assert.Fail($"Expected defined bearing, got Undefined ({Reason})");
+      return 0.0;
+  end case;
+end function;
+
+procedure AssertBearingCloseTo(
+  Bearing: Geo.BearingResult;
+  ExpectedDegrees: float64;
+  ToleranceDegrees: float64
+);
+begin
+  const ActualDegrees: float64 := ExtractDefinedAzimuthDegrees(Bearing);
+  const Diff: float64 := BearingDifferenceDegrees(ExpectedDegrees, ActualDegrees);
+  Assert.IsTrue(Diff <= ToleranceDegrees);
+end procedure;
+
+procedure AssertBearingUndefined(Bearing: Geo.BearingResult);
+begin
+  case Bearing of
+    when Geo.BearingResult.Undefined(const Reason: string):
+      Assert.NotEmptyText(Reason);
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+      Assert.Fail(
+        $"Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})"
+      );
+  end case;
+end procedure;
+
+function ExpectDistanceError(
+  Outcome: result of (Geo.DistanceResult, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected geodesic inverse error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectDirectError(
+  Outcome: result of (Geo.DirectResult, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected geodesic direct error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+procedure AssertNegativeDistance(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.NegativeDistance:
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected NegativeDistance, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidEllipsoid');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected NegativeDistance, got FrameMismatch');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected NegativeDistance, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected NegativeDistance, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected NegativeDistance, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertFrameMismatch(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.FrameMismatch(_, _):
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected FrameMismatch, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidEllipsoid');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected FrameMismatch, got NegativeDistance');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected FrameMismatch, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected FrameMismatch, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected FrameMismatch, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertDirectRoundTripToFinish(
+  Start: Geo.GeographicCoordinate;
+  Finish: Geo.GeographicCoordinate;
+  ToleranceMeters: float64
+);
+begin
+  const Inv: Geo.DistanceResult := Geo.Inverse(Start, Finish).Unwrap();
+  const InitAz: Units.Angle := Deg(ExtractDefinedAzimuthDegrees(Inv.InitialBearing));
+  const Dir: Geo.DirectResult := Geo.Direct(Start, InitAz, Inv.Distance).Unwrap();
+  const Residual: Geo.DistanceResult := Geo.Inverse(Dir.Destination, Finish).Unwrap();
+  Assert.IsTrue(Residual.Distance.ToMeters() <= ToleranceMeters);
+end procedure;
+
+@Test.Fact
+procedure MatchesKarneyTable4NearAntipodalReference();
+begin
+  // Karney (2013) Table 4: (-30.0, 0.0) -> (+29.9, 179.8) on WGS 84.
+  const Start: Geo.GeographicCoordinate := Wgs(-30.0, 0.0);
+  const Finish: Geo.GeographicCoordinate := Wgs(29.9, 179.8);
+
+  const Forward: Geo.DistanceResult := Geo.Inverse(Start, Finish).Unwrap();
+  Assert.Equal('WGS84', Forward.ModelName);
+  Assert.CloseTo(19989832.8276, Forward.Distance.ToMeters(), 1.0e-3);
+  AssertBearingCloseTo(Forward.InitialBearing, 161.890525, 1.0e-4);
+  AssertBearingCloseTo(Forward.FinalBearing, 18.090737, 1.0e-4);
+
+  const Reverse: Geo.DistanceResult := Geo.Inverse(Finish, Start).Unwrap();
+  Assert.CloseTo(Forward.Distance.ToMeters(), Reverse.Distance.ToMeters(), 1.0e-6);
+  AssertBearingCloseTo(
+    Reverse.InitialBearing,
+    Geo.NormalizeAzimuthDegrees(18.090737 + 180.0),
+    1.0e-4
+  );
+  AssertBearingCloseTo(
+    Reverse.FinalBearing,
+    Geo.NormalizeAzimuthDegrees(161.890525 + 180.0),
+    1.0e-4
+  );
+
+  AssertDirectRoundTripToFinish(Start, Finish, 1.0e-5);
+end procedure;
+
+@Test.Fact
+procedure MatchesFlindersPeakToBuninyongReference();
+begin
+  // Geoscience Australia / Vincenty reference pair on WGS 84.
+  const Flinders: Geo.GeographicCoordinate := Wgs(-37.9510334167, 144.4248678889);
+  const Buninyong: Geo.GeographicCoordinate := Wgs(-37.6528211389, 143.9264955278);
+
+  const Result: Geo.DistanceResult := Geo.Inverse(Flinders, Buninyong).Unwrap();
+  Assert.CloseTo(54972.271, Result.Distance.ToMeters(), 5.0e-3);
+  AssertBearingCloseTo(Result.InitialBearing, 306.868158, 1.0e-3);
+  AssertDirectRoundTripToFinish(Flinders, Buninyong, 1.0e-5);
+end procedure;
+
+@Test.Fact
+procedure ComputesPoleToPoleAndEquatorialAntipodalWithUndefinedBearings();
+begin
+  const ExpectedHalfMeridian: float64 := 20003931.4586;
+
+  const PoleToPole: Geo.DistanceResult := Geo.Inverse(Wgs(-90.0, 0.0), Wgs(90.0, 0.0)).Unwrap();
+  Assert.CloseTo(ExpectedHalfMeridian, PoleToPole.Distance.ToMeters(), 1.0e-3);
+  AssertBearingUndefined(PoleToPole.InitialBearing);
+  AssertBearingUndefined(PoleToPole.FinalBearing);
+
+  const EqAntipodal: Geo.DistanceResult := Geo.Inverse(Wgs(0.0, 0.0), Wgs(0.0, 180.0)).Unwrap();
+  Assert.CloseTo(ExpectedHalfMeridian, EqAntipodal.Distance.ToMeters(), 1.0e-3);
+  AssertBearingUndefined(EqAntipodal.InitialBearing);
+  AssertBearingUndefined(EqAntipodal.FinalBearing);
+end procedure;
+
+@Test.Fact
+procedure ComputesEquatorialAntimeridianAndDocumentsSphereDiscrepancy();
+begin
+  const ExpectedWgsMeters: float64 := Math.Pi * Geo.Wgs84SemiMajorAxisMeters / 90.0;
+  const Forward: Geo.DistanceResult := Geo.Inverse(Wgs(0.0, 179.0), Wgs(0.0, -179.0)).Unwrap();
+  Assert.CloseTo(ExpectedWgsMeters, Forward.Distance.ToMeters(), 1.0e-6);
+  AssertBearingCloseTo(Forward.InitialBearing, 90.0, 1.0e-9);
+  AssertBearingCloseTo(Forward.FinalBearing, 90.0, 1.0e-9);
+
+  const Reverse: Geo.DistanceResult := Geo.Inverse(Wgs(0.0, -179.0), Wgs(0.0, 179.0)).Unwrap();
+  Assert.CloseTo(ExpectedWgsMeters, Reverse.Distance.ToMeters(), 1.0e-6);
+  AssertBearingCloseTo(Reverse.InitialBearing, 270.0, 1.0e-9);
+  AssertBearingCloseTo(Reverse.FinalBearing, 270.0, 1.0e-9);
+
+  const MeanSphereRadius: Units.Length := Units.Length.FromMeters(Geo.MeanEarthRadiusMeters);
+  const SphereOut: Geo.DistanceResult := Geo.SphericalInverse(
+    Geo.GeographicCoordinate.SphereDegrees(0.0, 179.0, MeanSphereRadius).Unwrap(),
+    Geo.GeographicCoordinate.SphereDegrees(0.0, -179.0, MeanSphereRadius).Unwrap(),
+    MeanSphereRadius
+  ).Unwrap();
+  const DiscrepancyMeters: float64 := Math.Abs(
+    Forward.Distance.ToMeters() - SphereOut.Distance.ToMeters()
+  );
+  Assert.CloseTo(248.8, DiscrepancyMeters, 0.5);
+  Assert.GreaterThan(DiscrepancyMeters, 200.0);
+end procedure;
+
+@Test.Fact
+procedure SolvesNearAntipodalEquatorialBifurcation();
+begin
+  const Start: Geo.GeographicCoordinate := Wgs(0.0, 0.0);
+
+  const PureEq: Geo.GeographicCoordinate := Wgs(0.0, 179.396);
+  const PureEqInv: Geo.DistanceResult := Geo.Inverse(Start, PureEq).Unwrap();
+  AssertBearingCloseTo(PureEqInv.InitialBearing, 90.0, 1.0e-6);
+  AssertBearingCloseTo(PureEqInv.FinalBearing, 90.0, 1.0e-6);
+  AssertDirectRoundTripToFinish(Start, PureEq, 1.0e-5);
+
+  const Mid: Geo.GeographicCoordinate := Wgs(0.0, 179.5);
+  const MidInv: Geo.DistanceResult := Geo.Inverse(Start, Mid).Unwrap();
+  AssertBearingCloseTo(MidInv.InitialBearing, 55.9665, 1.0e-2);
+  AssertDirectRoundTripToFinish(Start, Mid, 1.0e-5);
+
+  const Extreme: Geo.GeographicCoordinate := Wgs(0.0, 179.999);
+  const ExtremeInv: Geo.DistanceResult := Geo.Inverse(Start, Extreme).Unwrap();
+  AssertBearingCloseTo(ExtremeInv.InitialBearing, 0.0950, 1.0e-2);
+  AssertDirectRoundTripToFinish(Start, Extreme, 1.0e-5);
+end procedure;
+
+@Test.Fact
+procedure RoundTripsExtremeNearPoleAndShortAndLongDistances();
+begin
+  AssertDirectRoundTripToFinish(Wgs(-89.999, 0.0), Wgs(89.999, 179.999), 1.0e-5);
+
+  const Start: Geo.GeographicCoordinate := Wgs(48.1351, 11.5820);
+  const Bearing: Units.Angle := Deg(37.25);
+  const Distances: array of float64 := [0.001, 1.0, 10000000.0];
+  for DistMeters: float64 in Distances do
+    const Dir: Geo.DirectResult := Geo.Direct(
+      Start,
+      Bearing,
+      Units.Length.FromMeters(DistMeters)
+    ).Unwrap();
+    const Inv: Geo.DistanceResult := Geo.Inverse(Start, Dir.Destination).Unwrap();
+    Assert.CloseTo(DistMeters, Inv.Distance.ToMeters(), 1.0e-5);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SupportsGrs80CustomOblateSphereDelegationAndErrors();
+begin
+  const GrsStart: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Create(
+    Latitude := Deg(40.0),
+    Longitude := Deg(-74.0),
+    Height := Units.Length.Zero(),
+    HeightRef := Geo.HeightReference.Ellipsoidal,
+    System := Geo.CoordinateReferenceSystem.Grs80
+  ).Unwrap();
+  const GrsFinish: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Create(
+    Latitude := Deg(51.5),
+    Longitude := Deg(-0.1),
+    Height := Units.Length.Zero(),
+    HeightRef := Geo.HeightReference.Ellipsoidal,
+    System := Geo.CoordinateReferenceSystem.Grs80
+  ).Unwrap();
+  const GrsInv: Geo.DistanceResult := Geo.Inverse(GrsStart, GrsFinish).Unwrap();
+  Assert.Equal('GRS80', GrsInv.ModelName);
+  AssertDirectRoundTripToFinish(GrsStart, GrsFinish, 1.0e-5);
+
+  const CustomEll: Geo.Ellipsoid := Geo.Ellipsoid.Create(
+    'Oblate100',
+    Units.Length.FromMeters(6378137.0),
+    100.0
+  ).Unwrap();
+  const WgsA: Geo.GeographicCoordinate := Wgs(-20.0, 10.0);
+  const WgsB: Geo.GeographicCoordinate := Wgs(35.0, 145.0);
+  const CustomInv: Geo.DistanceResult := Geo.GeodesicInverse(WgsA, WgsB, CustomEll).Unwrap();
+  Assert.Equal('Oblate100', CustomInv.ModelName);
+  const CustomDir: Geo.DirectResult := Geo.GeodesicDirect(
+    WgsA,
+    Deg(ExtractDefinedAzimuthDegrees(CustomInv.InitialBearing)),
+    CustomInv.Distance,
+    CustomEll
+  ).Unwrap();
+  const CustomRes: Geo.DistanceResult := Geo.GeodesicInverse(
+    CustomDir.Destination,
+    WgsB,
+    CustomEll
+  ).Unwrap();
+  Assert.IsTrue(CustomRes.Distance.ToMeters() <= 1.0e-4);
+
+  const ZeroFlat: Geo.Ellipsoid := Geo.Ellipsoid.Create(
+    'ZeroFlatSphere',
+    Units.Length.FromMeters(Geo.MeanEarthRadiusMeters),
+    0.0
+  ).Unwrap();
+  const SphStart: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    179.0,
+    Units.Length.FromMeters(Geo.MeanEarthRadiusMeters)
+  ).Unwrap();
+  const SphEnd: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    -179.0,
+    Units.Length.FromMeters(Geo.MeanEarthRadiusMeters)
+  ).Unwrap();
+  const Delegated: Geo.DistanceResult := Geo.GeodesicInverse(
+    SphStart,
+    SphEnd,
+    ZeroFlat
+  ).Unwrap();
+  const DirectSph: Geo.DistanceResult := Geo.SphericalInverse(
+    SphStart,
+    SphEnd,
+    Units.Length.FromMeters(Geo.MeanEarthRadiusMeters)
+  ).Unwrap();
+  Assert.Equal('ZeroFlatSphere', Delegated.ModelName);
+  Assert.CloseTo(DirectSph.Distance.ToMeters(), Delegated.Distance.ToMeters(), 1.0e-9);
+
+  AssertNegativeDistance(
+    ExpectDirectError(Geo.Direct(WgsA, Deg(45.0), Units.Length.FromMeters(-1.0)))
+  );
+  AssertFrameMismatch(ExpectDistanceError(Geo.Inverse(WgsA, GrsStart)));
+  AssertFrameMismatch(ExpectDistanceError(Geo.GeodesicInverse(WgsA, GrsStart, CustomEll)));
+end procedure;
+
+end unit;
+

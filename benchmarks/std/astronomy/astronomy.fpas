@@ -1,0 +1,689 @@
+// [Documentation](../../../docs/pascal/std/astronomy.md#source)
+
+program BenchAstronomy;
+
+uses Std.Astronomy as Astro;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Deterministic checksum and wall-clock timing output for one benchmark phase.
+type PhaseSummary = record
+  Checksum: int64;
+  ElapsedNs: uint64;
+  Iterations: int64;
+end record;
+
+// Calendar date and UT1-UTC offset fixture for timescale and ERA workloads.
+type DateSample = record
+  Year: int64;
+  Month: int64;
+  Day: int64;
+  Hour: int64;
+  Minute: int64;
+  Second: float64;
+  Ut1MinusUtcSeconds: float64;
+end record;
+
+// Pre-constructed state and epoch fixture for frame and spherical conversion workloads.
+type FrameSample = record
+  Name: string;
+  State: Astro.CartesianState;
+  Ut1Epoch: Astro.Epoch;
+end record;
+
+// Pre-constructed orbital fixture for analytic Kepler workloads.
+type KeplerSample = record
+  Name: string;
+  Elements: Astro.KeplerElements;
+  State: Astro.CartesianState;
+  GravitationalParameter: float64;
+  ElapsedSeconds: float64;
+end record;
+
+// Pre-constructed orbital fixture for numerical ODE propagation workloads.
+type OdeSample = record
+  Name: string;
+  State: Astro.CartesianState;
+  GravitationalParameter: float64;
+  ElapsedSeconds: float64;
+end record;
+
+// Summary of timing and max relative energy drift for the ODE propagation workload.
+type OdeSummary = record
+  Phase: PhaseSummary;
+  MaxRk4EnergyDrift: float64;
+  MaxRk45EnergyDrift: float64;
+  TotalRk4Steps: int64;
+  TotalRk45Steps: int64;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+function AngleDegrees(Value: Units.Angle): float64;
+begin
+  return Math.Degrees(Value.ToRadians());
+end function;
+
+function DirectionDegreesSum(Direction: Astro.DirectionResult): float64;
+begin
+  return case Direction of
+    when Astro.DirectionResult.Defined(const Lon: Units.Angle, const Lat: Units.Angle): AngleDegrees(
+      Lon
+    ) + AngleDegrees(Lat);
+    when Astro.DirectionResult.Pole(const Lat: Units.Angle): AngleDegrees(Lat);
+    when Astro.DirectionResult.Origin: 0.0;
+  end case;
+end function;
+
+procedure ReportPhase(Name: string; Summary: PhaseSummary);
+begin
+  const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
+  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+end procedure;
+
+procedure ReportError(Name: string; Value: float64);
+begin
+  const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+  Console.WriteLn($"error={Name} max={Formatted}");
+end procedure;
+
+function MakeDateSample(
+  Year: int64;
+  Month: int64;
+  Day: int64;
+  Hour: int64;
+  Minute: int64;
+  Second: float64;
+  Ut1MinusUtcSeconds: float64
+): DateSample;
+begin
+  return DateSample(
+    Year := Year,
+    Month := Month,
+    Day := Day,
+    Hour := Hour,
+    Minute := Minute,
+    Second := Second,
+    Ut1MinusUtcSeconds := Ut1MinusUtcSeconds
+  );
+end function;
+
+function MakeFrameSample(
+  Name: string;
+  X: float64;
+  Y: float64;
+  Z: float64;
+  VX: float64;
+  VY: float64;
+  VZ: float64;
+  TtEpoch: Astro.Epoch;
+  Ut1Epoch: Astro.Epoch
+): FrameSample;
+begin
+  return FrameSample(
+    Name := Name,
+    State := Astro.CartesianState(
+      Position := Vec.Position3.FromMeters(X, Y, Z),
+      Velocity := Vec.Velocity3.FromMetersPerSecond(VX, VY, VZ),
+      Frame := Astro.CelestialFrame.IcrsEquatorialJ2000,
+      AtEpoch := TtEpoch
+    ),
+    Ut1Epoch := Ut1Epoch
+  );
+end function;
+
+function MakeKeplerSample(
+  Name: string;
+  SemiMajorAxisMeters: float64;
+  Eccentricity: float64;
+  InclinationDeg: float64;
+  AscendingNodeDeg: float64;
+  ArgPeriapsisDeg: float64;
+  MeanAnomalyDeg: float64;
+  GravitationalParameter: float64;
+  EpochTt: Astro.Epoch;
+  PeriodFraction: float64
+): KeplerSample;
+begin
+  const Elements: Astro.KeplerElements := Astro.KeplerElements(
+    SemiMajorAxis := Units.Length.FromMeters(SemiMajorAxisMeters),
+    Eccentricity := Eccentricity,
+    Inclination := Units.Angle.FromRadians(Math.Radians(InclinationDeg)),
+    AscendingNode := Units.Angle.FromRadians(Math.Radians(AscendingNodeDeg)),
+    ArgumentOfPeriapsis := Units.Angle.FromRadians(Math.Radians(ArgPeriapsisDeg)),
+    MeanAnomaly := Units.Angle.FromRadians(Math.Radians(MeanAnomalyDeg))
+  );
+  const State: Astro.CartesianState := Astro.StateFromElements(
+    Elements,
+    EpochTt,
+    Astro.CelestialFrame.IcrsEquatorialJ2000,
+    GravitationalParameter
+  ).Unwrap();
+  const Period: float64 := Astro.OrbitalPeriodSeconds(
+    Elements.SemiMajorAxis,
+    GravitationalParameter
+  ).Unwrap();
+  return KeplerSample(
+    Name := Name,
+    Elements := Elements,
+    State := State,
+    GravitationalParameter := GravitationalParameter,
+    ElapsedSeconds := Period * PeriodFraction
+  );
+end function;
+
+function MakeOdeSample(
+  Name: string;
+  SemiMajorAxisMeters: float64;
+  Eccentricity: float64;
+  InclinationDeg: float64;
+  GravitationalParameter: float64;
+  EpochTt: Astro.Epoch;
+  ElapsedSeconds: float64
+): OdeSample;
+begin
+  const Elements: Astro.KeplerElements := Astro.KeplerElements(
+    SemiMajorAxis := Units.Length.FromMeters(SemiMajorAxisMeters),
+    Eccentricity := Eccentricity,
+    Inclination := Units.Angle.FromRadians(Math.Radians(InclinationDeg)),
+    AscendingNode := Units.Angle.FromRadians(Math.Radians(15.0)),
+    ArgumentOfPeriapsis := Units.Angle.FromRadians(Math.Radians(30.0)),
+    MeanAnomaly := Units.Angle.FromRadians(Math.Radians(45.0))
+  );
+  const State: Astro.CartesianState := Astro.StateFromElements(
+    Elements,
+    EpochTt,
+    Astro.CelestialFrame.IcrsEquatorialJ2000,
+    GravitationalParameter
+  ).Unwrap();
+  return OdeSample(
+    Name := Name,
+    State := State,
+    GravitationalParameter := GravitationalParameter,
+    ElapsedSeconds := ElapsedSeconds
+  );
+end function;
+
+function RunTimescalesEraWorkload(Quick: boolean; Dates: array of DateSample): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    2000
+  end if;
+
+  var JdAcc: float64 := 0.0;
+  var EraDegAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    discard Iter;
+    for Sample: DateSample in Dates do
+      const Utc: Astro.Epoch := Astro.FromGregorian(
+        Sample.Year,
+        Sample.Month,
+        Sample.Day,
+        Sample.Hour,
+        Sample.Minute,
+        Sample.Second,
+        Astro.TimeScale.Utc
+      ).Unwrap();
+      const Tai: Astro.Epoch := Astro.ToTai(Utc).Unwrap();
+      const Tt: Astro.Epoch := Astro.ToTt(Utc).Unwrap();
+      const Ut1: Astro.Epoch := Astro.ToUt1(Utc, Sample.Ut1MinusUtcSeconds).Unwrap();
+      const Era: Units.Angle := Astro.EarthRotationAngle(Ut1).Unwrap();
+      JdAcc := JdAcc + (Tai.DaysSinceJ2000() + Tt.DaysSinceJ2000()) * 1.0e-3;
+      EraDegAcc := EraDegAcc + AngleDegrees(Era);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Check IAU SOFA iauEra00 at J2000.0 UT1 (0.7790572732640 turns) outside the timed loop.
+  const J2000Ut1: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    Astro.J2000JulianDate,
+    0.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const J2000Era: Units.Angle := Astro.EarthRotationAngle(J2000Ut1).Unwrap();
+  const ExpectedJ2000EraRad: float64 := 0.7790572732640 * Math.Tau;
+  if Math.Abs(J2000Era.ToRadians() - ExpectedJ2000EraRad) > 1.0e-12 then
+    panic('timescales_era_batch iauEra00 J2000.0 sanity check failed');
+  end if;
+
+  // Check IAU SOFA iauEra00 at 2026-06-15T06:30:00 UT1 outside the timed loop.
+  const CheckUt1: Astro.Epoch := Astro.FromGregorian(
+    2026,
+    6,
+    15,
+    6,
+    30,
+    0.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const CheckEra: Units.Angle := Astro.EarthRotationAngle(CheckUt1).Unwrap();
+  const Days: float64 := CheckUt1.DaysSinceJ2000();
+  const Frac: float64 := (CheckUt1.Jd1 - Math.Truncate(CheckUt1.Jd1)) +
+    (CheckUt1.Jd2 - Math.Truncate(CheckUt1.Jd2));
+  var ExpectedTurns: float64 := Math.Modulo(
+    Frac + 0.7790572732640 + 0.00273781191135448 * Days,
+    1.0
+  );
+  if ExpectedTurns < 0.0 then
+    ExpectedTurns := ExpectedTurns + 1.0;
+  end if;
+
+  if Math.Abs(CheckEra.ToRadians() - ExpectedTurns * Math.Tau) > 1.0e-11 then
+    panic('timescales_era_batch iauEra00 2026 sanity check failed');
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, JdAcc * InvRepeats, 1000.0);
+  Check := AddChecksumFloat(Check, EraDegAcc * InvRepeats, 100.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunFramesSphericalWorkload(Quick: boolean; Samples: array of FrameSample): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    4000
+  end if;
+
+  var AngleAcc: float64 := 0.0;
+  var PosAcc: float64 := 0.0;
+  var VelAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    discard Iter;
+    for Sample: FrameSample in Samples do
+      const Sph: Astro.SphericalPosition := Astro.CartesianToSpherical(
+        Sample.State.Position,
+        Sample.State.Frame
+      ).Unwrap();
+      const Cart: Vec.Position3 := Astro.SphericalToCartesian(Sph).Unwrap();
+      const Ecl: Astro.CartesianState := Astro.EquatorialToEclipticState(Sample.State).Unwrap();
+      const Tir: Vec.Position3 := Astro.EquatorialToTerrestrialPosition(
+        Sample.State.Position,
+        Sample.Ut1Epoch
+      ).Unwrap();
+      AngleAcc := AngleAcc + DirectionDegreesSum(Sph.Direction);
+      PosAcc := PosAcc + (Cart.X().ToMeters() + Ecl.Position.Y().ToMeters() + Tir.Z().ToMeters()) *
+        1.0e-6;
+      VelAcc := VelAcc + (Ecl.Velocity.X().ToMetersPerSecond() +
+        Ecl.Velocity.Y().ToMetersPerSecond()) * 1.0e-3;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Check spherical and ecliptic round-trips outside the timed loop.
+  for Sample: FrameSample in Samples do
+    const Sph: Astro.SphericalPosition := Astro.CartesianToSpherical(
+      Sample.State.Position,
+      Sample.State.Frame
+    ).Unwrap();
+    const Cart: Vec.Position3 := Astro.SphericalToCartesian(Sph).Unwrap();
+    const DX: float64 := Cart.X().ToMeters() - Sample.State.Position.X().ToMeters();
+    const DY: float64 := Cart.Y().ToMeters() - Sample.State.Position.Y().ToMeters();
+    const DZ: float64 := Cart.Z().ToMeters() - Sample.State.Position.Z().ToMeters();
+    const R: float64 := Math.Sqrt(
+      Sample.State.Position.X().ToMeters() * Sample.State.Position.X().ToMeters() +
+      Sample.State.Position.Y().ToMeters() * Sample.State.Position.Y().ToMeters() +
+      Sample.State.Position.Z().ToMeters() * Sample.State.Position.Z().ToMeters()
+    );
+    const Err: float64 := Math.Sqrt(DX * DX + DY * DY + DZ * DZ);
+    if (R > 0.0) and ((Err / R) > 1.0e-12) then
+      panic($"frames_spherical_batch spherical round-trip failed for {Sample.Name}");
+    end if;
+
+    const Ecl: Astro.CartesianState := Astro.EquatorialToEclipticState(Sample.State).Unwrap();
+    const Back: Astro.CartesianState := Astro.EclipticToEquatorialState(Ecl).Unwrap();
+    const EX: float64 := Back.Position.X().ToMeters() - Sample.State.Position.X().ToMeters();
+    const EY: float64 := Back.Position.Y().ToMeters() - Sample.State.Position.Y().ToMeters();
+    const EZ: float64 := Back.Position.Z().ToMeters() - Sample.State.Position.Z().ToMeters();
+    const EclErr: float64 := Math.Sqrt(EX * EX + EY * EY + EZ * EZ);
+    if (R > 0.0) and ((EclErr / R) > 1.0e-12) then
+      panic($"frames_spherical_batch ecliptic round-trip failed for {Sample.Name}");
+    end if;
+  end for;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, AngleAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, PosAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, VelAcc * InvRepeats, 100.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunKeplerAnalyticWorkload(Quick: boolean; Orbits: array of KeplerSample): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    3000
+  end if;
+
+  var ElemAcc: float64 := 0.0;
+  var PosAcc: float64 := 0.0;
+  var VelAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    discard Iter;
+    for Orbit: KeplerSample in Orbits do
+      const El: Astro.KeplerElements := Astro.ElementsFromState(
+        Orbit.State,
+        Orbit.GravitationalParameter
+      ).Unwrap();
+      const Prop: Astro.CartesianState := Astro.PropagateKepler(
+        Orbit.State,
+        Orbit.ElapsedSeconds,
+        Orbit.GravitationalParameter
+      ).Unwrap();
+      const Rebuilt: Astro.CartesianState := Astro.StateFromElements(
+        El,
+        Orbit.State.AtEpoch,
+        Orbit.State.Frame,
+        Orbit.GravitationalParameter
+      ).Unwrap();
+      ElemAcc := ElemAcc + AngleDegrees(El.MeanAnomaly) + El.Eccentricity * 100.0;
+      PosAcc := PosAcc + (Prop.Position.X().ToMeters() + Rebuilt.Position.Y().ToMeters()) * 1.0e-6;
+      VelAcc := VelAcc + (Prop.Velocity.X().ToMetersPerSecond() +
+        Rebuilt.Velocity.Z().ToMetersPerSecond()) * 1.0e-3;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Check energy conservation across Kepler propagation outside the timed loop.
+  for Orbit: KeplerSample in Orbits do
+    const E0: float64 := Astro.SpecificOrbitalEnergy(
+      Orbit.State,
+      Orbit.GravitationalParameter
+    ).Unwrap();
+    const Prop: Astro.CartesianState := Astro.PropagateKepler(
+      Orbit.State,
+      Orbit.ElapsedSeconds,
+      Orbit.GravitationalParameter
+    ).Unwrap();
+    const E1: float64 := Astro.SpecificOrbitalEnergy(Prop, Orbit.GravitationalParameter).Unwrap();
+    if (Math.Abs(E1 - E0) / Math.Abs(E0)) > 1.0e-11 then
+      panic($"kepler_analytic_batch energy conservation failed for {Orbit.Name}");
+    end if;
+  end for;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, ElemAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, PosAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, VelAcc * InvRepeats, 100.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunOrbitOdeWorkload(Quick: boolean; Orbits: array of OdeSample): OdeSummary;
+begin
+  const Repeats: int64 := if Quick then
+    1
+  else
+    25
+  end if;
+
+  var PosAcc: float64 := 0.0;
+  var VelAcc: float64 := 0.0;
+  var MaxRk4Drift: float64 := 0.0;
+  var MaxRk45Drift: float64 := 0.0;
+  var TotalRk4Steps: int64 := 0;
+  var TotalRk45Steps: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    discard Iter;
+    for Orbit: OdeSample in Orbits do
+      const Rk4: Astro.PropagationResult := Astro.PropagateRk4(
+        Orbit.State,
+        Orbit.ElapsedSeconds,
+        Orbit.GravitationalParameter,
+        256
+      ).Unwrap();
+      const Rk45: Astro.PropagationResult := Astro.PropagateRk45(
+        Orbit.State,
+        Orbit.ElapsedSeconds,
+        Orbit.GravitationalParameter,
+        1.0e-12,
+        1.0e-12,
+        10000
+      ).Unwrap();
+      PosAcc := PosAcc + (Rk4.FinalState.Position.X().ToMeters() +
+        Rk45.FinalState.Position.Y().ToMeters()) * 1.0e-6;
+      VelAcc := VelAcc + (Rk4.FinalState.Velocity.X().ToMetersPerSecond() +
+        Rk45.FinalState.Velocity.Z().ToMetersPerSecond()) * 1.0e-3;
+      if Rk4.RelativeEnergyDrift > MaxRk4Drift then
+        MaxRk4Drift := Rk4.RelativeEnergyDrift;
+      end if;
+
+      if Rk45.RelativeEnergyDrift > MaxRk45Drift then
+        MaxRk45Drift := Rk45.RelativeEnergyDrift;
+      end if;
+
+      TotalRk4Steps := TotalRk4Steps + Rk4.Steps;
+      TotalRk45Steps := TotalRk45Steps + Rk45.Steps;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, PosAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, VelAcc * InvRepeats, 100.0);
+  return OdeSummary(
+    Phase := PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats),
+    MaxRk4EnergyDrift := MaxRk4Drift,
+    MaxRk45EnergyDrift := MaxRk45Drift,
+    TotalRk4Steps := TotalRk4Steps,
+    TotalRk45Steps := TotalRk45Steps
+  );
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  // Pre-construct epochs, frame states, and orbital fixtures outside timed loops.
+  const J2000Tt: Astro.Epoch := Astro.Epoch.J2000Tt();
+  const J2000Ut1: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    Astro.J2000JulianDate,
+    0.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const SampleUt1: Astro.Epoch := Astro.ToUt1(
+    Astro.FromGregorian(2026, 6, 15, 6, 30, 0.0, Astro.TimeScale.Utc).Unwrap(),
+    -0.08
+  ).Unwrap();
+
+  const Dates: array of DateSample := [
+    MakeDateSample(1972, 1, 1, 0, 0, 0.0, 0.05),
+    MakeDateSample(1972, 7, 1, 12, 0, 0.0, -0.12),
+    MakeDateSample(1980, 1, 1, 0, 0, 0.0, 0.18),
+    MakeDateSample(1990, 1, 1, 6, 15, 30.0, -0.25),
+    MakeDateSample(1999, 1, 1, 0, 0, 0.0, 0.31),
+    MakeDateSample(2000, 1, 1, 12, 0, 0.0, 0.35),
+    MakeDateSample(2006, 1, 1, 0, 0, 0.0, -0.33),
+    MakeDateSample(2009, 1, 1, 0, 0, 0.0, -0.59),
+    MakeDateSample(2012, 7, 1, 0, 0, 0.0, -0.50),
+    MakeDateSample(2015, 7, 1, 0, 0, 0.0, 0.27),
+    MakeDateSample(2017, 1, 1, 0, 0, 0.0, 0.60),
+    MakeDateSample(2026, 6, 15, 6, 30, 45.25, -0.08)
+  ];
+
+  const FrameSamples: array of FrameSample := [
+    MakeFrameSample('leo_eq', 6778137.0, 0.0, 0.0, 0.0, 7668.56, 0.0, J2000Tt, J2000Ut1),
+    MakeFrameSample(
+      'leo_inclined',
+      4500000.0,
+      3200000.0,
+      4000000.0,
+      -5100.0,
+      4800.0,
+      3100.0,
+      J2000Tt,
+      SampleUt1
+    ),
+    MakeFrameSample(
+      'geo_slot',
+      -21000000.0,
+      36500000.0,
+      120000.0,
+      -2650.0,
+      -1530.0,
+      40.0,
+      J2000Tt,
+      SampleUt1
+    ),
+    MakeFrameSample(
+      'molniya_apogee',
+      -12000000.0,
+      -18000000.0,
+      32000000.0,
+      1400.0,
+      -900.0,
+      -500.0,
+      J2000Tt,
+      J2000Ut1
+    ),
+    MakeFrameSample(
+      'helio_earth',
+      -26200000000.0,
+      147200000000.0,
+      -10000000.0,
+      -29300.0,
+      -5200.0,
+      1.5,
+      J2000Tt,
+      SampleUt1
+    ),
+    MakeFrameSample('north_pole', 0.0, 0.0, 7000000.0, 7500.0, 0.0, 0.0, J2000Tt, J2000Ut1)
+  ];
+
+  const KeplerSamples: array of KeplerSample := [
+    MakeKeplerSample(
+      'leo_circular',
+      6778137.0,
+      0.0,
+      51.6,
+      120.0,
+      0.0,
+      45.0,
+      Astro.EarthGravitationalParameter,
+      J2000Tt,
+      0.25
+    ),
+    MakeKeplerSample(
+      'helio_e00167',
+      Astro.AstronomicalUnitMeters,
+      0.0167,
+      0.0,
+      0.0,
+      102.9,
+      357.5,
+      Astro.SolarGravitationalParameter,
+      J2000Tt,
+      0.25
+    ),
+    MakeKeplerSample(
+      'meo_e025',
+      15000000.0,
+      0.25,
+      28.5,
+      60.0,
+      110.0,
+      75.0,
+      Astro.EarthGravitationalParameter,
+      J2000Tt,
+      0.35
+    ),
+    MakeKeplerSample(
+      'heo_e075',
+      26560000.0,
+      0.75,
+      63.4,
+      210.0,
+      270.0,
+      140.0,
+      Astro.EarthGravitationalParameter,
+      J2000Tt,
+      0.40
+    )
+  ];
+
+  const LeoPeriod: float64 := Astro.OrbitalPeriodSeconds(
+    Units.Length.FromMeters(6778137.0),
+    Astro.EarthGravitationalParameter
+  ).Unwrap();
+  const OdeSamples: array of OdeSample := [
+    MakeOdeSample(
+      'leo_circular_1p',
+      6778137.0,
+      0.0,
+      51.6,
+      Astro.EarthGravitationalParameter,
+      J2000Tt,
+      LeoPeriod
+    ),
+    MakeOdeSample(
+      'helio_90d',
+      Astro.AstronomicalUnitMeters,
+      0.0167,
+      1.5,
+      Astro.SolarGravitationalParameter,
+      J2000Tt,
+      90.0 * Astro.JulianDaySeconds
+    )
+  ];
+
+  const TimescaleRes: PhaseSummary := RunTimescalesEraWorkload(Quick, Dates);
+  const FrameRes: PhaseSummary := RunFramesSphericalWorkload(Quick, FrameSamples);
+  const KeplerRes: PhaseSummary := RunKeplerAnalyticWorkload(Quick, KeplerSamples);
+  const OdeRes: OdeSummary := RunOrbitOdeWorkload(Quick, OdeSamples);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, TimescaleRes.Checksum);
+  Check := AddChecksumInt(Check, FrameRes.Checksum);
+  Check := AddChecksumInt(Check, KeplerRes.Checksum);
+  Check := AddChecksumInt(Check, OdeRes.Phase.Checksum);
+  Console.WriteLn($"checksum={Check}");
+
+  if Detail then
+    const TotalNs: uint64 := TimescaleRes.ElapsedNs + FrameRes.ElapsedNs + KeplerRes.ElapsedNs +
+      OdeRes.Phase.ElapsedNs;
+    const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
+    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    ReportPhase('timescales_era_batch', TimescaleRes);
+    ReportPhase('frames_spherical_batch', FrameRes);
+    ReportPhase('kepler_analytic_batch', KeplerRes);
+    ReportPhase('orbit_ode_batch', OdeRes.Phase);
+    ReportError('rk4_energy_drift', OdeRes.MaxRk4EnergyDrift);
+    ReportError('rk45_energy_drift', OdeRes.MaxRk45EnergyDrift);
+    Console.WriteLn($"steps=rk4:{OdeRes.TotalRk4Steps} rk45:{OdeRes.TotalRk45Steps}");
+  end if;
+end;
+
+end program;
+

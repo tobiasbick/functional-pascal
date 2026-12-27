@@ -1,0 +1,486 @@
+// [Documentation](../../../docs/pascal/std/geography.md#source)
+
+program BenchGeography;
+
+uses Std.Console as Console;
+uses Std.Geography as Geo;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Deterministic checksum and wall-clock timing output for one benchmark phase.
+type PhaseSummary = record
+  Checksum: int64;
+  ElapsedNs: uint64;
+  Iterations: int64;
+end record;
+
+// Pre-constructed coordinate pair for inverse and spherical workloads.
+type GeoPair = record
+  Name: string;
+  Start: Geo.GeographicCoordinate;
+  Finish: Geo.GeographicCoordinate;
+end record;
+
+// Pre-constructed direct geodesic route derived outside the timed loop.
+type DirectRoute = record
+  Name: string;
+  Start: Geo.GeographicCoordinate;
+  ExpectedFinish: Geo.GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  ExpectedFinalBearing: Geo.BearingResult;
+end record;
+
+// Summary of round-trip accuracy checks for the geodesic direct workload.
+type DirectSummary = record
+  Phase: PhaseSummary;
+  MaxPosErrorMeters: float64;
+  MaxDistErrorMeters: float64;
+  MaxBearingErrorDeg: float64;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+procedure ReportPhase(Name: string; Summary: PhaseSummary);
+begin
+  const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
+  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+end procedure;
+
+procedure ReportError(Name: string; Value: float64);
+begin
+  const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
+  Console.WriteLn($"error={Name} max={Formatted}");
+end procedure;
+
+function BearingDegreesOrZero(Bearing: Geo.BearingResult): float64;
+begin
+  return case Bearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): Azimuth.ToDegrees().Unwrap();
+    when Geo.BearingResult.Undefined(_): 0.0;
+  end case;
+end function;
+
+function AngularDifferenceDegrees(A: float64; B: float64): float64;
+begin
+  var Diff: float64 := Math.Abs(Geo.NormalizeLongitudeDegrees(A - B));
+  if Diff > 180.0 then
+    Diff := 360.0 - Diff;
+  end if;
+
+  return Diff;
+end function;
+
+function MakeWgs84Pair(
+  Name: string;
+  Lat1: float64;
+  Lon1: float64;
+  Lat2: float64;
+  Lon2: float64
+): GeoPair;
+begin
+  return GeoPair(
+    Name := Name,
+    Start := Geo.GeographicCoordinate.Wgs84Degrees(Lat1, Lon1, 0.0).Unwrap(),
+    Finish := Geo.GeographicCoordinate.Wgs84Degrees(Lat2, Lon2, 0.0).Unwrap()
+  );
+end function;
+
+function MakeSpherePair(
+  Name: string;
+  Lat1: float64;
+  Lon1: float64;
+  Lat2: float64;
+  Lon2: float64;
+  Radius: Units.Length
+): GeoPair;
+begin
+  return GeoPair(
+    Name := Name,
+    Start := Geo.GeographicCoordinate.SphereDegrees(Lat1, Lon1, Radius).Unwrap(),
+    Finish := Geo.GeographicCoordinate.SphereDegrees(Lat2, Lon2, Radius).Unwrap()
+  );
+end function;
+
+function BuildDirectRoute(Pair: GeoPair): DirectRoute;
+begin
+  const Inv: Geo.DistanceResult := Geo.Inverse(Pair.Start, Pair.Finish).Unwrap();
+  var InitBearing: Units.Angle := Units.Angle.Zero();
+  case Inv.InitialBearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+      InitBearing := Azimuth;
+    when Geo.BearingResult.Undefined(_):
+      panic($"direct route {Pair.Name} has undefined initial bearing");
+  end case;
+
+  return DirectRoute(
+    Name := Pair.Name,
+    Start := Pair.Start,
+    ExpectedFinish := Pair.Finish,
+    InitialBearing := InitBearing,
+    Distance := Inv.Distance,
+    ExpectedFinalBearing := Inv.FinalBearing
+  );
+end function;
+
+function RunSphericalWorkload(
+  Quick: boolean;
+  Pairs: array of GeoPair;
+  Routes: array of DirectRoute;
+  Radius: Units.Length
+): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    1000
+  end if;
+
+  var DistAcc: float64 := 0.0;
+  var BearingAcc: float64 := 0.0;
+  var LatAcc: float64 := 0.0;
+  var LonAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Pair: GeoPair in Pairs do
+      const Inv: Geo.DistanceResult := Geo.SphericalInverse(
+        Pair.Start,
+        Pair.Finish,
+        Radius
+      ).Unwrap();
+      DistAcc := DistAcc + Inv.Distance.ToMeters();
+      BearingAcc := BearingAcc + BearingDegreesOrZero(Inv.InitialBearing);
+      BearingAcc := BearingAcc + BearingDegreesOrZero(Inv.FinalBearing);
+    end for;
+
+    for Route: DirectRoute in Routes do
+      const Dir: Geo.DirectResult := Geo.SphericalDirect(
+        Route.Start,
+        Route.InitialBearing,
+        Route.Distance,
+        Radius
+      ).Unwrap();
+      LatAcc := LatAcc + Dir.Destination.LatitudeDegrees();
+      LonAcc := LonAcc + Dir.Destination.LongitudeDegrees();
+      BearingAcc := BearingAcc + BearingDegreesOrZero(Dir.FinalBearing);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Sanity check antimeridian shortest arc outside the timed loop.
+  const AntiArc: Geo.DistanceResult := Geo.SphericalInverse(
+    Pairs[0].Start,
+    Pairs[0].Finish,
+    Radius
+  ).Unwrap();
+  const ExpectedArc: float64 := (Math.Pi * Radius.ToMeters()) / 90.0;
+  if Math.Abs(AntiArc.Distance.ToMeters() - ExpectedArc) > 1.0e-6 then
+    panic('spherical_batch antimeridian sanity check failed');
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, DistAcc * InvRepeats, 10.0);
+  Check := AddChecksumFloat(Check, BearingAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, LatAcc * InvRepeats, 1000.0);
+  Check := AddChecksumFloat(Check, LonAcc * InvRepeats, 1000.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunGeodesicInverseWorkload(Quick: boolean; Pairs: array of GeoPair): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    1000
+  end if;
+
+  var DistAcc: float64 := 0.0;
+  var InitAcc: float64 := 0.0;
+  var FinalAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Pair: GeoPair in Pairs do
+      const Inv: Geo.DistanceResult := Geo.Inverse(Pair.Start, Pair.Finish).Unwrap();
+      DistAcc := DistAcc + Inv.Distance.ToMeters();
+      InitAcc := InitAcc + BearingDegreesOrZero(Inv.InitialBearing);
+      FinalAcc := FinalAcc + BearingDegreesOrZero(Inv.FinalBearing);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Sanity check Flinders Peak to Buninyong (~54,972.271 m) and Karney Table 4 outside the timed loop.
+  const Flinders: Geo.DistanceResult := Geo.Inverse(Pairs[1].Start, Pairs[1].Finish).Unwrap();
+  if Math.Abs(Flinders.Distance.ToMeters() - 54972.271) > 0.01 then
+    panic('geodesic_inverse_batch Flinders sanity check failed');
+  end if;
+
+  const KarneyTable4: Geo.DistanceResult := Geo.Inverse(Pairs[4].Start, Pairs[4].Finish).Unwrap();
+  if Math.Abs(KarneyTable4.Distance.ToMeters() - 19989832.827610) > 1.0e-3 then
+    panic('geodesic_inverse_batch Karney Table 4 sanity check failed');
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, DistAcc * InvRepeats, 10.0);
+  Check := AddChecksumFloat(Check, InitAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, FinalAcc * InvRepeats, 100.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunGeodesicDirectWorkload(Quick: boolean; Routes: array of DirectRoute): DirectSummary;
+begin
+  const Repeats: int64 := if Quick then
+    20
+  else
+    2000
+  end if;
+
+  var LatAcc: float64 := 0.0;
+  var LonAcc: float64 := 0.0;
+  var FinalAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Route: DirectRoute in Routes do
+      const Dir: Geo.DirectResult := Geo.Direct(
+        Route.Start,
+        Route.InitialBearing,
+        Route.Distance
+      ).Unwrap();
+      LatAcc := LatAcc + Dir.Destination.LatitudeDegrees();
+      LonAcc := LonAcc + Dir.Destination.LongitudeDegrees();
+      FinalAcc := FinalAcc + BearingDegreesOrZero(Dir.FinalBearing);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Compute round-trip max position, distance, and final-bearing errors outside the timed loop.
+  var MaxPosErr: float64 := 0.0;
+  var MaxDistErr: float64 := 0.0;
+  var MaxBearingErr: float64 := 0.0;
+  for Route: DirectRoute in Routes do
+    const Dir: Geo.DirectResult := Geo.Direct(
+      Route.Start,
+      Route.InitialBearing,
+      Route.Distance
+    ).Unwrap();
+    const PosErrRes: Geo.DistanceResult := Geo.Inverse(
+      Route.ExpectedFinish,
+      Dir.Destination
+    ).Unwrap();
+    const PosErr: float64 := PosErrRes.Distance.ToMeters();
+    if PosErr > MaxPosErr then
+      MaxPosErr := PosErr;
+    end if;
+
+    const BackInv: Geo.DistanceResult := Geo.Inverse(Route.Start, Dir.Destination).Unwrap();
+    const DistErr: float64 := Math.Abs(BackInv.Distance.ToMeters() - Route.Distance.ToMeters());
+    if DistErr > MaxDistErr then
+      MaxDistErr := DistErr;
+    end if;
+
+    if (Route.ExpectedFinalBearing is Geo.BearingResult.Defined(_)) and (Dir.FinalBearing is
+      Geo.BearingResult.Defined(_))
+    then
+      const ExpectedDeg: float64 := BearingDegreesOrZero(Route.ExpectedFinalBearing);
+      const ActualDeg: float64 := BearingDegreesOrZero(Dir.FinalBearing);
+      const BearingErr: float64 := AngularDifferenceDegrees(ExpectedDeg, ActualDeg);
+      if BearingErr > MaxBearingErr then
+        MaxBearingErr := BearingErr;
+      end if;
+    end if;
+  end for;
+
+  if MaxPosErr > 1.0e-3 then
+    panic($"geodesic_direct_batch round-trip position error too large: {MaxPosErr}");
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, LatAcc * InvRepeats, 1000.0);
+  Check := AddChecksumFloat(Check, LonAcc * InvRepeats, 1000.0);
+  Check := AddChecksumFloat(Check, FinalAcc * InvRepeats, 100.0);
+  return DirectSummary(
+    Phase := PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats),
+    MaxPosErrorMeters := MaxPosErr,
+    MaxDistErrorMeters := MaxDistErr,
+    MaxBearingErrorDeg := MaxBearingErr
+  );
+end function;
+
+function RunEcefWorkload(Quick: boolean; Points: array of Geo.GeographicCoordinate): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    100
+  else
+    10000
+  end if;
+
+  var XAcc: float64 := 0.0;
+  var YAcc: float64 := 0.0;
+  var ZAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Point: Geo.GeographicCoordinate in Points do
+      const Pos: Vec.Position3 := Geo.ToEcefPosition(Point).Unwrap();
+      XAcc := XAcc + Pos.X().ToMeters();
+      YAcc := YAcc + Pos.Y().ToMeters();
+      ZAcc := ZAcc + Pos.Z().ToMeters();
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Sanity check equator-prime-meridian ECEF position outside the timed loop.
+  const EquatorEcef: Vec.Position3 := Geo.ToEcefPosition(Points[0]).Unwrap();
+  if Math.Abs(EquatorEcef.X().ToMeters() - Geo.Wgs84SemiMajorAxisMeters) > 1.0e-6 then
+    panic('ecef_batch equator sanity check failed');
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, XAcc * InvRepeats, 0.01);
+  Check := AddChecksumFloat(Check, YAcc * InvRepeats, 0.01);
+  Check := AddChecksumFloat(Check, ZAcc * InvRepeats, 0.01);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  // Pre-construct coordinates and routes outside timed numerical loops.
+  const SphereRadius: Units.Length := Units.Length.FromMeters(Geo.MeanEarthRadiusMeters);
+  const SpherePairs: array of GeoPair := [
+    MakeSpherePair('antimeridian_eq', 0.0, 179.0, 0.0, -179.0, SphereRadius),
+    MakeSpherePair('mid_lat_jfk_lhr', 40.6413, -73.7781, 51.4700, -0.4543, SphereRadius),
+    MakeSpherePair('high_lat_arctic', 78.2232, 15.6267, 71.2906, -156.7886, SphereRadius),
+    MakeSpherePair('near_antipodal', -30.0, 0.0, 29.9, 179.8, SphereRadius)
+  ];
+  const SphereRoutes: array of DirectRoute := array.Generate(
+    SpherePairs.Length(),
+    function(Index: int64): DirectRoute begin
+      const Pair: GeoPair := SpherePairs[Index];
+      const Inv: Geo.DistanceResult := Geo.SphericalInverse(
+        Pair.Start,
+        Pair.Finish,
+        SphereRadius
+      ).Unwrap();
+      var InitBearing: Units.Angle := Units.Angle.Zero();
+      case Inv.InitialBearing of
+        when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+          InitBearing := Azimuth;
+        when Geo.BearingResult.Undefined(_):
+          panic('spherical route has undefined bearing');
+      end case;
+
+      return DirectRoute(
+        Name := Pair.Name,
+        Start := Pair.Start,
+        ExpectedFinish := Pair.Finish,
+        InitialBearing := InitBearing,
+        Distance := Inv.Distance,
+        ExpectedFinalBearing := Inv.FinalBearing
+      );
+    end function
+  );
+
+  const GeodesicPairs: array of GeoPair := [
+    MakeWgs84Pair('short_1km', 52.5200, 13.4050, 52.528993, 13.4050),
+    MakeWgs84Pair(
+      'flinders_buninyong',
+      -37.95103341666667,
+      144.42486788888888,
+      -37.65282113888889,
+      143.92649552777778
+    ),
+    MakeWgs84Pair('transoceanic_jfk_lhr', 40.6413, -73.7781, 51.4700, -0.4543),
+    MakeWgs84Pair('antimeridian_222km', 0.0, 179.0, 0.0, -179.0),
+    MakeWgs84Pair('karney_table4_near_antipodal', -30.0, 0.0, 29.9, 179.8),
+    MakeWgs84Pair('near_antipodal_equatorial', 0.0, 0.0, 0.0, 179.8)
+  ];
+
+  const DirectRoutes: array of DirectRoute := [
+    BuildDirectRoute(MakeWgs84Pair('short_1km', 52.5200, 13.4050, 52.528993, 13.4050)),
+    BuildDirectRoute(
+      MakeWgs84Pair(
+        'flinders_buninyong',
+        -37.95103341666667,
+        144.42486788888888,
+        -37.65282113888889,
+        143.92649552777778
+      )
+    ),
+    BuildDirectRoute(MakeWgs84Pair('antimeridian_222km', 0.0, 179.0, 0.0, -179.0)),
+    BuildDirectRoute(MakeWgs84Pair('high_lat_arctic', 78.2232, 15.6267, 71.2906, -156.7886)),
+    BuildDirectRoute(MakeWgs84Pair('karney_table4_near_antipodal', -30.0, 0.0, 29.9, 179.8))
+  ];
+
+  const EcefPoints: array of Geo.GeographicCoordinate := [
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 90.0, 100.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 180.0, 250.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, -90.0, 50.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(90.0, 0.0, 0.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(-90.0, 0.0, 2835.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(27.9881, 86.9250, 8848.86).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(31.5590, 35.4732, -430.5).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(51.4700, -0.4543, 11000.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(-33.8688, 151.2093, 58.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(78.2232, 15.6267, 450.0).Unwrap(),
+    Geo.GeographicCoordinate.Wgs84Degrees(40.6413, -73.7781, 400000.0).Unwrap()
+  ];
+
+  const SphereRes: PhaseSummary := RunSphericalWorkload(
+    Quick,
+    SpherePairs,
+    SphereRoutes,
+    SphereRadius
+  );
+  const InverseRes: PhaseSummary := RunGeodesicInverseWorkload(Quick, GeodesicPairs);
+  const DirectRes: DirectSummary := RunGeodesicDirectWorkload(Quick, DirectRoutes);
+  const EcefRes: PhaseSummary := RunEcefWorkload(Quick, EcefPoints);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, SphereRes.Checksum);
+  Check := AddChecksumInt(Check, InverseRes.Checksum);
+  Check := AddChecksumInt(Check, DirectRes.Phase.Checksum);
+  Check := AddChecksumInt(Check, EcefRes.Checksum);
+  Console.WriteLn($"checksum={Check}");
+
+  if Detail then
+    const TotalNs: uint64 := SphereRes.ElapsedNs + InverseRes.ElapsedNs +
+      DirectRes.Phase.ElapsedNs + EcefRes.ElapsedNs;
+    const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
+    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    ReportPhase('spherical_batch', SphereRes);
+    ReportPhase('geodesic_inverse_batch', InverseRes);
+    ReportPhase('geodesic_direct_batch', DirectRes.Phase);
+    ReportPhase('ecef_batch', EcefRes);
+    ReportError('roundtrip_pos_m', DirectRes.MaxPosErrorMeters);
+    ReportError('roundtrip_dist_m', DirectRes.MaxDistErrorMeters);
+    ReportError('roundtrip_bearing_deg', DirectRes.MaxBearingErrorDeg);
+  end if;
+end;
+
+end program;
+

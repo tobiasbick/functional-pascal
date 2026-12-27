@@ -1,0 +1,1485 @@
+// [Documentation](../../../../docs/pascal/std/geography.md#source)
+
+unit Std.Geography.Geodesic;
+
+uses Std.Geography.Model as Model;
+uses Std.Geography.Spherical as Spherical;
+uses Std.Math as Math;
+uses Std.Units as Units;
+
+const MaxInverseIterations: int64 := 60;
+const MaxDirectPolishIterations: int64 := 4;
+const EpsilonFloat64: float64 := 2.2204460492503131e-16;
+const Tol0: float64 := EpsilonFloat64;
+const Tol1: float64 := 200.0 * Tol0;
+const Tol2: float64 := 1.4901161193847656e-8;
+const TinyValue: float64 := 1.4916681462400413e-154;
+const RadPerDeg: float64 := Math.Pi / 180.0;
+const DegPerRad: float64 := 180.0 / Math.Pi;
+
+type Series6 = record
+  C1: float64;
+  C2: float64;
+  C3: float64;
+  C4: float64;
+  C5: float64;
+  C6: float64;
+end record;
+
+type Series5 = record
+  C1: float64;
+  C2: float64;
+  C3: float64;
+  C4: float64;
+  C5: float64;
+end record;
+
+type SinCos = record
+  SinVal: float64;
+  CosVal: float64;
+end record;
+
+type SumPair = record
+  Sum: float64;
+  Err: float64;
+end record;
+
+type EllipsoidParams = record
+  A: float64;
+  F: float64;
+  F1: float64;
+  E2: float64;
+  Ep2: float64;
+  N: float64;
+  B: float64;
+end record;
+
+type LengthsResult = record
+  S12b: float64;
+  M12b: float64;
+end record;
+
+type InverseStartResult = record
+  Sig12: float64;
+  Salp1: float64;
+  Calp1: float64;
+  Salp2: float64;
+  Calp2: float64;
+end record;
+
+type Lambda12Result = record
+  Err: float64;
+  Salp2: float64;
+  Calp2: float64;
+  Sig12: float64;
+  Ssig1: float64;
+  Csig1: float64;
+  Ssig2: float64;
+  Csig2: float64;
+  Eps: float64;
+  Dlam12: float64;
+  M12b: float64;
+end record;
+
+function CanonicalZero(Value: float64): float64;
+begin
+  return if Value = 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
+function TwoSum(U: float64; V: float64): SumPair;
+begin
+  const S: float64 := U + V;
+  var Up: float64 := S - V;
+  var Vpp: float64 := S - Up;
+  Up := Up - U;
+  Vpp := Vpp - V;
+  return SumPair(Sum := S, Err := - (Up + Vpp));
+end function;
+
+function AngNormalizeDeg(X: float64): float64;
+begin
+  const R: float64 := Math.Remainder(X, 360.0);
+  if R = -180.0 then
+    return 180.0;
+  end if;
+
+  return R;
+end function;
+
+function AngDiffDeg(X: float64; Y: float64): SumPair;
+begin
+  const First: SumPair := TwoSum(AngNormalizeDeg(-X), AngNormalizeDeg(Y));
+  var D: float64 := AngNormalizeDeg(First.Sum);
+  const T: float64 := First.Err;
+  if (D = 180.0) and (T > 0.0) then
+    D := -180.0;
+  end if;
+
+  const Final: SumPair := TwoSum(D, T);
+  return SumPair(Sum := AngNormalizeDeg(Final.Sum), Err := Final.Err);
+end function;
+
+function SinCosDeg(X: float64): SinCos;
+begin
+  var R: float64 := Math.Remainder(X, 360.0);
+  const QRaw: int64 := cast Math.RoundAwayFromZero(R / 90.0) as int64;
+  R := R - 90.0 * (cast QRaw as float64);
+  const Rad: float64 := R * RadPerDeg;
+  const S: float64 := if R = 0.0 then
+    0.0
+  else
+    Math.Sin(Rad)
+  end if;
+  const C: float64 := if R = 0.0 then
+    1.0
+  else
+    Math.Cos(Rad)
+  end if;
+  var Q: int64 := QRaw mod 4;
+  if Q < 0 then
+    Q := Q + 4;
+  end if;
+
+  return case Q of
+    when 0: SinCos(SinVal := CanonicalZero(S), CosVal := CanonicalZero(C));
+    when 1: SinCos(SinVal := CanonicalZero(C), CosVal := CanonicalZero(-S));
+    when 2: SinCos(SinVal := CanonicalZero(-S), CosVal := CanonicalZero(-C));
+    when 3: SinCos(SinVal := CanonicalZero(-C), CosVal := CanonicalZero(S));
+    else SinCos(SinVal := CanonicalZero(S), CosVal := CanonicalZero(C));
+  end case;
+end function;
+
+function Atan2Deg(Y: float64; X: float64): float64;
+begin
+  const AbsX: float64 := Math.Abs(X);
+  const AbsY: float64 := Math.Abs(Y);
+  const Swap: boolean := AbsY > AbsX;
+  const Ay: float64 := if Swap then
+    AbsX
+  else
+    AbsY
+  end if;
+  const Ax: float64 := if Swap then
+    AbsY
+  else
+    AbsX
+  end if;
+  var Ang: float64 := if (Ay = 0.0) and (Ax = 0.0) then
+    0.0
+  else
+    Math.Atan2(Ay, Ax) * DegPerRad
+  end if;
+  if Swap then
+    Ang := 90.0 - Ang;
+  end if;
+
+  if X < 0.0 then
+    Ang := 180.0 - Ang;
+  end if;
+
+  if Y < 0.0 then
+    Ang := -Ang;
+  end if;
+
+  return CanonicalZero(Ang);
+end function;
+
+function NormalizePair(X: float64; Y: float64): SinCos;
+begin
+  const H: float64 := Math.Hypot(X, Y);
+  if H = 0.0 then
+    return SinCos(SinVal := 0.0, CosVal := 1.0);
+  end if;
+
+  return SinCos(SinVal := X / H, CosVal := Y / H);
+end function;
+
+function DefinedBearingFromDegrees(Degrees: float64): Model.BearingResult;
+begin
+  const Normalized: float64 := Model.NormalizeAzimuthDegrees(Degrees);
+  return Model.BearingResult.Defined(Azimuth := Units.Angle.FromRadians(Normalized * RadPerDeg));
+end function;
+
+function MakeEllipsoidParams(A: float64; F: float64): EllipsoidParams;
+begin
+  const F1: float64 := 1.0 - F;
+  const E2: float64 := F * (2.0 - F);
+  const Ep2: float64 := E2 / (F1 * F1);
+  const N: float64 := F / (2.0 - F);
+  const B: float64 := A * F1;
+  return EllipsoidParams(A := A, F := F, F1 := F1, E2 := E2, Ep2 := Ep2, N := N, B := B);
+end function;
+
+// Karney (2013) Eq. 17: A1 - 1, 6th order in eps.
+function A1m1f(Eps: float64): float64;
+begin
+  const Eps2: float64 := Eps * Eps;
+  const T: float64 := Eps2 * (Eps2 * (Eps2 + 4.0) + 64.0) / 256.0;
+  return (T + Eps) / (1.0 - Eps);
+end function;
+
+// Karney (2013) Eq. 42: A2 - 1, 6th order in eps.
+function A2m1f(Eps: float64): float64;
+begin
+  const Eps2: float64 := Eps * Eps;
+  const T: float64 := Eps2 * (Eps2 * (25.0 * Eps2 + 36.0) + 64.0) / 256.0;
+  return (1.0 - Eps) * (1.0 + T) - 1.0;
+end function;
+
+// Karney (2013) Eq. 18: C1[1..6] for sigma -> tau.
+function C1f(Eps: float64): Series6;
+begin
+  const Eps2: float64 := Eps * Eps;
+  var D: float64 := Eps;
+  const C1: float64 := D * ((6.0 - Eps2) * Eps2 - 16.0) / 32.0;
+  D := D * Eps;
+  const C2: float64 := D * ((64.0 - 9.0 * Eps2) * Eps2 - 128.0) / 2048.0;
+  D := D * Eps;
+  const C3: float64 := D * (9.0 * Eps2 - 16.0) / 768.0;
+  D := D * Eps;
+  const C4: float64 := D * (3.0 * Eps2 - 5.0) / 512.0;
+  D := D * Eps;
+  const C5: float64 := -7.0 * D / 1280.0;
+  D := D * Eps;
+  const C6: float64 := -7.0 * D / 2048.0;
+  return Series6(C1 := C1, C2 := C2, C3 := C3, C4 := C4, C5 := C5, C6 := C6);
+end function;
+
+// Karney (2013) Eq. 21: C1'[1..6] for tau -> sigma.
+function C1pf(Eps: float64): Series6;
+begin
+  const Eps2: float64 := Eps * Eps;
+  var D: float64 := Eps;
+  const C1: float64 := D * (Eps2 * (205.0 * Eps2 - 432.0) + 768.0) / 1536.0;
+  D := D * Eps;
+  const C2: float64 := D * (Eps2 * (4005.0 * Eps2 - 4736.0) + 3840.0) / 12288.0;
+  D := D * Eps;
+  const C3: float64 := D * (116.0 - 225.0 * Eps2) / 384.0;
+  D := D * Eps;
+  const C4: float64 := D * (2695.0 - 7173.0 * Eps2) / 7680.0;
+  D := D * Eps;
+  const C5: float64 := 3467.0 * D / 7680.0;
+  D := D * Eps;
+  const C6: float64 := 38081.0 * D / 61440.0;
+  return Series6(C1 := C1, C2 := C2, C3 := C3, C4 := C4, C5 := C5, C6 := C6);
+end function;
+
+// Karney (2013) Eq. 43: C2[1..6] for I2 (exact through eps^6).
+function C2f(Eps: float64): Series6;
+begin
+  const Eps2: float64 := Eps * Eps;
+  var D: float64 := Eps;
+  const C1: float64 := D * (Eps2 * (Eps2 + 2.0) + 16.0) / 32.0;
+  D := D * Eps;
+  const C2: float64 := D * (Eps2 * (35.0 * Eps2 + 64.0) + 384.0) / 2048.0;
+  D := D * Eps;
+  const C3: float64 := D * (15.0 * Eps2 + 80.0) / 768.0;
+  D := D * Eps;
+  const C4: float64 := D * (7.0 * Eps2 + 35.0) / 512.0;
+  D := D * Eps;
+  const C5: float64 := 63.0 * D / 1280.0;
+  D := D * Eps;
+  const C6: float64 := 77.0 * D / 2048.0;
+  return Series6(C1 := C1, C2 := C2, C3 := C3, C4 := C4, C5 := C5, C6 := C6);
+end function;
+
+// Karney (2013) Eq. 24: A3(n, eps), exact through eps^5 for all n.
+function A3f(N: float64; Eps: float64): float64;
+begin
+  const A0: float64 := 1.0;
+  const A1: float64 := (N - 1.0) / 2.0;
+  const A2: float64 := (N * (3.0 * N - 1.0) - 2.0) / 8.0;
+  const A3: float64 := (N * (N * (5.0 * N - 1.0) - 3.0) - 1.0) / 16.0;
+  const A4: float64 := (N * (N * (N * (35.0 * N - 5.0) - 20.0) - 4.0) - 6.0) / 128.0;
+  const A5: float64 := (N * (N * (N * (N * (63.0 * N - 7.0) - 35.0) - 5.0) - 10.0) - 6.0) / 256.0;
+  return (((((A5 * Eps + A4) * Eps + A3) * Eps + A2) * Eps + A1) * Eps + A0);
+end function;
+
+// Karney (2013) Eq. 25: C3[1..5](n, eps), exact through eps^5 for all n.
+function C3f(N: float64; Eps: float64): Series5;
+begin
+  const C11: float64 := (1.0 - N) / 4.0;
+  const C12: float64 := (1.0 - N * N) / 8.0;
+  const C13: float64 := (N * (N * (-5.0 * N - 1.0) + 3.0) + 3.0) / 64.0;
+  const C14: float64 := (N * (N * (N * (-7.0 * N - 2.0) + 2.0) + 2.0) + 5.0) / 128.0;
+  const C15: float64 := (N * (N * (N * (N * (-21.0 * N - 7.0) + 2.0) + 3.0) + 11.0) + 12.0) / 512.0;
+
+  const C22: float64 := (N * (N - 3.0) + 2.0) / 32.0;
+  const C23: float64 := (N * (N * (2.0 * N - 3.0) - 2.0) + 3.0) / 64.0;
+  const C24: float64 := (N * (N * (N * (7.0 * N - 6.0) - 9.0) + 2.0) + 6.0) / 256.0;
+  const C25: float64 := (N * (N * (N * (N * (6.0 * N - 3.0) - 7.0) - 2.0) + 1.0) + 5.0) / 256.0;
+
+  const C33: float64 := (N * (N * (-N + 5.0) - 9.0) + 5.0) / 192.0;
+  const C34: float64 := (N * (N * (N * (-3.0 * N + 10.0) - 6.0) - 10.0) + 9.0) / 384.0;
+  const C35: float64 := (N * (N * (N * (N * (-27.0 * N + 65.0) + 5.0) - 77.0) - 8.0) + 42.0) /
+    3072.0;
+
+  const C44: float64 := (N * (N * (N * (N - 7.0) + 20.0) - 28.0) + 14.0) / 1024.0;
+  const C45: float64 := (N * (N * (N * (N * (4.0 * N - 21.0) + 36.0) - 7.0) - 40.0) + 28.0) /
+    2048.0;
+
+  const C55: float64 := (N * (N * (N * (N * (-N + 9.0) - 35.0) + 75.0) - 90.0) + 42.0) / 5120.0;
+
+  var D: float64 := Eps;
+  const C1: float64 := D * ((((C15 * Eps + C14) * Eps + C13) * Eps + C12) * Eps + C11);
+  D := D * Eps;
+  const C2: float64 := D * (((C25 * Eps + C24) * Eps + C23) * Eps + C22);
+  D := D * Eps;
+  const C3: float64 := D * ((C35 * Eps + C34) * Eps + C33);
+  D := D * Eps;
+  const C4: float64 := D * (C45 * Eps + C44);
+  D := D * Eps;
+  const C5: float64 := D * C55;
+  return Series5(C1 := C1, C2 := C2, C3 := C3, C4 := C4, C5 := C5);
+end function;
+
+// Clenshaw summation of sum_{k=1}^6 C[k] * sin(2 * k * x).
+function SinCosSeries6(SinX: float64; CosX: float64; C: Series6): float64;
+begin
+  const Ar: float64 := 2.0 * (CosX - SinX) * (CosX + SinX);
+  var Y0: float64 := 0.0;
+  var Y1: float64 := 0.0;
+  var T: float64 := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C6;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C5;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C4;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C3;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C2;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C1;
+  Y1 := T;
+  discard Y1;
+  return 2.0 * SinX * CosX * Y0;
+end function;
+
+// Clenshaw summation of sum_{k=1}^5 C[k] * sin(2 * k * x).
+function SinCosSeries5(SinX: float64; CosX: float64; C: Series5): float64;
+begin
+  const Ar: float64 := 2.0 * (CosX - SinX) * (CosX + SinX);
+  var Y0: float64 := 0.0;
+  var Y1: float64 := 0.0;
+  var T: float64 := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C5;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C4;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C3;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C2;
+  Y1 := T;
+  T := Y0;
+  Y0 := Ar * Y0 - Y1 + C.C1;
+  Y1 := T;
+  discard Y1;
+  return 2.0 * SinX * CosX * Y0;
+end function;
+
+// Karney (2013) Eqs. 56-62: positive real root of k^4 + 2k^3 + (1 - x^2 - y^2)k^2 - 2y^2 k - y^2 = 0.
+function Astroid(X: float64; Y: float64): float64;
+begin
+  const P: float64 := X * X;
+  const Q: float64 := Y * Y;
+  const R: float64 := (P + Q - 1.0) / 6.0;
+  if (Q = 0.0) and (R <= 0.0) then
+    return 0.0;
+  end if;
+
+  const S: float64 := P * Q / 4.0;
+  const R2: float64 := R * R;
+  const R3: float64 := R * R2;
+  const Disc: float64 := S * (S + 2.0 * R3);
+  var U: float64 := R;
+  if Disc >= 0.0 then
+    var T3: float64 := S + R3;
+    T3 := T3 + (if T3 < 0.0 then
+      -Math.Sqrt(Disc)
+    else
+      Math.Sqrt(Disc)
+    end if);
+    const T: float64 := Math.Cbrt(T3);
+    U := U + T + (if T <> 0.0 then
+      R2 / T
+    else
+      0.0
+    end if);
+  else
+    const Ang: float64 := Math.Atan2(Math.Sqrt(-Disc), - (S + R3));
+    U := U + 2.0 * R * Math.Cos(Ang / 3.0);
+  end if;
+
+  const V: float64 := Math.Sqrt(U * U + Q);
+  const Uv: float64 := if U < 0.0 then
+    Q / (V - U)
+  else
+    U + V
+  end if;
+  const W: float64 := (Uv - Q) / (2.0 * V);
+  return Uv / (Math.Sqrt(Uv + W * W) + W);
+end function;
+
+function ComputeEps(Ell: EllipsoidParams; Calp0: float64): float64;
+begin
+  const K2: float64 := Ell.Ep2 * Calp0 * Calp0;
+  const Sq: float64 := Math.Sqrt(1.0 + K2);
+  return K2 / (2.0 * (1.0 + Sq) + K2);
+end function;
+
+function ComputeLengths(
+  Ell: EllipsoidParams;
+  Eps: float64;
+  Sig12: float64;
+  Ssig1: float64;
+  Csig1: float64;
+  Dn1: float64;
+  Ssig2: float64;
+  Csig2: float64;
+  Dn2: float64
+): LengthsResult;
+begin
+  const A1m1: float64 := A1m1f(Eps);
+  const A2m1: float64 := A2m1f(Eps);
+  const C1: Series6 := C1f(Eps);
+  const C2: Series6 := C2f(Eps);
+  const B12: float64 := SinCosSeries6(Ssig2, Csig2, C1) - SinCosSeries6(Ssig1, Csig1, C1);
+  const B22: float64 := SinCosSeries6(Ssig2, Csig2, C2) - SinCosSeries6(Ssig1, Csig1, C2);
+  const S12b: float64 := (1.0 + A1m1) * (Sig12 + B12);
+  const J12: float64 := (A1m1 - A2m1) * Sig12 + ((1.0 + A1m1) * B12 - (1.0 + A2m1) * B22);
+  const M12b: float64 := Dn2 * (Csig1 * Ssig2) - Dn1 * (Ssig1 * Csig2) - Csig1 * Csig2 * J12;
+  discard Ell;
+  return LengthsResult(S12b := S12b, M12b := M12b);
+end function;
+
+function EvaluateLambda12(
+  Ell: EllipsoidParams;
+  Sbet1: float64;
+  Cbet1: float64;
+  Dn1: float64;
+  Sbet2: float64;
+  Cbet2: float64;
+  Dn2: float64;
+  Salp1: float64;
+  Calp1: float64;
+  Slam12: float64;
+  Clam12: float64;
+  ForceHalfTurn: boolean
+): Lambda12Result;
+begin
+  const Salp0: float64 := Salp1 * Cbet1;
+  const Calp0: float64 := Math.Hypot(Calp1, Salp1 * Sbet1);
+
+  const ScSig1: SinCos := NormalizePair(Sbet1, Calp1 * Cbet1);
+  const Ssig1: float64 := ScSig1.SinVal;
+  const Csig1: float64 := ScSig1.CosVal;
+
+  // Cancellation-free (Calp2 * Cbet2)^2 = (Calp1 * Cbet1)^2 + (Cbet2^2 - Cbet1^2)
+  //                                     = (Calp1 * Cbet1)^2 + (Sbet1^2 - Sbet2^2).
+  const CbetDiffSq: float64 := if Cbet1 < -Sbet1 then
+    (Cbet2 - Cbet1) * (Cbet2 + Cbet1)
+  else
+    (Sbet1 - Sbet2) * (Sbet1 + Sbet2)
+  end if;
+  const Cs1Raw: float64 := Calp1 * Cbet1;
+  const Cs2Raw: float64 := Math.Sqrt(Math.Max(0.0, Cs1Raw * Cs1Raw + Math.Max(0.0, CbetDiffSq)));
+  const ScAlp2: SinCos := NormalizePair(Salp0, Cs2Raw);
+  const Salp2: float64 := ScAlp2.SinVal;
+  const Calp2: float64 := ScAlp2.CosVal;
+
+  const ScSig2: SinCos := NormalizePair(Sbet2, Calp2 * Cbet2);
+  const Ssig2: float64 := ScSig2.SinVal;
+  const Csig2: float64 := ScSig2.CosVal;
+
+  var Somg12: float64 := 0.0;
+  var Comg12: float64 := -1.0;
+  var Ssig12: float64 := 0.0;
+  var Csig12: float64 := -1.0;
+  var Sig12: float64 := Math.Pi;
+  var LamDiff: float64 := 0.0;
+
+  if ForceHalfTurn then
+    Sig12 := Math.Pi;
+    LamDiff := Math.Atan2(Slam12, -Clam12);
+  else
+    const Somg1: float64 := Salp0 * Ssig1;
+    const Comg1: float64 := Csig1;
+    const Somg2: float64 := Salp0 * Ssig2;
+    const Comg2: float64 := Csig2;
+    Somg12 := Somg2 * Comg1 - Comg2 * Somg1;
+    Comg12 := Comg2 * Comg1 + Somg2 * Somg1;
+    const ScOmg12: SinCos := NormalizePair(Somg12, Comg12);
+    Somg12 := ScOmg12.SinVal;
+    Comg12 := ScOmg12.CosVal;
+
+    Ssig12 := Ssig2 * Csig1 - Csig2 * Ssig1;
+    Csig12 := Csig2 * Csig1 + Ssig2 * Ssig1;
+    Sig12 := Math.Atan2(Ssig12, Csig12);
+    if (Csig12 < 0.0) and (Ssig12 < 0.0) then
+      Sig12 := Sig12 + Math.Tau;
+    elsif (Sig12 < 0.0) and (Ssig12 < 0.0) then
+      Sig12 := 0.0;
+    end if;
+
+    LamDiff := Math.Atan2(
+      Somg12 * Clam12 - Comg12 * Slam12,
+      Comg12 * Clam12 + Somg12 * Slam12
+    );
+  end if;
+
+  const Eps: float64 := ComputeEps(Ell, Calp0);
+  const A3: float64 := A3f(Ell.N, Eps);
+  const C3: Series5 := C3f(Ell.N, Eps);
+  const B31: float64 := SinCosSeries5(Ssig1, Csig1, C3);
+  const B32: float64 := SinCosSeries5(Ssig2, Csig2, C3);
+  const Domg12: float64 := -Ell.F * A3 * Salp0 * (Sig12 + (B32 - B31));
+  const Err: float64 := LamDiff + Domg12;
+
+  const Len: LengthsResult := ComputeLengths(
+    Ell,
+    Eps,
+    Sig12,
+    Ssig1,
+    Csig1,
+    Dn1,
+    Ssig2,
+    Csig2,
+    Dn2
+  );
+  const Denom: float64 := Cbet2 * Calp2;
+  const Dlam12: float64 := if Denom > TinyValue then
+    (Len.M12b * Ell.F1) / Denom
+  else
+    0.0
+  end if;
+
+  return Lambda12Result(
+    Err := Err,
+    Salp2 := Salp2,
+    Calp2 := Calp2,
+    Sig12 := Sig12,
+    Ssig1 := Ssig1,
+    Csig1 := Csig1,
+    Ssig2 := Ssig2,
+    Csig2 := Csig2,
+    Eps := Eps,
+    Dlam12 := Dlam12,
+    M12b := Len.M12b
+  );
+end function;
+
+function InverseStart(
+  Ell: EllipsoidParams;
+  Sbet1: float64;
+  Cbet1: float64;
+  Dn1: float64;
+  Sbet2: float64;
+  Cbet2: float64;
+  Dn2: float64;
+  Lon12Deg: float64;
+  Lon12sDeg: float64;
+  Lam12: float64;
+  Slam12: float64;
+  Clam12: float64
+): InverseStartResult;
+begin
+  const Sbet12: float64 := Sbet2 * Cbet1 - Cbet2 * Sbet1;
+  const Cbet12: float64 := Cbet2 * Cbet1 + Sbet2 * Sbet1;
+  const Sbet12a: float64 := Sbet2 * Cbet1 + Cbet2 * Sbet1;
+
+  // Auxiliary sphere start
+  const Salp1Sph: float64 := Cbet2 * Slam12;
+  const Calp1Sph: float64 := if Clam12 >= 0.0 then
+    Sbet12 + Cbet2 * Sbet1 * (Slam12 * Slam12) / (1.0 + Clam12)
+  else
+    Sbet12a - Cbet2 * Sbet1 * (Slam12 * Slam12) / (1.0 - Clam12)
+  end if;
+  const Ssig12: float64 := Math.Hypot(Salp1Sph, Calp1Sph);
+  const Csig12: float64 := Sbet1 * Sbet2 + Cbet1 * Cbet2 * Clam12;
+  const Sig12: float64 := Math.Atan2(Ssig12, Csig12);
+
+  // Near-antipodal astroid start (Karney 2013 Section 5, Eqs. 51-62)
+  if (Csig12 <= 0.0) or (Ssig12 <= 1000.0 * Tol2) then
+    if Sig12 > Math.Pi / 2.0 then
+      const Eps0: float64 := ComputeEps(Ell, 1.0);
+      const A30: float64 := A3f(Ell.N, Eps0);
+      const LamScale: float64 := Ell.F * A30 * Math.Pi * Cbet1 * Cbet1;
+      const BetScale: float64 := Ell.F * A30 * Math.Pi * Cbet1;
+      const CompLonDeg: float64 := (180.0 - Lon12Deg) - Lon12sDeg;
+      const X: float64 := - (CompLonDeg * RadPerDeg) / LamScale;
+      const Y: float64 := (Math.Atan2(Sbet2, Cbet2) + Math.Atan2(Sbet1, Cbet1)) / BetScale;
+      discard Cbet12;
+      discard Dn1;
+      discard Dn2;
+
+      if Math.Abs(Y) <= 1.0e-15 then
+        if Math.Abs(X) < 1.0 then
+          const Sa: float64 := Math.Abs(X);
+          const Ca: float64 := -Math.Sqrt(Math.Max(0.0, 1.0 - Sa * Sa));
+          return InverseStartResult(
+            Sig12 := Sig12,
+            Salp1 := Sa,
+            Calp1 := Ca,
+            Salp2 := Sa,
+            Calp2 := -Ca
+          );
+        end if;
+      end if;
+
+      const K: float64 := Astroid(X, Y);
+      if K > 0.0 then
+        const RawSa: float64 := -X / (1.0 + K);
+        const RawCa: float64 := Y / K;
+        const Sc: SinCos := NormalizePair(RawSa, RawCa);
+        if (Sc.SinVal > 0.0) and (Sc.CosVal < 0.0) then
+          return InverseStartResult(
+            Sig12 := Sig12,
+            Salp1 := Sc.SinVal,
+            Calp1 := Sc.CosVal,
+            Salp2 := Sc.SinVal,
+            Calp2 := -Sc.CosVal
+          );
+        end if;
+      end if;
+    end if;
+  end if;
+
+  // Short-line or ordinary spherical start
+  const Sc: SinCos := NormalizePair(Salp1Sph, Calp1Sph);
+  discard Lam12;
+  return InverseStartResult(
+    Sig12 := Sig12,
+    Salp1 := Sc.SinVal,
+    Calp1 := Sc.CosVal,
+    Salp2 := Sc.SinVal,
+    Calp2 := Sc.CosVal
+  );
+end function;
+
+function SolveDirectRaw(
+  Start: Model.GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  ModelName: string;
+  A: float64;
+  F: float64
+): result of (Model.DirectResult, Model.GeographyError);
+begin
+  const DistanceMeters: float64 := Distance.ToMeters();
+  if not Model.IsFiniteFloat64(DistanceMeters) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  if DistanceMeters < 0.0 then
+    return Error(Model.GeographyError.NegativeDistance);
+  end if;
+
+  const BearingRad: float64 := InitialBearing.ToRadians();
+  const BearingDegRaw: float64 := BearingRad * DegPerRad;
+  if (not Model.IsFiniteFloat64(BearingRad)) or (not Model.IsFiniteFloat64(BearingDegRaw)) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const Lat1Deg: float64 := Start.LatitudeDegrees();
+  const Lon1Deg: float64 := Start.LongitudeDegrees();
+  if (not Model.IsFiniteFloat64(Lat1Deg)) or (not Model.IsFiniteFloat64(Lon1Deg)) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  if (Lat1Deg < -90.0) or (Lat1Deg > 90.0) then
+    return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat1Deg));
+  end if;
+
+  const Azi1Deg: float64 := Model.NormalizeAzimuthDegrees(BearingDegRaw);
+  if DistanceMeters = 0.0 then
+    const ZeroFinalBearing: Model.BearingResult := if Start.IsPole() then
+      Model.BearingResult.Undefined(Reason := 'start is at geographic pole')
+    else
+      DefinedBearingFromDegrees(Azi1Deg)
+    end if;
+    return Ok(
+      Model.DirectResult(
+        Destination := Start,
+        FinalBearing := ZeroFinalBearing,
+        ModelName := ModelName
+      )
+    );
+  end if;
+
+  const Ell: EllipsoidParams := MakeEllipsoidParams(A, F);
+  const ScAzi1: SinCos := SinCosDeg(Azi1Deg);
+  const Salp1: float64 := ScAzi1.SinVal;
+  const Calp1: float64 := ScAzi1.CosVal;
+
+  const ScLat1: SinCos := SinCosDeg(Lat1Deg);
+  const RawCbet1: float64 := if Math.Abs(Lat1Deg) = 90.0 then
+    TinyValue
+  else
+    ScLat1.CosVal
+  end if;
+  const ScBet1: SinCos := NormalizePair(Ell.F1 * ScLat1.SinVal, RawCbet1);
+  const Sbet1: float64 := ScBet1.SinVal;
+  const Cbet1: float64 := Math.Max(TinyValue, ScBet1.CosVal);
+
+  const Salp0: float64 := Salp1 * Cbet1;
+  const Calp0: float64 := Math.Hypot(Calp1, Salp1 * Sbet1);
+
+  const ScSig1: SinCos := NormalizePair(Sbet1, Calp1 * Cbet1);
+  const Ssig1: float64 := ScSig1.SinVal;
+  const Csig1: float64 := ScSig1.CosVal;
+
+  const Eps: float64 := ComputeEps(Ell, Calp0);
+  const A1m1: float64 := A1m1f(Eps);
+  const C1: Series6 := C1f(Eps);
+  const C1p: Series6 := C1pf(Eps);
+  const A3: float64 := A3f(Ell.N, Eps);
+  const C3: Series5 := C3f(Ell.N, Eps);
+
+  const B11: float64 := SinCosSeries6(Ssig1, Csig1, C1);
+  const Sb11: float64 := Math.Sin(B11);
+  const Cb11: float64 := Math.Cos(B11);
+  const Stau1: float64 := Ssig1 * Cb11 + Csig1 * Sb11;
+  const Ctau1: float64 := Csig1 * Cb11 - Ssig1 * Sb11;
+
+  const A1Scale: float64 := Ell.B * (1.0 + A1m1);
+  const Tau12: float64 := DistanceMeters / A1Scale;
+  const St12: float64 := Math.Sin(Tau12);
+  const Ct12: float64 := Math.Cos(Tau12);
+  const Stau2: float64 := Stau1 * Ct12 + Ctau1 * St12;
+  const Ctau2: float64 := Ctau1 * Ct12 - Stau1 * St12;
+
+  const B11p: float64 := SinCosSeries6(Stau1, Ctau1, C1p);
+  const B12p: float64 := SinCosSeries6(Stau2, Ctau2, C1p);
+  var Sig12: float64 := Tau12 + (B12p - B11p);
+  var Ssig12: float64 := Math.Sin(Sig12);
+  var Csig12: float64 := Math.Cos(Sig12);
+  var Ssig2: float64 := Ssig1 * Csig12 + Csig1 * Ssig12;
+  var Csig2: float64 := Csig1 * Csig12 - Ssig1 * Ssig12;
+
+  // Polish Sig12 so forward arc length matches DistanceMeters to machine precision.
+  for Iter: int64 := 0 to MaxDirectPolishIterations - 1 do
+    discard Iter;
+    const B12: float64 := SinCosSeries6(Ssig2, Csig2, C1);
+    const Res: float64 := A1Scale * (Sig12 + (B12 - B11)) - DistanceMeters;
+    const Sbet2Cur: float64 := Calp0 * Ssig2;
+    const Dn2: float64 := Math.Sqrt(1.0 + Ell.Ep2 * Sbet2Cur * Sbet2Cur);
+    const Step: float64 := Res / (Ell.B * Dn2);
+    Sig12 := Sig12 - Step;
+    Ssig12 := Math.Sin(Sig12);
+    Csig12 := Math.Cos(Sig12);
+    Ssig2 := Ssig1 * Csig12 + Csig1 * Ssig12;
+    Csig2 := Csig1 * Csig12 - Ssig1 * Ssig12;
+    if Math.Abs(Step) <= Tol0 * (1.0 + Math.Abs(Sig12)) then
+      break;
+    end if;
+  end for;
+
+  const Sbet2: float64 := Calp0 * Ssig2;
+  const Cbet2: float64 := Math.Max(TinyValue, Math.Hypot(Salp0, Calp0 * Csig2));
+  const Salp2: float64 := Salp0;
+  const Calp2: float64 := Calp0 * Csig2;
+
+  const Lat2Deg: float64 := Math.Clamp(Atan2Deg(Sbet2, Ell.F1 * Cbet2), -90.0, 90.0);
+  const Omg1Deg: float64 := Atan2Deg(Salp0 * Ssig1, Csig1);
+  const Omg2Deg: float64 := Atan2Deg(Salp0 * Ssig2, Csig2);
+  const Omg12Deg: float64 := AngNormalizeDeg(Omg2Deg - Omg1Deg);
+  const B31: float64 := SinCosSeries5(Ssig1, Csig1, C3);
+  const B32: float64 := SinCosSeries5(Ssig2, Csig2, C3);
+  const Lon12Deg: float64 := Omg12Deg - (Ell.F * Salp0 * A3 * (Sig12 + (B32 - B31))) * DegPerRad;
+  const Lon2Deg: float64 := Model.NormalizeLongitudeDegrees(Lon1Deg + Lon12Deg);
+
+  if (not Model.IsFiniteFloat64(Lat2Deg)) or (not Model.IsFiniteFloat64(Lon2Deg)) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const Destination: Model.GeographicCoordinate := try Model.GeographicCoordinate.Create(
+    Latitude := Units.Angle.FromRadians(Lat2Deg * RadPerDeg),
+    Longitude := Units.Angle.FromRadians(Lon2Deg * RadPerDeg),
+    Height := Start.Height,
+    HeightRef := Start.HeightRef,
+    System := Start.System
+  );
+
+  const FinalBearing: Model.BearingResult := if Destination.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'destination is at geographic pole')
+  else
+    DefinedBearingFromDegrees(Atan2Deg(Salp2, Calp2))
+  end if;
+
+  return Ok(
+    Model.DirectResult(
+      Destination := Destination,
+      FinalBearing := FinalBearing,
+      ModelName := ModelName
+    )
+  );
+end function;
+
+function SolveInverseRaw(
+  Start: Model.GeographicCoordinate;
+  Finish: Model.GeographicCoordinate;
+  ModelName: string;
+  A: float64;
+  F: float64
+): result of (Model.DistanceResult, Model.GeographyError);
+begin
+  if not Model.SameSystem(Start.System, Finish.System) then
+    return Error(
+      Model.GeographyError.FrameMismatch(First := Start.System, Second := Finish.System)
+    );
+  end if;
+
+  const Lat1Raw: float64 := Start.LatitudeDegrees();
+  const Lon1Raw: float64 := Start.LongitudeDegrees();
+  const Lat2Raw: float64 := Finish.LatitudeDegrees();
+  const Lon2Raw: float64 := Finish.LongitudeDegrees();
+  if (not Model.IsFiniteFloat64(
+    Lat1Raw
+  )) or (not Model.IsFiniteFloat64(
+    Lon1Raw
+  )) or (not Model.IsFiniteFloat64(Lat2Raw)) or (not Model.IsFiniteFloat64(Lon2Raw))
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  if (Lat1Raw < -90.0) or (Lat1Raw > 90.0) then
+    return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat1Raw));
+  end if;
+
+  if (Lat2Raw < -90.0) or (Lat2Raw > 90.0) then
+    return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat2Raw));
+  end if;
+
+  const Ell: EllipsoidParams := MakeEllipsoidParams(A, F);
+
+  // Canonicalize symmetry so -90 <= Lat1 <= 0, Lat1 <= Lat2 <= -Lat1, and 0 <= Lon12 <= 180.
+  const DiffLon: SumPair := AngDiffDeg(Lon1Raw, Lon2Raw);
+  var Lon12: float64 := DiffLon.Sum;
+  var Lon12s: float64 := DiffLon.Err;
+  var LonSign: float64 := if Lon12 >= 0.0 then
+    1.0
+  else
+    -1.0
+  end if;
+  Lon12 := Lon12 * LonSign;
+  Lon12s := Lon12s * LonSign;
+  if Lon12 = 0.0 then
+    Lon12s := 0.0;
+  end if;
+
+  var Lat1: float64 := Lat1Raw;
+  var Lat2: float64 := Lat2Raw;
+  const SwapP: boolean := Math.Abs(Lat1) < Math.Abs(Lat2);
+  if SwapP then
+    const TmpLat: float64 := Lat1;
+    Lat1 := Lat2;
+    Lat2 := TmpLat;
+    LonSign := -LonSign;
+  end if;
+
+  const LatSign: float64 := if Lat1 < 0.0 then
+    1.0
+  else
+    -1.0
+  end if;
+  Lat1 := CanonicalZero(Lat1 * LatSign);
+  Lat2 := CanonicalZero(Lat2 * LatSign);
+
+  // Coincident points
+  if (Lat1 = Lat2) and (Lon12 = 0.0) and (Math.Abs(Lon12s) = 0.0) then
+    return Ok(
+      Model.DistanceResult(
+        Distance := Units.Length.Zero(),
+        InitialBearing := Model.BearingResult.Undefined(Reason := 'coincident points'),
+        FinalBearing := Model.BearingResult.Undefined(Reason := 'coincident points'),
+        ModelName := ModelName
+      )
+    );
+  end if;
+
+  const ScLat1: SinCos := SinCosDeg(Lat1);
+  const ScBet1: SinCos := NormalizePair(
+    Ell.F1 * ScLat1.SinVal,
+    if Lat1 = -90.0 then
+      TinyValue
+    else
+      ScLat1.CosVal
+    end if
+  );
+  const Sbet1: float64 := ScBet1.SinVal;
+  const Cbet1: float64 := if Lat1 = -90.0 then
+    TinyValue
+  else
+    ScBet1.CosVal
+  end if;
+  const Dn1: float64 := Math.Sqrt(1.0 + Ell.Ep2 * Sbet1 * Sbet1);
+
+  const ScLat2: SinCos := SinCosDeg(Lat2);
+  const ScBet2: SinCos := NormalizePair(
+    Ell.F1 * ScLat2.SinVal,
+    if Math.Abs(Lat2) = 90.0 then
+      TinyValue
+    else
+      ScLat2.CosVal
+    end if
+  );
+  const Sbet2: float64 := ScBet2.SinVal;
+  const Cbet2: float64 := if Math.Abs(Lat2) = 90.0 then
+    TinyValue
+  else
+    ScBet2.CosVal
+  end if;
+  const Dn2: float64 := Math.Sqrt(1.0 + Ell.Ep2 * Sbet2 * Sbet2);
+
+  // Exact antipodal points on an ellipsoid (opposite poles or Lat1 = -Lat2 with dLon = 180 deg)
+  if ((Lat1 = -90.0) and (Lat2 = 90.0)) or ((Lat1 = -Lat2) and (Lon12 = 180.0)) then
+    const HalfMeridian: float64 := Math.Pi * Ell.B * (1.0 + A1m1f(Ell.N));
+    const Reason: string := if (Lat1 = -90.0) and (Lat2 = 90.0) then
+      'antipodal poles have infinitely many meridional geodesics'
+    else
+      'antipodal points have symmetric meridional shortest paths'
+    end if;
+    return Ok(
+      Model.DistanceResult(
+        Distance := Units.Length.FromMeters(HalfMeridian),
+        InitialBearing := Model.BearingResult.Undefined(Reason := Reason),
+        FinalBearing := Model.BearingResult.Undefined(Reason := Reason),
+        ModelName := ModelName
+      )
+    );
+  end if;
+
+  // Exact meridional points (same meridian, opposite meridian through closer pole, or one point at pole)
+  const IsMeridional: boolean := (Lon12 = 0.0) or (Lon12 = 180.0) or (Lat1 = -90.0);
+  if IsMeridional then
+    var Calp1M: float64 := 1.0;
+    var Salp1M: float64 := 0.0;
+    var Calp2M: float64 := 1.0;
+    var Salp2M: float64 := 0.0;
+    if (Lon12 = 180.0) and (Lat1 > -90.0) then
+      Calp1M := -1.0;
+      Calp2M := 1.0;
+    end if;
+
+    const ScSig1M: SinCos := NormalizePair(Sbet1, Calp1M * Cbet1);
+    const ScSig2M: SinCos := NormalizePair(Sbet2, Calp2M * Cbet2);
+    var Sig12M: float64 := Math.Atan2(
+      ScSig2M.SinVal * ScSig1M.CosVal - ScSig2M.CosVal * ScSig1M.SinVal,
+      ScSig2M.CosVal * ScSig1M.CosVal + ScSig2M.SinVal * ScSig1M.SinVal
+    );
+    if Sig12M < 0.0 then
+      Sig12M := Sig12M + Math.Tau;
+    end if;
+
+    const LenM: LengthsResult := ComputeLengths(
+      Ell,
+      Ell.N,
+      Sig12M,
+      ScSig1M.SinVal,
+      ScSig1M.CosVal,
+      Dn1,
+      ScSig2M.SinVal,
+      ScSig2M.CosVal,
+      Dn2
+    );
+    const DistM: float64 := Ell.B * LenM.S12b;
+    if SwapP then
+      const TmpS: float64 := Salp1M;
+      const TmpC: float64 := Calp1M;
+      Salp1M := -Salp2M;
+      Calp1M := -Calp2M;
+      Salp2M := -TmpS;
+      Calp2M := -TmpC;
+    end if;
+
+    Salp1M := Salp1M * LonSign;
+    Calp1M := Calp1M * LatSign;
+    Salp2M := Salp2M * LonSign;
+    Calp2M := Calp2M * LatSign;
+
+    const InitBearingM: Model.BearingResult := if Start.IsPole() then
+      Model.BearingResult.Undefined(Reason := 'start is at geographic pole')
+    else
+      DefinedBearingFromDegrees(Atan2Deg(Salp1M, Calp1M))
+    end if;
+    const FinBearingM: Model.BearingResult := if Finish.IsPole() then
+      Model.BearingResult.Undefined(Reason := 'destination is at geographic pole')
+    else
+      DefinedBearingFromDegrees(Atan2Deg(Salp2M, Calp2M))
+    end if;
+    return Ok(
+      Model.DistanceResult(
+        Distance := Units.Length.FromMeters(DistM),
+        InitialBearing := InitBearingM,
+        FinalBearing := FinBearingM,
+        ModelName := ModelName
+      )
+    );
+  end if;
+
+  // Equatorial points
+  const IsEquatorial: boolean := (Lat1 = 0.0) and (Lat2 = 0.0);
+  if IsEquatorial then
+    if Lon12 = 180.0 then
+      const HalfMeridianEq: float64 := Math.Pi * Ell.B * (1.0 + A1m1f(Ell.N));
+      return Ok(
+        Model.DistanceResult(
+          Distance := Units.Length.FromMeters(HalfMeridianEq),
+          InitialBearing := Model.BearingResult.Undefined(
+            Reason := 'equatorial antipodal points have symmetric north and south shortest paths'
+          ),
+          FinalBearing := Model.BearingResult.Undefined(
+            Reason := 'equatorial antipodal points have symmetric north and south shortest paths'
+          ),
+          ModelName := ModelName
+        )
+      );
+    end if;
+
+    if Lon12 <= Ell.F1 * 180.0 then
+      const EqDist: float64 := Ell.A * (Lon12 * RadPerDeg);
+      const AziEq: float64 := if LonSign >= 0.0 then
+        90.0
+      else
+        270.0
+      end if;
+      const BearingEq: Model.BearingResult := DefinedBearingFromDegrees(AziEq);
+      return Ok(
+        Model.DistanceResult(
+          Distance := Units.Length.FromMeters(EqDist),
+          InitialBearing := BearingEq,
+          FinalBearing := BearingEq,
+          ModelName := ModelName
+        )
+      );
+    end if;
+  end if;
+
+  // General case (including near-antipodal and near-antipodal equatorial points)
+  const Lam12: float64 := Lon12 * RadPerDeg;
+  const ScLam12: SinCos := SinCosDeg(Lon12);
+  const Slam12: float64 := ScLam12.SinVal;
+  const Clam12: float64 := ScLam12.CosVal;
+
+  const StartSol: InverseStartResult := InverseStart(
+    Ell,
+    Sbet1,
+    Cbet1,
+    Dn1,
+    Sbet2,
+    Cbet2,
+    Dn2,
+    Lon12,
+    Lon12s,
+    Lam12,
+    Slam12,
+    Clam12
+  );
+
+  // Maintain bracket on azimuth alpha1 where Err(Lo) < 0 and Err(Hi) > 0.
+  var AlpLo: float64 := if IsEquatorial then
+    Math.Pi / 2.0
+  else
+    0.0
+  end if;
+  var AlpHi: float64 := Math.Pi;
+  var Alp1: float64 := Math.Atan2(StartSol.Salp1, StartSol.Calp1);
+  if (Alp1 <= AlpLo) or (Alp1 >= AlpHi) then
+    Alp1 := 0.5 * (AlpLo + AlpHi);
+  end if;
+
+  var Converged: boolean := false;
+  var FinalSol: Lambda12Result := Lambda12Result(
+    Err := 0.0,
+    Salp2 := 0.0,
+    Calp2 := 1.0,
+    Sig12 := 0.0,
+    Ssig1 := 0.0,
+    Csig1 := 1.0,
+    Ssig2 := 0.0,
+    Csig2 := 1.0,
+    Eps := 0.0,
+    Dlam12 := 0.0,
+    M12b := 0.0
+  );
+  var Salp1: float64 := Math.Sin(Alp1);
+  var Calp1: float64 := Math.Cos(Alp1);
+
+  for Iter: int64 := 0 to MaxInverseIterations - 1 do
+    discard Iter;
+    Salp1 := Math.Sin(Alp1);
+    Calp1 := Math.Cos(Alp1);
+    const Sol: Lambda12Result := EvaluateLambda12(
+      Ell,
+      Sbet1,
+      Cbet1,
+      Dn1,
+      Sbet2,
+      Cbet2,
+      Dn2,
+      Salp1,
+      Calp1,
+      Slam12,
+      Clam12,
+      IsEquatorial
+    );
+    FinalSol := Sol;
+
+    if (Math.Abs(Sol.Err) <= Tol1 * (1.0 + Lam12)) or (AlpHi - AlpLo <= Tol0 * (1.0 + Alp1)) then
+      Converged := true;
+      break;
+    end if;
+
+    if Sol.Err > 0.0 then
+      AlpHi := Alp1;
+    else
+      AlpLo := Alp1;
+    end if;
+
+    var NextAlp: float64 := 0.5 * (AlpLo + AlpHi);
+    if Sol.Dlam12 > TinyValue then
+      const NewtonStep: float64 := -Sol.Err / Sol.Dlam12;
+      const Candidate: float64 := Alp1 + NewtonStep;
+      if Model.IsFiniteFloat64(Candidate) and (Candidate > AlpLo) and (Candidate < AlpHi) then
+        NextAlp := Candidate;
+        if Math.Abs(NewtonStep) <= Tol0 * (1.0 + Math.Abs(Alp1)) then
+          Alp1 := NextAlp;
+          Salp1 := Math.Sin(Alp1);
+          Calp1 := Math.Cos(Alp1);
+          FinalSol := EvaluateLambda12(
+            Ell,
+            Sbet1,
+            Cbet1,
+            Dn1,
+            Sbet2,
+            Cbet2,
+            Dn2,
+            Salp1,
+            Calp1,
+            Slam12,
+            Clam12,
+            IsEquatorial
+          );
+          Converged := true;
+          break;
+        end if;
+      end if;
+    end if;
+
+    Alp1 := NextAlp;
+  end for;
+
+  if not Converged then
+    return Error(Model.GeographyError.ConvergenceFailed);
+  end if;
+
+  const LenFinal: LengthsResult := ComputeLengths(
+    Ell,
+    FinalSol.Eps,
+    FinalSol.Sig12,
+    FinalSol.Ssig1,
+    FinalSol.Csig1,
+    Dn1,
+    FinalSol.Ssig2,
+    FinalSol.Csig2,
+    Dn2
+  );
+  const DistanceMeters: float64 := Ell.B * LenFinal.S12b;
+  if (not Model.IsFiniteFloat64(DistanceMeters)) or (DistanceMeters < 0.0) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  var OutSalp1: float64 := Salp1;
+  var OutCalp1: float64 := Calp1;
+  var OutSalp2: float64 := FinalSol.Salp2;
+  var OutCalp2: float64 := FinalSol.Calp2;
+
+  if SwapP then
+    const TmpS: float64 := OutSalp1;
+    const TmpC: float64 := OutCalp1;
+    OutSalp1 := -OutSalp2;
+    OutCalp1 := -OutCalp2;
+    OutSalp2 := -TmpS;
+    OutCalp2 := -TmpC;
+  end if;
+
+  OutSalp1 := OutSalp1 * LonSign;
+  OutCalp1 := OutCalp1 * LatSign;
+  OutSalp2 := OutSalp2 * LonSign;
+  OutCalp2 := OutCalp2 * LatSign;
+
+  const InitialBearing: Model.BearingResult := if Start.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'start is at geographic pole')
+  else
+    DefinedBearingFromDegrees(Atan2Deg(OutSalp1, OutCalp1))
+  end if;
+  const FinalBearing: Model.BearingResult := if Finish.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'destination is at geographic pole')
+  else
+    DefinedBearingFromDegrees(Atan2Deg(OutSalp2, OutCalp2))
+  end if;
+
+  return Ok(
+    Model.DistanceResult(
+      Distance := Units.Length.FromMeters(DistanceMeters),
+      InitialBearing := InitialBearing,
+      FinalBearing := FinalBearing,
+      ModelName := ModelName
+    )
+  );
+end function;
+
+// Solve the direct ellipsoidal geodesic problem on Surface using Karney's 6th-order algorithm.
+// Preserves Start.Height, Start.HeightRef, and Start.System in the returned Destination coordinate.
+public function GeodesicDirect(
+  Start: Model.GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  Surface: Model.Ellipsoid
+): result of (Model.DirectResult, Model.GeographyError);
+begin
+  const A: float64 := Surface.SemiMajorAxis.ToMeters();
+  const F: float64 := Surface.Flattening;
+  if (not Model.IsFiniteFloat64(A)) or (A <= 0.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'semi-major axis must be finite and positive')
+    );
+  end if;
+
+  if (not Model.IsFiniteFloat64(F)) or (F < 0.0) or (F >= 1.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'flattening must be finite and in [0, 1)')
+    );
+  end if;
+
+  const F1: float64 := 1.0 - F;
+  const E2: float64 := F * (2.0 - F);
+  const Ep2: float64 := E2 / (F1 * F1);
+  const B: float64 := A * F1;
+  if (not Model.IsFiniteFloat64(Ep2)) or (not Model.IsFiniteFloat64(B)) or (B <= 0.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'derived ellipsoid parameters out of range')
+    );
+  end if;
+
+  if F = 0.0 then
+    const DistanceMeters: float64 := Distance.ToMeters();
+    if not Model.IsFiniteFloat64(DistanceMeters) then
+      return Error(Model.GeographyError.OutOfRange);
+    end if;
+
+    if DistanceMeters < 0.0 then
+      return Error(Model.GeographyError.NegativeDistance);
+    end if;
+
+    const BearingRad: float64 := InitialBearing.ToRadians();
+    const BearingDegRaw: float64 := BearingRad * DegPerRad;
+    if (not Model.IsFiniteFloat64(BearingRad)) or (not Model.IsFiniteFloat64(BearingDegRaw)) then
+      return Error(Model.GeographyError.OutOfRange);
+    end if;
+
+    const Lat1Deg: float64 := Start.LatitudeDegrees();
+    const Lon1Deg: float64 := Start.LongitudeDegrees();
+    if (not Model.IsFiniteFloat64(Lat1Deg)) or (not Model.IsFiniteFloat64(Lon1Deg)) then
+      return Error(Model.GeographyError.OutOfRange);
+    end if;
+
+    if (Lat1Deg < -90.0) or (Lat1Deg > 90.0) then
+      return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat1Deg));
+    end if;
+
+    const Sph: Model.DirectResult := try Spherical.SphericalDirect(
+      Start,
+      InitialBearing,
+      Distance,
+      Surface.SemiMajorAxis
+    );
+    return Ok(
+      Model.DirectResult(
+        Destination := Sph.Destination,
+        FinalBearing := Sph.FinalBearing,
+        ModelName := Surface.Name
+      )
+    );
+  end if;
+
+  return SolveDirectRaw(Start, InitialBearing, Distance, Surface.Name, A, F);
+end function;
+
+// Solve the inverse ellipsoidal geodesic problem between Start and Finish on Surface
+// using Karney's (2013) 6th-order algorithm with astroid initialization and bracketed Newton iteration.
+public function GeodesicInverse(
+  Start: Model.GeographicCoordinate;
+  Finish: Model.GeographicCoordinate;
+  Surface: Model.Ellipsoid
+): result of (Model.DistanceResult, Model.GeographyError);
+begin
+  const A: float64 := Surface.SemiMajorAxis.ToMeters();
+  const F: float64 := Surface.Flattening;
+  if (not Model.IsFiniteFloat64(A)) or (A <= 0.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'semi-major axis must be finite and positive')
+    );
+  end if;
+
+  if (not Model.IsFiniteFloat64(F)) or (F < 0.0) or (F >= 1.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'flattening must be finite and in [0, 1)')
+    );
+  end if;
+
+  const F1: float64 := 1.0 - F;
+  const E2: float64 := F * (2.0 - F);
+  const Ep2: float64 := E2 / (F1 * F1);
+  const B: float64 := A * F1;
+  if (not Model.IsFiniteFloat64(Ep2)) or (not Model.IsFiniteFloat64(B)) or (B <= 0.0) then
+    return Error(
+      Model.GeographyError.InvalidEllipsoid(Detail := 'derived ellipsoid parameters out of range')
+    );
+  end if;
+
+  if F = 0.0 then
+    if not Model.SameSystem(Start.System, Finish.System) then
+      return Error(
+        Model.GeographyError.FrameMismatch(First := Start.System, Second := Finish.System)
+      );
+    end if;
+
+    const Lat1Raw: float64 := Start.LatitudeDegrees();
+    const Lon1Raw: float64 := Start.LongitudeDegrees();
+    const Lat2Raw: float64 := Finish.LatitudeDegrees();
+    const Lon2Raw: float64 := Finish.LongitudeDegrees();
+    if (not Model.IsFiniteFloat64(
+      Lat1Raw
+    )) or (not Model.IsFiniteFloat64(
+      Lon1Raw
+    )) or (not Model.IsFiniteFloat64(Lat2Raw)) or (not Model.IsFiniteFloat64(Lon2Raw))
+    then
+      return Error(Model.GeographyError.OutOfRange);
+    end if;
+
+    if (Lat1Raw < -90.0) or (Lat1Raw > 90.0) then
+      return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat1Raw));
+    end if;
+
+    if (Lat2Raw < -90.0) or (Lat2Raw > 90.0) then
+      return Error(Model.GeographyError.InvalidLatitude(Degrees := Lat2Raw));
+    end if;
+
+    const Sph: Model.DistanceResult := try Spherical.SphericalInverse(
+      Start,
+      Finish,
+      Surface.SemiMajorAxis
+    );
+    return Ok(
+      Model.DistanceResult(
+        Distance := Sph.Distance,
+        InitialBearing := Sph.InitialBearing,
+        FinalBearing := Sph.FinalBearing,
+        ModelName := Surface.Name
+      )
+    );
+  end if;
+
+  return SolveInverseRaw(Start, Finish, Surface.Name, A, F);
+end function;
+
+// Solve the direct problem from Start along InitialBearing for Distance using Start.System.
+// Dispatches to SphericalDirect for Sphere(R) and GeodesicDirect for WGS 84 and GRS 80.
+public function Direct(
+  Start: Model.GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length
+): result of (Model.DirectResult, Model.GeographyError);
+begin
+  return case Start.System of
+    when Model.CoordinateReferenceSystem.Sphere(const RadiusMeters: float64): if (not Model.IsFiniteFloat64(
+        RadiusMeters
+      )) or (RadiusMeters <= 0.0)
+      then
+        Error(Model.GeographyError.InvalidRadius)
+      else
+        Spherical.SphericalDirect(
+          Start,
+          InitialBearing,
+          Distance,
+          Units.Length.FromMeters(RadiusMeters)
+        )
+      end if;
+    when Model.CoordinateReferenceSystem.Wgs84: SolveDirectRaw(
+      Start,
+      InitialBearing,
+      Distance,
+      'WGS84',
+      Model.Wgs84SemiMajorAxisMeters,
+      1.0 / Model.Wgs84InverseFlattening
+    );
+    when Model.CoordinateReferenceSystem.Grs80: SolveDirectRaw(
+      Start,
+      InitialBearing,
+      Distance,
+      'GRS80',
+      Model.Wgs84SemiMajorAxisMeters,
+      1.0 / Model.Grs80InverseFlattening
+    );
+  end case;
+end function;
+
+// Solve the inverse problem between Start and Finish using their shared coordinate reference system.
+// Returns FrameMismatch when Start.System and Finish.System differ.
+public function Inverse(
+  Start: Model.GeographicCoordinate;
+  Finish: Model.GeographicCoordinate
+): result of (Model.DistanceResult, Model.GeographyError);
+begin
+  if not Model.SameSystem(Start.System, Finish.System) then
+    return Error(
+      Model.GeographyError.FrameMismatch(First := Start.System, Second := Finish.System)
+    );
+  end if;
+
+  return case Start.System of
+    when Model.CoordinateReferenceSystem.Sphere(const RadiusMeters: float64): if (not Model.IsFiniteFloat64(
+        RadiusMeters
+      )) or (RadiusMeters <= 0.0)
+      then
+        Error(Model.GeographyError.InvalidRadius)
+      else
+        Spherical.SphericalInverse(
+          Start,
+          Finish,
+          Units.Length.FromMeters(RadiusMeters)
+        )
+      end if;
+    when Model.CoordinateReferenceSystem.Wgs84: SolveInverseRaw(
+      Start,
+      Finish,
+      'WGS84',
+      Model.Wgs84SemiMajorAxisMeters,
+      1.0 / Model.Wgs84InverseFlattening
+    );
+    when Model.CoordinateReferenceSystem.Grs80: SolveInverseRaw(
+      Start,
+      Finish,
+      'GRS80',
+      Model.Wgs84SemiMajorAxisMeters,
+      1.0 / Model.Grs80InverseFlattening
+    );
+  end case;
+end function;
+
+end unit;
+

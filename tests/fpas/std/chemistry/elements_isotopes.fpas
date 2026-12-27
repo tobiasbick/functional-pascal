@@ -1,0 +1,408 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Tests.Fpas.Std.Chemistry.Elements_Isotopes;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Isotopes as Isotopes;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function ExpectElementError(
+  Outcome: result of (Elements.Element, Elements.ChemistryError)
+): Elements.ChemistryError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected element lookup error');
+      return Elements.ChemistryError.InvalidAtomicNumber(0);
+    when Error(const Cause: Elements.ChemistryError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectIsotopeError of T(
+  Outcome: result of (T, Isotopes.ChemistryError)
+): Isotopes.ChemistryError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected isotope lookup error');
+      return Isotopes.ChemistryError.InvalidAtomicNumber(0);
+    when Error(const Cause: Isotopes.ChemistryError):
+      return Cause;
+  end case;
+end function;
+
+procedure AssertInterval(Symbol: string; ExpectedLower: float64; ExpectedUpper: float64);
+begin
+  const Elem: Elements.Element := Elements.BySymbol(Symbol).Unwrap();
+  case Elem.Weight of
+    when Elements.StandardAtomicWeight.Interval(const Lower: float64, const Upper: float64):
+      Assert.CloseTo(ExpectedLower, Lower, 1.0e-12);
+      Assert.CloseTo(ExpectedUpper, Upper, 1.0e-12);
+    when Elements.StandardAtomicWeight.ValueWithUncertainty(_, _):
+      Assert.Fail($"Expected interval weight for {Symbol}");
+    when Elements.StandardAtomicWeight.Missing:
+      Assert.Fail($"Expected interval weight for {Symbol}, got Missing");
+  end case;
+end procedure;
+
+procedure AssertValueWithUncertainty(
+  Symbol: string;
+  ExpectedValue: float64;
+  ExpectedUncertainty: float64
+);
+begin
+  const Elem: Elements.Element := Elements.BySymbol(Symbol).Unwrap();
+  case Elem.Weight of
+    when Elements.StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const Uncertainty: float64):
+      Assert.CloseTo(ExpectedValue, Value, 1.0e-12);
+      Assert.CloseTo(ExpectedUncertainty, Uncertainty, 1.0e-12);
+    when Elements.StandardAtomicWeight.Interval(_, _):
+      Assert.Fail($"Expected ValueWithUncertainty for {Symbol}");
+    when Elements.StandardAtomicWeight.Missing:
+      Assert.Fail($"Expected ValueWithUncertainty for {Symbol}, got Missing");
+  end case;
+end procedure;
+
+procedure AssertMissingWeight(AtomicNumber: int64; ExpectedSymbol: string);
+begin
+  const Elem: Elements.Element := Elements.ByAtomicNumber(AtomicNumber).Unwrap();
+  Assert.Equal(ExpectedSymbol, Elem.Symbol);
+  case Elem.Weight of
+    when Elements.StandardAtomicWeight.Missing:
+      null;
+    when Elements.StandardAtomicWeight.ValueWithUncertainty(_, _):
+      Assert.Fail($"Expected Missing weight for {ExpectedSymbol}");
+    when Elements.StandardAtomicWeight.Interval(_, _):
+      Assert.Fail($"Expected Missing weight for {ExpectedSymbol}");
+  end case;
+end procedure;
+
+procedure AssertUnknownElementError(Cause: Elements.ChemistryError; ExpectedSymbol: string);
+begin
+  case Cause of
+    when Elements.ChemistryError.UnknownElement(const Symbol: string):
+      Assert.Equal(ExpectedSymbol, Symbol);
+    when Elements.ChemistryError.InvalidAtomicNumber(_):
+      Assert.Fail('Expected UnknownElement, got InvalidAtomicNumber');
+    when Elements.ChemistryError.UnknownIsotope(_, _):
+      Assert.Fail('Expected UnknownElement, got UnknownIsotope');
+    when Elements.ChemistryError.MissingAtomicWeight(_, _):
+      Assert.Fail('Expected UnknownElement, got MissingAtomicWeight');
+    when Elements.ChemistryError.MissingIsotopeMass(_, _):
+      Assert.Fail('Expected UnknownElement, got MissingIsotopeMass');
+    when Elements.ChemistryError.InvalidFormula(_, _, _):
+      Assert.Fail('Expected UnknownElement, got InvalidFormula');
+    when Elements.ChemistryError.UnsupportedNotation(_, _):
+      Assert.Fail('Expected UnknownElement, got UnsupportedNotation');
+    when Elements.ChemistryError.CountOverflow(_):
+      Assert.Fail('Expected UnknownElement, got CountOverflow');
+    when Elements.ChemistryError.LimitExceeded(_):
+      Assert.Fail('Expected UnknownElement, got LimitExceeded');
+    when Elements.ChemistryError.NonPositiveVolume:
+      Assert.Fail('Expected UnknownElement, got NonPositiveVolume');
+    when Elements.ChemistryError.NonPositiveValue:
+      Assert.Fail('Expected UnknownElement, got NonPositiveValue');
+    when Elements.ChemistryError.NegativeValue:
+      Assert.Fail('Expected UnknownElement, got NegativeValue');
+    when Elements.ChemistryError.ZeroDivisor:
+      Assert.Fail('Expected UnknownElement, got ZeroDivisor');
+    when Elements.ChemistryError.EmptyEquation:
+      Assert.Fail('Expected UnknownElement, got EmptyEquation');
+    when Elements.ChemistryError.ImpossibleEquation:
+      Assert.Fail('Expected UnknownElement, got ImpossibleEquation');
+    when Elements.ChemistryError.AmbiguousEquation(_):
+      Assert.Fail('Expected UnknownElement, got AmbiguousEquation');
+    when Elements.ChemistryError.CoefficientOverflow:
+      Assert.Fail('Expected UnknownElement, got CoefficientOverflow');
+    when Elements.ChemistryError.OutOfRange:
+      Assert.Fail('Expected UnknownElement, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertInvalidAtomicNumberError(Cause: Elements.ChemistryError; ExpectedZ: int64);
+begin
+  case Cause of
+    when Elements.ChemistryError.InvalidAtomicNumber(const AtomicNumber: int64):
+      Assert.Equal(ExpectedZ, AtomicNumber);
+    when Elements.ChemistryError.UnknownElement(_):
+      Assert.Fail('Expected InvalidAtomicNumber, got UnknownElement');
+    when Elements.ChemistryError.UnknownIsotope(_, _):
+      Assert.Fail('Expected InvalidAtomicNumber, got UnknownIsotope');
+    when Elements.ChemistryError.MissingAtomicWeight(_, _):
+      Assert.Fail('Expected InvalidAtomicNumber, got MissingAtomicWeight');
+    when Elements.ChemistryError.MissingIsotopeMass(_, _):
+      Assert.Fail('Expected InvalidAtomicNumber, got MissingIsotopeMass');
+    when Elements.ChemistryError.InvalidFormula(_, _, _):
+      Assert.Fail('Expected InvalidAtomicNumber, got InvalidFormula');
+    when Elements.ChemistryError.UnsupportedNotation(_, _):
+      Assert.Fail('Expected InvalidAtomicNumber, got UnsupportedNotation');
+    when Elements.ChemistryError.CountOverflow(_):
+      Assert.Fail('Expected InvalidAtomicNumber, got CountOverflow');
+    when Elements.ChemistryError.LimitExceeded(_):
+      Assert.Fail('Expected InvalidAtomicNumber, got LimitExceeded');
+    when Elements.ChemistryError.NonPositiveVolume:
+      Assert.Fail('Expected InvalidAtomicNumber, got NonPositiveVolume');
+    when Elements.ChemistryError.NonPositiveValue:
+      Assert.Fail('Expected InvalidAtomicNumber, got NonPositiveValue');
+    when Elements.ChemistryError.NegativeValue:
+      Assert.Fail('Expected InvalidAtomicNumber, got NegativeValue');
+    when Elements.ChemistryError.ZeroDivisor:
+      Assert.Fail('Expected InvalidAtomicNumber, got ZeroDivisor');
+    when Elements.ChemistryError.EmptyEquation:
+      Assert.Fail('Expected InvalidAtomicNumber, got EmptyEquation');
+    when Elements.ChemistryError.ImpossibleEquation:
+      Assert.Fail('Expected InvalidAtomicNumber, got ImpossibleEquation');
+    when Elements.ChemistryError.AmbiguousEquation(_):
+      Assert.Fail('Expected InvalidAtomicNumber, got AmbiguousEquation');
+    when Elements.ChemistryError.CoefficientOverflow:
+      Assert.Fail('Expected InvalidAtomicNumber, got CoefficientOverflow');
+    when Elements.ChemistryError.OutOfRange:
+      Assert.Fail('Expected InvalidAtomicNumber, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertUnknownIsotopeError(
+  Cause: Isotopes.ChemistryError;
+  ExpectedZ: int64;
+  ExpectedA: int64
+);
+begin
+  case Cause of
+    when Isotopes.ChemistryError.UnknownIsotope(const AtomicNumber: int64, const MassNumber: int64):
+      Assert.Equal(ExpectedZ, AtomicNumber);
+      Assert.Equal(ExpectedA, MassNumber);
+    when Isotopes.ChemistryError.UnknownElement(_):
+      Assert.Fail('Expected UnknownIsotope, got UnknownElement');
+    when Isotopes.ChemistryError.InvalidAtomicNumber(_):
+      Assert.Fail('Expected UnknownIsotope, got InvalidAtomicNumber');
+    when Isotopes.ChemistryError.MissingAtomicWeight(_, _):
+      Assert.Fail('Expected UnknownIsotope, got MissingAtomicWeight');
+    when Isotopes.ChemistryError.MissingIsotopeMass(_, _):
+      Assert.Fail('Expected UnknownIsotope, got MissingIsotopeMass');
+    when Isotopes.ChemistryError.InvalidFormula(_, _, _):
+      Assert.Fail('Expected UnknownIsotope, got InvalidFormula');
+    when Isotopes.ChemistryError.UnsupportedNotation(_, _):
+      Assert.Fail('Expected UnknownIsotope, got UnsupportedNotation');
+    when Isotopes.ChemistryError.CountOverflow(_):
+      Assert.Fail('Expected UnknownIsotope, got CountOverflow');
+    when Isotopes.ChemistryError.LimitExceeded(_):
+      Assert.Fail('Expected UnknownIsotope, got LimitExceeded');
+    when Isotopes.ChemistryError.NonPositiveVolume:
+      Assert.Fail('Expected UnknownIsotope, got NonPositiveVolume');
+    when Isotopes.ChemistryError.NonPositiveValue:
+      Assert.Fail('Expected UnknownIsotope, got NonPositiveValue');
+    when Isotopes.ChemistryError.NegativeValue:
+      Assert.Fail('Expected UnknownIsotope, got NegativeValue');
+    when Isotopes.ChemistryError.ZeroDivisor:
+      Assert.Fail('Expected UnknownIsotope, got ZeroDivisor');
+    when Isotopes.ChemistryError.EmptyEquation:
+      Assert.Fail('Expected UnknownIsotope, got EmptyEquation');
+    when Isotopes.ChemistryError.ImpossibleEquation:
+      Assert.Fail('Expected UnknownIsotope, got ImpossibleEquation');
+    when Isotopes.ChemistryError.AmbiguousEquation(_):
+      Assert.Fail('Expected UnknownIsotope, got AmbiguousEquation');
+    when Isotopes.ChemistryError.CoefficientOverflow:
+      Assert.Fail('Expected UnknownIsotope, got CoefficientOverflow');
+    when Isotopes.ChemistryError.OutOfRange:
+      Assert.Fail('Expected UnknownIsotope, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertMeasuredMass(
+  Item: Isotopes.Isotope;
+  ExpectedDaltons: float64;
+  ExpectedUncertainty: float64
+);
+begin
+  case Item.Mass of
+    when Isotopes.IsotopeMass.Measured(const Daltons: float64, const Uncertainty: float64):
+      Assert.CloseTo(ExpectedDaltons, Daltons, 1.0e-12);
+      Assert.CloseTo(ExpectedUncertainty, Uncertainty, 1.0e-12);
+    when Isotopes.IsotopeMass.Missing:
+      Assert.Fail($"Expected measured mass for {Item.MassNumber}{Item.Symbol}");
+  end case;
+end procedure;
+
+@Test.Fact('CIAAW 2021 catalogue metadata, validity, and exact category counts')
+procedure CatalogueMetadataAndCategoryCounts();
+begin
+  Assert.Equal('IUPAC CIAAW 2021', Elements.Edition);
+  Assert.Equal(118, Elements.ElementCount);
+  Assert.IsTrue(Elements.IsValidCatalogue());
+
+  const AllElements: array of Elements.Element := Elements.All();
+  Assert.Equal(118, AllElements.Length());
+
+  var IntervalCount: int64 := 0;
+  var ValueCount: int64 := 0;
+  var MissingCount: int64 := 0;
+
+  for Item: Elements.Element in AllElements do
+    case Item.Weight of
+      when Elements.StandardAtomicWeight.Interval(_, _):
+        IntervalCount := IntervalCount + 1;
+      when Elements.StandardAtomicWeight.ValueWithUncertainty(_, _):
+        ValueCount := ValueCount + 1;
+      when Elements.StandardAtomicWeight.Missing:
+        MissingCount := MissingCount + 1;
+    end case;
+  end for;
+
+  Assert.Equal(14, IntervalCount);
+  Assert.Equal(70, ValueCount);
+  Assert.Equal(34, MissingCount);
+end procedure;
+
+@Test.Fact('Pinned CIAAW 2021 values for intervals, uncertainties, actinides, and missing weights')
+procedure SpecificCiaaw2021Entries();
+begin
+  AssertInterval('H', 1.00784, 1.00811);
+  AssertInterval('C', 12.0096, 12.0116);
+  AssertInterval('O', 15.99903, 15.99977);
+  AssertInterval('Tl', 204.382, 204.385);
+  AssertInterval('Pb', 206.14, 207.94);
+
+  AssertValueWithUncertainty('Na', 22.98976928, 2.0e-8);
+  AssertValueWithUncertainty('Al', 26.9815384, 3.0e-7);
+
+  AssertValueWithUncertainty('Th', 232.0377, 0.0004);
+  AssertValueWithUncertainty('Pa', 231.03588, 0.00001);
+  AssertValueWithUncertainty('U', 238.02891, 0.00003);
+
+  AssertMissingWeight(43, 'Tc');
+  AssertMissingWeight(61, 'Pm');
+  AssertMissingWeight(84, 'Po');
+  AssertMissingWeight(118, 'Og');
+end procedure;
+
+@Test.Fact('Case-sensitive symbol lookup and atomic number bounds validation')
+procedure SymbolCaseSensitivityAndBounds();
+begin
+  const Cobalt: Elements.Element := Elements.BySymbol('Co').Unwrap();
+  Assert.Equal(27, Cobalt.AtomicNumber);
+  Assert.Equal('Co', Cobalt.Symbol);
+
+  AssertUnknownElementError(ExpectElementError(Elements.BySymbol('CO')), 'CO');
+  AssertUnknownElementError(ExpectElementError(Elements.BySymbol('co')), 'co');
+
+  AssertInvalidAtomicNumberError(ExpectElementError(Elements.ByAtomicNumber(0)), 0);
+  AssertInvalidAtomicNumberError(ExpectElementError(Elements.ByAtomicNumber(119)), 119);
+end procedure;
+
+@Test.Fact('Isotope provenance, MassNumber vs Mass, Tc-98 missing abundance, and lookup errors')
+procedure IsotopeMetadataLookupsAndRejections();
+begin
+  Assert.NotEqual(Isotopes.AbundanceEdition, Isotopes.MassEdition);
+
+  const Carbon12: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber('C', 12).Unwrap();
+  Assert.Equal(6, Carbon12.AtomicNumber);
+  Assert.Equal(12, Carbon12.MassNumber);
+  Assert.Equal(Isotopes.MassEdition, Carbon12.MassSource);
+  Assert.Equal(Isotopes.AbundanceEdition, Carbon12.AbundanceSource);
+  AssertMeasuredMass(Carbon12, 12.0, 0.0);
+
+  const Protium: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber('H', 1).Unwrap();
+  Assert.Equal(1, Protium.MassNumber);
+  AssertMeasuredMass(Protium, 1.007825031898, 1.4e-11);
+
+  const Deuterium: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber('H', 2).Unwrap();
+  Assert.Equal(2, Deuterium.MassNumber);
+  AssertMeasuredMass(Deuterium, 2.014101777844, 1.5e-11);
+
+  const Tc98: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber('Tc', 98).Unwrap();
+  Assert.Equal(43, Tc98.AtomicNumber);
+  Assert.Equal(98, Tc98.MassNumber);
+  case Tc98.Abundance of
+    when Isotopes.IsotopeAbundance.Missing:
+      null;
+    when Isotopes.IsotopeAbundance.ValueWithUncertainty(_, _):
+      Assert.Fail('Expected Missing abundance for 98Tc');
+    when Isotopes.IsotopeAbundance.Interval(_, _):
+      Assert.Fail('Expected Missing abundance for 98Tc');
+    when Isotopes.IsotopeAbundance.SyntheticOrTrace:
+      Assert.Fail('Expected Missing abundance for 98Tc');
+  end case;
+
+  const OxygenNuclides: array of Isotopes.Isotope := Isotopes.ForElement(8).Unwrap();
+  Assert.Equal(3, OxygenNuclides.Length());
+  Assert.Equal(16, OxygenNuclides[0].MassNumber);
+  Assert.Equal(17, OxygenNuclides[1].MassNumber);
+  Assert.Equal(18, OxygenNuclides[2].MassNumber);
+
+  Assert.Equal(0, Isotopes.ForElement(2).Unwrap().Length());
+
+  AssertInvalidAtomicNumberError(ExpectIsotopeError(Isotopes.ForElement(0)), 0);
+  AssertInvalidAtomicNumberError(ExpectIsotopeError(Isotopes.ForElement(119)), 119);
+  AssertUnknownElementError(ExpectIsotopeError(Isotopes.BySymbolAndMassNumber('CO', 12)), 'CO');
+  AssertUnknownIsotopeError(ExpectIsotopeError(Isotopes.BySymbolAndMassNumber('C', 99)), 6, 99);
+  AssertUnknownIsotopeError(ExpectIsotopeError(Isotopes.ByNuclide(6, 5)), 6, 5);
+end procedure;
+
+@Test.Fact('AbundancesPermitCompleteComposition accepts natural elements and rejects invalid sets')
+procedure AbundanceCompletenessValidation();
+begin
+  const NaturalSymbols: array of string := [
+    'H', 'C', 'N', 'O', 'F', 'Na', 'Al', 'P', 'S', 'Cl', 'Bi'
+  ];
+
+  for Symbol: string in NaturalSymbols do
+    const Elem: Elements.Element := Elements.BySymbol(Symbol).Unwrap();
+    const Nuclides: array of Isotopes.Isotope := Isotopes.ForElement(Elem.AtomicNumber).Unwrap();
+    Assert.IsTrue(Isotopes.AbundancesPermitCompleteComposition(Nuclides));
+  end for;
+
+  const TcNuclides: array of Isotopes.Isotope := Isotopes.ForElement(43).Unwrap();
+  Assert.IsFalse(Isotopes.AbundancesPermitCompleteComposition(TcNuclides));
+
+  const Incomplete: array of Isotopes.Isotope := [
+    Isotopes.Isotope(
+      AtomicNumber := 6,
+      Symbol := 'C',
+      MassNumber := 12,
+      Mass := Isotopes.IsotopeMass.Measured(Daltons := 12.0, Uncertainty := 0.0),
+      Abundance := Isotopes.IsotopeAbundance.Interval(Lower := 0.40, Upper := 0.45),
+      MassSource := Isotopes.MassEdition,
+      AbundanceSource := Isotopes.AbundanceEdition
+    ),
+    Isotopes.Isotope(
+      AtomicNumber := 6,
+      Symbol := 'C',
+      MassNumber := 13,
+      Mass := Isotopes.IsotopeMass.Measured(Daltons := 13.003354835336, Uncertainty := 2.52e-7),
+      Abundance := Isotopes.IsotopeAbundance.Interval(Lower := 0.40, Upper := 0.45),
+      MassSource := Isotopes.MassEdition,
+      AbundanceSource := Isotopes.AbundanceEdition
+    )
+  ];
+  Assert.IsFalse(Isotopes.AbundancesPermitCompleteComposition(Incomplete));
+
+  const Exceeding: array of Isotopes.Isotope := [
+    Isotopes.Isotope(
+      AtomicNumber := 6,
+      Symbol := 'C',
+      MassNumber := 12,
+      Mass := Isotopes.IsotopeMass.Measured(Daltons := 12.0, Uncertainty := 0.0),
+      Abundance := Isotopes.IsotopeAbundance.Interval(Lower := 0.60, Upper := 0.70),
+      MassSource := Isotopes.MassEdition,
+      AbundanceSource := Isotopes.AbundanceEdition
+    ),
+    Isotopes.Isotope(
+      AtomicNumber := 6,
+      Symbol := 'C',
+      MassNumber := 13,
+      Mass := Isotopes.IsotopeMass.Measured(Daltons := 13.003354835336, Uncertainty := 2.52e-7),
+      Abundance := Isotopes.IsotopeAbundance.Interval(Lower := 0.50, Upper := 0.60),
+      MassSource := Isotopes.MassEdition,
+      AbundanceSource := Isotopes.AbundanceEdition
+    )
+  ];
+  Assert.IsFalse(Isotopes.AbundancesPermitCompleteComposition(Exceeding));
+
+  const Empty: array of Isotopes.Isotope := [];
+  Assert.IsFalse(Isotopes.AbundancesPermitCompleteComposition(Empty));
+end procedure;
+
+end unit;
+

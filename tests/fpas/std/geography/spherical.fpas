@@ -1,0 +1,624 @@
+// [Documentation](../../../../docs/pascal/std/geography.md#source)
+
+unit Tests.Fpas.Std.Geography.Spherical;
+
+uses Std.Geography as Geo;
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const RadiusMeters: float64 := Geo.MeanEarthRadiusMeters;
+
+function Deg(Degrees: float64): Units.Angle;
+begin
+  return Units.Angle.FromRadians(Math.Radians(Degrees));
+end function;
+
+function ExpectCoordError(
+  Outcome: result of (Geo.GeographicCoordinate, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected geographic coordinate error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectEllipsoidError(
+  Outcome: result of (Geo.Ellipsoid, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected ellipsoid error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectDistanceError(
+  Outcome: result of (Geo.DistanceResult, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected distance calculation error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectDirectError(
+  Outcome: result of (Geo.DirectResult, Geo.GeographyError)
+): Geo.GeographyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected direct calculation error');
+      return Geo.GeographyError.OutOfRange;
+    when Error(const Cause: Geo.GeographyError):
+      return Cause;
+  end case;
+end function;
+
+procedure AssertInvalidLatitude(Cause: Geo.GeographyError; ExpectedDegrees: float64);
+begin
+  case Cause of
+    when Geo.GeographyError.InvalidLatitude(const Degrees: float64):
+      Assert.CloseTo(ExpectedDegrees, Degrees, 1.0e-12);
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected InvalidLatitude, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected InvalidLatitude, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected InvalidLatitude, got InvalidEllipsoid');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected InvalidLatitude, got NegativeDistance');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected InvalidLatitude, got FrameMismatch');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected InvalidLatitude, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected InvalidLatitude, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected InvalidLatitude, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertInvalidRadius(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.InvalidRadius:
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected InvalidRadius, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected InvalidRadius, got InvalidLongitude');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected InvalidRadius, got InvalidEllipsoid');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected InvalidRadius, got NegativeDistance');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected InvalidRadius, got FrameMismatch');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected InvalidRadius, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected InvalidRadius, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected InvalidRadius, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertInvalidEllipsoid(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.InvalidEllipsoid(const Detail: string):
+      Assert.NotEmptyText(Detail);
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected InvalidEllipsoid, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected InvalidEllipsoid, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected InvalidEllipsoid, got InvalidRadius');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected InvalidEllipsoid, got NegativeDistance');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected InvalidEllipsoid, got FrameMismatch');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected InvalidEllipsoid, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected InvalidEllipsoid, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected InvalidEllipsoid, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertNegativeDistance(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.NegativeDistance:
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected NegativeDistance, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected NegativeDistance, got InvalidEllipsoid');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected NegativeDistance, got FrameMismatch');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected NegativeDistance, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected NegativeDistance, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected NegativeDistance, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertFrameMismatch(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.FrameMismatch(_, _):
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected FrameMismatch, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidEllipsoid');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected FrameMismatch, got NegativeDistance');
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      Assert.Fail('Expected FrameMismatch, got UnsupportedFrameConversion');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected FrameMismatch, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected FrameMismatch, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertUnsupportedFrameConversion(Cause: Geo.GeographyError);
+begin
+  case Cause of
+    when Geo.GeographyError.UnsupportedFrameConversion(_, _):
+      null;
+    when Geo.GeographyError.InvalidLatitude(_):
+      Assert.Fail('Expected UnsupportedFrameConversion, got InvalidLatitude');
+    when Geo.GeographyError.InvalidLongitude(_):
+      Assert.Fail('Expected UnsupportedFrameConversion, got InvalidLongitude');
+    when Geo.GeographyError.InvalidRadius:
+      Assert.Fail('Expected UnsupportedFrameConversion, got InvalidRadius');
+    when Geo.GeographyError.InvalidEllipsoid(_):
+      Assert.Fail('Expected UnsupportedFrameConversion, got InvalidEllipsoid');
+    when Geo.GeographyError.NegativeDistance:
+      Assert.Fail('Expected UnsupportedFrameConversion, got NegativeDistance');
+    when Geo.GeographyError.FrameMismatch(_, _):
+      Assert.Fail('Expected UnsupportedFrameConversion, got FrameMismatch');
+    when Geo.GeographyError.ConvergenceFailed:
+      Assert.Fail('Expected UnsupportedFrameConversion, got ConvergenceFailed');
+    when Geo.GeographyError.OutOfRange:
+      Assert.Fail('Expected UnsupportedFrameConversion, got OutOfRange');
+  end case;
+end procedure;
+
+function BearingDifferenceDegrees(First: float64; Second: float64): float64;
+begin
+  const Delta: float64 := Math.Abs(
+    Geo.NormalizeAzimuthDegrees(First) - Geo.NormalizeAzimuthDegrees(Second)
+  );
+  return if Delta > 180.0 then
+    360.0 - Delta
+  else
+    Delta
+  end if;
+end function;
+
+procedure AssertBearingCloseTo(
+  Bearing: Geo.BearingResult;
+  ExpectedDegrees: float64;
+  ToleranceDegrees: float64
+);
+begin
+  case Bearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+      const ActualDegrees: float64 := Geo.NormalizeAzimuthDegrees(
+        Math.Degrees(Azimuth.ToRadians())
+      );
+      const Diff: float64 := BearingDifferenceDegrees(ExpectedDegrees, ActualDegrees);
+      Assert.IsTrue(Diff <= ToleranceDegrees);
+    when Geo.BearingResult.Undefined(const Reason: string):
+      Assert.Fail($"Expected defined bearing {ExpectedDegrees}, got Undefined ({Reason})");
+  end case;
+end procedure;
+
+procedure AssertBearingUndefined(Bearing: Geo.BearingResult);
+begin
+  case Bearing of
+    when Geo.BearingResult.Undefined(const Reason: string):
+      Assert.NotEmptyText(Reason);
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
+      Assert.Fail(
+        $"Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})"
+      );
+  end case;
+end procedure;
+
+@Test.Fact
+procedure RejectsOutOfRangeLatitudes();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+
+  AssertInvalidLatitude(
+    ExpectCoordError(Geo.GeographicCoordinate.Wgs84Degrees(90.001, 0.0, 0.0)),
+    90.001
+  );
+  AssertInvalidLatitude(
+    ExpectCoordError(Geo.GeographicCoordinate.Wgs84Degrees(-90.001, 0.0, 0.0)),
+    -90.001
+  );
+  AssertInvalidLatitude(
+    ExpectCoordError(Geo.GeographicCoordinate.SphereDegrees(90.001, 10.0, Radius)),
+    90.001
+  );
+  AssertInvalidLatitude(
+    ExpectCoordError(Geo.GeographicCoordinate.SphereDegrees(-90.001, 10.0, Radius)),
+    -90.001
+  );
+  AssertInvalidLatitude(
+    ExpectCoordError(
+      Geo.GeographicCoordinate.Create(
+        Latitude := Deg(90.001),
+        Longitude := Deg(0.0),
+        Height := Units.Length.Zero(),
+        HeightRef := Geo.HeightReference.Ellipsoidal,
+        System := Geo.CoordinateReferenceSystem.Wgs84
+      )
+    ),
+    90.001
+  );
+end procedure;
+
+@Test.Fact
+procedure NormalizesLongitudeAndAzimuthAndCanonicalZero();
+begin
+  Assert.CloseTo(180.0, Geo.NormalizeLongitudeDegrees(-180.0), 1.0e-12);
+  Assert.CloseTo(-179.0, Geo.NormalizeLongitudeDegrees(181.0), 1.0e-12);
+  Assert.CloseTo(179.0, Geo.NormalizeLongitudeDegrees(-181.0), 1.0e-12);
+  Assert.CloseTo(180.0, Geo.NormalizeLongitudeDegrees(540.0), 1.0e-12);
+
+  const LonZero: float64 := Geo.NormalizeLongitudeDegrees(-0.0);
+  Assert.Equal(0.0, LonZero);
+  Assert.IsFalse(Math.SignBit(LonZero));
+
+  const CoordNegLon: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    -0.0,
+    -180.0,
+    -0.0
+  ).Unwrap();
+  Assert.Equal(0.0, CoordNegLon.LatitudeDegrees());
+  Assert.IsFalse(Math.SignBit(CoordNegLon.LatitudeDegrees()));
+  Assert.CloseTo(180.0, CoordNegLon.LongitudeDegrees(), 1.0e-12);
+  Assert.Equal(0.0, CoordNegLon.Height.ToMeters());
+  Assert.IsFalse(Math.SignBit(CoordNegLon.Height.ToMeters()));
+
+  const CoordWrap: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    181.0,
+    0.0
+  ).Unwrap();
+  Assert.CloseTo(-179.0, CoordWrap.LongitudeDegrees(), 1.0e-12);
+
+  const CoordNegWrap: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    -181.0,
+    0.0
+  ).Unwrap();
+  Assert.CloseTo(179.0, CoordNegWrap.LongitudeDegrees(), 1.0e-12);
+
+  Assert.CloseTo(270.0, Geo.NormalizeAzimuthDegrees(-90.0), 1.0e-12);
+  Assert.CloseTo(0.0, Geo.NormalizeAzimuthDegrees(360.0), 1.0e-12);
+  Assert.CloseTo(5.0, Geo.NormalizeAzimuthDegrees(725.0), 1.0e-12);
+  const AzZero: float64 := Geo.NormalizeAzimuthDegrees(-0.0);
+  Assert.Equal(0.0, AzZero);
+  Assert.IsFalse(Math.SignBit(AzZero));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidRadiusInvalidEllipsoidAndFrameErrors();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+  const ZeroLen: Units.Length := Units.Length.Zero();
+  const NegLen: Units.Length := Units.Length.FromMeters(-1.0);
+
+  AssertInvalidRadius(
+    ExpectCoordError(Geo.GeographicCoordinate.SphereDegrees(0.0, 0.0, ZeroLen))
+  );
+  AssertInvalidRadius(
+    ExpectCoordError(Geo.GeographicCoordinate.SphereDegrees(0.0, 0.0, NegLen))
+  );
+  AssertInvalidRadius(ExpectEllipsoidError(Geo.Ellipsoid.Sphere(ZeroLen)));
+  AssertInvalidRadius(ExpectEllipsoidError(Geo.Ellipsoid.Sphere(NegLen)));
+
+  AssertInvalidEllipsoid(
+    ExpectEllipsoidError(Geo.Ellipsoid.Create('BadAxisZero', ZeroLen, 298.25))
+  );
+  AssertInvalidEllipsoid(
+    ExpectEllipsoidError(Geo.Ellipsoid.Create('BadAxisNeg', NegLen, 298.25))
+  );
+  AssertInvalidEllipsoid(
+    ExpectEllipsoidError(Geo.Ellipsoid.Create('BadInvFOne', Radius, 1.0))
+  );
+  AssertInvalidEllipsoid(
+    ExpectEllipsoidError(Geo.Ellipsoid.Create('BadInvFNeg', Radius, -5.0))
+  );
+
+  const WgsA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    0.0,
+    0.0
+  ).Unwrap();
+  const GrsB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Create(
+    Latitude := Deg(0.0),
+    Longitude := Deg(10.0),
+    Height := Units.Length.Zero(),
+    HeightRef := Geo.HeightReference.Ellipsoidal,
+    System := Geo.CoordinateReferenceSystem.Grs80
+  ).Unwrap();
+  const SphC: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    10.0,
+    Radius
+  ).Unwrap();
+  const SphOther: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    10.0,
+    Units.Length.FromMeters(6371000.0)
+  ).Unwrap();
+
+  Assert.IsTrue(Geo.SameSystem(WgsA.System, Geo.CoordinateReferenceSystem.Wgs84));
+  Assert.IsFalse(Geo.SameSystem(WgsA.System, GrsB.System));
+  Assert.IsFalse(Geo.SameSystem(WgsA.System, SphC.System));
+  Assert.IsFalse(Geo.SameSystem(SphC.System, SphOther.System));
+
+  AssertInvalidRadius(ExpectDistanceError(Geo.SphericalInverse(SphC, SphC, ZeroLen)));
+  AssertInvalidRadius(ExpectDistanceError(Geo.SphericalInverse(SphC, SphC, NegLen)));
+  AssertFrameMismatch(ExpectDistanceError(Geo.SphericalInverse(WgsA, GrsB, Radius)));
+  AssertFrameMismatch(ExpectDistanceError(Geo.SphericalInverse(WgsA, SphC, Radius)));
+  AssertFrameMismatch(ExpectDistanceError(Geo.SphericalInverse(SphC, SphOther, Radius)));
+
+  AssertUnsupportedFrameConversion(
+    ExpectCoordError(Geo.ConvertSystem(WgsA, Geo.CoordinateReferenceSystem.Grs80))
+  );
+  AssertUnsupportedFrameConversion(
+    ExpectCoordError(Geo.ConvertSystem(WgsA, SphC.System))
+  );
+  const Same: Geo.GeographicCoordinate := Geo.ConvertSystem(
+    WgsA,
+    Geo.CoordinateReferenceSystem.Wgs84
+  ).Unwrap();
+  Assert.CloseTo(0.0, Same.LatitudeDegrees(), 1.0e-12);
+  Assert.CloseTo(0.0, Same.LongitudeDegrees(), 1.0e-12);
+end procedure;
+
+@Test.Fact
+procedure ConvertsWgs84PointsToEcefPositions();
+begin
+  const Wgs: Geo.Ellipsoid := Geo.Ellipsoid.Wgs84();
+  const A: float64 := Wgs.SemiMajorAxis.ToMeters();
+  const B: float64 := Wgs.SemiMinorAxis.ToMeters();
+
+  const Origin: Vec.Position3 := Geo.ToEcefPosition(
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(A, Origin.X().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, Origin.Y().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, Origin.Z().ToMeters(), 1.0e-6);
+
+  const East90: Vec.Position3 := Geo.ToEcefPosition(
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 90.0, 0.0).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(0.0, East90.X().ToMeters(), 1.0e-6);
+  Assert.CloseTo(A, East90.Y().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, East90.Z().ToMeters(), 1.0e-6);
+
+  const NorthPole: Vec.Position3 := Geo.ToEcefPosition(
+    Geo.GeographicCoordinate.Wgs84Degrees(90.0, 0.0, 0.0).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(0.0, NorthPole.X().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, NorthPole.Y().ToMeters(), 1.0e-6);
+  Assert.CloseTo(B, NorthPole.Z().ToMeters(), 1.0e-6);
+
+  const Elevated: Vec.Position3 := Geo.ToEcefPosition(
+    Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 1000.0).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(A + 1000.0, Elevated.X().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, Elevated.Y().ToMeters(), 1.0e-6);
+  Assert.CloseTo(0.0, Elevated.Z().ToMeters(), 1.0e-6);
+end procedure;
+
+@Test.Fact
+procedure ComputesCoincidentAndQuarterCircumferenceDistances();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    0.0,
+    Radius
+  ).Unwrap();
+
+  const Coincident: Geo.DistanceResult := Geo.SphericalInverse(Start, Start, Radius).Unwrap();
+  Assert.Equal(0.0, Coincident.Distance.ToMeters());
+  AssertBearingUndefined(Coincident.InitialBearing);
+  AssertBearingUndefined(Coincident.FinalBearing);
+  Assert.Equal('Sphere', Coincident.ModelName);
+
+  const QuarterPoint: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    90.0,
+    Radius
+  ).Unwrap();
+  const Quarter: Geo.DistanceResult := Geo.SphericalInverse(
+    Start,
+    QuarterPoint,
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(Math.Pi * RadiusMeters / 2.0, Quarter.Distance.ToMeters(), 1.0e-8);
+  AssertBearingCloseTo(Quarter.InitialBearing, 90.0, 1.0e-9);
+  AssertBearingCloseTo(Quarter.FinalBearing, 90.0, 1.0e-9);
+end procedure;
+
+@Test.Fact
+procedure ComputesEquatorialAntimeridianArcAndReversal();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+  const East179: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    179.0,
+    Radius
+  ).Unwrap();
+  const West179: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    -179.0,
+    Radius
+  ).Unwrap();
+  const ExpectedMeters: float64 := Math.Pi * RadiusMeters / 90.0;
+
+  const Forward: Geo.DistanceResult := Geo.SphericalInverse(East179, West179, Radius).Unwrap();
+  Assert.CloseTo(ExpectedMeters, Forward.Distance.ToMeters(), 1.0e-9);
+  AssertBearingCloseTo(Forward.InitialBearing, 90.0, 1.0e-9);
+  AssertBearingCloseTo(Forward.FinalBearing, 90.0, 1.0e-9);
+
+  const Reverse: Geo.DistanceResult := Geo.SphericalInverse(West179, East179, Radius).Unwrap();
+  Assert.CloseTo(ExpectedMeters, Reverse.Distance.ToMeters(), 1.0e-9);
+  Assert.Equal(Forward.Distance.ToMeters(), Reverse.Distance.ToMeters());
+  AssertBearingCloseTo(Reverse.InitialBearing, 270.0, 1.0e-9);
+  AssertBearingCloseTo(Reverse.FinalBearing, 270.0, 1.0e-9);
+end procedure;
+
+@Test.Fact
+procedure ComputesAntipodalAndPolarBearings();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+  const HalfCircumference: float64 := Math.Pi * RadiusMeters;
+
+  const Eq0: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    0.0,
+    Radius
+  ).Unwrap();
+  const Eq180: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    180.0,
+    Radius
+  ).Unwrap();
+  const EqAnti: Geo.DistanceResult := Geo.SphericalInverse(Eq0, Eq180, Radius).Unwrap();
+  Assert.CloseTo(HalfCircumference, EqAnti.Distance.ToMeters(), 1.0e-8);
+  AssertBearingUndefined(EqAnti.InitialBearing);
+  AssertBearingUndefined(EqAnti.FinalBearing);
+
+  const NorthPole: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    90.0,
+    0.0,
+    Radius
+  ).Unwrap();
+  const SouthPole: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    -90.0,
+    0.0,
+    Radius
+  ).Unwrap();
+  const PoleAnti: Geo.DistanceResult := Geo.SphericalInverse(
+    NorthPole,
+    SouthPole,
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(HalfCircumference, PoleAnti.Distance.ToMeters(), 1.0e-8);
+  AssertBearingUndefined(PoleAnti.InitialBearing);
+  AssertBearingUndefined(PoleAnti.FinalBearing);
+
+  const Eq45: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    45.0,
+    Radius
+  ).Unwrap();
+  const DepartPole: Geo.DistanceResult := Geo.SphericalInverse(
+    NorthPole,
+    Eq45,
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(HalfCircumference / 2.0, DepartPole.Distance.ToMeters(), 1.0e-8);
+  AssertBearingUndefined(DepartPole.InitialBearing);
+  AssertBearingCloseTo(DepartPole.FinalBearing, 180.0, 1.0e-9);
+
+  const ArrivePole: Geo.DistanceResult := Geo.SphericalInverse(
+    Eq45,
+    NorthPole,
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(HalfCircumference / 2.0, ArrivePole.Distance.ToMeters(), 1.0e-8);
+  AssertBearingCloseTo(ArrivePole.InitialBearing, 0.0, 1.0e-9);
+  AssertBearingUndefined(ArrivePole.FinalBearing);
+end procedure;
+
+@Test.Fact
+procedure RoundTripsSphericalDirectAndInverseAndRejectsNegativeDistance();
+begin
+  const Radius: Units.Length := Units.Length.FromMeters(RadiusMeters);
+  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    65.0,
+    175.0,
+    Radius
+  ).Unwrap();
+  const Distance: Units.Length := Units.Length.FromMeters(1500000.0);
+  const Bearing: Units.Angle := Deg(72.5);
+
+  const DirectOut: Geo.DirectResult := Geo.SphericalDirect(
+    Start,
+    Bearing,
+    Distance,
+    Radius
+  ).Unwrap();
+  Assert.Equal('Sphere', DirectOut.ModelName);
+  Assert.Equal(Start.HeightRef, DirectOut.Destination.HeightRef);
+  Assert.IsTrue(Geo.SameSystem(Start.System, DirectOut.Destination.System));
+
+  const InvOut: Geo.DistanceResult := Geo.SphericalInverse(
+    Start,
+    DirectOut.Destination,
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(Distance.ToMeters(), InvOut.Distance.ToMeters(), 1.0e-6);
+  AssertBearingCloseTo(InvOut.InitialBearing, 72.5, 1.0e-8);
+
+  const ZeroDirect: Geo.DirectResult := Geo.SphericalDirect(
+    Start,
+    Deg(360.0),
+    Units.Length.Zero(),
+    Radius
+  ).Unwrap();
+  Assert.CloseTo(Start.LatitudeDegrees(), ZeroDirect.Destination.LatitudeDegrees(), 1.0e-12);
+  Assert.CloseTo(Start.LongitudeDegrees(), ZeroDirect.Destination.LongitudeDegrees(), 1.0e-12);
+  AssertBearingCloseTo(ZeroDirect.FinalBearing, 0.0, 1.0e-9);
+
+  AssertNegativeDistance(
+    ExpectDirectError(
+      Geo.SphericalDirect(Start, Bearing, Units.Length.FromMeters(-1.0), Radius)
+    )
+  );
+  AssertInvalidRadius(
+    ExpectDirectError(Geo.SphericalDirect(Start, Bearing, Distance, Units.Length.Zero()))
+  );
+end procedure;
+
+end unit;
+

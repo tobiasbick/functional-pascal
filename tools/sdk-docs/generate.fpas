@@ -77,6 +77,10 @@ begin
     when '../std/math/transforms.md': 'doc Std.Math.Transforms';
     when '../std/README.md': 'doc Std.Text';
     when '../std/ai/openai.md': 'doc Std.Ai.OpenAi';
+    when '../std/astronomy.md': 'doc Std.Astronomy';
+    when '../std/chemistry.md': 'doc Std.Chemistry';
+    when '../std/chemistry/stoichiometry.md': 'doc Std.Chemistry.Stoichiometry';
+    when '../std/geography.md': 'doc Std.Geography';
     when '../std/collections/arrays.md': 'doc Std.Collections.Arrays';
     when '../std/collections/arrayview.md': 'doc Std.Collections.ArrayView';
     when '../std/collections/README.md': 'doc Std.Collections';

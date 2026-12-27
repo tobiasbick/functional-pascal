@@ -11,7 +11,10 @@ Phase 5 is implemented in [Std.Math.Rational](../../pascal/std/math/rational.md)
 Phase 6 is implemented in [Std.Math.Statistics](../../pascal/std/math/statistics.md) and [Std.Math.Statistics.Distributions](../../pascal/std/math/statistics/distributions.md), with Windows x86-64 measurements in [statistics.md](statistics.md#64-measurements-and-verification-windows-x86-64).
 Phase 7 is implemented in `Std.Physics.Constants`, `Std.Physics.Mechanics`, `Std.Physics.Gravity`, `Std.Physics.Thermodynamics`, `Std.Physics.Electricity`, `Std.Physics.Fluids`, `Std.Physics.Optics`, and `Std.Physics.Acoustics` ([physics.md](../../pascal/std/physics.md), [domains.md](../../pascal/std/physics/domains.md)), with Windows x86-64 measurements in [physics.md](physics.md#75-measurements-and-verification-windows-x86-64).
 Phase 8 is implemented in [Std.Math.Transforms](../../pascal/std/math/transforms.md) and [Std.Signal](../../pascal/std/signal.md), with Windows x86-64 measurements in [signal.md](signal.md#85-measurements-and-verification-windows-x86-64).
-Linux paired measurements, remaining Phase 4 extensions (iterative symmetric eigensolver, SVD, and `Std.Math.Linear.Sparse`), and Phases 9 to 12 remain open.
+Phase 9 is implemented in [Std.Chemistry](../../pascal/std/chemistry.md) (`Elements`, `Isotopes`, `Formula`, `MolarMass`, `Solutions`) and [Std.Chemistry.Stoichiometry](../../pascal/std/chemistry/stoichiometry.md), with Windows x86-64 measurements in [chemistry.md](chemistry.md#96-measurements-and-verification-windows-x86-64).
+Phase 10 is implemented in [Std.Geography](../../pascal/std/geography.md), with Windows x86-64 measurements in [geography.md](geography.md#104-measurements-and-verification-windows-x86-64).
+Phase 11 is implemented in [Std.Astronomy](../../pascal/std/astronomy.md), with Windows x86-64 measurements in [astronomy.md](astronomy.md#114-measurements-and-verification-windows-x86-64).
+Linux paired measurements, remaining Phase 4 extensions (iterative symmetric eigensolver, SVD, and `Std.Math.Linear.Sparse`), and Phase 12 remain open.
 Names for open units and types are provisional.
 See the [standard library handbook](../../pascal/std/README.md) for available features.
 

@@ -1,0 +1,864 @@
+// [Documentation](../../../../docs/pascal/std/astronomy.md#source)
+
+unit Tests.Fpas.Std.Astronomy.TimeScales_Frames;
+
+uses Std.Astronomy as Astro;
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+function Deg(Degrees: float64): Units.Angle;
+begin
+  return Units.Angle.FromRadians(Math.Radians(Degrees));
+end function;
+
+function Utc(
+  Year: int64;
+  Month: int64;
+  Day: int64;
+  Hour: int64;
+  Minute: int64;
+  Second: float64
+): Astro.Epoch;
+begin
+  return Astro.FromGregorian(Year, Month, Day, Hour, Minute, Second, Astro.TimeScale.Utc).Unwrap();
+end function;
+
+function ExpectEpochError(
+  Outcome: result of (Astro.Epoch, Astro.AstronomyError)
+): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected epoch conversion error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectIntError(Outcome: result of (int64, Astro.AstronomyError)): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected integer astronomy error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectFloatError(Outcome: result of (float64, Astro.AstronomyError)): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected float astronomy error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectAngleError(
+  Outcome: result of (Units.Angle, Astro.AstronomyError)
+): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected angle astronomy error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectInstantError(
+  Outcome: result of (Time.Instant, Astro.AstronomyError)
+): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected instant conversion error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectPositionError(
+  Outcome: result of (Vec.Position3, Astro.AstronomyError)
+): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected position astronomy error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+function ExpectStateError(
+  Outcome: result of (Astro.CartesianState, Astro.AstronomyError)
+): Astro.AstronomyError;
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('Expected state astronomy error');
+      return Astro.AstronomyError.OutOfRange;
+    when Error(const Cause: Astro.AstronomyError):
+      return Cause;
+  end case;
+end function;
+
+procedure AssertBeforeValidity(Cause: Astro.AstronomyError);
+begin
+  case Cause of
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      null;
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected EpochBeforeValidityRange, got InvalidDate');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected EpochBeforeValidityRange, got LeapSecondTableExpired');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected EpochBeforeValidityRange, got IncompatibleTimeScale');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected EpochBeforeValidityRange, got InvalidUt1Offset');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected EpochBeforeValidityRange, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected EpochBeforeValidityRange, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected EpochBeforeValidityRange, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected EpochBeforeValidityRange, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected EpochBeforeValidityRange, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected EpochBeforeValidityRange, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected EpochBeforeValidityRange, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected EpochBeforeValidityRange, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected EpochBeforeValidityRange, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertTableExpired(Cause: Astro.AstronomyError);
+begin
+  case Cause of
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      null;
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected LeapSecondTableExpired, got InvalidDate');
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected LeapSecondTableExpired, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected LeapSecondTableExpired, got IncompatibleTimeScale');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected LeapSecondTableExpired, got InvalidUt1Offset');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected LeapSecondTableExpired, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected LeapSecondTableExpired, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected LeapSecondTableExpired, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected LeapSecondTableExpired, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected LeapSecondTableExpired, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected LeapSecondTableExpired, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected LeapSecondTableExpired, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected LeapSecondTableExpired, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected LeapSecondTableExpired, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertIncompatibleScale(
+  Cause: Astro.AstronomyError;
+  WantExpected: Astro.TimeScale;
+  WantActual: Astro.TimeScale
+);
+begin
+  case Cause of
+    when Astro.AstronomyError.IncompatibleTimeScale(const Expected: Astro.TimeScale, const Actual: Astro.TimeScale):
+      Assert.Equal(WantExpected, Expected);
+      Assert.Equal(WantActual, Actual);
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected IncompatibleTimeScale, got InvalidDate');
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected IncompatibleTimeScale, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected IncompatibleTimeScale, got LeapSecondTableExpired');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected IncompatibleTimeScale, got InvalidUt1Offset');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected IncompatibleTimeScale, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected IncompatibleTimeScale, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected IncompatibleTimeScale, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected IncompatibleTimeScale, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected IncompatibleTimeScale, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected IncompatibleTimeScale, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected IncompatibleTimeScale, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected IncompatibleTimeScale, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected IncompatibleTimeScale, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertInvalidUt1Offset(Cause: Astro.AstronomyError);
+begin
+  case Cause of
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      null;
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected InvalidUt1Offset, got InvalidDate');
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected InvalidUt1Offset, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected InvalidUt1Offset, got LeapSecondTableExpired');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected InvalidUt1Offset, got IncompatibleTimeScale');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected InvalidUt1Offset, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected InvalidUt1Offset, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected InvalidUt1Offset, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected InvalidUt1Offset, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected InvalidUt1Offset, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected InvalidUt1Offset, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected InvalidUt1Offset, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected InvalidUt1Offset, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected InvalidUt1Offset, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertInvalidDate(Cause: Astro.AstronomyError);
+begin
+  case Cause of
+    when Astro.AstronomyError.InvalidDate:
+      null;
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected InvalidDate, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected InvalidDate, got LeapSecondTableExpired');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected InvalidDate, got IncompatibleTimeScale');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected InvalidDate, got InvalidUt1Offset');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected InvalidDate, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected InvalidDate, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected InvalidDate, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected InvalidDate, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected InvalidDate, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected InvalidDate, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected InvalidDate, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected InvalidDate, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected InvalidDate, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertFrameMismatch(
+  Cause: Astro.AstronomyError;
+  WantFirst: Astro.CelestialFrame;
+  WantSecond: Astro.CelestialFrame
+);
+begin
+  case Cause of
+    when Astro.AstronomyError.FrameMismatch(const First: Astro.CelestialFrame, const Second: Astro.CelestialFrame):
+      Assert.Equal(WantFirst, First);
+      Assert.Equal(WantSecond, Second);
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected FrameMismatch, got InvalidDate');
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected FrameMismatch, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected FrameMismatch, got LeapSecondTableExpired');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected FrameMismatch, got IncompatibleTimeScale');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected FrameMismatch, got InvalidUt1Offset');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected FrameMismatch, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected FrameMismatch, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected FrameMismatch, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected FrameMismatch, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected FrameMismatch, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected FrameMismatch, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected FrameMismatch, got ConvergenceFailed');
+    when Astro.AstronomyError.OutOfRange:
+      Assert.Fail('Expected FrameMismatch, got OutOfRange');
+  end case;
+end procedure;
+
+procedure AssertOutOfRange(Cause: Astro.AstronomyError);
+begin
+  case Cause of
+    when Astro.AstronomyError.OutOfRange:
+      null;
+    when Astro.AstronomyError.InvalidDate:
+      Assert.Fail('Expected OutOfRange, got InvalidDate');
+    when Astro.AstronomyError.EpochBeforeValidityRange(_):
+      Assert.Fail('Expected OutOfRange, got EpochBeforeValidityRange');
+    when Astro.AstronomyError.LeapSecondTableExpired(_):
+      Assert.Fail('Expected OutOfRange, got LeapSecondTableExpired');
+    when Astro.AstronomyError.IncompatibleTimeScale(_, _):
+      Assert.Fail('Expected OutOfRange, got IncompatibleTimeScale');
+    when Astro.AstronomyError.InvalidUt1Offset(_):
+      Assert.Fail('Expected OutOfRange, got InvalidUt1Offset');
+    when Astro.AstronomyError.FrameMismatch(_, _):
+      Assert.Fail('Expected OutOfRange, got FrameMismatch');
+    when Astro.AstronomyError.EpochMismatch:
+      Assert.Fail('Expected OutOfRange, got EpochMismatch');
+    when Astro.AstronomyError.InvalidGravitationalParameter:
+      Assert.Fail('Expected OutOfRange, got InvalidGravitationalParameter');
+    when Astro.AstronomyError.NonPositiveStepCount:
+      Assert.Fail('Expected OutOfRange, got NonPositiveStepCount');
+    when Astro.AstronomyError.InvalidTolerance:
+      Assert.Fail('Expected OutOfRange, got InvalidTolerance');
+    when Astro.AstronomyError.SingularOrbit(_):
+      Assert.Fail('Expected OutOfRange, got SingularOrbit');
+    when Astro.AstronomyError.UnboundOrbit(_):
+      Assert.Fail('Expected OutOfRange, got UnboundOrbit');
+    when Astro.AstronomyError.ConvergenceFailed:
+      Assert.Fail('Expected OutOfRange, got ConvergenceFailed');
+  end case;
+end procedure;
+
+procedure AssertDefinedDirection(
+  Coords: Astro.SphericalPosition;
+  ExpectedLonDeg: float64;
+  ExpectedLatDeg: float64;
+  ToleranceDeg: float64
+);
+begin
+  case Coords.Direction of
+    when Astro.DirectionResult.Defined(const Longitude: Units.Angle, const Latitude: Units.Angle):
+      Assert.CloseTo(ExpectedLonDeg, Math.Degrees(Longitude.ToRadians()), ToleranceDeg);
+      Assert.CloseTo(ExpectedLatDeg, Math.Degrees(Latitude.ToRadians()), ToleranceDeg);
+    when Astro.DirectionResult.Pole(_):
+      Assert.Fail('Expected Defined direction, got Pole');
+    when Astro.DirectionResult.Origin:
+      Assert.Fail('Expected Defined direction, got Origin');
+  end case;
+end procedure;
+
+procedure AssertPoleDirection(Coords: Astro.SphericalPosition; ExpectedLatDeg: float64);
+begin
+  case Coords.Direction of
+    when Astro.DirectionResult.Pole(const Latitude: Units.Angle):
+      Assert.CloseTo(ExpectedLatDeg, Math.Degrees(Latitude.ToRadians()), 1.0e-12);
+    when Astro.DirectionResult.Defined(_, _):
+      Assert.Fail('Expected Pole direction, got Defined');
+    when Astro.DirectionResult.Origin:
+      Assert.Fail('Expected Pole direction, got Origin');
+  end case;
+end procedure;
+
+procedure AssertOriginDirection(Coords: Astro.SphericalPosition);
+begin
+  case Coords.Direction of
+    when Astro.DirectionResult.Origin:
+      Assert.Equal(0.0, Coords.Radius.ToMeters());
+    when Astro.DirectionResult.Defined(_, _):
+      Assert.Fail('Expected Origin direction, got Defined');
+    when Astro.DirectionResult.Pole(_):
+      Assert.Fail('Expected Origin direction, got Pole');
+  end case;
+end procedure;
+
+procedure AssertPositionCloseTo(
+  Expected: Vec.Position3;
+  Actual: Vec.Position3;
+  ToleranceMeters: float64
+);
+begin
+  Assert.CloseTo(Expected.X().ToMeters(), Actual.X().ToMeters(), ToleranceMeters);
+  Assert.CloseTo(Expected.Y().ToMeters(), Actual.Y().ToMeters(), ToleranceMeters);
+  Assert.CloseTo(Expected.Z().ToMeters(), Actual.Z().ToMeters(), ToleranceMeters);
+end procedure;
+
+@Test.Fact
+procedure LeapSecondValidityBoundsAndTransitions();
+begin
+  const BeforeStart: Astro.Epoch := Utc(1971, 12, 31, 23, 59, 59.0);
+  AssertBeforeValidity(ExpectIntError(Astro.LeapSecondsAtUtc(BeforeStart)));
+  AssertBeforeValidity(ExpectEpochError(Astro.ToTai(BeforeStart)));
+  AssertBeforeValidity(ExpectEpochError(Astro.ToTt(BeforeStart)));
+
+  Assert.Equal(10, Astro.LeapSecondsAtUtc(Utc(1972, 1, 1, 0, 0, 0.0)).Unwrap());
+  Assert.Equal(10, Astro.LeapSecondsAtUtc(Utc(1972, 6, 30, 23, 59, 59.0)).Unwrap());
+  Assert.Equal(11, Astro.LeapSecondsAtUtc(Utc(1972, 7, 1, 0, 0, 0.0)).Unwrap());
+  Assert.Equal(32, Astro.LeapSecondsAtUtc(Utc(1999, 1, 1, 0, 0, 0.0)).Unwrap());
+  Assert.Equal(36, Astro.LeapSecondsAtUtc(Utc(2016, 12, 31, 23, 59, 59.0)).Unwrap());
+  Assert.Equal(37, Astro.LeapSecondsAtUtc(Utc(2017, 1, 1, 0, 0, 0.0)).Unwrap());
+  Assert.Equal(37, Astro.LeapSecondsAtUtc(Utc(2027, 6, 27, 23, 59, 59.0)).Unwrap());
+
+  const AtExpiry: Astro.Epoch := Utc(2027, 6, 28, 0, 0, 0.0);
+  AssertTableExpired(ExpectIntError(Astro.LeapSecondsAtUtc(AtExpiry)));
+  AssertTableExpired(ExpectEpochError(Astro.ToTai(AtExpiry)));
+  AssertTableExpired(ExpectEpochError(Astro.ToTt(AtExpiry)));
+
+  const TtEpoch: Astro.Epoch := Astro.Epoch.J2000Tt();
+  AssertIncompatibleScale(
+    ExpectIntError(Astro.LeapSecondsAtUtc(TtEpoch)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Tt
+  );
+end procedure;
+
+@Test.Fact
+procedure FromGregorianRejectsInvalidDates();
+begin
+  AssertInvalidDate(
+    ExpectEpochError(Astro.FromGregorian(2024, 13, 1, 0, 0, 0.0, Astro.TimeScale.Utc))
+  );
+  AssertInvalidDate(
+    ExpectEpochError(Astro.FromGregorian(2023, 2, 29, 0, 0, 0.0, Astro.TimeScale.Utc))
+  );
+  AssertInvalidDate(
+    ExpectEpochError(Astro.FromGregorian(2024, 1, 1, 24, 0, 0.0, Astro.TimeScale.Utc))
+  );
+  AssertInvalidDate(
+    ExpectEpochError(Astro.FromGregorian(2024, 1, 1, 0, 0, 60.0, Astro.TimeScale.Utc))
+  );
+  AssertInvalidDate(
+    ExpectEpochError(Astro.FromGregorian(2024, 1, 1, 0, 0, -0.1, Astro.TimeScale.Utc))
+  );
+end procedure;
+
+@Test.Fact
+procedure TimeScaleConversionsAndJ2000();
+begin
+  const J2000Utc: Astro.Epoch := Utc(2000, 1, 1, 11, 58, 55.816);
+  const J2000TtFromUtc: Astro.Epoch := Astro.ToTt(J2000Utc).Unwrap();
+  const J2000Tt: Astro.Epoch := Astro.Epoch.J2000Tt();
+  Assert.Equal(Astro.TimeScale.Tt, J2000TtFromUtc.Scale);
+  Assert.CloseTo(
+    0.0,
+    Astro.DifferenceSeconds(J2000TtFromUtc, J2000Tt).Unwrap(),
+    1.0e-6
+  );
+
+  const J2000TaiFromUtc: Astro.Epoch := Astro.ToTai(J2000Utc).Unwrap();
+  const ExpectedTai: Astro.Epoch := Astro.FromGregorian(
+    2000,
+    1,
+    1,
+    11,
+    59,
+    27.816,
+    Astro.TimeScale.Tai
+  ).Unwrap();
+  Assert.Equal(Astro.TimeScale.Tai, J2000TaiFromUtc.Scale);
+  Assert.CloseTo(
+    0.0,
+    Astro.DifferenceSeconds(J2000TaiFromUtc, ExpectedTai).Unwrap(),
+    1.0e-6
+  );
+
+  const TaiToTt: Astro.Epoch := Astro.ToTt(J2000TaiFromUtc).Unwrap();
+  const TtMinusTai: float64 := (TaiToTt.DaysSinceJ2000() - J2000TaiFromUtc.DaysSinceJ2000()) *
+    Astro.JulianDaySeconds;
+  Assert.CloseTo(Astro.TtMinusTaiSeconds, TtMinusTai, 1.0e-6);
+
+  const ExactTai: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    2451545.0,
+    0.0,
+    Astro.TimeScale.Tai
+  ).Unwrap();
+  const ExactTt: Astro.Epoch := Astro.ToTt(ExactTai).Unwrap();
+  Assert.CloseTo(
+    Astro.TtMinusTaiSeconds,
+    (ExactTt.DaysSinceJ2000() - ExactTai.DaysSinceJ2000()) * Astro.JulianDaySeconds,
+    1.0e-9
+  );
+  const BackToTai: Astro.Epoch := Astro.ToTai(ExactTt).Unwrap();
+  Assert.CloseTo(0.0, Astro.DifferenceSeconds(BackToTai, ExactTai).Unwrap(), 1.0e-9);
+
+  const Samples: array of Astro.Epoch := [
+    Utc(1972, 7, 1, 0, 0, 0.0),
+    Utc(1999, 1, 1, 0, 0, 0.0),
+    Utc(2017, 1, 1, 0, 0, 0.0)
+  ];
+  for Sample: Astro.Epoch in Samples do
+    const AsTai: Astro.Epoch := Astro.ToTai(Sample).Unwrap();
+    const AsTt: Astro.Epoch := Astro.ToTt(AsTai).Unwrap();
+    const FromTtToTai: Astro.Epoch := Astro.ToTai(AsTt).Unwrap();
+    const FromTaiToUtc: Astro.Epoch := Astro.ToUtc(FromTtToTai).Unwrap();
+    const FromTtToUtc: Astro.Epoch := Astro.ToUtc(AsTt).Unwrap();
+    Assert.CloseTo(0.0, Astro.DifferenceSeconds(FromTaiToUtc, Sample).Unwrap(), 1.0e-5);
+    Assert.CloseTo(0.0, Astro.DifferenceSeconds(FromTtToUtc, Sample).Unwrap(), 1.0e-5);
+  end for;
+
+  AssertIncompatibleScale(
+    ExpectFloatError(Astro.DifferenceSeconds(J2000Tt, J2000Utc)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Tt
+  );
+
+  const Advanced: Astro.Epoch := Astro.AdvanceSeconds(J2000Tt, 125.5).Unwrap();
+  Assert.Equal(Astro.TimeScale.Tt, Advanced.Scale);
+  Assert.CloseTo(125.5, Astro.DifferenceSeconds(Advanced, J2000Tt).Unwrap(), 1.0e-9);
+end procedure;
+
+@Test.Fact
+procedure UnixInstantConversionAndScaleIsolation();
+begin
+  const Samples: array of Time.Instant := [
+    Time.FromUnix(0, 0).Unwrap(),
+    Time.FromUnix(1483228800, 500000000).Unwrap(),
+    Time.FromUnix(-86400, 250000000).Unwrap()
+  ];
+  for Original: Time.Instant in Samples do
+    const AsEpoch: Astro.Epoch := Astro.FromUnixInstant(Original).Unwrap();
+    Assert.Equal(Astro.TimeScale.Utc, AsEpoch.Scale);
+    const RoundTripped: Time.Instant := Astro.ToUnixInstant(AsEpoch).Unwrap();
+    const OrigParts: Time.UnixParts := Time.ToUnix(Original);
+    const BackParts: Time.UnixParts := Time.ToUnix(RoundTripped);
+    Assert.Equal(OrigParts.Seconds, BackParts.Seconds);
+    Assert.CloseTo(
+      cast OrigParts.Nanosecond as float64,
+      cast BackParts.Nanosecond as float64,
+      2000.0
+    );
+  end for;
+
+  AssertIncompatibleScale(
+    ExpectInstantError(Astro.ToUnixInstant(Astro.Epoch.J2000Tt())),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Tt
+  );
+
+  const TaiEpoch: Astro.Epoch := Astro.ToTai(Utc(2017, 1, 1, 0, 0, 0.0)).Unwrap();
+  AssertIncompatibleScale(
+    ExpectInstantError(Astro.ToUnixInstant(TaiEpoch)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Tai
+  );
+
+  const Ut1Epoch: Astro.Epoch := Astro.ToUt1(Utc(2017, 1, 1, 0, 0, 0.0), 0.1).Unwrap();
+  AssertIncompatibleScale(
+    ExpectInstantError(Astro.ToUnixInstant(Ut1Epoch)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Ut1
+  );
+end procedure;
+
+@Test.Fact
+procedure Ut1OffsetBoundsAndConversionRejections();
+begin
+  const BaseUtc: Astro.Epoch := Utc(2020, 6, 15, 12, 0, 0.0);
+  const MinUt1: Astro.Epoch := Astro.ToUt1(BaseUtc, -0.9).Unwrap();
+  const ZeroUt1: Astro.Epoch := Astro.ToUt1(BaseUtc, 0.0).Unwrap();
+  const MaxUt1: Astro.Epoch := Astro.ToUt1(BaseUtc, 0.9).Unwrap();
+  Assert.Equal(Astro.TimeScale.Ut1, MinUt1.Scale);
+  Assert.Equal(Astro.TimeScale.Ut1, ZeroUt1.Scale);
+  Assert.Equal(Astro.TimeScale.Ut1, MaxUt1.Scale);
+  Assert.CloseTo(1.8, Astro.DifferenceSeconds(MaxUt1, MinUt1).Unwrap(), 1.0e-6);
+
+  AssertInvalidUt1Offset(ExpectEpochError(Astro.ToUt1(BaseUtc, 1.0)));
+  AssertInvalidUt1Offset(ExpectEpochError(Astro.ToUt1(BaseUtc, -0.95)));
+
+  AssertIncompatibleScale(
+    ExpectEpochError(Astro.ToUt1(Astro.Epoch.J2000Tt(), 0.0)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Tt
+  );
+  AssertIncompatibleScale(
+    ExpectEpochError(Astro.ToTai(ZeroUt1)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Ut1
+  );
+  AssertIncompatibleScale(
+    ExpectEpochError(Astro.ToTt(ZeroUt1)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Ut1
+  );
+  AssertIncompatibleScale(
+    ExpectEpochError(Astro.ToUtc(ZeroUt1)),
+    Astro.TimeScale.Utc,
+    Astro.TimeScale.Ut1
+  );
+end procedure;
+
+@Test.Fact
+procedure EarthRotationAngleMatchesSofaIauEra00();
+begin
+  const Ut1Epoch: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    2400000.5,
+    54388.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const Era: Units.Angle := Astro.EarthRotationAngle(Ut1Epoch).Unwrap();
+  Assert.CloseTo(0.4022837240028158, Era.ToRadians(), 1.0e-13);
+
+  AssertIncompatibleScale(
+    ExpectAngleError(Astro.EarthRotationAngle(Astro.Epoch.J2000Tt())),
+    Astro.TimeScale.Ut1,
+    Astro.TimeScale.Tt
+  );
+  AssertIncompatibleScale(
+    ExpectAngleError(Astro.EarthRotationAngle(Utc(2007, 10, 15, 0, 0, 0.0))),
+    Astro.TimeScale.Ut1,
+    Astro.TimeScale.Utc
+  );
+end procedure;
+
+@Test.Fact
+procedure CartesianSphericalMatchesSofaAndHandlesSingularities();
+begin
+  const Frame: Astro.CelestialFrame := Astro.CelestialFrame.IcrsEquatorialJ2000;
+
+  const PosX: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(1.0, 0.0, 0.0),
+    Frame
+  ).Unwrap();
+  AssertDefinedDirection(PosX, 0.0, 0.0, 1.0e-12);
+  Assert.CloseTo(1.0, PosX.Radius.ToMeters(), 1.0e-12);
+
+  const PosY: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(0.0, 2.0, 0.0),
+    Frame
+  ).Unwrap();
+  AssertDefinedDirection(PosY, 90.0, 0.0, 1.0e-12);
+  Assert.CloseTo(2.0, PosY.Radius.ToMeters(), 1.0e-12);
+
+  const NegX: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(-3.0, 0.0, 0.0),
+    Frame
+  ).Unwrap();
+  AssertDefinedDirection(NegX, 180.0, 0.0, 1.0e-12);
+  Assert.CloseTo(3.0, NegX.Radius.ToMeters(), 1.0e-12);
+
+  const NegY: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(0.0, -4.0, 0.0),
+    Frame
+  ).Unwrap();
+  AssertDefinedDirection(NegY, 270.0, 0.0, 1.0e-12);
+  Assert.CloseTo(4.0, NegY.Radius.ToMeters(), 1.0e-12);
+
+  const NorthPole: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(0.0, 0.0, 5.0),
+    Frame
+  ).Unwrap();
+  AssertPoleDirection(NorthPole, 90.0);
+  Assert.CloseTo(5.0, NorthPole.Radius.ToMeters(), 1.0e-12);
+  AssertPositionCloseTo(
+    Vec.Position3.FromMeters(0.0, 0.0, 5.0),
+    Astro.SphericalToCartesian(NorthPole).Unwrap(),
+    1.0e-12
+  );
+
+  const SouthPole: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.FromMeters(0.0, 0.0, -5.0),
+    Frame
+  ).Unwrap();
+  AssertPoleDirection(SouthPole, -90.0);
+  Assert.CloseTo(5.0, SouthPole.Radius.ToMeters(), 1.0e-12);
+  AssertPositionCloseTo(
+    Vec.Position3.FromMeters(0.0, 0.0, -5.0),
+    Astro.SphericalToCartesian(SouthPole).Unwrap(),
+    1.0e-12
+  );
+
+  const OriginSph: Astro.SphericalPosition := Astro.CartesianToSpherical(
+    Vec.Position3.Origin(),
+    Frame
+  ).Unwrap();
+  AssertOriginDirection(OriginSph);
+  AssertPositionCloseTo(
+    Vec.Position3.Origin(),
+    Astro.SphericalToCartesian(OriginSph).Unwrap(),
+    1.0e-12
+  );
+
+  Assert.Equal(270.0, Astro.NormalizeAngleDegrees(-90.0));
+  Assert.Equal(0.0, Astro.NormalizeAngleDegrees(360.0));
+  Assert.Equal(0.0, Astro.NormalizeAngleDegrees(-360.0));
+  Assert.Equal(0.0, Astro.NormalizeAngleDegrees(-0.0));
+  Assert.CloseTo(5.5, Astro.NormalizeAngleDegrees(725.5), 1.0e-12);
+
+  const Octants: array of Vec.Position3 := [
+    Vec.Position3.FromMeters(1.2, 2.3, 3.4),
+    Vec.Position3.FromMeters(-1.2, 2.3, 3.4),
+    Vec.Position3.FromMeters(-1.2, -2.3, 3.4),
+    Vec.Position3.FromMeters(1.2, -2.3, 3.4),
+    Vec.Position3.FromMeters(1.2, 2.3, -3.4),
+    Vec.Position3.FromMeters(-1.2, 2.3, -3.4),
+    Vec.Position3.FromMeters(-1.2, -2.3, -3.4),
+    Vec.Position3.FromMeters(1.2, -2.3, -3.4)
+  ];
+  for Point: Vec.Position3 in Octants do
+    const Sph: Astro.SphericalPosition := Astro.CartesianToSpherical(Point, Frame).Unwrap();
+    const Back: Vec.Position3 := Astro.SphericalToCartesian(Sph).Unwrap();
+    AssertPositionCloseTo(Point, Back, 1.0e-11);
+  end for;
+
+  AssertOutOfRange(
+    ExpectPositionError(
+      Astro.SphericalToCartesian(
+        Astro.SphericalPosition(
+          Radius := Units.Length.FromMeters(1.0),
+          Direction := Astro.DirectionResult.Origin,
+          Frame := Frame
+        )
+      )
+    )
+  );
+  AssertOutOfRange(
+    ExpectPositionError(
+      Astro.SphericalToCartesian(
+        Astro.SphericalPosition(
+          Radius := Units.Length.FromMeters(-1.0),
+          Direction := Astro.DirectionResult.Defined(Deg(0.0), Deg(0.0)),
+          Frame := Frame
+        )
+      )
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure EquatorialEclipticTransformsAndFrameGuards();
+begin
+  const EpsRad: float64 := Math.Radians(Astro.ObliquityJ2000Arcseconds / 3600.0);
+  const Vernal: Vec.Position3 := Vec.Position3.FromMeters(1.0e9, 0.0, 0.0);
+  AssertPositionCloseTo(Vernal, Astro.EquatorialToEclipticPosition(Vernal), 1.0e-6);
+  AssertPositionCloseTo(Vernal, Astro.EclipticToEquatorialPosition(Vernal), 1.0e-6);
+
+  const EqPole: Vec.Position3 := Vec.Position3.FromMeters(0.0, 0.0, 1.0);
+  const Tilted: Vec.Position3 := Astro.EquatorialToEclipticPosition(EqPole);
+  AssertPositionCloseTo(
+    Vec.Position3.FromMeters(0.0, Math.Sin(EpsRad), Math.Cos(EpsRad)),
+    Tilted,
+    1.0e-14
+  );
+
+  const EqState: Astro.CartesianState := Astro.CartesianState(
+    Position := Vec.Position3.FromMeters(1.23e7, -4.56e7, 7.89e6),
+    Velocity := Vec.Velocity3.FromMetersPerSecond(1234.5, -2345.6, 345.7),
+    Frame := Astro.CelestialFrame.IcrsEquatorialJ2000,
+    AtEpoch := Astro.Epoch.J2000Tt()
+  );
+  const EclState: Astro.CartesianState := Astro.EquatorialToEclipticState(EqState).Unwrap();
+  Assert.Equal(Astro.CelestialFrame.EclipticJ2000, EclState.Frame);
+  Assert.Equal(EqState.AtEpoch, EclState.AtEpoch);
+
+  const BackState: Astro.CartesianState := Astro.EclipticToEquatorialState(EclState).Unwrap();
+  Assert.Equal(Astro.CelestialFrame.IcrsEquatorialJ2000, BackState.Frame);
+  Assert.Equal(EqState.AtEpoch, BackState.AtEpoch);
+  // At 4.56e7 m, 1 ULP of float64 is ~7.5e-9 m; check round-trip within 1e-7 m (~2e-15 relative).
+  AssertPositionCloseTo(EqState.Position, BackState.Position, 1.0e-7);
+  Assert.CloseTo(
+    EqState.Velocity.X().ToMetersPerSecond(),
+    BackState.Velocity.X().ToMetersPerSecond(),
+    1.0e-10
+  );
+  Assert.CloseTo(
+    EqState.Velocity.Y().ToMetersPerSecond(),
+    BackState.Velocity.Y().ToMetersPerSecond(),
+    1.0e-10
+  );
+  Assert.CloseTo(
+    EqState.Velocity.Z().ToMetersPerSecond(),
+    BackState.Velocity.Z().ToMetersPerSecond(),
+    1.0e-10
+  );
+
+  AssertFrameMismatch(
+    ExpectStateError(Astro.EquatorialToEclipticState(EclState)),
+    Astro.CelestialFrame.IcrsEquatorialJ2000,
+    Astro.CelestialFrame.EclipticJ2000
+  );
+  AssertFrameMismatch(
+    ExpectStateError(Astro.EclipticToEquatorialState(EqState)),
+    Astro.CelestialFrame.EclipticJ2000,
+    Astro.CelestialFrame.IcrsEquatorialJ2000
+  );
+end procedure;
+
+@Test.Fact
+procedure EquatorialTerrestrialTransformsAndTimeScaleGuards();
+begin
+  const Ut1Epoch: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    2400000.5,
+    54388.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const EraRad: float64 := Astro.EarthRotationAngle(Ut1Epoch).Unwrap().ToRadians();
+
+  const EqPoint: Vec.Position3 := Vec.Position3.FromMeters(6.378e6, 0.0, 1.2e6);
+  const TerrPoint: Vec.Position3 := Astro.EquatorialToTerrestrialPosition(
+    EqPoint,
+    Ut1Epoch
+  ).Unwrap();
+  AssertPositionCloseTo(
+    Vec.Position3.FromMeters(
+      6.378e6 * Math.Cos(EraRad),
+      -6.378e6 * Math.Sin(EraRad),
+      1.2e6
+    ),
+    TerrPoint,
+    1.0e-6
+  );
+
+  const RoundTripped: Vec.Position3 := Astro.TerrestrialToEquatorialPosition(
+    TerrPoint,
+    Ut1Epoch
+  ).Unwrap();
+  AssertPositionCloseTo(EqPoint, RoundTripped, 1.0e-9);
+
+  AssertIncompatibleScale(
+    ExpectPositionError(Astro.EquatorialToTerrestrialPosition(EqPoint, Astro.Epoch.J2000Tt())),
+    Astro.TimeScale.Ut1,
+    Astro.TimeScale.Tt
+  );
+  AssertIncompatibleScale(
+    ExpectPositionError(
+      Astro.TerrestrialToEquatorialPosition(TerrPoint, Utc(2007, 10, 15, 0, 0, 0.0))
+    ),
+    Astro.TimeScale.Ut1,
+    Astro.TimeScale.Utc
+  );
+end procedure;
+
+end unit;
+

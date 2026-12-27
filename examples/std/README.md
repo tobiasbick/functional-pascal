@@ -24,6 +24,10 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 - [Local chat](ai/openai.fpas). List models or stream one answer from a running OpenAI-compatible server.
   See [run the example](../../docs/pascal/std/ai/openai.md#run-the-example) for the arguments.
 
+## Astronomy
+
+- [Orbit ephemeris](astronomy/orbit_ephemeris.fpas). Convert J2000.0 UTC to TAI and TT, evaluate IAU 2000 `EarthRotationAngle`, rotate Standish/JPL Earth–Moon Barycenter elements from `EclipticJ2000` to `IcrsEquatorialJ2000`, compare 90-day `PropagateKepler`, `PropagateRk4`, and `PropagateRk45` numerical errors, and check circular LEO closure with `Std.Astronomy`.
+
 ## Audio
 
 - [Harbor Chimes](audio/chimes.fpas). Mix a generated WAV clip and tones into an eight-second stereo file.
@@ -36,6 +40,10 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
 ## Bytes
 
 - [Packet](bytes/packet.fpas). Prefix a payload with its length and finish a `Std.Bytes` buffer.
+
+## Chemistry
+
+- [Reaction and solution](chemistry/reaction_solution.fpas). Parse neutral formulas, compute interval-aware and isotopic molar masses, dilute solutions with solute conservation, and balance `Al + H2SO4 -> Al2(SO4)3 + H2` with `Std.Chemistry.*`.
 
 ## Collections
 
@@ -74,6 +82,10 @@ New-Item -ItemType Directory -Force .temp-data/std-examples
   Both [missions](../../docs/pascal/std/game/missions.md) support [save and resume](../../docs/pascal/std/game/missions-save.md).
 - [Harbor Lights](game/harbor/main.fpas). Deliver cargo with drag and drop or the keyboard.
   See the [controls and replay checks](../../docs/pascal/std/game/harbor.md).
+
+## Geography
+
+- [Geodesic route](geography/geodesic_route.fpas). Compare antimeridian crossings on Mean Sphere and WGS 84, verify Flinders Peak to Buninyong with round-trip residual, handle near-antipodal and exact antipodal bearings, compute ECEF `Position3`, and reject unsupported datum conversions with `Std.Geography`.
 
 ## Graphics
 

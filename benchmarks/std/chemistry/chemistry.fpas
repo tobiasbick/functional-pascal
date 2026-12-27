@@ -1,0 +1,409 @@
+// [Documentation](../../../docs/pascal/std/chemistry.md#source)
+
+program BenchChemistry;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Formula as Formula;
+uses Std.Chemistry.Isotopes as Isotopes;
+uses Std.Chemistry.MolarMass as MolarMass;
+uses Std.Chemistry.Solutions as Solutions;
+uses Std.Chemistry.Stoichiometry as Stoichiometry;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Units as Units;
+
+const ChecksumMod: int64 := 1000000007;
+
+// Deterministic checksum and wall-clock timing output for one benchmark phase.
+type PhaseSummary = record
+  Checksum: int64;
+  ElapsedNs: uint64;
+  Iterations: int64;
+end record;
+
+// Pre-parsed chemical reaction for repeated exact stoichiometric balancing.
+type ReactionCase = record
+  Reactants: array of Formula.ParsedFormula;
+  Products: array of Formula.ParsedFormula;
+end record;
+
+function AddChecksumInt(Base: int64; Value: int64): int64;
+begin
+  const Term: int64 := ((Value mod ChecksumMod) + ChecksumMod) mod ChecksumMod;
+  return (Base + Term) mod ChecksumMod;
+end function;
+
+function AddChecksumFloat(Base: int64; Value: float64; Scale: float64): int64;
+begin
+  const Rounded: int64 := cast Math.Round(Value * Scale) as int64;
+  return AddChecksumInt(Base, Rounded);
+end function;
+
+procedure ReportPhase(Name: string; Summary: PhaseSummary);
+begin
+  const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
+  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+end procedure;
+
+function ElementWeightNominal(Weight: Elements.StandardAtomicWeight): float64;
+begin
+  return case Weight of
+    when Elements.StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const Uncertainty: float64): Value +
+      Uncertainty * 0.0;
+    when Elements.StandardAtomicWeight.Interval(const Lower: float64, const Upper: float64): Lower +
+      0.5 * (Upper - Lower);
+    when Elements.StandardAtomicWeight.Missing: 0.0;
+  end case;
+end function;
+
+function CoeffsMatch(Actual: array of int64; Expected: array of int64): boolean;
+begin
+  if Actual.Length() <> Expected.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Actual.Length() - 1 do
+    if Actual[I] <> Expected[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ParseFormulaList(Texts: array of string): array of Formula.ParsedFormula;
+begin
+  return array.Generate(
+    Texts.Length(),
+    function(Index: int64): Formula.ParsedFormula begin
+      return Formula.Parse(Texts[Index]).Unwrap();
+    end function
+  );
+end function;
+
+function RunElementsLookupWorkload(Quick: boolean): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    200
+  end if;
+  const Symbols: array of string := array.Generate(
+    Elements.ElementCount,
+    function(Index: int64): string begin
+      return Elements.ByAtomicNumber(Index + 1).Unwrap().Symbol;
+    end function
+  );
+
+  var NumberAcc: int64 := 0;
+  var MissingAcc: int64 := 0;
+  var WeightAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Z: int64 := 1 to Elements.ElementCount do
+      const ByNum: Elements.Element := Elements.ByAtomicNumber(Z).Unwrap();
+      const BySym: Elements.Element := Elements.BySymbol(Symbols[Z - 1]).Unwrap();
+      NumberAcc := NumberAcc + ByNum.AtomicNumber + BySym.AtomicNumber;
+      const NomNum: float64 := ElementWeightNominal(ByNum.Weight);
+      const NomSym: float64 := ElementWeightNominal(BySym.Weight);
+      WeightAcc := WeightAcc + NomNum + NomSym;
+      if ByNum.Weight is Elements.StandardAtomicWeight.Missing then
+        MissingAcc := MissingAcc + 1;
+      end if;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Sanity check element catalogue lookup outside the timed loop.
+  const Cobalt: Elements.Element := Elements.BySymbol('Co').Unwrap();
+  if (Cobalt.AtomicNumber <> 27) or (MissingAcc = 0) then
+    panic($"elements_lookup_batch sanity check failed: Co={Cobalt.AtomicNumber} missing={MissingAcc}");
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, NumberAcc);
+  Check := AddChecksumInt(Check, MissingAcc);
+  Check := AddChecksumFloat(Check, WeightAcc * InvRepeats, 100.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunFormulaParseWorkload(Quick: boolean; FormulaTexts: array of string): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    600
+  end if;
+
+  var TotalAtomAcc: int64 := 0;
+  var DistinctAcc: int64 := 0;
+  var SpecificAcc: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Text: string in FormulaTexts do
+      const Parsed: Formula.ParsedFormula := Formula.Parse(Text).Unwrap();
+      TotalAtomAcc := TotalAtomAcc + Parsed.TotalAtoms;
+      DistinctAcc := DistinctAcc + Parsed.DistinctElements();
+      SpecificAcc := SpecificAcc + Parsed.CountOf(8) + Parsed.CountOf(6);
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify nested-group expansion and case-sensitive symbol handling outside the timed loop.
+  const CoParsed: Formula.ParsedFormula := Formula.Parse('Co').Unwrap();
+  const PrussianBlue: Formula.ParsedFormula := Formula.Parse('Fe4(Fe(CN)6)3').Unwrap();
+  const AmmoniumSulfate: Formula.ParsedFormula := Formula.Parse('((NH4)2SO4)2').Unwrap();
+  if (CoParsed.DistinctElements() <> 1) or (CoParsed.CountOf(27) <> 1)
+    or (PrussianBlue.TotalAtoms <> 43) or (PrussianBlue.CountOf(26) <> 7)
+    or (PrussianBlue.CountOf(6) <> 18) or (PrussianBlue.CountOf(7) <> 18)
+    or (AmmoniumSulfate.TotalAtoms <> 30) or (AmmoniumSulfate.CountOf(7) <> 4)
+    or (AmmoniumSulfate.CountOf(1) <> 16) or (AmmoniumSulfate.CountOf(16) <> 2)
+    or (AmmoniumSulfate.CountOf(8) <> 8)
+  then
+    panic('formula_parse_batch sanity check failed');
+  end if;
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, TotalAtomAcc);
+  Check := AddChecksumInt(Check, DistinctAcc);
+  Check := AddChecksumInt(Check, SpecificAcc);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunMolarMassSolutionsWorkload(
+  Quick: boolean;
+  ParsedAll: array of Formula.ParsedFormula;
+  ParsedIsotopeFormulas: array of Formula.ParsedFormula;
+  SelectedIsotopes: array of Isotopes.Isotope
+): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    1000
+  end if;
+  const CountAll: int64 := ParsedAll.Length();
+  const SoluteAmounts: array of Units.AmountOfSubstance := array.Generate(
+    CountAll,
+    function(Index: int64): Units.AmountOfSubstance begin
+      return Units.AmountOfSubstance.FromMoles(0.25 + (cast Index as float64) * 0.15);
+    end function
+  );
+  const InitialVolumes: array of Units.Volume := array.Generate(
+    CountAll,
+    function(Index: int64): Units.Volume begin
+      return Units.Volume.FromLiters(0.2 + (cast Index as float64) * 0.1).Unwrap();
+    end function
+  );
+  const FinalVolumes: array of Units.Volume := array.Generate(
+    CountAll,
+    function(Index: int64): Units.Volume begin
+      return Units.Volume.FromLiters(1.0 + (cast Index as float64) * 0.25).Unwrap();
+    end function
+  );
+
+  var RelMassAcc: float64 := 0.0;
+  var IsoMassAcc: float64 := 0.0;
+  var ConcAcc: float64 := 0.0;
+  var MassConcAcc: float64 := 0.0;
+  var DilutedAcc: float64 := 0.0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for I: int64 := 0 to CountAll - 1 do
+      const MassRes: MolarMass.MolarMassResult := MolarMass.Calculate(ParsedAll[I]).Unwrap();
+      const AmountC: Units.AmountConcentration := Solutions.AmountConcentration(
+        SoluteAmounts[I],
+        InitialVolumes[I]
+      ).Unwrap();
+      const MassC: Units.MassConcentration := Solutions.MassConcentrationFromAmount(
+        AmountC,
+        MassRes.NominalMolarMass
+      ).Unwrap();
+      const DilutedC: Units.AmountConcentration := Solutions.DiluteAmount(
+        AmountC,
+        InitialVolumes[I],
+        FinalVolumes[I]
+      ).Unwrap();
+      RelMassAcc := RelMassAcc + MassRes.NominalRelativeMass;
+      ConcAcc := ConcAcc + AmountC.ToMolesPerCubicMeter() * 1.0e-3;
+      MassConcAcc := MassConcAcc + MassC.ToKilogramsPerCubicMeter();
+      DilutedAcc := DilutedAcc + DilutedC.ToMolesPerCubicMeter() * 1.0e-3;
+    end for;
+
+    for ParsedIso: Formula.ParsedFormula in ParsedIsotopeFormulas do
+      const IsoRes: MolarMass.MolarMassResult := MolarMass.CalculateFromIsotopes(
+        ParsedIso,
+        SelectedIsotopes
+      ).Unwrap();
+      IsoMassAcc := IsoMassAcc + IsoRes.NominalRelativeMass;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Sanity check dilution ordering and positive mass concentration outside the timed loop.
+  if (DilutedAcc <= 0.0) or (DilutedAcc >= ConcAcc) or (MassConcAcc <= 0.0) then
+    panic('molarmass_solutions_batch sanity check failed');
+  end if;
+
+  const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
+  var Check: int64 := 0;
+  Check := AddChecksumFloat(Check, RelMassAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, IsoMassAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, ConcAcc * InvRepeats, 1000.0);
+  Check := AddChecksumFloat(Check, MassConcAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, DilutedAcc * InvRepeats, 1000.0);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+function RunStoichiometryWorkload(Quick: boolean; Reactions: array of ReactionCase): PhaseSummary;
+begin
+  const Repeats: int64 := if Quick then
+    2
+  else
+    200
+  end if;
+
+  var ReactantCoeffAcc: int64 := 0;
+  var ProductCoeffAcc: int64 := 0;
+  var AtomCheckAcc: int64 := 0;
+
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Repeats - 1 do
+    for Item: ReactionCase in Reactions do
+      const Balanced: Stoichiometry.BalancedEquation := Stoichiometry.Balance(
+        Item.Reactants,
+        Item.Products
+      ).Unwrap();
+      for Coeff: int64 in Balanced.ReactantCoefficients do
+        ReactantCoeffAcc := ReactantCoeffAcc + Coeff;
+      end for;
+
+      for Coeff: int64 in Balanced.ProductCoefficients do
+        ProductCoeffAcc := ProductCoeffAcc + Coeff;
+      end for;
+
+      for CheckItem: Stoichiometry.ElementBalance in Balanced.ElementChecks do
+        AtomCheckAcc := AtomCheckAcc + CheckItem.AtomsPerSide;
+      end for;
+    end for;
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  // Verify exact expected coefficients for each reaction outside the timed loop.
+  const Water: Stoichiometry.BalancedEquation := Stoichiometry.Balance(
+    Reactions[0].Reactants,
+    Reactions[0].Products
+  ).Unwrap();
+  const Propane: Stoichiometry.BalancedEquation := Stoichiometry.Balance(
+    Reactions[1].Reactants,
+    Reactions[1].Products
+  ).Unwrap();
+  const Aluminum: Stoichiometry.BalancedEquation := Stoichiometry.Balance(
+    Reactions[2].Reactants,
+    Reactions[2].Products
+  ).Unwrap();
+  const Redox: Stoichiometry.BalancedEquation := Stoichiometry.Balance(
+    Reactions[3].Reactants,
+    Reactions[3].Products
+  ).Unwrap();
+  if not CoeffsMatch(Water.ReactantCoefficients, [2, 1])
+    or not CoeffsMatch(Water.ProductCoefficients, [2])
+    or not CoeffsMatch(Propane.ReactantCoefficients, [1, 5])
+    or not CoeffsMatch(Propane.ProductCoefficients, [3, 4])
+    or not CoeffsMatch(Aluminum.ReactantCoefficients, [2, 3])
+    or not CoeffsMatch(Aluminum.ProductCoefficients, [1, 3])
+    or not CoeffsMatch(Redox.ReactantCoefficients, [2, 16])
+    or not CoeffsMatch(Redox.ProductCoefficients, [2, 2, 8, 5])
+  then
+    panic('stoichiometry_balance_batch sanity check failed');
+  end if;
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, ReactantCoeffAcc);
+  Check := AddChecksumInt(Check, ProductCoeffAcc);
+  Check := AddChecksumInt(Check, AtomCheckAcc);
+  return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Detail: boolean := '--detail' in Process.Arguments();
+
+  // Pre-parse formulas and select principal curated isotopes outside timed numerical phases.
+  const FormulaTexts: array of string := [
+    'H2O',
+    'CO2',
+    'Co',
+    'Ca(OH)2',
+    'Al2(SO4)3',
+    'Fe4(Fe(CN)6)3',
+    '((NH4)2SO4)2'
+  ];
+  const ParsedAll: array of Formula.ParsedFormula := ParseFormulaList(FormulaTexts);
+  const ParsedIsotopeFormulas: array of Formula.ParsedFormula := ParseFormulaList(
+    ['H2O', 'CO2', 'Al2(SO4)3', '((NH4)2SO4)2']
+  );
+  const SelectedIsotopes: array of Isotopes.Isotope := [
+    Isotopes.ByNuclide(1, 1).Unwrap(),
+    Isotopes.ByNuclide(6, 12).Unwrap(),
+    Isotopes.ByNuclide(7, 14).Unwrap(),
+    Isotopes.ByNuclide(8, 16).Unwrap(),
+    Isotopes.ByNuclide(13, 27).Unwrap(),
+    Isotopes.ByNuclide(16, 32).Unwrap()
+  ];
+  const Reactions: array of ReactionCase := [
+    ReactionCase(
+      Reactants := ParseFormulaList(['H2', 'O2']),
+      Products := ParseFormulaList(['H2O'])
+    ),
+    ReactionCase(
+      Reactants := ParseFormulaList(['C3H8', 'O2']),
+      Products := ParseFormulaList(['CO2', 'H2O'])
+    ),
+    ReactionCase(
+      Reactants := ParseFormulaList(['Al', 'H2SO4']),
+      Products := ParseFormulaList(['Al2(SO4)3', 'H2'])
+    ),
+    ReactionCase(
+      Reactants := ParseFormulaList(['KMnO4', 'HCl']),
+      Products := ParseFormulaList(['KCl', 'MnCl2', 'H2O', 'Cl2'])
+    )
+  ];
+
+  const ElementsRes: PhaseSummary := RunElementsLookupWorkload(Quick);
+  const FormulaRes: PhaseSummary := RunFormulaParseWorkload(Quick, FormulaTexts);
+  const MolarRes: PhaseSummary := RunMolarMassSolutionsWorkload(
+    Quick,
+    ParsedAll,
+    ParsedIsotopeFormulas,
+    SelectedIsotopes
+  );
+  const StoichRes: PhaseSummary := RunStoichiometryWorkload(Quick, Reactions);
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, ElementsRes.Checksum);
+  Check := AddChecksumInt(Check, FormulaRes.Checksum);
+  Check := AddChecksumInt(Check, MolarRes.Checksum);
+  Check := AddChecksumInt(Check, StoichRes.Checksum);
+  Console.WriteLn($"checksum={Check}");
+
+  if Detail then
+    const TotalNs: uint64 := ElementsRes.ElapsedNs + FormulaRes.ElapsedNs +
+      MolarRes.ElapsedNs + StoichRes.ElapsedNs;
+    const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
+    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    ReportPhase('elements_lookup_batch', ElementsRes);
+    ReportPhase('formula_parse_batch', FormulaRes);
+    ReportPhase('molarmass_solutions_batch', MolarRes);
+    ReportPhase('stoichiometry_balance_batch', StoichRes);
+  end if;
+end;
+
+end program;
+

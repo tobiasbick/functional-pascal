@@ -56,3 +56,43 @@ Check every element count on both sides. Defer charged equations until the parse
 Verify the catalogue, parser and calculations separately with offline fixtures.
 Test nested groups, count overflow, missing values, interval propagation and an equation with more than one independent solution.
 Require a reviewable data change report when an edition changes. Keep the SDK usable without a network connection.
+
+## 9.6 Measurements and verification (Windows x86-64)
+
+Phase 9 is implemented with offline reference tables and no network access.
+
+- **Data editions:** [CIAAW standard atomic weights](https://ciaaw.org/atomic-weights.htm) 2021 covers 118 elements (14 intervals, 70 value with uncertainty, 34 missing).
+  [CIAAW isotopic abundances](https://ciaaw.org/isotopic-abundances.htm) supplies composition, and [AME2020](https://www-nds.iaea.org/amdc/) supplies masses for 23 curated nuclides.
+- **Units and examples:** Public units are `Elements`, `Isotopes`, `Formula`, `MolarMass`, `Solutions`, and `Stoichiometry` with private helper unit `Std.Chemistry.Model`.
+  Reference pages live at [chemistry.md](../../pascal/std/chemistry.md) and [stoichiometry.md](../../pascal/std/chemistry/stoichiometry.md).
+  The portable example is [reaction_solution.fpas](../../../examples/std/chemistry/reaction_solution.fpas).
+- **Tests:** `chemistry-tests` passes `17/17` tests. `Tests.Native.Units.Chemistry` passes `3/3` tests.
+
+### Optimization study
+
+The workload is [chemistry.fpas](../../../benchmarks/std/chemistry/chemistry.fpas) with identical `200/600/1000/200` counts (`checksum=5175853`).
+
+- **Before:** `366.47 ms` session timing and `312.30 ms` initial median, `1,779,010` allocations (`221.42 MB`), `Formula` 119-element array churn (`70.9 MB`), `Rational.Normalize128` (`19,899` calls, `18.91 MB`), and a linear 118-arm `BySymbol` lookup (`78.6 ms` self).
+- **Changes:** Added a sparse formula stack, an unboxed `int64` fast path in `Std.Math.Rational`, a 26-bucket ASCII `BySymbol` lookup, and lazy `MolarMass` uncertainty arrays.
+  Removed unused `Model.MapUnitError`.
+- **After:** `217.72 ms` median, `1,143,870` allocations (`-35.7%`), `113.95 MB` allocated (`-48.5%`, `-107.47 MB`), and `0` leaked bytes.
+  `elements` is `3.89x` faster (`26.6 ms`). `formula` is `2.11x` faster (`36.1 ms`). `stoichiometry` is `1.86x` faster (`50.0 ms`).
+
+### Final benchmark results
+
+| Metric | Value |
+| --- | --- |
+| Quick smoke (`--quick`) | `checksum=2259845` in `1.26 ms` |
+| Full checksum | `5175853` |
+| 5-pair median (SIMD) | `217.72 ms` |
+| 5-pair median (`FPAS_SIMD=scalar`) | `216.41 ms` |
+| Phase breakdown | `elements` `26.6 ms`, `formula` `36.1 ms`, `molarmass_solutions` `101.0 ms`, `stoichiometry` `50.0 ms` |
+| Profiled `arcNs` share | `7.35%` of `activeNs` |
+| Leaked bytes | `0` |
+
+### Open items
+
+- Collect paired Linux x86-64 measurements.
+- Expand the curated isotope catalogue beyond 23 nuclides.
+- Evaluate charged and hydrate formula extensions.
+- Inline `NeumaierStep` and add an `int64` fast path to `Fraction.Negate`.

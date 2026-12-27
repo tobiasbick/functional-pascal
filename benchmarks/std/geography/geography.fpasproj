@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-geography",
+  "kind": "program",
+  "entry": "geography.fpas",
+  "output": "../../../build/benchmarks/bench-geography"
+}

@@ -1,0 +1,239 @@
+// [Documentation](../../../../docs/pascal/std/geography.md#source)
+
+unit Std.Geography.Spherical;
+
+uses Std.Geography.Model as Model;
+uses Std.Math as Math;
+uses Std.Units as Units;
+
+const CoincidentAngleToleranceRadians: float64 := 1.0e-15;
+const AntipodalAngleToleranceRadians: float64 := 1.0e-12;
+const SphereModelName: string := 'Sphere';
+
+function ForwardAzimuthDegrees(Lat1: float64; Lat2: float64; DeltaLon: float64): float64;
+begin
+  const SinLat1: float64 := Math.Sin(Lat1);
+  const CosLat1: float64 := Math.Cos(Lat1);
+  const SinLat2: float64 := Math.Sin(Lat2);
+  const CosLat2: float64 := Math.Cos(Lat2);
+  const Y: float64 := Math.Sin(DeltaLon) * CosLat2;
+  const X: float64 := CosLat1 * SinLat2 - SinLat1 * CosLat2 * Math.Cos(DeltaLon);
+  return Model.NormalizeAzimuthDegrees(Math.Degrees(Math.Atan2(Y, X)));
+end function;
+
+function DefinedBearingFromDegrees(Degrees: float64): Model.BearingResult;
+begin
+  const NormalizedDegrees: float64 := Model.NormalizeAzimuthDegrees(Degrees);
+  return Model.BearingResult.Defined(
+    Azimuth := Units.Angle.FromRadians(Math.Radians(NormalizedDegrees))
+  );
+end function;
+
+// Solve the inverse great-circle problem between Start and Finish on a sphere of Radius.
+// Uses the atan2 central-angle formula for accuracy across short, antimeridian, and antipodal spans.
+public function SphericalInverse(
+  Start: Model.GeographicCoordinate;
+  Finish: Model.GeographicCoordinate;
+  Radius: Units.Length
+): result of (Model.DistanceResult, Model.GeographyError);
+begin
+  const RadiusMeters: float64 := Radius.ToMeters();
+  if (not Model.IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+    return Error(Model.GeographyError.InvalidRadius);
+  end if;
+
+  if not Model.SameSystem(Start.System, Finish.System) then
+    return Error(
+      Model.GeographyError.FrameMismatch(First := Start.System, Second := Finish.System)
+    );
+  end if;
+
+  const Lat1: float64 := Start.Latitude.ToRadians();
+  const Lat2: float64 := Finish.Latitude.ToRadians();
+  const Lon1Deg: float64 := Start.LongitudeDegrees();
+  const Lon2Deg: float64 := Finish.LongitudeDegrees();
+  if (not Model.IsFiniteFloat64(
+    Lat1
+  )) or (not Model.IsFiniteFloat64(
+    Lat2
+  )) or (not Model.IsFiniteFloat64(Lon1Deg)) or (not Model.IsFiniteFloat64(Lon2Deg))
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const DeltaLonDeg: float64 := Model.NormalizeLongitudeDegrees(Lon2Deg - Lon1Deg);
+  const DeltaLon: float64 := Math.Radians(DeltaLonDeg);
+  const SinLat1: float64 := Math.Sin(Lat1);
+  const CosLat1: float64 := Math.Cos(Lat1);
+  const SinLat2: float64 := Math.Sin(Lat2);
+  const CosLat2: float64 := Math.Cos(Lat2);
+  const SinDLon: float64 := Math.Sin(DeltaLon);
+  const CosDLon: float64 := Math.Cos(DeltaLon);
+
+  const TermA: float64 := CosLat2 * SinDLon;
+  const TermB: float64 := CosLat1 * SinLat2 - SinLat1 * CosLat2 * CosDLon;
+  const Sigma: float64 := Math.Atan2(
+    Math.Hypot(TermA, TermB),
+    SinLat1 * SinLat2 + CosLat1 * CosLat2 * CosDLon
+  );
+
+  if Sigma <= CoincidentAngleToleranceRadians then
+    return Ok(
+      Model.DistanceResult(
+        Distance := Units.Length.Zero(),
+        InitialBearing := Model.BearingResult.Undefined(Reason := 'coincident points'),
+        FinalBearing := Model.BearingResult.Undefined(Reason := 'coincident points'),
+        ModelName := SphereModelName
+      )
+    );
+  end if;
+
+  if Math.Pi - Sigma <= AntipodalAngleToleranceRadians then
+    const AntipodalDistance: float64 := Math.Pi * RadiusMeters;
+    if not Model.IsFiniteFloat64(AntipodalDistance) then
+      return Error(Model.GeographyError.OutOfRange);
+    end if;
+
+    return Ok(
+      Model.DistanceResult(
+        Distance := Units.Length.FromMeters(AntipodalDistance),
+        InitialBearing := Model.BearingResult.Undefined(
+          Reason := 'antipodal points have infinitely many shortest paths'
+        ),
+        FinalBearing := Model.BearingResult.Undefined(
+          Reason := 'antipodal points have infinitely many shortest paths'
+        ),
+        ModelName := SphereModelName
+      )
+    );
+  end if;
+
+  const DistanceMeters: float64 := Sigma * RadiusMeters;
+  if not Model.IsFiniteFloat64(DistanceMeters) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const InitialBearing: Model.BearingResult := if Start.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'start is at geographic pole')
+  else
+    DefinedBearingFromDegrees(ForwardAzimuthDegrees(Lat1, Lat2, DeltaLon))
+  end if;
+
+  const FinalBearing: Model.BearingResult := if Finish.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'destination is at geographic pole')
+  else
+    DefinedBearingFromDegrees(ForwardAzimuthDegrees(Lat2, Lat1, -DeltaLon) + 180.0)
+  end if;
+
+  return Ok(
+    Model.DistanceResult(
+      Distance := Units.Length.FromMeters(DistanceMeters),
+      InitialBearing := InitialBearing,
+      FinalBearing := FinalBearing,
+      ModelName := SphereModelName
+    )
+  );
+end function;
+
+// Solve the direct great-circle problem from Start along InitialBearing for Distance on a sphere of Radius.
+// Preserves Start.Height, Start.HeightRef, and Start.System in the returned Destination coordinate.
+public function SphericalDirect(
+  Start: Model.GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  Radius: Units.Length
+): result of (Model.DirectResult, Model.GeographyError);
+begin
+  const RadiusMeters: float64 := Radius.ToMeters();
+  if (not Model.IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
+    return Error(Model.GeographyError.InvalidRadius);
+  end if;
+
+  const DistanceMeters: float64 := Distance.ToMeters();
+  if not Model.IsFiniteFloat64(DistanceMeters) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  if DistanceMeters < 0.0 then
+    return Error(Model.GeographyError.NegativeDistance);
+  end if;
+
+  const BearingRadRaw: float64 := InitialBearing.ToRadians();
+  const BearingDegRaw: float64 := Math.Degrees(BearingRadRaw);
+  if (not Model.IsFiniteFloat64(BearingRadRaw)) or (not Model.IsFiniteFloat64(BearingDegRaw)) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const NormalizedBearingDeg: float64 := Model.NormalizeAzimuthDegrees(BearingDegRaw);
+  const Alpha1: float64 := Math.Radians(NormalizedBearingDeg);
+
+  if DistanceMeters = 0.0 then
+    const ZeroFinalBearing: Model.BearingResult := if Start.IsPole() then
+      Model.BearingResult.Undefined(Reason := 'start is at geographic pole')
+    else
+      Model.BearingResult.Defined(Azimuth := Units.Angle.FromRadians(Alpha1))
+    end if;
+    return Ok(
+      Model.DirectResult(
+        Destination := Start,
+        FinalBearing := ZeroFinalBearing,
+        ModelName := SphereModelName
+      )
+    );
+  end if;
+
+  const Sigma: float64 := DistanceMeters / RadiusMeters;
+  if not Model.IsFiniteFloat64(Sigma) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const Lat1: float64 := Start.Latitude.ToRadians();
+  const Lon1Deg: float64 := Start.LongitudeDegrees();
+  if (not Model.IsFiniteFloat64(Lat1)) or (not Model.IsFiniteFloat64(Lon1Deg)) then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  const SinLat1: float64 := Math.Sin(Lat1);
+  const CosLat1: float64 := Math.Cos(Lat1);
+  const SinSigma: float64 := Math.Sin(Sigma);
+  const CosSigma: float64 := Math.Cos(Sigma);
+  const SinAlpha1: float64 := Math.Sin(Alpha1);
+  const CosAlpha1: float64 := Math.Cos(Alpha1);
+
+  const SinLat2: float64 := SinLat1 * CosSigma + CosLat1 * SinSigma * CosAlpha1;
+  const CosLat2X: float64 := CosLat1 * CosSigma - SinLat1 * SinSigma * CosAlpha1;
+  const CosLat2Y: float64 := SinSigma * SinAlpha1;
+  const Lat2Rad: float64 := Math.Atan2(SinLat2, Math.Hypot(CosLat2X, CosLat2Y));
+  const DeltaLonRad: float64 := Math.Atan2(CosLat2Y, CosLat2X);
+
+  const ClampedLat2Deg: float64 := Math.Clamp(Math.Degrees(Lat2Rad), -90.0, 90.0);
+  const Lon2Deg: float64 := Model.NormalizeLongitudeDegrees(Lon1Deg + Math.Degrees(DeltaLonRad));
+  const Destination: Model.GeographicCoordinate := try Model.GeographicCoordinate.Create(
+    Latitude := Units.Angle.FromRadians(Math.Radians(ClampedLat2Deg)),
+    Longitude := Units.Angle.FromRadians(Math.Radians(Lon2Deg)),
+    Height := Start.Height,
+    HeightRef := Start.HeightRef,
+    System := Start.System
+  );
+
+  const FinalBearing: Model.BearingResult := if Destination.IsPole() then
+    Model.BearingResult.Undefined(Reason := 'destination is at geographic pole')
+  else
+    DefinedBearingFromDegrees(
+      Math.Degrees(
+        Math.Atan2(CosLat1 * SinAlpha1, -SinLat1 * SinSigma + CosLat1 * CosSigma * CosAlpha1)
+      )
+    )
+  end if;
+
+  return Ok(
+    Model.DirectResult(
+      Destination := Destination,
+      FinalBearing := FinalBearing,
+      ModelName := SphereModelName
+    )
+  );
+end function;
+
+end unit;
+

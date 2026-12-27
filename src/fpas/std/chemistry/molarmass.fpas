@@ -1,0 +1,518 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.MolarMass;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Formula as Formula;
+uses Std.Chemistry.Isotopes as Isotopes;
+uses Std.Chemistry.Model as Model;
+uses Std.Math as Math;
+uses Std.Math.Statistics as Statistics;
+uses Std.Physics.Constants as Constants;
+uses Std.Units as Units;
+
+// Recoverable chemistry errors re-exported from Std.Chemistry.Model.
+public type ChemistryError = Model.ChemistryError;
+
+// Explicit standard atomic weight override for one element.
+// Supplies missing conventional weights (such as Tc or Pm) or sample-specific values.
+public type WeightOverride = record
+  // Atomic number Z of the element to override.
+  public AtomicNumber: int64;
+  // Replacement standard atomic weight or interval.
+  public Weight: Elements.StandardAtomicWeight;
+  // Provenance label describing the source of the override weight.
+  public Source: string;
+end record;
+
+// Result of a relative formula mass and molar mass calculation.
+// Preserves the dataset edition, closed interval bounds, and propagated standard uncertainty.
+public type MolarMassResult = record
+  // Dataset edition identifier, combined with OverrideEdition when an override was used.
+  public Edition: string;
+  // Dimensionless relative formula mass M_r computed from reported values and interval midpoints.
+  public NominalRelativeMass: float64;
+  // Closed relative formula mass interval [sum n_i * low_i, sum n_i * high_i].
+  public RelativeBounds: Statistics.MeasurementInterval;
+  // Combined independent standard uncertainty of M_r from ValueWithUncertainty elements.
+  // Repeated occurrences of the same element are merged into n_i so they stay 100% correlated.
+  // Equals 0.0 when no ValueWithUncertainty element carries a nonzero uncertainty.
+  public RelativeStandardUncertainty: float64;
+  // True when at least one element used StandardAtomicWeight.Interval.
+  public HasIntervalWeight: boolean;
+  // Nominal molar mass M = NominalRelativeMass * M_u in canonical kg/mol.
+  public NominalMolarMass: Units.MolarMass;
+  // Lower bound molar mass RelativeBounds.Lower() * M_u in canonical kg/mol.
+  // Uncertainty in M_u itself is propagated into MolarMassStandardUncertaintyKgPerMol.
+  public LowerMolarMass: Units.MolarMass;
+  // Upper bound molar mass RelativeBounds.Upper() * M_u in canonical kg/mol.
+  // Uncertainty in M_u itself is propagated into MolarMassStandardUncertaintyKgPerMol.
+  public UpperMolarMass: Units.MolarMass;
+  // Combined standard uncertainty of M = M_r * M_u in kg/mol.
+  // Combines RelativeStandardUncertainty * M_u and NominalRelativeMass * u(M_u) independently.
+  public MolarMassStandardUncertaintyKgPerMol: float64;
+end record;
+
+procedure NeumaierStep(var Sum: float64; var Comp: float64; Term: float64);
+begin
+  const Next: float64 := Sum + Term;
+  const Delta: float64 := if Math.Abs(Sum) >= Math.Abs(Term) then
+    (Sum - Next) + Term
+  else
+    (Term - Next) + Sum
+  end if;
+  Sum := Next;
+  Comp := Comp + Delta;
+end procedure;
+
+function EmptyCompositionError(): ChemistryError;
+begin
+  return Model.ChemistryError.InvalidFormula(
+    0,
+    Model.FormulaErrorKind.Empty,
+    'composition has no elements'
+  );
+end function;
+
+function ValidateCount(Count: int64): result of (float64, ChemistryError);
+begin
+  if Count <= 0 then
+    return Error(Model.ChemistryError.NonPositiveValue);
+  end if;
+
+  const CountFloat: float64 := cast Count as float64;
+  if not Model.IsFiniteFloat64(CountFloat) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  return Ok(CountFloat);
+end function;
+
+function ValidateMeasuredMass(
+  Value: float64;
+  Uncertainty: float64
+): result of (boolean, ChemistryError);
+begin
+  if (not Model.IsFiniteFloat64(Value)) or (not Model.IsFiniteFloat64(Uncertainty)) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if Value <= 0.0 then
+    return Error(Model.ChemistryError.NonPositiveValue);
+  end if;
+
+  if Uncertainty < 0.0 then
+    return Error(Model.ChemistryError.NegativeValue);
+  end if;
+
+  const Low: float64 := Value - Uncertainty;
+  const High: float64 := Value + Uncertainty;
+  if (not Model.IsFiniteFloat64(Low)) or (not Model.IsFiniteFloat64(High)) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if Low < 0.0 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  return Ok(true);
+end function;
+
+function ValidateAtomicWeight(
+  AtomicNumber: int64;
+  Symbol: string;
+  Weight: Elements.StandardAtomicWeight;
+  RequireStrictInterval: boolean
+): result of (boolean, ChemistryError);
+begin
+  return case Weight of
+    when Elements.StandardAtomicWeight.Missing: Error(
+      Model.ChemistryError.MissingAtomicWeight(AtomicNumber, Symbol)
+    );
+    when Elements.StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const Uncertainty: float64): ValidateMeasuredMass(
+      Value,
+      Uncertainty
+    );
+    when Elements.StandardAtomicWeight.Interval(const Lower: float64, const Upper: float64): if (not Model.IsFiniteFloat64(
+        Lower
+      )) or (not Model.IsFiniteFloat64(Upper))
+      then
+        Error(Model.ChemistryError.OutOfRange)
+      elsif (Lower <= 0.0) or (Upper <= 0.0) then
+        Error(Model.ChemistryError.NonPositiveValue)
+      elsif RequireStrictInterval and (Lower >= Upper) then
+        Error(Model.ChemistryError.OutOfRange)
+      elsif Lower > Upper then
+        Error(Model.ChemistryError.OutOfRange)
+      else
+        Ok(true)
+      end if;
+  end case;
+end function;
+
+function FindOverride(
+  Overrides: array of WeightOverride;
+  AtomicNumber: int64
+): option of WeightOverride;
+begin
+  for I: int64 := 0 to Overrides.Length() - 1 do
+    if Overrides[I].AtomicNumber = AtomicNumber then
+      return Some(Overrides[I]);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function FindIsotope(
+  SelectedIsotopes: array of Isotopes.Isotope;
+  AtomicNumber: int64
+): option of Isotopes.Isotope;
+begin
+  for I: int64 := 0 to SelectedIsotopes.Length() - 1 do
+    if SelectedIsotopes[I].AtomicNumber = AtomicNumber then
+      return Some(SelectedIsotopes[I]);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function PropagatePairUncertainty(
+  Sensitivities: array of float64;
+  Uncertainties: array of float64
+): result of (float64, ChemistryError);
+begin
+  case Statistics.PropagateIndependentUncertainty(Sensitivities, Uncertainties) of
+    when Ok(const Propagated: Statistics.UncertaintyResult):
+      const StdU: float64 := Propagated.StandardUncertainty;
+      if (not Model.IsFiniteFloat64(StdU)) or (StdU < 0.0) then
+        return Error(Model.ChemistryError.OutOfRange);
+      end if;
+
+      return Ok(StdU);
+    when Error(_):
+      return Error(Model.ChemistryError.OutOfRange);
+  end case;
+end function;
+
+function FinalizeResult(
+  Edition: string;
+  NominalRel: float64;
+  LowerRel: float64;
+  UpperRel: float64;
+  HasInterval: boolean;
+  Sensitivities: array of float64;
+  Uncertainties: array of float64;
+  HasUnc: boolean
+): result of (MolarMassResult, ChemistryError);
+begin
+  if (not Model.IsFiniteFloat64(NominalRel)) or (not Model.IsFiniteFloat64(LowerRel))
+    or (not Model.IsFiniteFloat64(UpperRel))
+  then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if NominalRel <= 0.0 then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if (LowerRel < 0.0) or (UpperRel < 0.0) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const SafeLower: float64 := if LowerRel > NominalRel then
+    NominalRel
+  else
+    LowerRel
+  end if;
+  const SafeUpper: float64 := if UpperRel < NominalRel then
+    NominalRel
+  else
+    UpperRel
+  end if;
+
+  const BoundsResult: result of (Statistics.MeasurementInterval, Statistics.StatsError) := Statistics.MeasurementInterval.Create(
+    SafeLower,
+    SafeUpper
+  );
+  if not BoundsResult.IsOk() then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const Bounds: Statistics.MeasurementInterval := BoundsResult.Unwrap();
+
+  const RelStdU: float64 := if HasUnc then
+    try PropagatePairUncertainty(Sensitivities, Uncertainties)
+  else
+    0.0
+  end if;
+
+  const MuInfo: Constants.PhysicalConstant := Constants.MolarMassConstantInfo();
+  const MuKgPerMol: float64 := Constants.MolarMassConstant().ToKilogramsPerMole();
+  const MuStdU: float64 := MuInfo.StandardUncertainty;
+
+  const NominalKgPerMol: float64 := NominalRel * MuKgPerMol;
+  const LowerKgPerMol: float64 := SafeLower * MuKgPerMol;
+  const UpperKgPerMol: float64 := SafeUpper * MuKgPerMol;
+  if (not Model.IsFiniteFloat64(NominalKgPerMol)) or (not Model.IsFiniteFloat64(LowerKgPerMol))
+    or (not Model.IsFiniteFloat64(UpperKgPerMol))
+  then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  if (NominalKgPerMol <= 0.0) or (LowerKgPerMol < 0.0) or (UpperKgPerMol < 0.0) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  const MolarStdU: float64 := Math.Hypot(RelStdU * MuKgPerMol, NominalRel * MuStdU);
+  if (not Model.IsFiniteFloat64(MolarStdU)) or (MolarStdU < 0.0) then
+    return Error(Model.ChemistryError.OutOfRange);
+  end if;
+
+  return Ok(
+    MolarMassResult(
+      Edition := Edition,
+      NominalRelativeMass := NominalRel,
+      RelativeBounds := Bounds,
+      RelativeStandardUncertainty := RelStdU,
+      HasIntervalWeight := HasInterval,
+      NominalMolarMass := Units.MolarMass.FromKilogramsPerMole(NominalKgPerMol),
+      LowerMolarMass := Units.MolarMass.FromKilogramsPerMole(LowerKgPerMol),
+      UpperMolarMass := Units.MolarMass.FromKilogramsPerMole(UpperKgPerMol),
+      MolarMassStandardUncertaintyKgPerMol := MolarStdU
+    )
+  );
+end function;
+
+// Calculate the relative formula mass and molar mass of Composition using
+// the pinned IUPAC CIAAW 2021 standard atomic weights from Std.Chemistry.Elements.
+// Repeated occurrences of the same element are merged in Composition.Elements so
+// their weight uncertainties remain 100% correlated.
+// Return InvalidFormula if Composition.Elements is empty, MissingAtomicWeight if any
+// element lacks a standard atomic weight, or OutOfRange on non-finite results.
+public function Calculate(
+  Composition: Formula.ParsedFormula
+): result of (MolarMassResult, ChemistryError);
+ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+  or ((Output.Unwrap().NominalRelativeMass > 0.0)
+  and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
+  and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)
+  and (Output.Unwrap().RelativeBounds.Lower() <= Output.Unwrap().RelativeBounds.Upper()));
+begin
+  return CalculateWithOverrides(Composition, [], '');
+end function;
+
+// Calculate the relative formula mass and molar mass of Composition using
+// standard atomic weights from Std.Chemistry.Elements with explicit Overrides.
+// Every override entry is validated for atomic number, finiteness, positivity,
+// non-missing weight, strict interval ordering (0 < Lower < Upper), and uniqueness.
+// Sets Edition to Elements.Edition + ' + ' + OverrideEdition when OverrideEdition
+// is nonempty and at least one override was used; otherwise sets Elements.Edition.
+public function CalculateWithOverrides(
+  Composition: Formula.ParsedFormula;
+  Overrides: array of WeightOverride;
+  OverrideEdition: string
+): result of (MolarMassResult, ChemistryError);
+ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+  or ((Output.Unwrap().NominalRelativeMass > 0.0)
+  and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
+  and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)
+  and (Output.Unwrap().RelativeBounds.Lower() <= Output.Unwrap().RelativeBounds.Upper()));
+begin
+  const ElementCount: int64 := Composition.Elements.Length();
+  if ElementCount = 0 then
+    return Error(EmptyCompositionError());
+  end if;
+
+  for I: int64 := 0 to Overrides.Length() - 1 do
+    const Item: WeightOverride := Overrides[I];
+    const OverrideElem: Elements.Element := try Elements.ByAtomicNumber(Item.AtomicNumber);
+    discard try ValidateAtomicWeight(Item.AtomicNumber, OverrideElem.Symbol, Item.Weight, true);
+    for J: int64 := I + 1 to Overrides.Length() - 1 do
+      if Overrides[J].AtomicNumber = Item.AtomicNumber then
+        return Error(Model.ChemistryError.OutOfRange);
+      end if;
+    end for;
+  end for;
+
+  var NominalSum: float64 := 0.0;
+  var NominalComp: float64 := 0.0;
+  var LowerSum: float64 := 0.0;
+  var LowerComp: float64 := 0.0;
+  var UpperSum: float64 := 0.0;
+  var UpperComp: float64 := 0.0;
+  var Sensitivities: array of float64 := [];
+  var Uncertainties: array of float64 := [];
+  var UncertaintyCount: int64 := 0;
+  var HasInterval: boolean := false;
+  var UsedOverride: boolean := false;
+
+  for I: int64 := 0 to ElementCount - 1 do
+    const Entry: Formula.ElementCount := Composition.Elements[I];
+    const CountFloat: float64 := try ValidateCount(Entry.Count);
+    const Elem: Elements.Element := try Elements.ByAtomicNumber(Entry.AtomicNumber);
+
+    var ActiveWeight: Elements.StandardAtomicWeight := Elem.Weight;
+    case FindOverride(Overrides, Entry.AtomicNumber) of
+      when Some(const OverrideItem: WeightOverride):
+        ActiveWeight := OverrideItem.Weight;
+        UsedOverride := true;
+      when None:
+        null;
+    end case;
+
+    discard try ValidateAtomicWeight(Entry.AtomicNumber, Elem.Symbol, ActiveWeight, false);
+
+    case ActiveWeight of
+      when Elements.StandardAtomicWeight.Missing:
+        return Error(Model.ChemistryError.MissingAtomicWeight(Entry.AtomicNumber, Elem.Symbol));
+      when Elements.StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const Uncertainty: float64):
+        const NomTerm: float64 := CountFloat * Value;
+        const LowTerm: float64 := CountFloat * (Value - Uncertainty);
+        const HighTerm: float64 := CountFloat * (Value + Uncertainty);
+        if (not Model.IsFiniteFloat64(NomTerm)) or (not Model.IsFiniteFloat64(LowTerm))
+          or (not Model.IsFiniteFloat64(HighTerm))
+        then
+          return Error(Model.ChemistryError.OutOfRange);
+        end if;
+
+        NeumaierStep(var NominalSum, var NominalComp, NomTerm);
+        NeumaierStep(var LowerSum, var LowerComp, LowTerm);
+        NeumaierStep(var UpperSum, var UpperComp, HighTerm);
+        if Uncertainty > 0.0 then
+          if UncertaintyCount = 0 then
+            Sensitivities := array.CreateFilled(ElementCount, 0.0);
+            Uncertainties := array.CreateFilled(ElementCount, 0.0);
+          end if;
+
+          Sensitivities[UncertaintyCount] := CountFloat;
+          Uncertainties[UncertaintyCount] := Uncertainty;
+          UncertaintyCount := UncertaintyCount + 1;
+        end if;
+      when Elements.StandardAtomicWeight.Interval(const Lower: float64, const Upper: float64):
+        const Mid: float64 := Lower + 0.5 * (Upper - Lower);
+        const NomTerm: float64 := CountFloat * Mid;
+        const LowTerm: float64 := CountFloat * Lower;
+        const HighTerm: float64 := CountFloat * Upper;
+        if (not Model.IsFiniteFloat64(NomTerm)) or (not Model.IsFiniteFloat64(LowTerm))
+          or (not Model.IsFiniteFloat64(HighTerm))
+        then
+          return Error(Model.ChemistryError.OutOfRange);
+        end if;
+
+        NeumaierStep(var NominalSum, var NominalComp, NomTerm);
+        NeumaierStep(var LowerSum, var LowerComp, LowTerm);
+        NeumaierStep(var UpperSum, var UpperComp, HighTerm);
+        HasInterval := true;
+    end case;
+  end for;
+
+  const ResultEdition: string := if UsedOverride and (OverrideEdition <> '') then
+    $"{Elements.Edition} + {OverrideEdition}"
+  else
+    Elements.Edition
+  end if;
+
+  return FinalizeResult(
+    ResultEdition,
+    NominalSum + NominalComp,
+    LowerSum + LowerComp,
+    UpperSum + UpperComp,
+    HasInterval,
+    Sensitivities,
+    Uncertainties,
+    UncertaintyCount > 0
+  );
+end function;
+
+// Calculate the exact isotopic formula mass and molar mass of Composition by matching
+// each element atomic number to SelectedIsotopes.
+// Uses Statistics.PropagateIndependentUncertainty with sensitivity n_i and converts
+// relative mass to molar mass using Constants.MolarMassConstant().
+// Sets HasIntervalWeight to false and Edition to Isotopes.MassEdition.
+// Return InvalidFormula if Composition.Elements is empty, UnknownIsotope if an element
+// has no matching entry in SelectedIsotopes, or MissingIsotopeMass if its mass is Missing.
+public function CalculateFromIsotopes(
+  Composition: Formula.ParsedFormula;
+  SelectedIsotopes: array of Isotopes.Isotope
+): result of (MolarMassResult, ChemistryError);
+ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+  or ((Output.Unwrap().NominalRelativeMass > 0.0)
+  and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
+  and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)
+  and (not Output.Unwrap().HasIntervalWeight)
+  and (Output.Unwrap().RelativeBounds.Lower() <= Output.Unwrap().RelativeBounds.Upper()));
+begin
+  const ElementCount: int64 := Composition.Elements.Length();
+  if ElementCount = 0 then
+    return Error(EmptyCompositionError());
+  end if;
+
+  var NominalSum: float64 := 0.0;
+  var NominalComp: float64 := 0.0;
+  var LowerSum: float64 := 0.0;
+  var LowerComp: float64 := 0.0;
+  var UpperSum: float64 := 0.0;
+  var UpperComp: float64 := 0.0;
+  var Sensitivities: array of float64 := [];
+  var Uncertainties: array of float64 := [];
+  var UncertaintyCount: int64 := 0;
+
+  for I: int64 := 0 to ElementCount - 1 do
+    const Entry: Formula.ElementCount := Composition.Elements[I];
+    const CountFloat: float64 := try ValidateCount(Entry.Count);
+
+    const FoundOpt: option of Isotopes.Isotope := FindIsotope(SelectedIsotopes, Entry.AtomicNumber);
+    if FoundOpt is None then
+      return Error(Model.ChemistryError.UnknownIsotope(Entry.AtomicNumber, 0));
+    end if;
+
+    const Selected: Isotopes.Isotope := FoundOpt.Unwrap();
+
+    case Selected.Mass of
+      when Isotopes.IsotopeMass.Missing:
+        return Error(
+          Model.ChemistryError.MissingIsotopeMass(Entry.AtomicNumber, Selected.MassNumber)
+        );
+      when Isotopes.IsotopeMass.Measured(const Daltons: float64, const Uncertainty: float64):
+        discard try ValidateMeasuredMass(Daltons, Uncertainty);
+        const NomTerm: float64 := CountFloat * Daltons;
+        const LowTerm: float64 := CountFloat * (Daltons - Uncertainty);
+        const HighTerm: float64 := CountFloat * (Daltons + Uncertainty);
+        if (not Model.IsFiniteFloat64(NomTerm)) or (not Model.IsFiniteFloat64(LowTerm))
+          or (not Model.IsFiniteFloat64(HighTerm))
+        then
+          return Error(Model.ChemistryError.OutOfRange);
+        end if;
+
+        NeumaierStep(var NominalSum, var NominalComp, NomTerm);
+        NeumaierStep(var LowerSum, var LowerComp, LowTerm);
+        NeumaierStep(var UpperSum, var UpperComp, HighTerm);
+        if Uncertainty > 0.0 then
+          if UncertaintyCount = 0 then
+            Sensitivities := array.CreateFilled(ElementCount, 0.0);
+            Uncertainties := array.CreateFilled(ElementCount, 0.0);
+          end if;
+
+          Sensitivities[UncertaintyCount] := CountFloat;
+          Uncertainties[UncertaintyCount] := Uncertainty;
+          UncertaintyCount := UncertaintyCount + 1;
+        end if;
+    end case;
+  end for;
+
+  return FinalizeResult(
+    Isotopes.MassEdition,
+    NominalSum + NominalComp,
+    LowerSum + LowerComp,
+    UpperSum + UpperComp,
+    false,
+    Sensitivities,
+    Uncertainties,
+    UncertaintyCount > 0
+  );
+end function;
+
+end unit;
+

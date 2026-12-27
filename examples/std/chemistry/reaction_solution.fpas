@@ -1,0 +1,135 @@
+// [Documentation](../../../docs/pascal/std/chemistry.md#source)
+
+program ReactionSolutionDemo;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Formula as Formula;
+uses Std.Chemistry.Isotopes as Isotopes;
+uses Std.Chemistry.MolarMass as MolarMass;
+uses Std.Chemistry.Solutions as Solutions;
+uses Std.Chemistry.Stoichiometry as Stoichiometry;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Text.Builder as Builder;
+uses Std.Units as Units;
+
+function FormatCounts(Items: array of Formula.ElementCount): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Items.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ', ');
+    end if;
+
+    const Item: Formula.ElementCount := Items[I];
+    Builder.Append(var Out, $"{Item.Symbol}:{Item.Count}");
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+function FormatEquationSide(Formulas: array of string; Coeffs: array of int64): string;
+requires Formulas.Length() = Coeffs.Length();
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Formulas.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ' + ');
+    end if;
+
+    Builder.Append(var Out, $"{Coeffs[I]} {Formulas[I]}");
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+function FormatChecks(Checks: array of Stoichiometry.ElementBalance): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Checks.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ', ');
+    end if;
+
+    const Check: Stoichiometry.ElementBalance := Checks[I];
+    Builder.Append(var Out, $"{Check.Symbol}={Check.AtomsPerSide}");
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+begin
+  // 1. Parse neutral formulas and compare canonical (ascending Z) vs display order.
+  const Alum: Formula.ParsedFormula := Formula.Parse('Al2(SO4)3').Unwrap();
+  const Acid: Formula.ParsedFormula := Formula.Parse('H2SO4').Unwrap();
+  Console.WriteLn($"catalogue: {Elements.Edition} ({Elements.ElementCount} elements)");
+  Console.WriteLn(
+    $"formula Al2(SO4)3: total={Alum.TotalAtoms} sorted=[{FormatCounts(Alum.Elements)}] display=[{FormatCounts(Alum.DisplayOrder)}]"
+  );
+  Console.WriteLn(
+    $"formula H2SO4: total={Acid.TotalAtoms} sorted=[{FormatCounts(Acid.Elements)}] display=[{FormatCounts(Acid.DisplayOrder)}]"
+  );
+
+  // 2. Interval-aware molar mass for Al2(SO4)3 and isotopic molar mass for D2O (2H2 16O).
+  const AlumMass: MolarMass.MolarMassResult := MolarMass.Calculate(Alum).Unwrap();
+  const AlumGPerMol: float64 := AlumMass.NominalMolarMass.ToGramsPerMole().Unwrap();
+  const AlumLowGPerMol: float64 := AlumMass.LowerMolarMass.ToGramsPerMole().Unwrap();
+  const AlumHighGPerMol: float64 := AlumMass.UpperMolarMass.ToGramsPerMole().Unwrap();
+  Console.WriteLn(
+    $"molar mass Al2(SO4)3 ({AlumMass.Edition}): M_r={AlumMass.NominalRelativeMass:F4} [{AlumMass.RelativeBounds.Lower():F4}, {AlumMass.RelativeBounds.Upper():F4}] interval={AlumMass.HasIntervalWeight}"
+  );
+  Console.WriteLn(
+    $"  physical M={AlumGPerMol:F4} g/mol [{AlumLowGPerMol:F4}, {AlumHighGPerMol:F4}] g/mol"
+  );
+
+  const HeavyWaterFormula: Formula.ParsedFormula := Formula.Parse('H2O').Unwrap();
+  const Deuterium: Isotopes.Isotope := Isotopes.ByNuclide(1, 2).Unwrap();
+  const Oxygen16: Isotopes.Isotope := Isotopes.ByNuclide(8, 16).Unwrap();
+  const D2OMass: MolarMass.MolarMassResult := MolarMass.CalculateFromIsotopes(
+    HeavyWaterFormula,
+    [Deuterium, Oxygen16]
+  ).Unwrap();
+  const D2OGPerMol: float64 := D2OMass.NominalMolarMass.ToGramsPerMole().Unwrap();
+  Console.WriteLn(
+    $"isotopic D2O ({D2OMass.Edition}): M_r={D2OMass.NominalRelativeMass:F6} M={D2OGPerMol:F6} g/mol interval={D2OMass.HasIntervalWeight}"
+  );
+
+  // 3. Solution concentration and ideal dilution conservation (0.5 mol in 2 L -> 5 L).
+  const Solute: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(0.5);
+  const V1: Units.Volume := Units.Volume.FromLiters(2.0).Unwrap();
+  const V2: Units.Volume := Units.Volume.FromLiters(5.0).Unwrap();
+  const C1: Units.AmountConcentration := Solutions.AmountConcentration(Solute, V1).Unwrap();
+  const C2: Units.AmountConcentration := Solutions.DiluteAmount(C1, V1, V2).Unwrap();
+  const SoluteAfter: Units.AmountOfSubstance := Solutions.SoluteAmount(C2, V2).Unwrap();
+  const Drift: float64 := Math.Abs(SoluteAfter.ToMoles() - Solute.ToMoles());
+  const MassConc: Units.MassConcentration := Solutions.MassConcentrationFromAmount(
+    C1,
+    AlumMass.NominalMolarMass
+  ).Unwrap();
+  const SampleMass: Units.Mass := Solutions.SoluteMass(MassConc, V1).Unwrap();
+  const CheckMassConc: Units.MassConcentration := Solutions.MassConcentration(
+    SampleMass,
+    V1
+  ).Unwrap();
+  Console.WriteLn(
+    $"solution: c1={C1.ToMolesPerLiter().Unwrap():F2} mol/L ({C1.ToMolesPerCubicMeter():F0} mol/m^3) rho1={CheckMassConc.ToGramsPerLiter().Unwrap():F3} g/L"
+  );
+  Console.WriteLn(
+    $"dilution 2 L -> 5 L: c2={C2.ToMolesPerLiter().Unwrap():F2} mol/L ({C2.ToMolesPerCubicMeter():F0} mol/m^3) n2={SoluteAfter.ToMoles():F2} mol drift={Drift:E2}"
+  );
+
+  // 4. Balance Al + H2SO4 -> Al2(SO4)3 + H2 using exact rational Gauss-Jordan RREF.
+  const Reactants: array of string := ['Al', 'H2SO4'];
+  const Products: array of string := ['Al2(SO4)3', 'H2'];
+  const Balanced: Stoichiometry.BalancedEquation := Stoichiometry.BalanceFormulas(
+    Reactants,
+    Products
+  ).Unwrap();
+  Console.WriteLn(
+    $"balanced: {FormatEquationSide(Reactants, Balanced.ReactantCoefficients)} -> {FormatEquationSide(Products, Balanced.ProductCoefficients)}"
+  );
+  Console.WriteLn($"atom checks: [{FormatChecks(Balanced.ElementChecks)}]");
+end;
+
+end program;
+

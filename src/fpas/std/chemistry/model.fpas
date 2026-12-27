@@ -1,0 +1,72 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.Model;
+
+uses Std.Math as Math;
+
+// Classification of structural syntax failures encountered while parsing a chemical formula.
+public type FormulaErrorKind = enum
+  // Formula text was empty or contained only whitespace.
+  Empty;
+  // A stoichiometric subscript or hydrate multiplier was invalid or nonpositive.
+  InvalidCount;
+  // An element symbol token did not match any known IUPAC element.
+  UnknownElement;
+  // An opening delimiter had no matching closing delimiter.
+  MissingDelimiter;
+  // A closing delimiter did not match any open group.
+  UnexpectedDelimiter;
+  // A character was not valid in the supported formula grammar.
+  UnexpectedCharacter;
+  // A parenthesized or bracketed group contained no elements.
+  EmptyGroup;
+end enum;
+
+// Recoverable domain, parsing, lookup, stoichiometry, and range errors shared across Std.Chemistry units.
+public type ChemistryError = error
+  // No element in the catalogue matched Symbol (case-sensitive).
+  UnknownElement(Symbol: string);
+  // AtomicNumber fell outside the valid IUPAC range 1..118.
+  InvalidAtomicNumber(AtomicNumber: int64);
+  // No nuclide in the isotope table matched AtomicNumber and MassNumber.
+  UnknownIsotope(AtomicNumber: int64; MassNumber: int64);
+  // The element has no standard atomic weight in the pinned CIAAW edition.
+  MissingAtomicWeight(AtomicNumber: int64; Symbol: string);
+  // The nuclide has no atomic mass in the pinned isotope table.
+  MissingIsotopeMass(AtomicNumber: int64; MassNumber: int64);
+  // A formula string failed lexical or structural validation at zero-based Position.
+  InvalidFormula(Position: int64; Kind: FormulaErrorKind; Detail: string);
+  // A formula used chemical notation outside the supported subset at zero-based Position.
+  UnsupportedNotation(Position: int64; Detail: string);
+  // Expanding a formula count or group multiplier overflowed int64 at zero-based Position.
+  CountOverflow(Position: int64);
+  // A formula or equation exceeded a configured parser or solver limit.
+  LimitExceeded(Detail: string);
+  // A strictly positive volume parameter received zero or a negative value.
+  NonPositiveVolume;
+  // A strictly positive numeric parameter received zero or a negative value.
+  NonPositiveValue;
+  // A nonnegative parameter received a negative value.
+  NegativeValue;
+  // A quotient or ratio calculation received a zero divisor.
+  ZeroDivisor;
+  // A chemical equation had no reactants or no products.
+  EmptyEquation;
+  // A chemical equation admits no nonzero stoichiometric balance.
+  ImpossibleEquation;
+  // A chemical equation has multiple independent balance vectors (nullity > 1).
+  AmbiguousEquation(Nullity: int64);
+  // Computing exact integer stoichiometric coefficients overflowed int64.
+  CoefficientOverflow;
+  // An intermediate or output value exceeded representable float64 bounds.
+  OutOfRange;
+end error;
+
+// Return true when Value is a finite IEEE 754 binary64 number (neither NaN nor infinite).
+public function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+end function;
+
+end unit;
+

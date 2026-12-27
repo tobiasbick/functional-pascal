@@ -1,0 +1,180 @@
+// [Documentation](../../../docs/pascal/std/astronomy.md#source)
+
+program OrbitEphemerisDemo;
+
+uses Std.Astronomy as Astro;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+function PositionDiffMeters(First: Vec.Position3; Second: Vec.Position3): float64;
+begin
+  const Dx: float64 := First.X().ToMeters() - Second.X().ToMeters();
+  const Dy: float64 := First.Y().ToMeters() - Second.Y().ToMeters();
+  const Dz: float64 := First.Z().ToMeters() - Second.Z().ToMeters();
+  return Math.Sqrt(Dx * Dx + Dy * Dy + Dz * Dz);
+end function;
+
+function VelocityDiffMps(First: Vec.Velocity3; Second: Vec.Velocity3): float64;
+begin
+  const Dx: float64 := First.X().ToMetersPerSecond() - Second.X().ToMetersPerSecond();
+  const Dy: float64 := First.Y().ToMetersPerSecond() - Second.Y().ToMetersPerSecond();
+  const Dz: float64 := First.Z().ToMetersPerSecond() - Second.Z().ToMetersPerSecond();
+  return Math.Sqrt(Dx * Dx + Dy * Dy + Dz * Dz);
+end function;
+
+function RadiusMeters(Pos: Vec.Position3): float64;
+begin
+  const X: float64 := Pos.X().ToMeters();
+  const Y: float64 := Pos.Y().ToMeters();
+  const Z: float64 := Pos.Z().ToMeters();
+  return Math.Sqrt(X * X + Y * Y + Z * Z);
+end function;
+
+begin
+  // 1. Convert 2000-01-01T11:58:55.816 UTC to TAI and TT (J2000.0 = JD 2451545.0).
+  const J2000Utc: Astro.Epoch := Astro.FromGregorian(
+    2000,
+    1,
+    1,
+    11,
+    58,
+    55.816,
+    Astro.TimeScale.Utc
+  ).Unwrap();
+  const J2000Tai: Astro.Epoch := Astro.ToTai(J2000Utc).Unwrap();
+  const J2000Tt: Astro.Epoch := Astro.ToTt(J2000Utc).Unwrap();
+  const LeapSeconds: int64 := Astro.LeapSecondsAtUtc(J2000Utc).Unwrap();
+  const UtcToTtSeconds: float64 := J2000Tt.DaysSinceJ2000() * Astro.JulianDaySeconds;
+
+  Console.WriteLn($"leap table: {Astro.LeapSecondTableEdition}");
+  Console.WriteLn($"j2000 utc->tai leap seconds: {LeapSeconds}");
+  Console.WriteLn(
+    $"j2000 tt: jd={J2000Tt.JulianDate():F6} offset_from_j2000={UtcToTtSeconds:E3} s"
+  );
+  Console.WriteLn($"j2000 tai jd={J2000Tai.JulianDate():F6}");
+
+  // Check SOFA iauEra00 reference epoch at MJD 54388.0 (UT1).
+  const SofaUt1: Astro.Epoch := Astro.Epoch.FromJulianDate(
+    2400000.5,
+    54388.0,
+    Astro.TimeScale.Ut1
+  ).Unwrap();
+  const Era: Units.Angle := Astro.EarthRotationAngle(SofaUt1).Unwrap();
+  Console.WriteLn(
+    $"era00 mjd=54388.0: {Era.ToRadians():F12} rad ({Era.ToDegrees().Unwrap():F9} deg)"
+  );
+
+  // 2. Construct the J2000.0 Earth-Moon Barycenter state in EclipticJ2000 from Standish/JPL elements
+  // and rotate to IcrsEquatorialJ2000.
+  const EmbElements: Astro.KeplerElements := Astro.KeplerElements(
+    SemiMajorAxis := Units.Length.FromMeters(1.00000261 * Astro.AstronomicalUnitMeters),
+    Eccentricity := 0.01671123,
+    Inclination := Units.Angle.FromDegrees(0.00001531).Unwrap(),
+    AscendingNode := Units.Angle.FromDegrees(180.0).Unwrap(),
+    ArgumentOfPeriapsis := Units.Angle.FromDegrees(282.93768193).Unwrap(),
+    MeanAnomaly := Units.Angle.FromDegrees(
+      Astro.NormalizeAngleDegrees(100.46457166 - 102.93768193)
+    ).Unwrap()
+  );
+  const EmbEcliptic: Astro.CartesianState := Astro.StateFromElements(
+    EmbElements,
+    J2000Tt,
+    Astro.CelestialFrame.EclipticJ2000,
+    Astro.SolarGravitationalParameter
+  ).Unwrap();
+  const EmbEquatorial: Astro.CartesianState := Astro.EclipticToEquatorialState(
+    EmbEcliptic
+  ).Unwrap();
+
+  Console.WriteLn(
+    $"emb ecliptic r (AU): ({EmbEcliptic.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})"
+  );
+  Console.WriteLn(
+    $"emb icrs r (AU):     ({EmbEquatorial.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})"
+  );
+  Console.WriteLn(
+    $"emb icrs v (m/s):    ({EmbEquatorial.Velocity.X().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Y().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Z().ToMetersPerSecond():F2})"
+  );
+
+  // 3. Propagate 90 days forward with Kepler, fixed-step RK4, and adaptive RK45.
+  const Elapsed90Days: float64 := 90.0 * Astro.JulianDaySeconds;
+  const Kepler90: Astro.CartesianState := Astro.PropagateKepler(
+    EmbEquatorial,
+    Elapsed90Days,
+    Astro.SolarGravitationalParameter
+  ).Unwrap();
+  const Rk4Run: Astro.PropagationResult := Astro.PropagateRk4(
+    EmbEquatorial,
+    Elapsed90Days,
+    Astro.SolarGravitationalParameter,
+    360
+  ).Unwrap();
+  const Rk45Run: Astro.PropagationResult := Astro.PropagateRk45(
+    EmbEquatorial,
+    Elapsed90Days,
+    Astro.SolarGravitationalParameter,
+    1.0e-12,
+    1.0e-12,
+    100000
+  ).Unwrap();
+
+  const Rk4PosErr: float64 := PositionDiffMeters(Rk4Run.FinalState.Position, Kepler90.Position);
+  const Rk4VelErr: float64 := VelocityDiffMps(Rk4Run.FinalState.Velocity, Kepler90.Velocity);
+  const Rk45PosErr: float64 := PositionDiffMeters(Rk45Run.FinalState.Position, Kepler90.Position);
+  const Rk45VelErr: float64 := VelocityDiffMps(Rk45Run.FinalState.Velocity, Kepler90.Velocity);
+
+  Console.WriteLn(
+    $"90d numerical error rk4 (steps={Rk4Run.Steps}): dr={Rk4PosErr:E3} m dv={Rk4VelErr:E3} m/s dE/E={Rk4Run.RelativeEnergyDrift:E3}"
+  );
+  Console.WriteLn(
+    $"90d numerical error rk45 (steps={Rk45Run.Steps}): dr={Rk45PosErr:E3} m dv={Rk45VelErr:E3} m/s dE/E={Rk45Run.RelativeEnergyDrift:E3}"
+  );
+  Console.WriteLn(
+    'model assumption: heliocentric point-mass two-body (no planetary perturbations, relativity, or Earth-Moon separation)'
+  );
+
+  // 4. Check a circular LEO orbit (400 km altitude) at quarter period (T/4) and full period (T).
+  const LeoRadiusM: float64 := 6778137.0;
+  const LeoSpeedMps: float64 := Math.Sqrt(Astro.EarthGravitationalParameter / LeoRadiusM);
+  const LeoInitial: Astro.CartesianState := Astro.CartesianState(
+    Position := Vec.Position3.FromMeters(LeoRadiusM, 0.0, 0.0),
+    Velocity := Vec.Velocity3.FromMetersPerSecond(0.0, LeoSpeedMps, 0.0),
+    Frame := Astro.CelestialFrame.IcrsEquatorialJ2000,
+    AtEpoch := J2000Tt
+  );
+  const LeoPeriod: float64 := Astro.OrbitalPeriodSeconds(
+    Units.Length.FromMeters(LeoRadiusM),
+    Astro.EarthGravitationalParameter
+  ).Unwrap();
+  const LeoQuarter: Astro.CartesianState := Astro.PropagateKepler(
+    LeoInitial,
+    LeoPeriod * 0.25,
+    Astro.EarthGravitationalParameter
+  ).Unwrap();
+  const LeoFull: Astro.CartesianState := Astro.PropagateKepler(
+    LeoInitial,
+    LeoPeriod,
+    Astro.EarthGravitationalParameter
+  ).Unwrap();
+  const QuarterExpectedPos: Vec.Position3 := Vec.Position3.FromMeters(0.0, LeoRadiusM, 0.0);
+  const QuarterExpectedVel: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(
+    -LeoSpeedMps,
+    0.0,
+    0.0
+  );
+
+  Console.WriteLn(
+    $"leo period={LeoPeriod:F3} s r={RadiusMeters(LeoQuarter.Position):F3} m"
+  );
+  Console.WriteLn(
+    $"leo T/4 error: dr={PositionDiffMeters(LeoQuarter.Position, QuarterExpectedPos):E3} m dv={VelocityDiffMps(LeoQuarter.Velocity, QuarterExpectedVel):E3} m/s"
+  );
+  Console.WriteLn(
+    $"leo T closure: dr={PositionDiffMeters(LeoFull.Position, LeoInitial.Position):E3} m dv={VelocityDiffMps(LeoFull.Velocity, LeoInitial.Velocity):E3} m/s"
+  );
+end;
+
+end program;
+

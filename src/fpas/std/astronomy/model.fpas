@@ -1,0 +1,251 @@
+// [Documentation](../../../../docs/pascal/std/astronomy.md#source)
+
+unit Std.Astronomy.Model;
+
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Exact IAU 2012 Resolution B2 astronomical unit in meters.
+public const AstronomicalUnitMeters: float64 := 149597870700.0;
+
+// Number of SI seconds in one Julian day.
+public const JulianDaySeconds: float64 := 86400.0;
+
+// Julian Date of the J2000.0 epoch (2000-01-01T12:00:00 TT).
+public const J2000JulianDate: float64 := 2451545.0;
+
+// Julian Date of the Unix epoch (1970-01-01T00:00:00 UTC).
+public const UnixEpochJulianDate: float64 := 2440587.5;
+
+// Exact offset TT minus TAI in SI seconds.
+public const TtMinusTaiSeconds: float64 := 32.184;
+
+// IAU 2015 Resolution B3 nominal solar gravitational parameter GM_sun in m^3/s^2.
+public const SolarGravitationalParameter: float64 := 1.3271244e20;
+
+// IAU 2015 nominal Earth gravitational parameter GM_earth in m^3/s^2.
+public const EarthGravitationalParameter: float64 := 3.986004418e14;
+
+// IAU 2006 mean obliquity of the ecliptic at J2000.0 in arcseconds.
+public const ObliquityJ2000Arcseconds: float64 := 84381.406;
+
+// Edition label for the embedded IERS Bulletin C leap-second table.
+public const LeapSecondTableEdition: string := 'IERS Bulletin C (1972-01-01 to 2027-06-28 UTC)';
+
+// Inclusive lower UTC Julian Date bound of the embedded leap-second table (1972-01-01T00:00:00 UTC).
+public const LeapSecondValidStartJd: float64 := 2441317.5;
+
+// Exclusive upper UTC Julian Date bound of the embedded leap-second table (2027-06-28T00:00:00 UTC).
+public const LeapSecondValidEndJd: float64 := 2461584.5;
+
+// Astronomical time scales supported by Std.Astronomy.
+public type TimeScale = enum
+  // Coordinated Universal Time, stepped by IERS leap seconds.
+  Utc;
+  // International Atomic Time, continuous atomic scale.
+  Tai;
+  // Terrestrial Time, uniform dynamical time defined as TAI + 32.184 s.
+  Tt;
+  // Universal Time 1, tied to Earth's rotation angle.
+  Ut1;
+end enum;
+
+// Celestial and terrestrial reference frames supported by Std.Astronomy.
+public type CelestialFrame = enum
+  // International Celestial Reference System equatorial frame at J2000.0.
+  IcrsEquatorialJ2000;
+  // Mean ecliptic and equinox frame at J2000.0.
+  EclipticJ2000;
+  // Earth-fixed Terrestrial Intermediate frame aligned with the CIO/TIO.
+  TerrestrialIntermediate;
+end enum;
+
+// Recoverable validation, timescale, frame, orbit, and convergence errors for Std.Astronomy.
+public type AstronomyError = error
+  // A calendar date, clock field, or second value was outside its valid domain.
+  InvalidDate;
+  // An epoch falls before the start of the embedded leap-second table validity range.
+  EpochBeforeValidityRange(
+    // Rejected Julian Date value.
+    JulianDate: float64
+  );
+  // An epoch falls at or after the expiration bound of the embedded leap-second table.
+  LeapSecondTableExpired(
+    // Rejected Julian Date value.
+    JulianDate: float64
+  );
+  // An operation received an epoch on an incompatible time scale.
+  IncompatibleTimeScale(
+    // Required time scale for the operation.
+    Expected: TimeScale;
+    // Time scale supplied by the caller.
+    Actual: TimeScale
+  );
+  // A UT1 - UTC offset was non-finite or exceeded the IERS UTC bound of 0.9 seconds.
+  InvalidUt1Offset(
+    // Rejected UT1 - UTC offset in seconds.
+    Seconds: float64
+  );
+  // Two celestial values referenced incompatible coordinate frames.
+  FrameMismatch(
+    // Reference frame of the first value.
+    First: CelestialFrame;
+    // Reference frame of the second value.
+    Second: CelestialFrame
+  );
+  // Two states referenced different epochs when matching epochs were required.
+  EpochMismatch;
+  // A gravitational parameter was non-finite or not strictly positive.
+  InvalidGravitationalParameter;
+  // An integration or subdivision step count was zero or negative.
+  NonPositiveStepCount;
+  // A solver or integrator tolerance was non-finite or not strictly positive.
+  InvalidTolerance;
+  // An orbital state or element set is degenerate or singular for the requested operation.
+  SingularOrbit(
+    // Explanation of the orbital singularity.
+    Detail: string
+  );
+  // An orbit is not elliptically bound (eccentricity >= 1 or non-finite).
+  UnboundOrbit(
+    // Rejected orbital eccentricity.
+    Eccentricity: float64
+  );
+  // An iterative solver failed to converge within its iteration limit.
+  ConvergenceFailed;
+  // A numeric input or computed result was non-finite or outside the representable range.
+  OutOfRange;
+end error;
+
+// Return true when Value is a finite IEEE 754 binary64 number (neither NaN nor infinite).
+public function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+end function;
+
+// Astronomical instant represented as a two-part Julian Date (Jd1 + Jd2) on an explicit TimeScale.
+public type Epoch = record
+  // Base Julian Date part, typically an integer or half-integer day.
+  public Jd1: float64;
+  // Fractional or offset Julian Date part added to Jd1.
+  public Jd2: float64;
+  // Time scale on which Jd1 + Jd2 is measured.
+  public Scale: TimeScale;
+
+  // Return the canonical J2000.0 epoch (2451545.0 TT).
+  public static function J2000Tt(): Epoch;
+  begin
+    return Epoch(Jd1 := J2000JulianDate, Jd2 := 0.0, Scale := TimeScale.Tt);
+  end function;
+
+  // Construct an Epoch from two-part Julian Date (Jd1, Jd2) and Scale.
+  // Returns OutOfRange when either part or their sum is non-finite.
+  public static function FromJulianDate(
+    Jd1: float64;
+    Jd2: float64;
+    Scale: TimeScale
+  ): result of (Epoch, AstronomyError);
+  begin
+    if (not IsFiniteFloat64(Jd1)) or (not IsFiniteFloat64(Jd2))
+      or (not IsFiniteFloat64(Jd1 + Jd2))
+    then
+      return Error(AstronomyError.OutOfRange);
+    end if;
+
+    return Ok(Epoch(Jd1 := Jd1, Jd2 := Jd2, Scale := Scale));
+  end function;
+
+  // Return the combined Julian Date Jd1 + Jd2.
+  public function JulianDate(Self: Epoch): float64;
+  begin
+    return Self.Jd1 + Self.Jd2;
+  end function;
+
+  // Return elapsed Julian days since J2000.0 on the epoch's time scale.
+  public function DaysSinceJ2000(Self: Epoch): float64;
+  begin
+    return (Self.Jd1 - J2000JulianDate) + Self.Jd2;
+  end function;
+
+  // Return elapsed Julian centuries (36525 days each) since J2000.0 on the epoch's time scale.
+  public function JulianCenturiesSinceJ2000(Self: Epoch): float64;
+  begin
+    return Self.DaysSinceJ2000() / 36525.0;
+  end function;
+end record;
+
+// Spherical angular direction with explicit handling of poles and the origin.
+public type DirectionResult = enum
+  // Well-defined longitude in [0, 360) degrees and latitude in (-90, 90) degrees.
+  Defined(
+    // Longitude or right ascension angle in [0, 360) degrees.
+    Longitude: Units.Angle;
+    // Latitude or declination angle in (-90, 90) degrees.
+    Latitude: Units.Angle
+  );
+  // Polar direction at exactly +/-90 degrees where longitude is undefined.
+  Pole(
+    // Polar latitude angle (+90 or -90 degrees).
+    Latitude: Units.Angle
+  );
+  // Zero-radius origin where direction is completely undefined.
+  Origin;
+end enum;
+
+// Three-dimensional position expressed in spherical coordinates within a CelestialFrame.
+public type SphericalPosition = record
+  // Nonnegative radial distance from the frame origin.
+  public Radius: Units.Length;
+  // Angular direction, distinguishing regular points, poles, and the origin.
+  public Direction: DirectionResult;
+  // Celestial reference frame of the spherical coordinates.
+  public Frame: CelestialFrame;
+end record;
+
+// Three-dimensional Cartesian position and velocity tagged with CelestialFrame and Epoch.
+public type CartesianState = record
+  // Position vector in the specified reference frame.
+  public Position: Vec.Position3;
+  // Velocity vector in the specified reference frame.
+  public Velocity: Vec.Velocity3;
+  // Reference frame in which Position and Velocity are expressed.
+  public Frame: CelestialFrame;
+  // Epoch at which the state vector is valid.
+  public AtEpoch: Epoch;
+end record;
+
+// Classical osculating Keplerian orbital elements for an elliptic bound orbit.
+public type KeplerElements = record
+  // Semi-major axis a (strictly positive).
+  public SemiMajorAxis: Units.Length;
+  // Orbital eccentricity e in [0, 1).
+  public Eccentricity: float64;
+  // Orbital inclination i in [0, 180] degrees.
+  public Inclination: Units.Angle;
+  // Longitude of the ascending node Omega in [0, 360) degrees.
+  public AscendingNode: Units.Angle;
+  // Argument of periapsis omega in [0, 360) degrees.
+  public ArgumentOfPeriapsis: Units.Angle;
+  // Mean anomaly M in [0, 360) degrees.
+  public MeanAnomaly: Units.Angle;
+end record;
+
+// Output and energy-conservation diagnostics from an orbital propagation run.
+public type PropagationResult = record
+  // Propagated Cartesian state vector at the target epoch.
+  public FinalState: CartesianState;
+  // Specific orbital energy at the initial epoch, in m^2/s^2.
+  public InitialSpecificEnergy: float64;
+  // Specific orbital energy at the final epoch, in m^2/s^2.
+  public FinalSpecificEnergy: float64;
+  // Relative drift in specific orbital energy across the propagation interval.
+  public RelativeEnergyDrift: float64;
+  // Number of integration steps executed.
+  public Steps: int64;
+  // Number of acceleration or force evaluations performed.
+  public Evaluations: int64;
+end record;
+
+end unit;
+

@@ -1,0 +1,140 @@
+// [Documentation](../../../docs/pascal/std/geography.md#source)
+
+program GeodesicRouteDemo;
+
+uses Std.Console as Console;
+uses Std.Geography as Geo;
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+function FormatBearing(Bearing: Geo.BearingResult): string;
+begin
+  return case Bearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): $"{Azimuth.ToDegrees().Unwrap():F4} deg";
+    when Geo.BearingResult.Undefined(const Reason: string): $"undefined ({Reason})";
+  end case;
+end function;
+
+function DmsToDegrees(Degrees: float64; Minutes: float64; Seconds: float64): float64;
+begin
+  const Sign: float64 := if Degrees < 0.0 then
+    -1.0
+  else
+    1.0
+  end if;
+  return Sign * (Math.Abs(Degrees) + Minutes / 60.0 + Seconds / 3600.0);
+end function;
+
+begin
+  // 1. Antimeridian equatorial crossing (179 E <-> 179 W) on Mean Sphere and WGS 84.
+  const MeanRadius: Units.Length := Units.Length.FromMeters(Geo.MeanEarthRadiusMeters);
+  const SphereEast: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    179.0,
+    MeanRadius
+  ).Unwrap();
+  const SphereWest: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(
+    0.0,
+    -179.0,
+    MeanRadius
+  ).Unwrap();
+  const SphereFwd: Geo.DistanceResult := Geo.Inverse(SphereEast, SphereWest).Unwrap();
+  const SphereRev: Geo.DistanceResult := Geo.Inverse(SphereWest, SphereEast).Unwrap();
+
+  const WgsEast: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    179.0,
+    0.0
+  ).Unwrap();
+  const WgsWest: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    -179.0,
+    0.0
+  ).Unwrap();
+  const WgsFwd: Geo.DistanceResult := Geo.Inverse(WgsEast, WgsWest).Unwrap();
+  const WgsRev: Geo.DistanceResult := Geo.Inverse(WgsWest, WgsEast).Unwrap();
+  const SphereDiffM: float64 := Math.Abs(
+    WgsFwd.Distance.ToMeters() - SphereFwd.Distance.ToMeters()
+  );
+
+  Console.WriteLn(
+    $"antimeridian sphere: fwd={SphereFwd.Distance.ToMeters():F3} m ({FormatBearing(SphereFwd.InitialBearing)}) rev={SphereRev.Distance.ToMeters():F3} m ({FormatBearing(SphereRev.InitialBearing)})"
+  );
+  Console.WriteLn(
+    $"antimeridian wgs84:  fwd={WgsFwd.Distance.ToMeters():F3} m ({FormatBearing(WgsFwd.InitialBearing)}) rev={WgsRev.Distance.ToMeters():F3} m ({FormatBearing(WgsRev.InitialBearing)}) diff={SphereDiffM:F3} m"
+  );
+
+  // 2. Flinders Peak -> Buninyong WGS 84 geodesic and direct round-trip error.
+  const Flinders: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    DmsToDegrees(-37.0, 57.0, 3.72030),
+    DmsToDegrees(144.0, 25.0, 29.52440),
+    0.0
+  ).Unwrap();
+  const Buninyong: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    DmsToDegrees(-37.0, 39.0, 10.15610),
+    DmsToDegrees(143.0, 55.0, 35.38390),
+    0.0
+  ).Unwrap();
+  const Leg: Geo.DistanceResult := Geo.Inverse(Flinders, Buninyong).Unwrap();
+  const InitialAzimuth: Units.Angle := case Leg.InitialBearing of
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): Azimuth;
+    when Geo.BearingResult.Undefined(_): Units.Angle.FromRadians(0.0);
+  end case;
+  const RoundTrip: Geo.DirectResult := Geo.Direct(Flinders, InitialAzimuth, Leg.Distance).Unwrap();
+  const Residual: Geo.DistanceResult := Geo.Inverse(RoundTrip.Destination, Buninyong).Unwrap();
+
+  Console.WriteLn(
+    $"flinders->buninyong: {Leg.Distance.ToMeters():F3} m init={FormatBearing(Leg.InitialBearing)} final={FormatBearing(Leg.FinalBearing)}"
+  );
+  Console.WriteLn($"direct round-trip residual: {Residual.Distance.ToMeters():E3} m");
+
+  // 3. Near-antipodal (Karney Table 4) and exact equatorial antipodal cases.
+  const NearA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    -30.0,
+    0.0,
+    0.0
+  ).Unwrap();
+  const NearB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    29.9,
+    179.8,
+    0.0
+  ).Unwrap();
+  const NearRes: Geo.DistanceResult := Geo.Inverse(NearA, NearB).Unwrap();
+  Console.WriteLn(
+    $"near-antipodal: {NearRes.Distance.ToMeters():F3} m init={FormatBearing(NearRes.InitialBearing)} final={FormatBearing(NearRes.FinalBearing)}"
+  );
+
+  const AntiA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    0.0,
+    0.0
+  ).Unwrap();
+  const AntiB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
+    0.0,
+    180.0,
+    0.0
+  ).Unwrap();
+  const AntiRes: Geo.DistanceResult := Geo.Inverse(AntiA, AntiB).Unwrap();
+  Console.WriteLn(
+    $"antipodal: {AntiRes.Distance.ToMeters():F3} m init={FormatBearing(AntiRes.InitialBearing)} final={FormatBearing(AntiRes.FinalBearing)}"
+  );
+
+  // 4. ECEF Position3 conversion and explicit rejection of unsupported datum conversion.
+  const Ecef: Vec.Position3 := Geo.ToEcefPosition(AntiA).Unwrap();
+  Console.WriteLn(
+    $"ecef wgs84 (0,0,0): x={Ecef.X().ToMeters():F1} m y={Ecef.Y().ToMeters():F1} m z={Ecef.Z().ToMeters():F1} m"
+  );
+
+  const ConversionRejected: boolean := case Geo.ConvertSystem(
+    AntiA,
+    Geo.CoordinateReferenceSystem.Grs80
+  ) of
+    when Error(Geo.GeographyError.UnsupportedFrameConversion(_, _)): true;
+    when Error(_), Ok(_): false;
+  end case;
+  Console.WriteLn($"wgs84->grs80 unsupported={ConversionRejected}");
+end;
+
+end program;
+

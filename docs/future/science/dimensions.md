@@ -59,9 +59,9 @@ Recommend compiler support only if it resolves documented gaps while preserving 
 If the library meets the requirements, finish with the library design and record the evidence.
 Any language extension requires its own approved design. Obtain explicit user approval before changing FPAS syntax.
 
-## 12.5 Collected evidence from phases 1 to 8
+## 12.5 Collected evidence from phases 1 to 11
 
-Phases 1 through 8 collected the following compiler, runtime, and representation evidence on Windows x86-64.
+Phases 1 through 11 collected the following compiler, runtime, and representation evidence on Windows x86-64.
 
 1. **Quantity kinds and library expressiveness (phases 1, 2, 7, 8):** Named opaque record types enforced `Length` versus `Mass`, `Energy` versus `Torque`, `Temperature` versus `TemperatureDifference`, `Position` versus `Displacement` versus `Direction`, and `Momentum` versus `Energy` at compile time (`FP3008`/`FP3010`) with no syntax changes.
 2. **Flat value layouts (phases 2 to 3):** Flattening nested `FrameTransform2`/`FrameTransform3` and computing directly on `float64` components sped up 3D physical vector transforms by `3.23x` to `4.15x` ([performance.md](performance.md#36-phase-32-physical-vector-findings-windows-x86-64)).
@@ -80,3 +80,13 @@ Phases 1 through 8 collected the following compiler, runtime, and representation
    Scalar-dominated physics and signal loops stay near `1.0x` SIMD versus scalar ([numerics.md](numerics.md#57-measurements-and-verification-windows-x86-64), [physics.md](physics.md#75-measurements-and-verification-windows-x86-64), [signal.md](signal.md#85-measurements-and-verification-windows-x86-64)).
 8. **Library ergonomics notes (phases 1 to 8):** Instance methods disallow `var Self`, so mutators use `static` routines taking `var Target` or `var Filter`.
    Exhaustive `enum` and `error` `case` statements forbid `else` (`FP3053`).
+9. **Unboxed rational fast path and `var`-parameter helper overhead (phase 9):** Adding an `int64` fast path in `Std.Math.Rational` cut `Normalize128` calls from `19,899` to `2,613`.
+   Combined with sparse formula stacks and lazy uncertainty arrays, chemistry allocations fell by `48.5%` (`-107.47 MB`; [chemistry.md](chemistry.md#96-measurements-and-verification-windows-x86-64)).
+   Calling `NeumaierStep` with `var` parameters across `87,000` calls added about `14 ms` unprofiled compared to an inline loop.
+10. **Coordinate order, frames, and angle scaling (phase 10):** Named `GeographicCoordinate` fields prevented latitude and longitude order swaps.
+    Distinct `Units.Angle` and `Units.Length` types rejected bearing and distance swaps at compile time (`Tests.Native.Units.Geography`).
+    Runtime `CoordinateReferenceSystem` checks reported `FrameMismatch` and `UnsupportedFrameConversion`; compile-time frame enforcement requires phantom or distinct types.
+    Caller `Angle.ToDegrees()` caused `49.4%` (`522k` allocations, `49.85 MB`) of remaining geography benchmark allocations through `Std.Units.Scale.ScaleIrrational` `float128` ([geography.md](geography.md#104-measurements-and-verification-windows-x86-64)).
+11. **Epochs, frames, and ODE callback allocations (phase 11):** Distinct `Std.Time.Instant` and `Std.Astronomy.Epoch` types rejected Unix timestamps as astronomical epochs at compile time (`Tests.Native.Units.Astronomy`).
+    Runtime `TimeScale` and `CelestialFrame` tags reported `IncompatibleTimeScale` (UTC or UT1 passed to dynamical TT propagators or ERA) and `FrameMismatch` (equatorial versus ecliptic).
+    Returning value records and 6-element `array of float64` values in ODE callbacks (`TwoBodyDerivative`, `ShiftEpochSeconds`, `EarthRotationAngle`) dominated remaining astronomy allocations (`1.86M` allocations, `183.4 MB`; [astronomy.md](astronomy.md#114-measurements-and-verification-windows-x86-64)).

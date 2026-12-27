@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-astronomy-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-astronomy-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Astronomy"]
+}

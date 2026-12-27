@@ -1,0 +1,159 @@
+// [Documentation](../../../docs/pascal/std/astronomy.md#source)
+
+unit Tests.Native.Units.Astronomy;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+@Test.Fact
+procedure RejectsInternalAstronomyUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadAstronomyModelImport;'#10
+    'uses Std.Astronomy.Model as Model;'#10
+    'begin'#10
+    '  discard Model.IsFiniteFloat64(1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadAstronomyTimeScalesImport;'#10
+    'uses Std.Astronomy.TimeScales as TimeScales;'#10
+    'begin'#10
+    '  discard TimeScales.EarthRotationAngle;'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadAstronomyFramesImport;'#10
+    'uses Std.Astronomy.Frames as Frames;'#10
+    'begin'#10
+    '  discard Frames.NormalizeAngleDegrees(1.0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadAstronomyOrbitImport;'#10
+    'uses Std.Astronomy.Orbit as Orbit;'#10
+    'begin'#10
+    '  discard Orbit.SolveKeplerEquation(1.0, 0.1);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMismatchedEpochAndUnitTypesAtCompileTime();
+begin
+  Harness.RejectSource(
+    'program BadUnixInstantAsEpoch;'#10
+    'uses Std.Astronomy as Astro;'#10
+    'uses Std.Time as Time;'#10
+    'begin'#10
+    '  const Now: Time.Instant := Time.FromUnix(0, 0).Unwrap();'#10
+    '  discard Astro.ToTt(Now);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3']
+  );
+
+  Harness.RejectSource(
+    'program BadLengthAsInclination;'#10
+    'uses Std.Astronomy as Astro;'#10
+    'uses Std.Units as Units;'#10
+    'begin'#10
+    '  discard Astro.KeplerElements('#10
+    '    SemiMajorAxis := Units.Length.FromMeters(7.0e6),'#10
+    '    Eccentricity := 0.0,'#10
+    '    Inclination := Units.Length.FromMeters(1.0),'#10
+    '    AscendingNode := Units.Angle.Zero(),'#10
+    '    ArgumentOfPeriapsis := Units.Angle.Zero(),'#10
+    '    MeanAnomaly := Units.Angle.Zero()'#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3']
+  );
+
+  Harness.RejectSource(
+    'program BadAngleAsSemiMajorAxis;'#10
+    'uses Std.Astronomy as Astro;'#10
+    'uses Std.Units as Units;'#10
+    'begin'#10
+    '  discard Astro.OrbitalPeriodSeconds(Units.Angle.FromRadians(1.0), Astro.EarthGravitationalParameter);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3']
+  );
+end procedure;
+
+@Test.Fact
+procedure InstalledSdkDebugAndReleaseExecuteAstronomyIdentically();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'astronomy_check.fpas',
+    'program AstronomyCheck;'#10
+    'uses Std.Astronomy as Astro;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math as Math;'#10
+    'uses Std.Units as Units;'#10
+    'uses Std.Units.Vectors as Vec;'#10
+    'begin'#10
+    '  const Utc: Astro.Epoch := Astro.FromGregorian(2000, 1, 1, 11, 58, 55.816, Astro.TimeScale.Utc).Unwrap();'#10
+    '  const Tt: Astro.Epoch := Astro.ToTt(Utc).Unwrap();'#10
+    '  const Ut1: Astro.Epoch := Astro.Epoch.FromJulianDate(2400000.5, 54388.0, Astro.TimeScale.Ut1).Unwrap();'#10
+    '  const Era: Units.Angle := Astro.EarthRotationAngle(Ut1).Unwrap();'#10
+    '  const R: float64 := 7.0e6;'#10
+    '  const V: float64 := Math.Sqrt(Astro.EarthGravitationalParameter / R);'#10
+    '  const Eq: Astro.CartesianState := Astro.CartesianState('#10
+    '    Position := Vec.Position3.FromMeters(R, 0.0, 0.0),'#10
+    '    Velocity := Vec.Velocity3.FromMetersPerSecond(0.0, V, 0.0),'#10
+    '    Frame := Astro.CelestialFrame.IcrsEquatorialJ2000,'#10
+    '    AtEpoch := Astro.Epoch.J2000Tt()'#10
+    '  );'#10
+    '  const Ecl: Astro.CartesianState := Astro.EquatorialToEclipticState(Eq).Unwrap();'#10
+    '  const Period: float64 := Astro.OrbitalPeriodSeconds(Units.Length.FromMeters(R), Astro.EarthGravitationalParameter).Unwrap();'#10
+    '  const Kept: Astro.CartesianState := Astro.PropagateKepler(Eq, Period, Astro.EarthGravitationalParameter).Unwrap();'#10
+    '  const Rk45: Astro.PropagationResult := Astro.PropagateRk45(Eq, Period, Astro.EarthGravitationalParameter, 1.0e-12, 1.0e-9, 5000).Unwrap();'#10
+    '  Console.WriteLn('#10
+    '    $"tt={Tt.JulianDate():F6} era={Era.ToRadians():F12} ez={Ecl.Velocity.Z().ToMetersPerSecond():F3} kx={Kept.Position.X().ToMeters():F1} rx={Rk45.FinalState.Position.X().ToMeters():F1}"'#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', 'astronomy_check.fpas', 'astronomy-debug.exe'],
+    0
+  );
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'astronomy_check.fpas', 'astronomy-release.exe'],
+    0
+  );
+  const Expected: string := 'tt=2451545.000000 era=0.402283724003 ez=-3001.646 kx=7000000.0 rx=7000000.0'#10;
+  Harness.Run(Project, 'astronomy-debug.exe', [], 0, Expected, []);
+  Harness.Run(Project, 'astronomy-release.exe', [], 0, Expected, []);
+end procedure;
+
+end unit;
+

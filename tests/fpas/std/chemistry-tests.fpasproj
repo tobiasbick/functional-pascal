@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-chemistry-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-chemistry-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Chemistry"]
+}

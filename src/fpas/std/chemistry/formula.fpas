@@ -1,0 +1,495 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.Formula;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Model as Model;
+uses Std.Math.Integer as Integer;
+
+// Shared domain, parsing, lookup, and range errors for formula parsing operations.
+public type ChemistryError = Model.ChemistryError;
+
+// Classification of structural syntax failures encountered while parsing a formula.
+public type FormulaErrorKind = Model.FormulaErrorKind;
+
+// Safety bounds enforced while parsing and expanding a chemical formula.
+public type FormulaLimits = record
+  // Maximum accepted input length in UTF-8 bytes (must be at least 1).
+  public MaxInputLength: int64;
+  // Maximum accepted nesting depth of parentheses (must be at least 1).
+  public MaxNestingDepth: int64;
+  // Maximum accepted total atom count across all elements (must be at least 1).
+  public MaxTotalAtoms: int64;
+  // Maximum accepted count for any single element or subscript multiplier (must be at least 1).
+  public MaxAtomCount: int64;
+
+  // Return the default conservative parsing limits (256 bytes, depth 16, 1,000,000 atoms).
+  public static function DefaultLimits(): FormulaLimits;
+  ensures (Limits: FormulaLimits): (Limits.MaxInputLength >= 1)
+    and (Limits.MaxNestingDepth >= 1)
+    and (Limits.MaxTotalAtoms >= 1)
+    and (Limits.MaxAtomCount >= 1);
+  begin
+    return FormulaLimits(
+      MaxInputLength := 256,
+      MaxNestingDepth := 16,
+      MaxTotalAtoms := 1000000,
+      MaxAtomCount := 1000000
+    );
+  end function;
+end record;
+
+// Aggregated stoichiometric count for one chemical element in a parsed formula.
+public type ElementCount = record
+  // Atomic number (proton count Z), in the inclusive range 1..118.
+  public AtomicNumber: int64;
+  // Official case-sensitive IUPAC element symbol.
+  public Symbol: string;
+  // Total positive number of atoms of this element in the expanded formula.
+  public Count: int64;
+end record;
+
+// Immutable result of parsing and expanding a neutral, non-hydrated chemical formula.
+public type ParsedFormula = record
+  // Original formula string supplied to the parser.
+  public Source: string;
+  // Unique element counts sorted ascending by AtomicNumber.
+  public Elements: array of ElementCount;
+  // Unique element counts ordered by first appearance in Source.
+  public DisplayOrder: array of ElementCount;
+  // Sum of Count over all entries in Elements.
+  public TotalAtoms: int64;
+
+  // Return the number of distinct elements in Self.
+  public function DistinctElements(Self: ParsedFormula): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Elements.Length();
+  end function;
+
+  // Return the total atom count for AtomicNumber in Self, or 0 when absent.
+  public function CountOf(Self: ParsedFormula; AtomicNumber: int64): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    for Item: ElementCount in Self.Elements do
+      if Item.AtomicNumber = AtomicNumber then
+        return Item.Count;
+      end if;
+    end for;
+
+    return 0;
+  end function;
+
+  // Return the total atom count for case-sensitive element Symbol in Self, or 0 when absent.
+  public function CountOfSymbol(Self: ParsedFormula; Symbol: string): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    for Item: ElementCount in Self.DisplayOrder do
+      if Item.Symbol = Symbol then
+        return Item.Count;
+      end if;
+    end for;
+
+    return 0;
+  end function;
+end record;
+
+type CountParse = record
+  Value: int64;
+  NextPos: int64;
+end record;
+
+function GrowInt64(Source: array of int64; NewCap: int64): array of int64;
+begin
+  var Next: array of int64 := array.CreateFilled(NewCap, 0);
+  for I: int64 := 0 to Source.Length() - 1 do
+    Next[I] := Source[I];
+  end for;
+
+  return Next;
+end function;
+
+function GrowString(Source: array of string; NewCap: int64): array of string;
+begin
+  var Next: array of string := array.CreateFilled(NewCap, '');
+  for I: int64 := 0 to Source.Length() - 1 do
+    Next[I] := Source[I];
+  end for;
+
+  return Next;
+end function;
+
+function IsAsciiUpper(Byte: uint8): boolean;
+begin
+  return (Byte >= 65) and (Byte <= 90);
+end function;
+
+function IsAsciiLower(Byte: uint8): boolean;
+begin
+  return (Byte >= 97) and (Byte <= 122);
+end function;
+
+function IsAsciiDigit(Byte: uint8): boolean;
+begin
+  return (Byte >= 48) and (Byte <= 57);
+end function;
+
+function LimitsAreValid(Limits: FormulaLimits): boolean;
+begin
+  return (Limits.MaxInputLength >= 1) and (Limits.MaxNestingDepth >= 1)
+    and (Limits.MaxTotalAtoms >= 1) and (Limits.MaxAtomCount >= 1);
+end function;
+
+function UnsupportedError(Bytes: array of uint8; Pos: int64): option of ChemistryError;
+begin
+  const Byte: uint8 := Bytes[Pos];
+  if (Byte = 43) or (Byte = 45) or (Byte = 94) then
+    return Some(ChemistryError.UnsupportedNotation(Pos, 'charge notation is not supported'));
+  end if;
+
+  if Byte = 46 then
+    return Some(
+      ChemistryError.UnsupportedNotation(Pos, 'hydrate or adduct notation is not supported')
+    );
+  end if;
+
+  if (Byte = 194) and (Pos + 1 < Bytes.Length()) and (Bytes[Pos + 1] = 183) then
+    return Some(
+      ChemistryError.UnsupportedNotation(Pos, 'hydrate or adduct notation is not supported')
+    );
+  end if;
+
+  if (Byte = 91) or (Byte = 93) or (Byte = 123) or (Byte = 125) then
+    return Some(
+      ChemistryError.UnsupportedNotation(
+        Pos,
+        'bracketed isotope or coordination notation is not supported'
+      )
+    );
+  end if;
+
+  return None;
+end function;
+
+function ParseCount(
+  Bytes: array of uint8;
+  StartPos: int64;
+  MaxAtomCount: int64
+): result of (CountParse, ChemistryError);
+begin
+  if (StartPos >= Bytes.Length()) or not IsAsciiDigit(Bytes[StartPos]) then
+    return Ok(CountParse(Value := 1, NextPos := StartPos));
+  end if;
+
+  if Bytes[StartPos] = 48 then
+    return Error(
+      ChemistryError.InvalidFormula(
+        StartPos,
+        FormulaErrorKind.InvalidCount,
+        'atom count must be a positive integer without leading zero'
+      )
+    );
+  end if;
+
+  var Pos: int64 := StartPos;
+  var Acc: int64 := 0;
+  while (Pos < Bytes.Length()) and IsAsciiDigit(Bytes[Pos]) do
+    const Digit: int64 := cast Bytes[Pos] as int64 - 48;
+    var Scaled: int64 := 0;
+    case Integer.CheckedMultiply(Acc, 10) of
+      when Some(const Product: int64):
+        Scaled := Product;
+      when None:
+        return Error(ChemistryError.CountOverflow(Pos));
+    end case;
+
+    case Integer.CheckedAdd(Scaled, Digit) of
+      when Some(const Sum: int64):
+        Acc := Sum;
+      when None:
+        return Error(ChemistryError.CountOverflow(Pos));
+    end case;
+
+    Pos := Pos + 1;
+  end while;
+
+  if Acc > MaxAtomCount then
+    return Error(ChemistryError.LimitExceeded('atom count exceeds limit'));
+  end if;
+
+  return Ok(CountParse(Value := Acc, NextPos := Pos));
+end function;
+
+// Parse a neutral, non-hydrated chemical formula using FormulaLimits.DefaultLimits().
+// Supports element symbols, positive integer subscripts, and nested parentheses.
+public function Parse(Text: string): result of (ParsedFormula, ChemistryError);
+ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().TotalAtoms >= 1);
+begin
+  return ParseWithLimits(Text, FormulaLimits.DefaultLimits());
+end function;
+
+// Parse a neutral, non-hydrated chemical formula enforcing explicit safety Limits.
+// Returns LimitExceeded when any limit is less than 1 or exceeded during expansion.
+public function ParseWithLimits(
+  Text: string;
+  Limits: FormulaLimits
+): result of (ParsedFormula, ChemistryError);
+ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().TotalAtoms >= 1);
+begin
+  if not LimitsAreValid(Limits) then
+    return Error(ChemistryError.LimitExceeded('formula limits must be at least 1'));
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return Error(ChemistryError.InvalidFormula(0, FormulaErrorKind.Empty, 'formula is empty'));
+  end if;
+
+  if Bytes.Length() > Limits.MaxInputLength then
+    return Error(ChemistryError.LimitExceeded('formula exceeds maximum length'));
+  end if;
+
+  var EntryCap: int64 := 16;
+  var EntryZ: array of int64 := array.CreateFilled(EntryCap, 0);
+  var EntryCount: array of int64 := array.CreateFilled(EntryCap, 0);
+  var EntrySym: array of string := array.CreateFilled(EntryCap, '');
+  var EntryLen: int64 := 0;
+
+  var FrameCap: int64 := if Limits.MaxNestingDepth < 8 then
+    Limits.MaxNestingDepth
+  else
+    8
+  end if;
+  var FrameStart: array of int64 := array.CreateFilled(FrameCap, 0);
+  var FrameOpenPos: array of int64 := array.CreateFilled(FrameCap, 0);
+  var Depth: int64 := 0;
+  var Pos: int64 := 0;
+
+  while Pos < Bytes.Length() do
+    case UnsupportedError(Bytes, Pos) of
+      when Some(const Cause: ChemistryError):
+        return Error(Cause);
+      when None:
+        null;
+    end case;
+
+    const Byte: uint8 := Bytes[Pos];
+    if Byte = 40 then
+      if Depth >= Limits.MaxNestingDepth then
+        return Error(ChemistryError.LimitExceeded('formula nesting depth exceeds limit'));
+      end if;
+
+      if Depth = FrameCap then
+        const NewCap: int64 := if FrameCap > (Limits.MaxNestingDepth div 2) then
+          Limits.MaxNestingDepth
+        else
+          FrameCap * 2
+        end if;
+        FrameStart := GrowInt64(FrameStart, NewCap);
+        FrameOpenPos := GrowInt64(FrameOpenPos, NewCap);
+        FrameCap := NewCap;
+      end if;
+
+      FrameStart[Depth] := EntryLen;
+      FrameOpenPos[Depth] := Pos;
+      Depth := Depth + 1;
+      Pos := Pos + 1;
+    elsif Byte = 41 then
+      if Depth = 0 then
+        return Error(
+          ChemistryError.InvalidFormula(
+            Pos,
+            FormulaErrorKind.UnexpectedDelimiter,
+            'unexpected closing parenthesis'
+          )
+        );
+      end if;
+
+      const Start: int64 := FrameStart[Depth - 1];
+      if Start = EntryLen then
+        return Error(
+          ChemistryError.InvalidFormula(
+            Pos,
+            FormulaErrorKind.EmptyGroup,
+            'empty parenthesized group'
+          )
+        );
+      end if;
+
+      Pos := Pos + 1;
+      const MultPos: int64 := Pos;
+      const ParsedMult: CountParse := try ParseCount(Bytes, Pos, Limits.MaxAtomCount);
+      Pos := ParsedMult.NextPos;
+      Depth := Depth - 1;
+
+      const Mult: int64 := ParsedMult.Value;
+      if Mult <> 1 then
+        for I: int64 := Start to EntryLen - 1 do
+          case Integer.CheckedMultiply(EntryCount[I], Mult) of
+            when Some(const Product: int64):
+              if Product > Limits.MaxAtomCount then
+                return Error(ChemistryError.LimitExceeded('atom count exceeds limit'));
+              end if;
+
+              EntryCount[I] := Product;
+            when None:
+              return Error(ChemistryError.CountOverflow(MultPos));
+          end case;
+        end for;
+      end if;
+    elsif IsAsciiUpper(Byte) then
+      const SymStart: int64 := Pos;
+      var Sym: string := string.FromCodePoint(cast Byte as int64);
+      Pos := Pos + 1;
+      while (Pos < Bytes.Length()) and IsAsciiLower(Bytes[Pos]) do
+        Sym := Sym + string.FromCodePoint(cast Bytes[Pos] as int64);
+        Pos := Pos + 1;
+      end while;
+
+      var Elem: Elements.Element := Elements.Element(
+        AtomicNumber := 0,
+        Symbol := '',
+        Name := '',
+        Weight := Elements.StandardAtomicWeight.Missing,
+        Edition := ''
+      );
+      case Elements.BySymbol(Sym) of
+        when Ok(const Found: Elements.Element):
+          Elem := Found;
+        when Error(_):
+          return Error(
+            ChemistryError.InvalidFormula(
+              SymStart,
+              FormulaErrorKind.UnknownElement,
+              'unknown element symbol ' + Sym
+            )
+          );
+      end case;
+
+      const ParsedCount: CountParse := try ParseCount(Bytes, Pos, Limits.MaxAtomCount);
+      Pos := ParsedCount.NextPos;
+
+      if EntryLen = EntryCap then
+        const NewCap: int64 := EntryCap * 2;
+        EntryZ := GrowInt64(EntryZ, NewCap);
+        EntryCount := GrowInt64(EntryCount, NewCap);
+        EntrySym := GrowString(EntrySym, NewCap);
+        EntryCap := NewCap;
+      end if;
+
+      EntryZ[EntryLen] := Elem.AtomicNumber;
+      EntryCount[EntryLen] := ParsedCount.Value;
+      EntrySym[EntryLen] := Elem.Symbol;
+      EntryLen := EntryLen + 1;
+    elsif IsAsciiDigit(Byte) then
+      return Error(
+        ChemistryError.InvalidFormula(
+          Pos,
+          FormulaErrorKind.InvalidCount,
+          'leading or unexpected atom count'
+        )
+      );
+    else
+      return Error(
+        ChemistryError.InvalidFormula(
+          Pos,
+          FormulaErrorKind.UnexpectedCharacter,
+          'unexpected character in formula'
+        )
+      );
+    end if;
+  end while;
+
+  if Depth > 0 then
+    return Error(
+      ChemistryError.InvalidFormula(
+        FrameOpenPos[Depth - 1],
+        FormulaErrorKind.MissingDelimiter,
+        'missing closing parenthesis'
+      )
+    );
+  end if;
+
+  var Unique: array of ElementCount := array.CreateFilled(
+    EntryLen,
+    ElementCount(AtomicNumber := 0, Symbol := '', Count := 0)
+  );
+  var UniqueLen: int64 := 0;
+  var TotalAtoms: int64 := 0;
+
+  for I: int64 := 0 to EntryLen - 1 do
+    const Z: int64 := EntryZ[I];
+    const Added: int64 := EntryCount[I];
+
+    case Integer.CheckedAdd(TotalAtoms, Added) of
+      when Some(const Sum: int64):
+        if Sum > Limits.MaxTotalAtoms then
+          return Error(ChemistryError.LimitExceeded('total atom count exceeds limit'));
+        end if;
+
+        TotalAtoms := Sum;
+      when None:
+        return Error(ChemistryError.CountOverflow(0));
+    end case;
+
+    var FoundIdx: int64 := -1;
+    for K: int64 := 0 to UniqueLen - 1 do
+      if Unique[K].AtomicNumber = Z then
+        FoundIdx := K;
+        break;
+      end if;
+    end for;
+
+    if FoundIdx >= 0 then
+      const Existing: ElementCount := Unique[FoundIdx];
+      case Integer.CheckedAdd(Existing.Count, Added) of
+        when Some(const Sum: int64):
+          if Sum > Limits.MaxAtomCount then
+            return Error(ChemistryError.LimitExceeded('atom count exceeds limit'));
+          end if;
+
+          Unique[FoundIdx] := ElementCount(
+            AtomicNumber := Existing.AtomicNumber,
+            Symbol := Existing.Symbol,
+            Count := Sum
+          );
+        when None:
+          return Error(ChemistryError.CountOverflow(0));
+      end case;
+    else
+      Unique[UniqueLen] := ElementCount(AtomicNumber := Z, Symbol := EntrySym[I], Count := Added);
+      UniqueLen := UniqueLen + 1;
+    end if;
+  end for;
+
+  const DisplayElements: array of ElementCount := if UniqueLen = EntryLen then
+    Unique
+  else
+    Unique[0..UniqueLen - 1]
+  end if;
+  var SortedElements: array of ElementCount := DisplayElements;
+  for I: int64 := 1 to UniqueLen - 1 do
+    const Current: ElementCount := SortedElements[I];
+    var J: int64 := I;
+    while (J > 0) and (SortedElements[J - 1].AtomicNumber > Current.AtomicNumber) do
+      SortedElements[J] := SortedElements[J - 1];
+      J := J - 1;
+    end while;
+
+    SortedElements[J] := Current;
+  end for;
+
+  return Ok(
+    ParsedFormula(
+      Source := Text,
+      Elements := SortedElements,
+      DisplayOrder := DisplayElements,
+      TotalAtoms := TotalAtoms
+    )
+  );
+end function;
+
+end unit;
+

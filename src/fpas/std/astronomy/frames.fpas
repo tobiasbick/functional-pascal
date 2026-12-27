@@ -1,0 +1,383 @@
+// [Documentation](../../../../docs/pascal/std/astronomy.md#source)
+
+unit Std.Astronomy.Frames;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Astronomy.TimeScales as TimeScales;
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Precomputed cosine of the IAU 2006 mean obliquity of the ecliptic at J2000.0 (84381.406 arcseconds).
+const CosObliquityJ2000: float64 := 0.91748214306524178;
+
+// Precomputed sine of the IAU 2006 mean obliquity of the ecliptic at J2000.0 (84381.406 arcseconds).
+const SinObliquityJ2000: float64 := 0.39777696911260602;
+
+// Relative transverse radius threshold below which a direction is treated as an exact pole.
+const PoleTransverseTolerance: float64 := 1.0e-15;
+
+// Return the scaled Euclidean norm of (X, Y, Z) to avoid intermediate squaring overflow.
+function ScaledNorm3(X: float64; Y: float64; Z: float64): float64;
+begin
+  const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+  if MaxComp = 0.0 then
+    return 0.0;
+  end if;
+
+  const SX: float64 := X / MaxComp;
+  const SY: float64 := Y / MaxComp;
+  const SZ: float64 := Z / MaxComp;
+  return MaxComp * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+end function;
+
+// Normalize a finite angle in radians into the half-open interval [0, Tau).
+// Canonicalizes Tau and -0.0 to 0.0.
+function NormalizeAngleRadians(Radians: float64): float64;
+requires Model.IsFiniteFloat64(Radians);
+ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < Math.Tau);
+begin
+  var Wrapped: float64 := Math.Modulo(Radians, Math.Tau);
+  if Wrapped < 0.0 then
+    Wrapped := Wrapped + Math.Tau;
+  end if;
+
+  if (Wrapped = 0.0) or (Wrapped >= Math.Tau) then
+    return 0.0;
+  end if;
+
+  return Wrapped;
+end function;
+
+// Rotate a 3D velocity vector from ICRS equatorial J2000 into mean ecliptic J2000.
+function EquatorialToEclipticVelocity(Velocity: Vec.Velocity3): Vec.Velocity3;
+begin
+  const X: float64 := Velocity.X().ToMetersPerSecond();
+  const Y: float64 := Velocity.Y().ToMetersPerSecond();
+  const Z: float64 := Velocity.Z().ToMetersPerSecond();
+  return Vec.Velocity3.FromMetersPerSecond(
+    X,
+    Y * CosObliquityJ2000 + Z * SinObliquityJ2000,
+    -Y * SinObliquityJ2000 + Z * CosObliquityJ2000
+  );
+end function;
+
+// Rotate a 3D velocity vector from mean ecliptic J2000 into ICRS equatorial J2000.
+function EclipticToEquatorialVelocity(Velocity: Vec.Velocity3): Vec.Velocity3;
+begin
+  const X: float64 := Velocity.X().ToMetersPerSecond();
+  const Y: float64 := Velocity.Y().ToMetersPerSecond();
+  const Z: float64 := Velocity.Z().ToMetersPerSecond();
+  return Vec.Velocity3.FromMetersPerSecond(
+    X,
+    Y * CosObliquityJ2000 - Z * SinObliquityJ2000,
+    Y * SinObliquityJ2000 + Z * CosObliquityJ2000
+  );
+end function;
+
+// Normalize a finite angle in degrees into the half-open interval [0.0, 360.0).
+// Canonicalizes 360.0 and -0.0 to 0.0.
+// Parameters:
+// - `Degrees`: Finite angle in degrees.
+// Returns the normalized angle in `[0.0, 360.0)`.
+public function NormalizeAngleDegrees(Degrees: float64): float64;
+requires Model.IsFiniteFloat64(Degrees);
+ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < 360.0);
+begin
+  var Wrapped: float64 := Math.Modulo(Degrees, 360.0);
+  if Wrapped < 0.0 then
+    Wrapped := Wrapped + 360.0;
+  end if;
+
+  if (Wrapped = 0.0) or (Wrapped >= 360.0) then
+    return 0.0;
+  end if;
+
+  return Wrapped;
+end function;
+
+// Convert a 3D Cartesian position in `Frame` into spherical coordinates matching IAU SOFA `iauC2s`.
+// Uses a scaled 3D norm to prevent overflow and classifies exact poles and origin explicitly.
+// Parameters:
+// - `Position`: Cartesian position in meters.
+// - `Frame`: Celestial reference frame tag to attach to the result.
+// Returns `Ok(SphericalPosition)` with longitude in `[0, Tau)` and latitude in `(-pi/2, pi/2)` when defined,
+// `DirectionResult.Pole` when `hypot(x, y) <= 1e-15 * r`, `DirectionResult.Origin` when `r = 0`,
+// or `Error(OutOfRange)` if any coordinate or the computed radius is non-finite.
+public function CartesianToSpherical(
+  Position: Vec.Position3;
+  Frame: Model.CelestialFrame
+): result of (Model.SphericalPosition, Model.AstronomyError);
+begin
+  const X: float64 := Position.X().ToMeters();
+  const Y: float64 := Position.Y().ToMeters();
+  const Z: float64 := Position.Z().ToMeters();
+  if (not Model.IsFiniteFloat64(X))
+    or (not Model.IsFiniteFloat64(Y))
+    or (not Model.IsFiniteFloat64(Z))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  const Radius: float64 := ScaledNorm3(X, Y, Z);
+  if not Model.IsFiniteFloat64(Radius) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  if Radius = 0.0 then
+    return Ok(
+      Model.SphericalPosition(
+        Radius := Units.Length.Zero(),
+        Direction := Model.DirectionResult.Origin,
+        Frame := Frame
+      )
+    );
+  end if;
+
+  const Rho: float64 := Math.Hypot(X, Y);
+  if Rho <= PoleTransverseTolerance * Radius then
+    const PoleLatRad: float64 := if Z >= 0.0 then
+      Math.Pi * 0.5
+    else
+      -Math.Pi * 0.5
+    end if;
+    return Ok(
+      Model.SphericalPosition(
+        Radius := Units.Length.FromMeters(Radius),
+        Direction := Model.DirectionResult.Pole(Units.Angle.FromRadians(PoleLatRad)),
+        Frame := Frame
+      )
+    );
+  end if;
+
+  const LonRad: float64 := NormalizeAngleRadians(Math.Atan2(Y, X));
+  const LatRad: float64 := Math.Atan2(Z, Rho);
+  return Ok(
+    Model.SphericalPosition(
+      Radius := Units.Length.FromMeters(Radius),
+      Direction := Model.DirectionResult.Defined(
+        Units.Angle.FromRadians(LonRad),
+        Units.Angle.FromRadians(LatRad)
+      ),
+      Frame := Frame
+    )
+  );
+end function;
+
+// Convert spherical coordinates into a 3D Cartesian position matching IAU SOFA `iauS2c`.
+// Parameters:
+// - `Coords`: Spherical coordinates with nonnegative radius and direction classification.
+// Returns `Ok(Position3)` in meters, or `Error(OutOfRange)` if radius is negative, incompatible with
+// `DirectionResult.Origin`, or any component is non-finite.
+public function SphericalToCartesian(
+  Coords: Model.SphericalPosition
+): result of (Vec.Position3, Model.AstronomyError);
+begin
+  const Radius: float64 := Coords.Radius.ToMeters();
+  if (not Model.IsFiniteFloat64(Radius)) or (Radius < 0.0) then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  case Coords.Direction of
+    when Model.DirectionResult.Origin:
+      if Radius <> 0.0 then
+        return Error(Model.AstronomyError.OutOfRange);
+      end if;
+
+      return Ok(Vec.Position3.Origin());
+    when Model.DirectionResult.Pole(const Latitude: Units.Angle):
+      const LatRad: float64 := Latitude.ToRadians();
+      if not Model.IsFiniteFloat64(LatRad) then
+        return Error(Model.AstronomyError.OutOfRange);
+      end if;
+
+      const Z: float64 := Radius * Math.Sin(LatRad);
+      if not Model.IsFiniteFloat64(Z) then
+        return Error(Model.AstronomyError.OutOfRange);
+      end if;
+
+      return Ok(Vec.Position3.FromMeters(0.0, 0.0, Z));
+    when Model.DirectionResult.Defined(const Longitude: Units.Angle, const Latitude: Units.Angle):
+      const LonRad: float64 := Longitude.ToRadians();
+      const LatRad: float64 := Latitude.ToRadians();
+      if (not Model.IsFiniteFloat64(LonRad)) or (not Model.IsFiniteFloat64(LatRad)) then
+        return Error(Model.AstronomyError.OutOfRange);
+      end if;
+
+      const CosLat: float64 := Math.Cos(LatRad);
+      const X: float64 := Radius * CosLat * Math.Cos(LonRad);
+      const Y: float64 := Radius * CosLat * Math.Sin(LonRad);
+      const Z: float64 := Radius * Math.Sin(LatRad);
+      if (not Model.IsFiniteFloat64(X))
+        or (not Model.IsFiniteFloat64(Y))
+        or (not Model.IsFiniteFloat64(Z))
+      then
+        return Error(Model.AstronomyError.OutOfRange);
+      end if;
+
+      return Ok(Vec.Position3.FromMeters(X, Y, Z));
+  end case;
+end function;
+
+// Rotate a 3D position from ICRS equatorial J2000 into mean ecliptic J2000 around the +X axis.
+// Uses the IAU 2006 obliquity `ObliquityJ2000Arcseconds` (84381.406 arcseconds).
+// Parameters:
+// - `Position`: Cartesian position in ICRS equatorial J2000.
+// Returns the rotated Cartesian position in ecliptic J2000.
+public function EquatorialToEclipticPosition(Position: Vec.Position3): Vec.Position3;
+begin
+  const X: float64 := Position.X().ToMeters();
+  const Y: float64 := Position.Y().ToMeters();
+  const Z: float64 := Position.Z().ToMeters();
+  return Vec.Position3.FromMeters(
+    X,
+    Y * CosObliquityJ2000 + Z * SinObliquityJ2000,
+    -Y * SinObliquityJ2000 + Z * CosObliquityJ2000
+  );
+end function;
+
+// Rotate a 3D position from mean ecliptic J2000 into ICRS equatorial J2000 around the +X axis.
+// Uses the IAU 2006 obliquity `ObliquityJ2000Arcseconds` (84381.406 arcseconds).
+// Parameters:
+// - `Position`: Cartesian position in ecliptic J2000.
+// Returns the rotated Cartesian position in ICRS equatorial J2000.
+public function EclipticToEquatorialPosition(Position: Vec.Position3): Vec.Position3;
+begin
+  const X: float64 := Position.X().ToMeters();
+  const Y: float64 := Position.Y().ToMeters();
+  const Z: float64 := Position.Z().ToMeters();
+  return Vec.Position3.FromMeters(
+    X,
+    Y * CosObliquityJ2000 - Z * SinObliquityJ2000,
+    Y * SinObliquityJ2000 + Z * CosObliquityJ2000
+  );
+end function;
+
+// Rotate a Cartesian state vector from ICRS equatorial J2000 into mean ecliptic J2000.
+// Parameters:
+// - `State`: State vector tagged with `CelestialFrame.IcrsEquatorialJ2000`.
+// Returns `Ok(CartesianState)` in `CelestialFrame.EclipticJ2000`, or `Error(FrameMismatch)` if the
+// input state is not in `IcrsEquatorialJ2000`.
+public function EquatorialToEclipticState(
+  State: Model.CartesianState
+): result of (Model.CartesianState, Model.AstronomyError);
+begin
+  if State.Frame <> Model.CelestialFrame.IcrsEquatorialJ2000 then
+    return Error(
+      Model.AstronomyError.FrameMismatch(
+        First := Model.CelestialFrame.IcrsEquatorialJ2000,
+        Second := State.Frame
+      )
+    );
+  end if;
+
+  return Ok(
+    Model.CartesianState(
+      Position := EquatorialToEclipticPosition(State.Position),
+      Velocity := EquatorialToEclipticVelocity(State.Velocity),
+      Frame := Model.CelestialFrame.EclipticJ2000,
+      AtEpoch := State.AtEpoch
+    )
+  );
+end function;
+
+// Rotate a Cartesian state vector from mean ecliptic J2000 into ICRS equatorial J2000.
+// Parameters:
+// - `State`: State vector tagged with `CelestialFrame.EclipticJ2000`.
+// Returns `Ok(CartesianState)` in `CelestialFrame.IcrsEquatorialJ2000`, or `Error(FrameMismatch)` if
+// the input state is not in `EclipticJ2000`.
+public function EclipticToEquatorialState(
+  State: Model.CartesianState
+): result of (Model.CartesianState, Model.AstronomyError);
+begin
+  if State.Frame <> Model.CelestialFrame.EclipticJ2000 then
+    return Error(
+      Model.AstronomyError.FrameMismatch(
+        First := Model.CelestialFrame.EclipticJ2000,
+        Second := State.Frame
+      )
+    );
+  end if;
+
+  return Ok(
+    Model.CartesianState(
+      Position := EclipticToEquatorialPosition(State.Position),
+      Velocity := EclipticToEquatorialVelocity(State.Velocity),
+      Frame := Model.CelestialFrame.IcrsEquatorialJ2000,
+      AtEpoch := State.AtEpoch
+    )
+  );
+end function;
+
+// Rotate a 3D position from equatorial J2000 into the Terrestrial Intermediate frame (TIRS)
+// by rotating around the +Z axis by the Earth Rotation Angle at `Ut1Epoch`.
+// Parameters:
+// - `Position`: Cartesian position in equatorial J2000.
+// - `Ut1Epoch`: Epoch expressed in the `TimeScale.Ut1` time scale.
+// Returns `Ok(Position3)` in the terrestrial intermediate frame, or `Error(IncompatibleTimeScale)`
+// if `Ut1Epoch.Scale` is not `TimeScale.Ut1`, or `Error(OutOfRange)` on non-finite results.
+public function EquatorialToTerrestrialPosition(
+  Position: Vec.Position3;
+  Ut1Epoch: Model.Epoch
+): result of (Vec.Position3, Model.AstronomyError);
+begin
+  if Ut1Epoch.Scale <> Model.TimeScale.Ut1 then
+    return Error(Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Ut1, Ut1Epoch.Scale));
+  end if;
+
+  const Era: Units.Angle := try TimeScales.EarthRotationAngle(Ut1Epoch);
+  const Theta: float64 := Era.ToRadians();
+  const CosTheta: float64 := Math.Cos(Theta);
+  const SinTheta: float64 := Math.Sin(Theta);
+  const X: float64 := Position.X().ToMeters();
+  const Y: float64 := Position.Y().ToMeters();
+  const Z: float64 := Position.Z().ToMeters();
+  const RX: float64 := X * CosTheta + Y * SinTheta;
+  const RY: float64 := -X * SinTheta + Y * CosTheta;
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(Z))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Vec.Position3.FromMeters(RX, RY, Z));
+end function;
+
+// Rotate a 3D position from the Terrestrial Intermediate frame (TIRS) into equatorial J2000
+// by rotating around the +Z axis by the negative Earth Rotation Angle at `Ut1Epoch`.
+// Parameters:
+// - `Position`: Cartesian position in the terrestrial intermediate frame.
+// - `Ut1Epoch`: Epoch expressed in the `TimeScale.Ut1` time scale.
+// Returns `Ok(Position3)` in equatorial J2000, or `Error(IncompatibleTimeScale)` if
+// `Ut1Epoch.Scale` is not `TimeScale.Ut1`, or `Error(OutOfRange)` on non-finite results.
+public function TerrestrialToEquatorialPosition(
+  Position: Vec.Position3;
+  Ut1Epoch: Model.Epoch
+): result of (Vec.Position3, Model.AstronomyError);
+begin
+  if Ut1Epoch.Scale <> Model.TimeScale.Ut1 then
+    return Error(Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Ut1, Ut1Epoch.Scale));
+  end if;
+
+  const Era: Units.Angle := try TimeScales.EarthRotationAngle(Ut1Epoch);
+  const Theta: float64 := Era.ToRadians();
+  const CosTheta: float64 := Math.Cos(Theta);
+  const SinTheta: float64 := Math.Sin(Theta);
+  const X: float64 := Position.X().ToMeters();
+  const Y: float64 := Position.Y().ToMeters();
+  const Z: float64 := Position.Z().ToMeters();
+  const RX: float64 := X * CosTheta - Y * SinTheta;
+  const RY: float64 := X * SinTheta + Y * CosTheta;
+  if (not Model.IsFiniteFloat64(RX))
+    or (not Model.IsFiniteFloat64(RY))
+    or (not Model.IsFiniteFloat64(Z))
+  then
+    return Error(Model.AstronomyError.OutOfRange);
+  end if;
+
+  return Ok(Vec.Position3.FromMeters(RX, RY, Z));
+end function;
+
+end unit;
+

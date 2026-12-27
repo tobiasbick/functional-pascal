@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-chemistry",
+  "kind": "program",
+  "entry": "chemistry.fpas",
+  "output": "../../../build/benchmarks/bench-chemistry"
+}

@@ -1,0 +1,514 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.Elements;
+
+uses Std.Chemistry.Model as Model;
+
+// Shared domain, lookup, and range errors for element catalogue operations.
+public type ChemistryError = Model.ChemistryError;
+
+// Pinned IUPAC CIAAW reference edition for the standard atomic weights in this unit.
+public const Edition: string := 'IUPAC CIAAW 2021';
+
+// Reference URL for the pinned IUPAC CIAAW atomic weights dataset.
+public const SourceUrl: string := 'https://ciaaw.org/atomic-weights.htm';
+
+// Total number of recognized chemical elements in the IUPAC periodic table (Z = 1..118).
+public const ElementCount: int64 := 118;
+
+// Representation of a standard atomic weight in the pinned CIAAW edition.
+public type StandardAtomicWeight = enum
+  // Conventional single standard atomic weight Value with symmetric standard Uncertainty.
+  ValueWithUncertainty(Value: float64; Uncertainty: float64);
+  // Closed standard atomic weight interval [Lower, Upper] reflecting natural terrestrial variation.
+  Interval(Lower: float64; Upper: float64);
+  // No standard atomic weight is assigned (radioactive element without long-lived terrestrial isotopes).
+  Missing;
+end enum;
+
+// Immutable metadata record for a chemical element from the pinned IUPAC CIAAW edition.
+public type Element = record
+  // Atomic number (proton count), in the inclusive range 1..118.
+  public AtomicNumber: int64;
+  // Official case-sensitive IUPAC element symbol.
+  public Symbol: string;
+  // Official IUPAC English element name.
+  public Name: string;
+  // Standard atomic weight entry from the pinned CIAAW edition.
+  public Weight: StandardAtomicWeight;
+  // Reference CIAAW edition string for this element entry.
+  public Edition: string;
+end record;
+
+function MakeValue(
+  AtomicNumber: int64;
+  Symbol: string;
+  Name: string;
+  Value: float64;
+  Uncertainty: float64
+): Element;
+begin
+  return Element(
+    AtomicNumber := AtomicNumber,
+    Symbol := Symbol,
+    Name := Name,
+    Weight := StandardAtomicWeight.ValueWithUncertainty(Value := Value, Uncertainty := Uncertainty),
+    Edition := Edition
+  );
+end function;
+
+function MakeInterval(
+  AtomicNumber: int64;
+  Symbol: string;
+  Name: string;
+  Lower: float64;
+  Upper: float64
+): Element;
+begin
+  return Element(
+    AtomicNumber := AtomicNumber,
+    Symbol := Symbol,
+    Name := Name,
+    Weight := StandardAtomicWeight.Interval(Lower := Lower, Upper := Upper),
+    Edition := Edition
+  );
+end function;
+
+function MakeMissing(AtomicNumber: int64; Symbol: string; Name: string): Element;
+begin
+  return Element(
+    AtomicNumber := AtomicNumber,
+    Symbol := Symbol,
+    Name := Name,
+    Weight := StandardAtomicWeight.Missing,
+    Edition := Edition
+  );
+end function;
+
+// Look up an element by its atomic number AtomicNumber (1..118) in constant time.
+// Returns ChemistryError.InvalidAtomicNumber when AtomicNumber is outside 1..118.
+public function ByAtomicNumber(AtomicNumber: int64): result of (Element, ChemistryError);
+begin
+  return case AtomicNumber of
+    when 1: Ok(MakeInterval(1, 'H', 'Hydrogen', 1.00784, 1.00811));
+    when 2: Ok(MakeValue(2, 'He', 'Helium', 4.002602, 0.000002));
+    when 3: Ok(MakeInterval(3, 'Li', 'Lithium', 6.938, 6.997));
+    when 4: Ok(MakeValue(4, 'Be', 'Beryllium', 9.0121831, 0.0000005));
+    when 5: Ok(MakeInterval(5, 'B', 'Boron', 10.806, 10.821));
+    when 6: Ok(MakeInterval(6, 'C', 'Carbon', 12.0096, 12.0116));
+    when 7: Ok(MakeInterval(7, 'N', 'Nitrogen', 14.00643, 14.00728));
+    when 8: Ok(MakeInterval(8, 'O', 'Oxygen', 15.99903, 15.99977));
+    when 9: Ok(MakeValue(9, 'F', 'Fluorine', 18.998403162, 0.000000005));
+    when 10: Ok(MakeValue(10, 'Ne', 'Neon', 20.1797, 0.0006));
+    when 11: Ok(MakeValue(11, 'Na', 'Sodium', 22.98976928, 0.00000002));
+    when 12: Ok(MakeInterval(12, 'Mg', 'Magnesium', 24.304, 24.307));
+    when 13: Ok(MakeValue(13, 'Al', 'Aluminium', 26.9815384, 0.0000003));
+    when 14: Ok(MakeInterval(14, 'Si', 'Silicon', 28.084, 28.086));
+    when 15: Ok(MakeValue(15, 'P', 'Phosphorus', 30.973761998, 0.000000005));
+    when 16: Ok(MakeInterval(16, 'S', 'Sulfur', 32.059, 32.076));
+    when 17: Ok(MakeInterval(17, 'Cl', 'Chlorine', 35.446, 35.457));
+    when 18: Ok(MakeInterval(18, 'Ar', 'Argon', 39.792, 39.963));
+    when 19: Ok(MakeValue(19, 'K', 'Potassium', 39.0983, 0.0001));
+    when 20: Ok(MakeValue(20, 'Ca', 'Calcium', 40.078, 0.004));
+    when 21: Ok(MakeValue(21, 'Sc', 'Scandium', 44.955907, 0.000004));
+    when 22: Ok(MakeValue(22, 'Ti', 'Titanium', 47.867, 0.001));
+    when 23: Ok(MakeValue(23, 'V', 'Vanadium', 50.9415, 0.0001));
+    when 24: Ok(MakeValue(24, 'Cr', 'Chromium', 51.9961, 0.0006));
+    when 25: Ok(MakeValue(25, 'Mn', 'Manganese', 54.938043, 0.000002));
+    when 26: Ok(MakeValue(26, 'Fe', 'Iron', 55.845, 0.002));
+    when 27: Ok(MakeValue(27, 'Co', 'Cobalt', 58.933194, 0.000003));
+    when 28: Ok(MakeValue(28, 'Ni', 'Nickel', 58.6934, 0.0004));
+    when 29: Ok(MakeValue(29, 'Cu', 'Copper', 63.546, 0.003));
+    when 30: Ok(MakeValue(30, 'Zn', 'Zinc', 65.38, 0.02));
+    when 31: Ok(MakeValue(31, 'Ga', 'Gallium', 69.723, 0.001));
+    when 32: Ok(MakeValue(32, 'Ge', 'Germanium', 72.630, 0.008));
+    when 33: Ok(MakeValue(33, 'As', 'Arsenic', 74.921595, 0.000006));
+    when 34: Ok(MakeValue(34, 'Se', 'Selenium', 78.971, 0.008));
+    when 35: Ok(MakeInterval(35, 'Br', 'Bromine', 79.901, 79.907));
+    when 36: Ok(MakeValue(36, 'Kr', 'Krypton', 83.798, 0.002));
+    when 37: Ok(MakeValue(37, 'Rb', 'Rubidium', 85.4678, 0.0003));
+    when 38: Ok(MakeValue(38, 'Sr', 'Strontium', 87.62, 0.01));
+    when 39: Ok(MakeValue(39, 'Y', 'Yttrium', 88.905838, 0.000002));
+    when 40: Ok(MakeValue(40, 'Zr', 'Zirconium', 91.222, 0.003));
+    when 41: Ok(MakeValue(41, 'Nb', 'Niobium', 92.90637, 0.00001));
+    when 42: Ok(MakeValue(42, 'Mo', 'Molybdenum', 95.95, 0.01));
+    when 43: Ok(MakeMissing(43, 'Tc', 'Technetium'));
+    when 44: Ok(MakeValue(44, 'Ru', 'Ruthenium', 101.07, 0.02));
+    when 45: Ok(MakeValue(45, 'Rh', 'Rhodium', 102.90549, 0.00002));
+    when 46: Ok(MakeValue(46, 'Pd', 'Palladium', 106.42, 0.01));
+    when 47: Ok(MakeValue(47, 'Ag', 'Silver', 107.8682, 0.0002));
+    when 48: Ok(MakeValue(48, 'Cd', 'Cadmium', 112.414, 0.004));
+    when 49: Ok(MakeValue(49, 'In', 'Indium', 114.818, 0.001));
+    when 50: Ok(MakeValue(50, 'Sn', 'Tin', 118.710, 0.007));
+    when 51: Ok(MakeValue(51, 'Sb', 'Antimony', 121.760, 0.001));
+    when 52: Ok(MakeValue(52, 'Te', 'Tellurium', 127.60, 0.03));
+    when 53: Ok(MakeValue(53, 'I', 'Iodine', 126.90447, 0.00003));
+    when 54: Ok(MakeValue(54, 'Xe', 'Xenon', 131.293, 0.006));
+    when 55: Ok(MakeValue(55, 'Cs', 'Caesium', 132.90545196, 0.00000006));
+    when 56: Ok(MakeValue(56, 'Ba', 'Barium', 137.327, 0.007));
+    when 57: Ok(MakeValue(57, 'La', 'Lanthanum', 138.90547, 0.00007));
+    when 58: Ok(MakeValue(58, 'Ce', 'Cerium', 140.116, 0.001));
+    when 59: Ok(MakeValue(59, 'Pr', 'Praseodymium', 140.90766, 0.00001));
+    when 60: Ok(MakeValue(60, 'Nd', 'Neodymium', 144.242, 0.003));
+    when 61: Ok(MakeMissing(61, 'Pm', 'Promethium'));
+    when 62: Ok(MakeValue(62, 'Sm', 'Samarium', 150.36, 0.02));
+    when 63: Ok(MakeValue(63, 'Eu', 'Europium', 151.964, 0.001));
+    when 64: Ok(MakeValue(64, 'Gd', 'Gadolinium', 157.249, 0.002));
+    when 65: Ok(MakeValue(65, 'Tb', 'Terbium', 158.925354, 0.000007));
+    when 66: Ok(MakeValue(66, 'Dy', 'Dysprosium', 162.500, 0.001));
+    when 67: Ok(MakeValue(67, 'Ho', 'Holmium', 164.93033, 0.00002));
+    when 68: Ok(MakeValue(68, 'Er', 'Erbium', 167.259, 0.003));
+    when 69: Ok(MakeValue(69, 'Tm', 'Thulium', 168.93422, 0.00001));
+    when 70: Ok(MakeValue(70, 'Yb', 'Ytterbium', 173.045, 0.010));
+    when 71: Ok(MakeValue(71, 'Lu', 'Lutetium', 174.9668, 0.0001));
+    when 72: Ok(MakeValue(72, 'Hf', 'Hafnium', 178.49, 0.02));
+    when 73: Ok(MakeValue(73, 'Ta', 'Tantalum', 180.94788, 0.00002));
+    when 74: Ok(MakeValue(74, 'W', 'Tungsten', 183.84, 0.01));
+    when 75: Ok(MakeValue(75, 'Re', 'Rhenium', 186.207, 0.001));
+    when 76: Ok(MakeValue(76, 'Os', 'Osmium', 190.23, 0.03));
+    when 77: Ok(MakeValue(77, 'Ir', 'Iridium', 192.217, 0.002));
+    when 78: Ok(MakeValue(78, 'Pt', 'Platinum', 195.084, 0.009));
+    when 79: Ok(MakeValue(79, 'Au', 'Gold', 196.966569, 0.000005));
+    when 80: Ok(MakeValue(80, 'Hg', 'Mercury', 200.592, 0.003));
+    when 81: Ok(MakeInterval(81, 'Tl', 'Thallium', 204.382, 204.385));
+    when 82: Ok(MakeInterval(82, 'Pb', 'Lead', 206.14, 207.94));
+    when 83: Ok(MakeValue(83, 'Bi', 'Bismuth', 208.98040, 0.00001));
+    when 84: Ok(MakeMissing(84, 'Po', 'Polonium'));
+    when 85: Ok(MakeMissing(85, 'At', 'Astatine'));
+    when 86: Ok(MakeMissing(86, 'Rn', 'Radon'));
+    when 87: Ok(MakeMissing(87, 'Fr', 'Francium'));
+    when 88: Ok(MakeMissing(88, 'Ra', 'Radium'));
+    when 89: Ok(MakeMissing(89, 'Ac', 'Actinium'));
+    when 90: Ok(MakeValue(90, 'Th', 'Thorium', 232.0377, 0.0004));
+    when 91: Ok(MakeValue(91, 'Pa', 'Protactinium', 231.03588, 0.00001));
+    when 92: Ok(MakeValue(92, 'U', 'Uranium', 238.02891, 0.00003));
+    when 93: Ok(MakeMissing(93, 'Np', 'Neptunium'));
+    when 94: Ok(MakeMissing(94, 'Pu', 'Plutonium'));
+    when 95: Ok(MakeMissing(95, 'Am', 'Americium'));
+    when 96: Ok(MakeMissing(96, 'Cm', 'Curium'));
+    when 97: Ok(MakeMissing(97, 'Bk', 'Berkelium'));
+    when 98: Ok(MakeMissing(98, 'Cf', 'Californium'));
+    when 99: Ok(MakeMissing(99, 'Es', 'Einsteinium'));
+    when 100: Ok(MakeMissing(100, 'Fm', 'Fermium'));
+    when 101: Ok(MakeMissing(101, 'Md', 'Mendelevium'));
+    when 102: Ok(MakeMissing(102, 'No', 'Nobelium'));
+    when 103: Ok(MakeMissing(103, 'Lr', 'Lawrencium'));
+    when 104: Ok(MakeMissing(104, 'Rf', 'Rutherfordium'));
+    when 105: Ok(MakeMissing(105, 'Db', 'Dubnium'));
+    when 106: Ok(MakeMissing(106, 'Sg', 'Seaborgium'));
+    when 107: Ok(MakeMissing(107, 'Bh', 'Bohrium'));
+    when 108: Ok(MakeMissing(108, 'Hs', 'Hassium'));
+    when 109: Ok(MakeMissing(109, 'Mt', 'Meitnerium'));
+    when 110: Ok(MakeMissing(110, 'Ds', 'Darmstadtium'));
+    when 111: Ok(MakeMissing(111, 'Rg', 'Roentgenium'));
+    when 112: Ok(MakeMissing(112, 'Cn', 'Copernicium'));
+    when 113: Ok(MakeMissing(113, 'Nh', 'Nihonium'));
+    when 114: Ok(MakeMissing(114, 'Fl', 'Flerovium'));
+    when 115: Ok(MakeMissing(115, 'Mc', 'Moscovium'));
+    when 116: Ok(MakeMissing(116, 'Lv', 'Livermorium'));
+    when 117: Ok(MakeMissing(117, 'Ts', 'Tennessine'));
+    when 118: Ok(MakeMissing(118, 'Og', 'Oganesson'));
+    else Error(ChemistryError.InvalidAtomicNumber(AtomicNumber));
+  end case;
+end function;
+
+// Look up an element by its exact case-sensitive IUPAC Symbol in constant time.
+// Returns ChemistryError.UnknownElement when Symbol does not match any element.
+public function BySymbol(Symbol: string): result of (Element, ChemistryError);
+begin
+  const Bytes: array of uint8 := Symbol.ToUtf8Bytes();
+  const Len: int64 := Bytes.Length();
+  if (Len < 1) or (Len > 2) then
+    return Error(ChemistryError.UnknownElement(Symbol));
+  end if;
+
+  const First: uint8 := Bytes[0];
+  const AtomicNumber: int64 := if Len = 1 then
+    case First of
+      when 66: 5; // B
+      when 67: 6; // C
+      when 70: 9; // F
+      when 72: 1; // H
+      when 73: 53; // I
+      when 75: 19; // K
+      when 78: 7; // N
+      when 79: 8; // O
+      when 80: 15; // P
+      when 83: 16; // S
+      when 85: 92; // U
+      when 86: 23; // V
+      when 87: 74; // W
+      when 89: 39; // Y
+      else 0;
+    end case
+  else
+    case First of
+      when 65: // A
+      case Bytes[1] of
+        when 99: 89; // Ac
+        when 103: 47; // Ag
+        when 108: 13; // Al
+        when 109: 95; // Am
+        when 114: 18; // Ar
+        when 115: 33; // As
+        when 116: 85; // At
+        when 117: 79; // Au
+        else 0;
+      end case;
+      when 66: // B
+      case Bytes[1] of
+        when 97: 56; // Ba
+        when 101: 4; // Be
+        when 104: 107; // Bh
+        when 105: 83; // Bi
+        when 107: 97; // Bk
+        when 114: 35; // Br
+        else 0;
+      end case;
+      when 67: // C
+      case Bytes[1] of
+        when 97: 20; // Ca
+        when 100: 48; // Cd
+        when 101: 58; // Ce
+        when 102: 98; // Cf
+        when 108: 17; // Cl
+        when 109: 96; // Cm
+        when 110: 112; // Cn
+        when 111: 27; // Co
+        when 114: 24; // Cr
+        when 115: 55; // Cs
+        when 117: 29; // Cu
+        else 0;
+      end case;
+      when 68: // D
+      case Bytes[1] of
+        when 98: 105; // Db
+        when 115: 110; // Ds
+        when 121: 66; // Dy
+        else 0;
+      end case;
+      when 69: // E
+      case Bytes[1] of
+        when 114: 68; // Er
+        when 115: 99; // Es
+        when 117: 63; // Eu
+        else 0;
+      end case;
+      when 70: // F
+      case Bytes[1] of
+        when 101: 26; // Fe
+        when 108: 114; // Fl
+        when 109: 100; // Fm
+        when 114: 87; // Fr
+        else 0;
+      end case;
+      when 71: // G
+      case Bytes[1] of
+        when 97: 31; // Ga
+        when 100: 64; // Gd
+        when 101: 32; // Ge
+        else 0;
+      end case;
+      when 72: // H
+      case Bytes[1] of
+        when 101: 2; // He
+        when 102: 72; // Hf
+        when 103: 80; // Hg
+        when 111: 67; // Ho
+        when 115: 108; // Hs
+        else 0;
+      end case;
+      when 73: // I
+      case Bytes[1] of
+        when 110: 49; // In
+        when 114: 77; // Ir
+        else 0;
+      end case;
+      when 75: // K
+      if Bytes[1] = 114 then
+          36 // Kr
+        else
+          0
+        end if;
+      when 76: // L
+      case Bytes[1] of
+        when 97: 57; // La
+        when 105: 3; // Li
+        when 114: 103; // Lr
+        when 117: 71; // Lu
+        when 118: 116; // Lv
+        else 0;
+      end case;
+      when 77: // M
+      case Bytes[1] of
+        when 99: 115; // Mc
+        when 100: 101; // Md
+        when 103: 12; // Mg
+        when 110: 25; // Mn
+        when 111: 42; // Mo
+        when 116: 109; // Mt
+        else 0;
+      end case;
+      when 78: // N
+      case Bytes[1] of
+        when 97: 11; // Na
+        when 98: 41; // Nb
+        when 100: 60; // Nd
+        when 101: 10; // Ne
+        when 104: 113; // Nh
+        when 105: 28; // Ni
+        when 111: 102; // No
+        when 112: 93; // Np
+        else 0;
+      end case;
+      when 79: // O
+      case Bytes[1] of
+        when 103: 118; // Og
+        when 115: 76; // Os
+        else 0;
+      end case;
+      when 80: // P
+      case Bytes[1] of
+        when 97: 91; // Pa
+        when 98: 82; // Pb
+        when 100: 46; // Pd
+        when 109: 61; // Pm
+        when 111: 84; // Po
+        when 114: 59; // Pr
+        when 116: 78; // Pt
+        when 117: 94; // Pu
+        else 0;
+      end case;
+      when 82: // R
+      case Bytes[1] of
+        when 97: 88; // Ra
+        when 98: 37; // Rb
+        when 101: 75; // Re
+        when 102: 104; // Rf
+        when 103: 111; // Rg
+        when 104: 45; // Rh
+        when 110: 86; // Rn
+        when 117: 44; // Ru
+        else 0;
+      end case;
+      when 83: // S
+      case Bytes[1] of
+        when 98: 51; // Sb
+        when 99: 21; // Sc
+        when 101: 34; // Se
+        when 103: 106; // Sg
+        when 105: 14; // Si
+        when 109: 62; // Sm
+        when 110: 50; // Sn
+        when 114: 38; // Sr
+        else 0;
+      end case;
+      when 84: // T
+      case Bytes[1] of
+        when 97: 73; // Ta
+        when 98: 65; // Tb
+        when 99: 43; // Tc
+        when 101: 52; // Te
+        when 104: 90; // Th
+        when 105: 22; // Ti
+        when 108: 81; // Tl
+        when 109: 69; // Tm
+        when 115: 117; // Ts
+        else 0;
+      end case;
+      when 88: // X
+      if Bytes[1] = 101 then
+          54 // Xe
+        else
+          0
+        end if;
+      when 89: // Y
+      if Bytes[1] = 98 then
+          70 // Yb
+        else
+          0
+        end if;
+      when 90: // Z
+      case Bytes[1] of
+        when 110: 30; // Zn
+        when 114: 40; // Zr
+        else 0;
+      end case;
+      else 0;
+    end case
+  end if;
+
+  if AtomicNumber = 0 then
+    return Error(ChemistryError.UnknownElement(Symbol));
+  end if;
+
+  return ByAtomicNumber(AtomicNumber);
+end function;
+
+// Return an array containing all 118 IUPAC elements ordered by atomic number 1..118.
+public function All(): array of Element;
+ensures (Items: array of Element): Items.Length() = ElementCount;
+begin
+  var Items: array of Element := [];
+  for Z: int64 := 1 to ElementCount do
+    case ByAtomicNumber(Z) of
+      when Ok(const Item: Element):
+        Items := Items + [Item];
+      when Error(_):
+        null;
+    end case;
+  end for;
+
+  return Items;
+end function;
+
+// Verify structural and numeric invariants across all 118 element entries:
+// sequential atomic numbers, nonempty symbols and names, exact Edition match,
+// symbol round-trip consistency, finite positive weights, non-negative uncertainties,
+// and strictly ordered intervals.
+public function IsValidCatalogue(): boolean;
+begin
+  for Z: int64 := 1 to ElementCount do
+    case ByAtomicNumber(Z) of
+      when Error(_):
+        return false;
+      when Ok(const Item: Element):
+        if (Item.AtomicNumber <> Z) or (Item.Symbol = '') or (Item.Name = '')
+          or (Item.Edition <> Edition)
+        then
+          return false;
+        end if;
+
+        case BySymbol(Item.Symbol) of
+          when Error(_):
+            return false;
+          when Ok(const RoundTrip: Element):
+            if RoundTrip.AtomicNumber <> Z then
+              return false;
+            end if;
+        end case;
+
+        case Item.Weight of
+          when StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const Uncertainty: float64):
+            if not (Model.IsFiniteFloat64(Value) and Model.IsFiniteFloat64(Uncertainty)
+              and (Value > 0.0) and (Uncertainty >= 0.0))
+            then
+              return false;
+            end if;
+          when StandardAtomicWeight.Interval(const Lower: float64, const Upper: float64):
+            if not (Model.IsFiniteFloat64(Lower) and Model.IsFiniteFloat64(Upper)
+              and (Lower > 0.0) and (Lower < Upper))
+            then
+              return false;
+            end if;
+          when StandardAtomicWeight.Missing:
+            null;
+        end case;
+    end case;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

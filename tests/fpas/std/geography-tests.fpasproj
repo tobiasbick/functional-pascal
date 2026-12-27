@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-geography-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-geography-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Geography"]
+}

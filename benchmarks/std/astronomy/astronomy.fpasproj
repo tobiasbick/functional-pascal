@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-astronomy",
+  "kind": "program",
+  "entry": "astronomy.fpas",
+  "output": "../../../build/benchmarks/bench-astronomy"
+}

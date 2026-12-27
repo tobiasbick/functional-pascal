@@ -1,0 +1,552 @@
+// [Documentation](../../../../docs/pascal/std/chemistry/stoichiometry.md#source)
+
+unit Std.Chemistry.Stoichiometry;
+
+uses Std.Chemistry.Formula as Formula;
+uses Std.Chemistry.Model as Model;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Math.Integer as Integer;
+uses Std.Math.Rational as Rational;
+
+const MaxInt64Val: int128 := cast 9223372036854775807 as int128;
+
+// Re-export chemistry error variants used by stoichiometric balancing.
+public type ChemistryError = Model.ChemistryError;
+
+// Verified atom conservation count for one element in a balanced equation.
+public type ElementBalance = record
+  // Atomic number of the conserved element.
+  public AtomicNumber: int64;
+  // Canonical chemical symbol of the conserved element.
+  public Symbol: string;
+  // Equal positive count of atoms of this element on each side of the equation.
+  public AtomsPerSide: int64;
+end record;
+
+// Balanced chemical equation with smallest positive integer coefficients and atom-balance checks.
+public type BalancedEquation = record
+  // Strictly positive stoichiometric coefficients matching the input reactant order.
+  public ReactantCoefficients: array of int64;
+  // Strictly positive stoichiometric coefficients matching the input product order.
+  public ProductCoefficients: array of int64;
+  // Atom conservation proof records sorted ascending by atomic number.
+  public ElementChecks: array of ElementBalance;
+end record;
+
+type ElementEntry = record
+  AtomicNumber: int64;
+  Symbol: string;
+end record;
+
+function MapRational(
+  Outcome: result of (Rational.Fraction, Rational.RationalError)
+): result of (Rational.Fraction, ChemistryError);
+begin
+  case Outcome of
+    when Ok(const Value: Rational.Fraction):
+      return Ok(Value);
+    when Error(const Cause: Rational.RationalError):
+      case Cause of
+        when Rational.RationalError.ZeroDenominator:
+          return Error(Model.ChemistryError.CoefficientOverflow);
+        when Rational.RationalError.Overflow:
+          return Error(Model.ChemistryError.CoefficientOverflow);
+      end case;
+  end case;
+end function;
+
+function GcdU128(Left: uint128; Right: uint128): uint128;
+begin
+  var Dividend: uint128 := Left;
+  var Divisor: uint128 := Right;
+  while Divisor <> 0 do
+    const Remainder: uint128 := Dividend mod Divisor;
+    Dividend := Divisor;
+    Divisor := Remainder;
+  end while;
+
+  return Dividend;
+end function;
+
+function FindElementRow(Elements: array of ElementEntry; AtomicNumber: int64): int64;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Elements.Length() - 1;
+  while Low <= High do
+    const Mid: int64 := Low + ((High - Low) div 2);
+    const MidNumber: int64 := Elements[Mid].AtomicNumber;
+    if MidNumber = AtomicNumber then
+      return Mid;
+    end if;
+
+    if MidNumber < AtomicNumber then
+      Low := Mid + 1;
+    else
+      High := Mid - 1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+function RecordFormulaElements(
+  Item: Formula.ParsedFormula;
+  var Seen: dict of int64 to boolean;
+  var Unique: ArrayList.Buffer of ElementEntry
+): result of (boolean, ChemistryError);
+begin
+  if Item.Elements.Length() = 0 then
+    return Error(Model.ChemistryError.ImpossibleEquation);
+  end if;
+
+  for Entry: Formula.ElementCount in Item.Elements do
+    if Entry.Count <= 0 then
+      return Error(Model.ChemistryError.ImpossibleEquation);
+    end if;
+
+    if not (Entry.AtomicNumber in Seen) then
+      Seen[Entry.AtomicNumber] := true;
+      ArrayList.Append(
+        var Unique,
+        ElementEntry(AtomicNumber := Entry.AtomicNumber, Symbol := Entry.Symbol)
+      );
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function CollectElements(
+  Reactants: array of Formula.ParsedFormula;
+  Products: array of Formula.ParsedFormula
+): result of (array of ElementEntry, ChemistryError);
+begin
+  var Seen: dict of int64 to boolean := [:];
+  var Unique: ArrayList.Buffer of ElementEntry := ArrayList.Empty();
+
+  for Item: Formula.ParsedFormula in Reactants do
+    discard try RecordFormulaElements(Item, var Seen, var Unique);
+  end for;
+
+  for Item: Formula.ParsedFormula in Products do
+    discard try RecordFormulaElements(Item, var Seen, var Unique);
+  end for;
+
+  var Elements: array of ElementEntry := ArrayList.Finish(Unique);
+  for I: int64 := 1 to Elements.Length() - 1 do
+    const Current: ElementEntry := Elements[I];
+    var J: int64 := I;
+    while (J > 0) and (Elements[J - 1].AtomicNumber > Current.AtomicNumber) do
+      Elements[J] := Elements[J - 1];
+      J := J - 1;
+    end while;
+
+    Elements[J] := Current;
+  end for;
+
+  return Ok(Elements);
+end function;
+
+function CheckedAddSize(Left: int64; Right: int64): result of (int64, ChemistryError);
+begin
+  case Integer.CheckedAdd(Left, Right) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(
+        Model.ChemistryError.LimitExceeded(Detail := 'Equation species count overflowed int64.')
+      );
+  end case;
+end function;
+
+function CheckedMultiplySize(Left: int64; Right: int64): result of (int64, ChemistryError);
+begin
+  case Integer.CheckedMultiply(Left, Right) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(
+        Model.ChemistryError.LimitExceeded(Detail := 'Stoichiometry matrix size overflowed int64.')
+      );
+  end case;
+end function;
+
+function CheckedMultiplyCoeff64(Left: int64; Right: int64): result of (int64, ChemistryError);
+begin
+  case Integer.CheckedMultiply(Left, Right) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(Model.ChemistryError.CoefficientOverflow);
+  end case;
+end function;
+
+function CheckedAddCoeff64(Left: int64; Right: int64): result of (int64, ChemistryError);
+begin
+  case Integer.CheckedAdd(Left, Right) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(Model.ChemistryError.CoefficientOverflow);
+  end case;
+end function;
+
+function CheckedMultiplyCoeff128(Left: int128; Right: int128): result of (int128, ChemistryError);
+begin
+  case Integer.CheckedMultiply(Left, Right) of
+    when Some(const Value: int128):
+      return Ok(Value);
+    when None:
+      return Error(Model.ChemistryError.CoefficientOverflow);
+  end case;
+end function;
+
+function BuildMatrix(
+  Elements: array of ElementEntry;
+  Reactants: array of Formula.ParsedFormula;
+  Products: array of Formula.ParsedFormula
+): result of (array of Rational.Fraction, ChemistryError);
+begin
+  const ReactantCount: int64 := Reactants.Length();
+  const SpeciesCount: int64 := try CheckedAddSize(ReactantCount, Products.Length());
+  const CellCount: int64 := try CheckedMultiplySize(Elements.Length(), SpeciesCount);
+  var Matrix: array of Rational.Fraction := array.CreateFilled(
+    CellCount,
+    Rational.Fraction.Zero()
+  );
+
+  for Col: int64 := 0 to ReactantCount - 1 do
+    for Entry: Formula.ElementCount in Reactants[Col].Elements do
+      const Row: int64 := FindElementRow(Elements, Entry.AtomicNumber);
+      const CellIdx: int64 := Row * SpeciesCount + Col;
+      const Delta: Rational.Fraction := Rational.Fraction.FromInt(Entry.Count);
+      Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Add(Delta));
+    end for;
+  end for;
+
+  for Idx: int64 := 0 to Products.Length() - 1 do
+    const Col: int64 := ReactantCount + Idx;
+    for Entry: Formula.ElementCount in Products[Idx].Elements do
+      const Row: int64 := FindElementRow(Elements, Entry.AtomicNumber);
+      const CellIdx: int64 := Row * SpeciesCount + Col;
+      const Delta: Rational.Fraction := Rational.Fraction.FromInt(Entry.Count);
+      Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Subtract(Delta));
+    end for;
+  end for;
+
+  return Ok(Matrix);
+end function;
+
+procedure SwapMatrixRows(
+  var Matrix: array of Rational.Fraction;
+  ColCount: int64;
+  RowA: int64;
+  RowB: int64
+);
+begin
+  if RowA = RowB then
+    return;
+  end if;
+
+  const BaseA: int64 := RowA * ColCount;
+  const BaseB: int64 := RowB * ColCount;
+  for Col: int64 := 0 to ColCount - 1 do
+    const Temp: Rational.Fraction := Matrix[BaseA + Col];
+    Matrix[BaseA + Col] := Matrix[BaseB + Col];
+    Matrix[BaseB + Col] := Temp;
+  end for;
+end procedure;
+
+function ReduceToRref(
+  var Matrix: array of Rational.Fraction;
+  var PivotCols: array of int64;
+  var IsPivotCol: array of boolean;
+  RowCount: int64;
+  ColCount: int64
+): result of (int64, ChemistryError);
+begin
+  var Rank: int64 := 0;
+
+  for Col: int64 := 0 to ColCount - 1 do
+    if Rank = RowCount then
+      break;
+    end if;
+
+    var PivotRow: int64 := -1;
+    for Row: int64 := Rank to RowCount - 1 do
+      if not Matrix[Row * ColCount + Col].IsZero() then
+        PivotRow := Row;
+        break;
+      end if;
+    end for;
+
+    if PivotRow = -1 then
+      continue;
+    end if;
+
+    SwapMatrixRows(var Matrix, ColCount, Rank, PivotRow);
+
+    const PivotBase: int64 := Rank * ColCount;
+    const PivotVal: Rational.Fraction := Matrix[PivotBase + Col];
+    if not PivotVal.Equals(Rational.Fraction.One()) then
+      Matrix[PivotBase + Col] := Rational.Fraction.One();
+      for K: int64 := Col + 1 to ColCount - 1 do
+        const EntryIdx: int64 := PivotBase + K;
+        if not Matrix[EntryIdx].IsZero() then
+          Matrix[EntryIdx] := try MapRational(Matrix[EntryIdx].Divide(PivotVal));
+        end if;
+      end for;
+    end if;
+
+    for Row: int64 := 0 to RowCount - 1 do
+      if Row = Rank then
+        continue;
+      end if;
+
+      const RowBase: int64 := Row * ColCount;
+      const Factor: Rational.Fraction := Matrix[RowBase + Col];
+      if Factor.IsZero() then
+        continue;
+      end if;
+
+      Matrix[RowBase + Col] := Rational.Fraction.Zero();
+      for K: int64 := Col + 1 to ColCount - 1 do
+        const PivotEntry: Rational.Fraction := Matrix[PivotBase + K];
+        if PivotEntry.IsZero() then
+          continue;
+        end if;
+
+        const Scaled: Rational.Fraction := try MapRational(Factor.Multiply(PivotEntry));
+        const CellIdx: int64 := RowBase + K;
+        Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Subtract(Scaled));
+      end for;
+    end for;
+
+    PivotCols[Rank] := Col;
+    IsPivotCol[Col] := true;
+    Rank := Rank + 1;
+  end for;
+
+  return Ok(Rank);
+end function;
+
+function ScaleBasisToIntegers(
+  Basis: array of Rational.Fraction
+): result of (array of int64, ChemistryError);
+begin
+  const Count: int64 := Basis.Length();
+  var CommonDen: int128 := 1;
+
+  for Col: int64 := 0 to Count - 1 do
+    const Entry: Rational.Fraction := Basis[Col];
+    if Entry.Numerator() <= 0 then
+      return Error(Model.ChemistryError.ImpossibleEquation);
+    end if;
+
+    const Den: int128 := cast Entry.Denominator() as int128;
+    const G: int128 := cast GcdU128(cast CommonDen as uint128, cast Den as uint128) as int128;
+    CommonDen := try CheckedMultiplyCoeff128(CommonDen, Den div G);
+  end for;
+
+  var Coeffs128: array of int128 := array.CreateFilled(Count, 0);
+  var OverallGcd: uint128 := 0;
+  for Col: int64 := 0 to Count - 1 do
+    const Entry: Rational.Fraction := Basis[Col];
+    const Num: int128 := cast Entry.Numerator() as int128;
+    const Scale: int128 := CommonDen div (cast Entry.Denominator() as int128);
+    const Scaled: int128 := try CheckedMultiplyCoeff128(Num, Scale);
+    Coeffs128[Col] := Scaled;
+    OverallGcd := if Col = 0 then
+      cast Scaled as uint128
+    else
+      GcdU128(OverallGcd, cast Scaled as uint128)
+    end if;
+  end for;
+
+  if OverallGcd = 0 then
+    return Error(Model.ChemistryError.ImpossibleEquation);
+  end if;
+
+  const Divisor: int128 := cast OverallGcd as int128;
+  var Coeffs64: array of int64 := array.CreateFilled(Count, 0);
+  for Col: int64 := 0 to Count - 1 do
+    const Reduced: int128 := Coeffs128[Col] div Divisor;
+    if (Reduced < 1) or (Reduced > MaxInt64Val) then
+      return Error(Model.ChemistryError.CoefficientOverflow);
+    end if;
+
+    Coeffs64[Col] := cast Reduced as int64;
+  end for;
+
+  return Ok(Coeffs64);
+end function;
+
+function SumElementSide(
+  Formulas: array of Formula.ParsedFormula;
+  Coeffs: array of int64;
+  AtomicNumber: int64
+): result of (int64, ChemistryError);
+begin
+  var Total: int64 := 0;
+  for Idx: int64 := 0 to Formulas.Length() - 1 do
+    const Coeff: int64 := Coeffs[Idx];
+    for Entry: Formula.ElementCount in Formulas[Idx].Elements do
+      if Entry.AtomicNumber = AtomicNumber then
+        const Term: int64 := try CheckedMultiplyCoeff64(Coeff, Entry.Count);
+        Total := try CheckedAddCoeff64(Total, Term);
+      end if;
+    end for;
+  end for;
+
+  return Ok(Total);
+end function;
+
+function VerifyElementChecks(
+  Elements: array of ElementEntry;
+  Reactants: array of Formula.ParsedFormula;
+  Products: array of Formula.ParsedFormula;
+  ReactantCoeffs: array of int64;
+  ProductCoeffs: array of int64
+): result of (array of ElementBalance, ChemistryError);
+begin
+  const RowCount: int64 := Elements.Length();
+  var Checks: array of ElementBalance := array.CreateFilled(
+    RowCount,
+    ElementBalance(AtomicNumber := 0, Symbol := '', AtomsPerSide := 0)
+  );
+
+  for Row: int64 := 0 to RowCount - 1 do
+    const Elem: ElementEntry := Elements[Row];
+    const LeftSum: int64 := try SumElementSide(Reactants, ReactantCoeffs, Elem.AtomicNumber);
+    const RightSum: int64 := try SumElementSide(Products, ProductCoeffs, Elem.AtomicNumber);
+    if (LeftSum <> RightSum) or (LeftSum <= 0) then
+      return Error(Model.ChemistryError.ImpossibleEquation);
+    end if;
+
+    Checks[Row] := ElementBalance(
+      AtomicNumber := Elem.AtomicNumber,
+      Symbol := Elem.Symbol,
+      AtomsPerSide := LeftSum
+    );
+  end for;
+
+  return Ok(Checks);
+end function;
+
+// Balance a chemical equation from parsed `Reactants` and `Products` using exact rational
+// Gauss-Jordan elimination.
+// Returns `EmptyEquation` when either side is empty, `ImpossibleEquation` when any formula is
+// empty or no strictly positive stoichiometric solution exists, `AmbiguousEquation(Nullity)` when
+// the nullspace dimension exceeds one, `LimitExceeded` when matrix dimensions overflow `int64`,
+// or `CoefficientOverflow` when exact rational reduction or coefficient scaling overflows.
+public function Balance(
+  Reactants: array of Formula.ParsedFormula;
+  Products: array of Formula.ParsedFormula
+): result of (BalancedEquation, ChemistryError);
+ensures (Result: result of (BalancedEquation, ChemistryError)): not Result.IsOk()
+  or ((Result.Unwrap().ReactantCoefficients.Length() = Reactants.Length())
+  and (Result.Unwrap().ProductCoefficients.Length() = Products.Length())
+  and (Result.Unwrap().ElementChecks.Length() > 0));
+begin
+  const ReactantCount: int64 := Reactants.Length();
+  const ProductCount: int64 := Products.Length();
+  if (ReactantCount = 0) or (ProductCount = 0) then
+    return Error(Model.ChemistryError.EmptyEquation);
+  end if;
+
+  const Elements: array of ElementEntry := try CollectElements(Reactants, Products);
+  const RowCount: int64 := Elements.Length();
+  const SpeciesCount: int64 := try CheckedAddSize(ReactantCount, ProductCount);
+  var Matrix: array of Rational.Fraction := try BuildMatrix(Elements, Reactants, Products);
+  var PivotCols: array of int64 := array.CreateFilled(RowCount, -1);
+  var IsPivotCol: array of boolean := array.CreateFilled(SpeciesCount, false);
+
+  const Rank: int64 := try ReduceToRref(
+    var Matrix,
+    var PivotCols,
+    var IsPivotCol,
+    RowCount,
+    SpeciesCount
+  );
+  const Nullity: int64 := SpeciesCount - Rank;
+  if Nullity = 0 then
+    return Error(Model.ChemistryError.ImpossibleEquation);
+  end if;
+
+  if Nullity > 1 then
+    return Error(Model.ChemistryError.AmbiguousEquation(Nullity := Nullity));
+  end if;
+
+  var FreeCol: int64 := -1;
+  for Col: int64 := 0 to SpeciesCount - 1 do
+    if not IsPivotCol[Col] then
+      FreeCol := Col;
+      break;
+    end if;
+  end for;
+
+  var Basis: array of Rational.Fraction := array.CreateFilled(
+    SpeciesCount,
+    Rational.Fraction.Zero()
+  );
+  Basis[FreeCol] := Rational.Fraction.One();
+  for Row: int64 := 0 to Rank - 1 do
+    const PivotCol: int64 := PivotCols[Row];
+    const Entry: Rational.Fraction := Matrix[Row * SpeciesCount + FreeCol];
+    Basis[PivotCol] := try MapRational(Entry.Negate());
+  end for;
+
+  const AllCoeffs: array of int64 := try ScaleBasisToIntegers(Basis);
+  const ReactantCoeffs: array of int64 := AllCoeffs[0..ReactantCount - 1];
+  const ProductCoeffs: array of int64 := AllCoeffs[ReactantCount..SpeciesCount - 1];
+  const ElementChecks: array of ElementBalance := try VerifyElementChecks(
+    Elements,
+    Reactants,
+    Products,
+    ReactantCoeffs,
+    ProductCoeffs
+  );
+
+  return Ok(
+    BalancedEquation(
+      ReactantCoefficients := ReactantCoeffs,
+      ProductCoefficients := ProductCoeffs,
+      ElementChecks := ElementChecks
+    )
+  );
+end function;
+
+// Parse raw `ReactantTexts` and `ProductTexts` with `Formula.Parse` and balance the resulting
+// equation with `Balance`.
+// Returns `EmptyEquation` when either side is empty, propagates any formula parsing error, or
+// returns any balancing error from `Balance`.
+public function BalanceFormulas(
+  ReactantTexts: array of string;
+  ProductTexts: array of string
+): result of (BalancedEquation, ChemistryError);
+ensures (Result: result of (BalancedEquation, ChemistryError)): not Result.IsOk()
+  or ((Result.Unwrap().ReactantCoefficients.Length() = ReactantTexts.Length())
+  and (Result.Unwrap().ProductCoefficients.Length() = ProductTexts.Length())
+  and (Result.Unwrap().ElementChecks.Length() > 0));
+begin
+  if (ReactantTexts.Length() = 0) or (ProductTexts.Length() = 0) then
+    return Error(Model.ChemistryError.EmptyEquation);
+  end if;
+
+  var Reactants: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
+  for Text: string in ReactantTexts do
+    const Parsed: Formula.ParsedFormula := try Formula.Parse(Text);
+    ArrayList.Append(var Reactants, Parsed);
+  end for;
+
+  var Products: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
+  for Text: string in ProductTexts do
+    const Parsed: Formula.ParsedFormula := try Formula.Parse(Text);
+    ArrayList.Append(var Products, Parsed);
+  end for;
+
+  return Balance(ArrayList.Finish(Reactants), ArrayList.Finish(Products));
+end function;
+
+end unit;
+

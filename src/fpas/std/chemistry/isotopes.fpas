@@ -1,0 +1,269 @@
+// [Documentation](../../../../docs/pascal/std/chemistry.md#source)
+
+unit Std.Chemistry.Isotopes;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Chemistry.Model as Model;
+
+// Shared domain, lookup, and range errors for isotope catalogue operations.
+public type ChemistryError = Model.ChemistryError;
+
+// Pinned IUPAC CIAAW reference edition for the isotopic abundances in this unit.
+public const AbundanceEdition: string := 'IUPAC CIAAW 2021';
+
+// Reference URL for the pinned IUPAC CIAAW isotopic abundance dataset.
+public const AbundanceSourceUrl: string := 'https://ciaaw.org/isotopic-abundances.htm';
+
+// Pinned Atomic Mass Evaluation reference edition for the nuclide masses in this unit.
+public const MassEdition: string := 'AME2020 (Wang et al., Chinese Physics C 45, 030003)';
+
+// Reference URL for the IAEA Atomic Mass Data Center distributing AME2020.
+public const MassSourceUrl: string := 'https://www-nds.iaea.org/amdc/';
+
+// Representation of a nuclide atomic mass in daltons (unified atomic mass units).
+public type IsotopeMass = enum
+  // Measured or defining atomic mass Daltons with symmetric standard Uncertainty.
+  Measured(Daltons: float64; Uncertainty: float64);
+  // No atomic mass is supplied in the curated dataset.
+  Missing;
+end enum;
+
+// Representation of a nuclide natural terrestrial mole fraction.
+public type IsotopeAbundance = enum
+  // Representative natural MoleFraction with symmetric standard Uncertainty.
+  ValueWithUncertainty(MoleFraction: float64; Uncertainty: float64);
+  // Closed natural terrestrial mole-fraction interval [Lower, Upper].
+  Interval(Lower: float64; Upper: float64);
+  // Synthetic, cosmogenic, or trace nuclide without a bulk natural mole fraction.
+  SyntheticOrTrace;
+  // Natural terrestrial abundance is missing from the curated dataset.
+  Missing;
+end enum;
+
+// Immutable metadata record for one nuclide in the curated offline isotope catalogue.
+public type Isotope = record
+  // Atomic number (proton count Z), in the inclusive range 1..118.
+  public AtomicNumber: int64;
+  // Official case-sensitive IUPAC element symbol.
+  public Symbol: string;
+  // Mass number (nucleon count A = Z + N), distinct from the measured atomic Mass.
+  public MassNumber: int64;
+  // Atomic mass in daltons from the pinned MassSource evaluation.
+  public Mass: IsotopeMass;
+  // Natural terrestrial mole fraction from the pinned AbundanceSource evaluation.
+  public Abundance: IsotopeAbundance;
+  // Provenance citation for Mass.
+  public MassSource: string;
+  // Provenance citation for Abundance.
+  public AbundanceSource: string;
+end record;
+
+function MakeIsotope(
+  AtomicNumber: int64;
+  Symbol: string;
+  MassNumber: int64;
+  Daltons: float64;
+  MassUncertainty: float64;
+  Abundance: IsotopeAbundance
+): Isotope;
+begin
+  return Isotope(
+    AtomicNumber := AtomicNumber,
+    Symbol := Symbol,
+    MassNumber := MassNumber,
+    Mass := IsotopeMass.Measured(Daltons := Daltons, Uncertainty := MassUncertainty),
+    Abundance := Abundance,
+    MassSource := MassEdition,
+    AbundanceSource := AbundanceEdition
+  );
+end function;
+
+function Catalogue(): array of Isotope;
+begin
+  return [
+    MakeIsotope(
+      1, 'H', 1, 1.007825031898, 1.4e-11, IsotopeAbundance.Interval(0.99972, 0.99999)
+    ),
+    MakeIsotope(
+      1, 'H', 2, 2.014101777844, 1.5e-11, IsotopeAbundance.Interval(0.00001, 0.00028)
+    ),
+    MakeIsotope(1, 'H', 3, 3.016049281320, 8.0e-11, IsotopeAbundance.SyntheticOrTrace),
+    MakeIsotope(6, 'C', 12, 12.0, 0.0, IsotopeAbundance.Interval(0.9884, 0.9904)),
+    MakeIsotope(6, 'C', 13, 13.003354835336, 2.52e-7, IsotopeAbundance.Interval(0.0096, 0.0116)),
+    MakeIsotope(6, 'C', 14, 14.003241988, 4.0e-9, IsotopeAbundance.SyntheticOrTrace),
+    MakeIsotope(
+      7, 'N', 14, 14.003074004251, 2.41e-7, IsotopeAbundance.Interval(0.99578, 0.99663)
+    ),
+    MakeIsotope(
+      7, 'N', 15, 15.000108898266, 6.25e-7, IsotopeAbundance.Interval(0.00337, 0.00422)
+    ),
+    MakeIsotope(
+      8, 'O', 16, 15.994914619257, 3.19e-7, IsotopeAbundance.Interval(0.99738, 0.99776)
+    ),
+    MakeIsotope(
+      8, 'O', 17, 16.999131755953, 6.92e-7, IsotopeAbundance.Interval(0.000367, 0.000400)
+    ),
+    MakeIsotope(
+      8, 'O', 18, 17.999159612136, 6.90e-7, IsotopeAbundance.Interval(0.00187, 0.00222)
+    ),
+    MakeIsotope(9, 'F', 19, 18.998403162, 8.83e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)),
+    MakeIsotope(
+      11, 'Na', 23, 22.989769281, 3.0e-9, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+    ),
+    MakeIsotope(
+      13, 'Al', 27, 26.98153853, 4.0e-8, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+    ),
+    MakeIsotope(
+      15, 'P', 31, 30.973761998, 8.0e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+    ),
+    MakeIsotope(16, 'S', 32, 31.972071174, 2.0e-9, IsotopeAbundance.Interval(0.9441, 0.9529)),
+    MakeIsotope(16, 'S', 33, 32.971458909, 2.0e-9, IsotopeAbundance.Interval(0.00729, 0.00797)),
+    MakeIsotope(16, 'S', 34, 33.96786690, 4.0e-8, IsotopeAbundance.Interval(0.0396, 0.0477)),
+    MakeIsotope(16, 'S', 36, 35.96708076, 5.0e-8, IsotopeAbundance.Interval(0.000129, 0.000187)),
+    MakeIsotope(17, 'Cl', 35, 34.96885268, 5.0e-8, IsotopeAbundance.Interval(0.755, 0.761)),
+    MakeIsotope(17, 'Cl', 37, 36.96590259, 5.0e-8, IsotopeAbundance.Interval(0.239, 0.245)),
+    MakeIsotope(43, 'Tc', 98, 97.907212, 4.0e-6, IsotopeAbundance.Missing),
+    MakeIsotope(
+      83, 'Bi', 209, 208.98039873, 1.8e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+    )
+  ];
+end function;
+
+// Return all curated nuclides in ascending (AtomicNumber, MassNumber) order.
+public function All(): array of Isotope;
+ensures (Items: array of Isotope): Items.Length() > 0;
+begin
+  return Catalogue();
+end function;
+
+// Look up a curated nuclide by AtomicNumber (1..118) and integer MassNumber (A >= Z).
+// Returns InvalidAtomicNumber outside 1..118, or UnknownIsotope when absent from the catalogue.
+public function ByNuclide(
+  AtomicNumber: int64;
+  MassNumber: int64
+): result of (Isotope, ChemistryError);
+ensures (Outcome: result of (Isotope, ChemistryError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().AtomicNumber = AtomicNumber)
+  and (Outcome.Unwrap().MassNumber = MassNumber));
+begin
+  if (AtomicNumber < 1) or (AtomicNumber > Elements.ElementCount) then
+    return Error(ChemistryError.InvalidAtomicNumber(AtomicNumber));
+  end if;
+
+  if MassNumber < AtomicNumber then
+    return Error(ChemistryError.UnknownIsotope(AtomicNumber, MassNumber));
+  end if;
+
+  for Item: Isotope in Catalogue() do
+    if (Item.AtomicNumber = AtomicNumber) and (Item.MassNumber = MassNumber) then
+      return Ok(Item);
+    end if;
+  end for;
+
+  return Error(ChemistryError.UnknownIsotope(AtomicNumber, MassNumber));
+end function;
+
+// Look up a curated nuclide by case-sensitive element Symbol and integer MassNumber.
+// Returns UnknownElement for an unknown symbol, or UnknownIsotope when absent from the catalogue.
+public function BySymbolAndMassNumber(
+  Symbol: string;
+  MassNumber: int64
+): result of (Isotope, ChemistryError);
+ensures (Outcome: result of (Isotope, ChemistryError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Symbol = Symbol) and (Outcome.Unwrap().MassNumber = MassNumber));
+begin
+  const Elem: Elements.Element := try Elements.BySymbol(Symbol);
+  return ByNuclide(Elem.AtomicNumber, MassNumber);
+end function;
+
+// Return all curated nuclides belonging to AtomicNumber (1..118).
+// Returns InvalidAtomicNumber outside 1..118, or an empty array when no isotopes are curated.
+public function ForElement(AtomicNumber: int64): result of (array of Isotope, ChemistryError);
+begin
+  if (AtomicNumber < 1) or (AtomicNumber > Elements.ElementCount) then
+    return Error(ChemistryError.InvalidAtomicNumber(AtomicNumber));
+  end if;
+
+  var Matches: array of Isotope := [];
+  for Item: Isotope in Catalogue() do
+    if Item.AtomicNumber = AtomicNumber then
+      Matches := Matches + [Item];
+    end if;
+  end for;
+
+  return Ok(Matches);
+end function;
+
+// Return true when Items forms a consistent single-element set whose known abundances
+// lie in [0.0, 1.0], contain no Missing entry, include at least one measured or interval
+// abundance, and have summed lower/upper bounds compatible with a total mole fraction of 1.0.
+public function AbundancesPermitCompleteComposition(Items: array of Isotope): boolean;
+begin
+  if Items.Length() = 0 then
+    return false;
+  end if;
+
+  const Tolerance: float64 := 1.0e-9;
+  const FirstAtomicNumber: int64 := Items[0].AtomicNumber;
+  var HasMeasured: boolean := false;
+  var SumLower: float64 := 0.0;
+  var SumUpper: float64 := 0.0;
+
+  for Item: Isotope in Items do
+    if Item.AtomicNumber <> FirstAtomicNumber then
+      return false;
+    end if;
+
+    case Item.Abundance of
+      when IsotopeAbundance.ValueWithUncertainty(const MoleFraction: float64, const Uncertainty: float64):
+        if not Model.IsFiniteFloat64(MoleFraction) or not Model.IsFiniteFloat64(Uncertainty)
+          or (Uncertainty < 0.0) or (MoleFraction < 0.0) or (MoleFraction > 1.0)
+        then
+          return false;
+        end if;
+
+        const RawLow: float64 := MoleFraction - Uncertainty;
+        const RawHigh: float64 := MoleFraction + Uncertainty;
+        const Low: float64 := if RawLow < 0.0 then
+          0.0
+        else
+          RawLow
+        end if;
+        const High: float64 := if RawHigh > 1.0 then
+          1.0
+        else
+          RawHigh
+        end if;
+        SumLower := SumLower + Low;
+        SumUpper := SumUpper + High;
+        if not Model.IsFiniteFloat64(SumLower) or not Model.IsFiniteFloat64(SumUpper) then
+          return false;
+        end if;
+
+        HasMeasured := true;
+      when IsotopeAbundance.Interval(const Lower: float64, const Upper: float64):
+        if not Model.IsFiniteFloat64(Lower) or not Model.IsFiniteFloat64(Upper)
+          or (Lower < 0.0) or (Upper > 1.0) or (Lower > Upper)
+        then
+          return false;
+        end if;
+
+        SumLower := SumLower + Lower;
+        SumUpper := SumUpper + Upper;
+        if not Model.IsFiniteFloat64(SumLower) or not Model.IsFiniteFloat64(SumUpper) then
+          return false;
+        end if;
+
+        HasMeasured := true;
+      when IsotopeAbundance.SyntheticOrTrace:
+        null;
+      when IsotopeAbundance.Missing:
+        return false;
+    end case;
+  end for;
+
+  return HasMeasured and (SumLower <= 1.0 + Tolerance) and (SumUpper >= 1.0 - Tolerance);
+end function;
+
+end unit;
+

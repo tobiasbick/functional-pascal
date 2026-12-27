@@ -600,13 +600,26 @@ end procedure;
 procedure ProfilesScienceCasesAndSavesProfiles();
 begin
   CheckProfiles(
-    ['math-dense', 'math-numerics', 'math-statistics', 'physics', 'signal', 'units-vectors'],
+    [
+      'math-dense',
+      'math-numerics',
+      'math-statistics',
+      'physics',
+      'signal',
+      'chemistry',
+      'geography',
+      'astronomy',
+      'units-vectors'
+    ],
     [
       'math-dense': '81765',
       'math-numerics': '337108119',
       'math-statistics': '10494897',
       'physics': '72810529',
       'signal': '539479',
+      'chemistry': '2259845',
+      'geography': '750388911',
+      'astronomy': '995911959',
       'units-vectors': '13416'
     ],
     true

@@ -1,0 +1,166 @@
+// [Documentation](../../../docs/pascal/std/geography.md#source)
+
+unit Std.Geography;
+
+uses Std.Geography.Geodesic as Geodesic;
+uses Std.Geography.Model as Model;
+uses Std.Geography.Spherical as Spherical;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+// Semi-major axis of the WGS 84 reference ellipsoid, in meters.
+public const Wgs84SemiMajorAxisMeters: float64 := Model.Wgs84SemiMajorAxisMeters;
+
+// Inverse flattening of the WGS 84 reference ellipsoid.
+public const Wgs84InverseFlattening: float64 := Model.Wgs84InverseFlattening;
+
+// Inverse flattening of the GRS 80 reference ellipsoid.
+public const Grs80InverseFlattening: float64 := Model.Grs80InverseFlattening;
+
+// Mean radius of Earth used for spherical approximations, in meters.
+public const MeanEarthRadiusMeters: float64 := Model.MeanEarthRadiusMeters;
+
+// Reasons for rejecting a geographic coordinate, reference system, conversion, or solver call.
+public type GeographyError = Model.GeographyError;
+
+// Supported geographic coordinate reference systems and datums.
+public type CoordinateReferenceSystem = Model.CoordinateReferenceSystem;
+
+// Reference surface for the vertical height component of a geographic coordinate.
+public type HeightReference = Model.HeightReference;
+
+// Reference ellipsoid parameters defining a geodetic surface model.
+public type Ellipsoid = Model.Ellipsoid;
+
+// Geographic position with named latitude, longitude, height, height reference, and system.
+public type GeographicCoordinate = Model.GeographicCoordinate;
+
+// Outcome of a bearing computation, separating undefined bearings from valid angular values.
+public type BearingResult = Model.BearingResult;
+
+// Surface distance together with initial and final bearings from an inverse calculation.
+public type DistanceResult = Model.DistanceResult;
+
+// Destination coordinate and final bearing from a direct calculation.
+public type DirectResult = Model.DirectResult;
+
+// Normalize a longitude in `Degrees` to the canonical range in degrees.
+// Returns the wrapped longitude angle in degrees.
+public function NormalizeLongitudeDegrees(Degrees: float64): float64;
+begin
+  return Model.NormalizeLongitudeDegrees(Degrees);
+end function;
+
+// Normalize an azimuth in `Degrees` to the canonical range in degrees.
+// Returns the wrapped azimuth angle in degrees.
+public function NormalizeAzimuthDegrees(Degrees: float64): float64;
+begin
+  return Model.NormalizeAzimuthDegrees(Degrees);
+end function;
+
+// Return true when `First` and `Second` identify the same coordinate reference system.
+public function SameSystem(
+  First: CoordinateReferenceSystem;
+  Second: CoordinateReferenceSystem
+): boolean;
+begin
+  return Model.SameSystem(First, Second);
+end function;
+
+// Return the reference ellipsoid defined for coordinate reference `System`.
+// Returns a `GeographyError` when `System` has no associated ellipsoid.
+public function EllipsoidForSystem(
+  System: CoordinateReferenceSystem
+): result of (Ellipsoid, GeographyError);
+begin
+  return Model.EllipsoidForSystem(System);
+end function;
+
+// Convert `Point` to the `Target` coordinate reference system when supported.
+// Returns a `GeographyError` if the coordinate is invalid or the conversion is unsupported.
+public function ConvertSystem(
+  Point: GeographicCoordinate;
+  Target: CoordinateReferenceSystem
+): result of (GeographicCoordinate, GeographyError);
+begin
+  return Model.ConvertSystem(Point, Target);
+end function;
+
+// Convert geographic `Point` to a 3D Earth-Centered Earth-Fixed (`ECEF`) position in meters.
+// Returns a `GeographyError` if `Point` or its reference ellipsoid is invalid.
+public function ToEcefPosition(
+  Point: GeographicCoordinate
+): result of (Vec.Position3, GeographyError);
+begin
+  return Model.ToEcefPosition(Point);
+end function;
+
+// Solve the spherical inverse problem from `Start` to `Finish` on a sphere of radius `Radius`.
+// Returns surface distance and bearings, or a `GeographyError` for invalid inputs or mismatched systems.
+public function SphericalInverse(
+  Start: GeographicCoordinate;
+  Finish: GeographicCoordinate;
+  Radius: Units.Length
+): result of (DistanceResult, GeographyError);
+begin
+  return Spherical.SphericalInverse(Start, Finish, Radius);
+end function;
+
+// Solve the spherical direct problem from `Start` along `InitialBearing` for `Distance` on a sphere of radius `Radius`.
+// Returns the destination coordinate and final bearing, or a `GeographyError` for invalid inputs.
+public function SphericalDirect(
+  Start: GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  Radius: Units.Length
+): result of (DirectResult, GeographyError);
+begin
+  return Spherical.SphericalDirect(Start, InitialBearing, Distance, Radius);
+end function;
+
+// Solve the ellipsoidal geodesic inverse problem from `Start` to `Finish` on `Surface`.
+// Returns surface distance and bearings, or a `GeographyError` for invalid inputs, mismatched systems, or non-convergence.
+public function GeodesicInverse(
+  Start: GeographicCoordinate;
+  Finish: GeographicCoordinate;
+  Surface: Ellipsoid
+): result of (DistanceResult, GeographyError);
+begin
+  return Geodesic.GeodesicInverse(Start, Finish, Surface);
+end function;
+
+// Solve the ellipsoidal geodesic direct problem from `Start` along `InitialBearing` for `Distance` on `Surface`.
+// Returns the destination coordinate and final bearing, or a `GeographyError` for invalid inputs or non-convergence.
+public function GeodesicDirect(
+  Start: GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length;
+  Surface: Ellipsoid
+): result of (DirectResult, GeographyError);
+begin
+  return Geodesic.GeodesicDirect(Start, InitialBearing, Distance, Surface);
+end function;
+
+// Solve the inverse geodesic problem from `Start` to `Finish` on the ellipsoid of their coordinate reference system.
+// Returns surface distance and bearings, or a `GeographyError` for invalid inputs, mismatched systems, or non-convergence.
+public function Inverse(
+  Start: GeographicCoordinate;
+  Finish: GeographicCoordinate
+): result of (DistanceResult, GeographyError);
+begin
+  return Geodesic.Inverse(Start, Finish);
+end function;
+
+// Solve the direct geodesic problem from `Start` along `InitialBearing` for `Distance` on the ellipsoid of `Start`.
+// Returns the destination coordinate and final bearing, or a `GeographyError` for invalid inputs or non-convergence.
+public function Direct(
+  Start: GeographicCoordinate;
+  InitialBearing: Units.Angle;
+  Distance: Units.Length
+): result of (DirectResult, GeographyError);
+begin
+  return Geodesic.Direct(Start, InitialBearing, Distance);
+end function;
+
+end unit;
+

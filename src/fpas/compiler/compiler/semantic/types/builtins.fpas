@@ -4,6 +4,7 @@ unit Compiler.Semantic.Types.Builtins;
 
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Source.Units.Builtins as Units;
 
 // Return the intrinsic unit catalog used before SDK source resolution.
@@ -82,7 +83,11 @@ begin
     );
   end if;
 
-  if Name in [
+  if UnitName = Atomics.UnitName then
+    if Atomics.Scalar(Name) = '' then
+      return Types.Pending;
+    end if;
+  elsif not (Name in [
     'Handle',
     'DirectoryCursor',
     'Terminal',
@@ -95,15 +100,15 @@ begin
     'FileLock',
     'WatchHandle',
     'Temporary'
-  ]
+  ])
   then
-    return Model.Intern(
-      var State,
-      Types.TypeInfo(Tag := Types.Kind.OpaqueValue, Name := UnitName + '.' + Name)
-    );
+    return Types.Pending;
   end if;
 
-  return Types.Pending;
+  return Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.OpaqueValue, Name := UnitName + '.' + Name)
+  );
 end function;
 
 function Callable(
@@ -381,6 +386,30 @@ begin
   end case;
 end function;
 
+function AtomicType(var State: Model.WorkspaceSemantics; Name: string): int64;
+begin
+  if Name = 'Address' then
+    return AddressType(var State);
+  elsif Name in Atomics.Cells then
+    return HostType(var State, Atomics.UnitName, Name);
+  end if;
+
+  return Scalar(var State, Name);
+end function;
+
+function AtomicRoutine(var State: Model.WorkspaceSemantics; Spec: Atomics.Signature): int64;
+begin
+  if Spec.Action = '' then
+    return Types.Pending;
+  end if;
+  var Inputs: array of int64 := [];
+  for Name: string in Atomics.Inputs(Spec) do
+    Inputs := Inputs + [AtomicType(var State, Name)];
+  end for;
+  const Returned: int64 := AtomicType(var State, Atomics.Output(Spec));
+  return Callable(var State, Inputs, Returned);
+end function;
+
 function MemoryRoutine(var State: Model.WorkspaceSemantics; Name: string): int64;
 begin
   const Address: int64 := AddressType(var State);
@@ -424,7 +453,7 @@ begin
     when 'Service':
       return Callable(var State, [Count, Count, Count, Count], Count);
     else
-      return Types.Pending;
+      return AtomicRoutine(var State, Atomics.Lookup(Name, true));
   end case;
 end function;
 
@@ -433,6 +462,8 @@ public function Routine(var State: Model.WorkspaceSemantics; UnitName: string; N
 begin
   if UnitName = 'Runtime.Memory' then
     return MemoryRoutine(var State, Name);
+  elsif UnitName = Atomics.UnitName then
+    return AtomicRoutine(var State, Atomics.Lookup(Name, false));
   end if;
 
   if UnitName = 'Std.Console.Native' then

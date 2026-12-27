@@ -5,6 +5,32 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Check the optional destination and every argument before indexing the register types. */
+static const char *atomic_access(const FpasFunction *fn, FpasInstruction op)
+{
+    if (op.d == FPAS_ATOMIC_FENCE || op.d == FPAS_CPU_PAUSE)
+        return op.a == FPAS_NONE && !op.b && !op.c ? NULL : "Fence and pause take no operands";
+    if (op.d < FPAS_ATOMIC_LOAD || op.d > FPAS_ATOMIC_FETCH_ADD)
+        return "Invalid ATOMIC operation";
+    unsigned count = op.d == FPAS_ATOMIC_LOAD ? 2 : op.d == FPAS_ATOMIC_COMPARE_EXCHANGE ? 4 : 3;
+    if (op.c != count || op.b > fn->register_count || count > fn->register_count - op.b)
+        return "Invalid ATOMIC argument window";
+    if (op.d == FPAS_ATOMIC_STORE ? op.a != FPAS_NONE :
+        op.a >= fn->register_count || fpas_register_role(fn, op.a) != FPAS_ROLE_VALUE)
+        return "Invalid ATOMIC destination";
+    const FpasTypeId *types = fn->register_types;
+    FpasTypeId number = types[op.d == FPAS_ATOMIC_STORE ? op.b + 2 : op.a];
+    if (number != FPAS_TYPE_INT32 && number != FPAS_TYPE_UINT32 &&
+        number != FPAS_TYPE_INT64 && number != FPAS_TYPE_UINT64)
+        return "ATOMIC requires a 32-bit or 64-bit integer";
+    for (unsigned i = 0; i < count; ++i) {
+        FpasTypeId expected = i == 0 ? FPAS_TYPE_ADDRESS : i == 1 ? FPAS_TYPE_UINT64 : number;
+        if (types[op.b + i] != expected || fpas_register_role(fn, op.b + i) != FPAS_ROLE_VALUE)
+            return "Invalid ATOMIC argument type or role";
+    }
+    return NULL;
+}
+
 const char *fpas_verify_runtime_instruction(const FpasProgram *program, const FpasFunction *function,
                                              FpasInstruction instruction)
 {
@@ -13,6 +39,8 @@ const char *fpas_verify_runtime_instruction(const FpasProgram *program, const Fp
     uint32_t b = instruction.b;
     uint32_t c = instruction.c;
     switch (instruction.opcode) {
+    case FPAS_OP_ATOMIC:
+        return atomic_access(function, instruction);
     case FPAS_OP_ALLOC:
         return types[a] == FPAS_TYPE_ADDRESS && types[b] == FPAS_TYPE_UINT64 ?
                NULL : "ALLOC requires an address destination and a uint64 size";
@@ -151,6 +179,7 @@ static bool allowed_operation(uint16_t opcode)
     case FPAS_OP_ZERO_MEMORY:
     case FPAS_OP_COPY_MEMORY:
     case FPAS_OP_RUNTIME_SERVICE:
+    case FPAS_OP_ATOMIC:
     case FPAS_OP_STATIC_TEXT:
     case FPAS_OP_RUNTIME_CALLBACK:
     case FPAS_OP_SSE32:

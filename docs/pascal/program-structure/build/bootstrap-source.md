@@ -8,6 +8,7 @@ It keeps source text for diagnostics and frees all storage on success or failure
 
 [Build and verify the bootstrap compiler](bootstrap.md)
 [Array access and update analysis](bootstrap-arrays.md)
+[Raw atomic memory operations](bootstrap-atomics.md)
 [Self-hosted compiler source](compiler-source.md)
 
 ## Entry and state

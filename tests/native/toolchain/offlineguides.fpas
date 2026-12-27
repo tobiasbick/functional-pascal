@@ -235,6 +235,24 @@ end procedure;
 
 @Test.Fact
 @Test.TimeLimit(120000)
+procedure RunsTheInstalledAtomicKernel();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'atomic');
+  const Guide: string := Fixture.Run(
+    Compiler, Project, ['doc', 'fpasm', '--section', 'Share an integer between workers'], 0
+  );
+  Save(Project, Guide, 'tickets.fpasm', 'fpasm');
+  Save(Project, Guide, 'issue.fpas', 'pascal run');
+  discard Fixture.Run(Compiler, Project, ['fmt', '--check', 'tickets.fpasm', 'issue.fpas'], 0);
+  discard Fixture.Run(Compiler, Project, ['check', 'issue.fpas'], 0);
+  discard Fixture.Run(Compiler, Project, ['build', '--release', 'issue.fpas', 'issue.exe'], 0);
+  Harness.Run(Project, 'issue.exe', [], 0, Fixture.Example(Guide, 'text stdout'), []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
 procedure LanguageGuideAloneIsEnoughToShareCodeAndTestIt();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

@@ -311,11 +311,7 @@ procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64; Rest
 begin
   const Document: Directives.Document := UnitData.Source.Document;
   const Site: Diagnostics.Location := Diagnostics.Locate(Document.Path, Document.Text, Position);
-  const Message: string := if Restriction = 'span store' then
-    'A contract clause cannot call a routine that writes an FPASM span'
-  else
-    'Host I/O is not allowed in a contract clause'
-  end if;
+  const Message: string := Effects.ContractMessage(Restriction);
   for Issue: Diagnostics.Diagnostic in UnitData.Problems do
     if (Issue.Source.Line = Site.Line) and (Issue.Source.Column = Site.Column) and (Issue.Message =
       Message)
@@ -725,12 +721,10 @@ begin
           Reason := 'unresolved indirect call';
         elsif Maps.Contains(MutableReads, Actual) then
           Reason := 'mutable global';
-        elsif Maps.Contains(
-          CpuRestricted,
-          Actual
-        ) or (Model.SymbolAt(State, Actual).Kind = Model.SymbolKind.CImport)
-        then
-          Reason := 'host I/O or native C call';
+        elsif Model.SymbolAt(State, Actual).Kind = Model.SymbolKind.CImport then
+          Reason := 'native C call';
+        elsif Maps.Contains(CpuRestricted, Actual) then
+          Reason := Graphs.FindRestriction(Actual, Dependencies, Restrictions);
         end if;
 
         if Reason <> '' then

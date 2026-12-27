@@ -155,7 +155,7 @@ end procedure;
 @Test.InlineData('%a: uint64 := call Missing()', 'FP3201')
 @Test.InlineData('%a: uint64 := call TestValue(var A, X)', 'FP3204')
 @Test.InlineData('%a: uint64 := ptr.load<uint64> A', 'FP3203')
-@Test.InlineData('%a: uint64 := atomic.load A', 'FP3203')
+@Test.InlineData('%a: uint64 := atomic.load A', 'FP3204')
 procedure Instructions(Invalid: string; Diagnostic: string);
 begin
   RejectSource(Header + 'block entry:'#10 + Invalid + #10'return X' + Footer, Diagnostic);

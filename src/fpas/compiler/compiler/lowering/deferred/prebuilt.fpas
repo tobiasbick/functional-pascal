@@ -206,6 +206,8 @@ begin
     Result := 'r(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ',' + LiveTypeKeyInner(
       cast Desc.Second as int64, var Seen
     ) + ')';
+  elsif Desc.Kind = Program.KindAtomic then
+    Result := 't(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ')';
   elsif Desc.Kind = Program.KindCPointer then
     Result := 'k(' + LiveTypeKeyInner(cast Desc.First as int64, var Seen) + ')';
   elsif Desc.Kind = Program.KindCallable then
@@ -348,7 +350,7 @@ begin
     end if;
 
     return -1;
-  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) or (Tag = 116) then // 'a', 'o', 'k', 't'
     if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
       return -1;
     end if;
@@ -362,6 +364,8 @@ begin
     Pos := Pos + 1;
     const Kind: int64 := if Tag = 97 then
       ImageWire.KindArray
+    elsif Tag = 116 then
+      ImageWire.KindAtomic
     elsif Tag = 111 then
       ImageWire.KindOption
     else

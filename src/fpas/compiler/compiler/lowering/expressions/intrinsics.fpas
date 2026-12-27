@@ -8,6 +8,7 @@ uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Compound as Compound;
 uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.Atomics as Atomics;
 uses Compiler.Lowering.Expressions.Intrinsics.CollectionIntrinsics as Collections;
 uses Compiler.Lowering.Expressions.Intrinsics.FileIntrinsics as FileCalls;
 uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Memory as CCalls;
@@ -27,6 +28,7 @@ uses Compiler.Lowering.Symbols.Types as TypeSymbols;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Units.Atomics as AtomicCatalog;
 uses Compiler.Syntax.Pool as Syntax;
 
 procedure EmitTerminalCall(
@@ -142,8 +144,15 @@ begin
     return;
   end if;
 
-  if UnitId = UnitSymbols.UnitMemory then
-    Memory.Emit(CompileExpression, Tree, Member, MemberStart, CallId, AsStatement);
+  if UnitId in [UnitSymbols.UnitMemory, UnitSymbols.UnitAtomics] then
+    const Raw: boolean := UnitId = UnitSymbols.UnitMemory;
+    const Spec: AtomicCatalog.Signature := AtomicCatalog.Lookup(Member, Raw);
+    if Raw and (Spec.Action = '') then
+      Memory.Emit(CompileExpression, Tree, Member, MemberStart, CallId, AsStatement);
+    else
+      Atomics.Emit(CompileExpression, Tree, CallId, Spec, MemberStart);
+    end if;
+
     return;
   end if;
 

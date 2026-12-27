@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/atomics.md)
+
+unit Compiler.Lowering.Expressions.Intrinsics.Atomics;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Types as Symbols;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Units.Atomics as Catalog;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Syntax.Pool as Syntax;
+
+function Layout(Name: string): int64;
+begin
+  if Name = 'void' then
+    return Wire.VoidType;
+  elsif Name = 'Address' then
+    return Wire.AddressType;
+  elsif Name in Catalog.Cells then
+    return Types.InternType(
+      Wire.KindAtomic,
+      Symbols.NumericTypeByName(Catalog.Scalar(Name)).Unwrap(),
+      0
+    );
+  end if;
+
+  return Symbols.NumericTypeByName(Name).Unwrap();
+end function;
+
+// Emit the checked Spec at CallId in Tree. Evaluate arguments with CompileExpression in source
+// order before arranging them by parameter. Position locates the operation or a broken invariant.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Spec: Catalog.Signature;
+  Position: int64
+);
+begin
+  const Nodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  var Parameters: array of int64 := [];
+  for Name: string in Catalog.Inputs(Spec) do
+    Parameters := Parameters + [Layout(Name)];
+  end for;
+
+  if (Spec.Action = '') or (Nodes.Length() <> Parameters.Length()) then
+    Origin.FailAt(Position, 'Missing checked atomic signature');
+  end if;
+
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, Nodes, Parameters,
+    array.CreateFilled(Parameters.Length(), 'Invalid checked atomic argument')
+  );
+  const Returned: int64 := Layout(Catalog.Output(Spec));
+  const Destination: int64 := if Returned = Wire.VoidType then
+    Wire.NoTarget
+  else
+    Routines.AddRegister(Returned)
+  end if;
+  if Spec.Action = 'New' then
+    discard Routines.EmitAt(Wire.OpMakeAggregate, Destination, Values[0], 1, 0, Position);
+  else
+    var Base: int64 := 0;
+    if Values.Length() > 0 then
+      Base := Values[0];
+      for I: int64 := 1 to Values.Length() - 1 do
+        if Values[I] <> Base + I then
+          Base := Compound.MakeWindow(Values, Parameters);
+          break;
+        end if;
+      end for;
+    end if;
+
+    discard Routines.EmitAt(
+      Wire.OpAtomic, Destination, Base, Values.Length(),
+      cast Op.AtomicCode(Spec.Action) as int64, Position
+    );
+  end if;
+
+  Val.SetResult(Destination, Returned);
+end procedure;
+
+end unit;
+

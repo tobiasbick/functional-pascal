@@ -428,7 +428,7 @@ begin
   end for;
 end procedure;
 
-// Propagate payload, resource ownership, and callable flags across nominal types in UnitData.
+// Propagate payload, resource ownership and comparison flags across nominal types in UnitData.
 public procedure PropagateFlags(var State: Model.WorkspaceSemantics; UnitData: Model.UnitSemantics);
 begin
   const Tree: Pool.Pool := UnitData.Source.Tree;
@@ -464,8 +464,8 @@ begin
     for Id: int64 in Declared do
       var Entry: Model.Symbol := Model.SymbolAt(State, Id);
       var Owned: boolean := Entry.IsOwned;
-      var Callable: boolean := Entry.HasCallable;
-      if Owned and Callable then
+      var Blocked: boolean := Entry.BlocksEquality;
+      if Owned and Blocked then
         continue;
       end if;
 
@@ -473,23 +473,23 @@ begin
         const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[MemberName]);
         if Member.Kind = Model.SymbolKind.RecordField then
           Owned := Owned or Ownership.Owns(State, Member.TypeId);
-          Callable := Callable or Ownership.HasCallable(State, Member.TypeId);
+          Blocked := Blocked or Ownership.BlocksEquality(State, Member.TypeId);
         elsif Member.Kind = Model.SymbolKind.EnumVariant then
           for Param: int64 in Member.Parameters do
             const FieldType: int64 := Model.SymbolAt(State, Param).TypeId;
             Owned := Owned or Ownership.Owns(State, FieldType);
-            Callable := Callable or Ownership.HasCallable(State, FieldType);
+            Blocked := Blocked or Ownership.BlocksEquality(State, FieldType);
           end for;
         end if;
 
-        if Owned and Callable then
+        if Owned and Blocked then
           break;
         end if;
       end for;
 
-      if (Owned <> Entry.IsOwned) or (Callable <> Entry.HasCallable) then
+      if (Owned <> Entry.IsOwned) or (Blocked <> Entry.BlocksEquality) then
         Entry.IsOwned := Owned;
-        Entry.HasCallable := Callable;
+        Entry.BlocksEquality := Blocked;
         Model.SaveSymbol(var State, Entry);
         Changed := true;
       end if;

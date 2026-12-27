@@ -1,0 +1,140 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Atomics;
+
+uses Std.Execution.Atomics as A;
+
+function Read(Cell: A.U64): uint64;
+begin
+  block entry:
+    %old: uint64 := atomic.load Cell
+    return %old
+end function;
+
+// Check that First and Second refer to one cell. Exercise both CAS paths and wrap at 64 bits.
+public function Aliases(First: A.U64; Second: A.U64): boolean;
+begin
+  block entry:
+    atomic.store First, $ffffffffffffffff
+    %prior: uint64 := atomic.fetch_add Second, 1
+    %max: boolean := u64.eq %prior, $ffffffffffffffff
+    branch %max, failure, bad
+
+  block failure:
+    %lost: uint64 := atomic.compare_exchange First, 1, 25
+    %zero: boolean := u64.eq %lost, 0
+    branch %zero, success, bad
+
+  block success:
+    %won: uint64 := atomic.compare_exchange Second, 0, 3
+    %same: boolean := u64.eq %won, 0
+    branch %same, check, bad
+
+  block check:
+    %three: uint64 := atomic.exchange First, 9
+    %saved: boolean := u64.eq %three, 3
+    branch %saved, observe, bad
+
+  block observe:
+    atomic.fence
+    cpu.pause
+    %last: uint64 := call Read(Second)
+    %valid: boolean := u64.eq %last, 9
+    return %valid
+
+  block bad:
+    return false
+end function;
+
+// Return the first value beyond the positive signed range after wrapping Cell.
+public function SignedWord(Cell: A.I32): int32;
+begin
+  block entry:
+    atomic.store Cell, 2147483647
+    %before: int32 := atomic.fetch_add Cell, 1
+    %seen: int32 := atomic.compare_exchange Cell, -1, 0
+    %old: int32 := atomic.exchange Cell, -42
+    %last: int32 := atomic.load Cell
+    %a: boolean := i32.eq %before, 2147483647
+    branch %a, negative, bad
+
+  block negative:
+    %b: boolean := i32.eq %seen, %old
+    branch %b, final, bad
+
+  block final:
+    %c: boolean := i32.eq %last, -42
+    %out: int32 := select<int32> %c, %seen, 0
+    return %out
+
+  block bad:
+    return 0
+end function;
+
+// Return the wrapped old value and leave a negative word in Cell.
+public function SignedLong(Cell: A.I64): int64;
+begin
+  block entry:
+    atomic.store Cell, 9223372036854775807
+    %prior: int64 := atomic.fetch_add Cell, 1
+    %observed: int64 := atomic.load Cell
+    %won: int64 := atomic.compare_exchange Cell, %observed, -7
+    %old: int64 := atomic.exchange Cell, -9
+    %ok: boolean := i64.eq %old, -7
+    %result: int64 := select<int64> %ok, %won, 0
+    return %result
+end function;
+
+// Observe both outcomes after wrapping Cell to zero. A discarded result still modifies Cell.
+public function Word(Cell: A.U32): uint32;
+begin
+  block entry:
+    atomic.store Cell, $ffffffff
+    %unused: uint32 := atomic.fetch_add Cell, 1
+    %old: uint32 := atomic.compare_exchange Cell, 0, $ffffffff
+    %lost: uint32 := atomic.compare_exchange Cell, %old, 42
+    %seen: uint32 := atomic.exchange Cell, 23
+    %unused_read: uint32 := atomic.load Cell
+    %ok: boolean := u32.eq %lost, %seen
+    %result: uint32 := select<uint32> %ok, %seen, 0
+    return %result
+end function;
+
+// Add Count to Cell one step at a time. Return the sum of all observed ticket numbers.
+public function Tickets(Cell: A.U64; Count: uint64): uint64;
+begin
+  block entry:
+    jump test(0, 0)
+
+  block test(%i: uint64, %sum: uint64):
+    %more: boolean := u64.ult %i, Count
+    branch %more, take, done
+
+  block take:
+    %old: uint64 := atomic.fetch_add Cell, 1
+    %total: uint64 := u64.add %sum, %old
+    %next: uint64 := u64.add %i, 1
+    jump test(%next, %total)
+
+  block done:
+    return %sum
+end function;
+
+// Publish Value to readers of Cell.
+public procedure Publish(Cell: A.U32; Value: uint32);
+begin
+  block entry:
+    atomic.store Cell, Value
+    return
+end procedure;
+
+// Acquire the published word of Cell.
+public function Observe(Cell: A.U32): uint32;
+begin
+  block entry:
+    %value: uint32 := atomic.load Cell
+    return %value
+end function;
+
+end unit;
+

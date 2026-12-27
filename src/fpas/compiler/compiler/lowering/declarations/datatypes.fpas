@@ -55,7 +55,7 @@ public procedure Reserve(
   Item: Nodes.Node;
   Key: string;
   Owns: boolean;
-  HasCallable: boolean;
+  BlocksEquality: boolean;
   Deferred: boolean
 );
 begin
@@ -65,7 +65,7 @@ begin
     Kind(Item.Tag),
     Flavor(Tree, Item),
     Owns,
-    HasCallable,
+    BlocksEquality,
     Deferred
   );
   Types.RegisterTypeAlias(Key, Id);
@@ -122,7 +122,7 @@ begin
       );
     else
       const Entry: Model.Symbol := Model.SymbolAt(World, Context.Declaration(NodeId));
-      Reserve(Tree, Item, Key, Entry.IsOwned, Entry.HasCallable, false);
+      Reserve(Tree, Item, Key, Entry.IsOwned, Entry.BlocksEquality, false);
     end if;
   end while;
 end procedure;

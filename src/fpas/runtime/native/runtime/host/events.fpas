@@ -432,12 +432,12 @@ end function;
 
 // Wait for an I/O event, a wake signal changing Ticket, a termination request, or Timeout.
 // When Indefinite is true, sleep without a periodic timeout.
-// Return false if the event queue is unavailable or another thread already owns the wait.
+// Return false for a stale ticket, an unavailable queue or another active waiter.
 @Rt.Routine
 public function Await(Ticket: uint64; Timeout: uint64; Indefinite: boolean): boolean;
 begin
   const Queue: Mem.Address := Open();
-  if (Queue = Mem.NullAddress) or not Wakeup.TryClaimEventWait() then
+  if (Queue = Mem.NullAddress) or not Wakeup.TryClaimEventWait(Ticket) then
     return false;
   end if;
 #if target.os <> 'windows'

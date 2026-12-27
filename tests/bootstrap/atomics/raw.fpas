@@ -1,0 +1,92 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-atomics.md)
+
+program RawAtomics;
+
+uses Std.Process as Process;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Keep two adjacent 32-bit cells in one word. Check the neighbor after each set of writes.
+@Rt.Routine
+function Words(Base: Mem.Address): boolean;
+begin
+  Mem.AtomicStoreU32(Base, 0, $ffffffff);
+  Mem.AtomicStoreI32(Base, 4, -1);
+  if (Mem.AtomicCompareExchangeU32(Base, 0, 0, 1) <> $ffffffff)
+    or (Mem.AtomicFetchAddU32(Base, 0, 1) <> $ffffffff)
+    or (Mem.AtomicExchangeU32(Base, 0, $80000000) <> 0) or (Mem.AtomicLoadI32(Base, 4) <> -1)
+  then
+    return false;
+  end if;
+
+  return (Mem.AtomicExchangeI32(Base, 4, 2147483647) = -1)
+    and (Mem.AtomicFetchAddI32(Base, 4, 1) = 2147483647)
+    and (Mem.AtomicCompareExchangeI32(Base, 4, -2147483648, -9) = -2147483648)
+    and (Mem.AtomicLoadI32(Base, 4) = -9) and (Mem.AtomicLoadU32(Base, 0) = $80000000);
+end function;
+
+@Rt.Routine
+function Longs(Base: Mem.Address): boolean;
+begin
+  Mem.AtomicStoreI64(Base, 0, -9223372036854775808);
+  if (Mem.AtomicFetchAddI64(Base, 0, -1) <> -9223372036854775808)
+    or (Mem.AtomicCompareExchangeI64(Base, 0, 0, 8) <> 9223372036854775807)
+    or (Mem.AtomicExchangeI64(
+    Base,
+    0,
+    -7
+  ) <> 9223372036854775807) or (Mem.AtomicLoadI64(Base, 0) <> -7)
+  then
+    return false;
+  end if;
+
+  Mem.AtomicStoreU64(Base, 8, $ffffffffffffffff);
+  Mem.AtomicStoreU64(Base, 16, 0);
+  // Source order gives Desired the old maximum and Expected the wrapped zero.
+  const Old: uint64 := Mem.AtomicCompareExchangeU64(
+    Desired := Mem.AtomicFetchAddU64(Base, 8, 1), Offset := 16,
+    Expected := Mem.AtomicFetchAddU64(Base, 8, 1), Base := Base
+  );
+  Mem.AtomicFence();
+  Mem.CpuPause();
+  return (Old = 0) and (Mem.AtomicLoadU64(Base, 8) = 1)
+    and (Mem.AtomicExchangeU64(Base, 16, 23) = $ffffffffffffffff)
+    and (Mem.AtomicCompareExchangeU64(Base, 16, 99, 1) = 23) and (Mem.AtomicLoadU64(Base, 16) = 23);
+end function;
+
+@Rt.Routine
+procedure BadRuntimeAddress();
+begin
+  discard Mem.AtomicExchangeU32(Mem.Stack(8), 2, 0);
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Base: Mem.Address := Mem.Allocate(24);
+  if Base = Mem.NullAddress then
+    panic('Cannot allocate cells');
+  end if;
+
+  // Both invalid sums would address the allocated block without the individual checks.
+  if 'null' in Args then
+    discard Mem.AtomicLoadU64(Mem.NullAddress, Mem.AddressBits(Base));
+  elsif 'overflow' in Args then
+    Mem.AtomicStoreI32(Mem.AddressFromBits($fffffffffffffff8), Mem.AddressBits(Base) + 8, -1);
+  elsif 'word' in Args then
+    discard Mem.AtomicFetchAddU32(Base, 2, 1);
+  elsif 'long' in Args then
+    discard Mem.AtomicCompareExchangeI64(Base, 4, 0, 1);
+  elsif 'runtime' in Args then
+    BadRuntimeAddress();
+  end if;
+
+  const Correct: boolean := Words(Base) and Longs(Base);
+  Mem.Free(Base);
+  if not Correct then
+    panic('Incorrect atomic result');
+  end if;
+end;
+
+end program;
+

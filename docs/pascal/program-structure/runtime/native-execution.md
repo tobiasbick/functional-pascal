@@ -80,11 +80,11 @@ an acquired resource if the caller cannot receive it. A release request
 runs even when cancellation arrives before it starts. Pool shutdown joins
 started workers before it frees their synchronization state.
 
-Linux starts threads with pthreads. Worker threads block `SIGHUP`, `SIGINT`,
-and `SIGTERM`, so only the main thread receives
-[termination requests](native-process.md#termination-requests). Windows uses
-CRT threads and Win32 condition variables. FPAS reads cancellation flags
-under the worker pool lock.
+Linux uses pthreads. Only the main thread receives [termination requests](native-process.md#termination-requests).
+Windows uses CRT threads and Win32 condition variables.
+Workers check an [atomic cancellation word](../compiler/atomics.md#raw-memory) with an acquire load for each directory entry.
+The dispatcher publishes 1 for cancellation or 2 for an abandoned DNS lookup.
+The pool lock protects phases, admission, replies and reuse. Reset the word separately before reuse.
 
 | Source | Responsibility |
 | --- | --- |
@@ -336,6 +336,7 @@ heap safepoints. Small-object allocations from [worker pages](../compiler/native
 and cached interning lookups run without pausing other workers. Page claims,
 large allocations, interning misses, ARC commits and task handles use exclusive access to shared runtime state.
 The [mailbox protocol](#native-mailboxes) also requires exclusive access for some operations.
+Workers read the exclusive request flag with acquire ordering. The gate still serializes group changes and cleanup.
 A task that holds exclusive access releases it when it yields and reacquires it before it resumes the operation.
 ARC counts dispatcher frames, suspended task frames and pending results.
 Workers publish graph results in frame slots. Batch results enter a managed array through its field writer.
@@ -344,7 +345,8 @@ A task that waits for an I/O worker or a timeout parks instead of yielding. A ta
 in `Send` or `Join` blocks. Parked and blocked tasks stay in the ready queue and check their
 condition again when they resume. When admitted tasks outnumber CPU workers, a task yields
 before claiming an I/O worker. Mailbox updates, cancellation requests, started tasks, and
-finished tasks increase a `Sync`-protected progress counter and deadlock flag. Before a CPU group sleeps, every admitted task
+finished tasks increase an atomic 64-bit progress counter modulo 2⁶⁴.
+A separate atomic exchange lets one blocked task claim and clear a deadlock signal. Before a CPU group sleeps, every admitted task
 must have parked with the current progress counter and wakeup ticket. A worker completion
 changes the ticket, so tasks outside the last CPU round get another turn.
 An idle nested group parks or blocks its owner task. An idle top-level group waits for
@@ -432,17 +434,13 @@ The compiler emits [`RUN_BATCH` for `Batch` and `TASK_CALL` for the other operat
 | [abi/tasks.fpas](../../../../src/fpas/runtime/native/runtime/abi/tasks.fpas) | `fpn_task_call` and the group entry points |
 | [taskintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/taskintrinsics.fpas) | Type checks and lowering of `Std.Execution.Native` |
 
-The [task contract fixture](../../../../tests/fpas/std/execution/tasks.fpas) and the
-[ended scope fixture](../../../../tests/fpas/std/execution/tasks-ended.fpas) cover the
-runtime behavior.
+The [task contract](../../../../tests/fpas/std/execution/tasks.fpas) and [ended scope](../../../../tests/fpas/std/execution/tasks-ended.fpas) fixtures cover runtime behavior.
 
 ### Independent task scopes
 
-[`Threads.Run`](../../std/execution/threads.md) runs task 0 on the calling thread. A dispatcher assigns each
-admitted child to a reusable OS thread. The task stack stays on that thread
-until the child finishes. The threads share the worker gate for heap and
-scheduler state. When the body stops, the dispatcher joins the child threads
-after cancellation and cleanup.
+[`Threads.Run`](../../std/execution/threads.md) runs task 0 on the calling thread.
+A dispatcher assigns each child and its stack to one reusable OS thread until completion.
+The threads share the heap and scheduler gate. The dispatcher joins them after cancellation and cleanup.
 
 Mailbox transfers can wake the dispatcher. It checks for admission or termination before it pauses other workers.
 It checks admission again after it acquires exclusive access.
@@ -453,7 +451,9 @@ When no task can progress, task 0 resumes immediately to report the deadlock.
 
 Only the dispatcher consumes OS events in an independent scope.
 The body and child threads wait on a shared condition until their deadline or a change in the wakeup ticket.
-Task state changes and worker completion signal the condition. They wake the OS queue only when a dispatcher has claimed the wait.
+The [atomic wakeup word](../compiler/atomics.md#scheduler-notifications) tracks both waits.
+A notification advances its generation. It skips the OS queue and condition lock when neither has a registered waiter.
+The [wakeup test](../../../../tests/fpas/runtime/task-wakeup.fpas) combines timeouts, worker I/O and a full reply queue.
 
 The emitter brackets C calls with `fpn_foreign_enter` and `fpn_foreign_leave`
 when the program uses independent scopes or managed C callbacks. An

@@ -73,6 +73,7 @@ begin
         Kind := Program.KindArray,
         FirstKey := IntKey()
       ),
+      UnitObject.ManifestType(Key := 't(p5)', Kind := Program.KindAtomic, FirstKey := IntKey()),
       UnitObject.ManifestType(
         Key := DictKey,
         Kind := Program.KindDictionary,
@@ -221,7 +222,8 @@ begin
       'n8:Feature.Percent',
       'k(n11:Feature.OpaqueBox)',
       'n9:Feature.HostHandle',
-      'a(p5)'
+      'a(p5)',
+      't(p5)'
     ],
     Globals := ['Feature.Count:1:p5'],
     GlobalInits := ['Feature.InitCount'],
@@ -253,6 +255,7 @@ begin
           0, TargetTypeSelector, 7,
           0, TargetTypeSelector, 8,
           0, TargetTypeSelector, 9,
+          0, TargetTypeSelector, 10,
           0, TargetGlobalData, 0,
           0, TargetSymbolCache, 0,
           0, TargetCLibrary, 0
@@ -378,6 +381,8 @@ begin
   );
   Assert.IsTrue(not ('n3:Feature.Node' in FilteredTypes));
   Assert.Equal(Original.Manifest.Types.Length() - 1, FilteredTypes.Length());
+  Assert.Equal(Program.KindAtomic, FilteredTypes['t(p5)'].Kind);
+  Assert.Equal(IntKey(), FilteredTypes['t(p5)'].FirstKey);
   Assert.Equal(Original.Manifest.Globals.Length(), FilteredGlobals.Length());
 
   const GenericRoutine: UnitObject.RoutineObject := Decoded.Routines[3];
@@ -393,15 +398,15 @@ begin
   Assert.Equal(8, NodeType.CAggAlign);
   Assert.IsTrue(NodeType.CAggParts = [cast 2 as uint8, cast 1 as uint8]);
 
-  const EnumType: UnitObject.ManifestType := DecodedManifest.Types[10];
+  const EnumType: UnitObject.ManifestType := FilteredTypes['n4:Feature.Event'];
   Assert.Equal(2, EnumType.Variants.Length());
   Assert.Equal(Program.SignedBits(-2), EnumType.Variants[0].Ordinal);
   Assert.Equal(['Node'], EnumType.Variants[1].FieldNames);
 
-  const SubType: UnitObject.ManifestType := DecodedManifest.Types[6];
+  const SubType: UnitObject.ManifestType := FilteredTypes['n8:Feature.Percent'];
   Assert.Equal(cast 100 as uint64, SubType.High);
 
-  const CallType: UnitObject.ManifestType := DecodedManifest.Types[11];
+  const CallType: UnitObject.ManifestType := FilteredTypes['f(p5:1:0:n3:Feature.Node,1:p17)'];
   Assert.Equal(cast 1 as uint64, CallType.FlavorOrArity);
   Assert.Equal([cast 0 as uint64, cast 1 as uint64], CallType.ParamModes);
 
@@ -457,6 +462,13 @@ begin
     cast NodeId as uint64,
     Prog.Types[OptNodeId - cast Program.FirstDescriptor as int64].First
   );
+
+  const CellId: int64 := FindTypeByKey(Prog, 't(p5)');
+  Assert.IsTrue(CellId >= cast Program.FirstDescriptor as int64);
+  const Cell: Program.TypeDesc := Prog.Types[CellId - cast Program.FirstDescriptor as int64];
+  Assert.Equal(Program.KindAtomic, Cell.Kind);
+  Assert.Equal(Op.TypeInt64, Cell.First);
+  Assert.IsTrue(not Cell.Owns);
 
   const BoxId: int64 := FindTypeByKey(Prog, 'gFeature.Box(p5,)');
   Assert.IsTrue(BoxId >= cast Program.FirstDescriptor as int64);

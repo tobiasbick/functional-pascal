@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-atomics",
+  "kind": "program",
+  "entry": "atomics.fpas",
+  "output": "../../build/benchmarks/bench-atomics",
+  "namespaces": ["Atomics", "Timing"]
+}

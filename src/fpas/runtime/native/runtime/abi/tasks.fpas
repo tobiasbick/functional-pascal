@@ -38,7 +38,7 @@ begin
   const Worker: Mem.Address := Threads.Current();
   if Worker <> Mem.NullAddress then
     const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
-    if (Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+    if (Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
       and (Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) = cast 0 as uint64)
     then
       Threads.Safepoint(Worker);

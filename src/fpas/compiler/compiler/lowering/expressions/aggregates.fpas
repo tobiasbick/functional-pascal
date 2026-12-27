@@ -138,7 +138,7 @@ begin
     Values[Index * Stride] := Val.ResultRegister;
     ValueTypes[Index * Stride] := First;
     if Pairs then
-      if ImageTypes.TypeOwns(First) or ImageTypes.TypeHasCallable(First) then
+      if ImageTypes.TypeOwns(First) or ImageTypes.TypeBlocksEquality(First) then
         Origin.FailAt(
           Entry.StartByte,
           'Dictionary keys cannot contain resources or callable values'

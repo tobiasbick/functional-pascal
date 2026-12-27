@@ -60,7 +60,8 @@ begin
     return true;
   end if;
   const Kind: uint64 := Types.Kind(Prog, Stored);
-  return (Kind = Types.KindHostResource) or (Kind = Types.KindCPointer) or (Kind = Types.KindArray)
+  return (Kind = Types.KindAtomic) or (Kind = Types.KindHostResource) or (Kind =
+    Types.KindCPointer) or (Kind = Types.KindArray)
     or (Kind = Types.KindDictionary) or (Kind = Types.KindRecord) or (Kind = Types.KindCallable)
     or (Kind = Types.KindOption) or (Kind = Types.KindResult) or (Kind = Types.KindEnum);
 end function;

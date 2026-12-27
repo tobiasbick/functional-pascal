@@ -183,7 +183,7 @@ end procedure;
 @Test.InlineData(
   'uses Std.Console as Console;',
   'Console.WriteLn(''unexpected''); return Index;',
-  'host I/O'
+  'forbidden effect: console.write'
 )
 @Test.InlineData(
   'uses Std.Io.Fs as Fs;',
@@ -193,7 +193,7 @@ end procedure;
 @Test.InlineData(
   'uses Std.Crypto.Random as Random;',
   'discard Random.RandomBytes(8); return Index;',
-  'host I/O'
+  'forbidden effect: Std.Crypto.Native.RandomBytes'
 )
 procedure GenerateParallelRejectsEffects(Declarations: string; Body: string; Reason: string);
 begin

@@ -1,0 +1,239 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/atomics.md)
+
+unit Compiler.Source.Units.Atomics;
+
+uses Std.Text.Strings as Strings;
+
+// The SDK unit that issues opaque cell references.
+public const UnitName: string := 'Std.Execution.Atomics';
+// Ordered cell names. Each has exactly one integer payload.
+public const Cells: array of string := ['I32', 'I64', 'U32', 'U64'];
+
+const Actions: array of string := ['Load', 'Store', 'CompareExchange', 'Exchange', 'FetchAdd'];
+
+// Return the integer type of a short cell name, or an empty string for other names.
+public function Scalar(Cell: string): string;
+begin
+  return case Cell of
+    when 'I32': 'int32';
+    when 'I64': 'int64';
+    when 'U32': 'uint32';
+    when 'U64': 'uint64';
+    else '';
+  end case;
+end function;
+
+// Return the payload type of a fully qualified cell Name, or an empty string.
+public function Payload(Name: string): string;
+begin
+  return case Name of
+    when 'Std.Execution.Atomics.I32': 'int32';
+    when 'Std.Execution.Atomics.I64': 'int64';
+    when 'Std.Execution.Atomics.U32': 'uint32';
+    when 'Std.Execution.Atomics.U64': 'uint64';
+    else '';
+  end case;
+end function;
+
+// Return the operation of an FPASM instruction Name, or the empty string.
+public function Instruction(Name: string): string;
+begin
+  return case Name of
+    when 'atomic.load': 'Load';
+    when 'atomic.store': 'Store';
+    when 'atomic.exchange': 'Exchange';
+    when 'atomic.compare_exchange': 'CompareExchange';
+    when 'atomic.fetch_add': 'FetchAdd';
+    when 'atomic.fence': 'Fence';
+    when 'cpu.pause': 'Pause';
+    else '';
+  end case;
+end function;
+
+// One signature shared by the SDK catalog, semantic checks and lowering.
+public type Signature = record
+  // Operation name without the unit prefix or width. Empty for an unknown member.
+  public Action: string := '';
+  // Short cell name, empty for a fence or pause.
+  public Cell: string := '';
+  // Payload type, empty for a fence or pause.
+  public Number: string := '';
+  // True for Runtime.Memory with an address and byte offset.
+  public Raw: boolean := false;
+end record;
+
+// Return the signature of Member in the raw or managed unit selected by Raw.
+public function Lookup(Member: string; Raw: boolean): Signature;
+begin
+  if Raw then
+    if Member = 'CpuPause' then
+      return Signature(Action := 'Pause', Raw := true);
+    elsif not Strings.StartsWith(Member, 'Atomic') then
+      return Signature();
+    end if;
+  elsif Member = 'Pause' then
+    return Signature(Action := 'Pause');
+  end if;
+
+  if (Raw and (Member = 'AtomicFence')) or (not Raw and (Member = 'Fence')) then
+    return Signature(Action := 'Fence', Raw := Raw);
+  end if;
+
+  const Start: int64 := if Raw then
+    6
+  else
+    0
+  end if;
+  const Past: int64 := Member.Length();
+  if Past <= Start + 3 then
+    return Signature();
+  end if;
+
+  const Cell: string := Strings.Slice(Member, Past - 3, 3);
+  const Action: string := Strings.Slice(Member, Start, Past - Start - 3);
+  const Number: string := Scalar(Cell);
+  if (Number = '') or not ((Action in Actions) or ((Action = 'New') and not Raw)) then
+    return Signature();
+  end if;
+
+  return Signature(Action := Action, Cell := Cell, Number := Number, Raw := Raw);
+end function;
+
+// Return the count of integer operands after the cell for Action.
+public function Values(Action: string): int64;
+begin
+  return case Action of
+    when 'CompareExchange': 2;
+    when 'Load', 'Fence', 'Pause': 0;
+    else 1;
+  end case;
+end function;
+
+// Return true for a procedure with no result.
+public function ProcedureOnly(Action: string): boolean;
+begin
+  return Action in ['Store', 'Fence', 'Pause'];
+end function;
+
+// Return the parameter names for Spec in declaration order.
+public function Labels(Spec: Signature): array of string;
+begin
+  if Spec.Cell = '' then
+    return [];
+  elsif Spec.Action = 'New' then
+    return ['Initial'];
+  end if;
+
+  const Head: array of string := if Spec.Raw then
+    ['Base', 'Offset']
+  else
+    ['Cell']
+  end if;
+  return case Spec.Action of
+    when 'Load': Head;
+    when 'CompareExchange': Head + ['Expected', 'Desired'];
+    when 'FetchAdd': Head + ['Delta'];
+    else Head + ['Value'];
+  end case;
+end function;
+
+// Return the parameter types for Spec in declaration order.
+public function Inputs(Spec: Signature): array of string;
+begin
+  if Spec.Cell = '' then
+    return [];
+  elsif Spec.Action = 'New' then
+    return [Spec.Number];
+  end if;
+
+  const Head: array of string := if Spec.Raw then
+    ['Address', 'uint64']
+  else
+    [Spec.Cell]
+  end if;
+  return Head + array.CreateFilled(Values(Spec.Action), Spec.Number);
+end function;
+
+// Return the result type of Spec, or void for an effect-only operation.
+public function Output(Spec: Signature): string;
+begin
+  return if ProcedureOnly(Spec.Action) then
+    'void'
+  elsif Spec.Action = 'New' then
+    Spec.Cell
+  else
+    Spec.Number
+  end if;
+end function;
+
+// Return the built-in member names for the raw or managed unit selected by Raw.
+public function Members(Raw: boolean): array of string;
+begin
+  var Names: array of string := [];
+  const Prefix: string := if Raw then
+    'Atomic'
+  else
+    ''
+  end if;
+  for Cell: string in Cells do
+    if not Raw then
+      Names := Names + ['New' + Cell];
+    end if;
+
+    for Action: string in Actions do
+      Names := Names + [Prefix + Action + Cell];
+    end for;
+  end for;
+
+  return if Raw then
+    Names + ['AtomicFence', 'CpuPause']
+  else
+    Names + ['Fence', 'Pause']
+  end if;
+end function;
+
+// Return the declaration heading of Member with signature Spec for SDK tools.
+public function Heading(Member: string; Spec: Signature): string;
+begin
+  const Names: array of string := Labels(Spec);
+  const Types: array of string := Inputs(Spec);
+  var Text: string := Member + '(';
+  for I: int64 := 0 to Names.Length() - 1 do
+    if I > 0 then
+      Text := Text + '; ';
+    end if;
+
+    Text := Text + Names[I] + ': ' + Types[I];
+  end for;
+
+  return if ProcedureOnly(Spec.Action) then
+    'procedure ' + Text + ');'
+  else
+    'function ' + Text + '): ' + Output(Spec) + ';'
+  end if;
+end function;
+
+// Return the SDK description of Spec, including the memory order and result.
+public function Description(Spec: Signature): string;
+begin
+  const Note: string := if Spec.Raw and (Spec.Cell <> '') then
+    ' Use a live, naturally aligned ' + Spec.Number +
+    ' at Base + Offset. Use only atomic access while shared.'
+  else
+    ''
+  end if;
+
+  return (case Spec.Action of
+    when 'New': 'Returns a fresh shared cell set to Initial. Each reference keeps the same storage alive.';
+    when 'Load': 'Returns the current value with acquire ordering.';
+    when 'Store': 'Writes Value with release ordering.';
+    when 'CompareExchange': 'Returns the observed value. If it equals Expected, writes Desired with acquire-release ordering. Failure has acquire ordering and cannot be spurious.';
+    when 'Exchange': 'Replaces the value with Value and returns the previous value with acquire-release ordering.';
+    when 'FetchAdd': 'Adds Delta with wrapping arithmetic and returns the previous value with acquire-release ordering.';
+    when 'Fence': 'Issues a sequentially consistent fence.';
+    else 'Hints that the CPU is in a short spin loop. Gives no synchronization or scheduler yield.';
+  end case) + Note + #10;
+end function;
+
+end unit;
+

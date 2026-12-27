@@ -62,6 +62,7 @@ The public catalogue is the `exports` list in
 | `Std.Crypto.Random` | Get cryptographically secure random bytes from the operating system |
 | `Std.Encoding.Base64` | Encode and decode standard and URL-safe Base64 |
 | `Std.Execution.Actors` | Isolate mutable state in scoped stackless actors |
+| `Std.Execution.Atomics` | Share aligned integer cells across workers and FPASM kernels |
 | `Std.Execution.Dispatchers` | Run bound actors on an application-controlled thread |
 | `Std.Execution.Mailboxes` | Pass values between tasks through bounded queues |
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |

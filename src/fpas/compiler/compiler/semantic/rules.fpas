@@ -10,6 +10,7 @@ uses Compiler.Semantic.Rules.Runtime as Runtime;
 uses Compiler.Semantic.Rules.Values as Values;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 
 procedure Add(Code: string; var Found: array of Rules.Finding; Item: option of Rules.Finding);
@@ -221,8 +222,14 @@ begin
     Add(Codes.ResourceCopy, var Found, Ownership.CheckExpression(State, UnitData, Scope, Id, Node));
   end if;
 
-  if (Node.Tag = Nodes.Kind.Call) or (Info.BuiltinUnit = 'Runtime.Memory') then
-    Add(Codes.Compile, var Found, Runtime.CheckMemory(State, UnitData, Id, Use));
+  if Node.Tag = Nodes.Kind.Call then
+    Add(Codes.Compile, var Found, Runtime.CheckMemoryCall(UnitData, Node));
+  elsif (Use <> Rules.Role.Callee) and (Info.BuiltinUnit in [
+    'Runtime.Memory',
+    Atomics.UnitName
+  ])
+  then
+    Add(Codes.Compile, var Found, Rules.AtName(Node, 'Expected ('));
   end if;
 
   if Info.Substitutions.Length() > 0 then

@@ -14,7 +14,9 @@ uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Session.Output as Output;
 uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Session.Reservations as Reservations;
 uses Std.Audio.Sources as Sources;
+uses Std.Execution.Atomics as Atomics;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Threads as Threads;
 
@@ -31,7 +33,7 @@ begin
     case Boxes.Receive(Link.Retired, 0) of
       when Boxes.Delivery.Received(const Thread: Protocol.Decoder):
         discard Threads.Join(Thread);
-        Protocol.Free(Link.Streams);
+        Reservations.Free(Link.Streams);
       when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
         break;
     end case;
@@ -41,7 +43,7 @@ end procedure;
 procedure Shutdown(Link: Protocol.Channels; Thread: Handle; Cancel: boolean);
 begin
   // Closing a full inbox always wakes its reader. No stop command needs to fit.
-  Boxes.Close(Link.Stop);
+  Atomics.StoreU32(Link.Stop, 1);
   Boxes.Close(Link.Inbox);
   Signals.Wake(Link.Signals);
   if Cancel and (Threads.Poll(Thread) is Threads.Status.Pending) then
@@ -52,13 +54,10 @@ begin
   Reap(Link);
   Signals.Close(Link.Signals);
   Boxes.Close(Link.Retired);
-  Boxes.Close(Link.Streams);
   Boxes.Close(Link.Ready);
   Boxes.Close(Link.Output);
   Boxes.Close(Link.Released);
   Boxes.Close(Link.Events);
-  Boxes.Close(Link.Pending);
-  Boxes.Close(Link.Reports);
 end procedure;
 
 function Launch(Within: Threads.Scope; Link: Protocol.Channels): Handle;
@@ -235,14 +234,9 @@ begin
     return Error(Pcm.AudioError.LimitExceeded);
   end if;
 
-  case Boxes.Offer(Link.Reports, true) of
-    when Boxes.Admission.Accepted:
-      null;
-    when Boxes.Admission.Full:
-      return Error(Pcm.AudioError.ReportLimit);
-    when Boxes.Admission.Closed:
-      return Error(Pcm.AudioError.Closed);
-  end case;
+  if not Reservations.Take(Link.Reports, Link.Settings.MaxReports) then
+    return Error(Pcm.AudioError.ReportLimit);
+  end if;
 
   const NextGen: int64 := FreeSlots.LastId + 1;
   const Id: Pool.Voice := Keys.Make(Slot, NextGen);
@@ -252,7 +246,7 @@ begin
       FreeSlots.LastId := NextGen;
       return Ok(Id);
     when Error(const Problem: Pcm.AudioError):
-      Protocol.Free(Link.Reports);
+      Reservations.Free(Link.Reports);
       return Error(Problem);
   end case;
 end function;
@@ -425,9 +419,7 @@ public type Session = record
     end if;
 
     Reap(Self.Link);
-    if (Self.Link.Settings.MaxStreams = 0)
-      or (Boxes.Offer(Self.Link.Streams, true) <> Boxes.Admission.Accepted)
-    then
+    if not Reservations.Take(Self.Link.Streams, Self.Link.Settings.MaxStreams) then
       return Error(Pcm.AudioError.StreamLimit);
     end if;
 
@@ -436,7 +428,7 @@ public type Session = record
       Settings
     );
     if not Reply.IsOk() then
-      Protocol.Free(Self.Link.Streams);
+      Reservations.Free(Self.Link.Streams);
     end if;
 
     return Reply;

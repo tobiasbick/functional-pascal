@@ -183,14 +183,8 @@ begin
   if (Base.Alias <> '') and (Base.Alias in Source.BuiltinImports) then
     const UnitName: string := Source.BuiltinImports[Base.Alias];
     Results.Receiver := UnitName;
-    for Item: Builtins.BuiltinUnit in Builtins.PublicUnits() do
-      if Item.Key <> UnitName then
-        continue;
-      end if;
-
-      for Routine: Builtins.BuiltinRoutine in Item.Routines do
-        Add(var Results, Routine.Name, 'routine', Routine.Signature);
-      end for;
+    for Member: Builtins.BuiltinMember in Builtins.PublicMembers(UnitName) do
+      Add(var Results, Member.Name, Member.Category, Member.Signature);
     end for;
 
     return;

@@ -113,6 +113,8 @@ public const KindCallable: int64 := 10;
 public const KindOpaque: int64 := 11;
 // Descriptor kind for a non-null pointer to an opaque C type.
 public const KindCPointer: int64 := 12;
+// Descriptor kind for a shared atomic integer reference.
+public const KindAtomic: int64 := 13;
 
 // Type parameters exist only during source-level generic validation.
 // Compiler-only kind for unresolved generic parameters.
@@ -281,6 +283,8 @@ public const OpStringHash: int64 := 126;
 public const OpStringFromUtf8: int64 := 127;
 // Render a printable value using its concrete layout.
 public const OpValueText: int64 := 129;
+// Checked atomic operands occupy a register window. D selects the ordered SSA opcode.
+public const OpAtomic: int64 := 149;
 public const RuntimeImageStorage: int64 := 0;
 public const RuntimeImageBindings: int64 := 1;
 public const RuntimeImageEnvironment: int64 := 2;

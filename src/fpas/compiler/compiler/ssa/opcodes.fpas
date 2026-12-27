@@ -193,6 +193,50 @@ public const KernelConvert: uint64 := 147;
 // Test the optional CPU and OS mask in Aux0. Aux1 skips initialization on later tests.
 public const FeatureTest: uint64 := 148;
 
+// Ordered memory operations. The opcode fixes the ordering. The first input is either
+// a managed cell or a raw address followed by its byte offset.
+// Acquire load. Never reuse an earlier observation.
+public const AtomicLoad: uint64 := 149;
+// Release store.
+public const AtomicStore: uint64 := 150;
+// Acquire-release exchange. Return the observed old value.
+public const AtomicExchange: uint64 := 151;
+// Strong acquire-release CAS. Failure acquires. Return the observed old value.
+public const AtomicCompareExchange: uint64 := 152;
+// Acquire-release addition modulo the operand width. Return the observed old value.
+public const AtomicFetchAdd: uint64 := 153;
+// Sequentially consistent fence.
+public const AtomicFence: uint64 := 154;
+// Short spin hint. No memory ordering.
+public const CpuPause: uint64 := 155;
+
+// Return true for a load, store or read-modify-write on one cell.
+public function IsAtomicAccess(Kind: uint64): boolean;
+begin
+  return (Kind >= AtomicLoad) and (Kind <= AtomicFetchAdd);
+end function;
+
+// Return whether TypeId is a supported integer cell payload.
+public function IsAtomicNumber(TypeId: uint64): boolean;
+begin
+  return TypeId in [TypeInt32, TypeUInt32, TypeInt64, TypeUInt64];
+end function;
+
+// Return the opcode for a checked atomic Action or zero for another operation.
+public function AtomicCode(Action: string): uint64;
+begin
+  return case Action of
+    when 'Load': AtomicLoad;
+    when 'Store': AtomicStore;
+    when 'Exchange': AtomicExchange;
+    when 'CompareExchange': AtomicCompareExchange;
+    when 'FetchAdd': AtomicFetchAdd;
+    when 'Fence': AtomicFence;
+    when 'Pause': CpuPause;
+    else 0;
+  end case;
+end function;
+
 // Uniform opcode effect flags.
 public const FlagPure: uint64 := 1;
 public const FlagMayTrap: uint64 := 2;
@@ -266,6 +310,14 @@ begin
       return FlagMayTrap;
     when FeatureTest:
       return FlagReadsMemory or FlagWritesMemory;
+    when AtomicLoad, AtomicCompareExchange, AtomicFetchAdd, AtomicExchange:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory;
+    when AtomicStore:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagNoDest;
+    when AtomicFence:
+      return FlagReadsMemory or FlagWritesMemory or FlagNoDest;
+    when CpuPause:
+      return FlagNoDest;
     when CheckFinite:
       return FlagMayTrap or FlagNoDest;
     when SpanWritable:

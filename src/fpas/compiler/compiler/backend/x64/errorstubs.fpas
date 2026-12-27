@@ -46,6 +46,7 @@ begin
     Code.FloatDomain,
     Codes.NativeValue + ': C function returned a non-finite floating-point value'
   );
+  PutError(State, Code.AtomicAddress, Codes.InvalidValue + ': Invalid atomic address or alignment');
   PutError(State, Code.SpanBounds, Codes.InvalidValue + ': Span access out of bounds');
   PutError(State, Code.KernelNonfinite, Codes.InvalidValue + ': Nonfinite FPASM result');
   PutError(

@@ -1,0 +1,105 @@
+// [Documentation](../../../docs/pascal/program-structure/runtime/native-execution.md#independent-task-scopes)
+
+program TaskWakeup;
+
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+
+type Fault = error
+  Timeout;
+  Lost;
+end error;
+
+type Queue = Boxes.Mailbox of int64;
+
+type Job = Threads.Handle of (int64, Fault);
+
+const Workers: int64 := 4;
+const Rounds: int64 := 32;
+
+function Serve(Inbox: Queue; Outbox: Queue; Path: string): result of (int64, Fault);
+begin
+  var Total: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    if Boxes.Receive(Inbox, 5000) <> Boxes.Delivery.Received(I) then
+      return Error(Fault.Timeout);
+    end if;
+
+    if Directory.List(Path).Unwrap() <> ['marker'] then
+      return Error(Fault.Lost);
+    end if;
+
+    Total := Total + I;
+    if Boxes.Send(Outbox, I) <> Boxes.Admission.Accepted then
+      return Error(Fault.Lost);
+    end if;
+  end for;
+
+  return Ok(Total);
+end function;
+
+function Start(Within: Threads.Scope; Inbox: Queue; Outbox: Queue; Path: string): Job;
+begin
+  return Threads.Start(
+    Within,
+    function(): result of (int64, Fault) begin
+      return Serve(Inbox, Outbox, Path);
+    end function,
+    Threads.Options()
+  );
+end function;
+
+function Cycle(Within: Threads.Scope): result of (int64, Fault);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'wakeup-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteText(Path + '/marker', '').Unwrap();
+  const Replies: Queue := Boxes.Open(1);
+  var Requests: array of Queue := [];
+  var Jobs: array of Job := [];
+  for I: int64 := 1 to Workers do
+    const Inbox: Queue := Boxes.Open(1);
+    Requests := Requests + [Inbox];
+    Jobs := Jobs + [Start(Within, Inbox, Replies, Path)];
+  end for;
+
+  for I: int64 := 1 to Rounds do
+    // Timeouts can leave a pending broadcast. The next batch must still wake
+    // every worker, including a sender blocked on the one-position reply queue.
+    if (I mod 8 = 1) and not (Boxes.Receive(Replies, 1) is Boxes.Delivery.TimedOut) then
+      return Error(Fault.Lost);
+    end if;
+
+    for Inbox: Queue in Requests do
+      if Boxes.Offer(Inbox, I) <> Boxes.Admission.Accepted then
+        return Error(Fault.Lost);
+      end if;
+    end for;
+
+    for N: int64 := 1 to Workers do
+      if Boxes.Receive(Replies, 5000) <> Boxes.Delivery.Received(I) then
+        return Error(Fault.Timeout);
+      end if;
+    end for;
+  end for;
+
+  var Total: int64 := 0;
+  for Handle: Job in Jobs do
+    const Part: int64 := try Threads.Join(Handle).Unwrap();
+    Total := Total + Part;
+  end for;
+
+  return Ok(Total);
+end function;
+
+begin
+  if Threads.Run(Cycle, Workers).Unwrap() <> Workers * Rounds * (Rounds + 1) div 2 then
+    panic('Incomplete worker handoff');
+  end if;
+end;
+
+end program;
+

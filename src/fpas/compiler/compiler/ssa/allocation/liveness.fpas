@@ -41,7 +41,7 @@ begin
     or (K = Op.RuntimeCallback) or (K = Op.RuntimeStack) or (K = Op.LoadU64) or (K = Op.LoadU8)
     or (K = Op.LoadAddress) or (K = Op.StoreU64) or (K = Op.StoreU8) or (K = Op.StoreAddress)
     or (K = Op.Sse32) or (K = Op.InitElement) or (K = Op.Share) or (K = Op.WordIntrinsic)
-    or ((K >= Op.KernelCast) and (K <= Op.FeatureTest) and (K <> Op.SpanWritable))
+    or ((K >= Op.KernelCast) and (K <= Op.CpuPause) and (K <> Op.SpanWritable))
   then
     return true;
   elsif InlineReads and ((K = Op.GetField) or (K = Op.GetTag) or (K = Op.EnumOrdinal)

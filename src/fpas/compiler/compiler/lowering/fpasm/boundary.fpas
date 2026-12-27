@@ -7,10 +7,12 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Compiler.Lowering.Fpasm.Values as Values;
 uses Compiler.Lowering.Symbols.Routines as Symbols;
 uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Types;
 uses Compiler.Metadata.Encoding as Layout;
 uses Compiler.Semantic.Fpasm.Catalog as Catalog;
 uses Compiler.Semantic.Fpasm.Signatures as Signatures;
 uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 
@@ -35,7 +37,17 @@ begin
     const Param: int64 := Entry.Parameters[I];
     const Name: string := Model.SymbolAt(State, Param).Name;
     const Shape: Signatures.Slot := Signatures.Parameter(State, Param);
-    if not Shape.Span then
+    if not Shape.Span and (Atomics.Payload(Shape.TypeName) <> '') then
+      const Symbol: Model.Symbol := Model.SymbolAt(State, Param);
+      const Storage: int64 := Types.Layout(
+        State,
+        Symbol.TypeId,
+        Symbol.NameSpan.StartByte
+      ).Unwrap();
+      const Id: int64 := Argument(var Work, Storage, Op.RoleValue, true);
+      Work.Names[Name] := Id;
+      Params := Params + [Id];
+    elsif not Shape.Span then
       const Id: int64 := Argument(var Work, Catalog.Storage(Shape.TypeName), Op.RoleValue, false);
       Work.Names[Name] := Id;
       Params := Params + [Id];

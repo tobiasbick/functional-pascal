@@ -73,9 +73,12 @@ begin
   Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerInput));
   Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerSpans));
   Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerResponse));
+  // No dispatch can still poll the slot. Keep bulk clearing away from its atomic word.
+  Mem.StoreU64(Slot, Layout.HostWorkerPhase, 0);
+  Mem.AtomicStoreU64(Slot, Layout.HostWorkerCancelled, 0);
   Mem.Zero(
-    Addressing.At(Slot, Layout.HostWorkerPhase),
-    Layout.HostWorkerThread - Layout.HostWorkerPhase
+    Addressing.At(Slot, Layout.HostWorkerRequest),
+    Layout.HostWorkerThread - Layout.HostWorkerRequest
   );
 
   // Completion wakes the collector, but the result still occupies its slot until this reset.
@@ -196,7 +199,7 @@ begin
   var Slot: Mem.Address := First(Pool);
   while Slot <> Mem.NullAddress do
     if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 then
-      Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
+      Mem.AtomicStoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
     end if;
 
     Slot := Next(Slot);
@@ -252,7 +255,7 @@ begin
       Sync.Wait(LockGate, cast 0 as uint64);
     else
       const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
-      const Skip: boolean := Mem.LoadU64(
+      const Skip: boolean := Mem.AtomicLoadU64(
         Slot,
         Layout.HostWorkerCancelled
       ) <> cast 0 as uint64 and Operation <> Catalog.Release(Operation);
@@ -266,7 +269,7 @@ begin
       end if;
 
       // A detached lookup owns its snapshot until the native resolver returns.
-      if Mem.LoadU64(Slot, Layout.HostWorkerCancelled) = cast 2 as uint64 then
+      if Mem.AtomicLoadU64(Slot, Layout.HostWorkerCancelled) = cast 2 as uint64 then
         discard Reset(Slot);
       end if;
 
@@ -401,7 +404,7 @@ begin
   var Notify: boolean := false;
   Lock(Pool);
   if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 then
-    Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 2 as uint64);
+    Mem.AtomicStoreU64(Slot, Layout.HostWorkerCancelled, cast 2 as uint64);
   else
     Notify := Reset(Slot);
   end if;
@@ -417,7 +420,7 @@ end procedure;
 public function Cancel(Pool: Mem.Address; Slot: Mem.Address): boolean;
 begin
   Lock(Pool);
-  Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
+  Mem.AtomicStoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
   const Active: boolean := Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64;
   Unlock(Pool);
   if Active then

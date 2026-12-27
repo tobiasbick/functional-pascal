@@ -1,0 +1,63 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/directory.md#copy-or-rename-a-tree)
+
+program MoveDirectory;
+
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Time as Time;
+
+function MoveWhileReading(Within: Threads.Scope): result of (boolean, Fs.IoError);
+begin
+  using const Scratch: Temp.Entry := try Temp.CreateDirectory('.', 'move-directory-');
+  const Base: string := Temp.Path(Scratch).Unwrap();
+  const Source: string := Base + '/source';
+  const Target: string := Base + '/target';
+  discard try Directory.CreateAll(Source);
+  discard try File.CreateBytes(Source + '/child', [42]);
+
+  using const Root: File.Root := try File.OpenRoot(Source);
+  const Ready: Boxes.Mailbox of boolean := Boxes.Open(1);
+  const Worker: Threads.Handle of (boolean, Fs.IoError) := Threads.Start(
+    Within,
+    function(): result of (boolean, Fs.IoError) begin
+      using const Child: File.Reader := try File.OpenRead(Source + '/child');
+      if Boxes.Offer(Ready, true) <> Boxes.Admission.Accepted then
+        panic('No room for the open signal');
+      end if;
+
+      // Windows can deny a rename while a descendant handle remains open.
+      discard Timers.Sleep(Time.FromMilliseconds(30)).Unwrap();
+      const Data: array of uint8 := try File.ReadChunk(Child, 1);
+      return Ok(Data = [42]);
+    end function,
+    Threads.Options()
+  );
+
+  if Boxes.Receive(Ready, 5000) <> Boxes.Delivery.Received(true) then
+    panic('The reader did not open the child');
+  end if;
+  const Moved: result of (boolean, Fs.IoError) := Directory.Move(Source, Target);
+  const Read: boolean := try Threads.Join(Worker).Unwrap();
+  if not Read or not Moved.Unwrap() then
+    panic('Could not move the directory and finish the read');
+  end if;
+
+  using const Anchored: File.Reader := try File.OpenReadAt(Root, 'child');
+  const Bytes: array of uint8 := try File.ReadChunk(Anchored, 1);
+  const Current: array of uint8 := try File.ReadBytes(Target + '/child');
+  return Ok((Bytes = [42]) and (Current = Bytes));
+end function;
+
+begin
+  if not Threads.Run(MoveWhileReading, 1).Unwrap() then
+    panic('Directory move changed the child or its root handle');
+  end if;
+end;
+
+end program;
+

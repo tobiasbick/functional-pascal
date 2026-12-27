@@ -1,0 +1,48 @@
+// [Documentation](../../../../../docs/pascal/std/audio/session.md)
+
+unit Std.Audio.Session.Reservations;
+
+uses Std.Execution.Atomics as Atomics;
+
+// Reserve one of Limit positions in Used. Return false at capacity, including zero.
+// Retry with the count observed by a failed CAS. No transient overbooking is visible.
+public function Take(Used: Atomics.I64; Limit: int64): boolean;
+begin
+  block entry:
+    %initial: int64 := atomic.load Used
+    jump test(%initial)
+
+  block test(%count: int64):
+    %room: boolean := i64.slt %count, Limit
+    branch %room, reserve, full
+
+  block reserve:
+    %next: int64 := i64.add %count, 1
+    %seen: int64 := atomic.compare_exchange Used, %count, %next
+    %won: boolean := i64.eq %seen, %count
+    branch %won, done, test(%seen)
+
+  block full:
+    return false
+
+  block done:
+    return true
+end function;
+
+// Release one active position in Used. A missing reservation is an internal error.
+public procedure Free(Used: Atomics.I64);
+begin
+  block entry:
+    %prior: int64 := atomic.fetch_add Used, -1
+    %held: boolean := i64.sgt %prior, 0
+    branch %held, done, missing
+
+  block missing:
+    trap 'Missing audio reservation'
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

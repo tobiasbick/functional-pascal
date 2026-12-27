@@ -65,6 +65,7 @@ typedef struct {
     size_t global_data; /* Image address of the global frame, followed by its slots and flags. */
     size_t global_uninitialized, global_concurrent; /* Global access error stubs. */
     size_t overflow, integer_zero_divisor, float_overflow, float_zero_divisor, float_conversion;
+    size_t atomic_address; /* Trap for an invalid raw atomic address in an ordinary routine. */
     size_t raw_failure; /* Native exit used by runtime routines. */
     size_t runtime_entries[FPN_IMPORT_COUNT]; /* Stub file offset for a bound import, or SIZE_MAX. */
     size_t runtime_hooks[FPAS_RUNTIME_ENTRY_MAX + 1]; /* Stub file offsets for runtime callbacks. */

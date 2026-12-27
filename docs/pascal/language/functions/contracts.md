@@ -33,7 +33,9 @@ end function;
 
 - Every clause must evaluate to `boolean`.
 - A clause must be read-only. You cannot pass `var` arguments or use `try` in a clause.
-- The compiler reports `FP3073` if a clause can perform host I/O, even through a helper or callback.
+- The compiler reports `FP3073` if a clause can perform host I/O, access raw memory,
+  write an FPASM span or use [atomic operations](../../std/execution/atomics.md).
+  The rule includes helper calls and callbacks. Pass a snapshot to the routine if a contract needs the value of a cell.
   For indirect calls, it checks possible targets with a matching [callable type](closures.md#callable-types).
   Renaming a parameter does not change the match.
 - The first clause that evaluates to `false` aborts execution with runtime

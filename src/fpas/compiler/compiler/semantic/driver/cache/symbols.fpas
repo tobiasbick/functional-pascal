@@ -143,7 +143,7 @@ begin
   Wire.Flag(var Output, Item.IsMutable);
   Wire.Flag(var Output, Item.IsOwned);
   Wire.Flag(var Output, Item.IsBorrowed);
-  Wire.Flag(var Output, Item.HasCallable);
+  Wire.Flag(var Output, Item.BlocksEquality);
   Wire.Flag(var Output, Item.HasPayload);
   Wire.Number(var Output, Item.Members.Length());
   for Name: string in Item.Members do
@@ -224,7 +224,7 @@ begin
   const Mutable: boolean := Wire.ReadFlag(var Input);
   const Owned: boolean := Wire.ReadFlag(var Input);
   const Borrowed: boolean := Wire.ReadFlag(var Input);
-  const HasCallable: boolean := Wire.ReadFlag(var Input);
+  const BlocksEquality: boolean := Wire.ReadFlag(var Input);
   const HasPayload: boolean := Wire.ReadFlag(var Input);
   const Count: int64 := Wire.Count(var Input);
   var Members: dict of string to int64 := NoMembers;
@@ -278,7 +278,7 @@ begin
     IsMutable := Mutable,
     IsOwned := Owned,
     IsBorrowed := Borrowed,
-    HasCallable := HasCallable,
+    BlocksEquality := BlocksEquality,
     HasPayload := HasPayload,
     Members := Members,
     Parameters := Parameters,

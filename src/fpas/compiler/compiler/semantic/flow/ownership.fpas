@@ -4,6 +4,7 @@ unit Compiler.Semantic.Flow.Ownership;
 
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Units.Atomics as Atomics;
 
 function BindInstance(
   State: Model.WorkspaceSemantics;
@@ -32,7 +33,7 @@ end function;
 function HasPropertyBound(
   State: Model.WorkspaceSemantics;
   RawId: int64;
-  CheckCallable: boolean;
+  CheckEquality: boolean;
   Bound: dict of int64 to int64;
   Seen: array of int64
 ): boolean;
@@ -46,12 +47,14 @@ begin
     return false;
   end if;
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
-  if CheckCallable then
-    if Shape.Tag = Types.Kind.Callable then
+  if CheckEquality then
+    if (Shape.Tag = Types.Kind.Callable) or ((Shape.Tag = Types.Kind.OpaqueValue)
+      and (Atomics.Payload(Shape.Name) <> ''))
+    then
       return true;
     end if;
   elsif Shape.Tag = Types.Kind.OpaqueValue then
-    return Shape.Declaration < 0;
+    return (Shape.Declaration < 0) and (Atomics.Payload(Shape.Name) = '');
   end if;
 
   if Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue] then
@@ -59,8 +62,8 @@ begin
       return false;
     end if;
     const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
-    return if CheckCallable then
-      Entry.HasCallable
+    return if CheckEquality then
+      Entry.BlocksEquality
     else
       Entry.IsOwned
     end if;
@@ -75,7 +78,7 @@ begin
   then
     const Active: array of int64 := Seen + [Id];
     for Part: int64 in Shape.Parts do
-      if HasPropertyBound(State, Part, CheckCallable, Bound, Active) then
+      if HasPropertyBound(State, Part, CheckEquality, Bound, Active) then
         return true;
       end if;
     end for;
@@ -87,13 +90,13 @@ begin
     return false;
   end if;
   const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
-  if (CheckCallable and Entry.HasCallable) or (not CheckCallable and Entry.IsOwned) then
+  if (CheckEquality and Entry.BlocksEquality) or (not CheckEquality and Entry.IsOwned) then
     return true;
   end if;
   const Active: array of int64 := Seen + [Id];
   var HasMatchingArg: boolean := false;
   for Part: int64 in Shape.Parts do
-    if HasPropertyBound(State, Part, CheckCallable, Bound, Active) then
+    if HasPropertyBound(State, Part, CheckEquality, Bound, Active) then
       HasMatchingArg := true;
       break;
     end if;
@@ -108,7 +111,7 @@ begin
     if (Member.Kind = Model.SymbolKind.RecordField) and HasPropertyBound(
       State,
       Member.TypeId,
-      CheckCallable,
+      CheckEquality,
       NextBound,
       Active
     )
@@ -121,7 +124,7 @@ begin
         if HasPropertyBound(
           State,
           Model.SymbolAt(State, Param).TypeId,
-          CheckCallable,
+          CheckEquality,
           NextBound,
           Active
         )
@@ -155,33 +158,27 @@ begin
   return OwnsWith(State, Id, [:]);
 end function;
 
-// Return whether the resolved type is callable or contains a callable value.
-public function HasCallable(State: Model.WorkspaceSemantics; Id: int64): boolean;
+// Return whether Id contains a callable or an atomic cell.
+public function BlocksEquality(State: Model.WorkspaceSemantics; Id: int64): boolean;
 begin
   if Id = Types.Pending then
     return false;
   end if;
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
-  if Shape.Tag = Types.Kind.Callable then
-    return true;
-  end if;
-
   if Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue] then
-    return (Shape.Declaration >= 0) and Model.SymbolAt(State, Shape.Declaration).HasCallable;
+    return (Shape.Declaration >= 0) and Model.SymbolAt(State, Shape.Declaration).BlocksEquality;
   end if;
 
   if Shape.Tag in [
-    Types.Kind.ArrayValue,
-    Types.Kind.DictionaryValue,
-    Types.Kind.OptionValue,
-    Types.Kind.ResultValue,
-    Types.Kind.Instance
+    Types.Kind.ArrayValue, Types.Kind.DictionaryValue, Types.Kind.OptionValue,
+    Types.Kind.ResultValue, Types.Kind.Instance
   ]
   then
     return HasPropertyBound(State, Id, true, [:], []);
   end if;
 
-  return false;
+  return (Shape.Tag = Types.Kind.Callable)
+    or ((Shape.Tag = Types.Kind.OpaqueValue) and (Atomics.Payload(Shape.Name) <> ''));
 end function;
 
 // Return whether the resolved type is a named enumeration whose variants carry no payload fields.
@@ -261,7 +258,7 @@ begin
     return Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue];
   end if;
   const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
-  if Entry.IsOwned or Entry.HasCallable then
+  if Entry.IsOwned or Entry.BlocksEquality then
     return false;
   end if;
 

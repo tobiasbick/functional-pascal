@@ -72,5 +72,17 @@ begin
   Compare(Work.Directory, 'audio');
 end procedure;
 
+@Test.Fact
+procedure ConcurrentReservationsDoNotOverbookOrLeak();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Kernel: string := Source('src/fpas/std/audio/session/reservations.fpasm');
+  Harness.Write(
+    Work.Directory, 'positions.fpasm',
+    Strings.Replace(Kernel, 'unit Std.Audio.Session.Reservations;', 'unit Positions;')
+  );
+  Compare(Work.Directory, 'reservations');
+end procedure;
+
 end unit;
 

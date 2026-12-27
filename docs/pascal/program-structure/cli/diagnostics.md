@@ -195,7 +195,7 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3070` | `compile` | Forbidden parallel operation |
 | `FP3071` | `compile` | Indirect use of array.GenerateParallel |
 | `FP3072` | `compile` | Parallel dependency cycle |
-| `FP3073` | `compile` | Host I/O in a contract |
+| `FP3073` | `compile` | Host I/O, raw memory, an atomic operation or a span write in a contract |
 | `FP3074` | `compile` | Procedure postcondition names a result |
 | `FP3075` | `compile` | Parallel initializer captures a mutable binding or resource |
 | `FP3080` | `compile` | Invalid annotation argument |
@@ -222,7 +222,7 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3201` | `check` | Invalid [FPASM](../compiler/fpasm.md) declaration, feature set or signature |
 | `FP3202` | `check` | Invalid block, control flow or register definition |
 | `FP3203` | `check` | Invalid FPASM instruction, feature requirement, operand, literal or result type |
-| `FP3204` | `check` | Invalid span access, element type or argument mode |
+| `FP3204` | `check` | Invalid span access, element type, argument mode or atomic cell operand |
 | `FP3301` | `output` | Could not write or publish an executable |
 | `FP3401` | `fix` | Could not verify or apply the selected corrections |
 | `FP3501` | `format` | Source formatting differs from the checked rules |

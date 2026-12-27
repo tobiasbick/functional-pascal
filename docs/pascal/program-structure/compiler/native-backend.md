@@ -391,6 +391,7 @@ Each edge has parallel moves for the target parameters. The encoder orders the m
 For an unconditional FPASM loop update with one move, it can add or subtract directly in the counter register.
 
 The encoder uses the SSA allocation to select registers, frame slots and immediate operands.
+The [atomic emitter](atomics.md#ssa-and-x86-64) handles integer cells and checked raw addresses.
 The [indexed encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/indexed.fpas) combines the base, scaled index and displacement for arrays and FPASM spans.
 A word comparison used only by the final branch can share its flags with that branch.
 The encoder resolves branches and PC offsets as it writes instructions. The SDK runtime uses the same code.

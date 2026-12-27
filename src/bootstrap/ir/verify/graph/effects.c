@@ -124,6 +124,7 @@ static bool link_instructions(Effects *effects, const FpasProgram *program, uint
         case FPAS_OP_ZERO_MEMORY:
         case FPAS_OP_COPY_MEMORY:
         case FPAS_OP_RUNTIME_SERVICE:
+        case FPAS_OP_ATOMIC:
         case FPAS_OP_STATIC_TEXT:
         case FPAS_OP_RUNTIME_CALLBACK:
         case FPAS_OP_SSE32:

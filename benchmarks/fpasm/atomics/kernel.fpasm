@@ -1,0 +1,61 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/atomic-benchmarks.md)
+
+unit Atomics.Kernel;
+
+uses Std.Execution.Atomics as Cells;
+
+// Increment Cell Count times. Return the sum of the old values.
+public function Fetch(Cell: Cells.U64; Count: uint64): uint64;
+begin
+  block entry:
+    jump test(Count, 0)
+
+  block test(%left: uint64, %total: uint64):
+    %more: boolean := u64.ne %left, 0
+    branch %more, take, done
+
+  block take:
+    %old: uint64 := atomic.fetch_add Cell, 1
+    %sum: uint64 := u64.add %total, %old
+    %next: uint64 := u64.sub %left, 1
+    jump test(%next, %sum)
+
+  block done:
+    return %total
+end function;
+
+// Issue Count tickets from Cell with strong CAS. Reuse the observed value on failure.
+public function Compare(Cell: Cells.U64; Count: uint64): uint64;
+begin
+  block entry:
+    jump test(Count, 0)
+
+  block test(%left: uint64, %total: uint64):
+    %more: boolean := u64.ne %left, 0
+    branch %more, read, done
+
+  block read:
+    %initial: uint64 := atomic.load Cell
+    jump take(%initial)
+
+  block take(%expected: uint64):
+    %desired: uint64 := u64.add %expected, 1
+    %old: uint64 := atomic.compare_exchange Cell, %expected, %desired
+    %won: boolean := u64.eq %old, %expected
+    branch %won, account, retry
+
+  block retry:
+    cpu.pause
+    jump take(%old)
+
+  block account:
+    %sum: uint64 := u64.add %total, %old
+    %next: uint64 := u64.sub %left, 1
+    jump test(%next, %sum)
+
+  block done:
+    return %total
+end function;
+
+end unit;
+

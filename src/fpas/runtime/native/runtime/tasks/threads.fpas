@@ -184,7 +184,7 @@ end procedure;
 @Rt.Routine
 procedure Arrival(Gate: Mem.Address; Lock: Mem.Address);
 begin
-  while (Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+  while (Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
     or ((Mem.LoadU8(Gate, Layout.CpuGateSerial) <> cast 0 as uint8)
     and (Mem.LoadU64(Gate, Layout.CpuGateRunning) <> cast 0 as uint64)) do
     Sync.Wait(Lock, cast 0 as uint64);
@@ -203,7 +203,7 @@ begin
   const Remaining: uint64 := Mem.LoadU64(Gate, Layout.CpuGateRunning) - cast 1 as uint64;
   Mem.StoreU64(Gate, Layout.CpuGateRunning, Remaining);
   if (Remaining = cast 0 as uint64)
-    and ((Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+    and ((Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
     or (Mem.LoadU64(Gate, Layout.CpuGateSerial) <> cast 0 as uint64))
   then
     Sync.Notify(Lock, cast 0 as uint64);
@@ -237,7 +237,7 @@ begin
   Sync.Lock(Lock);
   if Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) <> cast 0 as uint64 then
     Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, cast 0 as uint64);
-    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
+    Mem.AtomicStoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
     Sync.Notify(Lock, cast 0 as uint64);
   else
     Departure(Gate, Lock);
@@ -251,7 +251,7 @@ end procedure;
 public procedure Safepoint(Worker: Mem.Address);
 begin
   const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
-  if (Mem.LoadU64(Gate, Layout.CpuGateExclusive) = cast 0 as uint64)
+  if (Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) = cast 0 as uint64)
     or (Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) <> cast 0 as uint64)
   then
     return;
@@ -280,11 +280,11 @@ begin
     const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
     Sync.Lock(Lock);
     Departure(Gate, Lock);
-    while Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64 do
+    while Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64 do
       Sync.Wait(Lock, cast 0 as uint64);
     end while;
 
-    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 1 as uint64);
+    Mem.AtomicStoreU64(Gate, Layout.CpuGateExclusive, cast 1 as uint64);
     while Mem.LoadU64(Gate, Layout.CpuGateRunning) <> cast 0 as uint64 do
       Sync.Wait(Lock, cast 0 as uint64);
     end while;
@@ -322,7 +322,7 @@ begin
     const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
     const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
     Sync.Lock(Lock);
-    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
+    Mem.AtomicStoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
     Arrival(Gate, Lock);
     Sync.Notify(Lock, cast 0 as uint64);
     Sync.Unlock(Lock);

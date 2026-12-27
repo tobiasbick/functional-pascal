@@ -68,6 +68,7 @@ begin
   var Block: Ssa.Block := Ssa.Block();
   var Id: int64 := Label.FirstChild;
   while Id >= 0 do
+    const StepId: int64 := Id;
     const Step: Nodes.Node := Tree[Id];
     Id := Step.NextSibling;
     if Step.Tag = Nodes.Kind.KernelRegister then
@@ -90,7 +91,7 @@ begin
         )
       );
     else
-      Operations.Emit(var Work, Step, Input);
+      Operations.Emit(var Work, Step, Input, Context.Expression(StepId).BuiltinName);
     end if;
   end while;
 

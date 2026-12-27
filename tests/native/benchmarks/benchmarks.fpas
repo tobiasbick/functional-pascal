@@ -595,7 +595,7 @@ end procedure;
 procedure ProfilesFpasmAndLineInput();
 begin
   CheckProfiles(
-    ['fpasm', 'casts', 'lines'],
+    ['fpasm', 'casts', 'atomics', 'io-workers', 'lines'],
     [
       'fpasm-portable': '1048448',
       'fpasm-scalar': '1048448',
@@ -606,6 +606,13 @@ begin
       'casts-fpasm': '12288',
       'casts-wide-fpas': '536870912',
       'casts-wide-fpasm': '536870912',
+      'atomic-mailbox': '130816',
+      'atomic-fpas': '130816',
+      'atomic-raw': '130816',
+      'atomic-fpasm': '130816',
+      'atomic-cas-fpas': '130816',
+      'atomic-cas-fpasm': '130816',
+      'io-workers': '256',
       'lines-short': '245760',
       'lines-long': '262016'
     ],

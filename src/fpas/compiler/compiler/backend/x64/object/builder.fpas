@@ -147,7 +147,7 @@ begin
     Owns := Desc.Owns
   );
   case Desc.Kind of
-    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindDistinct:
+    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindAtomic, Program.KindDistinct:
       Item.FirstKey := CollectType(Prog, Desc.First);
     when Program.KindDictionary, Program.KindResult:
       Item.FirstKey := CollectType(Prog, Desc.First);

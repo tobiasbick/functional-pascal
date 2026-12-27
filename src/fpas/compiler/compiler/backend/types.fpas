@@ -40,6 +40,8 @@ public const KindHostResource: uint64 := 9;
 public const KindCallable: uint64 := 10;
 public const KindOpaque: uint64 := 11;
 public const KindCPointer: uint64 := 12;
+// Managed reference to an atomic integer with no public fields.
+public const KindAtomic: uint64 := 13;
 
 // Register roles.
 public const RoleValue: uint64 := 0;
@@ -112,7 +114,7 @@ public function Reference(Prog: Program.Module; Id: uint64): boolean;
 begin
   const Found: uint64 := Kind(Prog, Id);
   return (Storage(Prog, Id) = StringType) or ((Found >= KindArray) and (Found <= KindResult))
-    or (Found = KindCallable) or (Found = KindHostResource);
+    or (Found = KindCallable) or (Found = KindHostResource) or (Found = KindAtomic);
 end function;
 
 // Return the fixed field count of an aggregate layout or its variant Tag.

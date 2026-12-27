@@ -177,8 +177,22 @@ public procedure Before(
 begin
   if (F.Direct.Length() = 0) or (Step.Inputs.Length() = 0)
     or (Step.Kind in [
-    Op.GetField, Op.GetIndex, Op.GetTag, Op.Length, Op.ProvenElementRead,
-    Op.Compare, Op.Share, Op.EnumOrdinal, Op.SpanAddress, Op.SpanLength, Op.SpanKeep
+    Op.GetField,
+    Op.GetIndex,
+    Op.GetTag,
+    Op.Length,
+    Op.ProvenElementRead,
+    Op.Compare,
+    Op.Share,
+    Op.EnumOrdinal,
+    Op.SpanAddress,
+    Op.SpanLength,
+    Op.SpanKeep,
+    Op.AtomicLoad,
+    Op.AtomicStore,
+    Op.AtomicExchange,
+    Op.AtomicCompareExchange,
+    Op.AtomicFetchAdd
   ])
     or Transfers(F, Step)
     or ((Step.Kind = Op.CopyValue) and Direct(F, Step.Destination))

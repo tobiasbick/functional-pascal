@@ -7,11 +7,13 @@ uses Native.Runtime.Host.Synchronization as Sync;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
-// Offset 0 holds the Sync gate, 8 the monotonic ticket, 16 an optional wake callback, 24 the event-waiter claim.
+// Lock at 0, atomic ticket at 8 and wake callback at 16. The low bits identify
+// an event waiter (1) and a possible condition wait (2). Notify advances the
+// generation and observes both registrations in the same operation.
 @Rt.Routine
 function State(): Mem.Address;
 begin
-  return Mem.StaticStorage(32);
+  return Mem.StaticStorage(24);
 end function;
 
 // Initialize the process wakeup channel before starting independent or evented waits.
@@ -33,45 +35,31 @@ begin
   Mem.StoreAddress(State(), cast 16 as uint64, Callback);
 end procedure;
 
-// Claim the sole OS event-loop waiter role. Return false if another thread already holds it.
+// Claim the event wait only if Ticket is current and no other thread holds the role.
+// A stale ticket also bypasses the caller's fallback condition wait.
 @Rt.Routine
-public function TryClaimEventWait(): boolean;
+public function TryClaimEventWait(Ticket: uint64): boolean;
 begin
   const Cell: Mem.Address := State();
-  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
-  if Gate = Mem.NullAddress then
-    if Mem.LoadU64(Cell, cast 24 as uint64) <> cast 0 as uint64 then
-      return false;
+  var Seen: uint64 := Ticket;
+  repeat
+    const Actual: uint64 := Mem.AtomicCompareExchangeU64(Cell, 8, Seen, Seen or 1);
+    if Actual = Seen then
+      return true;
     end if;
 
-    Mem.StoreU64(Cell, cast 24 as uint64, cast 1 as uint64);
-    return true;
-  end if;
+    // A concurrent condition registration alone must not leave I/O without a waiter.
+    Seen := Actual;
+  until (Seen and $fffffffffffffffd) <> Ticket;
 
-  Sync.Lock(Gate);
-  const Claimed: boolean := Mem.LoadU64(Cell, cast 24 as uint64) = cast 0 as uint64;
-  if Claimed then
-    Mem.StoreU64(Cell, cast 24 as uint64, cast 1 as uint64);
-  end if;
-
-  Sync.Unlock(Gate);
-  return Claimed;
+  return false;
 end function;
 
-// Release the OS event-loop waiter role claimed by TryClaimEventWait.
+// Only the successful claimant clears the low bit. Every notification adds four.
 @Rt.Routine
 public procedure ReleaseEventWait();
 begin
-  const Cell: Mem.Address := State();
-  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
-  if Gate = Mem.NullAddress then
-    Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
-    return;
-  end if;
-
-  Sync.Lock(Gate);
-  Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
-  Sync.Unlock(Gate);
+  discard Mem.AtomicFetchAddU64(State(), 8, $ffffffffffffffff);
 end procedure;
 
 // Release the channel after all task and I/O threads have stopped.
@@ -80,7 +68,7 @@ public procedure Close();
 begin
   const Cell: Mem.Address := State();
   Mem.StoreAddress(Cell, cast 16 as uint64, Mem.NullAddress);
-  Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
+  Mem.AtomicStoreU64(Cell, 8, 0);
   const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
   if Gate <> Mem.NullAddress then
     Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);
@@ -92,38 +80,33 @@ end procedure;
 @Rt.Routine
 public function Snapshot(): uint64;
 begin
-  const Cell: Mem.Address := State();
-  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
-  if Gate = Mem.NullAddress then
-    return Mem.LoadU64(Cell, cast 8 as uint64);
-  end if;
-
-  Sync.Lock(Gate);
-  const Ticket: uint64 := Mem.LoadU64(Cell, cast 8 as uint64);
-  Sync.Unlock(Gate);
-  return Ticket;
+  return Mem.AtomicLoadU64(State(), 8) and $fffffffffffffffc;
 end function;
 
-// Wake waiting dispatchers after publishing a state change.
+// Publish the next ticket. A claimant either sees a change or receives a wake packet.
 @Rt.Routine
 public procedure Notify();
 begin
   const Cell: Mem.Address := State();
-  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
-  var Waiting: boolean := false;
-  if Gate <> Mem.NullAddress then
+  const Prior: uint64 := Mem.AtomicFetchAddU64(Cell, 8, 4);
+  if (Prior and 2) <> 0 then
+    const Gate: Mem.Address := Mem.LoadAddress(Cell, 0);
     Sync.Lock(Gate);
-    Waiting := Mem.LoadU64(Cell, cast 24 as uint64) <> cast 0 as uint64;
-    Mem.StoreU64(Cell, cast 8 as uint64, Mem.LoadU64(Cell, cast 8 as uint64) + cast 1 as uint64);
-    Sync.Notify(Gate, cast 0 as uint64);
+    // Only the first notifier clears the bit and wakes the entire group. A timeout
+    // can leave one extra broadcast pending but cannot lose a later registration.
+    if (Mem.AtomicLoadU64(Cell, 8) and 2) <> 0 then
+      discard Mem.AtomicFetchAddU64(Cell, 8, $fffffffffffffffe);
+      Sync.Notify(Gate, 0);
+    end if;
+
     Sync.Unlock(Gate);
-  else
-    Mem.StoreU64(Cell, cast 8 as uint64, Mem.LoadU64(Cell, cast 8 as uint64) + cast 1 as uint64);
   end if;
-  const Callback: Mem.Address := Mem.LoadAddress(Cell, cast 16 as uint64);
-  // A future waiter checks its ticket before sleeping. Do not queue stale wake packets.
-  if Waiting and (Callback <> Mem.NullAddress) then
-    discard Mem.Invoke(Callback, Mem.NullAddress, cast 0 as uint64);
+
+  if (Prior and 1) <> 0 then
+    const Callback: Mem.Address := Mem.LoadAddress(Cell, 16);
+    if Callback <> Mem.NullAddress then
+      discard Mem.Invoke(Callback, Mem.NullAddress, 0);
+    end if;
   end if;
 end procedure;
 
@@ -137,32 +120,36 @@ begin
     return;
   end if;
 
-  if Deadline = cast 0 as uint64 then
-    Sync.Lock(Gate);
-    if Mem.LoadU64(Cell, cast 8 as uint64) = Ticket then
-      Sync.Wait(Gate, cast 0 as uint64);
+  var Slice: uint64 := 0;
+  if Deadline <> 0 then
+    const ClockValue: Mem.Address := Mem.Stack(8);
+    if not Platform.Clock(ClockValue, false) then
+      return;
     end if;
 
-    Sync.Unlock(Gate);
-    return;
+    const Now: uint64 := Mem.LoadU64(ClockValue, 0);
+    if Now >= Deadline then
+      return;
+    end if;
+
+    Slice := Deadline - Now;
+    if Slice > $7fffffff then
+      Slice := $7fffffff;
+    end if;
   end if;
-  const ClockValue: Mem.Address := Mem.Stack(8);
-  if not Platform.Clock(ClockValue, false) then
-    return;
-  end if;
-  const Now: uint64 := Mem.LoadU64(ClockValue, cast 0 as uint64);
-  if Now >= Deadline then
-    return;
-  end if;
-  const Remaining: uint64 := Deadline - Now;
-  const Slice: uint64 := if Remaining > cast $7fffffff as uint64 then
-    cast $7fffffff as uint64
-  else
-    Remaining
-  end if;
+
   Sync.Lock(Gate);
-  if Mem.LoadU64(Cell, cast 8 as uint64) = Ticket then
-    Sync.WaitFor(Gate, cast 0 as uint64, Slice);
+  // Register before the atomic unlock-and-wait. On a changed ticket or a racing
+  // event claim, return to the scheduler to recheck work instead of falling asleep.
+  const Seen: uint64 := Mem.AtomicLoadU64(Cell, 8);
+  if ((Seen and $fffffffffffffffc) = Ticket)
+    and (((Seen and 2) <> 0) or (Mem.AtomicCompareExchangeU64(Cell, 8, Seen, Seen or 2) = Seen))
+  then
+    if Slice = 0 then
+      Sync.Wait(Gate, 0);
+    else
+      Sync.WaitFor(Gate, 0, Slice);
+    end if;
   end if;
 
   Sync.Unlock(Gate);

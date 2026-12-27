@@ -1,0 +1,76 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/atomic-benchmarks.md)
+
+program BenchIoWorkers;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+function Scan(Path: string; Entries: int64; Rounds: int64): result of (int64, Fs.IoError);
+begin
+  var Count: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    const Names: array of string := try Directory.List(Path);
+    if Names.Length() <> Entries then
+      panic('Incomplete worker listing');
+    end if;
+
+    Count := Count + Names.Length();
+  end for;
+
+  return Ok(Count);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Entries: int64 := if Quick then
+    16
+  else
+    256
+  end if;
+  const Rounds: int64 := if Quick then
+    4
+  else
+    96
+  end if;
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'bench-workers-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  for I: int64 := 1 to Entries do
+    discard File.WriteText($"{Path}/entry-{I}", '').Unwrap();
+  end for;
+
+  discard Scan(Path, Entries, 1).Unwrap();
+
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Counts: array of int64 := Tasks.MapBounded(
+    [Path, Path, Path, Path], 4,
+    function(Root: string): result of (int64, Fs.IoError) begin
+      return Scan(Root, Entries, Rounds);
+    end function
+  ).Unwrap();
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  var Total: int64 := 0;
+  for Count: int64 in Counts do
+    Total := Total + Count;
+  end for;
+
+  if Total <> 4 * Rounds * Entries then
+    panic('Incomplete worker batch');
+  end if;
+
+  if '--details' in Args then
+    Console.WriteLn($"wall_ns={Elapsed} entries={Entries} rounds={Rounds} workers=4");
+  end if;
+
+  Console.WriteLn($"checksum={Total}");
+end;
+
+end program;
+

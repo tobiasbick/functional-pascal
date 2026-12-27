@@ -18,6 +18,31 @@ static unsigned word_width(FpasTypeId type)
     return 64;
 }
 
+static void atomic_call(FILE *out, const FpasFunction *fn, FpasInstruction op)
+{
+    const char *name;
+    switch (op.d) {
+    case FPAS_ATOMIC_FENCE: fputs("source_fence();\n", out); return;
+    case FPAS_CPU_PAUSE: fputs("source_pause();\n", out); return;
+    case FPAS_ATOMIC_LOAD: name = "load"; break;
+    case FPAS_ATOMIC_STORE: name = "store"; break;
+    case FPAS_ATOMIC_EXCHANGE: name = "exchange"; break;
+    case FPAS_ATOMIC_COMPARE_EXCHANGE: name = "cas"; break;
+    default: name = "add"; break;
+    }
+    FpasTypeId type = fn->register_types[op.a == FPAS_NONE ? op.b + 2 : op.a];
+    unsigned width = word_width(type);
+    if (op.a != FPAS_NONE)
+        fprintf(out, "r%u = source_normalize((uint64_t)", op.a);
+    fprintf(out, "source_%s%u(source_atomic_address(r%u, r%u, %u)", name, width, op.b, op.b + 1, width / 8);
+    for (unsigned i = 2; i < op.c; ++i)
+        fprintf(out, ", (uint%u_t)r%u", width, op.b + i);
+    fputc(')', out);
+    if (op.a != FPAS_NONE)
+        fprintf(out, ", %u, %u)", width, signed_word(type));
+    fputs(";\n", out);
+}
+
 static void call_target(const Source *source, uint32_t index, const FpasSignature *sig)
 {
     uint32_t entry = fpas_function_entry(source->program->functions[index].flags);
@@ -74,6 +99,7 @@ bool fpn_source_instruction(const Source *source, const FpasFunction *fn, FpasIn
     uint32_t a = op.a, b = op.b, c = op.c, d = op.d;
     fputs("    ", out);
     switch (op.opcode) {
+    case FPAS_OP_ATOMIC: atomic_call(out, fn, op); break;
     case FPAS_OP_LOAD_CONST: {
         FpasTypeId type = fn->register_types[a];
         unsigned width = word_width(type);

@@ -189,7 +189,7 @@ begin
     end if;
   end for;
 
-  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.FeatureTest) then
+  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.CpuPause) then
     if not Kernels.Accepts(Graph, Step) then
       return 'invalid typed kernel operation';
     end if;

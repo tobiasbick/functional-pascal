@@ -84,7 +84,8 @@ public type Symbol = record
   public IsMutable: boolean := false;
   public IsOwned: boolean := false;
   public IsBorrowed: boolean := false;
-  public HasCallable: boolean := false;
+  // True if a callable or an atomic cell prevents structural comparison.
+  public BlocksEquality: boolean := false;
   public HasPayload: boolean := false;
   // Record membership, formal parameters, and declaration type parameters.
   public Members: dict of string to int64 := NoMembers;

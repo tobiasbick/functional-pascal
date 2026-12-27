@@ -7,6 +7,8 @@ The tables give the median and median absolute deviation (MAD).
 Paired measurements alternate the order of the executables. The runner checks each result and profiles allocations separately.
 See [bounds checks and loop placement](fpasm-ranges.md) for the comparison with the CPU variants as the baseline.
 
+See [atomic benchmarks](atomic-benchmarks.md) for shared counters, scheduler notifications, I/O workers and audio admission.
+
 ## Reproduce the comparisons
 
 Build the [benchmark runner](../cli/benchmarks.md) and the [search project](../../../../benchmarks/fpasm/search.fpasproj) from the repository root.

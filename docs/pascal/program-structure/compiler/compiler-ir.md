@@ -117,6 +117,7 @@ operations. `address` is not a source-language primitive name.
 | `Allocate(Bytes: uint64): Address` | Return an uninitialized block of `Bytes`, aligned to at least eight bytes. Return `NullAddress` when `Bytes` is zero or allocation fails |
 | `Free(Base: Address)` | Release one block from `Allocate`. `Free` of `NullAddress` does nothing |
 | `Stack(Bytes: uint64): Address` | Reserve [untraced stack storage](#runtime-stack-storage) in a runtime routine |
+| [Atomic operations](atomics.md#raw-memory) | Use aligned 32-bit or 64-bit cells for shared integer access. Use `AtomicFence` for a sequentially consistent fence and `CpuPause` for a spin hint |
 | `LoadU64(Base: Address; Offset: uint64): uint64` | Read eight bytes at `Base + Offset` in native byte order |
 | `StoreU64(Base: Address; Offset: uint64; Value: uint64)` | Write `Value` as eight bytes at `Base + Offset` in native byte order |
 | `LoadU8(Base: Address; Offset: uint64): uint8` | Read one byte at `Base + Offset` |

@@ -172,10 +172,14 @@ begin
         Maps.Set(var Work.Seen, Physical, Id);
       end if;
 
-      if (Heading.UsesItems.Length() > 0) and Names.IsKernel(Path) then
+      if Names.IsKernel(Path) and ((Heading.UsesItems.Length() > 1)
+        or ((Heading.UsesItems.Length() = 1) and (Heading.UsesItems[
+        0
+      ].UnitName <> 'Std.Execution.Atomics')))
+      then
         Model.Problem(
           var Item, Heading.UsesItems[0].Range, Codes.KernelSignature,
-          'An FPASM unit cannot import other units.'
+          'An FPASM unit can import only Std.Execution.Atomics for its cell types.'
         );
         ArrayList.Set(var Work.Units, Id, Item);
         return Id;

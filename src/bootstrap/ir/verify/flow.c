@@ -110,6 +110,7 @@ static size_t window_size(const FpasProgram *program, FpasInstruction instructio
     case FPAS_OP_CALL_C:
     case FPAS_OP_MAKE_CLOSURE:
     case FPAS_OP_MAKE_VARIANT: return instruction.d;
+    case FPAS_OP_ATOMIC:
     case FPAS_OP_MAKE_AGGREGATE: return instruction.c;
     case FPAS_OP_RUN_GRAPH: {
         const FpasGraph *graph = &program->graphs[instruction.a];

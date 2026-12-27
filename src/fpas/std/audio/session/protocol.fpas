@@ -7,7 +7,9 @@ uses Std.Audio.Mixer.Pool as Pool;
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Metrics as Metrics;
+uses Std.Audio.Session.Reservations as Reservations;
 uses Std.Audio.Sources as Sources;
+uses Std.Execution.Atomics as Atomics;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Threads as Threads;
 
@@ -78,7 +80,7 @@ public type Request = enum
   Pull(Frames: int64);
 end enum;
 
-// Session queues shared by the owner, the output thread and active decoders.
+// Session queues and counters shared by the owner, the output thread and active decoders.
 public type Channels = record
   // Mixer and queue bounds fixed at startup.
   public Settings: Model.Options;
@@ -87,7 +89,7 @@ public type Channels = record
   // The worker publishes its voice identity after opening the output.
   public Ready: Boxes.Mailbox of result of (Startup, Pcm.AudioError);
   // One reservation for each open or retiring file.
-  public Streams: Boxes.Mailbox of boolean;
+  public Streams: Atomics.I64;
   // The owner joins retired decoder threads before reusing their reservations.
   public Retired: Boxes.Mailbox of Decoder;
   // Commands, one device request and one outstanding reply per decoder.
@@ -97,13 +99,13 @@ public type Channels = record
   // Freed slot indices returned by the worker before their terminal events.
   public Released: Boxes.Mailbox of int64;
   // One entry per accepted play until its terminal report is collected.
-  public Reports: Boxes.Mailbox of boolean;
+  public Reports: Atomics.I64;
   // One entry per pending command or unread rejection.
-  public Pending: Boxes.Mailbox of boolean;
+  public Pending: Atomics.I64;
   // Two events per play, one rejection per command and one output failure.
   public Events: Boxes.Mailbox of Event;
-  // Closing this empty mailbox stops admission independently of queue capacity.
-  public Stop: Boxes.Mailbox of boolean;
+  // The owner sets this flag before closing the inbox and waking the worker.
+  public Stop: Atomics.U32;
 
   // Return empty channels sized for Settings and attach the native wake resources in Notices.
   public static function Create(Settings: Model.Options; Notices: Signals.Pair): Channels;
@@ -118,22 +120,22 @@ public type Channels = record
     return Channels(
       Settings := Settings, Signals := Notices,
       Ready := Boxes.Open(1),
-      Streams := Boxes.Open(StreamSlots),
+      Streams := Atomics.NewI64(0),
       Retired := Boxes.Open(StreamSlots),
       Inbox := Boxes.Open(Settings.MaxCommands + 1 + Settings.MaxStreams),
       Output := Boxes.Open(1),
       Released := Boxes.Open(Settings.MaxVoices),
-      Reports := Boxes.Open(Settings.MaxReports),
-      Pending := Boxes.Open(Settings.MaxCommands),
+      Reports := Atomics.NewI64(0),
+      Pending := Atomics.NewI64(0),
       Events := Boxes.Open(2 * Settings.MaxReports + Settings.MaxCommands + 1),
-      Stop := Boxes.Open(1)
+      Stop := Atomics.NewU32(0)
     );
   end function;
 
   // Return whether the owner has stopped admission on Self.
   public function Closed(Self: Channels): boolean;
   begin
-    return Boxes.Receive(Self.Stop, 0) is Boxes.Delivery.Closed;
+    return Atomics.LoadU32(Self.Stop) <> 0;
   end function;
 end record;
 
@@ -145,36 +147,28 @@ begin
   end if;
 end procedure;
 
-// Return one occupied position to the bounded counter Box.
-public procedure Free(Box: Boxes.Mailbox of boolean);
-begin
-  if not (Boxes.Receive(Box, 0) is Boxes.Delivery.Received(_)) then
-    panic('Missing audio reservation');
-  end if;
-end procedure;
-
 // Queue Item on the open Link. Return immediately with the admission result.
 public function Submit(Link: Channels; Item: Request): result of (boolean, Pcm.AudioError);
 ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
 begin
-  case Boxes.Offer(Link.Pending, true) of
-    when Boxes.Admission.Accepted:
-      // A device failure can close the inbox between reservation and submission.
-      case Boxes.Offer(Link.Inbox, Item) of
-        when Boxes.Admission.Accepted:
-          Signals.Wake(Link.Signals);
-        when Boxes.Admission.Full:
-          panic('Missing reserved command position');
-        when Boxes.Admission.Closed:
-          Free(Link.Pending);
-          return Error(Pcm.AudioError.DeviceLost);
-      end case;
+  if not Reservations.Take(Link.Pending, Link.Settings.MaxCommands) then
+    return Error(Pcm.AudioError.Full);
+  end if;
 
+  // A device failure can close the inbox between reservation and submission.
+  case Boxes.Offer(Link.Inbox, Item) of
+    when Boxes.Admission.Accepted:
+      Signals.Wake(Link.Signals);
       return Ok(true);
     when Boxes.Admission.Full:
-      return Error(Pcm.AudioError.Full);
+      panic('Missing reserved command position');
     when Boxes.Admission.Closed:
-      return Error(Pcm.AudioError.Closed);
+      Reservations.Free(Link.Pending);
+      return if Link.Closed() then
+        Error(Pcm.AudioError.Closed)
+      else
+        Error(Pcm.AudioError.DeviceLost)
+      end if;
   end case;
 end function;
 
@@ -185,9 +179,9 @@ begin
     when Boxes.Delivery.Received(const Item: Event):
       case Item of
         when Event.Ended(_), Event.Failed(_, _, _):
-          Free(Link.Reports);
+          Reservations.Free(Link.Reports);
         when Event.Rejected(_, _, _, _):
-          Free(Link.Pending);
+          Reservations.Free(Link.Pending);
         when Event.Started(_, _), Event.OutputFailed(_, _):
           null;
       end case;

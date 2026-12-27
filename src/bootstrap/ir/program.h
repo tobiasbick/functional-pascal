@@ -121,8 +121,20 @@ typedef enum {
     FPAS_OP_STRING_HASH = 126,
     FPAS_OP_STRING_FROM_UTF8 = 127,
     FPAS_OP_APPEND_ITEM = 130,
-    FPAS_OP_MAX = FPAS_OP_APPEND_ITEM
+    FPAS_OP_ATOMIC = 149,
+    FPAS_OP_MAX = FPAS_OP_ATOMIC
 } FpasOperation;
+
+/* ATOMIC operand d uses the ordered operations from Compiler.Ssa.Opcodes. */
+typedef enum {
+    FPAS_ATOMIC_LOAD = 149,             /* Acquire. */
+    FPAS_ATOMIC_STORE = 150,            /* Release. */
+    FPAS_ATOMIC_EXCHANGE = 151,         /* Acquire-release. */
+    FPAS_ATOMIC_COMPARE_EXCHANGE = 152, /* Strong, acquire-release or acquire on failure. */
+    FPAS_ATOMIC_FETCH_ADD = 153,        /* Acquire-release, wrapping. */
+    FPAS_ATOMIC_FENCE = 154,            /* Sequentially consistent. */
+    FPAS_CPU_PAUSE = 155                /* Spin hint only. */
+} FpasAtomic;
 
 /* Primitive compiler IR type IDs, preceding the descriptor table. */
 typedef enum {

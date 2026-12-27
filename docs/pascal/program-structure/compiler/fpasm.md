@@ -18,7 +18,8 @@ For CPU selection at run time, declare [variants](#cpu-variants) in one FPASM un
 The file starts with a unit heading and ends with `end unit;`.
 Declare at least one function or procedure. Omit `public` for a helper that only this unit can call.
 Use `//` comments and the usual FPAS signatures. The [grammar](../../../specs/grammar.ebnf) has separate start rules for the two file types.
-Keep imports, globals, user types, generic parameters, contracts and external declarations in the FPAS caller.
+A unit can import `Std.Execution.Atomics` once for its [cell types](#atomic-cells).
+Keep other imports, globals, user types, generic parameters, contracts and external declarations in the FPAS caller.
 
 | Type | Parameter | Function result | Register or block parameter |
 | --- | --- | --- | --- |
@@ -27,6 +28,7 @@ Keep imports, globals, user types, generic parameters, contracts and external de
 | `uint8`, `uint16`, `uint32`, `uint64` | Value | Yes | Yes |
 | `float32`, `float64` | Value | Yes | Yes |
 | `array of T` for a scalar above | Read-only or `var` span | No | No |
+| `A.I32`, `A.U32`, `A.I64`, `A.U64` | Shared cell reference | No | No |
 | `v16u8` | No | No | Yes |
 | `v32u8` | No | No | Only in a body that requires `avx2` |
 
@@ -65,7 +67,7 @@ Compare the same inputs in all modes. See [the search kernel](../../../../src/fp
 
 Write `begin` and start with `block entry:`. The entry block has no parameters.
 Give each subsequent block a unique name. Every block must be reachable.
-Write one label or instruction per line. End only the routine heading, `end function`, `end procedure` and unit delimiters with semicolons.
+Write one label or instruction per line. End only the import, routine heading, `end function`, `end procedure` and unit delimiters with semicolons.
 
 Define a register with its type, as in `%next: uint64 := u64.add %i, 1`.
 A register name starts with `%`. A routine parameter has no prefix.
@@ -87,7 +89,7 @@ End each block with one of these instructions.
 Call a routine in the same unit with `call Fill(var Data, %byte)`.
 For a function, bind its result with `%x: uint32 := call Count(%mask)`.
 Keep the parentheses for a call without arguments.
-Calls preserve the declared span access and propagate writes to the caller's effect checks.
+Calls preserve the declared span access and propagate writes and atomic effects to the caller.
 An FPASM routine cannot call an ordinary FPAS routine, allocate a managed value or retain a reference.
 
 ## Operations
@@ -159,6 +161,30 @@ The conversion preserves signed zero and permits subnormal results.
 It rejects a nonfinite input, overflow to infinity and a nonzero value that rounds to zero.
 An invalid conversion raises `FP5101` even if the program never uses the result.
 For example, `u8.cast_i32 -1` fails. The bit operation `u8.trunc_i32 -1` gives 255.
+
+### Atomic cells
+
+Declare `uses Std.Execution.Atomics as A;` after the unit heading.
+Create the [shared cell](../../std/execution/atomics.md) in FPAS and pass the reference by value.
+For example, `Counter: A.I32` accepts a signed 32-bit cell.
+The type determines every integer input and result of the access. Omit type arguments.
+The first operand must name a matching cell parameter. A helper can take the same reference.
+A cell cannot cross a block edge as a register, become a span or supply a kernel result.
+
+| Instruction for `Counter: A.I32` | Result and order |
+| --- | --- |
+| `%x: int32 := atomic.load Counter` | Acquire the current value. |
+| `atomic.store Counter, %x` | Release the new value. |
+| `%old: int32 := atomic.exchange Counter, %x` | Replace the value with `%x`. Return the old value with acquire-release ordering. |
+| `%old: int32 := atomic.fetch_add Counter, -1` | Add modulo the payload width. Return the old value with acquire-release ordering. |
+| `%old: int32 := atomic.compare_exchange Counter, %expected, %desired` | Return the old value. Write `%desired` exactly on equality with `%expected`. Success has acquire-release ordering. Failure has acquire ordering. |
+| `atomic.fence` | Issue a sequentially consistent fence. |
+| `cpu.pause` | Give the CPU a spin hint. No synchronization or scheduler yield. |
+
+Each operation is impure, even if its result is unused.
+Effects propagate through helpers and CPU variants. A contract or parallel initializer cannot call the routine.
+Use the [ticket example](../../agents/fpasm.md#share-an-integer-between-workers) or inspect the [lowering and raw memory rules](atomics.md).
+See [measurements](atomic-benchmarks.md) to compare a kernel with the direct FPAS operations.
 
 ### Checked spans
 
@@ -274,7 +300,7 @@ For a routine with variants, `fpas doc` and [source queries](../cli/source-queri
 | `FP3201` | Unit declarations, signatures, feature lists, variant headings and local call targets |
 | `FP3202` | Entry, reachability, terminators, branch targets and register definitions |
 | `FP3203` | Mnemonics, required features, operand types, literal ranges and argument counts |
-| `FP3204` | Span access, element types and write permission |
+| `FP3204` | Span access, element types, write permission and atomic cell operands |
 
 The self-hosted compiler checks and emits FPASM.
 Keep the C [bootstrap](../build/bootstrap.md) dependency tree in FPAS.

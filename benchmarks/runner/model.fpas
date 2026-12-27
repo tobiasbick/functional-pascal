@@ -23,6 +23,7 @@ public const Groups: array of string := [
   'search',
   'fpasm',
   'casts',
+  'atomics',
   'returns',
   'membership',
   'arrays',
@@ -41,6 +42,7 @@ public const Groups: array of string := [
   'net',
   'game',
   'io',
+  'io-workers',
   'lines',
   'gui'
 ];
@@ -48,7 +50,7 @@ public const Groups: array of string := [
 // Return the category (`compiler`, `runtime`, or `std`) owning benchmark group `Name`.
 public function CategoryOf(Name: string): string;
 begin
-  if Name in ['self-build', 'fpasm', 'casts'] then
+  if Name in ['self-build', 'fpasm', 'casts', 'atomics'] then
     return 'compiler';
   elsif Name in [
     'arrays', 'dictionary', 'dict-remove', 'heap', 'lifetimes',
@@ -70,8 +72,8 @@ begin
     return 'benchmarks/std/io/lines.fpasproj';
   elsif Name = 'fpasm' then
     return 'benchmarks/fpasm/search.fpasproj';
-  elsif Name = 'casts' then
-    return 'benchmarks/fpasm/casts.fpasproj';
+  elsif Name in ['casts', 'atomics'] then
+    return 'benchmarks/fpasm/' + Name + '.fpasproj';
   elsif Name = 'collections' then
     return 'benchmarks/std/collections/collections.fpasproj';
   elsif Name = 'gzip' then
@@ -100,6 +102,8 @@ begin
     return 'benchmarks/std/game/game.fpasproj';
   elsif Name = 'io' then
     return 'benchmarks/std/io/io.fpasproj';
+  elsif Name = 'io-workers' then
+    return 'benchmarks/std/io/workers.fpasproj';
   elsif Name = 'gui' then
     return 'benchmarks/std/ui/gui/gui.fpasproj';
   elsif Name = 'tui' then
@@ -337,6 +341,11 @@ begin
     return ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2', 'fpasm-single', 'fpasm-pair'];
   elsif Name = 'casts' then
     return ['casts-fpas', 'casts-fpasm', 'casts-wide-fpas', 'casts-wide-fpasm'];
+  elsif Name = 'atomics' then
+    return [
+      'atomic-mailbox', 'atomic-fpas', 'atomic-raw', 'atomic-fpasm',
+      'atomic-cas-fpas', 'atomic-cas-fpasm'
+    ];
   elsif Name = 'search' then
     return [
       'byte-search',

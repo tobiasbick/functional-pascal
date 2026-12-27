@@ -65,7 +65,7 @@ end record;
 public type ManifestType = record
   // Canonical type key identifying this descriptor across builds.
   public Key: string := '';
-  // Descriptor kind (Program.KindArray..Program.KindCPointer).
+  // Descriptor kind (Program.KindArray..Program.KindAtomic).
   public Kind: uint64 := 0;
   // Declared type name, or empty when unnamed.
   public Name: string := '';
@@ -302,6 +302,8 @@ begin
     Result := 'r(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ',' + TypeKeyInner(
       Prog, Desc.Second, var Seen, var Cache
     ) + ')';
+  elsif Desc.Kind = Program.KindAtomic then
+    Result := 't(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
   elsif Desc.Kind = Program.KindCPointer then
     Result := 'k(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
   elsif Desc.Kind = Program.KindCallable then
@@ -601,7 +603,7 @@ begin
     end if;
 
     case Item.Kind of
-      when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindDistinct:
+      when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindAtomic, Program.KindDistinct:
         Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.FirstKey));
       when Program.KindDictionary, Program.KindResult:
         Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.FirstKey));
@@ -803,7 +805,7 @@ begin
   const KindRaw: int64 := Stream.ReadNumber(var Input);
   const Flags: int64 := Stream.ReadNumber(var Input);
   if not Input.Valid or (Key = '') or (KindRaw < cast Program.KindArray as int64)
-    or (KindRaw > cast Program.KindCPointer as int64) or (Flags < 0) or (Flags > 31)
+    or (KindRaw > cast Program.KindAtomic as int64) or (Flags < 0) or (Flags > 31)
   then
     return Error('Unit object manifest type entry is invalid.');
   end if;
@@ -819,7 +821,7 @@ begin
   end if;
 
   case Kind of
-    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindDistinct:
+    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindAtomic, Program.KindDistinct:
       Item.FirstKey := ReadManifestSpanText(Data, Spans, var Input);
     when Program.KindDictionary, Program.KindResult:
       Item.FirstKey := ReadManifestSpanText(Data, Spans, var Input);

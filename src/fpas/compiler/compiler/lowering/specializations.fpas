@@ -159,7 +159,7 @@ begin
     Template.Declaration,
     Instance,
     TemplateSymbol.IsOwned,
-    TemplateSymbol.HasCallable,
+    TemplateSymbol.BlocksEquality,
     true
   );
 

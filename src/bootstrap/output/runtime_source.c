@@ -228,7 +228,8 @@ static bool emit_source(const Source *source, const SourceRoutine *routines, con
 {
     const FpasProgram *program = source->program;
     FILE *out = source->stream;
-    fputs("#include \"runtime/bindings.h\"\n#include \"runtime/runtime.h\"\n#include \"runtime/source_ops.h\"\n\n", out);
+    fputs("#include \"runtime/bindings.h\"\n#include \"runtime/runtime.h\"\n"
+          "#include \"runtime/source_ops.h\"\n#include \"runtime/source_atomics.h\"\n\n", out);
     fputs("#include \"runtime/layout.h\"\n\n"
           "static uint64_t fpn_execution_cells[FPN_TASK_STATE_SIZE / FPN_WORD_SIZE];\n\n", out);
     if (!declare_externals(source))

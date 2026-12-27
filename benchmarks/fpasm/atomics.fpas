@@ -1,0 +1,255 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/atomic-benchmarks.md)
+
+program BenchAtomics;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as Cells;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Atomics.Kernel as Kernel;
+uses Runtime.Memory as Mem;
+uses Timing as Timing;
+
+type Fault = error
+  Timeout;
+end error;
+
+type Job = Threads.Handle of (uint64, Fault);
+
+type Sample = record
+  // Sum of the ticket numbers issued by all workers.
+  public Sum: uint64;
+  // Elapsed nanoseconds from release to the last join.
+  public Elapsed: uint64;
+end record;
+
+function Receive(Queue: Boxes.Mailbox of uint64): uint64;
+begin
+  case Boxes.Receive(Queue, 10000) of
+    when Boxes.Delivery.Received(const Ticket: uint64):
+      return Ticket;
+    when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+      panic('Missing counter token');
+  end case;
+end function;
+
+procedure Send(Queue: Boxes.Mailbox of uint64; Value: uint64);
+begin
+  if Boxes.Offer(Queue, Value) <> Boxes.Admission.Accepted then
+    panic('Unexpected duplicate token');
+  end if;
+end procedure;
+
+function Mailbox(Queue: Boxes.Mailbox of uint64; Count: uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for I: uint64 := 1 to Count do
+    const Old: uint64 := Receive(Queue);
+    Send(Queue, Old + 1);
+    Total := Total + Old;
+  end for;
+
+  return Total;
+end function;
+
+function Fetch(Cell: Cells.U64; Count: uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for I: uint64 := 1 to Count do
+    Total := Total + Cells.FetchAddU64(Cell, 1);
+  end for;
+
+  return Total;
+end function;
+
+function Compare(Cell: Cells.U64; Count: uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for I: uint64 := 1 to Count do
+    var Expected: uint64 := Cells.LoadU64(Cell);
+    while true do
+      const Old: uint64 := Cells.CompareExchangeU64(Cell, Expected, Expected + 1);
+      if Old = Expected then
+        Total := Total + Old;
+        break;
+      end if;
+
+      Cells.Pause();
+      Expected := Old;
+    end while;
+  end for;
+
+  return Total;
+end function;
+
+function Raw(Base: Mem.Address; Count: uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for I: uint64 := 1 to Count do
+    Total := Total + Mem.AtomicFetchAddU64(Base, 0, 1);
+  end for;
+
+  return Total;
+end function;
+
+function Measure(
+  Work: escaping function(Count: uint64): uint64;
+  Workers: int64;
+  Count: uint64
+): Sample;
+begin
+  if Workers = 1 then
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Sum: uint64 := Work(Count);
+    return Sample(Sum := Sum, Elapsed := Time.MonotonicNanoseconds().Unwrap() - Start);
+  end if;
+
+  return Threads.Run(
+    function(Within: Threads.Scope): result of (Sample, Fault) begin
+      const Ready: Boxes.Mailbox of uint64 := Boxes.Open(Workers);
+      const Start: Boxes.Mailbox of uint64 := Boxes.Open(Workers);
+      var Jobs: array of Job := [];
+      for I: int64 := 1 to Workers do
+        const Handle: Job := Threads.Start(
+          Within,
+          function(): result of (uint64, Fault) begin
+            Send(Ready, 1);
+            if Boxes.Receive(Start, 10000) <> Boxes.Delivery.Received(cast 1 as uint64) then
+              return Error(Fault.Timeout);
+            end if;
+
+            return Ok(Work(Count div cast Workers as uint64));
+          end function,
+          Threads.Options()
+        );
+        Jobs := Jobs + [Handle];
+      end for;
+
+      for I: int64 := 1 to Workers do
+        discard Receive(Ready);
+      end for;
+
+      const BeginTime: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      for I: int64 := 1 to Workers do
+        Send(Start, 1);
+      end for;
+      var Sum: uint64 := 0;
+      for Handle: Job in Jobs do
+        const Part: uint64 := try Threads.Join(Handle).Unwrap();
+        Sum := Sum + Part;
+      end for;
+
+      return Ok(Sample(Sum := Sum, Elapsed := Time.MonotonicNanoseconds().Unwrap() - BeginTime));
+    end function,
+    Workers
+  ).Unwrap();
+end function;
+
+function Run(Name: string; Workers: int64; Count: uint64): Sample;
+begin
+  const Queue: Boxes.Mailbox of uint64 := Boxes.Open(1);
+  Send(Queue, 0);
+  const Cell: Cells.U64 := Cells.NewU64(0);
+  const Base: Mem.Address := Mem.Allocate(8);
+  if Base = Mem.NullAddress then
+    panic('Cannot allocate a counter');
+  end if;
+
+  Mem.AtomicStoreU64(Base, 0, 0);
+
+  const Result: Sample := Measure(
+    function(N: uint64): uint64 begin
+      case Name of
+        when 'atomic-mailbox':
+          return Mailbox(Queue, N);
+        when 'atomic-raw':
+          return Raw(Base, N);
+        when 'atomic-fpas':
+          return Fetch(Cell, N);
+        when 'atomic-fpasm':
+          return Kernel.Fetch(Cell, N);
+        when 'atomic-cas-fpas':
+          return Compare(Cell, N);
+        when 'atomic-cas-fpasm':
+          return Kernel.Compare(Cell, N);
+        else
+          panic('Unknown counter');
+      end case;
+    end function,
+    Workers, Count
+  );
+  const Final: uint64 := case Name of
+    when 'atomic-mailbox': Receive(Queue);
+    when 'atomic-raw': Mem.AtomicLoadU64(Base, 0);
+    else Cells.LoadU64(Cell);
+  end case;
+  Mem.Free(Base);
+  if (Final <> Count) or (Result.Sum <> Count * (Count - 1) div 2) then
+    panic('Incorrect ticket count or sum');
+  end if;
+
+  return Result;
+end function;
+
+procedure Pair(Baseline: string; Current: string; Workers: int64; Count: uint64);
+begin
+  Timing.Compare(
+    $"{Baseline}/{Current} workers={Workers} tickets={Count}",
+    function(Index: int64): uint64 begin
+      return Run(
+        if Index = 0 then
+          Baseline
+        else
+          Current
+        end if, Workers, Count
+      ).Elapsed;
+    end function
+  );
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  if '--measure' in Args then
+    for Workers: int64 in [1, 4] do
+      const Count: uint64 := if Quick then
+        512
+      else
+        524288
+      end if;
+      Pair(
+        'atomic-mailbox', 'atomic-fpasm', Workers, if Quick then
+          512
+        else
+          4096
+        end if
+      );
+      Pair('atomic-fpas', 'atomic-fpasm', Workers, Count);
+      Pair('atomic-raw', 'atomic-fpasm', Workers, Count);
+      Pair('atomic-cas-fpas', 'atomic-cas-fpasm', Workers, Count);
+    end for;
+  else
+    const Count: uint64 := if Quick then
+      512
+    else
+      16384
+    end if;
+    if Args.Length() = 0 then
+      panic('Select a counter or --measure');
+    end if;
+    const Result: Sample := Run(
+      Args[0], if '--shared' in Args then
+        4
+      else
+        1
+      end if, Count
+    );
+    Console.WriteLn($"checksum={Result.Sum}");
+  end if;
+end;
+
+end program;
+

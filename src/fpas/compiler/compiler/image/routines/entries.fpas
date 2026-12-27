@@ -86,7 +86,7 @@ end function;
 public function OpAllowed(Op: int64; ResultType: int64): boolean;
 begin
   case Op of
-    when ImageWire.OpLoadConst, ImageWire.OpCopy, ImageWire.OpJump, ImageWire.OpBranch, ImageWire.OpReturn, ImageWire.OpReturnVoid, ImageWire.OpBoolNot, ImageWire.OpCompare, ImageWire.OpConvert, ImageWire.OpAlloc, ImageWire.OpFree, ImageWire.OpLoadU64, ImageWire.OpStoreU64, ImageWire.OpLoadU8, ImageWire.OpStoreU8, ImageWire.OpLoadAddress, ImageWire.OpStoreAddress, ImageWire.OpZeroMemory, ImageWire.OpCopyMemory, ImageWire.OpRuntimeService, ImageWire.OpRawAbort, ImageWire.OpCallC, ImageWire.OpStaticText, ImageWire.OpRuntimeCallback, ImageWire.OpSse32, ImageWire.OpInvokeNative, ImageWire.OpRuntimeStack, ImageWire.OpRuntimeImage:
+    when ImageWire.OpLoadConst, ImageWire.OpCopy, ImageWire.OpJump, ImageWire.OpBranch, ImageWire.OpReturn, ImageWire.OpReturnVoid, ImageWire.OpBoolNot, ImageWire.OpCompare, ImageWire.OpConvert, ImageWire.OpAlloc, ImageWire.OpFree, ImageWire.OpLoadU64, ImageWire.OpStoreU64, ImageWire.OpLoadU8, ImageWire.OpStoreU8, ImageWire.OpLoadAddress, ImageWire.OpStoreAddress, ImageWire.OpZeroMemory, ImageWire.OpCopyMemory, ImageWire.OpRuntimeService, ImageWire.OpRawAbort, ImageWire.OpCallC, ImageWire.OpStaticText, ImageWire.OpRuntimeCallback, ImageWire.OpSse32, ImageWire.OpInvokeNative, ImageWire.OpRuntimeStack, ImageWire.OpRuntimeImage, ImageWire.OpAtomic:
       return true;
     when ImageWire.OpAdd, ImageWire.OpSub, ImageWire.OpMul, ImageWire.OpNeg, ImageWire.OpIdiv, ImageWire.OpMod, ImageWire.OpBitAnd, ImageWire.OpBitOr, ImageWire.OpBitXor, ImageWire.OpBitNot, ImageWire.OpShl, ImageWire.OpShr:
       return RuntimeInteger(ResultType);

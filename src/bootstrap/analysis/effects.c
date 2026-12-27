@@ -160,6 +160,12 @@ static void visit_code(Effects *e, ContractUse use)
         case FPAS_OP_GLOBAL_SET:
             visit_global(e, op.a);
             break;
+        case FPAS_OP_ATOMIC:
+            if (e->context == GENERATOR)
+                fail(e->c, e->pos, "array.GenerateParallel Item cannot call raw runtime operations");
+            if (e->context == CONTRACT)
+                fail(e->c, e->pos, "Host I/O is not allowed in a contract clause");
+            break;
         case FPAS_OP_CALL_C:
             if (e->context == GENERATOR && worker_math_import(e->c, e->c->c_imports.data[op.b]))
                 break;

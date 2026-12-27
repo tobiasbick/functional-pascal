@@ -43,6 +43,8 @@ public const UnitDnsNative: int64 := 17;
 public const UnitTlsNative: int64 := 18;
 // Restricted C memory intrinsics used by Std.Interop.C.
 public const UnitInteropNative: int64 := 19;
+// Shared integer references and ordered operations.
+public const UnitAtomics: int64 := 20;
 
 // Unit name, project, and aliases saved before entering another compilation context.
 public type UnitContext = record

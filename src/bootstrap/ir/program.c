@@ -90,6 +90,7 @@ const FpasOperationInfo *fpas_operation_info(uint16_t opcode)
         [FPAS_OP_INVOKE_NATIVE] = {"INVOKE_NATIVE", {"destination", "code", "arguments", "closure"}, 4, 15},
         [FPAS_OP_RUNTIME_STACK] = {"RUNTIME_STACK", {"destination", "bytes"}, 2, 1},
         [FPAS_OP_RUNTIME_IMAGE] = {"RUNTIME_IMAGE", {"destination", "kind", "bytes"}, 3, 1},
+        [FPAS_OP_ATOMIC] = {"ATOMIC", {"destination", "argumentBase", "count", "operation"}, 4, 0},
         [FPAS_OP_BYTES_SLICE] = {"BYTES_SLICE", {"destination", "bytes", "offset", "count"}, 4, 15},
         [FPAS_OP_GENERATE_PARALLEL] = {"GENERATE_PARALLEL", {"destination", "item", "count"}, 3, 7},
         [FPAS_OP_BIT_AND] = {"BIT_AND", {"destination", "left", "right"}, 3, 7},
@@ -150,6 +151,7 @@ FpasRegisterAccess fpas_register_access(FpasInstruction instruction)
         access.read_mask = 3;
         break;
     case FPAS_OP_MAKE_AGGREGATE:
+    case FPAS_OP_ATOMIC:
         access.first = instruction.b;
         access.count = instruction.c;
         access.write = instruction.a;

@@ -33,6 +33,7 @@
     "Compiler.Source.Target.Features",
     "Compiler.Source.Target.Layout",
     "Compiler.Source.Text",
+    "Compiler.Source.Units.Atomics",
     "Compiler.Source.Units.Builtins",
     "Compiler.Source.Units.Names",
     "Compiler.Source.Wire",

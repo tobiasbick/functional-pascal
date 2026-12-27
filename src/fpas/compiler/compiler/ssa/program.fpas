@@ -25,6 +25,8 @@ public const KindHostResource: uint64 := 9;
 public const KindCallable: uint64 := 10;
 public const KindOpaque: uint64 := 11;
 public const KindCPointer: uint64 := 12;
+// Strong reference to a nonmoving, single-word cell. First identifies the payload type.
+public const KindAtomic: uint64 := 13;
 
 // Classes of an eightbyte in a C aggregate passed in registers.
 public type CEightbyte = enum
@@ -63,7 +65,7 @@ end record;
 
 // In-memory descriptor for a non-primitive type (ID >= FirstDescriptor).
 public type TypeDesc = record
-  // Structural or nominal descriptor kind (KindArray..KindCPointer).
+  // Structural or nominal descriptor kind (KindArray..KindAtomic).
   public Kind: uint64 := 0;
   // String table index of the declared type name, or zero when unnamed.
   public Name: uint64 := 0;

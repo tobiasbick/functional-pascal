@@ -11,6 +11,7 @@ See the [agent reference](README.md) for other tasks.
 | A runtime-sized array of independent computations, including scalar math | `array.GenerateParallel(Count, Item)`. Capture immutable inputs and return each item. |
 | A list of file operations or child commands | [`Tasks.MapBounded(Inputs, Limit, Operation)`](../std/execution/tasks.md#bounded-batches). Give file and child batches separate limits. |
 | I/O while the caller waits in a native C call | [`Threads.Run(Body, Limit)`](../std/execution/threads.md). Start threads or tasks in the body before the call. |
+| One counter, ticket or publication flag shared by scoped workers | [Atomic cells](../std/execution/atomics.md) in `Tasks` or `Threads`. Keep atomic operations out of `parallel` and `array.GenerateParallel`. |
 | An aggregate | Compute independent partials and [combine in range order](../language/concurrency/parallel.md#combine-results). Preserve serial addition order for bit-identical floating-point sums. |
 
 Give each output file one writer. Handle child exit codes explicitly. Collect results before writing a shared stream or terminal frame.

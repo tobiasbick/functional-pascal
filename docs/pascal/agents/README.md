@@ -7,10 +7,11 @@ In Windows PowerShell, you can also invoke `fpas.exe` by its full path.
 
 <!-- repository-only -->
 Start with the [FPAS skill](../../../.agents/skills/fpas/SKILL.md) for ordinary programs and units.
-Use the [FPASM skill](../../../.agents/skills/fpasm/SKILL.md) for typed kernels, checked spans and vector instructions.
+Use the [FPASM skill](../../../.agents/skills/fpasm/SKILL.md) for typed kernels, checked spans, atomic cells and vector instructions.
 Each skill includes a runnable example and works with the SDK outside this checkout.
 <!-- /repository-only -->
 
+Use `fpas doc Std.Execution.Atomics` for shared integer cells and `fpas doc fpasm` for a kernel that takes a cell.
 Read the complete reference with `fpas doc language` or select a topic with `fpas doc language --section "Declarations and calls"`.
 Save the reference with `fpas doc language > lang-ref.md`.
 Run `fpas doc --topics` to see all offline guides. Read one section with `fpas doc projects --section Namespaces`.

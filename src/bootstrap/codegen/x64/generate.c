@@ -212,6 +212,7 @@ static bool emit(FpnCode *code, const FpasFunction *function, FpasInstruction in
     case FPAS_OP_LOAD_ADDRESS: case FPAS_OP_STORE_ADDRESS:
     case FPAS_OP_ZERO_MEMORY: case FPAS_OP_COPY_MEMORY:
     case FPAS_OP_RUNTIME_SERVICE: case FPAS_OP_STATIC_TEXT: case FPAS_OP_RUNTIME_CALLBACK:
+    case FPAS_OP_ATOMIC:
     case FPAS_OP_INVOKE_NATIVE: case FPAS_OP_RUNTIME_STACK: case FPAS_OP_RUNTIME_IMAGE:
         return fpn_raw_memory(code, function, instruction);
     case FPAS_OP_HOST_CALL: case FPAS_OP_ARGUMENTS: case FPAS_OP_LENGTH:
@@ -480,6 +481,7 @@ bool fpn_generate(FpnCode *code)
     code->float_overflow = error_stub(code, FPAS_DIAG_NUMERIC_FAILURE ": Float64 result is out of range");
     code->float_zero_divisor = error_stub(code, FPAS_DIAG_NUMERIC_FAILURE ": Float64 division by zero");
     code->float_conversion = error_stub(code, FPAS_DIAG_NUMERIC_FAILURE ": Float64 value cannot be represented as Int64");
+    code->atomic_address = error_stub(code, FPAS_DIAG_NUMERIC_FAILURE ": Invalid atomic address or alignment");
     code->raw_failure = fpn_raw_failure_stub(code);
     if (code->program->global_count != 0) {
         code->global_uninitialized = error_stub(code, "Access to an uninitialized global");

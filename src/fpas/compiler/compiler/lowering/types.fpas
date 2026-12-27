@@ -13,6 +13,7 @@ uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 
@@ -30,6 +31,11 @@ end function;
 
 function HostLayout(Name: string): option of int64;
 begin
+  const Payload: string := Atomics.Payload(Name);
+  if Payload <> '' then
+    return Some(Ir.InternType(Wire.KindAtomic, Symbols.NumericTypeByName(Payload).Unwrap(), 0));
+  end if;
+
   return case Name of
     when 'Std.Io.Fs.IoError': Some(Wire.IoErrorType);
     when 'Std.Net.Sockets.SocketError': Some(Wire.SocketErrorType);

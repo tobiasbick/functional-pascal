@@ -1,0 +1,168 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program AtomicCells;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as A;
+uses Std.Memory as Memory;
+uses Std.Process as Process;
+
+uses Kernels.Atomics as K;
+uses Runtime.Memory as Mem;
+
+procedure Managed();
+begin
+  const Left: A.U64 := A.NewU64(5);
+  const Other: A.U64 := A.NewU64(5);
+  const Saved: array of A.U64 := [Left, Other, Left];
+  const Invoke: function(X: A.U64; Y: A.U64): boolean := K.Aliases;
+  if not Invoke(Saved[0], Saved[2]) or (A.LoadU64(Left) <> 9) or (A.LoadU64(Other) <> 5) then
+    panic('Shared cell identity');
+  end if;
+
+  A.StoreU64(Other, $ffffffffffffffff);
+  if (A.FetchAddU64(Other, 1) <> $ffffffffffffffff) or (A.ExchangeU64(Other, 7) <> 0)
+    or (A.CompareExchangeU64(Desired := 12, Cell := Other, Expected := 7) <> 7)
+    or (A.CompareExchangeU64(Other, 11, 99) <> 12) or (A.LoadU64(Other) <> 12)
+  then
+    panic('Unsigned long operations');
+  end if;
+
+  const Word: A.U32 := A.NewU32(0);
+  if (K.Word(Word) <> $ffffffff) or (A.LoadU32(Word) <> 23) then
+    panic('Unsigned word kernel');
+  end if;
+
+  A.StoreU32(Word, 0);
+  if (A.FetchAddU32(Word, $ffffffff) <> 0) or (A.CompareExchangeU32(Word, 0, 7) <> $ffffffff)
+    or (A.ExchangeU32(Word, 8) <> $ffffffff) or (A.LoadU32(Word) <> 8)
+  then
+    panic('Unsigned word operations');
+  end if;
+
+  const Signed: A.I32 := A.NewI32(-4);
+  if (K.SignedWord(Signed) <> -2147483648) or (A.LoadI32(Signed) <> -42) then
+    panic('Signed word kernel');
+  end if;
+
+  A.StoreI32(Signed, -2147483648);
+  if (A.FetchAddI32(Signed, -1) <> -2147483648)
+    or (A.CompareExchangeI32(Signed, 2147483647, -1) <> 2147483647)
+    or (A.ExchangeI32(Signed, 99) <> -1) or (A.LoadI32(Signed) <> 99)
+  then
+    panic('Signed word operations');
+  end if;
+
+  const Long: A.I64 := A.NewI64(0);
+  if (K.SignedLong(Long) <> -9223372036854775808) or (A.LoadI64(Long) <> -9) then
+    panic('Signed long kernel');
+  end if;
+
+  A.StoreI64(Long, -9223372036854775808);
+  if (A.FetchAddI64(Long, -1) <> -9223372036854775808)
+    or (A.CompareExchangeI64(Long, 9223372036854775807, -1) <> 9223372036854775807)
+    or (A.ExchangeI64(Long, 12) <> -1) or (A.LoadI64(Long) <> 12)
+  then
+    panic('Signed long operations');
+  end if;
+
+  A.Fence();
+  A.Pause();
+end procedure;
+
+// Give the last strong reference to a returned closure, then drop it at the call boundary.
+function Counter(Value: A.U64): function(): uint64;
+begin
+  return function(): uint64 begin
+    return K.Tickets(Value, 1);
+  end function;
+end function;
+
+function Expire(): Memory.Weak of A.U64;
+begin
+  var Value: A.U64 := A.NewU64(27);
+  const Weak: Memory.Weak of A.U64 := Memory.Weaken(Value);
+  const Next: function(): uint64 := Counter(Value);
+  Value := A.NewU64(0);
+  if (A.LoadU64(Memory.Target(Weak).Unwrap()) <> 27) or (Next() <> 27)
+    or (A.LoadU64(Value) <> 0)
+  then
+    panic('Lost cell in a closure');
+  end if;
+
+  return Weak;
+end function;
+
+procedure Raw(Base: Mem.Address);
+begin
+  Mem.AtomicStoreU32(Base, 0, $ffffffff);
+  Mem.AtomicStoreI32(Base, 4, 2147483647);
+  Mem.AtomicStoreI64(Base, 8, -9223372036854775808);
+  Mem.AtomicStoreU64(Base, 16, $ffffffffffffffff);
+  if (Mem.AtomicFetchAddI32(Base, 4, 1) <> 2147483647)
+    or (Mem.AtomicCompareExchangeI32(Base, 4, -2147483648, -1) <> -2147483648)
+    or (Mem.AtomicExchangeI32(Base, 4, -99) <> -1) or (Mem.AtomicLoadI32(Base, 4) <> -99)
+    or (Mem.AtomicLoadU32(Base, 0) <> $ffffffff)
+  then
+    panic('Raw signed word');
+  end if;
+
+  if (Mem.AtomicFetchAddU32(Base, 0, 1) <> $ffffffff)
+    or (Mem.AtomicCompareExchangeU32(Base, 0, 1, 23) <> 0)
+    or (Mem.AtomicExchangeU32(Base, 0, $80000000) <> 0)
+    or (Mem.AtomicLoadU32(Base, 0) <> $80000000) or (Mem.AtomicLoadI32(Base, 4) <> -99)
+  then
+    panic('Raw unsigned word or adjacent bytes');
+  end if;
+
+  if (Mem.AtomicFetchAddI64(Base, 8, -1) <> -9223372036854775808)
+    or (Mem.AtomicCompareExchangeI64(Base, 8, -1, 42) <> 9223372036854775807)
+    or (Mem.AtomicExchangeI64(
+    Base,
+    8,
+    -2
+  ) <> 9223372036854775807) or (Mem.AtomicLoadI64(Base, 8) <> -2)
+  then
+    panic('Raw signed long');
+  end if;
+
+  if (Mem.AtomicFetchAddU64(Base, 16, 1) <> $ffffffffffffffff)
+    or (Mem.AtomicCompareExchangeU64(Offset := 16, Desired := 5, Expected := 0, Base := Base) <> 0)
+    or (Mem.AtomicExchangeU64(Base, 16, 42) <> 5) or (Mem.AtomicLoadU64(Base, 16) <> 42)
+  then
+    panic('Raw unsigned long');
+  end if;
+
+  Mem.AtomicFence();
+  Mem.CpuPause();
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'null' in Args then
+    discard Mem.AtomicLoadU64(Mem.NullAddress, 8);
+  elsif 'misaligned' in Args then
+    Mem.AtomicStoreU32(Mem.AddressFromBits(1), 1, 2);
+  elsif 'offset' in Args then
+    discard Mem.AtomicFetchAddI64(Mem.AddressFromBits(8), 4, 1);
+  elsif 'overflow' in Args then
+    discard Mem.AtomicCompareExchangeU32(Mem.AddressFromBits($fffffffffffffff8), 16, 0, 1);
+  end if;
+
+  Managed();
+  if Memory.Target(Expire()) is Some(_) then
+    panic('Last strong cell reference did not expire');
+  end if;
+
+  const Base: Mem.Address := Mem.Allocate(24);
+  if Base = Mem.NullAddress then
+    panic('Allocation failed');
+  end if;
+
+  Raw(Base);
+  Mem.Free(Base);
+  Console.WriteLn('atomics ok');
+end;
+
+end program;
+

@@ -24,6 +24,7 @@ bin/fpas test --filter Tests.Native.Audio tests/native/native-tests.fpasproj
 | [Measurements](../../../../tests/fpas/std/audio/measurements.fpas) | Interval boundaries, short blocks, command counts, unchanged events and the 512-sample limit |
 | [File streaming](../../../../tests/fpas/std/audio/streaming.fpas) | Concurrent effects and streams, loop wraps, seeks, late reads, cancellation, limits and file errors |
 | [Queue limits](../../../../tests/fpas/std/audio/queues.fpas) | Repeated reuse, stale controls, full queues, reservation rollback and terminal events after closure |
+| [Atomic reservations](../../../../tests/fpas/std/audio/reservations.fpas) | Refill exactly one command position after each of 64 rejections, disable streaming and drain rejections after close |
 | [Session lifetime](../../../../tests/fpas/std/audio/lifetime.fpas) | Idle wake, startup timeout, automatic release, session isolation and shutdown with paused, fading and queued voices |
 | [Device sessions](../../../../tests/fpas/std/audio/device.fpas) | Invalid IDs, failed startup, clock selection and optional native playback |
 | [Loopback recording](../../../../tests/fpas/std/audio/loopback.fpas) | Compare a float recording of the playback example with the offline reference |

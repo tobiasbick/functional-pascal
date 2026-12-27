@@ -37,6 +37,57 @@ begin
   return Vector(G, Id) or (Plain(G, Id) and Scalar(G.ValueTypes[Id]));
 end function;
 
+function Atomic(G: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Args: array of int64 := Step.Inputs;
+  if (Step.Aux0 <> 0) or (Step.Aux1 <> 0) or (Step.Aux2 <> 0) or Step.HasBits then
+    return false;
+  elsif Step.Kind in [Op.AtomicFence, Op.CpuPause] then
+    return Args.Length() = 0;
+  elsif Args.Length() = 0 then
+    return false;
+  end if;
+
+  const Raw: boolean := G.ValueTypes[Args[0]] = Op.TypeAddress;
+  const First: int64 := if Raw then
+    2
+  else
+    1
+  end if;
+  const Count: int64 := case Step.Kind of
+    when Op.AtomicLoad: 0;
+    when Op.AtomicCompareExchange: 2;
+    else 1;
+  end case;
+  if Args.Length() <> First + Count then
+    return false;
+  elsif Raw then
+    if not Plain(G, Args[0]) or not Value(G, Args[1], Op.TypeUInt64) then
+      return false;
+    end if;
+  elsif G.Runtime or not G.ValueTraced[Args[0]] or (G.ValueRoles[Args[0]] <> Op.RoleValue) then
+    return false;
+  end if;
+
+  const Source: int64 := if Step.Kind = Op.AtomicStore then
+    Args[First]
+  else
+    Step.Destination
+  end if;
+  const Number: uint64 := G.ValueTypes[Source];
+  if not Plain(G, Source) or not Op.IsAtomicNumber(Number) then
+    return false;
+  end if;
+
+  for I: int64 := First to Args.Length() - 1 do
+    if not Value(G, Args[I], Number) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 // Check the types, vector roles and arity of Step in G after all value IDs have been verified.
 public function Accepts(G: Ssa.Graph; Step: Ssa.Instruction): boolean;
 begin
@@ -44,6 +95,8 @@ begin
   const A: array of int64 := Step.Inputs;
   const N: int64 := A.Length();
   case Step.Kind of
+    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicCompareExchange, Op.AtomicExchange, Op.AtomicFetchAdd, Op.AtomicFence, Op.CpuPause:
+      return Atomic(G, Step);
     when Op.FeatureTest:
       return (N = 0) and (Step.Aux1 <= 1) and (Step.Aux0 <> 0) and Cpu.Supports(Cpu.All, Step.Aux0)
         and Value(G, D, Op.TypeBoolean);

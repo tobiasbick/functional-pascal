@@ -16,7 +16,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
 | Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
 | Chat with a local model or embed text | [OpenAI-compatible client](ai/openai.md) |
-| Coordinate workers and isolate shared state | [Tasks](execution/tasks.md), [mailboxes](execution/mailboxes.md), [actors](execution/actors.md) |
+| Coordinate workers and isolate shared state | [Tasks](execution/tasks.md), [mailboxes](execution/mailboxes.md), [atomic cells](execution/atomics.md), [actors](execution/actors.md) |
 | Choose a random generator | [Reproducible samples](math/random.md), [secure bytes](crypto/random.md) |
 | Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
@@ -49,6 +49,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Crypto.Random](crypto/random.md) | Read cryptographically secure random bytes |
 | [Std.Encoding.Base64](encoding/base64.md) | Encode and decode Base64 in chunks |
 | [Std.Execution.Actors](execution/actors.md) | Isolate mutable state in scoped stackless actors |
+| [Std.Execution.Atomics](execution/atomics.md) | Share integer cells across workers and FPASM kernels |
 | [Std.Execution.Dispatchers](execution/dispatchers.md) | Run bound actors on an application-controlled thread |
 | [Std.Execution.Mailboxes](execution/mailboxes.md) | Pass values between tasks through bounded queues |
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |

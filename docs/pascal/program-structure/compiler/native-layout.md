@@ -235,6 +235,9 @@ Slices, snapshots, worker results and calls preserve the layout. Host I/O uses c
 | `KindBorrow` | 9 | borrow |
 | `KindNumber` | 10 | number |
 
+A [shared integer cell](atomics.md#representation-and-lifetime) uses a heap record with one untraced word at `ObjectFields`.
+The compiler uses a dedicated type descriptor to prevent ordinary record access and replacement.
+
 ## Borrows
 
 The runtime walks the active borrow chain for each execution, including suspended tasks.

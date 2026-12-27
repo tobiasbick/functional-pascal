@@ -18,6 +18,7 @@ The [installed guide test](../../../../tests/native/toolchain/offlineguides.fpas
 | Test | What it checks |
 | --- | --- |
 | [Diagnostics](../../../../tests/native/fpasm/diagnostics.fpas) | Invalid units, signatures, control flow, registers, literals, operations and span access |
+| [Atomic checks](../../../../tests/native/fpasm/atomics.fpas) | Cell identity, raw and managed types, operands, helper and CPU variant effects, cold and cached diagnostics, SDK help and formatting |
 | [Calls](../../../../tests/native/fpasm/calls.fpas) | Overlapping arguments, helper calls, contracts and changes to a cached callee |
 | [Cached import chain](../../../../tests/fpas/compiler/conformance/build/fpasmcache.fpas) | A change to the AVX2 body alone invalidates a contract three imports away. The checker processes the chain in two passes and leaves unrelated bodies unloaded. |
 | [CPU variants](../../../../tests/native/fpasm/variants.fpas) | Missing baseline, feature lists, signature and visibility mismatches, declaration order, instruction requirements, caches and one symbol per routine |
@@ -28,6 +29,10 @@ The tests also check the source after caching or editing one of the files.
 They change the parameter count, write permission, effects and body separately.
 They also add a conflicting source after caching each of the two file types.
 Use [FPASM diagnostics](fpasm.md#checking-and-tools) to identify the failed check.
+
+The [atomic SSA tests](../../../../tests/fpas/compiler/unit/fpasmatomics.fpas) check all four payloads, forged descriptors, ordinary field access and optimizer effects.
+The [unit object tests](../../../../tests/fpas/compiler/unit/unitobjectmanifest.fpas) reload an atomic descriptor from a prebuilt unit.
+The installed guide test also extracts, formats, builds and runs the [ticket example](../../agents/fpasm.md#share-an-integer-between-workers).
 
 The [CPU guard tests](../../../../tests/fpas/compiler/unit/fpasmfeatures.fpas) exercise synthetic masks, branch direction, joins, back edges and mixed vector widths.
 They check four-word spills in each allocation mode and exclude all four words from root tracing.
@@ -61,6 +66,8 @@ They check the old value, both neighbors and the original array.
 
 | Caller | Kernel and checks |
 | --- | --- |
+| [Atomic operations](../../../../tests/native/fixtures/fpasm/atomics.fpas) | Compare [FPASM cells](../../../../tests/native/fixtures/fpasm/kernels/atomics.fpasm) with managed and raw calls. Check wrapping, signed results, both CAS outcomes, aliases, neighboring bytes and the source locations of address faults. |
+| [Worker handoff](../../../../tests/native/fixtures/fpasm/atomicworkers.fpas) | Publish an ordinary word, acknowledge its use, contend for managed and raw tickets and compare-exchange counters on four OS threads and check the last strong reference with a weak handle. |
 | [Words](../../../../tests/native/fixtures/fpasm/words.fpas) | Compare signed and unsigned 8 to 64-bit results with a bit-by-bit reference and 128-bit arithmetic. Check that a user routine of the same name keeps its own behavior. |
 | [Scalars](../../../../tests/native/fixtures/fpasm/scalars.fpas) | Check [integer operations](../../../../tests/native/fixtures/fpasm/kernels/arithmetic.fpasm), [float operations](../../../../tests/native/fixtures/fpasm/kernels/floating.fpasm), ordered comparisons and nonfinite values at stores and returns. |
 | [Conversions](../../../../tests/native/fixtures/fpasm/conversions.fpas) | Check [numeric casts](../../../../tests/native/fixtures/fpasm/kernels/conversions.fpasm) at the integer limits, halfway values, signed zero and subnormal values. Reject invalid conversions at the cast. |
@@ -125,14 +132,15 @@ The [native CPU tests](../../../../tests/native/fpasm/cpu.fpas) check these erro
 
 ## Compare SDK routines
 
-- The [benchmark tests](../../../../tests/native/fpasm/benchmarks.fpas) check all five runner checksums.
+- The [benchmark tests](../../../../tests/native/fpasm/benchmarks.fpas) check all five byte search checksums and six shared counter implementations.
   They check the output of the search, PNG and span benchmarks for both the portable and SDK paths.
   They also build 128 copies of the scalar search and check the loop size, bytes and placement without timing thresholds.
 - The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM, SSE2 and the SDK search with identical bytes.
   They cover every position for lengths 0 to 65, repeated matches, a large miss and 512 random inputs with seed `1592594996`.
 - The [delimiter test](../../../../tests/native/fpasm/scan.fpas) runs the [same caller](../../../../tests/native/fixtures/fpasm/delimiters.fpas) against the portable unit and [Std.Bytes.Scan](../../std/bytes/scan.md).
   The inputs include repeated delimiters, identical search bytes and starts outside the buffer. Each mode must agree.
-- The [library tests](../../../../tests/native/fpasm/library.fpas) compile each pair of internal units with local names.
+- The [library tests](../../../../tests/native/fpasm/library.fpas) compile internal units with local names.
+  The [reservation test](../../../../tests/native/fixtures/fpasm/reservations.fpas) checks zero capacity, the signed limit and four workers competing for 257 positions.
   The [PNG caller](../../../../tests/native/fixtures/fpasm/filters.fpas) compares all five filters and checks that bytes outside the row stay unchanged.
   It covers both sides of the 16-byte, 32-byte and 256-byte boundaries.
   The [audio caller](../../../../tests/native/fixtures/fpasm/audio.fpas) checks four PCM widths, shared output arrays, signed zero, gain changes and the clipping count.

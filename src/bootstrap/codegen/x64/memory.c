@@ -39,10 +39,57 @@ static void store_indexed(FpnCode *code, const FpasFunction *function, FpasInstr
     }
 }
 
+/* Aligned x64 MOV gives acquire and release. Memory XCHG already locks the cell. */
+static bool atomic_memory(FpnCode *code, const FpasFunction *fn, FpasInstruction op)
+{
+    if (op.d == FPAS_ATOMIC_FENCE) {
+        FPN_EMIT(code, 0x0f, 0xae, 0xf0); /* mfence */
+        return true;
+    }
+    if (op.d == FPAS_CPU_PAUSE) {
+        FPN_EMIT(code, 0xf3, 0x90); /* pause */
+        return true;
+    }
+
+    FpasTypeId type = fn->register_types[op.a == FPAS_NONE ? op.b + 2 : op.a];
+    bool wide = type == FPAS_TYPE_INT64 || type == FPAS_TYPE_UINT64;
+    size_t trap = fn->flags & FPAS_FUNCTION_RUNTIME ? code->raw_failure : code->atomic_address;
+    load(code, fn, RCX, op.b);
+    FPN_EMIT(code, 0x48, 0x85, 0xc9, 0x0f, 0x84); /* test rcx, rcx; jz trap */
+    fpn_relative(code, FPN_DATA, trap);
+    load(code, fn, RDX, op.b + 1);
+    FPN_EMIT(code, 0x48, 0x01, 0xd1, 0x0f, 0x82); /* add rcx, rdx; jc trap */
+    fpn_relative(code, FPN_DATA, trap);
+    FPN_EMIT(code, 0xf6, 0xc1, wide ? 7 : 3, 0x0f, 0x85); /* test cl, mask; jnz trap */
+    fpn_relative(code, FPN_DATA, trap);
+
+    if (op.c >= 3)
+        load(code, fn, RAX, op.b + 2);
+    if (op.c == 4)
+        load(code, fn, RDX, op.b + 3);
+    if (op.d == FPAS_ATOMIC_COMPARE_EXCHANGE || op.d == FPAS_ATOMIC_FETCH_ADD)
+        FPN_EMIT(code, 0xf0); /* lock */
+    if (wide)
+        FPN_EMIT(code, 0x48); /* rex.w */
+    switch (op.d) {
+    case FPAS_ATOMIC_LOAD: FPN_EMIT(code, 0x8b, 0x01); break; /* mov rax, [rcx] */
+    case FPAS_ATOMIC_STORE: FPN_EMIT(code, 0x89, 0x01); return true; /* mov [rcx], rax */
+    case FPAS_ATOMIC_EXCHANGE: FPN_EMIT(code, 0x87, 0x01); break; /* xchg [rcx], rax */
+    case FPAS_ATOMIC_COMPARE_EXCHANGE: FPN_EMIT(code, 0x0f, 0xb1, 0x11); break; /* cmpxchg [rcx], rdx */
+    case FPAS_ATOMIC_FETCH_ADD: FPN_EMIT(code, 0x0f, 0xc1, 0x01); break; /* xadd [rcx], rax */
+    default: return false;
+    }
+    fpn_normalize_integer(code, type);
+    save(code, fn, op.a);
+    return true;
+}
+
 /* Emit untraced memory access and addresses of static text or callback stubs. */
 bool fpn_raw_memory(FpnCode *code, const FpasFunction *function, FpasInstruction instruction)
 {
     switch (instruction.opcode) {
+    case FPAS_OP_ATOMIC:
+        return atomic_memory(code, function, instruction);
     case FPAS_OP_RUNTIME_STACK:
         code->runtime_stack += instruction.b;
         fpn_frame_op(code, 0x8d, RAX, fpn_slot(function, 0) - (int32_t)code->runtime_stack);

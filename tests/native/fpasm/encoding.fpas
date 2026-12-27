@@ -28,6 +28,23 @@ begin
   return Find(Image, Pattern, 0) >= 0;
 end function;
 
+// Check x86-64 memory instructions in the release image at Path. Managed payloads
+// use the fixed field offset. Raw accesses address the checked word directly.
+public procedure Atomics(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.IsTrue(Contains(Image, [$f0, $0f, $c1, $41, $50])); // lock xadd 32
+  Assert.IsTrue(Contains(Image, [$f0, $48, $0f, $c1, $41, $50])); // lock xadd 64
+  Assert.IsTrue(Contains(Image, [$f0, $0f, $b1, $51, $50])); // lock cmpxchg 32
+  Assert.IsTrue(Contains(Image, [$f0, $48, $0f, $b1, $51, $50])); // lock cmpxchg 64
+  Assert.IsTrue(Contains(Image, [$87, $41, $50])); // xchg 32
+  Assert.IsTrue(Contains(Image, [$48, $87, $41, $50])); // xchg 64
+  Assert.IsTrue(Contains(Image, [$f0, $0f, $c1, $01])); // raw xadd 32
+  Assert.IsTrue(Contains(Image, [$f0, $48, $0f, $b1, $11])); // raw cmpxchg 64
+  Assert.IsTrue(Contains(Image, [$0f, $ae, $f0, $f3, $90])); // mfence, pause
+end procedure;
+
 // Verify word selection in the release build at Path. These baseline operations need no CPUID check.
 public procedure Words(Path: string);
 requires Path <> '';

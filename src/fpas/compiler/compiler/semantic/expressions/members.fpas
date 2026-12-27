@@ -157,7 +157,7 @@ begin
     end if;
     const RoutineType: int64 := Builtins.Routine(var State, UnitName, Node.Name);
     if (RoutineType = Types.Pending)
-      and (UnitName in ['Std.Process', 'Runtime.Memory', 'Runtime.Layout'])
+      and (UnitName in BuiltinUnits.PublicUnits)
     then
       const Document: Directives.Document := UnitData.Source.Document;
       const Where: Nodes.Span := Model.NameRange(Node);
@@ -171,16 +171,11 @@ begin
         Document.Path, Document.Text, Where.StartByte, Where.EndByte,
         Message, Codes.UnknownMember, 'compile'
       );
-      var Names: array of string := BuiltinUnits.RoutineNames(UnitName);
-      if UnitName = 'Runtime.Memory' then
-        Names := ['Address', 'NullAddress'] + Names;
-      end if;
-      const Hint: string := if UnitName = 'Runtime.Memory' then
-        'Run fpas doc Runtime.Memory for signatures.'
-      elsif UnitName = 'Runtime.Layout' then
+      const Names: array of string := BuiltinUnits.MemberNames(UnitName);
+      const Hint: string := if UnitName = 'Runtime.Layout' then
         'Run fpas doc Runtime.Layout for the constants.'
       else
-        'Run fpas doc Std.Process for signatures.'
+        'Run fpas doc ' + UnitName + ' for signatures.'
       end if;
       UnitData.Problems := UnitData.Problems + [
         Suggestions.UnknownMember(Issue, Written, Names, Hint)

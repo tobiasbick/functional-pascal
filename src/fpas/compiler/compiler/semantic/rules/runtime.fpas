@@ -58,24 +58,12 @@ begin
   end if;
 end function;
 
-// Return the rule of Runtime.Memory that the expression Id in UnitData breaks. Use is its role.
-public function CheckMemory(
-  State: Model.WorkspaceSemantics;
+// Check a call Node in UnitData against Runtime.Memory restrictions.
+public function CheckMemoryCall(
   UnitData: Model.UnitSemantics;
-  Id: int64;
-  Use: Rules.Role
+  Node: Nodes.Node
 ): option of Rules.Finding;
 begin
-  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
-  if Node.Tag <> Nodes.Kind.Call then
-    return if (Model.ExpressionAt(UnitData, Id).BuiltinUnit = MemoryUnit)
-      and (Use <> Rules.Role.Callee)
-    then
-      Rules.AtName(Node, 'Expected (')
-    else
-      None
-    end if;
-  end if;
   const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
   if Callee.BuiltinUnit <> MemoryUnit then
     return None;

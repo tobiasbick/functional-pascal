@@ -1,0 +1,231 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program AtomicWorkers;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Memory as Memory;
+uses Std.Time as Time;
+
+uses Kernels.Atomics as K;
+uses Runtime.Memory as Mem;
+
+type Fault = error
+  Timeout;
+end error;
+
+type Job = Threads.Handle of (uint64, Fault);
+
+type Watch = Memory.Weak of A.U64;
+
+const Rounds: uint32 := 128;
+const Count: uint64 := 1024;
+const Workers: int64 := 4;
+
+// Bound every spin so a missed publication fails the test instead of hanging the worker.
+function Await(Cell: A.U32; Expected: uint32): boolean;
+begin
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 15000;
+  var Spins: int64 := 0;
+  while K.Observe(Cell) <> Expected do
+    A.Pause();
+    Spins := Spins + 1;
+    if ((Spins and 1023) = 0) and (Time.MonotonicMilliseconds().Unwrap() >= Deadline) then
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Only the writer touches the ordinary word until Ready publishes it. Ack transfers it back.
+function Handoff(Within: Threads.Scope): result of (uint64, Fault);
+begin
+  const Ready: A.U32 := A.NewU32(0);
+  const Ack: A.U32 := A.NewU32(0);
+  const Base: Mem.Address := Mem.Allocate(16);
+  if Base = Mem.NullAddress then
+    panic('Missing test allocation');
+  end if;
+
+  Mem.AtomicStoreU64(Base, 8, 0);
+  const Reader: Job := Threads.Start(
+    Within,
+    function(): result of (uint64, Fault) begin
+      var Total: uint64 := 0;
+      for I: uint32 := 1 to Rounds do
+        if not Await(Ready, I) then
+          return Error(Fault.Timeout);
+        end if;
+        const Value: uint64 := Mem.LoadU64(Base, 0);
+        if (Value <> cast I as uint64) or (Mem.AtomicCompareExchangeU64(
+          Base,
+          8,
+          Value,
+          0
+        ) <> Value)
+        then
+          panic('Release did not publish the matching data');
+        end if;
+
+        Total := Total + Value;
+        A.StoreU32(Ack, I);
+      end for;
+
+      return Ok(Total);
+    end function,
+    Threads.Options()
+  );
+  for I: uint32 := 1 to Rounds do
+    Mem.StoreU64(Base, 0, cast I as uint64);
+    if Mem.AtomicExchangeU64(Base, 8, cast I as uint64) <> 0 then
+      panic('Reader did not return this slot');
+    end if;
+
+    K.Publish(Ready, I);
+    if not Await(Ack, I) then
+      break;
+    end if;
+  end for;
+
+  const Done: result of (uint64, Fault) := Threads.Join(Reader).Unwrap();
+  Mem.Free(Base);
+  return Done;
+end function;
+
+function Contention(Within: Threads.Scope; Raw: Mem.Address): result of (uint64, Fault);
+begin
+  Mem.AtomicStoreI64(Raw, 0, 0);
+  Mem.AtomicStoreU32(Raw, 8, 0);
+  const Tickets: A.U64 := A.NewU64(0);
+  const Successes: A.U32 := A.NewU32(0);
+  const Start: A.U32 := A.NewU32(0);
+  var Jobs: array of Job := [];
+  for I: int64 := 1 to Workers do
+    const Work: Job := Threads.Start(
+      Within,
+      function(): result of (uint64, Fault) begin
+        if not Await(Start, 1) then
+          return Error(Fault.Timeout);
+        end if;
+        var Part: uint64 := K.Tickets(Tickets, Count);
+        for J: uint64 := 1 to Count do
+          var Seen: uint32 := A.LoadU32(Successes);
+          while true do
+            const Actual: uint32 := A.CompareExchangeU32(Successes, Seen, Seen + 1);
+            if Actual = Seen then
+              break;
+            end if;
+
+            Seen := Actual;
+          end while;
+
+          Part := Part + cast Mem.AtomicFetchAddU32(Raw, 8, 1) as uint64;
+          var Prior: int64 := Mem.AtomicLoadI64(Raw, 0);
+          while true do
+            const Actual: int64 := Mem.AtomicCompareExchangeI64(Raw, 0, Prior, Prior - 1);
+            if Actual = Prior then
+              break;
+            end if;
+
+            Prior := Actual;
+          end while;
+        end for;
+
+        return Ok(Part);
+      end function,
+      Threads.Options()
+    );
+    Jobs := Jobs + [Work];
+  end for;
+
+  K.Publish(Start, 1);
+  var Total: uint64 := 0;
+  for Work: Job in Jobs do
+    const Result: uint64 := try Threads.Join(Work).Unwrap();
+    Total := Total + Result;
+  end for;
+
+  const Issued: uint64 := Count * cast Workers as uint64;
+  if (A.LoadU64(Tickets) <> Issued) or (cast A.LoadU32(Successes) as uint64 <> Issued)
+    or (cast Mem.AtomicLoadU32(Raw, 8) as uint64 <> Issued)
+    or (Mem.AtomicLoadI64(Raw, 0) <> - (cast Issued as int64))
+  then
+    panic('Lost contended increment');
+  end if;
+
+  return Ok(Total);
+end function;
+
+type Child = record
+  public Target: Watch;
+  public Handle: Job;
+end record;
+
+function StartChild(Within: Threads.Scope; Gate: A.U32): Child;
+begin
+  const Cell: A.U64 := A.NewU64(761);
+  const Weak: Watch := Memory.Weaken(Cell);
+  const Handle: Job := Threads.Start(
+    Within,
+    function(): result of (uint64, Fault) begin
+      if not Await(Gate, 1) then
+        return Error(Fault.Timeout);
+      end if;
+
+      return Ok(K.Tickets(Cell, 1));
+    end function,
+    Threads.Options()
+  );
+
+  return Child(Target := Weak, Handle := Handle);
+end function;
+
+function LastReference(Within: Threads.Scope): result of (Watch, Fault);
+begin
+  const Gate: A.U32 := A.NewU32(0);
+  const Running: Child := StartChild(Within, Gate);
+  if A.LoadU64(Memory.Target(Running.Target).Unwrap()) <> 761 then
+    panic('Worker lost the last strong reference');
+  end if;
+
+  A.StoreU32(Gate, 1);
+  if Threads.Join(Running.Handle).Unwrap().Unwrap() <> 761 then
+    panic('Worker saw a different cell');
+  end if;
+
+  return Ok(Running.Target);
+end function;
+
+begin
+  const N: uint64 := cast Rounds as uint64;
+  if Threads.Run(Handoff, 1).Unwrap() <> N * (N + 1) div 2 then
+    panic('Invalid publication sum');
+  end if;
+  const M: uint64 := Count * cast Workers as uint64;
+  const Raw: Mem.Address := Mem.Allocate(16);
+  if Raw = Mem.NullAddress then
+    panic('Missing counter allocation');
+  end if;
+  const Both: result of (uint64, Fault) := Threads.Run(
+    function(Within: Threads.Scope): result of (uint64, Fault) begin
+      return Contention(Within, Raw);
+    end function,
+    Workers
+  );
+  Mem.Free(Raw);
+  // Both the raw and the managed ticket sequence contribute M * (M - 1) / 2.
+  if Both.Unwrap() <> M * (M - 1) then
+    panic('Invalid ticket sum');
+  end if;
+  const Weak: Watch := Threads.Run(LastReference, 1).Unwrap();
+  if Memory.Target(Weak) is Some(_) then
+    panic('Cell survived worker teardown');
+  end if;
+
+  Console.WriteLn('atomicworkers ok');
+end;
+
+end program;
+

@@ -196,6 +196,9 @@ begin
       Step.Aux0 := cast D as uint64;
     when ImageWire.OpCallValue:
       Step.Inputs := [B] + Window(C, D);
+    when ImageWire.OpAtomic:
+      Step.Kind := cast D as uint64;
+      Step.Inputs := Window(B, C);
     when ImageWire.OpRuntimeService:
       Step.Inputs := Window(B, 4);
       Step.Aux0 := cast C as uint64;

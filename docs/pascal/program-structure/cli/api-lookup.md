@@ -66,7 +66,9 @@ bin/fpas doc --json Std.Io.Fs.File
 Pass `Std`, a namespace, a unit, a short declaration name, or a unit and
 declaration name. Names are case-sensitive. The command reads top-level public
 functions, procedures, types and constants from the installed SDK's FPAS
-sources. It marks `Std.Process`, which the compiler implements, as `built in`.
+sources. It marks `Std.Process`, `Std.Execution.Atomics`, `Runtime.Layout` and
+`Runtime.Memory` as `built in`. The compiler supplies these declarations.
+Use `fpas doc Std.Execution.Atomics.U64` to look up a shared cell type.
 
 - `fpas doc Std` lists public units under `Std`. Namespace lookups use unit
   headings. A lookup for a specific unit also parses its declarations.

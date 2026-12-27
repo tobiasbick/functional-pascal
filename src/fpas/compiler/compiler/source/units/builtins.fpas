@@ -4,15 +4,20 @@ unit Compiler.Source.Units.Builtins;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Target.Layout as Layout;
+uses Compiler.Source.Units.Atomics as Atomics;
+
+// Public built-in unit names for SDK discovery, in name order.
+public const PublicUnits: array of string := [
+  'Runtime.Layout', 'Runtime.Memory', Atomics.UnitName, 'Std.Process'
+];
 
 // Report whether the compiler resolves Key without an SDK source unit.
 public function IsIntrinsic(Key: string): boolean;
 begin
-  return Key in [
+  return (Key in PublicUnits) or (Key in [
     'Std.Console.Native',
     'Std.Crypto.Native',
     'Std.Io.Fs.Native',
-    'Std.Process',
     'Std.Io.Pipes.Native',
     'Std.Net.Sockets.Native',
     'Std.Net.Dns.Native',
@@ -24,15 +29,15 @@ begin
     'Std.Execution.Native',
     'Std.Memory.Native',
     'Std.Interop.C.Native',
-    'Runtime.Layout',
-    'Runtime.Memory',
     'Runtime'
-  ];
+  ]);
 end function;
 
-// A routine that the compiler implements for a public built-in standard unit.
-public type BuiltinRoutine = record
-  // Documented routine spelling, such as `WriteLn`.
+// A public declaration that the compiler supplies without an SDK source file.
+public type BuiltinMember = record
+  // Completion category for a routine, type or binding.
+  public Category: string := 'routine';
+  // Public member name.
   public Name: string;
   // Declaration heading as a caller writes against it.
   public Signature: string;
@@ -40,168 +45,190 @@ public type BuiltinRoutine = record
   public Documentation: string;
 end record;
 
-// A public standard unit that has no SDK source because the compiler implements it.
-public type BuiltinUnit = record
-  // Documented unit spelling, such as `Std.Process`.
-  public Name: string;
-  // Exact unit name used by imports.
-  public Key: string;
-  // Routines in documentation order.
-  public Routines: array of BuiltinRoutine;
-end record;
-
-function Memory(): BuiltinUnit;
+function AtomicMembers(Raw: boolean): array of BuiltinMember;
 begin
-  return BuiltinUnit(
-    Name := 'Runtime.Memory', Key := 'Runtime.Memory', Routines := [
-      BuiltinRoutine(
-        Name := 'Allocate', Signature := 'function Allocate(Bytes: uint64): Address;',
-        Documentation := 'Returns an uninitialized block of Bytes, aligned to at least eight bytes. Returns NullAddress when Bytes is zero or allocation fails.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Free', Signature := 'procedure Free(Base: Address);',
-        Documentation := 'Releases one block returned by Allocate. Free of NullAddress does nothing.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Zero', Signature := 'procedure Zero(Base: Address; Bytes: uint64);',
-        Documentation := 'Clears Bytes from Base. The entire range must be writable.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Copy',
-        Signature := 'procedure Copy(Destination: Address; Source: Address; Bytes: uint64);',
-        Documentation := 'Copies Bytes between two live byte spans. The destination must be writable and the spans must not overlap.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'LoadU64', Signature := 'function LoadU64(Base: Address; Offset: uint64): uint64;',
-        Documentation := 'Reads eight bytes at Base + Offset in native byte order.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'StoreU64',
-        Signature := 'procedure StoreU64(Base: Address; Offset: uint64; Value: uint64);',
-        Documentation := 'Writes Value as eight bytes at Base + Offset in native byte order.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'LoadU8', Signature := 'function LoadU8(Base: Address; Offset: uint64): uint8;',
-        Documentation := 'Reads one byte at Base + Offset.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'StoreU8',
-        Signature := 'procedure StoreU8(Base: Address; Offset: uint64; Value: uint8);',
-        Documentation := 'Writes Value as one byte at Base + Offset.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'LoadAddress',
-        Signature := 'function LoadAddress(Base: Address; Offset: uint64): Address;',
-        Documentation := 'Reads one address at Base + Offset in native byte order.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'StoreAddress',
-        Signature := 'procedure StoreAddress(Base: Address; Offset: uint64; Value: Address);',
-        Documentation := 'Writes Value as one address at Base + Offset in native byte order.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'AddressBits', Signature := 'function AddressBits(Value: Address): uint64;',
-        Documentation := 'Returns the untraced address bits as a uint64.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'AddressFromBits', Signature := 'function AddressFromBits(Bits: uint64): Address;',
-        Documentation := 'Returns an address with the supplied bits. Does not check that the address is live.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Service',
-        Signature := 'function Service(Operation: uint64; First: uint64; Second: uint64; Third: uint64): uint64;',
-        Documentation := 'Calls an internal service from the bundled runtime image.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Sse32',
-        Signature := 'function Sse32(Operation: uint64; Left: uint64; Right: uint64): uint64;',
-        Documentation := 'Reads the SSE control word or operates on binary32 bits in a runtime routine. Operation must be a supported decimal literal.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Invoke',
-        Signature := 'function Invoke(Code: Address; Arguments: Address; Closure: uint64): uint64;',
-        Documentation := 'Calls a native routine with a borrowed word vector and closure bits. The caller must match the native routine signature and root live managed values.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Stack', Signature := 'function Stack(Bytes: uint64): Address;',
-        Documentation := 'Reserves uninitialized stack bytes in a runtime routine. Use a literal multiple of eight. Release or stop using the address before the routine returns.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'StaticStorage', Signature := 'function StaticStorage(Bytes: uint64): Address;',
-        Documentation := 'Reserves zero-initialized, untraced image storage at this call site. Use a literal multiple of eight in the bundled runtime.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Bindings', Signature := 'function Bindings(): Address;',
-        Documentation := 'Returns the writable routine binding table of the bundled runtime.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'InheritedEnvironment', Signature := 'function InheritedEnvironment(): Address;',
-        Documentation := 'Returns the current Linux environment vector or NullAddress on Windows.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'CurrentFiber', Signature := 'function CurrentFiber(): Address;',
-        Documentation := 'Returns the handle of the current Windows fiber. The thread must already run as a fiber.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'ExecutionCells', Signature := 'function ExecutionCells(): Address;',
-        Documentation := 'Returns the 32 writable bytes that generated frames read for the current execution, the active task, and the entry hooks.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'FramePointer', Signature := 'function FramePointer(): Address;',
-        Documentation := 'Returns the current native stack frame pointer of a runtime routine.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Text', Signature := 'function Text(Literal: string): Address;',
-        Documentation := 'Returns the address of the read-only UTF-8 bytes of a nonempty string literal without NUL. A NUL byte follows the text.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Callback', Signature := 'function Callback(Routine): Address;',
-        Documentation := 'Returns the C ABI address of a named runtime routine with raw value parameters. Use it from a runtime routine and match the C callback prototype.'#10
+  var Members: array of BuiltinMember := [];
+  if not Raw then
+    for Name: string in Atomics.Cells do
+      Members := Members + [
+        BuiltinMember(
+          Category := 'type', Name := Name, Signature := 'type ' + Name + ' = opaque;',
+          Documentation := 'Shared ' + Atomics.Scalar(Name) + ' cell. Use New' + Name +
+            ' to create a cell. Copies keep the same storage alive. Pass the reference by value to FPASM.'#10
+        )
+      ];
+    end for;
+  end if;
+
+  for Name: string in Atomics.Members(Raw) do
+    const Spec: Atomics.Signature := Atomics.Lookup(Name, Raw);
+    Members := Members + [
+      BuiltinMember(
+        Name := Name, Signature := Atomics.Heading(Name, Spec),
+        Documentation := Atomics.Description(Spec)
       )
-    ]
-  );
+    ];
+  end for;
+
+  return Members;
 end function;
 
-function Process(): BuiltinUnit;
+function Memory(): array of BuiltinMember;
 begin
-  return BuiltinUnit(
-    Name := 'Std.Process', Key := 'Std.Process', Routines := [
-      BuiltinRoutine(
-        Name := 'Arguments', Signature := 'function Arguments(): array of string;',
-        Documentation := 'Returns the guest arguments passed on the executable command line, in order.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Platform', Signature := 'function Platform(): string;',
-        Documentation := 'Returns ''windows'' or ''linux'' for the operating system of the executable.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'ExecutablePath', Signature := 'function ExecutablePath(): string;',
-        Documentation := 'Returns the path of the running executable, or an empty string without a UTF-8 path.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'Environment',
-        Signature := 'function Environment(Name: string): result of (string, Std.Io.Fs.IoError);',
-        Documentation := 'Returns the UTF-8 value of environment variable Name, NotFound when unset, or InvalidText on invalid input or value.'#10
-      ),
-      BuiltinRoutine(
-        Name := 'SetExitCode', Signature := 'procedure SetExitCode(Code: uint8);',
-        Documentation := 'Sets the process exit status on normal completion. Execution continues and the last call wins.'#10
-      )
-    ]
-  );
+  return [
+    BuiltinMember(
+      Category := 'type', Name := 'Address', Signature := 'type Address = opaque;',
+      Documentation := 'Untraced native address. Keep the referenced storage alive for every access.'#10
+    ),
+    BuiltinMember(
+      Category := 'binding', Name := 'NullAddress', Signature := 'const NullAddress: Address;',
+      Documentation := 'Zero address. An allocation can return this value on failure.'#10
+    ),
+    BuiltinMember(
+      Name := 'Allocate', Signature := 'function Allocate(Bytes: uint64): Address;',
+      Documentation := 'Returns an uninitialized block of Bytes, aligned to at least eight bytes. Returns NullAddress when Bytes is zero or allocation fails.'#10
+    ),
+    BuiltinMember(
+      Name := 'Free', Signature := 'procedure Free(Base: Address);',
+      Documentation := 'Releases one block returned by Allocate. Free of NullAddress does nothing.'#10
+    ),
+    BuiltinMember(
+      Name := 'Zero', Signature := 'procedure Zero(Base: Address; Bytes: uint64);',
+      Documentation := 'Clears Bytes from Base. The entire range must be writable.'#10
+    ),
+    BuiltinMember(
+      Name := 'Copy',
+      Signature := 'procedure Copy(Destination: Address; Source: Address; Bytes: uint64);',
+      Documentation := 'Copies Bytes between two live byte spans. The destination must be writable and the spans must not overlap.'#10
+    ),
+    BuiltinMember(
+      Name := 'LoadU64', Signature := 'function LoadU64(Base: Address; Offset: uint64): uint64;',
+      Documentation := 'Reads eight bytes at Base + Offset in native byte order.'#10
+    ),
+    BuiltinMember(
+      Name := 'StoreU64',
+      Signature := 'procedure StoreU64(Base: Address; Offset: uint64; Value: uint64);',
+      Documentation := 'Writes Value as eight bytes at Base + Offset in native byte order.'#10
+    ),
+    BuiltinMember(
+      Name := 'LoadU8', Signature := 'function LoadU8(Base: Address; Offset: uint64): uint8;',
+      Documentation := 'Reads one byte at Base + Offset.'#10
+    ),
+    BuiltinMember(
+      Name := 'StoreU8',
+      Signature := 'procedure StoreU8(Base: Address; Offset: uint64; Value: uint8);',
+      Documentation := 'Writes Value as one byte at Base + Offset.'#10
+    ),
+    BuiltinMember(
+      Name := 'LoadAddress',
+      Signature := 'function LoadAddress(Base: Address; Offset: uint64): Address;',
+      Documentation := 'Reads one address at Base + Offset in native byte order.'#10
+    ),
+    BuiltinMember(
+      Name := 'StoreAddress',
+      Signature := 'procedure StoreAddress(Base: Address; Offset: uint64; Value: Address);',
+      Documentation := 'Writes Value as one address at Base + Offset in native byte order.'#10
+    ),
+    BuiltinMember(
+      Name := 'AddressBits', Signature := 'function AddressBits(Value: Address): uint64;',
+      Documentation := 'Returns the untraced address bits as a uint64.'#10
+    ),
+    BuiltinMember(
+      Name := 'AddressFromBits', Signature := 'function AddressFromBits(Bits: uint64): Address;',
+      Documentation := 'Returns an address with the supplied bits. Does not check that the address is live.'#10
+    ),
+    BuiltinMember(
+      Name := 'Service',
+      Signature := 'function Service(Operation: uint64; First: uint64; Second: uint64; Third: uint64): uint64;',
+      Documentation := 'Calls an internal service from the bundled runtime image.'#10
+    ),
+    BuiltinMember(
+      Name := 'Sse32',
+      Signature := 'function Sse32(Operation: uint64; Left: uint64; Right: uint64): uint64;',
+      Documentation := 'Reads the SSE control word or operates on binary32 bits in a runtime routine. Operation must be a supported decimal literal.'#10
+    ),
+    BuiltinMember(
+      Name := 'Invoke',
+      Signature := 'function Invoke(Code: Address; Arguments: Address; Closure: uint64): uint64;',
+      Documentation := 'Calls a native routine with a borrowed word vector and closure bits. The caller must match the native routine signature and root live managed values.'#10
+    ),
+    BuiltinMember(
+      Name := 'Stack', Signature := 'function Stack(Bytes: uint64): Address;',
+      Documentation := 'Reserves uninitialized stack bytes in a runtime routine. Use a literal multiple of eight. Release or stop using the address before the routine returns.'#10
+    ),
+    BuiltinMember(
+      Name := 'StaticStorage', Signature := 'function StaticStorage(Bytes: uint64): Address;',
+      Documentation := 'Reserves zero-initialized, untraced image storage at this call site. Use a literal multiple of eight in the bundled runtime.'#10
+    ),
+    BuiltinMember(
+      Name := 'Bindings', Signature := 'function Bindings(): Address;',
+      Documentation := 'Returns the writable routine binding table of the bundled runtime.'#10
+    ),
+    BuiltinMember(
+      Name := 'InheritedEnvironment', Signature := 'function InheritedEnvironment(): Address;',
+      Documentation := 'Returns the current Linux environment vector or NullAddress on Windows.'#10
+    ),
+    BuiltinMember(
+      Name := 'CurrentFiber', Signature := 'function CurrentFiber(): Address;',
+      Documentation := 'Returns the handle of the current Windows fiber. The thread must already run as a fiber.'#10
+    ),
+    BuiltinMember(
+      Name := 'ExecutionCells', Signature := 'function ExecutionCells(): Address;',
+      Documentation := 'Returns the 32 writable bytes that generated frames read for the current execution, the active task, and the entry hooks.'#10
+    ),
+    BuiltinMember(
+      Name := 'FramePointer', Signature := 'function FramePointer(): Address;',
+      Documentation := 'Returns the current native stack frame pointer of a runtime routine.'#10
+    ),
+    BuiltinMember(
+      Name := 'Text', Signature := 'function Text(Literal: string): Address;',
+      Documentation := 'Returns the address of the read-only UTF-8 bytes of a nonempty string literal without NUL. A NUL byte follows the text.'#10
+    ),
+    BuiltinMember(
+      Name := 'Callback', Signature := 'function Callback(Routine): Address;',
+      Documentation := 'Returns the C ABI address of a named runtime routine with raw value parameters. Use it from a runtime routine and match the C callback prototype.'#10
+    )
+  ] + AtomicMembers(true);
 end function;
 
-function LayoutUnit(): BuiltinUnit;
+function Process(): array of BuiltinMember;
+begin
+  return [
+    BuiltinMember(
+      Name := 'Arguments', Signature := 'function Arguments(): array of string;',
+      Documentation := 'Returns the guest arguments passed on the executable command line, in order.'#10
+    ),
+    BuiltinMember(
+      Name := 'Platform', Signature := 'function Platform(): string;',
+      Documentation := 'Returns ''windows'' or ''linux'' for the operating system of the executable.'#10
+    ),
+    BuiltinMember(
+      Name := 'ExecutablePath', Signature := 'function ExecutablePath(): string;',
+      Documentation := 'Returns the path of the running executable, or an empty string without a UTF-8 path.'#10
+    ),
+    BuiltinMember(
+      Name := 'Environment',
+      Signature := 'function Environment(Name: string): result of (string, Std.Io.Fs.IoError);',
+      Documentation := 'Returns the UTF-8 value of environment variable Name, NotFound when unset, or InvalidText on invalid input or value.'#10
+    ),
+    BuiltinMember(
+      Name := 'SetExitCode', Signature := 'procedure SetExitCode(Code: uint8);',
+      Documentation := 'Sets the process exit status on normal completion. Execution continues and the last call wins.'#10
+    )
+  ];
+end function;
+
+function LayoutUnit(): array of BuiltinMember;
 begin
   const Items: array of Layout.Constant := Layout.Constants();
-  var Members: array of BuiltinRoutine := array.CreateFilled(
+  var Members: array of BuiltinMember := array.CreateFilled(
     Items.Length(),
-    BuiltinRoutine(Name := '', Signature := '', Documentation := '')
+    BuiltinMember(Name := '', Signature := '', Documentation := '')
   );
   for I: int64 := 0 to Items.Length() - 1 do
     const Item: Layout.Constant := Items[I];
-    Members[I] := BuiltinRoutine(
-      Name := Item.Name,
+    Members[I] := BuiltinMember(
+      Category := 'binding', Name := Item.Name,
       Signature := 'const ' + Item.Name + ': uint64 = ' + Diagnostics.FormatDecimal(
         Item.Value
       ) + ';',
@@ -209,31 +236,31 @@ begin
     );
   end for;
 
-  return BuiltinUnit(Name := 'Runtime.Layout', Key := 'Runtime.Layout', Routines := Members);
+  return Members;
 end function;
 
-// Return the public built-in standard units in name order.
-public function PublicUnits(): array of BuiltinUnit;
+// Return the declarations of the requested public unit Key, or an empty array for an unknown unit.
+public function PublicMembers(Key: string): array of BuiltinMember;
 begin
-  return [LayoutUnit(), Memory(), Process()];
+  return case Key of
+    when 'Runtime.Layout': LayoutUnit();
+    when 'Runtime.Memory': Memory();
+    when Atomics.UnitName: AtomicMembers(false);
+    when 'Std.Process': Process();
+    else [];
+  end case;
 end function;
 
-// Return the routine spellings of the public built-in unit named `Key`.
-// Returns an empty array for any other unit.
-public function RoutineNames(Key: string): array of string;
+// Return all built-in declaration names for member suggestions in unit Key.
+public function MemberNames(Key: string): array of string;
 begin
-  for Item: BuiltinUnit in PublicUnits() do
-    if Item.Key = Key then
-      var Names: array of string := array.CreateFilled(Item.Routines.Length(), '');
-      for I: int64 := 0 to Item.Routines.Length() - 1 do
-        Names[I] := Item.Routines[I].Name;
-      end for;
-
-      return Names;
-    end if;
+  const Members: array of BuiltinMember := PublicMembers(Key);
+  var Names: array of string := array.CreateFilled(Members.Length(), '');
+  for I: int64 := 0 to Members.Length() - 1 do
+    Names[I] := Members[I].Name;
   end for;
 
-  return [];
+  return Names;
 end function;
 
 // Return parameter labels for a compiler intrinsic in declaration order.
@@ -459,6 +486,10 @@ begin
     end if;
   end if;
 
+  if UnitName = Atomics.UnitName then
+    return Atomics.Labels(Atomics.Lookup(Member, false));
+  end if;
+
   if UnitName = 'Runtime.Memory' then
     return case Member of
       when 'Allocate', 'Stack', 'StaticStorage': ['Bytes'];
@@ -474,7 +505,7 @@ begin
       when 'Invoke': ['Code', 'Arguments', 'Closure'];
       when 'Text': ['Literal'];
       when 'Callback': ['Routine'];
-      else [];
+      else Atomics.Labels(Atomics.Lookup(Member, true));
     end case;
   end if;
 

@@ -39,6 +39,27 @@ begin
   end for;
 end procedure;
 
+@Test.Fact
+procedure SharedCountersCheckEveryTicketAndFinalValue();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Harness.Repository(), 'benchmarks/fpasm/atomics.fpasproj');
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Project, 'count.exe'], 0);
+  for Name: string in [
+    'atomic-mailbox', 'atomic-fpas', 'atomic-raw', 'atomic-fpasm',
+    'atomic-cas-fpas', 'atomic-cas-fpasm'
+  ] do
+    Harness.Run(
+      Work.Directory,
+      'count.exe',
+      [Name, '--quick', '--shared'],
+      0,
+      'checksum=130816'#10,
+      []
+    );
+  end for;
+end procedure;
+
 procedure CheckRows(Path: string; Arg: string; Count: int64);
 begin
   const Report: Child.RunOutput := Child.RunWithOptions(

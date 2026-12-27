@@ -1,0 +1,57 @@
+// [Documentation](../../../../docs/pascal/std/audio/testing.md)
+
+unit Tests.Fpas.Std.Audio.Reservations;
+
+uses Std.Audio as A;
+uses Std.Execution.Threads as Threads;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Cycle(Within: Threads.Scope): result of (int64, A.AudioError);
+begin
+  const Limit: int64 := 3;
+  const Options: A.Options := A.Options(
+    MaxCommands := Limit, MaxVoices := 1, MaxReports := 1, MaxStreams := 0
+  );
+  using const Audio: A.Session := try A.Session.OpenSimulated(Within, Options);
+  const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
+  const Id: A.Voice := try Audio.Play(Sound, A.Playback());
+  discard try Audio.Advance(1);
+  Assert.Equal(A.Event.Started(Id, 0), Audio.Poll().Unwrap());
+  Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Ended(_));
+
+  // The worker retains each rejection until the caller consumes it. Refill the
+  // queue while the worker is removing commands and returning their positions.
+  for I: int64 := 1 to Limit do
+    discard try Audio.Control(Id, A.Change.Pause);
+  end for;
+
+  for I: int64 := 1 to 64 do
+    discard try Audio.Advance(1);
+    Assert.IsTrue(Audio.SetBusGain(A.Bus.Effects, 1.0, 0) is Error(A.AudioError.Full));
+    Assert.IsTrue(Audio.PlayStream('disabled', A.Playback()) is Error(A.AudioError.StreamLimit));
+    Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Rejected(_, _, A.AudioError.StaleVoice, _));
+    discard try Audio.SetBusGain(A.Bus.Effects, 1.0, 0);
+    discard try Audio.Advance(1);
+    discard try Audio.Control(Id, A.Change.Pause);
+  end for;
+
+  discard try Audio.Advance(1);
+  Audio.Close();
+  Assert.IsTrue(Audio.Control(Id, A.Change.Pause) is Error(A.AudioError.Closed));
+  for I: int64 := 1 to Limit do
+    Assert.IsTrue(Audio.Poll().Unwrap() is A.Event.Rejected(_, _, A.AudioError.StaleVoice, _));
+  end for;
+
+  Assert.IsTrue(Audio.Poll() is None);
+  return Ok(Limit);
+end function;
+
+@Test.Fact
+procedure ReusesExactlyOneCommandPositionForEachConsumedRejection();
+begin
+  Assert.Equal(3, Threads.Run(Cycle, 1).Unwrap());
+end procedure;
+
+end unit;
+

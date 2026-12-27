@@ -6,6 +6,7 @@ uses Compiler.Semantic.Interop as Interop;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Source.Units.Atomics as Atomics;
 
 const InvalidTarget: string := 'cpointer needs a C-compatible or opaque target type';
 
@@ -57,7 +58,9 @@ public function TargetProblem(State: Model.WorkspaceSemantics; Id: int64): strin
 requires Id >= Types.Pending;
 begin
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
-  if Shape.Tag in [Types.Kind.TypeParameter, Types.Kind.OpaqueValue] then
+  if (Shape.Tag = Types.Kind.OpaqueValue) and (Atomics.Payload(Shape.Name) <> '') then
+    return InvalidTarget;
+  elsif Shape.Tag in [Types.Kind.TypeParameter, Types.Kind.OpaqueValue] then
     return '';
   elsif (Shape.Tag = Types.Kind.Callable) and (Shape.Parts.Length() > 0) then
     return SignatureProblem(State, Shape);

@@ -421,4 +421,5 @@ The scalar loop had the same address and instruction bytes in both files.
 Use checked spans. A loop over the span length can already avoid all repeated checks.
 If the caller passes a separate count, the count can exceed the length at run time.
 Clamping the count would suppress an error. Rejecting it at entry could suppress writes before the first invalid access.
-Use the checked loop when the complete interval has no proof. None of the SDK measurements establishes a need for [unchecked pointers](../../../future/fpasm.md#unchecked-pointers).
+Use the checked loop when the complete interval has no proof.
+The SDK measurements show no need for [unchecked FPASM pointers](../../../future/runtime-gaps.md#unchecked-fpasm-pointers).

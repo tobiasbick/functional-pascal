@@ -10,9 +10,10 @@ static void remap(FpasInstruction *op, const Id *registers)
     if (op->opcode == FPAS_OP_RUN_GRAPH) {
         /* A zero capture base denotes an empty window when there are leading inputs. */
         mask = op->b == 0 ? 4u : 6u;
-    } else if (op->opcode == FPAS_OP_MAKE_AGGREGATE) {
-        if (access.count)
-            mask |= 2u;
+    } else if (op->opcode == FPAS_OP_MAKE_AGGREGATE || op->opcode == FPAS_OP_ATOMIC ||
+               op->opcode == FPAS_OP_RUNTIME_SERVICE) {
+        /* Operand a is an optional destination. Operand b starts the input window. */
+        mask = access.count ? 3u : 1u;
     } else if (op->opcode == FPAS_OP_MAKE_VARIANT || op->opcode == FPAS_OP_MAKE_CLOSURE ||
                op->opcode == FPAS_OP_CALL || op->opcode == FPAS_OP_CALL_VALUE ||
                op->opcode == FPAS_OP_HOST_CALL || op->opcode == FPAS_OP_CALL_C) {

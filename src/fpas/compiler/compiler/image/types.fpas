@@ -72,11 +72,17 @@ public function AddRecord(
   FieldNames: array of int64;
   FieldTypes: array of int64;
   Owns: boolean;
-  HasCallable: boolean
+  BlocksEquality: boolean
 ): int64;
 begin
   return Table.Add(
-    Table.RecordLayout(NameIndex, ToU64Array(FieldNames), ToU64Array(FieldTypes), Owns, HasCallable)
+    Table.RecordLayout(
+      NameIndex,
+      ToU64Array(FieldNames),
+      ToU64Array(FieldTypes),
+      Owns,
+      BlocksEquality
+    )
   );
 end function;
 
@@ -106,8 +112,8 @@ begin
   return Table.Property(Described, false);
 end function;
 
-// Report whether Described is itself callable or can contain a callable value.
-public function TypeHasCallable(Described: int64): boolean;
+// Return whether Described contains a callable or an atomic cell.
+public function TypeBlocksEquality(Described: int64): boolean;
 begin
   return Table.Property(Described, true);
 end function;
@@ -152,7 +158,8 @@ begin
     Desc := Desc,
     Kind := Kind,
     First := First,
-    Second := Second
+    Second := Second,
+    BlocksEquality := Kind = ImageWire.KindAtomic
   );
   // A C pointer stores an address. The pointed-to value is outside this layout.
   if Kind <> ImageWire.KindCPointer then
@@ -233,7 +240,7 @@ begin
     First := Base,
     Second := 0,
     Owns := false,
-    HasCallable := false
+    BlocksEquality := false
   );
   Table.IncludeMember(var Item, Base);
   return Table.Add(Item);
@@ -254,7 +261,7 @@ begin
       First := 0,
       Second := 0,
       Owns := false,
-      HasCallable := false
+      BlocksEquality := false
     )
   );
 end function;
@@ -276,7 +283,7 @@ begin
       First := 0,
       Second := 0,
       Owns := false,
-      HasCallable := false
+      BlocksEquality := false
     )
   );
   Subranges[Described] := SubrangeInfo(Low := Low, High := High);
@@ -359,7 +366,7 @@ begin
       First := 0,
       Second := 0,
       Owns := false,
-      HasCallable := true
+      BlocksEquality := true
     )
   );
   Maps.Set(var TypeIndex, Key, Interned);

@@ -134,11 +134,19 @@ begin
   return -1;
 end function;
 
-// Append the checked non-control instruction Step and the inputs starting at First to Work.
-public procedure Emit(var Work: Values.Builder; Step: Nodes.Node; First: int64);
+// Append Step to Work with inputs from First. Atomic names the checked ordered operation, if any.
+public procedure Emit(var Work: Values.Builder; Step: Nodes.Node; First: int64; Atomic: string);
 begin
   const Output: int64 := Destination(Work, Step);
   const Args: array of int64 := Values.Inputs(var Work, First);
+  if Atomic <> '' then
+    Values.Emit(
+      var Work,
+      Ssa.Instruction(Kind := Op.AtomicCode(Atomic), Destination := Output, Inputs := Args)
+    );
+    return;
+  end if;
+
   if Step.Name = 'span.len' then
     Values.Emit(
       var Work,

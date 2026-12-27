@@ -76,6 +76,9 @@ end program;
 `Move` and `CopyTree` return `AlreadyExists` if the destination exists.
 `Move` returns `CrossDevice` when the source and destination are on separate
 filesystems. The filesystem must support exclusive directory rename.
+On Windows an open child file can temporarily block a directory move.
+The runtime retries a sharing or access failure up to 12 times at 10 ms intervals.
+It keeps the same directory handle and never replaces an existing destination.
 
 `CopyTree` reads the source incrementally. It copies regular files in blocks
 and creates directories under a temporary directory beside the destination.
@@ -103,5 +106,6 @@ POSIX, the access mode determines whether the entry is read-only.
 copy. The copied files have their own identity.
 
 Source [Std.Io.Fs.Directory](../../../../../src/fpas/std/io/fs/directory.fpas).
-Tests [Filesystem operations](../../../../../tests/fpas/std/io/fs/filesystem.fpas)
-and [extended I/O](../../../../../tests/fpas/std/io/fs/complete.fpas).
+Tests [Filesystem operations](../../../../../tests/fpas/std/io/fs/filesystem.fpas),
+[extended I/O](../../../../../tests/fpas/std/io/fs/complete.fpas)
+and [a move during a child read](../../../../../tests/fpas/std/io/fs/move.fpas).

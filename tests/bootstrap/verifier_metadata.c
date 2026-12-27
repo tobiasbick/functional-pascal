@@ -203,6 +203,60 @@ static bool runtime_hook_calls(void)
     return expect(&fixture, "A runtime entry cannot call itself");
 }
 
+/* A raw CAS reads all four registers. Store and fence have no destination. */
+static bool atomic_windows(void)
+{
+    Fixture fixture;
+    initialize(&fixture);
+    FpasTypeId registers[] = {
+        FPAS_TYPE_ADDRESS, FPAS_TYPE_UINT64, FPAS_TYPE_INT32, FPAS_TYPE_INT32, FPAS_TYPE_INT32
+    };
+    FpasTypeDescriptor types[] = {
+        fixture.program.types[0],
+        {.kind = FPAS_TYPE_KIND_CALLABLE, .as.callable = {.parameter_count = 4, .parameter_types = registers}}
+    };
+    FpasInstruction steps[] = {
+        {.opcode = FPAS_OP_RETURN_VOID},
+        {.opcode = FPAS_OP_ATOMIC, .a = 4, .c = 4, .d = FPAS_ATOMIC_COMPARE_EXCHANGE},
+        {.opcode = FPAS_OP_ATOMIC, .a = FPAS_NONE, .c = 3, .d = FPAS_ATOMIC_STORE},
+        {.opcode = FPAS_OP_ATOMIC, .a = FPAS_NONE, .d = FPAS_ATOMIC_FENCE},
+        {.opcode = FPAS_OP_RETURN_VOID}
+    };
+    fixture.functions[1] = (FpasFunction){.signature = 1, .first_instruction = 1, .instruction_count = 4,
+                                         .register_count = 5, .register_types = registers};
+    fixture.program.types = types;
+    fixture.program.type_count = 2;
+    fixture.program.instructions = steps;
+    fixture.program.instruction_count = sizeof(steps) / sizeof(*steps);
+    if (!expect(&fixture, NULL))
+        return false;
+    types[1].as.callable.parameter_count = 3;
+    if (!expect(&fixture, "Instruction reads an uninitialized register"))
+        return false;
+    types[1].as.callable.parameter_count = 4;
+    registers[3] = FPAS_TYPE_UINT32;
+    if (!expect(&fixture, "Invalid ATOMIC argument type or role"))
+        return false;
+    registers[3] = FPAS_TYPE_INT32;
+    steps[1].b = UINT32_MAX;
+    if (!expect(&fixture, "Invalid ATOMIC argument window"))
+        return false;
+    steps[1].b = 0;
+    steps[1].a = FPAS_NONE;
+    if (!expect(&fixture, "Invalid ATOMIC destination"))
+        return false;
+    steps[1].a = 4;
+    steps[2].a = 4;
+    if (!expect(&fixture, "Invalid ATOMIC destination"))
+        return false;
+    steps[2].a = FPAS_NONE;
+    steps[3].c = 1;
+    if (!expect(&fixture, "Fence and pause take no operands"))
+        return false;
+    steps[3].d = UINT32_MAX;
+    return expect(&fixture, "Invalid ATOMIC operation");
+}
+
 static bool recursive_types(void)
 {
     Fixture fixture;
@@ -402,6 +456,6 @@ int main(void)
     Fixture fixture;
     initialize(&fixture);
     return expect(&fixture, NULL) && names() && tables() && trace_points() && debug_bindings() &&
-           runtime_hook_calls() && recursive_types() && forward_layouts() && repeated_borrows() &&
+           runtime_hook_calls() && atomic_windows() && recursive_types() && forward_layouts() && repeated_borrows() &&
            forwarded_borrows() && borrowed_element() ? 0 : 1;
 }

@@ -167,6 +167,12 @@ The mixer reuses the lowest free slot. A new generation distinguishes the next v
 | `Full` | Let the worker process commands and collect rejections. `MaxCommands` includes unread `Rejected` events. |
 
 A failed admission releases all reservations from that attempt.
+The owner and worker share three [atomic counts](../execution/atomics.md) for streams, reports and commands.
+A compare-and-exchange increments a count only if a position is available.
+The owner releases a stream position after joining its retired decoder.
+Reading a terminal event releases its report position. Reading a rejection releases the command position.
+The worker releases other command positions after processing the command.
+A separate stop flag signals closure. The queues still carry requests, replies and events.
 The event queue holds up to `2 * MaxReports + MaxCommands + 1` entries. The extra position holds an output failure.
 The command queue reserves one position for a device request and one reply per decoder. These positions remain available when all command positions are in use.
 
@@ -189,6 +195,7 @@ These waits detect missing replies. They do not determine the sample rate.
 
 - [Session lifetime, voice admission and public operations](../../../../src/fpas/std/audio/session/lifetime.fpas)
 - [Commands, events and queue capacity](../../../../src/fpas/std/audio/session/protocol.fpas)
+- [Atomic reservation and release](../../../../src/fpas/std/audio/session/reservations.fpasm)
 - [Playback counters and timing samples](../../../../src/fpas/std/audio/session/metrics.fpas)
 - [Native playback and simulated requests](../../../../src/fpas/std/audio/session/output.fpas)
 - [Mixer commands and decoder replies](../../../../src/fpas/std/audio/session/worker.fpas)

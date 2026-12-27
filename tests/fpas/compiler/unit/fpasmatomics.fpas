@@ -1,0 +1,156 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Fpas.Compiler.Unit.FpasmAtomics;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.ModuleVerify as Modules;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+function Body(Number: uint64): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ResultType := Op.TypeVoid,
+    ValueTypes := [Number, Program.FirstDescriptor, Number, Number, Number, Number, Number],
+    ValueRoles := array.CreateFilled(7, Op.RoleValue),
+    ValueTraced := [false, true, false, false, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 0, HasBits := true),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.AtomicLoad, Destination := 2, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.AtomicLoad, Destination := 3, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.AtomicStore, Inputs := [1, 0]),
+          Ssa.Instruction(Kind := Op.AtomicExchange, Destination := 4, Inputs := [1, 0]),
+          Ssa.Instruction(Kind := Op.AtomicCompareExchange, Destination := 5, Inputs := [1, 0, 0]),
+          Ssa.Instruction(Kind := Op.AtomicFetchAdd, Destination := 6, Inputs := [1, 0]),
+          Ssa.Instruction(Kind := Op.AtomicFence),
+          Ssa.Instruction(Kind := Op.CpuPause)
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+end function;
+
+function Check(G: Ssa.Graph; Number: uint64): string;
+begin
+  return Modules.Check(
+    Program.Module(
+      Strings := [[109]],
+      Types := [
+        Program.TypeDesc(Kind := Program.KindAtomic, First := Number),
+        Program.TypeDesc(Kind := Program.KindCallable, First := Op.TypeVoid)
+      ],
+      Routines := [
+        Program.Routine(Name := 0, Signature := Program.FirstDescriptor + 1, Graph := G)
+      ],
+      Entry := 0
+    )
+  );
+end function;
+
+@Test.Fact
+procedure OptimizersKeepBothReadsAndAllOrderedEffects();
+begin
+  for Number: uint64 in [Op.TypeInt32, Op.TypeUInt32, Op.TypeInt64, Op.TypeUInt64] do
+    const G: Ssa.Graph := Body(Number);
+    Assert.Equal('', Check(G, Number));
+    const After: Ssa.Graph := Dce.Optimize(Simplify.Optimize(G));
+    Assert.Equal('', Check(After, Number));
+    Assert.Equal(G.Blocks[0].Operations, After.Blocks[0].Operations);
+    for I: int64 := 2 to 9 do
+      const Flags: uint64 := Op.Flags(After.Blocks[0].Operations[I].Kind);
+      Assert.IsTrue((Flags and Op.FlagPure) = 0);
+      if I <> 9 then
+        Assert.IsTrue((Flags and Op.FlagReadsMemory) <> 0);
+        Assert.IsTrue((Flags and Op.FlagWritesMemory) <> 0);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsForgedCellsAndOrdinaryFieldAccess();
+begin
+  var G: Ssa.Graph := Body(Op.TypeInt32);
+  Assert.ContainsText('invalid atomic cell descriptor', Check(G, Op.TypeUInt8));
+  Assert.ContainsText('invalid atomic cell initializer', Check(G, Op.TypeUInt32));
+  G.ValueTypes[2] := Op.TypeUInt32;
+  Assert.ContainsText('cell and payload types disagree', Check(G, Op.TypeInt32));
+  G.Blocks[0].Operations[2].Kind := Op.GetField;
+  Assert.ContainsText('ordinary access to an atomic cell', Check(G, Op.TypeInt32));
+  G := Body(Op.TypeInt32);
+  G.Blocks[0].Operations[1].Inputs := [];
+  Assert.ContainsText('invalid atomic cell initializer', Check(G, Op.TypeInt32));
+  G := Body(Op.TypeInt32);
+  G.ValueTypes[1] := Program.FirstDescriptor + 1;
+  Assert.ContainsText('expected an atomic cell reference', Check(G, Op.TypeInt32));
+end procedure;
+
+@Test.Fact
+procedure RejectsIncorrectRolesWidthsEffectsAndOperands();
+begin
+  const Initial: Ssa.Graph := Body(Op.TypeUInt64);
+  var G: Ssa.Graph := Initial;
+  G.ValueTraced[1] := false;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G := Initial;
+  G.ValueRoles[1] := Op.RoleBorrow;
+  Assert.IsTrue(Verify.Check(G) <> '');
+  G := Initial;
+  G.Runtime := true;
+  Assert.IsTrue(Verify.Check(G) <> '');
+  G := Initial;
+  G.Blocks[0].Operations[6].Inputs := [1, 0];
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G := Initial;
+  G.ValueTypes[6] := Op.TypeInt64;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G := Initial;
+  G.Blocks[0].Operations[8].Aux0 := 1;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G := Initial;
+  G.Blocks[0].Operations[9].Inputs := [0];
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G := Initial;
+  G.Blocks[0].Operations[2].Destination := -1;
+  Assert.IsTrue(Verify.Check(G) <> '');
+end procedure;
+
+@Test.Fact
+procedure RequiresRawAddressAndUnsignedByteOffset();
+begin
+  var G: Ssa.Graph := Ssa.Graph(
+    Runtime := true, ResultType := Op.TypeVoid,
+    ValueTypes := [Op.TypeAddress, Op.TypeUInt64, Op.TypeInt32],
+    ValueRoles := array.CreateFilled(3, Op.RoleValue), ValueTraced := [false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 0, HasBits := true),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 1, HasBits := true),
+          Ssa.Instruction(Kind := Op.AtomicLoad, Destination := 2, Inputs := [0, 1]),
+          Ssa.Instruction(Kind := Op.AtomicStore, Inputs := [0, 1, 2])
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(G));
+  G.ValueTypes[1] := Op.TypeInt64;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+  G.ValueTypes[1] := Op.TypeUInt64;
+  G.ValueTypes[0] := Op.TypeUInt64;
+  Assert.ContainsText('invalid typed kernel operation', Verify.Check(G));
+end procedure;
+
+end unit;
+

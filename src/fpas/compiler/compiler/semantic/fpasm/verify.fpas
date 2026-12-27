@@ -12,6 +12,7 @@ uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Target.Features as Cpu;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 
 procedure Edge(
@@ -95,6 +96,79 @@ begin
   end case;
 end procedure;
 
+procedure Atomic(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Here: Operands.Site;
+  Step: Nodes.Node;
+  Action: string;
+  First: int64
+);
+begin
+  if Step.Modifier <> '' then
+    Model.Problem(
+      var Item, Model.NameRange(Step), Codes.KernelOperand,
+      'Atomic instructions take their type from the cell.'
+    );
+    return;
+  end if;
+  var Input: int64 := First;
+  var Number: string := '';
+  if not (Action in ['Fence', 'Pause']) then
+    if Input < 0 then
+      Operands.Arity(var Item, Step);
+      return;
+    end if;
+    const Node: Nodes.Node := Model.NodeAt(Item, Input);
+    if Node.Name in Here.Params then
+      const Slot: Signatures.Slot := Here.Params[Node.Name];
+      Number := Atomics.Payload(Slot.TypeName);
+      if Number <> '' then
+        Operands.Reference(var Item, Here, Input, Model.SymbolAt(State, Slot.Symbol), false);
+      end if;
+    end if;
+
+    if Number = '' then
+      Model.Problem(
+        var Item, Model.NameRange(Node), Codes.KernelAccess,
+        'Expected a shared atomic cell parameter.'
+      );
+      return;
+    end if;
+
+    Input := Node.NextSibling;
+  end if;
+
+  Operands.Destination(
+    var Item, Step, if Atomics.ProcedureOnly(Action) then
+      ''
+    else
+      Number
+    end if
+  );
+  for I: int64 := 1 to Atomics.Values(Action) do
+    if Input < 0 then
+      Operands.Arity(var Item, Step);
+      return;
+    end if;
+
+    Operands.Value(var State, var Item, Here, Input, Number);
+    Input := Model.NodeAt(Item, Input).NextSibling;
+  end for;
+
+  if Input >= 0 then
+    Operands.Arity(var Item, Step);
+    return;
+  end if;
+
+  Model.SetExpression(var Item, Here.Step, Model.Expression(BuiltinName := Action));
+  Item.HostEffects := Item.HostEffects + [
+    Model.EffectUse(
+      Owner := Here.Owner, Site := Model.NameRange(Step), Restriction := Step.Name
+    )
+  ];
+end procedure;
+
 procedure Instruction(
   var State: Model.WorkspaceSemantics;
   var Item: Model.UnitSemantics;
@@ -117,6 +191,12 @@ begin
       Terminator(var State, var Item, Here, Step, Input);
     end if;
 
+    return;
+  end if;
+
+  const Action: string := Atomics.Instruction(Step.Name);
+  if Action <> '' then
+    Atomic(var State, var Item, Here, Step, Action, Input);
     return;
   end if;
 

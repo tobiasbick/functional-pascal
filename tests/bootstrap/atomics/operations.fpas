@@ -1,0 +1,89 @@
+// [Documentation](../../../docs/pascal/program-structure/build/bootstrap-atomics.md)
+
+unit Tests.Bootstrap.Atomics.Operations;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ChecksRawCellsAndAddresses();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/bootstrap/atomics/raw.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Source, 'native.exe'], 0);
+
+  for Image: string in ['program.exe', 'native.exe'] do
+    Harness.Run(Work.Directory, Image, [], 0, '', []);
+    for Mode: string in ['null', 'overflow', 'word', 'long'] do
+      Harness.Run(
+        Work.Directory,
+        Image,
+        [Mode],
+        1,
+        '',
+        ['FP5101: Invalid atomic address or alignment']
+      );
+    end for;
+
+    Harness.Run(Work.Directory, Image, ['runtime'], 1, '', ['FP5101: Runtime routine failed']);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'discard Mem.AtomicLoadU16(Mem.NullAddress, 0);',
+  'Unknown runtime memory function'
+)
+@Test.InlineData('Mem.AtomicFence(0);', 'Wrong number of runtime memory arguments')
+@Test.InlineData(
+  'discard Mem.AtomicLoadU32(Mem.NullAddress);',
+  'Wrong number of runtime memory arguments'
+)
+@Test.InlineData('Mem.AtomicStoreI32(Mem.NullAddress, 0, true);', 'Expression type mismatch')
+@Test.InlineData(
+  'discard Mem.AtomicCompareExchangeU32(Mem.NullAddress, 0, Expected := 1, Expected := 2);',
+  'Duplicate runtime memory argument'
+)
+@Test.InlineData('Mem.AtomicStoreU32(Mem.NullAddress, 0, Delta := 3);', 'Invalid argument name')
+procedure RejectsInvalidCalls(Statement: string; Diagnostic: string);
+begin
+  Bootstrap.RejectSource(
+    'program Test; uses Runtime.Memory as Mem;'#10'begin ' + Statement + ' end; end program;',
+    Diagnostic
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'procedure Check(Base: Mem.Address); requires Mem.AtomicLoadU32(Base, 0) = 0; begin null; end procedure;',
+  'Check(Mem.NullAddress);', 'Host I/O is not allowed in a contract clause'
+)
+@Test.InlineData(
+  'function Signal(): boolean; begin Mem.AtomicFence(); return true; end function;'#10 +
+  'procedure Check(); requires Signal(); begin null; end procedure;',
+  'Check();', 'Host I/O is not allowed in a contract clause'
+)
+@Test.InlineData(
+  'function Item(I: int64): int64; begin Mem.CpuPause(); return I; end function;',
+  'discard array.GenerateParallel(1, Item);',
+  'array.GenerateParallel Item cannot call raw runtime operations'
+)
+@Test.InlineData(
+  '',
+  'parallel const X: uint64 := Mem.AtomicLoadU64(Mem.NullAddress, 0); end parallel;',
+  'forbidden host operation'
+)
+procedure RejectsImpureUses(Declarations: string; Statement: string; Diagnostic: string);
+begin
+  Bootstrap.RejectSource(
+    'program Test; uses Runtime.Memory as Mem;'#10 + Declarations + #10'begin ' + Statement +
+    ' end; end program;',
+    Diagnostic
+  );
+end procedure;
+
+end unit;
+

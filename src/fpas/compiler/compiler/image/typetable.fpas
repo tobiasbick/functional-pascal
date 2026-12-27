@@ -20,8 +20,8 @@ public type Entry = record
   public Second: int64 := 0;
   // Resource ownership, or a local ownership seed for a deferred descriptor.
   public Owns: boolean := false;
-  // Callable containment, or a local callable seed for a deferred descriptor.
-  public HasCallable: boolean := false;
+  // A callable or an atomic cell prevents structural comparison.
+  public BlocksEquality: boolean := false;
   // True if a member can refer to an unfinished or recursive descriptor.
   public Deferred: boolean := false;
   // True until DefineFields or DefineVariants populates this reserved nominal descriptor.
@@ -107,7 +107,7 @@ begin
   return Add(
     Entry(
       Desc := Desc, Kind := Wire.KindCallable, First := 0, Second := 0,
-      Owns := false, HasCallable := true
+      Owns := false, BlocksEquality := true
     )
   );
 end function;
@@ -127,7 +127,7 @@ begin
       First := 0,
       Second := 0,
       Owns := true,
-      HasCallable := false
+      BlocksEquality := false
     )
   );
 end function;
@@ -139,7 +139,7 @@ begin
   if Id >= Wire.FirstDescriptor then
     const Member: Entry := Read(Id);
     Item.Owns := Item.Owns or Member.Owns;
-    Item.HasCallable := Item.HasCallable or Member.HasCallable;
+    Item.BlocksEquality := Item.BlocksEquality or Member.BlocksEquality;
     Item.Deferred := Item.Deferred or Member.Deferred;
   end if;
 end procedure;
@@ -150,7 +150,7 @@ public function RecordLayout(
   Names: array of uint64;
   Fields: array of uint64;
   Owns: boolean;
-  HasCallable: boolean
+  BlocksEquality: boolean
 ): Entry;
 begin
   return Entry(
@@ -158,7 +158,7 @@ begin
       Kind := Program.KindRecord, Name := cast Name as uint64,
       Second := Program.Absent, FieldNames := Names, FieldTypes := Fields
     ),
-    Kind := Wire.KindRecord, Owns := Owns, HasCallable := HasCallable
+    Kind := Wire.KindRecord, Owns := Owns, BlocksEquality := BlocksEquality
   );
 end function;
 
@@ -168,12 +168,12 @@ public function Reserve(
   Kind: int64;
   Flavor: int64;
   Owns: boolean;
-  HasCallable: boolean;
+  BlocksEquality: boolean;
   Deferred: boolean
 ): int64;
 begin
   if Kind = Wire.KindRecord then
-    var Value: Entry := RecordLayout(Name, [], [], Owns, HasCallable);
+    var Value: Entry := RecordLayout(Name, [], [], Owns, BlocksEquality);
     Value.Deferred := Deferred;
     Value.Unfinished := true;
     return Add(Value);
@@ -185,7 +185,7 @@ begin
         Kind := Program.KindEnum, Name := cast Name as uint64,
         First := cast Flavor as uint64
       ), Kind := Kind, Second := Flavor,
-      Owns := Owns, HasCallable := HasCallable, Deferred := Deferred, Unfinished := true
+      Owns := Owns, BlocksEquality := BlocksEquality, Deferred := Deferred, Unfinished := true
     )
   );
 end function;
@@ -253,15 +253,15 @@ begin
   end for;
 end procedure;
 
-// Report whether Id contains a callable if Callable is set, or an owned resource otherwise.
-public function Property(Id: int64; Callable: boolean): boolean;
+// Check Id for a callable or atomic cell if CheckEquality is set, or an owned resource otherwise.
+public function Property(Id: int64; CheckEquality: boolean): boolean;
 begin
   if Id < Wire.FirstDescriptor then
     return false;
   end if;
 
   var Root: Entry := Read(Id);
-  if (Callable and Root.HasCallable) or (not Callable and Root.Owns) then
+  if (CheckEquality and Root.BlocksEquality) or (not CheckEquality and Root.Owns) then
     return true;
   end if;
 
@@ -276,7 +276,7 @@ begin
   var Seen: dict of int64 to boolean := [:];
   var SawUnfinished: boolean := false;
   var FoundOwns: boolean := Root.Owns;
-  var FoundCallable: boolean := Root.HasCallable;
+  var FoundBlocker: boolean := Root.BlocksEquality;
   var Next: int64 := 0;
   while Next < ArrayList.Length(Pending) do
     const Current: int64 := cast ArrayList.Get(Pending, Next) as int64;
@@ -287,7 +287,7 @@ begin
 
     const Item: Entry := Read(Current);
     FoundOwns := FoundOwns or Item.Owns;
-    FoundCallable := FoundCallable or Item.HasCallable;
+    FoundBlocker := FoundBlocker or Item.BlocksEquality;
     if Item.Unfinished then
       SawUnfinished := true;
     end if;
@@ -312,20 +312,20 @@ begin
     Root.Owns := true;
   end if;
 
-  if FoundCallable then
-    Root.HasCallable := true;
+  if FoundBlocker then
+    Root.BlocksEquality := true;
   end if;
 
   if not SawUnfinished then
     Root.Deferred := false;
   end if;
 
-  if FoundOwns or FoundCallable or not SawUnfinished then
+  if FoundOwns or FoundBlocker or not SawUnfinished then
     Save(Id, Root);
   end if;
 
-  return if Callable then
-    FoundCallable
+  return if CheckEquality then
+    FoundBlocker
   else
     FoundOwns
   end if;

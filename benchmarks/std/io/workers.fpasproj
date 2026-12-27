@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-io-workers",
+  "kind": "program",
+  "entry": "workers.fpas",
+  "output": "../../../build/benchmarks/bench-io-workers"
+}

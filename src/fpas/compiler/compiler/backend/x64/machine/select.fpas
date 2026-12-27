@@ -156,7 +156,7 @@ begin
       return Choice(Form := Machine.Form.Move);
     when Op.InMask:
       return Choice(Form := Machine.Form.InMask);
-    when Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.CheckFinite, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest:
+    when Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.CheckFinite, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicCompareExchange, Op.AtomicFetchAdd, Op.AtomicFence, Op.CpuPause:
       return Choice(Form := Machine.Form.Kernel);
     when Op.WordIntrinsic:
       return Choice(
@@ -197,8 +197,10 @@ begin
   end if;
 
   case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share, Op.AtomicFence, Op.CpuPause:
       return false;
+    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicCompareExchange, Op.AtomicFetchAdd:
+      return Graph.ValueTypes[Step.Inputs[0]] = Op.TypeAddress;
     when Op.LoadConst:
       return not Step.HasBits;
     when Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot:

@@ -11,11 +11,25 @@ typedef struct {
     Id result;
     Id arguments[4];
     unsigned count;
-    unsigned image_kind;
+    unsigned selector;
     const char *names[4];
 } MemoryCall;
 
+#define ATOMIC_CALLS(suffix, type) \
+    {"AtomicLoad" suffix, FPAS_OP_ATOMIC, type, {TY_ADDRESS, TY_UINT}, 2, FPAS_ATOMIC_LOAD, {"Base", "Offset"}}, \
+    {"AtomicStore" suffix, FPAS_OP_ATOMIC, TY_VOID, {TY_ADDRESS, TY_UINT, type}, 3, FPAS_ATOMIC_STORE, {"Base", "Offset", "Value"}}, \
+    {"AtomicExchange" suffix, FPAS_OP_ATOMIC, type, {TY_ADDRESS, TY_UINT, type}, 3, FPAS_ATOMIC_EXCHANGE, {"Base", "Offset", "Value"}}, \
+    {"AtomicCompareExchange" suffix, FPAS_OP_ATOMIC, type, {TY_ADDRESS, TY_UINT, type, type}, 4, FPAS_ATOMIC_COMPARE_EXCHANGE, \
+        {"Base", "Offset", "Expected", "Desired"}}, \
+    {"AtomicFetchAdd" suffix, FPAS_OP_ATOMIC, type, {TY_ADDRESS, TY_UINT, type}, 3, FPAS_ATOMIC_FETCH_ADD, {"Base", "Offset", "Delta"}}
+
 static const MemoryCall memory_calls[] = {
+    ATOMIC_CALLS("I32", FPAS_TYPE_INT32),
+    ATOMIC_CALLS("I64", FPAS_TYPE_INT64),
+    ATOMIC_CALLS("U32", FPAS_TYPE_UINT32),
+    ATOMIC_CALLS("U64", FPAS_TYPE_UINT64),
+    {"AtomicFence", FPAS_OP_ATOMIC, TY_VOID, {0}, 0, FPAS_ATOMIC_FENCE, {0}},
+    {"CpuPause", FPAS_OP_ATOMIC, TY_VOID, {0}, 0, FPAS_CPU_PAUSE, {0}},
     {"Allocate", FPAS_OP_ALLOC, TY_ADDRESS, {TY_UINT}, 1, 0, {"Bytes"}},
     {"Free", FPAS_OP_FREE, TY_VOID, {TY_ADDRESS}, 1, 0, {"Base"}},
     {"LoadU64", FPAS_OP_LOAD_U64, TY_UINT, {TY_ADDRESS, TY_UINT}, 2, 0, {"Base", "Offset"}},
@@ -41,6 +55,7 @@ static const MemoryCall memory_calls[] = {
     {"ExecutionCells", FPAS_OP_RUNTIME_IMAGE, TY_ADDRESS, {0}, 0, FPAS_IMAGE_EXECUTION_CELLS, {0}},
     {"FramePointer", FPAS_OP_RUNTIME_IMAGE, TY_ADDRESS, {0}, 0, FPAS_IMAGE_FRAME_POINTER, {0}}
 };
+#undef ATOMIC_CALLS
 
 static const Import *alias(Generator *g, const Expr *expr)
 {
@@ -137,10 +152,11 @@ Value compile_runtime_call(Generator *g, Expr *call)
     Value result = entry->result == TY_VOID ? (Value){TY_VOID, NONE} : slot(g, entry->result);
     Id arguments[4] = {0};
     Id base = 0;
-    if (entry->opcode == FPAS_OP_RUNTIME_SERVICE) {
+    bool window = entry->opcode == FPAS_OP_RUNTIME_SERVICE || entry->opcode == FPAS_OP_ATOMIC;
+    if (window && entry->count) {
         base = g->fn->registers.count;
         for (unsigned i = 0; i < entry->count; ++i)
-            (void)reg(g, TY_UINT, FPAS_ROLE_VALUE);
+            (void)reg(g, entry->arguments[i], FPAS_ROLE_VALUE);
     }
     bool used[4] = {false};
     Field fields[4] = {0};
@@ -173,13 +189,15 @@ Value compile_runtime_call(Generator *g, Expr *call)
             Id type = entry->arguments[i] == NONE ? g->c->bytes : entry->arguments[i];
             arguments[i] = evaluate(g, argument.value, type).reg;
         }
-        if (entry->opcode == FPAS_OP_RUNTIME_SERVICE)
+        if (window)
             EMIT(g, COPY, base + i, arguments[i], 0, 0);
     }
     if (entry->opcode == FPAS_OP_RUNTIME_SERVICE)
         EMIT(g, RUNTIME_SERVICE, result.reg, base, 0, 0);
+    else if (entry->opcode == FPAS_OP_ATOMIC)
+        EMIT(g, ATOMIC, result.reg, base, entry->count, entry->selector);
     else if (entry->opcode == FPAS_OP_RUNTIME_IMAGE)
-        EMIT(g, RUNTIME_IMAGE, result.reg, entry->image_kind, arguments[0], 0);
+        EMIT(g, RUNTIME_IMAGE, result.reg, entry->selector, arguments[0], 0);
     else if (entry->opcode == FPAS_OP_SSE32)
         EMIT(g, SSE32, result.reg, arguments[1], arguments[2], arguments[0]);
     else if (result.type == TY_VOID)

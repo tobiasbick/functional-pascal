@@ -11,6 +11,7 @@ uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Session.Decoder as Decoder;
 uses Std.Audio.Session.Metrics as Metrics;
 uses Std.Audio.Session.Protocol as Protocol;
+uses Std.Audio.Session.Reservations as Reservations;
 uses Std.Audio.Session.Streams as Streams;
 uses Std.Audio.Sources as Sources;
 uses Std.Execution.Mailboxes as Boxes;
@@ -99,7 +100,7 @@ begin
   case Input of
     when Protocol.Source.Buffered(const Sound: Sources.Clip):
       Keys.Start(var Output.Mix.Tracks, Id, Sound.SourceFormat(), Sound.Samples(), Settings);
-      Protocol.Free(Output.Link.Pending);
+      Reservations.Free(Output.Link.Pending);
       Protocol.Publish(Output.Link.Events, Protocol.Event.Started(Id, Output.Mix.Clock));
     when Protocol.Source.File(const Path: string):
       Keys.Start(
@@ -113,7 +114,7 @@ begin
           Deadline := Time.MonotonicMilliseconds().Unwrap() + 2000, Repeat := Settings.Repeat
         )
       );
-      Protocol.Free(Output.Link.Pending);
+      Reservations.Free(Output.Link.Pending);
   end case;
 end procedure;
 
@@ -209,7 +210,7 @@ begin
     when Protocol.Request.Control(const Id: Pool.Voice, const Action: Model.Change):
       case Control(var Output, Id, Action) of
         when Ok(_):
-          Protocol.Free(Link.Pending);
+          Reservations.Free(Link.Pending);
         when Error(const Problem: Pcm.AudioError):
           Protocol.Publish(
             Link.Events,
@@ -218,17 +219,17 @@ begin
       end case;
     when Protocol.Request.BusGain(const Group: Model.Bus, const Target: float64, const Frames: int64):
       discard Engine.SetBusGain(var Output.Mix, Group, Target, Frames).Unwrap();
-      Protocol.Free(Link.Pending);
+      Reservations.Free(Link.Pending);
     when Protocol.Request.Pull(const Frames: int64):
       const Reply: result of (Model.Block, Pcm.AudioError) := Render(var Output, Frames);
       Protocol.Publish(Link.Output, Reply);
     when Protocol.Request.Measure(const Reply: Protocol.MeasurementReply):
       const Done: Metrics.Measurements := Metrics.Take(var Output.Counters);
-      Protocol.Free(Link.Pending);
+      Reservations.Free(Link.Pending);
       discard Boxes.Offer(Reply, Done);
     when Protocol.Request.WaitIdle(const Reply: Protocol.IdleReply):
       Output.Waiting := Some(Reply);
-      Protocol.Free(Link.Pending);
+      Reservations.Free(Link.Pending);
   end case;
 end procedure;
 

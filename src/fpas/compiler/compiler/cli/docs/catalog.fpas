@@ -396,18 +396,16 @@ end function;
 public function FindBuiltin(UnitKey: string): option of UnitListing;
 requires UnitKey <> '';
 begin
-  const Item: BuiltinUnits.BuiltinUnit := try Arrays.Find(
-    BuiltinUnits.PublicUnits(),
-    function(Candidate: BuiltinUnits.BuiltinUnit): boolean begin
-      return Candidate.Key = UnitKey;
-    end function
-  );
-  const ImportClause: string := 'uses ' + Item.Name + ' as ' + LastPart(Item.Name) + ';';
+  if not (UnitKey in BuiltinUnits.PublicUnits) then
+    return None;
+  end if;
+
+  const ImportClause: string := 'uses ' + UnitKey + ' as ' + LastPart(UnitKey) + ';';
   const Entries: array of Entry := Arrays.Map(
-    Item.Routines,
-    function(Member: BuiltinUnits.BuiltinRoutine): Entry begin
+    BuiltinUnits.PublicMembers(UnitKey),
+    function(Member: BuiltinUnits.BuiltinMember): Entry begin
       return Entry(
-        QualifiedName := Item.Name + '.' + Member.Name,
+        QualifiedName := UnitKey + '.' + Member.Name,
         Name := Member.Name,
         Kind := FirstWord(Member.Signature),
         ImportClause := ImportClause,
@@ -419,7 +417,7 @@ begin
 
   return Some(
     UnitListing(
-      Name := Item.Name,
+      Name := UnitKey,
       ImportClause := ImportClause,
       Builtin := true,
       Entries := Entries

@@ -6,11 +6,12 @@ uses Compiler.Semantic.Fpasm.Catalog as Catalog;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 
-// A boundary parameter or the return slot. TypeName names a scalar or the span's element type.
+// A boundary parameter or return slot for a scalar, a span or a shared cell.
 public type Slot = record
-  // Scalar type, or the empty string for a procedure result.
+  // Scalar, span element or qualified cell type. Empty for a procedure result.
   public TypeName: string := '';
   // True for a borrowed array.
   public Span: boolean := false;
@@ -85,10 +86,11 @@ begin
     const SlotInfo: Slot := Parameter(State, Id);
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);
     const Param: Nodes.Node := Model.NodeAt(Item, Entry.NodeId);
-    if not Catalog.Scalar(SlotInfo.TypeName) or not (Param.Modifier in ['', 'var']) then
+    const Cell: boolean := not SlotInfo.Span and (Atomics.Payload(SlotInfo.TypeName) <> '');
+    if not (Catalog.Scalar(SlotInfo.TypeName) or Cell) or not (Param.Modifier in ['', 'var']) then
       Model.Problem(
         var Item, Entry.NameSpan, Codes.KernelSignature,
-        'Use a scalar or a flat array of scalars for an FPASM parameter.'
+        'Use a scalar, a flat array of scalars or a shared atomic cell.'
       );
     elsif SlotInfo.Writable and not SlotInfo.Span then
       Model.Problem(

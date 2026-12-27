@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/atomics.md)
+
+unit Compiler.Backend.X64.Machine.Atomics;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Layout as Layout;
+
+// RCX holds the base. Reject an invalid raw address before any locked instruction.
+procedure Address(F: Frame.Layout; Offset: int64; Wide: boolean);
+begin
+  const Handler: uint64 := if F.Runtime then
+    Code.RawFailure
+  else
+    Code.AtomicAddress
+  end if;
+  Code.EmitBytes(F.State, [$48, $85, $c9]);
+  PcTable.TrapIf(F.State, $84, Handler);
+  if not F.Constant[Offset] or (F.ConstantBits[Offset] <> 0) then
+    Operands.Combine(F, Operands.Add, X.Rcx, Offset);
+    PcTable.TrapIf(F.State, $82, Handler);
+  end if;
+  const Mask: uint8 := if Wide then
+    7
+  else
+    3
+  end if;
+  Code.EmitBytes(F.State, [$f6, $c1, Mask]);
+  PcTable.TrapIf(F.State, $85, Handler);
+end procedure;
+
+// Emit ordered Step in F. Graph supplies the cell and payload types. On x86-64, naturally
+// aligned MOV provides acquire and release. Memory XCHG includes the lock implicitly.
+public procedure Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction);
+begin
+  const Kind: uint64 := Step.Kind;
+  if Kind = Op.AtomicFence then
+    Code.EmitBytes(F.State, [$0f, $ae, $f0]); // MFENCE
+    return;
+  elsif Kind = Op.CpuPause then
+    Code.EmitBytes(F.State, [$f3, $90]);
+    return;
+  end if;
+
+  const Args: array of int64 := Step.Inputs;
+  const Raw: boolean := Graph.RegisterTypes[Args[0]] = Op.TypeAddress;
+  const First: int64 := if Raw then
+    2
+  else
+    1
+  end if;
+  const Payload: int64 := if Kind = Op.AtomicStore then
+    Args[First]
+  else
+    Step.Destination
+  end if;
+  const Number: uint64 := Graph.RegisterTypes[Payload];
+  const Wide: boolean := Number in [Op.TypeInt64, Op.TypeUInt64];
+  Frame.LoadValue(F, X.Rcx, Args[0]);
+  if Raw then
+    Address(F, Args[1], Wide);
+  end if;
+
+  if Kind <> Op.AtomicLoad then
+    Frame.LoadValue(F, X.Rax, Args[First]);
+  end if;
+
+  if Kind = Op.AtomicCompareExchange then
+    Frame.LoadValue(F, X.Rdx, Args[First + 1]);
+  end if;
+
+  if Kind in [Op.AtomicFetchAdd, Op.AtomicCompareExchange] then
+    Code.Emit(F.State, $f0);
+  end if;
+
+  if Wide then
+    Code.Emit(F.State, $48);
+  end if;
+  // RAX is the result and expected value. CMPXCHG takes the desired value from RDX.
+  const Mode: uint8 := if Raw then
+    $01
+  else
+    $41
+  end if;
+  case Kind of
+    when Op.AtomicLoad:
+      Code.EmitBytes(F.State, [$8b, Mode]);
+    when Op.AtomicStore:
+      Code.EmitBytes(F.State, [$89, Mode]);
+    when Op.AtomicExchange:
+      Code.EmitBytes(F.State, [$87, Mode]);
+    when Op.AtomicCompareExchange:
+      Code.EmitBytes(F.State, [$0f, $b1, Mode or $10]);
+    else
+      Code.EmitBytes(F.State, [$0f, $c1, Mode]); // XADD
+  end case;
+
+  if not Raw then
+    Code.Emit(F.State, Layout.ObjectFields);
+  end if;
+
+  if Kind <> Op.AtomicStore then
+    if Number = Op.TypeInt32 then
+      Integer.Normalize(F.State, Number);
+    end if;
+
+    Frame.SaveValue(F, Step.Destination);
+  end if;
+end procedure;
+
+end unit;
+

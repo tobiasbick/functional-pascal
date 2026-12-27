@@ -2,12 +2,15 @@
 
 unit Compiler.Semantic.Flow.Effects;
 
+uses Std.Text.Strings as Strings;
+
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Interop as Interop;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 
 // Return whether Entry can run code of its own.
@@ -45,8 +48,15 @@ begin
   ]);
 end function;
 
-function ParallelRestriction(Callee: Model.Expression): string;
+function EffectLabel(State: Model.WorkspaceSemantics; Callee: Model.Expression): string;
 begin
+  if Callee.SymbolId >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+    if (Entry.Kind = Model.SymbolKind.CImport) and Graphs.WorkerMath(State, Entry) then
+      return 'worker math';
+    end if;
+  end if;
+
   const Name: string := Callee.BuiltinName;
   case Callee.BuiltinUnit of
     when '':
@@ -58,6 +68,10 @@ begin
         ''
       end if;
     when 'Runtime.Memory':
+      if (Name = 'CpuPause') or Strings.StartsWith(Name, 'Atomic') then
+        return Callee.BuiltinUnit + '.' + Name;
+      end if;
+
       return 'raw memory access';
     when 'Std.Console.Native':
       return if Name in ['Write', 'WriteLn', 'WriteError', 'WriteErrorLn'] then
@@ -107,6 +121,22 @@ begin
   end case;
 end function;
 
+// Describe the direct or propagated Effect that prevents a call in a contract.
+public function ContractMessage(Effect: string): string;
+begin
+  if Effect = 'span store' then
+    return 'A contract clause cannot call a routine that writes an FPASM span';
+  elsif (Atomics.Instruction(Effect) <> '') or Strings.StartsWith(Effect, Atomics.UnitName + '.')
+    or Strings.StartsWith(Effect, 'Runtime.Memory.')
+  then
+    return 'A contract clause cannot use the atomic operation ' + Effect;
+  elsif Effect = 'raw memory access' then
+    return 'A contract clause cannot access raw memory';
+  end if;
+
+  return 'Host I/O is not allowed in a contract clause';
+end function;
+
 // Record invocation of the callable value at Id with the supplied signature.
 public procedure ObserveIndirect(
   var UnitData: Model.UnitSemantics;
@@ -124,7 +154,7 @@ begin
   ];
 end procedure;
 
-// Record calls at CalledId and diagnose direct host I/O in a contract.
+// Record calls at CalledId and diagnose direct effects in a contract.
 public procedure Observe(
   State: Model.WorkspaceSemantics;
   var UnitData: Model.UnitSemantics;
@@ -136,22 +166,9 @@ begin
   const Called: Nodes.Node := Model.NodeAt(UnitData, CalledId);
   if IsHost(State, Callee) then
     const Where: Nodes.Span := Model.NameRange(Called);
+    const Effect: string := EffectLabel(State, Callee);
     UnitData.HostEffects := UnitData.HostEffects + [
-      Model.EffectUse(
-        Owner := Scope.Owner, Site := Where,
-        Restriction := if (Callee.SymbolId >= 0) and (Model.SymbolAt(
-          State,
-          Callee.SymbolId
-        ).Kind = Model.SymbolKind.CImport) and Graphs.WorkerMath(
-          State,
-          Model.SymbolAt(State, Callee.SymbolId)
-        )
-        then
-          'worker math'
-        else
-          ParallelRestriction(Callee)
-        end if
-      )
+      Model.EffectUse(Owner := Scope.Owner, Site := Where, Restriction := Effect)
     ];
     if Scope.ContractAt >= 0 then
       const At: int64 := if Called.Tag = Nodes.Kind.Member then
@@ -161,7 +178,7 @@ begin
       end if;
       Model.Problem(
         var UnitData, Nodes.Span(StartByte := At, EndByte := At + 1), Codes.ContractIo,
-        'Host I/O is not allowed in a contract clause'
+        ContractMessage(Effect)
       );
     end if;
   elsif (Called.Tag <> Nodes.Kind.Call) and (Callee.SymbolId >= 0) and IsRoutine(

@@ -135,6 +135,49 @@ begin
 end procedure;
 
 @Test.Fact
+procedure CompletesAtomicTypesAndOperations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Start: string := 'program Probe;'#10'uses Std.Execution.Atomics as A;'#10
+    'uses Runtime.Memory as M;'#10'begin'#10'  discard ';
+  Harness.Write(Work.Directory, 'main.fpas', Start + 'A.');
+  const Cells: string := Complete(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '5',
+    '13',
+    ['--limit', '100'],
+    0
+  );
+  Harness.ExpectText(
+    Cells, [
+      '"receiver":"Std.Execution.Atomics"',
+      '"name":"U64","kind":"type","signature":"type U64 = opaque;"',
+      '"name":"LoadU64","kind":"routine","signature":"function LoadU64(Cell: U64): uint64;"',
+      '"totalCount":30,"truncated":false'
+    ]
+  );
+  Harness.Write(Work.Directory, 'main.fpas', Start + 'M.');
+  const Raw: string := Complete(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '5',
+    '13',
+    ['--limit', '100'],
+    0
+  );
+  Harness.ExpectText(
+    Raw, [
+      '"receiver":"Runtime.Memory"', '"name":"Address","kind":"type"',
+      '"name":"NullAddress","kind":"binding"',
+      '"name":"AtomicLoadU64","kind":"routine","signature":"function AtomicLoadU64(Base: Address; Offset: uint64): uint64;"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
 procedure ReportsTheExpectedTypeAtEmptyAndNamedArguments();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

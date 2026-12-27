@@ -184,6 +184,62 @@ Invalid conversions raise `FP5101` at the instruction, even when the result is u
 A float conversion preserves signed zero. It rejects nonfinite inputs, overflow and any nonzero value that rounds to zero.
 Use `u8.trunc_i32` to keep only the low byte. For example, `u8.trunc_i32 -1` gives 255 and `u8.cast_i32 -1` fails.
 
+## Share an integer between workers
+
+Save this unit as `tickets.fpasm`. Use the same cell type in the kernel and its FPAS caller.
+The caller creates the cell. The kernel increments it and returns its previous value.
+
+```fpasm
+unit Tickets;
+
+uses Std.Execution.Atomics as Cells;
+
+public function Next(Counter: Cells.U64): uint64;
+begin
+  block entry:
+    %old: uint64 := atomic.fetch_add Counter, 1
+    return %old
+end function;
+
+end unit;
+
+```
+
+Save the caller as `issue.fpas`. Build it with `fpas build issue.fpas ./issue.exe`.
+
+```pascal run
+program Issue;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as Cells;
+
+uses Tickets as Tickets;
+
+begin
+  const Counter: Cells.U64 := Cells.NewU64(7);
+  const First: uint64 := Tickets.Next(Counter);
+  const Next: uint64 := Cells.LoadU64(Counter);
+  Console.WriteLn($"{First} {Next}");
+end;
+
+end program;
+
+```
+
+```text stdout
+7 8
+```
+
+Use `I32`, `U32`, `I64` or `U64`. Pass the reference by value.
+Keep a strong reference in each worker. A copy of the reference shares the same cell.
+Only `Std.Execution.Atomics` can appear in the `uses` clause of an FPASM unit.
+
+Use `atomic.load` for acquire and `atomic.store` for release.
+`atomic.exchange`, `atomic.fetch_add` and `atomic.compare_exchange` return the old integer.
+A successful update has acquire-release ordering. A failed comparison has acquire ordering.
+Use `atomic.fence` for a sequentially consistent fence. `cpu.pause` only hints at a short spin.
+Call `fpas doc Std.Execution.Atomics` for the FPAS equivalents.
+
 ## Correct common errors
 
 - Keep one instruction per line. Start the routine with `block entry:`.

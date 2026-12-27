@@ -71,30 +71,25 @@ begin
 end function;
 
 @Rt.Routine
-procedure Rename(
-  File: Mem.Address;
-  Target: Mem.Address;
-  Expected: Mem.Address;
-  Reply: Mem.Address;
-  Mode: uint64
-);
+procedure Rename(File: Mem.Address; Target: Mem.Address; Reply: Mem.Address; Mode: uint64);
 begin
   Os.Rename(File, Target, Reply, Mode = cast 1 as uint64);
-  if Expected = Mem.NullAddress or Mode <> cast 2 as uint64 then
+  if Mode <> 2 then
     return;
   end if;
-  // Retry a transient sharing failure on the same verified directory handle.
-  var Count: uint64 := cast 0 as uint64;
-  while Count < cast 12 as uint64 and Faults.Failed(Reply) do
+  // A descendant may still be open. Retry on the verified directory handle,
+  // so a replacement at the original path can never become the source.
+  var Count: uint64 := 0;
+  while (Count < 12) and Faults.Failed(Reply) do
     const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
-    if Code <> cast 5 as uint64 and Code <> cast 32 as uint64 then
+    if (Code <> 5) and (Code <> 32) then
       break;
     end if;
 
-    SleepMs(cast 10 as uint32);
+    SleepMs(10);
     Faults.Reset(Reply);
     Os.Rename(File, Target, Reply, false);
-    Count := Count + cast 1 as uint64;
+    Count := Count + 1;
   end while;
 end procedure;
 
@@ -117,7 +112,7 @@ begin
   if CheckEntry(File, Expected, Reply, Mode = cast 2 as uint64) then
     const Target: Mem.Address := Paths.Copy(Destination, Reply);
     if Target <> Mem.NullAddress then
-      Rename(File, Target, Expected, Reply, Mode);
+      Rename(File, Target, Reply, Mode);
       Mem.Free(Target);
     end if;
   end if;

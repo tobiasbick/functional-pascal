@@ -793,8 +793,11 @@ qualified_id        = identifier { '.' identifier } ;
    Each block label, instruction and terminator occupies its own line.
    A newline ends the instruction. A comment can follow its last token. *)
 
-kernel_file         = unit_heading kernel_routine { kernel_routine }
+kernel_file         = unit_heading [ kernel_import ] kernel_routine { kernel_routine }
                       'end' 'unit' ';' ? end of input ? ;
+kernel_import       = 'uses' 'Std' '.' 'Execution' '.' 'Atomics' 'as' identifier ';' ;
+(* The identifier before the dot must be the alias from kernel_import. *)
+kernel_cell         = identifier '.' ( 'I32' | 'U32' | 'I64' | 'U64' ) ;
 (* A routine has one unannotated baseline. Additional feature sets form a
    strict inclusion chain. Each name occurs at most once in a set. *)
 kernel_features     = '@' 'Target' '.' 'Features' '('
@@ -806,7 +809,7 @@ kernel_routine      = [ kernel_features ] [ public_modifier ]
                       | 'procedure' kernel_heading ';'
                         kernel_body 'end' 'procedure' ';' ) ;
 kernel_heading      = identifier '(' [ kernel_param { ';' kernel_param } ] ')' ;
-kernel_param        = identifier ':' kernel_scalar
+kernel_param        = identifier ':' ( kernel_scalar | kernel_cell )
                     | [ 'var' ] identifier ':' 'array' 'of' kernel_scalar ;
 kernel_scalar       = 'boolean' | 'int8' | 'int16' | 'int32' | 'int64'
                     | 'uint8' | 'uint16' | 'uint32' | 'uint64'
@@ -821,11 +824,17 @@ kernel_instruction  = kernel_definition ':=' kernel_operation
                     | [ kernel_definition ':=' ] 'call' identifier
                       '(' [ kernel_argument { ',' kernel_argument } ] ')'
                     | 'span' '.' 'store' '<' kernel_type '>' identifier
-                      ',' kernel_value ',' kernel_value ;
+                      ',' kernel_value ',' kernel_value
+                    | 'atomic' '.' 'store' identifier ',' kernel_value
+                    | 'atomic' '.' 'fence'
+                    | 'cpu' '.' 'pause' ;
 kernel_operation    = 'const' '<' kernel_scalar '>' kernel_literal
                     | 'select' '<' kernel_type '>' kernel_value ',' kernel_value ',' kernel_value
                     | 'span' '.' 'len' identifier
                     | 'span' '.' 'load' '<' kernel_type '>' identifier ',' kernel_value
+                    | 'atomic' '.' 'load' identifier
+                    | 'atomic' '.' ( 'exchange' | 'fetch_add' ) identifier ',' kernel_value
+                    | 'atomic' '.' 'compare_exchange' identifier ',' kernel_value ',' kernel_value
                     | ? typed mnemonic from the FPASM operation catalog ?
                       kernel_value [ ',' kernel_value ] ;
 kernel_argument     = kernel_value | 'var' identifier ;

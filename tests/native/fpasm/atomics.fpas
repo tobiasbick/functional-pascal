@@ -1,0 +1,257 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Atomics;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const UnitHead: string := 'unit Tiny;'#10'uses Std.Execution.Atomics as Cells;'#10;
+const Head: string := 'public function Get(Cell: Cells.U64; Data: array of uint64): uint64;'#10'begin'#10'block entry:'#10;
+const Foot: string := #10'end function;'#10'end unit;'#10;
+const Read: string := '%n: uint64 := atomic.load Cell'#10'return %n';
+const Caller: string := 'program Example; uses Tiny as K; uses Std.Execution.Atomics as A;'#10
+  'begin const X: A.U64 := A.NewU64(7); if K.Get(X, [1]) <> 7 then panic(''cell''); end if; end; end program;';
+
+procedure Write(Home: string; Source: string; ProgramText: string);
+begin
+  Harness.Write(Home, 'tiny.fpasm', UnitHead + Source);
+  Harness.Write(Home, 'example.fpas', ProgramText);
+  Harness.Write(
+    Home, 'example.fpasproj',
+    '{"version":1,"name":"example","kind":"program","entry":"example.fpas","output":"cells.exe","namespaces":["Tiny"]}'
+  );
+end procedure;
+
+procedure Reject(Home: string; FileName: string; Code: string);
+begin
+  Harness.Reject(Home, 'example.fpasproj', [FileName + ':', Code]);
+  for Pass: int64 := 1 to 2 do
+    const Lint: Harness.Execution := Harness.Compiler(
+      Home,
+      ['lint', 'example.fpasproj', '--json'],
+      1
+    );
+    Harness.ExpectText(Lint.Output, ['"status":"analysis_failed"', Code, FileName]);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('%x: uint64 := atomic.load Data', 'FP3204')
+@Test.InlineData('atomic.store 0, 1', 'FP3204')
+@Test.InlineData('%x: uint64 := span.len Cell', 'FP3204')
+@Test.InlineData('span.store<uint64> Cell, 0, 1', 'FP3204')
+@Test.InlineData('%x: int64 := atomic.load Cell', 'FP3203')
+@Test.InlineData('atomic.load Cell', 'FP3203')
+@Test.InlineData('%x: uint64 := atomic.store Cell, 1', 'FP3203')
+@Test.InlineData('atomic.store Cell, -1', 'FP3203')
+@Test.InlineData('atomic.store Cell, Cell', 'FP3203')
+@Test.InlineData('%x: uint64 := atomic.load<uint64> Cell', 'FP3203')
+@Test.InlineData('%x: uint64 := atomic.compare_exchange Cell, 0', 'FP3203')
+@Test.InlineData('%x: uint64 := atomic.fetch_add Cell, 0, 1', 'FP3203')
+@Test.InlineData('%x: uint64 := atomic.exchange Cell, 1.5', 'FP3203')
+@Test.InlineData('atomic.fence Cell', 'FP3203')
+@Test.InlineData('%x: boolean := cpu.pause', 'FP3203')
+procedure CheckedOperands(Step: string; Code: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Write(Work.Directory, Head + Step + #10'return 0' + Foot, Caller);
+  Reject(Work.Directory, 'tiny.fpasm', Code);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var Cell: Cells.U64')
+@Test.InlineData('Cell: array of Cells.U64')
+procedure NoBorrowOrArrayOfCellsInKernel(Parameter: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Write(
+    Work.Directory,
+    Strings.Replace(Head, 'Cell: Cells.U64', Parameter) + 'return 0' + Foot,
+    Caller
+  );
+  Reject(Work.Directory, 'tiny.fpasm', 'FP3201');
+end procedure;
+
+@Test.Fact
+procedure ResultAndHelpersCannotChangeCellType();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Write(
+    Work.Directory,
+    'public function Get(): Cells.U32;'#10'begin'#10'block entry:'#10'return 1' + Foot,
+    Caller
+  );
+  Reject(Work.Directory, 'tiny.fpasm', 'FP3201');
+  Write(
+    Work.Directory,
+    'function ReadWord(X: Cells.I64): uint64;'#10'begin'#10'block entry:'#10'return 1'#10'end function;'#10 +
+    Head + '%x: uint64 := call ReadWord(Cell)'#10'return %x' + Foot, Caller
+  );
+  Reject(Work.Directory, 'tiny.fpasm', 'FP3203');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Mem.AtomicLoadU32(X, 0);', 'FP3101')
+@Test.InlineData('discard Mem.AtomicLoadU64(Mem.NullAddress);', 'FP3102')
+@Test.InlineData('discard A.LoadI64(X);', 'FP3101')
+@Test.InlineData('discard A.NewI16(1);', 'FP3005')
+@Test.InlineData('discard X[0];', 'FP3100')
+@Test.InlineData('discard A.U64();', 'FP3013')
+@Test.InlineData('if X = X then null; end if;', 'FP3100')
+@Test.InlineData('const W: Box := Box(Item := X); if W = W then null; end if;', 'FP3100')
+@Test.InlineData('const T: dict of A.U64 to int64 := [X: 1];', 'FP3028')
+@Test.InlineData('const F: function(Value: A.U64): uint64 := A.LoadU64;', 'FP3000')
+@Test.InlineData('const Y: option of cpointer of A.U64 := None;', 'FP3000')
+@Test.InlineData('const W: array of Box := [Box(Item := X)]; if W = W then null; end if;', 'FP3100')
+@Test.InlineData('const T: dict of Box to int64 := [Box(Item := X): 1];', 'FP3028')
+@Test.InlineData('const E: option of A.U64 := Some(X); if E = E then null; end if;', 'FP3100')
+@Test.InlineData(
+  'const E: BoxOf of A.U64 := BoxOf(Item := X); if E = E then null; end if;',
+  'FP3100'
+)
+@Test.InlineData('discard cast X as uint64;', 'FP3100')
+@Test.InlineData('parallel const V: uint64 := A.LoadU64(X); end parallel;', 'FP3070')
+@Test.InlineData(
+  'parallel const V: uint64 := Mem.AtomicLoadU64(Mem.NullAddress, 0); end parallel;',
+  'FP3070'
+)
+procedure OpaqueHandlesAndRawCalls(Body: string; Code: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Write(
+    Work.Directory, Head + Read + Foot,
+    'program Example; uses Runtime.Memory as Mem; uses Std.Execution.Atomics as A;'#10
+    'type Box = record public Item: A.U64; end record;'#10
+    'type BoxOf of T = record public Item: T; end record;'#10
+    'begin const X: A.U64 := A.NewU64(7); ' + Body + ' end; end program;'
+  );
+  Reject(Work.Directory, 'example.fpas', Code);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('A.LoadU64(X)', 'Std.Execution.Atomics.LoadU64')
+@Test.InlineData('K.Get(X, [0])', 'atomic.load')
+procedure ParallelInitializersNameTheAtomicEffect(Effect: string; Reason: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: string := 'program Example; uses Tiny as K; uses Std.Execution.Atomics as A;'#10
+    'begin const X: A.U64 := A.NewU64(7); ';
+  for Body: string in [
+    'parallel const V: uint64 := ' + Effect + '; end parallel;',
+    'discard array.GenerateParallel(1, function(I: int64): uint64 begin return ' + Effect +
+    '; end function);'
+  ] do
+    Write(Work.Directory, Head + Read + Foot, Prefix + Body + ' end; end program;');
+    Harness.Reject(Work.Directory, 'example.fpasproj', ['FP3070', 'forbidden effect: ' + Reason]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateCellImportsAndOrdinaryUnits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Import: string in ['Std.Execution.Atomics', 'Std.Console', 'Runtime.Memory'] do
+    Write(Work.Directory, 'uses ' + Import + ' as Extra;'#10 + Head + Read + Foot, Caller);
+    Reject(Work.Directory, 'tiny.fpasm', 'FP3201');
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('A.LoadU64(X)', 'Std.Execution.Atomics.LoadU64')
+@Test.InlineData('Mem.AtomicLoadU64(Mem.NullAddress, 0)', 'Runtime.Memory.AtomicLoadU64')
+@Test.InlineData('K.Get(X, [0])', 'atomic.load')
+procedure ContractNamesTheAtomicOperation(Call: string; Operation: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Kernel: string := 'function Inspect(Cell: Cells.U64): uint64;'#10'begin'#10'block entry:'#10 +
+    Read + #10'end function;'#10 + Head + 'return 7'#10'end function;'#10 +
+    '@Target.Features(''avx2'')'#10 + Head + '%n: uint64 := call Inspect(Cell)'#10'return %n' +
+    Foot;
+  const Consumer: string := 'program Example; uses Tiny as K; uses Std.Execution.Atomics as A;'#10
+    'uses Runtime.Memory as Mem;'#10'procedure Run(X: A.U64); requires ' + Call +
+    ' = 7; begin null; end procedure;'#10'begin Run(A.NewU64(7)); end; end program;';
+  Write(Work.Directory, Kernel, Consumer);
+  const Detail: string := 'A contract clause cannot use the atomic operation ' + Operation;
+  for Pass: int64 := 1 to 2 do
+    Harness.Reject(Work.Directory, 'example.fpasproj', ['example.fpas:', 'FP3073', Detail]);
+    const Lint: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['lint', 'example.fpasproj', '--json'], 1
+    );
+    Harness.ExpectText(Lint.Output, ['"status":"analysis_failed"', 'FP3073', Detail]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure UnusedLoadAndFenceInvalidateCachedPureCallers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Pure: string := Head + 'return 7' + Foot;
+  const Consumer: string := 'program Example; uses Tiny as K; uses Std.Execution.Atomics as A;'#10
+    'procedure Run(X: A.U64); requires K.Get(X, [0]) = 7; begin null; end procedure;'#10
+    'begin Run(A.NewU64(0)); end; end program;';
+  for Step: string in ['%unused: uint64 := atomic.load Cell', 'atomic.fence', 'cpu.pause'] do
+    Write(Home, Pure, Consumer);
+    discard Harness.Compiler(Home, ['build', 'example.fpasproj'], 0);
+    Write(Home, Head + Step + #10'return 7' + Foot, Consumer);
+    Reject(Home, 'example.fpas', 'FP3073');
+  end for;
+end procedure;
+
+@Test.Fact
+procedure FormatsAndRevalidatesTheCellInterface();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Write(Home, Head + '%n:uint64:=atomic.compare_exchange Cell,7,9'#10'return %n' + Foot, Caller);
+  discard Harness.Compiler(Home, ['fmt', 'tiny.fpasm'], 0);
+  const Text: string := File.ReadText(Harness.Join(Home, 'tiny.fpasm')).Unwrap();
+  Harness.ExpectText(
+    Text,
+    ['uses Std.Execution.Atomics as Cells;', '%n: uint64 := atomic.compare_exchange Cell, 7, 9']
+  );
+  discard Harness.Compiler(Home, ['fmt', '--check', 'tiny.fpasm'], 0);
+  for Pass: int64 := 1 to 2 do
+    discard Harness.Compiler(Home, ['check', 'example.fpasproj'], 0);
+    discard Harness.Compiler(Home, ['lint', 'example.fpasproj', '--json'], 0);
+    discard Harness.Compiler(Home, ['build', 'example.fpasproj'], 0);
+    Harness.Run(Home, 'cells.exe', [], 0, '', []);
+  end for;
+
+  Write(Home, Strings.Replace(Head, 'Cells.U64', 'Cells.I64') + 'return 7' + Foot, Caller);
+  Reject(Home, 'example.fpas', 'FP3101');
+  Write(Home, Head + Read + Foot, Caller);
+  discard Harness.Compiler(Home, ['build', '--release', 'example.fpasproj'], 0);
+  Harness.Run(Home, 'cells.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure DocumentsBothAtomicSurfaces();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Cell: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Execution.Atomics.U64'], 0
+  );
+  Harness.ExpectText(Cell.Output, ['type U64 = opaque;', 'Shared uint64 cell', 'NewU64']);
+  const Address: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Runtime.Memory.Address'], 0
+  );
+  Harness.ExpectText(Address.Output, ['type Address = opaque;', 'Untraced native address']);
+  const Managed: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Execution.Atomics.CompareExchangeI64'], 0
+  );
+  Harness.ExpectText(
+    Managed.Output,
+    ['Cell: I64', 'Expected: int64', 'Desired: int64', 'acquire-release']
+  );
+  const Raw: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Runtime.Memory.AtomicFetchAddU32'], 0
+  );
+  Harness.ExpectText(Raw.Output, ['Base: Address', 'Offset: uint64', 'Delta: uint32', 'wrapping']);
+end procedure;
+
+end unit;
+

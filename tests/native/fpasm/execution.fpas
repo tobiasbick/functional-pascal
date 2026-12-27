@@ -32,6 +32,10 @@ end procedure;
 procedure Failures(Directory: string; Fixture: string);
 begin
   case Fixture of
+    when 'atomics':
+      for Invalid: string in ['null', 'misaligned', 'offset', 'overflow'] do
+        Failure(Directory, Invalid, 'FP5101: Invalid atomic address or alignment', 'atomics.fpas:');
+      end for;
     when 'storage':
       Failure(Directory, 'empty', 'FP5101', 'storage.fpasm:24)');
       Failure(Directory, 'huge', 'FP5101', 'storage.fpasm:8)');
@@ -101,6 +105,8 @@ begin
 end procedure;
 
 @Test.Theory
+@Test.InlineData('atomics')
+@Test.InlineData('atomicworkers')
 @Test.InlineData('storage')
 @Test.InlineData('scalars')
 @Test.InlineData('conversions')
@@ -129,6 +135,8 @@ begin
     Failures(Work.Directory, Fixture);
     if Fixture = 'storage' then
       RepeatedWrites(Work.Directory, Release);
+    elsif Release and (Fixture = 'atomics') then
+      Encoding.Atomics(Harness.Join(Work.Directory, 'kernel.exe'));
     elsif Release and (Fixture = 'words') then
       Encoding.Words(Harness.Join(Work.Directory, 'kernel.exe'));
     elsif Release and (Fixture = 'conversions') then

@@ -151,6 +151,7 @@ const char *fpas_verify_instruction(const FpasProgram *program, const FpasFuncti
     case FPAS_OP_COPY_MEMORY:
     case FPAS_OP_STATIC_TEXT:
     case FPAS_OP_RUNTIME_SERVICE:
+    case FPAS_OP_ATOMIC:
     case FPAS_OP_SSE32:
     case FPAS_OP_INVOKE_NATIVE:
     case FPAS_OP_RUNTIME_STACK:

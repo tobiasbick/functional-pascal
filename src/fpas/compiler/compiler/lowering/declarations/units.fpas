@@ -50,6 +50,7 @@ begin
     when 'Std.Test.Native': UnitSymbols.UnitTestNative;
     when 'Std.Collections.Native': UnitSymbols.UnitCollectionsNative;
     when 'Std.Reflection.Native': UnitSymbols.UnitReflectionNative;
+    when 'Std.Execution.Atomics': UnitSymbols.UnitAtomics;
     when 'Std.Execution.Native': UnitSymbols.UnitExecutionNative;
     when 'Std.Memory.Native': UnitSymbols.UnitMemoryNative;
     when 'Std.Interop.C.Native': UnitSymbols.UnitInteropNative;

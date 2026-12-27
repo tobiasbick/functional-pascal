@@ -19,7 +19,7 @@ begin
       'Invalid FPASM unit or signature',
       'A declaration, signature or CPU feature set violates the FPASM rules.',
       'A function accepts a string or returns an array.',
-      'Use scalar results and scalar or flat array parameters. For CPU variants, keep one baseline, ' +
+      'Use scalar results. Pass scalars, flat arrays or Std.Execution.Atomics cells. For CPU variants, keep one baseline, ' +
       'identical headings and a strict chain of feature sets. See fpas doc fpasm.'
     );
     when Codes.KernelFlow: Describe(
@@ -36,10 +36,11 @@ begin
       'Use v32u8 only in a body with avx2 in its Target.Features list.'
     );
     when Codes.KernelAccess: Describe(
-      'Invalid FPASM span access',
-      'The instruction or helper call requires different element types or access permissions.',
+      'Invalid FPASM span or atomic cell access',
+      'The operand does not provide the required span, cell type or access permissions.',
       'A span.store instruction writes through a read-only array parameter.',
-      'Match the array element type. Use var at the declaration and the call for a writable array.'
+      'Match the array element type. Use var at the declaration and the call for a writable array. ' +
+      'Pass an atomic cell by value. Use a cell from Std.Execution.Atomics as the first operand.'
     );
     when Codes.ImportCycle: Describe(
       'Circular import',
@@ -315,7 +316,7 @@ begin
     );
     when Codes.ContractIo: Describe(
       'Impure operation in contract',
-      'A contract cannot perform host I/O or write an FPASM span.',
+      'A contract cannot perform host I/O, access raw memory, issue atomic operations or write an FPASM span.',
       'A precondition reads a file.',
       'Read the file before the call. Check a value parameter in requires.'
     );

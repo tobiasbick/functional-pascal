@@ -1,0 +1,99 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Reservations;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as Atoms;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+
+uses Positions as Positions;
+
+type Fault = error
+  Overbooked;
+  Timeout;
+end error;
+
+type Worker = Threads.Handle of (int64, Fault);
+
+const Capacity: int64 := 257;
+
+function Compete(Within: Threads.Scope): result of (int64, Fault);
+begin
+  const Used: Atoms.I64 := Atoms.NewI64(0);
+  const Start: Boxes.Mailbox of boolean := Boxes.Open(4);
+  var Jobs: array of Worker := [];
+  for I: int64 := 1 to 4 do
+    const Job: Worker := Threads.Start(
+      Within,
+      function(): result of (int64, Fault) begin
+        if Boxes.Receive(Start, 10000) <> Boxes.Delivery.Received(true) then
+          return Error(Fault.Timeout);
+        end if;
+
+        var Count: int64 := 0;
+        while Positions.Take(Used, Capacity) do
+          Count := Count + 1;
+          if Count > Capacity then
+            return Error(Fault.Overbooked);
+          end if;
+        end while;
+
+        return Ok(Count);
+      end function,
+      Threads.Options()
+    );
+    Jobs := Jobs + [Job];
+  end for;
+
+  for I: int64 := 1 to 4 do
+    if Boxes.Offer(Start, true) <> Boxes.Admission.Accepted then
+      panic('Missing start position');
+    end if;
+  end for;
+
+  var Admitted: int64 := 0;
+  for Job: Worker in Jobs do
+    const Count: int64 := try Threads.Join(Job).Unwrap();
+    Admitted := Admitted + Count;
+  end for;
+
+  if (Atoms.LoadI64(Used) <> Capacity) or Positions.Take(Used, Capacity) then
+    panic('Capacity exceeded');
+  end if;
+
+  for I: int64 := 1 to Capacity do
+    Positions.Free(Used);
+  end for;
+
+  if (Atoms.LoadI64(Used) <> 0) or not Positions.Take(Used, 1) or Positions.Take(Used, 1) then
+    panic('Incorrect position count after release');
+  end if;
+
+  Positions.Free(Used);
+  return Ok(Admitted);
+end function;
+
+begin
+  const Used: Atoms.I64 := Atoms.NewI64(0);
+  if Positions.Take(Used, 0) or (Atoms.LoadI64(Used) <> 0) then
+    panic('Disabled stream admitted');
+  end if;
+
+  const Maximum: int64 := 9223372036854775807;
+  Atoms.StoreI64(Used, Maximum - 1);
+  if not Positions.Take(Used, Maximum) or Positions.Take(Used, Maximum)
+    or (Atoms.LoadI64(Used) <> Maximum)
+  then
+    panic('Count overflow');
+  end if;
+
+  if Threads.Run(Compete, 4).Unwrap() <> Capacity then
+    panic('Incorrect number of reservations');
+  end if;
+
+  Console.WriteLn('reservations ok');
+end;
+
+end program;
+

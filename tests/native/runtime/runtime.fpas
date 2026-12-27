@@ -416,6 +416,7 @@ end procedure;
 @Test.InlineData('runtime/task-batches', 0, 'cleanup', '')
 @Test.InlineData('runtime/task-batch-width', 0, '', '')
 @Test.InlineData('runtime/task-workers', 0, '', '')
+@Test.InlineData('runtime/task-wakeup', 0, '', '')
 @Test.InlineData('runtime/task-cleanup-failure', 1, '', 'FP5103: task cleanup failed')
 @Test.InlineData(
   'runtime/owned-array-generate-failure',
@@ -477,6 +478,7 @@ end procedure;
 @Test.InlineData('std/io/fs/write')
 @Test.InlineData('std/io/fs/path')
 @Test.InlineData('std/io/fs/complete')
+@Test.InlineData('std/io/fs/move')
 @Test.InlineData('std/io/fs/watch')
 procedure LocalIo(Name: string);
 begin

@@ -525,7 +525,7 @@ begin
     Owns := Mt.Owns
   );
   case Mt.Kind of
-    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindDistinct:
+    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindAtomic, Program.KindDistinct:
       Desc.First := try EnsureType(var Prog, Mt.FirstKey);
     when Program.KindDictionary, Program.KindResult:
       Desc.First := try EnsureType(var Prog, Mt.FirstKey);

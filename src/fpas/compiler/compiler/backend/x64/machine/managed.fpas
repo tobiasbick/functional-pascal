@@ -245,7 +245,10 @@ begin
     Shape := ClosureObject;
     Release := TagOrFn;
   elsif OrigKind = Op.MakeAggregate then
-    if Kind = Types.KindRecord then
+    if Kind = Types.KindAtomic then
+      // One untraced integer in a heap object. No value fields can be extracted or replaced.
+      Shape := RecordObject;
+    elsif Kind = Types.KindRecord then
       Shape := RecordObject;
       const Index: uint64 := Types.ReleaseIndex(Prog, Id);
       if Index <> cast 0 as uint64 then

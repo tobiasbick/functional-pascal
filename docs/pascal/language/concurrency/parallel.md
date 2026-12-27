@@ -55,7 +55,7 @@ The runtime splits the indices into contiguous ranges using the default CPU budg
 Each worker computes one range. The array keeps index order regardless of completion order.
 
 The callback can use local mutable state and all [scalar operations in `Std.Math`](../../std/math.md#parallel-calculation).
-It cannot access mutable globals or perform host I/O, including file reads.
+It cannot access mutable globals, use atomic operations or perform host I/O, including file reads.
 The compiler must be able to check the callback and its callees.
 
 A count or available CPU budget of one runs serially. A call inside an active
@@ -144,9 +144,10 @@ Use [bounded I/O tasks](../../std/execution/tasks.md#bounded-batches) to load in
   routines the compiler verifies as pure or read-only (such as `Std.Io.Fs.ReadBytes`).
 - The compiler checks effects transitively across called routines, closures,
   contracts, and resource `release` procedures.
-- Forbidden in parallel blocks:
+- Parallel blocks forbid the following operations.
   - writes to files, console, or other external state (`Std.Console`, `Std.Io.Fs.WriteBytes`)
   - reading or writing shared mutable globals
+  - [atomic operations](../../std/execution/atomics.md), raw memory access and FPASM span writes
   - unresolved indirect calls whose target effects cannot be proven
   - returning or escaping live resources out of an initializer
 - Local `using const` resources acquired and released within one initializer are

@@ -43,10 +43,10 @@ begin
     end if;
   end for;
 
-  for Item: BuiltinUnits.BuiltinUnit in BuiltinUnits.PublicUnits() do
-    Sdk.BuiltinUnits[Item.Key] := true;
-    if not (Item.Key in Sdk.PublicUnits) then
-      ArrayList.Append(var Keys, Item.Key);
+  for Key: string in BuiltinUnits.PublicUnits do
+    Sdk.BuiltinUnits[Key] := true;
+    if not (Key in Sdk.PublicUnits) then
+      ArrayList.Append(var Keys, Key);
     end if;
   end for;
 

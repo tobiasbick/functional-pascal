@@ -115,7 +115,10 @@ public const KernelNonfinite: uint64 := 47;
 // Trap offset when a machine number cannot be represented in the requested format.
 public const NumericConversion: uint64 := 48;
 
-const FieldCount: uint64 := 49;
+// Reject a null, wrapped or misaligned raw atomic address.
+public const AtomicAddress: uint64 := 49;
+
+const FieldCount: uint64 := 50;
 
 // Sentinel for an unbound stub.
 public const Missing: uint64 := $ffffffffffffffff;
@@ -172,6 +175,8 @@ public const TrapFloatDomain: uint64 := 13;
 public const TrapSpanBounds: uint64 := 14;
 public const TrapKernelNonfinite: uint64 := 15;
 public const TrapNumericConversion: uint64 := 16;
+// Relocation for an invalid raw atomic address.
+public const TrapAtomicAddress: uint64 := 17;
 
 // Map a code-state stub offset Field to its stable relocatable trap ID, or zero if unmapped.
 public function TrapId(Field: uint64): uint64;
@@ -193,6 +198,7 @@ begin
     when SpanBounds: TrapSpanBounds;
     when KernelNonfinite: TrapKernelNonfinite;
     when NumericConversion: TrapNumericConversion;
+    when AtomicAddress: TrapAtomicAddress;
     else cast 0 as uint64;
   end case;
 end function;
@@ -217,6 +223,7 @@ begin
     when TrapSpanBounds: SpanBounds;
     when TrapKernelNonfinite: KernelNonfinite;
     when TrapNumericConversion: NumericConversion;
+    when TrapAtomicAddress: AtomicAddress;
     else Missing;
   end case;
 end function;

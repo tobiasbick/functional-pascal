@@ -188,6 +188,47 @@ begin
     if Program.TypeKind(Prog, Graph.ValueTypes[Handle]) <> Program.KindCPointer then
       return 'invalid C context handle type';
     end if;
+  elsif Kind = Op.MakeAggregate then
+    const Base: uint64 := Graph.ValueTypes[Step.Destination];
+    if Program.TypeKind(Prog, Base) = Program.KindAtomic then
+      if Graph.Runtime or not Graph.ValueTraced[Step.Destination]
+        or (Graph.ValueRoles[Step.Destination] <> Op.RoleValue) or (Step.Inputs.Length() <> 1)
+        or Graph.ValueTraced[Step.Inputs[0]] or (Graph.ValueRoles[Step.Inputs[0]] <> Op.RoleValue)
+        or (Prog.Types[cast (Base - Program.FirstDescriptor) as int64].First <>
+        Graph.ValueTypes[Step.Inputs[0]])
+      then
+        return 'invalid atomic cell initializer';
+      end if;
+    end if;
+  elsif Op.IsAtomicAccess(Kind) then
+    const Base: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+    if Base <> Op.TypeAddress then
+      if Program.TypeKind(Prog, Base) <> Program.KindAtomic then
+        return 'expected an atomic cell reference';
+      end if;
+      const Number: int64 := if Kind = Op.AtomicStore then
+        Step.Inputs[1]
+      else
+        Step.Destination
+      end if;
+      if Prog.Types[
+        cast (Base - Program.FirstDescriptor) as int64
+      ].First <> Graph.ValueTypes[Number]
+      then
+        return 'atomic cell and payload types disagree';
+      end if;
+    end if;
+  elsif Kind in [
+    Op.GetField, Op.ReplaceField, Op.TakeField, Op.FieldPlace,
+    Op.GetIndex, Op.ReplaceIndex, Op.IndexPlace, Op.ProvenElementRead, Op.SpanAddress,
+    Op.SpanLength, Op.SpanWritable, Op.Compare
+  ]
+  then
+    if (Step.Inputs.Length() > 0)
+      and (Program.TypeKind(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Program.KindAtomic)
+    then
+      return 'invalid ordinary access to an atomic cell';
+    end if;
   elsif Kind = Op.StaticText then
     if Step.Aux0 >= cast Prog.Strings.Length() as uint64 then
       return 'string index out of range';
@@ -385,6 +426,16 @@ begin
   if Prog.Routines[cast Prog.Entry as int64].Omitted then
     return 'entry routine is unlowered';
   end if;
+
+  for Desc: Program.TypeDesc in Prog.Types do
+    if (Desc.Kind = Program.KindAtomic)
+      and (not Op.IsAtomicNumber(Desc.First) or (Desc.Second <> 0) or Desc.Owns
+      or (Desc.FieldTypes.Length() <> 0) or (Desc.FieldNames.Length() <> 0)
+      or (Desc.ParamModes.Length() <> 0) or (Desc.Variants.Length() <> 0))
+    then
+      return 'invalid atomic cell descriptor';
+    end if;
+  end for;
 
   const GlobalFailure: string := CheckGlobals(Prog);
   if GlobalFailure <> '' then

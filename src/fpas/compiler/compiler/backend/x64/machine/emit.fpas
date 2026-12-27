@@ -19,9 +19,11 @@ uses Compiler.Backend.X64.Machine.Arithmetic as Arithmetic;
 uses Compiler.Backend.X64.Machine.Bits as Bits;
 uses Compiler.Backend.X64.Machine.Floats as Floats;
 uses Compiler.Backend.X64.Machine.Kernels as Kernels;
+uses Compiler.Backend.X64.Machine.LoopLayout as LoopLayout;
 uses Compiler.Backend.X64.Machine.Managed as Managed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Machine.RuntimeOps as RuntimeOps;
+uses Compiler.Backend.X64.Machine.SpanLoops as SpanLoops;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.Machine.Updates as Updates;
 uses Compiler.Backend.X64.Machine.VectorLoop as VectorLoop;
@@ -117,30 +119,70 @@ begin
 
   const Optimize: boolean := Code.Program().Optimize;
   const Trace: boolean := not Graph.Runtime and not UsePcTable and HasTraces;
-  var Labels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
-  var ScalarLabels: array of uint64 := array.CreateFilled(Graph.Blocks.Length(), cast 0 as uint64);
-  var VectorBodyOf: array of int64 := array.CreateFilled(Graph.Blocks.Length(), -1);
-  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
-    const Body: Machine.Block := Graph.Blocks[B];
+  const N: int64 := Graph.Blocks.Length();
+  var Labels: array of uint64 := array.CreateFilled(N, cast 0 as uint64);
+  var InnerLabels: array of uint64 := array.CreateFilled(N, cast 0 as uint64);
+  var BackEdges: array of int64 := array.CreateFilled(N, -1);
+  const VectorKernels: boolean := Optimize and not Graph.Debugging
+    and (HasWide or (Op.RoleVector in Graph.RegisterRoles));
+  const Order: array of LoopLayout.Position := if VectorKernels then
+    LoopLayout.Order(Graph)
+  else
+    []
+  end if;
+  var Checked: array of int64 := [];
+  var K: int64 := 0;
+  while K < N + Checked.Length() do
+    // Emit each checked copy after the normal blocks, with its original register
+    // allocation, stack maps and source sites. Its back edge stays in that copy.
+    const B: int64 := if K >= N then
+      Checked[K - N]
+    elsif Order.Length() > 0 then
+      Order[K].Block
+    else
+      K
+    end if;
+    var Body: Machine.Block := Graph.Blocks[B];
     const Wide: boolean := HasWide and Cpu.Supports(Body.Features, Cpu.Avx2);
     if HasWide then
       F.UseVex := Wide;
       PcTable.WideExits(State, Wide);
     end if;
-    const NextBlock: int64 := if B + 1 < Graph.Blocks.Length() then
-      B + 1
-    else
+    const NextBlock: int64 := if K + 1 >= N then
       -1
+    elsif Order.Length() > 0 then
+      Order[K + 1].Block
+    else
+      K + 1
     end if;
-    Labels[B] := Code.Here(State);
-    if Optimize then
-      const VecBody: int64 := VectorLoop.Emit(F, Graph, B);
-      if VecBody >= 0 then
-        VectorBodyOf[B] := VecBody;
+    var Fast: boolean := false;
+    if K >= N then
+      Labels := Labels + [Code.Here(State)];
+      Body.Edges[0].Target := K;
+    else
+      if (Order.Length() > 0) and Order[K].VectorStart then
+        LoopLayout.Vector(State);
+      elsif Optimize and not Graph.Debugging and (K = B) and (Body.EndKind =
+        Machine.Transfer.Branch)
+      then
+        LoopLayout.Scalar(State, Graph, B);
       end if;
+
+      Labels[B] := Code.Here(State);
+      if Optimize then
+        Fast := VectorKernels and SpanLoops.TryGuard(F, Graph, B, N + Checked.Length(), var Jumps);
+        if Fast then
+          Checked := Checked + [B];
+          BackEdges[B] := B;
+        else
+          BackEdges[B] := VectorLoop.Emit(F, Graph, B);
+        end if;
+      end if;
+
+      InnerLabels[B] := Code.Here(State);
     end if;
 
-    ScalarLabels[B] := Code.Here(State);
+    K := K + 1;
     if F.Direct.Length() > 0 then
       Arc.Ends(F, F.Ownership.Blocks[B].Unused);
     end if;
@@ -158,7 +200,12 @@ begin
         Paired := false;
         continue;
       end if;
-      const Step: Machine.Instruction := Body.Operations[I];
+      var Step: Machine.Instruction := Body.Operations[I];
+      if Fast and (Step.Kind in [Op.SpanLoad, Op.SpanStore]) then
+        Step.Aux1 := 1;
+        Step.TraceSite := false;
+      end if;
+
       if UsePcTable and (Step.Pc >= 0) and (Step.Pc <> LastTablePc) then
         PcTable.Mark(State, Step.Pc);
         LastTablePc := Step.Pc;
@@ -345,7 +392,7 @@ begin
         PcTable.Abort(State);
         return 'invalid machine transfer';
     end case;
-  end for;
+  end while;
 
   if Code.HasFailed(State) then
     PcTable.Abort(State);
@@ -354,9 +401,9 @@ begin
 
   for Fix: Transfers.Jump in Jumps do
     const TargetOffset: uint64 := if (Fix.Source >= 0)
-      and (VectorBodyOf[Fix.Target] = Fix.Source)
+      and (Fix.Target < N) and (BackEdges[Fix.Target] = Fix.Source)
     then
-      ScalarLabels[Fix.Target]
+      InnerLabels[Fix.Target]
     else
       Labels[Fix.Target]
     end if;

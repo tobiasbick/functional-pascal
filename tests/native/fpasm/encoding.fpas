@@ -62,6 +62,84 @@ begin
     and (Image[At + 2] = Opcode) and (Image[At + 3] >= $c0);
 end function;
 
+// Check a scaled-index memory operand for a byte vector. Allow an optional displacement
+// for base R13 and an extended index in R12.
+function BytesAt(Image: array of uint8; At: int64; ExtendedIndex: boolean): boolean;
+begin
+  const Mode: uint8 := Image[At] and $c7;
+  const Sib: uint8 := Image[At + 1];
+  return ((Mode = 4) or (Mode = $44)) and (Sib < $40)
+    and (ExtendedIndex or ((Sib and $38) <> $20));
+end function;
+
+// A high destination can use either VEX prefix. A high base or index requires three bytes.
+function HighYmmLoad(Image: array of uint8): boolean;
+begin
+  for I: int64 := 0 to Image.Length() - 6 do
+    const Three: boolean := (Image[I] = $c4) and ((Image[I + 1] and $9f) = 1);
+    if Three or (Image[I] = $c5) then
+      const At: int64 := if Three then
+        I + 2
+      else
+        I + 1
+      end if;
+      if (Image[At] = $7e) and (Image[At + 1] = $6f) and ((Image[At + 2] and $38) = $38)
+        and BytesAt(Image, At + 2, Three and ((Image[I + 1] and $40) = 0))
+      then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Count loops that branch back to the first load within one 64-byte region. JAE tests
+// the remaining width. JBE tests the last valid start of a 16-byte group.
+function SearchLoops(Image: array of uint8; Width: uint8; LastStart: boolean): int64;
+begin
+  var Count: int64 := 0;
+  for I: int64 := 64 to Image.Length() - 6 do
+    if (Image[I] <> $0f) or (Image[
+      I + 3
+    ] <> $ff) or (Image[I + 4] <> $ff) or (Image[I + 5] <> $ff)
+    then
+      continue;
+    end if;
+
+    if LastStart then
+      if (Image[I + 1] <> $86) or (Image[I - 2] <> $39) or (Image[I - 1] < $c0) then
+        continue;
+      end if;
+    elsif (Image[I + 1] <> $83) or (Image[I - 1] <> Width) or (Image[I - 3] <> $83) then
+      continue;
+    end if;
+    const Size: int64 := 256 - cast Image[I + 2] as int64;
+    const Start: int64 := I + 6 - Size;
+    if (Size < 24) or (Size > 64) or (Start mod 64 + Size > 64) then
+      continue;
+    end if;
+
+    if ((Width = 16) and (Image[Start] <> $f3))
+      or ((Width = 32) and (Image[Start] <> $c4) and (Image[Start] <> $c5))
+    then
+      continue;
+    end if;
+
+    // The mask feeds TEST directly, with no store to a spill slot and reload.
+    for J: int64 := Start + 2 to I - 4 do
+      if (Image[J] = $d7) and ((Image[J - 1] = $0f) or (Image[J - 2] = $c5))
+        and ((Image[J + 2] and $f8) = $48) and (Image[J + 3] = $85)
+      then
+        Count := Count + 1;
+        break;
+      end if;
+    end for;
+  end for;
+
+  return Count;
+end function;
+
 // Collect register operations in the release image at Path and check packed loads and stores.
 // Search selects the comparison loop. The other fixture exercises spills and packed arithmetic.
 public procedure Vectors(Path: string; Search: boolean);
@@ -71,9 +149,10 @@ begin
   var Packed: array of uint8 := [];
   var Unaligned: array of uint8 := [];
   var HighMask: boolean := false;
+  var HighLoad: boolean := false;
   var Single: boolean := false;
   var Pair: boolean := false;
-  for I: int64 := 0 to Image.Length() - 5 do
+  for I: int64 := 0 to Image.Length() - 6 do
     if Image[I] = $66 then
       const Rex: boolean := (Image[I + 1] and $f0) = $40;
       const Escape: int64 := if Rex then
@@ -89,10 +168,18 @@ begin
           HighMask := true;
         end if;
       end if;
-    elsif (Image[I] = $f3) and (Image[I + 1] = $0f)
-      and ((Image[I + 3] and 7) = 4) and (Image[I + 4] = 8)
-    then
-      Unaligned := Unaligned + [Image[I + 2]];
+    elsif Image[I] = $f3 then
+      const Rex: boolean := (Image[I + 1] and $f0) = $40;
+      const At: int64 := if Rex then
+        I + 2
+      else
+        I + 1
+      end if;
+      if (Image[At] = $0f) and BytesAt(Image, At + 2, Rex and ((Image[I + 1] and 2) <> 0)) then
+        Unaligned := Unaligned + [Image[At + 1]];
+        HighLoad := HighLoad or ((Image[At + 1] = $6f) and Rex and ((Image[I + 1] and 4) <> 0)
+          and ((Image[At + 2] and $38) = $38));
+      end if;
     elsif Search and (Image[I] = $c5) and Ymm(Image, I, $74) then
       // Equal bytes go from one comparison directly to the mask. Only a pair needs VPOR.
       Single := Single or Ymm(Image, I + 4, $d7);
@@ -105,6 +192,13 @@ begin
   Assert.IsTrue($d7 in Packed);
   if Search then
     Assert.IsTrue($74 in Packed);
+    Assert.IsTrue(SearchLoops(Image, 16, false) >= 1);
+    Assert.IsTrue(SearchLoops(Image, 16, true) >= 1);
+    Assert.IsTrue(SearchLoops(Image, 32, false) >= 2);
+    // Neither the full group nor the 16-byte remainder needs a second range test.
+    Assert.IsFalse(Contains(Image, [$48, $83, $ea, 16, $0f, $82]));
+    Assert.IsFalse(Contains(Image, [$48, $83, $ea, 32, $0f, $82]));
+    Assert.IsFalse(Contains(Image, [$c5, $f8, $77, $e8]));
     // The automatic search uses VEX for the 32-byte group and the 16-byte remainder.
     Assert.IsTrue(Contains(Image, [$c4, $e2, $7d, $78]));
     Assert.IsTrue(Contains(Image, [$c4, $e2, $79, $78]));
@@ -116,7 +210,7 @@ begin
     Assert.IsTrue(($eb in Packed) and ($fc in Packed));
     // The fourteenth live vector occupies XMM15. REX.R extends the load destination.
     // REX.B extends the mask source. Check the high register on both ABIs.
-    Assert.IsTrue(Contains(Image, [$f3, $44, $0f, $6f, $3c, $08]));
+    Assert.IsTrue(HighLoad);
     Assert.IsTrue(HighMask);
 #if target.os = 'windows'
     // Windows preserves XMM6 through XMM15 in aligned frame slots.
@@ -161,7 +255,7 @@ requires Path <> '';
 begin
   const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
   Assert.IsTrue(Contains(Image, [$c4, $e2, $7d, $78])); // vpbroadcastb
-  Assert.IsTrue(Contains(Image, [$c5, $7e, $6f, $3c, 8])); // vmovdqu ymm15,[rax+rcx]
+  Assert.IsTrue(HighYmmLoad(Image)); // vmovdqu ymm15,[base+index]
   Assert.IsTrue(Contains(Image, [$c5, $fe, $7f, $85])); // spill ymm0
   Assert.IsTrue(Contains(Image, [$c5, $fe, $6f, $8d])); // reload ymm1
   Assert.IsTrue(Contains(Image, [$c5, $fd, $d7]) or Contains(Image, [$c5, $7d, $d7])); // vpmovmskb
@@ -171,6 +265,40 @@ begin
   Assert.IsTrue(Contains(Image, [$66, $44, $0f, $7f, $bd])); // preserve XMM15
   Assert.IsTrue(Contains(Image, [$66, $44, $0f, $6f, $bd]));
 #endif
+end procedure;
+
+function Occurrences(Image: array of uint8; Pattern: array of uint8): int64;
+begin
+  var Matches: int64 := 0;
+  var At: int64 := Find(Image, Pattern, 0);
+  while At >= 0 do
+    Matches := Matches + 1;
+    At := Find(Image, Pattern, At + Pattern.Length());
+  end while;
+
+  return Matches;
+end function;
+
+// Inspect the span benchmark at Path. Each width needs just one check for the argument
+// loop and none for the length loop. The prior load covers the corresponding store.
+public procedure SpanChecks(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal(1, Occurrences(Image, [$48, $83, $ea, 16, $0f, $82]));
+  Assert.Equal(1, Occurrences(Image, [$48, $83, $ea, 32, $0f, $82]));
+end procedure;
+
+// Check that the release image at Path contains guards and the original checked copies.
+// The loop with a changing base must keep its single check and have no guard.
+public procedure Groups(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal(2, Occurrences(Image, [$f6, $c2, 15, $0f, $85]));
+  Assert.Equal(1, Occurrences(Image, [$f6, $c2, 31, $0f, $85]));
+  Assert.Equal(5, Occurrences(Image, [$48, $83, $ea, 16, $0f, $82]));
+  Assert.Equal(2, Occurrences(Image, [$48, $83, $ea, 32, $0f, $82]));
 end procedure;
 
 end unit;

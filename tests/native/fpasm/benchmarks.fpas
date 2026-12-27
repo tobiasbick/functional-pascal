@@ -39,19 +39,23 @@ begin
   end for;
 end procedure;
 
+procedure CheckRows(Path: string; Arg: string; Count: int64);
+begin
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Path, [Arg], Child.StartOptions(), Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
+  Assert.Equal(0, Report.Stderr.Length());
+  const Lines: string := Strings.Trim(Utf8.Decode(Report.Stdout).Unwrap());
+  Assert.Equal(Count, Strings.Split(Lines, #10).Length());
+end procedure;
+
 procedure RunSamples(Directory: string; Input: string; Count: int64);
 begin
   const Path: string := Harness.Join(Directory, 'sample.exe');
   discard Harness.Compiler(Directory, ['build', '--release', Input, Path], 0);
-  for Arg: string in ['--sample', '--portable'] do
-    const Report: Child.RunOutput := Child.RunWithOptions(
-      Path, [Arg], Child.StartOptions(), Child.RunLimits(TimeoutMs := 30000)
-    ).Unwrap();
-    Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
-    Assert.Equal(0, Report.Stderr.Length());
-    const Lines: string := Strings.Trim(Utf8.Decode(Report.Stdout).Unwrap());
-    Assert.Equal(Count, Strings.Split(Lines, #10).Length());
-  end for;
+  CheckRows(Path, '--sample', Count);
+  CheckRows(Path, '--portable', Count);
 end procedure;
 
 @Test.Fact
@@ -61,26 +65,52 @@ begin
   RunSamples(
     Work.Directory,
     Harness.Join(Harness.Repository(), 'benchmarks/fpasm/delimiters.fpas'),
-    18
+    22
   );
 end procedure;
+
+@Test.Fact
+procedure SpanBenchmarkChecksEachUpdatedByte();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  RunSamples(Work.Directory, Harness.Join(Harness.Repository(), 'benchmarks/fpasm/spans.fpas'), 12);
+  const Path: string := Harness.Join(Work.Directory, 'sample.exe');
+  Encoding.SpanChecks(Path);
+  CheckRows(Path, '--cost', 18);
+end procedure;
+
+function Stage(Directory: string; Name: string; Args: array of string): string;
+begin
+  const Root: string := Harness.Repository();
+  const Source: string := Harness.Join(Root, 'benchmarks/fpasm/' + Name + '.fpas');
+  const Path: string := Harness.Join(Directory, 'prepare.exe');
+  const Folder: string := Harness.Join(Directory, 'staged');
+  Harness.Compile(Directory, Source, Path);
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Path, Args + [Folder], Child.StartOptions(WorkingDirectory := Root),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
+  Assert.Equal(0, Report.Stderr.Length());
+  return Folder;
+end function;
 
 @Test.Fact
 procedure RowBenchmarkStagesTheInternalLibraryAndChecksBothFilters();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Root: string := Harness.Repository();
-  const Source: string := Harness.Join(Root, 'benchmarks/fpasm/prepare.fpas');
-  const Path: string := Harness.Join(Work.Directory, 'prepare.exe');
-  const Folder: string := Harness.Join(Work.Directory, 'rows');
-  Harness.Compile(Work.Directory, Source, Path);
-  const Report: Child.RunOutput := Child.RunWithOptions(
-    Path, ['src/fpas/std', Folder], Child.StartOptions(WorkingDirectory := Root),
-    Child.RunLimits(TimeoutMs := 30000)
-  ).Unwrap();
-  Assert.IsTrue(Report.Status = Child.ExitStatus.Exited(0));
-  Assert.Equal(0, Report.Stderr.Length());
+  const Folder: string := Stage(Work.Directory, 'prepare', ['src/fpas/std']);
   RunSamples(Work.Directory, Harness.Join(Folder, 'rows.fpas'), 16);
+end procedure;
+
+@Test.Fact
+procedure ScalarSearchesKeepIdenticalCompactLoopBodies();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Stage(Work.Directory, 'layout', []);
+  const Input: string := Harness.Join(Folder, 'placement.fpas');
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Input, 'layout.exe'], 0);
+  Harness.Run(Work.Directory, 'layout.exe', ['--check'], 0, 'layout ok'#10, []);
 end procedure;
 
 end unit;

@@ -75,7 +75,10 @@ trailer.
 
 ## Tests
 
-- [Gzip unit tests](../../../../tests/fpas/std/compress/gzip.fpas)
+The [gzip unit tests](../../../../tests/fpas/std/compress/gzip.fpas) cover stored blocks and both Huffman formats.
+One dynamic block uses all code lengths from 1 to 15 bits.
+The tests split it into chunks of 1 to 15 bytes and check the result, the output limit and the next member.
+An invalid one-bit code must fail even if the trailer has not arrived.
 
 ## Source
 

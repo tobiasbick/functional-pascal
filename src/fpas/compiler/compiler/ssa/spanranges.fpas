@@ -1,0 +1,359 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Ssa.SpanRanges;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+// An unsigned inequality gives Index + Width <= Count in mathematical integers.
+// A subtraction must also have a nonnegative result. Index -1 denotes zero.
+type Guard = record
+  // SSA ID of the upper bound.
+  public Count: int64 := -1;
+  // SSA ID of the lower bound. Use -1 for a constant bound from zero.
+  public Index: int64 := -1;
+  // Number of elements guaranteed after Index, including Index.
+  public Width: uint64 := 0;
+  // SSA ID subtracted from Count. A subtraction needs a separate non-wrapping proof.
+  public Subtrahend: int64 := -1;
+end record;
+
+type Analysis = record
+  // Index of instructions by result ID.
+  public Defs: Flow.DefTable;
+  // Dominators of the verified control flow graph.
+  public Tree: Flow.Dominators;
+  // First incoming edge for each block.
+  public Heads: Mem.Address;
+  // Next edge with the same destination.
+  public Links: Mem.Address;
+  // Inequality established on the sole incoming edge of a block, if any.
+  public Guards: array of Guard;
+end record;
+
+function Definition(G: Ssa.Graph; A: Analysis; Id: int64): Ssa.Instruction;
+begin
+  return if Flow.HasDef(A.Defs, Id) then
+    Flow.GetDef(G, A.Defs, Id)
+  else
+    Ssa.Instruction()
+  end if;
+end function;
+
+function Constant(Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Kind = Op.ConstBits) and Step.HasBits;
+end function;
+
+// Normalize either edge of x < y, x <= y, x > y or x >= y to the smaller operand first.
+function Condition(G: Ssa.Graph; A: Analysis; Link: int64): Guard;
+begin
+  const Parent: Ssa.Block := G.Blocks[Link div 2];
+  if Parent.Terminator <> Op.TermBranch then
+    return Guard();
+  end if;
+  const Cmp: Ssa.Instruction := Definition(G, A, Parent.Operand);
+  if (Cmp.Kind <> Op.Compare) or (Cmp.Aux0 < 2) or (Cmp.Aux0 > 5)
+    or (G.ValueTypes[Cmp.Inputs[0]] <> Op.TypeUInt64)
+    or (G.ValueTypes[Cmp.Inputs[1]] <> Op.TypeUInt64)
+  then
+    return Guard();
+  end if;
+
+  const Inverted: boolean := Link mod 2 = 1;
+  const Swap: int64 := if (Cmp.Aux0 >= 4) <> Inverted then
+    1
+  else
+    0
+  end if;
+  const Gap: uint64 := if ((Cmp.Aux0 = 2) or (Cmp.Aux0 = 4)) <> Inverted then
+    1
+  else
+    0
+  end if;
+  const Low: int64 := Cmp.Inputs[Swap];
+  const High: int64 := Cmp.Inputs[1 - Swap];
+  const Diff: Ssa.Instruction := Definition(G, A, High);
+  const Difference: boolean := (Diff.Kind = Op.WordIntrinsic) and (Diff.Aux0 = Word.Subtract);
+  var K: Ssa.Instruction := Definition(G, A, Low);
+  var Index: int64 := Low;
+  if Difference then
+    // K <= count - index and index <= count - K cover the same interval
+    // after proving that the operand to the right of '-' fits in count.
+    if Constant(K) then
+      Index := Diff.Inputs[1];
+    else
+      K := Definition(G, A, Diff.Inputs[1]);
+    end if;
+  end if;
+
+  if not Constant(K) then
+    return Guard(Count := High, Index := Low, Width := Gap);
+  end if;
+
+  if (Gap = 1) and (K.Bits = $FFFFFFFFFFFFFFFF) then
+    return Guard();
+  end if;
+
+  if Difference then
+    return Guard(
+      Count := Diff.Inputs[0], Index := Index, Width := K.Bits + Gap, Subtrahend := Diff.Inputs[1]
+    );
+  end if;
+
+  return Guard(Count := High, Width := K.Bits + Gap);
+end function;
+
+// Walk the dominator chain. Accept a difference only as the induction step, where
+// the hypothesis already guarantees that the subtraction cannot wrap.
+function Guarded(
+  A: Analysis;
+  B: int64;
+  Count: int64;
+  Index: int64;
+  Width: uint64;
+  Induction: boolean
+): boolean;
+begin
+  var At: int64 := B;
+  while At > 0 do
+    const Test: Guard := A.Guards[At];
+    if (Test.Count = Count) and (Test.Index = Index) and (Test.Width >= Width)
+      and ((Test.Subtrahend < 0) or (Induction and (Test.Subtrahend = Index)))
+    then
+      return true;
+    end if;
+
+    At := A.Tree.Parent[At];
+  end while;
+
+  return false;
+end function;
+
+// Start from zero, the length, a previous comparison, or an unsigned minimum.
+function Bounded(G: Ssa.Graph; A: Analysis; B: int64; Count: int64; Index: int64): boolean;
+begin
+  if (Index = Count) or Guarded(A, B, Count, Index, 0, false) then
+    return true;
+  end if;
+  const Step: Ssa.Instruction := Definition(G, A, Index);
+  if Constant(Step) then
+    return (Step.Bits = 0) or Guarded(A, B, Count, -1, Step.Bits, false);
+  end if;
+
+  if Step.Kind <> Op.KernelSelect then
+    return false;
+  end if;
+  const Test: Ssa.Instruction := Definition(G, A, Step.Inputs[0]);
+  if (Test.Kind <> Op.Compare) or (Test.Aux0 < 2) or (Test.Aux0 > 5)
+    or (G.ValueTypes[Test.Inputs[0]] <> Op.TypeUInt64) or not (Count in Test.Inputs)
+  then
+    return false;
+  end if;
+  const Low: int64 := if Test.Aux0 < 4 then
+    0
+  else
+    1
+  end if;
+  return (Step.Inputs[1] = Test.Inputs[Low]) and (Step.Inputs[2] = Test.Inputs[1 - Low]);
+end function;
+
+// Prove Index <= Count at its defining loop header. Inspect every incoming value.
+// The guard that limits an increment may be wider than the final access in a later block.
+function InRange(G: Ssa.Graph; A: Analysis; B: int64; Count: int64; Index: int64): boolean;
+begin
+  if Bounded(G, A, B, Count, Index) then
+    return true;
+  end if;
+
+  if Flow.HasDef(A.Defs, Index) then
+    return false;
+  end if;
+  var Header: int64 := B;
+  while (Header > 0) and not (Index in G.Blocks[Header].Parameters) do
+    Header := A.Tree.Parent[Header];
+  end while;
+
+  if (Header <= 0) or not ((Count in G.Blocks[0].Parameters)
+    or Flow.Dominates(A.Tree, Scratch.GetIdx(A.Defs.Block, Count), A.Tree.Parent[Header]))
+  then
+    return false;
+  end if;
+
+  var Slot: int64 := 0;
+  while G.Blocks[Header].Parameters[Slot] <> Index do
+    Slot := Slot + 1;
+  end while;
+  var Initial: boolean := false;
+  var Link: int64 := Scratch.GetIdx(A.Heads, Header);
+  while Link >= 0 do
+    const FromBlock: int64 := Link div 2;
+    const Id: int64 := G.Blocks[FromBlock].Edges[Link mod 2].Arguments[Slot];
+    if Bounded(G, A, FromBlock, Count, Id) then
+      Initial := true;
+    elsif Flow.Dominates(A.Tree, Header, FromBlock) then
+      const Add: Ssa.Instruction := Definition(G, A, Id);
+      if (Add.Kind <> Op.WordIntrinsic) or (Add.Aux0 <> Word.Add) or (Add.Inputs[0] <> Index) then
+        return false;
+      end if;
+      const Delta: Ssa.Instruction := Definition(G, A, Add.Inputs[1]);
+      if not Constant(Delta) or (Delta.Bits = 0)
+        or not Guarded(A, FromBlock, Count, Index, Delta.Bits, true)
+      then
+        return false;
+      end if;
+    else
+      return false;
+    end if;
+
+    Link := Scratch.GetIdx(A.Links, Link);
+  end while;
+
+  return Initial;
+end function;
+
+// A completed access proves the same interval for later instructions on the same path.
+// Retain one interval per exact SSA index. A different length or a sibling gives no proof.
+type Access = record
+  // Block that contains the previous access.
+  public Block: int64 := -1;
+  // SSA ID of the span length used by that access.
+  public Count: int64 := -1;
+  // Number of consecutive elements that the access covered.
+  public Width: uint64 := 0;
+end record;
+
+function Covers(
+  G: Ssa.Graph;
+  A: Analysis;
+  Seen: array of Access;
+  B: int64;
+  Count: int64;
+  Index: int64;
+  Offset: uint64;
+  Width: uint64
+): boolean;
+begin
+  if Index >= 0 then
+    const Prior: Access := Seen[Index];
+    if (Prior.Count = Count) and (Offset <= Prior.Width) and (Width <= Prior.Width - Offset)
+      and Flow.Dominates(A.Tree, Prior.Block, B)
+    then
+      return true;
+    end if;
+  end if;
+  var At: int64 := B;
+  while At > 0 do
+    const Test: Guard := A.Guards[At];
+    if (Test.Count = Count) and (Test.Index = Index) and (Offset <= Test.Width)
+      and (Width <= Test.Width - Offset)
+      and ((Test.Subtrahend < 0) or InRange(G, A, B, Count, Test.Subtrahend))
+    then
+      return true;
+    end if;
+
+    At := A.Tree.Parent[At];
+  end while;
+
+  return false;
+end function;
+
+function Prove(
+  G: Ssa.Graph;
+  A: Analysis;
+  Seen: array of Access;
+  B: int64;
+  Count: int64;
+  Index: int64;
+  Width: uint64
+): boolean;
+begin
+  if Covers(G, A, Seen, B, Count, Index, 0, Width) then
+    return true;
+  end if;
+  const Step: Ssa.Instruction := Definition(G, A, Index);
+  if Constant(Step) then
+    return Covers(G, A, Seen, B, Count, -1, Step.Bits, Width);
+  end if;
+
+  if (Step.Kind = Op.WordIntrinsic) and (Step.Aux0 = Word.Add) then
+    for I: int64 := 0 to 1 do
+      const Offset: Ssa.Instruction := Definition(G, A, Step.Inputs[I]);
+      if Constant(Offset) then
+        return Covers(G, A, Seen, B, Count, Step.Inputs[1 - I], Offset.Bits, Width);
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+// Return one flag per operation in blocks with span accesses in the verified graph G.
+// A true flag proves the entire load or store. Keep all checks for debug builds.
+public function Analyze(G: Ssa.Graph): array of array of boolean;
+requires G.Blocks.Length() > 0;
+ensures (Checks: array of array of boolean): Checks.Length() = G.Blocks.Length();
+begin
+  const N: int64 := G.Blocks.Length();
+  var Safe: array of array of boolean := array.CreateFilled(N, []);
+  if G.Debugging then
+    return Safe;
+  end if;
+
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * N);
+  var A: Analysis := Analysis(
+    Defs := Flow.BuildDefs(G), Tree := Flow.ComputeDominators(G.Blocks),
+    Heads := Storage.Base, Links := Scratch.Slice(Storage, N, 2 * N),
+    Guards := array.CreateFilled(N, Guard())
+  );
+  Flow.IndexPredecessors(G.Blocks, A.Heads, A.Links);
+  for B: int64 := 1 to N - 1 do
+    const Link: int64 := Scratch.GetIdx(A.Heads, B);
+    if (Link >= 0) and (Scratch.GetIdx(A.Links, Link) < 0) then
+      A.Guards[B] := Condition(G, A, Link);
+    end if;
+  end for;
+
+  var Seen: array of Access := array.CreateFilled(G.ValueTypes.Length(), Access());
+  for B: int64 in A.Tree.Preorder do
+    const Ops: array of Ssa.Instruction := G.Blocks[B].Operations;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      const Step: Ssa.Instruction := Ops[I];
+      if not (Step.Kind in [Op.SpanLoad, Op.SpanStore]) then
+        continue;
+      end if;
+
+      if Safe[B].Length() = 0 then
+        Safe[B] := array.CreateFilled(Ops.Length(), false);
+      end if;
+      const Count: int64 := Step.Inputs[1];
+      const Index: int64 := Step.Inputs[2];
+      const Data: int64 := if Step.Kind = Op.SpanLoad then
+        Step.Destination
+      else
+        Step.Inputs[3]
+      end if;
+      const Width: uint64 := cast Op.Lanes(G.ValueRoles[Data]) as uint64;
+      Safe[B][I] := Prove(G, A, Seen, B, Count, Index, Width);
+      const Prior: Access := Seen[Index];
+      if (Prior.Count <> Count) or (Prior.Width < Width) or not Flow.Dominates(
+        A.Tree,
+        Prior.Block,
+        B
+      )
+      then
+        Seen[Index] := Access(Block := B, Count := Count, Width := Width);
+      end if;
+    end for;
+  end for;
+
+  Flow.FreeDefs(A.Defs);
+  return Safe;
+end function;
+
+end unit;
+

@@ -346,20 +346,6 @@ begin
   );
 end function;
 
-// Slice a previously located byte range from Index.Raw on demand.
-public function SliceRange(
-  Index: ArchiveIndex;
-  Offset: int64;
-  Size: int64
-): option of array of uint8;
-begin
-  if (Offset < 0) or (Size <= 0) or (Offset > Index.Raw.Length() - Size) then
-    return None;
-  end if;
-
-  return Some(Arrays.Slice(Index.Raw, Offset, Size));
-end function;
-
 // Slice one section of the embedded unit UnitName, or None if missing.
 public function SliceUnitSection(
   Index: ArchiveIndex;

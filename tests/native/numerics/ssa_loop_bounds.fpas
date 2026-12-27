@@ -44,6 +44,52 @@ begin
   return Total;
 end function;
 
+function CountBytes(Items: array of uint8): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I] = 0 then
+      return Total;
+    end if;
+
+    Total := Total + (cast Items[I] as int64);
+  end for;
+
+  return Total;
+end function;
+
+function OtherLength(Items: array of int16; Other: array of int16): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to Other.Length() - 1 do
+    Total := Total + (cast Items[I] as int64);
+  end for;
+
+  return Total;
+end function;
+
+function Replaced(Data: array of uint32): uint32;
+begin
+  var Items: array of uint32 := Data;
+  var Last: uint32 := 0;
+  for I: int64 := 0 to Items.Length() - 1 do
+    Last := Items[I];
+    Items := [];
+  end for;
+
+  return Last;
+end function;
+
+function PastEnd(Items: array of uint8): uint8;
+begin
+  var Last: uint8 := 0;
+  for I: int64 := 0 to Items.Length() do
+    Last := Items[I];
+  end for;
+
+  return Last;
+end function;
+
 begin
   const Args: array of string := Process.Arguments();
   const Items: array of int64 := [3, 7, -2];
@@ -52,8 +98,21 @@ begin
     discard SumFrom([7], -1);
   elsif 'limit' in Args then
     discard SumPrefix([7], 2);
+  elsif 'other' in Args then
+    discard OtherLength([7], [1, 2]);
+  elsif 'replaced' in Args then
+    discard Replaced([1, 2]);
+  elsif 'past' in Args then
+    discard PastEnd([1]);
   elsif 'overflow' in Args then
     discard Sum([9223372036854775807, 1]);
+  end if;
+
+  if (CountBytes([]) <> 0) or (CountBytes([255]) <> 255)
+    or (CountBytes([7, 250, 0, 3]) <> 257) or (CountBytes([7, 250, 3]) <> 260)
+    or (OtherLength([-32768, 32767], [1, 2]) <> -1) or (Replaced([4294967295]) <> 4294967295)
+  then
+    panic('Incorrect counted read');
   end if;
 
   if (Sum(Empty) <> 0) or (Sum([7]) <> 7) or (Sum(Items) <> 8)

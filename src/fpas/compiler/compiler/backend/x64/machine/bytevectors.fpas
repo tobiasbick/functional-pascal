@@ -6,6 +6,7 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as X;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Vex as Vex;
 uses Compiler.Backend.X64.Xmm as Xmm;
 uses Compiler.Ssa.Opcodes as Op;
@@ -103,21 +104,17 @@ begin
   end if;
 end procedure;
 
-// Load or store Id through the unaligned address in RAX + RCX in F.
+// Load or store Id through the unaligned address Base + Index in F.
 // Use the assigned register directly, reserving vector register 0 for spilled values.
-public procedure Access(F: Frame.Layout; Id: int64; Store: boolean);
+public procedure Access(F: Frame.Layout; Id: int64; Base: uint64; Index: uint64; Store: boolean);
+requires (Id >= 0) and (Base < 16) and (Index < 16);
 begin
   const Reg: int64 := Register(F, Id);
   if Store and (Reg < 0) then
     Load(F, Id);
   end if;
 
-  const Operand: uint64 := RegOrScratch(Reg);
-  if F.UseVex then
-    Vex.SpanMove(F.State, Operand, Store, Wide(F, Id));
-  else
-    Xmm.SpanMove(F.State, Operand, Store);
-  end if;
+  Indexed.Vector(F.State, Base, Index, RegOrScratch(Reg), Store, F.UseVex, Wide(F, Id));
 
   if not Store and (Reg < 0) then
     Save(F, Id);

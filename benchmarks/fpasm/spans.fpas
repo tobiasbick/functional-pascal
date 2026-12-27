@@ -1,0 +1,101 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-ranges.md)
+
+program SpanChecks;
+
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Pairs as Pairs;
+uses Spans.Kernels as Kernels;
+uses Timing as Timing;
+
+const Sizes: array of int64 := [256, 8192, 1048576];
+const Engines: array of string := ['scalar', 'groups'];
+
+function Pattern(Index: int64): uint8;
+begin
+  return cast ((Index * 131 + Index div 3 + 17) and 255) as uint8;
+end function;
+
+procedure Increment(var Data: array of uint8);
+begin
+  for I: int64 := 0 to Data.Length() - 1 do
+    Data[I] := cast (((cast Data[I] as int64) + 1) and 255) as uint8;
+  end for;
+end procedure;
+
+function Batch(Index: int64; Reference: boolean): uint64;
+begin
+  const Size: int64 := Sizes[Index mod Sizes.Length()];
+  const Limit: uint64 := cast Size as uint64;
+  const Repeats: int64 := 4194304 div Size + 1;
+  const Groups: boolean := Index div Sizes.Length() mod 2 = 1;
+  const Prefix: boolean := Index >= 2 * Sizes.Length();
+  var Data: array of uint8 := array.Generate(Size, Pattern);
+
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Reference then
+    for I: int64 := 1 to Repeats do
+      Increment(var Data);
+    end for;
+  elsif Groups and Prefix then
+    for I: int64 := 1 to Repeats do
+      Kernels.GroupsPrefix(var Data, Limit);
+    end for;
+  elsif Groups then
+    for I: int64 := 1 to Repeats do
+      Kernels.GroupsAll(var Data);
+    end for;
+  elsif Prefix then
+    for I: int64 := 1 to Repeats do
+      Kernels.ScalarPrefix(var Data, Limit);
+    end for;
+  else
+    for I: int64 := 1 to Repeats do
+      Kernels.ScalarAll(var Data);
+    end for;
+  end if;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  for I: int64 := 0 to Size - 1 do
+    const Expected: uint8 := cast (((cast Pattern(I) as int64) + Repeats) and 255) as uint8;
+    if Data[I] <> Expected then
+      panic('Incorrect byte after span update');
+    end if;
+  end for;
+
+  return Elapsed;
+end function;
+
+procedure Cost();
+begin
+  for I: int64 := 0 to 2 * Sizes.Length() - 1 do
+    const Name: string := Engines[I div Sizes.Length()];
+    const Size: int64 := Sizes[I mod Sizes.Length()];
+    Timing.Compare(
+      $"{Name} bytes={Size}", function(Side: int64): uint64 begin
+        return Batch(I + (1 - Side) * 2 * Sizes.Length(), false);
+      end function
+    );
+  end for;
+end procedure;
+
+begin
+  if Process.Arguments() = ['--cost'] then
+    Cost();
+  else
+    var Labels: array of string := [];
+    for Bound: string in ['length', 'argument'] do
+      for Engine: string in Engines do
+        for Size: int64 in Sizes do
+          Labels := Labels + [$"{Bound},{Engine},{Size}"];
+        end for;
+      end for;
+    end for;
+
+    Pairs.Run('bound,engine,bytes', Labels, Batch);
+  end if;
+end;
+
+end program;
+

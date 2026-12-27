@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Allocation.MaskMoves;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// A linear interval can cover both branches even when the value lives on only one.
+// Check the actual live set on both exits and the comparison that precedes them.
+function Free(
+  Live: Liveness.Intervals;
+  Registers: Mem.Address;
+  B: int64;
+  Test: Ssa.Instruction;
+  Reg: int64
+): boolean;
+begin
+  if Scratch.GetIdx(Registers, Test.Destination) = Reg then
+    return false;
+  end if;
+
+  for Input: int64 in Test.Inputs do
+    if Scratch.GetIdx(Registers, Input) = Reg then
+      return false;
+    end if;
+  end for;
+
+  for W: int64 := 0 to Live.LiveOutWords - 1 do
+    var Bits: uint64 := Live.LiveOut[B * Live.LiveOutWords + W];
+    var Id: int64 := W * 64;
+    while Bits <> 0 do
+      if ((Bits and 1) <> 0) and (Scratch.GetIdx(Registers, Id) = Reg) then
+        return false;
+      end if;
+
+      Bits := Bits shr 1;
+      Id := Id + 1;
+    end while;
+  end for;
+
+  return true;
+end function;
+
+// A spilled mask can use the register of its edge parameter when the only intervening
+// work is a word comparison. Use the exact interval length to exclude uses outside the
+// block, including earlier blocks in the emission order.
+procedure TryBlock(
+  G: Ssa.Graph;
+  Live: Liveness.Intervals;
+  B: int64;
+  CallerSaved: array of int64;
+  Registers: Mem.Address;
+  Spills: Mem.Address
+);
+begin
+  const Body: Ssa.Block := G.Blocks[B];
+  const Ops: array of Ssa.Instruction := Body.Operations;
+  const Last: int64 := Ops.Length() - 1;
+  if (Last < 1) or (Ops[Last].Kind <> Op.Compare) or (Ops[Last].Destination <> Body.Operand) then
+    return;
+  end if;
+
+  var I: int64 := Last - 1;
+  while (I > 0) and (Ops[I].Kind = Op.ConstBits)
+    and (Scratch.GetIdx(Registers, Ops[I].Destination) < 0) do
+    I := I - 1;
+  end while;
+
+  if Ops[I].Kind <> Op.ByteMask then
+    return;
+  end if;
+  const Id: int64 := Ops[I].Destination;
+  if not (Id in Ops[Last].Inputs) or (Scratch.GetIdx(Spills, Id) < 0)
+    or (Live.Ends[Id] - Live.Starts[Id] <> (Ops.Length() - I) * Liveness.InstructionStride)
+  then
+    return;
+  end if;
+
+  for Edge: Ssa.Edge in Body.Edges do
+    for A: int64 := 0 to Edge.Arguments.Length() - 1 do
+      if Edge.Arguments[A] <> Id then
+        continue;
+      end if;
+      const Param: int64 := G.Blocks[Edge.Target].Parameters[A];
+      const Preferred: int64 := Scratch.GetIdx(Registers, Param);
+      // A parallel edge move can resolve a cycle if the parameter register is busy.
+      for Reg: int64 in [Preferred] + CallerSaved do
+        if (Reg >= 0) and Free(Live, Registers, B, Ops[Last], Reg) then
+          Scratch.SetIdx(Registers, Id, Reg);
+          Scratch.SetIdx(Spills, Id, -1);
+          return;
+        end if;
+      end for;
+    end for;
+  end for;
+end procedure;
+
+// Reuse a free edge register for a byte mask in G. Live supplies the exact block exits.
+// Prefer the edge parameter's register, then try the CallerSaved pool. Update Registers and
+// Spills together. Poll can insert a call before a back edge.
+public procedure Coalesce(
+  G: Ssa.Graph;
+  Live: Liveness.Intervals;
+  CallerSaved: array of int64;
+  Registers: Mem.Address;
+  Spills: Mem.Address;
+  Poll: boolean
+);
+requires (Registers <> Mem.NullAddress) and (Spills <> Mem.NullAddress);
+begin
+  for B: int64 := 0 to G.Blocks.Length() - 1 do
+    const Body: Ssa.Block := G.Blocks[B];
+    if (Body.Terminator = Op.TermBranch) and not (Poll and Body.Backward) then
+      TryBlock(G, Live, B, CallerSaved, Registers, Spills);
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

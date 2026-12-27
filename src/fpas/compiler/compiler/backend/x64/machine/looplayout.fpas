@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.LoopLayout;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Memory as Mem;
+
+// A physical code position keeps its original block number.
+public type Position = record
+  // Source block in the machine routine.
+  public Block: int64;
+  // True at the first load of a rotated vector loop.
+  public VectorStart: boolean := false;
+end record;
+
+// A vector loop has a length test, a group load and an optional separate advance.
+// Move the test after the advance. The entry jumps to the test and the taken branch
+// goes directly to the next load. Any moves for the exit stay outside the loop.
+function VectorTail(Graph: Machine.Routine; B: int64): int64;
+begin
+  const Header: Machine.Block := Graph.Blocks[B];
+  if (Header.EndKind <> Machine.Transfer.Branch)
+    or ((Header.Edges[0].Target <> B + 1) and (Header.Edges[1].Target <> B + 1))
+  then
+    return -1;
+  end if;
+  const Body: Machine.Block := Graph.Blocks[B + 1];
+  if (Body.Operations.Length() = 0) or (Body.Operations[0].Kind <> Op.SpanLoad)
+    or not Op.IsVector(Graph.RegisterRoles[Body.Operations[0].Destination])
+  then
+    return -1;
+  end if;
+  var Last: int64 := B + 1;
+  if (Body.EndKind = Machine.Transfer.Branch) and (Last + 1 < Graph.Blocks.Length())
+    and ((Body.Edges[0].Target = Last + 1) or (Body.Edges[1].Target = Last + 1))
+  then
+    Last := Last + 1;
+  end if;
+  const Tail: Machine.Block := Graph.Blocks[Last];
+  return if (Tail.EndKind = Machine.Transfer.Jump) and (Tail.Edges[0].Target = B) then
+    Last
+  else
+    -1
+  end if;
+end function;
+
+// Return the physical order of the blocks in Graph. An empty array keeps source order.
+// Preserve all logical block numbers for branch targets, stack maps and source sites.
+public function Order(Graph: Machine.Routine): array of Position;
+ensures (Result: array of Position): (Result.Length() = 0) or (Result.Length() =
+  Graph.Blocks.Length());
+begin
+  const N: int64 := Graph.Blocks.Length();
+  var Blocks: array of Position := [];
+  var B: int64 := 1;
+  while B + 1 < N do
+    const Tail: int64 := VectorTail(Graph, B);
+    if Tail < 0 then
+      B := B + 1;
+      continue;
+    end if;
+
+    if Blocks.Length() = 0 then
+      Blocks := array.CreateFilled(N, Position(Block := 0));
+      for I: int64 := 1 to N - 1 do
+        Blocks[I].Block := I;
+      end for;
+    end if;
+
+    for I: int64 := B to Tail - 1 do
+      Blocks[I] := Position(Block := I + 1, VectorStart := I = B);
+    end for;
+
+    Blocks[Tail].Block := B;
+    B := Tail + 1;
+  end while;
+
+  return Blocks;
+end function;
+
+// Keep the padding outside the back edge. A short jump skips longer runs on entry.
+procedure Skip(State: Mem.Address; Pad: uint64);
+begin
+  if Pad > 4 then
+    Code.Emit(State, $eb);
+    Code.Emit(State, Pad - 2);
+    discard Buffer.Reserve(Code.Output(State), Pad - 2);
+  else
+    for I: int64 := 1 to cast Pad as int64 do
+      Code.Emit(State, $90);
+    end for;
+  end if;
+end procedure;
+
+// Give the first load of a rotated vector loop in State a full 64-byte region.
+public procedure Vector(State: Mem.Address);
+begin
+  const Pad: uint64 := 64 - (Code.Here(State) and 63);
+  if Pad < 64 then
+    Skip(State, Pad);
+  end if;
+end procedure;
+
+// Place the loop at block B of Graph in State. Allow up to 32 bytes before a span loop.
+// An array loop also checks the counter increment and needs the full 64-byte region.
+public procedure Scalar(State: Mem.Address; Graph: Machine.Routine; B: int64);
+requires (B >= 0) and (B < Graph.Blocks.Length()) and (Graph.Blocks[
+  B
+].EndKind = Machine.Transfer.Branch);
+begin
+  const Pad: uint64 := 64 - (Code.Here(State) and 63);
+  if (Pad = 64) or (B + 1 >= Graph.Blocks.Length()) then
+    return;
+  end if;
+
+  const Header: Machine.Block := Graph.Blocks[B];
+  if (Header.Edges[0].Target <> B + 1) and (Header.Edges[1].Target <> B + 1) then
+    return;
+  end if;
+  const Head: array of Machine.Instruction := Header.Operations;
+  const Body: array of Machine.Instruction := Graph.Blocks[B + 1].Operations;
+  const Indexed: boolean := (Head.Length() > 0) and (Head[0].Kind = Op.ProvenElementRead);
+  const Guarded: boolean := (Body.Length() > 0) and (Body[0].Kind = Op.SpanLoad)
+    and (Body[0].Aux1 = 1);
+  if not Indexed and ((Pad >= 32) or not Guarded) then
+    return;
+  end if;
+
+  // Look ahead at most four blocks for a direct jump to this header.
+  for Tail: int64 := B + 1 to B + 4 do
+    if Tail >= Graph.Blocks.Length() then
+      return;
+    end if;
+    const Back: Machine.Block := Graph.Blocks[Tail];
+    if (Back.EndKind = Machine.Transfer.Jump) and (Back.Edges[0].Target = B) then
+      Skip(State, Pad);
+      return;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

@@ -66,7 +66,8 @@ public type BundleIndex = record
   public SdkDigest: array of uint8 := [];
   Entries: dict of string to Location := [:];
   Base: int64 := 0;
-  Raw: array of uint8 := [];
+  // Verified archive bytes shared by deferred body ranges.
+  public Raw: array of uint8 := [];
 end record;
 
 // Encode Units with PayloadVersion for TargetName. CompilerDigest and SdkDigest identify

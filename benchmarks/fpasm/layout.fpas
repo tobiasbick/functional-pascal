@@ -1,0 +1,102 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-ranges.md)
+
+program Layout;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+
+// Vary the size of the code for empty arrays. The timed calls never enter this block.
+// Keep the same number of live values by changing only the size of the immediates.
+function EmptyPath(Large: int64): string;
+begin
+  var Lines: array of string := [
+    '%empty: boolean := u64.eq %n, 0',
+    '    branch %empty, cold, tail_test(0)',
+    '  block cold:'
+  ];
+  var Prior: string := '%n';
+  for J: int64 := 1 to 8 do
+    const Step: int64 := if J <= Large then
+      128
+    else
+      1
+    end if;
+    Lines := Lines + [$"    %c{J}: uint64 := u64.add {Prior}, {Step}"];
+    Prior := $"%c{J}";
+  end for;
+
+  return Strings.Join(
+    Lines + [
+      $"    %ok: boolean := u64.ne {Prior}, 0",
+      '    branch %ok, missing, tail_test(0)'
+    ], #10
+  );
+end function;
+
+function Body(): string;
+begin
+  const Text: string := File.ReadText('benchmarks/fpasm/bytescan/scalar.fpasm').Unwrap();
+  const Routine: string := Strings.Split(
+    Strings.Split(Text, 'unit ByteScan.Scalar;')[1],
+    'end unit;'
+  )[0];
+  if Strings.Split(Routine, 'jump tail_test(0)').Length() <> 2 then
+    panic('Check the scalar loop entry before measuring placement');
+  end if;
+
+  return Routine;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) or (Args[0] = '') then
+    panic('Supply a new staging directory');
+  end if;
+
+  const Output: string := Args[0] + '/';
+  discard Dir.Create(Args[0]).Unwrap();
+  const Template: string := Body();
+  const Slots: int64 := 128;
+  var Kernels: array of string := ['unit Copies;'];
+  var Driver: array of string := [
+    'unit Batches;',
+    'uses Copies as Copies;',
+    $"public const Slots: int64 := {Slots};",
+    'public function Run(Id: int64; Data: array of uint8; Count: int64): int64;',
+    'begin',
+    '  var Sum: int64 := 0;',
+    '  case Id of'
+  ];
+  for I: int64 := 0 to Slots - 1 do
+    const Entry: string := Strings.Replace(Template, 'jump tail_test(0)', EmptyPath(I mod 8));
+    Kernels := Kernels + [Strings.Replace(Entry, 'IndexOfByte', $"Scan{I}")];
+    Driver := Driver + [
+      $"    when {I}:",
+      '      for J: int64 := 1 to Count do',
+      $"        Sum := Sum + Copies.Scan{I}(Data, 255);",
+      '      end for;'
+    ];
+  end for;
+
+  Driver := Driver + [
+    '    else panic(''Invalid slot'');',
+    '  end case;',
+    '  return Sum;',
+    'end function;',
+    'end unit;'
+  ];
+
+  discard File.WriteText(
+    Output + 'copies.fpasm',
+    Strings.Join(Kernels + ['end unit;'], #10)
+  ).Unwrap();
+  discard File.WriteText(Output + 'batches.fpas', Strings.Join(Driver, #10)).Unwrap();
+  for Name: string in ['timing.fpas', 'placement.fpas'] do
+    discard File.Copy('benchmarks/fpasm/' + Name, Output + Name).Unwrap();
+  end for;
+end;
+
+end program;
+

@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/fpasm.md)
+
+unit Compiler.Backend.X64.Machine.SpanLoops;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as X;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
+
+type Window = record
+  // SSA ID for the number of elements in the span.
+  public Count: int64;
+  // SSA ID for the invariant offset added to the loop index.
+  public Base: int64;
+end record;
+
+function Invariant(Body: Machine.Block; Id: int64; Index: int64): boolean;
+begin
+  if Id = Index then
+    return false;
+  end if;
+
+  for Step: Machine.Instruction in Body.Operations do
+    if Step.Destination = Id then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// A single index parameter advances by a constant group size. The back edge tests
+// next < limit. All addresses have the form base + index with invariant base and count.
+function WindowsFor(
+  Graph: Machine.Routine;
+  Body: Machine.Block;
+  I: int64;
+  Last: int64;
+  Stride: uint64
+): array of Window;
+begin
+  const Ops: array of Machine.Instruction := Body.Operations;
+  var Windows: array of Window := [];
+  for P: int64 := 0 to Last - 2 do
+    const Step: Machine.Instruction := Ops[P];
+    if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
+      const Data: int64 := if Step.Kind = Op.SpanLoad then
+        Step.Destination
+      else
+        Step.Inputs[3]
+      end if;
+      if (cast Op.Lanes(Graph.RegisterRoles[Data]) as uint64 <> Stride) or (P = 0)
+        or not Invariant(Body, Step.Inputs[1], I)
+      then
+        return [];
+      end if;
+      const Add: Machine.Instruction := Ops[P - 1];
+      if (Add.Kind <> Op.WordIntrinsic) or (Add.Aux0 <> Word.Add)
+        or (Add.InputStorage <> Op.TypeUInt64) or (Add.Destination <> Step.Inputs[2])
+        or not (I in Add.Inputs)
+      then
+        return [];
+      end if;
+      const Base: int64 := if Add.Inputs[1] = I then
+        Add.Inputs[0]
+      else
+        Add.Inputs[1]
+      end if;
+      if not Invariant(Body, Base, I) then
+        return [];
+      end if;
+
+      Windows := Windows + [Window(Count := Step.Inputs[1], Base := Base)];
+    elsif not (Step.Kind in [Op.ConstBits, Op.WordIntrinsic, Op.ByteBinary]) then
+      return [];
+    end if;
+  end for;
+
+  return Windows;
+end function;
+
+procedure Fallback(F: Frame.Layout; Test: uint8; Target: int64; var Jumps: array of Transfers.Jump);
+begin
+  Code.EmitBytes(F.State, [$0f, Test]);
+  Jumps := Jumps + [Transfers.Jump(Site := Code.Here(F.State), Target := Target)];
+  Code.Emit32(F.State, 0);
+end procedure;
+
+// Test a counted vector loop in block B of Graph once in frame F. If a guard fails,
+// branch to Checked. Its original operations preserve writes and error locations.
+// Return true only if all accesses have guards. Record unresolved branches in Jumps.
+public function TryGuard(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  B: int64;
+  Checked: int64;
+  var Jumps: array of Transfers.Jump
+): boolean;
+requires (B >= 0) and (B < Graph.Blocks.Length()) and (Checked >= Graph.Blocks.Length());
+begin
+  const Body: Machine.Block := Graph.Blocks[B];
+  if Body.Poll or (Body.EndKind <> Machine.Transfer.Branch) or (Body.Edges[0].Target <> B)
+    or (Body.Edges[1].Target = B) or (Body.Edges[0].Moves.Length() <> 1)
+  then
+    return false;
+  end if;
+  const Move: Machine.Move := Body.Edges[0].Moves[0];
+  const I: int64 := Move.Destination;
+  const Ops: array of Machine.Instruction := Body.Operations;
+  var Last: int64 := Ops.Length() - 1;
+  if (Last >= 0) and (Ops[Last].Kind = Op.SpanKeep) then
+    Last := Last - 1;
+  end if;
+
+  if Last < 2 then
+    return false;
+  end if;
+  const Test: Machine.Instruction := Ops[Last];
+  const Next: Machine.Instruction := Ops[Last - 1];
+  if (Test.Kind <> Op.Compare) or (Test.Aux0 <> 2) or (Test.Storage <> Op.TypeUInt64)
+    or (Test.Destination <> Body.Operand) or (Test.Inputs[0] <> Move.Source)
+    or (Next.Kind <> Op.WordIntrinsic) or (Next.Aux0 <> Word.Add)
+    or (Next.InputStorage <> Op.TypeUInt64) or (Next.Inputs[0] <> I)
+    or (Next.Destination <> Move.Source) or not F.Constant[Next.Inputs[1]]
+    or not Invariant(Body, Test.Inputs[1], I)
+  then
+    return false;
+  end if;
+  const Stride: uint64 := F.ConstantBits[Next.Inputs[1]];
+  if (Stride <> 16) and (Stride <> 32) then
+    return false;
+  end if;
+
+  const Windows: array of Window := WindowsFor(Graph, Body, I, Last, Stride);
+  if Windows.Length() = 0 then
+    return false;
+  end if;
+
+  // limit - index must be positive and divisible by the stride.
+  Frame.LoadValue(F, X.Rax, Test.Inputs[1]);
+  Frame.LoadValue(F, X.Rcx, I);
+  X.Move(F.State, X.Rdx, X.Rax);
+  X.RegisterOp(F.State, $29, X.Rcx, X.Rdx);
+  Fallback(F, $86, Checked, var Jumps);
+  Code.EmitBytes(F.State, [$f6, $c2, cast (Stride - 1) as uint8]);
+  Fallback(F, $85, Checked, var Jumps);
+
+  // Check base <= count - limit without adding the potentially wrapping operands.
+  for Access: Window in Windows do
+    Frame.LoadValue(F, X.Rcx, Access.Count);
+    X.RegisterOp(F.State, $29, X.Rax, X.Rcx);
+    Fallback(F, $82, Checked, var Jumps);
+    Frame.LoadValue(F, X.Rdx, Access.Base);
+    X.RegisterOp(F.State, $39, X.Rdx, X.Rcx);
+    Fallback(F, $82, Checked, var Jumps);
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

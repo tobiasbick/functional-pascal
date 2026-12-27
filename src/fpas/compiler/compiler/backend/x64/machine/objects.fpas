@@ -11,6 +11,8 @@ uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames as Frames;
 uses Compiler.Backend.X64.Frames.Entry as SsaEntry;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Indexed as Indexed;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
@@ -33,6 +35,7 @@ begin
   end if;
 end procedure;
 
+// Set the zero flag in State if Reg contains the null address.
 public procedure EmitNullCheck(State: Mem.Address; Reg: uint64);
 begin
   const Rm: uint64 := Reg and cast 7 as uint64;
@@ -55,54 +58,13 @@ begin
   end if;
 end procedure;
 
-function Scale(Bytes: uint64): uint64;
-begin
-  return case Bytes of
-    when 1: cast 0 as uint64;
-    when 2: cast $40 as uint64;
-    when 4: cast $80 as uint64;
-    else cast $c0 as uint64;
-  end case;
-end function;
-
-// Load one scalar Id into RAX from BaseReg plus IndexReg scaled by its width and Offset.
-public procedure EmitIndexedLoad(
-  State: Mem.Address;
-  BaseReg: uint64;
-  IndexReg: uint64;
-  Id: uint64;
-  Offset: uint64
-);
-begin
-  const Base: uint64 := BaseReg and cast 7 as uint64;
-  const Index: uint64 := IndexReg and cast 7 as uint64;
-  case Id of
-    when Types.TypeInt8:
-      Code.EmitBytes(State, [$48, $0f, $be]);
-    when Types.TypeInt16:
-      Code.EmitBytes(State, [$48, $0f, $bf]);
-    when Types.TypeInt32:
-      Code.EmitBytes(State, [$48, $63]);
-    when Types.TypeUInt8, Types.TypeBoolean:
-      Code.EmitBytes(State, [$0f, $b6]);
-    when Types.TypeUInt16, Types.TypeFloat16:
-      Code.EmitBytes(State, [$0f, $b7]);
-    when Types.TypeUInt32, Op.TypeChar, Types.TypeFloat32:
-      Code.Emit(State, cast $8b as uint64);
-    else
-      Code.EmitBytes(State, [$48, $8b]);
-  end case;
-
-  Code.Emit(State, cast $44 as uint64);
-  Code.Emit(State, Scale(Types.ElementWidth(Id)) or (Index shl cast 3 as uint64) or Base);
-  Code.Emit(State, Offset);
-end procedure;
-
+// Compare IndexReg with the array length at BaseReg in State.
 public procedure EmitBoundsCompare(State: Mem.Address; BaseReg: uint64; IndexReg: uint64);
 begin
-  const Base: uint64 := BaseReg and cast 7 as uint64;
-  const Index: uint64 := IndexReg and cast 7 as uint64;
-  Code.Emit(State, cast $48 as uint64);
+  // The ABI passes the base in RCX or RDI. The index can occupy a high register.
+  const Base: uint64 := BaseReg and 7;
+  const Index: uint64 := IndexReg and 7;
+  Code.Emit(State, $48 or ((IndexReg shr 3) shl 2) or (BaseReg shr 3));
   Code.Emit(State, cast $3b as uint64);
   Code.Emit(State, cast $40 as uint64 or (Index shl cast 3 as uint64) or Base);
   Code.Emit(State, Layout.ObjectLength);
@@ -113,47 +75,6 @@ begin
   if Trace and (Pc >= 0) then
     Frames.Trace(State, cast Pc as uint64);
   end if;
-end procedure;
-
-// Store Bytes from ValReg at BaseReg plus the scaled IndexReg and Offset.
-public procedure EmitIndexedStore(
-  State: Mem.Address;
-  BaseReg: uint64;
-  IndexReg: uint64;
-  ValReg: uint64;
-  Bytes: uint64;
-  Offset: uint64
-);
-begin
-  const Rex: uint64 := cast $48 as uint64
-    or ((ValReg shr cast 3 as uint64) shl cast 2 as uint64)
-    or ((IndexReg shr cast 3 as uint64) shl cast 1 as uint64)
-    or (BaseReg shr cast 3 as uint64);
-  const ModRm: uint64 := cast $44 as uint64 or ((ValReg and cast 7 as uint64) shl cast 3 as uint64);
-  const Sib: uint64 := Scale(Bytes)
-    or ((IndexReg and cast 7 as uint64) shl cast 3 as uint64)
-    or (BaseReg and cast 7 as uint64);
-  if Bytes = cast 2 as uint64 then
-    Code.Emit(State, cast $66 as uint64);
-  end if;
-
-  Code.Emit(
-    State, if Bytes = Layout.WordSize then
-      Rex
-    else
-      Rex and cast $f7 as uint64
-    end if
-  );
-  Code.Emit(
-    State, if Bytes = cast 1 as uint64 then
-      cast $88 as uint64
-    else
-      cast $89 as uint64
-    end if
-  );
-  Code.Emit(State, ModRm);
-  Code.Emit(State, Sib);
-  Code.Emit(State, Offset);
 end procedure;
 
 // Mark the array in RAX when Mode proves the caller can transfer the only reference.
@@ -303,7 +224,7 @@ begin
       );
     else
       Encoding.Immediate(State, Encoding.Arg0, cast Index as uint64);
-      EmitIndexedStore(
+      Indexed.Store(
         State,
         Encoding.Arg1,
         Encoding.Arg0,
@@ -410,7 +331,7 @@ begin
     Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
     Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
     Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
-    EmitIndexedStore(
+    Indexed.Store(
       State,
       Encoding.Arg0,
       Encoding.Arg1,
@@ -425,8 +346,23 @@ begin
   end if;
 
   Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-  if (Step.Kind = Op.GetIndex) or (Step.Kind = Op.ProvenElementRead) then
-    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+  var Index: uint64 := Encoding.Arg1;
+  var Target: uint64 := Encoding.Rax;
+  if Step.Kind in [Op.GetIndex, Op.ProvenElementRead] then
+    Index := Operands.Source(F, Step.Inputs[1], Encoding.Arg1);
+    if F.ValueReg[Step.Destination] >= 0 then
+      Target := cast F.ValueReg[Step.Destination] as uint64;
+    end if;
+  end if;
+
+  // A proof requires an earlier successful read or length on this same object.
+  if Step.Kind = Op.ProvenElementRead then
+    Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields);
+    if Target = Encoding.Rax then
+      Frame.SaveValue(F, Step.Destination);
+    end if;
+
+    return true;
   end if;
 
   // Null check: test Arg0, Arg0; jz slow
@@ -435,7 +371,7 @@ begin
   const NullJump: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
   var BoundsJump: uint64 := cast 0 as uint64;
   if Step.Kind = Op.GetIndex then
-    EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
+    EmitBoundsCompare(State, Encoding.Arg0, Index);
     Code.Emit(State, cast $73 as uint64);
     BoundsJump := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
   end if;
@@ -451,8 +387,8 @@ begin
       Code.Emit(State, Layout.ObjectTag);
     when Op.Length:
       EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectLength);
-    when Op.GetIndex, Op.ProvenElementRead:
-      EmitIndexedLoad(State, Encoding.Arg0, Encoding.Arg1, Step.Storage, Layout.ObjectFields);
+    when Op.GetIndex:
+      Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields);
     else
       return false;
   end case;
@@ -465,6 +401,10 @@ begin
   PatchRel8(State, NullJump, SlowSite);
   if Step.Kind = Op.GetIndex then
     PatchRel8(State, BoundsJump, SlowSite);
+  end if;
+
+  if Index <> Encoding.Arg1 then
+    Encoding.Move(State, Encoding.Arg1, Index);
   end if;
 
   if F.Mapped then
@@ -485,14 +425,19 @@ begin
       Encoding.CallImport(State, Imports.FpnLength);
     when Op.GetIndex:
       Encoding.CallImport(State, Imports.FpnGet);
-    when Op.ProvenElementRead:
-      Encoding.CallImport(State, Imports.FpnProvenElement);
     else
       return false;
   end case;
 
+  if Target <> Encoding.Rax then
+    Encoding.Move(State, Target, Encoding.Rax);
+  end if;
+
   PatchRel8(State, DoneJump, Code.Here(State));
-  Frame.SaveValue(F, Step.Destination);
+  if Target = Encoding.Rax then
+    Frame.SaveValue(F, Step.Destination);
+  end if;
+
   return true;
 end function;
 

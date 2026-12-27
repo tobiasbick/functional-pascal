@@ -44,6 +44,7 @@
     "Compiler.Ssa.Pipeline",
     "Compiler.Ssa.Program",
     "Compiler.Ssa.Scratch",
+    "Compiler.Ssa.SpanRanges",
     "Compiler.Ssa.UnitObject",
     "Compiler.Ssa.UnitSpecs",
     "Compiler.Ssa.Verify",

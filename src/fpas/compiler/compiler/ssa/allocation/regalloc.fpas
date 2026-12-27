@@ -3,6 +3,7 @@
 unit Compiler.Ssa.Allocation.RegAlloc;
 
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Allocation.MaskMoves as MaskMoves;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
@@ -490,6 +491,9 @@ begin
     ActiveCount := ActiveCount + 1;
   end for;
 
+  if Vectors and (SpillCount > 0) and (Target.NextRegister.Length() = 0) then
+    MaskMoves.Coalesce(Graph, Live, Target.CallerSaved, ValueRegBuf, ValueSpillBuf, Poll);
+  end if;
   var UsedCallee: array of int64 := [];
   for I: int64 := 0 to CalleeN - 1 do
     if Scratch.GetBool(CalleeUsed, I) then

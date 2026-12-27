@@ -223,6 +223,8 @@ The linear-scan allocator assigns no location to a word constant. The encoder wr
 The allocator maps other scalar values to caller-saved and callee-saved general-purpose registers.
 Each instruction has two positions in a live interval. A byte vector operation with two inputs can write its result at the second position, after both reads.
 The result can reuse the register of an input that has no further uses.
+For a spilled [byte mask](../../../../src/fpas/compiler/compiler/ssa/allocation/maskmoves.fpas), the allocator checks which registers the comparison and both exits still need.
+It can use the target parameter register or a free caller-saved register if the mask dies on that edge and no poll intervenes.
 The allocator can assign a scalar result to a reserved argument register only if the next instruction consumes it for the last time.
 The allocator gives [direct strong references](native-ownership.md#direct-reference-operations) their own frame slots so the unwinder can find each initialized hold.
 Separate spill pools prevent a scalar or an implicit reference from occupying a direct slot.
@@ -236,11 +238,12 @@ Debug builds use slots for all values.
 The [vector allocator](fpasm.md#native-code) assigns XMM and YMM values to one register bank and separate spill slots.
 See [native SIMD and loop vectorization](native-vector-loops.md) for inline `float32`/`float64` instructions, paired `float64` arithmetic, automatic SSE2/AVX2 loop vectorization, and `FPAS_SIMD` selection.
 
-The x86-64 machine encoder emits direct object-header reads for fields, tags, enum ordinals, array lengths, and
-checked or proven array elements, jumping to cold slow paths on null or out-of-bounds traps.
-Inline object reads normally count as call-free during liveness and stack-map analysis.
-They clear the safepoint map ID on their cold abort path.
-Array reads of `float16` and `float32` load the bits directly into a register.
+The encoder reads fields, tags, enum ordinals, array lengths and elements directly. It loads the bits of `float16` and `float32` into a register.
+A null or bounds failure goes to a separate path that clears the safepoint map ID. Liveness treats the successful path as call-free.
+For integer arrays the compiler can prove the bounds of an `int64` index from a prior read or a length test on the same array.
+A counted loop can start at zero and end at `Items.Length() - 1`. The entry must test the upper bound.
+Only the path where the index differs from that same bound can increment the index by one and repeat the loop.
+A successful read or length test also proves that the array exists. A proven read needs only the indexed load.
 
 Native records, variants, and closures use 64-bit masks for references and ownership.
 The emitter rejects a construction with more than 64 fields or captures when it remains after optimization.
@@ -382,38 +385,30 @@ emits typed memory access, address arithmetic, text conversions, raw float bit c
 The [raw foreign call emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/foreignraw.fpas)
 emits direct calls for `@Runtime.Routine` C imports.
 
-The x86-64 selector reads one verified SSA routine and builds an in-memory
-machine routine. It chooses word or floating-point instructions, SDK calls,
-and inline object access forms. It replaces SSA block arguments with explicit
-parallel moves on each edge. Source sites and cancellation polls travel with
-the selected operations and transfers.
+The x86-64 selector turns a verified SSA routine into a machine routine with virtual registers and block indices.
+It selects word and float instructions, SDK calls and inline object access. It preserves source sites and cancellation polls.
+Each edge has parallel moves for the target parameters. The encoder orders the moves and uses RCX to break cycles.
+For an unconditional FPASM loop update with one move, it can add or subtract directly in the counter register.
 
-The machine model uses virtual registers and block indices. The encoder
-uses the existing SSA allocation to find each register's physical location
-or frame slot. It expands ABI and runtime operations into x86-64 instructions
-and resolves branches and PC offsets as it writes bytes. The SDK runtime
-archive uses the same selector and encoder when it compiles its members.
+The encoder uses the SSA allocation to select registers, frame slots and immediate operands.
+The [indexed encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/indexed.fpas) combines the base, scaled index and displacement for arrays and FPASM spans.
+A word comparison used only by the final branch can share its flags with that branch.
+The encoder resolves branches and PC offsets as it writes instructions. The SDK runtime uses the same code.
+The [loop layout pass](../../../../src/fpas/compiler/compiler/backend/x64/machine/looplayout.fpas) can place a vector loop test after its body.
+The entry still goes to the test. The next group starts at the target of one backward conditional branch.
+The layout keeps the original block IDs for jumps, ownership, stack maps and source sites.
+In release builds the pass can skip up to 31 bytes before a short span loop and up to 63 before a proven array loop or a rotated vector loop.
+The [loop placement test](fpasm-ranges.md#scalar-loop-placement) measures the effect of the start address.
 
-The encoder uses register, frame, and immediate operands directly. If only the branch at the end of a block
-reads a word comparison, the encoder joins both into one compare and conditional jump.
-It orders the parallel moves of an edge so that no move overwrites a pending source. RCX breaks a cycle of moves.
+In serial release builds a routine can jump to a callee if it returns the result unchanged.
+This includes procedures, indirect closure calls and callees with more arguments.
+The caller disappears from the stack trace. Direct calls into `Std.Test.Assert` retain the assertion site.
+Frames with slots, cleanup, borrows or owned parameters use ordinary calls. Active tasks and runtime hooks also require ordinary calls.
+A frame with local objects needs an ordinary call if an argument or the closure target is a managed reference.
 
-In a serial release build, a routine can jump directly to a callee when it returns
-the call result unchanged. The callee can take more arguments than the caller.
-This also applies to procedures and indirect closure calls.
-The caller then disappears from the stack trace. Direct calls into
-`Std.Test.Assert` keep the caller so that failures report the assertion line.
-
-For tail calls that use an array, the compiler reserves a writable argument window after the [task state](native-layout.md#heap-and-task-state).
-The largest call in tail position determines its size. The emitter resolves an
-indirect target before it writes the arguments. It then unlinks the shadow
-frame, restores the saved registers, and jumps. The callee copies the arguments
-into its own slots before the next safepoint. The window itself adds no holds.
-
-Frames with slots, cleanup, borrows, or owned parameters use ordinary calls.
-A frame with local objects also uses an ordinary call if an argument or the
-closure target is a managed reference. Active tasks and runtime hooks select
-the ordinary call path.
+For array arguments the largest tail call determines the window after the [task state](native-layout.md#heap-and-task-state).
+The emitter resolves the target before it writes arguments. It unlinks the shadow frame, restores registers and jumps.
+The callee copies the arguments into its own slots before the next safepoint. The window adds no holds.
 
 - [Mutual tail calls and postcondition fixture](../../../../tests/native/numerics/ssa_tail_calls.fpas)
 - [Machine routine and virtual registers](../../../../src/fpas/compiler/compiler/backend/machine/model.fpas)
@@ -463,16 +458,13 @@ Read-only flags identify custom bindings. Raw static storage for retained routin
 
 ## Linking
 
-The writer patches references between emitted routines, data, and platform
-loader slots. Only emitted code can add a platform binding.
-
-- [Code fixups](../../../../src/fpas/compiler/compiler/backend/code/fixups.fpas)
+The writer [patches references](../../../../src/fpas/compiler/compiler/backend/code/fixups.fpas) to emitted routines, data and platform loader slots.
+Only emitted code can add a platform binding.
 
 ## PE linking
 
 On Windows the image base is `0x140000000` and code starts at RVA 4096.
-The writer places code and writable data in separate sections. Each loader
-import belongs to a descriptor for its library.
+The writer separates code from writable data. Each loader import belongs to the descriptor for its library.
 
 - [Import directory](../../../../src/fpas/compiler/compiler/backend/formats/pe/imports.fpas)
 - [PE32+ image assembly](../../../../src/fpas/compiler/compiler/backend/formats/pe/writer.fpas)

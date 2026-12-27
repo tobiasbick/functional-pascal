@@ -23,7 +23,9 @@ const Cases: array of Input := [
   Input(Size := 8), Input(Size := 17, Hit := 16), Input(Size := 31),
   Input(Size := 32, Hit := 31), Input(Size := 65, Start := 1, Hit := 32),
   Input(Size := 8192, Hit := 0), Input(Size := 8192, Hit := 8191, Count := 1024),
-  Input(Size := 8193, Start := 1, Count := 1024), Input(Size := 1048576, Count := 8)
+  Input(Size := 8193, Start := 1, Count := 1024), Input(Size := 1048576, Count := 8),
+  // Repeat both 8 KiB searches long enough to compare the first batch with sustained work.
+  Input(Size := 8192, Hit := 8191, Count := 16384), Input(Size := 8193, Start := 1, Count := 16384)
 ];
 
 function Direct(Data: array of uint8; Start: uint64; First: uint8; Second: uint8): int64;

@@ -5,6 +5,7 @@ Treat the numbers as observations on this host. Compare implementations within o
 Each runtime comparison uses 15 samples per implementation.
 The tables give the median and median absolute deviation (MAD).
 Paired measurements alternate the order of the executables. The runner checks each result and profiles allocations separately.
+See [bounds checks and loop placement](fpasm-ranges.md) for the comparison with the CPU variants as the baseline.
 
 ## Reproduce the comparisons
 
@@ -43,6 +44,8 @@ On Windows use `.exe` for every compiler and executable path.
 The [delimiter driver](../../../../benchmarks/fpasm/delimiters.fpas) checks each expected index against a portable loop.
 It covers early and late matches, misses, unaligned starts and lengths around a vector boundary.
 It times one comparison path for equal bytes and another for different bytes.
+For each 8 KiB late hit and unaligned miss the driver also measures 16384 calls.
+See [span and search measurements](fpasm-ranges.md#sdk-callers) for the comparison with 1024 calls.
 The [row driver](../../../../benchmarks/fpasm/rows.fpas) isolates PNG None and Up from decompression and pixel conversion.
 The [preparation program](../../../../benchmarks/fpasm/prepare.fpas) copies each SDK's internal filters into a new directory with local unit names.
 Start in the repository root with `.temp-data` present. Use fresh subdirectories for the two copies.
@@ -289,10 +292,8 @@ All five cases must print the same checksum. The last two cases call `UntilEithe
 
 The single-byte and two-byte SDK searches took 18.4% and 15.3% less time on Windows. The reductions on Linux were 38.0% and 27.9%.
 The Windows scalar FPASM control took 50.3% longer. Two other runs showed increases of 45.6% and 48.5%.
-The scalar loop had identical instruction bytes at different addresses in the two executables.
-The backward jump crossed a 64-byte boundary only in the slower build. This observation does not establish a cause.
-An isolated test with only `ByteScan.Scalar` and the paired timer produced byte-identical Windows executables.
-In that test the median changed by less than 1% for both misses and late hits.
+The two builds placed identical loop instructions at different addresses. An isolated build produced identical executables and a change below 1%.
+The [placement test](fpasm-ranges.md#scalar-loop-placement) reproduces the effect within one executable and checks the shorter loop.
 
 ## Line input and compiler commands
 

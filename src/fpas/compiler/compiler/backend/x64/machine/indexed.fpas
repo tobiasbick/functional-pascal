@@ -1,0 +1,152 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Indexed;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Vex as Vex;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+function Scale(Bytes: uint64): uint64;
+begin
+  return case Bytes of
+    when 1: cast 0 as uint64;
+    when 2: cast $40 as uint64;
+    when 4: cast $80 as uint64;
+    else cast $c0 as uint64;
+  end case;
+end function;
+
+function Rex(Base: uint64; Index: uint64; Reg: uint64): uint64;
+begin
+  return $40 or ((Reg shr 3) shl 2) or ((Index shr 3) shl 1) or (Base shr 3);
+end function;
+
+// A base of RBP or R13 needs a displacement even when Offset is zero.
+procedure Address(
+  State: Mem.Address;
+  Base: uint64;
+  Index: uint64;
+  Reg: uint64;
+  Bytes: uint64;
+  Offset: uint64
+);
+begin
+  const Disp: boolean := (Offset <> 0) or ((Base and 7) = 5);
+  const ModRm: uint64 := if Disp then
+    $44
+  else
+    4
+  end if;
+  Code.Emit(State, ModRm or ((Reg and 7) shl 3));
+  Code.Emit(State, Scale(Bytes) or ((Index and 7) shl 3) or (Base and 7));
+  if Disp then
+    Code.Emit(State, Offset);
+  end if;
+end procedure;
+
+// Load scalar type Id into Reg from Base plus the scaled Index and Offset in State.
+public procedure Load(
+  State: Mem.Address;
+  Base: uint64;
+  Index: uint64;
+  Reg: uint64;
+  Id: uint64;
+  Offset: uint64
+);
+requires (Offset <= 127) and (Reg < 16) and (Base < 16) and (Index < 16) and (Index <> 4);
+begin
+  const Bytes: uint64 := Types.ElementWidth(Id);
+  const Prefix: uint64 := Rex(Base, Index, Reg);
+  if (Bytes = Layout.WordSize) or (Id in [Types.TypeInt8, Types.TypeInt16, Types.TypeInt32]) then
+    Code.Emit(State, Prefix or 8);
+  elsif Prefix <> $40 then
+    Code.Emit(State, Prefix);
+  end if;
+
+  case Id of
+    when Types.TypeInt8:
+      Code.EmitBytes(State, [$0f, $be]);
+    when Types.TypeInt16:
+      Code.EmitBytes(State, [$0f, $bf]);
+    when Types.TypeInt32:
+      Code.Emit(State, $63);
+    when Types.TypeUInt8, Types.TypeBoolean:
+      Code.EmitBytes(State, [$0f, $b6]);
+    when Types.TypeUInt16, Types.TypeFloat16:
+      Code.EmitBytes(State, [$0f, $b7]);
+    else
+      Code.Emit(State, $8b);
+  end case;
+
+  Address(State, Base, Index, Reg, Bytes, Offset);
+end procedure;
+
+// Store Bytes from Reg at Base plus the scaled Index and Offset in State.
+// The REX prefix also selects the low byte of RSI or RDI for a byte store.
+public procedure Store(
+  State: Mem.Address;
+  Base: uint64;
+  Index: uint64;
+  Reg: uint64;
+  Bytes: uint64;
+  Offset: uint64
+);
+requires (Offset <= 127) and (Reg < 16) and (Base < 16) and (Index < 16) and (Index <> 4);
+requires Bytes in [cast 1 as uint64, 2, 4, 8];
+begin
+  if Bytes = 2 then
+    Code.Emit(State, $66);
+  end if;
+  const W: uint64 := if Bytes = Layout.WordSize then
+    8
+  else
+    0
+  end if;
+  Code.Emit(State, Rex(Base, Index, Reg) or W);
+  Code.Emit(
+    State, if Bytes = 1 then
+      $88
+    else
+      $89
+    end if
+  );
+  Address(State, Base, Index, Reg, Bytes, Offset);
+end procedure;
+
+// Move an unaligned byte vector in State between Reg and Base + Index. Set Write to store
+// Reg. UseVex selects the AVX encoding. Wide selects a 32-byte transfer.
+public procedure Vector(
+  State: Mem.Address;
+  Base: uint64;
+  Index: uint64;
+  Reg: uint64;
+  Write: boolean;
+  UseVex: boolean;
+  Wide: boolean
+);
+requires (Reg < 16) and (Base < 16) and (Index < 16) and (Index <> 4) and (not Wide or UseVex);
+begin
+  const Opcode: uint8 := if Write then
+    $7f
+  else
+    $6f
+  end if;
+  const Prefix: uint64 := Rex(Base, Index, Reg);
+  if UseVex then
+    Vex.Extended(State, 1, Prefix and 7, 0, Wide, 2, Opcode);
+  else
+    Code.Emit(State, $f3);
+    if Prefix <> $40 then
+      Code.Emit(State, Prefix);
+    end if;
+
+    Code.EmitBytes(State, [$0f, Opcode]);
+  end if;
+
+  Address(State, Base, Index, Reg, 1, 0);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,146 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Groups;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Kernels.Groups as Kernel;
+
+var Target: array of uint8 := [];
+
+type EndCheck = record
+  // Number of bytes that the first successful group wrote before a later failure.
+  public Written: int64;
+
+  release procedure Check(Self: EndCheck);
+  begin
+    for I: int64 := 0 to Target.Length() - 1 do
+      const Expected: uint8 := if I < Self.Written then
+        85
+      else
+        42
+      end if;
+      if Target[I] <> Expected then
+        panic('The wrong bytes changed before a failed group');
+      end if;
+    end for;
+
+    Console.WriteLn('prefix intact');
+  end procedure;
+end record;
+
+function Pattern(I: int64): uint8;
+begin
+  return cast ((I * 71 + 9) and 255) as uint8;
+end function;
+
+procedure Fail(Name: string; Width: int64);
+begin
+  const Short: boolean := Name in ['load', 'tail'];
+  const Size: int64 := 2 * Width;
+  const Input: array of uint8 := array.CreateFilled(
+    if Short then
+      Size - 1
+    else
+      Size
+    end if, cast 85 as uint8
+  );
+  Target := array.CreateFilled(
+    if Name = 'store' then
+      Size - 1
+    else
+      Size
+    end if, cast 42 as uint8
+  );
+  const From: uint64 := if Name = 'huge' then
+    $FFFFFFFFFFFFFFFF
+  else
+    0
+  end if;
+  const Limit: uint64 := cast (if Name = 'tail' then
+    Width + 1
+  else
+    Size
+  end if) as uint64;
+  using const Check: EndCheck := EndCheck(
+    Written := if Name = 'huge' then
+      0
+    else
+      Width
+    end if
+  );
+  discard Kernel.Copy(Input, var Target, From, 0, 0, Limit);
+end procedure;
+
+procedure CheckCopies(Width: int64);
+begin
+  const Input: array of uint8 := array.Generate(256, Pattern);
+  for At: int64 := 0 to 31 do
+    for Extra: int64 in [0, 1, Width, Width + 1, 4 * Width] do
+      var Output: array of uint8 := array.CreateFilled(256, cast 42 as uint8);
+      var Expected: array of uint8 := Output;
+      const Count: int64 := if Extra = 0 then
+        Width
+      else
+        (Extra + Width - 1) div Width * Width
+      end if;
+      const First: uint64 := cast At as uint64;
+      const EndAt: uint64 := Kernel.Copy(
+        Input,
+        var Output,
+        1,
+        3,
+        First,
+        cast (At + Extra) as uint64
+      );
+      for I: int64 := At to At + Count - 1 do
+        Expected[I + 3] := Input[I + 1];
+      end for;
+
+      if (EndAt <> cast (At + Count) as uint64) or (Output <> Expected) then
+        panic('Incorrect group range');
+      end if;
+    end for;
+  end for;
+
+  var Wrapped: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  if Kernel.Copy(Input, var Wrapped, 1, 1, $FFFFFFFFFFFFFFFF, 0) <> cast (Width - 1) as uint64 then
+    panic('The first group did not execute');
+  end if;
+
+  for I: int64 := 0 to Width - 1 do
+    if Wrapped[I] <> Input[I] then
+      panic('Wrapping base changed');
+    end if;
+  end for;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Input: array of uint8 := array.Generate(64, Pattern);
+  Target := Input;
+  const Width: int64 := cast Kernel.Copy(Input, var Target, 0, 0, 0, 0) as int64;
+  if not (Width in [16, 32]) then
+    panic('Unexpected group size');
+  end if;
+
+  if Args = ['stride'] then
+    Kernel.Strided(array.Generate(32, Pattern), 32);
+  elsif Args.Length() > 0 then
+    Fail(Args[0], Width);
+  else
+    CheckCopies(Width);
+    Kernel.Slide(var Target, 0, 16, 48);
+    for I: int64 := 0 to 63 do
+      if Target[I] <> Input[I mod 16] then
+        panic('Overlapping groups lost the earlier write');
+      end if;
+    end for;
+
+    Console.WriteLn('groups ok');
+  end if;
+end;
+
+end program;
+

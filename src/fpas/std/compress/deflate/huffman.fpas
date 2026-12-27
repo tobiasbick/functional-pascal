@@ -8,9 +8,50 @@ public type Table = record
   public Counts: array of int64 := [];
   // Symbols ordered by code length, then symbol value.
   public Symbols: array of int64 := [];
+  // Literal or length symbol times 16 plus its width. Zero requires a full code check.
+  public Prefix: array of uint16 := [];
   // Maximum non-zero code length in this table.
   public MaxBits: int64 := 0;
 end record;
+
+// Pack the symbol above the four low bits that give the code width.
+// An empty entry needs the full canonical decoder.
+function LiteralPrefixes(
+  Counts: array of int64;
+  Symbols: array of int64;
+  MaxBits: int64
+): array of uint16;
+begin
+  const Short: int64 := if MaxBits < 9 then
+    MaxBits
+  else
+    9
+  end if;
+  const Size: int64 := 1 shl Short;
+  var Entries: array of uint16 := array.CreateFilled(Size, cast 0 as uint16);
+  var Slot: int64 := 0;
+  var Code: int64 := 0;
+  for Width: int64 := 1 to Short do
+    Code := Code * 2;
+    for Offset: int64 := 0 to Counts[Width] - 1 do
+      var Prefix: int64 := 0;
+      for Bit: int64 := 0 to Width - 1 do
+        Prefix := Prefix * 2 + ((Code shr Bit) and 1);
+      end for;
+
+      const Entry: uint16 := cast (Symbols[Slot] * 16 + Width) as uint16;
+      while Prefix < Size do
+        Entries[Prefix] := Entry;
+        Prefix := Prefix + (1 shl Width);
+      end while;
+
+      Code := Code + 1;
+      Slot := Slot + 1;
+    end for;
+  end for;
+
+  return Entries;
+end function;
 
 // Build a canonical Huffman table from Lengths[0..Count-1].
 // AllowIncomplete permits an empty table or a single one-bit code. Return None for invalid lengths.
@@ -77,7 +118,13 @@ begin
     end if;
   end for;
 
-  return Some(Table(Counts := Counts, Symbols := Symbols, MaxBits := MaxBits));
+  // Only the literal alphabet includes the end-of-block symbol 256.
+  const Prefix: array of uint16 := if (Count > 256) and (Count <= 288) then
+    LiteralPrefixes(Counts, Symbols, MaxBits)
+  else
+    []
+  end if;
+  return Some(Table(Counts := Counts, Symbols := Symbols, MaxBits := MaxBits, Prefix := Prefix));
 end function;
 
 // Fixed literal/length Huffman table defined by RFC 1951 section 3.2.6.

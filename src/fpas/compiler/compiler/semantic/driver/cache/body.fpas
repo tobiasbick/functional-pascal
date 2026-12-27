@@ -509,7 +509,7 @@ begin
     return false;
   end if;
 
-  ModelSource.PendingBody := [];
+  ModelSource.PendingBody := Model.DeferredBody();
   State := Rebound;
   Source := ModelSource;
   return true;

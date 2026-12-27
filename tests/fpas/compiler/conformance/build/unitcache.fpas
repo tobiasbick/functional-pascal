@@ -853,6 +853,66 @@ begin
 end function;
 
 @Test.Fact
+procedure RechecksAnInterfaceWithNoBodySection();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  CheckCounts(CheckLazy(Home), 1, 1);
+  const Path: string := Artifacts.LocationFor(
+    Harness.Join(Home, 'workspace-cache'), Harness.Join(Home, 'lib.fpas'), UnitCache.Suffix
+  );
+  const Header: FpUnit.PackageHeader := FpUnit.Open(File.ReadBytes(Path).Unwrap(), false).Unwrap();
+  const Partial: FpUnit.UnitPackage := FpUnit.UnitPackage(
+    TargetName := Header.TargetName, CompilerDigest := Header.CompilerDigest,
+    UnitName := Header.UnitName, InterfaceDigest := Header.InterfaceDigest,
+    BodyDigest := Header.BodyDigest, Imports := Header.Imports,
+    Sections := [FpUnit.SliceSection(Header, FpUnit.SectionInterface).Unwrap(), [], [], [], []]
+  );
+  discard File.ReplaceBytesDurable(Path, FpUnit.Encode(Partial, false)).Unwrap();
+
+  CheckCounts(CheckLazy(Home), 1, 0);
+  CheckCounts(CheckLazy(Home), 0, 0);
+end procedure;
+
+@Test.Fact
+procedure WarmUnitSurvivesCacheReplacementBeforeLowering();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  CheckCounts(CheckLazy(Home), 1, 1);
+  var Warm: Model.WorkspaceSemantics := CheckLazy(Home);
+  CheckCounts(Warm, 0, 0);
+  Assert.IsTrue(Model.HasPendingBody(Find(Warm, 'Consumer')));
+
+  // Another build can replace or evict the package after we checked its interface.
+  const Root: string := Harness.Join(Home, 'workspace-cache');
+  const Client: string := Artifacts.LocationFor(
+    Root,
+    Harness.Join(Home, 'consumer.fpas'),
+    UnitCache.Suffix
+  );
+  const Library: string := Artifacts.LocationFor(
+    Root,
+    Harness.Join(Home, 'lib.fpas'),
+    UnitCache.Suffix
+  );
+  discard File.ReplaceBytesDurable(Client, File.ReadBytes(Library).Unwrap()).Unwrap();
+  discard File.Delete(Library).Unwrap();
+
+  for Id: int64 := 0 to Warm.Units.Length() - 1 do
+    if Warm.Units[Id].Source.Heading.Name in ['Consumer', 'Lib'] then
+      Model.EnsureUnitBody(var Warm, Id);
+      Assert.IsFalse(Model.HasPendingBody(Warm.Units[Id]));
+    end if;
+  end for;
+
+  Assert.IsTrue(Find(Warm, 'Consumer').References.Length() > 0);
+  CheckCounts(CheckLazy(Home), 1, 1);
+end procedure;
+
+@Test.Fact
 procedure KeepsCleanImporterBodiesLazyAfterPrivateBodyEdit();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

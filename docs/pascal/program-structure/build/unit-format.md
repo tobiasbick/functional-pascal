@@ -65,7 +65,9 @@ An embedded `.fpunit` inside a `.fplib` omits its inner checksum (zero trailer l
 1. Validate magic, format version, target, compiler digest, and outer checksum.
 2. Check the library digest for an archive and the source digest of each requested unit.
 3. Check every `(UnitName, InterfaceDigest)` entry in the header import table.
-4. Load Section `0` (`Interface`) eagerly, and slice Section `1` (`Code`), Section `2` (`Templates`), Section `3` (`Body`), or Section `4` (`Specs`) on demand.
+4. Read Section `0` (`Interface`) and keep the matching Section `3` (`Body`) for later decoding.
+   For an SDK unit, keep its range in the verified archive. For a local unit, keep the body bytes.
+   Read Section `1` (`Code`), Section `2` (`Templates`) and Section `4` (`Specs`) as needed.
 5. Discard the cached entry and recompile that unit from source when a check fails or a slice is corrupt.
 
 `runtime/<target>.fpar` remains separate as the static, demand-linked [runtime archive](runtime-archive.md).

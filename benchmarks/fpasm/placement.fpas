@@ -1,0 +1,121 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/fpasm-ranges.md)
+
+program Placement;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Batches as Batches;
+uses Timing as Timing;
+
+type Loop = record
+  // File offset of the comparison and byte count through the backward jump.
+  public Start: int64;
+  public Size: int64;
+end record;
+
+// Both image formats map the code at a multiple of 64 bytes. Find a short loop
+// with CMP, JAE, a byte load and a backward JMP rel32. Verify each instruction byte.
+function Positions(): array of Loop;
+begin
+  const Image: array of uint8 := File.ReadBytes(Process.ExecutablePath()).Unwrap();
+  var Found: array of Loop := [];
+  for I: int64 := 64 to Image.Length() - 5 do
+    if (Image[I] <> $e9) or (Image[I + 2] <> $ff)
+      or (Image[I + 3] <> $ff) or (Image[I + 4] <> $ff)
+    then
+      continue;
+    end if;
+    const Size: int64 := 256 - cast Image[I + 1] as int64;
+    const Start: int64 := I + 5 - Size;
+    if (Size < 20) or (Size > 64) or ((Image[Start] and $f8) <> $48) or (Image[Start + 1] <> $39)
+      or (Image[Start + 3] <> $0f) or (Image[Start + 4] <> $83)
+    then
+      continue;
+    end if;
+    var ByteLoad: boolean := false;
+    for J: int64 := Start + 9 to I - 2 do
+      ByteLoad := ByteLoad or ((Image[J] = $0f) and (Image[J + 1] = $b6));
+    end for;
+
+    if ByteLoad then
+      Found := Found + [Loop(Start := Start, Size := Size)];
+    end if;
+  end for;
+
+  if Found.Length() <> Batches.Slots then
+    panic($"Expected {Batches.Slots} scalar loops, found {Found.Length()}");
+  end if;
+
+  for Item: Loop in Found do
+    for J: int64 := 0 to Item.Size - 1 do
+      if (Item.Size <> Found[0].Size) or (Image[Item.Start + J] <> Image[Found[0].Start + J]) then
+        panic('The timed loops have different instruction bytes');
+      end if;
+    end for;
+  end for;
+
+  return Found;
+end function;
+
+procedure Compare(Loops: array of Loop; Last: int64);
+begin
+  const Count: int64 := 512;
+  var Data: array of uint8 := array.CreateFilled(8193, cast 42 as uint8);
+  if Last >= 0 then
+    Data[Last] := 255;
+  end if;
+  var Times: array of array of uint64 := array.CreateFilled(Batches.Slots, []);
+  for Run: int64 := 0 to Timing.Trials + 2 do
+    for Offset: int64 := 0 to Batches.Slots - 1 do
+      const Slot: int64 := (Run * 7 + Offset) mod Batches.Slots;
+      const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Total: int64 := Batches.Run(Slot, Data, Count);
+      const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+      if (Total <> Count * Last) or (Elapsed = 0) then
+        panic('Invalid search sample');
+      end if;
+
+      if Run >= 3 then
+        Times[Slot] := Times[Slot] + [Elapsed];
+      end if;
+    end for;
+  end for;
+
+  for Slot: int64 := 0 to Batches.Slots - 1 do
+    const Item: Loop := Loops[Slot];
+    const Result: Timing.Summary := Timing.Summarize(Times[Slot]);
+    const Offset: int64 := Item.Start mod 64;
+    Console.WriteLn($"{Last},{Slot},{Item.Size},{Offset},{Result.Median},{Result.Mad}");
+  end for;
+end procedure;
+
+begin
+  const Loops: array of Loop := Positions();
+  for I: int64 := 0 to Batches.Slots - 1 do
+    if (Batches.Run(I, [], 1) <> -1) or (Batches.Run(I, [42, 255], 1) <> 1)
+      or (Batches.Run(I, [42], 1) <> -1)
+    then
+      panic('Invalid search before timing');
+    end if;
+  end for;
+
+  if Process.Arguments() = ['--check'] then
+    for Item: Loop in Loops do
+      if (Item.Size > 32) or (Item.Start mod 64 + Item.Size > 64) then
+        panic('The compact scalar loop crosses a 64-byte boundary');
+      end if;
+    end for;
+
+    Console.WriteLn('layout ok');
+  else
+    Console.WriteLn('hit,slot,loop_bytes,offset_mod64,median_ns,mad_ns');
+    Compare(Loops, -1);
+    Compare(Loops, 8192);
+  end if;
+end;
+
+end program;
+

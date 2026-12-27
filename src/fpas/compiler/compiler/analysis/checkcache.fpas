@@ -187,47 +187,6 @@ begin
   return Format.Int64(RawWire.Checksum(Data, 0, Data.Length()), Format.Radix.Hexadecimal);
 end function;
 
-function ReadDeferredBodyBytes(Loc: Model.DeferredBody): option of array of uint8;
-begin
-  if Loc.BundleOffset >= 0 then
-    case CachedStdLib of
-      when Some(const Lib: FpLib.ArchiveIndex):
-        return FpLib.SliceRange(Lib, Loc.BundleOffset, Loc.BundleSize);
-      when None:
-        null;
-    end case;
-
-    case CachedStdIndex of
-      when Some(const Bundle: StdUnits.BundleIndex):
-        return StdUnits.SliceRange(Bundle, Loc.BundleOffset, Loc.BundleSize);
-      when None:
-        return None;
-    end case;
-  end if;
-
-  if Loc.Path = '' then
-    return None;
-  end if;
-
-  case Fs.ReadBytes(Loc.Path) of
-    when Ok(const Data: array of uint8):
-      case FpUnit.Open(Data, false) of
-        when Some(const Header: FpUnit.PackageHeader):
-          if (Header.TargetName <> Target.HostTarget())
-            or (Header.BodyDigest <> Loc.SourceDigest)
-          then
-            return None;
-          end if;
-
-          return FpUnit.SliceSection(Header, FpUnit.SectionBody);
-        when None:
-          return None;
-      end case;
-    when Error(_):
-      return None;
-  end case;
-end function;
-
 // Load the lightweight interface payload for an unchanged source from std.fplib, std.units, or its .fpunit file.
 function Load(
   Cache: Session;
@@ -248,11 +207,10 @@ begin
                 Hit.InterfaceBytes,
                 SourceDigest
               );
-              if Decoded.InterfaceBytes.Length() > 0 then
+              if (Decoded.InterfaceBytes.Length() > 0) and (Hit.BodySize > 0) then
                 Decoded.FromStdBundle := true;
-                Decoded.BodyLocation := Model.DeferredBody(
-                  BundleOffset := Hit.BodyOffset,
-                  BundleSize := Hit.BodySize
+                Decoded.Body := Model.DeferredBody(
+                  Data := Lib.Raw, Offset := Hit.BodyOffset, Size := Hit.BodySize
                 );
                 return Decoded;
               end if;
@@ -276,11 +234,10 @@ begin
                 Hit.InterfaceBytes,
                 SourceDigest
               );
-              if Decoded.InterfaceBytes.Length() > 0 then
+              if (Decoded.InterfaceBytes.Length() > 0) and (Hit.BodySize > 0) then
                 Decoded.FromStdBundle := true;
-                Decoded.BodyLocation := Model.DeferredBody(
-                  BundleOffset := Hit.BodyOffset,
-                  BundleSize := Hit.BodySize
+                Decoded.Body := Model.DeferredBody(
+                  Data := Bundle.Raw, Offset := Hit.BodyOffset, Size := Hit.BodySize
                 );
                 return Decoded;
               end if;
@@ -327,13 +284,15 @@ begin
                 SourceDigest
               );
               if Decoded.InterfaceBytes.Length() > 0 then
-                Decoded.BodyLocation := Model.DeferredBody(
-                  Path := PackagePath,
-                  Owner := Path,
-                  Tool := Cache.Tool,
-                  SourceDigest := SourceDigest,
-                  Tag := Decoded.BodyTag
-                );
+                // A concurrent build can replace this package before lowering starts.
+                // Keep its checked body with the interface and release the rest of the file.
+                case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
+                  when Some(const Bytes: array of uint8):
+                    Decoded.Body := Model.DeferredBody(Data := Bytes, Size := Bytes.Length());
+                  when None:
+                    return Miss;
+                end case;
+
                 case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
                   when Some(const CodeBytes: array of uint8):
                     FpUnit.RememberCodeSection(PackagePath, Cache.CompilerDigest, CodeBytes);
@@ -460,41 +419,22 @@ begin
   end if;
 
   const IncludeSyntax: boolean := true;
-  var BodyPayload: array of uint8 := [];
+  const KeepCode: boolean := (Item.Checks = 0) and (Saved.Body.Size > 0);
+  const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(
+    State,
+    Item,
+    Saved,
+    IncludeSyntax
+  );
+  const BodyTag: string := if KeepCode then
+    Saved.BodyTag
+  else
+    PayloadTag(BodyPayload)
+  end if;
   var CodePayload: array of uint8 := [];
   var SpecsPayload: array of uint8 := FpUnit.PeekSpecsSection(Destination, Cache.CompilerDigest);
-  var BodyTag: string := Saved.BodyTag;
-  if (Item.Checks > 0) or (BodyTag = '') then
-    BodyPayload := SemanticCache.EncodeBodyPayload(
-      State,
-      Item,
-      Saved,
-      IncludeSyntax
-    );
-    BodyTag := PayloadTag(BodyPayload);
-    if SpecsPayload.Length() = 0 then
-      case Fs.ReadBytes(Destination) of
-        when Ok(const ExistingData: array of uint8):
-          case FpUnit.Open(ExistingData, false) of
-            when Some(const Header: FpUnit.PackageHeader):
-              if (Header.TargetName = Target.HostTarget())
-                and (Header.CompilerDigest = Cache.CompilerDigest)
-              then
-                case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
-                  when Some(const ExistingSpecs: array of uint8):
-                    SpecsPayload := ExistingSpecs;
-                  when None:
-                    null;
-                end case;
-              end if;
-            when None:
-              null;
-          end case;
-        when Error(_):
-          null;
-      end case;
-    end if;
-  else
+  // Only optional code and specializations can come from a later publication.
+  if KeepCode or (SpecsPayload.Length() = 0) then
     case Fs.ReadBytes(Destination) of
       when Ok(const ExistingData: array of uint8):
         case FpUnit.Open(ExistingData, false) of
@@ -511,14 +451,7 @@ begin
                 end case;
               end if;
 
-              if Header.BodyDigest = Saved.SourceDigest then
-                case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
-                  when Some(const ExistingBody: array of uint8):
-                    BodyPayload := ExistingBody;
-                  when None:
-                    null;
-                end case;
-
+              if KeepCode and (Header.BodyDigest = Saved.SourceDigest) then
                 case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
                   when Some(const ExistingCode: array of uint8):
                     CodePayload := ExistingCode;
@@ -533,16 +466,6 @@ begin
       when Error(_):
         null;
     end case;
-
-    if BodyPayload.Length() = 0 then
-      BodyPayload := SemanticCache.EncodeBodyPayload(
-        State,
-        Item,
-        Saved,
-        IncludeSyntax
-      );
-      BodyTag := PayloadTag(BodyPayload);
-    end if;
   end if;
 
   const Payload: array of uint8 := SemanticCache.EncodeInterfacePayload(
@@ -1048,7 +971,6 @@ begin
     Maps.Empty(Maps.HashText)
   end if;
   if NeedRegistry then
-    SemanticCache.BodyByteReader := ReadDeferredBodyBytes;
     SemanticCache.UseLazyBodies(Registry);
   end if;
 
@@ -1094,25 +1016,17 @@ begin
     );
     var DecodedSummary: option of Model.FlowSummary := None;
     if Restored then
-      Item.PendingLocation := Saved.BodyLocation;
+      Item.PendingBody := Saved.Body;
       DecodedSummary := SemanticCache.DecodeSummary(Saved.SummaryBytes, Item.InterfaceSymbols);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       if (Item.Source.Heading.Kind = Nodes.FileKind.UnitFile)
         and (Saved.DeclSyntaxBytes.Length() > 0)
       then
-        var Upgraded: boolean := false;
-        case ReadDeferredBodyBytes(Saved.BodyLocation) of
-          when Some(const Raw: array of uint8):
-            const Decoded: SemanticCache.DecodedBody := SemanticCache.DecodeBodyPayload(Raw);
-            if Decoded.Valid and (Decoded.SyntaxBytes.Length() > 0) then
-              Upgraded := SemanticCache.UpgradeSyntax(Decoded.SyntaxBytes, var Item);
-            end if;
-          when None:
-            null;
-        end case;
-
-        if not Upgraded then
+        const Decoded: SemanticCache.DecodedBody := SemanticCache.DecodeBodyPayload(Saved.Body);
+        if not Decoded.Valid or (Decoded.SyntaxBytes.Length() = 0)
+          or not SemanticCache.UpgradeSyntax(Decoded.SyntaxBytes, var Item)
+        then
           Item.Source := Parser.Resume(Item.Source.Document, Item.Source.Heading);
         end if;
       end if;
@@ -1131,7 +1045,7 @@ begin
     Retained.SummaryBytes := [];
     if Item.Checks > 0 then
       Retained.InterfaceBytes := [];
-      Retained.BodyBytes := [];
+      Retained.Body := Model.DeferredBody();
     end if;
 
     Metas[Id] := UnitMeta(

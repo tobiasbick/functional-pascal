@@ -23,7 +23,37 @@ begin
     Env, [], 0, Name + ' ok'#10
   );
   Assert.Equal('', Success.Diagnostic);
-  if Name = 'wide' then
+  if Name = 'groups' then
+    for Input: string in ['load', 'store', 'huge', 'tail', 'stride'] do
+      const Expected: string := if Input = 'stride' then
+        ''
+      else
+        'prefix intact'#10
+      end if;
+      const Failure: Harness.Execution := Harness.RunWithEnv(
+        Directory, 'kernel.exe', [Input], Env, [], 1, Expected
+      );
+      Harness.ExpectText(Failure.Diagnostic, ['FP5101', 'Kernels.Groups.']);
+      if Input = 'stride' then
+        Harness.ExpectText(Failure.Diagnostic, ['groups.fpasm:69)']);
+      else
+        const Base: string := if Input = 'store' then
+          '23'
+        else
+          '21'
+        end if;
+        const Wide: string := if Input = 'store' then
+          '51'
+        else
+          '49'
+        end if;
+        Assert.IsTrue(
+          (('groups.fpasm:' + Base + ')') in Failure.Diagnostic)
+          or ((Mode = 'auto') and (('groups.fpasm:' + Wide + ')') in Failure.Diagnostic))
+        );
+      end if;
+    end for;
+  elsif Name = 'wide' then
     for Input: string in ['short', 'load', 'store', 'huge'] do
       const Failure: Harness.Execution := Harness.RunWithEnv(
         Directory, 'kernel.exe', [Input],
@@ -51,6 +81,7 @@ end procedure;
 @Test.Theory
 @Test.InlineData('dispatch')
 @Test.InlineData('wide')
+@Test.InlineData('groups')
 procedure GuardedBodiesAndForcedFallbacks(Name: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -68,6 +99,8 @@ begin
       const Output: string := Harness.Join(Work.Directory, 'kernel.exe');
       if Name = 'dispatch' then
         Encoding.Dispatch(Output);
+      elsif Name = 'groups' then
+        Encoding.Groups(Output);
       else
         Encoding.Wide(Output);
       end if;

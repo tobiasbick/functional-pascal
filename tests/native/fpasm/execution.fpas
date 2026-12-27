@@ -18,6 +18,8 @@ procedure Failure(Directory: string; CaseName: string; Code: string; Location: s
 begin
   const Output: string := if CaseName in ['store', 'single-store', 'huge'] then
     'store intact'#10
+  elsif CaseName = 'partial' then
+    'prefix intact'#10
   else
     ''
   end if;
@@ -59,6 +61,11 @@ begin
       Failure(Directory, 'negative-word', 'FP5101', 'conversions.fpasm:72)');
       Failure(Directory, 'wide-word', 'FP5101', 'conversions.fpasm:72)');
       Failure(Directory, 'unused', 'FP5101', 'conversions.fpasm:81)');
+    when 'intervals':
+      Failure(Directory, 'partial', 'FP5101', 'intervals.fpasm:38)');
+      Failure(Directory, 'initial', 'FP5101', 'intervals.fpasm:34)');
+      Failure(Directory, 'wrap', 'FP5101', 'intervals.fpasm:52)');
+      Failure(Directory, 'join', 'FP5101', 'intervals.fpasm:77)');
     when 'ranges':
       Failure(Directory, 'wrap', 'FP5101', 'ranges.fpasm:15)');
       Failure(Directory, 'skip', 'FP5101', 'ranges.fpasm:36)');
@@ -98,6 +105,7 @@ end procedure;
 @Test.InlineData('scalars')
 @Test.InlineData('conversions')
 @Test.InlineData('ranges')
+@Test.InlineData('intervals')
 @Test.InlineData('vectors')
 @Test.InlineData('words')
 procedure KernelBehavior(Fixture: string);

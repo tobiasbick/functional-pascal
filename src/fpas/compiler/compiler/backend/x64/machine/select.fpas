@@ -4,13 +4,14 @@ unit Compiler.Backend.X64.Machine.Select;
 
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
-uses Compiler.Backend.X64.Machine.SpanRanges as Ranges;
 uses Compiler.Ssa.FeatureGuards as FeatureGuards;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.TailCalls as TailCalls;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.SpanRanges as Ranges;
+uses Compiler.Ssa.Word as Word;
 uses Runtime.Memory as Mem;
 
 const EmptyMove: Machine.Move := Machine.Move(Source := -1, Destination := -1);
@@ -356,7 +357,7 @@ function Block(
   Poll: boolean;
   TailOrigins: array of uint64;
   HasLocalObjects: boolean;
-  Guard: Ranges.Guard
+  Safe: array of boolean
 ): Machine.Block;
 begin
   const OpCount: int64 := Body.Operations.Length();
@@ -372,7 +373,7 @@ begin
     if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
       // Only a proof from the final verified graph may suppress the machine check.
       Selected.Aux1 := 0;
-      if Ranges.Covers(Graph, Guard, Step) then
+      if (Safe.Length() > 0) and Safe[Index] then
         Selected.Aux1 := 1;
         Selected.TraceSite := false;
       end if;
@@ -412,6 +413,27 @@ begin
   for E: int64 := 0 to EdgeCount - 1 do
     Edges[E] := Edge(Body.Edges[E], Graph);
   end for;
+  // A loop parameter read here dominates the jump, so the result cannot escape
+  // past the target except through the sole edge argument. SpanKeep only roots owners.
+  const Update: int64 := if (Last >= 0) and (Operations[Last].Kind = Op.SpanKeep) then
+    Last - 1
+  else
+    Last
+  end if;
+  if (Update >= 0) and (Body.Terminator = Op.TermJump) and not Graph.Debugging
+    and not (Poll and Body.Backward) and (Edges[0].Moves.Length() = 1)
+    and (Operations[Update].Kind = Op.WordIntrinsic)
+    and (Operations[Update].Aux0 in [Word.Add, Word.Subtract])
+  then
+    const Move: Machine.Move := Edges[0].Moves[0];
+    if (Move.Source = Operations[
+      Update
+    ].Destination) and (Move.Destination = Operations[Update].Inputs[0])
+    then
+      Operations[Update].Destination := Move.Destination;
+      Edges[0].Moves := [];
+    end if;
+  end if;
   const EndKind: Machine.Transfer := case Body.Terminator of
     when Op.TermJump: Machine.Transfer.Jump;
     when Op.TermBranch: Machine.Transfer.Branch;
@@ -463,7 +485,7 @@ begin
   else
     []
   end if;
-  const Guards: array of Ranges.Guard := if Spans and not Graph.Debugging then
+  const Guards: array of array of boolean := if Spans then
     Ranges.Analyze(Graph)
   else
     []
@@ -481,7 +503,7 @@ begin
       if Guards.Length() > 0 then
         Guards[B]
       else
-        Ranges.Guard()
+        []
       end if
     );
     if Dispatch then

@@ -77,7 +77,9 @@ Writing unit entries costs time on a cold build. For a one-off build,
 
 FPAS stores each cached local unit as one `.fpunit` package inside the active project cache directory.
 Each `.fpunit` holds the checked interface, deferred body, and development-mode native code.
-It does not use a global user-profile cache directory or a separate `objects/` subdirectory.
+FPAS keeps the encoded body from the same package as the interface. It decodes the body on first use.
+If another build removes or replaces the file, the active compilation can still use the checked unit.
+If a later compilation finds no matching body, it checks the source again.
 
 | Setting | Cache directory |
 | --- | --- |

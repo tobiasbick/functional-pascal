@@ -20,6 +20,19 @@ public const BitXor: uint64 := 6;
 // Subtraction that only sets the CPU flags.
 public const Compare: uint64 := 7;
 
+// Return the general register assigned to Id in F or load the value into Scratch.
+public function Source(F: Frame.Layout; Id: int64; Scratch: uint64): uint64;
+requires (Id >= 0) and (Id < F.ValueReg.Length()) and (Scratch < 16);
+ensures (Reg: uint64): Reg < 16;
+begin
+  if F.ValueReg[Id] >= 0 then
+    return cast F.ValueReg[Id] as uint64;
+  end if;
+
+  Frame.LoadValue(F, Scratch, Id);
+  return Scratch;
+end function;
+
 // Return the assigned register for a binary Step in F, or RAX if the right operand needs it.
 // The caller must handle any width and subrange checks before it uses a destination directly.
 public function BinaryTarget(F: Frame.Layout; Step: Machine.Instruction): uint64;
@@ -79,14 +92,7 @@ end function;
 // conditional jump that is taken when the comparison holds. Preserve all allocated registers.
 public function CompareWords(F: Frame.Layout; Step: Machine.Instruction): uint64;
 begin
-  const Left: int64 := Step.Inputs[0];
-  var Register: uint64 := Encoding.Rax;
-  if F.ValueReg[Left] >= 0 then
-    Register := cast F.ValueReg[Left] as uint64;
-  else
-    Frame.LoadValue(F, Register, Left);
-  end if;
-
+  const Register: uint64 := Source(F, Step.Inputs[0], Encoding.Rax);
   Combine(F, Compare, Register, Step.Inputs[1]);
   return WordCondition(Step);
 end function;

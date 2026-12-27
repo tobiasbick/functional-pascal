@@ -3,6 +3,7 @@
 unit Compiler.Semantic.Driver.Cache;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Driver.Cache.Body as Body;
@@ -28,17 +29,6 @@ public type DecodedBody = record
   // Encoded local symbols, expressions, places, references, and effect tables.
   public BodyBytes: array of uint8 := [];
 end record;
-
-function NoOpBodyReader(Loc: Model.DeferredBody): option of array of uint8;
-begin
-  discard Loc;
-  return None;
-end function;
-
-// Callback installed by the unit cache to fetch companion .body-1 or std.units body bytes on demand.
-public var BodyByteReader: function(
-  Loc: Model.DeferredBody
-): option of array of uint8 := NoOpBodyReader;
 
 var ActiveRegistry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
 
@@ -75,10 +65,26 @@ begin
   return Model.RecordData(SourceDigest := SourceDigest);
 end function;
 
-// Decode a companion body payload containing full syntax and checked body tables.
-public function DecodeBodyPayload(Data: array of uint8): DecodedBody;
+// Local packages keep only their body section. SDK units share an immutable archive.
+function PayloadBytes(Pending: Model.DeferredBody): array of uint8;
 begin
-  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  if (Pending.Size <= 0) or (Pending.Offset < 0)
+    or (Pending.Offset > Pending.Data.Length() - Pending.Size)
+  then
+    return [];
+  end if;
+
+  if Pending.Size = Pending.Data.Length() then
+    return Pending.Data;
+  end if;
+
+  return Arrays.Slice(Pending.Data, Pending.Offset, Pending.Size);
+end function;
+
+// Decode the full syntax and checked body frames in Pending. Return an invalid result for malformed frames.
+public function DecodeBodyPayload(Pending: Model.DeferredBody): DecodedBody;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := PayloadBytes(Pending));
   const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
   const BodyBytes: array of uint8 := Wire.ReadFrame(var Input);
   if Wire.Done(Input) and (BodyBytes.Length() > 0) then
@@ -126,7 +132,8 @@ begin
   return Wire.Finish(Output);
 end function;
 
-// Encode the companion full syntax and checked body tables of Item for on-demand loading.
+// Encode the checked body of Item in State. IncludeSyntax adds full unit syntax.
+// Reuse the saved bytes when only the validation summary changes.
 public function EncodeBodyPayload(
   State: Model.WorkspaceSemantics;
   Item: Model.UnitSemantics;
@@ -135,23 +142,20 @@ public function EncodeBodyPayload(
 ): array of uint8;
 ensures (Out: array of uint8): Out.Length() > 0;
 begin
-  const SyntaxBytes: array of uint8 := if Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
-    []
-  elsif Saved.SyntaxBytes.Length() > 0 then
-    Saved.SyntaxBytes
-  elsif not IncludeSyntax then
-    []
-  else
+  if (Item.Checks = 0) and (Saved.Body.Size > 0) then
+    return PayloadBytes(Saved.Body);
+  end if;
+
+  const SyntaxBytes: array of uint8 := if IncludeSyntax and (Item.Source.Heading.Kind =
+    Nodes.FileKind.UnitFile)
+  then
     Tree.Encode(Item.Source)
+  else
+    []
   end if;
   var Output: Wire.Writer := Wire.Writer();
   Wire.Frame(var Output, SyntaxBytes);
-  if (Item.Checks = 0) and (Saved.BodyBytes.Length() > 0) then
-    Wire.Frame(var Output, Saved.BodyBytes);
-  else
-    Wire.Frame(var Output, Body.EncodeBody(State, Item));
-  end if;
-
+  Wire.Frame(var Output, Body.EncodeBody(State, Item));
   return Wire.Finish(Output);
 end function;
 
@@ -324,7 +328,6 @@ begin
   case Tree.Decode(Bytes, Item.Source.Document, Item.Source.Heading) of
     when Some(const Full: Pool.SyntaxFile):
       Item.Source := Full;
-      Item.PendingSyntax := [];
       return true;
     when None:
       return false;
@@ -398,35 +401,17 @@ begin
     return;
   end if;
 
-  if (Item.PendingLocation.Path <> '') or (Item.PendingLocation.BundleOffset >= 0) then
-    const Loc: Model.DeferredBody := Item.PendingLocation;
-    Item.PendingLocation := Model.DeferredBody();
-    case BodyByteReader(Loc) of
-      when Some(const Raw: array of uint8):
-        const Decoded: DecodedBody := DecodeBodyPayload(Raw);
-        if not Decoded.Valid then
-          panic('Corrupt companion unit body cache entry');
-        end if;
-
-        Item.PendingSyntax := Decoded.SyntaxBytes;
-        Item.PendingBody := Decoded.BodyBytes;
-      when None:
-        panic('Missing companion unit body cache entry');
-    end case;
+  const Decoded: DecodedBody := DecodeBodyPayload(Item.PendingBody);
+  if not Decoded.Valid then
+    panic('Corrupt unit body cache entry');
   end if;
 
-  if Item.PendingSyntax.Length() > 0 then
-    const RawSyntax: array of uint8 := Item.PendingSyntax;
-    if not UpgradeSyntax(RawSyntax, var Item) then
-      panic('Corrupt deferred unit syntax cache entry');
-    end if;
+  if (Decoded.SyntaxBytes.Length() > 0) and not UpgradeSyntax(Decoded.SyntaxBytes, var Item) then
+    panic('Corrupt deferred unit syntax cache entry');
   end if;
 
-  if Item.PendingBody.Length() > 0 then
-    const Pending: array of uint8 := Item.PendingBody;
-    if not Body.RestoreBody(Pending, ActiveRegistry, var State, var Item) then
-      panic('Corrupt deferred unit body cache entry');
-    end if;
+  if not Body.RestoreBody(Decoded.BodyBytes, ActiveRegistry, var State, var Item) then
+    panic('Corrupt deferred unit body cache entry');
   end if;
 
   State.Units[UnitId] := Item;

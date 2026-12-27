@@ -256,9 +256,9 @@ begin
       ).Kind = Program.KindArray)
       then
         Step.Aux0 := 1;
-        if (ImageTypes.DescriptorOf(
-          ArrType
-        ).First = Op.TypeInt64) and (TypeOf(C) = cast Op.TypeInt64 as int64)
+        if Op.IsMachineInt(
+          ImageTypes.DescriptorOf(ArrType).First
+        ) and (TypeOf(C) = cast Op.TypeInt64 as int64)
         then
           Step.Aux1 := 1;
         end if;

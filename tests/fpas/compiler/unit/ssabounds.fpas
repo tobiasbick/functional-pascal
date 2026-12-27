@@ -211,5 +211,90 @@ begin
   Assert.Equal(Loop, Reduction.Optimize(Loop));
 end procedure;
 
+// The for loop enters on zero <= Length - 1 and exits before incrementing its last index.
+function Counted(): Ssa.Graph;
+begin
+  return NewGraph(
+    [Arr, Arr, Flag], Word,
+    [Arr, Arr, Flag, Word, Word, Word, Word, Flag, Word, Word, Flag, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 3, Bits := 0, HasBits := true),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 4, Bits := 1, HasBits := true),
+          Ssa.Instruction(Kind := Op.Length, Destination := 5, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.Sub, Destination := 6, Inputs := [5, 4]),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 7, Aux0 := 3, Inputs := [3, 6])
+        ],
+        Terminator := Op.TermBranch, Operand := 7,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [3]), Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Parameters := [8], Operations := [Read(9, 0, 8)],
+        Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 4), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.Compare, Destination := 10, Aux0 := 0, Inputs := [8, 6])
+        ],
+        Terminator := Op.TermBranch, Operand := 10,
+        Edges := [Ssa.Edge(Target := 4), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [Ssa.Instruction(Kind := Op.Add, Destination := 11, Inputs := [8, 4])],
+        Edges := [Ssa.Edge(Target := 1, Arguments := [11])]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 3)
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure CountedReadRequiresTheSameArrayAndLastIndex();
+begin
+  const Input: Ssa.Graph := Counted();
+  var Expected: Ssa.Graph := Input;
+  Expected.Blocks[1].Operations[0].Kind := Op.ProvenElementRead;
+  Assert.Equal(Expected, Optimized(Input));
+
+  var G: Ssa.Graph := Input;
+  G.Blocks[1].Operations[0].Inputs[0] := 1;
+  Assert.Equal(G, Optimized(G));
+  G := Input;
+  G.Blocks[2].Operations[0].Inputs[1] := 5;
+  Assert.Equal(G, Optimized(G));
+  G := Input;
+  G.Blocks[0].Operations[3].Inputs[1] := 3;
+  Assert.Equal(G, Optimized(G));
+  G := Input;
+  G.Blocks[0].Operations[4].Aux0 := 5;
+  Assert.Equal(G, Optimized(G));
+  G := Input;
+  G.Blocks[0].Edges[0].Arguments[0] := 4;
+  Assert.Equal(G, Optimized(G));
+end procedure;
+
+@Test.Fact
+procedure CountedReadRequiresEveryStepToCheckTheExit();
+begin
+  var G: Ssa.Graph := Counted();
+  G.Blocks[1].Edges[0].Target := 3;
+  Assert.Equal(G, Optimized(G));
+  G := Counted();
+  G.Blocks[2].Edges := [Ssa.Edge(Target := 3), Ssa.Edge(Target := 4)];
+  Assert.Equal(G, Optimized(G));
+  G := Counted();
+  G.Blocks[2].Operations[0].Aux0 := 1;
+  Assert.Equal(G, Optimized(G));
+  G := Counted();
+  G.Blocks[3].Operations[0].Inputs[1] := 5;
+  Assert.Equal(G, Optimized(G));
+  G := Counted();
+  G.Blocks[1].Edges[0] := Ssa.Edge(Target := 1, Arguments := [5]);
+  Assert.Equal(G, Optimized(G));
+end procedure;
+
 end unit;
 

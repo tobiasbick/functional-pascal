@@ -1,0 +1,99 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Groups;
+
+// Copy groups from Input at Source + First to Output at Target + First. Copy at least
+// one group. Stop at or past Limit and return the first index after the last group.
+public function Copy(
+  Input: array of uint8;
+  var Output: array of uint8;
+  Source: uint64;
+  Target: uint64;
+  First: uint64;
+  Limit: uint64
+): uint64;
+begin
+  block entry:
+    jump group(First)
+
+  block group(%i: uint64):
+    %from: uint64 := u64.add Source, %i
+    %chunk: v16u8 := span.load<v16u8> Input, %from
+    %to: uint64 := u64.add %i, Target
+    span.store<v16u8> Output, %to, %chunk
+    %next: uint64 := u64.add %i, 16
+    %more: boolean := u64.ult %next, Limit
+    branch %more, group(%next), done
+
+  block done:
+    return %next
+end function;
+
+// Copy groups from Input at Source + First to Output at Target + First. Copy at least
+// one group. Stop at or past Limit and return the first index after the last group.
+@Target.Features('avx2')
+public function Copy(
+  Input: array of uint8;
+  var Output: array of uint8;
+  Source: uint64;
+  Target: uint64;
+  First: uint64;
+  Limit: uint64
+): uint64;
+begin
+  block entry:
+    jump group(First)
+
+  block group(%i: uint64):
+    %from: uint64 := u64.add Source, %i
+    %chunk: v32u8 := span.load<v32u8> Input, %from
+    %to: uint64 := u64.add %i, Target
+    span.store<v32u8> Output, %to, %chunk
+    %next: uint64 := u64.add %i, 32
+    %more: boolean := u64.ult %next, Limit
+    branch %more, group(%next), done
+
+  block done:
+    return %next
+end function;
+
+// Check that an offset which also depends on the index cannot enter a guarded loop.
+// Read alternate groups of Input until the counter reaches Limit.
+public procedure Strided(Input: array of uint8; Limit: uint64);
+begin
+  block entry:
+    jump group(0)
+
+  block group(%i: uint64):
+    %from: uint64 := u64.add %i, %i
+    %bytes: v16u8 := span.load<v16u8> Input, %from
+    %next: uint64 := u64.add %i, 16
+    %more: boolean := u64.ult %next, Limit
+    branch %more, group(%next), done
+
+  block done:
+    return
+end procedure;
+
+// Later groups of Data read the result of earlier stores. Copy Limit bytes
+// from Source to Target in ascending 16-byte groups.
+public procedure Slide(var Data: array of uint8; Source: uint64; Target: uint64; Limit: uint64);
+begin
+  block entry:
+    jump group(0)
+
+  block group(%i: uint64):
+    %from: uint64 := u64.add Source, %i
+    %bytes: v16u8 := span.load<v16u8> Data, %from
+    %to: uint64 := u64.add Target, %i
+    span.store<v16u8> Data, %to, %bytes
+    %next: uint64 := u64.add %i, 16
+    %more: boolean := u64.ult %next, Limit
+    branch %more, group(%next), done
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

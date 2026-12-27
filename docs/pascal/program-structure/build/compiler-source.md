@@ -449,14 +449,11 @@ The node table header stores the previous token's end and the current token's st
 
 ## Unit cache
 
-[`check` and `build` share checked units](../cli/cache.md#incremental-builds) stored in `.fpunit` packages.
-Entries store source and dependency fingerprints, semantic tables, and checked bodies (parsed from source if omitted).
-Return facts and generic validation results reuse only when transitive fingerprints match.
-Effects propagate across restored and checked units.
-The checker visits imports before their callers so that a changed interface digest reaches the full import chain in one pass.
-It uses the last export facts of each affected caller until it checks that caller again.
-It repeats the comparison with the updated facts before it saves any new summary.
-An edit that leaves all public facts and generic dependencies unchanged can keep caller bodies unloaded.
+[`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages.
+Each analysis keeps the encoded body with its verified interface. SDK units share the archive buffer.
+The checker visits imports first. It propagates effects and compares export facts again before it saves new summaries.
+Only matching transitive fingerprints permit reuse of return facts and generic validation results.
+If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
 Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 checks runtime sources directly.
 
 - [checkcache.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) Loads and publishes `.fpunit` entries and reads `std.fplib`.
@@ -472,10 +469,8 @@ Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-u
 
 ## Workspace
 
-The workspace store resolves project references and optional SDK manifests.
-Manifest decoders pass project metadata into the store. The file cache stores
-bytes, prepared directives, headings, and syntax by normalized path. It can
-seed its reads from verified bytes in an existing index.
+The workspace store resolves project references and SDK manifests. It can reuse verified bytes from an existing index.
+The file cache stores source bytes, prepared directives, headings and syntax by normalized path.
 
 - [files.fpas](../../../../src/fpas/compiler/compiler/workspace/files.fpas) Caches each file and its parsed syntax within an invocation.
 - [store.fpas](../../../../src/fpas/compiler/compiler/workspace/store.fpas) Loads manifests and selects project graphs from the shared snapshot.

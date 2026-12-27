@@ -298,6 +298,34 @@ begin
 end procedure;
 
 @Test.Fact
+procedure CountedIntegerReadsKeepChecksForUnrelatedOrReplacedArrays();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Input: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/numerics/ssa_loop_bounds.fpas'
+  );
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Input, 'counted.exe'], 0);
+  discard Harness.RunWithEnv(
+    Work.Directory, 'counted.exe', [],
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, '0 7 8 5 10'#10
+  );
+  const BoundsError: string := 'Native aggregate index is out of range';
+  Harness.Run(
+    Work.Directory, 'counted.exe', ['other'], 1, '',
+    [BoundsError, 'at OtherLength (', 'ssa_loop_bounds.fpas:65)']
+  );
+  Harness.Run(
+    Work.Directory, 'counted.exe', ['replaced'], 1, '',
+    [BoundsError, 'at Replaced (', 'ssa_loop_bounds.fpas:76)']
+  );
+  Harness.Run(
+    Work.Directory, 'counted.exe', ['past'], 1, '',
+    [BoundsError, 'at PastEnd (', 'ssa_loop_bounds.fpas:87)']
+  );
+end procedure;
+
+@Test.Fact
 procedure BothElementReadsUseTheSelectedRuntimeBinding();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

@@ -92,6 +92,70 @@ begin
 end procedure;
 
 @Test.Fact
+procedure SpilledMaskCanReuseOnlyAnInactiveEdgeRegister();
+begin
+  const W: uint64 := Op.TypeUInt32;
+  const Flag: uint64 := Op.TypeBoolean;
+  const Byte: uint64 := Op.TypeUInt8;
+  // Value 0 reserves the only word register across block 1 but normally lives only in block 2.
+  var G: Ssa.Graph := ScalarGraph(
+    [W, Flag, Byte], W, [W, Flag, Byte, Op.TypeUInt64, W, W, Flag, W], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          Ssa.Instruction(Kind := Op.ByteSplat, Destination := 3, Inputs := [2])
+        ], Terminator := Op.TermBranch, Operand := 1, Edges := [
+          Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)
+        ]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ByteMask, Destination := 4, Inputs := [3]),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 5, HasBits := true, Bits := 0),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 6, Inputs := [4, 5], Aux0 := 1)
+        ], Terminator := Op.TermBranch, Operand := 6, Edges := [
+          Ssa.Edge(Target := 3, Arguments := [4]), Ssa.Edge(Target := 3, Arguments := [5])
+        ]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0),
+      Ssa.Block(Parameters := [7], Terminator := Op.TermReturn, Operand := 7)
+    ]
+  );
+  G.ValueRoles[3] := Op.RoleVector;
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(
+    CalleeSaved := [10],
+    FloatRegisters := [2]
+  );
+  Assert.Equal('', Verify.Check(G));
+  const Local: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  Assert.Equal(10, Local.ValueReg[0]);
+  Assert.Equal(10, Local.ValueReg[7]);
+  Assert.Equal(10, Local.ValueReg[4]);
+  Assert.Equal(-1, Local.ValueSpill[4]);
+
+  G.Blocks[1].Backward := true;
+  const Polled: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, true);
+  Assert.Equal(-1, Polled.ValueReg[4]);
+  G.Blocks[1].Backward := false;
+
+  G.Blocks[1].Edges[1].Arguments := [0];
+  Assert.Equal('', Verify.Check(G));
+  const Other: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  Assert.Equal(-1, Other.ValueReg[4]);
+  Assert.IsTrue(Other.ValueSpill[4] >= 0);
+
+  G.Blocks[1].Edges[1].Arguments := [5];
+  G.Blocks[1].Operations[2].Inputs := [4, 0];
+  Assert.Equal('', Verify.Check(G));
+  const Compare: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  Assert.Equal(-1, Compare.ValueReg[4]);
+  G.Blocks[1].Operations[2].Inputs := [4, 5];
+  G.Blocks[3].Operand := 4;
+  Assert.Equal('', Verify.Check(G));
+  const Later: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  Assert.Equal(-1, Later.ValueReg[4]);
+end procedure;
+
+@Test.Fact
 procedure LivenessPropagatesThroughBackEdgesAndParallelEdges();
 begin
   const W: uint64 := Op.TypeInt64;

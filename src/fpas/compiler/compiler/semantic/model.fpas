@@ -261,18 +261,14 @@ public type UnitInterface = record
   public Exports: dict of string to int64 := [:];
 end record;
 
-// Location of a unit's deferred full syntax tree and checked body tables.
+// Checked body bytes owned by this analysis. An SDK unit shares its archive buffer.
 public type DeferredBody = record
-  // Companion .body-1 path on disk, or empty when backed by a std.units slice.
-  public Path: string := '';
-  // Expected owner path, tool context, source digest, and payload tag for disk verification.
-  public Owner: string := '';
-  public Tool: string := '';
-  public SourceDigest: array of uint8 := [];
-  public Tag: string := '';
-  // Byte range inside the active std.units bundle, or negative when unused.
-  public BundleOffset: int64 := -1;
-  public BundleSize: int64 := 0;
+  // Verified package section or SDK archive.
+  public Data: array of uint8 := [];
+  // First byte of the encoded syntax and body tables.
+  public Offset: int64 := 0;
+  // Number of bytes in the section, or zero when no body is pending.
+  public Size: int64 := 0;
 end record;
 
 // One specialized FPASM body. The baseline owns the routine symbol.
@@ -376,12 +372,8 @@ public type UnitSemantics = record
   public InterfaceSymbols: int64 := 0;
   // Total symbol count recorded in the cached interface summary, or zero when uncached.
   public CachedSymbolCount: int64 := 0;
-  // Undecoded body cache bytes waiting for lazy restoration on first body access.
-  public PendingBody: array of uint8 := [];
-  // Undecoded full syntax tree bytes waiting for lazy upgrade on first body access.
-  public PendingSyntax: array of uint8 := [];
-  // Deferred disk or std.units location of the unit's full syntax and body payload.
-  public PendingLocation: DeferredBody := DeferredBody();
+  // Encoded syntax and body tables to restore on first use.
+  public PendingBody: DeferredBody := DeferredBody();
 end record;
 
 // Complete source and semantic tables from one workspace analysis.
@@ -634,24 +626,21 @@ public type RecordData = record
   public SourceDigest: array of uint8 := [];
   public InterfaceDigest: array of uint8 := [];
   public Dependencies: array of uint8 := [];
-  // Serialized validation summary, declaration syntax, full syntax, interface, and body tables.
+  // Serialized validation summary, declaration syntax and interface.
   public SummaryBytes: array of uint8 := [];
   public DeclSyntaxBytes: array of uint8 := [];
-  public SyntaxBytes: array of uint8 := [];
   public InterfaceBytes: array of uint8 := [];
-  public BodyBytes: array of uint8 := [];
-  // Payload tag and deferred storage location of the companion body record.
+  // Payload tag and snapshot of the body that belongs to this interface.
   public BodyTag: string := '';
-  public BodyLocation: DeferredBody := DeferredBody();
-  // True when loaded from the prebuilt SDK std.units bundle.
+  public Body: DeferredBody := DeferredBody();
+  // True when loaded from the prebuilt SDK.
   public FromStdBundle: boolean := false;
 end record;
 
 // Report whether Item still has deferred full syntax or body tables waiting to load.
 public function HasPendingBody(Item: UnitSemantics): boolean;
 begin
-  return (Item.PendingBody.Length() > 0) or (Item.PendingSyntax.Length() > 0)
-    or (Item.PendingLocation.Path <> '') or (Item.PendingLocation.BundleOffset >= 0);
+  return Item.PendingBody.Size > 0;
 end function;
 
 procedure NoOpBodyLoader(var State: WorkspaceSemantics; UnitId: int64);

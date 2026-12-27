@@ -9,36 +9,60 @@ uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Encoding as X;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
+uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Backend.X64.PcTable as PcTable;
 uses Compiler.Ssa.Opcodes as Op;
 uses Runtime.Layout as Layout;
 
-// Test the full range before computing an address. Subtracting the width first avoids
-// overflow even if the caller supplied the largest uint64 as the element index.
-procedure Address(F: Frame.Layout; Step: Machine.Instruction; Lanes: int64);
+// Check Index before computing a memory address. Subtract the width first
+// to avoid overflow at the largest unsigned index.
+procedure CheckBounds(F: Frame.Layout; Count: int64; Index: uint64; Lanes: int64);
 begin
-  Frame.LoadValue(F, X.Rcx, Step.Inputs[2]);
-  if Step.Aux1 = 1 then
-    Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+  if Lanes = 1 then
+    Operands.Combine(F, Operands.Compare, Index, Count);
+    PcTable.TrapIf(F.State, $83, Code.SpanBounds);
     return;
   end if;
 
-  Frame.LoadValue(F, X.Rdx, Step.Inputs[1]);
-  if Lanes > 1 then
-    Code.EmitBytes(F.State, [$48, $83, $ea, cast Lanes as uint8]);
-    PcTable.TrapIf(F.State, $82, Code.SpanBounds);
+  Frame.LoadValue(F, X.Rdx, Count);
+  Code.EmitBytes(F.State, [$48, $83, $ea, cast Lanes as uint8]);
+  PcTable.TrapIf(F.State, $82, Code.SpanBounds);
+  X.RegisterOp(F.State, $39, X.Rdx, Index);
+  PcTable.TrapIf(F.State, $87, Code.SpanBounds);
+end procedure;
+
+procedure Access(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  Value: int64;
+  Store: boolean
+);
+begin
+  const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Value]);
+  const Index: uint64 := Operands.Source(F, Step.Inputs[2], X.Rcx);
+  if Step.Aux1 <> 1 then
+    CheckBounds(F, Step.Inputs[1], Index, Lanes);
   end if;
 
-  Code.EmitBytes(F.State, [$48, $39, $d1]);
-  PcTable.TrapIf(
-    F.State, if Lanes > 1 then
-      $87
-    else
-      $83
-    end if, Code.SpanBounds
-  );
-  Frame.LoadValue(F, X.Rax, Step.Inputs[0]);
+  const Base: uint64 := Operands.Source(F, Step.Inputs[0], X.Rax);
+  if Lanes > 1 then
+    Vectors.Access(F, Value, Base, Index, Store);
+    return;
+  end if;
+
+  const Id: uint64 := Graph.RegisterTypes[Value];
+  if Store then
+    const Reg: uint64 := Operands.Source(F, Value, X.Rdx);
+    Indexed.Store(F.State, Base, Index, Reg, Types.ElementWidth(Id), 0);
+  elsif F.ValueReg[Value] >= 0 then
+    Indexed.Load(F.State, Base, Index, cast F.ValueReg[Value] as uint64, Id, 0);
+  else
+    Indexed.Load(F.State, Base, Index, X.Rax, Id, 0);
+    Frame.SaveValue(F, Value);
+  end if;
 end procedure;
 
 // Emit checked memory Step in F using the verified register roles and storage widths of Graph.
@@ -57,32 +81,10 @@ begin
         Code.EmitBytes(F.State, [$48, $8d, $40, cast Layout.ObjectFields as uint8]);
       end if;
     when Op.SpanLoad:
-      const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Step.Destination]);
-      Address(F, Step, Lanes);
-      if Lanes > 1 then
-        Vectors.Access(F, Step.Destination, false);
-        return true;
-      end if;
-
-      Objects.EmitIndexedLoad(F.State, X.Rax, X.Rcx, Graph.RegisterTypes[Step.Destination], 0);
+      Access(F, Graph, Step, Step.Destination, false);
+      return true;
     when Op.SpanStore:
-      const Value: int64 := Step.Inputs[3];
-      const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Value]);
-      Address(F, Step, Lanes);
-      if Lanes > 1 then
-        Vectors.Access(F, Value, true);
-      else
-        Frame.LoadValue(F, X.Rdx, Value);
-        Objects.EmitIndexedStore(
-          F.State,
-          X.Rax,
-          X.Rcx,
-          X.Rdx,
-          Types.ElementWidth(Graph.RegisterTypes[Value]),
-          0
-        );
-      end if;
-
+      Access(F, Graph, Step, Step.Inputs[3], true);
       return true;
     when Op.SpanKeep:
       // The ownership and stack-map passes see the final uses of these roots.

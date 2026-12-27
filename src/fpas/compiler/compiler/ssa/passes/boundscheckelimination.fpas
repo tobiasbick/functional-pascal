@@ -11,11 +11,14 @@ uses Runtime.Memory as Mem;
 type ArrayIndex = record
   // -1 represents the lower bound shared by every array indexed with IndexId.
   public ArrayId: int64;
+  // SSA ID of the index before copies.
   public IndexId: int64;
 end record;
 
 type IncomingTable = record
+  // First edge that enters each block.
   public Heads: Mem.Address;
+  // Next edge with the same target.
   public Links: Mem.Address;
 end record;
 
@@ -52,7 +55,82 @@ begin
     or ((Right = Id) and IsLiteralDef(Graph, Defs, Left, 1));
 end function;
 
-function FillAscending(Graph: Ssa.Graph; Defs: Flow.DefTable; Inc: IncomingTable): Mem.Address;
+function Comparison(Graph: Ssa.Graph; Defs: Flow.DefTable; Body: Ssa.Block): Ssa.Instruction;
+begin
+  if Body.Terminator = Op.TermBranch then
+    const Id: int64 := Flow.Origin(Graph, Defs, Body.Operand);
+    if Flow.HasDef(Defs, Id) then
+      return Flow.GetDef(Graph, Defs, Id);
+    end if;
+  end if;
+
+  return Ssa.Instruction();
+end function;
+
+// A counted for enters with 0 <= length - 1 and exits on index = length - 1.
+// Only the false edge of the exit test may reach the increment. The same SSA
+// limit must control both tests, so index + 1 stays below the original length.
+function CountedArray(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Inc: IncomingTable;
+  Index: int64;
+  EntryLink: int64;
+  StepLink: int64
+): int64;
+begin
+  if (EntryLink mod 2 <> 0) or (Graph.Blocks[StepLink div 2].Terminator <> Op.TermJump) then
+    return -1;
+  end if;
+  const Entry: Ssa.Instruction := Comparison(Graph, Defs, Graph.Blocks[EntryLink div 2]);
+  if (Entry.Kind <> Op.Compare) or (Entry.Aux0 <> 3)
+    or (Graph.ValueTypes[Entry.Inputs[0]] <> Op.TypeInt64)
+    or not IsLiteralDef(Graph, Defs, Flow.Origin(Graph, Defs, Entry.Inputs[0]), 0)
+  then
+    return -1;
+  end if;
+  const Limit: int64 := Flow.Origin(Graph, Defs, Entry.Inputs[1]);
+  if (Graph.ValueTypes[Limit] <> Op.TypeInt64) or not Flow.HasDef(Defs, Limit) then
+    return -1;
+  end if;
+  const Minus: Ssa.Instruction := Flow.GetDef(Graph, Defs, Limit);
+  if (Minus.Kind <> Op.Sub) or not IsLiteralDef(
+    Graph,
+    Defs,
+    Flow.Origin(Graph, Defs, Minus.Inputs[1]),
+    1
+  )
+  then
+    return -1;
+  end if;
+  const N: int64 := Flow.Origin(Graph, Defs, Minus.Inputs[0]);
+  if not Flow.HasDef(Defs, N) or (Flow.GetDef(Graph, Defs, N).Kind <> Op.Length) then
+    return -1;
+  end if;
+
+  const FromExit: int64 := Scratch.GetIdx(Inc.Heads, StepLink div 2);
+  if (FromExit < 0) or (FromExit mod 2 <> 1) or (Scratch.GetIdx(Inc.Links, FromExit) >= 0) then
+    return -1;
+  end if;
+  const ExitTest: Ssa.Instruction := Comparison(Graph, Defs, Graph.Blocks[FromExit div 2]);
+  if (ExitTest.Kind <> Op.Compare) or (ExitTest.Aux0 <> 0)
+    or (Flow.Origin(Graph, Defs, ExitTest.Inputs[0]) <> Index)
+    or (Flow.Origin(Graph, Defs, ExitTest.Inputs[1]) <> Limit)
+  then
+    return -1;
+  end if;
+
+  return Flow.Origin(Graph, Defs, Flow.GetDef(Graph, Defs, N).Inputs[0]);
+end function;
+
+// Mark zero-based increasing counters. If Counted is available, also record the array
+// whose last index terminates each counted loop.
+function FillAscending(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Inc: IncomingTable;
+  Counted: Mem.Address
+): Mem.Address;
 begin
   const Ascending: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
   for B: int64 := 1 to Graph.Blocks.Length() - 1 do
@@ -74,12 +152,38 @@ begin
       end if;
       const FirstId: int64 := Flow.Origin(Graph, Defs, First.Arguments[P]);
       const SecondId: int64 := Flow.Origin(Graph, Defs, Second.Arguments[P]);
-      const IsAsc: boolean := (IsLiteralDef(Graph, Defs, FirstId, 0)
-        and Increments(Graph, Defs, SecondId, Id))
-        or (IsLiteralDef(Graph, Defs, SecondId, 0)
-        and Increments(Graph, Defs, FirstId, Id));
-      if IsAsc then
-        Scratch.SetBool(Ascending, Id, true);
+      const EntryFirst: boolean := IsLiteralDef(Graph, Defs, FirstId, 0);
+      if not EntryFirst and not IsLiteralDef(Graph, Defs, SecondId, 0) then
+        continue;
+      end if;
+
+      if not Increments(
+        Graph, Defs, if EntryFirst then
+          SecondId
+        else
+          FirstId
+        end if, Id
+      )
+      then
+        continue;
+      end if;
+
+      Scratch.SetBool(Ascending, Id, true);
+      if Counted <> Mem.NullAddress then
+        const ArrayId: int64 := CountedArray(
+          Graph, Defs, Inc, Id,
+          if EntryFirst then
+            FirstLink
+          else
+            SecondLink
+          end if,
+          if EntryFirst then
+            SecondLink
+          else
+            FirstLink
+          end if
+        );
+        Scratch.SetIdx(Counted, Id, ArrayId);
       end if;
     end for;
   end for;
@@ -123,14 +227,7 @@ procedure EdgeFacts(
   Offset: int64
 );
 begin
-  if Body.Terminator <> Op.TermBranch then
-    return;
-  end if;
-  const TestId: int64 := Flow.Origin(Graph, Defs, Body.Operand);
-  if not Flow.HasDef(Defs, TestId) then
-    return;
-  end if;
-  const Test: Ssa.Instruction := Flow.GetDef(Graph, Defs, TestId);
+  const Test: Ssa.Instruction := Comparison(Graph, Defs, Body);
   if (Test.Kind <> Op.Compare) or (Test.Aux0 <> cast 2 as uint64)
     or (Graph.ValueTypes[Test.Inputs[0]] <> Op.TypeInt64)
   then
@@ -182,7 +279,7 @@ end procedure;
 public function AscendingCounters(Graph: Ssa.Graph; Defs: Flow.DefTable): Mem.Address;
 begin
   using const Storage: Scratch.Region := Scratch.Reserve(3 * Graph.Blocks.Length());
-  return FillAscending(Graph, Defs, Incoming(Graph, Storage));
+  return FillAscending(Graph, Defs, Incoming(Graph, Storage), Mem.NullAddress);
 end function;
 
 // Prove array element bounds checks for any eligible GetIndex (Aux1 = 1) in verified Graph.
@@ -212,9 +309,10 @@ begin
   const Defs: Flow.DefTable := Flow.BuildDefs(Graph);
   const Bits: dict of ArrayIndex to int64 := NumberBounds(Graph, Defs);
   const Words: int64 := (Bits.Length() + 63) div 64;
-  using const Storage: Scratch.Region := Scratch.Reserve(3 * BCount);
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * BCount + Graph.ValueTypes.Length());
   const Inc: IncomingTable := Incoming(Graph, Storage);
-  const Ascending: Mem.Address := FillAscending(Graph, Defs, Inc);
+  const Counted: Mem.Address := Scratch.Slice(Storage, 3 * BCount, Graph.ValueTypes.Length());
+  const Ascending: Mem.Address := FillAscending(Graph, Defs, Inc, Counted);
   using const Facts: Scratch.Region := Scratch.Reserve((2 * BCount + 1) * Words);
   const Rows: Mem.Address := Facts.Base;
   const Known: Mem.Address := Scratch.Slice(Facts, 2 * BCount * Words, Words);
@@ -240,7 +338,12 @@ begin
       const Upper: int64 := Bits[ArrayIndex(ArrayId := ArrayId, IndexId := IndexId)];
       const HasLower: boolean := Scratch.BitTest(Known, 0, Lower)
         or Scratch.GetBool(Ascending, IndexId) or NonNegativeConst;
-      if HasLower and Scratch.BitTest(Known, 0, Upper) then
+      if HasLower and (Scratch.BitTest(
+        Known,
+        0,
+        Upper
+      ) or (Scratch.GetIdx(Counted, IndexId) = ArrayId))
+      then
         Output.Blocks[B].Operations[I].Kind := Op.ProvenElementRead;
       else
         Scratch.BitSet(Known, 0, Lower);

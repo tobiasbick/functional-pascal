@@ -1,0 +1,320 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Fpas.Compiler.Unit.FpasmRanges;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.SpanRanges as Ranges;
+uses Compiler.Ssa.Verify as Verify;
+uses Compiler.Ssa.Word as Word;
+
+const U: uint64 := Op.TypeUInt64;
+const Flag: uint64 := Op.TypeBoolean;
+const Byte: uint64 := Op.TypeUInt8;
+
+// Reserve IDs 0, 1 and 2 for the address, length and start. All other IDs are local.
+function Graph(Locals: array of uint64; Blocks: array of Ssa.Block): Ssa.Graph;
+begin
+  const Entry: array of uint64 := [Op.TypeAddress, U, U];
+  const Types: array of uint64 := Entry + Locals;
+  return Ssa.Graph(
+    ParameterCount := 3, EntryTypes := Entry, EntryRoles := array.CreateFilled(3, Op.RoleValue),
+    EntrySlots := [-1, -1, -1], ValueTypes := Types,
+    ValueRoles := array.CreateFilled(Types.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(Types.Length(), false), Blocks := Blocks
+  );
+end function;
+
+function Flags(G: Ssa.Graph): array of array of boolean;
+begin
+  Assert.Equal('', Verify.Check(G));
+  return Ranges.Analyze(G);
+end function;
+
+function K(Id: int64; Bits: uint64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.ConstBits, Destination := Id, HasBits := true, Bits := Bits);
+end function;
+
+function WordOp(Id: int64; Code: uint64; A: int64; B: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(
+    Kind := Op.WordIntrinsic,
+    Destination := Id,
+    Aux0 := Code,
+    Inputs := [A, B]
+  );
+end function;
+
+function Cmp(Id: int64; Code: uint64; A: int64; B: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.Compare, Destination := Id, Aux0 := Code, Inputs := [A, B]);
+end function;
+
+function Read(Id: int64; At: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.SpanLoad, Destination := Id, Inputs := [0, 1, At]);
+end function;
+
+function Write(Id: int64; At: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.SpanStore, Inputs := [0, 1, At, Id]);
+end function;
+
+function Fork(Yes: int64; No: int64): array of Ssa.Edge;
+begin
+  return [Ssa.Edge(Target := Yes), Ssa.Edge(Target := No)];
+end function;
+
+@Test.Fact
+procedure OnlyTheStrictUnsignedEdgeProvesARead();
+begin
+  var G: Ssa.Graph := Graph(
+    [Flag, Byte, Byte, Byte], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [Cmp(3, 2, 2, 1)],
+        Terminator := Op.TermBranch, Operand := 3, Edges := Fork(1, 2)
+      ),
+      Ssa.Block(Operations := [Read(4, 2)], Edges := [Ssa.Edge(Target := 3)]),
+      Ssa.Block(Operations := [Read(5, 2)], Edges := [Ssa.Edge(Target := 3)]),
+      Ssa.Block(Operations := [Read(6, 2)], Terminator := Op.TermReturnVoid)
+    ]
+  );
+  for Code: int64 := 0 to 5 do
+    for Swap: int64 := 0 to 1 do
+      G.Blocks[0].Operations[0] := Cmp(3, cast Code as uint64, 2 - Swap, 1 + Swap);
+      const Safe: array of array of boolean := Flags(G);
+      Assert.Equal(Code = 2 + 2 * Swap, Safe[1][0]);
+      Assert.Equal(Code = 5 - 2 * Swap, Safe[2][0]);
+      Assert.IsFalse(Safe[3][0]);
+    end for;
+  end for;
+
+  G.Debugging := true;
+  Assert.Equal(0, Flags(G)[1].Length());
+end procedure;
+
+@Test.Fact
+procedure AGuardSurvivesADiamondButNotAnAlternateEntry();
+begin
+  var G: Ssa.Graph := Graph(
+    [Flag, Flag, Byte], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [Cmp(3, 5, 2, 1)],
+        Terminator := Op.TermBranch, Operand := 3, Edges := Fork(5, 1)
+      ),
+      Ssa.Block(
+        Operations := [Cmp(4, 0, 1, 2)],
+        Terminator := Op.TermBranch,
+        Operand := 4,
+        Edges := Fork(2, 3)
+      ),
+      Ssa.Block(Edges := [Ssa.Edge(Target := 4)]),
+      Ssa.Block(Edges := [Ssa.Edge(Target := 4)]),
+      Ssa.Block(Operations := [Read(5, 2), Write(5, 2)], Terminator := Op.TermReturnVoid),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  Assert.Equal([true, true], Flags(G)[4]);
+  G.Blocks[5] := Ssa.Block(Edges := [Ssa.Edge(Target := 4)]);
+  Assert.Equal([false, true], Flags(G)[4]);
+  G.Blocks[0].Edges := Fork(1, 1);
+  G.Blocks[4] := Ssa.Block(
+    Operations := [Read(5, 2), Write(5, 2)],
+    Edges := [Ssa.Edge(Target := 5)]
+  );
+  G.Blocks[5] := Ssa.Block(Terminator := Op.TermReturnVoid);
+  Assert.Equal([false, true], Flags(G)[4]);
+end procedure;
+
+@Test.Fact
+procedure AnEarlierAccessProvesOnlyItsOwnInterval();
+begin
+  var G: Ssa.Graph := Graph(
+    [U, U, U, Byte, Byte, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          K(3, 15), WordOp(4, Word.Add, 2, 3), Read(5, 2), Read(6, 4), Write(5, 2)
+        ], Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(Operations := [Read(7, 2), Read(8, 4)], Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[5] := Op.RoleVector;
+  G.ValueRoles[8] := Op.RoleVector;
+  Assert.Equal([false, false, false, true, true], Flags(G)[0]);
+  Assert.Equal([true, false], Flags(G)[1]);
+  for Offset: uint64 in [cast 16 as uint64, $FFFFFFFFFFFFFFFF] do
+    G.Blocks[0].Operations[0] := K(3, Offset);
+    Assert.IsFalse(Flags(G)[0][3]);
+  end for;
+
+  G.Blocks[0].Operations[3] := Read(6, 2);
+  G.Blocks[0].Operations[3].Inputs[1] := 3;
+  Assert.IsFalse(Flags(G)[0][3]);
+end procedure;
+
+@Test.Fact
+procedure ConstantLengthsAndOffsetsMustCoverTheLastLane();
+begin
+  var G: Ssa.Graph := Graph(
+    [U, U, Flag, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [K(3, 31), K(4, 16), Cmp(5, 4, 1, 3)],
+        Terminator := Op.TermBranch, Operand := 5, Edges := Fork(1, 2)
+      ),
+      Ssa.Block(Operations := [Read(6, 4)], Terminator := Op.TermReturnVoid),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[6] := Op.RoleVector;
+  Assert.IsTrue(Flags(G)[1][0]);
+  G.Blocks[0].Operations[2] := Cmp(5, 5, 1, 3);
+  Assert.IsFalse(Flags(G)[1][0]);
+  G.Blocks[0].Operations[0] := K(3, $FFFFFFFFFFFFFFFF);
+  G.Blocks[0].Operations[2] := Cmp(5, 4, 1, 3);
+  Assert.IsFalse(Flags(G)[1][0]);
+end procedure;
+
+@Test.Fact
+procedure ASubtractionNeedsAnIndependentBoundEvenAfterAComparison();
+begin
+  var G: Ssa.Graph := Graph(
+    [U, U, U, Flag, Flag, U, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          K(3, 32), K(4, 16), WordOp(5, Word.Subtract, 1, 2), Cmp(6, 3, 3, 5)
+        ], Terminator := Op.TermBranch, Operand := 6, Edges := Fork(1, 3)
+      ),
+      Ssa.Block(
+        Operations := [Cmp(7, 4, 2, 1)],
+        Terminator := Op.TermBranch,
+        Operand := 7,
+        Edges := Fork(3, 2)
+      ),
+      Ssa.Block(
+        Operations := [WordOp(8, Word.Add, 4, 2), Read(9, 8)],
+        Terminator := Op.TermReturnVoid
+      ),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[9] := Op.RoleVector;
+  Assert.IsTrue(Flags(G)[2][1]);
+  G.Blocks[0].Operations[0] := K(3, 31);
+  Assert.IsFalse(Flags(G)[2][1]);
+  G.Blocks[0].Operations[0] := K(3, 32);
+  G.Blocks[1].Operations[0] := Cmp(7, 3, 2, 1);
+  Assert.IsFalse(Flags(G)[2][1]);
+end procedure;
+
+@Test.Fact
+procedure OnlyTheUnsignedMinimumBoundsTheInitialIndex();
+begin
+  var G: Ssa.Graph := Graph(
+    [Flag, U, U, U, Flag, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          Cmp(3, 2, 2, 1),
+          Ssa.Instruction(Kind := Op.KernelSelect, Destination := 4, Inputs := [3, 2, 1]),
+          K(5, 16),
+          WordOp(6, Word.Subtract, 1, 4),
+          Cmp(7, 5, 6, 5)
+        ], Terminator := Op.TermBranch, Operand := 7, Edges := Fork(1, 2)
+      ),
+      Ssa.Block(Operations := [Read(8, 4)], Terminator := Op.TermReturnVoid),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[8] := Op.RoleVector;
+  for Code: int64 := 0 to 5 do
+    G.Blocks[0].Operations[0] := Cmp(3, cast Code as uint64, 2, 1);
+    G.Blocks[0].Operations[1].Inputs := [3, 2, 1];
+    Assert.Equal(Code in [2, 3], Flags(G)[1][0]);
+    G.Blocks[0].Operations[1].Inputs := [3, 1, 2];
+    Assert.Equal(Code in [4, 5], Flags(G)[1][0]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure EveryBackEdgeMustFitTheTestedWidthIncludingTheNarrowTail();
+begin
+  var G: Ssa.Graph := Graph(
+    [U, U, U, U, U, U, Flag, Flag, U, U, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [K(3, 0), K(4, 32), K(5, 16), K(6, 32)],
+        Edges := [Ssa.Edge(Target := 1, Arguments := [3])]
+      ),
+      Ssa.Block(
+        Parameters := [7], Operations := [WordOp(8, Word.Subtract, 1, 7), Cmp(9, 5, 8, 4)],
+        Terminator := Op.TermBranch, Operand := 9, Edges := Fork(2, 3)
+      ),
+      Ssa.Block(
+        Operations := [Read(11, 7), WordOp(12, Word.Add, 7, 6)],
+        Edges := [Ssa.Edge(Target := 1, Arguments := [12])]
+      ),
+      Ssa.Block(
+        Operations := [Cmp(10, 5, 8, 5)],
+        Terminator := Op.TermBranch,
+        Operand := 10,
+        Edges := Fork(4, 5)
+      ),
+      Ssa.Block(Operations := [Read(13, 7)], Terminator := Op.TermReturnVoid),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[11] := Op.RoleVector;
+  G.ValueRoles[13] := Op.RoleVector;
+  for Stride: int64 := 31 to 33 do
+    G.Blocks[0].Operations[3] := K(6, cast Stride as uint64);
+    const Safe: array of array of boolean := Flags(G);
+    Assert.Equal(Stride <= 32, Safe[2][0]);
+    Assert.Equal(Stride <= 32, Safe[4][0]);
+  end for;
+
+  G.Blocks[0].Operations[3] := K(6, 32);
+  G.Blocks[0].Edges[0].Arguments := [2];
+  Assert.IsFalse(Flags(G)[4][0]);
+  G.Blocks[0].Edges[0].Arguments := [3];
+  G.Blocks[5] := Ssa.Block(Edges := [Ssa.Edge(Target := 1, Arguments := [2])]);
+  Assert.IsFalse(Flags(G)[4][0]);
+end procedure;
+
+@Test.Fact
+procedure LastVectorStartRequiresAnIndependentLengthCheck();
+begin
+  var G: Ssa.Graph := Graph(
+    [U, Flag, U, Flag, U], [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [K(3, 16), Cmp(4, 5, 1, 3)],
+        Terminator := Op.TermBranch, Operand := 4, Edges := Fork(1, 3)
+      ),
+      Ssa.Block(
+        Operations := [WordOp(5, Word.Subtract, 1, 3), Cmp(6, 3, 2, 5)],
+        Terminator := Op.TermBranch, Operand := 6, Edges := Fork(2, 3)
+      ),
+      Ssa.Block(Operations := [Read(7, 2)], Edges := [Ssa.Edge(Target := 3)]),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  G.ValueRoles[7] := Op.RoleVector;
+  Assert.IsTrue(Flags(G)[2][0]);
+  G.Blocks[1].Operations[1] := Cmp(6, 5, 5, 2);
+  Assert.IsTrue(Flags(G)[2][0]);
+  G.Blocks[0].Operations[1] := Cmp(4, 2, 1, 3);
+  Assert.IsFalse(Flags(G)[2][0]);
+  G.Blocks[0].Operations[1] := Cmp(4, 5, 1, 3);
+  G.Blocks[0].Operations[0].Bits := 15;
+  Assert.IsFalse(Flags(G)[2][0]);
+  G.Blocks[1].Operations[1] := Cmp(6, 2, 2, 5);
+  Assert.IsTrue(Flags(G)[2][0]);
+  G.Blocks[0].Operations[0].Bits := $FFFFFFFFFFFFFFFF;
+  Assert.IsFalse(Flags(G)[2][0]);
+end procedure;
+
+end unit;
+

@@ -10,6 +10,7 @@ uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
@@ -169,7 +170,7 @@ begin
   const WeakJump: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
 
-  Objects.EmitIndexedStore(
+  Indexed.Store(
     State,
     Encoding.Arg0,
     Encoding.Arg1,

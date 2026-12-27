@@ -1,0 +1,94 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+program Intervals;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Kernels.Intervals as Kernel;
+
+var Target: array of uint8 := [];
+
+type EndCheck = record
+  // Check that the scalar write committed before the rejected vector store.
+  release procedure Check(Self: EndCheck);
+  begin
+    var Expected: array of uint8 := array.CreateFilled(32, cast 42 as uint8);
+    Expected[16] := 99;
+    if Target <> Expected then
+      panic('A store was skipped or partially applied');
+    end if;
+
+    Console.WriteLn('prefix intact');
+  end procedure;
+end record;
+
+procedure ShortStore();
+begin
+  Target := array.CreateFilled(32, cast 42 as uint8);
+  using const Check: EndCheck := EndCheck();
+  Kernel.Extend(var Target, 1);
+end procedure;
+
+function Pattern(I: int64): uint8;
+begin
+  return cast (I + 1) as uint8;
+end function;
+
+procedure CheckWindows();
+begin
+  for Size: int64 := 0 to 66 do
+    const Original: array of uint8 := array.Generate(Size, Pattern);
+    for Start: int64 := 0 to Size + 1 do
+      var Data: array of uint8 := Original;
+      var Expected: array of uint8 := Original;
+      const Fits: boolean := Start + 32 <= Size;
+      if Fits then
+        for I: int64 := Start to Start + 15 do
+          Expected[I] := Original[I + 16];
+          Expected[I + 16] := Original[I];
+        end for;
+      end if;
+
+      if (Kernel.Swap(var Data, cast Start as uint64) <> Fits) or (Data <> Expected)
+        or (Original <> array.Generate(Size, Pattern))
+      then
+        panic('Wrong unaligned window or a modified snapshot');
+      end if;
+    end for;
+    var Data: array of uint8 := Original;
+    if Kernel.Swap(var Data, $FFFFFFFFFFFFFFFF) or (Data <> Original) then
+      panic('Unsigned start wrapped');
+    end if;
+  end for;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Data: array of uint8 := array.Generate(32, Pattern);
+  if Args = ['partial'] then
+    ShortStore();
+  elsif Args = ['wrap'] then
+    discard Kernel.Wrapped(Data, $FFFFFFFFFFFFFFFF);
+  elsif Args = ['join'] then
+    discard Kernel.Join(Data, 32);
+  elsif Args = ['initial'] then
+    Target := [];
+    Kernel.Extend(var Target, 0);
+  else
+    CheckWindows();
+    Target := Data;
+    Kernel.Extend(var Target, 0);
+    if (Target[15] <> 99) or (Target[16] <> 1) or (Target[31] <> 16)
+      or (Kernel.Join(Data, 31) <> 64) or (Kernel.Reverse(Data, 32) <> 1)
+      or (Kernel.Wrapped(Data, 16) <> 0) or (Kernel.Wrapped(Data, 17) <> 0)
+    then
+      panic('Incorrect interval or loop update');
+    end if;
+
+    Console.WriteLn('intervals ok');
+  end if;
+end;
+
+end program;
+

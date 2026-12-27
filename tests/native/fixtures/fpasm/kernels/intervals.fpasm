@@ -1,0 +1,107 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Kernels.Intervals;
+
+// Exchange two unaligned groups in Data at Start if both fit. Report whether Data changed.
+public function Swap(var Data: array of uint8; Start: uint64): boolean;
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %past: boolean := u64.ugt Start, %n
+    branch %past, short, size
+
+  block size:
+    %left: uint64 := u64.sub %n, Start
+    %small: boolean := u64.ugt 32, %left
+    branch %small, short, read
+
+  block read:
+    %second: uint64 := u64.add 16, Start
+    %a: v16u8 := span.load<v16u8> Data, Start
+    %b: v16u8 := span.load<v16u8> Data, %second
+    span.store<v16u8> Data, Start, %b
+    span.store<v16u8> Data, %second, %a
+    return true
+
+  block short:
+    return false
+end function;
+
+// Write the last byte in a group of Data at Start and then try the next group.
+public procedure Extend(var Data: array of uint8; Start: uint64);
+begin
+  block entry:
+    %a: v16u8 := span.load<v16u8> Data, Start
+    %last: uint64 := u64.add Start, 15
+    span.store<uint8> Data, %last, 99
+    %next: uint64 := u64.add Start, 16
+    span.store<v16u8> Data, %next, %a
+    return
+end procedure;
+
+// Test Start plus a width that can wrap. A successful test cannot authorize the read of Data.
+public function Wrapped(Data: array of uint8; Start: uint64): uint32;
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %limit: uint64 := u64.add Start, 16
+    %fits: boolean := u64.ule %limit, %n
+    branch %fits, read, short
+
+  block read:
+    %a: v16u8 := span.load<v16u8> Data, Start
+    %mask: uint32 := v16u8.movemask %a
+    return %mask
+
+  block short:
+    return 0
+end function;
+
+// Read Data at Start after a path that checked only the first byte.
+public function Join(Data: array of uint8; Start: uint64): uint8;
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %inside: boolean := u64.ult Start, %n
+    branch %inside, valid, other
+
+  block valid:
+    %item: uint8 := span.load<uint8> Data, Start
+    jump merge(%item)
+
+  block other:
+    %first: uint8 := span.load<uint8> Data, 0
+    jump merge(%first)
+
+  block merge(%value: uint8):
+    %later: uint8 := span.load<uint8> Data, Start
+    %sum: uint8 := u8.add %later, %value
+    return %sum
+end function;
+
+// Walk Data backwards from Limit, preserving a second loop argument equal to the old counter.
+public function Reverse(Data: array of uint8; Limit: uint64): uint64;
+begin
+  block entry:
+    jump test(Limit, 0)
+
+  block test(%i: uint64, %last: uint64):
+    %done: boolean := u64.eq %i, 0
+    branch %done, finish, advance
+
+  block advance:
+    %next: uint64 := u64.sub %i, 1
+    %byte: uint8 := span.load<uint8> Data, %next
+    %nonzero: boolean := u8.ne %byte, 0
+    branch %nonzero, step, finish
+
+  block step:
+    %back: uint64 := u64.sub %i, 1
+    jump test(%back, %i)
+
+  block finish:
+    return %last
+end function;
+
+end unit;
+

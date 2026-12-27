@@ -221,13 +221,7 @@ begin
 
     return Operands.CompareWords(F, Step);
   end if;
-  var Register: uint64 := Encoding.Rax;
-  if F.ValueReg[Body.Operand] >= 0 then
-    Register := cast F.ValueReg[Body.Operand] as uint64;
-  else
-    Frame.LoadValue(F, Register, Body.Operand);
-  end if;
-
+  const Register: uint64 := Operands.Source(F, Body.Operand, Encoding.Rax);
   Encoding.RegisterOp(F.State, cast $85 as uint64, Register, Register);
   return cast $85 as uint64;
 end function;

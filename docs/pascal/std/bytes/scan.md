@@ -37,9 +37,11 @@ The [CPU check](../../program-structure/compiler/fpasm.md#cpu-variants) selects 
 The kernel compares the two search bytes once before the loop.
 For equal bytes it makes one comparison per group or scalar byte.
 For different bytes it combines two comparison vectors.
+For this case the SSE2 implementation first checks whether the array contains at least 16 bytes.
+It then computes the last valid group start once. See [the bounds checks](../../program-structure/compiler/fpasm.md#bounds-checks).
 The lowest set bit in the mask gives the first matching lane.
 The scalar tail tests the second byte only if the first test fails.
 If 16 to 31 bytes remain after the AVX2 loop, the kernel checks one 16-byte group.
 The last group of 0 to 15 bytes uses scalar reads.
 The [portable implementation](../../../../src/fpas/std/bytes/scan/portable.fpas) reads each byte once and compares that value with both search bytes.
-See [FPASM](../../program-structure/compiler/fpasm.md), [line input](../io/streams.md) and the [benchmark results](../../program-structure/compiler/fpasm-benchmarks.md).
+See [FPASM](../../program-structure/compiler/fpasm.md), [line input](../io/streams.md) and the [search measurements](../../program-structure/compiler/fpasm-ranges.md#delimiter-search).

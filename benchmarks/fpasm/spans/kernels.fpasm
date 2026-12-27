@@ -1,0 +1,145 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-ranges.md)
+
+unit Spans.Kernels;
+
+// Add one modulo 256 to each byte in Data.
+public procedure ScalarAll(var Data: array of uint8);
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    jump test(0)
+
+  block test(%i: uint64):
+    %done: boolean := u64.uge %i, %n
+    branch %done, finish, update
+
+  block update:
+    %old: uint8 := span.load<uint8> Data, %i
+    %new: uint8 := u8.add %old, 1
+    span.store<uint8> Data, %i, %new
+    %next: uint64 := u64.add %i, 1
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+// Add one modulo 256 to each byte in the first Count bytes of Data.
+public procedure ScalarPrefix(var Data: array of uint8; Count: uint64);
+begin
+  block entry:
+    jump test(0)
+
+  block test(%i: uint64):
+    %done: boolean := u64.uge %i, Count
+    branch %done, finish, update
+
+  block update:
+    %old: uint8 := span.load<uint8> Data, %i
+    %new: uint8 := u8.add %old, 1
+    span.store<uint8> Data, %i, %new
+    %next: uint64 := u64.add %i, 1
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+// Add one modulo 256 to complete 16-byte groups in Data.
+public procedure GroupsAll(var Data: array of uint8);
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %one: v16u8 := v16u8.splat 1
+    jump test(0)
+
+  block test(%i: uint64):
+    %left: uint64 := u64.sub %n, %i
+    %done: boolean := u64.ult %left, 16
+    branch %done, finish, update
+
+  block update:
+    %old: v16u8 := span.load<v16u8> Data, %i
+    %new: v16u8 := v16u8.add %old, %one
+    span.store<v16u8> Data, %i, %new
+    %next: uint64 := u64.add %i, 16
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+// Add one modulo 256 to complete 16-byte groups in the first Count bytes of Data.
+public procedure GroupsPrefix(var Data: array of uint8; Count: uint64);
+begin
+  block entry:
+    %one: v16u8 := v16u8.splat 1
+    jump test(0)
+
+  block test(%i: uint64):
+    %left: uint64 := u64.sub Count, %i
+    %done: boolean := u64.ult %left, 16
+    branch %done, finish, update
+
+  block update:
+    %old: v16u8 := span.load<v16u8> Data, %i
+    %new: v16u8 := v16u8.add %old, %one
+    span.store<v16u8> Data, %i, %new
+    %next: uint64 := u64.add %i, 16
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+// Add one modulo 256 to complete 32-byte groups in Data.
+@Target.Features('avx2')
+public procedure GroupsAll(var Data: array of uint8);
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %one: v32u8 := v32u8.splat 1
+    jump test(0)
+
+  block test(%i: uint64):
+    %left: uint64 := u64.sub %n, %i
+    %done: boolean := u64.ult %left, 32
+    branch %done, finish, update
+
+  block update:
+    %old: v32u8 := span.load<v32u8> Data, %i
+    %new: v32u8 := v32u8.add %old, %one
+    span.store<v32u8> Data, %i, %new
+    %next: uint64 := u64.add %i, 32
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+// Add one modulo 256 to complete 32-byte groups in the first Count bytes of Data.
+@Target.Features('avx2')
+public procedure GroupsPrefix(var Data: array of uint8; Count: uint64);
+begin
+  block entry:
+    %one: v32u8 := v32u8.splat 1
+    jump test(0)
+
+  block test(%i: uint64):
+    %left: uint64 := u64.sub Count, %i
+    %done: boolean := u64.ult %left, 32
+    branch %done, finish, update
+
+  block update:
+    %old: v32u8 := span.load<v32u8> Data, %i
+    %new: v32u8 := v32u8.add %old, %one
+    span.store<v32u8> Data, %i, %new
+    %next: uint64 := u64.add %i, 32
+    jump test(%next)
+
+  block finish:
+    return
+end procedure;
+
+end unit;
+

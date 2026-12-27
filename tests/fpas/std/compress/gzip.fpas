@@ -137,6 +137,28 @@ begin
 end procedure;
 
 @Test.Fact
+procedure DecodesShortAndLongCodesAcrossChunks();
+begin
+  // The dynamic tree assigns widths 1..15 to literals 0..14 and 15 bits to the end code.
+  // Codes 10..15 share the same nine-bit prefix. The distance tree has one code.
+  const Wire: array of uint8 := [
+    31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 5, 224, 1, 130, 36, 73,
+    146, 36, 73, 2, 18, 139, 154, 71, 86, 207, 222, 255, 159, 123, 160, 221,
+    251, 126, 127, 255, 254, 251, 223, 255, 253, 191, 255, 239, 255, 247, 255, 7,
+    94, 103, 108, 160, 15, 0, 0, 0
+  ];
+  const Plain: array of uint8 := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  Assert.Equal(Plain, Gzip.Decompress(Wire, 15).Unwrap());
+  for Width: int64 := 1 to 15 do
+    Assert.Equal(Plain, DecodeSplit(Wire, Width, Some(15)).Unwrap());
+  end for;
+
+  Assert.IsTrue(DecodeSplit(Wire, 1, Some(14)) is Error(Gzip.GzipError.OutputLimit));
+  Assert.IsTrue(Gzip.Decompress(Wire[0..46], 15) is Error(Gzip.GzipError.Truncated));
+  Assert.Equal(Plain + Plain, DecodeSplit(Wire + Wire, 1, Some(30)).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure ChecksSingleSymbolHuffmanCodes();
 begin
   // The code length alphabet encodes symbols 0, 1, 2 and 18 in two bits each.
@@ -149,6 +171,7 @@ begin
   Assert.Equal([], DecodeSplit(Empty, 1, Some(0)).Unwrap());
   const BadEnd: array of uint8 := Header + [160, 255, 175, 37] + Trailer;
   Assert.IsTrue(Gzip.Decompress(BadEnd, 0) is Error(Gzip.GzipError.InvalidStream));
+  Assert.IsTrue(DecodeSplit(BadEnd[0..21], 1, Some(0)) is Error(Gzip.GzipError.InvalidStream));
 
   // Symbols 0 and 256 have one-bit codes. The sole distance code must also have one bit.
   const GoodDist: array of uint8 := Header + [32, 255, 175, 214] + Trailer;

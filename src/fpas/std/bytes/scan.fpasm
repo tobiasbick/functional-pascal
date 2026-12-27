@@ -20,12 +20,16 @@ begin
     branch %equal, single(%from), preparePair
 
   block preparePair:
+    %wide: boolean := u64.uge %n, 16
+    branch %wide, pairReady, pairTail(%from)
+
+  block pairReady:
     %right: v16u8 := v16u8.splat Second
+    %last: uint64 := u64.sub %n, 16
     jump pair(%from)
 
   block pair(%pIndex: uint64):
-    %pRemaining: uint64 := u64.sub %n, %pIndex
-    %pFull: boolean := u64.uge %pRemaining, 16
+    %pFull: boolean := u64.ule %pIndex, %last
     branch %pFull, pairGroup, pairTail(%pIndex)
 
   block pairGroup:

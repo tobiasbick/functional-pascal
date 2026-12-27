@@ -232,12 +232,35 @@ The encoder reads the source byte of `splat` and writes the result of `movemask`
 For a spilled operand it uses a temporary register.
 On paths with YMM registers it emits `VZEROUPPER` before calls, traps and returns.
 
-The backend tests the index before it computes an element address.
-It can remove a redundant test on the true edge of `index < length`.
-For `length - index >= width` it also proves that the subtraction cannot wrap.
-The width must cover the access. A 16-byte test cannot justify a 32-byte access.
-For example, start at zero and increment by the group width only on the edge that has room for that group.
-The proof uses the final SSA values of both the count and the index.
+The encoder uses the assigned base, index and value registers for scalar and vector memory operations.
+It tests the index before it calculates the address unless it can prove that all elements fit.
+For a vector, the check first subtracts the lane count from the length. It rejects a borrow or an index above the result.
+
+### Bounds checks
+
+The compiler uses the final verified SSA graph. Debug builds keep the checks.
+A proof must hold on every path to the access. It uses the same SSA length and index as the access.
+
+- A strict unsigned bound such as `index < length` proves a scalar access.
+  The compiler also recognizes the false branch of `index >= length` and comparisons with the operands exchanged.
+- A successful load or store proves the same interval for later accesses on that path.
+  An offset and all lanes must fit in the interval. A 32-byte read can cover a 16-byte write at offset 16.
+- For `length - index >= width`, the compiler also proves `index <= length`.
+  An initial value can be zero, the length, a previously bounded index or the unsigned minimum of a start and the length.
+  Each loop increment must fit in the width that its branch guarantees. The length must stay constant in the loop.
+  This permits a 16-byte tail after a loop with a 32-byte step.
+- For `index <= length - width` with a constant width, the compiler first needs an independent proof of `length >= width`.
+  This lets a loop compute the last valid start once without an unsigned subtraction that wraps.
+- An unrelated count, an unchecked join or a sum such as `index + width` that can wrap gives no proof.
+
+In release builds the compiler can check a complete loop of 16-byte or 32-byte groups at entry.
+The loop must use a single counter and continue while `next < limit`.
+The difference between the limit and the initial index must be positive and divisible by the step.
+For each span, the compiler checks `limit <= length` and `base <= length - limit`.
+If any test fails, the loop uses its original checks. It can still succeed, for example on a partial final count.
+If an access fails, earlier writes remain visible and the diagnostic identifies the first failing instruction.
+
+See [bounds checks and loop placement](fpasm-ranges.md) for measurements and examples.
 
 ## Checking and tools
 
@@ -270,7 +293,9 @@ Use the [test matrix](fpasm-tests.md) and the [benchmark results](fpasm-benchmar
 - The [CPU probe](../../../../src/fpas/compiler/compiler/backend/x64/machine/cpu.fpas) supplies the cached mask for variants and automatic loops.
   The [VEX encoder](../../../../src/fpas/compiler/compiler/backend/x64/vex.fpas) handles optional vector instructions.
 - The x86-64 backend emits [scalar operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/kernels.fpas), [checked spans](../../../../src/fpas/compiler/compiler/backend/x64/machine/spans.fpas) and [SSE2 and AVX2 byte vectors](../../../../src/fpas/compiler/compiler/backend/x64/machine/bytevectors.fpas).
-  The [range analysis](../../../../src/fpas/compiler/compiler/backend/x64/machine/spanranges.fpas) removes a redundant bounds check only when the controlling branch proves the full access fits.
-- The [XMM encoder](../../../../src/fpas/compiler/compiler/backend/x64/xmm.fpas) selects register, frame and span operands.
+- The [range analysis](../../../../src/fpas/compiler/compiler/ssa/spanranges.fpas) proves individual accesses.
+  The [loop guards](../../../../src/fpas/compiler/compiler/backend/x64/machine/spanloops.fpas) select a checked or a fast loop at entry.
+- The [XMM encoder](../../../../src/fpas/compiler/compiler/backend/x64/xmm.fpas) handles registers and spills.
+  The [machine code stage](native-backend.md#machine-code-stage) emits scaled memory operands.
 - FPAS and FPASM share the [numeric conversion encoder](../../../../src/fpas/compiler/compiler/backend/x64/machine/conversions.fpas).
   It converts integers directly to the target precision and checks float-to-integer conversions with a round trip.

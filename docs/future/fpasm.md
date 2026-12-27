@@ -7,8 +7,9 @@ For CPU selection, see [CPU variants](../pascal/program-structure/compiler/fpasm
 
 ## Unchecked pointers
 
-Measure the cost of bounds checks on [checked spans](../pascal/program-structure/compiler/fpasm.md#checked-spans) after optimization.
-Consider unchecked access only if these checks limit performance.
+Use [checked spans](../pascal/program-structure/compiler/fpasm.md#checked-spans) and the [bounds check measurements](../pascal/program-structure/compiler/fpasm-ranges.md) as the baseline.
+Consider unchecked access only for a measured caller where a remaining check limits performance.
+First test whether a stronger loop guard can remove it and preserve the first failing access.
 
 - Derive a pointer only from a live span. Only a `var` span can provide write access.
 - Preserve the source borrow, element type and permissions through pointer arithmetic, selections and block arguments.

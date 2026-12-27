@@ -1,0 +1,78 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/fpasm-tests.md)
+
+unit Tests.Native.Fpasm.Elements;
+
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Element(
+  Name: string;
+  Kind: string;
+  Old: string;
+  NewValue: string;
+  var Routines: array of string;
+  var Checks: array of string
+);
+begin
+  Routines := Routines + [
+    $"public function {Name}(var Data: array of {Kind}; I: uint64; Value: {Kind}): {Kind};",
+    'begin',
+    '  block entry:',
+    $"    %old: {Kind} := span.load<{Kind}> Data, I",
+    $"    span.store<{Kind}> Data, I, Value",
+    '    return %old',
+    'end function;'
+  ];
+  Checks := Checks + [
+    $"  var {Name}: array of {Kind} := [{NewValue}, {Old}, {Old}, {NewValue}];",
+    $"  const Saved{Name}: array of {Kind} := {Name};",
+    $"  if (K.{Name}(var {Name}, 2, {NewValue}) <> {Old})",
+    $"    or ({Name} <> [{NewValue}, {Old}, {NewValue}, {NewValue}])",
+    $"    or (Saved{Name} <> [{NewValue}, {Old}, {Old}, {NewValue}])",
+    $"  then panic('{Name}'); end if;"
+  ];
+end procedure;
+
+@Test.Fact
+procedure ScaledLoadsAndStoresPreserveNeighborsAndSnapshots();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var Routines: array of string := ['unit Cells;'];
+  var Checks: array of string := ['program Elements;', 'uses Cells as K;', 'begin'];
+  Element('Flag', 'boolean', 'true', 'false', var Routines, var Checks);
+  Element('I8', 'int8', '-128', '73', var Routines, var Checks);
+  Element('I16', 'int16', '-32768', '1501', var Routines, var Checks);
+  Element('I32', 'int32', '-2147483648', '8394785', var Routines, var Checks);
+  Element('I64', 'int64', '-9223372036854775808', '4294967299', var Routines, var Checks);
+  Element('U8', 'uint8', '255', '71', var Routines, var Checks);
+  Element('U16', 'uint16', '65535', '1303', var Routines, var Checks);
+  Element('U32', 'uint32', '4294967295', '720009', var Routines, var Checks);
+  Element('U64', 'uint64', '18446744073709551615', '4294967303', var Routines, var Checks);
+  Element('F32', 'float32', '-0.25', '2.5', var Routines, var Checks);
+  Element('F64', 'float64', '-4294967300.5', '1.125', var Routines, var Checks);
+  Harness.Write(Work.Directory, 'cells.fpasm', Strings.Join(Routines + ['end unit;', ''], #10));
+  Harness.Write(
+    Work.Directory,
+    'elements.fpas',
+    Strings.Join(Checks + ['end;', 'end program;', ''], #10)
+  );
+
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(
+      Work.Directory,
+      ['build'] + Options + ['elements.fpas', 'cells.exe'],
+      0
+    );
+    Harness.Run(Work.Directory, 'cells.exe', [], 0, '', []);
+  end for;
+end procedure;
+
+end unit;
+
